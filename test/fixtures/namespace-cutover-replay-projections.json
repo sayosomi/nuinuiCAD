@@ -1,83 +1,198 @@
 {
   "b79e51b3d70428d667ea7999c64acc840ab699a349ef80b5d69c68c000ec425e": {
     "beforeSha256": "b79e51b3d70428d667ea7999c64acc840ab699a349ef80b5d69c68c000ec425e",
-    "activeSha256": "0b4e12e1f391d883b8c8f221084f8142d0a93ee9ce9d6ea42d0f44a6fb7e19b2",
+    "activeSha256": "b1baca20dcc9a5c1c98030c5c92af812a8d835db19e044564b8aaa508f7187d1",
     "edits": [
       {
+        "from": 5,
+        "before": "",
+        "after": "\nlayer Auxiliary"
+      },
+      {
         "from": 277,
-        "before": "group",
-        "after": "namespace"
+        "before": "grou",
+        "after": "names"
       },
       {
-        "from": 1201,
+        "from": 282,
         "before": "",
-        "after": "\ngroup Piece_geometry = Piece::*"
+        "after": "ace"
       },
       {
-        "from": 1202,
-        "before": "group",
-        "after": "namespace"
-      },
-      {
-        "from": 1348,
+        "from": 345,
         "before": "",
-        "after": "\ngroup Control_geometry = Control::*"
+        "after": "in Auxiliary "
       },
       {
-        "from": 1349,
-        "before": "group",
-        "after": "namespace"
+        "from": 385,
+        "before": ", visible: false",
+        "after": ""
       },
       {
-        "from": 1458,
-        "before": "Piece",
-        "after": "Piece_geometry"
+        "from": 412,
+        "before": "",
+        "after": " in Auxiliary"
       },
       {
-        "from": 1541,
-        "before": "Control",
-        "after": "Control_geometry"
+        "from": 508,
+        "before": "se, visible: fal",
+        "after": ""
+      },
+      {
+        "from": 716,
+        "before": "",
+        "after": "in Auxiliary "
+      },
+      {
+        "from": 757,
+        "before": ", visible: false",
+        "after": ""
+      },
+      {
+        "from": 786,
+        "before": "",
+        "after": " in Auxiliary"
+      },
+      {
+        "from": 857,
+        "before": ", visible: false",
+        "after": ""
+      },
+      {
+        "from": 933,
+        "before": ", visible: true",
+        "after": ""
+      },
+      {
+        "from": 965,
+        "before": "",
+        "after": " in Auxiliary"
+      },
+      {
+        "from": 1007,
+        "before": ", visible: false",
+        "after": ""
+      },
+      {
+        "from": 1036,
+        "before": "",
+        "after": " in Auxiliary"
+      },
+      {
+        "from": 1107,
+        "before": ", visible: false",
+        "after": ""
+      },
+      {
+        "from": 1183,
+        "before": ", visible: true",
+        "after": ""
+      },
+      {
+        "from": 1207,
+        "before": "",
+        "after": " Piece_geometry = Piece::*\nnamespace"
+      },
+      {
+        "from": 1355,
+        "before": "",
+        "after": "Control_geometry = Control::*\nnamespace "
+      },
+      {
+        "from": 1463,
+        "before": "",
+        "after": "_geometry"
+      },
+      {
+        "from": 1548,
+        "before": "",
+        "after": "_geometry"
       }
     ]
   },
   "58d4d474be3c0336efe6a643fcadcc5fb60ab64149bee2e6b1cc86977a156e17": {
     "beforeSha256": "58d4d474be3c0336efe6a643fcadcc5fb60ab64149bee2e6b1cc86977a156e17",
-    "activeSha256": "a1c38b9d35a7a430a5d39b8fd9bae064dfe8383a1c55367e2aee14f75d32543c",
+    "activeSha256": "a2bd23a9c51552d90954afa29cbe61de70fac121e1ba5c636b464fd94152fe52",
     "edits": [
       {
+        "from": 5,
+        "before": "",
+        "after": "\nlayer Auxiliary"
+      },
+      {
         "from": 277,
-        "before": "group",
-        "after": "namespace"
+        "before": "grou",
+        "after": "names"
       },
       {
-        "from": 952,
+        "from": 282,
         "before": "",
-        "after": "\ngroup Piece_geometry = Piece::*"
+        "after": "ace"
       },
       {
-        "from": 953,
-        "before": "group",
-        "after": "namespace"
-      },
-      {
-        "from": 1099,
+        "from": 345,
         "before": "",
-        "after": "\ngroup Control_geometry = Control::*"
+        "after": "in Auxiliary "
       },
       {
-        "from": 1100,
-        "before": "group",
-        "after": "namespace"
+        "from": 385,
+        "before": ", visible: false",
+        "after": ""
       },
       {
-        "from": 1209,
-        "before": "Piece",
-        "after": "Piece_geometry"
+        "from": 412,
+        "before": "",
+        "after": " in Auxiliary"
       },
       {
-        "from": 1292,
-        "before": "Control",
-        "after": "Control_geometry"
+        "from": 508,
+        "before": "se, visible: fal",
+        "after": ""
+      },
+      {
+        "from": 716,
+        "before": "",
+        "after": "in Auxiliary "
+      },
+      {
+        "from": 758,
+        "before": ", visible: false",
+        "after": ""
+      },
+      {
+        "from": 787,
+        "before": "",
+        "after": " in Auxiliary"
+      },
+      {
+        "from": 858,
+        "before": ", visible: false",
+        "after": ""
+      },
+      {
+        "from": 934,
+        "before": ", visible: true",
+        "after": ""
+      },
+      {
+        "from": 958,
+        "before": "",
+        "after": " Piece_geometry = Piece::*\nnamespace"
+      },
+      {
+        "from": 1106,
+        "before": "",
+        "after": "Control_geometry = Control::*\nnamespace "
+      },
+      {
+        "from": 1214,
+        "before": "",
+        "after": "_geometry"
+      },
+      {
+        "from": 1299,
+        "before": "",
+        "after": "_geometry"
       }
     ]
   },
@@ -223,42 +338,87 @@
   },
   "1d99b4b2d82c9263548a58e06a06fcfb02b067beb809bc462343337e10e24a5d": {
     "beforeSha256": "1d99b4b2d82c9263548a58e06a06fcfb02b067beb809bc462343337e10e24a5d",
-    "activeSha256": "5e888c8b3933e4dfd54e448535ab55f2da292d867e4367cc801aabf33587dc2b",
+    "activeSha256": "88156d1e6218a9a785baf1e51c2bdf1949db552085930ba6eb2e13065cf8191e",
     "edits": [
       {
+        "from": 5,
+        "before": "",
+        "after": "\nlayer Auxiliary"
+      },
+      {
         "from": 277,
-        "before": "group",
-        "after": "namespace"
+        "before": "grou",
+        "after": "names"
       },
       {
-        "from": 949,
+        "from": 282,
         "before": "",
-        "after": "\ngroup Piece_geometry = Piece::*"
+        "after": "ace"
       },
       {
-        "from": 950,
-        "before": "group",
-        "after": "namespace"
-      },
-      {
-        "from": 1096,
+        "from": 345,
         "before": "",
-        "after": "\ngroup Control_geometry = Control::*"
+        "after": "in Auxiliary "
       },
       {
-        "from": 1097,
-        "before": "group",
-        "after": "namespace"
+        "from": 385,
+        "before": ", visible: false",
+        "after": ""
       },
       {
-        "from": 1206,
-        "before": "Piece",
-        "after": "Piece_geometry"
+        "from": 412,
+        "before": "",
+        "after": " in Auxiliary"
       },
       {
-        "from": 1289,
-        "before": "Control",
-        "after": "Control_geometry"
+        "from": 508,
+        "before": "se, visible: fal",
+        "after": ""
+      },
+      {
+        "from": 716,
+        "before": "",
+        "after": "in Auxiliary "
+      },
+      {
+        "from": 756,
+        "before": ", visible: false",
+        "after": ""
+      },
+      {
+        "from": 785,
+        "before": "",
+        "after": " in Auxiliary"
+      },
+      {
+        "from": 855,
+        "before": ", visible: false",
+        "after": ""
+      },
+      {
+        "from": 931,
+        "before": ", visible: true",
+        "after": ""
+      },
+      {
+        "from": 955,
+        "before": "",
+        "after": " Piece_geometry = Piece::*\nnamespace"
+      },
+      {
+        "from": 1103,
+        "before": "",
+        "after": "Control_geometry = Control::*\nnamespace "
+      },
+      {
+        "from": 1211,
+        "before": "",
+        "after": "_geometry"
+      },
+      {
+        "from": 1296,
+        "before": "",
+        "after": "_geometry"
       }
     ]
   },
@@ -322,42 +482,87 @@
   },
   "8e8d4775080ca7d3b4c8cd5ee4613e704f9327e50fcada75eb57a7c30af1998c": {
     "beforeSha256": "8e8d4775080ca7d3b4c8cd5ee4613e704f9327e50fcada75eb57a7c30af1998c",
-    "activeSha256": "d92076672d84e5952cabc0b1418f594f7b93764a0d9a98a05808d016915cdc13",
+    "activeSha256": "60452f37585253fc75086f794627b490677f5e8b2c7fa2614f0222a8063c7622",
     "edits": [
       {
+        "from": 5,
+        "before": "",
+        "after": "\nlayer Auxiliary"
+      },
+      {
         "from": 277,
-        "before": "group",
-        "after": "namespace"
+        "before": "grou",
+        "after": "names"
       },
       {
-        "from": 951,
+        "from": 282,
         "before": "",
-        "after": "\ngroup Piece_geometry = Piece::*"
+        "after": "ace"
       },
       {
-        "from": 952,
-        "before": "group",
-        "after": "namespace"
-      },
-      {
-        "from": 1098,
+        "from": 345,
         "before": "",
-        "after": "\ngroup Control_geometry = Control::*"
+        "after": "in Auxiliary "
       },
       {
-        "from": 1099,
-        "before": "group",
-        "after": "namespace"
+        "from": 385,
+        "before": ", visible: false",
+        "after": ""
       },
       {
-        "from": 1208,
-        "before": "Piece",
-        "after": "Piece_geometry"
+        "from": 412,
+        "before": "",
+        "after": " in Auxiliary"
       },
       {
-        "from": 1293,
-        "before": "Control",
-        "after": "Control_geometry"
+        "from": 508,
+        "before": "se, visible: fal",
+        "after": ""
+      },
+      {
+        "from": 716,
+        "before": "",
+        "after": "in Auxiliary "
+      },
+      {
+        "from": 757,
+        "before": ", visible: false",
+        "after": ""
+      },
+      {
+        "from": 786,
+        "before": "",
+        "after": " in Auxiliary"
+      },
+      {
+        "from": 857,
+        "before": ", visible: false",
+        "after": ""
+      },
+      {
+        "from": 933,
+        "before": ", visible: true",
+        "after": ""
+      },
+      {
+        "from": 957,
+        "before": "",
+        "after": " Piece_geometry = Piece::*\nnamespace"
+      },
+      {
+        "from": 1105,
+        "before": "",
+        "after": "Control_geometry = Control::*\nnamespace "
+      },
+      {
+        "from": 1213,
+        "before": "",
+        "after": "_geometry"
+      },
+      {
+        "from": 1300,
+        "before": "",
+        "after": "_geometry"
       }
     ]
   },
@@ -604,124 +809,314 @@
   },
   "b4ce315817ffecfd78359e077c54f5e01d205a218839742590782b0726fd2080": {
     "beforeSha256": "b4ce315817ffecfd78359e077c54f5e01d205a218839742590782b0726fd2080",
-    "activeSha256": "9a73c03bd69798ad1c360e35b7343e33ac06eab21de5c931f2021731f4a8cf7b",
+    "activeSha256": "ad4b90673558a59c47685ca7dafeaddd0214eed13658ea0510e8710b8a7100e1",
     "edits": [
       {
+        "from": 5,
+        "before": "",
+        "after": "\nlayer Auxiliary"
+      },
+      {
         "from": 277,
-        "before": "group",
-        "after": "namespace"
+        "before": "grou",
+        "after": "names"
       },
       {
-        "from": 1420,
+        "from": 282,
         "before": "",
-        "after": "\ngroup Piece_geometry = Piece::*"
+        "after": "ace"
       },
       {
-        "from": 1421,
-        "before": "group",
-        "after": "namespace"
-      },
-      {
-        "from": 1567,
+        "from": 345,
         "before": "",
-        "after": "\ngroup Control_geometry = Control::*"
+        "after": "in Auxiliary "
       },
       {
-        "from": 1568,
-        "before": "group",
-        "after": "namespace"
+        "from": 385,
+        "before": ", visible: false",
+        "after": ""
       },
       {
-        "from": 1677,
-        "before": "Piece",
-        "after": "Piece_geometry"
+        "from": 412,
+        "before": "",
+        "after": " in Auxiliary"
       },
       {
-        "from": 1760,
-        "before": "Control",
-        "after": "Control_geometry"
+        "from": 510,
+        "before": ", visible: false",
+        "after": ""
+      },
+      {
+        "from": 539,
+        "before": "",
+        "after": " in Auxiliary"
+      },
+      {
+        "from": 580,
+        "before": ", visible: false",
+        "after": ""
+      },
+      {
+        "from": 607,
+        "before": "",
+        "after": " in Auxiliary"
+      },
+      {
+        "from": 647,
+        "before": ", visible: false",
+        "after": ""
+      },
+      {
+        "from": 675,
+        "before": "",
+        "after": " in Auxiliary"
+      },
+      {
+        "from": 713,
+        "before": ", visible: false",
+        "after": ""
+      },
+      {
+        "from": 935,
+        "before": "",
+        "after": "in Auxiliary "
+      },
+      {
+        "from": 976,
+        "before": ", visible: false",
+        "after": ""
+      },
+      {
+        "from": 1005,
+        "before": "",
+        "after": " in Auxiliary"
+      },
+      {
+        "from": 1076,
+        "before": ", visible: false",
+        "after": ""
+      },
+      {
+        "from": 1152,
+        "before": ", visible: true",
+        "after": ""
+      },
+      {
+        "from": 1184,
+        "before": "",
+        "after": " in Auxiliary"
+      },
+      {
+        "from": 1226,
+        "before": ", visible: false",
+        "after": ""
+      },
+      {
+        "from": 1255,
+        "before": "",
+        "after": " in Auxiliary"
+      },
+      {
+        "from": 1326,
+        "before": ", visible: false",
+        "after": ""
+      },
+      {
+        "from": 1402,
+        "before": ", visible: true",
+        "after": ""
+      },
+      {
+        "from": 1426,
+        "before": "",
+        "after": " Piece_geometry = Piece::*\nnamespace"
+      },
+      {
+        "from": 1574,
+        "before": "",
+        "after": "Control_geometry = Control::*\nnamespace "
+      },
+      {
+        "from": 1682,
+        "before": "",
+        "after": "_geometry"
+      },
+      {
+        "from": 1767,
+        "before": "",
+        "after": "_geometry"
       }
     ]
   },
   "7c5d5877569378250bd51f555480e88c3cec375eb5c542d96329881006b5d17c": {
     "beforeSha256": "7c5d5877569378250bd51f555480e88c3cec375eb5c542d96329881006b5d17c",
-    "activeSha256": "a9e123aa056ec2d471d3876640de73c67667696a74f65eeb6b225812b3fdb7a4",
+    "activeSha256": "4c89ac5e89e2159240f3e04c7aa268cbef885759b2f9c7d0c07a387ef327d03e",
     "edits": [
       {
+        "from": 5,
+        "before": "",
+        "after": "\nlayer Auxiliary"
+      },
+      {
         "from": 277,
-        "before": "group",
-        "after": "namespace"
+        "before": "grou",
+        "after": "names"
       },
       {
-        "from": 951,
+        "from": 282,
         "before": "",
-        "after": "\ngroup Piece_geometry = Piece::*"
+        "after": "ace"
       },
       {
-        "from": 952,
-        "before": "group",
-        "after": "namespace"
-      },
-      {
-        "from": 1098,
+        "from": 345,
         "before": "",
-        "after": "\ngroup Control_geometry = Control::*"
+        "after": "in Auxiliary "
       },
       {
-        "from": 1099,
-        "before": "group",
-        "after": "namespace"
+        "from": 385,
+        "before": ", visible: false",
+        "after": ""
       },
       {
-        "from": 1208,
-        "before": "Piece",
-        "after": "Piece_geometry"
+        "from": 412,
+        "before": "",
+        "after": " in Auxiliary"
       },
       {
-        "from": 1291,
-        "before": "Control",
-        "after": "Control_geometry"
+        "from": 508,
+        "before": "se, visible: fal",
+        "after": ""
+      },
+      {
+        "from": 716,
+        "before": "",
+        "after": "in Auxiliary "
+      },
+      {
+        "from": 757,
+        "before": ", visible: false",
+        "after": ""
+      },
+      {
+        "from": 786,
+        "before": "",
+        "after": " in Auxiliary"
+      },
+      {
+        "from": 857,
+        "before": ", visible: false",
+        "after": ""
+      },
+      {
+        "from": 933,
+        "before": ", visible: true",
+        "after": ""
+      },
+      {
+        "from": 957,
+        "before": "",
+        "after": " Piece_geometry = Piece::*\nnamespace"
+      },
+      {
+        "from": 1105,
+        "before": "",
+        "after": "Control_geometry = Control::*\nnamespace "
+      },
+      {
+        "from": 1213,
+        "before": "",
+        "after": "_geometry"
+      },
+      {
+        "from": 1298,
+        "before": "",
+        "after": "_geometry"
       }
     ]
   },
   "cde8775f2e92caef6aaa653bee2c57460233df08757ac311baaec51a0b74b7db": {
     "beforeSha256": "cde8775f2e92caef6aaa653bee2c57460233df08757ac311baaec51a0b74b7db",
-    "activeSha256": "85e471d33f18f0e620c76dcaefed2d8dfa0844a3160eeff9aaec6310b00a0922",
+    "activeSha256": "9d98dc81cab3efb5b13da0c5f9917522a7cdcf291df667f1081b1fd3f95a6125",
     "edits": [
       {
+        "from": 5,
+        "before": "",
+        "after": "\nlayer Auxiliary"
+      },
+      {
         "from": 277,
-        "before": "group",
-        "after": "namespace"
+        "before": "grou",
+        "after": "names"
       },
       {
-        "from": 969,
+        "from": 282,
         "before": "",
-        "after": "\ngroup Piece_geometry = Piece::*"
+        "after": "ace"
       },
       {
-        "from": 970,
-        "before": "group",
-        "after": "namespace"
-      },
-      {
-        "from": 1116,
+        "from": 345,
         "before": "",
-        "after": "\ngroup Control_geometry = Control::*"
+        "after": "in Auxiliary "
       },
       {
-        "from": 1117,
-        "before": "group",
-        "after": "namespace"
+        "from": 385,
+        "before": ", visible: false",
+        "after": ""
       },
       {
-        "from": 1226,
-        "before": "Piece",
-        "after": "Piece_geometry"
+        "from": 414,
+        "before": "",
+        "after": " in Auxiliary"
       },
       {
-        "from": 1309,
-        "before": "Control",
-        "after": "Control_geometry"
+        "from": 528,
+        "before": ", visible: false",
+        "after": ""
+      },
+      {
+        "from": 734,
+        "before": "",
+        "after": "in Auxiliary "
+      },
+      {
+        "from": 775,
+        "before": ", visible: false",
+        "after": ""
+      },
+      {
+        "from": 804,
+        "before": "",
+        "after": " in Auxiliary"
+      },
+      {
+        "from": 875,
+        "before": ", visible: false",
+        "after": ""
+      },
+      {
+        "from": 951,
+        "before": ", visible: true",
+        "after": ""
+      },
+      {
+        "from": 975,
+        "before": "",
+        "after": " Piece_geometry = Piece::*\nnamespace"
+      },
+      {
+        "from": 1123,
+        "before": "",
+        "after": "Control_geometry = Control::*\nnamespace "
+      },
+      {
+        "from": 1231,
+        "before": "",
+        "after": "_geometry"
+      },
+      {
+        "from": 1316,
+        "before": "",
+        "after": "_geometry"
       }
     ]
   },
@@ -814,42 +1209,112 @@
   },
   "46f2fa61042e4276f2d922e3e803a4f934cff5e4baf1a81ceea0904ed1490e01": {
     "beforeSha256": "46f2fa61042e4276f2d922e3e803a4f934cff5e4baf1a81ceea0904ed1490e01",
-    "activeSha256": "833224f810efdb6c9ca6a5e5cd85890d20bee54ce8d0a7c83636de5df8dac1e1",
+    "activeSha256": "7545d2440ba096cd3b9bac5d46e7354d763f7fb54c5d70da399c0065b3b61f94",
     "edits": [
       {
+        "from": 5,
+        "before": "",
+        "after": "\nlayer Auxiliary"
+      },
+      {
         "from": 277,
-        "before": "group",
-        "after": "namespace"
+        "before": "grou",
+        "after": "names"
       },
       {
-        "from": 1201,
+        "from": 282,
         "before": "",
-        "after": "\ngroup Piece_geometry = Piece::*"
+        "after": "ace"
       },
       {
-        "from": 1202,
-        "before": "group",
-        "after": "namespace"
-      },
-      {
-        "from": 1348,
+        "from": 345,
         "before": "",
-        "after": "\ngroup Control_geometry = Control::*"
+        "after": "in Auxiliary "
       },
       {
-        "from": 1349,
-        "before": "group",
-        "after": "namespace"
+        "from": 385,
+        "before": ", visible: false",
+        "after": ""
       },
       {
-        "from": 1458,
-        "before": "Piece",
-        "after": "Piece_geometry"
+        "from": 412,
+        "before": "",
+        "after": " in Auxiliary"
       },
       {
-        "from": 1541,
-        "before": "Control",
-        "after": "Control_geometry"
+        "from": 508,
+        "before": "se, visible: fal",
+        "after": ""
+      },
+      {
+        "from": 716,
+        "before": "",
+        "after": "in Auxiliary "
+      },
+      {
+        "from": 757,
+        "before": ", visible: false",
+        "after": ""
+      },
+      {
+        "from": 786,
+        "before": "",
+        "after": " in Auxiliary"
+      },
+      {
+        "from": 857,
+        "before": ", visible: false",
+        "after": ""
+      },
+      {
+        "from": 933,
+        "before": ", visible: true",
+        "after": ""
+      },
+      {
+        "from": 965,
+        "before": "",
+        "after": " in Auxiliary"
+      },
+      {
+        "from": 1007,
+        "before": ", visible: false",
+        "after": ""
+      },
+      {
+        "from": 1036,
+        "before": "",
+        "after": " in Auxiliary"
+      },
+      {
+        "from": 1107,
+        "before": ", visible: false",
+        "after": ""
+      },
+      {
+        "from": 1183,
+        "before": ", visible: true",
+        "after": ""
+      },
+      {
+        "from": 1207,
+        "before": "",
+        "after": " Piece_geometry = Piece::*\nnamespace"
+      },
+      {
+        "from": 1355,
+        "before": "",
+        "after": "Control_geometry = Control::*\nnamespace "
+      },
+      {
+        "from": 1463,
+        "before": "",
+        "after": "_geometry"
+      },
+      {
+        "from": 1548,
+        "before": "",
+        "after": "_geometry"
       }
     ]
   },
@@ -974,42 +1439,87 @@
   },
   "1ec26f00bf29b990996c8c29c66b599c8437b8dd4e8c377a100c40ca8a5e064a": {
     "beforeSha256": "1ec26f00bf29b990996c8c29c66b599c8437b8dd4e8c377a100c40ca8a5e064a",
-    "activeSha256": "d7372de03cbdd2046b9d3c343d658c0458493fabd2458d3dd9dfe081275bc4ad",
+    "activeSha256": "ea41c83c92afa1094c45d52143a6897b5e891ea579daf5187f7c5d786d0dc0f1",
     "edits": [
       {
+        "from": 5,
+        "before": "",
+        "after": "\nlayer Auxiliary"
+      },
+      {
         "from": 277,
-        "before": "group",
-        "after": "namespace"
+        "before": "grou",
+        "after": "names"
       },
       {
-        "from": 952,
+        "from": 282,
         "before": "",
-        "after": "\ngroup Piece_geometry = Piece::*"
+        "after": "ace"
       },
       {
-        "from": 953,
-        "before": "group",
-        "after": "namespace"
-      },
-      {
-        "from": 1099,
+        "from": 345,
         "before": "",
-        "after": "\ngroup Control_geometry = Control::*"
+        "after": "in Auxiliary "
       },
       {
-        "from": 1100,
-        "before": "group",
-        "after": "namespace"
+        "from": 385,
+        "before": ", visible: false",
+        "after": ""
       },
       {
-        "from": 1209,
-        "before": "Piece",
-        "after": "Piece_geometry"
+        "from": 412,
+        "before": "",
+        "after": " in Auxiliary"
       },
       {
-        "from": 1292,
-        "before": "Control",
-        "after": "Control_geometry"
+        "from": 508,
+        "before": "se, visible: fal",
+        "after": ""
+      },
+      {
+        "from": 716,
+        "before": "",
+        "after": "in Auxiliary "
+      },
+      {
+        "from": 758,
+        "before": ", visible: false",
+        "after": ""
+      },
+      {
+        "from": 787,
+        "before": "",
+        "after": " in Auxiliary"
+      },
+      {
+        "from": 858,
+        "before": ", visible: false",
+        "after": ""
+      },
+      {
+        "from": 934,
+        "before": ", visible: true",
+        "after": ""
+      },
+      {
+        "from": 958,
+        "before": "",
+        "after": " Piece_geometry = Piece::*\nnamespace"
+      },
+      {
+        "from": 1106,
+        "before": "",
+        "after": "Control_geometry = Control::*\nnamespace "
+      },
+      {
+        "from": 1214,
+        "before": "",
+        "after": "_geometry"
+      },
+      {
+        "from": 1299,
+        "before": "",
+        "after": "_geometry"
       }
     ]
   },
@@ -1138,42 +1648,112 @@
   },
   "7e1de4d07b478d26363f68698432cdcebb3d08ebeaff85c400114f7238b94540": {
     "beforeSha256": "7e1de4d07b478d26363f68698432cdcebb3d08ebeaff85c400114f7238b94540",
-    "activeSha256": "161ec073ebce416422202b2dd2c7728a20564905f0559b9fa58abc488a9eebb1",
+    "activeSha256": "a81018a369291cdc0aeac36903d97ee84f5def5d917a27a9eef8e46211ea3dca",
     "edits": [
       {
+        "from": 5,
+        "before": "",
+        "after": "\nlayer Auxiliary"
+      },
+      {
         "from": 303,
-        "before": "group",
-        "after": "namespace"
+        "before": "grou",
+        "after": "names"
       },
       {
-        "from": 1257,
+        "from": 308,
         "before": "",
-        "after": "\ngroup Piece_geometry = Piece::*"
+        "after": "ace"
       },
       {
-        "from": 1258,
-        "before": "group",
-        "after": "namespace"
-      },
-      {
-        "from": 1404,
+        "from": 371,
         "before": "",
-        "after": "\ngroup Control_geometry = Control::*"
+        "after": "in Auxiliary "
       },
       {
-        "from": 1405,
-        "before": "group",
-        "after": "namespace"
+        "from": 411,
+        "before": ", visible: false",
+        "after": ""
       },
       {
-        "from": 1514,
-        "before": "Piece",
-        "after": "Piece_geometry"
+        "from": 438,
+        "before": "",
+        "after": " in Auxiliary"
       },
       {
-        "from": 1597,
-        "before": "Control",
-        "after": "Control_geometry"
+        "from": 534,
+        "before": "se, visible: fal",
+        "after": ""
+      },
+      {
+        "from": 750,
+        "before": "",
+        "after": "in Auxiliary "
+      },
+      {
+        "from": 790,
+        "before": ", visible: false",
+        "after": ""
+      },
+      {
+        "from": 819,
+        "before": "",
+        "after": " in Auxiliary"
+      },
+      {
+        "from": 890,
+        "before": ", visible: false",
+        "after": ""
+      },
+      {
+        "from": 978,
+        "before": ", visible: true",
+        "after": ""
+      },
+      {
+        "from": 1010,
+        "before": "",
+        "after": " in Auxiliary"
+      },
+      {
+        "from": 1051,
+        "before": ", visible: false",
+        "after": ""
+      },
+      {
+        "from": 1080,
+        "before": "",
+        "after": " in Auxiliary"
+      },
+      {
+        "from": 1151,
+        "before": ", visible: false",
+        "after": ""
+      },
+      {
+        "from": 1239,
+        "before": ", visible: true",
+        "after": ""
+      },
+      {
+        "from": 1263,
+        "before": "",
+        "after": " Piece_geometry = Piece::*\nnamespace"
+      },
+      {
+        "from": 1411,
+        "before": "",
+        "after": "Control_geometry = Control::*\nnamespace "
+      },
+      {
+        "from": 1519,
+        "before": "",
+        "after": "_geometry"
+      },
+      {
+        "from": 1604,
+        "before": "",
+        "after": "_geometry"
       }
     ]
   },
@@ -1598,83 +2178,198 @@
   },
   "14f7b15b93173d2587973113ace5555fd47b2c1eb961bfee3523241e08ceb6c8": {
     "beforeSha256": "14f7b15b93173d2587973113ace5555fd47b2c1eb961bfee3523241e08ceb6c8",
-    "activeSha256": "d779154b8b3d5e013830596d8c28140398026acc8558e600b744f0a774408a97",
+    "activeSha256": "1b6ed571e502f0d7568c5c2d2f282195cbc4cc35f7ac1dcb811d9149251e3154",
     "edits": [
       {
+        "from": 5,
+        "before": "",
+        "after": "\nlayer Auxiliary"
+      },
+      {
         "from": 303,
-        "before": "group",
-        "after": "namespace"
+        "before": "grou",
+        "after": "names"
       },
       {
-        "from": 1257,
+        "from": 308,
         "before": "",
-        "after": "\ngroup Piece_geometry = Piece::*"
+        "after": "ace"
       },
       {
-        "from": 1258,
-        "before": "group",
-        "after": "namespace"
-      },
-      {
-        "from": 1404,
+        "from": 371,
         "before": "",
-        "after": "\ngroup Control_geometry = Control::*"
+        "after": "in Auxiliary "
       },
       {
-        "from": 1405,
-        "before": "group",
-        "after": "namespace"
+        "from": 411,
+        "before": ", visible: false",
+        "after": ""
       },
       {
-        "from": 1514,
-        "before": "Piece",
-        "after": "Piece_geometry"
+        "from": 438,
+        "before": "",
+        "after": " in Auxiliary"
       },
       {
-        "from": 1597,
-        "before": "Control",
-        "after": "Control_geometry"
+        "from": 534,
+        "before": "se, visible: fal",
+        "after": ""
+      },
+      {
+        "from": 750,
+        "before": "",
+        "after": "in Auxiliary "
+      },
+      {
+        "from": 790,
+        "before": ", visible: false",
+        "after": ""
+      },
+      {
+        "from": 819,
+        "before": "",
+        "after": " in Auxiliary"
+      },
+      {
+        "from": 890,
+        "before": ", visible: false",
+        "after": ""
+      },
+      {
+        "from": 978,
+        "before": ", visible: true",
+        "after": ""
+      },
+      {
+        "from": 1010,
+        "before": "",
+        "after": " in Auxiliary"
+      },
+      {
+        "from": 1051,
+        "before": ", visible: false",
+        "after": ""
+      },
+      {
+        "from": 1080,
+        "before": "",
+        "after": " in Auxiliary"
+      },
+      {
+        "from": 1151,
+        "before": ", visible: false",
+        "after": ""
+      },
+      {
+        "from": 1239,
+        "before": ", visible: true",
+        "after": ""
+      },
+      {
+        "from": 1263,
+        "before": "",
+        "after": " Piece_geometry = Piece::*\nnamespace"
+      },
+      {
+        "from": 1411,
+        "before": "",
+        "after": "Control_geometry = Control::*\nnamespace "
+      },
+      {
+        "from": 1519,
+        "before": "",
+        "after": "_geometry"
+      },
+      {
+        "from": 1604,
+        "before": "",
+        "after": "_geometry"
       }
     ]
   },
   "80f7ab749636b4203f0f758cfc3bda7c1de0245ba9a7e0a50e30af2cef3ce7ec": {
     "beforeSha256": "80f7ab749636b4203f0f758cfc3bda7c1de0245ba9a7e0a50e30af2cef3ce7ec",
-    "activeSha256": "7c3b52d05dd4b5fcca7932264813dc6ce03a495c98a23b7d2421b2f787718667",
+    "activeSha256": "18b93958f6641f753c94082df302e1f9cb6a36471ad92c01f2abef2aa1258078",
     "edits": [
       {
+        "from": 5,
+        "before": "",
+        "after": "\nlayer Auxiliary"
+      },
+      {
         "from": 277,
-        "before": "group",
-        "after": "namespace"
+        "before": "grou",
+        "after": "names"
       },
       {
-        "from": 951,
+        "from": 282,
         "before": "",
-        "after": "\ngroup Piece_geometry = Piece::*"
+        "after": "ace"
       },
       {
-        "from": 952,
-        "before": "group",
-        "after": "namespace"
-      },
-      {
-        "from": 1098,
+        "from": 345,
         "before": "",
-        "after": "\ngroup Control_geometry = Control::*"
+        "after": "in Auxiliary "
       },
       {
-        "from": 1099,
-        "before": "group",
-        "after": "namespace"
+        "from": 385,
+        "before": ", visible: false",
+        "after": ""
       },
       {
-        "from": 1208,
-        "before": "Piece",
-        "after": "Piece_geometry"
+        "from": 412,
+        "before": "",
+        "after": " in Auxiliary"
       },
       {
-        "from": 1291,
-        "before": "Control",
-        "after": "Control_geometry"
+        "from": 508,
+        "before": "se, visible: fal",
+        "after": ""
+      },
+      {
+        "from": 716,
+        "before": "",
+        "after": "in Auxiliary "
+      },
+      {
+        "from": 757,
+        "before": ", visible: false",
+        "after": ""
+      },
+      {
+        "from": 786,
+        "before": "",
+        "after": " in Auxiliary"
+      },
+      {
+        "from": 857,
+        "before": ", visible: false",
+        "after": ""
+      },
+      {
+        "from": 933,
+        "before": ", visible: true",
+        "after": ""
+      },
+      {
+        "from": 957,
+        "before": "",
+        "after": " Piece_geometry = Piece::*\nnamespace"
+      },
+      {
+        "from": 1105,
+        "before": "",
+        "after": "Control_geometry = Control::*\nnamespace "
+      },
+      {
+        "from": 1213,
+        "before": "",
+        "after": "_geometry"
+      },
+      {
+        "from": 1298,
+        "before": "",
+        "after": "_geometry"
       }
     ]
   },
@@ -2037,42 +2732,142 @@
   },
   "fff60ec4e982bf4678d462b7b38c76f54784d3c5d579cf0a22ee0d00cb568a73": {
     "beforeSha256": "fff60ec4e982bf4678d462b7b38c76f54784d3c5d579cf0a22ee0d00cb568a73",
-    "activeSha256": "8bc3a8f3277498fae8e55e8428163d5a4a49544d182c5efab51222f83acf275f",
+    "activeSha256": "f42bab0f55bbf549ecb044f5d7a77475009f4a7316fbc955020228372085c128",
     "edits": [
       {
+        "from": 5,
+        "before": "",
+        "after": "\nlayer Auxiliary"
+      },
+      {
         "from": 277,
-        "before": "group",
-        "after": "namespace"
+        "before": "grou",
+        "after": "names"
       },
       {
-        "from": 1427,
+        "from": 282,
         "before": "",
-        "after": "\ngroup Piece_geometry = Piece::*"
+        "after": "ace"
       },
       {
-        "from": 1428,
-        "before": "group",
-        "after": "namespace"
-      },
-      {
-        "from": 1574,
+        "from": 345,
         "before": "",
-        "after": "\ngroup Control_geometry = Control::*"
+        "after": "in Auxiliary "
       },
       {
-        "from": 1575,
-        "before": "group",
-        "after": "namespace"
+        "from": 385,
+        "before": ", visible: false",
+        "after": ""
       },
       {
-        "from": 1684,
-        "before": "Piece",
-        "after": "Piece_geometry"
+        "from": 412,
+        "before": "",
+        "after": " in Auxiliary"
       },
       {
-        "from": 1767,
-        "before": "Control",
-        "after": "Control_geometry"
+        "from": 510,
+        "before": ", visible: false",
+        "after": ""
+      },
+      {
+        "from": 539,
+        "before": "",
+        "after": " in Auxiliary"
+      },
+      {
+        "from": 583,
+        "before": ", visible: false",
+        "after": ""
+      },
+      {
+        "from": 610,
+        "before": "",
+        "after": " in Auxiliary"
+      },
+      {
+        "from": 653,
+        "before": ", visible: false",
+        "after": ""
+      },
+      {
+        "from": 681,
+        "before": "",
+        "after": " in Auxiliary"
+      },
+      {
+        "from": 720,
+        "before": ", visible: false",
+        "after": ""
+      },
+      {
+        "from": 942,
+        "before": "",
+        "after": "in Auxiliary "
+      },
+      {
+        "from": 983,
+        "before": ", visible: false",
+        "after": ""
+      },
+      {
+        "from": 1012,
+        "before": "",
+        "after": " in Auxiliary"
+      },
+      {
+        "from": 1083,
+        "before": ", visible: false",
+        "after": ""
+      },
+      {
+        "from": 1159,
+        "before": ", visible: true",
+        "after": ""
+      },
+      {
+        "from": 1191,
+        "before": "",
+        "after": " in Auxiliary"
+      },
+      {
+        "from": 1233,
+        "before": ", visible: false",
+        "after": ""
+      },
+      {
+        "from": 1262,
+        "before": "",
+        "after": " in Auxiliary"
+      },
+      {
+        "from": 1333,
+        "before": ", visible: false",
+        "after": ""
+      },
+      {
+        "from": 1409,
+        "before": ", visible: true",
+        "after": ""
+      },
+      {
+        "from": 1433,
+        "before": "",
+        "after": " Piece_geometry = Piece::*\nnamespace"
+      },
+      {
+        "from": 1581,
+        "before": "",
+        "after": "Control_geometry = Control::*\nnamespace "
+      },
+      {
+        "from": 1689,
+        "before": "",
+        "after": "_geometry"
+      },
+      {
+        "from": 1774,
+        "before": "",
+        "after": "_geometry"
       }
     ]
   },
@@ -2181,42 +2976,87 @@
   },
   "9520123fcde40f7042cd63e27e1e266c5ae1cfd6f89939f289cdf9d7c8529f6d": {
     "beforeSha256": "9520123fcde40f7042cd63e27e1e266c5ae1cfd6f89939f289cdf9d7c8529f6d",
-    "activeSha256": "110ff35392c6fbeac0134ab15919a52b6c73e53ca87129424456e4b035434239",
+    "activeSha256": "9c5a7d1034c5b73edcbfc10fd8bbbb5ef3da1b156ab78e0af21c963bf4662dd0",
     "edits": [
       {
+        "from": 5,
+        "before": "",
+        "after": "\nlayer Auxiliary"
+      },
+      {
         "from": 277,
-        "before": "group",
-        "after": "namespace"
+        "before": "grou",
+        "after": "names"
       },
       {
-        "from": 951,
+        "from": 282,
         "before": "",
-        "after": "\ngroup Piece_geometry = Piece::*"
+        "after": "ace"
       },
       {
-        "from": 952,
-        "before": "group",
-        "after": "namespace"
-      },
-      {
-        "from": 1098,
+        "from": 345,
         "before": "",
-        "after": "\ngroup Control_geometry = Control::*"
+        "after": "in Auxiliary "
       },
       {
-        "from": 1099,
-        "before": "group",
-        "after": "namespace"
+        "from": 385,
+        "before": ", visible: false",
+        "after": ""
       },
       {
-        "from": 1208,
-        "before": "Piece",
-        "after": "Piece_geometry"
+        "from": 412,
+        "before": "",
+        "after": " in Auxiliary"
       },
       {
-        "from": 1296,
-        "before": "Control",
-        "after": "Control_geometry"
+        "from": 508,
+        "before": "se, visible: fal",
+        "after": ""
+      },
+      {
+        "from": 716,
+        "before": "",
+        "after": "in Auxiliary "
+      },
+      {
+        "from": 757,
+        "before": ", visible: false",
+        "after": ""
+      },
+      {
+        "from": 786,
+        "before": "",
+        "after": " in Auxiliary"
+      },
+      {
+        "from": 857,
+        "before": ", visible: false",
+        "after": ""
+      },
+      {
+        "from": 933,
+        "before": ", visible: true",
+        "after": ""
+      },
+      {
+        "from": 957,
+        "before": "",
+        "after": " Piece_geometry = Piece::*\nnamespace"
+      },
+      {
+        "from": 1105,
+        "before": "",
+        "after": "Control_geometry = Control::*\nnamespace "
+      },
+      {
+        "from": 1213,
+        "before": "",
+        "after": "_geometry"
+      },
+      {
+        "from": 1303,
+        "before": "",
+        "after": "_geometry"
       }
     ]
   },
@@ -2327,42 +3167,87 @@
   },
   "5be21dc3fc9a3110d36482a99178d9eb219ea5a0000fd6fd6b8463c450729ccf": {
     "beforeSha256": "5be21dc3fc9a3110d36482a99178d9eb219ea5a0000fd6fd6b8463c450729ccf",
-    "activeSha256": "4d026069bcab1db48f1f3de4863b4c743a55aa6ce825d9084090190827b534b1",
+    "activeSha256": "441eba01e1439ff31fea0a58c836b93be6c764c85d5e615aa4104d1d45d5aada",
     "edits": [
       {
+        "from": 5,
+        "before": "",
+        "after": "\nlayer Auxiliary"
+      },
+      {
         "from": 277,
-        "before": "group",
-        "after": "namespace"
+        "before": "grou",
+        "after": "names"
       },
       {
-        "from": 953,
+        "from": 282,
         "before": "",
-        "after": "\ngroup Piece_geometry = Piece::*"
+        "after": "ace"
       },
       {
-        "from": 954,
-        "before": "group",
-        "after": "namespace"
-      },
-      {
-        "from": 1100,
+        "from": 345,
         "before": "",
-        "after": "\ngroup Control_geometry = Control::*"
+        "after": "in Auxiliary "
       },
       {
-        "from": 1101,
-        "before": "group",
-        "after": "namespace"
+        "from": 385,
+        "before": ", visible: false",
+        "after": ""
       },
       {
-        "from": 1210,
-        "before": "Piece",
-        "after": "Piece_geometry"
+        "from": 412,
+        "before": "",
+        "after": " in Auxiliary"
       },
       {
-        "from": 1295,
-        "before": "Control",
-        "after": "Control_geometry"
+        "from": 508,
+        "before": "se, visible: fal",
+        "after": ""
+      },
+      {
+        "from": 716,
+        "before": "",
+        "after": "in Auxiliary "
+      },
+      {
+        "from": 758,
+        "before": ", visible: false",
+        "after": ""
+      },
+      {
+        "from": 787,
+        "before": "",
+        "after": " in Auxiliary"
+      },
+      {
+        "from": 859,
+        "before": ", visible: false",
+        "after": ""
+      },
+      {
+        "from": 935,
+        "before": ", visible: true",
+        "after": ""
+      },
+      {
+        "from": 959,
+        "before": "",
+        "after": " Piece_geometry = Piece::*\nnamespace"
+      },
+      {
+        "from": 1107,
+        "before": "",
+        "after": "Control_geometry = Control::*\nnamespace "
+      },
+      {
+        "from": 1215,
+        "before": "",
+        "after": "_geometry"
+      },
+      {
+        "from": 1302,
+        "before": "",
+        "after": "_geometry"
       }
     ]
   },
@@ -2389,42 +3274,87 @@
   },
   "9c0e9bd4be86ec324b774af2ba8f315cc3bd5e1023173cc21172c93c07ac40cd": {
     "beforeSha256": "9c0e9bd4be86ec324b774af2ba8f315cc3bd5e1023173cc21172c93c07ac40cd",
-    "activeSha256": "1280d58c22d6d70f30c21867ee1cada550e0dd3aeb4f1e1629feb5f388e5d963",
+    "activeSha256": "0a72c787b5d3352ef5dd4ba141ee98e6f9e74d5a828b0a8b2c59328f7baec6b6",
     "edits": [
       {
+        "from": 5,
+        "before": "",
+        "after": "\nlayer Auxiliary"
+      },
+      {
         "from": 278,
-        "before": "group",
-        "after": "namespace"
+        "before": "grou",
+        "after": "names"
       },
       {
-        "from": 952,
+        "from": 283,
         "before": "",
-        "after": "\ngroup Piece_geometry = Piece::*"
+        "after": "ace"
       },
       {
-        "from": 953,
-        "before": "group",
-        "after": "namespace"
-      },
-      {
-        "from": 1099,
+        "from": 346,
         "before": "",
-        "after": "\ngroup Control_geometry = Control::*"
+        "after": "in Auxiliary "
       },
       {
-        "from": 1100,
-        "before": "group",
-        "after": "namespace"
+        "from": 386,
+        "before": ", visible: false",
+        "after": ""
       },
       {
-        "from": 1209,
-        "before": "Piece",
-        "after": "Piece_geometry"
+        "from": 413,
+        "before": "",
+        "after": " in Auxiliary"
       },
       {
-        "from": 1292,
-        "before": "Control",
-        "after": "Control_geometry"
+        "from": 509,
+        "before": "se, visible: fal",
+        "after": ""
+      },
+      {
+        "from": 717,
+        "before": "",
+        "after": "in Auxiliary "
+      },
+      {
+        "from": 758,
+        "before": ", visible: false",
+        "after": ""
+      },
+      {
+        "from": 787,
+        "before": "",
+        "after": " in Auxiliary"
+      },
+      {
+        "from": 858,
+        "before": ", visible: false",
+        "after": ""
+      },
+      {
+        "from": 934,
+        "before": ", visible: true",
+        "after": ""
+      },
+      {
+        "from": 958,
+        "before": "",
+        "after": " Piece_geometry = Piece::*\nnamespace"
+      },
+      {
+        "from": 1106,
+        "before": "",
+        "after": "Control_geometry = Control::*\nnamespace "
+      },
+      {
+        "from": 1214,
+        "before": "",
+        "after": "_geometry"
+      },
+      {
+        "from": 1299,
+        "before": "",
+        "after": "_geometry"
       }
     ]
   },
@@ -2441,42 +3371,87 @@
   },
   "2a943a80263c25028c904896320e97c043f5dcb7239effb2e84a8679746cd843": {
     "beforeSha256": "2a943a80263c25028c904896320e97c043f5dcb7239effb2e84a8679746cd843",
-    "activeSha256": "dcc56f43777adf71dc646aa5336e7e29966c844931365e812ec375832e7adb07",
+    "activeSha256": "70deae3c324b698f1c92dff63664cb8d305c916abd2d085749d94c17a11322d6",
     "edits": [
       {
+        "from": 5,
+        "before": "",
+        "after": "\nlayer Auxiliary"
+      },
+      {
         "from": 277,
-        "before": "group",
-        "after": "namespace"
+        "before": "grou",
+        "after": "names"
       },
       {
-        "from": 951,
+        "from": 282,
         "before": "",
-        "after": "\ngroup Piece_geometry = Piece::*"
+        "after": "ace"
       },
       {
-        "from": 952,
-        "before": "group",
-        "after": "namespace"
-      },
-      {
-        "from": 1098,
+        "from": 345,
         "before": "",
-        "after": "\ngroup Control_geometry = Control::*"
+        "after": "in Auxiliary "
       },
       {
-        "from": 1099,
-        "before": "group",
-        "after": "namespace"
+        "from": 385,
+        "before": ", visible: false",
+        "after": ""
       },
       {
-        "from": 1208,
-        "before": "Piece",
-        "after": "Piece_geometry"
+        "from": 412,
+        "before": "",
+        "after": " in Auxiliary"
       },
       {
-        "from": 1291,
-        "before": "Control",
-        "after": "Control_geometry"
+        "from": 508,
+        "before": "se, visible: fal",
+        "after": ""
+      },
+      {
+        "from": 716,
+        "before": "",
+        "after": "in Auxiliary "
+      },
+      {
+        "from": 757,
+        "before": ", visible: false",
+        "after": ""
+      },
+      {
+        "from": 786,
+        "before": "",
+        "after": " in Auxiliary"
+      },
+      {
+        "from": 857,
+        "before": ", visible: false",
+        "after": ""
+      },
+      {
+        "from": 933,
+        "before": ", visible: true",
+        "after": ""
+      },
+      {
+        "from": 957,
+        "before": "",
+        "after": " Piece_geometry = Piece::*\nnamespace"
+      },
+      {
+        "from": 1105,
+        "before": "",
+        "after": "Control_geometry = Control::*\nnamespace "
+      },
+      {
+        "from": 1213,
+        "before": "",
+        "after": "_geometry"
+      },
+      {
+        "from": 1298,
+        "before": "",
+        "after": "_geometry"
       }
     ]
   },
@@ -2660,42 +3635,87 @@
   },
   "9fa71ab19025c605cd0d8c5a0e3e23a0a9a36ad1126e82a9a32b7a3f19a79dac": {
     "beforeSha256": "9fa71ab19025c605cd0d8c5a0e3e23a0a9a36ad1126e82a9a32b7a3f19a79dac",
-    "activeSha256": "36e45cfcfa0ccf82a9a316e61162fb4b6364dfec1fe02ebd38822de557656e81",
+    "activeSha256": "505f9c4aa449811e4694376c746954b9487aacd26bdf1d8e8a2ea29e46388d1d",
     "edits": [
       {
+        "from": 5,
+        "before": "",
+        "after": "\nlayer Auxiliary"
+      },
+      {
         "from": 277,
-        "before": "group",
-        "after": "namespace"
+        "before": "grou",
+        "after": "names"
       },
       {
-        "from": 961,
+        "from": 282,
         "before": "",
-        "after": "\ngroup Piece_geometry = Piece::*"
+        "after": "ace"
       },
       {
-        "from": 962,
-        "before": "group",
-        "after": "namespace"
-      },
-      {
-        "from": 1108,
+        "from": 345,
         "before": "",
-        "after": "\ngroup Control_geometry = Control::*"
+        "after": "in Auxiliary "
       },
       {
-        "from": 1109,
-        "before": "group",
-        "after": "namespace"
+        "from": 385,
+        "before": ", visible: false",
+        "after": ""
       },
       {
-        "from": 1218,
-        "before": "Piece",
-        "after": "Piece_geometry"
+        "from": 412,
+        "before": "",
+        "after": " in Auxiliary"
       },
       {
-        "from": 1301,
-        "before": "Control",
-        "after": "Control_geometry"
+        "from": 508,
+        "before": "se, visible: fal",
+        "after": ""
+      },
+      {
+        "from": 716,
+        "before": "",
+        "after": "in Auxiliary "
+      },
+      {
+        "from": 767,
+        "before": ", visible: false",
+        "after": ""
+      },
+      {
+        "from": 796,
+        "before": "",
+        "after": " in Auxiliary"
+      },
+      {
+        "from": 867,
+        "before": ", visible: false",
+        "after": ""
+      },
+      {
+        "from": 943,
+        "before": ", visible: true",
+        "after": ""
+      },
+      {
+        "from": 967,
+        "before": "",
+        "after": " Piece_geometry = Piece::*\nnamespace"
+      },
+      {
+        "from": 1115,
+        "before": "",
+        "after": "Control_geometry = Control::*\nnamespace "
+      },
+      {
+        "from": 1223,
+        "before": "",
+        "after": "_geometry"
+      },
+      {
+        "from": 1308,
+        "before": "",
+        "after": "_geometry"
       }
     ]
   },
@@ -2795,83 +3815,173 @@
   },
   "c58f9d1a6e65f38a1eae2daeeb09420fe23ca6cd6d25b212e3fc33d2663a6c93": {
     "beforeSha256": "c58f9d1a6e65f38a1eae2daeeb09420fe23ca6cd6d25b212e3fc33d2663a6c93",
-    "activeSha256": "46514250920871a0e8c6880216d3f7c9d9ed871d477b5bad46460acda56eea6e",
+    "activeSha256": "005ffd449dcae6907877d934697be48b10e01dc54373610d73b08c9d7aecd452",
     "edits": [
       {
+        "from": 5,
+        "before": "",
+        "after": "\nlayer Auxiliary"
+      },
+      {
         "from": 277,
-        "before": "group",
-        "after": "namespace"
+        "before": "grou",
+        "after": "names"
       },
       {
-        "from": 969,
+        "from": 282,
         "before": "",
-        "after": "\ngroup Piece_geometry = Piece::*"
+        "after": "ace"
       },
       {
-        "from": 970,
-        "before": "group",
-        "after": "namespace"
-      },
-      {
-        "from": 1116,
+        "from": 345,
         "before": "",
-        "after": "\ngroup Control_geometry = Control::*"
+        "after": "in Auxiliary "
       },
       {
-        "from": 1117,
-        "before": "group",
-        "after": "namespace"
+        "from": 385,
+        "before": ", visible: false",
+        "after": ""
       },
       {
-        "from": 1226,
-        "before": "Piece",
-        "after": "Piece_geometry"
+        "from": 414,
+        "before": "",
+        "after": " in Auxiliary"
       },
       {
-        "from": 1309,
-        "before": "Control",
-        "after": "Control_geometry"
+        "from": 528,
+        "before": ", visible: false",
+        "after": ""
+      },
+      {
+        "from": 734,
+        "before": "",
+        "after": "in Auxiliary "
+      },
+      {
+        "from": 775,
+        "before": ", visible: false",
+        "after": ""
+      },
+      {
+        "from": 804,
+        "before": "",
+        "after": " in Auxiliary"
+      },
+      {
+        "from": 875,
+        "before": ", visible: false",
+        "after": ""
+      },
+      {
+        "from": 951,
+        "before": ", visible: true",
+        "after": ""
+      },
+      {
+        "from": 975,
+        "before": "",
+        "after": " Piece_geometry = Piece::*\nnamespace"
+      },
+      {
+        "from": 1123,
+        "before": "",
+        "after": "Control_geometry = Control::*\nnamespace "
+      },
+      {
+        "from": 1231,
+        "before": "",
+        "after": "_geometry"
+      },
+      {
+        "from": 1316,
+        "before": "",
+        "after": "_geometry"
       }
     ]
   },
   "9649e3195de4bd817c4e07dd0672f970d2cd7d956d646c6194afc14f2267fcda": {
     "beforeSha256": "9649e3195de4bd817c4e07dd0672f970d2cd7d956d646c6194afc14f2267fcda",
-    "activeSha256": "9e01fc474ae0c80f5a3f766957256181b32fbf07ff235e67de23f8bede485a46",
+    "activeSha256": "baafe3f4ddc4a20d7780d761f686032602a5647f6cc9e628db21d5115ee1d9b4",
     "edits": [
       {
+        "from": 5,
+        "before": "",
+        "after": "\nlayer Auxiliary"
+      },
+      {
         "from": 277,
-        "before": "group",
-        "after": "namespace"
+        "before": "grou",
+        "after": "names"
       },
       {
-        "from": 961,
+        "from": 282,
         "before": "",
-        "after": "\ngroup Piece_geometry = Piece::*"
+        "after": "ace"
       },
       {
-        "from": 962,
-        "before": "group",
-        "after": "namespace"
-      },
-      {
-        "from": 1108,
+        "from": 345,
         "before": "",
-        "after": "\ngroup Control_geometry = Control::*"
+        "after": "in Auxiliary "
       },
       {
-        "from": 1109,
-        "before": "group",
-        "after": "namespace"
+        "from": 385,
+        "before": ", visible: false",
+        "after": ""
       },
       {
-        "from": 1218,
-        "before": "Piece",
-        "after": "Piece_geometry"
+        "from": 412,
+        "before": "",
+        "after": " in Auxiliary"
       },
       {
-        "from": 1301,
-        "before": "Control",
-        "after": "Control_geometry"
+        "from": 508,
+        "before": "se, visible: fal",
+        "after": ""
+      },
+      {
+        "from": 716,
+        "before": "",
+        "after": "in Auxiliary "
+      },
+      {
+        "from": 767,
+        "before": ", visible: false",
+        "after": ""
+      },
+      {
+        "from": 796,
+        "before": "",
+        "after": " in Auxiliary"
+      },
+      {
+        "from": 867,
+        "before": ", visible: false",
+        "after": ""
+      },
+      {
+        "from": 943,
+        "before": ", visible: true",
+        "after": ""
+      },
+      {
+        "from": 967,
+        "before": "",
+        "after": " Piece_geometry = Piece::*\nnamespace"
+      },
+      {
+        "from": 1115,
+        "before": "",
+        "after": "Control_geometry = Control::*\nnamespace "
+      },
+      {
+        "from": 1223,
+        "before": "",
+        "after": "_geometry"
+      },
+      {
+        "from": 1308,
+        "before": "",
+        "after": "_geometry"
       }
     ]
   },
@@ -3022,42 +4132,87 @@
   },
   "a7b88631fcdb324ac9f746a354632aaca22bf5adeb69917e809234aaac12a44f": {
     "beforeSha256": "a7b88631fcdb324ac9f746a354632aaca22bf5adeb69917e809234aaac12a44f",
-    "activeSha256": "500ea63e7e982ce4ec60ce86f73677233147591391d184c2967bd19cbc99c330",
+    "activeSha256": "7a609e43b258d70a80135de5bf48687f559e2c7bb3ff2747b953afe4fd037967",
     "edits": [
       {
+        "from": 5,
+        "before": "",
+        "after": "\nlayer Auxiliary"
+      },
+      {
         "from": 278,
-        "before": "group",
-        "after": "namespace"
+        "before": "grou",
+        "after": "names"
       },
       {
-        "from": 952,
+        "from": 283,
         "before": "",
-        "after": "\ngroup Piece_geometry = Piece::*"
+        "after": "ace"
       },
       {
-        "from": 953,
-        "before": "group",
-        "after": "namespace"
-      },
-      {
-        "from": 1099,
+        "from": 346,
         "before": "",
-        "after": "\ngroup Control_geometry = Control::*"
+        "after": "in Auxiliary "
       },
       {
-        "from": 1100,
-        "before": "group",
-        "after": "namespace"
+        "from": 386,
+        "before": ", visible: false",
+        "after": ""
       },
       {
-        "from": 1209,
-        "before": "Piece",
-        "after": "Piece_geometry"
+        "from": 413,
+        "before": "",
+        "after": " in Auxiliary"
       },
       {
-        "from": 1292,
-        "before": "Control",
-        "after": "Control_geometry"
+        "from": 509,
+        "before": "se, visible: fal",
+        "after": ""
+      },
+      {
+        "from": 717,
+        "before": "",
+        "after": "in Auxiliary "
+      },
+      {
+        "from": 758,
+        "before": ", visible: false",
+        "after": ""
+      },
+      {
+        "from": 787,
+        "before": "",
+        "after": " in Auxiliary"
+      },
+      {
+        "from": 858,
+        "before": ", visible: false",
+        "after": ""
+      },
+      {
+        "from": 934,
+        "before": ", visible: true",
+        "after": ""
+      },
+      {
+        "from": 958,
+        "before": "",
+        "after": " Piece_geometry = Piece::*\nnamespace"
+      },
+      {
+        "from": 1106,
+        "before": "",
+        "after": "Control_geometry = Control::*\nnamespace "
+      },
+      {
+        "from": 1214,
+        "before": "",
+        "after": "_geometry"
+      },
+      {
+        "from": 1299,
+        "before": "",
+        "after": "_geometry"
       }
     ]
   },
@@ -3110,42 +4265,142 @@
   },
   "422ae1b24346dc52a80f3b0c6167bc91cdd5b2dbef21c5d2b3a577846ca6103d": {
     "beforeSha256": "422ae1b24346dc52a80f3b0c6167bc91cdd5b2dbef21c5d2b3a577846ca6103d",
-    "activeSha256": "3b7788de1a2c1a108816c15510081389c12acf2b334fb6b6059a23b6f2a617ca",
+    "activeSha256": "54f635af77fc7ca2f4bd51ae67a7aff3fcb165561ae1e8b741d8102dd22410e0",
     "edits": [
       {
+        "from": 5,
+        "before": "",
+        "after": "\nlayer Auxiliary"
+      },
+      {
         "from": 277,
-        "before": "group",
-        "after": "namespace"
+        "before": "grou",
+        "after": "names"
       },
       {
-        "from": 1424,
+        "from": 282,
         "before": "",
-        "after": "\ngroup Piece_geometry = Piece::*"
+        "after": "ace"
       },
       {
-        "from": 1425,
-        "before": "group",
-        "after": "namespace"
-      },
-      {
-        "from": 1571,
+        "from": 345,
         "before": "",
-        "after": "\ngroup Control_geometry = Control::*"
+        "after": "in Auxiliary "
       },
       {
-        "from": 1572,
-        "before": "group",
-        "after": "namespace"
+        "from": 385,
+        "before": ", visible: false",
+        "after": ""
       },
       {
-        "from": 1681,
-        "before": "Piece",
-        "after": "Piece_geometry"
+        "from": 412,
+        "before": "",
+        "after": " in Auxiliary"
       },
       {
-        "from": 1764,
-        "before": "Control",
-        "after": "Control_geometry"
+        "from": 510,
+        "before": ", visible: false",
+        "after": ""
+      },
+      {
+        "from": 539,
+        "before": "",
+        "after": " in Auxiliary"
+      },
+      {
+        "from": 581,
+        "before": ", visible: false",
+        "after": ""
+      },
+      {
+        "from": 608,
+        "before": "",
+        "after": " in Auxiliary"
+      },
+      {
+        "from": 650,
+        "before": ", visible: false",
+        "after": ""
+      },
+      {
+        "from": 678,
+        "before": "",
+        "after": " in Auxiliary"
+      },
+      {
+        "from": 717,
+        "before": ", visible: false",
+        "after": ""
+      },
+      {
+        "from": 939,
+        "before": "",
+        "after": "in Auxiliary "
+      },
+      {
+        "from": 980,
+        "before": ", visible: false",
+        "after": ""
+      },
+      {
+        "from": 1009,
+        "before": "",
+        "after": " in Auxiliary"
+      },
+      {
+        "from": 1080,
+        "before": ", visible: false",
+        "after": ""
+      },
+      {
+        "from": 1156,
+        "before": ", visible: true",
+        "after": ""
+      },
+      {
+        "from": 1188,
+        "before": "",
+        "after": " in Auxiliary"
+      },
+      {
+        "from": 1230,
+        "before": ", visible: false",
+        "after": ""
+      },
+      {
+        "from": 1259,
+        "before": "",
+        "after": " in Auxiliary"
+      },
+      {
+        "from": 1330,
+        "before": ", visible: false",
+        "after": ""
+      },
+      {
+        "from": 1406,
+        "before": ", visible: true",
+        "after": ""
+      },
+      {
+        "from": 1430,
+        "before": "",
+        "after": " Piece_geometry = Piece::*\nnamespace"
+      },
+      {
+        "from": 1578,
+        "before": "",
+        "after": "Control_geometry = Control::*\nnamespace "
+      },
+      {
+        "from": 1686,
+        "before": "",
+        "after": "_geometry"
+      },
+      {
+        "from": 1771,
+        "before": "",
+        "after": "_geometry"
       }
     ]
   },
@@ -3856,42 +5111,87 @@
   },
   "21f6cfc2c51e730d3e61e9c883c52a9e1d7615f165ba473cb416b1ca1e350c87": {
     "beforeSha256": "21f6cfc2c51e730d3e61e9c883c52a9e1d7615f165ba473cb416b1ca1e350c87",
-    "activeSha256": "ed3da2d41af155e91ece1e1bf75b35dfde90c7dd701f4cf7f04d49936590cd31",
+    "activeSha256": "aa7ed65fcfb09b04657a1610776c1e148477ae6118157cc2c20fa41221940957",
     "edits": [
       {
+        "from": 5,
+        "before": "",
+        "after": "\nlayer Auxiliary"
+      },
+      {
         "from": 277,
-        "before": "group",
-        "after": "namespace"
+        "before": "grou",
+        "after": "names"
       },
       {
-        "from": 952,
+        "from": 282,
         "before": "",
-        "after": "\ngroup Piece_geometry = Piece::*"
+        "after": "ace"
       },
       {
-        "from": 953,
-        "before": "group",
-        "after": "namespace"
-      },
-      {
-        "from": 1099,
+        "from": 345,
         "before": "",
-        "after": "\ngroup Control_geometry = Control::*"
+        "after": "in Auxiliary "
       },
       {
-        "from": 1100,
-        "before": "group",
-        "after": "namespace"
+        "from": 385,
+        "before": ", visible: false",
+        "after": ""
       },
       {
-        "from": 1209,
-        "before": "Piece",
-        "after": "Piece_geometry"
+        "from": 412,
+        "before": "",
+        "after": " in Auxiliary"
       },
       {
-        "from": 1292,
-        "before": "Control",
-        "after": "Control_geometry"
+        "from": 508,
+        "before": "se, visible: fal",
+        "after": ""
+      },
+      {
+        "from": 716,
+        "before": "",
+        "after": "in Auxiliary "
+      },
+      {
+        "from": 758,
+        "before": ", visible: false",
+        "after": ""
+      },
+      {
+        "from": 787,
+        "before": "",
+        "after": " in Auxiliary"
+      },
+      {
+        "from": 858,
+        "before": ", visible: false",
+        "after": ""
+      },
+      {
+        "from": 934,
+        "before": ", visible: true",
+        "after": ""
+      },
+      {
+        "from": 958,
+        "before": "",
+        "after": " Piece_geometry = Piece::*\nnamespace"
+      },
+      {
+        "from": 1106,
+        "before": "",
+        "after": "Control_geometry = Control::*\nnamespace "
+      },
+      {
+        "from": 1214,
+        "before": "",
+        "after": "_geometry"
+      },
+      {
+        "from": 1299,
+        "before": "",
+        "after": "_geometry"
       }
     ]
   },
@@ -3982,83 +5282,208 @@
   },
   "7415b51745ecd20464c06b6c368856f94cedb482b5c12593ae4212e039beb1f9": {
     "beforeSha256": "7415b51745ecd20464c06b6c368856f94cedb482b5c12593ae4212e039beb1f9",
-    "activeSha256": "7eef19e6d0c9e03e8ab29101f440657e0a0bb5579df8926c75c63966eb1411cc",
+    "activeSha256": "1876bc9a242b48e1593f012f6381baa3d93f498809dcbbebb53351b82819bf30",
     "edits": [
       {
+        "from": 5,
+        "before": "",
+        "after": "\nlayer Auxiliary"
+      },
+      {
         "from": 303,
-        "before": "group",
-        "after": "namespace"
+        "before": "grou",
+        "after": "names"
       },
       {
-        "from": 1258,
+        "from": 308,
         "before": "",
-        "after": "\ngroup Piece_geometry = Piece::*"
+        "after": "ace"
       },
       {
-        "from": 1259,
-        "before": "group",
-        "after": "namespace"
-      },
-      {
-        "from": 1405,
+        "from": 371,
         "before": "",
-        "after": "\ngroup Control_geometry = Control::*"
+        "after": "in Auxiliary "
       },
       {
-        "from": 1406,
-        "before": "group",
-        "after": "namespace"
+        "from": 411,
+        "before": ", visible: false",
+        "after": ""
       },
       {
-        "from": 1515,
-        "before": "Piece",
-        "after": "Piece_geometry"
+        "from": 438,
+        "before": "",
+        "after": " in Auxiliary"
       },
       {
-        "from": 1598,
-        "before": "Control",
-        "after": "Control_geometry"
+        "from": 534,
+        "before": "se, visible: fal",
+        "after": ""
+      },
+      {
+        "from": 750,
+        "before": "",
+        "after": "in Auxiliary "
+      },
+      {
+        "from": 790,
+        "before": ", visible: false",
+        "after": ""
+      },
+      {
+        "from": 819,
+        "before": "",
+        "after": " in Auxiliary"
+      },
+      {
+        "from": 890,
+        "before": ", visible: false",
+        "after": ""
+      },
+      {
+        "from": 978,
+        "before": ", visible: true",
+        "after": ""
+      },
+      {
+        "from": 1010,
+        "before": "",
+        "after": " in Auxiliary"
+      },
+      {
+        "from": 1051,
+        "before": ", visible: false",
+        "after": ""
+      },
+      {
+        "from": 1080,
+        "before": "",
+        "after": " in Auxiliary"
+      },
+      {
+        "from": 1151,
+        "before": ", visible: false",
+        "after": ""
+      },
+      {
+        "from": 1194,
+        "before": "m",
+        "after": "Auxili"
+      },
+      {
+        "from": 1197,
+        "before": "kings",
+        "after": "y"
+      },
+      {
+        "from": 1239,
+        "before": ", visible: false",
+        "after": ""
+      },
+      {
+        "from": 1264,
+        "before": "",
+        "after": " Piece_geometry = Piece::*\nnamespace"
+      },
+      {
+        "from": 1412,
+        "before": "",
+        "after": "Control_geometry = Control::*\nnamespace "
+      },
+      {
+        "from": 1520,
+        "before": "",
+        "after": "_geometry"
+      },
+      {
+        "from": 1605,
+        "before": "",
+        "after": "_geometry"
       }
     ]
   },
   "f3cbf59f5ec31310c195655baa45160a7f415885a28e975a5b392d8f3ab0a7c4": {
     "beforeSha256": "f3cbf59f5ec31310c195655baa45160a7f415885a28e975a5b392d8f3ab0a7c4",
-    "activeSha256": "1ed7d806ad23f78754e5ebf72f090d8370e23c23564b99a751b010802323a351",
+    "activeSha256": "32f346f445a890865dcd9f303298b516fe67599184d6749304aa7a41b94cef0f",
     "edits": [
       {
+        "from": 5,
+        "before": "",
+        "after": "\nlayer Auxiliary"
+      },
+      {
         "from": 277,
-        "before": "group",
-        "after": "namespace"
+        "before": "grou",
+        "after": "names"
       },
       {
-        "from": 942,
+        "from": 282,
         "before": "",
-        "after": "\ngroup Piece_geometry = Piece::*"
+        "after": "ace"
       },
       {
-        "from": 943,
-        "before": "group",
-        "after": "namespace"
-      },
-      {
-        "from": 1089,
+        "from": 345,
         "before": "",
-        "after": "\ngroup Control_geometry = Control::*"
+        "after": "in Auxiliary "
       },
       {
-        "from": 1090,
-        "before": "group",
-        "after": "namespace"
+        "from": 385,
+        "before": ", visible: false",
+        "after": ""
       },
       {
-        "from": 1199,
-        "before": "Piece",
-        "after": "Piece_geometry"
+        "from": 412,
+        "before": "",
+        "after": " in Auxiliary"
       },
       {
-        "from": 1282,
-        "before": "Control",
-        "after": "Control_geometry"
+        "from": 499,
+        "before": "se, visible: fal",
+        "after": ""
+      },
+      {
+        "from": 707,
+        "before": "",
+        "after": "in Auxiliary "
+      },
+      {
+        "from": 748,
+        "before": ", visible: false",
+        "after": ""
+      },
+      {
+        "from": 777,
+        "before": "",
+        "after": " in Auxiliary"
+      },
+      {
+        "from": 848,
+        "before": ", visible: false",
+        "after": ""
+      },
+      {
+        "from": 924,
+        "before": ", visible: true",
+        "after": ""
+      },
+      {
+        "from": 948,
+        "before": "",
+        "after": " Piece_geometry = Piece::*\nnamespace"
+      },
+      {
+        "from": 1096,
+        "before": "",
+        "after": "Control_geometry = Control::*\nnamespace "
+      },
+      {
+        "from": 1204,
+        "before": "",
+        "after": "_geometry"
+      },
+      {
+        "from": 1289,
+        "before": "",
+        "after": "_geometry"
       }
     ]
   },
@@ -4158,42 +5583,87 @@
   },
   "0f9f7c5435b6799331fdb79b57267411289a35474ed4c84709d59e6d5cc1f391": {
     "beforeSha256": "0f9f7c5435b6799331fdb79b57267411289a35474ed4c84709d59e6d5cc1f391",
-    "activeSha256": "7d9d33f278d7b3b58895da56be6b618948fd341422e05d9a4edc32e095f40bb7",
+    "activeSha256": "a567f06872d143c836c25f57361d8647d0ac05558053b30022c86b5fadb50df6",
     "edits": [
       {
+        "from": 5,
+        "before": "",
+        "after": "\nlayer Auxiliary"
+      },
+      {
         "from": 278,
-        "before": "group",
-        "after": "namespace"
+        "before": "grou",
+        "after": "names"
       },
       {
-        "from": 952,
+        "from": 283,
         "before": "",
-        "after": "\ngroup Piece_geometry = Piece::*"
+        "after": "ace"
       },
       {
-        "from": 953,
-        "before": "group",
-        "after": "namespace"
-      },
-      {
-        "from": 1099,
+        "from": 346,
         "before": "",
-        "after": "\ngroup Control_geometry = Control::*"
+        "after": "in Auxiliary "
       },
       {
-        "from": 1100,
-        "before": "group",
-        "after": "namespace"
+        "from": 386,
+        "before": ", visible: false",
+        "after": ""
       },
       {
-        "from": 1209,
-        "before": "Piece",
-        "after": "Piece_geometry"
+        "from": 413,
+        "before": "",
+        "after": " in Auxiliary"
       },
       {
-        "from": 1292,
-        "before": "Control",
-        "after": "Control_geometry"
+        "from": 509,
+        "before": "se, visible: fal",
+        "after": ""
+      },
+      {
+        "from": 717,
+        "before": "",
+        "after": "in Auxiliary "
+      },
+      {
+        "from": 758,
+        "before": ", visible: false",
+        "after": ""
+      },
+      {
+        "from": 787,
+        "before": "",
+        "after": " in Auxiliary"
+      },
+      {
+        "from": 858,
+        "before": ", visible: false",
+        "after": ""
+      },
+      {
+        "from": 934,
+        "before": ", visible: true",
+        "after": ""
+      },
+      {
+        "from": 958,
+        "before": "",
+        "after": " Piece_geometry = Piece::*\nnamespace"
+      },
+      {
+        "from": 1106,
+        "before": "",
+        "after": "Control_geometry = Control::*\nnamespace "
+      },
+      {
+        "from": 1214,
+        "before": "",
+        "after": "_geometry"
+      },
+      {
+        "from": 1299,
+        "before": "",
+        "after": "_geometry"
       }
     ]
   },
@@ -4251,42 +5721,87 @@
   },
   "59ce171a34ce121918ce5270ecd3e758da1bdde6fa9e45525bf51274450ea468": {
     "beforeSha256": "59ce171a34ce121918ce5270ecd3e758da1bdde6fa9e45525bf51274450ea468",
-    "activeSha256": "4b97aaf14ea501d8ab016d2443e6c5697d8e24a5364ab8b3930d924e62f1ab18",
+    "activeSha256": "bb90f2d019d401a51a32b171458168f0c45b56f3efa37d4d37ce5694cc741622",
     "edits": [
       {
+        "from": 5,
+        "before": "",
+        "after": "\nlayer Auxiliary"
+      },
+      {
         "from": 277,
-        "before": "group",
-        "after": "namespace"
+        "before": "grou",
+        "after": "names"
       },
       {
-        "from": 961,
+        "from": 282,
         "before": "",
-        "after": "\ngroup Piece_geometry = Piece::*"
+        "after": "ace"
       },
       {
-        "from": 962,
-        "before": "group",
-        "after": "namespace"
-      },
-      {
-        "from": 1108,
+        "from": 345,
         "before": "",
-        "after": "\ngroup Control_geometry = Control::*"
+        "after": "in Auxiliary "
       },
       {
-        "from": 1109,
-        "before": "group",
-        "after": "namespace"
+        "from": 385,
+        "before": ", visible: false",
+        "after": ""
       },
       {
-        "from": 1218,
-        "before": "Piece",
-        "after": "Piece_geometry"
+        "from": 412,
+        "before": "",
+        "after": " in Auxiliary"
       },
       {
-        "from": 1301,
-        "before": "Control",
-        "after": "Control_geometry"
+        "from": 508,
+        "before": "se, visible: fal",
+        "after": ""
+      },
+      {
+        "from": 716,
+        "before": "",
+        "after": "in Auxiliary "
+      },
+      {
+        "from": 767,
+        "before": ", visible: false",
+        "after": ""
+      },
+      {
+        "from": 796,
+        "before": "",
+        "after": " in Auxiliary"
+      },
+      {
+        "from": 867,
+        "before": ", visible: false",
+        "after": ""
+      },
+      {
+        "from": 943,
+        "before": ", visible: true",
+        "after": ""
+      },
+      {
+        "from": 967,
+        "before": "",
+        "after": " Piece_geometry = Piece::*\nnamespace"
+      },
+      {
+        "from": 1115,
+        "before": "",
+        "after": "Control_geometry = Control::*\nnamespace "
+      },
+      {
+        "from": 1223,
+        "before": "",
+        "after": "_geometry"
+      },
+      {
+        "from": 1308,
+        "before": "",
+        "after": "_geometry"
       }
     ]
   },
@@ -4313,42 +5828,112 @@
   },
   "aa71625c94bbee9b194a816efb734173638fa99b497953f173e1bc926aa54e25": {
     "beforeSha256": "aa71625c94bbee9b194a816efb734173638fa99b497953f173e1bc926aa54e25",
-    "activeSha256": "21fd67f22d4e6497e767658213d366b2eb6aa14b03eabc237d22be2243b413fc",
+    "activeSha256": "8df31be703173457fef7c73bf7429e65ace6e4e03ddc4bc9891bef571edb6039",
     "edits": [
       {
+        "from": 5,
+        "before": "",
+        "after": "\nlayer Auxiliary"
+      },
+      {
         "from": 277,
-        "before": "group",
-        "after": "namespace"
+        "before": "grou",
+        "after": "names"
       },
       {
-        "from": 1201,
+        "from": 282,
         "before": "",
-        "after": "\ngroup Piece_geometry = Piece::*"
+        "after": "ace"
       },
       {
-        "from": 1202,
-        "before": "group",
-        "after": "namespace"
-      },
-      {
-        "from": 1348,
+        "from": 345,
         "before": "",
-        "after": "\ngroup Control_geometry = Control::*"
+        "after": "in Auxiliary "
       },
       {
-        "from": 1349,
-        "before": "group",
-        "after": "namespace"
+        "from": 385,
+        "before": ", visible: false",
+        "after": ""
       },
       {
-        "from": 1458,
-        "before": "Piece",
-        "after": "Piece_geometry"
+        "from": 412,
+        "before": "",
+        "after": " in Auxiliary"
       },
       {
-        "from": 1541,
-        "before": "Control",
-        "after": "Control_geometry"
+        "from": 508,
+        "before": "se, visible: fal",
+        "after": ""
+      },
+      {
+        "from": 716,
+        "before": "",
+        "after": "in Auxiliary "
+      },
+      {
+        "from": 757,
+        "before": ", visible: false",
+        "after": ""
+      },
+      {
+        "from": 786,
+        "before": "",
+        "after": " in Auxiliary"
+      },
+      {
+        "from": 857,
+        "before": ", visible: false",
+        "after": ""
+      },
+      {
+        "from": 933,
+        "before": ", visible: true",
+        "after": ""
+      },
+      {
+        "from": 965,
+        "before": "",
+        "after": " in Auxiliary"
+      },
+      {
+        "from": 1007,
+        "before": ", visible: false",
+        "after": ""
+      },
+      {
+        "from": 1036,
+        "before": "",
+        "after": " in Auxiliary"
+      },
+      {
+        "from": 1107,
+        "before": ", visible: false",
+        "after": ""
+      },
+      {
+        "from": 1183,
+        "before": ", visible: true",
+        "after": ""
+      },
+      {
+        "from": 1207,
+        "before": "",
+        "after": " Piece_geometry = Piece::*\nnamespace"
+      },
+      {
+        "from": 1355,
+        "before": "",
+        "after": "Control_geometry = Control::*\nnamespace "
+      },
+      {
+        "from": 1463,
+        "before": "",
+        "after": "_geometry"
+      },
+      {
+        "from": 1548,
+        "before": "",
+        "after": "_geometry"
       }
     ]
   },
@@ -4551,42 +6136,87 @@
   },
   "1df2ccb271bad4e5049792196bad404380d488bd17c45156522ad5b1b7ffeb15": {
     "beforeSha256": "1df2ccb271bad4e5049792196bad404380d488bd17c45156522ad5b1b7ffeb15",
-    "activeSha256": "cd2231f67ec6f7b7b41fdf8fc10e69e571bfa6baed291892d6621dd902e24425",
+    "activeSha256": "c8000e680f4c516a2db11c3ada0f0cc0ab115359f7efaa7d373459a874ca7119",
     "edits": [
       {
+        "from": 5,
+        "before": "",
+        "after": "\nlayer Auxiliary"
+      },
+      {
         "from": 277,
-        "before": "group",
-        "after": "namespace"
+        "before": "grou",
+        "after": "names"
       },
       {
-        "from": 968,
+        "from": 282,
         "before": "",
-        "after": "\ngroup Piece_geometry = Piece::*"
+        "after": "ace"
       },
       {
-        "from": 969,
-        "before": "group",
-        "after": "namespace"
-      },
-      {
-        "from": 1115,
+        "from": 345,
         "before": "",
-        "after": "\ngroup Control_geometry = Control::*"
+        "after": "in Auxiliary "
       },
       {
-        "from": 1116,
-        "before": "group",
-        "after": "namespace"
+        "from": 385,
+        "before": ", visible: false",
+        "after": ""
       },
       {
-        "from": 1225,
-        "before": "Piece",
-        "after": "Piece_geometry"
+        "from": 414,
+        "before": "",
+        "after": " in Auxiliary"
       },
       {
-        "from": 1308,
-        "before": "Control",
-        "after": "Control_geometry"
+        "from": 527,
+        "before": ", visible: false",
+        "after": ""
+      },
+      {
+        "from": 733,
+        "before": "",
+        "after": "in Auxiliary "
+      },
+      {
+        "from": 774,
+        "before": ", visible: false",
+        "after": ""
+      },
+      {
+        "from": 803,
+        "before": "",
+        "after": " in Auxiliary"
+      },
+      {
+        "from": 874,
+        "before": ", visible: false",
+        "after": ""
+      },
+      {
+        "from": 950,
+        "before": ", visible: true",
+        "after": ""
+      },
+      {
+        "from": 974,
+        "before": "",
+        "after": " Piece_geometry = Piece::*\nnamespace"
+      },
+      {
+        "from": 1122,
+        "before": "",
+        "after": "Control_geometry = Control::*\nnamespace "
+      },
+      {
+        "from": 1230,
+        "before": "",
+        "after": "_geometry"
+      },
+      {
+        "from": 1315,
+        "before": "",
+        "after": "_geometry"
       }
     ]
   },
@@ -4603,42 +6233,87 @@
   },
   "8d1f7990a654ec1aa7954d97b67dc848d59056744c57b40a3772ed917dd8911c": {
     "beforeSha256": "8d1f7990a654ec1aa7954d97b67dc848d59056744c57b40a3772ed917dd8911c",
-    "activeSha256": "17c39f98a671f201ca9be1724c21236b8e128ae8a2568a2e48f3f4fdf6a671af",
+    "activeSha256": "7d1e1a8f92da0e23eaf794ac3618cce53970eb2630cdc41c13a53558f02baf39",
     "edits": [
       {
+        "from": 5,
+        "before": "",
+        "after": "\nlayer Auxiliary"
+      },
+      {
         "from": 277,
-        "before": "group",
-        "after": "namespace"
+        "before": "grou",
+        "after": "names"
       },
       {
-        "from": 951,
+        "from": 282,
         "before": "",
-        "after": "\ngroup Piece_geometry = Piece::*"
+        "after": "ace"
       },
       {
-        "from": 952,
-        "before": "group",
-        "after": "namespace"
-      },
-      {
-        "from": 1098,
+        "from": 345,
         "before": "",
-        "after": "\ngroup Control_geometry = Control::*"
+        "after": "in Auxiliary "
       },
       {
-        "from": 1099,
-        "before": "group",
-        "after": "namespace"
+        "from": 385,
+        "before": ", visible: false",
+        "after": ""
       },
       {
-        "from": 1208,
-        "before": "Piece",
-        "after": "Piece_geometry"
+        "from": 412,
+        "before": "",
+        "after": " in Auxiliary"
       },
       {
-        "from": 1291,
-        "before": "Control",
-        "after": "Control_geometry"
+        "from": 508,
+        "before": "se, visible: fal",
+        "after": ""
+      },
+      {
+        "from": 716,
+        "before": "",
+        "after": "in Auxiliary "
+      },
+      {
+        "from": 757,
+        "before": ", visible: false",
+        "after": ""
+      },
+      {
+        "from": 786,
+        "before": "",
+        "after": " in Auxiliary"
+      },
+      {
+        "from": 857,
+        "before": ", visible: false",
+        "after": ""
+      },
+      {
+        "from": 933,
+        "before": ", visible: true",
+        "after": ""
+      },
+      {
+        "from": 957,
+        "before": "",
+        "after": " Piece_geometry = Piece::*\nnamespace"
+      },
+      {
+        "from": 1105,
+        "before": "",
+        "after": "Control_geometry = Control::*\nnamespace "
+      },
+      {
+        "from": 1213,
+        "before": "",
+        "after": "_geometry"
+      },
+      {
+        "from": 1298,
+        "before": "",
+        "after": "_geometry"
       }
     ]
   },
@@ -4775,42 +6450,87 @@
   },
   "20ceb5f7d5d4610815f71b337d6ee72d6b001ca705bf8670baacb75dac0845ce": {
     "beforeSha256": "20ceb5f7d5d4610815f71b337d6ee72d6b001ca705bf8670baacb75dac0845ce",
-    "activeSha256": "489fe32e8649b9e4d3aadd3111f45c609e4ae6adda671630836081ccfe73e92e",
+    "activeSha256": "efe2c360b5c0abae873f9fe3e340f60d8958f073520aa9f2e2daf0b7b885d4f8",
     "edits": [
       {
+        "from": 5,
+        "before": "",
+        "after": "\nlayer Auxiliary"
+      },
+      {
         "from": 277,
-        "before": "group",
-        "after": "namespace"
+        "before": "grou",
+        "after": "names"
       },
       {
-        "from": 940,
+        "from": 282,
         "before": "",
-        "after": "\ngroup Piece_geometry = Piece::*"
+        "after": "ace"
       },
       {
-        "from": 941,
-        "before": "group",
-        "after": "namespace"
-      },
-      {
-        "from": 1087,
+        "from": 345,
         "before": "",
-        "after": "\ngroup Control_geometry = Control::*"
+        "after": "in Auxiliary "
       },
       {
-        "from": 1088,
-        "before": "group",
-        "after": "namespace"
+        "from": 385,
+        "before": ", visible: false",
+        "after": ""
       },
       {
-        "from": 1197,
-        "before": "Piece",
-        "after": "Piece_geometry"
+        "from": 412,
+        "before": "",
+        "after": " in Auxiliary"
       },
       {
-        "from": 1280,
-        "before": "Control",
-        "after": "Control_geometry"
+        "from": 499,
+        "before": "se, visible: fal",
+        "after": ""
+      },
+      {
+        "from": 707,
+        "before": "",
+        "after": "in Auxiliary "
+      },
+      {
+        "from": 747,
+        "before": ", visible: false",
+        "after": ""
+      },
+      {
+        "from": 776,
+        "before": "",
+        "after": " in Auxiliary"
+      },
+      {
+        "from": 846,
+        "before": ", visible: false",
+        "after": ""
+      },
+      {
+        "from": 922,
+        "before": ", visible: true",
+        "after": ""
+      },
+      {
+        "from": 946,
+        "before": "",
+        "after": " Piece_geometry = Piece::*\nnamespace"
+      },
+      {
+        "from": 1094,
+        "before": "",
+        "after": "Control_geometry = Control::*\nnamespace "
+      },
+      {
+        "from": 1202,
+        "before": "",
+        "after": "_geometry"
+      },
+      {
+        "from": 1287,
+        "before": "",
+        "after": "_geometry"
       }
     ]
   },
@@ -4895,42 +6615,87 @@
   },
   "001ea38f84eb67f0b197a67abe916c242c00ee7c342395980648f64724142b86": {
     "beforeSha256": "001ea38f84eb67f0b197a67abe916c242c00ee7c342395980648f64724142b86",
-    "activeSha256": "582647f4ac44c20906f9681682bf2439d913d1b3177969f72a5fae4a72cdd943",
+    "activeSha256": "0ffebf42ffc08c3e03c3aad3b31fd5a4a00d76edcecb18c24c1066cdce9d552e",
     "edits": [
       {
+        "from": 5,
+        "before": "",
+        "after": "\nlayer Auxiliary"
+      },
+      {
         "from": 277,
-        "before": "group",
-        "after": "namespace"
+        "before": "grou",
+        "after": "names"
       },
       {
-        "from": 942,
+        "from": 282,
         "before": "",
-        "after": "\ngroup Piece_geometry = Piece::*"
+        "after": "ace"
       },
       {
-        "from": 943,
-        "before": "group",
-        "after": "namespace"
-      },
-      {
-        "from": 1089,
+        "from": 345,
         "before": "",
-        "after": "\ngroup Control_geometry = Control::*"
+        "after": "in Auxiliary "
       },
       {
-        "from": 1090,
-        "before": "group",
-        "after": "namespace"
+        "from": 385,
+        "before": ", visible: false",
+        "after": ""
       },
       {
-        "from": 1199,
-        "before": "Piece",
-        "after": "Piece_geometry"
+        "from": 412,
+        "before": "",
+        "after": " in Auxiliary"
       },
       {
-        "from": 1282,
-        "before": "Control",
-        "after": "Control_geometry"
+        "from": 499,
+        "before": "se, visible: fal",
+        "after": ""
+      },
+      {
+        "from": 707,
+        "before": "",
+        "after": "in Auxiliary "
+      },
+      {
+        "from": 748,
+        "before": ", visible: false",
+        "after": ""
+      },
+      {
+        "from": 777,
+        "before": "",
+        "after": " in Auxiliary"
+      },
+      {
+        "from": 848,
+        "before": ", visible: false",
+        "after": ""
+      },
+      {
+        "from": 924,
+        "before": ", visible: true",
+        "after": ""
+      },
+      {
+        "from": 948,
+        "before": "",
+        "after": " Piece_geometry = Piece::*\nnamespace"
+      },
+      {
+        "from": 1096,
+        "before": "",
+        "after": "Control_geometry = Control::*\nnamespace "
+      },
+      {
+        "from": 1204,
+        "before": "",
+        "after": "_geometry"
+      },
+      {
+        "from": 1289,
+        "before": "",
+        "after": "_geometry"
       }
     ]
   },
@@ -4947,42 +6712,87 @@
   },
   "5525bf6c2fca0ecc7920a1ffe9e64b36ede6df327893af5dcdddf2ac2190721a": {
     "beforeSha256": "5525bf6c2fca0ecc7920a1ffe9e64b36ede6df327893af5dcdddf2ac2190721a",
-    "activeSha256": "6d50f2f761ac7b4711b1cd2fb036ebbc2899f4b8463db27444bb86a7282cfa80",
+    "activeSha256": "bf35ebb138c7fb441de987261519f46dfa41cc2e8e3274e4025e41cb6ef6d87d",
     "edits": [
       {
+        "from": 5,
+        "before": "",
+        "after": "\nlayer Auxiliary"
+      },
+      {
         "from": 277,
-        "before": "group",
-        "after": "namespace"
+        "before": "grou",
+        "after": "names"
       },
       {
-        "from": 951,
+        "from": 282,
         "before": "",
-        "after": "\ngroup Piece_geometry = Piece::*"
+        "after": "ace"
       },
       {
-        "from": 952,
-        "before": "group",
-        "after": "namespace"
-      },
-      {
-        "from": 1098,
+        "from": 345,
         "before": "",
-        "after": "\ngroup Control_geometry = Control::*"
+        "after": "in Auxiliary "
       },
       {
-        "from": 1099,
-        "before": "group",
-        "after": "namespace"
+        "from": 385,
+        "before": ", visible: false",
+        "after": ""
       },
       {
-        "from": 1208,
-        "before": "Piece",
-        "after": "Piece_geometry"
+        "from": 412,
+        "before": "",
+        "after": " in Auxiliary"
       },
       {
-        "from": 1291,
-        "before": "Control",
-        "after": "Control_geometry"
+        "from": 508,
+        "before": "se, visible: fal",
+        "after": ""
+      },
+      {
+        "from": 716,
+        "before": "",
+        "after": "in Auxiliary "
+      },
+      {
+        "from": 757,
+        "before": ", visible: false",
+        "after": ""
+      },
+      {
+        "from": 786,
+        "before": "",
+        "after": " in Auxiliary"
+      },
+      {
+        "from": 857,
+        "before": ", visible: false",
+        "after": ""
+      },
+      {
+        "from": 933,
+        "before": ", visible: true",
+        "after": ""
+      },
+      {
+        "from": 957,
+        "before": "",
+        "after": " Piece_geometry = Piece::*\nnamespace"
+      },
+      {
+        "from": 1105,
+        "before": "",
+        "after": "Control_geometry = Control::*\nnamespace "
+      },
+      {
+        "from": 1213,
+        "before": "",
+        "after": "_geometry"
+      },
+      {
+        "from": 1298,
+        "before": "",
+        "after": "_geometry"
       }
     ]
   },
@@ -5483,124 +7293,259 @@
   },
   "4f05831875a0462abbe83a7cb3ffc374e71f47be2327ce7978eaab48ba14f574": {
     "beforeSha256": "4f05831875a0462abbe83a7cb3ffc374e71f47be2327ce7978eaab48ba14f574",
-    "activeSha256": "61e95969de8cfc9f583ad604c12e9ff9012fd38e92df7e0273cb406f320836d9",
+    "activeSha256": "d690c55b504ed8607d94b3d4a02cea26fa0172abb9631bc577ebd593282de3a6",
     "edits": [
       {
+        "from": 5,
+        "before": "",
+        "after": "\nlayer Auxiliary"
+      },
+      {
         "from": 277,
-        "before": "group",
-        "after": "namespace"
+        "before": "grou",
+        "after": "names"
       },
       {
-        "from": 953,
+        "from": 282,
         "before": "",
-        "after": "\ngroup Piece_geometry = Piece::*"
+        "after": "ace"
       },
       {
-        "from": 954,
-        "before": "group",
-        "after": "namespace"
-      },
-      {
-        "from": 1100,
+        "from": 345,
         "before": "",
-        "after": "\ngroup Control_geometry = Control::*"
+        "after": "in Auxiliary "
       },
       {
-        "from": 1101,
-        "before": "group",
-        "after": "namespace"
+        "from": 385,
+        "before": ", visible: false",
+        "after": ""
       },
       {
-        "from": 1210,
-        "before": "Piece",
-        "after": "Piece_geometry"
+        "from": 412,
+        "before": "",
+        "after": " in Auxiliary"
       },
       {
-        "from": 1295,
-        "before": "Control",
-        "after": "Control_geometry"
+        "from": 508,
+        "before": "se, visible: fal",
+        "after": ""
+      },
+      {
+        "from": 716,
+        "before": "",
+        "after": "in Auxiliary "
+      },
+      {
+        "from": 758,
+        "before": ", visible: false",
+        "after": ""
+      },
+      {
+        "from": 787,
+        "before": "",
+        "after": " in Auxiliary"
+      },
+      {
+        "from": 859,
+        "before": ", visible: false",
+        "after": ""
+      },
+      {
+        "from": 935,
+        "before": ", visible: true",
+        "after": ""
+      },
+      {
+        "from": 959,
+        "before": "",
+        "after": " Piece_geometry = Piece::*\nnamespace"
+      },
+      {
+        "from": 1107,
+        "before": "",
+        "after": "Control_geometry = Control::*\nnamespace "
+      },
+      {
+        "from": 1215,
+        "before": "",
+        "after": "_geometry"
+      },
+      {
+        "from": 1302,
+        "before": "",
+        "after": "_geometry"
       }
     ]
   },
   "ea87e75a60123d3270a26eb32312466c71b7cb26c1cd1b5d09c03f086f1c4fb1": {
     "beforeSha256": "ea87e75a60123d3270a26eb32312466c71b7cb26c1cd1b5d09c03f086f1c4fb1",
-    "activeSha256": "463f384971f5db3460261d922b53592124052cdf85d9c064985752d227daf8b7",
+    "activeSha256": "6c4de9da1f924213681d0a57214eda6d8537519135ed37dde20948383de274f9",
     "edits": [
       {
+        "from": 5,
+        "before": "",
+        "after": "\nlayer Auxiliary"
+      },
+      {
         "from": 277,
-        "before": "group",
-        "after": "namespace"
+        "before": "grou",
+        "after": "names"
       },
       {
-        "from": 940,
+        "from": 282,
         "before": "",
-        "after": "\ngroup Piece_geometry = Piece::*"
+        "after": "ace"
       },
       {
-        "from": 941,
-        "before": "group",
-        "after": "namespace"
-      },
-      {
-        "from": 1087,
+        "from": 345,
         "before": "",
-        "after": "\ngroup Control_geometry = Control::*"
+        "after": "in Auxiliary "
       },
       {
-        "from": 1088,
-        "before": "group",
-        "after": "namespace"
+        "from": 385,
+        "before": ", visible: false",
+        "after": ""
       },
       {
-        "from": 1197,
-        "before": "Piece",
-        "after": "Piece_geometry"
+        "from": 412,
+        "before": "",
+        "after": " in Auxiliary"
       },
       {
-        "from": 1280,
-        "before": "Control",
-        "after": "Control_geometry"
+        "from": 499,
+        "before": "se, visible: fal",
+        "after": ""
+      },
+      {
+        "from": 707,
+        "before": "",
+        "after": "in Auxiliary "
+      },
+      {
+        "from": 747,
+        "before": ", visible: false",
+        "after": ""
+      },
+      {
+        "from": 776,
+        "before": "",
+        "after": " in Auxiliary"
+      },
+      {
+        "from": 846,
+        "before": ", visible: false",
+        "after": ""
+      },
+      {
+        "from": 922,
+        "before": ", visible: true",
+        "after": ""
+      },
+      {
+        "from": 946,
+        "before": "",
+        "after": " Piece_geometry = Piece::*\nnamespace"
+      },
+      {
+        "from": 1094,
+        "before": "",
+        "after": "Control_geometry = Control::*\nnamespace "
+      },
+      {
+        "from": 1202,
+        "before": "",
+        "after": "_geometry"
+      },
+      {
+        "from": 1287,
+        "before": "",
+        "after": "_geometry"
       }
     ]
   },
   "0117afae795a7a41b73cee38aa6dc71eb8cabcfa2e40211d370e83a85bd0e00c": {
     "beforeSha256": "0117afae795a7a41b73cee38aa6dc71eb8cabcfa2e40211d370e83a85bd0e00c",
-    "activeSha256": "7fba93abf14dde998dda1d91a85052f68e67987a7ab6287f68a4257d065ebeca",
+    "activeSha256": "d5a1a0a34c8a27a6537a0f595df75e87aca0069aa9bbc65e41116bc7579b53e1",
     "edits": [
       {
+        "from": 5,
+        "before": "",
+        "after": "\nlayer Auxiliary"
+      },
+      {
         "from": 277,
-        "before": "group",
-        "after": "namespace"
+        "before": "grou",
+        "after": "names"
       },
       {
-        "from": 953,
+        "from": 282,
         "before": "",
-        "after": "\ngroup Piece_geometry = Piece::*"
+        "after": "ace"
       },
       {
-        "from": 954,
-        "before": "group",
-        "after": "namespace"
-      },
-      {
-        "from": 1100,
+        "from": 345,
         "before": "",
-        "after": "\ngroup Control_geometry = Control::*"
+        "after": "in Auxiliary "
       },
       {
-        "from": 1101,
-        "before": "group",
-        "after": "namespace"
+        "from": 385,
+        "before": ", visible: false",
+        "after": ""
       },
       {
-        "from": 1210,
-        "before": "Piece",
-        "after": "Piece_geometry"
+        "from": 412,
+        "before": "",
+        "after": " in Auxiliary"
       },
       {
-        "from": 1295,
-        "before": "Control",
-        "after": "Control_geometry"
+        "from": 508,
+        "before": "se, visible: fal",
+        "after": ""
+      },
+      {
+        "from": 716,
+        "before": "",
+        "after": "in Auxiliary "
+      },
+      {
+        "from": 758,
+        "before": ", visible: false",
+        "after": ""
+      },
+      {
+        "from": 787,
+        "before": "",
+        "after": " in Auxiliary"
+      },
+      {
+        "from": 859,
+        "before": ", visible: false",
+        "after": ""
+      },
+      {
+        "from": 935,
+        "before": ", visible: true",
+        "after": ""
+      },
+      {
+        "from": 959,
+        "before": "",
+        "after": " Piece_geometry = Piece::*\nnamespace"
+      },
+      {
+        "from": 1107,
+        "before": "",
+        "after": "Control_geometry = Control::*\nnamespace "
+      },
+      {
+        "from": 1215,
+        "before": "",
+        "after": "_geometry"
+      },
+      {
+        "from": 1302,
+        "before": "",
+        "after": "_geometry"
       }
     ]
   },
@@ -11816,6 +13761,309 @@
       },
       {
         "from": 884,
+        "before": "",
+        "after": "_geometry"
+      }
+    ]
+  },
+  "abca448fa5604a403a4c90e2b1508cce4ed5cdf963957e783fd0e4e9ae4cc436": {
+    "beforeSha256": "abca448fa5604a403a4c90e2b1508cce4ed5cdf963957e783fd0e4e9ae4cc436",
+    "activeSha256": "fa934a73dd240d23014ddead847112035768d9bbc8e942350901dfd254a004e2",
+    "edits": [
+      {
+        "from": 5,
+        "before": "",
+        "after": "\nlayer Auxiliary"
+      },
+      {
+        "from": 159,
+        "before": "grou",
+        "after": "names"
+      },
+      {
+        "from": 164,
+        "before": "",
+        "after": "ace"
+      },
+      {
+        "from": 468,
+        "before": "grou",
+        "after": "names"
+      },
+      {
+        "from": 473,
+        "before": "",
+        "after": "ace"
+      },
+      {
+        "from": 480,
+        "before": "(visible: false)",
+        "after": ""
+      },
+      {
+        "from": 520,
+        "before": "",
+        "after": " in Auxiliary"
+      },
+      {
+        "from": 571,
+        "before": "grou",
+        "after": "names"
+      },
+      {
+        "from": 576,
+        "before": "",
+        "after": "ace"
+      },
+      {
+        "from": 585,
+        "before": "",
+        "after": " {\n  if "
+      },
+      {
+        "from": 586,
+        "before": "enabled: ",
+        "after": ""
+      },
+      {
+        "from": 677,
+        "before": "",
+        "after": " }\n "
+      },
+      {
+        "from": 681,
+        "before": "grou",
+        "after": "names"
+      },
+      {
+        "from": 686,
+        "before": "",
+        "after": "ace"
+      },
+      {
+        "from": 878,
+        "before": "grou",
+        "after": "names"
+      },
+      {
+        "from": 883,
+        "before": "",
+        "after": "ace"
+      },
+      {
+        "from": 969,
+        "before": "",
+        "after": "group Piece_geometry = Piece::*\ngroup Control_geometry = Control::*\n"
+      },
+      {
+        "from": 998,
+        "before": "",
+        "after": "_geometry"
+      },
+      {
+        "from": 1060,
+        "before": "",
+        "after": "_geometry"
+      }
+    ]
+  },
+  "b6ca1ba34f2c89106d4318389909c9075871f3c13ecc8884884f1b5641487cf9": {
+    "beforeSha256": "b6ca1ba34f2c89106d4318389909c9075871f3c13ecc8884884f1b5641487cf9",
+    "activeSha256": "1990d550788e034494f6464226492842b77d1c041ae1fec7893f126d1876d550",
+    "edits": [
+      {
+        "from": 5,
+        "before": "",
+        "after": "\nlayer Auxiliary"
+      },
+      {
+        "from": 159,
+        "before": "grou",
+        "after": "names"
+      },
+      {
+        "from": 164,
+        "before": "",
+        "after": "ace"
+      },
+      {
+        "from": 468,
+        "before": "grou",
+        "after": "names"
+      },
+      {
+        "from": 473,
+        "before": "",
+        "after": "ace"
+      },
+      {
+        "from": 480,
+        "before": "(visible: false)",
+        "after": ""
+      },
+      {
+        "from": 520,
+        "before": "",
+        "after": " in Auxiliary"
+      },
+      {
+        "from": 571,
+        "before": "grou",
+        "after": "names"
+      },
+      {
+        "from": 576,
+        "before": "",
+        "after": "ace"
+      },
+      {
+        "from": 585,
+        "before": "",
+        "after": " {\n  if "
+      },
+      {
+        "from": 586,
+        "before": "enabled: ",
+        "after": ""
+      },
+      {
+        "from": 677,
+        "before": "",
+        "after": " }\n "
+      },
+      {
+        "from": 681,
+        "before": "grou",
+        "after": "names"
+      },
+      {
+        "from": 686,
+        "before": "",
+        "after": "ace"
+      },
+      {
+        "from": 878,
+        "before": "grou",
+        "after": "names"
+      },
+      {
+        "from": 883,
+        "before": "",
+        "after": "ace"
+      },
+      {
+        "from": 969,
+        "before": "",
+        "after": "group Piece_geometry = Piece::*\ngroup Control_geometry = Control::*\n"
+      },
+      {
+        "from": 998,
+        "before": "",
+        "after": "_geometry"
+      },
+      {
+        "from": 1060,
+        "before": "",
+        "after": "_geometry"
+      }
+    ]
+  },
+  "88f7a9e8122b85bf63f882c2729aca6f74f40723949cb00fcb1500b4526b9828": {
+    "beforeSha256": "88f7a9e8122b85bf63f882c2729aca6f74f40723949cb00fcb1500b4526b9828",
+    "activeSha256": "9620e079b8238ee7f0fe965d875cad099b1b5e4a8261b7ffc8698488f4dc0703",
+    "edits": [
+      {
+        "from": 5,
+        "before": "",
+        "after": "\nlayer Auxiliary"
+      },
+      {
+        "from": 159,
+        "before": "grou",
+        "after": "names"
+      },
+      {
+        "from": 164,
+        "before": "",
+        "after": "ace"
+      },
+      {
+        "from": 468,
+        "before": "grou",
+        "after": "names"
+      },
+      {
+        "from": 473,
+        "before": "",
+        "after": "ace"
+      },
+      {
+        "from": 480,
+        "before": "(visible: false)",
+        "after": ""
+      },
+      {
+        "from": 520,
+        "before": "",
+        "after": " in Auxiliary"
+      },
+      {
+        "from": 571,
+        "before": "grou",
+        "after": "names"
+      },
+      {
+        "from": 576,
+        "before": "",
+        "after": "ace"
+      },
+      {
+        "from": 585,
+        "before": "",
+        "after": " {\n  if "
+      },
+      {
+        "from": 586,
+        "before": "enabled: ",
+        "after": ""
+      },
+      {
+        "from": 677,
+        "before": "",
+        "after": " }\n "
+      },
+      {
+        "from": 681,
+        "before": "grou",
+        "after": "names"
+      },
+      {
+        "from": 686,
+        "before": "",
+        "after": "ace"
+      },
+      {
+        "from": 878,
+        "before": "grou",
+        "after": "names"
+      },
+      {
+        "from": 883,
+        "before": "",
+        "after": "ace"
+      },
+      {
+        "from": 969,
+        "before": "",
+        "after": "group Piece_geometry = Piece::*\ngroup Control_geometry = Control::*\n"
+      },
+      {
+        "from": 998,
+        "before": "",
+        "after": "_geometry"
+      },
+      {
+        "from": 1060,
         "before": "",
         "after": "_geometry"
       }
