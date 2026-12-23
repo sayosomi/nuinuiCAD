@@ -23,7 +23,7 @@ import {
   sourceModuleBodyGeometryScope,
   resolveSourceGeneratedPart,
   resolveSourceLexicalPathFromDeclaration,
-  sourceNamespaceScopeIdForDeclaration,
+  sourceNamespaceScopeIdsForDeclaration,
   type SourceLexicalDeclaration,
   type SourceLexicalLookup,
   type SourceLexicalExternalLookup,
@@ -5656,17 +5656,14 @@ export const analyzeModuleSemantics = (input: ModuleSemanticAnalysisInput): Modu
 
     const descendants: SourceLexicalDeclaration[] = [];
     const visitedScopes = new Set<string>();
-    const visitContainer = (declaration: SourceLexicalDeclaration) => {
-      const baseScope = sourceNamespaceScopeIdForDeclaration(declaration);
-      const childScopes = declaration.kind === "conditionalGroup"
-        ? [`if:${declaration.statementId}:then`, `if:${declaration.statementId}:else`]
-        : baseScope ? [baseScope] : [];
-      for (const scopeId of childScopes) {
+    const visitScopes = (scopeIds: readonly string[]) => {
+      for (const scopeId of scopeIds) {
         if (visitedScopes.has(scopeId)) continue;
         visitedScopes.add(scopeId);
         for (const child of sourceNamespace.declarationsByScope.get(scopeId) ?? []) {
-          if (child.kind === "group" || child.kind === "conditionalGroup" || child.kind === "forGroup" || child.kind === "extract") {
-            visitContainer(child);
+          const childScopes = sourceNamespaceScopeIdsForDeclaration(sourceNamespace, child);
+          if (childScopes.length) {
+            visitScopes(childScopes);
           } else if (
             child.kind === "geometry" &&
             child.statement.kind === "element" &&
@@ -5678,7 +5675,7 @@ export const analyzeModuleSemantics = (input: ModuleSemanticAnalysisInput): Modu
         }
       }
     };
-    visitContainer(groupDeclaration);
+    visitScopes(sourceNamespaceScopeIdsForDeclaration(sourceNamespace, groupDeclaration));
 
     const references = descendants.flatMap((declaration) => {
       const target = declarationGeometryTarget(declaration, stableStatementIdByIndex);

@@ -1872,7 +1872,7 @@ export const parseDslSnapshot = (snapshot: SourceSnapshot, stagedAuthoredEndpoin
     statement.enclosing = { statementIndex: statement.extractPart.declarationIndex, branch: "then" };
   }
   validateModifierPropertySeparators(statements, adjacentCloseByProperty, diagnostics);
-  classifyCopyMembers(statements);
+  classifyCopyMembers(statements, namespaceTransition);
   finalizeModifierStatements(statements, diagnostics);
   reportDuplicateNames(statements, diagnostics);
   return {

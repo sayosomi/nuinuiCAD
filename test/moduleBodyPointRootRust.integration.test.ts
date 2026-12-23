@@ -3,7 +3,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { pathToFileURL } from "node:url";
 import { expect, inject, it } from "vitest";
-import { compileDslDocument, createModuleRuntimeContext, parseDslSourceReference, resolveSourceLexicalPathSegments, readDslReferencePathSegments, resolveAuthoredSourceGeometryDeclaration } from "@nuinuicad/nui-language";
+import { compileDslDocument, createModuleRuntimeContext, createDslSemanticOccurrenceIndex, parseDslSourceReference, resolveSourceLexicalPathSegments, readDslReferencePathSegments, resolveAuthoredSourceGeometryDeclaration } from "@nuinuicad/nui-language";
 import {
   analyzeMultiDocumentModuleSemantics, buildMultiDocumentImportGraph, documentIdFromHost,
   moduleDeclarationContributor, savedSourceFingerprintFromHost, queryRuntimeDeclarationFacts, querySourceDeclarationFacts
@@ -742,4 +742,117 @@ it("namespace transition: pure scope does not interrupt iteration and conditiona
       expect([...result.computedGeometry.values()].filter(g=>g.kind==="point").map(g=>[g.x,g.y])).toEqual([[10,1],[20,2]]);
     }
   } finally { await rust.dispose(); }
+});
+
+it.each([0, 1, 5])("namespace transition: legacy mirrorCopy Group includes descendants through depth %i", async depth => {
+  const library = "nui 1\nexport module Piece() {\npoint P = coordinate(x: 1, y: 2)\nexport { P }\n}";
+  const root = [
+    "nui 1", 'import "./piece.nui" as lib', "group G {",
+    ...Array.from({length:depth},(_,i)=>"namespace N"+i+" {"),
+    "point P = coordinate(x: 1, y: 2)", "line L = segment(start: P, end: (2, 2))",
+    ...Array.from({length:depth},()=>"}"), "}",
+    "line C = mirrorCopy(axis1: (0,0), axis2: (0,10), baseLines: [G])"
+  ].join("\n");
+  const {compiled,runtime,rootId} = await compileScopeBaseline({root,library}, "authoring", true);
+  expect(runtime.analysisFor(rootId)?.diagnostics).toEqual([]);
+  expect(compiled.diagnostics).toEqual([]);
+  if (!compiled.document) throw Error("missing document");
+  const {elements,evaluationLimitIndex} = compiled.document;
+  const options = buildEvaluationOptions({compiledDocument:compiled,evaluationLimitIndex});
+  const prepared = prepareRustEvaluation(elements,options);
+  expect(prepared.rustEligible).toBe(true);
+  const binary = inject("rustStdioParityBinaryPath");
+  if (typeof binary !== "string") throw Error("Missing native binary");
+  const rust = createRustStdioParityClient(process.cwd(), { prebuiltBinaryPath: binary });
+  try {
+    for (const result of [evaluateElements(elements,options), await evaluatePreparedRust(prepared,rust.evaluateInput)]) {
+      expect(result.errors).toEqual([]);
+      const owner = elements.find(e=>e.name==="C")!;
+      const original = elements.find(e=>e.name==="L")!;
+      expect(result.computedGeometry.get(original.id)).toMatchObject({kind:"line",start:{x:1,y:2},end:{x:2,y:2}});
+      expect(result.mirrorCopyPreviews?.get(owner.id)?.groups).toMatchObject([{
+        sourceElementId:original.id, segments:[{start:{x:-1,y:2},end:{x:-2,y:2}}]
+      }]);
+    }
+  } finally { await rust.dispose(); }
+});
+
+it.each(["absent", "line", "point"] as const)("namespace transition: transformCopy classifies ::A by Module owner, file declaration %s", async fileKind => {
+  const moduleLine = fileKind === "point";
+  const library = [
+    "nui 1", ...(fileKind === "point" ? ["point A = coordinate(x: 99, y: 2)"] :
+      fileKind === "line" ? ["line A = segment(start: (8, 9), end: (10, 11))"] : []),
+    "export module Piece() {",
+    moduleLine ? "line A = segment(start: (1,1), end: (2,2))" : "point A = coordinate(x: 1, y: 2)",
+    "namespace N {", "point A = coordinate(x: 11, y: 12)",
+    "transformCopy C(startPoint: (0,0), endPoint: (0,0), parts: [Q: ::A], mirrorX: true)",
+    `point R = offset(from: C.Q${moduleLine ? "#end" : ""}, dx: 0, dy: 0)`, "}", "}"
+  ].join("\n");
+  const root = `nui 1
+import "./piece.nui" as lib
+instance One = lib::Piece()
+instance Two = lib::Piece()`;
+  const {compiled,graph,runtime,libraryId} = await compileScopeBaseline({root,library}, "authoring", true);
+  expect(graph.valid).toBe(true);
+  expect(runtime.analysisFor(libraryId)?.diagnostics).toEqual([]);
+  const generated = graph.nodes.get(libraryId)!.artifact.parsed.statements.find(s=>s.name==="Q");
+  expect(generated).toMatchObject({kind:"element",type:moduleLine?"materializedPath":"materializedPoint"});
+  expect(compiled.diagnostics).toEqual([]);
+  if (!compiled.document) throw Error("missing document");
+  const {elements,evaluationLimitIndex} = compiled.document;
+  const options = buildEvaluationOptions({compiledDocument:compiled,evaluationLimitIndex});
+  const prepared = prepareRustEvaluation(elements,options);
+  const binary = inject("rustStdioParityBinaryPath");
+  if (typeof binary !== "string") throw Error("Missing native binary");
+  const rust = createRustStdioParityClient(process.cwd(), { prebuiltBinaryPath: binary });
+  expect(prepared.rustEligible).toBe(true);
+  try {
+    for(const result of [evaluateElements(elements,options),await evaluatePreparedRust(prepared,rust.evaluateInput)]) {
+      expect(result.errors).toEqual([]);
+      expect([...result.computedGeometry.values()].filter(g=>g.kind==="point"&&g.name==="R").map(g=>[g.x,g.y])).toEqual(
+        moduleLine ? [[-2,2],[-2,2]] : [[-1,2],[-1,2]]
+      );
+    }
+  } finally { await rust.dispose(); }
+});
+
+it.each(["root", "module", "instance", "callee", "rootScalar", "moduleScalar", "export"] as const)("namespace transition: all lexical declaration/receiver segments have exact occurrence identity (%s)", async kind => {
+  const library = `nui 1
+export module Piece() {
+point P = coordinate(x: 1, y: 2)
+export { P }
+}`;
+  const nested = ["namespace Outer {", "namespace Inner {", "point P = coordinate(x: 1, y: 2)", "}", "}"];
+  const lines = kind==="root" ? [...nested, "point R = offset(from: ::Outer::Inner::P, dx: 0, dy: 0)"]
+    : kind==="module" ? ["module M() {",...nested,"point R = offset(from: ::Outer::Inner::P, dx: 0, dy: 0)","}","instance I = M()"]
+    : kind==="instance" ? [
+      "module M() {","point P = coordinate(x: 1, y: 2)","export { P }","}",
+      "namespace Outer {","namespace Inner {","instance I = M()","}","}",
+      "point R = offset(from: ::Outer::Inner::I.P, dx: 0, dy: 0)"
+    ] : kind==="callee" ? ["namespace Outer {","namespace Inner {","module M() {","point P = coordinate(x: 1, y: 2)","export { P }","}","}","}",
+      "instance I = ::Outer::Inner::M()", "point R = offset(from: I.P, dx: 0, dy: 0)"] :
+      kind==="rootScalar" || kind==="moduleScalar" ? [
+        ...(kind==="moduleScalar"?["module M() {"]:[]),
+        "namespace Outer {","namespace Inner {","const A: number = 3","}","}",
+        "point R = coordinate(x: ::Outer::Inner::A, y: 0)",
+        ...(kind==="moduleScalar"?["}", "instance I = M()"]:[])
+      ] : ["module M() {",...nested,"export { Public: ::Outer::Inner::P }","}","instance I = M()"];
+  const root = ["nui 1", ...lines].join("\n");
+  const {compiled,graph,rootId} = await compileScopeBaseline({root,library}, "authoring", true);
+  expect(compiled.diagnostics).toEqual([]);
+  if (!compiled.document) throw Error("missing document");
+  const occurrences = createDslSemanticOccurrenceIndex(compiled).occurrences;
+  const namespace = graph.nodes.get(rootId)!.artifact.sourceLexicalNamespace;
+  for (const name of ["Outer","Inner"]) {
+    const declaration = namespace.allDeclarations.find(d=>d.name===name)!;
+    const declarationFrom = root.indexOf("namespace "+name) + "namespace ".length;
+    const referenceFrom = root.lastIndexOf(name+"::");
+    const identity = {kind:"source",statementId:declaration.statementId};
+    expect(occurrences.filter(o=>o.from===declarationFrom&&o.to===declarationFrom+name.length)).toEqual([
+      {kind:"declaration",from:declarationFrom,to:declarationFrom+name.length,identity}
+    ]);
+    expect(occurrences.filter(o=>o.from===referenceFrom&&o.to===referenceFrom+name.length)).toEqual([
+      {kind:"reference",from:referenceFrom,to:referenceFrom+name.length,identity}
+    ]);
+  }
 });

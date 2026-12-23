@@ -362,7 +362,7 @@ export const sourceNamespaceScopeIdForDeclaration = (
   return null;
 };
 
-const sourceNamespaceScopeIdsForDeclaration = (
+export const sourceNamespaceScopeIdsForDeclaration = (
   index: SourceLexicalNamespaceIndex,
   declaration: SourceLexicalDeclaration
 ): readonly ScopeId[] => {
