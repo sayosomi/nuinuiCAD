@@ -211,13 +211,11 @@ describe("cadDocumentStore file state", () => {
       selectionAnchorElementId: before.elements[0].id
     };
     commitDocumentChangeAndSelect({
-      elements: before.elements.map((element, index) =>
-        index === 1 ? { ...element, activity: "disabled" } : element
-      )
+      elements: before.elements.filter((_element,index)=>index!==1)
     }, afterSelection);
 
     expect(useCadDocumentStore.getState().past).toHaveLength(1);
-    expect(useCadUiStore.getState()).toMatchObject(beforeSelection);
+    expect(useCadUiStore.getState().selectedElementId).toBeNull();
     publishTestCanvasSelectionEligibility(useCadDocumentStore.getState().elements);
     expect(useCadUiStore.getState()).toMatchObject({
       selectedElementId: null,
@@ -309,8 +307,8 @@ describe("cadDocumentStore file state", () => {
   it("seeds every nested group collapsed on load, but never re-seeds on undo/redo", () => {
     const source = [
       "nui 1",
-      "namespace Outer {",
-      "  group Inner {",
+      "if (true) {",
+      "  for i in range(min:0,max:1,step:1) {",
       "    point A = coordinate(x: 0, y: 0)",
       "  }",
       "  if (true) {",
@@ -333,7 +331,7 @@ describe("cadDocumentStore file state", () => {
     // Non-group elements get no entry at all.
     expect(loadedFolds.size).toBe(groupIds.length);
 
-    const inner = elements.find((element) => element.name === "Inner")!;
+    const inner = elements.find((element) => element.type === "forGroup")!;
     useCadUiStore.getState().setGroupFold(inner.id, { expanded: true });
     useCadDocumentStore.getState().commitText(`${source}\n// note`, "test");
     useCadDocumentStore.getState().undo();
@@ -350,11 +348,11 @@ describe("cadDocumentStore file state", () => {
     });
 
     useCadDocumentStore.getState().commitText(
-      ["nui 1", "point A = coordinate(x: 0, y: 0)", "namespace Fresh {", "}"].join("\n"),
+      ["nui 1", "point A = coordinate(x: 0, y: 0)", "if (true) {", "}"].join("\n"),
       "test"
     );
 
-    const fresh = useCadDocumentStore.getState().elements.find((element) => element.name === "Fresh")!;
+    const fresh = useCadDocumentStore.getState().elements.find((element) => element.type === "conditionalGroup")!;
     expect(useCadUiStore.getState().groupFoldById.has(fresh.id)).toBe(false);
     expect(isGroupExpanded(fresh.id, useCadUiStore.getState().groupFoldById)).toBe(true);
   });

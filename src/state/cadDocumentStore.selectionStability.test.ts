@@ -185,10 +185,10 @@ describe("editor selection stability across transient invalid source", () => {
       expect(selection().selectedElementId).toBe("selection-a");
 
       useCadDocumentStore.getState().commitText(
-        dslFlatTextForElements([{ ...pointA, activity }, pointB]),
+        activity === "hidden" ? validSource : dslFlatTextForElements([pointB]) + "\nif (false) {\npoint A = coordinate(x:0,y:0,id:selection-a)\n}",
         "editor"
       );
-      publishTestCanvasSelectionEligibility();
+      publishTestCanvasSelectionEligibility(useCadDocumentStore.getState().elements,new Set(["selection-b"]));
       expect(selection()).toEqual({
         selectedElementId: null,
         selectedElementIds: [],

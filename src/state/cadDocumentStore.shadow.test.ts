@@ -82,8 +82,8 @@ describe("cadDocumentStore 影テキスト: previewDocumentChange", () => {
 describe("cadDocumentStore 影テキスト: 代表的なコミット経路", () => {
   it("updateElementで影が更新され警告が出ない", () => {
     const id = useCadDocumentStore.getState().elements[0].id;
-    useCadDocumentStore.getState().updateElement(id, { activity: "disabled" });
-    expect(useCadDocumentStore.getState().sourceText).toContain("enabled: false");
+    useCadDocumentStore.getState().updateElement(id, { x: 789 } as Partial<CadElement>);
+    expect(useCadDocumentStore.getState().sourceText).toContain("x: 789");
     expectShadowConsistent();
     expectNoShadowWarnings();
   });
@@ -101,12 +101,12 @@ describe("cadDocumentStore 影テキスト: 代表的なコミット経路", () 
     seedFromSource(twoPointSource());
     const state = useCadDocumentStore.getState();
     const groupCompiled = compileDslDocument(dslTextForElements([
-      { id: "g", name: "G", type: "group", activity: "visible" }
+      { id: "g", name: "G", type: "conditionalGroup", activity: "visible", condition: { kind: "expression", expression: "true" } }
     ]));
     const groupElement = groupCompiled.document!.elements[0];
     const nextElements: CadElement[] = [
       groupElement,
-      ...state.elements.map((element) => ({ ...element, parentGroupId: groupElement.id }) as CadElement)
+      ...state.elements.map((element) => ({ ...element, parentGroupId: groupElement.id, conditionalBranch:"then" }) as CadElement)
     ];
     useCadDocumentStore.getState().commitDocumentChange({ elements: nextElements });
     expectShadowConsistent();
@@ -115,16 +115,16 @@ describe("cadDocumentStore 影テキスト: 代表的なコミット経路", () 
 
   it("ungroup化に相当する一括コミット(グループ要素の削除+親付け替え解除)で警告が出ない", () => {
     seedFromSource(dslTextForElements([
-      { id: "g", name: "G", type: "group", activity: "visible" },
-      { id: "a", name: "A", type: "freePoint", activity: "visible", x: 0, y: 0, parentGroupId: "g" },
-      { id: "b", name: "B", type: "freePoint", activity: "visible", x: 1, y: 1, parentGroupId: "g" }
+      { id: "g", name: "G", type: "conditionalGroup", activity: "visible", condition: { kind: "expression", expression: "true" } },
+      { id: "a", name: "A", type: "freePoint", activity: "visible", x: 0, y: 0, parentGroupId: "g", conditionalBranch:"then" },
+      { id: "b", name: "B", type: "freePoint", activity: "visible", x: 1, y: 1, parentGroupId: "g", conditionalBranch:"then" }
     ]));
     const state = useCadDocumentStore.getState();
-    const group = state.elements.find((element) => element.type === "group")!;
+    const group = state.elements.find((element) => element.type === "conditionalGroup")!;
     const nextElements = state.elements
       .filter((element) => element.id !== group.id)
       .map((element) =>
-        element.parentGroupId === group.id ? ({ ...element, parentGroupId: undefined } as CadElement) : element
+        element.parentGroupId === group.id ? ({ ...element, parentGroupId: undefined, conditionalBranch:undefined } as CadElement) : element
       );
     useCadDocumentStore.getState().commitDocumentChange({ elements: nextElements });
     expectShadowConsistent();
@@ -155,7 +155,7 @@ describe("cadDocumentStore 影テキスト: コメント・空行の保存", () 
     useCadDocumentStore.getState().commitText(withNoise, "test");
 
     const targetId = state.elements.find((element) => element.name === "B")!.id;
-    useCadDocumentStore.getState().updateElement(targetId, { activity: "disabled" });
+    useCadDocumentStore.getState().updateElement(targetId, { x: 789 } as Partial<CadElement>);
 
     const { sourceText } = useCadDocumentStore.getState();
     // 注入した空行・コメント・直後の行が連続したまま(バイト単位で不変)
@@ -170,23 +170,23 @@ describe("cadDocumentStore 影テキスト: コメント・空行の保存", () 
 describe("cadDocumentStore 影テキスト: undo/redo/replaceDocument の全体再生成", () => {
   it("undoは影を巻き戻し先のモデルへ全体再生成する", () => {
     const id = useCadDocumentStore.getState().elements[0].id;
-    useCadDocumentStore.getState().updateElement(id, { activity: "disabled" });
-    expect(useCadDocumentStore.getState().sourceText).toContain("enabled: false");
+    useCadDocumentStore.getState().updateElement(id, { x: 789 } as Partial<CadElement>);
+    expect(useCadDocumentStore.getState().sourceText).toContain("x: 789");
 
     useCadDocumentStore.getState().undo();
 
-    expect(useCadDocumentStore.getState().sourceText).not.toContain("enabled: false");
+    expect(useCadDocumentStore.getState().sourceText).not.toContain("x: 789");
     expectShadowConsistent();
     expectNoShadowWarnings();
   });
 
   it("redoは影をやり直し先のモデルへ全体再生成する", () => {
     const id = useCadDocumentStore.getState().elements[0].id;
-    useCadDocumentStore.getState().updateElement(id, { activity: "disabled" });
+    useCadDocumentStore.getState().updateElement(id, { x: 789 } as Partial<CadElement>);
     useCadDocumentStore.getState().undo();
     useCadDocumentStore.getState().redo();
 
-    expect(useCadDocumentStore.getState().sourceText).toContain("enabled: false");
+    expect(useCadDocumentStore.getState().sourceText).toContain("x: 789");
     expectShadowConsistent();
     expectNoShadowWarnings();
   });

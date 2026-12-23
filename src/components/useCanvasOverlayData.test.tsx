@@ -446,7 +446,7 @@ it("#2401 admits only visible proven points and real Bezier slots, with no proof
   const { buildEvaluationOptions } = await import("../geometry/productionEvaluationContext");
   const { projectCanvasLayerPresentation } = await import("../model/canvasLayerPresentation");
   const source = [
-    "nui 1", "layer Off(visible: false)",
+    "nui 1", "layer Off",
     "point A = coordinate(x: 0, y: 0)", "point B = coordinate(x: 20, y: 0)",
     "point M = between(start: A, end: B, ratio: 0.5)",
     "point Locked = onLine(from: AB#start, distance: 1)",
@@ -458,7 +458,9 @@ it("#2401 admits only visible proven points and real Bezier slots, with no proof
   expect(compiled.status).toBe("valid");
   const { elements } = compiled.doc.document;
   const evaluation = evaluateElements(elements, buildEvaluationOptions({ compiledDocument: compiled.doc, evaluationLimitIndex: undefined }));
-  const canvasLayerPresentation = projectCanvasLayerPresentation({ compiledDocument: compiled.doc, elements, evaluation, sourceVisibility: true });
+  const initialLayers=projectCanvasLayerPresentation({compiledDocument:compiled.doc,elements,evaluation,sourceVisibility:true});
+  const off=initialLayers.layers.find(row=>row.name==="Off")!;
+  const canvasLayerPresentation = {...initialLayers,hiddenLayerIds:new Set([off.id])};
   const proof = vi.fn(geometryDragSourceProofFor(compiled.doc, "root"));
   const resolveImageSourceUrl = vi.fn(() => "");
   const names = new Map(elements.map(element => [element.id, element.name]));

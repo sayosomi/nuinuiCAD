@@ -45,7 +45,7 @@ const ids = () => useCadDocumentStore.getState().elements.map((element) => eleme
 describe("VS Code Canvas selection history", () => {
   beforeEach(reset);
 
-  it("#2208 preserves the two-point activity patch and both IDs across authoritative Undo/Redo", () => {
+  it("#2208 preserves the two-point coordinate patch and both IDs across authoritative Undo/Redo", () => {
     const before = [
       "nui 1",
       "point A = coordinate(x: 0, y: 0)",
@@ -54,9 +54,8 @@ describe("VS Code Canvas selection history", () => {
     const after = [
       "nui 1",
       "point A = coordinate(",
-      "  x: 0,",
+      "  x: 7,",
       "  y: 0,",
-      "  enabled: false,",
       ")",
       "point B = coordinate(x: 1, y: 1)"
     ].join("\n");
@@ -68,7 +67,7 @@ describe("VS Code Canvas selection history", () => {
     expect(new Set(originalIds).size).toBe(2);
     const { elements, commitDocumentChange } = useCadDocumentStore.getState();
     expect(commitDocumentChange({ elements: elements.map(element => element.name === "A"
-      ? { ...element, activity: "disabled" as const, enabled: false, visible: true }
+      ? { ...element, x:7 }
       : element) })).toEqual({ status: "applied" });
     expect(useCadDocumentStore.getState().sourceText).toBe(after);
     expect(ids()).toEqual(originalIds);

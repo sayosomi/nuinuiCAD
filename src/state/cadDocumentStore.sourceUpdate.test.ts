@@ -15,7 +15,7 @@ const twoPointSource = () => dslTextForElements([
 ]);
 
 const disabledA = dslTextForElements([
-  { id: "a", name: "A", type: "freePoint", activity: "disabled", enabled: false, visible: true, x: 0, y: 0 }
+  { id: "a", name: "A", type: "freePoint", activity:"visible", x: 7, y: 0 }
 ]);
 // commitDocumentChangeが発行する差し替え行は、その文単独のシリアライズ結果と
 // 一致するはず(要素の並び全体を書き直すわけではないため)。v2正準形の
@@ -65,7 +65,7 @@ describe("cadDocumentStore source updates", () => {
 
     useCadDocumentStore.getState().commitText(onePointSource(), "editor");
     const changed = useCadDocumentStore.getState().elements.map((element) =>
-      element.name === "A" ? ({ ...element, activity: "disabled", enabled: false, visible: true } as CadElement) : element
+      element.name === "A" ? ({ ...element, x: 7 } as CadElement) : element
     );
     useCadDocumentStore.getState().commitDocumentChange({ elements: changed });
     useCadDocumentStore.getState().undo();
@@ -81,7 +81,7 @@ describe("cadDocumentStore source updates", () => {
   it("publishes the actual model bridge LineSplice rather than a full source replacement", () => {
     useCadDocumentStore.getState().commitText(twoPointSource(), "test");
     const changed = useCadDocumentStore.getState().elements.map((element) =>
-      element.name === "A" ? ({ ...element, activity: "disabled", enabled: false, visible: true } as CadElement) : element
+      element.name === "A" ? ({ ...element, x: 7 } as CadElement) : element
     );
     useCadDocumentStore.getState().commitDocumentChange({ elements: changed });
     const update = useCadDocumentStore.getState().sourceUpdate;
@@ -123,14 +123,14 @@ describe("cadDocumentStore source updates", () => {
 
   it("applies anonymous Style edits in one Source history step (#1715)", () => {
     const source = ["nui 1", "style Guide {", "  width: 2px,", "}",
-      "group {", "  point = coordinate(x: 0, y: 0) // preserve", "}", "point Named = coordinate(x: 4, y: 0)"
+      "namespace Anonymous {", "  point = coordinate(x: 0, y: 0) // preserve", "}", "point Named = coordinate(x: 4, y: 0)"
     ].join("\n");
     useCadDocumentStore.getState().commitText(source, "editor");
     const before = useCadDocumentStore.getState();
     const snapshot = { normalizedSource: before.sourceText, sourceRevision: before.currentSourceRevision };
     const parsed = parseDslSnapshot(snapshot);
     const targets = parsed.statements.flatMap((statement, sourceStatementIndex) =>
-      [5, 6, 8].includes(statement.line) ? [{ sourceStatementIndex, sourceRevision: snapshot.sourceRevision }] : []
+      [6, 8].includes(statement.line) ? [{ sourceStatementIndex, sourceRevision: snapshot.sourceRevision }] : []
     );
     let writes = 0;
     const apply = () => applyDrawingModifierBatchAssignment({
@@ -140,13 +140,12 @@ describe("cadDocumentStore source updates", () => {
       writes++;
       expect(useCadDocumentStore.getState().commitLineSplices(splices)).toEqual({ status: "applied" });
     });
-    expect(targets).toHaveLength(3);
+    expect(targets).toHaveLength(2);
     expect(apply().ok).toBe(true);
     const edited = useCadDocumentStore.getState();
     expect(writes).toBe(1);
     expect(edited.past).toHaveLength(before.past.length + 1);
-    expect(edited.sourceText).toBe(source.replace("group {", "namespace [Guide] {")
-      .replace("point =", "point [Guide] =").replace("point Named =", "point Named [Guide] ="));
+    expect(edited.sourceText).toBe(source.replace("point =", "point [Guide] =").replace("point Named =", "point Named [Guide] ="));
     expect(edited.diagnostics).toEqual([]);
     edited.undo();
     expect(useCadDocumentStore.getState().sourceText).toBe(source);
@@ -159,7 +158,7 @@ describe("cadDocumentStore source updates", () => {
       "nui 1", "layer Finished", "module Shape() {",
       "  line Edge = segment(start: (0, 0), end: (10, 0))", "}",
       "namespace G {", "  style Ink {", "    width: 2px,", "  }",
-      "  instance First(enabled: true) in Finished = Shape() // keep",
+      "  instance First in Finished = Shape() // keep",
       "  instance Second = Shape()", "}"
     ].join("\n");
     useCadDocumentStore.getState().commitText(source, "editor");
@@ -177,7 +176,7 @@ describe("cadDocumentStore source updates", () => {
     expect(result.ok).toBe(true);
     expect(writes).toBe(1);
     const after = useCadDocumentStore.getState();
-    expect(after.sourceText).toBe(source.replace("First(", "First[Ink](").replace("Second =", "Second[Ink] ="));
+    expect(after.sourceText).toBe(source.replace("First in", "First[Ink] in").replace("Second =", "Second[Ink] ="));
     expect(after.diagnostics).toEqual([]);
     expect(after.past).toHaveLength(before.past.length + 1);
     after.undo();
