@@ -221,7 +221,7 @@ use scalars::{
 use split_line_evaluator::evaluate_split_line;
 use text_evaluator::{evaluate_text, TextTemplateContext};
 use types::{
-    element_display_name, element_id, element_type, insert_geometry, DependencyError,
+    element_display_name, element_id, element_name, element_type, insert_geometry, DependencyError,
     EffectiveDrawingModifierStroke, ElementId, EvaluationState, EvaluationWarning,
     GeometryInputTarget, GeometryMutationExecution, GeometryValueOccurrence,
     ModuleLoopMaterializationCensus,
@@ -1627,7 +1627,9 @@ fn materialized_point_value(id: &str, name: &str, key: &str, value: &Value) -> O
 
 fn materialize_geometry_value(element: &Value, value: &Value) -> Option<Value> {
     let id = element_id(element)?;
-    let name = element_display_name(element);
+    // Publications carry the authored name, including a legal empty name.
+    // The diagnostic display fallback is not a geometry identity.
+    let name = element_name(element);
     let kind = value.get("kind")?.as_str()?.to_owned();
     let mut object = value.as_object()?.clone();
     object.insert("elementId".to_owned(), Value::String(id.clone()));
@@ -1943,16 +1945,13 @@ fn evaluate_materialized_element(
                 &source_id,
                 &source_name,
                 id,
-                &element_display_name(element),
+                &element_name(element),
             );
         }
     }
     if let Some(object) = geometry.as_object_mut() {
         object.insert("elementId".to_owned(), Value::String(id.clone()));
-        object.insert(
-            "name".to_owned(),
-            Value::String(element_display_name(element)),
-        );
+        object.insert("name".to_owned(), Value::String(element_name(element)));
     }
     insert_geometry(state, id.clone(), geometry);
 }

@@ -701,6 +701,9 @@ export type ModuleGeometryReferenceSemantic = {
   expectedGeometryKind: "point" | "line";
   role: ModuleGeometryReferenceRole;
   target: ModuleGeometrySourceTarget | null;
+  /** A lexical geometry declaration was resolved but rejected by the
+   * required type. It is a Source dependency, never an evaluable target. */
+  rejectedTypeTarget?: Extract<ModuleGeometrySourceTarget, { kind: "sourceGeometry" }>;
   /** Canonical immutable value type of the referenced declaration, when it is
    * a typed value. Geometry consumers project this to the interface kind. */
   valueType?: DslValueType;

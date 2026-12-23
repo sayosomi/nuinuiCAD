@@ -22,24 +22,40 @@ import { sourceOwnerForRuntimeElementId } from "./sourceOwnership";
 import { typedDependencyEndpointId, type TypedDependencyEdge, type TypedDependencyEndpoint } from "../scalars/typedDependencyGraph";
 import { geometryValueOccurrenceKey } from "../model/geometryValueOccurrence";
 import { isModuleGeometryInterfaceAssignable, moduleGeometryInterfaceTypeOfElement } from "./moduleGeometryInterfaces";
-import type { ParseDslResult } from "./dslTypes";
+import type { DslDiagnostic, ParseDslResult } from "./dslTypes";
+import { exactPhysicalSpan } from "./dslDiagnosticSpan";
+import type { DslPhysicalSpan } from "./logicalStatementSourceMap";
 
 const authoredGeometryEdges = (context: ModuleRuntimeContext) => {
   const root = context.documentFor(context.rootDocumentId);
   if (!root) return [];
-  const result: { consumer: string; producer: string; key: string; readsOwnFinalGeometry: boolean }[] = [];
+  const parsed = context.graph.nodes.get(context.rootDocumentId)?.artifact.parsed;
+  const result: { consumer: string; producer: string; key: string; readsOwnFinalGeometry: boolean;
+    rejectedTypeSpan?: DslPhysicalSpan }[] = [];
   const add = (consumer: string, sites: readonly ModuleGeometryReferenceSite[]) => {
+    const consumerIndex = root.statementMap.statementIndexByStatementId?.get(consumer);
+    const consumerStatement = consumerIndex === undefined ? undefined : root.statements[consumerIndex];
     for (const site of sites) {
-      if (site.runtimeOnly || !site.reference.target || site.reference.resolution !== "resolved") continue;
-      const resolved = unwrapModuleGeometrySourceTarget(site.reference.target);
+      if (site.runtimeOnly) continue;
+      const rejected = site.reference.resolution === "invalid" && !site.reference.target
+        ? site.reference.rejectedTypeTarget : undefined;
+      const input = rejected ?? (site.reference.resolution === "resolved" ? site.reference.target : null);
+      if (!input) continue;
+      const resolved = unwrapModuleGeometrySourceTarget(input);
       const target = resolved.target;
       if (target.kind !== "sourceGeometry" || target.identity?.documentId !== context.rootDocumentId ||
           root.statementIdByStatementIndex.get(target.statementIndex) !== target.identity.localIdentity) continue;
       const producer = target.identity.localIdentity;
+      const rejectedTypeSpan = rejected && consumerStatement && parsed && site.reference.nameSpan
+        ? exactPhysicalSpan({ sourceMap: parsed.sourceMap, logicalStatementByRangeFrom: parsed.logicalStatementByRangeFrom },
+          consumerStatement, site.reference.nameSpan) : undefined;
+      if (rejected && !rejectedTypeSpan) continue;
       result.push({
         consumer, producer,
-        key: JSON.stringify([consumer, producer, site.parameterKey, site.span, target.category, target.stagePath, resolved.pointKey]),
-        readsOwnFinalGeometry: consumer === producer && target.stagePath?.length === 1 && target.stagePath[0] === "final"
+        key: JSON.stringify([consumer, producer, site.parameterKey, site.span, target.category, target.stagePath, resolved.pointKey,
+          ...(rejected ? ["rejected-type"] : [])]),
+        readsOwnFinalGeometry: consumer === producer && target.stagePath?.length === 1 && target.stagePath[0] === "final",
+        ...(rejectedTypeSpan ? { rejectedTypeSpan } : {})
       });
     }
   };
@@ -388,13 +404,14 @@ export const projectGraphUnassignedReferenceDraft = (
       authored.unassignedReferenceStatementIndexes?.some(index => {
     const id = oldIds.get(index);
     return !id || !seeds.has(id);
-  }) || root.moduleSemanticAnalysis.diagnostics.some(diagnostic => diagnostic.severity === "error" &&
-    !(diagnostic.physicalSpan?.sourceRevision === authored.sourceRevision &&
-      diagnostic.physicalSpan.segments.length > 0 && diagnostic.physicalSpan.segments.every(segment =>
-        markerRanges.some(marker =>
-          (diagnostic.code === "invalid-source-reference" ||
-            marker.allowsScalarMarkerDiagnostic && diagnostic.code === "module-unexpected-token") &&
-          segment.from >= marker.from && segment.to <= marker.to))))) return;
+  })) return;
+  const markerDiagnostic = (diagnostic: DslDiagnostic) =>
+    diagnostic.physicalSpan?.sourceRevision === authored.sourceRevision &&
+    diagnostic.physicalSpan.segments.length > 0 && diagnostic.physicalSpan.segments.every(segment =>
+      markerRanges.some(marker =>
+        (diagnostic.code === "invalid-source-reference" ||
+          marker.allowsScalarMarkerDiagnostic && diagnostic.code === "module-unexpected-token") &&
+        segment.from >= marker.from && segment.to <= marker.to));
   const scalarClosure = seeds.size === 1 && markerRanges.length === 1 && solePointMarker
     ? scalarClosureForModuleSegment(authored, root, solePointMarker.index, solePointMarker.marker) : null;
   const lengthClosure = scalarClosure?.kind === "length" ? scalarClosure : null;
@@ -567,6 +584,20 @@ export const projectGraphUnassignedReferenceDraft = (
       }
     }
   }
+  // A rejected typed consumer remains bound to its actual lexical owner.
+  // Permit its *execution-only* omission only if that owner is already in
+  // the unfinished closure and the exact diagnostic refers to this edge.
+  // Preserve the diagnostic on authored Source; no outer-name fallback.
+  const withheldSourceDiagnostics: DslDiagnostic[] = [];
+  for (const diagnostic of root.moduleSemanticAnalysis.diagnostics) {
+    if (diagnostic.severity !== "error" || markerDiagnostic(diagnostic)) continue;
+    const matching = diagnostic.code === "module-geometry-type-mismatch" && diagnostic.physicalSpan?.sourceRevision === authored.sourceRevision
+      ? authoredEdges.filter(edge => edge.rejectedTypeSpan?.sourceRevision === authored.sourceRevision &&
+        JSON.stringify(edge.rejectedTypeSpan.segments) === JSON.stringify(diagnostic.physicalSpan!.segments))
+      : [];
+    if (matching.length !== 1 || !excluded.has(matching[0]!.producer) || !excluded.has(matching[0]!.consumer)) return;
+    withheldSourceDiagnostics.push(diagnostic);
+  }
   if (ordinarySeedDefinitions.size && [...copyOwners].some(([index, copy]) =>
       !copySeeds.has(index) && excluded.has(copy.id))) {
     // A resolved authored read of the statement's own final geometry is a
@@ -725,6 +756,8 @@ export const projectGraphUnassignedReferenceDraft = (
       wholeMeasurement=undefined;
     }
   }
+  const projection = { compiled: projected, excludedStatementIds: excluded,
+    ...(withheldSourceDiagnostics.length ? { withheldSourceDiagnostics } : {}) };
   const finalMeasurement=wholeMeasurement??parameterMeasurement;
   if (finalMeasurement) {
     const ownerId="scalarId" in finalMeasurement?finalMeasurement.scalarId:finalMeasurement.ownerStatementId;
@@ -739,15 +772,15 @@ export const projectGraphUnassignedReferenceDraft = (
       return {...operand,stagePath};
     });
     if (fixedOperands.some(operand=>!operand.stagePath)) return;
-    return "scalarId" in finalMeasurement?{ compiled: projected, excludedStatementIds: excluded,
+    return "scalarId" in finalMeasurement?{ ...projection,
       measurementSource: {...finalMeasurement,fixedOperands}, missingScalarGeometryOwnerStatementId: ownerId }:
-      { compiled: projected, excludedStatementIds: excluded,parameterMeasurementSource:{...finalMeasurement,fixedOperands} };
+      { ...projection,parameterMeasurementSource:{...finalMeasurement,fixedOperands} };
   }
   if (moduleAngle) {
     const instanceId = moduleAngle.slot.exampleInstanceIds?.[0];
     const instance = instanceId && root.moduleSemanticAnalysis.instancesByStatementId.get(instanceId);
     if (!instance) return;
-    return { compiled: projected, excludedStatementIds: excluded, missingScalarGeometryOwnerStatementId: moduleAngle.scalarId,
+    return { ...projection, missingScalarGeometryOwnerStatementId: moduleAngle.scalarId,
       missingScalarGeometryBindingId: moduleScalarBindingIdFor(context.runtimePathForInstance([], instance),
         moduleAngle.definitionId, moduleAngle.scalarId),
       moduleAnglePointOwners: new Set(moduleAngle.allowedPointIds.filter(id => !excluded.has(id))) };
@@ -756,15 +789,15 @@ export const projectGraphUnassignedReferenceDraft = (
     const instanceId = solePointMarker?.marker.exampleInstanceIds?.[0];
     const instance = instanceId && root.moduleSemanticAnalysis.instancesByStatementId.get(instanceId);
     if (!instance) return;
-    return { compiled: projected, excludedStatementIds: excluded, moduleLengthClosure: {
+    return { ...projection, moduleLengthClosure: {
       definitionId: lengthClosure.definitionId,
       readerBindingId: moduleScalarBindingIdFor(context.runtimePathForInstance([], instance),
         lengthClosure.definitionId, lengthClosure.readerId)
     } };
   }
 
-  if (bezierProof) return { compiled: projected, excludedStatementIds: excluded, moduleBezierAngle: {
+  if (bezierProof) return { ...projection, moduleBezierAngle: {
     proof: bezierProof, pointOwnerIds: new Set(bezierProof.allowedPointIds.filter(id => !excluded.has(id)))
   } };
-  return { compiled: projected, excludedStatementIds: excluded };
+  return projection;
 };

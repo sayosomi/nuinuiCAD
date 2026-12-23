@@ -17,6 +17,8 @@ export type UnassignedReferenceDraft = {
   /** This is an execution-only artifact, never a Source document or edit authority. */
   compiled: CompiledDslDocument;
   excludedStatementIds: ReadonlySet<string>;
+  /** Authored diagnostics on a proven omitted reader; never hidden by the execution projection. */
+  withheldSourceDiagnostics?: readonly import("./dslTypes").DslDiagnostic[];
   rootStagePhase?: RootStageUnassignedPhase;
   measurementSource?: import("./dslMeasurementDraftSource").MeasurementDraftSource;
   parameterMeasurementSource?: import("./dslMeasurementDraftSource").ParameterMeasurementDraftSource;
