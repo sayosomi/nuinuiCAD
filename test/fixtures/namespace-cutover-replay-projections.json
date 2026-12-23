@@ -14246,5 +14246,190 @@
         "after": "\n}"
       }
     ]
+  },
+  "6c9acd285e4248388eecfb1fed0b545f9185577ca840978b72cb7899f0657085": {
+    "beforeSha256": "6c9acd285e4248388eecfb1fed0b545f9185577ca840978b72cb7899f0657085",
+    "activeSha256": "70d274638f08817873ff92471ff26a0fb94ef4ae358ccd8251400b32a63ec515",
+    "edits": [
+      {
+        "from": 43,
+        "before": "group",
+        "after": "if"
+      },
+      {
+        "from": 49,
+        "before": "Sleeping",
+        "after": ""
+      },
+      {
+        "from": 58,
+        "before": "enabled: ",
+        "after": ""
+      },
+      {
+        "from": 77,
+        "before": "grou",
+        "after": "names"
+      },
+      {
+        "from": 82,
+        "before": "",
+        "after": "ace"
+      },
+      {
+        "from": 88,
+        "before": "(enabled: true)",
+        "after": ""
+      }
+    ]
+  },
+  "811cb6d8ae0604a1881cd7eafd370b607ff3d3006b4dcddb871a5260a48ee55b": {
+    "beforeSha256": "811cb6d8ae0604a1881cd7eafd370b607ff3d3006b4dcddb871a5260a48ee55b",
+    "activeSha256": "9cf7e50d7f0edb56a37aebf71d86e1178d8f599797f5e6bf60d1555d79654b6c",
+    "edits": [
+      {
+        "from": 163,
+        "before": "grou",
+        "after": "names"
+      },
+      {
+        "from": 168,
+        "before": "",
+        "after": "ace"
+      },
+      {
+        "from": 174,
+        "before": "(visible: false)",
+        "after": ""
+      },
+      {
+        "from": 194,
+        "before": "grou",
+        "after": "names"
+      },
+      {
+        "from": 199,
+        "before": "",
+        "after": "ace"
+      },
+      {
+        "from": 204,
+        "before": "(enabled: true)",
+        "after": ""
+      },
+      {
+        "from": 286,
+        "before": "group",
+        "after": "if"
+      },
+      {
+        "from": 292,
+        "before": "Sleeping",
+        "after": ""
+      },
+      {
+        "from": 301,
+        "before": "enabled: ",
+        "after": ""
+      }
+    ]
+  },
+  "dd49c9b07e7b8e579995f8fceed9fd3d56d18a0434dc94fdc4df7a500d7e631f": {
+    "beforeSha256": "dd49c9b07e7b8e579995f8fceed9fd3d56d18a0434dc94fdc4df7a500d7e631f",
+    "activeSha256": "d9797e5e72a3801b38848034bfdf32d4760e70fa8d64def0ca960b1a30e3d367",
+    "edits": [
+      {
+        "from": 151,
+        "before": "group",
+        "after": "if"
+      },
+      {
+        "from": 157,
+        "before": "Sleeping",
+        "after": ""
+      },
+      {
+        "from": 166,
+        "before": "enabled: ",
+        "after": ""
+      },
+      {
+        "from": 233,
+        "before": "(visible: false)",
+        "after": ""
+      }
+    ]
+  },
+  "8d5f9e035a174fda432c79a4e1eaaa3dcfeef07243220d1478b1cf3238a5959a": {
+    "beforeSha256": "8d5f9e035a174fda432c79a4e1eaaa3dcfeef07243220d1478b1cf3238a5959a",
+    "activeSha256": "6f0a2ae87af5011c258666d2ac6559f5579f1f9ae40894d2d4e31910e9f323e1",
+    "edits": [
+      {
+        "from": 68,
+        "before": "group",
+        "after": "if"
+      },
+      {
+        "from": 74,
+        "before": "Sleeping",
+        "after": ""
+      },
+      {
+        "from": 83,
+        "before": "enabled: ",
+        "after": ""
+      },
+      {
+        "from": 152,
+        "before": "grou",
+        "after": "names"
+      },
+      {
+        "from": 157,
+        "before": "",
+        "after": "ace"
+      },
+      {
+        "from": 165,
+        "before": "(enabled: true)",
+        "after": ""
+      }
+    ]
+  },
+  "c410a1962a88d0862e28230d8de6c845ddaa0778615c0f3ec55656f7bf0e92af": {
+    "beforeSha256": "c410a1962a88d0862e28230d8de6c845ddaa0778615c0f3ec55656f7bf0e92af",
+    "activeSha256": "0244b86d0bacac72bb5ace74b4d0b539ecabba9f8cbf9691855ceed26fcf7543",
+    "edits": [
+      {
+        "from": 6,
+        "before": "group",
+        "after": "if"
+      },
+      {
+        "from": 12,
+        "before": "Sleeping",
+        "after": ""
+      },
+      {
+        "from": 21,
+        "before": "enabled: ",
+        "after": ""
+      },
+      {
+        "from": 40,
+        "before": "grou",
+        "after": "names"
+      },
+      {
+        "from": 45,
+        "before": "",
+        "after": "ace"
+      },
+      {
+        "from": 51,
+        "before": "(enabled: true)",
+        "after": ""
+      }
+    ]
   }
 }
