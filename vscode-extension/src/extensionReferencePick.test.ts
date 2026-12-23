@@ -430,7 +430,7 @@ describe("#2570 S2a registered transformCopy slot command (contract fixture)", (
     }, undefined, undefined, fileEndLibrary);
   });
 
-  const expandedExampleSegmentModes=new Set(["no-saved","unused-saved","local-module","computed-fixed","saved-fixed","two-holes","parent-fixed","sibling-fixed"]);
+  const expandedExampleSegmentModes=new Set(["no-saved","unused-saved","local-module","computed-fixed","saved-fixed","two-holes","parent-fixed","sibling-fixed","nested","depth3"]);
   const verifyExpandedExampleSegment=async(rig:Parameters<Parameters<typeof setupNative>[3]>[0],source:string,mode:string,depth:number)=>{
     const {doc,proof,rust,run,replies,emit,patches,undo,currentDraftAt,currentCompleted,editor,acknowledge,pickListenerCount,waitForPickRetirement}=rig;
     let expected=source,priorRequest:number|undefined;
@@ -517,7 +517,7 @@ describe("#2570 S2a registered transformCopy slot command (contract fixture)", (
         await verifyExpandedExampleSegment(rig,source,mode,depth);
         return;
       }
-      if(["wrong-fixed","nested","malformed"].includes(mode)) {
+      if(["wrong-fixed","malformed"].includes(mode)) {
         expect(draft).toBeNull();
         expect(published.some(row=>row.code==="unassigned-geometry-reference" && row.severity===vscode.DiagnosticSeverity.Warning)).toBe(false);
         if(mode==="wrong-fixed"){
@@ -628,7 +628,7 @@ describe("#2570 S2a registered transformCopy slot command (contract fixture)", (
         await verifyExpandedExampleSegment(rig,source,mode,depth);
         return;
       }
-      if(["wrong-fixed","depth3","malformed"].includes(mode)) {
+      if(["wrong-fixed","malformed"].includes(mode)) {
         expect(draft).toBeNull();
         expect(published.some(row=>row.code==="unassigned-geometry-reference" && row.severity===vscode.DiagnosticSeverity.Warning)).toBe(false);
         if(mode==="wrong-fixed"){
@@ -3336,22 +3336,28 @@ describe("#2570 S2a registered transformCopy slot command (contract fixture)", (
       if(!pick)throw Error("no canonical local candidate");
       const ordinary=kind==="segment"||kind==="offset";
       expect([...result.candidateReferences, ...(result.browseReferences ?? [])].some(ref =>
-        /Outside|External|Deep/.test(ref.base) || ref.authoredMember !== undefined ||
+        /Outside|External/.test(ref.base) || ref.authoredMember !== undefined ||
         (!ordinary&&ref.pointKey!==undefined) || ref.occurrenceIndex !== undefined)).toBe(false);
       if(ordinary){
         const endpoints=result.candidateReferences.filter(ref=>ref.pointKey!==undefined);
-        expect(endpoints.map(ref=>[ref.base,ref.pointKey]).sort()).toEqual([["Rail","end"],["Rail","start"]]);
+        expect(endpoints.map(ref=>[ref.base,ref.pointKey]).sort()).toEqual([["Deep1::Deep2::Deep3::DeepRail","end"],["Deep1::Deep2::Deep3::DeepRail","start"],["Rail","end"],["Rail","start"]]);
       }
       const foreign = kind === "parts" || kind === "parts-point" ?
-        ["OutsideRail", "Deep1::Deep2::Deep3::DeepRail"] :
-        ["Outside", "OutsideRail#end", "Deep1::Deep2::Deep3::DeepPoint", ...(saved ? ["External.ExternalPoint"] : [])];
-      const evaluateCandidate = trackMock(vi.fn((prepared: Parameters<typeof evaluatePreparedRust>[0]) =>
+        ["OutsideRail"] :
+        ["Outside", "OutsideRail#end", ...(saved ? ["External.ExternalPoint"] : [])];
+      const evaluateCandidate = trackMock(vi.fn().mockImplementation((prepared: Parameters<typeof evaluatePreparedRust>[0]) =>
         evaluatePreparedRust(prepared, rust.evaluateInput)));
       for (const replacement of foreign) {
         expect(await host.verifyUnassignedReferencePickCompletion(native,
           { range: proof, replacement }, evaluateCandidate)).toBe(false);
       }
       expect(evaluateCandidate).not.toHaveBeenCalled();
+      // Deep qualified source is a real owner of this Example, not an
+      // out-of-scope point. Prove the alternate edit before writing anything.
+      const deep=ordinary?"Deep1::Deep2::Deep3::DeepPoint":"Deep1::Deep2::Deep3::DeepRail";
+      expect(result.candidateReferences.some(ref=>sourceReferenceText(ref,true)===deep)).toBe(true);
+      expect(await host.verifyUnassignedReferencePickCompletion(native,{range:proof,replacement:deep},evaluateCandidate)).toBe(true);
+      expect(evaluateCandidate).toHaveBeenCalledTimes(2);evaluateCandidate.mockClear();
       expect(await host.verifyUnassignedReferencePickCompletion(native,
         { range: proof, replacement }, evaluateCandidate)).toBe(true);
       expect(evaluateCandidate).toHaveBeenCalledTimes(2);

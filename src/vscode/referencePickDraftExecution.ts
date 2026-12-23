@@ -1,4 +1,4 @@
-import { isModuleGeometryInterfaceAssignable, moduleGeometryInterfaceTypeOfElement, parseDslSourceReferenceAt, resolveSourceLexicalPath, rootStageSlotForPick, typecheckScalarExpression } from "@nuinuicad/nui-language";
+import { authoredReferenceSlotOwnerFor, isModuleGeometryInterfaceAssignable, moduleGeometryInterfaceTypeOfElement, parseDslSourceReferenceAt, resolveSourceLexicalPath, rootStageSlotForPick, typecheckScalarExpression } from "@nuinuicad/nui-language";
 export { rootStageSlotForPick };
 import type { CompiledDslDocument, DslReferencePickTarget } from "@nuinuicad/nui-language";
 import { evaluateTypedExpression } from "../scalars/expressionEvaluator";
@@ -50,6 +50,13 @@ export const ordinaryScopedPickOwnerForReference = (
   if (coordinateReceiver && (!owner.nameSpan || owner.exported ||
       enclosing?.statementIndex !== parent?.statementIndex || id === target.sourceAnchor.statementId ||
       compiled.unassignedReferenceDraft?.excludedStatementIds.has(id))) return null;
+  // The ordinary candidate's authored owner is the same canonical scope
+  // used to admit its target and independently confirm its native edit.
+  // Legacy coordinate/measurement receivers keep their distinct proof.
+  if(!coordinateReceiver){
+    const scope=authoredReferenceSlotOwnerFor(compiled.statements,owner,true);
+    return scope?.kind==="example"&&compiled.statementMap?.statementIdByStatementIndex?.get(scope.exampleIndex)===slot.authoredExampleStatementId?id:null;
+  }
   let groupDepth = 0;
   while (enclosing?.branch === "then" && compiled.statements[enclosing.statementIndex]?.kind === "group") {
     if (++groupDepth > 2) return null;
