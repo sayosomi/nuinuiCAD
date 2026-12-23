@@ -5048,6 +5048,7 @@ export class VscodeMultiDocumentHost implements vscode.Disposable {
       if (!hadPublicMember) return false;
 
       const reconciled = reconcileStatements({
+        namespaceTransition: artifact.parsed.namespaceTransition,
         oldStatements: artifact.parsed.statements,
         oldLines: artifact.source.normalizedSource.split("\n"),
         oldElementIds: new Map(),
@@ -5253,6 +5254,7 @@ export class VscodeMultiDocumentHost implements vscode.Disposable {
     if (!previous || !currentCompiled) return currentCompiled?.statementMap?.statementIdByStatementIndex;
     try {
       return reconcileStatements({
+        namespaceTransition: this.options.namespaceTransition,
         oldStatements: previous.statements,
         oldLines: previous.source.normalizedSource.split("\n"),
         oldElementIds: new Map(),

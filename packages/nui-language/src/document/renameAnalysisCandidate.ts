@@ -121,6 +121,7 @@ export const recompileRenameCandidate = (
   let reconciled;
   try {
     reconciled = reconcileStatements({
+    namespaceTransition: before.namespaceTransition,
     oldStatements: before.statements,
     oldLines: before.sourceLines,
     oldElementIds: before.statementMap.elementIdByStatementIndex,

@@ -481,6 +481,7 @@ const projectMove = (
     // our hypothetical candidate compiler. Prove it assigns the same IDs
     // for this concrete edit as well as for the inverse text (Undo).
     const forward = reconcileStatements({
+      namespaceTransition: compiled.namespaceTransition,
       oldStatements: compiled.statements, oldLines: original,
       oldElementIds: map.elementIdByStatementIndex, oldStatementIds: ids,
       newStatements: parsed.statements, newLines: projectedLines
@@ -488,6 +489,7 @@ const projectMove = (
     for (const [index, id] of forward.assignedIds)
       if (assigned.get(index) !== id) return null;
     const inverse = reconcileStatements({
+      namespaceTransition: compiled.namespaceTransition,
       oldStatements: parsed.statements, oldLines: projectedLines,
       oldElementIds: forward.assignedIds, oldStatementIds: forward.assignedIds,
       newStatements: compiled.statements, newLines: original

@@ -134,7 +134,7 @@ const compileCandidateProjection = (
   const candidateSource = { normalizedSource: candidateText, sourceRevision: source.sourceRevision + 1 };
   const parsed = parseDslSnapshot(candidateSource, authoredRoles, compiled.namespaceTransition);
   const reconciled = reconcileStatements({
-    oldStatements: compiled.statements,
+    namespaceTransition: compiled.namespaceTransition, oldStatements: compiled.statements,
     oldLines: compiled.sourceLines,
     oldElementIds: compiled.statementMap.elementIdByStatementIndex,
     oldStatementIds: compiled.statementMap.statementIdByStatementIndex,
@@ -184,7 +184,7 @@ export const projectIndependentReferencePickBrowseCandidate = ({ source, compile
   const text = source.normalizedSource.slice(0, rootBoundary.documentRange.from);
   const candidateSource = { normalizedSource: text, sourceRevision: source.sourceRevision + 1 };
   const parsed = parseDslSnapshot(candidateSource, compiled.stagedRootScalarReferenceRoles, compiled.namespaceTransition);
-  const reconciled = reconcileStatements({ oldStatements: compiled.statements, oldLines: compiled.sourceLines,
+  const reconciled = reconcileStatements({ namespaceTransition: compiled.namespaceTransition, oldStatements: compiled.statements, oldLines: compiled.sourceLines,
     oldElementIds: compiled.statementMap.elementIdByStatementIndex, oldStatementIds: compiled.statementMap.statementIdByStatementIndex,
     newStatements: parsed.statements, newLines: text.split("\n") });
   const candidate = compileDslDocument(text, { ...sourceInterpretationFor(compiled), preparsed: parsed, sourceRevision: candidateSource.sourceRevision,

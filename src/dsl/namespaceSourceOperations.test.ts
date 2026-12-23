@@ -1,6 +1,6 @@
 import { compileCanonicalText,compileFreshCanonicalText } from "@nuinuicad/nui-language/document";
 import { expect,it } from "vitest";
-import { compileDslDocument,queryDslDefinition,queryDslReferences,queryDslRenameTarget,planDslRenameEditsResult,queryDslReferenceSpellingEdits,verifyGeometryConstConversionSemantics,parseDslSnapshot,queryDslSourceGeometryReferenceCopy,planCoordinateOffsetConversion,queryDslCompletion,dslCompletionInsertionTextFor,queryDslFormatting,queryMoveElementSource,queryMoveElementDestinations,planMoveElementReferenceProof,queryDslEvaluationResult } from "@nuinuicad/nui-language";
+import { compileDslDocument,queryDslDefinition,queryDslReferences,queryDslRenameTarget,planDslRenameEditsResult,queryDslReferenceSpellingEdits,verifyGeometryConstConversionSemantics,parseDslSnapshot,queryDslSourceGeometryReferenceCopy,planCoordinateOffsetConversion,queryDslCompletion,dslCompletionInsertionTextFor,queryDslFormatting,queryMoveElementSource,queryMoveElementDestinations,planMoveElementReferenceProof,queryDslEvaluationResult,queryDslGeometryReferenceRetargetTarget,planDslGeometryReferenceRetargetEditsResult } from "@nuinuicad/nui-language";
 
 const fixture=(depth:number)=>{
   const names=Array.from({length:depth},(_,i)=>"N"+i),path=names.length?names.join("::")+"::":"";
@@ -209,4 +209,40 @@ it.each(["none","wildcard","explicit"] as const)("moves a drawable through deep 
     expect(plan?.candidateSource.normalizedSource).toContain("::Destination::P");
     if(selected==="explicit")expect(plan?.candidateSource.normalizedSource).toContain("group Selected=[::Destination::P]");
   }
+});
+
+it.each([false,true])("bulk reference replacement verifies source-only namespace and refuses implicit membership change=%s",selected=>{
+  const path="N0::N1::N2::N3::N4::";
+  const text=["nui 1","point A=coordinate(x:0,y:0)","point B=coordinate(x:20,y:0)",
+    ...Array.from({length:5},(_,i)=>"namespace N"+i+" {"),"point C=coordinate(x:10,y:0)",...Array(5).fill("}"),
+    "line Segment=segment(start: A,end:B)","line Another=segment(start: A,end:(4,7))",
+    ...(selected?["group Selected=[A]"]:[])].join("\n");
+  const compiled=compileFreshCanonicalText(text,true,true).doc;
+  expect(compiled.diagnostics).toEqual([]);
+  const source={normalizedSource:text,sourceRevision:compiled.spans.sourceMap.sourceRevision},snapshot={source,semantic:{sourceRevision:source.sourceRevision,sourceText:text,compiled}};
+  const at=text.indexOf("start: A")+7,target=queryDslGeometryReferenceRetargetTarget(snapshot,at);
+  if(selected){expect(target).toBeNull();return;}
+  expect(target).not.toBeNull();
+  const chosen=target?.candidates.find(row=>row.name==="C");
+  expect(chosen).toBeDefined();
+  const plan=planDslGeometryReferenceRetargetEditsResult(snapshot,at,chosen!.identity);
+  expect(plan.status).toBe("ok");
+  if(plan.status==="ok")expect(plan.plan.edits.map(edit=>edit.newText)).toEqual([path+"C",path+"C"]);
+});
+
+it("direct Module backing F2 relocation keeps canonical identity with an unrelated namespace",()=>{
+  const source=["nui 1","namespace N {","point Extra=coordinate(x:0,y:0)","}","module Values() {","export {",
+    "const Flag:boolean=true,","const Cap:number=7,","const OtherPoints:number[]=[1,4],","const Points:number[]=[3,7],",
+    "const Count:number=Points.length","}","}","instance Use=Values()","point Read=coordinate(x:Use.Points.length,y:Use.Count)"].join("\n");
+  const state=compileFreshCanonicalText(source,true,true),compiled=state.doc;
+  const id=(document:typeof compiled,name:string)=>document.statementMap?.statementIdByStatementIndex?.get(document.statements.findIndex(row=>row.kind==="typedDeclaration"&&row.name===name));
+  const revision=compiled.spans.sourceMap.sourceRevision;
+  const plan=planDslRenameEditsResult({source:{normalizedSource:source,sourceRevision:revision},semantic:{sourceRevision:revision,compiled}},source.indexOf("Points:number[]=[3,7]")+1,"NewPoints");
+  expect(plan.status).toBe("ok");
+  if(plan.status!=="ok")throw Error("rename rejected");
+  const next=[...plan.plan.edits].sort((a,b)=>b.from-a.from).reduce((text,edit)=>text.slice(0,edit.from)+edit.newText+text.slice(edit.to),source);
+  const after=compileCanonicalText(state,next);
+  expect(after.status).toBe("valid");expect(id(compiled,"Points")).toBeDefined();
+  expect(id(after.doc,"NewPoints")).toBe(id(compiled,"Points"));
+  expect(["Flag","Cap","OtherPoints","Count"].map(name=>id(after.doc,name))).toEqual(["Flag","Cap","OtherPoints","Count"].map(name=>id(compiled,name)));
 });

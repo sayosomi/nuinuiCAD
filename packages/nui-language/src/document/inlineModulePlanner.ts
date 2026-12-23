@@ -4048,6 +4048,7 @@ export const planInlineModule = (input: InlineModulePlanInput): InlineModulePlan
     try {
     const parsed = parseDslSnapshot({ normalizedSource: sourceText, sourceRevision: nextRevision }, authoredRoles);
     const reconciled = reconcileStatements({
+      namespaceTransition: compiled.namespaceTransition,
       oldStatements: compiled.statements,
       oldLines: compiled.sourceLines,
       oldElementIds: statementMap.elementIdByStatementIndex,

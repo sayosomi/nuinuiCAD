@@ -1940,6 +1940,7 @@ export const planExtractModule = (input: ExtractModulePlanInput): ExtractModuleP
   const nextRevision = snapshot.sourceRevision + 1;
   const parsed = parseDslSnapshot({ normalizedSource: candidateSource, sourceRevision: nextRevision }, authoredRoles);
   const reconciled = reconcileStatements({
+    namespaceTransition: compiled.namespaceTransition,
     oldStatements: compiled.statements,
     oldLines: compiled.sourceLines,
     oldElementIds: statementMap.elementIdByStatementIndex,

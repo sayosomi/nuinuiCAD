@@ -242,6 +242,7 @@ const completionRecoveryFor = (
 
   try {
     const reconciled = reconcileStatements({
+      namespaceTransition: state.doc.namespaceTransition,
       oldStatements: state.doc.statements,
       oldLines: state.doc.sourceLines,
       oldElementIds: state.doc.statementMap.elementIdByStatementIndex,

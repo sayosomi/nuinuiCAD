@@ -615,3 +615,60 @@ it.each([false,true])("#2968 registered const conversion protects geometry sets 
     }
   },undefined,undefined,undefined,undefined,{namespaceTransition:true});
 });
+
+it.each(["valid","set","stale"] as const)("#2968 registered bulk reference replacement through deep namespace (%s)",async mode=>{
+  const names=Array.from({length:5},(_,i)=>"N"+i),path=names.join("::")+"::";
+  const raw=["nui 1","point A=coordinate(x:0,y:0)","point B=coordinate(x:20,y:0)",
+    ...names.map(name=>"namespace "+name+" {"),"point C=coordinate(x:10,y:0)",...names.map(()=>"}"),
+    "line Segment=segment(start: A,end:B)",...(mode==="set"?["group Selected=[A]"]:[])].join("\n");
+  const at=raw.indexOf("start: A")+7;
+  await setupNative(raw,at,"A",async({doc,editor,currentCompleted,rust,patches,undo})=>{
+    const read=doc.getText.bind(doc);
+    doc.getText=(range?:{start:vscode.Position;end:vscode.Position})=>{
+      const text=read();return range?text.slice(doc.offsetAt(range.start),doc.offsetAt(range.end)):text;
+    };
+    await currentCompleted(raw);
+    mocks.activeTextEditor=editor;mocks.activeTabInput=new mocks.TabInputText(doc.uri);
+    const caret=doc.positionAt(at);
+    Object.assign(editor.selection,{anchor:caret,active:caret,start:caret,end:caret,isEmpty:true});editor.selections=[editor.selection];
+    mocks.showQuickPick.mockImplementation(async(rows:readonly {label:string}[])=>{
+      if(mode==="stale"){doc.setSourceText(raw+"\n// later");doc.version++;emitDocumentChange(doc);}
+      return rows.find(row=>row.label==="C");
+    });
+    await commandHandlerFor("nuinuiCAD.replaceGeometryReferences")!();
+    if(mode!=="valid"){expect(patches).toEqual([]);expect(doc.getText()).toBe(mode==="set"?raw:raw+"\n// later");return;}
+    const expected=raw.slice(0,at)+path+"C"+raw.slice(at+1);
+    expect(doc.getText()).toBe(expected);expect(patches).toEqual([{from:at,to:at+1,text:path+"C"}]);
+    const compiled=await currentCompleted(expected);
+    const ev=evaluationPayloadToResult(await rust.evaluate(compiled.document.elements,buildEvaluationOptions({compiledDocument:compiled,evaluationLimitIndex:undefined})));
+    expect(ev.errors).toEqual([]);expect([...ev.computedGeometry.values()].find(row=>row.name==="Segment")).toMatchObject({kind:"line",start:{x:10,y:0},end:{x:20,y:0}});
+    await undo();expect(doc.getText()).toBe(raw);
+  },undefined,undefined,undefined,undefined,{namespaceTransition:true});
+});
+
+it("#2968 registered direct backing F2 preserves canonical identity after relocation and Undo",async()=>{
+  const raw=["nui 1","namespace N {","point Extra=coordinate(x:0,y:0)","}","module Values() {","export {",
+    "const Flag:boolean=true,","const Cap:number=7,","const OtherPoints:number[]=[1,4],","const Points:number[]=[3,7],",
+    "const Count:number=Points.length","}","}","instance Use=Values()","point Read=coordinate(x:Use.Points.length,y:Use.Count)"].join("\r\n");
+  const at=raw.indexOf("Points:number[]=[3,7]");
+  await setupNative(raw,at,"Points",async({doc,currentCompleted,rust})=>{
+    const initial=await currentCompleted(raw);
+    const id=(document:typeof initial,name:string)=>document.statementMap.statementIdByStatementIndex?.get(document.statements.findIndex(row=>row.kind==="typedDeclaration"&&row.name===name));
+    const backing=id(initial,"Points");expect(backing).toBeDefined();
+    const renames=mocks.renameRegistrations[0]!.provider as vscode.RenameProvider;
+    const edit=await renames.provideRenameEdits(doc as unknown as vscode.TextDocument,doc.positionAt(at+1) as vscode.Position,"NewPoints",undefined as never) as unknown as {
+      replacements:Array<{range:{start:vscode.Position;end:vscode.Position};replacement:string}>
+    };
+    expect(edit?.replacements).toHaveLength(3);
+    const next=edit.replacements.map(row=>({from:doc.offsetAt(row.range.start),to:doc.offsetAt(row.range.end),text:row.replacement.replace(/\r?\n/g,"\r\n")}))
+      .sort((a,b)=>b.from-a.from).reduce((text,row)=>text.slice(0,row.from)+row.text+text.slice(row.to),raw);
+    doc.setSourceText(next);doc.version++;emitDocumentChange(doc);
+    const after=await currentCompleted(next);expect(id(after,"NewPoints")).toBe(backing);
+    expect(["Flag","Cap","OtherPoints","Count"].map(name=>id(after,name))).toEqual(["Flag","Cap","OtherPoints","Count"].map(name=>id(initial,name)));
+    for(const compiled of [initial,after]){
+      const ev=evaluationPayloadToResult(await rust.evaluate(compiled.document.elements,buildEvaluationOptions({compiledDocument:compiled,evaluationLimitIndex:undefined})));
+      expect(ev.errors).toEqual([]);expect([...ev.computedGeometry.values()].find(row=>row.name==="Read")).toMatchObject({kind:"point",x:2,y:2});
+    }
+    doc.setSourceText(raw);doc.version++;emitDocumentChange(doc,1);expect(id(await currentCompleted(raw),"Points")).toBe(backing);
+  },undefined,undefined,undefined,undefined,{namespaceTransition:true});
+});

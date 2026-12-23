@@ -321,6 +321,7 @@ const statementIdsFor = (
   supplied?: ReadonlyMap<number, string>
 ): ReadonlyMap<number, string> => {
   const reconciled = reconcileStatements({
+    namespaceTransition: parsed.namespaceTransition,
     oldStatements: [],
     oldLines: [],
     oldElementIds: new Map(),

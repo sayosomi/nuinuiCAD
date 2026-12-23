@@ -188,7 +188,7 @@ const planVisibilityEdit = ({
     if (instances?.length !== 1) return null;
     const owner = enclosingExampleIndex(compiled.statements, instances[0]!.statementIndex);
     if (owner === undefined) return null;
-    const boundary = provenRootExampleBoundary(parseDslSnapshot({ normalizedSource: map.source, sourceRevision }, true));
+    const boundary = provenRootExampleBoundary(parseDslSnapshot({ normalizedSource: map.source, sourceRevision }, true, compiled.namespaceTransition));
     if (!boundary || boundary.openerIndex !== owner ||
         boundary.opener.documentRange.from !== compiled.statements[owner]?.documentRange.from) return null;
     const close = boundary.closer.documentRange.from;
@@ -407,10 +407,10 @@ export const compileDslLayerVisibilityCandidate = async (
   const sourceRevision = before.spans.sourceMap.sourceRevision + 1;
   if (!before.document || !previous || !Number.isSafeInteger(sourceRevision)) return null;
   const normalizedSource = sourceText.replace(/\r\n/g, "\n");
-  const parsed = parseDslSnapshot({ normalizedSource, sourceRevision }, true);
+  const parsed = parseDslSnapshot({ normalizedSource, sourceRevision }, true, before.namespaceTransition);
   if (parsed.diagnostics.some(item => item.severity === "error")) return null;
   const reconciliation = reconcileStatements({
-    oldStatements: before.statements, oldLines: before.sourceLines,
+    namespaceTransition: before.namespaceTransition, oldStatements: before.statements, oldLines: before.sourceLines,
     oldElementIds: previous.elementIdByStatementIndex, oldStatementIds: previous.statementIdByStatementIndex,
     newStatements: parsed.statements, newLines: normalizedSource.split("\n")
   });
@@ -419,7 +419,7 @@ export const compileDslLayerVisibilityCandidate = async (
   let candidate: CompiledDslDocument;
   if (!context) {
     candidate = compileDslDocument(normalizedSource, {
-      preparsed: parsed, assignedStatementIds, sourceRevision, stagedRootScalarReferenceRoles: true
+      preparsed: parsed, assignedStatementIds, sourceRevision, stagedRootScalarReferenceRoles: true, namespaceTransition: before.namespaceTransition
     });
   } else {
     const graph = context.graph;
@@ -427,7 +427,7 @@ export const compileDslLayerVisibilityCandidate = async (
         graph.rootSource.normalizedSource !== before.spans.sourceMap.source) return null;
     const nextGraph = await buildMultiDocumentImportGraph({
       root: { ...graph.rootSource, sourceRevision, normalizedSource },
-      stagedAuthoredEndpoint: true,
+      stagedAuthoredEndpoint: true, namespaceTransition: before.namespaceTransition,
       rootStatementIdByStatementIndex: assignedStatementIds,
       declarationContributors: [moduleDeclarationContributor],
       savedDependencyStatementIdsForDocument: snapshot => graph.nodes.get(snapshot.documentId)?.artifact.statementIdByStatementIndex,
@@ -451,7 +451,7 @@ export const compileDslLayerVisibilityCandidate = async (
     if (!candidateContext.valid || !artifact) return null;
     candidate = compileDslDocument(normalizedSource, {
       preparsed: artifact.parsed, assignedStatementIds: artifact.statementIdByStatementIndex,
-      sourceRevision, moduleRuntimeContext: candidateContext, stagedRootScalarReferenceRoles: true
+      sourceRevision, moduleRuntimeContext: candidateContext, stagedRootScalarReferenceRoles: true, namespaceTransition: before.namespaceTransition
     });
   }
   if (!candidate.document || candidate.diagnostics.some(item => item.severity === "error")) return null;

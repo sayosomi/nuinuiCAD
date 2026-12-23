@@ -112,6 +112,7 @@ export const compileCanonicalText = (
   const createdElementIds = [...(options.createdElementIds ?? [])];
   const reconciliationBase = errorRecoveryReconciliationBase.get(current.doc) ?? current.doc;
   const reconciled = reconcileStatements({
+    namespaceTransition: reconciliationBase.namespaceTransition,
     oldStatements: reconciliationBase.statements,
     oldLines: reconciliationBase.sourceLines,
     oldElementIds: reconciliationBase.statementMap.elementIdByStatementIndex,
@@ -127,6 +128,7 @@ export const compileCanonicalText = (
     // For additions relative to that base, preserve any unclaimed identity
     // inherited by the same reconciler from the live compiled document.
     const live = reconcileStatements({
+      namespaceTransition: current.doc.namespaceTransition,
       oldStatements: current.doc.statements,
       oldLines: current.doc.sourceLines,
       oldElementIds: current.doc.statementMap.elementIdByStatementIndex,
@@ -217,6 +219,7 @@ const compileZippedModelText = (
   // remain reconciler-owned && are never synthesized from the source text.
   const assignedStatementIds = previous
     ? reconcileStatements({
+        namespaceTransition: previous.namespaceTransition,
         oldStatements: previous.statements,
         oldLines: previous.sourceLines,
         oldElementIds: previous.statementMap.elementIdByStatementIndex,
