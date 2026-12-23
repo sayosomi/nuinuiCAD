@@ -136,7 +136,10 @@ export const retainedAffectedRuntimeMatches=(
   const retainMap = <K extends string, V>(
     old: ReadonlyMap<K,V> | undefined, next: ReadonlyMap<K,V> | undefined, oldAffected: ReadonlySet<string>, nextAffected: ReadonlySet<string>
   ) => {
-    if (!old || !next) return old === next;
+    // Individually verified frames may omit an empty optional publication
+    // when no runtime program needs it. A newly active scalar expression
+    // can publish that empty map without adding or dropping any row.
+    if (!old || !next) return (old?.size ?? 0) === 0 && (next?.size ?? 0) === 0;
     if (old.size !== next.size || [...old.keys()].some(key => !next.has(key))) return false;
     return [...old].every(([key,value]) => oldAffected.has(key) && nextAffected.has(key) || equal(value,next.get(key)));
   };

@@ -5,6 +5,7 @@ import type { DslSpan, DslStatement } from "./dslTypes";
 import { matchingDslDelimiter, scanCallArgs } from "./dslArgScanner";
 import { parseScalarExpression } from "../scalars/expressionParser";
 import type { ScalarExpressionAst } from "../scalars/expressionAst";
+import { scanLabelTextTemplate } from "../scalars/textTemplateScan";
 import { constructionFor } from "./dslConstructions";
 import { createCadElement } from "../model/elementFactory";
 import { findParameterDefinition, scalarTypeForParameterDefinition } from "../parameters/parameterDefinitions";
@@ -79,13 +80,12 @@ export const scalarGeometryCallOperandSlot = (
  * expression. The existing signature and physical slot owners do the
  * remaining work. This projection is never evaluation or edit authorization.
  */
-export const geometryMeasurementSourcesInStatement = (
-  spans:DiagnosticSpanContext,statement:DslStatement
-)=>{
-  type Site={kind:"binding";span:DslSpan;expression:string} | {
+export type NumericReferenceSourceSite={kind:"binding";span:DslSpan;expression:string} | {
     kind:"parameter";parameterKey:string;label:string;span:DslSpan;expression:string
-  };
-  const sites:Site[]=[];
+  } | {kind:"textTemplate";label:"text";ordinal:number;span:DslSpan;expression:string};
+
+export const numericReferenceSourceSitesInStatement=(statement:DslStatement)=>{
+  const sites:NumericReferenceSourceSite[]=[];
   if(statement.kind==="typedDeclaration"&&statement.valueType?.kind==="number"&&statement.payloadSpans.initializer){
     sites.push({kind:"binding",span:statement.payloadSpans.initializer,expression:statement.initializer});
   }else if(statement.kind==="element"&&statement.type&&!statement.extractPart){
@@ -94,12 +94,29 @@ export const geometryMeasurementSourcesInStatement = (
     for(const attr of statement.attrs){
       const argument=construction?.args.find(arg=>arg.arg===attr.key&&!arg.positional&&!arg.special);
       const parameter=argument&&findParameterDefinition(template,argument.parameterKey??argument.arg);
+      if(statement.type==="text"&&attr.key==="text"&&statement.attrs.filter(candidate=>candidate.key===attr.key).length===1){
+        const scan=scanLabelTextTemplate(attr.value,{start:0,end:attr.value.length});
+        if(scan&&scan.kind!=="error"&&!scan.concatenated)for(const [ordinal,segment] of scan.segments.entries()){
+          if(segment.kind!=="hole"||segment.stringOperand)continue;
+          const span={start:attr.valueStart+segment.contentSpan.start,end:attr.valueStart+segment.contentSpan.end};
+          sites.push({kind:"textTemplate",label:"text",ordinal,span,expression:attr.value.slice(segment.contentSpan.start,segment.contentSpan.end)});
+        }
+      }
       if(!parameter||scalarTypeForParameterDefinition(parameter)?.kind!=="number"||
          statement.attrs.filter(candidate=>candidate.key===attr.key).length!==1)continue;
       sites.push({kind:"parameter",parameterKey:parameter.key,label:attr.key,
         span:{start:attr.valueStart,end:attr.valueEnd},expression:attr.value});
     }
   }
+  return sites;
+};
+
+export const geometryMeasurementSourcesInStatement=(
+  spans:DiagnosticSpanContext,statement:DslStatement
+)=>{
+  // Text interpolation uses the same source sites. Existing measurement
+  // execution receipts cover bindings and construction parameters only.
+  const sites=numericReferenceSourceSitesInStatement(statement).filter((site):site is Exclude<NumericReferenceSourceSite,{kind:"textTemplate"}>=>site.kind!=="textTemplate");
   const results=[];
   for(const site of sites){
     const parsed=parseScalarExpression(site.expression,{start:0,end:site.expression.length},

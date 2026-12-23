@@ -1878,7 +1878,7 @@ it.each([['x', false], ['y', false], ['y', true]] as const)("picks actual point#
   const confirmed = confirmVscodeReferencePickCanvasSession(selected).result!;
   expect(confirmed).toMatchObject({ status: 'confirmed', resultKind: 'numericProperty', reference: { base: 'other' }, property });
   if (confirmed.resultKind !== 'numericProperty' || started.result.status !== 'started') throw new Error('numeric result missing');
-  const plan = planVscodeReferencePickSourceEdit({ source: { normalizedSource: source, sourceRevision: HOST_REVISION }, compiled: input.compiled, normalizedSourceOffset: input.request.normalizedSourceOffset, targetProof: input.request.targetProof, references: [], allowedCandidateReferences: started.result.candidateReferences, allowedNumericCandidates: started.result.numericCandidates, numericProperty: { reference: confirmed.reference, property: confirmed.property } })!;
+  const plan = planVscodeReferencePickSourceEdit({ source: { normalizedSource: source, sourceRevision: HOST_REVISION }, compiled: input.compiled, normalizedSourceOffset: input.request.normalizedSourceOffset, targetProof: input.request.targetProof, references: [], allowedCandidateReferences: started.result.candidateReferences, allowedNumericCandidates: started.result.numericCandidates, numericProperty: { reference: confirmed.reference, property: confirmed.property },requiresGraphDraftValidation:true })!;
   expect(source.slice(0, plan.range.from) + plan.replacement + source.slice(plan.range.to)).toBe(source.replace(`tip#${property}`, `other#${property}`));
 });
 

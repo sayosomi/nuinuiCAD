@@ -1,5 +1,5 @@
 import {
-  geometryValueOccurrenceKey, typedDependencyEndpointId, geometryLineConsumerPolicyFor, getParameterDefinitions, getParameterValue, completedModuleArgumentSourceAt, moduleArgumentDraftSourceAt, generatedDraftReferenceSourceAt, completedGeneratedReferenceSourceAt, generatedReferenceSourceForAnchor, generatedMemberCensus, queryDslReferencePickTarget, occupiedConstructionPickSource, ordinaryConstructionDraftReplacementMatches, ordinaryConstructionDraftOwnerAt, ordinaryConstructionDraftSource, sourceOwnerForRuntimeElementId, structuredAuthoredPickScope, structuredPickScope, structuredReplacementMatches, type CompiledDslDocument, type DslReferencePickTarget
+  bindingIdForStableStatementId, moduleScalarBindingIdFor, staticModuleOccurrencesFor, geometryValueOccurrenceKey, typedDependencyEndpointId, geometryLineConsumerPolicyFor, getParameterDefinitions, getParameterValue, completedModuleArgumentSourceAt, moduleArgumentDraftSourceAt, generatedDraftReferenceSourceAt, completedGeneratedReferenceSourceAt, generatedReferenceSourceForAnchor, generatedMemberCensus, queryDslReferencePickTarget, occupiedConstructionPickSource, ordinaryConstructionDraftReplacementMatches, ordinaryConstructionDraftOwnerAt, ordinaryConstructionDraftSource, sourceOwnerForRuntimeElementId, structuredAuthoredPickScope, structuredPickScope, structuredReplacementMatches, type CompiledDslDocument, type DslReferencePickTarget
 } from "@nuinuicad/nui-language";
 import { isLastGoodDslDocument, type LastGoodDslDocument } from "@nuinuicad/nui-language/document";
 import { evaluateElements } from "../geometry/evaluate";
@@ -10,7 +10,7 @@ import { prepareRustEvaluation, type PreparedRustEvaluation, type RustEvaluation
 import { equalFinite } from "../geometry/staticSegmentMoveEvidence";
 import type { EvaluationResult } from "../types/geometry";
 import { releasedDraftPublicationsMatch } from "./referencePickMeasurementReceipt";
-import { affectedRuntimeFromSeeds, retainedAffectedRuntimeMatches, ownedRuntimeValueSeeds, generatedOccurrenceTemplateIndex } from "./referencePickRuntimeRetention";
+import { affectedRuntimeFromSeeds, retainedAffectedRuntimeMatches, ownedRuntimeValueSeeds, generatedOccurrenceTemplateIndex, runtimeBindingPublicationPlan } from "./referencePickRuntimeRetention";
 import { exactRuntimePublicationsMatch } from "./referencePickNumericPublication";
 
 export const isConstructionDraftGraphPick = (compiled: CompiledDslDocument, target: DslReferencePickTarget) => {
@@ -262,7 +262,7 @@ const occupiedScope=(compiled:CompiledDslDocument,target:DslReferencePickTarget)
   if(!slot)return null;
   const context=compiled.moduleRuntimeContext;
   const scope=context?.valid&&context.graph.valid?
-    structuredAuthoredPickScope(context,target.sourceAnchor.statementIndex,slot.statementId,true):null;
+    structuredAuthoredPickScope(context,target.sourceAnchor.statementIndex,slot.statementId,true,true):null;
   if(!scope||scope.kind!==slot.scope.kind)return null;
   return {slot,scope};
 };
@@ -308,6 +308,24 @@ export const verifyOccupiedConstructionPickCompletion = async (
   const beforeSource=occupiedScope(source,target),afterSource=occupiedScope(completed,nextTarget);
   if(!beforeSource||!afterSource||!equalFinite(beforeSource,afterSource))return false;
   const {slot,scope}=beforeSource;
+  if(slot.slotKind==="numericBinding"){
+    const ids=(execution:LastGoodDslDocument)=>{
+      if(scope.kind!=="module")return [bindingIdForStableStatementId(slot.statementId)];
+      const context=execution.moduleRuntimeContext;
+      if(!context)return null;
+      const paths=staticModuleOccurrencesFor(context,{documentId:context.rootDocumentId,localIdentity:scope.definitionId});
+      const origins=[...execution.moduleMaterialization?.originByRuntimeElementId.values()??[]].filter(origin=>
+        origin.kind==="moduleInstance"&&origin.moduleDefinitionIdentity?.documentId===context.rootDocumentId&&
+        origin.moduleDefinitionIdentity.localIdentity===scope.definitionId);
+      if(!paths.length||paths.length!==origins.length||paths.some(path=>origins.filter(origin=>
+        origin.sourceDocumentId===path.instanceDocumentId&&origin.sourceStatementId===path.instanceId&&
+        equalFinite(origin.instancePath,path.sourceInstancePath)&&equalFinite(origin.runtimeInstancePath,path.runtimeInstancePath)).length!==1))return null;
+      return paths.map(path=>moduleScalarBindingIdFor(path.runtimeInstancePath,scope.definitionId,slot.statementId));
+    };
+    const old=ids(source),next=ids(completed);
+    if(!old||!next||!equalFinite(old,next)||new Set(old).size!==old.length)return false;
+    return verifyOccupiedReferenceRuntimeCompletion(source,completed,[],[],evaluate,current,old);
+  }
   if(slot.slotKind==="generated")return verifyOccupiedGeneratedReferencePickCompletion(source,completed,target,nextTarget,evaluate,current);
   const receivers=(execution:LastGoodDslDocument)=>execution.document.elements.filter(element=>{
     const owner=sourceOwnerForRuntimeElementId(execution,element.id);
@@ -331,9 +349,9 @@ export const verifyOccupiedConstructionPickCompletion = async (
  * input census and retained publication contract. */
 const verifyOccupiedReferenceRuntimeCompletion=async(
   source:LastGoodDslDocument,completed:LastGoodDslDocument,oldReceivers:readonly string[],newReceivers:readonly string[],
-  evaluate:(prepared:PreparedRustEvaluation)=>Promise<EvaluationResult>,current:()=>boolean
+  evaluate:(prepared:PreparedRustEvaluation)=>Promise<EvaluationResult>,current:()=>boolean,bindingIds:readonly string[]=[]
 ):Promise<boolean>=>{
-  if(!oldReceivers.length||!equalFinite(oldReceivers,newReceivers))return false;
+  if((!oldReceivers.length&&!bindingIds.length)||!equalFinite(oldReceivers,newReceivers))return false;
   const oldMutationTargets=constructionMutationTargets(source,oldReceivers);
   const newMutationTargets=constructionMutationTargets(completed,newReceivers);
   if(!oldMutationTargets||!newMutationTargets)return false;
@@ -346,8 +364,15 @@ const verifyOccupiedReferenceRuntimeCompletion=async(
   const oldValues=ownedRuntimeValueSeeds(source,initial,oldReceivers,equalFinite);
   const newValues=ownedRuntimeValueSeeds(completed,final,newReceivers,equalFinite);
   if(!oldValues||!newValues||!equalFinite(oldValues,newValues))return false;
-  const a=affectedRuntimeFromSeeds(source,{elements:seeds,values:oldValues});
-  const b=affectedRuntimeFromSeeds(completed,{elements:seeds,values:newValues});
+  const versions:string[]=[];
+  for(const id of bindingIds){
+    const old=runtimeBindingPublicationPlan(source,initial,id),next=runtimeBindingPublicationPlan(completed,final,id);
+    if(!old||!next||!old.linear||!next.linear||old.declaredType.kind!=="number"||next.declaredType.kind!=="number"||
+      old.declarationId!==next.declarationId||!equalFinite(old.declaredType,next.declaredType))return false;
+    versions.push(old.declarationId);
+  }
+  const a=affectedRuntimeFromSeeds(source,{elements:seeds,values:oldValues,bindings:bindingIds,versions});
+  const b=affectedRuntimeFromSeeds(completed,{elements:seeds,values:newValues,bindings:bindingIds,versions});
   if(!a||!b)return false;
   const before=await evaluate(initial);
   if(!current()||!frameMatches(source,before,!!source.moduleMaterialization))return false;

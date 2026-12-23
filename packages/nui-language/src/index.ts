@@ -250,3 +250,5 @@ export { proveFormalStaticSegmentMoveCorrespondence, canonicalTransformationStag
 export { completedStagePointSlotForTarget, completedStagePointIdForReference } from "./dsl/dslStageReferenceSource";
 
 export { generatedDraftReferenceSourceAt, completedGeneratedReferenceSourceAt, generatedReferenceSourceForAnchor, generatedMemberCensus } from "./dsl/dslGeneratedReferenceSource";
+
+export { staticModuleOccurrencesFor } from "./dsl/referencePickExampleOccurrenceScope";

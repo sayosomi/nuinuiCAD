@@ -6518,6 +6518,107 @@ describe("#2570 S2a registered transformCopy slot command (contract fixture)", (
       });
     });
 
+  it.each([false,true])("#2849 actual occupied tangentOffset angle property saved=%s",async saved=>{
+    const source=["nui 1",...(saved?['import "./lib.nui" as lib',"instance Saved=lib::Mark()"]:[]),
+      "line Rail=segment(start:(0,0),end:(10,0))","line Alt=segment(start:(5,0),end:(5,15))","point At=coordinate(x:4,y:0)",
+      "point Out=tangentOffset(line:Rail,base:At,angle:0,distance:10)"].join("\n");
+    const from=source.indexOf("angle:0")+6;
+    await setupNative(source,from,"0",async({doc,run,replies,emit,patches,pickListenerCount,waitForPickRetirement,currentCompleted,rust,undo})=>{
+      const idle=pickListenerCount();await run();const req=await vi.waitFor(()=>{const m=replies().findLast(item=>item.type==="referencePickStartRequest");if(!m?.graphSnapshot||m.graphSnapshot.result.status!=="started")throw Error("No tangent angle Pick");return m;});
+      const result=req.graphSnapshot!.result,pick=result.numericCandidates?.find(item=>item.reference.base==="Alt"&&item.properties.includes("startAngleDeg"));expect(pick).toBeDefined();
+      const retired=waitForPickRetirement(idle);await emit(result);await emit({...result,status:"confirmed",resultKind:"numericProperty",reference:pick!.reference,property:"startAngleDeg"});await retired;
+      const replacement="Alt#startAngleDeg",filled=source.slice(0,from)+replacement+source.slice(from+1);expect(doc.getText()).toBe(filled);expect(patches).toEqual([{from,to:from+1,text:replacement}]);
+      const complete=await currentCompleted(filled),native=evaluationPayloadToResult(await rust.evaluate(complete.document.elements,buildEvaluationOptions({compiledDocument:complete,evaluationLimitIndex:undefined})));
+      expect(native.errors).toEqual([]);expect([...native.computedGeometry.values()].find(row=>row.name==="Out")).toMatchObject({kind:"point",x:expect.closeTo(4,10),y:expect.closeTo(10,10)});
+      await undo();expect(doc.getText()).toBe(source);
+    });
+  });
+
+  it.each([false,true].flatMap(saved=>["text","coordinate"].map(site=>({saved,site}))))(
+    "#2916 occupied numeric property shared construction $site saved=$saved",async({saved,site})=>{
+      const source=["nui 1",...(saved?['import "./lib.nui" as lib',"instance Saved=lib::Mark()"]:[]),
+        "module Inner(dx:number) {","point A=coordinate(x:dx,y:3)","point P=coordinate(x:dx+20,y:3)",
+        "line Short=segment(start:A,end:(10,3))","line Rail=segment(start:A,end:P)",
+        site==="text"?'text Note=label(text:"literal <?> | ${Short#length}",anchor:P,size:3)':"point Trial=coordinate(x:Short#length,y:14)",
+        "point Keep=coordinate(x:dx+17,y:50)","export { Keep }","}","module Outer(dx:number) {",
+        "instance Left=Inner(dx:dx)","group G {","instance Right=Inner(dx:dx+40)","}","export { Keep: Left.Keep }","}",
+        "example {","instance Demo=Outer(dx:0)","instance Sibling=Outer(dx:100)","}","instance Formal=Outer(dx:200)"].join("\n");
+      const old="Short#length",from=source.indexOf(old);
+      await setupNative(source,from,old,async({doc,run,replies,emit,patches,pickListenerCount,waitForPickRetirement,currentCompleted,rust,undo})=>{
+        const compiled=await currentCompleted(source),lang=await import("@nuinuicad/nui-language");
+        const target=lang.queryDslReferencePickTarget({source:{normalizedSource:source,sourceRevision:compiled.spans.sourceMap.sourceRevision},position:from,semantic:{compiled,sourceRevision:compiled.spans.sourceMap.sourceRevision}});
+        expect(target).toMatchObject({role:"numericPropertyBase",range:{from,to:from+old.length}});
+        expect(target&&lang.occupiedConstructionPickSource(compiled,target)).toMatchObject({slotKind:"numericProperty"});
+        const idle=pickListenerCount();await run();const request=await vi.waitFor(()=>{const m=replies().findLast(item=>item.type==="referencePickStartRequest");if(!m?.graphSnapshot||m.graphSnapshot.result.status!=="started")throw Error("No occupied numeric property Pick");return m;});
+        const result=request.graphSnapshot!.result,chosen=result.numericCandidates?.find(item=>item.reference.base==="Rail"&&item.properties.includes("length"));expect(chosen).toBeDefined();
+        const retired=waitForPickRetirement(idle);await emit(result);await emit({...result,status:"confirmed",resultKind:"numericProperty",reference:chosen!.reference,property:"length"});await retired;
+        const replacement="Rail#length",filled=source.slice(0,from)+replacement+source.slice(from+old.length);expect(doc.getText()).toBe(filled);expect(patches).toEqual([{from,to:from+old.length,text:replacement}]);
+        const complete=await currentCompleted(filled),native=evaluationPayloadToResult(await rust.evaluate(complete.document.elements,buildEvaluationOptions({compiledDocument:complete,evaluationLimitIndex:undefined})));
+        expect(native.errors).toEqual([]);const rows=[...native.computedGeometry.values()].filter(row=>row.name===(site==="text"?"Note":"Trial"));expect(rows).toHaveLength(6);
+        for(const row of rows)expect(row).toMatchObject(site==="text"?{kind:"text",text:"literal <?> | 20"}:{kind:"point",x:20,y:14});
+        await undo();expect(doc.getText()).toBe(source);
+      });
+    });
+
+  it.each([false,true].flatMap(saved=>["file","module"].map(scope=>({saved,scope}))))(
+    "#2916 occupied numeric binding property $scope saved=$saved",async({saved,scope})=>{
+      const body=["point A=coordinate(x:0,y:3)","point P=coordinate(x:20,y:3)","line Short=segment(start:A,end:(10,3))","line Rail=segment(start:A,end:P)",
+        "const D:number=Short#length","point Trial=coordinate(x:D,y:14)","point Keep=coordinate(x:17,y:50)"];
+      const source=["nui 1",...(saved?['import "./lib.nui" as lib',"instance Saved=lib::Mark()"]:[]),
+        ...(scope==="file"?body:["module Inner() {",...body,"export { Keep }","}","module Outer() {","instance Left=Inner()","group G {","instance Right=Inner()","}","export { Keep: Left.Keep }","}",
+          "example {","instance Demo=Outer()","instance Sibling=Outer()","}","instance Formal=Outer()"])].join("\n");
+      const old="Short#length",from=source.indexOf(old);
+      await setupNative(source,from,old,async({doc,run,replies,emit,patches,pickListenerCount,waitForPickRetirement,currentCompleted,rust,undo})=>{
+        const compiled=await currentCompleted(source),lang=await import("@nuinuicad/nui-language");
+        const target=lang.queryDslReferencePickTarget({source:{normalizedSource:source,sourceRevision:compiled.spans.sourceMap.sourceRevision},position:from,semantic:{compiled,sourceRevision:compiled.spans.sourceMap.sourceRevision}});
+        expect(target&&lang.occupiedConstructionPickSource(compiled,target)).toMatchObject({slotKind:"numericBinding"});
+        const idle=pickListenerCount();await run();const request=await vi.waitFor(()=>{const m=replies().findLast(item=>item.type==="referencePickStartRequest");if(!m?.graphSnapshot||m.graphSnapshot.result.status!=="started")throw Error("No occupied numeric binding property Pick");return m;});
+        const result=request.graphSnapshot!.result,chosen=result.numericCandidates?.find(item=>item.reference.base==="Rail"&&item.properties.includes("length"));expect(chosen).toBeDefined();
+        const retired=waitForPickRetirement(idle);await emit(result);await emit({...result,status:"confirmed",resultKind:"numericProperty",reference:chosen!.reference,property:"length"});await retired;
+        const replacement="Rail#length",filled=source.slice(0,from)+replacement+source.slice(from+old.length);expect(doc.getText()).toBe(filled);expect(patches).toEqual([{from,to:from+old.length,text:replacement}]);
+        const complete=await currentCompleted(filled),native=evaluationPayloadToResult(await rust.evaluate(complete.document.elements,buildEvaluationOptions({compiledDocument:complete,evaluationLimitIndex:undefined})));
+        expect(native.errors).toEqual([]);const rows=[...native.computedGeometry.values()].filter(row=>row.name==="Trial");expect(rows).toHaveLength(scope==="file"?1:6);
+        for(const row of rows)expect(row).toMatchObject({kind:"point",x:20,y:14});
+        await undo();expect(doc.getText()).toBe(source);
+      });
+    });
+
+  it.each(["property change","forged scalar","forged geometry","hidden call"] as const)("#2916 occupied numeric property verifies %s",async mode=>{
+    const source=["nui 1","module Value(X:number) {","point A=coordinate(x:0,y:0)","point P=coordinate(x:X,y:3)",
+      "line Short=segment(start:(0,0),end:(10,0))","const D:number=Short#length","point Trial=coordinate(x:D,y:14)",
+      "point Keep=coordinate(x:X,y:50)","export { Keep }","}","example {","instance One=Value(X:20)",
+      "instance Two"+(mode==="hidden call"?"(visible:false)":"")+"=Value(X:40)","}","instance Formal=Value(X:60)"].join("\n");
+    const old="Short#length",from=source.indexOf(old);
+    await setupNative(source,from,old,async({doc,run,replies,emit,patches,pickListenerCount,waitForPickRetirement,currentCompleted,rust,undo})=>{
+      const idle=pickListenerCount();await run();
+      if(mode==="hidden call"){
+        await vi.waitFor(()=>expect(mocks.showErrorMessage).toHaveBeenCalled());
+        expect(replies().some(item=>item.type==="referencePickStartRequest"&&item.graphSnapshot?.result.status==="started")).toBe(false);
+        expect(patches).toEqual([]);expect(doc.getText()).toBe(source);return;
+      }
+      const request=await vi.waitFor(()=>{const m=replies().findLast(item=>item.type==="referencePickStartRequest");if(!m?.graphSnapshot||m.graphSnapshot.result.status!=="started")throw Error("No numeric property Pick");return m;});
+      const result=request.graphSnapshot!.result,chosen=result.numericCandidates?.find(item=>item.reference.base==="P"&&item.properties.includes("x"));expect(chosen).toBeDefined();
+      const retired=waitForPickRetirement(idle);await emit(result);const original=mocks.evaluateRust;let calls=0,changed=false;
+      try{mocks.evaluateRust=async input=>{
+        const real=await rust.evaluateInput(input);if(++calls!==2||mode==="property change")return real;
+        changed=true;
+        if(mode==="forged scalar"){
+          const row=real.computedScalarBindings?.find(item=>item.evaluation.status==="ok"&&item.evaluation.value.kind==="number"&&item.evaluation.value.value===20);
+          expect(row).toBeDefined();return {...real,computedScalarBindings:real.computedScalarBindings?.filter(item=>item!==row)};
+        }
+        return {...real,computedGeometry:real.computedGeometry.map(item=>item.name==="Keep"&&item.kind==="point"?{...item,x:item.x+1}:item)};
+      };
+      await emit({...result,status:"confirmed",resultKind:"numericProperty",reference:chosen!.reference,property:"x"});await retired;
+      expect(calls).toBe(2);
+      }finally{mocks.evaluateRust=original;}
+      if(mode!=="property change"){expect(changed).toBe(true);expect(patches).toEqual([]);expect(doc.getText()).toBe(source);return;}
+      const filled=source.slice(0,from)+"P#x"+source.slice(from+old.length);expect(doc.getText()).toBe(filled);expect(patches).toEqual([{from,to:from+old.length,text:"P#x"}]);
+      const complete=await currentCompleted(filled),native=evaluationPayloadToResult(await rust.evaluate(complete.document.elements,buildEvaluationOptions({compiledDocument:complete,evaluationLimitIndex:undefined})));
+      expect(native.errors).toEqual([]);expect([...native.computedGeometry.values()].filter(row=>row.name==="Trial").map(row=>row.kind==="point"?row.x:null).sort((a,b)=>Number(a)-Number(b))).toEqual([20,40,60]);
+      await undo();expect(doc.getText()).toBe(source);
+    });
+  });
+
   it.each([false,true])("#2916 nested Text length receiver saved=%s",async saved=>{
     const source=["nui 1",...(saved?['import "./lib.nui" as lib',"instance Saved=lib::Mark()"]:[]),
       "module Inner(dx:number) {","point A=coordinate(x:dx,y:3)","point P=coordinate(x:dx+20,y:3)","line Rail=segment(start:A,end:P)",

@@ -10,7 +10,8 @@ import { authoredReferenceSlotOwnerFor, referencePickSourceOwnerForAnchor, sourc
 import { resolveSourceLexicalPath } from "./sourceLexicalNamespaceIndex";
 import { isModuleGeometryInterfaceAssignable } from "./moduleGeometryInterfaces";
 import type { CompiledDslDocument } from "./dslDocument";
-import type { DslReferencePickTarget } from "./dslReferencePickQuery";
+import { queryDslReferencePickTarget, type DslReferencePickTarget } from "./dslReferencePickQuery";
+import { numericReferenceSourceSitesInStatement } from "./dslScalarGeometryCall";
 import type { DslSpan, DslStatement, DslStructuredReferenceMarker } from "./dslTypes";
 import { physicalSpanForLogicalRange, type LogicalStatement, type LogicalStatementSourceMap } from "./logicalStatementSourceMap";
 import type { GraphUnassignedReferenceTarget } from "./moduleUnassignedReference";
@@ -310,12 +311,44 @@ export const ordinaryConstructionDraftReplacementMatches=(before:CompiledDslDocu
   return old.attrs.every((attr,i)=>next.attrs[i]?.key===attr.key&&next.attrs[i]?.value===(attr.key===proof.label?replacement:attr.value));
 };
 
+/** Completed numeric-property selection is one exact scalar source leaf
+ * owned by its checked construction parameter or Text template segment.
+ * The same property picker can change the selector; neither spelling nor
+ * expected geometry interface is the identity of that source location. */
+export const occupiedNumericConstructionSource=(compiled:CompiledDslDocument,target:DslReferencePickTarget)=>{
+  if(!compiled.document||compiled.unassignedReferenceDraft||target.role!=="numericPropertyBase"||!target.numericProperty||target.multiplicity!=="single")return null;
+  const anchor=target.sourceAnchor,owner=referencePickSourceOwnerForAnchor(compiled,anchor),statement=owner?.statement;
+  const scope=statement&&authoredReferenceSlotOwnerFor(compiled.statements,statement);
+  if(!statement||!scope||compiled.runtimeTransformationRecipes?.length)return null;
+  if(statement.kind!=="typedDeclaration"&&(statement.kind!=="element"||!statement.type||statement.extractPart||!isGeometryDeclarationCategory(statement.category)))return null;
+  if(statement.kind==="typedDeclaration"&&(statement.valueType?.kind!=="number"||statement.directModuleExportConst))return null;
+  const logical=compiled.spans.logicalStatementByRangeFrom.get(statement.documentRange.from);
+  if(!logical)return null;
+  const normalizedSource=compiled.spans.sourceMap.source,sourceRevision=compiled.spans.sourceMap.sourceRevision;
+  const current=queryDslReferencePickTarget({source:{normalizedSource,sourceRevision},position:target.range.from,semantic:{compiled,sourceRevision}});
+  if(current?.role!=="numericPropertyBase"||current.sourceAnchor.statementId!==anchor.statementId||
+     current.range.from!==target.range.from||current.range.to!==target.range.to)return null;
+  const sites=numericReferenceSourceSitesInStatement(statement).filter(site=>{
+    const physical=physicalSpanForLogicalRange(compiled.spans.sourceMap,logical,site.span);
+    return physical?.segments.some(segment=>target.range.from>=segment.from&&target.range.to<=segment.to)&&
+      logical.logicalText.slice(site.span.start,site.span.end)===site.expression;
+  });
+  const site=sites.length===1?sites[0]:undefined;
+  if(!site)return null;
+  if(statement.kind==="typedDeclaration")return site.kind==="binding"?{slotKind:"numericBinding" as const,statementId:anchor.statementId,type:null,scope,scopeId:anchor.scopeId,label:"initializer",ordinal:undefined}:null;
+  if(site.kind==="binding")return null;
+  return {slotKind:"numericProperty" as const,statementId:anchor.statementId,type:statement.type,scope,scopeId:anchor.scopeId,
+    label:site.label,ordinal:site.kind==="textTemplate"?site.ordinal:undefined,
+    parameterKey:site.kind==="parameter"?site.parameterKey:undefined};
+};
+
 /** Ordinary construction parameters use the very same physical
  * argument owner and the registry's typed role as empty markers. The
  * static authored file, Example and Module slots use the same occurrence
  * owner as structured arguments. Dynamic control and transformation
  * recipes require their existing separate proof. */
 export const occupiedConstructionPickSource=(compiled:CompiledDslDocument,target:DslReferencePickTarget)=>{
+  const numeric=occupiedNumericConstructionSource(compiled,target);if(numeric)return numeric;
   const generated=completedGeneratedReferenceSourceAt(compiled,target);
   if(generated)return {slotKind:"generated" as const,statementId:generated.statementId,type:null,scope:generated.scope,scopeId:target.sourceAnchor.scopeId,
     geometryInterface:target.expectedGeometryInterface,label:generated.slot.label,ordinal:generated.slot.structuredSlot?.index,field:generated.slot.structuredSlot?.field};

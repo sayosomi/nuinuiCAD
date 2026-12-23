@@ -1,3 +1,4 @@
+import { numericReferenceSourceSitesInStatement } from "./dslScalarGeometryCall";
 import { staticModuleOccurrencesFor } from "./referencePickExampleOccurrenceScope";
 import type { ModuleGeometryBuiltinArgumentSemantic } from "./moduleSemanticTypes";
 import { geometryMeasurementSourcesInStatement, scanWholeGeometryMeasurement, isStaticMeasurementSourceOwner, type GeometryMeasurementBuiltin } from "./dslScalarGeometryCall";
@@ -1299,6 +1300,14 @@ const targetCandidateAt = (
     if(slots.length===1){
       const slot=slots[0]!;
       return {target:targetFromExpectation(anchor,{expectedGeometryInterface:slot.geometryInterface,role:slot.role,multiplicity:slot.multiplicity},slot.range),region:slot.range};
+    }
+  }
+  if(authored?.kind==="element"&&authored.type==="text"&&!compiled.unassignedReferenceDraft){
+    const sites=numericReferenceSourceSitesInStatement(authored).filter(site=>site.kind==="textTemplate"&&
+      exact.logicalPosition>=site.span.start&&exact.logicalPosition<=site.span.end);
+    if(sites.length===1){
+      const target=numericTargetInSpan(exact,position,anchor,sites[0]!.span);
+      if(target)return {target,region:target.range,exactActivationOnly:true};
     }
   }
   if (authored?.kind === "element") {

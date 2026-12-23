@@ -804,17 +804,17 @@ const oldSlotTarget = (
 
 /** Reconstruct direct Example admission from the authored owner. The full
  * execution can also include formal instances that cannot seed a Pick. */
-export const structuredAuthoredPickScope = (context:ModuleRuntimeContext,index:number,statementId:string,allowStableControl=false) => {
+export const structuredAuthoredPickScope = (context:ModuleRuntimeContext,index:number,statementId:string,allowStableControl=false,allowAnyText=false) => {
   const root = context.documentFor(context.rootDocumentId);
   const authored = context.graph.nodes.get(context.rootDocumentId)?.artifact.parsed;
   const statement = root?.statements[index];
-  if (!root || !authored || (statement?.kind !== "element"&&statement?.kind!=="moduleInstance"&&statement?.kind!=="extract") ||
+  if (!root || !authored || (statement?.kind !== "element"&&statement?.kind!=="moduleInstance"&&statement?.kind!=="extract"&&!(allowAnyText&&statement?.kind==="typedDeclaration")) ||
       root.statementIdByStatementIndex.get(index) !== statementId || authored.statements[index] !== statement) return null;
   const scope = authoredReferenceSlotOwnerFor(authored.statements, statement, allowStableControl);
   if (scope?.kind === "file" || scope?.kind==="example") return scope;
   if (scope?.kind !== "module") return null;
   const definitionId = root.statementIdByStatementIndex.get(scope.definitionIndex);
-  if((statement.kind!=="element"||!isPrivateTextLabel(statement)||hasLiteralTextAnchor(statement)||provesTextMeasurement(authored,root,index,statement.attrs.find(attr=>attr.key==="text")))&&definitionId){
+  if((allowAnyText||statement.kind!=="element"||!isPrivateTextLabel(statement)||hasLiteralTextAnchor(statement)||provesTextMeasurement(authored,root,index,statement.attrs.find(attr=>attr.key==="text")))&&definitionId){
     const occurrences=staticExampleModuleOccurrencesFor(context,{documentId:context.rootDocumentId,localIdentity:definitionId});
     if(!occurrences.length)return null;
     return {kind:"module" as const,definitionId,calls:[...new Set(occurrences.map(row=>row.exampleInstanceId))],runtimePaths:occurrences.map(row=>row.runtimePath)};
