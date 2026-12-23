@@ -67,6 +67,7 @@ import {
   projectDslSemanticDocumentView,
   queryMultiDocumentDefinition,
   querySourceDefinitionOperationInIndex,
+  querySourceReferencesOperationInIndex,
   queryMultiDocumentImportFileTarget,
   queryMultiDocumentImportFileReferences,
   proveScopedImportAliasCandidate,
@@ -1835,16 +1836,7 @@ export class VscodeMultiDocumentHost implements vscode.Disposable {
         const source=query.index.graph.rootSource;
         return querySourceDefinitionOperationInIndex({
           compiled:query.compiled,source,position:query.position,index:query.index,
-          compilerForSource:source=>{
-            if(source.kind!=="root-current"||source.documentId===query.documentId)return query.compiled;
-            // Dirty dependency declarations use their own current root
-            // compiler, never the saved declaration's old text offsets.
-            const targetDocument=this.openDocumentFor(source.documentId);
-            const targetState=this.rootByDocumentId.get(source.documentId);
-            const target=targetDocument&&this.captureSettledRoot(targetDocument,targetState);
-            return target?.isCurrent()&&target.normalizedSource===source.normalizedSource&&
-              target.sourceRevision===source.sourceRevision?target.compiled??undefined:undefined;
-          }
+          compilerForSource:source=>this.readOnlyCompilerForSource(query,source)
         });
       })():queryMultiDocumentDefinition({index:query.index,documentId:query.documentId,position:query.position});
     if (!result || !query.isCurrent() || token?.isCancellationRequested) return { handled: true, value: undefined };
@@ -1861,6 +1853,29 @@ export class VscodeMultiDocumentHost implements vscode.Disposable {
         targetSelectionRange: rangeFor(targetSource.normalizedSource, result.target.range)
       }]
     };
+  }
+
+  /** Reuse the current root, discovered importer, or exact dirty
+   * document compiler. A saved location is proved by a graph that actually
+   * owns that saved source, never by a same-named unrelated document. */
+  private readOnlyCompilerForSource(query:SemanticQuery,source:MultiDocumentSourceSnapshot,
+    reverse?:ReadonlyMap<DocumentId,CompiledDslDocument>):CompiledDslDocument|undefined{
+    if(source.documentId===query.documentId)return query.compiled;
+    if(source.kind==="dependency-saved"){
+      const compilers=[query.compiled,...reverse?.values()??[]];
+      return compilers.find(compiled=>{
+        const owner=compiled?.moduleRuntimeContext?.graph.nodes.get(source.documentId)?.artifact.source;
+        return !!owner&&owner.kind==="dependency-saved"&&owner.savedSourceFingerprint===source.savedSourceFingerprint&&
+          owner.normalizedSource===source.normalizedSource;
+      });
+    }
+    const discovered=reverse?.get(source.documentId);
+    if(discovered?.spans.sourceMap.source===source.normalizedSource&&discovered.spans.sourceMap.sourceRevision===source.sourceRevision)return discovered;
+    const targetDocument=this.openDocumentFor(source.documentId);
+    const targetState=this.rootByDocumentId.get(source.documentId);
+    const target=targetDocument&&this.captureSettledRoot(targetDocument,targetState);
+    return target?.isCurrent()&&target.normalizedSource===source.normalizedSource&&
+      target.sourceRevision===source.sourceRevision?target.compiled??undefined:undefined;
   }
 
   async provideReferences(
@@ -1931,12 +1946,15 @@ export class VscodeMultiDocumentHost implements vscode.Disposable {
         (reverse.discovery?.status !== "complete" || !reverse.isCurrent?.()))) {
         return { handled: true, value: [] };
       }
-      const result = queryMultiDocumentReferences({
-        index: query.index,
-        documentId: query.documentId,
-        position: query.position,
-        ...(reverse.discovery ? { reverseImporters: reverse.discovery } : {})
-      });
+      const result = query.compiled?.moduleRuntimeContext
+        ? querySourceReferencesOperationInIndex({
+            compiled:query.compiled, source:query.index.graph.rootSource, index:query.index,position:query.position,
+            reverseImporters:reverse.discovery,compilerForSource:source=>this.readOnlyCompilerForSource(query,source,reverse.compiledByDocument)
+          })
+        : queryMultiDocumentReferences({
+            index:query.index,documentId:query.documentId,position:query.position,
+            ...(reverse.discovery?{reverseImporters:reverse.discovery}:{})
+          });
       if (!result) return { handled: true, value: [] };
       const locations = includeDeclaration
         ? [result.declaration, ...result.references]

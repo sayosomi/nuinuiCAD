@@ -1,12 +1,12 @@
 import type { CompiledDslDocument } from "../dsl/dslDocument";
 import {
-  buildMultiDocumentSemanticOccurrenceIndex, queryMultiDocumentDefinition, selectMultiDocumentSemanticDeclaration,
-  selectMultiDocumentSemanticOccurrenceAt, type MultiDocumentSemanticOccurrence, type MultiDocumentSemanticOccurrenceIndex
+  buildMultiDocumentSemanticOccurrenceIndex, queryMultiDocumentDefinition, queryMultiDocumentReferences, selectMultiDocumentSemanticDeclaration,
+  selectMultiDocumentSemanticOccurrenceAt, type MultiDocumentSemanticOccurrence, type MultiDocumentSemanticOccurrenceIndex, type MultiDocumentReverseImporterDiscovery
 } from "./multiDocumentLanguageQueries";
 import { projectMultiDocumentModuleSemanticDocumentView } from "./multiDocumentModuleLanguage";
 import {
   sameDocumentSourceIdentity, sameDocumentSourceSnapshot, sourceIdentityOf,
-  type DocumentQualifiedSemanticIdentity, type RootCurrentSourceSnapshot, type MultiDocumentSourceSnapshot
+  type DocumentQualifiedSemanticIdentity, type DocumentQualifiedSourceLocation, type RootCurrentSourceSnapshot, type MultiDocumentSourceSnapshot
 } from "./multiDocumentPrimitives";
 import {
   authoredGraphReadOnlyRangeMatches, queryAuthoredSourceOperationOwner, sourceOperationGraphContext, type AuthoredSourceOperationOwner, type SourceOperationFailure
@@ -69,24 +69,52 @@ export const querySourceIdentifierOperation = (input: {
   } };
 };
 
+type SourceReadOnlyIdentifierQuery={
+  compiled:CompiledDslDocument;source:RootCurrentSourceSnapshot;position:number;index:MultiDocumentSemanticOccurrenceIndex;
+  compilerForSource?:(source:MultiDocumentSourceSnapshot)=>CompiledDslDocument|undefined
+};
+
+const readOnlyQueryGraphIsCurrent=(input:SourceReadOnlyIdentifierQuery)=>{
+  const authority=sourceOperationGraphContext(input.compiled);
+  return authority.status==="ready"&&authority.context.graph===input.index.graph&&
+    sameDocumentSourceSnapshot(input.source,authority.context.graph.rootSource);
+};
+
+const locationIsProven=(input:SourceReadOnlyIdentifierQuery,indexes:readonly MultiDocumentSemanticOccurrenceIndex[],location:DocumentQualifiedSourceLocation)=>{
+  const candidates=indexes.flatMap(index=>{
+    const source=index.sourceByDocument.get(location.source.documentId);
+    return source&&sameDocumentSourceIdentity(location.source,sourceIdentityOf(source))?[source]:[];
+  });
+  const source=candidates[0];
+  if(!source||candidates.some(other=>!sameDocumentSourceSnapshot(source,other)))return false;
+  const compiled=input.compilerForSource?.(source)??input.compiled;
+  return authoredGraphReadOnlyRangeMatches({compiled,source,range:location.range});
+};
+
 /** Reuse the registered consumer's canonical graph occurrence index for
  * F12. A dirty dependent declaration has its own exact active compiler;
  * never project saved coordinates into that differently-versioned text.
  * The read-only proof cannot be used as a Source edit receipt. */
-export const querySourceDefinitionOperationInIndex=(input:{
-  compiled:CompiledDslDocument;source:RootCurrentSourceSnapshot;position:number;index:MultiDocumentSemanticOccurrenceIndex;
-  compilerForSource?:(source:MultiDocumentSourceSnapshot)=>CompiledDslDocument|undefined
-})=>{
-  const authority=sourceOperationGraphContext(input.compiled);
-  if(authority.status!=="ready"||authority.context.graph!==input.index.graph||
-    !sameDocumentSourceSnapshot(input.source,authority.context.graph.rootSource))return null;
+export const querySourceDefinitionOperationInIndex=(input:SourceReadOnlyIdentifierQuery)=>{
+  if(!readOnlyQueryGraphIsCurrent(input))return null;
   const result=queryMultiDocumentDefinition({index:input.index,documentId:input.source.documentId,position:input.position});
-  if(!result)return null;
-  for(const location of [result.reference,result.target]){
-    const source=input.index.sourceByDocument.get(location.source.documentId);
-    if(!source||!sameDocumentSourceIdentity(location.source,sourceIdentityOf(source)))return null;
-    const compiled=input.compilerForSource?.(source)??input.compiled;
-    if(!authoredGraphReadOnlyRangeMatches({compiled,source,range:location.range}))return null;
-  }
+  if(!result||![result.reference,result.target].every(location=>locationIsProven(input,[input.index],location)))return null;
   return result;
+};
+
+/** Share the same graph and authored read-only ownership proof for
+ * reference search. The canonical reverse discovery decides which
+ * document versions and identities are eligible; only their proved
+ * physical occurrences are published. A missing declaration is not an
+ * authorized identity, and this partial read-only result is not a rename. */
+export const querySourceReferencesOperationInIndex=(input:SourceReadOnlyIdentifierQuery&{
+  reverseImporters?:MultiDocumentReverseImporterDiscovery
+})=>{
+  if(!readOnlyQueryGraphIsCurrent(input))return null;
+  const result=queryMultiDocumentReferences({index:input.index,documentId:input.source.documentId,
+    position:input.position,reverseImporters:input.reverseImporters});
+  if(!result)return null;
+  const indexes=[input.index,...input.reverseImporters?.indexes??[]];
+  if(!locationIsProven(input,indexes,result.declaration))return null;
+  return {...result,references:result.references.filter(location=>locationIsProven(input,indexes,location))};
 };

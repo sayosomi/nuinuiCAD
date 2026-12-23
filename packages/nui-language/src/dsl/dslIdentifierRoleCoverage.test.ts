@@ -22,7 +22,7 @@ import { createModuleRuntimeContext } from "./moduleRuntimeContext";
 import {
   analyzeMultiDocumentModuleSemantics, buildMultiDocumentImportGraph, buildMultiDocumentSemanticOccurrenceIndex,
   documentIdFromHost, moduleDeclarationContributor, projectMultiDocumentModuleSemanticDocumentView, queryMultiDocumentDefinition, queryMultiDocumentReferences,
-  savedSourceFingerprintFromHost, querySourceIdentifierOperation, querySourceDefinitionOperationInIndex
+  savedSourceFingerprintFromHost, querySourceIdentifierOperation, querySourceDefinitionOperationInIndex, querySourceReferencesOperationInIndex
 } from "../workspace-entry";
 
 type InventoryRole = { id: string; shape: string };
@@ -210,8 +210,9 @@ const censusProof = "schema-census";
 
 const ordinary = allOperations("legacy-proven", "Existing ordinary point reference is proved by exact declaration/occurrence/edit ranges; shared receipt migration remains pending.", ordinaryProof);
 const namedArgumentGap = allOperations("migration-needed", "Local and saved labels use the declaring Module slot; reference search and complete rename proof still pending.", moduleParameterProof);
-const namedArgumentDefinition = { ...namedArgumentGap,
-  definition: { status: "shared-proven" as const, reason: "Shared definition query and registered Host F12 prove same-named local and saved Module input labels and distinguish the qualified RHS.", evidence: moduleParameterProof }
+const namedArgumentReadOnly = { ...namedArgumentGap,
+  definition: { status: "shared-proven" as const, reason: "Shared definition query and registered Host F12 prove same-named local and saved Module input labels and distinguish the qualified RHS.", evidence: moduleParameterProof },
+  references: { status: "shared-proven" as const, reason: "Shared references query and registered Shift+F12 return exactly the declaring Module input and its usages, honoring declaration inclusion and cancellation across same-named local/saved Modules.", evidence: moduleParameterProof }
 };
 const generatedGap = allOperations("migration-needed", "Canonical member occurrence set now includes declaration, move, mirrorCopy and scalar reader; registered command and complete candidate migration evidence still pending.", generatedProof);
 
@@ -227,7 +228,7 @@ const dispositionFor = (row: InventoryRole): LedgerRow["operations"] => {
   }
   if (row.shape === "metadata") return allOperations("not-applicable", "Span/source metadata describes a token; the identifier role is classified separately.", censusProof);
   if (row.id === "argument.point.offset.from") return ordinary;
-  if (row.id === "statement.moduleInstance.argument-label" || row.id === "moduleArgumentField.label") return namedArgumentDefinition;
+  if (row.id === "statement.moduleInstance.argument-label" || row.id === "moduleArgumentField.label") return namedArgumentReadOnly;
   if (row.id === "module.moduleParameter") return namedArgumentGap;
   if (row.id === "statement.extract.member-name" || row.id === "statement.transformation.target" ||
       row.id === "generated.transformCopy.parts") return generatedGap;
@@ -371,8 +372,9 @@ const proofCases: readonly Proof[] = [
           declaration: { source: { documentId: owner }, range: { from: expectedFrom, to: expectedFrom + 9 } } }
       });
       const body = ownerText.indexOf("from: centerEnd") + "from: ".length;
-      const refs = queryMultiDocumentReferences({ index, documentId: rootId, position: offset + 1,
-        reverseImporters: { status: "complete", indexes: [libraryIndex] } });
+      const refs = querySourceReferencesOperationInIndex({ index, compiled, source, position: offset + 1,
+        reverseImporters: { status: "complete", indexes: [libraryIndex] },
+        compilerForSource:target=>target.kind==="root-current"&&target.documentId===libraryId?libCompiled:compiled });
       expect(refs?.identity).toEqual(expectedIdentity);
       expect(refs?.references.map(ref => ({ documentId: ref.source.documentId, ...ref.range }))).toEqual(
         [{ documentId: rootId, from: offset, to: offset + 9 }, { documentId: owner, from: body, to: body + 9 }]

@@ -5556,6 +5556,22 @@ describe("VS Code multi-document host lifecycle", () => {
         expect([targetPathDoc.offsetAt(range.start),targetPathDoc.offsetAt(range.end)]).toEqual([expectedFrom,expectedFrom+word.length]);
       }
       expect(await provider.provideDefinition(root,root.positionAt(remote+1),{isCancellationRequested:true} as never)).toBeUndefined();
+      const references=createNuiReferenceProvider(doc=>createLanguageAnalysisSession(doc.getText(),{stagedRootScalarReferenceRoles:true}));
+      for(const [offset,path,ownerText] of [[local,rootPath,text],[remote,libPath,libraryText]] as const){
+        const argument=offset, declaration=ownerText.indexOf("centerEnd: point"),body=ownerText.indexOf("from: centerEnd")+"from: ".length;
+        for(const includeDeclaration of [false,true]){
+          const list=await references.provideReferences(root,root.positionAt(offset+1),{includeDeclaration},undefined as never);
+          const actual=list?.map(location=>{
+            const doc=location.uri.fsPath===rootPath?root:library;
+            return [location.uri.fsPath,doc.offsetAt(location.range.start),doc.offsetAt(location.range.end)].join(":");
+          }).sort();
+          const expected=[[rootPath,argument,argument+9],[path,body,body+9],
+            ...(includeDeclaration?[[path,declaration,declaration+9]]:[])].map(row=>row.join(":")).sort();
+          expect(actual).toEqual(expected);
+        }
+      }
+      expect(await references.provideReferences(root,root.positionAt(remote+1),{includeDeclaration:true},{isCancellationRequested:true} as never)).toEqual([]);
+
     } finally {host.dispose();}
   });
 
