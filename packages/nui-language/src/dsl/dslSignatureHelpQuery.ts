@@ -1,5 +1,4 @@
 import { dslValueTypeName } from "./dslValueTypes";
-import { transformCopyDeclarationArguments } from "./dslExtractParser";
 import {
   dslCallCompletionContextAt,
   type DslCallCompletionContext
@@ -9,7 +8,7 @@ import {
   type DslCallAuthoringContext
 } from "./dslCallAuthoringContext";
 import { dslCompletionMetadataForType } from "./dslCompletionMetadata";
-import { userFacingConstructionArgumentSpecs } from "./dslCallCompletionCandidates";
+import { userFacingConstructionArgumentSpecs, userFacingTransformCopyArguments } from "./dslCallCompletionCandidates";
 import type { CompiledDslDocument } from "./dslDocument";
 import type { DslModuleParameterType } from "./dslTypes";
 import type { SourceSnapshot } from "./logicalStatementSourceMap";
@@ -282,11 +281,11 @@ const constructionContext = (authoring: DslCallAuthoringContext): DslCallComplet
 };
 
 const constructionSignatureFor = (
-  authoring: DslCallAuthoringContext
+  authoring: DslCallAuthoringContext, namespaceTransition?: true
 ): DslSignatureHelpSignature | null => {
   const context = constructionContext(authoring);
   if (!context) return null;
-  const specs = userFacingConstructionArgumentSpecs(context.spec);
+  const specs = userFacingConstructionArgumentSpecs(context.spec, namespaceTransition);
   const metadata = dslCompletionMetadataForType(context.spec.elementType);
   const constructionName = context.spec.construction || context.spec.category;
   const parameters = specs.map((arg) => {
@@ -463,6 +462,9 @@ export const queryDslSignatureHelp = ({
   semantic
 }: DslSignatureHelpQueryInput): DslSignatureHelpQueryResult | null => {
   if (source.normalizedSource.includes("\r") || position < 0 || position > source.normalizedSource.length) return null;
+  const namespaceTransition = semantic?.compiled.namespaceTransition;
+  if (namespaceTransition && (!exactSemantic(source, semantic) ||
+      semantic.compiled.spans.sourceMap.sourceRevision !== source.sourceRevision)) return null;
   const authoring = dslCallAuthoringContextAt(source, position);
   if (!authoring) return null;
 
@@ -486,11 +488,11 @@ export const queryDslSignatureHelp = ({
         identity: "declaration:transformCopy",
         name: "transformCopy",
         callingStyle: "named",
-        parameters: transformCopyDeclarationArguments.map(arg => ({ ...arg, identity: `transformCopy:${arg.name}` })),
+        parameters: userFacingTransformCopyArguments(namespaceTransition).map(arg => ({ ...arg, identity: `transformCopy:${arg.name}` })),
         documentation: { key: "signatureHelp.construction.line.transformCopy" }
       }
     : authoring.kind === "construction"
-      ? constructionSignatureFor(authoring)
+      ? constructionSignatureFor(authoring, namespaceTransition)
       : exactSemantic(source, semantic)
         ? moduleSignatureFor(authoring, semantic)
         : null;
