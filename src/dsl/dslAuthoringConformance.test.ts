@@ -166,7 +166,7 @@ describe("Issue 1521 frozen authoring conformance matrix", () => {
     expect(trailing.signature("p")?.signatures[1]?.parameters).toHaveLength(2);
   });
   it("C1 numeric coordinate fields filter wrong types and sibling scope", () => {
-    const f = open('nui 1\nconst width: number = 12\nconst textValue: string = "wrong"\nconst flag: boolean = true\ngroup Other {\n  const hidden: number = 99\n}\npoint P = coordinate(x: §x§width§insert§, y: §y§-4)');
+    const f = open('nui 1\nconst width: number = 12\nconst textValue: string = "wrong"\nconst flag: boolean = true\nnamespace Other {\n  const hidden: number = 99\n}\npoint P = coordinate(x: §x§width§insert§, y: §y§-4)');
     valid(f.semantic.compiled);
     signature(f.signature("x"), "coordinate", 0);
     signature(f.signature("y"), "coordinate", 1);

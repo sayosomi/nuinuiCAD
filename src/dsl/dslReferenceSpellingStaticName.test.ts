@@ -2,7 +2,7 @@ import { expect, it } from "vitest";
 import { compileDslDocument, parseDslSnapshot, queryDslReferenceSpellingEdits } from "@nuinuicad/nui-language";
 
 const text = (spelling: string, direct = true) => [
-  "nui 1", "const Width: number = 90", "group Band {", "  const Width: number = 7",
+  "nui 1", "const Width: number = 90", "namespace Band {", "  const Width: number = 7",
   `  const Name: string = nameOf(${spelling})${direct ? "" : ' + "!"'} // keep`,
   `  const Origin: string? = sourceName(${spelling})`, "}"
 ].join("\n");
@@ -52,7 +52,7 @@ it("preserves the existing ordinary sourceName route", () => {
 
 it.each(["nameOf", "sourceName"] as const)("keeps the closed Module %s operand and its reported name", call => {
   const fixture = (path: string) => [
-    "nui 1", "const Width: number = 91", "module Picture() {", "  group Band {",
+    "nui 1", "const Width: number = 91", "module Picture() {", "  namespace Band {",
     "    const Width: number = 7", `    const Local: ${call === "nameOf" ? "string" : "string?"} = ${call}(${path}) // keep`,
     "  }", "}"
   ].join("\n");
@@ -84,7 +84,7 @@ it.each(["nameOf", "sourceName"] as const)("keeps the closed Module %s operand a
 it.each([["Edge", "expand", "::Band::Edge"], ["::Band::Edge", "shorten", "Edge"]] as const)(
   "keeps the folded name and exact named drawable behind %s", (form, direction, replacement) => {
     const fixture = (value: string) => [
-      "nui 1", "line Edge = segment(start: (0, 0), end: (20, 0))", "group Band {",
+      "nui 1", "line Edge = segment(start: (0, 0), end: (20, 0))", "namespace Band {",
       "  line Edge = segment(start: (0, 0), end: (20, 0))", `  const Read: string = nameOf(${value}) // keep`, "}"
     ].join("\n");
     const before = fixture(form);

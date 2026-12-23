@@ -1,5 +1,6 @@
 import { IDENTIFIER_PATTERN } from "../scalars/literalScanner";
 import { modifierConstReference } from "../dsl/dslModifierAuthoring";
+import { preservesGeometrySetSelections } from "../dsl/geometrySetSelection";
 import { compileDslDocument, type CompiledDslDocument } from "../dsl/dslDocument";
 import {
   createDslSemanticOccurrenceIndex,
@@ -1105,7 +1106,7 @@ const checkpointStatementRejection = (
     );
   }
   if (
-    statement.kind === "group" ||
+    statement.kind === "namespace" ||
     isConditionalGroupStatement(statement) ||
     isForGroupStatement(statement) ||
     statement.kind === "moduleDefinition" ||
@@ -1121,7 +1122,7 @@ const checkpointStructuralDescendantRejection = (
   insideModuleDefinition: boolean
 ): ExtractModuleRejection | null => {
   if (
-    statement.kind === "group" || statement.kind === "modifierDefinition" ||
+    statement.kind === "namespace" || statement.kind === "modifierDefinition" ||
     isConditionalGroupStatement(statement) ||
     isForGroupStatement(statement) ||
     (insideModuleDefinition && statement.kind === "moduleExportBlock") ||
@@ -1515,7 +1516,7 @@ export const planExtractModule = (input: ExtractModulePlanInput): ExtractModuleP
     if (selectedRootIndex === null || selectedRootIndex === entry.statementIndex) continue;
     const selectedRoot = compiled.statements[selectedRootIndex];
     const rejection = selectedRoot && (
-      selectedRoot.kind === "group" ||
+      selectedRoot.kind === "namespace" ||
       isConditionalGroupStatement(selectedRoot) ||
       isForGroupStatement(selectedRoot) ||
       selectedRoot.kind === "moduleDefinition"
@@ -1727,7 +1728,7 @@ export const planExtractModule = (input: ExtractModulePlanInput): ExtractModuleP
       .filter((entry) =>
         entry.statement.kind === "typedDeclaration" ||
         entry.statement.kind === "element" ||
-        entry.statement.kind === "group" ||
+        entry.statement.kind === "namespace" ||
         entry.statement.kind === "moduleDefinition" ||
         entry.statement.kind === "moduleInstance"
       )
@@ -1938,8 +1939,9 @@ export const planExtractModule = (input: ExtractModulePlanInput): ExtractModuleP
   }
 
   const nextRevision = snapshot.sourceRevision + 1;
-  const parsed = parseDslSnapshot({ normalizedSource: candidateSource, sourceRevision: nextRevision }, authoredRoles);
+  const parsed = parseDslSnapshot({ normalizedSource: candidateSource, sourceRevision: nextRevision }, authoredRoles, compiled.namespaceTransition);
   const reconciled = reconcileStatements({
+    namespaceTransition: compiled.namespaceTransition,
     oldStatements: compiled.statements,
     oldLines: compiled.sourceLines,
     oldElementIds: statementMap.elementIdByStatementIndex,
@@ -1950,7 +1952,7 @@ export const planExtractModule = (input: ExtractModulePlanInput): ExtractModuleP
   const nextCompiled = compileDslDocument(candidateSource, {
     preparsed: parsed,
     sourceRevision: nextRevision,
-    stagedRootScalarReferenceRoles: authoredRoles,
+    stagedRootScalarReferenceRoles: authoredRoles, namespaceTransition: compiled.namespaceTransition,
     assignedElementIds: reconciled.assignedIds,
     assignedStatementIds: reconciled.assignedIds
   });
@@ -1971,6 +1973,7 @@ export const planExtractModule = (input: ExtractModulePlanInput): ExtractModuleP
       firstError?.message ?? "Extract 後の source semantics を安全にコンパイルできません。"
     );
   }
+  if (!preservesGeometrySetSelections(compiled.sourceLexicalNamespace, nextCompiled.sourceLexicalNamespace)) return reject("unsafe-rewrite", "Extract would change geometry-set membership.");
   if (!nextOccurrenceIndex) {
     return reject("unsafe-rewrite", "Extract 後の semantic occurrence index を再構成できません。");
   }

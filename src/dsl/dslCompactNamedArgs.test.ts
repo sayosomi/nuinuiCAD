@@ -11,7 +11,7 @@ describe("compact named arguments", () => {
   it("compiles compact nui1 element arguments without whitespace diagnostics", () => {
     const source = [
       "nui 1",
-      "point A = coordinate(x:10,y:-20,visible: false)"
+      "point A = coordinate(x:10,y:-20)"
     ].join("\n");
     const compiled = compileDslDocument(source);
 
@@ -20,7 +20,7 @@ describe("compact named arguments", () => {
       type: "freePoint",
       x: 10,
       y: -20,
-      activity: "hidden"
+      activity: "visible"
     });
   });
 
@@ -32,12 +32,12 @@ describe("compact named arguments", () => {
     expect(spaced).toContainEqual(expect.objectContaining({ code: "missing-attribute-value" }));
   });
 
-  it("parses compact module parameters, instance options, and instance arguments", () => {
+  it("parses compact module parameters, and instance arguments", () => {
     const source = [
       "nui 1",
       "module M(value: number?, flag:boolean = false) {",
       "}",
-      "instance X(visible: false) = M(value:1,flag:true)"
+      "instance X = M(value:1,flag:true)"
     ].join("\n");
     const parsed = parseDsl(source);
 
@@ -51,7 +51,7 @@ describe("compact named arguments", () => {
     });
     expect(parsed.statements[3]).toMatchObject({
       kind: "moduleInstance",
-      options: [{ name: "visible", value: "false" }],
+      options: [],
       arguments: [
         { label: "value", value: "1" },
         { label: "flag", value: "true" }
@@ -60,18 +60,12 @@ describe("compact named arguments", () => {
   });
 
   it("keeps editor value spans exact for compact named values", () => {
-    const source = "point A = coordinate(x:0,y:10,visible: false)";
-    const spans = dslLineLabeledValueSpans(source);
-    const visible = spans.find((span) => span.key === "visible");
-    const valueStart = source.indexOf("false");
-
-    expect(visible).toMatchObject({
-      source: "attr",
-      key: "visible",
-      start: valueStart,
-      end: valueStart + "false".length
-    });
-    expect(source.slice(visible!.start, visible!.end)).toBe("false");
+    const source = "line L = polyline(points:[(0,0),(10,0)],closed:false)";
+    const spans=dslLineLabeledValueSpans(source);
+    const span=spans.find(value=>value.key==="closed");
+    const start=source.indexOf("false");
+    expect(span).toMatchObject({source:"attr",key:"closed",start,end:start+5});
+    expect(source.slice(span!.start,span!.end)).toBe("false");
   });
 
   it("replaces only the compact value token during completion", () => {

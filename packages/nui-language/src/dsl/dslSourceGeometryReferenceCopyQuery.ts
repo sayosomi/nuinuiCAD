@@ -4,7 +4,7 @@ import { authoredGeometrySemanticCandidates, exactAuthoredGeometryRange, sourceA
 import { preferredDslCaretHits } from "./dslCaretTarget";
 import { referenceSpellingGroupPath } from "./dslReferenceSpellingSite";
 import { formatDslSourceReference, parseDslAuthoredGeometryOperandReference, parseDslSourceReference, type DslReferencePath, type DslSourceReference } from "./dslReferenceTokens";
-import { resolveSourceGeneratedPart, resolveSourceLexicalPath } from "./sourceLexicalNamespaceIndex";
+import { resolveSourceGeneratedPart, resolveSourceLexicalPath, staticSourceOwnerForStatement } from "./sourceLexicalNamespaceIndex";
 import { resolveModuleLexicalPath } from "./moduleLexicalResolution";
 import { transformationPrefixName } from "./transformationRecipes";
 import { moduleGeometryInterfaceTypeOfElement } from "./moduleGeometryInterfaces";
@@ -81,11 +81,9 @@ export const queryDslSourceGeometryReferenceCopy = (
     other.operand?.target !== hit.operand?.target)) return [];
   const useScope = namespace.scopeIndex.scopeOfStatement.get(hit.index);
   if (!useScope) return [];
-  const closedOwner = (index: number) => {
-    let scope = namespace.scopeIndex.scopes.get(namespace.scopeIndex.scopeOfStatement.get(index) ?? "");
-    while (scope?.kind === "group") scope = scope.parentId ? namespace.scopeIndex.scopes.get(scope.parentId) : undefined;
-    return scope?.kind === "root" || scope?.kind === "module" || scope?.kind === "example" ? scope : undefined;
-  };
+  const closedOwner = (index: number) => staticSourceOwnerForStatement(namespace, index)?.boundary;
+  const absoluteOwner = (provider: NonNullable<ReturnType<typeof closedOwner>>) =>
+    provider.kind === "root" || (namespace.namespaceTransition === true && provider.kind === "module");
   const owner = closedOwner(hit.index);
   if (!owner) return [];
 
@@ -151,7 +149,7 @@ export const queryDslSourceGeometryReferenceCopy = (
         (target.exportedIdentity && (exported.exportedIdentity?.localIdentity !== target.exportedIdentity.localIdentity ||
           exported.exportedIdentity?.documentId !== target.exportedIdentity.documentId))) return [];
     const resolveInstance = (path: DslReferencePath) => {
-      const resolved = lexicalModule ? !path.absolute && resolveModuleLexicalPath(lexicalModule, hit.index, path)
+      const resolved = lexicalModule ? (!path.absolute || namespace.namespaceTransition) && resolveModuleLexicalPath(lexicalModule, hit.index, path)
         : resolveSourceLexicalPath(namespace, hit.index, path);
       return resolved && resolved.kind === "resolved" && resolved.declaration.kind === "moduleInstance" &&
         resolved.declaration.statementId === instance.statementId && resolved.declaration.statementIndex === instance.statementIndex
@@ -161,7 +159,7 @@ export const queryDslSourceGeometryReferenceCopy = (
     const provider = receiver && closedOwner(receiver.statementIndex);
     const groups = receiver && provider && referenceSpellingGroupPath(compiled, namespace, receiver.scopeId, provider.id);
     if (!receiver || !provider || !groups) return [];
-    return provedSpellings([...groups, receiver.name], provider.kind === "root", parsed,
+    return provedSpellings([...groups, receiver.name], absoluteOwner(provider), parsed,
       path => resolveInstance(path) !== null);
   }
   if (target && target.kind !== "sourceGeometry" && target.kind !== "geometryValue") return [];
@@ -178,13 +176,13 @@ export const queryDslSourceGeometryReferenceCopy = (
 
   const siteIndex = hit.index;
   const resolveOwner = (path: DslReferencePath) => {
-    if (lexicalModule && path.absolute) return null;
+    if (lexicalModule && path.absolute && !namespace.namespaceTransition) return null;
     const resolved = path.moduleBody
       ? lexicalModule && !member && !property && target?.kind === "sourceGeometry"
         ? resolveSourceLexicalPath(namespace, siteIndex, path, { moduleBodyGeometry: true }) : null
       : lexicalModule && !member ? resolveModuleLexicalPath(lexicalModule, siteIndex, path)
         : resolveSourceLexicalPath(namespace, siteIndex, path, { authoredRolePath: true });
-    if (lexicalModule && member && resolveModuleLexicalPath(lexicalModule, siteIndex,
+    if (lexicalModule && member && !path.absolute && resolveModuleLexicalPath(lexicalModule, siteIndex,
       { absolute: false, segments: path.segments.slice(0, 1) }).kind !== "resolved") return null;
     return resolved?.kind === "resolved" ? resolved.declaration : null;
   };
@@ -202,7 +200,7 @@ export const queryDslSourceGeometryReferenceCopy = (
       (parsed && (resolve(parsed.path)?.statementId !== targetId || resolve(parsed.path)?.statementIndex !== targetIndex))) return [];
   const groups = referenceSpellingGroupPath(compiled, namespace, receiver.scopeId, provider.id);
   if (!groups) return [];
-  return provedSpellings([...groups, receiver.name], provider.kind === "root", parsed,
+  return provedSpellings([...groups, receiver.name], absoluteOwner(provider), parsed,
     path => {
       const resolved = resolve(path);
       return resolved?.statementId === targetId && resolved?.statementIndex === targetIndex;

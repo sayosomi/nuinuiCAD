@@ -25,8 +25,8 @@ a same-machine, coherent-render-surface comparability guard and is not fixture
 authority or mandatory Tauri provenance. Fixture ID and hash authority
 come from the current manifest and capture input.
 
-Available fixture IDs are `interactive-medium-v4`, `interactive-large-v4`,
-`dependency-chain-250-v3`, and `dependency-chain-1000-v3`. Each capture runs
+Available fixture IDs are `interactive-medium-v5`, `interactive-large-v5`,
+`dependency-chain-250-v4`, and `dependency-chain-1000-v4`. Each capture runs
 5 warm-ups and 21 measured trials for `source-edit-v1`, `point-drag-v1`, and
 `bezier-handle-drag-v1`. The source edit changes `benchOffset` from `6` to
 `7`; the drag scenarios use one production DOM pointermove with their
@@ -143,14 +143,14 @@ predecessor.
 
 The superseded interactive v1 source files retain their historical fixture
 identities while their source headers follow the supported `nui 1` baseline.
-The active v4 interactive and v3 dependency-chain fixtures preserve their
-workloads and topology while using `#length` for the geometry measurement.
-The previous v3 interactive and v2 chain source bytes remain as historical
+The active v5 interactive and v4 dependency-chain fixtures preserve their
+workloads and geometry dependencies using pure namespaces. The prior v4/v3
+fixtures and their predecessors remain byte-identical historical
 inputs; their IDs and hashes are not reused for the active fixtures.
 
 `fixtures/manifest.json` records the exact UTF-8 SHA-256 hash and benchmark
 anchors for each workload. If fixture content or workload changes, create a new
-fixture ID such as `interactive-medium-v4`; do not update only the hash while
+fixture ID such as `interactive-medium-v5`; do not update only the hash while
 keeping the old ID.
 
 The manifest describes stable benchmark inputs. Result validation intentionally
@@ -189,7 +189,7 @@ point with its original `from` reference, and the Bézier start handle.
 On a machine that can launch an isolated VS Code Development Host:
 
 ```sh
-npm run bench:capture:vscode -- --native-release --smoke --fixture release-small-v1 --output /tmp/release-small-smoke.json
+npm run bench:capture:vscode -- --native-release --smoke --fixture release-small-v2 --output /tmp/release-small-smoke.json
 ```
 
 Omit `--smoke` for five warmups and 21 measured trials per target. The launcher

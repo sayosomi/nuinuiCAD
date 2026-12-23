@@ -1,3 +1,4 @@
+import {buildTextPatch,applyLineSplices} from "@nuinuicad/nui-language/document";
 import { describe, expect, it } from "vitest";
 import {
   compileDslDocument,
@@ -95,20 +96,32 @@ const roundTripSource = [
   "point B = coordinate(x: 40, y: 20)",
   "line AB = segment(start: A, end: B)",
   "point Derived = onLine(from: AB#end, distance: AB#length / 2)",
-  "group front {",
-  "  point A = coordinate(x: 5, y: 5)",
-  "  line edge = segment(start: ::A, end: ::A)",
-  "}",
-  "line Use in Pattern = offset(sources: [front::edge], distance: AB#length / 2, side: @left)",
+  "point FrontA = coordinate(x: 5, y: 5)",
+  "line edge = segment(start: A, end: A)",
+  "line Use in Pattern = offset(sources: [edge], distance: AB#length / 2, side: @left)",
   "point Tangent = tangentOffset(line: AB, base: B, curveSide: @convex, distance: 2)",
   "text Tag = label(text: \"literal @left\", anchor: A, size: 4)",
   "image Reference = image(source: \"assets/underlay@front.png\", origin: A, scale: 1)",
   "layout Layout {",
-  "  place front(origin: front::A, at: (0, 0))",
   "}",
   "print Sheet(layout: Layout, layers: [Pattern], paper: a4, orientation: portrait, overlap: 0)",
   "svg Preview(layout: Layout, layers: [Pattern], margin: 0)"
 ].join("\n");
+
+it("preserves lexical names and explicit print sets through a current source model edit",()=>{
+  const source=["nui 1","point P=coordinate(x:0,y:0)","namespace A {","  namespace B {",
+    "    point P=coordinate(x:2,y:3)","    line Edge=segment(start: ::P,end:P)","  }","}",
+    "group Parts=A::*","layout Sheet(scale:1) {","  place Parts(origin:A::B::P,at:(0,0))","}",
+    "svg Out(layout:Sheet,layers:[default],margin:0)"].join("\n");
+  const current=compileWithStableElementIds(source,true);expect(errors(current)).toEqual([]);
+  const doc=asLastGood(current).document;
+  expect(()=>serializeDocumentToDsl(doc,1)).toThrow();
+  const changed={...doc,layouts:doc.layouts.map(l=>({...l,scale:2}))};
+  const patch=buildTextPatch({old:current,newDocument:changed});
+  const emitted=applyLineSplices(source,patch);expect(emitted).toBe(source.replace("scale:1","scale:2"));
+  const after=compileWithStableElementIds(emitted,true);expect(errors(after)).toEqual([]);
+  expect(after.document!.elements.map(e=>[e.id,e.name])).toEqual(doc.elements.map(e=>[e.id,e.name]));
+});
 
 describe("Issue #1697 canonical source emission", () => {
   it("round-trips bare geometry references, choices, layers and source outputs by identity", () => {
@@ -131,14 +144,11 @@ describe("Issue #1697 canonical source emission", () => {
     expect(emitted).toContain("from: AB#end,");
     expect(emitted).toContain("distance: AB#length / 2,");
     expect(emitted).toContain("line edge = segment(");
-    expect(emitted).toContain("start: ::A,");
-    expect(emitted).toContain("end: ::A,");
+    expect(emitted).toContain("line edge = segment(");
     expect(emitted).toContain("in Pattern = offset(");
-    expect(emitted).toContain("sources: [front::edge],");
+    expect(emitted).toContain("sources: [edge],");
     expect(emitted).toContain("side: @left,");
     expect(emitted).toContain("curveSide: @convex,");
-    expect(emitted).toContain("place front(");
-    expect(emitted).toContain("origin: front::A,");
     expect(emitted).toContain("print Sheet(");
     expect(emitted).toContain("layout: Layout,");
     expect(emitted).toContain("layers: [Pattern],");
@@ -205,15 +215,16 @@ describe("Issue #1697 canonical source emission", () => {
   it.each([
     "point P = coordinate(x: VALUE, y: 0)",
     "line P = segment(start: (VALUE, 0), end: (3, 5))",
-    "layout L(scale: VALUE) {\n  place G(at: (0, 0))\n}",
-    "layout L {\n  place G(at: (VALUE, 0))\n}",
+    "layout L(scale: VALUE) {\n  place Pieces(at: (0, 0))\n}",
+    "layout L {\n  place Pieces(at: (VALUE, 0))\n}",
     "move G::A(from: (0, 0), to: (1, 2), scale: VALUE)"
   ])("validates numeric reference spelling at %s", (body) => {
     const prelude = [
       "nui 1",
-      "group G {",
+      "namespace G {",
       "  line A = segment(start: (0, 0), end: (10, 0))",
       "}",
+      "group Pieces=G::*",
       "for i in range(min: 0, max: 1, step: 1) {",
       "  line Mark = segment(start: (0, 0), end: (10, 0))",
       "}"

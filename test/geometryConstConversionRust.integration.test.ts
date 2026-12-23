@@ -157,11 +157,11 @@ it("#2165 keeps the const's source Layer out of both output filters", async () =
   const source = [
     "nui 1", "layer GuideLayer", "layer Cut",
     "const Anchor: point in GuideLayer = coordinate(x: 3, y: 4)",
-    "group Pattern {",
+    "group Pattern_geometry = Pattern::*", "namespace Pattern {",
     "  point Guide in GuideLayer = coordinate(x: 99, y: 100)",
     "  line Edge in Cut = segment(start: (0, 0), end: Anchor)",
     "}",
-    "layout L {", "  place Pattern(at: (10, 20))", "}",
+    "layout L {", "  place Pattern_geometry(at: (10, 20))", "}",
     "print Printed(layout: L, layers: [Cut], paper: a4, overlap: 0)",
     "svg Vector(layout: L, layers: [Cut], margin: 0)"
   ].join("\n");
@@ -213,11 +213,11 @@ it("#2386 keeps const Style source-only in actual Rust, Canvas, print and SVG", 
       const mark = styled ? selector : " ".repeat(selector.length);
       const source = [
         "nui 1",
-        "style Guide {", "  width: 9px,", "  visible: false,", "}",
+        "style Guide {", "  width: 9px,", "}",
         "style Accent {", "  color: #BC3142,", "}",
         "style Own {", "  width: 2px,", "  color: #386A96,", "}",
-        "layer Ink", "layout L {", "  place Pattern(at: (10, 20))", "}",
-        "group Pattern {",
+        "layer Ink", "layout L {", "  place Pattern_geometry(at: (10, 20))", "}",
+        "group Pattern_geometry = Pattern::*", "namespace Pattern {",
         `  const Anchor: point${mark} in Ink = coordinate(x: 3, y: 4)`,
         `  const Beam: line${mark} = segment(start: (0, 0), end: Anchor)`,
         "  const Tail: line = segment(start: (3, 4), end: (9, 4))",
@@ -339,7 +339,7 @@ it("#2386 keeps const Style source-only in actual Rust, Canvas, print and SVG", 
 it("#2386 keeps an exported Module const Style out of the caller's actual Rust paint", async () => {
   const source = [
     "nui 1", "module Shape() {",
-    "  style Inside {", "    width: 8px,", "    visible: false,", "  }",
+    "  style Inside {", "    width: 8px,", "  }",
     "  export { const Anchor: point[Inside] = coordinate(x: 3, y: 4) }",
     "}",
     "instance Use = Shape()", "line Edge = segment(start: (0, 0), end: Use.Anchor)"
@@ -521,9 +521,9 @@ describe("geometry/const conversion through production Rust", () => {
 
 it("preserves the independently expected print and SVG output across a geometry/const round trip", async () => {
   const original = [
-    "nui 1", "point A = coordinate(x: 3, y: 4)", "layer Ink", "group Pattern in Ink {",
+    "nui 1", "point A = coordinate(x: 3, y: 4)", "layer Ink", "group Pattern_geometry = Pattern::*", "apply Pattern_geometry(layer: Ink)", "namespace Pattern {",
     "  line Edge = segment(start: (0, 0), end: (10, 10))", "}",
-    "layout L {", "  place Pattern(at: (10, 20))", "}",
+    "layout L {", "  place Pattern_geometry(at: (10, 20))", "}",
     "print Paper(layout: L, layers: [Ink], paper: a4, overlap: 0)",
     "svg Vector(layout: L, layers: [Ink], margin: 0)"
   ].join("\n");
@@ -590,13 +590,13 @@ it("preserves the independently expected print and SVG output across a geometry/
   expect(await plans(backward.change.candidate)).toEqual(baseline);
 });
 
-it("#2166 retains explicit Ink through a real round trip while only its drawable leaves selected output", async () => {
+it("#2166 retains explicit Ink through a real round trip without silently changing the explicit output set", async () => {
   const original = [
-    "nui 1", "layer Base", "layer Ink(visible: false)", "group Pattern in Base {",
+    "nui 1", "layer Base", "layer Ink", "group Pattern_geometry = [Pattern::BaseEdge,Pattern::InkEdge]", "apply Pattern_geometry(layer: Base)", "namespace Pattern {",
     "  line BaseEdge = segment(start: (0, 15), end: (10, 15))",
     "  line Subject in Ink = segment(start: (0, 0), end: (3, 4))",
     "  line InkEdge in Ink = segment(start: (10, 0), end: Subject#end)",
-    "}", "layout Sheet {", "  place Pattern(at: (10, 20))", "}",
+    "}", "layout Sheet {", "  place Pattern_geometry(at: (10, 20))", "}",
     "print InkPrint(layout: Sheet, layers: [Ink], paper: a4, overlap: 0)",
     "svg InkVector(layout: Sheet, layers: [Ink], margin: 0)",
     "print BasePrint(layout: Sheet, layers: [Base], paper: a4, overlap: 0)",
@@ -620,8 +620,14 @@ it("#2166 retains explicit Ink through a real round trip while only its drawable
     expect(payload.computedGeometry.find(item => item.name === "InkEdge")).toMatchObject(line(10, 0, 3, 4));
     expect(payload.computedGeometry.find(item => item.name === "BaseEdge")).toMatchObject(line(0, 15, 10, 15));
     const evaluation = evaluationPayloadToResult(payload);
-    const presentation = projectCanvasLayerPresentation({
+    const initialPresentation = projectCanvasLayerPresentation({
       compiledDocument: artifact, elements: artifact.document.elements, evaluation, sourceVisibility: true
+    });
+    const inkRow = initialPresentation.layers.find(layer => layer.name === "Ink")!;
+    expect(inkRow.sourceVisible).toBe(true);
+    const presentation = projectCanvasLayerPresentation({
+      compiledDocument: artifact, elements: artifact.document.elements, evaluation, sourceVisibility: true,
+      viewOverrides: new Map([[inkRow.id, { rowId:inkRow.id, sourceVisible: true, visible: false }]])
     });
     const displayIds = canvasLayerVisibleElementIds(new Set(evaluation.computedGeometry.keys()), presentation);
     const names = [...evaluation.computedGeometry].filter(([id]) => displayIds.has(id)).map(([, item]) => item.name);
@@ -638,11 +644,11 @@ it("#2166 retains explicit Ink through a real round trip while only its drawable
         return e;
       } });
       expect(plan.placements).toHaveLength(1);
-      expect(plan.drawables.map(item => item.name).sort()).toEqual(ink ? drawn ? ["InkEdge", "Subject"] : ["InkEdge"] : ["BaseEdge"]);
+      expect(plan.drawables.map(item => item.name).sort()).toEqual(ink ? ["InkEdge"] : ["BaseEdge"]);
       expect(plan.drawables.find(item => item.name === (ink ? "InkEdge" : "BaseEdge"))).toMatchObject(
         ink ? { kind: "line", start: xy(20, 20), end: xy(13, 24) } : { kind: "line", start: xy(10, 35), end: xy(20, 35) }
       );
-      if (ink && drawn) expect(plan.drawables.find(item => item.name === "Subject")).toMatchObject({ kind: "line", start: xy(10, 20), end: xy(13, 24) });
+      expect(plan.drawables.find(item=>item.name==="Subject")).toBeUndefined();
     }
   }
 }, 90_000);
@@ -683,7 +689,7 @@ it.each([
 it.each([[true, true], [false, true], [true, false], [false, false]] as const)(
   "#2166 keeps the Ink=%s and Base=%s Canvas controls independent in a real round trip", async (ink, base) => {
     const source = [
-      "nui 1", `layer Ink(visible: ${ink})`, `layer Base(visible: ${base})`, "group G in Base {",
+      "nui 1", "layer Ink", "layer Base", "group G_geometry = [G::BaseEdge,G::InkEdge]", "apply G_geometry(layer: Base)", "namespace G {",
       "  line Subject in Ink = segment(start: (0, 0), end: (3, 4))",
       "  line InkEdge in Ink = segment(start: (10, 0), end: Subject#end)",
       "  line BaseEdge = segment(start: (0, 15), end: (10, 15))", "}"
@@ -703,13 +709,17 @@ it.each([[true, true], [false, true], [true, false], [false, false]] as const)(
         expect(payload.computedGeometry.find(item => item.name === "InkEdge")).toMatchObject(line(10, 0, 3, 4));
         expect(payload.computedGeometry.find(item => item.name === "BaseEdge")).toMatchObject(line(0, 15, 10, 15));
         const evaluation = evaluationPayloadToResult(payload);
-        const presentation = projectCanvasLayerPresentation({
+        const initialPresentation = projectCanvasLayerPresentation({
           compiledDocument: artifact, elements: artifact.document.elements, evaluation, sourceVisibility: true
         });
-        const inkRow = presentation.layers.find(layer => layer.name === "Ink")!;
-        const baseRow = presentation.layers.find(layer => layer.name === "Base")!;
-        expect(inkRow.sourceVisible).toBe(ink);
-        expect(baseRow.sourceVisible).toBe(base);
+        const inkRow = initialPresentation.layers.find(layer => layer.name === "Ink")!;
+        const baseRow = initialPresentation.layers.find(layer => layer.name === "Base")!;
+        expect(inkRow.sourceVisible).toBe(true);
+        expect(baseRow.sourceVisible).toBe(true);
+        const presentation = projectCanvasLayerPresentation({
+          compiledDocument: artifact, elements: artifact.document.elements, evaluation, sourceVisibility: true,
+          viewOverrides: new Map([[inkRow.id, { rowId:inkRow.id, sourceVisible: true, visible: ink }], [baseRow.id, { rowId:baseRow.id, sourceVisible: true, visible: base }]])
+        });
         for (const [name, row] of [["InkEdge", inkRow], ["BaseEdge", baseRow], ...(drawn ? [["Subject", inkRow] as const] : [])] as const) {
           const element = artifact.document.elements.find(element => element.name === name)!;
           expect(presentation.layerIdByElementId.get(element.id)).toBe(row.id);
@@ -735,12 +745,12 @@ it.each([
     "style Last {", "  color: #3A729B,", "  width: 2px,", "}",
     "style Wrapper {", "  color: #572C83,", "  width: 4px,", "}",
     "style Own {", "  color: #1A682B,", "  width: 1px,", "}",
-    "layer Ink", "group Pattern[Wrapper] {",
+    "layer Ink", "group Pattern_geometry = [Pattern::Base,Pattern::Frame,Pattern::Consumer]", "apply Pattern_geometry(style: Wrapper)", "namespace Pattern {",
     "  line Base in Ink = segment(start: (0, 0), end: (3, 4))",
     "  line Frame in Ink = segment(start: (0, 0), end: (20, 20))",
-    `  ${category} Subject${selectors} in Ink = ${initializer}`,
+    `  ${category} Subject${selectors ? selectors.replace("[","[Wrapper, ") : "[Wrapper]"} in Ink = ${initializer}`,
     `  line Consumer[Own] in Ink = ${consumer}`,
-    "}", "layout L {", "  place Pattern(at: (10, 20))", "}",
+    "}", "layout L {", "  place Pattern_geometry(at: (10, 20))", "}",
     "print Print(layout: L, layers: [Ink], paper: a4, overlap: 0)",
     "svg Vector(layout: L, layers: [Ink], margin: 0)"
   ].join("\n");
@@ -817,16 +827,15 @@ it.each([
           expect(result.errors).toEqual([]);
           return result;
         } });
-        const printable = drawn && category !== "point";
         expect(plan.placements[0]).toMatchObject({ at: { x: 10, y: 20 }, scale: 1, angleDeg: 0 });
-        expect(plan.drawables.map(d => d.name).sort()).toEqual(printable ? ["Base", "Consumer", "Frame", "Subject"] : ["Base", "Consumer", "Frame"]);
+        expect(plan.drawables.map(d => d.name).sort()).toEqual(["Base", "Consumer", "Frame"]);
         for (const { name, from, to, hex, px } of controls) {
           expect(plan.drawables.find(d => d.name === name)).toMatchObject({
             start: xy(10 + from[0], 20 + from[1]), end: xy(10 + to[0], 20 + to[1]),
             stroke: { colorHex: hex, widthMm: expect.closeTo(mm * px, 9) }
           });
         }
-        if (printable) expect(plan.drawables.find(d => d.name === "Subject")).toMatchObject({ stroke: { colorHex: color } });
+        expect(plan.drawables.find(d=>d.name==="Subject")).toBeUndefined();
         if (plan.kind === "svg") {
           const file = join(directory, `${stage}.svg`);
           expect(await exporter.exportOutput({ path: file, payload: plan.rustPayload })).toEqual({ exported: true });
@@ -842,8 +851,7 @@ it.each([
             expect(attributes.every(Boolean)).toBe(true);
             return attributes.join("|");
           }).sort();
-          const subjects = printable ? [svgRecord({ from: [0, 0], to: [3, 4], hex: color, px: selectors ? 2 : 4 })] : [];
-          expect(records).toEqual([...expectedControls, ...subjects].sort());
+          expect(records).toEqual([...expectedControls].sort());
         }
       }
     }

@@ -9,7 +9,7 @@ layer seam
 
 
 
-group 前身頃 {
+namespace 前身頃 {
   point A = coordinate(
     x: 0,
     y: 0

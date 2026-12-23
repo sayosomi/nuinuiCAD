@@ -1,19 +1,17 @@
 nui 1
 
-const showGuide: boolean = false
-layer Guide(visible: showGuide)
-layer Markers(visible: showGuide)
-layer default(visible: true)
+// Canvas の Layer 一覧から Guide、Markers、A.VisibleInk の表示を切り替える。
+layer Guide
+layer Markers
 
 line Base = segment(start: (0, 0), end: (40, 0))
 line GuideLine in Guide = segment(start: (0, 10), end: (40, 10))
 line Mark in Markers = segment(start: (0, 8), end: (0, 12))
 
 module Piece() {
-  layer Ink(visible: true)
+  layer Ink
   line Edge in Ink = segment(start: (0, 0), end: (20, 0))
   export { layer VisibleInk: layer Ink }
 }
 
 instance A = Piece()
-layer A.VisibleInk(visible: false)

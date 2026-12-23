@@ -3,7 +3,7 @@ import { compileDslDocument, parseDslSnapshot, queryDslReferenceSpellingEdits } 
 
 const text = (spelling: string) => [
   "nui 1", "point A = coordinate(x:0,y:0)", "point Lower = offset(from:A,dx:90,dy:0)",
-  "group Band {", "  point Lower = offset(from:A,dx:7,dy:2)",
+  "namespace Band {", "  point Lower = offset(from:A,dx:7,dy:2)",
   `  const Read: number = ${spelling}#input#dx // keep`,
   "  point Probe = coordinate(x:Read,y:0)", "}"
 ].join("\n");
@@ -53,7 +53,7 @@ it("cannot offer a spelling against an omitted/default input", () => {
 
 it.each([false, true])("keeps the authored Module construction input with materialized=%s", materialized => {
   const fixture = (name: string) => [
-    "nui 1", "module M() {", "  group Band {", "    point A = coordinate(x:7,y:0)",
+    "nui 1", "module M() {", "  namespace Band {", "    point A = coordinate(x:7,y:0)",
     "    point B = offset(from:A,dx:1,dy:0)", `    point C = offset(from:${name}#input#from,dx:2,dy:0) // keep`,
     "  }", "}", ...(materialized ? ["instance P = M()"] : [])
   ].join("\n");
@@ -83,7 +83,7 @@ it.each([false, true])("keeps the authored Module construction input with materi
 
 it.each([false, true])("keeps the exact Module numeric input slot with materialized=%s", materialized => {
   const fixture = (name: string) => [
-    "nui 1", "module M() {", "  group Band {", "    point A = coordinate(x:7,y:0)",
+    "nui 1", "module M() {", "  namespace Band {", "    point A = coordinate(x:7,y:0)",
     "    point B = offset(from:A,dx:1,dy:0)", `    const Read: number = ${name}#input#dx // keep`,
     "    point C = coordinate(x:Read,y:0)", "  }", "}", ...(materialized ? ["instance P = M()"] : [])
   ].join("\n");
@@ -115,7 +115,7 @@ it.each([
 ] as const)("keeps a generated owner, its literal occurrence and its input argument: %s", (name, direction, replacement) => {
   const fixture = (path: string) => [
     "nui 1", "point A = coordinate(x:7,y:0)", "for i in range(min:0,max:1,step:1) {",
-    "  group Band {", "    point B = offset(from:A,dx:1,dy:i)",
+    "  namespace Band {", "    point B = offset(from:A,dx:1,dy:i)",
     `    point C = offset(from:${path}[0]#input#from,dx:2,dy:0) // keep`, "  }", "}"
   ].join("\n");
   const input = fixture(name);

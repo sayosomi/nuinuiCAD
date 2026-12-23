@@ -77,7 +77,7 @@ describe("VS Code native nui references provider", () => {
     const source = [
       "nui 1", "// 🧵", "style Ink {", "  width: 1px,", "}",
       "module Shape() {", "  point Origin = coordinate(x: 1, y: 0)", "}",
-      "group Front[Ink] {", "  style Ink {", "    width: 2px,", "  }",
+      "namespace Front {", "  style Ink {", "    width: 2px,", "  }",
       "  instance Use[Ink] = Shape()", "}"
     ].join("\r\n");
     const at = source.indexOf("Use[Ink]") + "Use[".length + 1;
@@ -180,10 +180,10 @@ describe("VS Code native nui references provider", () => {
       "  line 縫い目 = segment(start: (0, 0), end: (3, 4))",
       "  line Stitch in 縫い目 = segment(start: (0, 0), end: (1, 2))",
       "  export { layer seam: layer 縫い目, edge: 縫い目 } // retained", "}",
-      "group Pieces {", "  instance A = Piece()", "  instance B = Piece()", "}",
-      "layout L {", "  place Pieces(at: (10, 10))", "}",
+      "namespace Pieces {", "  instance A = Piece()", "  instance B = Piece()", "}",
+      "layout L {", "  place PiecesPrint(at: (10, 10))", "}",
       "svg One(layout: L, layers: [Pieces::A.seam])",
-      "svg Two(layout: L, layers: [Pieces::B.seam])"
+      "svg Two(layout: L, layers: [Pieces::B.seam])","group PiecesPrint=Pieces::*"
     ];
     const source = lines.join("\r\n");
     const select = source.indexOf("A.seam") + "A.s".length;

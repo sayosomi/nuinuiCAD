@@ -113,7 +113,7 @@ describe("AutomationDocument", () => {
     const source = [
       "nui 1",
       "module M() {",
-      "  group G {",
+      "  namespace G {",
       "    point P = coordinate(x: 10, y: 20)",
       "  }",
       "}",

@@ -4,7 +4,7 @@ import { compileDslDocument, parseDslSnapshot, queryDslReferenceSpellingEdits } 
 const text = (name: string, optional: boolean) => [
   "nui 1", `module M(p: ${optional ? "number?" : "number = 3"}) {`,
   `  point P = coordinate(x: ${optional ? "p ?? 0" : "p"}, y: 0)`, "  export { P }", "}",
-  "const Width: number = 90", "group Band {", "  const Width: number = 7",
+  "const Width: number = 90", "namespace Band {", "  const Width: number = 7",
   `  instance Cut = M(${name ? `p: ${name}` : ""}) // preserve`,
   "  point Probe = offset(from:Cut.P,dx:0,dy:0)", "}"
 ].join("\n");
@@ -49,7 +49,7 @@ it.each([false, true])("does not edit an unsupplied Number slot (optional = %s)"
 
 it.each([true, false])("keeps the supplied nested Number and leaves omission alone (optional=%s)", optional => {
   const fixture = (argument: string) => [
-    "nui 1", "const Width: number = 91", "module Outer() {", "  group Band {",
+    "nui 1", "const Width: number = 91", "module Outer() {", "  namespace Band {",
     "    const Width: number = 7", "    const p: number = 8",
     `    module Inner(p: ${optional ? "number?" : "number = 3"}) {`,
     `      point Result = coordinate(x:${optional ? "p ?? 0" : "p"},y:0)`,

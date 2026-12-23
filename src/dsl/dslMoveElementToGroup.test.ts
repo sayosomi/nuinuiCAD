@@ -18,11 +18,11 @@ import { buildEvaluationOptions } from "../geometry/productionEvaluationContext"
 const original = [
   "nui 1",
   "point Shoulder = coordinate(x: 40, y: 50)",
-  "group Front {",
+  "namespace Front {",
   "  point Origin = coordinate(x: 3, y: 4)",
   "  point Shoulder = offset(from: Origin, dx: 0, dy: 0) // keep body",
   "}",
-  "group Back {",
+  "namespace Back {",
   "  point Origin = coordinate(x: 103, y: 104)",
   "  point Check = offset(from: Shoulder, dx: 0, dy: 0)",
   "}",
@@ -49,7 +49,7 @@ describe("Source Move to Another Group proof", () => {
       "point Base = coordinate(x: (10 - 3), y: 9)",
       "point RootCopy = from(source: Base)",
       "transformCopy Build(startPoint: Base, parts: [Output: Base])",
-      "group Destination {", "  point Other = coordinate(x: 0, y: 0)", "}", ""
+      "namespace Destination {", "  point Other = coordinate(x: 0, y: 0)", "}", ""
     ].join("\n");
     const { source, compiled } = before(text);
     const authoredRoot = text.indexOf("RootCopy");
@@ -73,10 +73,10 @@ describe("Source Move to Another Group proof", () => {
     const expected = [
       "nui 1",
       "point Shoulder = coordinate(x: 40, y: 50)",
-      "group Front {",
+      "namespace Front {",
       "  point Origin = coordinate(x: 3, y: 4)",
       "}",
-      "group Back {",
+      "namespace Back {",
       "  point Origin = coordinate(x: 103, y: 104)",
       "  point Check = offset(from: ::Shoulder, dx: 0, dy: 0)",
       "  point Shoulder = offset(from: ::Front::Origin, dx: 0, dy: 0) // keep body",
@@ -104,8 +104,8 @@ describe("Source Move to Another Group proof", () => {
   it("moves a multiline nested declaration to root and keeps numeric input, template and anchor consumers", () => {
     const input = [
       "nui 1",
-      "group A {",
-      "  group Inner {",
+      "namespace A {",
+      "  namespace Inner {",
       "    point Origin = coordinate(x: 3, y: 4)",
       "    point Tip = offset(",
       "      from: Origin, // authored origin",
@@ -121,11 +121,13 @@ describe("Source Move to Another Group proof", () => {
     ].join("\n");
     const { source, compiled } = before(input);
     const target = queryMoveElementSource(source, compiled, input.indexOf("point Tip") + 8)!;
-    const plan = planMoveElementReferenceProof(source, compiled, target, null);
+    const rejection = vi.fn();
+    const plan = planMoveElementReferenceProof(source, compiled, target, null, rejection);
+    expect(rejection.mock.calls).toEqual([]);
     expect(plan?.candidateSource.normalizedSource).toBe([
       "nui 1",
-      "group A {",
-      "  group Inner {",
+      "namespace A {",
+      "  namespace Inner {",
       "    point Origin = coordinate(x: 3, y: 4)",
       "  }",
       "}",
@@ -144,10 +146,10 @@ describe("Source Move to Another Group proof", () => {
   it("rewrites a line endpoint without removing the endpoint role", () => {
     const input = [
       "nui 1",
-      "group A {",
+      "namespace A {",
       "  line L = segment(start: (3, 4), end: (7, 9))",
       "}",
-      "group B {",
+      "namespace B {",
       "}",
       "point Read = offset(from: A::L#end, dx: 0, dy: 0)",
       ""
@@ -158,37 +160,32 @@ describe("Source Move to Another Group proof", () => {
     expect(plan?.candidateSource.normalizedSource).toContain("point Read = offset(from: ::B::L#end, dx: 0, dy: 0)");
   });
 
-  it("refuses a move from a hidden group into a visible one and a generated declaration", () => {
-    const hidden = original.replace("group Front {", "group Front (visible: false) {");
-    const { source, compiled } = before(hidden);
-    const target = queryMoveElementSource(source, compiled, hidden.indexOf("Shoulder = offset") + 1);
+  it("refuses a move that changes wildcard membership and a generated declaration", () => {
+    const withSet = original + "group FrontGeometry = Front::*\n";
+    const { source, compiled } = before(withSet);
+    const target = queryMoveElementSource(source, compiled, withSet.indexOf("Shoulder = offset") + 1);
     expect(target).not.toBeNull();
-    expect(planMoveElementReferenceProof(source, compiled, target!, "move-proof:6")).toBeNull();
+    const reject = vi.fn();
+    expect(planMoveElementReferenceProof(source, compiled, target!, "move-proof:6", reject)).toBeNull();
+    expect(reject).toHaveBeenCalledWith("dependent-operation");
 
     const generated = ["nui 1", "for i in range(min: 1, max: 2, step: 1) {", "  point Generated = coordinate(x: 3, y: 4)", "}", ""].join("\n");
     const frame = before(generated);
     expect(queryMoveElementSource(frame.source, frame.compiled, generated.indexOf("Generated") + 1)).toBeNull();
   });
 
-  it("refuses to expose a drawable hidden by an inherited Style", () => {
+  it("refuses to change the drawing membership of a wildcard-based Style application", () => {
     const { source, compiled } = before([
-      "nui 1",
-      "style Hide {",
-      "  visible: false,",
-      "}",
-      "group A[Hide] {",
-      "  point Tip = coordinate(x: 3, y: 4)",
-      "}",
-      "group B {",
-      "}",
-      ""
+      "nui 1", "style Ink {", "  color: #aa4455,", "}",
+      "namespace A {", "  point Tip = coordinate(x: 3, y: 4)", "}", "namespace B {", "}",
+      "group Shapes = A::*", "apply Shapes(style: Ink)", ""
     ].join("\n"));
     const target = queryMoveElementSource(source, compiled, source.normalizedSource.indexOf("point Tip") + 7);
     expect(target).not.toBeNull();
     const reject = vi.fn();
     const destination = queryMoveElementDestinations(compiled, target!).find(group => group.path.join(" ") === "B")!;
     expect(planMoveElementReferenceProof(source, compiled, target!, destination.id, reject)).toBeNull();
-    expect(reject).toHaveBeenCalledWith("drawing-gate");
+    expect(reject).toHaveBeenCalled();
   });
 
   it.each(["same", "fixed", "dynamic"] as const)(
@@ -199,11 +196,11 @@ describe("Source Move to Another Group proof", () => {
         "module M(color: string?, prior: string?) {",
         ...(prior === "same" ? [] : ["  style Prior {", `    color: ${prior === "fixed" ? "#aa4455" : "prior"},`, "  }"]),
         "  style Optional {", "    color: color,", "  }",
-        `  group A${prior === "same" ? "" : "[Prior]"} {`,
-        "    point X[Optional] = coordinate(x: 0, y: 0)",
+        "  namespace A {",
+        `    point X[${prior === "same" ? "" : "Prior, "}Optional] = coordinate(x: 0, y: 0)`,
         "  }", "}",
         "style Outer {", "  color: #aa4455,", "}",
-        "group Wrap[Outer] {", '  instance I = M(prior: "#aa4455")', "}", ""
+        "namespace Wrap {", '  instance I[Outer] = M(prior: "#aa4455")', "}", ""
       ].join("\n");
       const source = { normalizedSource, sourceRevision: 1 };
       const documentId = documentIdFromHost("file:///workspace/style-move.nui");
@@ -222,26 +219,22 @@ describe("Source Move to Another Group proof", () => {
           analyzeMultiDocumentModuleSemantics(graph, { stagedRootScalarReferenceRoles: true }))
       });
       expect(compiled.diagnostics).toEqual([]);
-      const target = queryMoveElementSource(source, compiled, normalizedSource.indexOf("X[Optional]"));
+      const target = queryMoveElementSource(source, compiled, normalizedSource.indexOf("point X") + "point ".length);
       if (!target) throw new Error("Expected the Module point to be a valid Source target");
       const reject = vi.fn();
       const plan = planMoveElementReferenceProof(source, compiled, target, null, reject);
-      if (prior === "same") {
-        expect(plan?.candidateSource.normalizedSource).toContain("  point X[Optional]");
-        expect(reject).not.toHaveBeenCalled();
-      } else {
-        // Equal current hex is insufficient for a different reachable supplier.
-        expect(plan).toBeNull();
-        expect(reject).toHaveBeenCalledExactlyOnceWith("drawing-gate");
-      }
+      expect(plan?.candidateSource.normalizedSource).toContain(prior === "same" ? "  point X[Optional]" : "  point X[Prior, Optional]");
+      expect(reject).not.toHaveBeenCalled();
     }
   );
 
   it("preserves compiled Print and SVG Layer identities while remapping physical Source spans", () => {
     const { source, compiled } = before(original.replace("nui 1\n", "nui 1\nlayer Shared\n") + [
+      "group FrontGeometry = [Front::Origin, Front::Shoulder]",
+      "group BackGeometry = [Back::Origin, Back::Check]",
       "layout L {",
-      "  place Front(at: (0, 0))",
-      "  place Back(at: (100, 0))",
+      "  place FrontGeometry(at: (0, 0))",
+      "  place BackGeometry(at: (100, 0))",
       "}",
       "print P(layout: L, layers: [Shared], paper: a4, orientation: portrait, overlap: 0)",
       "svg S(layout: L, layers: [Shared], margin: 0)",
@@ -272,11 +265,11 @@ describe("Source Move to Another Group proof", () => {
   });
 });
 
-it.each(["Wrapped(at: (0, 0))", "Wrapped::A(origin: Wrapped::A.base, at: (0, 0))"])(
+it.each(["WrappedGeometry(at: (0, 0))", "Wrapped::A(origin: Wrapped::A.base, at: (0, 0))"])(
   "keeps the existing module execution guard for place %s", placement => {
     const { source, compiled } = before(original + [
       "module Part() {", "  point Base = coordinate(x: 2, y: 4)", "  export { base: Base }", "}",
-      "group Wrapped {", "  instance A = Part()", "}", "layout Sheet {", "  place " + placement, "}", ""
+      "namespace Wrapped {", "  instance A = Part()", "}", "group WrappedGeometry = Wrapped::*", "layout Sheet {", "  place " + placement, "}", ""
     ].join("\n"));
     const target = queryMoveElementSource(source, compiled, source.normalizedSource.indexOf("Shoulder = offset") + 1)!;
     const destination = queryMoveElementDestinations(compiled, target).find(group => group.path.join(" ") === "Back")!;

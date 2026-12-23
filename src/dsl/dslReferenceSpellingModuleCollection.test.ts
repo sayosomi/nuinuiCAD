@@ -2,7 +2,7 @@ import { expect, it } from "vitest";
 import { compileDslDocument, parseDslSnapshot, queryDslReferenceSpellingEdits } from "@nuinuicad/nui-language";
 
 const text = (name: string, index: string, instantiate: boolean) => [
-  "nui 1", "const cfg: number[] = [99, 98]", "module Outer() {", "  group Band {",
+  "nui 1", "const cfg: number[] = [99, 98]", "module Outer() {", "  namespace Band {",
   "    const cfg: number[] = [7, 8]", "    const i: number = 0",
   `    const V: number = ${name}[${index}] // preserve`,
   "    point Probe = coordinate(x: V, y: 0)", "  }", "}",
@@ -131,7 +131,7 @@ it.each([false, true])("changes only the receiver of Module-local collection len
 
 it.each([false, true])("spells exactly the selected source of a Module collection alias (instance = %s)", instantiate => {
   const fixture = (path: string) => [
-    "nui 1", "const cfg: number[] = [99,98]", "module Picture() {", "  group Band {",
+    "nui 1", "const cfg: number[] = [99,98]", "module Picture() {", "  namespace Band {",
     "    const cfg: number[] = [7,8]", `    const Local: number[] = ${path} // keep`,
     "    point Result = coordinate(x:Local[1],y:0)", "  }", "}", ...(instantiate ? ["instance Draw = Picture()"] : [])
   ].join("\n");

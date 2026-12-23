@@ -771,7 +771,7 @@ describe("#1940 S2a authored statement-if result", () => {
 it("#1940 uses the existing condition trace for an ordinary Group and a resolved geometry operand", async () => {
   const line = "  if (yes and (AB#length == 5)) {";
   const source = ["nui 1", "point A = coordinate(x: 0, y: 0)", "point B = coordinate(x: 3, y: 4)",
-    "line AB = segment(start: A, end: B)", "const yes: boolean = true", "group Pattern {",
+    "line AB = segment(start: A, end: B)", "const yes: boolean = true", "namespace Pattern {",
     line, "  }", "}"].join("\n");
   const { fixture, run, pickers, request } = setup(source, "en", true);
   fixture.editor.selection.active = { line: 6, character: line.indexOf("==") };
@@ -1345,7 +1345,7 @@ it.each([["en", "Coordinates"], ["ja", "座標"]] as const)(
 it("#2200 reads only the exact authored segment point operand through the registered command", async () => {
   const lines = ["nui 1", "point P = coordinate(x: 4, y: 6)", "point Twin = coordinate(x: 4, y: 6)",
     "line RootUse = segment(start: P, end: (0, 0))", "line TwinUse = segment(start: (0, 0), end: Twin)",
-    "group G {", "  point P = coordinate(x: 8, y: 9)", "  line InnerUse = segment(start: (0, 0), end: P)", "}"];
+    "namespace G {", "  point P = coordinate(x: 8, y: 9)", "  line InnerUse = segment(start: (0, 0), end: P)", "}"];
   const binary = inject("rustStdioParityBinaryPath" as never) as unknown;
   if (typeof binary !== "string" || !isAbsolute(binary)) throw new Error("missing immutable Rust binary");
   const rust = createRustStdioParityClient(process.cwd(), { prebuiltBinaryPath: binary });
@@ -1378,9 +1378,9 @@ it("#2200 reads only the exact authored segment point operand through the regist
 
 it("#2200 S2 reads a whole qualified Group point reference through the registered command", async () => {
   const lines = ["nui 1", "point P = coordinate(x: 30, y: 40)",
-    "group G {", "  point P = coordinate(x: 4, y: 6)", "}",
+    "namespace G {", "  point P = coordinate(x: 4, y: 6)", "}",
     "line RootUse = segment(start: G::P, end: (0, 0))",
-    "group Area {", "  group G {", "    point P = coordinate(x: 8, y: 9)", "  }",
+    "namespace Area {", "  namespace G {", "    point P = coordinate(x: 8, y: 9)", "  }",
     "  line InnerUse = segment(start: (0, 0), end: G::P)", "}"];
   const binary = inject("rustStdioParityBinaryPath" as never) as unknown;
   if (typeof binary !== "string" || !isAbsolute(binary)) throw new Error("missing immutable Rust binary");
@@ -1585,8 +1585,8 @@ it.each([
 });
 
 it("#2200 S8 resolves deep and explicit-root names in the registered Rust command", async () => {
-  const lines = ["nui 1", "group Outer {", "  group 中 {", "    point 𐐀P = coordinate(x: 4, y: 6)", "  }", "}",
-    "line Root = segment(start: Outer::中::𐐀P, end: (0, 0))", "group Room {", "  group Outer {", "    group 中 {",
+  const lines = ["nui 1", "namespace Outer {", "  namespace 中 {", "    point 𐐀P = coordinate(x: 4, y: 6)", "  }", "}",
+    "line Root = segment(start: Outer::中::𐐀P, end: (0, 0))", "namespace Room {", "  namespace Outer {", "    namespace 中 {",
     "      point 𐐀P = coordinate(x: 8, y: 9)", "    }", "  }",
     "  line Local = segment(start: Outer::中::𐐀P, end: (0, 0))",
     "  line Absolute = segment(start: (0, 0), end: ::Outer::中::𐐀P)", "}"];
@@ -1672,10 +1672,10 @@ it.each([
   [16, "::G::Edge", ["100 mm", "(0, 6)", "(100, 6)"]], [16, "::V", ["65 mm", "(70, -10)", "(70, 55)"]]
 ] as const)("#2200 S11 keeps the entire nested and root-qualified ordinary operand (%s, %s)",
   async (line, name, labels) => {
-    const lines = ["nui 1", "group G {", "  point P = coordinate(x: 4, y: 6)",
+    const lines = ["nui 1", "namespace G {", "  point P = coordinate(x: 4, y: 6)",
       "  line Edge = segment(start: (0, 6), end: (100, 6))", "}",
       "point R = coordinate(x: 3, y: 2)", "line V = segment(start: (70, -10), end: (70, 55))",
-      "group Room {", "  group G {", "    point P = coordinate(x: 8, y: 9)",
+      "namespace Room {", "  namespace G {", "    point P = coordinate(x: 8, y: 9)",
       "    line Edge = segment(start: (0, 9), end: (100, 9))", "  }", "  line Polar = polar(start: G::P, angle: 0, length: 10)",
       "  arc Arc = arc(center: ::G::P, radius: 10, start: 0, end: 90)", "  line Root = segment(start: ::R, end: (0, 0))",
       "  point Local = intersection(line1: G::Edge, line2: ::V)", "  point Absolute = intersection(line1: ::G::Edge, line2: ::V)",
@@ -1845,7 +1845,7 @@ it("#2200 localizes result rows and forbids fallback, cancelled, or stale copy",
 
 it.each([[0, "(0, -2.125)"], [1, "0"], [2, "-2.125"]] as const)(
   "#2187 lets only the explicitly accepted point row write the clipboard (%s)", async (row, expected) => {
-    const line = "point Hidden = coordinate(x: 0, y: -2.125, visible: false)";
+    const line = "point Hidden = coordinate(x: 0, y: -2.125)";
     const { fixture, run, request, pickers } = setup("nui 1\n" + line);
     fixture.editor.selection.active = { line: 1, character: line.indexOf("Hidden") };
     await run();
@@ -1883,7 +1883,7 @@ it.each([[0, "(-0, 0)"], [1, "-0"], [2, "0"]] as const)(
 
 it("#2187 refuses point failure, outside-name and disabled without fallback copy", async () => {
   const a = "point A = coordinate(x: 0, y: 1)";
-  const b = "point B = coordinate(x: 3, y: 2, enabled: false)";
+  const b = "point B = coordinate(x: 3, y: 1/0)";
   const { fixture, run, request, pickers } = setup(["nui 1", a, b].join("\n"));
   fixture.editor.selection.active = { line: 1, character: a.indexOf("=") };
   await run();
@@ -2175,7 +2175,7 @@ it("#2188 shows and copies the canonical ordinary line length through the regist
 
 it.each(["en", "ja"] as const)("#2188 shows every concrete kind and copies only the active raw row (%s)", async language => {
   const source = [
-    "nui 1", "group G {",
+    "nui 1", "namespace G {",
     "  line Edge = segment(start: (0, 0), end: (10, 0))",
     "  arc Round = arc(center: (0, 0), radius: 10, start: 0, end: 90, direction: @counterclockwise)",
     "  curve Curve = bezier(start: (0,0), end: (10,0), startAngle: 0, startLength: 3, endAngle: 0, endLength: 3)",
@@ -2269,7 +2269,7 @@ it("#2188 keeps strict failure and stale/cancelled publications out of the clipb
 it.each([["en", "Coordinates"], ["ja", "座標"]] as const)(
   "#2199 uses the active materialized point name and copies only its selected value (%s)", async (language, label) => {
     const lines = ["nui 1", "const P: point = coordinate(x: 3, y: 4)", "const Q: point = coordinate(x: 8, y: 9)",
-      "point Observed = from(source: P)", "point Twin = from(source: P, visible: false)", "point Other = from(source: Q)"];
+      "point Observed = from(source: P)", "point Twin = from(source: P)", "point Other = from(source: Q)"];
     const { fixture, run, request, pickers } = setup(lines.join("\r\n"), language, true);
     fixture.editor.selection.anchor = { line: 5, character: 6 };
     expect(request).not.toHaveBeenCalled();
@@ -2360,7 +2360,7 @@ it("#2199 refuses unsupported, imported, failed and stale point results without 
 });
 
 it.each(["en", "ja"] as const)("#2199 shows materialized line/path result rows and copies raw values (%s)", async language => {
-  const prefix = ["nui 1", "group G {",
+  const prefix = ["nui 1", "namespace G {",
     "  line Edge = segment(start: (0,0), end: (10,0))",
     "  const Round: path = arc(center: (0,0), radius: 10, start: 0, end: 90, direction: @counterclockwise)",
     "  curve Curve = bezier(start: (0,0), end: (10,0), startAngle: 0, startLength: 3, endAngle: 0, endLength: 3)",
@@ -2541,15 +2541,15 @@ it("#2160 presents one real Graph line value and verifies before dispatch, publi
   const source = [
     "nui 1", 'import "./parts.nui" as lib', "instance Pattern = lib::Piece()",
     "line Axis = segment(start: (0, 0), end: (9, 12))",
-    "instance Hidden(visible: false) = lib::Alias(input: Axis)",
-    "instance Disabled(enabled: false) = lib::Alias(input: Axis)",
+    "instance Hidden = lib::Alias(input: Axis)",
+    "instance Disabled = lib::Alias(input: Axis, fail: true)",
     "const Probe: number = Pattern.B#length",
     "const HiddenProbe: number = Hidden.B#length",
     "const DisabledProbe: number = Disabled.B#length"
   ].join("\n");
   const library = ["nui 1", "export module Piece() {",
     "  line B = segment(start: (0, 0), end: (3, 4))", "  export { B: B }", "}",
-    "export module Alias(input: line) {", "  const Forward: line = input", "  export { B: Forward }", "}"
+    "export module Alias(input: line, fail: boolean = false) {", "  if (fail) {", "    point ErrorPoint = coordinate(x:1/0,y:0)", "  }", "  const Forward: line = input", "  export { B: Forward }", "}"
   ].join("\n");
   const harness = await graphSetup(source, { language: "en", sources: new Map([["file:///tmp/parts.nui", library]]) });
   const binary = inject("rustStdioParityBinaryPath" as never) as unknown;
@@ -2599,11 +2599,11 @@ it("#2160 presents one real Graph line value and verifies before dispatch, publi
 it.each([
   { calls: ["instance Only = Local(size: 5)"], callerCount: 1, expected: "5" },
   { calls: ["instance Only = Wrapper()"], callerCount: 2, expected: "13" },
-  { calls: ["instance Only(visible: false) = Local(size: 5)"], callerCount: 1, expected: "5" },
-  { calls: ["instance Only(enabled: false) = Local(size: 5)"], callerCount: 0, expected: null },
+  { calls: ["instance Only = Local(size: 5)"], callerCount: 1, expected: "5" },
+  { calls: ["if (false) {", "instance Only = Local(size: 5)", "}"], callerCount: 0, expected: null },
   { calls: ["instance Only = Local(size: 0)"], callerCount: 1, expected: null },
   { calls: ["instance First = Local(size: 5)", "instance Second = Local(size: 13)"], callerCount: 0, expected: null },
-  { calls: ["instance First = Local(size: 5)", "instance Second(enabled: false) = Local(size: 13)"],
+  { calls: ["instance First = Local(size: 5)", "if (false) {", "instance Second = Local(size: 13)", "}"],
     callerCount: 0, expected: null },
   { calls: [], callerCount: 0, expected: null }
 ])("#2160 local definition selects only one proven Graph execution ($calls)", async ({ calls, callerCount, expected }) => {
@@ -2711,8 +2711,8 @@ it("#2160 graph-owned mapped point selects the actual member and its index throu
 it("#2160 graph import selects the exact caller's mapped member and refuses a sibling occurrence", async () => {
   const lines = [
     "nui 1", 'import "./parts.nui" as lib', "instance A = lib::MapPoints(n: 10)",
-    "instance B(visible: false) = lib::MapPoints(n: 20)",
-    "instance Off(enabled: false) = lib::MapPoints(n: 50)",
+    "instance B = lib::MapPoints(n: 20)",
+    "instance Off = lib::MapPoints(n: 50 / 0)",
     "const A1: number = A.mapped[1]#x",
     "const A0: number = A.mapped[0]#x",
     "const B1: number = B.mapped[1]#x",
@@ -2767,7 +2767,7 @@ it("#2160 graph import selects the exact caller's mapped member and refuses a si
       await harness.run();
       expect(harness.pickers.at(-1)?.items.map(row => row.label)).toEqual(["Close"]);
     }
-    expect(harness.request).toHaveBeenCalledTimes(5);
+    expect(harness.request).toHaveBeenCalledTimes(6);
     harness.request.mockImplementationOnce(async input => {
       const payload = await rust.evaluateInput(input);
       const selected = payload.computedGeometryValues?.find(entry => entry.occurrence.mappedMemberIndex === 1 &&
@@ -2782,7 +2782,7 @@ it("#2160 graph import selects the exact caller's mapped member and refuses a si
     });
     harness.fixture.editor.selection.active = { line: 5, character: lines[5]!.indexOf("#x") + 1 };
     await harness.run();
-    expect(harness.request).toHaveBeenCalledTimes(6);
+    expect(harness.request).toHaveBeenCalledTimes(7);
     expect(harness.pickers.at(-1)?.items.map(row => row.label)).toEqual(["Close"]);
     expect(mocks.clipboard).toHaveBeenCalledTimes(5);
   } finally {
@@ -2802,7 +2802,7 @@ it("#2160 keeps caller-qualified Module generated geometry exports distinct thro
     "nui 1", 'import "./parts.nui" as lib', "instance A = lib::Pattern(n: 10)", "instance B = lib::Pattern(n: 20)",
     "const A0: number = A.First#length", "const A1: number = A.Second#length",
     "const B0: number = B.First#length", "const B1: number = B.Second#length",
-    "instance Off(enabled: false) = lib::Pattern(n: 30)",
+    "instance Off = lib::Pattern(n: 30 / 0)",
     "const Unavailable: number = Off.Second#length",
     "instance Failed = lib::Pattern(n: 1 / 0)",
     "const Broken: number = Failed.Second#length"
@@ -2980,7 +2980,7 @@ it.each([
       "curve Curve25 = bezier(start: (0, 0), end: (20, 5), startAngle: 25, startLength: 12, endAngle: 145, endLength: 8)",
       "curve Curve40 = bezier(start: (0, 0), end: (20, 5), startAngle: 40, startLength: 12, endAngle: 145, endLength: 8)",
       "module Inner(seed: path, after: path) {",
-      "  curve Off = bezier(start: (0, 0), end: (20, 5), startAngle: 55, startLength: 12, endAngle: 145, endLength: 8, enabled: false)",
+      ...(next==="Off"?["  curve Off = bezier(start: (0, 0), end: (20, 5), startAngle: 55, startLength: 12, endAngle: 145, endLength: 1/0)"]:["  curve Off = bezier(start: (0, 0), end: (20, 5), startAngle: 55, startLength: 12, endAngle: 145, endLength: 8)"]),
       `  const ticks: number[] = ${ticks}`,
       "  for i in ticks carry Edge: path = seed {", `    next Edge = ${next}`, "  }",
       declaration, "}",
@@ -3231,7 +3231,7 @@ it.each([
     "const Q: point = coordinate(x: 8, y: 9)",
     "const Bad: point = coordinate(x: 3 / Zero, y: 4)",
     "point Observed = from(source: P)",
-    "point Other = from(source: Q, visible: false)",
+    "point Other = from(source: Q)",
     "point Failed = from(source: Bad)"
   ];
   const { fixture, request, run, pickers } = setup(rows.join("\r\n"), language, true);
@@ -3280,8 +3280,8 @@ it.each(["en", "ja"] as const)("#2367 S2 reads construction and source geometry 
     "const P: path = polyline(points: [(0, 0), (4, 0), (4, 3)], closed: false)",
     "path Route = from(source: P)", "move Route(from: (0, 0), to: (40, 50))",
     "arc SeedArc = arc(center: (0, 0), radius: 10, start: 0, end: 90, direction: @counterclockwise)",
-    "path ArcPath = from(source: SeedArc)", "line Disabled = from(source: Edge, enabled: false)",
-    "group Other {", "  line Outside = from(source: Edge)", "}"
+    "path ArcPath = from(source: SeedArc)", "if (false) {", "  line Disabled = from(source: Edge)", "}",
+    "namespace Other {", "  line Outside = from(source: Edge)", "}"
   ];
   const { fixture, request, run, pickers, rust } = setup(lines.join("\r\n"), language, true);
   const ja = language === "ja";
@@ -3320,17 +3320,17 @@ it.each(["en", "ja"] as const)("#2367 S2 reads construction and source geometry 
       }
     }
   }
-  for (const [line, token] of [[12, "source"]] as const) {
+  for (const [line, token] of [[13, "source"]] as const) {
     selectAt(line, token);
     await run();
-    expect(request).toHaveBeenCalledTimes(++count);
+    expect(request).toHaveBeenCalledTimes(count);
     const picker = pickers.at(-1)!;
     expect(picker.items).toEqual([{ label: ja ? "閉じる" : "Close", detail: expect.any(String) }]);
     picker.select(0);
     picker.accept();
     expect(mocks.clipboard).toHaveBeenCalledTimes(copies);
   }
-  selectAt(14, "source");
+  selectAt(16, "source");
   await run();
   expect(request).toHaveBeenCalledTimes(count);
   expect(pickers.at(-1)?.items).toHaveLength(1);
@@ -3360,7 +3360,7 @@ it.each(["en", "ja"] as const)("#2367 S3 displays each supported same-Group dire
     ["Joined", "Path length", "パスの長さ", ["20", "(0, 0)", "(10, 10)", "false", "0", "270"]],
     ["Poly", "Path length", "パスの長さ", ["7", "(0, 0)", "(4, 3)", "false", "0", "270"]]
   ] as const;
-  const prefix = ["nui 1", "line Outer = segment(start: (20,0), end: (30,0))", "group G {",
+  const prefix = ["nui 1", "line Outer = segment(start: (20,0), end: (30,0))", "namespace G {",
     "  line Edge = segment(start: (0,0), end: (10,0))",
     "  const Round: path = arc(center: (0,0), radius: 10, start: 0, end: 90, direction: @counterclockwise)",
     "  curve Curve = bezier(start: (0,0), end: (10,0), startAngle: 0, startLength: 3, endAngle: 0, endLength: 3)",
@@ -3416,7 +3416,7 @@ it.each([
     `path Read = from(source: ${name})`,
     "move BaseOnly(from: (0,0), to: (50,60))"
   ];
-  const lines = ["nui 1", ...(grouped ? ["group G {", ...declarations.map(row => "  " + row), "}"] : declarations)];
+  const lines = ["nui 1", ...(grouped ? ["namespace G {", ...declarations.map(row => "  " + row), "}"] : declarations)];
   const { fixture, run, request, pickers } = setup(lines.join("\r\n"), "en", true);
   const line = lines.findIndex(row => row.includes("path Read ="));
   const values = {
@@ -3451,7 +3451,7 @@ it.each(["en", "ja"] as const)("#2367 S4 publishes every direct construction thr
       ["10", "(0, -2)", "(10, -2)", "false", "0", "180"], "path"],
     ["join", "line J = join(paths: [L, N], closed: false)", ["20", "(0, 0)", "(10, 10)", "false", "0", "270"], "path"]
   ] as const;
-  const lines = ["nui 1", "group G {", "  line N = segment(start: (10,0), end: (10,10))",
+  const lines = ["nui 1", "namespace G {", "  line N = segment(start: (10,0), end: (10,10))",
     ...cases.map(([, text]) => "  " + text), "  move L(from: (0,0), to: (20,30))", "}"];
   const { fixture, run, request, pickers } = setup(lines.join("\r\n"), language, true);
   const ja = language === "ja";
@@ -3524,7 +3524,7 @@ it.each([["en", false], ["ja", false], ["en", true], ["ja", true]] as const)(
     const body = ["point A = coordinate(x: 0, y: 0)", "point B = coordinate(x: 10, y: 0)",
       "line H = segment(start: A, end: B)", "line V = segment(start: (4,-5), end: (4,5))",
       ...cases.map(row => row[1]), "point Bad = intersection(line1: H, line2: H)"];
-    const lines = ["nui 1", ...(grouped ? ["group 前 {", ...body.map(row => "  " + row), "}"] : body), "// offset("];
+    const lines = ["nui 1", ...(grouped ? ["namespace 前 {", ...body.map(row => "  " + row), "}"] : body), "// offset("];
     const { fixture, run, request, pickers } = setup(lines.join("\r\n"), language, true);
     const binary = inject("rustStdioParityBinaryPath" as never) as unknown;
     if (typeof binary !== "string" || !isAbsolute(binary)) throw new Error("missing immutable Rust binary");
@@ -4047,21 +4047,27 @@ it.each([
     "    const selected: number = if (k) { 1 } else { 0 }",
     "    point P = coordinate(x: selected, y: i)", "  }", "}"]],
   ["combined nested collection and Group/if", ["nui 1", "const entries: number[] = [2, 3]",
-    "for i in range(min: 0, max: 1, step: 1) {", "  for k in entries {", "    group W {", "      if (k > 2) {",
+    "for i in range(min: 0, max: 1, step: 1) {", "  for k in entries {", "    namespace W {", "      if (k > 2) {",
     "        const selected: number = i + k + 12", "        point P = coordinate(x: selected, y: 0)",
     "      }", "    }", "  }", "}"]],
   ["multiple Group wrappers", ["nui 1", "for i in range(min: 0, max: 1, step: 1) {",
-    "  group Outer {", "    group Inner {", "      if (i > 0) {",
+    "  namespace Outer {", "    namespace Inner {", "      if (i > 0) {",
     "        const selected: number = i + 12", "        point P = coordinate(x: selected, y: 0)", "      }", "    }", "  }", "}"]],
   ["multiple generated root parents", ["nui 1", "module Mark() {", "  for i in range(min: 0, max: 1, step: 1) {",
     "    const selected: number = i + 12", "    point P = coordinate(x: selected, y: 0)", "  }", "}",
      "instance One = Mark()", "for j in range(min: 0, max: 1, step: 1) {", "  instance Two = Mark()", "}",
     "for k in range(min: 0, max: 1, step: 1) {", "  instance Three = Mark()", "}"]],
-] as const)("#2468 keeps Source closed for an unproven %s frame", async (_lane, lines) => {
-  const { fixture, run, pickers, request } = setup(lines.join("\n"), "en", true);
+] as const)("#2468 resolves pure namespace wrappers and refuses unproven %s frames", async (_lane, lines) => {
+  const { fixture, run, pickers, request } = setup(lines.join("\n"), "en", true,_lane==="multiple Group wrappers",_lane==="multiple Group wrappers");
   const line = lines.findIndex(text => text.includes("const selected"));
   fixture.editor.selection.active = { line, character: lines[line]!.indexOf("selected") + 2 };
   await run();
+  if(_lane==="multiple Group wrappers"){
+    expect(request).toHaveBeenCalledOnce();
+    expect(pickers[0]?.items).toMatchObject([{label:"13",description:"= i + 12",detail:"Iteration 2 (1)"},{label:"Some iterations did not reach this expression.",alwaysShow:true}]);
+    expect(mocks.clipboard).not.toHaveBeenCalled();
+    return;
+  }
   expect(request).not.toHaveBeenCalled();
   expect(pickers[0]?.items).toEqual([expect.objectContaining({ label: "Close" })]);
   pickers[0]!.select(0);
@@ -4173,7 +4179,7 @@ it.each(["name", "expression"] as const)("#2468 C3b shows the reached Group/if %
   try {
     const declaration = "      const selected: number = i + 12";
     const { fixture, run, request, pickers } = setup([
-      "nui 1", "for i in range(min: 0, max: 1, step: 1) {", "  group W {",
+      "nui 1", "for i in range(min: 0, max: 1, step: 1) {", "  namespace W {",
       "    if (i > 0) {", declaration, "      point P = coordinate(x: selected, y: 0)", "    }", "  }", "}",
     ].join("\n"), "en", true, true, true);
     request.mockImplementation(input => rust.evaluateInput(input));
@@ -5018,7 +5024,7 @@ describe("#2159 S3a direct ordered declaration names for generated or finalized 
   });
 
   it("does not offer the new lane in a Group-wrapped declaration", async () => {
-    const lines = [...generated, "for j in range(min: 0, max: 1, step: 1) {", "  group Body {",
+    const lines = [...generated, "for j in range(min: 0, max: 1, step: 1) {", "  namespace Body {",
       "    const selected: number = H[j]#length", "    point Checked = coordinate(x: selected, y: j)", "  }", "}"];
     const { fixture, run, request, pickers } = setup(lines.join("\n"), "en", true, true, true);
     fixture.editor.selection.active = { line: generated.length + 2, character: 12 };

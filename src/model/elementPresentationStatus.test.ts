@@ -8,25 +8,13 @@ beforeEach(() => {
 });
 
 describe("createElementPresentationStatusIndex", () => {
-  it("exposes hidden and disabled activity without requiring legacy print fields", () => {
-    useCadDocumentStore.getState().commitText([
-      "nui 1",
-      "point Hidden = coordinate(x: 0, y: 0, visible: false)",
-      "point Disabled = coordinate(x: 1, y: 0, enabled: false)"
-    ].join("\n"), "test");
-    const state = useCadDocumentStore.getState();
-    const status = createElementPresentationStatusIndex({
-      elements: state.elements,
-      evaluation: emptyEvaluationResult(state.elements),
-      groupFoldById: new Map(),
-
-
-    });
-
-    const hidden = state.elements.find((element) => element.name === "Hidden")!;
-    const disabled = state.elements.find((element) => element.name === "Disabled")!;
-    expect(status.get(hidden.id)).toMatchObject({ hiddenSelf: true, disabledSelf: false });
-    expect(status.get(disabled.id)).toMatchObject({ hiddenSelf: false, disabledSelf: true });
+  it("rejects retired authored activity and leaves current drawable state intact", () => {
+    useCadDocumentStore.getState().commitText("nui 1\npoint P = coordinate(x:0,y:0)","test");
+    const before=useCadDocumentStore.getState().elements;
+    useCadDocumentStore.getState().commitText("nui 1\npoint P = coordinate(x:0,y:0,visible:false)","test");
+    const current=useCadDocumentStore.getState();
+    expect(current.elements).toEqual(before);
+    expect(current.diagnostics.map(item=>item.code)).toContain("retired-activity-element-visible");
   });
 
   it("does not project occurrence-owned geometry value errors onto drawable elements or groups", () => {

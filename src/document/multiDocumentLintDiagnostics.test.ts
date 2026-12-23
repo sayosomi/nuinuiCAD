@@ -177,7 +177,7 @@ describe("multi-document unused-import lint diagnostics", () => {
         "  line L = segment(start: (0, 0), end: (10, 0))",
         "}",
         "example {",
-        "  group face {",
+        "  namespace face {",
         "    instance bang = bangLib::Bang()",
         "  }",
         "}"

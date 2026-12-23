@@ -18,8 +18,8 @@ import { RustEvaluationProcess } from "../src/node/rustEvaluationProcess";
 
 const capturedSource = `nui 1
 module M(dx: number, flip: boolean = false) {
-  point A = coordinate(x: dx, y: 0, visible: false)
-  point B = coordinate(x: dx, y: 10, enabled: flip, visible: false)
+  point A = coordinate(x: dx, y: 0)
+  point B = coordinate(x: dx, y: 10)
   line L = segment(start: (dx + 5, 0), end: (dx + 5, 8))
   const Original: line = L
   if (flip) {
@@ -71,7 +71,7 @@ const withProductionEvaluation = async (
 };
 
 it("publishes the intra-Module prefix unchanged for Off and transformed for On", async () => {
-  await withProductionEvaluation(capturedSource.replace("enabled: flip, ", ""), (result, backend) => {
+  await withProductionEvaluation(capturedSource, (result, backend) => {
     expect(result.errors, backend).toEqual([]);
     expect(result.geometryValueErrors, backend).toEqual([]);
     const lines = [...result.computedGeometry.values()].filter(row => row.kind === "line");
@@ -85,7 +85,9 @@ it("publishes the intra-Module prefix unchanged for Off and transformed for On",
 });
 
 it("does not wait for an inactive branch's unavailable axis", async () => {
-  const source = capturedSource.replace(/instance On[^\n]*\n/, "");
+  const source = capturedSource.replace("  point B = coordinate(x: dx, y: 10)\n", "")
+    .replace("  if (flip) {", "  if (flip) {\n    point B = coordinate(x: dx / 0, y: 10)")
+    .replace(/instance On[^\n]*\n/, "");
   await withProductionEvaluation(source, (result, backend) => {
     expect(result.errors, backend).toEqual([]);
     expect(result.geometryValueErrors, backend).toEqual([]);
@@ -97,7 +99,9 @@ it("does not wait for an inactive branch's unavailable axis", async () => {
 });
 
 it("keeps a selected branch's unavailable axis an evaluation failure", async () => {
-  const source = capturedSource.replace("enabled: flip", "enabled: false").replace(/instance Off[^\n]*\n/, "");
+  const source = capturedSource.replace("  point B = coordinate(x: dx, y: 10)\n", "")
+    .replace("  if (flip) {", "  if (flip) {\n    point B = coordinate(x: dx / 0, y: 10)")
+    .replace(/instance Off[^\n]*\n/, "");
   await withProductionEvaluation(source, (result, backend) => {
     expect(result.errors.some(error => error.elementName === "Read"), backend).toBe(true);
     expect([...result.computedGeometry.values()].some(row => row.name === "Read"), backend).toBe(false);
@@ -120,7 +124,7 @@ module Bang(dx: number, color: string?) {
   line Rim = segment(start: (dx + 8, 2), end: (dx + 8, -2))
   const colored_on: boolean = match color { none => false some ink => true }
   if (colored_on) {
-    group colored {
+    namespace colored {
       edge [Outside#end, Rim#start](index: 0)
       line Joined = join(paths: [Outside, Rim], closed: false)
     }
@@ -150,9 +154,9 @@ it("places a directly imported optional-color Module in formal output without re
     writeFileSync(join(tmp, "parts.nui"), optionalColorSource.slice(0, boundary).replace("module Bang", "export module Bang"));
     const root = join(tmp, "root.nui");
     writeFileSync(root, [
-      "nui 1", 'import "./parts.nui" as parts', "group SheetGeometry {",
+      "nui 1", 'import "./parts.nui" as parts', "namespace SheetGeometry {",
       ...optionalColorSource.slice(boundary).trim().split("\n").map(line => "  " + line.replace("= Bang(", "= parts::Bang(")),
-      "}", "layout Sheet {", "  place SheetGeometry(at: (0, 0))", "}",
+      "}", "group SheetSet = SheetGeometry::*", "layout Sheet {", "  place SheetSet(at: (0, 0))", "}",
       "svg Vector(layout: Sheet, layers: [default], margin: 0)"
     ].join("\n"));
     const normalizedSource = readFileSync(root, "utf8");
@@ -252,7 +256,7 @@ it.each(["root", "group", "example"] as const)("#2833 compares omitted colors in
     'instance Both = Bang(dx: 30, color_bang: "#000000", color_rim: "#FFFFFF")'
   ];
   const placement = owner === "root" ? instances : [
-    owner === "group" ? "group Sheet {" : "example {", ...instances, "}"
+    owner === "group" ? "namespace Sheet {" : "example {", ...instances, "}"
   ];
   const typed = `nui 1
 module Bang(dx: number, color_bang: string?, color_rim: string?) {
@@ -262,7 +266,7 @@ module Bang(dx: number, color_bang: string?, color_rim: string?) {
   }
   point Choice = coordinate(x: dx, y: preferred)
   if (color_bang != absent || color_rim != absent) {
-    group colored {
+    namespace colored {
       point Painted = coordinate(x: dx, y: preferred)
     }
   }
@@ -289,7 +293,7 @@ const Present: number? = 4
 point Or = coordinate(x: if (${active ? "Absent != none or" : "Present != none ||"} 1 / 0 > 0) { 101 } else { 102 }, y: 0)
 point And = coordinate(x: if (${active ? "none != Present and" : "none != Absent &&"} 1 / 0 > 0) { 201 } else { 202 }, y: 0)
 if (${active ? "Present" : "Absent"} != none) {
-  group Conditional {
+  namespace Conditional {
     point GroupFailure = coordinate(x: 1 / 0, y: 0)
   }
 }

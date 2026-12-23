@@ -58,14 +58,14 @@ const qualifiedProviderRenameCases: readonly QualifiedProviderRenameCase[] = [
     label: "A group-qualified reference",
     source: [
       "nui 1",
-      "group Front {",
+      "namespace Front {",
       "  const dart_close_angle: number = 15",
       "}",
       "const outside_angle: number = Front::dart_close_angle + 30"
     ].join("\n"),
     expectedSource: [
       "nui 1",
-      "group Front {",
+      "namespace Front {",
       "  const chest_dart_angle: number = 15",
       "}",
       "const outside_angle: number = Front::chest_dart_angle + 30"
@@ -80,14 +80,14 @@ const qualifiedProviderRenameCases: readonly QualifiedProviderRenameCase[] = [
     source: [
       "nui 1",
       "const dart_close_angle: number = 15",
-      "group Inside {",
+      "namespace Inside {",
       "  const outside_angle: number = ::dart_close_angle + 30",
       "}"
     ].join("\n"),
     expectedSource: [
       "nui 1",
       "const chest_dart_angle: number = 15",
-      "group Inside {",
+      "namespace Inside {",
       "  const outside_angle: number = ::chest_dart_angle + 30",
       "}"
     ].join("\n"),
@@ -101,7 +101,7 @@ const qualifiedProviderRenameCases: readonly QualifiedProviderRenameCase[] = [
     source: [
       "nui 1",
       "const dart_close_angle: number = 15",
-      "group Inside {",
+      "namespace Inside {",
       "  const chest_dart_angle: number = 99",
       "  const outside_angle: number = ::dart_close_angle + 30",
       "}"
@@ -109,7 +109,7 @@ const qualifiedProviderRenameCases: readonly QualifiedProviderRenameCase[] = [
     expectedSource: [
       "nui 1",
       "const chest_dart_angle: number = 15",
-      "group Inside {",
+      "namespace Inside {",
       "  const chest_dart_angle: number = 99",
       "  const outside_angle: number = ::chest_dart_angle + 30",
       "}"
@@ -124,7 +124,7 @@ const qualifiedProviderRenameCases: readonly QualifiedProviderRenameCase[] = [
     source: [
       "nui 1",
       "const dart_close_angle: number = 15",
-      "group Inside {",
+      "namespace Inside {",
       "  const chest_dart_angle: number = 99",
       "  const outside_angle: number = ::dart_close_angle + 30",
       "}"
@@ -132,7 +132,7 @@ const qualifiedProviderRenameCases: readonly QualifiedProviderRenameCase[] = [
     expectedSource: [
       "nui 1",
       "const test: number = 15",
-      "group Inside {",
+      "namespace Inside {",
       "  const chest_dart_angle: number = 99",
       "  const outside_angle: number = ::test + 30",
       "}"
@@ -267,7 +267,7 @@ describe("VS Code native nui rename provider", () => {
     const source = [
       "nui 1", "// 🧵", "style Ink {", "  width: 1px,", "}",
       "module Shape() {", "  point Origin = coordinate(x: 1, y: 0)", "}",
-      "group Front[Ink] {", "  style Ink {", "    width: 2px,", "  }",
+      "namespace Front {", "  style Ink {", "    width: 2px,", "  }",
       "  instance Use[Ink] = Shape()", "}"
     ].join("\r\n");
     const { document, provider } = providerFor(source);
@@ -353,8 +353,8 @@ describe("VS Code native nui rename provider", () => {
   it("renames nested qualified and unqualified uses and leaves comments and strings alone", () => {
     const source = [
       "nui 1",
-      "group Front {",
-      "  group Inner {",
+      "namespace Front {",
+      "  namespace Inner {",
       "    const dart_close_angle: number = 15",
       "    const inside_use: number = dart_close_angle + 1",
       "  }",
@@ -363,14 +363,14 @@ describe("VS Code native nui rename provider", () => {
       "const second_use: number = Front::Inner::dart_close_angle + 3",
       "// @Front::Inner::dart_close_angle in a comment stays authored",
       "const note: string = \"@Front::Inner::dart_close_angle\"",
-      "group Other {",
+      "namespace Other {",
       "  const dart_close_angle: number = 99",
       "}"
     ].join("\n");
     const expectedSource = [
       "nui 1",
-      "group Front {",
-      "  group Inner {",
+      "namespace Front {",
+      "  namespace Inner {",
       "    const chest_dart_angle: number = 15",
       "    const inside_use: number = chest_dart_angle + 1",
       "  }",
@@ -379,7 +379,7 @@ describe("VS Code native nui rename provider", () => {
       "const second_use: number = Front::Inner::chest_dart_angle + 3",
       "// @Front::Inner::dart_close_angle in a comment stays authored",
       "const note: string = \"@Front::Inner::dart_close_angle\"",
-      "group Other {",
+      "namespace Other {",
       "  const dart_close_angle: number = 99",
       "}"
     ].join("\n");
@@ -406,7 +406,7 @@ describe("VS Code native nui rename provider", () => {
     const source = [
       "nui 1",
       'style GuideLine {',
-      "  visible: true,",
+      "  width: 2px,",
       "}",
       "point A = coordinate(x: 0, y: 0)",
       'line L [GuideLine] = segment(start: A, end: A)'
@@ -457,7 +457,7 @@ describe("VS Code native nui rename provider", () => {
   it("keeps ::, #, and property names outside rename ranges", () => {
     const source = [
       "nui 1",
-      "group Front {",
+      "namespace Front {",
       "  point Shoulder = coordinate(x: 0, y: 0)",
       "}",
       "point Use = offset(from: Front::Shoulder, dx: 1, dy: 0)",
@@ -655,7 +655,7 @@ describe("VS Code native nui rename provider", () => {
     const captureSource = [
       "nui 1",
       "const outer: number = 1",
-      "group G {",
+      "namespace G {",
       "  const inner: number = 2",
       "  const use: number = outer",
       "}"
@@ -898,10 +898,10 @@ describe("VS Code native nui rename provider", () => {
       "  line 縫い目 = segment(start: (0, 0), end: (3, 4))",
       "  line Stitch in 縫い目 = segment(start: (0, 0), end: (1, 2))",
       "  export { layer seam: layer 縫い目, edge: 縫い目 } // retained", "}",
-      "group Pieces {", "  instance A = Piece()", "  instance B = Piece()", "}",
-      "layout L {", "  place Pieces(at: (10, 10))", "}",
+      "namespace Pieces {", "  instance A = Piece()", "  instance B = Piece()", "}",
+      "layout L {", "  place PiecesPrint(at: (10, 10))", "}",
       "svg One(layout: L, layers: [Pieces::A.seam])",
-      "svg Two(layout: L, layers: [Pieces::B.seam])"
+      "svg Two(layout: L, layers: [Pieces::B.seam])","group PiecesPrint=Pieces::*"
     ];
     const source = lines.join("\r\n");
     const { document, provider } = providerFor(source, undefined, true);

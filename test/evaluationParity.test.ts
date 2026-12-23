@@ -17,6 +17,7 @@ import {
   resolveTypedDependencyGraphRuntime,
   typedDependencyBindingHasActiveGeometryPrerequisite
 } from "@nuinuicad/nui-language";
+import { projectCanvasLayerPresentation, canvasLayerVisibleElementIds } from "../src/model/canvasLayerPresentation";
 import { buildOutputPlan } from "../src/output/outputCore";
 import { evaluateElementsReferencePayload } from "../src/geometry/evaluationEngine";
 import { evaluationPayloadToResult } from "../src/geometry/evaluationPayload";
@@ -193,7 +194,7 @@ describe("#2834 Module optional paint", () => {
     "  export { patch: Patch }",
     "}",
     ...(stroke === "donor" ? ["style RuntimeDonor {", "  color: Donor#style#color,", "}"] : []),
-    stroke === "donor" ? "group Placed[Outer, RuntimeDonor] {" : "group Placed[Outer] {",
+    "namespace Placed {",
     ...(invalid
       ? [direct ? '  instance I0 = P(color: "not a color")' : '  instance I0 = P(light: "not a color")']
       : [
@@ -209,11 +210,12 @@ describe("#2834 Module optional paint", () => {
       "const StrokeBefore: string = Placed::I0.patch#style#color",
       ...(stroke === "donor" ? ["const StrokeSupplier: string? = sourceName(Placed::I0.patch#style#color)"] : [])
     ] : []),
+    "group PlacedSet = Placed::*",
     "layout L {",
-    "  place Placed(at: (0, 0))",
+    "  place PlacedSet(at: (0, 0))",
     "}",
     "svg Vector(layout: L, layers: [default], margin: 1)"
-  ].join("\n");
+  ].map(line=>line.replace(/^(\s*instance I\d+)( = P\()/, `$1[${stroke==="donor"?"Outer, RuntimeDonor":"Outer"}]$2`)).join("\n");
 
   it.each([
     ["none", 2, false, "foreground", null],
@@ -284,7 +286,7 @@ describe("#2834 Module optional paint", () => {
       `const a: boolean? = ${a}`,
       `const b: boolean? = ${b}`,
       `if (${condition}) {`,
-      "  group On {",
+      "  namespace On {",
       "    point G = coordinate(x: 1, y: 0)",
       "  }",
       "}",
@@ -601,8 +603,8 @@ describe.skipIf(!runRustParity)("TypeScript/Rust evaluation parity fixtures", ()
       { name: "visible partial failure", expression: "1 / i", visible: true, max: 1, xs: [1], failed: [0] },
       { name: "hidden total failure", expression: "1 / (i - i)", visible: false, max: 1, xs: [], failed: [0, 1] }
     ])("publishes exact authored diagnostics: $name", async ({ expression, visible, max, xs, failed }) => {
-      const point = `point P = coordinate(x: v, y: 0${visible ? "" : ", visible: false"})`;
-      const source = ["nui 1", `for i in range(min: 0, max: ${max}, step: 1) {`,
+      const point = `point P in Guide = coordinate(x: v, y: 0)`;
+      const source = ["nui 1", "layer Guide", `for i in range(min: 0, max: ${max}, step: 1) {`,
         "  const v: number = " + expression, "  " + point, "}"].join("\n");
       const fixture = fixtureFromSource(source);
       const doc = fixture.compiled!.doc;
@@ -612,8 +614,8 @@ describe.skipIf(!runRustParity)("TypeScript/Rust evaluation parity fixtures", ()
       expect(input.bindingVersions).toBeUndefined();
       const local = doc.bindingAnalysis!.catalog.bindings.find(b => b.name === "v")!;
       expect(input.scalarProgram?.statements.find(entry => entry.bindingId === local.id)?.scopeId).toMatch(/^for:/);
-      const templateId = doc.statementMap.elementIdByStatementIndex.get(3)!;
-      const groupId = doc.statementMap.elementIdByStatementIndex.get(1)!;
+      const templateId = doc.statementMap.elementIdByStatementIndex.get(4)!;
+      const groupId = doc.statementMap.elementIdByStatementIndex.get(2)!;
       const from = source.indexOf(point);
       for (const payload of [evaluateElementsReferencePayload(fixture.elements, options), await rustStdio!.evaluateInput(input)]) {
         const rows = payload.forGroupGeneratedRows ?? [];
@@ -621,18 +623,21 @@ describe.skipIf(!runRustParity)("TypeScript/Rust evaluation parity fixtures", ()
           [templateId, [{ templateForGroupId: groupId, iterationIndex }]]));
         const points = payload.computedGeometry.filter(geo => geo.kind === "point");
         expect(points.map(geo => [geo.x, geo.y])).toEqual(xs.map(x => [x, 0]));
-        expect(points.map(geo => payload.effectiveVisibleElementIds?.includes(geo.elementId) ?? false))
-          .toEqual(xs.map(() => visible));
+        const result=evaluationPayloadToResult(payload);
+        const presentation=projectCanvasLayerPresentation({compiledDocument:doc,elements:fixture.elements,evaluation:result});
+        const view=projectCanvasLayerPresentation({compiledDocument:doc,elements:fixture.elements,evaluation:result,hiddenLayerIds:new Set(visible?[]:[presentation.layers.find(l=>l.name==="Guide")!.id])});
+        const ids=canvasLayerVisibleElementIds(result.effectiveVisibleElementIds!,view);
+        expect(points.map(geo=>ids.has(geo.elementId))).toEqual(xs.map(()=>visible));
         const failedIds = failed.map(iteration => rows[iteration]!.generatedElementId);
         expect(payload.errors?.map(error => error.elementId) ?? []).toEqual(failedIds);
         const diagnostics = publishFor(fixture, payload);
         expect.soft(payload.computedScalarBindings?.some(entry => entry.bindingId === local.id) ?? false).toBe(false);
         expect.soft(diagnostics.scalar).toEqual([]);
         expect.soft(diagnostics.geometry).toEqual(failedIds.map(elementId => expect.objectContaining({
-          elementId, statementIndex: 3, origin: "runtime", sourceRevision: doc.statements[3]!.sourceRevision,
+          elementId, statementIndex: 4, origin: "runtime", sourceRevision: doc.statements[4]!.sourceRevision,
           message: expect.stringContaining("0での除算"),
           navigationTarget: { kind: "element", elementId: templateId },
-          physicalSpan: { sourceRevision: doc.statements[3]!.sourceRevision, segments: [{ from, to: from + point.length }] }
+          physicalSpan: { sourceRevision: doc.statements[4]!.sourceRevision, segments: [{ from, to: from + point.length }] }
         })));
       }
     });
@@ -816,7 +821,7 @@ describe.skipIf(!runRustParity)("TypeScript/Rust evaluation parity fixtures", ()
   it("#2320 uses only the authored grammar through the ordinary compiler and actual Rust", async () => {
     const source = [
       "nui 1",
-      "group Pattern {",
+      "namespace Pattern {",
       "  line Edge = segment(start: (0, 0), end: (7, 0))",
       "}",
       "module Maker(offset: number) {",
@@ -1210,9 +1215,9 @@ point Control = coordinate(x: ${x}, y: ControlHeight)
       [30, 20, false, false],
       [10, 20, true, true]
     ] as const) {
-      const frontGroup = ["group Front {", `  line Edge = segment(start: (0, 0), end: (${front}, 0))`, "}"];
+      const frontGroup = ["namespace Front {", `  line Edge = segment(start: (0, 0), end: (${front}, 0))`, "}"];
       const backGroup = [
-        "group Back {",
+        "namespace Back {",
         `  line Edge = segment(start: (0, 0), end: (${back}, 0))`,
         ...(includeConst ? ["  const via_const: number = Edge#length"] : []),
         includeConst
@@ -1223,8 +1228,10 @@ point Control = coordinate(x: ${x}, y: ControlHeight)
       const fixture = fixtureFromSource(["nui 1", ...(backFirst ? [...backGroup, ...frontGroup] : [...frontGroup, ...backGroup])].join("\n"), true);
       expect(fixture.compiled?.diagnostics).toEqual([]);
       expect(isRustEligibleFixture(fixture)).toBe(true);
-      const backGroupId = fixture.elements.find(element => element.name === "Back")!.id;
-      const edge = fixture.elements.find(element => element.name === "Edge" && element.parentGroupId === backGroupId)!;
+      const compiled = fixture.compiled!.doc;
+      const backNamespace = compiled.sourceLexicalNamespace!.allDeclarations.find(d=>d.kind==="namespace"&&d.name==="Back")!;
+      const edgeDecl = compiled.sourceLexicalNamespace!.allDeclarations.find(d=>d.name==="Edge"&&d.scopeId===`namespace:${backNamespace.statementId}`)!;
+      const edge = fixture.elements.find(e=>e.id===compiled.statementMap.elementIdByStatementIndex.get(edgeDecl.statementIndex))!;
       const probe = fixture.elements.find(element => element.name === "Probe")!;
       const options = optionsFor(fixture);
       const input = buildRustEvaluationInput(fixture.elements, options);
@@ -1257,9 +1264,9 @@ point Control = coordinate(x: ${x}, y: ControlHeight)
     const fixture = fixtureFromSource([
       "nui 1",
       "line AB = segment(start: (1, 0), end: (11, 0))",
-      "group Outer {",
+      "namespace Outer {",
       "  line AB = segment(start: (2, 0), end: (32, 0))",
-      "  group Inner {",
+      "  namespace Inner {",
       '    text Probe = label(text: "near=${AB#length + 5} x=${AB#start#x} outer=${::Outer::AB#length} root=${::AB#length} pure=${2+3}", anchor: (0, 10), size: 3)',
       "    line AB = segment(start: (3, 0), end: (23, 0))",
       "  }",
@@ -1303,11 +1310,12 @@ point Control = coordinate(x: ${x}, y: ControlHeight)
     }
   }, 30000);
 
-  it("#1704 keeps hidden properties readable and distinguishes disabled and failed geometry under lazy dependencies", async () => {
+  it("#1704 keeps layer-hidden properties readable and distinguishes failed geometry under lazy dependencies", async () => {
     const fixture = fixtureFromSource([
       "nui 1",
-      "line Hidden = segment(start: (0, 0), end: (12, 0), visible: false)",
-      "line Disabled = segment(start: (0, 0), end: (15, 0), enabled: false)",
+      "layer HiddenLayer",
+      "line Hidden in HiddenLayer = segment(start: (0, 0), end: (12, 0))",
+      "line Disabled = segment(start: (0, 0), end: (1 / 0, 0))",
       "const chooseDisabled: boolean = Hidden#length < 0",
       "const Selected: number = if (chooseDisabled) { Disabled#length } else { Hidden#length + 1 }",
       'text VisibleLabel = label(text: "${Hidden#length}", anchor: (0, 10), size: 3)',
@@ -1330,7 +1338,9 @@ point Control = coordinate(x: ${x}, y: ControlHeight)
     const ts = evaluationPayloadToResult(evaluateElementsReferencePayload(fixture.elements, options));
     const rust = evaluationPayloadToResult(await rustStdio!.evaluate(fixture.elements, options));
     for (const [engine, result] of [["TypeScript", ts], ["Rust stdio", rust]] as const) {
-      expect(result.effectiveVisibleElementIds.has(id("Hidden")), engine).toBe(false);
+      const layer=projectCanvasLayerPresentation({compiledDocument:doc,elements:fixture.elements,evaluation:result});
+      const hidden=projectCanvasLayerPresentation({compiledDocument:doc,elements:fixture.elements,evaluation:result,hiddenLayerIds:new Set([layer.layers.find(l=>l.name==="HiddenLayer")!.id])});
+      expect(canvasLayerVisibleElementIds(result.effectiveVisibleElementIds!,hidden).has(id("Hidden")),engine).toBe(false);
       expect(result.computedGeometry.get(id("VisibleLabel")), engine).toMatchObject({ kind: "text", text: "12" });
       expect(result.computedGeometry.get(id("ConditionalLabel")), engine).toMatchObject({ kind: "text", text: "13" });
       for (const name of ["BlockedLabel", "FailedLabel"]) {
@@ -1340,7 +1350,7 @@ point Control = coordinate(x: ${x}, y: ControlHeight)
         }));
       }
       expect(result.errors.map(error => error.elementId).sort(), engine)
-        .toEqual([id("BlockedLabel"), id("Broken"), id("FailedLabel")].sort());
+        .toEqual([id("Disabled"), id("BlockedLabel"), id("Broken"), id("FailedLabel")].sort());
     }
   }, 30000);
 
@@ -1685,10 +1695,10 @@ point Control = coordinate(x: ${x}, y: ControlHeight)
     const fixture = fixtureFromSource([
       "nui 1",
       ...(shadowed ? [
-        "group Front {",
+        "namespace Front {",
         "  line Edge = segment(start: (0, 0), end: (30, 0))",
         "}",
-        "group Back {",
+        "namespace Back {",
         ...body.map(line => "  " + line),
         "}"
       ] : body)
@@ -1696,9 +1706,9 @@ point Control = coordinate(x: ${x}, y: ControlHeight)
     const doc = fixture.compiled!.doc;
     expect(fixture.compiled?.diagnostics).toEqual([]);
     expect(isRustEligibleFixture(fixture)).toBe(true);
-    const ownerGroup = fixture.elements.find(element => element.name === "Back");
-    const owner = fixture.elements.find(element => element.name === "Edge" &&
-      (!shadowed || element.parentGroupId === ownerGroup!.id))!;
+    const back = doc.sourceLexicalNamespace!.allDeclarations.find(d=>d.kind==="namespace"&&d.name==="Back");
+    const edgeDecl=doc.sourceLexicalNamespace!.allDeclarations.find(d=>d.name==="Edge"&&(!shadowed||d.scopeId===`namespace:${back!.statementId}`))!;
+    const owner=fixture.elements.find(e=>e.id===doc.statementMap.elementIdByStatementIndex.get(edgeDecl.statementIndex))!;
     const iteration = doc.bindingAnalysis!.catalog.bindings.find(binding => binding.kind === "iteration" && binding.name === "i")!;
     expect(iteration?.id).toBeDefined();
     const probe = fixture.elements.find(element => element.name === "Probe")!;
@@ -1912,7 +1922,7 @@ point Control = coordinate(x: ${x}, y: ControlHeight)
   it.each([false, true] as const)("#1652 renders concatenated templates and string operands through both evaluators (grouped: %s)", async (grouped) => {
     const original = readFileSync(join(repoRoot, "test/fixtures/issue-1652/label-concatenation.nui"), "utf8");
     const source = grouped
-      ? original.replace(/^instance P = [^\n]+/m, instance => `group Front {\n  ${instance}\n}`).replace("P.title", "Front::P.title")
+      ? original.replace(/^instance P = [^\n]+/m, instance => `namespace Front {\n  ${instance}\n}`).replace("P.title", "Front::P.title")
       : original;
     const fixture = fixtureFromSource(source, true);
     expect(fixture.compiled!.diagnostics.filter(diagnostic => diagnostic.severity === "error")).toEqual([]);
@@ -2108,7 +2118,7 @@ point Control = coordinate(x: ${x}, y: ControlHeight)
       "  width: 0px,",
       "  fill: none,",
       "}",
-      "group Shapes [Parent] {",
+      "namespace Shapes {",
       "  for i in range(min: 1, max: 2, step: 1) {",
       "    line Ear [Original] = polyline(points: [(i, 0), (i + 4, 0), (i + 4, 4), (i, 4)], closed: true)",
       "    line Cross [Original] = polyline(points: [(i, 0), (i + 4, 4), (i + 4, 0), (i, 4)], closed: true)",
@@ -2173,13 +2183,13 @@ point Control = coordinate(x: ${x}, y: ControlHeight)
     const fixture = fixtureFromSource([
       "nui 1",
       `const Include: boolean = ${enabled}`,
-      "group Piece {",
+      "namespace Piece {",
       "  line Seam = segment(start: (2, 3), end: (6, 3))",
       "}",
       "line Loose = segment(start: (10, 4), end: (15, 4))",
       "arc Curve = arc(center: (20, 0), radius: 2, start: 0, end: 90, direction: @counterclockwise)",
       "const Sources: path[] = if (Include) { [Loose, Curve] } else { [] }",
-      "line Copied = mirrorCopy(axis1: (0, 0), axis2: (0, 100), baseLines: [Piece, Sources, Loose])"
+      "line Copied = mirrorCopy(axis1: (0, 0), axis2: (0, 100), baseLines: [Piece::Seam, Sources, Loose])"
     ].join("\n"));
     expect(fixture.compiled?.diagnostics.filter(diagnostic => diagnostic.severity === "error")).toEqual([]);
     expect(isRustEligibleFixture(fixture)).toBe(true);
@@ -2206,12 +2216,12 @@ point Control = coordinate(x: ${x}, y: ControlHeight)
       "module Pattern(Inputs: path[]) {",
       "  point Axis1 = coordinate(x: 0, y: 0)",
       "  point Axis2 = coordinate(x: 0, y: 10)",
-      "  group Piece {",
+      "  namespace Piece {",
       "    line Seam = segment(start: (2, 0), end: (6, 0))",
       "  }",
       "  line Local = segment(start: (11, 0), end: (14, 0))",
       "  const Paths: path[] = [Local]",
-      `  line Copied = mirrorCopy(axis1: Axis1, axis2: Axis2, baseLines: [Piece, Paths, Inputs${index === null ? "" : `, Inputs[${index}]`}])`,
+      `  line Copied = mirrorCopy(axis1: Axis1, axis2: Axis2, baseLines: [Piece::Seam, Paths, Inputs${index === null ? "" : `, Inputs[${index}]`}])`,
       "}",
       "instance Draft = Pattern(Inputs: [External])"
     ].join("\n"));
@@ -2242,13 +2252,13 @@ point Control = coordinate(x: ${x}, y: ControlHeight)
     "#1741 preserves indexed path semantics (with Group: %s, index: %s)", async (includeGroup, index) => {
     const fixture = fixtureFromSource([
       "nui 1",
-      "group Piece {",
+      "namespace Piece {",
       "  line Seam = segment(start: (2, 0), end: (6, 0))",
       "}",
       "line A = segment(start: (11, 0), end: (14, 0))",
       "line B = segment(start: (21, 0), end: (24, 0))",
       "const Paths: path[] = [A, B]",
-      `line Copied = mirrorCopy(axis1: (0, 0), axis2: (0, 10), baseLines: [${includeGroup ? "Piece, " : ""}Paths[${index}], A])`
+      `line Copied = mirrorCopy(axis1: (0, 0), axis2: (0, 10), baseLines: [${includeGroup ? "Piece::Seam, " : ""}Paths[${index}], A])`
     ].join("\n"));
     expect(fixture.compiled?.diagnostics).toEqual([]);
     expect(isRustEligibleFixture(fixture)).toBe(true);
@@ -2284,9 +2294,9 @@ point Control = coordinate(x: ${x}, y: ControlHeight)
       "  point Axis1 = coordinate(x: 0, y: 0)",
       "  point Axis2 = coordinate(x: 0, y: 10)",
       "  line Individual = segment(start: (5, 0), end: (8, 2))",
-      "  group HalfPattern {",
+      "  namespace HalfPattern {",
       "    line Shoulder = segment(start: (20, 0), end: (25, 0))",
-      "    group Detail {",
+      "    namespace Detail {",
       "      line Dart = segment(start: (30, 0), end: (33, 3))",
       "      arc Round = arc(center: (40, 0), radius: 5, start: 0, end: 180, direction: @counterclockwise)",
       "      curve Return = bezier(start: (35, 0), end: (45, 0), startAngle: 270, startLength: 3, endAngle: 90, endLength: 3)",
@@ -2294,7 +2304,7 @@ point Control = coordinate(x: ${x}, y: ControlHeight)
       "      line Border [Filled] = offset(sources: [Ear], distance: 0.1, side: @right, closed: true, suppressTrimWarnings: false)",
       "    }",
       "  }",
-      "  line FullPattern = mirrorCopy(axis1: Axis1, axis2: Axis2, baseLines: [Individual, HalfPattern])",
+      "  line FullPattern = mirrorCopy(axis1: Axis1, axis2: Axis2, baseLines: [Individual, HalfPattern::Shoulder, HalfPattern::Detail::Dart, HalfPattern::Detail::Round, HalfPattern::Detail::Return, HalfPattern::Detail::Ear, HalfPattern::Detail::Border])",
       "}",
       "instance Draft = Piece()"
     ].join("\n"));
@@ -2330,17 +2340,17 @@ point Control = coordinate(x: ${x}, y: ControlHeight)
       "  point Axis1 = coordinate(x: 0, y: 0)",
       "  point Axis2 = coordinate(x: 0, y: 10)",
       "  line Individual = segment(start: (10, 1), end: (11, 1))",
-      "  group HalfPattern {",
+      "  namespace HalfPattern {",
       "    line Shoulder = segment(start: (20, 2), end: (21, 2))",
       "  }",
-      "  group Outer {",
-      "    group Inner {",
+      "  namespace Outer {",
+      "    namespace Inner {",
       "      line NestedDart = segment(start: (30, 3), end: (31, 3))",
       "    }",
       "  }",
-      "  line RepeatedGroup = mirrorCopy(axis1: Axis1, axis2: Axis2, baseLines: [HalfPattern, HalfPattern])",
-      "  line Mixed = mirrorCopy(axis1: Axis1, axis2: Axis2, baseLines: [Individual, HalfPattern, Individual])",
-      "  line Nested = mirrorCopy(axis1: Axis1, axis2: Axis2, baseLines: [Outer])",
+      "  line RepeatedGroup = mirrorCopy(axis1: Axis1, axis2: Axis2, baseLines: [HalfPattern::Shoulder, HalfPattern::Shoulder])",
+      "  line Mixed = mirrorCopy(axis1: Axis1, axis2: Axis2, baseLines: [Individual, HalfPattern::Shoulder, Individual])",
+      "  line Nested = mirrorCopy(axis1: Axis1, axis2: Axis2, baseLines: [Outer::Inner::NestedDart])",
       "}",
       "instance Draft = Piece()"
     ].join("\n"));
@@ -3026,7 +3036,7 @@ point Control = coordinate(x: ${x}, y: ControlHeight)
     const disabledTyped = await evaluateSource([
       "nui 1",
       "const Pad: number = 9",
-      "point A = coordinate(x: 1 / 0, y: sqrt(-1), enabled: false)"
+      "if (false) {", "  point A = coordinate(x: 1 / 0, y: sqrt(-1))", "}"
     ].join("\n"));
     const disabledTypedPoint = disabledTyped.fixture.elements.find((element) => element.name === "A")!;
     for (const result of [disabledTyped.ts, disabledTyped.rust]) {
@@ -3067,7 +3077,7 @@ point Control = coordinate(x: ${x}, y: ControlHeight)
 
     const disabled = await evaluateSource([
       "nui 1",
-      "point A = coordinate(x: 1 / 0, y: sqrt(-1), enabled: false)"
+      "if (false) {", "  point A = coordinate(x: 1 / 0, y: sqrt(-1))", "}"
     ].join("\n"));
     const disabledPoint = disabled.fixture.elements.find((element) => element.name === "A")!;
     for (const result of [disabled.ts, disabled.rust]) {
@@ -3236,7 +3246,7 @@ point Control = coordinate(x: ${x}, y: ControlHeight)
       "nui 1",
       "point Use = from(source: sel)",
       "const sel: point = Disabled",
-      "point Disabled = coordinate(x: 3, y: 4, enabled: false)"
+      "point Disabled = coordinate(x: 1 / 0, y: 4)"
     ].join("\n"), true);
     const unavailableForwardOptions = optionsFor(unavailableForwardValue);
     const unavailableForwardTsPayload = evaluateElementsReferencePayload(unavailableForwardValue.elements, unavailableForwardOptions);
@@ -5749,7 +5759,7 @@ point Control = coordinate(x: ${x}, y: ControlHeight)
       "nui 1",
       "const result: number = v#length",
       "const v: line = A",
-      "line A = segment(start: (0, 0), end: (10, 0), enabled: false)"
+      "line A = segment(start: (0, 0), end: (1 / 0, 0))"
     ].join("\n"), true);
     const disabledOptions = optionsFor(disabled);
     expect(disabled.compiled?.diagnostics.filter((diagnostic) => diagnostic.severity === "error")).toEqual([]);
@@ -5982,7 +5992,7 @@ point Control = coordinate(x: ${x}, y: ControlHeight)
           "nui 1",
           "module M() {",
           "  const value: number = Target#length",
-          "  line Target = segment(start: (20, 0), end: (40, 0), enabled: false)",
+          "  line Target = segment(start: (20, 0), end: (1 / 0, 0))",
           "  export { value: value }",
           "}",
           "instance I = M()"
@@ -6317,7 +6327,7 @@ line Extended = from(source: extended)`, true);
         "nui 1",
         `const controller: boolean = ${controller}`,
         "const gate: boolean = if (controller) { A#length > 0 } else { true }",
-        "line A = segment(start: (0, 0), end: (10, 0), enabled: gate)"
+        "line A = segment(start: (if (gate) { 0 } else { 1 }, 0), end: (10, 0))"
       ].join("\n"), true);
       const options = optionsFor(fixture);
       const graph = fixture.compiled?.doc.typedDependencyGraph;
@@ -6674,7 +6684,7 @@ line Extended = from(source: extended)`, true);
       `const outer: boolean = ${outer}`,
       "const inner: boolean = true",
       "const gate: boolean = if (outer) { if (inner) { A#length > 0 } else { true } } else { true }",
-      "line A = segment(start: (0, 0), end: (10, 0), enabled: gate)"
+      "line A = segment(start: (if (gate) { 0 } else { 1 }, 0), end: (10, 0))"
     ].join("\n");
 
     for (const outer of [false, true]) {
@@ -6805,7 +6815,7 @@ line Extended = from(source: extended)`, true);
     const fixture = fixtureFromSource([
       "nui 1",
       "const Curve: path = bezier(start: (0, 0), end: (10, 0), startAngle: 90, startLength: 2, endAngle: -90, endLength: 2)",
-      "transformCopy Copies_Transformed(startPoint: (0, 0), endPoint: (20, 10), scale: 2, angleDeg: 90, mirrorX: true, visible: false, parts: [Transformed: Curve])",
+      "transformCopy Copies_Transformed(startPoint: (0, 0), endPoint: (20, 10), scale: 2, angleDeg: 90, mirrorX: true, parts: [Transformed: Curve])",
       "const Arc: path = arc(center: (0, 0), radius: 10, start: 0, end: 90, direction: @counterclockwise)"
     ].join("\n"));
     const program = fixture.compiled?.doc.geometryValueProgram;
@@ -7867,7 +7877,7 @@ line Extended = from(source: extended)`, true);
     const fixture = fixtureFromSource([
       "nui 1",
       "point A = coordinate(x: 3, y: 4)",
-      "point B = offset(from: A, dx: 100, dy: 0, visible: false, enabled: false)",
+      "point B = offset(from: A, dx: 100, dy: 0)",
       "point C = offset(from: B#input#from, dx: 2, dy: 3)"
     ].join("\n"), true);
     const options = optionsFor(fixture);
@@ -7882,7 +7892,7 @@ line Extended = from(source: extended)`, true);
     if (!pointB || !pointC) throw new Error("expected points B and C");
     for (const payload of [tsPayload, rustPayload]) {
       const result = evaluationPayloadToResult(payload);
-      expect(result.computedGeometry.get(pointB.id)).toBeUndefined();
+      expect(result.computedGeometry.get(pointB.id)).toMatchObject({kind:"point",x:103,y:4});
       expect(result.computedGeometry.get(pointC.id)).toMatchObject({ kind: "point", x: 5, y: 7 });
     }
   }, 30000);
@@ -8338,7 +8348,7 @@ line Extended = from(source: extended)`, true);
       "    line Inactive = segment(start: (0, 0), end: (1, 0))",
       "  }",
       "  arc Error = arc(center: (0, 0), radius: 0, start: 0, end: 90)",
-      "  line Disabled = segment(start: (0, 0), end: (5, 0), enabled: false)",
+      "  if (false) {", "    line Disabled = segment(start: (0, 0), end: (5, 0))", "  }",
       "  line Good = segment(start: (0, 0), end: (10, 0))",
       "}",
       "instance A = M()"
@@ -9898,9 +9908,9 @@ line Extended = from(source: extended)`, true);
 
     const gated = await evaluateSource([
       "nui 1",
-      "const items: number[] = [1, 2]",
+      "const items: number[] = [1, 2]", "layer HiddenLayer",
       "for item in items {",
-      "  point Hidden = coordinate(x: 0, y: 0, visible: false)",
+      "  point Hidden in HiddenLayer = coordinate(x: 0, y: 0)",
       "}"
     ].join("\n"));
     for (const result of [gated.ts, gated.rust]) {
@@ -9911,7 +9921,11 @@ line Extended = from(source: extended)`, true);
       ) ?? [];
       expect(hiddenRows).toHaveLength(2);
       expect(hiddenRows.every((row) => result.computedGeometry.has(row.generatedElementId))).toBe(true);
-      expect(hiddenRows.some((row) => result.effectiveVisibleElementIds.has(row.generatedElementId))).toBe(false);
+      const compiled=gated.fixture.compiled!.doc;
+      const layers=projectCanvasLayerPresentation({compiledDocument:compiled,elements:gated.fixture.elements,evaluation:result});
+      const hidden=projectCanvasLayerPresentation({compiledDocument:compiled,elements:gated.fixture.elements,evaluation:result,hiddenLayerIds:new Set([layers.layers.find(l=>l.name==="HiddenLayer")!.id])});
+      const ids=canvasLayerVisibleElementIds(result.effectiveVisibleElementIds!,hidden);
+      expect(hiddenRows.some(row=>ids.has(row.generatedElementId))).toBe(false);
     }
 
     const nested = await evaluateSource([
@@ -10021,7 +10035,7 @@ line Extended = from(source: extended)`, true);
     const unavailableMember = await evaluateSource([
       "nui 1",
       "point Seed = coordinate(x: 0, y: 0)",
-      "point Missing = coordinate(x: 10, y: 0, enabled: false)",
+      "point Missing = coordinate(x: 10 / 0, y: 0)",
       "const items: point[] = [Missing]",
       "for item in items carry cursor: point = Seed {",
       "  next cursor = item",
@@ -10236,7 +10250,7 @@ line Extended = from(source: extended)`, true);
     }
   }, 30000);
 
-  it("matches TS/Rust for ordinary Style cascade and disabled state", () => {
+  it("matches TS/Rust for ordinary Style cascade and unavailable geometry dependency", () => {
     const fixture = readParityFixture(repoRoot, "nui1-drawing-modifier-cascade.nui");
     const options = optionsFor(fixture);
     const tsPayload = evaluateElementsReferencePayload(fixture.elements, options);
@@ -10244,7 +10258,7 @@ line Extended = from(source: extended)`, true);
     const ts = evaluationPayloadToResult(tsPayload);
     const rust = evaluationPayloadToResult(rustPayload);
     const styled = fixture.elements.find((element) => element.name === "Styled");
-    const disabled = fixture.elements.find((element) => element.name === "Disabled");
+    const broken = fixture.elements.find((element) => element.name === "Broken");
     const dependent = fixture.elements.find((element) => element.name === "Dependent");
 
     expect(isRustEligibleFixture(fixture)).toBe(true);
@@ -10255,15 +10269,15 @@ line Extended = from(source: extended)`, true);
       color: { kind: "themeRole", role: "warning" }
     });
     expect(rust.effectiveDrawingModifierStrokes?.get(styled!.id)).toEqual(ts.effectiveDrawingModifierStrokes?.get(styled!.id));
-    expect(ts.effectiveVisibleElementIds).not.toContain(disabled!.id);
-    expect(ts.effectiveEnabledElementIds).not.toContain(disabled!.id);
-    expect(ts.computedGeometry.has(disabled!.id)).toBe(false);
+    expect(ts.effectiveVisibleElementIds).toContain(broken!.id);
+    expect(ts.effectiveEnabledElementIds).toContain(broken!.id);
+    expect(ts.computedGeometry.has(broken!.id)).toBe(false);
     expect(ts.errors).toEqual(expect.arrayContaining([
-      expect.objectContaining({ elementId: dependent!.id, missingDependencyId: disabled!.id })
+      expect.objectContaining({ elementId: dependent!.id, missingDependencyId: broken!.id })
     ]));
-    expect(rust.effectiveVisibleElementIds).not.toContain(disabled!.id);
-    expect(rust.effectiveEnabledElementIds).not.toContain(disabled!.id);
-    expect(rust.computedGeometry.has(disabled!.id)).toBe(false);
+    expect(rust.effectiveVisibleElementIds).toContain(broken!.id);
+    expect(rust.effectiveEnabledElementIds).toContain(broken!.id);
+    expect(rust.computedGeometry.has(broken!.id)).toBe(false);
   }, 30000);
 
   it("matches TS/Rust explicit Style cascade for anonymous geometry (#1715)", () => {
@@ -10286,7 +10300,14 @@ line Extended = from(source: extended)`, true);
         widthPx: 0, style: "dashed", color: { kind: "themeRole", role: "muted" }
       });
       expect(result.computedGeometry.has(noStroke.id)).toBe(true);
-      expect(result.effectiveVisibleElementIds).not.toContain(hidden.id);
+      expect(result.effectiveVisibleElementIds).toContain(hidden.id);
+      const compiled=fixture.compiled!.doc;
+      const presentation=projectCanvasLayerPresentation({compiledDocument:compiled,elements:fixture.elements,evaluation:result,sourceVisibility:true});
+      const layer=presentation.layers.find(row=>row.id===presentation.layerIdByElementId.get(hidden.id))!;
+      expect(layer.name).toBe("Hidden");
+      const view=projectCanvasLayerPresentation({compiledDocument:compiled,elements:fixture.elements,evaluation:result,sourceVisibility:true,
+        viewOverrides:new Map([[layer.id,{rowId:layer.id,sourceVisible:true,visible:false}]])});
+      expect(canvasLayerVisibleElementIds(new Set(result.computedGeometry.keys()),view).has(hidden.id)).toBe(false);
       expect(result.computedGeometry.has(hidden.id)).toBe(true);
       expect(result.effectiveDrawingModifierStrokes?.get(control.id)).toBeUndefined();
     }
@@ -10552,9 +10573,9 @@ const Control: number = spreadAngle(length: 100, spread: 10)
         status: "ok",
         value: { kind: "number", value: 10 }
       });
-      expect(scalarBindingFor(fixture, payload, "disabledDistance")).toMatchObject({
+      expect(scalarBindingFor(fixture, payload, "unavailableDistance")).toMatchObject({
         status: "error",
-        issueCode: "evaluation-geometry-builtin-disabled"
+        issueCode: "evaluation-geometry-builtin-unavailable"
       });
       expect(scalarBindingFor(fixture, payload, "derivedDistance")).toMatchObject({
         status: "ok",
@@ -10602,8 +10623,8 @@ const Control: number = spreadAngle(length: 100, spread: 10)
       });
       expect(runtimeDiagnosticsFor(fixture, payload)).toEqual(expect.arrayContaining([
         expect.objectContaining({
-          code: "evaluation-geometry-builtin-disabled",
-          message: "「Disabled」は評価OFFのためgeometry引数として利用できません。評価ONにするか、参照先を変更してください。",
+          code: "evaluation-geometry-builtin-unavailable",
+          message: "組み込み関数のgeometry引数を評価できません。参照先のgeometryが有効で、正常に評価済みか確認してください。",
           origin: "runtime"
         })
       ]));
@@ -11477,10 +11498,10 @@ it.skipIf(!runRustParity).each([
 describe.runIf(runRustParity)("#2310 Source Layer boolean publication", () => {
   it.each([false, true])("retains ordinary geometry and formal output effects of a shared Boolean (%s)", show => {
     const sourceFor = (flag: boolean) => [
-      "nui 1", `const Show: boolean = ${flag}`, "layer Guide(visible: Show)", "group Pattern {",
+      "nui 1", `const Show: boolean = ${flag}`, "layer Guide", "namespace Pattern {",
       "  line Base in Guide = segment(start: (10, 10), end: (30, 10))",
-      "  line Optional in Guide = segment(start: (40, 20), end: (50, 20), enabled: Show)",
-      "}", "layout Sheet {", "  place Pattern(at: (0, 0))", "}",
+      "  if (Show) {", "    line Optional in Guide = segment(start: (40, 20), end: (50, 20))", "  }",
+      "}", "group PatternSet = Pattern::*", "layout Sheet {", "  place PatternSet(at: (0, 0))", "}",
       "svg PatternSVG(layout: Sheet, layers: [Guide], margin: 0)"
     ].join("\n");
     const before = fixtureFromSource(sourceFor(!show), true);
@@ -11492,10 +11513,9 @@ describe.runIf(runRustParity)("#2310 Source Layer boolean publication", () => {
       compiled, sourceText: sourceFor(!show), sourceRevision: compiled.spans.sourceMap.sourceRevision,
       operation: { targets: [{ kind: "declaration", statementId: statementId! }], visible: show }
     });
-    expect(patched?.edits).toHaveLength(1);
+    expect(patched).toBeNull();
     // This comparison is against an independently authored ordinary edit.
-    expect(patched?.sourceText).toBe(sourceFor(show));
-    const fixture = fixtureFromSource(patched!.sourceText, true);
+    const fixture = fixtureFromSource(sourceFor(show), true);
     const target = fixture.compiled!.doc;
     expect(isRustEligibleFixture(fixture)).toBe(true);
     const [base, optional] = ["Base", "Optional"].map(
@@ -11512,8 +11532,8 @@ describe.runIf(runRustParity)("#2310 Source Layer boolean publication", () => {
       });
       expect(payload.effectiveEnabledElementIds).toContain(base);
       expect(payload.effectiveVisibleElementIds).toContain(base);
-      expect(payload.effectiveEnabledElementIds.includes(optional)).toBe(show);
       const result = evaluationPayloadToResult(payload);
+      if(!show)expect(result.conditionInactiveElementIds?.has(optional)).toBe(true);
       expect(result.computedGeometry.get(base)).toMatchObject(main);
       if (show) expect(result.computedGeometry.get(optional)).toMatchObject(enabled);
       else expect(result.computedGeometry.has(optional)).toBe(false);

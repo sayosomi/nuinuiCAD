@@ -2,7 +2,7 @@ import type { ScalarExpressionAst } from "../scalars/expressionAst";
 import { scopeChain } from "../scalars/lexicalScopeIndex";
 import { parseDslReferenceToken } from "./dslReferenceTokens";
 import {
-  resolveSourceLexicalPath,
+  resolveSourceLexicalPath, staticSourceOwnerForStatement,
   type SourceLexicalDeclaration,
   type SourceLexicalNamespaceIndex
 } from "./sourceLexicalNamespaceIndex";
@@ -16,7 +16,7 @@ export const isReferenceNameCall = (node: ScalarExpressionAst): node is Referenc
   node.kind === "call" && (node.name === "nameOf" || node.name === "sourceName");
 
 /**
- * Resolves local named values at ordinary root/Group use sites. The lexical index owns lookup,
+ * Resolves local named values at ordinary root/namespace use sites. The lexical index owns lookup,
  * including shadowing and qualification; scalar order and runtime geometry
  * are deliberately not used for nameOf. A public member or a Module body
  * needs its closed semantic frontend and cannot fall back to this result.
@@ -27,13 +27,7 @@ export const resolveLocalReferenceNameDeclaration = (
   operand: ScalarExpressionAst
 ): SourceLexicalDeclaration | null => {
   if (operand.kind !== "reference" || operand.localArgumentDotSpan) return null;
-  const scope = namespace.scopeIndex.scopeOfStatement.get(statementIndex);
-  if (!scope || scopeChain(namespace.scopeIndex, scope).some(id => {
-    const kind = namespace.scopeIndex.scopes.get(id)?.kind;
-    return kind !== "root" && kind !== "group";
-  })) {
-    return null;
-  }
+  if (staticSourceOwnerForStatement(namespace,statementIndex)?.boundary.kind !== "root") return null;
   const lookup = resolveSourceLexicalPath(namespace, statementIndex, parseDslReferenceToken(operand.name), { authoredRolePath: true });
   if (lookup.kind !== "resolved") return null;
   const declaration = lookup.declaration;

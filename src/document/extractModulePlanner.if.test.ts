@@ -146,7 +146,7 @@ describe("planExtractModule checkpoint 5 root if", () => {
       "nui 1",
       "record Config(amount: number)",
       "const config: Config = Config(amount: 1)",
-      "group Outer {",
+      "namespace Outer {",
       "  if (true) {",
       "    const nested: number = 1",
       "  }",
@@ -157,7 +157,7 @@ describe("planExtractModule checkpoint 5 root if", () => {
     ].join("\n");
     const compiled = compileCurrent(source);
     const groupIndex = compiled.statements.findIndex((statement) =>
-      statement.kind === "group" && statement.enclosing === null
+      statement.kind === "namespace" && statement.enclosing === null
     );
     const conditionalIndex = compiled.statements.findIndex((statement) =>
       statement.kind === "element" &&

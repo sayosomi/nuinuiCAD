@@ -299,14 +299,14 @@ describe("SAY-506 Module failure atomicity over persistent Rust stdio", () => {
     }
   }, 60_000);
 
-  it("does not treat disabled, inactive, or unselected lazy descendants as failures", async () => {
+  it("does not treat inactive guarded or unselected lazy descendants as failures", async () => {
     const fixture = fixtureFromSource([
       "nui 1",
       "module M() {",
       "  if (false) {",
       "    line Inactive = segment(start: (0, 0), end: (1 / 0, 0))",
       "  }",
-      "  line Disabled = segment(start: (0, 0), end: (1 / 0, 0), enabled: false)",
+      "  if (false) {\n    line Disabled = segment(start: (0, 0), end: (1 / 0, 0))\n  }",
       "  const chosen: point = if (false) { coordinate(x: 1 / 0, y: 9) } else { coordinate(x: 3, y: 4) }",
       "  point Good = from(source: chosen)",
       "  export { Good: Good }",

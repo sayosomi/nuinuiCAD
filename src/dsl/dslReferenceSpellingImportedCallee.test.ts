@@ -200,7 +200,7 @@ it.each([
 });
 
 const collectionFor = (path: string) => [
-  "nui 1", 'import "./lib.nui" as lib', "group G {", "  const values: number[] = [1, 7]",
+  "nui 1", 'import "./lib.nui" as lib', "namespace G {", "  const values: number[] = [1, 7]",
   `  for item in ${path} { // keep`, "    const value: number = item",
   "    point Mark = coordinate(x: value, y: 0)", "  }", "}"
 ].join("\n");
@@ -315,7 +315,7 @@ it.each([
   const cache = new SavedDocumentArtifactCache();
   const fixture = (name: string) => [
     "nui 1", 'import "./lib.nui" as lib', 'import "./other.nui" as other',
-    "group G {", "  instance Cut = lib::Piece()", "}", "instance Decoy = other::Piece()",
+    "namespace G {", "  instance Cut = lib::Piece()", "}", "instance Decoy = other::Piece()",
     `const Read: number = ${name}.Filled#style#fillOpacity // keep`, "point Probe = coordinate(x: Read, y: 0)"
   ].join("\n");
   const input = fixture(receiver);
@@ -514,7 +514,7 @@ it.each([
     "nui 1", "export module Piece(p: number) {", "  point Mark = coordinate(x: p, y: 0)", "  export { Mark }", "}"
   ].join("\n");
   const fixture = (operand: string) => [
-    "nui 1", 'import "./lib.nui" as lib', "const Width: number = 7", "group Outer {", "  group Inner {",
+    "nui 1", 'import "./lib.nui" as lib', "const Width: number = 7", "namespace Outer {", "  namespace Inner {",
     ...(local ? ["    const Width: number = 7"] : []),
     `    instance Cut = lib::Piece(p: ${operand}) // keep`, "  }", "}"
   ].join("\n");

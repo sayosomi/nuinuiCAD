@@ -127,17 +127,22 @@ describe("DSL document symbol query", () => {
 
   it("matches independent Base oracles for empty and partially invalid input", () => {
     const empty = queryFor("nui 1\n");
-    const partial = queryFor("nui 1\ngroup Draft {\n  if (true) {\n    point Broken =");
+    const partial = queryFor("nui 1\nnamespace Draft {\n  if (true) {\n    point Broken =");
 
     expect(empty.symbols).toEqual([]);
     expect(fingerprint(empty.symbols)).toBe("09612b07b5ecb5a5");
     expect(partial.parsed.statements).toHaveLength(3);
     expect(partial.symbols).toHaveLength(1);
-    expect(fingerprint(partial.symbols)).toBe("5571227e1ca56ef0");
+    expect(partial.symbols).toEqual([{name:"Draft",detail:"namespace",kind:"namespace",
+      range:{from:6,to:56},selectionRange:{from:16,to:21},children:[
+        {name:"if (true)",detail:"",kind:"namespace",range:{from:24,to:56},selectionRange:{from:26,to:28},children:[
+          {name:"THEN",detail:"",kind:"namespace",range:{from:24,to:56},selectionRange:{from:26,to:28},children:[]}
+        ]}
+      ]}]);
   });
 
   it("rejects a source map or statement set from a different revision", () => {
-    const source = snapshotFor("nui 1\ngroup G {\n  point P = coordinate(x: 0, y: 0)\n}");
+    const source = snapshotFor("nui 1\nnamespace G {\n  point P = coordinate(x: 0, y: 0)\n}");
     const parsed = parseDslSnapshot(source);
 
     expect(queryDslDocumentSymbols({
@@ -146,4 +151,26 @@ describe("DSL document symbol query", () => {
       sourceMap: parsed.sourceMap
     })).toEqual([]);
   });
+});
+
+it.each([0,1,2,4,5])("projects namespace ownership at depth %i and never duplicates set members",depth=>{
+  const names=Array.from({length:depth},(_,i)=>"N"+i),path=depth?names.join("::")+"::":"";
+  const text=["nui 1","point Root=coordinate(x:9,y:9)",...names.map(name=>"namespace "+name+" {"),
+    "point Tip=coordinate(x:1,y:2)","line Edge=segment(start:Tip,end:(4,2))",...names.map(()=>"}"),
+    "group One=["+path+"Edge]","group Two=[One,"+path+"Edge]"].join("\n");
+  const source=snapshotFor(text),parsed=parseDslSnapshot(source,true,true);
+  expect(parsed.diagnostics).toEqual([]);
+  const symbols=queryDslDocumentSymbols({source,statements:parsed.statements,sourceMap:parsed.sourceMap});
+  const setNodes=symbols.slice(-2);
+  expect(setNodes.map(node=>[node.name,node.kind,node.children])).toEqual([["One","constant",[]],["Two","constant",[]]]);
+  if(depth){
+    let node=symbols[1]!;
+    for(const [i,name] of names.entries()){
+      expect(node).toMatchObject({name,kind:"namespace",detail:"namespace"});
+      expect(text.slice(node.selectionRange.from,node.selectionRange.to)).toBe(name);
+      expect(text.slice(node.range.from,node.range.to).trimEnd().endsWith("}")).toBe(true);
+      if(i===depth-1)expect(node.children.map(child=>child.name)).toEqual(["Tip","Edge"]);
+      else {expect(node.children).toHaveLength(1);node=node.children[0]!;}
+    }
+  }else expect(symbols.map(node=>node.name)).toEqual(["Root","Tip","Edge","One","Two"]);
 });

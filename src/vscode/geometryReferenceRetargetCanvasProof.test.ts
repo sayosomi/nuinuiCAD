@@ -1,18 +1,19 @@
 import { expect, it } from "vitest";
 import { queryDslGeometryReferenceRetargetTarget } from "@nuinuicad/nui-language";
 import { fixtureFromSource, optionsFor } from "../../test/evaluationParitySupport";
+import { projectCanvasLayerPresentation } from "../model/canvasLayerPresentation";
 import { evaluateElementsReference } from "../geometry/evaluationEngine";
 import { geometryRetargetCanvasCandidateProofs, resolveGeometryRetargetCanvasCandidates } from "./geometryReferenceRetargetCanvasProof";
 
 const raw = [
-  "nui 1", "line A = segment(start: (0,0), end: (10,0))",
+  "nui 1", "layer Concealed", "line A = segment(start: (0,0), end: (10,0))",
   "line B = segment(start: (0,10), end: (10,10))",
-  "group Other {", "  line B = segment(start: (0,10), end: (10,10))", "}",
+  "namespace Other {", "  line B = segment(start: (0,10), end: (10,10))", "}",
   "point C = coordinate(x: 0, y: 10)",
-  "line Hidden = segment(start: (0,10), end: (10,10), visible: false)",
-  "line Disabled = segment(start: (0,10), end: (10,10), enabled: false)",
+  "line Hidden in Concealed = segment(start: (0,10), end: (10,10))",
+  "if (false) {", "  line Disabled = segment(start: (0,10), end: (10,10))", "}",
   "line PathUse = offset(sources: [A], distance: 1, side: @left, closed: false)",
-  "group Use {", "  point PointUse = onLine(from: A#start, distance: 1)", "}"
+  "namespace Use {", "  point PointUse = onLine(from: A#start, distance: 1)", "}"
 ].join("\n");
 
 const sourceProofsFor = () => {
@@ -32,7 +33,9 @@ it("intersects the explicit Source catalogue with the current Canvas's independe
   const fixture = fixtureFromSource(raw, true);
   const compiled = fixture.compiled!.doc;
   const evaluation = evaluateElementsReference(fixture.elements, optionsFor(fixture));
-  const chosen = resolveGeometryRetargetCanvasCandidates({ proofs, compiled, evaluation, evaluationIsCurrent: true });
+  const layers = projectCanvasLayerPresentation({compiledDocument:compiled,elements:fixture.elements,evaluation});
+  const hidden=projectCanvasLayerPresentation({compiledDocument:compiled,elements:fixture.elements,evaluation,hiddenLayerIds:new Set([layers.layers.find(l=>l.name==="Concealed")!.id])});
+  const chosen = resolveGeometryRetargetCanvasCandidates({ proofs, compiled, evaluation, evaluationIsCurrent: true,canvasLayerPresentation:hidden });
   expect(chosen.map(({proof}) => target.candidates[proof.candidateIndex]!.referencePaths[0]).sort()).toEqual(["B", "Other::B"]);
   const ids = chosen.map(candidate => candidate.geometry.elementId);
   expect(new Set(ids).size).toBe(2);
@@ -43,7 +46,9 @@ it("does not allow a stale frame, ambiguous catalogue entry, or changed physical
   const { target, compiled, proofs } = sourceProofsFor();
   const fixture = fixtureFromSource(raw, true);
   const evaluation = evaluateElementsReference(fixture.elements, optionsFor(fixture));
-  const input = { proofs, compiled: fixture.compiled!.doc, evaluation, evaluationIsCurrent: true };
+  const layers = projectCanvasLayerPresentation({compiledDocument:fixture.compiled!.doc,elements:fixture.elements,evaluation});
+  const hidden=projectCanvasLayerPresentation({compiledDocument:fixture.compiled!.doc,elements:fixture.elements,evaluation,hiddenLayerIds:new Set([layers.layers.find(l=>l.name==="Concealed")!.id])});
+  const input = { proofs, compiled: fixture.compiled!.doc, evaluation, evaluationIsCurrent: true,canvasLayerPresentation:hidden };
   expect(geometryRetargetCanvasCandidateProofs(compiled, { ...target, sourceRevision: target.sourceRevision + 1 })).toEqual([]);
   expect(resolveGeometryRetargetCanvasCandidates({ ...input, evaluationIsCurrent: false })).toEqual([]);
   expect(resolveGeometryRetargetCanvasCandidates({ ...input, proofs: [...proofs, proofs[0]!] })).toEqual([]);

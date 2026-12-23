@@ -111,7 +111,7 @@ describe("queryDslTypoSuggestions", () => {
       "nui 1",
       "point Anchor = coordinate(x: 0, y: 0)",
       "line Anchur = segment(start: Anchor, end: Anchor)",
-      "group HiddenGroup {",
+      "namespace HiddenGroup {",
       "  point Anchra = coordinate(x: 5, y: 5)",
       "}",
       "line Use = segment(start: Anchro, end: Anchor)",

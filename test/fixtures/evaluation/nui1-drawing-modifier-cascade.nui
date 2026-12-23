@@ -6,11 +6,11 @@ style Guide {
   color: warning,
 }
 
-style Hidden {
-  visible: false,
+style Weight {
+  width: 2px,
 }
 
 point Styled [Guide] = coordinate(x: 0, y: 0)
-point StyleHidden [Hidden] = coordinate(x: 10, y: 0)
-point Disabled = coordinate(x: 20, y: 0, enabled: false)
-point Dependent = offset(from: Disabled, dx: 1, dy: 0)
+point Weighted [Weight] = coordinate(x: 10, y: 0)
+point Broken = between(start: Styled, end: Styled, distance: 5)
+point Dependent = offset(from: Broken, dx: 1, dy: 0)

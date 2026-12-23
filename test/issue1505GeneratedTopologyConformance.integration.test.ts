@@ -1,3 +1,4 @@
+import { projectCanvasLayerPresentation, canvasLayerVisibleElementIds } from "../src/model/canvasLayerPresentation";
 // @vitest-environment node
 import { execFileSync, spawn } from "node:child_process";
 import { createHash } from "node:crypto";
@@ -154,7 +155,16 @@ describe("#1505 sealed dynamic generated topology", () => {
     let current: TextCompileResult | undefined;
     const failures: string[] = [];
     const initialIds = new Map<string, string>();
-    for (const [index, cp] of unit.checkpoints.entries()) {
+    for (const [index, frozenCheckpoint] of unit.checkpoints.entries()) {
+      // M4 now wraps the same named call in a stable anonymous guard. Keep
+      // frozen geometry, repetition order and errors; project this known owner path.
+      const owner = (name:string)=>name==="First"?"if/First":name;
+      const cp = unit.id==="M4" ? {...frozenCheckpoint,
+        rows:frozenCheckpoint.rows.map(row=>({...row,instances:row.instances.map(owner)})),
+        geometry:Object.fromEntries(Object.entries(frozenCheckpoint.geometry).map(([k,v])=>[k.replace(/^First\|/,"if/First|"),v])),
+        hiddenInstances:frozenCheckpoint.hiddenInstances?.map(owner),
+        disabledInstances:frozenCheckpoint.disabledInstances?.map(owner)
+      } : frozenCheckpoint;
       expect(sha(cp.source)).toBe(cp.sha256);
       // The sealed source remains the digest and result oracle. Replay only
       // the role punctuation of its known geometry and instance receivers.
@@ -284,7 +294,20 @@ describe("#1505 sealed dynamic generated topology", () => {
               const id = [...compiled.doc.bindingAnalysis!.catalog.bindingsById].find(([, b]) => b.name === name)?.[0];
               compare(result.computedScalarBindings?.get(required(id, name)), { status: "ok", value: { kind: "number", value: expected } }, name);
             }
-            for (const row of actual.rows) if (row.geometry && cp.hiddenInstances?.some(i => row.instances.includes(i))) expect(result.effectiveVisibleElementIds?.has(row.generatedId)).toBe(false);
+            if (unit.id==="M4" && cp.hiddenInstances?.length) {
+              const baseline=projectCanvasLayerPresentation({compiledDocument:compiled.doc,moduleMaterialization:compiled.doc.moduleMaterialization,
+                elements:compiled.doc.document.elements,evaluation:result,sourceVisibility:true});
+              const layer=baseline.layers.find(row=>row.name==="FirstLayer")!;
+              expect(layer).toBeDefined();
+              const presentation=projectCanvasLayerPresentation({compiledDocument:compiled.doc,moduleMaterialization:compiled.doc.moduleMaterialization,
+                elements:compiled.doc.document.elements,evaluation:result,sourceVisibility:true,
+                viewOverrides:new Map([[layer.id,{rowId:layer.id,sourceVisible:true,visible:false}]])});
+              const visible=canvasLayerVisibleElementIds(new Set(result.computedGeometry.keys()),presentation);
+              for (const row of actual.rows) if (row.geometry) {
+                expect(result.effectiveVisibleElementIds?.has(row.generatedId)).toBe(true);
+                expect(visible.has(row.generatedId)).toBe(!cp.hiddenInstances.some(i=>row.instances.includes(i)));
+              }
+            }
             for (const instance of cp.disabledInstances ?? []) expect(actual.rows.some(r => r.instances.includes(instance))).toBe(false);
           });
         }

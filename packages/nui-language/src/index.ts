@@ -159,6 +159,7 @@ export * from "./model/drawingModifierInspection";
 export * from "./model/elementActivity";
 export * from "./model/geometryValueOccurrence";
 export * from "./model/groups";
+export { runtimeAncestors, runtimeDescendantIds } from "./model/containers";
 export * from "./scalars/angleMath";
 export * from "./scalars/bindingDiagnostics";
 export * from "./scalars/bindingIssueDiagnostics";
@@ -254,3 +255,8 @@ export { generatedDraftReferenceSourceAt, completedGeneratedReferenceSourceAt, g
 export { staticModuleOccurrencesFor } from "./dsl/referencePickExampleOccurrenceScope";
 
 export { geometryConstructionReferenceInventory } from "./dsl/dslGeometryReferenceRole";
+export * from "./dsl/geometrySetSelection";
+
+export * from "./dsl/geometrySetRuntimeSelection";
+
+export * from "./dsl/geometrySetApplyPlan";

@@ -1,3 +1,4 @@
+import { isStaticNamedAuthoredScope } from "./sourceOwnership";
 import { geometryReferenceRoleForBuiltinParameter } from "./dslGeometryReferenceRole";
 import { BUILTIN_FUNCTIONS, isBuiltinFunctionName, type BuiltinFunctionName } from "../scalars/builtinFunctions";
 import { exactAuthoredValueSpan, type DiagnosticSpanContext } from "./dslDiagnosticSpan";
@@ -172,7 +173,7 @@ export const isStaticMeasurementSourceOwner = (statements:readonly DslStatement[
     if(parent.branch!=="then")return false;
     if(parent.statementIndex===stop)return true;
     const owner=statements[parent.statementIndex];
-    if(owner?.kind!=="group"&&owner?.kind!=="example")return false;
+    if(!isStaticNamedAuthoredScope(owner)&&owner?.kind!=="example")return false;
     parent=owner.enclosing;
   }
   return stop===undefined;

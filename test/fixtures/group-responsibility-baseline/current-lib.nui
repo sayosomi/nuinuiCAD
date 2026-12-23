@@ -1,0 +1,9 @@
+nui 1
+export module Piece(y: number) {
+ point P = coordinate(x: 5, y: y)
+ namespace Private {
+  namespace Deeper {
+   line Edge = segment(start: P, end: (15, y))
+  }
+ }
+}

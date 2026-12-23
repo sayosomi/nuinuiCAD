@@ -1,3 +1,7 @@
+import { staticSourceOwnerForStatement } from "./sourceLexicalNamespaceIndex";
+import { isStaticNamedAuthoredScope } from "./sourceOwnership";
+import { compileGeometrySetEffectiveAttributes } from "./geometrySetEffectiveAttributes";
+import { geometrySetPublicMemberDiagnostics } from "./geometrySetRuntimeSelection";
 import { readableRecordFields } from "./recordSemanticAnalysis";
 import { independentCompilerDiagnostics, type IndependentDiagnosticContext } from "./independentCompilerDiagnostics";
 import { createGraphExternalNamespaceResolver } from "../document/multiDocumentImportGraph";
@@ -185,6 +189,8 @@ export type DslDocumentData = {
     sourceOffset?: number;
     impact: "nonLayer" | "unknown";
   }[];
+  /** Namespace and collection declarations are Source-only and cannot be regenerated from drawables. */
+  requiresAuthoredSource?: true;
   sourceDefaultLayerVisibilityLiteral?: boolean;
   sourceLayerDeclarations?: readonly {
     identity: string;
@@ -280,6 +286,8 @@ export type StatementMap = {
 };
 
 export type CompiledDslDocument = {
+  /** Interpretation of this exact Source, even when semantic analysis is unavailable. */
+  namespaceTransition?: true;
   /** Parser mode of this exact Source, even when diagnostics prevent semantic analysis. */
   stagedRootScalarReferenceRoles?: true;
   document: DslDocumentData | null;
@@ -406,6 +414,7 @@ export type CompiledDslDocument = {
 };
 
 export type CompileDslDocumentOptions = {
+  namespaceTransition?: true;
   skipScalarGeometryUnassignedDraft?: true;
   assignedIntermediateIds?: ReadonlyMap<number, readonly string[]>;
   /** Internal slice gate for #2320 root scalar declarations; remove at cutover. */
@@ -544,6 +553,7 @@ const serializeSourceOutputLines = (data: DslDocumentData, stagedAuthoredGeometr
       lines.push(") {");
     }
     for (const placement of layout.placements) {
+      if(placement.geometrySetTarget)throw Error("Group集合の配置は正規Sourceから編集する必要があります。");
       const groupToken = resolveGroupToken(data.elements, placement.groupId, nameContext);
       const placeIndent = DSL_INDENT.repeat(2);
       const args = [
@@ -840,6 +850,13 @@ export const serializeDocumentToDsl = (
   options: SerializeDslDocumentOptions = {}
 ): string => {
   options = { ...options, stagedAuthoredEndpoints: true };
+  if (data.requiresAuthoredSource) throw Error("名前空間・Group集合・apply は正規Sourceから編集する必要があります。");
+  if(data.elements.some(element=>element.type==="group"||element.enabled===false||element.visible===false||
+    element.activity==="disabled"||element.activity==="hidden")||
+    data.transformationRecipes?.some(recipe=>!recipe.enabled)||
+    data.sourceLayerDeclarations?.some(layer=>layer.scopeKind==="group"||layer.visibilityLiteral!==undefined)||
+    data.sourceDefaultLayerVisibilityLiteral!==undefined||data.sourceNamedLayerVisibilitySettings?.length)
+    throw Error("廃止されたgroup・enabled・visibleを含むモデルは現在のnui Sourceに再生成できません。");
   const sourceLayerDeclarations = data.sourceLayerDeclarations ?? [];
   // Flat legacy serialization places children outside their group lexical
   // scope. Preserve layer lookup by serializing grouped documents as nested
@@ -1195,7 +1212,16 @@ const sourceElementsFor = (compiled: {
 export const compileDslDocument = (
   source: string,
   options: CompileDslDocumentOptions = {}
-): CompiledDslDocument => compileDslDocumentInternal(source, options);
+): CompiledDslDocument => {
+  return compileDslDocumentInternal(source, options);
+};
+
+/** All source edit/candidate consumers retain the originating interpretation. */
+export const sourceInterpretationFor = (compiled: CompiledDslDocument) => ({
+  namespaceTransition: compiled.namespaceTransition,
+  stagedRootScalarReferenceRoles: compiled.stagedRootScalarReferenceRoles ??
+    (compiled.moduleSemanticAnalysis ?? compiled.sourceSemanticAnalysis)?.stagedRootScalarReferenceRoles
+});
 
 const compileDslDocumentInternal = (
   source: string,
@@ -1203,13 +1229,32 @@ const compileDslDocumentInternal = (
   unassignedGraphBindingOnly = false,
   preferLegacyDocumentMeasurement = false
 ): CompiledDslDocument => {
+  options = { ...options, namespaceTransition:true };
+  const compiled = compileDslDocumentCore(source, options, unassignedGraphBindingOnly, preferLegacyDocumentMeasurement);
+  return options.namespaceTransition ? { ...compiled, namespaceTransition: true } : compiled;
+};
+
+const compileDslDocumentCore = (
+  source: string,
+  options: CompileDslDocumentOptions,
+  unassignedGraphBindingOnly: boolean,
+  preferLegacyDocumentMeasurement: boolean
+): CompiledDslDocument => {
   options = { ...options, stagedRootScalarReferenceRoles: true,
     ...(options.moduleRuntimeContext?.graph.rootPurpose==="formal-output"?{sourcePurpose:"formal-output" as const}:{}) };
   const normalized = source.replace(/\r\n/g, "\n");
   const sourceLines = normalized.split("\n");
   const authored = options.preparsed ?? parseDslSnapshot(
-    { normalizedSource: normalized, sourceRevision: options.sourceRevision ?? 0 }, options.stagedRootScalarReferenceRoles
+    { normalizedSource: normalized, sourceRevision: options.sourceRevision ?? 0 }, options.stagedRootScalarReferenceRoles, options.namespaceTransition
   );
+  if (authored.namespaceTransition !== options.namespaceTransition ||
+      (options.moduleRuntimeContext && options.moduleRuntimeContext.graph.nodes.get(options.moduleRuntimeContext.rootDocumentId)?.artifact.parsed.namespaceTransition !== authored.namespaceTransition)) {
+    return { document: null, majorVersion: null, statementMap: null, statements: authored.statements, sourceLines,
+      spans: { sourceMap: authored.sourceMap, logicalStatementByRangeFrom: authored.logicalStatementByRangeFrom },
+      sourceElementsByStatementIndex: new Map(), diagnostics: [
+      versionDiagnostic(1, "Source の名前空間解釈が一致しません。", "namespace-transition-mismatch")
+    ] };
+  }
   // A numeric measurement marker in a live formal Source parameter is
   // never a construction value. The canonical AST marker/source owner
   // decides the formal fence, independently of authoring draft admission.
@@ -1316,7 +1361,7 @@ const compileDslDocumentInternal = (
         call.slots.some(slot=>slot.source===UNASSIGNED_GEOMETRY_REFERENCE_TOKEN))) return false;
     for (let parent = item.enclosing; parent;) {
       const owner = authored.statements[parent.statementIndex];
-      if (parent.branch !== "then" || owner?.kind !== "group") return false;
+      if (parent.branch !== "then" || !isStaticNamedAuthoredScope(owner)) return false;
       parent = owner.enclosing;
     }
     return true;
@@ -1671,7 +1716,7 @@ const compileDslDocumentInternal = (
     (statement, statementIndex) =>
       (statement.kind === "typedDeclaration" && isCanonicalValueBindingDeclaration(parsed.statements, statementIndex)) ||
       (includeStatement(statement, statementIndex) &&
-        (statement.kind === "recordDefinition" || statement.kind === "example" ||
+        (statement.kind === "recordDefinition" || statement.kind === "example" || statement.kind === "namespace" || statement.kind === "geometrySet" || statement.kind === "geometrySetApply" ||
           statement.kind === "import" ||
           statement.kind === "extract" || statement.kind === "layerDeclaration" ||
           statement.kind === "group" ||
@@ -1713,7 +1758,7 @@ const compileDslDocumentInternal = (
       if ((statement.kind === "layout" || statement.kind === "print" || statement.kind === "svg" || statement.kind === "place") && !stableStatementIdByIndex.has(statementIndex)) {
         stableStatementIdByIndex.set(statementIndex, createStatementIdentity(statement.kind));
       }
-      if ((statement.kind === "extract" || statement.kind === "layerDeclaration" || statement.kind === "modifierDefinition" || statement.kind === "example" ||
+      if ((statement.kind === "namespace" || statement.kind === "geometrySet" || statement.kind === "geometrySetApply" || statement.kind === "extract" || statement.kind === "layerDeclaration" || statement.kind === "modifierDefinition" || statement.kind === "example" ||
           statement.kind === "moduleExportBlock") && !stableStatementIdByIndex.has(statementIndex)) {
         stableStatementIdByIndex.set(statementIndex, createStatementIdentity(statement.kind));
       }
@@ -1756,7 +1801,7 @@ const compileDslDocumentInternal = (
     includeStatement
   );
   const sourceNamespaceRequiresIdentity = (statement: DslStatement) =>
-    statement.kind === "extract" || statement.kind === "layerDeclaration" || statement.kind === "modifierDefinition" || statement.kind === "example" ||
+    statement.kind === "namespace" || statement.kind === "geometrySet" || statement.kind === "geometrySetApply" || statement.kind === "extract" || statement.kind === "layerDeclaration" || statement.kind === "modifierDefinition" || statement.kind === "example" ||
     statement.kind === "recordDefinition" ||
     statement.kind === "moduleDefinition" ||
     statement.kind === "moduleInstance" ||
@@ -1790,6 +1835,7 @@ const compileDslDocumentInternal = (
       ? graphRoot.sourceLexicalNamespace : undefined;
   const initialBaseSourceLexicalNamespace = sourceNamespaceHasCompleteIdentity
     ? graphNamespace ?? buildSourceLexicalNamespaceIndex(parsed.statements, stableStatementIdByIndex!, {
+        namespaceTransition: parsed.namespaceTransition,
         stagedAuthoredEndpoint: options.stagedRootScalarReferenceRoles
       })
     : undefined;
@@ -1818,6 +1864,7 @@ const compileDslDocumentInternal = (
     : undefined;
   const baseSourceLexicalNamespace = initialBaseSourceLexicalNamespace && resolveGeometryArrayStageSelection
     ? buildSourceLexicalNamespaceIndex(parsed.statements, stableStatementIdByIndex!, {
+        namespaceTransition: parsed.namespaceTransition,
         stagedAuthoredEndpoint: options.stagedRootScalarReferenceRoles,
         resolveGeometryStageSelection: resolveGeometryArrayStageSelection,
         ...(graphNamespace && options.moduleRuntimeContext ? {
@@ -4855,10 +4902,7 @@ const compileDslDocumentInternal = (
         const declaration = parsed.statements[statementIndex];
         if (declaration?.kind !== "typedDeclaration" || declaration.bindingKind !== "const" ||
             declaration.valueType?.kind !== "record") return [];
-        const scopes = sourceLexicalNamespace.scopeIndex;
-        const scopeId = scopes.scopeOfStatement.get(statementIndex);
-        const scope = scopeId && scopes.scopes.get(scopeId);
-        if (!scope || (scope.kind !== "root" && (scope.kind !== "group" || scope.parentId !== scopes.rootScopeId))) return [];
+        if (staticSourceOwnerForStatement(sourceLexicalNamespace,statementIndex)?.boundary.kind!=="root") return [];
         const record = moduleSemanticCompilation.rootRecordValuesByStatementId.get(id);
         if (record?.value.statementIndex !== statementIndex || record.valueExpression?.kind !== "constructor") return [];
         const type = record.value.typeIdentity;
@@ -6082,6 +6126,7 @@ const compileDslDocumentInternal = (
         : diagnostic
     ),
     ...(sourceLexicalNamespace?.diagnostics ?? []).filter(item => !isSourceStyleSelectorDiagnostic(item)),
+    ...(!moduleRuntimeContext ? geometrySetPublicMemberDiagnostics(sourceLexicalNamespace, parsed.statements, sourceSemanticCompilation) : []),
     ...(immutableCarryCompilation?.diagnostics ?? []),
     ...scalarAnalysisCompilation.diagnostics,
     ...(moduleScalarCompilation?.diagnostics ?? []),
@@ -7505,8 +7550,23 @@ const compileDslDocumentInternal = (
     if (index !== undefined && binding.typedExpression)
       graphNumericBindings.set(propertyBindingOccurrenceKey(index, binding.parameterKey), binding);
   }
+  // Resolve authored apply contributions before constructing style-property
+  // dependencies. The dependency owner and both evaluators must observe the
+  // same winning Style, including paint reads. Keep source elements unchanged.
+  const applyProjection=options.namespaceTransition
+    ? compileGeometrySetEffectiveAttributes({
+        document:{elements:compiled.elements,modifiers:compiled.modifiers},
+        statements:parsed.statements,statementMap:currentSourceStatementMap(),diagnostics:allDiagnostics,
+        sourceLexicalNamespace,moduleSemanticAnalysis:moduleSemanticCompilation,moduleRuntimeContext,
+        moduleMaterialization:compiled.moduleMaterialization
+      }) : undefined;
+  const effectiveElements=applyProjection?.attributes.size?compiled.elements.map(element=>{
+    const effective=applyProjection.attributes.get(element.id);
+    return effective?{...element,...(effective.style?{orderedStyleContributions:effective.style}:{}),
+      ...(effective.layer?{effectiveApplyLayer:effective.layer}:{})}:element;
+  }):compiled.elements;
   const typedDependencyGraph = buildTypedDependencyGraph({
-    elements: compiled.elements,
+    elements: effectiveElements,
     drawingModifiers: compiled.modifiers,
     elementIdByStatementIndex: compiled.elementIdsByStatementIndex ?? new Map(),
     statementIdByStatementIndex: stableStatementIdByIndex,
@@ -7538,6 +7598,7 @@ const compileDslDocumentInternal = (
     ) ?? entry.executionPosition
   }));
   const finalDiagnostics = [
+    ...(applyProjection?.diagnostics??[]),
     ...extractHeadMarkers.map(({ slot, statementIndex, line }) => ({
       severity: "error" as const, code: UNASSIGNED_GEOMETRY_REFERENCE_CODE,
       message: `引数「${slot.label}」の参照が未指定です。`, line, column: 1, statementIndex,
@@ -7770,7 +7831,9 @@ const compileDslDocumentInternal = (
     });
   }
   const document: DslDocumentData = {
-    elements: compiled.elements,
+    elements: effectiveElements,
+    ...(parsed.statements.some(statement => statement.kind === "namespace" || statement.kind === "geometrySet" || statement.kind === "geometrySetApply")
+      ? { requiresAuthoredSource: true as const } : {}),
     ...(layerVisibility.values.size ? { sourceLayerVisibilityValues: layerVisibility.values } : {}),
     ...(namedLayerVisibility.settings.length ? { sourceNamedLayerVisibilitySettings: namedLayerVisibility.settings } : {}),
     ...(publicLayerVisibility.configurations.length ? { sourcePublicLayerVisibilityConfigurations: publicLayerVisibility.configurations } : {}),

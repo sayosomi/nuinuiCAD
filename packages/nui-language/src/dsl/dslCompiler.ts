@@ -763,6 +763,7 @@ const compileTransformationOperation = ({
   diagnostics,
   stageDeclarations,
   sourceNamespace,
+  sourceElementIds,
   resolveArgumentAnchor,
   stagedAuthoredEndpoint
 }: {
@@ -774,6 +775,7 @@ const compileTransformationOperation = ({
   diagnostics: DslDiagnostic[];
   stageDeclarations: ReadonlySet<string>;
   sourceNamespace?: SourceLexicalNamespaceIndex;
+  sourceElementIds?: ReadonlyMap<number, ElementId>;
   stagedAuthoredEndpoint?: true;
   resolveArgumentAnchor?: (token: string, statementIndex: number) => PointAnchor | undefined;
 }): TransformationOperation | null => {
@@ -800,7 +802,7 @@ const compileTransformationOperation = ({
       majorVersion: undefined,
       stagedRootScalarReferenceRoles: stagedAuthoredEndpoint,
       normalizeNumeric: (source) => normalizedTransformationNumeric(source, elements, index.nameContext, stageDeclarations, statementIndex, stagedAuthoredEndpoint),
-      resolveAnchor: stageAwareAnchorResolver({ stageDeclarations, statementIndex, sourceNamespace, resolveArgumentAnchor, stagedAuthoredEndpoint })
+      resolveAnchor: stageAwareAnchorResolver({ stageDeclarations, statementIndex, sourceNamespace, sourceElementIds, resolveArgumentAnchor, stagedAuthoredEndpoint })
     }
   );
   diagnostics.push(...result.diagnostics.map((item) => ({ ...item, statementIndex })));
@@ -893,12 +895,13 @@ const prefixSelectionFromDeclarations = (
 });
 
 const stageAwareAnchorResolver = ({
-  stageDeclarations, statementIndex, sourceNamespace, resolveArgumentAnchor, stagedAuthoredEndpoint
+  stageDeclarations, statementIndex, sourceNamespace, sourceElementIds, resolveArgumentAnchor, stagedAuthoredEndpoint
 }: {
   stageDeclarations: ReadonlySet<string>;
   statementIndex: number;
   stagedAuthoredEndpoint?: true;
   sourceNamespace?: SourceLexicalNamespaceIndex;
+  sourceElementIds?: ReadonlyMap<number, ElementId>;
   resolveArgumentAnchor?: (token: string, statementIndex: number) => PointAnchor | undefined;
 }) => (
   token: string,
@@ -926,7 +929,14 @@ const stageAwareAnchorResolver = ({
       }
     }
   }
-  const anchor = resolveAnchorFromDsl(token, index, line, diagnostics, numeric, currentElement, sourceSpan, authoredOperand);
+  // The authored operand belongs to the recipe site, not its target's scope.
+  const lexicalIndex: NameIndex = sourceNamespace && sourceElementIds
+    ? { ...index, sourceLexicalResolution: {
+      ...index.sourceLexicalResolution, sourceNamespace, elementIdByStatementIndex: sourceElementIds,
+      statementIndexByElementId: index.sourceLexicalResolution?.statementIndexByElementId ?? new Map(),
+      useStatementIndex: statementIndex
+    } } : index;
+  const anchor = resolveAnchorFromDsl(token, lexicalIndex, line, diagnostics, numeric, currentElement, sourceSpan, authoredOperand);
   if (parsed.kind !== "valid" || (anchor.mode !== "derived" && anchor.mode !== "reference")) return anchor;
   const ownerId = anchor.mode === "derived" ? anchor.elementId : anchor.pointId;
   if (![...stageDeclarations].some(key => key.startsWith(`${ownerId}\u0000`))) return anchor;
@@ -1043,14 +1053,29 @@ const compileTransformationRecipes = ({
       // path above is what later target selectors resolve against.
       stageDeclarations.add(siblingKey);
     }
-    const operation = compileTransformationOperation({ statement, statementIndex, targets, elements, index, diagnostics, stageDeclarations, sourceNamespace, resolveArgumentAnchor, stagedAuthoredEndpoint });
+    const operation = compileTransformationOperation({ statement, statementIndex, targets, elements, index, diagnostics, stageDeclarations, sourceNamespace, sourceElementIds, resolveArgumentAnchor, stagedAuthoredEndpoint });
     if (!operation) continue;
     const enabledToken = attr(statement.attrs, "enabled");
     const enabled = enabledToken === undefined ? true : booleanValue(unquoteDslString(enabledToken));
     if (enabled === null) {
       diagnostics.push(transformationDiagnostic(statement, "enabled は true / false で指定してください。", "invalid-transformation-enabled", statement.payloadSpans.enabled, statementIndex));
     }
+    // Authored conditions govern recipe execution in every definition root.
+    // The same source-to-runtime identity map used for operands identifies
+    // controllers, including those nested under pure namespaces.
+    const guards: NonNullable<TransformationRecipe["runtimeConditionalGuards"]>[number][] = [];
+    let enclosing = statement.enclosing;
+    while (enclosing) {
+      const controller = statements[enclosing.statementIndex];
+      if (!controller || controller.kind === "moduleDefinition" || controller.kind === "example") break;
+      const controllerId = sourceElementIds?.get(enclosing.statementIndex);
+      if (controllerId && statementTypeOf(controller) === "conditionalGroup") {
+        guards.unshift({ controllerId, branch: enclosing.branch });
+      }
+      enclosing = controller.enclosing;
+    }
     recipes.push({
+      ...(guards.length ? { runtimeConditionalGuards: guards } : {}),
       id: stableStatementIdByIndex?.get(statementIndex) ?? `transformation:${statementIndex}`,
       sourceStatementIndex: statementIndex,
       ...(stableStatementIdByIndex?.get(statementIndex) ? { sourceStatementId: stableStatementIdByIndex.get(statementIndex) } : {}),
@@ -1567,17 +1592,6 @@ const compileModuleTransformationRecipes = ({
     for (const recipe of lowered) {
       const sourceRecipe = sourceRecipesByDefinition.get(definitionKey(definition))?.get(transformationRecipeIdentity(recipe));
       const position = definitionBodyIndexes.indexOf(recipe.sourceStatementIndex);
-      const guards: NonNullable<TransformationRecipe["runtimeConditionalGuards"]>[number][] = [];
-      let enclosing = statements[recipe.sourceStatementIndex]?.enclosing;
-      while (enclosing && enclosing.statementIndex !== definition.statementIndex) {
-        const controller = statements[enclosing.statementIndex];
-        if (!controller) break;
-        const controllerId = runtimeSourceElementIds.get(enclosing.statementIndex);
-        if (controllerId && statementTypeOf(controller) === "conditionalGroup") {
-          guards.unshift({ controllerId, branch: enclosing.branch });
-        }
-        enclosing = controller.enclosing;
-      }
       runtimeRecipes.push({
         ...recipe,
         id: encodeIdentityTuple(["module-transformation", ...(instanceEntry.runtimeInstancePath ?? instanceEntry.instancePath), recipe.id]),
@@ -1590,7 +1604,6 @@ const compileModuleTransformationRecipes = ({
               instanceEntry.runtimeInstancePath ?? instanceEntry.instancePath
             ) }
           : {}),
-        ...(guards.length ? { runtimeConditionalGuards: guards } : {}),
         runtimeSourceOrder: instanceEntry.executionUnitStatementIndex + (Math.max(0, position) + 1) / bodySpan
       });
     }
@@ -1640,8 +1653,17 @@ const resolvePlacementTarget = ({
   diagnostics: DslDiagnostic[];
 }) => {
   if (sourceNamespace) {
-    const resolved = sourceDeclarationFor(token, statementIndex, ["group", "moduleInstance"], sourceNamespace, line, diagnostics);
+    const resolved = sourceDeclarationFor(token, statementIndex, sourceNamespace.namespaceTransition?["group","moduleInstance","geometrySet"]:["group", "moduleInstance"], sourceNamespace, line, diagnostics);
     if (!resolved) return null;
+    if(resolved.declaration.kind==="geometrySet"){
+      const plan=sourceNamespace.geometrySetPlans?.get(resolved.declaration.statementId);
+      if(!plan||plan.status==="invalid"){
+        diagnostics.push(diagnostic(line,"place の図形集合を解決できません。","place-geometry-set-unavailable",{reference:token}));
+        return null;
+      }
+      return{declaration:resolved.declaration,group:null,
+        geometrySetTarget:{statementId:resolved.declaration.statementId,reference:token}};
+    }
     // Lexical preflight precedes materialization of instance containers.
     if (deferInstances && resolved.declaration.kind === "moduleInstance") return null;
     const groupId = elementIdByStatementIndex.get(resolved.declaration.statementIndex);
@@ -1688,7 +1710,7 @@ const resolveLayoutOrigin = ({
   statementIndex: number;
   moduleGeometryRuntime?: ReturnType<typeof buildModuleGeometryRuntime>;
   deferInstances: boolean;
-  target: CadElement;
+  target: CadElement|null;
   targetDeclaration: SourceLexicalDeclaration | null;
   sourceNamespace?: SourceLexicalNamespaceIndex;
   elements: readonly CadElement[];
@@ -1710,16 +1732,16 @@ const resolveLayoutOrigin = ({
   const member = reference?.postfix?.[0];
   if (reference && reference.postfix?.length === 1 && member?.kind === "member" && !member.optional) {
     const receiver = resolveSourceLexicalPath(sourceNamespace, statementIndex, reference.path, { authoredRolePath: true });
-    if (target.type === "moduleInstance" || receiver.kind === "resolved" && receiver.declaration.kind === "moduleInstance") {
+    if (target?.type === "moduleInstance" || receiver.kind === "resolved" && receiver.declaration.kind === "moduleInstance") {
       // The initial source-only pass has not materialized lexical instances.
       if (deferInstances) return { kind: "localOrigin" };
       const pointId = receiver.kind === "resolved" &&
-        (target.type !== "moduleInstance" || receiver.declaration.statementId === targetDeclaration?.statementId)
+        (target?.type !== "moduleInstance" || receiver.declaration.statementId === targetDeclaration?.statementId)
         ? moduleGeometryRuntime?.resolveRootAuthoredDrawableMember?.(statementIndex, reference.path, member.name)
         : null;
       const point = pointId && elements.find(element => element.id === pointId);
       if (point && isPointElement(point)) {
-        if (target.type === "moduleInstance" || isDescendantOf(point, target.id, new Map(elements.map(element => [element.id, element])))) {
+        if (!target || target.type === "moduleInstance" || isDescendantOf(point, target.id, new Map(elements.map(element => [element.id, element])))) {
           return { kind: "point", pointId: point.id };
         }
         diagnostics.push(diagnostic(
@@ -1731,6 +1753,14 @@ const resolveLayoutOrigin = ({
       diagnostics.push(diagnostic(line, `origin の参照先を解決できません: ${token}`,
         "place-origin-unresolved", { reference: token }));
       return { kind: "localOrigin" };
+    }
+    if(!target){
+      const generated=resolveAuthoredSourceGeometryDeclaration(sourceNamespace,statementIndex,reference.path,member.name);
+      const pointId=generated?elementIdByStatementIndex.get(generated.statementIndex):undefined;
+      const point=pointId?elements.find(element=>element.id===pointId):undefined;
+      if(point&&isPointElement(point))return{kind:"point",pointId:point.id};
+      diagnostics.push(diagnostic(line,`origin の参照先は点ではありません: ${token}`,"place-origin-not-point",{reference:token}));
+      return{kind:"localOrigin"};
     }
   }
   const path = sourceReferencePath(token, line, diagnostics);
@@ -1747,7 +1777,7 @@ const resolveLayoutOrigin = ({
   }
   const originDeclaration = resolved.segments.at(-1);
   if (!originDeclaration) return { kind: "localOrigin" };
-  if (targetDeclaration && originDeclaration.statementId === targetDeclaration.statementId) {
+  if (target && targetDeclaration && originDeclaration.statementId === targetDeclaration.statementId) {
     return { kind: "localOrigin" };
   }
   if (originDeclaration.kind !== "geometry") {
@@ -1770,12 +1800,14 @@ const resolveLayoutOrigin = ({
     ));
     return { kind: "localOrigin" };
   }
+  if(!target)return{kind:"point",pointId:point.id};
   if (target.type === "moduleInstance") {
     // The layout's scope only determines how paths are spelled. The point
     // and instance must be declared in the same authored root or Group.
     const scope = sourceNamespace.scopeIndex.scopes.get(originDeclaration.scopeId);
     if (originDeclaration.scopeId !== targetDeclaration?.scopeId ||
-        (scope?.kind !== "root" && scope?.kind !== "group")) {
+        (scope?.kind !== "root" && scope?.kind !== "group" &&
+         !(sourceNamespace.namespaceTransition&&scope?.kind==="namespace"))) {
       diagnostics.push(diagnostic(
         line,
         `origin の点は配置対象インスタンスと同じスコープに宣言されていません: ${token}`,
@@ -2171,7 +2203,7 @@ export const buildSourceOutputModel = ({
       const placementId = sourceIdAt(stableStatementIdByIndex, memberIndex);
       placements.push({
         id: placementId,
-        groupId: target.group.id,
+        ...(target.geometrySetTarget?{geometrySetTarget:target.geometrySetTarget}:{groupId:target.group!.id}),
         origin: resolveLayoutOrigin({
           moduleGeometryRuntime,
           deferInstances: !moduleSemanticAnalysis,
@@ -2358,6 +2390,8 @@ export const compileDslToElements = (source: string, context: CompileDslContext)
     const referenced = new Set([...sourceNamespace.styleSelectorsByStatementIndex.values()].flatMap(selectors =>
       selectors.flatMap(selector => selector.declaration ? [selector.declaration.statementId] : [])
     ));
+    for(const plan of sourceNamespace.geometrySetApplyPlans?.values()??[])
+      for(const operand of plan.operands)if(operand.role==="style")referenced.add(operand.declarationStatementId);
     for (const declaration of sourceNamespace.styleDeclarations) {
       if (referenced.has(declaration.statementId) || !declaration.nameSpan) continue;
       diagnostics.push({
@@ -2556,7 +2590,7 @@ export const compileDslToElements = (source: string, context: CompileDslContext)
   ): { parentId: ElementId; branch?: "then" | "else" } | null => {
     if (!statement.enclosing) return null;
     let enclosing: DslStatement["enclosing"] = statement.enclosing;
-    while (enclosing && parsed.statements[enclosing.statementIndex]?.kind === "extract") enclosing = parsed.statements[enclosing.statementIndex].enclosing;
+    while (enclosing && ["extract", "namespace"].includes(parsed.statements[enclosing.statementIndex]?.kind)) enclosing = parsed.statements[enclosing.statementIndex].enclosing;
     if (!enclosing) return null;
     const parentStatement = parsed.statements[enclosing.statementIndex];
     if (!parentStatement || !isElementDslStatement(parentStatement)) return null;

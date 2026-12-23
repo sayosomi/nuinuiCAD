@@ -127,6 +127,8 @@ export const canvasDragReleaseReceipt = (result: unknown): CanvasDragReleaseRece
 export type CanvasHostAdapter = {
   /** Exact presentation compiler snapshot for source-owned editing helpers. */
   compiledDocument?: CompiledDslDocument;
+  /** Current, display-only lexical/instance owner captions. */
+  identityOwnerPaths?: ReadonlyMap<ElementId,string>;
   /** Effective runtime elements, including an active ephemeral preview. */
   elements: CadElement[];
   /** Canonical document elements used for document-order and drag snapshots. */

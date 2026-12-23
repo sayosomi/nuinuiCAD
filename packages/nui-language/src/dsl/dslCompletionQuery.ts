@@ -10,12 +10,10 @@ import { queryDslLocalArgumentCompletion } from "./dslLocalArgumentQueries";
 import { scanCallArgs, scanDslNesting } from "./dslArgScanner";
 import { readableRecordFields } from "./recordSemanticAnalysis";
 import { isModuleLookupVisibleWithinBody, resolveModuleLexicalPath } from "./moduleLexicalResolution";
-import { mirrorCopyGroupDeclarationAt } from "./mirrorCopyGroupReference";
-import { transformCopyDeclarationArguments } from "./dslExtractParser";
 import { extractOperandLookupIndex } from "./extractSemantic";
 import { bezierKnotFields } from "./dslBezierKnots";
 import { dslModuleParameterTypeNames, dslTypedDeclarationTypeNames } from "./dslDeclarationParser";
-import { argumentCompletionCandidates, constructionCompletionCandidates, pureGeometryValueConstructionCandidates } from "./dslCallCompletionCandidates";
+import { argumentCompletionCandidates, constructionCompletionCandidates, pureGeometryValueConstructionCandidates, userFacingTransformCopyArguments } from "./dslCallCompletionCandidates";
 import {
   dslCompletionContextAt,
   dslGeometryReferenceKindForParameter,
@@ -49,7 +47,7 @@ import {
   resolveSourcePublicStyleColorConst,
   resolveSourceStylePaletteReceiver,
   resolveSourceLexicalDeclaration,
-  sourceNamespaceScopeIdForDeclaration
+  sourceNamespaceScopeIdForDeclaration, lexicalReferencePathToDeclaration, sourceNamedScopePath, sourceAbsoluteRootScope
 } from "./sourceLexicalNamespaceIndex";
 import {
   moduleCompletionCandidates,
@@ -84,7 +82,7 @@ import {
   documentationForModuleParameterMetadata,
   type ModuleDocumentation
 } from "./moduleDocumentation";
-import { compileDslDocument, type CompiledDslDocument } from "./dslDocument";
+import { compileDslDocument, sourceInterpretationFor, type CompiledDslDocument } from "./dslDocument";
 import { indexedForGroupTemplateDeclarationsAt, isMaterializedForGroupTemplate, moduleOwnerIndexOf } from "./moduleSemanticAnalysis";
 import type { BindingAnalysis } from "../scalars/bindingAnalysis";
 import { bindingIdForStableStatementId } from "../scalars/bindingCatalog";
@@ -502,7 +500,14 @@ const sourceGeometryDeclarations = (
   if (!namespace || statementIndex < 0) return [];
   const candidates: DslCompletionCandidate[] = [];
   for (const declaration of namespace.allDeclarations) {
-    if (declaration.kind !== "geometry") continue;
+    if (declaration.kind !== "geometry" || declaration.statementIndex===statementIndex) continue;
+    if (namespace.namespaceTransition) {
+      const proof = lexicalReferencePathToDeclaration(namespace, statementIndex, declaration.statementId);
+      if (!proof) continue;
+      const name = formatDslReferencePath(proof.path);
+      candidates.push(...sourceGeometryCandidatesForDeclaration(name, declaration.statementId, declaration.statement, kind));
+      continue;
+    }
     const lookup = resolveSourceLexicalDeclaration(namespace, statementIndex, declaration.name);
     if (lookup.kind !== "resolved" || lookup.declaration.statementId !== declaration.statementId) continue;
     candidates.push(...sourceGeometryCandidatesForDeclaration(declaration.name, declaration.statementId, declaration.statement, kind));
@@ -748,6 +753,20 @@ const sourceGeometryQualifiedMembers = (
   const statement = compiled.statements[statementIndex];
   const allowMirrorGroups = statement?.kind === "element" && statement.type === "symmetricCopyLine" &&
     expectedGeometryKind === "lineReferenceList";
+  if (namespace.namespaceTransition && container.declaration.kind === "namespace") {
+    return namespace.allDeclarations.flatMap(declaration => {
+      if (declaration.kind !== "geometry" || declaration.statementIndex===statementIndex) return [];
+      const suffix = sourceNamedScopePath(compiled.statements, namespace, declaration.scopeId, scopeId);
+      if (!suffix) return [];
+      const path = [...suffix, declaration.name];
+      const lookup = resolveSourceLexicalPath(namespace, statementIndex, {
+        absolute: qualifierPath.absolute, segments: [...qualifierPath.segments, ...path]
+      });
+      if (lookup.kind !== "resolved" || lookup.declaration.statementId !== declaration.statementId) return [];
+      return sourceGeometryCandidatesForDeclaration(formatDslReferencePath({absolute:false,segments:path}),
+        declaration.statementId, declaration.statement, expectedGeometryKind);
+    });
+  }
   const members = namespace.declarationsByScope.get(scopeId) ?? [];
   return members
     .filter((declaration) => declaration.kind === "geometry" || (
@@ -877,9 +896,9 @@ const authoredStyleCompletionCandidates = (
   if (!identity) {
     const owner = moduleOwnerIndexOf(compiled.statements, statementIndex);
     const direct = resolveAuthoredSourceGeometryDeclaration(namespace, statementIndex, path, context.authoredGeometryMember);
-    const generated = !direct && ordinal !== undefined && !context.authoredGeometryMember && !path.absolute && path.segments.length === 1 &&
+    const generated = !direct && ordinal !== undefined && !context.authoredGeometryMember &&
       resolveSourceLexicalPath(namespace, statementIndex, path, { authoredRolePath: true }).kind === "undefined"
-      ? indexedForGroupTemplateDeclarationsAt(namespace, compiled.statements, statementIndex, path.segments[0]!, owner).declarations
+      ? indexedForGroupTemplateDeclarationsAt(namespace, compiled.statements, statementIndex, context.elementToken, owner).declarations
       : [];
     const declaration = direct ?? (generated.length === 1 ? generated[0] : undefined);
     if (declaration?.kind !== "geometry" || declaration.statement.kind !== "element" ||
@@ -966,8 +985,8 @@ const sourceIndexedGeometryPropertyCandidates = (
       !/^\d+$/.test(ordinal) || !Number.isSafeInteger(Number(ordinal))) return [];
   const path = parseDslReferenceToken(elementToken);
   const lookup = resolveSourceLexicalPath(namespace, statementIndex, path, { authoredRolePath: true });
-  const generated = lookup.kind === "undefined" && !path.absolute && path.segments.length === 1
-    ? indexedForGroupTemplateDeclarationsAt(namespace, compiled.statements, statementIndex, path.segments[0]!, null).declarations
+  const generated = lookup.kind === "undefined"
+    ? indexedForGroupTemplateDeclarationsAt(namespace, compiled.statements, statementIndex, elementToken, null).declarations
     : [];
   const declaration = lookup.kind === "resolved" ? lookup.declaration : generated.length === 1 ? generated[0] : null;
   if (!declaration || declaration.statementIndex >= statementIndex ||
@@ -1549,7 +1568,7 @@ const canCompleteEmptyRootNumericInitializer = (compiled: CompiledDslDocument, p
     declaration => [declaration.statementIndex, declaration.statementId] as const
   ));
   const probe = compileDslDocument(source.slice(0, position) + " 0" + source.slice(position), {
-    sourceRevision, assignedStatementIds
+    ...sourceInterpretationFor(compiled), sourceRevision, assignedStatementIds
   });
   const proven = probe.document !== null && !probe.diagnostics.some(diagnostic => diagnostic.severity === "error");
   rootInitializerValidityProof.set(compiled, { position, proven });
@@ -1678,25 +1697,6 @@ const statementElementReferenceCandidates = (
   });
 };
 
-const mirrorCopyGroupCandidates = (
-  context: Extract<Exclude<DslCompletionContext, null>, { kind: "parameter" }>,
-  compiled: CompiledDslDocument | undefined,
-  statementIndex: number
-): DslCompletionCandidate[] => {
-  const namespace = compiled?.sourceLexicalNamespace;
-  const statement = compiled?.statements[statementIndex];
-  if (!namespace || !compiled || statement?.kind !== "element" || statement.type !== "symmetricCopyLine" ||
-      context.parameter.definition.kind !== "lineReferenceList") return [];
-  return namespace.allDeclarations.flatMap(declaration => {
-    if (declaration.kind !== "group" || moduleOwnerIndexOf(compiled.statements, declaration.statementIndex) !==
-      moduleOwnerIndexOf(compiled.statements, statementIndex)) return [];
-    const sourceText = formatDslReferencePath({ absolute: false, segments: [declaration.name] });
-    return mirrorCopyGroupDeclarationAt(namespace, statementIndex, sourceText)?.statementId === declaration.statementId
-      ? [{ kind: "geometry", label: declaration.name, identity: declaration.statementId, sourceText }]
-      : [];
-  });
-};
-
 const sourceScopeAtPosition = (
   compiled: CompiledDslDocument,
   namespace: NonNullable<CompiledDslDocument["sourceLexicalNamespace"]>,
@@ -1736,7 +1736,8 @@ const queryCandidates = (
   exact: boolean,
   statementIndex: number,
   recovery: DslCompletionRecoveryInput | undefined,
-  rankTransformationOwnerTypo?: true
+  rankTransformationOwnerTypo?: true,
+  namespaceTransition?: true
 ) => {
   if (context.kind === "keyword" && context.candidateKind === "literal") {
     return context.options.map((label) => ({ kind: "literal" as const, label }));
@@ -1808,13 +1809,13 @@ const queryCandidates = (
           parsed.reference.property !== null || parsed.reference.occurrenceIndex !== null) return [];
       const lookup = resolveSourceLexicalPathSegments(namespace, statementIndex, parsed.reference.path, { authoredRolePath: true });
       if (lookup.lookup.kind !== "resolved" || lookup.segments[0]?.scopeId !== scope ||
-          lookup.segments.some(segment => segment.kind !== "group")) return [];
+          lookup.segments.some(segment => segment.kind !== "group" && !(namespace.namespaceTransition && segment.kind === "namespace"))) return [];
       const child = sourceNamespaceScopeIdForDeclaration(lookup.lookup.declaration);
       if (!child) return [];
       layerScope = child;
     }
     if (compiled.diagnostics.some(diagnostic => diagnostic.severity === "error" &&
-      ["missing-block", "module-definition-missing-block", "unmatched-block-end"].includes(diagnostic.code ?? ""))) return [];
+      ["missing-block", "module-definition-missing-block", "invalid-namespace-header", "unmatched-block-end"].includes(diagnostic.code ?? ""))) return [];
     return sourceLayerDeclarationsInScope(namespace, layerScope).filter(declaration => declaration.scopeId === layerScope &&
       declaration.name.startsWith(context.prefix)).map(declaration => ({
         kind: "layer" as const, label: declaration.name, identity: declaration.statementId,
@@ -1829,7 +1830,7 @@ const queryCandidates = (
     // Missing/stray body delimiters make the intended lexical site uncertain.
     // Keep only the scope-independent builtin until the structure is repaired.
     const scopeIsUncertain = compiled.diagnostics.some(diagnostic => diagnostic.severity === "error" &&
-      ["missing-block", "module-definition-missing-block", "unmatched-block-end"].includes(diagnostic.code ?? ""));
+      ["missing-block", "module-definition-missing-block", "invalid-namespace-header", "unmatched-block-end"].includes(diagnostic.code ?? ""));
     const declarations = scopeIsUncertain ? [] : sourceLayerDeclarationsInScope(namespace, scopeId);
     return [
       { kind: "layer" as const, label: "default", identity: DEFAULT_SOURCE_LAYER_ID, sourceText: "default" },
@@ -1840,7 +1841,7 @@ const queryCandidates = (
           sourceText: formatDslReferencePath({ absolute: false, segments: [declaration.name] }) }))
     ].filter(candidate => candidate.label.startsWith(prefix));
   }
-  if (context.kind === "transformCopyArgument") return transformCopyDeclarationArguments
+  if (context.kind === "transformCopyArgument") return userFacingTransformCopyArguments(namespaceTransition)
     .filter(arg => !context.used.has(arg.name))
     .map(arg => ({ kind: "argumentName" as const, label: arg.name, identity: arg.name }));
   if (context.kind === "knotArgument") return bezierKnotFields.filter(field => !context.used.has(field)).map(label => ({ kind: "argumentName" as const, label, identity: label }));
@@ -1912,7 +1913,7 @@ const queryCandidates = (
   }
   if (context.kind === "construction") return constructionCompletionCandidates(context.category).map((candidate) => ({ kind: "construction" as const, label: candidate.label, detail: candidate.detail, identity: candidate.label }));
   if (context.kind === "geometryValueInitializer") return pureGeometryValueConstructionCandidates(context.declaredType).map((candidate) => ({ kind: "construction" as const, label: candidate.label, detail: candidate.detail, identity: candidate.label }));
-  if (context.kind === "argument") return argumentCompletionCandidates(context.spec, context.usedArgumentNames).map((candidate) => ({ kind: "argumentName" as const, label: candidate.label, detail: candidate.detail, identity: candidate.label }));
+  if (context.kind === "argument") return argumentCompletionCandidates(context.spec, context.usedArgumentNames, namespaceTransition).map((candidate) => ({ kind: "argumentName" as const, label: candidate.label, detail: candidate.detail, identity: candidate.label }));
   if (context.kind === "transformationAs") return [];
   if (context.kind === "transformationStageName") return [];
   if (context.kind === "transformationTarget") {
@@ -2255,10 +2256,9 @@ const queryCandidates = (
     const references = compiled && exact && isInsideModuleSemanticStatement(compiled, position)
       ? moduleBodyReferenceCandidates(input, position, semantic, compiled, exact, statementIndex, null)
       : statementElementReferenceCandidates(context, compiled, statementIndex);
-    const groupCandidates = exact ? mirrorCopyGroupCandidates(context, compiled, statementIndex) : [];
     return context.extractBoundary
       ? [...["start", "end"].map(label => ({ kind: "literal" as const, label })), ...references]
-      : groupCandidates.length > 0 ? uniqueCandidates([...references, ...groupCandidates]) : references;
+      : references;
   }
   return [];
 };
@@ -2411,7 +2411,12 @@ export const queryDslCompletion = ({ source, position, semantic, recovery: reque
     replacementRange: local.range,
     candidates: local.names.map(label => ({ kind: "literal", label, detail: "number · earlier argument in this call" }))
   };
-  const modifierContext = dslModifierCompletionContextAt(source.normalizedSource, position, semantic?.compiled);
+  const namespaceTransition = true;
+  let modifierContext = dslModifierCompletionContextAt(source.normalizedSource, position, semantic?.compiled);
+  if (namespaceTransition && modifierContext?.kind === "modifierProperty") {
+    modifierContext = { ...modifierContext, options: modifierContext.options.filter(key => key !== "visible") };
+  }
+  if (namespaceTransition && modifierContext?.kind === "modifierValue" && modifierContext.property === "visible") return null;
   if (modifierContext) {
     return {
       context: modifierContext,
@@ -2455,7 +2460,7 @@ export const queryDslCompletion = ({ source, position, semantic, recovery: reque
         ])
       }
     : classifiedContext;
-  if (!context) return null;
+  if (!context || (namespaceTransition && context.kind === "layerVisibilityOperand")) return null;
   const compiled = semantic?.compiled;
   const exact = semanticIsExact(source, semantic);
   const recovery = recoveryIsExact(source, requestedRecovery) ? requestedRecovery : undefined;
@@ -2480,7 +2485,7 @@ export const queryDslCompletion = ({ source, position, semantic, recovery: reque
       }
     }
   }
-  let candidates: DslCompletionCandidate[] = queryCandidates(context, input, position, semantic, compiled, exact, statementIndex, recovery, rankTransformationOwnerTypo);
+  let candidates: DslCompletionCandidate[] = queryCandidates(context, input, position, semantic, compiled, exact, statementIndex, recovery, rankTransformationOwnerTypo, namespaceTransition);
 
   // Module scalar references are intentionally additive to ordinary scalar
   // candidates, but only through the existing source semantic Module owner.
@@ -2544,6 +2549,52 @@ export const queryDslCompletion = ({ source, position, semantic, recovery: reque
   );
 
   const logicalRange = replacementRangeInLogicalText(input.lineText, context);
+  // A leading definition-root token is a real part of the reference, not a
+  // disposable prefix. Project existing typed candidates through the same
+  // exact lexical declaration/root lookup used by compilation.
+  if(compiled&&exact&&compiled.sourceLexicalNamespace&&
+      input.lineText.slice(logicalRange.from,logicalRange.to).startsWith("::")&&
+      context.kind!=="moduleQualifiedMember"){
+    const namespace=compiled.sourceLexicalNamespace;
+    const root=sourceAbsoluteRootScope(namespace,statementIndex);
+    const owner=root?namespace.scopeIndex.scopes.get(root):undefined;
+    const ownerStatement=owner?.openingStatementIndex===null||owner?.openingStatementIndex===undefined?undefined:compiled.statements[owner.openingStatementIndex];
+    const rooted:DslCompletionCandidate[]=[];
+    for(const candidate of candidates){
+      if(!root||!candidate.identity)continue;
+      const sourceText=candidate.sourceText??candidate.label;
+      const parsed=parseDslSourceReferenceAt(sourceText,0,sourceText.length,{rolePostfix:true});
+      if(parsed.kind!=="valid"||parsed.end!==sourceText.length)continue;
+      const ref=parsed.reference;
+      const suffix=sourceText.slice(ref.pathRange.end);
+      const declaration=namespace.allDeclarations.find(row=>[row.statementId,`statement:${row.statementId}`,`binding:${row.statementId}`].includes(candidate.identity!));
+      if(declaration){
+        const path=sourceNamedScopePath(compiled.statements,namespace,declaration.scopeId,root,false);
+        if(!path)continue;
+        const absolute={absolute:true,segments:[...path,declaration.name]};
+        const lookup=resolveSourceLexicalPath(namespace,statementIndex,absolute,
+          candidate.kind==="layer"?{terminalNamespace:"layer"}:candidate.kind==="style"?{terminalNamespace:"style"}:{});
+        if(lookup.kind!=="resolved"||lookup.declaration.statementId!==declaration.statementId)continue;
+        const text=formatDslReferencePath(absolute)+suffix;
+        rooted.push({...candidate,label:text,sourceText:text});
+      } else if(ownerStatement?.kind==="moduleDefinition"&&owner?.kind==="module"&&
+          ref.path.segments.length===1&&candidate.identity===`module-parameter:${ref.path.segments[0]}`){
+        const name=ref.path.segments[0]!;
+        const ids=compiled.statementMap?.statementIdByStatementIndex;
+        if(!ids)continue;
+        const absolute={absolute:true,segments:[name]};
+        const proof=resolveModuleLexicalPath({sourceNamespace:namespace,stableStatementIdByIndex:ids,
+          parameterOverlays:[{bodyScopeId:owner.id,value:ownerStatement,parameters:ownerStatement.parameters.map((value,index)=>({name:value.name,index,value}))}]},
+          statementIndex,absolute);
+        if(proof.kind!=="parameter")continue;
+        const text=formatDslReferencePath(absolute)+suffix;
+        rooted.push({...candidate,label:text,sourceText:text});
+      }
+    }
+    candidates=rooted;
+    const selector=parseDslSourceReferenceAt(input.lineText,logicalRange.from,input.lineText.length,{rolePostfix:true,allowIncompleteProperty:true});
+    if(selector.kind==="valid")logicalRange.to=Math.max(logicalRange.to,selector.reference.pathRange.end);
+  }
   if (stagedAuthoredReferenceRoles && (context.kind === "transformationTarget" ||
       (context.kind === "moduleQualifiedMember" && context.targetSyntax))) {
     const selector = parseDslSourceReferenceAt(input.lineText, logicalRange.from, input.lineText.length,
@@ -2577,6 +2628,22 @@ export const queryDslCompletion = ({ source, position, semantic, recovery: reque
     // The receiver, comma and next array member stay outside the edit.
     const endpoint = input.lineText.slice(logicalRange.to).match(/^#(?:start|end)(?![\p{L}\p{N}_#])/u);
     logicalRange.to += endpoint?.[0].length ?? 0;
+  }
+  if (compiled?.namespaceTransition && exact && context.kind === "moduleQualifiedMember" && !context.authoredModuleMember) {
+    const namespace = compiled.sourceLexicalNamespace;
+    const qualifier = namespace && resolveSourceLexicalPath(namespace, statementIndex,
+      parseDslReferenceToken(context.qualifiedInstanceName));
+    if (qualifier?.kind === "resolved" && qualifier.declaration.kind === "namespace") {
+      // A namespace member candidate may itself contain several path segments.
+      // Consume the entire existing member path, never its adjacent argument.
+      const member = parseDslSourceReferenceAt(input.lineText, logicalRange.from, input.lineText.length,
+        { rolePostfix: true, allowIncompleteProperty: true });
+      if (member.kind === "valid") {
+        logicalRange.to = Math.max(logicalRange.to, member.reference.pathRange.end);
+        if (context.expectedGeometryKind === "lineEndpointReference" &&
+            member.reference.property !== null) logicalRange.to = Math.max(logicalRange.to, member.end);
+      }
+    }
   }
   const replacementRange = input.authoring
     ? projectDslCallAuthoringRange(input.authoring, logicalRange)

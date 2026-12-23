@@ -1624,7 +1624,7 @@ describe("module scalar runtime integration", () => {
         "  export { ordinary: ordinary, optional: optional }",
         "}",
         "instance A = Provider()",
-        "group Shadow {",
+        "namespace Shadow {",
         "  const ordinary: number[] = [4]",
         "}",
         `const result: number = ${operand}`
@@ -4421,23 +4421,24 @@ point Read = coordinate(x: B.result, y: 0)`, "authored-sibling-and-prior-argumen
     expect(result.computedGeometry.get(elementNamed(compiled, "Read").id)).toMatchObject({ kind: "point", x: 25, y: 0 });
   });
 
-  it("keeps visible and hidden scalar exports usable but disables later references from disabled instances", () => {
+  it("keeps scalar exports usable independently of assigned Layer", () => {
     const compiled = compileWithIds([
       "nui 1",
+      "layer hidden",
       "module M(input: number) {",
       "  const value: number = input * 2",
       "  point P = coordinate(x: value, y: 0)",
       "  export { value: value, P: P }",
       "}",
       "instance Default = M(input: 3)",
-      "instance Hidden(visible: false) = M(input: 4)",
-      "instance Disabled(enabled: false) = M(input: 5)",
+      "instance Hidden in hidden = M(input: 4)",
+      "instance Third = M(input: 5)",
       "const defaultValue: number = Default.value",
       "const hiddenValue: number = Hidden.value",
-      "const disabledValue: number = Disabled.value",
+      "const thirdValue: number = Third.value",
       "point DefaultResult = coordinate(x: defaultValue, y: 0)",
       "point HiddenResult = coordinate(x: hiddenValue, y: 0)",
-      "point DisabledResult = coordinate(x: disabledValue, y: 0)"
+      "point ThirdResult = coordinate(x: thirdValue, y: 0)"
     ].join("\n"), "task6", true);
     expectValid(compiled);
 
@@ -4448,11 +4449,11 @@ point Read = coordinate(x: B.result, y: 0)`, "authored-sibling-and-prior-argumen
     };
     expect(bindingValue("Default::value")).toMatchObject({ status: "ok", value: { value: 6 } });
     expect(bindingValue("Hidden::value")).toMatchObject({ status: "ok", value: { value: 8 } });
-    expect(bindingValue("Disabled::value")).toMatchObject({ status: "error" });
+    expect(bindingValue("Third::value")).toMatchObject({ status: "ok", value: { value: 10 } });
     expect(result.computedGeometry.get(elementNamed(compiled, "DefaultResult").id)).toMatchObject({ kind: "point", x: 6 });
     expect(result.computedGeometry.get(elementNamed(compiled, "HiddenResult").id)).toMatchObject({ kind: "point", x: 8 });
-    expect(result.computedGeometry.has(elementNamed(compiled, "DisabledResult").id)).toBe(false);
-    expect(result.errors.some((error) => error.elementName === "DisabledResult")).toBe(true);
+    expect(result.computedGeometry.get(elementNamed(compiled, "ThirdResult").id)).toMatchObject({ kind: "point", x: 10 });
+    expect(result.errors).toEqual([]);
   });
 
   it("resolves nested sibling scalar exports per repeated parent instance", () => {
@@ -4494,12 +4495,12 @@ point Read = coordinate(x: B.result, y: 0)`, "authored-sibling-and-prior-argumen
       "  const value: number = input * 2",
       "  export { value: value }",
       "}",
-      "group Left {",
+      "namespace Left {",
       "  instance foo = Producer(input: 10)",
       "  const value: number = foo.value",
       "  point ResultLeft = coordinate(x: value, y: 0)",
       "}",
-      "group Right {",
+      "namespace Right {",
       "  instance foo = Producer(input: 20)",
       "  const value: number = foo.value",
       "  point ResultRight = coordinate(x: value, y: 0)",
@@ -4521,7 +4522,7 @@ point Read = coordinate(x: B.result, y: 0)`, "authored-sibling-and-prior-argumen
       "  const value: number = input * 2",
       "  export { value: value }",
       "}",
-      "group Inside {",
+      "namespace Inside {",
       "  instance localFoo = Producer(input: 10)",
       "  const local: number = localFoo.value",
       "}",
@@ -4743,12 +4744,12 @@ point Read = coordinate(x: B.result, y: 0)`, "authored-sibling-and-prior-argumen
     const compiled = compileWithIds([
       "nui 1",
       "module M() {",
-      "  group First {",
+      "  namespace First {",
       "    const x: number = 1",
       "    const y: number = x",
       "    point P = coordinate(x: y, y: 0)",
       "  }",
-      "  group Second {",
+      "  namespace Second {",
       "    const x: number = 2",
       "    const y: number = x",
       "    point Q = coordinate(x: y, y: 0)",

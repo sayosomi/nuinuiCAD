@@ -5,7 +5,7 @@ import { measurementExecutionReceiptFor, measurementReplacementProposals, measur
 import { referencePickCandidates } from "../../src/model/referencePickCandidates";
 import type { PublicAliasDiscoveryRejection } from "./renameLocalization";
 import { isDeepStrictEqual } from "node:util";
-import { isUnassignedScalarGeometryName, resolveSourceLexicalPath, parseDslAuthoredTransformationTarget, parseDslSourceReference, occupiedModuleStagePointSlotForTarget } from "@nuinuicad/nui-language";
+import { isStaticNamedAuthoredScope,isUnassignedScalarGeometryName, resolveSourceLexicalPath, parseDslAuthoredTransformationTarget, parseDslSourceReference, occupiedModuleStagePointSlotForTarget } from "@nuinuicad/nui-language";
 import { completedCoordinateMeasurement, completedExampleCoordinateReceiver, hasInvalidClosedExamplePickArgument, ordinaryScopedPickOwnerForReference, ordinaryScopedPickSlotFor, rootStageSlotForPick, referencePickDraftExampleOccurrenceMatches } from "../../src/vscode/referencePickDraftExecution";
 import { canvasExampleTailCopyLeaf, canvasLocalExampleTailPublicLineCopyLeaf, canvasModuleDefinitionReferenceCopyLeaf } from "../../src/vscode/canvasReferenceCopy";
 import {
@@ -271,6 +271,7 @@ export type VscodeMultiDocumentRenameProofFactory = (input: {
 }) => MultiDocumentRenameDocumentProof | null;
 
 export type VscodeMultiDocumentHostOptions = {
+  namespaceTransition?: true;
   stagedRootScalarReferenceRoles?: true;
   openDocumentAnalysis?: OpenDocumentAnalysisRegistry;
   declarationContributors?: readonly MultiDocumentDeclarationContributor<unknown>[];
@@ -739,8 +740,14 @@ export class VscodeMultiDocumentHost implements vscode.Disposable {
   private disposed = false;
 
   constructor(private readonly options: VscodeMultiDocumentHostOptions = {}) {
+    if (options.openDocumentAnalysis && options.namespaceTransition !== undefined &&
+        options.namespaceTransition !== options.openDocumentAnalysis.namespaceTransition) {
+      throw new Error("Source interpretation differs between registry and saved graph");
+    }
+    const namespaceTransition = true as const;
+    this.options = { ...options, namespaceTransition };
     this.openDocumentAnalysis = options.openDocumentAnalysis ?? createOpenDocumentAnalysisRegistry({
-      stagedRootScalarReferenceRoles: options.stagedRootScalarReferenceRoles
+      stagedRootScalarReferenceRoles: options.stagedRootScalarReferenceRoles, namespaceTransition
     });
   }
 
@@ -2726,7 +2733,7 @@ export class VscodeMultiDocumentHost implements vscode.Disposable {
     if (authoredExampleId) {
       const finalIndex = execution.statementMap.statementIndexByStatementId?.get(target.sourceAnchor.statementId);
       let enclosing = finalIndex === undefined ? undefined : execution.statements[finalIndex]?.enclosing;
-      while (enclosing && execution.statements[enclosing.statementIndex]?.kind === "group") {
+      while (enclosing && isStaticNamedAuthoredScope(execution.statements[enclosing.statementIndex])) {
         enclosing = execution.statements[enclosing.statementIndex]?.enclosing;
       }
       if (!enclosing || execution.statements[enclosing.statementIndex]?.kind !== "example" ||
@@ -2875,7 +2882,7 @@ export class VscodeMultiDocumentHost implements vscode.Disposable {
       const completedGroupId = completedGroupIndex === undefined ? undefined
         : execution.statementMap.statementIdByStatementIndex?.get(completedGroupIndex);
       let exampleAncestor = authored?.enclosing;
-      while (exampleAncestor && execution.statements[exampleAncestor.statementIndex]?.kind === "group") {
+      while (exampleAncestor && isStaticNamedAuthoredScope(execution.statements[exampleAncestor.statementIndex])) {
         exampleAncestor = execution.statements[exampleAncestor.statementIndex]?.enclosing;
       }
       const exampleIndex = exampleAncestor?.statementIndex;
@@ -4212,6 +4219,7 @@ export class VscodeMultiDocumentHost implements vscode.Disposable {
     const graphInput = {
       root,
       stagedAuthoredEndpoint: this.options.stagedRootScalarReferenceRoles,
+      namespaceTransition: this.options.namespaceTransition,
       loader: this.savedLoaderForBuild(buildRequest, isCurrent),
       cache: this.discoveryCache,
       declarationContributors: this.options.declarationContributors,
@@ -4220,7 +4228,7 @@ export class VscodeMultiDocumentHost implements vscode.Disposable {
       onRootIdentityAuthority: (source: RootCurrentSourceSnapshot, statementIds: ReadonlyMap<number, string>) => {
         buildRequest.rootIdentityAuthorityRelease?.();
         buildRequest.rootIdentityAuthorityRelease = this.discoveryCache
-          .retainRootIdentityAuthority(source, statementIds, this.options.stagedRootScalarReferenceRoles).release;
+          .retainRootIdentityAuthority(source, statementIds, this.options.stagedRootScalarReferenceRoles, this.options.namespaceTransition).release;
       },
       ...(rootStatementIds ? { rootStatementIdByStatementIndex: rootStatementIds } : {})
     };
@@ -5031,6 +5039,7 @@ export class VscodeMultiDocumentHost implements vscode.Disposable {
       if (!hadPublicMember) return false;
 
       const reconciled = reconcileStatements({
+        namespaceTransition: artifact.parsed.namespaceTransition,
         oldStatements: artifact.parsed.statements,
         oldLines: artifact.source.normalizedSource.split("\n"),
         oldElementIds: new Map(),
@@ -5076,7 +5085,8 @@ export class VscodeMultiDocumentHost implements vscode.Disposable {
       }
       const normalizedSource = savedRoot.normalizedSource;
       const session = createLanguageAnalysisSession(normalizedSource, {
-        stagedRootScalarReferenceRoles: this.options.stagedRootScalarReferenceRoles
+        stagedRootScalarReferenceRoles: this.options.stagedRootScalarReferenceRoles,
+        namespaceTransition: this.options.namespaceTransition
       });
       const root: RootCurrentSourceSnapshot = {
         kind: "root-current",
@@ -5094,6 +5104,7 @@ export class VscodeMultiDocumentHost implements vscode.Disposable {
       const graph = await buildMultiDocumentImportGraph({
         root,
         stagedAuthoredEndpoint: this.options.stagedRootScalarReferenceRoles,
+      namespaceTransition: this.options.namespaceTransition,
         loader: this.savedLoader,
         cache: this.discoveryCache,
         declarationContributors: this.options.declarationContributors,
@@ -5103,7 +5114,7 @@ export class VscodeMultiDocumentHost implements vscode.Disposable {
           onRootIdentityAuthority: (source, statementIds) => {
             rootIdentityAuthorityRelease?.();
             rootIdentityAuthorityRelease = this.discoveryCache
-              .retainRootIdentityAuthority(source, statementIds, this.options.stagedRootScalarReferenceRoles).release;
+              .retainRootIdentityAuthority(source, statementIds, this.options.stagedRootScalarReferenceRoles, this.options.namespaceTransition).release;
           }
         } : {}),
         ...(rootStatementIds ? { rootStatementIdByStatementIndex: rootStatementIds } : {})
@@ -5209,7 +5220,7 @@ export class VscodeMultiDocumentHost implements vscode.Disposable {
     documentId: DocumentId,
     normalizedSource: string
   ): ReadonlyMap<number, string> | undefined {
-    const retained = this.discoveryCache.authoredStatementIdsForExactSource(documentId, normalizedSource);
+    const retained = this.discoveryCache.authoredStatementIdsForExactSource(documentId, normalizedSource, this.options.stagedRootScalarReferenceRoles, this.options.namespaceTransition);
     if (retained) return retained;
     for (const state of this.rootByDocumentId.values()) {
       const node = state.graph?.nodes.get(documentId);
@@ -5234,6 +5245,7 @@ export class VscodeMultiDocumentHost implements vscode.Disposable {
     if (!previous || !currentCompiled) return currentCompiled?.statementMap?.statementIdByStatementIndex;
     try {
       return reconcileStatements({
+        namespaceTransition: this.options.namespaceTransition,
         oldStatements: previous.statements,
         oldLines: previous.source.normalizedSource.split("\n"),
         oldElementIds: new Map(),

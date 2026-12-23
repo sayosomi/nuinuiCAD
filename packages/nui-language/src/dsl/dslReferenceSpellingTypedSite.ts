@@ -26,7 +26,8 @@ import { transformationPrefixName } from "./transformationRecipes";
 import type { CompiledDslDocument } from "./dslDocument";
 import { layoutScaleAttrKey, placeAtAttrKey, placeNumericAttrKeys, printOverlapAttrKey, svgMarginAttrKey } from "./dslPrintLayoutAttributes";
 import { coordinateComponent } from "./dslParameterSpanScanner";
-import { authoredGeometryConstructionAt, authoredGeometryValueReferenceAt, geometrySpellingProgramAtBranch, orderedProductFor, pointOffsetSpellingSiteAt, referenceSpellingGroupPath, rootGeometrySpellingEndpoint, sourcePlacementFor } from "./dslReferenceSpellingSite";
+import { authoredGeometryConstructionAt, authoredGeometryValueReferenceAt, geometrySpellingProgramAtBranch, pointOffsetSpellingSiteAt, referenceSpellingGroupPath, rootGeometrySpellingEndpoint } from "./dslReferenceSpellingSite";
+import { orderedProductFor, sourcePlacementFor } from "./dslSourceOutputProducts";
 import { resolveLocalReferenceNameDeclaration } from "./dslReferenceNameSemantics";
 import { formatDslReferencePath, parseDslAuthoredGeometryOperandReference, parseDslAuthoredTransformationTarget, parseDslSourceReference, readDslReferencePathSegments, type DslReferencePath } from "./dslReferenceTokens";
 import type { DslSpan, DslStatement } from "./dslTypes";
@@ -1917,13 +1918,13 @@ export const localGeneratedPropertySpellingSiteAt = (
         return outer?.kind === "forGroup" && outer.parentId === scopeIndex.rootScopeId &&
           outer.openingStatementIndex !== null ? scope : null;
       }
-      if (scope.kind !== "group") return null;
+      if (scope.kind !== "namespace") return null;
       scopeId = scope.parentId ?? undefined;
     }
     return null;
   };
   const useScope = scopeIndex.scopeOfStatement.get(useIndex);
-  if (useScope === undefined || scopeIndex.scopes.get(useScope)?.kind !== "group") return null;
+  if (useScope === undefined || scopeIndex.scopes.get(useScope)?.kind !== "namespace") return null;
   const loop = rootLoopFor(useScope);
   const id = map.statementIdByStatementIndex?.get(useIndex);
   const version = id ? compiled.bindingVersions?.versionsById.get(id) : undefined;
@@ -2063,12 +2064,12 @@ export const localModuleParameterDefaultSpellingSiteAt = (
   const useScope = namespace.scopeIndex.scopeOfStatement.get(useIndex);
   if (!ownerId || indexes.get(ownerId) !== ownerIndex || owner?.statementId !== ownerId ||
       owner.statementIndex !== ownerIndex || !useScope || definition.declarationScopeId !== useScope ||
-      namespace.scopeIndex.scopes.get(useScope)?.kind !== "group") return null;
+      namespace.scopeIndex.scopes.get(useScope)?.kind !== "namespace") return null;
   const closure = namespace.scopeIndex.scopes.get(owner.bodyScopeId);
   if (closure?.kind !== "module" || closure.openingStatementIndex !== ownerIndex) return null;
   for (let scopeId = useScope; scopeId !== owner.bodyScopeId;) {
     const scope = namespace.scopeIndex.scopes.get(scopeId);
-    if (scope?.kind !== "group" || !scope.parentId) return null;
+    if (scope?.kind !== "namespace" || !scope.parentId) return null;
     scopeId = scope.parentId;
   }
 
@@ -2192,7 +2193,7 @@ export const localModuleStaticGeometrySpellingSiteAt = (
   const ids = map.statementIdByStatementIndex;
   if (!ids) return null;
   const useScope = namespace.scopeIndex.scopeOfStatement.get(useIndex);
-  if (!useScope || namespace.scopeIndex.scopes.get(useScope)?.kind !== "group") return null;
+  if (!useScope || namespace.scopeIndex.scopes.get(useScope)?.kind !== "namespace") return null;
   const ownerIndex = moduleOwnerIndexOf(compiled.statements, useIndex);
   if (ownerIndex === null) return null;
   const ownerId = ids.get(ownerIndex);
@@ -2385,9 +2386,9 @@ export const localModuleBodyPointOffsetSpellingSiteAt = (
       compiled.moduleRuntimeContext || !analysis || !namespace || !map || map.sourceRevision !== source.sourceRevision) return null;
   const useScope = namespace.scopeIndex.scopeOfStatement.get(useIndex);
   const authoredSpan = attributeValueSpan(use, "from");
-  if (!useScope || namespace.scopeIndex.scopes.get(useScope)?.kind !== "group" || !authoredSpan) return null;
+  if (!useScope || namespace.scopeIndex.scopes.get(useScope)?.kind !== "namespace" || !authoredSpan) return null;
   let ownerScope = namespace.scopeIndex.scopes.get(useScope);
-  while (ownerScope?.kind === "group") {
+  while (ownerScope?.kind === "namespace") {
     ownerScope = ownerScope.parentId ? namespace.scopeIndex.scopes.get(ownerScope.parentId) : undefined;
   }
   if (ownerScope?.kind !== "module" || ownerScope.openingStatementIndex === null) return null;
@@ -2548,7 +2549,7 @@ const modulePrimitiveConstReference = (
   const map = compiled.statementMap;
   const analysis = compiled.moduleSemanticAnalysis ?? compiled.sourceSemanticAnalysis;
   const useScope = namespace?.scopeIndex.scopeOfStatement.get(useIndex);
-  if (!namespace || !map || !analysis || !useScope || namespace.scopeIndex.scopes.get(useScope)?.kind !== "group" ||
+  if (!namespace || !map || !analysis || !useScope || namespace.scopeIndex.scopes.get(useScope)?.kind !== "namespace" ||
       node.localArgumentDotSpan || !sameSpan(node.span, node.nameSpan)) return null;
   const selected = expression.references.filter(ref => ref.name === node.name &&
     sameSpan(ref.nameSpan, node.nameSpan) && sameSpan(ref.span, node.nameSpan));
@@ -3035,7 +3036,7 @@ export const localModuleConstInitializerSpellingSiteAt = (
   const boundary = namespace.scopeIndex.scopes.get(closedScopeId);
   const useScope = namespace.scopeIndex.scopeOfStatement.get(useIndex);
   if (boundary?.kind !== "module" || boundary.openingStatementIndex !== ownerIndex ||
-      !useScope || namespace.scopeIndex.scopes.get(useScope)?.kind !== "group") return null;
+      !useScope || namespace.scopeIndex.scopes.get(useScope)?.kind !== "namespace") return null;
   const initializer = use.payloadSpans.initializer;
   if (kind === "array") {
     const selected = directModuleCollectionAliasOperandAt(source, compiled, use, useIndex, caret, initializer, ownerIndex, id);
@@ -3087,12 +3088,12 @@ export const localModuleCollectionForSourceSpellingSiteAt = (
       map.statementIndexByStatementId?.get(ownerId) !== ownerIndex || !id ||
       map.statementIndexByStatementId?.get(id) !== useIndex ||
       !moduleBodyEntryAt(owner.bodyStatements, useIndex, id, use.kind, analysis.documentId) ||
-      !scopeId || namespace.scopeIndex.scopes.get(scopeId)?.kind !== "group") return null;
+      !scopeId || namespace.scopeIndex.scopes.get(scopeId)?.kind !== "namespace") return null;
   const boundary = namespace.scopeIndex.scopes.get(owner.bodyScopeId);
   if (boundary?.kind !== "module" || boundary.openingStatementIndex !== ownerIndex) return null;
   for (let scope = scopeId; scope !== owner.bodyScopeId;) {
     const current = namespace.scopeIndex.scopes.get(scope);
-    if (current?.kind !== "group" || !current.parentId) return null;
+    if (current?.kind !== "namespace" || !current.parentId) return null;
     scope = current.parentId;
   }
   const parsed = parseDslSourceReference(use.forSource);
@@ -3475,7 +3476,7 @@ const rootRangeHeaderSpellingSiteAt = (
   const scopeId = namespace?.scopeIndex.scopeOfStatement.get(useIndex);
   const id = map?.elementIdByStatementIndex.get(useIndex);
   const info = id ? map?.byElementId.get(id) : undefined;
-  if (!map || !namespace || !scopeId || namespace.scopeIndex.scopes.get(scopeId)?.kind !== "group" ||
+  if (!map || !namespace || !scopeId || namespace.scopeIndex.scopes.get(scopeId)?.kind !== "namespace" ||
       !id || info?.sourceRevision !== source.sourceRevision || info.statementIndex !== useIndex ||
       compiled.sourceElementsByStatementIndex.get(useIndex)?.id !== id) return null;
   const sourceOrder = compiled.scalarExecutionPositionByRuntimeElementId?.get(id) ??
@@ -3560,7 +3561,7 @@ const rootSingleNumericCarryProof = (
   const entry = plan?.executionOwner;
   const key = map?.elementIdByStatementIndex.get(useIndex);
   const compiledLoop = compiled.sourceElementsByStatementIndex.get(useIndex);
-  if (!map || !namespace || !scopes || !scopeId || scopes.scopes.get(scopeId)?.kind !== "group" ||
+  if (!map || !namespace || !scopes || !scopeId || scopes.scopes.get(scopeId)?.kind !== "namespace" ||
       loop?.kind !== "forGroup" || loop.parentId !== scopeId || loop.openingStatementIndex !== useIndex ||
       carry.valueType?.kind !== "number" || plan?.ownerStatementId !== statementId || !slot ||
       slot.declaredType.kind !== "number" || plan.geometryCarries?.length || plan.collectionCarries?.length ||
@@ -3649,7 +3650,7 @@ const localLayerVisibilitySpellingAt = (
   const scope = scopeId && namespace?.scopeIndex.scopes.get(scopeId);
   const attr = use.attrs.length === 1 && use.attrs[0]?.key === "visible" ? use.attrs[0] : undefined;
   if (!namespace || !map || !bindings || !graph || value?.kind !== "binding" || !scope ||
-      (scope.kind !== "root" && scope.kind !== "group") || !attr) return null;
+      (scope.kind !== "root" && scope.kind !== "namespace") || !attr) return null;
   const parsed = parseDslSourceReference(attr.value);
   if (parsed.kind !== "valid" || parsed.reference.pathText !== attr.value ||
       parsed.reference.property !== null || parsed.reference.occurrenceIndex !== null) return null;

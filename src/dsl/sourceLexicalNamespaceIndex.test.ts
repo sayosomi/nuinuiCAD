@@ -61,13 +61,13 @@ describe("source lexical namespace index", () => {
     ]);
   });
 
-  it("resolves exact Style declarations in lexical scope, including Group headers and forward references", () => {
+  it("resolves exact Style declarations in lexical scope, including nested namespaces and forward references", () => {
     const source = [
       "nui 1", "style Guide {", "  width: 1px,", "}",
-      "group Outer[Guide] {",
+      "namespace Outer {",
       "  point A[Guide] = coordinate(x: 0, y: 0)",
       "  style Guide {", "    width: 2px,", "  }",
-      "  group Inner[Guide] {",
+      "  namespace Inner {",
       "    style Guide {", "      width: 3px,", "    }",
       "    point B[Guide] = coordinate(x: 0, y: 1)", "  }", "}",
       "point C[Guide] = coordinate(x: 0, y: 2)"
@@ -81,14 +81,14 @@ describe("source lexical namespace index", () => {
     expect([...index.styleSelectorsByStatementIndex].map(([statementIndex, selectors]) =>
       [parsed.statements[statementIndex]?.name, selectors[0]?.declaration?.statementId]
     )).toEqual([
-      ["Outer", "stable-1"], ["A", "stable-6"], ["Inner", "stable-6"], ["B", "stable-10"], ["C", "stable-1"]
+      ["A", "stable-6"], ["B", "stable-10"], ["C", "stable-1"]
     ]);
   });
 
   it("ignores a non-Style shadow but keeps a closed Module boundary and caller Style", () => {
     const source = [
       "nui 1", "style Guide {", "  width: 1px,", "}",
-      "group Outer {", "  point Guide = coordinate(x: 0, y: 0)",
+      "namespace Outer {", "  point Guide = coordinate(x: 0, y: 0)",
       "  point A[Guide] = coordinate(x: 1, y: 0)", "}",
       "module Shape() {", "  point B[Guide] = coordinate(x: 2, y: 0)", "}",
       "instance Use[Guide] = Shape()"
@@ -115,7 +115,7 @@ describe("source lexical namespace index", () => {
         "nui 1",
         "module M() {",
         "  point M = coordinate(x: 0, y: 0)",
-        "  group Body {",
+        "  namespace Body {",
         "  }",
         "}",
         "const M: number = 1"
@@ -126,7 +126,7 @@ describe("source lexical namespace index", () => {
     expect(index.allDeclarations.map((declaration) => declaration.kind)).toEqual([
       "moduleDefinition",
       "geometry",
-      "group",
+      "namespace",
       "typedDeclaration"
     ]);
     expect(index.declarationsByScope.get("module:stable-1")?.map((declaration) => declaration.name)).toEqual([
@@ -196,7 +196,7 @@ describe("source lexical namespace index", () => {
     const source = [
       "nui 1",
       "module M() {",
-      "  group A {",
+      "  namespace A {",
       "  }",
       "  point A = coordinate(x: 0, y: 0)",
       "}"
@@ -249,11 +249,11 @@ describe("source lexical namespace index", () => {
     const source = [
       "nui 1",
       "module M() {",
-      "  group G {",
+      "  namespace G {",
       "    point X = coordinate(x: 0, y: 0)",
       "  }",
       "}",
-      "group G {",
+      "namespace G {",
       "  point X = coordinate(x: 1, y: 1)",
       "}"
     ].join("\n");
@@ -271,21 +271,20 @@ describe("source lexical namespace index", () => {
     expect(compiled.statementMap?.statementIdByStatementIndex?.get(1)).toBe("stable-1");
     expect(compiled.statementMap?.statementIdByStatementIndex?.get(3)).toBe("stable-3");
     expect(compiled.statementMap?.elementIdByStatementIndex.has(3)).toBe(false);
-    expect(compiled.document?.elements.map((element) => element.name)).toEqual(["G", "X"]);
+    expect(compiled.document?.elements.map((element) => element.name)).toEqual(["X"]);
   });
 
   it("does not add a second diagnostic to the existing CAD geometry namespace owner", () => {
     const source = [
       "nui 1",
-      "group G {",
+      "namespace G {",
       "}",
       "point G = coordinate(x: 0, y: 0)"
     ].join("\n");
     const { parsed, stableIds } = parseWithStableIds(source);
     const compiled = compileDslDocument(source, { preparsed: parsed, assignedStatementIds: stableIds });
 
-    expect(compiled.diagnostics.filter((diagnostic) => diagnostic.message.includes("同名の要素"))).toHaveLength(1);
-    expect(compiled.diagnostics.filter((diagnostic) => diagnostic.code === "source-namespace-collision")).toEqual([]);
+    expect(compiled.diagnostics.filter(d=>d.severity==="error")).toEqual([expect.objectContaining({code:"source-namespace-collision",line:4})]);
   });
 
   it("keeps regular root duplicates with their existing diagnostic owners", () => {
@@ -353,7 +352,7 @@ describe("source lexical namespace index", () => {
       "nui 1",
       "point X = coordinate(x: 0, y: 0)",
       "const X: number = 1",
-      "group G {",
+      "namespace G {",
       "}",
       "point G = coordinate(x: 1, y: 1)",
       "module M() {",
@@ -371,7 +370,7 @@ describe("source lexical namespace index", () => {
 
     expect(collisions).toEqual(expect.arrayContaining([
       ["X", ["geometry", "typedDeclaration"]],
-      ["G", ["group", "geometry"]],
+      ["G", ["namespace", "geometry"]],
       ["M", ["moduleDefinition", "typedDeclaration"]],
       ["I", ["moduleInstance", "geometry"]]
     ]));
@@ -381,7 +380,7 @@ describe("source lexical namespace index", () => {
     const { parsed, stableIds } = parseWithStableIds([
       "nui 1",
       "const X: number = 1",
-      "group G {",
+      "namespace G {",
       "  const before: number = 0",
       "  point X = coordinate(x: 0, y: 0)",
       "  const after: number = 0",
@@ -399,7 +398,7 @@ describe("source lexical namespace index", () => {
   it("resolves later same-scope declarations declaratively", () => {
     const { parsed, stableIds } = parseWithStableIds([
       "nui 1",
-      "group G {",
+      "namespace G {",
       "  const use: number = 0",
       "  point Later = coordinate(x: 0, y: 0)",
       "}"
@@ -414,8 +413,8 @@ describe("source lexical namespace index", () => {
     const { parsed, stableIds } = parseWithStableIds([
       "nui 1",
       "const Scalar: number = 1",
-      "group Outer {",
-      "  group Inner {",
+      "namespace Outer {",
+      "  namespace Inner {",
       "    point P = coordinate(x: 0, y: 0)",
       "  }",
       "}",
@@ -437,13 +436,13 @@ describe("source lexical namespace index", () => {
   it("distinguishes qualified missing, resolved, and ambiguous intermediate results", () => {
     const { parsed, stableIds } = parseWithStableIds([
       "nui 1",
-      "group G {",
+      "namespace G {",
       "  const before: number = 0",
       "  point Later = coordinate(x: 0, y: 0)",
       "}",
-      "group A {",
+      "namespace A {",
       "}",
-      "group A {",
+      "namespace A {",
       "}",
       "point Use = coordinate(x: 0, y: 0)"
     ].join("\n"));
@@ -461,7 +460,7 @@ describe("source lexical namespace index", () => {
     const source = [
       "nui 1",
       "const X: number = 5",
-      "group G {",
+      "namespace G {",
       "  point X = coordinate(x: 0, y: 0)",
       "  const Value: number = X",
       "}"
@@ -481,7 +480,7 @@ describe("source lexical namespace index", () => {
     const source = [
       "nui 1",
       "point X = coordinate(x: 0, y: 0)",
-      "group G {",
+      "namespace G {",
       "  const X: number = 1",
       "  point Use = offset(from: X, dx: 0, dy: 0)",
       "}"
@@ -498,7 +497,7 @@ describe("source lexical namespace index", () => {
   it("keeps a qualified typed scalar result in the canonical namespace", () => {
     const source = [
       "nui 1",
-      "group G {",
+      "namespace G {",
       "  const use: number = G::X",
       "  const X: number = 1",
       "}"
@@ -517,7 +516,7 @@ describe("source lexical namespace index", () => {
   it("keeps a qualified typed scalar ambiguity in the canonical namespace", () => {
     const source = [
       "nui 1",
-      "group G {",
+      "namespace G {",
       "  const X: number = 1",
       "  const X: number = 2",
       "  const use: number = G::X",
@@ -541,7 +540,7 @@ it("#2320 keeps generated extract members out of authored lexical paths", () => 
     "point B = coordinate(x: 30, y: 0)",
     "line L = segment(start: A, end: B)",
     "extract E(source: L, parts: [whole: start..end])",
-    "group G {",
+    "namespace G {",
     "  point P = coordinate(x: 4, y: 5)",
     "}",
     "point Use = coordinate(x: 1, y: 2)"

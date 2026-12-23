@@ -1,3 +1,4 @@
+import { projectCanvasLayerPresentation } from "../model/canvasLayerPresentation";
 import { isLastGoodDslDocument } from "@nuinuicad/nui-language/document";
 import { buildEvaluationOptions } from "../geometry/productionEvaluationContext";
 import { describe, expect, it } from "vitest";
@@ -101,13 +102,18 @@ describe("Module v1 manual fixtures", () => {
 
     const instance = compiled.document!.elements.find((element) => element.name === "写し");
     expect(instance?.type).toBe("moduleInstance");
-    expect(instance?.parentGroupId).toBeDefined();
-    const children = compiled.document!.elements.filter((element) =>
-      element.parentGroupId === instance?.id && element.name && element.visible !== false
-    );
-    expect(children.map((element) => element.name)).toEqual(["脇コピー", "先に縫う", "後で縫う"]);
-
+    expect(instance?.parentGroupId).toBeUndefined();
     const result = evaluateFixture(compiled);
+    const presentation=projectCanvasLayerPresentation({compiledDocument:compiled,elements:compiled.document!.elements,evaluation:result,moduleMaterialization:compiled.moduleMaterialization});
+    const helper=presentation.layers.find(layer=>layer.name==="Helpers");
+    expect(helper).toBeDefined();
+    const allChildren=compiled.document!.elements.filter(element=>element.parentGroupId===instance?.id&&element.name);
+    const hidden=allChildren.filter(element=>presentation.layerIdByElementId.get(element.id)===helper?.id);
+    expect(hidden.map(element=>element.name)).toEqual(["part","part"]);
+    expect(hidden.every(element=>result.computedGeometry.has(element.id))).toBe(true);
+    const children=allChildren.filter(element=>presentation.layerIdByElementId.get(element.id)!==helper?.id);
+    expect(children.map(element => element.name)).toEqual(["脇コピー", "先に縫う", "後で縫う"]);
+
     expect(result.errors).toEqual([]);
     expect(children.map((element) => result.computedGeometry.get(element.id))).toEqual([
       expect.objectContaining({ kind: "offsetLine" }),
@@ -293,13 +299,13 @@ describe("Module v1 manual fixtures", () => {
       "  line ForwardTarget = segment(start: (0, 0), end: (3, 0))",
       "  line Private_dot = segment(start: (0, 0), end: (5, 0))",
       "  line PrivateUse = segment(start: (0, 0), end: (3, 0))",
-      "  group OuterScope {",
+      "  namespace OuterScope {",
       "    line ScopedPrivate = segment(start: (0, 0), end: (5, 0))",
-      "    group InnerScope {",
+      "    namespace InnerScope {",
       "      line ScopedUse = segment(start: (0, 0), end: (3, 0))",
       "    }",
       "  }",
-      "  group SiblingScope {",
+      "  namespace SiblingScope {",
       "    line SiblingPrivate = segment(start: (0, 0), end: (5, 0))",
       "    line SiblingUse = segment(start: (0, 0), end: (3, 0))",
       "  }",

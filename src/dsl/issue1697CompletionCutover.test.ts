@@ -143,7 +143,7 @@ describe("Issue #1697 shared completion syntax cutover", () => {
     const source = [
       "nui 1",
       "point Origin = coordinate(x: 0, y: 0)",
-      "group G {",
+      "namespace G {",
       "  point Lower = offset(from: Origin, dx: 5, dy: 0)",
       "}",
       consumer
@@ -245,7 +245,7 @@ describe("Issue #1697 shared completion syntax cutover", () => {
   it("queries numeric geometry properties through relative, absolute, and occurrence references", () => {
     const source = [
       "nui 1",
-      "group front {",
+      "namespace front {",
       "  line AB = segment(start: (0, 0), end: (30, 0))",
       "}",
       "const relativeLength: number = front::AB#length",

@@ -1,7 +1,7 @@
 import type { CompiledDslDocument } from "../dsl/dslDocument";
 import type { DslStatement } from "../dsl/dslTypes";
 import type { SourceSnapshot } from "../dsl/logicalStatementSourceMap";
-import { authoredPhysicalOwnerForRange, authoredReadOnlyRangeMatches, safePhysicalSegments, sourceAndCompiledMatch } from "../dsl/sourceOwnership";
+import { authoredStatementIdentityAt, authoredPhysicalOwnerForRange, authoredReadOnlyRangeMatches, safePhysicalSegments, sourceAndCompiledMatch } from "../dsl/sourceOwnership";
 import type { ModuleRuntimeContext, ModuleRuntimeDocument } from "../dsl/moduleRuntimeContext";
 import {
   qualifySemanticIdentity, sameDocumentSourceIdentity, sameDocumentSourceSnapshot, sourceIdentityOf,
@@ -111,29 +111,32 @@ const ownsRange = (
     segments.some(segment => segment.from < range.to && range.to <= segment.to);
 };
 
-/** Resolve an exact authored range against the existing compiler and graph.
- * A parser-projected substatement has a narrower physical range than its
- * container. Equal or crossing claims remain ambiguous. An explicit typed
- * owner must agree with the resulting physical owner. */
-export const queryAuthoredSourceOperationOwner = (input: {
+type AuthoredSourceOwnerInput = {
   compiled: CompiledDslDocument;
   source: MultiDocumentSourceSnapshot;
   range: DocumentTextRange;
   expectedText: string;
   expectedStatement?: DocumentQualifiedSemanticIdentity;
-}): AuthoredSourceOperationResult => {
-  const exact = sourceDocument(input.compiled, input.source);
-  if (exact.status !== "ready") return exact;
-  const { compiled, document, source } = exact.value;
+};
+
+const validOwnerRange = ({ source, document }: ExactSourceDocument, input: AuthoredSourceOwnerInput): SourceOperationFailure | null => {
   const { range } = input;
   if (!Number.isSafeInteger(range.from) || !Number.isSafeInteger(range.to) ||
       range.from < 0 || range.to <= range.from || range.to > source.normalizedSource.length ||
       source.normalizedSource.slice(range.from, range.to) !== input.expectedText) return failure("stale", "range");
   if (input.expectedStatement && input.expectedStatement.documentId !== document.documentId) return failure("stale", "owner");
+  return null;
+};
 
-  const physical=authoredPhysicalOwnerForRange(source,compiled,range);
-  if(physical.status!=="ready")return physical;
-  const selected=physical.statementIndex;
+/** All source operations share the same exact compiler/graph statement
+ * identity and physical owner proof, independent of the selector used to
+ * disambiguate it. */
+const proveAuthoredOwner = (
+  { compiled, document, source }: ExactSourceDocument,
+  input: AuthoredSourceOwnerInput,
+  selected: number
+): AuthoredSourceOperationResult => {
+  const { range } = input;
   if (input.expectedStatement &&
       document.statementMap.statementIndexByStatementId?.get(input.expectedStatement.localIdentity) !== selected) {
     return failure("stale", "owner");
@@ -147,7 +150,9 @@ export const queryAuthoredSourceOperationOwner = (input: {
       statement.physicalSpan.segments.length !== graphStatement.physicalSpan.segments.length ||
       statement.physicalSpan.segments.some((segment, i) => !equalRange(segment, graphStatement.physicalSpan.segments[i]!)) ||
       !ownsRange(source, graphStatement, range)) return failure("stale", "owner");
-  const id = physical.statementId;
+  const identity = authoredStatementIdentityAt(compiled, selected);
+  if (identity.status !== "ready") return failure(identity.status, "owner");
+  const id = identity.statementId;
   if (document.statementIdByStatementIndex.get(selected) !== id ||
       compiled.statementMap?.statementIndexByStatementId?.get(id) !== selected ||
       document.statementMap.statementIndexByStatementId?.get(id) !== selected ||
@@ -156,6 +161,54 @@ export const queryAuthoredSourceOperationOwner = (input: {
     source: sourceIdentityOf(input.source), statement: qualifySemanticIdentity(document.documentId, id),
     statementIndex: selected, range: { ...range }, expectedText: input.expectedText
   } };
+};
+
+/** Resolve an exact authored range against the existing compiler and graph.
+ * A parser-projected substatement has a narrower physical range than its
+ * container. Equal or crossing claims remain ambiguous. An explicit typed
+ * owner must agree with the resulting physical owner. */
+export const queryAuthoredSourceOperationOwner = (input: AuthoredSourceOwnerInput): AuthoredSourceOperationResult => {
+  const exact = sourceDocument(input.compiled, input.source);
+  if (exact.status !== "ready") return exact;
+  const { compiled, source } = exact.value;
+  const { range } = input;
+  const invalid = validOwnerRange(exact.value, input);
+  if (invalid) return invalid;
+  const physical = authoredPhysicalOwnerForRange(source, compiled, range);
+  if (physical.status !== "ready") return physical;
+  return proveAuthoredOwner(exact.value, input, physical.statementIndex);
+};
+
+/** Read-only declaration-name owner, distinct from the general statement
+ * envelope used for mutation. Several canonical projections (e.g. named
+ * generated parts) may have the same full physical statement envelope but
+ * different parser-owned name leaves. Require a single exact non-overlapping
+ * name claim on both compiler and graph; do not infer from projection order
+ * or a runtime name. General source range/write proof above remains strict. */
+export const queryAuthoredSourceDeclarationNameOwner = (
+  input: AuthoredSourceOwnerInput & { expectedStatement: DocumentQualifiedSemanticIdentity }
+): AuthoredSourceOperationResult => {
+  const exact = sourceDocument(input.compiled, input.source);
+  if (exact.status !== "ready") return exact;
+  const invalid = validOwnerRange(exact.value, input);
+  if (invalid) return invalid;
+  const { compiled, document, source } = exact.value;
+  const nameMatches = (statements: readonly DslStatement[]) => statements.flatMap((statement, index) => {
+    const segments = safePhysicalSegments(source, statement.namePhysicalSpan);
+    return segments?.some(segment => segment.from < input.range.to && input.range.from < segment.to) ? [index] : [];
+  });
+  const current = nameMatches(compiled.statements);
+  const graph = nameMatches(document.statements);
+  if (current.length !== 1 || graph.length !== 1) return failure(
+    current.length > 1 || graph.length > 1 ? "ambiguous" : "missing", "range");
+  const selected = current[0]!;
+  if (graph[0] !== selected) return failure("stale", "owner");
+  for (const statement of [compiled.statements[selected]!, document.statements[selected]!]) {
+    const segments = safePhysicalSegments(source, statement.namePhysicalSpan);
+    if (statement.name !== input.expectedText || segments?.length !== 1 ||
+        !equalRange(segments[0]!, input.range)) return failure("stale", "range");
+  }
+  return proveAuthoredOwner(exact.value, input, selected);
 };
 
 /** Both endpoints of a published read-only definition must belong to their

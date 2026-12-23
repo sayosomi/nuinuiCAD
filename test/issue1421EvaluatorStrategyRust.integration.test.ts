@@ -13,7 +13,7 @@ import { pair, type Candidate } from "./fixtures/issue-stage4/model";
 import { independentOracle } from "./fixtures/issue-stage4/oracles";
 import { finalRepairCandidates } from "./fixtures/issue-stage4/finalRepairs";
 import { repairCandidates } from "./fixtures/issue-stage4/repairs";
-import { canonicalRegressionSource } from "./canonicalRegressionSource";
+import { canonicalRegressionSource, projectDedicatedModuleExportSource } from "./canonicalRegressionSource";
 
 const initial = regenerateCanonicalFromModel(emptyDocument(), 1, true);
 const cases = [
@@ -82,7 +82,7 @@ describe("Issue #1421 evaluator boundary and repaired-defect regressions", () =>
     counts.compiler++;
     // Only the active authored public Module operand changes. The sealed
     // runtime owner names in the independent oracle remain qualified by ::.
-    const source = canonicalRegressionSource(c.program.source)
+    const source = projectDedicatedModuleExportSource(canonicalRegressionSource(c.program.source))
       .replace(/\b(One|Two|Healthy|Failed)::Mark\b/g, "$1.Mark")
       .replace(/\b(RenamedOne|RenamedTwo|RenamedFailed)::RenamedMark\b/g, "$1.RenamedMark");
     return compileCanonicalText(initial, source);
@@ -150,7 +150,8 @@ describe("Issue #1421 evaluator boundary and repaired-defect regressions", () =>
           }
           if (c.id === "P3-reproducer") {
             const parameter = compiled.doc.bindingAnalysis!.catalog.bindings.find(b => b.name === "X")!;
-            expect(compiled.doc.bindingVersions!.versions.find(v => v.bindingId === parameter.id)?.sourceOrder, "instance event 0, parameter event 1; catalog rank is not execution order").toBe(1);
+            const materialized = compiled.doc.bindingVersions!.versions.find(v => v.bindingId === parameter.id);
+            expect(materialized?.sourceOrder, "guarded Module parameter must follow its instance event; catalog rank is not execution order").toBe(2);
           }
           for (const name of Object.keys(p.scalars)) expect(compiled.doc.bindingAnalysis!.catalog.bindings.filter(b => b.name === name), `canonical binding ${name}`).toHaveLength(1);
           const wire = prepared.input;
@@ -164,7 +165,7 @@ describe("Issue #1421 evaluator boundary and repaired-defect regressions", () =>
             let element = wire.elements.find(e => e.id === owner!.instanceId);
             const ancestors = [];
             while (element) { ancestors.push(element); element = wire.elements.find(e => e.id === element!.parentGroupId); }
-            expect(ancestors.some(e => e.enabled === false), "direct or ancestor computation gate suppresses this exact Module").toBe(true);
+            expect(ancestors.some(e => e.type === "conditionalGroup" && (e.condition === 0 || wire.conditionExpressions?.some(c => c.elementId === e.id && c.expression.kind === "booleanLiteral" && !c.expression.value))), "direct or ancestor computation gate suppresses this exact Module").toBe(true);
           }
         });
         const check = (payload: EvaluationPayload, runtime: string) => {

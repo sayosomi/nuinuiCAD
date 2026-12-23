@@ -242,6 +242,16 @@ fn remap_element_references(
     let Some(object) = element.as_object_mut() else {
         return;
     };
+    if let Some(entries) = object
+        .get_mut("orderedStyleContributions")
+        .and_then(Value::as_array_mut)
+    {
+        for entry in entries {
+            if let Some(row) = entry.as_object_mut() {
+                map_id_field(row, "ownerElementId", id_map, scope);
+            }
+        }
+    }
     match element_type_name.as_deref() {
         Some("conditionalGroup") => {
             remap_numeric_field(object, "condition", id_map);

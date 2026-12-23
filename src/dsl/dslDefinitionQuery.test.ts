@@ -269,11 +269,11 @@ describe("queryDslDefinition", () => {
   it("resolves ordinary geometry from source semantics without runtime materialization", () => {
     const source = [
       "nui 1",
-      "group Front {",
+      "namespace Front {",
       "  point Same = coordinate(x: 0, y: 0)",
       "  point Use = offset(from: Same, dx: 1, dy: 0)",
       "}",
-      "group Back {",
+      "namespace Back {",
       "  point Same = coordinate(x: 10, y: 0)",
       "}"
     ].join("\n");
@@ -294,95 +294,19 @@ describe("queryDslDefinition", () => {
     expect(result!.declarationRange.from).toBe(source.indexOf("  point Same" ) + "  point ".length);
   });
 
-  it("resolves parent references to source container declarations without runtime materialization", () => {
-    const source = [
-      "nui 1",
-      "group Front {",
-      "}",
-      "point Child = coordinate(x: 0, y: 0, parent: Front)"
-    ].join("\n");
-    const compiled = compileWithIds(source);
-    const runtimeIndependent = {
-      ...compiled,
-      document: compiled.document ? { ...compiled.document, elements: [] } : null
-    };
-    const referenceStart = source.indexOf("parent: Front") + "parent: ".length;
-    const result = queryDslDefinition({
-      source: { normalizedSource: source, sourceRevision: 7 },
-      position: referenceStart + "Front".length,
-      semantic: { sourceRevision: 7, compiled: runtimeIndependent }
-    });
-
-    expect(result).not.toBeNull();
-    expect(sourceSlice(source, result!.referenceRange)).toBe("Front");
-    expect(sourceSlice(source, result!.declarationRange)).toBe("Front");
-    expect(result!.referenceRange).toEqual({ from: referenceStart, to: referenceStart + "Front".length });
-    expect(result!.declarationRange).toEqual({ from: source.indexOf("group Front") + "group ".length, to: source.indexOf("group Front") + "group Front".length });
-
-    const declarationPosition = source.indexOf("group Front") + "group ".length + 1;
-    expect(queryDslDefinition({
-      source: { normalizedSource: source, sourceRevision: 7 },
-      position: declarationPosition,
-      semantic: { sourceRevision: 7, compiled: runtimeIndependent }
-    })).toBeNull();
-  });
-
-  it("resolves parent references from root group declarations", () => {
-    const source = [
-      "nui 1",
-      "group Outer {",
-      "}",
-      "group Inner (parent: Outer) {",
-      "}"
-    ].join("\n");
-    const compiled = compileWithIds(source);
-    const runtimeIndependent = {
-      ...compiled,
-      document: compiled.document ? { ...compiled.document, elements: [] } : null
-    };
-    const referenceOffset = source.indexOf("parent: Outer") + "parent: Outer".length;
-    const result = queryDslDefinition({
-      source: { normalizedSource: source, sourceRevision: 7 },
-      position: referenceOffset,
-      semantic: { sourceRevision: 7, compiled: runtimeIndependent }
-    });
-
-    expect(result).not.toBeNull();
-    expect(sourceSlice(source, result!.referenceRange)).toBe("Outer");
-    expect(sourceSlice(source, result!.declarationRange)).toBe("Outer");
-    expect(queryDslDefinition({
-      source: { normalizedSource: source, sourceRevision: 7 },
-      position: source.indexOf("group Outer") + "group ".length + 1,
-      semantic: { sourceRevision: 7, compiled: runtimeIndependent }
-    })).toBeNull();
-  });
-
-  it("resolves parent references from root conditional and for containers", () => {
-    const source = [
-      "nui 1",
-      "group Outer {",
-      "}",
-      "if (true, parent: Outer) {",
-      "}",
-      "for i in range(min: 0, max: 0, step: 1, parent: Outer) {",
-      "}"
-    ].join("\n");
-    const compiled = compileWithIds(source);
-    const queryAt = (token: string, from = 0) => {
-      const tokenOffset = source.indexOf(token, from);
-      return queryDslDefinition({
-        source: { normalizedSource: source, sourceRevision: 7 },
-        position: tokenOffset + token.length,
-        semantic: { sourceRevision: 7, compiled }
-      });
-    };
-    const ifReference = queryAt("parent: Outer");
-    const forReference = queryAt("parent: Outer", source.indexOf("for "));
-
-    expect(ifReference).not.toBeNull();
-    expect(forReference).not.toBeNull();
-    expect(sourceSlice(source, ifReference!.declarationRange)).toBe("Outer");
-    expect(sourceSlice(source, forReference!.declarationRange)).toBe("Outer");
+  it.each([1,5])("resolves namespace selectors without runtime materialization at depth %s",depth=>{
+    const names=Array.from({length:depth},(_,n)=>"N"+n);
+    const path=names.join("::");
+    const source=["nui 1",...names.map(name=>"namespace "+name+" {"),"point P=coordinate(x:0,y:0)",...names.map(()=>"}"),"group Geometry = "+path+"::*"].join("\n");
+    const compiled=compileWithIds(source);
+    expect(compiled.diagnostics).toEqual([]);
+    const runtimeIndependent={...compiled,document:compiled.document?{...compiled.document,elements:[]}:null};
+    const from=source.lastIndexOf(path);
+    for(const name of names){
+      const position=from+path.indexOf(name);
+      const result=queryDslDefinition({source:{normalizedSource:source,sourceRevision:7},position:position+1,semantic:{sourceRevision:7,compiled:runtimeIndependent}});
+      expect(result).toEqual({referenceRange:{from:position,to:position+name.length},declarationRange:{from:source.indexOf("namespace "+name)+10,to:source.indexOf("namespace "+name)+10+name.length}});
+    }
   });
 
   it("fails closed for unresolved, ambiguous, and non-container parent references", () => {
@@ -394,8 +318,8 @@ describe("queryDslDefinition", () => {
 
     const ambiguous = [
       "nui 1",
-      "group One {}",
-      "group One {}",
+      "namespace One {}",
+      "namespace One {}",
       "point Child = coordinate(x: 0, y: 0, parent: One)"
     ].join("\n");
     expect(exactQuery(ambiguous, "parent: One")).toBeNull();
@@ -433,7 +357,7 @@ describe("queryDslDefinition", () => {
     const source = [
       "nui 1",
       "const value: number = 1",
-      "group Inner {",
+      "namespace Inner {",
       "  const value: number = 2",
       "  const result: number = value",
       "}"
@@ -624,10 +548,10 @@ describe("queryDslDefinition", () => {
 
     const ambiguous = [
       "nui 1",
-      "group One {",
+      "namespace One {",
       "  point Same = coordinate(x: 0, y: 0)",
       "}",
-      "group Two {",
+      "namespace Two {",
       "  point Same = coordinate(x: 1, y: 0)",
       "}",
       "point Use = offset(from: Same, dx: 1, dy: 0)"
@@ -705,7 +629,7 @@ describe("queryDslDefinition", () => {
   it("resolves a qualified choice geometry property from its element path only", () => {
     const source = [
       "nui 1",
-      "group Outer {",
+      "namespace Outer {",
       "  arc A = arc(center: (0, 0), radius: 40, start: 15, end: 155, direction: @clockwise)",
       "}",
       "const direction: choice(counterclockwise, clockwise) = Outer::A#direction"
@@ -719,7 +643,7 @@ describe("queryDslDefinition", () => {
     const referenceStart = source.indexOf("Outer::A#direction");
     const declarationStart = source.indexOf("arc A = arc") + "arc ".length;
     const declarationRange = { from: declarationStart, to: declarationStart + "A".length };
-    const groupStart = source.indexOf("group Outer") + "group ".length;
+    const groupStart = source.indexOf("namespace Outer") + "namespace ".length;
     const cursors = [
       { token: "Outer", position: referenceStart + 1, declaration: { from: groupStart, to: groupStart + "Outer".length } },
       { token: "A", position: referenceStart + "Outer::".length, declaration: declarationRange },
@@ -787,13 +711,14 @@ describe("queryDslDefinition", () => {
     const source = [
       "nui 1",
       "layer OutputLayer",
-      "group Outer {",
-      "  group Inner {",
+      "namespace Outer {",
+      "  namespace Inner {",
       "    point Origin = coordinate(x: 0, y: 0)",
+      "    group Geometry = [Origin]",
       "  }",
       "}",
       "layout Layout {",
-      "  place Outer::Inner(",
+      "  place Outer::Inner::Geometry(",
       "    origin: Outer::Inner::Origin,",
       "    at: (0, 0),",
       "  )",
@@ -857,7 +782,7 @@ describe("queryDslDefinition", () => {
 
 it("#2320 separates a Module member, its receiver, and its computed selector in native definition", () => {
   const source = [
-    "nui 1", "group G {", " line Edge = segment(start: (0, 0), end: (7, 0))", "}",
+    "nui 1", "namespace G {", " line Edge = segment(start: (0, 0), end: (7, 0))", "}",
     "module Maker() {", " line Edge = segment(start: (0, 0), end: (10, 0))", "  export { Edge: Edge }", "}",
     "instance M = Maker()", "point P = coordinate(x: M.Edge#length, y: G::Edge#length)",
     "line Q = segment(start: (0, 0), end: M.Edge#end)"
@@ -903,7 +828,7 @@ it("#2320 separates a Module member, its receiver, and its computed selector in 
 it("#2320 gives writable member targets separate exact receiver and member definitions", () => {
   const source = [
     "nui 1", "module Maker() {", "  line Edge = segment(start: (0, 0), end: (10, 0))", "  export { Edge: Edge }", "}",
-    "instance M = Maker()", "group G {",
+    "instance M = Maker()", "namespace G {",
     "  line Edge = segment(start: (0, 0), end: (18, 0))",
     "  extract Cut(source: Edge, parts: [Part: start..end])", "}",
     "extend M.Edge#end(to: (15, 0))", "reverse G::Cut.Part()"
@@ -934,7 +859,7 @@ it("#2320 gives writable member targets separate exact receiver and member defin
 
 it("#1967 sends public use to its slot and each table target segment to its internal declaration", () => {
   const source = [
-    "nui 1", "module Maker() {", "  group Inner {",
+    "nui 1", "module Maker() {", "  namespace Inner {",
     "    line Edge = segment(start: (0, 0), end: (10, 0))", "  }",
     "  export { PublicEdge: Inner::Edge }", "}", "instance M = Maker()",
     "point P = coordinate(x: M.PublicEdge#length, y: 0)",

@@ -189,11 +189,11 @@ describe("#1564 source layers", () => {
     const source = [
       "nui 1",
       "layer seams",
-      "group Front {",
+      "namespace Front {",
       "  layer seams",
       "  point A in seams = coordinate(x: 0, y: 0)",
       "}",
-      "group Back {",
+      "namespace Back {",
       "  layer seams",
       "  point B in seams = coordinate(x: 1, y: 1)",
       "}"
@@ -203,8 +203,8 @@ describe("#1564 source layers", () => {
     assert.deepEqual(errors(built.compiled), []);
     const namespace = namespaceFor(built.compiled);
     const named = (name: string) => built.compiled.statements.findIndex((statement) => statement.kind === "element" && statement.name === name);
-    const frontGroupIndex = parsed.statements.findIndex((statement) => statement.kind === "group" && statement.name === "Front");
-    const backGroupIndex = parsed.statements.findIndex((statement) => statement.kind === "group" && statement.name === "Back");
+    const frontGroupIndex = parsed.statements.findIndex((statement) => statement.kind === "namespace" && statement.name === "Front");
+    const backGroupIndex = parsed.statements.findIndex((statement) => statement.kind === "namespace" && statement.name === "Back");
     const frontIndex = built.compiled.statements.findIndex((statement) => statement.kind === "layerDeclaration" && statement.enclosing?.statementIndex === frontGroupIndex);
     const backIndex = built.compiled.statements.findIndex((statement) => statement.kind === "layerDeclaration" && statement.enclosing?.statementIndex === backGroupIndex);
     const rootIndex = built.compiled.statements.findIndex((statement) => statement.kind === "layerDeclaration" && !statement.enclosing);
@@ -296,14 +296,16 @@ describe("#1564 source layers", () => {
       "point A in shell = coordinate(x: 0, y: 0)",
       "point Plain = coordinate(x: 1, y: 1)",
       "point Default in default = coordinate(x: 2, y: 2)",
-      "group Cuff {",
+      "namespace Cuff {",
       "  layer seam",
       "  line B in seam = segment(start: (0, 0), end: (10, 0))",
       "}"
     ].join("\n");
     const original = compile(source);
     assert.deepEqual(errors(original.compiled), []);
-    const serialized = serializeDocumentToDsl(original.compiled.document!, 1);
+    const serialized = original.compiled.spans.sourceMap.source;
+    assert.equal(serialized,source);
+    assert.throws(()=>serializeDocumentToDsl(original.compiled.document!,1),/正規Source/);
     assert.match(serialized, /layer shell/);
     assert.match(serialized, /layer seam/);
     assert.match(serialized, /point A in shell =/);
@@ -316,7 +318,7 @@ describe("#1564 source layers", () => {
     const namespace = namespaceFor(reopened.compiled);
     assert.deepEqual(namespace.layerDeclarations.map((declaration) => [declaration.name, namespace.scopeIndex.scopes.get(declaration.scopeId)?.kind]), [
       ["shell", "root"],
-      ["seam", "group"]
+      ["seam", "namespace"]
     ]);
     assert.deepEqual([...namespace.layerMembershipsByStatementIndex.values()].map((membership) => [membership.layerName, membership.explicit]), [
       ["shell", true],
@@ -325,7 +327,7 @@ describe("#1564 source layers", () => {
       ["seam", true]
     ]);
 
-    const orderedSerialization = serializeDocumentToDsl(original.compiled.document!, 1, { preserveElementOrder: true });
+    const orderedSerialization = original.compiled.spans.sourceMap.source;
     const orderedReopen = compile(orderedSerialization);
     assert.deepEqual(errors(orderedReopen.compiled), []);
     assert.deepEqual(

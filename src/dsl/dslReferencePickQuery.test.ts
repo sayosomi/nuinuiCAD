@@ -1012,7 +1012,7 @@ it.each(["root", "module"] as const)("#2609 targets exactly one existing endpoin
   const second = "Seam::B#start";
   const source = [
     "nui 1", ...(mode === "module" ? ["module Draft() {"] : []),
-    "group Outer {", "group Seam {",
+    "namespace Outer {", "namespace Seam {",
     "line A = segment(start: (0, 0), end: (10, 0))",
     "line B = segment(start: (8, -2), end: (8, 6))",
     "edge [", "  " + first + ", // preserve", "  " + second, "](index: 0)",
@@ -1051,7 +1051,7 @@ describe("#2651 explicit Module geometry export targets", () => {
 
   it("keeps each qualified operand separate from adjacent names, constants and Layers", () => {
     const source = [
-      "nui 1", "module Ear(x: number) {", "  layer draft", "  group ear {",
+      "nui 1", "module Ear(x: number) {", "  layer draft", "  namespace ear {",
       "    line L = segment(start: (0, 0), end: (5, 0))",
       "    transformCopy moved(startPoint: (0, 0), endPoint: (x, 5), parts: [base_line: L])",
       "  }", "  export {", "    base: ear::moved.base_line, other: ear::L,",

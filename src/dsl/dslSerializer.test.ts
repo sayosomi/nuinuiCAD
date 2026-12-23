@@ -11,10 +11,8 @@ import { referenceAnchor } from "../model/pointAnchors";
 const buildElements = () => {
   const result = compileDslToElements(
     [
-      "group 前身頃 (id: g1) {",
-      "}",
       "point A = coordinate(x: 0,y: 0, id: p1)",
-      "point inGroup = coordinate(x: 1,y: 1, id: p9,parent: g1)",
+      "point inGroup = coordinate(x: 1,y: 1, id: p9)",
       "point B = offset(from: A, dx: 10, dy: -(210 / 4), id: p2)",
       "point C = polar(from: A,angle: -45,distance: 80, id: p3)",
       "line AB = segment(start: A,end: B, id: l1)",
@@ -36,7 +34,7 @@ const buildElements = () => {
       "for i in range(min: 0, max: 4, step: 1, id: e7) {",
       "}",
       'image img = image(source: "assets/ref.png",origin: A,scale: 1,angleDeg: 0,mirrorX: false, id: e8)',
-      "point hidden = coordinate(x: 5,y: 5, id: p8,enabled: false)"
+      "point hidden = coordinate(x: 5,y: 5, id: p8)"
     ].join("\n"),
     { elements: [] }
   );
@@ -81,7 +79,10 @@ const buildElements = () => {
     axisPoint2: referenceAnchor("p2")
   };
   const copy = { ...createCadElement("copyLine", result.elements, { createId: () => "e2" }), name: "cp", startPoint: referenceAnchor("p1"), endPoint: referenceAnchor("p2"), baseLineIds: ["l1"] };
-  const elements = [...result.elements];
+  // Historical internal flat serializer oracle: construct the retired
+  // model fields explicitly, never by enabling old public source.
+  const elements = [{id:"g1",name:"前身頃",type:"group" as const,activity:"visible" as const},
+    ...result.elements.map(e=>e.id==="p9"?{...e,parentGroupId:"g1"}:e.id==="p8"?{...e,enabled:false,activity:"disabled" as const}:e)];
   elements.splice(elements.findIndex((element) => element.id === "e3"), 0, edge, copy);
   elements.splice(elements.findIndex((element) => element.id === "l5"), 0, extend);
   const firstContainer = elements.findIndex((element) => element.type === "conditionalGroup");

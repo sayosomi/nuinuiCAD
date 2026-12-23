@@ -232,6 +232,13 @@ describe("Issue #1419 evaluator boundary and detector regressions", () => {
       if (regression.expected === null) program.templates = ["Observed"];
       if (regression.diagnosticBindings) program.diagnosticBindings = regression.diagnosticBindings;
       if (kind === "reproducer" && regression.valueErrors) program.valueErrors = regression.valueErrors;
+      if (regression.id === "F06-Module-version-completion") {
+        // Current guard encloses both the inactive instance and its dependent
+        // consumer; neither executes. Independent diagnostic/carry oracles stay fixed.
+        program.errors = [];
+        program.valueErrors = [];
+        program.absent = ["Blocked"];
+      }
       const authored = /^(?:F04|F05|F06)-/.test(regression.id) ? true : undefined;
       if (authored) {
         // Exactly the two known instance members in these frozen reproducers.

@@ -3,7 +3,7 @@ import { compileDslDocument, parseDslSnapshot, queryDslReferenceSpellingEdits } 
 
 const text = (p: string, l: string, pointType = "point") => [
   "nui 1", `module M(p: ${pointType}, l: line) {`, "  point P = coordinate(x:0,y:0)", "  export { P }", "}",
-  "point Anchor = coordinate(x:90,y:0)", "group Front {", "  point Anchor = coordinate(x:7,y:2)",
+  "point Anchor = coordinate(x:90,y:0)", "namespace Front {", "  point Anchor = coordinate(x:7,y:2)",
   "  line Edge = segment(start:(0,0),end:(12,0))",
   `  instance Cut = M(p: ${p}, l: ${l}) // keep`, "}"
 ].join("\n");

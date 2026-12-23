@@ -10,7 +10,7 @@ describe("#2365 canonical Bézier endpoint angle vocabulary", () => {
   const bezier = "bezier(start: (0, 0), end: (10, 0), startAngle: 0, startLength: 3, endAngle: 0, endLength: 3)";
   it.each([
     ["ordinary", `curve C = ${bezier}`, "C", "startHandleLength"],
-    ["Group", `group G {\n  curve C = ${bezier}\n}`, "G::C", "endHandleLength"],
+    ["Group", `namespace G {\n  curve C = ${bezier}\n}`, "G::C", "endHandleLength"],
     ["immutable path", `const C: path = ${bezier}`, "C", "length"],
     ["proven split", `curve C = ${bezier}\npoint Mid = coordinate(x: 5, y: 0)\nline Part = split(source: C, at: Mid)`, "Part", "endHandleLength"]
   ])("rejects legacy properties on %s while the concrete surface remains valid", (_kind, declarations, reference, positiveKey) => {
@@ -207,45 +207,18 @@ describe("DSL compiler", () => {
     });
   });
 
-  it("resolves duplicate element names by parent namespace and qualified path", () => {
-    const result = compileDslToElements(
-      [
-        "group front {",
-        "}",
-        "group back {",
-        "}",
-        "point A = coordinate(x: 0,y: 0,parent: front)",
-        "point B = coordinate(x: 100,y: 0,parent: front)",
-        "point A = coordinate(x: 0,y: 10,parent: back)",
-        "point B = coordinate(x: 100,y: 10,parent: back)",
-        // Bare `back::A` right after a call-arg colon is ambiguous with the
-        // scanner's `identifier:` key-boundary heuristic (both start with
-        // `back:`); quoting the group segment disambiguates, same as other
-        // qualified-reference tests do for names containing special tokens.
-        // Both lines use fully-qualified references rather than relying on
-        // implicit same-scope disambiguation from a flat `parent:` fallback,
-        // since only the qualified-path form is reliably scope-resolved.
-        "line side = segment(start: front::A, end: front::B, parent: front)",
-        "line backSide = segment(start: back::A, end: back::B, parent: front)"
-      ].join("\n"),
-      { elements: [] }
-    );
-
-    expect(result.diagnostics).toEqual([]);
-    const frontA = result.elements.find((element) => element.name === "A" && element.parentGroupId === result.elements[0].id);
-    const frontB = result.elements.find((element) => element.name === "B" && element.parentGroupId === result.elements[0].id);
-    const backA = result.elements.find((element) => element.name === "A" && element.parentGroupId === result.elements[1].id);
-    const backB = result.elements.find((element) => element.name === "B" && element.parentGroupId === result.elements[1].id);
-    expect(result.elements.find((element) => element.name === "side")).toMatchObject({
-      type: "line",
-      startPoint: { mode: "reference", pointId: frontA?.id },
-      endPoint: { mode: "reference", pointId: frontB?.id }
-    });
-    expect(result.elements.find((element) => element.name === "backSide")).toMatchObject({
-      type: "line",
-      startPoint: { mode: "reference", pointId: backA?.id },
-      endPoint: { mode: "reference", pointId: backB?.id }
-    });
+  it("resolves duplicate element names by lexical namespace and qualified path", () => {
+    const compiled = compileDslDocument([
+      "nui 1", "namespace front {", "  point A = coordinate(x:0,y:0)", "  point B = coordinate(x:100,y:0)", "}",
+      "namespace back {", "  point A = coordinate(x:0,y:10)", "  point B = coordinate(x:100,y:10)", "}",
+      "line side = segment(start: front::A, end: front::B)",
+      "line backSide = segment(start: back::A, end: back::B)"
+    ].join("\n"));
+    expect(compiled.diagnostics).toEqual([]);
+    const [frontA, frontB, backA, backB, side, backSide] = compiled.document!.elements;
+    expect(new Set([frontA.id,frontB.id,backA.id,backB.id]).size).toBe(4);
+    expect(side).toMatchObject({ type: "line", startPoint: { mode: "reference", pointId: frontA.id }, endPoint: { mode: "reference", pointId: frontB.id } });
+    expect(backSide).toMatchObject({ type: "line", startPoint: { mode: "reference", pointId: backA.id }, endPoint: { mode: "reference", pointId: backB.id } });
   });
 
   // v1 had a generic `element type=... key=value` escape hatch for element
@@ -631,12 +604,12 @@ describe("DSL compiler: DivisionPlacement characterization", () => {
 });
 
 describe("DSL compiler blocks", () => {
-  it("assigns parentGroupId from group blocks", () => {
+  it("does not assign runtime parentGroupId from namespace blocks", () => {
     const result = compileDslToElements(
       [
-        "group 前身頃 {",
+        "namespace 前身頃 {",
         "  point A = coordinate(x: 0,y: 0)",
-        "  group 襟 {",
+        "  namespace 襟 {",
         "    point B = coordinate(x: 1,y: 1)",
         "  }",
         "}"
@@ -645,16 +618,9 @@ describe("DSL compiler blocks", () => {
     );
 
     expect(result.diagnostics).toEqual([]);
-    const [outer, pointA, inner, pointB] = result.elements;
-    expect(result.elements.map((element) => element.type)).toEqual([
-      "group",
-      "freePoint",
-      "group",
-      "freePoint"
+    expect(result.elements.map(element => [element.type, element.name, element.parentGroupId])).toEqual([
+      ["freePoint","A",undefined], ["freePoint","B",undefined]
     ]);
-    expect(pointA.parentGroupId).toBe(outer.id);
-    expect(inner.parentGroupId).toBe(outer.id);
-    expect(pointB.parentGroupId).toBe(inner.id);
   });
 
   it("assigns conditionalBranch from if/else blocks", () => {
@@ -695,7 +661,7 @@ describe("DSL compiler blocks", () => {
   it("prefers block structure over parent: attributes with a warning", () => {
     const result = compileDslToElements(
       [
-        "group 前身頃 {",
+        "if (true) {",
         "  point A = coordinate(x: 0,y: 0,parent: どこか)",
         "}"
       ].join("\n"),
@@ -755,19 +721,12 @@ describe("DSL compiler document settings", () => {
     expect(result.elements).toHaveLength(1);
   });
 
-  it("accepts parent: attributes in document and edit modes", () => {
-    const source = [
-      "group 前身頃 (id: g1) {",
-      "}",
-      "point A = coordinate(x: 0,y: 0,parent: g1)"
-    ].join("\n");
-
-    const editResult = compileDslToElements(source, { elements: [] });
-    expect(editResult.diagnostics).toEqual([]);
-
-    const documentResult = compileDslToElements(source, { elements: [], mode: "document" });
-    expect(documentResult.diagnostics).toEqual([]);
-    expect(documentResult.elements[1].parentGroupId).toBe(documentResult.elements[0].id);
+  it("rejects retired Group parent attributes in document and edit modes", () => {
+    const source = ["group 前身頃 (id: g1) {", "}", "point A = coordinate(x:0,y:0,parent:g1)"].join("\n");
+    for (const mode of ["document","edit"] as const) {
+      const result = compileDslToElements(source, { elements: [], mode });
+      expect(result.diagnostics.map(item => item.code)).toContain("namespace-group-block-retired");
+    }
   });
 });
 

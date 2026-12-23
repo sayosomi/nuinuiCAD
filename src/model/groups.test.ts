@@ -5,7 +5,7 @@ import {
   initialGroupFoldForLoadedDocument,
   isGroupElement,
   isContainerElement,
-  visibleOutlineElements
+  visibleOutlineElements, runtimeAncestors, runtimeDescendantIds, descendantIdsForGroup
 } from "@nuinuicad/nui-language";
 
 const hierarchy = (outerActivity: CadElement["activity"] = "visible"): CadElement[] => [
@@ -57,5 +57,31 @@ describe("generic container hierarchy", () => {
     const fold = initialGroupFoldForLoadedDocument(hierarchy());
     expect(fold.has("outer")).toBe(true);
     expect(fold.has("module")).toBe(false);
+  });
+});
+
+describe("shared runtime containment facts", () => {
+  it("separates ordered structural membership from gates and from container kind", () => {
+    const elements: CadElement[] = [
+      { id: "leaf", name: "P", type: "freePoint", activity: "visible", parentGroupId: "g4", x: 2, y: 3 },
+      { id: "g1", name: "G1", type: "group", activity: "hidden" },
+      { id: "g2", name: "G2", type: "group", activity: "disabled", parentGroupId: "g1" },
+      { id: "module", name: "M", type: "moduleInstance", activity: "visible", parentGroupId: "g2" },
+      { id: "g4", name: "G4", type: "group", activity: "visible", parentGroupId: "module" },
+      { id: "outside", name: "P", type: "freePoint", activity: "visible", x: 8, y: 9 },
+    ];
+    const byId = new Map(elements.map(element => [element.id, element]));
+    expect(runtimeAncestors(byId, elements[0]!).map(element => element.id)).toEqual(["g4", "module", "g2", "g1"]);
+    expect(runtimeDescendantIds(elements, "g1")).toEqual(["leaf", "g2", "module", "g4"]);
+    expect(descendantIdsForGroup(elements, "g1")).toEqual(["leaf", "g2", "module", "g4"]);
+    expect(groupStateByElementId(elements).get("leaf")).toMatchObject({
+      depth: 4, hiddenByGroupId: "g1", disabledByGroupId: "g2"
+    });
+    expect(runtimeDescendantIds(elements, "leaf")).toEqual([]);
+  });
+  it("does not mistake a repeated identifier for a new occurrence when a malformed parent edge cycles", () => {
+    const elements = [{ id: "a", parentGroupId: "b" }, { id: "b", parentGroupId: "a" }];
+    expect(runtimeAncestors(new Map(elements.map(element => [element.id, element])), elements[0]!).map(element => element.id)).toEqual(["b"]);
+    expect(runtimeDescendantIds(elements, "a")).toEqual(["b"]);
   });
 });

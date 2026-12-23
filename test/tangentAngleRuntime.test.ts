@@ -82,7 +82,7 @@ point Values = coordinate(x:tangentAngle(path:Cut.Whole,point:Mid),y:tangentAngl
   });
   it("feeds a private Module Group scalar into downstream point construction", () => {
     const { result, point } = evaluate(`module Align(route:path, anchor:point) {
-  group Draft {
+  namespace Draft {
     const direction: number = tangentAngle(path:route,point:anchor)
     point Tip = polar(from:anchor,angle:direction,distance:4)
   }
@@ -110,7 +110,7 @@ point Values = from(source:Placed.Outline#end)`);
 import "./face.nui" as faceLib
 export module Ear() {
   instance FaceRef = faceLib::Face()
-  group Draft {
+  namespace Draft {
     const direction: number = tangentAngle(path:FaceRef.Edge,point:FaceRef.Notch)
     point Tip = polar(from:FaceRef.Notch,angle:direction,distance:4)
     line Guide = segment(start:(0,0),end:(6,0))
@@ -125,8 +125,8 @@ point Turned = from(source:E.RotatedEnd)
 `;
     const saved = `nui 1
 export module Face() {
-  group EdgeSource {
-    group Details {
+  namespace EdgeSource {
+    namespace Details {
       line Rail = segment(start:(1,0),end:(1,10))
       point Notch = onLine(from:Rail#start,distance:3)
       extract Cut(source:Rail,parts:[Outer:start..end])

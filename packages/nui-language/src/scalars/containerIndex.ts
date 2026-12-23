@@ -48,7 +48,7 @@ export const buildCadContainerIndex = ({
   for (const [scopeId, scope] of scopeIndex.scopes) {
     if (scope.openingStatementIndex === null) continue;
     // These scopes contribute Source bindings without owning CAD containers.
-    if (scope.kind === "layout" || scope.kind === "extract" || scope.kind === "example") continue;
+    if (scope.kind === "layout" || scope.kind === "extract" || scope.kind === "example" || scope.kind === "namespace") continue;
     const containerId = reconciled.elementIdByStatementIndex.get(scope.openingStatementIndex);
     if (!containerId) {
       throw new Error(`containerIndex: no reconciled container id for scope ${scopeId}`);
@@ -72,7 +72,11 @@ export const buildCadContainerIndex = ({
       ownerContainerIdByStatementIndex.set(statementIndex, element.parentGroupId ?? null);
       continue;
     }
-    const scopeId = scopeIndex.scopeOfStatement.get(statementIndex) ?? scopeIndex.rootScopeId;
+    let scopeId = scopeIndex.scopeOfStatement.get(statementIndex) ?? scopeIndex.rootScopeId;
+    // Pure namespaces do not interrupt the enclosing concrete runtime owner.
+    while (scopeIndex.scopes.get(scopeId)?.kind === "namespace") {
+      scopeId = scopeIndex.scopes.get(scopeId)?.parentId ?? scopeIndex.rootScopeId;
+    }
     ownerContainerIdByStatementIndex.set(statementIndex, containerIdByScopeId.get(scopeId) ?? null);
   }
 

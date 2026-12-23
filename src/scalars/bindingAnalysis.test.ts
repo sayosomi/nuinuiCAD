@@ -184,7 +184,7 @@ describe("analyzeBindings", () => {
   });
 
   it("keeps an inner self initializer distinct from an outer binding", () => {
-    const catalog = catalogFor(["const x: number = 1", "group G {", "  const x: number = @x", "}"].join("\n"));
+    const catalog = catalogFor(["const x: number = 1", "namespace G {", "  const x: number = @x", "}"].join("\n"));
     const resolution = resolveBindingReferenceForTests(catalog, "x", { scopeId: "group:stable-1", statementIndex: 2 }, bindingId(2));
     expect(resolution.kind).toBe("self");
     const reference: InitializerReference = { fromBindingId: bindingId(2), occurrenceIndex: 0, name: "x", span: null, resolution };

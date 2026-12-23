@@ -136,7 +136,7 @@ describe("retired bundled nui snippets", () => {
 
   it("keeps grouped, modular, styled, and output examples as canonical fixtures", () => {
     const examples = [
-      "nui 1\ngroup G {\n  point P = coordinate(x: 1, y: 2)\n}",
+      "nui 1\nnamespace G {\n  point P = coordinate(x: 1, y: 2)\n}",
       "nui 1\nmodule Panel() {\n  point Origin = coordinate(x: 0, y: 0)\n}",
       "nui 1\nstyle PatternFill {\n  fill: accent,\n}",
       "nui 1\nlayout Sheet {\n}\nprint Paper(\n  layout: Sheet,\n  layers: [default],\n  paper: a4,\n  orientation: portrait,\n  overlap: 0,\n)"

@@ -164,8 +164,8 @@ describe("CanvasOverlay text rendering", () => {
         "}",
         'text Note [RedText] = label(text: "前身頃\\n見返し", anchor: (0, 0), size: 6)',
         'text Plain = label(text: "Plain", anchor: (0, 20), size: 6)',
-        "group Group [RedText] {",
-        '  text Inherited = label(text: "Inherited", anchor: (0, 40), size: 6)',
+        "namespace Group {",
+        '  text Inherited [RedText] = label(text: "Inherited", anchor: (0, 40), size: 6)',
         '  text Override [WarningText] = label(text: "Override", anchor: (0, 60), size: 6)',
         "}"
       ].join("\n");

@@ -32,14 +32,15 @@ const sourceFor = (lines: string[]) => {
 const simpleSource = (extra: string[] = [], lineStyle = "") => sourceFor([
   "nui 1",
   ...extra,
-  "group G {",
+  "namespace G {",
   "  point A = coordinate(x: 0, y: 0)",
   "  point B = coordinate(x: 10, y: 0)",
   `  line AB${lineStyle ? `[${lineStyle}]` : ""} = segment(start: A, end: B)`,
   "  text Label = label(text: \"AB\", anchor: A, size: 10)",
   "}",
+  "group GSet = G::*",
   "layout L {",
-  "  place G(at: (0, 0))",
+  "  place GSet(at: (0, 0))",
   "}",
   "print P(layout: L, layers: [default], paper: a4, overlap: 10)",
   "svg S(layout: L, layers: [default], margin: 5)"
@@ -70,11 +71,12 @@ const printPlanForLine = (
     "style TestStroke {",
     `  width: ${strokeWidthPx}px,`,
     "}",
-    "group G {",
+    "namespace G {",
     `  line Test [TestStroke] = segment(start: (${start.x}, ${start.y}), end: (${end.x}, ${end.y}))`,
     "}",
+    "group GSet = G::*",
     "layout L {",
-    "  place G(at: (0, 0))",
+    "  place GSet(at: (0, 0))",
     "}",
     `print P(layout: L, layers: [default], paper: ${paper}, orientation: ${orientation}, overlap: ${overlap})`
   ]);
@@ -95,13 +97,16 @@ describe("SAY-64 output core", () => {
       "nui 1",
       "layer finished",
       "layer outline",
-      "group Pattern in finished {",
+      "namespace Pattern {",
       "  line Inherited = segment(start: (0, 0), end: (10, 0))",
       "  line Explicit in outline = segment(start: (0, 10), end: (10, 10))",
       "  line ExplicitDefault in default = segment(start: (0, 20), end: (10, 20))",
       "}",
+      "group PatternSet = Pattern::*",
+      "group Finishing = [Pattern::Inherited]",
+      "apply Finishing(layer: finished)",
       "layout L {",
-      "  place Pattern(at: (0, 0))",
+      "  place PatternSet(at: (0, 0))",
       "}",
       "svg Finished(layout: L, layers: [finished], margin: 0)",
       "svg Outline(layout: L, layers: [outline], margin: 0)",
@@ -126,11 +131,13 @@ describe("SAY-64 output core", () => {
       "module Pattern() {",
       "  line Body = segment(start: (0, 0), end: (10, 0))",
       "}",
-      "group Caller in finished {",
+      "namespace Caller {",
       "  instance One = Pattern()",
       "}",
+      "group CallerSet = Caller::*",
+      "apply CallerSet(layer: finished)",
       "layout L {",
-      "  place Caller(at: (0, 0))",
+      "  place CallerSet(at: (0, 0))",
       "}",
       "svg Finished(layout: L, layers: [finished], margin: 0)",
       "svg Default(layout: L, layers: [default], margin: 0)"
@@ -159,11 +166,12 @@ describe("SAY-64 output core", () => {
       "  layer seam",
       "  line Body in seam = segment(start: (0, 0), end: (10, 0))",
       "}",
-      "group Caller {",
+      "namespace Caller {",
       "  instance One in seam = Pattern()",
       "}",
+      "group CallerSet = Caller::*",
       "layout L {",
-      "  place Caller(at: (0, 0))",
+      "  place CallerSet(at: (0, 0))",
       "}",
       "svg CallerLayer(layout: L, layers: [seam], margin: 0)"
     ]);
@@ -187,12 +195,13 @@ describe("SAY-64 output core", () => {
   it("includes evaluated mirrorCopy previews in SVG and physical print plans", () => {
     const doc = sourceFor([
       "nui 1",
-      "group G {",
+      "namespace G {",
       "  line Base = segment(start: (0, 0), end: (100, 0))",
       "  line Preview = mirrorCopy(axis1: (0, 0), axis2: (0, 100), baseLines: [Base])",
       "}",
+      "group GSet = G::*",
       "layout L {",
-      "  place G(at: (0, 0))",
+      "  place GSet(at: (0, 0))",
       "}",
       "print P(layout: L, layers: [default], paper: a4, overlap: 0)",
       "svg S(layout: L, layers: [default], margin: 0)"
@@ -205,7 +214,7 @@ describe("SAY-64 output core", () => {
     expect(evaluation.mirrorCopyPreviews?.has(preview.id)).toBe(true);
     expect(evaluation.effectiveVisibleElementIds?.has(preview.id)).toBe(true);
     expect(evaluation.computedGeometry.has(preview.id)).toBe(false);
-    expect(doc.document.layouts[0]?.placements[0]?.groupId).toBe(preview.parentGroupId);
+    expect(doc.document.layouts[0]?.placements[0]?.geometrySetTarget?.reference).toBe("GSet");
 
     for (const output of [...doc.document.printOutputs, ...doc.document.svgOutputs]) {
       const plan = buildOutputPlan({ compiledDocument: doc, output, evaluation });
@@ -227,12 +236,13 @@ describe("SAY-64 output core", () => {
       "style NoOutline {",
       "  width: 0px,",
       "}",
-      "group G {",
+      "namespace G {",
       "  line Base = segment(start: (2, 3), end: (6, 5))",
       "  line Preview[NoOutline] = mirrorCopy(axis1: (0, 0), axis2: (0, 100), baseLines: [Base])",
       "}",
+      "group GSet = G::*",
       "layout L {",
-      "  place G(at: (0, 0))",
+      "  place GSet(at: (0, 0))",
       "}",
       "print P(layout: L, layers: [default], paper: a4, overlap: 0)",
       "svg S(layout: L, layers: [default], margin: 5)"
@@ -260,12 +270,13 @@ describe("SAY-64 output core", () => {
   it("fails closed when a selected visible placed mirrorCopy owner has no current result", () => {
     const doc = sourceFor([
       "nui 1",
-      "group G {",
+      "namespace G {",
       "  line Base = segment(start: (0, 0), end: (100, 0))",
       "  line Preview = mirrorCopy(axis1: (0, 0), axis2: (0, 100), baseLines: [Base])",
       "}",
+      "group GSet = G::*",
       "layout L {",
-      "  place G(at: (0, 0))",
+      "  place GSet(at: (0, 0))",
       "}",
       "print P(layout: L, layers: [default], paper: a4, overlap: 0)",
       "svg S(layout: L, layers: [default], margin: 0)"
@@ -290,18 +301,18 @@ describe("SAY-64 output core", () => {
     }
   });
 
-  it("allows missing previews for hidden, inactive, unselected, unplaced, and zero-iteration owners", () => {
+  it("allows missing previews for inactive, unselected, unplaced, and zero-iteration owners", () => {
     const doc = sourceFor([
       "nui 1",
       "const active: boolean = false",
       "layer draft",
-      "style Hidden {",
-      "  visible: false,",
-      "}",
-      "group Placed {",
+      "layer hidden",
+      "namespace Placed {",
       "  line Base = segment(start: (0, 0), end: (100, 0))",
-      "  line HiddenPreview[Hidden] = mirrorCopy(axis1: (0, 0), axis2: (0, 100), baseLines: [Base])",
-      "  line DisabledPreview = mirrorCopy(axis1: (0, 0), axis2: (0, 100), baseLines: [Base], enabled: false)",
+      "  line HiddenPreview in hidden = mirrorCopy(axis1: (0, 0), axis2: (0, 100), baseLines: [Base])",
+      "  if (false) {",
+      "    line DisabledPreview = mirrorCopy(axis1: (0, 0), axis2: (0, 100), baseLines: [Base])",
+      "  }",
       "  line UnselectedPreview in draft = mirrorCopy(axis1: (0, 0), axis2: (0, 100), baseLines: [Base])",
       "  if (active) {",
       "    line ConditionalPreview = mirrorCopy(axis1: (0, 0), axis2: (0, 100), baseLines: [Base])",
@@ -313,9 +324,10 @@ describe("SAY-64 output core", () => {
       "    line ZeroIterationPreview = mirrorCopy(axis1: (0, 0), axis2: (0, 100), baseLines: [Base])",
       "  }",
       "}",
+      "group PlacedSet = Placed::*",
       "line UnplacedPreview = mirrorCopy(axis1: (0, 0), axis2: (0, 100), baseLines: [Placed::Base])",
       "layout L {",
-      "  place Placed(at: (0, 0))",
+      "  place PlacedSet(at: (0, 0))",
       "}",
       "svg S(layout: L, layers: [default], margin: 0)"
     ]);
@@ -332,8 +344,8 @@ describe("SAY-64 output core", () => {
 
     expect(doc.diagnostics.filter((diagnostic) => diagnostic.severity === "error")).toEqual([]);
     expect(evaluation.errors).toEqual([]);
-    expect(activeOwner("HiddenPreview")).toBe(false);
-    expect(activeOwner("DisabledPreview")).toBe(false);
+    expect(activeOwner("HiddenPreview")).toBe(true);
+    expect(evaluation.conditionInactiveElementIds?.has(owners[ownerNames.indexOf("DisabledPreview")]!.id)).toBe(true);
     expect(evaluation.conditionInactiveElementIds?.has(owners[ownerNames.indexOf("ConditionalPreview")]!.id)).toBe(true);
     expect(activeOwner("UnselectedPreview")).toBe(true);
     expect(activeOwner("UnplacedPreview")).toBe(true);
@@ -354,15 +366,16 @@ describe("SAY-64 output core", () => {
       "curve Bezier = bezier(start: (20, 10), end: (30, 10), startAngle: 90, startLength: 2, endAngle: 90, endLength: 4)",
       "line Composite = polyline(points: [(40, 0), (45, 0), (40, 0)], closed: false)",
       "const Paths: path[] = [Straight, Arc, Bezier, Composite]",
-      "group Selectors {",
+      "namespace Selectors {",
       "  line GroupLine = segment(start: (50, 0), end: (60, 0))",
       "}",
-      "group Placed {",
+      "namespace Placed {",
       "  line PreviewPaths = mirrorCopy(axis1: (0, 0), axis2: (0, 100), baseLines: Paths)",
-      "  line PreviewMixed = mirrorCopy(axis1: (0, 0), axis2: (0, 100), baseLines: [Selectors, Straight, Composite])",
+      "  line PreviewMixed = mirrorCopy(axis1: (0, 0), axis2: (0, 100), baseLines: [Selectors::GroupLine, Straight, Composite])",
       "}",
+      "group PlacedSet = Placed::*",
       "layout L {",
-      "  place Placed(at: (0, 0))",
+      "  place PlacedSet(at: (0, 0))",
       "}",
       "svg S(layout: L, layers: [default], margin: 0)"
     ]);
@@ -399,13 +412,14 @@ describe("SAY-64 output core", () => {
     const doc = sourceFor([
       "nui 1",
       "line Base = segment(start: (2, 3), end: (6, 5))",
-      "group Placed {",
+      "namespace Placed {",
       "  point Origin = coordinate(x: 1, y: 1)",
       "  line Preview = mirrorCopy(axis1: (0, 0), axis2: (0, 100), baseLines: [Base])",
       "}",
+      "group PlacedSet = Placed::*",
       "layout L {",
-      "  place Placed(origin: Placed::Origin, at: (10, 20), scale: 2, angle: 90, mirror: true)",
-      "  place Placed(origin: Placed::Origin, at: (0, 0))",
+      "  place PlacedSet(origin: Placed::Origin, at: (10, 20), scale: 2, angle: 90, mirror: true)",
+      "  place PlacedSet(origin: Placed::Origin, at: (0, 0))",
       "}",
       "svg S(layout: L, layers: [default], margin: 0)"
     ]);
@@ -426,12 +440,13 @@ describe("SAY-64 output core", () => {
   it("includes both 180 mm halves in stroke bounds, SVG margin, and A4 tiling", () => {
     const doc = sourceFor([
       "nui 1",
-      "group Placed {",
+      "namespace Placed {",
       "  line Base = segment(start: (10, 0), end: (190, 0))",
       "  line Preview = mirrorCopy(axis1: (0, 0), axis2: (0, 100), baseLines: [Base])",
       "}",
+      "group PlacedSet = Placed::*",
       "layout L {",
-      "  place Placed(at: (0, 0))",
+      "  place PlacedSet(at: (0, 0))",
       "}",
       "print P(layout: L, layers: [default], paper: a4, orientation: landscape, overlap: 10)",
       "svg S(layout: L, layers: [default], margin: 2)"
@@ -461,11 +476,12 @@ describe("SAY-64 output core", () => {
       "layer source",
       "layer owner",
       "line Base in source = segment(start: (2, 3), end: (6, 5))",
-      "group Placed {",
+      "namespace Placed {",
       "  line Preview in owner = mirrorCopy(axis1: (0, 0), axis2: (0, 100), baseLines: [Base])",
       "}",
+      "group PlacedSet = Placed::*",
       "layout L {",
-      "  place Placed(at: (0, 0))",
+      "  place PlacedSet(at: (0, 0))",
       "}",
       ...selectors
     ]);
@@ -488,13 +504,14 @@ describe("SAY-64 output core", () => {
       "  lineType: dotted,",
       "  fill: #abcdef,",
       "}",
-      "group Placed {",
+      "namespace Placed {",
       "  line Base = segment(start: (0, 0), end: (10, 0))",
       "  line Preview[Reflected] = mirrorCopy(axis1: (0, 0), axis2: (0, 100), baseLines: [Base])",
       "  line Outline[Reflected] = polyline(points: [(20, 0), (30, 0), (30, 10)], closed: true)",
       "}",
+      "group PlacedSet = Placed::*",
       "layout L {",
-      "  place Placed(at: (0, 0))",
+      "  place PlacedSet(at: (0, 0))",
       "}",
       "svg S(layout: L, layers: [default], margin: 0)"
     ]);
@@ -515,12 +532,15 @@ describe("SAY-64 output core", () => {
       "nui 1",
       "layer owner",
       "line Base = segment(start: (0, 0), end: (10, 0))",
-      "group Placed in owner {",
+      "namespace Placed {",
       "  line Inherited = mirrorCopy(axis1: (0, 0), axis2: (0, 10), baseLines: [Base])",
       "  line ExplicitDefault in default = mirrorCopy(axis1: (0, 0), axis2: (0, 10), baseLines: [Base])",
       "}",
+      "group PlacedSet = Placed::*",
+      "group OwnerSet = [Placed::Inherited]",
+      "apply OwnerSet(layer: owner)",
       "layout L {",
-      "  place Placed(at: (0, 0))",
+      "  place PlacedSet(at: (0, 0))",
       "}",
       "svg Owner(layout: L, layers: [owner], margin: 0)",
       "svg Default(layout: L, layers: [default], margin: 0)"
@@ -535,11 +555,12 @@ describe("SAY-64 output core", () => {
     const doc = sourceFor([
       "nui 1",
       "const Value: path = segment(start: (12, 3), end: (16, 5))",
-      "group Placed {",
+      "namespace Placed {",
       "  line Preview = mirrorCopy(axis1: (0, 0), axis2: (0, 10), baseLines: [Value])",
       "}",
+      "group PlacedSet = Placed::*",
       "layout L {",
-      "  place Placed(at: (0, 0))",
+      "  place PlacedSet(at: (0, 0))",
       "}",
       "svg S(layout: L, layers: [default], margin: 0)"
     ]);
@@ -572,11 +593,12 @@ describe("SAY-64 output core", () => {
       "  line Base in seam = segment(start: Start, end: End)",
       "  line Preview = mirrorCopy(axis1: AxisA, axis2: AxisB, baseLines: [Base])",
       "}",
-      "group Placed {",
+      "namespace Placed {",
       "  instance One in seam = Pattern()",
       "}",
+      "group PlacedSet = Placed::*",
       "layout L {",
-      "  place Placed(at: (0, 0))",
+      "  place PlacedSet(at: (0, 0))",
       "}",
       "svg Caller(layout: L, layers: [seam], margin: 0)",
       "svg Default(layout: L, layers: [default], margin: 0)"
@@ -607,12 +629,13 @@ describe("SAY-64 output core", () => {
       "  line Base = segment(start: Start, end: End)",
       "  line Preview = mirrorCopy(axis1: AxisA, axis2: AxisB, baseLines: [Base])",
       "}",
-      "group Placed {",
+      "namespace Placed {",
       "  instance First = Pattern()",
       "  instance Second = Pattern()",
       "}",
+      "group PlacedSet = Placed::*",
       "layout L {",
-      "  place Placed(at: (0, 0))",
+      "  place PlacedSet(at: (0, 0))",
       "}",
       "svg S(layout: L, layers: [default], margin: 0)"
     ]);
@@ -632,15 +655,18 @@ describe("SAY-64 output core", () => {
     const doc = sourceFor([
       "nui 1",
       "layer finished",
-      "group Sources {",
+      "namespace Sources {",
       "  line Base in finished = segment(start: (0, 10), end: (10, 10))",
       "}",
-      "group Placed {",
+      "namespace Placed {",
       "  line Preview in finished = mirrorCopy(axis1: (0, 0), axis2: (10, 0), baseLines: [Sources::Base])",
-      "  line DisabledOwner in finished = mirrorCopy(axis1: (0, 0), axis2: (10, 0), baseLines: [Sources::Base], enabled: false)",
+      "  if (false) {",
+      "    line DisabledOwner in finished = mirrorCopy(axis1: (0, 0), axis2: (10, 0), baseLines: [Sources::Base])",
+      "  }",
       "}",
+      "group PlacedSet = Placed::*",
       "layout L {",
-      "  place Placed(at: (0, 0))",
+      "  place PlacedSet(at: (0, 0))",
       "}",
       "svg S(layout: L, layers: [finished], margin: 0)"
     ]);
@@ -679,15 +705,16 @@ describe("SAY-64 output core", () => {
       "nui 1",
       "const active: boolean = false",
       "line Base = segment(start: (0, 0), end: (10, 0))",
-      "group Placed {",
+      "namespace Placed {",
       "  if (active) {",
       "    line ConditionalPreview = mirrorCopy(axis1: (0, 0), axis2: (0, 10), baseLines: [Base])",
       "  } else {",
       "    line Alternate = mirrorCopy(axis1: (0, 0), axis2: (0, 10), baseLines: [Base])",
       "  }",
       "}",
+      "group PlacedSet = Placed::*",
       "layout L {",
-      "  place Placed(at: (0, 0))",
+      "  place PlacedSet(at: (0, 0))",
       "}",
       "svg S(layout: L, layers: [default], margin: 0)"
     ];
@@ -705,14 +732,15 @@ describe("SAY-64 output core", () => {
   it("keeps generated mirrorCopy occurrence order at authored forGroup positions", () => {
     const doc = sourceFor([
       "nui 1",
-      "group Placed {",
+      "namespace Placed {",
       "  for i in range(min: 1, max: 2, step: 1) {",
       "    line Base = segment(start: (i, 0), end: (i + 5, 0))",
       "    line Preview = mirrorCopy(axis1: (0, 0), axis2: (0, 100), baseLines: [Base])",
       "  }",
       "}",
+      "group PlacedSet = Placed::*",
       "layout L {",
-      "  place Placed(at: (0, 0))",
+      "  place PlacedSet(at: (0, 0))",
       "}",
       "svg S(layout: L, layers: [default], margin: 0)"
     ]);
@@ -757,14 +785,15 @@ describe("SAY-64 output core", () => {
       "nui 1",
       "point AxisA = coordinate(x: 0, y: 0)",
       "point AxisB = coordinate(x: 0, y: 100)",
-      "group Sources {",
+      "namespace Sources {",
       "  line First = segment(start: (2, 3), end: (6, 5))",
       "}",
-      "group Placed {",
-      "  line Preview = mirrorCopy(axis1: AxisA, axis2: AxisB, baseLines: [Sources])",
+      "namespace Placed {",
+      "  line Preview = mirrorCopy(axis1: AxisA, axis2: AxisB, baseLines: [Sources::First])",
       "}",
+      "group PlacedSet = Placed::*",
       "layout L {",
-      "  place Placed(at: (0, 0))",
+      "  place PlacedSet(at: (0, 0))",
       "}",
       "svg S(layout: L, layers: [default], margin: 0)"
     ];
@@ -776,7 +805,7 @@ describe("SAY-64 output core", () => {
     const original = planFrom(base);
     const sourceChanged = planFrom(base.map((line) => line.replace("(2, 3)", "(4, 9)")));
     const axisChanged = planFrom(base.map((line) => line.includes("AxisA =") ? line.replace("x: 0", "x: 1") : line.includes("AxisB =") ? line.replace("x: 0", "x: 1") : line));
-    const memberAdded = planFrom(base.map((line, index) => index === 5 ? "  line Second = segment(start: (20, 4), end: (30, 4))\n  }" : line));
+    const memberAdded = planFrom(base.map((line, index) => index === 5 ? "  line Second = segment(start: (20, 4), end: (30, 4))\n  }" : line.replace("[Sources::First]", "[Sources::First, Sources::Second]")));
 
     expect(mirrorPaths(original.drawables)).toHaveLength(1);
     expect(mirrorPaths(sourceChanged.drawables)[0]!.segments).toEqual([{ kind: "line", start: { x: -4, y: 9 }, end: { x: -6, y: 5 } }]);
@@ -791,12 +820,13 @@ describe("SAY-64 output core", () => {
       "layer finished",
       "layer draft",
       "line Base = segment(start: (0, 0), end: (10, 0))",
-      "group Placed {",
+      "namespace Placed {",
       "  line Good in finished = mirrorCopy(axis1: (0, 0), axis2: (0, 10), baseLines: [Base])",
       "  line Bad in draft = mirrorCopy(axis1: (0, 0), axis2: (0, 0), baseLines: [Base])",
       "}",
+      "group PlacedSet = Placed::*",
       "layout L {",
-      "  place Placed(at: (0, 0))",
+      "  place PlacedSet(at: (0, 0))",
       "}",
       "svg Finished(layout: L, layers: [finished], margin: 0)",
       "svg Draft(layout: L, layers: [draft], margin: 0)"
@@ -819,12 +849,13 @@ describe("SAY-64 output core", () => {
       "  color: #123456,",
       "  fill: #abcdef,",
       "}",
-      "group G {",
+      "namespace G {",
       "  line Cut[Outline] in finished = polyline(points: [(0, 0), (10, 0), (10, 10)], closed: true)",
       "  line Draft in draft = segment(start: (1000, 1000), end: (2000, 1000))",
       "}",
+      "group GSet = G::*",
       "layout L {",
-      "  place G(at: (0, 0))",
+      "  place GSet(at: (0, 0))",
       "}",
       "print P(layout: L, layers: [finished], paper: a4, overlap: 10)",
       "svg S(layout: L, layers: [draft], margin: 0)"
@@ -846,12 +877,13 @@ describe("SAY-64 output core", () => {
     const doc = sourceFor([
       "nui 1",
       "layer finished",
-      "group G {",
+      "namespace G {",
       "  line Ordinary = segment(start: (0, 0), end: (10, 0))",
       "  line Finished in finished = segment(start: (0, 10), end: (10, 10))",
       "}",
+      "group GSet = G::*",
       "layout L {",
-      "  place G(at: (0, 0))",
+      "  place GSet(at: (0, 0))",
       "}",
       "svg OnlyFinished(layout: L, layers: [finished], margin: 0)",
       "svg DefaultAndFinished(layout: L, layers: [default, finished], margin: 0)"
@@ -866,12 +898,13 @@ describe("SAY-64 output core", () => {
       "nui 1",
       "layer finished",
       "layer draft",
-      "group G {",
+      "namespace G {",
       "  line Cut in finished = segment(start: (0, 0), end: (20, 0))",
       "  line Draft in draft = segment(start: (1000, 0), end: (2000, 0))",
       "}",
+      "group GSet = G::*",
       "layout L {",
-      "  place G(at: (0, 0))",
+      "  place GSet(at: (0, 0))",
       "}",
       "print P(layout: L, layers: [finished], paper: a4, overlap: 0)"
     ]);
@@ -906,11 +939,12 @@ describe("SAY-64 output core", () => {
         "style NoOutline {",
         "  width: 0px,",
         "}",
-        "group G {",
+        "namespace G {",
         `  line ${testCase.name} [NoOutline] = segment(start: (${testCase.start.x}, ${testCase.start.y}), end: (${testCase.end.x}, ${testCase.end.y}))`,
         "}",
+        "group GSet = G::*",
         "layout L {",
-        "  place G(at: (0, 0))",
+        "  place GSet(at: (0, 0))",
         "}",
         "print P(layout: L, layers: [default], paper: a4, overlap: 0)",
         "svg S(layout: L, layers: [default], margin: 5)"
@@ -971,11 +1005,12 @@ describe("SAY-64 output core", () => {
     const doc = sourceFor([
       "nui 1",
       "layer finished",
-      "group G {",
+      "namespace G {",
       "  line Cut = segment(start: (0, 0), end: (10, 0))",
       "}",
+      "group GSet = G::*",
       "layout L {",
-      "  place G(at: (0, 0))",
+      "  place GSet(at: (0, 0))",
       "}",
       "print P(layout: L, layers: [finished], paper: a4, overlap: 0)",
       "svg S(layout: L, layers: [finished], margin: 5)"
@@ -1012,20 +1047,21 @@ describe("SAY-64 output core", () => {
     }
   });
 
-  it("preserves visible and enabled gates inside a selected layer", () => {
+  it("selects Layers independently from conditional activity", () => {
     const doc = sourceFor([
       "nui 1",
       "layer finished",
-      "style Suppress {",
-      "  visible: false,",
-      "}",
-      "group G {",
+      "layer hidden",
+      "namespace G {",
       "  line Cut in finished = segment(start: (0, 0), end: (10, 0))",
-      "  line Hidden[Suppress] in finished = segment(start: (0, 10), end: (10, 10))",
-      "  line Disabled in finished = segment(start: (0, 20), end: (10, 20), enabled: false)",
+      "  line Hidden in hidden = segment(start: (0, 10), end: (10, 10))",
+      "  if (false) {",
+      "    line Disabled in finished = segment(start: (0, 20), end: (10, 20))",
+      "  }",
       "}",
+      "group GSet = G::*",
       "layout L {",
-      "  place G(at: (0, 0))",
+      "  place GSet(at: (0, 0))",
       "}",
       "svg S(layout: L, layers: [finished], margin: 0)"
     ]);
@@ -1033,8 +1069,8 @@ describe("SAY-64 output core", () => {
     const plan = buildOutputPlan({ compiledDocument: doc, output: doc.document.svgOutputs[0], evaluation });
 
     expect(plan.drawables.map((drawable) => drawable.name)).toEqual(["Cut"]);
-    expect(evaluation.effectiveEnabledElementIds).not.toContain(doc.document.elements.find((element) => element.name === "Disabled")?.id);
-    expect(evaluation.effectiveVisibleElementIds).not.toContain(doc.document.elements.find((element) => element.name === "Hidden")?.id);
+    expect(evaluation.conditionInactiveElementIds).toContain(doc.document.elements.find((element) => element.name === "Disabled")?.id);
+    expect(evaluation.effectiveVisibleElementIds).toContain(doc.document.elements.find((element) => element.name === "Hidden")?.id);
   });
 
   it("allows proven unrelated excluded failures and keeps selected failures blocking", () => {
@@ -1042,12 +1078,13 @@ describe("SAY-64 output core", () => {
       "nui 1",
       "layer finished",
       "layer draft",
-      "group G {",
+      "namespace G {",
       "  line Cut in finished = segment(start: (0, 0), end: (10, 0))",
       "  text Invalid in draft = label(text: \"invalid\", anchor: (500, 500), size: 0)",
       "}",
+      "group GSet = G::*",
       "layout L {",
-      "  place G(at: (0, 0))",
+      "  place GSet(at: (0, 0))",
       "}",
       "svg Finished(layout: L, layers: [finished], margin: 0)",
       "svg Draft(layout: L, layers: [draft], margin: 0)"
@@ -1066,12 +1103,13 @@ describe("SAY-64 output core", () => {
       "nui 1",
       "layer finished",
       "layer draft",
-      "group G {",
+      "namespace G {",
       "  point DraftPoint in draft = coordinate(x: 0, y: 0)",
       "  line Cut in finished = segment(start: DraftPoint, end: (10, 0))",
       "}",
+      "group GSet = G::*",
       "layout L {",
-      "  place G(at: (0, 0))",
+      "  place GSet(at: (0, 0))",
       "}",
       "svg S(layout: L, layers: [finished], margin: 0)"
     ]);
@@ -1120,20 +1158,21 @@ describe("SAY-64 output core", () => {
     malformed.document.elements.find((element) => element.name === "AB")!.parentGroupId = "missing-parent";
     expect(() => buildOutputPlan({ compiledDocument: malformed, output: output(malformed, "S"), evaluation: evaluationFor(malformed) })).toThrow("unresolved parent ownership");
 
-    doc.document.layouts[0]!.placements[0]!.groupId = "missing-group";
-    expect(() => buildOutputPlan({ compiledDocument: doc, output: output(doc, "S"), evaluation: base })).toThrow("unresolved group ownership");
+    doc.document.layouts[0]!.placements[0]!.geometrySetTarget!.statementId = "missing-set";
+    expect(() => buildOutputPlan({ compiledDocument: doc, output: output(doc, "S"), evaluation: base })).toThrow("unresolved Group selection");
   });
 
   it("uses mirror, scale, rotation, and translation in a stable transform order", () => {
     const doc = sourceFor([
       "nui 1",
-      "group G {",
+      "namespace G {",
       "  point A = coordinate(x: 0, y: 0)",
       "  point B = coordinate(x: 10, y: 0)",
       "  line AB = segment(start: A, end: B)",
       "}",
+      "group GSet = G::*",
       "layout L(scale: 2) {",
-      "  place G(origin: G::A, at: (10, 20), angle: 90, mirror: true)",
+      "  place GSet(origin: G::A, at: (10, 20), angle: 90, mirror: true)",
       "}",
       "svg S(layout: L, layers: [default], margin: 0)"
     ]);
@@ -1150,12 +1189,13 @@ describe("SAY-64 output core", () => {
       "nui 1",
       "layer final",
       "layer construction",
-      "group G {",
-      "  line Base in construction = segment(start: (2, 3), end: (12, 3), visible: false)",
+      "namespace G {",
+      "  const Base: path = segment(start: (2, 3), end: (12, 3))",
       "  transformCopy C in final(startPoint: (0, 0), endPoint: (0, 20), parts: [main: Base, guide in construction: Base])",
       "}",
+      "group GSet = G::*",
       "layout L {",
-      "  place G(at: (30, 40))",
+      "  place GSet(at: (30, 40))",
       "}",
       "svg S(layout: L, layers: [final])",
       "print P(layout: L, layers: [construction], paper: a4, overlap: 0)"
@@ -1170,7 +1210,7 @@ describe("SAY-64 output core", () => {
   it("emits supported final geometry from alternate and derived constructions", () => {
     const doc = sourceFor([
       "nui 1",
-      "group G {",
+      "namespace G {",
       "  point A = coordinate(x: 0, y: 0)",
       "  point B = coordinate(x: 10, y: 0)",
       "  point C = coordinate(x: 5, y: 5)",
@@ -1178,8 +1218,9 @@ describe("SAY-64 output core", () => {
       "  arc Through = through(point1: A, point2: B, point3: C, start: 0, end: 180)",
       "  transformCopy Copies_Copy(startPoint: A, endPoint: B, scale: 1, angleDeg: 0, mirrorX: false, parts: [Copy: Polar])",
       "}",
+      "group GSet = G::*",
       "layout L {",
-      "  place G(at: (0, 0))",
+      "  place GSet(at: (0, 0))",
       "}",
       "svg S(layout: L, layers: [default])"
     ]);
@@ -1193,11 +1234,12 @@ describe("SAY-64 output core", () => {
   it("emits a positive direct arc as output geometry", () => {
     const doc = sourceFor([
       "nui 1",
-      "group G {",
+      "namespace G {",
       "  arc A = arc(center: (0, 0), radius: 12, start: 30, end: 150)",
       "}",
+      "group GSet = G::*",
       "layout L {",
-      "  place G(at: (0, 0))",
+      "  place GSet(at: (0, 0))",
       "}",
       "svg S(layout: L, layers: [default])"
     ]);
@@ -1211,11 +1253,12 @@ describe("SAY-64 output core", () => {
   it("emits a polyline as one ordered output drawable", () => {
     const doc = sourceFor([
       "nui 1",
-      "group G {",
+      "namespace G {",
       "  line Outline = polyline(points: [(0, 0), (10, 0), (10, 10)], closed: true)",
       "}",
+      "group GSet = G::*",
       "layout L {",
-      "  place G(at: (0, 0))",
+      "  place GSet(at: (0, 0))",
       "}",
       "svg S(layout: L, layers: [default])"
     ]);
@@ -1236,13 +1279,14 @@ describe("SAY-64 output core", () => {
       "  fill: #123456,",
       "  fillOpacity: 0.25,",
       "}",
-      "group G {",
+      "namespace G {",
       "  line Outline [Fill] = polyline(points: [(0, 0), (10, 0), (10, 10)], closed: true)",
       "  line Open [Fill] = polyline(points: [(20, 0), (30, 0), (20, 0)], closed: false)",
       "  line StrokeOnly [Fill] = segment(start: (40, 0), end: (50, 0))",
       "}",
+      "group GSet = G::*",
       "layout L {",
-      "  place G(at: (100, 20), scale: 2, angle: 90, mirror: true)",
+      "  place GSet(at: (100, 20), scale: 2, angle: 90, mirror: true)",
       "}",
       "svg S(layout: L, layers: [default], margin: 0)"
     ]);
@@ -1270,7 +1314,7 @@ describe("SAY-64 output core", () => {
   it("carries fill on closed joined and offset paths and suppresses it for self-intersection", () => {
     const doc = sourceFor([
       "nui 1",
-      "group G {",
+      "namespace G {",
       "  line Base = polyline(points: [(0, 0), (10, 0), (10, 10), (0, 10)], closed: true)",
       "  line Offset = offset(sources: [Base], distance: 1, side: @left, closed: true, suppressTrimWarnings: false)",
       "  line A = segment(start: (20, 0), end: (30, 10))",
@@ -1279,8 +1323,9 @@ describe("SAY-64 output core", () => {
       "  line D = segment(start: (30, 0), end: (20, 0))",
       "  line Crossing = join(paths: [A, B, C, D], closed: true)",
       "}",
+      "group GSet = G::*",
       "layout L {",
-      "  place G(at: (0, 0))",
+      "  place GSet(at: (0, 0))",
       "}",
       "svg S(layout: L, layers: [default], margin: 0)"
     ]);
@@ -1302,16 +1347,17 @@ describe("SAY-64 output core", () => {
   it("supports nested targets and repeated independent placements", () => {
     const doc = sourceFor([
       "nui 1",
-      "group Outer {",
-      "  group Inner {",
+      "namespace Outer {",
+      "  namespace Inner {",
       "    point A = coordinate(x: 0, y: 0)",
       "    point B = coordinate(x: 10, y: 0)",
       "    line AB = segment(start: A, end: B)",
       "  }",
+      "  group InnerSet = Inner::*",
       "}",
       "layout L {",
-      "  place Outer::Inner(at: (0, 0))",
-      "  place Outer::Inner(at: (100, 0))",
+      "  place Outer::InnerSet(at: (0, 0))",
+      "  place Outer::InnerSet(at: (100, 0))",
       "}",
       "svg S(layout: L, layers: [default])"
     ]);
@@ -1325,11 +1371,12 @@ describe("SAY-64 output core", () => {
     const doc = sourceFor([
       "nui 1",
       "const unit: number = 2",
-      "group G {",
+      "namespace G {",
       "  line AB = segment(start: (0, 0), end: (10, 0))",
       "}",
+      "group GSet = G::*",
       "layout L(scale: unit) {",
-      "  place G(at: (unit, unit), scale: unit)",
+      "  place GSet(at: (unit, unit), scale: unit)",
       "}",
       "svg S(layout: L, layers: [default], margin: unit)"
     ]);
@@ -1343,15 +1390,16 @@ describe("SAY-64 output core", () => {
       "nui 1",
       "const negative: number = -90",
       "const over: number = 450",
-      "group G {",
+      "namespace G {",
       "  point A = coordinate(x: 0, y: 0)",
       "  point B = coordinate(x: 10, y: 0)",
       "  line AB = segment(start: A, end: B)",
       "  text Label = label(text: \"AB\", anchor: A, size: 3)",
       "}",
+      "group GSet = G::*",
       "layout L {",
-      "  place G(at: (0, 0), angle: negative)",
-      "  place G(at: (20, 0), angle: over)",
+      "  place GSet(at: (0, 0), angle: negative)",
+      "  place GSet(at: (20, 0), angle: over)",
       "}",
       "svg S(layout: L, layers: [default])"
     ]);
@@ -1386,23 +1434,22 @@ describe("SAY-64 output core", () => {
       "style Plain {",
       "  width: 1px,",
       "}",
-      "style Hidden {",
-      "  visible: false,",
-      "}",
-      "group G {",
-      "  line A [Hidden] = segment(start: (0, 0), end: (10, 0))",
-      "  line B [Hidden] = segment(start: (10, 0), end: (10, 10))",
-      "  line C [Hidden] = segment(start: (10, 10), end: (0, 10))",
-      "  line D [Hidden] = segment(start: (0, 10), end: (0, 0))",
+      "layer hidden",
+      "namespace G {",
+      "  line A in hidden = segment(start: (0, 0), end: (10, 0))",
+      "  line B in hidden = segment(start: (10, 0), end: (10, 10))",
+      "  line C in hidden = segment(start: (10, 10), end: (0, 10))",
+      "  line D in hidden = segment(start: (0, 10), end: (0, 0))",
       "  line Joined [Pattern] = join(paths: [A, B, C, D], closed: true)",
       "  line Poly [Pattern] = polyline(points: [(20, 0), (30, 0), (30, 10)], closed: true)",
-      "  line Base [Hidden] = polyline(points: [(40, 0), (50, 0), (50, 10)], closed: true)",
+      "  line Base in hidden = polyline(points: [(40, 0), (50, 0), (50, 10)], closed: true)",
       "  line Offset [Pattern] = offset(sources: [Base], distance: 1, side: @right, closed: true, suppressTrimWarnings: false)",
       "  line Open [Pattern] = polyline(points: [(60, 0), (70, 0), (70, 10)], closed: false)",
       "  line StrokeOnly [Plain] = segment(start: (80, 0), end: (90, 0))",
       "}",
+      "group GSet = G::*",
       "layout L {",
-      "  place G(at: (0, 0))",
+      "  place GSet(at: (0, 0))",
       "}",
       "svg S(layout: L, layers: [default], margin: 0)"
     ]);
@@ -1481,14 +1528,15 @@ describe("SAY-64 output core", () => {
   it.each([0, -1])("fails Output closed for Text geometry with a non-positive font size (%s)", (fontSize) => {
     const doc = sourceFor([
       "nui 1",
-      "group G {",
+      "namespace G {",
       "  point A = coordinate(x: 0, y: 0)",
       "  point B = coordinate(x: 10, y: 0)",
       "  line AB = segment(start: A, end: B)",
       `  text Invalid = label(text: "invalid", anchor: A, size: ${fontSize})`,
       "}",
+      "group GSet = G::*",
       "layout L {",
-      "  place G(at: (0, 0))",
+      "  place GSet(at: (0, 0))",
       "}",
       "svg S(layout: L, layers: [default], margin: 0)"
     ]);
@@ -1512,15 +1560,16 @@ describe("SAY-64 output core", () => {
       "style Styled {",
       "  width: 1px,",
       "}",
-      "group G {",
+      "namespace G {",
       "  point A = coordinate(x: 0, y: 0)",
       "  point B = coordinate(x: 10, y: 0)",
       "  line AB [Styled] = segment(start: A, end: B)",
       "}",
+      "group GSet = G::*",
       "layout L {",
-      "  place G(at: (0, 0), scale: 0.5)",
-      "  place G(at: (0, 20), scale: 1)",
-      "  place G(at: (0, 40), scale: 2)",
+      "  place GSet(at: (0, 0), scale: 0.5)",
+      "  place GSet(at: (0, 20), scale: 1)",
+      "  place GSet(at: (0, 40), scale: 2)",
       "}",
       "svg S(layout: L, layers: [default])"
     ]);
@@ -1564,11 +1613,12 @@ describe("SAY-64 output core", () => {
   it("starts print pagination at the fixed usable origin and counts positive extents", () => {
     const doc = sourceFor([
       "nui 1",
-      "group G {",
+      "namespace G {",
       "  line Remote = segment(start: (500, 50), end: (1000, 50))",
       "}",
+      "group GSet = G::*",
       "layout L {",
-      "  place G(at: (0, 0))",
+      "  place GSet(at: (0, 0))",
       "}",
       "print P(layout: L, layers: [default], paper: a4, orientation: portrait, overlap: 10)"
     ]);
@@ -1598,11 +1648,12 @@ describe("SAY-64 output core", () => {
     for (const testCase of cases) {
       const doc = sourceFor([
         "nui 1",
-        "group G {",
+        "namespace G {",
         "  line Large = segment(start: (0, 0), end: (650, 500))",
         "}",
+        "group GSet = G::*",
         "layout L {",
-        "  place G(at: (0, 0))",
+        "  place GSet(at: (0, 0))",
         "}",
         `print P(layout: L, layers: [default], paper: ${testCase.paper}, orientation: ${testCase.orientation}, overlap: 10)`
       ]);
@@ -1652,11 +1703,12 @@ describe("SAY-64 output core", () => {
   it("emits unique matching labels, resolved centers, and rotated shrink-to-fit guides", () => {
     const doc = sourceFor([
       "nui 1",
-      "group G {",
+      "namespace G {",
       "  line Large = segment(start: (0, 0), end: (2500, 2500))",
       "}",
+      "group GSet = G::*",
       "layout L {",
-      "  place G(at: (0, 0))",
+      "  place GSet(at: (0, 0))",
       "}",
       "print P(layout: L, layers: [default], paper: a4, overlap: 1)"
     ]);
@@ -1734,11 +1786,12 @@ describe("SAY-64 output core", () => {
     const paperHeightMm = 420;
     const doc = sourceFor([
       "nui 1",
-      "group G {",
+      "namespace G {",
       "  line Large = segment(start: (0, 0), end: (2.3, 500))",
       "}",
+      "group GSet = G::*",
       "layout L {",
-      "  place G(at: (0, 0))",
+      "  place GSet(at: (0, 0))",
       "}",
       `print P(layout: L, layers: [default], paper: a3, orientation: portrait, overlap: ${overlapMm})`
     ]);
@@ -1839,11 +1892,12 @@ describe("SAY-64 output core", () => {
   it("absorbs rotation-scale rounding at exact boundaries without absorbing real crossings", () => {
     const doc = sourceFor([
       "nui 1",
-      "group G {",
+      "namespace G {",
       "  line Exact = segment(start: (0, 0), end: (190, 277))",
       "}",
+      "group GSet = G::*",
       "layout L {",
-      "  place G(at: (0, 0), scale: 1, angle: 360, mirror: false)",
+      "  place GSet(at: (0, 0), scale: 1, angle: 360, mirror: false)",
       "}",
       "print P(layout: L, layers: [default], paper: a4, overlap: 10)"
     ]);
@@ -1892,15 +1946,16 @@ describe("SAY-64 output core", () => {
   it("uses exact curve and composite-path extrema, not control-point or stroke bounds, for pages", () => {
     const doc = sourceFor([
       "nui 1",
-      "group G {",
+      "namespace G {",
       "  curve Overshoot = bezier(start: (0, 0), end: (10, 0), startAngle: 0, startLength: 200, endAngle: 180, endLength: 200)",
       "  line Composite = polyline(points: [(180, 0), (190, 10)], closed: false)",
       "  arc Quarter = arc(center: (20, 20), radius: 5, start: 0, end: 90, direction: @counterclockwise)",
       "  point A = coordinate(x: 30, y: 30)",
       "  text Label = label(text: \"P\", anchor: A, size: 10)",
       "}",
+      "group GSet = G::*",
       "layout L {",
-      "  place G(at: (0, 0))",
+      "  place GSet(at: (0, 0))",
       "}",
       "print P(layout: L, layers: [default], paper: a4, overlap: 10)"
     ]);
@@ -1925,12 +1980,13 @@ describe("SAY-64 output core", () => {
   it("counts the final transformed drawables from every selected placement", () => {
     const doc = sourceFor([
       "nui 1",
-      "group G {",
+      "namespace G {",
       "  line L = segment(start: (0, 0), end: (10, 0))",
       "}",
+      "group GSet = G::*",
       "layout Sheet {",
-      "  place G(at: (180, 0), scale: 2, angle: 90, mirror: true)",
-      "  place G(at: (0, 554), scale: 2, angle: 0, mirror: true)",
+      "  place GSet(at: (180, 0), scale: 2, angle: 90, mirror: true)",
+      "  place GSet(at: (0, 554), scale: 2, angle: 0, mirror: true)",
       "}",
       "print P(layout: Sheet, layers: [default], paper: a4, overlap: 10)"
     ]);
@@ -2003,10 +2059,11 @@ describe("SAY-64 output core", () => {
 
     const emptyDoc = sourceFor([
       "nui 1",
-      "group Empty {",
+      "namespace Empty {",
       "}",
+      "group EmptySet = Empty::*",
       "layout L {",
-      "  place Empty(at: (0, 0))",
+      "  place EmptySet(at: (0, 0))",
       "}",
       "print P(layout: L, layers: [default], paper: a4, overlap: 10)"
     ]);
@@ -2109,10 +2166,11 @@ describe("SAY-64 output core", () => {
   it("#2416 warns for background overflow without adding print pages", () => {
     const source = (paint: string) => [
       "nui 1", "style Back {", `  background: ${paint},`, "}",
-      "group G {",
+      "namespace G {",
       '  text T[Back] = label(text: "P", anchor: (-9, 20), size: 8)',
       "}",
-      "layout L {", "  place G(at: (0, 0))", "}",
+      "group GSet = G::*",
+      "layout L {", "  place GSet(at: (0, 0))", "}",
       "print P(layout: L, layers: [default], paper: a4, overlap: 10)",
       "svg S(layout: L, layers: [default], margin: 0)"
     ];
@@ -2133,12 +2191,13 @@ describe("SAY-64 output core", () => {
     const makeTextPlan = (anchorX: number) => {
       const doc = sourceFor([
         "nui 1",
-        "group G {",
+        "namespace G {",
         `  point A = coordinate(x: ${anchorX}, y: 20)`,
         "  text Label = label(text: \"P\", anchor: A, size: 10)",
         "}",
+        "group GSet = G::*",
         "layout L {",
-        "  place G(at: (0, 0))",
+        "  place GSet(at: (0, 0))",
         "}",
         "print P(layout: L, layers: [default], paper: a4, overlap: 10)"
       ]);
@@ -2162,12 +2221,13 @@ describe("SAY-64 output core", () => {
       "nui 1",
       "layer selected",
       "layer ignored",
-      "group G {",
+      "namespace G {",
       "  line Good in selected = segment(start: (1, 1), end: (20, 20))",
       "  line OffSheet in ignored = segment(start: (-30, -30), end: (-20, -20))",
       "}",
+      "group GSet = G::*",
       "layout L {",
-      "  place G(at: (0, 0))",
+      "  place GSet(at: (0, 0))",
       "}",
       "print P(layout: L, layers: [selected], paper: a4, overlap: 10)"
     ]);
@@ -2191,11 +2251,12 @@ describe("SAY-64 output core", () => {
   it("emits no joining guides or labels when physical overlap is zero", () => {
     const doc = sourceFor([
       "nui 1",
-      "group G {",
+      "namespace G {",
       "  line Large = segment(start: (0, 0), end: (500, 500))",
       "}",
+      "group GSet = G::*",
       "layout L {",
-      "  place G(at: (0, 0))",
+      "  place GSet(at: (0, 0))",
       "}",
       "print P(layout: L, layers: [default], paper: a4, overlap: 0)"
     ]);
@@ -2225,11 +2286,12 @@ describe("SAY-64 output core", () => {
   it("uses one baseline-anchor text layout for Latin, Japanese, multiline, rotation, and mirroring", () => {
     const doc = sourceFor([
       "nui 1",
-      "group G {",
+      "namespace G {",
       "  text Label = label(text: \"AB\\n日本\", anchor: (0, 0), size: 4)",
       "}",
+      "group GSet = G::*",
       "layout L {",
-      "  place G(at: (0, 0), angle: 30, mirror: true)",
+      "  place GSet(at: (0, 0), angle: 30, mirror: true)",
       "}",
       "svg S(layout: L, layers: [default], margin: 0)"
     ]);
@@ -2269,11 +2331,12 @@ it.each([
 ])("#1823 pads nonempty SVG rows only, before authored margin ($suffix)", ({ suffix, rawMinY, protectedMinY }) => {
   const doc = sourceFor([
     "nui 1",
-    "group G {",
+    "namespace G {",
     `  text Broad = label(text: "WWWWWWWWWW${suffix}", anchor: (20, 30), size: 5)`,
     "}",
+    "group GSet = G::*",
     "layout L {",
-    "  place G(at: (0, 0))",
+    "  place GSet(at: (0, 0))",
     "}",
     "svg S(layout: L, layers: [default], margin: 0)",
     "svg Padded(layout: L, layers: [default], margin: 3)",
@@ -2301,12 +2364,13 @@ it.each([
 describe("Issue 1766 ordinary-then-mirrored placement plans", () => {
   const numericPlacementDocument = (angle: number) => sourceFor([
     "nui 1",
-    "group Pattern {",
+    "namespace Pattern {",
     "  point Origin = coordinate(x: 2, y: 3)",
     "  line Probe = segment(start: (7, 6), end: (8, 9))",
     "}",
+    "group PatternSet = Pattern::*",
     "layout L {",
-    `  place Pattern(origin: Pattern::Origin, at: (40, 226), scale: 2, angle: ${angle}, mirror: both)`,
+    `  place PatternSet(origin: Pattern::Origin, at: (40, 226), scale: 2, angle: ${angle}, mirror: both)`,
     "}",
     "svg S(layout: L, layers: [default], margin: 0)"
   ]);
@@ -2348,23 +2412,21 @@ describe("Issue 1766 ordinary-then-mirrored placement plans", () => {
       "  fill: #abcdef,",
       "  fillOpacity: 0.5,",
       "}",
-      "style Hidden {",
-      "  visible: false,",
-      "}",
+      "layer hidden",
       "layer chosen",
       "layer ignored",
       "module ImportedPanel() {",
       "  line ImportedSeam = segment(start: (11, 3), end: (16, 9))",
       "  text ImportedCaption = label(text: \"Imported\", anchor: (12, 7), size: 3)",
       "}",
-      "group Pattern in chosen {",
+      "namespace Pattern {",
       "  point Origin = coordinate(x: 2, y: 3)",
       "  line Main = segment(start: (7, 6), end: (8, 9))",
       "  curve Bezier = bezier(start: (7, 6), end: (17, 6), startAngle: 90, startLength: 2, endAngle: 180, endLength: 3)",
       "  arc Sweep = arc(center: (12, 10), radius: 4, start: 15, end: 105, direction: @counterclockwise)",
       "  line Composite = polyline(points: [(7, 6), (12, 13), (17, 6)], closed: false)",
       "  line FilledOutline [Filled] = polyline(points: [(7, 6), (17, 6), (17, 16), (7, 16)], closed: true)",
-      "  line HiddenLine [Hidden] = segment(start: (100, 100), end: (110, 100))",
+      "  line HiddenLine in hidden = segment(start: (100, 100), end: (110, 100))",
       "  line IgnoredLine in ignored = segment(start: (200, 200), end: (210, 200))",
       "  line MirrorBase = segment(start: (7, 10), end: (15, 10))",
       "  line MirrorPreview = mirrorCopy(axis1: (0, 0), axis2: (0, 20), baseLines: [MirrorBase])",
@@ -2373,12 +2435,16 @@ describe("Issue 1766 ordinary-then-mirrored placement plans", () => {
       "  text Multi = label(text: \"胸囲 ABCDEFGHIJKLMN\\nASCII line\", anchor: (8, 9), size: 5)",
       "  instance Imported = ImportedPanel()",
       "}",
+      "group PatternSet = Pattern::*",
+      "apply PatternSet(layer: chosen)",
+      "group Excluded = [Pattern::HiddenLine, Pattern::IgnoredLine]",
+      "apply Excluded(layer: ignored)",
       "layout Both {",
-      "  place Pattern(origin: Pattern::Origin, at: (40, 226), scale: 2, angle: 37, mirror: both)",
+      "  place PatternSet(origin: Pattern::Origin, at: (40, 226), scale: 2, angle: 37, mirror: both)",
       "}",
       "layout Control {",
-      "  place Pattern(origin: Pattern::Origin, at: (40, 226), scale: 2, angle: 37, mirror: false)",
-      "  place Pattern(origin: Pattern::Origin, at: (40, 226), scale: 2, angle: 37, mirror: true)",
+      "  place PatternSet(origin: Pattern::Origin, at: (40, 226), scale: 2, angle: 37, mirror: false)",
+      "  place PatternSet(origin: Pattern::Origin, at: (40, 226), scale: 2, angle: 37, mirror: true)",
       "}"
     ];
     const bothDoc = sourceFor([
@@ -2669,20 +2735,22 @@ describe("#1796 mirrorCopy paint override boundaries", () => {
       "style Zero {",
       "  width: 0px,",
       "}",
-      "group Placed {",
+      "namespace Placed {",
       "  line Ear [Green] = polyline(points: [(2, 3), (6, 3), (6, 7), (2, 7)], closed: true)",
       "  line Accent [Purple] = polyline(points: [(10, 3), (14, 3), (14, 7), (10, 7)], closed: true)",
       "  line Open [Green] = polyline(points: [(20, 3), (26, 3), (26, 7), (20, 3)], closed: false)",
       "  const Value: path = segment(start: (30, 3), end: (34, 3))",
-      "  group Target [ParentBlue] {",
-      "    line Natural = mirrorCopy(axis1: (0, 0), axis2: (0, 100), baseLines: [Ear, Accent, Open, Value])",
+      "  namespace Target {",
+      "    line Natural = mirrorCopy(axis1: (0, 0), axis2: (0, 100), baseLines: [Ear, Accent, Open])",
+      "    line NaturalValue [ParentBlue] = mirrorCopy(axis1: (0, 0), axis2: (0, 100), baseLines: [Value])",
       "    line Colored [ColorOnly] = mirrorCopy(axis1: (0, 0), axis2: (0, 100), baseLines: [Ear])",
       "    line Cleared [Clear] = mirrorCopy(axis1: (0, 0), axis2: (0, 100), baseLines: [Ear])",
       "    line NoStroke [Zero] = mirrorCopy(axis1: (0, 0), axis2: (0, 100), baseLines: [Ear])",
       "  }",
       "}",
+      "group PlacedSet = Placed::*",
       "layout Sheet {",
-      "  place Placed(at: (0, 0))",
+      "  place PlacedSet(at: (0, 0))",
       "}",
       "svg Vector(layout: Sheet, layers: [default], margin: 0)"
     ]);
@@ -2692,14 +2760,14 @@ describe("#1796 mirrorCopy paint override boundaries", () => {
     const greenFill = { colorHex: "#238946", opacity: 0.4 };
     const greenStroke = { colorHex: "#186031", style: "dashed", widthMm: 3 * PX_TO_MM };
     const matching = (name: string) => plan.drawables.filter(drawable => drawable.name === name);
-    expect(matching("Natural")).toMatchObject([
+    expect([...matching("Natural"), ...matching("NaturalValue")]).toMatchObject([
       { stroke: greenStroke, fill: greenFill },
       { stroke: { widthMm: 0, colorHex: "#42115a" }, fill: { colorHex: "#b730bb", opacity: 0.7 } },
       { stroke: greenStroke },
       { stroke: { widthMm: 8 * PX_TO_MM, colorHex: "#0022ff" } }
     ]);
     expect(matching("Natural")[2]).not.toHaveProperty("fill");
-    expect(matching("Natural")[3]).not.toHaveProperty("fill");
+    expect(matching("NaturalValue")[0]).not.toHaveProperty("fill");
     expect(matching("Colored")).toMatchObject([{ stroke: { ...greenStroke, colorHex: "#ff1100" }, fill: greenFill }]);
     expect(matching("Cleared")).toMatchObject([{ stroke: greenStroke }]);
     expect(matching("Cleared")[0]).not.toHaveProperty("fill");
@@ -2724,12 +2792,13 @@ describe("#1801 shared Style constants in the production output plan", () => {
       "  width: 3px,",
       "}",
       "const Opacity: number = 0.4",
-      "group Placed {",
+      "namespace Placed {",
       "  line Ear [Filled] = polyline(points: [(20, 20), (30, 20), (30, 30), (20, 30)], closed: true)",
       "  line Eye [Ink] = segment(start: (10, 20), end: (15, 20))",
       "}",
+      "group PlacedSet = Placed::*",
       "layout L {",
-      "  place Placed(at: (0, 0))",
+      "  place PlacedSet(at: (0, 0))",
       "}",
       "svg S(layout: L, layers: [default], margin: 0)",
       "print P(layout: L, layers: [default], paper: a4, overlap: 0)"

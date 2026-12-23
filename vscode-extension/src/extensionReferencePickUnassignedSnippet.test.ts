@@ -15,7 +15,7 @@ const requireExecutable = (compiled: CompiledDslDocument) => {
 const polarScenario = (name: string, construction = "polar", args = "start: <?>, angle: 0, length: 10") => [
   "nui 1", "module Shape() {",
   "  point top = coordinate(x:0,y:10)", "  point bottom = coordinate(x:0,y:0)",
-  "  point Before = coordinate(x:31,y:32)", "  group highlight {",
+  "  point Before = coordinate(x:31,y:32)", "  namespace highlight {",
   "    point point = between(start: top, end: bottom, ratio: 0.6)",
   `    line ${name} = ${construction}(${args})`, "    point Tail = coordinate(x:21,y:22)",
   "  }", "}", "example {", "  instance Demo = Shape()", "}"
@@ -147,7 +147,7 @@ const independentSnippetGeometry = [
 ];
 type CoupledFixture = "move"|"edge"|"chain"|"reader";
 const scopedSnippet = (snippet: string, mixed = false, sandwich = false, coupled?:CoupledFixture) => [
-  "nui 1", "module Shape() {", "  group Work {",
+  "nui 1", "module Shape() {", "  namespace Work {",
   ...independentSnippetGeometry.map(line => "    " + line), ...(mixed ? ["    line Spare=segment(start:(40,40),end:(50,40))","    move Spare(from:(40,40),to:(40,45))","    point PriorReader=onLine(from:Spare#start,distance:2)","    line AfterSpare=segment(start:(60,60),end:(70,60))"] : []), ...snippet.split("\n").map(line => "    " + line),
   ...(mixed ? coupled==="move" ? ["    line Late=segment(start:(80,80),end:(90,80))",
     "    move [AfterSpare,Late](from:(60,60),to:(60,65))"] : coupled ? [
@@ -323,7 +323,7 @@ const identityScenario = (occupied:boolean, repeated:boolean) => ["nui 1",'impor
   "point A = offset(from:base,dx:-7.123456789321,dy:13.987654321987)",
   "point B = offset(from:A,dx:0,dy:-9.271828182845)",
   "curve Round=bezier(start:A,end:A,startAngle:180,startLength:3.1,endAngle:.startAngle,endLength:.startLength,intermediates:[knot(point:B,angle:0,incoming:.startLength+1,outgoing:.incoming)])",
-  "group G {","point Tip=between(start:A,end:B,ratio:0.6)","line First=polar(start:Tip,angle:160,length:10)","line Second=polar(start:Tip,angle:- First#input#angle,length:10)",
+  "namespace G {","point Tip=between(start:A,end:B,ratio:0.6)","line First=polar(start:Tip,angle:160,length:10)","line Second=polar(start:Tip,angle:- First#input#angle,length:10)",
   "point Cross=intersection(line1:"+(occupied?"Second":"<?>")+",line2:"+(occupied?"First":"<?>")+",index:0)",
   "}","}","example {","point Base=coordinate(x:0,y:0)","instance Demo=Shape(base:Base)",...(repeated?["point Other=coordinate(x:73,y:24)","instance OtherDemo=Shape(base:Other)"]:[]),"instance Neighbor=lib::Mark()","}"].join("\n");
 const knotIdentities=(compiled:CompiledDslDocument)=>{

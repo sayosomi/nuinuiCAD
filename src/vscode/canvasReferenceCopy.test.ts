@@ -1,3 +1,4 @@
+import { projectCanvasLayerPresentation } from "../model/canvasLayerPresentation";
 import { describe, expect, it, vi } from "vitest";
 import * as language from "@nuinuicad/nui-language";
 import { compileDslDocument, createModuleRuntimeContext, parseDslSnapshot, type CompiledDslDocument } from "@nuinuicad/nui-language";
@@ -40,8 +41,10 @@ const setup = (compiled: CompiledDslDocument) => {
     evaluationLimitIndex: undefined
   }));
   expect(evaluation.errors).toEqual([]);
+  const layers=projectCanvasLayerPresentation({compiledDocument:compiled,elements,evaluation,moduleMaterialization:compiled.moduleMaterialization,sourceVisibility:true});
+  const hidden=layers.layers.find(row=>row.name==="HiddenLayer");
   const eligible = canvasPresentationEligibleElementIds({
-    elements, evaluation, showCanvasPoints: true
+    elements, evaluation, showCanvasPoints: true,canvasLayerPresentation:{...layers,hiddenLayerIds:new Set(hidden?[hidden.id]:[])}
   });
   const select = (id: string, stagedAuthoredMembers?: true) => referencePickCandidateForSelectedElement({
     compiled, evaluation, selectedElementId: id, canvasEligibleElementIds: eligible, stagedAuthoredMembers
@@ -53,9 +56,9 @@ describe("#1761 canonical Canvas reference copy leaves", () => {
   it("#2701 proves the whole Group member only for single-copy and preserves the Example-tail binding", () => {
     const prefix = [
       "nui 1", "point Dot = coordinate(x:1,y:2)", "example {",
-      "  group Work {", "    point Dot = coordinate(x:13,y:7)",
-      "    group Deep {", "      point Dot = coordinate(x:27,y:8)", "    }", "  }",
-      "  group Other {", "    point Dot = coordinate(x:45,y:9)", "  }"
+      "  namespace Work {", "    point Dot = coordinate(x:13,y:7)",
+      "    namespace Deep {", "      point Dot = coordinate(x:27,y:8)", "    }", "  }",
+      "  namespace Other {", "    point Dot = coordinate(x:45,y:9)", "  }"
     ].join("\n");
     const compiled = compile(prefix + "\n}", true);
     const { elements, evaluation, eligible } = setup(compiled);
@@ -70,7 +73,7 @@ describe("#1761 canonical Canvas reference copy leaves", () => {
       }), true);
     };
     expect(copy(13, false)).toEqual([]);
-    expect(copy(27, true)).toEqual([]);
+    expect(copy(27, true)).toEqual([expect.objectContaining({sourceText:"Work::Deep::Dot",exampleTailScope:true})]);
     expect(copy(1, true).some(leaf => leaf.exampleTailScope)).toBe(false);
     const work = copy(13, true);
     expect(work).toHaveLength(1);
@@ -157,7 +160,7 @@ describe("#1761 canonical Canvas reference copy leaves", () => {
 
   it("#2649 copies the unique direct path export of the selected example instance", () => {
     const source = [
-      "nui 1", "module Ear(x: number) {", "  group ear {",
+      "nui 1", "module Ear(x: number) {", "  namespace ear {",
       "    curve outline = bezier(start: (0, 0), end: (8, 0), startAngle: 0, startLength: 2, endAngle: 0, endLength: 2)",
       "    transformCopy moved(startPoint: (0, 0), endPoint: (x, 5), parts: [outline: outline, hidden: outline])",
       "  }", "  export { outer: ear::moved.outline }", "}",
@@ -191,7 +194,7 @@ describe("#1761 canonical Canvas reference copy leaves", () => {
 
   it("#2540 proves definition-only paths for direct same-file Example geometry", () => {
     const compiled = compile([
-      "nui 1", "module Face() {", "  group face {", "    group box {",
+      "nui 1", "module Face() {", "  namespace face {", "    namespace box {",
       "      point left_top = coordinate(x: 10, y: 12)",
       "      line lip = segment(start: left_top, end: (13, 12))",
       "      path edge = from(source: lip)",
@@ -212,7 +215,7 @@ describe("#1761 canonical Canvas reference copy leaves", () => {
       const { id, declaration } = runtimeId(name);
       const leaf = canvasModuleDefinitionReferenceCopyLeaf(compiled, id);
       expect(leaf).toMatchObject({ kind: "geometry", sourceText: `face::box::${name}`, moduleDefinitionScope: "Face" });
-      const anchor = namespace.allDeclarations.find(item => item.kind === "group" && item.name === "face")!;
+      const anchor = namespace.allDeclarations.find(item => item.kind === "namespace" && item.name === "face")!;
       const path = language.parseDslReferenceToken(leaf!.sourceText);
       expect(language.resolveAuthoredSourceGeometryDeclaration(namespace, anchor.statementIndex, path)?.statementId)
         .toBe(declaration.statementId);
@@ -228,7 +231,7 @@ describe("#1761 canonical Canvas reference copy leaves", () => {
 
   it("keeps canonical text, one leaf per property and no duplicates", () => {
     const { elements, select } = setup(compile([
-      "nui 1", "point A = coordinate(x: 0, y: 0)", "group Front {",
+      "nui 1", "point A = coordinate(x: 0, y: 0)", "namespace Front {",
       "  line Seam = segment(start: (0, 0), end: (20, 0))", "}"
     ].join("\n"), true));
     const candidate = select(elements.find(element => element.name === "Seam")!.id, true)!;
@@ -254,7 +257,7 @@ describe("#1761 canonical Canvas reference copy leaves", () => {
 
   it("#2320 copies authored references that recompile to the selected geometry", () => {
     const source = [
-      "nui 1", "group Front {",
+      "nui 1", "namespace Front {",
       "  line Seam = segment(start: (2, 3), end: (6, 3))", "}",
       "module Maker(x: number) {",
       "  line Public = segment(start: (x, 0), end: (x + 8, 0))",
@@ -289,8 +292,8 @@ describe("#1761 canonical Canvas reference copy leaves", () => {
       "move E.lower(from: (0, 0), to: (0, 8))",
       "move E.upper(from: (40, 0), to: (40, 12))",
       "curve Curve = bezier(start: (0, 20), end: (20, 20), startAngle: 0, startLength: 5, endAngle: 180, endLength: 5)",
-      "group Outer {",
-      "  group Inner {",
+      "namespace Outer {",
+      "  namespace Inner {",
       "    line Seam = segment(start: (0, 30), end: (40, 30))",
       "  }",
       "}",
@@ -328,14 +331,14 @@ describe("#1761 canonical Canvas reference copy leaves", () => {
         "nui 1",
         'import "./pick_group_lib.nui" as lib',
         "instance Root = lib::M(y: 0)",
-        "group G1 {",
+        "namespace G1 {",
         "  instance I = lib::M(y: 20)",
         "}",
-        "group G2 {",
+        "namespace G2 {",
         "  instance I = lib::M(y: 40)",
         "}",
-        "instance Hidden(visible: false) = lib::M(y: 60)",
-        "instance Disabled(enabled: false) = lib::M(y: 80)"
+        "layer HiddenLayer","instance Hidden = lib::M(y: 60)","group HiddenSet=[Hidden]","apply HiddenSet(layer: HiddenLayer)",
+        "if (false) {","instance Disabled = lib::M(y: 80)","}"
       ].join("\n")
     };
     const library: DependencySavedSourceSnapshot = {
@@ -416,8 +419,8 @@ describe("#1761 canonical Canvas reference copy leaves", () => {
       expect(select(id, true)).toBeNull();
     }
     for (const [declaration, mode] of [
-      ["instance Hidden(visible: false)", "hidden"],
-      ["instance Disabled(enabled: false)", "disabled"]
+      ["instance Hidden", "hidden"],
+      ["instance Disabled", "disabled"]
     ] as const) {
       const instanceId = compilerStatementId(rootArtifact, root.normalizedSource, declaration);
       const pair = [...origins.entries()].find(([, origin]) =>
@@ -427,10 +430,10 @@ describe("#1761 canonical Canvas reference copy leaves", () => {
       expect(eligible.has(id), mode).toBe(false);
       if (mode === "hidden") {
         expect(evaluation.computedGeometry.has(id)).toBe(true);
-        expect(evaluation.effectiveVisibleElementIds?.has(id)).toBe(false);
-      } else expect(evaluation.effectiveEnabledElementIds?.has(id)).toBe(false);
+        expect(evaluation.effectiveVisibleElementIds?.has(id)).toBe(true);
+      } else expect(evaluation.computedGeometry.has(id)).toBe(false);
       expect(select(id, true), mode).toBeNull();
-      expect(referencePickCandidateForSelectedElement({
+      if(mode==="disabled") expect(referencePickCandidateForSelectedElement({
         compiled, evaluation, selectedElementId: id, canvasEligibleElementIds: new Set([id]), stagedAuthoredMembers: true
       }), mode).toBeNull();
     }
@@ -441,7 +444,7 @@ describe("#1797 generated Canvas reference leaves", () => {
   it.each([0, 29])("#2102 publishes at most one root lookup per template for range 0..%i", max => {
     const compiled = compile([
       "nui 1",
-      "group Front {",
+      "namespace Front {",
       `  for i in range(min: 0, max: ${max}, step: 1) {`,
       "    line Seam = segment(start: (i, 0), end: (i, 10))",
       "    point Mark = coordinate(x: i, y: 20)", "  }", "}",
@@ -456,7 +459,7 @@ describe("#1797 generated Canvas reference leaves", () => {
     try {
       const roots = generatedCanvasReferenceRoots(compiled);
       expect([...roots.keys()]).toEqual([seam.id, mark.id]);
-      expect(resolve.mock.calls.map(call => call[3]).sort()).toEqual(["Mark", "Seam"]);
+      expect(resolve.mock.calls.map(call => call[3]).sort()).toEqual(["Front::Mark", "Front::Seam"]);
       for (const [id, proof] of eligible) {
         const geometry = evaluation.computedGeometry.get(id);
         const x = geometry?.kind === "line" ? geometry.start.x : geometry?.kind === "point" ? geometry.x : undefined;

@@ -224,6 +224,92 @@ Definition, References, Rename, Completion, source stepping, and related languag
 features reuse these compiler-resolved identities instead of introducing
 host-specific parsers or resolvers.
 
+The workspace declaration-facts query joins the current graph's source-owner
+proof with the canonical lexical scope index. A declaration's scope chain is
+not its materialized runtime ancestry: distinct Module instances can have the
+same qualified declaration and different runtime IDs. Runtime containment
+queries live in Language Core's `model/containers.ts`; actual Module and
+control occurrences use runtime relationships, while geometry-set selection
+is computed from lexical declarations and exact occurrence provenance. Layer
+projection, attributes and placement consume the resulting identities.
+Container membership alone is not a proof that geometry evaluated or is
+visible, nor that it is included in a formal output.
+
+The single public nui1 grammar uses source-only namespaces without a geometry
+or runtime container identity. The lexical index resolves relative names and
+definition-root paths identically at any static namespace depth. The saved graph
+uses one exact-source artifact cache identity, and no alternate public interpretation.
+Source operations preserve that exact interpretation in canonical text
+reconciliation, fatal revisions, saved-graph candidates, and private
+measurement/Pick projections. Named scope paths and static lexical owners are
+shared facts: a namespace does not need a drawable or runtime parent to be
+a valid source owner. Completion, reference spelling, Step Value, ordinary
+move and coordinate/const conversion, and Pick consume those facts with their
+existing operation-specific source-range, dependency, and runtime proofs.
+A namespace-only move or const conversion may not implicitly change the
+ordered membership of a source-only drawable set. Fresh candidate compilation
+checks stable member identities and their selector/composition provenance, not
+equal names or coordinates. Static namespace ownership is independent of runtime parent depth.
+
+The same source interpretation reaches the registered Canvas and Output
+Preview Source replacement path. Canonical edits, history fallback, and graph-backed
+Source editing retain exact source ownership rather than guessing from displayed shapes.
+Outline and candidate trees use lexical declaration/scope identities, while
+Canvas overlap captions use the actual declared receiver and materialized
+instance path. Those captions are display-only: they neither admit private
+Module members nor create runtime parents or duplicate set members. Generated
+rows retain the evaluator-owned template and ordinal. Mixed polar drag uses
+the shared static Source owner and exact lexical scope, retaining its existing
+runtime, literal-field and fixed-value proofs independently of nesting depth.
+
+The canonical parser rejects retired authored `enabled`
+and `visible` options before materialization. Diagnostics are owned by the
+authored AST attribute; inheritance and generated parts do not emit duplicates.
+The saved import graph retains an invalid source artifact for exact
+diagnostic location but neither traverses it nor creates a usable public
+binding through a failed edge. Ordinary user-defined variables, members,
+Module arguments, and if/for controls keep their own binding rules. Authoring
+projections omit retired option offers and source Layer visibility writes;
+canonical model edits and high-level Source reconstructions compile their
+candidate with the same interpretation before adoption. A gate's removal
+can be non-equivalent, so neither the parser nor an editor performs
+automatic deletion. Runtime evaluation/visibility facts and Canvas view state are not themselves
+DSL attributes.
+
+Source-only ordered drawable sets are public nui1 declarations.
+`dsl/geometrySetSelection.ts` builds membership from canonical declaration and
+namespace identities, preserving author order and detecting cycles before
+materialization. `dsl/geometrySetRuntimeSelection.ts` joins that plan with the
+same Module export, source-owner, runtime containment and generated-occurrence
+facts used by the compiler and evaluator. A set does not create a namespace,
+drawable or container. Template membership and evaluated drawable occurrence
+membership are separate queries; neither owns visibility or output filtering.
+Attribute application uses this selection through
+`dsl/geometrySetApplyPlan.ts` and `dsl/geometrySetEffectiveAttributes.ts`.
+The effective projection orders direct and apply contributions by
+definition/caller instance and authored position. It keeps direct source
+attributes intact; both evaluator implementations consume the same resolved
+Style contribution order, and Canvas/formal output consume the winning Layer
+identity and its own document/instance path independently of visibility. One
+selection per Group and exact context is reused across applications. Placement
+and editor consumers use these canonical queries rather than interpreting the
+authored selection again.
+The placement compiler distinguishes a source-only set target from a Module
+instance target. The independent origin is resolved
+as a point, not as a member of the selected set. Output dependency roots use
+the template query; SVG, PDF and Output Preview use the exact concrete
+occurrence query and the shared Layer/visibility policy. A generated control
+container has no drawable row; the evaluator attaches its actual template owner
+to a failed invocation. Output uses the reached conditional trace and the forward
+occurrence identity constructor shared with generated Canvas selection, retaining
+executed failures while excluding non-executed branches without interpreting runtime IDs. Source-facing
+placement products are selected by stable statement ID
+(`dsl/dslSourceOutputProducts.ts`), not by array position. Model regeneration
+cannot invent erased set declarations: Source edits preserve their selection.
+Output and Canvas use the same source-derived selections, rather than lexical
+names encoded in runtime parents.
+
+
 ### Typed scalar expressions
 
 Primary:

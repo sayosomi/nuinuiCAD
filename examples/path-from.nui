@@ -13,14 +13,13 @@ line Chord = segment(
   end: B,
 )
 
-curve Source = bezier(
+const Source: path = bezier(
   start: A,
   end: B,
   startAngle: 90,
   startLength: rise,
   endAngle: 90,
   endLength: 30,
-  visible: false,
 )
 
 path Copy = from(

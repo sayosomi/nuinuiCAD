@@ -151,7 +151,7 @@ export const resolveModuleExportEntryTarget = <T, D>(
     }
     const declaration = lookup.declaration;
     if ((!previous && declaration.scopeId !== bodyScopeId) ||
-        (i + 1 < path.length ? declaration.kind !== "group" :
+        (i + 1 < path.length ? declaration.kind !== "group" && declaration.kind !== "namespace" :
           terminalLayer ? declaration.kind !== "layer" || declaration.statement.kind !== "layerDeclaration" :
           !(declaration.kind === "geometry" && declaration.statement.kind === "element" && !declaration.statement.extractPart ||
             (declaration.kind === "typedDeclaration" || declaration.kind === "recordValue") &&
@@ -199,7 +199,7 @@ export const resolveModuleExportTable = <T, D, O = never>(
     let bound: ModuleExportDeclaration | ModuleExportOperand<O>;
     if (entry.optionalMarkerSpan) {
       // Only direct Module child then scopes are eligible. Check the first
-      // name before resolving the RHS, so a second same-named Group cannot
+      // name before resolving the RHS, so a second same-named namespace cannot
       // become invisible just because its point is misspelled or absent.
       const namespace = input.sourceNamespace;
       const groupName = entry.targetSegments[0]?.name;
@@ -211,7 +211,7 @@ export const resolveModuleExportTable = <T, D, O = never>(
       const candidates = groupName ? branches.flatMap(branch =>
         (namespace.declarationsByScopeAndName.get(branch.id)?.get(groupName) ?? []).map(declaration => ({ branch, declaration }))) : [];
       const candidate = candidates.length === 1 ? candidates[0] : undefined;
-      if (entry.targetSegments.length !== 2 || isLayer || entry.shorthand || entry.referenceOperand ||
+      if (entry.targetSegments.length < 2 || isLayer || entry.shorthand || entry.referenceOperand ||
           entry.moduleBodyPath || entry.directConstSpan || direct.length || !candidate || candidate.branch.kind !== "then") {
         invalid = true;
         reportInvalid?.(block.index, entry, direct.length || candidates.length > 1 ? "ambiguous" : "ineligible", 0);
@@ -219,7 +219,7 @@ export const resolveModuleExportTable = <T, D, O = never>(
       }
       const guardIndex = candidate.branch.openingStatementIndex;
       const guardId = guardIndex === null ? undefined : input.stableStatementIdByIndex.get(guardIndex);
-      if (guardIndex === null || !guardId || candidate.declaration.kind !== "group") {
+      if (guardIndex === null || !guardId || candidate.declaration.kind !== "namespace" && candidate.declaration.kind !== "group") {
         invalid = true;
         reportInvalid?.(block.index, entry, "ineligible", 0);
         continue;
@@ -235,7 +235,7 @@ export const resolveModuleExportTable = <T, D, O = never>(
       if (lookup.declarations[0]?.statementId !== candidate.declaration.statementId ||
           target.kind !== "geometry" || target.statement.kind !== "element" || target.statement.category !== "point") {
         invalid = true;
-        reportInvalid?.(block.index, entry, "ineligible", 1);
+        reportInvalid?.(block.index, entry, "ineligible", entry.targetSegments.length-1);
         continue;
       }
       bound = { kind: "declaration", target, declarations: lookup.declarations,

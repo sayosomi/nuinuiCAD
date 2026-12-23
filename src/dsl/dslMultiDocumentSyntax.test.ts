@@ -94,7 +94,7 @@ describe("nui1 multi-document source syntax", () => {
   it("requires import and file re-export declarations to stay at top level", () => {
     const parsed = parseDsl([
       "nui 1",
-      "group G {",
+      "namespace G {",
       "  import \"./common.nui\" as common",
       "  export common::Pocket",
       "}"

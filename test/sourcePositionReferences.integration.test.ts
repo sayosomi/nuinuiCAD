@@ -142,10 +142,12 @@ line Preview = from(source: saved)
 
   it.each([
     {
-      name: "disabled recipes and independent materialized chains",
+      name: "inactive guarded recipes and independent materialized chains",
       source: `line L = segment(start: (0, 0), end: (100, 0))
 const a: line = L
-move L(from: (0, 0), to: (10, 0), enabled: false)
+if (false) {
+  move L(from: (0, 0), to: (10, 0))
+}
 const b: line = L
 extend L#end(to: (120, 0))
 line A = from(source: a)

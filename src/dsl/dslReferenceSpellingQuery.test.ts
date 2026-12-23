@@ -4,11 +4,11 @@ import { queryDslReferenceSpellingEdits } from "@nuinuicad/nui-language";
 
 const fixture = (reference: string) => `nui 1
 point A = coordinate(x: 0, y: 0)
-group Front {
+namespace Front {
   point A = coordinate(x: 2, y: 0)
   point B = coordinate(x: 5, y: 0)
   line AB = segment(start: A, end: B)
-  group Sub {
+  namespace Sub {
     point A = coordinate(x: 3, y: 0)
   }
   line Probe = segment(
@@ -156,9 +156,9 @@ it.each([
   ["AB#end", "::Front::AB#end", "expand", 5],
   ["::Front::Arc#center", "Arc#center", "shorten", 6]
 ] as const)("#2320 changes the lexical head without rewriting the selector %s", (before, after, direction, ownerIndex) => {
-  const normalizedSource = fixture(before).replace("  group Sub {", [
+  const normalizedSource = fixture(before).replace("  namespace Sub {", [
     "  arc Arc = arc(center: (7, 8), radius: 4, start: 0, end: 90, direction: @counterclockwise)",
-    "  group Sub {"
+    "  namespace Sub {"
   ].join("\n"));
   const source = sourceFor(normalizedSource, 31);
   const compileAuthored = (text: string) => compileDslDocument(text, { sourceRevision: 31, stagedRootScalarReferenceRoles: true });

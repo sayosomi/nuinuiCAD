@@ -250,53 +250,41 @@ extend Second.Edge#end(to: (-4, 2))`;
     expect(callAfter.document!.elements.map((element) => element.name)).toEqual(["A", "P", "After"]);
   });
 
-  it("maps outer and inner source containers to runtime parents without changing group semantics", () => {
+  it("keeps outer and inner namespace declarations out of runtime containment", () => {
     const compiled = runtimeNames([
       "nui 1",
       "module M() {",
-      "  group Inner {",
+      "  namespace Inner {",
       "    point P = coordinate(x: 1, y: 2)",
       "  }",
       "}",
-      "group Outer {",
+      "namespace Outer {",
       "  instance A = M()",
       "}"
     ].join("\n"));
     const elements = compiled.document!.elements;
-    const outer = elements.find((element) => element.name === "Outer")!;
+    expect(elements.some(e=>e.name==="Outer"||e.name==="Inner"||e.type==="group")).toBe(false);
     const instance = elements.find((element) => element.name === "A")!;
-    const inner = elements.find((element) => element.name === "Inner")!;
+
     const point = elements.find((element) => element.name === "P")!;
 
-    expect(instance.parentGroupId).toBe(outer.id);
-    expect(inner.parentGroupId).toBe(instance.id);
-    expect(point.parentGroupId).toBe(inner.id);
-    expect(outer.type).toBe("group");
+    expect(instance.parentGroupId).toBeUndefined();
+    expect(point.parentGroupId).toBe(instance.id);
     expect(instance.type).toBe("moduleInstance");
   });
 
-  it("inherits hidden and disabled module instance activity through the generic container path", () => {
-    const compiled = runtimeNames([
-      "nui 1",
-      "module M(state: boolean = true) {",
-      "  point P = coordinate(x: 1, y: 2)",
-      "}",
-      "instance Hidden(visible: false) = M()",
-      "instance Disabled(enabled: false) = M()"
-    ].join("\n"));
-    const elements = compiled.document!.elements;
-    const hidden = elements.find((element) => element.name === "Hidden")!;
-    const hiddenPoint = elements.find((element) => element.name === "P" && element.parentGroupId === hidden.id)!;
-    const disabled = elements.find((element) => element.name === "Disabled")!;
-    const disabledPoint = elements.find((element) => element.name === "P" && element.parentGroupId === disabled.id)!;
-    expect(hidden.visible).toBe(false);
-    expect(disabled.enabled).toBe(false);
-    const result = evaluateCompiled(compiled);
-    expect(result.computedGeometry.has(hiddenPoint.id)).toBe(true);
-    expect(result.effectiveVisibleElementIds).not.toContain(hiddenPoint.id);
-    expect(result.effectiveEnabledElementIds).toContain(hiddenPoint.id);
-    expect(result.computedGeometry.has(disabledPoint.id)).toBe(false);
-    expect(result.effectiveEnabledElementIds).not.toContain(disabledPoint.id);
+  it("uses actual conditional activation instead of retired instance gates",()=>{
+    const compiled=runtimeNames(["nui 1","module M() {","point P=coordinate(x:1,y:2)","}",
+      "instance Active=M()","if (false) {","instance Inactive=M()","}"].join("\n"));
+    const elements=compiled.document!.elements;
+    const active=elements.find(e=>e.name==="Active")!,inactive=elements.find(e=>e.name==="Inactive")!;
+    const activePoint=elements.find(e=>e.name==="P"&&e.parentGroupId===active.id)!;
+    const inactivePoint=elements.find(e=>e.name==="P"&&e.parentGroupId===inactive.id)!;
+    const result=evaluateCompiled(compiled);
+    expect(result.computedGeometry.has(activePoint.id)).toBe(true);
+    expect(result.computedGeometry.has(inactivePoint.id)).toBe(false);
+    expect(result.conditionInactiveElementIds).toContain(inactivePoint.id);
+
   });
 
   it("captures a dependency-reordered Module Base after terminal descendants", () => {
@@ -305,7 +293,7 @@ extend Second.Edge#end(to: (-4, 2))`;
       "module M() {",
       "  line Later = segment(start: First#start, end: (20, 0))",
       "  line First = segment(start: (0, 0), end: (10, 0))",
-      "  line Disabled = segment(start: (0, 0), end: (5, 0), enabled: false)",
+      "  if (false) {", "  line Disabled = segment(start: (0, 0), end: (5, 0))", "  }",
       "}",
       "instance A = M()"
     ].join("\n"));
@@ -330,7 +318,7 @@ extend Second.Edge#end(to: (-4, 2))`;
       "    line Inactive = segment(start: (0, 0), end: (1, 0))",
       "  }",
       "  arc Error = arc(center: (0, 0), radius: 0, start: 0, end: 90)",
-      "  line Disabled = segment(start: (0, 0), end: (5, 0), enabled: false)",
+      "  if (false) {", "  line Disabled = segment(start: (0, 0), end: (5, 0))", "  }",
       "  line Good = segment(start: (0, 0), end: (10, 0))",
       "}",
       "instance A = M()"
@@ -730,7 +718,7 @@ it("#2320 reads the concrete arc choice through #, without widening the drawable
 arc Arc = arc(center: (0, 0), radius: 40, start: 15, end: 155, direction: @clockwise)
 const RootDirection: choice(counterclockwise, clockwise) = Arc#direction
 const IsClockwise: boolean = Arc#direction == @clockwise
-group G {
+namespace G {
   arc Arc = arc(center: (30, 0), radius: 10, start: 15, end: 155, direction: @counterclockwise)
 }
 text ChoiceLabel = label(text: "clockwise=\${IsClockwise}, direct=\${Arc#direction == @clockwise}, radius=\${Arc#length > 0}, group=\${G::Arc#direction == @clockwise}", anchor: none, size: 3)

@@ -311,6 +311,8 @@ pub struct DependencyError {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub(crate) code: Option<Box<str>>,
     pub(crate) element_id: ElementId,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) generated_template_element_id: Option<ElementId>,
     pub(crate) element_name: String,
     pub(crate) missing_dependency_id: ElementId,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -499,6 +501,8 @@ pub(crate) struct EvaluationState {
     pub(crate) instance_base_geometry: HashMap<ElementId, Vec<Value>>,
     pub(crate) errors: Vec<DependencyError>,
     pub(crate) geometry_value_errors: Vec<GeometryValueEvaluationError>,
+    /// Concrete Module paths excluded by an evaluated conditional branch.
+    pub(crate) inactive_geometry_value_instance_paths: Vec<Vec<String>>,
     pub(crate) warnings: Vec<EvaluationWarning>,
 }
 

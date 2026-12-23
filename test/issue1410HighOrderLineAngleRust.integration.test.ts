@@ -106,8 +106,8 @@ describe("Issue #1410 closed high-order lineAngle contract", () => {
       projectDedicatedModuleExportSource(canonicalRegressionSource(cell.source)));
     const diagnostics = compiled.diagnostics.filter(d => d.severity === "error");
     if (cell.expected === "diagnostic" && diagnostics.length) {
-      expect(diagnostics.every(d => d.physicalSpan?.segments.length)).toBe(true);
-      expect(diagnostics.some(d => d.code?.includes("geometry"))).toBe(true);
+      expect(diagnostics.every(d => d.physicalSpan?.segments.length), JSON.stringify(diagnostics)).toBe(true);
+      expect(diagnostics.some(d => d.code?.includes("geometry")), JSON.stringify(diagnostics)).toBe(true);
       return;
     }
     expect(diagnostics, cell.id).toEqual([]);

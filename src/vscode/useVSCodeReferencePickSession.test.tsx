@@ -893,11 +893,11 @@ it.each(["current", "stale", "wrong-range", "no-namespace", "different-compiler"
     const { hitTestReferencePickPoints } = await import("../model/referencePickHitTest");
     const normalizedSource = `nui 1
 point RootPoint = coordinate(x: 0, y: 0)
-group Local {
+namespace Local {
   point NearPoint = coordinate(x: 0, y: 0)
   point Probe = from(source: NearPoint)
 }
-group Far {
+namespace Far {
   point FarPoint = coordinate(x: 0, y: 0)
 }`;
     const source = { normalizedSource, sourceRevision: HOST_REVISION };
@@ -971,7 +971,7 @@ it.each(["pinned", "unproved-pinned", "temporary-extract", "unproved-temporary"]
     const temp = variant === "temporary-extract" || variant === "unproved-temporary";
     const valid = `nui 1
 point Far = coordinate(x: 40, y: 0)
-group Nearby {
+namespace Nearby {
   line Base = segment(start: (0, 0), end: (100, 0))
   point Local = coordinate(x: 40, y: 0)
   ${temp ? "extract E(source: Base, parts: [part: start..end])" : "point Probe = from(source: Local)"}

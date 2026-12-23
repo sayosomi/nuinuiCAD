@@ -1,3 +1,4 @@
+import { projectCanvasLayerPresentation } from "../../src/model/canvasLayerPresentation";
 import { lockedBezierStartLengthCandidateMatches, prepareLockedBezierStartLengthCandidate } from "./lockedBezierStartLengthCandidate";
 import type { LockedBezierStartLengthRequest, LockedBezierStartLengthCancel } from "../../src/vscode/lockedBezierStartLengthProtocol";
 import { showCanvasLayerDeclarationDefinition } from "./canvasLayerDeclarationDefinition";
@@ -600,13 +601,14 @@ const canvasHoverSourceDispatch = (panel: vscode.WebviewPanel, version: number, 
   return { hoverSourceGeneration: owner.source.generation };
 };
 
-const postDocumentText = (
+const dispatchDocumentText = (
   panel: vscode.WebviewPanel,
   sourceText: string,
   documentVersion: number,
   reason: VscodeDocumentChangeReason,
   imageResources?: VscodeCanvasImageResources,
-  hostDocumentUri?: string
+  hostDocumentUri?: string,
+  namespaceTransition?: true
 ): void => {
   const hostDocumentUriForMessage = hostDocumentUri ?? hostDocumentUriByWebviewPanel.get(panel);
   void panel.webview.postMessage({
@@ -614,6 +616,7 @@ const postDocumentText = (
     sourceText,
     documentVersion,
     reason,
+    ...(namespaceTransition ? { namespaceTransition } : {}),
     ...canvasHoverSourceDispatch(panel, documentVersion, sourceText),
     ...(hostDocumentUriForMessage ? { hostDocumentUri: hostDocumentUriForMessage } : {}),
     ...(imageResources ? { imageResources } : {})
@@ -627,12 +630,13 @@ const documentChangeReasonFor = (reason: vscode.TextDocumentChangeReason | undef
       ? "redo"
       : "edit";
 
-const postAuthoritativeDocument = (panel: vscode.WebviewPanel, document: vscode.TextDocument, imageResources?: VscodeCanvasImageResources): void => {
+const dispatchAuthoritativeDocument = (panel: vscode.WebviewPanel, document: vscode.TextDocument, imageResources?: VscodeCanvasImageResources, namespaceTransition?: true): void => {
   const hostDocumentUri = String(canonicalVscodeDocumentId(document.uri));
   hostDocumentUriByWebviewPanel.set(panel, hostDocumentUri);
   const sourceText = document.getText();
   void panel.webview.postMessage({
     type: "replaceTextDocument",
+    ...(namespaceTransition ? { namespaceTransition } : {}),
     sourceText,
     documentVersion: document.version,
     ...canvasHoverSourceDispatch(panel, document.version, sourceText),
@@ -816,6 +820,14 @@ export const activate = (
   activeCanvasThemeGeneration = 0;
   const sessions = new VscodeWebviewSessionRegistry<WebviewSession>();
   const openDocumentAnalysis = sharedOpenDocumentAnalysis ?? createOpenDocumentAnalysisRegistry();
+  // The Host registry owns interpretation for the entire session, including
+  // provisional/fatal Source. The Webview never infers a mode from syntax.
+  const postAuthoritativeDocument = (panel: vscode.WebviewPanel, document: vscode.TextDocument, resources?: VscodeCanvasImageResources) =>
+    dispatchAuthoritativeDocument(panel, document, resources, openDocumentAnalysis.namespaceTransition);
+  const postDocumentText = (panel: vscode.WebviewPanel, sourceText: string, version: number,
+    reason: VscodeDocumentChangeReason, resources?: VscodeCanvasImageResources, uri?: string) =>
+    dispatchDocumentText(panel, sourceText, version, reason, resources, uri, openDocumentAnalysis.namespaceTransition);
+
   if (!sharedOpenDocumentAnalysis) {
     openDocumentAnalysis.start();
     context.subscriptions.push(openDocumentAnalysis);
@@ -5791,7 +5803,14 @@ export const activate = (
             if (stale && document) {
               const eligible = canvasPresentationEligibleElementIds({
                 elements: document.elements,
-                evaluation: stale.result, showCanvasPoints: true
+                evaluation: stale.result, showCanvasPoints: true,
+                canvasLayerPresentation: projectCanvasLayerPresentation({
+                  rootDocumentId: session.hostDocumentUri,
+                  compiledDocument: stale.continuity.oldCompiled,
+                  moduleMaterialization: stale.continuity.oldCompiled.moduleMaterialization,
+                  elements: document.elements, evaluation: stale.result, sourceVisibility: true,
+                  viewOverrides: new Map((session.canvasLayerViewOverrides ?? []).map(row => [row.rowId, row]))
+                })
               });
               const proof = proveStaleCanvasReference({
                 continuity: stale.continuity, elementId: identity.runtimeElementId,

@@ -49,15 +49,14 @@ export const generateDocumentSource = (params: GeneratedDocParams): GeneratedDoc
   }
   if (params.withContinuation) {
     // nui 1の縦型call(未閉`(`による複数物理行statement)を1つ混ぜる。
-    // common state引数を使い、旧Document Paletteには依存しない。
+    // 継続の数値引数を使い、廃止された描画ゲートには依存しない。
     elementLines.push("point PC = coordinate(");
     elementLines.push("  x: 5,");
-    elementLines.push("  y: 5,");
-    elementLines.push("  visible: false");
+    elementLines.push("  y: 5");
     elementLines.push(")");
   }
   for (let index = 0; index < params.groupCount; index += 1) {
-    elementLines.push(`group G${index} {`);
+    elementLines.push(`if (${index} == ${index}) {`);
     elementLines.push(`  point GP${index}a = coordinate(x: ${index}, y: 1)`);
     elementLines.push(`  point GP${index}b = coordinate(x: ${index}, y: 2)`);
     elementLines.push("}");
@@ -79,11 +78,10 @@ export const generateDocumentSource = (params: GeneratedDocParams): GeneratedDoc
   }
   sections.push(elementLines);
 
-  if (params.withLayout && params.groupCount > 0) {
+  if (params.withLayout) {
     // Source outputs are canonicalized after the element section.
     sections.push([
       "layout L0(scale: 1) {",
-      "  place G0(origin: G0, at: (0, 15), angle: 0, mirror: false)",
       "}",
       "print A4(layout: L0, layers: [default], paper: a4, orientation: portrait, overlap: 10)"
     ]);
@@ -240,7 +238,7 @@ export const applyRandomOp = (document: DslDocumentData, op: RandomOp): AppliedO
   // printLayout の配置先グループも「参照されている」扱いにする(消すと
   // モデル自体が dangling になり、パッチではなく生成器の問題になる)。
   for (const layout of document.layouts) {
-    for (const placement of layout.placements) referenced.add(placement.groupId);
+    for (const placement of layout.placements) if(placement.groupId)referenced.add(placement.groupId);
   }
   const named = document.elements.filter((element) => element.name !== "");
   const unreferencedLeaves = document.elements.filter(
@@ -250,32 +248,18 @@ export const applyRandomOp = (document: DslDocumentData, op: RandomOp): AppliedO
       element.name !== "" &&
       referencedElementIds([element]).size === 0
   );
-  const plainGroups = document.elements.filter((element) => element.type === "group");
+  // Named namespace blocks are source-only. The model patch corpus uses
+  // real, then-only evaluation containers; the source-only namespace proof
+  // is tested separately.
+  const plainGroups=document.elements.filter(element=>element.type==="conditionalGroup"&&typeof element.condition==="object"&&element.condition.kind==="expression"&&
+    /^\d+ == \d+$/.test(element.condition.expression));
 
   const fallbackUpdate = (): AppliedOp => {
-    // nui1's canonical if/for headers have no serialized common-attribute
-    // slots. Keep the property generator focused on elements whose activity
-    // can round-trip through the final syntax.
-    const target = pick(document.elements.filter((element) => !["conditionalGroup", "forGroup"].includes(element.type)), op.a);
-    if (!target) return { document, insertedIds: [], description: "noop" };
-    const nextActivity = target.activity === "disabled" ? "visible" : "disabled";
-    return {
-      document: {
-        ...document,
-        elements: document.elements.map((element) =>
-          element.id === target.id
-            ? ({
-              ...element,
-              activity: nextActivity,
-              enabled: nextActivity !== "disabled",
-              visible: nextActivity === "disabled" || nextActivity === "visible"
-            } as CadElement)
-            : element
-        )
-      },
-      insertedIds: [],
-      description: `updateAttr ${target.name || target.id}`
-    };
+    const target=pick(document.elements.filter(element=>element.type==="freePoint"),op.a);
+    if(!target||target.type!=="freePoint")return{document,insertedIds:[],description:"noop"};
+    return {document:{...document,elements:document.elements.map(element=>element.id===target.id?
+      {...element,x:typeof target.x==="number"?target.x+1:op.b%500}:element)},
+      insertedIds:[],description:`update coordinate ${target.name||target.id}`};
   };
 
   switch (op.kind) {
@@ -312,7 +296,7 @@ export const applyRandomOp = (document: DslDocumentData, op: RandomOp): AppliedO
         // グループの先頭子として挿入(連続性を保つ)。
         const groupIndex = document.elements.findIndex((element) => element.id === group.id);
         const elements = [...document.elements];
-        elements.splice(groupIndex + 1, 0, { ...point, parentGroupId: group.id } as CadElement);
+        elements.splice(groupIndex + 1, 0, { ...point, parentGroupId: group.id,conditionalBranch:"then" } as CadElement);
         return {
           document: { ...document, elements },
           insertedIds: [point.id],
@@ -376,7 +360,7 @@ export const applyRandomOp = (document: DslDocumentData, op: RandomOp): AppliedO
         .filter((element) => element.id !== target.id)
         .map((element) =>
           element.parentGroupId === target.id
-            ? ({ ...element, parentGroupId: target.parentGroupId } as CadElement)
+            ? ({ ...element, parentGroupId: target.parentGroupId,conditionalBranch:target.conditionalBranch } as CadElement)
             : element
         );
       return {
@@ -418,7 +402,7 @@ export const applyRandomOp = (document: DslDocumentData, op: RandomOp): AppliedO
       elements.splice(groupIndex + 1, 0, {
         ...target,
         parentGroupId: group.id,
-        conditionalBranch: undefined
+        conditionalBranch: "then"
       } as CadElement);
       const candidate = { ...document, elements };
       if (!isCanonicalDocumentCompilable(candidate)) return fallbackUpdate();

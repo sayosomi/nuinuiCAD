@@ -1,3 +1,4 @@
+import { staticSourceOwnerForStatement } from "./sourceLexicalNamespaceIndex";
 import { scanScalarSourceLiteral } from "../scalars/literalScanner";
 import type { DslPhysicalSpan } from "./logicalStatementSourceMap";
 import { scopeChain } from "../scalars/lexicalScopeIndex";
@@ -102,23 +103,9 @@ export const stylePaintIdentity = (authoredStyleId: string, path: readonly strin
 
 type ColorProperty = import("./dslModifierAuthoring").ModifierColorProperty;
 type RecordPaintFailure = "style-const-invalid-color" | "style-const-not-literal" | "style-const-unresolved";
-const ordinaryRecordPaintScope = (namespace: SourceLexicalNamespaceIndex, index: number) => {
-  const { scopeOfStatement, scopes, rootScopeId } = namespace.scopeIndex;
-  const scopeId = scopeOfStatement.get(index);
-  const scope = scopeId && scopes.get(scopeId);
-  return Boolean(scope && (scope.kind === "root" || (scope.kind === "group" && scope.parentId === rootScopeId)));
-};
-
-const staticModuleCallScope = (namespace: SourceLexicalNamespaceIndex, index: number) => {
-  const { scopeOfStatement, scopes, rootScopeId } = namespace.scopeIndex;
-  let id = scopeOfStatement.get(index);
-  while (id !== rootScopeId) {
-    const scope = id && scopes.get(id);
-    if (!scope || scope.kind !== "group" || !scope.parentId) return false;
-    id = scope.parentId;
-  }
-  return true;
-};
+const ordinaryRecordPaintScope = (namespace:SourceLexicalNamespaceIndex,index:number) =>
+  staticSourceOwnerForStatement(namespace,index)?.boundary.kind==="root";
+const staticModuleCallScope=ordinaryRecordPaintScope;
 
 /** Resolve the actual authored value, not the result of runtime string evaluation.
  * Direct Style and concrete Module paint arguments share this proof. */
@@ -136,7 +123,7 @@ export const resolveRecordStylePaint = (
   const validUse = expected ? staticModuleCallScope(namespace, useIndex) : ordinaryRecordPaintScope(namespace, useIndex);
   if (!validUse || !ordinaryRecordPaintScope(namespace, receiver.statementIndex) ||
       lookup.segments.length !== reference.receiver.path.segments.length ||
-      lookup.segments.slice(0, -1).some(segment => segment.kind !== "group") ||
+      lookup.segments.slice(0, -1).some(segment => segment.kind !== "namespace") ||
       receiver.statement.kind !== "typedDeclaration" || receiver.statement.bindingKind !== "const" ||
       receiver.statement.valueType?.kind !== "record") return fail("style-const-unresolved");
   const records = namespace.recordSemanticAnalysis;

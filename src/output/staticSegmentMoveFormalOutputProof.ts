@@ -1,3 +1,4 @@
+import type { LayoutPlacementTarget } from "@nuinuicad/nui-language";
 import type { LastGoodDslDocument } from "@nuinuicad/nui-language/document";
 import { equalFinite, isolatedOrderReversals, type OrderReversal } from "../geometry/staticSegmentMoveEvidence";
 import type { ElementId, EvaluationResult } from "../types/geometry";
@@ -8,7 +9,7 @@ type FormalOutputSnapshot = {
   evaluation: EvaluationResult;
 };
 
-type PlacementPaintReversal = OrderReversal<ElementId> & { placementIndex: number; groupId: ElementId };
+type PlacementPaintReversal = OrderReversal<ElementId> & { placementIndex: number; target: LayoutPlacementTarget };
 type FormalOutputOrderEvidence = {
   outputName: string;
   outputKind: OutputPlan["kind"];
@@ -66,7 +67,11 @@ export const proveStaticSegmentMoveFormalOutputOrder = (
           return null;
         const crossed = isolatedOrderReversals([...a.keys()], [...b.keys()], moved);
         if (!crossed?.length) return null;
-        reversals.push(...crossed.map(pair => ({ ...pair, placementIndex: i, groupId: place.groupId })));
+        // The metadata proof above already established the exact placement
+        // target, including the source-only collection declaration.
+        const target: LayoutPlacementTarget = place.geometrySetTarget
+          ? { geometrySetTarget: place.geometrySetTarget } : { groupId: place.groupId };
+        reversals.push(...crossed.map(pair => ({ ...pair, placementIndex: i, target })));
       }
       result.push({ outputName: output.outputName, outputKind: output.kind, reversals });
     }

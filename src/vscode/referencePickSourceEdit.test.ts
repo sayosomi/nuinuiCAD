@@ -83,11 +83,11 @@ describe("planVscodeReferencePickSourceEdit", () => {
       "  point Axis = coordinate(x: 0, y: 20)",
       "  line Base = segment(start: O, end: (20, 0))",
       "  point Cut = coordinate(x: 10, y: 0)",
-      "  group face {",
+      "  namespace face {",
       "    line Other = segment(start: (0, 5), end: (20, 5))",
       "    transformCopy head_dart_upper(startPoint: O, endPoint: Axis, angleDeg: 0, mirrorX: false, parts: [upper: Base])",
       "  }",
-      "  group seam {",
+      "  namespace seam {",
       "    extract Extract(source: Base, parts: [top_line: start..Cut, side_lower_line: Cut..end])",
       "    line Target = mirrorCopy(axis1: O, axis2: Axis, baseLines: [Base])",
       "  }",
@@ -564,7 +564,7 @@ it.each([
 ] as const)("#2320 does not retain a wrong-role multiline seed when explicitly selecting %s", (canonical, allowedText, wrongText) => {
   const head = [
     "nui 1", "line A = segment(start: (0, 0), end: (4, 0))", "line B = segment(start: (4, 0), end: (8, 0))",
-    "group G {", "  line Edge = segment(start: (8, 0), end: (12, 0))", "}",
+    "namespace G {", "  line Edge = segment(start: (8, 0), end: (12, 0))", "}",
     "module Make() {", "  line Edge = segment(start: (8, 0), end: (12, 0))", "  export { Edge: Edge }", "}",
     "instance I = Make()", "extract E(source: A, parts: [Whole: start..end])"
   ].join("\n");
@@ -609,7 +609,7 @@ it("#2320 preserves a proved indexed collection seed that is not a published bar
 it("#2570 a visible marker without current draft authority cannot be filled", () => {
   const top = "nui 1\npoint A = coordinate(x: 0, y: 0)\n";
   const withAllow = (allow: string) => top + `const Allow: ${allow}\n` +
-    "line Work = polyline(points: [A, (9,9), <?>], enabled: Allow)\n";
+    "line Work = polyline(points: [A, (9,9), <?>], closed: Allow)\n";
   for (const [source, expected] of [
     [withAllow("boolean = true"), true], [withAllow('string = "no"'), false]
   ] as const) {
@@ -640,7 +640,7 @@ it.each(["root", "module"] as const)("#2609 changes only the selected multiline 
   const first = "Outer::Seam::A#end";
   const source = [
     "nui 1", ...(mode === "module" ? ["module Draft() {"] : []),
-    "group Outer {", "group Seam {",
+    "namespace Outer {", "namespace Seam {",
     "line A = segment(start: (0, 0), end: (10, 0))",
     "line B = segment(start: (8, -2), end: (8, 6))",
     "line C = segment(start: (0, 2), end: (10, 2))",

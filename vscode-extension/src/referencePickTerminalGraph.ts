@@ -19,6 +19,7 @@ export const buildTerminalReferencePickGraph = async ({
       originalGraph.dependencyFingerprints.size + 1 !== originalGraph.nodes.size) return null;
   const compiled = compileDslDocument(source.normalizedSource, {
     preparsed: artifact.parsed,
+    namespaceTransition: artifact.parsed.namespaceTransition,
     sourceRevision: source.sourceRevision,
     stagedRootScalarReferenceRoles,
     assignedStatementIds: artifact.statementIdByStatementIndex
@@ -54,6 +55,7 @@ export const savedReferencePickGraphRebuilder = (
   rootPurpose?: "formal-output"
 ) => {
   const source = originalGraph.rootSource;
+  const namespaceTransition = originalGraph.nodes.get(originalGraph.rootDocumentId)?.artifact.parsed.namespaceTransition;
   const edgeKey = (edge: MultiDocumentImportGraph<unknown>["edges"][number]) =>
     JSON.stringify([edge.importerDocumentId, edge.importPath]);
   const edgeAuthority = new Map(originalGraph.edges.map(edge => [edgeKey(edge), edge.targetDocumentId]));
@@ -65,7 +67,7 @@ export const savedReferencePickGraphRebuilder = (
   return async (normalizedSource: string, statementIds: ReadonlyMap<number, string>) => {
     const root = { ...source, normalizedSource, sourceRevision: source.sourceRevision + 1 };
     const candidateGraph = await buildMultiDocumentImportGraph({
-      root, rootPurpose, declarationContributors, stagedAuthoredEndpoint: stagedRootScalarReferenceRoles,
+      root, rootPurpose, declarationContributors, stagedAuthoredEndpoint: stagedRootScalarReferenceRoles, namespaceTransition,
       rootStatementIdByStatementIndex: statementIds,
       savedDependencyStatementIdsForDocument: saved => originalGraph.nodes.get(saved.documentId)?.artifact.statementIdByStatementIndex,
       loader: {

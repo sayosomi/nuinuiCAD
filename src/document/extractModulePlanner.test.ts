@@ -171,7 +171,7 @@ describe("planExtractModule checkpoint 1", () => {
   it("rejects statements from different lexical scopes before checkpoint-specific handling", () => {
     const source = [
       "nui 1",
-      "group G {",
+      "namespace G {",
       "  const inner: number = 1",
       "}",
       "const outer: number = 2"

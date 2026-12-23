@@ -73,10 +73,10 @@ describe("reference pick VS Code protocol proof", () => {
 
   it("keeps a qualified bare Source seed and its short lexical alias syntactically distinct", () => {
     const source = `nui 1
-group Outer {
+namespace Outer {
   point Anchor = coordinate(x: 0, y: 0)
   point Other = coordinate(x: 10, y: 0)
-  group Inner {
+  namespace Inner {
     line L = segment(start: Outer::Anchor, end: Outer::Other)
     line S = segment(start: Anchor, end: Other)
   }

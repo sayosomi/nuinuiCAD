@@ -1,3 +1,4 @@
+import { projectCanvasLayerPresentation, canvasLayerVisibleElementIds } from "../src/model/canvasLayerPresentation";
 import {
   geometryValueOccurrenceKey,
   parseDslReferenceToken,
@@ -70,13 +71,14 @@ record Settings(width: number)
 style Mark {
   color: foreground,
 }
-group G {
+namespace G {
   line L = segment(start: (0, 0), end: (10, 0))
   transformCopy E[Mark](startPoint: (0, 0), endPoint: (20, 0), parts: [part: L])
   move E.part(from: (0, 0), to: (0, 0))
 }
+group GSet = G::*
 layout Sheet {
-  place G(at: (0, 0))
+  place GSet(at: (0, 0))
 }
 print P(layout: Sheet, layers: [default], paper: a4, overlap: 0)
 svg S(layout: Sheet, layers: [default], margin: 0)`;
@@ -255,8 +257,8 @@ transformCopy Parts(startPoint: (0, 0), endPoint: (30, 40), mirrorX: true, scale
 const draw: boolean = true
 point A = coordinate(x: 0, y: 0)
 line L = segment(start: A, end: (10, 0))
-for i in range(min: 0, max: 2, step: 1, visible: draw) {
-  if (true) {
+for i in range(min: 0, max: 2, step: 1) {
+  if (draw) {
     transformCopy C(startPoint: A, endPoint: (0, 5 * i), parts: [edge: L])
   }
 }
@@ -287,12 +289,16 @@ for i in range(min: 0, max: 2, step: 1, visible: draw) {
 style ancestor {
   width: 2px,
 }
-group G[ancestor] {
-  line Hidden[guide] in construction = segment(start: (0, 0), end: (4, 0), visible: false)
+group GSet = G::*
+apply GSet(style: ancestor)
+namespace G {
+  line Hidden[guide] in construction = segment(start: (0, 0), end: (4, 0))
   transformCopy Inherited[outline] in finished(startPoint: (0, 0),
     parts: [normal: Hidden, accent[guide] in construction: Shoulder])
-  transformCopy Off(startPoint: (0, 0), enabled: false, parts: [disabled: Shoulder])
-  transformCopy HiddenCopies(startPoint: (0, 0), visible: false, parts: [hiddenCopy: Shoulder])
+  if (false) {
+    transformCopy Off(startPoint: (0, 0), parts: [disabled: Shoulder])
+  }
+  transformCopy HiddenCopies in construction(startPoint: (0, 0), parts: [hiddenCopy: Shoulder])
 }`);
     expect(result.errors).toEqual([]);
     const elements = fixture.elements;
@@ -308,8 +314,17 @@ group G[ancestor] {
     expect(layers?.get(accent.id)).toMatchObject({ layerName: "construction" });
     expect(layers?.get(hidden.id)).toMatchObject({ layerName: "construction" });
     expect(result.effectiveVisibleElementIds?.has(normal.id)).toBe(true);
-    expect(result.effectiveVisibleElementIds?.has(hidden.id)).toBe(false);
-    expect(result.effectiveVisibleElementIds?.has(hiddenCopy.id)).toBe(false);
+    expect(result.effectiveVisibleElementIds?.has(hidden.id)).toBe(true);
+    expect(result.effectiveVisibleElementIds?.has(hiddenCopy.id)).toBe(true);
+    const compiled = fixture.compiled!.doc;
+    const baseline = projectCanvasLayerPresentation({compiledDocument:compiled,elements,evaluation:result,sourceVisibility:true});
+    const row = baseline.layers.find(layer=>layer.name==="construction")!;
+    const presentation = projectCanvasLayerPresentation({compiledDocument:compiled,elements,evaluation:result,sourceVisibility:true,
+      viewOverrides:new Map([[row.id,{rowId:row.id,sourceVisible:true,visible:false}]])});
+    const visible = canvasLayerVisibleElementIds(new Set(result.computedGeometry.keys()),presentation);
+    expect(visible.has(normal.id)).toBe(true);
+    expect(visible.has(hidden.id)).toBe(false);
+    expect(visible.has(hiddenCopy.id)).toBe(false);
     expect(result.computedGeometry.has(hiddenCopy.id)).toBe(true);
     expect(result.computedGeometry.has(disabled.id)).toBe(false);
     expectEndpoints({ fixture, result }, "normal", [0, 0, 4, 0]);
@@ -374,11 +389,11 @@ instance One = Shape()`;
 
 const operandContexts = [
   ["root", (body: string) => body],
-  ["Group", (body: string) => `group G {\n${body}\n}`],
+  ["Group", (body: string) => `namespace G {\n${body}\n}`],
   ["Module", inOperandModule],
   ["for/if", (body: string) => `const draw: boolean = true
-for i in range(min: 0, max: 1, step: 1, visible: draw) {
-  if (true) {
+for i in range(min: 0, max: 1, step: 1) {
+  if (draw) {
 ${body}
   }
 }`],
@@ -518,7 +533,7 @@ describe("#1813 declaration operands", () => {
   it("keeps ordinary nearest-scope shadowing (D)", () => {
     const evaluated = evaluate(`nui 1
 ${operandLine}
-group G {
+namespace G {
   line L = segment(start: (0, 3), end: (10, 3))
   ${operandHead("extract", "L")}
 }`);

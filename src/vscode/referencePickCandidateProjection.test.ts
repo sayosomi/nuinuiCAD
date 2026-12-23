@@ -29,7 +29,7 @@ const fixture = (text = `${base}\nreverse ()`) => {
 };
 
 const nestedGroupExtractText = `nui 1
-group Lines {
+namespace Lines {
   line Base = segment(start: (0, 0), end: (200, 0))
   point Cut40 = coordinate(x: 40, y: 0)
   point Cut100 = coordinate(x: 100, y: 0)
@@ -48,13 +48,13 @@ group Lines {
     point BranchElse = coordinate(x: 40, y: 40)
   }
 }
-group Curves {
+namespace Curves {
   line Sleeve = segment(start: (0, 20), end: (200, 20))
-  group Details {
+  namespace Details {
     point Notch = coordinate(x: 20, y: 20)
   }
 }
-group Labels {
+namespace Labels {
   point LabelAnchor = coordinate(x: 10, y: -10)
 }`;
 
@@ -393,7 +393,7 @@ point B = coordinate(x: 4, y: 0)
 
   it("does not project nested, nonterminal, multi-hole or unrelated drafts", () => {
     for (const text of [
-      prefix + "group G {\n  " + hole + "\n}",
+      prefix + "namespace G {\n  " + hole + "\n}",
       prefix + hole + "\npoint After = coordinate(x: 0, y: 0)",
       prefix + hole.replace("base: B", "base: "),
     ]) {

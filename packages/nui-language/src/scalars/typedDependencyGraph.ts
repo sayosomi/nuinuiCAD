@@ -2718,6 +2718,15 @@ export const buildTypedDependencyGraph = ({
     };
     recipeEndpoints.set(recipeIndex, recipeEndpoint);
     endpointById.set(endpointId(recipeEndpoint), recipeEndpoint);
+    // Even a skipped operation must publish its unchanged source-position
+    // checkpoint. Wait for the exact enclosing controller before consumers
+    // can observe the recipe's output.
+    for (const guard of recipe.runtimeConditionalGuards ?? []) {
+      if (!elementsById.has(guard.controllerId)) continue;
+      add({ kind: "geometry", from: recipeEndpoint,
+        to: elementEndpoint(elementsById, guard.controllerId, elementStatementIndex.get(guard.controllerId) ?? 0),
+        span: null, requiredness: "required" });
+    }
     const branchKeys = recipeBranchKeys(recipe);
     const predecessors = recipes
       .slice(0, recipeIndex)

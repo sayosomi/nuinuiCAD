@@ -3,7 +3,7 @@ import { compileDslDocument, parseDslSnapshot, queryDslReferenceSpellingEdits } 
 
 const text = (signature: string) => [
   "nui 1", "const x: number = 90", "module Outer(x: number) {",
-  "  group Band {", "    const x: number = 7",
+  "  namespace Band {", "    const x: number = 7",
   `    module Inner(${signature}) { // keep`, "    }", "  }", "}"
 ].join("\n");
 
@@ -67,7 +67,7 @@ it.each([
   ["string", '"decoy"', '"face"']
 ] as const)("preserves the declaration-site %s default and its formal slot", (type, decoy, value) => {
   const fixture = (path: string) => [
-    "nui 1", `const Source: ${type} = ${decoy}`, "module Picture() {", "  group Band {",
+    "nui 1", `const Source: ${type} = ${decoy}`, "module Picture() {", "  namespace Band {",
     `    const Source: ${type} = ${value}`, `    module Inner(value: ${type} = ${path}) { // keep`,
     "    }", "  }", "}"
   ].join("\n");

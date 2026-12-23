@@ -3,7 +3,7 @@ import { compileDslDocument, parseDslSnapshot, queryDslReferenceSpellingEdits } 
 
 const text = (initializer: string, instantiate: boolean) => [
   "nui 1", "const width: number = 90", "module Piece() {",
-  "  group Band {", "    const width: number = 7",
+  "  namespace Band {", "    const width: number = 7",
   `    const result: number = ${initializer} // keep`,
   "    point A = coordinate(x:result,y:0)", "  }",
   "  export { Result: Band::result }", "}",
@@ -66,7 +66,7 @@ it.each([
   ["string", '"decoy"', '"face"', 'Local == "face"']
 ] as const)("keeps the exact closed Module %s source", (type, other, value, use) => {
   const fixture = (path: string) => [
-    "nui 1", `const Source: ${type} = ${other}`, "module Picture() {", "  group Band {",
+    "nui 1", `const Source: ${type} = ${other}`, "module Picture() {", "  namespace Band {",
     `    const Source: ${type} = ${value}`, `    const Local: ${type} = ${path}`,
     `    point Result = coordinate(x:if (${use}) { 7 } else { 21 },y:0)`, "  }", "}"
   ].join("\n");
@@ -95,7 +95,7 @@ it.each([
 it.each(["${value}+P#x+width", "if (true) { ${value}+P#x } else { 30 }", "if (false) { ${value}+P#x } else { 30 }"])(
   "preserves one closed Module Number operand in %s", expression => {
     const fixture = (path: string) => [
-      "nui 1", "const width: number = 91", "module Piece() {", "  group Band {",
+      "nui 1", "const width: number = 91", "module Piece() {", "  namespace Band {",
       "    const width: number = 7", "    point P = coordinate(x:2,y:0)",
       `    const Local: number = ${expression.replace("${value}", path)} // keep`,
       "    point Result = coordinate(x:Local,y:0)", "  }", "}"

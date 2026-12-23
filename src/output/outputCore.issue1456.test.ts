@@ -51,11 +51,16 @@ const projected = (plan: OutputPlan) => ({
   contentOrigin: plan.rustPayload.kind === "svg" ? plan.rustPayload.contentOrigin : undefined,
   print: plan.print && { ...plan.print, pages: plan.print.pages.map(p => ({ ...p, guides: p.guides.map(g => ({ ...g, label: g.label ?? null })) })) }
 });
+const archivedIdentity = new Map<Frozen,Map<string,string>>();
+const archiveId=(c:Frozen,id:string)=>archivedIdentity.get(c)?.get(id)??id;
+const archiveValue=(c:Frozen,value:unknown):unknown=>typeof value==="string"?archiveId(c,value):
+  Array.isArray(value)?value.map(v=>archiveValue(c,v)):value&&typeof value==="object"?
+  Object.fromEntries(Object.entries(value).map(([key,v])=>[key,archiveValue(c,v)])):value;
 const check = (plan: OutputPlan, c: Frozen) => {
   const expectedOutput = fixedOriginExpected(c);
   const { critical: _critical, criticalLineBaselines: _criticalLineBaselines, placements, error: _error, ...expected } = expectedOutput;
   void _critical; void _criticalLineBaselines; void _error;
-  agrees(projected(plan), expected);
+  agrees(archiveValue(c,projected(plan)), expected);
   if (c.id === "O7") {
     const lineCorners = expectedOutput.critical as { x: number; y: number }[];
     const lineBaselines = expectedOutput.criticalLineBaselines as { x: number; y: number }[];
@@ -99,9 +104,12 @@ const check = (plan: OutputPlan, c: Frozen) => {
   }
   for (const [i, p] of (placements as Record<string, unknown>[]).entries()) {
     const { target, ...transform } = p;
-    agrees(plan.placements[i], transform);
-    expect(plan.placements[i].groupId).toBe(c.elementIds![String(target).split("::").at(-1)!]);
-    expect(plan.placements[i].drawables.map(d => d.elementId)).toEqual(
+    agrees(archiveValue(c,plan.placements[i]), transform);
+    const placed=plan.placements[i];
+    expect(placed.geometrySetTarget?.reference ?? archiveId(c,placed.groupId!)).toBe(
+      placed.geometrySetTarget?String(target).replace(/([^:]+)$/,"$1_geometry"):c.elementIds![String(target).split("::").at(-1)!]
+    );
+    expect(plan.placements[i].drawables.map(d => archiveId(c,d.elementId))).toEqual(
       c.drawableIds!.slice(i * plan.placements[i].drawables.length, (i + 1) * plan.placements[i].drawables.length)
     );
   }
@@ -311,7 +319,14 @@ beforeAll(() => {
   // remain deterministic when a single regression is selected with -t.
   for (const c of cases) {
     const doc = compile(c);
-    expect(Object.fromEntries(doc.document.elements.map(e => [e.name, e.id]))).toEqual(c.elementIds);
+    const elements=doc.document.elements;
+    const actualNames=new Set(elements.map(e=>e.name));
+    const archivedNames=Object.entries(c.elementIds??{});
+    const lost=archivedNames.filter(([name])=>!actualNames.has(name));
+    expect(lost.every(([,id])=>id.startsWith("group-"))).toBe(true);
+    expect([...actualNames].sort()).toEqual(archivedNames.filter(([name])=>actualNames.has(name)).map(([name])=>name).sort());
+    archivedIdentity.set(c,new Map(elements.map(e=>[e.id,c.elementIds![e.name]!])));
+
     compiled.set(c, doc);
   }
   if (rust) execFileSync("cargo", ["build", "--quiet", "--manifest-path", "rust-evaluator/Cargo.toml", "--example", "evaluate_fixture"], { timeout: 120000, stdio: "inherit" });
@@ -324,7 +339,21 @@ describe("Issue 1456 frozen compound physical output matrix", () => {
     const opts = buildEvaluationOptions({ compiledDocument: doc, evaluationLimitIndex: doc.document.evaluationLimitIndex });
     const ts = evaluateElementsReference(doc.document.elements, opts);
     expect(ts.errors).toEqual([]);
-    expect([...ts.computedGeometry.keys()].sort()).toEqual([...c.evaluatedIds!].sort());
+    const identities=archivedIdentity.get(c)!;
+    for(const row of ts.forGroupGeneratedRows??[]){
+      const template=identities.get(row.templateElementId);
+      expect(template).toBeDefined();
+      const path=row.occurrencePath.map(step=>{
+        const owner=identities.get(step.templateForGroupId);
+        expect(owner).toBeDefined();
+        return `${owner}:${step.iterationIndex}`;
+      }).join("@");
+      const archived=`${template}@${path}`;
+      expect(c.evaluatedIds).toContain(archived);
+      expect([...identities.values()]).not.toContain(archived);
+      identities.set(row.generatedElementId,archived);
+    }
+    expect([...ts.computedGeometry.keys()].map(id=>archiveId(c,id)).sort()).toEqual([...c.evaluatedIds!].sort());
     const prepared = prepareRustEvaluation(doc.document.elements, opts);
     const observations: Record<string, unknown>[] = [];
     const failures: string[] = [];
@@ -344,12 +373,12 @@ describe("Issue 1456 frozen compound physical output matrix", () => {
         )) as EvaluationPayload);
         expect(common.errors).toEqual([]);
         expect(common.computedGeometry).toEqual(evaluation.computedGeometry);
-        const hiddenId = c.elementIds!.HiddenEdge;
+        const hiddenId = doc.document.elements.find(e=>e.name==="HiddenEdge")!.id;
         expect(evaluation.computedGeometry.get(hiddenId)).toMatchObject({ kind: "line", start: { x: -1000, y: -1000 }, end: { x: 1000, y: 1000 } });
         expect(common.effectiveVisibleElementIds!.has(hiddenId)).toBe(true);
         expect(evaluation.effectiveVisibleElementIds!.has(hiddenId)).toBe(true);
       }
-      expect([...evaluation.computedGeometry.keys()].sort()).toEqual([...c.evaluatedIds!].sort());
+      expect([...evaluation.computedGeometry.keys()].map(id=>archiveId(c,id)).sort()).toEqual([...c.evaluatedIds!].sort());
       let plan: OutputPlan | undefined; let error: string | undefined;
       try { plan = await evaluateOutputPlan({ compiledDocument: doc, output, evaluate: () => evaluation }); }
       catch (e) { error = String(e); }

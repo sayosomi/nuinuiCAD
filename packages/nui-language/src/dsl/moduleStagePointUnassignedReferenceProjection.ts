@@ -1,3 +1,4 @@
+import { isStaticNamedAuthoredScope } from "./sourceOwnership";
 import { analyzeMultiDocumentModuleSemantics, moduleDeclarationContributor } from "../document/multiDocumentModuleSemantics";
 import { projectAuthoringRootOnSavedGraph } from "../document/multiDocumentImportGraph";
 import { typedDependencyEndpointId, type TypedDependencyEndpoint } from "../scalars/typedDependencyGraph";
@@ -95,7 +96,7 @@ export const projectModuleStagePointDraft = (
     const slot = slots[0];
     if (slots.length !== 1 || !slot || slot.phase !== "stagePoint") return [];
     let parent = statement.enclosing;
-    while (parent && parent.branch === "then" && authored.statements[parent.statementIndex]?.kind === "group") {
+    while (parent && parent.branch === "then" && isStaticNamedAuthoredScope(authored.statements[parent.statementIndex])) {
       parent = authored.statements[parent.statementIndex]?.enclosing;
     }
     const moduleIndex = parent?.statementIndex;

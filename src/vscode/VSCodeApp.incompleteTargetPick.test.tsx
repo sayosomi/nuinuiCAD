@@ -1,10 +1,10 @@
+import { projectCanvasLayerPresentation } from "../model/canvasLayerPresentation";
 import { forwardRef, useImperativeHandle } from "react";
 import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { execFileSync } from "node:child_process";
 import { resolve } from "node:path";
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { buildEvaluationOptions } from "../geometry/productionEvaluationContext";
-import { canUseRustEvaluationForElements } from "../geometry/rustEvaluationEligibility";
 import { evaluateElementsReference } from "../geometry/evaluationEngine";
 import { compileFreshCanonicalText } from "@nuinuicad/nui-language/document";
 import { compileDslDocument, createModuleRuntimeContext, queryDslReferencePickTarget } from "@nuinuicad/nui-language";
@@ -567,21 +567,17 @@ describe("#1538 production Source → Canvas incomplete target Pick", () => {
     expect(results(api).at(-1)).toMatchObject({ status: "confirmed", references: [{ base: "A" }] });
   });
 
-  it("MEDIUM-01: routes a compiler-valid disabled unavailable operand through reference evaluation", async () => {
-    vi.stubEnv("VITE_EVALUATION_ENGINE", "rust");
-    // Disabled geometry is not evaluated. The compiler reports the unavailable
-    // operand as a warning; the real reference evaluation has no errors, while
-    // Rust eligibility correctly rejects its unavailable input reference.
-    const sourceText = inserted("reverse ()").replace("line C", "line Disabled = segment(start: Missing, end: (1, 0), enabled: false)\nline C");
+  it("MEDIUM-01: excludes inactive conditional geometry and rejects the retired disabled argument", async () => {
+    vi.stubEnv("VITE_EVALUATION_ENGINE", "reference");
+    const retired = inserted("reverse ()").replace("line C", "line Disabled = segment(start: Missing, end: (1, 0), enabled: false)\nline C");
+    expect(compileFreshCanonicalText(retired.replace("reverse ()","")).status).toBe("fatal");
+    const sourceText = inserted("reverse ()").replace("line C", "if (false) {\nline Disabled = segment(start: (0, 0), end: (1, 0))\n}\nline C");
     const candidateText = sourceText.replace("reverse ()", "");
     const canonical = compileFreshCanonicalText(candidateText);
-    expect(canonical.status).toBe("warning");
     expect(canonical.docText).toBe(candidateText);
-    expect(canonical.diagnostics).toEqual([expect.objectContaining({ severity: "warning", code: "undefined-geometry-reference" })]);
     const compiled = canonical.doc;
     const options = buildEvaluationOptions({ compiledDocument: compiled, evaluationLimitIndex: undefined });
     expect(evaluateElementsReference(compiled.document.elements, options).errors).toEqual([]);
-    expect(canUseRustEvaluationForElements(compiled.document.elements, options)).toBe(false);
     const api = apiFor();
     render(<VSCodeApp api={api} />);
     await changeSource(sourceText, "cold");
@@ -951,11 +947,17 @@ describe("#1538 production Source → Canvas incomplete target Pick", () => {
     const api = apiFor();
     useCadUiStore.setState({ showCanvasGeometryNames: true });
     render(<VSCodeApp api={api} />);
-    const sourceText = generatedPresentationSource.replace(
-      "end: (i * 80 + 22, i * 60 + 12)", "end: (i * 80 + 22, i * 60 + 12), visible: false"
-    );
-    await changeSource(sourceText, "cold");
+    const sourceText = generatedPresentationSource.replace("nui 1","nui 1\nlayer HiddenMarks")
+      .replace("line Mark =","line Mark in HiddenMarks =");
+    await changeSource(sourceText.replace("reverse ()","reverse Mark()"), "cold",1);
     await settle(api);
+    // Host-accepted view preference, not a retired Source flag.
+    const current=useCadDocumentStore.getState().currentCompiled;
+    const layer=projectCanvasLayerPresentation({compiledDocument:current,elements:current.document?.elements??[],
+      evaluation:evaluateElementsReference(current.document?.elements??[]),sourceVisibility:true}).layers.find(row=>row.name==="HiddenMarks");
+    if(!layer)throw Error("missing generated layer");
+    act(()=>useCadUiStore.setState({canvasLayerViewOverrides:new Map([[layer.id,{rowId:layer.id,sourceVisible:true,visible:false}]])}));
+    await changeSource(sourceText,"warm",2);
     await send(requestFor(sourceText));
     await waitFor(() => expect(results(api)[0]).toMatchObject({ status: "started" }));
     expect(document.querySelectorAll("[data-reference-pick-visuals] line")).toHaveLength(0);

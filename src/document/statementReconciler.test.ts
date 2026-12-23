@@ -20,6 +20,7 @@ const reconcileSources = (
   let initialIdentity = 0;
   const initial = hasTypedDeclarations
     ? reconcileStatements({
+      namespaceTransition:true,
       oldStatements: [],
       oldLines: [],
       oldElementIds: new Map(),
@@ -41,6 +42,7 @@ const reconcileSources = (
   const parsedNew = parseDsl(normalized);
   const result = reconcileStatements(
     {
+      namespaceTransition:true,
       oldStatements: old.statements,
       oldLines: old.sourceLines,
       oldElementIds: old.statementMap!.elementIdByStatementIndex,
@@ -247,26 +249,17 @@ describe("statementReconciler 仕様表", () => {
     expect(stageOfName(next, result, "named5")).toBe(3);
   });
 
-  it("グループ跨ぎの移動(名前・型不変)は段階5でID維持", () => {
-    const oldElements: DslDocumentData["elements"] = [
-      { id: "g1", name: "G1", type: "group", activity: "visible" },
-      { id: "p", name: "P", type: "freePoint", activity: "visible", x: 0, y: 0, parentGroupId: "g1" },
-      { id: "g2", name: "G2", type: "group", activity: "visible" }
-    ];
-    const newElements: DslDocumentData["elements"] = [
-      { id: "g1", name: "G1", type: "group", activity: "visible" },
-      { id: "g2", name: "G2", type: "group", activity: "visible" },
-      { id: "p", name: "P", type: "freePoint", activity: "visible", x: 0, y: 0, parentGroupId: "g2" }
-    ];
-    const { old, next, result } = reconcileElements(oldElements, newElements);
-    expect(idByName(next, "P")).toBe(idByName(old, "P"));
-    expect(idByName(next, "G1")).toBe(idByName(old, "G1"));
-    expect(idByName(next, "G2")).toBe(idByName(old, "G2"));
+  it("名前空間を跨ぐ移動では描画IDと名前空間IDを維持する",()=>{
+    const oldSource=["nui 1","namespace G1 {","point P=coordinate(x:0,y:0)","}","namespace G2 {","}"].join("\n");
+    const nextSource=["nui 1","namespace G1 {","}","namespace G2 {","point P=coordinate(x:0,y:0)","}"].join("\n");
+    const {old,next,result}=reconcileSources(oldSource,nextSource);
+    expect(idByName(next,"P")).toBe(idByName(old,"P"));
+    for(const name of ["G1","G2"]){
+      const id=(doc:CompiledDslDocument)=>doc.statementMap!.statementIdByStatementIndex!.get(doc.statements.findIndex(row=>row.kind==="namespace"&&row.name===name));
+      expect(id(next)).toBe(id(old));
+    }
     expect(result.createdIds.size).toBe(0);
-    expect(stageOfName(next, result, "P")).toBe(5);
-    // 親付け替えが実際にモデルへ反映されている。
-    const p = next.document!.elements.find((item) => item.name === "P")!;
-    expect(p.parentGroupId).toBe(idByName(next, "G2"));
+    expect(next.document!.elements[0]?.parentGroupId).toBeUndefined();
   });
 
   it("branch切替(then⇄else)は段階5でID維持", () => {
@@ -289,24 +282,14 @@ describe("statementReconciler 仕様表", () => {
     expect(c.conditionalBranch).toBe("else");
   });
 
-  it("グループのリネームは本体が段階3・子は段階1でID変化0", () => {
-    const oldElements: DslDocumentData["elements"] = [
-      { id: "g", name: "G", type: "group", activity: "visible" },
-      { id: "p", name: "P", type: "freePoint", activity: "visible", x: 0, y: 0, parentGroupId: "g" },
-      { id: "q", name: "Q", type: "freePoint", activity: "visible", x: 1, y: 1, parentGroupId: "g" }
-    ];
-    const newElements: DslDocumentData["elements"] = [
-      { id: "g", name: "H", type: "group", activity: "visible" },
-      { id: "p", name: "P", type: "freePoint", activity: "visible", x: 0, y: 0, parentGroupId: "g" },
-      { id: "q", name: "Q", type: "freePoint", activity: "visible", x: 1, y: 1, parentGroupId: "g" }
-    ];
-    const { old, next, result } = reconcileElements(oldElements, newElements);
-    expect(idByName(next, "H")).toBe(idByName(old, "G"));
-    expect(idByName(next, "P")).toBe(idByName(old, "P"));
-    expect(idByName(next, "Q")).toBe(idByName(old, "Q"));
+  it("名前空間の改名で名前空間と子のIDを維持する",()=>{
+    const source=["nui 1","namespace G {","point P=coordinate(x:0,y:0)","point Q=coordinate(x:1,y:1)","}"].join("\n");
+    const {old,next,result}=reconcileSources(source,source.replace("namespace G","namespace H"));
+    expect(next.statementMap!.statementIdByStatementIndex!.get(1)).toBe(old.statementMap!.statementIdByStatementIndex!.get(1));
+    expect(idByName(next,"P")).toBe(idByName(old,"P"));
+    expect(idByName(next,"Q")).toBe(idByName(old,"Q"));
     expect(result.createdIds.size).toBe(0);
-    expect(stageOfName(next, result, "H")).toBe(3);
-    expect(stageOfName(next, result, "P")).toBe(1);
+    expect(stageOfName(next,result,"P")).toBe(1);
   });
 
   it("リネーム+行移動の同時実行は新規ID(許容制約)", () => {
@@ -339,8 +322,8 @@ describe("statementReconciler 仕様表", () => {
       {
         id: "b",
         name: "B",
-        type: "group",
-        activity: "visible"
+        type: "line",
+        activity: "visible", startPoint:{mode:"coordinate",x:0,y:0}, endPoint:{mode:"coordinate",x:1,y:1}
       }
     ];
     const { old, next, result } = reconcileElements(oldElements, newElements);
@@ -357,21 +340,12 @@ describe("statementReconciler 仕様表", () => {
     expect(result.createdIds.size).toBe(0);
   });
 
-  it("ネスト無名グループ内の属性編集は blk: キー経由でID維持", () => {
-    const oldElements: DslDocumentData["elements"] = [
-      { id: "g", name: "", type: "group", activity: "visible" },
-      { id: "a", name: "A", type: "freePoint", activity: "visible", x: 0, y: 0, parentGroupId: "g" },
-      { id: "b", name: "B", type: "freePoint", activity: "visible", x: 1, y: 1, parentGroupId: "g" }
-    ];
-    const newElements: DslDocumentData["elements"] = [
-      { id: "g", name: "", type: "group", activity: "visible" },
-      { id: "a", name: "A", type: "freePoint", activity: "visible", x: 0, y: 0, parentGroupId: "g" },
-      { id: "b", name: "B", type: "freePoint", activity: "visible", x: 3, y: 3, parentGroupId: "g" }
-    ];
-    const { old, next, result } = reconcileElements(oldElements, newElements);
-    expect(idByName(next, "B")).toBe(idByName(old, "B"));
+  it("五階層の名前空間内の属性編集でIDを維持する",()=>{
+    const source=["nui 1",...Array.from({length:5},(_,i)=>`namespace N${i} {`),"point A=coordinate(x:0,y:0)","point B=coordinate(x:1,y:1)",...Array(5).fill("}")].join("\n");
+    const {old,next,result}=reconcileSources(source,source.replace("x:1,y:1","x:3,y:3"));
+    expect(idByName(next,"B")).toBe(idByName(old,"B"));
     expect(result.createdIds.size).toBe(0);
-    expect(stageOfName(next, result, "B")).toBe(2);
+    expect(stageOfName(next,result,"B")).toBe(2);
   });
 
   it("全文置換でも名前+型+スコープが一致する要素はID継承する", () => {
@@ -428,8 +402,7 @@ describe("statementReconciler 複数行statement(縦型call)", () => {
       "nui 1",
       "point A = coordinate(",
       "  x: 0,",
-      "  y: 0,",
-      "  visible: false",
+      "  y: 1",
       ")",
       "point B = coordinate(x: 1, y: 1)"
     ].join("\n");
@@ -437,8 +410,7 @@ describe("statementReconciler 複数行statement(縦型call)", () => {
       "nui 1",
       "point A = coordinate(",
       "  x: 0,",
-      "  y: 0,",
-      "  enabled: false",
+      "  y: 2",
       ")",
       "point B = coordinate(x: 1, y: 1)"
     ].join("\n");
@@ -459,8 +431,7 @@ describe("statementReconciler 複数行statement(縦型call)", () => {
       "nui 1",
       "point A = coordinate(",
       "  x: 0,",
-      "  y: 0,",
-      "  visible: false",
+      "  y: 1",
       ")",
       "point B = coordinate(x: 1, y: 1)"
     ].join("\n");
@@ -468,8 +439,7 @@ describe("statementReconciler 複数行statement(縦型call)", () => {
       "nui 1",
       "point A = coordinate(",
       "  x: 0,",
-      "  y: 0,",
-      "  visible: false",
+      "  y: 1",
       ")",
       "point B = coordinate(x: 2, y: 2)"
     ].join("\n");
@@ -486,8 +456,7 @@ describe("statementReconciler 複数行statement(縦型call)", () => {
       "nui 1",
       "point A = coordinate(",
       "  x: 0,",
-      "  y: 0,",
-      "  visible: false",
+      "  y: 1",
       ")",
       "point B = coordinate(x: 1, y: 1)",
       "point C = coordinate(x: 2, y: 2)"
@@ -498,8 +467,7 @@ describe("statementReconciler 複数行statement(縦型call)", () => {
       "point B = coordinate(x: 1, y: 1)",
       "point A = coordinate(",
       "  x: 0,",
-      "  y: 0,",
-      "  visible: false",
+      "  y: 1",
       ")"
     ].join("\n");
     const { old, next, result } = reconcileSources(oldSource, newSource);
@@ -520,8 +488,7 @@ describe("statementReconciler 複数行statement(縦型call)", () => {
       "nui 1",
       "point A = coordinate(",
       "  x: 0,",
-      "  y: 0,",
-      "  visible: false",
+      "  y: 1",
       ")",
       "point B = coordinate(x: 1, y: 1)"
     ].join("\n");
@@ -529,8 +496,7 @@ describe("statementReconciler 複数行statement(縦型call)", () => {
       "nui 1",
       "point Arenamed = coordinate(",
       "  x: 0,",
-      "  y: 0,",
-      "  visible: false",
+      "  y: 1",
       ")",
       "point B = coordinate(x: 1, y: 1)"
     ].join("\n");

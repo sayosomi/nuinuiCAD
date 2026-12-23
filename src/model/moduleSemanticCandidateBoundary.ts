@@ -1,5 +1,5 @@
 import type { CompiledDslDocument, DslReferencePath, DslReferencePickTarget, StatementInfo } from "@nuinuicad/nui-language";
-import { formatDslReferencePath, parseDslAuthoredGeometryOperandReference, parseDslSourceReference, occupiedConstructionPickSource, resolveSourceGeneratedPart, resolveSourceLexicalDeclaration, resolveSourceLexicalPath, sourceNamespaceScopeIdForDeclaration } from "@nuinuicad/nui-language";
+import { formatDslReferencePath, parseDslAuthoredGeometryOperandReference, parseDslSourceReference, occupiedConstructionPickSource, resolveSourceGeneratedPart, resolveSourceLexicalDeclaration, resolveSourceLexicalPath, sourceNamespaceScopeIdForDeclaration, staticSourceOwnerForStatement, staticExampleTailDeclarationPath } from "@nuinuicad/nui-language";
 import type { ModuleDefinitionSemantic, ModuleGeometrySourceTarget, ModuleInstanceSemantic, ModuleMaterialization } from "@nuinuicad/nui-language";
 import type { ModuleSemanticAnalysis } from "@nuinuicad/nui-language";
 import type { ModuleRuntimeContext } from "@nuinuicad/nui-language";
@@ -134,15 +134,16 @@ export const exampleTransformCopyReference = (
   const scopes = namespace.scopeIndex;
   if (!definition || definition.statementId !== origin.moduleDefinitionStatementId ||
       instance?.calleeResolution !== "resolved" || instance.callee?.definitionStatementId !== definition.statementId ||
-      scopes.scopes.get(scopes.scopeOfStatement.get(instance.statementIndex) ?? "")?.kind !== "example" ||
       scopes.scopeOfStatement.get(instance.callee.definitionStatementIndex) !== scopes.rootScopeId) return null;
-  let owner = scopes.scopeOfStatement.get(part.extractPart.declarationIndex);
-  while (owner && scopes.scopes.get(owner)?.kind === "group") owner = scopes.scopes.get(owner)?.parentId ?? undefined;
-  if (owner !== `module:${definition.statementId}`) return null;
+  const site=compiled.namespaceTransition?staticExampleTailDeclarationPath(namespace,compiled.statements,instance.statementIndex):null;
+  if(compiled.namespaceTransition?site?.declaration.statementId!==instance.statementId:
+      scopes.scopes.get(scopes.scopeOfStatement.get(instance.statementIndex) ?? "")?.kind !== "example")return null;
+  const owner = staticSourceOwnerForStatement(namespace, part.extractPart.declarationIndex)?.boundary;
+  if (owner?.id !== `module:${definition.statementId}`) return null;
 
   const matches = definition.exports.filter(entry => wholeSourceGeometryExportMatches(entry, origin, "path"));
   return matches.length === 1
-    ? sourceReferenceBaseForProvenMember({ absolute: false, segments: [instance.name] }, matches[0]!.name, true)
+    ? sourceReferenceBaseForProvenMember(site?.path??{ absolute: false, segments: [instance.name] }, matches[0]!.name, true)
     : null;
 };
 
@@ -279,9 +280,9 @@ const referenceSegmentsForModuleInstance = (
   while (scopeId && scopeId !== namespace.scopeIndex.rootScopeId) {
     const scope = namespace.scopeIndex.scopes.get(scopeId);
     if (!scope) return null;
-    if (scope.kind === "group") {
+    if (scope.kind === "group" || namespace.namespaceTransition && scope.kind === "namespace") {
       const groupDeclaration = namespace.allDeclarations.find(declaration =>
-        declaration.kind === "group" && sourceNamespaceScopeIdForDeclaration(declaration) === scopeId
+        (declaration.kind === "group" || namespace.namespaceTransition && declaration.kind === "namespace") && sourceNamespaceScopeIdForDeclaration(declaration) === scopeId
       );
       if (!groupDeclaration) return null;
       groupNames.unshift(groupDeclaration.name);
@@ -317,6 +318,10 @@ const instanceReferenceAtTarget = (
   for (let start = segments.length - 2; start >= 0; start -= 1) {
     const relative = { absolute: false, segments: segments.slice(start) };
     if (resolves(relative)) return relative;
+  }
+  if (namespace.namespaceTransition) {
+    const absolute = { absolute: true, segments };
+    return resolves(absolute) ? absolute : null;
   }
   if (target.moduleDefinitionStatementId !== null) return null;
   // The Module export compiler first resolves the head relatively. It
@@ -462,8 +467,7 @@ export const directPublishedGeometryResolverForPick = (
   const scopes = scopeChainIncludingSelf(context, scope.scopeId)
     .map(id => context.sourceLexicalNamespace?.scopeIndex.scopes.get(id)?.kind);
   if (!scopes.length || scopes.at(-1) !== "root" ||
-      scopes.some(kind => kind !== "group" && kind !== "example" && kind !== "root") ||
-      (expected === "line" && scopes.filter(kind => kind === "group").length > 2)) return null;
+      scopes.some(kind => kind !== "group" && !(compiled.namespaceTransition && kind === "namespace") && kind !== "example" && kind !== "root")) return null;
   const runtime = compiled.moduleGeometryRuntime;
   if (!runtime) return null;
   return runtimeElementId => {

@@ -1,10 +1,10 @@
+import { isActivityGateKey } from "./activityGateTransition";
+import { transformCopyDeclarationArguments } from "./dslExtractDeclarationSchema";
 import { elementTypeLabels } from "../types/geometry";
 import { dslCompletionMetadataForType } from "./dslCompletionMetadata";
 import {
   allConstructionSpecs,
-  commonArgSpecs,
   constructionCandidatesFor,
-  MUTATION_CATEGORY,
   type DslConstructionCategory,
   type DslConstructionSpec,
 } from "./dslConstructions";
@@ -38,25 +38,14 @@ export const pureGeometryValueConstructionCandidates = (
     }));
 };
 
-const userFacingCommonArgumentNames = new Set([
-  "enabled",
-  "visible",
-]);
+export const userFacingTransformCopyArguments = (_namespaceTransition?: true) =>
+  (void _namespaceTransition, transformCopyDeclarationArguments.filter(arg => !isActivityGateKey(arg.name)));
 
-/**
- * The user-facing construction argument projection is shared by Completion
- * and Signature Help. Serializer/runtime-owned arguments remain deliberately
- * outside this projection.
- */
-export const userFacingConstructionArgumentSpecs = (spec: DslConstructionSpec): readonly DslConstructionSpec["args"][number][] => {
-  if (spec.category === "transformation") return spec.args;
-  const byName = new Map(spec.args.map((arg) => [arg.arg, arg]));
-  for (const arg of commonArgSpecs) {
-    if (arg.arg === "color" && spec.category === MUTATION_CATEGORY) continue;
-    if (userFacingCommonArgumentNames.has(arg.arg) && !byName.has(arg.arg)) byName.set(arg.arg, arg);
-  }
-  return [...byName.values()];
-};
+/** The public construction argument projection is shared by Completion,
+ * Signature Help and the generated reference. Runtime-owned model fields
+ * and retired activity controls do not become Source arguments. */
+export const userFacingConstructionArgumentSpecs = (spec:DslConstructionSpec,_namespaceTransition?:true):readonly DslConstructionSpec["args"][number][] =>
+  (void _namespaceTransition, spec.args.filter(arg=>!isActivityGateKey(arg.arg)));
 
 /**
  * The construction spec is the sole argument-key authority. Completion
@@ -65,7 +54,8 @@ export const userFacingConstructionArgumentSpecs = (spec: DslConstructionSpec): 
  */
 export const argumentCompletionCandidates = (
   spec: DslConstructionSpec,
-  usedArgumentNames: ReadonlySet<string>
+  usedArgumentNames: ReadonlySet<string>,
+  namespaceTransition?: true
 ): readonly DslCallCompletionCandidate[] => {
   const labels = new Map(
     dslCompletionMetadataForType(spec.elementType).attributes
@@ -76,7 +66,7 @@ export const argumentCompletionCandidates = (
       .filter((group) => group.some((arg) => usedArgumentNames.has(arg)))
       .flat(),
   );
-  return userFacingConstructionArgumentSpecs(spec)
+  return userFacingConstructionArgumentSpecs(spec, namespaceTransition)
     .filter((arg) => !arg.positional && !usedArgumentNames.has(arg.arg) && !excludedExclusiveArgumentNames.has(arg.arg))
     .map((arg) => ({
       label: arg.arg,

@@ -41,7 +41,7 @@ const fixture = [
   "point A = coordinate(x: 2, y: 3)",
   "point B = coordinate(x: 9, y: 3)",
   "line L = segment(start: A, end: B)",
-  "group G {",
+  "namespace G {",
   "  point P = coordinate(x: 10, y: 20)",
   "  point Q = coordinate(x: 40, y: 20)",
   "  line L = segment(start: P, end: Q)",
@@ -58,7 +58,7 @@ const fixture = [
   "  export { Edge: Edge }",
   "}",
   "instance Item = Marker()",
-  "group Holder {",
+  "namespace Holder {",
   "  instance Item = Other()",
   "}",
   "point Use = coordinate(x: 0, y: 0)"
@@ -175,7 +175,7 @@ const compileRootAuthoredScalar = (expression: string) => {
     "point A = coordinate(x: 2, y: 3)",
     "point B = coordinate(x: 9, y: 3)",
     "line L = segment(start: A, end: B)",
-    "group G {",
+    "namespace G {",
     "  point P = coordinate(x: 10, y: 20)",
     "  point Q = coordinate(x: 40, y: 20)",
     "  line L = segment(start: P, end: Q)",
@@ -294,7 +294,7 @@ const compileAuthoredModuleScalar = (expression: string, qualified = false) => {
     "module Marker() {",
     "  line Edge = segment(start: (0, 0), end: (13, 0))",
     ...(qualified ? [
-      "  group Panel {",
+      "  namespace Panel {",
       "    line Edge = segment(start: (0, 0), end: (29, 0))",
       "  }"
     ] : []),
@@ -311,7 +311,7 @@ const compileAuthoredModuleScalar = (expression: string, qualified = false) => {
 };
 
 it.each([
-  ["Edge#length + 2", false, 15, 3],
+  ["Edge#length + 2", false, 15, 3], ["::Edge#length + 2", false, 15, 3],
   ["(Panel::Edge#length) + 2", true, 31, 5]
 ] as const)("#2320 binds the Module body geometry read %s to its exact lexical declaration and instance", (expression, qualified, expected, ownerIndex) => {
   const { compiled } = compileAuthoredModuleScalar(expression, qualified);
@@ -341,7 +341,7 @@ it.each([
 });
 
 it.each([
-  "Edge.length", "Edge#startPoint#x", "Panel.Edge#length", "Panel::Missing#length", "::Edge#length"
+  "Edge.length", "Edge#startPoint#x", "Panel.Edge#length", "Panel::Missing#length", "::Missing#length"
 ])("#2320 rejects a wrong Module body property spelling or owner %s", expression => {
   const { compiled } = compileAuthoredModuleScalar(expression, true);
   expect(compiled.document).toBeNull();
@@ -441,7 +441,7 @@ it.each(["Child.Private", "Child::Width", "Child#Width", "Child.Edge"])(
 const compileAuthoredRootModuleMember = (expression: string, drawable: boolean) => {
   const text = [
     "nui 1",
-    "group Panel {",
+    "namespace Panel {",
     "  line Edge = segment(start: (0, 0), end: (7, 0))",
     "}",
     "module Part() {",
@@ -1027,7 +1027,7 @@ it.each(["Copy.Edge#end", "Copy.Hidden#end", "Copy::Edge#end", "Root.Edge#end"])
   "#2320 checks the member owner of an authored endpoint %s", reference => {
     const text = [
       "nui 1",
-      "group Root {",
+      "namespace Root {",
       "  line Edge = segment(start: (0, 0), end: (7, 0))",
       "}",
       "module Part() {",
@@ -1317,7 +1317,7 @@ it.each([
     "  line Private = segment(start: (0, 0), end: (17, 0))",
     "}",
     "instance Use = Maker()",
-    "group Group {",
+    "namespace Group {",
     "  line Edge = segment(start: (0, 0), end: (19, 0))",
     "  transformCopy GroupCopy(startPoint: (0, 0), parts: [LocalPart: Edge])",
     "}",
@@ -1386,12 +1386,12 @@ it("#2320 emits and evaluates authored layout, placement, print and SVG values",
   const source = [
     "nui 1",
     "line Guide = segment(start: (2, 3), end: (12, 3))",
-    "group Pattern {",
+    "namespace Pattern {",
     "  line Visible = segment(start: (0, 0), end: (4, 0))",
     "}",
-    "layout Sheet(scale: Guide#length / 5) {",
-    "  place Pattern(at: (Guide#end#x, 0), scale: Guide#length / 5 + 1)",
-    "  place Pattern(at: (0, 20))",
+    "group PatternPrint = Pattern::*", "layout Sheet(scale: Guide#length / 5) {",
+    "  place PatternPrint(at: (Guide#end#x, 0), scale: Guide#length / 5 + 1)",
+    "  place PatternPrint(at: (0, 20))",
     "}",
     "svg Vector(layout: Sheet, layers: [default], margin: Guide#start#x)",
     "print Paper(layout: Sheet, layers: [default], paper: a4, overlap: Guide#start#x)"
@@ -1399,7 +1399,8 @@ it("#2320 emits and evaluates authored layout, placement, print and SVG values",
   const initial = compileDslDocument(source, { stagedRootScalarReferenceRoles: true });
   expect(initial.diagnostics).toEqual([]);
   if (!isLastGoodDslDocument(initial)) throw new Error("Expected a current source-backed output document");
-  const authored = serializeDocumentToDsl(initial.document, 1, { stagedAuthoredEndpoints: true });
+  const authored = initial.spans.sourceMap.source;
+  expect(authored).toBe(source);
   expect(authored).toContain("scale: Guide#length / 5");
   expect(authored).toContain("at: (Guide#end#x, 0)");
   expect(authored).toContain("margin: Guide#start#x");
@@ -1483,11 +1484,12 @@ it("#2320 preserves the exact authored drawable occurrence in output-time expres
 for i in range(min: 0, max: 1, step: 1) {
   line Mark = segment(start: (0, 0), end: (10 + i * 5, 0))
 }
-group Pattern {
+namespace Pattern {
   line Visible = segment(start: (0, 0), end: (4, 0))
 }
+group PatternPrint = Pattern::*
 layout Sheet(scale: Mark[1]#length / 5) {
-  place Pattern(at: (Mark[0]#end#x, 0))
+  place PatternPrint(at: (Mark[0]#end#x, 0))
 }
 svg Vector(layout: Sheet, layers: [default], margin: Mark[0]#length / 5)`;
   const compile = (normalizedSource: string) => {

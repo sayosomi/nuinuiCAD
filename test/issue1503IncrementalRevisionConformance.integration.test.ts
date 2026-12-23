@@ -12,7 +12,7 @@ import { prepareRustEvaluation } from "../src/geometry/rustEvaluationRunner";
 import { RustEvaluationProcess } from "../src/node/rustEvaluationProcess";
 import manifest from "./fixtures/issue-1503/manifest.json";
 import authoredSources from "./fixtures/issue-1503/authored-separator-sources.json";
-import { applyModuleExportProjection, canonicalRegressionRanges, type ModuleExportProjection } from "./canonicalRegressionSource";
+import { applyModuleExportProjection, projectNamespaceCutoverReplaySource, canonicalRegressionRanges, type ModuleExportProjection } from "./canonicalRegressionSource";
 import moduleExportProjections from "./fixtures/issue-1503/module-export-projections.json";
 
 type Expected = Record<string, unknown>;
@@ -87,7 +87,7 @@ const effectiveSourceFor = (file: string, archivedHash: string): string => {
   if (!authored) throw new Error(`missing sealed authored source for ${file}`);
   expect(createHash("sha256").update(authored.source).digest("hex")).toBe(authored.sha256);
   const projection = (moduleExportProjections as Readonly<Record<string, ModuleExportProjection | undefined>>)[archivedHash];
-  return projection ? applyModuleExportProjection(authored.source, projection) : authored.source;
+  return projectNamespaceCutoverReplaySource(projection ? applyModuleExportProjection(authored.source, projection) : authored.source);
 };
 function compare(actual: unknown, expected: unknown, path: string, lengthTolerance = manifest.lengthTolerance): void {
   if (typeof expected === "number") {

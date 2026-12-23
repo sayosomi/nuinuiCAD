@@ -11,7 +11,7 @@ import { referencePickTargetProofFor } from "./referencePickProtocol";
 import { planVscodeReferencePickSourceEdit } from "./referencePickSourceEdit";
 
 const text = [
-  "nui 1", "point X = coordinate(x: 99, y: 99)", "group G {",
+  "nui 1", "point X = coordinate(x: 99, y: 99)", "namespace G {",
   "  line H = segment(start: (0, 0), end: (20, 0))",
   "  line V = segment(start: (10, -5), end: (10, 5))",
   "  point X = intersection(line1: <?>, line2: <?>)",

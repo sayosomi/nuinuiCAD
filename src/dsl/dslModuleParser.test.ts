@@ -9,14 +9,14 @@ const moduleDefinition = (statements: readonly DslStatement[]) =>
   statements.find((statement): statement is Extract<DslStatement, { kind: "moduleDefinition" }> => statement.kind === "moduleDefinition");
 
 describe("DSL module source AST", () => {
-  it("retains named instance Style token ranges alongside gates, Layer and callee", () => {
-    const source = "nui 1\ninstance Use[Edge, Accent](enabled: true, visible: false) in Finished = Shapes::Face()";
+  it("retains named instance Style token ranges alongside Layer and callee", () => {
+    const source = "nui 1\ninstance Use[Edge, Accent] in Finished = Shapes::Face()";
     const parsed = parseDsl(source);
     expect(parsed.diagnostics).toEqual([]);
     const instance = parsed.statements.find(statement => statement.kind === "moduleInstance");
     expect(instance).toMatchObject({
       name: "Use", modifierNames: ["Edge", "Accent"], layerReference: "Finished", moduleName: "Shapes::Face",
-      options: [{ name: "enabled" }, { name: "visible" }]
+      options: []
     });
     expect(instance?.modifierNamePhysicalSpans?.map(span => span?.segments)).toEqual(
       ["Edge", "Accent"].map(token => [{ from: source.indexOf(token), to: source.indexOf(token) + token.length }])
@@ -254,33 +254,13 @@ describe("DSL module source AST", () => {
     ]);
   });
 
-  it.each([["visible", "false"], ["visible", "true"], ["enabled", "false"], ["enabled", "true"]] as const)("parses nui1 instance gate option: %s=%s", (name, value) => {
-    const parsed = parseDsl(`nui 1\ninstance foo(${name}: ${value}) = M(value: 1)`);
-    expect(parsed.diagnostics).toEqual([]);
+  it.each([["visible", "false"], ["visible", "true"], ["enabled", "false"], ["enabled", "true"]] as const)("rejects retired instance gate option: %s=%s", (name, value) => {
+    const source = `nui 1\ninstance foo(${name}: ${value}) = M(value: 1)`;
+    const parsed = parseDsl(source);
+    expect(parsed.diagnostics).toContainEqual(expect.objectContaining({ code: `retired-activity-moduleInstance-${name}`, severity: "error" }));
     expect(parsed.statements[1]).toMatchObject({
-      kind: "moduleInstance",
-      options: [{ name, value }],
-      arguments: [{ label: "value", value: "1" }]
+      kind: "moduleInstance", arguments: [{ label: "value", value: "1" }]
     });
-  });
-
-  it.each([["visible", "false"], ["enabled", "false"]] as const)("parses module instance gate option: %s=%s", (name, value) => {
-    const parsed = parseDsl(`nui 1\ninstance X(${name}: ${value}) = M(state: true)`);
-    expect(parsed.diagnostics).toEqual([]);
-    const instance = parsed.statements[1];
-    expect(instance).toMatchObject({ kind: "moduleInstance", name: "X", moduleName: "M" });
-    if (instance.kind !== "moduleInstance") return;
-    const logicalText = `instance X(${name}: ${value}) = M(state: true)`;
-    expect(instance.options).toMatchObject([
-      { kind: "moduleInstanceOption", name, value }
-    ]);
-    expect(instance.arguments).toMatchObject([
-      { kind: "moduleArgument", label: "state", value: "true" }
-    ]);
-    expect(instance.payloadSpans.options).toBeDefined();
-    expect(instance.payloadSpans.arguments).toBeDefined();
-    expect(logicalText.slice(instance.payloadSpans.options!.start, instance.payloadSpans.options!.end)).toBe(`${name}: ${value}`);
-    expect(logicalText.slice(instance.payloadSpans.arguments!.start, instance.payloadSpans.arguments!.end)).toBe("state: true");
   });
 
   it("mentions path in invalid Module parameter type guidance", () => {
@@ -288,26 +268,26 @@ describe("DSL module source AST", () => {
     expect(diagnostic?.message).toContain("point/line/path");
   });
 
-  it("keeps a module parameter named state separate from the instance option", () => {
+  it("allows ordinary Module parameters named visible or enabled", () => {
     const parsed = parseDsl([
       "nui 1",
-      "module M(state: boolean) {",
+      "module M(visible: boolean, enabled: boolean) {",
       "}",
-      "instance X(visible: false) = M(state: true)"
+      "instance X = M(visible: true, enabled: false)"
     ].join("\n"));
     expect(parsed.diagnostics).toEqual([]);
     expect(parsed.statements[1]).toMatchObject({
       kind: "moduleDefinition",
-      parameters: [{ name: "state", type: { kind: "boolean" } }]
+      parameters: [{ name: "visible", type: { kind: "boolean" } }, { name: "enabled", type: { kind: "boolean" } }]
     });
     expect(parsed.statements[3]).toMatchObject({
       kind: "moduleInstance",
-      options: [{ name: "visible", value: "false" }],
-      arguments: [{ label: "state", value: "true" }]
+      options: [],
+      arguments: [{ label: "visible", value: "true" }, { label: "enabled", value: "false" }]
     });
   });
 
-  it("parses multiline instance options and projects logical and physical spans", () => {
+  it("rejects multiline retired options at exact physical spans", () => {
     const source = [
       "nui 1",
       "instance X(",
@@ -317,7 +297,7 @@ describe("DSL module source AST", () => {
       ")"
     ].join("\n");
     const parsed = parseDslSnapshot({ normalizedSource: source, sourceRevision: 31 });
-    expect(parsed.diagnostics).toEqual([]);
+    expect(parsed.diagnostics).toContainEqual(expect.objectContaining({ code: "retired-activity-moduleInstance-visible", severity: "error" }));
     const instance = parsed.statements[1];
     expect(instance.kind).toBe("moduleInstance");
     if (instance.kind !== "moduleInstance") return;

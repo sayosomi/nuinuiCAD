@@ -1,5 +1,6 @@
 import { createHash } from "node:crypto";
 import { applyModuleExportProjection, canonicalRegressionRanges, canonicalRegressionSource, type ModuleExportProjection } from "./canonicalRegressionSource";
+import namespaceProjections from "./fixtures/issue-1490/namespace-projections.json";
 import archiveProjections from "./fixtures/issue-1490/module-export-projections.json";
 
 const archiveProjectionByHash: Readonly<Record<string, ModuleExportProjection | undefined>> = archiveProjections;
@@ -14,10 +15,18 @@ const projectModuleExports = (source: string): string => {
 const publicRecordSeparators = (canonical: string) =>
   [...canonical.matchAll(/\bprovider(::)(?=out\.[xy]\b)/g)].map(match => match.index + "provider".length);
 
-export const authored1490Source = (archived: string): string => {
+const authored1490BeforeNamespace = (archived: string): string => {
   const canonical = projectModuleExports(canonicalRegressionSource(archived));
   return publicRecordSeparators(canonical).reduceRight((source, from) =>
     source.slice(0, from) + "." + source.slice(from + 2), canonical);
+};
+
+const namespaceProjection = (source:string): ModuleExportProjection | undefined =>
+  (namespaceProjections as Readonly<Record<string,ModuleExportProjection|undefined>>)[createHash("sha256").update(source).digest("hex")];
+export const authored1490Source = (archived:string):string => {
+  const source=authored1490BeforeNamespace(archived);
+  const projection=namespaceProjection(source);
+  return projection?applyModuleExportProjection(source,projection):source;
 };
 
 export const authored1490Files = (files: Record<string, string>) =>
@@ -37,8 +46,14 @@ export const authored1490Ranges = <T extends { from: number; to: number }>(
     if (separators.some(from => from < range.to && range.from < from + 2)) {
       throw new Error("A sealed #1490 rename range overlaps the migrated separator");
     }
-    const from = project(range.from);
-    const to = project(range.to);
+    const fromBefore = project(range.from);
+    const toBefore = project(range.to);
+    const projection=namespaceProjection(authored1490BeforeNamespace(archived));
+    const shift=(offset:number)=>offset+(projection?.edits.filter(edit=>edit.from+edit.before.length<=offset)
+      .reduce((sum,edit)=>sum+edit.after.length-edit.before.length,0)??0);
+    if(projection?.edits.some(edit=>edit.before.length&&edit.from<toBefore&&fromBefore<edit.from+edit.before.length))
+      throw Error("A sealed #1490 rename range intersects a namespace projection");
+    const from=shift(fromBefore),to=shift(toBefore);
     if (authored.slice(from, to) !== archived.slice(ranges[index]!.from, ranges[index]!.to)) {
       throw new Error("A sealed #1490 rename range changed text during punctuation projection");
     }

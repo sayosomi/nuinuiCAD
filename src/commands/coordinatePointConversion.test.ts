@@ -113,7 +113,7 @@ reverse L()`);
   it("finds a shared legal base and preserves the target source identity when converting XY", () => {
     const source = [
       "nui 1",
-      "point Base = coordinate(x: 10, y: 20, visible: false)",
+      "layer GuideLayer", "point Base in GuideLayer = coordinate(x: 10, y: 20)",
       "point Target = coordinate(x: 30, y: 5)",
       "line Use = segment(start: Target, end: Base)"
     ].join("\n");
@@ -250,11 +250,11 @@ reverse L()`);
     const document = compile([
       "nui 1",
       "style Guide {",
-      "  visible: true,",
+      "  width: 1px,",
       "}",
       "point Base = coordinate(x: 10, y: 20)",
-      "group G {",
-      "  point Target [Guide] = coordinate(x: 30, y: 5, visible: false, id: \"target-fixed\")",
+      "layer GuideLayer", "namespace G {",
+      "  point Target [Guide] in GuideLayer = coordinate(x: 30, y: 5, id: \"target-fixed\")",
       "  line Use = segment(start: Target, end: Base)",
       "}"
     ].join("\n"));
@@ -271,8 +271,8 @@ reverse L()`);
     );
     expect(applied.status).toBe("applied");
     if (applied.status !== "applied") return;
-    expect(applied.document.sourceText).toContain("point Target [Guide] = offset(");
-    expect(applied.document.sourceText).toContain("visible: false");
+    expect(applied.document.sourceText).toContain("point Target [Guide] in GuideLayer = offset(");
+    expect(applied.document.sourceText).toContain("in GuideLayer");
     expect(applied.document.sourceText).toContain("id: \"target-fixed\"");
     expect(applied.document.sourceText).toContain("  line Use = segment(start: Target, end: Base)");
     expect(applied.document.doc.document.elements.find((element) => element.id === targetId)?.name).toBe("Target");

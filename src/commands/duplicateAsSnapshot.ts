@@ -358,9 +358,8 @@ export const planDuplicateAsSnapshot = ({
     primitives.push(...conversion.primitives);
   }
 
-  const groupId = allocatedId("group", usedIds);
   const generated: CadElement[] = [];
-  const sourceLines = ["group {"];
+  const sourceLines: string[] = [];
   for (const primitive of primitives) {
     const id = allocatedId(elementTypeForPrimitive(primitive), usedIds);
     const element = primitiveToElement(primitive, id);
@@ -368,10 +367,9 @@ export const planDuplicateAsSnapshot = ({
       return reject(null, "スナップショットの数値表現に有限でない値が含まれます。");
     }
     generated.push(element);
-    sourceLines.push(...serializedPrimitiveLines(element, "  "));
+    sourceLines.push(...serializedPrimitiveLines(element, ""));
   }
   if (generated.length === 0) return reject(null, "選択要素から描画プリミティブを作成できませんでした。");
-  sourceLines.push("}");
 
   const offset = sourceCursor ? sourceOffsetForLineCharacter(sourceText, sourceCursor.line, sourceCursor.character) : null;
   const insertion = offset === null ? null : sourceTextInsertionAtOffset({
@@ -386,7 +384,7 @@ export const planDuplicateAsSnapshot = ({
       compiledDocumentRevision,
       selectedElementIds: [...selectedElementIds],
       insertion: { offset, insertedText: insertion.insertedText },
-      createdElementIds: [groupId, ...generated.map(({ id }) => id)],
+      createdElementIds: generated.map(({ id }) => id),
       generatedElementIds: generated.map(({ id }) => id)
     }
   };

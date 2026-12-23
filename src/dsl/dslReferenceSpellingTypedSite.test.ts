@@ -28,7 +28,7 @@ describe("typed reference spelling: declaration initializer", () => {
     ["::Section::width", "shorten", "width"],
     ["width", "expand", "::Section::width"]
   ] as const)("rewrites only %s and preserves the authored binding/version", (name, direction, replacement) => {
-    const text = ["group Section {", "  const width: number = 7", `  const sample: number = sqrt(${name}) + 1`, "}"].join("\n");
+    const text = ["namespace Section {", "  const width: number = 7", `  const sample: number = sqrt(${name}) + 1`, "}"].join("\n");
     const { compiled, from, edit } = use(text, name);
     expect(compiled.diagnostics.filter(d => d.severity === "error")).toEqual([]);
     expect(edit[direction]).toEqual({ from, to: from + name.length, expectedText: name, newText: replacement });
@@ -45,7 +45,7 @@ describe("typed reference spelling: declaration initializer", () => {
 
   it("never shortens to the distinct same-value const in the inner Group", () => {
     const { edit, compiled } = use([
-      "const width: number = 7", "group Section {", "  const width: number = 7",
+      "const width: number = 7", "namespace Section {", "  const width: number = 7",
       "  const sample: number = ::width + 1", "}"
     ].join("\n"), "::width");
     expect(compiled.diagnostics.filter(d => d.severity === "error")).toEqual([]);
@@ -54,7 +54,7 @@ describe("typed reference spelling: declaration initializer", () => {
 
   it("permits a Group-qualified suffix but not a colliding bare name", () => {
     const { edit } = use([
-      "group Section {", "  const width: number = 7", "}", "group Inner {", "  const width: number = 7",
+      "namespace Section {", "  const width: number = 7", "}", "namespace Inner {", "  const width: number = 7",
       "  const sample: number = ::Section::width + 1", "}"
     ].join("\n"), "::Section::width");
     expect(edit.shorten?.newText).toBe("Section::width");
@@ -62,9 +62,9 @@ describe("typed reference spelling: declaration initializer", () => {
 
   it("does not choose a nearer Module instance sharing the rooted Group name", () => {
     const { edit, compiled } = use([
-      "group Section {", "  const metric: number = 7", "}",
+      "namespace Section {", "  const metric: number = 7", "}",
       "module Maker() {", "  const metric: number = 99", "  export { metric }", "}",
-      "group Inner {", "  instance Section = Maker()", "  const sample: number = ::Section::metric", "}"
+      "namespace Inner {", "  instance Section = Maker()", "  const sample: number = ::Section::metric", "}"
     ].join("\n"), "::Section::metric");
     expect(compiled.diagnostics.filter(d => d.severity === "error")).toEqual([]);
     expect(edit).toEqual({});
@@ -175,7 +175,7 @@ describe("typed reference spelling: direct drawable properties", () => {
 
   it("does not shorten to a closer drawable with the same geometry", () => {
     const { edit, compiled } = use([
-      "point P = coordinate(x: 100, y: 50)", "group Inner {",
+      "point P = coordinate(x: 100, y: 50)", "namespace Inner {",
       "  point P = coordinate(x: 100, y: 50)", "  const sample: number = ::P#x", "}"
     ].join("\n"), "::P");
     expect(compiled.diagnostics.filter(d => d.severity === "error")).toEqual([]);
@@ -279,7 +279,7 @@ it.each(["+", "-"])("keeps both scalar component identities in an inline %s poin
 it("refuses a nearer immutable alias even when it has the very same backing drawable", () => {
   const { compiled, edit } = use([
     "point Origin = coordinate(x: 100, y: 50)",
-    "const p: point = Origin", "group Scope {",
+    "const p: point = Origin", "namespace Scope {",
     "  const p: point = Origin", "  const sample: number = ::p#x", "}"
   ].join("\n"), "::p");
   expect(compiled.diagnostics.filter(d => d.severity === "error")).toEqual([]);
@@ -552,7 +552,7 @@ it("does not shorten a whole-record reference to a distinct same-type record in 
   const { compiled, edit } = use([
     "record Pair(width: number)",
     "const base: Pair = Pair(width: 5)",
-    "group G {",
+    "namespace G {",
     "  const base: Pair = Pair(width: 5)",
     "  const alias: Pair = ::base",
     "  const sample: number = alias.width",
@@ -871,9 +871,9 @@ it.each([
   const extras = type === "point[]" ? ["  point Anchor = coordinate(x: 1, y: 2)"] : [];
   const text = (name: string, shadow: boolean) => [
     "record Pair(x: number)", "record Box(inner: Pair?)", "const idx: number = 0",
-    "group Section {", ...extras, `  ${target}`, "}",
+    "namespace Section {", ...extras, `  ${target}`, "}",
     "module Maker() {", ...extras, `  ${target}`, "  export { target: target }", "}",
-    "group Inner {", ...(shadow ? ["  instance Section = Maker()"] : []),
+    "namespace Inner {", ...(shadow ? ["  instance Section = Maker()"] : []),
     `  ${useLine.replace("%", name)}`, "}"
   ].join("\n");
   const relative = "Section::target";
@@ -1094,7 +1094,7 @@ it.each([
 
 describe("#2121 G1 generated numeric receiver inside the same named Group", () => {
   const textFor = (receiver: string) => [
-    "for i in range(min: 0, max: 0, step: 1) {", "  group G {",
+    "for i in range(min: 0, max: 0, step: 1) {", "  namespace G {",
     "    line Mark = segment(start: (0, 0), end: (10, 0))",
     `    const Inside: number = ${receiver}[0]#length // preserve`,
     "    point Consumer = coordinate(x: Inside, y: 0)", "  }", "}"
@@ -1121,13 +1121,13 @@ describe("#2121 G1 generated numeric receiver inside the same named Group", () =
       return [initializer.forGroupOccurrenceTemplateElementId, initializer.property, initializer.targetSourceOrder,
         initializer.stagePath, initializer.forGroupOccurrenceIndex?.kind === "numberLiteral" ? initializer.forGroupOccurrenceIndex.value : null];
     });
-    expect(checks[0]).toEqual(["typed-spelling:3", "length", 2, undefined, 0]);
+    expect(checks[0]).toEqual(["typed-spelling:3", "length", 1, undefined, 0]);
     expect(checks[1]).toEqual(checks[0]);
   });
 
   it("does not offer an invented qualified route to a template from outside the loop", () => {
     const f = use([textFor("Mark"), "const Outside: number = Mark[0]#length"].join("\n"), "Mark");
-    expect(f.compiled.diagnostics.filter(diagnostic => diagnostic.severity === "error")).toEqual([]);
+    expect(f.compiled.diagnostics.some(diagnostic=>diagnostic.code==="geometry-property-invalid")).toBe(true);
     expect(f.edit).toEqual({});
     const wrong = fixture([textFor("Mark"), "const Outside: number = G::Mark[0]#length"].join("\n"));
     expect(wrong.compiled.diagnostics.some(diagnostic => diagnostic.code === "geometry-property-invalid")).toBe(true);
@@ -1228,7 +1228,7 @@ describe("#2121 M2 same-name numeric Module argument spelling", () => {
 it("qualifies an enclosing root supplier, not the scope of its shorthand call", () => {
   const textFor = (argument: string, shadow = false) => [
     "const base: number = 3", "module Foo(base: number) {", "  point P = coordinate(x: base, y: 0)", "}",
-    "group Band {", ...(shadow ? ["  const base: number = 3"] : []),
+    "namespace Band {", ...(shadow ? ["  const base: number = 3"] : []),
     `  instance Sample = Foo(${argument}) // keep`, "}"
   ].join("\n");
   for (const [argument, direction, replacement, shadow] of [

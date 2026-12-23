@@ -93,8 +93,8 @@ input to `sqrt`, and a non-integral real result such as `(-1) ^ 0.5`.
 
 ## References and properties
 
-A bare `name` reads a declaration in the current scope. `Group::name`
-traverses a lexical Group, and `lib::name` selects an imported declaration.
+A bare `name` reads a declaration in the current scope. `Namespace::name`
+traverses a lexical namespace, and `lib::name` selects an imported declaration.
 `instance.name` reads a Module export, `Copy.Part` selects a named part,
 and `value.member` reads an ordinary Record or collection member.
 `geometry#property` reads a geometry attribute. Collection values expose the read-only numeric

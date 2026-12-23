@@ -1,3 +1,4 @@
+import { effectiveCanvasVisibleElementIds } from "../geometry/canvasDrawingBounds";
 import { createElement } from "react";
 import { act, fireEvent, render, waitFor } from "@testing-library/react";
 import { OutputPreviewApp } from "../vscode/OutputPreviewApp";
@@ -157,6 +158,23 @@ const evaluateCompiledWithRust = (compiled: ReturnType<typeof compileDslDocument
     })
   ));
 };
+
+it.each([false,true])("does not evaluate geometry-value intervals of an inactive saved Module (active=%s)",async active=>{
+  const libraryText=["nui 1","export module Piece(guide: path) {","namespace Five {","namespace Deep {",
+    "line L=segment(start:(0,0),end:(100,0))",
+    "extract E(source:L,parts:[Part:guide#start..guide#end])","}","}","}"].join("\n");
+  const root=rootSource("file:///inactive-extract/root.nui",["nui 1",'import "./lib.nui" as Lib',
+    "line Good=segment(start:(20,0),end:(70,0))","line Bad=segment(start:(20,20),end:(70,20))",
+    "instance Keep=Lib::Piece(guide:Good)",`if (${active}) {`,"instance Conditional=Lib::Piece(guide:Bad)","}"].join("\n"));
+  const library=savedSource("file:///inactive-extract/lib.nui","sealed",libraryText);
+  const {compiled}=await compileImported(root,new Map([[root.documentId+"|./lib.nui",library]]),undefined,undefined,true);
+  expect(compiled.diagnostics.filter(d=>d.severity==="error")).toEqual([]);
+  for(const result of [evaluateCompiled(compiled),evaluateCompiledWithRust(compiled)]){
+    expect([...result.computedGeometry.values()].filter(row=>row.name==="Part")).toHaveLength(1);
+    if(active)expect(result.geometryValueErrors?.some(error=>error.extract)).toBe(true);
+    else {expect(result.errors).toEqual([]);expect(result.geometryValueErrors).toEqual([]);}
+  }
+});
 
 it("#2389 evaluates imported extract endpoint intervals through the saved graph", async () => {
   const libraryText = [
@@ -322,11 +340,11 @@ describe("M2 imported materialized path recipe scopes", () => {
   }, 20_000);
 });
 
-const issue1702Library = savedSource("issue-1702-copy2-library", "sha256:issue-1702-copy2-library", `nui 1\nexport module Copy2() {\n  point Origin = coordinate(x: 0, y: 0)\n  line Source = segment(start: (0, 0), end: (10, 0))\n  transformCopy Copy(startPoint: Origin, visible: false, parts: [transformed: Source])\n  path copy2 = from(source: Copy.transformed)\n  export { copy2: copy2 }\n}`);
+const issue1702Library = savedSource("issue-1702-copy2-library", "sha256:issue-1702-copy2-library", `nui 1\nexport module Copy2() {\n  point Origin = coordinate(x: 0, y: 0)\n  line Source = segment(start: (0, 0), end: (10, 0))\n  layer Helper\n  transformCopy Copy in Helper(startPoint: Origin, parts: [transformed: Source])\n  path copy2 = from(source: Copy.transformed)\n  export { copy2: copy2 }\n}`);
 
-const issue1702Root = (copy2Target: string) => rootSource("issue-1702-copy2-root", `nui 1\nimport "./copy2_lib.nui" as lib\ngroup body_front {\n  line unrelated = segment(start: (30, 30), end: (40, 30))\n  group seam {\n    line upper = segment(start: (5, -10), end: (5, 10))\n    instance corner = lib::Copy2()\n    edge [\n      ${copy2Target},\n      upper#start\n    ](index: 0)\n  }\n}`);
+const issue1702Root = (copy2Target: string) => rootSource("issue-1702-copy2-root", `nui 1\nimport "./copy2_lib.nui" as lib\nnamespace body_front {\n  line unrelated = segment(start: (30, 30), end: (40, 30))\n  namespace seam {\n    line upper = segment(start: (5, -10), end: (5, 10))\n    instance corner = lib::Copy2()\n    edge [\n      ${copy2Target},\n      upper#start\n    ](index: 0)\n  }\n}`);
 
-const issue1702ShadowRoot = (copy2Target: string) => rootSource("issue-1702-shadow-root", `nui 1\nimport "./copy2_lib.nui" as lib\ninstance corner = lib::Copy2()\ngroup body_front {\n  line unrelated = segment(start: (30, 30), end: (40, 30))\n  group seam {\n    line upper = segment(start: (5, -10), end: (5, 10))\n    instance corner = lib::Copy2()\n    edge [\n      ${copy2Target},\n      upper#start\n    ](index: 0)\n  }\n}\ngroup other {\n  instance corner = lib::Copy2()\n}`);
+const issue1702ShadowRoot = (copy2Target: string) => rootSource("issue-1702-shadow-root", `nui 1\nimport "./copy2_lib.nui" as lib\ninstance corner = lib::Copy2()\nnamespace body_front {\n  line unrelated = segment(start: (30, 30), end: (40, 30))\n  namespace seam {\n    line upper = segment(start: (5, -10), end: (5, 10))\n    instance corner = lib::Copy2()\n    edge [\n      ${copy2Target},\n      upper#start\n    ](index: 0)\n  }\n}\nnamespace other {\n  instance corner = lib::Copy2()\n}`);
 
 const compileIssue1702Edge = async (copy2Target: string) => {
   const root = issue1702Root(copy2Target);
@@ -483,7 +501,7 @@ beforeAll(() => {
       const program = [
         "nui 1", ...(fromSaved ? ['import "./child.nui" as parts', 'import "./decoy.nui" as other'] : [child]),
         "module Outer(x: number) {",
-        ...(mode === "group" ? ["  group Deep {", `    instance child = ${call}()`, "  }"] : [`  instance child = ${call}()`]),
+        ...(mode === "group" ? ["  namespace Deep {", `    instance child = ${call}()`, "  }"] : [`  instance child = ${call}()`]),
         `  instance peer = ${fromSaved ? "other::Child" : call}()`,
         "  line Boundary = segment(start: (x,-10), end: (x,10))",
         `  const Before: number = ${selected}.side#length`,
@@ -494,8 +512,8 @@ beforeAll(() => {
         "  point Mark = coordinate(x: Before, y: After)",
         "  export { boundary: Boundary }", "}",
         ...(mode === "uninstantiated" ? [] : [
-          "group Result {", "  instance one = Outer(x: 5)", "  instance two = Outer(x: 8)", "}",
-          "layout L {", "  place Result(at: (0,0))", "}", "svg S(layout:L,layers:[default],margin:0)"
+          "namespace Result {", "  instance one = Outer(x: 5)", "  instance two = Outer(x: 8)", "}",
+          "group ResultGeometry = Result::*", "layout L {", "  place ResultGeometry(at: (0,0))", "}", "svg S(layout:L,layers:[default],margin:0)"
         ])
       ].join("\n");
       const main = rootSource("file:///edge-2396/main.nui", program);
@@ -517,10 +535,9 @@ beforeAll(() => {
       const elements = compiled.document.elements;
       const under = (name: string, parentGroupId: string) =>
         elements.find(element => element.name === name && element.parentGroupId === parentGroupId)!;
-      const group = elements.find(element => element.name === "Result")!;
       const sides = [["one",5],["two",8]].map(([name, x]) => {
-        const outer = under(String(name), group.id);
-        const childParent = mode === "group" ? under("Deep", outer.id) : outer;
+        const outer = elements.find(element => element.name === String(name) && !element.parentGroupId)!;
+        const childParent = outer;
         return {
           outer, x: Number(x), side: under("Side", under("child", childParent.id).id),
           peer: under("Side", under("peer", outer.id).id), boundary: under("Boundary", outer.id), mark: under("Mark", outer.id), peerRead: under("PeerRead", outer.id)
@@ -658,7 +675,7 @@ describe("multi-document module runtime", () => {
     const current = rootSource("file:///prefix-2392/main.nui", [
       "nui 1", 'import "./lib.nui" as lib',
       "line L = segment(start: (0,0), end: (100,0))",
-      `point P = coordinate(x: ${form === "invalid" ? "1 / 0" : "120"}, y: ${form === "off-path" ? "5" : "0"}, enabled: ${form !== "disabled"})`,
+      `point P = coordinate(x: ${form === "invalid" ? "1 / 0" : "120"}, y: ${form === "off-path" ? "5" : "0"}${form === "disabled" ? ", enabled: false" : ""})`,
       "point Q = coordinate(x: 170, y: 0)",
       "move L(from: (0,0), to: (100,0))",
       "instance Use = lib::Receiver(amount: pathDistance(path: L, point1: P, point2: Q))",
@@ -668,6 +685,11 @@ describe("multi-document module runtime", () => {
     const { compiled, graph, context, semantics } = await compileImported(
       current, new Map([[current.documentId + "|./lib.nui", library]]), undefined, undefined, true
     );
+    if (form === "disabled") {
+      expect(graph.valid).toBe(false);
+      expect(compiled.diagnostics).toContainEqual(expect.objectContaining({ code: "retired-activity-element-enabled", severity: "error" }));
+      return;
+    }
     expect(graph.valid).toBe(true);
     expect(compiled.diagnostics).toEqual([]);
     if (!isLastGoodDslDocument(compiled)) throw new Error("Missing saved prefix graph");
@@ -786,7 +808,7 @@ describe("multi-document module runtime", () => {
     ["saved inline", 50], ["saved const", 50], ["local inline", 50],
     ["endpoint", 70], ["addition", 55], ["mixed property", 60]
   ] as const)("#2392 verifies #2395 A caller geometry and actual SVG: %s", async (form, length) => {
-    const receiver = ["module Measured(n: number) {", "  group Draw {",
+    const receiver = ["module Measured(n: number) {", "  namespace Draw {",
       "    line Answer = segment(start: (0,0), end: (n,0))", "  }", "}"];
     const call = "pathDistance(path: face.guide, point1: face.left, point2: face.right)";
     const argument = form === "saved const" ? "Metric"
@@ -800,9 +822,9 @@ describe("multi-document module runtime", () => {
       "  point B = coordinate(x: 20, y: 0)", "  point C = coordinate(x: 70, y: 0)",
       "  export { guide: A, left: B, right: C }", "}", "instance face = Geometry()",
       ...(form === "saved const" ? [`const Metric: number = ${call}`] : []),
-      "group Result {",
+      "namespace Result {",
       `  instance Use = ${form === "local inline" ? "" : "saved::"}Measured(n: ${argument})`,
-      "}", "layout L {", "  place Result(at: (0,0))", "}", "svg S(layout:L,layers:[default],margin:0)"
+      "}", "group ResultGeometry = Result::*", "layout L {", "  place ResultGeometry(at: (0,0))", "}", "svg S(layout:L,layers:[default],margin:0)"
     ].join("\n"));
     const saved = savedSource("file:///pathdistance-2392/measured.nui", "pathdistance-saved-2392", [
       "nui 1", "export " + receiver[0], ...receiver.slice(1)
@@ -875,7 +897,7 @@ describe("multi-document module runtime", () => {
     "#2392 copies the closed outline using the %s caller angle and exports it",
     async form => {
       const source = [
-        "nui 1", 'import "./copy.nui" as lib', "group Source {",
+        "nui 1", 'import "./copy.nui" as lib', "namespace Source {",
         "  point Origin = coordinate(x: 0, y: 0)",
         "  line A = segment(start: (1,2), end: (11,2))",
         "  line B = segment(start: (11,2), end: (11,12))",
@@ -884,20 +906,20 @@ describe("multi-document module runtime", () => {
         "module AxisOwner() {", "  line Axis = segment(start: (0,0), end: (-10,0))", "  export { axis: Axis }", "}",
         "instance Turn = AxisOwner()",
         ...(form === "const" ? ["const Angle: number = Turn.axis#startAngleDeg - 90"] : []),
-        "group Result {",
+        "namespace Result {",
         `  instance Use = lib::CopyEar(origin: Source::Origin, destination: Destination, turn: ${form === "const" ? "Angle" : form === "literal" ? "90" : "Turn.axis#startAngleDeg - 90"}, first: Source::A, second: Source::B, third: Source::C)`,
-        "}", "layout L {", "  place Result(at: (0,0))", "}", "svg S(layout:L, layers:[default], margin:0)"
+        "}", "group ResultGeometry = Result::*", "layout L {", "  place ResultGeometry(at: (0,0))", "}", "svg S(layout:L, layers:[default], margin:0)"
       ].join("\n");
       const main = rootSource("file:///copy-ear-2392/main.nui", source);
       const lib = savedSource("file:///copy-ear-2392/copy.nui", "copy-ear-2392-v1", [
         "nui 1", "export module CopyEar(origin: point, destination: point, turn: number, first: path, second: path, third: path) {",
-        "  group Inside {",
+        "  namespace Inside {", "    layer Helper",
         ...(form === "materialized from" ? [
-          "    path FirstPath = from(source: first, visible: false)",
-          "    path SecondPath = from(source: second, visible: false)",
-          "    path ThirdPath = from(source: third, visible: false)"
+          "    path FirstPath in Helper = from(source: first)",
+          "    path SecondPath in Helper = from(source: second)",
+          "    path ThirdPath in Helper = from(source: third)"
         ] : []),
-        `    transformCopy Copied(startPoint: origin, endPoint: destination, angleDeg: turn, visible: false, parts: [${form === "materialized from" ? "outer: FirstPath, inner: SecondPath, base: ThirdPath" : "outer: first, inner: second, base: third"}])`,
+        `    transformCopy Copied in Helper(startPoint: origin, endPoint: destination, angleDeg: turn, parts: [${form === "materialized from" ? "outer: FirstPath, inner: SecondPath, base: ThirdPath" : "outer: first, inner: second, base: third"}])`,
         "    line Outline = join(paths: [Copied.outer, Copied.inner, Copied.base], closed: true)", "  }", "}"
       ].join("\n"));
       const { compiled, graph } = await compileImported(main, new Map([[`${main.documentId}|./copy.nui`, lib]]), undefined, undefined, true);
@@ -1134,8 +1156,8 @@ describe("multi-document module runtime", () => {
     const sourceForm = [
       "nui 1", 'import "./SHAPE.nui" as shape', 'import "./PALETTE.nui" as palette',
       "instance Face = shape::Shape()",
-      "group Printed {", "  instance Palette = palette::Paint(edge: Face.Edge)", "}",
-      "layout Sheet {", "  place Printed(at: (0, 0))", "}",
+      "namespace Printed {", "  instance Palette = palette::Paint(edge: Face.Edge)", "}",
+      "group PrintedGeometry = Printed::*", "layout Sheet {", "  place PrintedGeometry(at: (0, 0))", "}",
       "svg Vector(layout: Sheet, layers: [default], margin: 0)",
       "print Paper(layout: Sheet, layers: [default], paper: a4, overlap: 0)"
     ].join("\n");
@@ -1457,7 +1479,7 @@ describe("multi-document module runtime", () => {
   });
 
   it("compiles an edge selector produced from a fully-qualified Reference Pick candidate (#1671)", async () => {
-    const root = rootSource("issue-1702-pick-root", `nui 1\nimport "./copy2_lib.nui" as lib\ngroup body_front {\n  line unrelated = segment(start: (30, 30), end: (40, 30))\n  group seam {\n    line upper = segment(start: (5, -10), end: (5, 10))\n    instance corner = lib::Copy2()\n    // Reference Pick edge insertion point\n  }\n}`);
+    const root = rootSource("issue-1702-pick-root", `nui 1\nimport "./copy2_lib.nui" as lib\nnamespace body_front {\n  line unrelated = segment(start: (30, 30), end: (40, 30))\n  namespace seam {\n    line upper = segment(start: (5, -10), end: (5, 10))\n    instance corner = lib::Copy2()\n    // Reference Pick edge insertion point\n  }\n}`);
     const dependencies = new Map([[`${root.documentId}|./copy2_lib.nui`, issue1702Library]]);
     const picked = await compileImported(root, dependencies, undefined, undefined, true);
     expect(picked.compiled.diagnostics.filter(diagnostic => diagnostic.severity === "error")).toEqual([]);
@@ -1518,7 +1540,7 @@ describe("multi-document module runtime", () => {
       expectRejectedEdge(legacy.compiled);
     }
 
-    const ambiguousRoot = rootSource("issue-1702-ambiguous-root", `nui 1\nimport "./copy2_lib.nui" as lib\ngroup body_front {\n  group seam {\n    instance corner = lib::Copy2()\n  }\n}\ngroup body_front {\n  group seam {\n    instance corner = lib::Copy2()\n  }\n}\nline upper = segment(start: (5, -10), end: (5, 10))\nedge [body_front::seam::corner.copy2#end, upper#start](index: 0)`);
+    const ambiguousRoot = rootSource("issue-1702-ambiguous-root", `nui 1\nimport "./copy2_lib.nui" as lib\nnamespace body_front {\n  namespace seam {\n    instance corner = lib::Copy2()\n  }\n}\nnamespace body_front {\n  namespace seam {\n    instance corner = lib::Copy2()\n  }\n}\nline upper = segment(start: (5, -10), end: (5, 10))\nedge [body_front::seam::corner.copy2#end, upper#start](index: 0)`);
     const ambiguous = await compileImported(ambiguousRoot, new Map([[
       `${ambiguousRoot.documentId}|./copy2_lib.nui`,
       issue1702Library
@@ -1531,11 +1553,11 @@ describe("multi-document module runtime", () => {
       segments: ["body_front", "seam", "corner"]
     });
     expect(ambiguousPath.kind).toBe("ambiguous");
-    expect(ambiguous.compiled.diagnostics.some(diagnostic => diagnostic.code === "duplicate-element-name")).toBe(true);
+    expect(ambiguous.compiled.diagnostics.some(diagnostic => diagnostic.code === "source-namespace-collision")).toBe(true);
     expectRejectedEdge(ambiguous.compiled);
 
     const privateLibrary = savedSource("issue-1702-private-library", "sha256:issue-1702-private-library", `nui 1\nexport module Public() {\n  line Visible = segment(start: (0, 0), end: (10, 0))\n  line Private = segment(start: (0, 10), end: (10, 10))\n  export { Visible: Visible }\n}`);
-    const privateRoot = (selector: string, id: string) => rootSource(id, `nui 1\nimport "./private_lib.nui" as lib\ngroup G {\n  line upper = segment(start: (5, -10), end: (5, 10))\n  instance corner = lib::Public()\n  edge [${selector}, upper#start](index: 0)\n}`);
+    const privateRoot = (selector: string, id: string) => rootSource(id, `nui 1\nimport "./private_lib.nui" as lib\nnamespace G {\n  line upper = segment(start: (5, -10), end: (5, 10))\n  instance corner = lib::Public()\n  edge [${selector}, upper#start](index: 0)\n}`);
     for (const [selector, id] of [["corner.Private#end", "issue-1702-private-root"], ["corner.Missing#end", "issue-1702-missing-root"]]) {
       const rootForExport = privateRoot(selector, id);
       const compiled = await compileImported(rootForExport, new Map([[
@@ -1952,16 +1974,16 @@ export module M() {
     const root = rootSource("issue-1789-root", `nui 1
 import "./pick_lib.nui" as lib
 instance Top = lib::M()
-group G {
+namespace G {
   instance I = lib::M()
 }
-group H {
+namespace H {
   instance Same = lib::M()
   line Base = segment(start: (0, 30), end: (60, 30))
   path Probe = from(source: Base)
   point TargetEnd = from(source: Base#end)
 }
-group Later {
+namespace Later {
   instance Future = lib::M()
 }`);
     const deps = new Map([[`${root.documentId}|./pick_lib.nui`, library]]);
@@ -2054,18 +2076,21 @@ export module M() {
     const root = rootSource("pick-group-root", `nui 1
 import "./pick_group_lib.nui" as lib
 instance Root = lib::M()
-group G1 {
+namespace G1 {
   instance I = lib::M()
   const Proof: line = I.Out
   line Use = offset(sources: [I.Out], distance: 1, side: @left, closed: false, suppressTrimWarnings: false)
   line Ordinary = segment(start: (0, 30), end: (20, 30))
 }
-group G2 {
+namespace G2 {
   instance I = lib::M()
   line Ordinary = segment(start: (0, 40), end: (20, 40))
 }
-instance Hidden(visible: false) = lib::M()
-instance Disabled(enabled: false) = lib::M()`);
+layer HiddenLayer
+instance Hidden in HiddenLayer = lib::M()
+if (false) {
+ instance Disabled = lib::M()
+}`);
     const { compiled } = await compileImported(
       root,
       new Map([[`${root.documentId}|./pick_group_lib.nui`, library]]), undefined, undefined, true
@@ -2077,7 +2102,11 @@ instance Disabled(enabled: false) = lib::M()`);
     expect(evaluation.errors).toEqual([]);
     expect(evaluation.geometryValueErrors).toEqual([]);
 
-    const candidates = referencePickCandidates({ compiled, evaluation, target: null, stagedAuthoredMembers: true });
+    const initial = projectCanvasLayerPresentation({compiledDocument:compiled,elements:compiled.document.elements,evaluation,moduleMaterialization:compiled.moduleMaterialization,sourceVisibility:true});
+    const hiddenLayer=initial.layers.find(layer=>layer.name==="HiddenLayer")!;
+    const visible = projectCanvasLayerPresentation({compiledDocument:compiled,elements:compiled.document.elements,evaluation,moduleMaterialization:compiled.moduleMaterialization,sourceVisibility:true,viewOverrides:new Map([[hiddenLayer.id,{rowId:hiddenLayer.id,sourceVisible:true,visible:false}]])});
+    const viewEvaluation={...evaluation,effectiveVisibleElementIds:effectiveCanvasVisibleElementIds({elements:compiled.document.elements,evaluation,canvasLayerPresentation:visible})};
+    const candidates = referencePickCandidates({ compiled, evaluation:viewEvaluation, target: null, stagedAuthoredMembers: true });
     const names = candidates.flatMap(candidate => candidate.options.map(option => option.reference.base));
     expect(names).toContain("Root::Out");
     expect(names).toContain("G1::I::Out");
@@ -3400,7 +3429,7 @@ path Rendered = from(source: Use.Curve)`);
     expect(context.qualifiesRuntimePaths).toBe(true);
   });
 
-  it("does not leak dependency roots and preserves imported hidden/disabled activity", async () => {
+  it("does not leak dependency roots and separates Layer view from conditional activity", async () => {
     const library = savedSource("activity-library", "sha256:activity-library", [
       "nui 1",
       "point PrivateRoot = coordinate(x: 99, y: 99)",
@@ -3415,8 +3444,8 @@ path Rendered = from(source: Use.Curve)`);
       "nui 1",
       "import \"./activity-library.nui\" as lib",
       "instance shown = lib::Shape()",
-      "instance hidden(visible: false) = lib::Shape()",
-      "instance disabled(enabled: false) = lib::Shape()"
+      "layer HiddenLayer", "instance hidden in HiddenLayer = lib::Shape()",
+      "if (false) {", "  instance disabled = lib::Shape()", "}"
     ].join("\n"));
     const graph = await buildMultiDocumentImportGraph({
       root,
@@ -3443,18 +3472,15 @@ path Rendered = from(source: Use.Curve)`);
       })
     );
     expect(result.errors).toEqual([]);
+    const initial=projectCanvasLayerPresentation({compiledDocument:compiled,elements:compiled.document.elements,evaluation:result,moduleMaterialization:compiled.moduleMaterialization,sourceVisibility:true});
+    const hiddenLayer=initial.layers.find(layer=>layer.name==="HiddenLayer")!;
+    const hidden=projectCanvasLayerPresentation({compiledDocument:compiled,elements:compiled.document.elements,evaluation:result,moduleMaterialization:compiled.moduleMaterialization,sourceVisibility:true,viewOverrides:new Map([[hiddenLayer.id,{rowId:hiddenLayer.id,sourceVisible:true,visible:false}]])});
+    const visible=effectiveCanvasVisibleElementIds({elements:compiled.document.elements,evaluation:result,canvasLayerPresentation:hidden});
     for (const name of ["shown", "hidden", "disabled"]) {
-      const instance = compiled.document.elements.find((element) => element.name === name)!;
-      const point = compiled.document.elements.find((element) => element.name === "P" && element.parentGroupId === instance.id)!;
-      if (name === "shown") {
-        expect(result.computedGeometry.has(point.id)).toBe(true);
-        expect(result.effectiveVisibleElementIds).toContain(point.id);
-      } else if (name === "hidden") {
-        expect(result.computedGeometry.has(point.id)).toBe(true);
-        expect(result.effectiveVisibleElementIds).not.toContain(point.id);
-      } else {
-        expect(result.computedGeometry.has(point.id)).toBe(false);
-      }
+      const instance = compiled.document.elements.find(element=>element.name===name)!;
+      const point = compiled.document.elements.find(element=>element.name==="P"&&element.parentGroupId===instance.id)!;
+      expect(result.computedGeometry.has(point.id)).toBe(name!=="disabled");
+      if(name!=="disabled") expect(visible.has(point.id)).toBe(name==="shown");
     }
     const disabled = compiled.document.elements.find((element) => element.name === "disabled")!;
     const disabledPoint = compiled.document.elements.find((element) => element.name === "P" && element.parentGroupId === disabled.id)!;
@@ -3658,7 +3684,7 @@ point Read = coordinate(x: path#length, y: 0)`, "local", true);
   it.each(["TypeScript", "Rust"])("%s preserves selected stage, immutable members, order, aliases and matched branches", async engine => {
     const compiled = await compile(`line A = segment(start: (0, 0), end: (50, 0))
 const B: line = segment(start: (50, 0), end: (50, 30))
-line Disabled = segment(start: (0, 0), end: (0, 25), enabled: false)
+line Disabled = segment(start: (0, 0), end: (0, 25))
 const choiceValue: choice(use, skip) = @use
 const lines: line[] = match choiceValue { @use => [A, B] @skip => [Disabled] }
 move A(from: (0, 0), to: (0, 20))
@@ -3763,7 +3789,7 @@ const joined: path = join(paths: paths, closed: false)`, "local", true);
 
   it.each(["TypeScript", "Rust"])("%s distinguishes empty and unavailable selected inputs", async engine => {
     const compiled = await compile(`${edges}
-line Disabled = segment(start: (0, 0), end: (0, 25), enabled: false)
+line Disabled = segment(start: (0, 0), end: (0, 1 / 0))
 const paths: path[] = if (flag) { [] } else { [Disabled, B] }
 line Joined = join(paths: paths, closed: false)
 line Offset = offset(sources: paths, distance: 10, side: @left, closed: false)
@@ -4220,11 +4246,11 @@ it.each(["mapped", "direct"] as const)("#2391/#2398 shares a saved %s palette ac
     "style DirectPaint {", "  width: 0px,", "  fill: #a81747,", "}",
     "instance Thread = paletteLib::ThreadPalette()",
     "style ThirdPaint {", "  width: 0px,", "  fill: Thread.DMC761,", "}",
-    "group Printed {", "  instance Face = FaceColor()", "  instance Expression = savedFace::ExpressionColor()",
+    "namespace Printed {", "  instance Face = FaceColor()", "  instance Expression = savedFace::ExpressionColor()",
     "  line Other[OtherPaint] = polyline(points: [(42,0),(52,0),(52,10)], closed: true)",
     "  line Direct[DirectPaint] = polyline(points: [(62,0),(72,0),(72,10)], closed: true)",
     "  line Third[ThirdPaint] = polyline(points: [(82,0),(92,0),(92,10)], closed: true)", "}",
-    "layout Sheet {", "  place Printed(at: (0, 0))", "}",
+    "group PrintedGeometry = Printed::*", "layout Sheet {", "  place PrintedGeometry(at: (0, 0))", "}",
     "svg Vector(layout: Sheet, layers: [default], margin: 0)",
     "print Paper(layout: Sheet, layers: [default], paper: a4, overlap: 0)"
   ].join("\n");
@@ -4466,9 +4492,9 @@ describe("#2780 direct record constructor public string arguments", () => {
       "module Note(value: string, position: point) {",
       '  text Answer = label(anchor: position, text: "${value}")', "}",
       ...setup, ...(!group ? [record] : []),
-      "group Drawing {", ...(shadow ? ['  const Left: string = "shadow"'] : []),
+      "namespace Drawing {", ...(shadow ? ['  const Left: string = "shadow"'] : []),
       ...(group ? [`  ${record}`] : []), ...drawables.map(line => `  ${line}`), "}",
-      "layout Sheet {", "  place Drawing(at: (0, 0))", "}",
+      "group DrawingGeometry = Drawing::*", "layout Sheet {", "  place DrawingGeometry(at: (0, 0))", "}",
       "svg Vector(layout: Sheet, layers: [default], margin: 0)"
     ].join("\n");
   };
@@ -4554,14 +4580,13 @@ describe("#2779 record fields supply one fixed color to labels and concrete Modu
     "record ColorSet(ink: string)",
     "module Sample(ink: string) {", "  style Paint {", "    fill: ink,", "    width: 0px,", "  }",
     "  line Patch[Paint] = polyline(points: [(20,0),(30,0),(30,10)], closed: true)", "}",
-    "group Drawing {", ...(saved ? ["  instance Palette = saved::PaletteSource()"] : []),
+    "namespace Drawing {", ...(saved ? ["  instance Palette = saved::PaletteSource()"] : []),
     `  const Colors: ColorSet = ColorSet(ink: ${value})`,
     ...(consumer !== "module" ? ["  style Ink {", "    color: Colors.ink,", "  }"] : []),
     `  text Caption${consumer !== "module" ? "[Ink]" : ""} = label(anchor: (0, 0), text: "\${Colors.ink}", size: 4)`,
-    ...(consumer === "nested" ? ["  group Detail {"] : []),
+    ...(consumer === "nested" ? ["  namespace Detail {"] : []),
     ...(consumer !== "direct" ? ["  instance Painted = Sample(ink: Colors.ink)"] : []),
-    ...(consumer === "nested" ? ["  }"] : []), "}", "layout Sheet {",
-    "  place Drawing(at: (0, 0))", "}", "svg Vector(layout: Sheet, layers: [default], margin: 0)",
+    ...(consumer === "nested" ? ["  }"] : []), "}", "group DrawingGeometry = Drawing::*", "layout Sheet {", "  place DrawingGeometry(at: (0, 0))", "}", "svg Vector(layout: Sheet, layers: [default], margin: 0)",
     "print Paper(layout: Sheet, layers: [default], paper: a4, overlap: 0)"
   ].join("\n");
   const dependencies = (hex: string, type = "string", exposed = true) =>
@@ -4732,14 +4757,14 @@ describe("#2779 record fields supply one fixed color to labels and concrete Modu
     expect(unsupported.compiled.diagnostics.some(row => row.code === "source-name-unresolved")).toBe(true);
   });
 
-  it("keeps lexical owners and distinguishes anonymous record fields from invalid reads", async () => {
+  it.each([1,5])("keeps lexical owners and distinguishes anonymous record fields from invalid reads at depth %s", async depth => {
     const root = [
       "nui 1", "record Swatch(ink: string)", 'const Outer: string = "shared"',
       "const Colors: Swatch = Swatch(ink: Outer)",
-      "group First {",
+      "namespace First {",
       '  text FromRoot = label(text: sourceName(Colors.ink) ?? "Unnamed", anchor: (0,0), size: 3)',
       "}",
-      "group Second {",
+      "namespace Second {", ...Array.from({length:depth-1},(_,n)=>`namespace Nested${n} {`),
       '  const Local: string = "shared"', "  const Alias: string = Local",
       "  const Colors: Swatch = Swatch(ink: Alias)",
       '  const Origin: string = sourceName(Colors.ink) ?? "Unnamed"',
@@ -4748,7 +4773,7 @@ describe("#2779 record fields supply one fixed color to labels and concrete Modu
       '  const Computed: Swatch = Swatch(ink: "sh" + "ared")',
       '  text FromLiteral = label(text: sourceName(Literal.ink) ?? "Unnamed", anchor: (20,0), size: 3)',
       '  text FromComputed = label(text: sourceName(Computed.ink) ?? "Unnamed", anchor: (30,0), size: 3)',
-      "}"
+      ...Array.from({length:depth-1},()=>"}"), "}"
     ].join("\n");
     const { compiled } = await compileImported(rootSource(rootId, root), new Map(), undefined, undefined, true);
     expect(compiled.diagnostics).toEqual([]);
@@ -4824,8 +4849,8 @@ describe("#2814 conditional named copy values", () => {
   const body = (disabled: boolean, inside: boolean) => [
     "module Copy(on: boolean = false) {",
     "  line Outside = segment(start: (0, 0), end: (10, 0))",
-    "  if (on) {", "    group G {",
-    `      line Inside = segment(start: (0, 10), end: (10, 10)${disabled ? ", enabled: false" : ""})`,
+    "  if (on) {", "    namespace G {",
+    disabled ? "      arc Inside = arc(center: (0, 10), radius: 0, start: 0, end: 90, direction: @counterclockwise)" : "      line Inside = segment(start: (0, 10), end: (10, 10))",
     `      transformCopy T(startPoint: (0, 0), endPoint: (40, 0), parts: [item: ${inside ? "Inside" : "Outside"}])`,
     "    }", "  }", "}"
   ].join("\n");
@@ -4857,7 +4882,7 @@ describe("#2814 conditional named copy values", () => {
       "  line Outside = segment(start: (0, 0), end: (10, 0))",
       "  if (use_group) {",
       "    if (bypass) {", "      point Marker = coordinate(x: 20, y: 0)", "    } else {",
-      "      group G {", "        line Inside = segment(start: (0, 10), end: (10, 10))",
+      "      namespace G {", "        line Inside = segment(start: (0, 10), end: (10, 10))",
       "        transformCopy T(startPoint: (0, 0), endPoint: (40, 0), parts: [item: Inside])",
       "      }", "    }", "  }", "}",
       "instance SkipOuter = Copy(use_group: false, bypass: false)",
@@ -4880,10 +4905,18 @@ describe("#2814 conditional named copy values", () => {
     const currentCompiled = compileDslDocument(["nui 1", body(true, true), instances].join("\n"), { stagedRootScalarReferenceRoles: true });
     expect(currentCompiled.diagnostics).toEqual([]);
     for (const result of [evaluateCompiled(currentCompiled), evaluateCompiledWithRust(currentCompiled)]) {
-      expect(result.errors.map(error => error.elementName)).toEqual(["item"]);
+      expect(result.errors.map(error => error.elementName)).toEqual(["Inside","item"]);
       expect(result.geometryValueErrors).toHaveLength(1);
       expect(result.geometryValueErrors?.[0]?.message).toContain("transformCopy");
-      expect(projectedLines(result)).toEqual([["Outside", 0, 0, 10, 0], ["Outside", 0, 0, 10, 0]]);
+      // Unlike the retired gate, a genuinely invalid active body fails the
+      // entire Module instance. Its non-executed sibling remains intact.
+      const elements=currentCompiled.document!.elements;
+      const off=elements.find(e=>e.name==="Off")!;
+      const on=elements.find(e=>e.name==="On")!;
+      const outsideFor=(owner:string)=>elements.find(e=>e.name==="Outside"&&e.parentGroupId===owner)!;
+      expect(result.computedGeometry.has(outsideFor(off.id).id)).toBe(true);
+      expect(result.computedGeometry.has(outsideFor(on.id).id)).toBe(false);
+      expect(projectedLines(result)).toEqual([["Outside", 0, 0, 10, 0]]);
     }
   });
 
@@ -4891,9 +4924,9 @@ describe("#2814 conditional named copy values", () => {
     const uri = "file:///fixtures/2814/root.nui";
     const savedUri = "file:///fixtures/2814/copy.nui";
     const root = rootSource(uri, [
-      "nui 1", 'import "./copy.nui" as lib', "group Pattern {",
+      "nui 1", 'import "./copy.nui" as lib', "namespace Pattern {",
       "  instance Off = lib::Copy()", "  instance On = lib::Copy(on: true)", "}",
-      "layout Sheet {", "  place Pattern(at: (0, 0))", "}",
+      "group PatternGeometry = Pattern::*", "layout Sheet {", "  place PatternGeometry(at: (0, 0))", "}",
       "svg Vector(layout: Sheet, layers: [default], margin: 0)"
     ].join("\n"));
     const deps = new Map([[uri + "|./copy.nui", savedSource(savedUri, "copy-2814", "nui 1\nexport " + body(false, true))]]);
@@ -4916,7 +4949,7 @@ it("#2845 changes only the closing edge of the authored polyline, not a same-nam
   const uri = "file:///fixtures/2845/root.nui";
   const root = rootSource(uri, [
     "nui 1", 'import "./lib.nui" as lib', "instance Other = lib::Neighbor()",
-    "module Ear() {", "  group Seam {", "    group Box {",
+    "module Ear() {", "  namespace Seam {", "    namespace Box {",
     "      point A = coordinate(x: 0, y: 0)", "      point B = coordinate(x: 10, y: 0)",
     "      point C = coordinate(x: 10, y: 10)", "      point D = coordinate(x: 0, y: 10)",
     "      line Border = polyline(points: [A, B, C, D], closed: true)",

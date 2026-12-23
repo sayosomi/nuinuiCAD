@@ -14,8 +14,7 @@ const source = [
   "const derived: number = base",
   "const counter: number = derived + 1",
   "const flag: boolean = true",
-  "for i in range(min: 0, max: 0, step: 1, visible: flag) {",
-  "}",
+  "line Shape = polyline(points: [(0,0),(1,0),(1,1)], closed: flag)",
   'text T = label(text: "${base}", anchor: none, size: 3)'
 ].join("\n");
 

@@ -101,9 +101,11 @@ describe("SAY-496 geometry carry conditional next plans through persistent Rust 
 
   afterAll(() => rustStdio?.dispose());
 
-  const evaluateBoth = async (source: string) => {
+  const evaluateBoth = async (source: string, runtimeDisabled?: string) => {
     const fixture = fixtureFromSource(source, true);
     expect(fixture.compiled?.diagnostics.filter((diagnostic) => diagnostic.severity === "error")).toEqual([]);
+    if (runtimeDisabled) fixture.elements = fixture.elements.map(element=>element.name===runtimeDisabled
+      ? {...element,enabled:false,activity:"disabled"} : element);
     const options = optionsFor(fixture);
     const tsPayload = evaluateElementsReferencePayload(fixture.elements, options);
     const rustPayload = await rustStdio!.evaluate(fixture.elements, options);
@@ -262,13 +264,13 @@ describe("SAY-496 geometry carry conditional next plans through persistent Rust 
     const selected = await evaluateBoth([
       "nui 1",
       "line Seed = segment(start: (0, 0), end: (3, 4))",
-      "line Dormant = segment(start: (8, 9), end: (10, 12), enabled: false)",
+      "line Dormant = segment(start: (8, 9), end: (10, 12))",
       "const side: choice(left, right) = @right",
       "for i in range(min: 0, max: 0, step: 1) carry route: path = Seed {",
       "  next route = match side { @left => Dormant @right => Seed }",
       "}",
       "path Use = from(source: route)"
-    ].join("\n"));
+    ].join("\n"), "Dormant");
     const carry = geometryCarries(selected.fixture)[0];
     expect(carry?.nextTarget.kind).toBe("match");
     expectCanonicalTargets(selected.fixture, carry!);
@@ -304,13 +306,13 @@ describe("SAY-496 geometry carry conditional next plans through persistent Rust 
     const selectedDisabled = await evaluateBoth([
       "nui 1",
       "line Seed = segment(start: (0, 0), end: (3, 4))",
-      "line Dormant = segment(start: (8, 9), end: (10, 12), enabled: false)",
+      "line Dormant = segment(start: (8, 9), end: (10, 12))",
       "const side: choice(left, right) = @left",
       "for i in range(min: 0, max: 0, step: 1) carry route: path = Seed {",
       "  next route = match side { @left => Dormant @right => Seed }",
       "}",
       "path Use = from(source: route)"
-    ].join("\n"));
+    ].join("\n"), "Dormant");
     for (const payload of [selectedDisabled.tsPayload, selectedDisabled.rustPayload]) {
       expect(evaluationPayloadToResult(payload).errors.length).toBeGreaterThan(0);
     }

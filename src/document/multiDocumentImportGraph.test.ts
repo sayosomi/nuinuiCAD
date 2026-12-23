@@ -776,7 +776,9 @@ describe("multi-document import graph", () => {
     expect(changed.diagnostics).toEqual([
       expect.objectContaining({ code: "import-invalid-source" })
     ]);
-    expect(changed.nodes.has(valid.documentId)).toBe(false);
+    expect(changed.nodes.get(valid.documentId)?.artifact.source).toEqual(invalid);
+    expect(changed.nodes.get(valid.documentId)?.valid).toBe(false);
+    expect(changed.edges[0]).toMatchObject({status:"failed",failureReason:"invalid-source"});
   });
 
   it("fails closed when one graph observes two fingerprints for the same DocumentId", async () => {
@@ -962,7 +964,7 @@ describe("#2351 scoped aliases and deliberate traversal boundaries", () => {
     ["scope|./formal.nui", rootLib], ["scope|./demo.nui", demoLib]
   ]);
   const rootImport = 'import "./formal.nui" as alias';
-  const example = ['example {', '  group G {', '    instance Demo = alias::Shared()', "  }", '  import "./demo.nui" as alias', "}"];
+  const example = ['example {', '  namespace G {', '    instance Demo = alias::Shared()', "  }", '  import "./demo.nui" as alias', "}"];
   const build = async (source: string, purpose: "authoring" | "formal-output" = "authoring",
     values: ReadonlyMap<string, DependencySavedSourceSnapshot> = table) => {
     const root = rootSource("scope", source, 6);
@@ -1162,4 +1164,39 @@ it("#2351 keeps same-target aliases separate, with one saved artifact and no rep
   expect(reads).toEqual(["count|./shared.nui"]);
   expect(formal.edges.map(edge => edge.importIdentity)).toEqual([authoring.edges[0]!.importIdentity]);
   expect(formal.dependencyFingerprints).toEqual(authoring.dependencyFingerprints);
+});
+
+it("uses one public grammar and exact saved artifact / root identity for every entry", async () => {
+  const root = rootSource("phase-root", 'nui 1\nimport "./library.nui" as lib\ninstance P = lib::Piece()');
+  const saved = savedSource("phase-library", "same", [
+    "nui 1", "export module Piece() {", "namespace N {", "point A = coordinate(x: 1, y: 2)",
+    "}", "export { Public: ::N::A }", "}"
+  ].join("\n"));
+  const cache = new SavedDocumentArtifactCache<ModuleDocumentationMetadata>();
+  const build = (namespaceTransition?: true) => buildMultiDocumentImportGraph({
+    root, cache, namespaceTransition, declarationContributors: [moduleDeclarationContributor],
+    loader: loaderFrom(new Map([[root.documentId + "|./library.nui", saved]]))
+  });
+  const legacy = await build();
+  const transition = await build(true);
+  expect(legacy.valid).toBe(true);
+  expect(transition.valid).toBe(true);
+  expect((await build()).valid).toBe(true);
+  const oldArtifact = cache.get(saved.documentId, saved.savedSourceFingerprint);
+  const newArtifact = cache.get(saved.documentId, saved.savedSourceFingerprint, true, true);
+  expect(oldArtifact).toBeDefined();
+  expect(newArtifact).toBeDefined();
+  expect(oldArtifact).toBe(newArtifact);
+  expect(oldArtifact?.parsed.namespaceTransition).toBe(true);
+  expect(newArtifact?.parsed.namespaceTransition).toBe(true);
+  expect(newArtifact?.sourceLexicalNamespace.namespaceTransition).toBe(true);
+  expect(cache.authoredStatementIdsForExactSource(saved.documentId, saved.normalizedSource)).toBe(
+    cache.authoredStatementIdsForExactSource(saved.documentId, saved.normalizedSource, true, true));
+  const artifact = transition.nodes.get(root.documentId)!.artifact;
+  const runtime = createModuleRuntimeContext(transition, analyzeMultiDocumentModuleSemantics(transition));
+  const mismatch = compileDslDocument(root.normalizedSource, {
+    preparsed: artifact.parsed, assignedStatementIds: artifact.statementIdByStatementIndex, moduleRuntimeContext: runtime
+  });
+  expect(mismatch.document).not.toBeNull();
+  expect(mismatch.diagnostics).toEqual([]);
 });

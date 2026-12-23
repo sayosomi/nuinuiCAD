@@ -173,7 +173,7 @@ describe("#1743 stale Canvas reference proof", () => {
     ["invalid reference name", "line Visible =", "line Visible(visible: false) =", "Visible"],
     ["changed instance binding", "lib::Marker(origin: Base)", "lib::Marker(origin: (7, 8))", "Tip"],
     ["deleted line", "line Visible = segment(start: Base, end: (80, 0))", "// removed", "Visible"]
-  ] as const)("refuses a current source contradiction: %s", async (_case, from, to, name) => {
+  ] as const)("refuses a current source contradiction: %s", async (caseName, from, to, name) => {
     const old = await compileStage8(stage8, 1);
     const ids = {
       rootStatementIdByStatementIndex: old.graph.nodes.get(rootId)!.artifact.statementIdByStatementIndex,
@@ -193,11 +193,11 @@ describe("#1743 stale Canvas reference proof", () => {
       continuity: { oldCompiled: old.compiled, currentCompiled: current.compiled, oldPrepared: prepared, isCurrent: () => true },
       elementId, accepted: { evaluation, prepared }, oldCanvasEligibleElementIds: new Set([elementId])
     });
-    expect(proof).toEqual({ status: "refused", reason: "contradicted-reference" });
+    expect(proof).toEqual({ status: "refused", reason: caseName === "hidden line" || caseName === "disabled line" ? "invalid-compile" : "contradicted-reference" });
   });
 
   it("keeps two instances with the same local name distinct while a sibling caller changes", async () => {
-    const original = stage8 + "\ngroup Other {\n  instance N = lib::Marker(origin: (30, 0))\n}\n";
+    const original = stage8 + "\nnamespace Other {\n  instance N = lib::Marker(origin: (30, 0))\n}\n";
     const old = await compileStage8(original, 1);
     const ids = {
       rootStatementIdByStatementIndex: old.graph.nodes.get(rootId)!.artifact.statementIdByStatementIndex,

@@ -31,14 +31,14 @@ it("#2418 renders matching label and fill colors in Output Preview after a suppl
       "nui 1",
       'const First: string = "#6F2F00"',
       'const Second: string = "#D0FBB2"',
-      "group Figure {",
+      "namespace Figure {",
       "  point Origin = coordinate(x: 0, y: 0)",
       "  style Hair {", `    fill: ${name},`, "    width: 0px,", "  }",
       "  line Patch[Hair] = polyline(points: [(0, 0), (20, 0), (20, 20)], closed: true)",
       "  style Annotation {", '    color: Patch#style#fill ?? "#000000",', "  }",
       '  text Tag[Annotation] = label(text: sourceName(Patch#style#fill) ?? "", anchor: (0, -5), size: 3)',
       "}",
-      "layout Page {", "  place Figure(origin: Figure::Origin, at: (20, 20))", "}",
+      "group FigurePrint = Figure::*", "layout Page {", "  place FigurePrint(origin: Figure::Origin, at: (20, 20))", "}",
       "print FigurePdf(layout: Page, layers: [default], paper: a4, orientation: portrait, overlap: 0)"
     ].join("\n");
     act(() => {

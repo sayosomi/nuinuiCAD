@@ -2212,6 +2212,7 @@ fn transformation_recipe_error(
         .unwrap_or("transformation")
         .to_owned();
     state.errors.push(DependencyError {
+        generated_template_element_id: None,
         code: None,
         element_id: recipe_id,
         element_name: recipe
@@ -4321,6 +4322,7 @@ fn evaluate_document_input_with_graph_carry<const GRAPH_REQUEST: bool>(
         instance_base_geometry: HashMap::new(),
         errors: Vec::new(),
         geometry_value_errors: Vec::new(),
+        inactive_geometry_value_instance_paths: Vec::new(),
         warnings: Vec::new(),
     };
     let module_instance_ids_within_evaluation_limit = instance_snapshots
@@ -5891,6 +5893,17 @@ fn evaluate_document_input_with_graph_carry<const GRAPH_REQUEST: bool>(
             inactive_conditional_group_id(&element, &state, &conditional_group_states)
         {
             condition_inactive_ids.insert(id.clone());
+            if element_type(&element) == Some("moduleInstance") {
+                if let Some(snapshot) = instance_snapshots
+                    .iter()
+                    .find(|snapshot| snapshot.instance_id == id)
+                {
+                    geometry_value_runtime::mark_geometry_value_instance_inactive(
+                        &mut state,
+                        &snapshot.instance_path,
+                    );
+                }
+            }
             state
                 .group_states
                 .entry(id.clone())
@@ -6742,6 +6755,7 @@ fn evaluate_document_input_with_graph_carry<const GRAPH_REQUEST: bool>(
         .iter()
         .filter(|snapshot| {
             failed_instance_ids.contains(&snapshot.instance_id)
+                || condition_inactive_ids.contains(&snapshot.instance_id)
                 || !module_instance_ids_within_evaluation_limit.contains(&snapshot.instance_id)
         })
         .map(|snapshot| snapshot.instance_id.clone())
@@ -6991,7 +7005,10 @@ fn evaluate_document_input_with_graph_carry<const GRAPH_REQUEST: bool>(
             let Some(style) = state.effective_style.get(owner) else {
                 continue;
             };
-            if !state.computed_geometry.contains_key(&id) || style.paint_reads.is_empty() {
+            if (!state.computed_geometry.contains_key(&id)
+                && !state.mirror_copy_previews.contains_key(&id))
+                || style.paint_reads.is_empty()
+            {
                 continue;
             }
             if let Some(template_id) = &template_id {
@@ -7013,14 +7030,14 @@ fn evaluate_document_input_with_graph_carry<const GRAPH_REQUEST: bool>(
                 if !style.paint_reads.contains_key(slot) {
                     continue;
                 }
-                let result = scalar_expression_runtime::resolve_effective_style_paint(
-                    &state,
-                    resolver,
-                    &id,
-                    slot,
-                    None,
-                    &mut HashSet::new(),
-                );
+                let result =
+                    scalar_expression_runtime::resolve_effective_style_paint_for_presentation(
+                        &state,
+                        resolver,
+                        &id,
+                        slot,
+                        &mut HashSet::new(),
+                    );
                 if let Some((paint, _, winner)) = result {
                     if let Some(resolution) =
                         source_effective_drawing_modifier_resolutions.get_mut(&id)
@@ -7154,7 +7171,9 @@ fn evaluate_document_input_with_graph_carry<const GRAPH_REQUEST: bool>(
                 .elements_by_id
                 .get(declaration_id)
                 .and_then(|&index| state.elements.get(index)),
-            source_effective_drawing_modifier_resolutions.get(declaration_id),
+            source_effective_drawing_modifier_resolutions
+                .get(id)
+                .or_else(|| source_effective_drawing_modifier_resolutions.get(declaration_id)),
             state
                 .mirror_copy_previews
                 .get_mut(id)
@@ -7166,12 +7185,12 @@ fn evaluate_document_input_with_graph_carry<const GRAPH_REQUEST: bool>(
         let mut suppresses_fill = false;
         let all_resolved = groups.iter_mut().all(|group| {
             let source = match group.get("sourceElementId").and_then(Value::as_str) {
-                Some(source_id) => {
-                    let source_id = generated_source_by_id
-                        .get(source_id)
-                        .map_or(source_id, String::as_str);
-                    source_effective_drawing_modifier_resolutions.get(source_id)
-                }
+                Some(source_id) => source_effective_drawing_modifier_resolutions
+                    .get(source_id)
+                    .or_else(|| {
+                        let template_id = generated_source_by_id.get(source_id)?;
+                        source_effective_drawing_modifier_resolutions.get(template_id)
+                    }),
                 None => Some(owner),
             };
             let resolved = source.and_then(|source| {

@@ -27,7 +27,7 @@ export const constructionPointSpellingSiteAt = (
   const scopeId = namespace.scopeIndex.scopeOfStatement.get(index);
   const scope = scopeId && namespace.scopeIndex.scopes.get(scopeId);
   if (!ids || !reverse || !siteId || reverse.get(siteId) !== index || !scope ||
-      (scope.kind !== "root" && scope.kind !== "group")) return null;
+      (scope.kind !== "root" && scope.kind !== "namespace")) return null;
   const exactFrom = (id: string) => {
     const matches = analysis.rootGeometryReferencesByStatementId.get(id)?.filter(site => site.parameterKey === "fromPoint");
     return matches?.length === 1 && !matches[0]!.runtimeOnly ? matches[0] : undefined;
@@ -59,10 +59,10 @@ export const constructionPointSpellingSiteAt = (
     // An indexed construction input does not denote the first instance of a
     // declaration outside its loop. Only the selected local template is in scope.
     if (selector.occurrenceIndex !== "0" || text.slice(range.to, token.to) !== "[0]#input#from" ||
-        selector.path.absolute || scope.kind !== "group") return null;
+        selector.path.absolute || scope.kind !== "namespace") return null;
     const scopes = namespace.scopeIndex;
     let loop = scope.parentId ? scopes.scopes.get(scope.parentId) : undefined;
-    while (loop?.kind === "group" && loop.parentId) loop = scopes.scopes.get(loop.parentId);
+    while (loop?.kind === "namespace" && loop.parentId) loop = scopes.scopes.get(loop.parentId);
     if (loop?.kind !== "forGroup" || loop.parentId !== scopes.rootScopeId || loop.openingStatementIndex === null) return null;
     const header = compiled.statements[loop.openingStatementIndex];
     const element = compiled.sourceElementsByStatementIndex.get(loop.openingStatementIndex);

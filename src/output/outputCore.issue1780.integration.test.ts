@@ -100,7 +100,7 @@ const checkA4Clip = (page: ReturnType<typeof parsePdf>["pages"][number]) => {
 };
 const sourceFor = (variant: Case) =>
   fixture
-    .replace("size: 4, angleDeg: 30)\n}\n\nlayout Ordinary", `size: 4, angleDeg: ${variant.theta}${variant.anchorPosition ? `, anchorPosition: @${variant.anchorPosition}` : ""})\n}\n\nlayout Ordinary`)
+    .replace("size: 4, angleDeg: 30)\n}\n\ngroup ExportLabelGeometry", `size: 4, angleDeg: ${variant.theta}${variant.anchorPosition ? `, anchorPosition: @${variant.anchorPosition}` : ""})\n}\n\ngroup ExportLabelGeometry`)
     .replace("at: (40, 226), scale: 2, angle: 45, mirror: false", `at: (40, 226), scale: ${variant.scale}, angle: ${variant.phi}, mirror: ${variant.mirror}`);
 const compile = (source: string) => {
   const result = compileFreshCanonicalText(source);

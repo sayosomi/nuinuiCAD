@@ -1,6 +1,6 @@
 import { referencePickDraftExecutionFor } from "./referencePickDraftExecution";
 import {
-  compileDslDocument,
+  compileDslDocument, sourceInterpretationFor,
   parseDslSnapshot,
   parseDslAuthoredTransformationTarget,
   parseDslSourceReference,
@@ -132,9 +132,9 @@ const compileCandidateProjection = (
   if (!compiled.statementMap) return null;
   const authoredRoles = compiled.stagedRootScalarReferenceRoles;
   const candidateSource = { normalizedSource: candidateText, sourceRevision: source.sourceRevision + 1 };
-  const parsed = parseDslSnapshot(candidateSource, authoredRoles);
+  const parsed = parseDslSnapshot(candidateSource, authoredRoles, compiled.namespaceTransition);
   const reconciled = reconcileStatements({
-    oldStatements: compiled.statements,
+    namespaceTransition: compiled.namespaceTransition, oldStatements: compiled.statements,
     oldLines: compiled.sourceLines,
     oldElementIds: compiled.statementMap.elementIdByStatementIndex,
     oldStatementIds: compiled.statementMap.statementIdByStatementIndex,
@@ -143,7 +143,7 @@ const compileCandidateProjection = (
   });
   const candidate = compileDslDocument(candidateText, {
     preparsed: parsed,
-    stagedRootScalarReferenceRoles: authoredRoles,
+    ...sourceInterpretationFor(compiled),
     sourceRevision: candidateSource.sourceRevision,
     assignedElementIds: reconciled.assignedIds,
     assignedStatementIds: reconciled.assignedIds
@@ -183,11 +183,11 @@ export const projectIndependentReferencePickBrowseCandidate = ({ source, compile
   if (!rootBoundary) return null;
   const text = source.normalizedSource.slice(0, rootBoundary.documentRange.from);
   const candidateSource = { normalizedSource: text, sourceRevision: source.sourceRevision + 1 };
-  const parsed = parseDslSnapshot(candidateSource);
-  const reconciled = reconcileStatements({ oldStatements: compiled.statements, oldLines: compiled.sourceLines,
+  const parsed = parseDslSnapshot(candidateSource, compiled.stagedRootScalarReferenceRoles, compiled.namespaceTransition);
+  const reconciled = reconcileStatements({ namespaceTransition: compiled.namespaceTransition, oldStatements: compiled.statements, oldLines: compiled.sourceLines,
     oldElementIds: compiled.statementMap.elementIdByStatementIndex, oldStatementIds: compiled.statementMap.statementIdByStatementIndex,
     newStatements: parsed.statements, newLines: text.split("\n") });
-  const candidate = compileDslDocument(text, { preparsed: parsed, sourceRevision: candidateSource.sourceRevision,
+  const candidate = compileDslDocument(text, { ...sourceInterpretationFor(compiled), preparsed: parsed, sourceRevision: candidateSource.sourceRevision,
     assignedElementIds: reconciled.assignedIds, assignedStatementIds: reconciled.assignedIds });
   if (!isLastGoodDslDocument(candidate)) return null;
   for (const [index, statement] of candidate.statements.entries()) {

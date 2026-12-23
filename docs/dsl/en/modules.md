@@ -47,14 +47,14 @@ receives the same geometry, choose the intended parameter.
 
 `module` defines a reusable, closed lexical body. `instance` creates a module
 occurrence from that definition. A module never implicitly captures an outer
-scalar, geometry value, group member, or loop binding; anything it needs must
+scalar, geometry value, namespace member, or loop binding; anything it needs must
 be declared as a parameter. Definitions and instances are resolved in their
 legal lexical scopes, and runtime dependencies use the document dependency
 graph.
 
-A static Group inside a Module can explicitly read a drawable declared directly
-in the Module body. Use `module::Name` for a compatible whole-geometry
-argument or on the right-hand side of a direct geometry export. For a point:
+A namespace inside a Module can use a definition-root reference `::Name`
+to avoid a nearer shadow. It works through arbitrarily many namespace segments
+without capturing the caller's scope. The old `module::Name` syntax is invalid.
 
 <!-- dsl-example: compile-success -->
 ```nui
@@ -62,32 +62,16 @@ nui 1
 module Small(base: point) {
   point Shift = offset(from: base, dx: 5, dy: 0)
 }
-
 module Face() {
   point top = coordinate(x: 12, y: 4)
-  group notch {
-    instance top = Small(base: module::top)
+  namespace notch {
+    instance top = Small(base: ::top)
   }
-  export { top: module::top }
+  export { top: ::top }
 }
-
 instance face = Face()
 point Read = offset(from: face.top, dx: 0, dy: 2)
 ```
-
-Here the argument and the export both refer to the body point. A bare name
-still uses ordinary lexical lookup; `::top` still starts at the file root.
-`module::` does not look into a Group, another Module, a caller, or an
-instance. It cannot be combined with selectors such as `#x`, and cannot
-refer to a parameter, const, generated part, or other non-drawable value.
-
-For example, `intersection(line1: module::head_dart_lower, line2: Axis, ...)`
-can read a body Bézier even when a nearer Group has a line with the same name.
-`export { Wire: module::head_dart_lower }` publishes the Bézier as a path; it
-does not make it a strict `line` for arguments that require one. Line and path
-operands with this qualifier are available in the Module body and static
-Groups, not inside conditionals or loops. Existing typed point arguments
-keep their previous scope rules.
 
 Module parameters may use scalar types, `point`, `line`, `path`, record types
 (including exported imported types such as `seam::SeamSettings`),
@@ -127,7 +111,7 @@ the module's caller.
 ## Instance Styles
 
 Place Style selectors before options or an explicit Layer:
-`instance Use[Guide](visible: true) in Finished = Shape()`. Selectors use
+`instance Use[Guide] in Finished = Shape()`. Selectors use
 the caller's scope. The Module's body can declare its own Styles without
 capturing caller Styles of the same name. See [Styles](modifiers.md#scope-and-instance-presentation).
 
@@ -143,7 +127,7 @@ errors.
 
 A parameter of type `instance Face` reads public geometry from an existing
 instance of that exact Module definition. For a qualified definition, write
-`face: instance faceLib::Face`; for an instance inside a Group, pass
+`face: instance faceLib::Face`; for an instance inside a namespace, pass
 `face: Parts::Front`. The caller's instance must be in the same Source, even
 when the Module definitions are imported. Another Module with the same
 published geometry is not a substitute.
@@ -156,14 +140,14 @@ them and cannot be stored, forwarded, or made optional.
 Module body declarations are private unless listed in its single optional
 `export { PublicName: internal::Name }` block. Entries can publish a named drawable
 or an eligible named const, including geometry, scalar, Record, and collection values.
-An internal reference may traverse ordinary Groups in the same Module with `::`.
+An internal reference may traverse namespaces in the same Module with `::`.
 For a simple unqualified name, `export { Edge }` is shorthand for
 `export { Edge: Edge }`. Explicit and shorthand entries can be mixed;
 qualified targets still need the explicit mapping. Public names are unique in
 their own namespace; a declaration may appear only once.
 
-A conditional point can be exposed as `PublicName?: GroupName::PointName`
-when the point is directly inside a static Group in the then branch of a
+A conditional point can be exposed as `PublicName?: NamespaceName::PointName`
+when the point is inside a static namespace chain in the then branch of a
 Module's direct `if`. The slot has type `point?`: each instance receives its
 selected point or `none` when the branch is not selected. It creates no
 drawable. A bad target or a failing selected point is an error. Use a
@@ -175,7 +159,7 @@ nui 1
 module Piece(enabled: boolean, x: number) {
   point Always = coordinate(x: x, y: 0)
   if (enabled) {
-    group colored {
+    namespace colored {
       point Label = coordinate(x: x, y: 10)
     }
   }
@@ -189,7 +173,7 @@ point ReadB = coordinate(x: OptionalLabel?#x ?? 99, y: 0)
 ```
 
 The conditional syntax cannot be used for a path, an else branch, a nested
-conditional or Group, or a loop. Ordinary `PublicName: InternalTarget`
+conditional, or a loop. Ordinary `PublicName: InternalTarget`
 entries keep their original visibility; invalid entries do not publish a
 partial export table.
 
@@ -249,25 +233,22 @@ module Piece() {
   line Stitch in Seam = segment(start: (0, 5), end: (20, 5))
   export { layer seam: layer Seam }
 }
-group Pieces {
+namespace Pieces {
   instance A = Piece()
   instance B = Piece()
 }
+group PieceGeometry=Pieces::*
 layout Pattern {
-  place Pieces(at: (10, 10))
+  place PieceGeometry(at: (10, 10))
 }
 svg FirstPiece(layout: Pattern, layers: [Pieces::A.seam], margin: 2)
 ```
 
 An external reference uses `instance.PublicName`; an exported record field can
 then be read with `.`, for example `front.measure.height`. When the instance
-is inside an ordinary group, include that namespace prefix, for example
+is inside a namespace, include that namespace prefix, for example
 `Pieces::front.measure.height`; the record retains its original nominal type.
-A module instance
-may carry direct `enabled` and `visible` options. `enabled: false` prevents
-the instance body from evaluating/materializing; `visible: false` evaluates the
-instance and its exports but hides its presentation. Both options accept
-boolean literals or shared boolean references.
+A Module instance may select Styles and a Layer; Source activity options are retired.
 
 An explicit private-member reference reports a visibility diagnostic.
 From an external use, Go to Definition opens the public entry’s left side.
@@ -396,10 +377,9 @@ module Name(
 ```
 
 
-## Override the visibility of a public Layer
+## Show or hide a Module Layer
 
-After creating instance `A`, `layer A.Guide(visible: false)` hides its public
-Layer `Guide` on the Canvas. This does not change the Module definition, a
-peer instance, or the layers included in SVG or PDF. Private Layers cannot be
-addressed through an instance. Removing the override restores the Module
-default.
+Use the Canvas Layers panel to show or hide a concrete Layer of an instance.
+View visibility does not change its definition, a peer instance, or the
+layers included in SVG and PDF. Formal output can select an exported public
+Layer explicitly, independently of Canvas visibility.

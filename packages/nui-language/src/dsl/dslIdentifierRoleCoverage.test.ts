@@ -42,6 +42,9 @@ const allOperations = (status: Status, reason: string, evidence: string): Record
 const statementPositions = {
   moduleExportBlock: ["public-name", "target-path", "shorthand", "direct-const", "layer-slot"],
   example: ["body"],
+  namespace: ["name", "body"],
+  geometrySet: ["name", "member-reference", "namespace-wildcard"],
+  geometrySetApply: ["target", "layer-reference", "style-reference"],
   layerDeclaration: ["name", "configured-layer", "public-layer", "visibility"],
   layout: ["name", "placement"],
   print: ["name", "layout", "layers", "style-profile", "scale"],
@@ -87,7 +90,7 @@ const typedPositions = {
 
 const lexicalKinds = {
   import: true, layer: true, style: true, moduleDefinition: true, moduleInstance: true,
-  recordDefinition: true, recordValue: true, extract: true, group: true, geometry: true,
+  recordDefinition: true, recordValue: true, extract: true, group: true, namespace: true, geometrySet: true, geometry: true,
   conditionalGroup: true, forGroup: true, carry: true, typedDeclaration: true, layout: true, print: true, svg: true
 } satisfies Record<SourceLexicalDeclarationKind, true>;
 const semanticKinds = {
@@ -326,9 +329,9 @@ const proofCases: readonly Proof[] = [
     const text = [
       "nui 1", 'import "./lib.nui" as lib', "module Maker(centerEnd: point) {",
       "  point LocalOut = offset(from: centerEnd, dx: 1, dy: 0)", "  export { LocalOut }", "}",
-      "module Caller() {", "  point center_bottom = coordinate(x:10,y:20)", "  group G {",
-      "    instance Local = Maker(centerEnd: module::center_bottom)",
-      "    instance Remote = lib::Maker(centerEnd: module::center_bottom)", "  }", "}", "instance Use = Caller()"
+      "module Caller() {", "  point center_bottom = coordinate(x:10,y:20)", "  namespace G {",
+      "    instance Local = Maker(centerEnd: ::center_bottom)",
+      "    instance Remote = lib::Maker(centerEnd: ::center_bottom)", "  }", "}", "instance Use = Caller()"
     ].join("\n");
     const { source, compiled, index, graph } = await fixture(text, true);
     const local = text.indexOf("Local = Maker(centerEnd") + "Local = Maker(".length;
@@ -380,7 +383,7 @@ const proofCases: readonly Proof[] = [
         [{ documentId: rootId, from: offset, to: offset + 9 }, { documentId: owner, from: body, to: body + 9 }]
           .sort((a,b) => a.documentId.localeCompare(b.documentId) || a.from - b.from)
       );
-      const rhs = offset + "centerEnd: module::".length;
+      const rhs = offset + "centerEnd: ::".length;
       expect(at(rhs + 1)).toMatchObject({ target: { source: { documentId: rootId }, range: { from: base, to: base + 13 } } });
     }
     // Existing locally authorized rename in the ordinary graph must retain

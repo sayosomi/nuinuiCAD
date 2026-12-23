@@ -14,10 +14,10 @@ import { parsePdf } from "../../test/pdfArtifactInspector";
 const label = "iMW09ｱあア漢Ａ・\nCafé Cafe\u0301 が か\u3099 ｶﾞ\nÅ A\u030a Ω·";
 const sourceFor = (value: string) => {
   const compiled = compileFreshCanonicalText([
-    "nui 1", "style Back {", "  background: #ffffff,", "}", "group G {",
+    "nui 1", "style Back {", "  background: #ffffff,", "}", "namespace G {",
     "  line Rail = segment(start: (0, 0), end: (240, 0))",
     `  text T[Back] = label(text: ${JSON.stringify(value)}, anchor: (80, 70), size: 4, anchorPosition: @bottomRight, angleDeg: 30)`,
-    "}", "layout L {", "  place G(at: (0, 0))", "}",
+    "}", "group GPrint = G::*", "layout L {", "  place GPrint(at: (0, 0))", "}",
     "print P(layout: L, layers: [default], paper: a4, overlap: 10)",
     "svg S(layout: L, layers: [default], margin: 5)"
   ].join("\n"));

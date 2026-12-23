@@ -28,7 +28,8 @@ import type {
 } from "./benchmarkResultSchema";
 import { evaluationStateIsCurrentFor, type EvaluationEngineState } from "../geometry/useEvaluationEngine";
 import { isPointElement } from "../model/pointAnchors";
-import { resolveElementNamePath } from "@nuinuicad/nui-language";
+import { parseDslReferenceToken, resolveSourceLexicalPath } from "@nuinuicad/nui-language";
+import type { LastGoodDslDocument } from "@nuinuicad/nui-language/document";
 import { worldToScreen } from "../components/canvasViewport";
 import type { CanvasViewport } from "../state/cadUiStore";
 import type { CadElement, EvaluationResult } from "../types/geometry";
@@ -60,6 +61,7 @@ export type BrowserBenchmarkCaptureDependencies = {
     docText: string;
     compiledDocumentRevision: number;
     elements: CadElement[];
+    compiled: LastGoodDslDocument;
   };
   replaceTextDocument: (sourceText: string) => void;
   commitText: (sourceText: string) => void;
@@ -131,19 +133,14 @@ const renderSurfaceIsCoherent = (surface: BenchmarkRenderSurface): boolean =>
   surface.backingWidthPx === Math.round(surface.cssWidthPx * surface.devicePixelRatio) &&
   surface.backingHeightPx === Math.round(surface.cssHeightPx * surface.devicePixelRatio);
 
-const parseElementPath = (elementPath: string) => ({
-  absolute: elementPath.startsWith("::"),
-  parts: elementPath.replace(/^::/, "").split("::")
-});
-
-const resolveFixtureElement = (elements: CadElement[], elementPath: string): CadElement => {
-  const resolution = resolveElementNamePath({
-    path: parseElementPath(elementPath),
-    elements
-  });
-  if (resolution.status === "missing") throw new Error(`Benchmark target is missing: ${elementPath}`);
-  if (resolution.status === "ambiguous") throw new Error(`Benchmark target is ambiguous: ${elementPath}`);
-  return resolution.element;
+const resolveFixtureElement = (compiled:LastGoodDslDocument, elementPath:string):CadElement=>{
+  const namespace=compiled.sourceLexicalNamespace;
+  const lookup=namespace&&resolveSourceLexicalPath(namespace,0,parseDslReferenceToken(elementPath));
+  const id=lookup?.kind==="resolved"&&lookup.declaration.kind==="geometry"
+    ? compiled.statementMap.elementIdByStatementIndex.get(lookup.declaration.statementIndex):undefined;
+  const element=id&&compiled.document.elements.find(item=>item.id===id);
+  if(!element)throw new Error(`Benchmark target is unavailable: ${elementPath}`);
+  return element;
 };
 
 const escapedRegExp = (value: string) => value.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
@@ -284,7 +281,7 @@ export const runBrowserBenchmarkCapture = async ({
       const anchor = scenarioId === "point-drag-v1" ? config.fixture.anchors.pointDrag : config.fixture.anchors.bezierHandleDrag;
       if (scenarioId === "bezier-handle-drag-v1" && config.fixture.anchors.bezierHandleDrag.handleRole !== "start") throw new Error(`Unsupported benchmark Bezier handle role: ${config.fixture.anchors.bezierHandleDrag.handleRole}`);
       const document = dependencies.getDocumentSnapshot();
-      const target = resolveFixtureElement(document.elements, anchor.elementPath);
+      const target = resolveFixtureElement(document.compiled, anchor.elementPath);
       if (scenarioId === "point-drag-v1" && !isPointElement(target)) throw new Error(`Benchmark point target has unexpected type: ${target.type}`);
       if (scenarioId === "bezier-handle-drag-v1" && target.type !== "bezierCurve") throw new Error(`Benchmark curve target has unexpected type: ${target.type}`);
       const ui = dependencies.getUiSnapshot();

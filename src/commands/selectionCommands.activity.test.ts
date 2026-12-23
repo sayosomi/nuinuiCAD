@@ -3,176 +3,47 @@ import { initialCadDocumentState, useCadDocumentStore } from "../state/cadDocume
 import { initialCadUiState, useCadUiStore } from "../state/cadUiStore";
 import { publishTestCanvasSelectionEligibility } from "../test/canvasSelectionTestUtils";
 import { cycleElementActivity, setElementActivity, setElementsActivity } from "./selectionCommands";
+import { projectCanvasLayerPresentation, canvasLayerVisibleElementIds } from "../model/canvasLayerPresentation";
+import { evaluateElements } from "../geometry/evaluate";
+import { buildEvaluationOptions } from "../geometry/productionEvaluationContext";
 
-const twoPointsAndGroupSource = [
-  "nui 1",
-  "point A = coordinate(x: 0, y: 0)",
-  "point B = coordinate(x: 1, y: 1)",
-  "line AB = segment(start: A, end: B)",
-  "group W (id: W) {",
-  "}"
-].join("\n");
-
-const elementNamed = (name: string) => useCadDocumentStore.getState().elements.find((element) => element.name === name)!;
-const elementById = (id: string) => useCadDocumentStore.getState().elements.find((element) => element.id === id)!;
-
-describe("activity commands", () => {
+const source = "nui 1\nlayer Guide\npoint A in Guide = coordinate(x: 0, y: 0)\npoint B = coordinate(x: 1, y: 1)\nline AB = segment(start: A, end: B)";
+const named = (name:string) => useCadDocumentStore.getState().elements.find(e=>e.name===name)!;
+describe("retired authored activity commands and view-only selection", () => {
   beforeEach(() => {
     useCadDocumentStore.setState(initialCadDocumentState());
     useCadUiStore.setState(initialCadUiState());
-    useCadDocumentStore.getState().commitText(twoPointsAndGroupSource, "test");
+    useCadDocumentStore.getState().commitText(source,"test");
     publishTestCanvasSelectionEligibility();
   });
-
-  it("cycles a drawable element through all three states back to the start", () => {
-    const pointA = elementNamed("A");
-
-    cycleElementActivity(pointA.id);
-    expect(elementNamed("A")).toMatchObject({ activity: "hidden" });
-
-    cycleElementActivity(pointA.id);
-    expect(elementNamed("A")).toMatchObject({ activity: "disabled" });
-
-    cycleElementActivity(pointA.id);
-    expect(elementNamed("A")).toMatchObject({ activity: "visible" });
+  it.each(["visible","hidden","disabled"] as const)("refuses retired single or multiple activity edit (%s) without history", activity => {
+    const before=useCadDocumentStore.getState();
+    useCadUiStore.getState().setSelectedElementIds([named("A").id,named("B").id]);
+    cycleElementActivity(named("A").id);
+    setElementActivity(named("A").id,activity);
+    setElementsActivity(activity);
+    const after=useCadDocumentStore.getState();
+    expect(after.sourceText).toBe(before.sourceText);
+    expect(after.sourceRevision).toBe(before.sourceRevision);
+    expect(after.past).toEqual(before.past);
+    expect(after.elements).toEqual(before.elements);
   });
-
-  // A "legacy hidden state" recovery scenario (forcing `activity: "hidden"`
-  // onto a non-drawable element via a raw setState, then cycling it forward)
-  // used to be covered here too. It no longer applies: `visible: false` on a
-  // bare mutation-statement type (edge/extendTrim/move/symmetricMove/
-  // pathReverse) is now a hard parse-time diagnostic (dslCallParser.ts's
-  // validateArgs), so there is no legal DSL text this in-memory state could
-  // ever have round-tripped through in the first place - forcing it via
-  // setState only fabricates a store/text divergence that
-  // regenerateCanonicalFromModel cannot recover from, which is exactly the
-  // failure mode the diagnostic exists to make impossible. The pure
-  // hidden -> disabled skip is still covered at the elementActivity.ts unit
-  // level (see nextElementActivity("hidden", "extendTrim") in
-  // elementActivity.test.ts).
-  it("cycles a non-drawable group through normal activity states", () => {
-    const variable = elementById("W");
-
-    cycleElementActivity(variable.id);
-    expect(elementById("W")).toMatchObject({ activity: "hidden" });
-
-    cycleElementActivity(variable.id);
-    expect(elementById("W")).toMatchObject({ activity: "disabled" });
-  });
-
-  it("applies a single-element direct-set through setElementActivity", () => {
-    const pointA = elementNamed("A");
-
-    setElementActivity(pointA.id, "disabled");
-
-    expect(elementNamed("A")).toMatchObject({ activity: "disabled" });
-  });
-
-  it("applies a multi-selection direct-set in exactly one Undo entry", () => {
-    const pointA = elementNamed("A");
-    const pointB = elementNamed("B");
-    useCadUiStore.getState().setSelectedElementIds([pointA.id, pointB.id]);
-    const pastLengthBefore = useCadDocumentStore.getState().past.length;
-
-    setElementsActivity("hidden");
-    publishTestCanvasSelectionEligibility();
-
-    expect(elementNamed("A")).toMatchObject({ activity: "hidden" });
-    expect(elementNamed("B")).toMatchObject({ activity: "hidden" });
-    expect(useCadDocumentStore.getState().past.length).toBe(pastLengthBefore + 1);
-  });
-
-  it("does not commit when a single-element direct-set targets the current state", () => {
-    const pointA = elementNamed("A");
-    const pastLengthBefore = useCadDocumentStore.getState().past.length;
-
-    setElementActivity(pointA.id, "visible");
-
-    expect(useCadDocumentStore.getState().past.length).toBe(pastLengthBefore);
-  });
-
-  it("does not commit when a hidden direct-set only targets non-drawable elements", () => {
-    const variable = elementById("W");
-    useCadUiStore.getState().setSelectedElementIds([variable.id]);
-    const pastLengthBefore = useCadDocumentStore.getState().past.length;
-
-    setElementsActivity("hidden");
-    publishTestCanvasSelectionEligibility();
-
-    expect(elementById("W")).toMatchObject({ activity: "visible" });
-    expect(useCadDocumentStore.getState().past.length).toBe(pastLengthBefore);
-  });
-
-  it("skips only the non-drawable member of a mixed selection when setting hidden", () => {
-    const pointA = elementNamed("A");
-    const variable = elementById("W");
-    useCadUiStore.getState().setSelectedElementIds([pointA.id, variable.id]);
-
-    setElementsActivity("hidden");
-
-    expect(elementNamed("A")).toMatchObject({ activity: "hidden" });
-    expect(elementById("W")).toMatchObject({ activity: "visible" });
-  });
-
-  it("waits for fresh Canvas eligibility before pruning a hidden or disabled selection", () => {
-    const pointA = elementNamed("A");
-    useCadUiStore.getState().setSelectedElementId(pointA.id);
-    const selectionHistoryBefore = useCadDocumentStore.getState().selectionPast.length;
-
-    setElementActivity(pointA.id, "hidden");
-
-    expect(useCadUiStore.getState().selectedElementId).toBe(pointA.id);
-    publishTestCanvasSelectionEligibility();
-    expect(useCadUiStore.getState()).toMatchObject({
-      selectedElementId: null,
-      selectedElementIds: [],
-      selectionAnchorElementId: null
-    });
-    expect(useCadDocumentStore.getState().selectionPast).toHaveLength(selectionHistoryBefore);
-
-    // The same transition remains eligible for the disabled state once the
-    // document is restored by Undo; the direct command itself is covered here.
-    useCadDocumentStore.getState().undo();
-    publishTestCanvasSelectionEligibility();
-    useCadUiStore.getState().setSelectedElementId(pointA.id);
-    expect(useCadUiStore.getState().selectedElementId).toBe(pointA.id);
-    setElementActivity(pointA.id, "disabled");
-    expect(useCadUiStore.getState().selectedElementId).toBe(pointA.id);
-    publishTestCanvasSelectionEligibility();
-    expect(useCadUiStore.getState().selectedElementId).toBeNull();
-    expect(useCadDocumentStore.getState().selectionPast).toHaveLength(selectionHistoryBefore);
-  });
-
-  it("keeps the eligible members and order when one multi-selected member is hidden", () => {
-    const pointA = elementNamed("A");
-    const pointB = elementNamed("B");
-    useCadUiStore.getState().setSelectedElementIds([pointA.id, pointB.id], pointA.id);
-
-    setElementActivity(pointA.id, "hidden");
-    publishTestCanvasSelectionEligibility();
-
-    expect(useCadUiStore.getState()).toMatchObject({
-      selectedElementId: pointB.id,
-      selectedElementIds: [pointB.id],
-      selectionAnchorElementId: pointB.id
-    });
-  });
-
-  it("reconciles selection when a Style changes effective visibility", () => {
-    const pointA = elementNamed("A");
-    useCadUiStore.getState().setSelectedElementId(pointA.id);
-    const elements = useCadDocumentStore.getState().elements.map((element) =>
-      element.id === pointA.id ? { ...element, modifierNames: ["hide"] } : element
-    );
-
-    const result = useCadDocumentStore.getState().commitDocumentChange({
-      elements,
-      modifiers: [{ name: "hide", visible: false }]
-    });
-
-    expect(result.status).toBe("applied");
-    publishTestCanvasSelectionEligibility(useCadDocumentStore.getState().elements, new Set());
-    expect(useCadUiStore.getState().selectedElementId).toBeNull();
-    expect(useCadUiStore.getState().selectedElementIds).toEqual([]);
+  it("prunes only the hidden-layer selection after a fresh Canvas frame, without source or undo changes", () => {
+    const before=useCadDocumentStore.getState();
+    const a=named("A"), b=named("B");
+    useCadUiStore.getState().setSelectedElementIds([a.id,b.id],a.id);
+    const compiled=before.doc;
+    const evaluation=evaluateElements(before.elements,buildEvaluationOptions({compiledDocument:compiled,evaluationLimitIndex:undefined}));
+    const projection=projectCanvasLayerPresentation({compiledDocument:compiled,elements:before.elements,evaluation});
+    const layer=projection.layers.find(row=>row.name==="Guide")!;
+    expect(layer).toBeDefined();
+    expect(evaluation.computedGeometry.has(a.id)).toBe(true);
+    expect(evaluation.computedGeometry.has(named("AB").id)).toBe(true);
+    expect(useCadUiStore.getState().selectedElementIds).toEqual([a.id,b.id]);
+    const visible=canvasLayerVisibleElementIds(evaluation.effectiveVisibleElementIds??new Set(),{...projection,hiddenLayerIds:new Set([layer.id])});
+    publishTestCanvasSelectionEligibility(before.elements,visible);
+    expect(useCadUiStore.getState().selectedElementIds).toEqual([b.id]);
+    expect(useCadDocumentStore.getState().sourceText).toBe(source);
+    expect(useCadDocumentStore.getState().past).toEqual(before.past);
   });
 });

@@ -16,7 +16,7 @@ const S: seamSize = seamSize(
   box: 6.3
 )
 
-group hand {
+namespace hand {
   point base_upper = coordinate(
     x: 145.17235478117314,
     y: -44.16223524596531,
@@ -42,7 +42,7 @@ group hand {
     endLength: 8.81155513075242,
     intermediates: [knot(point: tip, angle: 0, incoming: 3.970575729656327, outgoing: 3.515793827293661)],
   )
-  group box {
+  namespace box {
     const left_x: number =  base_upper#x - S.box
     const right_x: number =  base_lower#x + S.box
     const bottom_y: number = tip#y - S.box

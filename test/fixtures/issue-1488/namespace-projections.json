@@ -1,0 +1,485 @@
+{
+  "984aef1abb5672ba6333d0fc21fdfd5ea1551205c262ae642fcec72c97c2d1c5": {
+    "beforeSha256": "984aef1abb5672ba6333d0fc21fdfd5ea1551205c262ae642fcec72c97c2d1c5",
+    "activeSha256": "ccf13c637b51ab7d341af61c21cda3052dcbcbd67649cb98c18ff8f6e4053460",
+    "edits": [
+      {
+        "from": 555,
+        "before": "group Pattern [Ink] {",
+        "after": "namespace Pattern {"
+      },
+      {
+        "from": 682,
+        "before": "group Control [Ink] {",
+        "after": "namespace Control {"
+      },
+      {
+        "from": 758,
+        "before": "group Excluded [Ink] {",
+        "after": "namespace Excluded {"
+      },
+      {
+        "from": 850,
+        "before": "",
+        "after": "group Pattern_geometry = Pattern::*\napply Pattern_geometry(style: Ink)\ngroup Control_geometry = Control::*\napply Control_geometry(style: Ink)\ngroup Excluded_geometry = Excluded::*\napply Excluded_geometry(style: Ink)\n"
+      },
+      {
+        "from": 873,
+        "before": "Pattern",
+        "after": "Pattern_geometry"
+      },
+      {
+        "from": 939,
+        "before": "Control",
+        "after": "Control_geometry"
+      },
+      {
+        "from": 1028,
+        "before": "Excluded",
+        "after": "Excluded_geometry"
+      }
+    ]
+  },
+  "26686483ca8768c26a9310a2df569e8d384dbfb460e3f8d8eb0e0d7f17b1bb6a": {
+    "beforeSha256": "26686483ca8768c26a9310a2df569e8d384dbfb460e3f8d8eb0e0d7f17b1bb6a",
+    "activeSha256": "1dd2f5d28122a0d8726517946c55048043365f50511d1d1bec35007b1bbdcb06",
+    "edits": [
+      {
+        "from": 695,
+        "before": "group Left [Ink] {",
+        "after": "namespace Left {"
+      },
+      {
+        "from": 755,
+        "before": "group Right [Ink] {",
+        "after": "namespace Right {"
+      },
+      {
+        "from": 901,
+        "before": "group Control [Ink] {",
+        "after": "namespace Control {"
+      },
+      {
+        "from": 977,
+        "before": "group Excluded [Ink] {",
+        "after": "namespace Excluded {"
+      },
+      {
+        "from": 1069,
+        "before": "",
+        "after": "group Left_geometry = Left::*\napply Left_geometry(style: Ink)\ngroup Right_geometry = Right::*\napply Right_geometry(style: Ink)\ngroup Control_geometry = Control::*\napply Control_geometry(style: Ink)\ngroup Excluded_geometry = Excluded::*\napply Excluded_geometry(style: Ink)\n"
+      },
+      {
+        "from": 1092,
+        "before": "Right",
+        "after": "Right_geometry"
+      },
+      {
+        "from": 1156,
+        "before": "Left",
+        "after": "Left_geometry"
+      },
+      {
+        "from": 1219,
+        "before": "Control",
+        "after": "Control_geometry"
+      },
+      {
+        "from": 1308,
+        "before": "Excluded",
+        "after": "Excluded_geometry"
+      }
+    ]
+  },
+  "2df4c517415ec95fc99869a8529d584851d262576f7ae58043eb6603111019d4": {
+    "beforeSha256": "2df4c517415ec95fc99869a8529d584851d262576f7ae58043eb6603111019d4",
+    "activeSha256": "1dec5a731edf83cf11a8126e973bf82b5565990eac14182a740e070549b8b0cc",
+    "edits": [
+      {
+        "from": 426,
+        "before": "group Pattern [Ink] {",
+        "after": "namespace Pattern {"
+      },
+      {
+        "from": 553,
+        "before": "group Control [Ink] {",
+        "after": "namespace Control {"
+      },
+      {
+        "from": 629,
+        "before": "group Excluded [Ink] {",
+        "after": "namespace Excluded {"
+      },
+      {
+        "from": 721,
+        "before": "",
+        "after": "group Pattern_geometry = Pattern::*\napply Pattern_geometry(style: Ink)\ngroup Control_geometry = Control::*\napply Control_geometry(style: Ink)\ngroup Excluded_geometry = Excluded::*\napply Excluded_geometry(style: Ink)\n"
+      },
+      {
+        "from": 744,
+        "before": "Pattern",
+        "after": "Pattern_geometry"
+      },
+      {
+        "from": 810,
+        "before": "Control",
+        "after": "Control_geometry"
+      },
+      {
+        "from": 899,
+        "before": "Excluded",
+        "after": "Excluded_geometry"
+      }
+    ]
+  },
+  "2d496ac6d59cabc8ef5c953ecab6f45321bb5df45f510d13a49ecb36012e86d3": {
+    "beforeSha256": "2d496ac6d59cabc8ef5c953ecab6f45321bb5df45f510d13a49ecb36012e86d3",
+    "activeSha256": "4d8072fc986ad53cc5f8275b261cc709849bd1de23928f02f68a3dc99dc2d7c3",
+    "edits": [
+      {
+        "from": 219,
+        "before": "group LibraryOnly {",
+        "after": "namespace LibraryOnly {"
+      }
+    ]
+  },
+  "b99c08abdb2dacb67af77580b63ea90bf29fdc6c62b56a2d97c26fee24476f87": {
+    "beforeSha256": "b99c08abdb2dacb67af77580b63ea90bf29fdc6c62b56a2d97c26fee24476f87",
+    "activeSha256": "85ef800769e17b6eff9594c092f1f2ff1a2a50d1078f27a3d3a5828a027c951f",
+    "edits": [
+      {
+        "from": 219,
+        "before": "group LibraryOnly {",
+        "after": "namespace LibraryOnly {"
+      }
+    ]
+  },
+  "a7792a7e49dde3b5d42c9916be117a7e92559bfa2cb11a47465083bf55bfab6a": {
+    "beforeSha256": "a7792a7e49dde3b5d42c9916be117a7e92559bfa2cb11a47465083bf55bfab6a",
+    "activeSha256": "37cccb16a974ce43dbfc8f74973776b665f49d3d090e9b80faec954875897f5e",
+    "edits": [
+      {
+        "from": 429,
+        "before": "group Pattern [Ink] {",
+        "after": "namespace Pattern {"
+      },
+      {
+        "from": 556,
+        "before": "group Control [Ink] {",
+        "after": "namespace Control {"
+      },
+      {
+        "from": 632,
+        "before": "group Excluded [Ink] {",
+        "after": "namespace Excluded {"
+      },
+      {
+        "from": 724,
+        "before": "",
+        "after": "group Pattern_geometry = Pattern::*\napply Pattern_geometry(style: Ink)\ngroup Control_geometry = Control::*\napply Control_geometry(style: Ink)\ngroup Excluded_geometry = Excluded::*\napply Excluded_geometry(style: Ink)\n"
+      },
+      {
+        "from": 747,
+        "before": "Pattern",
+        "after": "Pattern_geometry"
+      },
+      {
+        "from": 813,
+        "before": "Control",
+        "after": "Control_geometry"
+      },
+      {
+        "from": 902,
+        "before": "Excluded",
+        "after": "Excluded_geometry"
+      }
+    ]
+  },
+  "92eed1e6135ae0266c1d305ae9c804d93610806fe56082855f0d4094cbe3b138": {
+    "beforeSha256": "92eed1e6135ae0266c1d305ae9c804d93610806fe56082855f0d4094cbe3b138",
+    "activeSha256": "f04b50fa8a85268c4a79d3f1644a40d28849c7310a1b0700b03cfb958ab1abbb",
+    "edits": [
+      {
+        "from": 709,
+        "before": "group Left [Ink] {",
+        "after": "namespace Left {"
+      },
+      {
+        "from": 788,
+        "before": "group Right [Ink] {",
+        "after": "namespace Right {"
+      },
+      {
+        "from": 953,
+        "before": "group Control [Ink] {",
+        "after": "namespace Control {"
+      },
+      {
+        "from": 1029,
+        "before": "group Excluded [Ink] {",
+        "after": "namespace Excluded {"
+      },
+      {
+        "from": 1121,
+        "before": "",
+        "after": "group Left_geometry = Left::*\napply Left_geometry(style: Ink)\ngroup Right_geometry = Right::*\napply Right_geometry(style: Ink)\ngroup Control_geometry = Control::*\napply Control_geometry(style: Ink)\ngroup Excluded_geometry = Excluded::*\napply Excluded_geometry(style: Ink)\n"
+      },
+      {
+        "from": 1144,
+        "before": "Right",
+        "after": "Right_geometry"
+      },
+      {
+        "from": 1208,
+        "before": "Left",
+        "after": "Left_geometry"
+      },
+      {
+        "from": 1271,
+        "before": "Control",
+        "after": "Control_geometry"
+      },
+      {
+        "from": 1360,
+        "before": "Excluded",
+        "after": "Excluded_geometry"
+      }
+    ]
+  },
+  "87f78da78eab52328ed492b12e3eb673d095319c69b7cf8aa22fb7cfd6c9c886": {
+    "beforeSha256": "87f78da78eab52328ed492b12e3eb673d095319c69b7cf8aa22fb7cfd6c9c886",
+    "activeSha256": "2aa554e9c7924f8aefe516acb03179d98c57ebd69239c05e46bf5420c4140a82",
+    "edits": [
+      {
+        "from": 429,
+        "before": "group Pattern [Ink] {",
+        "after": "namespace Pattern {"
+      },
+      {
+        "from": 556,
+        "before": "group Control [Ink] {",
+        "after": "namespace Control {"
+      },
+      {
+        "from": 632,
+        "before": "group Excluded [Ink] {",
+        "after": "namespace Excluded {"
+      },
+      {
+        "from": 724,
+        "before": "",
+        "after": "group Pattern_geometry = Pattern::*\napply Pattern_geometry(style: Ink)\ngroup Control_geometry = Control::*\napply Control_geometry(style: Ink)\ngroup Excluded_geometry = Excluded::*\napply Excluded_geometry(style: Ink)\n"
+      },
+      {
+        "from": 747,
+        "before": "Pattern",
+        "after": "Pattern_geometry"
+      },
+      {
+        "from": 813,
+        "before": "Control",
+        "after": "Control_geometry"
+      },
+      {
+        "from": 902,
+        "before": "Excluded",
+        "after": "Excluded_geometry"
+      }
+    ]
+  },
+  "9028441a2d3cc41d708fb7f1dc37f5e374251918fc0b7a56fd666e76ef659cd5": {
+    "beforeSha256": "9028441a2d3cc41d708fb7f1dc37f5e374251918fc0b7a56fd666e76ef659cd5",
+    "activeSha256": "e8c9c719bdca107cbf5294d24970977d43a51205627752f0bbf35c8b0a1b3a3f",
+    "edits": [
+      {
+        "from": 555,
+        "before": "group Pattern [Ink] {",
+        "after": "namespace Pattern {"
+      },
+      {
+        "from": 682,
+        "before": "group Control [Ink] {",
+        "after": "namespace Control {"
+      },
+      {
+        "from": 758,
+        "before": "group Excluded [Ink] {",
+        "after": "namespace Excluded {"
+      },
+      {
+        "from": 850,
+        "before": "",
+        "after": "group Pattern_geometry = Pattern::*\napply Pattern_geometry(style: Ink)\ngroup Control_geometry = Control::*\napply Control_geometry(style: Ink)\ngroup Excluded_geometry = Excluded::*\napply Excluded_geometry(style: Ink)\n"
+      },
+      {
+        "from": 873,
+        "before": "Pattern",
+        "after": "Pattern_geometry"
+      },
+      {
+        "from": 939,
+        "before": "Control",
+        "after": "Control_geometry"
+      },
+      {
+        "from": 1028,
+        "before": "Excluded",
+        "after": "Excluded_geometry"
+      }
+    ]
+  },
+  "fbb6cb175f2edf2685a0996dc5f266cb12df327b523fabb67b269c1ec3b81712": {
+    "beforeSha256": "fbb6cb175f2edf2685a0996dc5f266cb12df327b523fabb67b269c1ec3b81712",
+    "activeSha256": "fb4a43cc9ed19952b384240bc1f953b4bed11159b61e8ffe0cab054845338b39",
+    "edits": [
+      {
+        "from": 709,
+        "before": "group Left [Ink] {",
+        "after": "namespace Left {"
+      },
+      {
+        "from": 788,
+        "before": "group Right [Ink] {",
+        "after": "namespace Right {"
+      },
+      {
+        "from": 953,
+        "before": "group Control [Ink] {",
+        "after": "namespace Control {"
+      },
+      {
+        "from": 1029,
+        "before": "group Excluded [Ink] {",
+        "after": "namespace Excluded {"
+      },
+      {
+        "from": 1121,
+        "before": "",
+        "after": "group Left_geometry = Left::*\napply Left_geometry(style: Ink)\ngroup Right_geometry = Right::*\napply Right_geometry(style: Ink)\ngroup Control_geometry = Control::*\napply Control_geometry(style: Ink)\ngroup Excluded_geometry = Excluded::*\napply Excluded_geometry(style: Ink)\n"
+      },
+      {
+        "from": 1144,
+        "before": "Right",
+        "after": "Right_geometry"
+      },
+      {
+        "from": 1208,
+        "before": "Left",
+        "after": "Left_geometry"
+      },
+      {
+        "from": 1271,
+        "before": "Control",
+        "after": "Control_geometry"
+      },
+      {
+        "from": 1360,
+        "before": "Excluded",
+        "after": "Excluded_geometry"
+      }
+    ]
+  },
+  "1bf02f1522170955697bd1561730f0997ce064ad0414849837dc50f5b5842ae8": {
+    "beforeSha256": "1bf02f1522170955697bd1561730f0997ce064ad0414849837dc50f5b5842ae8",
+    "activeSha256": "45c97789ecde8d3bbe32367db950f07fcf549e8f6983aac7a3e71f7ccece9228",
+    "edits": [
+      {
+        "from": 219,
+        "before": "group LibraryOnly {",
+        "after": "namespace LibraryOnly {"
+      }
+    ]
+  },
+  "bb5b3e0823daeeea42d1e0da1c5dd0976f89cfbe41be5c833e0a83dde79c43b0": {
+    "beforeSha256": "bb5b3e0823daeeea42d1e0da1c5dd0976f89cfbe41be5c833e0a83dde79c43b0",
+    "activeSha256": "22c4a007b561737efc11866837da6e6a999e0fd67d24028567916a03544ce281",
+    "edits": [
+      {
+        "from": 426,
+        "before": "group Pattern [Ink] {",
+        "after": "namespace Pattern {"
+      },
+      {
+        "from": 553,
+        "before": "group Control [Ink] {",
+        "after": "namespace Control {"
+      },
+      {
+        "from": 629,
+        "before": "group Excluded [Ink] {",
+        "after": "namespace Excluded {"
+      },
+      {
+        "from": 721,
+        "before": "",
+        "after": "group Pattern_geometry = Pattern::*\napply Pattern_geometry(style: Ink)\ngroup Control_geometry = Control::*\napply Control_geometry(style: Ink)\ngroup Excluded_geometry = Excluded::*\napply Excluded_geometry(style: Ink)\n"
+      },
+      {
+        "from": 744,
+        "before": "Pattern",
+        "after": "Pattern_geometry"
+      },
+      {
+        "from": 810,
+        "before": "Control",
+        "after": "Control_geometry"
+      },
+      {
+        "from": 899,
+        "before": "Excluded",
+        "after": "Excluded_geometry"
+      }
+    ]
+  },
+  "282f4830891052e037199bce9e2475b1ae0e11ad90af2cc3774a30f6d7fffbc1": {
+    "beforeSha256": "282f4830891052e037199bce9e2475b1ae0e11ad90af2cc3774a30f6d7fffbc1",
+    "activeSha256": "0432e4f7ba941e3204a508e4cef1612a134ea09bae090e295d26b807230c8b28",
+    "edits": [
+      {
+        "from": 695,
+        "before": "group Left [Ink] {",
+        "after": "namespace Left {"
+      },
+      {
+        "from": 755,
+        "before": "group Right [Ink] {",
+        "after": "namespace Right {"
+      },
+      {
+        "from": 901,
+        "before": "group Control [Ink] {",
+        "after": "namespace Control {"
+      },
+      {
+        "from": 977,
+        "before": "group Excluded [Ink] {",
+        "after": "namespace Excluded {"
+      },
+      {
+        "from": 1069,
+        "before": "",
+        "after": "group Left_geometry = Left::*\napply Left_geometry(style: Ink)\ngroup Right_geometry = Right::*\napply Right_geometry(style: Ink)\ngroup Control_geometry = Control::*\napply Control_geometry(style: Ink)\ngroup Excluded_geometry = Excluded::*\napply Excluded_geometry(style: Ink)\n"
+      },
+      {
+        "from": 1092,
+        "before": "Right",
+        "after": "Right_geometry"
+      },
+      {
+        "from": 1156,
+        "before": "Left",
+        "after": "Left_geometry"
+      },
+      {
+        "from": 1219,
+        "before": "Control",
+        "after": "Control_geometry"
+      },
+      {
+        "from": 1308,
+        "before": "Excluded",
+        "after": "Excluded_geometry"
+      }
+    ]
+  }
+}

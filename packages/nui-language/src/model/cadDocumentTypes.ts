@@ -6,6 +6,22 @@ import type { printOrientationValues, printPaperOptions } from "../dsl/dslPrintL
 
 export type ElementId = string;
 
+/** Compiler-derived ordered attributes. These remain runtime projections, not
+ * authored element options and not additional geometry or container identity. */
+export type EffectiveApplyLayer = {
+  layerIdentity:string;
+  layerName:string;
+  layerDocumentId?:string;
+  ownerInstancePath:readonly string[];
+};
+export type OrderedStyleContribution = {
+  modifierSourceIdentity:string;
+  ownerElementId:ElementId;
+  applyStatementId?:string;
+  applyDocumentId?:string;
+};
+
+
 export type DrawingModifierStrokeStyle = "solid" | "dashed" | "dotted";
 
 export type DrawingModifierThemeRole =
@@ -102,6 +118,10 @@ export type CadElementBase = {
   modifierNames?: string[];
   /** Compiler-resolved identities in cascade order. Present empty means no valid binding. */
   modifierSourceIdentities?: string[];
+  /** A complete resolved contribution order for a drawable touched by apply. */
+  orderedStyleContributions?: readonly OrderedStyleContribution[];
+  /** Effective source Layer selection, distinct from direct authored membership. */
+  effectiveApplyLayer?: EffectiveApplyLayer;
   /** Compiler-owned prefix for directly authored example drawables, never inherited. */
   exampleDrawingStyle?: ExampleDrawingStyleContext;
   parentGroupId?: ElementId;
@@ -129,10 +149,15 @@ export type LayoutOrigin =
   | { kind: "localOrigin" }
   | { kind: "point"; pointId: ElementId };
 
-export type LayoutPlacement = {
+/** Source-only Group selection retains its declaration identity, never a
+ * manufactured runtime container. The reference is the authored spelling. */
+export type LayoutGeometrySetTarget = {statementId:string;reference:string};
+export type LayoutPlacementTarget =
+  | {groupId:ElementId;geometrySetTarget?:never}
+  | {groupId?:never;geometrySetTarget:LayoutGeometrySetTarget};
+export type LayoutPlacement = LayoutPlacementTarget & {
   /** Reconciler-owned identity of the source `place` statement. */
   id: string;
-  groupId: ElementId;
   origin: LayoutOrigin;
   at: { x: NumericValue; y: NumericValue };
   scale?: NumericValue;

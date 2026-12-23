@@ -245,9 +245,9 @@ describe("nui VS Code language foundation", () => {
       "肩先",
       "entity.name.variable.nui"
     );
-    await expectScope("group 前身頃 {", "group", "keyword.declaration.group.nui");
+    await expectScope("namespace 前身頃 {", "namespace", "keyword.declaration.namespace.nui");
     await expectScope(
-      "group 前身頃 {",
+      "namespace 前身頃 {",
       "前身頃",
       "entity.name.namespace.nui"
     );

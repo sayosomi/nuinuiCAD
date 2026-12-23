@@ -215,7 +215,7 @@ describe("VS Code Source Value Step feature", () => {
   });
 
   it.each([
-    ["nui 1\ngroup G {\n}\nlayout L {\n  place G(at: (0, 0), mirror: both)\n}\nprint P(layout: L, layers: [default], paper: a4, orientation: portrait, overlap: 0)", "a4", "a3"],
+    ["nui 1\nnamespace G {\n}\nlayout L {\n  place G(at: (0, 0), mirror: both)\n}\nprint P(layout: L, layers: [default], paper: a4, orientation: portrait, overlap: 0)", "a4", "a3"],
     ["nui 1\nmodule M(side: choice(left, center, right)) {\n}\ninstance I = M(side: @left)", "@left", "@center"]
   ])("#1832 invokes the canonical choice query only for explicit commands (%s)", async (source, token, next) => {
     const start = source.lastIndexOf(token);
@@ -470,19 +470,18 @@ describe("VS Code Source Value Step feature", () => {
   });
 });
 
-describe("#2095 registered own Instance option commands", () => {
+describe("registered ordinary Module boolean argument commands", () => {
   it.each(["forward", "backward", "selection moved", "document changed", "stale graph", "readonly"] as const)(
     "uses a real imported alias, edits one CRLF token, and guards the editor: %s", async (scenario) => {
       const normalizedSource = [
         "nui 1", 'import "./shape.nui" as Alias', "layer finished",
-        "instance One(", "  enabled: true, // option", "  visible: false,",
-        ") in finished = Alias::Shape(y: 30, enabled: false)",
+        `instance One in finished = Alias::Shape(y:30,enabled: ${scenario==="backward"?"false":"true"})`,
       ].join("\n");
       const source = normalizedSource.replaceAll("\n", "\r\n");
       const backward = scenario === "backward";
       const old = backward ? "false" : "true";
       const next = backward ? "true" : "false";
-      const ownGate = backward ? "visible" : "enabled";
+      const ownGate = "enabled";
       const start = source.indexOf(`${ownGate}: ${old}`) + ownGate.length + 2;
       const { editor, document, source: currentSource } = createEditor(source, start);
       const session = createLanguageAnalysisSession(source);
@@ -557,7 +556,7 @@ describe("#2095 registered own Instance option commands", () => {
 });
 
 
-describe("#2776 registered root Layer visibility Step", () => {
+describe("#2776 retired root Layer visibility Step refuses Source writes", () => {
   const heads = ["layer all drafting", "layer default", "layer drafting"];
   const commands = [VSCODE_SOURCE_VALUE_STEP_FORWARD_COMMAND_ID, VSCODE_SOURCE_VALUE_STEP_BACKWARD_KEYBINDING_COMMAND_ID];
   const fullSelection = (from: number, to: number): TestSelection => ({
@@ -566,14 +565,14 @@ describe("#2776 registered root Layer visibility Step", () => {
   const cases = heads.flatMap(head => (["true", "false"] as const).flatMap(old => commands.flatMap(command =>
     (["start", "inside", "end", "whole", "saved", "stale saved"] as const).map(scenario => ({ head, old, command, scenario }))
   )));
-  it.each(cases)("applies $command at $scenario to $head ($old)", async ({ head, old, command, scenario }) => {
+  it.each(cases)("refuses $command at $scenario to $head ($old)", async ({ head, old, command, scenario }) => {
     const saved = scenario === "saved" || scenario === "stale saved";
     const normalizedSource = ["nui 1", ...(saved ? ['import "./dep.nui" as lib',
       "instance Current = lib::Shape()"] : []), `${head}(visible: ${old}) // keep comment`, "point Kept = coordinate(x: 1, y: 2)"].join("\n");
     const source = normalizedSource.replaceAll("\n", "\r\n");
     const token = source.indexOf(old, source.indexOf("visible:"));
     const offset = token + (scenario === "start" ? 0 : scenario === "end" ? old.length : 1);
-    const { editor, document, source: current } = createEditor(source, offset);
+    const { editor, source: current } = createEditor(source, offset);
     if (scenario === "whole") {
       const selection = fullSelection(token, token + old.length);
       editor.selection = selection;
@@ -597,14 +596,14 @@ describe("#2776 registered root Layer visibility Step", () => {
         },
         declarationContributors: [moduleDeclarationContributor]
       });
-      expect(graph.valid).toBe(true);
+      expect(graph.valid).toBe(false);
       const node = graph.nodes.get(rootId)!;
       const compiled = compileDslDocument(normalizedSource, {
         preparsed: node.artifact.parsed, sourceRevision: 81,
         assignedStatementIds: node.artifact.statementIdByStatementIndex,
         moduleRuntimeContext: createModuleRuntimeContext(graph, analyzeMultiDocumentModuleSemantics(graph))
       });
-      expect(compiled.diagnostics.filter(row => row.severity === "error")).toEqual([]);
+      expect(compiled.diagnostics.some(row=>row.severity==="error")).toBe(true);
       return { semantic: { sourceRevision: 81, sourceText: normalizedSource, compiled },
         isCurrent: () => scenario !== "stale saved" };
     });
@@ -613,16 +612,8 @@ describe("#2776 registered root Layer visibility Step", () => {
       const handler = mocks.commands.get(command);
       expect(handler).toBeDefined();
       await handler!();
-      if (scenario === "stale saved") {
-        expect(current()).toBe(source);
-        expect(editor.edit).not.toHaveBeenCalled();
-      } else {
-        const next = old === "true" ? "false" : "true";
-        expect(current()).toBe(source.slice(0, token) + next + source.slice(token + old.length));
-        expect(editor.edit).toHaveBeenCalledExactlyOnceWith(expect.any(Function), { undoStopBefore: true, undoStopAfter: true });
-      }
-      if (saved) expect(graphAuthorityFor).toHaveBeenCalledExactlyOnceWith(document);
-      else expect(graphAuthorityFor).not.toHaveBeenCalled();
+      expect(current()).toBe(source);
+      expect(editor.edit).not.toHaveBeenCalled();
       expect(mocks.executeCommand.mock.calls.filter(([id]) => id !== "setContext")).toEqual([]);
     } finally { feature.dispose(); }
   });
@@ -631,7 +622,7 @@ describe("#2776 registered root Layer visibility Step", () => {
     { line: "layer drafting(visible: Flag)", position: "value" },
     { line: "layer all drafting(visible: true, visible: false)", position: "value" },
     { line: "layer all drafting(visible: true == false)", position: "value" },
-    { line: "group Work {\nlayer drafting(visible: true)\n}", position: "value" },
+    { line: "namespace Work {\nlayer drafting(visible: true)\n}", position: "value" },
     { line: "layer default(visible: @true)", position: "value" },
     { line: "layer default(visible: true) // false", position: "comment" },
     { line: "layer all drafting(visible: false)", position: "partial" }
@@ -694,8 +685,8 @@ describe("#2845 registered polyline closed Step", () => {
         root: body,
         example: ["example {", ...body, "}"],
         module: ["module Ear() {", ...body, "}", "example {", "instance Own = Ear()", "}"],
-        nested: ["module Ear() {", "group Seam {", "group Box {", ...body, "}", "}", "}", "example {", "instance Own = Ear()", "}"],
-        if: ["module Ear() {", "if (true) {", "group Box {", ...body, "}", "}", "}", "example {", "instance Own = Ear()", "}"],
+        nested: ["module Ear() {", "namespace Seam {", "namespace Box {", ...body, "}", "}", "}", "example {", "instance Own = Ear()", "}"],
+        if: ["module Ear() {", "if (true) {", "namespace Box {", ...body, "}", "}", "}", "example {", "instance Own = Ear()", "}"],
         loop: ["module Ear() {", "for i in range(min: 0, max: 1, step: 1) {", ...body, "}", "}", "example {", "instance Own = Ear()", "}"]
       }[scope] ?? [])
     ].join("\n");

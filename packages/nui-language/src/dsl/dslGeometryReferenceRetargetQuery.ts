@@ -1,4 +1,5 @@
-import { compileDslDocument, type CompiledDslDocument } from "./dslDocument";
+import { compileDslDocument, sourceInterpretationFor, type CompiledDslDocument } from "./dslDocument";
+import { preservesGeometrySetSelections } from "./geometrySetSelection";
 import { parseDslSnapshot } from "./dslParser";
 import {
   createDslSemanticOccurrenceIndex,
@@ -20,7 +21,7 @@ import {
 } from "./dslReferenceTokens";
 import {
   resolveSourceLexicalPath,
-  resolveSourceLexicalDeclaration,
+  resolveSourceLexicalDeclaration, sourceNamedScopePath, staticSourceOwnerForStatement,
   type SourceLexicalDeclaration
 } from "./sourceLexicalNamespaceIndex";
 import {
@@ -227,24 +228,10 @@ const namespacePathForDeclaration = (
 ): readonly string[] => {
   const namespace = compiled.sourceLexicalNamespace;
   if (!namespace) return [declaration.name];
-  const names: string[] = [];
-  let scopeId = declaration.scopeId;
-  const visited = new Set<string>();
-  while (!visited.has(scopeId)) {
-    visited.add(scopeId);
-    const scope = namespace.scopeIndex.scopes.get(scopeId);
-    if (!scope) break;
-    if (scope.kind === "group" || scope.kind === "forGroup" || scope.kind === "then" || scope.kind === "else") {
-      const opening = scope.openingStatementIndex === null
-        ? undefined
-        : compiled.statements[scope.openingStatementIndex];
-      if (opening?.name) names.unshift(opening.name);
-    }
-    if (!scope.parentId) break;
-    scopeId = scope.parentId;
-  }
-  names.push(declaration.name);
-  return names;
+  const owner = staticSourceOwnerForStatement(namespace, declaration.statementIndex);
+  const path = sourceNamedScopePath(compiled.statements, namespace, declaration.scopeId,
+    owner?.boundary.id ?? namespace.scopeIndex.rootScopeId);
+  return path ? [...path,declaration.name] : [declaration.name];
 };
 
 const exportGeometryIdentity = (
@@ -873,12 +860,13 @@ const proposedSourceIsVerified = (
   const statementMap = exact.compiled.statementMap;
   if (!statementMap) return false;
   let after: CompiledDslDocument;
-  const authoredRoles = (exact.compiled.moduleSemanticAnalysis ?? exact.compiled.sourceSemanticAnalysis)?.stagedRootScalarReferenceRoles;
+  const interpretation = sourceInterpretationFor(exact.compiled);
+  const authoredRoles = interpretation.stagedRootScalarReferenceRoles;
   try {
-    const parsed = parseDslSnapshot({ normalizedSource: proposedSource, sourceRevision: exact.source.sourceRevision }, authoredRoles);
+    const parsed = parseDslSnapshot({ normalizedSource: proposedSource, sourceRevision: exact.source.sourceRevision }, authoredRoles, interpretation.namespaceTransition);
     after = compileDslDocument(proposedSource, {
       preparsed: parsed,
-      stagedRootScalarReferenceRoles: authoredRoles,
+      ...interpretation,
       sourceRevision: exact.source.sourceRevision,
       assignedElementIds: statementMap.elementIdByStatementIndex,
       assignedStatementIds: statementMap.statementIdByStatementIndex
@@ -898,7 +886,8 @@ const proposedSourceIsVerified = (
       (!after.statementMap.statementIdByStatementIndex ||
         !mapsMatch(statementMap.statementIdByStatementIndex, after.statementMap.statementIdByStatementIndex)))
   ) return false;
-  if (!compilerGeometryIdentityIsUsable(after, replacement.identity)) return false;
+  if (!preservesGeometrySetSelections(exact.compiled.sourceLexicalNamespace, after.sourceLexicalNamespace) ||
+      !compilerGeometryIdentityIsUsable(after, replacement.identity)) return false;
 
   let beforeIndex: DslSemanticOccurrenceIndex;
   let afterIndex: DslSemanticOccurrenceIndex;

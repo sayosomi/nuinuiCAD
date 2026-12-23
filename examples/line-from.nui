@@ -8,10 +8,9 @@ const width: number = 80
 point A = coordinate(x: 0, y: 0)
 point B = coordinate(x: width, y: 30)
 
-line Source = segment(
+const Source: line = segment(
   start: A,
   end: B,
-  visible: false,
 )
 
 line Copy = from(

@@ -69,7 +69,7 @@ it("#2152 refuses wrapped and carry range sites, and a mismatched terminal ident
   const header = "for i in range(min: 0, max: 1, step: 1) {";
   const prefix = ["nui 1", "const offset: number = -12"];
   for (const lines of [
-    [header, "  group Wrapped {", p.replace(/^ {2}/, "    "), "  }", "}"],
+    [header, "  namespace Wrapped {", p.replace(/^ {2}/, "    "), "  }", "}"],
     ["for i in range(min: 0, max: 1, step: 1) carry n: number = 0 {", "  next n = n + 1", p, "}"]
   ]) {
     const sourceLines = [...prefix, ...lines];

@@ -31,7 +31,7 @@ async function observe(source: string, name: string) {
 
 it.each(["I", "::I"])("evaluates #2117's fixed generated compound index with %s", async alias => {
   const source = [
-    "nui 1", "const I: number = 0", "for i in range(min:0,max:1,step:1) {", "  group G {",
+    "nui 1", "const I: number = 0", "for i in range(min:0,max:1,step:1) {", "  namespace G {",
     // The second candidate is 20mm; choosing the wrong occurrence can no
     // longer masquerade as a correct spelling for the selected ordinal 0.
     "    line Mark = segment(start:(0,i),end:(10 + 10 * i,i))",
@@ -43,7 +43,7 @@ it.each(["I", "::I"])("evaluates #2117's fixed generated compound index with %s"
 
 it.each(["cfg", "Band::cfg"])("evaluates #2117's exact locally shadowing Module collection %s", async alias => {
   const source = [
-    "nui 1", "const cfg: number[] = [99, 98]", "module Outer() {", "  group Band {",
+    "nui 1", "const cfg: number[] = [99, 98]", "module Outer() {", "  namespace Band {",
     "    const cfg: number[] = [7, 8]", "    const i: number = 0",
     `    const V: number = ${alias}[i+0] // preserve`, "    point Probe = coordinate(x: V, y: 0)",
     "  }", "}", "instance Draw = Outer()"
@@ -53,7 +53,7 @@ it.each(["cfg", "Band::cfg"])("evaluates #2117's exact locally shadowing Module 
 
 it.each(["dx", "Band::dx"])("preserves both #2117 recipe outcomes with %s", async alias => {
   const source = [
-    "nui 1", "module Piece(gate: boolean) {", "  group Band {",
+    "nui 1", "module Piece(gate: boolean) {", "  namespace Band {",
     "    const dx: number = 3", "    line Edge = segment(start:(0,0),end:(12,0))",
     `    move Edge(from:(0,0),to:(if (gate) { ${alias} } else { 40 },0))`, "  }", "}",
     "instance Left = Piece(gate:true)", "instance Right = Piece(gate:false)"

@@ -180,7 +180,7 @@ export const registryLedger = [
   ["generated.transformCopy.mirrorX", "boolean"], ["generated.transformCopy.parts", "source"],
   ["generated.transformCopy.enabled", "boolean"], ["generated.transformCopy.visible", "boolean"],
   ...["nui", "for", "place", "layer", "extract", "transformCopy", "layout", "print", "svg", "if", "const", "carry", "next",
-    "reverse", "edge", "extend", "move", "mirrorMove", "point", "line", "path", "curve", "arc", "text", "image", "group",
+    "reverse", "edge", "extend", "move", "mirrorMove", "point", "line", "path", "curve", "arc", "text", "image", "group", "namespace", "apply",
     "example", "module", "record", "style", "instance", "import", "export"].map(word => ["keyword." + word, "keyword"] as const)
 ] as const;
 
@@ -191,6 +191,14 @@ export const structuredLedger = [
   ["statement.moduleExportBlock.direct-const", "direct-const"],
   ["statement.moduleExportBlock.layer-slot", "layer-slot"],
   ["statement.example.body", "body"],
+  ["statement.namespace.name", "name"],
+  ["statement.namespace.body", "body"],
+  ["statement.geometrySet.name", "name"],
+  ["statement.geometrySet.member-reference", "member-reference"],
+  ["statement.geometrySet.namespace-wildcard", "namespace-wildcard"],
+  ["statement.geometrySetApply.target", "target"],
+  ["statement.geometrySetApply.layer-reference", "layer-reference"],
+  ["statement.geometrySetApply.style-reference", "style-reference"],
   ["statement.layerDeclaration.name", "name"],
   ["statement.layerDeclaration.configured-layer", "configured-layer"],
   ["statement.layerDeclaration.public-layer", "public-layer"],
@@ -336,6 +344,8 @@ export const structuredLedger = [
   ["lexical.recordValue", "recordValue"],
   ["lexical.extract", "extract"],
   ["lexical.group", "group"],
+  ["lexical.namespace", "namespace"],
+  ["lexical.geometrySet", "geometrySet"],
   ["lexical.geometry", "geometry"],
   ["lexical.conditionalGroup", "conditionalGroup"],
   ["lexical.forGroup", "forGroup"],

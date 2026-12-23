@@ -1,3 +1,4 @@
+import { isStaticNamedAuthoredScope } from "./sourceOwnership";
 import { parseGeometryArrayExpression } from "./geometryArrayExpression";
 import { staticExampleModuleOccurrencesFor } from "./referencePickExampleOccurrenceScope";
 import { measurementDraftSourceFor,parameterMeasurementSourceFor } from "./dslMeasurementDraftSource";
@@ -223,7 +224,8 @@ const moduleBezierAngleTargets = (
   let depth = 0;
   while (enclosing && enclosing.statementIndex !== owner.definitionIndex) {
     const group = authored.statements[enclosing.statementIndex];
-    if (enclosing.branch !== "then" || group?.kind !== "group" || ++depth > 2) return [];
+    if (enclosing.branch !== "then" || !isStaticNamedAuthoredScope(group)) return [];
+    depth++;
     enclosing = group.enclosing;
   }
   if (!depth || enclosing?.branch !== "then") return [];
@@ -347,11 +349,11 @@ const exampleInstancesForBodyStatement = (
     if (occurrenceScope === "direct") return source.enclosing &&
       authored.statements[source.enclosing.statementIndex]?.kind === "example" ? [instance.statementId] : [];
     let cursor = source.enclosing;
-    if (!cursor || occurrenceScope==="unique-grouped"&&authored.statements[cursor.statementIndex]?.kind !== "group") return [];
+    if (!cursor || occurrenceScope==="unique-grouped"&&!isStaticNamedAuthoredScope(authored.statements[cursor.statementIndex])) return [];
     while (cursor?.branch === "then") {
       if (cursor.statementIndex === exampleIndex) return [instance.statementId];
       const ancestor: DslStatement | undefined = authored.statements[cursor.statementIndex];
-      if (ancestor?.kind !== "group" || root.statements[cursor.statementIndex] !== ancestor ||
+      if (!isStaticNamedAuthoredScope(ancestor) || root.statements[cursor.statementIndex] !== ancestor ||
           !root.statementIdByStatementIndex.has(cursor.statementIndex)) break;
       cursor = ancestor.enclosing;
     }
@@ -450,12 +452,11 @@ const exampleSegmentEndIsProven = (
   if (parent?.branch !== "then" || authored.unassignedReferenceStatementIndexes?.length ||
       context.graph.dependencyFingerprints.size !== 1) return false;
   let cursor = parent;
-  let groups = 0;
   while (cursor.statementIndex !== exampleIndex) {
     const group = root.statements[cursor.statementIndex];
-    if (group?.kind !== "group" || group !== authored.statements[cursor.statementIndex] ||
+    if (!isStaticNamedAuthoredScope(group) || group !== authored.statements[cursor.statementIndex] ||
         !root.statementIdByStatementIndex.has(cursor.statementIndex) ||
-        group.enclosing?.branch !== "then" || ++groups > 2) return false;
+        group.enclosing?.branch !== "then") return false;
     cursor = group.enclosing;
   }
   const usedSavedModule = root.moduleSemanticAnalysis.instances.some(instance => {
@@ -567,11 +568,10 @@ const resolveLegacyGraphUnassignedReferences = (
     if (!coordinateDistanceFixedPointId) return [];
     if (owner.kind === "file") {
       let parent = statement.enclosing;
-      let depth = 0;
       while (parent) {
         const group = authored.statements[parent.statementIndex];
-        if (parent.branch !== "then" || group?.kind !== "group" || root.statements[parent.statementIndex] !== group ||
-            !root.statementIdByStatementIndex.has(parent.statementIndex) || ++depth > 2) return [];
+        if (parent.branch !== "then" || !isStaticNamedAuthoredScope(group) || root.statements[parent.statementIndex] !== group ||
+            !root.statementIdByStatementIndex.has(parent.statementIndex)) return [];
         parent = group.enclosing;
       }
       return slots.map(slot => ({ ...slot, coordinateDistanceFixedPointId }));
@@ -609,13 +609,13 @@ const resolveLegacyGraphUnassignedReferences = (
     const supported = constructionSlots || statement.kind === "extract" && statement.declaration === "transformCopy" &&
         slot.label === "parts" && slot.structuredSlot?.field === "source";
     if ((!supported && !coordinateReceiver && !coordinateAngle && !coordinateDistance) || root.statements[index] !== statement) return [];
-    let parent=statement.enclosing,groups=0;
+    let parent=statement.enclosing;
     while(parent&&parent.statementIndex!==owner.exampleIndex){
       const ancestor=authored.statements[parent.statementIndex];
       if(root.statements[parent.statementIndex]!==ancestor||!root.statementIdByStatementIndex.has(parent.statementIndex))return [];
-      const ordinaryGroup=ancestor?.kind==="group"&&parent.branch==="then";
+      const ordinaryGroup=isStaticNamedAuthoredScope(ancestor)&&parent.branch==="then";
       const stableControl=constructionSlots&&ancestor?.kind==="element"&&(ancestor.type==="conditionalGroup"||ancestor.type==="forGroup"&&parent.branch==="then");
-      if(!ordinaryGroup&&!stableControl||!constructionSlots&&++groups>2)return [];
+      if(!ordinaryGroup&&!stableControl)return [];
       parent=ancestor.enclosing;
     }
     if (parent?.branch !== "then" || parent.statementIndex !== owner.exampleIndex) return [];

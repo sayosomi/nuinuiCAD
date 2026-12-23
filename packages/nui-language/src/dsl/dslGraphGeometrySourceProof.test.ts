@@ -36,7 +36,7 @@ const fixture = async () => {
     "const BLength: number = B.B#length",
     "const Distance: number = distance(Axis#start, B.B#end)",
     "instance First = defs::Alias(input: Axis)",
-    "instance Second(enabled: false) = defs::Alias(input: Axis)",
+    "instance Second = defs::Alias(input: Axis)",
     "const FirstLength: number = First.B#length",
     "const SecondLength: number = Second.B#length",
     "const Control: number = 17 + 23"
@@ -93,7 +93,7 @@ describe("Graph selected line authority", () => {
     expect(d?.selectedModuleInstanceIds).toEqual(b?.selectedModuleInstanceIds);
   });
 
-  it("preserves a distinct caller receipt even when a disabled caller shares an active root backing", async () => {
+  it("preserves a distinct caller receipt when two callers share an active root backing", async () => {
     const { compiled, first, second } = await fixture();
     const prove = (use: typeof first, doc = compiled) => proveGraphLineRead(doc, use.id, use.node, {
       kind: "property", span: use.node.propertySpan

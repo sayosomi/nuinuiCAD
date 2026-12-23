@@ -8,7 +8,7 @@
 // per its own doc comment in logicalStatementSourceMap.ts) - this is
 // necessary plumbing to locate already-analysis-approved spans in real
 // source text, not a re-verification of rename safety.
-import type { CompiledDslDocument } from "../dsl/dslDocument";
+import { sourceInterpretationFor, type CompiledDslDocument } from "../dsl/dslDocument";
 import { parseDslSnapshot } from "../dsl/dslParser";
 import type { DslSpan } from "../dsl/dslTypes";
 import { physicalSpanForLogicalRange } from "../dsl/logicalStatementSourceMap";
@@ -166,7 +166,9 @@ export const projectTypedRenameEdits = (
   if (entries.length === 0) return { ok: true, edits: [] };
 
   const normalizedSource = sourceText.replace(/\r\n/g, "\n");
-  const parsed = parseDslSnapshot({ normalizedSource, sourceRevision: 0 });
+  const interpretation = sourceInterpretationFor(compiled);
+  const parsed = parseDslSnapshot({ normalizedSource, sourceRevision: compiled.spans.sourceMap.sourceRevision },
+    interpretation.stagedRootScalarReferenceRoles, interpretation.namespaceTransition);
   const sourceMap = parsed.sourceMap;
   const edits: ExactRenameEdit[] = [];
   for (const entry of entries) {

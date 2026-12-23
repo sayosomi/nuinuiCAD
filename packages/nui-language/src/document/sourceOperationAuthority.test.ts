@@ -1,4 +1,5 @@
 import { describe, expect, it } from "vitest";
+import { queryAuthoredSourceDeclarationNameOwner } from "./sourceOperationAuthority";
 import { compileDslDocument } from "../dsl/dslDocument";
 import { prepareSourceSemanticGraphCandidate } from "./sourceSemanticRenameCandidate";
 import { selectMultiDocumentSemanticOccurrenceAt } from "./multiDocumentLanguageQueries";
@@ -6,7 +7,7 @@ import { createModuleRuntimeContext } from "../dsl/moduleRuntimeContext";
 import {
   analyzeMultiDocumentModuleSemantics, buildMultiDocumentImportGraph, moduleDeclarationContributor,
   documentIdFromHost, savedSourceFingerprintFromHost, queryAuthoredSourceOperationOwner, querySourceIdentifierOperation, querySourceTypedElementOperation, captureSourceOperationReceipt, withCurrentSourceOperationReceipt,
-  type SourceOperationSelection,
+  queryRuntimeDeclarationFacts, type SourceOperationSelection,
   buildMultiDocumentSemanticOccurrenceIndex, projectMultiDocumentModuleSemanticDocumentView,
   queryMultiDocumentDefinition, queryMultiDocumentReferences, planMultiDocumentRename, createMultiDocumentModuleRenameDocumentProof
 } from "../workspace-entry";
@@ -418,4 +419,62 @@ describe("#2944 revalidation at candidate and confirmation", () => {
     }
   });
 
+});
+
+describe("#2963 declaration / materialization facts", () => {
+  it("retains exact separate document and lexical owners for multiple same-named occurrences", async () => {
+    const { compiled } = await fixture();
+    const points = compiled.document!.elements.filter(element => element.type === "freePoint" && element.name === "P");
+    expect(points).toHaveLength(2);
+    const facts = points.map(point => queryRuntimeDeclarationFacts(compiled, point.id));
+    expect(facts.map(result => result.status)).toEqual(["ready", "ready"]);
+    const ready = facts.flatMap(result => result.status === "ready" ? [result.facts] : []);
+    expect(ready.map(result => result.owner.statement.documentId)).toEqual([rootId, libraryId]);
+    expect(ready.map(result => result.lexicalScopes.map(scope => scope.kind))).toEqual([
+      ["module", "root"], ["module", "root"]
+    ]);
+    expect(ready.map(result => result.owner.range.from)).toEqual([local.indexOf("P ="), saved.indexOf("P =")]);
+    expect(points[0]!.id).not.toEqual(points[1]!.id);
+    expect(queryRuntimeDeclarationFacts(compiled, "forged")).toEqual({ status: "missing", reason: "statement" });
+  });
+});
+
+it.each([
+  "transformCopy C(startPoint: (0,0), endPoint: (20,0), parts: [First: L, Second: L])",
+  "extract C(source: L, parts: [First: start..end, Second: start..end])"
+])("proves each generated name without loosening equal statement envelope proof: %s", async declaration => {
+  const text = [
+    "nui 1", 'import "./library.nui" as lib',
+    "instance Remote = lib::Maker()", "line L = segment(start: (0,0), end: (10,0))",
+    declaration
+  ].join("\n");
+  const { root, compiled } = await fixture(text);
+  const members = ["First", "Second"].map(name => compiled.document!.elements.find(element => element.name === name)!);
+  const facts = members.map(member => queryRuntimeDeclarationFacts(compiled, member.id));
+  expect(facts.every(result => result.status === "ready")).toBe(true);
+  if (facts[0]?.status !== "ready" || facts[1]?.status !== "ready") throw Error("Missing named part facts");
+  expect(facts[0].facts.owner.statement).not.toEqual(facts[1].facts.owner.statement);
+  for (const [i, name] of ["First", "Second"].entries()) {
+    const result = facts[i]!;
+    if (result.status !== "ready") throw Error("Missing named member");
+    const { owner } = result.facts;
+    const from = text.indexOf(name + ":");
+    expect(owner.range).toEqual({ from, to: from + name.length });
+    const input = { compiled, source: root, expectedText: name, range: owner.range, expectedStatement: owner.statement };
+    expect(queryAuthoredSourceOperationOwner(input)).toEqual({ status: "ambiguous", reason: "statement" });
+    expect(queryAuthoredSourceDeclarationNameOwner(input).status).toBe("ready");
+    const other = facts[1 - i]!;
+    if (other.status !== "ready") throw Error("Missing sibling member");
+    expect(queryAuthoredSourceDeclarationNameOwner({ ...input, expectedStatement: other.facts.owner.statement })).toEqual({
+      status: "stale", reason: "owner"
+    });
+    const forged = [...compiled.statements];
+    const original = forged[owner.statementIndex]!;
+    const sibling = other.facts.owner.statementIndex;
+    forged[sibling] = { ...forged[sibling]!, namePhysicalSpan: original.namePhysicalSpan };
+    expect(queryAuthoredSourceDeclarationNameOwner({ ...input, compiled: { ...compiled, statements: forged } })).toEqual({
+      status: "ambiguous", reason: "range"
+    });
+
+  }
 });

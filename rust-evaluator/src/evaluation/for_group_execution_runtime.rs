@@ -350,6 +350,7 @@ impl<'a> ForGroupExecutionRuntime<'a> {
                         }
                     }
                 }
+                let error_start = state.errors.len();
                 let outcome = self.run_generated_statement::<GRAPH_REQUEST, GENERATED>(
                     resolver,
                     environment,
@@ -371,6 +372,21 @@ impl<'a> ForGroupExecutionRuntime<'a> {
                     },
                     state,
                 )?;
+                if state.errors.len() > error_start
+                    && !rows
+                        .iter()
+                        .any(|row| row.template_element_id == *template_element_id)
+                {
+                    if let Some(generated_id) =
+                        current_child_ancestor_element_id_map.get(template_element_id)
+                    {
+                        super::errors::attribute_generated_control_errors(
+                            &mut state.errors[error_start..],
+                            generated_id,
+                            template_element_id,
+                        );
+                    }
+                }
                 let loop_resolver = resolver.for_group_binding_resolver(environment);
                 execute_transformation_recipes_through(
                     self.transformation_recipes,

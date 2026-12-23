@@ -122,13 +122,13 @@ beforeEach(() => {
 describe("Source target availability projection", () => {
   const placedSource = [
     "nui 1",
-    "group G {",
+    "namespace G {",
     "  line L = segment(start: (0, 0), end: (10, 0))",
     "}",
     "layout Printed {",
-    "  place G(at: (0, 0))",
+    "  place GPrint(at: (0, 0))",
     "}",
-    "print P(layout: Printed, layers: [default], paper: a4, orientation: portrait, overlap: 0)"
+    "print P(layout: Printed, layers: [default], paper: a4, orientation: portrait, overlap: 0)","group GPrint=G::*"
   ].join("\n");
 
   const editorFor = (initial: string) => {
@@ -156,7 +156,7 @@ describe("Source target availability projection", () => {
     ["standalone", placedSource, false, [], [], true],
     ["comment", placedSource.replace("nui 1", `nui 1\n// ${topLevelImport}`), false, [], [], true],
     ["CRLF top-level import", importSource.replace(/\n/g, "\r\n"), true, [], [], true],
-    ["nested import", placedSource.replace("group G {", `group G {\n  ${topLevelImport}`), false,
+    ["nested import", placedSource.replace("namespace G {", `namespace G {\n  ${topLevelImport}`), false,
       ["import-top-level-only"], ["import-top-level-only"], false],
     ["unfinished import", `${placedSource}\nimport`, false, ["invalid-import-path"], ["invalid-import-path"], false],
     ["partial local", placedSource + partialPoint, false, ["missing-attribute-value"], ["missing-attribute-value"], true],
@@ -215,7 +215,7 @@ describe("Source target availability projection", () => {
   );
 
   it("#1845 keeps graph authority through same-session local → import → local edits", async () => {
-    const withImport = importSource.replace("group G {", "group G {\n  instance Inserted = lib::Panel()");
+    const withImport = importSource.replace("namespace G {", "namespace G {\n  instance Inserted = lib::Panel()");
     const { editor, replaceSource } = editorFor(placedSource);
     const { document } = editor;
     mocks.activeTextEditor = editor;
@@ -410,13 +410,13 @@ describe("Source target availability projection", () => {
     let source = [
       "nui 1",
       'import "./library.nui" as lib',
-      "group G {",
+      "namespace G {",
       "  line L = segment(start: (0, 0), end: (10, 0))",
       "}",
       "layout Printed {",
-      "  place G(at: (0, 0))",
+      "  place GPrint(at: (0, 0))",
       "}",
-      "print P(layout: Printed, layers: [default], paper: a4, overlap: 0)"
+      "print P(layout: Printed, layers: [default], paper: a4, overlap: 0)","group GPrint=G::*"
     ].join("\n");
     const document = targetDocumentFor("/tmp/issue-1845.nui", () => source);
     const editor = editorAt(document, source.indexOf("line L") + 5);
@@ -464,12 +464,12 @@ describe("Source target availability projection", () => {
         record("same-version graph change");
 
         const originalRevision = analysis.getSourceRevision();
-        source = source.replace("group G {", "group Extra {\n}\ngroup G {");
+        source = source.replace("namespace G {", "namespace Extra {\n}\nnamespace G {");
         document.version += 1;
         editor.selection.active.offset = source.indexOf("line L") + 5;
         for (const listener of mocks.documentChangeListeners) listener({ document, contentChanges: [{}] });
         record("group inserted");
-        source = source.replace("group Extra {\n}", "group Extra {\n\n}");
+        source = source.replace("namespace Extra {\n}", "namespace Extra {\n\n}");
         document.version += 1;
         editor.selection.active.offset = source.indexOf("line L") + 5;
         for (const listener of mocks.documentChangeListeners) listener({ document, contentChanges: [{}] });
@@ -478,7 +478,7 @@ describe("Source target availability projection", () => {
         const revision = analysis.getSourceRevision();
         expect(revision).toBeGreaterThan(originalRevision);
         const current = currentCompiledSemanticSnapshotFor(analysis, { normalizedSource: source, sourceRevision: revision });
-        expect(current?.compiled.statements).toContainEqual(expect.objectContaining({ kind: "group", name: "Extra" }));
+        expect(current?.compiled.statements).toContainEqual(expect.objectContaining({ kind: "namespace", name: "Extra" }));
 
         expect(outputPreviewRevealSourceTargetForEditor(editor, analysis)).toEqual({
           status: "failed", reason: "analysis-unavailable"
@@ -508,14 +508,14 @@ describe("Source target availability projection", () => {
   it("reuses Reveal target semantics without conflating its hit areas", async () => {
     const source = [
       "nui 1",
-      "group G {",
+      "namespace G {",
       "  line L = segment(start: (0, 0), end: (10, 0))",
       "  const width: number = L#length",
       "}",
       "layout Printed {",
-      "  place G(at: (0, 0))",
+      "  place GPrint(at: (0, 0))",
       "}",
-      "print P(layout: Printed, layers: [default], paper: a4, orientation: portrait, overlap: 0)"
+      "print P(layout: Printed, layers: [default], paper: a4, orientation: portrait, overlap: 0)","group GPrint=G::*"
     ].join("\n");
     const document = targetDocumentFor("/tmp/source-targets.nui", () => source);
     const editor = editorAt(document, source.indexOf("L#length") + 3);
@@ -549,13 +549,13 @@ describe("Source target availability projection", () => {
   it("keeps command-time Source target resolution broader than menu containment availability", async () => {
     const source = [
       "nui 1",
-      "group Unplaced {",
+      "namespace Unplaced {",
       "  line L = segment(start: (0, 0), end: (10, 0))",
       "  const width: number = L#length",
       "}",
       "layout Unused {",
-      "  place Unplaced(at: (0, 0))",
-      "}"
+      "  place UnplacedPrint(at: (0, 0))",
+      "}","group UnplacedPrint=Unplaced::*"
     ].join("\n");
     const document = targetDocumentFor("/tmp/source-unplaced.nui", () => source);
     const editor = editorAt(document, source.indexOf("L#length") + 3);

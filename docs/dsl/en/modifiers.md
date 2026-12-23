@@ -30,13 +30,12 @@ blocks are rejected.
 
 ## Scope and instance presentation
 
-Declare a Style at the root, inside a Group, or inside a Module. A bare
+Declare a Style at the root, inside a namespace, or inside a Module. A bare
 selector resolves to the nearest Style declaration, even if it appears later.
 Ordinary declarations and Layers with the same name do not shadow a Style.
-Style lookup in a Module does not reach the document root. A Group header uses
-its parent scope.
+Style lookup in a Module does not reach the document root. A namespace is not a Style owner.
 
-A named instance can use Styles after its name, before its options and Layer.
+A named instance can use Styles after its name, before its Layer.
 The selector is resolved at the call site and applies to the instance's
 descendants without changing what references inside the Module resolve to.
 
@@ -171,49 +170,36 @@ style LabelWhite {
 text Note[LabelWhite] = label(text: "前身頃\n縫い代 10 mm", anchor: (10, 10), size: 3)
 ```
 
-## Inheritance and activity
+## Ordered drawing attributes
 
-Multiple Style owners cascade from outer group to inner group to element in
-source/list order. Each property merges independently; a later value overrides
-only the property it supplies.
-A drawable or group does not need a declaration name to use a selector list.
-For example, `line [SeamLine] = segment(...)` remains anonymous and cannot
-be referenced by name.
-
-Computation and presentation are separate from styling. `enabled: false`
-prevents evaluation/materialization; `visible: false` evaluates but is not
-drawn. Ancestor gates cannot be overridden by children, and Style `visible`
-cannot override a direct or ancestor `visible: false`. See [Control flow](control-flow.md)
-and [Expressions](expressions.md).
+A drawable can specify its Style directly, or be selected by a Group and
+receive a Style using `apply`. Namespaces do not contribute inherited drawing
+attributes. Within one application level, later Source assignments win
+property by property. Module definition contributions are applied before
+caller-side apply, limited to the selected instance. Layer assignments and
+Style assignments are independent.
 
 <!-- dsl-example: compile-success -->
 ```nui
 nui 1
 style SeamLine {
-  visible: true,
   width: 1px,
   lineType: solid,
   color: foreground,
-  fill: none,
-  fillOpacity: 1,
 }
+namespace Front {
+  line Edge=segment(start:(0,0),end:(10,0))
+}
+group Piece=Front::*
+apply Piece(style:SeamLine)
 ```
 
-<!-- dsl-example: syntax-fragment -->
-```nui
-style Name {
-  visible: true,
-  width: 1px,
-  lineType: dashed,
-  color: #RRGGBB,
-  fill: accent,
-  fillOpacity: 0.5,
-}
-```
-
+`enabled` and `visible` are retired Source options. Use `if` for computation
+control, non-drawing consts where appropriate, and the Canvas Layers panel
+for view visibility.
 
 For `mirrorCopy` previews, paint is inherited from each reflected source
-element. Only paint set by a Style assigned directly to the mirror declaration
+element. Paint set by a direct or applied Style on the mirror declaration
 overrides it, including explicit `fill: none` or `width: 0px`. A source-less
 path value falls back to the mirror owner's effective Style. The Canvas Fill
 toggle hides ordinary and reflected fills together without changing the
@@ -225,7 +211,7 @@ See the [mirrorCopy reference](constructions.md#mirrorcopy).
 
 Use `example [Guide, Accent] { ... }` to apply Styles to geometry authored in
 the example. Start with the muted theme color, then apply the header Styles
-left to right, then the ordinary Group and drawable Styles. Each property
+left to right, then ordinary drawable Styles. Each property
 overrides only that property. Geometry authored inside a Module definition
 does not inherit the example header or muted default.
 

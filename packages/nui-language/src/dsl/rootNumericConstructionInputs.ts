@@ -41,7 +41,7 @@ export const createOrdinaryConstructionInputOwnerResolver = (
         break;
       }
       const scope = scopeIndex.scopes.get(candidate);
-      if (scope?.kind !== "group" && scope?.kind !== "forGroup" &&
+      if (scope?.kind !== "namespace" && scope?.kind !== "forGroup" &&
           scope?.kind !== "then" && scope?.kind !== "else" && scope?.kind !== "example") {
         inputScopeById.set(candidate, null);
         break;
@@ -70,8 +70,8 @@ export const createOrdinaryConstructionInputOwnerResolver = (
     if (!use || (indexed && use.frameId !== null)) return null;
     const path = parseDslReferenceToken(elementName);
     const lookup = resolveSourceLexicalPath(namespace, index, path, { authoredRolePath });
-    const candidates = indexed && lookup.kind === "undefined" && path.segments.length === 1
-      ? indexedForGroupTemplateDeclarationsAt(namespace, statements, index, path.segments[0]!, null).declarations
+    const candidates = indexed && lookup.kind === "undefined"
+      ? indexedForGroupTemplateDeclarationsAt(namespace, statements, index, elementName, null).declarations
       : [];
     const declaration = lookup.kind === "resolved" ? lookup.declaration : candidates.length === 1 ? candidates[0] : undefined;
     if (!declaration || declaration.kind !== "geometry") return null;

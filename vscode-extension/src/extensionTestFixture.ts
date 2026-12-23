@@ -319,7 +319,7 @@ vi.mock("@nuinuicad/nui-language/document", async (importOriginal) => {
     compileFreshCanonicalText: (...args: Parameters<typeof actual.compileFreshCanonicalText>) => {
       copyCompilerTrace.webview += 1;
       return copyTestReferenceRoles.staged
-        ? actual.compileFreshCanonicalText(args[0], true)
+        ? actual.compileFreshCanonicalText(args[0], true, args[2])
         : actual.compileFreshCanonicalText(...args);
     }
   };
@@ -427,6 +427,18 @@ vi.mock("vscode", () => {
     textEdit?: unknown;
 
     constructor(public readonly label: string) {}
+  }
+  class ParameterInformation {
+    constructor(public readonly label: string | [number, number], public readonly documentation?: string) {}
+  }
+  class SignatureInformation {
+    parameters: ParameterInformation[] = [];
+    constructor(public readonly label: string, public readonly documentation?: string) {}
+  }
+  class SignatureHelp {
+    signatures: SignatureInformation[] = [];
+    activeSignature = 0;
+    activeParameter = 0;
   }
   class TextEdit {
     constructor(public readonly range: unknown, public readonly newText: string) {}
@@ -642,6 +654,7 @@ vi.mock("vscode", () => {
     Location,
     DiagnosticRelatedInformation,
     CompletionItem,
+    ParameterInformation, SignatureInformation, SignatureHelp,
     ColorPresentation,
     TextEdit,
     SnippetString,

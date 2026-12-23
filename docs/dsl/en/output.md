@@ -12,7 +12,7 @@ in the visible Output Preview; you do not need to focus the panel first.
 ## Layouts and placement
 
 `layout` is a named top-level declaration containing direct `place` entries.
-Each `place` selects a Group or an existing Module instance and can set an
+Each `place` selects a declared geometry set or an existing Module instance and can set an
 origin, position, scale, angle, and
 mirror flag. Layouts cannot contain arbitrary geometry declarations. `print`
 and `svg` are bodyless output declarations that refer to a layout in the same
@@ -21,23 +21,14 @@ legal lexical scope.
 The defaults are layout scale `1`, local origin `(0, 0)`, place
 scale inherited from the layout, angle `0`, and `mirror: false`. Literal scales
 must be finite and positive. Literal angles are normalized to `[0, 360)`.
-Placement `enabled`/`visible` gates and drawing Styles still apply to the placed
-target; see [Styles](modifiers.md).
+Drawables retain their effective Layer and Style; see [Styles](modifiers.md).
 
-For `instance bang = Bang()`, write `place bang(at: (10, 20))`. To align a
-published point with that position, use `place bang(origin: bang.base, at: (10, 20))`.
-A member such as `bang.base` must be a public point declaration on that same
-instance. Private points, computed value exports and points on another instance
-are invalid. You can also use a drawable point declared next to the instance:
-`place bang(origin: Base, at: (10, 20))`. Inside a Group, qualify both paths,
-for example `place Pieces::bang(origin: Pieces::Base, at: (10, 20))`. A point
-from a different or enclosing scope is not a substitute. The sibling point
-sets the origin without adding any geometry to the output. A Module definition
-cannot be placed directly. To place a whole Group but align it
-using a point published by one of its instances, write
-`place Pieces(origin: Pieces::Nested::bang.base, at: (10, 20))`.
-The instance must be inside the placed Group. The other contents of the
-Group are placed with the same transform.
+For `instance bang = Bang()`, write `place bang(at: (10, 20))`.
+Use `place bang(origin: bang.base, at: (10, 20))` to align its supported
+public point. A geometry set declaration such as `group Pieces = Face::*`
+can be placed with an independently resolved origin point:
+`place Pieces(origin: Face::Base, at: (10, 20))`. The origin need not be
+a member of the selected geometry set and does not add geometry to output.
 
 When you drag a placement in print Output Preview, a nearby geometry vertex
 exactly on the competing overlap guide can snap both coordinates rather than
@@ -62,7 +53,7 @@ Print supports paper sizes `a4` and `a3`, orientations `portrait` and
 non-negative `overlap`. Both print and SVG require a nonempty `layers: [layer,
 ...]` selector. Ordinary selectors resolve to Layer declaration identities. A bare name
 uses the Layer namespace, `::Outline` selects a root Layer, and
-`Detail::Outline` traverses the ordinary Group `Detail` before selecting its
+`Detail::Outline` traverses the namespace `Detail` before selecting its
 Layer `Outline`. `default` is selectable explicitly. A drawable is
 included only when its source layer is selected, independently of Canvas
 visibility. A valid selector that matches no drawable produces an explicit
@@ -91,19 +82,20 @@ module Piece() {
   line Stitch in Seam = segment(start: (0, 5), end: (20, 5))
   export { layer seam: layer Seam }
 }
-group Pieces {
+namespace Pieces {
   instance A = Piece()
   instance B = Piece()
 }
+group PieceGeometry = Pieces::*
 layout Pattern {
-  place Pieces(at: (10, 10))
+  place PieceGeometry(at: (10, 10))
 }
 svg FirstPiece(layout: Pattern, layers: [Pieces::A.seam], margin: 2)
 ```
 
 Use `layers: [all color]` in either SVG or print to select all effective Layers
 named exactly `color` inside the Groups or instances placed by that layout. The match is
-case-sensitive, includes nested ordinary Groups and Modules (also private
+case-sensitive, includes nested namespaces and Modules (also private
 Layers in saved imported Modules), and does not require a public Layer export.
 A bare `color` still selects just one resolved declaration. Use a single
 unqualified name after `all`; `all default` selects effective default
@@ -178,11 +170,12 @@ canvas around the rendered bounds; it is independent of print overlap.
 nui 1
 layer finished
 layer markings
-group Front {
+namespace Front {
   point A = coordinate(x: 0, y: 0)
 }
+group FrontGeometry = Front::*
 layout Pattern {
-  place Front(at: (0, 0), angle: 0, mirror: both)
+  place FrontGeometry(at: (0, 0), angle: 0, mirror: both)
 }
 print HomeA4(layout: Pattern, layers: [finished, markings], paper: a4, orientation: portrait, overlap: 10)
 svg Preview(layout: Pattern, layers: [finished], margin: 5)
@@ -194,10 +187,10 @@ For a complete sewing-pattern sample with a label and `mirrorCopy`, see
 <!-- dsl-example: syntax-fragment -->
 ```nui
 layout Name(scale: number) {
-  place Group(origin: Group::Origin, at: (x, y), angle: 0, mirror: false)
+  place Group(origin: Namespace::Origin, at: (x, y), angle: 0, mirror: false)
 }
 ```
 
 
-A Layer's Source `visible:` setting only changes the Canvas. Output Preview,
+A Layer's Canvas view visibility only changes the Canvas. Output Preview,
 SVG, and PDF still follow the output declaration's Layer selection.

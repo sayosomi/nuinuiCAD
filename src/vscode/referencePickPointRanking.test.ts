@@ -9,7 +9,7 @@ export module M() {
   export { Exported: Exported }
 }
 point Root = coordinate(x: 0, y: 0)
-group G {
+namespace G {
   point Ab = coordinate(x: 0, y: 0)
   point Cd = coordinate(x: 0, y: 0)
   point LongName = coordinate(x: 0, y: 0)
@@ -18,7 +18,7 @@ group G {
   point Target = from(source: Ab)
   point Different = coordinate(x: 0.01, y: 0)
 }
-group H {
+namespace H {
   instance Remote = M()
 }`;
 const compiled = compileFreshCanonicalText(source).currentCompiled;

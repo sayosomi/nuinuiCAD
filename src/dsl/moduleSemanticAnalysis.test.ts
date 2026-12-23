@@ -934,7 +934,7 @@ describe("module semantic analysis", () => {
     const compiled = compileWithIds([
       "nui 1",
       "module M() {",
-      "  group G (visible: true) {",
+      "  namespace G {",
       "    for i in range(min: 0, max: 2, step: 1) {",
       "      point P = coordinate(x: i * 10, y: 0)",
       "    }",
@@ -950,7 +950,7 @@ describe("module semantic analysis", () => {
       "nui 1",
       "module Target() {",
       "}",
-      "group G {",
+      "namespace G {",
       "  instance x = Target()",
       "  module Target() {",
       "  }",
@@ -967,7 +967,7 @@ describe("module semantic analysis", () => {
       "nui 1",
       "module Target() {",
       "}",
-      "group G {",
+      "namespace G {",
       "  point Target = coordinate(x: 0, y: 0)",
       "  instance x = Target()",
       "}"
@@ -992,7 +992,7 @@ describe("module semantic analysis", () => {
     const compiled = compileWithIds([
       "nui 1",
       "module M(x: number) {",
-      "  group G {",
+      "  namespace G {",
       "    const x: number = 1",
       "    const y: number = x",
       "  }",
@@ -1230,7 +1230,7 @@ describe("module semantic analysis", () => {
     const compiled = compileWithIds([
       "nui 1",
       "module Outer(x: number) {",
-      "  group G {",
+      "  namespace G {",
       "    const x: number = 20",
       "    module Inner(value: number = x) {",
       "    }",
@@ -1342,66 +1342,19 @@ describe("module semantic analysis", () => {
     });
   });
 
-  it("projects root parent references by source container StatementIdentity", () => {
-    const source = [
-      "nui 1",
-      "group Front {",
-      "}",
-      "point Child = coordinate(x: 0, y: 0, parent: Front)"
-    ].join("\n");
-    const compiled = compileWithIds(source);
-    const reference = compiled.sourceSemanticAnalysis!.rootParentReferencesByStatementId
-      .get("statement:test:3")?.reference;
-
-    expect(compiled.sourceSemanticAnalysis!.definitions).toEqual([]);
-    expect(compiled.moduleMaterialization).toBeUndefined();
-    expect(reference).toMatchObject({
-      source: "Front",
-      resolution: "resolved",
-      target: {
-        kind: "sourceContainer",
-        statementId: "statement:test:1",
-        statementIndex: 1,
-        containerKind: "group"
-      }
-    });
-    expect(reference?.nameSpan).toEqual({ start: 45, end: 50 });
+  it("rejects an explicit runtime parent pointing at a namespace",()=>{
+    const source=["nui 1","namespace Front {","}","point Child=coordinate(x:0,y:0,parent:Front)"].join("\n");
+    expect(compileWithIds(source).diagnostics.some(d=>d.severity==="error")).toBe(true);
+  });
+  it("keeps declared conditional and for blocks as runtime parents without a named group",()=>{
+    const source=["nui 1","namespace Outer {","if (true) {","point P=coordinate(x:0,y:0)","}",
+      "for i in range(min:0,max:0,step:1) {","point Q=coordinate(x:i,y:0)","}","}"].join("\n");
+    const c=compileWithIds(source);
+    expect(c.diagnostics.filter(d=>d.severity==="error")).toEqual([]);
+    expect(c.document!.elements.map(e=>e.type)).toEqual(["conditionalGroup","freePoint","forGroup","freePoint"]);
+    for(const name of ["P","Q"]){const row=c.document!.elements.find(e=>e.name===name)!;expect(row.parentGroupId).toBeDefined();}
   });
 
-  it("projects root group, conditional, and for parent references without materialization", () => {
-    const source = [
-      "nui 1",
-      "group Outer {",
-      "}",
-      "group Inner (parent: Outer) {",
-      "}",
-      "if (true, parent: Outer) {",
-      "}",
-      "for i in range(min: 0, max: 0, step: 1, parent: Outer) {",
-      "}"
-    ].join("\n");
-    const compiled = compileWithIds(source);
-    const analysis = compiled.sourceSemanticAnalysis!;
-    const groupReference = analysis.rootParentReferencesByStatementId.get("statement:test:3")?.reference;
-    const conditionalReference = analysis.rootParentReferencesByStatementId.get("statement:test:5")?.reference;
-    const forReference = analysis.rootParentReferencesByStatementId.get("statement:test:7")?.reference;
-
-    expect(compiled.moduleMaterialization).toBeUndefined();
-    expect(compiled.diagnostics.filter((diagnostic) => diagnostic.severity === "error")).toEqual([]);
-    for (const reference of [groupReference, conditionalReference, forReference]) {
-      expect(reference).toMatchObject({
-        source: "Outer",
-        resolution: "resolved",
-        target: {
-          kind: "sourceContainer",
-          statementId: "statement:test:1",
-          statementIndex: 1,
-          containerKind: "group"
-        }
-      });
-    }
-
-  });
 
   it("does not duplicate ordinary root geometry diagnostics in the source projection", () => {
     const compiled = compileWithIds([
@@ -1946,7 +1899,7 @@ point SelectedEnd = offset(from: I.Selected#end, dx: 0, dy: 0)
     const compiled = compileWithIds([
       "nui 1",
       "module M() {",
-      "  group G {",
+      "  namespace G {",
       "    const X: number = 1",
       "    point P = coordinate(x: 0, y: 0)",
       "  }",
@@ -1972,7 +1925,7 @@ point SelectedEnd = offset(from: I.Selected#end, dx: 0, dy: 0)
   it("does not fall through an overlaid module parameter during qualified traversal", () => {
     const compiled = compileWithIds([
       "nui 1",
-      "group G {",
+      "namespace G {",
       "  point P = coordinate(x: 0, y: 0)",
       "}",
       "module M(G: point) {",
@@ -1994,7 +1947,7 @@ point SelectedEnd = offset(from: I.Selected#end, dx: 0, dy: 0)
     const compiled = compileWithIds([
       "nui 1",
       "module M() {",
-      "  group G {",
+      "  namespace G {",
       "    const X: number = 1",
       "    point P = coordinate(x: 0, y: 0)",
       "  }",
@@ -2022,7 +1975,7 @@ point SelectedEnd = offset(from: I.Selected#end, dx: 0, dy: 0)
   it("does not traverse through an iteration overlay that shadows a qualified path", () => {
     const compiled = compileWithIds([
       "nui 1",
-      "group G {",
+      "namespace G {",
       "  point P = coordinate(x: 0, y: 0)",
       "}",
       "module M() {",
@@ -2047,7 +2000,7 @@ point SelectedEnd = offset(from: I.Selected#end, dx: 0, dy: 0)
       "nui 1",
       "module M() {",
       "  point Use = offset(from: G::P, dx: 0, dy: 0)",
-      "  group G {",
+      "  namespace G {",
       "    point P = coordinate(x: 0, y: 0)",
       "  }",
       "}"
@@ -2068,7 +2021,7 @@ point SelectedEnd = offset(from: I.Selected#end, dx: 0, dy: 0)
     const compiled = compileWithIds([
       "nui 1",
       "module M() {",
-      "  group G {",
+      "  namespace G {",
       "    point Use = offset(from: G::P, dx: 0, dy: 0)",
       "    point P = coordinate(x: 0, y: 0)",
       "  }",
@@ -2088,7 +2041,7 @@ point SelectedEnd = offset(from: I.Selected#end, dx: 0, dy: 0)
   it("rejects an ordinary qualified path that captures an outer module geometry", () => {
     const compiled = compileWithIds([
       "nui 1",
-      "group G {",
+      "namespace G {",
       "  point P = coordinate(x: 0, y: 0)",
       "}",
       "module M() {",
@@ -2107,7 +2060,7 @@ point SelectedEnd = offset(from: I.Selected#end, dx: 0, dy: 0)
     const compiled = compileWithIds([
       "nui 1",
       "module M() {",
-      "  group G {",
+      "  namespace G {",
       "    line L = segment(start: (0, 0), end: (10, 0))",
       "  }",
       "  const length: number = G::L#length",

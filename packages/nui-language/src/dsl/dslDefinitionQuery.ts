@@ -435,6 +435,23 @@ const qualifiedPathDefinitionRangeAt = (
   occurrence: DslSemanticOccurrence
 ): { qualified: boolean; declarationRange: DslDefinitionRange | null } => {
   const source = compiled.spans.sourceMap.source;
+  // A wildcard's trailing ::* is a selector operator, not an incomplete
+  // qualified name. The compiled set proof already owns each exact segment.
+  if (occurrence.identity.kind === "source") {
+    const identity = occurrence.identity.statementId;
+    for (const plan of compiled.sourceLexicalNamespace?.geometrySetPlans?.values() ?? []) {
+      for (const selection of plan.selectors) {
+        if (selection.selector.kind !== "namespaceWildcard") continue;
+        const spans=selection.selector.segmentPhysicalSpans;
+        if(spans?.length!==selection.segmentStatements.length)continue;
+        if(spans.some((span,ordinal)=>span?.sourceRevision===compiled.spans.sourceMap.sourceRevision&&
+          span.segments.length===1&&span.segments[0]?.from===occurrence.from&&span.segments[0]?.to===occurrence.to&&
+          selection.segmentStatements[ordinal]===identity)){
+          return {qualified:true,declarationRange:dslSemanticDeclarationRange(index,occurrence.identity)};
+        }
+      }
+    }
+  }
   const references = index.occurrences.filter((candidate) => candidate.kind === "reference");
   let pathStart = occurrence.from;
   let qualified = source.slice(occurrence.to, occurrence.to + 2) === "::";

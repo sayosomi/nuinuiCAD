@@ -117,7 +117,21 @@ impl LexicalOwner {
             return None;
         }
         let conditional = match m.get("kind")?.as_str()? {
-            "group" if m.len() == 3 && scope == format!("group:{owner}") => None,
+            "namespace" if scope == format!("namespace:{owner}") && m.len() == 3 => None,
+            "namespace" if scope == format!("namespace:{owner}") && m.len() == 4 => {
+                let branch_owner = m.get("conditional")?.as_object()?;
+                let id = branch_owner.get("ownerId")?.as_str()?;
+                let branch = branch_owner.get("branch")?.as_str()?;
+                if branch_owner.len() != 2
+                    || id.is_empty()
+                    || id.len() > MAX_BYTES
+                    || id == owner
+                    || !matches!(branch, "then" | "else")
+                {
+                    return None;
+                }
+                Some((id.into(), branch.into()))
+            }
             "if" if m.len() == 4 => {
                 let branch = m.get("branch")?.as_str()?;
                 if !matches!(branch, "then" | "else") || scope != format!("if:{owner}:{branch}") {

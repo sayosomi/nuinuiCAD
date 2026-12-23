@@ -1,3 +1,4 @@
+import { projectCanvasLayerPresentation } from "../model/canvasLayerPresentation";
 import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { createElement, createRef } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -467,7 +468,8 @@ const renderSourceBackedCanvas = ({
     compiledDocument: compiled.doc,
     evaluationLimitIndex: undefined
   }));
-  const elementIdByName = new Map(elements.map((element) => [element.name, element.id]));
+  const projected=projectCanvasLayerPresentation({compiledDocument:compiled.doc,elements,evaluation});
+  const hiddenIds=new Set(projected.layers.filter(row=>hiddenLayerIds.has("layer:"+row.name)||hiddenLayerIds.has(row.id)).map(row=>row.id));
   const hostAdapter = createFakeCanvasHostAdapter({
     elements,
     canonicalElements: elements,
@@ -479,17 +481,7 @@ const renderSourceBackedCanvas = ({
     showCanvasGeometryNames,
     showCanvasDraggableTargets,
     draggableSourceProof: showCanvasDraggableTargets ? () => true : undefined,
-    canvasLayerPresentation: {
-      layers: [],
-      hiddenLayerIds,
-      layerIdByElementId: new Map(
-        ["LayerSource", "LayerPreview"]
-          .map((name) => elementIdByName.get(name))
-          .filter((id): id is string => id !== undefined)
-          .map((id) => [id, "layer:draft"] as const)
-      ),
-      unmappedModuleDrawableIds: new Set()
-    }
+    canvasLayerPresentation: {...projected,hiddenLayerIds:hiddenIds}
   });
   const props = { evaluation, canvasFocusRef: createRef<HTMLDivElement>(), hostAdapter };
   const view = render(createElement(DrawingCanvas, props));
@@ -3987,14 +3979,14 @@ describe("DrawingCanvas point dragging", () => {
 
   it("#2558 reuses normal overlapping line choices and refuses zero-width and hidden mirrors", async () => {
     const view = renderSourceBackedCanvas({ source: [
-      "nui 1", "style NoStroke {", "  width: 0px,", "}", "style Hidden {", "  visible: false,", "}",
+      "nui 1", "style NoStroke {", "  width: 0px,", "}", "layer Hidden",
       "line Right = segment(start: (20, 10), end: (40, 10))",
       "line Existing = segment(start: (-20, 10), end: (-40, 10))",
       "line Left = mirrorCopy(axis1: (0, 0), axis2: (0, 30), baseLines: [Right])",
       "line High = segment(start: (20, 35), end: (40, 35))",
       "line Zero [NoStroke] = mirrorCopy(axis1: (0, 0), axis2: (0, 30), baseLines: [High])",
-      "line HiddenMirror [Hidden] = mirrorCopy(axis1: (0, 0), axis2: (0, 30), baseLines: [High])"
-    ].join("\n") });
+      "line HiddenMirror in Hidden = mirrorCopy(axis1: (0, 0), axis2: (0, 30), baseLines: [High])"
+    ].join("\n"), hiddenLayerIds:new Set(["layer:Hidden"]) });
     const viewport = view.container.querySelector(".canvas-viewport")!;
     const click = (y: number, pointerId: number) => {
       const { x: clientX, y: clientY } = screenFor({ x: -30, y });
@@ -4031,18 +4023,16 @@ describe("DrawingCanvas point dragging", () => {
       "  lineType: dotted,",
       "  color: #abcdef,",
       "}",
-      "style Hidden {",
-      "  visible: false,",
-      "}",
+      "layer Hidden",
       "layer draft",
-      "group OuterGroup [Outer] {",
-      "  group InnerGroup [Inner] {",
+      "namespace OuterGroup {",
+      "  namespace InnerGroup {",
       "    line SourceA [SourceInk] = segment(start: (5, 2), end: (9, 2))",
       "    line SourceB [SourceInk] = segment(start: (12, 4), end: (14, 4))",
-      "    line Mirrored [OwnerWidth] = mirrorCopy(axis1: (0, 0), axis2: (0, 10), baseLines: [SourceA, SourceB])",
-      "    line Inherited = mirrorCopy(axis1: (0, 0), axis2: (0, 10), baseLines: [SourceA, SourceB])",
-      "    line HiddenOwner [Hidden] = mirrorCopy(axis1: (0, 0), axis2: (0, 10), baseLines: [SourceA])",
-      "    line HiddenSource [Hidden] = segment(start: (20, 2), end: (24, 2))",
+      "    line Mirrored [Outer, Inner, OwnerWidth] = mirrorCopy(axis1: (0, 0), axis2: (0, 10), baseLines: [SourceA, SourceB])",
+      "    line Inherited [Outer, Inner] = mirrorCopy(axis1: (0, 0), axis2: (0, 10), baseLines: [SourceA, SourceB])",
+      "    line HiddenOwner in Hidden = mirrorCopy(axis1: (0, 0), axis2: (0, 10), baseLines: [SourceA])",
+      "    line HiddenSource in Hidden = segment(start: (20, 2), end: (24, 2))",
       "    line HiddenSourcePreview = mirrorCopy(axis1: (0, 0), axis2: (0, 10), baseLines: [HiddenSource])",
       "    line EmptyPreview = mirrorCopy(axis1: (0, 0), axis2: (0, 10), baseLines: [])",
       "    line InvalidPreview = mirrorCopy(axis1: (0, 0), axis2: (0, 0), baseLines: [SourceA])",
@@ -4051,7 +4041,7 @@ describe("DrawingCanvas point dragging", () => {
       "line LayerSource in draft = segment(start: (30, 2), end: (34, 2))",
       "line LayerPreview in draft = mirrorCopy(axis1: (0, 0), axis2: (0, 10), baseLines: [LayerSource])"
     ].join("\n");
-    const view = renderSourceBackedCanvas({ source });
+    const view = renderSourceBackedCanvas({ source, hiddenLayerIds:new Set(["layer:Hidden"]) });
     const idFor = (name: string) => view.elements.find((element) => element.name === name)!.id;
     const mirrorId = idFor("Mirrored");
     const inheritedId = idFor("Inherited");
@@ -4100,7 +4090,7 @@ describe("DrawingCanvas point dragging", () => {
       showCanvasPoints: true
     }).has(mirrorId)).toBe(false);
 
-    const hiddenLayerView = renderSourceBackedCanvas({ source, hiddenLayerIds: new Set(["layer:draft"]) });
+    const hiddenLayerView = renderSourceBackedCanvas({ source, hiddenLayerIds: new Set(["layer:draft","layer:Hidden"]) });
     const visibleNames = [...hiddenLayerView.container.querySelectorAll("[data-mirror-copy-preview-label]")]
       .map((label) => label.textContent);
     expect(visibleNames).toEqual(["Mirrored", "Inherited"]);

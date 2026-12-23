@@ -989,7 +989,7 @@ describe("imported exported line edge owner identity", () => {
     const groupA = [
       "nui 1",
       'import "./edge_export_lib.nui" as lib',
-      "group A {",
+      "namespace A {",
       "  point unrelated = coordinate(x: 100, y: 100)",
       "  line bottom = segment(start: (5, -10), end: (5, 10))",
       "  instance one = lib::ExportLine()",
@@ -999,7 +999,7 @@ describe("imported exported line edge owner identity", () => {
     const groupG = [
       "nui 1",
       'import "./edge_export_lib.nui" as lib',
-      "group G {",
+      "namespace G {",
       "  point unrelated = coordinate(x: 100, y: 100)",
       "  line bottom = segment(start: (5, -10), end: (5, 10))",
       "  instance concave_notch = lib::ExportLine()",
@@ -1009,9 +1009,9 @@ describe("imported exported line edge owner identity", () => {
     const groupD = [
       "nui 1",
       'import "./edge_export_lib.nui" as lib',
-      "group Outer {",
+      "namespace Outer {",
       "  point unrelated = coordinate(x: 100, y: 100)",
-      "  group D {",
+      "  namespace D {",
       "    line bottom = segment(start: (5, -10), end: (5, 10))",
       "    instance one = lib::ExportLine()",
       "    edge [one.side#end, bottom#start](index: 0)",

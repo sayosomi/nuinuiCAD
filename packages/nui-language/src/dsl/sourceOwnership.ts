@@ -1,6 +1,6 @@
 import type { DslPhysicalSpan, SourceSnapshot } from "./logicalStatementSourceMap";
 import type { DslStatement } from "./dslTypes";
-import type { ElementId } from "../types/geometry";
+import type { CadElement, ElementId } from "../types/geometry";
 import type { StatementIdentity } from "../document/statementIdentity";
 import type { CompiledDslDocument, StatementInfo, StatementMap } from "./dslDocument";
 import type { DslReferencePickSourceAnchor } from "./dslReferencePickQuery";
@@ -12,6 +12,12 @@ import {
   type DocumentSourceIdentity
 } from "../document/multiDocumentPrimitives";
 
+/** A namespace is a named source owner, not a runtime Group. The parser
+ * only publishes namespace statements under the transition interpretation. */
+export const isStaticNamedAuthoredScope = (statement: DslStatement | undefined):
+  statement is Extract<DslStatement, {kind: "group" | "namespace"}> =>
+  statement?.kind === "group" || statement?.kind === "namespace";
+
 /** The lexical publishing scope shared by ordinary and generated authored slots. */
 export const authoredReferenceSlotOwnerFor = (statements: readonly DslStatement[], statement: DslStatement,allowStableControl=false) => {
   let enclosing = statement.enclosing;
@@ -21,7 +27,7 @@ export const authoredReferenceSlotOwnerFor = (statements: readonly DslStatement[
       return { kind: "module" as const, definitionIndex: enclosing.statementIndex };
     }
     if (owner?.kind === "example" && !owner.enclosing) return { kind: "example" as const, exampleIndex: enclosing.statementIndex };
-    if (owner?.kind !== "group" && !(allowStableControl&&owner?.kind==="element"&&(owner.type==="conditionalGroup"||owner.type==="forGroup"))) return null;
+    if (!isStaticNamedAuthoredScope(owner) && !(allowStableControl&&owner?.kind==="element"&&(owner.type==="conditionalGroup"||owner.type==="forGroup"))) return null;
     enclosing = owner.enclosing;
   }
   return { kind: "file" as const };
@@ -292,4 +298,49 @@ export const sourceOwnerByRuntimeElementId = (
     if (owner) owners.set(elementId, owner);
   }
   return owners;
+};
+
+
+/** Resolve a pure authored namespace to its actual drawable descendants.
+ * The namespace itself never acquires a runtime geometry identity. Follow
+ * exact authored owner identities and instance ancestry, not displayed names. */
+export const authoredNamespaceRuntimeDescendants = (
+  document: SourceOwnershipDocument,
+  namespaceIndex: number,
+  elements: readonly CadElement[],
+  generatedTemplates: ReadonlyMap<ElementId, ElementId> = new Map()
+): readonly ElementId[] => {
+  const statements = document.statements;
+  if (!statements || statements[namespaceIndex]?.kind !== "namespace") return [];
+  const rootDocumentId = document.moduleRuntimeContext?.rootDocumentId ?? document.moduleMaterialization?.rootDocumentId;
+  const owners = sourceOwnerByRuntimeElementId(document);
+  const byId = new Map(elements.map(element=>[element.id,element]));
+  const lexicalDescendant = (id: ElementId) => {
+    const owner = owners.get(id);
+    if (!owner || (owner.sourceDocumentId !== undefined && owner.sourceDocumentId !== rootDocumentId) ||
+        document.statementMap.statementIdByStatementIndex?.get(owner.sourceStatementIndex) !== owner.sourceStatementId) return false;
+    let enclosing = statements[owner.sourceStatementIndex]?.enclosing;
+    while (enclosing) {
+      if (enclosing.statementIndex === namespaceIndex) return true;
+      enclosing = statements[enclosing.statementIndex]?.enclosing;
+    }
+    return false;
+  };
+  const belongs = (id: ElementId) => {
+    let element = byId.get(id);
+    const seen = new Set<ElementId>();
+    while (element && !seen.has(element.id)) {
+      seen.add(element.id);
+      if (lexicalDescendant(element.id)) return true;
+      element = element.parentGroupId ? byId.get(element.parentGroupId) : undefined;
+    }
+    return false;
+  };
+  const isDrawable = (element: CadElement) => !["group","conditionalGroup","forGroup","moduleInstance"].includes(element.type);
+  const candidates = elements.filter(element=>isDrawable(element)&&belongs(element.id)).map(element=>element.id);
+  for (const [id,template] of generatedTemplates) {
+    const element = byId.get(template);
+    if (element && isDrawable(element) && belongs(template)) candidates.push(id);
+  }
+  return candidates;
 };

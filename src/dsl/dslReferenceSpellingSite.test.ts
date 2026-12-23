@@ -25,7 +25,7 @@ const local = [
 ];
 const fixture = (statement: string) => `nui 1
 point A = coordinate(x: 0, y: 0)
-group Front {
+namespace Front {
   ${local.join("\n  ")}
   ${statement} // retain
 }
@@ -110,7 +110,7 @@ describe("#2119 bounded semantic producer proof", () => {
     const token = targetScope === "root" ? "::A" : "A";
     const { compiled } = compile(`nui 1
 point A = coordinate(x: 3, y: 4)
-group Front {
+namespace Front {
   point A = coordinate(x: 3, y: 4)
   ${declaration.replace("$", token)}
 }
@@ -141,14 +141,14 @@ describe("#2119 relative and absolute namespace controls", () => {
     "resolves %s across a nearer instance with the same name",
     (reference, expected) => {
       const { source, compiled } = compile(`nui 1
-group Front {
+namespace Front {
   point A = coordinate(x: 3, y: 4)
 }
 module Shape() {
   point A = coordinate(x: 3, y: 4)
   export { A: A }
 }
-group Outer {
+namespace Outer {
   instance Front = Shape()
   point Probe = offset(from: ${reference}, dx: 1, dy: 2)
 }
@@ -535,10 +535,10 @@ describe("#2211 review: actual graph Root versus saved Module shadowing", () => 
   it.each(["::Front::A", "Front.A"])("preserves effective drawable choice for %s", async reference => {
     const text = `nui 1
 import "./lib.nui" as lib
-group Front {
+namespace Front {
   point A = coordinate(x: 3, y: 4)
 }
-group Inner {
+namespace Inner {
   instance Front = lib::Shape()
   point Probe = offset(from: ${reference}, dx: 1, dy: 2)
 }
@@ -701,9 +701,9 @@ it("#2608 shortens an exact generated endpoint receiver in a closed Module with 
   const short = "Closed::Copy";
   const sourceFor = (receiver: string, shadow = false) => [
     "nui 1", 'import "./lib.nui" as lib', "instance External = lib::Shape()",
-    "module Draft() {", "group Outer {", ...local.slice(0, 4),
+    "module Draft() {", "namespace Outer {", ...local.slice(0, 4),
     ...(shadow ? ["transformCopy Copy(startPoint: A, endPoint: C, parts: [Part: AB])"] : []),
-    "group Closed {", "transformCopy Copy(startPoint: A, endPoint: B, parts: [Part: AB])", "}",
+    "namespace Closed {", "transformCopy Copy(startPoint: A, endPoint: B, parts: [Part: AB])", "}",
     "curve Probe = bezier(start: " + receiver + ".Part#start, end: C, startAngle: 0, startLength: 2, endAngle: 0, endLength: 2)",
     "}", "export { Probe: Outer::Probe }", "}", "instance Cut = Draft()"
   ].join("\n");

@@ -11,12 +11,13 @@ describe("nui 1 cutover", () => {
     expect(parsed.diagnostics.some((diagnostic) => diagnostic.severity === "error")).toBe(true);
   });
 
-  it("creates canonical documents with nui 1 and activity state", () => {
+  it("creates canonical nui 1 documents without authored activity gates", () => {
     const canonical = regenerateCanonicalFromModel(emptyDocument(), 1);
     expect(canonical.sourceText.trimEnd()).toBe("nui 1");
     expect(canonical.doc.majorVersion).toBe(1);
     const compiled = compileDslDocument("nui 1\npoint A = coordinate(x: 0, y: 0, visible: false)");
-    expect(compiled.diagnostics.filter((diagnostic) => diagnostic.severity === "error")).toEqual([]);
-    expect(compiled.document?.elements[0]).toMatchObject({ activity: "hidden" });
+    expect(compiled.diagnostics.filter((diagnostic) => diagnostic.severity === "error")).toEqual([expect.objectContaining({ code: "retired-activity-element-visible" })]);
+    expect(compiled.document).toBeNull();
+    expect(compileDslDocument("nui 1\npoint A = coordinate(x: 0, y: 0)").document?.elements[0]).toMatchObject({ activity: "visible" });
   });
 });

@@ -1,5 +1,5 @@
 import {
-  moduleGeometryInterfaceTypeOfElement,
+  moduleGeometryInterfaceTypeOfElement, staticSourceOwnerForStatement,
   type CompiledDslDocument,
   type DslGeometryReferenceRetargetTarget,
   type ModuleGeometryInterfaceType
@@ -36,16 +36,9 @@ const ordinaryDrawableAt = (compiled: CompiledDslDocument, statementIndex: numbe
       mapping.statementRangeById.get(statementId) !== info) return null;
   const interfaceType = moduleGeometryInterfaceTypeOfElement(statement);
   if (interfaceType === null) return null;
-  let enclosing = statement.enclosing;
-  let child = statementIndex;
-  while (enclosing) {
-    if (enclosing.statementIndex >= child || enclosing.branch !== "then") return null;
-    const parent = compiled.statements[enclosing.statementIndex];
-    if (parent?.kind !== "group" || !parent.opensBlock ||
-        parent.sourceRevision !== mapping.sourceRevision) return null;
-    child = enclosing.statementIndex;
-    enclosing = parent.enclosing;
-  }
+  const namespace=compiled.sourceLexicalNamespace;
+  const owner=namespace&&staticSourceOwnerForStatement(namespace,statementIndex);
+  if(owner?.boundary.kind!=="root")return null;
   return { id, interfaceType, from: statement.documentRange.from, to: statement.documentRange.to };
 };
 

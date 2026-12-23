@@ -1,3 +1,4 @@
+import { targetsRetiredActivityValue } from "./activityGateTransition";
 import { extractDeclarationArgumentsFor } from "./dslExtractParser";
 import { classifyDslCaretHit, selectDslCaretTarget } from "./dslCaretTarget";
 import type { CompiledDslDocument } from "./dslDocument";
@@ -19,7 +20,7 @@ import {
 import { authoredNumericLiteralParts, scanDslNumericLiteralMetadata } from "./dslNumericLiteralMetadata";
 import type { DslNumericLiteralOptions } from "./dslNumericTypeOptions";
 import type { DslSpan, DslStatement } from "./dslTypes";
-import { resolveSourceLexicalDeclaration } from "./sourceLexicalNamespaceIndex";
+import { resolveSourceLexicalDeclaration, staticSourceOwnerForStatement } from "./sourceLexicalNamespaceIndex";
 import { dslRequiredValueTypeOf, type DslRequiredValueType } from "./dslValueTypes";
 import { parseGeometryArrayExpression } from "./geometryArrayExpression";
 import {
@@ -201,6 +202,9 @@ export const queryDslSourceValueStep = ({
   ) return null;
   const compiled = semantic.compiled;
 
+  if (compiled.namespaceTransition && compiled.statements.some(statement =>
+    statementContainsSelection(statement.physicalSpan.segments, selection) && targetsRetiredActivityValue(statement, selection)
+  )) return null;
   const modifierIndex = createModifierAuthoringIndex(compiled);
   for (const property of modifierIndex.properties) {
     for (const token of property.tokens) {
@@ -219,23 +223,19 @@ export const queryDslSourceValueStep = ({
   return null;
 };
 
-const authoredDrawableModuleScope = (compiled: CompiledDslDocument, statement: DslStatement, index: number) => {
-  let groupDepth = 0;
-  for (let enclosing = statement.enclosing, child = index; enclosing;) {
-    if (enclosing.branch !== "then" || enclosing.statementIndex >= child) return null;
-    const parent = compiled.statements[enclosing.statementIndex];
-    if (parent?.kind === "moduleDefinition") return { moduleIndex: enclosing.statementIndex, groupDepth };
-    if (parent?.kind !== "group") return null;
-    groupDepth++;
-    child = enclosing.statementIndex;
-    enclosing = parent.enclosing;
-  }
-  return null;
+const authoredDrawableModuleScope = (compiled:CompiledDslDocument,_statement:DslStatement,index:number) => {
+  const namespace=compiled.sourceLexicalNamespace;
+  const owner=namespace&&staticSourceOwnerForStatement(namespace,index);
+  return owner?.boundary.kind==="module"&&owner.boundary.openingStatementIndex!==null?
+    {moduleIndex:owner.boundary.openingStatementIndex}:null;
 };
 
 const isSupportedExtractAuthoringScope = (
   compiled: CompiledDslDocument, statement: Extract<DslStatement, { kind: "extract" }>
 ): boolean => {
+  if (compiled.namespaceTransition && compiled.sourceLexicalNamespace) {
+    return staticSourceOwnerForStatement(compiled.sourceLexicalNamespace, compiled.statements.indexOf(statement)) !== null;
+  }
   const edge = statement.enclosing;
   if (!edge) return true;
   if (edge.branch !== "then") return false;
@@ -289,6 +289,9 @@ export const queryDslSourceValueStepIntent = (
   const matches = compiled.statements.flatMap((statement, index) =>
     statementContainsSelection(statement.physicalSpan.segments, selection) ? [{ statement, index }] : []
   );
+  if (compiled.namespaceTransition && matches.some(({ statement }) => targetsRetiredActivityValue(statement, selection))) {
+    return { kind: "noop" };
+  }
   const target = authoredSourceValueStepStatement(matches);
   if (!target) return { kind: "none" };
   const { index, statement } = target;
@@ -684,7 +687,7 @@ export const queryDslSourceValueStepIntent = (
       const moduleScope = authoredDrawableModuleScope(compiled, statement, index);
       const spec = constructionFor(statement.category, statement.construction);
       if (moduleScope && spec?.elementType === statement.type) {
-        const { moduleIndex, groupDepth } = moduleScope;
+        const { moduleIndex } = moduleScope;
         const options = statement.attrs.flatMap(attribute => {
           const span = { start: attribute.valueStart, end: attribute.valueEnd };
           if (!inSpan(span)) return [];
@@ -707,11 +710,11 @@ export const queryDslSourceValueStepIntent = (
             return [{ attribute, choices: anchorChoices, prefix: "@" }];
           }
 
-          // This offset choice is available through at most two static Group
-          // hops. Keep the existing admission rules for other parameters.
+          // Legacy public admission remains bounded until cutover. The
+          // internal mode uses the same exact Module owner at any static lexical depth.
           const definition = offsetLineSideParameterDefinition;
           const choices: readonly string[] = definition.choiceOptions;
-          return spec.elementType === "offsetLine" && statement.name && groupDepth <= 2 &&
+          return spec.elementType === "offsetLine" && statement.name &&
             key === definition.key && token.startsWith("@") && choices.includes(token.slice(1))
             ? [{ attribute, choices, prefix: "@" }]
             : [];

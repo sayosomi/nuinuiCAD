@@ -1,3 +1,4 @@
+import { canvasIdentityOwnerPathsFor } from "../src/model/referencePickPresentationPath";
 import { execFileSync, spawn } from "node:child_process";
 import { createHash } from "node:crypto";
 import { readFileSync, writeFileSync } from "node:fs";
@@ -10,7 +11,7 @@ import { buildEvaluationOptions } from "../src/geometry/productionEvaluationCont
 import { prepareRustEvaluation } from "../src/geometry/rustEvaluationRunner";
 import { RustEvaluationProcess } from "../src/node/rustEvaluationProcess";
 import manifest from "./fixtures/issue-1511/manifest.json";
-import { applyModuleExportProjection, type ModuleExportProjection } from "./canonicalRegressionSource";
+import { applyModuleExportProjection, projectNamespaceCutoverReplaySource, type ModuleExportProjection } from "./canonicalRegressionSource";
 import moduleExportProjections from "./fixtures/issue-1511/module-export-projections.json";
 import authoredReferenceSources from "./fixtures/issue-1511/authored-reference-sources.json";
 
@@ -105,7 +106,7 @@ describe("#1511 independently sealed edge/extend conformance", () => {
       if (!authored) throw new Error(`Missing authored reference fixture for ${checkpoint.file}`);
       expect(createHash("sha256").update(authored.source).digest("hex")).toBe(authored.sha256);
       const projection = (moduleExportProjections as Readonly<Record<string, ModuleExportProjection | undefined>>)[checkpoint.sha256];
-      const source = projection ? applyModuleExportProjection(authored.source, projection) : authored.source;
+      const source = projectNamespaceCutoverReplaySource(projection ? applyModuleExportProjection(authored.source, projection) : authored.source);
       const compiled = compileCanonicalText(current, source, { stagedRootScalarReferenceRoles: true });
       observations.push({ id: unit.id, file: checkpoint.file, phase: "compile", diagnostics: compiled.diagnostics, sourceRevision: compiled.doc.statementMap.sourceRevision });
       expect(compiled.status).not.toBe("fatal");
@@ -140,7 +141,7 @@ describe("#1511 independently sealed edge/extend conformance", () => {
             groups.unshift(group.name);
             groupId = group.parentGroupId;
           }
-          const name = [...(origin?.instancePath ?? []).map(id => statements.get(id)), ...(origin ? [] : groups), g.name].join("::");
+          const name = [...(origin?.instancePath ?? []).map(id => statements.get(id)), ...(origin ? [] : (canvasIdentityOwnerPathsFor(compiled.doc)?.get(g.elementId)?.split(" › ").filter(p => p !== "::") ?? groups)), g.name].join("::");
           byName[name] = g as Geometry; ids.set(name, g.elementId);
         }
         for (const entry of result.computedGeometryValues?.values() ?? []) {

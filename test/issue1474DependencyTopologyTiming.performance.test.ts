@@ -148,9 +148,9 @@ describe("#1474 opt-in frozen paired stage timing (no machine-time CI threshold)
       it("five warmups per case", async () => {
         const [left, right] = pair.split(":");
         cases = right === "edit" ? [caseFor(left), caseFor(left, 1)]
-          : pair === "chain250:chain1000" ? [controlFor("dependency-chain-250-v3"), controlFor("dependency-chain-1000-v3")]
-          : right === "broad" ? [caseFor(left), controlFor("interactive-large-v4")]
-          : right === "chain1000" ? [caseFor(left), controlFor("dependency-chain-1000-v3")]
+          : pair === "chain250:chain1000" ? [controlFor("dependency-chain-250-v4"), controlFor("dependency-chain-1000-v4")]
+          : right === "broad" ? [caseFor(left), controlFor("interactive-large-v5")]
+          : right === "chain1000" ? [caseFor(left), controlFor("dependency-chain-1000-v4")]
           : [caseFor(left), caseFor(right)];
         for (let i = 0; i < 5; i++) for (const testCase of cases) await runCase(testCase);
         before = sampleChild();

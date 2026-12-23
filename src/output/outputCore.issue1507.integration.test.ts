@@ -12,7 +12,7 @@ import { prepareRustEvaluation } from "../geometry/rustEvaluationRunner";
 import { RustEvaluationProcess } from "../node/rustEvaluationProcess";
 import type { EvaluationResult } from "../types/geometry";
 import { buildOutputPlan, type OutputPlan } from "./outputCore";
-import { compare } from "../../test/patternArtifactAssertions";
+import { compare, placementTargetPath } from "../../test/patternArtifactAssertions";
 import { parsePdf, type PdfOp } from "../../test/pdfArtifactInspector";
 
 type Point = { x: number; y: number };
@@ -154,10 +154,15 @@ function checkGeometry(c: TextCompileResult, result: EvaluationResult, oracle: O
   for (const expected of [...oracle.static, ...oracle.hidden]) {
     const element = c.doc.document.elements.find(e => n.identity(e.id).template === expected.template)!;
     compare(result.computedGeometry.get(element.id), expected.geometry);
-    expect(result.effectiveVisibleElementIds?.has(element.id)).toBe(expected.visible);
+    // Source visibility is retired: geometry is evaluated, and the explicit
+    // Auxiliary layer excludes it from output. The output oracle below pins its absence.
+    expect(result.effectiveVisibleElementIds?.has(element.id)).toBe(true);
+    if (!expected.visible) expect(c.doc.document.sourceLayerMembershipsByElementId?.get(element.id)?.layerName).toBe("Auxiliary");
   }
   for (const template of oracle.disabled) {
-    const e = c.doc.document.elements.find(e => n.identity(e.id).template === template)!;
+    const guarded = template.replace("/Disabled/", "/Disabled/if/");
+    const e = c.doc.document.elements.find(e => n.identity(e.id).template === guarded)!;
+    expect(e).toBeDefined();
     expect(result.computedGeometry.has(e.id)).toBe(false);
   }
   return n;
@@ -168,7 +173,7 @@ function checkPlan(plan: OutputPlan, c: TextCompileResult, result: EvaluationRes
   expect(plan.drawables).toHaveLength(o.drawables.length);
   expect(plan.placements).toHaveLength(o.placements.length);
   plan.placements.forEach((p, i) => {
-    expect(n.identity(p.groupId).template).toBe(o.placements[i].group);
+    expect(placementTargetPath(c.doc, p)).toBe(o.placements[i].group);
     compare(p, { at: o.placements[i].at, origin: o.placements[i].origin, scale: o.placements[i].scale, angleDeg: o.placements[i].angle, mirror: o.placements[i].mirror });
     const wanted = o.drawables.filter(d => d.placement === i);
     expect(p.drawables.map(d => n.identity(d.elementId))).toEqual(wanted.map(identityOf));

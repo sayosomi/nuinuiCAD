@@ -72,7 +72,7 @@ it.each(variants)("#2442 exact labels $values $mode ordered=$ordered", async ({ 
 it("#2442 isolates same-named active generic string binders from their peers and the outer label", async () => {
   const f = fixtureFromSource(["nui 1", ...prefix, 'const item: string = "outer"',
     'const Items: string[] = ["alpha","omega"]', 'const Other: string[] = ["peer"]',
-    "for item in Items {", "  group Local {", "    text Main = label(text: item, anchor: (0, 0))", "  }", "}",
+    "for item in Items {", "  namespace Local {", "    text Main = label(text: item, anchor: (0, 0))", "  }", "}",
     "for item in Other {", "  text Peer = label(text: item, anchor: (0, 0))", "}",
     "text Outside = label(text: item, anchor: (0, 0))"
   ].join("\n"), true);

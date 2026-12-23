@@ -123,12 +123,13 @@ describe("geometry collection value-for Rust evaluation", () => {
   it("projects the consuming line but not its range values into SVG and print", () => {
     const fixture = fixtureFromSource([
       "nui 1",
-      "group Pattern {",
+      "namespace Pattern {",
       "  const points: point[] = for i in range(min: 0, max: 4, step: 1) { coordinate(x: i * 10, y: 0) }",
       "  line Selected = segment(start: points[0], end: points[2])",
       "}",
+      "group PatternSet = Pattern::*",
       "layout Paper {",
-      "  place Pattern(at: (0, 0))",
+      "  place PatternSet(at: (0, 0))",
       "}",
       "svg Sheet(layout: Paper, layers: [default], margin: 0)",
       "print PrintSheet(layout: Paper, layers: [default], paper: a4, overlap: 0)"
@@ -324,5 +325,45 @@ describe("geometry collection value-for Rust evaluation", () => {
     expect(payload.computedGeometry.find((geometry) => geometry.elementId === selected!.id)).toMatchObject({
       kind: "offsetLine"
     });
+  });
+});
+
+describe("geometry values in authored conditional scopes", () => {
+  it.each([false, true])("demands only the active branch's alias (flip=%s)", flip => {
+    const fixture = fixtureFromSource([
+      "nui 1", `const flip: boolean = ${flip}`,
+      "module Value(seed: number) {",
+      "  const P: point = if (seed > 0) { coordinate(x: seed, y: 17) } else { coordinate(x: 1/0, y: 0) }",
+      "  point Mark = from(source: P)", "  export { Mark: Mark }", "}",
+      "if (flip) {",
+      "  instance Bad = Value(seed: 0)",
+      "  const BadValue: point = Bad.Mark",
+      "  point Unavailable = from(source: BadValue)",
+      "} else {",
+      "  instance Good = Value(seed: 11)",
+      "  const Alias: point = Good.Mark",
+      "  point Selected = from(source: Alias)",
+      "}",
+      "point Independent = coordinate(x: 19, y: 23)"
+    ].join("\n"), true);
+    expect(isRustEligibleFixture(fixture)).toBe(true);
+    const options = optionsFor(fixture);
+    for (const payload of [evaluateElementsReferencePayload(fixture.elements, options),
+      evaluateWithProvidedRust(process.cwd(), fixture.elements, options)]) {
+      expect(payload.computedGeometry.filter(value=>value.name==="Selected")).toHaveLength(flip ? 0 : 1);
+      if (!flip) expect(payload.computedGeometry.find(value=>value.name==="Selected")).toMatchObject({x:11,y:17});
+      expect(payload.computedGeometry.find(value=>value.name==="Independent")).toMatchObject({x:19,y:23});
+      expect(payload.computedGeometry.some(value=>value.name==="Unavailable")).toBe(false);
+      const badAlias = fixture.compiled!.doc.geometryValueProgram!.find(entry =>
+        fixture.compiled!.doc.statements[entry.sourceStatementIndex]?.name === "BadValue")!;
+      expect(badAlias.lazy).toBe(true);
+      const failed = payload.geometryValueErrors ?? [];
+      expect(failed.filter(error=>JSON.stringify(badAlias.occurrence)===JSON.stringify(error.occurrence))).toHaveLength(0);
+      // Active failing Module publishes its real originating drawable
+      // error, not a second eager alias error. Inactive invocation is silent.
+      const badId = fixture.elements.find(element=>element.type==="moduleInstance" && element.name==="Bad")!.id;
+      const badMark = fixture.elements.find(element=>element.name==="Mark" && element.parentGroupId===badId)!;
+      expect(payload.errors.map(error=>error.elementId)).toEqual(flip ? [badMark.id] : []);
+    }
   });
 });

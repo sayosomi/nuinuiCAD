@@ -3569,6 +3569,36 @@ export const compileModuleScalarRuntime = ({
   const bodyRuntimeEntry = (context: InstanceContext, body: ModuleBodyStatementSemantic) =>
     elementForBody(moduleMaterialization, context.path, body.statementId);
 
+
+  // Runtime control metadata is needed for both executable source statements
+  // and every materialized binding, including fields lowered from source-only
+  // records. Enumerating executable body statements alone misses the latter.
+  // Conversely an empty lexical scope is not an execution owner: for example
+  // a carry-only loop has its own canonical event-boundary proof. Do not
+  // invent ordinary binding control for such scopes just because they exist.
+  const bindingSourceScopeIdsByContext = new Map<string, Set<string>>();
+  for (const binding of allBindingInfos) {
+    const ids = bindingSourceScopeIdsByContext.get(binding.contextKey) ?? new Set<string>();
+    ids.add(binding.sourceScopeId);
+    bindingSourceScopeIdsByContext.set(binding.contextKey, ids);
+  }
+  const activeDefinitionScopeIdsByContext = new Map<string, readonly string[]>();
+  const definitionScopeIdsForContext = (context: InstanceContext): readonly string[] => {
+    const cached = activeDefinitionScopeIdsByContext.get(context.key);
+    if (cached) return cached;
+    const index = moduleRuntimeContext?.documentFor(context.definitionDocumentId)?.sourceLexicalNamespace.scopeIndex ?? sourceScopeIndex;
+    const ids = new Set<string>([context.bodyScopeId]);
+    for (const body of context.definition.bodyStatements) {
+      ids.add(index?.scopeOfStatement.get(body.statementIndex) ?? context.bodyScopeId);
+    }
+    for (const id of bindingSourceScopeIdsByContext.get(context.key) ?? []) {
+      if (index?.scopes.has(id)) ids.add(id);
+    }
+    const result = [...ids];
+    activeDefinitionScopeIdsByContext.set(context.key, result);
+    return result;
+  };
+
   const emitInstance = (context: InstanceContext) => {
     const start = events.length;
     if (!contextIsReachable(context)) {
@@ -3659,12 +3689,7 @@ export const compileModuleScalarRuntime = ({
     }
     emitRecordValuesThrough(Number.MAX_SAFE_INTEGER);
     const contextEnd = Math.max(start, events.length);
-    const sourceScopeIds = new Set<string>([context.bodyScopeId]);
-    const definitionScopeIndex = moduleRuntimeContext?.documentFor(context.definitionDocumentId)?.sourceLexicalNamespace.scopeIndex ?? sourceScopeIndex;
-    for (const body of context.definition.bodyStatements) {
-      sourceScopeIds.add(definitionScopeIndex?.scopeOfStatement.get(body.statementIndex) ?? context.bodyScopeId);
-    }
-    for (const sourceScopeId of sourceScopeIds) {
+    for (const sourceScopeId of definitionScopeIdsForContext(context)) {
       scopeExitOrderById.set(moduleScopeIdFor(context.path, sourceScopeId), contextEnd);
     }
     scopeExitOrderById.set(context.scopeId, contextEnd);
@@ -9972,12 +9997,7 @@ export const compileModuleScalarRuntime = ({
   // separately; materialized module owners use the explicit qualified IDs.
   for (const context of contextsByKey.values()) {
     if (!contextIsReachable(context)) continue;
-    const relevantScopeIds = new Set<string>([context.bodyScopeId]);
-    const definitionScopeIndex = moduleRuntimeContext?.documentFor(context.definitionDocumentId)?.sourceLexicalNamespace.scopeIndex ?? sourceScopeIndex;
-    for (const body of context.definition.bodyStatements) {
-      relevantScopeIds.add(definitionScopeIndex?.scopeOfStatement.get(body.statementIndex) ?? context.bodyScopeId);
-    }
-    for (const sourceScopeId of relevantScopeIds) {
+    for (const sourceScopeId of definitionScopeIdsForContext(context)) {
       controlByScopeId.set(moduleScopeIdFor(context.path, sourceScopeId), controlForContextScope(context, sourceScopeId));
     }
     const rootExit = scopeExitOrderById.get(context.scopeId) ?? events.length;
@@ -10449,13 +10469,10 @@ export const compileModuleScalarRuntime = ({
         ? context ? controlForContextScope(context, sourceScopeId) : sourceControls.get(sourceScopeId)
         : undefined;
       const frameOwnerIds = control?.ownerChain.filter(owner => owner.kind === "forGroup").map(owner => owner.ownerStatementId) ?? [];
-      const sourceStatement = declarationStatements[entry.sourceStatementIndex];
-      // The named copy's immutable value is consumed by its generated member
-      // drawables. If the enclosing branch is inactive, those consumers are
-      // not evaluated, so the shared copy value must not eagerly read inputs.
-      const conditionalNamedCopy = context !== undefined && entry.construction.kind === "transformCopy" &&
-        sourceStatement?.kind === "element" && sourceStatement.extractPart?.declaration === "transformCopy" &&
-        control?.ownerChain.some(owner => owner.kind === "conditionalBranch");
+      // A conditional scope's immutable geometry values must only be
+      // demanded by active consumers. This applies to aliases and authored
+      // constructors alike, not merely the shared value of a named copy.
+      const conditionalLocal = control?.ownerChain.some(owner => owner.kind === "conditionalBranch");
       let frameLocal = isLoopLocalGeometryValue(entry, declarationStatements);
       // Transparent reference exports inherit the caller's generated frame.
       // Their resolved leaf is already transported to every consuming target.
@@ -10464,7 +10481,7 @@ export const compileModuleScalarRuntime = ({
           moduleRuntimeContext?.documentFor(context.instanceDocumentId)?.statements ?? statements);
         context = context.parentKey ? contextsByKey.get(context.parentKey) : undefined;
       }
-      return capturedCarryGeometryValues.has(geometryValueOccurrenceKey(entry.occurrence)) || frameLocal || conditionalNamedCopy
+      return capturedCarryGeometryValues.has(geometryValueOccurrenceKey(entry.occurrence)) || frameLocal || conditionalLocal
         ? { ...entry, lazy: true, ...(frameOwnerIds.length ? { frameOwnerIds } : {}) } : entry;
     }),
     geometryCarryNextPrograms,

@@ -1,3 +1,5 @@
+import { sourceLexicalCaptionsFor } from "./sourceLexicalCaptions";
+import { runtimeTemplateIdsByGeneratedId } from "./runtimeOccurrence";
 import type {
   CompiledDslDocument,
   DslDocumentData,
@@ -85,6 +87,8 @@ export type CanvasLayerMembership = {
 export type CanvasLayerSourceDocument = {
   documentId: string;
   declarations: readonly CanvasLayerDeclaration[];
+  /** Source-only instance-site label, keyed by authored statement identity. */
+  instanceSiteLabels?: readonly (readonly [string,string])[];
   defaultVisibility?: CanvasLayerVisibilityValue;
   namedVisibility?: readonly { name: string; visibility: boolean }[];
   bindingControls?: DslDocumentData["sourceLayerBindingControls"];
@@ -152,10 +156,10 @@ const ownerPathFor = (
     const scope = namespace.scopeIndex.scopes.get(scopeId);
     if (!scope) break;
     if (scope.kind === "module") instanceOwned = true;
-    if ((scope.kind === "module" || scope.kind === "group") && scope.openingStatementIndex !== null) {
+    if ((scope.kind === "module" || scope.kind === "group" || scope.kind === "namespace") && scope.openingStatementIndex !== null) {
       const statement = statements[scope.openingStatementIndex];
       const name = statement?.name?.trim();
-      segments.unshift(`${scope.kind === "module" ? "Module" : "Group"} ${name || "(unnamed)"}`);
+      segments.unshift(`${scope.kind === "module" ? "Module" : scope.kind === "namespace" ? "Namespace" : "Group"} ${name || "(unnamed)"}`);
     }
     scopeId = scope.parentId;
   }
@@ -244,7 +248,14 @@ export const canvasLayerSourceDocumentFor = ({
     const visibility = document.sourceLayerVisibilityValues?.get(configuration.statementIndex);
     return visibility ? [{ ...configuration, visibility }] : [];
   });
+  const lexicalCaptions=sourceLexicalCaptionsFor({sourceLexicalNamespace,statements});
+  const instanceSiteLabels=sourceLexicalNamespace.namespaceTransition?sourceLexicalNamespace.allDeclarations.flatMap(declaration=>{
+    if(declaration.kind!=="moduleInstance")return [];
+    const path=lexicalCaptions(declaration.scopeId);
+    return path?[[declaration.statementId,[...path.map(scope=>scope.label),declaration.name].join("::")] as const]:[];
+  }):undefined;
   return { documentId, declarations, membershipsBySourceStatementId, membershipsByElementId,
+    ...(instanceSiteLabels ? {instanceSiteLabels} : {}),
     ...(defaultVisibility ? { defaultVisibility } : {}),
     ...(document?.sourceNamedLayerVisibilitySettings?.length ? {
       namedVisibility: document.sourceNamedLayerVisibilitySettings.map(({ name, visibility }) => ({ name, visibility }))
@@ -377,9 +388,10 @@ export const projectCanvasLayerPresentation = ({
     else if (origin.kind === "moduleBody" && drawableRuntimeIds.has(elementId)) unmappedModuleDrawableIds.add(elementId);
   }
 
-  const generatedTemplateById = new Map<ElementId, ElementId>(
-    (evaluation.forGroupGeneratedRows ?? []).map((row) => [row.generatedElementId, row.templateElementId])
-  );
+  for(const element of elements){
+    if(element.effectiveApplyLayer)assignmentByElementId.set(element.id,{...element.effectiveApplyLayer,explicit:true});
+  }
+  const generatedTemplateById = runtimeTemplateIdsByGeneratedId(evaluation.forGroupGeneratedRows);
   for (const generatedId of generatedTemplateById.keys()) {
     if (unmappedModuleDrawableIds.has(generatedTemplateById.get(generatedId)!)) unmappedModuleDrawableIds.add(generatedId);
   }
@@ -427,10 +439,18 @@ const projectSourceCanvasLayers = (
   const sourceKey = (documentId: string, statementId: string) => JSON.stringify([documentId, statementId]);
   const elementsById = new Map(elements.map(element => [element.id, element] as const));
   const instanceIdByPath = new Map<string, ElementId>();
+  const sourceInstanceLabels=new Map<string,string>();
+  const instanceSites=new Map([...documents.values()].flatMap(doc=>(doc.instanceSiteLabels??[]).map(([id,label])=>[sourceKey(doc.documentId,id),label] as const)));
   for (const [id, origin] of materialization?.originByRuntimeElementId ?? []) {
-    if (origin.kind === "moduleInstance") instanceIdByPath.set(JSON.stringify(origin.runtimeInstancePath ?? origin.instancePath), id);
+    if (origin.kind !== "moduleInstance") continue;
+    const pathKey=JSON.stringify(origin.runtimeInstancePath ?? origin.instancePath);
+    instanceIdByPath.set(pathKey,id);
+    const label=origin.sourceStatementId&&instanceSites.get(sourceKey(String(origin.sourceDocumentId??rootDocumentId),origin.sourceStatementId));
+    if(label)sourceInstanceLabels.set(pathKey,label);
   }
   const instanceLabelFor = (path: readonly string[]) => {
+    const labels=path.map((_,index)=>sourceInstanceLabels.get(JSON.stringify(path.slice(0,index+1))));
+    if(labels.length&&labels.every(label=>label!==undefined))return labels.join("::");
     const instanceId = instanceIdByPath.get(JSON.stringify(path));
     const instance = instanceId === undefined ? undefined : elementsById.get(instanceId);
     if (instance?.type !== "moduleInstance" || !instance.name) return undefined;
@@ -515,8 +535,16 @@ const projectSourceCanvasLayers = (
     if (membership) assign(elementId, docId, membership, origin.kind === "moduleInstance" ? path.slice(0, -1) : path);
     else if (origin.kind === "moduleBody" && drawableIds.has(elementId)) unmappedModuleDrawableIds.add(elementId);
   }
-  const generatedTemplateById = new Map<ElementId, ElementId>((evaluation.forGroupGeneratedRows ?? [])
-    .map(row => [row.generatedElementId, row.templateElementId]));
+  for(const element of elements){
+    const layer=element.effectiveApplyLayer;
+    if(!layer)continue;
+    const documentId=layer.layerDocumentId??rootDocumentId;
+    if(layer.layerIdentity!==DEFAULT_SOURCE_LAYER_ID&&!declarations.has(sourceKey(documentId,layer.layerIdentity))){
+      unmappedModuleDrawableIds.add(element.id);continue;
+    }
+    assign(element.id,documentId,{layerIdentity:layer.layerIdentity,layerName:layer.layerName,explicit:true},layer.ownerInstancePath);
+  }
+  const generatedTemplateById = runtimeTemplateIdsByGeneratedId(evaluation.forGroupGeneratedRows);
   for (const [generatedId, templateId] of generatedTemplateById) {
     if (unmappedModuleDrawableIds.has(templateId)) unmappedModuleDrawableIds.add(generatedId);
   }

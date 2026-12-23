@@ -2,7 +2,7 @@ import { expect, it } from "vitest";
 import { compileDslDocument, parseDslSnapshot, queryDslReferenceSpellingEdits } from "@nuinuicad/nui-language";
 
 const text = (name: string, instantiate: boolean) => [
-  "nui 1", "module Outer() {", "  group Band {", "    const Width: number = 7",
+  "nui 1", "module Outer() {", "  namespace Band {", "    const Width: number = 7",
   "    module Inner(p: number) {", "      point P = coordinate(x:p,y:0)", "      export { P }", "    }",
   `    instance Cut = Inner(p: ${name}) // preserve`, "    point Probe = offset(from: Cut.P, dx: 0, dy: 0)",
   "  }", "}", ...(instantiate ? ["instance Draw = Outer()"] : [])
@@ -45,7 +45,7 @@ it.each(suppliedValues)("keeps the nested Module argument %s and its caller-owne
   const fixture = (path: string) => {
     const args = suppliedValues.map(([label, value]) => `${label}: ${label === selected ? path : value}`).join(", ");
     return [
-      "nui 1", "record Packet(tag: number)", "module Outer() {", "  group Band {",
+      "nui 1", "record Packet(tag: number)", "module Outer() {", "  namespace Band {",
       "    point Anchor = coordinate(x:7,y:2)", "    line Edge = segment(start:(0,0),end:(12,0))",
       "    const Values: number[] = [11,42]", "    const Label: Packet = Packet(tag:3)",
       "    module Inner(p: point, l: line, items: number[], caption: Packet) {",

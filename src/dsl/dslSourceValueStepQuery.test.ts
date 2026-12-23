@@ -276,7 +276,7 @@ describe("#1830 Source Value Step intent", () => {
   });
 
   const settings = [
-    "group G {", "}", "layout L {", "  place G(at: (0, 0), mirror: both)", "}",
+    "group G=[]", "layout L {", "  place G(at: (0, 0), mirror: both)", "}",
     "print P(layout: L, layers: [default], paper: a4, orientation: portrait, overlap: 0)"
   ];
   it.each([
@@ -555,9 +555,9 @@ describe("#1830 Source Value Step intent", () => {
     { lines: ["for i in range(min: 0, max: 15, step: 1) {", "}"], token: "15", kind: "native" },
     { lines: ["for i in range(min: 0, max: 2, step: 1) carry carryValue: number = 21 {", "  next carryValue = 22", "}"], token: "21", kind: "native" },
     { lines: ["for i in range(min: 0, max: 2, step: 1) carry carryValue: number = 21 {", "  next carryValue = 22", "}"], token: "22", kind: "native" },
-    { lines: ["group G {", "}", "layout L(scale: 2.4) {", "  place G(at: (7, 8), scale: 3.2)", "}", "svg V(layout: L, layers: [default], margin: 18)", "print P(layout: L, layers: [default], paper: a4, orientation: portrait, overlap: 19)"], token: "2.4", kind: "native" },
-    { lines: ["group G {", "}", "layout L {", "  place G(at: (7, 8), scale: 3.2)", "}"], token: "7", kind: "native" },
-    { lines: ["group G {", "}", "layout L {", "  place G(at: (7, 8))", "}", "svg V(layout: L, layers: [default], margin: 18)"], token: "18", kind: "native" }
+    { lines: ["group G=[]", "layout L(scale: 2.4) {", "  place G(at: (7, 8), scale: 3.2)", "}", "svg V(layout: L, layers: [default], margin: 18)", "print P(layout: L, layers: [default], paper: a4, orientation: portrait, overlap: 19)"], token: "2.4", kind: "native" },
+    { lines: ["group G=[]", "layout L {", "  place G(at: (7, 8), scale: 3.2)", "}"], token: "7", kind: "native" },
+    { lines: ["group G=[]", "layout L {", "  place G(at: (7, 8))", "}", "svg V(layout: L, layers: [default], margin: 18)"], token: "18", kind: "native" }
   ];
   it.each(matrix)("classifies $token as $kind in $lines", ({ lines, token, offset = 0, kind, replacement }) => {
     const source = ["nui 1", ...lines].join("\n");
@@ -598,7 +598,7 @@ describe("#1831 final literal Step regressions", () => {
 
   it("edits the whole exponent or trailing-dot literal, but not the option or a partial selection", () => {
     const source = [
-      "nui 1", "group G {", "  point P = coordinate(x: 0, y: 0)", "}",
+      "nui 1", "point P = coordinate(x: 0, y: 0)", "group G=[P]",
       "layout L(scale: 1e2(step: 5)) {", "  place G(at: (0, 0), scale: 2.(step: 0.1))", "}"
     ].join("\n");
     expect(intentAt(source, "1e2")).toMatchObject({
@@ -632,7 +632,7 @@ describe("#1831 final literal Step regressions", () => {
 
   it("uses the evaluator's zero value without expanding an extreme exponent", () => {
     const source = [
-      "nui 1", "group G {", "  point P = coordinate(x: 0, y: 0)", "}",
+      "nui 1", "point P = coordinate(x: 0, y: 0)", "group G=[P]",
       "layout L {", "  place G(at: (0, 0), angle: 0e999999999(step: 5))", "}"
     ].join("\n");
     expect(intentAt(source, "0e999999999")).toMatchObject({
@@ -642,7 +642,7 @@ describe("#1831 final literal Step regressions", () => {
 
 });
 
-describe("#2095 Instance own boolean options", () => {
+describe("#2095 retired Instance activity options", () => {
   const makeSource = (invocation: string) => [
     "nui 1", "style Ink {", "  width: 2px,", "}", "layer finished",
     "module Shape(y: number, enabled: boolean = true) {",
@@ -653,31 +653,23 @@ describe("#2095 Instance own boolean options", () => {
     ["enabled", "true", -1, "exact"], ["enabled", "false", 1, "inside"],
     ["visible", "true", 1, "after"], ["visible", "false", -1, "inside"],
     ["visible", "true", -1, "inside"], ["visible", "false", 1, "exact"],
-  ] as const)("edits the own %s %s literal (step %s, %s)", (option, literal, direction, mode) => {
+  ] as const)("refuses the retired %s %s literal (step %s, %s)", (option, literal, direction, mode) => {
     const invocation = option === "enabled"
       ? `instance One[Ink](enabled: ${literal}, visible: false) in finished = Shape(y: 30, enabled: false)`
       : `instance One[Ink](\n enabled: true,\n visible: ${literal}, // keep this\n) in finished = Shape(y: 30, enabled: false)`;
     const normalizedSource = makeSource(invocation);
     const compiled = compile(normalizedSource, 11);
-    expect(compiled.diagnostics.filter(d => d.severity === "error")).toEqual([]);
+    expect(compiled.diagnostics.map(d=>d.code)).toContain("retired-activity-moduleInstance-"+option);
+    expect(compiled.document).toBeNull();
     const start = normalizedSource.indexOf(literal, normalizedSource.indexOf(option + ":", normalizedSource.indexOf("instance One")));
     const end = start + literal.length;
-    const replacement = literal === "true" ? "false" : "true";
     const target = mode === "after" ? { start: end, end } : mode === "exact" ? { start, end } : { start: start + 1, end: start + 1 };
     const intent = queryDslSourceValueStepIntent({
       source: { normalizedSource, sourceRevision: 11 },
       semantic: { sourceRevision: 11, compiled },
       selections: [target], direction
     });
-    expect(intent).toEqual({ kind: "edit", plan: {
-      sourceRevision: 11,
-      edit: { from: start, to: end, expectedText: literal, newText: replacement },
-      selection: { start, end: start + replacement.length }
-    } });
-    if (intent.kind !== "edit") throw new Error("missing edit");
-    const { from, to, newText } = intent.plan.edit;
-    expect(normalizedSource.slice(0, from) + newText + normalizedSource.slice(to))
-      .toBe(makeSource(invocation.replace(`${option}: ${literal}`, `${option}: ${replacement}`)));
+    expect(intent).toEqual({kind:"noop"});
   });
 
   it.each([
@@ -698,23 +690,17 @@ describe("#2095 Instance own boolean options", () => {
     expect(["none", "noop"]).toContain(out.kind);
   });
 
-  it("keeps partial, multi and stale selections distinct from the callee's same-name argument", () => {
-    const normalizedSource = makeSource("instance One(enabled: true, visible: false) = Shape(y: 30, enabled: false)");
-    const from = normalizedSource.indexOf("true", normalizedSource.indexOf("instance One"));
-    const callee = normalizedSource.lastIndexOf("false");
-    const compiled = compile(normalizedSource, 4);
-    const input = {
-      source: { normalizedSource, sourceRevision: 4 },
-      semantic: { sourceRevision: 4, compiled },
-      direction: 1 as const
-    };
-    expect(queryDslSourceValueStepIntent({ ...input, selections: [{ start: from, end: from + 2 }] }).kind).not.toMatch(/edit|native/);
-    expect(queryDslSourceValueStepIntent({ ...input, selections: [{ start: from, end: from }, { start: callee, end: callee }] })).toEqual({ kind: "none" });
-    expect(queryDslSourceValueStepIntent({
-      ...input, source: { ...input.source, sourceRevision: 5 }, selections: [{ start: from, end: from }]
-    })).toEqual({ kind: "none" });
-    expect(queryDslSourceValueStepIntent({ ...input, selections: [{ start: callee, end: callee }] }))
-      .toMatchObject({ kind: "edit", plan: { edit: { from: callee, expectedText: "false", newText: "true" } } });
+  it("keeps partial, multi and stale selections distinct for ordinary same-name callee arguments", () => {
+    const normalizedSource=makeSource("instance One[Ink] in finished = Shape(y: 30, enabled: false)");
+    const from=normalizedSource.lastIndexOf("false");
+    const compiled=compile(normalizedSource,4);
+    expect(compiled.diagnostics).toEqual([]);
+    const input={source:{normalizedSource,sourceRevision:4},semantic:{sourceRevision:4,compiled},direction:1 as const};
+    expect(queryDslSourceValueStepIntent({...input,selections:[{start:from,end:from+2}]}).kind).not.toMatch(/edit|native/);
+    expect(queryDslSourceValueStepIntent({...input,selections:[{start:from,end:from},{start:from,end:from}]})).toEqual({kind:"none"});
+    expect(queryDslSourceValueStepIntent({...input,source:{...input.source,sourceRevision:5},selections:[{start:from,end:from}]})).toEqual({kind:"none"});
+    expect(queryDslSourceValueStepIntent({...input,selections:[{start:from,end:from}]})).toMatchObject({kind:"edit",plan:{edit:{from,expectedText:"false",newText:"true"}}});
+
   });
 });
 
@@ -737,8 +723,8 @@ it.each([
   }).kind).not.toMatch(/edit|native/);
 });
 
-it("#2095 still steps a complete Instance beside an unrelated incomplete statement", () => {
-  const normalizedSource = "nui 1\nmodule M() {\n}\ninstance Broken(visible:) = M()\ninstance Good(enabled: true) = M()";
+it("#2095 still steps a complete ordinary value beside an unrelated incomplete statement", () => {
+  const normalizedSource = "nui 1\nmodule M() {\n}\ninstance Broken(visible:) = M()\nconst Good:boolean=true";
   const compiled = compile(normalizedSource, 8);
   expect(compiled.diagnostics).toEqual(expect.arrayContaining([
     expect.objectContaining({ code: "missing-attribute-value" })

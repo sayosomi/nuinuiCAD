@@ -1,3 +1,4 @@
+import { staticSourceOwnerForStatement } from "./sourceLexicalNamespaceIndex";
 import type { TypedDependencyEndpoint, TypedTransformationDependency } from "../scalars/typedDependencyGraph";
 import type { ElementId } from "../types/geometry";
 import type { CompiledDslDocument } from "./dslDocument";
@@ -255,19 +256,18 @@ const statementIndex = (document: CompiledDslDocument, id: string) =>
   document.statementMap?.statementIndexByStatementId?.get(id);
 
 const staticGroupParents = (document: CompiledDslDocument, groupIndex: number): string[] | null => {
-  const trail: string[] = [];
-  let index: number | undefined = groupIndex;
-  while (index !== undefined) {
-    const statement: DslStatement | undefined = document.statements[index];
-    const id = document.statementMap?.statementIdByStatementIndex?.get(index);
-    if (!id || !statement?.name) return null;
-    trail.push(id);
-    if (statement.kind === "moduleDefinition") return statement.enclosing === null ? trail : null;
-    if (statement.kind !== "group" || statement.enclosing?.branch !== "then" ||
-        statement.enclosing.statementIndex >= index) return null;
-    index = statement.enclosing.statementIndex;
-  }
-  return null;
+  const ns = document.sourceLexicalNamespace;
+  const ids = document.statementMap?.statementIdByStatementIndex;
+  const statement = document.statements[groupIndex];
+  if (!ns || !ids || !statement?.name) return null;
+  if (statement.kind === "moduleDefinition") return statement.enclosing === null && ids.has(groupIndex) ? [ids.get(groupIndex)!] : null;
+  if (statement.kind !== "namespace") return null;
+  const owner = staticSourceOwnerForStatement(ns,groupIndex);
+  if (owner?.boundary.kind !== "module" || owner.boundary.openingStatementIndex == null ||
+      document.statements[owner.boundary.openingStatementIndex]?.enclosing !== null) return null;
+  const path = [groupIndex,...owner.scopes.map(scope=>scope.openingStatementIndex),owner.boundary.openingStatementIndex]
+    .map(index=>index==null?undefined:ids.get(index));
+  return path.every(id=>id!==undefined) ? path as string[] : null;
 };
 
 const ordinarySegment = (
@@ -358,20 +358,25 @@ export const proveStaticSiblingSegmentMovePreconditions = (
     if (key(occurrences(oldPlan)) !== key([...moved].sort()) || key(occurrences(newPlan)) !== key([...moved].sort()))
       return reject("occurrence");
     const parentMatches = (
-      table: typeof oldPlan, row: typeof oldPlan.executionStatements[number], groupId: string
+      compiled: CompiledDslDocument, table: typeof oldPlan, row: typeof oldPlan.executionStatements[number], groupId: string
     ) => {
       const owner = row.parentGroupId ? table.originByRuntimeElementId.get(row.parentGroupId) : undefined;
-      return owner?.kind === "moduleBody" && owner.sourceStatementId === groupId &&
-        owner.sourceDocumentId === oldContext.rootDocumentId && owner.moduleDefinitionStatementId === input.moduleId &&
-        row.sourceBlockChild && row.runtimeInstancePath?.length &&
+      const lexical = compiled.sourceLexicalNamespace && staticSourceOwnerForStatement(compiled.sourceLexicalNamespace, row.sourceStatementIndex);
+      const ids = compiled.statementMap?.statementIdByStatementIndex;
+      const scopeIndex = lexical?.scopes[0]?.openingStatementIndex;
+      const moduleIndex = lexical?.boundary.openingStatementIndex;
+      return lexical?.boundary.kind === "module" && scopeIndex != null && moduleIndex != null &&
+        ids?.get(scopeIndex) === groupId && ids.get(moduleIndex) === input.moduleId &&
+        owner?.kind === "moduleInstance" && owner.moduleDefinitionStatementId === input.moduleId &&
+        !row.sourceBlockChild && row.runtimeInstancePath?.length &&
         key(row.runtimeInstancePath) === key(owner.runtimeInstancePath);
     };
     const paths = new Set<string>();
     for (const id of moved) {
       const old = oldRows.get(id);
       const next = newRows.get(id);
-      if (!old || !next || old.type !== "line" || !parentMatches(oldPlan, old, origin[0]!) ||
-          !parentMatches(newPlan, next, input.destinationId)) return reject("occurrence");
+      if (!old || !next || old.type !== "line" || !parentMatches(before, oldPlan, old, origin[0]!) ||
+          !parentMatches(after, newPlan, next, input.destinationId)) return reject("occurrence");
       paths.add(key(old.runtimeInstancePath));
     }
     if (paths.size !== moved.size) return reject("occurrence");

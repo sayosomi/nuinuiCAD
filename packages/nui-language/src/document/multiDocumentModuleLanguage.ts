@@ -233,16 +233,23 @@ const conditionalPointSlotMatches = (
       entry.exportedStatementId !== conditionalPointExportValueId(slot) ||
       entry.exportedStatementIndex !== slot.blockStatementIndex ||
       entry.backingTarget?.kind !== "geometryValue" || entry.backingTarget.statementId !== entry.exportedStatementId ||
-      slot.declarationStatementIds.length !== 2 || ids?.get(slot.targetStatementIndex) !== slot.targetStatementId ||
+      slot.declarationStatementIds.length < 2 || ids?.get(slot.targetStatementIndex) !== slot.targetStatementId ||
+      slot.declarationStatementIds.at(-1) !== slot.targetStatementId ||
       ids?.get(receipt.guardStatementIndex) !== receipt.guardStatementId) return false;
   const point = statements[slot.targetStatementIndex];
-  const groupIndex = point?.enclosing?.statementIndex;
-  const group = groupIndex === undefined ? undefined : statements[groupIndex];
   const guard = statements[receipt.guardStatementIndex];
-  return point?.kind === "element" && point.category === "point" &&
-    group?.kind === "group" && groupIndex !== undefined && ids.get(groupIndex) === slot.declarationStatementIds[0] &&
-    group.enclosing?.statementIndex === receipt.guardStatementIndex && group.enclosing.branch === receipt.branch &&
-    guard?.kind === "element" && guard.type === "conditionalGroup";
+  if (point?.kind !== "element" || point.category !== "point" ||
+      guard?.kind !== "element" || guard.type !== "conditionalGroup") return false;
+  // The slot proof retains the complete authored path; pure namespaces
+  // never have runtime Group rows. Walk exactly that path back to its guard.
+  let enclosing=point.enclosing;
+  for(let i=slot.declarationStatementIds.length-2;i>=0;i--){
+    if(!enclosing||enclosing.branch!=="then")return false;
+    const ancestor=statements[enclosing.statementIndex];
+    if(ancestor?.kind!=="namespace"||ids.get(enclosing.statementIndex)!==slot.declarationStatementIds[i])return false;
+    enclosing=ancestor.enclosing;
+  }
+  return enclosing?.statementIndex===receipt.guardStatementIndex&&enclosing.branch===receipt.branch;
 };
 
 const publicModuleMemberDeclarations = (
@@ -731,6 +738,7 @@ const rebuildRenameNode = (
   const candidateArtifact = analyzeMultiDocumentSource(candidateSource, {
     declarationContributors: [moduleDeclarationContributor],
     statementIdByStatementIndex: currentIds,
+    namespaceTransition: currentNode.artifact.parsed.namespaceTransition,
     stagedAuthoredEndpoint: currentNode.artifact.sourceLexicalNamespace.geometryArraySemanticAnalysis?.stagedAuthoredEndpoint
   });
   if (
@@ -885,6 +893,7 @@ const graphAwareCandidateCompile = (input: {
   if (!candidateContext.valid) return null;
   const candidateCompiled = compileDslDocument(input.editedSource, {
     preparsed: candidate.rootNode.artifact.parsed,
+    namespaceTransition: candidate.rootNode.artifact.parsed.namespaceTransition,
     sourceRevision: candidate.graph.rootSource.sourceRevision,
     assignedStatementIds: candidate.rootNode.artifact.statementIdByStatementIndex,
     moduleRuntimeContext: candidateContext,
@@ -991,6 +1000,7 @@ const compilePublicMemberCandidate = (graph: MultiDocumentImportGraph): Compiled
   if (!context?.valid) return null;
   const compiled = compileDslDocument(graph.rootSource.normalizedSource, {
     preparsed: artifact.parsed,
+    namespaceTransition: artifact.parsed.namespaceTransition,
     sourceRevision: graph.rootSource.sourceRevision,
     assignedStatementIds: artifact.statementIdByStatementIndex,
     moduleRuntimeContext: context,

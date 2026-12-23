@@ -60,7 +60,7 @@ reverse L()`;
     { name: "before move and reverse", body: "point P = from(source: L#start)\nmove L(from: (0, 0), to: (10, 0))\nreverse L()", end: 100 },
     { name: "between move and reverse", body: "move L(from: (0, 0), to: (10, 0))\npoint P = from(source: L#start)\nreverse L()", end: 110 },
     { name: "after move and reverse", body: "move L(from: (0, 0), to: (10, 0))\nreverse L()\npoint P = from(source: L#start)", end: 10 },
-    { name: "after disabled move", body: "move L(from: (0, 0), to: (10, 0), enabled: false)\npoint P = from(source: L#start)\nreverse L()", end: 100 }
+    { name: "after disabled move", body: "if (false) {\nmove L(from: (0, 0), to: (10, 0))\n}\npoint P = from(source: L#start)\nreverse L()", end: 100 }
   ])("inserts the point shown $name in TS and Rust", async ({ body, end }) => {
     const source = `nui 1\nline L = segment(start: (0, 0), end: (100, 0))\n${body}`;
     const pick = pickAt(source, "source: L#start");

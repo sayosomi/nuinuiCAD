@@ -39,6 +39,7 @@ export const bindDocumentRecordSemantics = (
   }
   return buildSourceLexicalNamespaceIndex(artifact.parsed.statements, artifact.statementIdByStatementIndex, {
     externalNamespaceResolver,
+    namespaceTransition: artifact.parsed.namespaceTransition,
     stagedAuthoredEndpoint: artifact.sourceLexicalNamespace.geometryArraySemanticAnalysis?.stagedAuthoredEndpoint,
     resolveGeometryStageSelection: options.resolveGeometryStageSelection ??
       artifact.sourceLexicalNamespace.geometryArraySemanticAnalysis?.resolveGeometryStageSelection,

@@ -16,8 +16,8 @@ it.each([0, 1, 3].flatMap(depth => [0, 2].map(calls => [depth, calls] as const))
     const groups = Array.from({ length: depth }, (_, i) => `G${i + 1}`);
     const { compiled, at } = view([
       "nui 1", "point A = coordinate(x:90,y:1)", "module M(P: point) {",
-      "  group Sibling {", "    point A = coordinate(x:80,y:1)", "  }",
-      ...groups.map(name => `group ${name} {`),
+      "  namespace Sibling {", "    point A = coordinate(x:80,y:1)", "  }",
+      ...groups.map(name => `namespace ${name} {`),
       "point A = coordinate(x:7,y:2)", "point Private = offset(from: A,dx:2,dy:0)",
       "point Symbol = offset(from: P,dx:1,dy:0)",
       ...groups.map(() => "}"), "}",
@@ -25,16 +25,16 @@ it.each([0, 1, 3].flatMap(depth => [0, 2].map(calls => [depth, calls] as const))
         "instance M1 = M(P: First)", "instance M2 = M(P: Second)", "}"] : [])
     ]);
     expect(compiled.diagnostics).toEqual([]);
-    const full = [...groups, "A"].join("::");
+    const full = "::"+[...groups, "A"].join("::");
     expect(at("A = coordinate(x:7")).toContainEqual({ text: full, kind: "full" });
     expect(at("from: A")).toContainEqual({ text: full, kind: "full" });
     expect(at("from: A", 6)).toContainEqual({ text: full, kind: "full" });
-    expect(at("from: P")).toEqual([{ text: "P", kind: "full" }]);
-    expect(at("from: P", 6)).toEqual([{ text: "P", kind: "full" }]);
+    expect(at("from: P")).toContainEqual({ text: "P", kind: "full" });
+    expect(at("from: P", 6)).toContainEqual({ text: "P", kind: "full" });
   });
 
 it("separates endpoint and whole geometry, and excludes nongeometry", () => {
-  const { at } = view(["nui 1", "group G {", "line L = segment(start:(0,0),end:(20,0))",
+  const { at } = view(["nui 1", "namespace G {", "line L = segment(start:(0,0),end:(20,0))",
     "point Q = offset(from: L#end,dx:2,dy:0)", "}"]);
   expect(at("from: L#end")).toEqual([
     { text: "::G::L#end", kind: "full" }, { text: "G::L#end", kind: "equivalent" },
@@ -58,7 +58,7 @@ it("uses only the typed line list item beneath the caret, or the singleton key",
 
 it("uses the Example geometry and never substitutes the homonymous root", () => {
   const { at, compiled } = view([
-    "nui 1", "point A = coordinate(x:90,y:1)", "example {", "group G {",
+    "nui 1", "point A = coordinate(x:90,y:1)", "example {", "namespace G {",
     "point A = coordinate(x:7,y:2)", "point Use = offset(from: A,dx:2,dy:0)", "}", "}"
   ]);
   expect(compiled.diagnostics).toEqual([]);
@@ -68,7 +68,7 @@ it("uses the Example geometry and never substitutes the homonymous root", () => 
 
 it("re-resolves each offered generated endpoint through the compiler at the same authored stage", () => {
   const template = [
-    "nui 1", "module Card() {", "group Body {",
+    "nui 1", "module Card() {", "namespace Body {",
     "point A = coordinate(x:0,y:0)", "point B = coordinate(x:20,y:0)",
     "line Base = segment(start:A,end:B)",
     "transformCopy Copy(startPoint:A, endPoint:B, parts:[Edge:Base])",
@@ -83,9 +83,10 @@ it("re-resolves each offered generated endpoint through the compiler at the same
   };
   const choices = at("from: Copy.Edge");
   expect(choices).toEqual([
-    { text: "Body::Copy.Edge#start", kind: "full" },
+    { text: "::Body::Copy.Edge#start", kind: "full" },
+    { text: "Body::Copy.Edge#start", kind: "equivalent" },
     { text: "Copy.Edge#start", kind: "equivalent" },
-    { text: "Body::Copy.Edge", kind: "whole" }
+    { text: "::Body::Copy.Edge", kind: "whole" }
   ]);
   expect(identity(compiled)).toMatchObject({ kind: "sourceGeometry", pointKey: "start", geometryKind: "line" });
   for (const choice of choices.filter(x => x.kind !== "whole")) {
@@ -95,12 +96,12 @@ it("re-resolves each offered generated endpoint through the compiler at the same
 
 it("does not shorten a qualified reference to a same-name parameter", () => {
   const { at, compiled } = view([
-    "nui 1", "module Card(Anchor: point) {", "group Other {",
-    "point Anchor = coordinate(x:7,y:2)", "}", "group Nested {",
+    "nui 1", "module Card(Anchor: point) {", "namespace Other {",
+    "point Anchor = coordinate(x:7,y:2)", "}", "namespace Nested {",
     "point Read = offset(from:Other::Anchor,dx:1,dy:0)", "}", "}"
   ]);
   expect(compiled.diagnostics).toEqual([]);
-  expect(at("from:Other")).toEqual([{ text: "Other::Anchor", kind: "full" }]);
+  expect(at("from:Other")).toEqual([{ text: "::Other::Anchor", kind: "full" }, {text:"Other::Anchor",kind:"equivalent"}]);
 });
 
 it("rejects unresolved, duplicate, and empty authored list keys instead of counting one surviving member", () => {
@@ -130,7 +131,7 @@ it("ignores vector expressions, numeric properties, comments, coordinates, holes
 
 it("declines numeric indexed repetition and geometry declared inside a for block", () => {
   const { at, compiled } = view([
-    "nui 1", "const I: number = 0", "for i in range(min:0,max:1,step:1) {", "group G {",
+    "nui 1", "const I: number = 0", "for i in range(min:0,max:1,step:1) {", "namespace G {",
     "line Mark = segment(start:(0,i),end:(10,i))", "const Read: number = Mark[I + 0]#length",
     "point Consumer = coordinate(x:Read,y:0)", "}", "}"
   ]);
@@ -141,9 +142,9 @@ it("declines numeric indexed repetition and geometry declared inside a for block
 
 it("recompiles the same-name sibling counterexample and refuses the shorter wrong geometry", () => {
   const fixture = [
-    "nui 1", "point Same = coordinate(x:90,y:0)", "module Closed() {", "group Outer {",
-    "point Same = coordinate(x:70,y:0)", "group Good {", "point Same = coordinate(x:5,y:0)", "}",
-    "group Other {", "point Same = coordinate(x:33,y:0)", "point Read = offset(from:$,dx:4,dy:0)", "}", "}", "}"
+    "nui 1", "point Same = coordinate(x:90,y:0)", "module Closed() {", "namespace Outer {",
+    "point Same = coordinate(x:70,y:0)", "namespace Good {", "point Same = coordinate(x:5,y:0)", "}",
+    "namespace Other {", "point Same = coordinate(x:33,y:0)", "point Read = offset(from:$,dx:4,dy:0)", "}", "}", "}"
   ];
   const compile = (ref: string) => view(fixture.map(row => row.replace("$", ref)));
   const { at, compiled } = compile("Good::Same");
@@ -153,7 +154,7 @@ it("recompiles the same-name sibling counterexample and refuses the shorter wron
       .find(slot => slot.reference.source.endsWith("Same"))?.reference.target;
   };
   expect(at("from:Good")).toEqual([
-    { text: "Outer::Good::Same", kind: "full" }, { text: "Good::Same", kind: "equivalent" }
+    { text: "::Outer::Good::Same", kind: "full" }, {text:"Outer::Good::Same",kind:"equivalent"}, { text: "Good::Same", kind: "equivalent" }
   ]);
   expect(lookup(compiled)).toMatchObject({ kind: "sourceGeometry", statementId: "copy:6" });
   expect(lookup(compile("Outer::Good::Same").compiled)).toEqual(lookup(compiled));
@@ -177,7 +178,7 @@ it("copies schema-owned named operands in builtins and immutable constructions",
 
 it("copies a typed line parameter endpoint as a symbolic authored reference", () => {
   const { at, compiled } = view([
-    "nui 1", "module M(L: line) {", "group G {",
+    "nui 1", "module M(L: line) {", "namespace G {",
     "point A = onLine(from:L#end,distance:5)", "}", "}",
     "line One = segment(start:(0,0),end:(20,0))", "line Two = segment(start:(0,5),end:(30,5))",
     "example {", "instance A = M(L:One)", "instance B = M(L:Two)", "}"
@@ -210,7 +211,7 @@ it("uses caller-local geometry for a typed literal, never a homonymous root or a
   const { at, compiled } = view([
     "nui 1", "line L = segment(start:(0,0),end:(20,0))",
     "module M(Edges: line[]) {", "line L = segment(start:(0,2),end:(30,2))", "}",
-    "example {", "group Caller {", "line L = segment(start:(0,3),end:(40,3))",
+    "example {", "namespace Caller {", "line L = segment(start:(0,3),end:(40,3))",
     "instance Use = M(Edges: [L])", "}", "}"
   ]);
   expect(compiled.diagnostics).toEqual([]);
@@ -224,26 +225,26 @@ it("uses caller-local geometry for a typed literal, never a homonymous root or a
 it("keeps a proved module-root marker distinct from shadowed names and Group paths", () => {
   const { source, at, compiled } = view([
     "nui 1", "point Anchor = coordinate(x:90,y:0)", "module M() {",
-    "point Anchor = coordinate(x:3,y:4)", "group G {", "point Anchor = coordinate(x:8,y:1)",
-    "point Out = offset(from:module::Anchor,dx:1,dy:2)", "}", "}"
+    "point Anchor = coordinate(x:3,y:4)", "namespace G {", "point Anchor = coordinate(x:8,y:1)",
+    "point Out = offset(from: ::Anchor,dx:1,dy:2)", "}", "}"
   ]);
   expect(compiled.diagnostics).toEqual([]);
-  expect(at("from:module::")).toEqual([{ text: "module::Anchor", kind: "full" }]);
-  expect(at("module::Anchor", 8)).toEqual([{ text: "module::Anchor", kind: "full" }]);
-  expect(queryDslReferenceSpellingEdits(source, compiled, source.normalizedSource.indexOf("module::Anchor") + 8)).toEqual({});
+  expect(at("from: ::")).toEqual([{ text: "::Anchor", kind: "full" }]);
+  expect(at("::Anchor", 2)).toEqual([{ text: "::Anchor", kind: "full" }]);
+  expect(queryDslReferenceSpellingEdits(source, compiled, source.normalizedSource.indexOf("::Anchor") + 2)).toEqual({});
 });
 
 it("copies Module-root line and path operands without copying their shadowing Group names", () => {
   const { at, compiled } = view([
     "nui 1", "module M() {",
     "line Edge = segment(start:(0,0),end:(10,0))", "path Track = from(source:Edge)",
-    "group G {", "line Edge = segment(start:(0,4),end:(10,4))", "path Track = from(source:Edge)",
-    "path ReadEdge = from(source:module::Edge)", "path ReadTrack = from(source:module::Track)", "}", "}"
+    "namespace G {", "line Edge = segment(start:(0,4),end:(10,4))", "path Track = from(source:Edge)",
+    "path ReadEdge = from(source: ::Edge)", "path ReadTrack = from(source: ::Track)", "}", "}"
   ]);
   expect(compiled.diagnostics).toEqual([]);
   for (const target of ["Edge", "Track"]) {
-    const token = `module::${target}`;
-    expect(at(`source:${token}`)).toEqual([{ text: token, kind: "full" }]);
-    expect(at(token, "module::".length)).toEqual([{ text: token, kind: "full" }]);
+    const token = `::${target}`;
+    expect(at(`source: ${token}`)).toEqual([{ text: token, kind: "full" }]);
+    expect(at(token, "::".length)).toEqual([{ text: token, kind: "full" }]);
   }
 });

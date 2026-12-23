@@ -303,7 +303,7 @@ describe("Issue #1382 dynamic geometry endpoint indexes through persistent Rust 
       "nui 1",
       "line Axis = segment(start: (30, 30), end: (40, 30))",
       "line Diagonal = segment(start: (0, 0), end: (10, 10))",
-      "line Disabled = segment(start: (30, 30), end: (40, 30), enabled: false)",
+      "line Disabled = segment(start: (30, 30), end: (40, 30))",
       "const Paths: path[] = [Axis, Diagonal]",
       "const DisabledPaths: path[] = [Disabled, Diagonal]",
       "const negative: number = -1",
@@ -318,6 +318,7 @@ describe("Issue #1382 dynamic geometry endpoint indexes through persistent Rust 
       "const unavailableGeometryResult: number = lineAngle(DisabledPaths[disabledIndex]#start, Axis#end)"
     ].join("\n"), true);
     expectAccepted(fixture, "Issue #1382 invalid dynamic index source is statically typed");
+    fixture.elements = fixture.elements.map(element=>element.name==="Disabled" ? {...element,enabled:false,activity:"disabled"} : element);
     expect(isRustEligibleFixture(fixture), "Issue #1382 invalid-index Rust host eligibility").toBe(true);
     const options = optionsFor(fixture);
     const tsPayload = evaluateElementsReferencePayload(fixture.elements, options);

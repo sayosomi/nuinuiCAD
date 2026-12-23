@@ -7,6 +7,9 @@ import extend from "../../examples/extend.nui?raw";
 import pointFrom from "../../examples/point-from.nui?raw";
 import pointOnLine from "../../examples/point-on-line.nui?raw";
 import reverse from "../../examples/reverse.nui?raw";
+import join from "../../examples/join.nui?raw";
+import lineFrom from "../../examples/line-from.nui?raw";
+import pathFrom from "../../examples/path-from.nui?raw";
 import mirrorCopy from "../../examples/mirror-copy.nui?raw";
 import { evaluateWithRustOptions } from "../../test/evaluationParitySupport";
 import { evaluateElements } from "../geometry/evaluate";
@@ -14,8 +17,8 @@ import { evaluationPayloadToResult } from "../geometry/evaluationPayload";
 import { buildEvaluationOptions } from "../geometry/productionEvaluationContext";
 
 const compile = (normalizedSource: string) => {
-  const preparsed = parseDslSnapshot({ normalizedSource, sourceRevision: 1 }, true);
-  const compiled = compileDslDocument(normalizedSource, { preparsed, stagedRootScalarReferenceRoles: true,
+  const preparsed = parseDslSnapshot({ normalizedSource, sourceRevision: 1 }, true, true);
+  const compiled = compileDslDocument(normalizedSource, { preparsed, stagedRootScalarReferenceRoles: true, namespaceTransition:true,
     assignedStatementIds: new Map(preparsed.statements.map((_, index) => [index, `sample:${index}`])) });
   expect(compiled.diagnostics.filter(diagnostic => diagnostic.severity === "error")).toEqual([]);
   expect(compiled.document).not.toBeNull();
@@ -46,9 +49,30 @@ describe("Official nui1 authored reference samples", () => {
     }
   });
 
+  it.each([
+    [join,["Bottom","Side"],"Joined"],
+    [lineFrom,["Source"],"Copy"],
+    [pathFrom,["Source"],"Copy"]
+  ] as const)("retains only the visible construction for non-drawing input values", (source, hidden, output)=>{
+    const compiled=compile(source);
+    const elements=compiled.document.elements;
+    const options=buildEvaluationOptions({compiledDocument:compiled,evaluationLimitIndex:undefined});
+    const ts=evaluateElements(elements,options);
+    const rust=evaluationPayloadToResult(evaluateWithRustOptions(process.cwd(),elements,options));
+    for(const result of [ts,rust]){
+      expect(result.errors).toEqual([]);
+      expect(result.geometryValueErrors??[]).toEqual([]);
+      expect([...result.computedGeometry.values()].some(g=>g.name===output)).toBe(true);
+      expect([...result.computedGeometry.values()].some(g=>(hidden as readonly string[]).includes(g.name))).toBe(false);
+    }
+  });
+
   it("keeps mirror-copy output at zero overlap and still bound to its actual placement Group", () => {
-    const { document } = compile(mirrorCopy);
+    const compiled = compile(mirrorCopy);
+    const {document}=compiled;
     expect(document.printOutputs).toMatchObject([{ name: "PreviewPaper", overlap: 0 }]);
-    expect(document.layouts[0]?.placements[0]?.groupId).toBe(document.elements.find(element => element.name === "Pattern")?.id);
+    const group=compiled.sourceLexicalNamespace!.allDeclarations.find(d=>d.kind==="geometrySet"&&d.name==="PatternGeometry")!;
+    expect(document.layouts[0]?.placements[0]?.geometrySetTarget).toEqual({statementId:group.statementId,reference:"PatternGeometry"});
+    expect(document.elements.some(element=>element.name==="Pattern"||element.name==="HalfPattern")).toBe(false);
   });
 });

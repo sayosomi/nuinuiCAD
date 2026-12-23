@@ -1,4 +1,4 @@
-import { authoredReferenceSlotOwnerFor, isModuleGeometryInterfaceAssignable, moduleGeometryInterfaceTypeOfElement, parseDslSourceReferenceAt, resolveSourceLexicalPath, rootStageSlotForPick, typecheckScalarExpression } from "@nuinuicad/nui-language";
+import { isStaticNamedAuthoredScope, authoredReferenceSlotOwnerFor, isModuleGeometryInterfaceAssignable, moduleGeometryInterfaceTypeOfElement, parseDslSourceReferenceAt, resolveSourceLexicalPath, rootStageSlotForPick, typecheckScalarExpression } from "@nuinuicad/nui-language";
 export { rootStageSlotForPick };
 import type { CompiledDslDocument, DslReferencePickTarget } from "@nuinuicad/nui-language";
 import { evaluateTypedExpression } from "../scalars/expressionEvaluator";
@@ -43,7 +43,7 @@ export const ordinaryScopedPickOwnerForReference = (
   // innermost Group, both when listing candidates and on confirmation.
   if (consumer?.kind === "element" && consumer.construction === "segment" &&
       slot.label === "end" && parent?.branch === "then" &&
-      compiled.statements[parent.statementIndex]?.kind === "group" &&
+      isStaticNamedAuthoredScope(compiled.statements[parent.statementIndex]) &&
       (owner.exported || owner.enclosing?.branch !== "then" ||
         owner.enclosing.statementIndex !== parent.statementIndex)) return null;
   let enclosing = owner.enclosing;
@@ -57,9 +57,7 @@ export const ordinaryScopedPickOwnerForReference = (
     const scope=authoredReferenceSlotOwnerFor(compiled.statements,owner,true);
     return scope?.kind==="example"&&compiled.statementMap?.statementIdByStatementIndex?.get(scope.exampleIndex)===slot.authoredExampleStatementId?id:null;
   }
-  let groupDepth = 0;
-  while (enclosing?.branch === "then" && compiled.statements[enclosing.statementIndex]?.kind === "group") {
-    if (++groupDepth > 2) return null;
+  while (enclosing?.branch === "then" && isStaticNamedAuthoredScope(compiled.statements[enclosing.statementIndex])) {
     enclosing = compiled.statements[enclosing.statementIndex]?.enclosing;
   }
   if (slot.coordinateDistanceFixedPointId && !slot.authoredExampleStatementId) return enclosing ? null : id;

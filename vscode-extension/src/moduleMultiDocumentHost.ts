@@ -1,3 +1,4 @@
+import { isStaticNamedAuthoredScope } from "@nuinuicad/nui-language";
 import type { OpenDocumentAnalysisRegistry } from "./openDocumentAnalysisRegistry";
 import { knotIdsForRevision, untouchedBezierKnotIdsForCandidate } from "@nuinuicad/nui-language/document";
 import { compileDslDocument, scanWholeGeometryMeasurement } from "@nuinuicad/nui-language";
@@ -108,6 +109,7 @@ const moduleRootCompilationFor = (
   const compiled = compileDslDocument(graph.rootSource.normalizedSource, {
     assignedIntermediateIds: counterfactualIds ?? knots?.ids,
     preparsed: rootNode.artifact.parsed,
+    namespaceTransition: rootNode.artifact.parsed.namespaceTransition,
     sourceRevision: graph.rootSource.sourceRevision,
     stagedRootScalarReferenceRoles,
     assignedStatementIds: rootNode.artifact.statementIdByStatementIndex,
@@ -209,6 +211,7 @@ const completionModuleRootCompile = (stagedRootScalarReferenceRoles?: true): Vsc
 
   const compiled = compileDslDocument(source.normalizedSource, {
     preparsed: rootNode.artifact.parsed,
+    namespaceTransition: rootNode.artifact.parsed.namespaceTransition,
     sourceRevision: source.sourceRevision,
     stagedRootScalarReferenceRoles,
     assignedStatementIds: rootNode.artifact.statementIdByStatementIndex
@@ -362,10 +365,8 @@ export const projectVscodeModuleDiagnostics = (
   const owner = roots ? compiled?.statements[roots[0]] : undefined;
   const slot = roots?.[1].length === 1 ? roots[1][0] : undefined;
   let authored = owner?.enclosing;
-  let depth = 0;
-  while (authored && compiled?.statements[authored.statementIndex]?.kind === "group" &&
-      authored.branch === "then" && depth < 3) {
-    depth++;
+  while (authored && isStaticNamedAuthoredScope(compiled?.statements[authored.statementIndex]) &&
+      authored.branch === "then") {
     authored = compiled?.statements[authored.statementIndex]?.enclosing;
   }
   const ordinaryExample = authored && authored.branch === "then" &&
@@ -414,7 +415,7 @@ export const projectVscodeModuleDiagnostics = (
         numericLiteral(attr.value, requireFinite));
   };
   const ordinaryOwner = !compiled?.statements.some(statement => statement.kind === "moduleDefinition") &&
-    !slot?.exampleInstanceIds && depth <= 2;
+    !slot?.exampleInstanceIds;
   const ordinaryStart = ordinaryOwner && (graph.dependencyFingerprints.size === 0 ||
     usedSavedModule && independentCoordinateAt("endPoint")) &&
     (authored ? !!ordinaryExample : slot?.authoredExampleStatementId === undefined);

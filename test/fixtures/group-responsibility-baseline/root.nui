@@ -1,0 +1,43 @@
+nui 1
+import "./lib.nui" as lib
+layer drafting
+style Ink {
+ color: #123456,
+ width: 2px,
+}
+point P = coordinate(x: 51, y: 52)
+line RootLine = segment(start: P, end: (61, 52))
+namespace Pattern {
+ point P = coordinate(x: 1, y: 2)
+ line One = segment(start: P, end: (11, 2))
+ namespace Middle {
+  point P = coordinate(x: 2, y: 4)
+  line Two = segment(start: P, end: (12, 4))
+  namespace Lower {
+   point P = coordinate(x: 3, y: 6)
+   line Three = segment(start: P, end: (13, 6))
+   namespace Detail {
+    point P = coordinate(x: 4, y: 8)
+    line Four = segment(start: P, end: (14, 8))
+   }
+  }
+ }
+ namespace Hide {
+  line Hidden = segment(start: (1, 20), end: (11, 20))
+ }
+ if (false) {
+  line Disabled = segment(start: (1, 30), end: (11, 30))
+ }
+ instance Left = lib::Piece(y: 12)
+ instance Right = lib::Piece(y: 14)
+}
+group Selected = Pattern::*
+apply Selected(layer: drafting, style: Ink)
+layer concealed
+group HiddenSet = Pattern::Hide::*
+apply HiddenSet(layer: concealed)
+layout L {
+ place Selected(origin: Pattern::P, at: (20, 30))
+}
+svg S(layout: L, layers: [drafting], margin: 1)
+print Pout(layout: L, layers: [drafting], paper: a4, overlap: 0)

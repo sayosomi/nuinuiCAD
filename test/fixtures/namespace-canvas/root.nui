@@ -1,0 +1,26 @@
+nui 1
+import "./lib.nui" as lib
+layer Draft
+point Tip = coordinate(x: 0, y: 10)
+namespace Pattern {
+  namespace Guide {
+    namespace Seam {
+      namespace Ends {
+        namespace Detail {
+          point Tip = coordinate(x: 0, y: 10)
+          point Axis = coordinate(x: 10, y: 10)
+          point Target = polar(from: Tip, angle: angle(Tip, Axis), distance: 5)
+          line Rail = segment(start: Tip, end: Axis)
+          instance First = lib::Marker(dx: 0)
+          instance Second = lib::Marker(dx: 20)
+          for i in range(min: 0, max: 2, step: 1) {
+            point Generated = coordinate(x: i * 10, y: 20)
+          }
+        }
+      }
+    }
+  }
+}
+group Shared = [Pattern::Guide::Seam::Ends::Detail::Rail, Pattern::Guide::Seam::Ends::Detail::First.Rail]
+group Composite = [Shared, Pattern::Guide::Seam::Ends::Detail::Rail]
+apply Shared(layer: Draft)

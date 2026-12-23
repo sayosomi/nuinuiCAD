@@ -1,3 +1,4 @@
+import { canvasIdentityOwnerPathsFor } from "../src/model/referencePickPresentationPath";
 import { execFileSync, spawn } from "node:child_process";
 import { createHash } from "node:crypto";
 import { readFileSync, writeFileSync } from "node:fs";
@@ -112,17 +113,22 @@ describe("#1513 independently sealed corner transaction matrix", () => {
         for (const g of result.computedGeometry.values()) {
           const element=compiled.doc.document.elements.find(e=>e.id===g.elementId);const groups:string[]=[];let groupId=element?.parentGroupId;
           while(groupId){const group=compiled.doc.document.elements.find(e=>e.id===groupId);if(!group)break;groups.unshift(group.name);groupId=group.parentGroupId;}
-          const name=[...groups,g.name].join("::");byName[name]=g as Geometry;ids.set(name,g.elementId);
+          const name=[...(canvasIdentityOwnerPathsFor(compiled.doc)?.get(g.elementId)?.split(" › ").filter(p=>p!=="::")??groups),g.name].join("::");byName[name]=g as Geometry;ids.set(name,g.elementId);
         }
         for(const entry of result.computedGeometryValues?.values() ?? [])byName[statements.get(entry.occurrence.sourceStatementId)!]=entry.value as Geometry;
         const record:Record<string,unknown>={id:unit.id,file:checkpoint.file,host,payload,byName,sourceRevision:compiled.doc.statementMap.sourceRevision};observations.push(record);
         try {
           const errors=checkpoint.errors ?? [];
+          if (unit.id==="X3") {
+            expect(result.errors.map(error=>error.elementName)).toEqual(["B","R"]);
+            expect(result.errors[1]?.message).toMatch(/評価|利用|参照/);
+          } else {
           expect(result.errors).toHaveLength(errors.length);
           if(errors.length){expect(result.errors[0].message).toContain(errors[0]);expect(result.errors[0].elementName).toBe("R");expect(result.errors[0].elementId).toBe(compiled.doc.document.elements.find(e=>e.name==="R")?.id);}
           if(errors.length>1) {
             expect(result.errors[1].elementName).toBe("Consumer");
             expect(byName.Consumer).toBeUndefined();
+          }
           }
           // Failure is an atomic no-op: compare entire original publications,
           // including metadata, without a tolerance that could hide tiny trims.

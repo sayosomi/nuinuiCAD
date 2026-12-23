@@ -1,3 +1,4 @@
+import { projectCanvasLayerPresentation, canvasLayerVisibleElementIds } from "../model/canvasLayerPresentation";
 import { indexLocalPickIdentities } from "./referencePickLocalIdentity";
 import pickExample from "../../test/fixtures/issue-1760/pick.nui?raw";
 import { describe, expect, it } from "vitest";
@@ -269,10 +270,10 @@ const withCanvasStatementIds = (
 describe("VS Code Canvas reference pick session bridge", () => {
   it("starts target-bound picks for qualified local aliases with the candidate's initial selection", () => {
     const source = `nui 1
-group Outer {
+namespace Outer {
   point Anchor = coordinate(x: 0, y: 0)
   point Other = coordinate(x: 10, y: 0)
-  group Inner {
+  namespace Inner {
     line Qualified = segment(start: Outer::Anchor, end: Outer::Other)
     line Short = segment(start: Anchor, end: Other)
   }
@@ -408,8 +409,8 @@ line RootQualified = segment(start: Outer::Anchor, end: Outer::Other)
 import "./library.nui" as lib
 instance First = lib::Maker()
 instance Second = lib::Maker()
-group Outer {
-  group Inner {
+namespace Outer {
+  namespace Inner {
     line Qualified = segment(start: ::First.P, end: (20, 0))
     line Short = segment(start: First.P, end: (30, 0))
     line Distinct = segment(start: ::Second.P, end: (40, 0))
@@ -580,9 +581,9 @@ export module Maker() {
 
   it("keeps target-bound seeds distinct under lexical shadowing", () => {
     const source = `nui 1
-group Outer {
+namespace Outer {
   point Other = coordinate(x: 0, y: 0)
-  group Inner {
+  namespace Inner {
     point Other = coordinate(x: 10, y: 0)
     line OuterSlot = segment(start: Outer::Other, end: (30, 0))
     line QualifiedInnerSlot = segment(start: Outer::Inner::Other, end: (40, 0))
@@ -641,9 +642,9 @@ group Outer {
 
   it("removes, reselects, and confirms canonicalized multiple Source references in the exact slot", () => {
     const source = `nui 1
-group Outer {
+namespace Outer {
   line Seam = segment(start: (0, 0), end: (10, 0))
-  group Inner {
+  namespace Inner {
     line Other = segment(start: (0, 10), end: (10, 10))
     line Use = offset(sources: [Outer::Seam, Outer::Inner::Other], distance: 1, side: @left, closed: false, suppressTrimWarnings: false)
   }
@@ -812,8 +813,9 @@ line H = segment(start: ${reference}, end: (10, 20))
   it("does not offer a generated endpoint when its authored drawable is hidden", () => {
     const reference = "G[1].end";
     const source = `nui 1
+layer HiddenLayer
 for j in range(min: 0, max: 1, step: 1) {
-  line G = segment(start: (j * 20, 0), end: (j * 20 + 10, 0), visible: false)
+  line G in HiddenLayer = segment(start: (j * 20, 0), end: (j * 20 + 10, 0))
 }
 line H = segment(start: ${reference}, end: (10, 20))
 `;
@@ -826,14 +828,17 @@ line H = segment(start: ${reference}, end: (10, 20))
     ) ?? [];
     expect(generatedRows.map((row) => row.iterationIndex)).toEqual([0, 1]);
     for (const row of generatedRows) {
-      expect(fixture.evaluation.effectiveVisibleElementIds?.has(row.generatedElementId)).toBe(false);
+      expect(fixture.evaluation.effectiveVisibleElementIds?.has(row.generatedElementId)).toBe(true);
     }
     const candidates = referencePickCandidates({
       compiled: fixture.compiled,
       evaluation: fixture.evaluation,
       target: fixture.target
     });
-    const references = candidates.flatMap((candidate) => candidate.options.map((option) => option.reference));
+    const layers=projectCanvasLayerPresentation({compiledDocument:fixture.compiled,elements:fixture.compiled.document!.elements,evaluation:fixture.evaluation});
+    const hidden=layers.layers.find(row=>row.name==="HiddenLayer")!;
+    const visible=canvasLayerVisibleElementIds(new Set(candidates.map(c=>c.elementId)),{...layers,hiddenLayerIds:new Set([hidden.id])});
+    const references = candidates.filter(candidate=>visible.has(candidate.elementId)).flatMap((candidate) => candidate.options.map((option) => option.reference));
     expect(references).not.toContainEqual({ base: "G", occurrenceIndex: 1, pointKey: "end" });
     const seeds = referencePickSeedReferences(fixture.request.targetProof);
     const started = startSession({
@@ -842,8 +847,8 @@ line H = segment(start: ${reference}, end: (10, 20))
       request: { ...fixture.request, initialDraftReferences: seeds ?? [] }
     });
 
-    expect(started.result.status).toBe("rejected");
-    expect(started.session).toBeNull();
+    expect(started.result.status).toBe("started");
+    expect(started.session).not.toBeNull();
   });
 
   it("rejects a future generated endpoint seed instead of selecting occurrence zero", () => {
@@ -1107,7 +1112,7 @@ reverse L()`;
   it("preserves the inserted target's lexical scope at a Canvas index occupied by the closing brace", () => {
     const canvasSource = [
       "nui 1",
-      "group G {",
+      "namespace G {",
       "  line A = segment(start: (0, 0), end: (10, 0))",
       "}",
       "line B = segment(start: (10, 0), end: (20, 0))"
@@ -1119,7 +1124,7 @@ reverse L()`;
     if (started.result.status !== "started") return;
     expect(started.result.candidateReferences).toContainEqual({ base: "A" });
     expect(started.result.candidateReferences.some((reference) => reference.base === "B")).toBe(false);
-    expect(started.session?.target!.sourceAnchor.scopeId).toMatch(/^group:/);
+    expect(started.session?.target!.sourceAnchor.scopeId).toMatch(/^namespace:/);
 
     const namespace = fixture.canvasSnapshot.compiled.sourceLexicalNamespace!;
     const scopeOfStatement = new Map(namespace.scopeIndex.scopeOfStatement);
@@ -1717,7 +1722,7 @@ reverse L()`;
 
 it("starts target-bound Pick from a nested group right bound and commits only that Source slot", () => {
   const sourceText = `nui 1
-group Lines {
+namespace Lines {
   line Base = segment(start: (0, 0), end: (200, 0))
   point Cut40 = coordinate(x: 40, y: 0)
   point Cut100 = coordinate(x: 100, y: 0)
@@ -1736,13 +1741,13 @@ group Lines {
     2
   }
 }
-group Curves {
+namespace Curves {
   line Sleeve = segment(start: (0, 20), end: (200, 20))
-  group Details {
+  namespace Details {
     point Notch = coordinate(x: 20, y: 20)
   }
 }
-group Labels {
+namespace Labels {
   point LabelAnchor = coordinate(x: 10, y: -10)
 }`;
   const currentCompiled = compileStaged(sourceText, HOST_REVISION, "nested-extract");
@@ -1861,7 +1866,7 @@ it.each(['no target', 'incomplete offset', 'extract source', 'extract left', 'mu
 it.each([['x', false], ['y', false], ['y', true]] as const)("picks actual point#%s and preserves one operand (nested=%s)", (property, nested) => {
   const points = 'point tip = coordinate(x: 10, y: 20)\npoint other = coordinate(x: 40, y: 50)';
   const source = nested
-    ? `nui 1\nrecord seamSize(box: number)\nconst S: seamSize = seamSize(box: 6.3)\ngroup ear {\n${points}\ngroup box {\nconst bottom_y: number = tip#${property} - S.box\n}\n}`
+    ? `nui 1\nrecord seamSize(box: number)\nconst S: seamSize = seamSize(box: 6.3)\nnamespace ear {\n${points}\nnamespace box {\nconst bottom_y: number = tip#${property} - S.box\n}\n}`
     : `nui 1\n${points}\nconst bottom_y: number = tip#${property} - 6.3`;
   const input = setup(source, `tip#${property}`, compileStaged(source));
   expect(input.compiled.diagnostics.filter(d => d.severity === 'error')).toEqual([]);
@@ -1923,8 +1928,8 @@ describe("#1772 exact ordinary point identity under a shadow", () => {
   const fixture = (operation: "segment" | "transformCopy", shadow = true) => {
     const fragment = operation === "segment" ? "start: A" : "startPoint: A";
     const text = `nui 1
-group Ear {
-  group Detail {
+namespace Ear {
+  namespace Detail {
     point Mark = coordinate(x: 12, y: 4)
   }
   point Notch = coordinate(x: 10, y: 0)
@@ -1932,7 +1937,7 @@ group Ear {
 point A = coordinate(x: 0, y: 20)
 point B = coordinate(x: 30, y: 20)
 line Base = segment(start: (0, 20), end: (30, 20))
-group Face {
+namespace Face {
   point Notch = coordinate(x: 8, y: 20)
   ${operation === "segment"
     ? `line ${shadow ? "Ear" : "EarCopy"} = segment(start: A, end: B)`

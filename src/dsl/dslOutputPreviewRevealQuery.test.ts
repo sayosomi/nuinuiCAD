@@ -70,11 +70,12 @@ describe("queryDslOutputPreviewRevealSourceTarget", () => {
   it("resolves output, layout, place, group, and ordinary geometry owners by current identities", () => {
     const { source, compiled, snapshot } = compileSource([
       "nui 1",
-      "group G {",
+      "namespace G {",
       "  line A = segment(start: (0, 0), end: (10, 0))",
       "}",
+      "group Parts=G::*",
       "layout L {",
-      "  place G(at: (0, 0))",
+      "  place Parts(at: (0, 0))",
       "}",
       "print P(layout: L, layers: [default], paper: a4, orientation: portrait, overlap: 0)",
       "svg S(layout: L, layers: [default], margin: 0)"
@@ -85,18 +86,18 @@ describe("queryDslOutputPreviewRevealSourceTarget", () => {
       position: positionOf(source, token, offset)
     });
 
-    expect(query("group G")).toMatchObject({ status: "resolved", target: { kind: "group", sourceStatementIndex: 1 } });
+    expect(query("group Parts")).toMatchObject({ status: "resolved", target: { kind: "geometrySet", sourceStatementIndex: 4 } });
     expect(query("line A")).toMatchObject({ status: "resolved", target: { kind: "geometry", sourceStatementIndex: 2 } });
-    expect(query("place G", 2)).toMatchObject({ status: "resolved", target: { kind: "place", placementIndex: 0 } });
+    expect(query("place Parts", 2)).toMatchObject({ status: "resolved", target: { kind: "place", placementIndex: 0 } });
     expect(query("print P")).toMatchObject({ status: "resolved", target: { kind: "output", outputKind: "print" } });
     expect(query("svg S")).toMatchObject({ status: "resolved", target: { kind: "output", outputKind: "svg" } });
     expect(queryDslOutputPreviewRevealSourceTarget({ source: snapshot, compiled, position: source.length }))
       .toMatchObject({ status: "resolved", target: { kind: "output", outputKind: "svg" } });
 
-    const groupReference = query("G");
-    expect(groupReference).toMatchObject({ status: "resolved", target: { kind: "group", sourceStatementIndex: 1 } });
+    const groupReference = query("place Parts", "place ".length+2);
+    expect(groupReference).toMatchObject({ status: "resolved", target: { kind: "geometrySet", sourceStatementIndex: 4 } });
     const layoutReference = query("L");
-    expect(layoutReference).toMatchObject({ status: "resolved", target: { kind: "layout", sourceStatementIndex: 4 } });
+    expect(layoutReference).toMatchObject({ status: "resolved", target: { kind: "layout", sourceStatementIndex: 5 } });
   });
 
   it("keeps Canvas geometry-reference and geometry-property precedence", () => {
@@ -144,22 +145,23 @@ describe("queryDslOutputPreviewRevealSourceTarget", () => {
   it("projects structural availability from current authored output ownership", () => {
     const { source, compiled, snapshot } = compileSource([
       "nui 1",
-      "group G {",
+      "namespace G {",
       "  line A = segment(start: (0, 0), end: (10, 0))",
       "  line B = segment(start: A#start, end: A#end)",
-      "  group N {",
+      "  namespace N {",
       "    point P = coordinate(x: 1, y: 1)",
       "  }",
       "}",
-      "group U {",
+      "namespace U {",
       "  point X = coordinate(x: 2, y: 2)",
       "  point Y = offset(from: X, dx: 1, dy: 0)",
       "}",
+      "group Parts=G::*","group Nested=G::N::*","group Other=U::*",
       "layout L {",
-      "  place G(at: (0, 0))",
+      "  place Parts(at: (0, 0))",
       "}",
       "layout Unused {",
-      "  place U(at: (0, 0))",
+      "  place Other(at: (0, 0))",
       "}",
       "print P(layout: L, layers: [default], paper: a4, orientation: portrait, overlap: 0)",
       "svg S(layout: L, layers: [default], margin: 0)"
@@ -173,18 +175,18 @@ describe("queryDslOutputPreviewRevealSourceTarget", () => {
     expect(available("svg S")).toBe(true);
     expect(available("layout L")).toBe(true);
     expect(available("layout Unused")).toBe(false);
-    expect(available("place G", 2)).toBe(true);
-    expect(available("place U", 2)).toBe(false);
-    expect(available("group G")).toBe(true);
+    expect(available("place Parts", 2)).toBe(true);
+    expect(available("place Other", 2)).toBe(false);
+    expect(available("group Parts")).toBe(true);
     expect(available("line A")).toBe(true);
-    expect(available("group N")).toBe(true);
+    expect(available("group Nested")).toBe(true);
     expect(available("point P")).toBe(true);
-    expect(available("group U")).toBe(false);
+    expect(available("group Other")).toBe(false);
     expect(available("point X")).toBe(false);
     expect(available("A#start")).toBe(true);
     expect(available("X")).toBe(false);
 
-    const placeTarget = targetAt(source, compiled, snapshot, "place G", 2);
+    const placeTarget = targetAt(source, compiled, snapshot, "place Parts", 2);
     if (placeTarget.kind !== "place") throw new Error("expected a place target");
     expect(isDslOutputPreviewRevealSourceTargetStructurallyAvailable({
       compiled: compiled!,
@@ -204,12 +206,13 @@ describe("queryDslOutputPreviewRevealSourceTarget", () => {
       "  point Output = offset(from: input, dx: 1, dy: 0)",
       "  point Derived = offset(from: Output, dx: 1, dy: 0)",
       "}",
-      "group Placed {",
+      "namespace Placed {",
       "  instance First = M(input: Input)",
       "  instance Second = M(input: Input)",
       "}",
+      "group All=Placed::*",
       "layout L {",
-      "  place Placed(at: (0, 0))",
+      "  place All(at: (0, 0))",
       "}",
       "print P(layout: L, layers: [default], paper: a4, orientation: portrait, overlap: 0)"
     ]);

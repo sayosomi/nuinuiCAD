@@ -300,7 +300,8 @@ export const directModuleExportConstAuthoringSpanAt = (logicalText: string, curs
 
 /** Parse the closed slot mapping. The caller retains ordinary declaration
  * identity and Module scope authority; an entry itself is never executable. */
-export const parseDslModuleExportBlock = (logicalText: string): DslModuleExportBlockParseResult | null => {
+export const parseDslModuleExportBlock = (logicalText: string, _namespaceTransition?: true): DslModuleExportBlockParseResult | null => {
+  void _namespaceTransition;
   const header = /^export\s*\{/.exec(logicalText);
   if (!header) return null;
   const open = header[0].length - 1;
@@ -384,9 +385,14 @@ export const parseDslModuleExportBlock = (logicalText: string): DslModuleExportB
     const text = logicalText.slice(referenceStart, targetSpan.end);
     const parsed = parseDslSourceReference(text);
     const segments = readDslReferencePathSegments(logicalText, referenceStart, targetSpan.end);
+    if (parsed.kind === "valid" && parsed.reference.path.moduleBody) {
+      diagnostics.push({ code: "namespace-module-root-retired", message: "module:: は廃止されました。定義ルートの :: を使用してください。",
+        span: { start: referenceStart, end: referenceStart + "module::".length } });
+      continue;
+    }
     const moduleBodyPath = parsed.kind === "valid" && parsed.reference.path.moduleBody &&
       parsed.reference.pathRange.end === text.length && !layerKeywordSpan ? parsed.reference.path : undefined;
-    const bareDeclaration = parsed.kind === "valid" && !parsed.reference.path.absolute && !parsed.reference.path.moduleBody &&
+    const bareDeclaration = parsed.kind === "valid" && !parsed.reference.path.moduleBody &&
       parsed.reference.pathRange.end === text.length && segments.kind === "valid" && segments.end === targetSpan.end;
     const operand = !bareDeclaration && !layerKeywordSpan && !shorthand
       ? parseDslAuthoredConstructionInputReference(text) ?? parseDslAuthoredGeometryOperandReference(text) ??
@@ -398,8 +404,8 @@ export const parseDslModuleExportBlock = (logicalText: string): DslModuleExportB
       diagnostics.push({ code: "module-export-target-invalid", message: "Module 内の宣言を指す参照が必要です。", span: targetSpan });
       continue;
     }
-    if (optionalMarkerSpan && (!bareDeclaration || layerKeywordSpan || shorthand || segments.segments.length !== 2)) {
-      diagnostics.push({ code: "module-export-target-invalid", message: "conditional export には静的 Group 内の point 参照が必要です。", span: targetSpan });
+    if (optionalMarkerSpan && (!bareDeclaration || layerKeywordSpan || shorthand || segments.segments.length < 2)) {
+      diagnostics.push({ code: "module-export-target-invalid", message: "conditional export には静的な名前空間内の point 参照が必要です。", span: targetSpan });
       continue;
     }
     const nameKey = moduleExportNameKey(name.name, layerKeywordSpan !== undefined);

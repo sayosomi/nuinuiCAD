@@ -11,7 +11,7 @@ import { checkCompiler, checkValues } from "./fixtures/issue1419/assertions";
 import { json } from "./fixtures/issue1419/model";
 import { campaign } from "./fixtures/issue-stage5/model";
 import { independentOracle, view } from "./fixtures/issue-stage5/oracles";
-import { canonicalRegressionSource } from "./canonicalRegressionSource";
+import { canonicalRegressionSource, projectDedicatedModuleExportSource } from "./canonicalRegressionSource";
 
 const initial = regenerateCanonicalFromModel(emptyDocument(), 1, true);
 // For E and D, method C repeats method A's source shape, branch/failure
@@ -76,7 +76,7 @@ for (const c of cases.filter(c => !ids || ids.includes(c.id))) it(c.id, async ()
   const p = c.program;
   expect(c.limits ? c.limits.map(l => ({ ...view(l.expected), instances: l.instances })) : view(p), c.id).toEqual(independentOracle(c));
   counts.compiler++;
-  const compiled = compileCanonicalText(initial, canonicalRegressionSource(p.source));
+  const compiled = compileCanonicalText(initial, projectDedicatedModuleExportSource(canonicalRegressionSource(p.source)));
   expect(compiled.status, c.id).toBe("valid"); expect(compiled.diagnostics).toEqual([]);
   const elements = compiled.doc.document.elements, fixture = { compiled, elements };
   const placements = c.limits ?? [{ placement: "full", through: undefined, expected: p, instances: [] }];

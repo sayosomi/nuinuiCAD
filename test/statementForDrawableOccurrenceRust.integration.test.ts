@@ -1,3 +1,4 @@
+import { projectCanvasLayerPresentation } from "../src/model/canvasLayerPresentation";
 import {
   analyzeMultiDocumentModuleSemantics, buildMultiDocumentImportGraph, documentIdFromHost,
   moduleDeclarationContributor, savedSourceFingerprintFromHost
@@ -1080,7 +1081,7 @@ describe("statement-for drawable occurrence targets through persistent Rust stdi
       ];
       const nested = [
         "nui 1", ...originalDefinition.slice(0, -5),
-        "  group Nested {", ...originalDefinition.slice(-5, -1).map(line => "  " + line), "  }", "}"
+        "  namespace Nested {", ...originalDefinition.slice(-5, -1).map(line => "  " + line), "  }", "}"
       ].join("\n");
       const nestedResult = compileFreshCanonicalText(nested, true).currentCompiled;
       expect(nestedResult.diagnostics).toEqual(expect.arrayContaining([
@@ -1180,13 +1181,13 @@ describe("statement-for drawable occurrence targets through persistent Rust stdi
         ...(type === "path" ? ["path A = from(source: ASegment)", "path Backup = from(source: BackupSegment)"] : []),
         `const spare: ${type} = Backup`,
         `const unavailable: ${type}? = none`,
-        "group Left {",
+        "namespace Left {",
         `  const entries: ${type}?[] = [unavailable, none, A]`,
         "  for item in entries {",
         `    const selected: ${type} = item ?? spare`,
         "    point LeftMark = offset(from: selected#end, dx: 0, dy: 0)",
         "  }", "}",
-        "group Right {",
+        "namespace Right {",
         `  const entries: ${type}?[] = [A, none]`,
         "  for item in entries {",
         `    const selected: ${type} = item ?? (if ((1 / 0) == 0) { spare } else { A })`,
@@ -1291,9 +1292,9 @@ describe("statement-for drawable occurrence targets through persistent Rust stdi
     it("retains separate source IDs for same-spelled optional collections", async () => {
       const fixture = fixtureFromSource([
         "nui 1", "point A = coordinate(x: 1, y: 2)", "point B = coordinate(x: 10, y: 20)",
-        "group Left {", "  const items: point?[] = [A, none]",
+        "namespace Left {", "  const items: point?[] = [A, none]",
         "  for item in items {", "    point LeftMark = coordinate(x: 43, y: 0)", "  }", "}",
-        "group Right {", "  const items: point?[] = [none, B, A]",
+        "namespace Right {", "  const items: point?[] = [none, B, A]",
         "  for item in items {", "    point RightMark = coordinate(x: 47, y: 0)", "  }", "}"
       ].join("\n"), true);
       expectCompiledWithoutErrors(fixture);
@@ -1480,14 +1481,72 @@ describe("statement-for drawable occurrence targets through persistent Rust stdi
   const nested = (instance: string | null, template: string, points: number[][]): ExpectedOccurrenceGroup =>
     [instance, template, points.map((xy, index) => [[0, index], xy])];
 
+  it("resolves distinct generated templates through arbitrary-depth namespace paths and absolute root",async()=>{
+    const source=["nui 1",
+      "namespace Front {","namespace Deep {","for i in range(min:0,max:1,step:1) {","line Seam=segment(start:(0,i),end:(10,i))","}","}","}",
+      "namespace Back {","namespace Deep {","for i in range(min:0,max:1,step:1) {","line Seam=segment(start:(50,i),end:(70,i))","}","}","}",
+      "point A=from(source: Front::Deep::Seam[1]#end)",
+      "point B=from(source: ::Back::Deep::Seam[0]#end)"
+    ].join("\n");
+    const fixture=fixtureFromSource(source,true);
+    const evaluated=await evaluateBoth(fixture);
+    for(const result of [evaluated.reference,evaluated.rust]){
+      expect(result.errors).toEqual([]);
+      expect(result.computedGeometry.get(elementNamed(fixture,"A").id)).toMatchObject({x:10,y:1});
+      expect(result.computedGeometry.get(elementNamed(fixture,"B").id)).toMatchObject({x:70,y:0});
+    }
+    for(const wrong of ["Front::Wrong::Seam[1]#end","Seam[1]#end","::Seam[1]#end"]){
+      expect(compileFreshCanonicalText(source.replace("Front::Deep::Seam[1]#end",wrong),true).status).toBe("fatal");
+    }
+  });
+
+  it("resolves indexed templates through the nearest lexical namespace and never sibling namespaces",async()=>{
+    const source=[
+      "nui 1",
+      "for i in range(min:0,max:1,step:1) {","point P=coordinate(x:i,y:0)","}",
+      "namespace Front {","for i in range(min:0,max:1,step:1) {","point P=coordinate(x:i+10,y:0)","}",
+      "namespace Deep {","point Inherited=from(source:P[1])","}","}",
+      "namespace Back {","for i in range(min:0,max:1,step:1) {","point P=coordinate(x:i+50,y:0)","}",
+      "point Local=from(source:P[0])","}",
+      "point Root=from(source:P[1])"
+    ].join("\n");
+    const fixture=fixtureFromSource(source,true);
+    const evaluated=await evaluateBoth(fixture);
+    for(const result of [evaluated.reference,evaluated.rust]){
+      expect(result.errors).toEqual([]);
+      expect(result.computedGeometry.get(elementNamed(fixture,"Inherited").id)).toMatchObject({x:11,y:0});
+      expect(result.computedGeometry.get(elementNamed(fixture,"Local").id)).toMatchObject({x:50,y:0});
+      expect(result.computedGeometry.get(elementNamed(fixture,"Root").id)).toMatchObject({x:1,y:0});
+    }
+    const sibling=["nui 1","namespace Front {","for i in range(min:0,max:1,step:1) {","point P=coordinate(x:i,y:0)","}","}",
+      "namespace Back {","point Q=from(source:P[0])","}"].join("\n");
+    expect(compileFreshCanonicalText(sibling,true).status).toBe("fatal");
+    const shadow=source.replace("namespace Deep {","namespace Deep {\npoint P=coordinate(x:100,y:0)");
+    expect(compileFreshCanonicalText(shadow,true).status).toBe("fatal");
+  });
+
+  it("uses the file absolute root inside Example instead of the local repeated template",async()=>{
+    const source=["nui 1","for i in range(min:0,max:1,step:1) {","point P=coordinate(x:i,y:0)","}",
+      "example {","for i in range(min:0,max:1,step:1) {","point P=coordinate(x:i+10,y:0)","}",
+      "point Local=from(source:P[1])","point Root=from(source: ::P[1])","}"].join("\n");
+    const fixture=fixtureFromSource(source,true);
+    const evaluated=await evaluateBoth(fixture);
+    for(const result of [evaluated.reference,evaluated.rust]){
+      expect(result.errors).toEqual([]);
+      expect(result.computedGeometry.get(elementNamed(fixture,"Local").id)).toMatchObject({x:11,y:0});
+      expect(result.computedGeometry.get(elementNamed(fixture,"Root").id)).toMatchObject({x:1,y:0});
+    }
+    expect(compileFreshCanonicalText(source.replace("for i in range(min:0,max:1,step:1) {\npoint P=coordinate(x:i+10,y:0)\n}",""),true).status).not.toBe("fatal");
+  });
+
   it.each(["range", "collection"] as const)(
     "admits %s statement-for drawables without changing occurrence identity when normally hidden",
     async (kind) => {
       const source = (hidden: boolean) => [
-        "nui 1",
+        "nui 1","layer Concealed",
         ...(kind === "collection" ? ["const Positions: number[] = [0, 1, 2]"] : []),
         kind === "range" ? "for i in range(min: 0, max: 2, step: 1) {" : "for i in Positions {",
-        `  point Mark = coordinate(x: i * 10, y: 0${hidden ? ", visible: false" : ""})`,
+        `  point Mark ${hidden?"in Concealed ":""}= coordinate(x: i * 10, y: 0)`,
         "}",
         "line Reader = segment(start: Mark[0], end: Mark[2])",
       ].join("\n");
@@ -1526,14 +1585,16 @@ describe("statement-for drawable occurrence targets through persistent Rust stdi
         const ids = points.map(({row}) => row.generatedElementId);
         expect(new Set(ids).size).toBe(3);
         const shown = { elements: visible.elements, evaluation: live, showCanvasPoints: true };
-        const suppressed = { elements: hidden.elements, evaluation: concealed, showCanvasPoints: true };
+        const layerView=projectCanvasLayerPresentation({compiledDocument:hidden.compiled.doc,elements:hidden.elements,evaluation:concealed});
+        const layerId=layerView.layers.find(row=>row.name==="Concealed")!.id;
+        const suppressed = { elements: hidden.elements, evaluation: concealed, showCanvasPoints: true,canvasLayerPresentation:{...layerView,hiddenLayerIds:new Set([layerId])} };
         const hits = (input: typeof shown) => canvasGeneratedSelectionEligibility(
           input, indexGeneratedCanvasSelection({ ...input, frame: {} })
         );
         expect(canvasPresentationEligibleElementIds(shown).has(template)).toBe(false);
         expect(canvasPresentationEligibleElementIds(suppressed).has(template)).toBe(false);
         expect(ids.filter(id => livePayload.effectiveVisibleElementIds.includes(id))).toEqual(ids);
-        expect(ids.filter(id => concealedPayload.effectiveVisibleElementIds.includes(id))).toEqual([]);
+        expect(ids.filter(id => concealedPayload.effectiveVisibleElementIds.includes(id))).toEqual(ids);
         expect([...hits(shown).values()].map(hit => [hit.generatedElementId, hit.ordinal])).toEqual(
           ids.map((id, ordinal) => [id, ordinal])
         );

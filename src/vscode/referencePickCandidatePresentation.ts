@@ -108,10 +108,14 @@ type BrowseCandidateNode = BrowseCandidateBranch | BrowseCandidateLeaf;
 
 export const referencePickBrowseTree = (
   hits: readonly ReferencePickCandidateMenuHit[],
-  stagedAuthoredMembers?: true
+  stagedAuthoredMembers?: true,
+  groupLexicalScopes = true
 ): BrowseCandidateBranch[] => {
-  const roots = new Map<string, BrowseCandidateBranch & { candidateElementId: ElementId }>();
+  const roots = new Map<string, BrowseCandidateBranch & { candidateElementId: ElementId;scoped?:true }>();
   const branches = new Map<string, BrowseCandidateBranch>();
+  const treeRoots: BrowseCandidateBranch[] = [];
+  const scopeBranches = new Map<string,BrowseCandidateBranch>();
+  const rootCollections = new Map<BrowseCandidateNode[],Array<BrowseCandidateBranch & {candidateElementId:ElementId; scoped?:true}>>();
   const occurrencesByDrawable = new Set(hits.filter(({ option }) => option.reference.occurrenceIndex !== undefined)
     .map(({ candidateElementId, option }) => JSON.stringify([candidateElementId, option.reference.base])));
 
@@ -122,16 +126,31 @@ export const referencePickBrowseTree = (
     const rootId = JSON.stringify([candidateElementId, referencePickReferenceKey(rootReference)]);
     let root = roots.get(rootId);
     if (!root) {
+      const presentation=groupLexicalScopes?option.presentationPath:undefined;
+      let siblings:BrowseCandidateNode[]=treeRoots;
+      let parentId:string|null=null;
+      for(const scope of presentation?.scopes??[]){
+        const id:string=JSON.stringify(["source-scope",parentId,scope.id]);
+        let branch=scopeBranches.get(id);
+        if(!branch){branch={id,kind:"branch",label:scope.label,children:[]};scopeBranches.set(id,branch);siblings.push(branch);}
+        siblings=branch.children;
+        parentId=id;
+      }
       root = {
         id: rootId,
         kind: "branch",
         candidateElementId,
-        label: referencePickAuthoredText(rootReference, undefined, stagedAuthoredMembers),
+        label: presentation ? presentation.name+(occurrenceIndex===undefined?"":`[${occurrenceIndex}]`)
+          : referencePickAuthoredText(rootReference, undefined, stagedAuthoredMembers),
+        ...(presentation ? {scoped:true as const,...(presentation.occurrenceLabel?{drawableLabel:presentation.occurrenceLabel}:{})} : {}),
         explanation: occurrenceIndex !== undefined ? "individualOccurrence"
           : occurrencesByDrawable.has(JSON.stringify([candidateElementId, base])) ? "allOccurrences" : "sourceGeometry",
         children: []
       };
       roots.set(rootId, root);
+      siblings.push(root);
+      const collection=rootCollections.get(siblings)??[];
+      collection.push(root);rootCollections.set(siblings,collection);
     }
     const optionKey = referencePickCandidateOptionKey(option);
     if (option.kind !== "numericProperty") {
@@ -174,14 +193,25 @@ export const referencePickBrowseTree = (
     }
   }
 
-  const labelCounts = new Map<string, number>();
-  for (const { label } of roots.values()) {
-    labelCounts.set(label, (labelCounts.get(label) ?? 0) + 1);
+  for(const collection of rootCollections.values()){
+    const labelCounts=new Map<string,number>();
+    const labelRanks=new Map<string,number>();
+    const detailCounts=new Map<string,number>();
+    for(const {label,drawableLabel} of collection){
+      labelCounts.set(label,(labelCounts.get(label)??0)+1);
+      const key=JSON.stringify([label,drawableLabel??""]);
+      detailCounts.set(key,(detailCounts.get(key)??0)+1);
+    }
+    for(const root of collection){
+      if((labelCounts.get(root.label)??0)<=1)continue;
+      if(!root.scoped){root.drawableLabel=root.candidateElementId;continue;}
+      const rank=(labelRanks.get(root.label)??0)+1;labelRanks.set(root.label,rank);
+      const key=JSON.stringify([root.label,root.drawableLabel??""]);
+      if(!root.drawableLabel)root.drawableLabel=`#${rank}`;
+      else if((detailCounts.get(key)??0)>1)root.drawableLabel+=` · #${rank}`;
+    }
   }
-  for (const root of roots.values()) {
-    if ((labelCounts.get(root.label) ?? 0) > 1) root.drawableLabel = root.candidateElementId;
-  }
-  return [...roots.values()];
+  return treeRoots;
 };
 
 export type ReferencePickBrowseRow = {

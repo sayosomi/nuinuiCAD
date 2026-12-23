@@ -153,7 +153,7 @@ export type CadDocumentState = {
   replaceDocument: (document: DslDocumentData, filePath: string | null) => void;
   replaceTextDocument: (
     sourceText: string,
-    options: { currentFilePath: string | null; dirtySinceSave: boolean; stagedRootScalarReferenceRoles?: true }
+    options: { currentFilePath: string | null; dirtySinceSave: boolean; stagedRootScalarReferenceRoles?: true; namespaceTransition?: true }
   ) => void;
   markDocumentSaved: (filePath: string, savedSourceText: string) => void;
   recordCanvasSelection: (previousSelection: SelectionSnapshot) => void;
@@ -191,6 +191,7 @@ const documentOf = (state: DocumentCompatibilityView): DslDocumentData => ({
   sourceDefaultLayerVisibilityLiteral: state.doc.document.sourceDefaultLayerVisibilityLiteral,
   sourceLayerMembershipsBySourceStatementId: state.doc.document.sourceLayerMembershipsBySourceStatementId,
   sourceLayerMembershipsByElementId: state.doc.document.sourceLayerMembershipsByElementId,
+  requiresAuthoredSource: state.doc.document.requiresAuthoredSource,
   ...(state.doc.document.sourceStylePlacements ? { sourceStylePlacements: state.doc.document.sourceStylePlacements } : {}),
   layouts: state.layouts,
   printOutputs: state.printOutputs,
@@ -354,6 +355,7 @@ const documentFromChange = (
     sourceDefaultLayerVisibilityLiteral: before.sourceDefaultLayerVisibilityLiteral,
     sourceLayerMembershipsBySourceStatementId: before.sourceLayerMembershipsBySourceStatementId,
     sourceLayerMembershipsByElementId: before.sourceLayerMembershipsByElementId,
+    requiresAuthoredSource: before.requiresAuthoredSource,
     layouts: change.layouts ?? before.layouts,
     printOutputs: change.printOutputs ?? before.printOutputs,
     svgOutputs: change.svgOutputs ?? before.svgOutputs,
@@ -374,10 +376,10 @@ const modelCommit = (
   let current = state;
   let rebased = false;
   if (!compatibilityViewMatchesDoc(state)) {
-    if (state.doc.moduleMaterialization) {
-      console.error("[canonicalDocument] Module runtime view is not source-compatible; refusing model rebase.");
+    if (state.doc.moduleMaterialization || state.doc.document.requiresAuthoredSource) {
+      console.error("[canonicalDocument] Authored runtime view is not source-compatible; refusing model rebase.");
       useCadUiStore.getState().clearPickMode();
-      useCadUiStore.getState().setCommandErrorMessage("Module文書のsourceとruntimeが同期していないため操作を適用できません。");
+      useCadUiStore.getState().setCommandErrorMessage("Sourceとruntimeが同期していないため操作を適用できません。");
       return { state: clearedPreviewState(), result: { status: "rejected", reason: "invalid-change" } };
     }
     // Legacy tests && transitional facade callers may seed the derived view directly.
@@ -428,10 +430,10 @@ const modelCommit = (
   let updateKind: SourceUpdate["kind"] = "model-patch";
   let splices: readonly LineSplice[] = [];
   if (result.status === "failed") {
-    if (current.doc.moduleMaterialization) {
-      console.error(`[canonicalDocument] Module source patchを適用できないため変更を破棄します: ${result.reason}`);
+    if (current.doc.moduleMaterialization || current.doc.document.requiresAuthoredSource) {
+      console.error(`[canonicalDocument] Authored source patchを適用できないため変更を破棄します: ${result.reason}`);
       useCadUiStore.getState().clearPickMode();
-      useCadUiStore.getState().setCommandErrorMessage("Module文書のsourceを安全に更新できないため操作を適用できません。");
+      useCadUiStore.getState().setCommandErrorMessage("Sourceを安全に更新できないため操作を適用できません。");
       return { state: clearedPreviewState(), result: { status: "rejected", reason: "invalid-change" } };
     }
     updateKind = "reset";
@@ -451,7 +453,7 @@ const modelCommit = (
     splices = result.splices;
   }
 
-  if (shadowAssertEnabled && !current.doc.moduleMaterialization) {
+  if (shadowAssertEnabled && !current.doc.moduleMaterialization && !current.doc.document.requiresAuthoredSource) {
     if (!assertShadowEquivalent(afterDocument, value.doc.document, current.doc.majorVersion)) {
       updateKind = "reset";
       try {
@@ -859,7 +861,7 @@ export const useCadDocumentStore = create<CadDocumentState>((set, get) => ({
       selectionAnchorElementId: null
     };
     set((state) => {
-      const compiled = compileFreshCanonicalText(sourceText, options.stagedRootScalarReferenceRoles);
+      const compiled = compileFreshCanonicalText(sourceText, options.stagedRootScalarReferenceRoles, options.namespaceTransition);
       selectionElements = compiled.doc.document.elements;
       return {
         ...canonicalFields(compiled),
@@ -936,7 +938,7 @@ export const useCadDocumentStore = create<CadDocumentState>((set, get) => ({
     set((state) => {
       const adjacent = direction === "undo" ? state.past.at(-1) : state.future[0];
       if (options?.requireReset || !adjacent || adjacent.text !== sourceText) {
-        const authoritative = compileFreshCanonicalText(sourceText);
+        const authoritative = compileFreshCanonicalText(sourceText, state.currentCompiled.stagedRootScalarReferenceRoles, state.currentCompiled.namespaceTransition);
         selectionResult.value = {
           elements: authoritative.doc.document.elements,
           selection: {

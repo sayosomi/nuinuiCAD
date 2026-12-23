@@ -11,7 +11,9 @@ import {
   type PickModeDraftEntry
 } from "../model/pickModeSession";
 import { sourceReferenceText } from "../model/moduleSemanticCandidateBoundary";
-import { pointAnchorName } from "./commandLineProgress";
+import { canvasIdentityOwnerPathsFor } from "../model/referencePickPresentationPath";
+import { useMemo } from "react";
+import { pointAnchorName, canvasProgressElementName } from "./commandLineProgress";
 import { CanvasModeStatus } from "./CanvasModeStatus";
 
 export type PickModeStatusOrderedDraftEntry = {
@@ -60,6 +62,8 @@ export const PickModeStatusView = ({ model }: { model: PickModeStatusModel }) =>
 
 export const PickModeStatus = () => {
   const elements = useCadDocumentStore(effectiveElements);
+  const compiled=useCadDocumentStore(state=>state.currentCompiled);
+  const owners=useMemo(()=>canvasIdentityOwnerPathsFor(compiled),[compiled]);
   const pointTarget = useCadUiStore((state) => state.activePointPickTarget);
   const numericTarget = useCadUiStore((state) => state.activeNumericReferencePickTarget);
   const lineTarget = useCadUiStore((state) => state.activeLinePickTarget);
@@ -88,10 +92,10 @@ export const PickModeStatus = () => {
   const draft = pickModeSession?.draft ?? [];
   const selectedLineNames = draft
     .filter((entry): entry is Extract<typeof draft[number], { kind: "line" }> => entry.kind === "line")
-    .map((entry) => elements.find((candidate) => candidate.id === entry.lineId)?.name ?? entry.lineId);
+    .map((entry) => sourceReferenceText(entry.sourceReference ?? null) ?? canvasProgressElementName(entry.lineId,elements,owners));
   const selectedPointNames = draft
     .filter((entry): entry is Extract<typeof draft[number], { kind: "point" }> => entry.kind === "point")
-    .map((entry) => pointAnchorName(entry.anchor, elements));
+    .map((entry) => sourceReferenceText(entry.sourceReference ?? null) ?? pointAnchorName(entry.anchor, elements, owners));
   const singlePointEntry = !isPointList
     ? draft.find((entry): entry is Extract<PickModeDraftEntry, { kind: "point" }> => entry.kind === "point")
     : undefined;
@@ -102,11 +106,11 @@ export const PickModeStatus = () => {
     ? draft.find((entry): entry is Extract<PickModeDraftEntry, { kind: "numeric-reference" }> => entry.kind === "numeric-reference")
     : undefined;
   const pointDraftLabel = singlePointEntry
-    ? sourceReferenceText(singlePointEntry.sourceReference ?? null) ?? pointAnchorName(singlePointEntry.anchor, elements)
+    ? sourceReferenceText(singlePointEntry.sourceReference ?? null) ?? pointAnchorName(singlePointEntry.anchor, elements, owners)
     : null;
   const lineDraftLabel = singleLineEntry
     ? sourceReferenceText(singleLineEntry.sourceReference ?? null) ??
-      (elements.find((candidate) => candidate.id === singleLineEntry.lineId)?.name ?? singleLineEntry.lineId)
+      canvasProgressElementName(singleLineEntry.lineId,elements,owners)
     : null;
   const selectedCount = selectedLineNames.length;
   const selectedPointCount = selectedPointNames.length;
@@ -139,7 +143,7 @@ export const PickModeStatus = () => {
             .filter((entry): entry is Extract<typeof draft[number], { kind: "line" }> => entry.kind === "line")
             .map((entry) => ({
               key: entry.key,
-              label: elements.find((candidate) => candidate.id === entry.lineId)?.name ?? entry.lineId
+              label: sourceReferenceText(entry.sourceReference ?? null) ?? canvasProgressElementName(entry.lineId,elements,owners)
             })),
           count: selectedCount,
           onMove: moveDraftEntry,
@@ -147,7 +151,7 @@ export const PickModeStatus = () => {
         } : isPointList ? {
           entries: draft
             .filter((entry): entry is Extract<typeof draft[number], { kind: "point" }> => entry.kind === "point")
-            .map((entry) => ({ key: entry.key, label: pointAnchorName(entry.anchor, elements) })),
+            .map((entry) => ({ key: entry.key, label: sourceReferenceText(entry.sourceReference ?? null) ?? pointAnchorName(entry.anchor, elements, owners) })),
           count: selectedPointCount,
           onMove: moveDraftEntry,
           onRemove: removeDraftEntry

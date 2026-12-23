@@ -136,7 +136,7 @@ describe("VS Code native nui definition provider", () => {
       "nui 1", "style Outline {", "  width: 2px,", "}", "layer Outline",
       "line Outline[Outline] in Outline = segment(start: (0, 0), end: (30, 0))",
       "line Copy = segment(start: Outline#start, end: (0, 10))",
-      "group Detail {", "  layer Outline", "}",
+      "namespace Detail {", "  layer Outline", "}",
       "layout L {", "}", "svg Preview(layout: L, layers: [Detail::Outline, ::Outline])"
     ];
     const source = lines.join("\r\n");
@@ -144,7 +144,7 @@ describe("VS Code native nui definition provider", () => {
       [5, "line Outline[", 1, "style ", "Outline"],
       [5, "line Outline[Outline] in ", 4, "layer ", "Outline"],
       [6, "line Copy = segment(start: ", 5, "line ", "Outline"],
-      [12, "svg Preview(layout: L, layers: [", 7, "group ", "Detail"],
+      [12, "svg Preview(layout: L, layers: [", 7, "namespace ", "Detail"],
       [12, "svg Preview(layout: L, layers: [Detail::", 8, "  layer ", "Outline"],
       [12, "svg Preview(layout: L, layers: [Detail::Outline, ::", 4, "layer ", "Outline"]
     ] as const) {
@@ -199,7 +199,7 @@ describe("VS Code native nui definition provider", () => {
     const source = [
       "nui 1", "// 🧵", "style Ink {", "  width: 1px,", "}",
       "module Shape() {", "  point Origin = coordinate(x: 1, y: 0)", "}",
-      "group Front[Ink] {", "  style Ink {", "    width: 2px,", "  }",
+      "namespace Front {", "  style Ink {", "    width: 2px,", "  }",
       "  instance Use[Ink] = Shape()", "}"
     ].join("\r\n");
     const start = "  instance Use[".length;
@@ -212,14 +212,14 @@ describe("VS Code native nui definition provider", () => {
   it("projects the selected qualified segment through the native definition provider", () => {
     const source = [
       "nui 1",
-      "group front {",
+      "namespace front {",
       "  line edge = segment(start: (0, 0), end: (10, 0))",
       "}",
       "const length: number = ::front::edge#length"
     ].join("\r\n");
     const start = "const length: number = ::".length;
     const expected = [
-      { from: start, name: "front", targetLine: 1, targetColumn: "group ".length },
+      { from: start, name: "front", targetLine: 1, targetColumn: "namespace ".length },
       { from: start + "front::".length, name: "edge", targetLine: 2, targetColumn: "  line ".length }
     ];
     for (const { from, name, targetLine, targetColumn } of expected) {
@@ -315,7 +315,7 @@ describe("VS Code native nui definition provider", () => {
     const source = [
       "nui 1",
       "const value: number = 1",
-      "group Inner {",
+      "namespace Inner {",
       "  const value: number = 2",
       "  const result: number = value",
       "}"
@@ -358,7 +358,7 @@ describe("VS Code native nui definition provider", () => {
   it("routes a non-public group/extract property reference through the single-document session query", async () => {
     const source = [
       "nui 1",
-      "group face {",
+      "namespace face {",
       "  line original = segment(start: (0,0), end: (80,0))",
       "  extract Extract(source: original, parts: [side_line: start..end])",
       "}",
@@ -444,10 +444,10 @@ describe("VS Code native nui definition provider", () => {
 
     const ambiguous = [
       "nui 1",
-      "group One {",
+      "namespace One {",
       "  point Same = coordinate(x: 0, y: 0)",
       "}",
-      "group Two {",
+      "namespace Two {",
       "  point Same = coordinate(x: 1, y: 0)",
       "}",
       "point Use = offset(from: Same, dx: 1, dy: 0)"
@@ -603,10 +603,10 @@ describe("VS Code native nui definition provider", () => {
       "  line 縫い目 = segment(start: (0, 0), end: (3, 4))",
       "  line Stitch in 縫い目 = segment(start: (0, 0), end: (1, 2))",
       "  export { layer seam: layer 縫い目, edge: 縫い目 } // retained", "}",
-      "group Pieces {", "  instance A = Piece()", "  instance B = Piece()", "}",
-      "layout L {", "  place Pieces(at: (10, 10))", "}",
+      "namespace Pieces {", "  instance A = Piece()", "  instance B = Piece()", "}",
+      "layout L {", "  place PiecesPrint(at: (10, 10))", "}",
       "svg One(layout: L, layers: [Pieces::A.seam])",
-      "svg Two(layout: L, layers: [Pieces::B.seam])"
+      "svg Two(layout: L, layers: [Pieces::B.seam])","group PiecesPrint=Pieces::*"
     ];
     const source = lines.join("\r\n");
     const use = lines[15]!.indexOf(".seam") + 1;

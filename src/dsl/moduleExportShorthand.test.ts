@@ -87,9 +87,9 @@ it("#2393 renames a Layer's backing through shorthand, preserving an equal ordin
     "  line Outline = segment(start: (0,0), end: (20,0))",
     "  line Stitch in Outline = segment(start: (0,5), end: (20,5))",
     "  export { Outline, layer Outline } // keep", "}",
-    "group Placed {", "  instance A = Piece()", "}",
+    "namespace Placed {", "  instance A = Piece()", "}",
     "const Ordinary: number = Placed::A.Outline#length",
-    "layout L {", "  place Placed(at:(0,0))", "}",
+    "group PlacedGeometry=Placed::*", "layout L {", "  place PlacedGeometry(at:(0,0))", "}",
     "svg SA(layout:L,layers:[Placed::A.Outline],margin:0)"
   ].join("\n");
   const context = contextFor(text);
@@ -138,10 +138,10 @@ it.each([false, true].flatMap(imported => (["shorthand", "explicit", "alias", "r
   const selectors = [`Left::A.${publicLayer}`, `Right::B.${publicLayer}`, `Left::A.${publicLayer}, Right::B.${publicLayer}`];
   const text = [
     "nui 1", imported ? 'import "./piece.nui" as p' : definition,
-    "group Left {", "  instance A = " + callee, "}",
-    "group Right {", "  instance B = " + callee, "}",
+    "namespace Left {", "  instance A = " + callee, "}",
+    "namespace Right {", "  instance B = " + callee, "}",
     "point Probe = coordinate(x: Left::A.Outline#length, y: Right::B.Bright)",
-    "layout L {", "  place Left(at:(10,10))", "  place Right(at:(260,40))", "}",
+    "group LeftGeometry=Left::*", "group RightGeometry=Right::*", "layout L {", "  place LeftGeometry(at:(10,10))", "  place RightGeometry(at:(260,40))", "}",
     ...selectors.map((s, i) => `svg SVG${i}(layout:L,layers:[${s}],margin:0)`),
     ...selectors.map((s, i) => `print PDF${i}(layout:L,layers:[${s}],paper:a4,orientation:portrait,overlap:10)`)
   ].join("\n");

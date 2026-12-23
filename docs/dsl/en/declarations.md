@@ -90,13 +90,12 @@ independent. Changes to original construction parameters reevaluate the parts.
 Part names are local to the extract namespace, including inside Modules and
 loops. A head may use `[Style]`, `in layer`, `enabled`, and `visible`; each part
 may use `[Style]` and `in layer` before `:`. Style properties cascade from
-group to head to part. Source Style/visibility/layer are not inherited. Layer
+head to part. Source Style and Layer are not inherited. Layer
 precedence is part, head, then built-in `default`.
 
 One invalid boundary retains a part-specific diagnostic and healthy siblings.
 An export checks the selected dependency closure, so an invalid unselected part
-does not block an unrelated healthy layer or placement. Layout group placement
-uses each part's actual enclosing group; the source can be placed separately.
+does not block an unrelated healthy layer or placement. Layout explicitly selects parts or their namespace wildcard; the source can be placed separately.
 
 In Source, write Extract declarations directly or use VS Code's built-in
 **Insert Snippet** command with a snippet that you configure in your profile
@@ -109,7 +108,7 @@ Save/reopen preserves the authored text.
 
 ## Unassigned geometry references
 
-In an ordinary drawing declaration at file scope or inside a Group, use
+In an ordinary drawing declaration at file scope or inside a namespace, use
 `<?>` as the complete value of a named argument that takes one geometry
 reference (a point, line, path, or endpoint). For example,
 `point Cross = intersection(line1: <?>, line2: <?>)` leaves both arguments
@@ -132,7 +131,7 @@ it can occupy the `point` field of a `knot` while its numeric fields remain
 ordinary values. Reference Pick from a marker replaces only that item or field,
 not the whole list. In a `transformCopy` declaration, a marker can
 stand for `startPoint`, `endPoint`, or the value of a named part, not the
-part's name. This works in ordinary Groups and in a Module body (also in
+part's name. This works in namespaces and in a Module body (also in
 Groups inside it) when the current Source proves one direct same-file Example
 instance for that Module. The copy's generated parts and their consumers wait
 until all marked references have been filled. Other eligible geometry remains in
@@ -164,14 +163,14 @@ must be an endpoint of a different eligible segment. After one endpoint is
 chosen, the other pick excludes both endpoints of that same segment, not
 endpoints of other segments that happen to overlap.
 
-A single `extend` also supports markers inside an ordinary Group. The
+A single `extend` also supports markers inside a namespace. The
 segment and destination point must both belong directly to that same
-Group. References outside it can still be affected by the operation once
-it is complete. A Group in a single ordinary `example` supports the same pick
+Group. References outside the namespace can still be affected by the operation once
+it is complete. A namespace in an `example` supports the same pick
 constraints. The Example remains excluded from formal output.
 
 A direct numeric declaration such as `const Turn: number = angle(<?>, B)`
-can leave either point argument unassigned in a file or ordinary Group.
+can leave either point argument unassigned in a file or namespace.
 Pick a named point in either order. The unfinished declaration and its
 dependent geometry are held back; an independent drawing can still be edited.
 At the file root an independent Text label's `${<?>#length}` receiver and
@@ -506,13 +505,9 @@ const side: choice(left, right) = @right
 <!-- dsl-example: compile-success -->
 ```nui
 nui 1
-const showGuide: boolean = false
-layer Guide(visible: showGuide)
-layer default(visible: true)
+layer Guide
 line Edge in Guide = segment(start: (0, 0), end: (20, 0))
 ```
 
-A Layer is visible by default. Use a Boolean literal or a resolved Boolean
-reference to set its visibility. Only the document root can configure the
-built-in `default` Layer. This setting changes the Canvas, not formal output.
-When a Canvas control edits a shared Boolean, all its Source consumers update.
+Use the Layers panel to show or hide Guide on the Canvas. The view change
+does not affect evaluation, Source or formal output.

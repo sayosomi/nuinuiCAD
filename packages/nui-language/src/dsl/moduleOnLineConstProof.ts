@@ -1,3 +1,4 @@
+import { staticSourceOwnerForStatement } from "./sourceLexicalNamespaceIndex";
 import type { LastGoodDslDocument } from "../document/canonicalDocument";
 import { geometryValueOccurrenceKey } from "../model/geometryValueOccurrence";
 import type { TypedDependencyEndpoint } from "../scalars/typedDependencyGraph";
@@ -13,7 +14,8 @@ export const proveModuleOnLineConstBindings = (
   before: LastGoodDslDocument, after: LastGoodDslDocument, edit: GeometryConstConversionHeader
 ) => {
   const source = before.statements[edit.statementIndex];
-  const ownerIndex = source?.enclosing?.statementIndex;
+  const ownerProof = before.sourceLexicalNamespace && staticSourceOwnerForStatement(before.sourceLexicalNamespace,edit.statementIndex);
+  const ownerIndex = ownerProof?.boundary.kind === "module" ? ownerProof.boundary.openingStatementIndex ?? undefined : undefined;
   if (edit.construction !== "onLine" || source?.kind !== "element" || ownerIndex === undefined ||
       before.statements[ownerIndex]?.kind !== "moduleDefinition" || source.layerReference ||
       source.modifierNames?.length || !before.moduleRuntimeContext) return null;
@@ -100,12 +102,8 @@ export const proveModuleOnLineConstBindings = (
   const staticInstance = (index: number) => {
     const authored = before.statements[index];
     if (authored?.kind !== "moduleInstance") return false;
-    let next = authored.enclosing?.statementIndex;
-    while (next !== undefined) {
-      const enclosing = before.statements[next];
-      if (enclosing?.kind !== "group" && enclosing?.kind !== "example") return false;
-      next = enclosing.enclosing?.statementIndex;
-    }
+    const owner = before.sourceLexicalNamespace && staticSourceOwnerForStatement(before.sourceLexicalNamespace,index);
+    if (!owner || owner.boundary.kind === "module") return false;
     return true;
   };
   const pairs: { drawableId: string; valueKey: string }[] = [];

@@ -1,4 +1,4 @@
-import { formatDslReferencePath, sourceModuleBodyGeometryScope, resolveSourceLexicalPath, lexicalReferencePathToDeclaration } from "@nuinuicad/nui-language";
+import { formatDslReferencePath, sourceModuleBodyGeometryScope, resolveSourceLexicalPath, lexicalReferencePathToDeclaration, staticSourceOwnerForStatement } from "@nuinuicad/nui-language";
 import type { CompiledDslDocument, DslReferencePickTarget, DslReferencePickSourceAnchor } from "@nuinuicad/nui-language";
 import type { ModuleOrigin, ModuleMaterialization } from "@nuinuicad/nui-language";
 import type { ElementId } from "../types/geometry";
@@ -39,6 +39,10 @@ export const shadowedModuleLinePickScope = (
       span.segments.length !== 1 || span.segments[0]?.from !== range.from || span.segments[0]?.to !== range.to) return null;
   const scope = namespace.scopeIndex.scopes.get(sourceAnchor.scopeId);
   const owner = sourceModuleBodyGeometryScope(namespace, sourceAnchor.statementIndex);
+  if (compiled.namespaceTransition) {
+    const staticOwner = staticSourceOwnerForStatement(namespace, sourceAnchor.statementIndex);
+    return owner?.staticUse && staticOwner?.boundary.id === owner.scopeId && staticOwner.scopes.length > 0 ? owner.scopeId : null;
+  }
   return owner?.staticUse && scope?.kind === "group" && scope.parentId === owner.scopeId ? owner.scopeId : null;
 };
 

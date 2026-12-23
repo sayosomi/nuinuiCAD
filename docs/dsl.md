@@ -21,7 +21,7 @@ Ordinary references use bare names. Use `::` for lexical namespaces,
 `.` for public Module exports, named generated parts, record fields and
 collection members, and `#` for geometry attributes. For example,
 `Pattern::Sleeve.edge#length` selects the length of the public edge of a
-Module instance inside a Group. Optional member and geometry reads use
+Module instance inside a namespace. Optional member and geometry reads use
 `?.` and `?#` respectively. Generated drawable occurrences use an explicit
 zero-based suffix such as `Mark[1]` or `Mark[i]`.
 Within a range body, `line Copy = from(source: Mark)` can read a line
@@ -35,7 +35,7 @@ as a point boundary. Bare `start` and `end` refer to the extracted source.
 Choice values use
 `@option`; their names remain unprefixed in `choice(...)` declarations.
 
-A direct record constructor in the file or a single static Group can read a
+A direct record constructor in the file or a static namespace can read a
 public Module string const: `const Colors: ColorSet = ColorSet(ink: Palette.Tone)`.
 Here `ink` is a required `string` field and `Tone` must be a
 public non-optional `string` const of the preceding instance, including a
@@ -112,76 +112,42 @@ that Layer on instance `A` only. It does not select another instance or
 an outer Layer with the same name. The slot is not an ordinary value or
 drawable export.
 
-`layer NAME` declares a source layer at the document root or inside a
-`group`, Module, or `example` body. It has no block. Drawables may select one layer
-with `in NAME` after an optional `[Style]` selector and before `=`. A group may
-select an inherited layer in its header after an optional `[Style]` selector.
-A Module instance may select a caller-side Layer after its optional gates and
-before `=`:
+`namespace NAME { ... }` divides lexical names without creating a runtime
+container. Use `group Piece = Namespace::*` to select all drawables recursively
+(including concrete Module instance geometry), or `group Guides = [A, B]` for
+explicit members. A Group can compose other groups and does not create names.
+
+`layer NAME` declares a Layer; `in NAME` directly assigns it to a drawable.
+`apply` assigns a Layer and/or Style to a Group selection.
 
 <!-- dsl-example: compile-success -->
 ```nui
 nui 1
 layer seam_layer
-layer outline_layer
-
-group Notch in seam_layer {
+style Guide {
+  width: 2px,
+}
+namespace Notch {
   line center = segment(start: (0, 0), end: (0, 8))
-  line side in outline_layer = segment(start: (0, 8), end: (5, 0))
-
-  group Inner {
+  namespace Inner {
     line helper = segment(start: (0, 0), end: (5, 0))
   }
 }
-
-module Sleeve() {
-  line center = segment(start: (0, 0), end: (0, 8))
-  line side = segment(start: (0, 8), end: (5, 0))
-  export { center, side }
-}
-instance SleevePiece(enabled: true, visible: true) in outline_layer = Sleeve()
+group NotchGeometry = Notch::*
+apply NotchGeometry(layer: seam_layer, style: Guide)
 ```
 
-The Group's `center` and `helper` inherit `seam_layer`; its `side` keeps
-`outline_layer`. `SleevePiece` assigns its concrete Module-body drawables to
-`outline_layer` without caller-side `from(...)` declarations. Nested groups
-inherit the nearest explicitly assigned ancestor Group. Effective membership
-uses this precedence: a drawable's own explicit `in NAME` (including
-`in default`), the nearest explicitly assigned Module instance, the nearest
-explicitly assigned ancestor Group, then built-in `default`. An instance
-assignment overrides even a more deeply nested Group assignment. An
-unannotated root drawable belongs to `default`. `extract` keeps its existing
-precedence: explicit part layer, then explicit extract-head layer, then
-instance ancestry, then Group ancestry. An unannotated Group or Module instance
-forwards the nearest applicable assignment. Existing Group and instance gates
-and Styles continue to work with the `in` clause.
+At each application level, later specified attributes win, while unspecified
+Style properties remain unchanged. Caller-side apply follows the Module
+definition and targets only the selected concrete instance. Namespaces never
+inherit Layer or Style attributes. The Layers panel changes view visibility,
+not Source or formal output. `enabled` and `visible` Source attributes are
+retired. A singular immutable point/line/path const may have Source-only
+Style and Layer metadata without adding a drawable or transferring attributes
+to its consumers.
 
-Style and layer membership are independent. `in default` is valid; the built-in
-Layer cannot be declared as bare `layer default`. At document root,
-`layer default(visible: false)` is a visibility setting, not a declaration. Layer names resolve to declaration
-identities in their Layer namespace, including forward declarations. Module
-bodies do not capture outer layer declarations. An instance's `in NAME` is
-resolved in the caller's Layer namespace and changes descendant
-presentation membership only. An explicitly assigned Module-body drawable
-retains its definition-local Layer identity, even when the caller has a
-different Layer with the same name. Repeated instances retain separate runtime
-drawable and geometry identities. A singular `point`, `line`, or `path` const
-may carry a Source-only `in NAME` clause after its type. This does not make the
-const drawable or assign it runtime Layer membership. A drawable using
-the value has its own membership. An exported drawable remains a drawable
-and can be referenced through the instance.
-A singular geometry const can also retain a Source-only Style list between
-its type and optional Layer: `const Anchor: point[Guide, Accent] in Ink = ...`.
-Its ordered selectors resolve in the ordinary Style namespace. They neither
-paint the const nor affect its consumers, evaluation, Canvas, or output.
-Array, optional, and non-geometry const types do not accept this list.
-Layer membership does not change geometry evaluation or Module argument binding.
-`layer NAME(visible: false)` or a resolved Boolean reference controls only its
-Canvas visibility default. Canvas toggles affect display in the current panel
-only; they do not modify Source, shared Booleans, or Module arguments. To change
-the default, edit the declaration in Source. Print and SVG use resolved
-Layer identities independently of this display setting. A qualified output selector such
-as `Detail::Outline` traverses an ordinary Group and selects its Layer.
+`place` selects a declared Group or a Module instance. Its origin is an
+independent point reference, not a required member of that selection.
 
 The parser spelling is generated from the parser keyword table:
 
@@ -232,22 +198,13 @@ line Outline[Outline] in Outline = segment(start: (0, 0), end: (30, 0))
 line Copy = segment(start: Outline#start, end: (0, -10))
 ```
 
-## Explicit Module-body geometry references
+## Definition-root references
 
-Inside a Module, `module::Name` selects the ordinary drawable declared
-directly in that defining Module. For a point, use
-`instance top = Small(base: module::top)` inside a Group to avoid selecting
-the same-name instance. To publish it, write `export { top: module::top }`;
-outside the Module the reference is still `face.top`. The bare name and
-the file-root notation `::top` keep their existing meanings. A compatible
-intersection argument can read a body Bézier as `module::head_dart_lower`;
-an argument that requires a strict line still rejects that curve. Use this
-qualifier for lines and paths in the Module body or static Groups, not in
-conditionals or loops. Existing point behavior is unchanged. See the
-[Module example](dsl/en/modules.md#definition-and-instance).
-
-The exact lowercase name `module` is reserved. Rename an old declaration
-of that name and its uses; it is not migrated automatically.
+Inside a Module, `::Name` starts from its defining root, not the file or
+calling instance. `::nested::Name` traverses namespaces at arbitrary depth.
+Outside a Module, the same prefix starts from the file root. The retired
+`module::Name` spelling is rejected. A bare name retains ordinary nearest
+lexical resolution. Public members remain `instance.member`.
 
 ## Read a geometry reference without drawing a copy
 
@@ -274,7 +231,7 @@ Declare them at the root, in a Group, or in a Module. A bare selector resolves
 to the nearest Style declaration without crossing a Module boundary; a Group header
 uses its parent scope. A named call can use `instance Use[Guide] = Shape()`;
 that selector resolves in the caller and supplies presentation to descendants.
-Use the same Style selector list for named or anonymous drawables and groups.
+Use the same Style selector list for named or anonymous drawables.
 Applying a Style to an anonymous declaration does not give it a reference name.
 Write one property per line. The last property before the Style's closing brace
 may omit its comma, even with blank lines or comments before the brace.
@@ -324,7 +281,7 @@ text Caption[LabelInk] = label(anchor: (0, 0), text: "${Colors.ink}")
 ```
 
 Declare the record value and use it directly in a Style at file scope or in
-a single static Group. A Module call can pass the same visible field to a
+a static namespace. A Module call can pass the same visible field to a
 Style color parameter from any depth of static Groups under the file. The
 required `string` field can use an explicit value or a default from a record
 defined at file scope in the same file. For example, use
@@ -452,13 +409,12 @@ enabled, one
 display-only label shows the declaration name at the first visible nonempty
 reflected group. The source list accepts individual line-like references and
 named `path[]` values. In this argument only, an ordinary Group reference such
-as `[Group]` recursively selects line-like descendants. A list can mix groups,
+is not an implicit namespace selection. A list can mix
 lines and named path arrays in order; a Group is not itself a path array.
 Write `Group`, not `@Group`. The evaluated live
 reflection appears in Output Preview, SVG, PDF, and printing when its owner is
 inside a placed Group and the owner's effective output Layer is selected. The
-owner supplies the output layer, and each source group's semantic
-visibility is respected when it has a source element identity. Canvas-only
+owner supplies the output layer, and each source contour's evaluation is respected when it has a source element identity. Canvas-only
 filters do not affect output. A mirror preview cannot be referenced as
 geometry or a path value, edited, or used by Reference Pick or geometry
 completion. Canvas may select a current visible nonzero-width reflected

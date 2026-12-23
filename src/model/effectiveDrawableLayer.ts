@@ -1,4 +1,4 @@
-import { DEFAULT_SOURCE_LAYER_ID } from "@nuinuicad/nui-language";
+import { DEFAULT_SOURCE_LAYER_ID, runtimeAncestors } from "@nuinuicad/nui-language";
 import type { CadElement, ElementId } from "../types/geometry";
 
 /** Source-owned membership assignment. Omitted drawable assignments are
@@ -7,15 +7,18 @@ export type SourceLayerAssignment = {
   layerIdentity: string;
   layerName: string;
   layerDocumentId?: string;
+  /** Exact defining instance for a resolved apply Layer, independent of the drawable. */
+  ownerInstancePath?: readonly string[];
   explicit: boolean;
 };
 
-export type EffectiveDrawableLayer = Pick<SourceLayerAssignment, "layerIdentity" | "layerName" | "layerDocumentId">;
+export type EffectiveDrawableLayer = Pick<SourceLayerAssignment, "layerIdentity" | "layerName" | "layerDocumentId" | "ownerInstancePath">;
 
-const effectiveMembership = ({ layerIdentity, layerName, layerDocumentId }: SourceLayerAssignment): EffectiveDrawableLayer => ({
+const effectiveMembership = ({ layerIdentity, layerName, layerDocumentId,ownerInstancePath }: SourceLayerAssignment): EffectiveDrawableLayer => ({
   layerIdentity,
   layerName,
-  ...(layerDocumentId === undefined ? {} : { layerDocumentId })
+  ...(layerDocumentId === undefined ? {} : { layerDocumentId }),
+  ...(ownerInstancePath===undefined?{}:{ownerInstancePath})
 });
 
 /**
@@ -63,25 +66,19 @@ export const projectEffectiveDrawableLayers = ({
       return membership;
     }
 
-    let parentId = elementsById.get(elementId)?.parentGroupId;
-    const visitedParents = new Set<ElementId>();
     let nearestGroup: SourceLayerAssignment | undefined;
-    while (parentId && !visitedParents.has(parentId)) {
-      visitedParents.add(parentId);
-      const parent = elementsById.get(parentId);
-      if (parent) {
-        const parentAssignment = assignmentByElementId.get(parentId);
-        if (parent.type === "moduleInstance" && parentAssignment?.explicit) {
-          const membership = effectiveMembership(parentAssignment);
-          resolved.set(elementId, membership);
-          resolving.delete(elementId);
-          return membership;
-        }
-        if (parent.type === "group" && !nearestGroup && parentAssignment?.explicit) {
-          nearestGroup = parentAssignment;
-        }
+    const element = elementsById.get(elementId);
+    for (const parent of element ? runtimeAncestors(elementsById, element) : []) {
+      const parentAssignment = assignmentByElementId.get(parent.id);
+      if (parent.type === "moduleInstance" && parentAssignment?.explicit) {
+        const membership = effectiveMembership(parentAssignment);
+        resolved.set(elementId, membership);
+        resolving.delete(elementId);
+        return membership;
       }
-      parentId = parent?.parentGroupId;
+      if (parent.type === "group" && !nearestGroup && parentAssignment?.explicit) {
+        nearestGroup = parentAssignment;
+      }
     }
 
     if (nearestGroup) {

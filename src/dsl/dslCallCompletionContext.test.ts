@@ -19,7 +19,7 @@ describe("dslCallCompletionContextAt", () => {
     expect(context).toMatchObject({ kind: "argument", spec: { category: "point", construction: "intersection" } });
     if (!context || context.kind !== "argument") throw new Error("argument context expected");
     expect(argumentCompletionCandidates(context.spec, context.usedArgumentNames).map((candidate) => candidate.label)).toEqual([
-      "line1", "line2", "index", "extensions", "enabled", "visible"
+      "line1", "line2", "index", "extensions"
     ]);
   });
 
@@ -63,20 +63,20 @@ describe("dslCallCompletionContextAt", () => {
     expect(offsetContext).toMatchObject({ kind: "argument" });
     if (!offsetContext || offsetContext.kind !== "argument") throw new Error("argument context expected");
     expect(argumentCompletionCandidates(offsetContext.spec, offsetContext.usedArgumentNames).map((candidate) => candidate.label)).toEqual([
-      "dy", "enabled", "visible"
+      "dy"
     ]);
 
     expect(atEnd("if (")).toBeNull();
     expect(atEnd("for i in range(")).toMatchObject({ kind: "argument", spec: { category: "for" } });
     expect(atEnd("for i in range(fr")).toMatchObject({ kind: "argument", spec: { category: "for" } });
-    expect(atEnd("group G (")).toMatchObject({ kind: "argument", spec: { category: "group" } });
+    expect(atEnd("group G (")).toBeNull();
   });
 
   it("uses metadata as labels while adding only user-facing common arguments", () => {
     const spec = constructionFor("point", "intersection")!;
     const candidates = argumentCompletionCandidates(spec, new Set());
     expect(candidates.map((candidate) => candidate.apply)).toEqual([
-      "line1: ", "line2: ", "index: ", "extensions: ", "enabled: ", "visible: "
+      "line1: ", "line2: ", "index: ", "extensions: "
     ]);
     expect(candidates.map((candidate) => candidate.label)).not.toEqual(expect.arrayContaining(["id", "parent", "branch"]));
   });
@@ -86,7 +86,7 @@ describe("dslCallCompletionContextAt", () => {
     expect(context).toMatchObject({ kind: "argument", spec: { construction: "tangentOffset" } });
     if (!context || context.kind !== "argument") throw new Error("argument context expected");
     expect(argumentCompletionCandidates(context.spec, context.usedArgumentNames).map((candidate) => candidate.label)).toEqual([
-      "angle", "curveSide", "distance", "enabled", "visible"
+      "angle", "curveSide", "distance"
     ]);
   });
 
