@@ -228,30 +228,10 @@ const namespacePathForDeclaration = (
 ): readonly string[] => {
   const namespace = compiled.sourceLexicalNamespace;
   if (!namespace) return [declaration.name];
-  if (compiled.namespaceTransition) {
-    const owner = staticSourceOwnerForStatement(namespace, declaration.statementIndex);
-    const path = sourceNamedScopePath(compiled.statements, namespace, declaration.scopeId,
-      owner?.boundary.id ?? namespace.scopeIndex.rootScopeId);
-    if (path) return [...path,declaration.name];
-  }
-  const names: string[] = [];
-  let scopeId = declaration.scopeId;
-  const visited = new Set<string>();
-  while (!visited.has(scopeId)) {
-    visited.add(scopeId);
-    const scope = namespace.scopeIndex.scopes.get(scopeId);
-    if (!scope) break;
-    if (scope.kind === "group" || scope.kind === "forGroup" || scope.kind === "then" || scope.kind === "else") {
-      const opening = scope.openingStatementIndex === null
-        ? undefined
-        : compiled.statements[scope.openingStatementIndex];
-      if (opening?.name) names.unshift(opening.name);
-    }
-    if (!scope.parentId) break;
-    scopeId = scope.parentId;
-  }
-  names.push(declaration.name);
-  return names;
+  const owner = staticSourceOwnerForStatement(namespace, declaration.statementIndex);
+  const path = sourceNamedScopePath(compiled.statements, namespace, declaration.scopeId,
+    owner?.boundary.id ?? namespace.scopeIndex.rootScopeId);
+  return path ? [...path,declaration.name] : [declaration.name];
 };
 
 const exportGeometryIdentity = (

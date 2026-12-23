@@ -939,8 +939,9 @@ export const referencePickCandidateForSelectedElement = ({
     !compiled.bindingIssueDiagnostics?.some(diagnostic => diagnostic.severity === "error") &&
     ((element.type === "freePoint" && geometry.kind === "point") || (element.type === "line" && geometry.kind === "line"))
     ? scopedExampleBodyReference(compiled, selectedElementId, entry.sourceStatementIndex, entry.sourceStatementId) : null;
-  const reference = ordinary ?? exampleCoordinate ?? exampleTail?.reference ??
-    (singleCanvasCopy ? exampleTransformCopyReference(compiled, selectedElementId) : null);
+  const examplePart = singleCanvasCopy && !ordinary && !exampleCoordinate && !exampleTail
+    ? exampleTransformCopyReference(compiled, selectedElementId) : null;
+  const reference = ordinary ?? exampleCoordinate ?? exampleTail?.reference ?? examplePart;
   if (!reference) return null;
   // Point anchors need only the selected drawable's metadata (for example its
   // Bezier intermediate points); the canonical resolvers retain the full scope.
@@ -960,7 +961,7 @@ export const referencePickCandidateForSelectedElement = ({
   }):copyOptions;
   return { elementId: selectedElementId, actualGeometryInterface, options: presented, geometry, identity,
     ...(exampleCoordinate ? { ownExampleCoordinate: true } : {}),
-    ...(exampleTail ? { exampleTailScope: true } : {}) };
+    ...(exampleTail || examplePart ? { exampleTailScope: true } : {}) };
 };
 
 const resolveGeneratedRoot = (

@@ -5175,7 +5175,7 @@ it.each(["round trip", "stale dependency", "stale mismatch", "duplicate", "impor
 }, 18000);
 
 
-describe("#2643 registered Source Value Step on authored drawable boolean fields", () => {
+describe("#2643 registered Source Value Step rejects retired drawable and instance gates", () => {
   const savedLibrary = [
     "nui 1", "export record Config(x:number, flag:boolean)",
     "export module Parts() {", " point Local = coordinate(x:12,y:6)", " export { Out: Local }", "}"
@@ -5209,7 +5209,7 @@ describe("#2643 registered Source Value Step on authored drawable boolean fields
   };
 
   it.each<BooleanStepCase>(cases)("$scope $construction $key=$literal ($selection, $stale)", async ({
-    scope, construction, key, literal, selection, backward, noEdit, stale, nativeNumber
+    scope, construction, key, literal, selection, backward, stale
   }) => {
     const local = scope === "Local", fileGroup = scope === "Group", instance = scope === "Instance";
     const option = `${key}: ${literal}`;
@@ -5225,7 +5225,7 @@ describe("#2643 registered Source Value Step on authored drawable boolean fields
       'import "./lib.nui" as lib', "const Settings: lib::Config = lib::Config(x:23,flag:false)"
     ], ...fileGroup ? body : [
       local ? "module Panel() {" : "export module Panel(Cfg:lib::Config) {", ...body, "}",
-      "module Other() {", "  point Target = coordinate(x:99,y:99,enabled:false)", "}",
+      "module Other() {", "  point Target = coordinate(x:99,y:99)", "}",
       "example {", `  instance Demo${instance ? "(" + option + ")" : ""} = Panel(${local ? "" : "Cfg:Settings"})`,
       "  instance OtherDemo = Other()", "}"
     ]].join("\n");
@@ -5265,18 +5265,10 @@ describe("#2643 registered Source Value Step on authored drawable boolean fields
         (context, focus) => { context.subscriptions.push(registry); activate(context, focus, registry); });
       await vi.waitFor(() => expect(host.diagnosticsStateFor(native).status).toBe("current"));
 
-      if (!noEdit && !local) {
-        const current = await host.languageSemanticSnapshotFor(native);
-        expect(current?.compiled.moduleRuntimeContext?.graph.dependencyFingerprints.size).toBe(1);
-        expect(current?.compiled.diagnostics.filter(item => item.severity === "error")).toEqual([]);
-        if (scope === "Module") {
-          const owner = current!.compiled.moduleSemanticAnalysis?.definitions.find(def => def.name === "Panel");
-          const index = current!.compiled.statements.findIndex(row => row.kind === "element" && row.name === "Target");
-          expect(owner?.bodyStatementIds).toContain(current!.compiled.statementMap?.statementIdByStatementIndex?.get(index));
-          expect(current!.compiled.sourceElementsByStatementIndex.has(index)).toBe(false);
-        }
-      }
-      const lookup = trackMock(vi.spyOn(host, "languageSemanticSnapshotFor"));
+      const parsed = parseDslSnapshot({normalizedSource:source,sourceRevision:doc.version},true);
+      if(key==="enabled"||key==="visible")
+        expect(parsed.diagnostics.some(d=>d.code?.startsWith("retired-activity-")&&d.code.endsWith("-"+key))).toBe(true);
+
       if (stale) {
         const currentSaved = host.isSavedGraphSnapshotCurrent.bind(host);
         trackMock(vi.spyOn(host, "isSavedGraphSnapshotCurrent")).mockImplementationOnce(async (...args) => {
@@ -5294,23 +5286,12 @@ describe("#2643 registered Source Value Step on authored drawable boolean fields
       if (!command) throw Error("Missing registered Source Value Step");
       await command();
       const nativeSteps = mocks.executeCommand.mock.calls.filter(([command]) => String(command).startsWith("editor.action.inPlaceReplace"));
-      expect(nativeSteps).toEqual(nativeNumber ? [[backward ? "editor.action.inPlaceReplace.up" : "editor.action.inPlaceReplace.down"]] : []);
-      if (noEdit) {
-        if (nativeNumber) expect(lookup).not.toHaveBeenCalled();
-        if (stale) expect(lookup).toHaveBeenCalledExactlyOnceWith(native);
-        expect(edits).toEqual([]);
-        expect(doc.getText()).toBe(source);
-      } else {
-        const replacement = literal === "false" ? "true" : "false";
-        expect(edits).toEqual([{ from, to: from + literal.length, text: replacement }]);
-        expect(doc.getText()).toBe(source.slice(0, from) + replacement + source.slice(from + literal.length));
-        expect([doc.offsetAt(editor.selection.start), doc.offsetAt(editor.selection.end)]).toEqual([from, from + replacement.length]);
-        expect(lookup.mock.calls).toHaveLength(scope === "Module" || instance ? 1 : 0);
-        doc.setSourceText(source);
-        doc.version++;
-        emitDocumentChange(doc, 1);
-        expect(doc.getText()).toBe(source);
-      }
+      expect(nativeSteps).toEqual([]);
+      // A source activity attribute is no longer a valid semantic edit
+      // target. Even stale or partially selected text must remain untouched.
+
+      expect(edits).toEqual([]);
+      expect(doc.getText()).toBe(source);
       expect(await readFile(root, "utf8")).toBe(source);
     } finally {
       host.dispose();

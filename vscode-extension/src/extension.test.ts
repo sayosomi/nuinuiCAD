@@ -1520,14 +1520,14 @@ describe("VS Code production document lifecycle", () => {
     "#2198 registered retarget preserves exact candidate, edit and lifecycle: %s", async (scenario) => {
       const folder = await mkdtemp(join(realpathSync(tmpdir()), "nui-2198-"));
       const path = join(folder, "retarget.nui");
-      const visible = scenario === "no visible" ? ", visible: false" : "";
+      const layer = scenario === "no visible" ? " in Concealed" : "";
       const source = [
-        "nui 1", "line A = segment(start: (0,0), end: (10,0))",
-        `line B = segment(start: (0,10), end: (10,10)${visible})`,
-        "namespace Other {", `  line B = segment(start: (0,10), end: (10,10)${visible})`, "}",
+        "nui 1", "layer Concealed", "line A = segment(start: (0,0), end: (10,0))",
+        `line B${layer} = segment(start: (0,10), end: (10,10))`,
+        "namespace Other {", `  line B${layer} = segment(start: (0,10), end: (10,10))`, "}",
         "point C = coordinate(x: 5, y: 10)",
-        "line Hidden = segment(start: (0,10), end: (10,10), visible: false)",
-        "line Disabled = segment(start: (0,10), end: (10,10), enabled: false)",
+        `line Hidden in Concealed = segment(start: (0,${scenario==="new canvas"?30:10}), end: (10,${scenario==="new canvas"?30:10}))`,
+        "if (false) {", "  line Disabled = segment(start: (0,10), end: (10,10))", "}",
         "line PathUse = offset(sources: [A], distance: 1, side: @left, closed: false)",
         "namespace Use {", "  point PointUse = onLine(from: A#start, distance: 1)", "}", ""
       ].join("\r\n");
@@ -1645,6 +1645,9 @@ describe("VS Code production document lifecycle", () => {
         Object.assign(viewport, { setPointerCapture: trackMock(vi.fn()), hasPointerCapture: () => false, releasePointerCapture: trackMock(vi.fn()) });
         await vi.waitFor(() => expect(incoming).toContainEqual(expect.objectContaining({ type: "canvasFrameDrawn", documentVersion: 1 })));
         if (!execution) {
+          const hidden=await vi.waitFor(()=>{const row=viewport.querySelector<HTMLInputElement>('input[aria-label="Show layer Concealed"]');expect(row?.checked).toBe(true);return row!;});
+          await act(async()=>{fireEvent.click(hidden);await Promise.all([...jobs]);});
+          expect(hidden.checked).toBe(false);
           mocks.activeTabInput = new mocks.TabInputText(doc.uri);
           execution = Promise.resolve(command());
         }
@@ -2086,14 +2089,14 @@ describe("VS Code production document lifecycle", () => {
       ] : [" line Rail = segment(start:(0,y),end:(10,y))"]),
       " line Hidden = segment(start:(0,y+8),end:(10,y+8))",
       publicGeneratedPath ? " export { Out: Copy.Moved }" : " export { Out: Rail }", "}",
-      "example {", " namespace One {",
+      "example {", " layer Witness", " namespace One {",
       ...(generatedPathOutsideContract === "deep instance" ? ["  namespace Deep {", "   instance Demo = Face(y:0)", "  }"]
         : ["  instance Demo = Face(y:0)"]), " }",
       " namespace Two {", " instance Demo = Face(y:20)", " }",
-      " line Vertical = segment(start:(2,-5),end:(2,25),visible:false)",
-      ` point W1 = intersection(line1:One::${generatedPathOutsideContract === "deep instance" ? "Deep::" : ""}Demo.Out,line2:Vertical,visible:false)`,
-      " point W2 = intersection(line1:Two::Demo.Out,line2:Vertical,visible:false)",
-      ...(publicEndpointProbe ? [" point E1 = from(source:One::Demo.Out#start,visible:false)", " point E2 = from(source:Two::Demo.Out#end,visible:false)"] : []),
+      " line Vertical in Witness = segment(start:(2,-5),end:(2,25))",
+      ` point W1 in Witness = intersection(line1:One::${generatedPathOutsideContract === "deep instance" ? "Deep::" : ""}Demo.Out,line2:Vertical)`,
+      " point W2 in Witness = intersection(line1:Two::Demo.Out,line2:Vertical)",
+      ...(publicEndpointProbe ? [" point E1 in Witness = from(source:One::Demo.Out#start)", " point E2 in Witness = from(source:Two::Demo.Out#end)"] : []),
       publicExampleLocal ? " line Ready = segment(start:(0,40),end:(10,40))" : " instance Saved = lib::M(y:40)", "}"
     ].join("\n") : exampleCopyProbe ? [
       "nui 1", ...(localExampleCopy ? [] : ['import "./library.nui" as lib']),
@@ -3160,7 +3163,7 @@ describe("VS Code production document lifecycle", () => {
       if (exampleCopyProbe) {
         const targetedPoint = exampleCopyProbe.endsWith("point");
         const selectedY = exampleCopyProbe === "other-owner" ? 20 : exampleCopyProbe === "private" ? 8 : 0;
-        const expected = publicExampleCopy ? (exampleCopyProbe === "other-owner" ? "Two::Demo.Out" : "One::Demo.Out")
+        const expected = publicExampleCopy ? (exampleCopyProbe === "other-owner" ? "Two::Demo.Out" : generatedPathOutsideContract==="deep instance" ? "One::Deep::Demo.Out" : "One::Demo.Out")
           : exampleCopyProbe === "other-owner" ? "Sibling::Rail" : targetedPoint ? "Work::A" : "Work::Rail";
         const frame = await vi.waitFor(() => {
           const response = toView.findLast((m): m is Response => m.type === "rustEvaluationResponse" &&
@@ -3170,6 +3173,14 @@ describe("VS Code production document lifecycle", () => {
           }
           return response.payload as EvaluationPayload;
         }, {timeout: 3000});
+        if(publicExampleCopy){
+          const witness = await vi.waitFor(()=>{
+            const checkbox=viewport.querySelector<HTMLInputElement>('input[aria-label="Show layer Witness"]');
+            expect(checkbox?.checked).toBe(true); return checkbox!;
+          });
+          await act(async()=>{fireEvent.click(witness);await Promise.all([...pending]);});
+          await vi.waitFor(()=>expect(witness.checked).toBe(false));
+        }
         const selectedName = exampleCopyProbe === "private" ? "Hidden" : publicGeneratedPath ? "Moved" : "Rail";
         const target = frame.computedGeometry.find(shape => targetedPoint ? shape.kind === "point" && shape.name === "A" &&
           shape.x === -14 && shape.y === selectedY :
@@ -3189,10 +3200,10 @@ describe("VS Code production document lifecycle", () => {
         if (publicExampleLocal && exampleCopyProbe === "private") {
           expect(useCadUiStore.getState().selectedElementId).toBe(target.elementId);
           const publication = toView.findLast(m => m.type === "multiDocumentGraphPublication" && m.status === "current");
-          expect(publication).toMatchObject({ localExampleCopyOccurrences: [
+          expect(publication?.localExampleCopyOccurrences?.filter(item=>"exampleTailPublic" in item)).toEqual([
             expect.objectContaining({ exampleTailPublic: true }),
             expect.objectContaining({ exampleTailPublic: true })
-          ] });
+          ]);
           expect(toHost.some(m => m.type === "canvasReferenceCopyProof" && m.identity?.localExample)).toBe(false);
           await act(async () => { await commandHandlerFor("nuinuiCAD.copyCanvasReference")!(); });
           expect(mocks.writeReferenceClipboard).not.toHaveBeenCalled();
@@ -3226,8 +3237,9 @@ describe("VS Code production document lifecycle", () => {
           if (reply?.type !== "canvasReferenceCopyProofResult") throw Error("Missing registered Copy Reference result");
           return reply;
         });
-        if (exampleCopyProbe === "private" || generatedPathOutsideContract) {
-          expect(candidate.leaves).toEqual([]);
+        if (exampleCopyProbe === "private") {
+          expect(candidate.leaves.every(leaf=>leaf.moduleDefinitionScope==="Face"&&!leaf.exampleTailScope)).toBe(true);
+          expect(candidate.leaves.every(leaf=>leaf.sourceText==="Hidden")).toBe(true);
           await act(async () => { await commandHandlerFor("nuinuiCAD.copyCanvasReference")!(); });
           expect(mocks.writeReferenceClipboard).not.toHaveBeenCalled();
           expect(editor.edit).not.toHaveBeenCalled();
@@ -3249,7 +3261,10 @@ describe("VS Code production document lifecycle", () => {
             });
           }
         } else if (publicGeneratedPath) {
-          expect(candidate.leaves).toEqual([expect.objectContaining({
+          if(generatedPathOutsideContract==="derived source"){
+            expect(candidate.leaves.map(leaf=>leaf.sourceText)).toEqual([expected,`${expected}#start`,`${expected}#end`,`${expected}#length`,`${expected}#start#x`,`${expected}#start#y`,`${expected}#startAngleDeg`,`${expected}#end#x`,`${expected}#end#y`,`${expected}#endAngleDeg`]);
+            expect(candidate.leaves.every(leaf=>leaf.exampleTailScope)).toBe(true);
+          }else expect(candidate.leaves).toEqual([expect.objectContaining({
             sourceText: expected, kind: "geometry", exampleTailScope: true
           })]);
           expect(candidate.leaves[0]?.reference.pointKey).toBeUndefined();
