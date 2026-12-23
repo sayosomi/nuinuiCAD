@@ -20,6 +20,16 @@ export type CanonicalGeometrySourceReference = {
   pointKey?: string;
 };
 
+/** Canvas draft and confirmation identity. The candidate owns spelling
+ * metadata. Numeric and textual occurrence ordinals share one key. */
+export const referencePickReferenceKey = (
+  reference: CanonicalGeometrySourceReference
+): string => JSON.stringify([
+  reference.base,
+  reference.pointKey ?? null,
+  ...(reference.occurrenceIndex === undefined ? [] : [String(reference.occurrenceIndex)])
+]);
+
 export const sourceReferenceBaseForProvenMember = (
   receiver: DslReferencePath, name: string, stagedAuthoredMembers?: true
 ): Pick<CanonicalGeometrySourceReference, "base" | "authoredMember"> => ({
