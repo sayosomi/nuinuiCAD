@@ -243,6 +243,17 @@ parse and graph; caches must not reuse identities parsed under the other
 interpretation. The public language remains the current normative nui1
 specification until the coordinated cutover.
 
+The internal transition also defines source-only ordered drawable sets.
+`dsl/geometrySetSelection.ts` builds membership from canonical declaration and
+namespace identities, preserving author order and detecting cycles before
+materialization. `dsl/geometrySetRuntimeSelection.ts` joins that plan with the
+same Module export, source-owner, runtime containment and generated-occurrence
+facts used by the compiler and evaluator. A set does not create a namespace,
+drawable or container. Template membership and evaluated drawable occurrence
+membership are separate queries; neither owns visibility or output filtering.
+Future attribute, placement and editor consumers reuse these queries rather
+than interpreting the authored selection again.
+
 
 ### Typed scalar expressions
 

@@ -1,3 +1,4 @@
+import { geometrySetPublicMemberDiagnostics } from "../dsl/geometrySetRuntimeSelection";
 import { collectTransformationPrefixDeclarationsForSource } from "../dsl/dslCompiler";
 import { resolveTransformationStageSelection } from "../dsl/transformationRecipes";
 import { analyzeModuleSemantics, moduleOwnerIndexOf } from "../dsl/moduleSemanticAnalysis";
@@ -274,7 +275,7 @@ const analyzeExactModuleNode = (
     sourceNamespace: node.artifact.sourceLexicalNamespace,
     stagedAuthoredEndpoint: stagedRootScalarReferenceRoles
   });
-  return analyzeModuleSemantics({
+  const analysis = analyzeModuleSemantics({
     statements: node.artifact.parsed.statements,
     stableStatementIdByIndex: node.artifact.statementIdByStatementIndex,
     sourceNamespace: node.artifact.sourceLexicalNamespace,
@@ -297,6 +298,13 @@ const analyzeExactModuleNode = (
     externalRecordDefinitionResolver: (documentId, identity) => graph.nodes.get(documentId)
       ?.artifact.sourceLexicalNamespace.recordSemanticAnalysis?.definitionsByStatementId.get(identity)
   });
+  const selectionDiagnostics = geometrySetPublicMemberDiagnostics(
+    node.artifact.sourceLexicalNamespace, node.artifact.parsed.statements, analysis, {
+      definitionFor: identity => identity && (identity.documentId === node.documentId
+        ? analysis : analysesByDocument.get(identity.documentId))?.definitionsByStatementId.get(identity.localIdentity)
+    }
+  );
+  return selectionDiagnostics.length ? { ...analysis, diagnostics: [...analysis.diagnostics, ...selectionDiagnostics] } : analysis;
 };
 
 /** Analyze every exact graph artifact with its own lexical namespace and
@@ -371,7 +379,7 @@ export const analyzeMultiDocumentModuleSemantics = (
       }
       const statement = node.artifact.parsed.statements.find((candidate) => candidate.line === diagnostic.line);
       const span = diagnostic.physicalSpan;
-      const segments = statement?.kind === "moduleExportBlock" && span?.sourceRevision === node.artifact.parsed.sourceMap.sourceRevision
+      const segments = (statement?.kind === "moduleExportBlock" || diagnostic.code === "geometry-set-public-drawable-unavailable") && span?.sourceRevision === node.artifact.parsed.sourceMap.sourceRevision
         ? span?.segments : undefined;
       const location = segments?.length
         ? qualifySourceLocation(sourceIdentityOf(node.artifact.source), { from: segments[0]!.from, to: segments.at(-1)!.to })
