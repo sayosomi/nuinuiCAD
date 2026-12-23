@@ -5995,7 +5995,7 @@ describe("#2728 registered F2 for a saved Module Group", () => {
     ...(mode.startsWith("Group collision") ? ["  namespace Taken {", "    point Other = coordinate(x: 2, y: 3)", "  }"] : []),
     ...(mode === "Group collision ambiguous" ? ["  namespace Taken {", "  }"] : []),
     ...(mode === "geometry collision" ? ["  point Taken = coordinate(x: 2, y: 3)"] : []),
-    "  group draft in placed {",
+    "  namespace draft {",
     "    point A = coordinate(x: 0, y: 0)",
     "    point B = coordinate(x: 30, y: 0)",
     "    point K = coordinate(x: 15, y: 7)",
@@ -6005,6 +6005,8 @@ describe("#2728 registered F2 for a saved Module Group", () => {
     "    curve Outline = bezier(start: A, end: B, startAngle: 20, startLength: 5, endAngle: -20, endLength: 5,",
     "      intermediates: [knot(point: K, angle: 0, incoming: 4, outgoing: 4)])",
     "  }",
+    "  group DraftShapes = draft::*",
+    "  apply DraftShapes(layer: placed)",
     "  // Keep the literal spelling draft::Axis",
     '  text Legend = label(text: "draft::Axis", anchor: (3, 4), size: 2)',
     "  const Heading: number = draft::Axis#startAngleDeg",
@@ -6013,7 +6015,7 @@ describe("#2728 registered F2 for a saved Module Group", () => {
     "    parts: [ShiftedAxis: draft::Axis, ShiftedSide: draft::Side, ShiftedOutline: draft::Outline,",
     "      ShiftedB: draft::B, ShiftedK: draft::K, ShiftedQ: draft::Q],",
     "  )",
-    ...(mode === "bare Group reference" ? ["  line Mirror = mirrorCopy(axis1: draft::A, axis2: draft::B, baseLines: [draft])"] : []),
+    ...(mode === "bare Group reference" ? ["  line Mirror = mirrorCopy(axis1: draft::A, axis2: draft::B, baseLines: [draft::Axis,draft::Side,draft::Outline])"] : []),
     ...(mode === "lexical capture" ? [
       "  namespace Neighborhood {", "    namespace Taken {",
       "      line Axis = segment(start: (10, 10), end: (20, 10))", "    }",
@@ -6021,7 +6023,7 @@ describe("#2728 registered F2 for a saved Module Group", () => {
     ] : []),
     "}",
     "example {", "  instance view = Panel()", "}",
-    "layer all draft(visible: true)", ""
+    ""
   ].join("\n");
 
   it.each([
@@ -6076,7 +6078,7 @@ describe("#2728 registered F2 for a saved Module Group", () => {
         return compiled;
       };
       const provider = mocks.renameRegistrations[0]!.provider as vscode.RenameProvider;
-      const declaration = source.indexOf("group draft in placed") + "group ".length;
+      const declaration = source.indexOf("namespace draft") + "namespace ".length;
       const numericPrefix = source.indexOf("draft::Axis#startAngleDeg");
       const caretFrom = mode === "other owner" ? numericPrefix : declaration;
       const delta = name === "placed" ? 0 : mode === "other owner" ? 5 : 1;
@@ -6150,7 +6152,7 @@ describe("#2728 registered F2 for a saved Module Group", () => {
         }
         choose(mode.endsWith("dismiss") ? undefined : action);
         if (mode === "Group collision") {
-          const start = source.indexOf("group Taken") + "group ".length;
+          const start = source.indexOf("namespace Taken") + "namespace ".length;
           const from = doc.positionAt(start) as unknown as vscode.Position;
           const to = doc.positionAt(start + name.length) as unknown as vscode.Position;
           await vi.waitFor(() => expect(editor.revealRange).toHaveBeenCalledExactlyOnceWith(
@@ -6176,9 +6178,9 @@ describe("#2728 registered F2 for a saved Module Group", () => {
         expect(mocks.applyEdit).not.toHaveBeenCalled();
         return;
       }
-      if (mode === "lexical capture" || mode === "bare Group reference") {
+      if (mode === "lexical capture") {
         await expect(Promise.resolve(provider.provideRenameEdits(native, position, name, token)))
-          .rejects.toThrow(mode === "lexical capture" ? "参照解決が変わります" : "名前の変更を適用できませんでした");
+          .rejects.toThrow("名前を変更すると参照先が変わります。");
         expect(doc.getText()).toBe(source);
         expect(mocks.applyEdit).not.toHaveBeenCalled();
         return;
@@ -6215,7 +6217,11 @@ describe("#2728 registered F2 for a saved Module Group", () => {
       // Enumerate the authored shapes independently of the semantic index.
       const prefixes = ["Heading: number = ", "startPoint: ", "ShiftedAxis: ", "ShiftedSide: ",
         "ShiftedOutline: ", "ShiftedB: ", "ShiftedK: ", "ShiftedQ: "];
-      const expectedOffsets = [declaration, ...prefixes.map(prefix => panel.indexOf(prefix + "draft::") + prefix.length)];
+      const expectedOffsets = [declaration, panel.indexOf("draft::*"), ...prefixes.map(prefix => panel.indexOf(prefix + "draft::") + prefix.length)];
+      if(mode==="bare Group reference"){
+        const mirror=panel.indexOf("line Mirror =");
+        for(const match of panel.slice(mirror).matchAll(/draft::/g))expectedOffsets.push(mirror+match.index);
+      }
       expect(ranges.map(({ from, to, text }) => [from, to, text]))
         .toEqual(expectedOffsets.map(from => [from, from + "draft".length, name]));
 
@@ -6309,7 +6315,7 @@ describe("#2730 registered Source Value Step for authored offset sides", () => {
     ...(["group", "nestedGroup"] as const).flatMap(scope =>
       ["partial", "comment", "nonliteral", "stale saved", "stale selection", "stale Source"].map(mode =>
         ({ saved: true, scope, direction: 1, mode }) as const)),
-    { saved: false, scope: "depthThree", direction: 1, mode: "outside scope" },
+    { saved: false, scope: "depthThree", direction: 1, mode: "choice" },
     { saved: true, scope: "nestedGroup", direction: 1, mode: "dynamic scope" },
     { saved: true, scope: "nestedGroup", direction: 1, mode: "other choice" },
     ...(["file", "example"] as const).map(scope =>
@@ -6322,7 +6328,7 @@ describe("#2730 registered Source Value Step for authored offset sides", () => {
     const groupDepth = scope === "depthThree" ? 3 : scope === "nestedGroup" ? 2 : scope === "group" ? 1 : 0;
     const old = startSide ?? (direction === 1 ? "@right" : "@left");
     const value = mode === "nonliteral" ? "Side" : old;
-    const expression = `line Target = offset(sources: [${saved ? "In.Out" : "Base"}], distance: 3(step:1), side: ${value}, enabled: true) // @right`;
+    const expression = `line Target = offset(sources: [${saved ? "In.Out" : "Base"}], distance: 3(step:1), side: ${value}) // @right`;
     const other = ["module Other() {", "line O = segment(start:(99,0),end:(119,0))", "line Target = offset(sources:[O],distance:4,side:@right)", "}"];
     const rows = [
       "nui 1", ...(saved ? ['import "./lib.nui" as lib'] : []),
@@ -6332,6 +6338,7 @@ describe("#2730 registered Source Value Step for authored offset sides", () => {
       ...(mode === "dynamic scope" ? ["if (true) {"] : []),
       ...Array.from({ length: groupDepth }, (_, index) => `namespace G${index} {`),
       expression,
+      ...(mode === "boolean" ? ["line ClosedShape = polyline(points:[(0,0),(1,0),(1,1)],closed: true)"] : []),
       ...(mode === "other choice" ? ["arc Guide = arc(center:(0,0),radius:3,start:0,end:90,direction:@clockwise)"] : []),
       ...Array.from({ length: groupDepth }, () => "}"),
       ...(mode === "dynamic scope" ? ["}"] : []),
@@ -6339,7 +6346,7 @@ describe("#2730 registered Source Value Step for authored offset sides", () => {
       ""
     ];
     const source = rows.join("\n");
-    const field = mode === "boolean" ? "enabled: true" : mode === "numeric" ? "distance: 3" :
+    const field = mode === "boolean" ? "closed: true" : mode === "numeric" ? "distance: 3" :
       mode === "other choice" ? "direction:@clockwise" : `side: ${value}`;
     const token = mode === "boolean" ? "true" : mode === "numeric" ? "3" : mode === "other choice" ? "@clockwise" : value;
     const from = source.indexOf(field) + field.length - token.length;
@@ -6569,7 +6576,13 @@ describe("#2759 registered Source Value Step for materialized declaration boolea
         return art;
       };
 
-      const invalid = ["duplicate","invalid sibling","illegal extract mirrorX"].includes(mode);
+      const retired = field === "enabled" || field === "visible";
+      const invalid = retired || ["duplicate","invalid sibling","illegal extract mirrorX"].includes(mode);
+      if (retired) {
+        await waitForRegisteredSourceDiagnostics(host,doc,source);
+        const parsed = parseDslSnapshot({normalizedSource:source,sourceRevision:doc.version},true);
+        expect(parsed.diagnostics.some(d=>d.code?.startsWith("retired-activity-")&&d.code.endsWith("-"+field))).toBe(true);
+      }
       const first = invalid ? undefined : await getCompiled(source);
       const observe = async (art: LastGoodDslDocument) => {
         const prepared = prepareRustEvaluation(art.document.elements, buildEvaluationOptions({
@@ -6581,7 +6594,7 @@ describe("#2759 registered Source Value Step for materialized declaration boolea
         expect(evaluated.geometryValueErrors).toEqual([]);
         return { element: art.document.elements, geometry: [...evaluated.computedGeometry.entries()] };
       };
-      const positive = mode === "positive" || mode === "opposite-interior";
+      const positive = !retired && (mode === "positive" || mode === "opposite-interior" || mode === "deeper");
       const before = positive && first ? await observe(first) : undefined;
       let intercepted = false;
       if (mode.startsWith("stale ")) {
