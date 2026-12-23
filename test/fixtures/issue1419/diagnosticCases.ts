@@ -29,14 +29,14 @@ export function diagnosticCase(s: Slot, c: Configuration, alias: boolean, contro
     p.carries = ["Total"];
   } else {
     p.templates = ["Observed"];
-    code.push("module Box(Seed: number) {", "const Selected: point = if (Seed > 0) { coordinate(x: Seed + 3, y: 17) } else { coordinate(x: Seed / 0, y: 29) }", "point Mark = from(source: Selected)", "export { Mark: Mark }", "}", `instance Dormant(enabled: ${control ? "true" : "false"}) = Box(Seed: 0)`, ...(alias ? ["const Forwarded: point = Dormant.Mark", "point Blocked = from(source: Forwarded)"] : ["point Blocked = from(source: Dormant.Mark)"]), "for Tick in Ticks {", "instance Live = Box(Seed: Tick)", "point Observed = from(source: Live.Mark)", "}", "const Independent: number = Unit / Zero", "const Surviving: number = Unit + 9");
+    code.push("module Box(Seed: number) {", "const Selected: point = if (Seed > 0) { coordinate(x: Seed + 3, y: 17) } else { coordinate(x: Seed / 0, y: 29) }", "point Mark = from(source: Selected)", "export { Mark: Mark }", "}", ...(!control ? ["if (false) {"] : []), "instance Dormant = Box(Seed: 0)", ...(alias ? ["const Forwarded: point = Dormant.Mark", "point Blocked = from(source: Forwarded)"] : ["point Blocked = from(source: Dormant.Mark)"]), ...(!control ? ["}"] : []), "for Tick in Ticks {", "instance Live = Box(Seed: Tick)", "point Observed = from(source: Live.Mark)", "}", "const Independent: number = Unit / Zero", "const Surviving: number = Unit + 9");
     for (let i = 0; i < count; i++) p.geometry.push({ name: "Observed", at: [i], value: point(i + 4, 17) });
     p.scalars.Independent = "evaluation-divide-by-zero"; p.scalars.Surviving = BigInt(c.unit) + 9n;
     p.diagnosticBindings = { Independent: "evaluation-divide-by-zero" };
     p.absent = ["Blocked"];
-    p.errors = control ? ["Mark"] : ["Blocked"];
+    p.errors = control ? ["Mark"] : [];
     if (control) p.errorInstances.Mark = "Dormant";
-    if (alias) p.valueErrors = [{ name: "Forwarded", message: "Geometry value reference is unavailable at runtime." }];
+    if (alias && control) p.valueErrors = [{ name: "Forwarded", message: "Geometry value reference is unavailable at runtime." }];
     p.paths = ["disabled-Module-before-invalid-inputs", "dependent-consumer-unavailable", "independent-divide-by-zero-survives", "Module-selected-branch-laziness"];
   }
   p.source = code.join("\n") + "\n";
