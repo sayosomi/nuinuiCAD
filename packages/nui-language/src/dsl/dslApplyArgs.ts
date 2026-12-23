@@ -133,8 +133,8 @@ export type DslPointReferenceListResolver = (
 export type DslGeometryResolverOverrides = {
   stagedRootScalarReferenceRoles?: true;
   assignedIntermediateIds?: readonly string[];
-  /** Identity namespace of a compiler-proven immutable saved occurrence. */
-  savedBezierKnotOwner?: string;
+  /** Identity namespace of a compiler-proven authored knot owner. */
+  authoredBezierKnotOwner?: string;
   resolveId?: DslIdResolver;
   resolveAnchor?: DslAnchorResolver;
   resolveEndpoint?: DslEndpointResolver;
@@ -844,12 +844,12 @@ export const applyArgs = (
       message: issue.message, code: issue.code,
       logicalSpan: { start: intermediates.valueSpan.start + issue.span.start, end: intermediates.valueSpan.start + issue.span.end }
     });
-    const owner = resolvers.savedBezierKnotOwner;
+    const owner = resolvers.authoredBezierKnotOwner;
     const knotFields = owner && parsed.diagnostics.length === 0
       ? parsed.knots.map(knot => encodeIdentityTuple(bezierKnotFields.map(field =>
           knot.args.find(arg => arg.key === field)?.value ?? "")))
       : [];
-    const haveUniqueSavedKnots = owner !== undefined && knotFields.length === parsed.knots.length &&
+    const haveUniqueAuthoredKnots = owner !== undefined && knotFields.length === parsed.knots.length &&
       new Set(knotFields).size === knotFields.length;
     next = {
       ...next,
@@ -860,7 +860,7 @@ export const applyArgs = (
           span.start === intermediates.valueSpan.start + point.valueSpan.start &&
           span.end === intermediates.valueSpan.start + point.valueSpan.end)) return [];
         return [{
-          id: resolvers.assignedIntermediateIds?.[knotIndex] ?? (haveUniqueSavedKnots
+          id: resolvers.assignedIntermediateIds?.[knotIndex] ?? (haveUniqueAuthoredKnots
             ? `saved-bezier-knot:${encodeIdentityTuple([owner, String(knotIndex), knotFields[knotIndex]!])}`
             : resolvers.createIntermediateId()),
           point: anchor(point?.value ?? "", point ? { start: intermediates.valueSpan.start + point.valueSpan.start, end: intermediates.valueSpan.start + point.valueSpan.end } : undefined),

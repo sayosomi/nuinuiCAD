@@ -1,5 +1,5 @@
 import type { OpenDocumentAnalysisRegistry } from "./openDocumentAnalysisRegistry";
-import { knotIdsForRevision } from "@nuinuicad/nui-language/document";
+import { knotIdsForRevision, untouchedBezierKnotIdsForCandidate } from "@nuinuicad/nui-language/document";
 import { compileDslDocument, scanWholeGeometryMeasurement } from "@nuinuicad/nui-language";
 import { createModuleRuntimeContext, hasIsolatedRootTransformCopyFailure } from "@nuinuicad/nui-language";
 import {
@@ -87,9 +87,26 @@ const moduleRootCompilationFor = (
             : statement.kind === "typedDeclaration" ? scanWholeGeometryMeasurement(statement.initializer)?.operands.some(operand => operand.arg.value === "<?>")
               : statement.kind === "element" && statement.attrs.some(attribute => attribute.value.includes("<?>")))) return null;
 
+  const proof = identityContext?.counterfactual;
+  let counterfactualIds: ReadonlyMap<number, readonly string[]> | undefined;
+  if(proof){
+    const previousGraph=proof.previous.moduleRuntimeContext?.graph;
+    const old=proof.previous.spans.sourceMap.source, next=graph.rootSource.normalizedSource;
+    if(identityContext?.previous || previousGraph?.rootDocumentId!==graph.rootDocumentId ||
+        previousGraph.rootSource.normalizedSource!==old ||
+        previousGraph.rootSource.sourceRevision!==proof.previous.spans.sourceMap.sourceRevision)return null;
+    const edit=proof.edit;
+    const from=edit?.range.from??old.length,to=edit?.range.to??old.length,replacement=edit?.replacement??"";
+    if(!Number.isSafeInteger(from)||!Number.isSafeInteger(to)||from<0||to<from||to>old.length||
+      old.slice(0,from)+replacement+old.slice(to)!==next)return null;
+    const shift=replacement.length-(to-from);
+    counterfactualIds=untouchedBezierKnotIdsForCandidate(proof.previous,next,rootNode.artifact.parsed.statements,
+      rootNode.artifact.statementIdByStatementIndex,(start,end)=>end<=from?{from:start,to:end}:
+        start>=to?{from:start+shift,to:end+shift}:null);
+  }
   const knots = identityContext?.previous ? knotIdsForRevision(identityContext.previous, graph.rootSource.normalizedSource, rootNode.artifact.parsed.statements, rootNode.artifact.statementIdByStatementIndex, identityContext.restoreKnotHistory) : null;
   const compiled = compileDslDocument(graph.rootSource.normalizedSource, {
-    assignedIntermediateIds: knots?.ids,
+    assignedIntermediateIds: counterfactualIds ?? knots?.ids,
     preparsed: rootNode.artifact.parsed,
     sourceRevision: graph.rootSource.sourceRevision,
     stagedRootScalarReferenceRoles,
