@@ -2212,6 +2212,7 @@ fn transformation_recipe_error(
         .unwrap_or("transformation")
         .to_owned();
     state.errors.push(DependencyError {
+        generated_template_element_id: None,
         code: None,
         element_id: recipe_id,
         element_name: recipe

@@ -59,6 +59,7 @@ fn push_numeric_expression_hole_error(
         None => format!("{name} のテキストを評価できません。{}", error.message),
     };
     state.errors.push(DependencyError {
+        generated_template_element_id: None,
         code: None,
         element_id: element_id(element).unwrap_or_default(),
         element_name: name,
@@ -277,6 +278,7 @@ pub(crate) fn resolve_text_template(
                     error.message.unwrap_or_default()
                 );
                 context.state.errors.push(DependencyError {
+                    generated_template_element_id: None,
                     code: None,
                     element_id: element_id(element).unwrap_or_default(),
                     element_name: name,

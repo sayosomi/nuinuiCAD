@@ -248,6 +248,7 @@ fn push_collection_iteration_source_error(
     state: &mut EvaluationState,
 ) {
     state.errors.push(DependencyError {
+        generated_template_element_id: None,
         code: None,
         element_id: element_id(element).unwrap_or_default(),
         element_name: element_name(element),
@@ -629,6 +630,7 @@ pub(crate) fn for_group_loop_values(
                 }
             };
             state.errors.push(DependencyError {
+                generated_template_element_id: None,
                 code: None,
                 element_id: element_id(element).unwrap_or_default(),
                 element_name: name,

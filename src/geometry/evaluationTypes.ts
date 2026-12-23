@@ -360,6 +360,8 @@ export type InstanceBaseGeometry = {
 export type DependencyError = {
   code?: "dependency-cycle";
   elementId: ElementId;
+  /** Exact evaluator-owned template for a generated control without a drawable row. */
+  generatedTemplateElementId?: ElementId;
   elementName: string;
   missingDependencyId: ElementId;
   missingDependencyName?: string;

@@ -311,6 +311,8 @@ pub struct DependencyError {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub(crate) code: Option<Box<str>>,
     pub(crate) element_id: ElementId,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) generated_template_element_id: Option<ElementId>,
     pub(crate) element_name: String,
     pub(crate) missing_dependency_id: ElementId,
     #[serde(skip_serializing_if = "Option::is_none")]

@@ -38,6 +38,7 @@ pub(crate) fn dependency_error(
             .any(|error| error.element_id == missing_dependency_id);
 
     DependencyError {
+        generated_template_element_id: None,
         code: None,
         element_id: element_id(element).unwrap_or_default(),
         element_name: element_name.clone(),
@@ -65,6 +66,7 @@ pub(crate) fn dependency_error(
 
 pub(crate) fn geometry_error(element: &Value, message: String) -> DependencyError {
     DependencyError {
+        generated_template_element_id: None,
         code: None,
         element_id: element_id(element).unwrap_or_default(),
         element_name: element_display_name(element),
@@ -78,6 +80,7 @@ pub(crate) fn for_group_ancestor_error(element: &Value, target: &Value) -> Depen
     let element_name = element_display_name(element);
     let target_name = element_display_name(target);
     DependencyError {
+        generated_template_element_id: None,
         code: None,
         element_id: element_id(element).unwrap_or_default(),
         element_name: element_name.clone(),
@@ -100,6 +103,7 @@ pub(crate) fn numeric_error(state: &mut EvaluationState, element: &Value, error:
     let element_name = element_display_name(element);
 
     state.errors.push(DependencyError {
+        generated_template_element_id: None,
         code: None,
         element_id: element_id(element).unwrap_or_default(),
         element_name: element_name.clone(),
@@ -115,4 +119,19 @@ pub(crate) fn numeric_error(state: &mut EvaluationState, element: &Value, error:
             },
             ),
     });
+}
+
+/// Generated control containers deliberately have no drawable row. Attach
+/// their exact evaluation-time template owner to errors produced by that
+/// invocation, without interpreting or rewriting generated identifiers.
+pub(crate) fn attribute_generated_control_errors(
+    errors: &mut [DependencyError],
+    generated_id: &str,
+    template_id: &str,
+) {
+    for error in errors {
+        if error.element_id == generated_id {
+            error.generated_template_element_id = Some(template_id.to_owned());
+        }
+    }
 }

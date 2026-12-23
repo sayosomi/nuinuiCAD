@@ -265,7 +265,10 @@ The placement compiler distinguishes a source-only set target from a legacy
 runtime Group or Module instance target. The independent origin is resolved
 as a point, not as a member of the selected set. Output dependency roots use
 the template query; SVG, PDF and Output Preview use the exact concrete
-occurrence query and the shared Layer/visibility policy. Source-facing
+occurrence query and the shared Layer/visibility policy. A generated control
+container has no drawable row; the evaluator attaches its actual template owner
+to a failed invocation so output can distinguish an executed failure from an
+unexecuted empty nested loop without interpreting generated IDs. Source-facing
 placement products are selected by stable statement ID
 (`dsl/dslSourceOutputProducts.ts`), not by array position. Model regeneration
 cannot invent erased set declarations: Source edits preserve their selection.

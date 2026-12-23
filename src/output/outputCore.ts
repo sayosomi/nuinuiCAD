@@ -1,4 +1,4 @@
-import { runtimeTemplateIdsByGeneratedId } from "../model/runtimeOccurrence";
+import { runtimeErrorTemplateOwner, runtimeTemplateIdsByGeneratedId } from "../model/runtimeOccurrence";
 import { labelReceiptForText, joiningLabelReceipt, type LabelFontIdentity, type LabelPresentation, type LabelTextReceipt } from "../geometry/labelFontPresentation";
 import { resolveTextBackgroundPaint, WHITE_OUTPUT_BACKDROP } from "../model/textBackgroundPaint";
 import type { LastGoodDslDocument } from "@nuinuicad/nui-language/document";
@@ -906,6 +906,9 @@ const outputSelectionRoots = (
   const effectivelyVisible = evaluation.effectiveVisibleElementIds;
   if (!effectivelyVisible) throw new OutputPlanError("Output drawable activity cannot be attributed safely.");
   const generatedRowsByTemplate = new Map<ElementId, ElementId[]>();
+  const generatedTemplateById = runtimeTemplateIdsByGeneratedId(evaluation.forGroupGeneratedRows);
+  const failedRuntimeOwners = new Set(evaluation.errors.map(error =>
+    runtimeErrorTemplateOwner(error, generatedTemplateById)));
   for (const row of evaluation.forGroupGeneratedRows ?? []) {
     generatedRowsByTemplate.set(row.templateElementId, [
       ...(generatedRowsByTemplate.get(row.templateElementId) ?? []),
@@ -929,14 +932,15 @@ const outputSelectionRoots = (
       const generatedIds = generatedRowsByTemplate.get(elementId);
       const ancestors = runtimeAncestors(elementsById, element);
       const insideForGroup = ancestors.some(parent => parent.type === "forGroup");
-      // A selected, potentially visible template can have no materialized rows
-      // because its generator failed before iteration. An empty or inactive
-      // loop is not a geometry failure; require its controlling dependencies,
-      // not the unevaluated template's own geometry dependencies.
+      // No materialized rows is not evidence of a failed generator: an
+      // outer loop can be legitimately empty, so its inner bound never ran.
+      // Retain only actual evaluator-attributed failed controlling owners,
+      // normalized through the same generated-row provenance as the later
+      // error-scope check. Never demand an unevaluated template or bound.
       if (insideForGroup && effectivelyVisible.has(elementId) &&
           !evaluation.conditionInactiveElementIds?.has(elementId)) {
         for (const ancestor of ancestors) {
-          if (!evaluation.conditionInactiveElementIds?.has(ancestor.id)) roots.add(ancestor.id);
+          if (failedRuntimeOwners.has(ancestor.id)) roots.add(ancestor.id);
         }
       }
       if (generatedIds?.length) {
@@ -1014,11 +1018,14 @@ const assertOutputEvaluationErrorsAreScoped = (
   if (!graph) throw new OutputPlanError("Output evaluation errors cannot be attributed without the canonical dependency graph.");
   const closure = dependencyClosureFor(dependencyRoots, graph);
   const generatedRows = runtimeTemplateIdsByGeneratedId(evaluation.forGroupGeneratedRows);
-  const knownElementIds = new Set(compiledDocument.document.elements.map((element) => element.id));
+  const elementsById = new Map(compiledDocument.document.elements.map((element) => [element.id, element]));
   const dependencyGraphElementIds = new Set(graph.evaluationOrder);
   for (const error of evaluation.errors) {
-    const ownerId = generatedRows.get(error.elementId) ?? error.elementId;
-    if (!knownElementIds.has(ownerId) || !dependencyGraphElementIds.has(ownerId)) {
+    const ownerId = runtimeErrorTemplateOwner(error, generatedRows);
+    const owner = ownerId ? elementsById.get(ownerId) : undefined;
+    const invalidGeneratedOwner = error.generatedTemplateElementId !== undefined &&
+      (elementsById.has(error.elementId) || !owner || (owner.type !== "group" && owner.type !== "conditionalGroup" && owner.type !== "forGroup"));
+    if (!ownerId || !owner || invalidGeneratedOwner || !dependencyGraphElementIds.has(ownerId)) {
       throw new OutputPlanError(`Output evaluation error has unresolved owner ${error.elementId}: ${error.message}`);
     }
     if (closure.has(`element:${ownerId}`)) throw new OutputPlanError(`Output evaluation failed: ${error.message}`);
