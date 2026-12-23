@@ -42,6 +42,18 @@ const knots=(compiled:CompiledDslDocument)=>{
 };
 
 describe("graph-backed Bézier authored identity across compiler projections",()=>{
+  it.each([false,true])("keeps a standalone root curve across independent graph compilations with import=%s",async(withImport)=>{
+    const source=["nui 1",...(withImport?['import "./wrapper.nui" as lib']:[]),curve,
+      "point Anchor=coordinate(x:3,y:2)"].join("\n");
+    const a=await compile(source,1);
+    expect(a.compiled.diagnostics.filter(d=>d.severity==="error")).toEqual([]);
+    const initial=knots(a.compiled);
+    expect(initial).toHaveLength(1);
+    const b=await compile(source,2,a.graph);
+    expect(knots(b.compiled)).toEqual(initial);
+    const c=await compile(source.replace("x:3","x:7"),3,a.graph);
+    expect(knots(c.compiled)).toEqual(initial);
+  });
   it("preserves local and nested saved knot identities on independently rebuilt graphs and draft publication",async()=>{
     const a=await compile(root(false),1);
     expect(a.compiled.diagnostics.filter(d=>d.severity==="error")).toEqual([]);

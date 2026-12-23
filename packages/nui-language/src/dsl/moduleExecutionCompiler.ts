@@ -24,6 +24,7 @@ import type {
 import type { DslMajorVersion } from "./dslVersion";
 import { materializedRuntimeElementId, type MaterializedExecutionStatement, type ModuleMaterialization } from "./moduleMaterialization";
 import { encodeIdentityTuple } from "../document/identityTuple";
+import type { ModuleRuntimeContext } from "./moduleRuntimeContext";
 import type { ModuleGeometryRuntimeCompilation } from "./moduleGeometryRuntime";
 import type { DslGeometryResolverOverrides } from "./dslApplyArgs";
 
@@ -32,9 +33,9 @@ import type { DslGeometryResolverOverrides } from "./dslApplyArgs";
  * This fallback is available only to the exact graph statement, never to
  * a guessed index/name or a different document's declaration. */
 export const graphRootBezierKnotOwner = (
-  context: CompileDslContext, statement: DslStatement, statementIndex: number, statementId: string | undefined
+  runtime: ModuleRuntimeContext | undefined, statement: DslStatement, statementIndex: number, statementId: string | undefined
 ): string | undefined => {
-  const runtime = context.moduleRuntimeContext, graph = runtime?.graph;
+  const graph = runtime?.graph;
   const source = graph?.rootSource;
   const root = graph?.nodes.get(graph.rootDocumentId);
   if (statement.kind !== "element" || statement.type !== "bezierCurve" ||
@@ -54,7 +55,7 @@ const authoredBezierKnotOwner = (
   if (entry.type !== "bezierCurve") return;
   const runtimeContext = context.moduleRuntimeContext, graph = runtimeContext?.graph;
   const origin = entry.origin, runtime = entry.runtimeIdentity;
-  if (!origin) return graphRootBezierKnotOwner(context,entry.statement,entry.sourceStatementIndex,entry.sourceStatementId);
+  if (!origin) return graphRootBezierKnotOwner(context.moduleRuntimeContext,entry.statement,entry.sourceStatementIndex,entry.sourceStatementId);
   const sourceId = origin.sourceDocumentId, path = origin.runtimeInstancePath;
   if (!runtimeContext?.valid || !graph?.valid || origin.kind !== "moduleBody" || !sourceId ||
       runtime?.kind !== "moduleBody" || origin.sourceIdentity?.documentId !== sourceId ||
@@ -94,7 +95,7 @@ const authoredBezierKnotOwner = (
   if (doc !== sourceId || definition !== origin.moduleDefinitionStatementId) return;
   if (source.kind === "root-current") {
     if (location.source.kind !== "root-current" || location.source.sourceRevision !== source.sourceRevision) return;
-    return graphRootBezierKnotOwner(context,entry.statement,entry.sourceStatementIndex,entry.sourceStatementId);
+    return graphRootBezierKnotOwner(context.moduleRuntimeContext,entry.statement,entry.sourceStatementIndex,entry.sourceStatementId);
   }
   if (location.source.kind !== "dependency-saved" ||
       location.source.savedSourceFingerprint !== source.savedSourceFingerprint ||

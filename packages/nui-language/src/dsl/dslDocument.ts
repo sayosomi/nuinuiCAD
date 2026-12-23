@@ -23,6 +23,7 @@ import type {
 } from "../types/geometry";
 import type { ForGroupElement, GeometryInputCollectionNode, GeometryInputTarget } from "../model/cadDocumentTypes";
 import { collectTransformationPrefixDeclarationsForSource, compileDslToElements, isPublicOutputLayerDiagnostic } from "./dslCompiler";
+import { graphRootBezierKnotOwner } from "./moduleExecutionCompiler";
 import { resolveTransformationStageSelection, type TransformationRecipe } from "./transformationRecipes";
 import {
   buildRootScalarExecutionOrder,
@@ -1542,12 +1543,25 @@ const compileDslDocumentInternal = (
   const versionValidation = validateVersionStatements(parsed.statements, includeStatement);
   const sourceOutputPlacementDiagnostics = validateSourceOutputPlacement();
 
+  // Carry compiler-proven root knot ownership into every compilation pass.
+  // The initial structural and lexical passes intentionally do not materialize
+  // Modules; ordinary root files still need the same identity authority.
+  const rootBezierKnotOwners = new Map<number, string>();
+  const knotGraph = options.moduleRuntimeContext?.graph;
+  if(knotGraph?.rootSource.normalizedSource===normalized && knotGraph.rootSource.sourceRevision===parsed.sourceRevision){
+    const sourceIds=options.assignedStatementIds??options.assignedElementIds;
+    parsed.statements.forEach((statement,index)=>{
+      const owner=graphRootBezierKnotOwner(options.moduleRuntimeContext,statement,index,sourceIds?.get(index));
+      if(owner)rootBezierKnotOwners.set(index,owner);
+    });
+  }
   let compiled = compileDslToElements(normalized, {
     elements: [],
     mode: "document",
     preparsed: parsed,
     stagedRootScalarReferenceRoles: options.stagedRootScalarReferenceRoles,
     assignedIntermediateIds: options.assignedIntermediateIds,
+    rootBezierKnotOwners,
     assignedElementIds: options.assignedStatementIds ?? options.assignedElementIds,
     majorVersion: versionValidation.majorVersion ?? NEW_DOCUMENT_DSL_MAJOR_VERSION
   });
@@ -1929,6 +1943,7 @@ const compileDslDocumentInternal = (
       preparsed: parsed,
       stagedRootScalarReferenceRoles: options.stagedRootScalarReferenceRoles,
       assignedIntermediateIds: options.assignedIntermediateIds,
+      rootBezierKnotOwners,
       assignedElementIds: options.assignedStatementIds ?? options.assignedElementIds ?? compiled.elementIdsByStatementIndex,
       stableStatementIdByIndex,
       majorVersion: versionValidation.majorVersion ?? NEW_DOCUMENT_DSL_MAJOR_VERSION,
@@ -5777,6 +5792,7 @@ const compileDslDocumentInternal = (
       preparsed: parsed,
       stagedRootScalarReferenceRoles: options.stagedRootScalarReferenceRoles,
       assignedIntermediateIds: options.assignedIntermediateIds,
+      rootBezierKnotOwners,
       assignedElementIds: options.assignedStatementIds ?? options.assignedElementIds ?? compiled.elementIdsByStatementIndex,
       stableStatementIdByIndex,
       sourceLexicalResolution: {

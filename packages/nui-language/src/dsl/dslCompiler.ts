@@ -2651,7 +2651,8 @@ export const compileDslToElements = (source: string, context: CompileDslContext)
           resolveAnchor: stageAwareAnchorResolver({ stageDeclarations, statementIndex: statementIndexOf.get(statement)!,
             stagedAuthoredEndpoint: context.stagedRootScalarReferenceRoles }),
           assignedIntermediateIds: context.assignedIntermediateIds?.get(statementIndexOf.get(statement)!),
-          authoredBezierKnotOwner: graphRootBezierKnotOwner(context,statement,statementIndexOf.get(statement)!,context.stableStatementIdByIndex?.get(statementIndexOf.get(statement)!)),
+          authoredBezierKnotOwner: context.rootBezierKnotOwners?.get(statementIndexOf.get(statement)!) ??
+            graphRootBezierKnotOwner(context.moduleRuntimeContext,statement,statementIndexOf.get(statement)!,context.stableStatementIdByIndex?.get(statementIndexOf.get(statement)!)),
           stagedRootScalarReferenceRoles: context.stagedRootScalarReferenceRoles
         },
         statementIndexOf.get(statement)

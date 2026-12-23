@@ -358,3 +358,36 @@ describe("#2954 unrelated Bézier knot identity survives Pick and Undo",()=>{
     });
   },30000);
 });
+
+describe("#2954 root drawing without a Module instance",()=>{
+  it.each([false,true])("keeps independent knot IDs for an ordinary root with an unused import, occupied=%s",async occupied=>{
+    const text=["nui 1",'import "./lib.nui" as lib',
+      "point A=coordinate(x:0,y:0)","point B=coordinate(x:10,y:0)",
+      "curve Round=bezier(start:A,end:B,startAngle:10,startLength:3,endAngle:30,endLength:4,intermediates:[knot(point:(5,2),angle:30,incoming:.startLength+1,outgoing:.incoming)])",
+      "line Rail=segment(start:(0,0),end:(10,0))","line Alt=segment(start:(0,1),end:(10,1))",
+      "line Cross=segment(start:(5,-10),end:(5,10))",
+      "point Mark=intersection(line1:"+(occupied?"Rail":"<?>")+",line2:Cross,index:0)"
+    ].join("\n");
+    const value=occupied?"Rail":"<?>", offset=text.indexOf("line1:",text.indexOf("point Mark"))+"line1:".length;
+    await setupNative(text,offset,value,async({doc,run,replies,emit,pickListenerCount,waitForPickRetirement,patches,acknowledge,undo,currentDraftAt,currentCompleted})=>{
+      const before=occupied?await currentCompleted(text):(await currentDraftAt(offset)).compiled;
+      const ids=knotIdentities(before);
+      expect(ids).toHaveLength(1);
+      await acknowledge();const idle=pickListenerCount();await run();
+      const pick=await vi.waitFor(()=>{
+        const result=replies().filter(message=>message.type==="referencePickStartRequest").at(-1)?.graphSnapshot?.result;
+        if(result?.status!=="started")throw Error(JSON.stringify(mocks.showErrorMessage.mock.calls));
+        return result;
+      },{timeout:5000});
+      const reference=pick.candidateReferences.find(ref=>sourceReferenceText(ref,true)==="Alt");
+      expect(reference).toBeDefined();const retired=waitForPickRetirement(idle);
+      await emit(pick);await emit({...pick,status:"confirmed",resultKind:"geometry",references:[reference!]});await retired;
+      const expected=text.slice(0,offset)+"Alt"+text.slice(offset+value.length);
+      expect(patches).toEqual([{from:offset,to:offset+value.length,text:"Alt"}]);
+      expect(doc.getText()).toBe(expected);
+      expect(knotIdentities(await currentCompleted(expected))).toEqual(ids);
+      await undo();expect(doc.getText()).toBe(text);
+      expect(knotIdentities(occupied?await currentCompleted(text):(await currentDraftAt(offset)).compiled)).toEqual(ids);
+    });
+  },30000);
+});
