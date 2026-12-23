@@ -1,5 +1,5 @@
-import { isConstructionDraftGraphPick, verifyOccupiedConstructionPickCompletion, verifyConstructionDraftPickCompletion } from "../../src/vscode/referencePickStructuredReceipt";
-import { completedStagePointSlotForTarget, occupiedConstructionPickSource } from "@nuinuicad/nui-language";
+import { isConstructionDraftGraphPick, verifyOccupiedConstructionPickCompletion, verifyOccupiedModuleArgumentPickCompletion, verifyConstructionDraftPickCompletion } from "../../src/vscode/referencePickStructuredReceipt";
+import { completedStagePointSlotForTarget, completedModuleArgumentSourceAt, moduleArgumentDraftSourceAt, occupiedConstructionPickSource } from "@nuinuicad/nui-language";
 import { completedStagePointReceiptFor, completedStagePointProposals, completedStagePointReplacementMatches, prepareCompletedStagePublicationProof } from "../../src/vscode/referencePickStageReceipt";
 import { measurementExecutionReceiptFor, measurementReplacementProposals, measurementReplacementMatches, measurementRetainedEvaluationMatches, measurementDraftCandidateCompiled, measurementDraftTupleReceiptFor, parameterMeasurementDraftTupleReceiptFor, parameterMeasurementDraftTransitionMatches,parameterMeasurementDraftCompletionMatches, measurementDraftReplacementProposals, measurementDraftTransitionMatches, measurementDraftCompletionRetentionMatches,releasedDraftPublicationsMatch,measurementParameterExecutionReceiptFor,measurementDraftRetainedRuntimeMatches,measurementParameterReplacementProposals,measurementParameterReplacementMatches,measurementParameterRetainedEvaluationMatches } from "../../src/vscode/referencePickMeasurementReceipt";
 import { referencePickCandidates } from "../../src/model/referencePickCandidates";
@@ -2137,7 +2137,7 @@ export class VscodeMultiDocumentHost implements vscode.Disposable {
         !compiled.graphUnassignedReferenceTargets?.size) return null;
     const target = queryDslReferencePickTarget({ source: graph.rootSource, position: normalizedSourceOffset,
       semantic: { compiled, sourceRevision: graph.rootSource.sourceRevision } });
-    if (!target || target.multiplicity !== "single" || (target.syntax === "transformationTarget" && !rootStageSlotForPick(compiled, target)) ||
+    if (!target || (target.multiplicity !== "single"&&!moduleArgumentDraftSourceAt(compiled,target)) || (target.syntax === "transformationTarget" && !rootStageSlotForPick(compiled, target)) ||
         target.role === "numericPropertyBase" || normalizedSourceOffset < target.range.from ||
         normalizedSourceOffset > target.range.to) return null;
     if (hasInvalidClosedExamplePickArgument(compiled, target)) return null;
@@ -2245,7 +2245,7 @@ export class VscodeMultiDocumentHost implements vscode.Disposable {
       const nextPublicationProof=await prepareCompletedStagePublicationProof(completed,nextTarget,final,evaluateWitness,stillCurrent);
       if(!nextPublicationProof)return false;
       const actual=completedStagePointReceiptFor(completed,nextTarget,after,final,nextPublicationProof);
-      return !!actual&&completedStagePointReplacementMatches(receipt,actual,compiled,before,previous,completed,after,final,proposals[0]!.candidateId)&&
+      return !!actual&&completedStagePointReplacementMatches(receipt,actual,compiled,before,previous,completed,after,final,proposals[0]!.selectedIds)&&
         await finalCurrent();
     }catch{return false;}
   }
@@ -2265,24 +2265,31 @@ export class VscodeMultiDocumentHost implements vscode.Disposable {
     }catch{return false;}
   }
 
+  /** Module call arguments share the current graph/rebuild fence and
+   * native occupied-runtime receipt with ordinary construction arguments. */
+  async verifyOccupiedModuleArgumentPickCompletion(document:vscode.TextDocument,edit:{
+    range:{from:number;to:number};replacement:string;
+  },evaluate:(prepared:PreparedRustEvaluation)=>Promise<EvaluationResult>):Promise<boolean>{
+    const context=await this.completedPickEditContext(document,edit,completedModuleArgumentSourceAt);
+    if(!context)return false;
+    try{
+      const candidate=await context.rebuild();
+      if(!candidate)return false;
+      return await verifyOccupiedModuleArgumentPickCompletion(context.compiled,candidate.completed,context.target,candidate.nextTarget,evaluate,context.stillCurrent)&&
+        await context.finalCurrent();
+    }catch{return false;}
+  }
+
   /** Whole occupied measurement replacement: one native Source edit stays
    * behind the exact saved graph, independent runtime tuple and scalar proof. */
   async verifyWholeMeasurementReferencePickCompletion(document: vscode.TextDocument, edit: {
     range: { from: number; to: number }; replacement: string;
   }, evaluate: (prepared: PreparedRustEvaluation) => Promise<EvaluationResult>): Promise<boolean> {
-    const current = await this.currentRootSemanticStateFor(document);
-    if (!current?.isCurrent() || !this.options.semanticRootCompiler) return false;
-    const { graph, compiled } = current;
-    const artifact = graph.nodes.get(graph.rootDocumentId)?.artifact;
-    if (!compiled || !isLastGoodDslDocument(compiled) || artifact?.source !== graph.rootSource || !edit.replacement) return false;
-    const target = queryDslReferencePickTarget({ source: graph.rootSource, position: edit.range.from,
-      semantic: { compiled, sourceRevision: graph.rootSource.sourceRevision } });
-    if(!target||target.range.from!==edit.range.from||target.range.to!==edit.range.to)return false;
+    const context=await this.completedPickEditContext(document,edit,(compiled,target)=>
+      parameterMeasurementCheckedSourceAtTarget(compiled,target)||wholeMeasurementCheckedSourceAtTarget(compiled,target));
+    if(!context)return false;
+    const {compiled,target,stillCurrent,finalCurrent}=context;
     const parameterSource=parameterMeasurementCheckedSourceAtTarget(compiled,target);
-    if(!parameterSource&&!wholeMeasurementCheckedSourceAtTarget(compiled,target))return false;
-    const state = this.diagnosticsStateFor(document);
-    if (state.status !== "current" || state.owner !== "multi-document" || state.snapshot.compiled !== compiled ||
-        !await this.isSavedGraphSnapshotCurrent(document,state.snapshot) || !current.isCurrent()) return false;
     const prepare = (value: LastGoodDslDocument) => prepareRustEvaluation(value.document.elements, buildEvaluationOptions({
       compiledDocument: value, evaluationLimitIndex: undefined
     }));
@@ -2290,7 +2297,7 @@ export class VscodeMultiDocumentHost implements vscode.Disposable {
     if (!before.rustEligible) return false;
     try {
       const oldEvaluation = await evaluate(before);
-      if (!current.isCurrent()) return false;
+      if (!stillCurrent()) return false;
       const candidates=referencePickCandidates({compiled,evaluation:oldEvaluation,target,
         excludeCyclicSourceReferences:true,stagedAuthoredMembers:compiled.stagedRootScalarReferenceRoles});
       const parameter=parameterSource&&measurementParameterExecutionReceiptFor(compiled,parameterSource.source,before,oldEvaluation);
@@ -2301,13 +2308,9 @@ export class VscodeMultiDocumentHost implements vscode.Disposable {
       const scalarProposals=scalar?[...measurementReplacementProposals(compiled,scalar,target,before,oldEvaluation,candidates).values()]
         .filter(proposal=>proposal.replacement===edit.replacement):[];
       if(parameterProposals.length+scalarProposals.length!==1)return false;
-      const rebuild = savedReferencePickGraphRebuilder(graph,this.options.declarationContributors,this.options.stagedRootScalarReferenceRoles);
-      const text = graph.rootSource.normalizedSource;
-      const next = await rebuild?.(text.slice(0,edit.range.from)+edit.replacement+text.slice(edit.range.to),artifact.statementIdByStatementIndex);
-      if (!next || !current.isCurrent()) return false;
-      const completed = this.options.semanticRootCompiler(next);
-      if (!completed || !isLastGoodDslDocument(completed) || completed.moduleRuntimeContext?.graph !== next ||
-          completed.diagnostics.some(diagnostic=>diagnostic.severity==="error")) return false;
+      const rebuilt=await context.rebuild();
+      if(!rebuilt)return false;
+      const {completed}=rebuilt;
       const after = prepare(completed);
       if (!after.rustEligible) return false;
       const nextEvaluation = await evaluate(after);
@@ -2325,7 +2328,7 @@ export class VscodeMultiDocumentHost implements vscode.Disposable {
         accepted=!!receipt&&measurementReplacementMatches(scalar,scalarProposals[0]!,receipt)&&
           measurementRetainedEvaluationMatches(compiled,scalar,before,oldEvaluation,completed,receipt,after,nextEvaluation,isDeepStrictEqual);
       }
-      return accepted&&current.isCurrent()&&await this.isSavedGraphSnapshotCurrent(document,state.snapshot)&&current.isCurrent();
+      return accepted&&await finalCurrent();
     } catch { return false; }
   }
 
@@ -2422,7 +2425,7 @@ export class VscodeMultiDocumentHost implements vscode.Disposable {
         artifact.source !== graph.rootSource || !edit.replacement) return false;
     const target = queryDslReferencePickTarget({ source: graph.rootSource, position: edit.range.from,
       semantic: { compiled, sourceRevision: graph.rootSource.sourceRevision } });
-    if (!target || target.multiplicity !== "single" || (target.syntax === "transformationTarget" && !rootStageSlotForPick(compiled, target)) ||
+    if (!target || (target.multiplicity !== "single"&&!moduleArgumentDraftSourceAt(compiled,target)) || (target.syntax === "transformationTarget" && !rootStageSlotForPick(compiled, target)) ||
         target.role === "numericPropertyBase" || target.range.from !== edit.range.from || target.range.to !== edit.range.to) return false;
     if (hasInvalidClosedExamplePickArgument(compiled, target)) return false;
     if(wholeMeasurementDraftSourceAtTarget(compiled,target)||parameterMeasurementTupleDraftAtTarget(compiled,target))
@@ -2496,7 +2499,7 @@ export class VscodeMultiDocumentHost implements vscode.Disposable {
           const shift = beforeEdit && slot.range.from >= edit.range.to
             ? edit.replacement.length - (edit.range.to - edit.range.from) : 0;
           return JSON.stringify([document.statementMap?.statementIdByStatementIndex?.get(index), slot.label,
-            slot.geometryInterface, slot.role, slot.exampleInstanceIds, slot.authoredExampleStatementId, slot.ordinaryExampleCandidatesOnly, slot.structuredSlot, slot.phase, slot.stageOrdinal, slot.textLabelAnchor, slot.sharedModuleTextAnchor, slot.coordinateReceiverProperty, slot.coordinateAngleFixedPointId, slot.coordinateDistanceFixedPointId,
+            slot.geometryInterface, slot.role, slot.multiplicity, slot.moduleArrayMemberIndex, slot.exampleInstanceIds, slot.exampleRuntimePaths, slot.authoredExampleStatementId, slot.ordinaryExampleCandidatesOnly, slot.structuredSlot, slot.phase, slot.stageOrdinal, slot.textLabelAnchor, slot.sharedModuleTextAnchor, slot.coordinateReceiverProperty, slot.coordinateAngleFixedPointId, slot.coordinateDistanceFixedPointId,
             slot.range.from + shift, slot.range.to + shift]);
         })).sort();
     const remaining = remainingMarkers(compiled, true);

@@ -7,7 +7,8 @@ import { stageReferenceLayoutFor } from "./dslRootStageReferenceLayout";
 import type { DslSpan, DslStatement } from "./dslTypes";
 import type { DslPhysicalSpan } from "./logicalStatementSourceMap";
 import type { GraphUnassignedReferenceTarget } from "./moduleUnassignedReference";
-import { referencePickSourceOwnerForAnchor, sourceOwnerForRuntimeElementId, type ReferencePickCurrentSourceAnchor } from "./sourceOwnership";
+import { staticModuleOccurrencesFor } from "./referencePickExampleOccurrenceScope";
+import { authoredReferenceSlotOwnerFor, referencePickSourceOwnerForAnchor, sourceOwnerForRuntimeElementId, type ReferencePickCurrentSourceAnchor } from "./sourceOwnership";
 
 type StageStatement = Extract<DslStatement, { kind: "transformation" }>;
 export type StageReferenceSourceSlot = GraphUnassignedReferenceTarget & {
@@ -86,60 +87,34 @@ type CompletedStageOccurrence = {
   scopeId: string;
   documentId?: string;
   definitionId?: string;
-  instanceId?: string;
+  sourcePath:readonly string[];
   runtimePath: readonly string[];
+  pickVisible:boolean;
 };
 
-/** Scope/occurrence admission uses the exact source graph and admitted
- * static author, not a guessed runtime ID or a spelling match. */
-const completedStageOccurrenceFor = (
-  compiled: CompiledDslDocument, statementIndex: number, statementId: string
-): CompletedStageOccurrence | null => {
-  const statement=compiled.statements[statementIndex];
-  const namespace=compiled.sourceLexicalNamespace;
+/** The authored source has one slot, but every static Module call owns a
+ * separate lowered stage recipe. Enumerate all from the same call-path
+ * authority used by constructions and measurements. */
+const completedStageOccurrencesFor=(compiled:CompiledDslDocument,statementIndex:number,statementId:string):CompletedStageOccurrence[]=>{
+  const statement=compiled.statements[statementIndex],namespace=compiled.sourceLexicalNamespace;
   const scopeId=namespace?.scopeIndex.scopeOfStatement.get(statementIndex)??namespace?.scopeIndex.rootScopeId;
-  if(!statement||!scopeId)return null;
+  const scope=statement&&authoredReferenceSlotOwnerFor(compiled.statements,statement);
+  if(!statement||!scopeId||!scope)return [];
   const context=compiled.moduleRuntimeContext;
-  const saved=!!context?.graph.dependencyFingerprints.size;
-  if(!saved){
-    if(compiled.statements.some(item=>item.enclosing||!["version","element","transformation"].includes(item.kind))||
-       compiled.moduleMaterialization?.originByRuntimeElementId.size)return null;
-    return {scopeId,runtimePath:[],...(context?{documentId:context.rootDocumentId}:{})};
-  }
-  const root=context?.documentFor(context.rootDocumentId);
-  if(!context?.valid||!context.graph.valid||context.analysis.graph!==context.graph||
+  const base={scopeId,...(context?{documentId:context.rootDocumentId}:{}),sourcePath:[],runtimePath:[],pickVisible:true};
+  if(!context)return scope.kind==="file"?[base]:[];
+  const root=context.documentFor(context.rootDocumentId);
+  if(!context.valid||!context.graph.valid||context.analysis.graph!==context.graph||
      root?.source.kind!=="root-current"||root.source!==context.graph.rootSource||
-     root.source.sourceRevision!==compiled.spans.sourceMap.sourceRevision||
-     root.source.normalizedSource!==compiled.spans.sourceMap.source||
-     root.statementIdByStatementIndex.get(statementIndex)!==statementId||
-     compiled.statements.some(item=>!["version","element","transformation","import","group","moduleDefinition","example","moduleInstance","blockEnd"].includes(item.kind))||
-     [...compiled.moduleMaterialization?.originByRuntimeElementId.values()??[]].some(origin=>origin.instancePath.length>1))return null;
-  let parent=statement.enclosing,depth=0;
-  while(parent?.branch==="then"&&compiled.statements[parent.statementIndex]?.kind==="group"){
-    if(++depth>2)return null;
-    parent=compiled.statements[parent.statementIndex]?.enclosing;
-  }
-  const base={scopeId,documentId:context.rootDocumentId,runtimePath:[]};
-  if(!parent)return base;
-  const container=compiled.statements[parent.statementIndex];
-  if(parent.branch!=="then"||container?.enclosing)return null;
-  if(container?.kind==="example")return compiled.statements.filter(item=>item.kind==="example").length===1?base:null;
-  if(container?.kind!=="moduleDefinition")return null;
-  const definitionId=root.statementIdByStatementIndex.get(parent.statementIndex);
+     root.source.sourceRevision!==compiled.spans.sourceMap.sourceRevision||root.source.normalizedSource!==compiled.spans.sourceMap.source||
+     root.statementIdByStatementIndex.get(statementIndex)!==statementId)return [];
+  if(scope.kind!=="module")return [base];
+  const definitionId=root.statementIdByStatementIndex.get(scope.definitionIndex);
   const definition=definitionId&&root.moduleSemanticAnalysis.definitionsByStatementId.get(definitionId);
-  if(!definitionId||!definition||definition.identity?.documentId!==context.rootDocumentId||
-     !definition.bodyStatementIds.includes(statementId))return null;
-  const calls=context.analysis.instances.filter(instance=>instance.callee?.definitionIdentity?.documentId===context.rootDocumentId&&
-    instance.callee.definitionIdentity.localIdentity===definitionId);
-  const call=calls.length===1?calls[0]:undefined;
-  const authoredCall=call&&compiled.statements[call.statementIndex];
-  if(!call||call.calleeResolution!=="resolved"||call.identity?.documentId!==context.rootDocumentId||
-     call.identity.localIdentity!==call.statementId||root.statementIdByStatementIndex.get(call.statementIndex)!==call.statementId||
-     authoredCall?.kind!=="moduleInstance"||authoredCall.enclosing?.branch!=="then"||
-     compiled.statements[authoredCall.enclosing.statementIndex]?.kind!=="example"||
-     compiled.statements[authoredCall.enclosing.statementIndex]?.enclosing||
-     compiled.statements.filter(item=>item.kind==="example").length!==1)return null;
-  return {...base,definitionId,instanceId:call.statementId,runtimePath:context.runtimePathForInstance([],call)};
+  if(!definitionId||!definition||definition.identity?.documentId!==context.rootDocumentId||!definition.bodyStatementIds.includes(statementId))return [];
+  const calls=staticModuleOccurrencesFor(context,{documentId:context.rootDocumentId,localIdentity:definitionId});
+  if(!calls.some(call=>call.rootScope==="example"))return [];
+  return calls.map(call=>({...base,definitionId,sourcePath:call.sourceInstancePath,runtimePath:call.runtimeInstancePath,pickVisible:call.rootScope==="example"}));
 };
 
 const sameRuntimePath=(a:readonly string[]|undefined,b:readonly string[]) =>
@@ -151,20 +126,18 @@ export const completedStagePointSourceForAnchor = (
   compiled: CompiledDslDocument, anchor: ReferencePickCurrentSourceAnchor
 ) => {
   const owner = stageReferenceSourceForAnchor(compiled, anchor);
-  const occurrence=owner&&completedStageOccurrenceFor(compiled,anchor.statementIndex,owner.statementId);
-  if (!owner || !occurrence || !compiled.document || compiled.unassignedReferenceDraft ||
-      compiled.graphUnassignedReferenceTargets?.size ||
-      compiled.diagnostics.some(item => item.severity === "error") ||
-      compiled.document.elements.some(element => !["freePoint", "line", "materializedPoint","group","moduleInstance"].includes(element.type) &&
-        !(occurrence.documentId&&compiled.moduleRuntimeContext?.graph.dependencyFingerprints.size&&element.type==="offsetPoint"))) return null;
-  const recipes = compiled.runtimeTransformationRecipes ?? compiled.transformationRecipes ?? [];
-  const matches = recipes.filter(recipe => recipe.sourceStatementId === owner.statementId);
-  const recipe = matches.length === 1 ? matches[0] : undefined;
-  if (!recipe || !recipe.enabled || !recipe.stageName || !sameRuntimePath(recipe.runtimeInstancePath,occurrence.runtimePath) ||
-      recipe.runtimeConditionalGuards?.length || recipe.sourceStatementIndex !== anchor.statementIndex ||
-      recipe.construction !== owner.statement.construction || recipe.targets.length !== 1 ||
-      recipe.targets[0]?.stagePath.length || recipe.targets[0]?.occurrenceIndex !== undefined ||
-      !compiled.document.elements.some(element => element.id === recipe.targets[0]?.ownerId && element.type === "line")) return null;
+  const occurrences=owner&&completedStageOccurrencesFor(compiled,anchor.statementIndex,owner.statementId);
+  if(!owner||!occurrences?.length||!compiled.document||compiled.unassignedReferenceDraft||
+    compiled.graphUnassignedReferenceTargets?.size||compiled.diagnostics.some(item=>item.severity==="error"))return null;
+  const recipes=compiled.runtimeTransformationRecipes??compiled.transformationRecipes??[];
+  const matches=recipes.filter(recipe=>recipe.sourceStatementId===owner.statementId);
+  if(matches.length!==occurrences.length)return null;
+  const proofs=occurrences.map(occurrence=>{
+  const matching=matches.filter(recipe=>sameRuntimePath(recipe.runtimeInstancePath,occurrence.runtimePath));
+  const recipe=matching.length===1?matching[0]:undefined;
+  if(!recipe||!recipe.enabled||!recipe.stageName||recipe.runtimeConditionalGuards?.length||recipe.sourceStatementIndex!==anchor.statementIndex||
+     recipe.construction!==owner.statement.construction||recipe.targets.length!==1||recipe.targets[0]?.stagePath.length||
+     recipe.targets[0]?.occurrenceIndex!==undefined||!compiled.document?.elements.some(element=>element.id===recipe.targets[0]?.ownerId&&element.type==="line"))return null;
   const header = owner.slots.filter(slot => slot.phase === "stageHeader" && slot.state === "occupied");
   const selector = recipe.targets[0]!;
   const plainHeader = header.length===1 ? parseDslSourceReference(header[0]!.source) : null;
@@ -198,7 +171,12 @@ export const completedStagePointSourceForAnchor = (
       pointIds.some(id => !plan.argumentDependencies.some(dep => dep.ownerId === id)) ||
       !plan.outputStages.some(dep => dep.ownerId === recipe.targets[0]?.ownerId &&
         dep.stagePath.length === 1 && dep.stagePath[0] === recipe.stageName)) return null;
-  return { ...owner, slots, recipe, plan, occurrence, pointIds: pointIds as string[] };
+  return {recipe,plan,occurrence,pointIds:pointIds as string[]};
+  });
+  if(proofs.some(proof=>!proof))return null;
+  const slots=owner.slots.filter(slot=>slot.phase==="stagePoint"&&slot.state==="occupied");
+  return {...owner,slots,occurrences:proofs.map(proof=>proof!)};
+
 };
 
 export const completedStagePointSlotForTarget = (compiled: CompiledDslDocument, target: StageReferenceTarget) => {
@@ -234,8 +212,7 @@ const stageGeometryIdForPath = (compiled: CompiledDslDocument, statementIndex: n
     const origin=owner.origin;
     return owner.kind==="moduleBody"&&owner.source?.kind==="root-current"&&owner.sourceDocumentId===occurrence.documentId&&
       owner.source.sourceRevision===compiled.spans.sourceMap.sourceRevision&&!!origin?.moduleDefinitionIdentity&&origin.moduleDefinitionIdentity.documentId===occurrence.documentId&&
-      origin.moduleDefinitionIdentity.localIdentity===occurrence.definitionId&&origin.instancePath.length===1&&
-      origin.instancePath[0]===occurrence.instanceId&&sameRuntimePath(origin.runtimeInstancePath,occurrence.runtimePath);
+      origin.moduleDefinitionIdentity.localIdentity===occurrence.definitionId&&sameRuntimePath(origin.instancePath,occurrence.sourcePath)&&sameRuntimePath(origin.runtimeInstancePath,occurrence.runtimePath);
   });
   return candidates?.length===1?candidates[0]!.id:null;
 };

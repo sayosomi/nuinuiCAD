@@ -53,6 +53,7 @@ const stdioTargetTestFiles = new Set([
   resolve(repositoryRoot, "vscode-extension/src/extension.test.ts"),
   resolve(repositoryRoot, "vscode-extension/src/extensionSourceCommands.test.ts"),
   resolve(repositoryRoot, "vscode-extension/src/extensionReferencePick.test.ts"),
+  resolve(repositoryRoot, "vscode-extension/src/extensionReferencePickConstruction.test.ts"),
   resolve(repositoryRoot, "vscode-extension/src/extensionMutation.test.ts"),
   resolve(repositoryRoot, "vscode-extension/src/referencePickCommandFeature.test.ts"),
   resolve(repositoryRoot, "vscode-extension/src/showEvaluationResultCommandFeature.test.ts"),

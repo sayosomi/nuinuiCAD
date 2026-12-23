@@ -11,7 +11,7 @@ import type {
 } from "../document/multiDocumentPrimitives";
 
 /** The lexical publishing scope shared by ordinary and generated authored slots. */
-export const authoredReferenceSlotOwnerFor = (statements: readonly DslStatement[], statement: DslStatement) => {
+export const authoredReferenceSlotOwnerFor = (statements: readonly DslStatement[], statement: DslStatement,allowStableControl=false) => {
   let enclosing = statement.enclosing;
   while (enclosing) {
     const owner = statements[enclosing.statementIndex];
@@ -19,7 +19,7 @@ export const authoredReferenceSlotOwnerFor = (statements: readonly DslStatement[
       return { kind: "module" as const, definitionIndex: enclosing.statementIndex };
     }
     if (owner?.kind === "example" && !owner.enclosing) return { kind: "example" as const, exampleIndex: enclosing.statementIndex };
-    if (owner?.kind !== "group") return null;
+    if (owner?.kind !== "group" && !(allowStableControl&&owner?.kind==="element"&&(owner.type==="conditionalGroup"||owner.type==="forGroup"))) return null;
     enclosing = owner.enclosing;
   }
   return { kind: "file" as const };

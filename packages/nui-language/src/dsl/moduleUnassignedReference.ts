@@ -1,4 +1,8 @@
+import { parseGeometryArrayExpression } from "./geometryArrayExpression";
+import { staticExampleModuleOccurrencesFor } from "./referencePickExampleOccurrenceScope";
 import { measurementDraftSourceFor,parameterMeasurementSourceFor } from "./dslMeasurementDraftSource";
+import { dslValueTypesEqual, isDslValueTypeAssignable } from "./dslValueTypes";
+import { isModuleShorthandArgument } from "./dslModuleParser";
 import { geometryReferenceRoleForValueType } from "./dslGeometryReferenceRole";
 import { geometryMeasurementSourcesInStatement } from "./dslScalarGeometryCall";
 import { moduleAngleMarkerFor, moduleAnglePointOwnerFor } from "./moduleAngleUnassignedReference";
@@ -28,6 +32,8 @@ export type GraphUnassignedReferenceTarget = {
   physicalSpan: NonNullable<DslModuleArgument["valuePhysicalSpan"]>;
   geometryInterface: "point" | "line" | "path";
   role: "geometry" | "endpoint";
+  multiplicity?: "single" | "multiple";
+  moduleArrayMemberIndex?:number;
   range: { from: number; to: number };
   phase?: "stageHeader" | "stagePoint";
   stageOrdinal?: number;
@@ -35,6 +41,7 @@ export type GraphUnassignedReferenceTarget = {
   parameterMeasurement?: true;
   structuredSlot?: { index: number; field?: "point" | "source" | "left" | "right" | "lengthReceiver" | "coordinateReceiver" | "coordinateAngle" | "coordinateDistance" | "bezierAngle"; name?: string };
   exampleInstanceIds?: readonly string[];
+  exampleRuntimePaths?: readonly (readonly string[])[];
   /** The Source slot is owned by this top-level Example, not by an instantiated Module body. */
   authoredExampleStatementId?: string;
   /** This first Example-only slice uses whole ordinary geometry from that Example. */
@@ -55,10 +62,10 @@ export type GraphUnassignedReferenceTarget = {
  * document-qualified callee and checked signature still own the authored slot;
  * this proof alone does not authorize materialization or candidate geometry.
  */
-export const resolveModuleUnassignedArguments = (
+export const moduleGeometryArgumentSourceSlots = (
   authored: ParseDslResult,
   context: ModuleRuntimeContext,
-  statementIndex: number
+  statementIndex: number, state:"marker"|"occupied"
 ) => {
   const { graph, analysis, rootDocumentId } = context;
   const root = context.documentFor(rootDocumentId);
@@ -67,7 +74,8 @@ export const resolveModuleUnassignedArguments = (
       !root || root.source !== source || source.normalizedSource !== authored.sourceMap.source ||
       source.sourceRevision !== authored.sourceRevision) return [];
   const statement = authored.statements[statementIndex];
-  if (!statement || statement.kind !== "moduleInstance" || root.statements[statementIndex] !== statement) return [];
+  if (!statement || statement.kind !== "moduleInstance" || root.statements[statementIndex] !== statement||
+      !authoredReferenceSlotOwnerFor(authored.statements,statement)) return [];
   const statementId = root.statementIdByStatementIndex.get(statementIndex);
   if (!statementId) return [];
   const instance = root.moduleSemanticAnalysis.instancesByStatementId.get(statementId);
@@ -75,9 +83,9 @@ export const resolveModuleUnassignedArguments = (
       instance.identity?.documentId !== rootDocumentId || instance.identity.localIdentity !== statementId ||
       instance.calleeResolution !== "resolved") return [];
   const callerId = instance.callerModuleDefinitionStatementId;
-  const exampleInstanceIds = callerId
-    ? exampleInstancesForBodyStatement(authored, root, statement, statementId, callerId)
-    : undefined;
+  const occurrences=callerId&&instance.callerModuleDefinitionIdentity?staticExampleModuleOccurrencesFor(context,instance.callerModuleDefinitionIdentity):undefined;
+  const exampleInstanceIds=occurrences?[...new Set(occurrences.map(row=>row.exampleInstanceId))]:undefined;
+  const exampleRuntimePaths=occurrences?.map(row=>row.runtimePath);
   if (callerId && !exampleInstanceIds?.length) return [];
   const imported = instance.authoredCalleeImport;
   const callee = instance.callee;
@@ -100,20 +108,70 @@ export const resolveModuleUnassignedArguments = (
   if (!definition || definition.statementId !== definitionId.localIdentity) return [];
 
   const counts = namedArgumentCounts(statement);
-  return statement.arguments.flatMap((argument) => {
-    if (!argument.label || counts.get(argument.label) !== 1 || argument.value !== UNASSIGNED_GEOMETRY_REFERENCE_TOKEN) return [];
-    const matches = definition.parameters.filter(parameter => parameter.name === argument.label);
-    const parameter = matches[0];
-    const role = geometryReferenceRoleForValueType(parameter?.type);
-    if (matches.length !== 1 || !parameter?.required || role?.multiplicity !== "single" || role.optional) return [];
-    const physical = argument.valuePhysicalSpan;
-    const range = physical?.segments[0];
-    if (!range || physical.sourceRevision !== authored.sourceRevision || physical.segments.length !== 1 ||
-        source.normalizedSource.slice(range.from, range.to) !== UNASSIGNED_GEOMETRY_REFERENCE_TOKEN) return [];
-    return [{ argument, definitionId, parameterIndex: parameter.parameterIndex, label: argument.label,
-      logicalSpan: argument.valueSpan, physicalSpan: physical, geometryInterface: role.expectedGeometryInterface, role: role.role, range, ...(exampleInstanceIds ? { exampleInstanceIds } : {}) }];
+  return statement.arguments.flatMap((argument,argumentIndex) => {
+    if(!argument.label||counts.get(argument.label)!==1||!argument.value||isModuleShorthandArgument(argument)||
+       (state==="marker"?!argument.value.includes(UNASSIGNED_GEOMETRY_REFERENCE_TOKEN):argument.value===UNASSIGNED_GEOMETRY_REFERENCE_TOKEN))return [];
+    const matches=definition.parameters.filter(parameter=>parameter.name===argument.label);
+    const parameter=matches[0],role=geometryReferenceRoleForValueType(parameter?.valueType);
+    if(matches.length!==1||!parameter||!role||state==="marker"&&(!parameter.required||role.optional))return [];
+    const physical=argument.valuePhysicalSpan,range=physical?.segments[0];
+    const labelPhysical=argument.labelPhysicalSpan,labelRange=labelPhysical?.segments[0];
+    if(!range||physical.sourceRevision!==authored.sourceRevision||physical.segments.length!==1||
+       !argument.labelSpan||argument.labelSpan.end>argument.valueSpan.start||
+       !labelRange||labelPhysical.sourceRevision!==authored.sourceRevision||labelPhysical.segments.length!==1||
+       labelRange.to>range.from||source.normalizedSource.slice(labelRange.from,labelRange.to)!==argument.label||
+       source.normalizedSource.slice(range.from,range.to)!==argument.value)return [];
+    if(state==="occupied"){
+      const bindings=instance.parameterBindings.filter(binding=>binding.argumentLabel===argument.label&&
+        binding.argumentIndex===argumentIndex&&binding.argumentSpan?.start===argument.valueSpan.start&&
+        binding.argumentSpan.end===argument.valueSpan.end);
+      const binding=bindings[0],reference=binding?.value?.kind==="geometry"?binding.value.reference:null;
+      if(bindings.length!==1||binding?.state!=="supplied"||binding.usesDefault||
+         binding.parameterIndex!==parameter.parameterIndex||binding.parameterName!==parameter.name||
+         !binding.parameterValueType||!parameter.valueType||!dslValueTypesEqual(binding.parameterValueType,parameter.valueType))return [];
+      if(role.multiplicity==="single"){
+        if(!reference||!reference.target||(reference.resolution!=="resolved"&&reference.resolution!=="deferred")||
+           reference.expectedGeometryKind!==(role.expectedGeometryInterface==="point"?"point":"line")||reference.source!==argument.value)return [];
+      }else{
+        const value=binding.value,required=parameter.valueType.kind==="optional"?parameter.valueType.valueType:parameter.valueType;
+        if(required.kind!=="array")return [];
+        // Geometry collection literals are lowered by the canonical Module
+        // geometry-array owner, not the generic scalar collection semantic
+        // binding. Use its parser for source shape; the exact native
+        // before/after call proof independently validates lowered members.
+        if(value?.kind==="collection"||value?.kind==="collectionLiteral"){
+          if(!isDslValueTypeAssignable(value.valueType,required)||value.source!==argument.value)return [];
+        }else{
+          const parsed=parseGeometryArrayExpression(argument.value,undefined,root.moduleSemanticAnalysis.stagedRootScalarReferenceRoles);
+          if(value!==null||parsed.expression?.kind!=="literal"||parsed.diagnostics.length)return [];
+        }
+      }
+    }
+    const base={argument,definitionId,parameterIndex:parameter.parameterIndex,label:argument.label,
+      logicalSpan:argument.valueSpan,physicalSpan:physical,geometryInterface:role.expectedGeometryInterface,role:role.role,
+      multiplicity:role.multiplicity,range,moduleArrayMemberIndex:undefined as number|undefined,...(exampleInstanceIds?{exampleInstanceIds,exampleRuntimePaths}:{})};
+    if(state!=="marker"||argument.value===UNASSIGNED_GEOMETRY_REFERENCE_TOKEN)return [base];
+    if(role.multiplicity!=="multiple")return [];
+    const parsed=parseGeometryArrayExpression(argument.value,undefined,root.moduleSemanticAnalysis.stagedRootScalarReferenceRoles);
+    if(parsed.expression?.kind!=="literal"||parsed.diagnostics.length)return [];
+    const members=parsed.expression.members;
+    // The AST owns each literal member and its exact source span; reject a
+    // marker buried in any unsupported expression rather than editing it.
+    if(members.some(member=>member.text!==UNASSIGNED_GEOMETRY_REFERENCE_TOKEN&&member.text.includes(UNASSIGNED_GEOMETRY_REFERENCE_TOKEN)))return [];
+    return members.flatMap((member,index)=>{
+      if(member.text!==UNASSIGNED_GEOMETRY_REFERENCE_TOKEN)return [];
+      const span={from:range.from+member.span.start,to:range.from+member.span.end};
+      if(source.normalizedSource.slice(span.from,span.to)!==member.text)return [];
+      return [{...base,logicalSpan:{start:argument.valueSpan.start+member.span.start,end:argument.valueSpan.start+member.span.end},
+        physicalSpan:{sourceRevision:physical.sourceRevision,segments:[span]},range:span,multiplicity:"single" as const,moduleArrayMemberIndex:index}];
+    });
   });
 };
+
+/** Marker projection uses the same resolved Module parameter/argument slot
+ * as occupied arguments. Runtime occurrence admission remains separate. */
+export const resolveModuleUnassignedArguments=(authored:ParseDslResult,context:ModuleRuntimeContext,statementIndex:number)=>
+  moduleGeometryArgumentSourceSlots(authored,context,statementIndex,"marker");
 
 const structuredGraphTargets = (
   authored: ParseDslResult,
@@ -262,8 +320,12 @@ export const resolveExampleModuleUnassignedReferences = (
     return moduleBezierAngleTargets(authored, context, root, statement, statementIndex, directIds);
   }
   const text = isPrivateTextLabel(statement);
-  const exampleInstanceIds = directIds.length || text || !statementId ? directIds
+  const staticScope=authoredReferenceSlotOwnerFor(authored.statements,statement,true);
+  const staticDefinition=staticScope?.kind==="module"?root.statementIdByStatementIndex.get(staticScope.definitionIndex):undefined;
+  const occurrences=!text&&staticDefinition?staticExampleModuleOccurrencesFor(context,{documentId:context.rootDocumentId,localIdentity:staticDefinition}):undefined;
+  const exampleInstanceIds = occurrences?[...new Set(occurrences.map(row=>row.exampleInstanceId))]:directIds.length || text || !statementId ? directIds
     : exampleInstancesForBodyStatement(authored, root, statement, statementId, undefined, "unique-grouped");
+  const exampleRuntimePaths=occurrences?.map(row=>row.runtimePath);
   const owner = text && hasLiteralTextAnchorMarker(statement) ? authoredReferenceSlotOwnerFor(authored.statements, statement) : null;
   const definitionId = owner?.kind === "module" ? root.statementIdByStatementIndex.get(owner.definitionIndex) : undefined;
   // Do not mistake one direct occurrence plus an unadmitted grouped/formal
@@ -274,7 +336,7 @@ export const resolveExampleModuleUnassignedReferences = (
   const shared = literalAnchor&&directIds.length>1
     ? sharedTextAnchorExampleIds(authored, context, root, statement, statementIndex, directIds) : null;
   if (!exampleInstanceIds.length || (needsSharedProof && !shared)) return [];
-  const grouped = !directIds.length;
+  const grouped = !occurrences?.length&&!directIds.length;
   const textAttribute = text ? statement.attrs.find(attribute => attribute.key === "text") : undefined;
   const measured = text && provesTextMeasurement(authored, root, statementIndex, textAttribute);
   let groupedHasStructuredSlot = false;
@@ -285,7 +347,7 @@ export const resolveExampleModuleUnassignedReferences = (
     if (structured?.length) {
       groupedHasStructuredSlot = grouped;
       return !grouped && (!text || measured)
-        ? structuredGraphTargets(authored, attribute.key, structured, exampleInstanceIds) : [];
+        ? structuredGraphTargets(authored, attribute.key, structured, exampleInstanceIds).map(slot=>({...slot,...(exampleRuntimePaths?{exampleRuntimePaths}:{})})) : [];
     }
     const marker = unassignedReferenceForOrdinaryArgument(statement, attribute);
     const physicalSpan = attribute.physicalSpan;
@@ -295,7 +357,7 @@ export const resolveExampleModuleUnassignedReferences = (
         authored.sourceMap.source.slice(range.from, range.to) !== UNASSIGNED_GEOMETRY_REFERENCE_TOKEN) return [];
     return [{ label: attribute.key, logicalSpan: { start: attribute.valueStart, end: attribute.valueEnd },
       physicalSpan, geometryInterface: marker.geometryInterface, role: marker.role, range,
-      exampleInstanceIds, ...(text && attribute.key === "anchor" ? { textLabelAnchor: true as const } : {}) }];
+      exampleInstanceIds, ...(exampleRuntimePaths?{exampleRuntimePaths}:{}), ...(text && attribute.key === "anchor" ? { textLabelAnchor: true as const } : {}) }];
   });
   if (shared) {
     const target = targets.length === 1 ? targets[0] : undefined;
@@ -415,8 +477,11 @@ const resolveExtractHeadUnassignedReferences = (
   if (scope?.kind === "file" || scope?.kind === "example") return slots;
   const ownerId = root.statementIdByStatementIndex.get(index);
   if (scope?.kind !== "module" || !ownerId) return [];
-  const exampleInstanceIds = exampleInstancesForBodyStatement(authored, root, head, ownerId);
-  return exampleInstanceIds.length === 1 ? slots.map(slot => ({ ...slot, exampleInstanceIds })) : [];
+  const definitionId=root.statementIdByStatementIndex.get(scope.definitionIndex);
+  const occurrences=definitionId?staticExampleModuleOccurrencesFor(context,{documentId:context.rootDocumentId,localIdentity:definitionId}):[];
+  if(!occurrences.length)return [];
+  const exampleInstanceIds=[...new Set(occurrences.map(row=>row.exampleInstanceId))],exampleRuntimePaths=occurrences.map(row=>row.runtimePath);
+  return slots.map(slot=>({...slot,exampleInstanceIds,exampleRuntimePaths}));
 };
 
 /** An Example end needs a proven fixed point in its authoring scope and
@@ -536,7 +601,7 @@ const resolveLegacyGraphUnassignedReferences = (
           ? resolveExampleSegmentEnd(authored, context, index, statement)
           : resolveExampleModuleUnassignedReferences(authored, context, index)
       : [];
-  const owner = slots.length ? authoredReferenceSlotOwnerFor(authored.statements, statement) : null;
+  const owner = slots.length ? authoredReferenceSlotOwnerFor(authored.statements, statement,true) : null;
   const coordinateDistance = slots[0]?.structuredSlot?.field === "coordinateDistance";
   const root = context.documentFor(context.rootDocumentId);
   let coordinateDistanceFixedPointId: string | undefined;
@@ -589,13 +654,14 @@ const resolveLegacyGraphUnassignedReferences = (
     const supported = constructionSlots || statement.kind === "extract" && statement.declaration === "transformCopy" &&
         slot.label === "parts" && slot.structuredSlot?.field === "source";
     if ((!supported && !coordinateReceiver && !coordinateAngle && !coordinateDistance) || root.statements[index] !== statement) return [];
-    let parent = statement.enclosing;
-    let groups = 0;
-    while (parent?.branch === "then" && parent.statementIndex !== owner.exampleIndex) {
-      const group = authored.statements[parent.statementIndex];
-      if (group?.kind !== "group" || root.statements[parent.statementIndex] !== group ||
-          !root.statementIdByStatementIndex.has(parent.statementIndex) || ++groups > 2) return [];
-      parent = group.enclosing;
+    let parent=statement.enclosing,groups=0;
+    while(parent&&parent.statementIndex!==owner.exampleIndex){
+      const ancestor=authored.statements[parent.statementIndex];
+      if(root.statements[parent.statementIndex]!==ancestor||!root.statementIdByStatementIndex.has(parent.statementIndex))return [];
+      const ordinaryGroup=ancestor?.kind==="group"&&parent.branch==="then";
+      const stableControl=constructionSlots&&ancestor?.kind==="element"&&(ancestor.type==="conditionalGroup"||ancestor.type==="forGroup"&&parent.branch==="then");
+      if(!ordinaryGroup&&!stableControl||!constructionSlots&&++groups>2)return [];
+      parent=ancestor.enclosing;
     }
     if (parent?.branch !== "then" || parent.statementIndex !== owner.exampleIndex) return [];
   }
@@ -783,16 +849,21 @@ const oldSlotTarget = (
 
 /** Reconstruct direct Example admission from the authored owner. The full
  * execution can also include formal instances that cannot seed a Pick. */
-export const structuredAuthoredPickScope = (context:ModuleRuntimeContext,index:number,statementId:string) => {
+export const structuredAuthoredPickScope = (context:ModuleRuntimeContext,index:number,statementId:string,allowStableControl=false) => {
   const root = context.documentFor(context.rootDocumentId);
   const authored = context.graph.nodes.get(context.rootDocumentId)?.artifact.parsed;
   const statement = root?.statements[index];
-  if (!root || !authored || statement?.kind !== "element" ||
+  if (!root || !authored || (statement?.kind !== "element"&&statement?.kind!=="moduleInstance"&&statement?.kind!=="extract") ||
       root.statementIdByStatementIndex.get(index) !== statementId || authored.statements[index] !== statement) return null;
-  const scope = authoredReferenceSlotOwnerFor(authored.statements, statement);
+  const scope = authoredReferenceSlotOwnerFor(authored.statements, statement, allowStableControl);
   if (scope?.kind === "file" || scope?.kind==="example") return scope;
   if (scope?.kind !== "module") return null;
   const definitionId = root.statementIdByStatementIndex.get(scope.definitionIndex);
+  if((statement.kind!=="element"||!isPrivateTextLabel(statement))&&definitionId){
+    const occurrences=staticExampleModuleOccurrencesFor(context,{documentId:context.rootDocumentId,localIdentity:definitionId});
+    if(!occurrences.length)return null;
+    return {kind:"module" as const,definitionId,calls:[...new Set(occurrences.map(row=>row.exampleInstanceId))],runtimePaths:occurrences.map(row=>row.runtimePath)};
+  }
   const calls = exampleInstancesForBodyStatement(authored, root, statement, statementId, definitionId,"static-example");
   if (!definitionId || !calls.length) return null;
   return { kind: "module" as const, definitionId, calls };
@@ -802,13 +873,14 @@ export const structuredPickScope = (
   context: ModuleRuntimeContext, index: number, statementId: string, slots: readonly GraphUnassignedReferenceTarget[]
 ) => {
   if(!slots.length)return null;
-  const scope=structuredAuthoredPickScope(context,index,statementId);
+  const scope=structuredAuthoredPickScope(context,index,statementId,true);
   if(scope?.kind==="file") return slots.every(slot=>!slot.exampleInstanceIds)?scope:null;
   if(scope?.kind==="example"){
     const exampleId=context.documentFor(context.rootDocumentId)?.statementIdByStatementIndex.get(scope.exampleIndex);
     return exampleId&&slots.every(slot=>slot.authoredExampleStatementId===exampleId&&!slot.exampleInstanceIds)?scope:null;
   }
   if(scope?.kind!=="module"||slots.some(slot=>slot.exampleInstanceIds?.length!==scope.calls.length ||
-      scope.calls.some((id,i)=>slot.exampleInstanceIds?.[i]!==id)))return null;
+      scope.calls.some((id,i)=>slot.exampleInstanceIds?.[i]!==id)||
+      ("runtimePaths" in scope&&JSON.stringify(slot.exampleRuntimePaths)!==JSON.stringify(scope.runtimePaths))))return null;
   return scope;
 };

@@ -5,7 +5,7 @@ import { geometryReferenceRoleForValueType, type DslGeometryReferenceRole } from
 import type { DslSpan, DslStatement } from "./dslTypes";
 import type { DslPhysicalSpan } from "./logicalStatementSourceMap";
 import type { GraphUnassignedReferenceTarget } from "./moduleUnassignedReference";
-import { referencePickSourceOwnerForAnchor, type ReferencePickCurrentSourceAnchor } from "./sourceOwnership";
+import { authoredReferenceSlotOwnerFor, referencePickSourceOwnerForAnchor, type ReferencePickCurrentSourceAnchor } from "./sourceOwnership";
 
 type GeneratedHead = Extract<DslStatement, { kind: "extract" }>;
 type PartIdentity = { index: number; name: string; field: "source" | "left" | "right" };
@@ -142,4 +142,34 @@ export const generatedMemberCensus = (
   for (const candidate of statementIds.values()) if (usedIds.has(candidate)) counts.set(candidate, (counts.get(candidate) ?? 0) + 1);
   return members.size === head.parts.length && head.parts.every((part, ordinal) => members.get(ordinal)?.name === part.name) &&
     [...usedIds].every(candidate => counts.get(candidate) === 1) ? { id, members } : null;
+};
+
+/** One generated source leaf, including an occupied sibling of a withheld
+ * head. A real parser-owned member census and exact graph marker roster are
+ * required before selecting a runtime proof. */
+export const generatedDraftReferenceSourceAt=(compiled:CompiledDslDocument,target:import("./dslReferencePickQuery").DslReferencePickTarget)=>{
+  const owner=generatedReferenceSourceForAnchor(compiled,target.sourceAnchor),draft=compiled.unassignedReferenceDraft;
+  const ids=compiled.statementMap?.statementIdByStatementIndex;
+  if(!owner||!draft||!ids||!draft.excludedStatementIds.has(owner.statementId)||target.role!=="geometry"||target.multiplicity!=="single")return null;
+  const scope=authoredReferenceSlotOwnerFor(compiled.statements,owner.head);
+  const markers=compiled.graphUnassignedReferenceTargets?.get(target.sourceAnchor.statementIndex);
+  const census=generatedMemberCensus(compiled.statements,ids,target.sourceAnchor.statementIndex);
+  if(!scope||!markers?.length||!census||!generatedMarkerSetMatches(owner.slots,markers))return null;
+  const slots=owner.slots.filter(slot=>slot.state!=="empty"&&slot.range.from===target.range.from&&slot.range.to===target.range.to&&
+    slot.geometryInterface===target.expectedGeometryInterface&&slot.role===target.role&&!!slot.copySource===!!target.copySource);
+  return slots.length===1?{...owner,slot:slots[0]!,scope,census}:null;
+};
+
+/** Complete generated heads use the identical source owner and role as draft
+ * heads. Only the runtime proof may distinguish the member's materialized
+ * output type from the input role. */
+export const completedGeneratedReferenceSourceAt=(compiled:CompiledDslDocument,target:import("./dslReferencePickQuery").DslReferencePickTarget)=>{
+  if(!compiled.document||compiled.unassignedReferenceDraft||target.role!=="geometry"||target.multiplicity!=="single")return null;
+  const owner=generatedReferenceSourceForAnchor(compiled,target.sourceAnchor),ids=compiled.statementMap?.statementIdByStatementIndex;
+  if(!owner||!ids)return null;
+  const scope=authoredReferenceSlotOwnerFor(compiled.statements,owner.head),census=generatedMemberCensus(compiled.statements,ids,target.sourceAnchor.statementIndex);
+  if(!scope||!census)return null;
+  const slots=owner.slots.filter(slot=>slot.state==="occupied"&&slot.range.from===target.range.from&&slot.range.to===target.range.to&&
+    slot.geometryInterface===target.expectedGeometryInterface&&slot.role===target.role&&!!slot.copySource===!!target.copySource);
+  return slots.length===1?{...owner,slot:slots[0]!,scope,census}:null;
 };

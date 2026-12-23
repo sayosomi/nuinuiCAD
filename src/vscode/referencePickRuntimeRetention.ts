@@ -1,5 +1,5 @@
 import {
-  bindingIdForStableStatementId, dslValueTypesEqual, scalarExpressionTypesEqual, scalarValueMatchesType,
+  bindingIdForStableStatementId, geometryValueOccurrenceKey, sourceOwnerForRuntimeElementId, dslValueTypesEqual, scalarExpressionTypesEqual, scalarValueMatchesType,
   typedDependencyEndpointId, type CompiledDslDocument, type ScalarEvaluation, type ScalarExpressionType
 } from "@nuinuicad/nui-language";
 import type { PreparedRustEvaluation } from "../geometry/rustEvaluationRunner";
@@ -46,6 +46,27 @@ export const checkedScalarPublication = (
   actual?.status==="ok"&&equal(actual.type,declaredType)&&scalarValueMatchesType(declaredType,actual.value)&&
   (actual.value.kind!=="number"||Number.isFinite(actual.value.value))?actual:null;
 
+/** Immutable member values publish before their matching drawable. Seed
+ * those independently enumerated compiler occurrences alongside the actual
+ * receivers, rather than discovering keys from evaluation output. */
+export const ownedRuntimeValueSeeds=(compiled:CompiledDslDocument,prepared:PreparedRustEvaluation,receivers:readonly string[],equal:(a:unknown,b:unknown)=>boolean)=>{
+  if(!compiled.statementMap)return null;
+  const owners=receivers.map(id=>sourceOwnerForRuntimeElementId({...compiled,statementMap:compiled.statementMap!},id));
+  const values=new Set<string>();
+  for(const entry of compiled.geometryValueProgram??[]){
+    const matches=owners.filter(owner=>owner?.sourceStatementId===entry.sourceStatementId&&owner.sourceStatementIndex===entry.sourceStatementIndex&&
+      (!owner.sourceDocumentId||owner.sourceDocumentId===compiled.moduleRuntimeContext?.rootDocumentId)&&
+      equal(owner.origin?.runtimeInstancePath??[],entry.occurrence.instancePath));
+    if(!matches.length)continue;
+    const key=geometryValueOccurrenceKey(entry.occurrence);
+    if(matches.length!==1||entry.lazy||entry.occurrence.mappedMemberIndex!==undefined||entry.occurrence.runtimeGeneration!==undefined||
+       values.has(key)||prepared.input.geometryValueProgram?.filter(candidate=>geometryValueOccurrenceKey(candidate.occurrence)===key).length!==1||
+       !prepared.input.geometryValueProgram.includes(entry))return null;
+    values.add(key);
+  }
+  return [...values];
+};
+
 /** Static dependency closure from the canonical runtime graph, not a read
  * of source names or a geometry-equality heuristic. Dynamic control closure
  * is outside this static completion proof. */
@@ -78,6 +99,21 @@ export const affectedRuntimeFromSeeds=(compiled:CompiledDslDocument,seeds:{
   return { bindings, versions, elements, stages, values };
 };
 
+/** Canonical generated occurrence ownership. Callers first independently
+ * verify the native frame, then use this projection only for transitions. */
+export const generatedOccurrenceTemplateIndex=(compiled:CompiledDslDocument,evaluation:EvaluationResult)=>{
+  if(!compiled.document)return null;
+  const elements=new Map(compiled.document.elements.map(element=>[element.id,element]));
+  const rows=new Map<string,NonNullable<EvaluationResult["forGroupGeneratedRows"]>[number]>();
+  for(const row of evaluation.forGroupGeneratedRows??[]){
+    const template=elements.get(row.templateElementId);
+    if(!template||template.type!==row.elementType||rows.has(row.generatedElementId)||elements.has(row.generatedElementId)||
+       !row.occurrencePath.length||row.occurrencePath.some(step=>elements.get(step.templateForGroupId)?.type!=="forGroup"))return null;
+    rows.set(row.generatedElementId,row);
+  }
+  return rows;
+};
+
 /** Only the actual static dependent closure may change after a typed
  * reference replacement. All unaffected publications remain identical. */
 export const retainedAffectedRuntimeMatches=(
@@ -104,8 +140,22 @@ export const retainedAffectedRuntimeMatches=(
     if (old.size !== next.size || [...old.keys()].some(key => !next.has(key))) return false;
     return [...old].every(([key,value]) => oldAffected.has(key) && nextAffected.has(key) || equal(value,next.get(key)));
   };
-  return retainMap(before.computedGeometry, after.computedGeometry, a.elements, b.elements) &&
-    retainMap(before.preMutationGeometry, after.preMutationGeometry, a.elements, b.elements) &&
+  // Dynamic publications are indexed by the compiler template and exact
+  // generated occurrence path. The independent native frame has already
+  // checked the complete roster; this transition may not change its
+  // schedule, condition decisions, or any unrelated generated row.
+  if(!equal(before.forGroupGeneratedRows,after.forGroupGeneratedRows)||
+     !equal(before.conditionEvaluationTraces,after.conditionEvaluationTraces))return false;
+  const oldElements=new Set(a.elements),nextElements=new Set(b.elements);
+  const oldRows=generatedOccurrenceTemplateIndex(beforeCompiled,before),newRows=generatedOccurrenceTemplateIndex(afterCompiled,after);
+  if(!oldRows||!newRows)return false;
+  for(const [id,row] of oldRows){
+    if(a.elements.has(row.templateElementId)&&b.elements.has(row.templateElementId)){
+      oldElements.add(id);nextElements.add(id);
+    }
+  }
+  return retainMap(before.computedGeometry, after.computedGeometry, oldElements, nextElements) &&
+    retainMap(before.preMutationGeometry, after.preMutationGeometry, oldElements, nextElements) &&
     retainMap(before.transformationStageGeometry, after.transformationStageGeometry, a.stages, b.stages) &&
     retainMap(before.computedGeometryValues, after.computedGeometryValues, a.values, b.values) &&
     retainMap(before.computedScalarBindings, after.computedScalarBindings, a.bindings, b.bindings) &&

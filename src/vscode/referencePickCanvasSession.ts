@@ -15,7 +15,7 @@ import {
   isUnassignedScalarGeometryName,
   moduleSemanticIdentityKey,
   queryDslReferencePickTarget,
-  completedStagePointSlotForTarget, ordinaryConstructionDraftSource, occupiedConstructionPickSource, structuredAuthoredPickScope,
+  completedStagePointSlotForTarget, completedModuleArgumentSourceAt, moduleArgumentDraftSourceAt, generatedDraftReferenceSourceAt, ordinaryConstructionDraftSource, occupiedConstructionPickSource, structuredAuthoredPickScope,
   wholeMeasurementCheckedSourceAtTarget,
   wholeMeasurementDraftSourceAtTarget,parameterMeasurementTupleDraftAtTarget,parameterMeasurementDraftSourceAtTarget,parameterMeasurementCheckedSourceAtTarget,
   referencePickStatementIdentityAt,
@@ -674,7 +674,16 @@ export const startVscodeReferencePickCanvasSession = ({
   const exactMarkedSlot = scopedMarkers?.find(marker =>
     marker.range.from === target.range.from && marker.range.to === target.range.to);
   const markedSlot = exactMarkedSlot ?? scopedMarkers?.[0];
+  const moduleArgumentDraft=authoringDraft?moduleArgumentDraftSourceAt(compiled,target):null;
   const exampleInstances = markedSlot?.exampleInstanceIds && new Set(markedSlot.exampleInstanceIds);
+  const authoredDraftPaths=moduleArgumentDraft?.slot.exampleRuntimePaths??markedSlot?.exampleRuntimePaths;
+  const occurrencePathFor=(id:string,paths:readonly (readonly string[])[])=>{
+    const origin=candidateCompiled.moduleMaterialization?.originByRuntimeElementId.get(id);
+    const runtime=origin?.runtimeInstancePath??origin?.instancePath;
+    if(!origin||!runtime)return null;
+    const found=paths.filter(path=>runtime.length>=path.length&&path.every((step,i)=>runtime[i]===step));
+    return found.length===1?found[0]!:null;
+  };
   const candidateCompiled = authoringDraft && candidateSnapshot
     ? measurementDraftCandidateCompiled(compiled) ?? { ...compiled, document: candidateSnapshot.compiled.document,
         ...(graphDraft ? {
@@ -750,6 +759,22 @@ export const startVscodeReferencePickCanvasSession = ({
           ordinaryScopedPickOwnerForReference(compiled, target,referencePickAuthoredText(reference,undefined,authoredRoles)) === id);
         return options.length ? [{ ...candidate, options }] : [];
       }
+      if(authoredDraftPaths){
+        const path=occurrencePathFor(candidate.elementId,authoredDraftPaths);
+        if(!path)return [];
+        const origin=candidateCompiled.moduleMaterialization?.originByRuntimeElementId.get(candidate.elementId);
+        const runtime=origin?.runtimeInstancePath??origin?.instancePath;
+        if(!origin||!runtime)return [];
+        const options=candidate.options.filter(option=>{
+          const exact=referencePickSourceIdentityAtTarget(compiled,target,option.reference);
+          if(!exact||exact.declarationStatementId!==origin.sourceStatementId||
+             exact.declarationDocumentId&&exact.declarationDocumentId!==origin.sourceDocumentId)return false;
+          return runtime.length===path.length?origin.sourceDocumentId===compiled.moduleRuntimeContext?.rootDocumentId:
+            !!option.reference.authoredMember&&exact.moduleInstanceStatementIds.length>0&&
+            origin.instancePath[path.length]===exact.moduleInstanceStatementIds[0];
+        });
+        return options.length?[{...candidate,options}]:[];
+      }
       if (!exampleInstances) return [candidate];
       const localOccurrence = referencePickDraftExampleOccurrenceMatches(graphDraft, candidate.elementId, exampleInstances);
       if (moduleMeasurementPointOwners) {
@@ -766,7 +791,7 @@ export const startVscodeReferencePickCanvasSession = ({
         return localOccurrence && origin && moduleStage.pointOwnerIds.has(origin.sourceStatementId) ? [candidate] : [];
       }
       if (localOccurrence) return [candidate];
-      if (!graphDraft || exactMarkedSlot?.role !== target.role) return [];
+      if (!graphDraft || (exactMarkedSlot?.role !== target.role && moduleArgumentDraft?.slot.role!==target.role)) return [];
       const options = candidate.options.filter(option =>
         nestedSavedDraftExportAllowed(compiled, graphDraft, target, exampleInstances, candidate, option));
       return options.length ? [{ ...candidate, options }] : [];
@@ -774,18 +799,25 @@ export const startVscodeReferencePickCanvasSession = ({
   // A shared authored construction may be evaluated by several Example
   // calls. A source reference must have an authentic visible candidate in
   // each call, not merely the one currently under the pointer.
-  const construction=authoringDraft?ordinaryConstructionDraftSource(compiled,target)||
+  const parameterTuple=parameterMeasurementTupleDraftAtTarget(compiled,target);
+  const measurementDraft = wholeMeasurementDraftSourceAtTarget(compiled,target)??parameterTuple;
+  const construction=authoringDraft?!measurementDraft&&(moduleArgumentDraft||generatedDraftReferenceSourceAt(compiled,target)||ordinaryConstructionDraftSource(compiled,target)||
     (exactMarkedSlot?.structuredSlot&&
-      (exactMarkedSlot.structuredSlot.field===undefined||exactMarkedSlot.structuredSlot.field==="point")):
-    occupiedConstructionPickSource(compiled,target);
+      (exactMarkedSlot.structuredSlot.field===undefined||exactMarkedSlot.structuredSlot.field==="point"))):
+    completedModuleArgumentSourceAt(compiled,target)||occupiedConstructionPickSource(compiled,target);
   const context=graphDraft?.moduleRuntimeContext??candidateCompiled.moduleRuntimeContext;
   const authoredScope=construction&&compiled.moduleRuntimeContext?structuredAuthoredPickScope(
-    compiled.moduleRuntimeContext,target.sourceAnchor.statementIndex,target.sourceAnchor.statementId):null;
-  if(authoredScope?.kind==="module"&&authoredScope.calls.length>1){
-    const expectedCalls=new Set(authoredScope.calls);
+    compiled.moduleRuntimeContext,target.sourceAnchor.statementIndex,target.sourceAnchor.statementId,!authoringDraft):null;
+  if(authoredScope?.kind==="module"&&("runtimePaths" in authoredScope||authoredScope.calls.length>1)){
+    const paths="runtimePaths" in authoredScope?authoredScope.runtimePaths:undefined;
+    const expectedCalls=new Set(paths?paths.map(path=>JSON.stringify(path)):authoredScope.calls);
     const callsByReference=new Map<string,Map<string,Set<string>>>();
     const callFor=(id:string)=>{
       const origin=candidateCompiled.moduleMaterialization?.originByRuntimeElementId.get(id);
+      if(paths){
+        const path=occurrencePathFor(id,paths);
+        return path&&candidateEvaluation.effectiveVisibleElementIds?.has(id)&&candidateEvaluation.effectiveEnabledElementIds?.has(id)&&candidateEvaluation.evaluatedElementIds?.has(id)?JSON.stringify(path):null;
+      }
       const call=origin?.instancePath[0];
       if(!context?.valid||!call||!expectedCalls.has(call)||!origin||
          (origin.runtimeInstancePath?origin.runtimeInstancePath[0]!==context.runtimePathComponent(context.rootDocumentId,call):
@@ -815,8 +847,6 @@ export const startVscodeReferencePickCanvasSession = ({
       return options.length?[{...candidate,options}]:[];
     });
   }
-  const parameterTuple=parameterMeasurementTupleDraftAtTarget(compiled,target);
-  const measurementDraft = wholeMeasurementDraftSourceAtTarget(compiled,target)??parameterTuple;
   if (measurementDraft) {
     const execution=compiled.unassignedReferenceDraft?.compiled;
     if(!authoringDraft||!execution||!isLastGoodDslDocument(execution))return {session:null,result:rejected("stale")};
@@ -862,10 +892,10 @@ export const startVscodeReferencePickCanvasSession = ({
     if(!receipt)return {session:null,result:rejected("rejected")};
     const proposals=completedStagePointProposals(compiled,receipt,candidates,candidateEvaluation);
     candidates=candidates.flatMap(candidate=>{
-      const options=candidate.options.filter(option=>proposals.get(referencePickReferenceKey(option.reference))?.candidateId===candidate.elementId);
+      const options=candidate.options.filter(option=>proposals.get(referencePickReferenceKey(option.reference))?.candidateIds.has(candidate.elementId));
       return options.length?[{...candidate,options}]:[];
     });
-    if(!candidates.length || ![...proposals.values()].some(proposal=>proposal.candidateId===receipt.source.pointIds[receipt.slot.ordinal]))
+    if(!candidates.length || ![...proposals.values()].some(proposal=>receipt.source.occurrences.every((row,i)=>proposal.selectedIds[i]===row.pointIds[receipt.slot.ordinal])))
       return {session:null,result:rejected("rejected")};
   }
   const authorizedCandidateReferences = referencePickCandidateReferences(candidates);

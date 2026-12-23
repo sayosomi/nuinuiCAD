@@ -1,5 +1,5 @@
 import {
-  geometryValueOccurrenceKey, typedDependencyEndpointId, geometryLineConsumerPolicyFor, getParameterDefinitions, getParameterValue, occupiedConstructionPickSource, ordinaryConstructionDraftReplacementMatches, ordinaryConstructionDraftOwnerAt, ordinaryConstructionDraftSource, sourceOwnerForRuntimeElementId, structuredAuthoredPickScope, structuredPickScope, structuredReplacementMatches, type CompiledDslDocument, type DslReferencePickTarget
+  geometryValueOccurrenceKey, typedDependencyEndpointId, geometryLineConsumerPolicyFor, getParameterDefinitions, getParameterValue, completedModuleArgumentSourceAt, moduleArgumentDraftSourceAt, generatedDraftReferenceSourceAt, completedGeneratedReferenceSourceAt, generatedReferenceSourceForAnchor, generatedMemberCensus, queryDslReferencePickTarget, occupiedConstructionPickSource, ordinaryConstructionDraftReplacementMatches, ordinaryConstructionDraftOwnerAt, ordinaryConstructionDraftSource, sourceOwnerForRuntimeElementId, structuredAuthoredPickScope, structuredPickScope, structuredReplacementMatches, type CompiledDslDocument, type DslReferencePickTarget
 } from "@nuinuicad/nui-language";
 import { isLastGoodDslDocument, type LastGoodDslDocument } from "@nuinuicad/nui-language/document";
 import { evaluateElements } from "../geometry/evaluate";
@@ -10,11 +10,11 @@ import { prepareRustEvaluation, type PreparedRustEvaluation, type RustEvaluation
 import { equalFinite } from "../geometry/staticSegmentMoveEvidence";
 import type { EvaluationResult } from "../types/geometry";
 import { releasedDraftPublicationsMatch } from "./referencePickMeasurementReceipt";
-import { affectedRuntimeFromSeeds, retainedAffectedRuntimeMatches } from "./referencePickRuntimeRetention";
+import { affectedRuntimeFromSeeds, retainedAffectedRuntimeMatches, ownedRuntimeValueSeeds, generatedOccurrenceTemplateIndex } from "./referencePickRuntimeRetention";
 import { exactRuntimePublicationsMatch } from "./referencePickNumericPublication";
 
 export const isConstructionDraftGraphPick = (compiled: CompiledDslDocument, target: DslReferencePickTarget) => {
-  if(ordinaryConstructionDraftOwnerAt(compiled,target))return true;
+  if(moduleArgumentDraftSourceAt(compiled,target)||generatedDraftReferenceSourceAt(compiled,target)||ordinaryConstructionDraftOwnerAt(compiled,target))return true;
   const statement = compiled.statements[target.sourceAnchor.statementIndex];
   const slot = compiled.graphUnassignedReferenceTargets?.get(target.sourceAnchor.statementIndex)?.find(item =>
     item.range.from === target.range.from && item.range.to === target.range.to);
@@ -135,12 +135,13 @@ const frameMatches = (compiled: LastGoodDslDocument, native: EvaluationResult, m
  * never drawable names or the list of native rows as the expected count. */
 const moduleReceiverPaths = (
   execution: LastGoodDslDocument, definitionId: string, examples: readonly string[],
-  receivers: ReadonlySet<string>, withheld: boolean
+  receivers: ReadonlySet<string>, withheld: boolean, exampleRuntimePaths?:readonly (readonly string[])[]
 ) => {
   const context = execution.moduleRuntimeContext;
   const materialization = execution.moduleMaterialization;
   if (!context?.valid || !materialization) return null;
   const missing = new Set(examples);
+  const missingRuntime=new Set(exampleRuntimePaths?.map(path=>JSON.stringify(path))??[]);
   const seen = new Set<string>();
   const calls = new Map<string, readonly (readonly string[])[]>();
   for (const snapshot of materialization.instanceBaseGeometrySnapshots) {
@@ -150,8 +151,9 @@ const moduleReceiverPaths = (
     if (instance.kind !== "moduleInstance" || !instance.runtimeInstancePath ||
         !equalFinite(snapshot.instancePath, instance.runtimeInstancePath) || calls.has(snapshot.instanceId)) return null;
     calls.set(snapshot.instanceId, [instance.instancePath, instance.runtimeInstancePath]);
-    if (instance.instancePath.length === 1 && instance.sourceDocumentId === context.rootDocumentId)
-      missing.delete(instance.sourceStatementId);
+    if (exampleRuntimePaths&&instance.instancePath[0])missing.delete(instance.instancePath[0]);
+    else if (instance.instancePath.length === 1 && instance.sourceDocumentId === context.rootDocumentId)missing.delete(instance.sourceStatementId);
+    missingRuntime.delete(JSON.stringify(instance.runtimeInstancePath));
     const ids = snapshot.descendantIds.filter(id => receivers.has(id));
     if (ids.length !== (withheld ? 0 : 1)) return null;
     for (const id of ids) {
@@ -164,7 +166,7 @@ const moduleReceiverPaths = (
       seen.add(id);
     }
   }
-  return !missing.size && seen.size === receivers.size ? calls : null;
+  return !missing.size&&!missingRuntime.size && seen.size === receivers.size ? calls : null;
 };
 
 const retainedBasesMatch = (before: EvaluationResult, after: EvaluationResult,mayChange:(id:string)=>boolean=()=>false) => {
@@ -185,6 +187,8 @@ export const verifyConstructionDraftPickCompletion = async (
   source: CompiledDslDocument, completed: CompiledDslDocument, target: DslReferencePickTarget, replacement: string,
   evaluate: (prepared: PreparedRustEvaluation) => Promise<EvaluationResult>, current: () => boolean
 ): Promise<boolean> => {
+  if(moduleArgumentDraftSourceAt(source,target))return verifyModuleArgumentDraftPickCompletion(source,completed,target,replacement,evaluate,current);
+  if(generatedDraftReferenceSourceAt(source,target))return verifyGeneratedDraftPickCompletion(source,completed,target,replacement,evaluate,current);
   const draft = source.unassignedReferenceDraft;
   const before = draft?.compiled;
   const after = completed.unassignedReferenceDraft?.compiled ?? completed;
@@ -206,9 +210,9 @@ export const verifyConstructionDraftPickCompletion = async (
   const excluded = completed.unassignedReferenceDraft?.excludedStatementIds ?? new Set<string>();
   const receivers = after.document.elements.filter(item => ownedByTarget(after, item.id));
   if (scope.kind === "module") {
-    const previous = moduleReceiverPaths(before, scope.definitionId, scope.calls, new Set(), true);
+    const previous = moduleReceiverPaths(before, scope.definitionId, scope.calls, new Set(), true,"runtimePaths" in scope?scope.runtimePaths:undefined);
     const currentPaths = moduleReceiverPaths(after, scope.definitionId, scope.calls,
-      new Set(receivers.map(item => item.id)), excluded.has(owner));
+      new Set(receivers.map(item => item.id)), excluded.has(owner),"runtimePaths" in scope?scope.runtimePaths:undefined);
     if (!previous || !currentPaths || !equalFinite(previous, currentPaths)) return false;
   }
   const initial = prepareRustEvaluation(before.document.elements, optionsFor(before));
@@ -247,7 +251,7 @@ export const verifyConstructionDraftPickCompletion = async (
   const baseRetained=!before.moduleMaterialization||retainedBasesMatch(kept,result,id=>!!changed?.before.elements.has(id)&&changed.after.elements.has(id));
   return keptPreviews && baseRetained &&
     releasedDraftPublicationsMatch(before, draft.excludedStatementIds, kept, after, excluded, final,
-      result, equalFinite, previewIds, changed);
+      result, equalFinite, previewIds, changed, undefined, completed, !!ordinary);
 };
 
 /** Admission for completed static authored slots: the same Module scope
@@ -257,7 +261,7 @@ const occupiedScope=(compiled:CompiledDslDocument,target:DslReferencePickTarget)
   if(!slot)return null;
   const context=compiled.moduleRuntimeContext;
   const scope=context?.valid&&context.graph.valid?
-    structuredAuthoredPickScope(context,target.sourceAnchor.statementIndex,slot.statementId):null;
+    structuredAuthoredPickScope(context,target.sourceAnchor.statementIndex,slot.statementId,true):null;
   if(!scope||scope.kind!==slot.scope.kind)return null;
   return {slot,scope};
 };
@@ -303,6 +307,7 @@ export const verifyOccupiedConstructionPickCompletion = async (
   const beforeSource=occupiedScope(source,target),afterSource=occupiedScope(completed,nextTarget);
   if(!beforeSource||!afterSource||!equalFinite(beforeSource,afterSource))return false;
   const {slot,scope}=beforeSource;
+  if(slot.slotKind==="generated")return verifyOccupiedGeneratedReferencePickCompletion(source,completed,target,nextTarget,evaluate,current);
   const receivers=(execution:LastGoodDslDocument)=>execution.document.elements.filter(element=>{
     const owner=sourceOwnerForRuntimeElementId(execution,element.id);
     return owner?.sourceStatementId===slot.statementId&&element.type===slot.type&&
@@ -313,27 +318,43 @@ export const verifyOccupiedConstructionPickCompletion = async (
   const oldReceivers=receivers(source),newReceivers=receivers(completed);
   if(!oldReceivers.length||!equalFinite(oldReceivers,newReceivers))return false;
   if(scope.kind==="module"){
-    const oldPaths=moduleReceiverPaths(source,scope.definitionId,scope.calls,new Set(oldReceivers),false);
-    const newPaths=moduleReceiverPaths(completed,scope.definitionId,scope.calls,new Set(newReceivers),false);
+    const oldPaths=moduleReceiverPaths(source,scope.definitionId,scope.calls,new Set(oldReceivers),false,"runtimePaths" in scope?scope.runtimePaths:undefined);
+    const newPaths=moduleReceiverPaths(completed,scope.definitionId,scope.calls,new Set(newReceivers),false,"runtimePaths" in scope?scope.runtimePaths:undefined);
     if(!oldPaths||!newPaths||!equalFinite(oldPaths,newPaths))return false;
   }else if(oldReceivers.length!==1)return false;
+  return verifyOccupiedReferenceRuntimeCompletion(source,completed,oldReceivers,newReceivers,evaluate,current);
+};
+
+/** The source-specific proof supplies an exact runtime receiver roster.
+ * Every occupied reference edit then uses the same native frame, mutation
+ * input census and retained publication contract. */
+const verifyOccupiedReferenceRuntimeCompletion=async(
+  source:LastGoodDslDocument,completed:LastGoodDslDocument,oldReceivers:readonly string[],newReceivers:readonly string[],
+  evaluate:(prepared:PreparedRustEvaluation)=>Promise<EvaluationResult>,current:()=>boolean
+):Promise<boolean>=>{
+  if(!oldReceivers.length||!equalFinite(oldReceivers,newReceivers))return false;
   const oldMutationTargets=constructionMutationTargets(source,oldReceivers);
   const newMutationTargets=constructionMutationTargets(completed,newReceivers);
   if(!oldMutationTargets||!newMutationTargets)return false;
   const seeds=[...new Set([...oldReceivers,...oldMutationTargets,...newMutationTargets])];
   if(seeds.some(id=>!source.document.elements.some(item=>item.id===id)||
       !completed.document.elements.some(item=>item.id===id)))return false;
-  const a=affectedRuntimeFromSeeds(source,{elements:seeds});
-  const b=affectedRuntimeFromSeeds(completed,{elements:seeds});
-  if(!a||!b)return false;
   const initial=prepareRustEvaluation(source.document.elements,optionsFor(source));
   const final=prepareRustEvaluation(completed.document.elements,optionsFor(completed));
   if(!initial.rustEligible||!final.rustEligible||!current())return false;
+  const oldValues=ownedRuntimeValueSeeds(source,initial,oldReceivers,equalFinite);
+  const newValues=ownedRuntimeValueSeeds(completed,final,newReceivers,equalFinite);
+  if(!oldValues||!newValues||!equalFinite(oldValues,newValues))return false;
+  const a=affectedRuntimeFromSeeds(source,{elements:seeds,values:oldValues});
+  const b=affectedRuntimeFromSeeds(completed,{elements:seeds,values:newValues});
+  if(!a||!b)return false;
   const before=await evaluate(initial);
   if(!current()||!frameMatches(source,before,!!source.moduleMaterialization))return false;
   const after=await evaluate(final);
   if(!current()||!frameMatches(completed,after,!!completed.moduleMaterialization))return false;
-  const affected=(id:string)=>a.elements.has(id)&&b.elements.has(id);
+  const oldRows=generatedOccurrenceTemplateIndex(source,before),newRows=generatedOccurrenceTemplateIndex(completed,after);
+  if(!oldRows||!newRows)return false;
+  const affected=(id:string)=>{const old=oldRows.get(id)?.templateElementId??id,next=newRows.get(id)?.templateElementId??id;return old===next&&a.elements.has(old)&&b.elements.has(next);};
   const retainPreviews=(old:EvaluationResult["mirrorCopyPreviews"],next:EvaluationResult["mirrorCopyPreviews"])=>{
     if(!old||!next)return old===next;
     return old.size===next.size&&[...old].every(([id,row])=>next.has(id)&&(affected(id)||equalFinite(row,next.get(id))));
@@ -350,4 +371,215 @@ export const verifyOccupiedConstructionPickCompletion = async (
     retainPreviews(before.mirrorCopyPreviews,after.mirrorCopyPreviews)&&
     retainBases(before.instanceBaseGeometry,after.instanceBaseGeometry)&&
     equalFinite(before.conditionInactiveElementIds,after.conditionInactiveElementIds);
+};
+
+
+/** The compiler, not the native result, owns every concrete call of the
+ * selected authored Module instance. Include descendants and their readers
+ * in the changed closure; formal and nested occurrences cannot go missing. */
+const moduleArgumentReceivers=(execution:LastGoodDslDocument,target:DslReferencePickTarget,
+  source:NonNullable<ReturnType<typeof completedModuleArgumentSourceAt>>)=>{
+  const context=execution.moduleRuntimeContext,materialization=execution.moduleMaterialization;
+  if(!context?.valid||!materialization||!context.graph.valid)return null;
+  const root=context.documentFor(context.rootDocumentId);
+  const instance=root?.moduleSemanticAnalysis.instancesByStatementId.get(target.sourceAnchor.statementId);
+  if(!instance||instance.statementIndex!==target.sourceAnchor.statementIndex||
+     instance.callee?.definitionIdentity?.documentId!==source.definitionId.documentId||
+     instance.callee.definitionIdentity.localIdentity!==source.definitionId.localIdentity)return null;
+  const caller=instance.callerModuleDefinitionIdentity;
+  const snapshots=materialization.instanceBaseGeometrySnapshots;
+  const parents=caller?snapshots.filter(snapshot=>{
+    const origin=sourceOwnerForRuntimeElementId(execution,snapshot.instanceId)?.origin;
+    return origin?.kind==="moduleInstance"&&origin.moduleDefinitionIdentity?.documentId===caller.documentId&&
+      origin.moduleDefinitionIdentity.localIdentity===caller.localIdentity;
+  }):[null];
+  if(!parents.length)return null;
+  const missing=new Set(source.exampleInstanceIds??[]);
+  const missingRuntime=new Set(source.exampleRuntimePaths?.map(path=>JSON.stringify(path))??[]);
+  const calls=new Map<string,readonly string[]>(),receivers=new Set<string>();
+  for(const parent of parents){
+    const parentOrigin=parent?sourceOwnerForRuntimeElementId(execution,parent.instanceId)?.origin:undefined;
+    if(parent&&(!parentOrigin?.runtimeInstancePath||!equalFinite(parent.instancePath,parentOrigin.runtimeInstancePath)))return null;
+    if(parentOrigin?.instancePath[0])missing.delete(parentOrigin.instancePath[0]);
+    const parentPath=parentOrigin?.runtimeInstancePath??[];
+    missingRuntime.delete(JSON.stringify(parentPath));
+    const path=context.runtimePathForInstance(parentPath,instance);
+    const authoredPath=[...parentOrigin?.instancePath??[],instance.statementId];
+    const matched=snapshots.filter(snapshot=>equalFinite(snapshot.instancePath,path));
+    const snapshot=matched.length===1?matched[0]:undefined;
+    const owner=snapshot&&sourceOwnerForRuntimeElementId(execution,snapshot.instanceId);
+    const origin=owner?.origin;
+    if(!snapshot||owner?.kind!=="moduleInstance"||owner.sourceDocumentId!==context.rootDocumentId||
+       owner.sourceStatementId!==instance.statementId||!origin||
+       origin.moduleDefinitionIdentity?.documentId!==source.definitionId.documentId||
+       origin.moduleDefinitionIdentity.localIdentity!==source.definitionId.localIdentity||
+       !equalFinite(origin.instancePath,authoredPath)||!equalFinite(origin.runtimeInstancePath,path)||calls.has(snapshot.instanceId))return null;
+    calls.set(snapshot.instanceId,snapshot.descendantIds);
+    for(const id of [snapshot.instanceId,...snapshot.descendantIds]){
+      if(receivers.has(id)||!execution.document.elements.some(el=>el.id===id))return null;
+      receivers.add(id);
+    }
+  }
+  return missing.size||missingRuntime.size?null:{calls,receivers:[...receivers]};
+};
+
+export const verifyOccupiedModuleArgumentPickCompletion=async(
+  source:LastGoodDslDocument,completed:LastGoodDslDocument,target:DslReferencePickTarget,nextTarget:DslReferencePickTarget,
+  evaluate:(prepared:PreparedRustEvaluation)=>Promise<EvaluationResult>,current:()=>boolean
+):Promise<boolean>=>{
+  const before=completedModuleArgumentSourceAt(source,target),after=completedModuleArgumentSourceAt(completed,nextTarget);
+  if(!before||!after||target.sourceAnchor.statementId!==nextTarget.sourceAnchor.statementId||
+     !equalFinite(before.definitionId,after.definitionId)||before.parameterIndex!==after.parameterIndex||
+     before.label!==after.label||before.geometryInterface!==after.geometryInterface||before.multiplicity!==after.multiplicity||
+     !equalFinite(before.exampleInstanceIds,after.exampleInstanceIds)||!equalFinite(before.exampleRuntimePaths,after.exampleRuntimePaths))return false;
+  const oldReceivers=moduleArgumentReceivers(source,target,before),newReceivers=moduleArgumentReceivers(completed,nextTarget,after);
+  if(!oldReceivers||!newReceivers||!equalFinite(oldReceivers.calls,newReceivers.calls))return false;
+  return verifyOccupiedReferenceRuntimeCompletion(source,completed,oldReceivers.receivers,newReceivers.receivers,evaluate,current);
+};
+
+/** One draft argument uses the same physical named binding as completed
+ * arguments. Releasing its call also releases compiler-owned descendants,
+ * not arbitrary new native rows. */
+const verifyModuleArgumentDraftPickCompletion=async(
+  source:CompiledDslDocument,completed:CompiledDslDocument,target:DslReferencePickTarget,replacement:string,
+  evaluate:(prepared:PreparedRustEvaluation)=>Promise<EvaluationResult>,current:()=>boolean
+):Promise<boolean>=>{
+  const opening=moduleArgumentDraftSourceAt(source,target),draft=source.unassignedReferenceDraft;
+  const before=draft?.compiled,after=completed.unassignedReferenceDraft?.compiled??completed;
+  const afterExcluded=completed.unassignedReferenceDraft?.excludedStatementIds??new Set<string>();
+  if(!opening||!draft||!before||!isLastGoodDslDocument(before)||!isLastGoodDslDocument(after))return false;
+  const sourceText=completed.spans.sourceMap.source;
+  const nextTarget=queryDslReferencePickTarget({source:{normalizedSource:sourceText,sourceRevision:completed.spans.sourceMap.sourceRevision},
+    position:target.range.from,semantic:{compiled:completed,sourceRevision:completed.spans.sourceMap.sourceRevision}});
+  const oldStatement=source.statements[target.sourceAnchor.statementIndex],newStatement=completed.statements[target.sourceAnchor.statementIndex];
+  const slot=opening.slot,argument=slot.argument,argumentRange=argument.valuePhysicalSpan?.segments[0];
+  if(!argumentRange)return false;
+  const newValue=argument.value.slice(0,slot.range.from-argumentRange.from)+replacement+
+    argument.value.slice(slot.range.to-argumentRange.from);
+  if(!nextTarget||oldStatement?.kind!=="moduleInstance"||newStatement?.kind!=="moduleInstance"||
+    nextTarget.sourceAnchor.statementId!==target.sourceAnchor.statementId||oldStatement.arguments.length!==newStatement.arguments.length||
+    oldStatement.arguments.some((arg,i)=>arg.label!==newStatement.arguments[i]?.label||newStatement.arguments[i]?.value!==(arg===argument?newValue:arg.value)))return false;
+  const nextSlot=afterExcluded.has(target.sourceAnchor.statementId)?moduleArgumentDraftSourceAt(completed,nextTarget)?.slot:
+    completedModuleArgumentSourceAt(completed,nextTarget);
+  if(!nextSlot||!equalFinite(slot.definitionId,nextSlot.definitionId)||slot.parameterIndex!==nextSlot.parameterIndex||slot.label!==nextSlot.label||
+    slot.geometryInterface!==nextSlot.geometryInterface||(slot.moduleArrayMemberIndex===undefined?slot.multiplicity: "multiple")!==nextSlot.multiplicity||
+    !equalFinite(slot.exampleInstanceIds,nextSlot.exampleInstanceIds)||!equalFinite(slot.exampleRuntimePaths,nextSlot.exampleRuntimePaths))return false;
+  const ownerId=target.sourceAnchor.statementId;
+  const owned=(execution:LastGoodDslDocument)=>execution.document.elements.filter(element=>{
+    const owner=sourceOwnerForRuntimeElementId(execution,element.id);
+    return owner?.sourceStatementId===ownerId&&(!owner.sourceDocumentId||owner.sourceDocumentId===execution.moduleRuntimeContext?.rootDocumentId);
+  });
+  if(owned(before).length)return false;
+  const initial=prepareRustEvaluation(before.document.elements,optionsFor(before)),final=prepareRustEvaluation(after.document.elements,optionsFor(after));
+  if(!initial.rustEligible||!final.rustEligible||!current())return false;
+  const kept=await evaluate(initial);
+  if(!current()||!frameMatches(before,kept,!!before.moduleMaterialization))return false;
+  const result=await evaluate(final);
+  if(!current()||!frameMatches(after,result,!!after.moduleMaterialization))return false;
+  if(afterExcluded.has(ownerId))return !owned(after).length&&equalFinite(draft.excludedStatementIds,afterExcluded)&&exactRuntimePublicationsMatch(kept,result);
+  const released=moduleArgumentReceivers(after,nextTarget,nextSlot);
+  if(!released||!released.receivers.length||released.receivers.some(id=>before.document.elements.some(element=>element.id===id)))return false;
+  const ids=new Set(released.receivers),previous=kept.instanceBaseGeometry,currentBases=result.instanceBaseGeometry;
+  // Every existing call still has its prior rows in the same order. New
+  // base snapshots belong only to the independently enumerated descendants.
+  if(!currentBases||[...previous??[]].some(([id,rows])=>{
+    const next=currentBases.get(id);if(!next)return true;
+    const retained=next.filter(row=>!ids.has(row.elementId));
+    return !equalFinite(rows,retained);
+  })||[...currentBases.keys()].some(id=>!previous?.has(id)&&!ids.has(id)))return false;
+  if([...kept.moduleParameterOccurrences??[]].some(([id,element])=>result.moduleParameterOccurrences?.get(id)!==element))return false;
+  const previewIds=new Set(after.document.elements.filter(element=>ids.has(element.id)&&element.type==="symmetricCopyLine").map(element=>element.id));
+  const previews=new Map(result.mirrorCopyPreviews);for(const id of previewIds)previews.delete(id);
+  return equalFinite(kept.mirrorCopyPreviews,previews)&&releasedDraftPublicationsMatch(before,draft.excludedStatementIds,kept,
+    after,afterExcluded,final,result,equalFinite,previewIds,undefined,ids);
+};
+
+/** Generated declarations share the authored physical leaf and complete
+ * member roster with the rest of the native draft release proof. The head
+ * is source-only; each member publishes its own compiler occurrence. */
+const verifyGeneratedDraftPickCompletion=async(
+  source:CompiledDslDocument,completed:CompiledDslDocument,target:DslReferencePickTarget,replacement:string,
+  evaluate:(prepared:PreparedRustEvaluation)=>Promise<EvaluationResult>,current:()=>boolean
+):Promise<boolean>=>{
+  const opening=generatedDraftReferenceSourceAt(source,target),draft=source.unassignedReferenceDraft;
+  const before=draft?.compiled,after=completed.unassignedReferenceDraft?.compiled??completed;
+  if(!opening||!draft||!before||!isLastGoodDslDocument(before)||!isLastGoodDslDocument(after))return false;
+  const nextSource=completed.spans.sourceMap,ids=completed.statementMap?.statementIdByStatementIndex;
+  const nextTarget=queryDslReferencePickTarget({source:{normalizedSource:nextSource.source,sourceRevision:nextSource.sourceRevision},position:target.range.from,
+    semantic:{compiled:completed,sourceRevision:nextSource.sourceRevision}});
+  const next=nextTarget&&generatedReferenceSourceForAnchor(completed,nextTarget.sourceAnchor);
+  const census=ids&&nextTarget&&generatedMemberCensus(completed.statements,ids,nextTarget.sourceAnchor.statementIndex);
+  if(!next||!census||opening.statementId!==next.statementId||opening.head.declaration!==next.head.declaration||
+     opening.slots.length!==next.slots.length||opening.census.members.size!==census.members.size)return false;
+  const key=(slot:typeof opening.slot)=>JSON.stringify([slot.label,slot.role,slot.geometryInterface,slot.structuredSlot,slot.copySource]);
+  const selected=next.slots.filter(slot=>key(slot)===key(opening.slot)&&slot.source===replacement);
+  if(selected.length!==1||next.slots.some((slot,i)=>key(slot)!==key(opening.slots[i]!)||slot.source!==(opening.slots[i]===opening.slot?replacement:opening.slots[i]!.source))||
+     [...opening.census.members].some(([ordinal,member])=>census.members.get(ordinal)?.name!==member.name))return false;
+  const excluded=completed.unassignedReferenceDraft?.excludedStatementIds??new Set<string>();
+  const scope=source.moduleRuntimeContext&&structuredAuthoredPickScope(source.moduleRuntimeContext,target.sourceAnchor.statementIndex,opening.statementId);
+  if(!scope)return false;
+  // Verify each concrete part identity, including all nested/formal calls.
+  for(const [ordinal,member] of opening.census.members){
+    const nextMember=census.members.get(ordinal)!;
+    const owned=(execution:LastGoodDslDocument,id:string)=>new Set(execution.document.elements.filter(element=>{
+      const owner=sourceOwnerForRuntimeElementId(execution,element.id);
+      return owner?.sourceStatementId===id&&(!owner.sourceDocumentId||owner.sourceDocumentId===execution.moduleRuntimeContext?.rootDocumentId);
+    }).map(element=>element.id));
+    const old=owned(before,member.id),currentIds=owned(after,nextMember.id);
+    const wasWithheld=draft.excludedStatementIds.has(member.id),stillWithheld=excluded.has(nextMember.id);
+    if(wasWithheld!==!old.size||stillWithheld!==!currentIds.size)return false;
+    if(scope.kind==="module"){
+      const previous=moduleReceiverPaths(before,scope.definitionId,scope.calls,old,wasWithheld,"runtimePaths" in scope?scope.runtimePaths:undefined);
+      const currentPaths=moduleReceiverPaths(after,scope.definitionId,scope.calls,currentIds,stillWithheld,"runtimePaths" in scope?scope.runtimePaths:undefined);
+      if(!previous||!currentPaths||!equalFinite(previous,currentPaths))return false;
+    }else if(old.size>1||currentIds.size>1)return false;
+  }
+  const initial=prepareRustEvaluation(before.document.elements,optionsFor(before)),final=prepareRustEvaluation(after.document.elements,optionsFor(after));
+  if(!initial.rustEligible||!final.rustEligible||!current())return false;
+  const kept=await evaluate(initial);if(!current()||!frameMatches(before,kept,!!before.moduleMaterialization))return false;
+  const result=await evaluate(final);if(!current()||!frameMatches(after,result,!!after.moduleMaterialization,draft.excludedStatementIds))return false;
+  if(equalFinite(draft.excludedStatementIds,excluded))return exactRuntimePublicationsMatch(kept,result);
+  const releaseIds=new Set(after.document.elements.filter(element=>{
+    const owner=sourceOwnerForRuntimeElementId(after,element.id);
+    return !!owner&&draft.excludedStatementIds.has(owner.sourceStatementId)&&!excluded.has(owner.sourceStatementId);
+  }).map(element=>element.id));
+  const previewIds=new Set(after.document.elements.filter(element=>releaseIds.has(element.id)&&element.type==="symmetricCopyLine").map(element=>element.id));
+  const previews=new Map(result.mirrorCopyPreviews);for(const id of previewIds)previews.delete(id);
+  return (!before.moduleMaterialization||retainedBasesMatch(kept,result))&&
+    equalFinite(kept.mirrorCopyPreviews,previews)&&releasedDraftPublicationsMatch(before,draft.excludedStatementIds,kept,after,excluded,final,result,equalFinite,previewIds,undefined,undefined,completed);
+};
+
+/** Generated head edit changes the roster of the selected parser member (or
+ * all members for a header operand). Share the completed native runtime
+ * receipt after proving each member and every actual caller occurrence. */
+const verifyOccupiedGeneratedReferencePickCompletion=async(
+  source:LastGoodDslDocument,completed:LastGoodDslDocument,target:DslReferencePickTarget,nextTarget:DslReferencePickTarget,
+  evaluate:(prepared:PreparedRustEvaluation)=>Promise<EvaluationResult>,current:()=>boolean
+):Promise<boolean>=>{
+  const before=completedGeneratedReferenceSourceAt(source,target),after=completedGeneratedReferenceSourceAt(completed,nextTarget);
+  if(!before||!after||before.statementId!==after.statementId||before.head.declaration!==after.head.declaration||
+    before.slots.length!==after.slots.length||before.census.members.size!==after.census.members.size)return false;
+  const key=(slot:typeof before.slot)=>JSON.stringify([slot.label,slot.role,slot.geometryInterface,slot.structuredSlot,slot.copySource]);
+  if(key(before.slot)!==key(after.slot)||before.slots.some((slot,i)=>key(slot)!==key(after.slots[i]!)||
+     (slot!==before.slot&&slot.source!==after.slots[i]!.source)))return false;
+  const scope=source.moduleRuntimeContext&&structuredAuthoredPickScope(source.moduleRuntimeContext,target.sourceAnchor.statementIndex,before.statementId);
+  if(!scope)return false;
+  const oldReceivers:string[]=[],newReceivers:string[]=[];
+  for(const [ordinal,member] of before.census.members){
+    const next=after.census.members.get(ordinal);
+    if(!next||next.name!==member.name)return false;
+    const receivers=(execution:LastGoodDslDocument,id:string)=>execution.document.elements.filter(element=>{
+      const owner=sourceOwnerForRuntimeElementId(execution,element.id);
+      return owner?.sourceStatementId===id&&(!owner.sourceDocumentId||owner.sourceDocumentId===execution.moduleRuntimeContext?.rootDocumentId);
+    }).map(element=>element.id);
+    const old=receivers(source,member.id),currentIds=receivers(completed,next.id);
+    if(!old.length||!currentIds.length)return false;
+    if(scope.kind==="module"){
+      const oldPaths=moduleReceiverPaths(source,scope.definitionId,scope.calls,new Set(old),false,"runtimePaths" in scope?scope.runtimePaths:undefined);
+      const newPaths=moduleReceiverPaths(completed,scope.definitionId,scope.calls,new Set(currentIds),false,"runtimePaths" in scope?scope.runtimePaths:undefined);
+      if(!oldPaths||!newPaths||!equalFinite(oldPaths,newPaths))return false;
+    }else if(old.length!==1||currentIds.length!==1)return false;
+    if(before.slot.structuredSlot?.index===undefined||before.slot.structuredSlot.index===ordinal){oldReceivers.push(...old);newReceivers.push(...currentIds);}
+  }
+  return verifyOccupiedReferenceRuntimeCompletion(source,completed,oldReceivers,newReceivers,evaluate,current);
 };

@@ -1,3 +1,4 @@
+import { staticModuleOccurrencesFor,type StaticModuleOccurrence } from "./referencePickExampleOccurrenceScope";
 import { geometryMeasurementSourcesInStatement, isStaticMeasurementSourceOwner, type GeometryMeasurementBuiltin } from "./dslScalarGeometryCall";
 import { authoredReferenceSlotOwnerFor, UNASSIGNED_GEOMETRY_REFERENCE_TOKEN as marker } from "./dslUnassignedReference";
 import { parseDslAuthoredGeometryOperandReference, parseDslSourceReference, formatDslReferencePath } from "./dslReferenceTokens";
@@ -22,7 +23,7 @@ type StaticMeasurementDraftAuthority = {
   builtin: GeometryMeasurementBuiltin;
   slots: readonly GraphUnassignedReferenceTarget[];
   fixedOperands: readonly MeasurementDraftFixedOperand[];
-  calls: readonly { instanceId: string; runtimeInstancePath: readonly string[] }[];
+  calls: readonly StaticModuleOccurrence[];
 };
 
 export type MeasurementDraftSource=StaticMeasurementDraftAuthority&{scalarId:string};
@@ -69,19 +70,15 @@ const staticMeasurementDraftAuthorityFor = (
   if(owner.kind==="module" && (!definitionId||!definition||definition.identity?.documentId!==rootDocumentId ||
       definition.identity.localIdentity!==definitionId || !definition.bodyStatementIds.includes(ownerId) ||
       kind==="binding"&&!definition.localScalars.some(scalar=>scalar.statementIndex===index && scalar.statementId===ownerId && !scalar.initializer)))return;
-  const instances=definitionId?root.moduleSemanticAnalysis.instances.filter(instance=>instance.callee?.definitionIdentity?.documentId===rootDocumentId &&
-    instance.callee.definitionIdentity.localIdentity===definitionId):[];
-  if(definitionId&&(!instances.length || instances.some(instance=>instance.calleeResolution!=="resolved" ||
-      instance.identity?.documentId!==rootDocumentId || instance.identity.localIdentity!==instance.statementId ||
-      root.statementIdByStatementIndex.get(instance.statementIndex)!==instance.statementId || !isStaticMeasurementSourceOwner(authored.statements,instance.statementIndex)))) return;
-  const calls=instances.map(instance=>({instanceId:instance.statementId,runtimeInstancePath:context.runtimePathForInstance([],instance)}));
+  const calls=definitionId?staticModuleOccurrencesFor(context,{documentId:rootDocumentId,localIdentity:definitionId}):[];
+  if(definitionId&&!calls.length)return;
   const slots:GraphUnassignedReferenceTarget[]=[];
   const fixedOperands:MeasurementDraftFixedOperand[]=[];
   for(const operand of call.slots){
     const {source,ordinal,...slot}=operand;
     if(source===marker){
       slots.push({...slot,label:call.site.kind==="parameter"?call.site.label:call.builtin==="pathDistance"?["path","point1","point2"][ordinal]!:`${call.builtin} ${ordinal+1}`,structuredSlot:{index:ordinal},
-        ...(definitionId?{exampleInstanceIds:calls.map(call=>call.instanceId)}:{})});
+        ...(definitionId?{exampleInstanceIds:[...new Set(calls.map(call=>call.rootInstanceId))],exampleRuntimePaths:calls.map(call=>call.runtimeInstancePath)}:{})});
       continue;
     }
     const plain=parseDslSourceReference(operand.source);

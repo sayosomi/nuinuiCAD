@@ -88,7 +88,7 @@ describe("canonical stage reference role and physical leaf ownership", () => {
           expect(receipt?.slot).toEqual(slot);
           expect(completedStagePointSlotForTarget(compiled,{...target,sourceAnchor:{...target.sourceAnchor,statementId:"forged"}})).toBeNull();
           expect(completedStagePointSlotForTarget(compiled,{...target,range:{from:slot.range.from,to:slot.range.to+1}})).toBeNull();
-          const recipe=receipt?.source.recipe;
+          const recipe=receipt?.source.occurrences[0]?.recipe;
           if(!recipe)throw Error("missing canonical recipe");
           const wrongPlan={...compiled,typedDependencyGraph:{...compiled.typedDependencyGraph!,
             transformationPlans:compiled.typedDependencyGraph!.transformationPlans.map(plan=>plan.recipeId===recipe.id?{...plan,argumentDependencies:[]}:plan)}};
