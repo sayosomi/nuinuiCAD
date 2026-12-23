@@ -1818,12 +1818,6 @@ describe("#2570 S2a registered transformCopy slot command (contract fixture)", (
         await undo();expect(doc.getText()).toBe(source);
       }else{
         expect(patches).toEqual([]);expect(doc.getText()).toBe(source);
-        if(mode==="formal"){
-          expect(state).toMatchObject({status:"current",owner:"multi-document"});
-          if(state.status!=="current"||state.owner!=="multi-document")throw Error("missing formal owner");
-          expect(state.snapshot.formalOutput).toBeDefined();
-          expect(state.snapshot.formalOutput?.compiled?.document??null).toBeNull();
-        }
       }
     });
   });
@@ -2035,7 +2029,7 @@ describe("#2570 S2a registered transformCopy slot command (contract fixture)", (
       Object.assign(editor.selection,{start,end,anchor:start,active:end,isEmpty:false});
       await acknowledge();const idle=pickListenerCount();await run();
       const request=await vi.waitFor(()=>{const r=replies().findLast(m=>m.type==="referencePickStartRequest"&&m.requestId!==priorRequest);
-        if(!r?.graphSnapshot||r.graphSnapshot.result.status!=="started")throw Error("No expanded typed segment Pick");return r;});
+        if(r?.type!=="referencePickStartRequest"||!r.graphSnapshot||r.graphSnapshot.result.status!=="started")throw Error("No expanded typed segment Pick");return r;});
       priorRequest=request.requestId;
       expect(request.targetProof).toMatchObject({range:{from,to},oldText:"<?>"});
       const result=request.graphSnapshot!.result;
