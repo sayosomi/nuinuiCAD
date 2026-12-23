@@ -2249,6 +2249,29 @@ export class VscodeMultiDocumentHost implements vscode.Disposable {
     }catch{return false;}
   }
 
+  /** Recompile a fresh private snapshot of the exact same saved program.
+   * The witness source is derived from compiler-owned graph artifacts, not
+   * any claimed geometry in the evaluated frame. The complete native input
+   * must be identical before its independent publication can authorize
+   * a numerically discrepant reference frame. */
+  private async occupiedRuntimeWitness(execution:LastGoodDslDocument,prepared:PreparedRustEvaluation,
+    evaluate:(prepared:PreparedRustEvaluation)=>Promise<EvaluationResult>,current:()=>boolean):Promise<EvaluationResult|null>{
+    const graph=execution.moduleRuntimeContext?.graph;
+    const artifact=graph?.nodes.get(graph.rootDocumentId)?.artifact;
+    if(!graph||!artifact||artifact.source!==graph.rootSource||!current()||!this.options.semanticRootCompiler)return null;
+    const rebuild=savedReferencePickGraphRebuilder(graph,this.options.declarationContributors,this.options.stagedRootScalarReferenceRoles);
+    const next=await rebuild?.(graph.rootSource.normalizedSource,artifact.statementIdByStatementIndex);
+    if(!next||next===graph||!current())return null;
+    const compiled=this.options.semanticRootCompiler(next);
+    if(!compiled||!isLastGoodDslDocument(compiled)||compiled.moduleRuntimeContext?.graph!==next)return null;
+    const input=prepareRustEvaluation(compiled.document.elements,buildEvaluationOptions({
+      compiledDocument:compiled,evaluationLimitIndex:compiled.document.evaluationLimitIndex
+    }));
+    if(!input.rustEligible||!isDeepStrictEqual(input.input,prepared.input)||!current())return null;
+    const result=await evaluate(input);
+    return current()?result:null;
+  }
+
   /** Rebuild the exact completed structured argument against the current
    * saved/local graph before authorizing a Source transaction. */
   async verifyOccupiedConstructionReferencePickCompletion(document:vscode.TextDocument,edit:{
@@ -2259,7 +2282,7 @@ export class VscodeMultiDocumentHost implements vscode.Disposable {
     try{
       const candidate=await context.rebuild();
       if(!candidate)return false;
-      return await verifyOccupiedConstructionPickCompletion(context.compiled,candidate.completed,context.target,candidate.nextTarget,evaluate,context.stillCurrent)&&
+      return await verifyOccupiedConstructionPickCompletion(context.compiled,candidate.completed,context.target,candidate.nextTarget,evaluate,context.stillCurrent,(execution,prepared)=>this.occupiedRuntimeWitness(execution,prepared,evaluate,context.stillCurrent))&&
         await context.finalCurrent();
     }catch{return false;}
   }
@@ -2274,7 +2297,7 @@ export class VscodeMultiDocumentHost implements vscode.Disposable {
     try{
       const candidate=await context.rebuild();
       if(!candidate)return false;
-      return await verifyOccupiedModuleArgumentPickCompletion(context.compiled,candidate.completed,context.target,candidate.nextTarget,evaluate,context.stillCurrent)&&
+      return await verifyOccupiedModuleArgumentPickCompletion(context.compiled,candidate.completed,context.target,candidate.nextTarget,evaluate,context.stillCurrent,(execution,prepared)=>this.occupiedRuntimeWitness(execution,prepared,evaluate,context.stillCurrent))&&
         await context.finalCurrent();
     }catch{return false;}
   }

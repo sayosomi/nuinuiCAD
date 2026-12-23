@@ -3,9 +3,9 @@ import {
 } from "@nuinuicad/nui-language";
 import { isLastGoodDslDocument, type LastGoodDslDocument } from "@nuinuicad/nui-language/document";
 import { evaluateElements } from "../geometry/evaluate";
-import { evaluationPayloadToResult, type EvaluationPayload } from "../geometry/evaluationPayload";
+import { evaluationPayloadToResult, evaluationResultToPayload, type EvaluationPayload } from "../geometry/evaluationPayload";
 import { buildEvaluationOptions } from "../geometry/productionEvaluationContext";
-import { finiteArithmeticPublicationMatches, sameConstructionPublication } from "../geometry/runtimeArithmeticPublication";
+import { finiteArithmeticPublicationMatches, sameConstructionPublication, witnessedArithmeticSanityMatches } from "../geometry/runtimeArithmeticPublication";
 import { prepareRustEvaluation, type PreparedRustEvaluation, type RustEvaluationTransport } from "../geometry/rustEvaluationRunner";
 import { equalFinite } from "../geometry/staticSegmentMoveEvidence";
 import type { EvaluationResult } from "../types/geometry";
@@ -109,8 +109,8 @@ const terminalReleasedValuePublicationMatches=(compiled:LastGoodDslDocument,expe
 
 // Check construction arithmetic against the independent reference kernel.
 // Exact key sets, runtime status and native-to-native retention are separate.
-const frameMatches = (compiled: LastGoodDslDocument, native: EvaluationResult, module: boolean, previouslyExcluded?:ReadonlySet<string>) => {
-  const expected = evaluateElements(compiled.document.elements, optionsFor(compiled));
+const frameMatches = (compiled: LastGoodDslDocument, native: EvaluationResult, module: boolean, previouslyExcluded?:ReadonlySet<string>,reference?:EvaluationResult) => {
+  const expected = reference??evaluateElements(compiled.document.elements, optionsFor(compiled));
   const matches = <T>(reference: ReadonlyMap<string, T> | undefined, actual: ReadonlyMap<string, T> | undefined) =>
     reference && actual ? reference.size === actual.size && [...reference].every(([id, row]) =>
       actual.has(id) && sameConstructionPublication(row, actual.get(id))) : reference === actual;
@@ -129,6 +129,32 @@ const frameMatches = (compiled: LastGoodDslDocument, native: EvaluationResult, m
     matches(expected.mirrorCopyPreviews, native.mirrorCopyPreviews) &&
     exactRuntimePublicationsMatch({ ...expected, ...(module ? { instanceBaseGeometry: native.instanceBaseGeometry } : {}), computedGeometry: native.computedGeometry,
       preMutationGeometry: native.preMutationGeometry, mirrorCopyPreviews: native.mirrorCopyPreviews, computedGeometryValues:native.computedGeometryValues }, native);
+};
+
+export type OccupiedRuntimeWitness=(compiled:LastGoodDslDocument,prepared:PreparedRustEvaluation)=>Promise<EvaluationResult|null>;
+
+/** Exact native publication evidence comes from a second independently
+ * rebuilt authoritative source graph, never from the first result.
+ * The parity sanity check only admits arithmetic differences; unrelated
+ * runtime decisions, owner roster and exact retention remain mandatory. */
+const occupiedFrameMatches=async(compiled:LastGoodDslDocument,prepared:PreparedRustEvaluation,native:EvaluationResult,
+  current:()=>boolean,witness?:OccupiedRuntimeWitness)=>{
+  if(!current())return false;
+  const reference=evaluateElements(compiled.document.elements,optionsFor(compiled));
+  if(frameMatches(compiled,native,!!compiled.moduleMaterialization,undefined,reference))return true;
+  if(!witness)return false;
+  if(reference.errors.length||native.errors.length||reference.geometryValueErrors?.length||native.geometryValueErrors?.length||
+    !equalFinite(reference.conditionEvaluationTraces,native.conditionEvaluationTraces)||
+    !equalFinite(reference.conditionInactiveElementIds,native.conditionInactiveElementIds)||
+    !equalFinite(reference.forGroupGeneratedRows,native.forGroupGeneratedRows)||
+    !equalFinite(reference.moduleParameterOccurrences,native.moduleParameterOccurrences)||
+    !equalFinite(reference.geometryMutationExecutions,native.geometryMutationExecutions)||
+    !equalFinite(reference.effectiveDrawingModifierStrokes,native.effectiveDrawingModifierStrokes)||
+    !equalFinite(reference.warnings,native.warnings)||
+    !witnessedArithmeticSanityMatches({...evaluationResultToPayload(reference),labelPresentation:undefined},
+      {...evaluationResultToPayload(native),labelPresentation:undefined}))return false;
+  const checked=await witness(compiled,prepared);
+  return !!checked&&current()&&equalFinite(native,checked);
 };
 
 /** One source edit affects every materialized call, including instances
@@ -303,7 +329,7 @@ const constructionMutationTargets=(execution:LastGoodDslDocument,receivers:reado
  * All other publications are retained exactly without geometry-name matching. */
 export const verifyOccupiedConstructionPickCompletion = async (
   source:LastGoodDslDocument,completed:LastGoodDslDocument,target:DslReferencePickTarget,nextTarget:DslReferencePickTarget,
-  evaluate:(prepared:PreparedRustEvaluation)=>Promise<EvaluationResult>,current:()=>boolean
+  evaluate:(prepared:PreparedRustEvaluation)=>Promise<EvaluationResult>,current:()=>boolean,witness?:OccupiedRuntimeWitness
 ):Promise<boolean>=>{
   const beforeSource=occupiedScope(source,target),afterSource=occupiedScope(completed,nextTarget);
   if(!beforeSource||!afterSource||!equalFinite(beforeSource,afterSource))return false;
@@ -324,9 +350,9 @@ export const verifyOccupiedConstructionPickCompletion = async (
     };
     const old=ids(source),next=ids(completed);
     if(!old||!next||!equalFinite(old,next)||new Set(old).size!==old.length)return false;
-    return verifyOccupiedReferenceRuntimeCompletion(source,completed,[],[],evaluate,current,old);
+    return verifyOccupiedReferenceRuntimeCompletion(source,completed,[],[],evaluate,current,old,witness);
   }
-  if(slot.slotKind==="generated")return verifyOccupiedGeneratedReferencePickCompletion(source,completed,target,nextTarget,evaluate,current);
+  if(slot.slotKind==="generated")return verifyOccupiedGeneratedReferencePickCompletion(source,completed,target,nextTarget,evaluate,current,witness);
   const receivers=(execution:LastGoodDslDocument)=>execution.document.elements.filter(element=>{
     const owner=sourceOwnerForRuntimeElementId(execution,element.id);
     return owner?.sourceStatementId===slot.statementId&&element.type===slot.type&&
@@ -341,7 +367,7 @@ export const verifyOccupiedConstructionPickCompletion = async (
     const newPaths=moduleReceiverPaths(completed,scope.definitionId,scope.calls,new Set(newReceivers),false,"runtimePaths" in scope?scope.runtimePaths:undefined);
     if(!oldPaths||!newPaths||!equalFinite(oldPaths,newPaths))return false;
   }else if(oldReceivers.length!==1)return false;
-  return verifyOccupiedReferenceRuntimeCompletion(source,completed,oldReceivers,newReceivers,evaluate,current);
+  return verifyOccupiedReferenceRuntimeCompletion(source,completed,oldReceivers,newReceivers,evaluate,current,[],witness);
 };
 
 /** The source-specific proof supplies an exact runtime receiver roster.
@@ -349,7 +375,7 @@ export const verifyOccupiedConstructionPickCompletion = async (
  * input census and retained publication contract. */
 const verifyOccupiedReferenceRuntimeCompletion=async(
   source:LastGoodDslDocument,completed:LastGoodDslDocument,oldReceivers:readonly string[],newReceivers:readonly string[],
-  evaluate:(prepared:PreparedRustEvaluation)=>Promise<EvaluationResult>,current:()=>boolean,bindingIds:readonly string[]=[]
+  evaluate:(prepared:PreparedRustEvaluation)=>Promise<EvaluationResult>,current:()=>boolean,bindingIds:readonly string[]=[],witness?:OccupiedRuntimeWitness
 ):Promise<boolean>=>{
   if((!oldReceivers.length&&!bindingIds.length)||!equalFinite(oldReceivers,newReceivers))return false;
   const oldMutationTargets=constructionMutationTargets(source,oldReceivers);
@@ -375,9 +401,9 @@ const verifyOccupiedReferenceRuntimeCompletion=async(
   const b=affectedRuntimeFromSeeds(completed,{elements:seeds,values:newValues,bindings:bindingIds,versions});
   if(!a||!b)return false;
   const before=await evaluate(initial);
-  if(!current()||!frameMatches(source,before,!!source.moduleMaterialization))return false;
+  if(!await occupiedFrameMatches(source,initial,before,current,witness))return false;
   const after=await evaluate(final);
-  if(!current()||!frameMatches(completed,after,!!completed.moduleMaterialization))return false;
+  if(!await occupiedFrameMatches(completed,final,after,current,witness))return false;
   const oldRows=generatedOccurrenceTemplateIndex(source,before),newRows=generatedOccurrenceTemplateIndex(completed,after);
   if(!oldRows||!newRows)return false;
   const affected=(id:string)=>{const old=oldRows.get(id)?.templateElementId??id,next=newRows.get(id)?.templateElementId??id;return old===next&&a.elements.has(old)&&b.elements.has(next);};
@@ -451,7 +477,7 @@ const moduleArgumentReceivers=(execution:LastGoodDslDocument,target:DslReference
 
 export const verifyOccupiedModuleArgumentPickCompletion=async(
   source:LastGoodDslDocument,completed:LastGoodDslDocument,target:DslReferencePickTarget,nextTarget:DslReferencePickTarget,
-  evaluate:(prepared:PreparedRustEvaluation)=>Promise<EvaluationResult>,current:()=>boolean
+  evaluate:(prepared:PreparedRustEvaluation)=>Promise<EvaluationResult>,current:()=>boolean,witness?:OccupiedRuntimeWitness
 ):Promise<boolean>=>{
   const before=completedModuleArgumentSourceAt(source,target),after=completedModuleArgumentSourceAt(completed,nextTarget);
   if(!before||!after||target.sourceAnchor.statementId!==nextTarget.sourceAnchor.statementId||
@@ -460,7 +486,7 @@ export const verifyOccupiedModuleArgumentPickCompletion=async(
      !equalFinite(before.exampleInstanceIds,after.exampleInstanceIds)||!equalFinite(before.exampleRuntimePaths,after.exampleRuntimePaths))return false;
   const oldReceivers=moduleArgumentReceivers(source,target,before),newReceivers=moduleArgumentReceivers(completed,nextTarget,after);
   if(!oldReceivers||!newReceivers||!equalFinite(oldReceivers.calls,newReceivers.calls))return false;
-  return verifyOccupiedReferenceRuntimeCompletion(source,completed,oldReceivers.receivers,newReceivers.receivers,evaluate,current);
+  return verifyOccupiedReferenceRuntimeCompletion(source,completed,oldReceivers.receivers,newReceivers.receivers,evaluate,current,[],witness);
 };
 
 /** One draft argument uses the same physical named binding as completed
@@ -580,7 +606,7 @@ const verifyGeneratedDraftPickCompletion=async(
  * receipt after proving each member and every actual caller occurrence. */
 const verifyOccupiedGeneratedReferencePickCompletion=async(
   source:LastGoodDslDocument,completed:LastGoodDslDocument,target:DslReferencePickTarget,nextTarget:DslReferencePickTarget,
-  evaluate:(prepared:PreparedRustEvaluation)=>Promise<EvaluationResult>,current:()=>boolean
+  evaluate:(prepared:PreparedRustEvaluation)=>Promise<EvaluationResult>,current:()=>boolean,witness?:OccupiedRuntimeWitness
 ):Promise<boolean>=>{
   const before=completedGeneratedReferenceSourceAt(source,target),after=completedGeneratedReferenceSourceAt(completed,nextTarget);
   if(!before||!after||before.statementId!==after.statementId||before.head.declaration!==after.head.declaration||
@@ -607,5 +633,5 @@ const verifyOccupiedGeneratedReferencePickCompletion=async(
     }else if(old.length!==1||currentIds.length!==1)return false;
     if(before.slot.structuredSlot?.index===undefined||before.slot.structuredSlot.index===ordinal){oldReceivers.push(...old);newReceivers.push(...currentIds);}
   }
-  return verifyOccupiedReferenceRuntimeCompletion(source,completed,oldReceivers,newReceivers,evaluate,current);
+  return verifyOccupiedReferenceRuntimeCompletion(source,completed,oldReceivers,newReceivers,evaluate,current,[],witness);
 };

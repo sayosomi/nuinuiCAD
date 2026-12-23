@@ -157,11 +157,24 @@ export const retainedAffectedRuntimeMatches=(
       oldElements.add(id);nextElements.add(id);
     }
   }
+  // A linear immutable binding can have an authored declaration history
+  // even when the graph uses a binding edge rather than a version edge.
+  // Derive the permitted history IDs from the canonical program, not rows.
+  const affectedVersions=(compiled:CompiledDslDocument,prepared:PreparedRustEvaluation,closure:NonNullable<ReturnType<typeof affectedRuntimeFromSeeds>>)=>{
+    const ids=new Set(closure.versions);
+    for(const binding of closure.bindings){
+      const plan=runtimeBindingPublicationPlan(compiled,prepared,binding);
+      if(plan?.linear)ids.add(plan.declarationId);
+    }
+    return ids;
+  };
   return retainMap(before.computedGeometry, after.computedGeometry, oldElements, nextElements) &&
     retainMap(before.preMutationGeometry, after.preMutationGeometry, oldElements, nextElements) &&
     retainMap(before.transformationStageGeometry, after.transformationStageGeometry, a.stages, b.stages) &&
     retainMap(before.computedGeometryValues, after.computedGeometryValues, a.values, b.values) &&
     retainMap(before.computedScalarBindings, after.computedScalarBindings, a.bindings, b.bindings) &&
+    retainMap(before.computedScalarBindingVersions, after.computedScalarBindingVersions, affectedVersions(beforeCompiled,beforePrepared,a), affectedVersions(afterCompiled,afterPrepared,b)) &&
+    retainMap(before.effectiveDrawingModifierStrokes, after.effectiveDrawingModifierStrokes, oldElements, nextElements) &&
     equal(before.evaluatedElementIds, after.evaluatedElementIds) &&
     equal(before.effectiveEnabledElementIds, after.effectiveEnabledElementIds) &&
     equal(before.effectiveVisibleElementIds, after.effectiveVisibleElementIds);

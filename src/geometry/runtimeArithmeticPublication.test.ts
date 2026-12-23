@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { lineTangentAngles, offsetLineEndpointMeasurements } from "./lineMeasurements";
-import { finiteArithmeticPublicationMatches, sameConstructionPublication } from "./runtimeArithmeticPublication";
+import { finiteArithmeticPublicationMatches, sameConstructionPublication, witnessedArithmeticSanityMatches } from "./runtimeArithmeticPublication";
 import type { ComputedOffsetLineSegment, ComputedPoint } from "./evaluationTypes";
 
 const point = (id: string, x: number, y: number): ComputedPoint => ({ kind: "point", elementId: id, name: id, x, y });
@@ -27,4 +27,15 @@ describe("construction publication derived metrics",()=>{
     const missing: Partial<typeof actual>={...actual}; delete missing.startTangentAngleDeg;
     expect(sameConstructionPublication(reference,missing)).toBe(false);
   });
+  it("uses the existing parity precision only for witness sanity, not discrete identity",()=>{
+    expect(witnessedArithmeticSanityMatches({kind:"number",value:1.000000000003},{kind:"number",value:1})).toBe(true);
+    expect(witnessedArithmeticSanityMatches({kind:"number",value:359.9999999997},{kind:"number",value:0})).toBe(false);
+    expect(witnessedArithmeticSanityMatches({kind:"point",elementId:"A",x:1},{kind:"point",elementId:"B",x:1})).toBe(false);
+    expect(witnessedArithmeticSanityMatches({kind:"point",elementId:"A",x:1},{kind:"point",elementId:"A"})).toBe(false);
+    const reference=straight(-5e-13);
+    expect(reference.startAngleDeg).toBeGreaterThan(359);
+    expect(witnessedArithmeticSanityMatches(reference,{...reference,startAngleDeg:0,startTangentAngleDeg:0})).toBe(true);
+    expect(witnessedArithmeticSanityMatches(reference,{...reference,startAngleDeg:1,startTangentAngleDeg:1})).toBe(false);
+  });
+
 });

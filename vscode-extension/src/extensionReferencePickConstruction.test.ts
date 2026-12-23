@@ -29,6 +29,57 @@ import type { EvaluationPayload } from "../../src/geometry/evaluationPayload";
 import { documentMeasurementFixture, library, setupNative } from "./extensionReferencePickNativeFixture";
 
 describe("#2570 S2a registered transformCopy slot command (contract fixture)", () => {
+  it.each(["valid","forged-before","forged-after","forged-witness","missing"] as const)(
+    "#2916 occupied mirror list with real arithmetic discrepancy %s",async mode=>{
+      const raw=["nui 1",'import "./lib.nui" as lib',"module Part(dx:number) {",
+        "point A=coordinate(x:dx,y:0)","point B=coordinate(x:dx,y:20)",
+        "const Guide:line=polar(start:A,angle:233,length:10)",
+        "line Seed=segment(start:(3,3),end:(8,7))","group Seam {","line Extra=from(source:Guide)","}",
+        "line Work=mirrorCopy(axis1:A,axis2:B,baseLines:[Seed])","point Keep=coordinate(x:99,y:8)",
+        "}","example {","instance First=Part(dx:0)","instance Other=Part(dx:40)","instance Saved=lib::Mark()","}"].join("\n");
+      const from=raw.indexOf("[Seed]"),selected="[Seed, Seam::Extra]";
+      await setupNative(raw,from,"[Seed]",async({doc,run,replies,emit,patches,pickListenerCount,waitForPickRetirement,currentCompleted,rust,undo})=>{
+        const compiled=await currentCompleted(raw),options=buildEvaluationOptions({compiledDocument:compiled,evaluationLimitIndex:undefined});
+        const {evaluateElements}=await import("../../src/geometry/evaluate"),{equalFinite}=await import("../../src/geometry/staticSegmentMoveEvidence");
+        const reference=evaluateElements(compiled.document.elements,options),native=evaluationPayloadToResult(await rust.evaluate(compiled.document.elements,options));
+        expect(native.errors).toEqual([]);
+        expect(equalFinite(reference.computedGeometryValues,native.computedGeometryValues)).toBe(false);
+        const idle=pickListenerCount();await run();
+        const pick=await vi.waitFor(()=>{const result=replies().findLast(message=>message.type==="referencePickStartRequest")?.graphSnapshot?.result;if(result?.status!=="started")throw Error("Missing mirror list Pick");return result;});
+        const refs=["Seed","Seam::Extra"].map(name=>pick.candidateReferences.find(ref=>sourceReferenceText(ref,true)===name));
+        expect(refs.every(Boolean)).toBe(true);
+        const retired=waitForPickRetirement(idle);await emit(pick);
+        const original=mocks.evaluateRust;let calls=0;
+        try{
+          mocks.evaluateRust=async input=>{
+            const real=await rust.evaluateInput(input);calls++;
+            if(mode==="missing"&&calls===1)return {...real,computedGeometryValues:real.computedGeometryValues?.slice(1)};
+            if((mode==="forged-before"&&calls===1)||(mode==="forged-after"&&calls===3)||(mode==="forged-witness"&&calls===2)){
+              const rows=real.computedGeometryValues!;
+              const row=rows.find(value=>value.value.kind==="line")!;
+              const lineValue=row.value;
+              if(lineValue.kind!=="line")throw Error("missing line publication");
+              return {...real,computedGeometryValues:rows.map(value=>value===row?{...row,value:{...lineValue,length:lineValue.length+1e-12}}:value)};
+            }
+            return real;
+          };
+          await emit({...pick,status:"confirmed",resultKind:"geometry",references:refs.map(ref=>ref!)});await retired;
+          if(mode!=="valid"){
+            expect(doc.getText()).toBe(raw);expect(patches).toEqual([]);
+            expect(calls).toBe(mode==="missing"?1:mode==="forged-after"?4:2);
+          }else{
+            const expected=raw.slice(0,from)+selected+raw.slice(from+6);
+            expect(doc.getText()).toBe(expected);expect(patches).toEqual([{from,to:from+6,text:selected}]);expect(calls).toBe(4);
+            const completed=await currentCompleted(expected);
+            const result=evaluationPayloadToResult(await rust.evaluate(completed.document.elements,buildEvaluationOptions({compiledDocument:completed,evaluationLimitIndex:undefined})));
+            expect(result.errors).toEqual([]);
+            expect([...result.mirrorCopyPreviews!.values()].map(preview=>preview.groups.length)).toEqual([2,2]);
+            await undo();expect(doc.getText()).toBe(raw);
+          }
+        }finally{mocks.evaluateRust=original;}
+      });
+    });
+
   const structuredCases = [
     ["polyline", "line Work = polyline(points: [<?>, <?>, B])", "A", "Mid", "point", "polyline"],
     ["knot", "curve Work = bezier(start:A,end:B,startAngle:0,endAngle:0,startLength:4,endLength:4,intermediates:[knot(point:<?>,angle:0,incoming:3,outgoing:3), knot(angle:15,point:<?>,incoming:4,outgoing:5)])", "Mid", "High", "point", "bezierCurve"],
