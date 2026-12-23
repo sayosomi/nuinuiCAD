@@ -107,6 +107,15 @@ const terminalReleasedValuePublicationMatches=(compiled:LastGoodDslDocument,expe
   return true;
 };
 
+/** The concrete final/base publications of an untransformed drawable
+ * are the same native row. Arithmetic parity cannot authorize a native
+ * frame which contradicts itself, even before an independent witness. */
+const nativeModuleBaseCopiesMatch=(compiled:LastGoodDslDocument,native:EvaluationResult)=>{
+  const transformed=new Set(compiled.typedDependencyGraph?.transformationPlans.flatMap(plan=>plan.ownerIds));
+  return [...native.instanceBaseGeometry?.values()??[]].every(rows=>rows.every(row=>
+    transformed.has(row.elementId)||equalFinite(row,native.computedGeometry.get(row.elementId))));
+};
+
 // Check construction arithmetic against the independent reference kernel.
 // Exact key sets, runtime status and native-to-native retention are separate.
 const frameMatches = (compiled: LastGoodDslDocument, native: EvaluationResult, module: boolean, previouslyExcluded?:ReadonlySet<string>,reference?:EvaluationResult) => {
@@ -116,12 +125,7 @@ const frameMatches = (compiled: LastGoodDslDocument, native: EvaluationResult, m
       actual.has(id) && sameConstructionPublication(row, actual.get(id))) : reference === actual;
   if (module) {
     if (!matches(expected.instanceBaseGeometry, native.instanceBaseGeometry)) return false;
-    // A non-transformed base copy must agree exactly with the native row.
-    const transformed = new Set(compiled.typedDependencyGraph?.transformationPlans.flatMap(plan => plan.ownerIds));
-    for (const rows of native.instanceBaseGeometry?.values() ?? []) {
-      if (rows.some(row => !transformed.has(row.elementId) &&
-          !equalFinite(row, native.computedGeometry.get(row.elementId)))) return false;
-    }
+    if(!nativeModuleBaseCopiesMatch(compiled,native))return false;
   }
   const valuesMatch=equalFinite(expected.computedGeometryValues,native.computedGeometryValues)||!!previouslyExcluded&&terminalReleasedValuePublicationMatches(compiled,expected,native,previouslyExcluded);
   return valuesMatch&&matches(expected.computedGeometry, native.computedGeometry) &&
@@ -139,7 +143,7 @@ export type StructuredRuntimeWitness=(compiled:LastGoodDslDocument,prepared:Prep
  * runtime decisions, owner roster and exact retention remain mandatory. */
 const structuredFrameMatches=async(compiled:LastGoodDslDocument,prepared:PreparedRustEvaluation,native:EvaluationResult,
   current:()=>boolean,witness?:StructuredRuntimeWitness,previouslyExcluded?:ReadonlySet<string>)=>{
-  if(!current())return false;
+  if(!current()||compiled.moduleMaterialization&&!nativeModuleBaseCopiesMatch(compiled,native))return false;
   const reference=evaluateElements(compiled.document.elements,optionsFor(compiled));
   if(frameMatches(compiled,native,!!compiled.moduleMaterialization,previouslyExcluded,reference))return true;
   if(!witness)return false;
