@@ -7597,6 +7597,23 @@ describe("VS Code production document lifecycle", () => {
       setup(false, editor, [doc], undefined, () => { registry.start(); host.start(); },
         (context, focus) => { context.subscriptions.push(registry); activate(context, focus, registry); });
       mocks.showTextDocument.mockResolvedValue(editor);
+      const verify=trackMock(vi.spyOn(host,"verifyOccupiedStructuredReferencePickCompletion"));
+      // Completed list confirmation now uses the real literal one-edit
+      // transaction, not VS Code snippet insertion. Keep both adapters
+      // separate so the test proves the exact edit route as well as bytes.
+      editor.edit.mockImplementation(async (callback,options)=>{
+        expect(options).toEqual({undoStopBefore:true,undoStopAfter:true});
+        editor.editBuilder.replace.mockClear();
+        callback(editor.editBuilder);
+        expect(editor.editBuilder.replace).toHaveBeenCalledTimes(1);
+        const [range,text]=editor.editBuilder.replace.mock.calls[0]!;
+        const edit={from:doc.offsetAt(range.start),to:doc.offsetAt(range.end),text};
+        edits.push(edit);
+        doc.setSourceText(doc.getText().slice(0,edit.from)+edit.text+doc.getText().slice(edit.to));
+        doc.version++;
+        emitDocumentChange(doc);
+        return true;
+      });
       mocks.executeCommand.mockImplementation(async (name, args) => {
         if (name !== "editor.action.insertSnippet") return undefined;
         expect(args.ranges).toHaveLength(1);
@@ -7612,9 +7629,15 @@ describe("VS Code production document lifecycle", () => {
       canvas.webview.postMessage.mockResolvedValue(true);
       const handle = messageHandlerFor(canvas);
       const listeners = new Set<(message: unknown) => unknown>();
+      const retirements=new Map<(message:unknown)=>unknown,()=>void>();
       canvas.webview.onDidReceiveMessage.mockImplementation(listener => {
         listeners.add(listener);
-        return { dispose: () => listeners.delete(listener) };
+        return { dispose: () => {
+          listeners.delete(listener);
+          const retired=retirements.get(listener);
+          retirements.delete(listener);
+          retired?.();
+        } };
       });
       const messages = () => canvas.webview.postMessage.mock.calls.map(([message]) => message as ExtensionToVscodeMessage);
       await handle({ type: "webviewReady" });
@@ -7658,11 +7681,23 @@ describe("VS Code production document lifecycle", () => {
       expect(edits).toEqual([]);
       expect(doc.getText()).toBe(source);
 
+      const beforeAcceptance=new Set(listeners);
       const accepted = await start();
       const reference = accepted.candidateReferences.find(item => item.base === "H::N::Out")!;
+      const owned=[...listeners].filter(listener=>!beforeAcceptance.has(listener));
+      expect(owned).toHaveLength(1);
+      const ownerListener=owned[0]!;
+      const retired=new Promise<void>(resolve=>retirements.set(ownerListener,resolve));
+      onTestFinished(()=>{retirements.delete(ownerListener);});
       await emit({ ...accepted, status: "confirmed", resultKind: "geometry", references: [reference] });
+      await retired;
       const applied = list ? "[H::N.Out]" : "H::N.Out";
-      await vi.waitFor(() => expect(edits).toEqual([{ from, to, text: applied }]));
+      expect(edits).toEqual([{from,to,text:applied}]);
+      expect(verify).toHaveBeenCalledTimes(list?1:0);
+      if(list){
+        expect(await verify.mock.results[0]?.value).toBe(true);
+        expect(editor.edit).toHaveBeenCalledTimes(1);
+      }else expect(editor.edit).not.toHaveBeenCalled();
       expect(doc.getText()).toBe(source.slice(0, from) + applied + source.slice(to));
     } finally {
       panel?.dispose();

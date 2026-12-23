@@ -1,5 +1,5 @@
 import {
-  occupiedStructuredPickSource, sourceOwnerForRuntimeElementId, structuredPickScope, structuredReplacementMatches, type CompiledDslDocument, type DslReferencePickTarget
+  occupiedStructuredPickSource, sourceOwnerForRuntimeElementId, structuredAuthoredPickScope, structuredPickScope, structuredReplacementMatches, type CompiledDslDocument, type DslReferencePickTarget
 } from "@nuinuicad/nui-language";
 import { isLastGoodDslDocument, type LastGoodDslDocument } from "@nuinuicad/nui-language/document";
 import { evaluateElements } from "../geometry/evaluate";
@@ -167,26 +167,47 @@ export const verifyStructuredPickCompletion = async (
       result, equalFinite, previewIds);
 };
 
-/** Completed direct root structured operands use the same independent frame
- * proof as released holes, but their existing receiver/dependents may change.
- * All other publications are retained exactly, without geometry-name matching. */
+/** Admission for completed static authored slots: the same Module scope
+ * and direct Example roster as the structured hole path. */
+const occupiedScope=(compiled:CompiledDslDocument,target:DslReferencePickTarget)=>{
+  const slot=occupiedStructuredPickSource(compiled,target);
+  if(!slot)return null;
+  const context=compiled.moduleRuntimeContext;
+  const scope=context?.valid&&context.graph.valid?
+    structuredAuthoredPickScope(context,target.sourceAnchor.statementIndex,slot.statementId):null;
+  if(!scope||scope.kind!==slot.scope.kind)return null;
+  return {slot,scope};
+};
+
+export const isOccupiedStructuredGraphPick=(compiled:CompiledDslDocument,target:DslReferencePickTarget)=>
+  !!occupiedScope(compiled,target);
+
+/** Completed structured operands use the same independent frame proof as
+ * released holes, but their existing receiver/dependents may change.
+ * All other publications are retained exactly without geometry-name matching. */
 export const verifyOccupiedStructuredPickCompletion = async (
   source:LastGoodDslDocument,completed:LastGoodDslDocument,target:DslReferencePickTarget,nextTarget:DslReferencePickTarget,
   evaluate:(prepared:PreparedRustEvaluation)=>Promise<EvaluationResult>,current:()=>boolean
 ):Promise<boolean>=>{
-  const slot=occupiedStructuredPickSource(source,target),next=occupiedStructuredPickSource(completed,nextTarget);
-  if(!slot||!next||!equalFinite(slot,next))return false;
-  const receiver=(execution:LastGoodDslDocument)=>{
-    const matches=execution.document.elements.filter(element=>{
-      const owner=sourceOwnerForRuntimeElementId(execution,element.id);
-      return owner?.kind==="ordinary"&&owner.sourceStatementId===slot.statementId&&element.type===slot.type;
-    });
-    return matches.length===1?matches[0]:undefined;
-  };
-  const oldReceiver=receiver(source),newReceiver=receiver(completed);
-  if(!oldReceiver||!newReceiver||oldReceiver.id!==newReceiver.id)return false;
-  const a=affectedRuntimeFromSeeds(source,{elements:[oldReceiver.id]});
-  const b=affectedRuntimeFromSeeds(completed,{elements:[newReceiver.id]});
+  const beforeSource=occupiedScope(source,target),afterSource=occupiedScope(completed,nextTarget);
+  if(!beforeSource||!afterSource||!equalFinite(beforeSource,afterSource))return false;
+  const {slot,scope}=beforeSource;
+  const receivers=(execution:LastGoodDslDocument)=>execution.document.elements.filter(element=>{
+    const owner=sourceOwnerForRuntimeElementId(execution,element.id);
+    return owner?.sourceStatementId===slot.statementId&&element.type===slot.type&&
+      (scope.kind==="module"?owner.kind==="moduleBody"&&owner.sourceDocumentId===execution.moduleRuntimeContext?.rootDocumentId&&
+        owner.origin?.moduleDefinitionIdentity?.localIdentity===scope.definitionId:
+        owner.kind==="ordinary");
+  }).map(element=>element.id);
+  const oldReceivers=receivers(source),newReceivers=receivers(completed);
+  if(!oldReceivers.length||!equalFinite(oldReceivers,newReceivers))return false;
+  if(scope.kind==="module"){
+    const oldPaths=moduleReceiverPaths(source,scope.definitionId,scope.calls,new Set(oldReceivers),false);
+    const newPaths=moduleReceiverPaths(completed,scope.definitionId,scope.calls,new Set(newReceivers),false);
+    if(!oldPaths||!newPaths||!equalFinite(oldPaths,newPaths))return false;
+  }else if(oldReceivers.length!==1)return false;
+  const a=affectedRuntimeFromSeeds(source,{elements:oldReceivers});
+  const b=affectedRuntimeFromSeeds(completed,{elements:newReceivers});
   if(!a||!b)return false;
   const initial=prepareRustEvaluation(source.document.elements,optionsFor(source));
   const final=prepareRustEvaluation(completed.document.elements,optionsFor(completed));
@@ -195,13 +216,21 @@ export const verifyOccupiedStructuredPickCompletion = async (
   if(!current()||!frameMatches(source,before,!!source.moduleMaterialization))return false;
   const after=await evaluate(final);
   if(!current()||!frameMatches(completed,after,!!completed.moduleMaterialization))return false;
+  const affected=(id:string)=>a.elements.has(id)&&b.elements.has(id);
   const retainPreviews=(old:EvaluationResult["mirrorCopyPreviews"],next:EvaluationResult["mirrorCopyPreviews"])=>{
     if(!old||!next)return old===next;
-    return old.size===next.size&&[...old].every(([id,row])=>next.has(id)&&
-      (a.elements.has(id)&&b.elements.has(id)||equalFinite(row,next.get(id))));
+    return old.size===next.size&&[...old].every(([id,row])=>next.has(id)&&(affected(id)||equalFinite(row,next.get(id))));
+  };
+  const retainBases=(old:EvaluationResult["instanceBaseGeometry"],next:EvaluationResult["instanceBaseGeometry"])=>{
+    if(!old||!next)return old===next;
+    return old.size===next.size&&[...old].every(([id,rows])=>{
+      const currentRows=next.get(id);
+      return !!currentRows&&rows.length===currentRows.length&&rows.every((row,i)=>row.elementId===currentRows[i]?.elementId&&
+        (affected(row.elementId)||equalFinite(row,currentRows[i])));
+    });
   };
   return retainedAffectedRuntimeMatches(source,initial,before,completed,final,after,a,b,equalFinite)&&
     retainPreviews(before.mirrorCopyPreviews,after.mirrorCopyPreviews)&&
-    equalFinite(before.instanceBaseGeometry,after.instanceBaseGeometry)&&
+    retainBases(before.instanceBaseGeometry,after.instanceBaseGeometry)&&
     equalFinite(before.conditionInactiveElementIds,after.conditionInactiveElementIds);
 };

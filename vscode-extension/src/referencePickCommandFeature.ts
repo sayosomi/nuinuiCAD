@@ -1,4 +1,4 @@
-import { evaluateStructuredPick, isStructuredGraphPick } from "../../src/vscode/referencePickStructuredReceipt";
+import { evaluateStructuredPick, isOccupiedStructuredGraphPick, isStructuredGraphPick } from "../../src/vscode/referencePickStructuredReceipt";
 import { evaluateNumericPublicationWitness } from "../../src/vscode/referencePickNumericPublication";
 import { prepareCompletedStagePublicationProof } from "../../src/vscode/referencePickStageReceipt";
 import { buildEvaluationOptions } from "../../src/geometry/productionEvaluationContext";
@@ -1309,9 +1309,13 @@ export const registerVscodeReferencePickFeature = ({
     const completedStageTarget=!!(semantic?.compiled&&freshTarget&&completedStagePointSlotForTarget(semantic.compiled,freshTarget));
     if(completedStageTarget&&(!graphSemantic||!expected||!host||!rustTransport)){clearActive(false);return;}
     const completedStagePick=completedStageTarget;
-    const occupiedStructuredTarget=!!(semantic?.compiled&&freshTarget&&occupiedStructuredPickSource(semantic.compiled,freshTarget));
-    if(occupiedStructuredTarget&&(!graphSemantic||!expected||!host||!rustTransport)){clearActive(false);return;}
-    const occupiedStructuredPick=occupiedStructuredTarget;
+    const occupiedStructuredSource=semantic?.compiled&&freshTarget&&occupiedStructuredPickSource(semantic.compiled,freshTarget);
+    const occupiedStructuredPick=!!(semantic?.compiled&&freshTarget&&isOccupiedStructuredGraphPick(semantic.compiled,freshTarget));
+    // File/Example static slots must never fall back to an unverified write
+    // when their current graph disappears. Unmigrated Module admission
+    // remains separate until its runtime occurrence proof is available.
+    if((occupiedStructuredPick||occupiedStructuredSource&&occupiedStructuredSource.scope.kind!=="module")&&
+      (!occupiedStructuredPick||!graphSemantic||!expected||!host||!rustTransport)){clearActive(false);return;}
     const measurementPick = !!(graphSemantic && freshTarget && expected &&
       (wholeMeasurementCheckedSourceAtTarget(graphSemantic.compiled,freshTarget)||parameterMeasurementCheckedSourceAtTarget(graphSemantic.compiled,freshTarget)));
     const measurementDraftPick = !!(graphSemantic && freshTarget && expected &&

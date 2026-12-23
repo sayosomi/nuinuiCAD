@@ -1,3 +1,4 @@
+import type { DslStatement } from "./dslTypes";
 import type { ElementId } from "../types/geometry";
 import type { StatementIdentity } from "../document/statementIdentity";
 import type { CompiledDslDocument, StatementInfo, StatementMap } from "./dslDocument";
@@ -8,6 +9,21 @@ import type {
   DocumentQualifiedSemanticIdentity,
   DocumentSourceIdentity
 } from "../document/multiDocumentPrimitives";
+
+/** The lexical publishing scope shared by ordinary and generated authored slots. */
+export const authoredReferenceSlotOwnerFor = (statements: readonly DslStatement[], statement: DslStatement) => {
+  let enclosing = statement.enclosing;
+  while (enclosing) {
+    const owner = statements[enclosing.statementIndex];
+    if (owner?.kind === "moduleDefinition" && !owner.enclosing) {
+      return { kind: "module" as const, definitionIndex: enclosing.statementIndex };
+    }
+    if (owner?.kind === "example" && !owner.enclosing) return { kind: "example" as const, exampleIndex: enclosing.statementIndex };
+    if (owner?.kind !== "group") return null;
+    enclosing = owner.enclosing;
+  }
+  return { kind: "file" as const };
+};
 
 /** Exact current authored identity, including editor drafts without a
  * runtime element. Conflicting compiler projections have no authority. */

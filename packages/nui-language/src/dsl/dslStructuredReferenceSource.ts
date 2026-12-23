@@ -5,6 +5,7 @@ import { constructionFor, isGeometryDeclarationCategory } from "./dslConstructio
 import { geometryReferenceRoleForParameter } from "./dslGeometryReferenceRole";
 import { splitDslTopLevelSpans, trimDslSpan } from "./dslParameterSpanScanner";
 import { parseDslSourceReference, UNASSIGNED_GEOMETRY_REFERENCE_TOKEN } from "./dslReferenceTokens";
+import { authoredReferenceSlotOwnerFor, referencePickSourceOwnerForAnchor } from "./sourceOwnership";
 import { resolveSourceLexicalPath } from "./sourceLexicalNamespaceIndex";
 import { isModuleGeometryInterfaceAssignable } from "./moduleGeometryInterfaces";
 import type { CompiledDslDocument } from "./dslDocument";
@@ -157,14 +158,14 @@ export const structuredMarkersMatch = (
 
 /** Exact completed structured argument/point leaf. The compiler-owned
  * argument descriptor is shared with the caret query and empty-member
- * projection. Static file-root readers can verify the same slot after
+ * projection. Static authored geometry readers can verify the same slot after
  * rebuilding the graph without inferring a receiver from its name. */
 export const occupiedStructuredPickSource = (compiled: CompiledDslDocument, target: DslReferencePickTarget) => {
   const anchor = target.sourceAnchor;
-  const statement = compiled.statements[anchor.statementIndex];
-  if (!compiled.document || compiled.unassignedReferenceDraft || statement?.kind !== "element" ||
-      statement.enclosing || anchor.scopeId !== compiled.sourceLexicalNamespace?.scopeIndex.rootScopeId ||
-      anchor.sourceRevision !== compiled.spans.sourceMap.sourceRevision ||
+  const owner=referencePickSourceOwnerForAnchor(compiled,anchor);
+  const statement=owner?.statement;
+  const scope=statement&&authoredReferenceSlotOwnerFor(compiled.statements,statement);
+  if (!compiled.document || compiled.unassignedReferenceDraft || statement?.kind !== "element" || !scope ||
       compiled.statementMap?.statementIdByStatementIndex?.get(anchor.statementIndex) !== anchor.statementId ||
       target.role !== "geometry" || target.copySource || target.numericProperty) return null;
   const logical = compiled.spans.logicalStatementByRangeFrom.get(statement.documentRange.from);
@@ -182,7 +183,7 @@ export const occupiedStructuredPickSource = (compiled: CompiledDslDocument, targ
       return physical && physical.segments.length === 1 && matchesRange(physical.segments) ? [{label:attr.key,ordinal}] : [];
     });
   });
-  return matches.length === 1 ? { ...matches[0]!, statementId:anchor.statementId, type:statement.type,
+  return matches.length === 1 ? { ...matches[0]!, statementId:anchor.statementId, type:statement.type, scope, scopeId:anchor.scopeId,
     geometryInterface:target.expectedGeometryInterface } : null;
 };
 

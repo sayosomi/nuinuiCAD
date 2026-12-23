@@ -57,6 +57,7 @@ const mocks = vi.hoisted(() => ({
   multiDocumentHost: null as {
     languageSemanticSnapshotFor: (document: TestDocument) => Promise<unknown>;
     terminalReferencePickGraphFor?: (document: TestDocument, offset: number) => Promise<unknown>;
+    verifyOccupiedStructuredReferencePickCompletion?: (document: TestDocument, edit: {range:{from:number;to:number};replacement:string}, evaluate:unknown)=>Promise<boolean>;
     diagnosticsStateFor?: () => unknown;
     onDiagnosticsChanged?: (listener: (uri: string) => void) => { dispose: () => void };
   } | null,
@@ -2359,7 +2360,7 @@ it.each((["target-bound", "browse"] as const).flatMap(mode => [true, false].map(
   }
 );
 
-const confirmRegisteredGraphPick = async (original: string, position: number, bases: string[], expected: string, excluded: string[] = []) => {
+const confirmRegisteredGraphPick = async (original: string, position: number, bases: string[], expected: string, excluded: string[] = [], expectStructuredVerification = false) => {
   let sourceText = original;
   const document = pickDocumentFor(() => sourceText);
   document.positionAt = offset => selectionAt(sourceText, offset).active;
@@ -2390,7 +2391,18 @@ const confirmRegisteredGraphPick = async (original: string, position: number, ba
   const session = createLanguageAnalysisSession(sourceText, { stagedRootScalarReferenceRoles: true });
   const semantic = await graphSemanticSnapshotFor(editor, session, 9, undefined, undefined, true, true);
   if (semantic.compiled.diagnostics.some(diagnostic => diagnostic.severity === "error")) throw new Error("invalid Pick fixture");
-  mocks.multiDocumentHost = { languageSemanticSnapshotFor: async () => semantic };
+  // This command-feature fixture checks dispatch to the real Source bridge.
+  // The registered real Host/Rust #2542 case separately proves the native
+  // verifier (including generated receiver and resulting mirror preview).
+  const verifyOccupied=vi.fn(async (verifiedDocument:TestDocument,edit:{range:{from:number;to:number};replacement:string},evaluate:unknown)=>{
+    expect(verifiedDocument).toBe(document);
+    expect(evaluate).toEqual(expect.any(Function));
+    expect(editor.edit).not.toHaveBeenCalled();
+    expect(original.slice(0,edit.range.from)+edit.replacement+original.slice(edit.range.to)).toBe(expected);
+    return true;
+  });
+  mocks.multiDocumentHost = { languageSemanticSnapshotFor: async () => semantic,
+    verifyOccupiedStructuredReferencePickCompletion:verifyOccupied };
   const actual = await vi.importActual<typeof import("./referencePickSourceBridge")>("./referencePickSourceBridge");
   mocks.bridgeFactory.mockImplementation(actual.createVscodeReferencePickSourceBridge);
   const { panel, webviewListeners } = createPanel();
@@ -2399,7 +2411,7 @@ const confirmRegisteredGraphPick = async (original: string, position: number, ba
   }));
   const feature = registerVscodeReferencePickFeature({
     languageAnalysisSessionFor: () => session,
-    ensureCanvas: async () => ({ document, panel, isAuthoritativeReady: () => true, evaluatePreparedGraph: async () => evaluation }),
+    ensureCanvas: async () => ({ document, panel, isAuthoritativeReady: () => true, verifyPreparedGraph:async ()=>()=>sourceText===original, evaluatePreparedGraph: async () => evaluation }),
     rustTransport: async () => evaluationResultToPayload(evaluation)
   });
   try {
@@ -2425,6 +2437,7 @@ const confirmRegisteredGraphPick = async (original: string, position: number, ba
       expect(mocks.showErrorMessage).not.toHaveBeenCalled();
       expect(sourceText).toBe(expected);
     });
+    expect(verifyOccupied).toHaveBeenCalledTimes(expectStructuredVerification?1:0);
     session.replaceSource(sourceText);
     const after = await graphSemanticSnapshotFor(editor, session, 10, undefined, undefined, true, true);
     expect(after.compiled.diagnostics.filter(diagnostic => diagnostic.severity === "error")).toEqual([]);
@@ -2440,7 +2453,7 @@ it("#2542 picks generated Module members through the registered command and writ
     original, original.indexOf("Base,", original.indexOf("baseLines:")),
     ["Extract::top_line", "face::head_dart_upper::upper", "Extract::side_lower_line", "face::Other"],
     original.replace("      Base,\n",
-      "      Extract.top_line,\n      face::head_dart_upper.upper,\n      Extract.side_lower_line,\n      face::Other,\n")
+      "      Extract.top_line,\n      face::head_dart_upper.upper,\n      Extract.side_lower_line,\n      face::Other,\n"), [], true
   );
   expect(editor.edit).toHaveBeenCalledTimes(1);
   expect(editor.edit).toHaveBeenCalledWith(expect.any(Function), { undoStopBefore: true, undoStopAfter: true });
