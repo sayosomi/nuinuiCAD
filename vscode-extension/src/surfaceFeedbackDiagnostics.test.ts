@@ -630,6 +630,47 @@ describe("native surface feedback projection and incarnation lifetime", () => {
     feedback.dispose();
   });
 
+  it("does not consume graph-bound progress with terminal feedback from a provisional or different graph", () => {
+    const feedback = new SurfaceFeedbackDiagnostics();
+    const session = feedback.createSession("canvas", "file:///a.nui");
+    confirm(feedback, session, "canvas-1");
+    const update = feedback.beginCanvasUpdate(session, { documentVersion: 5, message: "Updating Canvas…" })!;
+    const frame = frameIdentity(update.generation);
+    expect(feedback.setCanvasUpdateGraphIdentity(session, update, frame.graphIdentity)).toBe(true);
+    const terminal = { generation: update.generation, outcome: "terminal" as const };
+    for (const [index, graphIdentity] of [
+      undefined,
+      { ...frame.graphIdentity, hostDocumentUri: "file:///other.nui" },
+      { ...frame.graphIdentity, graphRevision: frame.graphIdentity.graphRevision - 1 },
+      { ...frame.graphIdentity, sourceRevision: frame.graphIdentity.sourceRevision - 1 }
+    ].entries()) {
+      expect(feedback.accept(session, { ...publication("canvas", "canvas-1", index + 1, []),
+        graphIdentity, canvasUpdate: terminal })).toBe(true);
+      expect(feedback.currentCanvasUpdate(session)).toEqual(update);
+    }
+    expect(feedback.accept(session, { ...publication("canvas", "canvas-1", 5, []),
+      graphIdentity: frame.graphIdentity, canvasUpdate: { generation: update.generation, frameIdentity: frame } })).toBe(true);
+    expect(feedback.completeCanvasUpdate(session, { type: "canvasFrameDrawn", incarnationId: "canvas-1", ...frame })).toBe(true);
+    expect(feedback.currentCanvasUpdate(session)).toBeNull();
+
+    const next = feedback.beginCanvasUpdate(session, { documentVersion: 5, message: "Updating Canvas…" })!;
+    expect(feedback.setCanvasUpdateGraphIdentity(session, next, frame.graphIdentity)).toBe(true);
+    const error = [{ id: "evaluation-error", severity: "error" as const, message: "Current evaluation failed" }];
+    expect(feedback.accept(session, { ...publication("canvas", "canvas-1", 6, error),
+      graphIdentity: frame.graphIdentity, canvasUpdate: terminal })).toBe(true);
+    expect(feedback.currentCanvasUpdate(session)).toEqual(next); // old generation does not consume new progress
+    expect(feedback.accept(session, { ...publication("canvas", "canvas-1", 7, error),
+      graphIdentity: frame.graphIdentity, canvasUpdate: { ...terminal, generation: next.generation } })).toBe(true);
+    expect(feedback.currentCanvasUpdate(session)).toBeNull();
+    expect(textFor("file:///a.nui")).toContain("Current evaluation failed");
+
+    const local = feedback.beginCanvasUpdate(session, { documentVersion: 5, message: "Updating local Canvas…" })!;
+    expect(feedback.accept(session, { ...publication("canvas", "canvas-1", 8, error),
+      canvasUpdate: { ...terminal, generation: local.generation } })).toBe(true);
+    expect(feedback.currentCanvasUpdate(session)).toBeNull(); // graphless local terminal remains supported
+    feedback.dispose();
+  });
+
   it("preserves unavailable and stale terminal outcomes until a newer valid recovery", () => {
     const feedback = new SurfaceFeedbackDiagnostics();
     const session = feedback.createSession("canvas", "file:///a.nui");

@@ -318,3 +318,76 @@ describe("#2954 all 29 saved snippet expansions / every physical slot", () => {
     });
   }, 30000);
 });
+
+const identityScenario = (occupied:boolean, repeated:boolean) => ["nui 1",'import "./lib.nui" as lib',"module Shape(base:point) {",
+  "point A = offset(from:base,dx:-7.123456789321,dy:13.987654321987)",
+  "point B = offset(from:A,dx:0,dy:-9.271828182845)",
+  "curve Round=bezier(start:A,end:A,startAngle:180,startLength:3.1,endAngle:.startAngle,endLength:.startLength,intermediates:[knot(point:B,angle:0,incoming:.startLength+1,outgoing:.incoming)])",
+  "group G {","point Tip=between(start:A,end:B,ratio:0.6)","line First=polar(start:Tip,angle:160,length:10)","line Second=polar(start:Tip,angle:- First#input#angle,length:10)",
+  "point Cross=intersection(line1:"+(occupied?"Second":"<?>")+",line2:"+(occupied?"First":"<?>")+",index:0)",
+  "}","}","example {","point Base=coordinate(x:0,y:0)","instance Demo=Shape(base:Base)",...(repeated?["point Other=coordinate(x:73,y:24)","instance OtherDemo=Shape(base:Other)"]:[]),"instance Neighbor=lib::Mark()","}"].join("\n");
+const knotIdentities=(compiled:CompiledDslDocument)=>{
+  const execution=compiled.unassignedReferenceDraft?.compiled??compiled;
+  return execution.document?.elements.flatMap(element=>element.type==="bezierCurve"?
+    [[element.id,element.intermediatePoints.map(knot=>knot.id)]]:[]);
+};
+describe("#2954 unrelated Bézier knot identity survives Pick and Undo",()=>{
+  it.each([{occupied:false,repeated:false,slot:1},{occupied:false,repeated:false,slot:2},{occupied:true,repeated:false,slot:2},{occupied:false,repeated:true,slot:1},{occupied:true,repeated:true,slot:2}])("fills or re-picks field $occupied repeated $repeated slot $slot",async ({occupied,repeated,slot})=>{
+    const text=identityScenario(occupied,repeated), value=occupied?"First":"<?>", target=slot===2?"line2:":"line1:", offset=text.indexOf(target,text.indexOf("point Cross"))+target.length;
+    await setupNative(text,offset,value,async({doc,run,replies,emit,pickListenerCount,waitForPickRetirement,patches,acknowledge,undo,currentDraftAt,currentCompleted})=>{
+      const before=occupied?await currentCompleted(text):(await currentDraftAt(offset)).compiled;
+      const beforeKnots=knotIdentities(before);
+      expect(beforeKnots).toHaveLength(repeated?2:1);
+      await acknowledge(); const idle=pickListenerCount(); await run();
+      const pick=await vi.waitFor(()=>{
+        const result=replies().filter(m=>m.type==="referencePickStartRequest").at(-1)?.graphSnapshot?.result;
+        if(result?.status!=="started") throw Error(JSON.stringify(mocks.showErrorMessage.mock.calls));return result;
+      },{timeout:5000});
+      const chosen=occupied?"Round":slot===2?"Second":"First";
+      const selected=pick.candidateReferences.find(ref=>sourceReferenceText(ref,true)===chosen);
+      expect(selected).toBeDefined();const retired=waitForPickRetirement(idle);
+      await emit(pick); await emit({...pick,status:"confirmed",resultKind:"geometry",references:[selected!]});await retired;
+      expect(patches).toEqual([{from:offset,to:offset+value.length,text:chosen}]);
+      const expected=text.slice(0,offset)+chosen+text.slice(offset+value.length);
+      expect(doc.getText()).toBe(expected);
+      const after=occupied?await currentCompleted(expected):(await currentDraftAt(expected.indexOf("<?>"))).compiled;
+      expect(knotIdentities(after)).toEqual(beforeKnots);
+      await undo(); expect(doc.getText()).toBe(text);
+      const restored=occupied?await currentCompleted(text):(await currentDraftAt(offset)).compiled;
+      expect(knotIdentities(restored)).toEqual(beforeKnots);
+    });
+  },30000);
+});
+
+describe("#2954 root drawing without a Module instance",()=>{
+  it.each([false,true])("keeps independent knot IDs for an ordinary root with an unused import, occupied=%s",async occupied=>{
+    const text=["nui 1",'import "./lib.nui" as lib',
+      "point A=coordinate(x:0,y:0)","point B=coordinate(x:10,y:0)",
+      "curve Round=bezier(start:A,end:B,startAngle:10,startLength:3,endAngle:30,endLength:4,intermediates:[knot(point:(5,2),angle:30,incoming:.startLength+1,outgoing:.incoming)])",
+      "line Rail=segment(start:(0,0),end:(10,0))","line Alt=segment(start:(0,1),end:(10,1))",
+      "line Cross=segment(start:(5,-10),end:(5,10))",
+      "point Mark=intersection(line1:"+(occupied?"Rail":"<?>")+",line2:Cross,index:0)"
+    ].join("\n");
+    const value=occupied?"Rail":"<?>", offset=text.indexOf("line1:",text.indexOf("point Mark"))+"line1:".length;
+    await setupNative(text,offset,value,async({doc,run,replies,emit,pickListenerCount,waitForPickRetirement,patches,acknowledge,undo,currentDraftAt,currentCompleted})=>{
+      const before=occupied?await currentCompleted(text):(await currentDraftAt(offset)).compiled;
+      const ids=knotIdentities(before);
+      expect(ids).toHaveLength(1);
+      await acknowledge();const idle=pickListenerCount();await run();
+      const pick=await vi.waitFor(()=>{
+        const result=replies().filter(message=>message.type==="referencePickStartRequest").at(-1)?.graphSnapshot?.result;
+        if(result?.status!=="started")throw Error(JSON.stringify(mocks.showErrorMessage.mock.calls));
+        return result;
+      },{timeout:5000});
+      const reference=pick.candidateReferences.find(ref=>sourceReferenceText(ref,true)==="Alt");
+      expect(reference).toBeDefined();const retired=waitForPickRetirement(idle);
+      await emit(pick);await emit({...pick,status:"confirmed",resultKind:"geometry",references:[reference!]});await retired;
+      const expected=text.slice(0,offset)+"Alt"+text.slice(offset+value.length);
+      expect(patches).toEqual([{from:offset,to:offset+value.length,text:"Alt"}]);
+      expect(doc.getText()).toBe(expected);
+      expect(knotIdentities(await currentCompleted(expected))).toEqual(ids);
+      await undo();expect(doc.getText()).toBe(text);
+      expect(knotIdentities(occupied?await currentCompleted(text):(await currentDraftAt(offset)).compiled)).toEqual(ids);
+    });
+  },30000);
+});

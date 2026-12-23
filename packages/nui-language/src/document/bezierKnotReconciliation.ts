@@ -2,7 +2,6 @@ import { sourceOwnerForRuntimeElementId } from "../dsl/sourceOwnership";
 import { bezierKnotFields, parseBezierKnots } from "../dsl/dslBezierKnots";
 import type { CompiledDslDocument } from "../dsl/dslDocument";
 import type { DslStatement } from "../dsl/dslTypes";
-import type { CadElement } from "../types/geometry";
 import { createCadElementId } from "../model/cadIds";
 
 const fieldsFor = (statement: DslStatement) => {
@@ -21,27 +20,16 @@ export const reconcileBezierKnotIds = (
 ): ReadonlyMap<number, readonly string[]> => {
   const assigned = new Map<number, readonly string[]>();
   const oldById = new Map([...(previous.statementMap?.statementIdByStatementIndex ?? previous.statementMap?.elementIdByStatementIndex) ?? []].map(([index, id]) => [id, index]));
-  const curvesByOwner = new Map<string, Extract<CadElement, { type: "bezierCurve" }>[]>();
-  for (const element of previous.document?.elements ?? []) {
-    if (element.type !== "bezierCurve") continue;
-    const owner = previous.statementMap ? sourceOwnerForRuntimeElementId({ ...previous, statementMap: previous.statementMap }, element.id) : null;
-    if (owner?.sourceDocumentId && owner.sourceDocumentId !== previous.moduleRuntimeContext?.rootDocumentId) continue;
-    const id = owner?.sourceStatementId ?? element.id;
-    const candidates = curvesByOwner.get(id) ?? [];
-    candidates.push(element);
-    curvesByOwner.set(id, candidates);
-  }
+  const existing = snapshot(previous);
   for (const [index, id] of statementIds) {
     const statement = statements[index];
     if (!statement || statement.kind !== "element" || statement.type !== "bezierCurve") continue;
     const oldIndex = oldById.get(id);
     const oldStatement = oldIndex === undefined ? undefined : previous.statements[oldIndex];
-    const candidates = curvesByOwner.get(id) ?? [];
-    const element = new Set(candidates.map(element => element.type === "bezierCurve" ? JSON.stringify(element.intermediatePoints.map(knot => knot.id)) : "")).size === 1 ? candidates[0] : undefined;
     const oldFields = oldStatement ? fieldsFor(oldStatement) : [];
     const newFields = fieldsFor(statement);
-    const oldIds = element?.type === "bezierCurve" && element.intermediatePoints.length === oldFields.length
-      ? element.intermediatePoints.map(knot => knot.id) : [];
+    const priorIds = existing.get(id);
+    const oldIds = priorIds?.length === oldFields.length ? priorIds : [];
     const result = newFields.map(() => createCadElementId("bezierCurve"));
     const matchedOld = new Set<number>();
     const matchedNew = new Set<number>();
@@ -69,9 +57,13 @@ const history = new WeakMap<CompiledDslDocument, Map<string, KnotSnapshot | null
 const snapshot = (document: CompiledDslDocument, requireExactOwner = false): KnotSnapshot => {
   const result = new Map<string, readonly string[]>();
   const ambiguous = new Set<string>();
-  for (const element of document.document?.elements ?? []) {
+  // Drafts retain the compiler-proven independent curves in their execution
+  // projection. Match those runtime owners, then reconcile against the full
+  // authored Source, never against the projection's shifted indices.
+  const execution = document.unassignedReferenceDraft?.compiled ?? document;
+  for (const element of execution.document?.elements ?? []) {
     if (element.type !== "bezierCurve") continue;
-    const owner = document.statementMap ? sourceOwnerForRuntimeElementId({ ...document, statementMap: document.statementMap }, element.id) : null;
+    const owner = execution.statementMap ? sourceOwnerForRuntimeElementId({ ...execution, statementMap: execution.statementMap }, element.id) : null;
     if ((requireExactOwner && !owner) ||
         (owner?.sourceDocumentId && owner.sourceDocumentId !== document.moduleRuntimeContext?.rootDocumentId)) continue;
     const id = owner?.sourceStatementId ?? element.id;

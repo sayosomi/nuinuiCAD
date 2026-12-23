@@ -1812,7 +1812,7 @@ describe("VS Code production document lifecycle", () => {
     graphReplacementProbe?: boolean;
     aliasRoot?: boolean;
     emptyCopyProbe?: boolean;
-    layerViewProbe?: true | "consumers" | "pick" | "previewReceipt" | "draftRetention" | "draftRetentionHidden" | "draftRetentionModule" | "draftRetentionDrift";
+    layerViewProbe?: true | "consumers" | "pick" | "previewReceipt" | "draftRetention" | "draftRetentionHidden" | "draftRetentionModule" | "draftRetentionDrift" | "recovery2955" | "recovery2955Immediate";
     multiCopyProbe?: boolean;
     publicMultiCopyProbe?: boolean;
     snapshotProbe?: boolean;
@@ -1903,6 +1903,8 @@ describe("VS Code production document lifecycle", () => {
       generated: false, identityOnly: false, localModule: false, rootOnly: false, expected: [] },
     { name: "#2857 draft layer retention retires a changed Source default", layerViewProbe: "draftRetentionDrift", imported: true,
       generated: false, identityOnly: false, localModule: false, rootOnly: false, expected: [] },
+    { name: "#2955 layer recovery after invalid group (immediate graph)", layerViewProbe: "recovery2955Immediate", imported: true, generated: false, identityOnly: false, localModule: false, rootOnly: false, expected: [] },
+    { name: "#2955 layer recovery after invalid group (delayed graph)", layerViewProbe: "recovery2955", imported: true, generated: false, identityOnly: false, localModule: false, rootOnly: false, expected: [] },
     { name: "#2766 saved graph Layer display", layerViewProbe: true, imported: true, generated: false,
       identityOnly: false, localModule: false, rootOnly: false, expected: [] },
     { name: "#2766 saved copy and overlap observe temporary Layers", layerViewProbe: "consumers", imported: true,
@@ -1947,8 +1949,10 @@ describe("VS Code production document lifecycle", () => {
     const rootPath = aliasRoot ? join(aliasDirectory, "root.nui") : canonicalRootPath;
     const libraryPath = join(folder, "library.nui");
     const facadePath = join(folder, "facade.nui");
+    const layerRecoveryProbe = layerViewProbe === "recovery2955" || layerViewProbe === "recovery2955Immediate";
     const library = layerViewProbe ? [
       "nui 1", "export module M(y: number) {", "  layer Guide(visible:true)",
+      ...(layerRecoveryProbe ? ["  layer Hidden", "  line HiddenLine in Hidden = segment(start:(0,y+8),end:(10,y+8))"] : []),
       "  line Out in Guide = segment(start:(0,y), end:(10,y))",
       "  line ExplicitlyHidden in Guide = segment(start:(0,y+6), end:(10,y+6), visible:false)",
       "  export { Out: Out, layer Guide: layer Guide }", "}"
@@ -2004,7 +2008,16 @@ describe("VS Code production document lifecycle", () => {
       fullyBoundPolar ? "point P = polar(from: O, angle: A, distance: D) // fixed bytes" :
       boundDistance ? `point P = polar(from: O, angle: 0, distance: ${constPolar ? "K" : "Guide#length"}) // fixed bytes`
       : `point P = polar(from: O, angle: ${literalPolar ? "0" : constPolar ? "K" : "angle(O, Heading)"}, distance: 10) // fixed bytes`,
-      "point Follower = offset(from: P, dx:23, dy:21)", ...(groupPolar ? ["}"] : []), ""].join("\n") : layerViewProbe ? [
+      "point Follower = offset(from: P, dx:23, dy:21)", ...(groupPolar ? ["}"] : []), ""].join("\n") : layerRecoveryProbe ? [
+      "nui 1", 'import "./library.nui" as lib',
+      "example {",
+      "  instance A = lib::M(y:0)",
+      "  instance B = lib::M(y:20)",
+      "  point Base = coordinate(x:0,y:40)",
+      "  line DefaultLine = segment(start:(0,45),end:(10,45))",
+      "}",
+      "layer all Hidden(visible:false)"
+    ].join("\n") : layerViewProbe ? [
       "nui 1", 'import "./library.nui" as lib', "instance A = lib::M(y:0)", "instance B = lib::M(y:20)",
       "layer A.Guide(visible:false)", "point Base = coordinate(x:0,y:40)",
       ...(draftLayerProbe ? [
@@ -2350,6 +2363,7 @@ describe("VS Code production document lifecycle", () => {
       };
       let pendingCopyOpenDelivery: ((message: Extract<ExtensionToVscodeMessage, { type: "canvasReferenceCopyOpen" }>) => void) | undefined;
       let holdLayerGraph = false;
+      let hold2955CurrentGraph = false;
       const heldLayerGraphs: Extract<ExtensionToVscodeMessage, { type: "multiDocumentGraphPublication" }>[] = [];
       let holdLayerUpdate = false;
       let heldLayerUpdate: Extract<VscodeToExtensionMessage, { type: "canvasLayerViewUpdate" }> | undefined;
@@ -2370,7 +2384,7 @@ describe("VS Code production document lifecycle", () => {
           initialF12LayerReceipt = message;
           return Promise.resolve(true);
         }
-        if (layerViewProbe && holdLayerGraph && message.type === "multiDocumentGraphPublication") {
+        if ((hold2955CurrentGraph && message.type === "multiDocumentGraphPublication" && message.status === "current") || (layerViewProbe && holdLayerGraph && message.type === "multiDocumentGraphPublication")) {
           heldLayerGraphs.push(message);
           return Promise.resolve(true);
         }
@@ -2589,7 +2603,7 @@ describe("VS Code production document lifecycle", () => {
           expect(controlElement?.disabled).toBe(false);
           return controlElement!;
         });
-        await vi.waitFor(() => expect(visible()).toEqual([false, true]));
+        await vi.waitFor(() => expect(visible()).toEqual(layerRecoveryProbe ? [true, true] : [false, true]));
         const beforeRust = evaluate.mock.calls.length;
         const beforeVersion = document.version;
         const beforeWrites = mocks.applyEdit.mock.calls.length;
@@ -2597,6 +2611,103 @@ describe("VS Code production document lifecycle", () => {
           expect(element).toBeTruthy();
           await act(async () => { fireEvent.click(element!); await Promise.all([...pending]); });
         };
+        if (layerRecoveryProbe) {
+          const guide = () => control("Show all layers named Guide");
+          const hidden = () => control("Show all layers named Hidden");
+          const defaultLayer = () => control("Show layer default");
+          expect(hidden()?.checked).toBe(false);
+          expect(defaultLayer()?.checked).toBe(true);
+          await click(name);
+          await vi.waitFor(() => expect(visible()).toEqual([false, false]));
+          const prior = toView.findLast((m): m is Extract<ExtensionToVscodeMessage, { type: "canvasLayerViewRestore" }> =>
+            m.type === "canvasLayerViewRestore");
+          expect(prior?.overlays).toHaveLength(2);
+
+          const edit = async (text: string, from: string) => {
+            await act(async () => {
+              const end = document.positionAt(from.length);
+              document.setSourceText(text);
+              document.version++;
+              document.isDirty = true;
+              emitDocumentChange(document, undefined, [{
+                range: new vscode.Range(new vscode.Position(0, 0), new vscode.Position(end.line, end.character)),
+                rangeOffset: 0, rangeLength: from.length, text
+              }]);
+              await Promise.all([...pending]);
+            });
+          };
+          const bad = source.replace("\n}\nlayer all", "\n  group G {\n    line Incomplete=polar(start: <?>,angle:0,length:20)\n  }\n}\nlayer all");
+          const good = bad.replace("<?>", "Base");
+          await edit(bad, source);
+          await vi.waitFor(() => expect(toView.some(m => m.type === "multiDocumentGraphPublication" &&
+            m.documentVersion === document.version && m.status === "current")).toBe(true));
+          await settleDeliveredTransport();
+          expect(guide()?.disabled).toBe(true);
+          expect(toView.some(m => m.type === "canvasLayerViewRestore" && m.frame.documentVersion === document.version)).toBe(false);
+
+          // Let the real progress notification arrive before the real current
+          // graph. The Webview will emit its own provisional terminal (not a
+          // fabricated failure); its restored Source is already the new doc.
+          hold2955CurrentGraph = layerViewProbe === "recovery2955";
+          await edit(good, bad);
+          if (hold2955CurrentGraph) {
+            await vi.waitFor(() => expect(heldLayerGraphs.some(m =>
+              m.status === "current" && m.documentVersion === document.version)).toBe(true));
+            await settleDeliveredTransport();
+            const progress = toView.findLast((m): m is Extract<ExtensionToVscodeMessage, { type: "canvasUpdateProgress" }> =>
+              m.type === "canvasUpdateProgress" && m.documentVersion === document.version);
+            expect(progress?.type).toBe("canvasUpdateProgress");
+            await vi.waitFor(() => expect(toHost.some(m => m.type === "surfaceDiagnosticsPublication" &&
+              m.documentVersion === document.version && m.canvasUpdate?.generation === progress?.generation &&
+              m.canvasUpdate?.outcome === "terminal" && m.graphIdentity === undefined)).toBe(true));
+            expect(toHost.some(m => m.type === "canvasFrameDrawn" && m.documentVersion === document.version)).toBe(false);
+            hold2955CurrentGraph = false;
+            await act(async () => { for (const m of heldLayerGraphs) postToView(m); });
+          }
+          const draw = await vi.waitFor(() => {
+            const frame = toHost.findLast((m): m is Extract<VscodeToExtensionMessage, { type: "canvasFrameDrawn" }> =>
+              m.type === "canvasFrameDrawn" && m.documentVersion === document.version);
+            expect(frame?.layerSourceDefaults).toHaveLength(5);
+            return frame!;
+          });
+          await settleDeliveredTransport();
+          expect.soft(guide()?.disabled).toBe(false);
+          expect.soft(guide()?.checked).toBe(false);
+          expect(toView.findLast(m => m.type === "canvasLayerViewRestore" && m.frame.documentVersion === document.version)).toMatchObject({
+            type: "canvasLayerViewRestore", frame: expect.objectContaining({
+              documentVersion: document.version, updateGeneration: draw.updateGeneration,
+              graphIdentity: draw.graphIdentity, evaluationRequestRevision: draw.evaluationRequestRevision
+            }), overlays: expect.arrayContaining([...prior!.overlays])
+          });
+          const projected = () => {
+            const latest = toView.findLast((m): m is Response => m.type === "rustEvaluationResponse" &&
+              (m.payload as EvaluationPayload).computedGeometry.some(g => g.kind === "line" && g.start.y === 45));
+            const geometry = (latest!.payload as EvaluationPayload).computedGeometry;
+            const ids = useCadUiStore.getState().canvasSelectionEligibleElementIds;
+            return [0, 20, 8, 28, 45].map(y => ids?.has(geometry.find(g => g.kind === "line" && g.start.y === y)!.elementId));
+          };
+          await vi.waitFor(() => expect(projected()).toEqual([false, false, false, false, true]));
+          const version = document.version;
+          await act(async () => { postToView({ ...prior!, overlays: [], requestId: 295500 }); });
+          expect(guide()?.checked).toBe(false);
+          await click(guide());
+          await vi.waitFor(() => expect(projected()).toEqual([true, true, false, false, true]));
+          await click(guide());
+          await vi.waitFor(() => expect(projected()).toEqual([false, false, false, false, true]));
+          await click(defaultLayer());
+          await vi.waitFor(() => expect(projected()).toEqual([false, false, false, false, false]));
+          await click(defaultLayer());
+          await vi.waitFor(() => expect(projected()).toEqual([false, false, false, false, true]));
+          expect(document.version).toBe(version);
+          expect(document.isDirty).toBe(true);
+          expect(document.getText()).toBe(good);
+          expect(editor.edit).not.toHaveBeenCalled();
+          expect(mocks.applyEdit).toHaveBeenCalledTimes(beforeWrites);
+          expect(await readFile(rootPath, "utf8")).toBe(source);
+          expect(await readFile(libraryPath, "utf8")).toBe(library);
+          expect(errors).toEqual([]);
+          return;
+        }
         if (draftLayerProbe) {
           const moduleBody = layerViewProbe === "draftRetentionModule";
           const shown = layerViewProbe !== "draftRetentionHidden";

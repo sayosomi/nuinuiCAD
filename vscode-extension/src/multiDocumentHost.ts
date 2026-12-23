@@ -134,7 +134,9 @@ export type VscodeMultiDocumentIdentityProjector = (
 
 export type VscodeMultiDocumentSemanticRootCompiler = (
   graph: MultiDocumentImportGraph<unknown>,
-  identityContext?: { previous?: CompiledDslDocument; restoreKnotHistory?: boolean }
+  identityContext?: { previous?: CompiledDslDocument; restoreKnotHistory?: boolean;
+    /** Immutable edit proof for private recompilation; does not change the live revision history. */
+    counterfactual?: { previous: CompiledDslDocument; edit?: { range: { from: number; to: number }; replacement: string } } }
 ) => CompiledDslDocument | null;
 
 export type VscodeMultiDocumentDiagnosticRelatedInformation = {
@@ -1320,7 +1322,7 @@ export class VscodeMultiDocumentHost implements vscode.Disposable {
     );
     const graph = await rebuild?.(context.graph.rootSource.normalizedSource, ids);
     if (!graph || !await this.isSavedGraphSnapshotCurrent(document, base)) return null;
-    const compiled = this.options.semanticRootCompiler?.(graph);
+    const compiled = this.options.semanticRootCompiler?.(graph,{counterfactual:{previous:candidate}});
     return compiled?.moduleRuntimeContext?.graph === graph && isLastGoodDslDocument(compiled) ? compiled : null;
   }
 
@@ -2225,7 +2227,7 @@ export class VscodeMultiDocumentHost implements vscode.Disposable {
       const text=graph.rootSource.normalizedSource;
       const next=await rebuildGraph?.(text.slice(0,edit.range.from)+edit.replacement+text.slice(edit.range.to),artifact.statementIdByStatementIndex);
       if(!next||!stillCurrent())return null;
-      const completed=this.options.semanticRootCompiler?.(next);
+      const completed=this.options.semanticRootCompiler?.(next,{counterfactual:{previous:compiled,edit}});
       if(!completed||!isLastGoodDslDocument(completed)||completed.moduleRuntimeContext?.graph!==next)return null;
       const nextTarget=queryDslReferencePickTarget({source:next.rootSource,position:edit.range.from,
         semantic:{compiled:completed,sourceRevision:next.rootSource.sourceRevision}});
@@ -2298,7 +2300,7 @@ export class VscodeMultiDocumentHost implements vscode.Disposable {
     const rebuild=savedReferencePickGraphRebuilder(graph,this.options.declarationContributors,this.options.stagedRootScalarReferenceRoles);
     const next=await rebuild?.(graph.rootSource.normalizedSource,artifact.statementIdByStatementIndex);
     if(!next||next===graph||!current())return null;
-    const authored=this.options.semanticRootCompiler(next);
+    const authored=this.options.semanticRootCompiler(next,{counterfactual:{previous:authority}});
     const compiled=authored?.unassignedReferenceDraft?.compiled??authored;
     if(!authored||authored.moduleRuntimeContext?.graph!==next||!compiled||!isLastGoodDslDocument(compiled))return null;
     if(authority.unassignedReferenceDraft){
@@ -2441,7 +2443,7 @@ export class VscodeMultiDocumentHost implements vscode.Disposable {
       const text=graph.rootSource.normalizedSource;
       const next=await rebuild?.(text.slice(0,edit.range.from)+edit.replacement+text.slice(edit.range.to),artifact.statementIdByStatementIndex);
       if(!next||!current.isCurrent()||!valid())return false;
-      const completed=this.options.semanticRootCompiler(next);
+      const completed=this.options.semanticRootCompiler(next,{counterfactual:{previous:compiled,edit}});
       if(!completed||completed.moduleRuntimeContext?.graph!==next)return false;
       let accepted=false;
       if(proposal.completion){
@@ -2553,7 +2555,7 @@ export class VscodeMultiDocumentHost implements vscode.Disposable {
     const next = await rebuild?.(text.slice(0, edit.range.from) + edit.replacement + text.slice(edit.range.to),
       artifact.statementIdByStatementIndex);
     if (!next || !current.isCurrent() || !valid()) return false;
-    const completed = this.options.semanticRootCompiler(next);
+    const completed = this.options.semanticRootCompiler(next,{counterfactual:{previous:compiled,edit}});
     const remainingMarkers = (document: CompiledDslDocument, beforeEdit = false) =>
       [...(document.graphUnassignedReferenceTargets ?? [])].flatMap(([index, slots]) =>
         slots.filter(slot => !beforeEdit || slot.range.from !== edit.range.from || slot.range.to !== edit.range.to).map(slot => {

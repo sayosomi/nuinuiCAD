@@ -507,6 +507,8 @@ export type ParseDslResult = {
 
 export type CompileDslContext = {
   stagedRootScalarReferenceRoles?: true;
+  /** Exact authored root knot namespaces proven from the current source graph. The initial structural compiler does not require Module runtime semantics. */
+  rootBezierKnotOwners?: ReadonlyMap<number, string>;
   assignedIntermediateIds?: ReadonlyMap<number, readonly string[]>;
   elements: CadElement[];
   /** 省略時は `NEW_DOCUMENT_DSL_MAJOR_VERSION`(v2)として扱う。version非依存の
