@@ -37,24 +37,18 @@ export const geometrySetPublicMemberDiagnostics = (
   runtime?: Pick<ModuleRuntimeContext,"definitionFor">
 ): DslDiagnostic[] => {
   const diagnostics: DslDiagnostic[] = [];
-  const reported = new Set<string>();
-  for(const plan of namespace?.geometrySetPlans?.values() ?? []) for(const member of plan.members) {
-    if(member.atom.kind !== "publicMember" || geometrySetPublicDrawableExport(member.atom,analysis,runtime)) continue;
-    const location=member.via.at(-1);
-    if(!location)continue;
-    const key=JSON.stringify(location);
-    if(reported.has(key))continue;
-    reported.add(key);
-    const origin=namespace!.geometrySetPlans!.get(location.groupStatementId);
-    const statement=origin && statements[origin.groupStatementIndex];
-    const selector=statement?.kind==="geometrySet" && statement.selectors[location.selectorIndex];
-    if(!selector||!origin||!statement)continue;
-    diagnostics.push({
-      severity:"error",code:"geometry-set-public-drawable-unavailable",
-      message:"Moduleの公開描画図形を指定してください。非公開の名前や描画を持たない値は選択できません。",
-      statementIndex:origin.groupStatementIndex,line:statement.line,column:selector.span.start+1,
-      logicalSpan:selector.span,...(selector.physicalSpan?{physicalSpan:selector.physicalSpan}:{}),exactSpanOnly:true
-    });
+  for(const plan of namespace?.geometrySetPlans?.values() ?? []) {
+    const statement=statements[plan.groupStatementIndex];
+    if(statement?.kind!=="geometrySet")continue;
+    for(const {selector,publicMember} of plan.selectors){
+      if(!publicMember||geometrySetPublicDrawableExport(publicMember,analysis,runtime))continue;
+      diagnostics.push({
+        severity:"error",code:"geometry-set-public-drawable-unavailable",
+        message:"Moduleの公開描画図形を指定してください。非公開の名前や描画を持たない値は選択できません。",
+        statementIndex:plan.groupStatementIndex,line:statement.line,column:selector.span.start+1,
+        logicalSpan:selector.span,...(selector.physicalSpan?{physicalSpan:selector.physicalSpan}:{}),exactSpanOnly:true
+      });
+    }
   }
   return diagnostics;
 };
@@ -180,28 +174,40 @@ export const selectGeometrySetTemplates = (
 
 /** A narrow view of the evaluator's exact occurrence rows, not a new model.
  * Consumers supply their current evaluation, and keep fresh/stale guards. */
+export type GeometrySetGeneratedOccurrence = {
+  templateElementId:ElementId;
+  generatedElementId:ElementId;
+  occurrencePath:readonly {templateForGroupId:ElementId;iterationIndex:number}[];
+};
 export type GeometrySetEvaluationInventory = {
   computedGeometry:ReadonlyMap<ElementId,unknown>;
   mirrorCopyPreviews?:ReadonlyMap<ElementId,unknown>;
-  forGroupGeneratedRows?:readonly {templateElementId:ElementId;generatedElementId:ElementId}[];
+  forGroupGeneratedRows?:readonly GeometrySetGeneratedOccurrence[];
 };
-export type GeometrySetOccurrence = GeometrySetTemplateMember & { elementId:ElementId };
+export type GeometrySetOccurrence = GeometrySetTemplateMember & {
+  elementId:ElementId;
+  /** The exact evaluator-owned ancestry for a repeated drawable. */
+  generatedOccurrence?:GeometrySetGeneratedOccurrence;
+};
 export const selectGeometrySetOccurrences = (
   selection:GeometrySetTemplateSelection, inventory:GeometrySetEvaluationInventory
 ): {status:"ready"; members:readonly GeometrySetOccurrence[]} | Extract<GeometrySetTemplateSelection,{status:"invalid"}> => {
   if(selection.status==="invalid")return selection;
-  const rows=new Map<ElementId,ElementId[]>();
+  const rows=new Map<ElementId,GeometrySetGeneratedOccurrence[]>();
   for(const row of inventory.forGroupGeneratedRows??[]){
     const values=rows.get(row.templateElementId);
-    if(values)values.push(row.generatedElementId);else rows.set(row.templateElementId,[row.generatedElementId]);
+    if(values)values.push(row);else rows.set(row.templateElementId,[row]);
   }
   const members:GeometrySetOccurrence[]=[];
   const seen=new Set<ElementId>();
+  const append=(member:GeometrySetTemplateMember,elementId:ElementId,generatedOccurrence?:GeometrySetGeneratedOccurrence)=>{
+    if(seen.has(elementId)||(!inventory.computedGeometry.has(elementId)&&!inventory.mirrorCopyPreviews?.has(elementId)))return;
+    seen.add(elementId);
+    members.push({...member,elementId,...(generatedOccurrence?{generatedOccurrence}:{})});
+  };
   for(const member of selection.members){
-    for(const elementId of [member.templateElementId,...rows.get(member.templateElementId)??[]]){
-      if(seen.has(elementId)||(!inventory.computedGeometry.has(elementId)&&!inventory.mirrorCopyPreviews?.has(elementId)))continue;
-      seen.add(elementId);members.push({...member,elementId});
-    }
+    append(member,member.templateElementId);
+    for(const row of rows.get(member.templateElementId)??[])append(member,row.generatedElementId,row);
   }
   return{status:"ready",members};
 };

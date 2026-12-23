@@ -2402,14 +2402,12 @@ const addGeometrySetOccurrences = (compiled: CompiledDslDocument, add: AddOccurr
         addPhysicalOccurrence(add,compiled,plan.groupStatementIndex,span,identityFor(selection.targetStatementId),"reference");
         continue;
       }
-      const receiver=byId.get(selection.targetStatementId);
-      if(receiver?.kind!=="moduleInstance")continue;
-      const exported=geometrySetPublicDrawableExport({
-        kind:"publicMember",statementId:receiver.statementId,statementIndex:receiver.statementIndex,memberName:member.name
-      },compiled.moduleSemanticAnalysis,compiled.moduleRuntimeContext);
+      const publicMember=selection.publicMember;
+      if(!publicMember)continue;
+      const exported=geometrySetPublicDrawableExport(publicMember,compiled.moduleSemanticAnalysis,compiled.moduleRuntimeContext);
       if(!exported)continue;
       const target=moduleSourceTargetForDeferredGeometry(compiled,{
-        instanceStatementId:receiver.statementId,exportName:member.name,exportedIdentity:exported.exportedIdentity
+        instanceStatementId:publicMember.statementId,exportName:publicMember.memberName,exportedIdentity:exported.exportedIdentity
       });
       if(target)addPhysicalOccurrence(add,compiled,plan.groupStatementIndex,span,semanticIdentityForModuleTarget(compiled,target),"reference");
     }

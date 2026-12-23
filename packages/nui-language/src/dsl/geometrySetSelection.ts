@@ -23,6 +23,8 @@ export type GeometrySetSelectorResolution = {
   selector:DslGeometrySetSelector;
   segmentStatements:readonly string[];
   targetStatementId:string;
+  /** Deferred public slot at this exact authored selector, before deduplication. */
+  publicMember?:Extract<GeometrySetSourceAtom,{kind:"publicMember"}>;
 };
 export type GeometrySetSelectionIssue = {
   groupStatementId:string;
@@ -96,7 +98,7 @@ export const buildGeometrySetSourcePlans = (
     return result;
   };
 
-  const visit=(group:SourceLexicalDeclaration):GeometrySetSourcePlan=>{
+  const visit=function*(group:SourceLexicalDeclaration):Generator<SourceLexicalDeclaration,GeometrySetSourcePlan,void>{
     const previous=plans.get(group.statementId);
     if(previous)return previous;
     const members:GeometrySetSourceMember[]=[];
@@ -136,8 +138,9 @@ export const buildGeometrySetSourcePlans = (
         if(selected.kind==="moduleInstance"){
           // S2 must link this to a checked public geometry slot. It is not
           // a valid drawable proof merely because a member was spelled.
-          selectors.push({selector,segmentStatements:resolved.segments.map(item=>item.statementId),targetStatementId:selected.statementId});
-          append({kind:"publicMember",statementId:selected.statementId,statementIndex:selected.statementIndex,memberName:member.name},selectorIndex);
+          const publicMember={kind:"publicMember" as const,statementId:selected.statementId,statementIndex:selected.statementIndex,memberName:member.name};
+          selectors.push({selector,segmentStatements:resolved.segments.map(item=>item.statementId),targetStatementId:selected.statementId,publicMember});
+          append(publicMember,selectorIndex);
           continue;
         }
         const generated=resolveSourceGeneratedPart(namespace,selected,member.name);
@@ -153,8 +156,9 @@ export const buildGeometrySetSourcePlans = (
       selectors.push({selector,segmentStatements:resolved.segments.map(item=>item.statementId),targetStatementId:selected.statementId});
       if(selected.kind==="geometrySet"){
         if(active.has(selected.statementId)){issue(selectorIndex,"cycle");continue;}
-        const nested=visit(selected);
-        if(nested.status==="invalid"){issue(selectorIndex,"invalidDependency");continue;}
+        if(!plans.has(selected.statementId))yield selected;
+        const nested=plans.get(selected.statementId);
+        if(!nested||nested.status==="invalid"){issue(selectorIndex,"invalidDependency");continue;}
         for(const item of nested.members)append(item.atom,selectorIndex,item.via);
         continue;
       }
@@ -172,6 +176,17 @@ export const buildGeometrySetSourcePlans = (
     plans.set(group.statementId,plan);
     return plan;
   };
-  for(const group of groups)visit(group);
+  // Explicit DFS frames avoid a JavaScript call stack limit for authored
+  // compositions. Each yielded dependency is visited once, and cycle
+  // detection remains based on the active declaration identity.
+  for(const group of groups){
+    if(plans.has(group.statementId))continue;
+    const pending=[visit(group)];
+    while(pending.length){
+      const next=pending.at(-1)!.next();
+      if(next.done)pending.pop();
+      else pending.push(visit(next.value));
+    }
+  }
   return plans;
 };

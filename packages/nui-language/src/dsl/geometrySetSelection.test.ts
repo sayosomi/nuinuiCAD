@@ -72,6 +72,19 @@ describe("internal ordered geometry selection",()=>{
     const sel=group.selectors[0]!;
     expect(sel.segmentPhysicalSpans?.map(span=>span?.segments.map(s=>source.slice(s.from,s.to)).join(""))).toEqual(["Two","P"]);
   });
+  it("resolves deep compositions and reports deep cycles without recursive call frames",()=>{
+    const depth=256;
+    const source=["nui 1","point P=coordinate(x:1,y:2)",
+      ...Array.from({length:depth},(_,i)=>`group G${i}=[G${i+1}]`),
+      `group G${depth}=[P]`,
+      ...Array.from({length:depth},(_,i)=>`group C${i}=[C${i+1}]`),
+      `group C${depth}=[C0]`
+    ].join("\n");
+    const {plan,namespace}=parse(source,true);
+    expect(plan("G0").members[0]?.via).toHaveLength(depth+1);
+    expect(plan("C0").status).toBe("invalid");
+    expect(namespace.diagnostics.filter(d=>d.code==="geometry-set-cycle")).toHaveLength(1);
+  });
   it("isolates cycles and invalid selections without a partial plan, while retaining independent groups",()=>{
     const source=[
       "nui 1","point P = coordinate(x:1,y:2)","const Value: point = from(source:P)","namespace N {","point Q = coordinate(x:1,y:2)","}",

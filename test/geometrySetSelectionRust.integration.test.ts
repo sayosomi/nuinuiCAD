@@ -106,16 +106,18 @@ it("#2965 source plan survives saved Graph compilation without any runtime Group
 });
 
 it.each(["Private","Value"])("rejects non-public / non-drawable member %s at its exact selection",async member=>{
-  const rootSource=rootText+"\ngroup Invalid = [Face::Detail::Eye1."+member+"]";
+  const bad="Face::Detail::Eye1."+member;
+  const rootSource=rootText+"\ngroup Invalid = ["+bad+","+bad+"]";
   const root={kind:"root-current" as const,documentId:documentIdFromHost("file:///tmp/group-set/root.nui"),normalizedSource:rootSource,sourceRevision:3};
   const graph=await buildMultiDocumentImportGraph({root,namespaceTransition:true,declarationContributors:[moduleDeclarationContributor],
     loader:{async loadSavedDependency(){return{status:"loaded",snapshot:{kind:"dependency-saved",documentId:documentIdFromHost("file:///tmp/group-set/eye.nui"),normalizedSource:library.replace("export { Outline }","const Value:point=coordinate(x:0,y:0)\nexport { Outline,Value }"),savedSourceFingerprint:savedSourceFingerprintFromHost("v2")}}}}});
   expect(graph.valid).toBe(true);
   const semantic=analyzeMultiDocumentModuleSemantics(graph);
   expect(semantic.valid).toBe(false);
-  const diagnostic=semantic.diagnostics.find(d=>d.authoredDiagnostic?.code==="geometry-set-public-drawable-unavailable")!;
-  expect(diagnostic).toBeDefined();
-  expect(rootSource.slice(diagnostic.location.range.from,diagnostic.location.range.to)).toBe("Face::Detail::Eye1."+member);
+  const diagnostics=semantic.diagnostics.filter(d=>d.authoredDiagnostic?.code==="geometry-set-public-drawable-unavailable");
+  expect(diagnostics).toHaveLength(2);
+  expect(diagnostics.map(d=>rootSource.slice(d.location.range.from,d.location.range.to))).toEqual([bad,bad]);
+  expect(diagnostics[0]!.location.range.from).not.toBe(diagnostics[1]!.location.range.from);
 });
 
 it("preserves authored mirrorCopy line type/style/order/multiplicity during explicit migration",async()=>{
@@ -162,5 +164,58 @@ it("preserves authored mirrorCopy line type/style/order/multiplicity during expl
       }
     }
     for(const summary of summaries)expect(summary).toEqual(summaries[0]);
+  }finally{await rust.dispose();}
+});
+
+it("selects the exact repeated descendants of nested Module instances, not their template IDs",async()=>{
+  const source=[
+    "nui 1",
+    "module Inner(width:number) {","point P=coordinate(x:width,y:0)","}",
+    "module Outer(base:number) {","namespace Part {",
+    "for i in range(min:1,max:2,step:1) {","instance Nested=Inner(width:base+i)","}",
+    "if (false) {","point Hidden=coordinate(x:999,y:0)","}","}",
+    "group Local=Part::*","}",
+    "namespace Container {","instance First=Outer(base:10)","instance Second=Outer(base:20)","}",
+    "group All=Container::*","group Explicit=[Container::First,Container::Second]","group Empty=[]",
+    "point P=coordinate(x:99,y:0)"
+  ].join("\n");
+  const compiled=compileDslDocument(source,{namespaceTransition:true});
+  expect(compiled.diagnostics).toEqual([]);
+  const {elements,evaluationLimitIndex}=compiled.document!;
+  const group=(name:string)=>compiled.sourceLexicalNamespace!.allDeclarations.find(d=>d.kind==="geometrySet"&&d.name===name)!;
+  const paths=[...compiled.moduleMaterialization!.originByRuntimeElementId.values()].filter(o=>o.kind==="moduleInstance"&&o.instancePath.length===1).map(o=>o.runtimeInstancePath??o.instancePath);
+  expect(paths).toHaveLength(2);
+  const options=buildEvaluationOptions({compiledDocument:compiled,evaluationLimitIndex});
+  const prepared=prepareRustEvaluation(elements,options);
+  expect(prepared.rustEligible).toBe(true);
+  const binary=inject("rustStdioParityBinaryPath");
+  if(typeof binary!=="string")throw Error("Missing native evaluator");
+  const rust=createRustStdioParityClient(process.cwd(),{prebuiltBinaryPath:binary});
+  try{
+    for(const result of [evaluateElements(elements,options),await evaluatePreparedRust(prepared,rust.evaluateInput)]){
+      expect(result.errors).toEqual([]);
+      const selected=(name:string,instancePath:readonly string[]=[])=>selectGeometrySetOccurrences(selectGeometrySetTemplates(compiled,{
+        groupStatementId:group(name).statementId,instancePath
+      }),result);
+      const ids=(name:string,path:readonly string[]=[])=>{
+        const selection=selected(name,path);
+        if(selection.status!=="ready")throw Error(JSON.stringify(selection));
+        return selection.members.map(m=>m.elementId);
+      };
+      const all=ids("All");
+      expect(all).toEqual(ids("Explicit"));
+      expect(all).toEqual([...ids("Local",paths[0]!),...ids("Local",paths[1]!)]);
+      expect(new Set(all).size).toBe(4);
+      const allOccurrences=selected("All");
+      if(allOccurrences.status!=="ready")throw Error("missing occurrence proof");
+      for(const member of allOccurrences.members){
+        expect(member.generatedOccurrence).toEqual(result.forGroupGeneratedRows?.find(row=>row.generatedElementId===member.elementId));
+        expect(member.generatedOccurrence?.occurrencePath).toHaveLength(1);
+      }
+      expect(all.map(id=>result.computedGeometry.get(id)).map(g=>g?.kind==="point"?g.x:null)).toEqual([11,12,21,22]);
+      expect(ids("Empty")).toEqual([]);
+      expect(result.computedGeometry.size).toBe(5);
+      expect(selected("Local")).toEqual({status:"invalid",reason:"wrongContext"});
+    }
   }finally{await rust.dispose();}
 });
