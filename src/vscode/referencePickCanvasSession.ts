@@ -827,7 +827,7 @@ export const startVscodeReferencePickCanvasSession = ({
         const calls=callsByReference.get(key);
         return !!calls&&calls.size===expectedCalls.size&&[...expectedCalls].every(id=>calls.get(id)?.size===1)&&calls.get(call)?.has(candidate.elementId);
       };
-      const options=candidate.options.flatMap(option=>{
+      const options=candidate.options.flatMap<ReferencePickCandidateOption>(option=>{
         if(option.kind!=="numericProperty")return matches(optionKey(option))?[option]:[];
         const properties=option.properties.filter(property=>matches(optionKey(option,property)));
         return properties.length?[{...option,properties}]:[];
