@@ -403,8 +403,8 @@ export const parseDslModuleExportBlock = (logicalText: string, _namespaceTransit
       diagnostics.push({ code: "module-export-target-invalid", message: "Module 内の宣言を指す参照が必要です。", span: targetSpan });
       continue;
     }
-    if (optionalMarkerSpan && (!bareDeclaration || layerKeywordSpan || shorthand || segments.segments.length !== 2)) {
-      diagnostics.push({ code: "module-export-target-invalid", message: "conditional export には静的 Group 内の point 参照が必要です。", span: targetSpan });
+    if (optionalMarkerSpan && (!bareDeclaration || layerKeywordSpan || shorthand || segments.segments.length < 2)) {
+      diagnostics.push({ code: "module-export-target-invalid", message: "conditional export には静的な名前空間内の point 参照が必要です。", span: targetSpan });
       continue;
     }
     const nameKey = moduleExportNameKey(name.name, layerKeywordSpan !== undefined);

@@ -18,7 +18,29 @@ export const compare = (actual: unknown, expected: unknown, tolerance = 1e-7, pa
 export const runtimePath = (doc: LastGoodDslDocument, elementId: string): string => {
   const element = doc.document.elements.find(e => e.id === elementId);
   if (!element) throw new Error(`Missing compiled element ${elementId}`);
-  return [element.parentGroupId ? runtimePath(doc, element.parentGroupId) : "", element.name].filter(Boolean).join("::");
+  const entry=doc.moduleMaterialization?.executionStatements.find(row=>row.runtimeElementId===elementId);
+  const documentId=entry?.origin?.sourceDocumentId;
+  const authored=documentId?doc.moduleRuntimeContext?.documentFor(documentId)?.statements:doc.statements;
+  if(!authored)throw Error("Missing authored source document");
+  const index=entry?.sourceStatementIndex??doc.statementMap.byElementId.get(elementId)?.statementIndex;
+  const namespaces:string[]=[];
+  let enclosing=index===undefined?null:authored[index]?.enclosing;
+  while(enclosing){
+    const opener=authored[enclosing.statementIndex];
+    if(opener?.kind!=="namespace")break;
+    if(opener.name)namespaces.unshift(opener.name);
+    enclosing=opener.enclosing;
+  }
+  return [element.parentGroupId ? runtimePath(doc, element.parentGroupId) : "", ...namespaces, element.name].filter(Boolean).join("::");
+};
+export const placementTargetPath=(doc:LastGoodDslDocument,placement:import("../src/output/outputCore").OutputPlacementPlan):string=>{
+  if(placement.groupId)return runtimePath(doc,placement.groupId);
+  const set=doc.sourceLexicalNamespace?.geometrySetPlans?.get(placement.geometrySetTarget!.statementId);
+  expect(set?.status).toBe("ready");
+  expect(set?.selectors).toHaveLength(1);
+  const target=doc.sourceLexicalNamespace?.allDeclarations.find(d=>d.statementId===set!.selectors[0]!.targetStatementId);
+  expect(target?.kind).toBe("namespace");
+  return target!.name;
 };
 const numbers = (text: string) => (text.match(/[-+]?(?:\d*\.\d+|\d+)(?:e[-+]?\d+)?/gi) ?? []).map(Number);
 // Independent byte inspector follows actual xref, page tree and stream lengths.

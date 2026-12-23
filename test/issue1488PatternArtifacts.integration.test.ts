@@ -24,10 +24,15 @@ import { buildRecordImport as buildRecordImportWithRole } from "./issue1439Suppo
 import { compileDslDocument } from "@nuinuicad/nui-language";
 import { idsFor } from "./issue1486Support";
 
-import { compare, runtimePath, checkFile } from "./patternArtifactAssertions";
-import { canonicalRegressionSource, projectDedicatedModuleExportSource } from "./canonicalRegressionSource";
+import { compare, runtimePath, placementTargetPath, checkFile } from "./patternArtifactAssertions";
+import namespaceProjections from "./fixtures/issue-1488/namespace-projections.json";
+import { canonicalRegressionSource, projectDedicatedModuleExportSource, applyModuleExportProjection, type ModuleExportProjection } from "./canonicalRegressionSource";
 
-const authoredReplaySource = (archived: string) => projectDedicatedModuleExportSource(canonicalRegressionSource(archived));
+const authoredReplaySource = (archived:string) => {
+  const source=projectDedicatedModuleExportSource(canonicalRegressionSource(archived));
+  const projection=(namespaceProjections as Readonly<Record<string,ModuleExportProjection|undefined>>)[createHash("sha256").update(source).digest("hex")];
+  return projection?applyModuleExportProjection(source,projection):source;
+};
 const authoredReplayFiles = (archived: Record<string, string>) => Object.fromEntries(
   Object.entries(archived).map(([name, source]) => [name, authoredReplaySource(source)])
 );
@@ -149,8 +154,7 @@ const physical = async (b: Bundle, cell: Cell, label: string) => {
     expect(plan.placements).toHaveLength(cell.expected.placements.length);
     plan.placements.forEach((placement, i) => {
       const expected = cell.expected.placements[i];
-      if (!placement.groupId) throw Error("Expected legacy layout placement target");
-      expect(runtimePath(doc, placement.groupId)).toBe(expected.group);
+      expect(placementTargetPath(doc, placement)).toBe(expected.group);
       compare(placement, { at: expected.at, scale: expected.scale, angleDeg: expected.angle, mirror: false, origin: { x: 0, y: 0 } });
     });
     compare(plan.drawables, cell.expected.drawables.map(shape => ({ kind: shape.kind, name: shape.name, start: shape.start, end: shape.end })));

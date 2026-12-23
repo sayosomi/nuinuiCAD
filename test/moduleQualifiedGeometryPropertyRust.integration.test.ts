@@ -28,8 +28,8 @@ it("#2160 scoped TS and real Rust observation joins the selected graph declarati
     "instance Plain = defs::Direct(n: 5)",
     "instance Nested = defs::Wrapper(n: 13)",
     "line Axis = segment(start: (0, 0), end: (9, 12))",
-    "instance First(visible: false) = defs::Alias(input: Axis)",
-    "instance Second(enabled: false) = defs::Alias(input: Axis)",
+    "instance First = defs::Alias(input: Axis)",
+    "instance Second = defs::Alias(input: Axis)",
     "const A: number = Plain.B#length",
     "const B: number = Nested.B#length",
     "const Dist: number = distance(Axis#start, Nested.B#end)",
@@ -83,7 +83,7 @@ it("#2160 scoped TS and real Rust observation joins the selected graph declarati
     expect(hidden.proof.callerInstanceId).not.toBe(disabled.proof.callerInstanceId);
     for (const [selected, expected] of [
       [select(7, "length"), 5], [select(8, "length"), 13], [select(9, "distance"), 13],
-      [hidden, 15], [disabled, null]
+      [hidden, 15], [disabled, 15]
     ] as const) {
       const { inspectionResult, ...normal } = evaluateElementsReferencePayload(elements, {
         ...options, inspectionSelector: selected.selector, graphLineInspection: selected.proof
@@ -108,6 +108,11 @@ it("#2160 scoped TS and real Rust observation joins the selected graph declarati
         nodes: [{ path: [], span: selected.selector.targetSpan, value: { kind: "number", value: expected } }]
       });
     }
+    const cutoff = elements.findIndex(element=>element.id===disabled.proof.callerInstanceId);
+    expect(cutoff).toBeGreaterThan(0);
+    const limited = {...options,evaluationLimitIndex:cutoff, inspectionSelector:disabled.selector, graphLineInspection:disabled.proof};
+    for (const payload of [evaluateElementsReferencePayload(elements,limited),await rust.evaluateInput(buildRustEvaluationInput(elements,limited))])
+      expect(payload.inspectionResult?.status).not.toBe("ok");
     for (const [receipt, address] of [
       [hidden.proof, disabled.selector], [disabled.proof, hidden.selector],
       [hidden.proof, { ...hidden.selector, targetSpan: { ...hidden.selector.targetSpan, end: hidden.selector.targetSpan.end - 1 } }]
@@ -153,13 +158,13 @@ describe("#2594 root read of an imported Module generated geometry export", () =
 
   it.each([
     ["minimal", [50], 2], ["unrelated root loop", [50], 3], ["distinct callers", [50, 30], 4],
-    ["future", [null], 2], ["absent", [null], 2], ["failed", [null], 2], ["disabled", [null], 0],
+    ["future", [null], 2], ["absent", [null], 2], ["failed", [null], 2], ["empty iteration", [null], 0],
     ["same file", [50], 2], ["unqualified root", [50], 2]
   ] as const)("checks ordinary TS and Rust values: %s", async (scenario, values, generatedRows) => {
     const header = "nui 1";
     const declaration = [
       `${scenario === "same file" ? "" : "export "}module Pattern(${scenario === "distinct callers" ? "w: number" : ""}) {`,
-      "  for i in range(min: 0, max: 1, step: 1) {",
+      ...(scenario === "empty iteration" ? ["  const Lower: number = 1", "  const Upper: number = 0", "  for i in range(min: Lower, max: Upper, step: 1) {"] : ["  for i in range(min: 0, max: 1, step: 1) {"]),
       `    line H = segment(start: (0, i), end: (${
         scenario === "failed" ? "50 / (i - i)" : scenario === "distinct callers" ? "w" : "50"
       }, i))`,
@@ -170,7 +175,7 @@ describe("#2594 root read of an imported Module generated geometry export", () =
     ];
     const provider = [header, ...declaration].join("\n");
     const module = scenario === "same file" ? "Pattern" : "defs::Pattern";
-    const caller = `instance A${scenario === "disabled" ? "(enabled: false)" : ""} = ${module}(${
+    const caller = `instance A = ${module}(${
       scenario === "distinct callers" ? "w: 50" : ""
     })`;
     const read = "const Read: number = A.Out#length";
@@ -400,7 +405,7 @@ it.each([false, true])("#1967 preserves explicit geometry, scalar, Record and ar
   const provider = [
     imported ? "export record Box(x: number)" : "record Box(x: number)",
     imported ? "export module Provider(n: number) {" : "module Provider(n: number) {",
-    "  group result {",
+    "  namespace result {",
     "    point P = coordinate(x: n, y: 0)",
     "    line L = segment(start: (0, 0), end: (n, 0))",
     "  }",
@@ -667,7 +672,7 @@ describe("#2485 evaluates direct Module recipe measurement before the selected o
     "point P = coordinate(x: 88, y: 0)",
     "line Guide = segment(start: (0, 0), end: (99, 0))",
     prefix ? "module Piece(width: number) {" : "module Piece() {",
-    "  group Band {",
+    "  namespace Band {",
     prefix ? "    point P = coordinate(x: 0, y: 0)" : "    point P = coordinate(x: 2, y: 0)",
     `    point Q = coordinate(x: ${localWidth}, y: 0)`,
     "    line Guide = segment(start: P, end: Q)",
@@ -1197,9 +1202,14 @@ describe("#2835 conditional point exports", () => {
   ].join("\n");
   const normalExports = "export { annotation_dark?: colored::annotation_dark, annotation_light?: colored::annotation_light, regular: Always }";
   type Mode = "normal" | "reverse" | "bad";
-  const fixture = async (imported: boolean, mode: Mode, variant = "normal") => {
+  const fixture = async (imported: boolean, mode: Mode, variant = "normal", depth=1) => {
     let body = "if(flag) {\n" + group + "\n}";
     let exports = normalExports;
+    if(depth>1){
+      const inner=Array.from({length:depth-1},(_,i)=>"Nested"+i);
+      body=body.replace("namespace colored {","namespace colored {\n"+inner.map(name=>"namespace "+name+" {").join("\n")).replace(/}\n}$/, "}\n"+"}\n".repeat(inner.length)+"}");
+      exports=exports.replaceAll("colored::","colored::"+inner.join("::")+"::");
+    }
     if (variant === "typo") exports = exports.replace("colored::annotation_dark", "colored::typo");
     if (variant === "wrong-type") body = body.replace("point annotation_dark = coordinate(x:n/denom,y:8)", "line annotation_dark = segment(start:(0,0),end:(1,2))");
     if (variant === "ambiguous") body += "\n" + body;
@@ -1268,10 +1278,10 @@ describe("#2835 conditional point exports", () => {
     return { formal, options, wire: buildRustEvaluationInput(formal.document.elements, options) };
   };
   const matrix = [false, true].flatMap(imported => [
-    [imported,"normal","normal"], [imported,"reverse","normal"], [imported,"bad","normal"], [imported,"normal","table-first"]
+    [imported,"normal","normal",1], [imported,"reverse","normal",1], [imported,"bad","normal",1], [imported,"normal","table-first",1], [imported,"normal","normal",5]
   ] as const);
-  it.each(matrix)("actual source optional export with runtime saved=%s mode=%s variant=%s", async (imported, mode, variant) => {
-    const f = await fixture(imported, mode, variant);
+  it.each(matrix)("actual source optional export with runtime saved=%s mode=%s variant=%s depth=%i", async (imported, mode, variant, depth) => {
+    const f = await fixture(imported, mode, variant,depth);
     expect(f.graph.valid).toBe(true);
     if (!f.owner) throw Error("expected source owner");
     expect(f.owner.parsed.diagnostics).toEqual([]);
@@ -1384,8 +1394,8 @@ describe("#2835 conditional point exports", () => {
       }
     } finally { await rust.dispose(); }
   });
-  it("proves coordinated saved public Rename without changing the backing point or marker", async () => {
-    const f = await fixture(true, "normal");
+  it.each([1,5])("proves coordinated saved public Rename without changing the backing point or marker (depth=%i)", async depth => {
+    const f = await fixture(true, "normal","normal",depth);
     if (!f.owner) throw Error("expected saved provider");
     const providerGraph = await buildMultiDocumentImportGraph({
       root: { kind: "root-current", documentId: f.provider, normalizedSource: f.owner.source.normalizedSource, sourceRevision: 7 },
@@ -1434,8 +1444,8 @@ describe("#2835 conditional point exports", () => {
       semantic: { sourceRevision: 1, compiled: normal.compiled }
     })).not.toBeNull();
   });
-  it.each([false,true])("F12 and references target the public key, not backing point or marker (saved=%s)", async imported => {
-    const f = await fixture(imported, "normal");
+  it.each([false,true].flatMap(imported=>[1,5].map(depth=>({imported,depth}))))("F12 and references target the public key, not backing point or marker (saved=$imported, depth=$depth)", async ({imported,depth}) => {
+    const f = await fixture(imported, "normal","normal",depth);
     const view = projectMultiDocumentModuleSemanticDocumentView({ source: f.graph.rootSource, compiled: f.compiled });
     const index = buildMultiDocumentSemanticOccurrenceIndex({ graph: f.graph, documentViews: [view] });
     const slot = f.def?.sourceExportEntries?.[0];
@@ -1467,7 +1477,7 @@ describe("#2835 conditional point exports", () => {
       expect(backing.status).toBe("ok");
       if (backing.status !== "ok") return;
       expect(backing.plan.edits.map(edit => edit.from).sort((a,b) => a-b)).toEqual([
-        pointName, f.source.indexOf("colored::annotation_dark") + "colored::".length
+        pointName, f.source.indexOf("colored::"+Array.from({length:depth-1},(_,i)=>"Nested"+i+"::").join("")+"annotation_dark") + "colored::".length + Array.from({length:depth-1},(_,i)=>"Nested"+i+"::").join("").length
       ]);
     }
   });

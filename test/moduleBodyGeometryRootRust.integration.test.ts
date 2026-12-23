@@ -26,15 +26,15 @@ it.each(["authoring", "formal-output"] as const)(
     "namespace A {", "namespace Deep {",
     "line head_dart_lower = segment(start: I, end: (30,10))",
     "line Axis = segment(start: (X + 5,-5), end: (X + 5,5))",
-    "point I = intersection(line1: module::head_dart_lower, line2: Axis, index: 0, extensions: false)",
-    "path RoundRead = from(source: module::Round)",
-    "path WireRead = from(source: module::Wire)",
-    "line StraightRead = from(source: module::Straight)",
+    "point I = intersection(line1: ::head_dart_lower, line2: Axis, index: 0, extensions: false)",
+    "path RoundRead = from(source: ::Round)",
+    "path WireRead = from(source: ::Wire)",
+    "line StraightRead = from(source: ::Straight)",
     "point ArcRead = offset(from: RoundRead#start, dx: 0, dy: 0)",
     "point PathRead = offset(from: WireRead#start, dx: 0, dy: 0)",
     "point LineRead = offset(from: StraightRead#start, dx: 0, dy: 0)",
     "}", "}",
-    "export { Out: A::Deep::I, CurvePort: module::head_dart_lower, ArcPort: module::Round, PathPort: module::Wire, LinePort: module::Straight }",
+    "export { Out: A::Deep::I, CurvePort: ::head_dart_lower, ArcPort: ::Round, PathPort: ::Wire, LinePort: ::Straight }",
     "}"
   ].join("\n");
   const source = [
@@ -123,7 +123,7 @@ it.each(["authoring", "formal-output"] as const)(
 const segmentOffsetModuleSource = (type: string, start: string, end: string, firstWidth = 8) => [
   "nui 1",
   "module Piece(shift: number, width: number) {",
-  "  group G {",
+  "  namespace G {",
   "    point Tip = coordinate(x: shift, y: 0)",
   "    const Origin: point = Tip",
   `    const Guide: ${type} = segment(start: ${start}, end: ${end})`,
@@ -217,12 +217,12 @@ it("#2868 does not substitute a zero coordinate or poison another instance when 
 });
 
 it.each([
-  ["module::Tip + (width, 10)", "(8, 0)", [8, 9.6]],
-  ["(module::Tip + (width, 10))", "(8, 0)", [8, 9.6]],
-  ["module::Tip", "(8, 8)", [4, 5.5]]
+  ["::Tip + (width, 10)", "(8, 0)", [8, 9.6]],
+  ["(::Tip + (width, 10))", "(8, 0)", [8, 9.6]],
+  ["::Tip", "(8, 8)", [4, 5.5]]
 ] as const)("#2868 keeps Module-root endpoint qualification for %s", async (start, end, cutX) => {
   const source = segmentOffsetModuleSource("line", start, end)
-    .replace("  group G {", "  point Tip = coordinate(x: shift, y: 0)\n  namespace G {")
+    .replace("  namespace G {", "  point Tip = coordinate(x: shift, y: 0)\n  namespace G {")
     .replace("    point Tip = coordinate(x: shift, y: 0)", "    point Tip = coordinate(x: shift + 50, y: 0)");
   const { results } = await evaluateSegmentOffsetModule(source);
   for (const result of results) {
