@@ -8,6 +8,8 @@ import { findParameterDefinition } from "../parameters/parameterDefinitions";
 import { constructionFor, isGeometryDeclarationCategory } from "./dslConstructions";
 import { MISSING_ATTRIBUTE_VALUE_CODE } from "./dslArgScanner";
 import { generatedReferenceRoleDescriptorsFor, generatedReferenceSlotsInHead } from "./dslGeneratedReferenceSource";
+import { authoredReferenceSlotOwnerFor } from "./sourceOwnership";
+export { authoredReferenceSlotOwnerFor } from "./sourceOwnership";
 import { structuredMemberMarkers, structuredReferenceSource } from "./dslStructuredReferenceSource";
 import type { DslPhysicalSpan } from "./logicalStatementSourceMap";
 import type { DslAttribute, DslDiagnostic, DslSpan, DslStatement, DslStructuredReferenceMarker, ParseDslResult } from "./dslTypes";
@@ -125,21 +127,6 @@ type TransformCopyUnassignedSlot = {
 
 const transformCopyPointArgumentNames = () => generatedReferenceRoleDescriptorsFor("transformCopy")
   .filter(descriptor => !descriptor.field && descriptor.role.expectedGeometryInterface === "point").map(descriptor => descriptor.label);
-
-/** The lexical publishing scope shared by ordinary and generated authored slots. */
-export const authoredReferenceSlotOwnerFor = (statements: readonly DslStatement[], statement: DslStatement) => {
-  let enclosing = statement.enclosing;
-  while (enclosing) {
-    const owner = statements[enclosing.statementIndex];
-    if (owner?.kind === "moduleDefinition" && !owner.enclosing) {
-      return { kind: "module" as const, definitionIndex: enclosing.statementIndex };
-    }
-    if (owner?.kind === "example" && !owner.enclosing) return { kind: "example" as const, exampleIndex: enclosing.statementIndex };
-    if (owner?.kind !== "group") return null;
-    enclosing = owner.enclosing;
-  }
-  return { kind: "file" as const };
-};
 
 export const transformCopyHeadFor = (authored: ParseDslResult, index: number) => {
   const statement = authored.statements[index];

@@ -557,6 +557,116 @@ describe("#2570 S2a registered transformCopy slot command (contract fixture)", (
     });
   });
 
+  it.each(structuredCases.flatMap(([key, form, first, second]) =>
+    ["group","example","example-group","module",...(key==="polyline"||key==="knot"?["nested-group","module-group"]:[])].flatMap(scope=>
+      (key==="polyline"||key==="knot"?[false,true]:[true]).flatMap(saved=>
+        ["valid","missing",...(key==="polyline"&&scope==="module"&&saved?["base-retained","base-missing","base-duplicate","reader","reader-forged"]:[])].map(mode=>({key,form,first,second,scope,saved,mode}))))
+  ))("#2916 completed structured scope $key $scope saved=$saved $mode",async({key,form,first,second,scope,saved,mode})=>{
+    const filled=form.replace("<?>",first).replace("<?>",second);
+    const ordinary=["point A=coordinate(x:0,y:0)","point B=coordinate(x:50,y:0)","point Mid=coordinate(x:10,y:10)",
+      "point High=coordinate(x:30,y:8)","point New=coordinate(x:20,y:7)",
+      "line Seed=segment(start:A,end:B)","line Second=segment(start:B,end:Mid)","line Third=segment(start:B,end:High)",
+      filled,"point Keep=coordinate(x:17,y:19)"];
+    const moduleBody=scope.startsWith("module");
+    const raw=moduleBody?structuredModuleSource(scope==="module-group"?"group Inside {\n"+filled+"\n}":filled,saved,mode.startsWith("reader")).replace("point High=coordinate(x:dx+30,y:8)",
+      "point High=coordinate(x:dx+30,y:8)\npoint New=coordinate(x:dx+20,y:7)").replace("line Second=segment(start:B,end:Mid)",
+      "line Second=segment(start:B,end:Mid)\nline Third=segment(start:B,end:High)"):
+      ["nui 1",...(saved?['import "./lib.nui" as lib']:[]),...(scope==="example-group"?["example {","group Inside {"]:scope==="nested-group"?["group Outer {","group Inside {"]:scope==="group"?["group Inside {"]:["example {"]),
+        ...ordinary,...(scope==="example-group"||scope==="nested-group"?["}","}"]:["}"])].join("\n");
+    const old=key==="knot"?first:key==="polyline"?"[A, Mid, B]":"[Seed, Second]";
+    const chosen=key==="knot"?["New"]:key==="polyline"?["A","New","B"]:["Seed","Third"];
+    const from=raw.indexOf(old,raw.indexOf(" Work"));
+    expect(from).toBeGreaterThan(0);
+    await setupNative(raw,from,old,async({doc,run,replies,emit,patches,pickListenerCount,waitForPickRetirement,rust,undo,currentCompleted})=>{
+      const compiled=await currentCompleted(raw);
+      const evaluation=evaluationPayloadToResult(await rust.evaluate(compiled.document.elements,buildEvaluationOptions({compiledDocument:compiled,evaluationLimitIndex:undefined})));
+      expect(evaluation.errors).toEqual([]);
+      const idle=pickListenerCount();
+      await run();
+      const request=await vi.waitFor(()=>{
+        const result=replies().findLast(message=>message.type==="referencePickStartRequest");
+        if(!result)throw Error("Missing scoped structured Pick");
+        return result;
+      });
+      const pick=request.graphSnapshot?.result??startVscodeReferencePickCanvasSession({request,compiled,source:{normalizedSource:raw,sourceRevision:compiled.spans.sourceMap.sourceRevision},evaluation,evaluationIsCurrent:true,authoritativeDocumentUri:doc.uri.toString(),authoritativeDocumentVersion:doc.version}).result;
+      if(pick.status!=="started")throw Error("Scoped structured Pick rejected");
+      const refs=chosen.map(name=>pick.candidateReferences.find(ref=>sourceReferenceText(ref,true)===name));
+      expect(refs.every(Boolean)).toBe(true);
+      const retired=waitForPickRetirement(idle);
+      await emit(pick);
+      const original=mocks.evaluateRust;
+      let calls=0;
+      try{
+        mocks.evaluateRust=async input=>{
+          const real=await rust.evaluateInput(input);
+          if(++calls!==2||mode==="valid"||mode==="reader")return real;
+          if(mode.startsWith("base-")){
+            const bases=real.instanceBaseGeometry!;
+            const output=bases.find(base=>base.geometry.some(row=>row.kind==="point"&&row.name==="A"&&row.x===140))!;
+            if(mode==="base-duplicate")return {...real,instanceBaseGeometry:[...bases,output]};
+            if(mode==="base-missing")return {...real,instanceBaseGeometry:bases.map(base=>base===output?{...base,geometry:base.geometry.filter(row=>row.name!=="Work")}:base)};
+            const keep=output.geometry.find(row=>row.name==="Keep");
+            if(keep?.kind!=="point")throw Error("Missing retained output point");
+            const change=(row:ComputedGeometry):ComputedGeometry=>row.elementId===keep.elementId&&row.kind==="point"?{...row,x:row.x+1e-12}:row;
+            return {...real,computedGeometry:real.computedGeometry.map(change),instanceBaseGeometry:bases.map(base=>base===output?{...base,geometry:base.geometry.map(change)}:base)};
+          }
+          if(mode==="reader-forged"){
+            const id=input.elements.filter(element=>element.name==="Reader").at(-1)!.id;
+            return {...real,computedGeometry:real.computedGeometry.filter(row=>row.elementId!==id)};
+          }
+          const receivers=input.elements.filter(element=>element.name==="Work");
+          const id=receivers.at(-1)!.id;
+          return {...real,computedGeometry:real.computedGeometry.filter(row=>row.elementId!==id),
+            mirrorCopyPreviews:real.mirrorCopyPreviews?.filter(row=>row.elementId!==id)};
+        };
+        await emit({...pick,status:"confirmed",resultKind:"geometry",references:refs.map(ref=>ref!)});
+        await retired;
+        if(mode!=="valid"&&mode!=="reader"){
+          expect(doc.getText()).toBe(raw);
+          expect(patches).toEqual([]);
+          expect(calls).toBe(2);
+        }else{
+          const replacement=key==="knot"?"New":"["+chosen.join(", ")+"]";
+          expect(doc.getText()).toBe(raw.slice(0,from)+replacement+raw.slice(from+old.length));
+          expect(patches).toHaveLength(1);
+          expect(calls).toBe(2);
+          await undo();
+          expect(doc.getText()).toBe(raw);
+        }
+      }finally{mocks.evaluateRust=original;}
+    });
+  });
+
+  it("#2542 completed generated Module members keep exact native preview proof",async()=>{
+    const fixture=await readFile(join(process.cwd(),"test/fixtures/issue-2542/module-generated-members.nui"),"utf8");
+    const raw=fixture.replace("nui 1\n",'nui 1\nimport "./lib.nui" as lib\ninstance Imported = lib::Panel(value: 100)\n');
+    const expected=raw.replace("      Base,\n","      Extract.top_line,\n      face::head_dart_upper.upper,\n      Extract.side_lower_line,\n      face::Other,\n");
+    const library="nui 1\nexport module Panel(value:number) {\n point P=coordinate(x:value,y:0)\n}";
+    const from=raw.indexOf("Base,",raw.indexOf("baseLines:"));
+    await setupNative(raw,from,"Base",async({doc,run,replies,emit,patches,pickListenerCount,waitForPickRetirement,host,undo})=>{
+      const idle=pickListenerCount();
+      const verify=trackMock(vi.spyOn(host,"verifyOccupiedStructuredReferencePickCompletion"));
+      await run();
+      const pick=await vi.waitFor(()=>{
+        const result=replies().findLast(message=>message.type==="referencePickStartRequest")?.graphSnapshot?.result;
+        if(result?.status!=="started")throw Error("Missing generated Member Pick");
+        return result;
+      });
+      const selected=["Extract::top_line","face::head_dart_upper::upper","Extract::side_lower_line","face::Other"].map(base=>
+        pick.candidateReferences.find(reference=>reference.base===base&&!reference.pointKey));
+      expect(selected.every(Boolean)).toBe(true);
+      const retired=waitForPickRetirement(idle);
+      await emit(pick);
+      await emit({...pick,status:"confirmed",resultKind:"geometry",references:selected.map(reference=>reference!)});
+      await retired;
+      expect(await verify.mock.results.at(-1)?.value).toBe(true);
+      expect(doc.getText()).toBe(expected);
+      expect(patches).toHaveLength(1);
+      await undo();
+      expect(doc.getText()).toBe(raw);
+    },undefined,undefined,library);
+  });
+
   const sharedMeasurementFixture = (form: "direct" | "alias" | "private") => {
     const measurement = "const Measure:number=pathDistance(path:Parts::Rail,point1:Parts::Rail#start,point2:Parts::Rail#end)";
     return ["nui 1", 'import "./lib.nui" as lib', "module Shape(base:point,len:number) {",

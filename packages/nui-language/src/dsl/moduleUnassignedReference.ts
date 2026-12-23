@@ -780,20 +780,28 @@ const oldSlotTarget = (
 
 /** Reconstruct direct Example admission from the authored owner. The full
  * execution can also include formal instances that cannot seed a Pick. */
-export const structuredPickScope = (
-  context: ModuleRuntimeContext, index: number, statementId: string, slots: readonly GraphUnassignedReferenceTarget[]
-) => {
+export const structuredAuthoredPickScope = (context:ModuleRuntimeContext,index:number,statementId:string) => {
   const root = context.documentFor(context.rootDocumentId);
   const authored = context.graph.nodes.get(context.rootDocumentId)?.artifact.parsed;
   const statement = root?.statements[index];
-  if (!root || !authored || !slots.length || statement?.kind !== "element" ||
+  if (!root || !authored || statement?.kind !== "element" ||
       root.statementIdByStatementIndex.get(index) !== statementId || authored.statements[index] !== statement) return null;
   const scope = authoredReferenceSlotOwnerFor(authored.statements, statement);
-  if (scope?.kind === "file") return slots.every(slot => !slot.exampleInstanceIds) ? scope : null;
+  if (scope?.kind === "file" || scope?.kind==="example") return scope;
   if (scope?.kind !== "module") return null;
   const definitionId = root.statementIdByStatementIndex.get(scope.definitionIndex);
   const calls = exampleInstancesForBodyStatement(authored, root, statement, statementId, definitionId);
-  if (!definitionId || !calls.length || slots.some(slot => slot.exampleInstanceIds?.length !== calls.length ||
-      calls.some((id, i) => slot.exampleInstanceIds?.[i] !== id))) return null;
+  if (!definitionId || !calls.length) return null;
   return { kind: "module" as const, definitionId, calls };
+};
+
+export const structuredPickScope = (
+  context: ModuleRuntimeContext, index: number, statementId: string, slots: readonly GraphUnassignedReferenceTarget[]
+) => {
+  if(!slots.length)return null;
+  const scope=structuredAuthoredPickScope(context,index,statementId);
+  if(scope?.kind==="file") return slots.every(slot=>!slot.exampleInstanceIds)?scope:null;
+  if(scope?.kind!=="module"||slots.some(slot=>slot.exampleInstanceIds?.length!==scope.calls.length ||
+      scope.calls.some((id,i)=>slot.exampleInstanceIds?.[i]!==id)))return null;
+  return scope;
 };
