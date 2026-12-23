@@ -199,7 +199,7 @@ const projectSavedStageUnassignedReference = (authored: ParseDslResult, options:
   if (slots.some(s => s.phase === "stageHeader")) for (const id of targetOwnerIds) potential.add(id);
   const affected = new Set<string>([ownerStatementId]), priorRefs = new Map<string, Set<string>>();
   const existingRecipes = b.runtimeTransformationRecipes ?? b.transformationRecipes ?? [];
-  const priorRecipeOwners = new Set<string>();
+  const retainedRecipeOwners = new Set<string>();
   const endpointOwner = (ep: TypedDependencyEndpoint) => ep.kind === "element" ? owner(b, ep.id) : ep.kind === "geometry-stage" ? owner(b, ep.ownerId) : undefined;
   for (const edge of b.typedDependencyGraph!.edges) {
     if (edge.reason || edge.to.kind !== "geometry-stage") continue;
@@ -208,11 +208,16 @@ const projectSavedStageUnassignedReference = (authored: ParseDslResult, options:
       const id=edge.from.id;
       const recipes=existingRecipes.filter(recipe=>id===`recipe:${recipe.id}`);
       const recipe=recipes[0], index=recipe?.sourceStatementId===undefined?undefined:originalById.get(recipe.sourceStatementId);
-      // A complete earlier recipe still needs its actual input and target,
-      // even while that owner is a possible write of the unfinished stage.
-      // Later effects touching that possible write need a separate closure.
-      if(recipes.length!==1||index===undefined||index>=statementIndex)return;
-      priorRecipeOwners.add(prod);
+      // Retain the complete recipe internally while one of its input/target
+      // owners is a possible write. For a subsequent effect, its concrete
+      // write targets must all be within that withheld potential set; an
+      // effect on another owner would need a wider dependency closure.
+      if(recipes.length!==1||index===undefined)return;
+      if(index>=statementIndex){
+        const plan=b.typedDependencyGraph!.transformationPlans.find(item=>item.recipeId===recipe!.id);
+        if(!plan||!plan.ownerIds.length||plan.ownerIds.some(id=>!potential.has(owner(b,id)??"")))return;
+      }
+      retainedRecipeOwners.add(prod);
       continue;
     }
     const cons = endpointOwner(edge.from); if (!cons) return;
@@ -263,7 +268,7 @@ const projectSavedStageUnassignedReference = (authored: ParseDslResult, options:
   if (moduleId && root.moduleSemanticAnalysis.definitionsByStatementId.get(moduleId)?.exports.some(e => affected.has(e.exportedStatementId) || potential.has(e.exportedStatementId))) return;
   // Private header selection uses pre-write geometry; the displayed draft withholds possible writes and their downstream readers.
   const hd = project(affected); if (!hd) return;
-  const hidden = new Set([...potential].filter(id => priorRecipeOwners.has(id) ||
+  const hidden = new Set([...potential].filter(id => retainedRecipeOwners.has(id) ||
     [...(priorRefs.get(id) ?? [])].some(reader => !affected.has(reader))));
   const omitted = new Set([...affected, ...[...potential].filter(id => !hidden.has(id))]);
   const ed = project(omitted); if (!ed) return;

@@ -1,4 +1,4 @@
-import { isConstructionDraftGraphPick, verifyOccupiedConstructionPickCompletion, verifyOccupiedModuleArgumentPickCompletion, verifyConstructionDraftPickCompletion } from "../../src/vscode/referencePickStructuredReceipt";
+import { isConstructionDraftGraphPick, verifyOccupiedConstructionPickCompletion, verifyOccupiedModuleArgumentPickCompletion, verifyConstructionDraftPickCompletion, exactStructuredRuntimePublicationMatches } from "../../src/vscode/referencePickStructuredReceipt";
 import { completedStagePointSlotForTarget, completedModuleArgumentSourceAt, moduleArgumentDraftSourceAt, occupiedConstructionPickSource } from "@nuinuicad/nui-language";
 import { completedStagePointReceiptFor, completedStagePointProposals, completedStagePointReplacementMatches, prepareCompletedStagePublicationProof } from "../../src/vscode/referencePickStageReceipt";
 import { measurementExecutionReceiptFor, measurementReplacementProposals, measurementReplacementMatches, measurementRetainedEvaluationMatches, measurementDraftCandidateCompiled, measurementDraftTupleReceiptFor, parameterMeasurementDraftTupleReceiptFor, parameterMeasurementDraftTransitionMatches,parameterMeasurementDraftCompletionMatches, measurementDraftReplacementProposals, measurementDraftTransitionMatches, measurementDraftCompletionRetentionMatches,releasedDraftPublicationsMatch,measurementParameterExecutionReceiptFor,measurementDraftRetainedRuntimeMatches,measurementParameterReplacementProposals,measurementParameterReplacementMatches,measurementParameterRetainedEvaluationMatches } from "../../src/vscode/referencePickMeasurementReceipt";
@@ -40,7 +40,7 @@ import {
   wholeMeasurementDraftSourceFor,
   wholeMeasurementSourceOwnerFor,measurementSourceOwnersFor,parameterMeasurementDraftSourceAtTarget,parameterMeasurementCheckedSourceAtTarget,
   sourceOwnerForRuntimeElementId,
-  transformationStageKey, canonicalRetainedTransformationPlansMatch,
+  transformationStageKey, canonicalRetainedTransformationPlansMatch, canonicalTransformationStageIdentity,
   type DslRenameRejection,
   type DslRenameSnapshot
 } from "@nuinuicad/nui-language";
@@ -3017,7 +3017,7 @@ export class VscodeMultiDocumentHost implements vscode.Disposable {
       // The exact current recipe plan owns its input checkpoint. A prior
       // completed write to the same geometry is not the original base.
       const savedStagePlan = savedStageBefore && recipe && execution.typedDependencyGraph?.transformationPlans.find(plan=>plan.recipeId===recipe.id);
-      const savedStageInputGeometry = (ownerId: ElementId) => {
+      const savedStageInputDependency = (ownerId: ElementId) => {
         if(!savedStagePlan||!recipe)return undefined;
         const target=recipe.targets.find(item=>item.ownerId===ownerId);
         if(!target)return undefined;
@@ -3037,13 +3037,18 @@ export class VscodeMultiDocumentHost implements vscode.Disposable {
           const outputs=previous.plan.outputStages.filter(item=>item.ownerId===ownerId&&item.occurrenceIndex===target.occurrenceIndex&&
             isDeepStrictEqual(item.stagePath,stagePath));
           if(outputs.length!==1)return undefined;
-          const output=outputs[0]!;
-          return runtimeGeometryStagePublication(evaluated,ownerId,output.stagePath,output.occurrenceIndex);
+          return outputs[0];
         }
         const dependencies=savedStagePlan.prerequisites.filter(input=>input.ownerId===ownerId&&input.occurrenceIndex===target.occurrenceIndex);
-        const dependency=dependencies.length===1?dependencies[0]:undefined;
-        return dependency&&runtimeGeometryStagePublication(evaluated,ownerId,dependency.stagePath,dependency.occurrenceIndex);
+        return dependencies.length===1?dependencies[0]:undefined;
       };
+      const savedStageInputGeometry=(ownerId:ElementId)=>{
+        const input=savedStageInputDependency(ownerId);
+        return input&&runtimeGeometryStagePublication(evaluated,ownerId,input.stagePath,input.occurrenceIndex);
+      };
+      const savedStageHasLaterEffects = (ownerId:ElementId) => !!savedStagePlan&&
+        execution.typedDependencyGraph!.transformationPlans.some(plan=>plan.recipeIndex>savedStagePlan.recipeIndex&&
+          plan.ownerIds.includes(ownerId)&&plan.predecessorRecipeIndices.includes(savedStagePlan.recipeIndex));
       if (savedStageBefore && stagePhase) {
         const header = stagePhase.headerCandidate;
         const preview = beforeDraft.compiled;
@@ -3060,11 +3065,22 @@ export class VscodeMultiDocumentHost implements vscode.Disposable {
         if (!beforeHeader || !beforePreview || !current.isCurrent() || !valid() ||
             beforeHeader.errors.length || beforeHeader.geometryValueErrors?.length ||
             beforePreview.errors.length || beforePreview.geometryValueErrors?.length) return false;
-        // Compare the pre-write operands with the actual evaluated header, not
-        // merely with a finite value from this completion's Rust response.
-        if (!recipe || recipe.targets.some(target => !isDeepStrictEqual(
-          beforeHeader.computedGeometry.get(target.ownerId), savedStageInputGeometry(target.ownerId)
-        )) || stageInputs.some(input => input.mode !== "reference" || !isDeepStrictEqual(
+        // Compare the pre-write operands with their exact existing native
+        // checkpoint. The final geometry might include subsequent recipes.
+        const beforeStages=canonicalTransformationStageIdentity(header);
+        const afterStages=canonicalTransformationStageIdentity(execution);
+        const priorInput = (ownerId:ElementId) => {
+          const input=savedStageInputDependency(ownerId);
+          if(!input)return undefined;
+          if(input.stagePath.length===1&&input.stagePath[0]==="base")return beforeHeader.preMutationGeometry?.get(ownerId);
+          const identity=afterStages?.get(transformationStageKey(ownerId,input.occurrenceIndex,input.stagePath));
+          const keys=identity&&beforeStages?[...beforeStages].filter(([,value])=>value===identity).map(([key])=>key):[];
+          return keys.length===1?beforeHeader.transformationStageGeometry?.get(keys[0]!):undefined;
+        };
+        if (!recipe || recipe.targets.some(target => {
+          const before=priorInput(target.ownerId),after=savedStageInputGeometry(target.ownerId);
+          return !before||!after||!isDeepStrictEqual(before,after);
+        }) || stageInputs.some(input => input.mode !== "reference" || !isDeepStrictEqual(
           beforeHeader.computedGeometry.get(input.pointId), evaluated.computedGeometry.get(input.pointId)
         ))) return false;
         for (const [id, geometry] of beforePreview.computedGeometry) {
@@ -3161,9 +3177,12 @@ export class VscodeMultiDocumentHost implements vscode.Disposable {
             : savedStageBefore ? savedStageInputGeometry(owner.ownerId) : evaluated.preMutationGeometry?.get(owner.ownerId);
           if (stage?.kind !== "line" || base?.kind !== "line" ||
               ![stage.start, stage.end, base.start, base.end].every(hasFinitePosition)) return false;
-          // In this admitted single-stage saved graph, the verified named
-          // effect is also the final published value of each written owner.
-          if (savedStageBefore && !isDeepStrictEqual(stage, evaluated.computedGeometry.get(owner.ownerId))) return false;
+          // A subsequent same-branch recipe may legally change the final
+          // row again. Its complete native publication must also agree with
+          // the independent evaluator, not merely with the selected stage.
+          if (savedStageBefore && (savedStageHasLaterEffects(owner.ownerId)
+            ? !exactStructuredRuntimePublicationMatches(execution,evaluated)
+            : !isDeepStrictEqual(stage, evaluated.computedGeometry.get(owner.ownerId)))) return false;
           if (operation?.kind === "edge") {
             const key = owner.endpointKey;
             if (!key || (edgeEndpoint && !same(edgeEndpoint, stage[key])) ||

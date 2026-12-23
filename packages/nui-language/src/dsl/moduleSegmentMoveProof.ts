@@ -74,7 +74,8 @@ const rawStageKey = (owner: ElementId, occurrence: string | undefined, path: rea
  * correspond across two compiler snapshots. Named stages and both base/final
  * remain literal and their incoming/outgoing edges must still match.
  */
-const canonicalTransformationEvidence = (compiled: TransformProofInput, allowOrdinaryRoot = false, retainEdge?: (edge: import("../scalars/typedDependencyGraph").TypedDependencyEdge) => boolean) => {
+const canonicalTransformationEvidence = (compiled: TransformProofInput, allowOrdinaryRoot = false, retainEdge?: (edge: import("../scalars/typedDependencyGraph").TypedDependencyEdge) => boolean,
+  omitPredecessorIdentity?: string) => {
   const graph = compiled.typedDependencyGraph;
   const materialization = compiled.moduleMaterialization;
   const context = compiled.moduleRuntimeContext;
@@ -168,7 +169,7 @@ const canonicalTransformationEvidence = (compiled: TransformProofInput, allowOrd
       plan.predecessorRecipeIndices.map(index => {
         requireEvidence(index < plan.recipeIndex && identities[index] !== undefined);
         return identities[index];
-      }),
+      }).filter(identity=>identity!==omitPredecessorIdentity),
       plan.outputStages.map(dependency), recipe.enabled,
       // Do not strip or guess a stage encoded in a value AST. The typed
       // dependencies above own the permitted positional normalization;
@@ -221,14 +222,32 @@ export const canonicalRetainedTransformationGraphMatches = (before: TransformPro
   } catch { return false; }
 };
 
-/** A single newly admitted recipe must not change an already executable
- * recipe's owner, operation, predecessor or typed publication plan. */
+/** Admit one new recipe without changing any retained recipe's owner,
+ * operation or typed publication plan. Only the compiler-proved new
+ * same-branch predecessor may be added to a later retained recipe. */
 export const canonicalRetainedTransformationPlansMatch = (before: TransformProofInput, after: TransformProofInput): boolean => {
   try {
     const a=canonicalTransformationEvidence(before,true),b=canonicalTransformationEvidence(after,true);
-    return !!a&&!!b&&b.identities.length===a.identities.length+1&&
-      key(a.identities)===key(b.identities.filter(identity=>a.identities.includes(identity)))&&
-      key(a.plans)===key(b.plans.filter((_,index)=>a.identities.includes(b.identities[index]!)));
+    if(!a||!b||b.identities.length!==a.identities.length+1||
+       key(a.identities)!==key(b.identities.filter(identity=>a.identities.includes(identity))))return false;
+    const added=b.identities.find(identity=>!a.identities.includes(identity));
+    if(!added)return false;
+    const addedIndex=b.identities.indexOf(added);
+    const plans=after.typedDependencyGraph!.transformationPlans;
+    const newPlan=plans.find(plan=>plan.recipeIndex===addedIndex);
+    if(!newPlan)return false;
+    // The existing compiler orders same-branch effects. The only new
+    // predecessor of an existing recipe may be this exact earlier addition
+    // on a shared branch, never a new dependency on another branch.
+    const branches=new Set(newPlan.branchKeys??[newPlan.branchKey]);
+    for(const plan of plans){
+      if(new Set(plan.predecessorRecipeIndices).size!==plan.predecessorRecipeIndices.length)return false;
+      if(plan.recipeIndex===addedIndex)continue;
+      const shared=(plan.branchKeys??[plan.branchKey]).some(branch=>branches.has(branch));
+      if(plan.predecessorRecipeIndices.includes(addedIndex)!==(plan.recipeIndex>addedIndex&&shared))return false;
+    }
+    const normalized=canonicalTransformationEvidence(after,true,undefined,added);
+    return !!normalized&&key(a.plans)===key(normalized.plans.filter((_,index)=>a.identities.includes(b.identities[index]!)));
   } catch { return false; }
 };
 

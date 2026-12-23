@@ -4,7 +4,7 @@ import { mocks, emitDocumentChange } from "./extensionTestFixture";
 import { sourceReferenceText } from "../../src/model/moduleSemanticCandidateBoundary";
 import { buildEvaluationOptions } from "../../src/geometry/productionEvaluationContext";
 import { isLastGoodDslDocument } from "@nuinuicad/nui-language/document";
-import type { CompiledDslDocument } from "@nuinuicad/nui-language";
+import { type CompiledDslDocument, canonicalRetainedTransformationPlansMatch } from "@nuinuicad/nui-language";
 import { evaluationPayloadToResult } from "../../src/geometry/evaluationPayload";
 
 const requireExecutable = (compiled: CompiledDslDocument) => {
@@ -145,10 +145,11 @@ const independentSnippetGeometry = [
   "line Cross = segment(start:(10,-10),end:(10,10))", "curve Round = bezier(start:A,end:B,startAngle:90,startLength:10,endAngle:270,endLength:10)",
   "point KeepBefore = coordinate(x:99,y:98)"
 ];
-const scopedSnippet = (snippet: string, mixed = false) => [
+const scopedSnippet = (snippet: string, mixed = false, sandwich = false) => [
   "nui 1", "module Shape() {", "  group Work {",
-  ...independentSnippetGeometry.map(line => "    " + line), ...(mixed ? ["    line Spare=segment(start:(40,40),end:(50,40))","    move Spare(from:(40,40),to:(40,45))","    point PriorReader=onLine(from:Spare#start,distance:2)"] : []), ...snippet.split("\n").map(line => "    " + line),
-  ...(mixed ? ["    line AfterSpare=segment(start:(60,60),end:(70,60))","    move AfterSpare(from:(60,60),to:(60,65))"] : []),
+  ...independentSnippetGeometry.map(line => "    " + line), ...(mixed ? ["    line Spare=segment(start:(40,40),end:(50,40))","    move Spare(from:(40,40),to:(40,45))","    point PriorReader=onLine(from:Spare#start,distance:2)","    line AfterSpare=segment(start:(60,60),end:(70,60))"] : []), ...snippet.split("\n").map(line => "    " + line),
+  ...(mixed ? ["    move AfterSpare(from:(60,60),to:(60,65))"] : []),
+  ...(sandwich ? ["    move Spare(from:(40,40),to:(40,43))"] : []),
   "    point KeepTail = coordinate(x:97,y:96)", "  }", "}", "example {", "  instance Demo = Shape()", "}"
 ].join("\n");
 
@@ -159,6 +160,9 @@ const snippetCases=orderedCases(snippets,false);
 const mixedCases=orderedCases(snippets.filter(snippet=>["edge","extend","move","mirrorMove"].includes(snippet.id)),true);
 const priorTargetCase={snippet:{...snippets.find(s=>s.id==="move")!,id:"move-prior-target",picks:["Spare","A","D"]},
   initial:2,mixed:true,order:[2,1,0]};
+const laterTargetCase={snippet:{...snippets.find(s=>s.id==="move")!,id:"move-later-target",picks:["AfterSpare","A","D"]},
+  initial:2,mixed:true,order:[2,1,0]};
+const sandwichCase={snippet:{...priorTargetCase.snippet,id:"move-sandwich-target"},initial:2,mixed:true,order:[2,1,0]};
 
 describe("#2954 all 29 saved snippet expansions / every physical slot", () => {
   it("has exactly the contracted 61 physical locations independent of Tab stops", () => {
@@ -169,11 +173,13 @@ describe("#2954 all 29 saved snippet expansions / every physical slot", () => {
     for (const snippet of snippets) expect([...snippet.source.matchAll(/<\?>/g)]).toHaveLength(snippet.picks.length);
   });
 
-  it.each([...snippetCases,...mixedCases,priorTargetCase])("opens and confirms $snippet.id physical slot $initial mixed $mixed order $order", async ({ snippet, initial, mixed, order }) => {
-    const raw = scopedSnippet(snippet.source,mixed);
+  it.each([...snippetCases,...mixedCases,priorTargetCase,laterTargetCase,sandwichCase])("opens and confirms $snippet.id physical slot $initial mixed $mixed order $order", async ({ snippet, initial, mixed, order }) => {
+    const sandwich = snippet.id==="move-sandwich-target";
+    const raw = scopedSnippet(snippet.source,mixed,sandwich);
     const original = [...raw.matchAll(/<\?>/g)].map(marker => marker.index!);
     await setupNative(raw, original[initial]!, "<?>", async ({ doc, editor, run, replies, emit, patches, currentDraftAt, currentCompleted, rust, undo, acknowledge, pickListenerCount, waitForPickRetirement }) => {
       const pending = original.map((_, index) => index);
+      let header: CompiledDslDocument|undefined;
       // Every physical slot is independently first and every possible
       // order is completed through the registered command with actual Rust.
       const sequence = order;
@@ -185,13 +191,14 @@ describe("#2954 all 29 saved snippet expansions / every physical slot", () => {
         const index = pending.indexOf(ordinal);
         const from = offsets[index]!;
         const snapshot = await currentDraftAt(from);
+        header ??= snapshot.compiled.unassignedReferenceDraft?.rootStagePhase?.headerCandidate;
         const draft = requireExecutable(snapshot.compiled.unassignedReferenceDraft!.compiled);
         const native = evaluationPayloadToResult(await rust.evaluate(draft.document!.elements,
           buildEvaluationOptions({ compiledDocument: draft, evaluationLimitIndex: undefined })));
         expect(native.errors).toEqual([]);
         if(mixed){
           expect([...native.computedGeometry.values()].find(item=>item.name==="Spare")).toMatchObject({
-            kind:"line",start:{x:40,y:45},end:{x:50,y:45}
+            kind:"line",start:{x:40,y:sandwich?48:45},end:{x:50,y:sandwich?48:45}
           });
           expect([...native.computedGeometry.values()].find(item=>item.name==="PriorReader")).toMatchObject({kind:"point",x:42,y:45});
           expect([...native.computedGeometry.values()].find(item=>item.name==="AfterSpare")).toMatchObject({
@@ -243,16 +250,33 @@ describe("#2954 all 29 saved snippet expansions / every physical slot", () => {
         expect([...doc.getText().matchAll(/<\?>/g)]).toHaveLength(pending.length);
         if (pending.length === 0) {
           const completed = await currentCompleted(expected);
+          if(snippet.id==="move-later-target"){
+            if(!header||!completed.runtimeTransformationRecipes||!completed.typedDependencyGraph)throw Error("Missing stage evidence");
+            expect(canonicalRetainedTransformationPlansMatch(header,completed)).toBe(true);
+            const oldIds=new Set(header.runtimeTransformationRecipes?.map(recipe=>recipe.id));
+            const newRecipe=completed.runtimeTransformationRecipes.find(recipe=>!oldIds.has(recipe.id));
+            const graph=completed.typedDependencyGraph;
+            const newPlan=graph.transformationPlans.find(plan=>plan.recipeId===newRecipe?.id);
+            if(!newPlan)throw Error("Missing inserted recipe plan");
+            // An included but invented/omitted predecessor, or a changed
+            // existing recipe operation, cannot authorize completion.
+            const brokenGraph={...graph,transformationPlans:graph.transformationPlans.map(plan=>({...plan,
+              predecessorRecipeIndices:plan.predecessorRecipeIndices.filter(index=>index!==newPlan.recipeIndex)}))};
+            expect(canonicalRetainedTransformationPlansMatch(header,{...completed,typedDependencyGraph:brokenGraph})).toBe(false);
+            const altered=completed.runtimeTransformationRecipes.map(recipe=>oldIds.has(recipe.id)?{...recipe,enabled:false}:recipe);
+            expect(canonicalRetainedTransformationPlansMatch(header,{...completed,runtimeTransformationRecipes:altered})).toBe(false);
+          }
           const result = evaluationPayloadToResult(await rust.evaluate(completed.document.elements,
             buildEvaluationOptions({ compiledDocument: completed, evaluationLimitIndex: undefined })));
           expect(result.errors, `${snippet.id} complete real Rust`).toEqual([]);
           if(mixed){
             expect([...result.computedGeometry.values()].find(item=>item.name==="Spare")).toMatchObject({
-              kind:"line",start:{x:40,y:snippet.id==="move-prior-target"?65:45},end:{x:50,y:snippet.id==="move-prior-target"?65:45}
+              kind:"line",start:{x:40,y:sandwich?68:snippet.id==="move-prior-target"?65:45},
+              end:{x:50,y:sandwich?68:snippet.id==="move-prior-target"?65:45}
             });
             expect([...result.computedGeometry.values()].find(item=>item.name==="PriorReader")).toMatchObject({kind:"point",x:42,y:45});
             expect([...result.computedGeometry.values()].find(item=>item.name==="AfterSpare")).toMatchObject({
-              kind:"line",start:{x:60,y:65},end:{x:70,y:65}
+              kind:"line",start:{x:60,y:snippet.id==="move-later-target"?85:65},end:{x:70,y:snippet.id==="move-later-target"?85:65}
             });
           }
           expect([...result.computedGeometry.values()].find(item => item.name === "KeepBefore")).toMatchObject({ kind: "point", x: 99, y: 98 });
