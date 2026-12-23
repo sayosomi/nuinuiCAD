@@ -412,7 +412,10 @@ export const measurementCheckedSourceFor = (compiled:CompiledDslDocument,request
       arg.span.start===slot.logicalSpan.start&&arg.span.end===slot.logicalSpan.end);
     const arg = matches[0];
     if (matches.length !== 1 || !arg || arg.builtinName !== source.builtin ||
-        arg.expectedGeometryType !== slot.target.expectedGeometryInterface || arg.endpointKey || arg.reference.source !== slot.source ||
+        arg.expectedGeometryType !== (slot.target.role==="endpoint"?"path":slot.target.expectedGeometryInterface) ||
+        (slot.target.role==="endpoint"?(!arg.endpointKey||
+          slot.source!==arg.reference.source+"#"+arg.endpointKey&&slot.source!==arg.reference.source+"."+arg.endpointKey):
+          !!arg.endpointKey||arg.reference.source!==slot.source) ||
         arg.span.start !== slot.logicalSpan.start || arg.span.end !== slot.logicalSpan.end ||
         arg.reference.resolution !== "resolved" || arg.reference.target?.kind !== "sourceGeometry" ||
         arg.reference.target.identity?.documentId !== documentId ||
@@ -453,7 +456,7 @@ export const wholeMeasurementDraftSourceFor = (compiled:CompiledDslDocument,inde
   const holes=source.slots.filter(slot=>slot.state==="hole");
   if(!markers||markers.length!==holes.length||holes.length!==proof.slots.length||
     holes.some(slot=>!markers.some(marker=>marker.range.from===slot.target.range.from&&marker.range.to===slot.target.range.to&&
-      marker.geometryInterface===slot.target.expectedGeometryInterface&&marker.structuredSlot?.index===slot.ordinal)))return null;
+      marker.geometryInterface===slot.target.expectedGeometryInterface&&marker.role===slot.target.role&&marker.structuredSlot?.index===slot.ordinal)))return null;
   return {source,proof};
 };
 

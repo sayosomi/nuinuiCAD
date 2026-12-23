@@ -1200,6 +1200,34 @@ describe("#2570 S2a registered transformCopy slot command (contract fixture)", (
     });
   });
 
+  it.each([
+    {builtin:"tangentAngle",call:"tangentAngle(path:Parts::Rail,point:Parts::Rail#start)",old:"Parts::Rail#start",next:"C",bad:{base:"Outside"},expected:90},
+    {builtin:"lineDistance",call:"lineDistance(C,Parts::AB)",old:"Parts::AB",next:"Parts::BC",bad:{base:"Parts::Rail"},expected:0},
+    {builtin:"lineAngle",call:"lineAngle(Parts::AB#end,Parts::BC#start)",old:"Parts::AB#end",next:"Parts::BC#end",bad:{base:"Parts::BC"},expected:0}
+  ].flatMap(row=>[false,true].flatMap(saved=>["valid","forged"].map(mode=>({...row,saved,mode})))) )(
+    "#2916 registered occupied builtin $builtin saved=$saved $mode",async({builtin,call,old,next,bad,expected,saved,mode})=>{
+      let source=sharedMeasurementFixture("direct").replace("pathDistance(path:Parts::Rail,point1:Parts::Rail#start,point2:Parts::Rail#end)",call);
+      if(!saved)source=source.replace('import "./lib.nui" as lib\n',"").replace("instance Saved=lib::Mark()\n","");
+      const at=source.indexOf(old,source.indexOf("const Measure"));
+      await setupNative(source,at+1,"",async({doc,run,replies,patches,emit,pickListenerCount,waitForPickRetirement,currentCompleted,rust,undo})=>{
+        const idle=pickListenerCount();await run();
+        const req=await vi.waitFor(()=>{const r=replies().findLast(q=>q.type==="referencePickStartRequest");
+          if(r?.graphSnapshot?.result.status!=="started")throw Error("missing current shared builtin receipt");return r;});
+        expect(req.targetProof).toMatchObject({range:{from:at,to:at+old.length},oldText:old});
+        const started=req.graphSnapshot!.result;if(started.status!=="started")throw Error("builtin not started");
+        const selected=started.candidateReferences.find(ref=>sourceReferenceText(ref,true)===next);expect(selected).toBeDefined();
+        expect(started.candidateReferences.some(ref=>sourceReferenceText(ref,true)===sourceReferenceText(bad,true))).toBe(false);
+        if(builtin==="lineAngle")expect(started.candidateReferences.every(ref=>ref.pointKey==="start"||ref.pointKey==="end")).toBe(true);
+        await emit(started);const retired=waitForPickRetirement(idle);
+        await emit({...started,status:"confirmed",resultKind:"geometry",references:[mode==="valid"?selected!:bad]});await retired;
+        if(mode==="forged"){expect(patches).toEqual([]);expect(doc.getText()).toBe(source);return;}
+        const edited=source.slice(0,at)+next+source.slice(at+old.length);expect(doc.getText()).toBe(edited);expect(patches).toEqual([{from:at,to:at+old.length,text:next}]);
+        const compiled=await currentCompleted(edited),evaluated=evaluationPayloadToResult(await rust.evaluate(compiled.document.elements,buildEvaluationOptions({compiledDocument:compiled,evaluationLimitIndex:undefined})));
+        expect(evaluated.errors).toEqual([]);
+        for(const name of ["First","Second"])expect([...evaluated.computedGeometry.values()].find(row=>row.name===name)).toMatchObject({kind:"point",x:expected});
+        await undo();expect(doc.getText()).toBe(source);
+      });
+    });
   it.each((["joined","extract","transformCopy"] as const).flatMap(kind=>[[0,1,2],[0,2,1],[1,0,2],[1,2,0],[2,0,1],[2,1,0]].map(order=>({kind,order}))))(
     "#2916 registered shared measurement all-hole $kind $order",async({kind,order})=>{
       const [a,b,c]=order;
@@ -1243,15 +1271,16 @@ describe("#2570 S2a registered transformCopy slot command (contract fixture)", (
         for(let i=0;i<3;i++)await undo();expect(doc.getText()).toBe(source);
       });
     });
-  it.each(["angle","distance"].flatMap(builtin=>[true,false].flatMap(saved=>[1,2].flatMap(count=>
+  it.each(["angle","distance","tangentAngle","lineDistance","lineAngle"].flatMap(builtin=>[true,false].flatMap(saved=>[1,2].flatMap(count=>
     [[0,1],[1,0]].map(order=>({builtin,saved,count,order}))))))(
     "#2916 registered whole $builtin saved=$saved count=$count order=$order",async({builtin,saved,count,order})=>{
-      let source=sharedMeasurementFixture("direct").replace("pathDistance(path:Parts::Rail,point1:Parts::Rail#start,point2:Parts::Rail#end",builtin+"(<?>,<?>");
+      let source=sharedMeasurementFixture("direct").replace("pathDistance(path:Parts::Rail,point1:Parts::Rail#start,point2:Parts::Rail#end",builtin==="tangentAngle"?"tangentAngle(path:<?>,point:<?>":builtin+"(<?>,<?>");
       if(!saved)source=source.replace('import "./lib.nui" as lib\n',"").replace("instance Saved=lib::Mark()\n","");
       if(count===1)source=source.replace("instance Two=Shape(base:(30,40),len:35)\n","").replace("point Second=coordinate(x:Two.Measure,y:2)\n","");
-      const picks=["A","C"];
+      const picks=builtin==="tangentAngle"?["Parts::BC","C"]:builtin==="lineDistance"?["C","Parts::AB"]:builtin==="lineAngle"?["Parts::AB#end","Parts::BC#start"]:["A","C"];
       const valuePosition=(text:string,ordinal:number)=>{
         const start=text.indexOf(builtin+"(",text.indexOf("const Measure"))+builtin.length+1;
+        if(builtin==="tangentAngle"){const key=["path","point"][ordinal]!;return text.indexOf(key+":",start)+key.length+1;}
         return ordinal===0?start:text.indexOf(",",start)+1;
       };
       await setupNative(source,valuePosition(source,order[0]!),"<?>",async({doc,editor,run,replies,patches,emit,pickListenerCount,waitForPickRetirement,currentDraftAt,currentCompleted,acknowledge,rust})=>{
@@ -1274,7 +1303,7 @@ describe("#2570 S2a registered transformCopy slot command (contract fixture)", (
         expect(evaluation.errors).toEqual([]);
         const first=[...evaluation.computedGeometry.values()].find(g=>g.name==="First");
         expect(first?.kind).toBe("point");
-        if(first?.kind==="point")expect(first.x).toBeCloseTo(builtin==="angle"?Math.atan2(5,10)*180/Math.PI:Math.hypot(10,5),10);
+        if(first?.kind==="point")expect(first.x).toBeCloseTo(builtin==="angle"?Math.atan2(5,10)*180/Math.PI:builtin==="tangentAngle"||builtin==="lineAngle"?90:builtin==="lineDistance"?5:Math.hypot(10,5),10);
       });
     });
 
@@ -1322,15 +1351,15 @@ describe("#2570 S2a registered transformCopy slot command (contract fixture)", (
     });
   });
 
-  it.each((["file","example"] as const).flatMap(owner=>["angle","distance","pathDistance"].flatMap(builtin=>[0,1,2].flatMap(depth=>
+  it.each((["file","example"] as const).flatMap(owner=>["angle","distance","pathDistance","tangentAngle","lineDistance","lineAngle"].flatMap(builtin=>[0,1,2].flatMap(depth=>
     [true,false].map(saved=>({owner,builtin,depth,saved,withModule:owner==="example"&&depth===2,order:builtin==="pathDistance"?[[0,1,2],[0,2,1],[1,0,2],[1,2,0],[2,0,1],[2,1,0]][depth*2+(saved?0:1)]!:(saved?[0,1]:[1,0])}))))))(
     "#2916 registered document $owner whole $builtin depth=$depth saved=$saved order=$order",async({owner,builtin,depth,saved,withModule,order})=>{
       const source=documentMeasurementFixture(owner,builtin,depth,saved,withModule);
-      const picks=builtin==="pathDistance"?["Rail","Rail#start","B"]:["A","C"];
+      const picks=builtin==="pathDistance"?["Rail","Rail#start","B"]:builtin==="tangentAngle"?["BC","C"]:builtin==="lineDistance"?["C","AB"]:builtin==="lineAngle"?["AB#end","BC#start"]:["A","C"];
       const valuePosition=(text:string,ordinal:number)=>{
         const start=text.indexOf(builtin+"(",text.indexOf("const Measure"))+builtin.length+1;
-        if(builtin==="pathDistance"){
-          const key=["path","point1","point2"][ordinal]!;return text.indexOf(key+":",start)+key.length+1;
+        if(builtin==="pathDistance"||builtin==="tangentAngle"){
+          const key=(builtin==="pathDistance"?["path","point1","point2"]:["path","point"])[ordinal]!;return text.indexOf(key+":",start)+key.length+1;
         }
         return ordinal===0?start:text.indexOf(",",start)+1;
       };
@@ -1353,7 +1382,7 @@ describe("#2570 S2a registered transformCopy slot command (contract fixture)", (
         const evaluation=evaluationPayloadToResult(await rust.evaluate(completed.document.elements,buildEvaluationOptions({compiledDocument:completed,evaluationLimitIndex:undefined})));
         expect(evaluation.errors).toEqual([]);
         const reader=[...evaluation.computedGeometry.values()].find(g=>g.name==="Reader");
-        expect(reader?.kind).toBe("point");if(reader?.kind==="point")expect(reader.x).toBeCloseTo(2*(builtin==="pathDistance"?12:builtin==="angle"?Math.atan2(5,12)*180/Math.PI:13),10);
+        expect(reader?.kind).toBe("point");if(reader?.kind==="point")expect(reader.x).toBeCloseTo(2*(builtin==="pathDistance"?12:builtin==="angle"?Math.atan2(5,12)*180/Math.PI:builtin==="tangentAngle"||builtin==="lineAngle"?90:builtin==="lineDistance"?5:13),10);
         for(let undoIndex=0;undoIndex<order.length;undoIndex++)await undo();expect(doc.getText()).toBe(source);
       });
     });

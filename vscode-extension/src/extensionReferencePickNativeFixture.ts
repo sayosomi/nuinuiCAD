@@ -215,7 +215,7 @@ export const documentMeasurementFixture=(owner:"file"|"example",builtin:string,d
     const body=[...Array.from({length:depth},(_,i)=>`group G${i} {`),
       "point A=coordinate(x:0,y:0)","point B=coordinate(x:12,y:0)","point C=coordinate(x:12,y:5)",
       "line AB=segment(start:A,end:B)","line BC=segment(start:B,end:C)","line Rail=join(paths:[AB,BC],closed:false)",
-      `const Measure:number=${builtin==="pathDistance"?"pathDistance(path:<?>,point1:<?>,point2:<?>)":builtin+"(<?>,<?>)"}`,
+      `const Measure:number=${builtin==="pathDistance"?"pathDistance(path:<?>,point1:<?>,point2:<?>)":builtin==="tangentAngle"?"tangentAngle(path:<?>,point:<?>)":builtin+"(<?>,<?>)"}`,
       "const Twice:number=Measure*2","point Reader=coordinate(x:Twice,y:1)","point Outside=coordinate(x:99,y:99)",
       ...Array.from({length:depth},()=>"}")];
     return ["nui 1",...(saved?['import "./lib.nui" as lib']:[]),...(withModule?["module Local() {", "point Outside=coordinate(x:44,y:44)","}"]:[]),

@@ -54,13 +54,13 @@ export const geometryReferenceRoleForConstructionArgument = (
   return role&&{construction,argument,role};
 };
 
-/** A builtin endpoint is a path receiver plus its separate selector; the
- * existing Pick receiver range is not permission to rewrite that selector. */
+/** A typed endpoint is a path receiver with a required start/end selector.
+ * Authoring selects an endpoint; execution proves the underlying path and selector. */
 export const geometryReferenceRoleForBuiltinParameter = (
   type: BuiltinParameterType
 ): DslGeometryReferenceRole | null => typeof type === "string"
   ? geometryReferenceRoleForValueType({ kind: type })
-  : type.kind === "geometryEndpoint" ? geometryReferenceRoleForValueType({ kind: "path" }) : null;
+  : type.kind === "geometryEndpoint" ? geometryReferenceRoleForValueType({ kind: "point" }, "endpoint") : null;
 
 /** Canonical inventory used by the role ledger and registered execution
  * fixture census. A future argument cannot silently inherit test coverage.

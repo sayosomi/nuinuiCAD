@@ -1212,8 +1212,8 @@ describe("#2570 S2a registered transformCopy slot command (contract fixture)", (
     }, undefined, undefined, dependency);
   });
 
-  const parameterTupleFixture=(owner:"file"|"example"|"module",builtin:"angle"|"distance"|"pathDistance")=>{
-    const expression=builtin==="pathDistance"?"pathDistance(path:<?>,point1:<?>,point2:<?>)":builtin+"(<?>,<?>)";
+  const parameterTupleFixture=(owner:"file"|"example"|"module",builtin:"angle"|"distance"|"pathDistance"|"tangentAngle"|"lineDistance"|"lineAngle")=>{
+    const expression=builtin==="pathDistance"?"pathDistance(path:<?>,point1:<?>,point2:<?>)":builtin==="tangentAngle"?"tangentAngle(path:<?>,point:<?>)":builtin+"(<?>,<?>)";
     const X=owner==="module"?"X":"0",W=owner==="module"?"Width":"12";
     return ["nui 1",'import "./lib.nui" as lib',
       ...(owner==="module"?["module Shape(X:number,Width:number) {","group Body {"]:owner==="example"?["example {","group Body {"]:["group Body {"]),
@@ -1224,14 +1224,15 @@ describe("#2570 S2a registered transformCopy slot command (contract fixture)", (
       ...(owner==="module"?["}","example {","instance One=Shape(X:0,Width:12)","instance Two=Shape(X:30,Width:35)"]:[]),
       "instance Saved=lib::Mark()",...(owner==="module"||owner==="example"?["}"]:[])].join("\n");
   };
-  it.each((["file","example","module"] as const).flatMap(owner=>(["angle","distance","pathDistance"] as const).flatMap(builtin=>
+  it.each((["file","example","module"] as const).flatMap(owner=>(["angle","distance","pathDistance","tangentAngle","lineDistance","lineAngle"] as const).flatMap(builtin=>
     (builtin==="pathDistance"?[[0,1,2],[0,2,1],[1,0,2],[1,2,0],[2,0,1],[2,1,0]]:[[0,1],[1,0]]).map(order=>({owner,builtin,order})))
     ))("#2916 registered shared parameter tuple $owner $builtin $order",async({owner,builtin,order})=>{
       const source=parameterTupleFixture(owner,builtin);
-      const picks=builtin==="pathDistance"?["Rail","Rail#start","Rail#end"]:["A","C"];
+      const picks=builtin==="pathDistance"?["Rail","Rail#start","Rail#end"]:builtin==="tangentAngle"?["BC","C"]:builtin==="lineDistance"?["C","AB"]:builtin==="lineAngle"?["AB#end","BC#start"]:["A","C"];
       const position=(text:string,ordinal:number)=>builtin==="pathDistance"?
         text.indexOf(["path:<?>","point1:<?>","point2:<?>"][ordinal]!,text.indexOf("point Reader"))+
           ["path:","point1:","point2:"][ordinal]!.length:
+        builtin==="tangentAngle"?text.indexOf(["path:<?>","point:<?>"][ordinal]!,text.indexOf("point Reader"))+["path:","point:"][ordinal]!.length:
         [...text.matchAll(/<\?>/g)].length===2?[...text.matchAll(/<\?>/g)][ordinal]!.index:text.indexOf("<?>");
       await setupNative(source,position(source,order[0]!),"<?>",async({doc,editor,run,replies,patches,emit,pickListenerCount,
         waitForPickRetirement,currentDraftAt,currentCompleted,acknowledge,rust,undo})=>{
@@ -1262,7 +1263,7 @@ describe("#2570 S2a registered transformCopy slot command (contract fixture)", (
         expect(readers).toHaveLength(owner==="module"?2:1);expect(afters).toHaveLength(readers.length);
         const widths=owner==="module"?[12,35]:[12];
         for(const [i,width] of widths.entries()){
-          const value=(builtin==="angle"?Math.atan2(5,width)*180/Math.PI:builtin==="distance"?Math.hypot(width,5):width+5)+3;
+          const value=(builtin==="angle"?Math.atan2(5,width)*180/Math.PI:builtin==="distance"?Math.hypot(width,5):builtin==="tangentAngle"||builtin==="lineAngle"?90:builtin==="lineDistance"?5:width+5)+3;
           const reader=readers[i],after=afters[i];expect(reader?.kind).toBe("point");expect(after?.kind).toBe("point");
           if(reader?.kind==="point"&&after?.kind==="point"){expect(reader.x).toBeCloseTo(value,10);expect(reader.y).toBe(1);expect(after.x).toBeCloseTo(value+2,10);expect(after.y).toBe(4);}
         }
