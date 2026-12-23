@@ -2373,25 +2373,31 @@ const addRootDeclarations = (compiled: CompiledDslDocument, add: AddOccurrence) 
  * ordered source plan. Do not independently resolve the selector spelling. */
 const addGeometrySetOccurrences = (compiled: CompiledDslDocument, add: AddOccurrence) => {
   const namespace=compiled.sourceLexicalNamespace;
-  if(!namespace?.geometrySetPlans)return;
+  if(!namespace||(!namespace.geometrySetPlans&&!namespace.geometrySetApplyPlans))return;
   const byId=new Map(namespace.allDeclarations.map(declaration=>[declaration.statementId,declaration]));
   const identityFor=(id:string):DslSemanticIdentity|null=>{
     const declaration=byId.get(id);
     if(!declaration)return null;
+    if(declaration.kind==="style")return{kind:"modifier",name:declaration.name,statementId:id};
     return declaration.kind==="moduleInstance"
       ? {kind:"module",target:{kind:"moduleInstance",statementId:id}}
       : declarationIdentity(compiled,declaration);
   };
-  for(const plan of namespace.geometrySetPlans.values()){
+  const addSegments=(selection:{selector:import("./dslTypes").DslGeometrySetSelector;segmentStatements:readonly string[]})=>{
+    const spans=selection.selector.segmentPhysicalSpans;
+    if(spans?.length!==selection.segmentStatements.length)return;
+    for(const [index,id] of selection.segmentStatements.entries()){
+      const span=spans[index];
+      if(span?.sourceRevision!==compiled.spans.sourceMap.sourceRevision||span.segments.length!==1)continue;
+      const range=span.segments[0]!;
+      add("reference",range.from,range.to,identityFor(id));
+    }
+  };
+  for(const apply of namespace.geometrySetApplyPlans?.values()??[])
+    for(const operand of apply.operands)addSegments(operand);
+  for(const plan of namespace.geometrySetPlans?.values()??[]){
     for(const selection of plan.selectors){
-      const spans=selection.selector.segmentPhysicalSpans;
-      if(spans?.length!==selection.segmentStatements.length)continue;
-      for(const [index,id] of selection.segmentStatements.entries()){
-        const span=spans[index];
-        if(span?.sourceRevision!==compiled.spans.sourceMap.sourceRevision||span.segments.length!==1)continue;
-        const range=span.segments[0]!;
-        add("reference",range.from,range.to,identityFor(id));
-      }
+      addSegments(selection);
       const member=selection.selector.reference.postfix?.[0];
       if(member?.kind!=="member")continue;
       const span={

@@ -1681,7 +1681,7 @@ const compileDslDocumentInternal = (
     (statement, statementIndex) =>
       (statement.kind === "typedDeclaration" && isCanonicalValueBindingDeclaration(parsed.statements, statementIndex)) ||
       (includeStatement(statement, statementIndex) &&
-        (statement.kind === "recordDefinition" || statement.kind === "example" || statement.kind === "namespace" || statement.kind === "geometrySet" ||
+        (statement.kind === "recordDefinition" || statement.kind === "example" || statement.kind === "namespace" || statement.kind === "geometrySet" || statement.kind === "geometrySetApply" ||
           statement.kind === "import" ||
           statement.kind === "extract" || statement.kind === "layerDeclaration" ||
           statement.kind === "group" ||
@@ -1723,7 +1723,7 @@ const compileDslDocumentInternal = (
       if ((statement.kind === "layout" || statement.kind === "print" || statement.kind === "svg" || statement.kind === "place") && !stableStatementIdByIndex.has(statementIndex)) {
         stableStatementIdByIndex.set(statementIndex, createStatementIdentity(statement.kind));
       }
-      if ((statement.kind === "namespace" || statement.kind === "geometrySet" || statement.kind === "extract" || statement.kind === "layerDeclaration" || statement.kind === "modifierDefinition" || statement.kind === "example" ||
+      if ((statement.kind === "namespace" || statement.kind === "geometrySet" || statement.kind === "geometrySetApply" || statement.kind === "extract" || statement.kind === "layerDeclaration" || statement.kind === "modifierDefinition" || statement.kind === "example" ||
           statement.kind === "moduleExportBlock") && !stableStatementIdByIndex.has(statementIndex)) {
         stableStatementIdByIndex.set(statementIndex, createStatementIdentity(statement.kind));
       }
@@ -1766,7 +1766,7 @@ const compileDslDocumentInternal = (
     includeStatement
   );
   const sourceNamespaceRequiresIdentity = (statement: DslStatement) =>
-    statement.kind === "namespace" || statement.kind === "geometrySet" || statement.kind === "extract" || statement.kind === "layerDeclaration" || statement.kind === "modifierDefinition" || statement.kind === "example" ||
+    statement.kind === "namespace" || statement.kind === "geometrySet" || statement.kind === "geometrySetApply" || statement.kind === "extract" || statement.kind === "layerDeclaration" || statement.kind === "modifierDefinition" || statement.kind === "example" ||
     statement.kind === "recordDefinition" ||
     statement.kind === "moduleDefinition" ||
     statement.kind === "moduleInstance" ||

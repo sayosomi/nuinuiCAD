@@ -2358,6 +2358,8 @@ export const compileDslToElements = (source: string, context: CompileDslContext)
     const referenced = new Set([...sourceNamespace.styleSelectorsByStatementIndex.values()].flatMap(selectors =>
       selectors.flatMap(selector => selector.declaration ? [selector.declaration.statementId] : [])
     ));
+    for(const plan of sourceNamespace.geometrySetApplyPlans?.values()??[])
+      for(const operand of plan.operands)if(operand.role==="style")referenced.add(operand.declarationStatementId);
     for (const declaration of sourceNamespace.styleDeclarations) {
       if (referenced.has(declaration.statementId) || !declaration.nameSpan) continue;
       diagnostics.push({

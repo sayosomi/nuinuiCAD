@@ -1,5 +1,5 @@
 import { readDslReferencePathSegments } from "./dslReferenceTokens";
-import { parseGeometrySetHeader } from "./dslGeometrySetParser";
+import { parseGeometrySetHeader, parseGeometrySetApplyHeader } from "./dslGeometrySetParser";
 import { matchingDslDelimiter, MISSING_ATTRIBUTE_VALUE_CODE, scanCallArgs } from "./dslArgScanner";
 import { classifyCopyMembers, parseDslExtract, extractMemberStatements } from "./dslExtractParser";
 import { parseDslRecordDefinitionStatement } from "./dslRecordParser";
@@ -7,6 +7,7 @@ import type {
   DslAttribute,
   DslDiagnostic,
   DslLayerConfiguration,
+  DslGeometrySetSelector,
   DslSpan,
   DslStatement,
   DslStatementBase,
@@ -121,6 +122,7 @@ const nonElementKinds = new Set<DslStatement["kind"]>([
   "example",
   "namespace",
   "geometrySet",
+  "geometrySetApply",
   "extract",
   "layerDeclaration",
   "layout",
@@ -1026,6 +1028,17 @@ const parseLine = (
       diagnostics:[]
     };
   }
+  if(namespaceTransition&&keyword==="apply"){
+    const assignment=parseGeometrySetApplyHeader(logicalText);
+    if(!assignment||assignment.kind==="invalid"||opensOnNextLine)return{diagnostics:[
+      diagnostic(line,"apply には Group と layer または style の参照を指定してください。","geometry-set-apply-invalid-header",
+        project(assignment?.kind==="invalid"?assignment.span:{start:0,end:keyword.length})??undefined)
+    ]};
+    return{statement:{...baseFrom({
+      name:"",nameSpan:null,keywordSpan:{start:0,end:keyword.length},opensBlock:false,
+      payloadSpans:assignment.payloadSpans,attrs:assignment.attrs
+    },line,endLine),kind:"geometrySetApply",target:assignment.target,attributes:assignment.attributes},diagnostics:[]};
+  }
   if (namespaceTransition && keyword === "namespace") {
     // The new statement uses the same logical statement, identifier and
     // physical-span machinery. It deliberately accepts no drawing attributes.
@@ -1296,7 +1309,7 @@ const applyBlockStructure = (
         hasExample = true;
       }
     } else if (stack.some((frame) => frame.kind === "example")) {
-      const allowed = directExampleImport || statement.kind === "group" || statement.kind === "namespace" || statement.kind === "geometrySet" || statement.kind === "moduleInstance" ||
+      const allowed = directExampleImport || statement.kind === "group" || statement.kind === "namespace" || statement.kind === "geometrySet" || statement.kind === "geometrySetApply" || statement.kind === "moduleInstance" ||
         statement.kind === "transformation" || statement.kind === "extract" || statement.kind === "next" ||
         statement.kind === "layerDeclaration" ||
         ((statement.kind === "typedDeclaration" || statement.kind === "element") && !statement.exported);
@@ -1422,7 +1435,7 @@ const finalizeModifierStatements = (statements: DslStatement[], diagnostics: Dsl
   );
   for (const definition of definitions) {
     const owner = definition.enclosing ? statements[definition.enclosing.statementIndex] : undefined;
-    if (owner && owner.kind !== "group" && owner.kind !== "moduleDefinition" && owner.kind !== "modifierDefinition") {
+    if (owner && owner.kind !== "group" && owner.kind !== "namespace" && owner.kind !== "moduleDefinition" && owner.kind !== "modifierDefinition") {
       diagnostics.push(diagnostic(definition.line, "style 定義は文書ルート、group body、module body にだけ書けます。", "style-declaration-invalid-scope"));
     }
     const definitionIndex = statements.indexOf(definition);
@@ -1433,7 +1446,7 @@ const finalizeModifierStatements = (statements: DslStatement[], diagnostics: Dsl
       .map((statement) => statement.property);
     definition.properties = properties;
     let parent = owner;
-    while (parent?.kind === "group") {
+    while (parent?.kind === "group" || parent?.kind === "namespace") {
       parent = parent.enclosing ? statements[parent.enclosing.statementIndex] : undefined;
     }
     const isModuleStyleCoalesce = (key: string, value: string) =>
@@ -1557,14 +1570,17 @@ const decorateStatement = (statement: DslStatement, logical: LogicalStatement, s
       targetSegmentPhysicalSpans: entry.targetSegments.map(segment => project(segment))
     }));
   }
-  if (statement.kind === "geometrySet") {
-    statement.selectors = statement.selectors.map(selector => {
-      const absolute = (span: DslSpan) => ({ start:selector.span.start+span.start, end:selector.span.start+span.end });
-      const path = readDslReferencePathSegments(selector.reference.pathText);
-      return { ...selector, physicalSpan:project(selector.span), pathPhysicalSpan:project(absolute(selector.reference.pathRange)),
-        segmentPhysicalSpans: path.kind==="valid" ? path.segments.map(segment=>project(absolute(segment))) : []
-      };
-    });
+  const projectSetSelector=(selector:DslGeometrySetSelector):DslGeometrySetSelector=>{
+    const absolute = (span: DslSpan) => ({ start:selector.span.start+span.start, end:selector.span.start+span.end });
+    const path = readDslReferencePathSegments(selector.reference.pathText);
+    return { ...selector, physicalSpan:project(selector.span), pathPhysicalSpan:project(absolute(selector.reference.pathRange)),
+      segmentPhysicalSpans: path.kind==="valid" ? path.segments.map(segment=>project(absolute(segment))) : []
+    };
+  };
+  if(statement.kind==="geometrySet")statement.selectors=statement.selectors.map(projectSetSelector);
+  if(statement.kind==="geometrySetApply"){
+    statement.target=projectSetSelector(statement.target);
+    statement.attributes=statement.attributes.map(attribute=>({...attribute,selector:projectSetSelector(attribute.selector)}));
   }
   if (statement.kind === "example" && statement.modifierNameSpans) {
     statement.modifierNamePhysicalSpans = statement.modifierNameSpans.map(span => project(span));
