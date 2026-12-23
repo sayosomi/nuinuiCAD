@@ -133,9 +133,11 @@ export type VscodeOutputPreviewGraphAuthority = {
   rootSourceRevision: number;
 };
 
-export const outputPreviewRequiresGraph = (source: string, namespaceTransition?: true): boolean =>
-  parseDslSnapshot({ normalizedSource: source.replace(/\r\n/g, "\n"), sourceRevision: 0 }, undefined, namespaceTransition)
-    .statements.some(statement => statement.kind === "import" && !statement.enclosing);
+export const outputPreviewRequiresGraph = (source: string, namespaceTransition?: true): boolean => {
+  const snapshot = { normalizedSource: source.replace(/\r\n/g, "\n"), sourceRevision: 0 };
+  const parsed = namespaceTransition ? parseDslSnapshot(snapshot, undefined, namespaceTransition) : parseDslSnapshot(snapshot);
+  return parsed.statements.some(statement => statement.kind === "import" && !statement.enclosing);
+};
 
 export const outputPreviewGraphAuthorityFor = (
   publication: Extract<VscodeMultiDocumentGraphPublication, { status: "current" }>,
