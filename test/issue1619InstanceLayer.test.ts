@@ -115,10 +115,12 @@ describe("#1619 Slice B Module instance layer inheritance", () => {
       "    line Generated = segment(start: (0, i), end: (10, i))",
       "  }",
       "}",
-      "group Outer in outer {",
+      "group OuterSet = Outer::*", "apply OuterSet(layer: outer)",
+      "group InnerSet = Outer::Inner::*", "apply InnerSet(layer: inner)",
+      "namespace Outer {",
       "  layer instance_layer",
       "  instance One in instance_layer = Pattern()",
-      "  group Inner in inner {",
+      "  namespace Inner {",
       "    instance Two in other_instance = Pattern()",
       "    instance Three = Pattern()",
       "  }",
@@ -155,7 +157,7 @@ describe("#1619 Slice B Module instance layer inheritance", () => {
     };
     expect(assignmentForSourceName("One")).toMatchObject({ layerName: "instance_layer", explicit: true });
     const localLayerDeclaration = compiled.sourceLexicalNamespace!.layerDeclarations.find(declaration =>
-      declaration.name === "instance_layer" && compiled.sourceLexicalNamespace!.scopeIndex.scopes.get(declaration.scopeId)?.kind === "group"
+      declaration.name === "instance_layer" && compiled.sourceLexicalNamespace!.scopeIndex.scopes.get(declaration.scopeId)?.kind === "namespace"
     );
     expect(assignmentForSourceName("One")?.layerIdentity).toBe(localLayerDeclaration?.statementId);
     expect(instanceOrigins.length).toBe(4);
@@ -179,8 +181,12 @@ describe("#1619 Slice B Module instance layer inheritance", () => {
     const defaultIds = [...origins].filter(([, origin]) => origin.kind === "moduleBody" &&
       origin.sourceStatementId === `issue1619-instance:statement:${compiled.statements.findIndex(statement => statement.name === "OwnDefault")}`)
       .map(([id]) => id);
-    expect(presentation.layerIdByElementId.get(ownIds[0]!)).toBe(layerId("own"));
-    expect(presentation.layerIdByElementId.get(defaultIds[0]!)).toBe(layerId("default"));
+    // For an applied receiver, caller-frame assignments intentionally take
+    // precedence. Independent Four still uses definition-local/default Layers.
+    expect(presentation.layerIdByElementId.get(ownIds[0]!)).toBe(layerId("instance_layer"));
+    expect(presentation.layerIdByElementId.get(defaultIds[0]!)).toBe(layerId("instance_layer"));
+    expect(presentation.layerIdByElementId.get(ownIds.at(-1)!)).toBe(layerId("own"));
+    expect(presentation.layerIdByElementId.get(defaultIds.at(-1)!)).toBe(layerId("default"));
     expect(document.elements.filter(element => element.name === "Inherited").map(element => element.id)).toEqual(inheritedIds);
     expect(instanceOrigins.map(([id]) => id).length).toBe(new Set(instanceOrigins.map(([id]) => id)).size);
     const generatedSourceIndex = compiled.statements.findIndex(statement => statement.kind === "element" && statement.name === "Generated");
@@ -266,24 +272,18 @@ describe("#1619 Slice B Module instance layer inheritance", () => {
       "module Wrapper() {",
       "  layer inner_group",
       "  layer nested_instance",
-      "  group InnerGroup in inner_group {",
+      "  namespace InnerGroup {",
       "    instance Inner in nested_instance = Leaf()",
       "  }",
       "}",
-      "instance Outer(enabled: true, visible: true) in caller = Wrapper()",
-      "instance Disabled(enabled: false, visible: false) in caller = Leaf()"
+      "instance Outer in caller = Wrapper()",
+      "if (false) {", "instance Disabled in caller = Leaf()", "}"
     ].join("\n");
     const { compiled } = compile(source);
     expect(errors(compiled)).toEqual([]);
     const disabled = compiled.statements.find(statement => statement.kind === "moduleInstance" && statement.name === "Disabled");
-    expect(disabled).toMatchObject({
-      kind: "moduleInstance",
-      layerReference: "caller",
-      options: [
-        expect.objectContaining({ name: "enabled", value: "false" }),
-        expect.objectContaining({ name: "visible", value: "false" })
-      ]
-    });
+    expect(disabled).toMatchObject({ kind: "moduleInstance", layerReference: "caller" });
+    expect(compiled.statements[disabled!.enclosing!.statementIndex]).toMatchObject({ kind: "element", type: "conditionalGroup" });
     const evaluation = evaluateElementsReference(compiled.document!.elements, buildEvaluationOptions({
       compiledDocument: compiled,
       evaluationLimitIndex: compiled.document!.evaluationLimitIndex
@@ -305,6 +305,9 @@ describe("#1619 Slice B Module instance layer inheritance", () => {
     )!;
     const bodyElement = compiled.document!.elements.find(element => element.id === bodyOrigin[0])!;
     expect(bodyElement.parentGroupId).toBe(innerOrigin[0]);
+    const disabledRuntime = compiled.document!.elements.find(element => element.type === "moduleInstance" && element.name === "Disabled")!;
+    expect(disabledRuntime).toBeDefined();
+    expect(compiled.document!.elements.filter(element=>element.parentGroupId===disabledRuntime.id).every(element=>!evaluation.computedGeometry.has(element.id))).toBe(true);
     expect(presentation.layerIdByElementId.get(bodyOrigin[0])).toBe(
       presentation.layers.find(layer => layer.name === "nested_instance")?.id
     );
@@ -371,13 +374,14 @@ describe("#1619 Slice B Module instance layer inheritance", () => {
       "  line Side = segment(start: (0, 5), end: (10, 5))",
       "  export { Center: Center, CenterValue: CenterValue, Side: Side }",
       "}",
-      "group Placement {",
+      "namespace Placement {",
       "  instance Use in cut = Pattern()",
       "  const ExternalValue: line = Use.CenterValue",
       "  const ExternalLength: number = Use.Center#length",
       "}",
+      "group PlacementSet = Placement::*",
       "layout L {",
-      "  place Placement(at: (0, 0))",
+      "  place PlacementSet(at: (0, 0))",
       "}",
       "svg Cut(layout: L, layers: [cut], margin: 0)",
       "print PrintCut(layout: L, layers: [cut], paper: a4, overlap: 10)",
@@ -426,11 +430,12 @@ describe("#1619 Slice B Module instance layer inheritance", () => {
       "nui 1",
       "import \"./pattern.nui\" as p",
       "layer caller",
-      "group Placement {",
+      "namespace Placement {",
       "  instance Use in caller = p::Pattern()",
       "}",
+      "group PlacementSet = Placement::*",
       "layout L {",
-      "  place Placement(at: (0, 0))",
+      "  place PlacementSet(at: (0, 0))",
       "}",
       "svg Caller(layout: L, layers: [caller], margin: 0)"
     ].join("\n");
@@ -491,12 +496,13 @@ describe("#1619 Slice B Module instance layer inheritance", () => {
       "nui 1",
       "import \"./pattern.nui\" as p",
       "layer seam",
-      "group Placement {",
+      "namespace Placement {",
       "  instance Use in seam = p::Pattern()",
       "  line CallerLocal in seam = segment(start: (20, 0), end: (30, 0))",
       "}",
+      "group PlacementSet = Placement::*",
       "layout L {",
-      "  place Placement(at: (0, 0))",
+      "  place PlacementSet(at: (0, 0))",
       "}",
       "svg CallerSeam(layout: L, layers: [seam], margin: 0)"
     ].join("\n");
@@ -575,11 +581,12 @@ describe("#1619 Slice B Module instance layer inheritance", () => {
     const source = [
       "nui 1",
       "layer seam",
-      "group Placement {",
+      "namespace Placement {",
       "  line Body in seam = segment(start: (0, 0), end: (10, 0))",
       "}",
+      "group PlacementSet = Placement::*",
       "layout L {",
-      "  place Placement(at: (0, 0))",
+      "  place PlacementSet(at: (0, 0))",
       "}",
       "svg Seam(layout: L, layers: [seam], margin: 0)"
     ];
