@@ -27,6 +27,6 @@ export * from "./document/statementCommentMerge";
 export * from "./document/typedRenameAnalysis";
 export * from "./document/typedRenameSplice";
 
-export { knotIdsForRevision } from "./document/bezierKnotReconciliation";
+export { knotIdsForRevision, untouchedBezierKnotIdsForCandidate } from "./document/bezierKnotReconciliation";
 
 export { compileSourceSemanticRenameCandidate as compileSameGraphSourceCandidate } from "./document/sourceSemanticRenameCandidate";
