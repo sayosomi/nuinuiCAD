@@ -444,6 +444,10 @@ export const createModuleSemanticRangeIndex = (compiled: CompiledDslDocument): M
     if (declaration) declarations.set(moduleSemanticTargetKey(target), token);
   };
   const addSourceTarget = (statementIndex: number, target: ModuleSourceTarget | ModuleRecordSourceTarget | null, span: DslSpan | null | undefined) => {
+    // An inline point expression can materialize a private geometry value,
+    // which does not introduce an authored declaration. Its operand sites
+    // are indexed separately by the canonical geometry-value traversal.
+    if (target?.kind === "geometryValue" && analysis.geometryValuesByStatementId.get(target.statementId)?.inlinePointOffset) return;
     if (target?.kind === "recordCollectionIndex") {
       addSourceTarget(statementIndex, target.collectionTarget, target.nameSpan);
       return;

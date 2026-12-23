@@ -1,3 +1,4 @@
+import { semanticRenameOccurrencesRemainStable } from "./semanticRenameOccurrenceProof";
 import { sourceDeclarationsInNamespace } from "../dsl/sourceLexicalNamespaceIndex";
 import { documentRecordTypeIdentity, readableRecordFields } from "../dsl/recordSemanticAnalysis";
 import type { CompiledDslDocument } from "../dsl/dslDocument";
@@ -696,18 +697,11 @@ export const analyzeModuleSemanticRename = (
   ) {
     return { verdict: "rejected", reason: "capture" };
   }
-  if (replacements.every(entry => entry.newName === newName)) {
-    const candidate = canonicalModuleOccurrences(after, target);
-    if (!candidate || candidate.tokens.length !== replacements.length) return { verdict: "rejected", reason: "capture" };
-    const actual = new Set(candidate.tokens.map(({ from, to }) => `${from}:${to}`));
-    let shift = 0;
-    for (const entry of replacements) {
-      const range = entry.physicalSpan!.segments[0]!;
-      const from = range.from + shift;
-      shift += entry.newName.length - (range.to - range.from);
-      if (!actual.delete(`${from}:${from + entry.newName.length}`)) return { verdict: "rejected", reason: "capture" };
-    }
-    if (actual.size) return { verdict: "rejected", reason: "capture" };
+  const exactEdits = replacements.map(entry => ({
+    ...entry.physicalSpan!.segments[0]!, expectedText: entry.oldName, newText: entry.newName
+  }));
+  if (!semanticRenameOccurrencesRemainStable(compiled, after, exactEdits)) {
+    return { verdict: "rejected", reason: "capture" };
   }
   if (group) {
     const candidateGroup = directSavedModuleGroup(after, target);
@@ -715,14 +709,7 @@ export const analyzeModuleSemanticRename = (
     if (!after.document || !candidateGroup || candidateGroup.ownerId !== group.ownerId ||
         candidateGroup.declaration.name !== newName || candidateGroup.dependencyFingerprints !== group.dependencyFingerprints ||
         !canonical || canonical.tokens.length !== replacements.length) return { verdict: "rejected", reason: "capture" };
-    const actual = new Set(canonical.tokens.map(({ from, to }) => `${from}:${to}`));
-    let shift = 0;
-    for (const entry of replacements) {
-      const range = entry.physicalSpan!.segments[0]!;
-      const from = range.from + shift;
-      shift += entry.newName.length - (range.to - range.from);
-      if (!actual.delete(`${from}:${from + entry.newName.length}`)) return { verdict: "rejected", reason: "capture" };
-    }
+
   }
   return { verdict: "ok", target, oldName, newName, entries };
 };
@@ -899,7 +886,10 @@ export const analyzeRecordSemanticRename = (
     !afterRecords ||
     !targetStillNamed ||
     recordSemanticStableFingerprint(after) !== recordSemanticStableFingerprint(compiled) ||
-    moduleSemanticStableFingerprint(after) !== moduleSemanticStableFingerprint(compiled)
+    moduleSemanticStableFingerprint(after) !== moduleSemanticStableFingerprint(compiled) ||
+    !semanticRenameOccurrencesRemainStable(compiled, after, ordered.map(entry => ({
+      ...entry.physicalSpan!.segments[0]!, expectedText: entry.oldName, newText: entry.newName
+    })))
   ) return { verdict: "rejected", reason: "capture" };
   return { verdict: "ok", target, oldName, newName, entries: ordered };
 };

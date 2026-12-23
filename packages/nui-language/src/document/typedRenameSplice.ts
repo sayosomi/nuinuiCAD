@@ -2,14 +2,11 @@
 // physical `LineSplice`s, ready for `commitLineSplicePatch`. Pure - never
 // re-runs typed rename safety analysis, never re-resolves any binding.
 //
-// `parseDslSnapshot` is called exactly once (not per entry) purely to obtain
-// the logical->physical projection table (`physicalSpanForLogicalRange` is
-// "the only bridge from parser logical offsets to editor physical offsets",
-// per its own doc comment in logicalStatementSourceMap.ts) - this is
-// necessary plumbing to locate already-analysis-approved spans in real
-// source text, not a re-verification of rename safety.
-import { sourceInterpretationFor, type CompiledDslDocument } from "../dsl/dslDocument";
-import { parseDslSnapshot } from "../dsl/dslParser";
+// The exact current compiler already owns the logical/physical projections,
+// including projected declarations inside direct export entries. Re-parsing
+// would lose that projection and permit disagreement with the analyzed source.
+import type { CompiledDslDocument } from "../dsl/dslDocument";
+import { authoredLogicalStatementIndexForRange } from "../dsl/sourceOwnership";
 import type { DslSpan } from "../dsl/dslTypes";
 import { physicalSpanForLogicalRange } from "../dsl/logicalStatementSourceMap";
 import type { DslPhysicalSpan } from "../dsl/logicalStatementSourceMap";
@@ -166,24 +163,30 @@ export const projectTypedRenameEdits = (
   if (entries.length === 0) return { ok: true, edits: [] };
 
   const normalizedSource = sourceText.replace(/\r\n/g, "\n");
-  const interpretation = sourceInterpretationFor(compiled);
-  const parsed = parseDslSnapshot({ normalizedSource, sourceRevision: compiled.spans.sourceMap.sourceRevision },
-    interpretation.stagedRootScalarReferenceRoles, interpretation.namespaceTransition);
-  const sourceMap = parsed.sourceMap;
+  const sourceMap = compiled.spans.sourceMap;
+  if (sourceMap.source !== normalizedSource) return { ok: false, reason: "rename source is stale" };
   const edits: ExactRenameEdit[] = [];
   for (const entry of entries) {
     const statement = compiled.statements[entry.statementIndex];
     if (!statement) return { ok: false, reason: `statementIndex ${entry.statementIndex} is out of range` };
-    const logical = sourceMap.statements.find(
-      (candidate) =>
-        candidate.range.from === statement.documentRange.from && candidate.range.to === statement.documentRange.to
-    );
-    if (!logical) return { ok: false, reason: `no logical statement projection for statementIndex ${entry.statementIndex}` };
+    const logical = compiled.spans.logicalStatementByRangeFrom.get(statement.documentRange.from);
+    if (!logical || logical.range.to !== statement.documentRange.to)
+      return { ok: false, reason: `no logical statement projection for statementIndex ${entry.statementIndex}` };
     const physical = entry.physicalSpan ?? physicalSpanForLogicalRange(sourceMap, logical, entry.span);
-    if (!physical || physical.segments.length !== 1) {
-      return { ok: false, reason: `non-contiguous physical projection for "${entry.oldName}"` };
+    if (!physical || physical.segments.length !== 1 || physical.sourceRevision !== sourceMap.sourceRevision) {
+      return { ok: false, reason: `non-contiguous or stale physical projection for "${entry.oldName}"` };
     }
     const { from, to } = physical.segments[0];
+    // A separately proved semantic token can have several equivalent parser
+    // projections, but none may escape its actual authored statement.
+    if (entry.physicalSpan) {
+      const owner = authoredLogicalStatementIndexForRange({ normalizedSource, sourceRevision: sourceMap.sourceRevision }, compiled, {from,to});
+      const envelope = owner === null ? undefined : compiled.statements[owner];
+      if (!envelope || envelope.documentRange.from !== statement.documentRange.from ||
+          envelope.documentRange.to !== statement.documentRange.to) {
+        return { ok: false, reason: "rename token is outside its proved authored statement" };
+      }
+    }
     if (normalizedSource.slice(from, to) !== entry.oldName) {
       return { ok: false, reason: `projected span for "${entry.oldName}" does not match the live source text` };
     }

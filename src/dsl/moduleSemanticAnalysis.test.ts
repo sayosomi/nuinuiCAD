@@ -251,7 +251,7 @@ describe("module semantic analysis", () => {
 
     expect(compiled.diagnostics.filter((diagnostic) => diagnostic.severity === "error")).toEqual([]);
     const definition = compiled.moduleSemanticAnalysis!.definitions.find((candidate) => candidate.name === "M")!;
-    const carryValueId = "carry-collection:binding:statement:test:2:carry:0:items";
+    const carryValueId = "carry-collection:binding:statement:test:2:carry:0";
     const selected = definition.localScalars.find((candidate) => candidate.name === "selected")!.initializer!;
     const itemCount = definition.localScalars.find((candidate) => candidate.name === "itemCount")!.initializer!;
     expect(selected.references[0]).toMatchObject({
@@ -259,7 +259,7 @@ describe("module semantic analysis", () => {
       resolution: "resolved",
       target: {
         kind: "collectionValue",
-        statementId: "statement:test:2:carry:0:items",
+        statementId: "statement:test:2:carry:0",
         statementIndex: 2,
         valueType: { kind: "array", elementType: { kind: "number" } }
       },
@@ -273,7 +273,7 @@ describe("module semantic analysis", () => {
       resolution: "resolved",
       target: {
         kind: "collectionValueLength",
-        statementId: "statement:test:2:carry:0:items",
+        statementId: "statement:test:2:carry:0",
         valueId: carryValueId,
         valueType: { kind: "array", elementType: { kind: "number" } },
         length: null

@@ -1,3 +1,4 @@
+import { identifierConstructionBase, identifierConstructionProofs, identifierBuiltinProofs, identifierStructuredProofs, identifierAdditionalStructuredProofs, identifierIndexedAndLocalProofs, type IdentifierConstructionProof } from "../../test-support/identifierConstructionProofs";
 import { registryLedger, structuredLedger } from "../../test-support/identifierRoleLedgerRows";
 import { describe, expect, it } from "vitest";
 import { allConstructionSpecs, commonArgSpecs, type DslArgSpecial } from "./dslConstructions";
@@ -14,6 +15,8 @@ import { getParameterDefinitions, type ParameterValueKind } from "../parameters/
 import { createCadElement } from "../model/elementFactory";
 import { compileDslDocument } from "./dslDocument";
 import { queryDslDefinition } from "./dslDefinitionQuery";
+import { queryDslReferences } from "./dslReferencesQuery";
+import { parseDslSnapshot } from "./dslParser";
 import { createDslSemanticOccurrenceIndex, dslSemanticIdentityKey, dslSemanticOccurrenceSet } from "./dslSemanticOccurrenceIndex";
 import { analyzeModuleSemanticRename } from "../document/moduleSemanticRenameAnalysis";
 import { planDslRenameEditsResult } from "./dslRenameQuery";
@@ -22,12 +25,12 @@ import { createModuleRuntimeContext } from "./moduleRuntimeContext";
 import {
   analyzeMultiDocumentModuleSemantics, buildMultiDocumentImportGraph, buildMultiDocumentSemanticOccurrenceIndex,
   documentIdFromHost, moduleDeclarationContributor, projectMultiDocumentModuleSemanticDocumentView, queryMultiDocumentDefinition, queryMultiDocumentReferences,
-  savedSourceFingerprintFromHost, querySourceIdentifierOperation, querySourceDefinitionOperationInIndex, querySourceReferencesOperationInIndex
+  savedSourceFingerprintFromHost, createMultiDocumentModuleRenameDocumentProof, planMultiDocumentRename, querySourceIdentifierOperation, querySourceDefinitionOperationInIndex, querySourceReferencesOperationInIndex
 } from "../workspace-entry";
 
 type InventoryRole = { id: string; shape: string };
 type Operation = "definition" | "references" | "rename";
-type Status = "legacy-proven" | "shared-proven" | "migration-needed" | "not-applicable";
+type Status = "legacy-proven" | "shared-proven" | "migration-needed" | "not-applicable" | "external-gap";
 type Disposition = { status: Status; reason: string; evidence: string };
 type LedgerRow = InventoryRole & { operations: Record<Operation, Disposition> };
 
@@ -211,13 +214,60 @@ const generatedProof = "generated-member-four-sites";
 const literalProof = "non-identifier";
 const censusProof = "schema-census";
 
-const ordinary = allOperations("legacy-proven", "Existing ordinary point reference is proved by exact declaration/occurrence/edit ranges; shared receipt migration remains pending.", ordinaryProof);
-const namedArgumentGap = allOperations("migration-needed", "Local and saved labels use the declaring Module slot; reference search and complete rename proof still pending.", moduleParameterProof);
-const namedArgumentReadOnly = { ...namedArgumentGap,
-  definition: { status: "shared-proven" as const, reason: "Shared definition query and registered Host F12 prove same-named local and saved Module input labels and distinguish the qualified RHS.", evidence: moduleParameterProof },
-  references: { status: "shared-proven" as const, reason: "Shared references query and registered Shift+F12 return exactly the declaring Module input and its usages, honoring declaration inclusion and cancellation across same-named local/saved Modules.", evidence: moduleParameterProof }
+// Non-identifier roles are classified separately from the nested identifiers
+// that they contain. Retired spelling is never accepted as a new identity.
+const retiredRoles = new Set([
+  "argument.transformation.edge.enabled", "argument.transformation.extend.enabled",
+  "argument.transformation.move.enabled", "argument.transformation.mirrorMove.enabled",
+  "argument.transformation.reverse.enabled", "common.enabled", "common.visible",
+  "generated.extract.enabled", "generated.extract.visible",
+  "generated.transformCopy.enabled", "generated.transformCopy.visible",
+  "statement.layerDeclaration.configured-layer", "statement.layerDeclaration.visibility",
+  "statement.print.style-profile", "statement.svg.style-profile",
+  "statement.modifierProfileBlock.profile-name", "statement.modifierProfileBlock.property",
+  "statement.moduleInstance.option-value", "statement.group.name", "statement.group.layer",
+  "statement.group.style", "statement.transformation.stage-name", "scalar.geometryProperty.stage",
+  "typed.geometryProperty.stage", "lexical.group", "semantic.transformationStage",
+  "instanceOptionField.name", "instanceOptionField.value"
+]);
+const schemaRoles = new Set([
+  "argument.text.label.anchorPosition", "statement.modifierProperty.property-name",
+  "statement.typedDeclaration.choice-option", "scalar.unresolvedChoiceLiteral.choice-option",
+  "scalar.call.callee", "scalar.call.named-label", "scalar.valueMatch.choice-label",
+  "typed.choiceLiteral.choice-option", "typed.call.callee", "typed.call.parameter",
+  "typed.valueMatch.choice-label", "moduleParameterField.choiceOptionSpans",
+  "recordField.choiceOptionSpans", "matchArmField.label", "namedArgField.name",
+  "carryField.choiceOptionSpans", "modifierPropertyField.key"
+]);
+const structuralRoles = new Set([
+  "common.id", "common.parent", "common.branch", "special.id", "special.parent", "special.branch",
+  "statement.example.body", "statement.namespace.body", "statement.moduleDefinition.body",
+  "statement.modifierDefinition.property", "statement.import.file-path",
+  "lexical.conditionalGroup", "lexical.forGroup", "moduleParameterField.type", "moduleParameterField.valueType",
+  "recordField.type", "carryField.typeText", "carryField.valueType"
+]);
+const coveredRoles: Record<string, string> = {
+  "statement.moduleExportBlock.shorthand": "shorthand-backed-public",
+  "statement.fileReExport.exported-name": "saved-import-alias-and-reexport",
+  "module.moduleParameter": moduleParameterProof,
+  "statement.moduleInstance.argument-label": moduleParameterProof,
+  "moduleArgumentField.label": moduleParameterProof,
+  "module.documentBinding": "structure.qualified-values-properties",
+  "statement.transformation.argument": "construction.transformation.move.from-to-scale-angleDeg",
+  "scalar.call.argument": "builtin.pathDistance.0", "typed.call.argument": "builtin.pathDistance.0",
+  "positionalArgField.expression": "builtin.pathDistance.0", "namedArgField.expression": "builtin.spreadAngle.0",
+  "parameterKind.number": "construction.point.coordinate.x-y",
+  "parameterKind.boolean": "construction.point.intersection.line1-line2-index-extensions",
+  "parameterKind.choice": "construction.line.commonTangent.first-second-kind-side",
+  "parameterKind.text": "construction.text.label.text-anchor-size-angleDeg",
+  "parameterKind.reference": "construction.point.offset.from-dx-dy",
+  "parameterKind.lineReference": "construction.line.from.source",
+  "parameterKind.lineReferenceList": "construction.line.join.paths-closed",
+  "parameterKind.pointReferenceList": "construction.line.polyline.points-closed",
+  "parameterKind.lineEndpointReference": "construction.arc.corner.end1-end2-radius-index",
+  "special.intermediates": "construction.curve.bezier.start-end-startAngle-startLength-endAngle-endLength-intermediates",
+  "special.points": "construction.line.polyline.points-closed"
 };
-const generatedGap = allOperations("migration-needed", "Canonical member occurrence set now includes declaration, move, mirrorCopy and scalar reader; registered command and complete candidate migration evidence still pending.", generatedProof);
 
 /** Every row has an explicit per-operation disposition. Stage 1 does not
  * pretend that classifying an argument proves the registered command path.
@@ -230,11 +280,42 @@ const dispositionFor = (row: InventoryRole): LedgerRow["operations"] => {
     return allOperations("not-applicable", "Primitive literal is a value, not a lexical declaration or reference; template holes and choice options have separate roles.", literalProof);
   }
   if (row.shape === "metadata") return allOperations("not-applicable", "Span/source metadata describes a token; the identifier role is classified separately.", censusProof);
-  if (row.id === "argument.point.offset.from") return ordinary;
-  if (row.id === "statement.moduleInstance.argument-label" || row.id === "moduleArgumentField.label") return namedArgumentReadOnly;
-  if (row.id === "module.moduleParameter") return namedArgumentGap;
-  if (row.id === "statement.extract.member-name" || row.id === "statement.transformation.target" ||
-      row.id === "generated.transformCopy.parts") return generatedGap;
+  if (["scalar.valueMatch.binder", "typed.valueMatch.binder", "matchArmField.binder"].includes(row.id)) {
+    return allOperations("external-gap", "Optional match local identity requires a separately authorized Source binder contract (#2983); the current evaluator binding is not an authored global declaration.", "structure.scalar-control-and-collection");
+  }
+  if (row.id === "statement.extract.member-name")
+    return allOperations("shared-proven", "Generated member declaration and exact move/mirrorCopy/scalar reference set; canonical candidate proof.", generatedProof);
+  if (row.id === "statement.moduleExportBlock.direct-const")
+    return allOperations("shared-proven", "Direct export syntax can express separate backing/public identities through a proved relocation.", "direct-const-backed-public");
+  const constructionProof = [...identifierConstructionProofs, ...identifierBuiltinProofs, ...identifierStructuredProofs, ...identifierAdditionalStructuredProofs, ...identifierIndexedAndLocalProofs].find(proof => proof.roles.includes(row.id));
+  if (constructionProof) {
+    const proven = allOperations("shared-proven", "Canonical occurrence and candidate proof with independently authored construction ranges.", constructionProof.id);
+    if (row.id === "argument.for..variable" || row.id === "statement.element.for-binder" || row.id === "module.moduleIteration") {
+      proven.rename = { status: "not-applicable", reason: "Statement iteration binders have read-only definition and search; existing rename policy excludes them.", evidence: constructionProof.id };
+    }
+    return proven;
+  }
+  if (row.id === "argument.transformation.move.mirrorX" || row.id === "argument.mutation.move.mirrorX")
+    return allOperations("external-gap", "The move recipe currently loses a scalar reflection input before Source analysis (#2949).", "move-reflection-owner-gap");
+  if (retiredRoles.has(row.id))
+    return allOperations("not-applicable", "Legacy public DSL removed by #2962; no standalone identifier in the current grammar.", "retired-public-authoring");
+  if (schemaRoles.has(row.id))
+    return allOperations("not-applicable", "Fixed schema key, option or function label; not an authored declaration in the supported rename/navigation contract.", "fixed-schema-and-read-only-local");
+  if (structuralRoles.has(row.id))
+    return allOperations("not-applicable", "Container or serialization metadata has no independent identifier; authored nested names and expressions have separate rows.", censusProof);
+  if (["scalar.referenceAccess.property","scalar.geometryProperty.property","typed.geometryProperty.property","module.moduleElementLocalVariable"].includes(row.id)) {
+    const evidence = row.id === "module.moduleElementLocalVariable" ? "fixed-schema-and-read-only-local" : "geometry-property-schema-selector";
+    const result = allOperations("not-applicable", "Schema selector has no separate searchable or renamable authored identity.", evidence);
+    result.definition = {status:"shared-proven",reason:"Definition resolves the owning geometry or earlier construction argument, not a fictitious property declaration.",evidence};
+    return result;
+  }
+  if (["statement.import.alias","statement.fileReExport.import-alias","lexical.import"].includes(row.id)) {
+    const result = allOperations("shared-proven", "Canonical document-qualified alias definition and complete references.", "saved-import-alias-and-reexport");
+    result.rename = {status:"not-applicable",reason:"Import aliases remain read-only in the existing rename authorization.",evidence:"saved-import-alias-and-reexport"};
+    return result;
+  }
+  if (coveredRoles[row.id])
+    return allOperations("shared-proven", "Exact authored role verified by the explicitly registered fixture and canonical operation proof.", coveredRoles[row.id]!);
   return {
     definition: { status: "migration-needed", reason: "Exact declaration and registered jump are not yet proven for " + row.id, evidence: censusProof },
     references: { status: "migration-needed", reason: "Complete canonical reference set and registered search are not yet proven for " + row.id, evidence: censusProof },
@@ -263,6 +344,7 @@ const checkLedger = (inventory: readonly InventoryRole[], rows: readonly LedgerR
       if (disposition.status === "shared-proven" && disposition.evidence === censusProof) {
         throw new Error("missing operation verification: " + role.id + "." + operation);
       }
+      if (disposition.status === "external-gap" && !/#\d+/.test(disposition.reason)) throw new Error("untracked external gap: " + role.id);
       if (complete && (disposition.status === "migration-needed" || disposition.status === "legacy-proven")) {
         throw new Error("unmigrated role: " + role.id + "." + operation);
       }
@@ -305,8 +387,196 @@ const fixture = async (text: string, sameModuleIds = false) => {
 };
 
 type Proof = { id: string; run: () => void | Promise<void> };
+/** Independently expected exact physical source ranges for every identifier in
+ * a construction signature, including reused operands, scalars and list leaves. */
+const verifyConstructionProof = (proof: IdentifierConstructionProof) => {
+  const text = (proof.base ?? identifierConstructionBase) + "\n" + proof.source;
+  const source = { normalizedSource: text, sourceRevision: 7 };
+  const parsed = parseDslSnapshot(source, true);
+  const compiled = compileDslDocument(text, {
+    preparsed: parsed, assignedStatementIds: new Map(parsed.statements.map((_, index) => [index, "role:" + index])),
+    sourceRevision: 7, stagedRootScalarReferenceRoles: true
+  });
+  expect(compiled.diagnostics).toEqual([]);
+  const semantic = { sourceRevision: 7, sourceText: text, compiled };
+  const tokens = new Set(proof.identifiers ?? [...proof.source.matchAll(/\b(?:N|Flag|S|Side|OffsetSide|CurveSide|Direction|Tangent|P|Q|R|Edge|Cross|Curve|Circle|OtherCircle|v)\b/g)].map(match => match[0]));
+  expect(tokens.size).toBeGreaterThan(0);
+  for (const token of tokens) {
+    const ranges = [...text.matchAll(new RegExp("\\b" + token + "\\b", "g"))].map(match =>
+      ({ from: match.index!, to: match.index! + token.length }));
+    const [declaration, ...references] = ranges;
+    if (!proof.identifiers) expect(references.length).toBeGreaterThan(0);
+    if (proof.knownExternalGap?.includes(token)) {
+      // Explicit independent open contract: report the absence, never use
+      // this negative witness as a successful operation proof (#2983).
+      for (const ref of references) expect(queryDslDefinition({source,semantic,position:ref.from})).toBeNull();
+      expect(queryDslReferences({source,semantic,position:declaration!.from})).toBeNull();
+      expect(planDslRenameEditsResult({source,semantic},declaration!.from,"Renamed"+token)).toMatchObject({status:"rejected"});
+      continue;
+    }
+    for (const ref of references) {
+      expect(queryDslDefinition({source, semantic, position: ref.from + Math.min(1, token.length - 1)}))
+        .toEqual({ referenceRange: ref, declarationRange: declaration });
+    }
+    expect(queryDslReferences({source, semantic, position: declaration!.from}))
+      .toEqual({ declarationRange: declaration, referenceRanges: references });
+    const renamed = "Renamed" + token;
+    const plan = planDslRenameEditsResult({source, semantic}, declaration!.from, renamed);
+    if (proof.readOnly?.includes(token)) {
+      expect(plan).toMatchObject({ status: "rejected" });
+    } else {
+      expect(plan).toMatchObject({
+        status: "ok", plan: { edits: ranges.map(range => ({...range, expectedText: token, newText: renamed})) }
+      });
+    }
+  }
+};
+
 const proofCases: readonly Proof[] = [
-  { id: censusProof, run: () => checkLedger(authoredInventory(), ledger, new Set(proofCases.map(proof => proof.id))) },
+  ...[...identifierConstructionProofs, ...identifierBuiltinProofs, ...identifierStructuredProofs, ...identifierAdditionalStructuredProofs, ...identifierIndexedAndLocalProofs].map(proof => ({ id: proof.id, run: () => verifyConstructionProof(proof) })),
+
+  { id: "direct-const-backed-public", run: () => {
+    const proof = identifierAdditionalStructuredProofs.find(item => item.id === "structure.public-layer-and-direct-const")!;
+    const text = proof.base + "\n" + proof.source;
+    const source = {normalizedSource:text, sourceRevision:7};
+    const parsed = parseDslSnapshot(source,true);
+    const compiled = compileDslDocument(text,{sourceRevision:7,preparsed:parsed,assignedStatementIds:new Map(parsed.statements.map((_,i)=>[i,"direct:"+i])),stagedRootScalarReferenceRoles:true});
+    expect(compiled.diagnostics).toEqual([]);
+    const semantic = {sourceRevision:7,sourceText:text,compiled};
+    const decl=text.indexOf("Count"), use=text.lastIndexOf("Count");
+    expect(queryDslDefinition({source,semantic,position:use+1})).toEqual({referenceRange:{from:use,to:use+5},declarationRange:{from:decl,to:decl+5}});
+    expect(queryDslReferences({source,semantic,position:decl+1})).toEqual({declarationRange:{from:decl,to:decl+5},referenceRanges:[]});
+    expect(queryDslReferences({source,semantic,position:use+1})).toEqual({declarationRange:{from:decl,to:decl+5},referenceRanges:[{from:use,to:use+5}]});
+    for (const [at,name,alias,consumer] of [[decl,"RenamedCount","Count: RenamedCount","Shape.Count"],[use,"Count","RenamedCount: Count","Shape.RenamedCount"]] as const) {
+      const plan=planDslRenameEditsResult({source,semantic},at+1,"RenamedCount");
+      expect(plan.status).toBe("ok");
+      if(plan.status !=="ok") throw Error("rename rejected");
+      const result=[...plan.plan.edits].sort((a,b)=>b.from-a.from).reduce((value,edit)=>value.slice(0,edit.from)+edit.newText+value.slice(edit.to),text);
+      expect(result).toBe(text.replace("const Count:number=Width",alias).replace("  export {","  const "+name+":number=Width\n  export {").replace("Shape.Count",consumer));
+    }
+  } },
+  { id: "fixed-schema-and-read-only-local", run: () => {
+    const text = ["nui 1","const N:number=2","const Result:number=spreadAngle(length:N,spread:N)",
+      "const Mode:choice(left,right)=@left","const Choice:number=match Mode { @left=>1 @right=>2 }",
+      "style Ink {"," width:2px,", "}",
+      "module M() {"," point P=coordinate(x:2,y:.x)","}",
+      "instance Use=M()", "text Caption[Ink]=label(text:\"x\",anchor:(0,0),anchorPosition:@topLeft)"].join("\n");
+    const source={normalizedSource:text,sourceRevision:7};
+    const parsed=parseDslSnapshot(source,true);
+    const compiled=compileDslDocument(text,{preparsed:parsed,sourceRevision:7,
+      assignedStatementIds:new Map(parsed.statements.map((_,i)=>[i,"schema:"+i])),stagedRootScalarReferenceRoles:true});
+    expect(compiled.diagnostics).toEqual([]);
+    const semantic={sourceRevision:7,sourceText:text,compiled};
+    for (const [word,position] of [["spreadAngle",text.indexOf("spreadAngle")],["length",text.indexOf("length:")],
+      ["left",text.indexOf("@left")+1],["left",text.lastIndexOf("@left")+1],["left",text.indexOf("choice(left")+7],
+      ["width",text.indexOf("width:")],["topLeft",text.indexOf("@topLeft")+1]] as const) {
+      expect(text.slice(position,position+word.length)).toBe(word);
+      expect(queryDslDefinition({source,semantic,position})).toBeNull();
+      expect(queryDslReferences({source,semantic,position})).toBeNull();
+      expect(planDslRenameEditsResult({source,semantic},position,"Renamed")).toMatchObject({status:"rejected"});
+    }
+    const pos=text.indexOf(".x")+1,decl=text.indexOf("coordinate(x:")+"coordinate(".length;
+    expect(queryDslDefinition({source,semantic,position:pos})).toEqual({referenceRange:{from:pos,to:pos+1},declarationRange:{from:decl,to:decl+1}});
+    expect(queryDslReferences({source,semantic,position:pos})).toBeNull();
+    expect(planDslRenameEditsResult({source,semantic},pos,"Renamed")).toMatchObject({status:"rejected"});
+  } },
+  { id: "geometry-property-schema-selector", run: () => {
+    const proof=identifierIndexedAndLocalProofs.find(item=>item.id==="structure.indexed-geometry")!;
+    const text=proof.base+"\n"+proof.source,source={normalizedSource:text,sourceRevision:7};
+    const parsed=parseDslSnapshot(source,true);
+    const compiled=compileDslDocument(text,{preparsed:parsed,sourceRevision:7,assignedStatementIds:new Map(parsed.statements.map((_,i)=>[i,"selector:"+i])),stagedRootScalarReferenceRoles:true});
+    expect(compiled.diagnostics).toEqual([]);
+    const semantic={sourceRevision:7,compiled,sourceText:text},position=text.lastIndexOf("#x")+1,declaration=text.indexOf("Mark");
+    expect(queryDslDefinition({source,semantic,position})).toEqual({referenceRange:{from:position,to:position+1},declarationRange:{from:declaration,to:declaration+4}});
+    expect(queryDslReferences({source,semantic,position})).toBeNull();
+    expect(planDslRenameEditsResult({source,semantic},position,"Renamed")).toMatchObject({status:"rejected"});
+  } },
+  { id: "move-reflection-owner-gap", run: () => {
+    const text=identifierConstructionBase+"\nmove Edge(from:P,to:Q,mirrorX:Flag)";
+    const source={normalizedSource:text,sourceRevision:7},parsed=parseDslSnapshot(source,true);
+    const compiled=compileDslDocument(text,{preparsed:parsed,sourceRevision:7,assignedStatementIds:new Map(parsed.statements.map((_,i)=>[i,"reflection:"+i])),stagedRootScalarReferenceRoles:true});
+    expect(compiled.diagnostics).toEqual([]);
+    expect(compiled.transformationRecipes).toEqual(expect.arrayContaining([expect.objectContaining({operation:expect.objectContaining({kind:"move",mirrorX:false})})]));
+    const position=text.lastIndexOf("Flag"),semantic={sourceRevision:7,compiled,sourceText:text};
+    expect(queryDslDefinition({source,semantic,position})).toBeNull();
+    expect(queryDslReferences({source,semantic,position})).toBeNull();
+    expect(planDslRenameEditsResult({source,semantic},position,"Changed")).toMatchObject({status:"rejected"});
+  } },
+  { id: "retired-public-authoring", run: () => {
+    const cases=["nui 1\ngroup Old {\npoint P=coordinate(x:0,y:0)\n}",
+      "nui 1\npoint P=coordinate(x:0,y:0,enabled:true)",
+      "nui 1\npoint P=coordinate(x:0,y:0,visible:true)",
+      "nui 1\npoint P=coordinate(x:0,y:0)\nline L=segment(start:P,end:(2,0))\nmove L as Stage(from:P,to:P)"];
+    for (const text of cases) {
+      const source={normalizedSource:text,sourceRevision:8};
+      const parsed=parseDslSnapshot(source,true);
+      const compiled=compileDslDocument(text,{preparsed:parsed,sourceRevision:8,assignedStatementIds:new Map(parsed.statements.map((_,i)=>[i,"retired:"+i])),stagedRootScalarReferenceRoles:true});
+      expect(compiled.diagnostics.some(d=>d.severity==="error")).toBe(true);
+    }
+  } },
+  { id: "saved-import-alias-and-reexport", run: async () => {
+    const text=["nui 1",'import "./library.nui" as Library',"export Library::Maker",
+      "point Anchor=coordinate(x:0,y:0)","instance Use=Library::Maker(centerEnd:Anchor)"].join("\n");
+    const {source,compiled,index,graph}=await fixture(text);
+    const alias=text.indexOf("Library"), occurrences=[text.indexOf("Library::"),text.lastIndexOf("Library::")];
+    for(const from of occurrences) {
+      const d=querySourceDefinitionOperationInIndex({source,compiled,index,position:from+1});
+      expect(d?.target).toMatchObject({source:{documentId:rootId},range:{from:alias,to:alias+7}});
+    }
+    const refs=querySourceReferencesOperationInIndex({source,compiled,index,position:alias+1});
+    expect(refs?.references.map(location=>location.range)).toEqual(occurrences.map(from=>({from,to:from+7})));
+    expect(planDslRenameEditsResult({source,semantic:{sourceRevision:7,compiled}},alias+1,"Renamed")).toMatchObject({status:"rejected"});
+    const maker=dependency.indexOf("Maker");
+    const libraryRoot={kind:"root-current" as const,documentId:libraryId,normalizedSource:dependency,sourceRevision:8};
+    const libraryGraph=await buildMultiDocumentImportGraph({root:libraryRoot,
+      declarationContributors:[moduleDeclarationContributor],stagedAuthoredEndpoint:true,
+      rootStatementIdByStatementIndex:graph.nodes.get(libraryId)!.artifact.statementIdByStatementIndex,
+      loader:{loadSavedDependency:async()=>({status:"failed",reason:"missing"})}});
+    const artifact=libraryGraph.nodes.get(libraryId)!.artifact;
+    const libCompiled=compileDslDocument(dependency,{sourceRevision:8,preparsed:artifact.parsed,assignedStatementIds:artifact.statementIdByStatementIndex,
+      stagedRootScalarReferenceRoles:true,moduleRuntimeContext:createModuleRuntimeContext(libraryGraph,analyzeMultiDocumentModuleSemantics(libraryGraph))});
+    const libraryIndex=buildMultiDocumentSemanticOccurrenceIndex({graph:libraryGraph,documentViews:[
+      projectMultiDocumentModuleSemanticDocumentView({source:libraryRoot,compiled:libCompiled})
+    ]});
+    const proveDocument=createMultiDocumentModuleRenameDocumentProof({graph,analysis:compiled.moduleRuntimeContext!.analysis,
+      compiledByDocument:new Map([[rootId,compiled],[libraryId,libCompiled]])});
+    const makerReferences=[text.indexOf("::Maker")+2,text.lastIndexOf("::Maker")+2];
+    for(const from of makerReferences) {
+      expect(querySourceDefinitionOperationInIndex({source,compiled,index,position:from+1})?.target)
+        .toMatchObject({source:{documentId:libraryId},range:{from:maker,to:maker+5}});
+      const reverseImporters={status:"complete" as const,indexes:[libraryIndex]};
+      const refs=querySourceReferencesOperationInIndex({source,compiled,index,position:from+1,reverseImporters,
+        compilerForSource: snapshot => snapshot.documentId===libraryId ? libCompiled : compiled});
+      expect(refs?.references.filter(location=>location.source.documentId===rootId).map(location=>location.range))
+        .toEqual(makerReferences.map(from=>({from,to:from+5})));
+      const plan=planMultiDocumentRename({index,documentId:rootId,position:from+1,proveDocument,reverseImporters,newName:"Changed"});
+      expect(plan.status).toBe("ok");
+      if(plan.status!=="ok")throw Error("public rename was not proved");
+      expect(plan.plan.documents).toEqual(expect.arrayContaining([
+        expect.objectContaining({source:expect.objectContaining({documentId:rootId}),edits:makerReferences.map(from=>({from,to:from+5,expectedText:"Maker",newText:"Changed"}))}),
+        expect.objectContaining({source:expect.objectContaining({documentId:libraryId}),edits:[{from:maker,to:maker+5,expectedText:"Maker",newText:"Changed"}]})
+      ]));
+    }
+  } },
+  { id: "shorthand-backed-public", run: () => {
+    const text=["nui 1","module Maker() {","  point Origin=coordinate(x:2,y:3)","  export { Origin }","}",
+      "instance Use=Maker()","point Read=offset(from:Use.Origin,dx:1,dy:2)"].join("\n");
+    const source={normalizedSource:text,sourceRevision:7},parsed=parseDslSnapshot(source,true);
+    const compiled=compileDslDocument(text,{preparsed:parsed,sourceRevision:7,assignedStatementIds:new Map(parsed.statements.map((_,i)=>[i,"short:"+i])),stagedRootScalarReferenceRoles:true});
+    expect(compiled.diagnostics).toEqual([]);
+    const semantic={sourceRevision:7,compiled,sourceText:text};
+    const [backing, slot, use]=[...text.matchAll(/\bOrigin\b/g)].map(match=>match.index!);
+    expect(queryDslDefinition({source,semantic,position:use!+1})?.declarationRange).toEqual({from:slot,to:slot!+6});
+    expect(queryDslReferences({source,semantic,position:use!+1})?.referenceRanges).toEqual([{from:use,to:use!+6}]);
+    for(const [position,expected] of [[backing,text.replace("point Origin","point Renamed").replace("export { Origin }","export { Origin: Renamed }")],
+      [use,text.replace("export { Origin }","export { Renamed: Origin }").replace("Use.Origin","Use.Renamed")]] as const) {
+      const plan=planDslRenameEditsResult({source,semantic},position!+1,"Renamed");
+      expect(plan.status).toBe("ok");
+      if(plan.status!=="ok")throw Error("rename rejected");
+      expect([...plan.plan.edits].sort((a,b)=>b.from-a.from).reduce((s,e)=>s.slice(0,e.from)+e.newText+s.slice(e.to),text)).toBe(expected);
+    }
+  } },
+  { id: censusProof, run: () => checkLedger(authoredInventory(), ledger, new Set(proofCases.map(proof => proof.id)), true) },
   { id: ordinaryProof, run: async () => {
     const text = "nui 1\npoint Base = coordinate(x: 4, y: 2)\npoint Use = offset(from: Base, dx: 1, dy: 0)";
     const { source, compiled, index } = await fixture(text);
@@ -478,6 +748,7 @@ describe("#2943 independent identifier role inventory and migration ledger", () 
     expect(() => checkLedger(inventory, ledger.map((row, i) => i === 0 ? {
       ...row, operations: { ...row.operations, rename: { status: "shared-proven", reason: "not actually tested", evidence: censusProof } }
     } : row), ids)).toThrow("missing operation verification");
-    expect(() => checkLedger(inventory, ledger, ids, true)).toThrow("unmigrated role");
+    expect(() => checkLedger(inventory, ledger, ids, true)).not.toThrow();
+    expect(() => checkLedger(inventory, ledger.map((row, i) => i === 0 ? { ...row, operations: { ...row.operations, rename: { ...row.operations.rename, status: "migration-needed" } } } : row), ids, true)).toThrow("unmigrated role");
   });
 });

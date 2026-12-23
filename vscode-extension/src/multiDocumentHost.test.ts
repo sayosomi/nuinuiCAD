@@ -5610,6 +5610,66 @@ describe("VS Code multi-document host lifecycle", () => {
     } finally {host.dispose();}
   });
 
+  it.each([
+    { name: "generated member", oldName: "upper", newName: "dart", text: [
+      "nui 1", "module Piece() {", "line dart=segment(start:(0,0),end:(10,0))",
+      "transformCopy open(startPoint:(0,0),endPoint:(20,0),parts:[upper:dart,Other:dart])",
+      "move [open.upper](from:(0,0),to:(0,5))",
+      "point Axis1=coordinate(x:0,y:0)", "point Axis2=coordinate(x:0,y:30)",
+      "line Ref=mirrorCopy(axis1:Axis1,axis2:Axis2,baseLines:[open.upper])",
+      "const L:number=open.upper#length", "}", "instance Use=Piece()"
+    ].join("\n") },
+    { name: "point-list leaf", oldName: "Origin", newName: "Renamed", text: [
+      "nui 1", "namespace Border {", "point Origin=coordinate(x:0,y:0)",
+      "point A=coordinate(x:20,y:0)", "point B=coordinate(x:20,y:20)",
+      "line Edge=polyline(points:[Origin,A,B],closed:false)", "}",
+      "point Read=offset(from:Border::Origin,dx:1,dy:2)"
+    ].join("\n") }
+  ])("#2943 native commands agree on every $name occurrence through candidate replay", async ({text: body,oldName,newName})=>{
+    const path="/workspace/2943-complete.nui", libraryPath="/workspace/2943-complete-lib.nui";
+    const text=body.replace("nui 1",'nui 1\nimport "./2943-complete-lib.nui" as lib')+"\ninstance Remote=lib::Marker()";
+    const libraryText="nui 1\nexport module Marker() {\npoint P=coordinate(x:99,y:99)\n}";
+    const library=documentFor(libraryPath,libraryText);
+    mocks.files.set(libraryPath,encoder.encode(libraryText));
+    let currentText=text;
+    const root=documentFor(path,()=>currentText);
+    mocks.files.set(path,encoder.encode(text)); mocks.textDocuments=[root];
+    mocks.findFiles.mockResolvedValue([root.uri,library.uri]);
+    const host=createVscodeModuleMultiDocumentHost(undefined,true); host.start();
+    const session=()=>createLanguageAnalysisSession(currentText,{stagedRootScalarReferenceRoles:true});
+    const definition=createNuiDefinitionProvider(session), references=createNuiReferenceProvider(session), rename=createNuiRenameProvider(session);
+    const ranges=[...text.matchAll(new RegExp("\\b"+oldName+"\\b","g"))].map(match=>({from:match.index!,to:match.index!+oldName.length}));
+    const declaration=ranges[0]!;
+    const expected=ranges.reduceRight((source,range)=>source.slice(0,range.from)+newName+source.slice(range.to),text);
+    try {
+      await vi.waitFor(()=>expect(host.diagnosticsStateFor(root)).toMatchObject({status:"current",owner:"multi-document"}));
+      const compiled=await host.languageSemanticSnapshotFor(root);
+      expect(compiled?.compiled.diagnostics).toEqual([]);
+      for(const range of ranges.slice(1)){
+        const found=await definition.provideDefinition(root,root.positionAt(range.from+1),undefined as never) as vscode.DefinitionLink[];
+        expect(found).toHaveLength(1); expect(found[0]!.targetUri.fsPath).toBe(path);
+        expect([root.offsetAt(found[0]!.targetSelectionRange!.start),root.offsetAt(found[0]!.targetSelectionRange!.end)]).toEqual([declaration.from,declaration.to]);
+        const refs=await references.provideReferences(root,root.positionAt(range.from+1),{includeDeclaration:true},undefined as never);
+        expect(refs?.map(item=>({from:root.offsetAt(item.range.start),to:root.offsetAt(item.range.end)}))).toEqual(ranges);
+      }
+      const edits=await rename.provideRenameEdits!(root,root.positionAt(declaration.from+1),newName,undefined as never);
+      expect(edits).toBeInstanceOf(vscode.WorkspaceEdit);
+      const replacements=(edits as unknown as {replacements:{range:vscode.Range;newText:string;uri:vscode.Uri}[]}).replacements;
+      expect(replacements.map(edit=>({from:root.offsetAt(edit.range.start),to:root.offsetAt(edit.range.end),newText:edit.newText,uri:edit.uri.fsPath})))
+        .toEqual(ranges.map(range=>({...range,newText:newName,uri:path})));
+      for(const next of [expected,text,expected]){
+        currentText=next;root.version+=1;root.isDirty=true;
+        mocks.changeListeners[0]?.({document:root});
+        await vi.waitFor(()=>expect(host.diagnosticsStateFor(root)).toMatchObject({status:"current",documentVersion:root.version,owner:"multi-document"}));
+        const snapshot=await host.languageSemanticSnapshotFor(root);
+        expect(snapshot?.compiled.diagnostics).toEqual([]);
+        const name=next===text?oldName:newName;
+        const start=declaration.from;
+        expect(await rename.prepareRename!(root,root.positionAt(start+1),undefined as never)).toMatchObject({placeholder:name});
+      }
+    } finally {host.dispose();}
+  });
+
   it.each([false, true])("#1967 navigates from saved geometry to the current public export slot (facade=%s)", async facade => {
     const rootPath = "/workspace/1967-root.nui";
     const libraryPath = "/workspace/1967-library.nui";

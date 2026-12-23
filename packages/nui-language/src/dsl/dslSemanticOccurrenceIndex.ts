@@ -1,3 +1,5 @@
+import { moduleParameterByName } from "./geometryArraySemanticAnalysis";
+import { authoredRootStructuredPointListReferences } from "./dslAuthoredGeometrySemanticSites";
 import { numericConstructionInputBindingIdFor, isRootNumericConstructionInputBinding } from "./rootNumericConstructionInputs";
 import { sourcePlacementFor } from "./dslSourceOutputProducts";
 import { geometrySetPublicDrawableExport } from "./geometrySetRuntimeSelection";
@@ -70,7 +72,7 @@ import type { GeometryArrayValueSemantic } from "./geometryArraySemanticAnalysis
 import type { BindingAnalysis } from "../scalars/bindingAnalysis";
 import type { BindingId } from "../scalars/bindingCatalog";
 import type { ScalarExpressionAst } from "../scalars/expressionAst";
-import { isDslArrayValueType, isDslGeometryValueType, scalarExpressionTypeOfDslValueType } from "./dslValueTypes";
+import { dslRequiredValueTypeOf, isDslArrayValueType, isDslGeometryValueType, scalarExpressionTypeOfDslValueType, type DslValueType } from "./dslValueTypes";
 import { geometryPropertiesIn, referencesIn } from "../scalars/typedDependencyGraph";
 import { parsePropertyBindingOccurrenceKey } from "../scalars/propertyBindingCompiler";
 import type { CompiledNumericBinding } from "../scalars/numericBindingCompiler";
@@ -193,6 +195,14 @@ const declarationIdentity = (
   if (declaration.kind === "carry") return { kind: "typed", bindingId: bindingIdForStableStatementId(declaration.statementId) };
   if (declaration.kind === "recordDefinition") return { kind: "recordType", statementId: declaration.statementId };
   if (declaration.kind === "recordValue") return { kind: "recordValue", statementId: declaration.statementId };
+  if (declaration.kind === "typedDeclaration") {
+    const bindingId = bindingIdForStableStatementId(declaration.statementId);
+    const binding = compiled.bindingAnalysis?.catalog.bindingsById.get(bindingId);
+    const valueType = binding?.declaredType;
+    if (binding && (scalarExpressionTypeOfDslValueType(valueType) !== null ||
+        (isDslArrayValueType(valueType) && !isDslGeometryValueType(valueType.elementType))))
+      return { kind: "typed", bindingId };
+  }
   if (
     declaration.kind === "group" ||
     declaration.kind === "geometry" ||
@@ -832,12 +842,54 @@ const addRecordOccurrences = (compiled: CompiledDslDocument, add: AddOccurrence)
   const namespace = compiled.sourceLexicalNamespace;
   const records = namespace?.recordSemanticAnalysis;
   if (!namespace || !records) return;
+  const addNominalTypeReference = (statementIndex: number, reference: {
+    sourceName: string; span: {start:number;end:number}; typeIdentity: string | null
+  }) => {
+    if (!reference.typeIdentity) return;
+    const physical = physicalRange(compiled, statementIndex, reference.span);
+    if (!physical) return;
+    const text = compiled.spans.sourceMap.source;
+    const nameEnd = physical.from + reference.sourceName.length;
+    if (nameEnd > physical.to || text.slice(physical.from, nameEnd) !== reference.sourceName) return;
+    const parsed = parseDslSourceReferenceAt(text, physical.from, nameEnd, {rolePostfix:true});
+    if (parsed.kind !== "valid" || parsed.reference.pathText !== reference.sourceName ||
+        parsed.end !== nameEnd || parsed.reference.pathRange.end !== nameEnd) return;
+    // A nominal type name is the lexical path, not the surrounding optional
+    // or collection type syntax. The semantic record identity is authoritative.
+    const suffix = text.slice(parsed.end, physical.to);
+    if (suffix && !/^(?:\[\])?\??$/.test(suffix)) return;
+    const ranges = readDslReferencePathSegments(text, physical.from, parsed.end);
+    if (ranges.kind !== "valid") return;
+    const leaf = ranges.segments.at(-1);
+    if (!leaf) return;
+    if (ranges.segments.length > 1) addQualifiedPathOccurrences(compiled, add, statementIndex,
+      {start:reference.span.start,end:reference.span.start+parsed.end-physical.from}, null, true);
+    add("reference", leaf.start, leaf.end, recordTypeIdentityOccurrence(reference.typeIdentity));
+  };
+  const addNominalValueType = (statementIndex:number, span:{start:number;end:number}|null|undefined, type:DslValueType|null|undefined) => {
+    const required = dslRequiredValueTypeOf(type);
+    const member = isDslArrayValueType(required) ? dslRequiredValueTypeOf(required.elementType) : required;
+    if (span && member?.kind === "record" && member.identity)
+      addNominalTypeReference(statementIndex,{span,sourceName:member.name,typeIdentity:member.identity});
+  };
+  const collectionTypes = namespace.geometryArraySemanticAnalysis;
+  for (const value of collectionTypes?.genericValues ?? []) {
+    const statement = compiled.statements[value.statementIndex];
+    if (statement?.kind === "typedDeclaration")
+      addNominalValueType(value.statementIndex,statement.payloadSpans.type,value.declaredValueType);
+  }
+  for (const value of collectionTypes?.genericModuleParameters ?? []) {
+    const statement = compiled.statements[value.definitionStatementIndex];
+    if (statement?.kind === "moduleDefinition")
+      addNominalValueType(value.definitionStatementIndex,statement.parameters[value.parameterIndex]?.typeSpan,value.valueType);
+  }
   for (const definition of records.definitionsByStatementIndex.values()) {
     const statement = compiled.statements[definition.statementIndex];
     if (!statement) continue;
     if (statement.nameSpan) addPhysicalOccurrence(add, compiled, definition.statementIndex, statement.nameSpan, recordTypeIdentityOccurrence(definition.statementId), "declaration");
     for (const field of definition.fields) {
       addPhysicalOccurrence(add, compiled, definition.statementIndex, field.nameSpan, recordFieldIdentityOccurrence(field.identity), "declaration");
+      addNominalValueType(definition.statementIndex,field.typeSpan,field.type);
     }
     for (const field of definition.computedFields ?? []) {
       const source = field.source;
@@ -880,7 +932,7 @@ const addRecordOccurrences = (compiled: CompiledDslDocument, add: AddOccurrence)
     if (!statement) continue;
     if (statement.nameSpan && !value.inlineCollectionMember) addPhysicalOccurrence(add, compiled, value.statementIndex, statement.nameSpan, recordValueIdentityOccurrence(value.statementId), "declaration");
     if (value.typeReference.typeIdentity && !value.inlineCollectionMember) {
-      addPhysicalOccurrence(add, compiled, value.statementIndex, value.typeReference.span, recordTypeIdentityOccurrence(value.typeReference.typeIdentity), "reference");
+      addNominalTypeReference(value.statementIndex, value.typeReference);
     }
     if (value.constructor) addRecordConstructorOccurrences(compiled, add, value.statementIndex, value.constructor);
     if (value.valueExpression) addRootRecordValueExpressionOccurrences(compiled, add, value.statementIndex, value.valueExpression, value.typeIdentity);
@@ -893,7 +945,7 @@ const addRecordOccurrences = (compiled: CompiledDslDocument, add: AddOccurrence)
     if (parameter.typeReference.typeIdentity) {
       const statementIndex = statementIndexForId(compiled, parameter.definitionStatementId);
       if (statementIndex !== undefined) {
-        addPhysicalOccurrence(add, compiled, statementIndex, parameter.typeReference.span, recordTypeIdentityOccurrence(parameter.typeReference.typeIdentity), "reference");
+        addNominalTypeReference(statementIndex, parameter.typeReference);
       }
     }
   }
@@ -1539,29 +1591,44 @@ const addGeometryArrayConsumerOccurrences = (compiled: CompiledDslDocument, add:
   const document = compiled.document;
   if (!namespace || !analysis || !document) return;
 
+  const addCollectionSource = (statementIndex: number, raw: string, valueSpan: {start:number;end:number}) => {
+    const parsed = parseDslSourceReference(raw);
+    if (parsed.kind !== "valid" || parsed.reference.property) return;
+    const path = parseDslReferenceToken(parsed.reference.pathText);
+    const resolved = resolveSourceLexicalPathSegments(namespace, statementIndex, path);
+    const span = { start: valueSpan.start + parsed.reference.pathRange.start, end: valueSpan.start + parsed.reference.pathRange.end };
+    if (resolved.segments.length === path.segments.length) {
+      const declaration = resolved.segments[resolved.segments.length - 1];
+      if (declaration?.kind !== "typedDeclaration") return;
+      if (!analysis.valuesByStatementIndex.has(declaration.statementIndex) &&
+          !analysis.genericValuesByStatementId.has(declaration.statementId)) return;
+      addQualifiedPathOccurrences(compiled, add, statementIndex, span, null);
+      return;
+    }
+    if (!path.absolute && path.segments.length === 1 && compiled.statementMap?.statementIdByStatementIndex) {
+      const parameter = moduleParameterByName(compiled.statements, compiled.statementMap.statementIdByStatementIndex, statementIndex, path.segments[0]!);
+      const type = parameter && (analysis.genericModuleParametersBySlot.get(
+        `${parameter.definitionStatementId}:${parameter.parameterIndex}`)?.valueType ?? parameter.parameter.valueType);
+      if (parameter && type && isDslArrayValueType(type)) addPhysicalOccurrence(add, compiled, statementIndex, span,
+        semanticIdentityForModuleTarget(compiled, {kind:"moduleParameter",slot:{
+          definitionStatementId:parameter.definitionStatementId,parameterIndex:parameter.parameterIndex
+        }}), "reference");
+    }
+  };
   for (const [statementIndex, statement] of compiled.statements.entries()) {
     if (statement.kind !== "element") continue;
+    const logical = compiled.spans.logicalStatementByRangeFrom.get(statement.documentRange.from);
+    if (!logical) continue;
+    if (statement.type === "forGroup" && statement.forSource && statement.forSourceSpan) {
+      addCollectionSource(statementIndex, statement.forSource, statement.forSourceSpan);
+    }
     const elementId = elementIdForStatementIndex(compiled, statementIndex);
     const element = elementId ? document.elements.find((candidate) => candidate.id === elementId) : undefined;
-    const logical = compiled.spans.logicalStatementByRangeFrom.get(statement.documentRange.from);
-    if (!element || element.type !== "joinedPath" || !logical) continue;
-
+    if (!element || element.type !== "joinedPath") continue;
     for (const definition of getParameterDefinitions(element)) {
       if (definition.kind !== "lineReferenceList") continue;
       const valueSpan = resolveParameterValueSpan(logical.logicalText, element, definition.key);
-      if (!valueSpan) continue;
-      const parsed = parseDslSourceReference(logical.logicalText.slice(valueSpan.start, valueSpan.end));
-      if (parsed.kind !== "valid" || parsed.reference.property) continue;
-      const path = parseDslReferenceToken(parsed.reference.pathText);
-      const resolved = resolveSourceLexicalPathSegments(namespace, statementIndex, path);
-      if (resolved.segments.length !== path.segments.length) continue;
-      const declaration = resolved.segments[resolved.segments.length - 1];
-      if (!declaration || declaration.kind !== "typedDeclaration") continue;
-      if (!analysis.valuesByStatementIndex.has(declaration.statementIndex)) continue;
-      addQualifiedPathOccurrences(compiled, add, statementIndex, {
-        start: valueSpan.start + parsed.reference.pathRange.start,
-        end: valueSpan.start + parsed.reference.pathRange.end
-      }, null);
+      if (valueSpan) addCollectionSource(statementIndex, logical.logicalText.slice(valueSpan.start, valueSpan.end), valueSpan);
     }
   }
 };
@@ -1622,18 +1689,14 @@ const addModuleSemanticPathOccurrences = (compiled: CompiledDslDocument, add: Ad
     if (target.kind === "recordField") {
       const recordTarget = reference.target as Extract<ModuleScalarExpressionSemantic["geometryProperties"][number]["target"], { kind: "recordField" }>;
       const property = reference as ModuleScalarExpressionSemantic["geometryProperties"][number];
-      if (recordTarget.fieldPath && recordTarget.fieldPath.length > 1 && property.propertySpan) {
+      if (property.propertySpan) {
         addRecordFieldReference(statementIndex, {
           nameSpan: { start: nameSpan.start, end: property.propertySpan.end },
           target: recordTarget
         });
-        return;
+      } else {
+        addModuleRecordTarget(compiled, add, statementIndex, recordTarget.record, nameSpan);
       }
-      const baseSpan = property.propertySpan
-        ? { start: nameSpan.start, end: Math.max(nameSpan.start, property.propertySpan.start - 1) }
-        : nameSpan;
-      addModuleRecordTarget(compiled, add, statementIndex, recordTarget.record, baseSpan);
-      if (property.propertySpan) addPhysicalOccurrence(add, compiled, statementIndex, property.propertySpan, recordFieldIdentityOccurrence(recordTarget.field), "reference");
       return;
     }
     if (target.kind === "parameter" || target.kind === "parameterProperty") {
@@ -1830,23 +1893,23 @@ const addModuleSemanticPathOccurrences = (compiled: CompiledDslDocument, add: Ad
     const exportMember = record.kind === "deferredModuleRecordExport"
       ? physicalRange(compiled, statementIndex, record.memberSpan) : null;
     if (record.kind === "deferredModuleRecordExport" && (!exportMember || exportMember.to >= physical.to)) return;
-    const firstDot = source.indexOf(".", exportMember?.to ?? physical.from);
-    if (firstDot < physical.from || firstDot >= physical.to) return;
-    const baseRange = { start: physical.from, end: firstDot };
-    addModuleRecordTarget(compiled, add, statementIndex, reference.target.record, baseRange);
+    const parsed = parseDslSourceReferenceAt(source, physical.from, physical.to, {rolePostfix:true});
+    if (parsed.kind !== "valid" || parsed.end !== physical.to) return;
+    const fields = parsed.reference.postfix?.filter(selector =>
+      selector.kind === "member" && !selector.optional &&
+      (!exportMember || selector.nameRange.start >= exportMember.to)) ?? [];
     const fieldPath = reference.target.fieldPath ?? [reference.target.field];
-    const fieldRanges: { start: number; end: number }[] = [];
-    let cursor = firstDot + 1;
-    while (cursor < physical.to && fieldRanges.length < fieldPath.length) {
-      const nextDot = source.indexOf(".", cursor);
-      const end = nextDot >= cursor && nextDot < physical.to ? nextDot : physical.to;
-      fieldRanges.push({ start: cursor, end });
-      cursor = end + 1;
-    }
+    if (fields.length !== fieldPath.length || fields.some(field => field.kind !== "member")) return;
+    const first = fields[0];
+    if (!first || first.kind !== "member") return;
+    addModuleRecordTarget(compiled, add, statementIndex, record, {
+      start: reference.nameSpan.start,
+      end: reference.nameSpan.start + first.markerRange.start - physical.from
+    });
     for (const [index, identity] of fieldPath.entries()) {
-      const range = fieldRanges[index];
-      if (!range) return;
-      add("reference", range.start, range.end, recordFieldIdentityOccurrence(identity));
+      const field = fields[index];
+      if (field?.kind !== "member") return;
+      add("reference", field.nameRange.start, field.nameRange.end, recordFieldIdentityOccurrence(identity));
     }
   };
   const addOptionalMember = (statementIndex: number, reference: ModuleOptionalMemberReference) => {
@@ -2038,6 +2101,12 @@ const addModuleSemanticPathOccurrences = (compiled: CompiledDslDocument, add: Ad
     }
     if (value.kind === "literal") {
       for (const member of value.members) {
+        // Scalar expressions in a collection member retain their canonical
+        // producer's bound subexpressions, not a synthetic member identity.
+        if ("expression" in member && member.expression) {
+          addScalar(member.expression);
+          continue;
+        }
         // Literals and inline constructors have synthetic value owners, not
         // authored references. Only the canonical reference parser proves a
         // source token that can participate in navigation or rename.
@@ -2108,12 +2177,7 @@ const addModuleSemanticPathOccurrences = (compiled: CompiledDslDocument, add: Ad
       return;
     }
     const value = expression.value;
-    if (value && typeof value === "object") {
-      const kind = (value as { kind?: string }).kind;
-      if (kind === "if" || kind === "match") {
-        addCollectionControlFlowOccurrences(statementIndex, value as DslArraySemanticValue<unknown> | GeometryArraySemanticValue<unknown>);
-      }
-    }
+    if (value) addCollectionControlFlowOccurrences(statementIndex, value);
   };
   const collectionAnalysis = compiled.sourceLexicalNamespace?.geometryArraySemanticAnalysis;
   for (const value of collectionAnalysis?.genericValues ?? []) {
@@ -2128,6 +2192,9 @@ const addModuleSemanticPathOccurrences = (compiled: CompiledDslDocument, add: Ad
   }
   for (const mapped of analysis.mappedRecordCollectionBodies) {
     for (const field of mapped.fields) addRecordMapScalarExpression(mapped.statementIndex, field.body);
+  }
+  for (const { statementIndex, references } of authoredRootStructuredPointListReferences(compiled, analysis)) {
+    for (const reference of references) addGeometry(statementIndex, reference);
   }
   for (const [statementId, references] of analysis.rootGeometryReferencesByStatementId) {
     const statementIndex = statementIndexForId(compiled, statementId);
@@ -2222,6 +2289,7 @@ const addModuleSemanticPathOccurrences = (compiled: CompiledDslDocument, add: Ad
   }
   for (const recordValue of analysis.rootRecordValuesByStatementId.values()) {
     if (recordValue.valueExpression) addRecordValueExpression(recordValue.value.statementIndex, recordValue.valueExpression);
+    else for (const field of recordValue.fields) addRecordFieldValueExpressionOccurrences(recordValue.value.statementIndex, field.valueExpression);
   }
   for (const [statementId, site] of analysis.rootParentReferencesByStatementId) {
     const statementIndex = statementIndexForId(compiled, statementId);
@@ -2268,6 +2336,7 @@ const addModuleSemanticPathOccurrences = (compiled: CompiledDslDocument, add: Ad
       if (recordValue.value.constructor) addRecordConstructorOccurrences(compiled, add, recordValue.value.statementIndex, recordValue.value.constructor);
       if (recordValue.valueExpression) addRecordValueExpression(recordValue.value.statementIndex, recordValue.valueExpression);
       for (const field of recordValue.fields) {
+        if (!recordValue.valueExpression) addRecordFieldValueExpressionOccurrences(recordValue.value.statementIndex, field.valueExpression);
         for (const reference of field.expression?.geometryProperties ?? []) addGeometry(recordValue.value.statementIndex, reference);
         addSpecialScalarOccurrences(recordValue.value.statementIndex, field.expression);
         for (const reference of field.expression?.optionalMembers ?? []) addOptionalMember(recordValue.value.statementIndex, reference);

@@ -10206,10 +10206,9 @@ export const compileModuleScalarRuntime = ({
             entrySourceOrder: executionOrderForValue(context.path, carry.statementIndex),
             iterationBindingId: moduleIterationIdFor(context.path, carry.statementId)
           };
-      // Module geometry targets retain the carry name in their resolved
-      // target identity; keep that execution identity local to this runtime
-      // projection while the source carry binding remains canonical.
-      const bindingId = moduleCarryBindingIdFor(context.path, `${carry.bindingId}:${carry.name}`);
+      // Geometry and scalar carry targets use the same stable ordinal-based
+      // Source binding; the spelling must not affect materialized identity.
+      const bindingId = moduleCarryBindingIdFor(context.path, carry.bindingId);
       const existing = immutableForGroups.get(ownerStatementId);
       immutableForGroups.set(ownerStatementId, {
         ownerStatementId,
