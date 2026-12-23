@@ -4,6 +4,7 @@ import { scanLabelTextTemplate } from "../scalars/textTemplateScan";
 import { bezierPriorParentSlots, hasBezierParentLocalArgument, geometryLocalArgumentParameters, containsCallLocalArgument, parseCallLocalArgumentExpression } from "../scalars/callLocalArgumentReferences";
 import { invalidMirrorCopyGroupReference, legacyMirrorCopyGroupSelector, resolveMirrorCopyGroupReference } from "./mirrorCopyGroupReference";
 import { analyzeExtractMember, extractOperandLookupIndex } from "./extractSemantic";
+import { structuredReferenceSource } from "./dslStructuredReferenceSource";
 import { bezierKnotScalarArguments, parseBezierKnots, knotSpans, knotField } from "./dslBezierKnots";
 import { constructionInputMetadata, type NumericConstructionInputSourceSite } from "./dslConstructionInputMetadata";
 import { exactPhysicalSpan, type DiagnosticSpanContext } from "./dslDiagnosticSpan";
@@ -8825,6 +8826,21 @@ export const analyzeModuleSemantics = (input: ModuleSemanticAnalysisInput): Modu
           geometryPropertyResolver: reference => resolveGeometryProperty(statementIndex, null, reference)
         });
         sites.push({ parameterKey: `intermediates:${index}:point`, span, reference });
+      }
+    }
+    // An indexed generated vertex needs a runtime occurrence target.
+    // Preserve the authored ordinal even when other vertices are literals.
+    if (statement.kind === "element" && statement.type === "polyline" && rootSource && input.stagedRootScalarReferenceRoles &&
+        statement.payloadSpans.points && !statement.attrs.some(attr => attr.structuredReferenceMarkers?.length)) {
+      const points = structuredReferenceSource(statement, "points", rootSource, statement.payloadSpans.points);
+      for (const [index, { leaf: span }] of points?.entries.entries() ?? []) {
+        const token = rootSource.slice(span.start, span.end);
+        const parsed = parseDslSourceReferenceAt(token, 0, token.length, { rolePostfix: true });
+        if (parsed.kind !== "valid" || parsed.end !== token.length || !parsed.reference.occurrenceRange) continue;
+        const reference = resolveRootGeometry(statementIndex, token, span, "point", {
+          expectedInterfaceType: "point", role: "pointReference"
+        });
+        if (reference.target?.kind === "forGroupOccurrence") sites.push({ parameterKey: `points:${index}`, span, reference });
       }
     }
     // In a structured draft, untouched items must still bind to their

@@ -55,7 +55,7 @@ import type {
 } from "./moduleSemanticCandidateBoundary";
 import { directPublishedGeometryResolverForPick, exampleTransformCopyReference, isAuthoredDirectPointKey, sourceReferenceForProvenGeneratedPart, sourceReferenceForRootTemplate, sourceReferenceForRuntimeElement, sourceReferenceText } from "./moduleSemanticCandidateBoundary";
 import { shadowedModuleLinePickScope, sourceReferenceForRuntimeElementAtSourceAnchor } from "./sourceAnchoredModuleSemanticCandidate";
-import { pickCandidateGeometries, elementsByIdForPickCandidateGeometries, type PickCandidateGeometry } from "./pickCandidateGeometry";
+import { pickCandidateGeometries, pickGeometryForOwner, elementsByIdForPickCandidateGeometries, type PickCandidateGeometry } from "./pickCandidateGeometry";
 
 import type { GeneratedCanvasSelection, GeneratedCanvasSelectionIndex } from "./generatedCanvasSelection";
 
@@ -541,6 +541,16 @@ export const referencePickLocalValueStageAt = (
     useStatementIndex: target.sourceAnchor.statementIndex, members: []
   }).stagePath;
 
+const geometryAtPickStage = (
+  candidate: PickCandidateGeometry, evaluation: EvaluationResult, stagePath: readonly string[]
+) => {
+  const owner = candidate.geometry.elementId;
+  if (stagePath.length === 1 && stagePath[0] === "final") return candidate.geometry;
+  if (stagePath.length === 1 && stagePath[0] === "base") return pickGeometryForOwner(evaluation.preMutationGeometry, owner);
+  return pickGeometryForOwner(evaluation.transformationStageGeometry, owner,
+    transformationStageKey(owner, undefined, stagePath));
+};
+
 const geometryForValueUse = (
   candidate: PickCandidateGeometry,
   entry: ReferencePickExecutionEntry,
@@ -556,11 +566,7 @@ const geometryForValueUse = (
           entry.instancePath.length === 1 && rootStageSlotForPick(context.compiled, context.target)?.exampleInstanceIds?.includes(entry.instancePath[0]!))) &&
       phase.pointOwnerIds.has(entry.sourceStatementId)) return candidate.geometry;
   const stagePath = stageForValueUse(entry, context, context.target);
-  if (!stagePath) return undefined;
-  const runtimeOwnerId = candidate.geometry.elementId;
-  if (stagePath.length === 1 && stagePath[0] === "final") return candidate.geometry;
-  if (stagePath.length === 1 && stagePath[0] === "base") return evaluation.preMutationGeometry?.get(runtimeOwnerId);
-  return evaluation.transformationStageGeometry?.get(transformationStageKey(runtimeOwnerId, undefined, stagePath));
+  return stagePath && geometryAtPickStage(candidate, evaluation, stagePath);
 };
 
 const parameterOptionsFor = ({
@@ -599,9 +605,7 @@ const parameterOptionsFor = ({
           : evaluation.moduleParameterOccurrences?.get(binding.occurrenceBindingKey) !== ownerId) ||
         moduleParameterIndexAtPickAnchor(compiled, target.sourceAnchor, definitionId, parameter.name) !== parameter.parameterIndex) continue;
     const { stagePath } = binding;
-    const geometry = !stagePath?.length || stagePath[0] === "final" ? candidate.geometry
-      : stagePath[0] === "base" ? evaluation.preMutationGeometry?.get(ownerId)
-        : evaluation.transformationStageGeometry?.get(transformationStageKey(ownerId, undefined, stagePath));
+    const geometry = stagePath?.length ? geometryAtPickStage(candidate, evaluation, stagePath) : candidate.geometry;
     if (!geometry) continue;
     const reference: CanonicalGeometrySourceReference = {
       base: parameter.name,
@@ -907,8 +911,8 @@ export const referencePickCandidateForSelectedElement = ({
     evaluation.evaluatedElementIds?.has(selectedElementId) === false ||
     evaluation.conditionInactiveElementIds?.has(selectedElementId)
   ) return null;
-  const geometry = evaluation.computedGeometry.get(selectedElementId);
-  if (!geometry || geometry.elementId !== selectedElementId) return null;
+  const geometry = pickGeometryForOwner(evaluation.computedGeometry, selectedElementId);
+  if (!geometry) return null;
   const resolved = resolveSelectedEntry(compiled, selectedElementId, stagedAuthoredMembers);
   if (!resolved) return null;
   const { element, entry, actualGeometryInterface, context, identity } = resolved;
@@ -1052,8 +1056,8 @@ export const referencePickCandidateForSelectedGeneratedOccurrence = ({
   if (!proof || proof.generatedElementId !== selectedElementId ||
       !Number.isSafeInteger(proof.ordinal) || proof.ordinal < 0) return null;
   const resolved = resolveGeneratedRoot(compiled, proof.templateElementId, proof.ordinal, stagedAuthoredMembers);
-  const geometry = evaluation.computedGeometry.get(selectedElementId);
-  if (!resolved || !geometry || geometry.elementId !== selectedElementId ||
+  const geometry = pickGeometryForOwner(evaluation.computedGeometry, selectedElementId);
+  if (!resolved || !geometry ||
       resolved.element.type !== proof.elementType) return null;
   const { element, entry, actualGeometryInterface, context, identity, reference } = resolved;
   const options = valueOptionsForGeometry(
