@@ -11,7 +11,7 @@ import { projectCanvasLayerPresentation } from "../../src/model/canvasLayerPrese
 import { effectiveCanvasVisibleElementIds } from "../../src/geometry/canvasDrawingBounds";
 import { queryRuntimeDeclarationFacts } from "@nuinuicad/nui-language/workspace";
 import { runtimeTemplateIdsByGeneratedId } from "../../src/model/runtimeOccurrence";
-import { runtimeDescendantIds } from "@nuinuicad/nui-language";
+import { runtimeDescendantIds, queryDslCanvasSourceDefinitionQualified } from "@nuinuicad/nui-language";
 import { RustEvaluationProcess } from "../../src/node/rustEvaluationProcess";
 import { parsePdf } from "../../test/pdfArtifactInspector";
 
@@ -61,6 +61,12 @@ describe("#2963 existing Group behavior across Source and drawing owners", () =>
         if (result.status !== "ready") throw Error("Missing declaration facts");
         expect(result.facts.lexicalScopes.filter(scope => scope.kind === "group")).toHaveLength(item.depth);
         expect(result.facts.owner.range.from).toEqual(root.indexOf(item.name + " ="));
+        expect(queryDslCanvasSourceDefinitionQualified({
+          source: compiled.moduleRuntimeContext!.graph.rootSource, compiled, runtimeElementId: element.id
+        })).toEqual({
+          source: result.facts.owner.source, sourceStatementIndex: result.facts.owner.statementIndex,
+          range: { from: root.indexOf(item.name + " ="), to: root.indexOf(item.name + " =") + item.name.length }
+        });
       }
       const edgeElements = elements.filter(element => element.name === "Edge");
       expect(edgeElements).toHaveLength(2);
@@ -96,7 +102,7 @@ describe("#2963 existing Group behavior across Source and drawing owners", () =>
           const plan = buildOutputPlan({ compiledDocument: compiled, output, evaluation });
           expect(plan.drawables).toHaveLength(expectedPlaced.length);
           expect(plan.drawables).toMatchObject(expectedPlaced);
-          expect(plan.drawables.map(item => item.stroke.colorHex)).toEqual(Array(6).fill("#123456"));
+          expect(plan.drawables.map(item => item.kind === "text" ? null : item.stroke.colorHex)).toEqual(Array(6).fill("#123456"));
         }
       }
       const process = new RustEvaluationProcess(inject("rustStdioParityBinaryPath" as never) as string);

@@ -27,9 +27,9 @@ Archived log data is excluded as history, not implementation.
 
 Parsed rows reuse the canonical nui AST and exact physical ranges. A syntax
 diagnostic is **partial**, not success; successfully parsed statements are still
-listed. Qualified standalone operands use the canonical reference reader;
-qualified tokens within other expressions remain candidates until semantic
-analysis. Tracked .nui files additionally run the existing saved import graph,
+listed. Qualified standalone operands use the canonical reference reader; scalar
+expressions use the canonical scalar AST and reference collector. Invalid or
+unsupported fragments remain candidates until semantic analysis. Tracked .nui files additionally run the existing saved import graph,
 semantic compiler and occurrence index with a loader restricted to tracked
 saved .nui files. Rows contain diagnostic status, graph documents, lexical
 declaration IDs/ranges, occurrence identities/ranges, and the compiler's
@@ -38,11 +38,12 @@ subsequent runs by document, physical range, kind and occurrence correspondence,
 not random allocations. An invalid or non-executable historical fixture is not
 a product PASS. Embedded sources have no invented saved import context.
 
-The 69 actual manifest commands are enumerated with their enablement and palette
+The 69 actual manifest commands and 54 native registration sites are enumerated with their enablement and palette
 declarations. The migration ledger classifies them by responsibility; the
-manifest owns registration. Native provider registrations not represented in the
-manifest are covered by the table below. The test detects missing/extra
-classification for live commands, newly introduced explicit Group-depth
+manifest owns contributed commands. Native command/provider calls and access
+aliases not represented in the manifest are enumerated directly from TypeScript
+AST and independently classified by source site. The test detects missing/extra
+classification in both ledgers, newly introduced explicit Group-depth
 comparisons including repeated ones, and a missing saved dependency. The
 narrow Group-depth guard catches exact comparisons in TS production ASTs.
 The broader search inventory includes path-length checks, physical-span checks,
@@ -51,12 +52,12 @@ a one-physical-span safety guard for a limit on name lookup.
 
 Observed on the #2963 candidate (before this handoff text was added):
 586 tracked nui files (including the two new fixtures), 586 semantic-document
-rows, 425 valid import graphs, 161 executable documents; 12,929 statically
+rows, 425 valid import graphs, 161 executable documents; 12,930 statically
 extractable parsed inputs (including historical and partial examples), of
 which 3,904 had parse diagnostics. The 34,415 lexical declaration rows, 25,103
 semantic occurrence rows and 4,587 materialized element rows are a census,
 not counts of unique declarations or passing cases. No inventory processing
-exception was observed. There are 10 explicit Group-depth guards in the narrow
+exception was observed. There are 15 explicit Group-depth/one-hop comparison candidates (including 2 non-hierarchy cardinality checks) in the narrow
 ledger. Raw candidate totals are intentionally not a compliance verdict.
 
 ## Responsibility / operation migration map
@@ -80,6 +81,7 @@ special `module::` path admission. The former is an implementation limitation,
 not a future contract; the latter is an **explicit current specification**.
 One-segment physical range checks in source write proof remain legitimate.
 The manifest ledger does not assert that all commands succeed at all depths.
+The graph-backed named Canvas navigation path now consumes the declaration-facts query, preserving separate anonymous and imported-caller policies.
 The registered baseline demonstrates supported behavior, not absence of other
 bugs. The wider #2917 and #2943 cases must be checked against their actual
 owners during stages 6–9.

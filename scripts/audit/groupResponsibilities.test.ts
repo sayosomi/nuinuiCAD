@@ -1,8 +1,8 @@
 import { describe, expect, it } from "vitest";
 import { readFileSync } from "node:fs";
-import { groupOperationFamily } from "./groupOperationReview";
+import { groupOperationFamily, groupOperationFamilies, reviewedNativeRegistrationSites } from "./groupOperationReview";
 import { reviewedGroupDepthGuards } from "./groupDepthReview";
-import { candidateRoles, extractGroupAuditSources, parsedGroupResponsibilities, fixedGroupDepthGuards, groupAuditFilePaths, unclassifiedGroupDepthGuards, semanticGroupDocument } from "./groupResponsibilities";
+import { candidateRoles, extractGroupAuditSources, parsedGroupResponsibilities, fixedGroupDepthGuards, groupAuditFilePaths, unclassifiedGroupDepthGuards, semanticGroupDocument, nativeRegistrationSites } from "./groupResponsibilities";
 
 describe("group responsibility census", () => {
   it("does not elevate a comment or display string into a parsed declaration", () => {
@@ -45,11 +45,16 @@ describe("group responsibility census", () => {
 describe("legacy Group-depth guard census", () => {
   it("reports a newly introduced guard and a duplicate rather than silently accepting it", () => {
     const path = "src/commands/example.ts";
-    const content = "if (groupDepth > 2) return null; if (groupDepth > 2) return null; if (physicalSpan.segments.length !== 1) return null;";
+    const content = "if (groupDepth > 2) return null; if (groupDepth > 2) return null; if (physicalSpan.segments.length !== 1) return null; if (groupDepth === 0) return null; if (groupPath.length > 2) return null; if (++groupDepth > 5) return null; if (group.enclosing) return null; if (owner.parentGroupId && (!parent || parent.parentGroupId)) return null;";
     const guards = fixedGroupDepthGuards(path, content);
-    expect(guards).toEqual(Array(2).fill({ path, expression: "groupDepth > 2" }));
+    expect(guards).toEqual([
+      ...Array(2).fill({ path, expression: "groupDepth > 2" }),
+      { path, expression: "groupDepth === 0" }, { path, expression: "groupPath.length > 2" },
+      { path, expression: "++groupDepth > 5" }, { path, expression: "group.enclosing" },
+      { path, expression: "parent.parentGroupId" }
+    ]);
     expect(unclassifiedGroupDepthGuards(guards, [])).toEqual(guards);
-    expect(unclassifiedGroupDepthGuards(guards, [guards[0]!])).toEqual([guards[1]!]);
+    expect(unclassifiedGroupDepthGuards(guards, [guards[0]!])).toEqual(guards.slice(1));
   });
   it("keeps actual production Group-depth checks classified", () => {
     const actual = groupAuditFilePaths(process.cwd()).flatMap(path =>
@@ -66,6 +71,7 @@ describe("registered command migration census", () => {
     };
     const commands = manifest.contributes.commands.map(item => item.command);
     expect(commands.flatMap(command => groupOperationFamily(command).length === 1 ? [] : [command])).toEqual([]);
+    expect(Object.values(groupOperationFamilies).flat().map(id => "nuinuiCAD." + id).sort()).toEqual(commands.sort());
     expect(groupOperationFamily("nuinuiCAD.futureCommand")).toEqual([]);
   });
 });
@@ -89,4 +95,28 @@ describe("actual saved document semantic census", () => {
     expect(omitted.documents).toEqual([path]);
     expect(omitted.graphDiagnostics.length).toBeGreaterThan(0);
   });
+});
+
+describe("native registration coverage", () => {
+  it("checks the actual hidden commands, native providers and dynamic registration call sites in both directions", () => {
+    const actual = groupAuditFilePaths(process.cwd()).flatMap(path =>
+      path.startsWith("vscode-extension/src/") && /\.tsx?$/.test(path)
+        ? nativeRegistrationSites(path, readFileSync(path, "utf8")) : []);
+    const key = ({ path, method, argument }: { path: string; method: string; argument: string }) =>
+      JSON.stringify([path, method, argument]);
+    expect(actual.map(key).sort()).toEqual(reviewedNativeRegistrationSites.map(key).sort());
+    const newSites = nativeRegistrationSites("vscode-extension/src/new.ts",
+      'vscode.commands.registerCommand("nuinuiCAD.hidden", handler); vscode.languages.registerRenameProvider(selector, provider);');
+    expect(newSites.map(site => site.method)).toEqual(["registerCommand", "registerRenameProvider"]);
+    expect(newSites.some(site => reviewedNativeRegistrationSites.some(existing => key(existing) === key(site)))).toBe(false);
+  });
+});
+
+it("classifies record-field collisions and qualified operands inside scalar calls", () => {
+  const result = parsedGroupResponsibilities({ location: "test", kind: "document",
+    source: "nui 1\nrecord R(apply: number)\nconst D: number = distance(::P, ::Q)\nconst Label: string = \"::P\"\nconst Labels: string[] = [\"::P\"]" });
+  expect(result.statements.find(row => row.name === "R")?.roles).toContain("new-keyword-collision");
+  expect(result.statements.find(row => row.name === "D")?.roles).toContain("absolute-reference");
+  expect(result.statements.find(row => row.name === "Label")).toBeUndefined();
+  expect(result.statements.find(row => row.name === "Labels")).toBeUndefined();
 });

@@ -5,10 +5,11 @@ import { createHash } from "node:crypto";
 import { gunzipSync } from "node:zlib";
 import { pathToFileURL } from "node:url";
 import ts from "typescript";
-import { groupOperationFamily } from "./groupOperationReview";
+import { groupOperationFamily, reviewedNativeRegistrationSites } from "./groupOperationReview";
 import {
-  parseDsl, parseDslSourceReference, scanDslSource, splitDslList,
+  parseDsl, parseDslSourceReference, scanDslSource, scanDslNesting,
   compileDslDocument, createModuleRuntimeContext, createDslSemanticOccurrenceIndex, dslSemanticIdentityKey,
+  parseScalarExpression, collectScalarExpressionReferences,
   type DslStatement
 } from "@nuinuicad/nui-language";
 import { buildMultiDocumentImportGraph, analyzeMultiDocumentModuleSemantics, documentIdFromHost,
@@ -18,14 +19,14 @@ import { buildMultiDocumentImportGraph, analyzeMultiDocumentModuleSemantics, doc
  * particular Rust paths, comments, editor fixtures and arbitrary strings may
  * contain the same punctuation. Keep the full candidate ledger separately. */
 const candidatePatterns = {
-  naming: /\b(?:group|groupId|namespace|module::|parentGroupId|groupPath|GroupElement|scopeDepth|groupDepth|groupScopes|groupsById)\b|::/i,
+  naming: /\b(?:group|groupId|namespace|apply|module::|parentGroupId|groupPath|GroupElement|scopeDepth|groupDepth|groupScopes|groupsById)\b|::/i,
   membership: /\b(?:parentGroupId|groupId|descendantIds|ancestorGroupIds|ForGroup|groupMembers|subtreeIds)\b/i,
   layerStyle: /\b(?:layer|style|modifier|layerReference|modifierNames|effectiveDrawableLayer)\b/i,
   gates: /\b(?:enabled|visible|activity|hidden|disabled|conditionalGroup|forGroup)\b/i,
   placement: /\b(?:place|placement|origin|layout|print|svg|groupId)\b/i,
   operations: /\b(?:pick|reveal|rename|definition|references|drag|selection|copy|shorten|expand|stepValue|refactor|fold|outline)\b/i,
   boundary: /\b(?:import|export|mirrorCopy|baseLines|if|for|extract|transformCopy)\b/,
-  fixedDepthCandidate: /(?:(?:group|scope)?depth|(?:group|scope|path|segment)(?:s|Ids|Path|Depth|Chain)?\.length)\s*(?:===?|!==?|<=?|>=?)\s*[0-4]\b|\b(?:parentGroupId|parentId)\b.*\b(?:parentGroupId|parentId)\b/i
+  fixedDepthCandidate: /(?:(?:group|scope)?depth|(?:group|scope|path|segment)(?:s|Ids|Path|Depth|Chain)?\.length)\s*(?:===?|!==?|<=?|>=?)\s*\d+\b|\b(?:parentGroupId|parentId)\b.*\b(?:parentGroupId|parentId)\b/i
 } as const;
 type SearchRole = keyof typeof candidatePatterns;
 
@@ -43,6 +44,23 @@ const qualifiedReferenceRole = (text: string): string[] => {
   return [];
 };
 
+const expressionReferenceRoles = (raw: string): string[] => {
+  const text = raw.trim();
+  if (text.startsWith("[") && text.endsWith("]")) {
+    const nesting = scanDslNesting(text, { start: 1, end: text.length - 1 });
+    if (!nesting.unmatchedOpeners.length && !nesting.unmatchedClosers.length) {
+      const boundaries = [0, ...nesting.topLevelCommas, text.length - 1];
+      return boundaries.slice(1).flatMap((end, index) =>
+        expressionReferenceRoles(text.slice(boundaries[index]! + 1, end)));
+    }
+  }
+  const parsed = parseScalarExpression(text, { start: 0, end: text.length },
+    { rolePostfix: true, allowPointOffsetPair: true });
+  if (!parsed.ast) return qualifiedReferenceRole(text);
+  return collectScalarExpressionReferences(parsed.ast, { includeLocalBindings: true })
+    .flatMap(reference => qualifiedReferenceRole(reference.name));
+};
+
 /** Only use canonical parser fields, not the mere presence of keywords in
  * text. Expression interiors and dynamically generated snippets which cannot
  * be reconstructed remain search candidates, not inferred syntax. */
@@ -53,6 +71,7 @@ export const statementRoles = (statement: DslStatement): ParsedRole[] => {
   if (statement.name === "namespace" || statement.name === "apply") roles.add("new-keyword-collision");
   if (statement.kind === "element") {
     if (statement.type === "forGroup") roles.add("for");
+    if (statement.forCarries?.some(carry => ["namespace", "apply"].includes(carry.name))) roles.add("new-keyword-collision");
     if (statement.type === "conditionalGroup") roles.add("if");
     if (statement.construction === "mirrorCopy") roles.add("mirror-copy");
   }
@@ -61,7 +80,16 @@ export const statementRoles = (statement: DslStatement): ParsedRole[] => {
   if (statement.kind === "moduleDefinition" || statement.kind === "moduleInstance" || statement.kind === "moduleExportBlock") {
     roles.add("module-boundary");
   }
-  if (statement.kind === "moduleDefinition" && statement.parameters.some(parameter => ["namespace", "apply"].includes(parameter.name))) roles.add("new-keyword-collision");
+  if (statement.kind === "moduleDefinition") {
+    if (statement.parameters.some(parameter => ["namespace", "apply"].includes(parameter.name))) roles.add("new-keyword-collision");
+    for (const parameter of statement.parameters) if (parameter.defaultValue !== null) add(expressionReferenceRoles(parameter.defaultValue));
+  }
+  if (statement.kind === "recordDefinition") {
+    if (statement.fields.some(field => ["namespace", "apply"].includes(field.name)) ||
+        statement.computedFields?.some(field => ["namespace", "apply"].includes(field.name))) roles.add("new-keyword-collision");
+    for (const field of statement.fields) if (field.defaultInitializer) add(expressionReferenceRoles(field.defaultInitializer.text));
+    for (const field of statement.computedFields ?? []) add(expressionReferenceRoles(field.initializer));
+  }
   if (statement.kind === "moduleExportBlock") {
     for (const entry of statement.entries) {
       if (["namespace", "apply"].includes(entry.name)) roles.add("new-keyword-collision");
@@ -71,7 +99,7 @@ export const statementRoles = (statement: DslStatement): ParsedRole[] => {
   }
   if (statement.kind === "moduleInstance") {
     add(qualifiedReferenceRole(statement.moduleName));
-    for (const argument of statement.arguments) add(qualifiedReferenceRole(argument.value));
+    for (const argument of statement.arguments) add(expressionReferenceRoles(argument.value));
   }
   if (statement.kind === "layerDeclaration" || statement.layerReference) roles.add("layer");
   if (statement.kind === "modifierDefinition" || statement.modifierNames?.length) roles.add("style");
@@ -83,11 +111,26 @@ export const statementRoles = (statement: DslStatement): ParsedRole[] => {
     if (attr.key === "enabled" || attr.key === "visible") roles.add(attr.key);
     if (attr.key === "baseLines") roles.add("base-lines");
     if (attr.key === "origin" && statement.kind === "place") roles.add("placement-origin");
-    if (attr.value.trim().startsWith("[") && attr.value.trim().endsWith("]")) {
-      for (const member of splitDslList(attr.value)) add(qualifiedReferenceRole(member));
-    } else add(qualifiedReferenceRole(attr.value));
+    add(expressionReferenceRoles(attr.value));
   }
-  if (statement.kind === "typedDeclaration") add(qualifiedReferenceRole(statement.initializer));
+  if (statement.kind === "typedDeclaration" || statement.kind === "recordComputedField") add(expressionReferenceRoles(statement.initializer));
+  if (statement.kind === "next") add(expressionReferenceRoles(statement.expression));
+  if (statement.kind === "element") {
+    if (statement.forSource) add(expressionReferenceRoles(statement.forSource));
+    for (const carry of statement.forCarries ?? []) add(expressionReferenceRoles(carry.initializer));
+  }
+  if (statement.kind === "extract") for (const part of statement.parts) {
+    if (["namespace", "apply"].includes(part.name)) roles.add("new-keyword-collision");
+    if (part.kind === "source") add(expressionReferenceRoles(part.source));
+    else {
+      add(expressionReferenceRoles(part.left));
+      add(expressionReferenceRoles(part.right));
+    }
+  }
+  if (statement.kind === "modifierDefinition") for (const property of statement.properties) {
+    add(expressionReferenceRoles(property.value));
+    if (property.key === "visible") roles.add("visible");
+  }
   if (statement.kind === "transformation") {
     for (const target of statement.targets) add(qualifiedReferenceRole(target.source));
   }
@@ -212,12 +255,25 @@ export const fixedGroupDepthGuards = (path: string, content: string): FixedGroup
     if (ts.isBinaryExpression(node) && comparisons.has(node.operatorToken.kind)) {
       const left = node.left.getText(file);
       const right = node.right.getText(file);
-      const operand = /^[1-4]$/.test(right) ? left : /^[1-4]$/.test(left) ? right : null;
+      const positiveInteger = /^\d+$/;
+      const operand = positiveInteger.test(right) ? left : positiveInteger.test(left) ? right : null;
       const explicitGroupDepth = operand && (/\bgroupDepth\b/i.test(operand) ||
-        /\bgroups\.length\b/i.test(operand) || /\.filter\([^)]*["']group["'][^)]*\)\.length/i.test(operand));
+        /\b(?:groups|groupPath|groupScopes|ancestorGroupIds|groupAncestors)\.length\b/i.test(operand) || /\.filter\([^)]*["']group["'][^)]*\)\.length/i.test(operand));
       const genericDepth = operand && /^(?:\+\+)?depth$/i.test(operand) &&
         /\bgroup\b/i.test(node.parent.getText(file));
       if (explicitGroupDepth || genericDepth) guards.push({ path, expression: node.getText(file).replace(/\s+/g, " ").trim() });
+    }
+    if (ts.isPropertyAccessExpression(node) &&
+        /^(?:parent\.parentGroupId|group\.enclosing)$/.test(node.getText(file))) {
+      // A direct Boolean test of the next ancestor is a one-hop admission
+      // candidate, unlike reading that edge to continue iterative traversal.
+      const parent = node.parent;
+      const directTest = ts.isPrefixUnaryExpression(parent) && parent.operator === ts.SyntaxKind.ExclamationToken ||
+        ts.isBinaryExpression(parent) &&
+          (parent.operatorToken.kind === ts.SyntaxKind.AmpersandAmpersandToken ||
+           parent.operatorToken.kind === ts.SyntaxKind.BarBarToken) ||
+        ts.isIfStatement(parent) && parent.expression === node;
+      if (directTest) guards.push({ path, expression: node.getText(file) });
     }
     ts.forEachChild(node, visit);
   };
@@ -237,6 +293,33 @@ export const unclassifiedGroupDepthGuards = (
     counts.set(key(guard), count - 1);
     return false;
   });
+};
+
+export type NativeRegistrationSite = { path: string; method: string; argument: string };
+/** Enumerate actual native registration sites, including hidden commands,
+ * provider aliases and dynamically expanded command registrations. The
+ * manifest alone does not describe these. Arguments are source expressions,
+ * not guessed command IDs. */
+export const nativeRegistrationSites = (path: string, content: string): NativeRegistrationSite[] => {
+  if (!path.startsWith("vscode-extension/src/") || !/\.tsx?$/.test(path) ||
+      /\.(?:test|spec)\./.test(path) || path.endsWith("/extensionTestFixture.ts")) return [];
+  const file = ts.createSourceFile(path, content, ts.ScriptTarget.Latest, true);
+  const sites: NativeRegistrationSite[] = [];
+  const visit = (node: ts.Node) => {
+    if (ts.isPropertyAccessExpression(node)) {
+      const method = node.name.text;
+      if (/^register(?:Command|[A-Za-z]+Provider)$/.test(method) &&
+          /(?:^|\.)(?:commands|languages|workspace)$/.test(node.expression.getText(file))) {
+        const parent = node.parent;
+        const arg = ts.isCallExpression(parent) && parent.expression === node
+          ? parent.arguments[0]?.getText(file) ?? "<no-argument>" : "<access-alias>";
+        sites.push({ path, method, argument: arg.replace(/\s+/g, " ").trim() });
+      }
+    }
+    ts.forEachChild(node, visit);
+  };
+  visit(file);
+  return sites;
 };
 
 export const groupAuditFilePaths = (root: string) => execFileSync("git", ["ls-files", "-z"], { cwd: root, maxBuffer: 8 * 1024 * 1024 })
@@ -318,6 +401,10 @@ export const auditGroupRepository = async (root: string, emit: (row: unknown) =>
     });
     emit({ kind: "search", path, hits: searchCandidates });
     for (const guard of fixedGroupDepthGuards(path, content)) emit({ kind: "fixed-group-depth", ...guard });
+    for (const site of nativeRegistrationSites(path, content)) emit({ kind: "native-registration", ...site,
+      families: reviewedNativeRegistrationSites.filter(reviewed =>
+        reviewed.path === site.path && reviewed.method === site.method && reviewed.argument === site.argument)
+        .map(reviewed => reviewed.family) });
     try {
       for (const source of extractGroupAuditSources(uncompressed, content)) {
         emit({ kind: "parsed", path, ...parsedGroupResponsibilities(source) });
