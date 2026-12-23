@@ -7,9 +7,9 @@ import { pathToFileURL } from "node:url";
 import ts from "typescript";
 import { groupOperationFamily, reviewedNativeRegistrationSites } from "./groupOperationReview";
 import {
-  parseDsl, parseDslSourceReference, scanDslSource, scanDslNesting,
+  parseDsl, parseDslSourceReference, scanDslSource, parseGeometryArrayExpression, type GeometryArrayExpression, type DslValueType,
   compileDslDocument, createModuleRuntimeContext, createDslSemanticOccurrenceIndex, dslSemanticIdentityKey,
-  parseScalarExpression, collectScalarExpressionReferences,
+  parseScalarExpression, type ScalarExpressionAst,
   type DslStatement
 } from "@nuinuicad/nui-language";
 import { buildMultiDocumentImportGraph, analyzeMultiDocumentModuleSemantics, documentIdFromHost,
@@ -46,19 +46,96 @@ const qualifiedReferenceRole = (text: string): string[] => {
 
 const expressionReferenceRoles = (raw: string): string[] => {
   const text = raw.trim();
-  if (text.startsWith("[") && text.endsWith("]")) {
-    const nesting = scanDslNesting(text, { start: 1, end: text.length - 1 });
-    if (!nesting.unmatchedOpeners.length && !nesting.unmatchedClosers.length) {
-      const boundaries = [0, ...nesting.topLevelCommas, text.length - 1];
-      return boundaries.slice(1).flatMap((end, index) =>
-        expressionReferenceRoles(text.slice(boundaries[index]! + 1, end)));
-    }
-  }
   const parsed = parseScalarExpression(text, { start: 0, end: text.length },
     { rolePostfix: true, allowPointOffsetPair: true });
-  if (!parsed.ast) return qualifiedReferenceRole(text);
-  return collectScalarExpressionReferences(parsed.ast, { includeLocalBindings: true })
-    .flatMap(reference => qualifiedReferenceRole(reference.name));
+  if (!parsed.ast) {
+    // The separate canonical collection grammar owns value-for, typed lists
+    // and collection conditionals. Reuse its source spans and binders.
+    const collection = parseGeometryArrayExpression(text, { start: 0, end: text.length }, true).expression;
+    if (!collection) return qualifiedReferenceRole(text);
+    const arrayRoles = (node: GeometryArrayExpression): string[] => {
+      switch (node.kind) {
+        case "none": return [];
+        case "reference": return qualifiedReferenceRole(node.text);
+        case "literal": return node.members.flatMap(member => expressionReferenceRoles(member.text));
+        case "valueFor": return [
+          "value-for", ...(["namespace", "apply"].includes(node.binder) ? ["new-keyword-collision"] : []),
+          ...expressionReferenceRoles(node.sourceText), ...expressionReferenceRoles(text.slice(node.bodySpan.start, node.bodySpan.end))
+        ];
+        case "if": return ["value-if", ...expressionReferenceRoles(node.conditionText), ...arrayRoles(node.thenBranch),
+          ...(node.elseBranch ? arrayRoles(node.elseBranch) : [])];
+        case "match": return ["value-match", ...expressionReferenceRoles(node.scrutineeText), ...node.arms.flatMap(arm => [
+          ...(arm.binder && ["namespace", "apply"].includes(arm.binder) ? ["new-keyword-collision"] : []),
+          ...arrayRoles(arm.expression)
+        ])];
+        case "coalesce": return [...arrayRoles(node.left), ...arrayRoles(node.right)];
+        default: {
+          const unhandled: never = node;
+          throw Error("Unclassified collection AST: " + JSON.stringify(unhandled));
+        }
+      }
+    };
+    return arrayRoles(collection);
+  }
+  const roles: string[] = [];
+  const addName = (name: string) => roles.push(...qualifiedReferenceRole(name));
+  // The audit needs syntactic occurrences, including geometry receivers and
+  // unused local binders. The scalar dependency collector intentionally
+  // omits some of these. Traverse the canonical AST exhaustively instead of
+  // using a second tokenizer or assuming every reference is a scalar read.
+  const visit = (node: ScalarExpressionAst): void => {
+    switch (node.kind) {
+      case "reference": addName(node.name); return;
+      case "geometryProperty":
+        addName(node.elementName);
+        if (node.authoredCollectionMember) addName(node.authoredCollectionMember.receiver.name);
+        if (node.occurrenceIndex) visit(node.occurrenceIndex);
+        return;
+      case "collectionIndex":
+        addName(node.name);
+        if (node.authoredMember) addName(node.authoredMember.receiver.name);
+        visit(node.index); return;
+      case "referenceAccess":
+        visit(node.receiver);
+        for (const part of node.postfix) if (part.kind === "index") visit(part.index);
+        return;
+      case "recordFieldCollectionIndex": visit(node.receiver); visit(node.index); return;
+      case "optionalMember": visit(node.receiver); return;
+      case "unary": visit(node.operand); return;
+      case "binary": visit(node.left); visit(node.right); return;
+      case "pointOffset": visit(node.from); visit(node.dx); visit(node.dy); return;
+      case "group": visit(node.expression); return;
+      case "valueIf":
+        roles.push("value-if");
+        visit(node.condition); visit(node.thenBranch);
+        if (node.elseBranch) visit(node.elseBranch);
+        return;
+      case "valueMatch":
+        roles.push("value-match");
+        visit(node.scrutinee);
+        for (const arm of node.arms) {
+          if (arm.binder && ["namespace", "apply"].includes(arm.binder)) roles.push("new-keyword-collision");
+          visit(arm.expression);
+        }
+        return;
+      case "call": for (const argument of node.args) visit(argument.expression); return;
+      case "numberLiteral": case "stringLiteral": case "booleanLiteral": case "noneLiteral":
+      case "unresolvedChoiceLiteral": return;
+      default: {
+        const unhandled: never = node;
+        throw Error("Unclassified expression AST: " + JSON.stringify(unhandled));
+      }
+    }
+  };
+  visit(parsed.ast);
+  return roles;
+};
+
+const typeReferenceRoles = (type: DslValueType | null | undefined): string[] => {
+  if (!type) return [];
+  if (type.kind === "array") return typeReferenceRoles(type.elementType);
+  if (type.kind === "optional") return typeReferenceRoles(type.valueType);
+  return type.kind === "record" ? qualifiedReferenceRole(type.name) : [];
 };
 
 /** Only use canonical parser fields, not the mere presence of keywords in
@@ -70,24 +147,42 @@ export const statementRoles = (statement: DslStatement): ParsedRole[] => {
   if (statement.kind === "group") roles.add(statement.name ? "named-group" : "unnamed-group");
   if (statement.name === "namespace" || statement.name === "apply") roles.add("new-keyword-collision");
   if (statement.kind === "element") {
-    if (statement.type === "forGroup") roles.add("for");
+    if (statement.type === "forGroup") {
+      roles.add("for");
+      // The canonical iteration slot is the parser's variable attribute,
+      // not the unnamed container's statement.name.
+      if (statement.attrs.some(attr => attr.key === "variable" && ["namespace", "apply"].includes(attr.value))) {
+        roles.add("new-keyword-collision");
+      }
+    }
     if (statement.forCarries?.some(carry => ["namespace", "apply"].includes(carry.name))) roles.add("new-keyword-collision");
     if (statement.type === "conditionalGroup") roles.add("if");
     if (statement.construction === "mirrorCopy") roles.add("mirror-copy");
   }
   if (statement.kind === "extract" || statement.kind === "transformation") roles.add("generated-or-transformation");
   if (statement.kind === "import" || statement.kind === "fileReExport") roles.add("import-export");
+  if (statement.kind === "fileReExport") {
+    if (["namespace", "apply"].includes(statement.exportedName)) roles.add("new-keyword-collision");
+    add(qualifiedReferenceRole(statement.targetReference));
+  }
+  if (statement.kind === "transformation" && statement.stageName && ["namespace", "apply"].includes(statement.stageName)) roles.add("new-keyword-collision");
   if (statement.kind === "moduleDefinition" || statement.kind === "moduleInstance" || statement.kind === "moduleExportBlock") {
     roles.add("module-boundary");
   }
   if (statement.kind === "moduleDefinition") {
     if (statement.parameters.some(parameter => ["namespace", "apply"].includes(parameter.name))) roles.add("new-keyword-collision");
-    for (const parameter of statement.parameters) if (parameter.defaultValue !== null) add(expressionReferenceRoles(parameter.defaultValue));
+    for (const parameter of statement.parameters) {
+      add(typeReferenceRoles(parameter.valueType));
+      if (parameter.defaultValue !== null) add(expressionReferenceRoles(parameter.defaultValue));
+    }
   }
   if (statement.kind === "recordDefinition") {
     if (statement.fields.some(field => ["namespace", "apply"].includes(field.name)) ||
         statement.computedFields?.some(field => ["namespace", "apply"].includes(field.name))) roles.add("new-keyword-collision");
-    for (const field of statement.fields) if (field.defaultInitializer) add(expressionReferenceRoles(field.defaultInitializer.text));
+    for (const field of statement.fields) {
+      add(typeReferenceRoles(field.type));
+      if (field.defaultInitializer) add(expressionReferenceRoles(field.defaultInitializer.text));
+    }
     for (const field of statement.computedFields ?? []) add(expressionReferenceRoles(field.initializer));
   }
   if (statement.kind === "moduleExportBlock") {
@@ -100,24 +195,34 @@ export const statementRoles = (statement: DslStatement): ParsedRole[] => {
   if (statement.kind === "moduleInstance") {
     add(qualifiedReferenceRole(statement.moduleName));
     for (const argument of statement.arguments) add(expressionReferenceRoles(argument.value));
+    for (const option of statement.options) {
+      if (option.name === "enabled" || option.name === "visible") roles.add(option.name);
+      add(expressionReferenceRoles(option.value));
+    }
   }
   if (statement.kind === "layerDeclaration" || statement.layerReference) roles.add("layer");
+  if (statement.layerReference) add(qualifiedReferenceRole(statement.layerReference));
+  if (statement.kind === "layerDeclaration" && statement.configuration?.kind === "public") add(qualifiedReferenceRole(statement.configuration.reference));
+  for (const modifier of statement.modifierNames ?? []) add(qualifiedReferenceRole(modifier));
   if (statement.kind === "modifierDefinition" || statement.modifierNames?.length) roles.add("style");
   if (statement.kind === "layout" || statement.kind === "place" || statement.kind === "print" || statement.kind === "svg") {
     roles.add(statement.kind);
   }
   if (statement.kind === "place") add(qualifiedReferenceRole(statement.group));
   for (const attr of statement.attrs) {
-    if (attr.key === "enabled" || attr.key === "visible") roles.add(attr.key);
+    if (attr.key === "enabled" || attr.key === "visible") {
+      roles.add(statement.kind === "layerDeclaration" && attr.key === "visible" ? "layer-visibility" : attr.key);
+    }
     if (attr.key === "baseLines") roles.add("base-lines");
     if (attr.key === "origin" && statement.kind === "place") roles.add("placement-origin");
     add(expressionReferenceRoles(attr.value));
   }
   if (statement.kind === "typedDeclaration" || statement.kind === "recordComputedField") add(expressionReferenceRoles(statement.initializer));
+  if (statement.kind === "typedDeclaration") add(typeReferenceRoles(statement.valueType));
   if (statement.kind === "next") add(expressionReferenceRoles(statement.expression));
   if (statement.kind === "element") {
     if (statement.forSource) add(expressionReferenceRoles(statement.forSource));
-    for (const carry of statement.forCarries ?? []) add(expressionReferenceRoles(carry.initializer));
+    for (const carry of statement.forCarries ?? []) { add(typeReferenceRoles(carry.valueType)); add(expressionReferenceRoles(carry.initializer)); }
   }
   if (statement.kind === "extract") for (const part of statement.parts) {
     if (["namespace", "apply"].includes(part.name)) roles.add("new-keyword-collision");
@@ -129,7 +234,7 @@ export const statementRoles = (statement: DslStatement): ParsedRole[] => {
   }
   if (statement.kind === "modifierDefinition") for (const property of statement.properties) {
     add(expressionReferenceRoles(property.value));
-    if (property.key === "visible") roles.add("visible");
+    if (property.key === "visible") roles.add("style-visibility");
   }
   if (statement.kind === "transformation") {
     for (const target of statement.targets) add(qualifiedReferenceRole(target.source));
@@ -144,10 +249,10 @@ export const migrationReviewForRoles = (roles: readonly string[]) => {
   if (roles.includes("absolute-reference")) decisions.push("old-vs-new-root-binding");
   if (roles.includes("new-keyword-collision")) decisions.push("reserved-name");
   if (roles.includes("unnamed-group")) decisions.push("anonymous-scope");
-  if (roles.some(role => role === "enabled" || role === "visible")) decisions.push("removed-gate");
-  if (roles.some(role => role === "for" || role === "if" || role === "generated-or-transformation")) decisions.push("occurrence-census");
+  if (roles.some(role => role === "enabled" || role === "visible" || role === "style-visibility")) decisions.push("removed-gate");
+  if (roles.some(role => role === "for" || role === "if" || role === "value-for" || role === "value-if" || role === "value-match" || role === "generated-or-transformation")) decisions.push("occurrence-census");
   if (roles.includes("base-lines")) decisions.push("ordered-line-selection");
-  if (roles.includes("layer") || roles.includes("style")) decisions.push("attribute-precedence");
+  if (roles.includes("layer") || roles.includes("style") || roles.includes("layer-visibility")) decisions.push("attribute-precedence");
   if (roles.includes("place") || roles.includes("placement-origin")) decisions.push("independent-placement-origin");
   if (roles.includes("module-boundary") || roles.includes("import-export") || roles.includes("qualified-export") ||
       roles.includes("module-qualified-reference")) decisions.push("definition-root-and-public-boundary");

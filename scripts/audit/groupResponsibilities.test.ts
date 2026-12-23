@@ -114,9 +114,29 @@ describe("native registration coverage", () => {
 
 it("classifies record-field collisions and qualified operands inside scalar calls", () => {
   const result = parsedGroupResponsibilities({ location: "test", kind: "document",
-    source: "nui 1\nrecord R(apply: number)\nconst D: number = distance(::P, ::Q)\nconst Label: string = \"::P\"\nconst Labels: string[] = [\"::P\"]" });
+    source: "nui 1\nrecord R(apply: number)\nconst D: number = distance(::P, ::Q)\nconst Endpoint: number = distance(::Axis#start, ::Axis#end)\nconst Label: string = \"::P\"\nconst Labels: string[] = [\"::P\"]" });
   expect(result.statements.find(row => row.name === "R")?.roles).toContain("new-keyword-collision");
   expect(result.statements.find(row => row.name === "D")?.roles).toContain("absolute-reference");
+  expect(result.statements.find(row => row.name === "Endpoint")?.roles).toContain("absolute-reference");
   expect(result.statements.find(row => row.name === "Label")).toBeUndefined();
   expect(result.statements.find(row => row.name === "Labels")).toBeUndefined();
+});
+
+it("classifies unnamed for containers by their real iteration slot, and separates Module gates from Layer and Style visibility", () => {
+  const result = parsedGroupResponsibilities({ location: "test", kind: "document", source: [
+    "nui 1",
+    "for apply in range(min: 1, max: 2, step: 1) {",
+    " point P = coordinate(x: apply, y: 0)", "}",
+    "const Values: number[] = for namespace in range(min: 1, max: 2, step: 1) { namespace }",
+    "const Choice: number = match Maybe { none => 0 some apply => 1 }",
+    "module M() {", " point P = coordinate(x: 0, y: 0)", "}",
+    "instance I(visible: false, enabled: true) = M()",
+    "layer L(visible: false)", "style S {", " visible: false,", "}"
+  ].join("\n") });
+  expect(result.statements.find(row => row.roles.includes("for"))?.roles).toContain("new-keyword-collision");
+  expect(result.statements.find(row => row.name === "Values")?.roles).toEqual(expect.arrayContaining(["value-for", "new-keyword-collision"]));
+  expect(result.statements.find(row => row.name === "Choice")?.roles).toEqual(expect.arrayContaining(["value-match", "new-keyword-collision"]));
+  expect(result.statements.find(row => row.name === "I")?.roles).toEqual(expect.arrayContaining(["module-boundary", "enabled", "visible"]));
+  expect(result.statements.find(row => row.name === "L")?.roles).toContain("layer-visibility");
+  expect(result.statements.find(row => row.name === "S")?.roles).toContain("style-visibility");
 });

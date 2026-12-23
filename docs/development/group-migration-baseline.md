@@ -28,7 +28,7 @@ Archived log data is excluded as history, not implementation.
 Parsed rows reuse the canonical nui AST and exact physical ranges. A syntax
 diagnostic is **partial**, not success; successfully parsed statements are still
 listed. Qualified standalone operands use the canonical reference reader; scalar
-expressions use the canonical scalar AST and reference collector. Invalid or
+expressions use the canonical scalar AST (including geometry receivers, local binders and indexed operands). Invalid or
 unsupported fragments remain candidates until semantic analysis. Tracked .nui files additionally run the existing saved import graph,
 semantic compiler and occurrence index with a loader restricted to tracked
 saved .nui files. Rows contain diagnostic status, graph documents, lexical
@@ -52,7 +52,7 @@ a one-physical-span safety guard for a limit on name lookup.
 
 Observed on the #2963 candidate (before this handoff text was added):
 586 tracked nui files (including the two new fixtures), 586 semantic-document
-rows, 425 valid import graphs, 161 executable documents; 12,930 statically
+rows, 425 valid import graphs, 161 executable documents; 12,931 statically
 extractable parsed inputs (including historical and partial examples), of
 which 3,904 had parse diagnostics. The 34,415 lexical declaration rows, 25,103
 semantic occurrence rows and 4,587 materialized element rows are a census,
