@@ -439,7 +439,7 @@ line H = segment(start: ${reference}, end: (10, 20))
     bridge.dispose();
   });
   it.each(["\n", "\r\n"].flatMap(eol =>
-    (["add", "unchanged", "cancel"] as const).map(outcome => ({ eol, outcome }))
+    (["add", "unchanged", "cancel", "duplicate"] as const).map(outcome => ({ eol, outcome }))
   ))("handles multiline Pick $outcome with EOL $eol", async ({ eol, outcome }) => {
     const lines = [
       "nui 1",
@@ -492,7 +492,12 @@ line H = segment(start: ${reference}, end: (10, 20))
     const selected = selectVscodeReferencePickCanvasDraft(started.session, referencePickHoverForCanvasOption(C.candidate, C.option));
     const before = lines.join(eol);
     expect(document.getText()).toBe(before);
-    if (outcome === "cancel") {
+    if (outcome === "duplicate") {
+      const result = confirmVscodeReferencePickCanvasSession(selected).result;
+      if (!result || result.status !== "confirmed" || result.resultKind !== "geometry") throw Error("Missing confirmation");
+      expect(await bridge.handleResult({ ...result, references: [...result.references, { base: "C" }] })).toBe("rejected");
+      expect(bridge.appliedHandoff()).toBeNull();
+    } else if (outcome === "cancel") {
       expect(await bridge.handleResult({ ...started.result, status: "canceled" })).toBe("canceled");
       expect(bridge.appliedHandoff()).toBeNull();
     } else {

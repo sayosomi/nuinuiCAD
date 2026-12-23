@@ -11,7 +11,7 @@ import {
   type DslSourceReference
 } from "@nuinuicad/nui-language";
 import type { ModuleGeometryInterfaceType } from "@nuinuicad/nui-language";
-import { isAuthoredDirectPointKey, type CanonicalGeometrySourceReference } from "../model/moduleSemanticCandidateBoundary";
+import { isAuthoredDirectPointKey, referencePickReferenceKey, type CanonicalGeometrySourceReference } from "../model/moduleSemanticCandidateBoundary";
 import {
   isNumericComputedGeometryProperty,
   sourceNumericGeometryPropertyFromSelectors,
@@ -251,13 +251,7 @@ export const referencePickAuthoredText = (
     .map(selector => typeof selector === "number" ? `[${selector}]` : `#${selector}`).join("");
 };
 
-export const referencePickReferenceKey = (
-  reference: CanonicalGeometrySourceReference
-): string => JSON.stringify([
-  reference.base,
-  reference.pointKey ?? null,
-  ...(reference.occurrenceIndex === undefined ? [] : [String(reference.occurrenceIndex)])
-]);
+export { referencePickReferenceKey };
 
 /** Source equality distinguishes lexical :: traversal from a public/generated dot
  * member. The separate wire key above remains the published-candidate ID. */

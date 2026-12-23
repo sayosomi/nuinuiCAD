@@ -305,7 +305,8 @@ export const planVscodeReferencePickSourceEdit = ({
       !candidateReferenceForSeed(reference, allowedCandidateReferences, compiled, target))
   ))) return null;
   const allowed = new Map<string, CanonicalGeometrySourceReference>();
-  if (target.syntax !== "transformationTarget" && target.multiplicity === "multiple") {
+  const ordinaryList = target.syntax !== "transformationTarget" && target.multiplicity === "multiple";
+  if (ordinaryList) {
     for (const seed of authoredSeeds ?? []) {
       if (!authoredRoles || candidateKeys.has(sourceKey(seed)) || referencePickSourceIdentityAtTarget(compiled, target, seed)) {
         allowed.set(referencePickReferenceKey(seed), seed);
@@ -313,13 +314,17 @@ export const planVscodeReferencePickSourceEdit = ({
     }
   }
   for (const candidate of allowedCandidateReferences) allowed.set(referencePickReferenceKey(candidate), candidate);
+  // A multiple-choice Canvas draft toggles references by key. Consume
+  // each authorization once so a repeated reply cannot add a second copy.
   const selected: CanonicalGeometrySourceReference[] = [];
   for (const reference of references) {
-    const authorized = allowed.get(referencePickReferenceKey(reference));
+    const key = referencePickReferenceKey(reference);
+    const authorized = allowed.get(key);
     if (!authorized || !referenceMatchesTargetShape(targetProof, authorized)) return null;
+    if (ordinaryList) allowed.delete(key);
     selected.push(authorized);
   }
-  const isMultilineList = target.multiplicity === "multiple" && target.syntax !== "transformationTarget" &&
+  const isMultilineList = ordinaryList &&
     targetProof.oldText.startsWith("[") && targetProof.oldText.endsWith("]") && targetProof.oldText.includes("\n");
   if (authoredRoles && target.syntax === "transformationTarget" && selected.some(reference =>
     (reference.authoredMember && reference.occurrenceIndex !== undefined) ||

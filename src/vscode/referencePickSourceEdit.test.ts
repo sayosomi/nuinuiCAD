@@ -37,6 +37,45 @@ const fixture = (source: string, fragment: string, cursorOffset = 0, authoredRol
 };
 
 describe("planVscodeReferencePickSourceEdit", () => {
+  it.each([
+    ["polyline(points:[A, B])", "[A, B]", "A", "B"],
+    ["join(paths:[L, R])", "[L, R]", "L", "R"],
+    ["offset(sources:[L, R],distance:2,side:@left)", "[L, R]", "L", "R"],
+    ["mirrorCopy(axis1:A,axis2:C,baseLines:[L, R])", "[L, R]", "L", "R"]
+  ])("#2916 rejects repeated confirmations for %s", (call, list, first, second) => {
+    const text = ["nui 1", "point A=coordinate(x:0,y:0)", "point B=coordinate(x:10,y:0)",
+      "point C=coordinate(x:20,y:10)", "line L=segment(start:A,end:B)", "line R=segment(start:B,end:C)",
+      "line Work=" + call].join("\n");
+    const { compiled, position, proof } = fixture(text, list, 1, true);
+    expect(compiled.diagnostics).toEqual([]);
+    const a = { base: first }, b = { base: second };
+    const plan = (references: typeof a[], allowedCandidateReferences = [a, b]) => planVscodeReferencePickSourceEdit({
+      source: { normalizedSource: text, sourceRevision: REVISION }, compiled, targetProof: proof,
+      normalizedSourceOffset: position, references, allowedCandidateReferences
+    });
+    expect(plan([a, b])?.replacement).toBe(list);
+    expect(plan([a, b, { ...a }])).toBeNull();
+    expect(plan([a, b, { ...a }], [b])).toBeNull();
+  });
+
+  it("#2916 distinguishes selectors and occurrences while normalizing wire ordinals", () => {
+    const text = ["nui 1", "line L=segment(start:(0,0),end:(10,0))",
+      "line R=segment(start:(10,0),end:(20,5))", "const edges: path[] = [L, R]",
+      "line Work=polyline(points:[L#start, L#end])"].join("\n");
+    const { compiled, position, proof } = fixture(text, "[L#start", 1, true);
+    expect(compiled.diagnostics).toEqual([]);
+    const first = { base: "edges", occurrenceIndex: 0, pointKey: "start" };
+    const second = { ...first, occurrenceIndex: 1 };
+    const end = { ...first, pointKey: "end" };
+    const plan = (occurrenceIndex: number | string) => planVscodeReferencePickSourceEdit({
+      source: { normalizedSource: text, sourceRevision: REVISION }, compiled, targetProof: proof,
+      normalizedSourceOffset: position, references: [first, end, { ...second, occurrenceIndex }],
+      allowedCandidateReferences: [first, end, second]
+    });
+    expect(plan("1")?.replacement).toBe("[edges[0]#start, edges[0]#end, edges[1]#start]");
+    expect(plan("0")).toBeNull();
+  });
+
   it("#2542 inserts same-Module generated parts with dot selectors in mirrorCopy", () => {
     const source = [
       "nui 1", "module Face() {",

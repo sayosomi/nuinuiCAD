@@ -6,7 +6,7 @@ import type {
 import type { NumericComputedGeometryProperty } from "../geometry/numericExpressions";
 import type { ModuleGeometryInterfaceType } from "@nuinuicad/nui-language";
 import type { ElementId } from "../types/geometry";
-import type { CanonicalGeometrySourceReference } from "./moduleSemanticCandidateBoundary";
+import { referencePickReferenceKey as referencePickDraftKey, type CanonicalGeometrySourceReference } from "./moduleSemanticCandidateBoundary";
 import {
   referencePickNumericSubgeometryKey,
   type ReferencePickNumericSubgeometry
@@ -55,13 +55,7 @@ export type StartReferencePickSessionInput = {
   seedReferences?: readonly CanonicalGeometrySourceReference[];
 };
 
-export const referencePickDraftKey = (
-  reference: CanonicalGeometrySourceReference
-) => JSON.stringify([
-  reference.base,
-  reference.pointKey ?? null,
-  ...(reference.occurrenceIndex === undefined ? [] : [String(reference.occurrenceIndex)])
-]);
+export { referencePickDraftKey };
 
 export const referencePickHoverKey = (hover: ReferencePickHover) => JSON.stringify([
   hover.candidateElementId,
