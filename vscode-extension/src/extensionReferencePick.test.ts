@@ -3325,7 +3325,7 @@ describe("#2570 S2a registered transformCopy slot command (contract fixture)", (
   it.each((["start","end"] as const).flatMap(side=>[[0,1],[1,0]].flatMap(order=>[false,true].flatMap(deep=>[true,false].flatMap(saved=>[0,15].map(add=>({side,order,deep,saved,add})))))))("#2823 sequential $side $order deep=$deep saved=$saved add=$add",async({side,order,deep,saved,add})=>{
     const source=bezierAngleAuditSource(side,"angle(<?>, <?>)"+(add?" + "+add:""),false,deep,saved);
     const first=[...source.matchAll(/<\?>/g)][order[0]!]!.index;
-    await setupNative(source,first,"<?>",async({doc,editor,host,run,replies,patches,emit,rust,undo,acknowledge, currentDraftAt, currentCompleted})=>{
+    await setupNative(source,first,"<?>",async({doc,editor,host,run,replies,patches,emit,rust,undo,acknowledge, currentDraftAt, currentCompleted,pickListenerCount,waitForPickRetirement})=>{
       const native=doc as unknown as vscode.TextDocument;
       function select(from:number,to:number){
         const a=doc.positionAt(from),b=doc.positionAt(to);
@@ -3378,7 +3378,7 @@ describe("#2570 S2a registered transformCopy slot command (contract fixture)", (
         expect(match).toMatchObject({id:initial.owner[ordinal]!.id,label:side+"Angle",ordinal,range:{from,to:from+3},example:initial.owner[ordinal]!.example});
         select(from,from+3);
         await acknowledge();
-        const count=replies().length;
+        const count=replies().length,idle=pickListenerCount();
         await run();
         const session=await vi.waitFor(()=>{
           const req=replies().slice(count).findLast(msg=>msg.type==="referencePickStartRequest");
@@ -3390,8 +3390,15 @@ describe("#2570 S2a registered transformCopy slot command (contract fixture)", (
         prev=session.requestId;
         expect(session.candidateReferences.map(ref=>sourceReferenceText(ref,true)).sort()).toEqual(["Begin","End","A","B","C","Keep","Sibling::B","Wrong#start","Wrong#end"].sort());
         const selected=ordinal===0?"A":"B";
+        const retired=waitForPickRetirement(idle);
         await emit(session);
         await emit({...session,status:"confirmed",resultKind:"geometry",references:[{base:selected}]});
+        // A patch and its new semantic graph may be published before the
+        // old command has disposed its result listener. A second invocation
+        // during that window toggles the old Pick instead of opening a new
+        // one. Wait for the actual command retirement, not a timer or a
+        // longer start timeout; all original edit and geometry oracles stay.
+        await retired;
         expectedSource=expectedSource.slice(0,from)+selected+expectedSource.slice(from+3);
         await vi.waitFor(()=>expect(patches).toHaveLength(step+1));
         expect(patches[step]).toEqual({from,to:from+3,text:selected});
