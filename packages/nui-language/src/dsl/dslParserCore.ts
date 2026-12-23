@@ -1,3 +1,5 @@
+import { readDslReferencePathSegments } from "./dslReferenceTokens";
+import { parseGeometrySetHeader } from "./dslGeometrySetParser";
 import { matchingDslDelimiter, MISSING_ATTRIBUTE_VALUE_CODE, scanCallArgs } from "./dslArgScanner";
 import { classifyCopyMembers, parseDslExtract, extractMemberStatements } from "./dslExtractParser";
 import { parseDslRecordDefinitionStatement } from "./dslRecordParser";
@@ -118,6 +120,7 @@ const mutationKeywords = new Set<string>([
 const nonElementKinds = new Set<DslStatement["kind"]>([
   "example",
   "namespace",
+  "geometrySet",
   "extract",
   "layerDeclaration",
   "layout",
@@ -1009,6 +1012,20 @@ const parseLine = (
     return { statement, diagnostics };
   }
   const keyword = logicalText.match(leadingIdentifier)?.[0] ?? "";
+  const collection = namespaceTransition && keyword === "group" ? parseGeometrySetHeader(logicalText) : null;
+  if (collection) {
+    if (collection.kind === "invalid" || opensOnNextLine) {
+      return { diagnostics: [diagnostic(line, "Group集合には名前と namespace::* または図形参照配列が必要です。", "geometry-set-invalid-header",
+        project(collection.kind === "invalid" ? collection.span : collection.nameSpan) ?? undefined)] };
+    }
+    return {
+      statement: { ...baseFrom({
+        name: collection.name, nameSpan: collection.nameSpan, keywordSpan: { start:0, end:keyword.length },
+        opensBlock:false,payloadSpans:{},attrs:[]
+      },line,endLine), kind:"geometrySet", selectors:collection.selectors },
+      diagnostics:[]
+    };
+  }
   if (namespaceTransition && keyword === "namespace") {
     // The new statement uses the same logical statement, identifier and
     // physical-span machinery. It deliberately accepts no drawing attributes.
@@ -1279,7 +1296,7 @@ const applyBlockStructure = (
         hasExample = true;
       }
     } else if (stack.some((frame) => frame.kind === "example")) {
-      const allowed = directExampleImport || statement.kind === "group" || statement.kind === "namespace" || statement.kind === "moduleInstance" ||
+      const allowed = directExampleImport || statement.kind === "group" || statement.kind === "namespace" || statement.kind === "geometrySet" || statement.kind === "moduleInstance" ||
         statement.kind === "transformation" || statement.kind === "extract" || statement.kind === "next" ||
         statement.kind === "layerDeclaration" ||
         ((statement.kind === "typedDeclaration" || statement.kind === "element") && !statement.exported);
@@ -1539,6 +1556,15 @@ const decorateStatement = (statement: DslStatement, logical: LogicalStatement, s
       ...(entry.layerKeywordSpan ? { layerKeywordPhysicalSpan: project(entry.layerKeywordSpan) } : {}),
       targetSegmentPhysicalSpans: entry.targetSegments.map(segment => project(segment))
     }));
+  }
+  if (statement.kind === "geometrySet") {
+    statement.selectors = statement.selectors.map(selector => {
+      const absolute = (span: DslSpan) => ({ start:selector.span.start+span.start, end:selector.span.start+span.end });
+      const path = readDslReferencePathSegments(selector.reference.pathText);
+      return { ...selector, physicalSpan:project(selector.span), pathPhysicalSpan:project(absolute(selector.reference.pathRange)),
+        segmentPhysicalSpans: path.kind==="valid" ? path.segments.map(segment=>project(absolute(segment))) : []
+      };
+    });
   }
   if (statement.kind === "example" && statement.modifierNameSpans) {
     statement.modifierNamePhysicalSpans = statement.modifierNameSpans.map(span => project(span));

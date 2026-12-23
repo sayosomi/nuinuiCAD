@@ -145,7 +145,7 @@ export const semanticIdentityForModuleTarget = (
   if (target.kind === "documentBinding") return { kind: "typed", bindingId: target.bindingId };
   if (target.kind === "moduleSource" && target.documentId === undefined) {
     const statementIndex = statementIndexForId(compiled, target.statementId);
-    if (statementIndex !== undefined && (compiled.statements[statementIndex]?.kind === "layerDeclaration" || compiled.statements[statementIndex]?.kind === "namespace")) {
+    if (statementIndex !== undefined && (compiled.statements[statementIndex]?.kind === "layerDeclaration" || (compiled.statements[statementIndex]?.kind === "namespace" || compiled.statements[statementIndex]?.kind === "geometrySet"))) {
       return { kind: "source", statementId: target.statementId };
     }
     const elementId = statementIndex === undefined ? null : elementIdForStatementIndex(compiled, statementIndex);
@@ -190,6 +190,7 @@ const declarationIdentity = (
   if (
     declaration.kind === "extract" ||
     declaration.kind === "namespace" ||
+    declaration.kind === "geometrySet" ||
     declaration.kind === "layer" ||
     declaration.kind === "layout" ||
     declaration.kind === "print" ||
@@ -2350,6 +2351,7 @@ const addRootDeclarations = (compiled: CompiledDslDocument, add: AddOccurrence) 
     if (
       declaration.kind !== "extract" &&
       declaration.kind !== "namespace" &&
+      declaration.kind !== "geometrySet" &&
       declaration.kind !== "layer" &&
       declaration.kind !== "group" &&
       declaration.kind !== "geometry" &&
@@ -2363,6 +2365,41 @@ const addRootDeclarations = (compiled: CompiledDslDocument, add: AddOccurrence) 
     const identity = declarationIdentity(compiled, declaration);
     if (!identity || !declaration.nameSpan) continue;
     addPhysicalOccurrence(add, compiled, declaration.statementIndex, declaration.nameSpan, identity, "declaration");
+  }
+};
+
+/** Collection operand occurrences are a projection of the already proven
+ * ordered source plan. Do not independently resolve the selector spelling. */
+const addGeometrySetOccurrences = (compiled: CompiledDslDocument, add: AddOccurrence) => {
+  const namespace=compiled.sourceLexicalNamespace;
+  if(!namespace?.geometrySetPlans)return;
+  const byId=new Map(namespace.allDeclarations.map(declaration=>[declaration.statementId,declaration]));
+  const identityFor=(id:string):DslSemanticIdentity|null=>{
+    const declaration=byId.get(id);
+    if(!declaration)return null;
+    return declaration.kind==="moduleInstance"
+      ? {kind:"module",target:{kind:"moduleInstance",statementId:id}}
+      : declarationIdentity(compiled,declaration);
+  };
+  for(const plan of namespace.geometrySetPlans.values()){
+    for(const selection of plan.selectors){
+      const spans=selection.selector.segmentPhysicalSpans;
+      if(spans?.length!==selection.segmentStatements.length)continue;
+      for(const [index,id] of selection.segmentStatements.entries()){
+        const span=spans[index];
+        if(span?.sourceRevision!==compiled.spans.sourceMap.sourceRevision||span.segments.length!==1)continue;
+        const range=span.segments[0]!;
+        add("reference",range.from,range.to,identityFor(id));
+      }
+      const member=selection.selector.reference.postfix?.[0];
+      if(member?.kind!=="member"||selection.targetStatementId===selection.segmentStatements.at(-1))continue;
+      // A deferred Module public slot is not yet a verified member target;
+      // only generated-part targets have an admitted different statement ID.
+      addPhysicalOccurrence(add,compiled,plan.groupStatementIndex,{
+        start:selection.selector.span.start+member.nameRange.start,
+        end:selection.selector.span.start+member.nameRange.end
+      },identityFor(selection.targetStatementId),"reference");
+    }
   }
 };
 
@@ -2737,6 +2774,7 @@ export const createDslSemanticOccurrenceIndex = (
   addRecordOccurrences(compiled, add);
   addSyntheticRecordFieldOccurrences(compiled, add);
   addRootDeclarations(compiled, add);
+  addGeometrySetOccurrences(compiled, add);
   addModuleOccurrences(compiled, add);
   addGeometryArrayOccurrences(compiled, add);
   addGeometryArrayConsumerOccurrences(compiled, add);

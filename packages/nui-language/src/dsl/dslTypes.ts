@@ -14,7 +14,7 @@ import type {
 } from "../types/geometry";
 import type { DocumentRange, DslPhysicalSpan, LogicalStatement, LogicalStatementSourceMap, SourceRevision } from "./logicalStatementSourceMap";
 import type { DslMajorVersion } from "./dslVersion";
-import type { DslReferencePath, DslReferencePathSegment } from "./dslReferenceTokens";
+import type { DslReferencePath, DslReferencePathSegment, DslSourceReference } from "./dslReferenceTokens";
 import type { ModuleMaterialization } from "./moduleMaterialization";
 import type { ModuleRuntimeContext } from "./moduleRuntimeContext";
 import type { ModuleGeometryRuntimeCompilation } from "./moduleGeometryRuntime";
@@ -345,11 +345,23 @@ export type DslLayerConfiguration =
   | { kind: "name" }
   | { kind: "invalid" };
 
+/** Internal geometry selection syntax. Reference-relative ranges stay in
+ * the canonical reference reader; the selector owns the surrounding range. */
+export type DslGeometrySetSelector = {
+  kind: "reference" | "namespaceWildcard";
+  reference: DslSourceReference;
+  span: DslSpan;
+  physicalSpan?: DslPhysicalSpan | null;
+  pathPhysicalSpan?: DslPhysicalSpan | null;
+  segmentPhysicalSpans?: readonly (DslPhysicalSpan | null)[];
+};
+
 export type DslStatement =
   | (DslStatementBase & { kind: "moduleExportBlock"; entries: readonly DslModuleExportEntry[] })
   | (DslStatementBase & { kind: "example" })
   /** Transitional pure lexical scope; it is never a runtime CAD element. */
   | (DslStatementBase & { kind: "namespace" })
+  | (DslStatementBase & { kind: "geometrySet"; selectors: DslGeometrySetSelector[] })
   | (DslStatementBase & { kind: "layerDeclaration"; configuration?: DslLayerConfiguration })
   | (DslStatementBase & { kind: "layout" })
   | (DslStatementBase & { kind: "print" })

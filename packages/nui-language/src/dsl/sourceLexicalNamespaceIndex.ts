@@ -1,3 +1,4 @@
+import { buildGeometrySetSourcePlans, type GeometrySetSourcePlan } from "./geometrySetSelection";
 import { encodeIdentityTuple } from "../document/identityTuple";
 import { resolveModuleLexicalDeclaration, resolveModuleLexicalPath, moduleExplicitExportTargets } from "./moduleLexicalResolution";
 import { moduleGeometryInterfaceTypeOfElement } from "./moduleGeometryInterfaces";
@@ -28,6 +29,7 @@ export type SourceLexicalDeclarationKind =
   | "extract"
   | "group"
   | "namespace"
+  | "geometrySet"
   | "geometry"
   | "conditionalGroup"
   | "forGroup"
@@ -61,6 +63,8 @@ export type SourceLexicalNamespaceCollision = {
 export type SourceLexicalNamespaceIndex = {
   /** Internal phase only. Public nui1 retains the file-root absolute rule until cutover. */
   namespaceTransition?: true;
+  /** Internal ordered source selection, prior to materialized occurrence proof. */
+  geometrySetPlans?: ReadonlyMap<string, GeometrySetSourcePlan>;
   scopeIndex: LexicalScopeIndex;
   declarationsByScope: ReadonlyMap<ScopeId, readonly SourceLexicalDeclaration[]>;
   declarationsByScopeAndName: ReadonlyMap<ScopeId, ReadonlyMap<string, readonly SourceLexicalDeclaration[]>>;
@@ -304,6 +308,7 @@ const declarationKindOf = (statement: DslStatement): SourceLexicalDeclarationKin
   if (statement.kind === "recordDefinition") return "recordDefinition";
   if (statement.kind === "group") return "group";
   if (statement.kind === "namespace") return "namespace";
+  if (statement.kind === "geometrySet") return "geometrySet";
   if (statement.kind === "extract") return "extract";
   if (statement.kind === "typedDeclaration") {
     return nominalRecordTypeOfDslValueType(dslRequiredValueTypeOf(statement.valueType)) ? "recordValue" : "typedDeclaration";
@@ -485,6 +490,7 @@ export const buildSourceLexicalNamespaceIndex = (
             (candidate.kind === "style" && declaration.kind === "style") ||
             candidate.kind === "extract" || declaration.kind === "extract" ||
             candidate.kind === "namespace" || declaration.kind === "namespace" ||
+            candidate.kind === "geometrySet" || declaration.kind === "geometrySet" ||
             (isSourceOnlyDeclaration(candidate) && isSourceOnlyDeclaration(declaration))
           )
         );
@@ -878,9 +884,32 @@ export const buildSourceLexicalNamespaceIndex = (
     recordSemanticAnalysis
   });
 
+  const geometrySetPlans = options.namespaceTransition && allDeclarations.some(declaration=>declaration.kind==="geometrySet")
+    ? buildGeometrySetSourcePlans(statements, stableStatementIdByIndex, baseIndex) : undefined;
+  const selectionDiagnostics: DslDiagnostic[] = [];
+  for (const plan of geometrySetPlans?.values() ?? []) {
+    const statement=statements[plan.groupStatementIndex];
+    if(statement?.kind!=="geometrySet")continue;
+    for(const issue of plan.issues){
+      const selector=statement.selectors[issue.selectorIndex];
+      if(!selector)continue;
+      const messages: Record<typeof issue.reason,string> = {
+        undefined:"参照先が見つかりません。", ambiguous:"参照先を一意に決められません。",
+        wrongKind:"Group集合には描画図形・Module実体・別Group、または namespace::* を指定してください。",
+        invalidTraversal:"名前空間の参照経路が不正です。",cycle:"Group集合の循環参照があります。",
+        missingIdentity:"Group集合の正規宣言を照合できません。",invalidDependency:"参照先のGroup集合が不正です。"
+      };
+      selectionDiagnostics.push({severity:"error",line:statement.line,column:selector.span.start+1,
+        code:"geometry-set-"+issue.reason,message:messages[issue.reason],
+        statementIndex:plan.groupStatementIndex,logicalSpan:selector.span,
+        ...(selector.physicalSpan?{physicalSpan:selector.physicalSpan}:{}),exactSpanOnly:true
+      });
+    }
+  }
   return {
     ...baseIndex,
-    diagnostics: [...diagnostics, ...layerDiagnostics, ...recordSemanticAnalysis.diagnostics, ...geometryArraySemanticAnalysis.diagnostics],
+    diagnostics: [...diagnostics, ...layerDiagnostics, ...recordSemanticAnalysis.diagnostics, ...geometryArraySemanticAnalysis.diagnostics, ...selectionDiagnostics],
+    ...(geometrySetPlans ? { geometrySetPlans } : {}),
     recordSemanticAnalysis,
     geometryArraySemanticAnalysis
   };

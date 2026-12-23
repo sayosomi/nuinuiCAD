@@ -48,6 +48,7 @@ const stdioTargetTestFiles = new Set([
   resolve(repositoryRoot, "test/numericConstructionInput.integration.test.ts"),
   resolve(repositoryRoot, "test/transformCopyModulePointParameter.integration.test.ts"),
   resolve(repositoryRoot, "test/moduleBodyPointRootRust.integration.test.ts"),
+  resolve(repositoryRoot, "test/geometrySetSelectionRust.integration.test.ts"),
   resolve(repositoryRoot, "test/moduleBodyGeometryRootRust.integration.test.ts"),
   resolve(repositoryRoot, "test/vscodeGraphForwarding.integration.test.tsx"),
   resolve(repositoryRoot, "vscode-extension/src/extension.test.ts"),
