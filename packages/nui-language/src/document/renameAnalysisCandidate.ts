@@ -1,10 +1,11 @@
 import {
   compileDslDocument,
+  sourceInterpretationFor,
   planSourceOutputSection,
   type CompiledDslDocument,
   type DslDocumentData
 } from "../dsl/dslDocument";
-import { parseDsl } from "../dsl/dslParser";
+import { parseDslSnapshot } from "../dsl/dslParser";
 import { documentDslRefs } from "../dsl/dslSerializer";
 import { serializeElementStatementLogical } from "../dsl/dslSerializeElement";
 import { applyLineSplices, buildTextPatch } from "./textPatch";
@@ -111,7 +112,9 @@ export const recompileRenameCandidate = (
   } catch (error) {
     return { error: error instanceof Error ? error.message : String(error) };
   }
-  const parsed = parseDsl(patchedText);
+  const interpretation = sourceInterpretationFor(before);
+  const parsed = parseDslSnapshot({ normalizedSource: patchedText.replace(/\r\n/g, "\n"),
+    sourceRevision: before.spans.sourceMap.sourceRevision + 1 }, interpretation.stagedRootScalarReferenceRoles, interpretation.namespaceTransition);
   if (parsed.diagnostics.some((diagnostic) => diagnostic.severity === "error")) {
     return { error: "rename候補テキストの構文解析に失敗しました。" };
   }
@@ -133,7 +136,9 @@ export const recompileRenameCandidate = (
     return { error: error instanceof Error ? error.message : String(error) };
   }
   const compiled = compileDslDocument(patchedText, {
+    ...interpretation,
     preparsed: parsed,
+    sourceRevision: parsed.sourceMap.sourceRevision,
     assignedElementIds: reconciled.assignedIds,
     assignedStatementIds: reconciled.assignedIds
   });

@@ -1,3 +1,6 @@
+import { writeFile } from "node:fs/promises";
+import * as vscode from "vscode";
+import { mocks,emitDocumentChange,commandHandlerFor } from "./extensionTestFixture";
 import { describe, expect, inject, it, vi } from "vitest";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
@@ -193,4 +196,105 @@ describe("#2963 existing Group behavior across Source and drawing owners", () =>
       }
     });
   }, 30000);
+});
+
+it.each([1,5])("#2968 registered F12, Shift+F12 and F2 retain internal source interpretation across a saved graph at depth %i",async depth=>{
+  const names=Array.from({length:depth},(_,i)=>"N"+i),path=names.join("::")+"::";
+  const source=[
+    "nui 1",'import "./lib.nui" as lib',"point P=coordinate(x:99,y:0)",
+    ...names.map(name=>"namespace "+name+" {"),
+    "point P=coordinate(x:1,y:2)","line Edge=segment(start:P,end:(10,2))",
+    ...names.map(()=>"}"),"group Selected=["+path+"Edge]",
+    "line Reader=segment(start: "+path+"Edge#end,end:(20,3))",
+    "instance First=lib::M(dx:5)","instance Second=lib::M(dx:17)",
+    "line Public=segment(start:First.Out#end,end:Second.Out#end)"
+  ].join("\r\n");
+  const saved=[
+    "nui 1","export module M(dx:number) {","namespace Geometry {",
+    "line Edge=segment(start:(dx,8),end:(dx+10,8))","}","export { Out:Geometry::Edge }","}"
+  ].join("\n");
+  const declaration=source.indexOf("line Edge")+5, member=source.indexOf(path+"Edge]",source.indexOf("group Selected"))+path.length,
+    reader=source.lastIndexOf(path+"Edge#end")+path.length;
+  await setupNative(source,reader,"Edge",async({doc,editor,currentCompleted,rust,undo,savedPath})=>{
+    // Native getText(range) is required by the exact Source command fence.
+    // The general test document omits it; give this registered editor the
+    // real VS Code range behavior while retaining its owned Source snapshot.
+    const readText=doc.getText.bind(doc);
+    doc.getText=(range?:{start:vscode.Position;end:vscode.Position})=>{
+      const text=readText();
+      return range?text.slice(doc.offsetAt(range.start),doc.offsetAt(range.end)):text;
+    };
+    const compiled=await currentCompleted(source);
+    expect(compiled.namespaceTransition).toBe(true);
+    expect(compiled.moduleRuntimeContext?.graph.nodes.size).toBe(2);
+    const at=(offset:number)=>doc.positionAt(offset) as unknown as vscode.Position;
+    const native=doc as unknown as vscode.TextDocument, token=undefined as unknown as vscode.CancellationToken;
+    const definitions=mocks.definitionRegistrations[0]!.provider as vscode.DefinitionProvider;
+    const references=mocks.referenceRegistrations[0]!.provider as vscode.ReferenceProvider;
+    const renames=mocks.renameRegistrations[0]!.provider as vscode.RenameProvider;
+    for(const use of [member,reader]){
+      const links=await definitions.provideDefinition(native,at(use+1),token) as vscode.DefinitionLink[];
+      expect(links?.[0]?.targetSelectionRange).toEqual({start:at(declaration),end:at(declaration+4)});
+    }
+    const publicMember=source.indexOf("First.Out")+6;
+    const publicLinks=await definitions.provideDefinition(native,at(publicMember+1),token) as vscode.DefinitionLink[];
+    expect(publicLinks?.[0]?.targetUri.fsPath).toBe(savedPath);
+    expect(publicLinks?.[0]?.targetSelectionRange).toEqual({start:{line:5,character:9},end:{line:5,character:12}});
+    const found=await references.provideReferences(native,at(reader+1),{includeDeclaration:true},token);
+    expect(found?.map(row=>row.range.start)).toEqual([declaration,member,reader].map(at));
+    const edit=await renames.provideRenameEdits(native,at(reader+1),"Seam",token) as unknown as {
+      replacements:Array<{uri:unknown;range:{start:vscode.Position;end:vscode.Position};replacement:string}>
+    };
+    expect(edit?.replacements.map(row=>[row.range.start,row.range.end,row.replacement]))
+      .toEqual([declaration,member,reader].map(from=>[at(from),at(from+4),"Seam"]));
+    const runtime=async(current:typeof compiled)=>{
+      const options=buildEvaluationOptions({compiledDocument:current,evaluationLimitIndex:current.document.evaluationLimitIndex});
+      const result=evaluationPayloadToResult(await rust.evaluate(current.document.elements,options));
+      expect(result.errors).toEqual([]);
+      return [...result.computedGeometry.values()].filter(row=>row.kind==="line")
+        .map(row=>row.kind==="line"?[{x:row.start.x,y:row.start.y},{x:row.end.x,y:row.end.y}]:null);
+    };
+    const before=await runtime(compiled);
+    expect(before).toEqual([
+      [{x:1,y:2},{x:10,y:2}],[{x:10,y:2},{x:20,y:3}],
+      [{x:5,y:8},{x:15,y:8}],[{x:17,y:8},{x:27,y:8}],[{x:15,y:8},{x:27,y:8}]
+    ]);
+    let next=source;
+    for(const from of [declaration,member,reader].sort((a,b)=>b-a))next=next.slice(0,from)+"Seam"+next.slice(from+4);
+    doc.setSourceText(next);doc.version++;emitDocumentChange(doc);
+    const after=await currentCompleted(next);
+    expect(await runtime(after)).toEqual(before);
+    expect(doc.getText()).toBe(next);
+    doc.setSourceText(source);doc.version++;emitDocumentChange(doc,1);
+    expect(await runtime(await currentCompleted(source))).toEqual(before);
+    mocks.activeTextEditor=editor;
+    mocks.activeTabInput=new mocks.TabInputText(doc.uri);
+    const position=doc.positionAt(reader+1);
+    Object.assign(editor.selection,{anchor:position,active:position,start:position,end:position,isEmpty:true});
+    editor.selections=[editor.selection];
+    await commandHandlerFor("nuinuiCAD.expandReference")!();
+    const from=reader-path.length;
+    const expanded=source.slice(0,from)+"::"+source.slice(from);
+    expect(doc.getText()).toBe(expanded);
+    expect(await runtime(await currentCompleted(expanded))).toEqual(before);
+    const expandedPosition=doc.positionAt(reader+3);
+    Object.assign(editor.selection,{anchor:expandedPosition,active:expandedPosition,start:expandedPosition,end:expandedPosition,isEmpty:true});
+    await commandHandlerFor("nuinuiCAD.shortenReference")!();
+    expect(doc.getText()).toBe(source);
+    expect(await runtime(await currentCompleted(source))).toEqual(before);
+    await undo();
+    expect(doc.getText()).toBe(expanded);
+    expect(await runtime(await currentCompleted(expanded))).toEqual(before);
+    await undo();
+    expect(doc.getText()).toBe(source);
+    expect(await runtime(await currentCompleted(source))).toEqual(before);
+    // Real saved dependency changes without a watcher notification invalidate
+    // the registered graph proof: no further edit may be applied.
+    await writeFile(savedPath,saved.replace("dx+10","dx+11"));
+    Object.assign(editor.selection,{anchor:position,active:position,start:position,end:position,isEmpty:true});
+    const writes=editor.edit.mock.calls.length;
+    await commandHandlerFor("nuinuiCAD.expandReference")!();
+    expect(editor.edit.mock.calls.length).toBe(writes);
+    expect(doc.getText()).toBe(source);
+  },undefined,undefined,saved,undefined,{namespaceTransition:true});
 });

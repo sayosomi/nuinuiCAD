@@ -751,6 +751,7 @@ const rebuildRenameNode = (
   const candidateArtifact = analyzeMultiDocumentSource(candidateSource, {
     declarationContributors: [moduleDeclarationContributor],
     statementIdByStatementIndex: currentIds,
+    namespaceTransition: currentNode.artifact.parsed.namespaceTransition,
     stagedAuthoredEndpoint: currentNode.artifact.sourceLexicalNamespace.geometryArraySemanticAnalysis?.stagedAuthoredEndpoint
   });
   if (
@@ -905,6 +906,7 @@ const graphAwareCandidateCompile = (input: {
   if (!candidateContext.valid) return null;
   const candidateCompiled = compileDslDocument(input.editedSource, {
     preparsed: candidate.rootNode.artifact.parsed,
+    namespaceTransition: candidate.rootNode.artifact.parsed.namespaceTransition,
     sourceRevision: candidate.graph.rootSource.sourceRevision,
     assignedStatementIds: candidate.rootNode.artifact.statementIdByStatementIndex,
     moduleRuntimeContext: candidateContext,
@@ -1011,6 +1013,7 @@ const compilePublicMemberCandidate = (graph: MultiDocumentImportGraph): Compiled
   if (!context?.valid) return null;
   const compiled = compileDslDocument(graph.rootSource.normalizedSource, {
     preparsed: artifact.parsed,
+    namespaceTransition: artifact.parsed.namespaceTransition,
     sourceRevision: graph.rootSource.sourceRevision,
     assignedStatementIds: artifact.statementIdByStatementIndex,
     moduleRuntimeContext: context,

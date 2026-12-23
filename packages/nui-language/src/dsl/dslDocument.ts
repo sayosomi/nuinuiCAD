@@ -282,6 +282,8 @@ export type StatementMap = {
 };
 
 export type CompiledDslDocument = {
+  /** Interpretation of this exact Source, even when semantic analysis is unavailable. */
+  namespaceTransition?: true;
   /** Parser mode of this exact Source, even when diagnostics prevent semantic analysis. */
   stagedRootScalarReferenceRoles?: true;
   document: DslDocumentData | null;
@@ -1199,7 +1201,17 @@ const sourceElementsFor = (compiled: {
 export const compileDslDocument = (
   source: string,
   options: CompileDslDocumentOptions = {}
-): CompiledDslDocument => compileDslDocumentInternal(source, options);
+): CompiledDslDocument => {
+  const compiled = compileDslDocumentInternal(source, options);
+  return options.namespaceTransition ? { ...compiled, namespaceTransition: true } : compiled;
+};
+
+/** All source edit/candidate consumers retain the originating interpretation. */
+export const sourceInterpretationFor = (compiled: CompiledDslDocument) => ({
+  namespaceTransition: compiled.namespaceTransition,
+  stagedRootScalarReferenceRoles: compiled.stagedRootScalarReferenceRoles ??
+    (compiled.moduleSemanticAnalysis ?? compiled.sourceSemanticAnalysis)?.stagedRootScalarReferenceRoles
+});
 
 const compileDslDocumentInternal = (
   source: string,

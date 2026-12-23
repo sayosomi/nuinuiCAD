@@ -157,6 +157,8 @@ export const createOpenDocumentAnalysisRegistry = (options?: Parameters<typeof c
   };
 
   return {
+    /** One immutable interpretation for every open lifetime in this registry. */
+    namespaceTransition: options?.namespaceTransition,
     start,
     isOpen,
     getOrSync,

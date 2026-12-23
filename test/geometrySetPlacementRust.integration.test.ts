@@ -264,7 +264,7 @@ it("resolves an independent generated point origin without adding its owner to a
     "nui 1","point Base=coordinate(x:10,y:20)",
     "namespace N {","transformCopy Copy(startPoint:(0,0),endPoint:(5,0),parts:[Mark:Base])","}",
     "line Edge=segment(start:(20,20),end:(25,20))","group G=[Edge]",
-    "layout L {","place G(origin:N::Copy.Mark,at:(100,50))","}","svg S(layout:L,layers:[default])"
+    "layout L {","place G(origin: N::Copy.Mark,at:(100,50))","}","svg S(layout:L,layers:[default])"
   ].join("\n");
   const compiled=compileDslDocument(text,{namespaceTransition:true});
   expect(compiled.diagnostics).toEqual([]);

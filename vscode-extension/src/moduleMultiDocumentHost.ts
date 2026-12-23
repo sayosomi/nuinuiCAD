@@ -108,6 +108,7 @@ const moduleRootCompilationFor = (
   const compiled = compileDslDocument(graph.rootSource.normalizedSource, {
     assignedIntermediateIds: counterfactualIds ?? knots?.ids,
     preparsed: rootNode.artifact.parsed,
+    namespaceTransition: rootNode.artifact.parsed.namespaceTransition,
     sourceRevision: graph.rootSource.sourceRevision,
     stagedRootScalarReferenceRoles,
     assignedStatementIds: rootNode.artifact.statementIdByStatementIndex,
@@ -209,6 +210,7 @@ const completionModuleRootCompile = (stagedRootScalarReferenceRoles?: true): Vsc
 
   const compiled = compileDslDocument(source.normalizedSource, {
     preparsed: rootNode.artifact.parsed,
+    namespaceTransition: rootNode.artifact.parsed.namespaceTransition,
     sourceRevision: source.sourceRevision,
     stagedRootScalarReferenceRoles,
     assignedStatementIds: rootNode.artifact.statementIdByStatementIndex

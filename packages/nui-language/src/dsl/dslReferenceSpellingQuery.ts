@@ -111,7 +111,11 @@ export const queryDslReferenceSpellingEdits = (
   const segments = [...groups, pathOwner.name];
   const provenEdit = (candidate: DslReferencePath): DslReferenceSpellingEdit | undefined => {
     const newText = spell(candidate);
+    // All source sites share the same lexical delimiter fence. Expanding a
+    // compact named operand would otherwise create the invalid key:::path
+    // token. Do not widen the proven reference range into surrounding syntax.
     if (!newText || newText === reference.pathText ||
+        (candidate.absolute && source.normalizedSource[range.from - 1] === ":") ||
         (special?.terminalNamespace === "layer" && !candidate.absolute && candidate.segments.length === 1 &&
           candidate.segments[0] === "default")) return undefined;
     if (special && "candidateProof" in special && typeof special.candidateProof === "function") {

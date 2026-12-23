@@ -270,6 +270,7 @@ export type VscodeMultiDocumentRenameProofFactory = (input: {
 }) => MultiDocumentRenameDocumentProof | null;
 
 export type VscodeMultiDocumentHostOptions = {
+  namespaceTransition?: true;
   stagedRootScalarReferenceRoles?: true;
   openDocumentAnalysis?: OpenDocumentAnalysisRegistry;
   declarationContributors?: readonly MultiDocumentDeclarationContributor<unknown>[];
@@ -737,8 +738,14 @@ export class VscodeMultiDocumentHost implements vscode.Disposable {
   private disposed = false;
 
   constructor(private readonly options: VscodeMultiDocumentHostOptions = {}) {
+    if (options.openDocumentAnalysis && options.namespaceTransition !== undefined &&
+        options.namespaceTransition !== options.openDocumentAnalysis.namespaceTransition) {
+      throw new Error("Source interpretation differs between registry and saved graph");
+    }
+    const namespaceTransition = options.openDocumentAnalysis?.namespaceTransition ?? options.namespaceTransition;
+    this.options = { ...options, namespaceTransition };
     this.openDocumentAnalysis = options.openDocumentAnalysis ?? createOpenDocumentAnalysisRegistry({
-      stagedRootScalarReferenceRoles: options.stagedRootScalarReferenceRoles
+      stagedRootScalarReferenceRoles: options.stagedRootScalarReferenceRoles, namespaceTransition
     });
   }
 
@@ -4221,6 +4228,7 @@ export class VscodeMultiDocumentHost implements vscode.Disposable {
     const graphInput = {
       root,
       stagedAuthoredEndpoint: this.options.stagedRootScalarReferenceRoles,
+      namespaceTransition: this.options.namespaceTransition,
       loader: this.savedLoaderForBuild(buildRequest, isCurrent),
       cache: this.discoveryCache,
       declarationContributors: this.options.declarationContributors,
@@ -4229,7 +4237,7 @@ export class VscodeMultiDocumentHost implements vscode.Disposable {
       onRootIdentityAuthority: (source: RootCurrentSourceSnapshot, statementIds: ReadonlyMap<number, string>) => {
         buildRequest.rootIdentityAuthorityRelease?.();
         buildRequest.rootIdentityAuthorityRelease = this.discoveryCache
-          .retainRootIdentityAuthority(source, statementIds, this.options.stagedRootScalarReferenceRoles).release;
+          .retainRootIdentityAuthority(source, statementIds, this.options.stagedRootScalarReferenceRoles, this.options.namespaceTransition).release;
       },
       ...(rootStatementIds ? { rootStatementIdByStatementIndex: rootStatementIds } : {})
     };
@@ -5085,7 +5093,8 @@ export class VscodeMultiDocumentHost implements vscode.Disposable {
       }
       const normalizedSource = savedRoot.normalizedSource;
       const session = createLanguageAnalysisSession(normalizedSource, {
-        stagedRootScalarReferenceRoles: this.options.stagedRootScalarReferenceRoles
+        stagedRootScalarReferenceRoles: this.options.stagedRootScalarReferenceRoles,
+        namespaceTransition: this.options.namespaceTransition
       });
       const root: RootCurrentSourceSnapshot = {
         kind: "root-current",
@@ -5103,6 +5112,7 @@ export class VscodeMultiDocumentHost implements vscode.Disposable {
       const graph = await buildMultiDocumentImportGraph({
         root,
         stagedAuthoredEndpoint: this.options.stagedRootScalarReferenceRoles,
+      namespaceTransition: this.options.namespaceTransition,
         loader: this.savedLoader,
         cache: this.discoveryCache,
         declarationContributors: this.options.declarationContributors,
@@ -5112,7 +5122,7 @@ export class VscodeMultiDocumentHost implements vscode.Disposable {
           onRootIdentityAuthority: (source, statementIds) => {
             rootIdentityAuthorityRelease?.();
             rootIdentityAuthorityRelease = this.discoveryCache
-              .retainRootIdentityAuthority(source, statementIds, this.options.stagedRootScalarReferenceRoles).release;
+              .retainRootIdentityAuthority(source, statementIds, this.options.stagedRootScalarReferenceRoles, this.options.namespaceTransition).release;
           }
         } : {}),
         ...(rootStatementIds ? { rootStatementIdByStatementIndex: rootStatementIds } : {})
@@ -5218,7 +5228,7 @@ export class VscodeMultiDocumentHost implements vscode.Disposable {
     documentId: DocumentId,
     normalizedSource: string
   ): ReadonlyMap<number, string> | undefined {
-    const retained = this.discoveryCache.authoredStatementIdsForExactSource(documentId, normalizedSource);
+    const retained = this.discoveryCache.authoredStatementIdsForExactSource(documentId, normalizedSource, this.options.stagedRootScalarReferenceRoles, this.options.namespaceTransition);
     if (retained) return retained;
     for (const state of this.rootByDocumentId.values()) {
       const node = state.graph?.nodes.get(documentId);

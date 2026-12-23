@@ -1,4 +1,4 @@
-import { compileDslDocument, type CompiledDslDocument } from "../dsl/dslDocument";
+import { compileDslDocument, sourceInterpretationFor, type CompiledDslDocument } from "../dsl/dslDocument";
 import { parseDslSnapshot } from "../dsl/dslParser";
 import type { DirectConstRelocation, ExactRenameEdit } from "./typedRenameSplice";
 import { createModuleRuntimeContext } from "../dsl/moduleRuntimeContext";
@@ -18,15 +18,15 @@ export const compileSourceSemanticRenameCandidate = (
     ? directConstRelocationCandidateIds(before, source, direct.plan, direct.additionalEdits)
     : before.statementMap?.statementIdByStatementIndex;
   if (direct && (!ids || aliasRename)) return null;
-  const stagedRootScalarReferenceRoles = (before.moduleSemanticAnalysis ?? before.sourceSemanticAnalysis)?.stagedRootScalarReferenceRoles;
+  const { stagedRootScalarReferenceRoles, namespaceTransition } = sourceInterpretationFor(before);
   if (!before.moduleRuntimeContext) return aliasRename ? null : compileDslDocument(source, {
-    assignedStatementIds: ids ?? undefined, stagedRootScalarReferenceRoles
+    assignedStatementIds: ids ?? undefined, stagedRootScalarReferenceRoles, namespaceTransition
   });
   const candidate = prepareSourceSemanticGraphCandidate(source, before, ids ?? undefined, aliasRename);
   if (!candidate?.context.valid) return null;
   return compileDslDocument(source, {
     preparsed: candidate.parsed, sourceRevision: candidate.sourceRevision, assignedStatementIds: ids ?? undefined,
-    moduleRuntimeContext: candidate.context, stagedRootScalarReferenceRoles
+    moduleRuntimeContext: candidate.context, stagedRootScalarReferenceRoles, namespaceTransition
   });
 };
 
@@ -40,7 +40,7 @@ export const prepareSourceSemanticGraphCandidate = (
   aliasRename?: { statementId: string; name: string }
 ) => {
   const context = before.moduleRuntimeContext;
-  const stagedRootScalarReferenceRoles = (before.moduleSemanticAnalysis ?? before.sourceSemanticAnalysis)?.stagedRootScalarReferenceRoles;
+  const { stagedRootScalarReferenceRoles, namespaceTransition } = sourceInterpretationFor(before);
   if (!context) return null;
   const graph = context.graph;
   const root = graph.nodes.get(graph.rootDocumentId);
@@ -51,7 +51,7 @@ export const prepareSourceSemanticGraphCandidate = (
   const snapshot = { ...graph.rootSource, normalizedSource: source, sourceRevision: revision + 1 };
   const artifact = analyzeMultiDocumentSource(snapshot, {
     statementIdByStatementIndex: ids, declarationContributors: [moduleDeclarationContributor],
-    stagedAuthoredEndpoint: stagedRootScalarReferenceRoles
+    stagedAuthoredEndpoint: stagedRootScalarReferenceRoles, namespaceTransition
   });
   if (!artifact.syntaxValid || artifact.parsed.statements.length !== before.statements.length ||
       artifact.statementIdByStatementIndex.size !== ids.size ||
@@ -109,9 +109,9 @@ export const directConstRelocationCandidateIds = (
   const applied = replacements.reduceRight((text, edit) =>
     text.slice(0, edit.from) + edit.newText + text.slice(edit.to), source);
   if (applied !== editedSource) return null;
-  const staged = (compiled.moduleSemanticAnalysis ?? compiled.sourceSemanticAnalysis)?.stagedRootScalarReferenceRoles;
+  const interpretation = sourceInterpretationFor(compiled);
   const parsed = parseDslSnapshot({ normalizedSource: editedSource,
-    sourceRevision: compiled.spans.sourceMap.sourceRevision + 1 }, staged);
+    sourceRevision: compiled.spans.sourceMap.sourceRevision + 1 }, interpretation.stagedRootScalarReferenceRoles, interpretation.namespaceTransition);
   if (parsed.diagnostics.some(diagnostic => diagnostic.severity === "error") ||
       parsed.statements.length !== compiled.statements.length) return null;
   const translate = (offset: number, beforeInsertion = false) => {
