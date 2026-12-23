@@ -312,15 +312,17 @@ curve C = bezier(start: A, end: B, intermediates: [
     bridge.dispose();
   });
 
-  it.each(["confirm", "cancel", "stale"])("#1538 preserves a partial list through real candidate/session and native snippet boundaries: %s", async outcome => {
+  it.each(["confirm", "cancel", "stale", "unverified", "refused"])("#1538 preserves a partial list through real candidate/session and one native Source transaction: %s", async outcome => {
     const source = "nui 1\nline A = segment(start: (0, 0), end: (10, 0))\nline B = segment(start: (0, 10), end: (10, 10))\nmove [A, ](from: (0, 0), to: (1, 0)) // retained\nline C = segment(start: (50, 0), end: (60, 0))";
     const document = createDocument(source);
     const editor = createEditor(document);
     mocks.textDocuments = [document];
     const languageSession = createLanguageAnalysisSession(source);
+    const validateGraphDraftEdit=vi.fn(async()=>outcome!=="refused");
     const bridge = createVscodeReferencePickSourceBridge({ editor: editor as never,
       languageAnalysisSession: languageSession, requestId: 1538,
-      normalizedSourceOffset: source.indexOf("move ") + 5, postMessage: vi.fn() });
+      normalizedSourceOffset: source.indexOf("move ") + 5, postMessage: vi.fn(),
+      ...(outcome==="unverified"?{}:{validateGraphDraftEdit}) });
     const request = bridge.start()!;
     const sourceSnapshot = { normalizedSource: source, sourceRevision: languageSession.getSourceRevision() };
     const compiled = currentCompiledSemanticSnapshotFor(languageSession, sourceSnapshot)!.compiled!;
@@ -341,14 +343,17 @@ curve C = bezier(start: A, end: B, intermediates: [
       expect(await bridge.handleResult({ ...started.result, status: "canceled" })).toBe("canceled");
     } else {
       if (outcome === "stale") document.version += 1;
-      expect(await bridge.handleResult(confirmed)).toBe(outcome === "stale" ? "stale" : "applied");
+      expect(await bridge.handleResult(confirmed)).toBe(outcome === "stale" ? "stale" : outcome==="confirm"?"applied":"rejected");
     }
+    expect(validateGraphDraftEdit).toHaveBeenCalledTimes(outcome==="confirm"||outcome==="refused"?1:0);
+    if(outcome==="confirm"||outcome==="refused")expect(validateGraphDraftEdit).toHaveBeenCalledWith(expect.objectContaining({replacement:"[A, B]"}));
     expect(document.getText()).toBe(outcome === "confirm" ? source.replace("[A, ]", "[A, B]") : source);
-    expect(mocks.executeCommand).toHaveBeenCalledTimes(outcome === "confirm" ? 1 : 0);
+    expect(editor.edit).toHaveBeenCalledTimes(outcome === "confirm" ? 1 : 0);
+    expect(mocks.executeCommand).not.toHaveBeenCalled();
     if (outcome === "confirm") {
-      expect(mocks.executeCommand.mock.calls[0]?.[0]).toBe("editor.action.insertSnippet");
-      expect(mocks.executeCommand.mock.calls[0]?.[1]).toMatchObject({ snippet: "[A, B]" });
+      expect(editor.edit).toHaveBeenCalledExactlyOnceWith(expect.any(Function),{undoStopBefore:true,undoStopAfter:true});
       expect(await bridge.handleResult(confirmed)).toBe("ignored");
+      expect(editor.undo()).toBe(true);expect(document.getText()).toBe(source);
     }
     bridge.dispose();
   });

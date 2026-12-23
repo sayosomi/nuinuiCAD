@@ -147,8 +147,11 @@ describe("Issue #1697 Reference Pick source cutover", () => {
       normalizedSourceOffset,
       targetProof: proof,
       references,
-      allowedCandidateReferences
+      allowedCandidateReferences, requiresGraphDraftValidation:true
     });
+    expect(planVscodeReferencePickSourceEdit({
+      source:{normalizedSource:source,sourceRevision:REVISION},compiled,normalizedSourceOffset,targetProof:proof,references,allowedCandidateReferences
+    })).toBeNull(); // Candidate membership alone cannot authorize a migrated stage edit.
     expect(plan).toMatchObject({
       range: { from: source.indexOf("[AB, CD]"), to: source.indexOf("[AB, CD]") + "[AB, CD]".length },
       replacement: "[CD, AB]",
@@ -167,7 +170,7 @@ describe("Issue #1697 Reference Pick source cutover", () => {
       normalizedSourceOffset,
       targetProof: proof,
       references: [{ base: "Forged" }],
-      allowedCandidateReferences
+      allowedCandidateReferences, requiresGraphDraftValidation:true
     })).toBeNull();
 
     const staleSource = source.replace("[AB, CD]", "[AB, EF]");
@@ -178,7 +181,7 @@ describe("Issue #1697 Reference Pick source cutover", () => {
       normalizedSourceOffset,
       targetProof: proof,
       references: [{ base: "EF" }, { base: "AB" }],
-      allowedCandidateReferences
+      allowedCandidateReferences, requiresGraphDraftValidation:true
     })).toBeNull();
   });
 

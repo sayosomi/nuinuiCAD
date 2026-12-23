@@ -1387,11 +1387,32 @@ describe("#2570 S2a registered transformCopy slot command (contract fixture)", (
     });
   });
 
-  it.each((["file","example"] as const).flatMap(owner=>["angle","distance","pathDistance","tangentAngle","lineDistance","lineAngle"].flatMap(builtin=>[0,1,2].flatMap(depth=>
-    [true,false].map(saved=>({owner,builtin,depth,saved,withModule:owner==="example"&&depth===2,order:builtin==="pathDistance"?[[0,1,2],[0,2,1],[1,0,2],[1,2,0],[2,0,1],[2,1,0]][depth*2+(saved?0:1)]!:(saved?[0,1]:[1,0])}))))))(
-    "#2916 registered document $owner whole $builtin depth=$depth saved=$saved order=$order",async({owner,builtin,depth,saved,withModule,order})=>{
+  const registeredBuiltinFixtures=[
+    {builtin:"angle",roles:["point","point"],picks:["A","C"],expected:Math.atan2(5,12)*180/Math.PI},
+    {builtin:"distance",roles:["point","point"],picks:["A","C"],expected:13},
+    {builtin:"pathDistance",roles:["path","point","point"],picks:["Rail","Rail#start","B"],expected:12},
+    {builtin:"tangentAngle",roles:["path","point"],picks:["BC","C"],expected:90},
+    {builtin:"lineDistance",roles:["point","line"],picks:["C","AB"],expected:5},
+    {builtin:"lineAngle",roles:["geometryEndpoint","geometryEndpoint"],picks:["AB#end","BC#start"],expected:90}
+  ] as const;
+  it("#2916 registered builtin matrix covers every geometry-only numeric signature and ordinal",async()=>{
+    const {BUILTIN_FUNCTION_DEFINITIONS}=await import("@nuinuicad/nui-language");
+    const registry=BUILTIN_FUNCTION_DEFINITIONS.flatMap(fn=>fn.signatures.flatMap((signature,index)=>{
+      const roles=signature.parameters.map(parameter=>typeof parameter.type==="string"?parameter.type:parameter.type.kind);
+      return signature.returnType.kind==="number"&&roles.length&&roles.every(role=>["point","line","path","geometryEndpoint"].includes(role))
+        ?roles.map((role,ordinal)=>[fn.name,index,ordinal,role].join(".")):[];
+    }));
+    const covered=registeredBuiltinFixtures.flatMap(fixture=>{
+      expect(fixture.picks).toHaveLength(fixture.roles.length);
+      return fixture.roles.map((role,ordinal)=>[fixture.builtin,0,ordinal,role].join("."));
+    });
+    expect(new Set(covered).size).toBe(covered.length);
+    expect(covered.sort()).toEqual(registry.sort());
+  });
+  it.each((["file","example"] as const).flatMap(owner=>registeredBuiltinFixtures.flatMap(({builtin,picks,expected:expectedValue})=>[0,1,2].flatMap(depth=>
+    [true,false].map(saved=>({owner,builtin,picks,expectedValue,depth,saved,withModule:owner==="example"&&depth===2,order:builtin==="pathDistance"?[[0,1,2],[0,2,1],[1,0,2],[1,2,0],[2,0,1],[2,1,0]][depth*2+(saved?0:1)]!:(saved?[0,1]:[1,0])}))))))(
+    "#2916 registered document $owner whole $builtin depth=$depth saved=$saved order=$order",async({owner,builtin,picks,expectedValue,depth,saved,withModule,order})=>{
       const source=documentMeasurementFixture(owner,builtin,depth,saved,withModule);
-      const picks=builtin==="pathDistance"?["Rail","Rail#start","B"]:builtin==="tangentAngle"?["BC","C"]:builtin==="lineDistance"?["C","AB"]:builtin==="lineAngle"?["AB#end","BC#start"]:["A","C"];
       const valuePosition=(text:string,ordinal:number)=>{
         const start=text.indexOf(builtin+"(",text.indexOf("const Measure"))+builtin.length+1;
         if(builtin==="pathDistance"||builtin==="tangentAngle"){
@@ -1418,7 +1439,7 @@ describe("#2570 S2a registered transformCopy slot command (contract fixture)", (
         const evaluation=evaluationPayloadToResult(await rust.evaluate(completed.document.elements,buildEvaluationOptions({compiledDocument:completed,evaluationLimitIndex:undefined})));
         expect(evaluation.errors).toEqual([]);
         const reader=[...evaluation.computedGeometry.values()].find(g=>g.name==="Reader");
-        expect(reader?.kind).toBe("point");if(reader?.kind==="point")expect(reader.x).toBeCloseTo(2*(builtin==="pathDistance"?12:builtin==="angle"?Math.atan2(5,12)*180/Math.PI:builtin==="tangentAngle"||builtin==="lineAngle"?90:builtin==="lineDistance"?5:13),10);
+        expect(reader?.kind).toBe("point");if(reader?.kind==="point")expect(reader.x).toBeCloseTo(2*expectedValue,10);
         for(let undoIndex=0;undoIndex<order.length;undoIndex++)await undo();expect(doc.getText()).toBe(source);
       });
     });
