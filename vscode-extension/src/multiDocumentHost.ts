@@ -5,7 +5,6 @@ import { measurementExecutionReceiptFor, measurementReplacementProposals, measur
 import { referencePickCandidates } from "../../src/model/referencePickCandidates";
 import type { PublicAliasDiscoveryRejection } from "./renameLocalization";
 import { isDeepStrictEqual } from "node:util";
-import { indexSharedTextAnchorOccurrences, sharedTextAnchorPointOwner, sharedTextAnchorPointsAreDrawable, sharedTextAnchorSlotFor } from "../../src/vscode/referencePickSharedTextAnchor";
 import { isUnassignedScalarGeometryName, resolveSourceLexicalPath, parseDslAuthoredTransformationTarget, parseDslSourceReference, occupiedModuleStagePointSlotForTarget } from "@nuinuicad/nui-language";
 import { completedCoordinateMeasurement, completedExampleCoordinateReceiver, hasInvalidClosedExamplePickArgument, ordinaryScopedPickOwnerForReference, ordinaryScopedPickSlotFor, rootStageSlotForPick, referencePickDraftExampleOccurrenceMatches } from "../../src/vscode/referencePickDraftExecution";
 import { canvasExampleTailCopyLeaf, canvasLocalExampleTailPublicLineCopyLeaf, canvasModuleDefinitionReferenceCopyLeaf } from "../../src/vscode/canvasReferenceCopy";
@@ -2455,10 +2454,6 @@ export class VscodeMultiDocumentHost implements vscode.Disposable {
           !bezierDraft.pointOwnerIds.has(selected.declaration.statementId)) return false;
       bezierOperands = { ...bezierProof.fixedPointIds, [ordinal]: selected.declaration.statementId };
     }
-    const sharedTextSlot = sharedTextAnchorSlotFor(compiled, target);
-    const sharedPoint = sharedTextSlot ? sharedTextAnchorPointOwner(compiled, target, edit.replacement) : null;
-    if (sharedTextSlot && (!sharedPoint || targets.size !== 1 || beforeDraft.excludedStatementIds.size !== 1 ||
-        !beforeDraft.excludedStatementIds.has(target.sourceAnchor.statementId))) return false;
     // The legacy root coordinate projection still omits its receiver. Its
     // canonical parameter call, not the historical finite-point admission,
     // must own the selected physical slot and eventual native publication.
@@ -2499,7 +2494,7 @@ export class VscodeMultiDocumentHost implements vscode.Disposable {
           const shift = beforeEdit && slot.range.from >= edit.range.to
             ? edit.replacement.length - (edit.range.to - edit.range.from) : 0;
           return JSON.stringify([document.statementMap?.statementIdByStatementIndex?.get(index), slot.label,
-            slot.geometryInterface, slot.role, slot.multiplicity, slot.moduleArrayMemberIndex, slot.exampleInstanceIds, slot.exampleRuntimePaths, slot.authoredExampleStatementId, slot.ordinaryExampleCandidatesOnly, slot.structuredSlot, slot.phase, slot.stageOrdinal, slot.textLabelAnchor, slot.sharedModuleTextAnchor, slot.coordinateReceiverProperty, slot.coordinateAngleFixedPointId, slot.coordinateDistanceFixedPointId,
+            slot.geometryInterface, slot.role, slot.multiplicity, slot.moduleArrayMemberIndex, slot.exampleInstanceIds, slot.exampleRuntimePaths, slot.authoredExampleStatementId, slot.ordinaryExampleCandidatesOnly, slot.structuredSlot, slot.phase, slot.stageOrdinal, slot.textLabelAnchor, slot.coordinateReceiverProperty, slot.coordinateAngleFixedPointId, slot.coordinateDistanceFixedPointId,
             slot.range.from + shift, slot.range.to + shift]);
         })).sort();
     const remaining = remainingMarkers(compiled, true);
@@ -2654,60 +2649,8 @@ export class VscodeMultiDocumentHost implements vscode.Disposable {
       if (inputs.length !== expectedPoints.size || inputs.some(([label, input]) => typeof label !== "string" || !input || typeof input === "string" || input.mode !== "reference" || ownerId(input.pointId) !== expectedPoints.get(label))) return false;
     }
 
-    if (sharedTextSlot && sharedPoint) {
-      const calls = sharedTextSlot.exampleInstanceIds;
-      const preview = beforeDraft.compiled;
-      if (!calls || !evaluateFinalDraft || !isLastGoodDslDocument(preview) || execution !== completed ||
-          preview.moduleRuntimeContext?.graph.rootSource !== graph.rootSource ||
-          preview.moduleRuntimeContext.graph.dependencyFingerprints !== graph.dependencyFingerprints ||
-          execution.moduleRuntimeContext?.graph.rootSource !== next.rootSource ||
-          execution.moduleRuntimeContext.graph.dependencyFingerprints !== next.dependencyFingerprints) return false;
-      const previewIds = indexSharedTextAnchorOccurrences(preview, calls)?.(sharedPoint);
-      const completedOwners = indexSharedTextAnchorOccurrences(execution, calls);
-      const finalPointIds = completedOwners?.(sharedPoint);
-      const labelIds = completedOwners?.(target.sourceAnchor.statementId);
-      if (!previewIds || !finalPointIds || !labelIds || !isDeepStrictEqual(previewIds, finalPointIds)) return false;
-      const prepare = (document: LastGoodDslDocument) => prepareRustEvaluation(
-        document.document.elements, buildEvaluationOptions({
-          compiledDocument: document, evaluationLimitIndex: document.document.evaluationLimitIndex
-        }));
-      const before = prepare(preview);
-      const after = prepare(execution);
-      if (!before.rustEligible || !after.rustEligible) return false;
-      const exact = () => current.isCurrent() && valid();
-      try {
-        const kept = await evaluateFinalDraft(before);
-        if (!exact() || kept.errors.length || kept.geometryValueErrors?.length ||
-            !sharedTextAnchorPointsAreDrawable(previewIds, kept)) return false;
-        const final = await evaluateFinalDraft(after);
-        if (!exact() || final.errors.length || final.geometryValueErrors?.length ||
-            !sharedTextAnchorPointsAreDrawable(finalPointIds, final)) return false;
-        for (const [call, labelId] of labelIds) {
-          const label = final.computedGeometry.get(labelId);
-          const pointId = finalPointIds.get(call)!;
-          const point = final.computedGeometry.get(pointId);
-          if (kept.computedGeometry.has(labelId) || label?.kind !== "text" || label.elementId !== labelId ||
-              point?.kind !== "point" || !label.anchor || label.anchor.elementId !== pointId ||
-              label.anchor.x !== point.x || label.anchor.y !== point.y ||
-              !final.evaluatedElementIds?.has(labelId) || !final.effectiveEnabledElementIds?.has(labelId) ||
-              !final.effectiveVisibleElementIds?.has(labelId)) return false;
-        }
-        const released = new Set(labelIds.values());
-        const independent = new Map([...final.computedGeometry].filter(([id]) => !released.has(id)));
-        const sameState = (before: ReadonlySet<ElementId> | undefined, after: ReadonlySet<ElementId> | undefined) =>
-          Boolean(before && after && isDeepStrictEqual(before, new Set([...after].filter(id => !released.has(id)))));
-        return isDeepStrictEqual(kept.computedGeometry, independent) &&
-          isDeepStrictEqual(kept.mirrorCopyPreviews, final.mirrorCopyPreviews) &&
-          sameState(kept.evaluatedElementIds, final.evaluatedElementIds) &&
-          sameState(kept.effectiveVisibleElementIds, final.effectiveVisibleElementIds) &&
-          sameState(kept.effectiveEnabledElementIds, final.effectiveEnabledElementIds) &&
-          exact() && await this.savedGraphSourcesCurrent(graph, exact) && exact();
-      } catch {
-        return false;
-      }
-    }
-    const previouslyExcluded = compiled.unassignedReferenceDraft.excludedStatementIds;
-    const authoredExampleId = openingSlot?.authoredExampleStatementId;
+    const previouslyExcluded=compiled.unassignedReferenceDraft.excludedStatementIds;
+    const authoredExampleId=openingSlot?.authoredExampleStatementId;
     if (authoredExampleId) {
       const finalIndex = execution.statementMap.statementIndexByStatementId?.get(target.sourceAnchor.statementId);
       let enclosing = finalIndex === undefined ? undefined : execution.statements[finalIndex]?.enclosing;

@@ -2,22 +2,18 @@ import { geometryReferenceRoleForConstructionArgument } from "./dslGeometryRefer
 import { parseDslSourceReference, UNASSIGNED_GEOMETRY_REFERENCE_TOKEN } from "./dslReferenceTokens";
 import { scanMeasurementGeometryOperands } from "./dslScalarGeometryCall";
 import { authoredNumericLiteralParts } from "./dslNumericLiteralMetadata";
-import { scanLabelTextTemplate } from "../scalars/textTemplateScan";
 import { isGeometryDeclarationCategory } from "./dslConstructions";
 import { MISSING_ATTRIBUTE_VALUE_CODE } from "./dslArgScanner";
 import { generatedReferenceRoleDescriptorsFor, generatedReferenceSlotsInHead } from "./dslGeneratedReferenceSource";
 import { authoredReferenceSlotOwnerFor } from "./sourceOwnership";
 export { authoredReferenceSlotOwnerFor } from "./sourceOwnership";
-import { structuredMemberMarkers, structuredReferenceSource } from "./dslStructuredReferenceSource";
+import { isPrivateTextLabel, textLengthReceiverMarkersFor, structuredMemberMarkers, structuredReferenceSource } from "./dslStructuredReferenceSource";
 import type { DslPhysicalSpan } from "./logicalStatementSourceMap";
 import type { DslAttribute, DslDiagnostic, DslSpan, DslStatement, DslStructuredReferenceMarker, ParseDslResult } from "./dslTypes";
 
 export { UNASSIGNED_GEOMETRY_REFERENCE_TOKEN } from "./dslReferenceTokens";
 
-// A private label has separate typed slots for its placement and measurement.
-export const isPrivateTextLabel = (statement: Extract<DslStatement, { kind: "element" }>) =>
-  !statement.exported && !statement.extractPart && statement.category === "text" &&
-  statement.construction === "label" && statement.type === "text";
+export { isPrivateTextLabel } from "./dslStructuredReferenceSource";
 
 const isTextAnchor = (statement: Extract<DslStatement, { kind: "element" }>, key: string) =>
   isPrivateTextLabel(statement) && key === "anchor";
@@ -85,22 +81,7 @@ export const structuredReferenceMarkersFor = (
   project: (span: DslSpan) => DslPhysicalSpan | null
 ): readonly DslStructuredReferenceMarker[] | undefined => {
   if (!attr.value.includes(UNASSIGNED_GEOMETRY_REFERENCE_TOKEN)) return undefined;
-  if (isPrivateTextLabel(statement) && attr.key === "text") {
-    const scan = scanLabelTextTemplate(attr.value, { start: 0, end: attr.value.length });
-    if (!scan || scan.kind === "error" || scan.concatenated) return undefined;
-    const markers: DslStructuredReferenceMarker[] = [];
-    for (const [index, segment] of scan.segments.entries()) {
-      if (segment.kind !== "hole" || segment.stringOperand) continue;
-      const content = attr.value.slice(segment.contentSpan.start, segment.contentSpan.end);
-      if (content !== `${UNASSIGNED_GEOMETRY_REFERENCE_TOKEN}#length`) continue;
-      const start = attr.valueStart + segment.contentSpan.start;
-      const span = { start, end: start + UNASSIGNED_GEOMETRY_REFERENCE_TOKEN.length };
-      const physicalSpan = project(span);
-      if (!physicalSpan || physicalSpan.segments.length !== 1) return undefined;
-      markers.push({ index, field: "lengthReceiver", geometryInterface: "path", span, physicalSpan });
-    }
-    return markers.length ? markers : undefined;
-  }
+  if(isPrivateTextLabel(statement)&&attr.key==="text")return textLengthReceiverMarkersFor(statement,attr,project);
   return structuredMemberMarkers(statement, attr.key, text, { start: attr.valueStart, end: attr.valueEnd }, project);
 };
 

@@ -257,7 +257,6 @@ export const projectGraphUnassignedReferenceDraft = (
   const extractSeeds = new Map<number, ReturnType<typeof extractUnassignedSlotsFor>>();
   const copyMembers = new Set<string>();
   const markerRanges: { from: number; to: number; allowsScalarMarkerDiagnostic: boolean }[] = [];
-  let sharedTextAnchor = false;
   let moduleAngle: ReturnType<typeof moduleAngleMarkerFor>;
   let wholeMeasurement: ReturnType<typeof measurementDraftSourceFor>;
   let parameterMeasurement: ReturnType<typeof parameterMeasurementSourceFor>;
@@ -292,7 +291,6 @@ export const projectGraphUnassignedReferenceDraft = (
       parameterMeasurement=proof;
     }
     if (markers.length) {
-      if (markers.some(marker => marker.sharedModuleTextAnchor)) sharedTextAnchor = true;
       if (markers.length === 1 && markers[0]!.label === "start" && statement.kind === "element") {
         solePointMarker = { index, marker: markers[0]! };
       }
@@ -318,7 +316,6 @@ export const projectGraphUnassignedReferenceDraft = (
           (marker.structuredSlot?.field === "coordinateReceiver" || marker.structuredSlot?.field === "coordinateAngle" || marker.structuredSlot?.field === "coordinateDistance") })));
     }
   }
-  if (sharedTextAnchor && markerRanges.length !== 1) return;
   const copyOwners = new Map<number, { id: string; members: readonly string[] }>();
   // A complete copy can transitively read an ordinary incomplete Module
   // drawable. Index its exact head/parts before building the closure, even
@@ -682,7 +679,6 @@ export const projectGraphUnassignedReferenceDraft = (
           graph.geometryValueExecutionPositionByOccurrence.get(key) !== value.executionPosition) return;
     }
   }
-  if (sharedTextAnchor && excluded.size !== 1) return;
   if (activeMeasurement) {
     // The static tuple projection admits exactly numeric const and drawable
     // release owners. Preserve the established one-hole angle path for other

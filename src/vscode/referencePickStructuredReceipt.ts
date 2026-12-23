@@ -18,9 +18,10 @@ export const isConstructionDraftGraphPick = (compiled: CompiledDslDocument, targ
   const statement = compiled.statements[target.sourceAnchor.statementIndex];
   const slot = compiled.graphUnassignedReferenceTargets?.get(target.sourceAnchor.statementIndex)?.find(item =>
     item.range.from === target.range.from && item.range.to === target.range.to);
-  return !!slot?.structuredSlot && !slot.parameterMeasurement &&
-    (slot.structuredSlot.field === "point" || slot.structuredSlot.field === undefined) &&
-    statement?.kind === "element" && statement.attrs.some(attr => attr.key === slot.label && attr.value.startsWith("["));
+  return !!slot?.structuredSlot&&!slot.parameterMeasurement&&statement?.kind==="element"&&
+    ((slot.structuredSlot.field==="point"||slot.structuredSlot.field===undefined)&&statement.attrs.some(attr=>attr.key===slot.label&&attr.value.startsWith("["))||
+      slot.structuredSlot.field==="lengthReceiver"&&statement.type==="text"&&slot.label==="text");
+
 };
 
 /** Reject repeated native keys before the Map/Set conversion loses them. */

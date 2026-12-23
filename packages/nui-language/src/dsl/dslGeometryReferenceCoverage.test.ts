@@ -1,3 +1,4 @@
+import { NUMERIC_COMPUTED_GEOMETRY_PROPERTIES, isNumericComputedGeometryProperty } from "../geometry/numericGeometryProperties";
 import { describe, expect, it } from "vitest";
 import { allConstructionSpecs, isGeometryDeclarationCategory } from "./dslConstructions";
 import { createCadElement } from "../model/elementFactory";
@@ -38,7 +39,7 @@ const rows = (
   reason: string, structure: string | null = null
 ): LedgerRow[] => ids.map(id => ({ id, role: type, disposition, reason, structure }));
 
-const ordinary = "Single construction roles share typed/physical source ownership and native before/after publication proof for occupied arguments, markers and occupied arguments of the same withheld construction in static file/Group/Example/Module scope, including saved imports, unrelated materialized instances and the complete current Module occurrence roster, including nested static Example call paths and formal occurrences for non-Text slots, without transformation recipes; stable conditional/iteration control uses independently checked generated occurrence schedules. Single- and multiple-marker completion, including mixed structured members, use exact retained/released publications. Candidates in shared Example calls must have exact visible occurrences. Existing optional anchors must be present; mutation inputs derive from canonical consumer policy and their old/new dependency closure. Occupied and marker edits under stable condition/iteration schedules use exact generated template ownership, independent native frame, retained occurrence roster and source proof; changes to iteration/branch schedule, dynamic Module call sites, zero-iteration withheld templates, recipes, composite/multi-owner drafts and Text-specific nested scopes still require separate proof.";
+const ordinary = "Single construction roles share typed/physical source ownership and native before/after publication proof for occupied arguments, markers and occupied arguments of the same withheld construction in static file/Group/Example/Module scope, including saved imports, unrelated materialized instances and the complete current Module occurrence roster, including nested static Example call paths and formal occurrences for non-Text slots, without transformation recipes; stable conditional/iteration control uses independently checked generated occurrence schedules. Single- and multiple-marker completion, including independent ordinary construction owners and mixed structured members/Text property receivers, use exact retained/released publications. Candidates in shared Example calls must have exact visible occurrences. Existing optional anchors must be present; mutation inputs derive from canonical consumer policy and their old/new dependency closure. Occupied and marker edits under stable condition/iteration schedules use exact generated template ownership, independent native frame, retained occurrence roster and source proof; changes to iteration/branch schedule, dynamic Module call sites, zero-iteration withheld templates, recipes, composite/multi-owner drafts and Text-specific nested scopes still require separate proof.";
 const structured = "Array members share typed source spans, ordinal and exact marker checks with completed spelling. File and direct Example Module holes check native retention and release across materialized calls, including mirror previews. Completed file/static Group/Example/direct same-file Module whole lists and individual knot leaves now use the same native edit proof, with exact affected and retained publications across all materialized calls. Nested static Module calls use the same exact authored path intersection and publication proof. Stable control is verified for ordinary construction slots; dynamic structured member releases and non-graph scopes require separate proof.";
 const stage = "Transformation header and named argument roles derive from the same mutation/construction registry and ParameterDefinition as ordinary source slots. Edge/Extend/Move/MirrorMove draft leaves and the previously proved occupied Module point use the same compiler-owned physical slot and statement identity; completed whole header activation and native draft guards remain unchanged. Completed static import-free root and saved or import-free file/static Group/Example/Module named Move/MirrorMove/Extend operands use the same source leaf and actual recipe/plan, native prewrite full publication proof where independent reference/native arithmetic is exact. A non-exact derived terminal line measurement may be independently re-evaluated from exact reference endpoints using a canonical isolated native witness (no numeric observer, exact native result and retained publication); all other non-exact arithmetic still requires separate proof. The multi-instance/nested static named-stage recipe proof compares every actual plan, operand, candidate and publication, including formal calls. Reverse has a completed header role only; external operand identity, multiple targets, dynamic stage controls and generated collections require separate proof.";
 const generatedHead = "Extract and transformCopy use the authored head's typed physical leaf in empty, marker and occupied state; generated member IDs are separately proved by head, ordinal and name. Static file/Example/Module admission uses the exact parser head and member ordinal roster, including nested calls, multiple visible occurrences and saved dependencies. Native draft retained/release and occupied affected/retained receipts share compiler-owned member-value seeds and full authored census even for a partial head. A copy source accepts point and path via its existing wire capability; endpoint/dynamic/collection extensions and unsupported Example Extract are not implied.";
@@ -62,7 +63,7 @@ const ledger: readonly LedgerRow[] = [
   ...rows(["line.split.source","path.from.source"],role("path"),"ordinary-static-construction-proof",ordinary),
   ...rows(["line.from.source"],role("line"),"ordinary-static-construction-proof",ordinary),
   ...rows(["text.label.anchor"], role("point", "geometry", "single", true),
-    "ordinary-static-construction-proof",ordinary+" Optional placement is not an occupied point when the anchor is absent."),
+    "ordinary-static-construction-proof",ordinary+" Optional placement is not an occupied point when the anchor is absent. Literal and admitted length-measured Text anchors share the generic nested static occurrence proof; the dedicated shared anchor route is removed."),
   ...rows(["line.offset.sources", "line.join.paths", "line.mirrorCopy.baseLines"],
     role("path", "geometry", "multiple"), "structured-shared-source", structured),
   ...rows(["line.polyline.points"], role("point", "geometry", "multiple"),
@@ -143,7 +144,51 @@ const verifyLedger = (generated: readonly InventoryRole[], registered: readonly 
   for (const row of registered) if (!inventory.has(row.id)) throw new Error(`unknown role: ${row.id}`);
 };
 
+/** Numeric property choice owns a different role from a point/path
+ * reference. List canonical vocabulary explicitly so future property
+ * additions cannot silently inherit the legacy execution disposition. */
+const numericPropertyLedger={
+  length:"Text direct length marker shares typed property leaf and native construction release. Occupied property selection still needs general receipt.",
+  startAngleDeg:"numeric property selection; existing source/evaluation route",
+  endAngleDeg:"numeric property selection; existing source/evaluation route",
+  "startPoint.x":"numeric property selection; existing source/evaluation route",
+  "startPoint.y":"numeric property selection; existing source/evaluation route",
+  "endPoint.x":"numeric property selection; existing source/evaluation route",
+  "endPoint.y":"numeric property selection; existing source/evaluation route",
+  radius:"numeric property selection; existing source/evaluation route",
+  sweepAngleDeg:"numeric property selection; existing source/evaluation route",
+  startRadiusAngleDeg:"numeric property selection; existing source/evaluation route",
+  endRadiusAngleDeg:"numeric property selection; existing source/evaluation route",
+  "centerPoint.x":"numeric property selection; existing source/evaluation route",
+  "centerPoint.y":"numeric property selection; existing source/evaluation route",
+  startHandleLength:"numeric property selection; existing source/evaluation route",
+  endHandleLength:"numeric property selection; existing source/evaluation route",
+  x:"numeric property selection; coordinate marker still requires shared property proof",
+  y:"numeric property selection; coordinate marker still requires shared property proof",
+  "originPoint.x":"numeric property selection; existing source/evaluation route",
+  "originPoint.y":"numeric property selection; existing source/evaluation route",
+  widthMm:"numeric property selection; existing source/evaluation route",
+  heightMm:"numeric property selection; existing source/evaluation route",
+  scale:"numeric property selection; existing source/evaluation route",
+  angleDeg:"numeric property selection; existing source/evaluation route",
+  naturalWidthPx:"numeric property selection; existing source/evaluation route",
+  naturalHeightPx:"numeric property selection; existing source/evaluation route",
+  sourceDpi:"numeric property selection; existing source/evaluation route",
+  targetPixelsPerMm:"numeric property selection; existing source/evaluation route",
+  "anchorPoint.x":"numeric property selection; existing source/evaluation route",
+  "anchorPoint.y":"numeric property selection; existing source/evaluation route",
+  fontSize:"numeric property selection; existing source/evaluation route"
+};
+
 describe("canonical geometry-reference role coverage", () => {
+  it("classifies each canonical numeric property separately from geometry arguments",()=>{
+    expect(Object.keys(numericPropertyLedger).sort()).toEqual([...NUMERIC_COMPUTED_GEOMETRY_PROPERTIES].sort());
+    for(const reason of Object.values(numericPropertyLedger))expect(reason.trim()).not.toBe("");
+    for(const member of ["x","y","incomingHandleAngleDeg","incomingHandleLength","outgoingHandleAngleDeg","outgoingHandleLength"]){
+      // Dynamic knot member index and final property are one selector chain.
+      expect(isNumericComputedGeometryProperty(`intermediatePoints[1].${member}`)).toBe(true);
+    }
+  });
   it("classifies every construction and builtin registry role with an explicit disposition", () => {
     verifyLedger(registryInventory(), ledger);
   });

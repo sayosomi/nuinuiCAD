@@ -49,7 +49,6 @@ export type GraphUnassignedReferenceTarget = {
   /** This anchor releases a Text label only after validating its runtime drawable. */
   textLabelAnchor?: true;
   /** Shared literal Text: both exact Example calls read the same authored point. */
-  sharedModuleTextAnchor?: true;
   coordinateReceiverProperty?: "x" | "y";
   coordinateAngleFixedPointId?: string;
   /** Whole coordinate-distance axis, scoped to ordinary points in the same authored owner. */
@@ -189,10 +188,10 @@ const structuredGraphTargets = (
     ...(exampleInstanceIds ? { exampleInstanceIds } : {}) }];
 });
 
-const hasLiteralTextAnchorMarker = (statement: Extract<DslStatement, { kind: "element" }>) => {
+const hasLiteralTextAnchor = (statement: Extract<DslStatement, { kind: "element" }>) => {
   const texts = statement.attrs.filter(attribute => attribute.key === "text");
   const anchors = statement.attrs.filter(attribute => attribute.key === "anchor");
-  if (texts.length !== 1 || anchors.length !== 1 || anchors[0]?.value !== UNASSIGNED_GEOMETRY_REFERENCE_TOKEN) return false;
+  if (texts.length !== 1 || anchors.length !== 1 || !anchors[0]?.value) return false;
   const raw = texts[0]!.value;
   const literal = scanLabelTextTemplate(raw, { start: 0, end: raw.length });
   return literal && literal.kind !== "error" && !literal.concatenated &&
@@ -202,37 +201,6 @@ const hasLiteralTextAnchorMarker = (statement: Extract<DslStatement, { kind: "el
 const callsOfDefinition = (context: ModuleRuntimeContext, definitionId: string) =>
   context.analysis.instances.filter(instance => instance.callee?.definitionIdentity?.documentId === context.rootDocumentId &&
     instance.callee.definitionIdentity.localIdentity === definitionId);
-
-/** All calls of this definition in the current graph must be the two direct
- * authored children of the one top-level Example, not just two matches in
- * the subset of visible Example calls. The definition-side scope is separate. */
-const sharedTextAnchorExampleIds = (
-  authored: ParseDslResult, context: ModuleRuntimeContext, root: ModuleRuntimeDocument,
-  statement: Extract<DslStatement, { kind: "element" }>, index: number, directIds: readonly string[]
-) => {
-  if (directIds.length !== 2 || new Set(directIds).size !== 2 ||
-      authored.statements[index] !== statement) return null;
-  const owner = authoredReferenceSlotOwnerFor(authored.statements, statement);
-  const groups = statement.enclosing;
-  const inner = groups?.branch === "then" ? authored.statements[groups.statementIndex] : undefined;
-  const outerIndex = inner?.enclosing?.branch === "then" ? inner.enclosing.statementIndex : undefined;
-  const outer = outerIndex === undefined ? undefined : authored.statements[outerIndex];
-  if (owner?.kind !== "module" || inner?.kind !== "group" || outer?.kind !== "group" ||
-      outer.enclosing?.branch !== "then" || outer.enclosing.statementIndex !== owner.definitionIndex) return null;
-
-  const example = provenRootExampleBoundary(authored)?.openerIndex;
-  const definitionId = root.statementIdByStatementIndex.get(owner.definitionIndex);
-  if (example === undefined || !definitionId) return null;
-  const calls = callsOfDefinition(context, definitionId);
-  if (calls.length !== 2 || calls.some(call => {
-    const instance = root.statements[call.statementIndex];
-    return call.identity?.documentId !== root.documentId || !directIds.includes(call.statementId) ||
-      instance?.kind !== "moduleInstance" || instance.enclosing?.branch !== "then" ||
-      instance.enclosing.statementIndex !== example;
-  })) return null;
-
-  return hasLiteralTextAnchorMarker(statement) ? directIds : null;
-};
 
 /** A typed angle call in a private numeric parameter, within the existing
  * exact static Group occurrence authority. Its expression AST owns the call
@@ -319,26 +287,18 @@ export const resolveExampleModuleUnassignedReferences = (
       statement.attrs.some(a => (a.key === "startAngle" || a.key === "endAngle") && a.value.includes(UNASSIGNED_GEOMETRY_REFERENCE_TOKEN))) {
     return moduleBezierAngleTargets(authored, context, root, statement, statementIndex, directIds);
   }
-  const text = isPrivateTextLabel(statement);
+  const text=isPrivateTextLabel(statement);
+  const literalAnchor=text&&hasLiteralTextAnchor(statement);
+  const textAttribute=text?statement.attrs.find(attribute=>attribute.key==="text"):undefined;
+  const measured=text&&provesTextMeasurement(authored,root,statementIndex,textAttribute);
   const staticScope=authoredReferenceSlotOwnerFor(authored.statements,statement,true);
   const staticDefinition=staticScope?.kind==="module"?root.statementIdByStatementIndex.get(staticScope.definitionIndex):undefined;
-  const occurrences=!text&&staticDefinition?staticExampleModuleOccurrencesFor(context,{documentId:context.rootDocumentId,localIdentity:staticDefinition}):undefined;
-  const exampleInstanceIds = occurrences?[...new Set(occurrences.map(row=>row.exampleInstanceId))]:directIds.length || text || !statementId ? directIds
-    : exampleInstancesForBodyStatement(authored, root, statement, statementId, undefined, "unique-grouped");
+  const occurrences=(!text||literalAnchor||measured)&&staticDefinition?staticExampleModuleOccurrencesFor(context,{documentId:context.rootDocumentId,localIdentity:staticDefinition}):undefined;
+  const exampleInstanceIds=occurrences?[...new Set(occurrences.map(row=>row.exampleInstanceId))]:directIds.length||text||!statementId?directIds:
+    exampleInstancesForBodyStatement(authored,root,statement,statementId,undefined,"unique-grouped");
   const exampleRuntimePaths=occurrences?.map(row=>row.runtimePath);
-  const owner = text && hasLiteralTextAnchorMarker(statement) ? authoredReferenceSlotOwnerFor(authored.statements, statement) : null;
-  const definitionId = owner?.kind === "module" ? root.statementIdByStatementIndex.get(owner.definitionIndex) : undefined;
-  // Do not mistake one direct occurrence plus an unadmitted grouped/formal
-  // call for the previously supported truly single-instance literal Text.
-  const extraCalls = definitionId !== undefined && callsOfDefinition(context, definitionId).length !== 1;
-  const literalAnchor=text&&hasLiteralTextAnchorMarker(statement);
-  const needsSharedProof = text && !literalAnchor && (exampleInstanceIds.length !== 1 || extraCalls);
-  const shared = literalAnchor&&directIds.length>1
-    ? sharedTextAnchorExampleIds(authored, context, root, statement, statementIndex, directIds) : null;
-  if (!exampleInstanceIds.length || (needsSharedProof && !shared)) return [];
+  if(!exampleInstanceIds.length||text&&!literalAnchor&&!measured&&exampleInstanceIds.length!==1)return [];
   const grouped = !occurrences?.length&&!directIds.length;
-  const textAttribute = text ? statement.attrs.find(attribute => attribute.key === "text") : undefined;
-  const measured = text && provesTextMeasurement(authored, root, statementIndex, textAttribute);
   let groupedHasStructuredSlot = false;
   const targets = statement.attrs.flatMap((attribute): GraphUnassignedReferenceTarget[] => {
     const logical = authored.logicalStatementByRangeFrom.get(statement.documentRange.from);
@@ -359,11 +319,6 @@ export const resolveExampleModuleUnassignedReferences = (
       physicalSpan, geometryInterface: marker.geometryInterface, role: marker.role, range,
       exampleInstanceIds, ...(exampleRuntimePaths?{exampleRuntimePaths}:{}), ...(text && attribute.key === "anchor" ? { textLabelAnchor: true as const } : {}) }];
   });
-  if (shared) {
-    const target = targets.length === 1 ? targets[0] : undefined;
-    return target?.textLabelAnchor && target.geometryInterface === "point" && target.role === "geometry" && !target.structuredSlot
-      ? [{ ...target, sharedModuleTextAnchor: true }] : [];
-  }
   return grouped && (groupedHasStructuredSlot || targets.length !== 1) ? [] : targets;
 };
 
@@ -859,7 +814,7 @@ export const structuredAuthoredPickScope = (context:ModuleRuntimeContext,index:n
   if (scope?.kind === "file" || scope?.kind==="example") return scope;
   if (scope?.kind !== "module") return null;
   const definitionId = root.statementIdByStatementIndex.get(scope.definitionIndex);
-  if((statement.kind!=="element"||!isPrivateTextLabel(statement))&&definitionId){
+  if((statement.kind!=="element"||!isPrivateTextLabel(statement)||hasLiteralTextAnchor(statement)||provesTextMeasurement(authored,root,index,statement.attrs.find(attr=>attr.key==="text")))&&definitionId){
     const occurrences=staticExampleModuleOccurrencesFor(context,{documentId:context.rootDocumentId,localIdentity:definitionId});
     if(!occurrences.length)return null;
     return {kind:"module" as const,definitionId,calls:[...new Set(occurrences.map(row=>row.exampleInstanceId))],runtimePaths:occurrences.map(row=>row.runtimePath)};

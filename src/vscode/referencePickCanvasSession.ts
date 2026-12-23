@@ -4,7 +4,6 @@ import { measurementExecutionReceiptFor, measurementReplacementProposals, measur
 import { prepareRustEvaluation } from "../geometry/rustEvaluationRunner";
 import { buildEvaluationOptions } from "../geometry/productionEvaluationContext";
 import { isLastGoodDslDocument } from "@nuinuicad/nui-language/document";
-import { indexSharedTextAnchorOccurrences, sharedTextAnchorPointOwner, sharedTextAnchorPointsAreDrawable } from "./referencePickSharedTextAnchor";
 import { candidateReferenceForSeed } from "./referencePickSeedIdentity";
 import { hasInvalidClosedExamplePickArgument, ordinaryScopedPickOwnerForReference, rootStageSlotForPick, referencePickDraftExecutionFor, referencePickDraftExampleOccurrenceMatches } from "./referencePickDraftExecution";
 import { localTerminalGeometryCompletionIsValid, proveTerminalTangentLineHole, type TerminalGeometryHoleParserEvidence } from "./referencePickTerminalGeometryHole";
@@ -710,29 +709,10 @@ export const startVscodeReferencePickCanvasSession = ({
   const moduleMeasurementPointOwners = moduleAnglePointOwners ??
     (bezierAngleDraft?.proof.ownerStatementId === candidateTarget.sourceAnchor.statementId
       ? bezierAngleDraft.pointOwnerIds : undefined);
-  const sharedText = exactMarkedSlot?.sharedModuleTextAnchor;
-  const sharedTextCalls = sharedText ? exactMarkedSlot.exampleInstanceIds : undefined;
-  const sharedTextOccurrences = sharedTextCalls && graphDraft ? indexSharedTextAnchorOccurrences(graphDraft, sharedTextCalls) : null;
-  const sharedTextCandidates = new Map<string, ReadonlySet<string> | null>();
   let candidates = referencePickCandidates({ compiled: candidateCompiled, evaluation: candidateEvaluation,
     target: candidateTarget, excludeCyclicSourceReferences: true, stagedAuthoredMembers: authoredRoles })
     .filter(temporaryTarget ? temporaryExtractCandidateFilter(candidateCompiled, candidateTarget) : () => true)
     .flatMap(candidate => {
-      if (sharedText) {
-        if (!sharedTextOccurrences) return [];
-        const options = candidate.options.filter(option => {
-          const ref = option.reference;
-          if (option.kind !== "point" || ref.pointKey !== undefined || ref.occurrenceIndex !== undefined || ref.authoredMember) return false;
-          if (!sharedTextCandidates.has(ref.base)) {
-            const owner = sharedTextAnchorPointOwner(compiled, target, ref.base);
-            const ids = owner && sharedTextOccurrences(owner);
-            sharedTextCandidates.set(ref.base, ids && sharedTextAnchorPointsAreDrawable(ids, candidateEvaluation)
-              ? new Set(ids.values()) : null);
-          }
-          return sharedTextCandidates.get(ref.base)?.has(candidate.elementId) === true;
-        });
-        return options.length ? [{ ...candidate, options }] : [];
-      }
       if (phaseOwners) {
         const index = compiled.statementMap?.byElementId.get(candidate.elementId)?.statementIndex;
         const origin = graphDraft?.moduleMaterialization?.originByRuntimeElementId.get(candidate.elementId);
