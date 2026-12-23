@@ -3570,30 +3570,32 @@ export const compileModuleScalarRuntime = ({
     elementForBody(moduleMaterialization, context.path, body.statementId);
 
 
-  // Source lexical scopes are not enumerated from executable body statements:
-  // record fields and other lowered source-only values can own a binding in
-  // a scope with no direct executable statement. Both event exit ownership
-  // and binding-control projection consume the same defining scope tree.
-  const definitionScopeIdsByIndex = new WeakMap<LexicalScopeIndex, Map<string, readonly string[]>>();
+  // Runtime control metadata is needed for both executable source statements
+  // and every materialized binding, including fields lowered from source-only
+  // records. Enumerating executable body statements alone misses the latter.
+  // Conversely an empty lexical scope is not an execution owner: for example
+  // a carry-only loop has its own canonical event-boundary proof. Do not
+  // invent ordinary binding control for such scopes just because they exist.
+  const bindingSourceScopeIdsByContext = new Map<string, Set<string>>();
+  for (const binding of allBindingInfos) {
+    const ids = bindingSourceScopeIdsByContext.get(binding.contextKey) ?? new Set<string>();
+    ids.add(binding.sourceScopeId);
+    bindingSourceScopeIdsByContext.set(binding.contextKey, ids);
+  }
+  const activeDefinitionScopeIdsByContext = new Map<string, readonly string[]>();
   const definitionScopeIdsForContext = (context: InstanceContext): readonly string[] => {
-    const index = moduleRuntimeContext?.documentFor(context.definitionDocumentId)?.sourceLexicalNamespace.scopeIndex ?? sourceScopeIndex;
-    if (!index) return [context.bodyScopeId];
-    let byOwner = definitionScopeIdsByIndex.get(index);
-    if (!byOwner) {
-      byOwner = new Map();
-      definitionScopeIdsByIndex.set(index, byOwner);
-    }
-    const cached = byOwner.get(context.bodyScopeId);
+    const cached = activeDefinitionScopeIdsByContext.get(context.key);
     if (cached) return cached;
-    const result = [context.bodyScopeId];
-    for (let cursor = 0; cursor < result.length; cursor++) {
-      for (const childId of index.scopes.get(result[cursor]!)?.childIds ?? []) {
-        const child = index.scopes.get(childId);
-        // A nested definition is a separate lexical execution owner.
-        if (child && child.kind !== "module") result.push(childId);
-      }
+    const index = moduleRuntimeContext?.documentFor(context.definitionDocumentId)?.sourceLexicalNamespace.scopeIndex ?? sourceScopeIndex;
+    const ids = new Set<string>([context.bodyScopeId]);
+    for (const body of context.definition.bodyStatements) {
+      ids.add(index?.scopeOfStatement.get(body.statementIndex) ?? context.bodyScopeId);
     }
-    byOwner.set(context.bodyScopeId, result);
+    for (const id of bindingSourceScopeIdsByContext.get(context.key) ?? []) {
+      if (index?.scopes.has(id)) ids.add(id);
+    }
+    const result = [...ids];
+    activeDefinitionScopeIdsByContext.set(context.key, result);
     return result;
   };
 
