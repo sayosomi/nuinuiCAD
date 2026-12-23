@@ -9,7 +9,7 @@ import {
   type DocumentQualifiedSemanticIdentity, type RootCurrentSourceSnapshot
 } from "./multiDocumentPrimitives";
 import {
-  queryAuthoredSourceOperationOwner, type AuthoredSourceOperationOwner, type SourceOperationFailure
+  queryAuthoredSourceOperationOwner, sourceOperationGraphContext, type AuthoredSourceOperationOwner, type SourceOperationFailure
 } from "./sourceOperationAuthority";
 
 export type SourceIdentifierOperationOwner = {
@@ -32,8 +32,9 @@ export const querySourceIdentifierOperation = (input: {
   source: RootCurrentSourceSnapshot;
   position: number;
 }): SourceIdentifierOperationResult => {
-  const graph = input.compiled.moduleRuntimeContext?.graph;
-  if (!graph?.valid || !input.compiled.moduleRuntimeContext?.valid) return { status: "missing", reason: "graph" };
+  const authority = sourceOperationGraphContext(input.compiled);
+  if (authority.status !== "ready") return authority;
+  const graph = authority.context.graph;
   if (!sameDocumentSourceSnapshot(input.source, graph.rootSource)) return { status: "stale", reason: "document" };
   if (!Number.isSafeInteger(input.position) || input.position < 0 || input.position > input.source.normalizedSource.length) {
     return { status: "stale", reason: "range" };

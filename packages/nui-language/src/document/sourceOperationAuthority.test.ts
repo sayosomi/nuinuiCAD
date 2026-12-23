@@ -1,10 +1,12 @@
 import { describe, expect, it } from "vitest";
 import { compileDslDocument } from "../dsl/dslDocument";
+import { prepareSourceSemanticGraphCandidate } from "./sourceSemanticRenameCandidate";
 import { selectMultiDocumentSemanticOccurrenceAt } from "./multiDocumentLanguageQueries";
 import { createModuleRuntimeContext } from "../dsl/moduleRuntimeContext";
 import {
   analyzeMultiDocumentModuleSemantics, buildMultiDocumentImportGraph, moduleDeclarationContributor,
-  documentIdFromHost, savedSourceFingerprintFromHost, queryAuthoredSourceOperationOwner, querySourceIdentifierOperation, querySourceTypedElementOperation,
+  documentIdFromHost, savedSourceFingerprintFromHost, queryAuthoredSourceOperationOwner, querySourceIdentifierOperation, querySourceTypedElementOperation, captureSourceOperationReceipt, withCurrentSourceOperationReceipt,
+  type SourceOperationSelection,
   buildMultiDocumentSemanticOccurrenceIndex, projectMultiDocumentModuleSemanticDocumentView,
   queryMultiDocumentDefinition, queryMultiDocumentReferences, planMultiDocumentRename, createMultiDocumentModuleRenameDocumentProof
 } from "../workspace-entry";
@@ -30,15 +32,16 @@ const saved = [
 ].join("\n");
 const rootId = documentIdFromHost("root");
 const libraryId = documentIdFromHost("library");
-const fixture = async (text = local) => {
-  const root = { kind: "root-current" as const, documentId: rootId, normalizedSource: text, sourceRevision: 7 };
-  const dependency = { kind: "dependency-saved" as const, documentId: libraryId, normalizedSource: saved,
-    savedSourceFingerprint: savedSourceFingerprintFromHost("saved-1") };
+const fixture = async (text = local, revision = 7, savedText = saved, fingerprint = "saved-1", documentId = rootId, identities?: { root: ReadonlyMap<number, string>; saved: ReadonlyMap<number, string> }) => {
+  const root = { kind: "root-current" as const, documentId, normalizedSource: text, sourceRevision: revision };
+  const dependency = { kind: "dependency-saved" as const, documentId: libraryId, normalizedSource: savedText,
+    savedSourceFingerprint: savedSourceFingerprintFromHost(fingerprint) };
   const graph = await buildMultiDocumentImportGraph({
     root, declarationContributors: [moduleDeclarationContributor],
+    rootStatementIdByStatementIndex: identities?.root, savedDependencyStatementIdsForDocument: () => identities?.saved,
     loader: { loadSavedDependency: async () => ({ status: "loaded", snapshot: dependency }) }
   });
-  const artifact = graph.nodes.get(rootId)!.artifact;
+  const artifact = graph.nodes.get(documentId)!.artifact;
   const compiled = compileDslDocument(text, {
     preparsed: artifact.parsed, assignedStatementIds: artifact.statementIdByStatementIndex,
     sourceRevision: root.sourceRevision, moduleRuntimeContext: createModuleRuntimeContext(graph, analyzeMultiDocumentModuleSemantics(graph))
@@ -266,6 +269,111 @@ describe("#2944 typed source position", () => {
       physicalSpan: { sourceRevision: 7, segments: [{ from, to: from + 5 }, { from: to - 1, to }] },
       owner: { statementIndex: 2, range: { from, to } }
     } });
+  });
+
+});
+
+describe("#2944 revalidation at candidate and confirmation", () => {
+  const currentText = local + "\npoint Expr = coordinate(x: Root#x + 4, y: Root#y)";
+  const selectionFor = (kind: "identifier" | "typed-element", f: Awaited<ReturnType<typeof fixture>>): SourceOperationSelection => {
+    const text = f.root.normalizedSource;
+    if (kind === "identifier") return { kind, position: text.indexOf("Remote = lib::Maker") + "Remote = lib::".length + 1 };
+    const expression = "Root#x + 4";
+    const from = text.indexOf(expression);
+    return {
+      kind, slotKind: "scalar", parameterKey: "x",
+      statement: { documentId: f.root.documentId, localIdentity: f.graph.nodes.get(f.root.documentId)!.artifact.statementIdByStatementIndex.get(10)! },
+      range: { from, to: from + expression.length }, expectedText: expression
+    };
+  };
+
+  it.each(["identifier", "typed-element"] as const)("refuses stale %s receipts before either action, and fresh latest succeeds", async kind => {
+    const original = await fixture(currentText);
+    const captured = captureSourceOperationReceipt({ source: original.root, compiled: original.compiled }, selectionFor(kind, original));
+    if (captured.status !== "ready") throw new Error(JSON.stringify(captured));
+    const newerSaved = await fixture(currentText, 7, saved.replace("20", "21"), "saved-2");
+    const sameFingerprintChangedBytes = await fixture(currentText, 7, saved.replace("20", "21"), "saved-1", rootId, {
+      root: original.graph.nodes.get(rootId)!.artifact.statementIdByStatementIndex,
+      saved: original.graph.nodes.get(libraryId)!.artifact.statementIdByStatementIndex
+    });
+    const onlyFingerprintChanged = await fixture(currentText, 7, saved, "saved-2", rootId, {
+      root: original.graph.nodes.get(rootId)!.artifact.statementIdByStatementIndex,
+      saved: original.graph.nodes.get(libraryId)!.artifact.statementIdByStatementIndex
+    });
+    const newRevision = await fixture(currentText, 8);
+    const revisedText = await fixture(currentText.replace("dy: 6", "dy: 7"));
+    const otherDoc = await fixture(currentText, 7, saved, "saved-1", documentIdFromHost("other-root"));
+    const replay = await fixture(currentText, 7, saved, "saved-1", rootId, {
+      root: original.graph.nodes.get(rootId)!.artifact.statementIdByStatementIndex,
+      saved: original.graph.nodes.get(libraryId)!.artifact.statementIdByStatementIndex
+    });
+    const corrupted = kind === "identifier"
+      ? { ...captured.receipt, selection: { kind, position: currentText.indexOf("Local = Maker") + "Local = ".length + 1 } as const }
+      : { ...captured.receipt, selection: { ...selectionFor(kind, original), statement: {
+        documentId: rootId, localIdentity: original.graph.nodes.get(rootId)!.artifact.statementIdByStatementIndex.get(9)!
+      } } as SourceOperationSelection };
+    let candidateCalls = 0;
+    let confirmationCalls = 0;
+    let editedText = currentText;
+    const run = (f: typeof original, receipt = captured.receipt, phase: "candidate" | "confirmation" = "candidate") =>
+      withCurrentSourceOperationReceipt({ compiled: f.compiled, source: f.root }, receipt, () => {
+        if (phase === "candidate") {
+          candidateCalls++;
+          const next = f.root.normalizedSource.replace("dy: 6", "dy: 8");
+          return prepareSourceSemanticGraphCandidate(next, f.compiled, f.compiled.statementMap!.statementIdByStatementIndex);
+        }
+        confirmationCalls++;
+        editedText = f.root.normalizedSource.replace("dy: 6", "dy: 8");
+        return null;
+      });
+    for (const phase of ["candidate", "confirmation"] as const) {
+      for (const [scenario, reason] of [
+        [newerSaved, "saved-graph"], [sameFingerprintChangedBytes, "saved-graph"], [onlyFingerprintChanged, "saved-graph"], [newRevision, "document"],
+        [revisedText, "document"], [otherDoc, "document"]
+      ] as const) {
+        expect(run(scenario, captured.receipt, phase)).toEqual({ status: "stale", reason });
+      }
+      expect(run(original, corrupted, phase)).toMatchObject({ status: "stale" });
+      if (kind === "typed-element" && captured.receipt.selection.kind === "typed-element") {
+        const { range } = captured.receipt.selection;
+        const shifted = { ...captured.receipt, selection: {
+          ...captured.receipt.selection, range: { from: range.from, to: range.to - 4 },
+          expectedText: currentText.slice(range.from, range.to - 4)
+        } };
+        expect(run(original, shifted, phase)).toEqual({ status: "stale", reason: "typed-site" });
+      }
+    }
+    expect({ candidateCalls, confirmationCalls, editedText }).toEqual({ candidateCalls: 0, confirmationCalls: 0, editedText: currentText });
+    // An independently reconstructed identical graph remains usable.
+    const before = run(replay);
+    expect(before).toMatchObject({ status: "ready", value: { context: { valid: true } } });
+    // Saved source changes after candidate creation but before confirmation.
+    expect(run(newerSaved, captured.receipt, "confirmation")).toEqual({ status: "stale", reason: "saved-graph" });
+    expect(confirmationCalls).toBe(0);
+    const fresh = captureSourceOperationReceipt({ source: newerSaved.root, compiled: newerSaved.compiled }, selectionFor(kind, newerSaved));
+    if (fresh.status !== "ready") throw new Error(JSON.stringify(fresh));
+    expect(run(newerSaved, fresh.receipt)).toMatchObject({ status: "ready", value: { context: { valid: true } } });
+    expect(run(newerSaved, fresh.receipt, "confirmation")).toEqual({ status: "ready", value: null });
+    expect({ candidateCalls, confirmationCalls, editedText }).toEqual({
+      candidateCalls: 2, confirmationCalls: 1, editedText: currentText.replace("dy: 6", "dy: 8")
+    });
+  });
+  it("uses the same gate for a local current graph with no saved dependencies", async () => {
+    const text = "nui 1\npoint A = coordinate(x: 2, y: 3)\npoint B = coordinate(x: A#x + 4, y: A#y)";
+    const f = await fixture(text);
+    const current = { compiled: f.compiled, source: f.root };
+    const from = text.indexOf("A#x + 4");
+    const id = f.graph.nodes.get(rootId)!.artifact.statementIdByStatementIndex.get(2)!;
+    for (const selection of [
+      { kind: "identifier", position: from },
+      { kind: "typed-element", slotKind: "scalar", parameterKey: "x", expectedText: "A#x + 4",
+        range: { from, to: from + 7 }, statement: { documentId: rootId, localIdentity: id } }
+    ] as const) {
+      const capture = captureSourceOperationReceipt(current, selection);
+      if (capture.status !== "ready") throw new Error(JSON.stringify(capture));
+      expect(withCurrentSourceOperationReceipt(current, capture.receipt, resolved => resolved.kind))
+        .toEqual({ status: "ready", value: selection.kind });
+    }
   });
 
 });

@@ -2,10 +2,10 @@ import type { CompiledDslDocument } from "../dsl/dslDocument";
 import type { DslStatement } from "../dsl/dslTypes";
 import type { SourceSnapshot } from "../dsl/logicalStatementSourceMap";
 import { authoredStatementIdentityAt, safePhysicalSegments, sourceAndCompiledMatch } from "../dsl/sourceOwnership";
-import type { ModuleRuntimeDocument } from "../dsl/moduleRuntimeContext";
+import type { ModuleRuntimeContext, ModuleRuntimeDocument } from "../dsl/moduleRuntimeContext";
 import {
   qualifySemanticIdentity, sameDocumentSourceIdentity, sameDocumentSourceSnapshot, sourceIdentityOf,
-  type DocumentQualifiedSemanticIdentity, type DocumentSourceIdentity, type DocumentTextRange, type MultiDocumentSourceSnapshot
+  type DocumentId, type DocumentQualifiedSemanticIdentity, type DocumentSourceIdentity, type DocumentTextRange, type MultiDocumentSourceSnapshot
 } from "./multiDocumentPrimitives";
 
 export type SourceOperationFailure = {
@@ -41,30 +41,46 @@ const equalRange = (a: DocumentTextRange, b: DocumentTextRange) => a.from === b.
 const containsRange = (outer: DocumentTextRange, inner: DocumentTextRange) =>
   outer.from <= inner.from && outer.to >= inner.to;
 
-const sourceDocument = (
-  compiled: CompiledDslDocument, source: MultiDocumentSourceSnapshot
-): { status: "ready"; value: ExactSourceDocument } | SourceOperationFailure => {
+/** Shared graph/document join for Source ownership and receipt freshness. */
+export const sourceOperationGraphDocument = (context: ModuleRuntimeContext, documentId: DocumentId) => {
+  const document = context.documentFor(documentId);
+  const node = context.graph.nodes.get(documentId);
+  if (!document || !node) return failure("missing", "document");
+  if (!node.valid || context.documentsById.get(documentId) !== document ||
+      document.source !== node.artifact.source || document.documentId !== documentId ||
+      document.statements !== node.artifact.parsed.statements ||
+      document.sourceLexicalNamespace !== node.artifact.sourceLexicalNamespace ||
+      document.moduleSemanticAnalysis !== context.analysis.analysesByDocument.get(documentId) ||
+      document.statementIdByStatementIndex !== node.artifact.statementIdByStatementIndex ||
+      !sameDocumentSourceIdentity(document.sourceIdentity, sourceIdentityOf(document.source))) {
+    return failure("stale", "document");
+  }
+  return { status: "ready" as const, document, node };
+};
+
+export const sourceOperationGraphContext = (compiled: CompiledDslDocument) => {
   const context = compiled.moduleRuntimeContext;
   if (!context?.valid || context.analysis.graph !== context.graph || !context.graph.valid ||
       context.graph.rootPurpose === "formal-output" || context.rootDocumentId !== context.graph.rootDocumentId) {
     return failure("missing", "graph");
   }
-  const root = context.documentFor(context.rootDocumentId);
-  const rootNode = context.graph.nodes.get(context.rootDocumentId);
-  if (!root || !rootNode || rootNode.artifact.source !== root.source ||
-      !sameDocumentSourceSnapshot(root.source, context.graph.rootSource) ||
-      root.source.kind !== "root-current" || !sourceAndCompiledMatch(root.source, compiled)) {
+  const root = sourceOperationGraphDocument(context, context.rootDocumentId);
+  if (root.status !== "ready") return failure("stale", "graph");
+  if (!sameDocumentSourceSnapshot(root.document.source, context.graph.rootSource) ||
+      root.document.source.kind !== "root-current" || !sourceAndCompiledMatch(root.document.source, compiled)) {
     return failure("stale", "graph");
   }
-  const document = context.documentFor(source.documentId);
-  const node = context.graph.nodes.get(source.documentId);
-  if (!document || !node) return failure("missing", "document");
-  if (document.source !== node.artifact.source || document.documentId !== source.documentId ||
-      document.statements !== node.artifact.parsed.statements ||
-      document.statementIdByStatementIndex !== node.artifact.statementIdByStatementIndex ||
-      !sameDocumentSourceIdentity(document.sourceIdentity, sourceIdentityOf(document.source))) {
-    return failure("stale", "document");
-  }
+  return { status: "ready" as const, context };
+};
+
+const sourceDocument = (
+  compiled: CompiledDslDocument, source: MultiDocumentSourceSnapshot
+): { status: "ready"; value: ExactSourceDocument } | SourceOperationFailure => {
+  const authority = sourceOperationGraphContext(compiled);
+  if (authority.status !== "ready") return authority;
+  const exact = sourceOperationGraphDocument(authority.context, source.documentId);
+  if (exact.status !== "ready") return exact;
+  const { document, node } = exact;
   if (!sameDocumentSourceIdentity(document.sourceIdentity, sourceIdentityOf(source))) return failure("stale", "revision");
   if (document.source.normalizedSource !== source.normalizedSource) return failure("stale", "content");
   const parse = node.artifact.parsed;
