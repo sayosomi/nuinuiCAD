@@ -9,7 +9,7 @@ import {
   concreteEdgeOperandOrdinalAtPickTarget,
   occupiedModuleStagePointSlotForTarget,
   completedStagePointSlotForTarget, completedModuleArgumentSourceAt, moduleArgumentDraftSourceAt, occupiedConstructionPickSource, ordinaryConstructionDraftSource,
-  compileDslDocument,
+  compileDslDocument, sourceInterpretationFor,
   createLogicalStatementSourceMap,
   parseDslSourceReferenceAt,
   type SourceSnapshot
@@ -204,7 +204,7 @@ const unassignedDraftReplacementIsValid = (
   if (replaced.length > 1) return false;
   const result = compileDslDocument(
     source.normalizedSource.slice(0, range.from) + replacement + source.normalizedSource.slice(range.to),
-    { sourceRevision: source.sourceRevision + 1, assignedStatementIds: compiled.statementMap?.statementIdByStatementIndex,
+    { ...sourceInterpretationFor(compiled), sourceRevision: source.sourceRevision + 1, assignedStatementIds: compiled.statementMap?.statementIdByStatementIndex,
       assignedElementIds: compiled.statementMap?.elementIdByStatementIndex }
   );
   const remaining = before.length - replaced.length;

@@ -568,7 +568,7 @@ const sourceCollectionInspectionProof = (
       if (!entry) return undefined;
       if (entry.kind === "root") return foundLoop && entry.parentId === null ? { index, brackets } : undefined;
       if (entry.kind === "forGroup") foundLoop = true;
-      else if (entry.kind !== "group") return undefined;
+      else if (entry.kind !== "group" && !(namespace.namespaceTransition && entry.kind === "namespace")) return undefined;
       scope = entry.parentId ?? undefined;
     }
     return undefined;
@@ -845,14 +845,7 @@ const sourceOptionalInspectionProof = (
     const statement = compiled.statements[index];
     if (statementIds?.get(index) !== id || statement?.kind !== "typedDeclaration" ||
         statement.bindingKind !== "const" || name !== undefined && statement.name !== name) return null;
-    let scopeId = ns.scopeIndex.scopeOfStatement.get(index) ?? null;
-    while (scopeId !== null && --scopeBudget >= 0) {
-      const scope = ns.scopeIndex.scopes.get(scopeId);
-      if (scope?.kind === "root") return scope.parentId === null ? statement : null;
-      if (scope?.kind !== "group") return null;
-      scopeId = scope.parentId;
-    }
-    return null;
+    return staticSourceOwnerForStatement(ns, index, () => --scopeBudget >= 0)?.boundary.kind === "root" ? statement : null;
   };
   const sameField = (a: { recordStatementId: string; fieldIndex: number }, b: typeof a) =>
     a.recordStatementId === b.recordStatementId && a.fieldIndex === b.fieldIndex;
@@ -1601,8 +1594,8 @@ const provenOrdinaryScope = (compiled: CompiledDslDocument, index: number, sourc
     }
     const opening = owner.openingStatementIndex;
     const group = opening === null ? undefined : compiled.statements[opening];
-    if (owner.kind !== "group" || !owner.parentId || opening === null || opening >= member ||
-        group?.kind !== "group" || !group.opensBlock || group.sourceRevision !== sourceRevision ||
+    if ((owner.kind !== "group" && !(namespace.namespaceTransition && owner.kind === "namespace")) || !owner.parentId || opening === null || opening >= member ||
+        (group?.kind !== "group" && !(namespace.namespaceTransition && group?.kind === "namespace")) || !group.opensBlock || group.sourceRevision !== sourceRevision ||
         compiled.statements[member]?.enclosing?.statementIndex !== opening ||
         compiled.statements[member]?.enclosing?.branch !== "then") return null;
     member = opening;
@@ -2356,13 +2349,13 @@ const resolveOrdinaryOperandDeclaration = (
   for (let part = 0; part < segments.length - 1; part++) {
     if (!spendWork(1)) return null;
     const group = segments[part]!;
-    if (group.kind !== "group") return null;
+    if (group.kind !== "group" && !(namespace.namespaceTransition && group.kind === "namespace")) return null;
     const opener = compiled.statements[group.statementIndex];
     const childId = sourceNamespaceScopeIdForDeclaration(group);
     const child = childId ? scopeIndex.scopes.get(childId) : undefined;
     const member = segments[part + 1]!;
-    if (opener?.kind !== "group" || opener !== group.statement || !opener.opensBlock ||
-        opener.sourceRevision !== revision || !child || child.id !== childId || child.kind !== "group" ||
+    if ((opener?.kind !== "group" && !(namespace.namespaceTransition && opener?.kind === "namespace")) || opener !== group.statement || !opener.opensBlock ||
+        opener.sourceRevision !== revision || !child || child.id !== childId || child.kind !== group.kind ||
         child.parentId !== group.scopeId || child.openingStatementIndex !== group.statementIndex ||
         compiled.statementMap?.statementIdByStatementIndex?.get(group.statementIndex) !== group.statementId ||
         scopeIndex.scopeOfStatement.get(group.statementIndex) !== group.scopeId ||

@@ -1,3 +1,4 @@
+import { isStaticNamedAuthoredScope } from "./sourceOwnership";
 import { compileGeometrySetEffectiveAttributes } from "./geometrySetEffectiveAttributes";
 import { geometrySetPublicMemberDiagnostics } from "./geometrySetRuntimeSelection";
 import { readableRecordFields } from "./recordSemanticAnalysis";
@@ -1202,8 +1203,7 @@ export const compileDslDocument = (
   source: string,
   options: CompileDslDocumentOptions = {}
 ): CompiledDslDocument => {
-  const compiled = compileDslDocumentInternal(source, options);
-  return options.namespaceTransition ? { ...compiled, namespaceTransition: true } : compiled;
+  return compileDslDocumentInternal(source, options);
 };
 
 /** All source edit/candidate consumers retain the originating interpretation. */
@@ -1218,6 +1218,16 @@ const compileDslDocumentInternal = (
   options: CompileDslDocumentOptions,
   unassignedGraphBindingOnly = false,
   preferLegacyDocumentMeasurement = false
+): CompiledDslDocument => {
+  const compiled = compileDslDocumentCore(source, options, unassignedGraphBindingOnly, preferLegacyDocumentMeasurement);
+  return options.namespaceTransition ? { ...compiled, namespaceTransition: true } : compiled;
+};
+
+const compileDslDocumentCore = (
+  source: string,
+  options: CompileDslDocumentOptions,
+  unassignedGraphBindingOnly: boolean,
+  preferLegacyDocumentMeasurement: boolean
 ): CompiledDslDocument => {
   options = { ...options, stagedRootScalarReferenceRoles: true,
     ...(options.moduleRuntimeContext?.graph.rootPurpose==="formal-output"?{sourcePurpose:"formal-output" as const}:{}) };
@@ -1340,7 +1350,7 @@ const compileDslDocumentInternal = (
         call.slots.some(slot=>slot.source===UNASSIGNED_GEOMETRY_REFERENCE_TOKEN))) return false;
     for (let parent = item.enclosing; parent;) {
       const owner = authored.statements[parent.statementIndex];
-      if (parent.branch !== "then" || owner?.kind !== "group") return false;
+      if (parent.branch !== "then" || !isStaticNamedAuthoredScope(owner)) return false;
       parent = owner.enclosing;
     }
     return true;

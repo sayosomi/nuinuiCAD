@@ -428,6 +428,18 @@ vi.mock("vscode", () => {
 
     constructor(public readonly label: string) {}
   }
+  class ParameterInformation {
+    constructor(public readonly label: string | [number, number], public readonly documentation?: string) {}
+  }
+  class SignatureInformation {
+    parameters: ParameterInformation[] = [];
+    constructor(public readonly label: string, public readonly documentation?: string) {}
+  }
+  class SignatureHelp {
+    signatures: SignatureInformation[] = [];
+    activeSignature = 0;
+    activeParameter = 0;
+  }
   class TextEdit {
     constructor(public readonly range: unknown, public readonly newText: string) {}
 
@@ -642,6 +654,7 @@ vi.mock("vscode", () => {
     Location,
     DiagnosticRelatedInformation,
     CompletionItem,
+    ParameterInformation, SignatureInformation, SignatureHelp,
     ColorPresentation,
     TextEdit,
     SnippetString,

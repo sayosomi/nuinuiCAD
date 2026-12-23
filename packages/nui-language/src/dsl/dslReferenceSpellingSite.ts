@@ -545,7 +545,7 @@ export const publicStyleColorSpellingSiteAt = (
   const scopeId = namespace.scopeIndex.scopeOfStatement.get(ownerIndex);
   const scope = scopeId ? namespace.scopeIndex.scopes.get(scopeId) : undefined;
   if (owner?.kind !== "modifierDefinition" || !ownerId || map.statementIndexByStatementId?.get(ownerId) !== ownerIndex ||
-      (scope?.kind !== "root" && scope?.kind !== "group") ||
+      (scope?.kind !== "root" && scope?.kind !== "group" && !(compiled.namespaceTransition && scope?.kind === "namespace")) ||
       !namespace.declarationsByScopeAndName.get(scope.id)?.get(owner.name)?.some(entry =>
         entry.kind === "style" && entry.statementId === ownerId && entry.statementIndex === ownerIndex)) return null;
   const root = runtime?.documentFor(runtime.rootDocumentId);
@@ -761,7 +761,7 @@ export const mirrorCopySpellingSiteAt = (
       const scope = index.scopes.get(scopeId);
       if (!scope) return null;
       if (scope.kind === "root" || scope.kind === "module") return scope;
-      if (scope.kind !== "group" && scope.kind !== "extract") return null;
+      if (scope.kind !== "group" && scope.kind !== "extract" && !(compiled.namespaceTransition && scope.kind === "namespace")) return null;
       scopeId = scope.parentId ?? undefined;
     }
     return null;

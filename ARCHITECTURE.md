@@ -243,6 +243,20 @@ parse and graph; caches must not reuse identities parsed under the other
 interpretation. The public language remains the current normative nui1
 specification until the coordinated cutover.
 
+Source operations preserve that exact interpretation in canonical text
+reconciliation, fatal revisions, saved-graph candidates, and private
+measurement/Pick projections. Named scope paths and static lexical owners are
+shared facts: a namespace does not need a drawable or runtime parent to be
+a valid source owner. Completion, reference spelling, Step Value, ordinary
+move and coordinate/const conversion, and Pick consume those facts with their
+existing operation-specific source-range, dependency, and runtime proofs.
+A namespace-only move or const conversion may not implicitly change the
+ordered membership of a source-only drawable set. Fresh candidate compilation
+checks stable member identities and their selector/composition provenance, not
+equal names or coordinates. The temporary public Group-only depth guards in
+legacy operation lanes remain separately inventoried for the coordinated
+cutover; they are not constraints on the new canonical namespace.
+
 The internal transition also defines source-only ordered drawable sets.
 `dsl/geometrySetSelection.ts` builds membership from canonical declaration and
 namespace identities, preserving author order and detecting cycles before

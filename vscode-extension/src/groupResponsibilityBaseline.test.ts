@@ -407,6 +407,10 @@ it("#2968 registered completion and calculation display preserve a five-level na
     const items=Array.isArray(completion)?completion:completion?.items;
     const candidate=items?.find(item=>item.label==="N1::N2::N3::N4::P");
     expect(candidate).toBeDefined();
+    const signature=mocks.signatureHelpRegistrations[0]!.provider as vscode.SignatureHelpProvider;
+    const help=await signature.provideSignatureHelp(native,doc.positionAt(source.indexOf("coordinate(x:")+13) as vscode.Position,token,undefined as never);
+    expect(help?.signatures[0]?.label).toContain("coordinate");
+    expect(help?.activeParameter).toBe(0);
     const pickers:Array<{items:readonly vscode.QuickPickItem[]}>=[];
     const dispose=()=>({dispose:()=>undefined});
     mocks.createEvaluationResultPicker=()=>{
@@ -420,5 +424,194 @@ it("#2968 registered completion and calculation display preserve a five-level na
     await commandHandlerFor("nuinuiCAD.showEvaluationResult")!();
     expect(pickers[0]?.items[0]).toMatchObject({label:"15",description:"= 12+3"});
     expect(editor.edit).not.toHaveBeenCalled();
+  },undefined,undefined,undefined,undefined,{namespaceTransition:true});
+});
+
+it.each([0,1,5].flatMap(depth=>[false,true].map(marker=>({depth,marker}))))(
+  "#2968 registered occupied/draft construction Pick at namespace depth $depth (marker=$marker)",async({depth,marker})=>{
+    const names=Array.from({length:depth},(_,i)=>"N"+i);
+    const raw=["nui 1",'import "./lib.nui" as lib',"module Part(dx:number) {",
+      ...names.map(name=>"namespace "+name+" {"),"point A=coordinate(x:dx,y:0)","point B=coordinate(x:dx+10,y:0)",
+      "point D=coordinate(x:dx+30,y:10)","line Work=segment(start:A,end: "+(marker?"<?>":"B")+")",
+      "point Reader=from(source:Work#end)",...names.map(()=>"}"),"}","example {","instance First=Part(dx:0)",
+      "instance Second=Part(dx:80)","instance Saved=lib::Mark()","}"].join("\n");
+    const value=marker?"<?>":"B",from=raw.indexOf("end: ")+5;
+    await setupNative(raw,from,value,async({doc,runAndWaitForPickStart,emit,patches,pickListenerCount,waitForPickRetirement,currentDraftAt,currentCompleted,rust,undo})=>{
+      if(marker)expect((await currentDraftAt(from)).compiled.unassignedReferenceDraft).toBeDefined();
+      else expect((await currentCompleted(raw)).diagnostics).toEqual([]);
+      const idle=pickListenerCount();
+      const started=await runAndWaitForPickStart(),pick=started.graphSnapshot?.result;
+      if(pick?.status!=="started")throw Error("Missing exact Pick start");
+      const ref=pick.candidateReferences.find(candidate=>sourceReferenceText(candidate,true)==="D");
+      expect(ref).toBeDefined();
+      const retired=waitForPickRetirement(idle);await emit(pick);
+      await emit({...pick,status:"confirmed",resultKind:"geometry",references:[ref!]});await retired;
+      const expected=raw.slice(0,from)+"D"+raw.slice(from+value.length);
+      expect(doc.getText()).toBe(expected);expect(patches).toEqual([{from,to:from+value.length,text:"D"}]);
+      const completed=await currentCompleted(expected);
+      const ev=evaluationPayloadToResult(await rust.evaluate(completed.document.elements,
+        buildEvaluationOptions({compiledDocument:completed,evaluationLimitIndex:undefined})));
+      expect(ev.errors).toEqual([]);
+      expect([...ev.computedGeometry.values()].flatMap(row=>row.name==="Reader"&&row.kind==="point"?[[row.x,row.y]]:[])).toEqual([[30,10],[110,10]]);
+      await undo();expect(doc.getText()).toBe(raw);
+    },undefined,undefined,undefined,undefined,{namespaceTransition:true});
+  });
+
+it.each([false,true].flatMap(example=>[false,true].map(marker=>({example,marker}))))(
+  "#2968 registered cross-namespace Pick (Example=$example, marker=$marker)",async({example,marker})=>{
+    const names=Array.from({length:5},(_,i)=>"N"+i),path=names.join("::")+"::";
+    const value=marker?"<?>":"B";
+    const raw=["nui 1",'import "./lib.nui" as lib',"instance Saved=lib::Mark()",
+      ...(example?["example {"]:[]),"point B=coordinate(x:1,y:2)",...names.map(name=>"namespace "+name+" {"),
+      "point D=coordinate(x:30,y:10)",...names.map(()=>"}"),"line Work=segment(start: B,end: "+value+")",
+      ...(example?["}"]:[])].join("\n");
+    const from=raw.indexOf("end: ")+5;
+    await setupNative(raw,from,value,async({doc,runAndWaitForPickStart,emit,patches,pickListenerCount,waitForPickRetirement,currentDraftAt,currentCompleted,rust,undo})=>{
+      if(marker)expect((await currentDraftAt(from)).compiled.unassignedReferenceDraft).toBeDefined();
+      else expect((await currentCompleted(raw)).diagnostics).toEqual([]);
+      const idle=pickListenerCount();
+      const started=await runAndWaitForPickStart(),pick=started.graphSnapshot?.result;
+      if(pick?.status!=="started")throw Error("Missing exact Pick start");
+      const ref=pick.candidateReferences.find(candidate=>sourceReferenceText(candidate,true)===path+"D");
+      expect(ref).toBeDefined();
+      const retired=waitForPickRetirement(idle);await emit(pick);
+      await emit({...pick,status:"confirmed",resultKind:"geometry",references:[ref!]});await retired;
+      const expected=raw.slice(0,from)+path+"D"+raw.slice(from+value.length);
+      expect(doc.getText()).toBe(expected);expect(patches).toEqual([{from,to:from+value.length,text:path+"D"}]);
+      const completed=await currentCompleted(expected);
+      const ev=evaluationPayloadToResult(await rust.evaluate(completed.document.elements,
+        buildEvaluationOptions({compiledDocument:completed,evaluationLimitIndex:undefined})));
+      expect(ev.errors).toEqual([]);
+      expect([...ev.computedGeometry.values()].flatMap(row=>row.name==="Work"&&row.kind==="line"?[[row.end.x,row.end.y]]:[])).toEqual([[30,10]]);
+      await undo();expect(doc.getText()).toBe(raw);
+    },undefined,undefined,undefined,undefined,{namespaceTransition:true});
+  });
+
+it.each(["file","example","module"] as const)(
+  "#2968 registered deep pathDistance parameter Pick ($scope)",async scope=>{
+    const names=Array.from({length:5},(_,i)=>"N"+i);
+    const raw=["nui 1",'import "./lib.nui" as lib',...(scope==="module"?["module Shape(W:number) {"]:scope==="example"?["example {"]:[]),
+      ...names.map(name=>"namespace "+name+" {"),"point A=coordinate(x:0,y:0)", "point B=coordinate(x:"+(scope==="module"?"W":"12")+",y:0)",
+      "point C=coordinate(x:"+(scope==="module"?"W":"12")+",y:5)","line AB=segment(start:A,end:B)","line BC=segment(start:B,end:C)",
+      "line Rail=join(paths:[AB,BC],closed:false)","point Reader=coordinate(x:pathDistance(path:Rail,point1:Rail#start,point2:<?>)+3,y:1)",
+      ...names.map(()=>"}"),...(scope==="module"?["}","example {","instance One=Shape(W:12)","instance Two=Shape(W:35)"]:[]),
+      "instance Saved=lib::Mark()",...(scope!=="file"?["}"]:[])].join("\n");
+    const from=raw.indexOf("<?>");
+    await setupNative(raw,from,"<?>",async({doc,runAndWaitForPickStart,emit,patches,pickListenerCount,waitForPickRetirement,currentDraftAt,currentCompleted,rust,undo})=>{
+      expect((await currentDraftAt(from)).compiled.unassignedReferenceDraft?.parameterMeasurementSource).toBeDefined();
+      const idle=pickListenerCount(),request=await runAndWaitForPickStart(),pick=request.graphSnapshot?.result;
+      if(pick?.status!=="started")throw Error("Missing exact Pick start");
+      const ref=pick.candidateReferences.find(candidate=>sourceReferenceText(candidate,true)==="Rail#end");expect(ref).toBeDefined();
+      const retired=waitForPickRetirement(idle);await emit(pick);
+      await emit({...pick,status:"confirmed",resultKind:"geometry",references:[ref!]});await retired;
+      const expected=raw.replace("<?>","Rail#end");expect(doc.getText()).toBe(expected);
+      expect(patches).toEqual([{from,to:from+3,text:"Rail#end"}]);
+      const compiled=await currentCompleted(expected),evaluated=evaluationPayloadToResult(await rust.evaluate(compiled.document.elements,
+        buildEvaluationOptions({compiledDocument:compiled,evaluationLimitIndex:undefined})));
+      expect(evaluated.errors).toEqual([]);
+      expect([...evaluated.computedGeometry.values()].flatMap(row=>row.name==="Reader"&&row.kind==="point"?[row.x]:[])).toEqual(scope==="module"?[20,43]:[20]);
+      await undo();expect(doc.getText()).toBe(raw);
+    },undefined,undefined,undefined,undefined,{namespaceTransition:true});
+  });
+
+it.each(["file","module"] as const)("#2968 registered deep transformation argument Pick (%s)",async scope=>{
+  const names=Array.from({length:5},(_,i)=>"N"+i);
+  const raw=["nui 1",'import "./lib.nui" as lib',...(scope==="module"?["module Shape() {"]:[]),
+    ...names.map(name=>"namespace "+name+" {"),"point A=coordinate(x:0,y:0)", "point B=coordinate(x:12,y:0)",
+    "point C=coordinate(x:12,y:8)", "line Rail=segment(start:A,end:B)","point Prior=from(source: Rail#end)",
+    "move Rail(from: A,to: <?>)","point After=from(source: Rail#end)",...names.map(()=>"}"),
+    ...(scope==="module"?["}","example {","instance One=Shape()","}"]:[]),"instance Saved=lib::Mark()"].join("\n");
+  const from=raw.indexOf("<?>");
+  await setupNative(raw,from,"<?>",async({doc,runAndWaitForPickStart,emit,patches,pickListenerCount,waitForPickRetirement,currentDraftAt,currentCompleted,rust,undo})=>{
+    expect((await currentDraftAt(from)).compiled.unassignedReferenceDraft).toBeDefined();
+    const idle=pickListenerCount(),request=await runAndWaitForPickStart(),pick=request.graphSnapshot?.result;
+    if(pick?.status!=="started")throw Error("Missing exact Pick start");
+    const ref=pick.candidateReferences.find(candidate=>sourceReferenceText(candidate,true)==="C");expect(ref).toBeDefined();
+    const retired=waitForPickRetirement(idle);await emit(pick);
+    await emit({...pick,status:"confirmed",resultKind:"geometry",references:[ref!]});await retired;
+    const expected=raw.replace("<?>","C");expect(doc.getText()).toBe(expected);
+    expect(patches).toEqual([{from,to:from+3,text:"C"}]);
+    const compiled=await currentCompleted(expected),evaluated=evaluationPayloadToResult(await rust.evaluate(compiled.document.elements,
+      buildEvaluationOptions({compiledDocument:compiled,evaluationLimitIndex:undefined})));
+    expect(evaluated.errors).toEqual([]);
+    expect([...evaluated.computedGeometry.values()].flatMap(row=>row.name==="Prior"||row.name==="After"?row.kind==="point"?[[row.name,row.x,row.y]]:[]:[])).toEqual([["Prior",12,0],["After",24,8]]);
+    await undo();expect(doc.getText()).toBe(raw);
+  },undefined,undefined,undefined,undefined,{namespaceTransition:true});
+});
+
+it.each(["none","wildcard","explicit"] as const)("#2968 registered namespace move preserves set membership (%s)",async selected=>{
+  const names=Array.from({length:5},(_,i)=>"N"+i),path=names.join("::")+"::";
+  const raw=["nui 1",...names.map(name=>"namespace "+name+" {"),"point P=coordinate(x:1,y:2) // keep",
+    ...names.map(()=>"}"),"namespace Destination {","point Q=coordinate(x:3,y:4)","}",
+    "line Reader=segment(start: "+path+"P,end:(9,8))",...(selected==="wildcard"?["group Selected="+path+"*"]:selected==="explicit"?["group Selected=["+path+"P]"]:[]),""].join("\r\n");
+  const at=raw.indexOf("point P")+6;
+  await setupNative(raw,at,"P",async({doc,editor,currentCompleted,rust})=>{
+    const read=doc.getText.bind(doc);
+    doc.getText=(range?:{start:vscode.Position;end:vscode.Position})=>{
+      const text=read();return range?text.slice(doc.offsetAt(range.start),doc.offsetAt(range.end)):text;
+    };
+    const history:string[]=[];
+    editor.edit.mockImplementation(async(callback,options)=>{
+      expect(options).toEqual({undoStopBefore:true,undoStopAfter:true});
+      const edits:Array<{from:number;to:number;replacement:string}>=[];
+      callback({replace:(range:vscode.Range,replacement:string)=>edits.push({from:doc.offsetAt(range.start),to:doc.offsetAt(range.end),replacement})});
+      expect(edits.length).toBeGreaterThan(0);
+      const old=doc.getText();history.push(old);
+      const next=edits.sort((a,b)=>b.from-a.from).reduce((text,edit)=>text.slice(0,edit.from)+edit.replacement+text.slice(edit.to),old);
+      doc.setSourceText(next);doc.version++;emitDocumentChange(doc);return true;
+    });
+    mocks.activeTextEditor=editor;mocks.activeTabInput=new mocks.TabInputText(doc.uri);
+    const caret=doc.positionAt(at);
+    Object.assign(editor.selection,{anchor:caret,active:caret,start:caret,end:caret,isEmpty:true});editor.selections=[editor.selection];
+    const observe=async(text:string)=>{
+      const compiled=await currentCompleted(text);
+      const ev=evaluationPayloadToResult(await rust.evaluate(compiled.document.elements,buildEvaluationOptions({compiledDocument:compiled,evaluationLimitIndex:undefined})));
+      expect(ev.errors).toEqual([]);
+      return [...ev.computedGeometry.values()].flatMap(row=>row.name==="Reader"&&row.kind==="line"?[[row.start.x,row.start.y,row.end.x,row.end.y]]:[]);
+    };
+    const before=await observe(raw);expect(before).toEqual([[1,2,9,8]]);
+    mocks.showQuickPick.mockImplementation(async(rows:readonly {label:string}[])=>rows.find(row=>row.label==="Destination"));
+    await commandHandlerFor("nuinuiCAD.moveElementToGroup")!();
+    expect(mocks.showQuickPick).toHaveBeenCalledTimes(1);
+    if(selected==="wildcard"){expect(doc.getText()).toBe(raw);expect(history).toEqual([]);}
+    else{
+      const changed=doc.getText();
+      expect(changed).toContain("::Destination::P");expect(changed).toContain("// keep");
+      if(selected==="explicit")expect(changed).toContain("group Selected=[::Destination::P]");
+      expect(changed.replaceAll("\r\n","")).not.toContain("\n");
+      expect(history).toEqual([raw]);expect(await observe(changed)).toEqual(before);
+      doc.setSourceText(history.pop()!);doc.version++;emitDocumentChange(doc,1);
+      expect(doc.getText()).toBe(raw);expect(await observe(raw)).toEqual(before);
+    }
+  },undefined,undefined,undefined,undefined,{namespaceTransition:true});
+});
+
+it.each([false,true])("#2968 registered const conversion protects geometry sets (wildcard=%s)",async selected=>{
+  const names=Array.from({length:5},(_,i)=>"N"+i),path=names.join("::")+"::";
+  const raw=["nui 1",...names.map(name=>"namespace "+name+" {"),"point P=coordinate(x:1,y:2)",
+    ...names.map(()=>"}"),"point Reader=offset(from: "+path+"P,dx:3,dy:4)",
+    ...(selected?["group Selected="+path+"*"]:[])].join("\n");
+  const at=raw.indexOf("point P")+6;
+  await setupNative(raw,at,"P",async({doc,editor,currentCompleted,rust,undo})=>{
+    const read=doc.getText.bind(doc);
+    doc.getText=(range?:{start:vscode.Position;end:vscode.Position})=>{
+      const text=read();return range?text.slice(doc.offsetAt(range.start),doc.offsetAt(range.end)):text;
+    };
+    mocks.activeTextEditor=editor;mocks.activeTabInput=new mocks.TabInputText(doc.uri);
+    const caret=doc.positionAt(at);
+    Object.assign(editor.selection,{anchor:caret,active:caret,start:caret,end:caret,isEmpty:true});editor.selections=[editor.selection];
+    const observe=async(text:string)=>{
+      const compiled=await currentCompleted(text);
+      const ev=evaluationPayloadToResult(await rust.evaluate(compiled.document.elements,buildEvaluationOptions({compiledDocument:compiled,evaluationLimitIndex:undefined})));
+      expect(ev.errors).toEqual([]);
+      return [...ev.computedGeometry.values()].flatMap(row=>row.name==="Reader"&&row.kind==="point"?[[row.x,row.y]]:[]);
+    };
+    const before=await observe(raw);expect(before).toEqual([[4,6]]);
+    await commandHandlerFor("nuinuiCAD.convertGeometryToConst")!();
+    if(selected){expect(doc.getText()).toBe(raw);expect(editor.edit).not.toHaveBeenCalled();}
+    else {
+      const changed=doc.getText();expect(changed).toContain("const P: point");expect(await observe(changed)).toEqual(before);
+      await undo();expect(doc.getText()).toBe(raw);expect(await observe(raw)).toEqual(before);
+    }
   },undefined,undefined,undefined,undefined,{namespaceTransition:true});
 });

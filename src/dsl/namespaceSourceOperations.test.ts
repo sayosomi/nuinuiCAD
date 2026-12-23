@@ -189,10 +189,10 @@ it.each([0,1,5])("inspects the exact numeric binding at lexical depth %i",depth=
   expect(target?.expression).toBe("Total+3");
 });
 
-it.each([false,true])("moves a drawable through deep lexical scopes, refusing changed wildcard membership=%s", selected=>{
+it.each(["none","wildcard","explicit"] as const)("moves a drawable through deep lexical scopes, preserving membership=%s", selected=>{
   const text=["nui 1",...Array.from({length:5},(_,i)=>"namespace N"+i+" {"),
     "point P=coordinate(x:1,y:2)",...Array(5).fill("}"),"namespace Destination {","point Q=coordinate(x:3,y:4)","}","line Reader=segment(start: N0::N1::N2::N3::N4::P,end:(9,8))",
-    ...(selected?["group Selected=N0::N1::N2::N3::N4::*"]:[])].join("\n");
+    ...(selected==="wildcard"?["group Selected=N0::N1::N2::N3::N4::*"]:selected==="explicit"?["group Selected=[N0::N1::N2::N3::N4::P]"]:[])].join("\n");
   const source={normalizedSource:text,sourceRevision:1},parsed=parseDslSnapshot(source,true,true);
   const compiled=compileDslDocument(text,{sourceRevision:1,namespaceTransition:true,preparsed:parsed,stagedRootScalarReferenceRoles:true,
     assignedStatementIds:new Map(parsed.statements.map((_,i)=>[i,"move:"+i]))});
@@ -203,9 +203,10 @@ it.each([false,true])("moves a drawable through deep lexical scopes, refusing ch
   expect(destination).toBeDefined();
   const reasons:string[]=[];
   const plan=planMoveElementReferenceProof(source,compiled,target!,destination!.id,reason=>reasons.push(reason));
-  if(selected) expect(plan).toBeNull();
+  if(selected==="wildcard") expect(plan).toBeNull();
   else {
     expect(reasons).toEqual([]);
     expect(plan?.candidateSource.normalizedSource).toContain("::Destination::P");
+    if(selected==="explicit")expect(plan?.candidateSource.normalizedSource).toContain("group Selected=[::Destination::P]");
   }
 });

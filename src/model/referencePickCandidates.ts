@@ -28,7 +28,7 @@ import {
   typedGeometryStagesDependingOnDrawables
 } from "@nuinuicad/nui-language";
 import {
-  resolveSourceLexicalPath,
+  resolveSourceLexicalPath, sourceNamedScopePath, staticSourceOwnerForStatement,
   resolveSourceGeneratedPart,
   type DslReferencePath,
   type SourceLexicalNamespaceIndex
@@ -363,13 +363,21 @@ const ordinarySourceReference = (
   // Virtual extract namespaces do not have a runtime group. Build their path
   // from canonical lexical owners, then prove it through the ordinary resolver.
   const lexicalPath = [declaration.name];
-  let scope = context.namespace.scopeIndex.scopeOfStatement.get(declaration.statementIndex);
-  while (scope && scope !== "root") {
-    const owner = context.namespace.allDeclarations.find(item =>
-      (item.kind === "extract" && `extract:${item.statementId}` === scope) ||
-      (item.kind === "group" && `group:${item.statementId}` === scope));
-    if (owner) lexicalPath.unshift(owner.name);
-    scope = context.namespace.scopeIndex.scopes.get(scope)?.parentId ?? undefined;
+  const staticOwner = context.namespace.namespaceTransition
+    ? staticSourceOwnerForStatement(context.namespace, declaration.statementIndex) : null;
+  const namedPath = context.namespace.namespaceTransition
+    ? sourceNamedScopePath(context.compiled.statements, context.namespace,
+      declaration.scopeId, staticOwner?.boundary.id ?? context.namespace.scopeIndex.rootScopeId) : null;
+  if (namedPath) lexicalPath.unshift(...namedPath);
+  else {
+    let scope = context.namespace.scopeIndex.scopeOfStatement.get(declaration.statementIndex);
+    while (scope && scope !== "root") {
+      const owner = context.namespace.allDeclarations.find(item =>
+        (item.kind === "extract" && `extract:${item.statementId}` === scope) ||
+        (item.kind === "group" && `group:${item.statementId}` === scope));
+      if (owner) lexicalPath.unshift(owner.name);
+      scope = context.namespace.scopeIndex.scopes.get(scope)?.parentId ?? undefined;
+    }
   }
   candidates.push(lexicalPath);
   for (const segments of candidates) {

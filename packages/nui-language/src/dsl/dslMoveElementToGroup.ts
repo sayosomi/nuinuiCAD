@@ -1128,7 +1128,7 @@ const prepareMoveElement = (
       exportSites.some(slot => slot.statementIndex === authoredUseIndex && slot.from === site.from && slot.end === site.end);
     if (!useOwner || useOwner.module?.id !== target.module?.id ||
         (!exportBacking && !site.typedPointArgument &&
-          !["element", "typedDeclaration", ...(target.module ? ["extract"] : [])].includes(use?.kind ?? ""))) return reject("dependent-operation", exportReference);
+          !["element", "typedDeclaration", ...(compiled.namespaceTransition ? ["geometrySet"] : []), ...(target.module ? ["extract"] : [])].includes(use?.kind ?? ""))) return reject("dependent-operation", exportReference);
     if (use?.kind === "extract") {
       const sourceSpan = use.declaration === "extract" ? use.payloadSpans.source : undefined;
       const physical = sourceSpan ? exactPhysicalSpan(compiled.spans, use, sourceSpan) : null;

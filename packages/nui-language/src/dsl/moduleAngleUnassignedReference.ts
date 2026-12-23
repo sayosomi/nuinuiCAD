@@ -1,3 +1,4 @@
+import { isStaticNamedAuthoredScope } from "./sourceOwnership";
 import { authoredReferenceSlotOwnerFor, UNASSIGNED_GEOMETRY_REFERENCE_TOKEN as marker } from "./dslUnassignedReference";
 import { isUnassignedScalarGeometryName, scalarGeometryCallOperandSlot, scanMeasurementGeometryOperands } from "./dslScalarGeometryCall";
 import { provenRootExampleBoundary } from "./exampleSourceProjection";
@@ -53,7 +54,7 @@ export const moduleAngleMarkerFor = (authored: ParseDslResult, context: ModuleRu
   let depth = 0;
   while (enclosing && enclosing.statementIndex !== owner.definitionIndex) {
     const group = authored.statements[enclosing.statementIndex];
-    if (group?.kind !== "group" || enclosing.branch !== "then" || ++depth > 2) return;
+    if (!isStaticNamedAuthoredScope(group) || enclosing.branch !== "then" || (++depth > 2 && !authored.namespaceTransition)) return;
     enclosing = group.enclosing;
   }
   if (!enclosing || enclosing.branch !== "then") return;

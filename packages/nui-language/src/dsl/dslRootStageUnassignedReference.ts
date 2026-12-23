@@ -1,3 +1,4 @@
+import { isStaticNamedAuthoredScope } from "./sourceOwnership";
 import { sourceOwnerForRuntimeElementId } from "./sourceOwnership";
 import type { TypedDependencyEndpoint, TypedDependencyEdge } from "../scalars/typedDependencyGraph";
 import type { CadElement } from "../model/cadDocumentTypes";
@@ -124,7 +125,7 @@ const projectSavedStageUnassignedReference = (authored: ParseDslResult, options:
   if (!scopeId || namespace.diagnostics.some(diagnostic => diagnostic.severity === "error")) return;
   let moduleId: string | undefined, exampleInstanceId: string | undefined, exampleStatementId: string | undefined, parent = statement.enclosing, depth = 0;
   const directGroup = parent?.statementIndex;
-  while (parent && authored.statements[parent.statementIndex]?.kind === "group" && parent.branch === "then" && ++depth <= 2) parent = authored.statements[parent.statementIndex]?.enclosing;
+  while (parent && isStaticNamedAuthoredScope(authored.statements[parent.statementIndex]) && parent.branch === "then" && (++depth <= 2 || authored.namespaceTransition)) parent = authored.statements[parent.statementIndex]?.enclosing;
   if (parent?.branch === "then" && authored.statements[parent.statementIndex]?.kind === "example") {
     if (authored.statements[parent.statementIndex]!.enclosing || authored.statements.filter(s => s.kind === "example").length !== 1) return;
     exampleStatementId = stableIds.get(parent.statementIndex); if (!exampleStatementId) return;
@@ -139,8 +140,8 @@ const projectSavedStageUnassignedReference = (authored: ParseDslResult, options:
       authored.statements[instance.enclosing.statementIndex]?.kind !== "example" || authored.statements[instance.enclosing.statementIndex]?.enclosing || authored.statements.filter(s => s.kind === "example").length !== 1) return;
     exampleInstanceId = call.statementId;
   }
-  const directGroupStatementId = directGroup !== undefined && authored.statements[directGroup]?.kind === "group" ? stableIds.get(directGroup) : undefined;
-  if (directGroup !== undefined && authored.statements[directGroup]?.kind === "group" && !directGroupStatementId) return;
+  const directGroupStatementId = directGroup !== undefined && isStaticNamedAuthoredScope(authored.statements[directGroup]) ? stableIds.get(directGroup) : undefined;
+  if (directGroup !== undefined && isStaticNamedAuthoredScope(authored.statements[directGroup]) && !directGroupStatementId) return;
   const sameScope = (i: number) => namespace.scopeIndex.scopeOfStatement.get(i) === namespace.scopeIndex.scopeOfStatement.get(statementIndex);
   const slots = rawSlots.map(slot => ({ ...slot, ...(exampleInstanceId ? { exampleInstanceIds: [exampleInstanceId] } : {}) }));
   const project = (excluded: Set<string>) => {
@@ -364,7 +365,7 @@ const projectLocalRootStageUnassignedReference = (
       exampleIndex = index;
       break;
     }
-    if (declaration?.kind !== "group" || ancestor.branch !== "then" || index >= statementIndex) break;
+    if (!isStaticNamedAuthoredScope(declaration) || ancestor.branch !== "then" || index >= statementIndex) break;
     ancestor = declaration.enclosing;
   }
   for (const [index, item] of authored.statements.entries()) {
@@ -374,7 +375,7 @@ const projectLocalRootStageUnassignedReference = (
       stageContainers.add(index);
       continue;
     }
-    if (item.kind === "group" && directGroup !== undefined) {
+    if (isStaticNamedAuthoredScope(item) && directGroup !== undefined) {
       ordinaryGroups.add(index);
       stageContainers.add(index);
       continue;
