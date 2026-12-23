@@ -1219,6 +1219,7 @@ const compileDslDocumentInternal = (
   unassignedGraphBindingOnly = false,
   preferLegacyDocumentMeasurement = false
 ): CompiledDslDocument => {
+  options = { ...options, namespaceTransition:true };
   const compiled = compileDslDocumentCore(source, options, unassignedGraphBindingOnly, preferLegacyDocumentMeasurement);
   return options.namespaceTransition ? { ...compiled, namespaceTransition: true } : compiled;
 };

@@ -9,10 +9,10 @@ const parse = (source: string, transition?: true) => {
   return { parsed, index };
 };
 
-describe("internal lexical namespace transition", () => {
-  it("keeps new syntax internal, without reserving the spelling in existing public nui1", () => {
+describe("public nui1 lexical namespaces", () => {
+  it("admits namespace directly in nui1 without reserving the declaration name", () => {
     const source = "nui 1\nnamespace A {\npoint P = coordinate(x: 1, y: 2)\n}";
-    expect(parse(source).parsed.diagnostics.length).toBeGreaterThan(0);
+    expect(parse(source).parsed.diagnostics).toEqual([]);
     expect(parse("nui 1\npoint namespace = coordinate(x: 1, y: 2)").parsed.diagnostics).toEqual([]);
     const { parsed } = parse(source, true);
     expect(parsed.diagnostics).toEqual([]);

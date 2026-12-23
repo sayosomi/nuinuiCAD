@@ -23,27 +23,26 @@ const at = (body: string, namespaceTransition?: true) => {
 const labels = (input: ReturnType<typeof at>) => queryDslCompletion(input)?.candidates.map(c => c.label);
 const names = (input: ReturnType<typeof at>) => queryDslSignatureHelp(input)?.signatures[0]?.parameters.map(p => p.name);
 
-describe("internal activity authoring", () => {
+describe("public nui1 activity authoring", () => {
   it.each([
     ["point P = coordinate(|)", "x"],
     ["move L(from:(0,0), |)", "to"],
     ["transformCopy C(startPoint:(0,0), |)", "parts"]
   ])("projects both candidate and signature keys for %s", (body, kept) => {
     for (const read of [labels, names]) {
-      const original = read(at(body));
-      expect(original).toContain("enabled");
-      expect(original).toContain(kept);
-      expect(read(at(body, true))).toEqual(original?.filter(k => k !== "enabled" && k !== "visible"));
+      const publicKeys = read(at(body));
+      expect(publicKeys).toContain(kept);
+      expect(publicKeys).not.toContain("enabled");
+      expect(publicKeys).not.toContain("visible");
+      expect(read(at(body, true))).toEqual(publicKeys);
     }
   });
 
   it("keeps other Style properties and suppresses retired value offers", () => {
     const style = "style S {\n  |\n}";
-    expect(labels(at(style))).toContain("visible");
     expect(labels(at(style, true))).toContain("width");
     expect(labels(at(style, true))).not.toContain("visible");
     for (const body of ["style S {\n visible: |\n}", "layer ink(visible: |)"]) {
-      expect(labels(at(body))).toContain("false");
       expect(labels(at(body, true)) ?? []).toEqual([]);
     }
   });
@@ -93,13 +92,8 @@ describe("internal activity authoring", () => {
       expect(input.compiled.document).not.toBeNull();
       const single = planDslLayerVisibilityEdit({ ...input, target, visible: false });
       const batch = planDslLayerVisibilityOperation({ ...input, operation: { targets: [target], visible: false } });
-      if (mode) {
-        expect(single).toBeNull();
-        expect(batch).toBeNull();
-      } else {
-        expect(single?.newText).toContain("visible: false");
-        expect(batch?.sourceText).toContain("visible: false");
-      }
+      expect(single).toBeNull();
+      expect(batch).toBeNull();
     }
   });
 

@@ -15,7 +15,7 @@ describe("#2561 authored single geometry slots", () => {
   it("retains exact Source in ordinary root and Group marker slots and derives the type", () => {
     const text = fixture + [
       "line S = segment(start: <?>, end: <?>)",
-      "group G {",
+      "namespace G {",
       "  line L = from(source: <?>)",
       "  path M = from(source: <?>)",
       "  point E = onLine(from: <?>, distance: 2)",
@@ -52,7 +52,7 @@ it("#2561 exposes typed current targets and the original lexical dependency with
   const { compileDslDocument } = await import("./dslDocument");
   const { queryDslReferencePickTarget } = await import("./dslReferencePickQuery");
   const text = [
-    "nui 1", "point X = coordinate(x: 99, y: 99)", "group G {",
+    "nui 1", "point X = coordinate(x: 99, y: 99)", "namespace G {",
     "  line H = segment(start: (0, 0), end: (20, 0))",
     "  point X = intersection(line1: <?>, line2: <?>)",
     "  point Dep = offset(from: X, dx: 2, dy: 2)",
@@ -69,7 +69,7 @@ it("#2561 exposes typed current targets and the original lexical dependency with
   expect(compiled.typedDependencyGraph?.edges.some(edge =>
     !edge.reason && edge.from.statementIndex === dependent && edge.to.statementIndex === owner)).toBe(true);
   const draft = compiled.unassignedReferenceDraft;
-  expect(draft?.compiled.document?.elements.map(element => element.name)).toEqual(["X", "G", "H", "Tail"]);
+  expect(draft?.compiled.document?.elements.map(element => element.name)).toEqual(["X", "H", "Tail"]);
   expect(draft?.compiled.spans.sourceMap).toBe(compiled.spans.sourceMap);
   expect(draft?.excludedStatementIds).toEqual(new Set([
     compiled.statementMap?.statementIdByStatementIndex?.get(owner),
@@ -107,7 +107,7 @@ describe("#2570 typed structured reference occurrences", () => {
 
   it("retains authored ordinal, exact CRLF leaves and same-text comment isolation", () => {
     const text = (top + [
-      "group G {",
+      "namespace G {",
       "  // <?> is not a slot.",
       "  line W = polyline(points: [",
       "    <?>, A,",
@@ -165,14 +165,14 @@ describe("#2570 typed structured reference occurrences", () => {
     ]);
   });
 
-  it("allows an existing ordinary Group selector alongside a marked mirrorCopy item", async () => {
+  it("allows an exact namespace-qualified leaf alongside a marked mirrorCopy item", async () => {
     const { compileDslDocument } = await import("./dslDocument");
     const source = top + [
       "point Axis = coordinate(x: 0, y: 40)",
-      "group Half {",
+      "namespace Half {",
       "  line Child = segment(start: A, end: B)",
       "}",
-      "line W = mirrorCopy(axis1: A, axis2: Axis, baseLines: [<?>, Half, L])"
+      "line W = mirrorCopy(axis1: A, axis2: Axis, baseLines: [<?>, Half::Child, L])"
     ].join("\n");
     const compiled = compileDslDocument(source, { sourceRevision: 12 });
     expect(compiled.unassignedReferenceDraft).toBeDefined();
@@ -246,7 +246,7 @@ it.each([
   "extend <?>(to: Missing)",
   "extend <?>(to: <?>)\nextend A#end(to: Later)",
   "line Broken = segment(start:Missing,end:(5,2))\nextend <?>(to: Later)",
-  "group Unsafe {\n  extend <?>(to: <?>)\n}"
+  "namespace Unsafe {\n  extend <?>(to: <?>)\n}"
 ])("#2570 S2b1 does not grant exact stage authority to %s", async operation => {
   const { compileDslDocument } = await import("./dslDocument");
   const text = ["nui 1", "line A = segment(start:(0,0),end:(10,0))", operation,
@@ -265,7 +265,7 @@ describe("#2570 and #2628 Text anchor marker", () => {
   });
 
   it("registers nested file Group anchor markers without treating literal bytes as a slot", () => {
-    const source = fixture + 'group Outer {\n  group Inner {\n    text Note = label(text: "literal <?>", anchor: <?>, size: 3)\n  }\n}';
+    const source = fixture + 'namespace Outer {\n  namespace Inner {\n    text Note = label(text: "literal <?>", anchor: <?>, size: 3)\n  }\n}';
     expect(marked(source)).toEqual([{ name: "Note", key: "anchor", text: token, physical: [token],
       kind: "unassignedReference", geometryInterface: "point", role: "geometry" }]);
   });
@@ -302,14 +302,14 @@ describe("#2570 Text interpolation length receiver", () => {
 
   it("keeps the physical receiver range in a nested Group and leaves Module marking to graph ownership", () => {
     const label = 'text T = label(text: "literal <?> ${<?>#length}", anchor: A, size: 3)';
-    const input = fixture + `group Outer {\n  group Inner {\n    ${label}\n  }\n}`;
+    const input = fixture + `namespace Outer {\n  namespace Inner {\n    ${label}\n  }\n}`;
     const markers = refs(input);
     expect(markers).toHaveLength(1);
     expect(markers[0]).toMatchObject({ field: "lengthReceiver", geometryInterface: "path" });
     expect(markers[0]?.physicalSpan.segments).toEqual([{
       from: input.indexOf("${<?>#length}") + 2, to: input.indexOf("${<?>#length}") + 5
     }]);
-    expect(refs(fixture + `module M() {\n  group G {\n    ${label}\n  }\n}`)).toEqual([]);
+    expect(refs(fixture + `module M() {\n  namespace G {\n    ${label}\n  }\n}`)).toEqual([]);
   });
 
   it.each(["literal <?>", "${<?>}", "${<?>#x}", "${<?>#length + 1}"])("does not admit %s", raw => {
@@ -342,8 +342,8 @@ describe("#2570 Extract head markers", () => {
   });
 
   it.each([
-    "group Outer {\n group Inner {\n extract E(source: <?>, parts:[Top: start..<?>, Later: P..end])\n }\n}",
-    "module Face() {\n group Inner {\n extract E(source: <?>, parts:[Top: start..<?>, Later: P..end])\n }\n}"
+    "namespace Outer {\n namespace Inner {\n extract E(source: <?>, parts:[Top: start..<?>, Later: P..end])\n }\n}",
+    "module Face() {\n namespace Inner {\n extract E(source: <?>, parts:[Top: start..<?>, Later: P..end])\n }\n}"
   ])("recognizes exact authored Extract slots inside a supported owner: %s", async statement => {
     const { extractUnassignedSlotsFor } = await import("./dslUnassignedReference");
     const parsed = parseDsl(fixture + statement);

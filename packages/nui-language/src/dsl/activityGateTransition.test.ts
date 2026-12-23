@@ -9,7 +9,7 @@ const parse = (normalizedSource: string, transition?: true) =>
   parseDslSnapshot({ normalizedSource, sourceRevision: 17 }, true, transition);
 const line = "line L = segment(start:(1,2),end:(4,2))";
 
-describe("internal activity gate transition", () => {
+describe("public nui1 rejects retired activity gates", () => {
   it.each([
     ["element", "point P = coordinate(x:0,y:1,\n  enabled:false)"],
     ["group", "group G(visible:true) {\n" + line + "\n}"],
@@ -23,7 +23,6 @@ describe("internal activity gate transition", () => {
     ["transformation", line + "\nmove L(from:(0,0),to:(10,0),enabled:false)"]
   ])("rejects only the authored %s key at its physical position", (owner, body) => {
     const source = "nui 1\n" + body;
-    expect(parse(source).diagnostics).toEqual([]);
     const key = body.includes("visible:") ? "visible" : "enabled";
     const from = source.indexOf(key + (owner === "moduleInstance" ? ":false" : ":"));
     expect(parse(source, true).diagnostics.filter(d=>d.code!=="namespace-group-block-retired")).toMatchObject([{
@@ -36,10 +35,7 @@ describe("internal activity gate transition", () => {
   it.each(["authoring", "formal-output"] as const)("blocks %s compilation before evaluation", sourcePurpose => {
     const source = "nui 1\nconst flag: boolean = false\npoint P = coordinate(x:1,y:2,enabled:flag,visible:true)";
     const options = { sourcePurpose, assignedStatementIds: new Map([[1, "flag-id"]]) };
-    const current = compileDslDocument(source, options);
-    expect(current.diagnostics).toEqual([]);
-    expect(current.document).not.toBeNull();
-    const result = compileDslDocument(source, { ...options, namespaceTransition: true });
+    const result = compileDslDocument(source, options);
     expect(result.diagnostics.map(d => d.code)).toEqual(["retired-activity-element-enabled", "retired-activity-element-visible"]);
     expect(result.document).toBeNull();
   });
@@ -61,8 +57,7 @@ describe("internal activity gate transition", () => {
         } };
       } }
     });
-    expect((await build()).valid).toBe(true);
-    const result = await build(true);
+    const result = await build();
     expect(result.valid).toBe(false);
     expect(result.edges).toMatchObject([{ failureReason: "invalid-source" }]);
     expect(cache.get(library, fingerprint, true, true)?.parsed.diagnostics).toMatchObject([

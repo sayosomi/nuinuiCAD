@@ -742,7 +742,7 @@ export class VscodeMultiDocumentHost implements vscode.Disposable {
         options.namespaceTransition !== options.openDocumentAnalysis.namespaceTransition) {
       throw new Error("Source interpretation differs between registry and saved graph");
     }
-    const namespaceTransition = options.openDocumentAnalysis?.namespaceTransition ?? options.namespaceTransition;
+    const namespaceTransition = true as const;
     this.options = { ...options, namespaceTransition };
     this.openDocumentAnalysis = options.openDocumentAnalysis ?? createOpenDocumentAnalysisRegistry({
       stagedRootScalarReferenceRoles: options.stagedRootScalarReferenceRoles, namespaceTransition

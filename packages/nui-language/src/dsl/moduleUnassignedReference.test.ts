@@ -148,7 +148,7 @@ it.each([
     "nui 1", "module Shape() {",
     "point top = coordinate(x:0,y:10)", "point bottom = coordinate(x:0,y:0)",
     "line IndependentLine = segment(start:top,end:bottom)",
-    "group Work {",
+    "namespace Work {",
     "point Dep = between(start:top,end:bottom,ratio:0.5)",
     "line top = polar(start:<?>,angle:0,length:10)",
     unrelated, "point Tail = coordinate(x:21,y:22)",

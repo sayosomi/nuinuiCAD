@@ -14,10 +14,10 @@ const parse=(source:string,transition?:true)=>{
   return {parsed,ids,namespace,plan};
 };
 
-describe("internal ordered geometry selection",()=>{
-  it("does not replace public Group grammar or create a lexical scope",()=>{
+describe("public nui1 ordered geometry selection",()=>{
+  it("uses public Group selection without creating a lexical scope",()=>{
     const source=["nui 1","point P = coordinate(x:1,y:2)","group S = [P]"].join("\n");
-    expect(parse(source).parsed.diagnostics.length).toBeGreaterThan(0);
+    expect(parse(source).parsed.diagnostics).toEqual([]);
     const {parsed,namespace,plan}=parse(source,true);
     expect(parsed.diagnostics).toEqual([]);
     expect(namespace.diagnostics).toEqual([]);
@@ -31,7 +31,7 @@ describe("internal ordered geometry selection",()=>{
     expect(parse(legacy,true).parsed.diagnostics).toMatchObject([{code:"retired-activity-group-visible",severity:"error"},{code:"namespace-group-block-retired",severity:"error"}]);
     const block="nui 1\ngroup G {\npoint P=coordinate(x:1,y:2)\n}";
     expect(parse(block,true).parsed.diagnostics).toMatchObject([{code:"namespace-group-block-retired",severity:"error",line:2,physicalSpan:{segments:[{from:6,to:11}]}}]);
-    expect(parse(legacy).parsed.diagnostics).toEqual([]);
+    expect(parse(legacy).parsed.diagnostics.map(d=>d.code)).toContain("namespace-group-block-retired");
   });
   it.each([1,2,3,4,5])("enumerates wildcard authoring members at depth %i, including anonymous draws and instance heads",depth=>{
     const names=Array.from({length:depth},(_,i)=>"N"+i);

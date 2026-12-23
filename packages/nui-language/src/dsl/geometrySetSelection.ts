@@ -47,19 +47,21 @@ const keyOf=(atom:GeometrySetSourceAtom):string =>
  * ignoring statement positions and spelling which the refactor may change. */
 export const preservesGeometrySetSelections = (
   before: SourceLexicalNamespaceIndex | undefined,
-  after: SourceLexicalNamespaceIndex | undefined
+  after: SourceLexicalNamespaceIndex | undefined,
+  provenNewGroupIds: ReadonlySet<string> = new Set()
 ): boolean => {
   const previous = before?.geometrySetPlans;
   const next = after?.geometrySetPlans;
-  if (!previous?.size && !next?.size) return true;
-  if (!previous || !next || previous.size !== next.size) return false;
+  if (!previous?.size && !next?.size) return provenNewGroupIds.size === 0;
+  if (!next || [...provenNewGroupIds].some(id=>previous?.has(id)||next.get(id)?.status!=="ready") ||
+      (previous?.size??0)+provenNewGroupIds.size!==next.size) return false;
   const key = (plan: GeometrySetSourcePlan) => JSON.stringify([
     plan.status,
     plan.members.map(member => [keyOf(member.atom), member.via]),
     plan.selectors.map(selector => [selector.targetStatementId,
       selector.publicMember ? keyOf(selector.publicMember) : null])
   ]);
-  for (const [id, plan] of previous) {
+  for (const [id, plan] of previous ?? []) {
     const candidate = next.get(id);
     if (!candidate || plan.status === "invalid" || candidate.status === "invalid" ||
         key(plan) !== key(candidate)) return false;

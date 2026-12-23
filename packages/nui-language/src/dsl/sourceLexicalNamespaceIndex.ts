@@ -395,6 +395,7 @@ export const buildSourceLexicalNamespaceIndex = (
   stableStatementIdByIndex: ReadonlyMap<number, string>,
   options: BuildSourceLexicalNamespaceOptions = {}
 ): SourceLexicalNamespaceIndex => {
+  options = {...options,namespaceTransition:true};
   const includeStatement = options.includeStatement ?? (() => true);
   const scopeIndex = options.scopeIndex ?? buildLexicalScopeIndexFromStatements(statements, stableStatementIdByIndex, includeStatement);
   const declarationsByScope = new Map<ScopeId, SourceLexicalDeclaration[]>();
