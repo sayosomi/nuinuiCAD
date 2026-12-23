@@ -7,6 +7,7 @@ import { evaluateElements } from "../src/geometry/evaluate";
 import { evaluatePreparedRust,prepareRustEvaluation } from "../src/geometry/rustEvaluationRunner";
 import { RustEvaluationProcess } from "../src/node/rustEvaluationProcess";
 import type { EvaluationPayload } from "../src/geometry/evaluationPayload";
+import { effectiveDrawingModifierResolutionsFromResult } from "../src/model/drawingModifierInspectionRuntime";
 import { projectCanvasLayerPresentation } from "../src/model/canvasLayerPresentation";
 import { evaluateOutputPlan } from "../src/output/outputCore";
 import { mkdtempSync,readFileSync,rmSync } from "node:fs";
@@ -276,6 +277,48 @@ it("uses the applied effective paint as the source of a dependent Style before b
     for(const result of [evaluateElements(elements,options),await evaluatePreparedRust(prepared,input=>rust.request(input) as Promise<EvaluationPayload>)]){
       expect(result.errors).toEqual([]);
       for(const element of elements)expect(result.effectiveDrawingModifierStrokes?.get(element.id)?.color).toEqual({kind:"fixed",hex:"#228833"});
+    }
+  }finally{rust.dispose();}
+});
+
+it("materializes parameter-bound preview-owner fill separately for every evaluated Module instance",async()=>{
+  const binary=inject("rustStdioParityBinaryPath");
+  if(typeof binary!=="string")throw Error("missing Rust stdio");
+  const rust=new RustEvaluationProcess(binary);
+  try{
+    for(const applied of [true,false]){
+      const source=[
+        "nui 1","module Ear(paint:string?) {","style Tint {","width:0px,","fill:paint,","}",
+        "point Axis1=coordinate(x:0,y:0)","point Axis2=coordinate(x:0,y:20)",
+        "line A=segment(start:(10,0),end:(20,0))","line B=segment(start:(20,0),end:(15,10))",
+        "line C=segment(start:(15,10),end:(10,0))","if(paint != none) {","namespace Colored {",
+        applied?"line Outline=join(paths:[A,B,C],closed:true)":"line Outline[Tint]=join(paths:[A,B,C],closed:true)",
+        applied?"line Mirror=mirrorCopy(axis1:Axis1,axis2:Axis2,baseLines:[Outline])":"line Mirror[Tint]=mirrorCopy(axis1:Axis1,axis2:Axis2,baseLines:[Outline])",
+        "}",...(applied?["group Both=Colored::*","apply Both(style:Tint)"]:[]),"}","}",
+        'instance Left=Ear(paint:"#d0fbb2")','instance Right=Ear(paint:"#aa1122")',"instance Empty=Ear(paint:none)"
+      ].join("\n");
+      const compiled=compileDslDocument(source,{namespaceTransition:true});
+      expect(compiled.diagnostics.filter(d=>d.severity==="error")).toEqual([]);
+      if(!isLastGoodDslDocument(compiled))throw Error("invalid preview paint fixture");
+      const {elements,evaluationLimitIndex}=compiled.document;
+      const options=buildEvaluationOptions({compiledDocument:compiled,evaluationLimitIndex});
+      const prepared=prepareRustEvaluation(elements,options);
+      expect(prepared.rustEligible).toBe(true);
+      for(const result of [evaluateElements(elements,options),await evaluatePreparedRust(prepared,input=>rust.request(input) as Promise<EvaluationPayload>)]){
+        expect(result.errors).toEqual([]);
+        const previews=[...result.mirrorCopyPreviews!.entries()];
+        expect(previews).toHaveLength(2);
+        expect(previews.map(([,preview])=>preview.groups[0]?.fill?.color)).toEqual([
+          {kind:"fixed",hex:"#d0fbb2"},{kind:"fixed",hex:"#aa1122"}
+        ]);
+        for(const [id,preview] of previews){
+          expect(preview.groups).toHaveLength(1);
+          expect(preview.groups[0]?.segments[0]?.start.x).toBe(-10);
+          const paint=preview.groups[0]!.fill?.color;
+          expect(effectiveDrawingModifierResolutionsFromResult(result).get(id)?.fill.value).toEqual(paint);
+          expect(effectiveDrawingModifierResolutionsFromResult(result).get(preview.groups[0]!.sourceElementId!)?.fill.value).toEqual(paint);
+        }
+      }
     }
   }finally{rust.dispose();}
 });

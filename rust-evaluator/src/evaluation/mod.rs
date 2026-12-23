@@ -6992,7 +6992,10 @@ fn evaluate_document_input_with_graph_carry<const GRAPH_REQUEST: bool>(
             let Some(style) = state.effective_style.get(owner) else {
                 continue;
             };
-            if !state.computed_geometry.contains_key(&id) || style.paint_reads.is_empty() {
+            if (!state.computed_geometry.contains_key(&id)
+                && !state.mirror_copy_previews.contains_key(&id))
+                || style.paint_reads.is_empty()
+            {
                 continue;
             }
             if let Some(template_id) = &template_id {
@@ -7014,14 +7017,14 @@ fn evaluate_document_input_with_graph_carry<const GRAPH_REQUEST: bool>(
                 if !style.paint_reads.contains_key(slot) {
                     continue;
                 }
-                let result = scalar_expression_runtime::resolve_effective_style_paint(
-                    &state,
-                    resolver,
-                    &id,
-                    slot,
-                    None,
-                    &mut HashSet::new(),
-                );
+                let result =
+                    scalar_expression_runtime::resolve_effective_style_paint_for_presentation(
+                        &state,
+                        resolver,
+                        &id,
+                        slot,
+                        &mut HashSet::new(),
+                    );
                 if let Some((paint, _, winner)) = result {
                     if let Some(resolution) =
                         source_effective_drawing_modifier_resolutions.get_mut(&id)
@@ -7155,7 +7158,9 @@ fn evaluate_document_input_with_graph_carry<const GRAPH_REQUEST: bool>(
                 .elements_by_id
                 .get(declaration_id)
                 .and_then(|&index| state.elements.get(index)),
-            source_effective_drawing_modifier_resolutions.get(declaration_id),
+            source_effective_drawing_modifier_resolutions
+                .get(id)
+                .or_else(|| source_effective_drawing_modifier_resolutions.get(declaration_id)),
             state
                 .mirror_copy_previews
                 .get_mut(id)
@@ -7167,12 +7172,12 @@ fn evaluate_document_input_with_graph_carry<const GRAPH_REQUEST: bool>(
         let mut suppresses_fill = false;
         let all_resolved = groups.iter_mut().all(|group| {
             let source = match group.get("sourceElementId").and_then(Value::as_str) {
-                Some(source_id) => {
-                    let source_id = generated_source_by_id
-                        .get(source_id)
-                        .map_or(source_id, String::as_str);
-                    source_effective_drawing_modifier_resolutions.get(source_id)
-                }
+                Some(source_id) => source_effective_drawing_modifier_resolutions
+                    .get(source_id)
+                    .or_else(|| {
+                        let template_id = generated_source_by_id.get(source_id)?;
+                        source_effective_drawing_modifier_resolutions.get(template_id)
+                    }),
                 None => Some(owner),
             };
             let resolved = source.and_then(|source| {

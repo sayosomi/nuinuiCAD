@@ -1,5 +1,5 @@
 import { isPointElement } from "@nuinuicad/nui-language";
-import { forGroupGeneratedElementId } from "../geometry/forGroupExpansion";
+import { runtimeOccurrenceIdsFor } from "./runtimeOccurrence";
 import type { CadElement, ComputedGeometry, ElementId, EvaluationResult, ForGroupGeneratedRow } from "../types/geometry";
 
 /** A render-owned token: even identical IDs in a replacement frame are not selection history. */
@@ -33,22 +33,6 @@ const geometryMatchesTemplate = (template: CadElement, geometry: ComputedGeometr
   }
 };
 
-/** Derive authored nesting from the element graph, never from an encoded runtime ID. */
-const containingLoopsFor = (template: CadElement, elementsById: ReadonlyMap<ElementId, CadElement>): ElementId[] | null => {
-  const outer: ElementId[] = [];
-  const seen = new Set<ElementId>([template.id]);
-  let parentId = template.parentGroupId;
-  while (parentId) {
-    if (seen.has(parentId)) return null;
-    seen.add(parentId);
-    const parent = elementsById.get(parentId);
-    if (!parent) return null;
-    if (parent.type === "forGroup") outer.push(parent.id);
-    parentId = parent.parentGroupId;
-  }
-  return outer.reverse();
-};
-
 /**
  * Build once per authoritative evaluation. Domain visibility is projected
  * separately, so hidden rows never renumber the canonical ordinal. A
@@ -75,7 +59,6 @@ export const indexGeneratedCanvasSelection = ({
   const ambiguousPaths = new Set<string>();
   const pathsById = new Map<ElementId, string>();
   const ordinalByTemplate = new Map<ElementId, number>();
-  const authoredLoops = new Map<ElementId, ElementId[] | null>();
   const candidates = new Map<ElementId, GeneratedCanvasSelection>();
   const failed = new Set(evaluation.errors.map(error => error.elementId));
 
@@ -99,25 +82,7 @@ export const indexGeneratedCanvasSelection = ({
     const geometry = evaluation.computedGeometry.get(id);
     if (!template || template.type !== row.elementType || !geometry || geometry.elementId !== id ||
       !geometryMatchesTemplate(template, geometry)) continue;
-    if (!authoredLoops.has(template.id)) authoredLoops.set(template.id, containingLoopsFor(template, elementsById));
-    const loops = authoredLoops.get(template.id);
-    const final = row.occurrencePath.at(-1)!;
-    if (!loops || loops.length !== row.occurrencePath.length ||
-      !row.occurrencePath.every((step, index) => step.templateForGroupId === loops[index]) ||
-      final.iterationIndex !== row.iterationIndex) continue;
-    // Use the evaluator's existing forward identity constructor. The authored
-    // chain and ordinal steps are the inputs, not parts parsed from a runtime ID.
-    let runtimeLoopId = loops[0]!;
-    for (let depth = 1; depth < loops.length; depth++) {
-      runtimeLoopId = forGroupGeneratedElementId({
-        forGroupId: runtimeLoopId,
-        templateElementId: loops[depth]!,
-        iterationIndex: row.occurrencePath[depth - 1]!.iterationIndex
-      });
-    }
-    if (row.forGroupId !== runtimeLoopId || id !== forGroupGeneratedElementId({
-      forGroupId: runtimeLoopId, templateElementId: template.id, iterationIndex: row.iterationIndex
-    })) continue;
+    if (!runtimeOccurrenceIdsFor(template, elementsById, row)) continue;
     candidates.set(id, {
       generatedElementId: id,
       templateElementId: template.id,

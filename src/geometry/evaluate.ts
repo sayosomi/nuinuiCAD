@@ -5677,8 +5677,10 @@ export const evaluateElements = (
   // reads; the maps below only publish its outcome to the existing hosts.
   if (options.drawingModifiers?.some(modifier => modifier.paintReads)) {
     const templateByGeneratedId = new Map(forGroupGeneratedRows.map(row => [row.generatedElementId, row.templateElementId]));
-    for (const [elementId, geometry] of computedGeometry) {
+    const paintTargetIds = new Set([...computedGeometry.keys(), ...mirrorCopyPreviews.keys()]);
+    for (const elementId of paintTargetIds) {
       const templateId = templateByGeneratedId.get(elementId) ?? elementId;
+      const geometry = computedGeometry.get(elementId);
       const runtime = drawingModifierRuntime.get(templateId);
       const existing = effectiveDrawingModifierResolutions.get(elementId);
       if (!runtime || !existing) continue;
@@ -5696,8 +5698,8 @@ export const evaluateElements = (
           if (element) {
             const read = runtime.paintReads[key]?.read;
             const message = read?.kind === "reference"
-              ? `${geometry.name} の Style ${key}「${read.name}」を評価できません。#RRGGBB または none が必要です。`
-              : `${geometry.name} の実効Style ${key} を評価できません。`;
+              ? `${geometry?.name ?? element.name} の Style ${key}「${read.name}」を評価できません。#RRGGBB または none が必要です。`
+              : `${geometry?.name ?? element.name} の実効Style ${key} を評価できません。`;
             errors.push(geometryError(element, message));
           }
           continue;

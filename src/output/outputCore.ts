@@ -1,4 +1,4 @@
-import { runtimeErrorTemplateOwner, runtimeTemplateIdsByGeneratedId } from "../model/runtimeOccurrence";
+import { runtimeErrorTemplateOwner, runtimeOccurrenceIdsFor, runtimeTemplateIdsByGeneratedId } from "../model/runtimeOccurrence";
 import { labelReceiptForText, joiningLabelReceipt, type LabelFontIdentity, type LabelPresentation, type LabelTextReceipt } from "../geometry/labelFontPresentation";
 import { resolveTextBackgroundPaint, WHITE_OUTPUT_BACKDROP } from "../model/textBackgroundPaint";
 import type { LastGoodDslDocument } from "@nuinuicad/nui-language/document";
@@ -28,6 +28,7 @@ import type {
   DrawingModifierStroke,
   ElementId,
   EvaluationResult,
+  ForGroupGeneratedRow,
   Layout,
   LayoutPlacement,
   NumericValue,
@@ -892,6 +893,38 @@ const dependencyClosureFor = (
   return closure;
 };
 
+/** A selected inactive drawable still requires its reached control path,
+ * but no dependency of a branch that the actual evaluator ruled out. A
+ * missing or malformed occurrence/trace is not evidence of inactivity. */
+const reachedOutputSelectionRoots = (
+  element: CadElement,
+  ancestors: readonly CadElement[],
+  evaluation: EvaluationResult,
+  elementsById: ReadonlyMap<ElementId, CadElement>,
+  row?: ForGroupGeneratedRow
+): readonly ElementId[] => {
+  const all = [element.id, ...ancestors.map(ancestor => ancestor.id)];
+  const runtimeId = row?.generatedElementId ?? element.id;
+  if (!evaluation.conditionInactiveElementIds?.has(runtimeId)) return all;
+  const runtimeIds = row ? runtimeOccurrenceIdsFor(element, elementsById, row) : undefined;
+  if (row && !runtimeIds) return all;
+  const chain = [...ancestors].reverse().concat(element);
+  const reached: ElementId[] = [];
+  for (let index = 0; index < chain.length - 1; index++) {
+    const ancestor = chain[index]!;
+    reached.push(ancestor.id);
+    if (ancestor.type !== "conditionalGroup") continue;
+    const controlId = runtimeIds?.get(ancestor.id) ?? ancestor.id;
+    const outcome = evaluation.conditionEvaluationTraces?.get(controlId)?.finalEvaluation;
+    if (!outcome) return all;
+    if (outcome.status === "error") return reached;
+    if (outcome.value.kind !== "boolean") return all;
+    const branch = chain[index + 1]!.conditionalBranch ?? "then";
+    if (branch !== (outcome.value.value ? "then" : "else")) return reached;
+  }
+  return all;
+};
+
 const outputSelectionRoots = (
   compiledDocument: LastGoodDslDocument,
   layout: Layout,
@@ -905,14 +938,14 @@ const outputSelectionRoots = (
   const requiredMirrorCopyOwnerIds = new Set<ElementId>();
   const effectivelyVisible = evaluation.effectiveVisibleElementIds;
   if (!effectivelyVisible) throw new OutputPlanError("Output drawable activity cannot be attributed safely.");
-  const generatedRowsByTemplate = new Map<ElementId, ElementId[]>();
+  const generatedRowsByTemplate = new Map<ElementId, ForGroupGeneratedRow[]>();
   const generatedTemplateById = runtimeTemplateIdsByGeneratedId(evaluation.forGroupGeneratedRows);
   const failedRuntimeOwners = new Set(evaluation.errors.map(error =>
     runtimeErrorTemplateOwner(error, generatedTemplateById)));
   for (const row of evaluation.forGroupGeneratedRows ?? []) {
     generatedRowsByTemplate.set(row.templateElementId, [
       ...(generatedRowsByTemplate.get(row.templateElementId) ?? []),
-      row.generatedElementId
+      row
     ]);
   }
   for (const placement of layout.placements) {
@@ -929,7 +962,7 @@ const outputSelectionRoots = (
         throw new OutputPlanError(`Drawable ${elementId} has unresolved source layer ownership.`);
       }
       if (!selectsLayer(elementId, membership)) continue;
-      const generatedIds = generatedRowsByTemplate.get(elementId);
+      const generatedRows = generatedRowsByTemplate.get(elementId);
       const ancestors = runtimeAncestors(elementsById, element);
       const insideForGroup = ancestors.some(parent => parent.type === "forGroup");
       // No materialized rows is not evidence of a failed generator: an
@@ -943,23 +976,20 @@ const outputSelectionRoots = (
           if (failedRuntimeOwners.has(ancestor.id)) roots.add(ancestor.id);
         }
       }
-      if (generatedIds?.length) {
-        const visibleGeneratedIds = generatedIds.filter((generatedId) => effectivelyVisible.has(generatedId));
-        if (!visibleGeneratedIds.length) continue;
-        if (element.type === "symmetricCopyLine") {
-          for (const generatedId of visibleGeneratedIds) {
-            if (!evaluation.conditionInactiveElementIds?.has(generatedId) && !evaluation.conditionInactiveElementIds?.has(elementId)) {
-              requiredMirrorCopyOwnerIds.add(generatedId);
-            }
-          }
+      if (generatedRows?.length) {
+        const visibleRows = generatedRows.filter(row => effectivelyVisible.has(row.generatedElementId));
+        for (const row of visibleRows) {
+          for (const id of reachedOutputSelectionRoots(element, ancestors, evaluation, elementsById, row)) roots.add(id);
+          if (element.type === "symmetricCopyLine" &&
+              !evaluation.conditionInactiveElementIds?.has(row.generatedElementId) &&
+              !evaluation.conditionInactiveElementIds?.has(elementId)) requiredMirrorCopyOwnerIds.add(row.generatedElementId);
         }
-      } else if (insideForGroup || !effectivelyVisible.has(elementId)) {
-        continue;
-      } else if (element.type === "symmetricCopyLine" && !evaluation.conditionInactiveElementIds?.has(elementId)) {
-        requiredMirrorCopyOwnerIds.add(elementId);
+      } else if (!insideForGroup && effectivelyVisible.has(elementId)) {
+        for (const id of reachedOutputSelectionRoots(element, ancestors, evaluation, elementsById)) roots.add(id);
+        if (element.type === "symmetricCopyLine" && !evaluation.conditionInactiveElementIds?.has(elementId)) {
+          requiredMirrorCopyOwnerIds.add(elementId);
+        }
       }
-      roots.add(elementId);
-      for (const ancestor of ancestors) roots.add(ancestor.id);
     }
   }
   return { roots, requiredMirrorCopyOwnerIds };
