@@ -1,13 +1,15 @@
+import type { DslPhysicalSpan, SourceSnapshot } from "./logicalStatementSourceMap";
 import type { DslStatement } from "./dslTypes";
 import type { ElementId } from "../types/geometry";
 import type { StatementIdentity } from "../document/statementIdentity";
 import type { CompiledDslDocument, StatementInfo, StatementMap } from "./dslDocument";
 import type { DslReferencePickSourceAnchor } from "./dslReferencePickQuery";
 import type { ModuleMaterialization, ModuleOrigin } from "./moduleMaterialization";
-import type {
-  DocumentId,
-  DocumentQualifiedSemanticIdentity,
-  DocumentSourceIdentity
+import {
+  sameDocumentSourceIdentity,
+  type DocumentId,
+  type DocumentQualifiedSemanticIdentity,
+  type DocumentSourceIdentity
 } from "../document/multiDocumentPrimitives";
 
 /** The lexical publishing scope shared by ordinary and generated authored slots. */
@@ -25,16 +27,51 @@ export const authoredReferenceSlotOwnerFor = (statements: readonly DslStatement[
   return { kind: "file" as const };
 };
 
-/** Exact current authored identity, including editor drafts without a
- * runtime element. Conflicting compiler projections have no authority. */
-export const referencePickStatementIdentityAt = (compiled: CompiledDslDocument, statementIndex: number) => {
-  const declaration = compiled.sourceLexicalNamespace?.allDeclarations.find(candidate => candidate.statementIndex === statementIndex);
+/** The same compiler-owned identity consensus is used by Pick and Source
+ * operations. Multiple disagreeing projections cannot authorize a write. */
+export type AuthoredStatementIdentityResult =
+  | { status: "ready"; statementId: StatementIdentity }
+  | { status: "missing" | "ambiguous" };
+
+export const authoredStatementIdentityAt = (
+  compiled: Pick<CompiledDslDocument, "statementMap" | "sourceLexicalNamespace" | "transformationRecipes">,
+  statementIndex: number
+): AuthoredStatementIdentityResult => {
   const unique = [...new Set([
     compiled.statementMap?.statementIdByStatementIndex?.get(statementIndex),
-    declaration?.statementId,
-    compiled.transformationRecipes?.find(recipe => recipe.sourceStatementIndex === statementIndex)?.id
+    ...compiled.sourceLexicalNamespace?.allDeclarations.filter(candidate => candidate.statementIndex === statementIndex && candidate.kind !== "carry")
+      .map(candidate => candidate.statementId) ?? [],
+    ...compiled.transformationRecipes?.filter(recipe => recipe.sourceStatementIndex === statementIndex)
+      .map(recipe => recipe.id) ?? []
   ].filter((value): value is string => value !== undefined))];
-  return unique.length === 1 ? unique[0]! : null;
+  return unique.length === 1 ? { status: "ready", statementId: unique[0]! }
+    : { status: unique.length ? "ambiguous" : "missing" };
+};
+
+export const referencePickStatementIdentityAt = (compiled: CompiledDslDocument, statementIndex: number) => {
+  const result = authoredStatementIdentityAt(compiled, statementIndex);
+  return result.status === "ready" ? result.statementId : null;
+};
+
+/** Exact source and physical ranges are independent from semantic resolution. */
+export const sourceAndCompiledMatch = (
+  source: SourceSnapshot,
+  compiled: Pick<CompiledDslDocument, "spans" | "statementMap">
+): boolean =>
+  !source.normalizedSource.includes("\r") &&
+  compiled.spans.sourceMap.source === source.normalizedSource &&
+  compiled.spans.sourceMap.sourceRevision === source.sourceRevision &&
+  compiled.statementMap?.sourceRevision === source.sourceRevision;
+
+export const safePhysicalSegments = (
+  source: SourceSnapshot,
+  span: DslPhysicalSpan | null | undefined
+): readonly DslPhysicalSpan["segments"][number][] | null => {
+  if (!span || span.sourceRevision !== source.sourceRevision || !Array.isArray(span.segments)) return null;
+  if (span.segments.some(segment => !segment ||
+      !Number.isInteger(segment.from) || !Number.isInteger(segment.to) ||
+      segment.from < 0 || segment.to <= segment.from || segment.to > source.normalizedSource.length)) return null;
+  return span.segments;
 };
 
 /** Protocol anchors carry physical/index facts; local IDs/revisions/scopes
@@ -88,12 +125,6 @@ export type SourceOwnershipDocument = Pick<
   statements?: CompiledDslDocument["statements"];
 };
 
-const sameSourceIdentity = (left: DocumentSourceIdentity, right: DocumentSourceIdentity) =>
-  left.kind === right.kind && left.documentId === right.documentId &&
-  (left.kind === "root-current"
-    ? right.kind === "root-current" && left.sourceRevision === right.sourceRevision
-    : right.kind === "dependency-saved" && left.savedSourceFingerprint === right.savedSourceFingerprint);
-
 const ordinarySourceStatementId = (
   statementMap: StatementMap,
   statement: StatementInfo,
@@ -121,9 +152,9 @@ const ownerFromOrigin = (
     if (!source || !origin.sourceIdentity || !origin.source ||
         origin.sourceIdentity.documentId !== source.documentId ||
         origin.sourceIdentity.localIdentity !== origin.sourceStatementId ||
-        !sameSourceIdentity(source, origin.source) ||
+        !sameDocumentSourceIdentity(source, origin.source) ||
         !origin.sourceLocation ||
-        !sameSourceIdentity(source, origin.sourceLocation.source) ||
+        !sameDocumentSourceIdentity(source, origin.sourceLocation.source) ||
         origin.sourceLocation.range.from !== statements?.[origin.sourceStatementIndex]?.documentRange.from ||
         origin.sourceLocation.range.to !== statements?.[origin.sourceStatementIndex]?.documentRange.to) return null;
     const statement = sourceStatementMap?.statementRangeById.get(origin.sourceIdentity.localIdentity);

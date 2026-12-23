@@ -1,0 +1,134 @@
+import { describe, expect, it } from "vitest";
+import { compileDslDocument } from "../dsl/dslDocument";
+import { createModuleRuntimeContext } from "../dsl/moduleRuntimeContext";
+import {
+  analyzeMultiDocumentModuleSemantics, buildMultiDocumentImportGraph, moduleDeclarationContributor,
+  documentIdFromHost, savedSourceFingerprintFromHost, queryAuthoredSourceOperationOwner
+} from "../workspace-entry";
+
+const local = [
+  "nui 1",
+  'import "./library.nui" as lib',
+  "module Maker() {",
+  "  point P = coordinate(x: 1, y: 2)",
+  "  export { P }",
+  "}",
+  "instance Local = Maker()",
+  "instance Remote = lib::Maker()",
+  "point Root = coordinate(x: 3, y: 4)",
+  "point Shift = offset(from: Root, dx: 5, dy: 6)"
+].join("\n");
+const saved = [
+  "nui 1",
+  "export module Maker() {",
+  "  point P = coordinate(x: 10, y: 20)",
+  "  export { P }",
+  "}"
+].join("\n");
+const rootId = documentIdFromHost("root");
+const libraryId = documentIdFromHost("library");
+const fixture = async (text = local) => {
+  const root = { kind: "root-current" as const, documentId: rootId, normalizedSource: text, sourceRevision: 7 };
+  const dependency = { kind: "dependency-saved" as const, documentId: libraryId, normalizedSource: saved,
+    savedSourceFingerprint: savedSourceFingerprintFromHost("saved-1") };
+  const graph = await buildMultiDocumentImportGraph({
+    root, declarationContributors: [moduleDeclarationContributor],
+    loader: { loadSavedDependency: async () => ({ status: "loaded", snapshot: dependency }) }
+  });
+  const artifact = graph.nodes.get(rootId)!.artifact;
+  const compiled = compileDslDocument(text, {
+    preparsed: artifact.parsed, assignedStatementIds: artifact.statementIdByStatementIndex,
+    sourceRevision: root.sourceRevision, moduleRuntimeContext: createModuleRuntimeContext(graph, analyzeMultiDocumentModuleSemantics(graph))
+  });
+  expect(compiled.diagnostics.filter(d => d.severity === "error")).toEqual([]);
+  return { root, dependency, graph, compiled };
+};
+
+describe("#2944 exact authored source owner", () => {
+  it("proves root and saved statements separately even when their names coincide", async () => {
+    const { root, dependency, compiled, graph } = await fixture();
+    const rootFrom = local.indexOf("Root,");
+    const range = { from: rootFrom, to: rootFrom + 4 };
+    const rootResult = queryAuthoredSourceOperationOwner({ compiled, source: root, range, expectedText: "Root" });
+    expect(rootResult).toEqual({ status: "ready", owner: {
+      source: { kind: "root-current", documentId: rootId, sourceRevision: 7 },
+      statement: { documentId: rootId, localIdentity: graph.nodes.get(rootId)!.artifact.statementIdByStatementIndex.get(9) },
+      statementIndex: 9, range, expectedText: "Root"
+    } });
+    const savedFrom = saved.indexOf("P =");
+    const savedRange = { from: savedFrom, to: savedFrom + 1 };
+    expect(queryAuthoredSourceOperationOwner({ compiled, source: dependency, range: savedRange, expectedText: "P" })).toEqual({
+      status: "ready", owner: {
+        source: { kind: "dependency-saved", documentId: libraryId, savedSourceFingerprint: dependency.savedSourceFingerprint },
+        statement: { documentId: libraryId, localIdentity: graph.nodes.get(libraryId)!.artifact.statementIdByStatementIndex.get(2) },
+        statementIndex: 2, range: savedRange, expectedText: "P"
+      }
+    });
+  });
+
+  it("refuses different content at the same revision, old revision, other document, shifted range and wrong owner independently", async () => {
+    const { root, compiled, graph } = await fixture();
+    const from = local.indexOf("Root,");
+    const range = { from, to: from + 4 };
+    const input = { compiled, source: root, range, expectedText: "Root" };
+    expect(queryAuthoredSourceOperationOwner(input).status).toBe("ready");
+    expect(queryAuthoredSourceOperationOwner({ ...input, source: { ...root, normalizedSource: local.replace("dy: 6", "dy: 9") } }))
+      .toEqual({ status: "stale", reason: "content" });
+    expect(queryAuthoredSourceOperationOwner({ ...input, source: { ...root, sourceRevision: 6 } }))
+      .toEqual({ status: "stale", reason: "revision" });
+    expect(queryAuthoredSourceOperationOwner({ ...input, source: { ...root, documentId: documentIdFromHost("another") } }))
+      .toEqual({ status: "missing", reason: "document" });
+    expect(queryAuthoredSourceOperationOwner({ ...input, range: { from: from + 1, to: from + 5 } }))
+      .toEqual({ status: "stale", reason: "range" });
+    expect(queryAuthoredSourceOperationOwner({ ...input, expectedStatement: {
+      documentId: rootId, localIdentity: graph.nodes.get(rootId)!.artifact.statementIdByStatementIndex.get(8)!
+    } })).toEqual({ status: "stale", reason: "owner" });
+    expect(queryAuthoredSourceOperationOwner({ ...input, expectedStatement: {
+      documentId: libraryId, localIdentity: graph.nodes.get(rootId)!.artifact.statementIdByStatementIndex.get(9)!
+    } })).toEqual({ status: "stale", reason: "owner" });
+  });
+
+  it("reports conflicting compiler identity rather than choosing the first projection", async () => {
+    const { root, compiled } = await fixture();
+    const from = local.indexOf("Root,");
+    const ids = new Map(compiled.statementMap!.statementIdByStatementIndex).set(9, "forged");
+    expect(queryAuthoredSourceOperationOwner({
+      compiled: { ...compiled, statementMap: { ...compiled.statementMap!, statementIdByStatementIndex: ids } },
+      source: root, range: { from, to: from + 4 }, expectedText: "Root"
+    })).toEqual({ status: "ambiguous", reason: "owner" });
+  });
+  it("uses the parser-projected direct export substatement, not its enclosing physical table", async () => {
+    const text = [
+      "nui 1", "module Maker() {", "  const Seed: number = 7", "  export {",
+      "    const Cap: number = Seed + 5,", "  }", "}", "instance Local = Maker()"
+    ].join("\n");
+    const { root, compiled, graph } = await fixture(text);
+    const from = text.indexOf("Seed +");
+    const id = graph.nodes.get(rootId)!.artifact.statementIdByStatementIndex.get(3)!;
+    const result = queryAuthoredSourceOperationOwner({
+      compiled, source: root, range: { from, to: from + 4 }, expectedText: "Seed"
+    });
+    expect(result).toMatchObject({ status: "ready", owner: {
+      statementIndex: 3, statement: { documentId: rootId, localIdentity: id }
+    } });
+    const tableId = graph.nodes.get(rootId)!.artifact.statementIdByStatementIndex.get(4)!;
+    expect(queryAuthoredSourceOperationOwner({
+      compiled, source: root, range: { from, to: from + 4 }, expectedText: "Seed",
+      expectedStatement: { documentId: rootId, localIdentity: tableId }
+    })).toEqual({ status: "stale", reason: "owner" });
+  });
+
+  it("refuses saved source version or content changes even if the root is unchanged", async () => {
+    const { dependency, compiled } = await fixture();
+    const from = saved.indexOf("P =");
+    const input = { compiled, source: dependency, range: { from, to: from + 1 }, expectedText: "P" };
+    expect(queryAuthoredSourceOperationOwner(input).status).toBe("ready");
+    expect(queryAuthoredSourceOperationOwner({ ...input, source: {
+      ...dependency, savedSourceFingerprint: savedSourceFingerprintFromHost("saved-2")
+    } })).toEqual({ status: "stale", reason: "revision" });
+    expect(queryAuthoredSourceOperationOwner({ ...input, source: {
+      ...dependency, normalizedSource: saved.replace("20", "30")
+    } })).toEqual({ status: "stale", reason: "content" });
+  });
+
+});

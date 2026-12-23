@@ -19,6 +19,7 @@ import {
   qualifySemanticIdentity,
   qualifySourceLocation,
   sourceIdentityOf,
+  sameDocumentSourceSnapshot as sameSourceOwner,
   type DocumentId,
   type DocumentQualifiedSemanticIdentity,
   type DocumentQualifiedSourceLocation,
@@ -157,15 +158,6 @@ const sameIdentity = (
 const sourceIdentityKey = (source: DocumentSourceIdentity) => source.kind === "root-current"
   ? JSON.stringify([source.kind, source.documentId, source.sourceRevision])
   : JSON.stringify([source.kind, source.documentId, source.savedSourceFingerprint]);
-
-const sourceSnapshotKey = (source: MultiDocumentSourceSnapshot) => source.kind === "root-current"
-  ? JSON.stringify([source.kind, source.documentId, source.sourceRevision, source.normalizedSource])
-  : JSON.stringify([source.kind, source.documentId, source.savedSourceFingerprint, source.normalizedSource]);
-
-const sameSourceOwner = (
-  left: MultiDocumentSourceSnapshot,
-  right: MultiDocumentSourceSnapshot
-) => sourceSnapshotKey(left) === sourceSnapshotKey(right);
 
 const occurrenceKey = (occurrence: MultiDocumentSemanticOccurrence) => JSON.stringify([
   occurrence.kind,
@@ -480,15 +472,14 @@ const preferredUniverse = (
   // against incompatible saved dependencies into one coherent universe.
   // Inspect the graph owners even when a view already replaced their ranges.
   if (indexes.length > 1) {
-    const savedOwners = new Map<DocumentId, string>();
+    const savedOwners = new Map<DocumentId, MultiDocumentSourceSnapshot>();
     for (const index of indexes) {
       for (const node of index.graph.nodes.values()) {
         const source = node.artifact.source;
         if (source.kind !== "dependency-saved") continue;
-        const key = sourceSnapshotKey(source);
         const previous = savedOwners.get(source.documentId);
-        if (previous !== undefined && previous !== key) return null;
-        savedOwners.set(source.documentId, key);
+        if (previous !== undefined && !sameSourceOwner(previous, source)) return null;
+        savedOwners.set(source.documentId, source);
       }
     }
   }
@@ -505,8 +496,7 @@ const preferredUniverse = (
   for (const [documentId, candidates] of candidatesByDocument) {
     const current = candidates.filter((source) => source.kind === "root-current");
     const preferred = current.length > 0 ? current : candidates;
-    const keys = new Set(preferred.map(sourceSnapshotKey));
-    if (keys.size !== 1) return null;
+    if (preferred.some(source => !sameSourceOwner(source, preferred[0]!))) return null;
     sourceByDocument.set(documentId, preferred[0]!);
   }
 
