@@ -1,3 +1,4 @@
+import { preservesGeometrySetSelections } from "./geometrySetSelection";
 import type { LastGoodDslDocument } from "../document/canonicalDocument";
 import { untouchedBezierKnotIdsForCandidate } from "../document/bezierKnotReconciliation";
 import { compileSourceSemanticRenameCandidate, prepareSourceSemanticGraphCandidate } from "../document/sourceSemanticRenameCandidate";
@@ -8,7 +9,7 @@ import type { TypedDependencyEdge } from "../scalars/typedDependencyGraph";
 import { parseDslCallStatement } from "./dslCallParser";
 import { exactPhysicalSpan } from "./dslDiagnosticSpan";
 import { sourceTypedElementSites } from "./dslSourceTypedSites";
-import { compileDslDocument, type CompiledDslDocument } from "./dslDocument";
+import { compileDslDocument, sourceInterpretationFor, type CompiledDslDocument } from "./dslDocument";
 import { queryDslAuthoredStatementAtCaret } from "./dslNavigationQuery";
 import { parseDslSnapshot } from "./dslParser";
 import { moduleSourceTargetForDeferredGeometry } from "./moduleSemanticEditor";
@@ -715,11 +716,12 @@ export const prepareModuleCoordinatePointOffset = (
   const candidate = before.moduleRuntimeContext ? compileSourceSemanticRenameCandidate(candidateSource, before)
     : compileDslDocument(candidateSource, {
       sourceRevision: before.spans.sourceMap.sourceRevision + 1, assignedStatementIds: ids,
-      stagedRootScalarReferenceRoles: referenceRoles(before)
+      ...sourceInterpretationFor(before)
     });
   if (!isLastGood(candidate) || candidate.statements.length !== before.statements.length ||
       candidate.typedDependencyGraph?.cycles.length || !sameGraphInterface(before, candidate) ||
       moduleInterfaceKey(before) !== moduleInterfaceKey(candidate) ||
+      !preservesGeometrySetSelections(before.sourceLexicalNamespace, candidate.sourceLexicalNamespace) ||
       [...ids].some(([index, id]) => candidate.statementMap.statementIdByStatementIndex?.get(index) !== id)) return null;
   const next = functionCall(candidate, statementIndex);
   if (next?.construction !== "offset" || next.moduleDefinitionId !== call.moduleDefinitionId ||
@@ -776,15 +778,16 @@ const compilePointRewriteCandidate = (
   const graph = compiled.moduleRuntimeContext ? prepareSourceSemanticGraphCandidate(nextSource, compiled, ids) : null;
   if (compiled.moduleRuntimeContext && !graph?.context.valid) return null;
   const sourceRevision = graph?.sourceRevision ?? source.sourceRevision + 1;
-  const stagedRootScalarReferenceRoles = referenceRoles(compiled);
-  const preparsed = graph?.parsed ?? parseDslSnapshot({ normalizedSource: nextSource, sourceRevision }, stagedRootScalarReferenceRoles);
+  const interpretation = sourceInterpretationFor(compiled);
+  const preparsed = graph?.parsed ?? parseDslSnapshot({ normalizedSource: nextSource, sourceRevision }, interpretation.stagedRootScalarReferenceRoles, interpretation.namespaceTransition);
   const next = compileDslDocument(nextSource, {
-    sourceRevision, preparsed, stagedRootScalarReferenceRoles, assignedStatementIds: ids,
+    sourceRevision, preparsed, ...interpretation, assignedStatementIds: ids,
     assignedIntermediateIds: untouchedBezierKnotIdsForCandidate(compiled, nextSource, preparsed.statements, ids, (from, to) =>
       projectRange(from, to, edits)),
     ...(graph ? { moduleRuntimeContext: graph.context } : {})
   });
   if (!isLastGood(next) || next.statements.length !== compiled.statements.length ||
+      !preservesGeometrySetSelections(compiled.sourceLexicalNamespace, next.sourceLexicalNamespace) ||
       [...ids].some(([i, id]) => next.statementMap.statementIdByStatementIndex?.get(i) !== id)) return null;
   return next;
 };

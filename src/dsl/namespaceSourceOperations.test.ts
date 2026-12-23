@@ -1,6 +1,6 @@
 import { compileCanonicalText,compileFreshCanonicalText } from "@nuinuicad/nui-language/document";
 import { expect,it } from "vitest";
-import { compileDslDocument,queryDslDefinition,queryDslReferences,queryDslRenameTarget,planDslRenameEditsResult,queryDslReferenceSpellingEdits } from "@nuinuicad/nui-language";
+import { compileDslDocument,queryDslDefinition,queryDslReferences,queryDslRenameTarget,planDslRenameEditsResult,queryDslReferenceSpellingEdits,verifyGeometryConstConversionSemantics,parseDslSnapshot,queryDslSourceGeometryReferenceCopy,planCoordinateOffsetConversion,queryDslCompletion,dslCompletionInsertionTextFor,queryDslFormatting,queryMoveElementSource,queryMoveElementDestinations,planMoveElementReferenceProof,queryDslEvaluationResult } from "@nuinuicad/nui-language";
 
 const fixture=(depth:number)=>{
   const names=Array.from({length:depth},(_,i)=>"N"+i),path=names.length?names.join("::")+"::":"";
@@ -87,4 +87,125 @@ it("renames namespace and geometry-set declarations as source symbols, not runti
   }
   expect(planDslRenameEditsResult({source,semantic},ns+1,"P").status).toBe("rejected");
   expect(planDslRenameEditsResult({source,semantic},group+1,"P").status).toBe("rejected");
+});
+
+it("does not turn an ordinary const/drawable conversion into an implicit wildcard-set change",()=>{
+  const base="nui 1\nnamespace N {\npoint A=coordinate(x:1,y:2)\n}\nnamespace O {\npoint B=coordinate(x:3,y:4)\n}\ngroup G=N::*";
+  const compile=(text:string)=>{
+    const source={normalizedSource:text,sourceRevision:8};
+    const preparsed=parseDslSnapshot(source,true,true);
+    return{source,compiled:compileDslDocument(text,{namespaceTransition:true,sourceRevision:8,preparsed,
+      assignedStatementIds:new Map(preparsed.statements.map((_,i)=>[i,"const-proof:"+i]))})};
+  };
+  const input=compile(base);
+  expect(input.compiled.diagnostics).toEqual([]);
+  const used=verifyGeometryConstConversionSemantics(input.source,input.compiled,base.indexOf("point A")+6,"to-const");
+  expect(used.status).toBe("rejected");
+  const separate=verifyGeometryConstConversionSemantics(input.source,input.compiled,base.indexOf("point B")+6,"to-const");
+  expect(separate.status).toBe("candidate");
+  const constText=base.replace("point A=","const A:point=");
+  const value=compile(constText);
+  expect(value.compiled.diagnostics).toEqual([]);
+  expect(verifyGeometryConstConversionSemantics(value.source,value.compiled,constText.indexOf("const A")+6,"to-drawable").status).toBe("rejected");
+});
+
+it("copies compiler-proved reference spellings in arbitrary namespace and Module roots",()=>{
+  const text=["nui 1","point P=coordinate(x:99,y:0)","module M() {",
+    "point P=coordinate(x:1,y:2)",...Array.from({length:5},(_,i)=>"namespace N"+i+" {"),
+    "point P=coordinate(x:3,y:4)","point Use=offset(from: ::P,dx:0,dy:0)",
+    ...Array(5).fill("}"),"}","instance Check=M()"].join("\n");
+  const source={normalizedSource:text,sourceRevision:3};
+  const compiled=compileDslDocument(text,{namespaceTransition:true,sourceRevision:3});
+  expect(compiled.diagnostics).toEqual([]);
+  const use=text.indexOf("::P")+2;
+  expect(queryDslSourceGeometryReferenceCopy(source,compiled,use)).toEqual([{text:"::P",kind:"full"}]);
+  const declaration=text.indexOf("point P=coordinate(x:3")+6;
+  const choices=queryDslSourceGeometryReferenceCopy(source,compiled,declaration);
+  expect(choices[0]).toEqual({text:"::N0::N1::N2::N3::N4::P",kind:"full"});
+  expect(choices).toContainEqual({text:"P",kind:"equivalent"});
+});
+
+it.each([0,1,5])("keeps symbolic point conversions and set selection at namespace depth %i",depth=>{
+  const text=["nui 1","point Base=coordinate(x:10,y:20)",...Array.from({length:depth},(_,i)=>"namespace N"+i+" {"),
+    "point Target=coordinate(x: ::Base#x + 3,y: ::Base#y + 4)",
+    "point Reader=offset(from: Target,dx:1,dy:0)",...Array(depth).fill("}"),
+    "group Selected=["+(depth?Array.from({length:depth},(_,i)=>"N"+i).join("::")+"::":"")+"Target]"].join("\n");
+  const source={normalizedSource:text,sourceRevision:4};
+  const compiled=compileDslDocument(text,{namespaceTransition:true,sourceRevision:4});
+  expect(compiled.diagnostics).toEqual([]);
+  const caret=text.indexOf("point Target")+6;
+  const forward=planCoordinateOffsetConversion(source,compiled,caret,caret,"to-offset");
+  expect(forward.status).toBe("planned");
+  if(forward.status!=="planned")throw Error("point conversion rejected");
+  const next=forward.plan.candidate.spans.sourceMap.source;
+  expect(next).toContain("offset(from: ::Base, dx: 3,dy: 4)");
+  const after=forward.plan.candidate;
+  expect(after.namespaceTransition).toBe(true);
+  const reverse=planCoordinateOffsetConversion({normalizedSource:next,sourceRevision:after.spans.sourceMap.sourceRevision},after,caret,caret,"to-coordinate");
+  expect(reverse.status).toBe("planned");
+});
+
+it("completes exact qualified geometry through an arbitrary namespace path",()=>{
+  const names=Array.from({length:5},(_,i)=>"N"+i),path=names.join("::")+"::";
+  const text=["nui 1",...names.map(name=>"namespace "+name+" {"),
+    "point P=coordinate(x:3,y:4)","line NotPoint=segment(start:(0,0),end:(1,0))",
+    ...names.map(()=>"}"),"point Use=offset(from: "+path+"P,dx:0,dy:0)"].join("\n");
+  const source={normalizedSource:text,sourceRevision:2};
+  const compiled=compileDslDocument(text,{namespaceTransition:true,sourceRevision:2});
+  expect(compiled.diagnostics).toEqual([]);
+  const position=text.lastIndexOf(path+"P")+"N0::".length;
+  const result=queryDslCompletion({source,position,semantic:{sourceRevision:2,compiled}});
+  const candidate=result?.candidates.find(candidate=>candidate.label==="N1::N2::N3::N4::P");
+  expect(candidate).toBeDefined();
+  if(!result || !candidate) throw Error("missing completion");
+  const range=result.replacementRange;
+
+  const inserted=text.slice(0,range.from)+dslCompletionInsertionTextFor(candidate,result.category,range,text)+text.slice(range.to);
+  expect(inserted).toBe(text);
+  expect(compileDslDocument(inserted,{namespaceTransition:true}).diagnostics).toEqual([]);
+  expect(result?.candidates.some(candidate=>candidate.label.includes("NotPoint"))).toBe(false);
+});
+
+
+it("formats nested namespaces without changing qualified references or membership",()=>{
+  const {text,path}=fixture(5);
+  const input=text.replace("line Edge=", "// keep comment\nline Edge=");
+  const edits=queryDslFormatting({normalizedSource:input,options:{tabSize:2,insertSpaces:true}});
+  const formatted=edits.reduceRight((value,edit)=>value.slice(0,edit.range.from)+edit.newText+value.slice(edit.range.to),input);
+  expect(formatted).toContain("          // keep comment");
+  expect(formatted).toContain("          line Edge");
+  expect(formatted).toContain(path+"Edge#end");
+  expect(compileDslDocument(formatted,{namespaceTransition:true}).diagnostics).toEqual([]);
+});
+
+it.each([0,1,5])("inspects the exact numeric binding at lexical depth %i",depth=>{
+  const text=["nui 1","const Total:number=99",...Array.from({length:depth},(_,i)=>"namespace N"+i+" {"),
+    ...(depth?["const Total:number=12"]:[]),"const Read:number=Total+3",...Array(depth).fill("}")].join("\n");
+  const compiled=compileFreshCanonicalText(text,true,true).doc;
+  expect(compiled.diagnostics).toEqual([]);
+  const line=text.split("\n").findIndex(line=>line.includes("const Read"));
+  const target=queryDslEvaluationResult(compiled,{line,character:7});
+  expect(target).not.toBeNull();
+  expect(target?.expression).toBe("Total+3");
+});
+
+it.each([false,true])("moves a drawable through deep lexical scopes, refusing changed wildcard membership=%s", selected=>{
+  const text=["nui 1",...Array.from({length:5},(_,i)=>"namespace N"+i+" {"),
+    "point P=coordinate(x:1,y:2)",...Array(5).fill("}"),"namespace Destination {","point Q=coordinate(x:3,y:4)","}","line Reader=segment(start: N0::N1::N2::N3::N4::P,end:(9,8))",
+    ...(selected?["group Selected=N0::N1::N2::N3::N4::*"]:[])].join("\n");
+  const source={normalizedSource:text,sourceRevision:1},parsed=parseDslSnapshot(source,true,true);
+  const compiled=compileDslDocument(text,{sourceRevision:1,namespaceTransition:true,preparsed:parsed,stagedRootScalarReferenceRoles:true,
+    assignedStatementIds:new Map(parsed.statements.map((_,i)=>[i,"move:"+i]))});
+  expect(compiled.diagnostics).toEqual([]);
+  const target=queryMoveElementSource(source,compiled,text.indexOf("point P")+6);
+  expect(target).not.toBeNull();
+  const destination=queryMoveElementDestinations(compiled,target!).find(row=>row.path.at(-1)==="Destination");
+  expect(destination).toBeDefined();
+  const reasons:string[]=[];
+  const plan=planMoveElementReferenceProof(source,compiled,target!,destination!.id,reason=>reasons.push(reason));
+  if(selected) expect(plan).toBeNull();
+  else {
+    expect(reasons).toEqual([]);
+    expect(plan?.candidateSource.normalizedSource).toContain("::Destination::P");
+  }
 });

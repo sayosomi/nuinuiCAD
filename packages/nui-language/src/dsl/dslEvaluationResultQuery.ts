@@ -20,7 +20,7 @@ import { getParameterValue } from "../parameters/parameterAccess";
 import type { CadElement, GeometryValueOccurrence } from "../model/cadDocumentTypes";
 import { geometryValueOccurrenceKey, type GeometryValueOccurrenceKey } from "../model/geometryValueOccurrence";
 import { resolveSourceLexicalDeclaration, resolveSourceLexicalPathSegments, sourceDeclarationsInNamespace,
-  sourceNamespaceScopeIdForDeclaration } from "./sourceLexicalNamespaceIndex";
+  sourceNamespaceScopeIdForDeclaration, staticSourceOwnerForScope, staticSourceOwnerForStatement } from "./sourceLexicalNamespaceIndex";
 import { parseDslAuthoredEndpointReference, readDslReferencePath } from "./dslReferenceTokens";
 import { parseDslCallStatement } from "./dslCallParser";
 import { readableRecordFields, type RecordFieldIdentity, type RecordFieldSemantic } from "./recordSemanticAnalysis";
@@ -268,19 +268,12 @@ const sourceDrawableProof = (compiled: CompiledDslDocument, spendWork?: (units: 
     const cached = checked.get(id);
     if (cached !== undefined) return cached;
     const statement = statements?.byElementId.get(id);
-    let scopeId: string | null | undefined = statement && scopes?.scopeOfStatement.get(statement.statementIndex);
-    let valid = !!statement && !!scopeId && statement.sourceRevision === compiled.spans.sourceMap.sourceRevision &&
+    const scopeId = statement && scopes?.scopeOfStatement.get(statement.statementIndex);
+    const namespace = compiled.sourceLexicalNamespace;
+    const valid = !!statement && !!namespace && statement.sourceRevision === compiled.spans.sourceMap.sourceRevision &&
       statements?.elementIdByStatementIndex.get(statement.statementIndex) === id &&
-      compiled.sourceElementsByStatementIndex.get(statement.statementIndex)?.id === id;
-    while (valid && scopeId !== null) {
-      const scope: { kind: string; parentId: string | null } | undefined =
-        scopeId ? scopes?.scopes.get(scopeId) : undefined;
-      if (--remaining < 0 || (spendWork && !spendWork(1)) || !scope || (scope.kind !== "root" && scope.kind !== "group")) {
-        valid = false;
-        break;
-      }
-      scopeId = scope.parentId;
-    }
+      compiled.sourceElementsByStatementIndex.get(statement.statementIndex)?.id === id &&
+      staticSourceOwnerForScope(namespace, scopeId, () => --remaining >= 0 && (!spendWork || spendWork(1)))?.boundary.kind === "root";
     checked.set(id, valid);
     return valid;
   };
@@ -388,15 +381,7 @@ const sourceCollectionInspectionProof = (
     if (!start) return false;
     const cached = scopeProofs.get(start);
     if (cached !== undefined) return cached;
-    let scopeId: string | undefined = start;
-    let proved = false;
-    while (scopeId && --remainingScopes >= 0) {
-      const scope = namespace.scopeIndex.scopes.get(scopeId);
-      if (!scope) break;
-      if (scope.kind === "root") { proved = scope.parentId === null; break; }
-      if (scope.kind !== "group") break;
-      scopeId = scope.parentId ?? undefined;
-    }
+    const proved = staticSourceOwnerForScope(namespace, start, () => --remainingScopes >= 0)?.boundary.kind === "root";
     scopeProofs.set(start, proved);
     return proved;
   };
@@ -1118,15 +1103,8 @@ const sourceRecordFieldReadProof = (
     edgeCount.set(key, (edgeCount.get(key) ?? 0) + 1);
   }
   const memo = new WeakMap<Extract<TypedScalarExpression, { kind: "reference" }>, RecordFieldReadProof | null>();
-  const localScope = (id: string | undefined) => {
-    if (id === undefined) return false;
-    for (let scopeId: string | null = id; scopeId !== null;) {
-      const scope = namespace.scopeIndex.scopes.get(scopeId);
-      if (!scope || !spend(1) || (scope.kind !== "root" && scope.kind !== "group")) return false;
-      scopeId = scope.parentId;
-    }
-    return true;
-  };
+  const localScope = (id: string | undefined) =>
+    staticSourceOwnerForScope(namespace, id, spend)?.boundary.kind === "root";
   const sameField = (left: RecordFieldIdentity, right: RecordFieldIdentity) =>
     left.recordStatementId === right.recordStatementId && left.fieldIndex === right.fieldIndex;
   type Constructor = Extract<ModuleRecordValueExpressionSemantic, { kind: "constructor" }>["constructor"];
@@ -2710,14 +2688,8 @@ export const queryDslConditionEvaluationResult = (
     }
   }
   if (index === undefined) return null;
-  const { scopeIndex } = sourceLexicalNamespace;
-  let scopeId: string | null | undefined = scopeIndex.scopeOfStatement.get(index);
-  if (!scopeId) return null;
-  for (let depth = 0; scopeId !== null; depth++) {
-    const scope = scopeIndex.scopes.get(scopeId);
-    if (!scope || depth >= maxInspectionNodes || (scope.kind !== "group" && scope.kind !== "root")) return null;
-    scopeId = scope.parentId;
-  }
+  let remaining = maxInspectionNodes;
+  if (staticSourceOwnerForStatement(sourceLexicalNamespace, index, () => --remaining >= 0)?.boundary.kind !== "root") return null;
   const statement = statements[index]!;
   const condition = statement.payloadSpans.condition;
   const elementId = statementMap.elementIdByStatementIndex.get(index);
@@ -2863,21 +2835,12 @@ const maxModuleInspectionInstances = 256;
 const ordinaryModuleBoundary = (
   namespace: CompiledDslDocument["sourceLexicalNamespace"], statementIndex: number
 ): { definitionIndex: number | null; scopeId: string } | null => {
-  const index = namespace?.scopeIndex;
-  const first = index?.scopeOfStatement.get(statementIndex);
-  if (!index || !first) return null;
-  const seen = new Set<string>();
-  let id = first;
-  while (!seen.has(id) && seen.size < maxModuleInspectionInstances) {
-    seen.add(id);
-    const scope = index.scopes.get(id);
-    if (!scope) return null;
-    if (scope.kind === "root") return { definitionIndex: null, scopeId: id };
-    if (scope.kind === "module") return scope.openingStatementIndex !== null
-      ? { definitionIndex: scope.openingStatementIndex, scopeId: id } : null;
-    if (scope.kind !== "group" || !scope.parentId) return null;
-    id = scope.parentId;
-  }
+  if (!namespace) return null;
+  let remaining = maxModuleInspectionInstances;
+  const boundary = staticSourceOwnerForStatement(namespace, statementIndex, () => --remaining >= 0)?.boundary;
+  if (boundary?.kind === "root") return { definitionIndex: null, scopeId: boundary.id };
+  if (boundary?.kind === "module" && boundary.openingStatementIndex !== null)
+    return { definitionIndex: boundary.openingStatementIndex, scopeId: boundary.id };
   return null;
 };
 
@@ -3855,11 +3818,8 @@ const plainDeclarationForEvaluation = (compiled: CompiledDslDocument, index: num
   if (!binding || binding.kind !== "typed" || binding.mutability !== "const" ||
       binding.declaredType?.kind !== type || binding.statementIndex !== index ||
       binding.name !== statement.name || !binding.nameSpan || !sameSpan(binding.nameSpan, statement.nameSpan)) return null;
-  for (let scopeId: string | null = binding.effectiveScopeId; scopeId !== null;) {
-    const scope = catalog.scopeIndex.scopes.get(scopeId);
-    if (!scope || (scope.kind !== "group" && scope.kind !== "root")) return null;
-    scopeId = scope.parentId;
-  }
+  if (staticSourceOwnerForScope({scopeIndex: catalog.scopeIndex, namespaceTransition: compiled.namespaceTransition},
+      binding.effectiveScopeId)?.boundary.kind !== "root") return null;
   const ids = bindingVersions.versionIdsByBindingId.get(bindingId);
   const version = ids?.length === 1 ? bindingVersions.versionsById.get(ids[0]!) : undefined;
   if (!version || version.kind !== "declare" || version.id !== statementId ||

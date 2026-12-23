@@ -23,7 +23,7 @@ import { isModuleGeometryInterfaceAssignable, moduleGeometryInterfaceTypeOfEleme
 import { unwrapModuleGeometrySourceTarget } from "./moduleSemanticTypes";
 import type { ModuleGeometryConstructionSemantic, ModuleGeometryReferenceSemantic, ModuleGeometryValueExpressionSemantic, ModuleGeometryValueSemantic } from "./moduleSemanticTypes";
 import { resolveModuleExportEntryTarget } from "./moduleLexicalResolution";
-import { resolveSourceGeneratedPart, resolveSourceLexicalPath, resolveSourceLexicalPathSegments, resolveSourcePublicLayer, resolveSourcePublicStyleColorConst, resolveSourceStylePaletteReceiver, sourcePublicLayerSelectionIdentity, type SourceLexicalNamespaceIndex } from "./sourceLexicalNamespaceIndex";
+import { resolveSourceGeneratedPart, resolveSourceLexicalPath, resolveSourceLexicalPathSegments, resolveSourcePublicLayer, resolveSourcePublicStyleColorConst, resolveSourceStylePaletteReceiver, sourcePublicLayerSelectionIdentity, sourceNamedScopePath, type SourceLexicalNamespaceIndex } from "./sourceLexicalNamespaceIndex";
 
 /** Named lexical scope chains; the internal cutover also permits pure namespaces. */
 export const referenceSpellingGroupPath = (
@@ -32,21 +32,7 @@ export const referenceSpellingGroupPath = (
   scopeId: ScopeId | undefined,
   boundary = namespace.scopeIndex.rootScopeId,
   includeNamedExtract = true
-): string[] | null => {
-  const groups: string[] = [];
-  const index = namespace.scopeIndex;
-  while (scopeId !== boundary) {
-    const scope = scopeId === undefined ? undefined : index.scopes.get(scopeId);
-    const pureNamespace = namespace.namespaceTransition && scope?.kind === "namespace";
-    if ((!pureNamespace && scope?.kind !== "group" && (!includeNamedExtract || scope?.kind !== "extract")) ||
-        !scope || scope.openingStatementIndex === null || scope.parentId === null) return null;
-    const opener = compiled.statements[scope.openingStatementIndex];
-    if ((opener?.kind !== "group" && opener?.kind !== "extract" && !(pureNamespace && opener?.kind === "namespace")) || !opener?.name) return null;
-    groups.push(opener.name);
-    scopeId = scope.parentId;
-  }
-  return groups.reverse();
-};
+): string[] | null => sourceNamedScopePath(compiled.statements, namespace, scopeId, boundary, includeNamedExtract);
 
 type ListMembers = { readonly authored: readonly string[]; readonly projected: readonly unknown[] };
 

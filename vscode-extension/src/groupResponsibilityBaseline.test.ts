@@ -298,3 +298,127 @@ it.each([1,5])("#2968 registered F12, Shift+F12 and F2 retain internal source in
     expect(doc.getText()).toBe(source);
   },undefined,undefined,saved,undefined,{namespaceTransition:true});
 });
+
+it.each([ {depth:0,dynamic:false},{depth:1,dynamic:false},{depth:5,dynamic:false},{depth:5,dynamic:true} ])(
+  "#2968 registered Step Value uses the exact static Module owner at $depth namespace levels (dynamic=$dynamic)",
+  async ({depth,dynamic})=>{
+    const saved="nui 1\nexport module Fixture() {\n line Rail=segment(start:(0,0),end:(20,0))\n export { Out:Rail }\n}";
+    const source=[
+      "nui 1",'import "./lib.nui" as lib',"module Panel() {","instance In=lib::Fixture()",
+      ...(dynamic?["if(true) {"]:[]),...Array.from({length:depth},(_,i)=>"namespace N"+i+" {"),
+      "line Target=offset(sources:[In.Out],distance:3,side:@left)",
+      ...Array.from({length:depth},()=>"}"),...(dynamic?["}"]:[]),"}",
+      "module Other() {","line Rail=segment(start:(99,0),end:(119,0))","line Target=offset(sources:[Rail],distance:4,side:@right)","}",
+      "example {","instance PanelDemo=Panel()","instance OtherDemo=Other()","}"
+    ].join("\n");
+    const start=source.indexOf("@left");
+    await setupNative(source,start,"@left",async({doc,editor,rust,currentCompleted,patches,undo})=>{
+      const readText=doc.getText.bind(doc);
+      doc.getText=(range?:{start:vscode.Position;end:vscode.Position})=>{
+        const text=readText();return range?text.slice(doc.offsetAt(range.start),doc.offsetAt(range.end)):text;
+      };
+      const observe=async(text:string)=>{
+        const compiled=await currentCompleted(text);
+        const evaluation=evaluationPayloadToResult(await rust.evaluate(compiled.document.elements,buildEvaluationOptions({compiledDocument:compiled,evaluationLimitIndex:compiled.document.evaluationLimitIndex})));
+        expect(evaluation.errors).toEqual([]);
+        return [...evaluation.computedGeometry.values()].filter(row=>row.kind==="offsetLine"&&row.name==="Target")
+          .map(row=>row.kind==="offsetLine"?[row.start?.x,row.start?.y]:null);
+      };
+      const before=await observe(source);
+      expect(before).toEqual([[0,3],[99,-4]]);
+      mocks.activeTextEditor=editor;
+      mocks.activeTabInput=new mocks.TabInputText(doc.uri);
+      await commandHandlerFor("nuinuiCAD.stepSourceValueForward")!();
+      if(dynamic){
+        expect(doc.getText()).toBe(source);expect(patches).toEqual([]);
+      }else{
+        const next=source.slice(0,start)+"@right"+source.slice(start+5);
+        expect(doc.getText()).toBe(next);
+        expect(patches).toEqual([{from:start,to:start+5,text:"@right"}]);
+        expect(await observe(next)).toEqual([[0,-3],[99,-4]]);
+        await undo();
+        expect(doc.getText()).toBe(source);expect(await observe(source)).toEqual(before);
+      }
+    },undefined,undefined,saved,undefined,{namespaceTransition:true});
+  }
+);
+
+it("#2968 registered symbolic point conversion preserves a deep namespace, selected set, and saved graph",async()=>{
+  const names=Array.from({length:5},(_,i)=>"N"+i),path=names.join("::")+"::";
+  const source=["nui 1",'import "./lib.nui" as lib',"instance Saved=lib::Mark()","point Base=coordinate(x:10,y:20)",
+    ...names.map(name=>"namespace "+name+" {"),"point Target=coordinate(x: ::Base#x + 3,y: ::Base#y + 4)",
+    "point Reader=offset(from: Target,dx:1,dy:0)",...names.map(()=>"}"),"group Selected=["+path+"Target]"].join("\n");
+  const position=source.indexOf("point Target")+6;
+  await setupNative(source,position,"Target",async({doc,editor,currentCompleted,rust})=>{
+    const read=doc.getText.bind(doc);
+    doc.getText=(range?:{start:vscode.Position;end:vscode.Position})=>{
+      const text=read();return range?text.slice(doc.offsetAt(range.start),doc.offsetAt(range.end)):text;
+    };
+    const history:string[]=[];
+    editor.edit.mockImplementation(async(callback,options)=>{
+      expect(options).toEqual({undoStopBefore:true,undoStopAfter:true});
+      const edits:Array<{from:number;to:number;replacement:string}>=[];
+      callback({replace:(range:vscode.Range,replacement:string)=>edits.push({from:doc.offsetAt(range.start),to:doc.offsetAt(range.end),replacement})});
+      expect(edits.length).toBeGreaterThan(0);
+      const old=doc.getText();history.push(old);
+      const next=edits.sort((a,b)=>b.from-a.from).reduce((text,edit)=>text.slice(0,edit.from)+edit.replacement+text.slice(edit.to),old);
+      doc.setSourceText(next);doc.version++;emitDocumentChange(doc);return true;
+    });
+    const observe=async(text:string)=>{
+      const compiled=await currentCompleted(text);
+      const evaluated=evaluationPayloadToResult(await rust.evaluate(compiled.document.elements,buildEvaluationOptions({compiledDocument:compiled,evaluationLimitIndex:compiled.document.evaluationLimitIndex})));
+      expect(evaluated.errors).toEqual([]);
+      return [...evaluated.computedGeometry.values()].filter(row=>row.kind==="point").map(row=>row.kind==="point"?[row.name,row.x,row.y]:null);
+    };
+    const before=await observe(source);
+    expect(before).toContainEqual(["Target",13,24]);expect(before).toContainEqual(["Reader",14,24]);
+    mocks.activeTextEditor=editor;mocks.activeTabInput=new mocks.TabInputText(doc.uri);
+    await commandHandlerFor("nuinuiCAD.convertPointToXYOffset")!();
+    const changed=doc.getText();
+    expect(changed).toContain("point Target=offset(from: ::Base, dx: 3,dy: 4)");
+    expect(changed).toContain("group Selected=["+path+"Target]");
+    expect(history).toEqual([source]);
+    expect(await observe(changed)).toEqual(before);
+    const at=doc.positionAt(position);
+    Object.assign(editor.selection,{anchor:at,active:at,start:at,end:at,isEmpty:true});
+    await commandHandlerFor("nuinuiCAD.convertPointToCoordinate")!();
+    expect(doc.getText()).toContain("point Target=coordinate(");
+    expect(history).toHaveLength(2);
+    expect(await observe(doc.getText())).toEqual(before);
+    doc.setSourceText(history.pop()!);doc.version++;emitDocumentChange(doc,1);
+    expect(doc.getText()).toBe(changed);expect(await observe(changed)).toEqual(before);
+    doc.setSourceText(history.pop()!);doc.version++;emitDocumentChange(doc,1);
+    expect(doc.getText()).toBe(source);expect(await observe(source)).toEqual(before);
+  },undefined,undefined,undefined,undefined,{namespaceTransition:true});
+});
+
+it("#2968 registered completion and calculation display preserve a five-level namespace", async()=>{
+  const names=Array.from({length:5},(_,i)=>"N"+i),path=names.join("::")+"::";
+  const source=["nui 1",...names.map(name=>"namespace "+name+" {"),"point P=coordinate(x:3,y:4)",
+    "const Total:number=12+3",...names.map(()=>"}"),"point Use=offset(from: "+path+"P,dx:0,dy:0)"].join("\n");
+  const at=source.indexOf("const Total")+6;
+  await setupNative(source,at,"Total",async({doc,editor,currentCompleted})=>{
+    const compiled=await currentCompleted(source);
+    expect(compiled.diagnostics).toEqual([]);
+    const native=doc as unknown as vscode.TextDocument;
+    const token={isCancellationRequested:false} as vscode.CancellationToken;
+    const provider=mocks.completionRegistrations[0]!.provider as vscode.CompletionItemProvider;
+    const completion=await provider.provideCompletionItems(native,doc.positionAt(source.lastIndexOf(path)+"N0::".length) as vscode.Position,token,{triggerKind:0,triggerCharacter:undefined});
+    const items=Array.isArray(completion)?completion:completion?.items;
+    const candidate=items?.find(item=>item.label==="N1::N2::N3::N4::P");
+    expect(candidate).toBeDefined();
+    const pickers:Array<{items:readonly vscode.QuickPickItem[]}>=[];
+    const dispose=()=>({dispose:()=>undefined});
+    mocks.createEvaluationResultPicker=()=>{
+      const picker={items:[] as readonly vscode.QuickPickItem[],show:()=>undefined,hide:()=>undefined,dispose:()=>undefined,
+        onDidAccept:dispose,onDidHide:dispose};
+      pickers.push(picker);return picker as unknown as vscode.QuickPick<vscode.QuickPickItem>;
+    };
+    mocks.activeTextEditor=editor;mocks.activeTabInput=new mocks.TabInputText(doc.uri);
+    const caret=doc.positionAt(at);
+    Object.assign(editor.selection,{anchor:caret,active:caret,start:caret,end:caret,isEmpty:true});editor.selections=[editor.selection];
+    await commandHandlerFor("nuinuiCAD.showEvaluationResult")!();
+    expect(pickers[0]?.items[0]).toMatchObject({label:"15",description:"= 12+3"});
+    expect(editor.edit).not.toHaveBeenCalled();
+  },undefined,undefined,undefined,undefined,{namespaceTransition:true});
+});
