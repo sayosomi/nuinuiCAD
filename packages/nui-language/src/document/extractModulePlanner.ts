@@ -1,5 +1,6 @@
 import { IDENTIFIER_PATTERN } from "../scalars/literalScanner";
 import { modifierConstReference } from "../dsl/dslModifierAuthoring";
+import { preservesGeometrySetSelections } from "../dsl/geometrySetSelection";
 import { compileDslDocument, type CompiledDslDocument } from "../dsl/dslDocument";
 import {
   createDslSemanticOccurrenceIndex,
@@ -1938,7 +1939,7 @@ export const planExtractModule = (input: ExtractModulePlanInput): ExtractModuleP
   }
 
   const nextRevision = snapshot.sourceRevision + 1;
-  const parsed = parseDslSnapshot({ normalizedSource: candidateSource, sourceRevision: nextRevision }, authoredRoles);
+  const parsed = parseDslSnapshot({ normalizedSource: candidateSource, sourceRevision: nextRevision }, authoredRoles, compiled.namespaceTransition);
   const reconciled = reconcileStatements({
     namespaceTransition: compiled.namespaceTransition,
     oldStatements: compiled.statements,
@@ -1951,7 +1952,7 @@ export const planExtractModule = (input: ExtractModulePlanInput): ExtractModuleP
   const nextCompiled = compileDslDocument(candidateSource, {
     preparsed: parsed,
     sourceRevision: nextRevision,
-    stagedRootScalarReferenceRoles: authoredRoles,
+    stagedRootScalarReferenceRoles: authoredRoles, namespaceTransition: compiled.namespaceTransition,
     assignedElementIds: reconciled.assignedIds,
     assignedStatementIds: reconciled.assignedIds
   });
@@ -1972,6 +1973,7 @@ export const planExtractModule = (input: ExtractModulePlanInput): ExtractModuleP
       firstError?.message ?? "Extract 後の source semantics を安全にコンパイルできません。"
     );
   }
+  if (!preservesGeometrySetSelections(compiled.sourceLexicalNamespace, nextCompiled.sourceLexicalNamespace)) return reject("unsafe-rewrite", "Extract would change geometry-set membership.");
   if (!nextOccurrenceIndex) {
     return reject("unsafe-rewrite", "Extract 後の semantic occurrence index を再構成できません。");
   }

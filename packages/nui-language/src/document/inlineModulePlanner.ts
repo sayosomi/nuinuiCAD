@@ -1,3 +1,4 @@
+import { preservesGeometrySetSelections } from "../dsl/geometrySetSelection";
 import { modifierConstReference } from "../dsl/dslModifierAuthoring";
 import { publicSlotTarget } from "../dsl/moduleSemanticEditor";
 import { encodeIdentityTuple } from "./identityTuple";
@@ -4046,7 +4047,7 @@ export const planInlineModule = (input: InlineModulePlanInput): InlineModulePlan
   const nextRevision = snapshot.sourceRevision + 1;
   const compileCandidate = (sourceText: string): CompiledDslDocument | null => {
     try {
-    const parsed = parseDslSnapshot({ normalizedSource: sourceText, sourceRevision: nextRevision }, authoredRoles);
+    const parsed = parseDslSnapshot({ normalizedSource: sourceText, sourceRevision: nextRevision }, authoredRoles, compiled.namespaceTransition);
     const reconciled = reconcileStatements({
       namespaceTransition: compiled.namespaceTransition,
       oldStatements: compiled.statements,
@@ -4059,7 +4060,7 @@ export const planInlineModule = (input: InlineModulePlanInput): InlineModulePlan
     return dslDocument.compileDslDocument(sourceText, {
       preparsed: parsed,
       sourceRevision: nextRevision,
-      stagedRootScalarReferenceRoles: authoredRoles,
+      stagedRootScalarReferenceRoles: authoredRoles, namespaceTransition: compiled.namespaceTransition,
       assignedElementIds: reconciled.assignedIds,
       assignedStatementIds: reconciled.assignedIds
     });
@@ -4140,6 +4141,7 @@ export const planInlineModule = (input: InlineModulePlanInput): InlineModulePlan
     }
   }
 
+  if (!preservesGeometrySetSelections(compiled.sourceLexicalNamespace, nextCompiled.sourceLexicalNamespace)) return reject("unsafe-rewrite", "Inline would change geometry-set membership.");
   const replacedIds = new Set(activeEntries.map((entry) => entry.target.statementId));
   if (!verifyPreservedSemanticOwners(source, compiled, nextCompiled, replacedIds, mappings)) {
     return reject("unsafe-rewrite", "Inline 後に preserved statement の semantic resolution が変化するため適用できません。");

@@ -1,3 +1,5 @@
+import { isActivityGateKey } from "./activityGateTransition";
+import { transformCopyDeclarationArguments } from "./dslExtractDeclarationSchema";
 import { elementTypeLabels } from "../types/geometry";
 import { dslCompletionMetadataForType } from "./dslCompletionMetadata";
 import {
@@ -38,22 +40,21 @@ export const pureGeometryValueConstructionCandidates = (
     }));
 };
 
-const userFacingCommonArgumentNames = new Set([
-  "enabled",
-  "visible",
-]);
+export const userFacingTransformCopyArguments = (namespaceTransition?: true) =>
+  namespaceTransition ? transformCopyDeclarationArguments.filter(arg => !isActivityGateKey(arg.name)) : transformCopyDeclarationArguments;
 
 /**
  * The user-facing construction argument projection is shared by Completion
  * and Signature Help. Serializer/runtime-owned arguments remain deliberately
  * outside this projection.
  */
-export const userFacingConstructionArgumentSpecs = (spec: DslConstructionSpec): readonly DslConstructionSpec["args"][number][] => {
+export const userFacingConstructionArgumentSpecs = (spec: DslConstructionSpec, namespaceTransition?: true): readonly DslConstructionSpec["args"][number][] => {
+  if (namespaceTransition) return spec.args.filter(arg => !isActivityGateKey(arg.arg));
   if (spec.category === "transformation") return spec.args;
   const byName = new Map(spec.args.map((arg) => [arg.arg, arg]));
   for (const arg of commonArgSpecs) {
     if (arg.arg === "color" && spec.category === MUTATION_CATEGORY) continue;
-    if (userFacingCommonArgumentNames.has(arg.arg) && !byName.has(arg.arg)) byName.set(arg.arg, arg);
+    if (isActivityGateKey(arg.arg) && !byName.has(arg.arg)) byName.set(arg.arg, arg);
   }
   return [...byName.values()];
 };
@@ -65,7 +66,8 @@ export const userFacingConstructionArgumentSpecs = (spec: DslConstructionSpec): 
  */
 export const argumentCompletionCandidates = (
   spec: DslConstructionSpec,
-  usedArgumentNames: ReadonlySet<string>
+  usedArgumentNames: ReadonlySet<string>,
+  namespaceTransition?: true
 ): readonly DslCallCompletionCandidate[] => {
   const labels = new Map(
     dslCompletionMetadataForType(spec.elementType).attributes
@@ -76,7 +78,7 @@ export const argumentCompletionCandidates = (
       .filter((group) => group.some((arg) => usedArgumentNames.has(arg)))
       .flat(),
   );
-  return userFacingConstructionArgumentSpecs(spec)
+  return userFacingConstructionArgumentSpecs(spec, namespaceTransition)
     .filter((arg) => !arg.positional && !usedArgumentNames.has(arg.arg) && !excludedExclusiveArgumentNames.has(arg.arg))
     .map((arg) => ({
       label: arg.arg,
