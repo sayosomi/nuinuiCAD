@@ -1,0 +1,237 @@
+[
+  {
+    "id": "line-offset",
+    "source": "line  = offset(\n\tsources: [<?>],\n\tdistance: 5,\n\tside: @left,\n)",
+    "picks": [
+      "Rail"
+    ]
+  },
+  {
+    "id": "edge",
+    "source": "edge [\n\t<?>,\n\t<?>\n](index: 0)",
+    "picks": [
+      "Rail#end",
+      "Cross#start"
+    ]
+  },
+  {
+    "id": "onLine-distance",
+    "source": "point  = onLine(\n\tfrom: <?>,\n\tdistance: 1,\n)",
+    "picks": [
+      "Rail#start"
+    ]
+  },
+  {
+    "id": "onLine-ratio",
+    "source": "point  = onLine(\n\tfrom: <?>,\n\tratio: 0.5,\n)",
+    "picks": [
+      "Rail#start"
+    ]
+  },
+  {
+    "id": "bezier-knot",
+    "source": "curve  = bezier(\n\tstart: <?>,\n\tend: <?>,\n\tstartAngle: 0,\n\tstartLength: 10,\n\tendAngle: 180,\n\tendLength: 10,\n\tintermediates: [knot(\n\t\tpoint: <?>,\n\t\tangle: 0,\n\t\tincoming: 10,\n\t\toutgoing: 10,\n\t)],\n)",
+    "picks": [
+      "A",
+      "B",
+      "C"
+    ]
+  },
+  {
+    "id": "bezier",
+    "source": "curve  = bezier(\n\tstart: <?>,\n\tend: <?>,\n\tstartAngle: 0,\n\tstartLength: 10,\n\tendAngle: 180,\n\tendLength: 10,\n)",
+    "picks": [
+      "A",
+      "B"
+    ]
+  },
+  {
+    "id": "line-segment",
+    "source": "line  = segment(\n\tstart: <?>,\n\tend: <?>,\n)",
+    "picks": [
+      "A",
+      "B"
+    ]
+  },
+  {
+    "id": "mirrorMove",
+    "source": "mirrorMove <?> (\n\taxis1: <?>,\n\taxis2: <?>,\n)",
+    "picks": [
+      "Rail",
+      "A",
+      "D"
+    ]
+  },
+  {
+    "id": "mirrorCopy",
+    "source": "line mirrored = mirrorCopy(\n\taxis1: <?>,\n\taxis2: <?>,\n\tbaseLines: [<?>],\n)",
+    "picks": [
+      "A",
+      "D",
+      "Rail"
+    ]
+  },
+  {
+    "id": "line-polar",
+    "source": "line  = polar(\n\tstart: <?>,\n\tangle: 0,\n\tlength: 10,\n)",
+    "picks": [
+      "A"
+    ]
+  },
+  {
+    "id": "tangentOffset-angle",
+    "source": "point  = tangentOffset(\n\tline: <?>,\n\tbase: <?>,\n\tangle: 90,\n\tdistance: 10,\n)",
+    "picks": [
+      "Rail",
+      "Mid"
+    ]
+  },
+  {
+    "id": "tangentOffset-side",
+    "source": "point  = tangentOffset(\n\tline: <?>,\n\tbase: <?>,\n\tcurveSide: @convex,\n\tdistance: 10,\n)",
+    "picks": [
+      "Round",
+      "RoundStart"
+    ]
+  },
+  {
+    "id": "intersection",
+    "source": "point  = intersection(\n\tline1: <?>,\n\tline2: <?>,\n\tindex: 0,\n\t/* extentions: true, */\n)",
+    "picks": [
+      "Rail",
+      "Cross"
+    ]
+  },
+  {
+    "id": "extend",
+    "source": "extend <?>(\n\tto: <?>,\n)",
+    "picks": [
+      "Rail#end",
+      "Beyond"
+    ]
+  },
+  {
+    "id": "between-ratio",
+    "source": "point  = between(\n\tstart: <?>,\n\tend: <?>,\n\tratio: 0.5,\n)",
+    "picks": [
+      "A",
+      "B"
+    ]
+  },
+  {
+    "id": "between-distance",
+    "source": "point  = between(\n\tstart: <?>,\n\tend: <?>,\n\tdistance: 10,\n)",
+    "picks": [
+      "A",
+      "B"
+    ]
+  },
+  {
+    "id": "arc-through",
+    "source": "arc  = through(\n\tpoint1: <?>,\n\tpoint2: <?>,\n\tpoint3: <?>,\n\tstart: 0,\n\tend: 360,\n)",
+    "picks": [
+      "A",
+      "B",
+      "C"
+    ]
+  },
+  {
+    "id": "box",
+    "source": "line border = polyline(\n\tpoints: [\n\t\t<?>,\n\t\t<?>,\n\t\t<?>,\n\t\t<?>,\n\t],\n\tclosed: true,\n)",
+    "picks": [
+      "A",
+      "B",
+      "C",
+      "D"
+    ]
+  },
+  {
+    "id": "polyline",
+    "source": "line  = polyline(\n\tpoints: [\n\t\t<?>,\n\t\t<?>,\n\t],\n\t/* closed: true, */\n)",
+    "picks": [
+      "A",
+      "B"
+    ]
+  },
+  {
+    "id": "transformCopy",
+    "source": "transformCopy Generated(\n\tstartPoint: <?>,\n\tendPoint: <?>,\n\t/* angleDeg: 0, */\n\t/* scale: 1, */\n\tparts: [\n\t\tpart1: <?>,\n\t\tpart2: <?>,\n\t],\n\t/* mirrorX: false, */\n)",
+    "picks": [
+      "A",
+      "B",
+      "Rail",
+      "Cross"
+    ]
+  },
+  {
+    "id": "copy-from",
+    "source": "path  = from(\n\tsource: <?>,\n)",
+    "picks": [
+      "Rail"
+    ]
+  },
+  {
+    "id": "text",
+    "source": "text = label(\n\ttext: \"${<?>#length}\\n改行\",\n\tanchor: <?>,\n\tsize: 5,\n\t/* anchorPosition: @topRight, */\n)",
+    "picks": [
+      "Rail",
+      "A"
+    ]
+  },
+  {
+    "id": "pathDistance",
+    "source": "const Measure: number = pathDistance(\n\tpath: <?>,\n\tpoint1: <?>,\n\tpoint2: <?>,\n)",
+    "picks": [
+      "Rail",
+      "A",
+      "B"
+    ]
+  },
+  {
+    "id": "angle",
+    "source": "const Measure: number = angle(<?>, <?>)",
+    "picks": [
+      "A",
+      "B"
+    ]
+  },
+  {
+    "id": "point-polar",
+    "source": "point  = polar(\n\tfrom: <?>,\n\tangle: 0,\n\tdistance: 10,\n)",
+    "picks": [
+      "A"
+    ]
+  },
+  {
+    "id": "point-offset",
+    "source": "point  = offset(\n\tfrom: <?>,\n\tdx: 0,\n\tdy: 0,\n)",
+    "picks": [
+      "A"
+    ]
+  },
+  {
+    "id": "extract",
+    "source": "extract Generated(\n\tsource: <?>,\n\tparts: [\n\t\tupper: start..<?>,\n\t\tlower: <?>..end,\n\t]\n)",
+    "picks": [
+      "Rail",
+      "Mid",
+      "Mid"
+    ]
+  },
+  {
+    "id": "move",
+    "source": "move <?>(\n\tfrom: <?>,\n\tto: <?>,\n\t/* angleDeg: 0, */\n\t/* scale: 1, */\n\t/* mirrorX: true, */\n)",
+    "picks": [
+      "Rail",
+      "A",
+      "D"
+    ]
+  },
+  {
+    "id": "join",
+    "source": "line joined = join(\n\tpaths: [<?>,],\n\t/* closed: true, */\n)",
+    "picks": [
+      "Rail"
+    ]
+  }
+]

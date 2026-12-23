@@ -674,6 +674,15 @@ const verifyGeneratedDraftPickCompletion=async(
   const kept=await evaluate(initial);if(!await structuredFrameMatches(before,initial,kept,current,witness))return false;
   const result=await evaluate(final);if(!await structuredFrameMatches(after,final,result,current,witness,draft.excludedStatementIds))return false;
   if(equalFinite(draft.excludedStatementIds,excluded))return exactRuntimePublicationsMatch(kept,result);
+  // A generated header may become executable before any of its members.
+  // The only permitted exclusion change in that case is the header itself;
+  // each parser-owned member must remain withheld under the very same ID.
+  if(draft.excludedStatementIds.has(opening.statementId)&&!excluded.has(opening.statementId)&&
+     equalFinite(new Set([...draft.excludedStatementIds].filter(id=>id!==opening.statementId)),excluded)&&
+     [...opening.census.members].every(([ordinal,member])=>census.members.get(ordinal)?.id===member.id&&
+       draft.excludedStatementIds.has(member.id)&&excluded.has(member.id))){
+    return exactRuntimePublicationsMatch(kept,result);
+  }
   const releaseIds=new Set(after.document.elements.filter(element=>{
     const owner=sourceOwnerForRuntimeElementId(after,element.id);
     return !!owner&&draft.excludedStatementIds.has(owner.sourceStatementId)&&!excluded.has(owner.sourceStatementId);

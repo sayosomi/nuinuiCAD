@@ -88,38 +88,41 @@ fn geometry<'a>(result: &'a EvaluationPayload, id: &str) -> &'a Value {
 
 #[test]
 fn materialized_line_gets_a_distinct_identity_without_mutating_source() {
-    let result = evaluate_document_input(input(
-        vec![
-            point("start", "始点", 0.0, 0.0),
-            point("end", "終点", 10.0, 0.0),
-            json!({
-                "id": "source",
-                "name": "元線",
-                "type": "line",
-                "activity": "visible",
-                "startPoint": { "mode": "reference", "pointId": "start" },
-                "endPoint": { "mode": "reference", "pointId": "end" }
-            }),
-            json!({
-                "id": "copy",
-                "name": "複製線",
-                "type": "materializedLine",
-                "activity": "visible"
-            }),
-        ],
-        json!([materialized_target("copy", "source", "line")]),
-    ));
+    for name in ["複製線", ""] {
+        let result = evaluate_document_input(input(
+            vec![
+                point("start", "始点", 0.0, 0.0),
+                point("end", "終点", 10.0, 0.0),
+                json!({
+                    "id": "source",
+                    "name": "元線",
+                    "type": "line",
+                    "activity": "visible",
+                    "startPoint": { "mode": "reference", "pointId": "start" },
+                    "endPoint": { "mode": "reference", "pointId": "end" }
+                }),
+                json!({
+                    "id": "copy",
+                    "name": name,
+                    "type": "materializedLine",
+                    "activity": "visible"
+                }),
+            ],
+            json!([materialized_target("copy", "source", "line")]),
+        ));
 
-    assert!(result.errors.is_empty());
-    let source = geometry(&result, "source");
-    let copy = geometry(&result, "copy");
-    assert_eq!(source["elementId"], json!("source"));
-    assert_eq!(source["name"], json!("元線"));
-    assert_eq!(copy["elementId"], json!("copy"));
-    assert_eq!(copy["name"], json!("複製線"));
-    assert_eq!(copy["kind"], source["kind"]);
-    assert_eq!(copy["start"]["x"], source["start"]["x"]);
-    assert_eq!(copy["end"]["x"], source["end"]["x"]);
+        assert!(result.errors.is_empty());
+        let source = geometry(&result, "source");
+        let copy = geometry(&result, "copy");
+        assert_eq!(source["elementId"], json!("source"));
+        assert_eq!(source["name"], json!("元線"));
+        assert_eq!(copy["elementId"], json!("copy"));
+        assert_eq!(copy["name"], json!(name));
+        assert_eq!(copy["start"]["name"], json!(format!("{name}.start")));
+        assert_eq!(copy["kind"], source["kind"]);
+        assert_eq!(copy["start"]["x"], source["start"]["x"]);
+        assert_eq!(copy["end"]["x"], source["end"]["x"]);
+    }
 }
 
 #[test]
@@ -158,52 +161,56 @@ fn materialized_path_preserves_an_arc_family() {
 
 #[test]
 fn materialized_path_gets_geometry_value_identity_without_aliasing_the_value() {
-    let occurrence = json!({
-        "sourceStatementId": "value:line",
-        "instancePath": []
-    });
-    let result = evaluate_document_input(input_with_geometry_value_program(
-        vec![json!({
-            "id": "path-copy",
-            "name": "値のパス",
-            "type": "materializedPath",
-            "activity": "visible"
-        })],
-        json!([{
-            "elementId": "path-copy",
-            "parameters": [{
-                "parameterKey": "source",
-                "target": {
-                    "kind": "geometryValue",
-                    "geometryType": "path",
-                    "occurrence": occurrence.clone()
-                }
-            }]
-        }]),
-        vec![json!({
+    for name in ["値のパス", ""] {
+        let occurrence = json!({
             "sourceStatementId": "value:line",
-            "sourceStatementIndex": 0,
-            "declaredInterfaceType": "path",
-            "occurrence": occurrence,
-            "executionPosition": 0.0,
-            "construction": {
-                "kind": "segment",
-                "start": { "kind": "coordinate", "x": number(0.0), "y": number(0.0) },
-                "end": { "kind": "coordinate", "x": number(10.0), "y": number(0.0) }
-            }
-        })],
-    ));
+            "instancePath": []
+        });
+        let result = evaluate_document_input(input_with_geometry_value_program(
+            vec![json!({
+                "id": "path-copy",
+                "name": name,
+                "type": "materializedPath",
+                "activity": "visible"
+            })],
+            json!([{
+                "elementId": "path-copy",
+                "parameters": [{
+                    "parameterKey": "source",
+                    "target": {
+                        "kind": "geometryValue",
+                        "geometryType": "path",
+                        "occurrence": occurrence.clone()
+                    }
+                }]
+            }]),
+            vec![json!({
+                "sourceStatementId": "value:line",
+                "sourceStatementIndex": 0,
+                "declaredInterfaceType": "path",
+                "occurrence": occurrence,
+                "executionPosition": 0.0,
+                "construction": {
+                    "kind": "segment",
+                    "start": { "kind": "coordinate", "x": number(0.0), "y": number(0.0) },
+                    "end": { "kind": "coordinate", "x": number(10.0), "y": number(0.0) }
+                }
+            })],
+        ));
 
-    assert!(result.errors.is_empty());
-    assert_eq!(result.computed_geometry_values.len(), 1);
-    let copy = geometry(&result, "path-copy");
-    assert_eq!(copy["kind"], json!("line"));
-    assert_eq!(copy["elementId"], json!("path-copy"));
-    assert_eq!(copy["start"]["x"], json!(0.0));
-    assert_eq!(copy["end"]["x"], json!(10.0));
-    assert!(result.computed_geometry_values[0]["value"]
-        .get("elementId")
-        .is_none());
+        assert!(result.errors.is_empty());
+        assert_eq!(result.computed_geometry_values.len(), 1);
+        let copy = geometry(&result, "path-copy");
+        assert_eq!(copy["kind"], json!("line"));
+        assert_eq!(copy["elementId"], json!("path-copy"));
+        assert_eq!(copy["name"], json!(name));
+        assert_eq!(copy["start"]["name"], json!(format!("{name}.start")));
+        assert_eq!(copy["start"]["x"], json!(0.0));
+        assert_eq!(copy["end"]["x"], json!(10.0));
+        assert!(result.computed_geometry_values[0]["value"]
+            .get("elementId")
+            .is_none());
+    }
 }
 
 #[test]

@@ -4429,7 +4429,8 @@ export const analyzeModuleSemantics = (input: ModuleSemanticAnalysisInput): Modu
         relatedSources: expectedRelatedSources.length ? expectedRelatedSources : declarationRelated,
         presentation: { key: "diagnostic.module-geometry-type-mismatch", parameters: { target: base } }
       }));
-      return semantic(null, "invalid", null, selectedRole);
+      return { ...semantic(null, "invalid", null, selectedRole),
+        rejectedTypeTarget: { ...target, stagePath: stageSelection.stagePath } };
     }
     return semantic(selectedPointTarget, "resolved", null, selectedRole);
   };
@@ -10744,6 +10745,9 @@ export const decorateDocumentQualifiedModuleSemantics = (
   const mapGeometryReference = (reference: ModuleGeometryReferenceSemantic): ModuleGeometryReferenceSemantic => ({
     ...reference,
     target: mapTarget(reference.target) as ModuleGeometrySourceTarget | null,
+    ...(reference.rejectedTypeTarget ? {
+      rejectedTypeTarget: mapTarget(reference.rejectedTypeTarget) as Extract<ModuleGeometrySourceTarget, { kind: "sourceGeometry" }>
+    } : {}),
     coordinate: reference.coordinate
       ? {
           ...reference.coordinate,

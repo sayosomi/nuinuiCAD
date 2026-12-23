@@ -1470,6 +1470,7 @@ const compileDslDocumentInternal = (
             unassignedReferenceDraft: draft,
             diagnostics: [
               ...base.diagnostics.filter(item => item.severity !== "error"),
+              ...draft.withheldSourceDiagnostics ?? [],
               ...[...targets].flatMap(([statementIndex, slots]) => slots.map(slot => ({
                 severity: "error" as const,
                 code: UNASSIGNED_GEOMETRY_REFERENCE_CODE,

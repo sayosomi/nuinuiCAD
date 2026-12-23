@@ -101,7 +101,7 @@ const hasProjectionIssues = (compiled: CompiledDslDocument) =>
 const projectSavedStageUnassignedReference = (authored: ParseDslResult, options: CompileDslDocumentOptions, compile: Compile) => {
   const context = options.moduleRuntimeContext;
   const root = context?.documentFor(context.rootDocumentId);
-  if (options.sourcePurpose === "formal-output" || !options.stagedRootScalarReferenceRoles || !context?.graph.valid || !context.graph.dependencyFingerprints.size ||
+  if (options.sourcePurpose === "formal-output" || !options.stagedRootScalarReferenceRoles || !context?.graph.valid ||
     !root || context.analysis.graph !== context.graph || root.statements !== authored.statements || root.source !== context.graph.rootSource || context.graph.rootSource.normalizedSource !== authored.sourceMap.source || context.graph.rootSource.sourceRevision !== authored.sourceRevision ||
     authored.diagnostics.some(x => x.severity === "error")) return;
   const ops = authored.statements.flatMap((s, i) => s.kind === "transformation" ? [{ s, i }] : []);
@@ -277,7 +277,7 @@ const projectSavedStageUnassignedReference = (authored: ParseDslResult, options:
   };
 };
 
-export const projectRootStageUnassignedReference = (
+const projectLocalRootStageUnassignedReference = (
   authored: ParseDslResult, options: CompileDslDocumentOptions, compile: Compile
 ): {
   draft: UnassignedReferenceDraft;
@@ -287,8 +287,6 @@ export const projectRootStageUnassignedReference = (
   sourceElements: CompiledDslDocument["sourceElementsByStatementIndex"];
   ordinarySlots?: NonNullable<ReturnType<typeof rootOrdinarySegmentDraftSlot>>;
 } | undefined => {
-  const savedStage = projectSavedStageUnassignedReference(authored, options, compile);
-  if (savedStage) return savedStage;
   if (options.sourcePurpose === "formal-output" || authored.diagnostics.some(diagnostic => diagnostic.severity === "error")) return;
   const operations = authored.statements.flatMap((statement, index) => statement.kind === "transformation" ? [{ index, statement }] : []);
   const operation = operations[0];
@@ -535,4 +533,17 @@ export const projectRootStageUnassignedReference = (
         ...(exampleStatementId ? { exampleStatementId } : {}), headerCandidate: headerCandidate.compiled, targetOwnerIds, pointOwnerIds, slots,
         ...(edgeKnownOwnersByOrdinal ? { edgeKnownOwnersByOrdinal } : {}) } }
   };
+};
+
+/** Preserve the already-proven local ordinary stage path. The graph
+ * projector additionally supports Module scopes and richer documents, even
+ * without imports. Both routes still require their own exact evidence. */
+export const projectRootStageUnassignedReference = (
+  authored: ParseDslResult, options: CompileDslDocumentOptions, compile: Compile
+): ReturnType<typeof projectLocalRootStageUnassignedReference> => {
+  if (!options.moduleRuntimeContext?.graph.dependencyFingerprints.size) {
+    return projectLocalRootStageUnassignedReference(authored, options, compile) ??
+      projectSavedStageUnassignedReference(authored, options, compile);
+  }
+  return projectSavedStageUnassignedReference(authored, options, compile);
 };

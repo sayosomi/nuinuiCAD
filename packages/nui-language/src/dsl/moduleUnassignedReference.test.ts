@@ -137,3 +137,46 @@ it.each([false, true])("#2561 S2 keeps the exact same-file Module Example occurr
     range: { from, to: from + 3 }, expectedGeometryInterface: "point", multiplicity: "single"
   });
 });
+
+it.each([
+  { unrelated: "", draft: true },
+  { unrelated: "point Bad = between(start: IndependentLine,end: bottom,ratio:0.5)", draft: false },
+  { unrelated: "point Bad = offset(from: Missing,dx:1,dy:2)", draft: false }
+])("#2954 holds only the exact rejected lexical consumer of a withheld producer: $unrelated", async ({unrelated,draft})=>{
+  const {compileDslDocument}=await import("./dslDocument");
+  const normalizedSource=[
+    "nui 1", "module Shape() {",
+    "point top = coordinate(x:0,y:10)", "point bottom = coordinate(x:0,y:0)",
+    "line IndependentLine = segment(start:top,end:bottom)",
+    "group Work {",
+    "point Dep = between(start:top,end:bottom,ratio:0.5)",
+    "line top = polar(start:<?>,angle:0,length:10)",
+    unrelated, "point Tail = coordinate(x:21,y:22)",
+    "}", "}", "example {", "instance Demo = Shape()", "}"
+  ].join("\n");
+  const id=documentIdFromHost("file:///preview/rejected.nui");
+  const graph=await buildMultiDocumentImportGraph({
+    root:{kind:"root-current",documentId:id,sourceRevision:55,normalizedSource},
+    declarationContributors:[moduleDeclarationContributor],
+    loader:{loadSavedDependency:async()=>({status:"failed",reason:"missing"})}
+  });
+  const root=graph.nodes.get(id)!.artifact;
+  const context=createModuleRuntimeContext(graph,analyzeMultiDocumentModuleSemantics(graph,{stagedRootScalarReferenceRoles:true}));
+  const options={preparsed:root.parsed,sourceRevision:55,assignedStatementIds:root.statementIdByStatementIndex,
+    stagedRootScalarReferenceRoles:true as const,moduleRuntimeContext:context};
+  const authored=compileDslDocument(normalizedSource,options);
+  expect(authored.document).toBeNull();
+  expect(!!authored.unassignedReferenceDraft).toBe(draft);
+  expect(authored.diagnostics.some(x=>x.code==="module-geometry-type-mismatch")).toBe(true);
+  if(draft){
+    const projection=authored.unassignedReferenceDraft!;
+    expect(projection.withheldSourceDiagnostics?.map(x=>x.code)).toEqual(["module-geometry-type-mismatch"]);
+    const excluded=root.parsed.statements.filter((_,i)=>projection.excludedStatementIds.has(root.statementIdByStatementIndex.get(i)!));
+    expect(excluded.map(item=>item.name)).toEqual(["Dep","top"]);
+    expect(projection.compiled.document?.elements.map(x=>x.name)).toContain("IndependentLine");
+    expect(projection.compiled.document?.elements.map(x=>x.name)).toContain("Tail");
+  }
+  const formal=compileDslDocument(normalizedSource,{...options,sourcePurpose:"formal-output"});
+  expect(formal.document).toBeNull();
+  expect(formal.unassignedReferenceDraft).toBeUndefined();
+});
