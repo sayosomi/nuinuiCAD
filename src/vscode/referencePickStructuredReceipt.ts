@@ -1,5 +1,5 @@
 import {
-  bindingIdForStableStatementId, moduleScalarBindingIdFor, staticModuleOccurrencesFor, geometryValueOccurrenceKey, typedDependencyEndpointId, geometryLineConsumerPolicyFor, getParameterDefinitions, getParameterValue, completedModuleArgumentSourceAt, moduleArgumentDraftSourceAt, generatedDraftReferenceSourceAt, completedGeneratedReferenceSourceAt, generatedReferenceSourceForAnchor, generatedMemberCensus, queryDslReferencePickTarget, occupiedConstructionPickSource, ordinaryConstructionDraftReplacementMatches, ordinaryConstructionDraftOwnerAt, ordinaryConstructionDraftSource, sourceOwnerForRuntimeElementId, structuredAuthoredPickScope, structuredPickScope, structuredReplacementMatches, type CompiledDslDocument, type DslReferencePickTarget
+  completedStageHeaderSourceForTarget, bindingIdForStableStatementId, moduleScalarBindingIdFor, staticModuleOccurrencesFor, geometryValueOccurrenceKey, typedDependencyEndpointId, geometryLineConsumerPolicyFor, getParameterDefinitions, getParameterValue, completedModuleArgumentSourceAt, moduleArgumentDraftSourceAt, generatedDraftReferenceSourceAt, completedGeneratedReferenceSourceAt, generatedReferenceSourceForAnchor, generatedMemberCensus, queryDslReferencePickTarget, occupiedConstructionPickSource, ordinaryConstructionDraftReplacementMatches, ordinaryConstructionDraftOwnerAt, ordinaryConstructionDraftSource, sourceOwnerForRuntimeElementId, structuredAuthoredPickScope, structuredPickScope, structuredReplacementMatches, type CompiledDslDocument, type DslReferencePickTarget
 } from "@nuinuicad/nui-language";
 import { isLastGoodDslDocument, type LastGoodDslDocument } from "@nuinuicad/nui-language/document";
 import { evaluateElements } from "../geometry/evaluate";
@@ -7,11 +7,12 @@ import { evaluationPayloadToResult, evaluationResultToPayload, type EvaluationPa
 import { buildEvaluationOptions } from "../geometry/productionEvaluationContext";
 import { finiteArithmeticPublicationMatches, sameConstructionPublication, witnessedArithmeticSanityMatches } from "../geometry/runtimeArithmeticPublication";
 import { prepareRustEvaluation, type PreparedRustEvaluation, type RustEvaluationTransport } from "../geometry/rustEvaluationRunner";
+import { runtimeGeometryStagePublication } from "../geometry/runtimeGeometryStagePublication";
 import { equalFinite } from "../geometry/staticSegmentMoveEvidence";
 import type { EvaluationResult } from "../types/geometry";
 import { releasedDraftPublicationsMatch } from "./referencePickMeasurementReceipt";
 import { affectedRuntimeFromSeeds, retainedAffectedRuntimeMatches, ownedRuntimeValueSeeds, generatedOccurrenceTemplateIndex, runtimeBindingPublicationPlan } from "./referencePickRuntimeRetention";
-import { exactRuntimePublicationsMatch } from "./referencePickNumericPublication";
+import { exactRuntimePublicationsMatch, lineMetricWitnessFamily, prepareNumericRuntimePublicationProof } from "./referencePickNumericPublication";
 
 export const isConstructionDraftGraphPick = (compiled: CompiledDslDocument, target: DslReferencePickTarget) => {
   if(moduleArgumentDraftSourceAt(compiled,target)||generatedDraftReferenceSourceAt(compiled,target)||ordinaryConstructionDraftOwnerAt(compiled,target))return true;
@@ -142,10 +143,10 @@ export type StructuredRuntimeWitness=(compiled:LastGoodDslDocument,prepared:Prep
  * The parity sanity check only admits arithmetic differences; unrelated
  * runtime decisions, owner roster and exact retention remain mandatory. */
 const structuredFrameMatches=async(compiled:LastGoodDslDocument,prepared:PreparedRustEvaluation,native:EvaluationResult,
-  current:()=>boolean,witness?:StructuredRuntimeWitness,previouslyExcluded?:ReadonlySet<string>)=>{
+  current:()=>boolean,witness?:StructuredRuntimeWitness,previouslyExcluded?:ReadonlySet<string>,requireExactReference=false)=>{
   if(!current()||compiled.moduleMaterialization&&!nativeModuleBaseCopiesMatch(compiled,native))return false;
   const reference=evaluateElements(compiled.document.elements,optionsFor(compiled));
-  if(frameMatches(compiled,native,!!compiled.moduleMaterialization,previouslyExcluded,reference))return true;
+  if(requireExactReference?exactRuntimePublicationsMatch(reference,native):frameMatches(compiled,native,!!compiled.moduleMaterialization,previouslyExcluded,reference))return true;
   if(!witness)return false;
   if(reference.errors.length||native.errors.length||reference.geometryValueErrors?.length||native.geometryValueErrors?.length||
     !equalFinite(reference.conditionEvaluationTraces,native.conditionEvaluationTraces)||
@@ -160,6 +161,39 @@ const structuredFrameMatches=async(compiled:LastGoodDslDocument,prepared:Prepare
   const checked=await witness(compiled,prepared);
   return !!checked&&current()&&equalFinite(native,checked);
 };
+
+const structuredPublicationBrand=Symbol("structured-runtime-publication");
+const issuedStructuredPublications=new WeakSet<StructuredRuntimePublicationProof>();
+export type StructuredRuntimePublicationProof={
+  readonly [structuredPublicationBrand]:true;
+  readonly compiled:LastGoodDslDocument;
+  readonly native:EvaluationResult;
+  readonly ownerIds:readonly string[];
+  readonly usedWitness:boolean;
+};
+export const structuredRuntimePublicationProofMatches=(proof:StructuredRuntimePublicationProof|undefined,compiled:LastGoodDslDocument,
+  native:EvaluationResult,ownerIds:readonly string[])=>
+  !!proof&&issuedStructuredPublications.has(proof)&&proof.compiled===compiled&&proof.native===native&&equalFinite(proof.ownerIds,ownerIds);
+export const prepareStructuredRuntimePublicationProof=async(compiled:LastGoodDslDocument,prepared:PreparedRustEvaluation,
+  native:EvaluationResult,ownerIds:readonly string[],current:()=>boolean,witness?:StructuredRuntimeWitness,
+  evaluateLiteral?:(prepared:PreparedRustEvaluation)=>Promise<EvaluationResult>)=>{
+  let usedWitness=false;
+  if(!prepared.rustEligible||!current()||!nativeModuleBaseCopiesMatch(compiled,native))return null;
+  const reference=evaluateElements(compiled.document.elements,optionsFor(compiled));
+  if(lineMetricWitnessFamily(reference,native)){
+    if(!evaluateLiteral)return null;
+    const literal=await prepareNumericRuntimePublicationProof(compiled,native,ownerIds,evaluateLiteral,current);
+    if(!literal)return null;
+    usedWitness=literal.usedWitness;
+  }else if(!await structuredFrameMatches(compiled,prepared,native,current,
+    witness?async(execution,input)=>{usedWitness=true;return witness(execution,input);}:undefined,undefined,true))return null;
+  if(!current())return null;
+  const proof:StructuredRuntimePublicationProof=Object.freeze({[structuredPublicationBrand]:true as const,compiled,native,ownerIds:Object.freeze([...ownerIds]),usedWitness});
+  issuedStructuredPublications.add(proof);
+  return proof;
+};
+export const exactStructuredRuntimePublicationMatches=(compiled:LastGoodDslDocument,native:EvaluationResult)=>
+  nativeModuleBaseCopiesMatch(compiled,native)&&exactRuntimePublicationsMatch(evaluateElements(compiled.document.elements,optionsFor(compiled)),native);
 
 /** One source edit affects every materialized call, including instances
  * outside the Example. Use the compiler's instance boundaries and paths,
@@ -338,6 +372,7 @@ export const verifyOccupiedConstructionPickCompletion = async (
   const beforeSource=occupiedScope(source,target),afterSource=occupiedScope(completed,nextTarget);
   if(!beforeSource||!afterSource||!equalFinite(beforeSource,afterSource))return false;
   const {slot,scope}=beforeSource;
+  if(slot.slotKind==="stageHeader")return verifyOccupiedStageHeaderRuntimeCompletion(source,completed,target,nextTarget,evaluate,current,witness);
   if(slot.slotKind==="numericBinding"){
     const ids=(execution:LastGoodDslDocument)=>{
       if(scope.kind!=="module")return [bindingIdForStableStatementId(slot.statementId)];
@@ -374,16 +409,56 @@ export const verifyOccupiedConstructionPickCompletion = async (
   return verifyOccupiedReferenceRuntimeCompletion(source,completed,oldReceivers,newReceivers,evaluate,current,[],witness);
 };
 
+/** Completed header edit changes a recipe's exact target roster and
+ * corresponding plan only. Named inputs and other recipes remain owned by
+ * their original source slots. Old/new target owners, not their drawables'
+ * construction mutation inputs, seed the common retained-runtime closure. */
+const verifyOccupiedStageHeaderRuntimeCompletion=async(
+  source:LastGoodDslDocument,completed:LastGoodDslDocument,target:DslReferencePickTarget,nextTarget:DslReferencePickTarget,
+  evaluate:(prepared:PreparedRustEvaluation)=>Promise<EvaluationResult>,current:()=>boolean,witness?:StructuredRuntimeWitness
+)=>{
+  const a=completedStageHeaderSourceForTarget(source,target),b=completedStageHeaderSourceForTarget(completed,nextTarget);
+  if(!a||!b||a.source.statementId!==b.source.statementId||a.ordinal!==b.ordinal||
+    a.source.occurrences.length!==b.source.occurrences.length||
+    !equalFinite(a.source.slots.filter(slot=>slot.phase==="stagePoint").map(slot=>[slot.label,slot.source]),
+      b.source.slots.filter(slot=>slot.phase==="stagePoint").map(slot=>[slot.label,slot.source])))return false;
+  if(a.ordinal!==undefined&&(a.source.headers.length!==b.source.headers.length||
+     a.source.headers.some((slot,index)=>index!==a.ordinal&&slot.source!==b.source.headers[index]?.source)))return false;
+  const initial=prepareRustEvaluation(source.document.elements,optionsFor(source)),final=prepareRustEvaluation(completed.document.elements,optionsFor(completed));
+  const before=initial.input.transformationRecipes,after=final.input.transformationRecipes;
+  if(!initial.rustEligible||!final.rustEligible||!before||Array.isArray(before)||!("recipes" in before)||
+     !after||Array.isArray(after)||!("recipes" in after)||!equalFinite(initial.input.elements,final.input.elements))return false;
+  const changed=new Map<string,typeof b.source.occurrences[number]>();
+  for(const [index,old] of a.source.occurrences.entries()){
+    const next=b.source.occurrences[index];
+    if(!next||!equalFinite(old.occurrence,next.occurrence)||old.recipe.id!==next.recipe.id||
+       !equalFinite({...old.recipe,targets:next.recipe.targets,recipeOwnerPath:next.recipe.recipeOwnerPath},next.recipe))return false;
+    if(a.ordinal!==undefined&&old.recipe.targets.some((selector,i)=>i!==a.ordinal&&!equalFinite(selector,next.recipe.targets[i])))return false;
+    changed.set(old.recipe.id,next);
+  }
+  if(!equalFinite(before.recipes.map(recipe=>changed.get(recipe.id)?.recipe??recipe),after.recipes)||
+     !equalFinite(before.dependencyPlans.map(plan=>changed.get(plan.recipeId)?.plan??plan),after.dependencyPlans)||
+     !equalFinite(before.numericBindings,after.numericBindings))return false;
+  const ids=[...new Set([...a.source.occurrences,...b.source.occurrences].flatMap(row=>row.plan.ownerIds))];
+  const candidateOwners=b.source.occurrences.filter(row=>row.occurrence.pickVisible).flatMap(row=>row.recipe.targets.map(selector=>selector.ownerId));
+  return verifyOccupiedReferenceRuntimeCompletion(source,completed,ids,ids,evaluate,current,[],witness,
+    {stageHeader:true,validateBefore:frame=>candidateOwners.every(id=>frame.evaluatedElementIds?.has(id)&&
+      frame.effectiveEnabledElementIds?.has(id)&&frame.effectiveVisibleElementIds?.has(id)),
+      validateAfter:frame=>b.source.occurrences.every(({plan})=>plan.outputStages.every(stage=>
+        runtimeGeometryStagePublication(frame,stage.ownerId,stage.stagePath,stage.occurrenceIndex)?.elementId===stage.ownerId))});
+};
+
 /** The source-specific proof supplies an exact runtime receiver roster.
  * Every occupied reference edit then uses the same native frame, mutation
  * input census and retained publication contract. */
 const verifyOccupiedReferenceRuntimeCompletion=async(
   source:LastGoodDslDocument,completed:LastGoodDslDocument,oldReceivers:readonly string[],newReceivers:readonly string[],
-  evaluate:(prepared:PreparedRustEvaluation)=>Promise<EvaluationResult>,current:()=>boolean,bindingIds:readonly string[]=[],witness?:StructuredRuntimeWitness
+  evaluate:(prepared:PreparedRustEvaluation)=>Promise<EvaluationResult>,current:()=>boolean,bindingIds:readonly string[]=[],witness?:StructuredRuntimeWitness,
+  stageEdit?:{stageHeader:true;validateBefore:(evaluation:EvaluationResult)=>boolean;validateAfter:(evaluation:EvaluationResult)=>boolean}
 ):Promise<boolean>=>{
   if((!oldReceivers.length&&!bindingIds.length)||!equalFinite(oldReceivers,newReceivers))return false;
-  const oldMutationTargets=constructionMutationTargets(source,oldReceivers);
-  const newMutationTargets=constructionMutationTargets(completed,newReceivers);
+  const oldMutationTargets=stageEdit?new Set<string>():constructionMutationTargets(source,oldReceivers);
+  const newMutationTargets=stageEdit?new Set<string>():constructionMutationTargets(completed,newReceivers);
   if(!oldMutationTargets||!newMutationTargets)return false;
   const seeds=[...new Set([...oldReceivers,...oldMutationTargets,...newMutationTargets])];
   if(seeds.some(id=>!source.document.elements.some(item=>item.id===id)||
@@ -391,8 +466,8 @@ const verifyOccupiedReferenceRuntimeCompletion=async(
   const initial=prepareRustEvaluation(source.document.elements,optionsFor(source));
   const final=prepareRustEvaluation(completed.document.elements,optionsFor(completed));
   if(!initial.rustEligible||!final.rustEligible||!current())return false;
-  const oldValues=ownedRuntimeValueSeeds(source,initial,oldReceivers,equalFinite);
-  const newValues=ownedRuntimeValueSeeds(completed,final,newReceivers,equalFinite);
+  const oldValues=stageEdit?[]:ownedRuntimeValueSeeds(source,initial,oldReceivers,equalFinite);
+  const newValues=stageEdit?[]:ownedRuntimeValueSeeds(completed,final,newReceivers,equalFinite);
   if(!oldValues||!newValues||!equalFinite(oldValues,newValues))return false;
   const versions:string[]=[];
   for(const id of bindingIds){
@@ -405,9 +480,9 @@ const verifyOccupiedReferenceRuntimeCompletion=async(
   const b=affectedRuntimeFromSeeds(completed,{elements:seeds,values:newValues,bindings:bindingIds,versions});
   if(!a||!b)return false;
   const before=await evaluate(initial);
-  if(!await structuredFrameMatches(source,initial,before,current,witness))return false;
+  if(!await structuredFrameMatches(source,initial,before,current,witness)||stageEdit&&!stageEdit.validateBefore(before))return false;
   const after=await evaluate(final);
-  if(!await structuredFrameMatches(completed,final,after,current,witness))return false;
+  if(!await structuredFrameMatches(completed,final,after,current,witness)||stageEdit&&!stageEdit.validateAfter(after))return false;
   const oldRows=generatedOccurrenceTemplateIndex(source,before),newRows=generatedOccurrenceTemplateIndex(completed,after);
   if(!oldRows||!newRows)return false;
   const affected=(id:string)=>{const old=oldRows.get(id)?.templateElementId??id,next=newRows.get(id)?.templateElementId??id;return old===next&&a.elements.has(old)&&b.elements.has(next);};
@@ -423,7 +498,7 @@ const verifyOccupiedReferenceRuntimeCompletion=async(
         (affected(row.elementId)||equalFinite(row,currentRows[i])));
     });
   };
-  return retainedAffectedRuntimeMatches(source,initial,before,completed,final,after,a,b,equalFinite)&&
+  return retainedAffectedRuntimeMatches(source,initial,before,completed,final,after,a,b,equalFinite,!!stageEdit)&&
     retainPreviews(before.mirrorCopyPreviews,after.mirrorCopyPreviews)&&
     retainBases(before.instanceBaseGeometry,after.instanceBaseGeometry)&&
     equalFinite(before.conditionInactiveElementIds,after.conditionInactiveElementIds);

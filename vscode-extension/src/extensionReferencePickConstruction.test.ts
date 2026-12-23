@@ -247,6 +247,130 @@ describe("#2570 S2a registered transformCopy slot command (contract fixture)", (
       });
     });
 
+  it.each(["root","example","module"].flatMap(scope=>[false,true].flatMap(saved=>["move","mirrorMove","reverse","multi-add","multi-remove"].map(operation=>({scope,saved,operation})))))(
+    "#2916 completed stage header $operation $scope saved=$saved",async({scope,saved,operation})=>{
+      const header=operation==="multi-remove"?"[L, R]":operation==="multi-add"||operation==="move"||operation==="mirrorMove"?"[L]":"L";
+      const op=operation.startsWith("multi")?"move":operation;
+      const replacement=operation==="multi-add"?"[L, R]":operation==="multi-remove"?"[R]":op==="reverse"?"R":"[R]";
+      const body=["point A=coordinate(x:0,y:0)","point B=coordinate(x:0,y:10)",
+        "line L=segment(start:(0,0),end:(10,0))","line R=segment(start:(0,20),end:(10,20))",
+        `${op} ${header}(${op==="move"?"from:A,to:B":op==="mirrorMove"?"axis1:A,axis2:B":""})`,"point Keep=coordinate(x:99,y:8)"];
+      const raw=["nui 1",...(saved?['import "./lib.nui" as lib']:[]),...(scope==="module"?["module Part() {",...body,"}","example {","instance First=Part()","instance Other=Part()"]:
+        scope==="example"?["example {",...body]:body),...(saved?["instance Saved=lib::Mark()"]:[]),...(scope!=="root"?["}"]:[])].join("\n");
+      const from=raw.indexOf(op+" "+header)+op.length+1;
+      await setupNative(raw,from,header,async({doc,run,replies,emit,patches,pickListenerCount,waitForPickRetirement,currentCompleted,rust,undo})=>{
+        const lang=await import("@nuinuicad/nui-language"),compiled=await currentCompleted(raw);
+        const target=lang.queryDslReferencePickTarget({source:{normalizedSource:raw,sourceRevision:compiled.spans.sourceMap.sourceRevision},position:from,semantic:{compiled,sourceRevision:compiled.spans.sourceMap.sourceRevision}});
+        expect(target&&lang.completedStageHeaderSourceForTarget(compiled,target)).not.toBeNull();
+        expect(target&&lang.occupiedConstructionPickSource(compiled,target)).toMatchObject({slotKind:"stageHeader"});
+        const idle=pickListenerCount();await run();
+        const req=await vi.waitFor(()=>{const m=replies().findLast(item=>item.type==="referencePickStartRequest");if(m?.graphSnapshot?.result.status!=="started")throw Error("No completed stage header Pick");return m;});
+        const pick=req.graphSnapshot!.result;
+        const refs=(operation==="multi-add"?["L","R"]:["R"]).map(name=>pick.candidateReferences.find(candidate=>sourceReferenceText(candidate,true)===name));
+        expect(refs.every(Boolean)).toBe(true);
+        const retired=waitForPickRetirement(idle);await emit(pick);await emit({...pick,status:"confirmed",resultKind:"geometry",references:refs.map(ref=>ref!)});await retired;
+        const expected=raw.slice(0,from)+replacement+raw.slice(from+header.length);expect(doc.getText()).toBe(expected);expect(patches).toEqual([{from,to:from+header.length,text:replacement}]);
+        const completed=await currentCompleted(expected),ev=evaluationPayloadToResult(await rust.evaluate(completed.document.elements,buildEvaluationOptions({compiledDocument:completed,evaluationLimitIndex:undefined})));
+        expect(ev.errors).toEqual([]);
+        const left=[...ev.computedGeometry.values()].filter(row=>row.name==="L"),right=[...ev.computedGeometry.values()].filter(row=>row.name==="R");
+        expect(left).toHaveLength(scope==="module"?2:1);expect(right).toHaveLength(left.length);
+        for(const row of left)expect(row).toMatchObject({kind:"line",start:{x:0,y:operation==="multi-add"?10:0},end:{x:10,y:operation==="multi-add"?10:0}});
+        for(const row of right)expect(row).toMatchObject(op==="move"?{kind:"line",start:{x:0,y:30},end:{x:10,y:30}}:op==="mirrorMove"?{kind:"line",start:{x:0,y:20},end:{x:-10,y:20}}:{kind:"line",start:{x:10,y:20},end:{x:0,y:20}});
+        await undo();expect(doc.getText()).toBe(raw);
+      });
+    });
+
+  it.each(["root","example","module"].flatMap(scope=>[false,true].flatMap(saved=>["edge","extend"].map(operation=>({scope,saved,operation})))))(
+    "#2916 completed endpoint stage header $operation $scope saved=$saved",async({scope,saved,operation})=>{
+      const edge=operation==="edge",header=edge?"[L#end, V#start]":"L#end",replacement=edge?"[R#end, V#start]":"R#end";
+      const body=["point D=coordinate(x:25,y:0)","line L=segment(start:(0,0),end:(10,0))",
+        edge?"line R=segment(start:(0,5),end:(20,5))":"line R=segment(start:(2,0),end:(8,0))",
+        "line V=segment(start:(8,-8),end:(8,15))",
+        `${operation} ${header}(${edge?"index:0":"to:D"})`,"point Keep=coordinate(x:99,y:8)"];
+      const raw=["nui 1",...(saved?['import "./lib.nui" as lib']:[]),...(scope==="module"?["module Part() {",...body,"}","example {","instance First=Part()","instance Other=Part()"]:
+        scope==="example"?["example {",...body]:body),...(saved?["instance Saved=lib::Mark()"]:[]),...(scope!=="root"?["}"]:[])].join("\n");
+      const from=raw.indexOf(operation+" "+header)+operation.length+1;
+      await setupNative(raw,from,header,async({doc,run,replies,emit,patches,pickListenerCount,waitForPickRetirement,currentCompleted,rust,undo})=>{
+        const lang=await import("@nuinuicad/nui-language"),compiled=await currentCompleted(raw);
+        const target=lang.queryDslReferencePickTarget({source:{normalizedSource:raw,sourceRevision:compiled.spans.sourceMap.sourceRevision},position:from,semantic:{compiled,sourceRevision:compiled.spans.sourceMap.sourceRevision}});
+        expect(target&&lang.completedStageHeaderSourceForTarget(compiled,target)).not.toBeNull();
+        const idle=pickListenerCount();await run();
+        const req=await vi.waitFor(()=>{const m=replies().findLast(item=>item.type==="referencePickStartRequest");if(m?.graphSnapshot?.result.status!=="started")throw Error("No completed endpoint stage header Pick");return m;});
+        const pick=req.graphSnapshot!.result,refs=(edge?["R#end","V#start"]:["R#end"]).map(name=>pick.candidateReferences.find(candidate=>sourceReferenceText(candidate,true)===name));expect(refs.every(Boolean)).toBe(true);
+        const retired=waitForPickRetirement(idle);await emit(pick);await emit({...pick,status:"confirmed",resultKind:"geometry",references:refs.map(ref=>ref!)});await retired;
+        const expected=raw.slice(0,from)+replacement+raw.slice(from+header.length);expect(doc.getText()).toBe(expected);expect(patches).toEqual([{from,to:from+header.length,text:replacement}]);
+        const completed=await currentCompleted(expected),ev=evaluationPayloadToResult(await rust.evaluate(completed.document.elements,buildEvaluationOptions({compiledDocument:completed,evaluationLimitIndex:undefined})));
+        expect(ev.errors).toEqual([]);
+        const left=[...ev.computedGeometry.values()].filter(row=>row.name==="L"),right=[...ev.computedGeometry.values()].filter(row=>row.name==="R"),vertical=[...ev.computedGeometry.values()].filter(row=>row.name==="V");
+        expect(left).toHaveLength(scope==="module"?2:1);expect(right).toHaveLength(left.length);
+        for(const row of left)expect(row).toMatchObject({kind:"line",end:{x:10,y:0}});
+        for(const row of right)expect(row).toMatchObject(edge?{kind:"line",end:{x:8,y:5}}:{kind:"line",end:{x:25,y:0}});
+        if(edge)for(const row of vertical)expect(row).toMatchObject({kind:"line",start:{x:8,y:5}});
+        await undo();expect(doc.getText()).toBe(raw);
+      });
+    });
+
+  it.each(["missing-stage","forged-retained","stale-saved"] as const)("#2916 completed stage header refuses %s",async mode=>{
+    const raw=["nui 1",'import "./lib.nui" as lib',"module Part() {","point A=coordinate(x:0,y:0)","point B=coordinate(x:0,y:10)",
+      "line L=segment(start:(0,0),end:(10,0))","line R=segment(start:(0,20),end:(10,20))","move [L](from:A,to:B)",
+      "point Keep=coordinate(x:99,y:8)","}","example {","instance First=Part()","instance Other=Part()","instance Saved=lib::Mark()","}"].join("\n");
+    const from=raw.indexOf("[L]");
+    await setupNative(raw,from,"[L]",async({doc,run,replies,emit,patches,pickListenerCount,waitForPickRetirement,rust,savedPath})=>{
+      const idle=pickListenerCount();await run();const req=await vi.waitFor(()=>{const m=replies().findLast(item=>item.type==="referencePickStartRequest");if(m?.graphSnapshot?.result.status!=="started")throw Error("No completed stage header Pick");return m;});
+      const pick=req.graphSnapshot!.result,ref=pick.candidateReferences.find(candidate=>sourceReferenceText(candidate,true)==="R");expect(ref).toBeDefined();
+      const retired=waitForPickRetirement(idle);await emit(pick);
+      const original=mocks.evaluateRust;let calls=0,exercised=false;
+      try{
+        mocks.evaluateRust=async input=>{
+          const real=await rust.evaluateInput(input);if(++calls!==2)return real;
+          exercised=true;
+          if(mode==="stale-saved"){await writeFile(savedPath,library+"\n// changed");return real;}
+          if(mode==="missing-stage")return {...real,transformationStageGeometry:real.transformationStageGeometry?.slice(1)};
+          const keep=real.computedGeometry.find(row=>row.name==="Keep"&&row.kind==="point")!;
+          const change=(row:ComputedGeometry):ComputedGeometry=>row.elementId===keep.elementId&&row.kind==="point"?{...row,x:row.x+1e-12}:row;
+          return {...real,computedGeometry:real.computedGeometry.map(change),preMutationGeometry:real.preMutationGeometry?.map(change),
+            instanceBaseGeometry:real.instanceBaseGeometry?.map(base=>({...base,geometry:base.geometry.map(change)}))};
+        };
+        await emit({...pick,status:"confirmed",resultKind:"geometry",references:[ref!]});await retired;
+        expect(exercised).toBe(true);expect(doc.getText()).toBe(raw);expect(patches).toEqual([]);
+      }finally{mocks.evaluateRust=original;}
+    });
+  });
+
+  it.each([false,true].flatMap(saved=>["move","mirrorMove","extend"].map(op=>({saved,op}))))(
+    "#2916 completed named stage point across path targets $op saved=$saved",async({saved,op})=>{
+      const extend=op==="extend",old=extend?"B":op==="move"?"B":"B",key=extend?"to":op==="move"?"to":"axis2";
+      const raw=["nui 1",...(saved?['import "./lib.nui" as lib']:[]),"module Part() {",
+        "point A=coordinate(x:0,y:0)",
+        extend?"point B=coordinate(x:20,y:0)":"point B=coordinate(x:0,y:10)",
+        extend?"point C=offset(from:B,dx:10,dy:0)":op==="move"?"point C=offset(from:A,dx:5,dy:20)":"point C=offset(from:A,dx:10,dy:0)",
+        extend?"curve Work=bezier(start:(0,0),end:(10,0),startAngle:0,startLength:3,endAngle:180,endLength:3)":
+          "curve Work=bezier(start:(2,4),end:(10,8),startAngle:0,startLength:3,endAngle:180,endLength:3)",
+        "line Spare=segment(start:(0,15),end:(8,15))",
+        extend?"extend Work#end(to:B)":op==="move"?"move [Work, Spare](from:A,to:B)":"mirrorMove [Work, Spare](axis1:A,axis2:B)",
+        "point Keep=coordinate(x:99,y:8)","}","example {","instance First=Part()","instance Other=Part()",...(saved?["instance Saved=lib::Mark()"]:[]),"}"].join("\n");
+      const from=raw.lastIndexOf(key+":"+old)+key.length+1;
+      await setupNative(raw,from,old,async({doc,run,replies,emit,patches,pickListenerCount,waitForPickRetirement,currentCompleted,rust,undo})=>{
+        const lang=await import("@nuinuicad/nui-language"),compiled=await currentCompleted(raw);
+        const target=lang.queryDslReferencePickTarget({source:{normalizedSource:raw,sourceRevision:compiled.spans.sourceMap.sourceRevision},position:from,semantic:{compiled,sourceRevision:compiled.spans.sourceMap.sourceRevision}});
+        expect(target&&lang.completedStagePointSlotForTarget(compiled,target)).not.toBeNull();
+        const idle=pickListenerCount();await run();const req=await vi.waitFor(()=>{const m=replies().findLast(item=>item.type==="referencePickStartRequest");if(m?.graphSnapshot?.result.status!=="started")throw Error("No path stage point Pick");return m;});
+        const pick=req.graphSnapshot!.result,ref=pick.candidateReferences.find(candidate=>sourceReferenceText(candidate,true)==="C");expect(ref).toBeDefined();
+        const retired=waitForPickRetirement(idle);await emit(pick);await emit({...pick,status:"confirmed",resultKind:"geometry",references:[ref!]});await retired;
+        const expected=raw.slice(0,from)+"C"+raw.slice(from+1);expect(doc.getText()).toBe(expected);expect(patches).toEqual([{from,to:from+1,text:"C"}]);
+        const completed=await currentCompleted(expected),ev=evaluationPayloadToResult(await rust.evaluate(completed.document.elements,buildEvaluationOptions({compiledDocument:completed,evaluationLimitIndex:undefined})));
+        expect(ev.errors).toEqual([]);
+        const work=[...ev.computedGeometry.values()].filter(row=>row.name==="Work");
+        expect(work).toHaveLength(2);
+        if(!extend){
+          for(const row of work)expect(row).toMatchObject({kind:"bezierCurve"});
+          const spare=[...ev.computedGeometry.values()].filter(row=>row.name==="Spare");
+          for(const row of spare)expect(row).toMatchObject({kind:"line",start:op==="move"?{x:5,y:35}:{x:0,y:-15}});
+        }
+        await undo();expect(doc.getText()).toBe(raw);
+      });
+    });
+
   const structuredCases = [
     ["polyline", "line Work = polyline(points: [<?>, <?>, B])", "A", "Mid", "point", "polyline"],
     ["knot", "curve Work = bezier(start:A,end:B,startAngle:0,endAngle:0,startLength:4,endLength:4,intermediates:[knot(point:<?>,angle:0,incoming:3,outgoing:3), knot(angle:15,point:<?>,incoming:4,outgoing:5)])", "Mid", "High", "point", "bezierCurve"],

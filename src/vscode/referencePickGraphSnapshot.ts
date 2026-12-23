@@ -1,5 +1,5 @@
 import { indexLocalPickIdentities } from "./referencePickLocalIdentity";
-import type { NumericRuntimePublicationProof } from "./referencePickNumericPublication";
+import type { StructuredRuntimePublicationProof } from "./referencePickStructuredReceipt";
 import { rootStageSlotForPick, referencePickDraftExecutionFor } from "./referencePickDraftExecution";
 import { evaluationResultToPayload, type EvaluationPayload } from "../geometry/evaluationPayload";
 import { serializeSourceEditingDocument, type SerializedSourceEditingDocument, type VscodeMultiDocumentCanvasRuntimeSnapshot } from "./multiDocumentRuntimeTransport";
@@ -50,7 +50,7 @@ export const projectReferencePickGraphSnapshot = ({ request, semantic, evaluatio
   semantic: { sourceDocumentUri: string; rootDocumentId: string; documentVersion: number; graphRevision: number; sourceRevision: number; sourceText: string; compiled: CompiledDslDocument };
   evaluation: EvaluationResult;
   phaseRuntime?: VscodeMultiDocumentCanvasRuntimeSnapshot;
-  stagePublicationProof?: NumericRuntimePublicationProof;
+  stagePublicationProof?: StructuredRuntimePublicationProof;
   localCompletedFrame?: true;
   terminal?: {
     candidate: CompiledDslDocument;

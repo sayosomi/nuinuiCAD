@@ -119,7 +119,7 @@ export const generatedOccurrenceTemplateIndex=(compiled:CompiledDslDocument,eval
 export const retainedAffectedRuntimeMatches=(
   beforeCompiled:CompiledDslDocument,beforePrepared:PreparedRustEvaluation,before:EvaluationResult,
   afterCompiled:CompiledDslDocument,afterPrepared:PreparedRustEvaluation,after:EvaluationResult,
-  a:ReturnType<typeof affectedRuntimeFromSeeds>,b:ReturnType<typeof affectedRuntimeFromSeeds>,equal:(a:unknown,b:unknown)=>boolean
+  a:ReturnType<typeof affectedRuntimeFromSeeds>,b:ReturnType<typeof affectedRuntimeFromSeeds>,equal:(a:unknown,b:unknown)=>boolean,allowAffectedStageRosterChange=false
 ):boolean=>{
   if (!a || !b || before.errors.length || after.errors.length || before.geometryValueErrors?.length || after.geometryValueErrors?.length) return false;
   // Affected scalar rows may change value, not their independently
@@ -149,6 +149,16 @@ export const retainedAffectedRuntimeMatches=(
   // schedule, condition decisions, or any unrelated generated row.
   if(!equal(before.forGroupGeneratedRows,after.forGroupGeneratedRows)||
      !equal(before.conditionEvaluationTraces,after.conditionEvaluationTraces))return false;
+  const retainStages=()=>{
+    const old=before.transformationStageGeometry,next=after.transformationStageGeometry;
+    if(!allowAffectedStageRosterChange)return retainMap(old,next,a.stages,b.stages);
+    // A source-proved recipe target change may remove its old checkpoint or
+    // add the new one. Individual exact frame proofs still require every
+    // actual checkpoint; this transition never permits unrelated omissions.
+    return [...old??[]].every(([id,row])=>
+      next?.has(id)?a.stages.has(id)&&b.stages.has(id)||equal(row,next.get(id)):a.stages.has(id))&&
+      [...next?.keys()??[]].every(id=>old?.has(id)||b.stages.has(id));
+  };
   const oldElements=new Set(a.elements),nextElements=new Set(b.elements);
   const oldRows=generatedOccurrenceTemplateIndex(beforeCompiled,before),newRows=generatedOccurrenceTemplateIndex(afterCompiled,after);
   if(!oldRows||!newRows)return false;
@@ -170,7 +180,7 @@ export const retainedAffectedRuntimeMatches=(
   };
   return retainMap(before.computedGeometry, after.computedGeometry, oldElements, nextElements) &&
     retainMap(before.preMutationGeometry, after.preMutationGeometry, oldElements, nextElements) &&
-    retainMap(before.transformationStageGeometry, after.transformationStageGeometry, a.stages, b.stages) &&
+    retainStages() &&
     retainMap(before.computedGeometryValues, after.computedGeometryValues, a.values, b.values) &&
     retainMap(before.computedScalarBindings, after.computedScalarBindings, a.bindings, b.bindings) &&
     retainMap(before.computedScalarBindingVersions, after.computedScalarBindingVersions, affectedVersions(beforeCompiled,beforePrepared,a), affectedVersions(afterCompiled,afterPrepared,b)) &&

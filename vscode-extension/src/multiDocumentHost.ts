@@ -2213,8 +2213,7 @@ export class VscodeMultiDocumentHost implements vscode.Disposable {
    * actual native prewrite as the other completed typed operand families. */
   async verifyCompletedStagePointReferencePickCompletion(document: vscode.TextDocument, edit: {
     range: { from: number; to: number }; replacement: string;
-  }, evaluate: (prepared: PreparedRustEvaluation) => Promise<EvaluationResult>,
-     evaluateWitness: (prepared: PreparedRustEvaluation) => Promise<EvaluationResult>): Promise<boolean> {
+  }, evaluate: (prepared: PreparedRustEvaluation) => Promise<EvaluationResult>): Promise<boolean> {
     const context=await this.completedPickEditContext(document,edit,completedStagePointSlotForTarget);
     if(!context)return false;
     const {compiled,target,rebuild,stillCurrent,finalCurrent}=context;
@@ -2226,7 +2225,7 @@ export class VscodeMultiDocumentHost implements vscode.Disposable {
       if(!before.rustEligible)return false;
       const previous=await evaluate(before);
       if(!stillCurrent())return false;
-      const publicationProof=await prepareCompletedStagePublicationProof(compiled,target,previous,evaluateWitness,stillCurrent);
+      const publicationProof=await prepareCompletedStagePublicationProof(compiled,target,before,previous,(execution,prepared)=>this.structuredRuntimeWitness(execution,prepared,evaluate,stillCurrent),stillCurrent,evaluate);
       if(!publicationProof)return false;
       const receipt=completedStagePointReceiptFor(compiled,target,before,previous,publicationProof);
       if(!receipt)return false;
@@ -2241,12 +2240,20 @@ export class VscodeMultiDocumentHost implements vscode.Disposable {
       const after=prepare(completed);
       if(!after.rustEligible)return false;
       const final=await evaluate(after);
-      const nextPublicationProof=await prepareCompletedStagePublicationProof(completed,nextTarget,final,evaluateWitness,stillCurrent);
+      const nextPublicationProof=await prepareCompletedStagePublicationProof(completed,nextTarget,after,final,(execution,prepared)=>this.structuredRuntimeWitness(execution,prepared,evaluate,stillCurrent),stillCurrent,evaluate);
       if(!nextPublicationProof)return false;
       const actual=completedStagePointReceiptFor(completed,nextTarget,after,final,nextPublicationProof);
       return !!actual&&completedStagePointReplacementMatches(receipt,actual,compiled,before,previous,completed,after,final,proposals[0]!.selectedIds)&&
         await finalCurrent();
     }catch{return false;}
+  }
+
+  /** Candidate admission and final confirmation use the same exact native
+   * frame proof, including the independently recompiled witness if needed. */
+  async prepareStageReferencePublicationProof(compiled:LastGoodDslDocument,target:NonNullable<ReturnType<typeof queryDslReferencePickTarget>>,
+    prepared:PreparedRustEvaluation,evaluation:EvaluationResult,evaluate:(prepared:PreparedRustEvaluation)=>Promise<EvaluationResult>,current:()=>boolean){
+    return prepareCompletedStagePublicationProof(compiled,target,prepared,evaluation,
+      (execution,input)=>this.structuredRuntimeWitness(execution,input,evaluate,current),current,evaluate);
   }
 
   /** Recompile a fresh private snapshot of the exact same saved program.

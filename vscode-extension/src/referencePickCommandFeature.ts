@@ -1,6 +1,4 @@
 import { evaluateStructuredPick, isOccupiedConstructionGraphPick, isConstructionDraftGraphPick } from "../../src/vscode/referencePickStructuredReceipt";
-import { evaluateNumericPublicationWitness } from "../../src/vscode/referencePickNumericPublication";
-import { prepareCompletedStagePublicationProof } from "../../src/vscode/referencePickStageReceipt";
 import { buildEvaluationOptions } from "../../src/geometry/productionEvaluationContext";
 import { isLastGoodDslDocument } from "@nuinuicad/nui-language/document";
 import { shadowedModuleLinePickScope } from "../../src/model/sourceAnchoredModuleSemanticCandidate";
@@ -1345,7 +1343,7 @@ export const registerVscodeReferencePickFeature = ({
       ...((completedModuleArgumentPick || measurementPick || completedStagePick || occupiedConstructionPick || measurementDraftPick) ? { preserveUnchangedSource: true as const } : {}),
       ...(completedStagePick && host ? { validateGraphDraftEdit: async (plan: { range: { from: number; to: number }; replacement: string }) =>
         !!rustTransport && await host.verifyCompletedStagePointReferencePickCompletion(current.editor.document,plan,
-          prepared=>evaluatePreparedRust(prepared,rustTransport),prepared=>evaluateNumericPublicationWitness(prepared,rustTransport)) && active === current &&
+          prepared=>evaluateStructuredPick(prepared,rustTransport)) && active === current &&
           current.editor.document.getText() === capturedSource && current.endpoint.isAuthoritativeReady() } : {}),
       ...(occupiedConstructionPick && host ? { validateGraphDraftEdit: async (plan: { range: { from: number; to: number }; replacement: string }) =>
         !!rustTransport && await host.verifyOccupiedConstructionReferencePickCompletion(current.editor.document,plan,
@@ -1445,7 +1443,7 @@ export const registerVscodeReferencePickFeature = ({
             if (!currentGraph?.()) throw new Error("Saved graph changed before Pick evaluation");
           }
           const reuse = reusable ? current.endpoint.evaluatePreparedGraph : undefined;
-          const evaluation = await (reuse?.(graphSemantic, prepared) ?? (occupiedConstructionPick||completedModuleArgumentPick
+          const evaluation = await (reuse?.(graphSemantic, prepared) ?? (occupiedConstructionPick||completedModuleArgumentPick||completedStagePick
             ? evaluateStructuredPick(prepared,rustTransport) : evaluatePreparedRust(prepared, rustTransport)));
           const latest = await graphSemanticSnapshotFor(current.editor.document, current.normalizedSourceOffset);
           if (active !== current) return;
@@ -1459,9 +1457,9 @@ export const registerVscodeReferencePickFeature = ({
           if (verify && (!graphStillCurrent?.() || current.editor.document.getText() !== capturedSource)) {
             throw new Error("Saved graph changed during Pick evaluation");
           }
-          const stagePublicationProof=completedStagePick&&freshTarget&&isLastGoodDslDocument(graphSemantic.compiled)
-            ? await prepareCompletedStagePublicationProof(graphSemantic.compiled,freshTarget,evaluation,
-                witness=>evaluateNumericPublicationWitness(witness,rustTransport),
+          const stagePublicationProof=completedStagePick&&freshTarget&&host&&isLastGoodDslDocument(graphSemantic.compiled)
+            ? await host.prepareStageReferencePublicationProof(graphSemantic.compiled,freshTarget,prepared,evaluation,
+                witness=>evaluateStructuredPick(witness,rustTransport),
                 ()=>active===current&&current.editor.document.getText()===capturedSource&&(!verify||!!graphStillCurrent?.())) : undefined;
           if(completedStagePick&&!stagePublicationProof)throw new Error("Unproved stage numeric publication");
           if(stagePublicationProof?.usedWitness&&verify){

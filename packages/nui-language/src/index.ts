@@ -247,7 +247,7 @@ export { prepareSelectedGeneratedLegacyCoordinateExcerpt, type SelectedGenerated
 
 export { proveFormalStaticSegmentMoveCorrespondence, canonicalTransformationStageIdentity } from "./dsl/moduleSegmentMoveProof";
 
-export { completedStagePointSlotForTarget, completedStagePointIdForReference } from "./dsl/dslStageReferenceSource";
+export { completedStagePointSlotForTarget, completedStagePointIdForReference, completedStageHeaderSourceForTarget } from "./dsl/dslStageReferenceSource";
 
 export { generatedDraftReferenceSourceAt, completedGeneratedReferenceSourceAt, generatedReferenceSourceForAnchor, generatedMemberCensus } from "./dsl/dslGeneratedReferenceSource";
 
