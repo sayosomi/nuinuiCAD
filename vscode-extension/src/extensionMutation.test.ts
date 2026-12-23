@@ -3276,13 +3276,13 @@ it.each(["root", "same-file Module Example", "#2596 root reveal", "#2598 externa
     "line Preview = mirrorCopy(axis1: (0, 0), axis2: (30, 30), baseLines: [Right, Upper])"
   ] : moduleReverseReveal || ambiguousModuleReveal ? [
     "nui 1", 'import "./lib.nui" as lib', "module Face() {",
-    "  layer Stitch", "  layer Hide(visible: false)",
+    "  layer Stitch", "  layer Hide",
     "  point AxisStart = coordinate(x: 0, y: 0)",
     "  point AxisEnd = coordinate(x: 0, y: 30)",
-    "  namespace Piece {", "    group Seam in Stitch {",
-    "      line Right = segment(start: (20, 10), end: (40, 10))",
-    "      line Upper = segment(start: (20, 45), end: (40, 45))",
-    "      line Preview = mirrorCopy(axis1: AxisStart, axis2: AxisEnd, baseLines: [Right, Upper])",
+    "  namespace Piece {", "    namespace Seam {",
+    "      line Right in Stitch = segment(start: (20, 10), end: (40, 10))",
+    "      line Upper in Stitch = segment(start: (20, 45), end: (40, 45))",
+    "      line Preview in Stitch = mirrorCopy(axis1: AxisStart, axis2: AxisEnd, baseLines: [Right, Upper])",
     "      line HiddenMirror in Hide = mirrorCopy(axis1: AxisStart, axis2: AxisEnd, baseLines: [Right])",
     "    }",
     "    namespace Other {",
@@ -3302,28 +3302,27 @@ it.each(["root", "same-file Module Example", "#2596 root reveal", "#2598 externa
       ? "line Preview = mirrorCopy(axis1: (0, 0), axis2: (0, 30), baseLines: [Right, OverlapSource])"
       : "line Preview = mirrorCopy(axis1: (0, 0), axis2: (0, 30), baseLines: [Right])",
     ...(reverseReveal ? [
-      "layer Hide(visible: false)",
-      "layer Inlet(visible: false)",
-      "layer Alternate(visible: false)",
-      "const SharedRevealGate: boolean = false",
+      "layer Hide",
+      "layer Inlet",
+      "layer Alternate",
       "namespace Coupled {",
-      "  layer CoupledGuide(visible: SharedRevealGate)",
-      "  line CoupledEdge in CoupledGuide = segment(start: (5, 110), end: (20, 110), visible: not SharedRevealGate)",
+      "  layer CoupledGuide",
+      "  line CoupledEdge in CoupledGuide = segment(start: (5, 110), end: (20, 110))",
       "}",
       "namespace PointOnly {",
-      "  layer PinGuide(visible: false)",
+      "  layer PinGuide",
       "  point Pin in PinGuide = coordinate(x: 10, y: 20)",
       "}",
       "line HiddenSource in Inlet = segment(start: (30, 80), end: (55, 80))",
       "line AlternateSource in Alternate = segment(start: (40, 95), end: (55, 95))",
       "line HiddenMirror in Hide = mirrorCopy(axis1: (0, 0), axis2: (0, 30), baseLines: [Right])",
       "line FromHiddenSource = mirrorCopy(axis1: (0, 0), axis2: (0, 30), baseLines: [HiddenSource])",
-      "line Inactive in Hide = segment(start: (5, 33), end: (10, 33), enabled: false)",
-      "line Unshown in Hide = segment(start: (5, 36), end: (10, 36), visible: false)",
+      "if (false) {", "line Inactive in Hide = segment(start: (5, 33), end: (10, 33))", "}",
+      "line Unshown in Hide = segment(start: (5, 36), end: (10, 36))",
       "line BothHidden in Hide = mirrorCopy(axis1: (0, 0), axis2: (0, 30), baseLines: [HiddenSource])",
       "line Alternative in Hide = mirrorCopy(axis1: (0, 0), axis2: (0, 30), baseLines: [HiddenSource, AlternateSource])",
       "namespace HiddenGroup {",
-      "  layer Inlet(visible: false)",
+      "  layer Inlet",
       "  line Inner in Inlet = segment(start: (10, 120), end: (35, 120))",
       "}",
     ] : [])
@@ -3644,6 +3643,21 @@ it.each(["root", "same-file Module Example", "#2596 root reveal", "#2598 externa
       expect(errors).toEqual([]);
       return;
     }
+    const toggleLayer = async (name: string, checked: boolean) => {
+      const control = () => viewport.querySelector<HTMLInputElement>(`input[aria-label="Show all layers named ${name}"], input[aria-label="Show layer ${name}"]`);
+      await vi.waitFor(() => {
+        expect(control()).not.toBeNull();
+        expect(control()?.disabled).toBe(false);
+        expect(control()?.checked).toBe(!checked);
+      });
+      await act(async () => { fireEvent.click(control()!); await Promise.all([...pending]); });
+      await vi.waitFor(() => expect(control()?.checked).toBe(checked));
+    };
+    if (reverseReveal || ambiguousModuleReveal) {
+      await vi.waitFor(expectCurrentFrame);
+      for (const name of moduleReverseReveal || ambiguousModuleReveal
+        ? ["Hide"] : ["Hide", "Inlet", "Alternate", "CoupledGuide", "PinGuide"]) await toggleLayer(name, false);
+    }
     const owner = await vi.waitFor(() => {
       expectCurrentFrame();
       for (const message of [...toView].reverse()) {
@@ -3708,7 +3722,7 @@ it.each(["root", "same-file Module Example", "#2596 root reveal", "#2598 externa
         });
         const request = await vi.waitFor(() => {
           const recorded = toView.slice(from).find(message => message.type === "canvasNavigationRequest");
-          if (recorded?.type !== "canvasNavigationRequest") throw Error("No registered Reveal request");
+          if (recorded?.type !== "canvasNavigationRequest") throw Error("No registered Reveal request at " + offset + " " + doc.getText().slice(offset, offset + 30) + " " + JSON.stringify(mocks.showErrorMessage.mock.calls.at(-1)));
           return recorded;
         });
         return vi.waitFor(() => {
@@ -3764,7 +3778,7 @@ it.each(["root", "same-file Module Example", "#2596 root reveal", "#2598 externa
         expect(alternative).toHaveLength(2);
         expect(alternative?.[0]).toBe("Hide");
         expect(["Inlet", "Alternate"]).toContain(alternative?.[1]);
-        expect(await labels("HiddenGroup", "group")).toEqual(["Group HiddenGroup / Inlet"]);
+        expect(await labels("Inner")).toEqual(["Namespace HiddenGroup / Inlet"]);
         const display = {
           showCanvasPoints: useCadUiStore.getState().showCanvasPoints,
           showCanvasDraggableTargets: useCadUiStore.getState().showCanvasDraggableTargets
@@ -3772,12 +3786,12 @@ it.each(["root", "same-file Module Example", "#2596 root reveal", "#2598 externa
         await act(async () => {
           useCadUiStore.setState({ showCanvasPoints: false, showCanvasDraggableTargets: false });
         });
-        expect(await labels("PointOnly", "group")).toBeUndefined();
+        expect(await labels("Pin", "point")).toBeUndefined();
         await act(async () => { useCadUiStore.setState({ showCanvasPoints: true }); });
-        expect(await labels("PointOnly", "group")).toEqual(["Group PointOnly / PinGuide"]);
+        expect(await labels("Pin", "point")).toEqual(["Namespace PointOnly / PinGuide"]);
         await act(async () => { useCadUiStore.setState(display); });
-        const bound = await failure("Coupled", "group");
-        const label = "Group Coupled / CoupledGuide";
+        const bound = await failure("CoupledEdge");
+        const label = "Namespace Coupled / CoupledGuide";
         expect(bound).toMatchObject({ status: "failed", hiddenLayers: [
           expect.objectContaining({ label, control: { kind: "individual", label } })
         ] });
@@ -3786,7 +3800,7 @@ it.each(["root", "same-file Module Example", "#2596 root reveal", "#2598 externa
           `The geometry is hidden by the following layer settings: “${label}”. Turn on “${label}” to reveal it.`
         );
         expect(await labels("Inactive")).toBeUndefined();
-        expect(await labels("Unshown")).toBeUndefined();
+        expect(await labels("Unshown")).toEqual(["Hide"]);
       }
       expect(useCadUiStore.getState().selectedElementIds).toEqual(baseSelection);
       expect(useCadUiStore.getState().canvasViewport).toEqual(beforeFailure);
@@ -3795,7 +3809,7 @@ it.each(["root", "same-file Module Example", "#2596 root reveal", "#2598 externa
         const disclosure = viewport.querySelector<HTMLButtonElement>('button[aria-label="Individual layers for CoupledGuide"]');
         expect(disclosure).not.toBeNull();
         await act(async () => { fireEvent.click(disclosure!); });
-        const control = viewport.querySelector<HTMLInputElement>('input[aria-label="Show layer Group Coupled / CoupledGuide"]');
+        const control = viewport.querySelector<HTMLInputElement>('input[aria-label="Show layer Namespace Coupled / CoupledGuide"]');
         expect(control).not.toBeNull();
         expect(control?.disabled).toBe(false);
         expect(control?.checked).toBe(false);
@@ -3803,14 +3817,13 @@ it.each(["root", "same-file Module Example", "#2596 root reveal", "#2598 externa
         const edits = mocks.applyEdit.mock.calls.length;
         await act(async () => { fireEvent.click(control!); await Promise.all([...pending]); });
         await vi.waitFor(() => expect(control?.checked).toBe(true));
-        expect(await failure("Coupled", "group")).toMatchObject({ status: "resolved" });
+        expect(await failure("CoupledEdge")).toMatchObject({ status: "resolved" });
         expect(doc.getText()).toBe(source);
         expect(doc.version).toBe(version);
         expect(editor.edit).not.toHaveBeenCalled();
         expect(mocks.applyEdit).toHaveBeenCalledTimes(edits);
       }
-      const edited = source.replace(moduleReverseReveal ? "baseLines: [Right, Upper]" : "baseLines: [Right, OverlapSource]", "baseLines: [Right]")
-        .replace("layer Hide(visible: false)", "layer Hide(visible: true)");
+      const edited = source.replace(moduleReverseReveal ? "baseLines: [Right, Upper]" : "baseLines: [Right, OverlapSource]", "baseLines: [Right]");
       await act(async () => {
         doc.setSourceText(edited);
         doc.version += 1;
@@ -3829,6 +3842,8 @@ it.each(["root", "same-file Module Example", "#2596 root reveal", "#2598 externa
       })));
       expect(useCadUiStore.getState().selectedElementIds).toEqual(atVersionTwo.selectedElementIds);
       expect(useCadUiStore.getState().canvasViewport).toEqual(atVersionTwo.canvasViewport);
+      expect(await revealAt(edited.indexOf("line HiddenMirror") + "line ".length)).toMatchObject({ status: "failed", reason: "no-revealable-runtime-target" });
+      await toggleLayer("Hide", true);
       expect(await revealAt(edited.indexOf("line HiddenMirror") + "line ".length)).toMatchObject({ status: "resolved" });
       expect(doc.getText()).toBe(edited);
       expect(editor.edit).not.toHaveBeenCalled();
@@ -3844,21 +3859,8 @@ it.each(["root", "same-file Module Example", "#2596 root reveal", "#2598 externa
           sourceText: edited, sourceRevision: layerDoc.doc.spans.sourceMap.sourceRevision, compiled: layerDoc.doc,
           operation: { targets: [{ kind: "declaration", statementId: id }], visible: true }
         });
-        expect(plan?.sourceText).toBe(edited.replace("SharedRevealGate: boolean = false", "SharedRevealGate: boolean = true"));
-        if (!plan) throw Error("Expected the actual layer planner to edit the shared Boolean");
-        await act(async () => {
-          doc.setSourceText(plan.sourceText);
-          doc.version += 1;
-          emitDocumentChange(doc);
-          await Promise.all([...pending]);
-        });
-        await vi.waitFor(expectCurrentFrame);
-        expect(await revealAt(plan.sourceText.indexOf("group Coupled") + "group ".length)).toMatchObject({
-          status: "failed", reason: "no-revealable-runtime-target"
-        });
-        expect(mocks.showErrorMessage).toHaveBeenLastCalledWith(
-          "No current Canvas geometry can be revealed for this source target."
-        );
+        expect(plan).toBeNull();
+        expect(doc.getText()).toBe(edited);
       }
       expect(errors).toEqual([]);
       return;
@@ -4204,8 +4206,9 @@ it.each(["root", "same-file Module Example", "#2596 root reveal", "#2598 externa
         expect(requests()).toHaveLength(before);
         expect(editor.revealRange).not.toHaveBeenCalled();
       };
+      await toggleLayer("default", false);
       const response = await setSourceAndHoldResponse(
-        hiddenVersion, edited.replace("example {", "layer default(visible: false)\nexample {")
+        hiddenVersion, edited.replace("example {", "// Hold new evaluation while default is hidden\nexample {")
       );
       const pendingHide = canvasFrameTrace(hiddenVersion);
       const reply = pendingHide.replies.find(item => item.id === response.id && item.held);
@@ -4259,6 +4262,7 @@ it.each(["root", "same-file Module Example", "#2596 root reveal", "#2598 externa
       await noOldHit();
       await setSource(edited);
       await vi.waitFor(exactDraw);
+      await toggleLayer("default", true);
       await click(30);
       await expectReveal("Right");
       await click(-30);
