@@ -1,13 +1,14 @@
+import { resolveOutputPreviewReveal } from "../src/output/outputPreviewReveal";
 import { analyzeMultiDocumentModuleSemantics,buildMultiDocumentImportGraph,documentIdFromHost,moduleDeclarationContributor,savedSourceFingerprintFromHost } from "@nuinuicad/nui-language/workspace";
 import { expect,inject,it } from "vitest";
-import { compileDslDocument,createDslSemanticOccurrenceIndex,createModuleRuntimeContext,queryDslReferenceSpellingEdits,queryDslOutputPreviewRevealSourceTarget,isDslOutputPreviewRevealSourceTargetStructurallyAvailable } from "@nuinuicad/nui-language";
+import { compileDslDocument,createDslSemanticOccurrenceIndex,createModuleRuntimeContext,queryDslReferenceSpellingEdits,queryDslOutputPreviewRevealSourceTarget,isDslOutputPreviewRevealSourceTargetStructurallyAvailable,projectDslOutputPreviewRevealRuntimeTarget } from "@nuinuicad/nui-language";
 import { compileFormalOutputFor,isLastGoodDslDocument } from "@nuinuicad/nui-language/document";
 import { evaluatePreparedRust,prepareRustEvaluation } from "../src/geometry/rustEvaluationRunner";
 import { evaluateElementsReferencePayload } from "../src/geometry/evaluationEngine";
 import { RustEvaluationProcess } from "../src/node/rustEvaluationProcess";
 import type { EvaluationPayload } from "../src/geometry/evaluationPayload";
 import { parsePdf } from "./pdfArtifactInspector";
-import { evaluateOutputPlan } from "../src/output/outputCore";
+import { evaluateOutputPlan,rebuildOutputPlanFromResolvedPlacements } from "../src/output/outputCore";
 import { projectOutputPlaces } from "../src/output/outputPlaceProjection";
 import { mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { join } from "node:path";
@@ -441,6 +442,40 @@ it("requires only reached controls of selected inactive occurrences, retaining e
           Promise.resolve(evaluateElementsReferencePayload(elements,options)));
         return {...result,conditionEvaluationTraces:new Map()};
       }})).rejects.toThrow(/Output evaluation failed/);
+    }
+  }finally{rust.dispose();}
+});
+
+it("reveals exactly the generated members of a Group through actual Rust Output Plan provenance",async()=>{
+  const source=[
+    "nui 1","namespace G {","for i in range(min:0,max:1,step:1) {","line A=segment(start:(0,i),end:(10,i))","}","}",
+    "namespace Other {","for i in range(min:0,max:1,step:1) {","line A=segment(start:(20,i),end:(30,i))","}","}",
+    "group Parts=G::*","group OtherParts=Other::*","group All=[Parts,OtherParts]","layout L {","place All(at:(0,0))","place Parts(at:(0,10))","}",
+    "svg S(layout:L,layers:[default],margin:0)"
+  ].join("\n");
+  const compiled=compileDslDocument(source,{namespaceTransition:true});
+  expect(compiled.diagnostics).toEqual([]);
+  if(!isLastGoodDslDocument(compiled))throw Error("invalid Group placement");
+  const sourceTarget=queryDslOutputPreviewRevealSourceTarget({source:{normalizedSource:source,sourceRevision:compiled.spans.sourceMap.sourceRevision},compiled,position:source.indexOf("group Parts")+7});
+  if(sourceTarget.status!=="resolved"||sourceTarget.target.kind!=="geometrySet")throw Error("no Group source target");
+  const projected=projectDslOutputPreviewRevealRuntimeTarget({target:sourceTarget.target,compiled,elements:compiled.document.elements});
+  if(projected.status!=="resolved")throw Error("no Group projection");
+  const binary=inject("rustStdioParityBinaryPath");if(typeof binary!=="string")throw Error("missing Rust stdio");
+  const rust=new RustEvaluationProcess(binary);
+  try{
+    const plan=await evaluateOutputPlan({compiledDocument:compiled,output:compiled.document.svgOutputs[0]!,evaluate:async(elements,options)=>{
+      const prepared=prepareRustEvaluation(elements,options);
+      expect(prepared.rustEligible).toBe(true);
+      return evaluatePreparedRust(prepared,input=>rust.request(input) as Promise<EvaluationPayload>);
+    }});
+    expect(plan.placements.map(p=>p.drawables.length)).toEqual([4,2]);
+    const expected=[...plan.placements[0]!.drawables.slice(0,2),...plan.placements[1]!.drawables];
+    const received=JSON.parse(JSON.stringify(plan)) as typeof plan;
+    for(const current of [plan,received,rebuildOutputPlanFromResolvedPlacements(received,received.placements)]){
+      const reveal=resolveOutputPreviewReveal({target:projected.target,elements:compiled.document.elements,plans:[current],selectedOutputKey:null});
+      expect(reveal).toMatchObject({status:"resolved",highlightedDrawables:expected});
+      expect(current.rustPayload).toEqual(plan.rustPayload);
+      expect(current.rustPayload).not.toHaveProperty("generatedTemplateEntries");
     }
   }finally{rust.dispose();}
 });

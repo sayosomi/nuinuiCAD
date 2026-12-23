@@ -257,6 +257,8 @@ export type OutputPlan = {
   /** True when a valid selector and layout produce no drawable geometry. */
   empty: boolean;
   placements: OutputPlacementPlan[];
+  /** Evaluator-proven source template of each actual generated drawable. Not part of the export payload. */
+  generatedTemplateEntries?: readonly (readonly [ElementId, ElementId])[];
   drawables: OutputDrawable[];
   renderedBounds: OutputBounds;
   bounds: OutputBounds;
@@ -1484,6 +1486,7 @@ const outputLayout = (compiledDocument: LastGoodDslDocument, layoutId: string) =
 };
 
 type ResolvedOutputPlanMetadata = {
+  generatedTemplateEntries?: readonly (readonly [ElementId, ElementId])[];
   labelFont?: LabelFontIdentity | null;
   outputId: string;
   outputName: string;
@@ -1625,6 +1628,7 @@ export const rebuildOutputPlanFromResolvedPlacements = (
     return outputPlanFromResolvedPlacements({
       kind: "svg",
       ...(acceptedPlan.labelFont !== undefined ? { labelFont: acceptedPlan.labelFont } : {}),
+      ...(acceptedPlan.generatedTemplateEntries ? { generatedTemplateEntries: acceptedPlan.generatedTemplateEntries } : {}),
       outputId: acceptedPlan.outputId,
       outputName: acceptedPlan.outputName,
       layoutId: acceptedPlan.layoutId,
@@ -1637,6 +1641,7 @@ export const rebuildOutputPlanFromResolvedPlacements = (
   return outputPlanFromResolvedPlacements({
     kind: "print",
     ...(acceptedPlan.labelFont !== undefined ? { labelFont: acceptedPlan.labelFont } : {}),
+    ...(acceptedPlan.generatedTemplateEntries ? { generatedTemplateEntries: acceptedPlan.generatedTemplateEntries } : {}),
     outputId: acceptedPlan.outputId,
     outputName: acceptedPlan.outputName,
     layoutId: acceptedPlan.layoutId,
@@ -1757,11 +1762,17 @@ export const buildOutputPlan = ({
     membershipFor,
     placementSelections.get(placement.id)!
   ));
+  const generatedDrawableTemplates = new Map(placements.flatMap(placement=>placement.drawables.flatMap(drawable=>{
+    const templateId=generatedTemplateById.get(drawable.elementId);
+    return templateId===undefined?[]:[[drawable.elementId,templateId] as const];
+  })));
+  const generatedMetadata = generatedDrawableTemplates.size ? {generatedTemplateEntries:[...generatedDrawableTemplates]} : {};
   const outputIndex = outputSourceIndex(compiledDocument, output.id);
   if (!("paper" in output)) {
     const marginMm = resolveNumeric({ value: output.margin, occurrence: propertyBindingOccurrenceKey(outputIndex, "margin"), compiledDocument, evaluation });
     return outputPlanFromResolvedPlacements({
       kind: "svg",
+      ...generatedMetadata,
       ...(evaluation.labelPresentation ? { labelFont: evaluation.labelPresentation.face } : {}),
       outputId: output.id,
       outputName: output.name,
@@ -1776,6 +1787,7 @@ export const buildOutputPlan = ({
   const overlapMm = resolveNumeric({ value: output.overlap, occurrence: propertyBindingOccurrenceKey(outputIndex, "overlap"), compiledDocument, evaluation });
   return outputPlanFromResolvedPlacements({
     kind: "print",
+    ...generatedMetadata,
     ...(evaluation.labelPresentation ? { labelFont: evaluation.labelPresentation.face } : {}),
     outputId: output.id,
     outputName: output.name,

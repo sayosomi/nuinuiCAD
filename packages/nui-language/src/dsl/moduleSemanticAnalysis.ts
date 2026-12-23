@@ -319,20 +319,37 @@ export const indexedForGroupTemplateDeclarationsAt = (
     }
     if(!expectedScope)return {declarations:[],hiddenExample:false};
   }
-  const local = [];
-  const outer = [];
+  const visibleScopes = qualified ? [expectedScope!] :
+    scopeChain(sourceNamespace.scopeIndex,sourceNamespace.scopeIndex.scopeOfStatement.get(useIndex)??sourceNamespace.scopeIndex.rootScopeId)
+      .filter(id=>["namespace","group","module","example","root"].includes(sourceNamespace.scopeIndex.scopes.get(id)?.kind??""));
+  // Project completed iteration templates into their exact named owner. The
+  // normal lexical chain determines visibility and nearest-owner shadowing;
+  // a same-spelled template in a sibling namespace must never participate.
+  const byScope = new Map<string, SourceLexicalDeclaration[]>();
   let hiddenExample = false;
   for (const candidate of sourceNamespace.allDeclarations) {
     if (candidate.kind !== "geometry" || candidate.name !== leaf ||
-        (qualified && namedScope(candidate)!==expectedScope) ||
         !isMaterializedForGroupTemplate(statements, candidate.statementIndex) ||
         moduleOwnerIndexOf(statements, candidate.statementIndex) !== moduleOwner) continue;
     const candidateExample = enclosingExampleIndex(statements, candidate.statementIndex);
-    if (candidateExample === exampleOwner) local.push(candidate);
-    else if (candidateExample === undefined) outer.push(candidate);
-    else hiddenExample = true;
+    if (candidateExample !== exampleOwner && candidateExample !== undefined) {
+      hiddenExample = true;
+      continue;
+    }
+    const owner=namedScope(candidate);
+    if(!owner||!visibleScopes.includes(owner))continue;
+    const values=byScope.get(owner)??[];
+    values.push(candidate);
+    byScope.set(owner,values);
   }
-  return { declarations: local.length ? local : outer, hiddenExample };
+  for(const scope of visibleScopes){
+    const declarations=byScope.get(scope);
+    if(declarations?.length)return {declarations,hiddenExample};
+    // An ordinary declaration in a closer scope shadows a completed
+    // expansion with that spelling in an outer scope.
+    if(leaf&&sourceNamespace.declarationsByScopeAndName.get(scope)?.get(leaf)?.some(d=>d.kind!=="style"&&d.kind!=="layer"))break;
+  }
+  return { declarations: [], hiddenExample };
 };
 
 const isDirectModuleChild = (statement: DslStatement, moduleIndex: number) =>

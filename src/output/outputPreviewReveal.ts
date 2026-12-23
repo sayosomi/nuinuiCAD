@@ -62,13 +62,18 @@ const targetDrawablesFor = (
     if (target.layoutId !== plan.layoutId) return null;
     return plan.placements.find((placement) => placement.id === target.placementId)?.drawables ?? null;
   }
+  const generatedTemplateById = new Map(plan.generatedTemplateEntries ?? []);
+  const matches = (ids: ReadonlySet<ElementId>, drawable: OutputDrawable) => {
+    const template = generatedTemplateById.get(drawable.elementId);
+    return ids.has(drawable.elementId) || (template !== undefined && ids.has(template));
+  };
   if (target.kind === "group") {
     const subtreeIds = runtimeElementIdsForGroup(elements, target.runtimeElementIds);
-    const drawables = plan.drawables.filter((drawable) => subtreeIds.has(drawable.elementId));
+    const drawables = plan.drawables.filter((drawable) => matches(subtreeIds,drawable));
     return drawables.length > 0 ? drawables : null;
   }
   const runtimeElementIds = new Set(target.runtimeElementIds);
-  const drawables = plan.drawables.filter((drawable) => runtimeElementIds.has(drawable.elementId));
+  const drawables = plan.drawables.filter((drawable) => matches(runtimeElementIds,drawable));
   return drawables.length > 0 ? drawables : null;
 };
 
