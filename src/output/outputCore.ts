@@ -1,8 +1,10 @@
+import { runtimeTemplateIdsByGeneratedId } from "../model/runtimeOccurrence";
 import { labelReceiptForText, joiningLabelReceipt, type LabelFontIdentity, type LabelPresentation, type LabelTextReceipt } from "../geometry/labelFontPresentation";
 import { resolveTextBackgroundPaint, WHITE_OUTPUT_BACKDROP } from "../model/textBackgroundPaint";
 import type { LastGoodDslDocument } from "@nuinuicad/nui-language/document";
 import {
   DEFAULT_SOURCE_LAYER_ID, geometryValueOccurrenceKey, parseDslAuthoredGeometryOperandReference,
+  runtimeDescendantIds, runtimeAncestors,
   printPaperOptions, propertyBindingOccurrenceKey, resolveSourcePublicLayer, sourcePublicLayerSelectionIdentity
 } from "@nuinuicad/nui-language";
 import { evaluateTypedExpression, type ScalarEvaluationEnvironment } from "../scalars/expressionEvaluator";
@@ -734,22 +736,8 @@ const outputGeometryFor = (
   return [];
 };
 
-const descendants = (elements: readonly CadElement[], groupId: ElementId) => {
-  const byId = new Map(elements.map((element) => [element.id, element]));
-  const result = new Set<ElementId>([groupId]);
-  for (const element of elements) {
-    let parentId = element.parentGroupId;
-    const visited = new Set<ElementId>();
-    while (parentId && visited.add(parentId)) {
-      if (parentId === groupId) {
-        result.add(element.id);
-        break;
-      }
-      parentId = byId.get(parentId)?.parentGroupId;
-    }
-  }
-  return result;
-};
+const descendants = (elements: readonly CadElement[], groupId: ElementId) =>
+  new Set<ElementId>([groupId, ...runtimeDescendantIds(elements, groupId)]);
 
 const outputDrawableElementTypes = new Set<CadElement["type"]>([
   "line", "materializedLine", "copyLine", "symmetricCopyLine", "angleLengthLine", "commonTangentLine",
@@ -906,16 +894,8 @@ const outputSelectionRoots = (
       row.generatedElementId
     ]);
   }
-  const isInsideForGroup = (element: CadElement) => {
-    let parentId = element.parentGroupId;
-    while (parentId) {
-      const parent = elementsById.get(parentId);
-      if (!parent) break;
-      if (parent.type === "forGroup") return true;
-      parentId = parent.parentGroupId;
-    }
-    return false;
-  };
+  const isInsideForGroup = (element: CadElement) =>
+    runtimeAncestors(elementsById, element).some(parent => parent.type === "forGroup");
   for (const placement of layout.placements) {
     const group = elementsById.get(placement.groupId);
     if (!group || (group.type !== "group" && group.type !== "moduleInstance")) {
@@ -1012,7 +992,7 @@ const assertOutputEvaluationErrorsAreScoped = (
   const graph = compiledDocument.typedDependencyGraph;
   if (!graph) throw new OutputPlanError("Output evaluation errors cannot be attributed without the canonical dependency graph.");
   const closure = dependencyClosureFor(dependencyRoots, graph);
-  const generatedRows = new Map((evaluation.forGroupGeneratedRows ?? []).map((row) => [row.generatedElementId, row.templateElementId]));
+  const generatedRows = runtimeTemplateIdsByGeneratedId(evaluation.forGroupGeneratedRows);
   const knownElementIds = new Set(compiledDocument.document.elements.map((element) => element.id));
   const dependencyGraphElementIds = new Set(graph.evaluationOrder);
   for (const error of evaluation.errors) {
@@ -1167,7 +1147,7 @@ const resolvedPlacement = (
         return pointOf(point);
       })();
   const targetIds = descendants(targetElements, placement.groupId);
-  const templateByGeneratedId = new Map((evaluation.forGroupGeneratedRows ?? []).map((row) => [row.generatedElementId, row.templateElementId]));
+  const templateByGeneratedId = runtimeTemplateIdsByGeneratedId(evaluation.forGroupGeneratedRows);
   const sourceElementsById = new Map(targetElements.map((element) => [element.id, element]));
   const drawingOrderById = authoredDrawingOrderById(targetElements, evaluation.forGroupGeneratedRows ?? []);
   const orderedItems: Array<
@@ -1649,7 +1629,7 @@ export const buildOutputPlan = ({
     }
     if (membership) assignmentByElementId.set(elementId, membership);
   }
-  const generatedTemplateById = new Map((evaluation.forGroupGeneratedRows ?? []).map((row) => [row.generatedElementId, row.templateElementId]));
+  const generatedTemplateById = runtimeTemplateIdsByGeneratedId(evaluation.forGroupGeneratedRows);
   const effectiveLayerByElementId = projectEffectiveDrawableLayers({
     elements: compiledDocument.document.elements,
     assignmentByElementId,

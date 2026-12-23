@@ -10,7 +10,7 @@ import type {
   DrawingModifierStroke,
   ElementId
 } from "../types/geometry";
-import { isContainerElementType } from "./containers";
+import { isContainerElementType, runtimeAncestors } from "./containers";
 import type {
   DrawingModifierPropertyWinner,
   EffectiveDrawingModifierResolution
@@ -61,14 +61,11 @@ const modifierOwnersFor = <T extends ActivityElement>(
   byId: ReadonlyMap<ElementId, T>
 ): T[] => {
   const owners: T[] = [element];
-  const visited = new Set<ElementId>([element.id]);
-  let parent = element.parentGroupId ? byId.get(element.parentGroupId) : undefined;
-  while (parent && isContainerElementType(parent.type) && visited.add(parent.id)) {
+  for (const parent of runtimeAncestors(byId, element)) {
+    if (!isContainerElementType(parent.type)) break;
     owners.push(parent);
-    parent = parent.parentGroupId ? byId.get(parent.parentGroupId) : undefined;
   }
-  owners.reverse();
-  return owners;
+  return owners.reverse();
 };
 
 const defaultDrawingModifierProperties: Required<Pick<DrawingModifierStroke, "widthPx" | "style" | "color">> = {

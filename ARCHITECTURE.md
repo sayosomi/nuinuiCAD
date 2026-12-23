@@ -224,6 +224,17 @@ Definition, References, Rename, Completion, source stepping, and related languag
 features reuse these compiler-resolved identities instead of introducing
 host-specific parsers or resolvers.
 
+The workspace declaration-facts query joins the current graph's source-owner
+proof with the canonical lexical scope index. A declaration's scope chain is
+not its materialized runtime ancestry: distinct Module instances can have the
+same qualified declaration and different runtime IDs. Runtime containment
+queries live in Language Core's `model/containers.ts`; Group selection,
+activity/Style inheritance, Layer projection and placement consume those
+structural relationships while retaining their independent policy gates.
+Container membership alone is not a proof that geometry evaluated or is
+visible, nor that it is included in a formal output.
+
+
 ### Typed scalar expressions
 
 Primary:

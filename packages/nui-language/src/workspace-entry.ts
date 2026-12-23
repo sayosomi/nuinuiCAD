@@ -34,3 +34,5 @@ export { queryAuthoredSourceOperationOwner, type AuthoredSourceOperationOwner, t
 export * from "./document/sourceOperationIdentifier";
 export * from "./document/sourceOperationTypedSite";
 export * from "./document/sourceOperationReceipt";
+
+export { querySourceDeclarationFacts, queryRuntimeDeclarationFacts, type SourceDeclarationFacts, type SourceDeclarationFactsResult } from "./document/sourceDeclarationFacts";

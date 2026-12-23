@@ -5,7 +5,7 @@ import type {
   ForGroupElement,
   GroupElement
 } from "../types/geometry";
-import { isContainerElement } from "./containers";
+import { isContainerElement, runtimeAncestors, runtimeChildIds, runtimeDescendantIds } from "./containers";
 export { isContainerElement } from "./containers";
 export type { ContainerElement } from "./containers";
 import {
@@ -96,17 +96,7 @@ export const forGroupAncestorIds = (
   elementsById: Map<ElementId, CadElement>,
   element: CadElement
 ): Set<ElementId> => {
-  const ancestors = new Set<ElementId>();
-  const visited = new Set<ElementId>();
-  let parentId = element.parentGroupId;
-  while (parentId && !visited.has(parentId)) {
-    visited.add(parentId);
-    const parent = elementsById.get(parentId);
-    if (!parent) break;
-    if (isForGroupElement(parent)) ancestors.add(parent.id);
-    parentId = parent.parentGroupId;
-  }
-  return ancestors;
+  return new Set(runtimeAncestors(elementsById, element).filter(isForGroupElement).map(ancestor => ancestor.id));
 };
 
 export type ElementGroupState = {
@@ -184,33 +174,13 @@ export const groupStateByElementId = (elements: CadElement[], groupFoldById?: Gr
   return cache;
 };
 
-export const childIdsByGroupId = (elements: CadElement[]) => {
-  const children = new Map<ElementId, ElementId[]>();
-  for (const element of elements) {
-    if (!element.parentGroupId) continue;
-    children.set(element.parentGroupId, [
-      ...(children.get(element.parentGroupId) ?? []),
-      element.id
-    ]);
-  }
-  return children;
-};
+export const childIdsByGroupId = (elements: CadElement[]) => runtimeChildIds(elements);
 
 export const descendantIdsForGroup = (
   elements: CadElement[],
   groupId: ElementId
 ): ElementId[] => {
-  const children = childIdsByGroupId(elements);
-  const descendants: ElementId[] = [];
-  const visit = (id: ElementId) => {
-    for (const childId of children.get(id) ?? []) {
-      descendants.push(childId);
-      visit(childId);
-    }
-  };
-  visit(groupId);
-  const order = new Map(elements.map((element, index) => [element.id, index]));
-  return descendants.sort((a, b) => (order.get(a) ?? 0) - (order.get(b) ?? 0));
+  return runtimeDescendantIds(elements, groupId);
 };
 
 export const subtreeIdsForElement = (elements: CadElement[], elementId: ElementId) => {

@@ -1,6 +1,7 @@
 import { classifyDslAuthoredStatementCaret, dslAuthoredStatementOwnsCaret } from "./dslCaretTarget";
 import { safePhysicalSegments, sourceAndCompiledMatch, sourceOwnerByRuntimeElementId, sourceOwnerForRuntimeElementId, type SourceOwner } from "./sourceOwnership";
 import { readDslReferencePathSegments } from "./dslReferenceTokens";
+import { queryRuntimeDeclarationFacts } from "../document/sourceDeclarationFacts";
 import type { CompiledDslDocument } from "./dslDocument";
 import type { DslPhysicalSpan, SourceSnapshot } from "./logicalStatementSourceMap";
 import type { ElementId } from "../types/geometry";
@@ -198,6 +199,19 @@ export const queryDslCanvasSourceDefinitionQualified = ({
       : targetDocument.sourceIdentity.kind !== "dependency-saved" ||
         targetDocument.sourceIdentity.savedSourceFingerprint !== targetSource.savedSourceFingerprint)
   )) return null;
+  // Named lexical declarations with a graph owner use the shared exact
+  // declaration facts. Anonymous/structural statements still navigate to
+  // their keyword or projected range; imported body redirection was handled
+  // above and retains its distinct caller contract.
+  const lexical = targetDocument?.sourceLexicalNamespace ?? compiled.sourceLexicalNamespace;
+  if (targetStatement.name && lexical?.allDeclarations.some(declaration =>
+    declaration.statementIndex === owner.sourceStatementIndex &&
+    declaration.statementId === owner.sourceStatementId && declaration.kind !== "carry")) {
+    const declaration = queryRuntimeDeclarationFacts(compiled, runtimeElementId);
+    if (declaration.status !== "ready") return null;
+    const { owner: authored } = declaration.facts;
+    return { source: authored.source, sourceStatementIndex: authored.statementIndex, range: authored.range };
+  }
   const targetSourceSnapshot: MultiDocumentSourceSnapshot = targetDocument?.source ?? {
     kind: "root-current",
     documentId: rootDocumentId,
