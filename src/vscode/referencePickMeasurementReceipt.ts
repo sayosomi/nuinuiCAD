@@ -2,7 +2,7 @@ import { runtimeGeometryStagePublication } from "../geometry/runtimeGeometryStag
 import { sameConstructionPublication } from "../geometry/runtimeArithmeticPublication";
 import { affectedRuntimeFromSeeds, retainedAffectedRuntimeMatches, ownedRuntimeValueSeeds, generatedOccurrenceTemplateIndex, runtimeBindingPublicationPlan, checkedScalarPublication } from "./referencePickRuntimeRetention";
 import {
-  atan2Degrees360, bindingIdForStableStatementId, moduleScalarBindingIdFor,
+  bindingIdForStableStatementId, moduleScalarBindingIdFor,
   moduleScalarDeclarationVersionIdFor, wholeMeasurementCheckedSourceFor, wholeMeasurementSourceOwnerFor, measurementCheckedSourceFor,measurementSourceOwnersFor,propertyBindingOccurrenceKey, sourceOwnerForRuntimeElementId,
   type CompiledDslDocument, type DslReferencePickTarget,
   type ScalarExpressionResolvedGeometryTarget, type WholeMeasurementSourceOwner, type ScalarEvaluation,type TypedScalarExpression,
@@ -30,7 +30,8 @@ type OperandReceipt = {
   documentId: string;
   sourceStatementId: string;
   runtimeTarget: DrawableTarget;
-  expectedInterface: "point" | "path";
+  expectedInterface: "point" | "line" | "path";
+  endpointKey?:"start"|"end";
 };
 type MeasurementTupleOccurrence = {
   sourceInstancePath: readonly string[];
@@ -79,36 +80,47 @@ const measurementOperandValueResolver = (prepared: PreparedRustEvaluation,evalua
     if (!evaluation.effectiveEnabledElementIds?.has(target.statementId)) return null;
     const value = resolveDocumentGeometryTarget(runtime,target,sourceOrder);
     if (!value || value.kind==="unavailable" ||
-        (operand.expectedInterface==="point" ? value.kind!=="point" : value.kind==="point"))return null;
+        (operand.expectedInterface==="point" ? value.kind!=="point" : operand.expectedInterface==="line" ? value.kind!=="line" : value.kind==="point"))return null;
     return value as ComputedGeometry | ComputedGeometryValue;
   };
 };
 
-const checkedValue = (
+const checkedValueFromResolved = (
   source: WholeMeasurementSourceOwner,
   operands: readonly OperandReceipt[],
-  prepared: PreparedRustEvaluation,
-  evaluation: EvaluationResult,
-  sourceOrder: number
+  resolve: (operand:OperandReceipt)=>ComputedGeometry|ComputedGeometryValue|null
 ): number | null => {
-  const resolve = measurementOperandValueResolver(prepared,evaluation);
-  const values = new Map<number, ComputedGeometry | ComputedGeometryValue>();
-  for (const operand of operands) {
-    const value = resolve(operand,sourceOrder);
-    if (!value) return null;
-    values.set(operand.ordinal,value);
+  const ordered=[...operands].sort((a,b)=>a.ordinal-b.ordinal);
+  if (ordered.length!==source.slots.length||ordered.some((operand,index)=>operand.ordinal!==index)) return null;
+  const values=new Map<ScalarExpressionResolvedGeometryTarget, ComputedGeometry | ComputedGeometryValue>();
+  const args=[];
+  for(const operand of ordered){
+    const value=resolve(operand);
+    if(!value)return null;
+    // The candidate receipt identifies the drawable and accessor separately;
+    // the typed expression consumes the selected endpoint as a point.
+    const target=operand.endpointKey?{...operand.runtimeTarget,geometryType:"path" as const}:
+      operand.expectedInterface==="point"&&operand.runtimeTarget.pointKey!==undefined
+        ? {...operand.runtimeTarget,geometryType:"point" as const}:operand.runtimeTarget;
+    values.set(target,value);
+    args.push(operand.endpointKey?{kind:"geometryEndpoint" as const,endpointKey:operand.endpointKey,target}:
+      {kind:"geometryReference" as const,expectedGeometryType:operand.expectedInterface,target});
   }
-  const first = values.get(source.builtin === "pathDistance" ? 1 : 0);
-  const second = values.get(source.builtin === "pathDistance" ? 2 : 1);
-  if (first?.kind !== "point" || second?.kind !== "point") return null;
-  if (source.builtin === "pathDistance") {
-    const path = values.get(0);
-    const result = path && pathDistance(path, first, second);
-    return result?.ok && Number.isFinite(result.distance) ? result.distance : null;
-  }
-  const result = source.builtin === "angle" ? atan2Degrees360(second.y-first.y, second.x-first.x)
-    : Math.hypot(second.x-first.x, second.y-first.y);
-  return Number.isFinite(result) ? result : null;
+  // The actual scalar evaluator is the authority for every registered plain
+  // geometry builtin: no separate Pick arithmetic or syntax-specific formula.
+  const span={start:0,end:0};
+  const actual=evaluateTypedExpression({
+    kind:"call",name:source.builtin,target:{kind:"builtin",name:source.builtin},span,nameSpan:span,type:{kind:"number"},
+    args
+  },{lookupBinding:()=>({status:"error",type:{kind:"number"},issueCode:"missing-measurement-binding"}),
+    lookupGeometryTarget:target=>values.get(target)});
+  return actual.status==="ok"&&actual.value.kind==="number"&&Number.isFinite(actual.value.value)?actual.value.value:null;
+};
+
+const checkedValue=(source:WholeMeasurementSourceOwner,operands:readonly OperandReceipt[],
+  prepared:PreparedRustEvaluation,evaluation:EvaluationResult,sourceOrder:number)=>{
+  const resolve=measurementOperandValueResolver(prepared,evaluation);
+  return checkedValueFromResolved(source,operands,operand=>resolve(operand,sourceOrder));
 };
 
 type CheckedMeasurementSource=NonNullable<ReturnType<typeof measurementCheckedSourceFor>>;
@@ -126,13 +138,16 @@ const measurementOperandsForLoweredCall=(
   for (const slot of source.slots) {
       const arg = args.get(slot.ordinal);
       const authored = arg?.reference.target;
-      const expectedInterface = slot.target.expectedGeometryInterface;
-      const actual = record(lowered[slot.ordinal]);
-      const runtimeTarget = checkedRuntimeTarget(actual?.target);
-      if (authored?.kind !== "sourceGeometry" || (expectedInterface !== "path" && expectedInterface !== "point") ||
-          actual?.kind !== "geometryReference" || actual.expectedGeometryType !== expectedInterface ||
-          !runtimeTarget || !samePath(authored.stagePath, runtimeTarget.stagePath) ||
-          authored.pointKey !== runtimeTarget.pointKey || !prepared.input.elements.some(element => element.id === runtimeTarget.statementId)) return null;
+      const endpoint=slot.target.role==="endpoint";
+      const expectedInterface=endpoint?"path":slot.target.expectedGeometryInterface;
+      const actual=record(lowered[slot.ordinal]);
+      const runtimeTarget=checkedRuntimeTarget(actual?.target);
+      const endpointKey=endpoint?arg?.endpointKey:undefined;
+      if(authored?.kind!=="sourceGeometry"||(expectedInterface!=="path"&&expectedInterface!=="point"&&expectedInterface!=="line")||
+        (endpoint?actual?.kind!=="geometryEndpoint"||!endpointKey||actual.endpointKey!==endpointKey:
+          actual?.kind!=="geometryReference"||actual.expectedGeometryType!==expectedInterface)||
+        !runtimeTarget||endpoint&&runtimeTarget.pointKey!==undefined||!samePath(authored.stagePath,runtimeTarget.stagePath)||
+        authored.pointKey!==runtimeTarget.pointKey||!prepared.input.elements.some(element=>element.id===runtimeTarget.statementId))return null;
       if (definition) {
         const origin = origins?.get(runtimeTarget.statementId);
         if (origin?.kind !== "moduleBody" || origin.sourceIdentity?.documentId !== documentId ||
@@ -141,7 +156,7 @@ const measurementOperandsForLoweredCall=(
             !samePath(origin.instancePath, occurrence.sourceInstancePath) || !samePath(origin.runtimeInstancePath, occurrence.runtimeInstancePath)) return null;
       } else if (compiled.sourceElementsByStatementIndex.get(authored.statementIndex)?.id !== runtimeTarget.statementId ||
           origins?.has(runtimeTarget.statementId)) return null;
-      operands.push({ ordinal: slot.ordinal, documentId, sourceStatementId: authored.statementId, runtimeTarget, expectedInterface });
+      operands.push({ ordinal: slot.ordinal, documentId, sourceStatementId: authored.statementId, runtimeTarget, expectedInterface, ...(endpointKey?{endpointKey}:{}) });
     }
   return operands;
 };
@@ -498,8 +513,11 @@ const measurementCandidateRows = <T extends RuntimeMeasurementTuple>(
     for (const option of candidate.options) {
       if ((slot.target.expectedGeometryInterface === "point" ? option.kind !== "point" : option.kind !== "geometry") ||
           option.reference.occurrenceIndex !== undefined) continue;
-      const expectedInterface = slot.target.expectedGeometryInterface;
-      if (expectedInterface !== "point" && expectedInterface !== "path") continue;
+      const endpoint=slot.target.role==="endpoint";
+      const endpointKey=endpoint&&(option.reference.pointKey==="start"||option.reference.pointKey==="end")?option.reference.pointKey:undefined;
+      if(endpoint&&!endpointKey)continue;
+      const expectedInterface=endpoint?"path":slot.target.expectedGeometryInterface;
+      if(expectedInterface!=="point"&&expectedInterface!=="path"&&expectedInterface!=="line")continue;
       const identity = referencePickSourceIdentityAtTarget(compiled, target, option.reference);
       if (identity?.declarationStatementId !== sourceId || identity.moduleInstanceStatementIds.length ||
           (identity.declarationDocumentId !== undefined && identity.declarationDocumentId !== receipt.documentId)) continue;
@@ -508,8 +526,9 @@ const measurementCandidateRows = <T extends RuntimeMeasurementTuple>(
       const operand: OperandReceipt = { ordinal: slot.ordinal, documentId: receipt.documentId, sourceStatementId: sourceId,
         runtimeTarget: { statementId: candidate.elementId, statementIndex: sourceIndex, geometryType:
           candidate.actualGeometryInterface === "point" ? "point" : "line", stagePath,
-          ...(option.reference.pointKey === undefined ? {} : { pointKey: option.reference.pointKey }) }, expectedInterface };
+          ...(endpointKey||option.reference.pointKey === undefined ? {} : { pointKey: option.reference.pointKey }) }, expectedInterface, ...(endpointKey?{endpointKey}:{}) };
       const value=resolve(operand,occurrence[0]!.sourceOrder);
+      const pickedPoint=endpointKey?resolve({...operand,expectedInterface:"point",runtimeTarget:{...operand.runtimeTarget,pointKey:endpointKey}},occurrence[0]!.sourceOrder):value;
       const bodyTarget:DrawableTarget={statementId:operand.runtimeTarget.statementId,statementIndex:operand.runtimeTarget.statementIndex,
         geometryType:operand.runtimeTarget.geometryType,stagePath:operand.runtimeTarget.stagePath};
       const body=resolve({...operand,runtimeTarget:bodyTarget,expectedInterface:
@@ -517,7 +536,7 @@ const measurementCandidateRows = <T extends RuntimeMeasurementTuple>(
       // The actual evaluated frame must also be the one presented by the
       // existing candidate generator, not a similarly shaped final stage.
       if(!value || body!==candidate.geometry || (option.kind==="point" &&
-        (value.kind!=="point" || value.x!==option.point.x || value.y!==option.point.y)))continue;
+        (pickedPoint?.kind!=="point" || pickedPoint.x!==option.point.x || pickedPoint.y!==option.point.y)))continue;
       const rows = byReference.get(key) ?? [];
       rows.push({ candidateId: candidate.elementId, operand, occurrence: occurrence[0]!, replacement });
       byReference.set(key, rows);
@@ -568,14 +587,14 @@ const sameMeasurementSourceReplacement=(
     !before.source.slots.every(slot=>{
       const next=after.source.slots.find(candidate=>candidate.ordinal===slot.ordinal);
       return next?.source===(slot.ordinal===proposal.ordinal?proposal.replacement:slot.source) &&
-        next.target.expectedGeometryInterface===slot.target.expectedGeometryInterface;
+        next.target.expectedGeometryInterface===slot.target.expectedGeometryInterface&&next.target.role===slot.target.role;
     }));
 
 const sameOperandReceipts=(expected:readonly OperandReceipt[],actual:readonly OperandReceipt[])=>expected.length===actual.length&&
   expected.every(operand=>{
     const next=actual.find(candidate=>candidate.ordinal===operand.ordinal);
     return next?.documentId===operand.documentId&&next.sourceStatementId===operand.sourceStatementId&&
-      next.expectedInterface===operand.expectedInterface&&next.runtimeTarget.statementId===operand.runtimeTarget.statementId&&
+      next.expectedInterface===operand.expectedInterface&&next.endpointKey===operand.endpointKey&&next.runtimeTarget.statementId===operand.runtimeTarget.statementId&&
       next.runtimeTarget.pointKey===operand.runtimeTarget.pointKey&&samePath(next.runtimeTarget.stagePath,operand.runtimeTarget.stagePath);
   });
 
@@ -733,8 +752,8 @@ const measurementDraftRuntimeTupleFor = (
          !prepared.input.elements.some(element=>element.id===runtimeId))return null;
       const operand:OperandReceipt={ordinal:fixed.ordinal,documentId:proof.documentId,sourceStatementId:fixed.sourceStatementId,
         runtimeTarget:{statementId:runtimeId,statementIndex:authoredIndex,geometryType:
-          fixed.geometryInterface==="point"&&!fixed.pointKey?"point":"line",stagePath:fixed.stagePath,
-          ...(fixed.pointKey?{pointKey:fixed.pointKey}:{})},expectedInterface:fixed.geometryInterface};
+          fixed.geometryInterface==="point"&&!fixed.pointKey&&!fixed.endpointKey?"point":"line",stagePath:fixed.stagePath,
+          ...(fixed.pointKey?{pointKey:fixed.pointKey}:{})},expectedInterface:fixed.endpointKey?"path":fixed.geometryInterface,...(fixed.endpointKey?{endpointKey:fixed.endpointKey}:{})};
       if(!resolve(operand,index))return null;
       operands.push(operand);
     }
@@ -834,10 +853,6 @@ export const measurementDraftReplacementProposals = <T extends RuntimeMeasuremen
     if(!valueByOperand.has(operand))valueByOperand.set(operand,resolve(operand,sourceOrder));
     return valueByOperand.get(operand)??null;
   };
-  const available=(choice:Choice,point:boolean)=>receipt.occurrences.every(o=>{
-    const value=valueFor(choice.get(measurementOccurrenceKey(o)),o.sourceOrder);
-    return !!value && (point?value.kind==="point":value.kind!=="point");
-  });
   const membership=new Map<Choice,Map<Choice,boolean>>();
   const onPath=(path:Choice,point:Choice)=>{
     const byPoint=membership.get(path)??new Map<Choice,boolean>();
@@ -855,7 +870,22 @@ export const measurementDraftReplacementProposals = <T extends RuntimeMeasuremen
     const feasible=receipt.source.builtin==="pathDistance"
       ? choicesFor(0,selectedChoice).some(path=>choicesFor(1,selectedChoice).some(point=>onPath(path,point)) &&
           choicesFor(2,selectedChoice).some(point=>onPath(path,point)))
-      : choicesFor(0,selectedChoice).some(point=>available(point,true)) && choicesFor(1,selectedChoice).some(point=>available(point,true));
+      : (() => {
+        const ordered=[...receipt.source.slots].sort((a,b)=>a.ordinal-b.ordinal);
+        const tuple:Choice[]=[];
+        const search=(index:number):boolean=>{
+          if(index===ordered.length)return receipt.occurrences.every(occurrence=>{
+            const key=measurementOccurrenceKey(occurrence);
+            const entries=tuple.map(choice=>choice.get(key));
+            return entries.every((entry):entry is OperandReceipt=>!!entry)&&
+              checkedValueFromResolved(receipt.source,entries,operand=>valueFor(operand,occurrence.sourceOrder))!==null;
+          });
+          return choicesFor(ordered[index]!.ordinal,selectedChoice).some(choice=>{
+            tuple[index]=choice;return search(index+1);
+          });
+        };
+        return search(0);
+      })();
     if(!feasible)continue;
     const occurrences=receipt.occurrences.map(occurrence=>({...occurrence,operands:[
       ...occurrence.operands.filter(operand=>operand.ordinal!==selected.ordinal),selectedChoice.get(measurementOccurrenceKey(occurrence))!

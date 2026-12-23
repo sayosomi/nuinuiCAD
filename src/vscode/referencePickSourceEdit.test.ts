@@ -224,7 +224,8 @@ describe("planVscodeReferencePickSourceEdit", () => {
     const { compiled, position, proof } = fixture(source, "[A#end, B#start]", 1, true);
     const references = [{ base: "B", pointKey: "start" }, { base: "A", pointKey: "end" }];
     const input = { source: { normalizedSource: source, sourceRevision: REVISION }, compiled,
-      normalizedSourceOffset: position, targetProof: proof, references, allowedCandidateReferences: references };
+      normalizedSourceOffset: position, targetProof: proof, references, allowedCandidateReferences: references, requiresGraphDraftValidation:true };
+    expect(planVscodeReferencePickSourceEdit({...input,requiresGraphDraftValidation:false})).toBeNull();
     const plan = planVscodeReferencePickSourceEdit(input)!;
     expect(source.slice(plan.range.from, plan.range.to)).toBe("[A#end, B#start]");
     expect(plan.replacement).toBe("[B#start, A#end]");
@@ -550,7 +551,7 @@ it.each([
   const references = transformation ? [{ base: "Other", pointKey: "start" }] : [member, { base: "Other" }];
   expect(referencePickSeedReferences(proof, true)).toEqual(old);
   const plan = planVscodeReferencePickSourceEdit({ source, compiled, targetProof: proof,
-    normalizedSourceOffset: offset, references, allowedCandidateReferences: [...old, ...references] });
+    normalizedSourceOffset: offset, references, allowedCandidateReferences: [...old, ...references], ...(transformation?{requiresGraphDraftValidation:true}:{}) });
   expect(plan?.replacement).toBe(replacement);
   const patched = text.slice(0, plan!.range.from) + plan!.replacement + text.slice(plan!.range.to);
   expect(compileAuthored(patched).diagnostics).toEqual([]);
@@ -659,7 +660,7 @@ it.each(["root", "module"] as const)("#2609 changes only the selected multiline 
   const chosen = candidates.find(x => x.base.split("::").at(-1) === "C" && x.pointKey === "end");
   expect(chosen).toBeDefined();
   const plan = planVscodeReferencePickSourceEdit({ source: snapshot, compiled, normalizedSourceOffset: position,
-    targetProof: proof, references: [chosen!], allowedCandidateReferences: candidates });
+    targetProof: proof, references: [chosen!], allowedCandidateReferences: candidates, ...(mode==="root"?{requiresGraphDraftValidation:true}:{}) });
   expect(plan?.range).toEqual({ from: source.indexOf(first), to: source.indexOf(first) + first.length });
   const rewritten = source.slice(0, plan!.range.from) + plan!.replacement + source.slice(plan!.range.to);
   expect(rewritten).toBe(source.replace(first, chosen!.base + "#end"));

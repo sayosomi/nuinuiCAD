@@ -114,6 +114,28 @@ const unobservedTerminalLine = (compiled: LastGoodDslDocument, id: string): bool
   return !graph.edges.some((edge) => aggregates.has(edge.to.id));
 };
 
+/** Select the independent literal-line witness by publication shape,
+ * before applying its stronger observer/ownership checks. A failed literal
+ * witness must never fall through to replaying the original graph. */
+export const lineMetricWitnessFamily = (reference: EvaluationResult, native: EvaluationResult): boolean => {
+  let changed = false;
+  const compare = (left: ComputedGeometry, right: ComputedGeometry) => {
+    if (equalFinite(left, right)) return true;
+    if (left.kind !== "line" || right.kind !== "line" || !equalFinite(structural(left), structural(right))) return false;
+    changed = true;
+    return true;
+  };
+  const maps = (a: EvaluationResult["computedGeometry"] | undefined, b: EvaluationResult["computedGeometry"] | undefined) =>
+    a && b ? a.size === b.size && [...a].every(([id, row]) => b.has(id) && compare(row, b.get(id)!)) : a === b;
+  const a = reference.instanceBaseGeometry, b = native.instanceBaseGeometry;
+  return maps(reference.computedGeometry, native.computedGeometry) &&
+    maps(reference.preMutationGeometry, native.preMutationGeometry) &&
+    (a && b ? a.size === b.size && [...a].every(([id, rows]) => {
+      const other = b.get(id);
+      return !!other && rows.length === other.length && rows.every((row, index) => compare(row, other[index]!));
+    }) : a === b) && changed;
+};
+
 type Discrepancy = { reference: ComputedLine; native: ComputedLine };
 const scanDiscrepancies = (
   compiled: LastGoodDslDocument,

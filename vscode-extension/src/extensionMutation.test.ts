@@ -1944,12 +1944,12 @@ describe("#2570 S2b2 registered mutation contract", () => {
       ...probes("Post"),
       "}", "}", ...(mode === "module" ? ["}", "example {", "instance Demo = Draft()", "}"] : [])
     ].join("\n");
-    await setupNative(source, "concrete-edge", old, async ({ run, replies, proof, doc, host, emit, patches, rust }) => {
+    await setupNative(source, "concrete-edge", old, async ({ run, replies, proof, doc, host, emit, patches, rust, pickListenerCount, waitForPickRetirement }) => {
       const start = async (previousRequest?: number) => {
         await run();
         const request = await vi.waitFor(() => {
           const next = replies().findLast(item => item.type === "referencePickStartRequest");
-          if (!next || next.mode !== "target-bound" || next.requestId === previousRequest) throw new Error("Expected a current endpoint Pick frame: " +
+          if (!next || next.mode !== "target-bound" || next.requestId === previousRequest || next.graphSnapshot?.result.status !== "started") throw new Error("Expected a current endpoint Pick frame: " +
             JSON.stringify({ mode: next?.mode, targetProof: next?.targetProof, warnings: mocks.showWarningMessage.mock.calls }));
           return next;
         });
@@ -1965,7 +1965,10 @@ describe("#2570 S2b2 registered mutation contract", () => {
         }).result;
         if (started.status !== "started") throw new Error("Concrete Edge Canvas session: " + started.status);
         checkEvaluatedEndpoints(before, beforeEvaluation, false);
-        return started;
+        const actual=request.graphSnapshot!.result;
+        expect(actual.status).toBe("started");
+        expect(actual.candidateReferences).toEqual(started.candidateReferences);
+        return actual;
       };
       const checkEvaluatedEndpoints = (
         compiled: NonNullable<Awaited<ReturnType<typeof host.languageSemanticSnapshotFor>>>["compiled"],
@@ -1988,9 +1991,10 @@ describe("#2570 S2b2 registered mutation contract", () => {
           }
         }
       };
+      const idle=pickListenerCount();
       const canceled = await start();
       await emit(canceled);
-      await emit({ ...canceled, status: "canceled" });
+      const canceledRetired=waitForPickRetirement(idle);await emit({ ...canceled, status: "canceled" });await canceledRetired;
       const canceledCandidate = canceled.candidateReferences.find(ref =>
         ref.base.split("::").at(-1) === replacement && ref.pointKey === endpoint);
       expect(canceledCandidate).toBeDefined();
@@ -2002,8 +2006,8 @@ describe("#2570 S2b2 registered mutation contract", () => {
       const selected = started.candidateReferences.find(ref => ref.base.split("::").at(-1) === replacement && ref.pointKey === endpoint);
       expect(selected).toBeDefined();
       await emit(started);
-      await emit({ ...started, status: "confirmed", resultKind: "geometry", references: [selected] });
-      await vi.waitFor(() => expect(patches).toEqual([{ ...proof, text: selected!.base + "#" + endpoint }]));
+      const retired=waitForPickRetirement(idle);await emit({ ...started, status: "confirmed", resultKind: "geometry", references: [selected] });
+      await retired;expect(patches).toEqual([{ ...proof, text: selected!.base + "#" + endpoint }]);
       expect(doc.getText()).toBe(source.replace(old, selected!.base + "#" + endpoint));
       const compiled = await vi.waitFor(async () => {
         const value = (await host.languageSemanticSnapshotFor(doc as unknown as vscode.TextDocument))?.compiled;

@@ -9,7 +9,7 @@ import { generatedReferenceRoleDescriptorsFor } from "./dslGeneratedReferenceSou
 import { generatedDeclarationKinds } from "./dslExtractDeclarationSchema";
 import { compileDslDocument } from "./dslDocument";
 import { parseDslSnapshot } from "./dslParser";
-import { scalarGeometryCallOperandSlot, scanMeasurementGeometryOperands, geometryMeasurementSourcesInStatement } from "./dslScalarGeometryCall";
+import { scalarGeometryCallOperandSlot, scanMeasurementGeometryOperands, geometryMeasurementSourcesInStatement, scanWholeGeometryMeasurement } from "./dslScalarGeometryCall";
 import { parseScalarExpression } from "../scalars/expressionParser";
 import { exactPhysicalSpan } from "./dslDiagnosticSpan";
 import { queryDslReferencePickTarget, wholeMeasurementSourceOwnerFor } from "./dslReferencePickQuery";
@@ -19,8 +19,8 @@ type InventoryRole = {
   role: DslGeometryReferenceRole | null;
   structure: string | null;
 };
-type Disposition = "ordinary-static-construction-proof" | "structured-shared-source" | "stage-existing-proof" | "generated-head-shared-proof" |
-  "builtin-existing-proof" | "builtin-static-measurement" | "builtin-endpoint-selector" | "non-geometry-identity";
+type Disposition = "ordinary-static-construction-proof" | "structured-shared-source" | "stage-shared-source-and-receipt" | "generated-head-shared-proof" |
+  "builtin-static-measurement" | "non-geometry-identity";
 
 type LedgerRow = InventoryRole & { disposition: Disposition; reason: string };
 
@@ -41,10 +41,9 @@ const rows = (
 
 const ordinary = "Single construction roles share typed/physical source ownership and native before/after publication proof for occupied arguments, markers and occupied arguments of the same withheld construction in static file/Group/Example/Module scope, including saved imports, unrelated materialized instances and the complete current Module occurrence roster, including nested static Example call paths and formal occurrences; occupied ordinary and numeric slots admit related and unrelated static transformation recipes using the same exact affected stage closure; stable conditional/iteration control uses independently checked generated occurrence schedules. Single- and multiple-marker completion, including independent ordinary construction owners and mixed structured members/Text property receivers, use exact retained/released publications. Candidates in shared Example calls must have exact visible occurrences. Existing optional anchors must be present; mutation inputs derive from canonical consumer policy and their old/new dependency closure. Static direct recipe headers make their target roster an atomic withheld closure, with canonical stage identities, exact release and retained readers (single/multiple target, independent marker order). Occupied and marker edits under stable condition/iteration schedules use exact generated template ownership, independent native frame, retained occurrence roster and source proof; changes to iteration/branch schedule, dynamic Module call sites, zero-iteration withheld templates, dynamic recipe omission, composite/mixed measurement drafts and remaining dynamic Text scopes still require separate proof.";
 const structured = "Array members share typed source spans, ordinal and exact marker checks with completed spelling. File and direct Example Module holes check native retention and release across materialized calls, including mirror previews. Completed file/static Group/Example/direct same-file Module whole lists and individual knot leaves now use the same native edit proof, with exact affected and retained publications across all materialized calls. Nested static Module calls use the same exact authored path intersection and publication proof. Stable control is verified for ordinary construction slots. Cross-kernel arithmetic discrepancies require a separately recompiled exact native frame, with exact retained publication; dynamic structured member releases and non-graph scopes require separate proof.";
-const stage = "Transformation header and named argument roles derive from the same mutation/construction registry and ParameterDefinition as ordinary source slots. Edge/Extend/Move/MirrorMove draft leaves and the previously proved occupied Module point use the same compiler-owned physical slot and statement identity; completed whole header activation and native draft guards remain unchanged. Completed static import-free root and saved or import-free file/static Group/Example/Module named Move/MirrorMove/Extend operands use the same source leaf and actual recipe/plan, native prewrite full publication proof where independent reference/native arithmetic is exact. A non-exact derived terminal line measurement may be independently re-evaluated from exact reference endpoints using a canonical isolated native witness (no numeric observer, exact native result and retained publication); all other non-exact arithmetic still requires separate proof. The multi-instance/nested static named-stage recipe proof compares every actual plan, operand, candidate and publication, including formal calls. Reverse has a completed header role only; external operand identity, re-Pick of multiple-target headers, dynamic stage controls and generated collections require separate proof; static multi-target recipe release from ordinary construction markers uses the common withheld closure.";
+const stage = "Transformation header and named argument roles derive from the same mutation/construction registry and ParameterDefinition as ordinary source slots. Draft and occupied operands share canonical physical slot and statement identity. Completed static file/Group/Example/same-file Module headers, including Edge/Extend endpoint leaves, Move/MirrorMove multi-target addition/removal and Reverse, use the common occupied Source edit and native retained/affected publication receipt. Every actual recipe, operand, dependency plan, related stage roster and unrelated retained row is checked before writing. Direct root public Module endpoints use the compiler’s shared public owner resolution and exact native stage proof, including re-Pick. Completed named Move/MirrorMove/Extend operands admit computed independent points and curve/path targets through the shared native frame receipt across saved and import-free occurrences. Exact literal-line measurement witnesses remain mandatory when the discrepancy is only derived line metrics: rejection for observed metrics, inconsistent captures and forged witnesses cannot fall through to a graph replay. Nested public/dynamic target operands, indexed/collection stage headers and dynamic recipe schedules remain proof-limited; static multi-target release from ordinary construction markers uses the common withheld closure.";
 const generatedHead = "Extract and transformCopy use the authored head's typed physical leaf in empty, marker and occupied state; generated member IDs are separately proved by head, ordinal and name. Static file/Example/Module admission uses the exact parser head and member ordinal roster, including nested calls, multiple visible occurrences and saved dependencies. Native draft retained/release and occupied affected/retained receipts share compiler-owned member-value seeds and full authored census even for a partial head. A copy source accepts point and path via its existing wire capability; endpoint/dynamic/collection extensions and unsupported Example Extract are not implied.";
-const builtin = "The existing builtin signature and source expression role own classification; expression-slot and measurement completion proofs remain separate.";
-const wholeMeasurement = "Static numeric const and parameter measurements share canonical AST slots, exact source/occurrence and stage/selector identity, actual tuple feasibility and native prewrite verification. Scalar bindings/versioned declarations and lowered numeric receiver publications retain their distinct real runtime witnesses. Saved or import-free file/Example and static nested same-file Module parameter drafts support all operand orders for angle/distance/pathDistance (including joined path endpoints), partial occupied re-Pick, shared occurrence agreement, formal isolation and required release publication; whole receiver construction independently proves unselected fields. Existing graph-backed occupied coordinate x/y and Bézier angle receivers remain proved. Other parameter publications, concurrent call markers, collections, external operand identity, dynamic measurement occurrences and remaining Text/structured/mixed legacy reader closures are not implied.";
+const wholeMeasurement = "Static numeric const and parameter measurements share canonical AST slots, exact source/occurrence and stage/selector identity, actual tuple feasibility and native prewrite verification. Scalar bindings/versioned declarations and lowered numeric receiver publications retain their distinct real runtime witnesses. Saved or import-free file/Example and static nested same-file Module parameter drafts support all operand orders for every geometry-only numeric builtin (including joined path endpoints, tangentAngle, lineDistance and lineAngle explicit endpoint selectors), partial occupied re-Pick, shared occurrence agreement, formal isolation and required release publication; whole receiver construction independently proves unselected fields. Existing graph-backed occupied coordinate x/y and Bézier angle receivers remain proved. Other parameter publications, concurrent call markers, collections, external operand identity, dynamic measurement occurrences and remaining Text/structured/mixed legacy reader closures are not implied.";
 
 const ledger: readonly LedgerRow[] = [
   ...rows([
@@ -74,12 +73,12 @@ const ledger: readonly LedgerRow[] = [
     "transformation.extend.to", "transformation.move.from", "transformation.move.to",
     "transformation.mirrorMove.axis1", "transformation.mirrorMove.axis2", "mutation.extend.to",
     "mutation.move.from", "mutation.move.to", "mutation.mirrorMove.axis1", "mutation.mirrorMove.axis2"
-  ], role("point"), "stage-existing-proof", stage),
+  ], role("point"), "stage-shared-source-and-receipt", stage),
   ...rows(["mutation.edge.end1", "mutation.edge.end2", "mutation.extend.end"],
-    role("point", "endpoint"), "stage-existing-proof", stage),
+    role("point", "endpoint"), "stage-shared-source-and-receipt", stage),
   ...rows(["mutation.move.targets", "mutation.mirrorMove.targets"],
-    role("path", "geometry", "multiple"), "stage-existing-proof", stage),
-  ...rows(["mutation.reverse.target"], role("path"), "stage-existing-proof", stage),
+    role("path", "geometry", "multiple"), "stage-shared-source-and-receipt", stage),
+  ...rows(["mutation.reverse.target"], role("path"), "stage-shared-source-and-receipt", stage),
   ...rows(["generated.extract.source"], role("path"), "generated-head-shared-proof", generatedHead),
   ...rows(["generated.extract.parts.left","generated.extract.parts.right"], role("point"), "generated-head-shared-proof", generatedHead, "interval"),
   ...rows(["generated.transformCopy.startPoint"], role("point"), "generated-head-shared-proof", generatedHead),
@@ -90,11 +89,11 @@ const ledger: readonly LedgerRow[] = [
     "builtin.pathDistance.0.1", "builtin.pathDistance.0.2"
   ], role("point"), "builtin-static-measurement", wholeMeasurement),
   ...rows(["builtin.pathDistance.0.0"], role("path"), "builtin-static-measurement", wholeMeasurement),
-  ...rows(["builtin.tangentAngle.0.1", "builtin.lineDistance.0.0"],role("point"),"builtin-existing-proof",builtin),
-  ...rows(["builtin.tangentAngle.0.0"], role("path"), "builtin-existing-proof", builtin),
-  ...rows(["builtin.lineDistance.0.1"], role("line"), "builtin-existing-proof", builtin),
-  ...rows(["builtin.lineAngle.0.0", "builtin.lineAngle.0.1"], role("path"),
-    "builtin-endpoint-selector", "Existing Pick receiver is path; the builtin separately owns the endpoint selector.", "geometryEndpoint"),
+  ...rows(["builtin.tangentAngle.0.1", "builtin.lineDistance.0.0"],role("point"),"builtin-static-measurement",wholeMeasurement),
+  ...rows(["builtin.tangentAngle.0.0"], role("path"), "builtin-static-measurement", wholeMeasurement),
+  ...rows(["builtin.lineDistance.0.1"], role("line"), "builtin-static-measurement", wholeMeasurement),
+  ...rows(["builtin.lineAngle.0.0", "builtin.lineAngle.0.1"], role("point","endpoint"),
+    "builtin-static-measurement", wholeMeasurement+" Both operand paths and their explicit start/end selectors are independently bound to the checked builtin.", "geometryEndpoint"),
   ...rows(["builtin.nameOf.0.0", "builtin.sourceName.0.0"], null,
     "non-geometry-identity", "Identity read can name a non-geometry value; not a geometry-typed Pick argument.", "namedReference")
 ];
@@ -181,6 +180,15 @@ const numericPropertyLedger={
 };
 
 describe("canonical geometry-reference role coverage", () => {
+  it("projects every geometry-only numeric builtin from its registry signature",()=>{
+    for(const definition of BUILTIN_FUNCTION_DEFINITIONS)for(const signature of definition.signatures){
+      const roles=signature.parameters.map(parameter=>geometryReferenceRoleForBuiltinParameter(parameter.type));
+      if(signature.returnType.kind!=="number"||!roles.length||roles.some(role=>!role))continue;
+      const args=signature.callingStyle==="named"?signature.parameters.map(parameter=>parameter.name+":<?>"):roles.map(()=> "<?>");
+      const call=scanWholeGeometryMeasurement(definition.name+"("+args.join(",")+")");
+      expect(call?.operands.map(operand=>({type:operand.geometryInterface,role:operand.role}))).toEqual(roles.map(role=>({type:role!.expectedGeometryInterface,role:role!.role})));
+    }
+  });
   it("classifies each canonical numeric property separately from geometry arguments",()=>{
     expect(Object.keys(numericPropertyLedger).sort()).toEqual([...NUMERIC_COMPUTED_GEOMETRY_PROPERTIES].sort());
     for(const reason of Object.values(numericPropertyLedger))expect(reason.trim()).not.toBe("");

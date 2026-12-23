@@ -1,3 +1,4 @@
+import { completedStageHeaderSourceForTarget } from "./dslStageReferenceSource";
 import { scanLabelTextTemplate } from "../scalars/textTemplateScan";
 import { completedGeneratedReferenceSourceAt } from "./dslGeneratedReferenceSource";
 import { getPointAnchor } from "../parameters/parameterAccess";
@@ -346,6 +347,12 @@ export const occupiedNumericConstructionSource=(compiled:CompiledDslDocument,tar
  * owner as structured arguments. Dynamic control and transformation recipes are admitted only when
  * the common execution receipt proves the actual affected stage closure. */
 export const occupiedConstructionPickSource=(compiled:CompiledDslDocument,target:DslReferencePickTarget)=>{
+  const header=completedStageHeaderSourceForTarget(compiled,target);
+  if(header){
+    const scope=authoredReferenceSlotOwnerFor(compiled.statements,header.source.statement);
+    if(scope)return {slotKind:"stageHeader" as const,statementId:header.source.statementId,type:null,scope,scopeId:target.sourceAnchor.scopeId,
+      label:"target",ordinal:header.ordinal,geometryInterface:target.expectedGeometryInterface};
+  }
   const numeric=occupiedNumericConstructionSource(compiled,target);if(numeric)return numeric;
   const generated=completedGeneratedReferenceSourceAt(compiled,target);
   if(generated)return {slotKind:"generated" as const,statementId:generated.statementId,type:null,scope:generated.scope,scopeId:target.sourceAnchor.scopeId,

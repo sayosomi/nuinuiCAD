@@ -1,4 +1,4 @@
-import type { NumericRuntimePublicationProof } from "./referencePickNumericPublication";
+import type { StructuredRuntimePublicationProof } from "./referencePickStructuredReceipt";
 import { completedStagePointReceiptFor, completedStagePointProposals } from "./referencePickStageReceipt";
 import { measurementExecutionReceiptFor, measurementReplacementProposals, measurementDraftTupleReceiptFor, parameterMeasurementDraftTupleReceiptFor, measurementDraftReplacementProposals, measurementDraftCandidateCompiled,measurementParameterExecutionReceiptFor,measurementParameterReplacementProposals } from "./referencePickMeasurementReceipt";
 import { prepareRustEvaluation } from "../geometry/rustEvaluationRunner";
@@ -606,7 +606,7 @@ export const startVscodeReferencePickCanvasSession = ({
   evaluation: EvaluationResult;
   evaluationIsCurrent: boolean;
   candidateSnapshot?: VscodeReferencePickCanvasSnapshot;
-  stagePublicationProof?: NumericRuntimePublicationProof;
+  stagePublicationProof?: StructuredRuntimePublicationProof;
   /** Probe a pinned authority before falling back to incomplete-source projection. */
   requireCandidates?: boolean;
   browseOnly?: boolean;

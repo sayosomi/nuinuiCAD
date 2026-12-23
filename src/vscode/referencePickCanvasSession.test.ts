@@ -2058,7 +2058,7 @@ it("#2320 preserves an authored transformation seed and writes the published pub
   const plan = planVscodeReferencePickSourceEdit({
     source: { normalizedSource: source, sourceRevision: HOST_REVISION }, compiled: fixture.compiled,
     targetProof: fixture.request.targetProof, normalizedSourceOffset: fixture.request.normalizedSourceOffset,
-    allowedCandidateReferences: started.result.candidateReferences, references: [{ base: member.base, pointKey: "end" }]
+    allowedCandidateReferences: started.result.candidateReferences, requiresGraphDraftValidation:true, references: [{ base: member.base, pointKey: "end" }]
   });
   expect(plan?.replacement).toBe("Use.Edge#end");
   const patched = source.slice(0, plan!.range.from) + plan!.replacement + source.slice(plan!.range.to);

@@ -1,5 +1,6 @@
+import { isLineLikeGeometry } from "../geometry/offsetPaths";
 import { runtimeGeometryStagePublication } from "../geometry/runtimeGeometryStagePublication";
-import { exactNumericRuntimePublicationsMatch, numericRuntimePublicationProofMatches, prepareNumericRuntimePublicationProof, type NumericRuntimePublicationProof } from "./referencePickNumericPublication";
+import { exactStructuredRuntimePublicationMatches, structuredRuntimePublicationProofMatches, prepareStructuredRuntimePublicationProof, type StructuredRuntimePublicationProof, type StructuredRuntimeWitness } from "./referencePickStructuredReceipt";
 import { affectedRuntimeFromSeeds, retainedAffectedRuntimeMatches } from "./referencePickRuntimeRetention";
 import { completedStagePointIdForReference, completedStagePointSlotForTarget, sourceOwnerForRuntimeElementId, type DslReferencePickTarget } from "@nuinuicad/nui-language";
 import type { LastGoodDslDocument } from "@nuinuicad/nui-language/document";
@@ -13,22 +14,22 @@ type StageSource = NonNullable<ReturnType<typeof completedStagePointSlotForTarge
 const stageOwnerIds=(proof:StageSource)=>[...new Set(proof.source.occurrences.flatMap(row=>row.plan.ownerIds))];
 
 export const prepareCompletedStagePublicationProof=async(
-  compiled:LastGoodDslDocument,target:DslReferencePickTarget,evaluation:EvaluationResult,
-  evaluate:(prepared:PreparedRustEvaluation)=>Promise<EvaluationResult>,isCurrent:()=>boolean
+  compiled:LastGoodDslDocument,target:DslReferencePickTarget,prepared:PreparedRustEvaluation,evaluation:EvaluationResult,
+  witness:StructuredRuntimeWitness,isCurrent:()=>boolean, evaluateLiteral:(prepared:PreparedRustEvaluation)=>Promise<EvaluationResult>
 )=>{
   const proof=completedStagePointSlotForTarget(compiled,target);
   if(!proof)return null;
-  return prepareNumericRuntimePublicationProof(compiled,evaluation,stageOwnerIds(proof),evaluate,isCurrent);
+  return prepareStructuredRuntimePublicationProof(compiled,prepared,evaluation,stageOwnerIds(proof),isCurrent,witness,evaluateLiteral);
 };
 
 export const completedStagePointReceiptFor = (
   compiled: LastGoodDslDocument, target: DslReferencePickTarget,
-  prepared: PreparedRustEvaluation, evaluation: EvaluationResult, publicationProof?:NumericRuntimePublicationProof
+  prepared: PreparedRustEvaluation, evaluation: EvaluationResult, publicationProof?:StructuredRuntimePublicationProof
 ): StageSource | null => {
   const proof = completedStagePointSlotForTarget(compiled, target);
   if (!proof || !prepared.rustEligible ||
-      !(publicationProof?numericRuntimePublicationProofMatches(publicationProof,compiled,evaluation,stageOwnerIds(proof)):
-        exactNumericRuntimePublicationsMatch(compiled,evaluation))) return null;
+      !(publicationProof?structuredRuntimePublicationProofMatches(publicationProof,compiled,evaluation,stageOwnerIds(proof)):
+        exactStructuredRuntimePublicationMatches(compiled,evaluation))) return null;
   const payload = prepared.input.transformationRecipes;
   if(!payload||Array.isArray(payload)||!("recipes" in payload)||proof.source.occurrences.some(({recipe,plan})=>
     !equalFinite(payload.recipes[plan.recipeIndex],recipe)||!equalFinite(payload.dependencyPlans[plan.recipeIndex],plan)))return null;
@@ -36,8 +37,8 @@ export const completedStagePointReceiptFor = (
     if(dependency.occurrenceIndex!==undefined)return undefined;
     return runtimeGeometryStagePublication(evaluation,dependency.ownerId,dependency.stagePath);
   };
-  if(proof.source.occurrences.some(({plan})=>plan.prerequisites.some(dependency=>publicationFor(dependency)?.kind!=="line")||
-    plan.outputStages.some(dependency=>publicationFor(dependency)?.kind!=="line")||
+  if(proof.source.occurrences.some(({plan})=>plan.prerequisites.some(dependency=>!isLineLikeGeometry(publicationFor(dependency)))||
+    plan.outputStages.some(dependency=>!isLineLikeGeometry(publicationFor(dependency)))||
     plan.argumentDependencies.some(dependency=>publicationFor(dependency)?.kind!=="point")))return null;
   return proof;
 };
@@ -46,6 +47,8 @@ export const completedStagePointProposals = (
   compiled: LastGoodDslDocument, receipt: StageSource, candidates: readonly ReferencePickCandidate[], evaluation: EvaluationResult
 ) => {
   const result=new Map<string,{replacement:string;selectedIds:readonly string[];candidateIds:Set<string>}>();
+  const affected=affectedRuntimeFromSeeds(compiled,{elements:stageOwnerIds(receipt)});
+  if(!affected)return result;
   for(const candidate of candidates)for(const option of candidate.options){
     const ref=option.reference;
     if(option.kind!=="point"||ref.pointKey!==undefined||ref.occurrenceIndex!==undefined||ref.authoredMember)continue;
@@ -54,7 +57,7 @@ export const completedStagePointProposals = (
     const selectedIds=receipt.source.occurrences.map(({occurrence,recipe,pointIds})=>{
       const id=completedStagePointIdForReference(compiled,recipe.sourceStatementIndex,replacement,occurrence);
       const point=id&&evaluation.computedGeometry.get(id);
-      if(!id||!point||point.kind!=="point")return null;
+      if(!id||affected.elements.has(id)||!point||point.kind!=="point")return null;
       if(recipe.operation.kind==="mirrorMove"){
         const other=evaluation.computedGeometry.get(pointIds[1-receipt.slot.ordinal]!);
         if(other?.kind!=="point"||other.x===point.x&&other.y===point.y)return null;

@@ -808,7 +808,7 @@ export const structuredAuthoredPickScope = (context:ModuleRuntimeContext,index:n
   const root = context.documentFor(context.rootDocumentId);
   const authored = context.graph.nodes.get(context.rootDocumentId)?.artifact.parsed;
   const statement = root?.statements[index];
-  if (!root || !authored || (statement?.kind !== "element"&&statement?.kind!=="moduleInstance"&&statement?.kind!=="extract"&&!(allowAnyText&&statement?.kind==="typedDeclaration")) ||
+  if (!root || !authored || (statement?.kind !== "element"&&statement?.kind!=="moduleInstance"&&statement?.kind!=="extract"&&!(allowAnyText&&(statement?.kind==="typedDeclaration"||statement?.kind==="transformation"))) ||
       root.statementIdByStatementIndex.get(index) !== statementId || authored.statements[index] !== statement) return null;
   const scope = authoredReferenceSlotOwnerFor(authored.statements, statement, allowStableControl);
   if (scope?.kind === "file" || scope?.kind==="example") return scope;

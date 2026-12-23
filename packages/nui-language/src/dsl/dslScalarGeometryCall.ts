@@ -1,5 +1,5 @@
 import { geometryReferenceRoleForBuiltinParameter } from "./dslGeometryReferenceRole";
-import { BUILTIN_FUNCTIONS } from "../scalars/builtinFunctions";
+import { BUILTIN_FUNCTIONS, isBuiltinFunctionName, type BuiltinFunctionName } from "../scalars/builtinFunctions";
 import { exactAuthoredValueSpan, type DiagnosticSpanContext } from "./dslDiagnosticSpan";
 import type { DslSpan, DslStatement } from "./dslTypes";
 import { matchingDslDelimiter, scanCallArgs } from "./dslArgScanner";
@@ -12,21 +12,22 @@ import { findParameterDefinition, scalarTypeForParameterDefinition } from "../pa
 
 export const isUnassignedScalarGeometryName = (value: string) => /^[\p{ID_Start}_][\p{ID_Continue}]*$/u.test(value);
 
-export type GeometryMeasurementBuiltin = "angle" | "pathDistance" | "distance";
+export type GeometryMeasurementBuiltin = BuiltinFunctionName;
 
 /** Whole checked-signature shape, regardless of whether the arguments contain
  * values or markers. Execution admission remains the caller's responsibility. */
 export const scanWholeGeometryMeasurement = (source: string) => {
-  const open = /^(angle|pathDistance|distance)\s*\(/u.exec(source);
+  const open = /^([\p{ID_Start}_][\p{ID_Continue}]*)\s*\(/u.exec(source);
   if (!open) return null;
   const close = matchingDslDelimiter(source, open[0].length - 1);
   if (close !== source.length - 1) return null;
   const { args, errors } = scanCallArgs(source, { start: open[0].length, end: close });
-  const builtin: GeometryMeasurementBuiltin = open[1] === "distance" ? "distance" : open[1] === "pathDistance" ? "pathDistance" : "angle";
+  const builtin = open[1]!;
+  if(!isBuiltinFunctionName(builtin))return null;
   const signatures = BUILTIN_FUNCTIONS.get(builtin)?.signatures;
   const signature = signatures?.[0];
-  if (errors.length || signatures?.length !== 1 || !signature || args.length !== signature.parameters.length) return null;
-  const operands: { arg: typeof args[number]; ordinal: number; geometryInterface: "point" | "path" }[] = [];
+  if (errors.length || signatures?.length !== 1 || !signature || signature.returnType.kind !== "number" || args.length !== signature.parameters.length) return null;
+  const operands: { arg: typeof args[number]; ordinal: number; geometryInterface: "point" | "line" | "path"; role:"geometry"|"endpoint" }[] = [];
   const seen = new Set<number>();
   for (const [indexInSource, arg] of args.entries()) {
     const ordinal = signature.callingStyle === "named"
@@ -36,10 +37,9 @@ export const scanWholeGeometryMeasurement = (source: string) => {
     seen.add(ordinal);
     const parameter = signature.parameters[ordinal];
     const role = parameter && geometryReferenceRoleForBuiltinParameter(parameter.type);
-    if (!role || role.role !== "geometry" || role.multiplicity !== "single" || role.optional ||
-        role.expectedGeometryInterface === "line") return null;
+    if (!role || role.multiplicity !== "single" || role.optional) return null;
     const geometryInterface = role.expectedGeometryInterface;
-    operands.push({ arg, ordinal, geometryInterface });
+    operands.push({ arg, ordinal, geometryInterface, role:role.role });
   }
   return { builtin, operands };
 };
@@ -48,7 +48,7 @@ export const scanWholeGeometryMeasurement = (source: string) => {
  * callers. Both use the same whole-call signature and role facts. */
 export const scanMeasurementGeometryOperands = (source: string, requiredBuiltin?: "distance") => {
   const call = scanWholeGeometryMeasurement(source);
-  return call && (requiredBuiltin ? call.builtin === requiredBuiltin : call.builtin !== "distance")
+  return call && (requiredBuiltin ? call.builtin === requiredBuiltin : call.builtin === "angle" || call.builtin === "pathDistance")
     ? call.operands : null;
 };
 
@@ -72,7 +72,7 @@ export const scalarGeometryCallOperandSlot = (
   const logicalSpan = { start: initializer.start + operand.arg.valueSpan.start, end: initializer.start + operand.arg.valueSpan.end };
   const proof = exactAuthoredValueSpan(spans, statement, logicalSpan, operand.arg.value);
   if (!proof || !operand.arg.value) return null;
-  return { ...proof, geometryInterface: operand.geometryInterface, role: "geometry" as const };
+  return { ...proof, geometryInterface: operand.geometryInterface, role:operand.role };
 };
 
 /** One actual numeric source site and its geometry-argument roles. The

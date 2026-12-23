@@ -1,4 +1,5 @@
 import { staticModuleOccurrencesFor,type StaticModuleOccurrence } from "./referencePickExampleOccurrenceScope";
+import { BUILTIN_FUNCTIONS } from "../scalars/builtinFunctions";
 import { geometryMeasurementSourcesInStatement, isStaticMeasurementSourceOwner, type GeometryMeasurementBuiltin } from "./dslScalarGeometryCall";
 import { authoredReferenceSlotOwnerFor, UNASSIGNED_GEOMETRY_REFERENCE_TOKEN as marker } from "./dslUnassignedReference";
 import { parseDslAuthoredGeometryOperandReference, parseDslSourceReference, formatDslReferencePath } from "./dslReferenceTokens";
@@ -14,7 +15,8 @@ export type MeasurementDraftFixedOperand = {
   sourceStatementId: string;
   stagePath?: readonly string[];
   pointKey?: string;
-  geometryInterface: "point" | "path";
+  geometryInterface: "point" | "line" | "path";
+  endpointKey?:"start"|"end";
 };
 type StaticMeasurementDraftAuthority = {
   documentId: string;
@@ -72,12 +74,13 @@ const staticMeasurementDraftAuthorityFor = (
       kind==="binding"&&!definition.localScalars.some(scalar=>scalar.statementIndex===index && scalar.statementId===ownerId && !scalar.initializer)))return;
   const calls=definitionId?staticModuleOccurrencesFor(context,{documentId:rootDocumentId,localIdentity:definitionId}):[];
   if(definitionId&&!calls.length)return;
+  const signature=BUILTIN_FUNCTIONS.get(call.builtin)?.signatures[0];
   const slots:GraphUnassignedReferenceTarget[]=[];
   const fixedOperands:MeasurementDraftFixedOperand[]=[];
   for(const operand of call.slots){
     const {source,ordinal,...slot}=operand;
     if(source===marker){
-      slots.push({...slot,label:call.site.kind==="parameter"?call.site.label:call.builtin==="pathDistance"?["path","point1","point2"][ordinal]!:`${call.builtin} ${ordinal+1}`,structuredSlot:{index:ordinal},
+      slots.push({...slot,label:call.site.kind==="parameter"?call.site.label:(signature?.callingStyle==="named"?signature.parameters[ordinal]?.name:undefined)??`${call.builtin} ${ordinal+1}`,structuredSlot:{index:ordinal},
         ...(definitionId?{exampleInstanceIds:[...new Set(calls.map(call=>call.rootInstanceId))],exampleRuntimePaths:calls.map(call=>call.runtimeInstancePath)}:{})});
       continue;
     }
@@ -97,13 +100,15 @@ const staticMeasurementDraftAuthorityFor = (
        !isStaticMeasurementSourceOwner(authored.statements,declaration.statementIndex,definition?.statementIndex))return;
     const actualType=moduleGeometryInterfaceTypeOfElement(declaration.statement);
     const pointKey=reference.property??undefined;
+    const endpointKey=slot.role==="endpoint"&&(pointKey==="start"||pointKey==="end")?pointKey:undefined;
+    if(slot.role==="endpoint"&&!endpointKey)return;
     if(operand.geometryInterface==="point" ? (pointKey?actualType!=="line" && actualType!=="path":actualType!=="point")
-      : pointKey!==undefined || (actualType!=="line" && actualType!=="path"))return;
+      : pointKey!==undefined || (operand.geometryInterface==="line"?actualType!=="line":actualType!=="line" && actualType!=="path"))return;
     const stagePath=namespace.geometryArraySemanticAnalysis?.resolveGeometryStageSelection?.({
       statementId:declaration.statementId,statementIndex:declaration.statementIndex,useStatementIndex:index,members:[]
     }).stagePath;
     fixedOperands.push({ordinal:operand.ordinal,source:operand.source,sourceStatementId:declaration.statementId,
-      ...(stagePath?{stagePath}:{}),geometryInterface:operand.geometryInterface,...(pointKey?{pointKey}:{})});
+      ...(stagePath?{stagePath}:{}),geometryInterface:operand.geometryInterface,...(endpointKey?{endpointKey}:pointKey?{pointKey}:{})});
   }
   const callOrdinal=call.site.kind==="parameter"?allCalls.filter(candidate=>candidate.site.kind==="parameter"&&
     call.site.kind==="parameter"&&candidate.site.parameterKey===call.site.parameterKey).indexOf(call):0;
@@ -135,16 +140,17 @@ export const documentMeasurementCompletionWitness = (
   const index=root?.statementMap.statementIndexByStatementId?.get("scalarId" in proof?proof.scalarId:proof.ownerStatementId);
   if(!root||index===undefined)return null;
   const namespace=root.sourceLexicalNamespace;
-  const choices=new Map<"point"|"path",string>();
+  const choices=new Map<"point"|"line"|"path",string>();
+  const required=new Set(proof.slots.map(slot=>slot.role==="endpoint"?"path":slot.geometryInterface));
   for(const operand of proof.fixedOperands){
     if(provisionallyExcluded.has(operand.sourceStatementId))return null;
-    choices.set(operand.geometryInterface,operand.source);
+    if(!operand.endpointKey)choices.set(operand.geometryInterface,operand.source);
   }
   // The nearest ordinary spelling is independently resolved to its source
   // identity. A generated part borrows only its actual authored head.
   const ordered=[...namespace.allDeclarations].sort((a,b)=>Number(a.statementIndex>=index)-Number(b.statementIndex>=index)||a.statementIndex-b.statementIndex);
   for(const declaration of ordered){
-    if(choices.has("point")&&choices.has("path"))break;
+    if([...required].every(role=>choices.has(role)))break;
     if(declaration.kind!=="geometry"||provisionallyExcluded.has(declaration.statementId)||
        !isStaticMeasurementSourceOwner(authored.statements,declaration.statementIndex))continue;
     const type=moduleGeometryInterfaceTypeOfElement(declaration.statement);
@@ -164,11 +170,12 @@ export const documentMeasurementCompletionWitness = (
     if(!spelling)continue;
     if(type==="point"&&!choices.has("point"))choices.set("point",spelling);
     if(type!=="point"&&!choices.has("path"))choices.set("path",spelling);
+    if(type==="line"&&!choices.has("line"))choices.set("line",spelling);
   }
   if(!choices.has("point")&&choices.has("path"))choices.set("point",`${choices.get("path")}#start`);
   let source=authored.sourceMap.source;
   for(const slot of [...proof.slots].sort((a,b)=>b.range.from-a.range.from)){
-    const value=choices.get(slot.geometryInterface as "point"|"path");
+    const value=slot.role==="endpoint"?(choices.has("path")?`${choices.get("path")}#start`:undefined):choices.get(slot.geometryInterface);
     if(!value||source.slice(slot.range.from,slot.range.to)!==marker)return null;
     source=source.slice(0,slot.range.from)+value+source.slice(slot.range.to);
   }

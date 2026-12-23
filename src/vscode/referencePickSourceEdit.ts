@@ -257,7 +257,8 @@ export const planVscodeReferencePickSourceEdit = ({
     }
   });
   if (!targetProof || !target || !referencePickTargetMatchesProof(source.normalizedSource, target, targetProof)) return null;
-  if ((completedStagePointSlotForTarget(compiled,target)||completedModuleArgumentSourceAt(compiled,target)) && !requiresGraphDraftValidation) return null;
+  if ((completedStagePointSlotForTarget(compiled,target)||completedModuleArgumentSourceAt(compiled,target)||
+      occupiedConstructionPickSource(compiled,target)?.slotKind==="stageHeader") && !requiresGraphDraftValidation) return null;
   if (targetProof.oldText === "<?>" && (!compiled.unassignedReferenceDraft ||
       !compiled.diagnostics.some(item => item.code === "unassigned-geometry-reference" &&
         item.physicalSpan?.sourceRevision === source.sourceRevision &&

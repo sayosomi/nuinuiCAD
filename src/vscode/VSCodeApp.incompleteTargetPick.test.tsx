@@ -424,7 +424,7 @@ describe("#1538 production Source → Canvas incomplete target Pick", () => {
       source: { normalizedSource: sourceText, sourceRevision: state.currentSourceRevision },
       compiled: state.currentCompiled, normalizedSourceOffset: request.normalizedSourceOffset,
       targetProof: request.targetProof, references: confirmed.references,
-      allowedCandidateReferences: started.candidateReferences
+      allowedCandidateReferences: started.candidateReferences,requiresGraphDraftValidation:true
     });
     expect(sourceText.slice(0, plan!.range.from) + plan!.replacement + sourceText.slice(plan!.range.to))
       .toBe(sourceText.replace("[A, ]", "[A, B]"));
@@ -727,7 +727,8 @@ describe("#1538 production Source → Canvas incomplete target Pick", () => {
       normalizedSourceOffset: request.normalizedSourceOffset,
       targetProof: request.targetProof,
       references: confirmed.references,
-      allowedCandidateReferences: started.candidateReferences
+      allowedCandidateReferences: started.candidateReferences,
+      ...(hasSeed&&spec.operation!=="edge"?{requiresGraphDraftValidation:true}:{})
     });
     const expected = hasSeed && spec.operation === "edge" ? "[A#end, B#end]" : spec.expected;
     expect(plan?.replacement).toBe(expected);

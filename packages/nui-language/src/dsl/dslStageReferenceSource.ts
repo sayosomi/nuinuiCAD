@@ -1,3 +1,4 @@
+import { moduleQualifiedOwnerFor } from "./moduleTransformationOwner";
 import { parseDslSourceReference, parseDslAuthoredTransformationTarget } from "./dslReferenceTokens";
 import { resolveSourceLexicalPath } from "./sourceLexicalNamespaceIndex";
 import type { CompiledDslDocument } from "./dslDocument";
@@ -5,7 +6,8 @@ import { exactAuthoredValueSpan, type DiagnosticSpanContext } from "./dslDiagnos
 import type { DslReferencePickTarget } from "./dslReferencePickQuery";
 import { stageReferenceLayoutFor } from "./dslRootStageReferenceLayout";
 import type { DslSpan, DslStatement } from "./dslTypes";
-import type { DslPhysicalSpan } from "./logicalStatementSourceMap";
+import { physicalSpanForLogicalRange, type DslPhysicalSpan } from "./logicalStatementSourceMap";
+import { moduleGeometryInterfaceTypeOfElement, isModuleGeometryInterfaceAssignable } from "./moduleGeometryInterfaces";
 import type { GraphUnassignedReferenceTarget } from "./moduleUnassignedReference";
 import { staticModuleOccurrencesFor } from "./referencePickExampleOccurrenceScope";
 import { authoredReferenceSlotOwnerFor, referencePickSourceOwnerForAnchor, sourceOwnerForRuntimeElementId, type ReferencePickCurrentSourceAnchor } from "./sourceOwnership";
@@ -120,63 +122,94 @@ const completedStageOccurrencesFor=(compiled:CompiledDslDocument,statementIndex:
 const sameRuntimePath=(a:readonly string[]|undefined,b:readonly string[]) =>
   (a?.length??0)===b.length&&b.every((part,i)=>a?.[i]===part);
 
-/** The completed static author has actual lowered operands, not draft marker
- * authority. Only the unique admitted runtime occurrence may supply them. */
-export const completedStagePointSourceForAnchor = (
-  compiled: CompiledDslDocument, anchor: ReferencePickCurrentSourceAnchor
-) => {
-  const owner = stageReferenceSourceForAnchor(compiled, anchor);
+/** Shared lowered recipe ownership for completed static stages. Header
+ * selectors and named geometry inputs both start with this authored roster,
+ * compiler plans and actual runtime instance paths. */
+const completedStageRecipeSourceForAnchor=(compiled:CompiledDslDocument,anchor:ReferencePickCurrentSourceAnchor)=>{
+  const owner=stageReferenceSourceForAnchor(compiled,anchor);
   const occurrences=owner&&completedStageOccurrencesFor(compiled,anchor.statementIndex,owner.statementId);
   if(!owner||!occurrences?.length||!compiled.document||compiled.unassignedReferenceDraft||
-    compiled.graphUnassignedReferenceTargets?.size||compiled.diagnostics.some(item=>item.severity==="error"))return null;
+     compiled.graphUnassignedReferenceTargets?.size||compiled.diagnostics.some(item=>item.severity==="error"))return null;
   const recipes=compiled.runtimeTransformationRecipes??compiled.transformationRecipes??[];
   const matches=recipes.filter(recipe=>recipe.sourceStatementId===owner.statementId);
-  if(matches.length!==occurrences.length)return null;
+  const headers=owner.slots.filter(slot=>slot.phase==="stageHeader"&&slot.state==="occupied");
+  if(matches.length!==occurrences.length||headers.length!==owner.statement.targets.length||!headers.length)return null;
   const proofs=occurrences.map(occurrence=>{
-  const matching=matches.filter(recipe=>sameRuntimePath(recipe.runtimeInstancePath,occurrence.runtimePath));
-  const recipe=matching.length===1?matching[0]:undefined;
-  if(!recipe||!recipe.enabled||!recipe.stageName||recipe.runtimeConditionalGuards?.length||recipe.sourceStatementIndex!==anchor.statementIndex||
-     recipe.construction!==owner.statement.construction||recipe.targets.length!==1||recipe.targets[0]?.stagePath.length||
-     recipe.targets[0]?.occurrenceIndex!==undefined||!compiled.document?.elements.some(element=>element.id===recipe.targets[0]?.ownerId&&element.type==="line"))return null;
-  const header = owner.slots.filter(slot => slot.phase === "stageHeader" && slot.state === "occupied");
-  const selector = recipe.targets[0]!;
-  const plainHeader = header.length===1 ? parseDslSourceReference(header[0]!.source) : null;
-  const headerReference = recipe.construction==="extend" && header.length===1
-    ? parseDslAuthoredTransformationTarget(header[0]!.source)
-    : plainHeader?.kind==="valid"&&!plainHeader.reference.postfix?.length ? plainHeader.reference : null;
-  if (!headerReference || headerReference.occurrenceIndex !== null ||
-      headerReference.postfix?.some(part=>part.kind!=="geometry") || selector.source !== header[0]!.source ||
-      headerReference.property !== (selector.endpointKey ?? null) ||
-      (recipe.construction === "extend") !== Boolean(selector.endpointKey) ||
-      stageGeometryIdForPath(compiled,anchor.statementIndex,headerReference.path,"line",occurrence) !== selector.ownerId) return null;
-  const operation = recipe.operation;
-  const operands = operation.kind === "extend" ? [operation.point] :
-    operation.kind === "move" && operation.endPoint ? [operation.startPoint, operation.endPoint] :
-      operation.kind === "mirrorMove" ? [operation.axisPoint1, operation.axisPoint2] : [];
-  const slots = owner.slots.filter(slot => slot.phase === "stagePoint" && slot.state === "occupied");
-  if (!operands.length || operands.length !== slots.length) return null;
-  const pointIds = operands.map((operand, ordinal) => {
-    const slot = slots.find(item => item.ordinal === ordinal);
-    const resolved = slot && completedStagePointIdForReference(compiled, anchor.statementIndex, slot.source,occurrence);
-    return operand.mode === "reference" && operand.stagePath?.length === 1 && operand.stagePath[0] === "final" &&
-      resolved === operand.pointId ? resolved : null;
-  });
-  if (pointIds.some(id => !id)) return null;
-  const planMatches = compiled.typedDependencyGraph?.transformationPlans.filter(plan => plan.recipeId === recipe.id);
-  const plan = planMatches?.length === 1 ? planMatches[0] : undefined;
-  if (!plan || recipes[plan.recipeIndex] !== recipe || plan.statementIndex !== anchor.statementIndex ||
-      plan.ownerIds.length !== 1 || plan.ownerIds[0] !== recipe.targets[0]?.ownerId ||
-      plan.argumentDependencies.some(dep => dep.occurrenceIndex !== undefined || dep.stagePath.length !== 1 ||
-        dep.stagePath[0] !== "final" || !pointIds.includes(dep.ownerId)) ||
-      pointIds.some(id => !plan.argumentDependencies.some(dep => dep.ownerId === id)) ||
-      !plan.outputStages.some(dep => dep.ownerId === recipe.targets[0]?.ownerId &&
-        dep.stagePath.length === 1 && dep.stagePath[0] === recipe.stageName)) return null;
-  return {recipe,plan,occurrence,pointIds:pointIds as string[]};
+    const matching=matches.filter(recipe=>sameRuntimePath(recipe.runtimeInstancePath,occurrence.runtimePath));
+    const recipe=matching.length===1?matching[0]:undefined;
+    if(!recipe||!recipe.enabled||!recipe.stageName||recipe.runtimeConditionalGuards?.length||
+       recipe.sourceStatementIndex!==anchor.statementIndex||recipe.construction!==owner.statement.construction||
+       recipe.targets.length!==headers.length||recipe.targets.some(target=>target.stagePath.length||target.occurrenceIndex!==undefined))return null;
+    const endpoint=recipe.construction==="extend"||recipe.construction==="edge";
+    if(!headers.every((header,index)=>{
+      const selector=recipe.targets[index]!,plain=parseDslSourceReference(header.source);
+      const parsed=parseDslAuthoredTransformationTarget(header.source)??(plain.kind==="valid"?plain.reference:null);
+      if(!parsed||parsed.occurrenceIndex!==null||parsed.postfix?.some(part=>part.kind==="index"||part.optional)||
+        selector.source!==header.source||parsed.property!==(selector.endpointKey??null)||endpoint!==Boolean(selector.endpointKey))return false;
+      const local=parsed.postfix?.some(part=>part.kind==="member")?null:
+        stageGeometryIdForPath(compiled,anchor.statementIndex,parsed.path,"path",occurrence,true);
+      if(local!==null)return local===selector.ownerId;
+      // Published root headers use the very same compiler export owner
+      // resolver; an exact runtime materialization/plan is still required.
+      if(occurrence.definitionId||!compiled.moduleSemanticAnalysis||!compiled.moduleMaterialization)return false;
+      const publicOwner=moduleQualifiedOwnerFor({target:parsed,statementIndex:anchor.statementIndex,
+        sourceNamespace:compiled.sourceLexicalNamespace,moduleSemanticAnalysis:compiled.moduleSemanticAnalysis,
+        materialization:compiled.moduleMaterialization,moduleRuntimeContext:compiled.moduleRuntimeContext,runtime:true});
+      return !!publicOwner&&publicOwner.id===selector.ownerId&&
+        !!compiled.document?.elements.some(element=>element.id===publicOwner.id);
+    }))return null;
+    const planMatches=compiled.typedDependencyGraph?.transformationPlans.filter(plan=>plan.recipeId===recipe.id);
+    const plan=planMatches?.length===1?planMatches[0]:undefined;
+    const owners=[...new Set(recipe.targets.map(target=>target.ownerId))];
+    if(!plan||recipes[plan.recipeIndex]!==recipe||plan.statementIndex!==anchor.statementIndex||
+       plan.ownerIds.length!==owners.length||owners.some(id=>!plan.ownerIds.includes(id))||
+       owners.some(id=>!plan.outputStages.some(dep=>dep.ownerId===id&&dep.stagePath.length===1&&dep.stagePath[0]===recipe.stageName)))return null;
+    return {recipe,plan,occurrence};
   });
   if(proofs.some(proof=>!proof))return null;
-  const slots=owner.slots.filter(slot=>slot.phase==="stagePoint"&&slot.state==="occupied");
-  return {...owner,slots,occurrences:proofs.map(proof=>proof!)};
+  return {...owner,headers,occurrences:proofs.map(proof=>proof!)};
+};
 
+/** Named point operands share static path targets, exact authored point geometry
+ * and selected runtime occurrence proof, layered on the shared recipe ownership. */
+export const completedStagePointSourceForAnchor=(compiled:CompiledDslDocument,anchor:ReferencePickCurrentSourceAnchor)=>{
+  const source=completedStageRecipeSourceForAnchor(compiled,anchor);
+  if(!source)return null;
+  const slots=source.slots.filter(slot=>slot.phase==="stagePoint"&&slot.state==="occupied");
+  const proofs=source.occurrences.map(proof=>{
+    const {recipe,plan,occurrence}=proof;
+    const operation=recipe.operation;
+    const operands=operation.kind==="extend"?[operation.point]:
+      operation.kind==="move"&&operation.endPoint?[operation.startPoint,operation.endPoint]:
+      operation.kind==="mirrorMove"?[operation.axisPoint1,operation.axisPoint2]:[];
+    if(!operands.length||operands.length!==slots.length)return null;
+    const pointIds=operands.map((operand,ordinal)=>{
+      const slot=slots.find(item=>item.ordinal===ordinal);
+      const resolved=slot&&completedStagePointIdForReference(compiled,anchor.statementIndex,slot.source,occurrence);
+      return operand.mode==="reference"&&operand.stagePath?.length===1&&operand.stagePath[0]==="final"&&resolved===operand.pointId?resolved:null;
+    });
+    if(pointIds.some(id=>!id)||plan.argumentDependencies.some(dep=>dep.occurrenceIndex!==undefined||dep.stagePath.length!==1||
+      dep.stagePath[0]!=="final"||!pointIds.includes(dep.ownerId))||pointIds.some(id=>!plan.argumentDependencies.some(dep=>dep.ownerId===id)))return null;
+    return {...proof,pointIds:pointIds as string[]};
+  });
+  return proofs.some(proof=>!proof)?null:{...source,slots,occurrences:proofs.map(proof=>proof!)};
+};
+
+/** A whole completed header owns the exact complete parser span, not a
+ * name inferred from rendered geometry. Individual endpoint leaves retain
+ * their canonical ordinal when the query targets one physical member. */
+export const completedStageHeaderSourceForTarget=(compiled:CompiledDslDocument,target:StageReferenceTarget)=>{
+  if(target.syntax!=="transformationTarget")return null;
+  const source=completedStageRecipeSourceForAnchor(compiled,target.sourceAnchor);
+  const layout=source&&stageReferenceLayoutFor(source.statement.construction);
+  if(!source||!layout||layout.headerRole!==target.role||layout.headerGeometryInterface!==target.expectedGeometryInterface)return null;
+  const logical=compiled.spans.logicalStatementByRangeFrom.get(source.statement.documentRange.from);
+  const physical=logical&&physicalSpanForLogicalRange(compiled.spans.sourceMap,logical,source.statement.targetSpan);
+  const range=physical&&{from:physical.segments[0]?.from,to:physical.segments.at(-1)?.to};
+  if(range?.from===target.range.from&&range.to===target.range.to&&layout.multiplicity===target.multiplicity)
+    return {source,ordinal:undefined};
+  const matches=source.headers.filter(slot=>stageSlotMatchesTarget(slot,target));
+  return matches.length===1?{source,ordinal:matches[0]!.ordinal}:null;
 };
 
 export const completedStagePointSlotForTarget = (compiled: CompiledDslDocument, target: StageReferenceTarget) => {
@@ -190,22 +223,24 @@ export const completedStagePointIdForReference = (compiled: CompiledDslDocument,
   const parsed = parseDslSourceReference(source);
   if (parsed.kind !== "valid" || parsed.reference.property !== null ||
       parsed.reference.occurrenceIndex !== null || parsed.reference.postfix?.length) return null;
-  return stageGeometryIdForPath(compiled,statementIndex,parsed.reference.path,"freePoint",occurrence);
+  return stageGeometryIdForPath(compiled,statementIndex,parsed.reference.path,"point",occurrence);
 };
 
 const stageGeometryIdForPath = (compiled: CompiledDslDocument, statementIndex: number,
-  path: Parameters<typeof resolveSourceLexicalPath>[2], type: "freePoint" | "line", occurrence:CompletedStageOccurrence) => {
+  path: Parameters<typeof resolveSourceLexicalPath>[2], type: "point" | "line" | "path", occurrence:CompletedStageOccurrence,allowQualifiedScope=false) => {
   const namespace = compiled.sourceLexicalNamespace;
   const map=compiled.statementMap;
   if(!namespace||!map)return null;
   const resolved = resolveSourceLexicalPath(namespace, statementIndex, path);
   if (resolved.kind !== "resolved" || resolved.declaration.kind !== "geometry" ||
       resolved.declaration.statementIndex >= statementIndex ||
-      namespace.scopeIndex.scopeOfStatement.get(resolved.declaration.statementIndex)!==occurrence.scopeId ||
+      (!allowQualifiedScope&&namespace.scopeIndex.scopeOfStatement.get(resolved.declaration.statementIndex)!==occurrence.scopeId) ||
       map.statementIdByStatementIndex?.get(resolved.declaration.statementIndex)!==resolved.declaration.statementId) return null;
   const index=resolved.declaration.statementIndex,id=resolved.declaration.statementId;
+  const declaration=compiled.statements[index],use=compiled.statements[statementIndex];
+  if(!declaration||!use||allowQualifiedScope&&JSON.stringify(authoredReferenceSlotOwnerFor(compiled.statements,declaration))!==JSON.stringify(authoredReferenceSlotOwnerFor(compiled.statements,use)))return null;
   const candidates=compiled.document?.elements.filter(element=>{
-    if(element.type!==type)return false;
+    if(!isModuleGeometryInterfaceAssignable(moduleGeometryInterfaceTypeOfElement(declaration),type))return false;
     const owner=sourceOwnerForRuntimeElementId({...compiled,statementMap:map},element.id);
     if(owner?.sourceStatementId!==id||owner.sourceStatementIndex!==index)return false;
     if(!occurrence.definitionId)return owner.kind==="ordinary"&&map.elementIdByStatementIndex.get(index)===element.id;

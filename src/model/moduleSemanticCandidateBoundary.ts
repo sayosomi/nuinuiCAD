@@ -1,5 +1,5 @@
 import type { CompiledDslDocument, DslReferencePath, DslReferencePickTarget, StatementInfo } from "@nuinuicad/nui-language";
-import { formatDslReferencePath, parseDslAuthoredGeometryOperandReference, parseDslSourceReference, physicalSpanForLogicalRange, resolveSourceGeneratedPart, resolveSourceLexicalDeclaration, resolveSourceLexicalPath, sourceNamespaceScopeIdForDeclaration } from "@nuinuicad/nui-language";
+import { formatDslReferencePath, parseDslAuthoredGeometryOperandReference, parseDslSourceReference, occupiedConstructionPickSource, resolveSourceGeneratedPart, resolveSourceLexicalDeclaration, resolveSourceLexicalPath, sourceNamespaceScopeIdForDeclaration } from "@nuinuicad/nui-language";
 import type { ModuleDefinitionSemantic, ModuleGeometrySourceTarget, ModuleInstanceSemantic, ModuleMaterialization } from "@nuinuicad/nui-language";
 import type { ModuleSemanticAnalysis } from "@nuinuicad/nui-language";
 import type { ModuleRuntimeContext } from "@nuinuicad/nui-language";
@@ -334,53 +334,20 @@ const instanceReferenceAtTarget = (
 /** A whole occupied point input in a root XY offset, not a selector,
  * numeric expression, nested declaration, or marker. */
 export const isOccupiedRootOffsetFrom = (compiled: CompiledDslDocument, target: DslReferencePickTarget) => {
-  const anchor = target.sourceAnchor;
-  const source = compiled.spans.sourceMap;
-  const statement = compiled.statements[anchor.statementIndex];
-  const index = compiled.sourceLexicalNamespace?.scopeIndex;
-  if (target.expectedGeometryInterface !== "point" || target.role !== "geometry" ||
-      target.multiplicity !== "single" || target.syntax === "transformationTarget" || target.numericProperty || target.copySource ||
-      statement?.kind !== "element" || statement.type !== "offsetPoint" || statement.construction !== "offset" ||
-      statement.extractPart || statement.enclosing || statement.sourceRevision !== source.sourceRevision ||
-      anchor.sourceRevision !== source.sourceRevision ||
-      compiled.statementMap?.statementIdByStatementIndex?.get(anchor.statementIndex) !== anchor.statementId ||
-      index?.scopeOfStatement.get(anchor.statementIndex) !== anchor.scopeId || index.scopes.get(anchor.scopeId)?.kind !== "root") return false;
-  const operands = statement.attrs.filter(attribute => attribute.key === "from");
-  const attr = operands[0];
-  const logical = compiled.spans.logicalStatementByRangeFrom.get(statement.documentRange.from);
-  if (!logical || !attr || operands.length !== 1) return false;
-  const plain = parseDslSourceReference(attr.value);
-  const text = parseDslAuthoredGeometryOperandReference(attr.value) ?? (plain.kind === "valid" ? plain.reference : null);
-  const segments = physicalSpanForLogicalRange(source, logical, { start: attr.valueStart, end: attr.valueEnd })?.segments;
-  const span = segments?.[0];
-  return !!text && text.property === null && text.occurrenceIndex === null &&
-    (text.postfix ?? []).every(part => part.kind === "member" && !part.optional) && !!span && segments?.length === 1 &&
-    span.from === target.range.from && span.to === target.range.to && source.source.slice(span.from, span.to) === attr.value;
+  const source=occupiedConstructionPickSource(compiled,target);
+  const statement=compiled.statements[target.sourceAnchor.statementIndex];
+  if(source?.slotKind!=="ordinary"||source.label!=="from"||source.type!=="offsetPoint"||source.scope.kind!=="file"||
+    statement?.kind!=="element"||statement.enclosing||target.role!=="geometry"||target.expectedGeometryInterface!=="point")return false;
+  // Preserve the already-proved forwarded publication boundary: a plain
+  // named point, not a projected accessor or indexed runtime collection.
+  const raw=compiled.spans.sourceMap.source.slice(target.range.from,target.range.to);
+  const plain=parseDslSourceReference(raw);
+  const text=parseDslAuthoredGeometryOperandReference(raw)??(plain.kind==="valid"?plain.reference:null);
+  return !!text&&text.property===null&&text.occurrenceIndex===null&&
+    (text.postfix??[]).every(part=>part.kind==="member"&&!part.optional);
 };
 
-/** Decide whether an already authorized candidate uses a forwarded public
- * point and therefore needs a saved-input fence. */
-export const isForwardedPointPickCandidate = (
-  compiled: CompiledDslDocument, target: DslReferencePickTarget, candidate: CanonicalGeometrySourceReference
-) => {
-  const member = candidate.authoredMember;
-  const namespace = compiled.sourceLexicalNamespace;
-  const analysis = compiled.moduleSemanticAnalysis;
-  const runtime = compiled.moduleRuntimeContext;
-  if (!member || candidate.pointKey || candidate.occurrenceIndex !== undefined || !namespace || !analysis) return false;
-  const receiver = parseDslSourceReference(member.receiver);
-  if (receiver.kind !== "valid" || receiver.reference.property !== null || receiver.reference.occurrenceIndex !== null) return false;
-  const lookup = resolveSourceLexicalPath(namespace, target.sourceAnchor.statementIndex, receiver.reference.path,
-    { authoredRolePath: true });
-  if (lookup.kind !== "resolved" || lookup.declaration.kind !== "moduleInstance") return false;
-  const instance = analysis.instancesByStatementId.get(lookup.declaration.statementId);
-  const identity = instance?.callee?.definitionIdentity;
-  const definition = (identity && runtime?.definitionFor(identity)) ?? instance?.callee?.definition;
-  return instance?.calleeResolution === "resolved" && !!definition?.exports.some(entry => entry.kind === "geometry" &&
-    entry.name === member.name && entry.interfaceType === "point" && !!entry.sourceSlot?.geometryOperand &&
-    entry.backingTarget?.kind === "deferredModuleExport" && entry.backingTarget.expectedInterfaceType === "point" &&
-    entry.backingTarget.pointKey === undefined);
-};
+
 
 const finalUnprojectedDrawable = (
   input: ReturnType<NonNullable<NonNullable<CompiledDslDocument["moduleGeometryRuntime"]>["resolveInputTarget"]>>,
