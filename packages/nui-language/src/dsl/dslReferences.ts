@@ -220,7 +220,16 @@ export const resolveId = (
   // The preliminary compiler pass does not own source-aware collection
   // lowering. Preserve any typed collection-index expression for the
   // semantic Module/runtime pass, which records its resolved target sidecar.
-  if (parseScalarExpression(token, { start: 0, end: token.length }).ast?.kind === "collectionIndex") {
+  const indexed=parseScalarExpression(token,{start:0,end:token.length}).ast;
+  if(indexed?.kind==="collectionIndex"){
+    const lexical=index.sourceLexicalResolution;
+    const useIndex=lexical?.useStatementIndex??(currentElement&&lexical?.statementIndexByElementId.get(currentElement.id));
+    const path=readDslReferencePath(indexed.name);
+    if(lexical&&useIndex!==undefined&&path.kind==="valid"&&path.end===indexed.name.length){
+      const lookup=resolveSourceLexicalPath(lexical.sourceNamespace,useIndex,path.path,{authoredRolePath:true});
+      if(lookup.kind==="resolved"&&(lookup.declaration.kind==="namespace"||lookup.declaration.kind==="geometrySet"))
+        diagnostics.push(invalidReferenceDiagnostic(line,token,`参照先「${lookup.declaration.name}」は添字付きgeometry参照の対象ではありません。`,sourceSpan,indexed.nameSpan));
+    }
     return token.trim();
   }
   const existing = bareOperatorId(token);

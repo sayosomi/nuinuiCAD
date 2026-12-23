@@ -1,5 +1,20 @@
 import { isDslSymbolicOperatorChar, unquoteDslString } from "./dslTokens";
 
+/** Completion's incomplete qualified token; use the whole receiver path,
+ * not a suffix after its penultimate separator. The final member may be
+ * empty while typing. Validate the receiver with the actual reference reader. */
+export const qualifiedDslCompletionPrefix=(source:string,from:number,to:number)=>{
+  const match=source.slice(from,to).match(/(?:::)?(?:[^\s"'#=()[\]{},;:.]+::)+[^\s"'#=()[\]{},;:.]*$/u);
+  if(!match)return null;
+  const start=from+(match.index??0);
+  if(match[0].startsWith("@")||source[start-1]==="@")return null;
+  const separator=match[0].lastIndexOf("::");
+  const qualifier=match[0].slice(0,separator);
+  const parsed=readDslReferencePath(qualifier);
+  if(parsed.kind!=="valid"||parsed.end!==qualifier.length)return null;
+  return {qualifier,from:start+separator+2,to};
+};
+
 /** An editor-only unassigned reference marker, never a formal value. */
 export const UNASSIGNED_GEOMETRY_REFERENCE_TOKEN = "<?>";
 

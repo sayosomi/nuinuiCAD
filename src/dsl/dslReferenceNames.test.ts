@@ -28,7 +28,7 @@ describe("#2417 language service for reference name builtins", () => {
     const candidate = createNuiLanguageSession(first, options).completion(first.length)?.candidates;
     expect(candidate).toContainEqual(expect.objectContaining({ kind: "builtin", label: "sourceName", detail: "sourceName(ref) -> string?" }));
     const second = [
-      "nui 1", "const Width: number = 14", "point Guide = coordinate(x: 0, y: 0, enabled: false)",
+      "nui 1", "const Width: number = 14", "point Guide = coordinate(x: 0, y: 0)",
       "const A: string = nameOf(Width)"
     ].join("\n");
     const start = second.lastIndexOf("nameOf(") + "nameOf(".length;

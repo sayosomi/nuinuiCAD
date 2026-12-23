@@ -50,7 +50,7 @@ import { scanCallArgs, scanDslNesting } from "./dslArgScanner";
 import { parseDslValueForRangeCall, parseNameWithModifiers } from "./dslCallParser";
 import { parseDslTypedDeclarationStatement, scanDslTypedDeclarationHeader } from "./dslDeclarationParser";
 import { dslRequiredValueTypeOf, isDslGeometryValueType, isDslScalarValueType } from "./dslValueTypes";
-import { parseDslSourceReferenceAt } from "./dslReferenceTokens";
+import { parseDslSourceReferenceAt, qualifiedDslCompletionPrefix } from "./dslReferenceTokens";
 import { parseGeometryArrayExpression, type GeometryArrayExpression } from "./geometryArrayExpression";
 
 export type DslCompletionContext =
@@ -931,8 +931,8 @@ export const dslCompletionContextAt = (
   const moduleContext = dslModuleCompletionContextAt(code, pos, authoredGeometry);
   if (moduleContext) return moduleContext;
 
-  const qualified = code.slice(0, pos).match(new RegExp(`[^\\s"'#=()[\\]{},;:.]+::[^\\s"'#=()[\\]{},;:.]*$`));
-  if (qualified && !qualified[0].startsWith("@") && code[pos - qualified[0].length - 1] !== "@") {
+  const qualified=qualifiedDslCompletionPrefix(code,0,pos);
+  if(qualified){
     const typedDeclarationContext = typedDeclarationInitializerCompletionContext(code, pos, authoredGeometry);
     const recordDeclarationContext = recordDeclarationInitializerCompletionContextAt(code, pos);
     const header = dslCallCompletionContextAt(code, pos);
@@ -943,9 +943,9 @@ export const dslCompletionContextAt = (
     const geometryArrayContext = dslQualifiedGeometryArrayContextAt(lineText, pos);
     return {
       kind: "moduleQualifiedMember",
-      from: pos - qualified[0].length + qualified[0].indexOf("::") + 2,
+      from: qualified.from,
       to: pos,
-      qualifiedInstanceName: qualified[0].slice(0, qualified[0].indexOf("::")),
+      qualifiedInstanceName: qualified.qualifier,
       ...(typedDeclarationContext ? { expectedScalarType: typedDeclarationContext.declaredType } : {}),
       ...(recordDeclarationContext ? { expectedRecordTypeName: recordDeclarationContext.recordTypeName } : {}),
       ...(expectedGeometryKind ? { expectedGeometryKind } : {}),

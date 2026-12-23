@@ -271,7 +271,7 @@ describe("source lexical namespace index", () => {
     expect(compiled.statementMap?.statementIdByStatementIndex?.get(1)).toBe("stable-1");
     expect(compiled.statementMap?.statementIdByStatementIndex?.get(3)).toBe("stable-3");
     expect(compiled.statementMap?.elementIdByStatementIndex.has(3)).toBe(false);
-    expect(compiled.document?.elements.map((element) => element.name)).toEqual(["G", "X"]);
+    expect(compiled.document?.elements.map((element) => element.name)).toEqual(["X"]);
   });
 
   it("does not add a second diagnostic to the existing CAD geometry namespace owner", () => {
@@ -284,8 +284,7 @@ describe("source lexical namespace index", () => {
     const { parsed, stableIds } = parseWithStableIds(source);
     const compiled = compileDslDocument(source, { preparsed: parsed, assignedStatementIds: stableIds });
 
-    expect(compiled.diagnostics.filter((diagnostic) => diagnostic.message.includes("同名の要素"))).toHaveLength(1);
-    expect(compiled.diagnostics.filter((diagnostic) => diagnostic.code === "source-namespace-collision")).toEqual([]);
+    expect(compiled.diagnostics.filter(d=>d.severity==="error")).toEqual([expect.objectContaining({code:"source-namespace-collision",line:4})]);
   });
 
   it("keeps regular root duplicates with their existing diagnostic owners", () => {

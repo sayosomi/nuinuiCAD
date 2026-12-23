@@ -225,7 +225,7 @@ describe("queryDslCompletion", () => {
     expect(stringBindings.some(candidate => candidate.label === "width")).toBe(false);
   });
 
-  it.each(["group G", "if (true)", "for i in range(min: 0, max: 0, step: 1)"])(
+  it.each(["namespace G", "if (true)", "for i in range(min: 0, max: 0, step: 1)"])(
     "#2208 preserves completion over the authored nested Module site in %s",
     header => {
       const source = [

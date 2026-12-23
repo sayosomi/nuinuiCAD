@@ -2440,7 +2440,8 @@ describe("#2570 S2a registered transformCopy slot command (contract fixture)", (
             const formal = state.snapshot.formalOutput?.compiled;
             expect(formal?.document).not.toBeNull();
             expect(formal?.document?.elements.some(e => ["Keep", "Prior", "After", "Next", "Dep"].includes(e.name)) ?? false).toBe(false);
-            expect(formal?.document?.elements.some(e => e.name === "Decoy")).toBe(true);
+            expect(formal?.sourceLexicalNamespace?.allDeclarations.some(d=>d.kind==="namespace"&&d.name==="Decoy")).toBe(true);
+            expect(formal?.document?.elements.some(e=>e.name==="Rail")).toBe(true);
             expect(formal?.document?.elements.some(e => e.name === "Saved")).toBe(true);
           } else expect(state.snapshot.formalOutput?.compiled?.document ?? null).toBeNull();
           expect(draft.compiled.moduleRuntimeContext?.graph.dependencyFingerprints).toBe(state.snapshot.graph.dependencyFingerprints);
@@ -2523,7 +2524,8 @@ describe("#2570 S2a registered transformCopy slot command (contract fixture)", (
         if (state.status !== "current" || state.owner !== "multi-document") throw Error("missing formal snapshot");
         const formal = state.snapshot.formalOutput?.compiled;
         expect(formal?.document?.elements.some(e => ["Keep", "Prior", "After", "Next", "Dep"].includes(e.name)) ?? false).toBe(false);
-        expect(formal?.document?.elements.some(e => e.name === "Decoy")).toBe(true);
+        expect(formal?.sourceLexicalNamespace?.allDeclarations.some(d=>d.kind==="namespace"&&d.name==="Decoy")).toBe(true);
+            expect(formal?.document?.elements.some(e=>e.name==="Rail")).toBe(true);
       }
       expect([...ev.computedGeometry.values()].find(g => g.name === "After")).toMatchObject(savedStageExpected(op));
       expect([...ev.computedGeometry.values()].find(g => g.name === "Dep")).toMatchObject({

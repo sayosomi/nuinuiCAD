@@ -141,8 +141,9 @@ it("preserves authored mirrorCopy line type/style/order/multiplicity during expl
   const rust=createRustStdioParityClient(process.cwd(),{prebuiltBinaryPath:binary});
   const summaries=[];
   try{
-    for(const [source,internal] of [[legacy,false],[migrated,true]] as const){
-      const compiled=compileDslDocument(source,internal?{namespaceTransition:true}:{});
+    expect(compileDslDocument(legacy).diagnostics.some(d=>d.code==="namespace-group-block-retired")).toBe(true);
+    {
+      const compiled=compileDslDocument(migrated);
       expect(compiled.diagnostics).toEqual([]);
       const {elements,evaluationLimitIndex}=compiled.document!;
       const previewId=elements.find(e=>e.name==="Preview")!.id;
@@ -155,7 +156,7 @@ it("preserves authored mirrorCopy line type/style/order/multiplicity during expl
         expect(groups?.map(g=>g.segments[0]?.start.x)).toEqual([-10,-20,-10]);
         if(!groups)throw Error("missing preview");
         summaries.push(groups.map(({sourceElementId,...group})=>({...group,source:elements.find(e=>e.id===sourceElementId)?.name})));
-        if(internal){
+        {
           const namespace=compiled.sourceLexicalNamespace!;
           const group=namespace.allDeclarations.find(d=>d.kind==="geometrySet"&&d.name==="All")!;
           const all=selectGeometrySetOccurrences(selectGeometrySetTemplates(compiled,{groupStatementId:group.statementId,instancePath:[]}),result);

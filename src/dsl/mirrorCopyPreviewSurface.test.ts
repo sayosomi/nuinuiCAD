@@ -61,22 +61,22 @@ describe("mirrorCopy preview language and pick boundaries", () => {
   });
 
   it("rejects a mirrorCopy group selector in ordinary path-list consumers", () => {
-    const compiled = compile([
-      "nui 1",
-      "namespace Piece {",
-      "  line Base = segment(start: (0, 0), end: (10, 0))",
-      "}",
-      "line Preview = mirrorCopy(axis1: (0, 0), axis2: (0, 10), baseLines: [Piece])",
-      "transformCopy Moved(startPoint: (0, 0), endPoint: (10, 0), parts: [moved: Piece])"
-    ].join("\n"));
-
-    expect(compiled.diagnostics.some((diagnostic) => diagnostic.code === "mirror-copy-group-undefined")).toBe(false);
-    expect(compiled.diagnostics.some((diagnostic) => diagnostic.code === "mirror-copy-preview-not-referenceable")).toBe(false);
-    const ordinaryConsumerError = compiled.diagnostics.find((diagnostic) =>
-      diagnostic.severity === "error" && diagnostic.line === 6
-    );
-    expect(ordinaryConsumerError).toBeDefined();
-    expect(ordinaryConsumerError?.code?.startsWith("mirror-copy-group-")).toBe(false);
+    const source=[
+      "nui 1","namespace PieceNames {",
+      "line Base=segment(start:(0,0),end:(10,0))","}",
+      "group Piece=PieceNames::*"
+    ];
+    for(const consumer of [
+      "line Preview=mirrorCopy(axis1:(0,0),axis2:(0,10),baseLines:[Piece])",
+      "transformCopy Moved(startPoint:(0,0),endPoint:(10,0),parts:[moved:Piece])"
+    ]) {
+      const compiled=compile([...source,consumer].join("\n"),true);
+      expect(compiled.diagnostics.some(d=>d.severity==="error"&&d.line===6)).toBe(true);
+      if(compiled.document){
+        const result=evaluateElements(compiled.document.elements,buildEvaluationOptions({compiledDocument:compiled as LastGoodDslDocument,evaluationLimitIndex:undefined}));
+        expect([...result.computedGeometry.values()].some(e=>e.name==="moved")).toBe(false);
+      }
+    }
   });
 });
 
@@ -92,7 +92,7 @@ describe("#1741 bare mirrorCopy Group references", () => {
     "  }",
     "}",
     "line Extra = segment(start: (3, 0), end: (8, 0))",
-    "line Copied = mirrorCopy(axis1: (0, 0), axis2: (0, 100), baseLines: [Shell::Piece, Extra])"
+    "line Copied = mirrorCopy(axis1: (0, 0), axis2: (0, 100), baseLines: [Shell::Piece::First, Shell::Piece::Inner::Second, Extra])"
   ].join("\n");
 
   it("lowers a bare qualified Group in authored order without making a referenceable drawable", () => {
@@ -123,12 +123,12 @@ describe("#1741 bare mirrorCopy Group references", () => {
       "  point AxisB = coordinate(x: 0, y: 100)",
       "  line Extra = segment(start: (2, 3), end: (7, 11))",
     ];
-    const relative = "Shell::Piece";
-    const other = inModule ? "Piece" : "::Shell::Piece";
+    const relative = "Shell::Piece::First";
+    const other = inModule ? "Piece::First" : "::Shell::Piece::First";
     const sourceFor = (first: string, neighbor: string) => ["nui 1",
       ...(inModule ? ["module Panel() {"] : []),
       "namespace Shell {", ...group,
-      `  line Copied = mirrorCopy(axis1: AxisA, axis2: AxisB, baseLines: [${first}, ${neighbor}, ${relative}])`,
+      `  line Copied = mirrorCopy(axis1: AxisA, axis2: AxisB, baseLines: [${first}, Piece::Second, ${neighbor}, ${relative}, Piece::Second])`,
       "}", ...(inModule ? ["}", "instance One = Panel()"] : [])
     ].join("\n");
     const baseline = sourceFor(relative, "Extra");
@@ -136,7 +136,7 @@ describe("#1741 bare mirrorCopy Group references", () => {
       sourceFor(relative, inModule ? "Shell::Extra" : "::Shell::Extra")];
     const proof = semantic(baseline, true);
     const firstSlot = baseline.indexOf("baseLines: [") + "baseLines: [".length;
-    const secondSlot = firstSlot + relative.length + 2;
+    const secondSlot = firstSlot + relative.length + ", Piece::Second, ".length;
     for (const [offset, token, direction, expected] of [
       [firstSlot, relative, inModule ? "shorten" : "expand", variants[1]],
       [secondSlot, "Extra", "expand", variants[2]]
@@ -152,16 +152,16 @@ describe("#1741 bare mirrorCopy Group references", () => {
       const unused = baseline.replace("\ninstance One = Panel()", "");
       const source = snapshot(unused);
       const edit = queryDslReferenceSpellingEdits(source, compile(unused, true), firstSlot + relative.length).shorten;
-      expect(edit).toEqual({ from: firstSlot, to: firstSlot + relative.length, expectedText: relative, newText: "Piece" });
+      expect(edit).toEqual({ from: firstSlot, to: firstSlot + relative.length, expectedText: relative, newText: "Piece::First" });
     }
     for (const text of variants) {
       const compiled = compile(text, true);
       expect(compiled.diagnostics.filter(d => d.severity === "error")).toEqual([]);
       const groupReference = text.indexOf("baseLines: [") + "baseLines: [".length;
-      const definitionName = text.indexOf("group Piece") + "group ".length;
+      const definitionName = text.indexOf("line First") + "line ".length;
       const first = text === variants[1] ? other : relative;
       expect(queryDslDefinition({ source: snapshot(text), position: groupReference + first.length - 1, semantic: semantic(text, true) })?.declarationRange)
-        .toEqual({ from: definitionName, to: definitionName + "Piece".length });
+        .toEqual({ from: definitionName, to: definitionName + "First".length });
       const evaluated = evaluateElements(
         compiled.document!.elements,
         buildEvaluationOptions({ compiledDocument: compiled as LastGoodDslDocument, evaluationLimitIndex: undefined })
@@ -178,42 +178,36 @@ describe("#1741 bare mirrorCopy Group references", () => {
   });
 
   it("#2121 G2 refuses to shorten a Group reference into its same-name shadow", () => {
-    const text = ["nui 1", "namespace Members {", "  line Root = segment(start: (2, 3), end: (8, 3))", "}",
-      "namespace Local {", "  namespace Members {", "    line Inner = segment(start: (6, 7), end: (10, 7))", "  }",
-      "  line Copy = mirrorCopy(axis1: (0, 0), axis2: (0, 100), baseLines: [::Members, Members])", "}"].join("\n");
+    const text = ["nui 1", "namespace Members {", "  line Edge = segment(start: (2, 3), end: (8, 3))", "}",
+      "namespace Local {", "  namespace Members {", "    line Edge = segment(start: (6, 7), end: (10, 7))", "  }",
+      "  line Copy = mirrorCopy(axis1: (0, 0), axis2: (0, 100), baseLines: [::Members::Edge, Members::Edge])", "}"].join("\n");
     const compiled = compile(text, true);
     expect(compiled.diagnostics.filter(d => d.severity === "error")).toEqual([]);
     const selected = text.indexOf("::Members");
     expect(queryDslReferenceSpellingEdits(snapshot(text), compiled, selected + 4)).toEqual({});
-    const local = text.lastIndexOf("Members]");
+    const local = text.lastIndexOf("Members::Edge]");
     expect(queryDslReferenceSpellingEdits(snapshot(text), compiled, local + 2).expand)
-      .toMatchObject({ from: local, expectedText: "Members", newText: "::Local::Members" });
+      .toMatchObject({ from: local, expectedText: "Members::Edge", newText: "::Local::Members::Edge" });
   });
 
   it("reports the deprecated spelling on its own source token", () => {
-    const legacy = specimen.replace("Shell::Piece, Extra", "@Shell::Piece, Extra");
+    const legacy = specimen.replace("Shell::Piece::First", "@Shell::Piece::First");
     const c = compile(legacy);
     const diagnostic = c.diagnostics.find(d => d.code === "mirror-copy-legacy-group-selector");
-    const from = legacy.indexOf("@Shell::Piece");
+    const from = legacy.indexOf("@Shell::Piece::First");
     expect(diagnostic?.severity).toBe("error");
-    expect(diagnostic?.physicalSpan?.segments).toEqual([{ from, to: from + "@Shell::Piece".length }]);
+    expect(diagnostic?.physicalSpan?.segments).toEqual([{ from, to: from + "@Shell::Piece::First".length }]);
   });
 
-  it("navigates the authored Group rather than its expanded member and completes bare names", () => {
-    const qualified = specimen.indexOf("Shell::Piece") + "Shell::".length;
-    const piece = specimen.indexOf("group Piece") + "group ".length;
+  it("navigates a qualified authored path member and completes nested geometry", () => {
+    const qualified = specimen.indexOf("Shell::Piece::First") + "Shell::Piece::".length;
+    const point = specimen.indexOf("line First") + "line ".length;
     expect(queryDslDefinition({ source: snapshot(specimen), position: qualified + 1, semantic: semantic(specimen) })?.declarationRange)
-      .toEqual({ from: piece, to: piece + "Piece".length });
-    const qualifiedChoices = queryDslCompletion({ source: snapshot(specimen), position: qualified, semantic: semantic(specimen) });
-    expect(qualifiedChoices?.candidates).toContainEqual(expect.objectContaining({ label: "Piece", sourceText: "Piece" }));
-    const bare = specimen.replace("Shell::Piece, Extra", "Shell, Extra");
-    const start = bare.lastIndexOf("baseLines: [") + "baseLines: [".length;
-    const choices = queryDslCompletion({ source: snapshot(bare), position: start, semantic: semantic(bare) });
-    expect(choices?.candidates).toEqual(expect.arrayContaining([
-      expect.objectContaining({ label: "Shell", sourceText: "Shell" }),
-      expect.objectContaining({ label: "Extra" })
-    ]));
-    expect(choices?.candidates.some(candidate => candidate.label === "Piece")).toBe(false);
+      .toEqual({ from: point, to: point + "First".length });
+    const draft=specimen.replace("Shell::Piece::First, Shell::Piece::Inner::Second, Extra","Shell::Piece::First, Extra");
+    const at=draft.indexOf("Shell::Piece::First")+"Shell::Piece::".length;
+    const choices=queryDslCompletion({source:snapshot(draft),position:at,semantic:semantic(draft),stagedAuthoredReferenceRoles:true});
+    expect(choices?.candidates.some(c=>c.label==="First"||c.label.endsWith("::First"))).toBe(true);
   });
 
 
@@ -227,14 +221,14 @@ describe("#1741 bare mirrorCopy Group references", () => {
       "namespace Members {",
       "line Inner = segment(start: (6, 7), end: (10, 7))",
       "}",
-      "line LocalMirror = mirrorCopy(axis1:(0,0), axis2:(0,100), baseLines:[Members])",
+      "line LocalMirror = mirrorCopy(axis1:(0,0), axis2:(0,100), baseLines:[Members::Inner])",
       "}",
-      "line RootMirror = mirrorCopy(axis1:(0,0), axis2:(0,100), baseLines:[Members])"
+      "line RootMirror = mirrorCopy(axis1:(0,0), axis2:(0,100), baseLines:[Members::Root])"
     ].join("\n");
     const edits = queryDslFormatting({ normalizedSource: source, options: { tabSize: 2, insertSpaces: true } });
     const formatted = [...edits].sort((left, right) => right.range.from - left.range.from)
       .reduce((text, edit) => text.slice(0, edit.range.from) + edit.newText + text.slice(edit.range.to), source);
-    expect(formatted.match(/baseLines:\s*\[Members\]/g)).toHaveLength(2);
+    expect(formatted.match(/baseLines:\s*\[Members::(?:Root|Inner)\]/g)).toHaveLength(2);
     expect(formatted).not.toContain("@Members");
 
     const compiled = compile(formatted);
@@ -249,12 +243,12 @@ describe("#1741 bare mirrorCopy Group references", () => {
       const sourceElement = compiled.document!.elements.find(element => element.name === expected)!;
       expect(evaluation.mirrorCopyPreviews?.get(e.id)?.groups.map(group => group.sourceElementId)).toEqual([sourceElement.id]);
     }
-    const uses = [...formatted.matchAll(/\[Members\]/g)].map(match => match.index + 1);
-    const declarations = [...formatted.matchAll(/group Members/g)].map(match => match.index + "group ".length);
-    for (const [use, target] of [[uses[0]!, declarations[1]!], [uses[1]!, declarations[0]!]]) {
-      const input = { source: snapshot(formatted), semantic: semantic(formatted), position: use + 1 };
-      expect(queryDslDefinition(input)?.declarationRange).toEqual({ from: target, to: target + 7 });
-      expect(queryDslReferences(input)?.referenceRanges).toEqual([{ from: use, to: use + 7 }]);
+    for(const name of ["Inner","Root"]){
+      const use=formatted.indexOf("Members::"+name)+"Members::".length;
+      const target=formatted.indexOf("line "+name)+"line ".length;
+      const input={source:snapshot(formatted),semantic:semantic(formatted),position:use+1};
+      expect(queryDslDefinition(input)?.declarationRange).toEqual({from:target,to:target+name.length});
+      expect(queryDslReferences(input)?.referenceRanges).toContainEqual({from:use,to:use+name.length});
     }
   });
 
@@ -262,7 +256,7 @@ describe("#1741 bare mirrorCopy Group references", () => {
   it("rejects unresolved and non-path members rather than drawing a partial mirror", () => {
     for (const invalid of ["Unknown", "Count", "Shell[0]", "Paths[99]"]) {
       const source = specimen.replace("line Copied", "const Count: number = 3\nconst Paths: path[] = [Extra]\nline Copied")
-        .replace("Shell::Piece, Extra", `Shell::Piece, ${invalid}`);
+        .replace("Shell::Piece::Inner::Second, Extra", `Shell::Piece::Inner::Second, ${invalid}`);
       const result = compile(source);
       if (!result.document) {
         expect(result.diagnostics.some(diagnostic => diagnostic.severity === "error"), invalid).toBe(true);
