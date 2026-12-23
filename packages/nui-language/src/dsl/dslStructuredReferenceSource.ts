@@ -1,8 +1,6 @@
-import { createCadElement } from "../model/elementFactory";
-import { findParameterDefinition } from "../parameters/parameterDefinitions";
 import { parseBezierKnots } from "./dslBezierKnots";
 import { constructionFor, isGeometryDeclarationCategory } from "./dslConstructions";
-import { geometryReferenceRoleForParameter } from "./dslGeometryReferenceRole";
+import { geometryReferenceRoleForConstructionArgument } from "./dslGeometryReferenceRole";
 import { splitDslTopLevelSpans, trimDslSpan } from "./dslParameterSpanScanner";
 import { parseDslSourceReference, UNASSIGNED_GEOMETRY_REFERENCE_TOKEN } from "./dslReferenceTokens";
 import { authoredReferenceSlotOwnerFor, referencePickSourceOwnerForAnchor } from "./sourceOwnership";
@@ -43,8 +41,7 @@ const readStructuredSource = (
     return { geometryInterface: "point" as const, entries };
   }
   if (argument.special && argument.special !== "points") return null;
-  const template = createCadElement(statement.type, [], { createId: () => "structured-reference-schema" });
-  const role = geometryReferenceRoleForParameter(findParameterDefinition(template, argument.parameterKey ?? key));
+  const role=geometryReferenceRoleForConstructionArgument(statement,key)?.role;
   if (!role || role.multiplicity !== "multiple" || role.optional) return null;
   if (text[span.start] !== "[") {
     if (span.start >= span.end) return null;
@@ -68,9 +65,9 @@ const readStructuredSource = (
 /** A complete direct argument has one compiler-owned value, even when a
  * whole-list edit bridges comments or continuation lines. Keep the logical
  * members and the physical projection together for caret queries. */
-export const occupiedStructuredSource = (
-  statement: ElementStatement, key: string, logical: LogicalStatement, map: LogicalStatementSourceMap
-) => {
+const occupiedArgumentSource = (
+  statement:ElementStatement,key:string,logical:LogicalStatement,map:LogicalStatementSourceMap
+)=>{
   const attrs = statement.attrs.filter(attr => attr.key === key);
   const attr = attrs.length === 1 ? attrs[0] : undefined;
   const span = statement.payloadSpans[key];
@@ -85,8 +82,15 @@ export const occupiedStructuredSource = (
         recorded.segments.length !== physical.segments.length || physical.segments.some(({ from, to }, i) =>
           recorded.segments[i]?.from !== from || recorded.segments[i]?.to !== to)) return null;
   }
-  const operand = readStructuredSource(statement, key, logical.logicalText, span, "compiled-aggregate");
-  return operand && { ...operand, span, physical, keyStart: attr.keyStart };
+  return {attr,span,physical,keyStart:attr.keyStart};
+};
+
+export const occupiedStructuredSource = (
+  statement: ElementStatement, key: string, logical: LogicalStatement, map: LogicalStatementSourceMap
+) => {
+  const source=occupiedArgumentSource(statement,key,logical,map);
+  const operand=source&&readStructuredSource(statement,key,logical.logicalText,source.span,"compiled-aggregate");
+  return source&&operand&&{...operand,span:source.span,physical:source.physical,keyStart:source.keyStart};
 };
 
 export const structuredMemberMarkers = (
@@ -160,16 +164,23 @@ export const structuredMarkersMatch = (
  * argument descriptor is shared with the caret query and empty-member
  * projection. Static authored geometry readers can verify the same slot after
  * rebuilding the graph without inferring a receiver from its name. */
-export const occupiedStructuredPickSource = (compiled: CompiledDslDocument, target: DslReferencePickTarget) => {
+const completedConstructionOwner=(compiled:CompiledDslDocument,target:DslReferencePickTarget)=>{
   const anchor = target.sourceAnchor;
   const owner=referencePickSourceOwnerForAnchor(compiled,anchor);
   const statement=owner?.statement;
   const scope=statement&&authoredReferenceSlotOwnerFor(compiled.statements,statement);
   if (!compiled.document || compiled.unassignedReferenceDraft || statement?.kind !== "element" || !scope ||
       compiled.statementMap?.statementIdByStatementIndex?.get(anchor.statementIndex) !== anchor.statementId ||
-      target.role !== "geometry" || target.copySource || target.numericProperty) return null;
+      target.copySource || target.numericProperty) return null;
   const logical = compiled.spans.logicalStatementByRangeFrom.get(statement.documentRange.from);
   if (!logical || logical.range.from !== anchor.statementRange.from || logical.range.to !== anchor.statementRange.to) return null;
+  return {anchor,statement,scope,logical};
+};
+
+export const occupiedStructuredPickSource = (compiled: CompiledDslDocument, target: DslReferencePickTarget) => {
+  const owner=completedConstructionOwner(compiled,target);
+  if(!owner||target.role!=="geometry")return null;
+  const {anchor,statement,scope,logical}=owner;
   const matches = statement.attrs.flatMap(attr => {
     const source = occupiedStructuredSource(statement, attr.key, logical, compiled.spans.sourceMap);
     if (!source || source.geometryInterface !== target.expectedGeometryInterface) return [];
@@ -185,6 +196,33 @@ export const occupiedStructuredPickSource = (compiled: CompiledDslDocument, targ
   });
   return matches.length === 1 ? { ...matches[0]!, statementId:anchor.statementId, type:statement.type, scope, scopeId:anchor.scopeId,
     geometryInterface:target.expectedGeometryInterface } : null;
+};
+
+/** Ordinary pure construction parameters use the very same physical
+ * argument owner and the registry's typed role as empty markers. The
+ * first completed ordinary slice admits only static file scope without
+ * mutation recipes or materialized calls; other runtime owners remain
+ * on their established proof path until their occurrence proof is migrated. */
+export const occupiedConstructionPickSource=(compiled:CompiledDslDocument,target:DslReferencePickTarget)=>{
+  const structured=occupiedStructuredPickSource(compiled,target);
+  if(structured)return {...structured,slotKind:"structured" as const};
+  const owner=completedConstructionOwner(compiled,target);
+  if(!owner||owner.scope.kind!=="file"||target.multiplicity!=="single"||
+     compiled.runtimeTransformationRecipes?.length||compiled.moduleMaterialization?.instanceBaseGeometrySnapshots.length||
+     compiled.statements.some(item=>item.kind==="element"&&(item.type==="forGroup"||item.type==="conditionalGroup")))return null;
+  const {anchor,statement,scope,logical}=owner;
+  const matches=statement.attrs.flatMap(attr=>{
+    const schema=geometryReferenceRoleForConstructionArgument(statement,attr.key);
+    if(!schema||!schema.construction.pureValueInterface||schema.argument.special||schema.role.optional||
+       schema.role.multiplicity!=="single"||schema.role.role!==target.role||
+       schema.role.expectedGeometryInterface!==target.expectedGeometryInterface)return [];
+    const source=occupiedArgumentSource(statement,attr.key,logical,compiled.spans.sourceMap);
+    if(!source||source.physical.segments.length!==1||
+       source.physical.segments[0]?.from!==target.range.from||source.physical.segments[0]?.to!==target.range.to)return [];
+    return [{label:attr.key,ordinal:undefined as number|undefined}];
+  });
+  return matches.length===1?{...matches[0]!,slotKind:"ordinary" as const,statementId:anchor.statementId,type:statement.type,
+    scope,scopeId:anchor.scopeId,geometryInterface:target.expectedGeometryInterface}:null;
 };
 
 /** A complete named collection is not a single drawable seed. Resolve

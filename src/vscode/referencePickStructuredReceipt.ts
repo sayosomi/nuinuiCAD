@@ -1,5 +1,5 @@
 import {
-  occupiedStructuredPickSource, sourceOwnerForRuntimeElementId, structuredAuthoredPickScope, structuredPickScope, structuredReplacementMatches, type CompiledDslDocument, type DslReferencePickTarget
+  occupiedConstructionPickSource, sourceOwnerForRuntimeElementId, structuredAuthoredPickScope, structuredPickScope, structuredReplacementMatches, type CompiledDslDocument, type DslReferencePickTarget
 } from "@nuinuicad/nui-language";
 import { isLastGoodDslDocument, type LastGoodDslDocument } from "@nuinuicad/nui-language/document";
 import { evaluateElements } from "../geometry/evaluate";
@@ -170,7 +170,7 @@ export const verifyStructuredPickCompletion = async (
 /** Admission for completed static authored slots: the same Module scope
  * and direct Example roster as the structured hole path. */
 const occupiedScope=(compiled:CompiledDslDocument,target:DslReferencePickTarget)=>{
-  const slot=occupiedStructuredPickSource(compiled,target);
+  const slot=occupiedConstructionPickSource(compiled,target);
   if(!slot)return null;
   const context=compiled.moduleRuntimeContext;
   const scope=context?.valid&&context.graph.valid?
@@ -179,13 +179,13 @@ const occupiedScope=(compiled:CompiledDslDocument,target:DslReferencePickTarget)
   return {slot,scope};
 };
 
-export const isOccupiedStructuredGraphPick=(compiled:CompiledDslDocument,target:DslReferencePickTarget)=>
+export const isOccupiedConstructionGraphPick=(compiled:CompiledDslDocument,target:DslReferencePickTarget)=>
   !!occupiedScope(compiled,target);
 
 /** Completed structured operands use the same independent frame proof as
  * released holes, but their existing receiver/dependents may change.
  * All other publications are retained exactly without geometry-name matching. */
-export const verifyOccupiedStructuredPickCompletion = async (
+export const verifyOccupiedConstructionPickCompletion = async (
   source:LastGoodDslDocument,completed:LastGoodDslDocument,target:DslReferencePickTarget,nextTarget:DslReferencePickTarget,
   evaluate:(prepared:PreparedRustEvaluation)=>Promise<EvaluationResult>,current:()=>boolean
 ):Promise<boolean>=>{

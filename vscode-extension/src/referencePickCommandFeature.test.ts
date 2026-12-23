@@ -57,7 +57,7 @@ const mocks = vi.hoisted(() => ({
   multiDocumentHost: null as {
     languageSemanticSnapshotFor: (document: TestDocument) => Promise<unknown>;
     terminalReferencePickGraphFor?: (document: TestDocument, offset: number) => Promise<unknown>;
-    verifyOccupiedStructuredReferencePickCompletion?: (document: TestDocument, edit: {range:{from:number;to:number};replacement:string}, evaluate:unknown)=>Promise<boolean>;
+    verifyOccupiedConstructionReferencePickCompletion?: (document: TestDocument, edit: {range:{from:number;to:number};replacement:string}, evaluate:unknown)=>Promise<boolean>;
     diagnosticsStateFor?: () => unknown;
     onDiagnosticsChanged?: (listener: (uri: string) => void) => { dispose: () => void };
   } | null,
@@ -2402,7 +2402,7 @@ const confirmRegisteredGraphPick = async (original: string, position: number, ba
     return true;
   });
   mocks.multiDocumentHost = { languageSemanticSnapshotFor: async () => semantic,
-    verifyOccupiedStructuredReferencePickCompletion:verifyOccupied };
+    verifyOccupiedConstructionReferencePickCompletion:verifyOccupied };
   const actual = await vi.importActual<typeof import("./referencePickSourceBridge")>("./referencePickSourceBridge");
   mocks.bridgeFactory.mockImplementation(actual.createVscodeReferencePickSourceBridge);
   const { panel, webviewListeners } = createPanel();

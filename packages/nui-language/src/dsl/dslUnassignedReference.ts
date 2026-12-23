@@ -1,11 +1,9 @@
-import { geometryReferenceRoleForParameter } from "./dslGeometryReferenceRole";
+import { geometryReferenceRoleForConstructionArgument } from "./dslGeometryReferenceRole";
 import { parseDslSourceReference, UNASSIGNED_GEOMETRY_REFERENCE_TOKEN } from "./dslReferenceTokens";
 import { scanMeasurementGeometryOperands } from "./dslScalarGeometryCall";
 import { authoredNumericLiteralParts } from "./dslNumericLiteralMetadata";
 import { scanLabelTextTemplate } from "../scalars/textTemplateScan";
-import { createCadElement } from "../model/elementFactory";
-import { findParameterDefinition } from "../parameters/parameterDefinitions";
-import { constructionFor, isGeometryDeclarationCategory } from "./dslConstructions";
+import { isGeometryDeclarationCategory } from "./dslConstructions";
 import { MISSING_ATTRIBUTE_VALUE_CODE } from "./dslArgScanner";
 import { generatedReferenceRoleDescriptorsFor, generatedReferenceSlotsInHead } from "./dslGeneratedReferenceSource";
 import { authoredReferenceSlotOwnerFor } from "./sourceOwnership";
@@ -24,23 +22,16 @@ export const isPrivateTextLabel = (statement: Extract<DslStatement, { kind: "ele
 const isTextAnchor = (statement: Extract<DslStatement, { kind: "element" }>, key: string) =>
   isPrivateTextLabel(statement) && key === "anchor";
 
-const ordinaryArgument = (statement: Extract<DslStatement, { kind: "element" }>, key: string) =>
-  !statement.extractPart && statement.type &&
-    (isGeometryDeclarationCategory(statement.category) || isTextAnchor(statement, key))
-    ? constructionFor(statement.category, statement.construction)?.args.find(candidate =>
-        candidate.arg === key && !candidate.positional) : undefined;
-
 export const unassignedReferenceForOrdinaryArgument = (
   statement: Extract<DslStatement, { kind: "element" }>,
   attribute: DslAttribute
 ): DslAttribute["unassignedReference"] => {
   if (attribute.value !== UNASSIGNED_GEOMETRY_REFERENCE_TOKEN || !statement.type) return undefined;
-  const argument = ordinaryArgument(statement, attribute.key);
-  if (!argument || argument.special) return undefined;
-  const template = createCadElement(statement.type, [], { createId: () => "unassigned-reference-parameter-schema" });
-  const parameter = findParameterDefinition(template, argument.parameterKey ?? argument.arg);
-  const role = geometryReferenceRoleForParameter(parameter);
-  if (!role || role.multiplicity !== "single" || (role.optional && !isTextAnchor(statement, attribute.key))) return undefined;
+  if (!isGeometryDeclarationCategory(statement.category) && !isTextAnchor(statement,attribute.key)) return undefined;
+  const schema=geometryReferenceRoleForConstructionArgument(statement,attribute.key);
+  if(!schema||schema.argument.special)return undefined;
+  const {role}=schema;
+  if(role.multiplicity!=="single"||(role.optional&&!isTextAnchor(statement,attribute.key)))return undefined;
   return { kind: "unassignedReference", geometryInterface: role.expectedGeometryInterface, role: role.role };
 };
 

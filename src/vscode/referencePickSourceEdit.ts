@@ -8,7 +8,7 @@ import {
   queryDslReferencePickTarget,
   concreteEdgeOperandOrdinalAtPickTarget,
   occupiedModuleStagePointSlotForTarget,
-  completedStagePointSlotForTarget, occupiedStructuredPickSource,
+  completedStagePointSlotForTarget, occupiedConstructionPickSource,
   compileDslDocument,
   createLogicalStatementSourceMap,
   parseDslSourceReferenceAt,
@@ -361,7 +361,7 @@ export const planVscodeReferencePickSourceEdit = ({
       slot.range.from === target.range.from && slot.range.to === target.range.to &&
       slot.role === target.role && slot.geometryInterface === target.expectedGeometryInterface);
   const literalOccupiedStage = exactGraphDraftSlot && occupiedModuleStagePointSlotForTarget(compiled, target);
-  const literalStructured = requiresGraphDraftValidation && occupiedStructuredPickSource(compiled,target);
+  const literalStructured = requiresGraphDraftValidation && occupiedConstructionPickSource(compiled,target);
   const literalMeasurement = wholeMeasurementCheckedSourceAtTarget(compiled,target) || wholeMeasurementDraftSourceAtTarget(compiled,target);
   const literalShadowedModuleLine = shadowedModuleLinePickScope(compiled, target) &&
     allowedCandidateReferences.some(reference => reference.base.startsWith("module::"));

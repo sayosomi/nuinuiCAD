@@ -1,5 +1,5 @@
-import { isStructuredGraphPick, verifyOccupiedStructuredPickCompletion, verifyStructuredPickCompletion } from "../../src/vscode/referencePickStructuredReceipt";
-import { completedStagePointSlotForTarget, occupiedStructuredPickSource } from "@nuinuicad/nui-language";
+import { isStructuredGraphPick, verifyOccupiedConstructionPickCompletion, verifyStructuredPickCompletion } from "../../src/vscode/referencePickStructuredReceipt";
+import { completedStagePointSlotForTarget, occupiedConstructionPickSource } from "@nuinuicad/nui-language";
 import { completedStagePointReceiptFor, completedStagePointProposals, completedStagePointReplacementMatches, prepareCompletedStagePublicationProof } from "../../src/vscode/referencePickStageReceipt";
 import { measurementExecutionReceiptFor, measurementReplacementProposals, measurementReplacementMatches, measurementRetainedEvaluationMatches, measurementDraftCandidateCompiled, measurementDraftTupleReceiptFor, parameterMeasurementDraftTupleReceiptFor, parameterMeasurementDraftTransitionMatches,parameterMeasurementDraftCompletionMatches, measurementDraftReplacementProposals, measurementDraftTransitionMatches, measurementDraftCompletionRetentionMatches,measurementReleasedDraftPublicationsMatch,measurementParameterExecutionReceiptFor,measurementDraftRetainedRuntimeMatches,measurementParameterReplacementProposals,measurementParameterReplacementMatches,measurementParameterRetainedEvaluationMatches } from "../../src/vscode/referencePickMeasurementReceipt";
 import { referencePickCandidates } from "../../src/model/referencePickCandidates";
@@ -2252,15 +2252,15 @@ export class VscodeMultiDocumentHost implements vscode.Disposable {
 
   /** Rebuild the exact completed structured argument against the current
    * saved/local graph before authorizing a Source transaction. */
-  async verifyOccupiedStructuredReferencePickCompletion(document:vscode.TextDocument,edit:{
+  async verifyOccupiedConstructionReferencePickCompletion(document:vscode.TextDocument,edit:{
     range:{from:number;to:number};replacement:string;
   },evaluate:(prepared:PreparedRustEvaluation)=>Promise<EvaluationResult>):Promise<boolean>{
-    const context=await this.completedPickEditContext(document,edit,occupiedStructuredPickSource);
+    const context=await this.completedPickEditContext(document,edit,occupiedConstructionPickSource);
     if(!context)return false;
     try{
       const candidate=await context.rebuild();
       if(!candidate)return false;
-      return await verifyOccupiedStructuredPickCompletion(context.compiled,candidate.completed,context.target,candidate.nextTarget,evaluate,context.stillCurrent)&&
+      return await verifyOccupiedConstructionPickCompletion(context.compiled,candidate.completed,context.target,candidate.nextTarget,evaluate,context.stillCurrent)&&
         await context.finalCurrent();
     }catch{return false;}
   }

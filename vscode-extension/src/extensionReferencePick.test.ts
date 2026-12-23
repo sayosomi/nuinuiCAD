@@ -645,7 +645,7 @@ describe("#2570 S2a registered transformCopy slot command (contract fixture)", (
     const from=raw.indexOf("Base,",raw.indexOf("baseLines:"));
     await setupNative(raw,from,"Base",async({doc,run,replies,emit,patches,pickListenerCount,waitForPickRetirement,host,undo})=>{
       const idle=pickListenerCount();
-      const verify=trackMock(vi.spyOn(host,"verifyOccupiedStructuredReferencePickCompletion"));
+      const verify=trackMock(vi.spyOn(host,"verifyOccupiedConstructionReferencePickCompletion"));
       await run();
       const pick=await vi.waitFor(()=>{
         const result=replies().findLast(message=>message.type==="referencePickStartRequest")?.graphSnapshot?.result;
@@ -665,6 +665,87 @@ describe("#2570 S2a registered transformCopy slot command (contract fixture)", (
       await undo();
       expect(doc.getText()).toBe(raw);
     },undefined,undefined,library);
+  });
+
+  const ordinaryCompletedCases = [
+    ["point Work=offset(from:A,dx:3,dy:2)","from","A","C"],
+    ["point Work=polar(from:A,angle:45,distance:5)","from","A","C"],
+    ["point Work=between(start:A,end:B,ratio:0.4)","start","A","C"],
+    ["point Work=between(start:A,end:B,ratio:0.4)","end","B","D"],
+    ["point Work=onLine(from:L#start,distance:5)","from","L#start","L#end"],
+    ["point Work=intersection(line1:L,line2:Rail)","line1","L","Upper"],
+    ["point Work=intersection(line1:L,line2:Rail)","line2","Rail","Right"],
+    ["point Work=tangentOffset(line:L,base:Mid,angle:90,distance:4)","line","L","Lcopy"],
+    ["point Work=tangentOffset(line:L,base:Mid,angle:90,distance:4)","base","Mid","B"],
+    ["point Work=bezierExtremePoint(source:Curve1,direction:90)","source","Curve1","Curve2"],
+    ["point Work=bezierBulgePoint(source:Curve1)","source","Curve1","Curve2"],
+    ["line Work=segment(start:A,end:B)","start","A","C"],
+    ["line Work=segment(start:A,end:B)","end","B","D"],
+    ["line Work=polar(start:A,angle:45,length:5)","start","A","C"],
+    ["line Work=commonTangent(first:Circle1,second:Circle2,kind:@external,side:@left)","first","Circle1","Circle3"],
+    ["line Work=commonTangent(first:Circle1,second:Circle2,kind:@external,side:@left)","second","Circle2","Circle3"],
+    ["curve Work=bezier(start:A,end:B,startAngle:45,startLength:5,endAngle:45,endLength:5)","start","A","C"],
+    ["curve Work=bezier(start:A,end:B,startAngle:45,startLength:5,endAngle:45,endLength:5)","end","B","D"],
+    ["arc Work=arc(center:A,radius:3,start:0,end:180)","center","A","C"],
+    ["arc Work=through(point1:A,point2:C,point3:B)","point1","A","New"],
+    ["arc Work=through(point1:A,point2:C,point3:B)","point2","C","D"],
+    ["arc Work=through(point1:A,point2:C,point3:B)","point3","B","D"]
+  ] as const;
+  it.each(ordinaryCompletedCases.flatMap(([form,key,old,replacement])=>
+    [false,true].flatMap(forged=>[false,...(form.includes("offset(from:")||form.includes("onLine(")||form.includes("intersection(")||form.includes("segment(")||form.includes("through(")?[true]:[])].map(group=>({form,key,old,replacement,forged,group})))
+  ))("#2916 completed ordinary source $form $key group=$group forged=$forged",async({form,key,old,replacement,forged,group})=>{
+    const raw=["nui 1",...(group?['import "./lib.nui" as lib',"group Outer {","group Inside {"]:[]),"point A=coordinate(x:0,y:0)","point B=coordinate(x:50,y:0)",
+      "point C=coordinate(x:0,y:20)","point D=coordinate(x:50,y:20)","point Mid=coordinate(x:25,y:0)",
+      "point High=coordinate(x:25,y:20)","point New=coordinate(x:10,y:7)",
+      "line L=segment(start:A,end:B)","line Lcopy=segment(start:A,end:B)","line Upper=segment(start:C,end:D)",
+      "line Rail=segment(start:Mid,end:High)","line Right=segment(start:B,end:D)","line RightCopy=segment(start:B,end:D)",
+      "curve Curve1=bezier(start:A,end:B,startAngle:90,startLength:8,endAngle:90,endLength:8)",
+      "curve Curve2=bezier(start:A,end:B,startAngle:90,startLength:12,endAngle:90,endLength:12)",
+      "arc Circle1=arc(center:A,radius:3,start:0,end:360)","arc Circle2=arc(center:B,radius:4,start:0,end:360)",
+      "arc Circle3=arc(center:C,radius:2,start:0,end:360)",form,"point Keep=coordinate(x:17,y:19)",...(group?["}","}"]:[])].join("\n");
+    const from=raw.indexOf(key+":"+old,raw.indexOf(" Work"))+key.length+1;
+    expect(from).toBeGreaterThan(0);
+    await setupNative(raw,from,old,async({doc,run,replies,emit,patches,pickListenerCount,waitForPickRetirement,rust,undo,currentCompleted})=>{
+      const compiled=await currentCompleted(raw);
+      const evaluation=evaluationPayloadToResult(await rust.evaluate(compiled.document.elements,buildEvaluationOptions({compiledDocument:compiled,evaluationLimitIndex:undefined})));
+      expect(evaluation.errors).toEqual([]);
+      const idle=pickListenerCount();
+      await run();
+      const request=await vi.waitFor(()=>{
+        const message=replies().findLast(msg=>msg.type==="referencePickStartRequest");
+        if(!message)throw Error("Missing completed ordinary Pick");
+        return message;
+      });
+      const pick=request.graphSnapshot?.result??startVscodeReferencePickCanvasSession({request,compiled,source:{normalizedSource:raw,sourceRevision:compiled.spans.sourceMap.sourceRevision},evaluation,evaluationIsCurrent:true,authoritativeDocumentUri:doc.uri.toString(),authoritativeDocumentVersion:doc.version}).result;
+      if(pick.status!=="started")throw Error("Completed ordinary Pick rejected");
+      const selected=pick.candidateReferences.find(ref=>sourceReferenceText(ref,true)===replacement);
+      expect(selected).toBeDefined();
+      const retired=waitForPickRetirement(idle);
+      await emit(pick);
+      const original=mocks.evaluateRust;
+      let calls=0;
+      try{
+        mocks.evaluateRust=async input=>{
+          const real=await rust.evaluateInput(input);
+          if(++calls!==2||!forged)return real;
+          const id=input.elements.find(element=>element.name==="Work")!.id;
+          return {...real,computedGeometry:real.computedGeometry.filter(row=>row.elementId!==id)};
+        };
+        await emit({...pick,status:"confirmed",resultKind:"geometry",references:[selected!]});
+        await retired;
+        if(forged){
+          expect(doc.getText()).toBe(raw);
+          expect(patches).toEqual([]);
+          expect(calls).toBe(2);
+        }else{
+          expect(doc.getText()).toBe(raw.slice(0,from)+replacement+raw.slice(from+old.length));
+          expect(patches).toHaveLength(1);
+          expect(calls).toBe(2);
+          await undo();
+          expect(doc.getText()).toBe(raw);
+        }
+      }finally{mocks.evaluateRust=original;}
+    });
   });
 
   const sharedMeasurementFixture = (form: "direct" | "alias" | "private") => {
