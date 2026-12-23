@@ -256,8 +256,7 @@ describe("SAY-128 record scalar integration", () => {
       'const config: Config = Config(amount: 12, label: "ok", enabled: true)',
       "const alias: Config = config",
       "point P = coordinate(x: alias.amount, y: 0)",
-      "for i in range(min: 0, max: 0, step: 1, visible: alias.enabled) {",
-      "}",
+      "line Shape = polyline(points: [(0,0),(1,0),(1,1)], closed: alias.enabled)",
       "if (alias.enabled) {",
       '  text T = label(text: "label ${alias.label}", anchor: none, size: 3)',
       "}",
@@ -273,8 +272,8 @@ describe("SAY-128 record scalar integration", () => {
     const label = byName.get("config.label")!;
     const enabled = byName.get("config.enabled")!;
 
-    const forIndex = statementIndexOfElementType(compiled, "forGroup");
-    expect(compiled.propertyBindings?.get(propertyBindingOccurrenceKey(forIndex, "visible"))).toMatchObject({
+    const forIndex = statementIndexNamed(compiled, "Shape");
+    expect(compiled.propertyBindings?.get(propertyBindingOccurrenceKey(forIndex, "closed"))).toMatchObject({
       kind: "expression",
       type: { kind: "boolean" },
       expression: { kind: "reference", name: "alias.enabled", bindingId: enabled.id }

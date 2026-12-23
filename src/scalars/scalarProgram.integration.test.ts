@@ -57,7 +57,7 @@ describe("compiled scalar program", () => {
       "}"
     ].join("\n"));
 
-    expect(compiled.document.elements.map((element) => element.name)).toEqual(["G", "A"]);
+    expect(compiled.document.elements.map((element) => element.name)).toEqual(["A"]);
     expect(compiled.scalarProgram?.statements.map((statement) => statement.sourceOrder)).toEqual([1, 3]);
     expect(compiled.scalarProgram?.statements[1].declaration.initializer).toMatchObject({
       kind: "binary",

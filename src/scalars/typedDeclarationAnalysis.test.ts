@@ -199,7 +199,7 @@ describe("analyzeTypedDeclarations resolution buckets", () => {
     const rootWidth = fixture.bindingAnalysis.catalog.bindings.find((binding) =>
       binding.kind === "typed" && binding.name === "width" && binding.statementIndex === 1
     );
-    const groupIndex = fixture.statements.findIndex((statement) => statement.kind === "group" && statement.name === "Copy");
+    const groupIndex = fixture.statements.findIndex((statement) => statement.kind === "namespace" && statement.name === "Copy");
     const nestedWidthIndex = fixture.statements.findIndex((statement) =>
       statement.kind === "typedDeclaration" &&
       statement.name === "width" &&
@@ -314,14 +314,14 @@ describe("analyzeTypedDeclarations resolution buckets", () => {
       "nui 1",
       "namespace 後ろ身頃 {",
       "  line 先に縫う = segment(start: (0, 0), end: (10, 0))",
-      "  group 縫い代 {",
-      "    group 縫い代写し {",
+      "  namespace 縫い代 {",
+      "    namespace 縫い代写し {",
       "      line 脇コピー = segment(start: (0, 0), end: (5, 0))",
-      "      const 角度: number = 後ろ身頃::先に縫う.endAngleDeg - 脇コピー.endAngleDeg",
+      "      const 角度: number = 後ろ身頃::先に縫う#endAngleDeg - 脇コピー#endAngleDeg",
       "    }",
       "  }",
       "}"
-    ].join("\n"));
+    ].join("\n"), {authored:true});
     const angle = fixture.analysis.typedInitializerByBindingId.get(bindingIdForName(fixture, "角度"));
     expect(angle).toBeDefined();
     const properties = geometryPropertiesInOccurrenceOrder(angle!);
