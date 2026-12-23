@@ -1,3 +1,4 @@
+import { runtimeTemplateIdsByGeneratedId } from "./runtimeOccurrence";
 import type {
   CompiledDslDocument,
   DslDocumentData,
@@ -377,9 +378,7 @@ export const projectCanvasLayerPresentation = ({
     else if (origin.kind === "moduleBody" && drawableRuntimeIds.has(elementId)) unmappedModuleDrawableIds.add(elementId);
   }
 
-  const generatedTemplateById = new Map<ElementId, ElementId>(
-    (evaluation.forGroupGeneratedRows ?? []).map((row) => [row.generatedElementId, row.templateElementId])
-  );
+  const generatedTemplateById = runtimeTemplateIdsByGeneratedId(evaluation.forGroupGeneratedRows);
   for (const generatedId of generatedTemplateById.keys()) {
     if (unmappedModuleDrawableIds.has(generatedTemplateById.get(generatedId)!)) unmappedModuleDrawableIds.add(generatedId);
   }
@@ -515,8 +514,7 @@ const projectSourceCanvasLayers = (
     if (membership) assign(elementId, docId, membership, origin.kind === "moduleInstance" ? path.slice(0, -1) : path);
     else if (origin.kind === "moduleBody" && drawableIds.has(elementId)) unmappedModuleDrawableIds.add(elementId);
   }
-  const generatedTemplateById = new Map<ElementId, ElementId>((evaluation.forGroupGeneratedRows ?? [])
-    .map(row => [row.generatedElementId, row.templateElementId]));
+  const generatedTemplateById = runtimeTemplateIdsByGeneratedId(evaluation.forGroupGeneratedRows);
   for (const [generatedId, templateId] of generatedTemplateById) {
     if (unmappedModuleDrawableIds.has(templateId)) unmappedModuleDrawableIds.add(generatedId);
   }

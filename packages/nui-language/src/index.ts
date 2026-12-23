@@ -159,6 +159,7 @@ export * from "./model/drawingModifierInspection";
 export * from "./model/elementActivity";
 export * from "./model/geometryValueOccurrence";
 export * from "./model/groups";
+export { runtimeAncestors, runtimeDescendantIds } from "./model/containers";
 export * from "./scalars/angleMath";
 export * from "./scalars/bindingDiagnostics";
 export * from "./scalars/bindingIssueDiagnostics";

@@ -6,7 +6,7 @@ import { createModuleRuntimeContext } from "../dsl/moduleRuntimeContext";
 import {
   analyzeMultiDocumentModuleSemantics, buildMultiDocumentImportGraph, moduleDeclarationContributor,
   documentIdFromHost, savedSourceFingerprintFromHost, queryAuthoredSourceOperationOwner, querySourceIdentifierOperation, querySourceTypedElementOperation, captureSourceOperationReceipt, withCurrentSourceOperationReceipt,
-  type SourceOperationSelection,
+  queryRuntimeDeclarationFacts, type SourceOperationSelection,
   buildMultiDocumentSemanticOccurrenceIndex, projectMultiDocumentModuleSemanticDocumentView,
   queryMultiDocumentDefinition, queryMultiDocumentReferences, planMultiDocumentRename, createMultiDocumentModuleRenameDocumentProof
 } from "../workspace-entry";
@@ -418,4 +418,22 @@ describe("#2944 revalidation at candidate and confirmation", () => {
     }
   });
 
+});
+
+describe("#2963 declaration / materialization facts", () => {
+  it("retains exact separate document and lexical owners for multiple same-named occurrences", async () => {
+    const { compiled } = await fixture();
+    const points = compiled.document!.elements.filter(element => element.type === "freePoint" && element.name === "P");
+    expect(points).toHaveLength(2);
+    const facts = points.map(point => queryRuntimeDeclarationFacts(compiled, point.id));
+    expect(facts.map(result => result.status)).toEqual(["ready", "ready"]);
+    const ready = facts.flatMap(result => result.status === "ready" ? [result.facts] : []);
+    expect(ready.map(result => result.owner.statement.documentId)).toEqual([rootId, libraryId]);
+    expect(ready.map(result => result.lexicalScopes.map(scope => scope.kind))).toEqual([
+      ["module", "root"], ["module", "root"]
+    ]);
+    expect(ready.map(result => result.owner.range.from)).toEqual([local.indexOf("P ="), saved.indexOf("P =")]);
+    expect(points[0]!.id).not.toEqual(points[1]!.id);
+    expect(queryRuntimeDeclarationFacts(compiled, "forged")).toEqual({ status: "missing", reason: "statement" });
+  });
 });

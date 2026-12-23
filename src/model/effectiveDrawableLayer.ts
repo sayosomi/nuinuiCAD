@@ -1,4 +1,4 @@
-import { DEFAULT_SOURCE_LAYER_ID } from "@nuinuicad/nui-language";
+import { DEFAULT_SOURCE_LAYER_ID, runtimeAncestors } from "@nuinuicad/nui-language";
 import type { CadElement, ElementId } from "../types/geometry";
 
 /** Source-owned membership assignment. Omitted drawable assignments are
@@ -63,25 +63,19 @@ export const projectEffectiveDrawableLayers = ({
       return membership;
     }
 
-    let parentId = elementsById.get(elementId)?.parentGroupId;
-    const visitedParents = new Set<ElementId>();
     let nearestGroup: SourceLayerAssignment | undefined;
-    while (parentId && !visitedParents.has(parentId)) {
-      visitedParents.add(parentId);
-      const parent = elementsById.get(parentId);
-      if (parent) {
-        const parentAssignment = assignmentByElementId.get(parentId);
-        if (parent.type === "moduleInstance" && parentAssignment?.explicit) {
-          const membership = effectiveMembership(parentAssignment);
-          resolved.set(elementId, membership);
-          resolving.delete(elementId);
-          return membership;
-        }
-        if (parent.type === "group" && !nearestGroup && parentAssignment?.explicit) {
-          nearestGroup = parentAssignment;
-        }
+    const element = elementsById.get(elementId);
+    for (const parent of element ? runtimeAncestors(elementsById, element) : []) {
+      const parentAssignment = assignmentByElementId.get(parent.id);
+      if (parent.type === "moduleInstance" && parentAssignment?.explicit) {
+        const membership = effectiveMembership(parentAssignment);
+        resolved.set(elementId, membership);
+        resolving.delete(elementId);
+        return membership;
       }
-      parentId = parent?.parentGroupId;
+      if (parent.type === "group" && !nearestGroup && parentAssignment?.explicit) {
+        nearestGroup = parentAssignment;
+      }
     }
 
     if (nearestGroup) {
