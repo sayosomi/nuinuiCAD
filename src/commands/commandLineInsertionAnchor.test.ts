@@ -12,7 +12,7 @@ describe("command-line insertion anchors", () => {
       "if (true) {",
       "  point A = coordinate(x: 0, y: 0)",
       "} else {",
-      "  group 内側 {",
+      "  for i in range(min: 0, max: 1, step: 1) {",
       "    point B = coordinate(x: 1, y: 1)",
       "  }",
       "}",
@@ -32,22 +32,22 @@ describe("command-line insertion anchors", () => {
   it("keeps a child anchor in its structural parent without consulting fold state", () => {
     const compiled = compileDslDocument([
       "nui 1",
-      "namespace 外側 {",
-      "  group 内側 {",
+      "if (true) {",
+      "  for i in range(min: 0, max: 1, step: 1) {",
       "    point A = coordinate(x: 0, y: 0)",
       "  }",
       "}",
       "point B = coordinate(x: 1, y: 1)"
     ].join("\n"));
     const elements = compiled.document!.elements;
-    const inner = elements.find((element) => element.name === "内側")!;
+    const inner = elements.find((element) => element.type === "forGroup")!;
     const point = elements.find((element) => element.name === "A")!;
 
     expect(resolveCommandLineInsertionAnchor(
       insertionAnchorForCommandLineCreation(point.id),
       elements
     )).toEqual({
-      insertionIndex: elements.findIndex((element) => element.name === "内側") + 2,
+      insertionIndex: elements.findIndex((element) => element.type === "forGroup") + 2,
       parentGroupId: inner.id
     });
     expect(resolveCommandLineInsertionAnchor(
@@ -55,7 +55,8 @@ describe("command-line insertion anchors", () => {
       elements
     )).toEqual({
       insertionIndex: elements.findIndex((element) => element.name === "B"),
-      parentGroupId: elements.find((element) => element.name === "外側")!.id
+      parentGroupId: elements.find((element) => element.type === "conditionalGroup")!.id,
+      conditionalBranch: "then"
     });
   });
 });

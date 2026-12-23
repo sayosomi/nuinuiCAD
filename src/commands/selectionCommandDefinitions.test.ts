@@ -26,13 +26,13 @@ describe("selection move commands", () => {
     useCadDocumentStore.getState().commitText([
       "nui 1",
       "point Before = coordinate(x: 0, y: 0)",
-      "namespace G {",
+      "if (true) {",
       "  point Child = coordinate(x: 1, y: 1)",
       "}",
       "point After = coordinate(x: 2, y: 2)"
     ].join("\n"), "test");
     const current = useCadDocumentStore.getState();
-    const group = current.elements.find(element => element.name === "G")!;
+    const group = current.elements.find(element => element.type === "conditionalGroup")!;
     const after = current.elements.find(element => element.name === "After")!;
     const available = [...current.elements.map(element => element.id), "read-only-runtime"];
     const imported = { ...after, id: "read-only-runtime" };

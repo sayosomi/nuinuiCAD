@@ -16,7 +16,7 @@ describe("shared geometry primitive conversion", () => {
     const current = compile([
       "nui 1",
       "style Guide {",
-      "  visible: true,",
+      "  width: 1px,",
       "}",
       "point Start = coordinate(x: 0, y: 0)",
       "point Mid = coordinate(x: 5, y: 4)",

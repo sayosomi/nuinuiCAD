@@ -499,16 +499,14 @@ describe("#2161 editable Canvas controls remain available", () => {
     expect(useCadUiStore.getState().selectedElementIds).toEqual([right, other]);
   });
 
-  it("groups and ungroups authored points, preserving their order", () => {
-    const { current, named, select } = setup([a, b]);
+  it("does not recreate a retired Group block through the legacy selection command", () => {
+    const { current, select } = setup([a, b]);
     select("A", "B");
+    const before=current();
     commands.groupSelectedElements.run();
-    const group = current().elements.find(element => element.type === "group")!;
-    expect(group).toBeDefined();
-    expect([named("A").parentGroupId, named("B").parentGroupId]).toEqual([group.id, group.id]);
-    useCadUiStore.setState({ selectedElementId: group.id, selectedElementIds: [group.id] });
-    commands.ungroupSelectedGroup.run();
-    expect(current().elements.map(element => [element.name, element.parentGroupId])).toEqual([["A", undefined], ["B", undefined]]);
+    expect(current().sourceText).toBe(before.sourceText);
+    expect(current().elements).toEqual(before.elements);
+    expect(current().past).toEqual(before.past);
   });
 
   it("wraps authored points in a conditional and moves a point into and out of else", () => {
@@ -537,38 +535,28 @@ describe("#2161 editable Canvas controls remain available", () => {
     expect(commands.toggleGroupExpanded).toBeDefined();
   });
 
-  it("indents, outdents, and reorders an authored point", () => {
-    const { current, named, select } = setup(["namespace G {", "  " + a, "}", b]);
+  it("does not indent into a pure namespace through the retired runtime container command, but still reorders ordinary points", () => {
+    const { current, select } = setup(["namespace G {", "  " + a, "}", b]);
     select("B");
+    const before=current();
     commands.indentSelectedElements.run();
-    expect(named("B").parentGroupId).toBe(named("G").id);
-    select("B");
-    commands.outdentSelectedElements.run();
-    expect(named("B").parentGroupId).toBeUndefined();
-    select("B");
-    commands.moveElementToInsertionIndex.run({ elementId: named("B").id, insertionIndex: 0 });
-    expect(current().elements.map(element => element.name)).toEqual(["B", "G", "A"]);
-    const plain = setup([a, b]);
+    expect(current().sourceText).toBe(before.sourceText);
+    const plain=setup([a,b]);
     plain.select("A");
     commands.moveSelectedElementDown.run(undefined);
-    expect(plain.current().elements.map(element => element.name)).toEqual(["B", "A"]);
+    expect(plain.current().elements.map(element=>element.name)).toEqual(["B","A"]);
   });
 
-  it("changes activity for ordinary Canvas targets through the shared registry", () => {
-    const { named, select } = setup([a, b]);
-    select("A");
-    commands.cycleElementActivity.run({ elementId: named("A").id });
-    expect(named("A").activity).toBe("hidden");
-    commands.setElementActivity.run({ elementId: named("A").id, activity: "visible" });
-    expect(named("A").activity).toBe("visible");
-    for (const [id, activity] of [
-      ["setSelectedElementsHidden", "hidden"], ["setSelectedElementsDisabled", "disabled"],
-      ["setSelectedElementsVisible", "visible"]
-    ] as const) {
-      select("A", "B");
-      commands[id].run();
-      expect([named("A").activity, named("B").activity], id).toEqual([activity, activity]);
-    }
+  it("rejects retired activity edits through any legacy command entry", () => {
+    const { current, named, select }=setup([a,b]);
+    select("A","B");
+    const before=current();
+    commands.cycleElementActivity.run({elementId:named("A").id});
+    commands.setElementActivity.run({elementId:named("A").id,activity:"disabled"});
+    for(const id of ["setSelectedElementsHidden","setSelectedElementsDisabled","setSelectedElementsVisible"] as const) commands[id].run();
+    expect(current().sourceText).toBe(before.sourceText);
+    expect(current().elements).toEqual(before.elements);
+    expect(current().past).toEqual(before.past);
   });
 
   it("adds and removes an intermediate point on an ordinary selected Bezier", () => {
