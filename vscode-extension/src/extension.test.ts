@@ -1964,10 +1964,10 @@ describe("VS Code production document lifecycle", () => {
     const facadePath = join(folder, "facade.nui");
     const layerRecoveryProbe = layerViewProbe === "recovery2955" || layerViewProbe === "recovery2955Immediate";
     const library = namespaceCanvasProbe ? readFileSync("test/fixtures/namespace-canvas/lib.nui","utf8") : layerViewProbe ? [
-      "nui 1", "export module M(y: number) {", "  layer Guide(visible:true)",
+      "nui 1", "export module M(y: number) {", "  layer Guide",
       ...(layerRecoveryProbe ? ["  layer Hidden", "  line HiddenLine in Hidden = segment(start:(0,y+8),end:(10,y+8))"] : []),
       "  line Out in Guide = segment(start:(0,y), end:(10,y))",
-      "  line ExplicitlyHidden in Guide = segment(start:(0,y+6), end:(10,y+6), visible:false)",
+      ...(layerRecoveryProbe ? [] : ["  layer Concealed", "  line ExplicitlyHidden in Concealed = segment(start:(0,y+6), end:(10,y+6))"]),
       "  export { Out: Out, layer Guide: layer Guide }", "}"
     ].join("\n") : rootOnly ? "nui 1\nexport record SeamSettings(width: number)\n" : generated ? [
       "nui 1", "export module M(y: number) {",
@@ -2031,8 +2031,7 @@ describe("VS Code production document lifecycle", () => {
       "  instance B = lib::M(y:20)",
       "  point Base = coordinate(x:0,y:40)",
       "  line DefaultLine = segment(start:(0,45),end:(10,45))",
-      "}",
-      "layer all Hidden(visible:false)"
+      "}"
     ].join("\n") : layerViewProbe ? [
       "nui 1", 'import "./library.nui" as lib', "instance A = lib::M(y:0)", "instance B = lib::M(y:20)",
       "layer A.Guide(visible:false)", "point Base = coordinate(x:0,y:40)",
@@ -2055,7 +2054,7 @@ describe("VS Code production document lifecycle", () => {
         "  line Rail=segment(start: Crossing, end:(X+10,31))",
         "  line Axis = segment(start:(5,-5), end:(5,5))",
         "  point Crossing = intersection(line1: Rail, line2: Axis, index: 0, extensions: false)"
-      ] : [`  line Rail=segment(start:(X,31), end:(X+10,31)${draftF12Probe === "hidden" ? ", visible:false" : ""})`]),
+      ] : [...(draftF12Probe === "hidden" ? ["  layer RailView"] : []), `  line Rail${draftF12Probe === "hidden" ? " in RailView" : ""}=segment(start:(X,31), end:(X+10,31))`]),
       ...(draftF12Probe === "private" ? [" line Secret=segment(start:(X,40), end:(X+10,40))"] : []),
       "  export { Out: Rail }", "}",
       "example {",
@@ -2071,10 +2070,10 @@ describe("VS Code production document lifecycle", () => {
         ]), "  }",
       ...(draftCopyProbe ? ["  namespace One {", "    instance Demo = Face(X:14)", "  }",
         "  namespace Two {", "    instance Demo = Face(X:47)", "  }",
-        "  line Axis1=segment(start:(17,27),end:(17,36),visible:false)",
-        "  line Axis2=segment(start:(50,27),end:(50,36),visible:false)",
-        "  point PastedOne=intersection(line1:One::Demo.Out,line2:Axis1,visible:false)",
-        "  point PastedTwo=intersection(line1:Two::Demo.Out,line2:Axis2,visible:false)"] : []),
+        "  line Axis1=segment(start:(17,27),end:(17,36))",
+        "  line Axis2=segment(start:(50,27),end:(50,36))",
+        "  point PastedOne=intersection(line1:One::Demo.Out,line2:Axis1)",
+        "  point PastedTwo=intersection(line1:Two::Demo.Out,line2:Axis2)"] : []),
       "}"
     ].join("\n") : publicExampleCopy ? [
       "nui 1", ...(publicExampleLocal ? [] : ['import "./library.nui" as lib']),
@@ -2235,7 +2234,8 @@ describe("VS Code production document lifecycle", () => {
         mocks.useRealCanonicalUris = true;
       }
       const dirtyF12Root = reuseInactiveDefinitionTab && !generated;
-      await writeFile(rootPath, dirtyF12Root ? source.replace("lib::M(y: 0)", "lib::M(y: -10)") : source);
+      const initialSource = draftF12Probe === "hidden" ? source.replace("<?>", "L") : source;
+      await writeFile(rootPath, dirtyF12Root ? source.replace("lib::M(y: 0)", "lib::M(y: -10)") : initialSource);
       if (aliasRoot) {
         expect(realpathSync(rootPath)).toBe(canonicalRootPath);
         expect(vscode.Uri.file(rootPath).toString()).not.toBe(vscode.Uri.file(canonicalRootPath).toString());
@@ -2245,7 +2245,7 @@ describe("VS Code production document lifecycle", () => {
       if (generated && imported) await writeFile(facadePath, 'nui 1\nimport "./library.nui" as target\nexport target::M\n');
       const refreshDependency = "nui 1\nexport record Spare(width: number)\n";
       if (graphReplacementProbe) await writeFile(facadePath, refreshDependency);
-      const document = documentFor(rootPath, `file://${rootPath}`, source);
+      const document = documentFor(rootPath, `file://${rootPath}`, initialSource);
       if (dirtyF12Root) document.isDirty = true;
       document.languageId = "nui";
       const editor = editorFor(document);
@@ -2631,13 +2631,15 @@ describe("VS Code production document lifecycle", () => {
           const guide = () => control("Show all layers named Guide");
           const hidden = () => control("Show all layers named Hidden");
           const defaultLayer = () => control("Show layer default");
-          expect(hidden()?.checked).toBe(false);
+          expect(hidden()?.checked).toBe(true);
           expect(defaultLayer()?.checked).toBe(true);
+          await click(hidden());
+          await vi.waitFor(() => expect(hidden()?.checked).toBe(false));
           await click(name);
           await vi.waitFor(() => expect(visible()).toEqual([false, false]));
           const prior = toView.findLast((m): m is Extract<ExtensionToVscodeMessage, { type: "canvasLayerViewRestore" }> =>
             m.type === "canvasLayerViewRestore");
-          expect(prior?.overlays).toHaveLength(2);
+          expect(prior?.overlays).toHaveLength(4);
 
           const edit = async (text: string, from: string) => {
             await act(async () => {
@@ -2652,7 +2654,7 @@ describe("VS Code production document lifecycle", () => {
               await Promise.all([...pending]);
             });
           };
-          const bad = source.replace("\n}\nlayer all", "\n  namespace G {\n    line Incomplete=polar(start: <?>,angle:0,length:20)\n  }\n}\nlayer all");
+          const bad = source.slice(0, source.lastIndexOf("\n}")) + "\n  namespace G {\n    line Incomplete=polar(start: <?>,angle:0,length:20)\n  }\n}";
           const good = bad.replace("<?>", "Base");
           await edit(bad, source);
           await vi.waitFor(() => expect(toView.some(m => m.type === "multiDocumentGraphPublication" &&
@@ -3400,6 +3402,24 @@ describe("VS Code production document lifecycle", () => {
         };
         try {
           const native = document as unknown as vscode.TextDocument;
+          if (draftF12Probe === "hidden") {
+            // The source default is now always visible. Establish an actual
+            // user Layer override on the complete frame before creating the draft.
+            const toggle = await vi.waitFor(() => {
+              const row = viewport.querySelector<HTMLInputElement>('input[aria-label="Show all layers named RailView"]');
+              expect(row?.disabled).toBe(false);
+              expect(row?.checked).toBe(true);
+              return row!;
+            });
+            await act(async () => { fireEvent.click(toggle); await Promise.all([...pending]); });
+            await vi.waitFor(() => expect(toggle.checked).toBe(false));
+            await act(async () => {
+              document.setSourceText(source); document.version++; document.isDirty=true;
+              emitDocumentChange(document);
+              await Promise.all([...pending]);
+            });
+            await settleDeliveredTransport();
+          }
           if (draftF12Probe === "cycle") {
             const diagnostics = await vi.waitFor(() => {
               const state = graphHost.diagnosticsStateFor(native);
@@ -3725,14 +3745,14 @@ describe("VS Code production document lifecycle", () => {
           mocks.showTextDocument.mockImplementation(async (opened, options) =>
             opened === document && options.viewColumn === 3 ? focusSource() : undefined);
           editor.revealRange.mockClear();
-          await act(async () => { focusCanvas(); });
-          const coords = worldToScreen({x:selectedX+5,y:draftF12Probe === "private" ? 40 : 31},{width:500,height:400},useCadUiStore.getState().canvasViewport);
+          await act(async () => { focusCanvas(); if (draftCopyProbe) useCadUiStore.getState().setCanvasViewport({panX:0,panY:0,zoom:4}); });
+          const coords = worldToScreen({x:selectedX+(draftCopyProbe?8:5),y:draftF12Probe === "private" ? 40 : 31},{width:500,height:400},useCadUiStore.getState().canvasViewport);
           await act(async () => {
             fireEvent.pointerDown(viewport,{button:0,buttons:1,clientX:coords.x,clientY:coords.y,pointerId:2699});
             fireEvent.pointerUp(viewport,{button:0,buttons:0,clientX:coords.x,clientY:coords.y,pointerId:2699});
           });
           if (draftF12Probe === "hidden") {
-            expect(frame.effectiveVisibleElementIds).not.toContain(rail.elementId);
+            expect(useCadUiStore.getState().canvasSelectionEligibleElementIds?.has(rail.elementId)).not.toBe(true);
             expect(useCadUiStore.getState().selectedElementId).not.toBe(rail.elementId);
             await act(async () => { await (draftCopyProbe ? commandHandlerFor("nuinuiCAD.copyCanvasReference")!() : nativeF12()); });
             await settleDeliveredTransport();
@@ -3807,7 +3827,7 @@ describe("VS Code production document lifecycle", () => {
                   document.setSourceText(changedSource); document.version++; document.isDirty=true; emitDocumentChange(document);
                 });
               } else {
-                const point = worldToScreen({x:52,y:31},{width:500,height:400},useCadUiStore.getState().canvasViewport);
+                const point = worldToScreen({x:55,y:31},{width:500,height:400},useCadUiStore.getState().canvasViewport);
                 const click = async () => act(async () => {
                   fireEvent.pointerDown(viewport,{button:0,buttons:1,clientX:point.x,clientY:point.y,pointerId:2701});
                   fireEvent.pointerUp(viewport,{button:0,buttons:0,clientX:point.x,clientY:point.y,pointerId:2701});
@@ -3911,7 +3931,7 @@ describe("VS Code production document lifecycle", () => {
               await settleDeliveredTransport();
             }
             if (draftF12Probe === "stale-selection") {
-              const p = worldToScreen({x:52,y:31},{width:500,height:400},useCadUiStore.getState().canvasViewport);
+              const p = worldToScreen({x:55,y:31},{width:500,height:400},useCadUiStore.getState().canvasViewport);
               await act(async () => {
                 fireEvent.pointerDown(viewport,{button:0,buttons:1,clientX:p.x,clientY:p.y,pointerId:2700});
                 fireEvent.pointerUp(viewport,{button:0,buttons:0,clientX:p.x,clientY:p.y,pointerId:2700});
@@ -5091,7 +5111,7 @@ describe("VS Code production document lifecycle", () => {
                   message.type === "canvasCommand" && message.commandId === "duplicateAsSnapshot")).toHaveLength(1);
                 const commit = toHost.slice(startHost).filter(message => message.type === "canvasCommit");
                 const offset = source.indexOf("line RailA = segment(start: (0, -20), end: (10, -20))");
-                const insertedText = "group {\n  line = segment(start: (0, -20), end: (10, -20))\n}\n";
+                const insertedText = "line = segment(start: (0, -20), end: (10, -20))\n";
                 expect(commit).toEqual([expect.objectContaining({
                   mutationKind: "text-insertion", expectedDocumentVersion: 1,
                   textInsertion: { originalSourceText: source, offset, insertedText },
@@ -5161,7 +5181,7 @@ describe("VS Code production document lifecycle", () => {
           await vi.waitFor(() => expect(commits()).toHaveLength(1));
           const offset = source.indexOf("line RailA = segment(start: (0, -20), end: (10, -20))");
           expect(offset).toBeGreaterThan(0);
-          const insertedText = "group {\n  line = segment(start: (0, -20), end: (10, -20))\n}\n";
+          const insertedText = "line = segment(start: (0, -20), end: (10, -20))\n";
           expect(commits()[0]).toMatchObject({
             mutationKind: "text-insertion",
             expectedDocumentVersion: 1,
