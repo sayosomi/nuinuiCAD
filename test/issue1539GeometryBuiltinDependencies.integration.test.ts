@@ -228,7 +228,7 @@ const flag: boolean = true
 const side: choice(left, right) = @left
 point A = coordinate(x: 0, y: 0)
 point B = coordinate(x: 30, y: 0)
-point Bad = coordinate(x: 3, y: 4, enabled: false)
+point Bad = coordinate(x: 1 / 0, y: 0)
 point Failed = coordinate(x: 1 / 0, y: 0)
 const Unused: point = coordinate(x: 1, y: 2)
 const d: number = ${expression}
@@ -241,9 +241,10 @@ point Cycle = coordinate(x: d, y: 20)`);
       expectScalar(fixture, payload, "d", 30);
       expectPoint(fixture, payload, "Cycle", 30, 20);
       expect(runtimeDiagnosticsFor(fixture, payload)).toEqual([]);
-      // Failed is intentionally invalid; only its own drawable failure is allowed.
-      expect(evaluationPayloadToResult(payload).errors.map((error) => error.elementId))
-        .toEqual([fixture.elements.find((element) => element.name === "Failed")!.id]);
+      // Failed geometry is intentionally invalid; only its own drawable
+      // failures are allowed, not the unselected measurement branches.
+      expect(evaluationPayloadToResult(payload).errors.map((error) => error.elementId).sort())
+        .toEqual(fixture.elements.filter(element => ["Bad", "Failed"].includes(element.name)).map(element=>element.id).sort());
     }
   }, 120_000);
 
@@ -372,7 +373,7 @@ point Probe = polar(from: Origin, angle: a, distance: d)`);
 line Axis = segment(start: (100, 40), end: (110, 40))
 for i in range(min: 0, max: 1, step: 1) {
   line L = polar(start: (i * 20, 0), angle: 25 + i * 10, length: 10)
-  line Original = from(source: L[i], visible: false)
+  line Original = from(source: L[i])
   move L(from: (0, 0), to: (0, 0), angleDeg: 30)
 }
 const occurrence: number = 1
@@ -438,17 +439,24 @@ point Probe = coordinate(x: a, y: 20)`);
   }, 120_000);
 
   it.each([
-    ["disabled", "point B = coordinate(x: 30, y: 0, enabled: false)"],
+    ["guarded", "if (false) {\npoint B = coordinate(x: 30, y: 0)\n}"],
     ["failed", "point B = coordinate(x: 1 / 0, y: 0)"]
   ])("reports a %s geometry operand without fabricated coordinates", async (kind, declaration) => {
-    const fixture = fixtureFromSource(`nui 1
+    const source = `nui 1
 point A = coordinate(x: 0, y: 0)
 ${declaration}
 const Unused: point = coordinate(x: 1, y: 2)
 const d: number = distance(A, B)
 const a: number = angle(A, B)
-point Probe = coordinate(x: d, y: a)`);
-    const code = kind === "disabled" ? "evaluation-geometry-builtin-disabled" : "evaluation-geometry-builtin-unavailable";
+point Probe = coordinate(x: d, y: a)`;
+    if (kind === "guarded") {
+      const compiled = compileCanonicalText(regenerateCanonicalFromModel(emptyDocument(), 1, true), source);
+      expect(compiled.status).toBe("fatal");
+      expect(compiled.diagnostics).toContainEqual(expect.objectContaining({ severity: "error", code: "builtin-geometry-argument-invalid" }));
+      return;
+    }
+    const fixture = fixtureFromSource(source);
+    const code = "evaluation-geometry-builtin-unavailable";
     for (const payload of await evaluateBoth(fixture)) {
       const result = evaluationPayloadToResult(payload);
       for (const name of ["d", "a"]) {
@@ -488,14 +496,15 @@ point Probe = coordinate(x: d, y: 20)`);
 const maybe: number? = ${maybe}
 point A = coordinate(x: 0, y: 0)
 point B = coordinate(x: 30, y: 0)
-point Bad = coordinate(x: 3, y: 4, enabled: false)
+point Bad = coordinate(x: 1 / 0, y: 0)
 const Unused: point = coordinate(x: 1, y: 2)
 const d: number = ${expression}
 point Probe = coordinate(x: d, y: 20)`);
     for (const payload of await evaluateBoth(fixture)) {
       expectScalar(fixture, payload, "d", expected);
       expectPoint(fixture, payload, "Probe", expected, 20);
-      expectClean(fixture, payload);
+      expect(runtimeDiagnosticsFor(fixture, payload)).toEqual([]);
+      expect(evaluationPayloadToResult(payload).errors.map(error=>error.elementId)).toEqual([fixture.elements.find(element=>element.name === "Bad")!.id]);
     }
   }, 120_000);
 
