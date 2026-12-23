@@ -66,6 +66,15 @@ export const sourceOperationGraphContext = (compiled: CompiledDslDocument) => {
   }
   const root = sourceOperationGraphDocument(context, context.rootDocumentId);
   if (root.status !== "ready") return failure("stale", "graph");
+  // compileDslDocument borrows the exact root analysis from this context.
+  // Same root bytes and ID roster do not imply that typed references were
+  // analyzed against the same saved graph. Refuse mixed compiler frames.
+  const semantic = compiled.moduleSemanticAnalysis ?? compiled.sourceSemanticAnalysis;
+  if (semantic !== root.document.moduleSemanticAnalysis ||
+      (compiled.moduleSemanticAnalysis && compiled.sourceSemanticAnalysis &&
+        compiled.sourceSemanticAnalysis !== root.document.moduleSemanticAnalysis)) {
+    return failure("stale", "graph");
+  }
   if (!sameDocumentSourceSnapshot(root.document.source, context.graph.rootSource) ||
       root.document.source.kind !== "root-current" || !sourceAndCompiledMatch(root.document.source, compiled)) {
     return failure("stale", "graph");

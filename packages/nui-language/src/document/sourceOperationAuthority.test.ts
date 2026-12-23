@@ -376,4 +376,46 @@ describe("#2944 revalidation at candidate and confirmation", () => {
     }
   });
 
+  it("refuses mixed genuine compiler analysis and saved graph even when the root is unchanged", async () => {
+    const expression = "Remote.P#x + 4";
+    const text = local + "\npoint Expr = coordinate(x: " + expression + ", y: Remote.P#y)";
+    const old = await fixture(text);
+    const rootIds = old.graph.nodes.get(rootId)!.artifact.statementIdByStatementIndex;
+    const newer = await fixture(text, 7, saved.replace("20", "21"), "saved-2", rootId, {
+      root: rootIds,
+      saved: new Map([...old.graph.nodes.get(libraryId)!.artifact.statementIdByStatementIndex].map(([index, id]) => [index, "new:" + id]))
+    });
+    const from = text.indexOf(expression);
+    const selections: SourceOperationSelection[] = [
+      { kind: "identifier", position: from + "Remote.".length },
+      { kind: "typed-element", slotKind: "scalar", parameterKey: "x",
+        statement: { documentId: rootId, localIdentity: rootIds.get(10)! },
+        range: { from, to: from + expression.length }, expectedText: expression }
+    ];
+    for (const selection of selections) {
+      const original = { source: old.root, compiled: old.compiled };
+      const current = { source: newer.root, compiled: newer.compiled };
+      const before = captureSourceOperationReceipt(original, selection);
+      const after = captureSourceOperationReceipt(current, selection);
+      if (before.status !== "ready" || after.status !== "ready") throw new Error(JSON.stringify({ before, after }));
+      const mixed = { source: old.root, compiled: { ...newer.compiled, moduleRuntimeContext: old.compiled.moduleRuntimeContext } };
+      const swappedAnalysis = { source: old.root, compiled: { ...old.compiled, moduleSemanticAnalysis: newer.compiled.moduleSemanticAnalysis,
+        sourceSemanticAnalysis: newer.compiled.sourceSemanticAnalysis } };
+      expect(queryAuthoredSourceOperationOwner({
+        ...mixed, range: { from, to: from + expression.length }, expectedText: expression
+      })).toEqual({ status: "stale", reason: "graph" });
+      expect(captureSourceOperationReceipt(mixed, selection)).toMatchObject({ status: "stale" });
+      let candidateCalls = 0;
+      let confirmationCalls = 0;
+      for (const forged of [mixed, swappedAnalysis]) {
+        expect(withCurrentSourceOperationReceipt(forged, before.receipt, () => ++candidateCalls)).toMatchObject({ status: "stale" });
+        expect(withCurrentSourceOperationReceipt(forged, before.receipt, () => ++confirmationCalls)).toMatchObject({ status: "stale" });
+      }
+      expect(candidateCalls).toBe(0);
+      expect(confirmationCalls).toBe(0);
+      expect(withCurrentSourceOperationReceipt(current, after.receipt, () => ++confirmationCalls))
+        .toEqual({ status: "ready", value: 1 });
+    }
+  });
+
 });
