@@ -1891,7 +1891,7 @@ describe("Output Preview application", () => {
         };
         return {
           id: placement.id,
-          groupId: placement.groupId,
+          ...(placement.geometrySetTarget?{geometrySetTarget:placement.geometrySetTarget}:{groupId:placement.groupId}),
           origin: { x: 0, y: 0 },
           at,
           scale: 1,
@@ -4750,7 +4750,7 @@ describe("Output Preview application", () => {
         ...plan,
         placements: [{
           id: placement.id,
-          groupId: placement.groupId,
+          ...(placement.geometrySetTarget?{geometrySetTarget:placement.geometrySetTarget}:{groupId:placement.groupId}),
           origin: { x: 0, y: 0 },
           at: { x: 0, y: 0 },
           scale: 1,
@@ -4789,7 +4789,7 @@ describe("Output Preview application", () => {
         const at = placement.at as { x: number; y: number };
         return {
           id: placement.id,
-          groupId: placement.groupId,
+          ...(placement.geometrySetTarget?{geometrySetTarget:placement.geometrySetTarget}:{groupId:placement.groupId}),
           origin: { x: 0, y: 0 },
           at,
           scale: 1,

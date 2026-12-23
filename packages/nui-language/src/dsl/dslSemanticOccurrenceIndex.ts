@@ -1,3 +1,4 @@
+import { sourcePlacementFor } from "./dslSourceOutputProducts";
 import { geometrySetPublicDrawableExport } from "./geometrySetRuntimeSelection";
 import { resolveRecordStylePaint, resolveStyleModuleParameter } from "./dslModuleStyleParameterResolution";
 import { readDslPublicLayerVisibilityTarget, resolveDslPublicLayerVisibilityTarget } from "./dslLayerVisibility";
@@ -2581,6 +2582,25 @@ const addSourceOutputOccurrences = (compiled: CompiledDslDocument, add: AddOccur
             }, "geometry"), "reference");
           }
           continue;
+        }
+      }
+      if (namespace.namespaceTransition && statement.kind === "place" && key === "origin") {
+        const ref = parseDslAuthoredGeometryOperandReference(token);
+        const member = ref?.postfix?.[0];
+        const statementId = compiled.statementMap?.statementIdByStatementIndex?.get(statementIndex);
+        const placement = statementId ? sourcePlacementFor(compiled, statement, statementIndex, statementId)?.placement : undefined;
+        if (ref && ref.postfix?.length === 1 && member?.kind === "member" && !member.optional &&
+            placement?.geometrySetTarget && placement.origin.kind === "point") {
+          const declaration = resolveAuthoredSourceGeometryDeclaration(namespace, statementIndex, ref.path, member.name);
+          if (declaration && compiled.sourceElementsByStatementIndex.get(declaration.statementIndex)?.id === placement.origin.pointId) {
+            addQualifiedPathOccurrences(compiled, add, statementIndex, {
+              start: valueSpan.start + ref.pathRange.start, end: valueSpan.start + ref.pathRange.end
+            }, null, true);
+            addPhysicalOccurrence(add, compiled, statementIndex, {
+              start: valueSpan.start + member.nameRange.start, end: valueSpan.start + member.nameRange.end
+            }, semanticIdentityForModuleTarget(compiled, { kind: "moduleSource", statementId: declaration.statementId }), "reference");
+            continue;
+          }
         }
       }
       if (parsed.reference.property) continue;

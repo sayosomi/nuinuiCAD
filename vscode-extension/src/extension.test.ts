@@ -88,6 +88,9 @@ import { useVSCodeCoordinatePointConversionSession } from "../../src/vscode/useV
 import { setVscodeWebviewApi, vscodeWebviewApi } from "../../src/vscode/vscodeWebviewApiContext";
 import * as referencePickCandidatesModule from "../../src/model/referencePickCandidates";
 import { OutputPreviewApp } from "../../src/vscode/OutputPreviewApp";
+import { buildOutputPlan } from "../../src/output/outputCore";
+import { projectOutputPlaces } from "../../src/output/outputPlaceProjection";
+import { beginOutputPreviewPlaceDrag,outputPreviewPlaceCoordinatePatchesFor,outputPreviewPlacePreviewSourceFor,outputPreviewPlaceDragProofIsCurrent } from "../../src/vscode/outputPreviewPlaceDrag";
 import { outputPreviewLayoutSourceRangeFor, outputPreviewSourceDiagnosticIdentityFor, outputPreviewSourceDiagnosticIdentityMatchesFor } from "../../src/vscode/outputPreviewDiagnostics";
 import { outputPreviewCandidatesFor } from "../../src/vscode/outputPreviewSelection";
 import { projectVscodeMultiDocumentCanvasRuntime } from "../../src/vscode/multiDocumentRuntimeTransport";
@@ -16309,6 +16312,76 @@ describe("VS Code production document lifecycle", () => {
       uri: document.uri,
       replacement: "20"
     });
+  });
+
+  it("#2967 sends an exact Group-selected place through the native commit boundary, Undo, and stale refusal", async () => {
+    const source = [
+      "nui 1", "point Origin=coordinate(x:10,y:20)",
+      "namespace N {", "line A=segment(start:(11,20),end:(13,20))", "line B=segment(start:(10,22),end:(10,25))", "}",
+      "group Selected=[N::B,N::A]", "layout L {", "place Selected(origin:Origin,at:(100,50),scale:2,angle:90)",
+      "place Selected(at:(0,0))", "}", "svg S(layout:L,layers:[default])"
+    ].join("\n");
+    const raw=source.replaceAll("\n","\r\n");
+    const document=documentFor("/tmp/geometry-set-place.nui","file:///tmp/geometry-set-place.nui",raw);
+    const editor=editorFor(document); setup(false,editor,[document]);
+    const panel=openOutputPreviewPanelFor(editor);
+    const evaluate=(text:string,revision:number)=>{
+      const compiled=compileDslDocument(text,{namespaceTransition:true,sourceRevision:revision});
+      expect(compiled.diagnostics).toEqual([]);
+      if(!isLastGoodDslDocument(compiled))throw Error("Group output Source failed");
+      const evaluation=evaluateElementsReference(compiled.document.elements,buildEvaluationOptions({compiledDocument:compiled,evaluationLimitIndex:compiled.document.evaluationLimitIndex}));
+      const plan=buildOutputPlan({compiledDocument:compiled,evaluation,output:compiled.document.svgOutputs[0]!});
+      return {compiled,plan,projection:projectOutputPlaces({compiledDocument:compiled,plan})[0]!};
+    };
+    const before=evaluate(source,1);
+    expect(before.projection.geometrySetTarget).toBeDefined();
+    const proof=beginOutputPreviewPlaceDrag({projection:before.projection,normalizedSource:source,currentSourceRevision:1,documentVersion:document.version,plan:before.plan});
+    if(!proof)throw Error("no exact Group placement drag");
+    const coordinates={x:120,y:65};
+    const transient=outputPreviewPlacePreviewSourceFor(proof,coordinates)!;
+    expect(transient).toBe(source.replace("at:(100,50)","at:(120,65)"));
+    expect(document.getText()).toBe(raw); // preview/cancel is not an editor transaction
+    expect(mocks.applyEdit).not.toHaveBeenCalled();
+    const preview=evaluate(transient,2);
+    expect(preview.plan.placements[0]?.drawables).toMatchObject([
+      {name:"B",start:{x:116,y:65},end:{x:110,y:65}},
+      {name:"A",start:{x:120,y:67},end:{x:120,y:71}}
+    ]);
+    expect(preview.plan.placements[1]?.drawables.map(({name})=>name)).toEqual(["B","A"]);
+    expect(preview.plan.placements[1]?.drawables.map(drawable=>drawable.kind==="line"?[drawable.start,drawable.end]:null))
+      .toEqual(before.plan.placements[1]?.drawables.map(drawable=>drawable.kind==="line"?[drawable.start,drawable.end]:null));
+    const patches=outputPreviewPlaceCoordinatePatchesFor(proof,coordinates)!;
+    let undoSource:string|undefined;
+    mocks.applyEdit.mockImplementation(async()=>{
+      const edit=mocks.workspaceEdits.at(-1)!;
+      expect(edit.replacements).toHaveLength(2);
+      undoSource=document.getText();
+      let next=undoSource;
+      const ranges=edit.replacements.map(({range,replacement})=>{
+        const r=range as {start:MockPosition;end:MockPosition};
+        return {from:document.offsetAt(r.start),to:document.offsetAt(r.end),replacement};
+      }).sort((a,b)=>b.from-a.from);
+      for(const range of ranges)next=next.slice(0,range.from)+range.replacement+next.slice(range.to);
+      document.setSourceText(next);document.version++;emitDocumentChange(document);
+      return true;
+    });
+    const message={type:"outputPreviewPlaceCommit" as const,documentVersion:proof.documentVersion,
+      normalizedSourceSnapshot:proof.normalizedSourceSnapshot,statementRange:proof.statementRange,patches};
+    await messageHandlerFor(panel)(message);
+    expect(mocks.applyEdit).toHaveBeenCalledOnce();
+    expect(document.getText()).toBe(transient.replaceAll("\n","\r\n"));
+    expect(outputPreviewPlaceDragProofIsCurrent({proof,normalizedSource:transient,currentSourceRevision:2,documentVersion:document.version,plan:preview.plan})).toBe(false);
+    await messageHandlerFor(panel)(message);
+    expect(mocks.applyEdit).toHaveBeenCalledOnce();
+    // VS Code owns Undo of the single WorkspaceEdit; simulate that one native
+    // history event, without fabricating a second product patch.
+    expect(undoSource).toBe(raw);
+    document.setSourceText(undoSource!);document.version++;emitDocumentChange(document,1);
+    expect(document.getText()).toBe(raw);
+    expect(evaluate(source,3).plan.placements.map(place=>place.drawables.map(drawable=>drawable.kind==="line"?[drawable.name,drawable.start,drawable.end]:null)))
+      .toEqual(before.plan.placements.map(place=>place.drawables.map(drawable=>drawable.kind==="line"?[drawable.name,drawable.start,drawable.end]:null)));
+    await messageHandlerFor(panel)(message);
+    expect(mocks.applyEdit).toHaveBeenCalledOnce();
   });
 
   it("disposes all matching sessions when the source document closes", () => {

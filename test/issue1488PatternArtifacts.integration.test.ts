@@ -149,6 +149,7 @@ const physical = async (b: Bundle, cell: Cell, label: string) => {
     expect(plan.placements).toHaveLength(cell.expected.placements.length);
     plan.placements.forEach((placement, i) => {
       const expected = cell.expected.placements[i];
+      if (!placement.groupId) throw Error("Expected legacy layout placement target");
       expect(runtimePath(doc, placement.groupId)).toBe(expected.group);
       compare(placement, { at: expected.at, scale: expected.scale, angleDeg: expected.angle, mirror: false, origin: { x: 0, y: 0 } });
     });

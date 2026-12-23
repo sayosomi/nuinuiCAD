@@ -149,10 +149,15 @@ export type LayoutOrigin =
   | { kind: "localOrigin" }
   | { kind: "point"; pointId: ElementId };
 
-export type LayoutPlacement = {
+/** Source-only Group selection retains its declaration identity, never a
+ * manufactured runtime container. The reference is the authored spelling. */
+export type LayoutGeometrySetTarget = {statementId:string;reference:string};
+export type LayoutPlacementTarget =
+  | {groupId:ElementId;geometrySetTarget?:never}
+  | {groupId?:never;geometrySetTarget:LayoutGeometrySetTarget};
+export type LayoutPlacement = LayoutPlacementTarget & {
   /** Reconciler-owned identity of the source `place` statement. */
   id: string;
-  groupId: ElementId;
   origin: LayoutOrigin;
   at: { x: NumericValue; y: NumericValue };
   scale?: NumericValue;

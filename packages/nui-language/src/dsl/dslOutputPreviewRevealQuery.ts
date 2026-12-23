@@ -1,3 +1,4 @@
+import { selectGeometrySetTemplates } from "./geometrySetRuntimeSelection";
 import { queryDslAuthoredStatementAtCaret } from "./dslNavigationQuery";
 import type { ElementId } from "../types/geometry";
 import { groupStateByElementId, isGroupElement } from "../model/groups";
@@ -403,19 +404,30 @@ export const isDslOutputPreviewRevealSourceTargetStructurallyAvailable = ({
 
   const elementsById = new Map(elements.map((element) => [element.id, element]));
   const placedGroupIds = new Set<ElementId>();
+  const placedTemplateIds=new Set<ElementId>();
   for (const layout of document.layouts) {
     if (!outputLayoutIds.has(layout.id)) continue;
     for (const placement of layout.placements) {
+      if(placement.geometrySetTarget){
+        const selection=selectGeometrySetTemplates(compiled,{groupStatementId:placement.geometrySetTarget.statementId,instancePath:[]});
+        if(selection.status==="ready")for(const member of selection.members)placedTemplateIds.add(member.templateElementId);
+        continue;
+      }
       const group = elementsById.get(placement.groupId);
       if (group && (isGroupElement(group) || group.type === "moduleInstance")) placedGroupIds.add(group.id);
     }
   }
-  if (placedGroupIds.size === 0) return false;
+  if (placedGroupIds.size === 0&&placedTemplateIds.size===0) return false;
 
   const groupStates = groupStateByElementId(elements);
+  const selectedAncestorIds = new Set<ElementId>();
+  for (const templateId of placedTemplateIds) {
+    for (const ancestor of groupStates.get(templateId)?.ancestorGroupIds ?? []) selectedAncestorIds.add(ancestor);
+  }
   return projection.target.runtimeElementIds.some((elementId) => {
     const state = groupStates.get(elementId);
-    return placedGroupIds.has(elementId) ||
+    return placedTemplateIds.has(elementId)||placedGroupIds.has(elementId) ||
+      (projection.target.kind === "group" && selectedAncestorIds.has(elementId)) ||
       (state?.ancestorGroupIds ?? []).some((ancestorId) => placedGroupIds.has(ancestorId));
   });
 };

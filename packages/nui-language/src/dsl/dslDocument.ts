@@ -547,6 +547,7 @@ const serializeSourceOutputLines = (data: DslDocumentData, stagedAuthoredGeometr
       lines.push(") {");
     }
     for (const placement of layout.placements) {
+      if(placement.geometrySetTarget)throw Error("Group集合の配置は正規Sourceから編集する必要があります。");
       const groupToken = resolveGroupToken(data.elements, placement.groupId, nameContext);
       const placeIndent = DSL_INDENT.repeat(2);
       const args = [
