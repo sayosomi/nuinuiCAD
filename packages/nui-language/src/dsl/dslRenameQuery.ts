@@ -20,7 +20,7 @@ import {
   type TypedRenameAnalysisRejected
 } from "../document/typedRenameAnalysis";
 import {
-  projectTypedRenameEdits, exactRenameEditsCoverOccurrences, directConstEditsExactlyCover, type DirectConstRelocation,
+  projectTypedRenameEdits, exactRenameEditsMatchSource, exactRenameEditsCoverOccurrences, directConstEditsExactlyCover, type DirectConstRelocation,
   type TypedRenameSpliceEntry
 } from "../document/typedRenameSplice";
 import {
@@ -164,15 +164,6 @@ const candidateAt = (compiled: CompiledDslDocument, position: number): { candida
       range: { from: candidate.from, to: candidate.to }
     }
   };
-};
-
-const editsAreSafe = (edits: readonly DslRenameEdit[]) => {
-  const ordered = [...edits].sort((left, right) => left.from - right.from || left.to - right.to);
-  for (let index = 1; index < ordered.length; index += 1) {
-    if (ordered[index]!.from < ordered[index - 1]!.to) return false;
-  }
-  const seen = new Set(ordered.map((edit) => `${edit.from}:${edit.to}`));
-  return seen.size === ordered.length;
 };
 
 const mapsMatch = <Value>(before: ReadonlyMap<number, Value>, after: ReadonlyMap<number, Value>) =>
@@ -344,7 +335,7 @@ const projectModuleElementRenameEdits = (
   }
 
   const orderedReplacements = [...replacements.values()].sort((left, right) => left.from - right.from || left.to - right.to);
-  if (!editsAreSafe(orderedReplacements)) return { ok: false, rejection: unavailableRenameRejection() };
+  if (!exactRenameEditsMatchSource(compiled.spans.sourceMap.source, orderedReplacements)) return { ok: false, rejection: unavailableRenameRejection() };
   const candidateSource = orderedReplacements.reduceRight(
     (source, edit) => `${source.slice(0, edit.from)}${edit.newText}${source.slice(edit.to)}`,
     sourceText
@@ -457,7 +448,7 @@ const projectElementSemanticRenameEdits = (
   }
 
   const orderedReplacements = [...replacements.values()].sort((left, right) => left.from - right.from || left.to - right.to);
-  if (!editsAreSafe(orderedReplacements)) return { ok: false, rejection: unavailableRenameRejection() };
+  if (!exactRenameEditsMatchSource(compiled.spans.sourceMap.source, orderedReplacements)) return { ok: false, rejection: unavailableRenameRejection() };
   const candidateSource = orderedReplacements.reduceRight(
     (source, edit) => `${source.slice(0, edit.from)}${edit.newText}${source.slice(edit.to)}`,
     sourceText
@@ -556,7 +547,7 @@ const projectSourceRenameEdits = (
       newText: slot && slot.namespace === "layer" ? `${expectedText}: layer ${replacementIdentifier}` : replacementIdentifier
     };
   });
-  if (!editsAreSafe(edits)) return { ok: false, rejection: unavailableRenameRejection() };
+  if (!exactRenameEditsMatchSource(compiled.spans.sourceMap.source, edits)) return { ok: false, rejection: unavailableRenameRejection() };
   const candidateSource = [...edits]
     .sort((left, right) => right.from - left.from || right.to - left.to)
     .reduce((source, edit) => `${source.slice(0, edit.from)}${edit.newText}${source.slice(edit.to)}`, sourceText);
@@ -658,7 +649,7 @@ const projectValueForBinderRenameEdits = (
     expectedText: sourceText.slice(occurrence.from, occurrence.to),
     newText: newName
   }));
-  if (!editsAreSafe(edits)) return { ok: false, rejection: unavailableRenameRejection() };
+  if (!exactRenameEditsMatchSource(compiled.spans.sourceMap.source, edits)) return { ok: false, rejection: unavailableRenameRejection() };
   const candidateSource = [...edits]
     .sort((left, right) => right.from - left.from || right.to - left.to)
     .reduce((source, edit) => `${source.slice(0, edit.from)}${edit.newText}${source.slice(edit.to)}`, sourceText);
@@ -725,7 +716,7 @@ const projectCarryRenameEdits = (
     expectedText: sourceText.slice(occurrence.from, occurrence.to),
     newText: newName
   }));
-  if (!editsAreSafe(edits)) return { ok: false, rejection: unavailableRenameRejection() };
+  if (!exactRenameEditsMatchSource(compiled.spans.sourceMap.source, edits)) return { ok: false, rejection: unavailableRenameRejection() };
   const candidateSource = [...edits]
     .sort((left, right) => right.from - left.from || right.to - left.to)
     .reduce((source, edit) => `${source.slice(0, edit.from)}${edit.newText}${source.slice(edit.to)}`, sourceText);
@@ -773,7 +764,7 @@ const projectModifierRenameEdits = (
     from: occurrence.from, to: occurrence.to,
     expectedText: sourceText.slice(occurrence.from, occurrence.to), newText: normalizedName
   }));
-  if (!editsAreSafe(edits)) return { ok: false, rejection: unavailableRenameRejection() };
+  if (!exactRenameEditsMatchSource(compiled.spans.sourceMap.source, edits)) return { ok: false, rejection: unavailableRenameRejection() };
   const candidateSource = [...edits]
     .sort((left, right) => right.from - left.from || right.to - left.to)
     .reduce((source, edit) => `${source.slice(0, edit.from)}${edit.newText}${source.slice(edit.to)}`, sourceText);
@@ -825,7 +816,7 @@ const projectTransformationStageRenameEdits = (
     expectedText: sourceText.slice(occurrence.from, occurrence.to),
     newText: normalizedName
   }));
-  if (!editsAreSafe(edits)) return { ok: false, rejection: unavailableRenameRejection() };
+  if (!exactRenameEditsMatchSource(compiled.spans.sourceMap.source, edits)) return { ok: false, rejection: unavailableRenameRejection() };
   const candidateSource = [...edits]
     .sort((left, right) => right.from - left.from || right.to - left.to)
     .reduce((source, edit) => `${source.slice(0, edit.from)}${edit.newText}${source.slice(edit.to)}`, sourceText);

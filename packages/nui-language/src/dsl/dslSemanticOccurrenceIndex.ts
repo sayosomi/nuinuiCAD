@@ -860,11 +860,10 @@ const addRecordOccurrences = (compiled: CompiledDslDocument, add: AddOccurrence)
     if (suffix && !/^(?:\[\])?\??$/.test(suffix)) return;
     const ranges = readDslReferencePathSegments(text, physical.from, parsed.end);
     if (ranges.kind !== "valid") return;
-    const leaf = ranges.segments.at(-1);
-    if (!leaf) return;
-    if (ranges.segments.length > 1) addQualifiedPathOccurrences(compiled, add, statementIndex,
-      {start:reference.span.start,end:reference.span.start+parsed.end-physical.from}, null, true);
-    add("reference", leaf.start, leaf.end, recordTypeIdentityOccurrence(reference.typeIdentity));
+    // Preserve the complete qualified path for the shared graph projection:
+    // it proves the import alias and foreign Record identity separately.
+    // Only the non-name suffix (array/optional marker) is removed here.
+    add("reference", physical.from, parsed.end, recordTypeIdentityOccurrence(reference.typeIdentity));
   };
   const addNominalValueType = (statementIndex:number, span:{start:number;end:number}|null|undefined, type:DslValueType|null|undefined) => {
     const required = dslRequiredValueTypeOf(type);

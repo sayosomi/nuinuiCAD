@@ -107,10 +107,8 @@ export const buildExactRenameSplices = (
   edits: readonly ExactRenameEdit[]
 ): TypedRenameSpliceResult => {
   const normalizedSource = sourceText.replace(/\r\n/g, "\n");
-  if (edits.some(edit => edit.from < 0 || edit.from >= edit.to || edit.to > normalizedSource.length ||
-    normalizedSource.slice(edit.from, edit.to) !== edit.expectedText)) {
-    return { ok: false, reason: "rename edits do not match the live source text" };
-  }
+  if (!exactRenameEditsMatchSource(normalizedSource, edits))
+    return { ok: false, reason: "rename edits do not match the live source text, or project onto duplicate or overlapping ranges" };
   const replacements: PhysicalReplacement[] = edits.map((edit) => ({
     from: edit.from,
     to: edit.to,
@@ -118,11 +116,6 @@ export const buildExactRenameSplices = (
   }));
 
   const byStart = [...replacements].sort((a, b) => a.from - b.from);
-  for (let index = 1; index < byStart.length; index += 1) {
-    if (byStart[index].from < byStart[index - 1].to) {
-      return { ok: false, reason: "two entries project onto duplicate or overlapping source ranges" };
-    }
-  }
 
   const lineStarts = lineStartOffsets(sourceText);
   const byLine = new Map<number, PhysicalReplacement[]>();
@@ -194,11 +187,8 @@ export const projectTypedRenameEdits = (
   }
 
   const ordered = [...edits].sort((left, right) => left.from - right.from || left.to - right.to);
-  for (let index = 1; index < ordered.length; index += 1) {
-    if (ordered[index].from < ordered[index - 1].to) {
-      return { ok: false, reason: "two entries project onto duplicate or overlapping source ranges" };
-    }
-  }
+  if (!exactRenameEditsMatchSource(normalizedSource, ordered))
+    return { ok: false, reason: "two entries project onto duplicate or overlapping source ranges" };
   return { ok: true, edits: ordered };
 };
 
@@ -265,9 +255,8 @@ export const planDirectConstRelocation = ({
     ? [...internalEdits, { from: shared.from, to: shared.to, expectedText: entry.name, newText: newName }]
     : [];
   edits.sort((a, b) => a.from - b.from);
-  if (edits.some((edit, index) => edit.from < start.from || edit.to > end.to || edit.from >= edit.to ||
-      sourceText.slice(edit.from, edit.to) !== edit.expectedText ||
-      (index > 0 && edits[index - 1]!.to > edit.from))) return null;
+  if (!exactRenameEditsMatchSource(sourceText, edits) ||
+      edits.some(edit => edit.from < start.from || edit.to > end.to)) return null;
   const moved = edits.reduceRight((body, edit) =>
     body.slice(0, edit.from - start.from) + edit.newText + body.slice(edit.to - start.from), original);
 
@@ -306,12 +295,8 @@ export const directConstEditsExactlyCover = (
         occurrence.from === plan.nameRange.from && occurrence.to === plan.nameRange.to)) return false;
   const ordered = [...edits].sort((a, b) => a.from - b.from || a.to - b.to);
   const plain = ordered.filter(edit => !is(edit, plan.insertion) && !is(edit, plan.mapping));
-  if (ordered.some((edit, index) =>
-    !Number.isSafeInteger(edit.from) || !Number.isSafeInteger(edit.to) ||
-    edit.from < 0 || edit.to > source.length || edit.from > edit.to ||
-    (edit.from === edit.to && !is(edit, plan.insertion)) ||
-    source.slice(edit.from, edit.to) !== edit.expectedText ||
-    (index > 0 && ordered[index - 1]!.to > edit.from))) return false;
+  if (!exactRenameEditsMatchSource(source, ordered, true) ||
+    ordered.some(edit => edit.from === edit.to && !is(edit, plan.insertion))) return false;
   const contained = (occurrence: { from: number; to: number }) =>
     plan.mapping.from <= occurrence.from && occurrence.to <= plan.mapping.to;
   const outside = occurrences.filter(occurrence => !contained(occurrence));

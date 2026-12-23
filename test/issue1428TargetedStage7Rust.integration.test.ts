@@ -1,3 +1,4 @@
+import { sourceCarryBindingIds } from "./sourceCarryIdentitySupport";
 import { spawn, type ChildProcessWithoutNullStreams } from "node:child_process";
 import { afterAll, beforeAll, expect, inject, it } from "vitest";
 import { emptyDocument, geometryValueOccurrenceKey } from "@nuinuicad/nui-language";
@@ -96,8 +97,8 @@ for (const c of primaries.filter(candidate => !ids || ids.includes(candidate.id)
     const plans = new Map(options.bindingVersions!.immutableForGroups);
     for (const [id, plan] of plans) plans.set(id, { ...plan, geometryCollectionCarries: plan.geometryCollectionCarries?.map(carry => {
       if (c.hypothesis === "H2") return { ...carry, next:carry.initializer };
-      const inner = [...plans.values()].flatMap(p=>p.geometryCollectionCarries ?? []).find(v=>v.bindingId.endsWith(":Inner"));
-      return carry.bindingId.endsWith(":Outer") ? { ...carry, next:inner!.initializer } : carry;
+      const inner = [...plans.values()].flatMap(p=>p.geometryCollectionCarries ?? []).find(v=>sourceCarryBindingIds(compiled.doc,"Inner").has(v.bindingId));
+      return sourceCarryBindingIds(compiled.doc,"Outer").has(carry.bindingId) ? { ...carry, next:inner!.initializer } : carry;
     }) });
     const negativeOptions = { ...options, bindingVersions:{ ...options.bindingVersions!, immutableForGroups:plans } };
     const negativePrepared = prepareRustEvaluation(elements, negativeOptions);

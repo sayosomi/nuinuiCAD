@@ -17,7 +17,7 @@ import {
   moduleSemanticTargetKey,
   type ModuleSemanticTarget
 } from "../dsl/moduleSemanticEditor";
-import { planDirectConstRelocation, type DirectConstRelocation, type ExactRenameEdit, type SourceSemanticRenameSpliceEntry } from "./typedRenameSplice";
+import { exactRenameEditsMatchSource, planDirectConstRelocation, type DirectConstRelocation, type ExactRenameEdit, type SourceSemanticRenameSpliceEntry } from "./typedRenameSplice";
 
 type ModuleGroupCollision = { statementId: string; range: { from: number; to: number } };
 
@@ -516,7 +516,7 @@ const analyzeDirectConstRename = (
     entryIndex: slot.entryIndex, renameRole, newName, internalEdits: inside });
   if (!plan || outside.some(edit => sourceText.slice(edit.from, edit.to) !== edit.expectedText)) return { verdict: "rejected", reason: "span-mismatch" };
   const edits = [plan.insertion, plan.mapping, ...outside].sort((a, b) => a.from - b.from || a.to - b.to);
-  if (edits.some((edit, index) => index > 0 && edits[index - 1]!.to > edit.from)) return { verdict: "rejected", reason: "overlap" };
+  if (!exactRenameEditsMatchSource(sourceText, edits, true)) return { verdict:"rejected",reason:"overlap" };
   const candidate = edits.reduceRight((text, edit) => text.slice(0, edit.from) + edit.newText + text.slice(edit.to), sourceText);
   const after = compileCandidate ? compileCandidate(candidate, compiled)
     : compileSourceSemanticRenameCandidate(candidate, compiled, undefined, { plan, additionalEdits: outside });
@@ -678,10 +678,11 @@ export const analyzeModuleSemanticRename = (
   }
   if (entries.length === 0) return { verdict: "rejected", reason: "target-not-found" };
   const replacements = [...entries].sort((a, b) => (a.physicalSpan!.segments[0].from - b.physicalSpan!.segments[0].from));
-  for (let index = 1; index < replacements.length; index += 1) {
-    if (replacements[index].physicalSpan!.segments[0].from < replacements[index - 1].physicalSpan!.segments[0].to) return { verdict: "rejected", reason: "overlap" };
-  }
   const candidate = sourceText.replace(/\r\n/g, "\n");
+  const exactEdits = replacements.map(entry => ({
+    ...entry.physicalSpan!.segments[0]!, expectedText: entry.oldName, newText: entry.newName
+  }));
+  if (!exactRenameEditsMatchSource(candidate, exactEdits)) return { verdict:"rejected",reason:"overlap" };
   const edited = replacements.reduceRight((text, entry) => {
     const span = entry.physicalSpan!.segments[0];
     return `${text.slice(0, span.from)}${entry.newName}${text.slice(span.to)}`;
@@ -697,9 +698,6 @@ export const analyzeModuleSemanticRename = (
   ) {
     return { verdict: "rejected", reason: "capture" };
   }
-  const exactEdits = replacements.map(entry => ({
-    ...entry.physicalSpan!.segments[0]!, expectedText: entry.oldName, newText: entry.newName
-  }));
   if (!semanticRenameOccurrencesRemainStable(compiled, after, exactEdits)) {
     return { verdict: "rejected", reason: "capture" };
   }
@@ -862,9 +860,10 @@ export const analyzeRecordSemanticRename = (
   }
   if (entries.length === 0) return { verdict: "rejected", reason: "target-not-found" };
   const ordered = [...entries].sort((left, right) => left.physicalSpan!.segments[0]!.from - right.physicalSpan!.segments[0]!.from);
-  for (let index = 1; index < ordered.length; index += 1) {
-    if (ordered[index]!.physicalSpan!.segments[0]!.from < ordered[index - 1]!.physicalSpan!.segments[0]!.to) return { verdict: "rejected", reason: "overlap" };
-  }
+  const exactEdits = ordered.map(entry => ({
+    ...entry.physicalSpan!.segments[0]!, expectedText:entry.oldName,newText:entry.newName
+  }));
+  if (!exactRenameEditsMatchSource(sourceText.replace(/\r\n/g,"\n"),exactEdits)) return { verdict:"rejected",reason:"overlap" };
   const edited = ordered.reduceRight((text, entry) => {
     const span = entry.physicalSpan!.segments[0]!;
     return `${text.slice(0, span.from)}${entry.newName}${text.slice(span.to)}`;

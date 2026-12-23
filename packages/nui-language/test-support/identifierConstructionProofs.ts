@@ -199,7 +199,7 @@ export const identifierAdditionalStructuredProofs: readonly IdentifierConstructi
       "point Reader=offset(from:Area::Edge#end,dx:Length+InputLength+Probe.IndexValue,dy:0)"
     ].join("\n"),
     identifiers: ["Ratio","Area","Start","Edge","Length","InputLength","Pack","values","label","Data","RecordRead","Input","Indexed","IndexValue","Probe","Maybe","Label","Reader"],
-    roles: ["scalar.referenceAccess.index","scalar.geometryProperty.geometry-owner","typed.geometryProperty.geometry-owner",
+    roles: ["scalar.geometryProperty.geometry-owner","typed.geometryProperty.geometry-owner",
       "scalar.recordFieldCollectionIndex.receiver","scalar.recordFieldCollectionIndex.field",
       "scalar.optionalMember.receiver","scalar.optionalMember.member","typed.optionalMember.receiver","typed.optionalMember.member",
       "lexical.geometry","semantic.element","statement.element.name","statement.element.argument"]
@@ -270,7 +270,7 @@ export const identifierIndexedAndLocalProofs: readonly IdentifierConstructionPro
       "const Result:number=Items[Index].xs[Index]"
     ].join("\n"),
     identifiers: ["Bundle","Index","Items","xs","Result"],
-    roles: ["scalar.recordFieldCollectionIndex.index"]
+    roles: ["scalar.referenceAccess.index","scalar.recordFieldCollectionIndex.index"]
   },
   {
     id: "structure.indexed-geometry",

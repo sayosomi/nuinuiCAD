@@ -4354,7 +4354,7 @@ point Control = coordinate(x: ${x}, y: ControlHeight)
       const plan = options.bindingVersions?.immutableForGroups?.get(owner.ownerStatementId);
       const carry = plan?.geometryCarries?.[0];
       if (!carry) throw new Error(`missing geometry carry plan for ${name}`);
-      expect(carry.bindingId).toBe(moduleCarryBindingIdFor(instancePath, `${sourceCarry.bindingId}:${sourceCarry.name}`));
+      expect(carry.bindingId).toBe(moduleCarryBindingIdFor(instancePath, sourceCarry.bindingId));
       expect(carry.nextSourceOrder).toBeGreaterThanOrEqual(0);
       expect(Number.isInteger(carry.nextSourceOrder)).toBe(true);
       expect(options.geometryInputTargetsByElementId?.get(probe.id)?.get("startPoint")).toMatchObject({

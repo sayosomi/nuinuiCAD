@@ -1,3 +1,4 @@
+import { statementBaseFields, statementVariantFields, scalarVariantFields, typedVariantFields, attributeFields, selectorFields, postfixFields, typedMatchArmFields } from "../../test-support/identifierAstFields";
 import { identifierConstructionBase, identifierConstructionProofs, identifierBuiltinProofs, identifierStructuredProofs, identifierAdditionalStructuredProofs, identifierIndexedAndLocalProofs, type IdentifierConstructionProof } from "../../test-support/identifierConstructionProofs";
 import { registryLedger, structuredLedger } from "../../test-support/identifierRoleLedgerRows";
 import { describe, expect, it } from "vitest";
@@ -311,7 +312,9 @@ const dispositionFor = (row: InventoryRole): LedgerRow["operations"] => {
   }
   if (["statement.import.alias","statement.fileReExport.import-alias","lexical.import"].includes(row.id)) {
     const result = allOperations("shared-proven", "Canonical document-qualified alias definition and complete references.", "saved-import-alias-and-reexport");
-    result.rename = {status:"not-applicable",reason:"Import aliases remain read-only in the existing rename authorization.",evidence:"saved-import-alias-and-reexport"};
+    result.rename = row.id === "statement.fileReExport.import-alias"
+      ? {status:"not-applicable",reason:"File re-export aliases are root imports; the existing root Core rename policy excludes them.",evidence:"saved-import-alias-and-reexport"}
+      : {status:"shared-proven",reason:"Root import alias remains outside local Core rename authorization; registered scoped-import rename retains its exact admitted binding and capture veto (#2351).",evidence:"scoped-import-alias-rename"};
     return result;
   }
   if (coveredRoles[row.id])
@@ -322,6 +325,28 @@ const dispositionFor = (row: InventoryRole): LedgerRow["operations"] => {
     rename: { status: "migration-needed", reason: "Exact edit coverage, candidate safety and confirmed registered rename are not yet proven for " + row.id, evidence: censusProof }
   };
 };
+
+// Evidence is bound to its authored roles rather than merely being an ID
+// that happens to name a passing test. Manual, multi-document proofs have
+// explicit role lists in addition to the construction proof registry.
+const proofRoleOperations = new Map<string,Set<string>>();
+const bindProof = (proof:string, roles:readonly string[], supported:readonly Operation[]=operations) => {
+  const allowed=proofRoleOperations.get(proof)??new Set<string>();
+  for(const role of roles) for(const operation of supported) allowed.add(role+"."+operation);
+  proofRoleOperations.set(proof,allowed);
+};
+const readOnlyIterationRoles = new Set(["argument.for..variable","statement.element.for-binder","module.moduleIteration"]);
+for(const proof of [...identifierConstructionProofs,...identifierBuiltinProofs,...identifierStructuredProofs,...identifierAdditionalStructuredProofs,...identifierIndexedAndLocalProofs]) {
+  bindProof(proof.id,proof.roles.filter(role=>!readOnlyIterationRoles.has(role)));
+  bindProof(proof.id,proof.roles.filter(role=>readOnlyIterationRoles.has(role)),["definition","references"]);
+}
+for(const [role,proof] of Object.entries(coveredRoles)) bindProof(proof,[role]);
+bindProof(generatedProof,["statement.extract.member-name"]);
+bindProof("direct-const-backed-public",["statement.moduleExportBlock.direct-const"]);
+bindProof("geometry-property-schema-selector",["scalar.referenceAccess.property","scalar.geometryProperty.property","typed.geometryProperty.property"],["definition"]);
+bindProof("fixed-schema-and-read-only-local",["module.moduleElementLocalVariable"],["definition"]);
+bindProof("saved-import-alias-and-reexport",["statement.import.alias","statement.fileReExport.import-alias","lexical.import"],["definition","references"]);
+bindProof("scoped-import-alias-rename",["statement.import.alias","lexical.import"],["rename"]);
 
 const ledger: readonly LedgerRow[] = [
   ...registryLedger.map(([id, shape]) => ({ id, shape })),
@@ -341,7 +366,7 @@ const checkLedger = (inventory: readonly InventoryRole[], rows: readonly LedgerR
       const disposition = row.operations[operation];
       if (!disposition || !disposition.reason.trim()) throw new Error("missing operation disposition: " + role.id + "." + operation);
       if (!proofIds.has(disposition.evidence)) throw new Error("missing verification: " + role.id + "." + operation);
-      if (disposition.status === "shared-proven" && disposition.evidence === censusProof) {
+      if (disposition.status === "shared-proven" && !proofRoleOperations.get(disposition.evidence)?.has(role.id+"."+operation)) {
         throw new Error("missing operation verification: " + role.id + "." + operation);
       }
       if (disposition.status === "external-gap" && !/#\d+/.test(disposition.reason)) throw new Error("untracked external gap: " + role.id);
@@ -379,7 +404,7 @@ const fixture = async (text: string, sameModuleIds = false) => {
     stagedRootScalarReferenceRoles: true, moduleRuntimeContext: createModuleRuntimeContext(graph,
       analyzeMultiDocumentModuleSemantics(graph, { stagedRootScalarReferenceRoles: true }))
   });
-  expect(compiled.diagnostics.filter(diagnostic => diagnostic.severity === "error")).toEqual([]);
+  expect(compiled.diagnostics).toEqual([]);
   const index = buildMultiDocumentSemanticOccurrenceIndex({
     graph, documentViews: [projectMultiDocumentModuleSemanticDocumentView({ source, compiled })]
   });
@@ -513,6 +538,31 @@ const proofCases: readonly Proof[] = [
       const compiled=compileDslDocument(text,{preparsed:parsed,sourceRevision:8,assignedStatementIds:new Map(parsed.statements.map((_,i)=>[i,"retired:"+i])),stagedRootScalarReferenceRoles:true});
       expect(compiled.diagnostics.some(d=>d.severity==="error")).toBe(true);
     }
+  } },
+  { id: "scoped-import-alias-rename", run: async () => {
+    // The existing VS Code #2351 test separately verifies scoped alias
+    // edits and capture rejection; this Core proof verifies the exact
+    // graph identity of the same admitted scope (including a Record type).
+    const text=["nui 1","example {",'  import "./lib.nui" as sample',
+      "  const Value:sample::Options=sample::Options(width:2)","  point P=coordinate(x:Value.width,y:0)","}"].join("\n");
+    const lib="nui 1\nexport record Options(width:number)";
+    const source={kind:"root-current" as const,documentId:rootId,normalizedSource:text,sourceRevision:7};
+    const graph=await buildMultiDocumentImportGraph({root:source,stagedAuthoredEndpoint:true,declarationContributors:[moduleDeclarationContributor],
+      loader:{loadSavedDependency:async()=>({status:"loaded",snapshot:{kind:"dependency-saved",documentId:libraryId,normalizedSource:lib,savedSourceFingerprint:savedSourceFingerprintFromHost("scoped-import-record")}})}});
+    const node=graph.nodes.get(rootId)!.artifact;
+    const compiled=compileDslDocument(text,{sourceRevision:7,preparsed:node.parsed,assignedStatementIds:node.statementIdByStatementIndex,
+      stagedRootScalarReferenceRoles:true,moduleRuntimeContext:createModuleRuntimeContext(graph,analyzeMultiDocumentModuleSemantics(graph,{stagedRootScalarReferenceRoles:true}))});
+    expect(compiled.diagnostics).toEqual([]);
+    const index=buildMultiDocumentSemanticOccurrenceIndex({graph,documentViews:[projectMultiDocumentModuleSemanticDocumentView({source,compiled})]});
+    const aliases=[...text.matchAll(/\bsample\b/g)].map(match=>match.index!);
+    for(const from of aliases.slice(1)){
+      const def=querySourceDefinitionOperationInIndex({source,compiled,index,position:from+1});
+      expect(def?.target.range).toEqual({from:aliases[0],to:aliases[0]!+6});
+      const member=querySourceDefinitionOperationInIndex({source,compiled,index,position:from+8});
+      expect(member?.target).toMatchObject({source:{documentId:libraryId},range:{from:lib.indexOf("Options"),to:lib.indexOf("Options")+7}});
+    }
+    expect(querySourceReferencesOperationInIndex({source,compiled,index,position:aliases[1]!+1})?.references.map(location=>location.range))
+      .toEqual(aliases.slice(1).map(from=>({from,to:from+6})));
   } },
   { id: "saved-import-alias-and-reexport", run: async () => {
     const text=["nui 1",'import "./library.nui" as Library',"export Library::Maker",
@@ -656,9 +706,9 @@ const proofCases: readonly Proof[] = [
       const rhs = offset + "centerEnd: ::".length;
       expect(at(rhs + 1)).toMatchObject({ target: { source: { documentId: rootId }, range: { from: base, to: base + 13 } } });
     }
-    // Existing locally authorized rename in the ordinary graph must retain
-    // exactly three parameter occurrences. Equal document-local IDs remain
-    // fail-closed at the legacy candidate compiler until Stage 6/7 migration.
+    // Existing locally authorized rename must retain exactly three
+    // parameter occurrences, even when the saved owner has the same
+    // document-local statement identity. The runtime path is qualified.
     const ordinaryGraph = await fixture(text);
     const localRename = planDslRenameEditsResult({
       source: ordinaryGraph.source, semantic: { sourceRevision: 7, compiled: ordinaryGraph.compiled }
@@ -668,8 +718,12 @@ const proofCases: readonly Proof[] = [
       { from: text.indexOf("from: centerEnd") + 6, to: text.indexOf("from: centerEnd") + 15, newText: "LocalEnd" },
       { from: local, to: local + 9, newText: "LocalEnd" }
     ] } });
-    expect(planDslRenameEditsResult({ source, semantic: { sourceRevision: 7, compiled } }, local + 1, "LocalEnd"))
-      .toMatchObject({ status: "rejected" });
+    const collisionPlan=planDslRenameEditsResult({ source, semantic: { sourceRevision: 7, compiled } }, local + 1, "LocalEnd");
+    expect(collisionPlan).toMatchObject({ status: "ok", plan: { edits: [
+      { from: param, to: param + 9, newText: "LocalEnd" },
+      { from: text.indexOf("from: centerEnd") + 6, to: text.indexOf("from: centerEnd") + 15, newText: "LocalEnd" },
+      { from: local, to: local + 9, newText: "LocalEnd" }
+    ] } });
   } },
   { id: generatedProof, run: async () => {
     const text = [
@@ -733,6 +787,41 @@ const proofCases: readonly Proof[] = [
 
 describe("#2943 independent identifier role inventory and migration ledger", () => {
   for (const proof of proofCases) it(proof.id, proof.run);
+  it("binds every AST field classification to an existing role or an explicit non-identifier carrier", () => {
+    const rows = authoredInventory(), ids = new Set(rows.map(row=>row.id));
+    const nonIdentifiers = new Set(["metadata","runtime metadata","resolved identity","schema","retired","draft marker (no identifier)"]);
+    const registryCarriers: Record<string,string[]> = {
+      "statement declaration name":["statement.element.name","statement.typedDeclaration.name","statement.moduleDefinition.name","statement.geometrySet.name"],
+      "style-reference":["statement.element.style","statement.geometrySetApply.style-reference"],
+      "layer-reference":["statement.element.layer","statement.geometrySetApply.layer-reference"],
+      "argument registry":["argument."],"generated argument registry":["generated."],"structured argument registry":["special."],
+      "exportEntryField":["exportEntryField."],"moduleParameterField":["moduleParameterField."],"recordField":["recordField."],
+      "modifierPropertyField":["modifierPropertyField."],"instanceOptionField":["instanceOptionField."],"moduleArgumentField":["moduleArgumentField."],
+      "intervalPartField":["intervalPartField."],"sourcePartField":["sourcePartField."],"carryField":["carryField."],
+      "matchArmField":["matchArmField."],"namedArgField":["namedArgField."],"positionalArgField":["positionalArgField."],
+      "builtin.nameOf":["builtin.nameOf."]
+    };
+    const hasRole=(role:string)=>ids.has(role)||(role.endsWith(".")&&rows.some(row=>row.id.startsWith(role)));
+    const classify=(prefix:string,field:string,value:string)=>{
+      if(nonIdentifiers.has(value))return;
+      const carriers=registryCarriers[value];
+      if(carriers&&carriers.every(hasRole))return;
+      for(const role of value.split(" ")){
+        if(registryCarriers[role]?.every(hasRole))continue;
+        if(!ids.has(role)&&!ids.has(prefix+"."+role))throw Error("unclassified AST field: "+prefix+"."+field+" -> "+role);
+      }
+    };
+    const check=(prefix:string,table:Record<string,string>)=>Object.entries(table).forEach(([field,role])=>classify(prefix,field,role));
+    for(const [family,variants] of [["statement",statementVariantFields],["scalar",scalarVariantFields],["typed",typedVariantFields]] as const)
+      for(const [kind,fields] of Object.entries(variants))check(family+"."+kind,fields);
+    check("statement",statementBaseFields);
+    check("argument",attributeFields);
+    check("statement.geometrySet",selectorFields);
+    check("scalar.referenceAccess",postfixFields.member);
+    check("scalar.referenceAccess",postfixFields.index);
+    check("typed.valueMatch",typedMatchArmFields);
+    expect(()=>classify("scalar.call","future","missingRole")).toThrow("unclassified AST field");
+  });
   it("detects additions, changes, omissions, and unregistered evidence instead of inheriting a passing family", () => {
     const inventory = authoredInventory(), ids = new Set(proofCases.map(proof => proof.id));
     expect(new Set(proofCases.map(proof => proof.id)).size).toBe(proofCases.length);
@@ -748,6 +837,12 @@ describe("#2943 independent identifier role inventory and migration ledger", () 
     expect(() => checkLedger(inventory, ledger.map((row, i) => i === 0 ? {
       ...row, operations: { ...row.operations, rename: { status: "shared-proven", reason: "not actually tested", evidence: censusProof } }
     } : row), ids)).toThrow("missing operation verification");
+    expect(() => checkLedger(inventory, ledger.map((row,i)=>i===0?{
+      ...row,operations:{...row.operations,rename:{status:"shared-proven",reason:"unrelated passing proof",evidence:generatedProof}}
+    }:row),ids)).toThrow("missing operation verification");
+    expect(() => checkLedger(inventory, ledger.map(row=>row.id==="statement.element.for-binder"?{
+      ...row,operations:{...row.operations,rename:{status:"shared-proven",reason:"a read-only occurrence test does not authorize rename",evidence:"control.for"}}
+    }:row),ids)).toThrow("missing operation verification");
     expect(() => checkLedger(inventory, ledger, ids, true)).not.toThrow();
     expect(() => checkLedger(inventory, ledger.map((row, i) => i === 0 ? { ...row, operations: { ...row.operations, rename: { ...row.operations.rename, status: "migration-needed" } } } : row), ids, true)).toThrow("unmigrated role");
   });
