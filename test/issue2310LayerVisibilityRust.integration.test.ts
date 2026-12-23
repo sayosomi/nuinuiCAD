@@ -28,19 +28,19 @@ it.each([["#2310", false], ["#2403", true]] as const)(
     expect(result.error).toBeUndefined();
     return result.payload;
   };
-  const sourceFor = (show: boolean) => [
-    "nui 1", `const Show: boolean = ${byName || show}`, "layer Ink", "layer Guide(visible: Show)", "group Pattern {",
+  const sourceFor = (show: boolean, removed = false) => [
+    "nui 1", `const Show: boolean = ${byName || (show && !removed)}`, "layer Ink", removed && !byName ? "layer Guide" : "layer Guide(visible: Show)", "group Pattern {",
     "  line Main in Ink = segment(start: (10, 10), end: (40, 10))",
     "  line HiddenOnCanvas in Guide = segment(start: (10, 20), end: (30, 20))",
     "  line GeometryHidden in Ink = segment(start: (10, 22), end: (30, 22), visible:false)", "}",
     "layout Sheet {", "  place Pattern(at: (0, 0))", "}",
     "svg Outline(layout: Sheet, layers: [Guide], margin: 0)",
     "print Page(layout: Sheet, layers: [Guide], paper: a4, overlap: 10)",
-    ...(byName ? [`layer all Guide(visible: ${show})`] : [])
+    ...(byName && !removed ? [`layer all Guide(visible: ${show})`] : [])
   ].join("\n");
   try {
-    const artifacts = [false, true].map(show => {
-      const fixture = fixtureFromSource(sourceFor(show), true);
+    const artifacts = [{show:false,removed:false},{show:true,removed:false},{show:true,removed:true}].map(({show,removed}, index) => {
+      const fixture = fixtureFromSource(sourceFor(show, removed), true);
       const doc = fixture.compiled!.doc;
       expect(doc.diagnostics).toEqual([]);
       expect(isRustEligibleFixture(fixture)).toBe(true);
@@ -54,7 +54,7 @@ it.each([["#2310", false], ["#2403", true]] as const)(
       for (const evaluated of evaluations) {
         expect(evaluated.errors).toEqual([]);
         expect(evaluated.computedScalarBindings?.get(authoredBinding.id)).toMatchObject({
-          status: "ok", value: { kind: "boolean", value: byName || show }
+          status: "ok", value: { kind: "boolean", value: byName || (show && !removed) }
         });
         expect(ids.map(id => evaluated.computedGeometry.get(id))).toMatchObject([
           { kind: "line", start: { x: 10, y: 10 }, end: { x: 40, y: 10 } },
@@ -72,7 +72,7 @@ it.each([["#2310", false], ["#2403", true]] as const)(
         });
         const eligible = canvasPresentationEligibleElementIds({ elements, evaluation: evaluated, canvasLayerPresentation: flipped, showCanvasPoints: true });
         expect(eligible).toEqual(new Set(show ? ids.slice(0, 1) : ids));
-        expect(evaluated.computedScalarBindings?.get(authoredBinding.id)?.value).toEqual({ kind: "boolean", value: byName || show });
+        expect(evaluated.computedScalarBindings?.get(authoredBinding.id)?.value).toEqual({ kind: "boolean", value: byName || (show && !removed) });
       }
       const [ts, rust] = evaluations;
       const output = (index: number, evaluation: typeof rust) =>
@@ -82,8 +82,8 @@ it.each([["#2310", false], ["#2403", true]] as const)(
       expect(print.drawables).toEqual(output(1, ts).drawables);
       expect(svg.drawables).toMatchObject([{ name: "HiddenOnCanvas", start: { x: 10, y: 20 }, end: { x: 30, y: 20 } }]);
       expect(print.drawables).toMatchObject([{ name: "HiddenOnCanvas", start: { x: 10, y: 20 }, end: { x: 30, y: 20 } }]);
-      const svgPath = join(temp, `${Number(show)}.svg`);
-      const pdfPath = join(temp, `${Number(show)}.pdf`);
+      const svgPath = join(temp, `${index}.svg`);
+      const pdfPath = join(temp, `${index}.pdf`);
       expect(exchange({ exportOutput: { path: svgPath, payload: svg.rustPayload } })).toEqual({ exported: true });
       expect(exchange({ exportOutput: { path: pdfPath, payload: print.rustPayload } })).toEqual({ exported: true });
       const svgText = readFileSync(svgPath, "utf8");
@@ -122,6 +122,9 @@ it.each([["#2310", false], ["#2403", true]] as const)(
       return { svgText, svgBounds: svg.renderedBounds, printBounds: print.renderedBounds, pdfPages: pdf.pages };
     });
     expect(artifacts[1]).toEqual(artifacts[0]);
+    // #2969: the legacy false gate and exact removal preserve formal
+    // SVG/PDF content even though the Canvas selection changes.
+    expect(artifacts[2]).toEqual(artifacts[0]);
   } finally {
     rmSync(temp, { recursive: true, force: true });
   }
@@ -134,4 +137,46 @@ it("#2310 official Layer-visibility example compiles with the documented public 
     expect.objectContaining({ reference: "A.VisibleInk" })
   ]);
   expect(example.compiled?.doc.document?.sourceLayerBindingControls?.map(control => control.name)).toEqual(["showGuide"]);
+});
+
+it.each(["enabled","visible"] as const)("#2969 removing direct %s changes actual SVG and PDF geometry", gate => {
+  const binary=inject("rustStdioParityBinaryPath") as unknown;
+  if(typeof binary!=="string"||!isAbsolute(binary)) throw Error("missing native evaluator");
+  const temp=mkdtempSync(join(tmpdir(),"nui-2969-"));
+  const exchange=(frame:Record<string,unknown>)=>{
+    const response=JSON.parse(execFileSync(binary,[],{input:JSON.stringify({id:1,...frame})+"\n",encoding:"utf8",timeout:10000,maxBuffer:8*1024*1024}));
+    expect(response.error).toBeUndefined();return response.payload;
+  };
+  try {
+    for(const old of [true,false]) {
+      const source=[
+        "nui 1","layer ink","group Pattern {","line Survivor in ink = segment(start:(10,10),end:(30,10))",
+        `line Mark in ink = segment(start:(10,20),end:(30,20)${old?", "+gate+":false":""})`,"}",
+        "layout L {","place Pattern(at:(0,0))","}","svg S(layout:L,layers:[ink],margin:0)",
+        "print Page(layout:L,layers:[ink],paper:a4,overlap:10)"
+      ].join("\n");
+      const fixture=fixtureFromSource(source,true);
+      expect(isRustEligibleFixture(fixture)).toBe(true);
+      const compiled=fixture.compiled!.doc;
+      const options=optionsFor(fixture);
+      const result=evaluationPayloadToResult(exchange({input:buildRustEvaluationInput(fixture.elements,options)}) as EvaluationPayload);
+      expect(result.errors).toEqual([]);
+      const [svg,print]=[compiled.document.svgOutputs[0]!,compiled.document.printOutputs[0]!].map(output=>
+        buildOutputPlan({compiledDocument:compiled,output,evaluation:result}));
+      for(const plan of [svg,print]) expect(plan.drawables.map(d=>d.name)).toEqual(old?["Survivor"]:["Survivor","Mark"]);
+      const svgPath=join(temp,`${Number(old)}.svg`),pdfPath=join(temp,`${Number(old)}.pdf`);
+      expect(exchange({exportOutput:{path:svgPath,payload:svg.rustPayload}})).toEqual({exported:true});
+      expect(exchange({exportOutput:{path:pdfPath,payload:print.rustPayload}})).toEqual({exported:true});
+      const svgDom=new DOMParser().parseFromString(readFileSync(svgPath,"utf8"),"image/svg+xml");
+      expect(svgDom.querySelector("parsererror")).toBeNull();
+      expect(svgDom.querySelectorAll("path")).toHaveLength(old?1:2);
+      const pdf=parsePdf(readFileSync(pdfPath));
+      const ops=pdf.pages[0]!.ops;
+      const clip=ops.findIndex(op=>op.op==="W");
+      const restore=ops.findIndex((op,i)=>i>clip&&op.op==="Q");
+      expect(clip).toBeGreaterThanOrEqual(0);
+      expect(restore).toBeGreaterThan(clip);
+      expect(ops.slice(clip+1,restore).filter(op=>op.op==="S")).toHaveLength(old?1:2);
+    }
+  } finally {rmSync(temp,{recursive:true,force:true});}
 });
