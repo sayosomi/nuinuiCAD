@@ -314,12 +314,12 @@ svg PrintIt(layout: L, layers: [default], margin: 0)`, true);
   });
 
   it.each([
-    { name: "four-point nested groups", source: shortSource, layerName: "boxLayer", closed: true, segments: 4 },
+    { name: "four-point nested namespaces", source: shortSource, layerName: "boxLayer", closed: true, segments: 4 },
     { name: "parent points, record values and Bezier", source: handSource, layerName: "box_layer", closed: true, segments: 4 },
     { name: "open polyline control", source: shortSource.replace("closed: true", "closed: false"), layerName: "boxLayer", closed: false, segments: 3 },
     { name: "four-segment comparator", source: comparatorSource, layerName: "boxLayer", closed: false, segments: 4 }
   ])("$name preserves evaluated boundaries, draw, hit testing and layer toggles", async ({ source, layerName, closed, segments }) => {
-    const fixture = fixtureFromSource(source, true);
+    const fixture = fixtureFromSource(source, true, true);
     const compiledDocument = fixture.compiled!.doc;
     expect(fixture.compiled!.diagnostics).toEqual([]);
     const elements = fixture.elements;
@@ -406,7 +406,7 @@ svg PrintIt(layout: L, layers: [default], margin: 0)`, true);
   }, 60000);
 
   it("rejects an unresolved explicit layer before producing Canvas geometry", () => {
-    expect(() => fixtureFromSource(shortSource.replace("layer boxLayer", "")))
+    expect(() => fixtureFromSource(shortSource.replace("layer boxLayer", ""), true, true))
       .toThrow("layer-membership-undefined");
   });
 });

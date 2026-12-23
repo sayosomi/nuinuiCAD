@@ -173,7 +173,6 @@ describe.skipIf(!runRustParity)("Drawing Modifier inspection Rust parity", () =>
       return found;
     };
     const inherited = element("Inherited");
-    const parent = element("Pattern");
     const joined = element("Joined");
     const poly = element("Poly");
     const offset = element("Offset");
@@ -186,7 +185,7 @@ describe.skipIf(!runRustParity)("Drawing Modifier inspection Rust parity", () =>
     expect(normalizeParityPayload(rustPayload)).toEqual(normalizeParityPayload(tsPayload));
     expect(resolutions.get(inherited.id)?.widthPx).toEqual({
       value: 0,
-      winner: { ownerElementId: parent.id, modifierName: "FillOnly", modifierSourceIdentity: parent.modifierSourceIdentities?.[0] }
+      winner: { ownerElementId: inherited.id, modifierName: "FillOnly", modifierSourceIdentity: inherited.orderedStyleContributions?.[0]?.modifierSourceIdentity }
     });
     expect(resolutions.get(zeroNoFill.id)?.widthPx).toEqual({
       value: 0,

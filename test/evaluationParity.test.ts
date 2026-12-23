@@ -17,6 +17,7 @@ import {
   resolveTypedDependencyGraphRuntime,
   typedDependencyBindingHasActiveGeometryPrerequisite
 } from "@nuinuicad/nui-language";
+import { projectCanvasLayerPresentation, canvasLayerVisibleElementIds } from "../src/model/canvasLayerPresentation";
 import { buildOutputPlan } from "../src/output/outputCore";
 import { evaluateElementsReferencePayload } from "../src/geometry/evaluationEngine";
 import { evaluationPayloadToResult } from "../src/geometry/evaluationPayload";
@@ -10236,7 +10237,7 @@ line Extended = from(source: extended)`, true);
     }
   }, 30000);
 
-  it("matches TS/Rust for ordinary Style cascade and disabled state", () => {
+  it("matches TS/Rust for ordinary Style cascade and unavailable geometry dependency", () => {
     const fixture = readParityFixture(repoRoot, "nui1-drawing-modifier-cascade.nui");
     const options = optionsFor(fixture);
     const tsPayload = evaluateElementsReferencePayload(fixture.elements, options);
@@ -10244,7 +10245,7 @@ line Extended = from(source: extended)`, true);
     const ts = evaluationPayloadToResult(tsPayload);
     const rust = evaluationPayloadToResult(rustPayload);
     const styled = fixture.elements.find((element) => element.name === "Styled");
-    const disabled = fixture.elements.find((element) => element.name === "Disabled");
+    const broken = fixture.elements.find((element) => element.name === "Broken");
     const dependent = fixture.elements.find((element) => element.name === "Dependent");
 
     expect(isRustEligibleFixture(fixture)).toBe(true);
@@ -10255,15 +10256,15 @@ line Extended = from(source: extended)`, true);
       color: { kind: "themeRole", role: "warning" }
     });
     expect(rust.effectiveDrawingModifierStrokes?.get(styled!.id)).toEqual(ts.effectiveDrawingModifierStrokes?.get(styled!.id));
-    expect(ts.effectiveVisibleElementIds).not.toContain(disabled!.id);
-    expect(ts.effectiveEnabledElementIds).not.toContain(disabled!.id);
-    expect(ts.computedGeometry.has(disabled!.id)).toBe(false);
+    expect(ts.effectiveVisibleElementIds).toContain(broken!.id);
+    expect(ts.effectiveEnabledElementIds).toContain(broken!.id);
+    expect(ts.computedGeometry.has(broken!.id)).toBe(false);
     expect(ts.errors).toEqual(expect.arrayContaining([
-      expect.objectContaining({ elementId: dependent!.id, missingDependencyId: disabled!.id })
+      expect.objectContaining({ elementId: dependent!.id, missingDependencyId: broken!.id })
     ]));
-    expect(rust.effectiveVisibleElementIds).not.toContain(disabled!.id);
-    expect(rust.effectiveEnabledElementIds).not.toContain(disabled!.id);
-    expect(rust.computedGeometry.has(disabled!.id)).toBe(false);
+    expect(rust.effectiveVisibleElementIds).toContain(broken!.id);
+    expect(rust.effectiveEnabledElementIds).toContain(broken!.id);
+    expect(rust.computedGeometry.has(broken!.id)).toBe(false);
   }, 30000);
 
   it("matches TS/Rust explicit Style cascade for anonymous geometry (#1715)", () => {
@@ -10286,7 +10287,14 @@ line Extended = from(source: extended)`, true);
         widthPx: 0, style: "dashed", color: { kind: "themeRole", role: "muted" }
       });
       expect(result.computedGeometry.has(noStroke.id)).toBe(true);
-      expect(result.effectiveVisibleElementIds).not.toContain(hidden.id);
+      expect(result.effectiveVisibleElementIds).toContain(hidden.id);
+      const compiled=fixture.compiled!.doc;
+      const presentation=projectCanvasLayerPresentation({compiledDocument:compiled,elements:fixture.elements,evaluation:result,sourceVisibility:true});
+      const layer=presentation.layers.find(row=>row.id===presentation.layerIdByElementId.get(hidden.id))!;
+      expect(layer.name).toBe("Hidden");
+      const view=projectCanvasLayerPresentation({compiledDocument:compiled,elements:fixture.elements,evaluation:result,sourceVisibility:true,
+        viewOverrides:new Map([[layer.id,{rowId:layer.id,sourceVisible:true,visible:false}]])});
+      expect(canvasLayerVisibleElementIds(new Set(result.computedGeometry.keys()),view).has(hidden.id)).toBe(false);
       expect(result.computedGeometry.has(hidden.id)).toBe(true);
       expect(result.effectiveDrawingModifierStrokes?.get(control.id)).toBeUndefined();
     }
@@ -10552,9 +10560,9 @@ const Control: number = spreadAngle(length: 100, spread: 10)
         status: "ok",
         value: { kind: "number", value: 10 }
       });
-      expect(scalarBindingFor(fixture, payload, "disabledDistance")).toMatchObject({
+      expect(scalarBindingFor(fixture, payload, "unavailableDistance")).toMatchObject({
         status: "error",
-        issueCode: "evaluation-geometry-builtin-disabled"
+        issueCode: "evaluation-geometry-builtin-unavailable"
       });
       expect(scalarBindingFor(fixture, payload, "derivedDistance")).toMatchObject({
         status: "ok",
@@ -10602,8 +10610,8 @@ const Control: number = spreadAngle(length: 100, spread: 10)
       });
       expect(runtimeDiagnosticsFor(fixture, payload)).toEqual(expect.arrayContaining([
         expect.objectContaining({
-          code: "evaluation-geometry-builtin-disabled",
-          message: "「Disabled」は評価OFFのためgeometry引数として利用できません。評価ONにするか、参照先を変更してください。",
+          code: "evaluation-geometry-builtin-unavailable",
+          message: "組み込み関数のgeometry引数を評価できません。参照先のgeometryが有効で、正常に評価済みか確認してください。",
           origin: "runtime"
         })
       ]));

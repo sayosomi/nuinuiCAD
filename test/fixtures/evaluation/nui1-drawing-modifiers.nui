@@ -1,12 +1,8 @@
 nui 1
-style Hide {
-  visible: false,
+style Ink {
   width: 1px,
   lineType: dashed,
   color: #aa0000,
-}
-style Show {
-  visible: true,
 }
 style Guide {
   width: 1.5px,
@@ -14,16 +10,21 @@ style Guide {
   color: accent,
 }
 module M() {
-  style Disable {
+  style Detail {
     width: 2px,
     lineType: solid,
     color: #0000aa,
   }
-  group Inner [Disable] (enabled: false) {
-    point P = coordinate(x: 1, y: 2)
+  namespace Inner {
+    point P [Detail] = coordinate(x: 1, y: 2)
+    if (false) {
+      point Inactive = coordinate(x: 3, y: 4)
+    }
   }
 }
-group Outer [Hide] {
+namespace Outer {
   instance Use = M()
 }
-point Visible [Show, Guide] = coordinate(x: 3, y: 4)
+group All = Outer::*
+apply All(style: Ink)
+point Visible [Guide] = coordinate(x: 3, y: 4)

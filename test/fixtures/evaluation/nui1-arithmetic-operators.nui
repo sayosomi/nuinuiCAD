@@ -11,7 +11,7 @@ point Origin = coordinate(
   y: 5 % 3,
 )
 
-group Pattern {
+namespace Pattern {
   point B = coordinate(
     x: 100,
     y: 0,
