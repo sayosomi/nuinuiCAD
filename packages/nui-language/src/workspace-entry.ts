@@ -30,3 +30,7 @@ export {
 export * from "./document/multiDocumentLintDiagnostics";
 export * from "./workspace/currentCompiledSemanticSnapshot";
 export { createDslHoverQueryView, type DslHoverQueryView } from "./dsl/dslHoverQueryView";
+export { queryAuthoredSourceOperationOwner, type AuthoredSourceOperationOwner, type AuthoredSourceOperationResult, type SourceOperationFailure } from "./document/sourceOperationAuthority";
+export * from "./document/sourceOperationIdentifier";
+export * from "./document/sourceOperationTypedSite";
+export * from "./document/sourceOperationReceipt";

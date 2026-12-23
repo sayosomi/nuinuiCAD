@@ -69,6 +69,18 @@ export const sourceIdentityOf = (snapshot: MultiDocumentSourceSnapshot): Documen
         savedSourceFingerprint: snapshot.savedSourceFingerprint
       };
 
+/** Version identity and exact content are separate: identical bytes may be
+ * a different current revision, and a reused revision must not bless new bytes. */
+export const sameDocumentSourceIdentity = (left: DocumentSourceIdentity, right: DocumentSourceIdentity): boolean =>
+  left.kind === right.kind && left.documentId === right.documentId &&
+  (left.kind === "root-current"
+    ? right.kind === "root-current" && left.sourceRevision === right.sourceRevision
+    : right.kind === "dependency-saved" && left.savedSourceFingerprint === right.savedSourceFingerprint);
+
+export const sameDocumentSourceSnapshot = (left: MultiDocumentSourceSnapshot, right: MultiDocumentSourceSnapshot): boolean =>
+  sameDocumentSourceIdentity(sourceIdentityOf(left), sourceIdentityOf(right)) &&
+  left.normalizedSource === right.normalizedSource;
+
 export const qualifySemanticIdentity = <LocalIdentity extends string>(
   documentId: DocumentId,
   localIdentity: LocalIdentity

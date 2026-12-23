@@ -54,6 +54,8 @@ import { bindDocumentRecordSemantics } from "./multiDocumentRecordSemantics";
 import { createModuleRuntimeContext } from "../dsl/moduleRuntimeContext";
 import {
   sourceIdentityOf,
+  sameDocumentSourceIdentity as sameSourceIdentity,
+  sameDocumentSourceSnapshot as sameSourceSnapshot,
   savedSourceFingerprintFromHost,
   qualifySourceLocation,
   qualifySemanticIdentity,
@@ -67,22 +69,6 @@ const sameIdentity = (
   left: DocumentQualifiedSemanticIdentity<string>,
   right: DocumentQualifiedSemanticIdentity<string>
 ) => left.documentId === right.documentId && left.localIdentity === right.localIdentity;
-
-const sameSourceIdentity = (
-  left: ReturnType<typeof sourceIdentityOf>,
-  right: ReturnType<typeof sourceIdentityOf>
-) => {
-  if (left.kind !== right.kind || left.documentId !== right.documentId) return false;
-  return left.kind === "root-current"
-    ? right.kind === "root-current" && left.sourceRevision === right.sourceRevision
-    : right.kind === "dependency-saved" && left.savedSourceFingerprint === right.savedSourceFingerprint;
-};
-
-const sameSourceSnapshot = (
-  left: MultiDocumentSourceSnapshot,
-  right: MultiDocumentSourceSnapshot
-) => sameSourceIdentity(sourceIdentityOf(left), sourceIdentityOf(right)) &&
-  left.normalizedSource === right.normalizedSource;
 
 const moduleIdentityForDefinition = (
   definition: ModuleDefinitionSemantic,

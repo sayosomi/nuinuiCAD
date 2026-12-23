@@ -1,0 +1,170 @@
+import type { CompiledDslDocument } from "../dsl/dslDocument";
+import type { DslStatement } from "../dsl/dslTypes";
+import type { SourceSnapshot } from "../dsl/logicalStatementSourceMap";
+import { authoredStatementIdentityAt, safePhysicalSegments, sourceAndCompiledMatch } from "../dsl/sourceOwnership";
+import type { ModuleRuntimeContext, ModuleRuntimeDocument } from "../dsl/moduleRuntimeContext";
+import {
+  qualifySemanticIdentity, sameDocumentSourceIdentity, sameDocumentSourceSnapshot, sourceIdentityOf,
+  type DocumentId, type DocumentQualifiedSemanticIdentity, type DocumentSourceIdentity, type DocumentTextRange, type MultiDocumentSourceSnapshot
+} from "./multiDocumentPrimitives";
+
+export type SourceOperationFailure = {
+  status: "missing" | "ambiguous" | "stale";
+  reason: "graph" | "document" | "revision" | "content" | "statement" | "owner" | "range";
+};
+
+const failure = (status: SourceOperationFailure["status"], reason: SourceOperationFailure["reason"]): SourceOperationFailure =>
+  ({ status, reason });
+
+/** A physical authored location, not the declaration identity of its contents. */
+export type AuthoredSourceOperationOwner = {
+  source: DocumentSourceIdentity;
+  statement: DocumentQualifiedSemanticIdentity;
+  statementIndex: number;
+  range: DocumentTextRange;
+  expectedText: string;
+};
+
+export type AuthoredSourceOperationResult =
+  | { status: "ready"; owner: AuthoredSourceOperationOwner }
+  | SourceOperationFailure;
+
+type ExactSourceDocument = {
+  source: SourceSnapshot;
+  document: ModuleRuntimeDocument;
+  compiled: Pick<CompiledDslDocument, "statementMap" | "spans" | "sourceLexicalNamespace" | "transformationRecipes"> & {
+    statements: readonly DslStatement[];
+  };
+};
+
+const equalRange = (a: DocumentTextRange, b: DocumentTextRange) => a.from === b.from && a.to === b.to;
+const containsRange = (outer: DocumentTextRange, inner: DocumentTextRange) =>
+  outer.from <= inner.from && outer.to >= inner.to;
+
+/** Shared graph/document join for Source ownership and receipt freshness. */
+export const sourceOperationGraphDocument = (context: ModuleRuntimeContext, documentId: DocumentId) => {
+  const document = context.documentFor(documentId);
+  const node = context.graph.nodes.get(documentId);
+  if (!document || !node) return failure("missing", "document");
+  if (!node.valid || context.documentsById.get(documentId) !== document ||
+      document.source !== node.artifact.source || document.documentId !== documentId ||
+      document.statements !== node.artifact.parsed.statements ||
+      document.sourceLexicalNamespace !== node.artifact.sourceLexicalNamespace ||
+      document.moduleSemanticAnalysis !== context.analysis.analysesByDocument.get(documentId) ||
+      document.statementIdByStatementIndex !== node.artifact.statementIdByStatementIndex ||
+      !sameDocumentSourceIdentity(document.sourceIdentity, sourceIdentityOf(document.source))) {
+    return failure("stale", "document");
+  }
+  return { status: "ready" as const, document, node };
+};
+
+export const sourceOperationGraphContext = (compiled: CompiledDslDocument) => {
+  const context = compiled.moduleRuntimeContext;
+  if (!context?.valid || context.analysis.graph !== context.graph || !context.graph.valid ||
+      context.graph.rootPurpose === "formal-output" || context.rootDocumentId !== context.graph.rootDocumentId) {
+    return failure("missing", "graph");
+  }
+  const root = sourceOperationGraphDocument(context, context.rootDocumentId);
+  if (root.status !== "ready") return failure("stale", "graph");
+  // compileDslDocument borrows the exact root analysis from this context.
+  // Same root bytes and ID roster do not imply that typed references were
+  // analyzed against the same saved graph. Refuse mixed compiler frames.
+  const semantic = compiled.moduleSemanticAnalysis ?? compiled.sourceSemanticAnalysis;
+  if (semantic !== root.document.moduleSemanticAnalysis ||
+      (compiled.moduleSemanticAnalysis && compiled.sourceSemanticAnalysis &&
+        compiled.sourceSemanticAnalysis !== root.document.moduleSemanticAnalysis)) {
+    return failure("stale", "graph");
+  }
+  if (!sameDocumentSourceSnapshot(root.document.source, context.graph.rootSource) ||
+      root.document.source.kind !== "root-current" || !sourceAndCompiledMatch(root.document.source, compiled)) {
+    return failure("stale", "graph");
+  }
+  return { status: "ready" as const, context };
+};
+
+const sourceDocument = (
+  compiled: CompiledDslDocument, source: MultiDocumentSourceSnapshot
+): { status: "ready"; value: ExactSourceDocument } | SourceOperationFailure => {
+  const authority = sourceOperationGraphContext(compiled);
+  if (authority.status !== "ready") return authority;
+  const exact = sourceOperationGraphDocument(authority.context, source.documentId);
+  if (exact.status !== "ready") return exact;
+  const { document, node } = exact;
+  if (!sameDocumentSourceIdentity(document.sourceIdentity, sourceIdentityOf(source))) return failure("stale", "revision");
+  if (document.source.normalizedSource !== source.normalizedSource) return failure("stale", "content");
+  const parse = node.artifact.parsed;
+  const snapshot = { normalizedSource: source.normalizedSource, sourceRevision: source.kind === "root-current" ? source.sourceRevision : 0 };
+  const owner = source.kind === "root-current" ? compiled : {
+    statementMap: document.statementMap, statements: document.statements,
+    sourceLexicalNamespace: document.sourceLexicalNamespace,
+    spans: { sourceMap: parse.sourceMap, logicalStatementByRangeFrom: parse.logicalStatementByRangeFrom }
+  };
+  if (!sourceAndCompiledMatch(snapshot, owner)) return failure("stale", "content");
+  return { status: "ready", value: { source: snapshot, document, compiled: owner } };
+};
+
+const ownsRange = (
+  source: SourceSnapshot, statement: DslStatement, range: DocumentTextRange
+): boolean => {
+  if (statement.sourceRevision !== source.sourceRevision || statement.documentRange.sourceRevision !== source.sourceRevision ||
+      range.from < statement.documentRange.from || range.to > statement.documentRange.to) return false;
+  const segments = safePhysicalSegments(source, statement.physicalSpan);
+  return !!segments?.length && segments.some(segment => segment.from <= range.from && range.from < segment.to) &&
+    segments.some(segment => segment.from < range.to && range.to <= segment.to);
+};
+
+/** Resolve an exact authored range against the existing compiler and graph.
+ * A parser-projected substatement has a narrower physical range than its
+ * container. Equal or crossing claims remain ambiguous. An explicit typed
+ * owner must agree with the resulting physical owner. */
+export const queryAuthoredSourceOperationOwner = (input: {
+  compiled: CompiledDslDocument;
+  source: MultiDocumentSourceSnapshot;
+  range: DocumentTextRange;
+  expectedText: string;
+  expectedStatement?: DocumentQualifiedSemanticIdentity;
+}): AuthoredSourceOperationResult => {
+  const exact = sourceDocument(input.compiled, input.source);
+  if (exact.status !== "ready") return exact;
+  const { compiled, document, source } = exact.value;
+  const { range } = input;
+  if (!Number.isSafeInteger(range.from) || !Number.isSafeInteger(range.to) ||
+      range.from < 0 || range.to <= range.from || range.to > source.normalizedSource.length ||
+      source.normalizedSource.slice(range.from, range.to) !== input.expectedText) return failure("stale", "range");
+  if (input.expectedStatement && input.expectedStatement.documentId !== document.documentId) return failure("stale", "owner");
+
+  const matches = compiled.statements.flatMap((statement, index) => ownsRange(source, statement, range) ? [index] : []);
+  if (!matches.length) return failure("missing", "statement");
+  const minimal = matches.filter(index => !matches.some(other => {
+    if (other === index) return false;
+    const outer = compiled.statements[index]!.documentRange;
+    const inner = compiled.statements[other]!.documentRange;
+    return containsRange(outer, inner) && !equalRange(outer, inner);
+  }));
+  if (minimal.length !== 1) return failure("ambiguous", "statement");
+  const selected = minimal[0]!;
+  if (input.expectedStatement &&
+      document.statementMap.statementIndexByStatementId?.get(input.expectedStatement.localIdentity) !== selected) {
+    return failure("stale", "owner");
+  }
+  const statement = compiled.statements[selected]!;
+  const graphStatement = document.statements[selected];
+  if (!graphStatement || statement.kind !== graphStatement.kind ||
+      !equalRange(statement.documentRange, graphStatement.documentRange) ||
+      statement.documentRange.startLine !== graphStatement.documentRange.startLine ||
+      statement.documentRange.endLine !== graphStatement.documentRange.endLine ||
+      statement.physicalSpan.segments.length !== graphStatement.physicalSpan.segments.length ||
+      statement.physicalSpan.segments.some((segment, i) => !equalRange(segment, graphStatement.physicalSpan.segments[i]!)) ||
+      !ownsRange(source, graphStatement, range)) return failure("stale", "owner");
+  const identity = authoredStatementIdentityAt(compiled, selected);
+  if (identity.status !== "ready") return failure(identity.status, "owner");
+  const id = identity.statementId;
+  if (document.statementIdByStatementIndex.get(selected) !== id ||
+      compiled.statementMap?.statementIndexByStatementId?.get(id) !== selected ||
+      document.statementMap.statementIndexByStatementId?.get(id) !== selected ||
+      (input.expectedStatement && input.expectedStatement.localIdentity !== id)) return failure("stale", "owner");
+  return { status: "ready", owner: {
+    source: sourceIdentityOf(input.source), statement: qualifySemanticIdentity(document.documentId, id),
+    statementIndex: selected, range: { ...range }, expectedText: input.expectedText
+  } };
+};

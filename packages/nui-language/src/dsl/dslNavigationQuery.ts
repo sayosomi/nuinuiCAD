@@ -1,5 +1,5 @@
 import { classifyDslAuthoredStatementCaret, dslAuthoredStatementOwnsCaret } from "./dslCaretTarget";
-import { sourceOwnerByRuntimeElementId, sourceOwnerForRuntimeElementId, type SourceOwner } from "./sourceOwnership";
+import { safePhysicalSegments, sourceAndCompiledMatch, sourceOwnerByRuntimeElementId, sourceOwnerForRuntimeElementId, type SourceOwner } from "./sourceOwnership";
 import { readDslReferencePathSegments } from "./dslReferenceTokens";
 import type { CompiledDslDocument } from "./dslDocument";
 import type { DslPhysicalSpan, SourceSnapshot } from "./logicalStatementSourceMap";
@@ -32,33 +32,6 @@ export type DslCanvasSourceDefinitionTarget = {
   source: DocumentSourceIdentity;
   sourceStatementIndex: number;
   range: NormalizedSourceRange;
-};
-
-const sourceAndCompiledMatch = (
-  source: SourceSnapshot,
-  compiled: CompiledDslDocument
-): boolean => {
-  if (source.normalizedSource.includes("\r")) return false;
-  if (compiled.spans.sourceMap.source !== source.normalizedSource) return false;
-  if (compiled.spans.sourceMap.sourceRevision !== source.sourceRevision) return false;
-  if (compiled.statementMap?.sourceRevision !== source.sourceRevision) return false;
-  return true;
-};
-
-const safePhysicalSegments = (
-  source: SourceSnapshot,
-  span: DslPhysicalSpan | null | undefined
-): readonly DslPhysicalSpan["segments"][number][] | null => {
-  if (!span || span.sourceRevision !== source.sourceRevision || !Array.isArray(span.segments)) return null;
-  if (span.segments.some((segment) =>
-    !segment ||
-    !Number.isInteger(segment.from) ||
-    !Number.isInteger(segment.to) ||
-    segment.from < 0 ||
-    segment.to <= segment.from ||
-    segment.to > source.normalizedSource.length
-  )) return null;
-  return span.segments;
 };
 
 const singleSafePhysicalSegment = (
