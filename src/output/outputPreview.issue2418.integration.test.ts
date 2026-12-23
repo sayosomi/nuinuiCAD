@@ -38,7 +38,7 @@ it("#2418 renders matching label and fill colors in Output Preview after a suppl
       "  style Annotation {", '    color: Patch#style#fill ?? "#000000",', "  }",
       '  text Tag[Annotation] = label(text: sourceName(Patch#style#fill) ?? "", anchor: (0, -5), size: 3)',
       "}",
-      "layout Page {", "  place Figure(origin: Figure::Origin, at: (20, 20))", "}",
+      "group FigurePrint = Figure::*", "layout Page {", "  place FigurePrint(origin: Figure::Origin, at: (20, 20))", "}",
       "print FigurePdf(layout: Page, layers: [default], paper: a4, orientation: portrait, overlap: 0)"
     ].join("\n");
     act(() => {

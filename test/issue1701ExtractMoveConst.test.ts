@@ -142,10 +142,10 @@ describe("#1701 runtime dependency failure", () => {
   }, 20_000);
 });
 
-it("#1701 withholds a result when a required move point is disabled", async () => {
+it("#1701 withholds a result when a required move point cannot evaluate", async () => {
   const source = sourceFor([
     line, member("extract member"),
-    "point Off = coordinate(x: 0, y: 0, enabled: false)",
+    "point Off = coordinate(x: 1 / 0, y: 0)",
     "move C.copy(from: Off, to: (0, 0), angleDeg: -45)"
   ]);
   const fixture = fixtureFromSource(source, true);

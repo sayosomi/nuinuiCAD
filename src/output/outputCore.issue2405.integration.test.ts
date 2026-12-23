@@ -19,6 +19,7 @@ import { evaluatePreparedRust, prepareRustEvaluation } from "../geometry/rustEva
 import { RustEvaluationProcess } from "../node/rustEvaluationProcess";
 import { parsePdf } from "../../test/pdfArtifactInspector";
 import { evaluateOutputPlan } from "./outputCore";
+import { projectCanvasLayerPresentation, canvasLayerVisibleElementIds } from "../model/canvasLayerPresentation";
 
 const definitions = [
   'module Painted(dx: number, tint: string = "#6F2F00") {',
@@ -42,8 +43,8 @@ const diagram = (modulePrefix: string, override: string) => [
   `  instance C = ${modulePrefix}Painted(dx: 80)`,
   `  instance D = ${modulePrefix}Painted(dx: 120, tint: Palette.DMC300)`,
   "}",
-  "layout Page {",
-  "  place Figure(origin: Figure::Origin, at: (20, 20))",
+  "group FigurePrint = Figure::*", "layout Page {",
+  "  place FigurePrint(origin: Figure::Origin, at: (20, 20))",
   "}",
   "svg FigureSvg(layout: Page, layers: [default], margin: 1)",
   "print FigurePdf(layout: Page, layers: [default], paper: a4, orientation: portrait, overlap: 0)"
@@ -296,8 +297,9 @@ it("#2405 keeps caller and callee paint distinct through forwarding, cascade, an
     "  style Tint {", "    color: tone,", "    width: 3px,", "  }",
     "  instance Inner[Tint] = Leaf(tone: tone)",
     "}",
+    "layer HiddenLayer",
     'instance A[Tint] = Wrapper(tone: "#D0FBB2")',
-    'instance B[Tint](visible: false) = Wrapper(tone: "#FFC9C9")'
+    'instance B[Tint] = Wrapper(tone: "#FFC9C9")', "group Hidden = [B]", "apply Hidden(layer: HiddenLayer)"
   ].join("\n");
   const compiled = compileFreshCanonicalText(text).currentCompiled;
   expect(compiled.diagnostics).toEqual([]);
@@ -321,6 +323,10 @@ it("#2405 keeps caller and callee paint distinct through forwarding, cascade, an
       expect(result.errors).toEqual([]);
       const resolutions = effectiveDrawingModifierResolutionsFromResult(result);
       const graph = compiled.moduleMaterialization!;
+      const assigned = projectCanvasLayerPresentation({compiledDocument:compiled,elements,evaluation:result,moduleMaterialization:graph});
+      const hidden = assigned.layers.find(row => row.name === "HiddenLayer")!;
+      const layerView = {...assigned,hiddenLayerIds:new Set([hidden.id])};
+      const visibleIds = canvasLayerVisibleElementIds(result.effectiveVisibleElementIds ?? new Set(),layerView);
       for (const [name, visible, color] of [["A", true, "#d0fbb2"], ["B", false, "#ffc9c9"]] as const) {
         const wrapper = elements.find(el => el.type === "moduleInstance" && el.name === name)!;
         const inner = elements.find(el => el.type === "moduleInstance" && el.parentGroupId === wrapper.id)!;
@@ -356,7 +362,8 @@ it("#2405 keeps caller and callee paint distinct through forwarding, cascade, an
         expect(resolutions.get(clear.id)?.fill?.value).toEqual({kind: "none"});
         for (const elem of [caller, seed, copy!, patch, clear]) {
           expect(result.effectiveEnabledElementIds?.has(elem.id)).toBe(true);
-          expect(result.effectiveVisibleElementIds?.has(elem.id)).toBe(visible);
+          expect(result.effectiveVisibleElementIds?.has(elem.id)).toBe(true);
+          expect(visibleIds.has(elem.id)).toBe(visible);
         }
       }
       const strokes: [string, number][] = [];
@@ -371,7 +378,7 @@ it("#2405 keeps caller and callee paint distinct through forwarding, cascade, an
         viewport: {panX:0,panY:0,zoom:1}, lines: geometries.filter(el => el.kind === "line"),
         arcs: [], curves: [], offsetLines: geometries.filter(el => el.kind === "offsetLine"),
         polylines: geometries.filter(el => el.kind === "polyline"), points: [],
-        visibleElementIds: result.effectiveVisibleElementIds ?? new Set(),
+        visibleElementIds: visibleIds,
         selectedElementId: null, selectedElementIdSet: new Set(),
         effectiveDrawingModifierStrokes: result.effectiveDrawingModifierStrokes,
         canvasGridSettings: {enabled:false,spacingMm:10,majorEvery:5,snapEnabled:false},
@@ -405,7 +412,7 @@ it("#2418 publishes changing supplier text and paint to Canvas, output plans, SV
         "  style Annotation {", '    color: Patch#style#fill ?? "#000000",', "  }",
         '  text Tag[Annotation] = label(text: sourceName(Patch#style#fill) ?? "", anchor: (0, -5), size: 3)',
         "}",
-        "layout Page {", "  place Figure(origin: Figure::Origin, at: (20, 20))", "}",
+        "group FigurePrint = Figure::*", "layout Page {", "  place FigurePrint(origin: Figure::Origin, at: (20, 20))", "}",
         "svg FigureSvg(layout: Page, layers: [default], margin: 1)",
         "print FigurePdf(layout: Page, layers: [default], paper: a4, orientation: portrait, overlap: 0)"
       ].join("\n");
@@ -505,7 +512,7 @@ it.each([
     "namespace Figure {", "  point Origin = coordinate(x: 0, y: 0)",
     "  line LayoutEdge = segment(start: (0, 0), end: (20, 0))", "}",
     ...(margin === "IndirectWidth" ? ["const IndirectWidth: number = Edge#style#width"] : []),
-    "layout Page {", "  place Figure(origin: Figure::Origin, at: (20, 20))", "}",
+    "group FigurePrint = Figure::*", "layout Page {", "  place FigurePrint(origin: Figure::Origin, at: (20, 20))", "}",
     `svg FigureSvg(layout: Page, layers: [default], margin: ${margin})`
   ].join("\n");
   const doc = compileFreshCanonicalText(source).currentCompiled;
