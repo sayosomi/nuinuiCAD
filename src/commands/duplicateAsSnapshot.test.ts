@@ -14,6 +14,7 @@ import { useCadUiStore, initialCadUiState } from "../state/cadUiStore";
 import type { CadElement, EvaluationResult } from "../types/geometry";
 import { dispatchCommand } from "./commands";
 import { createNuiLanguageSession } from "@nuinuicad/nui-language";
+import { projectCanvasLayerPresentation, canvasLayerVisibleElementIds } from "../model/canvasLayerPresentation";
 import { referencePickCandidates } from "../model/referencePickCandidates";
 import {
   planDuplicateAsSnapshot,
@@ -22,11 +23,11 @@ import {
 
 const sourceFixture = [
   "nui 1",
-  "group {",
+  "namespace First {",
   "  point = coordinate(x: 11, y: 22)",
   "  line = segment(start: (30, 5), end: (55, 5))",
   "}",
-  "group {",
+  "namespace Second {",
   "  arc = arc(center: (100, 20), radius: 13, start: 230, end: 20, direction: @clockwise)",
   "  curve = bezier(start: (0, 0), end: (10, 0), startAngle: 0, startLength: 3, endAngle: 180, endLength: 4, intermediates: [knot(point: (5, 4), angle: 90, incoming: 2, outgoing: 1)])",
   "  line Poly = polyline(points: [(70, 10), (75, 10), (75, 15)], closed: false)",
@@ -109,16 +110,6 @@ const dispatchSnapshot = (evaluation: ReturnType<typeof evaluateElements>, selec
     duplicateSnapshotCanvasPresentation: presentation
   });
 
-const snapshotGroupFor = (compiled: ReturnType<typeof compile>, plan: DuplicateAsSnapshotPlan) => {
-  const groupId = plan.createdElementIds[0]!;
-  const group = compiled.doc.document.elements.find(({ id }) => id === groupId);
-  if (!group || group.type !== "group") throw new Error("snapshot root group was not compiled");
-  return {
-    group,
-    children: compiled.doc.document.elements.filter(({ parentGroupId }) => parentGroupId === groupId)
-  };
-};
-
 const assertClose = (actual: number, expected: number) => expect(actual).toBeCloseTo(expected, 9);
 const assertPoint = (actual: { x: number; y: number }, expected: { x: number; y: number }) => {
   assertClose(actual.x, expected.x);
@@ -135,7 +126,7 @@ describe("Duplicate as Snapshot planner and command", () => {
   it.each([["LF", "\n", 12], ["CRLF", "\r\n", 13]])(
     "#1716 commits literal bytes at the requested mid-declaration caret (%s)", (_, newline, offset) => {
       const source = ["nui 1", "point P = coordinate(x: 12, y: 7)"].join(newline);
-      const declaration = ["group {", "  point = coordinate(x: 12, y: 7)", "}"].join(newline);
+      const declaration = "point = coordinate(x: 12, y: 7)";
       const inserted = newline + declaration + newline;
       const expectedPrefix = "nui 1" + newline + "point ";
       const expectedSuffix = "P = coordinate(x: 12, y: 7)";
@@ -184,7 +175,7 @@ describe("Duplicate as Snapshot planner and command", () => {
       sourceText: compiled.sourceText, compiled: compiled.doc, compiledDocumentRevision: 1,
       elements, selectedElementIds, evaluation, presentation, sourceCursor
     });
-    const group = ["group {", "  point = coordinate(x: 1, y: 2)", "}"].join("\n");
+    const group = "point = coordinate(x: 1, y: 2)";
     for (const [cursorLine, character] of [
       [0, 1], [1, 0], [1, 8], [2, 4], [3, 0], [4, 9], [5, 4], [7, 4],
       [8, 2], [9, 0], [10, 4], [11, 0], [11, 1], [12, rows[12]!.length]
@@ -241,7 +232,7 @@ describe("Duplicate as Snapshot planner and command", () => {
     const prefix = [...rows.slice(0, line), rows[line]!.slice(0, character)].join("\n");
     const suffix = [rows[line]!.slice(character), ...rows.slice(line + 1)].join("\n");
     const insertedText = (prefix.endsWith("\n") ? "" : "\n") +
-      "group {\n  point = coordinate(x: 1, y: 2)\n}" + (suffix.startsWith("\n") ? "" : "\n");
+      "point = coordinate(x: 1, y: 2)" + (suffix.startsWith("\n") ? "" : "\n");
     expect(after.sourceText).toBe(prefix + insertedText + suffix);
     expect(after.sourceUpdate).toMatchObject({ kind: "text-insertion", offset: prefix.length, insertedText });
     expect(after.past.length).toBe(state.past.length + 1);
@@ -278,13 +269,10 @@ describe("Duplicate as Snapshot planner and command", () => {
     expect(result).toMatchObject({ status: "applied" });
     const after = useCadDocumentStore.getState();
     const patchedRows = after.sourceText.split("\n");
-    expect(patchedRows.splice(insertionLine - 1, 3)).toEqual(["group {", "  point = coordinate(x: 1, y: 2)", "}"]);
+    expect(patchedRows.splice(insertionLine - 1, 1)).toEqual(["point = coordinate(x: 1, y: 2)"]);
     expect(patchedRows).toEqual(rows);
-    const snapshot = after.elements.find(element => element.type === "group" && element.name === "" &&
-      !element.parentGroupId);
-    expect(snapshot).toBeDefined();
-    expect(after.elements.filter(element => element.parentGroupId === snapshot!.id))
-      .toMatchObject([{ type: "freePoint", x: 1, y: 2 }]);
+    const snapshot = after.elements.find(element => element.type === "freePoint" && element.name === "" && !element.parentGroupId);
+    expect(snapshot).toMatchObject({ type: "freePoint", x: 1, y: 2 });
     expect(after.past).toHaveLength(state.past.length + 1);
   });
 
@@ -316,13 +304,13 @@ describe("Duplicate as Snapshot planner and command", () => {
     if (planned.status !== "planned") return;
     const { plan } = planned;
     expect(plan.insertion.offset).toBe(original.sourceText.length);
-    expect(plan.createdElementIds).toHaveLength(11); // one root group plus ten primitive declarations
+    expect(plan.createdElementIds).toHaveLength(10); // ten primitive declarations, no runtime container
     expect(plan.generatedElementIds).toHaveLength(10);
     const patched = original.sourceText.slice(0, plan.insertion.offset) + plan.insertion.insertedText +
       original.sourceText.slice(plan.insertion.offset);
-    const groupStart = patched.lastIndexOf("group {");
+    const groupStart = plan.insertion.offset;
     const generatedSource = patched.slice(groupStart);
-    expect(generatedSource).toMatch(/^group \{\n(?: {2}(?:point|line|arc|curve) = .+\n)+\}$/);
+    expect(generatedSource.trim()).toMatch(/^(?:(?:point|line|arc|curve) = .+(?:\n|$))+$/);
     expect(generatedSource.match(/@[\p{L}_][\p{L}\p{N}_]*/gu)).toEqual(["@clockwise"]);
     expect(generatedSource).not.toContain("[Guide");
     expect(generatedSource).not.toContain(" in @");
@@ -330,12 +318,11 @@ describe("Duplicate as Snapshot planner and command", () => {
     const snap = compileCanonicalText(original, patched, { createdElementIds: plan.createdElementIds });
     expect(snap.status).not.toBe("fatal");
     expect(snap.diagnostics.filter((diagnostic) => diagnostic.severity === "error")).toEqual([]);
-    const { group, children } = snapshotGroupFor(snap, plan);
-    expect(group.name).toBe("");
-    expect(new Set([group.id, ...children.map(({ id }) => id)]).size).toBe(11);
+    const children = snap.doc.document.elements.filter(({id})=>plan.generatedElementIds.includes(id));
+    expect(new Set(children.map(({id})=>id)).size).toBe(10);
     expect(children).toHaveLength(10);
-    expect(children.every((element) => element.name === "" && element.activity === "visible" &&
-      element.parentGroupId === group.id && element.modifierNames === undefined)).toBe(true);
+    expect(children.every(element => element.name === "" && element.activity === "visible" &&
+      element.parentGroupId === undefined && element.modifierNames === undefined)).toBe(true);
     const tsAfter = evaluateElements(snap.doc.document.elements, optionsFor(snap));
     const rustAfter = evaluationPayloadToResult(await rust.evaluate(
       snap.doc.document.elements,
@@ -414,10 +401,8 @@ describe("Duplicate as Snapshot planner and command", () => {
       buildEvaluationOptions({ compiledDocument: persisted.doc, evaluationLimitIndex: undefined })
     ));
     expect(reopenedRust.errors).toEqual([]);
-    const persistedGroup = [...persisted.doc.document.elements].reverse().find((element) =>
-      element.type === "group" && element.name === "" && !element.parentGroupId
-    )!;
-    const persistedChildren = persisted.doc.document.elements.filter((element) => element.parentGroupId === persistedGroup.id);
+    const persistedChildren = persisted.doc.document.elements.slice(-10);
+    expect(persistedChildren.every(element => element.name === "" && !element.parentGroupId)).toBe(true);
     expect(persistedChildren).toHaveLength(10);
     assertPoint(reopenedRust.computedGeometry.get(persistedChildren[0]!.id) as { x: number; y: number }, { x: 11, y: 22 });
     assertLine(reopenedRust.computedGeometry.get(persistedChildren[1]!.id), { x: 30, y: 5 }, { x: 55, y: 5 });
@@ -440,8 +425,7 @@ describe("Duplicate as Snapshot planner and command", () => {
     // The Canvas selection boundary can select anonymous children for F12 navigation.
     useCadDocumentStore.getState().replaceTextDocument(patched, { currentFilePath: "/tmp/duplicate-as-snapshot.nui", dirtySinceSave: false });
     const loaded = useCadDocumentStore.getState();
-    const rootGroup = [...loaded.elements].reverse().find((element) => element.type === "group" && element.name === "")!;
-    const childIds = loaded.elements.filter((element) => element.parentGroupId === rootGroup.id).map(({ id }) => id);
+    const childIds = loaded.elements.slice(-10).map(({id})=>id);
     useCadUiStore.getState().setCanvasSelectionEligibility(loaded.elements, new Set(childIds));
     useCadUiStore.getState().setSelectedElementIds([childIds[0]!], childIds[0]);
     expect(useCadUiStore.getState().selectedElementIds).toEqual([childIds[0]]);
@@ -552,8 +536,8 @@ describe("Duplicate as Snapshot planner and command", () => {
     const compiled = compile([
       "nui 1",
       "point P = coordinate(x: 1, y: 2)",
-      "point Hidden = coordinate(x: 3, y: 4, visible: false)",
-      "point Disabled = coordinate(x: 5, y: 6, enabled: false)",
+      "layer Concealed", "point Hidden in Concealed = coordinate(x: 3, y: 4)",
+      "if (false) {", "point Disabled = coordinate(x: 5, y: 6)", "}",
       "namespace Container {",
       "  point Child = coordinate(x: 7, y: 8)",
       "}"
@@ -562,11 +546,17 @@ describe("Duplicate as Snapshot planner and command", () => {
     const pointId = elementAtSourceLine(state, "point P");
     const hiddenId = elementAtSourceLine(state, "point Hidden");
     const disabledId = elementAtSourceLine(state, "point Disabled");
-    const containerId = elementAtSourceLine(state, "group Container");
+    const containerId = state.doc.sourceLexicalNamespace?.allDeclarations.find(d=>d.kind==="namespace"&&d.name==="Container")?.statementId!;
+    expect(containerId).toBeTruthy();
+    expect(state.elements.some(e=>e.id===containerId)).toBe(false);
     const evaluation = evaluateElements(state.elements, buildEvaluationOptions({
       compiledDocument: state.doc,
       evaluationLimitIndex: state.doc.document.evaluationLimitIndex
     }));
+    const basePresentation = projectCanvasLayerPresentation({compiledDocument:state.doc,elements:state.elements,evaluation});
+    const hiddenLayerId = basePresentation.layerIdByElementId.get(hiddenId)!;
+    expect(hiddenLayerId).toBeTruthy();
+    const hiddenPresentation = projectCanvasLayerPresentation({compiledDocument:state.doc,elements:state.elements,evaluation,hiddenLayerIds:new Set([hiddenLayerId])});
     const plan = (selectedElementIds: readonly string[], overrides: {
       elements?: readonly CadElement[];
       evaluation?: EvaluationResult;
@@ -578,7 +568,7 @@ describe("Duplicate as Snapshot planner and command", () => {
       elements: overrides.elements ?? state.elements,
       evaluation: overrides.evaluation ?? evaluation,
       selectedElementIds,
-      presentation
+      presentation: {...presentation,canvasLayerPresentation:hiddenPresentation}
     });
     const assertTargetRejected = (targetId: string, overrides?: Parameters<typeof plan>[1]) => {
       expect(plan([pointId, targetId], overrides)).toMatchObject({ status: "rejected", failure: { targetId } });
@@ -682,8 +672,8 @@ describe("Duplicate as Snapshot planner and command", () => {
     const source = [
       "nui 1",
       "const shift: number = 5",
-      "group Moving (visible: true) {",
-      "  line Rail = segment(start: (0, 0), end: (20, 0))",
+      "layer MovingLayer", "namespace Moving {",
+      "  line Rail in MovingLayer = segment(start: (0, 0), end: (20, 0))",
       "  move Rail (from: (0, 0), to: (shift, 3))",
       "}",
       "for i in range(min: 0, max: 1, step: 1) {",
@@ -718,15 +708,10 @@ describe("Duplicate as Snapshot planner and command", () => {
     const { offset, insertedText } = planned.plan.insertion;
     const snapshotText = original.sourceText.slice(0, offset) + insertedText + original.sourceText.slice(offset);
     const snapshotState = compile(snapshotText);
-    const generatedGroup = [...snapshotState.doc.document.elements].reverse().find((element) =>
-      element.type === "group" && element.name === "" && !element.parentGroupId
-    )!;
-    const generatedGroupId = generatedGroup.id;
-    const generatedChildren = snapshotState.doc.document.elements.filter((element) => element.parentGroupId === generatedGroupId);
+    const generatedChildren = snapshotState.doc.document.elements.slice(-1);
     expect(generatedChildren).toHaveLength(1);
     const changedText = snapshotText
       .replace("const shift: number = 5", "const shift: number = 31")
-      .replace("Moving (visible: true)", "Moving (visible: false)")
       .replace("max: 1", "max: 3");
     const changed = compile(changedText);
     const changedEvaluation = evaluationPayloadToResult(await rust.evaluate(
@@ -734,18 +719,21 @@ describe("Duplicate as Snapshot planner and command", () => {
       buildEvaluationOptions({ compiledDocument: changed.doc, evaluationLimitIndex: undefined })
     ));
     const changedOriginal = changed.doc.document.elements.find((element) => element.name === "Rail")!;
-    const changedSnapshotGroup = [...changed.doc.document.elements].reverse().find((element) =>
-      element.type === "group" && element.name === "" && !element.parentGroupId
-    )!;
-    const changedSnapshot = changed.doc.document.elements.filter((element) => element.parentGroupId === changedSnapshotGroup.id);
+    const changedSnapshot = changed.doc.document.elements.slice(-1);
+    const base = projectCanvasLayerPresentation({compiledDocument:changed.doc,elements:changed.doc.document.elements,evaluation:changedEvaluation});
+    const movingLayerId = base.layerIdByElementId.get(changedOriginal.id)!;
+    expect(movingLayerId).toBeTruthy();
+    const hidden = projectCanvasLayerPresentation({compiledDocument:changed.doc,elements:changed.doc.document.elements,evaluation:changedEvaluation,hiddenLayerIds:new Set([movingLayerId])});
+    const visible = canvasLayerVisibleElementIds(changedEvaluation.effectiveVisibleElementIds!,hidden);
     const changedOriginalGeometry = changedEvaluation.computedGeometry.get(changedOriginal.id)!;
     assertLine(changedOriginalGeometry, { x: 31, y: 3 }, { x: 51, y: 3 });
     expect(changedSnapshot).toHaveLength(1);
     assertLine(changedEvaluation.computedGeometry.get(changedSnapshot[0]!.id), { x: 5, y: 3 }, { x: 25, y: 3 });
-    expect(changedEvaluation.effectiveVisibleElementIds?.has(changedOriginal.id)).toBe(false);
-    expect(changedEvaluation.effectiveVisibleElementIds?.has(changedSnapshot[0]!.id)).toBe(true);
+    expect(visible.has(changedOriginal.id)).toBe(false);
+    expect(visible.has(changedSnapshot[0]!.id)).toBe(true);
     expect(changedEvaluation.effectiveEnabledElementIds?.has(changedSnapshot[0]!.id)).toBe(true);
-    expect(changedSnapshot[0]).toMatchObject({ activity: "visible", parentGroupId: changedSnapshotGroup.id });
+    expect(changedSnapshot[0]).toMatchObject({ activity: "visible" });
+    expect(changedSnapshot[0]?.parentGroupId).toBeUndefined();
     expect(changedSnapshot[0]?.modifierNames).toBeUndefined();
     expect(changedEvaluation.errors).toEqual([]);
     assertLine(beforeTs.computedGeometry.get(railId), { x: 5, y: 3 }, { x: 25, y: 3 });

@@ -176,7 +176,7 @@ describe.skipIf(!existsSync(rustBinary))("VS Code production Snapshot path", () 
     const splitting = variant === "mid-declaration";
     const caret = splitting ? { line: 4, character: 12 } : { line: 5, character: 0 };
     const offset = splitting ? originalSourceText.indexOf("point A =") + 12 : originalSourceText.indexOf("point B =");
-    const insertedText = (splitting ? "\n" : "") + "group {\n  point = coordinate(x: 25, y: 0)\n}\n";
+    const insertedText = (splitting ? "\n" : "") + "point = coordinate(x: 25, y: 0)\n";
     await act(async () => {
       window.dispatchEvent(new MessageEvent("message", {
         data: { type: "canvasCommand", commandId: "duplicateAsSnapshot", hostDocumentUri: "file:///tmp/snapshot-production.nui",

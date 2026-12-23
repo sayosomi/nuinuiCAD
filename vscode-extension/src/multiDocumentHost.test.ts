@@ -10009,7 +10009,7 @@ it.each([
       ...outputs.map(({ reader, name }) =>
         `  line ${name} = segment(start: ${mode === "unsupported-reader" ? "Mid" : reader}, end: Far)`),
       ...(mode === "extra-non-offset-reader" ? ["  line Unhandled = segment(start: Mid, end: Far)"] : []),
-      ...(mode === "qualified-reader" ? ["  point Qualified = offset(from: module::Mid, dx: 1, dy: 1)"] : []),
+      ...(mode === "qualified-reader" ? ["  point Qualified = offset(from: ::Mid, dx: 1, dy: 1)"] : []),
       ...(mode === "extra-nested-reader" ? ["  namespace Other {", "    point Nested = offset(from: Mid, dx: 1, dy: 1)", "  }"] : []),
       `  export { ${outputs.map(row => row.name).join(", ")}, ${mode === "direct-export" ? "Mid," : ""} }`, "}",
       ...(!saved ? [] : ["instance Separate = lib::Marker(base: (200, 20))"]),
@@ -10019,8 +10019,9 @@ it.each([
           ["  if (true) {", `  ${declaration}`, "  }"] : [declaration]), "}"];
       }),
       ...(instances.length ? [
-        "layout Sheet {", ...instances.map(({ box }, index) => `  place ${box}(at: (0, ${20 * index}))`), "}"
-      ] : ["namespace Empty {", "  point Origin = coordinate(x: 0, y: 0)", "}", "layout Sheet {", "  place Empty(at: (0, 0))", "}"]),
+        ...instances.map(({box}) => `group ${box}Set=${box}::*`),
+        "layout Sheet {", ...instances.map(({ box }, index) => `  place ${box}Set(at: (0, ${20 * index}))`), "}"
+      ] : ["namespace Empty {", "  point Origin = coordinate(x: 0, y: 0)", "}", "group EmptySet=Empty::*", "layout Sheet {", "  place EmptySet(at: (0, 0))", "}"]),
       "svg Vector(layout: Sheet, layers: [default])",
       "print Paper(layout: Sheet, layers: [default], paper: a4, overlap: 2)"
     ].join("\n");

@@ -4999,10 +4999,10 @@ it.each(["round trip", "stale dependency", "stale mismatch", "duplicate", "impor
     "module Pattern(X: number) {",
     "  instance Marker = lib::Marker(X: X)",
     ...(includeTwin ? ["  instance Other = twin::Marker(X: X + 100)"] : []),
-    "  namespace Outer {",
+    "  layer Guide", "  namespace Outer {",
     "    point A = coordinate(x: 0, y: 3)",
     "    point B = from(source: Marker.Anchor)",
-    "    point P = offset(from: B, dx: 4, dy: 3, visible: false)",
+    "    point P in Guide = offset(from: B, dx: 4, dy: 3)",
     "    point Q = coordinate(x: 21, y: 37)",
     "    point D = coordinate(x: 40, y: 41)",
     line,
@@ -5023,7 +5023,7 @@ it.each(["round trip", "stale dependency", "stale mismatch", "duplicate", "impor
   document.getText = (range?: vscode.Range) => range ? raw().slice(document.offsetAt(range.start), document.offsetAt(range.end)) : raw();
   const native = document as unknown as vscode.TextDocument;
   const editor = editorFor(document);
-  const caret = source.indexOf("P = offset");
+  const caret = source.indexOf("P in Guide = offset");
   const at = document.positionAt(caret);
   editor.selection = { anchor: at, active: at, start: at, end: at };
   editor.selections = [editor.selection];
@@ -5144,7 +5144,7 @@ it.each(["round trip", "stale dependency", "stale mismatch", "duplicate", "impor
     const apply = [...replacements].sort((left, right) => right.from - left.from)
       .reduce((text, edit) => text.slice(0, edit.from) + edit.replacement + text.slice(edit.to), source);
     expect(apply).toBe(next);
-    expect(apply).toContain("point P = coordinate( x: B#x + 4, y: B#y + 3, visible: false)");
+    expect(apply).toMatch(/point P in Guide = coordinate\(\s*x: B#x \+ 4, y: B#y \+ 3\)/);
     expect(apply).toContain(line);
     const publish = async (text: string, reason?: number) => {
       document.setSourceText(text);
