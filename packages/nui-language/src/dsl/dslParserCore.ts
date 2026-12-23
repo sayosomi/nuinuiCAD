@@ -1,5 +1,6 @@
 import { readDslReferencePathSegments } from "./dslReferenceTokens";
 import { parseGeometrySetHeader, parseGeometrySetApplyHeader } from "./dslGeometrySetParser";
+import { reportRetiredActivityGates } from "./activityGateTransition";
 import { matchingDslDelimiter, MISSING_ATTRIBUTE_VALUE_CODE, scanCallArgs } from "./dslArgScanner";
 import { classifyCopyMembers, parseDslExtract, extractMemberStatements } from "./dslExtractParser";
 import { parseDslRecordDefinitionStatement } from "./dslRecordParser";
@@ -1771,6 +1772,7 @@ export const parseDslSnapshot = (snapshot: SourceSnapshot, stagedAuthoredEndpoin
     const parsed = parseLine(authored, logical.range.startLine, logical.range.endLine, opensOnNextLine, project, stagedAuthoredEndpoint, namespaceTransition);
     if (parsed.statement) {
       const statement = decorateStatement(parsed.statement, logical, sourceMap);
+      if (namespaceTransition) reportRetiredActivityGates(statement, logical, sourceMap, diagnostics);
       if (statement.kind === "modifierProperty" && !statement.property.hasTrailingComma) {
         let nextIndex = index + 1;
         let nextCode = sourceMap.statements[nextIndex];
