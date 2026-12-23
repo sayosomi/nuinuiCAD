@@ -1,3 +1,4 @@
+import { projectCanvasLayerPresentation } from "../src/model/canvasLayerPresentation";
 import {
   analyzeMultiDocumentModuleSemantics, buildMultiDocumentImportGraph, documentIdFromHost,
   moduleDeclarationContributor, savedSourceFingerprintFromHost
@@ -1080,7 +1081,7 @@ describe("statement-for drawable occurrence targets through persistent Rust stdi
       ];
       const nested = [
         "nui 1", ...originalDefinition.slice(0, -5),
-        "  group Nested {", ...originalDefinition.slice(-5, -1).map(line => "  " + line), "  }", "}"
+        "  namespace Nested {", ...originalDefinition.slice(-5, -1).map(line => "  " + line), "  }", "}"
       ].join("\n");
       const nestedResult = compileFreshCanonicalText(nested, true).currentCompiled;
       expect(nestedResult.diagnostics).toEqual(expect.arrayContaining([
@@ -1484,10 +1485,10 @@ describe("statement-for drawable occurrence targets through persistent Rust stdi
     "admits %s statement-for drawables without changing occurrence identity when normally hidden",
     async (kind) => {
       const source = (hidden: boolean) => [
-        "nui 1",
+        "nui 1","layer Concealed",
         ...(kind === "collection" ? ["const Positions: number[] = [0, 1, 2]"] : []),
         kind === "range" ? "for i in range(min: 0, max: 2, step: 1) {" : "for i in Positions {",
-        `  point Mark = coordinate(x: i * 10, y: 0${hidden ? ", visible: false" : ""})`,
+        `  point Mark ${hidden?"in Concealed ":""}= coordinate(x: i * 10, y: 0)`,
         "}",
         "line Reader = segment(start: Mark[0], end: Mark[2])",
       ].join("\n");
@@ -1526,14 +1527,16 @@ describe("statement-for drawable occurrence targets through persistent Rust stdi
         const ids = points.map(({row}) => row.generatedElementId);
         expect(new Set(ids).size).toBe(3);
         const shown = { elements: visible.elements, evaluation: live, showCanvasPoints: true };
-        const suppressed = { elements: hidden.elements, evaluation: concealed, showCanvasPoints: true };
+        const layerView=projectCanvasLayerPresentation({compiledDocument:hidden.compiled.doc,elements:hidden.elements,evaluation:concealed});
+        const layerId=layerView.layers.find(row=>row.name==="Concealed")!.id;
+        const suppressed = { elements: hidden.elements, evaluation: concealed, showCanvasPoints: true,canvasLayerPresentation:{...layerView,hiddenLayerIds:new Set([layerId])} };
         const hits = (input: typeof shown) => canvasGeneratedSelectionEligibility(
           input, indexGeneratedCanvasSelection({ ...input, frame: {} })
         );
         expect(canvasPresentationEligibleElementIds(shown).has(template)).toBe(false);
         expect(canvasPresentationEligibleElementIds(suppressed).has(template)).toBe(false);
         expect(ids.filter(id => livePayload.effectiveVisibleElementIds.includes(id))).toEqual(ids);
-        expect(ids.filter(id => concealedPayload.effectiveVisibleElementIds.includes(id))).toEqual([]);
+        expect(ids.filter(id => concealedPayload.effectiveVisibleElementIds.includes(id))).toEqual(ids);
         expect([...hits(shown).values()].map(hit => [hit.generatedElementId, hit.ordinal])).toEqual(
           ids.map((id, ordinal) => [id, ordinal])
         );

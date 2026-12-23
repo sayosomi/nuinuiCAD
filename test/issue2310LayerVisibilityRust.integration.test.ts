@@ -14,7 +14,7 @@ import { fixtureFromSource, isRustEligibleFixture, optionsFor } from "./evaluati
 import { parsePdf } from "./pdfArtifactInspector";
 
 it.each([["#2310", false], ["#2403", true]] as const)(
-  "%s applies Layer-only Source settings to Canvas not actual Rust evaluation, SVG or PDF", (issue, byName) => {
+  "%s applies Layer-only view settings to Canvas not actual Rust evaluation, SVG or PDF", (issue, byName) => {
   const binary = inject("rustStdioParityBinaryPath" as never) as unknown;
   if (typeof binary !== "string" || !isAbsolute(binary)) {
     throw new Error(`${issue} requires its selection-aware immutable prebuilt evaluation_stdio`);
@@ -30,14 +30,13 @@ it.each([["#2310", false], ["#2403", true]] as const)(
     return result.payload;
   };
   const sourceFor = (show: boolean, removed = false) => [
-    "nui 1", `const Show: boolean = ${byName || (show && !removed)}`, "layer Ink", removed && !byName ? "layer Guide" : "layer Guide(visible: Show)", "group Pattern {",
+    "nui 1", `const Show: boolean = ${byName || (show && !removed)}`, "layer Ink", "layer Guide","layer GeometryExcluded", "namespace Pattern {",
     "  line Main in Ink = segment(start: (10, 10), end: (40, 10))",
     "  line HiddenOnCanvas in Guide = segment(start: (10, 20), end: (30, 20))",
-    "  line GeometryHidden in Ink = segment(start: (10, 22), end: (30, 22), visible:false)", "}",
-    "layout Sheet {", "  place Pattern(at: (0, 0))", "}",
+    "  line GeometryHidden in GeometryExcluded = segment(start: (10, 22), end: (30, 22))", "}",
+    "group Selected = Pattern::*", "layout Sheet {", "  place Selected(at: (0, 0))", "}",
     "svg Outline(layout: Sheet, layers: [Guide], margin: 0)",
-    "print Page(layout: Sheet, layers: [Guide], paper: a4, overlap: 10)",
-    ...(byName && !removed ? [`layer all Guide(visible: ${show})`] : [])
+    "print Page(layout: Sheet, layers: [Guide], paper: a4, overlap: 10)"
   ].join("\n");
   try {
     const artifacts = [{show:false,removed:false},{show:true,removed:false},{show:true,removed:true}].map(({show,removed}, index) => {
@@ -62,14 +61,16 @@ it.each([["#2310", false], ["#2403", true]] as const)(
           { kind: "line", start: { x: 10, y: 20 }, end: { x: 30, y: 20 } }
         ]);
         expect(ids.every(id => evaluated.effectiveVisibleElementIds?.has(id))).toBe(true);
-        const presentation = projectCanvasLayerPresentation({
-          compiledDocument: doc, elements, evaluation: evaluated, sourceVisibility: true
-        });
+        const base = projectCanvasLayerPresentation({compiledDocument:doc,elements,evaluation:evaluated,sourceVisibility:true});
+        const guideId=base.layers.find(row=>row.name==="Guide")!.id;
+        const excludedId=base.layers.find(row=>row.name==="GeometryExcluded")!.id;
+        const hidden=(visible:boolean)=>new Map([excludedId,...(!visible?[guideId]:[])].map(rowId=>[rowId,{rowId,sourceVisible:true,visible:false}]));
+        const presentation=projectCanvasLayerPresentation({compiledDocument:doc,elements,evaluation:evaluated,sourceVisibility:true,viewOverrides:hidden(show)});
         expect([...canvasLayerVisibleElementIds(new Set(ids), presentation)]).toEqual(show ? ids : ids.slice(0, 1));
         const guide = presentation.layers.find(row => row.name === "Guide")!;
         const flipped = projectCanvasLayerPresentation({
           compiledDocument: doc, elements, evaluation: evaluated, sourceVisibility: true,
-          viewOverrides: new Map([[guide.id, { rowId: guide.id, sourceVisible: show, visible: !show }]])
+          viewOverrides:hidden(!show)
         });
         const eligible = canvasPresentationEligibleElementIds({ elements, evaluation: evaluated, canvasLayerPresentation: flipped, showCanvasPoints: true });
         expect(eligible).toEqual(new Set(show ? ids.slice(0, 1) : ids));
@@ -152,7 +153,7 @@ it("official Layer example uses Canvas-only visibility, including a public Layer
   expect(evaluation.computedGeometry.has(line.id)).toBe(true);
 });
 
-it.each(["enabled","visible"] as const)("#2969 removing direct %s changes actual SVG and PDF geometry", gate => {
+it.each(["enabled","visible"] as const)("#2969 migration must preserve actual SVG and PDF geometry formerly excluded by %s", gate => {
   const binary=inject("rustStdioParityBinaryPath") as unknown;
   if(typeof binary!=="string"||!isAbsolute(binary)) throw Error("missing native evaluator");
   const temp=mkdtempSync(join(tmpdir(),"nui-2969-"));
@@ -163,9 +164,9 @@ it.each(["enabled","visible"] as const)("#2969 removing direct %s changes actual
   try {
     for(const old of [true,false]) {
       const source=[
-        "nui 1","layer ink","group Pattern {","line Survivor in ink = segment(start:(10,10),end:(30,10))",
-        `line Mark in ink = segment(start:(10,20),end:(30,20)${old?", "+gate+":false":""})`,"}",
-        "layout L {","place Pattern(at:(0,0))","}","svg S(layout:L,layers:[ink],margin:0)",
+        "nui 1","layer ink","layer excluded","namespace Pattern {","line Survivor in ink = segment(start:(10,10),end:(30,10))",
+        ...(old&&gate==="enabled"?["if (false) {","line Mark in ink = segment(start:(10,20),end:(30,20))","}"]:[`line Mark in ${old?"excluded":"ink"} = segment(start:(10,20),end:(30,20))`]),"}",
+        "group Selected = Pattern::*","layout L {","place Selected(at:(0,0))","}","svg S(layout:L,layers:[ink],margin:0)",
         "print Page(layout:L,layers:[ink],paper:a4,overlap:10)"
       ].join("\n");
       const fixture=fixtureFromSource(source,true);

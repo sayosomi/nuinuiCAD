@@ -4573,7 +4573,8 @@ const admitsRootLegacyCoordinateInspection = (
       key !== undefined && compiled.numericBindings?.has(propertyBindingOccurrenceKey(index, key))) return false;
   const statement = compiled.statements[index];
   const element = compiled.sourceElementsByStatementIndex.get(index);
-  return statement?.kind === "element" && statement.enclosing === null &&
+  return statement?.kind === "element" && compiled.sourceLexicalNamespace &&
+    staticSourceOwnerForStatement(compiled.sourceLexicalNamespace,index)?.boundary.kind === "root" &&
     element?.id === id && !element.parentGroupId &&
     (element.type === "freePoint" ||
       (element.type === "line" || element.type === "polyline" || element.type === "bezierCurve") && !compiled.bindingVersions?.requiresExecutionOrdering);

@@ -1,3 +1,4 @@
+import { canvasIdentityOwnerPathsFor } from "../src/model/referencePickPresentationPath";
 import { afterAll, beforeAll, describe, expect, inject, it } from "vitest";
 import { compileDslDocument, parseDslSnapshot } from "@nuinuicad/nui-language";
 import { buildRustEvaluationInput } from "../src/geometry/rustEvaluationInput";
@@ -30,8 +31,9 @@ describe("#2470 root transformation measurement operands", () => {
     const compiled = fixture.compiled.doc;
     const opts = optionsFor(fixture);
     const input = buildRustEvaluationInput(fixture.elements, opts);
-    const id = (name: string, parentGroupId?: string) => {
-      const owner = fixture.elements.find(el => el.name === name && (!parentGroupId || el.parentGroupId === parentGroupId));
+    const paths=canvasIdentityOwnerPathsFor(compiled);
+    const id = (name: string, namespace?: string) => {
+      const owner = fixture.elements.find(el => el.name === name && (!namespace || paths?.get(el.id) === namespace));
       if (!owner) throw new Error(`Missing owner ${name}`);
       return owner.id;
     };
@@ -121,7 +123,7 @@ describe("#2470 root transformation measurement operands", () => {
 
   it("retains the exact Group-local point even when the outer point has equal coordinates", async () => {
     const result = compile([p, "namespace Panel {", `  ${p}`, `  ${q}`, `  ${line}`, `  ${move("distance(P,Q)")}`, "}"]);
-    const panel = result.id("Panel"), P = result.id("P", panel), Q = result.id("Q", panel);
+    const P = result.id("P", "Panel"), Q = result.id("Q", "Panel");
     expect(P).not.toBe(result.id("P"));
     result.checkMeasurement("distance", [point(P), point(Q)], [drawable(P), drawable(Q)]);
     await result.verifyLine(Math.sqrt(53));

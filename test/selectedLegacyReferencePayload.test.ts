@@ -28,7 +28,7 @@ it("#2152 publishes the exact ordinary child only after its point succeeds", () 
   }
 });
 
-it("#2152 does not admit a compiler-typed root in either mode or a legacy point nested in a group", () => {
+it("#2152 does not admit a compiler-typed root in either mode but admits a legacy point inside a pure namespace", () => {
   const bodies = [
     { prefix: ["const n: number = 5"], point: "point P = coordinate(x: 2 + n + 4, y: 0)", ordered: false, typed: true },
     { prefix: [
@@ -46,7 +46,7 @@ it("#2152 does not admit a compiler-typed root in either mode or a legacy point 
     expect(!!options.numericBindingEntries?.find(entry => entry.elementId === element.id &&
       entry.parameterKey === "x")?.typedExpression).toBe(typed);
     const target = queryDslSelectedLegacyNumericEvaluationResult(doc, { line: prefix.length + 1, character: point.indexOf("+") });
-    expect(target).toBeNull();
+    if(typed) expect(target).toBeNull(); else expect(target).not.toBeNull();
     const { inspectionResult, ...actual } = evaluateElementsReferencePayload(fixture.elements, {
       ...options,
       inspectionSelector: target?.selector ?? {
@@ -56,7 +56,7 @@ it("#2152 does not admit a compiler-typed root in either mode or a legacy point 
       }
     });
     expect(actual).toEqual(evaluateElementsReferencePayload(fixture.elements, options));
-    expect(inspectionResult).toMatchObject({ status: "unavailable" });
+    expect(inspectionResult).toMatchObject({status:typed?"unavailable":"ok"});
   }
 });
 
