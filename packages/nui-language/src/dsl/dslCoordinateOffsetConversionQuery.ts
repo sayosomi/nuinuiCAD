@@ -7,6 +7,7 @@ import type { TypedScalarExpression } from "../scalars/typedExpressionAst";
 import type { TypedDependencyEdge } from "../scalars/typedDependencyGraph";
 import { parseDslCallStatement } from "./dslCallParser";
 import { exactPhysicalSpan } from "./dslDiagnosticSpan";
+import { sourceTypedElementSites } from "./dslSourceTypedSites";
 import { compileDslDocument, type CompiledDslDocument } from "./dslDocument";
 import { queryDslAuthoredStatementAtCaret } from "./dslNavigationQuery";
 import { parseDslSnapshot } from "./dslParser";
@@ -89,14 +90,10 @@ const typedIndexKey = (node: TypedScalarExpression): unknown => {
 };
 
 const pointSemanticSites = (compiled: LastGoodDslDocument, id: string) => {
-  const analysis = compiled.moduleSemanticAnalysis ?? compiled.sourceSemanticAnalysis;
-  const definition = analysis?.definitions.find(owner => owner.bodyStatementIds.includes(id));
-  const body = definition?.bodyStatements.find(member => member.statementId === id);
-  return {
-    moduleDefinitionId: definition?.statementId ?? null,
-    scalar: body?.scalarExpressions ?? analysis?.rootElementScalarExpressionsByStatementId.get(id) ?? [],
-    geometry: body?.geometryReferences ?? analysis?.rootGeometryReferencesByStatementId.get(id) ?? []
-  };
+  const sites = sourceTypedElementSites(compiled, id);
+  return sites.status === "ready" ? {
+    moduleDefinitionId: sites.moduleDefinitionId, scalar: sites.scalar, geometry: sites.geometry
+  } : { moduleDefinitionId: null, scalar: [], geometry: [] };
 };
 
 const functionCall = (compiled: LastGoodDslDocument, index: number): PointCall | null => {

@@ -4,7 +4,7 @@ import { selectMultiDocumentSemanticOccurrenceAt } from "./multiDocumentLanguage
 import { createModuleRuntimeContext } from "../dsl/moduleRuntimeContext";
 import {
   analyzeMultiDocumentModuleSemantics, buildMultiDocumentImportGraph, moduleDeclarationContributor,
-  documentIdFromHost, savedSourceFingerprintFromHost, queryAuthoredSourceOperationOwner, querySourceIdentifierOperation,
+  documentIdFromHost, savedSourceFingerprintFromHost, queryAuthoredSourceOperationOwner, querySourceIdentifierOperation, querySourceTypedElementOperation,
   buildMultiDocumentSemanticOccurrenceIndex, projectMultiDocumentModuleSemanticDocumentView,
   queryMultiDocumentDefinition, queryMultiDocumentReferences, planMultiDocumentRename, createMultiDocumentModuleRenameDocumentProof
 } from "../workspace-entry";
@@ -212,4 +212,60 @@ describe("#2944 shared identifier occurrence", () => {
     expect(querySourceIdentifierOperation({ compiled, source: { ...root, sourceRevision: 6 }, position: from + 1 }))
       .toEqual({ status: "stale", reason: "document" });
   });
+});
+
+describe("#2944 typed source position", () => {
+  it("proves root and Module-body expression sites without inventing declaration identities", async () => {
+    const text = local.replace("  export { P }", "  point Q = coordinate(x: P#x + 4, y: P#y)\n  export { P }") +
+      "\npoint Expr = coordinate(x: Root#x + 4, y: Root#y)";
+    const { root, compiled, graph } = await fixture(text);
+    const ids = graph.nodes.get(rootId)!.artifact.statementIdByStatementIndex;
+    for (const [expression, index, moduleDefinitionId] of [
+      ["P#x + 4", 4, ids.get(2)!], ["Root#x + 4", 11, null]
+    ] as const) {
+      const from = text.indexOf(expression);
+      const input = {
+        compiled, source: root, statement: { documentId: rootId, localIdentity: ids.get(index)! },
+        kind: "scalar" as const, parameterKey: "x", range: { from, to: from + expression.length },
+        expectedText: expression
+      };
+      const result = querySourceTypedElementOperation(input);
+      expect(result).toMatchObject({ status: "ready", typed: {
+        owner: { statementIndex: index, statement: input.statement, range: input.range },
+        moduleDefinitionId, physicalSpan: { sourceRevision: 7, segments: [input.range] },
+        typed: { kind: "scalar", site: { parameterKey: "x" } }
+      } });
+      if (result.status !== "ready") throw new Error("typed site must be ready");
+      expect(result.typed).not.toHaveProperty("identity");
+      const subexpr = expression.slice(0, -4);
+      expect(querySourceTypedElementOperation({ ...input, expectedText: subexpr, range: { from, to: from + subexpr.length } }))
+        .toEqual({ status: "stale", reason: "typed-site" });
+      expect(querySourceTypedElementOperation({ ...input, statement: { documentId: rootId, localIdentity: ids.get(3)! } }))
+        .toEqual({ status: "stale", reason: "owner" });
+      expect(querySourceTypedElementOperation({ ...input, parameterKey: "missing" }))
+        .toEqual({ status: "missing", reason: "typed-site" });
+    }
+    const from = text.indexOf("from: Root") + "from: ".length;
+    expect(querySourceTypedElementOperation({
+      compiled, source: root, statement: { documentId: rootId, localIdentity: ids.get(10)! },
+      kind: "geometry", parameterKey: "fromPoint", range: { from, to: from + 4 }, expectedText: "Root"
+    })).toMatchObject({ status: "ready", typed: {
+      owner: { statementIndex: 10 }, typed: { kind: "geometry", site: { parameterKey: "fromPoint" } }
+    } });
+  });
+  it("preserves the exact multiline physical segments of an existing typed source expression", async () => {
+    const text = "nui 1\npoint A = coordinate(x: 2, y: 3)\npoint B = coordinate(\n  x: A#x +\n    4,\n  y: A#y\n)";
+    const { root, compiled, graph } = await fixture(text);
+    const from = text.indexOf("A#x +");
+    const to = text.indexOf("4,") + 1;
+    const result = querySourceTypedElementOperation({
+      compiled, source: root, statement: { documentId: rootId, localIdentity: graph.nodes.get(rootId)!.artifact.statementIdByStatementIndex.get(2)! },
+      kind: "scalar", parameterKey: "x", range: { from, to }, expectedText: text.slice(from, to)
+    });
+    expect(result).toMatchObject({ status: "ready", typed: {
+      physicalSpan: { sourceRevision: 7, segments: [{ from, to: from + 5 }, { from: to - 1, to }] },
+      owner: { statementIndex: 2, range: { from, to } }
+    } });
+  });
+
 });

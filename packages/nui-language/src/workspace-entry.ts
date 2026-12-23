@@ -32,3 +32,4 @@ export * from "./workspace/currentCompiledSemanticSnapshot";
 export { createDslHoverQueryView, type DslHoverQueryView } from "./dsl/dslHoverQueryView";
 export * from "./document/sourceOperationAuthority";
 export * from "./document/sourceOperationIdentifier";
+export * from "./document/sourceOperationTypedSite";
