@@ -13,7 +13,7 @@ import { BUILTIN_FUNCTION_DEFINITIONS } from "../scalars/builtinFunctions";
 import { getParameterDefinitions, type ParameterValueKind } from "../parameters/parameterDefinitions";
 import { createCadElement } from "../model/elementFactory";
 import { compileDslDocument } from "./dslDocument";
-import { createDslSemanticOccurrenceIndex, dslSemanticIdentityKey } from "./dslSemanticOccurrenceIndex";
+import { createDslSemanticOccurrenceIndex, dslSemanticIdentityKey, dslSemanticOccurrenceSet } from "./dslSemanticOccurrenceIndex";
 import { analyzeModuleSemanticRename } from "../document/moduleSemanticRenameAnalysis";
 import { planDslRenameEditsResult } from "./dslRenameQuery";
 import { compileSourceSemanticRenameCandidate } from "../document/sourceSemanticRenameCandidate";
@@ -209,7 +209,7 @@ const censusProof = "schema-census";
 
 const ordinary = allOperations("legacy-proven", "Existing ordinary point reference is proved by exact declaration/occurrence/edit ranges; shared receipt migration remains pending.", ordinaryProof);
 const namedArgumentGap = allOperations("migration-needed", "Local and saved labels use the declaring Module slot; registered operation migration and complete rename proof still pending.", moduleParameterProof);
-const generatedGap = allOperations("migration-needed", "Canonical member references include move, mirrorCopy and scalar reader; legacy rename candidate omits move. Migrate all paths and prove native equivalence.", generatedProof);
+const generatedGap = allOperations("migration-needed", "Canonical member occurrence set now includes declaration, move, mirrorCopy and scalar reader; registered command and complete candidate migration evidence still pending.", generatedProof);
 
 /** Every row has an explicit per-operation disposition. Stage 1 does not
  * pretend that classifying an argument proves the registered command path.
@@ -386,13 +386,13 @@ const proofCases: readonly Proof[] = [
   { id: generatedProof, run: async () => {
     const text = [
       "nui 1", "module Piece() {", "  line dart = segment(start:(0,0),end:(10,0))",
-      "  transformCopy open(startPoint:(0,0),endPoint:(20,0),parts:[upper:dart])",
+      "  transformCopy open(startPoint:(0,0),endPoint:(20,0),parts:[upper:dart,Other:dart])",
       "  move [open.upper](from:(0,0),to:(0,5))",
       "  point Axis1 = coordinate(x:0,y:0)", "  point Axis2 = coordinate(x:0,y:30)",
       "  line Ref = mirrorCopy(axis1:Axis1,axis2:Axis2,baseLines:[open.upper])",
       "  const L: number = open.upper#length", "}", "instance Use = Piece()"
     ].join("\n");
-    const { compiled } = await fixture(text);
+    const { compiled, source } = await fixture(text);
     const starts = [text.indexOf("upper:dart"), text.indexOf("move [open.upper") + "move [open.".length,
       text.indexOf("baseLines:[open.upper") + "baseLines:[open.".length, text.indexOf("= open.upper#length") + "= open.".length];
     const index = createDslSemanticOccurrenceIndex(compiled);
@@ -400,17 +400,32 @@ const proofCases: readonly Proof[] = [
     if (!declared || declared.identity.kind !== "module") throw new Error("missing generated declaration");
     const same = index.occurrences.filter(occurrence => dslSemanticIdentityKey(occurrence.identity) === dslSemanticIdentityKey(declared.identity));
     expect(same.map(({ from, to }) => ({ from, to }))).toEqual(starts.map(from => ({ from, to: from + 5 })));
-    let actualCandidate = "";
-    const rename = analyzeModuleSemanticRename(text, compiled, declared.identity.target, "NewUpper", {
-      compileCandidate: (candidate, before) => {
-        actualCandidate = candidate;
-        return compileSourceSemanticRenameCandidate(candidate, before);
-      }
+    expect(dslSemanticOccurrenceSet(index, declared.identity)).toMatchObject({
+      status: "ready", declaration: { from: starts[0], to: starts[0]! + 5 },
+      occurrences: starts.map(from => ({ from, to: from + 5 }))
     });
-    expect(rename).toMatchObject({ verdict: "rejected", reason: "capture" });
-    expect(actualCandidate).toContain("move [open.upper]"); // Legacy rename omitted one exact occurrence.
-    const complete = starts.reduceRight((next, offset) => next.slice(0, offset) + "NewUpper" + next.slice(offset + 5), text);
-    expect(compileSourceSemanticRenameCandidate(complete, compiled)?.diagnostics.filter(d => d.severity === "error")).toEqual([]);
+    const duplicate = { ...index, occurrences: [...index.occurrences, same[1]!] };
+    expect(dslSemanticOccurrenceSet(duplicate, declared.identity)).toEqual({ status: "ambiguous" });
+    const missing = { ...index, occurrences: index.occurrences.filter(item => item !== declared) };
+    expect(dslSemanticOccurrenceSet(missing, declared.identity)).toEqual({ status: "missing" });
+    for (const name of ["NewUpper", "dart"]) {
+      let actualCandidate = "";
+      const rename = analyzeModuleSemanticRename(text, compiled, declared.identity.target, name, {
+        compileCandidate: (candidate, before) => {
+          actualCandidate = candidate;
+          return compileSourceSemanticRenameCandidate(candidate, before);
+        }
+      });
+      const complete = starts.reduceRight((next, offset) => next.slice(0, offset) + name + next.slice(offset + 5), text);
+      expect(rename).toMatchObject({ verdict: "ok" });
+      expect(actualCandidate).toBe(complete);
+      expect(actualCandidate).toContain("line dart =");
+      expect(actualCandidate).toContain("Other:dart");
+      const plan = planDslRenameEditsResult({ source, semantic: { sourceRevision: 7, compiled } }, starts[0]! + 1, name);
+      expect(plan).toMatchObject({ status: "ok", plan: { edits: starts.map(from => ({ from, to: from + 5, expectedText: "upper", newText: name })) } });
+    }
+    expect(planDslRenameEditsResult({ source, semantic: { sourceRevision: 7, compiled } }, starts[0]! + 1, "Other"))
+      .toMatchObject({ status: "rejected", rejection: { reason: "same-scope-collision" } });
   } },
   { id: literalProof, run: async () => {
     const text = "nui 1\npoint Base = coordinate(x: 4, y: 2)";

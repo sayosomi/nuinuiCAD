@@ -2827,3 +2827,26 @@ export const dslSemanticDeclarationRange = (
   const declarations = index.declarationsByIdentity.get(dslSemanticIdentityKey(identity)) ?? [];
   return declarations.length === 1 ? declarations[0]! : null;
 };
+
+export type DslSemanticOccurrenceSetResult =
+  | { status: "ready"; declaration: DslSemanticRange; occurrences: readonly DslSemanticOccurrence[] }
+  | { status: "missing" | "ambiguous" };
+
+/** One canonical declaration and its occurrence set. The compiler index is
+ * the owner; a second per-command token scan must not silently omit a reader. */
+export const dslSemanticOccurrenceSet = (
+  index: DslSemanticOccurrenceIndex, identity: DslSemanticIdentity
+): DslSemanticOccurrenceSetResult => {
+  const key = dslSemanticIdentityKey(identity);
+  const occurrences = index.occurrences.filter(occurrence => dslSemanticIdentityKey(occurrence.identity) === key)
+    .sort((a, b) => a.from - b.from || a.to - b.to);
+  const declarations = occurrences.filter(occurrence => occurrence.kind === "declaration");
+  const indexed = index.declarationsByIdentity.get(key) ?? [];
+  if (!declarations.length || !indexed.length) return { status: "missing" };
+  if (declarations.length !== 1 || indexed.length !== 1 || indexed[0]!.from !== declarations[0]!.from ||
+      indexed[0]!.to !== declarations[0]!.to || occurrences.some((occurrence, i) =>
+        !Number.isSafeInteger(occurrence.from) || !Number.isSafeInteger(occurrence.to) ||
+        occurrence.from < 0 || occurrence.to <= occurrence.from ||
+        (i > 0 && occurrences[i - 1]!.to > occurrence.from))) return { status: "ambiguous" };
+  return { status: "ready", declaration: { ...indexed[0]! }, occurrences };
+};

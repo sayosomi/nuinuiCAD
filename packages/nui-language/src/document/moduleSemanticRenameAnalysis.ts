@@ -1,10 +1,9 @@
 import { sourceDeclarationsInNamespace } from "../dsl/sourceLexicalNamespaceIndex";
 import { documentRecordTypeIdentity, readableRecordFields } from "../dsl/recordSemanticAnalysis";
 import type { CompiledDslDocument } from "../dsl/dslDocument";
-import type { DslDiagnostic, DslEnclosing } from "../dsl/dslTypes";
-import { exactPhysicalSpan } from "../dsl/dslDiagnosticSpan";
+import type { DslDiagnostic } from "../dsl/dslTypes";
 import { compileSourceSemanticRenameCandidate } from "./sourceSemanticRenameCandidate";
-import { createDslSemanticOccurrenceIndex, dslSemanticIdentityKey } from "../dsl/dslSemanticOccurrenceIndex";
+import { createDslSemanticOccurrenceIndex, dslSemanticIdentityKey, dslSemanticOccurrenceSet, semanticIdentityForModuleTarget } from "../dsl/dslSemanticOccurrenceIndex";
 import { parseGeometryArrayDeferredModuleExportId } from "../dsl/geometryArraySemanticAnalysis";
 import { isModifierColorProperty, modifierPublicColorReference } from "../dsl/dslModifierAuthoring";
 import { isAuthoredDslIdentifierChar } from "../dsl/dslTokens";
@@ -165,67 +164,13 @@ const canonicalModuleOccurrences = (
   declaration: { from: number; to: number };
   tokens: readonly { from: number; to: number; target: ModuleSemanticTarget }[];
 } | null => {
-  const key = dslSemanticIdentityKey({ kind: "module", target });
-  const occurrences = createDslSemanticOccurrenceIndex(compiled).occurrences.filter((occurrence) =>
-    dslSemanticIdentityKey(occurrence.identity) === key
-  );
-  const declaration = occurrences.find((occurrence) => occurrence.kind === "declaration");
-  if (!declaration) return null;
-  return {
-    declaration: { from: declaration.from, to: declaration.to },
-    tokens: occurrences.map((occurrence) => ({ from: occurrence.from, to: occurrence.to, target }))
-  };
-};
-
-const staticEnclosingModuleIndex = (compiled: CompiledDslDocument, statementIndex: number): number | null => {
-  for (let edge: DslEnclosing | null | undefined = compiled.statements[statementIndex]?.enclosing; edge;) {
-    if (edge.branch !== "then") return null;
-    const owner: (typeof compiled.statements)[number] | undefined = compiled.statements[edge.statementIndex];
-    if (owner?.kind === "moduleDefinition" && !owner.enclosing) return edge.statementIndex;
-    if (owner?.kind !== "group") return null;
-    edge = owner.enclosing;
-  }
-  return null;
-};
-
-/** Recover only the stage target tokens omitted by legacy Module rename.
- * The canonical occurrence index owns their generated-part binding. Keep
- * existing tokens (including export shorthand) and the normal edit proof. */
-const staticExtractPartStageOccurrences = (
-  compiled: CompiledDslDocument,
-  index: ReturnType<typeof createModuleSemanticRangeIndex>,
-  target: ModuleSemanticTarget
-) => {
-  if (target.kind !== "moduleSource" || target.documentId !== undefined ||
-      !compiled.moduleSemanticAnalysis?.stagedRootScalarReferenceRoles) return [];
-  const statementMap = compiled.statementMap;
-  const partIndex = statementMap?.statementIndexByStatementId?.get(target.statementId);
-  if (partIndex === undefined || statementMap?.statementIdByStatementIndex?.get(partIndex) !== target.statementId) return [];
-  const part = compiled.statements[partIndex];
-  if (part?.kind !== "element" || part.extractPart?.declaration !== "extract") return [];
-  const link = part.extractPart;
-  const head = compiled.statements[link.declarationIndex];
-  if (head?.kind !== "extract" || head.declaration !== "extract" ||
-      part.enclosing?.branch !== "then" || part.enclosing.statementIndex !== link.declarationIndex) return [];
-  const moduleIndex = staticEnclosingModuleIndex(compiled, link.declarationIndex);
-  if (moduleIndex === null) return [];
-  const authored = head.parts[link.partIndex];
-  const nameSpan = authored?.namePhysicalSpan;
-  const ownRange = nameSpan?.sourceRevision === compiled.spans.sourceMap.sourceRevision && nameSpan.segments.length === 1
-    ? nameSpan.segments[0] : undefined;
-  if (!ownRange || authored?.name !== part.name) return [];
-  const legacy = moduleSemanticDeclarationRange(index, target);
-  const canonical = canonicalModuleOccurrences(compiled, target);
-  if (!canonical || legacy?.from !== ownRange.from || legacy.to !== ownRange.to ||
-      canonical.declaration.from !== ownRange.from || canonical.declaration.to !== ownRange.to) return [];
-  return canonical.tokens.filter(token => {
-    const statementIndex = statementIndexForOffset(compiled, token.from);
-    const statement = compiled.statements[statementIndex];
-    if (statement?.kind !== "transformation" || (statement.construction !== "move" && statement.construction !== "edge") ||
-        staticEnclosingModuleIndex(compiled, statementIndex) !== moduleIndex) return false;
-    return statement.targets.some(operand => exactPhysicalSpan(compiled.spans, statement, operand.span)?.segments
-      .some(span => span.from <= token.from && token.to <= span.to));
-  });
+  const identity = semanticIdentityForModuleTarget(compiled, target);
+  if (!identity) return null;
+  const selected = dslSemanticOccurrenceSet(createDslSemanticOccurrenceIndex(compiled), identity);
+  return selected.status === "ready" ? {
+    declaration: selected.declaration,
+    tokens: selected.occurrences.map(occurrence => ({ from: occurrence.from, to: occurrence.to, target }))
+  } : null;
 };
 
 /** These Groups are prepared by the canonical occurrence owner, not the
@@ -664,7 +609,9 @@ export const analyzeModuleSemanticRename = (
   if (!validIdentifier(newName)) return { verdict: "rejected", reason: "invalid-name", detail: "名前をDSL識別子として安全に表現できません。" };
   const index = createModuleSemanticRangeIndex(compiled);
   const group = directSavedModuleGroup(compiled, target);
-  const groupOccurrences = group ? canonicalModuleOccurrences(compiled, target) : null;
+  const canonical = canonicalModuleOccurrences(compiled, target);
+  if (!canonical) return { verdict: "rejected", reason: "target-not-found" };
+  const groupOccurrences = group ? canonical : null;
   if (group) {
     const authored = declarationNameRange(group.declaration);
     const canonical = groupOccurrences?.declaration;
@@ -676,23 +623,11 @@ export const analyzeModuleSemanticRename = (
     if (groupOccurrences.tokens.some(token => (token.from !== canonical.from || token.to !== canonical.to) &&
         sourceText.slice(token.to, token.to + 2) !== "::")) return { verdict: "rejected", reason: "span-mismatch" };
   }
-  const geometryArrayOccurrences = target.kind === "moduleSource" &&
-    compiled.sourceLexicalNamespace.geometryArraySemanticAnalysis?.valuesByStatementId.has(target.statementId)
-    ? canonicalModuleOccurrences(compiled, target)
-    : null;
-  const parameterOccurrences = target.kind === "moduleParameter" || target.kind === "moduleExportSlot"
-    ? canonicalModuleOccurrences(compiled, target) : null;
-  const authoredGeometryOccurrences = target.kind === "moduleSource" && compiled.moduleSemanticAnalysis?.stagedRootScalarReferenceRoles &&
-    compiled.moduleSemanticAnalysis.definitions.some(definition => definition.exports.some(member =>
-      member.kind === "geometry" && member.exportedStatementId === target.statementId))
-    ? canonicalModuleOccurrences(compiled, target) : null;
-  const geometryArrayOnly = geometryArrayOccurrences !== null && !compiled.moduleSemanticAnalysis;
+  const geometryArrayOnly = target.kind === "moduleSource" && !compiled.moduleSemanticAnalysis &&
+    !!compiled.sourceLexicalNamespace.geometryArraySemanticAnalysis?.valuesByStatementId.has(target.statementId);
   if (!compiled.moduleSemanticAnalysis && !geometryArrayOnly) return { verdict: "rejected", reason: "stale" };
   const direct = directConstSlotFor(compiled, target);
-  const directName = direct && compiled.statements[direct.declarationIndex]?.namePhysicalSpan;
-  const declaration = groupOccurrences?.declaration ?? moduleSemanticDeclarationRange(index, target) ?? geometryArrayOccurrences?.declaration ??
-    (directName?.segments.length === 1 ? directName.segments[0] : undefined);
-  if (!declaration) return { verdict: "rejected", reason: "target-not-found" };
+  const declaration = canonical.declaration;
   const oldName = sourceText.slice(declaration.from, declaration.to);
   if (!oldName || !validIdentifier(oldName)) return { verdict: "rejected", reason: "span-mismatch" };
   if (newName === oldName) return { verdict: "ok", target, oldName, newName, entries: [] };
@@ -710,19 +645,16 @@ export const analyzeModuleSemanticRename = (
   const targetKey = moduleSemanticTargetKey(target);
   const entries: SourceSemanticRenameSpliceEntry[] = [];
   const seen = new Set<string>();
-  const isPublicLayerReceiver = target.kind === "moduleInstance" && [
-    ...(compiled.document?.printOutputs ?? []), ...(compiled.document?.svgOutputs ?? [])
-  ].some(output => output.layers.some(layer => layer.publicLayer?.receiverStatementId === target.statementId));
-  const receiverOccurrences = target.kind === "moduleInstance" &&
-    (isPublicLayerReceiver || compiled.statements.some(publicStyleProperty))
-    ? canonicalModuleOccurrences(compiled, target) : null;
-  if (isPublicLayerReceiver && !receiverOccurrences) return { verdict: "rejected", reason: "span-mismatch" };
-  const selectorReceivers = isPublicLayerReceiver ? receiverOccurrences?.tokens : receiverOccurrences?.tokens.filter(token =>
-    publicStyleProperty(compiled.statements[statementIndexForOffset(compiled, token.from)]));
-  const tokens = groupOccurrences?.tokens ?? parameterOccurrences?.tokens ?? authoredGeometryOccurrences?.tokens ?? geometryArrayOccurrences?.tokens ??
-    (selectorReceivers?.length ? [...index.tokens, ...selectorReceivers] : index.tokens);
-  const extractStages = staticExtractPartStageOccurrences(compiled, index, target);
-  for (const token of extractStages.length ? [...tokens, ...extractStages] : tokens) {
+  // The legacy range index still witnesses shorthand/collision syntax and
+  // safety, but never supplies an alternate occurrence set. A legacy known
+  // reference absent from the canonical set is a blocker, not permission to
+  // omit that use or silently combine two incompatible token universes.
+  const known = index.tokens.filter(token => moduleSemanticTargetKey(token.target) === targetKey &&
+    sourceText.slice(token.from, token.to) === oldName);
+  if (known.some(token => !canonical.tokens.some(candidate => candidate.from === token.from && candidate.to === token.to))) {
+    return { verdict: "rejected", reason: "span-mismatch" };
+  }
+  for (const token of canonical.tokens) {
     if (moduleSemanticTargetKey(token.target) !== targetKey) continue;
     const statementIndex = statementIndexForOffset(compiled, token.from);
     if (statementIndex < 0 || token.to <= token.from || sourceText.slice(token.from, token.to) !== oldName) {
@@ -761,6 +693,19 @@ export const analyzeModuleSemanticRename = (
     (geometryArrayOnly ? !geometryArrayStillResolves : !after.moduleSemanticAnalysis || moduleSemanticStableFingerprint(after) !== moduleSemanticStableFingerprint(compiled))
   ) {
     return { verdict: "rejected", reason: "capture" };
+  }
+  if (replacements.every(entry => entry.newName === newName)) {
+    const candidate = canonicalModuleOccurrences(after, target);
+    if (!candidate || candidate.tokens.length !== replacements.length) return { verdict: "rejected", reason: "capture" };
+    const actual = new Set(candidate.tokens.map(({ from, to }) => `${from}:${to}`));
+    let shift = 0;
+    for (const entry of replacements) {
+      const range = entry.physicalSpan!.segments[0]!;
+      const from = range.from + shift;
+      shift += entry.newName.length - (range.to - range.from);
+      if (!actual.delete(`${from}:${from + entry.newName.length}`)) return { verdict: "rejected", reason: "capture" };
+    }
+    if (actual.size) return { verdict: "rejected", reason: "capture" };
   }
   if (group) {
     const candidateGroup = directSavedModuleGroup(after, target);
