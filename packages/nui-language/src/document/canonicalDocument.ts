@@ -208,8 +208,9 @@ const compileZippedModelText = (
   // blank `key:` value would patch successfully but fail this fallback
   // regeneration, which the shadow-equivalence property test treats as a
   // genuine inconsistency.
-  if (parsed.diagnostics.some((item) => item.severity === "error" && item.code !== MISSING_ATTRIBUTE_VALUE_CODE)) {
-    return { ok: false, reason: "モデル差分テキストの構文解析に失敗しました。" };
+  const error = parsed.diagnostics.find(item => item.severity === "error" && item.code !== MISSING_ATTRIBUTE_VALUE_CODE);
+  if (error) {
+    return { ok: false, reason: namespaceTransition ? error.message : "モデル差分テキストの構文解析に失敗しました。" };
   }
   const assignedElementIds = zipAssignedElementIds(parsed.statements, afterDocument.elements);
   if (!assignedElementIds) {
