@@ -7738,7 +7738,7 @@ describe("#2570 S2a registered transformCopy slot command (contract fixture)", (
         if(d.status!=="current")throw Error("No current diagnostic");
         return d;
       });
-      expect(state.owner==="multi-document"?state.snapshot.diagnostics:state.diagnostics).toEqual(expect.arrayContaining([expect.objectContaining({code:expect.stringMatching(/^retired-activity-/)})]));
+      expect(state.owner==="multi-document"?state.snapshot.diagnostics:mocks.diagnosticCollections.find(c=>c.name==="nuinuiCAD")?.entries.get(doc.uri.toString())).toEqual(expect.arrayContaining([expect.objectContaining({code:expect.stringMatching(/^retired-activity-/)})]));
       await run();
       expect(replies().some(item=>item.type==="referencePickStartRequest"&&item.graphSnapshot?.result.status==="started")).toBe(false);
       expect(patches).toEqual([]);expect(doc.getText()).toBe(disabled);
