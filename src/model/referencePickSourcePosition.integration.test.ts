@@ -167,6 +167,102 @@ move L(from: (0, 0), to: (300, 0))`;
     }
   });
 
+  it.each(["final", "base", "prefix"] as const)("#2916 refuses another drawable's %s row for an occupied list", async phase => {
+    const use = "line Work = polyline(points: [L#start, L#end])";
+    const move = "move L(from: (0, 0), to: (10, 0))";
+    const source = ["nui 1", "line L = segment(start: (0, 0), end: (100, 0))",
+      "line Other = segment(start: (0, 20), end: (200, 20))",
+      ...(phase === "base" ? [use, move] : phase === "prefix" ? [move, use, "reverse L()"] : [use])].join("\n");
+    const pick = pickAt(source, "[L#start");
+    const owner = pick.fixture.elements.find(item => item.name === "L")!.id;
+    const other = pick.fixture.elements.find(item => item.name === "Other")!.id;
+    const field = phase === "base" ? "preMutationGeometry" : phase === "prefix" ? "transformationStageGeometry" : "computedGeometry";
+    for (const evaluation of await both(pick.fixture)) {
+      const options = (result: typeof evaluation) => referencePickCandidates({ ...pick, evaluation: result })
+        .flatMap(candidate => candidate.options).filter(option => option.reference.pointKey === "end");
+      expect(options(evaluation)).toContainEqual(expect.objectContaining({
+        reference: { base: "L", pointKey: "end" }, point: expect.objectContaining({ x: phase === "prefix" ? 110 : 100 })
+      }));
+      const rows = new Map(evaluation[field]);
+      const key = [...rows].find(([, row]) => row.elementId === owner && row.kind === "line" &&
+        row.end.x === (phase === "prefix" ? 110 : 100))?.[0];
+      if (!key) throw Error("Missing expected source-position geometry");
+      rows.set(key, evaluation.computedGeometry.get(other)!);
+      const actual = options({ ...evaluation, [field]: rows }).map(option => option.reference.base);
+      expect(actual).not.toContain("L");
+      expect(actual).toContain("Other");
+    }
+  });
+
+  it("#2916 drops a mismatched generated list candidate without renumbering siblings", async () => {
+    const source = ["nui 1", "for i in range(min: 0, max: 1, step: 1) {",
+      " line L = segment(start: (i * 20, 0), end: (i * 20 + 10, 0))", "}",
+      "point A = coordinate(x: 0, y: 5)", "point B = coordinate(x: 2, y: 3)", "line Work = polyline(points: [A, B])"].join("\n");
+    const pick = pickAt(source, "[A, B]");
+    for (const evaluation of await both(pick.fixture)) {
+      const [first, second] = evaluation.forGroupGeneratedRows!.map(row => row.generatedElementId);
+      const ends = (result: typeof evaluation) => referencePickCandidates({ ...pick, evaluation: result }).flatMap(candidate =>
+        candidate.options.flatMap(option => option.kind === "point" && option.reference.base === "L" && option.reference.pointKey === "end"
+          ? [[option.reference.occurrenceIndex, candidate.elementId, option.point.x]] : []));
+      expect(ends(evaluation)).toEqual([[0, first, 10], [1, second, 30]]);
+      const computedGeometry = new Map(evaluation.computedGeometry);
+      computedGeometry.set(first!, computedGeometry.get(second!)!);
+      expect(ends({ ...evaluation, computedGeometry })).toEqual([[1, second, 30]]);
+      const references = referencePickCandidates({ ...pick, evaluation }).flatMap(candidate =>
+        candidate.options.filter(option => option.reference.base === "L" && option.reference.pointKey === "end")
+          .map(option => option.reference));
+      const edit = planVscodeReferencePickSourceEdit({ source: pick.snapshot, compiled: pick.compiled,
+        normalizedSourceOffset: pick.position, targetProof: referencePickTargetProofFor(source, pick.target),
+        references, allowedCandidateReferences: references });
+      expect(edit?.replacement).toBe("[L[0]#end, L[1]#end]");
+      const changed = fixtureFromSource(source.slice(0, edit!.range.from) + edit!.replacement + source.slice(edit!.range.to));
+      const work = changed.elements.find(element => element.name === "Work")!;
+      for (const result of await both(changed)) {
+        expect(result.errors).toEqual([]);
+        expect(result.computedGeometry.get(work.id)).toMatchObject({ kind: "polyline", start: { x: 10 }, end: { x: 30 } });
+      }
+    }
+  });
+
+  it.each([0, 1, 2])("#2916 retains the mixed vertex ordinal and evaluates selector %i", async index => {
+    const source = ["nui 1", "for i in range(min: 0, max: 1, step: 1) {",
+      " point Mark = coordinate(x: i * 20, y: 4)", "}", `const choiceIndex: number = ${index}`,
+      "line Work = polyline(points: [(0, 0), Mark[choiceIndex], (60, 0)])"].join("\n");
+    const fixture = fixtureFromSource(source);
+    const owner = fixture.elements.find(item => item.name === "Work")!.id;
+    for (const result of await both(fixture)) {
+      if (index === 2) {
+        expect(result.computedGeometry.has(owner)).toBe(false);
+        expect(result.errors.map(error => error.elementId)).toContain(owner);
+      } else {
+        expect(result.errors).toEqual([]);
+        expect(result.computedGeometry.get(owner)).toMatchObject({ kind: "polyline",
+          segments: [{ start: { x: 0, y: 0 }, end: { x: index * 20, y: 4 } },
+            { start: { x: index * 20, y: 4 }, end: { x: 60, y: 0 } }] });
+      }
+    }
+  });
+
+  it("#2916 checks the bound Module parameter geometry at its call site", async () => {
+    const source = ["nui 1", "module Draft(input: line) {",
+      " line Use = offset(sources: [input], distance: 1, side: @left)", "}",
+      "line L = segment(start: (0, 0), end: (100, 0))",
+      "line Other = segment(start: (0, 20), end: (200, 20))",
+      "instance Sample = Draft(input: L)", "move L(from: (0, 0), to: (10, 0))"].join("\n");
+    const pick = pickAt(source, "[input]");
+    const owner = pick.fixture.elements.find(item => item.name === "L")!.id;
+    const other = pick.fixture.elements.find(item => item.name === "Other")!.id;
+    for (const evaluation of await both(pick.fixture)) {
+      const inputs = (result: typeof evaluation) => referencePickCandidates({ ...pick, evaluation: result })
+        .filter(candidate => candidate.options.some(option => option.reference.base === "input"))
+        .map(candidate => candidate.elementId);
+      expect(inputs(evaluation)).toEqual([owner]);
+      const preMutationGeometry = new Map(evaluation.preMutationGeometry);
+      preMutationGeometry.set(owner, evaluation.computedGeometry.get(other)!);
+      expect(inputs({ ...evaluation, preMutationGeometry })).toEqual([]);
+    }
+  });
+
   it("omits an unavailable prefix instead of substituting final geometry", () => {
     const source = `nui 1
 line L = segment(start: (0, 0), end: (100, 0))

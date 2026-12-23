@@ -19,6 +19,15 @@ export type PickCandidateGeometry = {
   generatedOccurrenceIndex?: number;
 };
 
+/** The lookup key and the evaluated drawable must identify the same
+ * occurrence. Stage keys include more than the drawable ID. */
+export const pickGeometryForOwner = (
+  rows: ReadonlyMap<string, ComputedGeometry> | undefined, ownerId: ElementId, key = ownerId
+) => {
+  const geometry = rows?.get(key);
+  return geometry?.elementId === ownerId ? geometry : undefined;
+};
+
 /**
  * Resolves each eligible document template to its drawable geometry. Runtime
  * forGroup instances come from evaluator-owned rows, ordered explicitly by
@@ -41,7 +50,7 @@ export const pickCandidateGeometries = ({
   return referenceElements
     .filter((templateElement) => !runtimeOnlyElementTypes.has(templateElement.type))
     .flatMap((templateElement) => {
-      const direct = evaluation.computedGeometry.get(templateElement.id);
+      const direct = pickGeometryForOwner(evaluation.computedGeometry, templateElement.id);
       const generatedRows = (evaluation.forGroupGeneratedRows ?? [])
         // `forGroupGeneratedRows` is evaluator-owned metadata, not a traversal
         // of `computedGeometry`. Its array order is the deterministic
@@ -53,7 +62,7 @@ export const pickCandidateGeometries = ({
           pickedElementId: row.generatedElementId
         }) === templateElement.id);
       const generated = generatedRows.flatMap((row, generatedOccurrenceIndex) => {
-          const geometry = evaluation.computedGeometry.get(row.generatedElementId);
+          const geometry = pickGeometryForOwner(evaluation.computedGeometry, row.generatedElementId);
           return geometry
             ? [{
                 templateElement,
