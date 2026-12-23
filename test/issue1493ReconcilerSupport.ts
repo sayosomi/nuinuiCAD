@@ -13,13 +13,13 @@ export const reconcilerCases = ["R1", "R2", "R3"].flatMap(shape =>
 export function reconcilerFixture(shape: string, scale: number) {
   let oldSource: string;
   let newSource: string;
-  let correspondence: Array<number | "group" | "freePoint">;
+  let correspondence: Array<number | "forGroup" | "freePoint">;
   let stages: ReconcileStage[];
   let parents: Array<number | null>;
   let branches: Array<"then" | "else" | undefined> = [];
   if (shape === "R1" || shape === "R2") {
     const nested = (next: boolean) => ["nui 1", "// unchanged neighboring control", neighbor, "",
-      ...Array.from({ length: scale }, (_, i) => `${"  ".repeat(i)}group ${next && shape === "R1" ? "H" : "G"}${i} {`),
+      ...Array.from({ length: scale }, (_, i) => `${"  ".repeat(i)}for ${next && shape === "R1" ? "H" : "G"}${i} in range(min: 0, max: 0, step: 1) {`),
       `${"  ".repeat(scale)}${point(next ? "Q" : "P")}`,
       ...Array.from({ length: scale }, (_, i) => `${"  ".repeat(scale - i - 1)}}`)
     ].join("\n");
@@ -30,7 +30,7 @@ export function reconcilerFixture(shape: string, scale: number) {
   } else if (shape === "R3") {
     const siblings = (next: boolean) => ["nui 1", neighbor, "",
       ...Array.from({ length: scale }, (_, i) => [
-        `group ${next ? "H" : "G"}${i} {`, `  ${point(`${next ? "Q" : "P"}${i}`)}`, "}"
+        `for ${next ? "H" : "G"}${i} in range(min: 0, max: 0, step: 1) {`, `  ${point(`${next ? "Q" : "P"}${i}`)}`, "}"
       ]).flat()
     ].join("\n");
     oldSource = siblings(false); newSource = siblings(true);
@@ -38,13 +38,14 @@ export function reconcilerFixture(shape: string, scale: number) {
     stages = correspondence.map((_, i) => i === 0 ? 1 : 3);
     parents = correspondence.map((_, i) => i % 2 === 0 && i > 0 ? i - 1 : null);
   } else if (shape === "RC" && scale === 1) {
-    const exact = (next: boolean) => ["nui 1", `group G(visible: ${!next}) {`,
-      `  group H(visible: ${!next}) {`, `    ${point("P", next ? 9 : 1)}`, "  }", "}", neighbor].join("\n");
+    const exact = (next: boolean) => ["nui 1", `for G in range(min: 0, max: ${next ? 1 : 0}, step: 1) {`,
+      `  for H in range(min: 0, max: ${next ? 1 : 0}, step: 1) {`, `    ${point("P", next ? 9 : 1)}`, "  }", "}", neighbor].join("\n");
     oldSource = exact(false); newSource = exact(true);
-    correspondence = [0, 1, 2, 3]; stages = [2, 2, 2, 1]; parents = [null, 0, 1, null];
+    correspondence = [0, 1, 2, 3]; // Changed ranges reconcile by matched execution scope, not retired activity headers.
+    stages = [3, 3, 3, 1]; parents = [null, 0, 1, null];
   } else if (shape === "RC" && scale === 2) {
-    oldSource = ["nui 1", "group {", `  ${point("")}`, `  ${point("Anchor", 7)}`, "}"].join("\n");
-    newSource = ["nui 1", "group {", `  ${point("Anchor", 7)}`, `  ${point("", 9)}`, "}"].join("\n");
+    oldSource = ["nui 1", "for I in range(min: 0, max: 0, step: 1) {", `  ${point("")}`, `  ${point("Anchor", 7)}`, "}"].join("\n");
+    newSource = ["nui 1", "for I in range(min: 0, max: 0, step: 1) {", `  ${point("Anchor", 7)}`, `  ${point("", 9)}`, "}"].join("\n");
     correspondence = [0, 2, 1]; stages = [1, 1, 4]; parents = [null, 0, 0];
   } else if (shape === "RC" && scale === 3) {
     oldSource = ["nui 1", "if (true) {", `  ${point("C")}`, "} else {", `  ${point("D", 7)}`, "}", neighbor].join("\n");
@@ -53,8 +54,8 @@ export function reconcilerFixture(shape: string, scale: number) {
   } else {
     assert.equal(shape, "RC"); assert.equal(scale, 4);
     oldSource = ["nui 1", "// preserve this comment", point("A"), "", point("B", 2), point("C", 3), ""].join("\n");
-    newSource = ["nui 1", "// preserve this comment", point("A"), "", point("C", 3), "group D {", `  ${point("E", 4)}`, "}", ""].join("\n");
-    correspondence = [0, 2, "group", "freePoint"]; stages = [1, 1, 6, 6]; parents = [null, null, null, 2];
+    newSource = ["nui 1", "// preserve this comment", point("A"), "", point("C", 3), "for D in range(min: 0, max: 0, step: 1) {", `  ${point("E", 4)}`, "}", ""].join("\n");
+    correspondence = [0, 2, "forGroup", "freePoint"]; stages = [1, 1, 6, 6]; parents = [null, null, null, 2];
   }
   const old = parseDsl(oldSource), next = parseDsl(newSource);
   assert.deepEqual(old.diagnostics, []); assert.deepEqual(next.diagnostics, []);
