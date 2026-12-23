@@ -359,7 +359,8 @@ it("does not silently omit a selected failed repetition, while empty/inactive or
     await expect(planFor(sourceFor("nestedPartial",true,"Ink"))).rejects.toThrow(/Output evaluation failed/);
     await expect(planFor(sourceFor("orderedNested",true,"Ink"))).rejects.toThrow(/Output evaluation failed/);
     await expect(planFor(sourceFor("failedCondition",true,"Ink"))).rejects.toThrow(/Output evaluation failed/);
-    await expect(planFor(sourceFor("failed",true,"Ink",true),true)).rejects.toThrow(/Output evaluation failed/);
+    expect(compileDslDocument(sourceFor("failed",true,"Ink",true)).diagnostics)
+      .toContainEqual(expect.objectContaining({code:"namespace-group-block-retired",severity:"error"}));
     for(const [control,selected,layer] of [["failed",false,"Ink"],["failed",true,"Other"],["nested",false,"Ink"],["nested",true,"Other"],["nestedPartial",false,"Ink"],["empty",true,"Ink"],["nestedEmpty",true,"Ink"],["orderedNested",false,"Ink"],["orderedEmpty",true,"Ink"],["inactive",true,"Ink"]] as const){
       const plan=await planFor(sourceFor(control,selected,layer));
       expect(plan.drawables.map(d=>d.name)).toEqual(["Good"]);

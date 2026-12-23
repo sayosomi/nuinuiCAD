@@ -224,8 +224,9 @@ namespace G {
   extract E[Mark](source: L, parts: [part: start..end])
   move E.part(from: (0, 0), to: (0, 0))
 }
+group GSet = G::*
 layout Sheet {
-  place G(at: (0, 0))
+  place GSet(at: (0, 0))
 }
 print P(layout: Sheet, layers: [default], paper: a4, overlap: 0)
 svg S(layout: Sheet, layers: [default], margin: 0)`;
@@ -363,7 +364,9 @@ for i in range(min: 0, max: 2, step: 1) {
   it("does not publish inactive or disabled parts or alter the source", () => {
     const { fixture, result, trace } = run(`nui 1
 line L = segment(start: (0,0), end: (100,0))
-extract Off(source: L, enabled: false, parts: [whole: start..end])
+if (false) {
+  extract Off(source: L, parts: [whole: start..end])
+}
 if (false) {
   extract Inactive(source: L, parts: [whole: start..end])
 }`);

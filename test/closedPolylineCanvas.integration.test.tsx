@@ -54,7 +54,7 @@ describe("Issue 1583 production Rust and Canvas reproduction controls", () => {
       "  line Fore [Red] = segment(start: Later, end: (25, 15))",
       "  point Later = coordinate(x: 5, y: 15)",
       "}",
-      "layout L {", "  place Figure(at: (0, 0))", "}",
+      "group FigureSet = Figure::*", "layout L {", "  place FigureSet(at: (0, 0))", "}",
       "svg PrintIt(layout: L, layers: [default], margin: 0)"
     ].join("\n"), true);
     expect(fixture.compiled!.diagnostics).toEqual([]);
@@ -115,8 +115,9 @@ namespace Figure {
   transformCopy Copies(startPoint: (10, 0), endPoint: (10, 6), parts: [Patch: Back])
   line Fore = segment(start: (10, 7), end: (20, 7))
 }
+group FigureSet = Figure::*
 layout L {
-  place Figure(at: (0, 0))
+  place FigureSet(at: (0, 0))
 }
 svg PrintIt(layout: L, layers: [default], margin: 0)`, true);
     expect(fixture.compiled!.diagnostics).toEqual([]);

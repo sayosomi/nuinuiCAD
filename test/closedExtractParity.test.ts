@@ -21,8 +21,9 @@ namespace Motif {
   line Chord = segment(start: B, end: A)
   line Fill[Fabric] in Finish = join(paths: [Sides.RightSide, Chord], closed: true)
 }
+group MotifSet = Motif::*
 layout Sheet {
-  place Motif(at: (10,20))
+  place MotifSet(at: (10,20))
 }
 print Pattern(layout: Sheet, layers: [Finish], paper: a4, overlap: 0)
 svg Vector(layout: Sheet, layers: [Finish], margin: 0)`;
