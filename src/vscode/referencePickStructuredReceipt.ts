@@ -10,7 +10,7 @@ import { prepareRustEvaluation, type PreparedRustEvaluation, type RustEvaluation
 import { equalFinite } from "../geometry/staticSegmentMoveEvidence";
 import type { EvaluationResult } from "../types/geometry";
 import { releasedDraftPublicationsMatch } from "./referencePickMeasurementReceipt";
-import { affectedRuntimeFromSeeds, retainedAffectedRuntimeMatches, ownedRuntimeValueSeeds } from "./referencePickRuntimeRetention";
+import { affectedRuntimeFromSeeds, retainedAffectedRuntimeMatches, ownedRuntimeValueSeeds, generatedOccurrenceTemplateIndex } from "./referencePickRuntimeRetention";
 import { exactRuntimePublicationsMatch } from "./referencePickNumericPublication";
 
 export const isConstructionDraftGraphPick = (compiled: CompiledDslDocument, target: DslReferencePickTarget) => {
@@ -352,7 +352,9 @@ const verifyOccupiedReferenceRuntimeCompletion=async(
   if(!current()||!frameMatches(source,before,!!source.moduleMaterialization))return false;
   const after=await evaluate(final);
   if(!current()||!frameMatches(completed,after,!!completed.moduleMaterialization))return false;
-  const affected=(id:string)=>a.elements.has(id)&&b.elements.has(id);
+  const oldRows=generatedOccurrenceTemplateIndex(source,before),newRows=generatedOccurrenceTemplateIndex(completed,after);
+  if(!oldRows||!newRows)return false;
+  const affected=(id:string)=>{const old=oldRows.get(id)?.templateElementId??id,next=newRows.get(id)?.templateElementId??id;return old===next&&a.elements.has(old)&&b.elements.has(next);};
   const retainPreviews=(old:EvaluationResult["mirrorCopyPreviews"],next:EvaluationResult["mirrorCopyPreviews"])=>{
     if(!old||!next)return old===next;
     return old.size===next.size&&[...old].every(([id,row])=>next.has(id)&&(affected(id)||equalFinite(row,next.get(id))));

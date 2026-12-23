@@ -892,10 +892,10 @@ export const startVscodeReferencePickCanvasSession = ({
     if(!receipt)return {session:null,result:rejected("rejected")};
     const proposals=completedStagePointProposals(compiled,receipt,candidates,candidateEvaluation);
     candidates=candidates.flatMap(candidate=>{
-      const options=candidate.options.filter(option=>proposals.get(referencePickReferenceKey(option.reference))?.candidateId===candidate.elementId);
+      const options=candidate.options.filter(option=>proposals.get(referencePickReferenceKey(option.reference))?.candidateIds.has(candidate.elementId));
       return options.length?[{...candidate,options}]:[];
     });
-    if(!candidates.length || ![...proposals.values()].some(proposal=>proposal.candidateId===receipt.source.pointIds[receipt.slot.ordinal]))
+    if(!candidates.length || ![...proposals.values()].some(proposal=>receipt.source.occurrences.every((row,i)=>proposal.selectedIds[i]===row.pointIds[receipt.slot.ordinal])))
       return {session:null,result:rejected("rejected")};
   }
   const authorizedCandidateReferences = referencePickCandidateReferences(candidates);

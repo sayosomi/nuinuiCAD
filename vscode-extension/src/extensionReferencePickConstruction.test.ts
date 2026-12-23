@@ -26,7 +26,7 @@ import { evaluationPayloadToResult } from "../../src/geometry/evaluationPayload"
 import { projectVscodeMultiDocumentCanvasRuntime } from "../../src/vscode/multiDocumentRuntimeTransport";
 import type { EvaluationPayload } from "../../src/geometry/evaluationPayload";
 
-import { library, setupNative } from "./extensionReferencePickNativeFixture";
+import { documentMeasurementFixture, library, setupNative } from "./extensionReferencePickNativeFixture";
 
 describe("#2570 S2a registered transformCopy slot command (contract fixture)", () => {
   const structuredCases = [
@@ -922,17 +922,6 @@ describe("#2570 S2a registered transformCopy slot command (contract fixture)", (
       });
     });
 
-  const documentMeasurementFixture=(owner:"file"|"example",builtin:string,depth:number,saved:boolean,withModule:boolean)=>{
-    const body=[...Array.from({length:depth},(_,i)=>`group G${i} {`),
-      "point A=coordinate(x:0,y:0)","point B=coordinate(x:12,y:0)","point C=coordinate(x:12,y:5)",
-      "line AB=segment(start:A,end:B)","line BC=segment(start:B,end:C)","line Rail=join(paths:[AB,BC],closed:false)",
-      `const Measure:number=${builtin==="pathDistance"?"pathDistance(path:<?>,point1:<?>,point2:<?>)":builtin+"(<?>,<?>)"}`,
-      "const Twice:number=Measure*2","point Reader=coordinate(x:Twice,y:1)","point Outside=coordinate(x:99,y:99)",
-      ...Array.from({length:depth},()=>"}")];
-    return ["nui 1",...(saved?['import "./lib.nui" as lib']:[]),...(withModule?["module Local() {", "point Outside=coordinate(x:44,y:44)","}"]:[]),
-      ...(owner==="example"?["example {"]:[]),...body,...(withModule?["instance LocalInstance=Local()"]:[]),
-      ...(saved?["instance Saved=lib::Mark()"]:[]),...(owner==="example"?["}"]:[])].join("\n");
-  };
   it.each((["file","example","module"] as const).flatMap(owner=>(owner==="module"?["measurement","valid"]:["measurement","dependent","valid"]).map(mode=>({owner,mode}))))("#2916 registered declared scalar publication $owner $mode",async({owner,mode})=>{
     const source=owner==="module"?sharedMeasurementFixture("direct"):documentMeasurementFixture(owner,"angle",0,true,false).replace("angle(<?>,<?>)","angle(A,C)");
     const old=owner==="module"?"Parts::Rail#end":"A";
@@ -1695,6 +1684,56 @@ describe("#2570 S2a registered transformCopy slot command (contract fixture)", (
         await undo();expect(doc.getText()).toBe(source);
       });
     });
+
+  it.each(["example","module"].flatMap(scope=>["loop","conditional"].flatMap(mode=>[false,true].flatMap(draft=>[false,true].map(saved=>({scope,mode,draft,saved}))))))(
+    "#2916 stable control $scope $mode draft=$draft saved=$saved",async({scope,mode,draft,saved})=>{
+      const old=draft?"<?>":"A";
+      const body=["point A=coordinate(x:0,y:0)","point B=coordinate(x:20,y:0)",
+        ...(mode==="loop"?["for i in range(min:0,max:2,step:1) {",`point Trial=offset(from:${old},dx:i,dy:4)`,"point Keep=coordinate(x:i,y:50)","}"]:
+          ["if (true) {",`point Trial=offset(from:${old},dx:1,dy:4)`,"point Keep=coordinate(x:7,y:50)","} else {","point Other=coordinate(x:9,y:60)","}"])];
+      const source=["nui 1",...(saved?['import "./lib.nui" as lib',"instance Saved=lib::Mark()"]:[]),
+        ...(scope==="module"?["module Inner() {",...body,"point Anchor=coordinate(x:2,y:70)","export { Anchor }","}",
+          "example {","instance Demo=Inner()","instance Sibling=Inner()","}","instance Formal=Inner()"]:["example {",...body,"}"])].join("\n");
+      const from=source.indexOf("from:")+5;
+      await setupNative(source,from,old,async({doc,run,replies,emit,patches,pickListenerCount,waitForPickRetirement,currentDraftAt,currentCompleted,rust,undo})=>{
+        const compiled=draft?(await currentDraftAt(from)).compiled:await currentCompleted(source),lang=await import("@nuinuicad/nui-language");
+        const target=lang.queryDslReferencePickTarget({source:{normalizedSource:source,sourceRevision:compiled.spans.sourceMap.sourceRevision},position:from,semantic:{compiled,sourceRevision:compiled.spans.sourceMap.sourceRevision}});
+        expect(target&&(draft?lang.ordinaryConstructionDraftSource(compiled,target):lang.occupiedConstructionPickSource(compiled,target))).toMatchObject({label:"from"});
+        const idle=pickListenerCount();await run();const request=await vi.waitFor(()=>{const m=replies().findLast(item=>item.type==="referencePickStartRequest");if(!m?.graphSnapshot||m.graphSnapshot.result.status!=="started")throw Error("No scoped stable control Pick");return m;});
+        const result=request.graphSnapshot!.result,selected=result.candidateReferences.find(ref=>ref.base==="B");expect(selected).toBeDefined();
+        const retired=waitForPickRetirement(idle);await emit(result);await emit({...result,status:"confirmed",resultKind:"geometry",references:[selected!]});await retired;
+        const filled=source.slice(0,from)+"B"+source.slice(from+old.length);expect(doc.getText()).toBe(filled);expect(patches).toEqual([{from,to:from+old.length,text:"B"}]);
+        const complete=await currentCompleted(filled),native=evaluationPayloadToResult(await rust.evaluate(complete.document.elements,buildEvaluationOptions({compiledDocument:complete,evaluationLimitIndex:undefined})));
+        expect(native.errors).toEqual([]);
+        const templates=new Set(complete.document.elements.filter(element=>element.name==="Trial").map(element=>element.id));expect(templates.size).toBe(scope==="module"?3:1);
+        const trials=mode==="loop"?native.forGroupGeneratedRows?.filter(row=>templates.has(row.templateElementId)).map(row=>native.computedGeometry.get(row.generatedElementId)):[...native.computedGeometry.values()].filter(row=>templates.has(row.elementId));
+        expect(trials?.map(row=>row?.kind==="point"?row.x:null).sort((a,b)=>Number(a)-Number(b))).toEqual(Array.from({length:scope==="module"?3:1},()=>mode==="loop"?[20,21,22]:[21]).flat().sort((a,b)=>a-b));
+        await undo();expect(doc.getText()).toBe(source);
+      });
+    });
+
+  it.each(["missing released occurrence","forged retained occurrence"] as const)("#2916 stable control draft refuses %s",async mode=>{
+    const source=["nui 1","point A=coordinate(x:0,y:0)","point B=coordinate(x:20,y:0)",
+      "for i in range(min:0,max:2,step:1) {","point Trial=offset(from:<?>,dx:i,dy:4)","point Keep=coordinate(x:i,y:50)","}"].join("\n");
+    const from=source.indexOf("<?>");
+    await setupNative(source,from,"<?>",async({doc,run,replies,emit,patches,pickListenerCount,waitForPickRetirement,rust})=>{
+      const idle=pickListenerCount();await run();const request=await vi.waitFor(()=>{const m=replies().findLast(item=>item.type==="referencePickStartRequest");if(!m?.graphSnapshot||m.graphSnapshot.result.status!=="started")throw Error("No stable draft control Pick");return m;});
+      const result=request.graphSnapshot!.result,selected=result.candidateReferences.find(ref=>ref.base==="B");expect(selected).toBeDefined();
+      const retired=waitForPickRetirement(idle);await emit(result);
+      const original=mocks.evaluateRust;let calls=0;
+      try{mocks.evaluateRust=async input=>{
+        const real=await rust.evaluateInput(input);if(++calls!==2)return real;
+        const template=input.elements.find(element=>element.name===(mode==="missing released occurrence"?"Trial":"Keep"));expect(template).toBeDefined();
+        const row=real.forGroupGeneratedRows?.find(item=>item.templateElementId===template!.id);expect(row).toBeDefined();
+        return mode==="missing released occurrence"?{...real,forGroupGeneratedRows:real.forGroupGeneratedRows?.filter(item=>item!==row)}:
+          {...real,computedGeometry:real.computedGeometry.map(item=>item.elementId===row!.generatedElementId&&item.kind==="point"?{...item,x:item.x+100}:item)};
+      };
+      await emit({...result,status:"confirmed",resultKind:"geometry",references:[selected!]});await retired;
+      expect(calls).toBe(2);
+      }finally{mocks.evaluateRust=original;}
+      expect(patches).toEqual([]);expect(doc.getText()).toBe(source);
+    });
+  });
 
   it.each(["wrong generated row","missing generated row","changed control"] as const)("#2916 stable control refuses %s",async mode=>{
     const source=["nui 1","point A=coordinate(x:0,y:0)","point B=coordinate(x:20,y:0)",

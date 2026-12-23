@@ -9,6 +9,7 @@ import type { EvaluationResult } from "../types/geometry";
 import { referencePickAuthoredText, referencePickReferenceKey } from "./referencePickProtocol";
 
 type StageSource = NonNullable<ReturnType<typeof completedStagePointSlotForTarget>>;
+const stageOwnerIds=(proof:StageSource)=>[...new Set(proof.source.occurrences.flatMap(row=>row.plan.ownerIds))];
 
 export const prepareCompletedStagePublicationProof=async(
   compiled:LastGoodDslDocument,target:DslReferencePickTarget,evaluation:EvaluationResult,
@@ -16,7 +17,7 @@ export const prepareCompletedStagePublicationProof=async(
 )=>{
   const proof=completedStagePointSlotForTarget(compiled,target);
   if(!proof)return null;
-  return prepareNumericRuntimePublicationProof(compiled,evaluation,proof.source.plan.ownerIds,evaluate,isCurrent);
+  return prepareNumericRuntimePublicationProof(compiled,evaluation,stageOwnerIds(proof),evaluate,isCurrent);
 };
 
 export const completedStagePointReceiptFor = (
@@ -25,12 +26,11 @@ export const completedStagePointReceiptFor = (
 ): StageSource | null => {
   const proof = completedStagePointSlotForTarget(compiled, target);
   if (!proof || !prepared.rustEligible ||
-      !(publicationProof?numericRuntimePublicationProofMatches(publicationProof,compiled,evaluation,proof.source.plan.ownerIds):
+      !(publicationProof?numericRuntimePublicationProofMatches(publicationProof,compiled,evaluation,stageOwnerIds(proof)):
         exactNumericRuntimePublicationsMatch(compiled,evaluation))) return null;
   const payload = prepared.input.transformationRecipes;
-  if (!payload || Array.isArray(payload) || !("recipes" in payload) ||
-      !equalFinite(payload.recipes[proof.source.plan.recipeIndex], proof.source.recipe) ||
-      !equalFinite(payload.dependencyPlans[proof.source.plan.recipeIndex], proof.source.plan)) return null;
+  if(!payload||Array.isArray(payload)||!("recipes" in payload)||proof.source.occurrences.some(({recipe,plan})=>
+    !equalFinite(payload.recipes[plan.recipeIndex],recipe)||!equalFinite(payload.dependencyPlans[plan.recipeIndex],plan)))return null;
   const publicationFor=(dependency: {ownerId:string;stagePath:readonly string[];occurrenceIndex?:string})=>{
     if(dependency.occurrenceIndex!==undefined)return undefined;
     const path=dependency.stagePath;
@@ -38,32 +38,44 @@ export const completedStagePointReceiptFor = (
       path.length===1&&path[0]==="final"?evaluation.computedGeometry.get(dependency.ownerId):
       evaluation.transformationStageGeometry?.get(transformationStageKey(dependency.ownerId,undefined,path));
   };
-  const plan=proof.source.plan;
-  if(plan.prerequisites.some(dependency=>publicationFor(dependency)?.kind!=="line") ||
-     plan.outputStages.some(dependency=>publicationFor(dependency)?.kind!=="line") ||
-     plan.argumentDependencies.some(dependency=>publicationFor(dependency)?.kind!=="point"))return null;
+  if(proof.source.occurrences.some(({plan})=>plan.prerequisites.some(dependency=>publicationFor(dependency)?.kind!=="line")||
+    plan.outputStages.some(dependency=>publicationFor(dependency)?.kind!=="line")||
+    plan.argumentDependencies.some(dependency=>publicationFor(dependency)?.kind!=="point")))return null;
   return proof;
 };
 
 export const completedStagePointProposals = (
   compiled: LastGoodDslDocument, receipt: StageSource, candidates: readonly ReferencePickCandidate[], evaluation: EvaluationResult
 ) => {
-  const result = new Map<string, { replacement: string; candidateId: string }>();
-  for (const candidate of candidates) for (const option of candidate.options) {
-    const ref = option.reference;
-    if (option.kind !== "point" || ref.pointKey !== undefined || ref.occurrenceIndex !== undefined || ref.authoredMember) continue;
-    const replacement = referencePickAuthoredText(ref);
-    if (completedStagePointIdForReference(compiled, receipt.source.recipe.sourceStatementIndex, replacement,receipt.source.occurrence) !== candidate.elementId) continue;
-    if (receipt.source.recipe.operation.kind === "mirrorMove") {
-      const other = evaluation.computedGeometry.get(receipt.source.pointIds[1 - receipt.slot.ordinal]!);
-      const point = evaluation.computedGeometry.get(candidate.elementId);
-      if (other?.kind !== "point" || point?.kind !== "point" || other.x === point.x && other.y === point.y) continue;
-    }
-    const key = referencePickReferenceKey(ref);
-    const prior = result.get(key);
-    if (prior && prior.candidateId !== candidate.elementId) return new Map();
-    result.set(key, { replacement, candidateId: candidate.elementId });
+  const result=new Map<string,{replacement:string;selectedIds:readonly string[];candidateIds:Set<string>}>();
+  for(const candidate of candidates)for(const option of candidate.options){
+    const ref=option.reference;
+    if(option.kind!=="point"||ref.pointKey!==undefined||ref.occurrenceIndex!==undefined||ref.authoredMember)continue;
+    const replacement=referencePickAuthoredText(ref),key=referencePickReferenceKey(ref);
+    if(result.has(key))continue;
+    const selectedIds=receipt.source.occurrences.map(({occurrence,recipe,pointIds})=>{
+      const id=completedStagePointIdForReference(compiled,recipe.sourceStatementIndex,replacement,occurrence);
+      const point=id&&evaluation.computedGeometry.get(id);
+      if(!id||!point||point.kind!=="point")return null;
+      if(recipe.operation.kind==="mirrorMove"){
+        const other=evaluation.computedGeometry.get(pointIds[1-receipt.slot.ordinal]!);
+        if(other?.kind!=="point"||other.x===point.x&&other.y===point.y)return null;
+      }
+      return id;
+    });
+    if(selectedIds.some(id=>!id)||new Set(selectedIds).size!==selectedIds.length)continue;
+    const candidateIds=new Set<string>();
+    let complete=true;
+    receipt.source.occurrences.forEach(({occurrence},index)=>{
+      if(!occurrence.pickVisible)return;
+      const id=selectedIds[index]!;
+      if(!evaluation.effectiveVisibleElementIds?.has(id)||!evaluation.effectiveEnabledElementIds?.has(id)||
+        !candidates.some(row=>row.elementId===id&&row.options.some(item=>referencePickReferenceKey(item.reference)===key))){complete=false;return;}
+      candidateIds.add(id);
+    });
+    if(complete&&candidateIds.size)result.set(key,{replacement,selectedIds:selectedIds.map(id=>id!),candidateIds});
   }
+
   return result;
 };
 
@@ -89,14 +101,18 @@ export const completedStagePointReplacementMatches = (
   before: StageSource, after: StageSource,
   beforeCompiled:LastGoodDslDocument, beforePrepared: PreparedRustEvaluation,beforeEvaluation:EvaluationResult,
   afterCompiled:LastGoodDslDocument,afterPrepared: PreparedRustEvaluation,afterEvaluation:EvaluationResult,
-  selectedId: string
+  selectedIds: readonly string[]
 ) => {
   const {source: a, slot: old} = before;
   const {source: b, slot: next} = after;
-  if (a.statementId !== b.statementId || !equalFinite(a.occurrence,b.occurrence) || old.ordinal !== next.ordinal || old.parameterKey !== next.parameterKey ||
-      a.pointIds.length !== b.pointIds.length ||
-      b.pointIds.some((id, ordinal) => id !== (ordinal === old.ordinal ? selectedId : a.pointIds[ordinal])) ||
-      !equalFinite(beforePrepared.input.elements, afterPrepared.input.elements)) return false;
+  if(a.statementId!==b.statementId||old.ordinal!==next.ordinal||old.parameterKey!==next.parameterKey||
+    a.occurrences.length!==b.occurrences.length||selectedIds.length!==a.occurrences.length||
+    !equalFinite(beforePrepared.input.elements,afterPrepared.input.elements)||
+    a.occurrences.some((row,i)=>{
+      const rebuilt=b.occurrences[i];
+      return !rebuilt||!equalFinite(row.occurrence,rebuilt.occurrence)||row.pointIds.length!==rebuilt.pointIds.length||
+        rebuilt.pointIds.some((id,ordinal)=>id!==(ordinal===old.ordinal?selectedIds[i]:row.pointIds[ordinal]));
+    }))return false;
   const oldOwners=stageRuntimeOwnerCensus(beforeCompiled,beforePrepared),newOwners=stageRuntimeOwnerCensus(afterCompiled,afterPrepared);
   if(!oldOwners||!newOwners||!equalFinite(oldOwners,newOwners))return false;
   const beforePayload = beforePrepared.input.transformationRecipes;
@@ -106,16 +122,18 @@ export const completedStagePointReplacementMatches = (
   // The schema's canonical parameter key is the lowered operation key. Only
   // that argument may differ, never the target, sibling, scale/angle, earlier
   // or later recipe, predecessor or outputs.
-  const op = a.recipe.operation;
-  const newOp = b.recipe.operation;
-  const expectedOperation = { ...op, [old.parameterKey]: newOp[old.parameterKey as keyof typeof newOp] };
-  const expectedRecipes = beforePayload.recipes.map(recipe => recipe.id === a.recipe.id
-    ? { ...recipe, operation: expectedOperation } : recipe);
-  const expectedPlans = beforePayload.dependencyPlans.map(plan => plan.recipeId === a.recipe.id
-    ? { ...plan, argumentDependencies: b.plan.argumentDependencies } : plan);
+  const changed=new Map(a.occurrences.map((row,i)=>[row.recipe.id,b.occurrences[i]!]));
+  const expectedRecipes=beforePayload.recipes.map(recipe=>{
+    const next=changed.get(recipe.id);
+    return next?{...recipe,operation:{...recipe.operation,[old.parameterKey]:next.recipe.operation[old.parameterKey as keyof typeof next.recipe.operation]}}:recipe;
+  });
+  const expectedPlans=beforePayload.dependencyPlans.map(plan=>{
+    const next=changed.get(plan.recipeId);
+    return next?{...plan,argumentDependencies:next.plan.argumentDependencies}:plan;
+  });
   return equalFinite(expectedRecipes, afterPayload.recipes) &&
     equalFinite(expectedPlans, afterPayload.dependencyPlans) &&
     equalFinite(beforePayload.numericBindings, afterPayload.numericBindings) &&
     retainedAffectedRuntimeMatches(beforeCompiled,beforePrepared,beforeEvaluation,afterCompiled,afterPrepared,afterEvaluation,
-      affectedRuntimeFromSeeds(beforeCompiled,{elements:a.plan.ownerIds}),affectedRuntimeFromSeeds(afterCompiled,{elements:b.plan.ownerIds}),equalFinite);
+      affectedRuntimeFromSeeds(beforeCompiled,{elements:stageOwnerIds(before)}),affectedRuntimeFromSeeds(afterCompiled,{elements:stageOwnerIds(after)}),equalFinite);
 };

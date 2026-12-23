@@ -601,7 +601,7 @@ const resolveLegacyGraphUnassignedReferences = (
           ? resolveExampleSegmentEnd(authored, context, index, statement)
           : resolveExampleModuleUnassignedReferences(authored, context, index)
       : [];
-  const owner = slots.length ? authoredReferenceSlotOwnerFor(authored.statements, statement) : null;
+  const owner = slots.length ? authoredReferenceSlotOwnerFor(authored.statements, statement,true) : null;
   const coordinateDistance = slots[0]?.structuredSlot?.field === "coordinateDistance";
   const root = context.documentFor(context.rootDocumentId);
   let coordinateDistanceFixedPointId: string | undefined;
@@ -654,13 +654,14 @@ const resolveLegacyGraphUnassignedReferences = (
     const supported = constructionSlots || statement.kind === "extract" && statement.declaration === "transformCopy" &&
         slot.label === "parts" && slot.structuredSlot?.field === "source";
     if ((!supported && !coordinateReceiver && !coordinateAngle && !coordinateDistance) || root.statements[index] !== statement) return [];
-    let parent = statement.enclosing;
-    let groups = 0;
-    while (parent?.branch === "then" && parent.statementIndex !== owner.exampleIndex) {
-      const group = authored.statements[parent.statementIndex];
-      if (group?.kind !== "group" || root.statements[parent.statementIndex] !== group ||
-          !root.statementIdByStatementIndex.has(parent.statementIndex) || ++groups > 2) return [];
-      parent = group.enclosing;
+    let parent=statement.enclosing,groups=0;
+    while(parent&&parent.statementIndex!==owner.exampleIndex){
+      const ancestor=authored.statements[parent.statementIndex];
+      if(root.statements[parent.statementIndex]!==ancestor||!root.statementIdByStatementIndex.has(parent.statementIndex))return [];
+      const ordinaryGroup=ancestor?.kind==="group"&&parent.branch==="then";
+      const stableControl=constructionSlots&&ancestor?.kind==="element"&&(ancestor.type==="conditionalGroup"||ancestor.type==="forGroup"&&parent.branch==="then");
+      if(!ordinaryGroup&&!stableControl||!constructionSlots&&++groups>2)return [];
+      parent=ancestor.enclosing;
     }
     if (parent?.branch !== "then" || parent.statementIndex !== owner.exampleIndex) return [];
   }
