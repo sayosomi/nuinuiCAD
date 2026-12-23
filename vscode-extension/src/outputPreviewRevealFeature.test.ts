@@ -383,7 +383,7 @@ describe("VS Code Output Preview Reveal lifecycle", () => {
     const uri = "file:///tmp/reveal.nui";
     const graphSource = [
       "nui 1", 'import "./probe.nui" as probe',
-      "group G {",
+      "namespace G {",
       "  instance inserted = probe::Panel()",
       "  line L = segment(start: (0, 0), end: (10, 0))",
       "  line M = segment(start: (0, 20), end: (10, 20))",

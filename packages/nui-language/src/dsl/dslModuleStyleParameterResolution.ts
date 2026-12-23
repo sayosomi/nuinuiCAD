@@ -123,7 +123,7 @@ export const resolveRecordStylePaint = (
   const validUse = expected ? staticModuleCallScope(namespace, useIndex) : ordinaryRecordPaintScope(namespace, useIndex);
   if (!validUse || !ordinaryRecordPaintScope(namespace, receiver.statementIndex) ||
       lookup.segments.length !== reference.receiver.path.segments.length ||
-      lookup.segments.slice(0, -1).some(segment => segment.kind !== "group") ||
+      lookup.segments.slice(0, -1).some(segment => segment.kind !== "namespace") ||
       receiver.statement.kind !== "typedDeclaration" || receiver.statement.bindingKind !== "const" ||
       receiver.statement.valueType?.kind !== "record") return fail("style-const-unresolved");
   const records = namespace.recordSemanticAnalysis;

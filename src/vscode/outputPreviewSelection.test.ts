@@ -8,7 +8,7 @@ import { outputPreviewManualE2eSource } from "./outputPreviewManualFixture";
 
 const source = [
   "nui 1",
-  "group G {",
+  "namespace G {",
   "  line AB = segment(start: (0, 0), end: (10, 0))",
   "}",
   "layout L {",
@@ -20,7 +20,7 @@ const source = [
 
 const multilineOutputSource = [
   "nui 1",
-  "group G {",
+  "namespace G {",
   "  line AB = segment(start: (0, 0), end: (10, 0))",
   "}",
   "layout L {",

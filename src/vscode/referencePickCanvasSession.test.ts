@@ -269,10 +269,10 @@ const withCanvasStatementIds = (
 describe("VS Code Canvas reference pick session bridge", () => {
   it("starts target-bound picks for qualified local aliases with the candidate's initial selection", () => {
     const source = `nui 1
-group Outer {
+namespace Outer {
   point Anchor = coordinate(x: 0, y: 0)
   point Other = coordinate(x: 10, y: 0)
-  group Inner {
+  namespace Inner {
     line Qualified = segment(start: Outer::Anchor, end: Outer::Other)
     line Short = segment(start: Anchor, end: Other)
   }
@@ -408,8 +408,8 @@ line RootQualified = segment(start: Outer::Anchor, end: Outer::Other)
 import "./library.nui" as lib
 instance First = lib::Maker()
 instance Second = lib::Maker()
-group Outer {
-  group Inner {
+namespace Outer {
+  namespace Inner {
     line Qualified = segment(start: ::First.P, end: (20, 0))
     line Short = segment(start: First.P, end: (30, 0))
     line Distinct = segment(start: ::Second.P, end: (40, 0))
@@ -580,9 +580,9 @@ export module Maker() {
 
   it("keeps target-bound seeds distinct under lexical shadowing", () => {
     const source = `nui 1
-group Outer {
+namespace Outer {
   point Other = coordinate(x: 0, y: 0)
-  group Inner {
+  namespace Inner {
     point Other = coordinate(x: 10, y: 0)
     line OuterSlot = segment(start: Outer::Other, end: (30, 0))
     line QualifiedInnerSlot = segment(start: Outer::Inner::Other, end: (40, 0))
@@ -641,9 +641,9 @@ group Outer {
 
   it("removes, reselects, and confirms canonicalized multiple Source references in the exact slot", () => {
     const source = `nui 1
-group Outer {
+namespace Outer {
   line Seam = segment(start: (0, 0), end: (10, 0))
-  group Inner {
+  namespace Inner {
     line Other = segment(start: (0, 10), end: (10, 10))
     line Use = offset(sources: [Outer::Seam, Outer::Inner::Other], distance: 1, side: @left, closed: false, suppressTrimWarnings: false)
   }
@@ -1107,7 +1107,7 @@ reverse L()`;
   it("preserves the inserted target's lexical scope at a Canvas index occupied by the closing brace", () => {
     const canvasSource = [
       "nui 1",
-      "group G {",
+      "namespace G {",
       "  line A = segment(start: (0, 0), end: (10, 0))",
       "}",
       "line B = segment(start: (10, 0), end: (20, 0))"
@@ -1717,7 +1717,7 @@ reverse L()`;
 
 it("starts target-bound Pick from a nested group right bound and commits only that Source slot", () => {
   const sourceText = `nui 1
-group Lines {
+namespace Lines {
   line Base = segment(start: (0, 0), end: (200, 0))
   point Cut40 = coordinate(x: 40, y: 0)
   point Cut100 = coordinate(x: 100, y: 0)
@@ -1736,13 +1736,13 @@ group Lines {
     2
   }
 }
-group Curves {
+namespace Curves {
   line Sleeve = segment(start: (0, 20), end: (200, 20))
-  group Details {
+  namespace Details {
     point Notch = coordinate(x: 20, y: 20)
   }
 }
-group Labels {
+namespace Labels {
   point LabelAnchor = coordinate(x: 10, y: -10)
 }`;
   const currentCompiled = compileStaged(sourceText, HOST_REVISION, "nested-extract");
@@ -1923,8 +1923,8 @@ describe("#1772 exact ordinary point identity under a shadow", () => {
   const fixture = (operation: "segment" | "transformCopy", shadow = true) => {
     const fragment = operation === "segment" ? "start: A" : "startPoint: A";
     const text = `nui 1
-group Ear {
-  group Detail {
+namespace Ear {
+  namespace Detail {
     point Mark = coordinate(x: 12, y: 4)
   }
   point Notch = coordinate(x: 10, y: 0)
@@ -1932,7 +1932,7 @@ group Ear {
 point A = coordinate(x: 0, y: 20)
 point B = coordinate(x: 30, y: 20)
 line Base = segment(start: (0, 20), end: (30, 20))
-group Face {
+namespace Face {
   point Notch = coordinate(x: 8, y: 20)
   ${operation === "segment"
     ? `line ${shadow ? "Ear" : "EarCopy"} = segment(start: A, end: B)`

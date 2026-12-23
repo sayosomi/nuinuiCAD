@@ -771,7 +771,7 @@ describe("#1940 S2a authored statement-if result", () => {
 it("#1940 uses the existing condition trace for an ordinary Group and a resolved geometry operand", async () => {
   const line = "  if (yes and (AB#length == 5)) {";
   const source = ["nui 1", "point A = coordinate(x: 0, y: 0)", "point B = coordinate(x: 3, y: 4)",
-    "line AB = segment(start: A, end: B)", "const yes: boolean = true", "group Pattern {",
+    "line AB = segment(start: A, end: B)", "const yes: boolean = true", "namespace Pattern {",
     line, "  }", "}"].join("\n");
   const { fixture, run, pickers, request } = setup(source, "en", true);
   fixture.editor.selection.active = { line: 6, character: line.indexOf("==") };
@@ -1345,7 +1345,7 @@ it.each([["en", "Coordinates"], ["ja", "座標"]] as const)(
 it("#2200 reads only the exact authored segment point operand through the registered command", async () => {
   const lines = ["nui 1", "point P = coordinate(x: 4, y: 6)", "point Twin = coordinate(x: 4, y: 6)",
     "line RootUse = segment(start: P, end: (0, 0))", "line TwinUse = segment(start: (0, 0), end: Twin)",
-    "group G {", "  point P = coordinate(x: 8, y: 9)", "  line InnerUse = segment(start: (0, 0), end: P)", "}"];
+    "namespace G {", "  point P = coordinate(x: 8, y: 9)", "  line InnerUse = segment(start: (0, 0), end: P)", "}"];
   const binary = inject("rustStdioParityBinaryPath" as never) as unknown;
   if (typeof binary !== "string" || !isAbsolute(binary)) throw new Error("missing immutable Rust binary");
   const rust = createRustStdioParityClient(process.cwd(), { prebuiltBinaryPath: binary });
@@ -1378,9 +1378,9 @@ it("#2200 reads only the exact authored segment point operand through the regist
 
 it("#2200 S2 reads a whole qualified Group point reference through the registered command", async () => {
   const lines = ["nui 1", "point P = coordinate(x: 30, y: 40)",
-    "group G {", "  point P = coordinate(x: 4, y: 6)", "}",
+    "namespace G {", "  point P = coordinate(x: 4, y: 6)", "}",
     "line RootUse = segment(start: G::P, end: (0, 0))",
-    "group Area {", "  group G {", "    point P = coordinate(x: 8, y: 9)", "  }",
+    "namespace Area {", "  namespace G {", "    point P = coordinate(x: 8, y: 9)", "  }",
     "  line InnerUse = segment(start: (0, 0), end: G::P)", "}"];
   const binary = inject("rustStdioParityBinaryPath" as never) as unknown;
   if (typeof binary !== "string" || !isAbsolute(binary)) throw new Error("missing immutable Rust binary");
@@ -1585,8 +1585,8 @@ it.each([
 });
 
 it("#2200 S8 resolves deep and explicit-root names in the registered Rust command", async () => {
-  const lines = ["nui 1", "group Outer {", "  group 中 {", "    point 𐐀P = coordinate(x: 4, y: 6)", "  }", "}",
-    "line Root = segment(start: Outer::中::𐐀P, end: (0, 0))", "group Room {", "  group Outer {", "    group 中 {",
+  const lines = ["nui 1", "namespace Outer {", "  namespace 中 {", "    point 𐐀P = coordinate(x: 4, y: 6)", "  }", "}",
+    "line Root = segment(start: Outer::中::𐐀P, end: (0, 0))", "namespace Room {", "  namespace Outer {", "    namespace 中 {",
     "      point 𐐀P = coordinate(x: 8, y: 9)", "    }", "  }",
     "  line Local = segment(start: Outer::中::𐐀P, end: (0, 0))",
     "  line Absolute = segment(start: (0, 0), end: ::Outer::中::𐐀P)", "}"];
@@ -1672,10 +1672,10 @@ it.each([
   [16, "::G::Edge", ["100 mm", "(0, 6)", "(100, 6)"]], [16, "::V", ["65 mm", "(70, -10)", "(70, 55)"]]
 ] as const)("#2200 S11 keeps the entire nested and root-qualified ordinary operand (%s, %s)",
   async (line, name, labels) => {
-    const lines = ["nui 1", "group G {", "  point P = coordinate(x: 4, y: 6)",
+    const lines = ["nui 1", "namespace G {", "  point P = coordinate(x: 4, y: 6)",
       "  line Edge = segment(start: (0, 6), end: (100, 6))", "}",
       "point R = coordinate(x: 3, y: 2)", "line V = segment(start: (70, -10), end: (70, 55))",
-      "group Room {", "  group G {", "    point P = coordinate(x: 8, y: 9)",
+      "namespace Room {", "  namespace G {", "    point P = coordinate(x: 8, y: 9)",
       "    line Edge = segment(start: (0, 9), end: (100, 9))", "  }", "  line Polar = polar(start: G::P, angle: 0, length: 10)",
       "  arc Arc = arc(center: ::G::P, radius: 10, start: 0, end: 90)", "  line Root = segment(start: ::R, end: (0, 0))",
       "  point Local = intersection(line1: G::Edge, line2: ::V)", "  point Absolute = intersection(line1: ::G::Edge, line2: ::V)",
@@ -2175,7 +2175,7 @@ it("#2188 shows and copies the canonical ordinary line length through the regist
 
 it.each(["en", "ja"] as const)("#2188 shows every concrete kind and copies only the active raw row (%s)", async language => {
   const source = [
-    "nui 1", "group G {",
+    "nui 1", "namespace G {",
     "  line Edge = segment(start: (0, 0), end: (10, 0))",
     "  arc Round = arc(center: (0, 0), radius: 10, start: 0, end: 90, direction: @counterclockwise)",
     "  curve Curve = bezier(start: (0,0), end: (10,0), startAngle: 0, startLength: 3, endAngle: 0, endLength: 3)",
@@ -2360,7 +2360,7 @@ it("#2199 refuses unsupported, imported, failed and stale point results without 
 });
 
 it.each(["en", "ja"] as const)("#2199 shows materialized line/path result rows and copies raw values (%s)", async language => {
-  const prefix = ["nui 1", "group G {",
+  const prefix = ["nui 1", "namespace G {",
     "  line Edge = segment(start: (0,0), end: (10,0))",
     "  const Round: path = arc(center: (0,0), radius: 10, start: 0, end: 90, direction: @counterclockwise)",
     "  curve Curve = bezier(start: (0,0), end: (10,0), startAngle: 0, startLength: 3, endAngle: 0, endLength: 3)",
@@ -3281,7 +3281,7 @@ it.each(["en", "ja"] as const)("#2367 S2 reads construction and source geometry 
     "path Route = from(source: P)", "move Route(from: (0, 0), to: (40, 50))",
     "arc SeedArc = arc(center: (0, 0), radius: 10, start: 0, end: 90, direction: @counterclockwise)",
     "path ArcPath = from(source: SeedArc)", "line Disabled = from(source: Edge, enabled: false)",
-    "group Other {", "  line Outside = from(source: Edge)", "}"
+    "namespace Other {", "  line Outside = from(source: Edge)", "}"
   ];
   const { fixture, request, run, pickers, rust } = setup(lines.join("\r\n"), language, true);
   const ja = language === "ja";
@@ -3360,7 +3360,7 @@ it.each(["en", "ja"] as const)("#2367 S3 displays each supported same-Group dire
     ["Joined", "Path length", "パスの長さ", ["20", "(0, 0)", "(10, 10)", "false", "0", "270"]],
     ["Poly", "Path length", "パスの長さ", ["7", "(0, 0)", "(4, 3)", "false", "0", "270"]]
   ] as const;
-  const prefix = ["nui 1", "line Outer = segment(start: (20,0), end: (30,0))", "group G {",
+  const prefix = ["nui 1", "line Outer = segment(start: (20,0), end: (30,0))", "namespace G {",
     "  line Edge = segment(start: (0,0), end: (10,0))",
     "  const Round: path = arc(center: (0,0), radius: 10, start: 0, end: 90, direction: @counterclockwise)",
     "  curve Curve = bezier(start: (0,0), end: (10,0), startAngle: 0, startLength: 3, endAngle: 0, endLength: 3)",
@@ -3416,7 +3416,7 @@ it.each([
     `path Read = from(source: ${name})`,
     "move BaseOnly(from: (0,0), to: (50,60))"
   ];
-  const lines = ["nui 1", ...(grouped ? ["group G {", ...declarations.map(row => "  " + row), "}"] : declarations)];
+  const lines = ["nui 1", ...(grouped ? ["namespace G {", ...declarations.map(row => "  " + row), "}"] : declarations)];
   const { fixture, run, request, pickers } = setup(lines.join("\r\n"), "en", true);
   const line = lines.findIndex(row => row.includes("path Read ="));
   const values = {
@@ -3451,7 +3451,7 @@ it.each(["en", "ja"] as const)("#2367 S4 publishes every direct construction thr
       ["10", "(0, -2)", "(10, -2)", "false", "0", "180"], "path"],
     ["join", "line J = join(paths: [L, N], closed: false)", ["20", "(0, 0)", "(10, 10)", "false", "0", "270"], "path"]
   ] as const;
-  const lines = ["nui 1", "group G {", "  line N = segment(start: (10,0), end: (10,10))",
+  const lines = ["nui 1", "namespace G {", "  line N = segment(start: (10,0), end: (10,10))",
     ...cases.map(([, text]) => "  " + text), "  move L(from: (0,0), to: (20,30))", "}"];
   const { fixture, run, request, pickers } = setup(lines.join("\r\n"), language, true);
   const ja = language === "ja";
@@ -3524,7 +3524,7 @@ it.each([["en", false], ["ja", false], ["en", true], ["ja", true]] as const)(
     const body = ["point A = coordinate(x: 0, y: 0)", "point B = coordinate(x: 10, y: 0)",
       "line H = segment(start: A, end: B)", "line V = segment(start: (4,-5), end: (4,5))",
       ...cases.map(row => row[1]), "point Bad = intersection(line1: H, line2: H)"];
-    const lines = ["nui 1", ...(grouped ? ["group 前 {", ...body.map(row => "  " + row), "}"] : body), "// offset("];
+    const lines = ["nui 1", ...(grouped ? ["namespace 前 {", ...body.map(row => "  " + row), "}"] : body), "// offset("];
     const { fixture, run, request, pickers } = setup(lines.join("\r\n"), language, true);
     const binary = inject("rustStdioParityBinaryPath" as never) as unknown;
     if (typeof binary !== "string" || !isAbsolute(binary)) throw new Error("missing immutable Rust binary");
@@ -4047,11 +4047,11 @@ it.each([
     "    const selected: number = if (k) { 1 } else { 0 }",
     "    point P = coordinate(x: selected, y: i)", "  }", "}"]],
   ["combined nested collection and Group/if", ["nui 1", "const entries: number[] = [2, 3]",
-    "for i in range(min: 0, max: 1, step: 1) {", "  for k in entries {", "    group W {", "      if (k > 2) {",
+    "for i in range(min: 0, max: 1, step: 1) {", "  for k in entries {", "    namespace W {", "      if (k > 2) {",
     "        const selected: number = i + k + 12", "        point P = coordinate(x: selected, y: 0)",
     "      }", "    }", "  }", "}"]],
   ["multiple Group wrappers", ["nui 1", "for i in range(min: 0, max: 1, step: 1) {",
-    "  group Outer {", "    group Inner {", "      if (i > 0) {",
+    "  namespace Outer {", "    namespace Inner {", "      if (i > 0) {",
     "        const selected: number = i + 12", "        point P = coordinate(x: selected, y: 0)", "      }", "    }", "  }", "}"]],
   ["multiple generated root parents", ["nui 1", "module Mark() {", "  for i in range(min: 0, max: 1, step: 1) {",
     "    const selected: number = i + 12", "    point P = coordinate(x: selected, y: 0)", "  }", "}",
@@ -4173,7 +4173,7 @@ it.each(["name", "expression"] as const)("#2468 C3b shows the reached Group/if %
   try {
     const declaration = "      const selected: number = i + 12";
     const { fixture, run, request, pickers } = setup([
-      "nui 1", "for i in range(min: 0, max: 1, step: 1) {", "  group W {",
+      "nui 1", "for i in range(min: 0, max: 1, step: 1) {", "  namespace W {",
       "    if (i > 0) {", declaration, "      point P = coordinate(x: selected, y: 0)", "    }", "  }", "}",
     ].join("\n"), "en", true, true, true);
     request.mockImplementation(input => rust.evaluateInput(input));
@@ -5018,7 +5018,7 @@ describe("#2159 S3a direct ordered declaration names for generated or finalized 
   });
 
   it("does not offer the new lane in a Group-wrapped declaration", async () => {
-    const lines = [...generated, "for j in range(min: 0, max: 1, step: 1) {", "  group Body {",
+    const lines = [...generated, "for j in range(min: 0, max: 1, step: 1) {", "  namespace Body {",
       "    const selected: number = H[j]#length", "    point Checked = coordinate(x: selected, y: j)", "  }", "}"];
     const { fixture, run, request, pickers } = setup(lines.join("\n"), "en", true, true, true);
     fixture.editor.selection.active = { line: generated.length + 2, character: 12 };

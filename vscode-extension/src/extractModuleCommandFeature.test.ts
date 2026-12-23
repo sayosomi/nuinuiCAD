@@ -77,7 +77,7 @@ const source = [
 const moduleSource = [
   "nui 1",
   "module Stamp() {",
-  "  group Body {",
+  "  namespace Body {",
   "    point Anchor = coordinate(x: 0, y: 0)",
   "  }",
   "}",

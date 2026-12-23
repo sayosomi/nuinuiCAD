@@ -82,7 +82,7 @@ describe("VS Code structural folding provider", () => {
   it("synchronizes unsaved text and converts syntax lines from 1-based to 0-based", () => {
     const oldSource = "nui 1\n";
     const source = [
-      "group A {",
+      "namespace A {",
       "  point P = coordinate(x: 0, y: 0)",
       "}"
     ].join("\n");
@@ -122,7 +122,7 @@ describe("VS Code structural folding provider", () => {
 
   it("returns safe ranges from a fatal current source without using last-good text", () => {
     const source = [
-      "group A {",
+      "namespace A {",
       "  point P = coordinate(x: 0, y: 0)",
       "}",
       "point Broken = coordinate(x: )"

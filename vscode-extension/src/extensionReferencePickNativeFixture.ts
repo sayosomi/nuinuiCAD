@@ -243,7 +243,7 @@ export const setupNative = async <R>(raw: string, key: string | number, value: s
 
 
 export const documentMeasurementFixture=(owner:"file"|"example",builtin:string,depth:number,saved:boolean,withModule:boolean)=>{
-    const body=[...Array.from({length:depth},(_,i)=>`group G${i} {`),
+    const body=[...Array.from({length:depth},(_,i)=>`namespace G${i} {`),
       "point A=coordinate(x:0,y:0)","point B=coordinate(x:12,y:0)","point C=coordinate(x:12,y:5)",
       "line AB=segment(start:A,end:B)","line BC=segment(start:B,end:C)","line Rail=join(paths:[AB,BC],closed:false)",
       `const Measure:number=${builtin==="pathDistance"?"pathDistance(path:<?>,point1:<?>,point2:<?>)":builtin==="tangentAngle"?"tangentAngle(path:<?>,point:<?>)":builtin+"(<?>,<?>)"}`,

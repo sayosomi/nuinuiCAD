@@ -1809,7 +1809,7 @@ describe("VSCodeDrawingCanvas transient invalid-source selection presentation", 
     const requestId = 83;
     const source = [
       "nui 1", ...(imported ? ['import "./parts.nui" as parts'] : []), "point Subject = coordinate(x: 3, y: 4)",
-      "module Face() {", "  group box {", "    point Subject = coordinate(x: 3, y: 4)", "  }",
+      "module Face() {", "  namespace box {", "    point Subject = coordinate(x: 3, y: 4)", "  }",
       ...(pub ? ["  export { Public: box::Subject }"] : []),
       "}", "example {", "  instance Preview = Face()", ...(imported ? ["  instance Other = parts::External()"] : []), "}", ""
     ].join("\n");

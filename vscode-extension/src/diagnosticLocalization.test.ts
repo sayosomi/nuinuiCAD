@@ -54,7 +54,7 @@ it("#2320 tells the author how to spell a proven geometry endpoint (UX03)", () =
 describe("#2320 reference separator guidance", () => {
   const basis = [
     "nui 1", "line Edge = segment(start: (0, 0), end: (30, 0))",
-    "group Front {", "  line seam = segment(start: (0, 0), end: (15, 0))", "}",
+    "namespace Front {", "  line seam = segment(start: (0, 0), end: (15, 0))", "}",
     "module Ear() {", "  point Core = coordinate(x: 9, y: 3)",
     "  point Private = coordinate(x: 3, y: 4)", "  export { center: Core }", "}",
     "instance ear = Ear()", "extract Cut(source: Edge, parts: [Part: start..end])",
@@ -139,7 +139,7 @@ describe("#2320 reference separator guidance", () => {
 
   it("does not borrow an endpoint or a length from a same-named receiver in another scope", () => {
     const lines = [
-      "nui 1", "line Edge = segment(start: (0, 0), end: (30, 0))", "group Scope {",
+      "nui 1", "line Edge = segment(start: (0, 0), end: (30, 0))", "namespace Scope {",
       "  point Edge = coordinate(x: 4, y: 1)",
       "  point Local = from(source: Edge.end)",
       "  const length: number = Edge.length",
@@ -1196,7 +1196,7 @@ describe("diagnostic presentation localization", () => {
     },
     {
       family: "statement top level",
-      source: "nui 1\ngroup G {\n  layout L {\n  }\n}\n",
+      source: "nui 1\nnamespace G {\n  layout L {\n  }\n}\n",
       code: "statement-top-level-only",
       parameters: { keyword: "layout" },
       english: "layout statements are allowed only at the document top level.",
@@ -1246,7 +1246,7 @@ describe("diagnostic presentation localization", () => {
     },
     {
       family: "unclosed block",
-      source: "nui 1\ngroup G {\n",
+      source: "nui 1\nnamespace G {\n",
       code: "unclosed-block",
       english: "The block is not closed. Close it with '}'.",
       japanese: "ブロックが閉じられていません。「}」で閉じてください。"
@@ -1500,7 +1500,7 @@ describe("diagnostic presentation localization", () => {
     },
     {
       family: "place origin namespace unavailable",
-      source: "nui 1\ngroup G {\n}\nlayout L {\n  place G(origin: G, at: (0, 0))\n}",
+      source: "nui 1\nnamespace G {\n}\nlayout L {\n  place G(origin: G, at: (0, 0))\n}",
       code: "place-origin-namespace-unavailable",
       parameters: { reference: "G" },
       fallback: "place origin は source lexical namespace で解決できません: G",
@@ -1510,7 +1510,7 @@ describe("diagnostic presentation localization", () => {
     },
     {
       family: "place origin unresolved",
-      source: "nui 1\ngroup G {\n}\nlayout L {\n  place G(origin: Missing, at: (0, 0))\n}",
+      source: "nui 1\nnamespace G {\n}\nlayout L {\n  place G(origin: Missing, at: (0, 0))\n}",
       code: "place-origin-unresolved",
       parameters: { reference: "Missing" },
       fallback: "origin の参照先を解決できません: Missing",
@@ -1520,7 +1520,7 @@ describe("diagnostic presentation localization", () => {
     },
     {
       family: "place origin not point",
-      source: "nui 1\ngroup G {\n}\ngroup H {\n}\nlayout L {\n  place G(origin: H, at: (0, 0))\n}",
+      source: "nui 1\nnamespace G {\n}\nnamespace H {\n}\nlayout L {\n  place G(origin: H, at: (0, 0))\n}",
       code: "place-origin-not-point",
       parameters: { reference: "H" },
       fallback: "origin の参照先は点ではありません: H",
@@ -1530,7 +1530,7 @@ describe("diagnostic presentation localization", () => {
     },
     {
       family: "place origin outside instance scope",
-      source: "nui 1\nmodule Part() {\n}\npoint Q = coordinate(x: 1, y: 1)\ngroup G {\n  instance A = Part()\n}\nlayout L {\n  place G::A(origin: Q, at: (0, 0))\n}",
+      source: "nui 1\nmodule Part() {\n}\npoint Q = coordinate(x: 1, y: 1)\nnamespace G {\n  instance A = Part()\n}\nlayout L {\n  place G::A(origin: Q, at: (0, 0))\n}",
       code: "place-origin-outside-instance-scope",
       parameters: { reference: "Q" },
       fallback: "origin の点は配置対象インスタンスと同じスコープに宣言されていません: Q",
@@ -1540,7 +1540,7 @@ describe("diagnostic presentation localization", () => {
     },
     {
       family: "place origin outside group",
-      source: "nui 1\ngroup G {\n  point P = coordinate(x: 0, y: 0)\n}\npoint Q = coordinate(x: 1, y: 1)\nlayout L {\n  place G(origin: Q, at: (0, 0))\n}",
+      source: "nui 1\nnamespace G {\n  point P = coordinate(x: 0, y: 0)\n}\npoint Q = coordinate(x: 1, y: 1)\nlayout L {\n  place G(origin: Q, at: (0, 0))\n}",
       code: "place-origin-outside-target-group",
       parameters: { reference: "Q" },
       fallback: "origin の点は配置対象グループの内部にありません: Q",
@@ -1559,7 +1559,7 @@ describe("diagnostic presentation localization", () => {
     },
     {
       family: "place position required",
-      source: "nui 1\ngroup G {\n}\nlayout L {\n  place G(at: nope)\n}",
+      source: "nui 1\nnamespace G {\n}\nlayout L {\n  place G(at: nope)\n}",
       code: "place-position-required",
       fallback: "place には `at: (x, y)` が必要です。",
       english: "Place requires `at: (x, y)`.",
@@ -1568,7 +1568,7 @@ describe("diagnostic presentation localization", () => {
     },
     {
       family: "invalid place mirror",
-      source: "nui 1\ngroup G {\n}\nlayout L {\n  place G(at: (0, 0), mirror: maybe)\n}",
+      source: "nui 1\nnamespace G {\n}\nlayout L {\n  place G(at: (0, 0), mirror: maybe)\n}",
       code: "invalid-place-mirror",
       fallback: "place mirror は false / true / both で指定してください。",
       english: "Place mirror must be false, true, or both.",
@@ -1577,7 +1577,7 @@ describe("diagnostic presentation localization", () => {
     },
     {
       family: "invalid place scale",
-      source: "nui 1\ngroup G {\n}\nlayout L {\n  place G(at: (0, 0), scale: 0)\n}",
+      source: "nui 1\nnamespace G {\n}\nlayout L {\n  place G(at: (0, 0), scale: 0)\n}",
       code: "invalid-place-scale",
       fallback: "place scale は有限の正の値で指定してください。",
       english: "Place scale must be a finite positive value.",
@@ -1586,7 +1586,7 @@ describe("diagnostic presentation localization", () => {
     },
     {
       family: "invalid place angle",
-      source: "nui 1\ngroup G {\n}\nlayout L {\n  place G(at: (0, 0), angle: 1e9999)\n}",
+      source: "nui 1\nnamespace G {\n}\nlayout L {\n  place G(at: (0, 0), angle: 1e9999)\n}",
       code: "invalid-place-angle",
       fallback: "place angle は有限の値で指定してください。",
       english: "Place angle must be finite.",
@@ -1622,7 +1622,7 @@ describe("diagnostic presentation localization", () => {
     },
     {
       family: "print overlap too large",
-      source: "nui 1\ngroup G {\n}\nlayout L {\n}\nprint P(layout: L, layers: [default], paper: a4, orientation: portrait, overlap: 200)",
+      source: "nui 1\nnamespace G {\n}\nlayout L {\n}\nprint P(layout: L, layers: [default], paper: a4, orientation: portrait, overlap: 200)",
       code: "print-overlap-too-large",
       parameters: { paper: "A4", orientation: "portrait", maximum: 105 },
       fallback: "print の overlap が大きすぎます。A4 portrait では overlap を 105mm 未満にしてください。",

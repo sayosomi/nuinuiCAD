@@ -1549,8 +1549,7 @@ describe("host-neutral DSL rename query", () => {
       "  x: 0,",
       "  y: 0,",
       ")",
-      "namespace G {",
-      "}",
+      "group G = [A]",
       "layout Sheet(",
       "  scale: 1+A#x,",
       ") {",
@@ -1973,10 +1972,11 @@ describe("host-neutral DSL rename query", () => {
       "namespace Outer {",
       "  namespace Inner {",
       "    point Origin = coordinate(x: 0, y: 0)",
+      "    group Geometry = [Origin]",
       "  }",
       "}",
       "layout Layout {",
-      "  place Outer::Inner(",
+      "  place Outer::Inner::Geometry(",
       "    origin: Outer::Inner::Origin,",
       "    at: (0, 0),",
       "  )",
@@ -2045,7 +2045,7 @@ describe("host-neutral DSL rename query", () => {
     const originFromReference = planDslRenameEdits(baseSnapshot, originReference, "RenamedOrigin");
     expect(originFromDeclaration).not.toBeNull();
     expect(originFromReference?.edits).toEqual(originFromDeclaration?.edits);
-    expect(originFromDeclaration?.edits.map((edit) => source.slice(edit.from, edit.to))).toEqual(["Origin", "Origin"]);
+    expect(originFromDeclaration?.edits.map((edit) => source.slice(edit.from, edit.to))).toEqual(["Origin", "Origin", "Origin"]);
   });
 
   it("renames print and SVG declarations and rejects same-scope source collisions", () => {
@@ -2053,8 +2053,9 @@ describe("host-neutral DSL rename query", () => {
       "nui 1",
       "namespace Existing {",
       "}",
+      "group ExistingGeometry = Existing::*",
       "layout Layout {",
-      "  place Existing(at: (0, 0))",
+      "  place ExistingGeometry(at: (0, 0))",
       "}",
       "print PrintOutput(layout: Layout, layers: [default], paper: a4, overlap: 0)",
       "svg SvgOutput(layout: Layout, layers: [default])"
@@ -2218,15 +2219,15 @@ it("#2257 renames the public Layer slot, backing Layer and same-name line indepe
     "  line Stitch in Seam = segment(start: (0, 5), end: (20, 5))",
     "  layer Spare",
     "  export { layer publicSeam: layer Seam, publicLine: Seam, layer taken: layer Spare }", "}",
-    "namespace Placed {", "  instance A = Piece()", "}", "layout L {", "  place Placed(at: (0, 0))", "}",
+    "namespace Placed {", "  instance A = Piece()", "}", "group PlacedGeometry = Placed::*", "layout L {", "  place PlacedGeometry(at: (0, 0))", "}",
     "svg S(layout: L, layers: [Placed::A.publicSeam], margin: 0)",
-    "layer ::Placed::A.publicSeam(visible: false)"
+    "svg S2(layout: L, layers: [::Placed::A.publicSeam], margin: 1)"
   ].join("\n");
   const state = snapshot(source, 39, true);
   expect(state.semantic?.compiled?.diagnostics).toEqual([]);
   const publicFroms = [
     at(source, "publicSeam:"), at(source, ".publicSeam", 1),
-    at(source, "layer ::Placed::A.publicSeam", "layer ::Placed::A.".length)
+    at(source, "layers: [::Placed::A.publicSeam", "layers: [::Placed::A.".length)
   ];
   for (const [oldName, newName, froms] of [
     ["publicSeam", "PublicChanged", publicFroms],
@@ -2273,7 +2274,7 @@ it("#2257 F2 on a public Layer receiver edits the instance and its own selector 
     "  line Stitch in Seam = segment(start: (0, 5), end: (20, 5))",
     "  export { layer visible: layer Seam }", "}",
     "namespace Placed {", "  instance A = Piece()", "  instance B = Piece()", "}",
-    "layout L {", "  place Placed(at: (0, 0))", "}",
+    "group PlacedGeometry = Placed::*", "layout L {", "  place PlacedGeometry(at: (0, 0))", "}",
     "svg S(layout: L, layers: [Placed::A.visible, Placed::B.visible], margin: 0)"
   ].join("\n");
   const compiled = compile(source, 39, true);
@@ -2306,17 +2307,17 @@ it("#2257 F2 on a public Layer receiver edits the instance and its own selector 
 
 it("#2310 renames a visibility binding without renaming the Layer with the same spelling", () => {
   const source = [
-    "nui 1", "const Gate: boolean = false", "layer Gate(visible: Gate)",
-    "namespace G {", "  const Gate: boolean = true", "  layer Local(visible: Gate)",
-    "  layer Outer(visible: ::Gate)", "}", "layer default(visible: Gate)"
+    "nui 1", "const Gate: boolean = false", "layer Gate", "const Read: boolean = Gate",
+    "namespace G {", "  const Gate: boolean = true", "  const Local: boolean = Gate",
+    "  const Outer: boolean = ::Gate", "}", "const Tail: boolean = Gate"
   ].join("\n");
   const state = snapshot(source, 41, true);
   expect(state.semantic?.compiled?.diagnostics).toEqual([]);
   const root = [
     at(source, "const Gate", "const ".length),
-    at(source, "layer Gate(visible: Gate", "layer Gate(visible: ".length),
-    at(source, "visible: ::Gate", "visible: ::".length),
-    at(source, "layer default(visible: Gate", "layer default(visible: ".length)
+    at(source, "const Read: boolean = Gate", "const Read: boolean = ".length),
+    at(source, "boolean = ::Gate", "boolean = ::".length),
+    at(source, "const Tail: boolean = Gate", "const Tail: boolean = ".length)
   ];
   for (const from of root) {
     const plan = planDslRenameEdits(state, from + 1, "Show");
@@ -2324,8 +2325,8 @@ it("#2310 renames a visibility binding without renaming the Layer with the same 
       from: offset, to: offset + 4, expectedText: "Gate", newText: "Show"
     })));
     const candidate = applyEdits(source, plan!.edits);
-    expect(candidate).toContain("layer Gate(visible: Show)");
-    expect(candidate).toContain("  layer Local(visible: Gate)");
+    expect(candidate).toContain("const Read: boolean = Show");
+    expect(candidate).toContain("  const Local: boolean = Gate");
     expect(compile(candidate, 42, true).diagnostics).toEqual([]);
   }
 });

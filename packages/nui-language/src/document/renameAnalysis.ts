@@ -1,7 +1,6 @@
 import type { CompiledDslDocument, DslDocumentData } from "../dsl/dslDocument";
 import { parseDsl } from "../dsl/dslParser";
 import { formatDslName, isAuthoredDslName } from "../dsl/dslTokens";
-import { fallbackElementName, makeUniqueElementName } from "../model/elementNames";
 import type { CadElement, ElementId } from "../types/geometry";
 import {
   completeCompiled,
@@ -154,58 +153,20 @@ export const validateElementRenameRequest = ({
   if (nameError) {
     return { ok: false, rejection: { verdict: "rejected", reason: "invalid-name", detail: { input: requestedName, message: nameError } } };
   }
-  const sourceElements: CadElement[] = [];
-  for (const element of compiled.document!.elements) {
-    const elementOwner = sourceOwnerForRuntimeElementId(ownershipDocument, element.id);
-    if (!elementOwner) {
-      return {
-        ok: false,
-        rejection: { verdict: "rejected", reason: "analysis-incomplete", detail: { message: "要素の source ownership を完全に解決できません。" } }
-      };
-    }
-    if (elementOwner.kind === "ordinary") sourceElements.push(element);
+  if(compiled.document!.elements.some(element=>!sourceOwnerForRuntimeElementId(ownershipDocument,element.id))){
+    return {ok:false,rejection:{verdict:"rejected",reason:"analysis-incomplete",detail:{message:"要素の source ownership を完全に解決できません。"}}};
   }
-  const uniqueName = makeUniqueElementName({
-    elements: sourceElements,
-    elementId: target.id,
-    requestedName,
-    fallbackBaseName: fallbackElementName(target.type),
-    parentGroupId: target.parentGroupId
-  });
-  if (uniqueName !== newName) {
-    const conflict = sourceElements.find(
-      (element) =>
-        element.id !== target.id &&
-        element.parentGroupId === target.parentGroupId &&
-        element.name.trim() === newName
-    );
-    if (!conflict) {
-      return {
-        ok: false,
-        rejection: { verdict: "rejected", reason: "analysis-incomplete", detail: { message: "同一スコープの衝突要素を特定できません。" } }
-      };
-    }
-    const conflictingLine = compiled.statementMap?.byElementId.get(conflict.id)?.line;
-    if (conflictingLine === undefined) {
-      return {
-        ok: false,
-        rejection: { verdict: "rejected", reason: "analysis-incomplete", detail: { message: `衝突要素 ${conflict.id} の行位置を特定できません。` } }
-      };
-    }
-    return {
-      ok: false,
-      rejection: {
-        verdict: "rejected",
-        reason: "same-scope-conflict",
-        detail: {
-          targetElementId: target.id,
-          newName,
-          conflictingElementId: conflict.id,
-          conflictingElementName: conflict.name,
-          conflictingLine
-        }
-      }
-    };
+  const namespace = compiled.sourceLexicalNamespace;
+  const scope = namespace?.scopeIndex.scopeOfStatement.get(owner.sourceStatementIndex);
+  if (!namespace || !scope) return {ok:false,rejection:{verdict:"rejected",reason:"analysis-incomplete",detail:{message:"対象要素の名前空間を解決できません。"}}};
+  const conflict = (namespace.declarationsByScopeAndName.get(scope)?.get(newName) ?? [])
+    .find(declaration => declaration.kind === "geometry" && declaration.statementIndex !== owner.sourceStatementIndex);
+  if (conflict) {
+    const conflictId=compiled.statementMap.elementIdByStatementIndex.get(conflict.statementIndex);
+    if (!conflictId) return {ok:false,rejection:{verdict:"rejected",reason:"analysis-incomplete",detail:{message:"同一名前空間の衝突要素を特定できません。"}}};
+    return {ok:false,rejection:{verdict:"rejected",reason:"same-scope-conflict",detail:{
+      targetElementId:target.id,newName,conflictingElementId:conflictId,conflictingElementName:conflict.name,conflictingLine:conflict.statement.line
+    }}};
   }
   return { ok: true, target, newName };
 };

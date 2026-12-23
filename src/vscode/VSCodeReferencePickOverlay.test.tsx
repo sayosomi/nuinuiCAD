@@ -1325,14 +1325,14 @@ module M(width: number) {
   line Out = segment(start: (0, 0), end: (width, 0))
   export { Out: Out }
 }
-group G {
-  group Nested {
+namespace G {
+  namespace Nested {
     instance I = M(width: 10)
   }
 }
-group H {
-  group G {
-    group Nested {
+namespace H {
+  namespace G {
+    namespace Nested {
       instance I = M(width: 30)
     }
   }
@@ -1449,21 +1449,21 @@ group H {
   it("#1839 ranks exact overlaps by source scope, then point kind, not reverse hit order", () => {
     const source = `nui 1
 point RootPoint = coordinate(x: 0, y: 0)
-group Parent {
+namespace Parent {
   point ParentPoint = coordinate(x: 0, y: 0)
-  group Local {
+  namespace Local {
     point LocalPoint = coordinate(x: 0, y: 0)
     line LocalEdge = segment(start: (0, 0), end: (50, 0))
-    group Child {
+    namespace Child {
       point ChildPoint = coordinate(x: 0, y: 0)
     }
     point Probe = from(source: LocalPoint)
   }
-  group Sibling {
+  namespace Sibling {
     point SiblingPoint = coordinate(x: 0, y: 0)
   }
 }
-group Far {
+namespace Far {
   point FarPoint = coordinate(x: 0, y: 0)
 }`;
     const compiled = compileFreshCanonicalText(source).currentCompiled;

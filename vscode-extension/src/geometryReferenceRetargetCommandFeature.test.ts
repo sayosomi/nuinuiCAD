@@ -352,10 +352,10 @@ describe("VS Code geometry-reference retarget feature", () => {
   it("passes searchable, disambiguated candidate presentation to native QuickPick", async () => {
     const source = [
       "nui 1",
-      "group Outer {",
+      "namespace Outer {",
       "  point A = coordinate(x: 0, y: 0)",
       "}",
-      "group Other {",
+      "namespace Other {",
       "  point B = coordinate(x: 20, y: 0)",
       "}",
       "point Use = offset(from: Outer::A, dx: 1, dy: 0)"

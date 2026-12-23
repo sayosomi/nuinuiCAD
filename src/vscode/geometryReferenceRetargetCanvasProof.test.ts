@@ -7,12 +7,12 @@ import { geometryRetargetCanvasCandidateProofs, resolveGeometryRetargetCanvasCan
 const raw = [
   "nui 1", "line A = segment(start: (0,0), end: (10,0))",
   "line B = segment(start: (0,10), end: (10,10))",
-  "group Other {", "  line B = segment(start: (0,10), end: (10,10))", "}",
+  "namespace Other {", "  line B = segment(start: (0,10), end: (10,10))", "}",
   "point C = coordinate(x: 0, y: 10)",
   "line Hidden = segment(start: (0,10), end: (10,10), visible: false)",
   "line Disabled = segment(start: (0,10), end: (10,10), enabled: false)",
   "line PathUse = offset(sources: [A], distance: 1, side: @left, closed: false)",
-  "group Use {", "  point PointUse = onLine(from: A#start, distance: 1)", "}"
+  "namespace Use {", "  point PointUse = onLine(from: A#start, distance: 1)", "}"
 ].join("\n");
 
 const sourceProofsFor = () => {

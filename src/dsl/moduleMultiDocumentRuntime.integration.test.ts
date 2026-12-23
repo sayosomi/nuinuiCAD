@@ -1,3 +1,4 @@
+import { effectiveCanvasVisibleElementIds } from "../geometry/canvasDrawingBounds";
 import { createElement } from "react";
 import { act, fireEvent, render, waitFor } from "@testing-library/react";
 import { OutputPreviewApp } from "../vscode/OutputPreviewApp";
@@ -1535,7 +1536,7 @@ describe("multi-document module runtime", () => {
       segments: ["body_front", "seam", "corner"]
     });
     expect(ambiguousPath.kind).toBe("ambiguous");
-    expect(ambiguous.compiled.diagnostics.some(diagnostic => diagnostic.code === "duplicate-element-name")).toBe(true);
+    expect(ambiguous.compiled.diagnostics.some(diagnostic => diagnostic.code === "source-namespace-collision")).toBe(true);
     expectRejectedEdge(ambiguous.compiled);
 
     const privateLibrary = savedSource("issue-1702-private-library", "sha256:issue-1702-private-library", `nui 1\nexport module Public() {\n  line Visible = segment(start: (0, 0), end: (10, 0))\n  line Private = segment(start: (0, 10), end: (10, 10))\n  export { Visible: Visible }\n}`);
@@ -2068,8 +2069,11 @@ namespace G2 {
   instance I = lib::M()
   line Ordinary = segment(start: (0, 40), end: (20, 40))
 }
-instance Hidden(visible: false) = lib::M()
-instance Disabled(enabled: false) = lib::M()`);
+layer HiddenLayer
+instance Hidden in HiddenLayer = lib::M()
+if (false) {
+ instance Disabled = lib::M()
+}`);
     const { compiled } = await compileImported(
       root,
       new Map([[`${root.documentId}|./pick_group_lib.nui`, library]]), undefined, undefined, true
@@ -2081,7 +2085,11 @@ instance Disabled(enabled: false) = lib::M()`);
     expect(evaluation.errors).toEqual([]);
     expect(evaluation.geometryValueErrors).toEqual([]);
 
-    const candidates = referencePickCandidates({ compiled, evaluation, target: null, stagedAuthoredMembers: true });
+    const initial = projectCanvasLayerPresentation({compiledDocument:compiled,elements:compiled.document.elements,evaluation,moduleMaterialization:compiled.moduleMaterialization,sourceVisibility:true});
+    const hiddenLayer=initial.layers.find(layer=>layer.name==="HiddenLayer")!;
+    const visible = projectCanvasLayerPresentation({compiledDocument:compiled,elements:compiled.document.elements,evaluation,moduleMaterialization:compiled.moduleMaterialization,sourceVisibility:true,viewOverrides:new Map([[hiddenLayer.id,{rowId:hiddenLayer.id,sourceVisible:true,visible:false}]])});
+    const viewEvaluation={...evaluation,effectiveVisibleElementIds:effectiveCanvasVisibleElementIds({elements:compiled.document.elements,evaluation,canvasLayerPresentation:visible})};
+    const candidates = referencePickCandidates({ compiled, evaluation:viewEvaluation, target: null, stagedAuthoredMembers: true });
     const names = candidates.flatMap(candidate => candidate.options.map(option => option.reference.base));
     expect(names).toContain("Root::Out");
     expect(names).toContain("G1::I::Out");
@@ -3404,7 +3412,7 @@ path Rendered = from(source: Use.Curve)`);
     expect(context.qualifiesRuntimePaths).toBe(true);
   });
 
-  it("does not leak dependency roots and preserves imported hidden/disabled activity", async () => {
+  it("does not leak dependency roots and separates Layer view from conditional activity", async () => {
     const library = savedSource("activity-library", "sha256:activity-library", [
       "nui 1",
       "point PrivateRoot = coordinate(x: 99, y: 99)",
@@ -3419,8 +3427,8 @@ path Rendered = from(source: Use.Curve)`);
       "nui 1",
       "import \"./activity-library.nui\" as lib",
       "instance shown = lib::Shape()",
-      "instance hidden(visible: false) = lib::Shape()",
-      "instance disabled(enabled: false) = lib::Shape()"
+      "layer HiddenLayer", "instance hidden in HiddenLayer = lib::Shape()",
+      "if (false) {", "  instance disabled = lib::Shape()", "}"
     ].join("\n"));
     const graph = await buildMultiDocumentImportGraph({
       root,
@@ -3447,18 +3455,15 @@ path Rendered = from(source: Use.Curve)`);
       })
     );
     expect(result.errors).toEqual([]);
+    const initial=projectCanvasLayerPresentation({compiledDocument:compiled,elements:compiled.document.elements,evaluation:result,moduleMaterialization:compiled.moduleMaterialization,sourceVisibility:true});
+    const hiddenLayer=initial.layers.find(layer=>layer.name==="HiddenLayer")!;
+    const hidden=projectCanvasLayerPresentation({compiledDocument:compiled,elements:compiled.document.elements,evaluation:result,moduleMaterialization:compiled.moduleMaterialization,sourceVisibility:true,viewOverrides:new Map([[hiddenLayer.id,{rowId:hiddenLayer.id,sourceVisible:true,visible:false}]])});
+    const visible=effectiveCanvasVisibleElementIds({elements:compiled.document.elements,evaluation:result,canvasLayerPresentation:hidden});
     for (const name of ["shown", "hidden", "disabled"]) {
-      const instance = compiled.document.elements.find((element) => element.name === name)!;
-      const point = compiled.document.elements.find((element) => element.name === "P" && element.parentGroupId === instance.id)!;
-      if (name === "shown") {
-        expect(result.computedGeometry.has(point.id)).toBe(true);
-        expect(result.effectiveVisibleElementIds).toContain(point.id);
-      } else if (name === "hidden") {
-        expect(result.computedGeometry.has(point.id)).toBe(true);
-        expect(result.effectiveVisibleElementIds).not.toContain(point.id);
-      } else {
-        expect(result.computedGeometry.has(point.id)).toBe(false);
-      }
+      const instance = compiled.document.elements.find(element=>element.name===name)!;
+      const point = compiled.document.elements.find(element=>element.name==="P"&&element.parentGroupId===instance.id)!;
+      expect(result.computedGeometry.has(point.id)).toBe(name!=="disabled");
+      if(name!=="disabled") expect(visible.has(point.id)).toBe(name==="shown");
     }
     const disabled = compiled.document.elements.find((element) => element.name === "disabled")!;
     const disabledPoint = compiled.document.elements.find((element) => element.name === "P" && element.parentGroupId === disabled.id)!;
@@ -3662,7 +3667,7 @@ point Read = coordinate(x: path#length, y: 0)`, "local", true);
   it.each(["TypeScript", "Rust"])("%s preserves selected stage, immutable members, order, aliases and matched branches", async engine => {
     const compiled = await compile(`line A = segment(start: (0, 0), end: (50, 0))
 const B: line = segment(start: (50, 0), end: (50, 30))
-line Disabled = segment(start: (0, 0), end: (0, 25), enabled: false)
+line Disabled = segment(start: (0, 0), end: (0, 25))
 const choiceValue: choice(use, skip) = @use
 const lines: line[] = match choiceValue { @use => [A, B] @skip => [Disabled] }
 move A(from: (0, 0), to: (0, 20))
@@ -3767,7 +3772,7 @@ const joined: path = join(paths: paths, closed: false)`, "local", true);
 
   it.each(["TypeScript", "Rust"])("%s distinguishes empty and unavailable selected inputs", async engine => {
     const compiled = await compile(`${edges}
-line Disabled = segment(start: (0, 0), end: (0, 25), enabled: false)
+line Disabled = segment(start: (0, 0), end: (0, 1 / 0))
 const paths: path[] = if (flag) { [] } else { [Disabled, B] }
 line Joined = join(paths: paths, closed: false)
 line Offset = offset(sources: paths, distance: 10, side: @left, closed: false)
@@ -4735,14 +4740,14 @@ describe("#2779 record fields supply one fixed color to labels and concrete Modu
     expect(unsupported.compiled.diagnostics.some(row => row.code === "source-name-unresolved")).toBe(true);
   });
 
-  it("keeps lexical owners and distinguishes anonymous record fields from invalid reads", async () => {
+  it.each([1,5])("keeps lexical owners and distinguishes anonymous record fields from invalid reads at depth %s", async depth => {
     const root = [
       "nui 1", "record Swatch(ink: string)", 'const Outer: string = "shared"',
       "const Colors: Swatch = Swatch(ink: Outer)",
       "namespace First {",
       '  text FromRoot = label(text: sourceName(Colors.ink) ?? "Unnamed", anchor: (0,0), size: 3)',
       "}",
-      "namespace Second {",
+      "namespace Second {", ...Array.from({length:depth-1},(_,n)=>`namespace Nested${n} {`),
       '  const Local: string = "shared"', "  const Alias: string = Local",
       "  const Colors: Swatch = Swatch(ink: Alias)",
       '  const Origin: string = sourceName(Colors.ink) ?? "Unnamed"',
@@ -4751,7 +4756,7 @@ describe("#2779 record fields supply one fixed color to labels and concrete Modu
       '  const Computed: Swatch = Swatch(ink: "sh" + "ared")',
       '  text FromLiteral = label(text: sourceName(Literal.ink) ?? "Unnamed", anchor: (20,0), size: 3)',
       '  text FromComputed = label(text: sourceName(Computed.ink) ?? "Unnamed", anchor: (30,0), size: 3)',
-      "}"
+      ...Array.from({length:depth-1},()=>"}"), "}"
     ].join("\n");
     const { compiled } = await compileImported(rootSource(rootId, root), new Map(), undefined, undefined, true);
     expect(compiled.diagnostics).toEqual([]);
@@ -4828,7 +4833,7 @@ describe("#2814 conditional named copy values", () => {
     "module Copy(on: boolean = false) {",
     "  line Outside = segment(start: (0, 0), end: (10, 0))",
     "  if (on) {", "    namespace G {",
-    `      line Inside = segment(start: (0, 10), end: (10, 10)${disabled ? ", enabled: false" : ""})`,
+    `      line Inside = segment(start: (0, 10), end: (${disabled ? "1 / 0" : "10"}, 10))`,
     `      transformCopy T(startPoint: (0, 0), endPoint: (40, 0), parts: [item: ${inside ? "Inside" : "Outside"}])`,
     "    }", "  }", "}"
   ].join("\n");
@@ -4883,7 +4888,7 @@ describe("#2814 conditional named copy values", () => {
     const currentCompiled = compileDslDocument(["nui 1", body(true, true), instances].join("\n"), { stagedRootScalarReferenceRoles: true });
     expect(currentCompiled.diagnostics).toEqual([]);
     for (const result of [evaluateCompiled(currentCompiled), evaluateCompiledWithRust(currentCompiled)]) {
-      expect(result.errors.map(error => error.elementName)).toEqual(["item"]);
+      expect(result.errors.map(error => error.elementName)).toEqual(["Inside","item"]);
       expect(result.geometryValueErrors).toHaveLength(1);
       expect(result.geometryValueErrors?.[0]?.message).toContain("transformCopy");
       expect(projectedLines(result)).toEqual([["Outside", 0, 0, 10, 0], ["Outside", 0, 0, 10, 0]]);

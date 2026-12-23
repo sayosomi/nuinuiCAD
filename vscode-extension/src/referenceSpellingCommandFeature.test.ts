@@ -31,7 +31,7 @@ import { referenceSpellingCommandId, registerVscodeReferenceSpellingFeature } fr
 type Pos = { line: number; character: number };
 type Range = { start: Pos; end: Pos };
 const fixture = (reference = "::Front::A") =>
-  ["nui 1", "group Front {", "  point A = coordinate(x: 0, y: 0)", "  point B = coordinate(x: 5, y: 0)",
+  ["nui 1", "namespace Front {", "  point A = coordinate(x: 0, y: 0)", "  point B = coordinate(x: 5, y: 0)",
     `  line L = segment(start: ${reference}, end: B) // untouched`, "}", ""].join("\r\n");
 
 const host = (initial = fixture(), targetText = "::Front::A") => {
@@ -230,7 +230,7 @@ it.each([
   {
     name: "compound generated index", from: "I", to: "::I", marker: "I + 0",
     lines: [
-      "nui 1", "const I: number = 0", "for i in range(min:0,max:1,step:1) {", "  group G {",
+      "nui 1", "const I: number = 0", "for i in range(min:0,max:1,step:1) {", "  namespace G {",
       "    line Mark = segment(start:(0,i),end:(10,i))",
       "    const Read: number = Mark[I + 0]#length // keep",
       "    point Consumer = coordinate(x:Read,y:0)", "  }", "}"
@@ -239,7 +239,7 @@ it.each([
   {
     name: "Module collection receiver", from: "cfg", to: "Band::cfg", marker: "cfg[i+0]",
     lines: [
-      "nui 1", "const cfg: number[] = [99, 98]", "module Outer() {", "  group Band {",
+      "nui 1", "const cfg: number[] = [99, 98]", "module Outer() {", "  namespace Band {",
       "    const cfg: number[] = [7, 8]", "    const i: number = 0",
       "    const V: number = cfg[i+0] // keep", "    point Probe = coordinate(x: V, y: 0)",
       "  }", "}", "instance Draw = Outer()"
@@ -248,7 +248,7 @@ it.each([
   {
     name: "caller-guarded move", from: "dx", to: "Band::dx", marker: "dx }",
     lines: [
-      "nui 1", "module Piece(gate: boolean) {", "  group Band {",
+      "nui 1", "module Piece(gate: boolean) {", "  namespace Band {",
       "    const dx: number = 3", "    line Edge = segment(start:(0,0),end:(12,0))",
       "    move Edge(from:(0,0),to:(if (gate) { dx } else { 40 },0)) // keep", "  }", "}",
       "instance Left = Piece(gate:true)", "instance Right = Piece(gate:false)"

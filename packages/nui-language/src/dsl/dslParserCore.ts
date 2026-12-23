@@ -1388,7 +1388,7 @@ const applyBlockStructure = (
     } else if (modifierAncestor && statement.kind === "modifierDefinition") {
       diagnostics.push(diagnostic(statement.line, "style 定義を別のブロック内にネストできません。", "style-nested-definition"));
     } else if (modifierAncestor && statement.kind !== "modifierProperty" && statement.kind !== "modifierProfileBlock") {
-      diagnostics.push(diagnostic(statement.line, "style ブロック内には visible / width / lineType / color / fill / fillOpacity / background だけを書けます。", "style-block-invalid-statement"));
+      diagnostics.push(diagnostic(statement.line, "style ブロック内には width / lineType / color / fill / fillOpacity / background だけを書けます。", "style-block-invalid-statement"));
     }
     if (
       top?.kind === "layout" &&
@@ -1489,7 +1489,7 @@ const finalizeModifierStatements = (statements: DslStatement[], diagnostics: Dsl
     const fillOpacityProperties = propertiesByKey.get("fillOpacity") ?? [];
     const backgroundProperties = propertiesByKey.get("background") ?? [];
     if (visibleProperties.length === 0 && widthProperties.length === 0 && lineTypeProperties.length === 0 && colorProperties.length === 0 && fillProperties.length === 0 && fillOpacityProperties.length === 0 && backgroundProperties.length === 0) {
-      diagnostics.push(diagnostic(definition.line, "style には visible / width / lineType / color / fill / fillOpacity / background のいずれかが必要です。", "style-empty"));
+      diagnostics.push(diagnostic(definition.line, "style には width / lineType / color / fill / fillOpacity / background のいずれかが必要です。", "style-empty"));
     }
     definition.visible = visibleProperties[0] ? parseModifierVisible(visibleProperties[0].value, diagnostics, definition.line) : null;
     definition.widthPx = widthProperties[0] && !modifierConstReference("width", widthProperties[0].value)

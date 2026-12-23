@@ -61,13 +61,13 @@ describe("source lexical namespace index", () => {
     ]);
   });
 
-  it("resolves exact Style declarations in lexical scope, including Group headers and forward references", () => {
+  it("resolves exact Style declarations in lexical scope, including nested namespaces and forward references", () => {
     const source = [
       "nui 1", "style Guide {", "  width: 1px,", "}",
-      "group Outer[Guide] {",
+      "namespace Outer {",
       "  point A[Guide] = coordinate(x: 0, y: 0)",
       "  style Guide {", "    width: 2px,", "  }",
-      "  group Inner[Guide] {",
+      "  namespace Inner {",
       "    style Guide {", "      width: 3px,", "    }",
       "    point B[Guide] = coordinate(x: 0, y: 1)", "  }", "}",
       "point C[Guide] = coordinate(x: 0, y: 2)"
@@ -81,7 +81,7 @@ describe("source lexical namespace index", () => {
     expect([...index.styleSelectorsByStatementIndex].map(([statementIndex, selectors]) =>
       [parsed.statements[statementIndex]?.name, selectors[0]?.declaration?.statementId]
     )).toEqual([
-      ["Outer", "stable-1"], ["A", "stable-6"], ["Inner", "stable-6"], ["B", "stable-10"], ["C", "stable-1"]
+      ["A", "stable-6"], ["B", "stable-10"], ["C", "stable-1"]
     ]);
   });
 
@@ -126,7 +126,7 @@ describe("source lexical namespace index", () => {
     expect(index.allDeclarations.map((declaration) => declaration.kind)).toEqual([
       "moduleDefinition",
       "geometry",
-      "group",
+      "namespace",
       "typedDeclaration"
     ]);
     expect(index.declarationsByScope.get("module:stable-1")?.map((declaration) => declaration.name)).toEqual([
@@ -371,7 +371,7 @@ describe("source lexical namespace index", () => {
 
     expect(collisions).toEqual(expect.arrayContaining([
       ["X", ["geometry", "typedDeclaration"]],
-      ["G", ["group", "geometry"]],
+      ["G", ["namespace", "geometry"]],
       ["M", ["moduleDefinition", "typedDeclaration"]],
       ["I", ["moduleInstance", "geometry"]]
     ]));

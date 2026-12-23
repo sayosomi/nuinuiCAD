@@ -2972,7 +2972,7 @@ describe("VSCodeApp Canvas history coordinator", () => {
     const source = [
       "nui 1",
       'import "./scalar-knot-probe.nui" as probe',
-      "group test {",
+      "namespace test {",
       "  point A = coordinate(x: 0, y: 0)",
       "  point B = coordinate(x: 20, y: 0)",
       "  point M = coordinate(x: 10, y: 5)",
@@ -6268,7 +6268,7 @@ describe("VSCodeApp Canvas history coordinator", () => {
     expect(planned.status).toBe("planned");
     if (planned.status !== "planned") return;
     const nextSource = applyLineSplices(source, planned.splices);
-    expect(nextSource).toContain("group One {");
+    expect(nextSource).toContain("namespace One {");
 
     // Model the successful Canvas-origin Source mutation through the same
     // pending commit/authoritative publication boundary used in production.
@@ -6622,7 +6622,7 @@ describe("#2227 release through native Host messages and DrawingCanvas", () => {
 import "./library.nui" as lib
 export module Ear(base: point) {
   instance import_anchor = lib::Anchor(base: base)
-  group moved {
+  namespace moved {
     point moved_notch = from(source: base, visible: ${mode !== "single"})
   }
   export {

@@ -53,9 +53,9 @@ describe("#1761 canonical Canvas reference copy leaves", () => {
   it("#2701 proves the whole Group member only for single-copy and preserves the Example-tail binding", () => {
     const prefix = [
       "nui 1", "point Dot = coordinate(x:1,y:2)", "example {",
-      "  group Work {", "    point Dot = coordinate(x:13,y:7)",
-      "    group Deep {", "      point Dot = coordinate(x:27,y:8)", "    }", "  }",
-      "  group Other {", "    point Dot = coordinate(x:45,y:9)", "  }"
+      "  namespace Work {", "    point Dot = coordinate(x:13,y:7)",
+      "    namespace Deep {", "      point Dot = coordinate(x:27,y:8)", "    }", "  }",
+      "  namespace Other {", "    point Dot = coordinate(x:45,y:9)", "  }"
     ].join("\n");
     const compiled = compile(prefix + "\n}", true);
     const { elements, evaluation, eligible } = setup(compiled);
@@ -157,7 +157,7 @@ describe("#1761 canonical Canvas reference copy leaves", () => {
 
   it("#2649 copies the unique direct path export of the selected example instance", () => {
     const source = [
-      "nui 1", "module Ear(x: number) {", "  group ear {",
+      "nui 1", "module Ear(x: number) {", "  namespace ear {",
       "    curve outline = bezier(start: (0, 0), end: (8, 0), startAngle: 0, startLength: 2, endAngle: 0, endLength: 2)",
       "    transformCopy moved(startPoint: (0, 0), endPoint: (x, 5), parts: [outline: outline, hidden: outline])",
       "  }", "  export { outer: ear::moved.outline }", "}",
@@ -191,7 +191,7 @@ describe("#1761 canonical Canvas reference copy leaves", () => {
 
   it("#2540 proves definition-only paths for direct same-file Example geometry", () => {
     const compiled = compile([
-      "nui 1", "module Face() {", "  group face {", "    group box {",
+      "nui 1", "module Face() {", "  namespace face {", "    namespace box {",
       "      point left_top = coordinate(x: 10, y: 12)",
       "      line lip = segment(start: left_top, end: (13, 12))",
       "      path edge = from(source: lip)",
@@ -228,7 +228,7 @@ describe("#1761 canonical Canvas reference copy leaves", () => {
 
   it("keeps canonical text, one leaf per property and no duplicates", () => {
     const { elements, select } = setup(compile([
-      "nui 1", "point A = coordinate(x: 0, y: 0)", "group Front {",
+      "nui 1", "point A = coordinate(x: 0, y: 0)", "namespace Front {",
       "  line Seam = segment(start: (0, 0), end: (20, 0))", "}"
     ].join("\n"), true));
     const candidate = select(elements.find(element => element.name === "Seam")!.id, true)!;
@@ -254,7 +254,7 @@ describe("#1761 canonical Canvas reference copy leaves", () => {
 
   it("#2320 copies authored references that recompile to the selected geometry", () => {
     const source = [
-      "nui 1", "group Front {",
+      "nui 1", "namespace Front {",
       "  line Seam = segment(start: (2, 3), end: (6, 3))", "}",
       "module Maker(x: number) {",
       "  line Public = segment(start: (x, 0), end: (x + 8, 0))",
@@ -289,8 +289,8 @@ describe("#1761 canonical Canvas reference copy leaves", () => {
       "move E.lower(from: (0, 0), to: (0, 8))",
       "move E.upper(from: (40, 0), to: (40, 12))",
       "curve Curve = bezier(start: (0, 20), end: (20, 20), startAngle: 0, startLength: 5, endAngle: 180, endLength: 5)",
-      "group Outer {",
-      "  group Inner {",
+      "namespace Outer {",
+      "  namespace Inner {",
       "    line Seam = segment(start: (0, 30), end: (40, 30))",
       "  }",
       "}",
@@ -328,10 +328,10 @@ describe("#1761 canonical Canvas reference copy leaves", () => {
         "nui 1",
         'import "./pick_group_lib.nui" as lib',
         "instance Root = lib::M(y: 0)",
-        "group G1 {",
+        "namespace G1 {",
         "  instance I = lib::M(y: 20)",
         "}",
-        "group G2 {",
+        "namespace G2 {",
         "  instance I = lib::M(y: 40)",
         "}",
         "instance Hidden(visible: false) = lib::M(y: 60)",
@@ -441,7 +441,7 @@ describe("#1797 generated Canvas reference leaves", () => {
   it.each([0, 29])("#2102 publishes at most one root lookup per template for range 0..%i", max => {
     const compiled = compile([
       "nui 1",
-      "group Front {",
+      "namespace Front {",
       `  for i in range(min: 0, max: ${max}, step: 1) {`,
       "    line Seam = segment(start: (i, 0), end: (i, 10))",
       "    point Mark = coordinate(x: i, y: 20)", "  }", "}",

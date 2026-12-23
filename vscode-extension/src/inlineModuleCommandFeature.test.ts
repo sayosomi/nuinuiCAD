@@ -963,7 +963,7 @@ describe("VS Code Inline Module command feature", () => {
         "nui 1", "module Stamp() {", "  // keep this body note",
         "  point Anchor = coordinate(x: 0, y: 0)",
         "  point Other = offset(from: Anchor, dx: 1, dy: 0)", "  export { Anchor: Anchor }", "}",
-        "group Copy { // keep instance note", "  // keep this body note",
+        "namespace Copy { // keep instance note", "  // keep this body note",
         "  point Anchor = coordinate(x: 0, y: 0)",
         "  point Other = offset(from: Anchor, dx: 1, dy: 0)", "}",
         "point User = offset(from: Copy::Anchor, dx: 1, dy: 0)"

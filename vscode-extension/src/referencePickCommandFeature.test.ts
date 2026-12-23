@@ -398,10 +398,10 @@ describe("registerVscodeReferencePickFeature", () => {
 
   it("#1714 keeps the qualified Source spelling in the Host seed until Canvas confirmation", async () => {
     const text = `nui 1
-group Outer {
+namespace Outer {
   point Anchor = coordinate(x: 0, y: 0)
   point Other = coordinate(x: 10, y: 0)
-  group Inner {
+  namespace Inner {
     line L = segment(start: Outer::Anchor, end: Outer::Other)
   }
 }
@@ -481,10 +481,10 @@ group Outer {
     };
     return {
       sourceText: [
-        "nui 1", 'import "./library.nui" as lib', "group G {", "  instance Inserted = lib::Panel()",
+        "nui 1", 'import "./library.nui" as lib', "namespace G {", "  instance Inserted = lib::Panel()",
         "  line L = segment(start: (0, 0), end: (10, 0))",
         "  line M = segment(start: (0, 20), end: (10, 20))", "}",
-        ...(mode === "A3a" ? ["group Extra {", "  point Other = coordinate(x: 3, y: 4)", "", "}"] : []),
+        ...(mode === "A3a" ? ["namespace Extra {", "  point Other = coordinate(x: 3, y: 4)", "", "}"] : []),
         "layout Printed {", "  place G(at: (0, 0))", "}",
         "print P(layout: Printed, layers: [default], paper: a4, orientation: portrait, overlap: 0)"
       ].join("\n"),
@@ -2096,10 +2096,10 @@ group Outer {
   });
 
   it.each(["nui 1\nimport \"./library.nui\" as lib\npoint A = coordinate(x: 0, y: 0)\npoint C = coordinate(x: 10, y: 0)\npoint P = offset(from: A, dx: 0, dy: 0)\ninstance Use = lib::Panel(value: 20)", source, "nui 1\nline A = segment(start: (0, 0), end: (10, 0))\nline C = segment(start: (0, 1), end: (10, 1))\nreverse A()", "nui 1\nline A = segment(start: (0, 0), end: (10, 0))\nline C = segment(start: (0, 1), end: (10, 1))\nmove [A, ](from: (0, 0), to: (1, 0))", `nui 1
-group Outer {
+namespace Outer {
   point Anchor = coordinate(x: 0, y: 0)
   point Other = coordinate(x: 10, y: 0)
-  group Inner {
+  namespace Inner {
     line L = segment(start: Outer::Anchor, end: Outer::Other)
   }
 }
@@ -2543,7 +2543,7 @@ it("#2542 picks generated Module members through the registered command and writ
 
 it("#2651 replaces only the export operand through a graph-backed Module pick", async () => {
   const original = [
-    "nui 1", 'import "./library.nui" as lib', "module Ear(x: number) {", "  group ear {",
+    "nui 1", 'import "./library.nui" as lib', "module Ear(x: number) {", "  namespace ear {",
     "    curve outline = bezier(start: (0, 0), end: (8, 0), startAngle: 0, startLength: 2, endAngle: 0, endLength: 2)",
     "    transformCopy moved(startPoint: (0, 0), endPoint: (x, 5), parts: [base_line: outline, other: outline, used: outline])",
     "  }", "  export {", "    base: ear::moved.base_line,", "    untouched: ear::outline,", "    extra: ear::moved.used,", "  }", "}",
@@ -2586,7 +2586,7 @@ it.each([["module::Rail", "none"], ["Rail", "none"], ["module::Rail", "after-sta
     const fs = await import("node:fs/promises");
     const {join}=await import("node:path");
     const {tmpdir}=await import("node:os");
-    const source='nui 1\nimport "./library.nui" as lib\nmodule M() {\n  line Rail = segment(start: (0,0), end: (10,0))\n  line Cross = segment(start: (5,-3), end: (5,12))\n  line Alt = segment(start: (0,3), end: (10,3))\n  point NotAPath = coordinate(x: 6, y: 1)\n  group Work {\n    line Rail = segment(start: (0,8), end: (10,8))\n    point Meet = intersection(line1: Cross, line2: Alt)\n    line Dependent = segment(start: Meet, end: (8,9))\n  }\n  export { Meet: Work::Meet }\n}\nexample {\n  instance Demo = M()\n  instance Guide = lib::Guide()\n}\n';
+    const source='nui 1\nimport "./library.nui" as lib\nmodule M() {\n  line Rail = segment(start: (0,0), end: (10,0))\n  line Cross = segment(start: (5,-3), end: (5,12))\n  line Alt = segment(start: (0,3), end: (10,3))\n  point NotAPath = coordinate(x: 6, y: 1)\n  namespace Work {\n    line Rail = segment(start: (0,8), end: (10,8))\n    point Meet = intersection(line1: Cross, line2: Alt)\n    line Dependent = segment(start: Meet, end: (8,9))\n  }\n  export { Meet: Work::Meet }\n}\nexample {\n  instance Demo = M()\n  instance Guide = lib::Guide()\n}\n';
     const library='nui 1\nexport module Guide() {\n  line Mark = segment(start: (1,20), end: (2,20))\n  export { Mark }\n}\n';
     const offset=source.indexOf("line2: Alt")+"line2: ".length;
     let raw=source; const document=pickDocumentFor(()=>raw);

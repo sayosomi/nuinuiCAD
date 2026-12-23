@@ -1,3 +1,4 @@
+import { staticSourceOwnerForStatement } from "./sourceLexicalNamespaceIndex";
 import type { TypedDependencyEndpoint, TypedTransformationDependency } from "../scalars/typedDependencyGraph";
 import type { ElementId } from "../types/geometry";
 import type { CompiledDslDocument } from "./dslDocument";
@@ -255,19 +256,18 @@ const statementIndex = (document: CompiledDslDocument, id: string) =>
   document.statementMap?.statementIndexByStatementId?.get(id);
 
 const staticGroupParents = (document: CompiledDslDocument, groupIndex: number): string[] | null => {
-  const trail: string[] = [];
-  let index: number | undefined = groupIndex;
-  while (index !== undefined) {
-    const statement: DslStatement | undefined = document.statements[index];
-    const id = document.statementMap?.statementIdByStatementIndex?.get(index);
-    if (!id || !statement?.name) return null;
-    trail.push(id);
-    if (statement.kind === "moduleDefinition") return statement.enclosing === null ? trail : null;
-    if (statement.kind !== "group" || statement.enclosing?.branch !== "then" ||
-        statement.enclosing.statementIndex >= index) return null;
-    index = statement.enclosing.statementIndex;
-  }
-  return null;
+  const ns = document.sourceLexicalNamespace;
+  const ids = document.statementMap?.statementIdByStatementIndex;
+  const statement = document.statements[groupIndex];
+  if (!ns || !ids || !statement?.name) return null;
+  if (statement.kind === "moduleDefinition") return statement.enclosing === null && ids.has(groupIndex) ? [ids.get(groupIndex)!] : null;
+  if (statement.kind !== "namespace") return null;
+  const owner = staticSourceOwnerForStatement(ns,groupIndex);
+  if (owner?.boundary.kind !== "module" || owner.boundary.openingStatementIndex == null ||
+      document.statements[owner.boundary.openingStatementIndex]?.enclosing !== null) return null;
+  const path = [groupIndex,...owner.scopes.map(scope=>scope.openingStatementIndex),owner.boundary.openingStatementIndex]
+    .map(index=>index==null?undefined:ids.get(index));
+  return path.every(id=>id!==undefined) ? path as string[] : null;
 };
 
 const ordinarySegment = (

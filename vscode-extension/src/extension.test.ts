@@ -1524,12 +1524,12 @@ describe("VS Code production document lifecycle", () => {
       const source = [
         "nui 1", "line A = segment(start: (0,0), end: (10,0))",
         `line B = segment(start: (0,10), end: (10,10)${visible})`,
-        "group Other {", `  line B = segment(start: (0,10), end: (10,10)${visible})`, "}",
+        "namespace Other {", `  line B = segment(start: (0,10), end: (10,10)${visible})`, "}",
         "point C = coordinate(x: 5, y: 10)",
         "line Hidden = segment(start: (0,10), end: (10,10), visible: false)",
         "line Disabled = segment(start: (0,10), end: (10,10), enabled: false)",
         "line PathUse = offset(sources: [A], distance: 1, side: @left, closed: false)",
-        "group Use {", "  point PointUse = onLine(from: A#start, distance: 1)", "}", ""
+        "namespace Use {", "  point PointUse = onLine(from: A#start, distance: 1)", "}", ""
       ].join("\r\n");
       const doc = documentFor(path, `file://${path}`, source);
       doc.languageId = "nui";
@@ -2015,7 +2015,7 @@ describe("VS Code production document lifecycle", () => {
       "}", "example {", "instance A=Shape(X:0)", "instance B=Shape(X:180)", "instance C=lib::M(y:70)", "}", ""
     ].join("\n") : auditPolar ? [
       "nui 1", ...(imported ? ['import "./library.nui" as lib', "instance N = lib::M(y:70)"] : []),
-      ...(groupPolar ? ["group G {"] : namespacePolar ? polarScopes.map(name => `namespace ${name} {`) : []),
+      ...(groupPolar ? ["namespace G {"] : namespacePolar ? polarScopes.map(name => `namespace ${name} {`) : []),
       "point O = coordinate(x:0,y:0)", heading,
       ...(fullyBoundPolar ? ["const A: number = 0","const D: number = 10"] : constPolar ? [boundDistance ? "const K: number = 10" : "const K: number = 0"] : boundDistance ? [guide] : []),
       fullyBoundPolar ? "point P = polar(from: O, angle: A, distance: D) // fixed bytes" :
@@ -2056,9 +2056,9 @@ describe("VS Code production document lifecycle", () => {
       ...(draftF12Probe === "private" ? [" line Secret=segment(start:(X,40), end:(X+10,40))"] : []),
       "  export { Out: Rail }", "}",
       "example {",
-      ...(!draftCopyProbe ? ["  group One {", "    instance Demo = Face(X:14)", "  }",
-        "  group Two {", "    instance Demo = Face(X:47)", "  }"] : []),
-      "  group Work {", "    instance Demo = Face(X:81)", "    instance Saved = lib::M(y:48)",
+      ...(!draftCopyProbe ? ["  namespace One {", "    instance Demo = Face(X:14)", "  }",
+        "  namespace Two {", "    instance Demo = Face(X:47)", "  }"] : []),
+      "  namespace Work {", "    instance Demo = Face(X:81)", "    instance Saved = lib::M(y:48)",
       "    point A=coordinate(x:0,y:8)", "    line L=segment(start:(0,2),end:(10,2))",
       ...(draftF12Probe === "different-hole" || draftF12Probe === "pick-active-segment"
         ? ["    line Unfinished=segment(start: <?>, end: A)", "    point Dependent = offset(from: Unfinished#start, dx: 0, dy: 0)"]
@@ -2066,8 +2066,8 @@ describe("VS Code production document lifecycle", () => {
           `    transformCopy Copy(startPoint: A, endPoint: A, parts: [Top: ${draftF12Probe === "complete" ? "L" : "<?>"}])`,
           "    point Dependent = offset(from: Copy.Top#start, dx: 0, dy: 0)"
         ]), "  }",
-      ...(draftCopyProbe ? ["  group One {", "    instance Demo = Face(X:14)", "  }",
-        "  group Two {", "    instance Demo = Face(X:47)", "  }",
+      ...(draftCopyProbe ? ["  namespace One {", "    instance Demo = Face(X:14)", "  }",
+        "  namespace Two {", "    instance Demo = Face(X:47)", "  }",
         "  line Axis1=segment(start:(17,27),end:(17,36),visible:false)",
         "  line Axis2=segment(start:(50,27),end:(50,36),visible:false)",
         "  point PastedOne=intersection(line1:One::Demo.Out,line2:Axis1,visible:false)",
@@ -2086,10 +2086,10 @@ describe("VS Code production document lifecycle", () => {
       ] : [" line Rail = segment(start:(0,y),end:(10,y))"]),
       " line Hidden = segment(start:(0,y+8),end:(10,y+8))",
       publicGeneratedPath ? " export { Out: Copy.Moved }" : " export { Out: Rail }", "}",
-      "example {", " group One {",
-      ...(generatedPathOutsideContract === "deep instance" ? ["  group Deep {", "   instance Demo = Face(y:0)", "  }"]
+      "example {", " namespace One {",
+      ...(generatedPathOutsideContract === "deep instance" ? ["  namespace Deep {", "   instance Demo = Face(y:0)", "  }"]
         : ["  instance Demo = Face(y:0)"]), " }",
-      " group Two {", " instance Demo = Face(y:20)", " }",
+      " namespace Two {", " instance Demo = Face(y:20)", " }",
       " line Vertical = segment(start:(2,-5),end:(2,25),visible:false)",
       ` point W1 = intersection(line1:One::${generatedPathOutsideContract === "deep instance" ? "Deep::" : ""}Demo.Out,line2:Vertical,visible:false)`,
       " point W2 = intersection(line1:Two::Demo.Out,line2:Vertical,visible:false)",
@@ -2100,9 +2100,9 @@ describe("VS Code production document lifecycle", () => {
       "point A = coordinate(x:-20,y:30)",
       "line Rail = segment(start:(0,-20),end:(10,-20))",
       "example {",
-      "  group Work {", "    point A = coordinate(x:-14,y:0)",
+      "  namespace Work {", "    point A = coordinate(x:-14,y:0)",
       "    line Rail = segment(start:(0,0),end:(10,0))", "  }",
-      "  group Sibling {", "    point A = coordinate(x:-14,y:20)",
+      "  namespace Sibling {", "    point A = coordinate(x:-14,y:20)",
       "    line Rail = segment(start:(0,20),end:(10,20))", "  }",
       localExampleCopy ? "  line Ready = segment(start:(0,40),end:(10,40))" : "  instance Saved = lib::M(y:40)",
       "}"
@@ -2125,8 +2125,8 @@ describe("VS Code production document lifecycle", () => {
       "nui 1", 'import "./library.nui" as lib',
       ...(graphReplacementProbe ? ['import "./facade.nui" as ext'] : []),
       "instance Root = lib::M(y: 0)",
-      "group G1 {", "  instance I = lib::M(y: 20)", "}",
-      "group G2 {", "  instance I = lib::M(y: 40)", "}", ""
+      "namespace G1 {", "  instance I = lib::M(y: 20)", "}",
+      "namespace G2 {", "  instance I = lib::M(y: 40)", "}", ""
     ].join("\n") : localModule ? [
       "nui 1", library.split("\n").slice(1).join("\n").replace("export module", "module"),
       "instance Root = M(y: 0)", ""
@@ -2649,7 +2649,7 @@ describe("VS Code production document lifecycle", () => {
               await Promise.all([...pending]);
             });
           };
-          const bad = source.replace("\n}\nlayer all", "\n  group G {\n    line Incomplete=polar(start: <?>,angle:0,length:20)\n  }\n}\nlayer all");
+          const bad = source.replace("\n}\nlayer all", "\n  namespace G {\n    line Incomplete=polar(start: <?>,angle:0,length:20)\n  }\n}\nlayer all");
           const good = bad.replace("<?>", "Base");
           await edit(bad, source);
           await vi.waitFor(() => expect(toView.some(m => m.type === "multiDocumentGraphPublication" &&
@@ -7753,8 +7753,8 @@ describe("VS Code production document lifecycle", () => {
       "nui 1", 'import "./child.nui" as lib', "module Parent() {",
       "  point A = coordinate(x: 0, y: 0)", "  point B = coordinate(x: 0, y: 10)",
       "  line Seed = segment(start: (3, 0), end: (12, 0))",
-      "  group H {", "    instance N = lib::Child()", "  }",
-      "  group T {", list ? `    line Use = mirrorCopy(axis1: A, axis2: B, baseLines: ${oldText})` :
+      "  namespace H {", "    instance N = lib::Child()", "  }",
+      "  namespace T {", list ? `    line Use = mirrorCopy(axis1: A, axis2: B, baseLines: ${oldText})` :
         `    path Use = from(source: ${oldText})`, "  }", "}",
       "example {", "  instance Display = Parent()", "}", ""
     ].join("\n");
@@ -8192,7 +8192,7 @@ describe("VS Code production document lifecycle", () => {
       "nui 1", 'import "./library.nui" as lib',
       "module Parent(dx: number) {",
       "  point A = coordinate(x: dx, y: 0)", "  point B = coordinate(x: dx + 20, y: 0)",
-      "  group Drafting {", "    instance Draft = lib::Part(first: <?>, second: <?>)",
+      "  namespace Drafting {", "    instance Draft = lib::Part(first: <?>, second: <?>)",
       "    point Dep = offset(from: Draft.Mark, dx: 2, dy: 3)",
       "    point Transitive = offset(from: Dep, dx: 4, dy: 5)", "  }",
       "  line Guide = segment(start: A, end: B)", "  export { Guide }", "}",
@@ -8211,7 +8211,7 @@ describe("VS Code production document lifecycle", () => {
       ...(scope === "ExampleStructuredKnot" ? [
         "  curve Internal = bezier(start: A, end: B, startAngle: 0, endAngle: 0, startLength: 4, endLength: 4,",
         "    intermediates: [knot(point: <?>, angle: 0, incoming: 3, outgoing: 3), knot(point: <?>, angle: 0, incoming: 3, outgoing: 3)])"
-      ] : structuredExample ? ["  group M {", "    line Internal = polyline(points: [<?>, A, <?>])", "}"]
+      ] : structuredExample ? ["  namespace M {", "    line Internal = polyline(points: [<?>, A, <?>])", "}"]
         : ["  line Internal = segment(start: <?>, end: <?>)"]),
       structuredExample && scope !== "ExampleStructuredKnot" ? "  path Derived = from(source: M::Internal)" : "  path Derived = from(source: Internal)",
       "  point Transitive = onLine(from: Derived#start, distance: 4)",
@@ -8221,12 +8221,12 @@ describe("VS Code production document lifecycle", () => {
       "  instance Foreign = Other(dx: 80)", "  point A = coordinate(x: 120, y: 0)", "}", ""
     ]).join("\n");
     if (scope === "ExampleStructured") sourceText += [
-      "group Product {", "  instance OutputCopy = Part(dx: 80)", "}",
+      "namespace Product {", "  instance OutputCopy = Part(dx: 80)", "}",
       "layout Sheet {", "  place Product(at: (0, 0))", "}",
       "svg Result(layout: Sheet, layers: [default], margin: 0)", ""
     ].join("\n");
     if (scope === "ExampleStructuredWrong") sourceText = sourceText
-      .replace("  group M {", "  line Wrong = segment(start: A, end: B)\n  group M {")
+      .replace("  namespace M {", "  line Wrong = segment(start: A, end: B)\n  namespace M {")
       .replace("[<?>, A, <?>]", "[<?>, Wrong, <?>]");
     if (scope === "ExampleStructuredMissing") sourceText = sourceText.replace("[<?>, A, <?>]", "[<?>, Missing, <?>]");
     if (scope === "ExampleStructuredNoExample") sourceText = sourceText.slice(0, sourceText.indexOf("example {"));
@@ -8702,14 +8702,14 @@ describe("VS Code production document lifecycle", () => {
     const library = "nui 1\nexport module M(y: number) {\n  line Out = segment(start: (0, y), end: (10, y))\n  point Hidden = coordinate(x: 9, y: y)\n  export { Out: Out }\n}\n";
     const source = [
       "nui 1", 'import "./pick_group_lib.nui" as lib', "instance Root = lib::M(y: 0)",
-      "group G1 {", "  instance I = lib::M(y: 20)", "}",
-      "group G2 {", "  instance I = lib::M(y: 40)", "}",
+      "namespace G1 {", "  instance I = lib::M(y: 20)", "}",
+      "namespace G2 {", "  instance I = lib::M(y: 40)", "}",
       ...(transformed ? [
-        "module Face() {", ...groups.map(name => `  group ${name} {`), "    line Guide = segment(start: (1, 0), end: (12, 0))",
+        "module Face() {", ...groups.map(name => `  namespace ${name} {`), "    line Guide = segment(start: (1, 0), end: (12, 0))",
         generatedPoint ? "    point Seed = coordinate(x: 3,y: 70)\n    transformCopy moved(startPoint:(0,0), angleDeg:0, mirrorX:true, parts:[Hidden: Seed])" : kind === "transformCopy" ? "    transformCopy moved(startPoint: (0, 0), endPoint: (0, 70), parts: [Hidden: Guide])" : "    line Shift = segment(start:(1,70), end:(12,70))\n    extract moved(source: Shift, parts: [Hidden: start..end])",
         ...groups.map(() => "  }"), ...(pub ? [`  export { Public: ${generatedReference} }`] : []), "}", "example {", "  instance Preview = Face()", ...(generatedPoint ? ["  instance Twin = Face()"] : []), "}"
       ] : definitionOnly ? [
-        "module Face() {", "  group box {",
+        "module Face() {", "  namespace box {",
         ...(kind === "path" ? ["    line Guide = segment(start: (1, 70), end: (12, 70))"] : []),
         `    ${kind} Hidden = ${kind === "point" ? "coordinate(x: 1, y: 70)" :
           kind === "line" ? "segment(start: (1, 70), end: (12, 70))" : "from(source: Guide)"}`,
@@ -9500,7 +9500,7 @@ describe("VS Code production document lifecycle", () => {
     const directory = realpathSync(await mkdtemp(join(tmpdir(), "nui-2540-local-")));
     const rootPath = join(directory, "root.nui");
     const source = [
-      "nui 1", "module Face() {", ...groups.map(name => `  group ${name} {`), "    point Other = coordinate(x: 9, y: 7)",
+      "nui 1", "module Face() {", ...groups.map(name => `  namespace ${name} {`), "    point Other = coordinate(x: 9, y: 7)",
       ...(kind === "path" || generated ? ["    line Guide = segment(start: (0, 0), end: (10, 0))"] : []),
       generated ? (generatedPoint ? "    transformCopy Moved(startPoint:(0,0), angleDeg:0, mirrorX:true, parts:[Subject: Other])" : kind === "extract" ? "    extract Moved(source: Guide, parts: [Subject: start..end])" : "    transformCopy Moved(startPoint:(0,0),endPoint:(10,30),parts:[Subject: Guide])") : `    ${kind} Subject = ${kind === "point" ? "coordinate(x: 3, y: 4)" :
         kind === "line" ? "segment(start: (0, 0), end: (10, 0))" : "from(source: Guide)"}`,
@@ -10798,7 +10798,7 @@ describe("VS Code production document lifecycle", () => {
       "module M(cutX: number = -3) {",
       "  line L = segment(start: (0, 0), end: (10, 0))",
       "  line V = segment(start: (cutX, -1), end: (cutX, 1))",
-      "  group G {",
+      "  namespace G {",
       "    const P: point = intersection(line1: L, line2: V)",
       "    extend L#start(to: P)",
       "  }",
@@ -10976,7 +10976,7 @@ describe("VS Code production document lifecycle", () => {
         "module M(cutX: number = -3) {",
         "  line L = segment(start: (0, 0), end: (10, 0))",
         "  line V = segment(start: (cutX, -1), end: (cutX, 1))",
-        "  group G {",
+        "  namespace G {",
         "    const P: point = intersection(line1: L, line2: V)",
         "    extend L#start(to: P)",
         "  }",
@@ -12477,7 +12477,7 @@ describe("VS Code production document lifecycle", () => {
       "instance Part = PartModule(Base: Base)", "point After = offset(from: Part.Inside, dx: 3, dy: 4)"
     ] : [
       "nui 1", "module Stamp() {", "  point Anchor = coordinate(x: 0, y: 0)", "  export { Anchor: Anchor }", "}",
-      "group Copy {", "  point Anchor = coordinate(x: 0, y: 0)", "}",
+      "namespace Copy {", "  point Anchor = coordinate(x: 0, y: 0)", "}",
       "point User = offset(from: Copy::Anchor, dx: 1, dy: 0)"
     ]).join(newline);
 
@@ -12961,7 +12961,7 @@ describe("VS Code production document lifecycle", () => {
   it("maps a current Output Preview physical span and moves stale or invalid spans to a reasoned fallback", async () => {
     const source = [
       "nui 1",
-      "group G {",
+      "namespace G {",
       "  line AB = segment(start: (0, 0), end: (10, 0))",
       "}",
       "layout L {",
@@ -13236,7 +13236,7 @@ describe("VS Code production document lifecycle", () => {
   it("keeps a recreated same-basename Output Preview warning on its exact Source layout after another Preview closes", async () => {
     const sourceAt = (x: number) => [
       "nui 1",
-      "group G {",
+      "namespace G {",
       "  line AB = segment(start: (0, 0), end: (10, 0))",
       "}",
       "layout L {",
@@ -14402,7 +14402,7 @@ describe("VS Code production document lifecycle", () => {
     const source = [
       "nui 1",
       'import "./probe.nui" as probe',
-      "group G {",
+      "namespace G {",
       "  instance N = probe::Probe(x: 20)",
       "  line edge = segment(start: (0, 0), end: (20, 0))",
       "}",
@@ -14469,7 +14469,7 @@ describe("VS Code production document lifecycle", () => {
     const path = join(folder, "root.nui");
     const valid = [
       "nui 1", 'import "./library.nui" as lib',
-      "group G {",
+      "namespace G {",
       "  instance N = lib::Panel()",
       "  line L = segment(start: (0, 0), end: (10, 0))",
       "}",
@@ -14600,7 +14600,7 @@ describe("VS Code production document lifecycle", () => {
     ].join("\n");
     const noOutputs = [
       "nui 1", 'import "./probe.nui" as probe',
-      "group G {",
+      "namespace G {",
       "  instance dart_center = probe::DartCenter()",
       "  line copied = mirrorCopy(axis1: (0, 0), axis2: (20, 0), baseLines: [dart_center.center])",
       "}"
@@ -14957,7 +14957,7 @@ describe("VS Code production document lifecycle", () => {
       "  line RootInk = segment(start: (10, 3), end: (20, 3))",
       "  line CaseDecoy in Color = segment(start: (10, 4), end: (20, 4))",
       "  instance A = Lib::Outer(Y: 10)", "  instance B = Lib::Outer(Y: 20)", "}",
-      "group Unplaced {", "  instance C = Lib::Outer(Y: 30)", "}",
+      "namespace Unplaced {", "  instance C = Lib::Outer(Y: 30)", "}",
       "layout Sheet {", "  place Placed(at: (10, 10))", "  place Placed(at: (70, 10))", "}",
       ...(format === "svg"
         ? ["svg Probe(layout: Sheet, layers: [all color, color, Placed::A.Color], margin: 0)"]
@@ -15068,7 +15068,7 @@ describe("VS Code production document lifecycle", () => {
       const dependency = (y: number) => `nui 1\nexport module DartCenter() {\n  line center = segment(start: (3, ${y}), end: (13, ${y}))\n  export { center: center }\n}\n`;
       const group = [
         "nui 1", 'import "./bridge.nui" as bridge',
-        "group G {", "  instance dart = bridge::DartCenter()", "}"
+        "namespace G {", "  instance dart = bridge::DartCenter()", "}"
       ];
       const source = [
         ...group,
@@ -15679,7 +15679,7 @@ describe("VS Code production document lifecycle", () => {
   it.each(["pdf", "svg"] as const)("#1828 exports the visible panel on the first %s toolbar click from Source focus", async format => {
     const source = [
       "nui 1",
-      "group Piece {",
+      "namespace Piece {",
       "  line Seam = segment(start: (0, 0), end: (10, 0))",
       "}",
       "layout L {",
@@ -15772,11 +15772,11 @@ describe("VS Code production document lifecycle", () => {
       "  line Rail = segment(start: (0, 0), end: (220, 0))",
       `  text T = label(text: ${JSON.stringify(label)}, anchor: (20, 40), size: 4)`
     ];
-    const library = ["nui 1","export module Piece() {","group Draw {",...body,"}","}"].join("\n");
+    const library = ["nui 1","export module Piece() {","namespace Draw {",...body,"}","}"].join("\n");
     if (imported) await writeFile(join(folder,"library.nui"),library);
     const source = [
       "nui 1",
-      ...(imported ? ['import "./library.nui" as lib',"instance Piece = lib::Piece()"] : ["group Piece {",...body,"}"]),
+      ...(imported ? ['import "./library.nui" as lib',"instance Piece = lib::Piece()"] : ["namespace Piece {",...body,"}"]),
       "layout L {", "  place Piece(at: (0, 0))", "}",
       format === "pdf" ? "print Paper(layout: L, layers: [default], paper: a4, overlap: 10)" :
         "svg Vector(layout: L, layers: [default], margin: 1)"
@@ -15884,7 +15884,7 @@ describe("VS Code production document lifecycle", () => {
           "line B = segment(start: (10,-10), end: (10,10))",
           "edge [A#end, B#end](index: 0)"
         ] : []),
-        "group Piece {",
+        "namespace Piece {",
         "  line Seam = segment(start: (0, 0), end: (10, 0))",
         "}",
         "layout L {",
@@ -16075,7 +16075,7 @@ describe("VS Code production document lifecycle", () => {
     async scenario => {
       const source = [
         "nui 1",
-        "group Piece {", "  line Seam = segment(start: (0, 0), end: (10, 0))", "}",
+        "namespace Piece {", "  line Seam = segment(start: (0, 0), end: (10, 0))", "}",
         "layout L {", "  place Piece(at: (0, 0))", "}",
         "print Paper(layout: L, layers: [default], paper: a4, orientation: portrait, overlap: 0)",
         "example {", "  line Trial = segment(start: (0, 1), end: (10, 1))", "}"
@@ -16167,7 +16167,7 @@ describe("VS Code production document lifecycle", () => {
   it.each([true, false])("saves the current PDF on the first request with panel.active=%s", async (panelActive) => {
     const source = [
       "nui 1",
-      "group Piece {", "  line Seam = segment(start: (0, 0), end: (10, 0))", "}",
+      "namespace Piece {", "  line Seam = segment(start: (0, 0), end: (10, 0))", "}",
       "layout L {", "  place Piece(at: (0, 0))", "}",
       "print Paper(layout: L, layers: [default], paper: a4, orientation: portrait, overlap: 0)"
     ].join("\n");
@@ -17387,7 +17387,7 @@ describe("VS Code production document lifecycle", () => {
     const libraryPath = join(folder, "piece.nui");
     const source = [
       "nui 1", 'import "./piece.nui" as lib', "instance Side = lib::Stamp()",
-      ...(kind === "path" ? ["module Draft() {", "group Work {"] : []),
+      ...(kind === "path" ? ["module Draft() {", "namespace Work {"] : []),
       "line Seed = segment(start:(0,0),end:(100,0))",
       "line Tail = segment(start:(100,0),end:(100,120))",
       "line Joined = join(paths:[Seed,Tail],closed:false)",
@@ -17532,7 +17532,7 @@ describe("VS Code production document lifecycle", () => {
     const rootPath = join(folder, "root.nui");
     const libraryPath = join(folder, "piece.nui");
     const model = [
-      "layer default(visible: false)", "layer seam(visible: false)", "layer ink", "group Pattern {",
+      "layer default(visible: false)", "layer seam(visible: false)", "layer ink", "namespace Pattern {",
       "  point Ref in seam = coordinate(x: 20, y: 20)",
       "  point VisiblePoint in ink = coordinate(x: 50, y: 35)",
       "  line HiddenDefault = segment(start: (0, 0), end: (10, 0))",

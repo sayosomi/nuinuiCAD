@@ -140,8 +140,9 @@ describe("nui1 drawing style source model", () => {
         ownerElementId: element!.id, modifierName: "Guide", modifierSourceIdentity: ids[declarationSlot]
       });
     }
-    const serialized = serializeDocumentToDsl(valid.document, valid.majorVersion, { preserveElementOrder: true });
-    expect(serialized).not.toContain("source-style:");
+    expect(() => serializeDocumentToDsl(valid.document, valid.majorVersion, { preserveElementOrder: true })).toThrow("正規Source");
+    const serialized = queryDslFormatting({ normalizedSource: source, options: { insertSpaces: true, tabSize: 2 } })
+      .sort((a,b) => b.range.from-a.range.from).reduce((text,edit)=>text.slice(0,edit.range.from)+edit.newText+text.slice(edit.range.to), source);
     expect(serialized.match(/^style Guide/gm)).toHaveLength(1);
     expect(serialized.match(/^ {2}style Guide/gm)).toHaveLength(2);
     const reopened = asLastGoodDocument(compileDslDocument(serialized));
@@ -164,7 +165,7 @@ describe("nui1 drawing style source model", () => {
 
   it.each([
     ["applies caller Style directly to named Module instances", ["instance Use[Mouth] = Shape()"]],
-    ["applies caller Style through the existing Group wrapper", ["group Wrapper[Mouth] {", "  instance Use = Shape()", "}"]]
+    ["applies caller Style through an explicit Group collection", ["namespace Wrapper {", "  instance Use = Shape()", "}", "group Shapes = Wrapper::*", "apply Shapes(style: Mouth)"]]
   ] as const)("%s", (_label, invocation) => {
     const source = sourceLines(
       "nui 1", "style Mouth {", "  width: 2px,", "  color: #6F2F00,", "}",
@@ -183,42 +184,40 @@ describe("nui1 drawing style source model", () => {
     expect(evaluation.computedGeometry.get(line!.id)).toMatchObject({
       kind: "line", start: { x: 0, y: 0 }, end: { x: 10, y: 0 }
     });
-    const owner = valid.document.elements.find(element => element.name === (invocation.length === 1 ? "Use" : "Wrapper"))!;
+    const owner = valid.document.elements.find(element => element.name === "Use")!;
     const index = valid.statements.findIndex(statement => statement.name === owner.name);
     const declaration = valid.sourceLexicalNamespace!.styleDeclarations[0]!;
     const expectedIdentity = `source-style:0:${declaration.statementId.length}:${declaration.statementId}`;
-    expect(valid.sourceLexicalNamespace!.styleSelectorsByStatementIndex.get(index)?.[0]?.declaration?.statementId).toBe(declaration.statementId);
-    expect(owner.modifierSourceIdentities).toEqual([expectedIdentity]);
-    expect(effectiveDrawingModifierResolutionsFromResult(evaluation).get(line!.id)?.color.winner).toEqual({
-      ownerElementId: owner.id, modifierName: "Mouth", modifierSourceIdentity: expectedIdentity
+    if (invocation.length === 1) {
+      expect(valid.sourceLexicalNamespace!.styleSelectorsByStatementIndex.get(index)?.[0]?.declaration?.statementId).toBe(declaration.statementId);
+      expect(owner.modifierSourceIdentities).toEqual([expectedIdentity]);
+    } else {
+      expect([...valid.sourceLexicalNamespace!.geometrySetApplyPlans!.values()].flatMap(plan => plan.operands)
+        .find(operand => operand.role === "style")?.declarationStatementId).toBe(declaration.statementId);
+    }
+    expect(effectiveDrawingModifierResolutionsFromResult(evaluation).get(line!.id)?.color.winner).toMatchObject({
+      modifierName: "Mouth", modifierSourceIdentity: expectedIdentity
     });
     expect(evaluation.effectiveDrawingModifierStrokes?.get(line!.id)).toEqual({
       widthPx: 2, style: "solid", color: { kind: "fixed", hex: "#6f2f00" }
     });
   });
 
-  it("applies Style cascade to anonymous geometry and groups without naming them (#1715)", () => {
+  it("applies ordered Style cascade to anonymous geometry without naming them (#1715)", () => {
     const source = sourceLines(
-      "nui 1",
-      "style Guide {", "  color: muted,", "  lineType: dashed,", "}",
-      "style Weight {", "  width: 2px,", "}",
-      "style Accent {", "  color: accent,", "}",
-      "layer Finished",
-      "group [Guide] {",
-      "  line [Weight, Accent] in Finished = segment(start: (0, 0), end: (10, 0))",
-      "  point [Accent] = coordinate(x: 2, y: 3)",
-      '  text [Accent] = label(text: "note", anchor: none, size: 3)',
-      "}",
+      "nui 1", "style Guide {", "  color: muted,", "  lineType: dashed,", "}",
+      "style Weight {", "  width: 2px,", "}", "style Accent {", "  color: accent,", "}", "layer Finished",
+      "line [Guide, Weight, Accent] in Finished = segment(start: (0, 0), end: (10, 0))",
+      "point [Guide, Accent] = coordinate(x: 2, y: 3)",
+      'text [Guide, Accent] = label(text: "note", anchor: none, size: 3)',
       "line = segment(start: (0, 1), end: (10, 1))"
     );
-    const parsed = parseDsl(source);
-    expect(parsed.diagnostics).toEqual([]);
     const compiled = asLastGoodDocument(compileWithIds(source));
     expect(compiled.diagnostics).toEqual([]);
-    const [group, line, dot, text, control] = compiled.document.elements;
-    expect([group, line, dot, text, control].map(element => element.name)).toEqual(["", "", "", "", ""]);
-    expect([group, line, dot, text].map(element => element.modifierNames)).toEqual([
-      ["Guide"], ["Weight", "Accent"], ["Accent"], ["Accent"]
+    const [line, dot, text, control] = compiled.document.elements;
+    expect([line, dot, text, control].map(element => element.name)).toEqual(["", "", "", ""]);
+    expect([line, dot, text].map(element => element.modifierNames)).toEqual([
+      ["Guide", "Weight", "Accent"], ["Guide", "Accent"], ["Guide", "Accent"]
     ]);
     const evaluation = evaluateElementsReference(compiled.document.elements, buildEvaluationOptions({
       compiledDocument: compiled, evaluationLimitIndex: compiled.document.evaluationLimitIndex
@@ -229,8 +228,7 @@ describe("nui1 drawing style source model", () => {
     });
     expect(evaluation.effectiveDrawingModifierStrokes?.get(control.id)).toBeUndefined();
     const serialized = serializeDocumentToDsl(compiled.document, compiled.majorVersion);
-    expect(serialized).toContain("group [Guide] {");
-    expect(serialized).toContain("line [Weight, Accent] in Finished =");
+    expect(serialized).toContain("line [Guide, Weight, Accent] in Finished =");
     const reopened = asLastGoodDocument(compileDslDocument(serialized));
     expect(reopened.diagnostics).toEqual([]);
     expect(reopened.document.elements.map(element => [element.name, element.modifierNames]))
@@ -273,10 +271,10 @@ describe("nui1 drawing style source model", () => {
     }
   );
 
-  it("reports quoted group and Style names at their distinct spans", () => {
-    const source = 'nui 1\ngroup "G" ["Draft"] {\n}';
+  it("reports quoted geometry and Style names at their distinct spans", () => {
+    const source = 'nui 1\npoint "G" ["Draft"] = coordinate(x:0,y:0)';
     const quotedNames = ['"G"', '"Draft"'];
-    const diagnostics = parseDsl(source).diagnostics.filter(item => item.severity === "error");
+    const diagnostics = parseDsl(source).diagnostics.filter(item => item.severity === "error").sort((a,b) => (a.physicalSpan?.segments[0]?.from ?? 0)-(b.physicalSpan?.segments[0]?.from ?? 0));
     expect(diagnostics.map(item => [item.code, item.physicalSpan?.segments])).toEqual(quotedNames.map(name => {
       const from = source.indexOf(name);
       return ["quoted-identifier-not-allowed", [{ from, to: from + name.length }]];
@@ -287,7 +285,6 @@ describe("nui1 drawing style source model", () => {
     const source = sourceLines(
       "nui 1",
       "style Draft {",
-      '  visible: "false",',
       "  width: 1px,",
       "}",
       "style 裁断線 {",
@@ -298,7 +295,7 @@ describe("nui1 drawing style source model", () => {
     const compiled = compileDslDocument(source);
     expect(errors(source)).toEqual([]);
     expect(modifierValues(compiled)).toEqual([
-      { name: "Draft", visible: false, widthPx: 1 },
+      { name: "Draft", widthPx: 1 },
       { name: "裁断線", color: { kind: "fixed", hex: "#aa3366" } }
     ]);
     expect(compiled.document?.elements).toEqual([expect.objectContaining({
@@ -308,36 +305,36 @@ describe("nui1 drawing style source model", () => {
     })]);
   });
 
-  it("stores Japanese definitions and all supported states", () => {
+  it("stores Japanese definitions and supported presentation properties", () => {
     const compiled = compileDslDocument(sourceLines(
       "nui 1",
       "style 基本線 {",
-      "  visible: true,",
+      "  lineType: solid,",
       "}",
       "style 元袖ぐり {",
-      "  visible: false,",
+      "  lineType: dashed,",
       "}",
       "style 裁断線 {",
-      "  visible: false,",
+      "  lineType: dashed,",
       "}"
     ));
 
     expect(errors(sourceLines(
       "nui 1",
       "style 基本線 {",
-      "  visible: true,",
+      "  lineType: solid,",
       "}",
       "style 元袖ぐり {",
-      "  visible: false,",
+      "  lineType: dashed,",
       "}",
       "style 裁断線 {",
-      "  visible: false,",
+      "  lineType: dashed,",
       "}"
     ))).toEqual([]);
     expect(modifierValues(compiled)).toEqual([
-      { name: "基本線", visible: true },
-      { name: "元袖ぐり", visible: false },
-      { name: "裁断線", visible: false }
+      { name: "基本線", lineType: "solid" },
+      { name: "元袖ぐり", lineType: "dashed" },
+      { name: "裁断線", lineType: "dashed" }
     ]);
   });
 
@@ -345,15 +342,14 @@ describe("nui1 drawing style source model", () => {
     const source = sourceLines(
       "nui 1",
       "style 基本線 {",
-      "  visible: true,",
+      "  lineType: solid,",
       "}",
       "style 元袖ぐり {",
-      "  visible: false,",
+      "  lineType: dashed,",
       "}",
       "point A = coordinate(x: 0, y: 0)",
       "line 袖ぐりA [基本線, 元袖ぐり] = segment(start: A, end: A)",
-      "group 前身頃 [元袖ぐり, 基本線] {",
-      "}"
+      "line 前身頃 [元袖ぐり, 基本線] = segment(start: A, end: A)"
     );
     const parsed = parseDsl(source);
     expect(parsed.diagnostics).toEqual([]);
@@ -380,10 +376,10 @@ describe("nui1 drawing style source model", () => {
     const duplicate = errors(sourceLines(
       "nui 1",
       "style A {",
-      "  visible: true,",
+      "  lineType: solid,",
       "}",
       "style A {",
-      "  visible: false,",
+      "  lineType: dashed,",
       "}"
     ));
     expect(duplicate.some((item) => item.message.includes("重複"))).toBe(true);
@@ -392,7 +388,7 @@ describe("nui1 drawing style source model", () => {
       "nui 1",
       "if (true) {",
       "  style A {",
-      "    visible: true,",
+      "    lineType: solid,",
       "  }",
       "}"
     ));
@@ -402,9 +398,9 @@ describe("nui1 drawing style source model", () => {
       "nui 1",
       "style Outer {",
       "  style Inner {",
-      "    visible: true,",
+      "    lineType: solid,",
       "  }",
-      "  visible: true,",
+      "  lineType: solid,",
       "}"
     ));
     expect(nestedModifier.some((item) => item.message.includes("ネスト"))).toBe(true);
@@ -436,7 +432,7 @@ describe("nui1 drawing style source model", () => {
     const source = sourceLines(
       "nui 1",
       "style Unused {",
-      "  visible: true,",
+      "  lineType: solid,",
       "}"
     );
     const compiled = compileDslDocument(source);
@@ -463,7 +459,7 @@ describe("nui1 drawing style source model", () => {
     const source = sourceLines(
       "nui 1",
       "style Used {",
-      "  visible: true,",
+      "  lineType: solid,",
       "}",
       "point A [Used] = coordinate(x: 0, y: 0)"
     );
@@ -475,10 +471,9 @@ describe("nui1 drawing style source model", () => {
     const source = sourceLines(
       "nui 1",
       "style Used {",
-      "  visible: true,",
+      "  lineType: solid,",
       "}",
-      "group G [Used] {",
-      "}"
+      "namespace G {", "  point P = coordinate(x:0,y:0)", "}", "group UsedGeometry = G::*", "apply UsedGeometry(style: Used)"
     );
 
     expect(compileDslDocument(source).diagnostics.filter((item) => item.code === "unused-drawing-style")).toEqual([]);
@@ -489,7 +484,7 @@ describe("nui1 drawing style source model", () => {
       "nui 1",
       "module M() {",
       "  style Used {",
-      "    visible: true,",
+      "    lineType: solid,",
       "  }",
       "  point Internal [Used] = coordinate(x: 0, y: 0)",
       "}"
@@ -502,11 +497,11 @@ describe("nui1 drawing style source model", () => {
     const source = sourceLines(
       "nui 1",
       "style ActuallyUnused {",
-      "  visible: true,",
+      "  lineType: solid,",
       "}",
       "module M() {",
       "  style ModuleUsed {",
-      "    visible: true,",
+      "    lineType: solid,",
       "  }",
       "  point Internal [ModuleUsed] = coordinate(x: 0, y: 0)",
       "}"
@@ -534,7 +529,7 @@ describe("nui1 drawing style source model", () => {
     const compiled = compileDslDocument(sourceLines(
       "nui 1",
       "style A {",
-      "  visible: true,",
+      "  lineType: solid,",
       "}",
       "point Root [B] = coordinate(x: 0, y: 0)"
     ));
@@ -553,7 +548,7 @@ describe("nui1 drawing style source model", () => {
     const compiled = compileWithIds(sourceLines(
       "nui 1",
       "style 基本線 {",
-      "  visible: true,",
+      "  lineType: solid,",
       "}",
       "module M() {",
       "  point Internal = coordinate(x: 0, y: 0)",
@@ -606,11 +601,10 @@ describe("nui1 drawing style source model", () => {
       "nui 1",
       "module M() {",
       "  style 基本線 {",
-      "    visible: true,",
+      "    lineType: solid,",
       "  }",
       "  point Valid [基本線] = coordinate(x: 0, y: 0)",
-      "  group Invalid [未定義] {",
-      "  }",
+      "  point Invalid [未定義] = coordinate(x:1,y:1)",
       "}",
       "instance Use = M()"
     ));
@@ -655,7 +649,7 @@ describe("nui1 drawing style source model", () => {
       "  color: foreground,",
       "}",
       "style Guide {",
-      "  visible: false,",
+      "  lineType: dashed,",
       "  width: 0.5px,",
       "  color: info,",
       "}",
@@ -674,7 +668,7 @@ describe("nui1 drawing style source model", () => {
       },
       {
         name: "Guide",
-        visible: false,
+        lineType: "dashed",
         widthPx: 0.5,
         color: { kind: "themeRole", role: "info" }
       },
@@ -794,7 +788,7 @@ describe("nui1 drawing style source model", () => {
     ));
     expect(duplicate.some((item) => item.message.includes("width プロパティは1つだけ"))).toBe(true);
     expect(errors(sourceLines("nui 1", "style Old {", "  stroke: 1px solid foreground,", "}")).some((item) => item.message.includes("未知のプロパティ"))).toBe(true);
-    expect(errors(sourceLines("nui 1", "style Empty {", "}")).some((item) => item.message.includes("visible / width / lineType / color"))).toBe(true);
+    expect(errors(sourceLines("nui 1", "style Empty {", "}")).some((item) => item.message.includes("width / lineType / color"))).toBe(true);
   });
 
   it("rejects removed Drawing Profile syntax", () => {
@@ -815,10 +809,10 @@ describe("nui1 drawing style source model", () => {
     const source = sourceLines(
       "nui 1",
       "style 元袖ぐり {",
-      "  visible: false,",
+      "  lineType: dashed,",
       "}",
       "style 基本線 {",
-      "  visible: true,",
+      "  lineType: solid,",
       "}",
       "point A = coordinate(x: 0, y: 0)",
       "line L [基本線, 元袖ぐり] = segment(start: A, end: A)"
@@ -826,7 +820,7 @@ describe("nui1 drawing style source model", () => {
     const first = compileDslDocument(source);
     expect(first.document).not.toBeNull();
     const canonical = serializeDocumentToDsl(first.document!, first.majorVersion!);
-    expect(canonical).toContain("style 元袖ぐり {\n  visible: false,\n}");
+    expect(canonical).toContain("style 元袖ぐり {\n  lineType: dashed,\n}");
     expect(canonical).toContain("line L [基本線, 元袖ぐり] = segment(");
 
     const second = compileDslDocument(canonical);
@@ -880,11 +874,11 @@ describe("nui1 drawing style source model", () => {
       "nui 1",
       "style Combined {",
       "  color: #FF3355,",
-      "  visible: false,",
+      "  lineType: dashed,",
       "}"
     ));
     const canonical = serializeDocumentToDsl(compiled.document!, compiled.majorVersion!);
-    expect(canonical).toContain("style Combined {\n  visible: false,\n  color: #ff3355,\n}");
+    expect(canonical).toContain("style Combined {\n  lineType: dashed,\n  color: #ff3355,\n}");
     expect(compileDslDocument(canonical).diagnostics.filter((item) => item.severity === "error")).toEqual([]);
   });
 
@@ -917,12 +911,12 @@ describe("nui1 drawing style source model", () => {
     ]);
   });
 
-  it("keeps direct visible while rejecting the removed element color argument", () => {
+  it("rejects retired direct visible and the removed element color argument", () => {
     const stateOnly = compileDslDocument(
       "nui 1\npoint P = coordinate(x: 0, y: 0, visible: false)"
     );
-    expect(stateOnly.diagnostics.filter((item) => item.severity === "error")).toEqual([]);
-    expect(stateOnly.document?.elements[0]).toMatchObject({ activity: "hidden" });
+    expect(stateOnly.diagnostics.filter((item) => item.severity === "error")).toEqual([expect.objectContaining({ code: "retired-activity-element-visible" })]);
+    expect(stateOnly.document).toBeNull();
 
     const withColor = compileDslDocument(
       "nui 1\npoint P = coordinate(x: 0, y: 0, color: pattern-black)"
@@ -934,9 +928,9 @@ describe("nui1 drawing style source model", () => {
     const containerColor = compileDslDocument(
       "nui 1\ngroup G (color: pattern-black) {\n}"
     );
-    expect(containerColor.diagnostics.filter((item) => item.severity === "error")).toEqual([
+    expect(containerColor.diagnostics.filter((item) => item.severity === "error")).toEqual(expect.arrayContaining([
       expect.objectContaining({ message: expect.stringContaining("引数「color」") })
-    ]);
+    ]));
   });
 
   it("rejects the superseded modifier, state, and line-pattern syntax", () => {
@@ -972,7 +966,7 @@ it("example Style references use a real document Style declaration and preserve 
     "nui 1",
     "example [Guide, Wider] {",
     "  point Base = coordinate(x: 1, y: 2)",
-    "  group Scoped[Other] {", "    point Nested = coordinate(x: 3, y: 4)", "  }",
+    "  namespace Scoped {", "    point Nested[Other] = coordinate(x: 3, y: 4)", "  }",
     "}",
     "style Guide {", "  color: muted,", "  lineType: dashed,", "}",
     "style Wider {", "  width: 3px,", "}",
@@ -1002,7 +996,7 @@ it("example Style references use a real document Style declaration and preserve 
     lineType: { value: "dashed", winner: { modifierName: "Guide" } }
   });
   expect(all.get(byName("Nested").id)?.color).toMatchObject({
-    value: { kind: "themeRole", role: "foreground" }, winner: { modifierName: "Other", ownerElementId: byName("Scoped").id }
+    value: { kind: "themeRole", role: "foreground" }, winner: { modifierName: "Other", ownerElementId: byName("Nested").id }
   });
 });
 

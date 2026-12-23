@@ -189,6 +189,8 @@ export type DslDocumentData = {
     sourceOffset?: number;
     impact: "nonLayer" | "unknown";
   }[];
+  /** Namespace and collection declarations are Source-only and cannot be regenerated from drawables. */
+  requiresAuthoredSource?: true;
   sourceDefaultLayerVisibilityLiteral?: boolean;
   sourceLayerDeclarations?: readonly {
     identity: string;
@@ -848,6 +850,7 @@ export const serializeDocumentToDsl = (
   options: SerializeDslDocumentOptions = {}
 ): string => {
   options = { ...options, stagedAuthoredEndpoints: true };
+  if (data.requiresAuthoredSource) throw Error("名前空間・Group集合・apply は正規Sourceから編集する必要があります。");
   const sourceLayerDeclarations = data.sourceLayerDeclarations ?? [];
   // Flat legacy serialization places children outside their group lexical
   // scope. Preserve layer lookup by serializing grouped documents as nested
@@ -7826,6 +7829,8 @@ const compileDslDocumentCore = (
   }
   const document: DslDocumentData = {
     elements: effectiveElements,
+    ...(parsed.statements.some(statement => statement.kind === "namespace" || statement.kind === "geometrySet" || statement.kind === "geometrySetApply")
+      ? { requiresAuthoredSource: true as const } : {}),
     ...(layerVisibility.values.size ? { sourceLayerVisibilityValues: layerVisibility.values } : {}),
     ...(namedLayerVisibility.settings.length ? { sourceNamedLayerVisibilitySettings: namedLayerVisibility.settings } : {}),
     ...(publicLayerVisibility.configurations.length ? { sourcePublicLayerVisibilityConfigurations: publicLayerVisibility.configurations } : {}),

@@ -142,8 +142,8 @@ const nestedSourceLines = (groupCount: number): string[] => {
   const lines = ["nui 1"];
   for (let index = 0; index < groupCount; index += 1) {
     lines.push(
-      `group Outer${index} {`,
-      `  group Inner${index} {`,
+      `namespace Outer${index} {`,
+      `  namespace Inner${index} {`,
       `    point A${index} = coordinate(x: 0, y: 0)`,
       `    point B${index} = coordinate(x: 1, y: 1)`,
       "  }",
@@ -235,7 +235,7 @@ describe("VS Code document symbol provider", () => {
 
   it("recursively converts host-neutral symbols", () => {
     const source = [
-      "group Outer {",
+      "namespace Outer {",
       "  if (@condition) {",
       "    point P = coordinate(x: 0, y: 0)",
       "  } else {",

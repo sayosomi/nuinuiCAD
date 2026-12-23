@@ -30,10 +30,10 @@ vi.mock("vscode", () => ({
 
 const fixture = (explicit = false) => [
   "nui 1", "layer outline", "layer allowance",
-  "group A in outline {", "  group Inner {",
+  "group A in outline {", "  namespace Inner {",
   `    point Tip${explicit ? " in outline" : ""} = coordinate(x: 3, y: 4)`,
   "  }", "}",
-  "group B in allowance {", "  group Inner {", "  }", "}",
+  "group B in allowance {", "  namespace Inner {", "  }", "}",
   "point Use = offset(from: A::Inner::Tip, dx: 1, dy: 0)", ""
 ].join("\r\n");
 
@@ -180,8 +180,8 @@ describe("native Source Move to Another Group", () => {
 
   it("explains why an existing warning in the destination prevents the edit", async () => {
     const { invoke, edit, snapshot } = setup(false, true, source => source.replace(
-      "group B in allowance {\r\n  group Inner {\r\n",
-      "group B in allowance {\r\n  group Inner {\r\n    style Spare {\r\n      visible: false,\r\n    }\r\n"
+      "group B in allowance {\r\n  namespace Inner {\r\n",
+      "group B in allowance {\r\n  namespace Inner {\r\n    style Spare {\r\n      visible: false,\r\n    }\r\n"
     ));
     expect(snapshot()?.diagnostics.map(diagnostic => diagnostic.code)).toEqual(["unused-drawing-style"]);
     mock.showQuickPick.mockImplementation(pickB);

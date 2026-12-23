@@ -106,7 +106,7 @@ const api: VscodeWebviewApi = { postMessage: vi.fn((message: VscodeToExtensionMe
 
 const source = [
   "nui 1",
-  "group G {",
+  "namespace G {",
   "  line AB = segment(start: (0, 0), end: (10, 0))",
   "}",
   "layout L {",
@@ -136,7 +136,7 @@ const fillContourSource = [
   "  fill: #abcdef,",
   "  fillOpacity: 0.25,",
   "}",
-  "group G {",
+  "namespace G {",
   "  line Square [Fill] = polyline(points: [(0, 0), (10, 0), (10, 10), (0, 10)], closed: true)",
   "  line Triangle [Fill] = polyline(points: [(15, 0), (20, 0), (17, 5)], closed: true)",
   "  line Plain = polyline(points: [(25, 0), (30, 0), (30, 5)], closed: true)",
@@ -155,10 +155,10 @@ const fillContourSource = [
 ].join("\n");
 const coldRevealSource = [
   "nui 1",
-  "group G {",
+  "namespace G {",
   "  line AB = segment(start: (0, 0), end: (10, 0))",
   "}",
-  "group Other {",
+  "namespace Other {",
   "  line CD = segment(start: (0, 0), end: (10, 0))",
   "}",
   "layout First {",
@@ -401,7 +401,7 @@ const importedRoot = [
 
 const importedOutputRoot = [
   ...importedRoot.split("\n").slice(0, 2),
-  "group G {",
+  "namespace G {",
   ...importedRoot.split("\n").slice(2).map(line => `  ${line}`),
   "}",
   "layout L {",
@@ -413,7 +413,7 @@ const importedOutputRoot = [
 const importedTwoPlaceOutputRoot = [
   "nui 1",
   'import "./dart_seam.nui" as dart_seam',
-  "group G {",
+  "namespace G {",
   "  instance dart_center = dart_seam::DartCenter()",
   "}",
   "layout L {",
@@ -426,7 +426,7 @@ const importedTwoPlaceOutputRoot = [
 const importedTwoPlacePrintOutputRoot = [
   "nui 1",
   'import "./dart_seam.nui" as dart_seam',
-  "group G {",
+  "namespace G {",
   "  instance dart_center = dart_seam::DartCenter()",
   "}",
   "layout L {",
@@ -450,7 +450,7 @@ const drawableIdentityDependency = [
 const overlappingOutputRoot = [
   "nui 1",
   'import "./dart_seam.nui" as dart_seam',
-  "group G {",
+  "namespace G {",
   "  instance center = dart_seam::DartCenter()",
   "}",
   "layout L {",
@@ -464,7 +464,7 @@ const overlappingOutputRoot = [
 
 const standaloneTwoPlaceOutputSource = [
   "nui 1",
-  "group G {",
+  "namespace G {",
   "  line AB = segment(start: (0, 0), end: (10, 0))",
   "}",
   "layout L {",
@@ -480,7 +480,7 @@ const printPageBoundarySource = (endX: number, placeX = 0) => [
   "style WideStroke {",
   "  width: 100px,",
   "}",
-  "group G {",
+  "namespace G {",
   `  line Edge [WideStroke] = segment(start: (0, 20), end: (${endX}, 20))`,
   "}",
   "layout L {",
@@ -1674,10 +1674,10 @@ describe("Output Preview application", () => {
     vi.spyOn(HTMLElement.prototype, "getBoundingClientRect").mockReturnValue(viewportRect);
     const fixture = [
       "nui 1",
-      "group Moving {",
+      "namespace Moving {",
       "  line M = segment(start: (10, 20), end: (50, 20))",
       "}",
-      "group Target {",
+      "namespace Target {",
       "  line T = segment(start: (90, 40), end: (140, 40))",
       "}",
       "layout L {",
@@ -1765,10 +1765,10 @@ describe("Output Preview application", () => {
     vi.spyOn(HTMLElement.prototype, "getBoundingClientRect").mockReturnValue(viewportRect);
     const fixture = [
       "nui 1",
-      "group Moving {",
+      "namespace Moving {",
       "  line M = segment(start: (10, 20), end: (50, 20))",
       "}",
-      "group Target {",
+      "namespace Target {",
       "  line T = segment(start: (20, 40), end: (40, 40))",
       "}",
       "layout L {",
@@ -1976,7 +1976,7 @@ describe("Output Preview application", () => {
       `  color: ${argument === "DMC300" ? "#000000" : argument},`,
       mode === "fixed" ? "  background: #333333," : `  background: autoContrast("${argument}"),`,
       "}",
-      "group G {",
+      "namespace G {",
       "  line Behind = segment(start: (0, 8), end: (24, 8))",
       '  text Shown[Dark, Choice] = label(text: "AB\\n日本", anchor: (3, 10), size: 4, angleDeg: 15)',
       '  text Bare[Dark, Clear] = label(text: "AB", anchor: (16, 10), size: 4)',
@@ -2021,7 +2021,7 @@ describe("Output Preview application", () => {
   it("shows the anchored bottom-right label at the same position in Preview and its placement highlight", async () => {
     vi.spyOn(HTMLElement.prototype, "getBoundingClientRect").mockReturnValue(viewportRect);
     const source = [
-      "nui 1", "group G {",
+      "nui 1", "namespace G {",
       '  text Bare = label(text: "AB\\n日本", anchor: (3, 10), size: 4, angleDeg: 90)',
       '  text Chosen = label(text: "AB\\n日本", anchor: (3, 10), size: 4, angleDeg: 90, anchorPosition: @bottomRight)',
       "}", "layout L {", "  place G(at: (20, 40), scale: 2)", "}",
@@ -2058,7 +2058,7 @@ describe("Output Preview application", () => {
     const consoleError = vi.spyOn(console, "error").mockImplementation(() => {});
     const mirrorBothSource = [
       "nui 1",
-      "group G {",
+      "namespace G {",
       "  line Overlap = segment(start: (-10, 0), end: (10, 0))",
       "  text Label = label(text: \"ordinary  side\\n日本語 \", anchor: (0, 5), size: 4)",
       "}",
@@ -4363,7 +4363,7 @@ describe("Output Preview application", () => {
       "nui 1",
       "layer seam",
       'import "./dart_seam.nui" as dart_seam',
-      "group Placed {",
+      "namespace Placed {",
       "  instance One in seam = dart_seam::Pattern()",
       "}",
       "layout L {",
@@ -6549,7 +6549,7 @@ describe("Output Preview application", () => {
       "  fill: #abcdef,",
       "  fillOpacity: 0.25,",
       "}",
-      "group G {",
+      "namespace G {",
       "  line Pattern [FillOnly] = polyline(points: [(0, 0), (10, 0), (10, 10), (0, 10)], closed: true)",
       "  line Mirror = mirrorCopy(axis1: (20, 0), axis2: (20, 100), baseLines: [Pattern])",
       "}",
@@ -6660,7 +6660,7 @@ describe("Output Preview application", () => {
   it("keeps the explicit target fit through cross-output Reveal and delayed ordinary evaluation", async () => {
     const crossOutputSource = [
       "nui 1",
-      "group G {",
+      "namespace G {",
       "  line AB = segment(start: (0, 0), end: (10, 0))",
       "}",
       "layout Empty {",

@@ -1,3 +1,4 @@
+import { staticSourceOwnerForStatement } from "../dsl/sourceLexicalNamespaceIndex";
 import { styleReadPropertyType } from "../model/drawingModifierInspection";
 import { elementTypesWithoutOwnDrawableGeometry } from "../model/elementActivity";
 import { isContainerElementType } from "../model/containers";
@@ -627,15 +628,8 @@ export const compileNumericBindings = ({
     const isConstructionGeometrySite = candidate.elementId && candidate.statement.kind === "element" &&
       isGeometryDeclarationCategory(candidate.statement.category) &&
       candidate.statement.category !== "text" && candidate.statement.category !== "image";
-    const isRootRecipeGeometrySite = stagedRootScalarReferenceRoles && candidate.transformationIdentity && (() => {
-      let enclosing = candidate.statement.enclosing;
-      while (enclosing) {
-        const owner = statements[enclosing.statementIndex];
-        if (owner?.kind !== "group") return false;
-        enclosing = owner.enclosing;
-      }
-      return true;
-    })();
+    const isRootRecipeGeometrySite = stagedRootScalarReferenceRoles && candidate.transformationIdentity && sourceNamespace &&
+      staticSourceOwnerForStatement(sourceNamespace,candidate.statementIndex)?.boundary.kind === "root";
     const geometryResolution = (isConstructionGeometrySite || isRootRecipeGeometrySite) &&
       hasGeometryBuiltinCall(candidate.source) && candidate.scalarParseResult.ast
       ? resolveBuiltinGeometryArguments({

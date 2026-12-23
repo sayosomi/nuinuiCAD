@@ -188,7 +188,7 @@ describe("VSCodeApp Reveal viewport fitting", () => {
   it("fits and selects a group from aggregate descendant bounds", async () => {
     const source = [
       "nui 1",
-      "group G {",
+      "namespace G {",
       "  point P = coordinate(x: 0, y: 0)",
       "  point Q = coordinate(x: 100, y: 50)",
       "}"

@@ -50,7 +50,7 @@ const moduleSource = (form: "direct" | "alias" | "private", path: "joined" | "be
   const measurement = `const Measure:number=pathDistance(path:Parts::Rail,point1:Parts::Rail#start,point2:${offPath ? "Outside" : "Parts::Rail#end"})`;
   return ["nui 1", 'import "./lib.nui" as lib', "module Shape(base:point,len:number) {",
     "point A=from(source:base)", "point B=offset(from:A,dx:len,dy:0)", "point C=offset(from:B,dx:0,dy:5)",
-    "point Outside=offset(from:A,dx:2,dy:-8)", "group Parts {",
+    "point Outside=offset(from:A,dx:2,dy:-8)", "namespace Parts {",
     ...(path === "joined" ? ["line AB=segment(start:A,end:B)", "line BC=segment(start:B,end:C)", "line Rail=join(paths:[AB,BC],closed:false)"] :
       ["curve Rail=bezier(start:A,end:B,startAngle:20,startLength:3,endAngle:0,endLength:3)"]), "}",
     ...(form === "direct" ? [`export { ${measurement} }`] : [measurement, ...(form === "alias" ? ["export { Measure }"] : [])]), "}",
@@ -413,7 +413,7 @@ it("requires each released same-authored drawable occurrence and its constructio
 });
 
 const staticDocumentMeasurement=(owner:"file"|"example",builtin:"angle"|"distance"|"pathDistance",depth:number,saved:boolean)=>{
-  const body=[...Array.from({length:depth},(_,i)=>`group G${i} {`),
+  const body=[...Array.from({length:depth},(_,i)=>`namespace G${i} {`),
     "point A=coordinate(x:0,y:0)","point B=coordinate(x:12,y:0)","point C=coordinate(x:12,y:5)",
     "line AB=segment(start:A,end:B)","line BC=segment(start:B,end:C)","line Rail=join(paths:[AB,BC],closed:false)",
     `const Measure:number=${builtin==="pathDistance"?"pathDistance(path:<?>,point1:<?>,point2:<?>)":builtin+"(<?>,<?>)"}`,
@@ -586,8 +586,8 @@ const expressionParameterFixture=(owner:"file"|"example"|"module",field:"startAn
     "line Rail=join(paths:[AB,BC],closed:false)",
     ...(field==="x"||field==="y"?[`point Target=coordinate(x:${field==="x"?value:"2"},y:${field==="y"?value:"2"})`]:
       [`curve Target=bezier(start:A,end:B,startAngle:${field==="startAngle"?value:"0"},endAngle:${field==="endAngle"?value:"0"},startLength:2,endLength:3)`])];
-  return ["nui 1",...(owner==="module"?['import "./lib.nui" as lib',"module Shape(X:number,Width:number) {","group G {"]:
-    owner==="example"?["example {","group G {"]:[]),...body,
+  return ["nui 1",...(owner==="module"?['import "./lib.nui" as lib',"module Shape(X:number,Width:number) {","namespace G {"]:
+    owner==="example"?["example {","namespace G {"]:[]),...body,
     ...(owner==="module"?["}","}","example {","instance One=Shape(X:0,Width:12)","instance Two=Shape(X:30,Width:35)","instance Saved=lib::Mark()","}"]:
       owner==="example"?["}","}"]:[])].join("\n");
 };

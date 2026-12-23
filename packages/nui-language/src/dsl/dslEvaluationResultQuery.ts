@@ -1,3 +1,4 @@
+import type { DslStatement } from "./dslTypes";
 import { proveGraphDefinitionCarryRead, proveGraphDefinitionLineRead, proveGraphLineRead, proveGraphRootGeneratedLineRead, proveGraphRootMappedPointRead } from "./dslGraphGeometrySourceProof";
 import { legacyConsumedAddress } from "./dslSelectedLegacyNumericProvenance";
 import { selectGeneratedLegacyCoordinateTargetAtCaret, type SelectedGeneratedLegacyCoordinateTarget } from "./dslSelectedLegacyNumericProvenance";
@@ -3137,7 +3138,7 @@ export type DslLocalRangeInspectionSite = {
     statementId: string;
     sourceOrder: number;
     valueType: Primitive;
-    lexical?: { kind: "group"; ownerId: string; scopeId: string } |
+    lexical?: { kind: "namespace"; ownerId: string; scopeId: string; conditional?: { ownerId: string; branch: "then" | "else" } } |
       { kind: "if"; ownerId: string; scopeId: string; branch: "then" | "else" };
   });
 };
@@ -3473,29 +3474,37 @@ export const queryDslLocalRangeInspectionSite = (
       return querySingleLocalModuleRangeConst(compiled, site, headerIndex);
   }
   let lexical: Extract<DslLocalRangeInspectionSite["selected"], { bindingId: string }>["lexical"];
-  let lexicalParent: { id: string; statementIndex: number; scopeId: string } | undefined;
-  const wrapper = statements[headerIndex];
-  if (!onHeader && wrapper && (wrapper.kind === "group" || wrapper.kind === "element" &&
-      (wrapper.type === "group" || wrapper.type === "conditionalGroup"))) {
-    const wrapperId = statementMap.statementIdByStatementIndex?.get(headerIndex);
-    const wrapperElement = compiled.sourceElementsByStatementIndex.get(headerIndex);
-    if (!wrapperId || wrapperElement?.id !== wrapperId || !wrapper.enclosing || !statement.enclosing) return null;
-    const branch = statement.enclosing.branch;
-    lexical = wrapperElement.type === "conditionalGroup"
-      ? { kind: "if", ownerId: wrapperId, scopeId: `if:${wrapperId}:${branch}`, branch }
-      : { kind: "group", ownerId: wrapperId, scopeId: `group:${wrapperId}` };
-    headerIndex = wrapper.enclosing.statementIndex;
-    const outerWrapper = statements[headerIndex];
-    if (lexical.kind === "if" && outerWrapper?.enclosing &&
-        (outerWrapper.kind === "group" || outerWrapper.kind === "element" && outerWrapper.type === "group")) {
-      const groupId = statementMap.statementIdByStatementIndex?.get(headerIndex);
-      const groupElement = compiled.sourceElementsByStatementIndex.get(headerIndex);
-      if (!groupId || groupElement?.type !== "group" || !groupElement.name ||
-          groupElement.id !== groupId || wrapperElement.parentGroupId !== groupId) return null;
-      lexicalParent = { id: groupId, statementIndex: headerIndex, scopeId: `group:${groupId}` };
-      headerIndex = outerWrapper.enclosing.statementIndex;
+  let conditionOwner: { ownerId: string; branch: "then" | "else" } | undefined;
+  const catalog = bindingAnalysis.catalog;
+  const scopeFor = (index: number) => catalog.scopeIndex.scopeOfStatement.get(index);
+  const actualScope = scopeFor(site.start);
+  // Namespace is a lexical name owner only. Walk the exact authored ancestry,
+  // skipping any number of namespaces, and retain only actual control owners.
+  if (!onHeader) {
+    let child = statement;
+    const visited = new Set<number>();
+    while (headerIndex !== undefined) {
+      if (visited.has(headerIndex)) return null;
+      visited.add(headerIndex);
+      const wrapper: DslStatement | undefined = statements[headerIndex];
+      if (!wrapper || !wrapper.enclosing) break;
+      const wrapperId = statementMap.statementIdByStatementIndex?.get(headerIndex);
+      if (!wrapperId) return null;
+      if (wrapper.kind === "namespace") {
+        if (child.enclosing?.branch !== "then" || statementMap.elementIdByStatementIndex.has(headerIndex)) return null;
+        if (!lexical) lexical = {kind:"namespace",ownerId:wrapperId,scopeId:`namespace:${wrapperId}`};
+      } else if (wrapper.kind === "element" && wrapper.type === "conditionalGroup") {
+        if (conditionOwner || !child.enclosing || compiled.sourceElementsByStatementIndex.get(headerIndex)?.id !== wrapperId) return null;
+        conditionOwner = {ownerId:wrapperId,branch:child.enclosing.branch};
+        if (!lexical) lexical = {kind:"if",...conditionOwner,scopeId:`if:${wrapperId}:${conditionOwner.branch}`};
+      } else break;
+      child = wrapper;
+      headerIndex = wrapper.enclosing.statementIndex;
     }
+    if (lexical?.kind === "namespace" && conditionOwner) lexical = {...lexical,conditional:conditionOwner};
+    if (lexical && lexical.scopeId !== actualScope) return null;
   }
+  if (headerIndex === undefined) return null;
   const header = statements[headerIndex];
   if (header?.kind !== "element" || header.type !== "forGroup" || header.category !== "for" ||
       !header.opensBlock || header.forCarries?.length) return null;
@@ -3508,7 +3517,8 @@ export const queryDslLocalRangeInspectionSite = (
   const scalarMemberType = loop.iterationElementType;
   const authoredMemberType = loop.iterationElementValueType;
   const collectionType = scalarMemberType?.kind;
-  const rootSelectedConst = !onHeader && !header.enclosing && !lexical && !lexicalParent &&
+  const headerStaticRoot = compiled.sourceLexicalNamespace && staticSourceOwnerForStatement(compiled.sourceLexicalNamespace, headerIndex)?.boundary.kind === "root";
+  const rootSelectedConst = !onHeader && headerStaticRoot && !lexical &&
     statement.kind === "typedDeclaration" && statement.bindingKind === "const";
   const collectionSource = loop.iterationSourceValueId &&
     compiled.scalarProgram?.collectionValues?.find(entry => entry.valueId === loop.iterationSourceValueId);
@@ -3551,41 +3561,50 @@ export const queryDslLocalRangeInspectionSite = (
     ? { valueId: loop.iterationSourceValueId, valueType: exactCollectionType } : undefined;
   if (header.forSource !== undefined ? !collection : loop.iterationSource !== undefined) return null;
   let ancestor: DslLocalRangeInspectionSite["ancestor"];
-  if (header.enclosing) {
-    if (collection && collection.valueType !== "number") return null;
-    const ancestors: string[] = [];
-    let current = header;
-    let currentElement = loop;
-    while (current.enclosing) {
-      const parentIndex = current.enclosing.statementIndex;
-      const parent = statements[parentIndex];
-      const parentElement = compiled.sourceElementsByStatementIndex.get(parentIndex);
-      const parentId = statementMap.statementIdByStatementIndex?.get(parentIndex);
-      if (!parentId || ancestors.length >= maxInspectionNodes || parent?.kind !== "element" ||
-          parent.type !== "forGroup" || parent.category !== "for" ||
-          parent.forSource !== undefined || parent.forCarries?.length ||
-          parentElement?.type !== "forGroup" || parentElement.id !== parentId ||
-          currentElement.parentGroupId !== parentId || statementMap.elementIdByStatementIndex.get(parentIndex) !== parentId ||
-          ancestors.includes(parentId)) return null;
-      ancestors.push(parentId);
-      current = parent;
-      currentElement = parentElement;
+  const ancestorsIds: string[] = [];
+  let current: DslStatement = header;
+  let currentElement = loop;
+  const visited = new Set<number>();
+  while (current.enclosing) {
+    const parentIndex: number = current.enclosing.statementIndex;
+    if (visited.has(parentIndex)) return null;
+    visited.add(parentIndex);
+    const parent: DslStatement | undefined = statements[parentIndex];
+    if (!parent || current.enclosing.branch !== "then") return null;
+    if (parent.kind === "namespace") {
+      if (statementMap.elementIdByStatementIndex.has(parentIndex)) return null;
+      current = parent; continue;
     }
-    if (currentElement.parentGroupId != null || (collection && ancestors.length !== 1)) return null;
-    ancestor = { ownerId: ancestors[0]!, ...(ancestors.length > 1 ? { lineage: [...ancestors].reverse() } : {}) };
-  } else if (loop.parentGroupId != null) return null;
-  // The proven wrapper and collection lanes do not authorize their cross-product.
-  if ((lexicalParent && (ancestor || collection)) || (ancestor && collection && (lexical || onHeader))) return null;
-  const catalog = bindingAnalysis.catalog;
-  const scopeId = `for:${ownerStatementId}`;
-  if (lexicalParent) {
-    const { id, scopeId: groupScopeId, statementIndex } = lexicalParent;
-    const groupScope = catalog.scopeIndex.scopes.get(groupScopeId);
-    if (groupScope?.kind !== "group" || groupScope.parentId !== scopeId ||
-        groupScope.openingStatementIndex !== statementIndex ||
-        statementMap.elementIdByStatementIndex.get(statementIndex) !== id ||
-        compiled.sourceElementsByStatementIndex.get(statementIndex)?.parentGroupId !== ownerElementId) return null;
+    const parentElement = compiled.sourceElementsByStatementIndex.get(parentIndex);
+    const parentId = statementMap.statementIdByStatementIndex?.get(parentIndex);
+    if (!parentId || ancestorsIds.length >= maxInspectionNodes || parent.kind !== "element" ||
+        parent.type !== "forGroup" || parent.category !== "for" || parent.forSource !== undefined || parent.forCarries?.length ||
+        parentElement?.type !== "forGroup" || parentElement.id !== parentId || currentElement.parentGroupId !== parentId ||
+        statementMap.elementIdByStatementIndex.get(parentIndex) !== parentId || ancestorsIds.includes(parentId)) return null;
+    ancestorsIds.push(parentId);
+    current = parent;
+    currentElement = parentElement;
   }
+  if (currentElement.parentGroupId != null || collection && ancestorsIds.length && (collection.valueType !== "number" || ancestorsIds.length !== 1)) return null;
+  if(ancestorsIds.length) ancestor = { ownerId: ancestorsIds[0]!, ...(ancestorsIds.length>1?{lineage:[...ancestorsIds].reverse()}:{}) };
+  // Namespace depth does not add runtime control. The old dynamic collection
+  // restrictions still apply to the real branch/loop combinations.
+  if (ancestor && collection && (lexical || onHeader)) return null;
+  const scopeId = `for:${ownerStatementId}`;
+  const nearestControl = (start: string | null | undefined) => {
+    let id = start; const seen = new Set<string>();
+    while(id) {
+      if(seen.has(id)) return null;
+      seen.add(id);
+      const scope = catalog.scopeIndex.scopes.get(id);
+      if(!scope) return null;
+      if(scope.kind !== "namespace") return id;
+      id=scope.parentId;
+    }
+    return null;
+  };
+  if (lexical && nearestControl(lexical.scopeId) !== (conditionOwner ? `if:${conditionOwner.ownerId}:${conditionOwner.branch}` : scopeId)) return null;
+  if (conditionOwner && nearestControl(catalog.scopeIndex.scopes.get(`if:${conditionOwner.ownerId}:${conditionOwner.branch}`)?.parentId) !== scopeId) return null;
   const scope = catalog.scopeIndex.scopes.get(scopeId);
   const slot = catalog.scopeIndex.forGroupIterationSlots.get(scopeId);
   const iterationBindingId = `binding:iteration:${ownerStatementId}`;
@@ -3599,7 +3618,7 @@ export const queryDslLocalRangeInspectionSite = (
         ? declaredMember?.kind === "record" && authoredMemberType?.kind === "record" && declaredMember.name === authoredMemberType.name
         : memberType.kind === "geometryMember" ? declaredMember?.kind === memberType.geometryKind
           : declaredMember?.kind === "choice" && scalarTypesEqual(memberType, declaredMember);
-  if (scope?.kind !== "forGroup" || scope.parentId !== (ancestor ? `for:${ancestor.ownerId}` : catalog.scopeIndex.rootScopeId) ||
+  if (scope?.kind !== "forGroup" || nearestControl(scope.parentId) !== (ancestor ? `for:${ancestor.ownerId}` : catalog.scopeIndex.rootScopeId) ||
       scope.openingStatementIndex !== headerIndex || scope.exitStatementIndex === undefined ||
       site.start >= scope.exitStatementIndex || slot?.statementIndex !== headerIndex || !slot.nameSpan ||
       binder?.kind !== "iteration" || binder.effectiveScopeId !== scopeId || !binderTypeMatches ||
@@ -3652,19 +3671,18 @@ export const queryDslLocalRangeInspectionSite = (
   const declaration = catalog.bindingsById.get(bindingId);
   const version = bindingVersions.versionsById.get(statementId);
   const chain = version?.control.ownerChain;
-  const branchOwner = lexical?.kind === "if" ? chain?.at(-1) : undefined;
-  const owner = chain?.at(lexical?.kind === "if" ? -2 : -1);
+  const branchOwner = conditionOwner ? chain?.at(-1) : undefined;
+  const owner = chain?.at(conditionOwner ? -2 : -1);
   const ancestors = ancestor?.lineage ?? (ancestor ? [ancestor.ownerId] : []);
   const root = version?.initializer;
   if (declaration?.kind !== "typed" || declaration.mutability !== "const" ||
       declaration.effectiveScopeId !== (lexical?.scopeId ?? scopeId) || declaration.statementIndex !== site.start ||
-      (lexical && catalog.scopeIndex.scopes.get(lexical.scopeId)?.parentId !== (lexicalParent?.scopeId ?? scopeId)) ||
       declaration.declaredType?.kind !== statement.valueType?.kind || !declaration.nameSpan ||
       !sameSpan(declaration.nameSpan, statement.nameSpan) || version?.bindingId !== bindingId || version.kind !== "declare" ||
       version.scopeId !== (lexical?.scopeId ?? scopeId) ||
-      version.control.ownerChain.length !== ancestors.length + 1 + (lexical?.kind === "if" ? 1 : 0) ||
-      (lexical?.kind === "if" && (branchOwner?.kind !== "conditionalBranch" || branchOwner.ownerStatementId !== lexical.ownerId ||
-        branchOwner.scopeId !== lexical.scopeId || branchOwner.branch !== lexical.branch)) ||
+      version.control.ownerChain.length !== ancestors.length + 1 + (conditionOwner ? 1 : 0) ||
+      (conditionOwner && (branchOwner?.kind !== "conditionalBranch" || branchOwner.ownerStatementId !== conditionOwner.ownerId ||
+        branchOwner.scopeId !== `if:${conditionOwner.ownerId}:${conditionOwner.branch}` || branchOwner.branch !== conditionOwner.branch)) ||
       ancestors.some((id, index) => {
         const parentOwner = version.control.ownerChain[index];
         return parentOwner?.kind !== "forGroup" || parentOwner.ownerStatementId !== id || parentOwner.scopeId !== `for:${id}`;
@@ -3676,7 +3694,7 @@ export const queryDslLocalRangeInspectionSite = (
   // Name selection consumes the exact typed value already witnessed at
   // ordered Exit. Child selections still require their own observation proof.
   const initializer = statement.payloadSpans.initializer;
-  const boundedDirect = !ancestor && !collection && !lexical && !header.enclosing &&
+  const boundedDirect = !ancestor && !collection && !lexical && headerStaticRoot &&
     version.control.kind === "forGroup" && bindingVersions.requiresExecutionOrdering === true &&
     version.declaredType.kind === "number" && root.type?.kind === "number" &&
     initializer.end - initializer.start <= maxInspectionBytes &&

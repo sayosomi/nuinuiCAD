@@ -16,7 +16,7 @@ describe("multi-document snapshot ownership transport", () => {
   it("keeps separate same-name Style ranges, placements and runtime bindings after JSON transport", () => {
     const source = [
       "nui 1", "style Ink {", "  width: 1px,", "}",
-      "group Front {", "  style Ink {", "    width: 2px,", "  }",
+      "namespace Front {", "  style Ink {", "    width: 2px,", "  }",
       "  point Inner[Ink] = coordinate(x: 0, y: 0)", "}",
       "point Outer[Ink] = coordinate(x: 1, y: 0)"
     ].join("\n");
@@ -114,7 +114,7 @@ it("#2257 round-trips the two same-Layer but distinct instance selectors as plai
     "nui 1", "module Piece() {", "  layer Seam",
     "  line Stitch in Seam = segment(start: (0, 5), end: (20, 5))",
     "  export { layer seam: layer Seam }", "}",
-    "group Front {", "  instance A = Piece()", "  instance B = Piece()", "}",
+    "namespace Front {", "  instance A = Piece()", "  instance B = Piece()", "}",
     "layout L {", "  place Front(at: (0, 0))", "}",
     "svg S(layout: L, layers: [Front::A.seam, Front::B.seam], margin: 0)"
   ].join("\n");

@@ -106,7 +106,7 @@ describe("VS Code explicit Canvas navigation lifecycle", () => {
     const declaration = `instance ${expectedInstance} = ${expectedModule}()`;
     const comment = "// Keep this example: instance Extracted2 = Extracted2Module()";
     const source = [
-      "nui 1", "", "module Stamp() {", "  group Body {",
+      "nui 1", "", "module Stamp() {", "  namespace Body {",
       "    point Anchor = coordinate(x: 0, y: 0)", "  }", "}", "",
       "instance First = Stamp()", "instance Second = Stamp()", "",
       ...(collision ? ["instance Extracted = Stamp()", comment, ""] : []),
@@ -1891,7 +1891,7 @@ describe("VS Code compiler diagnostics lifecycle", () => {
     const source = [
       "nui 1", "module Strict(source: line) {", "  line Echo = from(source: source)", "}",
       "module Face() {", "  arc Target = arc(center: (0,0), radius: 5, start: 0, end: 90)",
-      "  group Near {", "    line Target = segment(start: (0,0), end: (10,0))",
+      "  namespace Near {", "    line Target = segment(start: (0,0), end: (10,0))",
       "    instance Read = Strict(source: module::Target)", "  }", "}", "instance Draw = Face()"
     ].join("\n");
     const doc = documentFor("/tmp/module-body-strict-line.nui", "file:///tmp/module-body-strict-line.nui", source);
@@ -1914,8 +1914,8 @@ describe("VS Code compiler diagnostics lifecycle", () => {
       "nui 1", "module Face() {",
       "  point AxisA = coordinate(x: 0, y: 0)", "  point AxisB = coordinate(x: 0, y: 10)",
       "  line Edge = segment(start: (2, 0), end: (5, 0))",
-      "  group Near {", "    group Nested {", ...Array(count).fill(`  ${declaringLine}`), "    }", "  }",
-      "  group Sibling {", declaringLine, "  }", "}",
+      "  namespace Near {", "    namespace Nested {", ...Array(count).fill(`  ${declaringLine}`), "    }", "  }",
+      "  namespace Sibling {", declaringLine, "  }", "}",
       "example {", "  line Mirrored = segment(start: (10, 10), end: (11, 10))", "}"
     ].join("\n");
     const doc = documentFor("/tmp/module-group-collision.nui", "file:///tmp/module-group-collision.nui", source);
@@ -2275,7 +2275,7 @@ describe("VS Code compiler diagnostics lifecycle", () => {
       "",
       "point Q = coordinate(x: 10, y: 0)",
       "",
-      "group A {",
+      "namespace A {",
       "  point P = coordinate(x: 0, y: 0)",
       "}",
       "",
@@ -2379,7 +2379,7 @@ describe("VS Code compiler diagnostics lifecycle", () => {
       ]));
       expect(bothErrors.snapshot.compiled?.document ?? null).toBeNull();
 
-      const missingStyle = (source: string) => source.replace("group A {", "group A [MissingStyle] {").split("\nlayout Layout")[0]!;
+      const missingStyle = (source: string) => source.replace("namespace A {", "group A [MissingStyle] {").split("\nlayout Layout")[0]!;
       const invalidStyle = await edit(missingStyle(rootSourceFor("A::P")), 6);
       expect(invalidStyle.snapshot.compiled?.document ?? null).toBeNull();
       expect(sourceDiagnostics()).toMatchObject([{ code: "undefined-drawing-style", severity: 0, range: { start: { line: 10 } } }]);
@@ -2921,7 +2921,7 @@ describe("VS Code native structural folding lifecycle", () => {
 
   it("reuses URI-scoped sessions while isolating documents across close and reopen", () => {
     const sourceA = [
-      "group A {",
+      "namespace A {",
       "  point P = coordinate(x: 0, y: 0)",
       "}"
     ].join("\n");
@@ -3133,7 +3133,7 @@ describe("VS Code native definition lifecycle", () => {
       ...["First", "Second"].flatMap((name, index) => [
         `module ${name}() {`,
         `  point top = coordinate(x: ${index + 5}, y: 0)`,
-        "  group notch {",
+        "  namespace notch {",
         "    instance top = Small(base: module::top)",
         "    point Read = offset(from: top.N, dx: 0, dy: 0)", "  }",
         "  export { top: module::top }", "}"
@@ -3189,7 +3189,7 @@ describe("VS Code native definition lifecycle", () => {
       ...["First", "Second"].flatMap(owner => [
         `module ${owner}() {`,
         `  curve ${name} = bezier(start: (0,0), end: (10,0), startAngle: 0, startLength: 2, endAngle: 180, endLength: 2)`,
-        "  group Outer {", "    group Deep {",
+        "  namespace Outer {", "    namespace Deep {",
         `      line ${name} = segment(start: I, end: (30,10))`,
         "      line Axis = segment(start: (5,-5), end: (5,5))",
         `      point I = intersection(line1: module::${name}, line2: Axis, index: 0, extensions: false)`,
@@ -3567,7 +3567,7 @@ it.each([
   const sourceFor = (operand: string) => [
     "nui 1", ...(imported ? ['import "./library.nui" as lib'] : []),
     ...(mode === "instance" ? ["instance Use = lib::Public()"] : []),
-    "group Front {", "  point A = coordinate(x: 0, y: 0)", "  point B = coordinate(x: 5, y: 0)",
+    "namespace Front {", "  point A = coordinate(x: 0, y: 0)", "  point B = coordinate(x: 5, y: 0)",
     `  line L = segment(start: ${operand}, end: B) // unchanged`, "}",
     "style ProbeInk {", "  color: accent,", "}",
     "point Probe[ProbeInk] = coordinate(x: 3, y: 4)", ""
@@ -3809,7 +3809,7 @@ it.each([
   const contents = "nui 1\nexport module Public() {\n  point X = coordinate(x: 20, y: 20)\n}\n";
   const source = ["nui 1", 'import "./library.nui" as lib', "instance Use = lib::Public()",
     ...(shadowed ? ["point A = coordinate(x: 45, y: 45)"] : []),
-    "group Front {", "  point A = coordinate(x: 0, y: 0)", "  point B = coordinate(x: 5, y: 0)",
+    "namespace Front {", "  point A = coordinate(x: 0, y: 0)", "  point B = coordinate(x: 5, y: 0)",
     `  line L = segment(start: ${operand}, end: B)`, "}", ""].join("\n");
   const oldCanonical = mocks.useRealCanonicalUris;
   let context: ReturnType<typeof setup> | undefined;
@@ -5101,7 +5101,7 @@ it.each(["normal-only", "main-only", "normal-first", "main-first", "two-importer
       const normalSource = [
         "nui 1", 'import "./lib.nui" as bangLib', 'import "./other.nui" as unused',
         "export module Expression() {", "  line L = segment(start: (0, 0), end: (10, 0))", "}",
-        "example {", "  group face {", "    instance bang = bangLib::Bang()", "  }", "}"
+        "example {", "  namespace face {", "    instance bang = bangLib::Bang()", "  }", "}"
       ].join("\n");
       const mainSource = ["nui 1", 'import "./normal.nui" as faceParts', "instance expression = faceParts::Expression()"].join("\n");
       const normalPath = join(folder, "normal.nui");
@@ -6101,7 +6101,7 @@ it("#1950 consumes real ordered Rust execution histories and preserves nested sh
   const lines = [
     "nui 1",
     "const width: number = 3",
-    "group Inner {",
+    "namespace Inner {",
     "  const width: number = 23",
     "  const chosen: number = width",
     "}",
@@ -6165,7 +6165,7 @@ it.each([false, true])("#2620 lists only the applicable conversions in a Module 
   const path = join(folder, "pattern.nui");
   const source = [
     "nui 1", ...(saved ? ['import "./library.nui" as lib'] : []),
-    saved ? "module Draft(Base: point) {" : "module Draft() {", "  group Piece {",
+    saved ? "module Draft(Base: point) {" : "module Draft() {", "  namespace Piece {",
     "    point Anchor = coordinate(x: 3, y: 4)",
     saved ? "    point Offset = offset(from: Base, dx: 1, dy: 2)"
       : "    point Offset = offset(from: Anchor, dx: 1, dy: 2)",
@@ -6426,7 +6426,7 @@ it.each(
   const template = [
     "nui 1", ...(imported ? ['import "./library.nui" as lib'] : []),
     ...(mode === "instance" ? ["instance Use = lib::Public()"] : []),
-    "group Front {", "  point A = coordinate(x: 0, y: 0)",
+    "namespace Front {", "  point A = coordinate(x: 0, y: 0)",
     "  point B = coordinate(x: 6, y: 0)", "  point C = coordinate(x: 10, y: 3)",
     "  line AB = segment(start: A, end: B)",
     `  ${requiredFamily[family]} // retain`, "}", ""
@@ -6627,12 +6627,12 @@ it.each([
   const raw = [
     "nui 1", ...(imported ? ['import "./library.nui" as lib'] : []),
     "point Notch = coordinate(x: 40, y: 50)",
-    "module Other() {", "  group EarParts {", "    point Notch = coordinate(x: 80, y: 90)", "  }", "}",
+    "module Other() {", "  namespace EarParts {", "    point Notch = coordinate(x: 80, y: 90)", "  }", "}",
     ...(parameterBasis ? [
       "point CallerFirst = coordinate(x: 3, y: 2)",
       `point CallerSecond = coordinate(x: ${sameDelta ? 3 : 4}, y: 2)`
     ] : []),
-    `export module Ear(${parameterBasis ? "BaseParam: point" : "Shift: number"}) {`, "  group EarParts {",
+    `export module Ear(${parameterBasis ? "BaseParam: point" : "Shift: number"}) {`, "  namespace EarParts {",
     ...(parameterBasis ? [] : ["    point Notch = coordinate(x: Shift, y: 2)"]),
     `    point SafeEnd = offset(from: ${primaryBasis}, dx: 13, dy: 18)`,
     `    line Stable = segment(start: ${primaryBasis}, end: SafeEnd)`,
@@ -7836,7 +7836,7 @@ it("#2350 Problems authority preserves ordinary and explicit rows during automat
 
 it("#2310 proves the explicit default independently of a same-spelling scoped control", async () => {
   const source = [
-    "nui 1", "const Show: boolean = true", "layer default(visible: Show)", "group Inner {",
+    "nui 1", "const Show: boolean = true", "layer default(visible: Show)", "namespace Inner {",
     "  const Show: boolean = false", "  layer Guide(visible: Show)",
     "  line Edge in Guide = segment(start: (0, 0), end: (10, 0))", "}"
   ].join("\n") + "\n";
@@ -8054,7 +8054,7 @@ describe("#2636 registered layer declaration navigation", () => {
     const dir = await mkdtemp(join(realpathSync(tmpdir()), "nui-2636-local-"));
     const file = join(dir, "root.nui");
     const source = [
-      "nui 1", "layer Seam(visible: true)", "group Work {", "  layer Seam(visible: false)",
+      "nui 1", "layer Seam(visible: true)", "namespace Work {", "  layer Seam(visible: false)",
       "  point Mark in Seam = coordinate(x: 0, y: 0)", "}", "layer all Orphan(visible: true)",
       "module LocalPart() {", "  layer ModuleDraft(visible: true)",
       "  point LocalMark in ModuleDraft = coordinate(x: 0, y: 0)", "}", "instance Demonstration = LocalPart()", ""
@@ -8387,7 +8387,7 @@ it.each([
   const source = [
     "nui 1", ...(imported ? ['import "./library.nui" as lib'] : []),
     ...(mode === "instance" ? ["instance Use = lib::Public()"] : []),
-    "group Front {", "  point A = coordinate(x: 0, y: 0)", "  point B = coordinate(x: 5, y: 0)",
+    "namespace Front {", "  point A = coordinate(x: 0, y: 0)", "  point B = coordinate(x: 5, y: 0)",
     `  line L = segment(start: ${from}, end: B) // unchanged`, "}", ""
   ].join("\n");
   let context: ReturnType<typeof setup> | undefined;
@@ -8693,10 +8693,10 @@ describe("#2565 registered Move to Another Group", () => {
     "  point A = coordinate(x: 0, y: 0)", "  point B = coordinate(x: 80, y: 0)",
     "  point X = coordinate(x: 0, y: 20)", "  line Base = segment(start: A, end: B)",
     "  transformCopy Shift(startPoint: A, endPoint: X, parts: [Part: Base])",
-    "  group Closed {", "    point Marker = coordinate(x: 1, y: 20)", "  }", curve,
+    "  namespace Closed {", "    point Marker = coordinate(x: 1, y: 20)", "  }", curve,
     "  line Cross = segment(start: (40, 1), end: (40, 40))",
     "  point Hit = intersection(line1: C, line2: Cross)", "  extract E(source: C, parts: [Whole: start..end])", "}",
-    "module Other() {", "  group Closed {", "    line C = segment(start: (10,5), end: (15,7))", "  }", "}",
+    "module Other() {", "  namespace Closed {", "    line C = segment(start: (10,5), end: (15,7))", "  }", "}",
     "example {", "  instance One = Face()", "  instance Two = Face()", "  instance Neighbor = lib::Other()", "}", ""
   ].join("\n");
 
@@ -8780,10 +8780,10 @@ describe("#2565 registered Move to Another Group", () => {
         ...(explicitLayer || changedLayer ? ["  layer Keeper", "  layer Parent"] : []),
         ...(scenario === "collision" ? ["  point top = coordinate(x: 23, y: 17)"] : []),
         ...(scenario === "shadowed argument" ? [
-          "  group Other {", "    point top = coordinate(x: 32, y: 19)", "  }"
+          "  namespace Other {", "    point top = coordinate(x: 32, y: 19)", "  }"
         ] : []),
-        explicitLayer || changedLayer ? "  group face in Parent {" : "  group face {", declaration, "  }",
-        "  group notch {",
+        explicitLayer || changedLayer ? "  group face in Parent {" : "  namespace face {", declaration, "  }",
+        "  namespace notch {",
         ...(ja ? [`    instance ${child} = Small(`, `      base: ${authoredArgument}`, "    )"]
           : [`    instance ${child} = Small(base: ${authoredArgument})`]),
         ...(scenario === "shadowed argument" ? ["    instance Decoy = Small(base: Other::top + (1, 0))"] : []),
@@ -9031,7 +9031,7 @@ describe("#2565 registered Move to Another Group", () => {
   it.each([["A", true], ["B", false]] as const)(
     "preserves the authored Style winner, not just the current equal width (%s)",
     async (innerStyle, allowed) => {
-      const text = source.replace("  group Closed {", [
+      const text = source.replace("  namespace Closed {", [
         "  style A {", "    width: 2px,", "  }", "  style B {", "    width: 2px,", "  }",
         "  group Outer [A] {", `  group Closed [${innerStyle}] {`
       ].join("\n")).replace(curve, curve + "\n  }")
@@ -9083,16 +9083,16 @@ describe("#2565 registered Move to Another Group", () => {
       const text = [
         "nui 1", 'import "./lib.nui" as lib',
         "module Pattern(X: number) {", ...(mixed ? ["  layer Guide", "  layer Ink", "  style Paint {", "    fill: #aabbcc,", "  }"] : []),
-        "  group Destination {", "    point Mark = coordinate(x: X, y: 4)", "  }",
-        "  group Between {", ...(sameOrder ? ["    point Guide = coordinate(x: X, y: 4)"] :
+        "  namespace Destination {", "    point Mark = coordinate(x: X, y: 4)", "  }",
+        "  namespace Between {", ...(sameOrder ? ["    point Guide = coordinate(x: X, y: 4)"] :
           [mixed ? "    line Rail in Guide = segment(start: (0, 0), end: (12, 0))" : "    line Rail = segment(start: (0, 0), end: (12, 0))",
             "    extract Pieces(source: Rail, parts: [Whole: start..end])",
             ...(mixed ? ["    line InkLine in Ink = segment(start: (0, 0), end: (12, 0))",
               "    line Panel [Paint] = polyline(points: [(0,-1),(12,-1),(12,1),(0,1)], closed:true)"] : [])]), "  }",
-        ...(sameNamed ? ["  group BetweenOther {", "    line Rail = segment(start: (0, 0), end: (12, 0))", "  }"] : []),
-        "  group Origin {", moving, "  }",
+        ...(sameNamed ? ["  namespace BetweenOther {", "    line Rail = segment(start: (0, 0), end: (12, 0))", "  }"] : []),
+        "  namespace Origin {", moving, "  }",
         "  point Read = offset(from: Origin::Travel#end, dx: X, dy: 1)", "}",
-        ...(formal ? ["group G1 {", "  instance One = Pattern(X: 1)", "}", "group G2 {",
+        ...(formal ? ["namespace G1 {", "  instance One = Pattern(X: 1)", "}", "namespace G2 {",
           "  instance Two = Pattern(X: 3)", "}"] : []),
         "example {", ...(formal ? [] : ["  instance One = Pattern(X: 1)", "  instance Two = Pattern(X: 3)"]),
         "  instance Control = lib::Other()", "}",
@@ -9204,7 +9204,7 @@ describe("#2565 registered Move to Another Group", () => {
           const edits = editor.editBuilder.replace.mock.calls.map(([range, replacement]) =>
             [doc.offsetAt(range.start), doc.offsetAt(range.end), replacement] as const).sort((a,b) => b[0] - a[0]);
           const actual = edits.reduce((source, [from, to, value]) => source.slice(0, from) + value + source.slice(to), text);
-          expect(actual.indexOf(moving)).toBeLessThan(actual.indexOf("  group Between {"));
+          expect(actual.indexOf(moving)).toBeLessThan(actual.indexOf("  namespace Between {"));
           expect(actual).toContain("from: Destination::Travel#end");
         } finally {
           mocks.evaluateRust = previous;
@@ -9219,9 +9219,9 @@ describe("#2565 registered Move to Another Group", () => {
     const mark = "    point Mark = coordinate(x: X, y: 4)";
     const source = [
       "nui 1", 'import "./lib.nui" as lib', "module Pattern(X: number) {",
-      "  group Origin {", moving, "  }",
+      "  namespace Origin {", moving, "  }",
       "  point Read = offset(from: Origin::Travel#end, dx: X, dy: 1)",
-      "  group Destination {", mark, "  }", "}",
+      "  namespace Destination {", mark, "  }", "}",
       "example {", "  instance One = Pattern(X: 1)", "  instance Two = Pattern(X: 3)",
       "  instance Control = lib::Other()", "}", ""
     ].join("\n");
@@ -9293,15 +9293,15 @@ describe("#2565 registered Move to Another Group", () => {
         "nui 1", "export record Config(x: number)", "export module Face() {",
         kind === "line" ? "  line Seed = segment(start:(7,9), end:(13,9))"
           : `  const Seed: path = polyline(points:[(7,9),(13,9),(13,12)],closed:${closed})`,
-        "  group Foreign {", "    point Fixed = coordinate(x: 1, y: 2)", "  }",
+        "  namespace Foreign {", "    point Fixed = coordinate(x: 1, y: 2)", "  }",
         "  export { Seed }", "}", ""
       ].join("\n");
       const author = `    ${kind} DraftBase = from(source: FaceRef.Seed, visible: false)`;
       const destination = [layerChange ? "    group Destination in OtherLayer {" :
-        differentStyle ? "    group Destination[Guide] {" : disabled ? "    group Destination(enabled:false) {" : "    group Destination {", "      point Marker = coordinate(x: 17, y: 19)", "    }"];
+        differentStyle ? "    group Destination[Guide] {" : disabled ? "    group Destination(enabled:false) {" : "    namespace Destination {", "      point Marker = coordinate(x: 17, y: 19)", "    }"];
       const source = [
         "nui 1", 'import "./lib.nui" as lib', "const Settings: lib::Config = lib::Config(x: 1)",
-        "module Decoy() {", "  group Foreign {", "    point Fixed = coordinate(x: 1, y: 2)", "  }", "}",
+        "module Decoy() {", "  namespace Foreign {", "    point Fixed = coordinate(x: 1, y: 2)", "  }", "}",
         "module Pattern(S: lib::Config) {", "  layer Fabric", ...(layerChange ? ["  layer OtherLayer"] : []),
         ...(differentStyle ? ["  style Guide {", "    width: 3px,", "  }"] : []), "  instance FaceRef = lib::Face()", "  group Outer in Fabric {",
         ...((cross || crossOrder) ? [author, "    line Intervening = segment(start: (5, 6), end: (7, 8))",
@@ -9421,13 +9421,13 @@ describe("#2565 registered Move to Another Group", () => {
     "#2638 registered authored from point: %s", async scenario => {
       const nonadjacent = scenario === "nonadjacent";
       const point = "    point DraftBase = from(source: FaceRef.Tip, visible: false)";
-      const destination = ["    group Destination {", "      point Marker = coordinate(x: 17, y: 19)", "    }"];
+      const destination = ["    namespace Destination {", "      point Marker = coordinate(x: 17, y: 19)", "    }"];
       const source = [
         "nui 1", 'import "./lib.nui" as lib', "const Settings: lib::Config = lib::Config(x: 1)",
         "module Face() {", "  point Tip = coordinate(x: 7, y: 9)",
-        "  group Foreign {", "    point Fixed = coordinate(x: 1, y: 2)", "  }",
+        "  namespace Foreign {", "    point Fixed = coordinate(x: 1, y: 2)", "  }",
         "  export { Tip }", "}",
-        "module Pattern(S: lib::Config) {", "  instance FaceRef = Face()", "  group Outer {",
+        "module Pattern(S: lib::Config) {", "  instance FaceRef = Face()", "  namespace Outer {",
         ...(nonadjacent ? [point, "    line Intervening = segment(start: (5, 6), end: (7, 8))", ...destination]
           : [...destination, point]),
         "  }", "  point Use = offset(from: Outer::DraftBase, dx: S.x, dy: 3)", "}",
@@ -9560,8 +9560,8 @@ describe("#2565 registered Move to Another Group", () => {
       const exactComments = scenario === "underindented comments"
         ? ["// column zero", "  // below Group indentation   "] : [];
       const box = [
-        "    group box {", "      // owned comment", ...exactComments, "      point Tip = offset(from: Origin, dx: 2, dy: 3)",
-        "      group Token {", "        line Edge = segment(start: Tip, end: (10, 0))",
+        "    namespace box {", "      // owned comment", ...exactComments, "      point Tip = offset(from: Origin, dx: 2, dy: 3)",
+        "      namespace Token {", "        line Edge = segment(start: Tip, end: (10, 0))",
         '        text Label = label(anchor: Tip, text: "tip", size: 2)', "      }", "    }"
       ];
       const instances = ["}", "instance One = Face(X: 2)", "instance Two = Face(X: 7)"];
@@ -9649,8 +9649,8 @@ describe("#2565 registered Move to Another Group", () => {
       const scenario = testCase === "collision-ja" ? "collision" : testCase;
       if (testCase === "collision-ja") mocks.displayLanguage = "ja";
       const box = [
-        "    group Box {  \t", "// internal column-zero comment  \t", "      // internal owned comment  \t",
-        "      point Tip = offset(from: Origin, dx: 2, dy: 3)", "      group Sub {",
+        "    namespace Box {  \t", "// internal column-zero comment  \t", "      // internal owned comment  \t",
+        "      point Tip = offset(from: Origin, dx: 2, dy: 3)", "      namespace Sub {",
         "        line Edge = segment(start: Tip, end: (20, 0))",
         '        text Caption = label(anchor: Tip, text: "tip", size: 2)', "      }", "    }  \t"
       ];
@@ -9666,20 +9666,20 @@ describe("#2565 registered Move to Another Group", () => {
       const tail = [
         "  \t", `  point Read = offset(from: Seam::${scenario === "nested" ? "Wrapper::" : ""}Box::Tip, dx: 1, dy: 0)`,
         "  line After = segment(start: Read, end: (30, 0))", "}",
-        ...(scenario === "foreign" ? ["module Other() {", "  group Decoy {", "    point Tip = coordinate(x: 100, y: 200)", "  }", "}"] : []),
-        "group Sheet {", "  instance One = Face(X: 2)", "  instance Two = Face(X: 7)", "}",
+        ...(scenario === "foreign" ? ["module Other() {", "  namespace Decoy {", "    point Tip = coordinate(x: 100, y: 200)", "  }", "}"] : []),
+        "namespace Sheet {", "  instance One = Face(X: 2)", "  instance Two = Face(X: 7)", "}",
         "layout L {", "  place Sheet(at: (0, 0))", "}",
         "svg Vector(layout: L, layers: [default], margin: 1)",
         "print Paper(layout: L, layers: [default], paper: a4, orientation: portrait, overlap: 0)",
         "example {", "  point PreviewOnly = coordinate(x: 91, y: 2)", "}", ""
       ];
       const source = [
-        ...head, ...(scenario === "sibling only" ? ["    group Dest {", "      point Mark = coordinate(x: 40, y: 20)", "    }"] : []),
-        ...(scenario === "nested" ? ["    group Wrapper {"] : []), ...box,
+        ...head, ...(scenario === "sibling only" ? ["    namespace Dest {", "      point Mark = coordinate(x: 40, y: 20)", "    }"] : []),
+        ...(scenario === "nested" ? ["    namespace Wrapper {"] : []), ...box,
         ...(scenario === "nested" ? ["    }"] : []),
         ...(scenario === "early" ? ["    point Later = coordinate(x: 80, y: 2)"] : []),
         ...close,
-        ...(scenario === "collision" ? ["  group Box {", "    point Decoy = coordinate(x: 80, y: 2)", "  }"] : []),
+        ...(scenario === "collision" ? ["  namespace Box {", "    point Decoy = coordinate(x: 80, y: 2)", "  }"] : []),
         ...(scenario === "public" ? ["  export { Result: Seam::Box::Tip }"] : []), ...tail
       ].join("\r\n");
       const expected = [...head, ...close, ...box.map(line => line.startsWith("//") ? line :

@@ -201,10 +201,10 @@ it.each(rankScenarios)("#1839 ranks public Module points by instance Source scop
 ${imported ? 'import "./definition.nui" as lib' : definition}
 ${geometry}
 point RootPoint = coordinate(x: 0, y: 0)
-group Other {
+namespace Other {
   instance Placed = ${imported ? "lib::" : ""}M()
 }
-group Local {
+namespace Local {
   point Near = coordinate(x: 0, y: 0)
   instance Placed = ${imported ? "lib::" : ""}M()
   point Probe = from(source: Near)

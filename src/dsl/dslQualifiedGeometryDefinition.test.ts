@@ -56,8 +56,8 @@ line Use = from(source: face::Inner::side_line)
       })?.declarationRange
     }));
     expect(actual).toEqual([
-      { segment: "face", declaration: identifierRange(input, "group ", "face") },
-      { segment: "Inner", declaration: identifierRange(input, "group ", "Inner") },
+      { segment: "face", declaration: identifierRange(input, "namespace ", "face") },
+      { segment: "Inner", declaration: identifierRange(input, "namespace ", "Inner") },
       { segment: "side_line", declaration }
     ]);
   });
@@ -102,8 +102,8 @@ const StartX: number = face::Inner::side_line#start#x
       }
     }
     const segmentDeclarations = {
-      face: identifierRange(input, "group ", "face"),
-      Inner: identifierRange(input, "group ", "Inner")
+      face: identifierRange(input, "namespace ", "face"),
+      Inner: identifierRange(input, "namespace ", "Inner")
     };
     expect(actual).toEqual(references.flatMap(({ text, property }) => [
       { reference: text, cursor: "face", declaration: segmentDeclarations.face },
@@ -150,14 +150,14 @@ const Direction: choice(counterclockwise, clockwise) = face::A#direction
       })?.declarationRange
     }));
     expect(actual).toEqual([
-      { segment: "face", declaration: identifierRange(input, "group ", "face") },
+      { segment: "face", declaration: identifierRange(input, "namespace ", "face") },
       { segment: "A", declaration },
       { segment: "direction", declaration }
     ]);
   });
 
   it.each([
-    ["face", identifierRange(source, "group ", "face")],
+    ["face", identifierRange(source, "namespace ", "face")],
     ["Extract", identifierRange(source, "extract ", "Extract")],
     ["side_line", declarationRange],
     ["start", declarationRange]
@@ -217,7 +217,7 @@ const BackLength: number = back::Extract.side_line#length
       const start = input.indexOf(reference.text);
       const result = queryDslDefinition({ ...c, position: start + 1 });
       const group = reference.text.split("::")[0]!;
-      expect(result?.declarationRange).toEqual(identifierRange(input, "group ", group));
+      expect(result?.declarationRange).toEqual(identifierRange(input, "namespace ", group));
       const member = reference.text.indexOf("side_line");
       const memberResult = queryDslDefinition({ ...c, position: start + member + 1 });
       expect(memberResult?.declarationRange).toEqual(reference.declaration);

@@ -136,7 +136,7 @@ describe("VS Code native nui definition provider", () => {
       "nui 1", "style Outline {", "  width: 2px,", "}", "layer Outline",
       "line Outline[Outline] in Outline = segment(start: (0, 0), end: (30, 0))",
       "line Copy = segment(start: Outline#start, end: (0, 10))",
-      "group Detail {", "  layer Outline", "}",
+      "namespace Detail {", "  layer Outline", "}",
       "layout L {", "}", "svg Preview(layout: L, layers: [Detail::Outline, ::Outline])"
     ];
     const source = lines.join("\r\n");
@@ -212,7 +212,7 @@ describe("VS Code native nui definition provider", () => {
   it("projects the selected qualified segment through the native definition provider", () => {
     const source = [
       "nui 1",
-      "group front {",
+      "namespace front {",
       "  line edge = segment(start: (0, 0), end: (10, 0))",
       "}",
       "const length: number = ::front::edge#length"
@@ -315,7 +315,7 @@ describe("VS Code native nui definition provider", () => {
     const source = [
       "nui 1",
       "const value: number = 1",
-      "group Inner {",
+      "namespace Inner {",
       "  const value: number = 2",
       "  const result: number = value",
       "}"
@@ -358,7 +358,7 @@ describe("VS Code native nui definition provider", () => {
   it("routes a non-public group/extract property reference through the single-document session query", async () => {
     const source = [
       "nui 1",
-      "group face {",
+      "namespace face {",
       "  line original = segment(start: (0,0), end: (80,0))",
       "  extract Extract(source: original, parts: [side_line: start..end])",
       "}",
@@ -444,10 +444,10 @@ describe("VS Code native nui definition provider", () => {
 
     const ambiguous = [
       "nui 1",
-      "group One {",
+      "namespace One {",
       "  point Same = coordinate(x: 0, y: 0)",
       "}",
-      "group Two {",
+      "namespace Two {",
       "  point Same = coordinate(x: 1, y: 0)",
       "}",
       "point Use = offset(from: Same, dx: 1, dy: 0)"
@@ -603,7 +603,7 @@ describe("VS Code native nui definition provider", () => {
       "  line 縫い目 = segment(start: (0, 0), end: (3, 4))",
       "  line Stitch in 縫い目 = segment(start: (0, 0), end: (1, 2))",
       "  export { layer seam: layer 縫い目, edge: 縫い目 } // retained", "}",
-      "group Pieces {", "  instance A = Piece()", "  instance B = Piece()", "}",
+      "namespace Pieces {", "  instance A = Piece()", "  instance B = Piece()", "}",
       "layout L {", "  place Pieces(at: (10, 10))", "}",
       "svg One(layout: L, layers: [Pieces::A.seam])",
       "svg Two(layout: L, layers: [Pieces::B.seam])"

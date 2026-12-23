@@ -5,6 +5,7 @@ import {
   compileDslDocument,
   layoutElementTree,
   parseDslDocument,
+  queryDslFormatting,
   serializeDocumentToDsl,
   type ImmutableGeometryCarryTargetPlan,
   type DslDocumentData
@@ -29,8 +30,9 @@ it("#1831 passes the same numeric inputs to the CAD model with or without source
     "namespace G {",
     "  point P = coordinate(x: 5, y: 0)",
     "}",
+    "group Geometry = G::*",
     "layout L(scale: 2) {",
-    "  place G(at: (1, -2))",
+    "  place Geometry(at: (1, -2))",
     "}",
     "print Output(layout: L, layers: [default], paper: a4, overlap: 3)"
   ].join("\n");
@@ -39,7 +41,7 @@ it("#1831 passes the same numeric inputs to the CAD model with or without source
     .replace("scale: 2)", "scale: 2(min: 1))")
     .replace("(1, -2)", "(1(step: 0.5), -2(step: 1, max: 0))")
     .replace("overlap: 3)", "overlap: 3(step: 0.1))");
-  const options = { assignedStatementIds: new Map([[1, "group"], [2, "point"], [4, "layout"], [5, "place"], [7, "print"]]) };
+  const options = { assignedStatementIds: new Map([[1, "group"], [2, "point"], [4, "set"], [5, "layout"], [6, "place"], [8, "print"]]) };
   const control = compileDslDocument(plain, options);
   const candidate = compileDslDocument(annotated, options);
   expect(control.diagnostics.filter(diagnostic => diagnostic.severity === "error")).toEqual([]);
@@ -58,13 +60,14 @@ it("#1831 diagnoses malformed options on real geometry and output attributes", (
     "namespace G {",
     "  point P = coordinate(x: 5(step: 0), y: 0)",
     "}",
+    "group Geometry = G::*",
     "layout L(scale: 2(min: 3, max: 1)) {",
-    "  place G(at: (1, 2(step: 0)))",
+    "  place Geometry(at: (1, 2(step: 0)))",
     "}",
     "print Output(layout: L, layers: [default], paper: a4, overlap: 3(max: bad))"
   ].join("\n");
   const errors = compileDslDocument(source).diagnostics.filter(diagnostic => diagnostic.code === "invalid-number-literal-options");
-  expect(new Set(errors.map(diagnostic => diagnostic.line))).toEqual(new Set([3, 5, 6, 8]));
+  expect(new Set(errors.map(diagnostic => diagnostic.line))).toEqual(new Set([3, 6, 7, 9]));
 });
 
 it.each(["", "(step: 0.1)"])("#1831 Style uses literal const values and keeps domains (%s)", suffix => {
@@ -96,7 +99,7 @@ it.each(["", "(step: 0.1)"])("#1831 Style uses literal const values and keeps do
 it.each(["", "(step: 1)"])("#1831 preserves output's decimal fast path (%s)", suffix => {
   const compiled = compileDslDocument([
     "nui 1", "namespace G {", "  point P = coordinate(x: 0, y: 0)", "}",
-    `layout L(scale: 1e2${suffix}) {`, `  place G(at: (0, 0), scale: 2.${suffix})`, "}"
+    "group Geometry = G::*", `layout L(scale: 1e2${suffix}) {`, `  place Geometry(at: (0, 0), scale: 2.${suffix})`, "}"
   ].join("\n"));
   expect(compiled.diagnostics.filter(diagnostic => diagnostic.severity === "error")).toEqual([]);
   expect(compiled.document?.layouts[0]).toMatchObject({ scale: 100, placements: [{ scale: 2 }] });
@@ -104,9 +107,9 @@ it.each(["", "(step: 1)"])("#1831 preserves output's decimal fast path (%s)", su
 
 it.each(["5(step: 1)6", "5(step: 1).2"])("#1831 rejects extra numeric tokens after a suffix (%s)", expression => {
   const source = ["nui 1", "namespace G {", `  point P = coordinate(x: ${expression}, y: 0)`, "}",
-    `layout L(scale: ${expression}) {`, "  place G(at: (0, 0))", "}"].join("\n");
+    "group Geometry = G::*", `layout L(scale: ${expression}) {`, "  place Geometry(at: (0, 0))", "}"].join("\n");
   expect(new Set(compileDslDocument(source).diagnostics.filter(d => d.code === "invalid-number-literal-options").map(d => d.line)))
-    .toEqual(new Set([3, 5]));
+    .toEqual(new Set([3, 6]));
 });
 
 it("#1831 rejects suffixes on nonnumeric tokens and leaves quoted/comment lookalikes untouched", () => {
@@ -354,7 +357,7 @@ describe("dslDocument nesting", () => {
     ].join("\n");
     const { document, parsed } = roundTrip(source);
     expectSemanticallyEqualDocuments(document, { ...document, elements: parsed.elements });
-    expect(parsed.elements.map((element) => element.type)).toEqual(["group", "freePoint", "group", "freePoint", "freePoint"]);
+    expect(parsed.elements.map((element) => element.type)).toEqual(["freePoint", "freePoint", "freePoint"]);
   });
 
   it("round-trips if/else branches", () => {
@@ -394,11 +397,10 @@ describe("dslDocument unnamed elements", () => {
     expectSemanticallyEqualDocuments(document, { ...document, elements: parsed.elements });
   });
 
-  it("round-trips unnamed group blocks", () => {
-    const source = ["group {", "  point A = coordinate(x: 0,y: 0)", "}"].join("\n");
-    const { parsed } = roundTrip(source);
-    expect(parsed.elements[0].name).toBe("");
-    expect(parsed.elements[1].parentGroupId).toBe(parsed.elements[0].id);
+  it("rejects unnamed legacy Group blocks, while unnamed drawables remain valid", () => {
+    const compiled = compileDslDocument("nui 1\ngroup {\n  point A = coordinate(x:0,y:0)\n}");
+    expect(compiled.diagnostics.map(d=>d.code)).toContain("namespace-group-block-retired");
+    expect(compiled.document).toBeNull();
   });
 });
 
@@ -423,7 +425,7 @@ describe("dslDocument canonical blocks", () => {
 
 describe("dslDocument layoutElementTree ElementTreeRow shape", () => {
   it("bakes a container's `{` onto its own header row and emits multi-line vertical-call rows for regular elements", () => {
-    const source = ["nui 1", "namespace G {", "  point A = coordinate(x: 0, y: 0)", "  point B = coordinate(x: 1, y: 1)", "}"].join("\n");
+    const source = ["nui 1", "if (true) {", "  point A = coordinate(x: 0, y: 0)", "  point B = coordinate(x: 1, y: 1)", "}"].join("\n");
     const compiled = compileDslDocument(source);
     const document = compiled.document!;
     const refs = documentDslRefs(document.elements);
@@ -434,7 +436,7 @@ describe("dslDocument layoutElementTree ElementTreeRow shape", () => {
     expect(rows.map((row) => row.role)).toEqual(["statement", "statement", "statement", "blockEnd"]);
 
     const groupRow = rows[0];
-    expect(groupRow.lines).toEqual(["namespace G {"]);
+    expect(groupRow.lines).toEqual(["if (true) {"]);
     expect(groupRow.argKeys).toEqual([null]);
 
     // Regular (non-container) elements now serialize as vertical calls:
@@ -449,14 +451,18 @@ describe("dslDocument layoutElementTree ElementTreeRow shape", () => {
 });
 
 describe("dslDocument idempotence", () => {
-  it("is a fixed point for a rich hand-written document", () => {
+  it("is a fixed point for a rich hand-written namespace Source", () => {
     const first = parseDslDocument(sampleFixture);
-    expect(first.diagnostics.filter((item) => item.severity === "error")).toEqual([]);
-    const canonical = serializeDocumentToDsl(first.document!, 1);
+    expect(first.diagnostics.filter(item => item.severity === "error")).toEqual([]);
+    expect(() => serializeDocumentToDsl(first.document!, 1)).toThrow("正規Source");
+    const options = { insertSpaces: true, tabSize: 2 };
+    const edits = queryDslFormatting({ normalizedSource: sampleFixture, options });
+    const canonical = [...edits].sort((a,b)=>b.range.from-a.range.from)
+      .reduce((text,edit)=>text.slice(0,edit.range.from)+edit.newText+text.slice(edit.range.to),sampleFixture);
     const second = parseDslDocument(canonical);
-    expect(second.diagnostics.filter((item) => item.severity === "error")).toEqual([]);
-    const reserialized = serializeDocumentToDsl(second.document!, 1);
-    expect(reserialized).toBe(canonical);
+    expect(second.diagnostics.filter(item=>item.severity==="error")).toEqual([]);
+    expect(queryDslFormatting({ normalizedSource: canonical, options })).toEqual([]);
+    expectSemanticallyEqualDocuments(first.document!,second.document!);
   });
 
   it("is a fixed point for an empty document", () => {
@@ -466,23 +472,10 @@ describe("dslDocument idempotence", () => {
     expect(serializeDocumentToDsl(parsed.document!, 1)).toBe(canonical);
   });
 
-  it("is a fixed point for a document with non-contiguous group children (parent= fallback)", () => {
-    const g1 = compileDslToElements("group G (id: g1) {\n}", { elements: [] }).elements[0];
-    let elements: CadElement[] = [g1];
-    elements = compileDslToElements("point A = coordinate(x: 0, y: 0, id: pa, parent: g1)", { elements }).elements;
-    elements = compileDslToElements("point R = coordinate(x: 1, y: 1, id: pr)", { elements }).elements;
-    elements = compileDslToElements("point B = coordinate(x: 2, y: 2, id: pb, parent: g1)", { elements }).elements;
-
-    const document: DslDocumentData = { ...emptyDocument(), elements, evaluationLimitIndex: elements.length };
-    const canonical = serializeDocumentToDsl(document, 1);
-    expect(canonical).toContain("parent: G");
-    const parsed = parseDslDocument(canonical);
-    expect(parsed.diagnostics.filter((item) => item.severity === "error")).toEqual([]);
-    expect(serializeDocumentToDsl(parsed.document!, 1)).toBe(canonical);
-
-    const b = parsed.document!.elements.find((element) => element.name === "B");
-    const g = parsed.document!.elements.find((element) => element.name === "G");
-    expect(b?.parentGroupId).toBe(g?.id);
+  it("rejects the retired flat Group source rather than synthesizing parent fallback", () => {
+    const candidate = compileDslDocument("nui 1\ngroup G (id: g1) {\n}\npoint B = coordinate(x:2,y:2,parent:g1)");
+    expect(candidate.document).toBeNull();
+    expect(candidate.diagnostics.map(d=>d.code)).toContain("namespace-group-block-retired");
   });
 });
 
@@ -583,7 +576,9 @@ describe("compileDslDocument facade", () => {
       return info!;
     };
 
-    expect(infoOf("前身頃")).toMatchObject({ line: 12, range: { startLine: 12, endLine: 45 }, indentDepth: 0 });
+    const nsIndex = compiled.statements.findIndex(statement => statement.kind === "namespace" && statement.name === "前身頃");
+    expect(map.statements[nsIndex]).toMatchObject({ line: 12, range: { startLine: 12, endLine: 45 }, indentDepth: 0 });
+    expect(map.elementIdByStatementIndex.has(nsIndex)).toBe(false);
     const conditional = document.elements.find((item) => item.type === "conditionalGroup");
     expect(conditional).toBeDefined();
     expect(map.byElementId.get(conditional!.id)).toMatchObject({
@@ -646,34 +641,21 @@ describe("dslDocument golden fixture", () => {
     const parsed = parseDslDocument(sampleFixture);
     expect(parsed.diagnostics.filter((item) => item.severity === "error")).toEqual([]);
     const document = parsed.document!;
-    expect(document.elements.some((element) => element.name === "前身頃" && element.type === "group")).toBe(true);
+    expect(document.elements.some(element => element.name === "前身頃")).toBe(false);
+    expect(document.requiresAuthoredSource).toBe(true);
     expect(document.evaluationLimitIndex).toBeUndefined();
   });
 });
 
-describe("nui 1 enabled/visible syntax wiring", () => {
-  it("accepts direct gates and derives the status projection", () => {
-    const parsed = parseDslDocument([
-      "nui 1",
-      "point A = coordinate(x: 0, y: 0, visible: false)",
-      "point B = coordinate(x: 1, y: 0, enabled: false)",
-      "point C = coordinate(x: 2, y: 0)"
-    ].join("\n"));
-    expect(parsed.diagnostics.filter((item) => item.severity === "error")).toEqual([]);
-    expect(parsed.document!.elements).toMatchObject([
-      { name: "A", visible: false, enabled: true },
-      { name: "B", enabled: false },
-      { name: "C", activity: "visible" }
-    ]);
-  });
-
-  it("regenerates canonical output with direct gates", () => {
-    const compiled = compileDslDocument("nui 1\npoint A = coordinate(x: 0, y: 0, visible: false)");
-    expect(compiled.majorVersion).toBe(1);
-    const regenerated = serializeDocumentToDsl(compiled.document!, compiled.majorVersion!);
-    expect(regenerated).toContain("visible: false");
-    expect(regenerated).not.toContain("state:");
-    expect(regenerated.startsWith("nui 1")).toBe(true);
+describe("nui 1 retired enabled/visible syntax", () => {
+  it.each(["visible","enabled"] as const)("rejects authored %s and keeps ordinary geometry active", key => {
+    const source = `nui 1\npoint A = coordinate(x:0,y:0, ${key}:false)`;
+    const invalid = parseDslDocument(source);
+    expect(invalid.diagnostics.map(d=>d.code)).toContain(`retired-activity-element-${key}`);
+    expect(invalid.document).toBeNull();
+    const good = compileDslDocument("nui 1\npoint A = coordinate(x:0,y:0)");
+    expect(good.document?.elements[0]).toMatchObject({activity:"visible"});
+    expect(serializeDocumentToDsl(good.document!,1)).not.toContain(key + ":");
   });
 });
 
@@ -986,8 +968,8 @@ describe("Task 36 typed dependency graph wiring", () => {
     const compile = (condition: "true" | "false") => compileDslDocument(
       [
         "nui 1",
-        `const gate: boolean = if (${condition}) { A#length > 0 } else { true }`,
-        "line A = segment(start: (0, 0), end: (10, 0), enabled: gate)"
+        `const gate: number = if (${condition}) { A#length } else { 10 }`,
+        "line A = segment(start: (0, 0), end: (gate, 0))"
       ].join("\n"),
       { stagedRootScalarReferenceRoles: true, assignedStatementIds: new Map([[1, "test:gate"], [2, "test:a"]]) }
     );
@@ -1296,23 +1278,22 @@ describe("Task 36 typed dependency graph wiring", () => {
   });
 });
 
-it("#2310 regenerates root and Group literal visibility without changing Layer membership", () => {
+it("#2310 keeps lexical Layer membership after formatting without source visibility gates", () => {
   const source = [
     "nui 1",
-    "layer default(visible: false)",
-    "layer Mark(visible: true)",
+    "layer Mark",
     "line RootLine in Mark = segment(start: (0, 0), end: (10, 0))",
     "namespace Front {",
-    "  layer Mark(visible: false)",
+    "  layer Mark",
     "  line GroupLine in Mark = segment(start: (0, 5), end: (10, 5))",
     "}"
   ].join("\n");
   const compiled = compileDslDocument(source);
   expect(compiled.diagnostics).toEqual([]);
-  const regenerated = serializeDocumentToDsl(compiled.document!, 1);
-  expect(regenerated).toContain("\nlayer default(visible: false)\n");
-  expect(regenerated).toContain("\nlayer Mark(visible: true)\n");
-  expect(regenerated).toContain("\n  layer Mark(visible: false)\n");
+  expect(() => serializeDocumentToDsl(compiled.document!,1)).toThrow("正規Source");
+  const regenerated = [...queryDslFormatting({normalizedSource:source,options:{insertSpaces:true,tabSize:2}})].sort((a,b)=>b.range.from-a.range.from).reduce((text,edit)=>text.slice(0,edit.range.from)+edit.newText+text.slice(edit.range.to),source);
+  expect(regenerated).toContain("\nlayer Mark\n");
+  expect(regenerated).toContain("\n  layer Mark\n");
   const reopened = compileDslDocument(regenerated);
   expect(reopened.diagnostics).toEqual([]);
   const marks = reopened.sourceLexicalNamespace?.layerDeclarations.filter(layer => layer.name === "Mark");

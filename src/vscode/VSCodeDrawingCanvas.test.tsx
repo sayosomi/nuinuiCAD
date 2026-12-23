@@ -1225,7 +1225,7 @@ describe("VSCodeDrawingCanvas adapter", () => {
   it("#2766 toggles the known rows of a mixed group without writing Source and refuses stale updates", () => {
     const source = [
       "nui 1", "layer Seam(visible: true)", "point A in Seam = coordinate(x: 0, y: 0)",
-      "group Front {", "  layer Seam(visible: false)", "  point B in Seam = coordinate(x: 1, y: 0)", "}"
+      "namespace Front {", "  layer Seam(visible: false)", "  point B in Seam = coordinate(x: 1, y: 0)", "}"
     ].join("\n") + "\n";
     act(() => useCadDocumentStore.getState().replaceTextDocument(source, { currentFilePath: null, dirtySinceSave: false }));
     const state = useCadDocumentStore.getState();
@@ -2666,7 +2666,7 @@ describe("Canvas drag frame continuity", () => {
       const source = [
         "nui 1", "style Paint {", "  fill: #123456,",
         ...(scenario === "transparent" ? ["  fillOpacity: 0,"] : []), "}",
-        ...(group ? ["example {", "  group Sample {"] : []),
+        ...(group ? ["example {", "  namespace Sample {"] : []),
         "line Box [Paint] = polyline(points: [(0, 0), (40, 0), (40, 40), (0, 40)], closed: true)",
         ...(scenario === "overlap" || scenario === "overlap Fill off" ? [
           "line Front [Paint] = polyline(points: [(5, 5), (35, 5), (35, 35), (5, 35)], closed: true)"
@@ -3653,7 +3653,7 @@ describe("Canvas drag frame continuity", () => {
     const fixture = await buildIssue1651ImportedModuleCanvasEditFixture(true, undefined, publicOrigin ? {
       source: [
         "nui 1", 'import "./module_test_lib.nui" as lib', "point A = coordinate(x: 0, y: 0)",
-        "group Whole {", "  instance S = lib::Sample()", "}",
+        "namespace Whole {", "  instance S = lib::Sample()", "}",
         "layout L {", "  place Whole(origin: Whole::S.anchor, at: (70,70)) // keep exact spelling", "}"
       ].join("\n"),
       librarySource: [

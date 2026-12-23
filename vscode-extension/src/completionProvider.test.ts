@@ -115,7 +115,7 @@ describe("native Style completion (#1776)", () => {
   it("inserts at the CRLF empty slot before an existing selector entry", () => {
     const text = [
       "nui 1", "// 🧵", "module Shape() {", "  point Tip = coordinate(x: 0, y: 0)", "}",
-      "group G {", "  style Ink {", "    width: 2px,", "  }", "  style Other {", "    width: 3px,", "  }",
+      "namespace G {", "  style Ink {", "    width: 2px,", "  }", "  style Other {", "    width: 3px,", "  }",
       "  instance Use[", "    ", "    , Other] = Shape()", "}"
     ].join("\r\n");
     const items = itemsFor(text, 13, 4);
@@ -129,7 +129,7 @@ describe("native Style completion (#1776)", () => {
     "projects a zero-width insertion into an empty selector slot (%s, %s)", (suffix) => {
       const prefix = [
         "nui 1", "// 🧵", "module Shape() {", "  point Tip = coordinate(x: 0, y: 0)", "}",
-        "group G {", "  style Ink {", "    width: 2px,", "  }", "  instance Use[", "    "
+        "namespace G {", "  style Ink {", "    width: 2px,", "  }", "  instance Use[", "    "
       ].join("\r\n");
       const items = itemsFor(prefix + suffix, 10, 4);
       expect(items.map(completionName)).toEqual(["Ink"]);
@@ -1004,7 +1004,7 @@ describe("VS Code native nui completion provider", () => {
 
     const qualifiedSource = [
       "nui 1",
-      "group 前身頃 {",
+      "namespace 前身頃 {",
       "  point か = coordinate(x: 0, y: 0)",
       "}",
       "point 使用 = offset(from: 前身頃::, dx: 0, dy: 0)"
@@ -1046,7 +1046,7 @@ describe("VS Code native nui completion provider", () => {
 
     const qualifiedSource = [
       "nui 1",
-      "group G {",
+      "namespace G {",
       "  point P = coordinate(x: 0, y: 0)",
       "}",
       "point X = offset(from: G::P, dx: 0, dy: 0)"
@@ -1568,7 +1568,7 @@ it("#2257 projects native CRLF completion ranges for public selectors and typed 
     "nui 1", "// 🧵", "module Piece() {", "  layer Seam",
     "  line Seam = segment(start: (0, 0), end: (20, 0))",
     "  export { layer publicSeam: layer Seam, publicLine: Seam }", "}",
-    "group Placed {", "  instance A = Piece()", "}",
+    "namespace Placed {", "  instance A = Piece()", "}",
     "layout L {", "  place Placed(at: (0, 0))", "}",
     "svg S(layout: L, layers: [Placed::A.publicSeam, default], margin: 0)"
   ];
@@ -1601,7 +1601,7 @@ it.each([
     "module M() {", "  layer Inner", "  point Inner = coordinate(x: 8, y: 9)",
     "  line Stitch in Inner = segment(start: (0, 10), end: (20, 10))",
     "  export { Common: Inner, layer Common: layer Inner }", "}",
-    "group Placed {", "  instance A = M()", "  line Styled[Common] in Common = segment(start: (0, 0), end: (3, 3))", "}",
+    "namespace Placed {", "  instance A = M()", "  line Styled[Common] in Common = segment(start: (0, 0), end: (3, 3))", "}",
     "layout Sheet {", "  place Placed(at: (0, 0))", "}",
     "line Use = segment(start: (0, 0), end: Placed::A.Common)",
     "svg Page(layout: Sheet, layers: [Placed::A.Common], margin: 0)"
@@ -1645,7 +1645,7 @@ it.each([["en", "Layer"], ["ja-JP", "レイヤー"]])(
     "  export { Common: Inside, layer Common: layer Inside }", "}"
   ].join("\n");
   const rows = [
-    "nui 1", 'import "./library.nui" as lib', "group G {", "  instance A = lib::Piece()", "}",
+    "nui 1", 'import "./library.nui" as lib', "namespace G {", "  instance A = lib::Piece()", "}",
     "layout L {", "  place G(at: (0, 0))", "}",
     "line Use = segment(start: (0, 0), end: G::A.Common)", "svg Page(layout: L, layers: [G::A.Common], margin: 0)"
   ];

@@ -497,12 +497,12 @@ it("#2607 registered Module endpoint Pick omits the extract that depends on its 
   const operand = "Closed::Seed.Part#start";
   const source = [
     "nui 1", 'import "./library.nui" as lib', "instance External = lib::Public()",
-    "module Draft() {", "group Piece {",
+    "module Draft() {", "namespace Piece {",
     "line Safe = segment(start: (0, 0), end: (20, 0))",
-    "group Closed {", "transformCopy Seed(startPoint: (0,2), parts: [Part: Safe])", "}",
+    "namespace Closed {", "transformCopy Seed(startPoint: (0,2), parts: [Part: Safe])", "}",
     "curve Outline = bezier(", "  start: " + operand + ",", "  end: (20, 10),", "  startAngle: 10, startLength: 2, endAngle: 0, endLength: 2", ")",
     "extract Cut(source: Outline, parts: [Top: start..end])",
-    "group Sibling {", "extract Cut(source: Safe, parts: [Top: start..end])", "}",
+    "namespace Sibling {", "extract Cut(source: Safe, parts: [Top: start..end])", "}",
     "}", "}", "example {", "instance Demo = Draft()", "}"
   ].join("\n");
   const registry = createOpenDocumentAnalysisRegistry({ stagedRootScalarReferenceRoles: true });
@@ -671,9 +671,9 @@ describe("#2570 S2b2 registered mutation contract", () => {
 
 
   it.each([false,true])("#2901 candidate exact Module Shift (overlap=%s)", async overlap=>{
-    const raw=["nui 1","module M() {","group Work {","point Zero = coordinate(x: -15,y: 0)","point Shift = coordinate(x: 15,y: 4)",
+    const raw=["nui 1","module M() {","namespace Work {","point Zero = coordinate(x: -15,y: 0)","point Shift = coordinate(x: 15,y: 4)",
       "point Other = coordinate(x: 30,y: 12)",...(overlap?["point Twin = coordinate(x: 15,y: 4)"]:[]),
-      "line Guide = segment(start:(40,30),end:(50,30))","line A = segment(start:(0,0),end:(10,0))","move A(from: Zero, to: <?>)","}","group Sibling {","point Shift = coordinate(x: 100,y: 4)","line A=segment(start:(0,20),end:(10,20))","}","}","example {","instance Demo = M()","}"].join("\n");
+      "line Guide = segment(start:(40,30),end:(50,30))","line A = segment(start:(0,0),end:(10,0))","move A(from: Zero, to: <?>)","}","namespace Sibling {","point Shift = coordinate(x: 100,y: 4)","line A=segment(start:(0,20),end:(10,20))","}","}","example {","instance Demo = M()","}"].join("\n");
     await setupNative(raw,"concrete-edge","<?>",async({run,replies,host,doc,proof,patches,rust,emit})=>{
       await run();
       const req=await vi.waitFor(()=>{const m=replies().findLast(x=>x.type==="referencePickStartRequest");if(!m?.graphSnapshot || m.mode!=="target-bound")throw Error("missing registered stage");return m;});
@@ -978,11 +978,11 @@ describe("#2570 S2b2 registered mutation contract", () => {
     const savedLibrary="nui 1\nexport module Public() {\npoint ExternalDatum = coordinate(x:20,y:20)\nexport { mark: ExternalDatum }\n}\n";
     const a=row.op==="move"?["from","to"]:["axis1","axis2"];
     const operation=row.op+" A("+a.map(key=>key+": "+(key===row.fixed?row.old:mode==="complete"||mode==="header"?row.other:"<?>")).join(", ")+")";
-    const raw=["nui 1",'import "./library.nui" as lib',"export module Ear() {","group outer {","group shape {",
+    const raw=["nui 1",'import "./library.nui" as lib',"export module Ear() {","namespace outer {","namespace shape {",
       "point Zero = coordinate(x:0,y:0)","point Shift = coordinate(x:3,y:0)","point PreShift = coordinate(x:2,y:0)","point Alt = coordinate(x:1,y:0)",
       "point Axis0 = coordinate(x:0,y:-20)","point Axis1 = coordinate(x:0,y:15)","point Axis2 = coordinate(x:0,y:-10)",
       "line A = segment(start:(0,0),end:(10,0))","move A(from: Zero, to: PreShift)","point Prior = offset(from:A#end,dx:0,dy:0)",
-      operation,"point During = offset(from:A#end,dx:0,dy:0)","reverse A()","point After = offset(from:A#start,dx:0,dy:0)","}","group sibling {",
+      operation,"point During = offset(from:A#end,dx:0,dy:0)","reverse A()","point After = offset(from:A#start,dx:0,dy:0)","}","namespace sibling {",
       "line A = segment(start:(0,20),end:(10,20))","reverse A()","point Kept = offset(from:A#end,dx:0,dy:0)","point "+row.replacement+" = coordinate(x:99,y:99)","}","}","}","example {","instance Demo = Ear()",...(mode==="ambiguous"?["instance Another = Ear()"]:[]),"instance Witness = lib::Public()","point ExternalWitness = offset(from: Witness.mark,dx:0,dy:0)","}"].join("\n");
     const token=mode==="hole"?"<?>":mode==="header"?"A":row.old;
     const from=raw.lastIndexOf(operation)+(mode==="header"?operation.indexOf(" A(")+1:operation.indexOf((mode==="hole"?row.hole:row.fixed)+": "+token)+(mode==="hole"?row.hole:row.fixed).length+2);
@@ -1221,7 +1221,7 @@ describe("#2570 S2b2 registered mutation contract", () => {
     "#2733 registered extension checks actual saved graph for %s (stale=%s,%s)", async (base, y, stale) => {
       const dir = realpathSync(await mkdtemp(join(tmpdir(), "nui-2733-")));
       const root = join(dir, "root.nui"), library = join(dir, "library.nui");
-      const raw = "nui 1\nimport \"./library.nui\" as lib\nmodule M() {\n  line Rail = segment(start: (0,0), end: (10,0))\n  line Cross = segment(start: (5,-3), end: (5,12))\n  line Alt = segment(start: (0,3), end: (10,3))\n  point NotAPath = coordinate(x: 6, y: 1)\n  group Work {\n    line Rail = segment(start: (0,8), end: (10,8))\n    point Meet = intersection(line1: Cross, line2: Alt)\n    line Dependent = segment(start: Meet, end: (8,9))\n  }\n  export { Meet: Work::Meet }\n}\nexample {\n  instance Demo = M()\n  instance Guide = lib::Guide()\n}\n";
+      const raw = "nui 1\nimport \"./library.nui\" as lib\nmodule M() {\n  line Rail = segment(start: (0,0), end: (10,0))\n  line Cross = segment(start: (5,-3), end: (5,12))\n  line Alt = segment(start: (0,3), end: (10,3))\n  point NotAPath = coordinate(x: 6, y: 1)\n  namespace Work {\n    line Rail = segment(start: (0,8), end: (10,8))\n    point Meet = intersection(line1: Cross, line2: Alt)\n    line Dependent = segment(start: Meet, end: (8,9))\n  }\n  export { Meet: Work::Meet }\n}\nexample {\n  instance Demo = M()\n  instance Guide = lib::Guide()\n}\n";
       const saved = "nui 1\nexport module Guide() {\n  line Mark = segment(start: (1,20), end: (2,20))\n  export { Mark }\n}\n";
       try {
         await writeFile(root, raw);
@@ -1274,7 +1274,7 @@ describe("#2570 S2b2 registered mutation contract", () => {
     const dir = realpathSync(await mkdtemp(join(tmpdir(), "nui-2634-")));
     const root = join(dir, "root.nui");
     const raw = [
-      "nui 1", 'import "./library.nui" as lib', "export module Ear() {", "group outer {", "group shape {",
+      "nui 1", 'import "./library.nui" as lib', "export module Ear() {", "namespace outer {", "namespace shape {",
       "point Zero = coordinate(x: 0, y: 0)", "point Shift = coordinate(x: 3, y: 0)",
       "point PreShift = coordinate(x: 2, y: 0)",
       "point Axis0 = coordinate(x: 0, y: -20)", "point Axis1 = coordinate(x: 0, y: 20)",
@@ -1282,7 +1282,7 @@ describe("#2570 S2b2 registered mutation contract", () => {
       "move A(from: Zero, to: PreShift)", "point Prior = offset(from: A#end, dx: 0, dy: 0)",
       operation, "point During = offset(from: A#end, dx: 0, dy: 0)",
       "reverse A()", "point After = offset(from: A#start, dx: 0, dy: 0)",
-      "}", "group sibling {", "line A = segment(start: (0, 20), end: (10, 20))",
+      "}", "namespace sibling {", "line A = segment(start: (0, 20), end: (10, 20))",
       "reverse A()", "point Kept = offset(from: A#end, dx: 0, dy: 0)",
       "}", "}", "}", "example {", "instance Demo = Ear()", "instance Witness = lib::Public()", "point ExternalWitness = offset(from: Witness.mark, dx: 0, dy: 0)", "}"
     ].join("\n");
@@ -1501,7 +1501,7 @@ describe("#2570 S2b2 registered mutation contract", () => {
     const root = join(folder, "root.nui");
     const library = join(folder, "library.nui");
     const source = [
-      "nui 1", 'import "./library.nui" as lib', "export module Ear() {", "group shape {",
+      "nui 1", 'import "./library.nui" as lib', "export module Ear() {", "namespace shape {",
       "point Zero = coordinate(x: 0, y: 0)", "point Shift = coordinate(x: 2, y: 0)",
       "point Dest = coordinate(x: 28, y: 0)", "point Wrong = coordinate(x: 28, y: 7)",
       "line A = segment(start: (0, 0), end: (10, 0))", "line C = segment(start: (0, 20), end: (10, 20))",
@@ -1620,18 +1620,18 @@ describe("#2570 S2b2 registered mutation contract", () => {
     const library = join(folder, "library.nui");
     const source = [
       "nui 1", 'import "./library.nui" as lib', "export module Ear() {",
-      "  group first {", "    group shape {",
+      "  namespace first {", "    namespace shape {",
       "      line A = segment(start: (0, 0), end: (10, 0))",
       "      point Dest = coordinate(x: 28, y: 0)",
       "      extend A#end(to: <?>)", "    }", "  }",
-      "  group other {", "    group shape {",
+      "  namespace other {", "    namespace shape {",
       "      line A = segment(start: (100, 0), end: (110, 0))",
       "      reverse A()",
       "    }", "  }", "}",
       "example {", "  instance Demo = Ear()", "  instance Witness = lib::Ear()", "}"
     ].join("\n");
     const dependency = [
-      "nui 1", "export module Ear() {", "  group shape {",
+      "nui 1", "export module Ear() {", "  namespace shape {",
       "    line A = segment(start: (200, 0), end: (210, 0))",
       "    point Dest = coordinate(x: 228, y: 0)",
       "    reverse A()", "  }", "}"
@@ -1934,7 +1934,7 @@ describe("#2570 S2b2 registered mutation contract", () => {
       `point ${stage}${name} = offset(from: ${name}#${end}, dx: 0, dy: 0)`);
     const source = [
       "nui 1", ...(mode === "module" ? ["module Draft() {"] : []),
-      "group Outer {", "group Seam {",
+      "namespace Outer {", "namespace Seam {",
       "line A = segment(start: (0,0),end: (10,0))",
       "line B = segment(start: (8,-2),end: (8,6))",
       "line C = segment(start: (0,2),end: (10,2))",
@@ -2816,11 +2816,11 @@ describe("#2570 S2b2 registered mutation contract", () => {
 
 describe("#2570 same-Group registered stage authority", () => {
   const body = (operation: string, inExample = false) => [
-    "nui 1", ...(inExample ? ["example {"] : []), "group Outer {", "  group Inner {",
+    "nui 1", ...(inExample ? ["example {"] : []), "namespace Outer {", "  namespace Inner {",
     "    line A = segment(start:(0,0),end:(10,0))",
     "    point Prior = offset(from:A#end,dx:0,dy:0)", "    "+operation,
     "    point To = coordinate(x:28,y:0)", "    point OwnAfter = offset(from:A#end,dx:0,dy:0)",
-    "  }", "  point ParentPoint = coordinate(x:52,y:0)", "  group Sibling {", "    line A = segment(start:(0,10),end:(10,10))",
+    "  }", "  point ParentPoint = coordinate(x:52,y:0)", "  namespace Sibling {", "    line A = segment(start:(0,10),end:(10,10))",
     "    point SiblingAfter = offset(from:A#end,dx:0,dy:0)", "  }", "}",
     "point OutsideAfter = offset(from:Outer::Inner::A#end,dx:0,dy:0)",
     ...(inExample ? ["}"] : []), "point RootPoint = coordinate(x:75,y:0)", ""
@@ -3098,7 +3098,7 @@ it.each([
   const source = [
     "nui 1", "const V: number = 99", "point A = coordinate(x:0,y:0)", "point B = coordinate(x:40,y:0)",
     "line L = segment(start:A,end:B)", "line ZeroLength = segment(start:A,end:A)", "point Off = coordinate(x:10,y:10)",
-    "group G {", ...(coordinate ? [
+    "namespace G {", ...(coordinate ? [
       ` point Out = coordinate(x:${coordinate === "x" ? expression : "7"},y:${coordinate === "y" ? expression : "3"})`
     ] : [` const V: number = ${expression}`, " const Pass: number = V + 1", " point Out = coordinate(x:Pass,y:3)"]), " point Tail = offset(from:Out,dx:1,dy:1)",
     " point Keep = coordinate(x:25,y:80)", "}", "const Independent: number = V + 2",
@@ -3261,11 +3261,11 @@ it.each(["root", "same-file Module Example", "#2596 root reveal", "#2598 externa
   const source = (revealConst ? [
     "nui 1", "// Reveal has no target here", ...(externalConst ? ['import "./lib.nui" as lib', "instance A = lib::Draft(y: 6)", "instance B = lib::Draft(y: 15)"] :
       exampleConst ? ['import "./lib.nui" as lib', "module LocalFace() {",
-        "group FaceParts {", "const Local: line = segment(start: (2, 6), end: (14, 6))",
+        "namespace FaceParts {", "const Local: line = segment(start: (2, 6), end: (14, 6))",
         "line Ordinary = segment(start: (8, 0), end: (8, 22))",
         "point Probe = intersection(line1: Local, line2: Ordinary, index: 0, extensions: false)",
         "}", "}", "example {", "instance Face = LocalFace()", "instance Import = lib::Neighbor(dy: 15)", "}"] : [
-      "group G {", "const Local: line = segment(start: (2, 6), end: (14, 6))", "}"
+      "namespace G {", "const Local: line = segment(start: (2, 6), end: (14, 6))", "}"
     ]),
     ...(!exampleConst ? ["line Ordinary = segment(start: (8, 0), end: (8, 22))",
       "point Probe = intersection(line1: " + (externalConst ? "A.Out" : "G::Local") + ", line2: Ordinary, index: 0, extensions: false)"] : [])
@@ -3279,13 +3279,13 @@ it.each(["root", "same-file Module Example", "#2596 root reveal", "#2598 externa
     "  layer Stitch", "  layer Hide(visible: false)",
     "  point AxisStart = coordinate(x: 0, y: 0)",
     "  point AxisEnd = coordinate(x: 0, y: 30)",
-    "  group Piece {", "    group Seam in Stitch {",
+    "  namespace Piece {", "    group Seam in Stitch {",
     "      line Right = segment(start: (20, 10), end: (40, 10))",
     "      line Upper = segment(start: (20, 45), end: (40, 45))",
     "      line Preview = mirrorCopy(axis1: AxisStart, axis2: AxisEnd, baseLines: [Right, Upper])",
     "      line HiddenMirror in Hide = mirrorCopy(axis1: AxisStart, axis2: AxisEnd, baseLines: [Right])",
     "    }",
-    "    group Other {",
+    "    namespace Other {",
     "      line Near = segment(start: (10, 80), end: (20, 80))",
     "      line Preview = mirrorCopy(axis1: AxisStart, axis2: AxisEnd, baseLines: [Near])",
     "    }",
@@ -3306,11 +3306,11 @@ it.each(["root", "same-file Module Example", "#2596 root reveal", "#2598 externa
       "layer Inlet(visible: false)",
       "layer Alternate(visible: false)",
       "const SharedRevealGate: boolean = false",
-      "group Coupled {",
+      "namespace Coupled {",
       "  layer CoupledGuide(visible: SharedRevealGate)",
       "  line CoupledEdge in CoupledGuide = segment(start: (5, 110), end: (20, 110), visible: not SharedRevealGate)",
       "}",
-      "group PointOnly {",
+      "namespace PointOnly {",
       "  layer PinGuide(visible: false)",
       "  point Pin in PinGuide = coordinate(x: 10, y: 20)",
       "}",
@@ -3322,7 +3322,7 @@ it.each(["root", "same-file Module Example", "#2596 root reveal", "#2598 externa
       "line Unshown in Hide = segment(start: (5, 36), end: (10, 36), visible: false)",
       "line BothHidden in Hide = mirrorCopy(axis1: (0, 0), axis2: (0, 30), baseLines: [HiddenSource])",
       "line Alternative in Hide = mirrorCopy(axis1: (0, 0), axis2: (0, 30), baseLines: [HiddenSource, AlternateSource])",
-      "group HiddenGroup {",
+      "namespace HiddenGroup {",
       "  layer Inlet(visible: false)",
       "  line Inner in Inlet = segment(start: (10, 120), end: (35, 120))",
       "}",
@@ -3342,7 +3342,7 @@ it.each(["root", "same-file Module Example", "#2596 root reveal", "#2598 externa
     ] : ["  instance External = lib::Neighbor(dy: 10)"]), "}"
   ]).join("\n");
   const libSource = externalConst ? [
-    "nui 1", "export module Draft(y: number) {", "group G {",
+    "nui 1", "export module Draft(y: number) {", "namespace G {",
     "const Local: line = segment(start: (2, y), end: (14, y))",
     "}", "export { Out: G::Local }", "}"
   ].join("\n") : ["nui 1", "export module Neighbor(dy: number) {",
@@ -4473,14 +4473,14 @@ it.each([
   const sourceFor = (reference: string) => [
     "nui 1", 'import "./library.nui" as lib', "instance External = lib::Public()",
     ...(root ? [] : ["module Draft(X: number) {"]),
-    "group Face {", "group seam {",
+    "namespace Face {", "namespace seam {",
     "point left_top = coordinate(x: -51, y: 9)",
-    "group box {", `point left_top = coordinate(x: ${root ? "4" : "X"}, y: 9)`,
+    "namespace box {", `point left_top = coordinate(x: ${root ? "4" : "X"}, y: 9)`,
     ...(!outsideBox && !outsideSeam ? [label(reference)] : []), "}",
     ...(outsideBox ? [label(reference)] : []), "}",
     ...(outsideSeam ? ["point left_top = coordinate(x: -71, y: 34)",
-      "group box {", "point left_top = coordinate(x: -81, y: 43)", "}", label(reference)] : []),
-    "group Sibling {", "point left_top = coordinate(x: -81, y: 27)", "}", "}",
+      "namespace box {", "point left_top = coordinate(x: -81, y: 43)", "}", label(reference)] : []),
+    "namespace Sibling {", "point left_top = coordinate(x: -81, y: 27)", "}", "}",
     ...(root ? [] : ["}", ...Array.from({ length: occurrences }, (_, i) => `instance Draft${i} = Draft(X: ${4 + 10 * i})`)])
   ].join("\n");
   const source = sourceFor(name);
@@ -4624,17 +4624,17 @@ it.each([
     "nui 1", 'import "./library.nui" as lib', "instance Saved = lib::External()",
     ...(root ? [] : ["module Draft(X: number) {"]),
     ...(excluded === "dynamic" ? ["for i in range(min:0,max:1,step:1) {"] : []),
-    "group Face {", "point B = coordinate(x: 31, y: 12)", "group Seam {",
+    "namespace Face {", "point B = coordinate(x: 31, y: 12)", "namespace Seam {",
     "point Anchor = coordinate(x: -51, y: 9)",
-    "group Box {", `point Anchor = coordinate(x: ${root ? "4" : "X"}, y: 9)`,
+    "namespace Box {", `point Anchor = coordinate(x: ${root ? "4" : "X"}, y: 9)`,
     ...(excluded === "derived" ? ["line Inner = segment(start: B, end: (12, 13))"] : []),
     ...(!("outsideBox" in row) && !("outsideSeam" in row) && excluded !== "body-root" ? [segment(spelling)] : []),
     "}", ...("outsideBox" in row ? [segment(spelling)] : []), "}",
     ...("outsideSeam" in row ? [
-      "point Anchor = coordinate(x: -71, y: 34)", "group Box {",
+      "point Anchor = coordinate(x: -71, y: 34)", "namespace Box {",
       "point Anchor = coordinate(x: -81, y: 43)", "}", segment(spelling)
     ] : []),
-    "group Sibling {", "point Anchor = coordinate(x: -91, y: 27)", "}", "}",
+    "namespace Sibling {", "point Anchor = coordinate(x: -91, y: 27)", "}", "}",
     ...(excluded === "dynamic" ? ["}"] : []), ...(excluded === "body-root" ? [segment(spelling)] : []),
     ...(root ? [] : ["}", ...Array.from({ length: count }, (_, i) => `instance Draft${i} = Draft(X: ${4 + 10 * i})`)])
   ].join("\n");
@@ -4767,9 +4767,9 @@ it("#2608 Shorten Reference changes only the receiver of a generated Module part
   const tail = ".Part#start";
   const source = [
     "nui 1", 'import "./library.nui" as lib', "instance External = lib::Public()",
-    "module Draft() {", "group Outer {",
+    "module Draft() {", "namespace Outer {",
     "point A = coordinate(x: 0, y: 0)", "point B = coordinate(x: 10, y: 0)",
-    "line Base = segment(start: A, end: B)", "group Closed {",
+    "line Base = segment(start: A, end: B)", "namespace Closed {",
     "transformCopy Copy(startPoint: A, endPoint: B, parts: [Part: Base])", "}",
     "curve Probe = bezier(start: " + prefix + tail + ", end: A, startAngle: 0, startLength: 2, endAngle: 0, endLength: 2)",
     "}", "export { Probe: Outer::Probe }", "}", "instance Cut = Draft()"
@@ -4862,7 +4862,7 @@ it.each([
     "nui 1",
     ...(scope.startsWith("same") ? library.slice(1) : scope === "saved" ? ['import "./anchor.nui" as lib'] : []),
     ...(nested ? [reject === "symbolic" ? "export module Target(D: number) {" : twoInstances ? "export module Target(X: number) {" : "export module Target() {"] : []),
-    ...(scope !== "root" ? ["group G {", ...body.map(line => "  " + line), "}"] : body),
+    ...(scope !== "root" ? ["namespace G {", ...body.map(line => "  " + line), "}"] : body),
     ...(nested ? ["}", "example {", ...(twoInstances ? ["instance First = Target(X: 0)", `instance Second = Target(X: ${reject === "nonfinite-placed" ? big : "30"})`] :
       [reject === "symbolic" ? "instance Example = Target(D: 3)" : "instance Example = Target()"]), "}"] : [])
   ].join("\n");
@@ -4999,7 +4999,7 @@ it.each(["round trip", "stale dependency", "stale mismatch", "duplicate", "impor
     "module Pattern(X: number) {",
     "  instance Marker = lib::Marker(X: X)",
     ...(includeTwin ? ["  instance Other = twin::Marker(X: X + 100)"] : []),
-    "  group Outer {",
+    "  namespace Outer {",
     "    point A = coordinate(x: 0, y: 3)",
     "    point B = from(source: Marker.Anchor)",
     "    point P = offset(from: B, dx: 4, dy: 3, visible: false)",
@@ -5215,7 +5215,7 @@ describe("#2643 registered Source Value Step on authored drawable boolean fields
     const option = `${key}: ${literal}`;
     const constructionInput = construction === "from" ? "source: In.Out" : "from: A, dx: 1, dy: 2";
     const body = [
-      "group Outer {", "  group Inner {",
+      "namespace Outer {", "  namespace Inner {",
       ...local ? [] : ["    instance In = lib::Parts()"],
       "    point A = coordinate(x: " + (local ? "23" : fileGroup ? "Settings.x" : "Cfg.x") + ", y: 7)",
       `    point Target = ${construction}(${constructionInput}${instance ? "" : ", " + option}) // false`,
@@ -5329,7 +5329,7 @@ it.each(["saved external", "same file only"] as const)(
   const library = [
     "nui 1",
     "export module Lines(dy: number) {",
-    "  group Outline {",
+    "  namespace Outline {",
     "    line Horizontal = segment(start: (0, dy), end: (60, dy))",
     "  }",
     "  export { Top: Outline::Horizontal }",
@@ -5338,14 +5338,14 @@ it.each(["saved external", "same file only"] as const)(
   const source = [
     "nui 1",
     ...(external ? ['import "./lib.nui" as lib'] : []),
-    "group Root {",
+    "namespace Root {",
     "  line RootHorizontal = segment(start: (0, 0), end: (60, 0))",
     "  line RootVertical = segment(start: (30, -10), end: (30, 30))",
     "  point RootCross = intersection(line1: RootHorizontal, line2: RootVertical)",
     "}",
     "module Panel() {",
     ...(external ? ["  instance Remote = lib::Lines(dy: 10)", "  instance RemoteOther = lib::Lines(dy: 15)"] : []),
-    "  group Outline {",
+    "  namespace Outline {",
     "    line Horizontal = segment(start: (0, 20), end: (60, 20))",
     "    line Vertical = segment(start: (40, -1), end: (40, 30))",
     `    point Cross = intersection(line1: ${external ? "Remote.Top" : "Horizontal"}, line2: Vertical)`,
@@ -5765,14 +5765,14 @@ it.each(["pick", "cancel", "stale"] as const)("#2682 registered Source reference
   const source = [
     "nui 1", "point Anchor = coordinate(x:90,y:0)",
     "module Cut(P: point) {", "line Edge = segment(start:(0,0),end:(10,0))", "path Track = from(source:Edge)",
-    "group One {", "group Two {", "group Three {",
+    "namespace One {", "namespace Two {", "namespace Three {",
     "line Edge = segment(start:(0,4),end:(10,4))", "path Track = from(source:Edge)",
     "path ReadEdge = from(source:module::Edge)", "path ReadTrack = from(source:module::Track)",
     "point Anchor = coordinate(x:3,y:4)", "point Use = offset(from: Anchor,dx:2,dy:0)",
     "point Parameter = offset(from: P,dx:2,dy:0)", "}", "}", "}", "}",
     "example {", "point First = coordinate(x:1,y:2)", "point Second = coordinate(x:8,y:7)",
     "instance A = Cut(P: First)", "instance B = Cut(P: Second)",
-    "group Face {", "point Anchor = coordinate(x:12,y:4)", "line L = segment(start:First,end:Second)",
+    "namespace Face {", "point Anchor = coordinate(x:12,y:4)", "line L = segment(start:First,end:Second)",
     "line M = segment(start:Second,end:Anchor)",
     "line Solo = mirrorCopy(axis1:First,axis2:Second,baseLines: [L])",
     "line Multi = mirrorCopy(axis1:First,axis2:Second,baseLines: [L, M])", "}", "}"
@@ -5858,7 +5858,7 @@ it.each([false, true])("#2682 registered saved generated endpoint and whole choi
     "export { Edge: Copy.Edge }", "}"
   ].join("\n");
   const source = [
-    "nui 1", 'import "./library.nui" as lib', "group G {",
+    "nui 1", 'import "./library.nui" as lib', "namespace G {",
     "point AOrigin = coordinate(x:0,y:0)", "point BOrigin = coordinate(x:40,y:0)",
     "instance A = lib::Producer(Origin:AOrigin)", "instance B = lib::Producer(Origin:BOrigin)", "point Use = offset(from: A.Edge#end,dx:2,dy:0)", "}"
   ].join("\n");
@@ -5908,7 +5908,7 @@ it("#2682 R1 registered labels, geometry-array members and symbolic parameter en
     "line Outline = polyline(points:[A, B],closed:false)",
     "line Mixed = polyline(points:[A, (20,0)],closed:false)",
     "module PointList(Points: point[]) {", "point Dummy = coordinate(x:1,y:2)", "}",
-    "module M(Edge: line, Edges: line[]) {", "group G1 {", "group G2 {", "group G3 {",
+    "module M(Edge: line, Edges: line[]) {", "namespace G1 {", "namespace G2 {", "namespace G3 {",
     "line L = segment(start:(5,10),end:(10,10))",
     "point C = onLine(from:Edge#end,distance:5)", "}", "}", "}", "}",
     "example {", "instance Single = M(Edge:L,Edges: [L])", "instance Multiple = M(Edge:N,Edges: [L, N])",
@@ -5984,7 +5984,7 @@ describe("#2728 registered F2 for a saved Module Group", () => {
   ].join("\n");
   const otherOwner = [
     "module OtherOwner() {",
-    "  group draft {", "    point Own = coordinate(x: 4, y: 7)", "  }",
+    "  namespace draft {", "    point Own = coordinate(x: 4, y: 7)", "  }",
     "  point UsesOwn = offset(from: draft::Own, dx: 1, dy: 2)", "}", ""
   ].join("\n");
   const synthetic = (mode: string) => [
@@ -5992,8 +5992,8 @@ describe("#2728 registered F2 for a saved Module Group", () => {
     "module Panel() {",
     "  layer placed", "  layer draft",
     "  instance guide in draft = lib::Guide()",
-    ...(mode.startsWith("Group collision") ? ["  group Taken {", "    point Other = coordinate(x: 2, y: 3)", "  }"] : []),
-    ...(mode === "Group collision ambiguous" ? ["  group Taken {", "  }"] : []),
+    ...(mode.startsWith("Group collision") ? ["  namespace Taken {", "    point Other = coordinate(x: 2, y: 3)", "  }"] : []),
+    ...(mode === "Group collision ambiguous" ? ["  namespace Taken {", "  }"] : []),
     ...(mode === "geometry collision" ? ["  point Taken = coordinate(x: 2, y: 3)"] : []),
     "  group draft in placed {",
     "    point A = coordinate(x: 0, y: 0)",
@@ -6015,7 +6015,7 @@ describe("#2728 registered F2 for a saved Module Group", () => {
     "  )",
     ...(mode === "bare Group reference" ? ["  line Mirror = mirrorCopy(axis1: draft::A, axis2: draft::B, baseLines: [draft])"] : []),
     ...(mode === "lexical capture" ? [
-      "  group Neighborhood {", "    group Taken {",
+      "  namespace Neighborhood {", "    namespace Taken {",
       "      line Axis = segment(start: (10, 10), end: (20, 10))", "    }",
       "    line Read = from(source: draft::Axis)", "  }"
     ] : []),
@@ -6330,7 +6330,7 @@ describe("#2730 registered Source Value Step for authored offset sides", () => {
       ...(mode === "nonliteral" ? ["const Side: choice(right, left) = @right"] : []),
       ...(saved ? ["instance In = lib::Fixture()"] : ["line Base = segment(start:(0,0),end:(20,0))"]),
       ...(mode === "dynamic scope" ? ["if (true) {"] : []),
-      ...Array.from({ length: groupDepth }, (_, index) => `group G${index} {`),
+      ...Array.from({ length: groupDepth }, (_, index) => `namespace G${index} {`),
       expression,
       ...(mode === "other choice" ? ["arc Guide = arc(center:(0,0),radius:3,start:0,end:90,direction:@clockwise)"] : []),
       ...Array.from({ length: groupDepth }, () => "}"),
@@ -6493,8 +6493,8 @@ describe("#2759 registered Source Value Step for materialized declaration boolea
       ...(inModule ? ["module Panel() {"] : scope === "example" ? ["example {"] : []),
       ...(mode === "reference" ? ["const Flag: boolean = true"] : []),
       ...(saved ? ["instance In = lib::Fixture()"] : ["line Base = segment(start:(2,1),end:(20,1))"]),
-      ...(scope === "group" ? ["group Inner {"] : []),
-      ...(mode === "deeper" ? ["group Deeper {"] : []),
+      ...(scope === "group" ? ["namespace Inner {"] : []),
+      ...(mode === "deeper" ? ["namespace Deeper {"] : []),
       `${isExtract ? "extract" : "transformCopy"} Target(`,
       `  ${field}: ${value}, // ${old}`,
       ...(mode === "duplicate" ? [`  ${field}: false,`] : mode === "invalid sibling" ? ["  bogus: true,"] : []),
@@ -6665,7 +6665,7 @@ it.each((["start", "end"] as const).flatMap(endpoint =>
   const source = [
     "nui 1", ...(saved ? ['import "./lib.nui" as lib'] : []),
     "module M() {", "line L = segment(start:(0,0),end:(10,0))",
-    `line V = segment(start:(${x},-1),end:(${x},1))`, "group G {",
+    `line V = segment(start:(${x},-1),end:(${x},1))`, "namespace G {",
     "point P = intersection(line1:L,line2:V)", `extend L#${endpoint}(to: P)`, "}",
     "export { L }", "}", "example {", "instance I = M()", "instance J = M()", "}", ""
   ].join("\n");
@@ -6896,7 +6896,7 @@ it("#2753 real Rust keeps reads and owned edge writes separate from the caller",
     for (const [body, formerEnd, movedName] of [
       ["point Read = offset(from: Borrowed#end, dx: 2, dy: 3)", -5, null],
       ["line Owned = join(paths: [Borrowed])\nedge [Owned#end, Local#start](index: 0)", 0, "Owned"],
-      ["group Inner {\n  line Borrowed = segment(start:(0,0),end:(10,0))\n  edge [Borrowed#end, Local#start](index: 0)\n}", 0, "Borrowed"]
+      ["namespace Inner {\n  line Borrowed = segment(start:(0,0),end:(10,0))\n  edge [Borrowed#end, Local#start](index: 0)\n}", 0, "Borrowed"]
     ] as const) {
       const compiled = compileDslDocument(borrowedEdgeSource(body), { stagedRootScalarReferenceRoles: true });
       expect(compiled.diagnostics).toEqual([]);
@@ -6985,8 +6985,8 @@ it.each([
     ...(example ? ["line R = segment(start:(10,0),end:(10,10))"] : []),
   ];
   const body = layout === "root" ? caseBody :
-    layout === "oneGroup" ? ["group Outer {", ...caseBody, "}"] :
-    ["group Outer {", "group Inner {", ...caseBody, "}", "}"];
+    layout === "oneGroup" ? ["namespace Outer {", ...caseBody, "}"] :
+    ["namespace Outer {", "namespace Inner {", ...caseBody, "}", "}"];
   const instances = ["instance A = Demo(flip:true)", "instance B = Demo(flip:false)"];
   const source = ["nui 1", "module Demo(flip:boolean = false) {", ...body, "}",
     ...(example ? ["example {", ...instances, "}"] : instances), ""].join("\n");
@@ -7058,7 +7058,7 @@ it.each(["warning", "clean", "collision", "capture", "source-error"] as const)(
       ...(variant === "clean" ? [] : ["  style Unused {", "    width: 1px,", "  }"]),
       ...(variant === "collision" ? ["  const new_angle: number = 70"] : []),
       "  line Root = segment(start: (0, 0), end: (10, 0))",
-      "  group Inner {",
+      "  namespace Inner {",
       ...(variant === "capture" ? ["    const new_angle: number = 70"] : []),
       "    curve Bend = bezier(start: Root#start, end: Root#end, startAngle: old_angle + 5, startLength: 5, endAngle: old_angle, endLength: 5)",
       ...(variant === "source-error" ? ["    point Invalid = from(source: Missing)"] : []),
@@ -7220,7 +7220,7 @@ describe("#2852 registered label anchor Step Value", () => {
       ...(mode==="nonliteral"?["const Position: choice(topLeft, bottomLeft, topRight, bottomRight, topCenter, bottomCenter) = @topRight"]:[]),
       ...(mode==="dynamic"?["if (true) {"]:[]),target,...(mode==="dynamic"?["}"]:[])
     ];
-    const group=scope==="nested"?["group Outer {","group Draft {"]:scope==="group"?["group Draft {"]:[];
+    const group=scope==="nested"?["namespace Outer {","namespace Draft {"]:scope==="group"?["namespace Draft {"]:[];
     const source=[
       "nui 1",...(saved?['import "./ref.nui" as lib']:[]),
       ...(scope==="root"?body:["module M() {",...group,...body,...group.map(()=>"}"),"}","example {","instance I = M()","}"]),
@@ -7376,15 +7376,15 @@ describe("#2860 registered typed instance completion", () => {
     const producer = mode.startsWith("wrong type") ? "PointOnly" : mode.startsWith("private only") ? "PrivateOnly" : "Piece";
     const front = `  instance ${instanceName} = ${saved ? "lib::" : ""}${producer}()`;
     const back = `  instance Back = Consumer(${argument}: ${reference}, size: 5) // preserve`;
-    const placedFront = mode.startsWith("scope") ? ["  group One {", front, "  }"] : [front];
-    const placedBack = mode.startsWith("shadow") ? ["  group Shadow {", "    point Front = coordinate(x: 5, y: 6)", back, "  }"] : [back];
+    const placedFront = mode.startsWith("scope") ? ["  namespace One {", front, "  }"] : [front];
+    const placedBack = mode.startsWith("shadow") ? ["  namespace Shadow {", "    point Front = coordinate(x: 5, y: 6)", back, "  }"] : [back];
     const consumer = scalar ? ["module Consumer(count: number, size: number) {", "  point P = coordinate(x: count, y: size)"] :
       point ? ["module Consumer(anchor: point, size: number) {", "  point P = from(source: anchor)"] :
         ["module Consumer(outline: path, size: number) {", "  path Copy = from(source: outline)"];
     const fixture = [
       "nui 1", ...(saved ? ['import "./library.nui" as lib'] : definitions),
       ...consumer, "}",
-      ...(insideModule ? ["module Wrapper() {", "  group Work {"] : atRoot ? [] : ["example {"]),
+      ...(insideModule ? ["module Wrapper() {", "  namespace Work {"] : atRoot ? [] : ["example {"]),
       ...(mode.startsWith("forward") || mode === "Japanese forward member" ? [back, front] : [...placedFront, ...(mode === "duplicate" ? [front] : []), ...placedBack]),
       ...(insideModule ? ["  }", "}", "example {", "  instance Show = Wrapper()", "}"] : atRoot ? [] : ["}"]),
       ""
@@ -7507,14 +7507,14 @@ it.each(["declaration", "move", "edge", "static Group, no import", "sibling coll
       "nui 1",
       ...(grouped ? [] : ['import "./lib.nui" as lib', "instance Imported = lib::Other()"]),
       "module M() {",
-      ...(grouped ? ["  group Body {"] : []),
+      ...(grouped ? ["  namespace Body {"] : []),
       "  line Original = segment(start: (0, 0), end: (10, 0))",
       "  extract E(source: Original, parts: [Side: start..end, Conflict: start..end])",
       "  move E.Side(from: (0, 0), to: (0, 1))",
       "  line Joint = segment(start: (-4, -3), end: (0, 1))",
       "  edge [Joint#end, E.Side#start](index: 0)",
       ...(grouped ? ["  }"] : []),
-      "  group seam {",
+      "  namespace seam {",
       "    line Side = segment(start: (30, 0), end: (32, 0))",
       "    point P = from(source: Side#end)",
       "  }",
@@ -7660,17 +7660,17 @@ it.each([
     ...(root ? [] : ["module Draft(X: number) {"]),
     ...("computedAngle" in row ? ["const Bearing: number = 0"] : []),
     ...(excluded === "dynamic" ? ["for i in range(min:0,max:1,step:1) {"] : []),
-    "group Face {", "point B = coordinate(x: 31, y: 12)", "group Seam {",
+    "namespace Face {", "point B = coordinate(x: 31, y: 12)", "namespace Seam {",
     "point Anchor = coordinate(x: -51, y: 9)",
-    "group Box {", `point Anchor = coordinate(x: ${root ? "4" : "X"}, y: 9)`,
+    "namespace Box {", `point Anchor = coordinate(x: ${root ? "4" : "X"}, y: 9)`,
     ...(excluded === "derived" ? ["line Inner = segment(start: B, end: (12, 13))"] : []),
     ...(!("outsideBox" in row) && !("outsideSeam" in row) && excluded !== "body-root" ? [point(spelling)] : []),
     "}", ...("outsideBox" in row ? [point(spelling)] : []), "}",
     ...("outsideSeam" in row ? [
-      ...("self" in row ? [] : ["point Anchor = coordinate(x: -71, y: 34)"]), "group Box {",
+      ...("self" in row ? [] : ["point Anchor = coordinate(x: -71, y: 34)"]), "namespace Box {",
       "point Anchor = coordinate(x: -81, y: 43)", "}", point(spelling)
     ] : []),
-    "group Sibling {", "point Anchor = coordinate(x: -91, y: 27)", "}", "}",
+    "namespace Sibling {", "point Anchor = coordinate(x: -91, y: 27)", "}", "}",
     ...(excluded === "dynamic" ? ["}"] : []), ...(excluded === "body-root" ? [point(spelling)] : []),
     ...(root ? [] : ["}", ...Array.from({ length: count }, (_, i) => `instance Draft${i} = Draft(X: ${4 + 10 * i})`)])
   ].join("\n");
@@ -7831,16 +7831,16 @@ it.each([
     "nui 1", 'import "./library.nui" as lib', "instance Saved = lib::External()",
     ...(root ? [] : ["module Draft(X: number) {"]),
     ...(excluded === "dynamic" ? ["for i in range(min:0,max:1,step:1) {"] : []),
-    "group Face {", "line Guide = segment(start:(-110,9),end:(110,9))", "group Seam {",
+    "namespace Face {", "line Guide = segment(start:(-110,9),end:(110,9))", "namespace Seam {",
     "line Anchor = segment(start:(-51,0),end:(-51,18))",
-    "group Box {", `line Anchor = segment(start:(${root ? "4" : "X"},0),end:(${root ? "4" : "X"},18))`,
+    "namespace Box {", `line Anchor = segment(start:(${root ? "4" : "X"},0),end:(${root ? "4" : "X"},18))`,
     ...(!("outsideBox" in row) && !("outsideSeam" in row) && excluded !== "body-root" ? [point(spelling)] : []),
     "}", ...("outsideBox" in row ? [point(spelling)] : []), "}",
     ...("outsideSeam" in row ? [
-      ...("self" in row ? [] : ["line Anchor = segment(start:(-71,0),end:(-71,18))"]), "group Box {",
+      ...("self" in row ? [] : ["line Anchor = segment(start:(-71,0),end:(-71,18))"]), "namespace Box {",
       "line Anchor = segment(start:(-81,0),end:(-81,18))", "}", point(spelling)
     ] : []),
-    "group Sibling {", "line Anchor = segment(start:(-91,0),end:(-91,18))", "}", "}",
+    "namespace Sibling {", "line Anchor = segment(start:(-91,0),end:(-91,18))", "}", "}",
     ...(excluded === "dynamic" ? ["}"] : []), ...(excluded === "body-root" ? [point(spelling)] : []),
     ...(root ? [] : ["}", ...Array.from({ length: count }, (_, i) => `instance Draft${i} = Draft(X: ${4 + 10 * i})`)])
   ].join("\n");

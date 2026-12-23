@@ -357,7 +357,7 @@ export const diagnosticTranslationCatalog = {
   "diagnostic.example-occurrence-inaccessible": { en: "Generated geometry {name} is local to its example.", ja: "example の generated geometry「{name}」は外側から参照できません。" },
   "diagnostic.style-property-outside-style": { en: "Style properties are allowed only inside a style block.", ja: "style プロパティは style ブロック内にのみ書けます。" },
   "diagnostic.style-nested-definition": { en: "A style definition cannot be nested inside another block.", ja: "style 定義を別のブロック内にネストできません。" },
-  "diagnostic.style-block-invalid-statement": { en: "A style block may contain only visible, width, lineType, color, fill, fillOpacity, and background.", ja: "style ブロック内には visible / width / lineType / color / fill / fillOpacity / background だけを書けます。" },
+  "diagnostic.style-block-invalid-statement": { en: "A style block may contain only width, lineType, color, fill, fillOpacity, and background.", ja: "style ブロック内には width / lineType / color / fill / fillOpacity / background だけを書けます。" },
   "diagnostic.layout-block-invalid-statement": { en: "A layout block may contain only place statements.", ja: "layout ブロック内には place のみ書けます。" },
   "diagnostic.place-outside-layout": { en: "Place statements are allowed only inside a layout block.", ja: "place は layout ブロック内にのみ書けます。" },
   "diagnostic.statement-block-not-allowed": { en: "This statement cannot open a block.", ja: "この文はブロックを開けません。" },

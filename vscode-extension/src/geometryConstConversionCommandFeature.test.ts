@@ -389,7 +389,7 @@ describe("#2388 registered rejection text and navigation classification", () => 
     ], en:"Cannot verify that references and evaluation results are preserved. Source was not changed.",
     ja:"変換前後で参照や計算結果が維持されることを確認できませんでした。ソースは変更されていません。"},
     {title:"layout origin", marker:"A =", dir:"to-const", unproved:false, lines:[
-      "group Pattern {", "  point A = coordinate(x: 3, y: 4)", "}", "layout L {",
+      "namespace Pattern {", "  point A = coordinate(x: 3, y: 4)", "}", "layout L {",
       "  place Pattern(origin: Pattern::A, at: (10, 20))", "}",
       "print Paper(layout: L, layers: [default], paper: a4, overlap: 0)"
     ], en:"Geometry ‘A’ is used as an output layout origin and cannot be converted to const.",

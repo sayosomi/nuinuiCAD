@@ -297,7 +297,7 @@ describe("canvasObservationSnapshot", () => {
   it("publishes ordinary selected runtime-element source ownership", () => {
     const compiled = compileDslDocument([
       "nui 1",
-      "group G {",
+      "namespace G {",
       "  line AB = segment(start: (0, 0), end: (10, 0))",
       "}"
     ].join("\n"));
@@ -332,7 +332,7 @@ describe("canvasObservationSnapshot", () => {
     const source = [
       "nui 1",
       "module Inner() {",
-      "  group Body {",
+      "  namespace Body {",
       "    point P = coordinate(x: 1, y: 2)",
       "  }",
       "}",

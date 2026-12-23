@@ -83,7 +83,7 @@ describe("VS Code native .nui formatting providers", () => {
   });
 
   it("provides document edits and preserves CRLF line endings", async () => {
-    const source = "group G {\r\npoint P = coordinate(x:0,y:0)\r\n}";
+    const source = "namespace G {\r\npoint P = coordinate(x:0,y:0)\r\n}";
     const provider = createNuiDocumentFormattingProvider();
     const edits = await provider.provideDocumentFormattingEdits(
       documentFor(source, { eol: vscode.EndOfLine.CRLF }) as unknown as vscode.TextDocument,
@@ -168,7 +168,7 @@ it("#2257 preserves the typed Layer target, qualified selector and comments thro
       "  line 縫い目 = segment(start: (0, 0), end: (3, 4))",
       "  line Stitch in 縫い目 = segment(start: (0, 0), end: (1, 2))",
       "  export { layer seam: layer 縫い目, edge: 縫い目 } // retained", "}",
-      "group Pieces {", "  instance A = Piece()", "  instance B = Piece()", "}",
+      "namespace Pieces {", "  instance A = Piece()", "  instance B = Piece()", "}",
       "layout L {", "  place Pieces(at: (10, 10))", "}",
       "svg One(layout: L, layers: [Pieces::A.seam])",
       "svg Two(layout: L, layers: [Pieces::B.seam])"

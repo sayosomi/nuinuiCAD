@@ -452,16 +452,16 @@ describe("#1891 local References in a document using an external Module", () => 
   const r2 = [...header, a, d, instance("D"), c].join("\n");
   const nested = [
     ...header,
-    "group face {",
-    "  group seam {",
+    "namespace face {",
+    "  namespace seam {",
     "    point ear_notch = coordinate(x: 0, y: 0)",
-    "    group notch {",
+    "    namespace notch {",
     "      instance B = lib::Marker(base: ear_notch)",
     "    }",
     "  }",
     "}",
     "point C = offset(from: face::seam::ear_notch, dx: 0, dy: 10)",
-    "group other {",
+    "namespace other {",
     "  point ear_notch = coordinate(x: 20, y: 0)",
     "  point D = offset(from: ear_notch, dx: 0, dy: 10)",
     "}"
@@ -3694,7 +3694,7 @@ describe("VS Code multi-document host lifecycle", () => {
       "instance Left = first::Panel()",
       "instance Right = second::Panel()",
       // Alternate the group-closing line while making real source revisions.
-      ...(edit % 2 ? ["group Added {", "}", "// group boundary"] : ["group Added {", "// group boundary", "}"]),
+      ...(edit % 2 ? ["namespace Added {", "}", "// group boundary"] : ["namespace Added {", "// group boundary", "}"]),
       ...Array.from({ length: 1491 }, (_, n) => `const f${n}: number = ${n}`),
       `point Probe = coordinate(x: ${100 + edit}, y: 0)`
     ].join("\n");
@@ -4383,7 +4383,7 @@ describe("VS Code multi-document host lifecycle", () => {
       const normalSource = [
         "nui 1", 'import "./lib.nui" as bangLib', 'import "./other.nui" as unused',
         "export module Expression() {", "  line L = segment(start: (0, 0), end: (10, 0))", "}",
-        "example {", "  group face {", "    instance bang = bangLib::Bang()", "  }", "}"
+        "example {", "  namespace face {", "    instance bang = bangLib::Bang()", "  }", "}"
       ].join("\n");
       const mainSource = ["nui 1", 'import "./normal.nui" as faceParts', "instance expression = faceParts::Expression()"].join("\n");
       mocks.files.set(path + "normal.nui", encoder.encode(normalSource));
@@ -5852,7 +5852,7 @@ describe("VS Code multi-document host lifecycle", () => {
     const useLine = `point C = offset(from: G::H::B${memberSeparator}${publicMember ? "Tip" : "Missing"}, dx: 0, dy: 10)`;
     const source = [
       "nui 1", 'import "./1890-group-library.nui" as lib',
-      "group G {", "  group H {", "    instance B = lib::Marker()", "  }", "}", useLine
+      "namespace G {", "  namespace H {", "    instance B = lib::Marker()", "  }", "}", useLine
     ].join("\n");
     const root = documentFor(rootPath, source);
     mocks.files.set(libraryPath, encoder.encode(librarySource));
@@ -6509,7 +6509,7 @@ describe("VS Code multi-document host lifecycle", () => {
     const rootSource = [
       "nui 1",
       'import "./scalar-knot-probe.nui" as probe',
-      "group test {",
+      "namespace test {",
       "  point A = coordinate(x: 0, y: 0)",
       "  point B = coordinate(x: 20, y: 0)",
       "  point M = coordinate(x: 10, y: 5)",
@@ -6802,7 +6802,7 @@ describe("VS Code multi-document host lifecycle", () => {
       "",
       "point Q = coordinate(x: 10, y: 0)",
       "",
-      "group A {",
+      "namespace A {",
       "  point P = coordinate(x: 0, y: 0)",
       "}",
       "",
@@ -6864,7 +6864,7 @@ describe("VS Code multi-document host lifecycle", () => {
       });
 
       const invalidSource = independentCode === "undefined-drawing-style"
-        ? rootSourceFor("A::P").replace("group A {", "group A [MissingStyle] {").split("\nlayout Layout")[0]!
+        ? rootSourceFor("A::P").replace("namespace A {", "group A [MissingStyle] {").split("\nlayout Layout")[0]!
         : rootSourceFor("Q");
       const invalid = await changeRoot(root, invalidSource, 2);
       const invalidPublication = latestCurrentPublicationFor(rootUri)!;
@@ -8338,7 +8338,7 @@ export module Helper(x: number) {
       "nui 1",
       'import "../modules/library.nui" as lib',
       "const outer: number = 1",
-      "group G {",
+      "namespace G {",
       "  const inner: number = 2",
       "  const use_outer: number = outer",
       "}",
@@ -8998,7 +8998,7 @@ it("#2351 publishes reciprocal example roots without lending preview dependencie
   const aPath = "/workspace/2351-a.nui";
   const bPath = "/workspace/2351-b.nui";
   const aText = [
-    "nui 1", "group Printed {", "  line Formal = segment(start: (0, 50), end: (7, 50))", "}",
+    "nui 1", "namespace Printed {", "  line Formal = segment(start: (0, 50), end: (7, 50))", "}",
     "layout Sheet {", "  place Printed(at: (0, 0))", "}",
     "svg Vector(layout: Sheet, layers: [default], margin: 0)",
     "print Paper(layout: Sheet, layers: [default], paper: a4, overlap: 0)",
@@ -9387,7 +9387,7 @@ it.each([false, true])("#2393 native saved-graph F2 expands only the shorthand b
     layer ? "  layer Ink" : "  line Ink = segment(start: (0,0), end: (20,0))",
     ...(layer ? ["  line Stitch in Ink = segment(start: (0,5), end: (20,5))"] : []),
     layer ? "  export { layer Ink }" : "  export { Ink }", "}",
-    "group Result {", "  instance Use = Local()", "}",
+    "namespace Result {", "  instance Use = Local()", "}",
     ...(layer
       ? ["layout L {", "  place Result(at: (0,0))", "}", "svg S(layout: L, layers: [Result::Use.Ink])"]
       : ["const Length: number = Result::Use.Ink#length"])
@@ -9574,7 +9574,7 @@ it("#2131 native Definition and References use the direct import file identity",
   const library = ["nui 1", "export module NormalEye(dx: number) {", "  point Tip = coordinate(x: dx, y: 0)", "  export { Tip: Tip }", "}"].join("\n");
   const rootText = [
     "nui 1", 'import "./lib/face_parts.nui" as faceParts', "",
-    "instance Top = faceParts::NormalEye(dx: 3)", "group Panel {",
+    "instance Top = faceParts::NormalEye(dx: 3)", "namespace Panel {",
     "  instance Inside = faceParts::NormalEye(dx: 7)", "  instance Split = faceParts::NormalEye(", "    dx: 11,", "  )", "}", "export module Facade() {", "}"
   ].join("\n");
   const secondary = 'nui 1\nimport "../lib/face_parts.nui" as alternate';
@@ -10010,17 +10010,17 @@ it.each([
         `  line ${name} = segment(start: ${mode === "unsupported-reader" ? "Mid" : reader}, end: Far)`),
       ...(mode === "extra-non-offset-reader" ? ["  line Unhandled = segment(start: Mid, end: Far)"] : []),
       ...(mode === "qualified-reader" ? ["  point Qualified = offset(from: module::Mid, dx: 1, dy: 1)"] : []),
-      ...(mode === "extra-nested-reader" ? ["  group Other {", "    point Nested = offset(from: Mid, dx: 1, dy: 1)", "  }"] : []),
+      ...(mode === "extra-nested-reader" ? ["  namespace Other {", "    point Nested = offset(from: Mid, dx: 1, dy: 1)", "  }"] : []),
       `  export { ${outputs.map(row => row.name).join(", ")}, ${mode === "direct-export" ? "Mid," : ""} }`, "}",
       ...(!saved ? [] : ["instance Separate = lib::Marker(base: (200, 20))"]),
       ...instances.flatMap(({ box, name, x, y }, index) => {
         const declaration = `  instance ${name} = Pattern(base: (${x}, ${y}))`;
-        return [`group ${box} {`, ...(mode === "conditional-instance" && index === 2 ?
+        return [`namespace ${box} {`, ...(mode === "conditional-instance" && index === 2 ?
           ["  if (true) {", `  ${declaration}`, "  }"] : [declaration]), "}"];
       }),
       ...(instances.length ? [
         "layout Sheet {", ...instances.map(({ box }, index) => `  place ${box}(at: (0, ${20 * index}))`), "}"
-      ] : ["group Empty {", "  point Origin = coordinate(x: 0, y: 0)", "}", "layout Sheet {", "  place Empty(at: (0, 0))", "}"]),
+      ] : ["namespace Empty {", "  point Origin = coordinate(x: 0, y: 0)", "}", "layout Sheet {", "  place Empty(at: (0, 0))", "}"]),
       "svg Vector(layout: Sheet, layers: [default])",
       "print Paper(layout: Sheet, layers: [default], paper: a4, overlap: 2)"
     ].join("\n");

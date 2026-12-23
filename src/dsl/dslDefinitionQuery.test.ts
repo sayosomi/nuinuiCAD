@@ -294,95 +294,19 @@ describe("queryDslDefinition", () => {
     expect(result!.declarationRange.from).toBe(source.indexOf("  point Same" ) + "  point ".length);
   });
 
-  it("resolves parent references to source container declarations without runtime materialization", () => {
-    const source = [
-      "nui 1",
-      "namespace Front {",
-      "}",
-      "point Child = coordinate(x: 0, y: 0, parent: Front)"
-    ].join("\n");
-    const compiled = compileWithIds(source);
-    const runtimeIndependent = {
-      ...compiled,
-      document: compiled.document ? { ...compiled.document, elements: [] } : null
-    };
-    const referenceStart = source.indexOf("parent: Front") + "parent: ".length;
-    const result = queryDslDefinition({
-      source: { normalizedSource: source, sourceRevision: 7 },
-      position: referenceStart + "Front".length,
-      semantic: { sourceRevision: 7, compiled: runtimeIndependent }
-    });
-
-    expect(result).not.toBeNull();
-    expect(sourceSlice(source, result!.referenceRange)).toBe("Front");
-    expect(sourceSlice(source, result!.declarationRange)).toBe("Front");
-    expect(result!.referenceRange).toEqual({ from: referenceStart, to: referenceStart + "Front".length });
-    expect(result!.declarationRange).toEqual({ from: source.indexOf("group Front") + "group ".length, to: source.indexOf("group Front") + "group Front".length });
-
-    const declarationPosition = source.indexOf("group Front") + "group ".length + 1;
-    expect(queryDslDefinition({
-      source: { normalizedSource: source, sourceRevision: 7 },
-      position: declarationPosition,
-      semantic: { sourceRevision: 7, compiled: runtimeIndependent }
-    })).toBeNull();
-  });
-
-  it("resolves parent references from root group declarations", () => {
-    const source = [
-      "nui 1",
-      "namespace Outer {",
-      "}",
-      "group Inner (parent: Outer) {",
-      "}"
-    ].join("\n");
-    const compiled = compileWithIds(source);
-    const runtimeIndependent = {
-      ...compiled,
-      document: compiled.document ? { ...compiled.document, elements: [] } : null
-    };
-    const referenceOffset = source.indexOf("parent: Outer") + "parent: Outer".length;
-    const result = queryDslDefinition({
-      source: { normalizedSource: source, sourceRevision: 7 },
-      position: referenceOffset,
-      semantic: { sourceRevision: 7, compiled: runtimeIndependent }
-    });
-
-    expect(result).not.toBeNull();
-    expect(sourceSlice(source, result!.referenceRange)).toBe("Outer");
-    expect(sourceSlice(source, result!.declarationRange)).toBe("Outer");
-    expect(queryDslDefinition({
-      source: { normalizedSource: source, sourceRevision: 7 },
-      position: source.indexOf("group Outer") + "group ".length + 1,
-      semantic: { sourceRevision: 7, compiled: runtimeIndependent }
-    })).toBeNull();
-  });
-
-  it("resolves parent references from root conditional and for containers", () => {
-    const source = [
-      "nui 1",
-      "namespace Outer {",
-      "}",
-      "if (true, parent: Outer) {",
-      "}",
-      "for i in range(min: 0, max: 0, step: 1, parent: Outer) {",
-      "}"
-    ].join("\n");
-    const compiled = compileWithIds(source);
-    const queryAt = (token: string, from = 0) => {
-      const tokenOffset = source.indexOf(token, from);
-      return queryDslDefinition({
-        source: { normalizedSource: source, sourceRevision: 7 },
-        position: tokenOffset + token.length,
-        semantic: { sourceRevision: 7, compiled }
-      });
-    };
-    const ifReference = queryAt("parent: Outer");
-    const forReference = queryAt("parent: Outer", source.indexOf("for "));
-
-    expect(ifReference).not.toBeNull();
-    expect(forReference).not.toBeNull();
-    expect(sourceSlice(source, ifReference!.declarationRange)).toBe("Outer");
-    expect(sourceSlice(source, forReference!.declarationRange)).toBe("Outer");
+  it.each([1,5])("resolves namespace selectors without runtime materialization at depth %s",depth=>{
+    const names=Array.from({length:depth},(_,n)=>"N"+n);
+    const path=names.join("::");
+    const source=["nui 1",...names.map(name=>"namespace "+name+" {"),"point P=coordinate(x:0,y:0)",...names.map(()=>"}"),"group Geometry = "+path+"::*"].join("\n");
+    const compiled=compileWithIds(source);
+    expect(compiled.diagnostics).toEqual([]);
+    const runtimeIndependent={...compiled,document:compiled.document?{...compiled.document,elements:[]}:null};
+    const from=source.lastIndexOf(path);
+    for(const name of names){
+      const position=from+path.indexOf(name);
+      const result=queryDslDefinition({source:{normalizedSource:source,sourceRevision:7},position:position+1,semantic:{sourceRevision:7,compiled:runtimeIndependent}});
+      expect(result).toEqual({referenceRange:{from:position,to:position+name.length},declarationRange:{from:source.indexOf("namespace "+name)+10,to:source.indexOf("namespace "+name)+10+name.length}});
+    }
   });
 
   it("fails closed for unresolved, ambiguous, and non-container parent references", () => {
@@ -719,7 +643,7 @@ describe("queryDslDefinition", () => {
     const referenceStart = source.indexOf("Outer::A#direction");
     const declarationStart = source.indexOf("arc A = arc") + "arc ".length;
     const declarationRange = { from: declarationStart, to: declarationStart + "A".length };
-    const groupStart = source.indexOf("group Outer") + "group ".length;
+    const groupStart = source.indexOf("namespace Outer") + "namespace ".length;
     const cursors = [
       { token: "Outer", position: referenceStart + 1, declaration: { from: groupStart, to: groupStart + "Outer".length } },
       { token: "A", position: referenceStart + "Outer::".length, declaration: declarationRange },
@@ -790,10 +714,11 @@ describe("queryDslDefinition", () => {
       "namespace Outer {",
       "  namespace Inner {",
       "    point Origin = coordinate(x: 0, y: 0)",
+      "    group Geometry = [Origin]",
       "  }",
       "}",
       "layout Layout {",
-      "  place Outer::Inner(",
+      "  place Outer::Inner::Geometry(",
       "    origin: Outer::Inner::Origin,",
       "    at: (0, 0),",
       "  )",

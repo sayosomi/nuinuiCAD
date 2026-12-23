@@ -8964,3 +8964,34 @@ it("#2200 S13 refuses truly disabled input and a reached onLine error despite a 
     }
   } finally { await rust.dispose(); }
 });
+
+
+it.each([1,5].flatMap(depth => [false,true].map(branch => ({depth,branch}))))("inspects real ordered namespace consts at depth $depth (branch=$branch)", async ({depth,branch})=>{
+  const rows = ["nui 1",...Array.from({length:depth},(_,i)=>`namespace Outer${i} {`),
+    "for i in range(min:5,max:6,step:1) {", ...(branch?["if (i > 5) {"]:[]),
+    ...Array.from({length:depth},(_,i)=>`namespace Local${i} {`),
+    "const v: number = i + 12", "point Probe = coordinate(x:v,y:0)",
+    ...Array.from({length:depth},()=>"}"), ...(branch?["}"]:[]),"}",...Array.from({length:depth},()=>"}")];
+  const fixture=fixtureFromSource(rows.join("\n"),true);
+  const target=queryDslLocalRangeInspectionSite(fixture.compiled!.doc,{line:rows.findIndex(row=>row.startsWith("const v")),character:6});
+  expect(target?.selected).toMatchObject({kind:"const-name",lexical:{kind:"namespace",...(branch?{conditional:{branch:"then"}}:{})}});
+  if(!target)throw new Error("missing namespace const target");
+  const options={...optionsFor(fixture),localLoopInspectionSelector:localLoopInspectionSelectorFor(target)};
+  const result=evaluateElementsReferencePayload(fixture.elements,options);
+  expect(result.errors).toEqual([]);
+  expect(result.localLoopInspectionResult).toMatchObject({status:"complete",rows:(branch?[18]:[17,18]).map(value=>({value:{kind:"number",value}}))});
+  const path=inject("rustStdioParityBinaryPath" as never) as unknown;
+  if(typeof path!=="string"||!isAbsolute(path))throw new Error("missing native stdio binary");
+  const rust=createRustStdioParityClient(process.cwd(),{prebuiltBinaryPath:path});
+  try {
+    const input=buildRustEvaluationInput(fixture.elements,options);
+    const native=await rust.evaluateInput(input);
+    expect(native.localLoopInspectionResult).toEqual(result.localLoopInspectionResult);
+    const ordinary=await rust.evaluateInput(buildRustEvaluationInput(fixture.elements,optionsFor(fixture)));
+    const {localLoopInspectionResult, ...unchanged}=native;
+    expect(unchanged).toEqual(ordinary);
+    if(target.selected.kind!=="const-name" || !target.selected.lexical)throw new Error("missing exact lexical owner");
+    const selector={...localLoopInspectionSelectorFor(target),selected:{...target.selected,lexical:{...target.selected.lexical,scopeId:"namespace:wrong"}}};
+    expect(await rust.evaluateInput({...input,inspectionSelector:{mode:"localRange",selector}})).toEqual(ordinary);
+  } finally { await rust.dispose(); }
+});

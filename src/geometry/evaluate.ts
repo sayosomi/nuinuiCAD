@@ -3516,14 +3516,15 @@ export const evaluateElements = (
       const selectedVersion = localConst ? options.bindingVersions?.versionsById.get(localConst.statementId) : undefined;
       const selectedChain = selectedVersion?.control.ownerChain;
       const lexical = localConst?.lexical;
-      const branchOwner = lexical?.kind === "if" ? selectedChain?.at(-1) : undefined;
-      const selectedOwner = selectedChain?.at(lexical?.kind === "if" ? -2 : -1);
+      const conditional = lexical?.kind === "if" ? lexical : lexical?.conditional;
+      const branchOwner = conditional ? selectedChain?.at(-1) : undefined;
+      const selectedOwner = selectedChain?.at(conditional ? -2 : -1);
       const provenConst = localConst && selectedVersion?.kind === "declare" &&
         selectedVersion.bindingId === localConst.bindingId && selectedVersion.sourceOrder === localConst.sourceOrder &&
         selectedVersion.scopeId === (lexical?.scopeId ?? moduleInspectionOwner?.scopeId ?? `for:${sourceForGroup.id}`) &&
-        selectedChain?.length === (requestedAncestors?.length ?? 0) + 1 + (lexical?.kind === "if" ? 1 : 0) &&
-        (lexical?.kind !== "if" || branchOwner?.kind === "conditionalBranch" && branchOwner.ownerStatementId === lexical.ownerId &&
-          branchOwner.scopeId === lexical.scopeId && branchOwner.branch === lexical.branch) &&
+        selectedChain?.length === (requestedAncestors?.length ?? 0) + 1 + (conditional ? 1 : 0) &&
+        (!conditional || branchOwner?.kind === "conditionalBranch" && branchOwner.ownerStatementId === conditional.ownerId &&
+          branchOwner.scopeId === `if:${conditional.ownerId}:${conditional.branch}` && branchOwner.branch === conditional.branch) &&
         !requestedAncestors?.some((id, index) => {
           const parent = selectedChain[index];
           return parent?.kind !== "forGroup" || parent.ownerStatementId !== id || parent.scopeId !== `for:${id}`;

@@ -215,7 +215,7 @@ describe("VS Code Source Value Step feature", () => {
   });
 
   it.each([
-    ["nui 1\ngroup G {\n}\nlayout L {\n  place G(at: (0, 0), mirror: both)\n}\nprint P(layout: L, layers: [default], paper: a4, orientation: portrait, overlap: 0)", "a4", "a3"],
+    ["nui 1\nnamespace G {\n}\nlayout L {\n  place G(at: (0, 0), mirror: both)\n}\nprint P(layout: L, layers: [default], paper: a4, orientation: portrait, overlap: 0)", "a4", "a3"],
     ["nui 1\nmodule M(side: choice(left, center, right)) {\n}\ninstance I = M(side: @left)", "@left", "@center"]
   ])("#1832 invokes the canonical choice query only for explicit commands (%s)", async (source, token, next) => {
     const start = source.lastIndexOf(token);
@@ -631,7 +631,7 @@ describe("#2776 registered root Layer visibility Step", () => {
     { line: "layer drafting(visible: Flag)", position: "value" },
     { line: "layer all drafting(visible: true, visible: false)", position: "value" },
     { line: "layer all drafting(visible: true == false)", position: "value" },
-    { line: "group Work {\nlayer drafting(visible: true)\n}", position: "value" },
+    { line: "namespace Work {\nlayer drafting(visible: true)\n}", position: "value" },
     { line: "layer default(visible: @true)", position: "value" },
     { line: "layer default(visible: true) // false", position: "comment" },
     { line: "layer all drafting(visible: false)", position: "partial" }
@@ -694,8 +694,8 @@ describe("#2845 registered polyline closed Step", () => {
         root: body,
         example: ["example {", ...body, "}"],
         module: ["module Ear() {", ...body, "}", "example {", "instance Own = Ear()", "}"],
-        nested: ["module Ear() {", "group Seam {", "group Box {", ...body, "}", "}", "}", "example {", "instance Own = Ear()", "}"],
-        if: ["module Ear() {", "if (true) {", "group Box {", ...body, "}", "}", "}", "example {", "instance Own = Ear()", "}"],
+        nested: ["module Ear() {", "namespace Seam {", "namespace Box {", ...body, "}", "}", "}", "example {", "instance Own = Ear()", "}"],
+        if: ["module Ear() {", "if (true) {", "namespace Box {", ...body, "}", "}", "}", "example {", "instance Own = Ear()", "}"],
         loop: ["module Ear() {", "for i in range(min: 0, max: 1, step: 1) {", ...body, "}", "}", "example {", "instance Own = Ear()", "}"]
       }[scope] ?? [])
     ].join("\n");
