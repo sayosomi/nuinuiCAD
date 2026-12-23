@@ -1,3 +1,4 @@
+import { runtimePath } from "./patternArtifactAssertions";
 import { execFileSync, spawn } from "node:child_process";
 import { createHash } from "node:crypto";
 import { mkdtempSync, readFileSync, writeFileSync, rmSync } from "node:fs";
@@ -86,13 +87,7 @@ const sourcePath = (doc: LastGoodDslDocument, index: number): string => {
   const parent = s.enclosing?.statementIndex;
   return [parent === undefined ? "" : sourcePath(doc, parent), s.name ?? ""].filter(Boolean).join("::");
 };
-const runtimePath = (doc: LastGoodDslDocument, id: string): string => {
-  const m = doc.moduleMaterialization?.executionStatements.find(s => s.runtimeElementId === id);
-  if (m) return [m.parentGroupId ? runtimePath(doc, m.parentGroupId) : "", m.statement.name ?? ""].filter(Boolean).join("::");
-  const e = doc.document.elements.find(e => e.id === id);
-  if (!e) throw new Error(`No canonical runtime owner for ${id}`);
-  return [e.parentGroupId ? runtimePath(doc, e.parentGroupId) : "", e.name].filter(Boolean).join("::");
-};
+
 const elementId = (path: string) => {
   const element = state().doc.document.elements.find(e => runtimePath(state().doc, e.id) === path);
   expect(element, path).toBeDefined();
@@ -476,7 +471,7 @@ describe("Issue #1468 sealed cumulative sewing-pattern production workflows", ()
             record.disposition = "EXPECTED_REJECTION";
             continue;
           }
-          expect(diagnostics()).toEqual([]);
+          expect(diagnostics(), JSON.stringify(diagnostics())).toEqual([]);
           expect(state().docText).toBe(source);
           expect(state().doc.statementMap.sourceRevision).toBe(cp.sourceRevision);
           previousEvaluation = await evaluate();
@@ -514,7 +509,7 @@ describe("Issue #1468 R1 source-scope example controls", () => {
     useCadDocumentStore.setState(initialCadDocumentState());
     const source = projectDedicatedModuleExportSource(canonicalRegressionSource(row.source));
     state().commitText(source,"test");
-    expect(diagnostics()).toEqual([]);
+    expect(diagnostics(), JSON.stringify(diagnostics())).toEqual([]);
     const canonical = await evaluate();
     const q = [...canonical.computedGeometry.values()].find(g=>g.name==="Q");
     compare(q,row.expected.Q);
@@ -538,7 +533,7 @@ describe("Issue #1468 R2/R3 recipe ownership", () => {
     useCadDocumentStore.setState(initialCadDocumentState());
     const source = projectDedicatedModuleExportSource(canonicalRegressionSource(row.source));
     state().commitText(source,"test");
-    expect(diagnostics()).toEqual([]);
+    expect(diagnostics(), JSON.stringify(diagnostics())).toEqual([]);
     const doc=state().doc;
     const record: Record<string,unknown>={id:row.id,variant:row.variant,sourceSha256:row.sha256,disposition:"FAIL",recipes:doc.runtimeTransformationRecipes};
     observations.push(record);
