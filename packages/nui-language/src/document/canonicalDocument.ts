@@ -464,6 +464,7 @@ export const compileFormalOutputFor = (current: CompiledDslDocument): CompiledDs
   const result = compileDslDocument(source, {
     sourceRevision,
     sourcePurpose: "formal-output",
+    namespaceTransition: current.sourceLexicalNamespace?.namespaceTransition,
     stagedRootScalarReferenceRoles: (current.moduleSemanticAnalysis ?? current.sourceSemanticAnalysis)?.stagedRootScalarReferenceRoles,
     assignedStatementIds: current.statementMap?.statementIdByStatementIndex,
     assignedIntermediateIds: new Map([...current.sourceElementsByStatementIndex].flatMap(([index, element]) =>

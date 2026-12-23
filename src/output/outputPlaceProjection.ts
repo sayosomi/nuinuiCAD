@@ -1,6 +1,6 @@
 import type { LastGoodDslDocument } from "@nuinuicad/nui-language/document";
 import { exactPhysicalSpan } from "@nuinuicad/nui-language";
-import type { NormalizedSourceRange } from "@nuinuicad/nui-language";
+import type { NormalizedSourceRange,LayoutPlacementTarget } from "@nuinuicad/nui-language";
 import { coordinateComponent } from "@nuinuicad/nui-language";
 import {
   createDslSemanticOccurrenceIndex,
@@ -50,13 +50,12 @@ export type OutputPlaceDragability =
       };
     };
 
-export type OutputPlaceProjection = {
+export type OutputPlaceProjection = LayoutPlacementTarget & {
   /** Reconciler-owned authored `place` statement identity. */
   placeId: string;
   sourceRevision: number;
   layoutId: string;
   layoutName: string;
-  groupId: string;
   groupName: string;
   /** The selected source origin after placement transform; this is the Preview handle position. */
   transformedOrigin: OutputPoint;
@@ -246,14 +245,15 @@ export const projectOutputPlaces = ({
     const scale = payloadValue(compiledDocument, statement, logical, "scale", semanticIndex);
     const angle = payloadValue(compiledDocument, statement, logical, "angle", semanticIndex);
     const mirror = payloadValue(compiledDocument, statement, logical, "mirror", semanticIndex);
-    const groupName = elementsById.get(placement.groupId)?.name ?? placement.groupId;
+    const groupName = placement.geometrySetTarget?placement.geometrySetTarget.reference:
+      elementsById.get(placement.groupId)?.name ?? placement.groupId;
 
     projections.push({
       placeId: placement.id,
       sourceRevision: compiledDocument.statementMap.sourceRevision,
       layoutId: layout.id,
       layoutName: layout.name,
-      groupId: placement.groupId,
+      ...(placement.geometrySetTarget?{geometrySetTarget:placement.geometrySetTarget}:{groupId:placement.groupId}),
       groupName,
       transformedOrigin: { ...resolved.at },
       drawables: resolved.drawables,

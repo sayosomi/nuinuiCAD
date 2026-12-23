@@ -168,6 +168,7 @@ function checkPlan(plan: OutputPlan, c: TextCompileResult, result: EvaluationRes
   expect(plan.drawables).toHaveLength(o.drawables.length);
   expect(plan.placements).toHaveLength(o.placements.length);
   plan.placements.forEach((p, i) => {
+    if(!p.groupId)throw Error("expected legacy runtime placement fixture");
     expect(n.identity(p.groupId).template).toBe(o.placements[i].group);
     compare(p, { at: o.placements[i].at, origin: o.placements[i].origin, scale: o.placements[i].scale, angleDeg: o.placements[i].angle, mirror: o.placements[i].mirror });
     const wanted = o.drawables.filter(d => d.placement === i);

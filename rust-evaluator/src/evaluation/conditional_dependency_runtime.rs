@@ -1664,6 +1664,7 @@ impl<'a> DependencyTraversal<'a> {
                         let second = cycle_endpoints.get(1).or(first);
                         if let Some(first) = first {
                             self.cycles.push(DependencyError {
+                                generated_template_element_id: None,
                                 code: Some("dependency-cycle".into()),
                                 element_id: diagnostic_endpoint_id(first),
                                 element_name: first.name.clone(),
@@ -2208,6 +2209,7 @@ mod tests {
             .unwrap();
         let dependency_id = edge.to.owner_id.as_deref().unwrap_or(&edge.to.id);
         state.errors.push(DependencyError {
+            generated_template_element_id: None,
             code: None,
             element_id: "unrelated".to_owned(),
             element_name: "unrelated".to_owned(),

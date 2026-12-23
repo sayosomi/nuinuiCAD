@@ -331,6 +331,12 @@ impl<'a> GenericForGroupRuntime<'a> {
                 if !owned_template_ids.contains(&template_id) {
                     continue;
                 }
+                let error_start = state.errors.len();
+                let control_owner = matches!(
+                    element_type(&generated_element),
+                    Some("group" | "conditionalGroup" | "forGroup")
+                )
+                .then(|| (element_id(&generated_element), template_id.clone()));
                 self.run_generated_element::<GRAPH_REQUEST, GENERATED>(
                     mutation_resolver,
                     generated_element,
@@ -346,6 +352,13 @@ impl<'a> GenericForGroupRuntime<'a> {
                     text_iteration_number,
                     state,
                 );
+                if let Some((Some(generated_id), template_id)) = control_owner {
+                    super::errors::attribute_generated_control_errors(
+                        &mut state.errors[error_start..],
+                        &generated_id,
+                        &template_id,
+                    );
+                }
             }
             if let (Some(resolver), Some(alias)) =
                 (mutation_resolver.as_mut(), whole_record_alias.as_ref())

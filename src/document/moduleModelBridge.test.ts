@@ -156,7 +156,7 @@ describe("Module source owner patch", () => {
     expect(recompiled.document.layouts[0]?.placements[0]?.at).toEqual({ x: 7, y: 9 });
 
     expect(buildModuleModelPatch(current, changing({
-      ...placement, origin: { kind: "point", pointId: "invalid runtime ID" as typeof placement.groupId }
+      ...placement, origin: { kind: "point", pointId: "invalid runtime ID" }
     }))).toEqual({ status: "unapplied", reason: "source reference must use an unquoted path" });
   });
 

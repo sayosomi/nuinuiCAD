@@ -2625,6 +2625,14 @@ export const evaluateElements = (
     }
   };
 
+  const attributeGeneratedControlErrors = (start: number, element: CadElement, templateId: ElementId) => {
+    if (element.type !== "group" && element.type !== "conditionalGroup" && element.type !== "forGroup") return;
+    for (let index = start; index < errors.length; index++) {
+      const error = errors[index]!;
+      if (error.elementId === element.id) error.generatedTemplateElementId = templateId;
+    }
+  };
+
   const forGroupRangeError = (
     element: CadElement,
     error: Exclude<ReturnType<typeof forGroupRangeValues>, { values: number[] }>["error"]
@@ -4006,6 +4014,7 @@ export const evaluateElements = (
           runtimeElementsById.set(generatedElement.id, generatedElement);
           pushGeneratedVisibilityState(generatedElement, templateElement, element);
           withGeometryBinder(iterationBindingId, geometryMemberAt(context.iterationIndex), () => {
+            const errorStart = errors.length;
             evaluateGeneratedDrawable(
               generatedElement,
               templateElement,
@@ -4013,6 +4022,7 @@ export const evaluateElements = (
               childAncestorElementIdMap,
               childAncestorOccurrencePath
             );
+            attributeGeneratedControlErrors(errorStart, generatedElement, templateElement.id);
             evaluateReadyTransformationRecipes(childAncestorElementIdMap, scalarBindingLookupFor(childAncestorIterationVariables));
           }, geometryMemberIsExplicitNone(context.iterationIndex));
           return "completed";
@@ -4115,6 +4125,7 @@ export const evaluateElements = (
               if (templateElement) {
                 pushGeneratedVisibilityState(generatedElement, templateElement, element);
               }
+              const errorStart = errors.length;
               evaluateGeneratedDrawable(
                 generatedElement,
                 templateElement,
@@ -4122,6 +4133,7 @@ export const evaluateElements = (
                 childAncestorElementIdMap,
                 occurrencePath
               );
+              attributeGeneratedControlErrors(errorStart, generatedElement, templateElementId);
               evaluateReadyTransformationRecipes(childAncestorElementIdMap, scalarBindingLookupFor(childAncestorIterationVariables));
             }
             commitGeometryCollectionCarries();

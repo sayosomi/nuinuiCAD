@@ -1,15 +1,15 @@
-import { runtimeTemplateIdsByGeneratedId } from "../model/runtimeOccurrence";
+import { runtimeErrorTemplateOwner, runtimeTemplateIdsByGeneratedId } from "../model/runtimeOccurrence";
 import { labelReceiptForText, joiningLabelReceipt, type LabelFontIdentity, type LabelPresentation, type LabelTextReceipt } from "../geometry/labelFontPresentation";
 import { resolveTextBackgroundPaint, WHITE_OUTPUT_BACKDROP } from "../model/textBackgroundPaint";
 import type { LastGoodDslDocument } from "@nuinuicad/nui-language/document";
 import {
   DEFAULT_SOURCE_LAYER_ID, geometryValueOccurrenceKey, parseDslAuthoredGeometryOperandReference,
-  runtimeDescendantIds, runtimeAncestors,
+  runtimeDescendantIds, runtimeAncestors, selectGeometrySetTemplates, selectGeometrySetOccurrences,
   printPaperOptions, propertyBindingOccurrenceKey, resolveSourcePublicLayer, sourcePublicLayerSelectionIdentity
 } from "@nuinuicad/nui-language";
 import { evaluateTypedExpression, type ScalarEvaluationEnvironment } from "../scalars/expressionEvaluator";
 import { generatedOccurrenceRowFor, resolveDocumentGeometryProperty } from "../geometry/scalarProgramEvaluation";
-import type { ScalarEvaluation } from "@nuinuicad/nui-language";
+import type { ScalarEvaluation,LayoutPlacementTarget,GeometrySetTemplateSelection } from "@nuinuicad/nui-language";
 import { buildEvaluationOptions } from "../geometry/productionEvaluationContext";
 import { authoredDrawingOrderById, compareAuthoredDrawingOrder, type AuthoredDrawingOrder } from "../geometry/authoredDrawingOrder";
 import { evaluateElementsReference } from "../geometry/evaluationEngine";
@@ -196,9 +196,8 @@ export type OutputBounds = {
   height: number;
 };
 
-export type OutputPlacementPlan = {
+export type OutputPlacementPlan = LayoutPlacementTarget & {
   id: string;
-  groupId: ElementId;
   origin: OutputPoint;
   at: OutputPoint;
   scale: number;
@@ -739,6 +738,24 @@ const outputGeometryFor = (
 const descendants = (elements: readonly CadElement[], groupId: ElementId) =>
   new Set<ElementId>([groupId, ...runtimeDescendantIds(elements, groupId)]);
 
+type PlacementSelection = {
+  templateIds: ReadonlySet<ElementId>;
+  geometrySet?: Extract<GeometrySetTemplateSelection,{status:"ready"}>;
+};
+const resolvePlacementSelection=(
+  compiled:LastGoodDslDocument,placement:Layout["placements"][number],elementsById:ReadonlyMap<ElementId,CadElement>
+):PlacementSelection=>{
+  if(placement.geometrySetTarget){
+    const selection=selectGeometrySetTemplates(compiled,{groupStatementId:placement.geometrySetTarget.statementId,instancePath:[]});
+    if(selection.status!=="ready")throw new OutputPlanError(`Placement ${placement.id} has unresolved Group selection ${placement.geometrySetTarget.reference}.`);
+    return{templateIds:new Set(selection.members.map(member=>member.templateElementId)),geometrySet:selection};
+  }
+  const group=elementsById.get(placement.groupId);
+  if(!group||(group.type!=="group"&&group.type!=="moduleInstance"))
+    throw new OutputPlanError(`Placement ${placement.id} has unresolved group ownership ${placement.groupId}.`);
+  return{templateIds:descendants(compiled.document.elements,placement.groupId)};
+};
+
 const outputDrawableElementTypes = new Set<CadElement["type"]>([
   "line", "materializedLine", "copyLine", "symmetricCopyLine", "angleLengthLine", "commonTangentLine",
   "arcLine", "threePointArcLine", "cornerRadiusArcLine", "polyline", "materializedPath", "bezierCurve",
@@ -881,28 +898,27 @@ const outputSelectionRoots = (
   selectsLayer: (elementId: ElementId, membership: EffectiveDrawableLayer) => boolean,
   elementsById: ReadonlyMap<ElementId, CadElement>,
   evaluation: EvaluationResult,
-  membershipFor: (elementId: ElementId) => EffectiveDrawableLayer | undefined
+  membershipFor: (elementId: ElementId) => EffectiveDrawableLayer | undefined,
+  placementSelections:ReadonlyMap<string,PlacementSelection>
 ) => {
   const roots = new Set<ElementId>();
   const requiredMirrorCopyOwnerIds = new Set<ElementId>();
   const effectivelyVisible = evaluation.effectiveVisibleElementIds;
   if (!effectivelyVisible) throw new OutputPlanError("Output drawable activity cannot be attributed safely.");
   const generatedRowsByTemplate = new Map<ElementId, ElementId[]>();
+  const generatedTemplateById = runtimeTemplateIdsByGeneratedId(evaluation.forGroupGeneratedRows);
+  const failedRuntimeOwners = new Set(evaluation.errors.map(error =>
+    runtimeErrorTemplateOwner(error, generatedTemplateById)));
   for (const row of evaluation.forGroupGeneratedRows ?? []) {
     generatedRowsByTemplate.set(row.templateElementId, [
       ...(generatedRowsByTemplate.get(row.templateElementId) ?? []),
       row.generatedElementId
     ]);
   }
-  const isInsideForGroup = (element: CadElement) =>
-    runtimeAncestors(elementsById, element).some(parent => parent.type === "forGroup");
   for (const placement of layout.placements) {
-    const group = elementsById.get(placement.groupId);
-    if (!group || (group.type !== "group" && group.type !== "moduleInstance")) {
-      throw new OutputPlanError(`Placement ${placement.id} has unresolved group ownership ${placement.groupId}.`);
-    }
-    const placementTargets = descendants(compiledDocument.document.elements, placement.groupId);
-    for (const elementId of placementTargets) {
+    const selection=placementSelections.get(placement.id);
+    if(!selection)throw new OutputPlanError(`Placement ${placement.id} has no selection proof.`);
+    for (const elementId of selection.templateIds) {
       const element = elementsById.get(elementId);
       if (!element || !outputDrawableElementTypes.has(element.type)) continue;
       const membership = membershipFor(elementId);
@@ -914,6 +930,19 @@ const outputSelectionRoots = (
       }
       if (!selectsLayer(elementId, membership)) continue;
       const generatedIds = generatedRowsByTemplate.get(elementId);
+      const ancestors = runtimeAncestors(elementsById, element);
+      const insideForGroup = ancestors.some(parent => parent.type === "forGroup");
+      // No materialized rows is not evidence of a failed generator: an
+      // outer loop can be legitimately empty, so its inner bound never ran.
+      // Retain only actual evaluator-attributed failed controlling owners,
+      // normalized through the same generated-row provenance as the later
+      // error-scope check. Never demand an unevaluated template or bound.
+      if (insideForGroup && effectivelyVisible.has(elementId) &&
+          !evaluation.conditionInactiveElementIds?.has(elementId)) {
+        for (const ancestor of ancestors) {
+          if (failedRuntimeOwners.has(ancestor.id)) roots.add(ancestor.id);
+        }
+      }
       if (generatedIds?.length) {
         const visibleGeneratedIds = generatedIds.filter((generatedId) => effectivelyVisible.has(generatedId));
         if (!visibleGeneratedIds.length) continue;
@@ -924,17 +953,13 @@ const outputSelectionRoots = (
             }
           }
         }
-      } else if (isInsideForGroup(element) || !effectivelyVisible.has(elementId)) {
+      } else if (insideForGroup || !effectivelyVisible.has(elementId)) {
         continue;
       } else if (element.type === "symmetricCopyLine" && !evaluation.conditionInactiveElementIds?.has(elementId)) {
         requiredMirrorCopyOwnerIds.add(elementId);
       }
       roots.add(elementId);
-      let parentId = element.parentGroupId;
-      while (parentId) {
-        roots.add(parentId);
-        parentId = elementsById.get(parentId)?.parentGroupId;
-      }
+      for (const ancestor of ancestors) roots.add(ancestor.id);
     }
   }
   return { roots, requiredMirrorCopyOwnerIds };
@@ -993,11 +1018,14 @@ const assertOutputEvaluationErrorsAreScoped = (
   if (!graph) throw new OutputPlanError("Output evaluation errors cannot be attributed without the canonical dependency graph.");
   const closure = dependencyClosureFor(dependencyRoots, graph);
   const generatedRows = runtimeTemplateIdsByGeneratedId(evaluation.forGroupGeneratedRows);
-  const knownElementIds = new Set(compiledDocument.document.elements.map((element) => element.id));
+  const elementsById = new Map(compiledDocument.document.elements.map((element) => [element.id, element]));
   const dependencyGraphElementIds = new Set(graph.evaluationOrder);
   for (const error of evaluation.errors) {
-    const ownerId = generatedRows.get(error.elementId) ?? error.elementId;
-    if (!knownElementIds.has(ownerId) || !dependencyGraphElementIds.has(ownerId)) {
+    const ownerId = runtimeErrorTemplateOwner(error, generatedRows);
+    const owner = ownerId ? elementsById.get(ownerId) : undefined;
+    const invalidGeneratedOwner = error.generatedTemplateElementId !== undefined &&
+      (elementsById.has(error.elementId) || !owner || (owner.type !== "group" && owner.type !== "conditionalGroup" && owner.type !== "forGroup"));
+    if (!ownerId || !owner || invalidGeneratedOwner || !dependencyGraphElementIds.has(ownerId)) {
       throw new OutputPlanError(`Output evaluation error has unresolved owner ${error.elementId}: ${error.message}`);
     }
     if (closure.has(`element:${ownerId}`)) throw new OutputPlanError(`Output evaluation failed: ${error.message}`);
@@ -1127,7 +1155,8 @@ const resolvedPlacement = (
   evaluation: EvaluationResult,
   targetElements: readonly CadElement[],
   selectsLayer: (elementId: ElementId, membership: EffectiveDrawableLayer) => boolean,
-  membershipFor: (elementId: ElementId) => EffectiveDrawableLayer | undefined
+  membershipFor: (elementId: ElementId) => EffectiveDrawableLayer | undefined,
+  selection:PlacementSelection
 ): OutputPlacementPlan => {
   const sourceOrder = outputSourceIndex(compiledDocument, placement.id);
   const scaleSourceOrder = placement.scale === undefined ? outputSourceIndex(compiledDocument, layout.id) : sourceOrder;
@@ -1146,21 +1175,24 @@ const resolvedPlacement = (
         if (!point || point.kind !== "point") throw new OutputPlanError(`Placement ${placement.id} origin is unavailable.`);
         return pointOf(point);
       })();
-  const targetIds = descendants(targetElements, placement.groupId);
+  const targetIds=selection.templateIds;
+  const occurrences=selection.geometrySet?selectGeometrySetOccurrences(selection.geometrySet,evaluation):undefined;
+  if(occurrences?.status==="invalid")throw new OutputPlanError(`Placement ${placement.id} has unresolved concrete Group occurrences.`);
+  const occurrenceOrder=occurrences?.status==="ready"?new Map(occurrences.members.map((member,index)=>[member.elementId,[index] as AuthoredDrawingOrder])):undefined;
   const templateByGeneratedId = runtimeTemplateIdsByGeneratedId(evaluation.forGroupGeneratedRows);
   const sourceElementsById = new Map(targetElements.map((element) => [element.id, element]));
-  const drawingOrderById = authoredDrawingOrderById(targetElements, evaluation.forGroupGeneratedRows ?? []);
+  const drawingOrderById = occurrenceOrder??authoredDrawingOrderById(targetElements, evaluation.forGroupGeneratedRows ?? []);
   const orderedItems: Array<
     | { kind: "geometry"; order: AuthoredDrawingOrder; geometry: ComputedGeometry }
     | { kind: "mirrorCopy"; order: AuthoredDrawingOrder; ownerId: ElementId; ownerSourceId: ElementId; preview: MirrorCopyPreview }
-  > = [...evaluation.computedGeometry.values()].map((geometry) => ({
+  > = [...evaluation.computedGeometry.values()].filter(geometry=>!occurrenceOrder||occurrenceOrder.has(geometry.elementId)).map((geometry) => ({
     kind: "geometry",
     order: drawingOrderById.get(geometry.elementId) ?? [Infinity],
     geometry
   }));
   for (const [ownerId, preview] of evaluation.mirrorCopyPreviews ?? []) {
     const ownerSourceId = templateByGeneratedId.get(ownerId) ?? ownerId;
-    if (!targetIds.has(ownerSourceId)) continue;
+    if (!targetIds.has(ownerSourceId)||(occurrenceOrder&&!occurrenceOrder.has(ownerId))) continue;
     const order = drawingOrderById.get(ownerId);
     if (!order) throw new OutputPlanError(`MirrorCopy owner ${ownerId} has unresolved drawing-order provenance.`);
     orderedItems.push({ kind: "mirrorCopy", order, ownerId, ownerSourceId, preview });
@@ -1256,7 +1288,7 @@ const resolvedPlacement = (
   const drawables: OutputDrawable[] = placement.mirror === "both"
     ? [...drawablesForSide(false, false), ...drawablesForSide(true, true)]
     : drawablesForSide(placement.mirror, false);
-  return { id: placement.id, groupId: placement.groupId, origin, at, scale, angleDeg, mirror: placement.mirror, drawables };
+  return { id: placement.id, ...(placement.geometrySetTarget?{geometrySetTarget:placement.geometrySetTarget}:{groupId:placement.groupId}), origin, at, scale, angleDeg, mirror: placement.mirror, drawables };
 };
 
 const labelForIndex = (index: number) => {
@@ -1664,13 +1696,15 @@ export const buildOutputPlan = ({
     return requested.some(slot => slot.documentId === membership.layerDocumentId &&
       slot.instancePath.length <= path.length && slot.instancePath.every((id, index) => path[index] === id));
   };
+  const placementSelections=new Map(layout.placements.map(placement=>[placement.id,resolvePlacementSelection(compiledDocument,placement,elementsById)]));
   const { roots: dependencyRoots, requiredMirrorCopyOwnerIds } = outputSelectionRoots(
     compiledDocument,
     layout,
     selectsLayer,
     elementsById,
     evaluation,
-    membershipFor
+    membershipFor,
+    placementSelections
   );
   for (const placement of layout.placements) {
     if (placement.origin.kind !== "localOrigin") {
@@ -1690,7 +1724,8 @@ export const buildOutputPlan = ({
     evaluation,
     compiledDocument.document.elements,
     selectsLayer,
-    membershipFor
+    membershipFor,
+    placementSelections.get(placement.id)!
   ));
   const outputIndex = outputSourceIndex(compiledDocument, output.id);
   if (!("paper" in output)) {

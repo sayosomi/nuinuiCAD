@@ -240,7 +240,7 @@ export const applyRandomOp = (document: DslDocumentData, op: RandomOp): AppliedO
   // printLayout の配置先グループも「参照されている」扱いにする(消すと
   // モデル自体が dangling になり、パッチではなく生成器の問題になる)。
   for (const layout of document.layouts) {
-    for (const placement of layout.placements) referenced.add(placement.groupId);
+    for (const placement of layout.placements) if(placement.groupId)referenced.add(placement.groupId);
   }
   const named = document.elements.filter((element) => element.name !== "");
   const unreferencedLeaves = document.elements.filter(

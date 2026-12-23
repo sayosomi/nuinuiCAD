@@ -317,6 +317,7 @@ pub(super) fn point_anchor_or_error_with_coordinate_evaluator(
                 // like an unavailable drawable input. Module atomicity and
                 // dependent suppression use this exact owner diagnostic.
                 state.errors.push(DependencyError {
+                    generated_template_element_id: None,
                     code: None,
                     element_id: element_id(element).unwrap_or_default(),
                     element_name: element_name(element),

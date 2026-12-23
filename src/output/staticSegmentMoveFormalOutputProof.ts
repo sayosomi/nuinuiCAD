@@ -65,8 +65,11 @@ export const proveStaticSegmentMoveFormalOutputOrder = (
         if (a.size !== place.drawables.length || b.size !== nextPlace.drawables.length || !equalFinite(a, b))
           return null;
         const crossed = isolatedOrderReversals([...a.keys()], [...b.keys()], moved);
-        if (!crossed?.length) return null;
-        reversals.push(...crossed.map(pair => ({ ...pair, placementIndex: i, groupId: place.groupId })));
+        // The separate Source reorder operation's confirmation of a new
+        // collection target needs its own semantic migration (#2968).
+        if (!crossed?.length||!place.groupId) return null;
+        const groupId=place.groupId;
+        reversals.push(...crossed.map(pair => ({ ...pair, placementIndex: i, groupId })));
       }
       result.push({ outputName: output.outputName, outputKind: output.kind, reversals });
     }

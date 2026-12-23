@@ -101,7 +101,8 @@ export const comparableLayouts = (layouts: readonly Layout[] | undefined, elemen
       scale: placement.scale,
       angleDeg: placement.angleDeg,
       mirror: placement.mirror,
-      groupId: index.get(placement.groupId) ?? `unknown:${placement.groupId}`
+      ...(placement.geometrySetTarget?{geometrySetTarget:placement.geometrySetTarget.reference}:
+        {groupId:index.get(placement.groupId)??`unknown:${placement.groupId}`})
     }))
   }));
 };
