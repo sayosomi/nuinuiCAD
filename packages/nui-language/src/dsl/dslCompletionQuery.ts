@@ -501,7 +501,7 @@ const sourceGeometryDeclarations = (
   if (!namespace || statementIndex < 0) return [];
   const candidates: DslCompletionCandidate[] = [];
   for (const declaration of namespace.allDeclarations) {
-    if (declaration.kind !== "geometry") continue;
+    if (declaration.kind !== "geometry" || declaration.statementIndex===statementIndex) continue;
     if (namespace.namespaceTransition) {
       const proof = lexicalReferencePathToDeclaration(namespace, statementIndex, declaration.statementId);
       if (!proof) continue;
@@ -756,7 +756,7 @@ const sourceGeometryQualifiedMembers = (
     expectedGeometryKind === "lineReferenceList";
   if (namespace.namespaceTransition && container.declaration.kind === "namespace") {
     return namespace.allDeclarations.flatMap(declaration => {
-      if (declaration.kind !== "geometry") return [];
+      if (declaration.kind !== "geometry" || declaration.statementIndex===statementIndex) return [];
       const suffix = sourceNamedScopePath(compiled.statements, namespace, declaration.scopeId, scopeId);
       if (!suffix) return [];
       const path = [...suffix, declaration.name];

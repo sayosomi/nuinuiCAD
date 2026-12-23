@@ -1,4 +1,4 @@
-import { selectGeometrySetTemplates } from "./geometrySetRuntimeSelection";
+import { selectGeometrySetTemplates, type GeometrySetSelectionDocument } from "./geometrySetRuntimeSelection";
 import { queryDslAuthoredStatementAtCaret } from "./dslNavigationQuery";
 import type { ElementId } from "../types/geometry";
 import { groupStateByElementId, isGroupElement } from "../model/groups";
@@ -43,6 +43,7 @@ export type DslOutputPreviewRevealSourceTarget =
       placementIndex: number;
       sourceStatementIndex: number;
     }
+  | {kind:"geometrySet"; statementId:string;sourceStatementIndex:number}
   | {
       kind: "group";
       elementId: ElementId;
@@ -81,11 +82,11 @@ export type DslOutputPreviewRevealRuntimeProjectionResult =
   | { status: "failed"; reason: "no-runtime-target" };
 
 export type DslOutputPreviewRevealRuntimeProjectionInput = {
-  target: Extract<DslOutputPreviewRevealSourceTarget, { kind: "group" | "geometry" | "semantic" }>;
+  target: Extract<DslOutputPreviewRevealSourceTarget, { kind: "group" | "geometry" | "semantic" | "geometrySet" }>;
   compiled: Pick<
     CompiledDslDocument,
     "statementMap" | "moduleSemanticAnalysis" | "sourceSemanticAnalysis" | "moduleMaterialization"
-  >;
+  > & Partial<GeometrySetSelectionDocument>;
   moduleGeometryRuntime?: ModuleGeometryRuntimeCompilation;
   elements: readonly import("../types/geometry").CadElement[];
 };
@@ -186,6 +187,11 @@ const sourceTargetForStatementIndex = (
       : null;
   }
 
+  if(statement.kind==="geometrySet"){
+    const statementId=compiled.statementMap.statementIdByStatementIndex?.get(sourceStatementIndex);
+    return statementId&&compiled.sourceLexicalNamespace?.geometrySetPlans?.has(statementId)
+      ?{kind:"geometrySet",statementId,sourceStatementIndex}:null;
+  }
   if (statement.kind === "moduleInstance") {
     const instance = rootInstanceFor(compiled, sourceStatementIndex);
     return instance ? { kind: "group", elementId: instance.runtimeElementId, sourceStatementIndex } : null;
@@ -250,6 +256,17 @@ export const projectDslOutputPreviewRevealRuntimeTarget = ({
   moduleGeometryRuntime,
   elements
 }: DslOutputPreviewRevealRuntimeProjectionInput): DslOutputPreviewRevealRuntimeProjectionResult => {
+  if(target.kind==="geometrySet"){
+    if(!compiled.document||!compiled.statementMap||!compiled.statements||!compiled.diagnostics||
+      compiled.statements[target.sourceStatementIndex]?.kind!=="geometrySet"||
+      compiled.statementMap.statementIdByStatementIndex?.get(target.sourceStatementIndex)!==target.statementId)
+      return{status:"failed",reason:"no-runtime-target"};
+    const selection=selectGeometrySetTemplates(compiled as GeometrySetSelectionDocument,{groupStatementId:target.statementId,instancePath:[]});
+    if(selection.status!=="ready")return{status:"failed",reason:"no-runtime-target"};
+    const runtimeElementIds=uniqueRuntimeElementIds(selection.members.map(member=>member.templateElementId),elements);
+    return runtimeElementIds.length?{status:"resolved",target:{kind:"geometry",sourceStatementIndex:target.sourceStatementIndex,runtimeElementIds}}:
+      {status:"failed",reason:"no-runtime-target"};
+  }
   if (target.kind === "group" && rootInstanceFor(compiled, target.sourceStatementIndex)?.runtimeElementId === target.elementId) {
     return { status: "resolved", target: {
       kind: "group", sourceStatementIndex: target.sourceStatementIndex, runtimeElementIds: [target.elementId]
@@ -389,7 +406,7 @@ export const isDslOutputPreviewRevealSourceTargetStructurallyAvailable = ({
 
   if (target.kind === "group" || target.kind === "geometry") {
     if (!currentElementTarget(compiled, target)) return false;
-  } else if (!currentSemanticTarget(compiled, target)) {
+  } else if (target.kind!=="geometrySet"&&!currentSemanticTarget(compiled, target)) {
     return false;
   }
 
@@ -483,7 +500,7 @@ export const queryDslOutputPreviewRevealSourceTarget = ({
   }
 
   const statementIndex = queryDslAuthoredStatementAtCaret(source, compiled, position, statement =>
-    statement.kind === "layout" || statement.kind === "place" || statement.kind === "print" || statement.kind === "svg");
+    statement.kind === "layout" || statement.kind === "place" || statement.kind === "print" || statement.kind === "svg" || statement.kind==="geometrySet");
   const statementTarget = statementIndex === null
     ? null
     : sourceTargetForStatementIndex(compiled, statementIndex);

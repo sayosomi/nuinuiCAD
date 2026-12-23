@@ -1,0 +1,5 @@
+# Public namespace cutover replay inputs
+
+The existing canonical, scoped-style, module-export, and generated-visibility source seals remain immutable. This additional test-only ledger identifies exact pre-cutover replay text by SHA-256 and applies only its verified physical edits. It is not a public compatibility syntax or an automatic user-document migration utility.
+
+The ledger was produced using the protected pre-cutover parser and lexical declaration index: each plain named group opening became a namespace; a resolved placement formerly consuming that group receives a separately named collection, with its equivalent local origin. No gate or mixed group attribute is silently removed. A placement using an existing Module instance remains a Module placement. Ambiguous or nonplain cases require explicit follow-up projections. The old and new compilers' drawable sequence, geometry and error outcomes agreed in 88 independently reconstructed replay inputs; the remaining entries include old diagnostics, retired gates, and import-dependent inputs and are not claimed to be equivalent solely by this ledger.

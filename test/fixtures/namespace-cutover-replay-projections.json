@@ -1,0 +1,5801 @@
+{
+  "b79e51b3d70428d667ea7999c64acc840ab699a349ef80b5d69c68c000ec425e": {
+    "beforeSha256": "b79e51b3d70428d667ea7999c64acc840ab699a349ef80b5d69c68c000ec425e",
+    "activeSha256": "0b4e12e1f391d883b8c8f221084f8142d0a93ee9ce9d6ea42d0f44a6fb7e19b2",
+    "edits": [
+      {
+        "from": 277,
+        "before": "group",
+        "after": "namespace"
+      },
+      {
+        "from": 1201,
+        "before": "",
+        "after": "\ngroup Piece_geometry = Piece::*"
+      },
+      {
+        "from": 1202,
+        "before": "group",
+        "after": "namespace"
+      },
+      {
+        "from": 1348,
+        "before": "",
+        "after": "\ngroup Control_geometry = Control::*"
+      },
+      {
+        "from": 1349,
+        "before": "group",
+        "after": "namespace"
+      },
+      {
+        "from": 1458,
+        "before": "Piece",
+        "after": "Piece_geometry"
+      },
+      {
+        "from": 1541,
+        "before": "Control",
+        "after": "Control_geometry"
+      }
+    ]
+  },
+  "58d4d474be3c0336efe6a643fcadcc5fb60ab64149bee2e6b1cc86977a156e17": {
+    "beforeSha256": "58d4d474be3c0336efe6a643fcadcc5fb60ab64149bee2e6b1cc86977a156e17",
+    "activeSha256": "a1c38b9d35a7a430a5d39b8fd9bae064dfe8383a1c55367e2aee14f75d32543c",
+    "edits": [
+      {
+        "from": 277,
+        "before": "group",
+        "after": "namespace"
+      },
+      {
+        "from": 952,
+        "before": "",
+        "after": "\ngroup Piece_geometry = Piece::*"
+      },
+      {
+        "from": 953,
+        "before": "group",
+        "after": "namespace"
+      },
+      {
+        "from": 1099,
+        "before": "",
+        "after": "\ngroup Control_geometry = Control::*"
+      },
+      {
+        "from": 1100,
+        "before": "group",
+        "after": "namespace"
+      },
+      {
+        "from": 1209,
+        "before": "Piece",
+        "after": "Piece_geometry"
+      },
+      {
+        "from": 1292,
+        "before": "Control",
+        "after": "Control_geometry"
+      }
+    ]
+  },
+  "605b60a63cfaed3f32bb04c510dda95d21a93d7c504fb9da03832355ef3fbe5e": {
+    "beforeSha256": "605b60a63cfaed3f32bb04c510dda95d21a93d7c504fb9da03832355ef3fbe5e",
+    "activeSha256": "9577eea4eb9b0fa15b8c28849f09debfc5dabef307888184836c98575fe3bebe",
+    "edits": [
+      {
+        "from": 91,
+        "before": "group",
+        "after": "namespace"
+      },
+      {
+        "from": 291,
+        "before": "group",
+        "after": "namespace"
+      }
+    ]
+  },
+  "af19946ec5572bb9782a00cfe2d1457ee302bc629846289dc7e56a21d13b6629": {
+    "beforeSha256": "af19946ec5572bb9782a00cfe2d1457ee302bc629846289dc7e56a21d13b6629",
+    "activeSha256": "5dcd2519125b5985911354bfcfd63c1f37ef9c75274ac804029faf23dd59284a",
+    "edits": [
+      {
+        "from": 218,
+        "before": "group",
+        "after": "namespace"
+      },
+      {
+        "from": 485,
+        "before": "",
+        "after": "\ngroup Piece_geometry = Piece::*"
+      },
+      {
+        "from": 486,
+        "before": "group",
+        "after": "namespace"
+      },
+      {
+        "from": 682,
+        "before": "",
+        "after": "\ngroup Control_geometry = Control::*"
+      },
+      {
+        "from": 683,
+        "before": "group",
+        "after": "namespace"
+      },
+      {
+        "from": 798,
+        "before": "Piece",
+        "after": "Piece_geometry"
+      },
+      {
+        "from": 858,
+        "before": "Control",
+        "after": "Control_geometry"
+      }
+    ]
+  },
+  "ab735e3fb5c75a45ee81d9d6b1073c732b0b470f049a16f3ae7e460a3f27e000": {
+    "beforeSha256": "ab735e3fb5c75a45ee81d9d6b1073c732b0b470f049a16f3ae7e460a3f27e000",
+    "activeSha256": "f2ece41729a568f7e221b8b98e9f1353bc0e903a19536bcacc651585323cfb52",
+    "edits": [
+      {
+        "from": 268,
+        "before": "group",
+        "after": "namespace"
+      },
+      {
+        "from": 449,
+        "before": "",
+        "after": "\ngroup G_geometry = G::*"
+      },
+      {
+        "from": 468,
+        "before": "G",
+        "after": "G_geometry"
+      }
+    ]
+  },
+  "6de3d898fef131ae9c68f36c4bbabd8561f00318a901b5dfe56c3b993dc1247b": {
+    "beforeSha256": "6de3d898fef131ae9c68f36c4bbabd8561f00318a901b5dfe56c3b993dc1247b",
+    "activeSha256": "33545c7aa56ff428bf9ae560931ba1b2cd584ff54288885f853478d95f007557",
+    "edits": [
+      {
+        "from": 130,
+        "before": "group",
+        "after": "namespace"
+      },
+      {
+        "from": 273,
+        "before": "",
+        "after": "\ngroup Piece_geometry = Piece::*"
+      },
+      {
+        "from": 274,
+        "before": "group",
+        "after": "namespace"
+      },
+      {
+        "from": 470,
+        "before": "",
+        "after": "\ngroup Control_geometry = Control::*"
+      },
+      {
+        "from": 471,
+        "before": "group",
+        "after": "namespace"
+      },
+      {
+        "from": 586,
+        "before": "Piece",
+        "after": "Piece_geometry"
+      },
+      {
+        "from": 646,
+        "before": "Control",
+        "after": "Control_geometry"
+      }
+    ]
+  },
+  "929661c31c1074b1e7aa8bf605e012dc55d3d7f08b26f37a3f1f027066673c9b": {
+    "beforeSha256": "929661c31c1074b1e7aa8bf605e012dc55d3d7f08b26f37a3f1f027066673c9b",
+    "activeSha256": "343f8f9e7a366d4500f52de22ae7b0d041b73fab6ec5a6c85fbacbe5ca76a232",
+    "edits": [
+      {
+        "from": 165,
+        "before": "group",
+        "after": "namespace"
+      },
+      {
+        "from": 304,
+        "before": "",
+        "after": "\ngroup G_geometry = G::*"
+      },
+      {
+        "from": 323,
+        "before": "G",
+        "after": "G_geometry"
+      }
+    ]
+  },
+  "1d99b4b2d82c9263548a58e06a06fcfb02b067beb809bc462343337e10e24a5d": {
+    "beforeSha256": "1d99b4b2d82c9263548a58e06a06fcfb02b067beb809bc462343337e10e24a5d",
+    "activeSha256": "5e888c8b3933e4dfd54e448535ab55f2da292d867e4367cc801aabf33587dc2b",
+    "edits": [
+      {
+        "from": 277,
+        "before": "group",
+        "after": "namespace"
+      },
+      {
+        "from": 949,
+        "before": "",
+        "after": "\ngroup Piece_geometry = Piece::*"
+      },
+      {
+        "from": 950,
+        "before": "group",
+        "after": "namespace"
+      },
+      {
+        "from": 1096,
+        "before": "",
+        "after": "\ngroup Control_geometry = Control::*"
+      },
+      {
+        "from": 1097,
+        "before": "group",
+        "after": "namespace"
+      },
+      {
+        "from": 1206,
+        "before": "Piece",
+        "after": "Piece_geometry"
+      },
+      {
+        "from": 1289,
+        "before": "Control",
+        "after": "Control_geometry"
+      }
+    ]
+  },
+  "ac656a28d1162f1d447a9f56f91445347d696930d39e03e1e3345007877590a6": {
+    "beforeSha256": "ac656a28d1162f1d447a9f56f91445347d696930d39e03e1e3345007877590a6",
+    "activeSha256": "9087b4f31fd17b1512567b4efaa666189cd8fff5d60984f94fdf1d7a96a81a71",
+    "edits": [
+      {
+        "from": 65,
+        "before": "group",
+        "after": "namespace"
+      }
+    ]
+  },
+  "7ed9709850eaa35a4490a4332cb4d52b93bb115536ddb0ada5c6068a619a5429": {
+    "beforeSha256": "7ed9709850eaa35a4490a4332cb4d52b93bb115536ddb0ada5c6068a619a5429",
+    "activeSha256": "41b9b2b1d36da6f67e70db96a145bd387515d528f81e8cdb42bf675005568aa0",
+    "edits": [
+      {
+        "from": 248,
+        "before": "group",
+        "after": "namespace"
+      },
+      {
+        "from": 432,
+        "before": "",
+        "after": "\ngroup G_geometry = G::*"
+      },
+      {
+        "from": 451,
+        "before": "G",
+        "after": "G_geometry"
+      },
+      {
+        "from": 507,
+        "before": "G",
+        "after": "G_geometry"
+      }
+    ]
+  },
+  "9b1d0bbb3da92c6cfa5dd0b7582a1b321076f472aa184cae91e462bc9d684de1": {
+    "beforeSha256": "9b1d0bbb3da92c6cfa5dd0b7582a1b321076f472aa184cae91e462bc9d684de1",
+    "activeSha256": "27915a127a21ec3bfc134f1cedffaafdb989f989a7daaa865558f5d5eca03f91",
+    "edits": [
+      {
+        "from": 165,
+        "before": "group",
+        "after": "namespace"
+      },
+      {
+        "from": 294,
+        "before": "",
+        "after": "\ngroup G_geometry = G::*"
+      },
+      {
+        "from": 313,
+        "before": "G",
+        "after": "G_geometry"
+      }
+    ]
+  },
+  "8e8d4775080ca7d3b4c8cd5ee4613e704f9327e50fcada75eb57a7c30af1998c": {
+    "beforeSha256": "8e8d4775080ca7d3b4c8cd5ee4613e704f9327e50fcada75eb57a7c30af1998c",
+    "activeSha256": "d92076672d84e5952cabc0b1418f594f7b93764a0d9a98a05808d016915cdc13",
+    "edits": [
+      {
+        "from": 277,
+        "before": "group",
+        "after": "namespace"
+      },
+      {
+        "from": 951,
+        "before": "",
+        "after": "\ngroup Piece_geometry = Piece::*"
+      },
+      {
+        "from": 952,
+        "before": "group",
+        "after": "namespace"
+      },
+      {
+        "from": 1098,
+        "before": "",
+        "after": "\ngroup Control_geometry = Control::*"
+      },
+      {
+        "from": 1099,
+        "before": "group",
+        "after": "namespace"
+      },
+      {
+        "from": 1208,
+        "before": "Piece",
+        "after": "Piece_geometry"
+      },
+      {
+        "from": 1293,
+        "before": "Control",
+        "after": "Control_geometry"
+      }
+    ]
+  },
+  "0b5d648eea77132f1e64400fa12e5c1861a96241403d0a9b1969d2f69b1556f8": {
+    "beforeSha256": "0b5d648eea77132f1e64400fa12e5c1861a96241403d0a9b1969d2f69b1556f8",
+    "activeSha256": "d6f7422219cd54f36019f926cefed67fb072781eb39e9222a68fb0cf39c42aec",
+    "edits": [
+      {
+        "from": 6,
+        "before": "group",
+        "after": "namespace"
+      },
+      {
+        "from": 111,
+        "before": "group",
+        "after": "namespace"
+      }
+    ]
+  },
+  "9cedd7dca09edf9211682070df17ccecd39dcc3a74848986c7cb5ca40f0711d7": {
+    "beforeSha256": "9cedd7dca09edf9211682070df17ccecd39dcc3a74848986c7cb5ca40f0711d7",
+    "activeSha256": "5d2cd43c73fbf50b267fd26694ed71e556ed62f793f08868d784869717cdf4db",
+    "edits": [
+      {
+        "from": 111,
+        "before": "group",
+        "after": "namespace"
+      }
+    ]
+  },
+  "0c9d2977efe2aaa8c89d11af38020e7c448dda490b3c7d07ba9333977801c684": {
+    "beforeSha256": "0c9d2977efe2aaa8c89d11af38020e7c448dda490b3c7d07ba9333977801c684",
+    "activeSha256": "647261a756279ceed80eceaed36c82900b18be756bd17c73e96087845cccf699",
+    "edits": [
+      {
+        "from": 94,
+        "before": "group",
+        "after": "namespace"
+      },
+      {
+        "from": 383,
+        "before": "group",
+        "after": "namespace"
+      }
+    ]
+  },
+  "69787ba1243875c0c21ff9190cbe5c11214ad935f4b3853461789591b4537c33": {
+    "beforeSha256": "69787ba1243875c0c21ff9190cbe5c11214ad935f4b3853461789591b4537c33",
+    "activeSha256": "5c766cab134cfaa38267b030f3cce2868657e0bb727cebd4917ba09030492468",
+    "edits": [
+      {
+        "from": 52,
+        "before": "group",
+        "after": "namespace"
+      },
+      {
+        "from": 177,
+        "before": "",
+        "after": "\ngroup G_geometry = G::*"
+      },
+      {
+        "from": 197,
+        "before": "G",
+        "after": "G_geometry"
+      }
+    ]
+  },
+  "9e8a867350d2a03f98e5383682c6fcf7c9e0f3830d64354c2e697be8c6f3e8f6": {
+    "beforeSha256": "9e8a867350d2a03f98e5383682c6fcf7c9e0f3830d64354c2e697be8c6f3e8f6",
+    "activeSha256": "7f2b9fd42e71dd34d7f52ad333f044d1e5fce8ae52c80d68e82894aa8ea6f29d",
+    "edits": [
+      {
+        "from": 30,
+        "before": "group",
+        "after": "namespace"
+      }
+    ]
+  },
+  "d0cb2e43830b15d824122587b3966f77b451ea78a3cbb957557702e623b8256e": {
+    "beforeSha256": "d0cb2e43830b15d824122587b3966f77b451ea78a3cbb957557702e623b8256e",
+    "activeSha256": "0213d2c87cba561e7817257d13f60dce98c54d434976e95b01bc116e067a3c0f",
+    "edits": [
+      {
+        "from": 165,
+        "before": "group",
+        "after": "namespace"
+      },
+      {
+        "from": 363,
+        "before": "",
+        "after": "\ngroup G_geometry = G::*"
+      },
+      {
+        "from": 382,
+        "before": "G",
+        "after": "G_geometry"
+      }
+    ]
+  },
+  "4dc4f9b622712df1c58a8d285a15a749195a5ab6281e2b253ebef74b6a587ba7": {
+    "beforeSha256": "4dc4f9b622712df1c58a8d285a15a749195a5ab6281e2b253ebef74b6a587ba7",
+    "activeSha256": "8a3f2ac4f1ba8b1abb1fedf3205596965a63125e39b7d041986561997933be51",
+    "edits": [
+      {
+        "from": 52,
+        "before": "group",
+        "after": "namespace"
+      },
+      {
+        "from": 176,
+        "before": "",
+        "after": "\ngroup G_geometry = G::*"
+      },
+      {
+        "from": 196,
+        "before": "G",
+        "after": "G_geometry"
+      }
+    ]
+  },
+  "189699a3cfb4f492f7d2f08673a952a791e14086960b8f7c6ca6779c06057632": {
+    "beforeSha256": "189699a3cfb4f492f7d2f08673a952a791e14086960b8f7c6ca6779c06057632",
+    "activeSha256": "3509829dcd01dd6aeae5f8a209d8d9112d06dde6964ee946b1678555ea1b2717",
+    "edits": [
+      {
+        "from": 292,
+        "before": "group",
+        "after": "namespace"
+      },
+      {
+        "from": 459,
+        "before": "",
+        "after": "\ngroup G_geometry = G::*"
+      },
+      {
+        "from": 478,
+        "before": "G",
+        "after": "G_geometry"
+      }
+    ]
+  },
+  "9500826892a2fb75b695dd005be870f51d0d3b31e82502cf38269eb6842b0810": {
+    "beforeSha256": "9500826892a2fb75b695dd005be870f51d0d3b31e82502cf38269eb6842b0810",
+    "activeSha256": "ed8bdd428fe1aa61c55e5d978c2e0f4470c7da0eccc2e17cbd33aae2ec62bcc9",
+    "edits": [
+      {
+        "from": 86,
+        "before": "group",
+        "after": "namespace"
+      },
+      {
+        "from": 381,
+        "before": "",
+        "after": "\ngroup G_geometry = G::*"
+      },
+      {
+        "from": 401,
+        "before": "G",
+        "after": "G_geometry"
+      }
+    ]
+  },
+  "a78868ee1f274ab453570667c3c27055ef1660d0281155f4729a355b6ab7b004": {
+    "beforeSha256": "a78868ee1f274ab453570667c3c27055ef1660d0281155f4729a355b6ab7b004",
+    "activeSha256": "f2900082db29f4b33240b42b9e50c4c7b6a8d1f61caa7dc9427cea6eca4c3606",
+    "edits": [
+      {
+        "from": 209,
+        "before": "group",
+        "after": "namespace"
+      },
+      {
+        "from": 548,
+        "before": "",
+        "after": "\ngroup Piece_geometry = Piece::*"
+      },
+      {
+        "from": 549,
+        "before": "group",
+        "after": "namespace"
+      },
+      {
+        "from": 745,
+        "before": "",
+        "after": "\ngroup Control_geometry = Control::*"
+      },
+      {
+        "from": 746,
+        "before": "group",
+        "after": "namespace"
+      },
+      {
+        "from": 861,
+        "before": "Piece",
+        "after": "Piece_geometry"
+      },
+      {
+        "from": 921,
+        "before": "Control",
+        "after": "Control_geometry"
+      }
+    ]
+  },
+  "8e7401754f4806825484100aaf85453715ff4e52f07c32c29758137063637f3c": {
+    "beforeSha256": "8e7401754f4806825484100aaf85453715ff4e52f07c32c29758137063637f3c",
+    "activeSha256": "5de4c33b8a64da942338efadc990f7c9af9a3659e1f2f9ec46ebd895b7ff1f49",
+    "edits": [
+      {
+        "from": 94,
+        "before": "group",
+        "after": "namespace"
+      },
+      {
+        "from": 289,
+        "before": "",
+        "after": "\ngroup Piece_geometry = Piece::*"
+      },
+      {
+        "from": 290,
+        "before": "group",
+        "after": "namespace"
+      },
+      {
+        "from": 486,
+        "before": "",
+        "after": "\ngroup Control_geometry = Control::*"
+      },
+      {
+        "from": 487,
+        "before": "group",
+        "after": "namespace"
+      },
+      {
+        "from": 602,
+        "before": "Piece",
+        "after": "Piece_geometry"
+      },
+      {
+        "from": 687,
+        "before": "Control",
+        "after": "Control_geometry"
+      }
+    ]
+  },
+  "b4ce315817ffecfd78359e077c54f5e01d205a218839742590782b0726fd2080": {
+    "beforeSha256": "b4ce315817ffecfd78359e077c54f5e01d205a218839742590782b0726fd2080",
+    "activeSha256": "9a73c03bd69798ad1c360e35b7343e33ac06eab21de5c931f2021731f4a8cf7b",
+    "edits": [
+      {
+        "from": 277,
+        "before": "group",
+        "after": "namespace"
+      },
+      {
+        "from": 1420,
+        "before": "",
+        "after": "\ngroup Piece_geometry = Piece::*"
+      },
+      {
+        "from": 1421,
+        "before": "group",
+        "after": "namespace"
+      },
+      {
+        "from": 1567,
+        "before": "",
+        "after": "\ngroup Control_geometry = Control::*"
+      },
+      {
+        "from": 1568,
+        "before": "group",
+        "after": "namespace"
+      },
+      {
+        "from": 1677,
+        "before": "Piece",
+        "after": "Piece_geometry"
+      },
+      {
+        "from": 1760,
+        "before": "Control",
+        "after": "Control_geometry"
+      }
+    ]
+  },
+  "7c5d5877569378250bd51f555480e88c3cec375eb5c542d96329881006b5d17c": {
+    "beforeSha256": "7c5d5877569378250bd51f555480e88c3cec375eb5c542d96329881006b5d17c",
+    "activeSha256": "a9e123aa056ec2d471d3876640de73c67667696a74f65eeb6b225812b3fdb7a4",
+    "edits": [
+      {
+        "from": 277,
+        "before": "group",
+        "after": "namespace"
+      },
+      {
+        "from": 951,
+        "before": "",
+        "after": "\ngroup Piece_geometry = Piece::*"
+      },
+      {
+        "from": 952,
+        "before": "group",
+        "after": "namespace"
+      },
+      {
+        "from": 1098,
+        "before": "",
+        "after": "\ngroup Control_geometry = Control::*"
+      },
+      {
+        "from": 1099,
+        "before": "group",
+        "after": "namespace"
+      },
+      {
+        "from": 1208,
+        "before": "Piece",
+        "after": "Piece_geometry"
+      },
+      {
+        "from": 1291,
+        "before": "Control",
+        "after": "Control_geometry"
+      }
+    ]
+  },
+  "cde8775f2e92caef6aaa653bee2c57460233df08757ac311baaec51a0b74b7db": {
+    "beforeSha256": "cde8775f2e92caef6aaa653bee2c57460233df08757ac311baaec51a0b74b7db",
+    "activeSha256": "85e471d33f18f0e620c76dcaefed2d8dfa0844a3160eeff9aaec6310b00a0922",
+    "edits": [
+      {
+        "from": 277,
+        "before": "group",
+        "after": "namespace"
+      },
+      {
+        "from": 969,
+        "before": "",
+        "after": "\ngroup Piece_geometry = Piece::*"
+      },
+      {
+        "from": 970,
+        "before": "group",
+        "after": "namespace"
+      },
+      {
+        "from": 1116,
+        "before": "",
+        "after": "\ngroup Control_geometry = Control::*"
+      },
+      {
+        "from": 1117,
+        "before": "group",
+        "after": "namespace"
+      },
+      {
+        "from": 1226,
+        "before": "Piece",
+        "after": "Piece_geometry"
+      },
+      {
+        "from": 1309,
+        "before": "Control",
+        "after": "Control_geometry"
+      }
+    ]
+  },
+  "baa576dabb147095e127787a5b8edd844a77f2fc15a84ce6475f57944fce3c56": {
+    "beforeSha256": "baa576dabb147095e127787a5b8edd844a77f2fc15a84ce6475f57944fce3c56",
+    "activeSha256": "31073d1dcaef0c7d083cc2054bfd527635f21d85dc80d29c99a435b803a225ee",
+    "edits": [
+      {
+        "from": 222,
+        "before": "group",
+        "after": "namespace"
+      },
+      {
+        "from": 473,
+        "before": "",
+        "after": "\ngroup Piece_geometry = Piece::*"
+      },
+      {
+        "from": 474,
+        "before": "group",
+        "after": "namespace"
+      },
+      {
+        "from": 670,
+        "before": "",
+        "after": "\ngroup Control_geometry = Control::*"
+      },
+      {
+        "from": 671,
+        "before": "group",
+        "after": "namespace"
+      },
+      {
+        "from": 786,
+        "before": "Piece",
+        "after": "Piece_geometry"
+      },
+      {
+        "from": 846,
+        "before": "Control",
+        "after": "Control_geometry"
+      }
+    ]
+  },
+  "5f8699f7344b1f07296dadd0f32a2afa9f4e157544bdf3c4df2bf1a7153a81e8": {
+    "beforeSha256": "5f8699f7344b1f07296dadd0f32a2afa9f4e157544bdf3c4df2bf1a7153a81e8",
+    "activeSha256": "a4274d460550eeac38492b96617596181177d529590d2fbdd57bf66e9f46a30f",
+    "edits": [
+      {
+        "from": 94,
+        "before": "group",
+        "after": "namespace"
+      },
+      {
+        "from": 289,
+        "before": "",
+        "after": "\ngroup Piece_geometry = Piece::*"
+      },
+      {
+        "from": 290,
+        "before": "group",
+        "after": "namespace"
+      },
+      {
+        "from": 486,
+        "before": "",
+        "after": "\ngroup Control_geometry = Control::*"
+      },
+      {
+        "from": 487,
+        "before": "group",
+        "after": "namespace"
+      },
+      {
+        "from": 602,
+        "before": "Piece",
+        "after": "Piece_geometry"
+      },
+      {
+        "from": 662,
+        "before": "Piece",
+        "after": "Piece_geometry"
+      },
+      {
+        "from": 725,
+        "before": "Control",
+        "after": "Control_geometry"
+      }
+    ]
+  },
+  "46f2fa61042e4276f2d922e3e803a4f934cff5e4baf1a81ceea0904ed1490e01": {
+    "beforeSha256": "46f2fa61042e4276f2d922e3e803a4f934cff5e4baf1a81ceea0904ed1490e01",
+    "activeSha256": "833224f810efdb6c9ca6a5e5cd85890d20bee54ce8d0a7c83636de5df8dac1e1",
+    "edits": [
+      {
+        "from": 277,
+        "before": "group",
+        "after": "namespace"
+      },
+      {
+        "from": 1201,
+        "before": "",
+        "after": "\ngroup Piece_geometry = Piece::*"
+      },
+      {
+        "from": 1202,
+        "before": "group",
+        "after": "namespace"
+      },
+      {
+        "from": 1348,
+        "before": "",
+        "after": "\ngroup Control_geometry = Control::*"
+      },
+      {
+        "from": 1349,
+        "before": "group",
+        "after": "namespace"
+      },
+      {
+        "from": 1458,
+        "before": "Piece",
+        "after": "Piece_geometry"
+      },
+      {
+        "from": 1541,
+        "before": "Control",
+        "after": "Control_geometry"
+      }
+    ]
+  },
+  "56cac1d05f3a246347066641804c7e04dac725964d5bbf655cea8fd16cee824a": {
+    "beforeSha256": "56cac1d05f3a246347066641804c7e04dac725964d5bbf655cea8fd16cee824a",
+    "activeSha256": "3fc98c86ec9e01b3f0c0cd4380f9c9458bc046e75acc8a58263941b32bc9fa06",
+    "edits": [
+      {
+        "from": 165,
+        "before": "group",
+        "after": "namespace"
+      },
+      {
+        "from": 331,
+        "before": "",
+        "after": "\ngroup G_geometry = G::*"
+      },
+      {
+        "from": 350,
+        "before": "G",
+        "after": "G_geometry"
+      }
+    ]
+  },
+  "83c6ce579c7a80817179d4c6fe1563a1c4df19fa48e35e9b0302246db9afee54": {
+    "beforeSha256": "83c6ce579c7a80817179d4c6fe1563a1c4df19fa48e35e9b0302246db9afee54",
+    "activeSha256": "9917a4ef70b05de912ee0bb384418002fe4b6f713c47f0bebd17a438d518c03e",
+    "edits": [
+      {
+        "from": 219,
+        "before": "group",
+        "after": "namespace"
+      },
+      {
+        "from": 529,
+        "before": "",
+        "after": "\ngroup Piece_geometry = Piece::*"
+      },
+      {
+        "from": 530,
+        "before": "group",
+        "after": "namespace"
+      },
+      {
+        "from": 726,
+        "before": "",
+        "after": "\ngroup Control_geometry = Control::*"
+      },
+      {
+        "from": 727,
+        "before": "group",
+        "after": "namespace"
+      },
+      {
+        "from": 842,
+        "before": "Piece",
+        "after": "Piece_geometry"
+      },
+      {
+        "from": 902,
+        "before": "Control",
+        "after": "Control_geometry"
+      }
+    ]
+  },
+  "d1a127e742cd03d260b495237402b744780177e7eed0d048d8ebc8dc7bc66370": {
+    "beforeSha256": "d1a127e742cd03d260b495237402b744780177e7eed0d048d8ebc8dc7bc66370",
+    "activeSha256": "ff8a963ec682bedc20038f9f87dd194fdb8f0d4575a67ba37af24f85d87bbb85",
+    "edits": [
+      {
+        "from": 94,
+        "before": "group",
+        "after": "namespace"
+      },
+      {
+        "from": 495,
+        "before": "",
+        "after": "\ngroup Piece_geometry = Piece::*"
+      },
+      {
+        "from": 496,
+        "before": "group",
+        "after": "namespace"
+      },
+      {
+        "from": 692,
+        "before": "",
+        "after": "\ngroup Control_geometry = Control::*"
+      },
+      {
+        "from": 693,
+        "before": "group",
+        "after": "namespace"
+      },
+      {
+        "from": 808,
+        "before": "Piece",
+        "after": "Piece_geometry"
+      },
+      {
+        "from": 868,
+        "before": "Control",
+        "after": "Control_geometry"
+      }
+    ]
+  },
+  "a74a8648f6e7b543cd361a12dde92566bc17023b2612d5964af6e5e6e9ae9a76": {
+    "beforeSha256": "a74a8648f6e7b543cd361a12dde92566bc17023b2612d5964af6e5e6e9ae9a76",
+    "activeSha256": "064d41039249799ac3e4d757ecfef5f10d0291e5a6a7d7cc9af06c50190ed6f0",
+    "edits": [
+      {
+        "from": 91,
+        "before": "group",
+        "after": "namespace"
+      },
+      {
+        "from": 380,
+        "before": "group",
+        "after": "namespace"
+      }
+    ]
+  },
+  "1ec26f00bf29b990996c8c29c66b599c8437b8dd4e8c377a100c40ca8a5e064a": {
+    "beforeSha256": "1ec26f00bf29b990996c8c29c66b599c8437b8dd4e8c377a100c40ca8a5e064a",
+    "activeSha256": "d7372de03cbdd2046b9d3c343d658c0458493fabd2458d3dd9dfe081275bc4ad",
+    "edits": [
+      {
+        "from": 277,
+        "before": "group",
+        "after": "namespace"
+      },
+      {
+        "from": 952,
+        "before": "",
+        "after": "\ngroup Piece_geometry = Piece::*"
+      },
+      {
+        "from": 953,
+        "before": "group",
+        "after": "namespace"
+      },
+      {
+        "from": 1099,
+        "before": "",
+        "after": "\ngroup Control_geometry = Control::*"
+      },
+      {
+        "from": 1100,
+        "before": "group",
+        "after": "namespace"
+      },
+      {
+        "from": 1209,
+        "before": "Piece",
+        "after": "Piece_geometry"
+      },
+      {
+        "from": 1292,
+        "before": "Control",
+        "after": "Control_geometry"
+      }
+    ]
+  },
+  "ea0482b6e4304c8c906c1665e9c2d30eae71ba5934f20013a9d5395a295e72dc": {
+    "beforeSha256": "ea0482b6e4304c8c906c1665e9c2d30eae71ba5934f20013a9d5395a295e72dc",
+    "activeSha256": "15a386684863ea885c4ed52f231588faca4ad4b0332ace1ad74f249b05197eeb",
+    "edits": [
+      {
+        "from": 127,
+        "before": "group",
+        "after": "namespace"
+      },
+      {
+        "from": 394,
+        "before": "",
+        "after": "\ngroup Piece_geometry = Piece::*"
+      },
+      {
+        "from": 395,
+        "before": "group",
+        "after": "namespace"
+      },
+      {
+        "from": 591,
+        "before": "",
+        "after": "\ngroup Control_geometry = Control::*"
+      },
+      {
+        "from": 592,
+        "before": "group",
+        "after": "namespace"
+      },
+      {
+        "from": 707,
+        "before": "Piece",
+        "after": "Piece_geometry"
+      },
+      {
+        "from": 767,
+        "before": "Control",
+        "after": "Control_geometry"
+      }
+    ]
+  },
+  "c148e30548a441db5b6458afdd13bb711348695d4f122416e5325c4f65513842": {
+    "beforeSha256": "c148e30548a441db5b6458afdd13bb711348695d4f122416e5325c4f65513842",
+    "activeSha256": "68c1d4d51162be518e4f2e5d8cf006c4cacfb1045dec0e273b08768b3961ff0c",
+    "edits": [
+      {
+        "from": 94,
+        "before": "group",
+        "after": "namespace"
+      },
+      {
+        "from": 289,
+        "before": "",
+        "after": "\ngroup Piece_geometry = Piece::*"
+      },
+      {
+        "from": 290,
+        "before": "group",
+        "after": "namespace"
+      },
+      {
+        "from": 486,
+        "before": "",
+        "after": "\ngroup Control_geometry = Control::*"
+      },
+      {
+        "from": 487,
+        "before": "group",
+        "after": "namespace"
+      },
+      {
+        "from": 602,
+        "before": "Piece",
+        "after": "Piece_geometry"
+      },
+      {
+        "from": 690,
+        "before": "Control",
+        "after": "Control_geometry"
+      }
+    ]
+  },
+  "5ecf596a2b88fc485a9223393191d3919181d9e31def7727bc3c730ea360942d": {
+    "beforeSha256": "5ecf596a2b88fc485a9223393191d3919181d9e31def7727bc3c730ea360942d",
+    "activeSha256": "f75b83c65075ee5d3a53f37dd00fe98b24facfafe0916098b1c6e465df61ca73",
+    "edits": [
+      {
+        "from": 219,
+        "before": "group",
+        "after": "namespace"
+      },
+      {
+        "from": 486,
+        "before": "",
+        "after": "\ngroup Piece_geometry = Piece::*"
+      },
+      {
+        "from": 487,
+        "before": "group",
+        "after": "namespace"
+      },
+      {
+        "from": 683,
+        "before": "",
+        "after": "\ngroup Control_geometry = Control::*"
+      },
+      {
+        "from": 684,
+        "before": "group",
+        "after": "namespace"
+      },
+      {
+        "from": 799,
+        "before": "Piece",
+        "after": "Piece_geometry"
+      },
+      {
+        "from": 859,
+        "before": "Control",
+        "after": "Control_geometry"
+      }
+    ]
+  },
+  "7e1de4d07b478d26363f68698432cdcebb3d08ebeaff85c400114f7238b94540": {
+    "beforeSha256": "7e1de4d07b478d26363f68698432cdcebb3d08ebeaff85c400114f7238b94540",
+    "activeSha256": "161ec073ebce416422202b2dd2c7728a20564905f0559b9fa58abc488a9eebb1",
+    "edits": [
+      {
+        "from": 303,
+        "before": "group",
+        "after": "namespace"
+      },
+      {
+        "from": 1257,
+        "before": "",
+        "after": "\ngroup Piece_geometry = Piece::*"
+      },
+      {
+        "from": 1258,
+        "before": "group",
+        "after": "namespace"
+      },
+      {
+        "from": 1404,
+        "before": "",
+        "after": "\ngroup Control_geometry = Control::*"
+      },
+      {
+        "from": 1405,
+        "before": "group",
+        "after": "namespace"
+      },
+      {
+        "from": 1514,
+        "before": "Piece",
+        "after": "Piece_geometry"
+      },
+      {
+        "from": 1597,
+        "before": "Control",
+        "after": "Control_geometry"
+      }
+    ]
+  },
+  "4b98a32a9e39805b745ad3ae2991ff94d586951fdcc0b7d7d358e54f088b2b37": {
+    "beforeSha256": "4b98a32a9e39805b745ad3ae2991ff94d586951fdcc0b7d7d358e54f088b2b37",
+    "activeSha256": "d70032c6d6f646a571d9b1f19e747b4408e0699f8b87ec84a385923eb4b96fbd",
+    "edits": [
+      {
+        "from": 52,
+        "before": "group",
+        "after": "namespace"
+      },
+      {
+        "from": 67,
+        "before": "group",
+        "after": "namespace"
+      },
+      {
+        "from": 237,
+        "before": "",
+        "after": "\n group Inner_geometry = Inner::*"
+      },
+      {
+        "from": 239,
+        "before": "",
+        "after": "\ngroup Outer_geometry = Outer::*"
+      },
+      {
+        "from": 259,
+        "before": "Outer",
+        "after": "Outer_geometry"
+      },
+      {
+        "from": 353,
+        "before": "Outer::Inner",
+        "after": "Outer::Inner_geometry"
+      }
+    ]
+  },
+  "06415e66c6279026e6fc7570f8a8f87ecd306bce77d0b1a0c0c994ae5ef2e7cc": {
+    "beforeSha256": "06415e66c6279026e6fc7570f8a8f87ecd306bce77d0b1a0c0c994ae5ef2e7cc",
+    "activeSha256": "cccb5c20a218698bd33190e76c1bde6de70b2995eb2514da024684322a618cb1",
+    "edits": [
+      {
+        "from": 93,
+        "before": "group",
+        "after": "namespace"
+      },
+      {
+        "from": 382,
+        "before": "group",
+        "after": "namespace"
+      }
+    ]
+  },
+  "4c853d363eff14591eaa8db071272e6d4b1c42106931fb3677e306d782237a5b": {
+    "beforeSha256": "4c853d363eff14591eaa8db071272e6d4b1c42106931fb3677e306d782237a5b",
+    "activeSha256": "6b2f9b0da9b947ef05b1c0cb15793838c7d701be3bac740917878a7be7c41238",
+    "edits": [
+      {
+        "from": 165,
+        "before": "group",
+        "after": "namespace"
+      },
+      {
+        "from": 273,
+        "before": "",
+        "after": "\ngroup G_geometry = G::*"
+      },
+      {
+        "from": 292,
+        "before": "G",
+        "after": "G_geometry"
+      }
+    ]
+  },
+  "108e41ed02843f4a7b292b2985aa333a5a119b9bfcc1a81c3ae7c5f50a8abd35": {
+    "beforeSha256": "108e41ed02843f4a7b292b2985aa333a5a119b9bfcc1a81c3ae7c5f50a8abd35",
+    "activeSha256": "ceec660ab88f38369a95e81213ef724cb0b6b32a2b665961f865610abd828745",
+    "edits": [
+      {
+        "from": 165,
+        "before": "group",
+        "after": "namespace"
+      },
+      {
+        "from": 418,
+        "before": "",
+        "after": "\ngroup G_geometry = G::*"
+      },
+      {
+        "from": 437,
+        "before": "G",
+        "after": "G_geometry"
+      }
+    ]
+  },
+  "0eaf06b4a3bf3d74a775e63becb391bcb0b46ee71ef1a38cb508560fd47be32a": {
+    "beforeSha256": "0eaf06b4a3bf3d74a775e63becb391bcb0b46ee71ef1a38cb508560fd47be32a",
+    "activeSha256": "4f3b64bdbc160ef589a49085e7f11adee813aa0d39dfe9334fd63d9319286c61",
+    "edits": [
+      {
+        "from": 143,
+        "before": "group",
+        "after": "namespace"
+      }
+    ]
+  },
+  "83379b7e5a5daf27820293767fc30689e7d1827b7dcb03dc69dd69b9294a7f79": {
+    "beforeSha256": "83379b7e5a5daf27820293767fc30689e7d1827b7dcb03dc69dd69b9294a7f79",
+    "activeSha256": "bd0ebcf8865800b4c4cd38d24d339f193049e1ca6787848fb0c549ff5e7245ed",
+    "edits": [
+      {
+        "from": 96,
+        "before": "group",
+        "after": "namespace"
+      }
+    ]
+  },
+  "ddfe156aa26244843ff1d4ea56271ba124a7a153eb5560c6ac3d89f0863702b6": {
+    "beforeSha256": "ddfe156aa26244843ff1d4ea56271ba124a7a153eb5560c6ac3d89f0863702b6",
+    "activeSha256": "07d08dd62cc4b483ed9e6b91a3ce6fb01a51e44293b8258f5ab3abe531b8c898",
+    "edits": [
+      {
+        "from": 165,
+        "before": "group",
+        "after": "namespace"
+      },
+      {
+        "from": 524,
+        "before": "",
+        "after": "\ngroup G_geometry = G::*"
+      },
+      {
+        "from": 543,
+        "before": "G",
+        "after": "G_geometry"
+      }
+    ]
+  },
+  "184c51d2b8e989d8b5f875426138a6e0eb9ec5351b0a9628821c5a96df52f9f8": {
+    "beforeSha256": "184c51d2b8e989d8b5f875426138a6e0eb9ec5351b0a9628821c5a96df52f9f8",
+    "activeSha256": "efba7dc13deafba83a32952e6abd10b44c6d9c0feee632461366c3e0072341db",
+    "edits": [
+      {
+        "from": 246,
+        "before": "group",
+        "after": "namespace"
+      },
+      {
+        "from": 539,
+        "before": "",
+        "after": "\ngroup G_geometry = G::*"
+      },
+      {
+        "from": 558,
+        "before": "G",
+        "after": "G_geometry"
+      }
+    ]
+  },
+  "b5df2acb73e15664ce8794aa7ee8f1daa855d4103d6bd43d02547cddba17546c": {
+    "beforeSha256": "b5df2acb73e15664ce8794aa7ee8f1daa855d4103d6bd43d02547cddba17546c",
+    "activeSha256": "b8f65459c138a32a0678071e27c185e0f20eaaf9f4b6e13803f4ff366f92ef83",
+    "edits": [
+      {
+        "from": 292,
+        "before": "group",
+        "after": "namespace"
+      },
+      {
+        "from": 459,
+        "before": "",
+        "after": "\ngroup G_geometry = G::*"
+      },
+      {
+        "from": 478,
+        "before": "G",
+        "after": "G_geometry"
+      }
+    ]
+  },
+  "ec74b78e6843babf269fc2cb47852543204d8bec4c44cecfbbc5653f575faea4": {
+    "beforeSha256": "ec74b78e6843babf269fc2cb47852543204d8bec4c44cecfbbc5653f575faea4",
+    "activeSha256": "d21cf83580cd0429aada46d6284a5a16e2998406dcc72b69a9a335dc4af1aaac",
+    "edits": [
+      {
+        "from": 80,
+        "before": "group",
+        "after": "namespace"
+      },
+      {
+        "from": 186,
+        "before": "",
+        "after": "\ngroup G_geometry = G::*"
+      },
+      {
+        "from": 206,
+        "before": "G",
+        "after": "G_geometry"
+      }
+    ]
+  },
+  "d99983ec589c977a8d12aea69b9d2918416c9adbd01aa1711aba887d9db3682a": {
+    "beforeSha256": "d99983ec589c977a8d12aea69b9d2918416c9adbd01aa1711aba887d9db3682a",
+    "activeSha256": "0243b20307f24757e4545491b7c0db03262338eb318b92fbf981733fc927b4ad",
+    "edits": [
+      {
+        "from": 165,
+        "before": "group",
+        "after": "namespace"
+      },
+      {
+        "from": 331,
+        "before": "",
+        "after": "\ngroup G_geometry = G::*"
+      },
+      {
+        "from": 350,
+        "before": "G",
+        "after": "G_geometry"
+      }
+    ]
+  },
+  "b57bf60b5065b4196cce798a7a19ff1c0b0b50103b101e82a6ae573d45166bd2": {
+    "beforeSha256": "b57bf60b5065b4196cce798a7a19ff1c0b0b50103b101e82a6ae573d45166bd2",
+    "activeSha256": "310c54ee799c1e779315419ee04988411103c7bdbb702827f8ec5920bfba829e",
+    "edits": [
+      {
+        "from": 27,
+        "before": "group",
+        "after": "namespace"
+      },
+      {
+        "from": 95,
+        "before": "",
+        "after": "\ngroup Control_geometry = Control::*"
+      },
+      {
+        "from": 118,
+        "before": "Control",
+        "after": "Control_geometry"
+      }
+    ]
+  },
+  "55c228e47c9ab048eef84dca886d58d21f876ff920fbcf780a5a00fcc3fa3c3f": {
+    "beforeSha256": "55c228e47c9ab048eef84dca886d58d21f876ff920fbcf780a5a00fcc3fa3c3f",
+    "activeSha256": "d2a1dd9e40e0cb2e513a195ddfbb5913651017177fa74fac9e82fb873c365b65",
+    "edits": [
+      {
+        "from": 227,
+        "before": "group",
+        "after": "namespace"
+      },
+      {
+        "from": 566,
+        "before": "",
+        "after": "\ngroup Piece_geometry = Piece::*"
+      },
+      {
+        "from": 567,
+        "before": "group",
+        "after": "namespace"
+      },
+      {
+        "from": 763,
+        "before": "",
+        "after": "\ngroup Control_geometry = Control::*"
+      },
+      {
+        "from": 764,
+        "before": "group",
+        "after": "namespace"
+      },
+      {
+        "from": 879,
+        "before": "Piece",
+        "after": "Piece_geometry"
+      },
+      {
+        "from": 939,
+        "before": "Control",
+        "after": "Control_geometry"
+      }
+    ]
+  },
+  "59dce81cb6123d6d3f453c2491f40cf6b83432abda90a61274c1886f86979ef8": {
+    "beforeSha256": "59dce81cb6123d6d3f453c2491f40cf6b83432abda90a61274c1886f86979ef8",
+    "activeSha256": "6a18d3dc5f7beef0101d8f9d4c2117fa035e90ada66a066e8772a6e2458d923b",
+    "edits": [
+      {
+        "from": 37,
+        "before": "group",
+        "after": "namespace"
+      }
+    ]
+  },
+  "c442b24089458df6f17ca10c0fb7d8199b30c6ef4c77cacddade57822279e4c3": {
+    "beforeSha256": "c442b24089458df6f17ca10c0fb7d8199b30c6ef4c77cacddade57822279e4c3",
+    "activeSha256": "ff248731fa1a6579165eaa62b26bc87520b24ad8656949953563cefb0fae81a3",
+    "edits": [
+      {
+        "from": 165,
+        "before": "group",
+        "after": "namespace"
+      },
+      {
+        "from": 272,
+        "before": "",
+        "after": "\ngroup G_geometry = G::*"
+      },
+      {
+        "from": 291,
+        "before": "G",
+        "after": "G_geometry"
+      }
+    ]
+  },
+  "fda710c94756ba5ff646c779a39a9eabc08722b94661dd2cecb9c299ca404060": {
+    "beforeSha256": "fda710c94756ba5ff646c779a39a9eabc08722b94661dd2cecb9c299ca404060",
+    "activeSha256": "8d4718fd595d990486025f522a287a243975e87eef96513ac24b419ade522aac",
+    "edits": [
+      {
+        "from": 165,
+        "before": "group",
+        "after": "namespace"
+      },
+      {
+        "from": 284,
+        "before": "",
+        "after": "\ngroup G_geometry = G::*"
+      },
+      {
+        "from": 303,
+        "before": "G",
+        "after": "G_geometry"
+      }
+    ]
+  },
+  "7d8c7d8e50071d54f3c25d79b462d1ebc810afea3245425c435bcb946d7c90ce": {
+    "beforeSha256": "7d8c7d8e50071d54f3c25d79b462d1ebc810afea3245425c435bcb946d7c90ce",
+    "activeSha256": "3a1a0b5bbf2772a0dbb722a6e67d9ffd00ee275d8260abc2b108ab052bd4c80c",
+    "edits": [
+      {
+        "from": 53,
+        "before": "group",
+        "after": "namespace"
+      },
+      {
+        "from": 163,
+        "before": "",
+        "after": "\ngroup G_geometry = G::*"
+      },
+      {
+        "from": 183,
+        "before": "G",
+        "after": "G_geometry"
+      }
+    ]
+  },
+  "b24cf1cdb33a16e5cbf26ed63e97ada328c7b35e97e822cc0d3fab645de2367e": {
+    "beforeSha256": "b24cf1cdb33a16e5cbf26ed63e97ada328c7b35e97e822cc0d3fab645de2367e",
+    "activeSha256": "f31ca36d4b2aca6f36b8f2ea5b2bea02ade3813087eb33d0ca0479bf48c79727",
+    "edits": [
+      {
+        "from": 159,
+        "before": "group",
+        "after": "namespace"
+      },
+      {
+        "from": 302,
+        "before": "",
+        "after": "\ngroup Piece_geometry = Piece::*"
+      },
+      {
+        "from": 303,
+        "before": "group",
+        "after": "namespace"
+      },
+      {
+        "from": 499,
+        "before": "",
+        "after": "\ngroup Control_geometry = Control::*"
+      },
+      {
+        "from": 500,
+        "before": "group",
+        "after": "namespace"
+      },
+      {
+        "from": 615,
+        "before": "Piece",
+        "after": "Piece_geometry"
+      },
+      {
+        "from": 675,
+        "before": "Control",
+        "after": "Control_geometry"
+      }
+    ]
+  },
+  "3dcb95ebe148c04c2d73da86c643ea58a4ce3784c34b1c5aa240cf9b66109e84": {
+    "beforeSha256": "3dcb95ebe148c04c2d73da86c643ea58a4ce3784c34b1c5aa240cf9b66109e84",
+    "activeSha256": "817deae84432a7621c3676fcc7685258cc93214577b636e41c80dc80d3ba3d2c",
+    "edits": [
+      {
+        "from": 165,
+        "before": "group",
+        "after": "namespace"
+      },
+      {
+        "from": 312,
+        "before": "",
+        "after": "\ngroup G_geometry = G::*"
+      },
+      {
+        "from": 331,
+        "before": "G",
+        "after": "G_geometry"
+      }
+    ]
+  },
+  "14f7b15b93173d2587973113ace5555fd47b2c1eb961bfee3523241e08ceb6c8": {
+    "beforeSha256": "14f7b15b93173d2587973113ace5555fd47b2c1eb961bfee3523241e08ceb6c8",
+    "activeSha256": "d779154b8b3d5e013830596d8c28140398026acc8558e600b744f0a774408a97",
+    "edits": [
+      {
+        "from": 303,
+        "before": "group",
+        "after": "namespace"
+      },
+      {
+        "from": 1257,
+        "before": "",
+        "after": "\ngroup Piece_geometry = Piece::*"
+      },
+      {
+        "from": 1258,
+        "before": "group",
+        "after": "namespace"
+      },
+      {
+        "from": 1404,
+        "before": "",
+        "after": "\ngroup Control_geometry = Control::*"
+      },
+      {
+        "from": 1405,
+        "before": "group",
+        "after": "namespace"
+      },
+      {
+        "from": 1514,
+        "before": "Piece",
+        "after": "Piece_geometry"
+      },
+      {
+        "from": 1597,
+        "before": "Control",
+        "after": "Control_geometry"
+      }
+    ]
+  },
+  "80f7ab749636b4203f0f758cfc3bda7c1de0245ba9a7e0a50e30af2cef3ce7ec": {
+    "beforeSha256": "80f7ab749636b4203f0f758cfc3bda7c1de0245ba9a7e0a50e30af2cef3ce7ec",
+    "activeSha256": "7c3b52d05dd4b5fcca7932264813dc6ce03a495c98a23b7d2421b2f787718667",
+    "edits": [
+      {
+        "from": 277,
+        "before": "group",
+        "after": "namespace"
+      },
+      {
+        "from": 951,
+        "before": "",
+        "after": "\ngroup Piece_geometry = Piece::*"
+      },
+      {
+        "from": 952,
+        "before": "group",
+        "after": "namespace"
+      },
+      {
+        "from": 1098,
+        "before": "",
+        "after": "\ngroup Control_geometry = Control::*"
+      },
+      {
+        "from": 1099,
+        "before": "group",
+        "after": "namespace"
+      },
+      {
+        "from": 1208,
+        "before": "Piece",
+        "after": "Piece_geometry"
+      },
+      {
+        "from": 1291,
+        "before": "Control",
+        "after": "Control_geometry"
+      }
+    ]
+  },
+  "1a44b9ccc9d88af7d127175c5b10e7aaca16c86497e820807916c03a59d42102": {
+    "beforeSha256": "1a44b9ccc9d88af7d127175c5b10e7aaca16c86497e820807916c03a59d42102",
+    "activeSha256": "00f767eb31a185ec11cdd1bcdbab14e187762fca9cd6c9b85771c22e3484d910",
+    "edits": [
+      {
+        "from": 165,
+        "before": "group",
+        "after": "namespace"
+      },
+      {
+        "from": 334,
+        "before": "",
+        "after": "\ngroup G_geometry = G::*"
+      },
+      {
+        "from": 353,
+        "before": "G",
+        "after": "G_geometry"
+      }
+    ]
+  },
+  "c377108b27b2753b60eb4e2415b3ffa2268e754ebe489ac0c31675a3626efe0d": {
+    "beforeSha256": "c377108b27b2753b60eb4e2415b3ffa2268e754ebe489ac0c31675a3626efe0d",
+    "activeSha256": "32985f38a908777489b010a144bf9d2f45ef244783c27b6975db85ac2486a569",
+    "edits": [
+      {
+        "from": 255,
+        "before": "group",
+        "after": "namespace"
+      },
+      {
+        "from": 506,
+        "before": "",
+        "after": "\ngroup Piece_geometry = Piece::*"
+      },
+      {
+        "from": 507,
+        "before": "group",
+        "after": "namespace"
+      },
+      {
+        "from": 703,
+        "before": "",
+        "after": "\ngroup Control_geometry = Control::*"
+      },
+      {
+        "from": 704,
+        "before": "group",
+        "after": "namespace"
+      },
+      {
+        "from": 819,
+        "before": "Piece",
+        "after": "Piece_geometry"
+      },
+      {
+        "from": 879,
+        "before": "Control",
+        "after": "Control_geometry"
+      }
+    ]
+  },
+  "f2b6628bc5f0c7b7bec138de0928b2585e41c2eef5843b2d11c0bfe985aa5b72": {
+    "beforeSha256": "f2b6628bc5f0c7b7bec138de0928b2585e41c2eef5843b2d11c0bfe985aa5b72",
+    "activeSha256": "d3f779265dd9446346bb24eb3ef0d389f2843e25e36a552a347d2d1d4b53a0c3",
+    "edits": [
+      {
+        "from": 122,
+        "before": "group",
+        "after": "namespace"
+      },
+      {
+        "from": 389,
+        "before": "",
+        "after": "\ngroup Piece_geometry = Piece::*"
+      },
+      {
+        "from": 390,
+        "before": "group",
+        "after": "namespace"
+      },
+      {
+        "from": 586,
+        "before": "",
+        "after": "\ngroup Control_geometry = Control::*"
+      },
+      {
+        "from": 587,
+        "before": "group",
+        "after": "namespace"
+      },
+      {
+        "from": 702,
+        "before": "Piece",
+        "after": "Piece_geometry"
+      },
+      {
+        "from": 762,
+        "before": "Control",
+        "after": "Control_geometry"
+      }
+    ]
+  },
+  "24d4629b488cf35257971c97c49be14cd02d2da12791e5bb6e9f487215dcd3af": {
+    "beforeSha256": "24d4629b488cf35257971c97c49be14cd02d2da12791e5bb6e9f487215dcd3af",
+    "activeSha256": "e06f7776a6900207bb7676cbafac776949935ec4bcdbdc8ed23f25f460f63352",
+    "edits": [
+      {
+        "from": 159,
+        "before": "group",
+        "after": "namespace"
+      },
+      {
+        "from": 302,
+        "before": "",
+        "after": "\ngroup Piece_geometry = Piece::*"
+      },
+      {
+        "from": 303,
+        "before": "group",
+        "after": "namespace"
+      },
+      {
+        "from": 499,
+        "before": "",
+        "after": "\ngroup Control_geometry = Control::*"
+      },
+      {
+        "from": 500,
+        "before": "group",
+        "after": "namespace"
+      },
+      {
+        "from": 615,
+        "before": "Piece",
+        "after": "Piece_geometry"
+      },
+      {
+        "from": 675,
+        "before": "Control",
+        "after": "Control_geometry"
+      }
+    ]
+  },
+  "38f873adb05ed4d4b550287802e835d7b117918d40177f4693eea51d5d441342": {
+    "beforeSha256": "38f873adb05ed4d4b550287802e835d7b117918d40177f4693eea51d5d441342",
+    "activeSha256": "b0f45b76eaa4a38eff7b6fa58b7379dbfae324a85ae373e4bfedadecf30a99b0",
+    "edits": [
+      {
+        "from": 94,
+        "before": "group",
+        "after": "namespace"
+      },
+      {
+        "from": 289,
+        "before": "",
+        "after": "\ngroup Piece_geometry = Piece::*"
+      },
+      {
+        "from": 290,
+        "before": "group",
+        "after": "namespace"
+      },
+      {
+        "from": 486,
+        "before": "",
+        "after": "\ngroup Control_geometry = Control::*"
+      },
+      {
+        "from": 487,
+        "before": "group",
+        "after": "namespace"
+      },
+      {
+        "from": 602,
+        "before": "Piece",
+        "after": "Piece_geometry"
+      },
+      {
+        "from": 662,
+        "before": "Control",
+        "after": "Control_geometry"
+      }
+    ]
+  },
+  "2434c82eee49cf2c4ddbdee744dbbd73c114e9e8485f7cefc0a79cc5d2f143cc": {
+    "beforeSha256": "2434c82eee49cf2c4ddbdee744dbbd73c114e9e8485f7cefc0a79cc5d2f143cc",
+    "activeSha256": "dfcc3f0ddd2752ff356032f84765bb1e6da4d9862770170598ec3765194721dd",
+    "edits": [
+      {
+        "from": 254,
+        "before": "group",
+        "after": "namespace"
+      },
+      {
+        "from": 505,
+        "before": "",
+        "after": "\ngroup Piece_geometry = Piece::*"
+      },
+      {
+        "from": 506,
+        "before": "group",
+        "after": "namespace"
+      },
+      {
+        "from": 702,
+        "before": "",
+        "after": "\ngroup Control_geometry = Control::*"
+      },
+      {
+        "from": 703,
+        "before": "group",
+        "after": "namespace"
+      },
+      {
+        "from": 818,
+        "before": "Piece",
+        "after": "Piece_geometry"
+      },
+      {
+        "from": 878,
+        "before": "Control",
+        "after": "Control_geometry"
+      }
+    ]
+  },
+  "08967929f3d222cfaa5d4f311430011158f2a142c5b090c6f7db40edeb36f452": {
+    "beforeSha256": "08967929f3d222cfaa5d4f311430011158f2a142c5b090c6f7db40edeb36f452",
+    "activeSha256": "b4266df5b2044ae9f9e42300f4536ef51d2d66203452353e7546a0d3ac1b0eee",
+    "edits": [
+      {
+        "from": 165,
+        "before": "group",
+        "after": "namespace"
+      },
+      {
+        "from": 331,
+        "before": "",
+        "after": "\ngroup G_geometry = G::*"
+      },
+      {
+        "from": 350,
+        "before": "G",
+        "after": "G_geometry"
+      },
+      {
+        "from": 406,
+        "before": "G",
+        "after": "G_geometry"
+      }
+    ]
+  },
+  "d111a885e01db9f59f9e95656b825c876d37aa0358e49c2795f9bb66c2ac7843": {
+    "beforeSha256": "d111a885e01db9f59f9e95656b825c876d37aa0358e49c2795f9bb66c2ac7843",
+    "activeSha256": "b926efbbe311ddf63c6fd76b19dafdab0758e05cc38cf73cd9d514a2f42fa348",
+    "edits": [
+      {
+        "from": 103,
+        "before": "group",
+        "after": "namespace"
+      }
+    ]
+  },
+  "959b0ecb00675f7c5a731706bd7465c2f962708d2495eabad30c6d2ece8a3034": {
+    "beforeSha256": "959b0ecb00675f7c5a731706bd7465c2f962708d2495eabad30c6d2ece8a3034",
+    "activeSha256": "8c6eb4a8514c424bee5e3e96281788b36e75448a4c561f7017edf5c6b1b3c9d9",
+    "edits": [
+      {
+        "from": 96,
+        "before": "group",
+        "after": "namespace"
+      }
+    ]
+  },
+  "c2505f4f8008759f09386fc004d73f274c8da722992590fae0b375d758f2308c": {
+    "beforeSha256": "c2505f4f8008759f09386fc004d73f274c8da722992590fae0b375d758f2308c",
+    "activeSha256": "486b037bf9582f88eaa50d5b1ec9b743ebbd68e65fcc541d0963c40232929180",
+    "edits": [
+      {
+        "from": 165,
+        "before": "group",
+        "after": "namespace"
+      },
+      {
+        "from": 319,
+        "before": "",
+        "after": "\ngroup G_geometry = G::*"
+      },
+      {
+        "from": 338,
+        "before": "G",
+        "after": "G_geometry"
+      }
+    ]
+  },
+  "9980b59b4cca56b083bf1394dbf2c33d81a6efa0f130f907484864ce5f2da1c7": {
+    "beforeSha256": "9980b59b4cca56b083bf1394dbf2c33d81a6efa0f130f907484864ce5f2da1c7",
+    "activeSha256": "e8b3fd4404f80ed3488d4de996c71b717401636e8f4735b9fd5503cded150243",
+    "edits": [
+      {
+        "from": 94,
+        "before": "group",
+        "after": "namespace"
+      },
+      {
+        "from": 289,
+        "before": "",
+        "after": "\ngroup Piece_geometry = Piece::*"
+      },
+      {
+        "from": 290,
+        "before": "group",
+        "after": "namespace"
+      },
+      {
+        "from": 486,
+        "before": "",
+        "after": "\ngroup Control_geometry = Control::*"
+      },
+      {
+        "from": 487,
+        "before": "group",
+        "after": "namespace"
+      },
+      {
+        "from": 602,
+        "before": "Piece",
+        "after": "Piece_geometry"
+      },
+      {
+        "from": 662,
+        "before": "Control",
+        "after": "Control_geometry"
+      }
+    ]
+  },
+  "c3316ccfdb3952be09c9919603ce8acdfc479cc2ea2551097bb84e84a07ef734": {
+    "beforeSha256": "c3316ccfdb3952be09c9919603ce8acdfc479cc2ea2551097bb84e84a07ef734",
+    "activeSha256": "ca670a2490cc4c0730e299efeb7ece1b8b2cf284dca9ccbcfef7363e23c07334",
+    "edits": [
+      {
+        "from": 165,
+        "before": "group",
+        "after": "namespace"
+      },
+      {
+        "from": 273,
+        "before": "",
+        "after": "\ngroup G_geometry = G::*"
+      },
+      {
+        "from": 292,
+        "before": "G",
+        "after": "G_geometry"
+      }
+    ]
+  },
+  "fff60ec4e982bf4678d462b7b38c76f54784d3c5d579cf0a22ee0d00cb568a73": {
+    "beforeSha256": "fff60ec4e982bf4678d462b7b38c76f54784d3c5d579cf0a22ee0d00cb568a73",
+    "activeSha256": "8bc3a8f3277498fae8e55e8428163d5a4a49544d182c5efab51222f83acf275f",
+    "edits": [
+      {
+        "from": 277,
+        "before": "group",
+        "after": "namespace"
+      },
+      {
+        "from": 1427,
+        "before": "",
+        "after": "\ngroup Piece_geometry = Piece::*"
+      },
+      {
+        "from": 1428,
+        "before": "group",
+        "after": "namespace"
+      },
+      {
+        "from": 1574,
+        "before": "",
+        "after": "\ngroup Control_geometry = Control::*"
+      },
+      {
+        "from": 1575,
+        "before": "group",
+        "after": "namespace"
+      },
+      {
+        "from": 1684,
+        "before": "Piece",
+        "after": "Piece_geometry"
+      },
+      {
+        "from": 1767,
+        "before": "Control",
+        "after": "Control_geometry"
+      }
+    ]
+  },
+  "1a474d746c392b615aa54718e5a5636edd285509974a2ce6c8fb5334e60f3c16": {
+    "beforeSha256": "1a474d746c392b615aa54718e5a5636edd285509974a2ce6c8fb5334e60f3c16",
+    "activeSha256": "1fb98a30b0cd450d73a937743587451314979b4c397c7b9b226d5059051c38c7",
+    "edits": [
+      {
+        "from": 94,
+        "before": "group",
+        "after": "namespace"
+      },
+      {
+        "from": 339,
+        "before": "",
+        "after": "\ngroup Piece_geometry = Piece::*"
+      },
+      {
+        "from": 340,
+        "before": "group",
+        "after": "namespace"
+      },
+      {
+        "from": 536,
+        "before": "",
+        "after": "\ngroup Control_geometry = Control::*"
+      },
+      {
+        "from": 537,
+        "before": "group",
+        "after": "namespace"
+      },
+      {
+        "from": 652,
+        "before": "Piece",
+        "after": "Piece_geometry"
+      },
+      {
+        "from": 712,
+        "before": "Control",
+        "after": "Control_geometry"
+      }
+    ]
+  },
+  "00d7a65f091b6feb95bcf38e56a179e0dc986140587567b13db646ed3f75ce71": {
+    "beforeSha256": "00d7a65f091b6feb95bcf38e56a179e0dc986140587567b13db646ed3f75ce71",
+    "activeSha256": "9103ac0c0ac5ac7d47b5e5e0582522f40d4a24f10511d1f858ac32fe1983d453",
+    "edits": [
+      {
+        "from": 165,
+        "before": "group",
+        "after": "namespace"
+      },
+      {
+        "from": 657,
+        "before": "",
+        "after": "\ngroup G_geometry = G::*"
+      },
+      {
+        "from": 676,
+        "before": "G",
+        "after": "G_geometry"
+      }
+    ]
+  },
+  "2e2c8d760b7cb32dbf2e7e21c148b39a2202c6435eef016fa9dd6bbc18eab1db": {
+    "beforeSha256": "2e2c8d760b7cb32dbf2e7e21c148b39a2202c6435eef016fa9dd6bbc18eab1db",
+    "activeSha256": "e6b6cb119ac3dece1c56cc218b86858c71d1eb267e025125681f353911714312",
+    "edits": [
+      {
+        "from": 94,
+        "before": "group",
+        "after": "namespace"
+      },
+      {
+        "from": 289,
+        "before": "",
+        "after": "\ngroup Piece_geometry = Piece::*"
+      },
+      {
+        "from": 290,
+        "before": "group",
+        "after": "namespace"
+      },
+      {
+        "from": 486,
+        "before": "",
+        "after": "\ngroup Control_geometry = Control::*"
+      },
+      {
+        "from": 487,
+        "before": "group",
+        "after": "namespace"
+      },
+      {
+        "from": 602,
+        "before": "Piece",
+        "after": "Piece_geometry"
+      },
+      {
+        "from": 662,
+        "before": "Control",
+        "after": "Control_geometry"
+      }
+    ]
+  },
+  "9520123fcde40f7042cd63e27e1e266c5ae1cfd6f89939f289cdf9d7c8529f6d": {
+    "beforeSha256": "9520123fcde40f7042cd63e27e1e266c5ae1cfd6f89939f289cdf9d7c8529f6d",
+    "activeSha256": "110ff35392c6fbeac0134ab15919a52b6c73e53ca87129424456e4b035434239",
+    "edits": [
+      {
+        "from": 277,
+        "before": "group",
+        "after": "namespace"
+      },
+      {
+        "from": 951,
+        "before": "",
+        "after": "\ngroup Piece_geometry = Piece::*"
+      },
+      {
+        "from": 952,
+        "before": "group",
+        "after": "namespace"
+      },
+      {
+        "from": 1098,
+        "before": "",
+        "after": "\ngroup Control_geometry = Control::*"
+      },
+      {
+        "from": 1099,
+        "before": "group",
+        "after": "namespace"
+      },
+      {
+        "from": 1208,
+        "before": "Piece",
+        "after": "Piece_geometry"
+      },
+      {
+        "from": 1296,
+        "before": "Control",
+        "after": "Control_geometry"
+      }
+    ]
+  },
+  "a251ea3881721e364227f4c816b2ff339ed99bc8aae35563b9837bb16a5f8344": {
+    "beforeSha256": "a251ea3881721e364227f4c816b2ff339ed99bc8aae35563b9837bb16a5f8344",
+    "activeSha256": "9675c337520e9658c6a9694b09e7905f73733149054a1304ebffe12b1187bf2f",
+    "edits": [
+      {
+        "from": 53,
+        "before": "group",
+        "after": "namespace"
+      },
+      {
+        "from": 165,
+        "before": "",
+        "after": "\ngroup G_geometry = G::*"
+      },
+      {
+        "from": 185,
+        "before": "G",
+        "after": "G_geometry"
+      }
+    ]
+  },
+  "1cd1745a85ec4f8b03932663523a24ca59fac1f5d1487148476b96ef65fda1d8": {
+    "beforeSha256": "1cd1745a85ec4f8b03932663523a24ca59fac1f5d1487148476b96ef65fda1d8",
+    "activeSha256": "50fdca3879a3b4e22e43c05367d484c4cffd77b70bc74eb92297c391fe4a28f3",
+    "edits": [
+      {
+        "from": 165,
+        "before": "group",
+        "after": "namespace"
+      },
+      {
+        "from": 334,
+        "before": "",
+        "after": "\ngroup G_geometry = G::*"
+      },
+      {
+        "from": 353,
+        "before": "G",
+        "after": "G_geometry"
+      }
+    ]
+  },
+  "1199f8bcb20cea6f538449c536c56c43857f1c869bf269dac9799d9a770b3548": {
+    "beforeSha256": "1199f8bcb20cea6f538449c536c56c43857f1c869bf269dac9799d9a770b3548",
+    "activeSha256": "1cb603d22e2d0e50b802613ec99cf4a363de79f3017df1d41af32a9396847b3d",
+    "edits": [
+      {
+        "from": 165,
+        "before": "group",
+        "after": "namespace"
+      },
+      {
+        "from": 304,
+        "before": "",
+        "after": "\ngroup G_geometry = G::*"
+      },
+      {
+        "from": 323,
+        "before": "G",
+        "after": "G_geometry"
+      }
+    ]
+  },
+  "cefb18d6b8bfe91b00000563a69ba06e09ea9160511d4b763b647c5fff0d4dc3": {
+    "beforeSha256": "cefb18d6b8bfe91b00000563a69ba06e09ea9160511d4b763b647c5fff0d4dc3",
+    "activeSha256": "75e96d93613b2b1e6b2cdecc4a8efbae435b8c607142a99c6ec9794c835d1ac4",
+    "edits": [
+      {
+        "from": 165,
+        "before": "group",
+        "after": "namespace"
+      },
+      {
+        "from": 273,
+        "before": "",
+        "after": "\ngroup G_geometry = G::*"
+      },
+      {
+        "from": 292,
+        "before": "G",
+        "after": "G_geometry"
+      }
+    ]
+  },
+  "eff0a567aefb3e12312b84867d9b798f667e0e5e6888a1b760e609e467c248db": {
+    "beforeSha256": "eff0a567aefb3e12312b84867d9b798f667e0e5e6888a1b760e609e467c248db",
+    "activeSha256": "af8424613b50f7a34cb022205a46e841913e0d78ec028b0881fd374fbc91725e",
+    "edits": [
+      {
+        "from": 165,
+        "before": "group",
+        "after": "namespace"
+      },
+      {
+        "from": 334,
+        "before": "",
+        "after": "\ngroup G_geometry = G::*"
+      },
+      {
+        "from": 353,
+        "before": "G",
+        "after": "G_geometry"
+      }
+    ]
+  },
+  "5be21dc3fc9a3110d36482a99178d9eb219ea5a0000fd6fd6b8463c450729ccf": {
+    "beforeSha256": "5be21dc3fc9a3110d36482a99178d9eb219ea5a0000fd6fd6b8463c450729ccf",
+    "activeSha256": "4d026069bcab1db48f1f3de4863b4c743a55aa6ce825d9084090190827b534b1",
+    "edits": [
+      {
+        "from": 277,
+        "before": "group",
+        "after": "namespace"
+      },
+      {
+        "from": 953,
+        "before": "",
+        "after": "\ngroup Piece_geometry = Piece::*"
+      },
+      {
+        "from": 954,
+        "before": "group",
+        "after": "namespace"
+      },
+      {
+        "from": 1100,
+        "before": "",
+        "after": "\ngroup Control_geometry = Control::*"
+      },
+      {
+        "from": 1101,
+        "before": "group",
+        "after": "namespace"
+      },
+      {
+        "from": 1210,
+        "before": "Piece",
+        "after": "Piece_geometry"
+      },
+      {
+        "from": 1295,
+        "before": "Control",
+        "after": "Control_geometry"
+      }
+    ]
+  },
+  "185b5538446c185eba23135ebefa868d591cfbf4ac45b325f2fae4aa8a18608f": {
+    "beforeSha256": "185b5538446c185eba23135ebefa868d591cfbf4ac45b325f2fae4aa8a18608f",
+    "activeSha256": "5e7513b7f3d55854fe0f1bd3205332e2d7688512b4846b13b7ad27714eb65302",
+    "edits": [
+      {
+        "from": 268,
+        "before": "group",
+        "after": "namespace"
+      },
+      {
+        "from": 449,
+        "before": "",
+        "after": "\ngroup G_geometry = G::*"
+      },
+      {
+        "from": 468,
+        "before": "G",
+        "after": "G_geometry"
+      }
+    ]
+  },
+  "9c0e9bd4be86ec324b774af2ba8f315cc3bd5e1023173cc21172c93c07ac40cd": {
+    "beforeSha256": "9c0e9bd4be86ec324b774af2ba8f315cc3bd5e1023173cc21172c93c07ac40cd",
+    "activeSha256": "1280d58c22d6d70f30c21867ee1cada550e0dd3aeb4f1e1629feb5f388e5d963",
+    "edits": [
+      {
+        "from": 278,
+        "before": "group",
+        "after": "namespace"
+      },
+      {
+        "from": 952,
+        "before": "",
+        "after": "\ngroup Piece_geometry = Piece::*"
+      },
+      {
+        "from": 953,
+        "before": "group",
+        "after": "namespace"
+      },
+      {
+        "from": 1099,
+        "before": "",
+        "after": "\ngroup Control_geometry = Control::*"
+      },
+      {
+        "from": 1100,
+        "before": "group",
+        "after": "namespace"
+      },
+      {
+        "from": 1209,
+        "before": "Piece",
+        "after": "Piece_geometry"
+      },
+      {
+        "from": 1292,
+        "before": "Control",
+        "after": "Control_geometry"
+      }
+    ]
+  },
+  "c8fb70a57046525fc654890b3f50198da0bb97ec0bdc8f278bcbcaf254e5352b": {
+    "beforeSha256": "c8fb70a57046525fc654890b3f50198da0bb97ec0bdc8f278bcbcaf254e5352b",
+    "activeSha256": "f219fc110c0d65b285581a0e531ccf0d1a5b135e030350a8e6429c9c288668d7",
+    "edits": [
+      {
+        "from": 143,
+        "before": "group",
+        "after": "namespace"
+      }
+    ]
+  },
+  "2a943a80263c25028c904896320e97c043f5dcb7239effb2e84a8679746cd843": {
+    "beforeSha256": "2a943a80263c25028c904896320e97c043f5dcb7239effb2e84a8679746cd843",
+    "activeSha256": "dcc56f43777adf71dc646aa5336e7e29966c844931365e812ec375832e7adb07",
+    "edits": [
+      {
+        "from": 277,
+        "before": "group",
+        "after": "namespace"
+      },
+      {
+        "from": 951,
+        "before": "",
+        "after": "\ngroup Piece_geometry = Piece::*"
+      },
+      {
+        "from": 952,
+        "before": "group",
+        "after": "namespace"
+      },
+      {
+        "from": 1098,
+        "before": "",
+        "after": "\ngroup Control_geometry = Control::*"
+      },
+      {
+        "from": 1099,
+        "before": "group",
+        "after": "namespace"
+      },
+      {
+        "from": 1208,
+        "before": "Piece",
+        "after": "Piece_geometry"
+      },
+      {
+        "from": 1291,
+        "before": "Control",
+        "after": "Control_geometry"
+      }
+    ]
+  },
+  "d3c25b368b508b2116c38685cc7764b9e850b307f1a3cb180d628b0ab2b9c0b3": {
+    "beforeSha256": "d3c25b368b508b2116c38685cc7764b9e850b307f1a3cb180d628b0ab2b9c0b3",
+    "activeSha256": "b8978ab34a9548935178dfe0e8ea2cf6102baf7e2c2d40572f501b3c578f3d51",
+    "edits": [
+      {
+        "from": 192,
+        "before": "group",
+        "after": "namespace"
+      },
+      {
+        "from": 459,
+        "before": "",
+        "after": "\ngroup Piece_geometry = Piece::*"
+      },
+      {
+        "from": 460,
+        "before": "group",
+        "after": "namespace"
+      },
+      {
+        "from": 656,
+        "before": "",
+        "after": "\ngroup Control_geometry = Control::*"
+      },
+      {
+        "from": 657,
+        "before": "group",
+        "after": "namespace"
+      },
+      {
+        "from": 772,
+        "before": "Piece",
+        "after": "Piece_geometry"
+      },
+      {
+        "from": 832,
+        "before": "Control",
+        "after": "Control_geometry"
+      }
+    ]
+  },
+  "4bee0d6823c057541f594f1a5808362d3edd4f1a779c17b9aaad5a78cb9d2f1f": {
+    "beforeSha256": "4bee0d6823c057541f594f1a5808362d3edd4f1a779c17b9aaad5a78cb9d2f1f",
+    "activeSha256": "2980549bfafd3c095f0bb54c336c4cebadefc91aecd1deaf4e0a06791e376085",
+    "edits": [
+      {
+        "from": 165,
+        "before": "group",
+        "after": "namespace"
+      },
+      {
+        "from": 279,
+        "before": "",
+        "after": "\ngroup G_geometry = G::*"
+      },
+      {
+        "from": 298,
+        "before": "G",
+        "after": "G_geometry"
+      }
+    ]
+  },
+  "9a1405687f9380cb72b08f22525192d9e5f56fe8fc0893b2adc28be8256c97a6": {
+    "beforeSha256": "9a1405687f9380cb72b08f22525192d9e5f56fe8fc0893b2adc28be8256c97a6",
+    "activeSha256": "d9459ebc7d459ef631f8c2341863d0732e81b4841e3b08be03a7d9098202ac0a",
+    "edits": [
+      {
+        "from": 52,
+        "before": "group",
+        "after": "namespace"
+      },
+      {
+        "from": 166,
+        "before": "",
+        "after": "\ngroup G_geometry = G::*"
+      },
+      {
+        "from": 186,
+        "before": "G",
+        "after": "G_geometry"
+      }
+    ]
+  },
+  "0c08b96312cdc1b5212a3834e2d38a446ff86cf0bff433205fa2063febe72139": {
+    "beforeSha256": "0c08b96312cdc1b5212a3834e2d38a446ff86cf0bff433205fa2063febe72139",
+    "activeSha256": "93e447748ae1f451c0ea01041da68813ef664cd97036ae00967657c701170d79",
+    "edits": [
+      {
+        "from": 165,
+        "before": "group",
+        "after": "namespace"
+      },
+      {
+        "from": 445,
+        "before": "",
+        "after": "\ngroup G_geometry = G::*"
+      },
+      {
+        "from": 464,
+        "before": "G",
+        "after": "G_geometry"
+      }
+    ]
+  },
+  "be6807c3a48e063f114f82beb0d9b86ccf263079bc2d075ae1e08c1f3c3f8db8": {
+    "beforeSha256": "be6807c3a48e063f114f82beb0d9b86ccf263079bc2d075ae1e08c1f3c3f8db8",
+    "activeSha256": "11b30dd99f1f663d3fe295147bd2a6198866c04b769da5affcbe96eeaf6a3f16",
+    "edits": [
+      {
+        "from": 193,
+        "before": "group",
+        "after": "namespace"
+      },
+      {
+        "from": 301,
+        "before": "",
+        "after": "\ngroup G_geometry = G::*"
+      },
+      {
+        "from": 320,
+        "before": "G",
+        "after": "G_geometry"
+      }
+    ]
+  },
+  "7dd1120578a44967a44b55d788aafc9705bad51531cd7bc9c75ac71c91f11343": {
+    "beforeSha256": "7dd1120578a44967a44b55d788aafc9705bad51531cd7bc9c75ac71c91f11343",
+    "activeSha256": "cc2023698091ef157481f676d609e3f5fcbe8ee37d517e6dc3e6ca3eea74b59b",
+    "edits": [
+      {
+        "from": 97,
+        "before": "group",
+        "after": "namespace"
+      }
+    ]
+  },
+  "922d081294b22f8385f0c67de3677dc93ee04d03b059c9ceab86220d648c9f02": {
+    "beforeSha256": "922d081294b22f8385f0c67de3677dc93ee04d03b059c9ceab86220d648c9f02",
+    "activeSha256": "b205a5a0d88c5a62c8d5fea6b26ed8129164f305c5f28b048f43389a33a4cf22",
+    "edits": [
+      {
+        "from": 165,
+        "before": "group",
+        "after": "namespace"
+      },
+      {
+        "from": 273,
+        "before": "",
+        "after": "\ngroup G_geometry = G::*"
+      },
+      {
+        "from": 292,
+        "before": "G",
+        "after": "G_geometry"
+      }
+    ]
+  },
+  "c9a839ab63683c178bc5a3d0389dc4ad35cb0d07b6defe657b00451f946210e0": {
+    "beforeSha256": "c9a839ab63683c178bc5a3d0389dc4ad35cb0d07b6defe657b00451f946210e0",
+    "activeSha256": "fd2dfababa95f3e3f635246f288ae851c687d5fcbff45e93899c3bdec2c8b89c",
+    "edits": [
+      {
+        "from": 190,
+        "before": "group",
+        "after": "namespace"
+      },
+      {
+        "from": 362,
+        "before": "",
+        "after": "\ngroup G_geometry = G::*"
+      },
+      {
+        "from": 381,
+        "before": "G",
+        "after": "G_geometry"
+      }
+    ]
+  },
+  "9fa71ab19025c605cd0d8c5a0e3e23a0a9a36ad1126e82a9a32b7a3f19a79dac": {
+    "beforeSha256": "9fa71ab19025c605cd0d8c5a0e3e23a0a9a36ad1126e82a9a32b7a3f19a79dac",
+    "activeSha256": "36e45cfcfa0ccf82a9a316e61162fb4b6364dfec1fe02ebd38822de557656e81",
+    "edits": [
+      {
+        "from": 277,
+        "before": "group",
+        "after": "namespace"
+      },
+      {
+        "from": 961,
+        "before": "",
+        "after": "\ngroup Piece_geometry = Piece::*"
+      },
+      {
+        "from": 962,
+        "before": "group",
+        "after": "namespace"
+      },
+      {
+        "from": 1108,
+        "before": "",
+        "after": "\ngroup Control_geometry = Control::*"
+      },
+      {
+        "from": 1109,
+        "before": "group",
+        "after": "namespace"
+      },
+      {
+        "from": 1218,
+        "before": "Piece",
+        "after": "Piece_geometry"
+      },
+      {
+        "from": 1301,
+        "before": "Control",
+        "after": "Control_geometry"
+      }
+    ]
+  },
+  "084b3b6a98fdd6e5a4d60811f51db59a53bca999ca53d7f706388eb23d2dde12": {
+    "beforeSha256": "084b3b6a98fdd6e5a4d60811f51db59a53bca999ca53d7f706388eb23d2dde12",
+    "activeSha256": "b02f170bb826a24533ae86c9321b04c713a732c27a62546f1ffe27a8fbee91b4",
+    "edits": [
+      {
+        "from": 127,
+        "before": "group",
+        "after": "namespace"
+      },
+      {
+        "from": 270,
+        "before": "",
+        "after": "\ngroup Piece_geometry = Piece::*"
+      },
+      {
+        "from": 271,
+        "before": "group",
+        "after": "namespace"
+      },
+      {
+        "from": 467,
+        "before": "",
+        "after": "\ngroup Control_geometry = Control::*"
+      },
+      {
+        "from": 468,
+        "before": "group",
+        "after": "namespace"
+      },
+      {
+        "from": 583,
+        "before": "Piece",
+        "after": "Piece_geometry"
+      },
+      {
+        "from": 643,
+        "before": "Control",
+        "after": "Control_geometry"
+      }
+    ]
+  },
+  "6875d101e8ab579e9eb5b210b1d8e94c5ac29e813e824b07bdecb633e6edf4ce": {
+    "beforeSha256": "6875d101e8ab579e9eb5b210b1d8e94c5ac29e813e824b07bdecb633e6edf4ce",
+    "activeSha256": "26a81f69fd5943a2c4b902913cc0e54567ba9750d03734cf55949c236ecb6289",
+    "edits": [
+      {
+        "from": 46,
+        "before": "group",
+        "after": "namespace"
+      }
+    ]
+  },
+  "7ee7cf4b8989f30884ce5788b4cc00be424b3b1342b2465688e8ab7300f7ec38": {
+    "beforeSha256": "7ee7cf4b8989f30884ce5788b4cc00be424b3b1342b2465688e8ab7300f7ec38",
+    "activeSha256": "1bd2aa1208f3da76bcccc8b837a7648dd840c9ebe8c2f83399f41334bb51746f",
+    "edits": [
+      {
+        "from": 165,
+        "before": "group",
+        "after": "namespace"
+      },
+      {
+        "from": 273,
+        "before": "",
+        "after": "\ngroup G_geometry = G::*"
+      },
+      {
+        "from": 292,
+        "before": "G",
+        "after": "G_geometry"
+      }
+    ]
+  },
+  "1eeff23c9cb415af84f9183255cc784cd29ca29525fc169ee709cfc97476bec4": {
+    "beforeSha256": "1eeff23c9cb415af84f9183255cc784cd29ca29525fc169ee709cfc97476bec4",
+    "activeSha256": "d0fd21a7f6f39a156359e694940cbdd1d166c4cf2c96a6895d250d3ba2d9e1e8",
+    "edits": [
+      {
+        "from": 165,
+        "before": "group",
+        "after": "namespace"
+      },
+      {
+        "from": 319,
+        "before": "",
+        "after": "\ngroup G_geometry = G::*"
+      },
+      {
+        "from": 338,
+        "before": "G",
+        "after": "G_geometry"
+      }
+    ]
+  },
+  "c58f9d1a6e65f38a1eae2daeeb09420fe23ca6cd6d25b212e3fc33d2663a6c93": {
+    "beforeSha256": "c58f9d1a6e65f38a1eae2daeeb09420fe23ca6cd6d25b212e3fc33d2663a6c93",
+    "activeSha256": "46514250920871a0e8c6880216d3f7c9d9ed871d477b5bad46460acda56eea6e",
+    "edits": [
+      {
+        "from": 277,
+        "before": "group",
+        "after": "namespace"
+      },
+      {
+        "from": 969,
+        "before": "",
+        "after": "\ngroup Piece_geometry = Piece::*"
+      },
+      {
+        "from": 970,
+        "before": "group",
+        "after": "namespace"
+      },
+      {
+        "from": 1116,
+        "before": "",
+        "after": "\ngroup Control_geometry = Control::*"
+      },
+      {
+        "from": 1117,
+        "before": "group",
+        "after": "namespace"
+      },
+      {
+        "from": 1226,
+        "before": "Piece",
+        "after": "Piece_geometry"
+      },
+      {
+        "from": 1309,
+        "before": "Control",
+        "after": "Control_geometry"
+      }
+    ]
+  },
+  "9649e3195de4bd817c4e07dd0672f970d2cd7d956d646c6194afc14f2267fcda": {
+    "beforeSha256": "9649e3195de4bd817c4e07dd0672f970d2cd7d956d646c6194afc14f2267fcda",
+    "activeSha256": "9e01fc474ae0c80f5a3f766957256181b32fbf07ff235e67de23f8bede485a46",
+    "edits": [
+      {
+        "from": 277,
+        "before": "group",
+        "after": "namespace"
+      },
+      {
+        "from": 961,
+        "before": "",
+        "after": "\ngroup Piece_geometry = Piece::*"
+      },
+      {
+        "from": 962,
+        "before": "group",
+        "after": "namespace"
+      },
+      {
+        "from": 1108,
+        "before": "",
+        "after": "\ngroup Control_geometry = Control::*"
+      },
+      {
+        "from": 1109,
+        "before": "group",
+        "after": "namespace"
+      },
+      {
+        "from": 1218,
+        "before": "Piece",
+        "after": "Piece_geometry"
+      },
+      {
+        "from": 1301,
+        "before": "Control",
+        "after": "Control_geometry"
+      }
+    ]
+  },
+  "7639d6c7ab8b502fd15f2e7bc42b25796e69eecc193570a21b796134d77d9fbd": {
+    "beforeSha256": "7639d6c7ab8b502fd15f2e7bc42b25796e69eecc193570a21b796134d77d9fbd",
+    "activeSha256": "6c781b7182efc447ec6c207cfe152a30885fc9ecd814470f626e83458821b083",
+    "edits": [
+      {
+        "from": 165,
+        "before": "group",
+        "after": "namespace"
+      },
+      {
+        "from": 336,
+        "before": "",
+        "after": "\ngroup G_geometry = G::*"
+      },
+      {
+        "from": 355,
+        "before": "G",
+        "after": "G_geometry"
+      }
+    ]
+  },
+  "f62a24c9446bf37afd81b1069c3480b88b3b0149d63fbb02aa0c33d7fa63b2e7": {
+    "beforeSha256": "f62a24c9446bf37afd81b1069c3480b88b3b0149d63fbb02aa0c33d7fa63b2e7",
+    "activeSha256": "2a68394cc0e3fa87a264185d23b8d50ab8289004479d3da3696f4691d1d1f58a",
+    "edits": [
+      {
+        "from": 228,
+        "before": "group",
+        "after": "namespace"
+      },
+      {
+        "from": 479,
+        "before": "",
+        "after": "\ngroup Piece_geometry = Piece::*"
+      },
+      {
+        "from": 480,
+        "before": "group",
+        "after": "namespace"
+      },
+      {
+        "from": 676,
+        "before": "",
+        "after": "\ngroup Control_geometry = Control::*"
+      },
+      {
+        "from": 677,
+        "before": "group",
+        "after": "namespace"
+      },
+      {
+        "from": 792,
+        "before": "Piece",
+        "after": "Piece_geometry"
+      },
+      {
+        "from": 852,
+        "before": "Control",
+        "after": "Control_geometry"
+      }
+    ]
+  },
+  "fdd6ed53937569cc3b1073159c1c064e68a8e1a5cddd7f8e390acee74e080542": {
+    "beforeSha256": "fdd6ed53937569cc3b1073159c1c064e68a8e1a5cddd7f8e390acee74e080542",
+    "activeSha256": "93eb3613f7e5ab3b6a0475c1f57297836100d13a089a7248cc35eb8a13843add",
+    "edits": [
+      {
+        "from": 52,
+        "before": "group",
+        "after": "namespace"
+      },
+      {
+        "from": 348,
+        "before": "",
+        "after": "\ngroup G_geometry = G::*"
+      },
+      {
+        "from": 368,
+        "before": "G",
+        "after": "G_geometry"
+      }
+    ]
+  },
+  "d93f299f5e3da36166b319e38baf3e42411e15f80410460501344cee56adc4c2": {
+    "beforeSha256": "d93f299f5e3da36166b319e38baf3e42411e15f80410460501344cee56adc4c2",
+    "activeSha256": "0dddf8ee14b137fa408165c4eefd1e6b8e75d79398693a63203b9aaf94f91d5a",
+    "edits": [
+      {
+        "from": 190,
+        "before": "group",
+        "after": "namespace"
+      },
+      {
+        "from": 362,
+        "before": "",
+        "after": "\ngroup G_geometry = G::*"
+      },
+      {
+        "from": 381,
+        "before": "G",
+        "after": "G_geometry"
+      }
+    ]
+  },
+  "48a0d5234ddc6e592fceefa0958c85eaa0dc9f568684eb6d8e8af5a46e997d2c": {
+    "beforeSha256": "48a0d5234ddc6e592fceefa0958c85eaa0dc9f568684eb6d8e8af5a46e997d2c",
+    "activeSha256": "cf42b418a80d68a8a59c3dd3e2c8d90cf8c8bc185d5397522d57c68a7e958518",
+    "edits": [
+      {
+        "from": 227,
+        "before": "group",
+        "after": "namespace"
+      },
+      {
+        "from": 537,
+        "before": "",
+        "after": "\ngroup Piece_geometry = Piece::*"
+      },
+      {
+        "from": 538,
+        "before": "group",
+        "after": "namespace"
+      },
+      {
+        "from": 734,
+        "before": "",
+        "after": "\ngroup Control_geometry = Control::*"
+      },
+      {
+        "from": 735,
+        "before": "group",
+        "after": "namespace"
+      },
+      {
+        "from": 850,
+        "before": "Piece",
+        "after": "Piece_geometry"
+      },
+      {
+        "from": 910,
+        "before": "Control",
+        "after": "Control_geometry"
+      }
+    ]
+  },
+  "a7b88631fcdb324ac9f746a354632aaca22bf5adeb69917e809234aaac12a44f": {
+    "beforeSha256": "a7b88631fcdb324ac9f746a354632aaca22bf5adeb69917e809234aaac12a44f",
+    "activeSha256": "500ea63e7e982ce4ec60ce86f73677233147591391d184c2967bd19cbc99c330",
+    "edits": [
+      {
+        "from": 278,
+        "before": "group",
+        "after": "namespace"
+      },
+      {
+        "from": 952,
+        "before": "",
+        "after": "\ngroup Piece_geometry = Piece::*"
+      },
+      {
+        "from": 953,
+        "before": "group",
+        "after": "namespace"
+      },
+      {
+        "from": 1099,
+        "before": "",
+        "after": "\ngroup Control_geometry = Control::*"
+      },
+      {
+        "from": 1100,
+        "before": "group",
+        "after": "namespace"
+      },
+      {
+        "from": 1209,
+        "before": "Piece",
+        "after": "Piece_geometry"
+      },
+      {
+        "from": 1292,
+        "before": "Control",
+        "after": "Control_geometry"
+      }
+    ]
+  },
+  "2a7868f504dddff5a3c9a09d6248a0249fefe3cffef617495d205f86c5464af2": {
+    "beforeSha256": "2a7868f504dddff5a3c9a09d6248a0249fefe3cffef617495d205f86c5464af2",
+    "activeSha256": "9708cc49f811b1760a057dcd23ae31c5fb27b39e3bff1f1bd4b11d06cd2679ef",
+    "edits": [
+      {
+        "from": 165,
+        "before": "group",
+        "after": "namespace"
+      },
+      {
+        "from": 418,
+        "before": "",
+        "after": "\ngroup G_geometry = G::*"
+      },
+      {
+        "from": 437,
+        "before": "G",
+        "after": "G_geometry"
+      }
+    ]
+  },
+  "a4fa167fecf37efbbb54de966c8272d9db50f76ea42cddbffd6800d5486cc233": {
+    "beforeSha256": "a4fa167fecf37efbbb54de966c8272d9db50f76ea42cddbffd6800d5486cc233",
+    "activeSha256": "a4cd97f4a903179ef1eac73660f8d0a4c551a28243ddb372aebbe5e678c5f7fc",
+    "edits": [
+      {
+        "from": 248,
+        "before": "group",
+        "after": "namespace"
+      },
+      {
+        "from": 432,
+        "before": "",
+        "after": "\ngroup G_geometry = G::*"
+      },
+      {
+        "from": 451,
+        "before": "G",
+        "after": "G_geometry"
+      },
+      {
+        "from": 507,
+        "before": "G",
+        "after": "G_geometry"
+      }
+    ]
+  },
+  "422ae1b24346dc52a80f3b0c6167bc91cdd5b2dbef21c5d2b3a577846ca6103d": {
+    "beforeSha256": "422ae1b24346dc52a80f3b0c6167bc91cdd5b2dbef21c5d2b3a577846ca6103d",
+    "activeSha256": "3b7788de1a2c1a108816c15510081389c12acf2b334fb6b6059a23b6f2a617ca",
+    "edits": [
+      {
+        "from": 277,
+        "before": "group",
+        "after": "namespace"
+      },
+      {
+        "from": 1424,
+        "before": "",
+        "after": "\ngroup Piece_geometry = Piece::*"
+      },
+      {
+        "from": 1425,
+        "before": "group",
+        "after": "namespace"
+      },
+      {
+        "from": 1571,
+        "before": "",
+        "after": "\ngroup Control_geometry = Control::*"
+      },
+      {
+        "from": 1572,
+        "before": "group",
+        "after": "namespace"
+      },
+      {
+        "from": 1681,
+        "before": "Piece",
+        "after": "Piece_geometry"
+      },
+      {
+        "from": 1764,
+        "before": "Control",
+        "after": "Control_geometry"
+      }
+    ]
+  },
+  "e0496cb8ae974057b8261a8258e3c507042f2beccaa39ce17a51d9d254c3716f": {
+    "beforeSha256": "e0496cb8ae974057b8261a8258e3c507042f2beccaa39ce17a51d9d254c3716f",
+    "activeSha256": "165a9429e25216d51248e24982a13a13ace0f6abe4f6768395c8408204e01eb7",
+    "edits": [
+      {
+        "from": 165,
+        "before": "group",
+        "after": "namespace"
+      },
+      {
+        "from": 363,
+        "before": "",
+        "after": "\ngroup G_geometry = G::*"
+      },
+      {
+        "from": 382,
+        "before": "G",
+        "after": "G_geometry"
+      }
+    ]
+  },
+  "634b9c95e3c75336188f29f5f9efd4883197ce80ca93bace321c8202f54fbd70": {
+    "beforeSha256": "634b9c95e3c75336188f29f5f9efd4883197ce80ca93bace321c8202f54fbd70",
+    "activeSha256": "8e4c8edc6650af72dc948144de02b341b4e9bdcd25e3cd1a287431c3beca55c1",
+    "edits": [
+      {
+        "from": 92,
+        "before": "group",
+        "after": "namespace"
+      }
+    ]
+  },
+  "ccaa9b392301ffc97616bfd8c70289a8f07efa838977bd5bc6d74570c01ea033": {
+    "beforeSha256": "ccaa9b392301ffc97616bfd8c70289a8f07efa838977bd5bc6d74570c01ea033",
+    "activeSha256": "8f20a381fca6c02ab163e336e666819fbeefa1b46b314c12e8caf7824b354460",
+    "edits": [
+      {
+        "from": 58,
+        "before": "group",
+        "after": "namespace"
+      }
+    ]
+  },
+  "7e3245a3e965cfc314b60b5711d7bd44d62136dbbbcbb75b90934d935460c9c6": {
+    "beforeSha256": "7e3245a3e965cfc314b60b5711d7bd44d62136dbbbcbb75b90934d935460c9c6",
+    "activeSha256": "ef5ab87fc57971e769b8eb950a4ace11168a5144646d756075ea877c399684b8",
+    "edits": [
+      {
+        "from": 94,
+        "before": "group",
+        "after": "namespace"
+      },
+      {
+        "from": 339,
+        "before": "",
+        "after": "\ngroup Piece_geometry = Piece::*"
+      },
+      {
+        "from": 340,
+        "before": "group",
+        "after": "namespace"
+      },
+      {
+        "from": 536,
+        "before": "",
+        "after": "\ngroup Control_geometry = Control::*"
+      },
+      {
+        "from": 537,
+        "before": "group",
+        "after": "namespace"
+      },
+      {
+        "from": 652,
+        "before": "Piece",
+        "after": "Piece_geometry"
+      },
+      {
+        "from": 712,
+        "before": "Control",
+        "after": "Control_geometry"
+      }
+    ]
+  },
+  "eb200806313c6537294924b8f716e5cbf21c6e71edfee5d97a30eedc31547acf": {
+    "beforeSha256": "eb200806313c6537294924b8f716e5cbf21c6e71edfee5d97a30eedc31547acf",
+    "activeSha256": "061497e2df6d80efbd82212f29c9efc9a1c24c16c4963b2a285f322817d94ad5",
+    "edits": [
+      {
+        "from": 143,
+        "before": "group",
+        "after": "namespace"
+      }
+    ]
+  },
+  "f788b4b6f5793a3471a7022d62ba93453db1f483d0f46bb5134a2f3ba53d5f5b": {
+    "beforeSha256": "f788b4b6f5793a3471a7022d62ba93453db1f483d0f46bb5134a2f3ba53d5f5b",
+    "activeSha256": "fb8c024d644d3fef547cf9990527521e609f272b5d6df78c73c7fb341082e441",
+    "edits": [
+      {
+        "from": 52,
+        "before": "group",
+        "after": "namespace"
+      },
+      {
+        "from": 221,
+        "before": "",
+        "after": "\ngroup G_geometry = G::*"
+      },
+      {
+        "from": 241,
+        "before": "G",
+        "after": "G_geometry"
+      }
+    ]
+  },
+  "a949127ebd2815faea305b3f9146e48048fca74dcbd53f1c7f47580955edd967": {
+    "beforeSha256": "a949127ebd2815faea305b3f9146e48048fca74dcbd53f1c7f47580955edd967",
+    "activeSha256": "6ac3d584a8412f87e95118fbfa70942711990763c0d1f762443f79b3b076344d",
+    "edits": [
+      {
+        "from": 165,
+        "before": "group",
+        "after": "namespace"
+      },
+      {
+        "from": 284,
+        "before": "",
+        "after": "\ngroup G_geometry = G::*"
+      },
+      {
+        "from": 303,
+        "before": "G",
+        "after": "G_geometry"
+      }
+    ]
+  },
+  "c165f7991022567f8de113c2716644cbd2513ee9a4cf9517d14443122bc50bef": {
+    "beforeSha256": "c165f7991022567f8de113c2716644cbd2513ee9a4cf9517d14443122bc50bef",
+    "activeSha256": "453af028837ed4ca0da5c2c63f23ab54958acbdd542043d87d0d0fc9db03ab38",
+    "edits": [
+      {
+        "from": 311,
+        "before": "group",
+        "after": "namespace"
+      }
+    ]
+  },
+  "42af81fbc3d715be205c2142402deeac6b14e949a8186cf6bd39774b36417e23": {
+    "beforeSha256": "42af81fbc3d715be205c2142402deeac6b14e949a8186cf6bd39774b36417e23",
+    "activeSha256": "50f685cb7a659ca289328d0dcb4a1eb7f4b066c4589969308a7f27fed0686ae9",
+    "edits": [
+      {
+        "from": 94,
+        "before": "group",
+        "after": "namespace"
+      },
+      {
+        "from": 289,
+        "before": "",
+        "after": "\ngroup Piece_geometry = Piece::*"
+      },
+      {
+        "from": 290,
+        "before": "group",
+        "after": "namespace"
+      },
+      {
+        "from": 486,
+        "before": "",
+        "after": "\ngroup Control_geometry = Control::*"
+      },
+      {
+        "from": 487,
+        "before": "group",
+        "after": "namespace"
+      },
+      {
+        "from": 602,
+        "before": "Piece",
+        "after": "Piece_geometry"
+      },
+      {
+        "from": 662,
+        "before": "Piece",
+        "after": "Piece_geometry"
+      },
+      {
+        "from": 725,
+        "before": "Control",
+        "after": "Control_geometry"
+      }
+    ]
+  },
+  "61b53c072a9375f4be801d45dbefa7b2d91a5187be06d85d073ea265c61ba164": {
+    "beforeSha256": "61b53c072a9375f4be801d45dbefa7b2d91a5187be06d85d073ea265c61ba164",
+    "activeSha256": "0e1c0665d69098a009467b6e40bc140e92a895b43dd11ec1553eea2248492404",
+    "edits": [
+      {
+        "from": 165,
+        "before": "group",
+        "after": "namespace"
+      },
+      {
+        "from": 272,
+        "before": "",
+        "after": "\ngroup G_geometry = G::*"
+      },
+      {
+        "from": 291,
+        "before": "G",
+        "after": "G_geometry"
+      }
+    ]
+  },
+  "8f8746977e24fff8063a28103db19f255304b23f41eed9ee1951c87140d779e6": {
+    "beforeSha256": "8f8746977e24fff8063a28103db19f255304b23f41eed9ee1951c87140d779e6",
+    "activeSha256": "20a1cb18c914c7d1e54a073bd3b2e5b2c6a5fa2962183968347bcc6e33a4c2f7",
+    "edits": [
+      {
+        "from": 58,
+        "before": "group",
+        "after": "namespace"
+      }
+    ]
+  },
+  "dff99a4e56b40488e31dd0181ec85d869a4999160084fa27e51ac412f47c56fb": {
+    "beforeSha256": "dff99a4e56b40488e31dd0181ec85d869a4999160084fa27e51ac412f47c56fb",
+    "activeSha256": "35d7ba6c7f8c3993ff038c4f441f100711148808973f5fa93776f599efee1ccd",
+    "edits": [
+      {
+        "from": 165,
+        "before": "group",
+        "after": "namespace"
+      },
+      {
+        "from": 279,
+        "before": "",
+        "after": "\ngroup G_geometry = G::*"
+      },
+      {
+        "from": 298,
+        "before": "G",
+        "after": "G_geometry"
+      }
+    ]
+  },
+  "51c44a45cf3673c4fd8cf6e90720bb1b7f44e2ebe83d0c1be9bace5a6b8abca3": {
+    "beforeSha256": "51c44a45cf3673c4fd8cf6e90720bb1b7f44e2ebe83d0c1be9bace5a6b8abca3",
+    "activeSha256": "a8f48f5122b0123822efb99f11f6d39dd8648eed7b2b31fcd3055d314fb2650b",
+    "edits": [
+      {
+        "from": 52,
+        "before": "group",
+        "after": "namespace"
+      },
+      {
+        "from": 217,
+        "before": "",
+        "after": "\ngroup G_geometry = G::*"
+      },
+      {
+        "from": 237,
+        "before": "G",
+        "after": "G_geometry"
+      }
+    ]
+  },
+  "d0769727717e88622d009ed3c779a65ca8478c9f9d3d02668a0e64a26d2ef052": {
+    "beforeSha256": "d0769727717e88622d009ed3c779a65ca8478c9f9d3d02668a0e64a26d2ef052",
+    "activeSha256": "664055e111734940e082d611a3a974bb2bc5bd79f763a49ff4d168fc9d9e082b",
+    "edits": [
+      {
+        "from": 94,
+        "before": "group",
+        "after": "namespace"
+      },
+      {
+        "from": 293,
+        "before": "",
+        "after": "\ngroup Piece_geometry = Piece::*"
+      },
+      {
+        "from": 294,
+        "before": "group",
+        "after": "namespace"
+      },
+      {
+        "from": 490,
+        "before": "",
+        "after": "\ngroup Control_geometry = Control::*"
+      },
+      {
+        "from": 491,
+        "before": "group",
+        "after": "namespace"
+      },
+      {
+        "from": 606,
+        "before": "Piece",
+        "after": "Piece_geometry"
+      },
+      {
+        "from": 666,
+        "before": "Control",
+        "after": "Control_geometry"
+      }
+    ]
+  },
+  "8b659d97e4e4f5a51cfdf0d8c633a001b6d16330ee7fcd113ea246cfd185af20": {
+    "beforeSha256": "8b659d97e4e4f5a51cfdf0d8c633a001b6d16330ee7fcd113ea246cfd185af20",
+    "activeSha256": "d9cd806d236492580bec6ef059f0f703b916cb6e831c4fef709ddc786b935f22",
+    "edits": [
+      {
+        "from": 53,
+        "before": "group",
+        "after": "namespace"
+      },
+      {
+        "from": 163,
+        "before": "",
+        "after": "\ngroup G_geometry = G::*"
+      },
+      {
+        "from": 183,
+        "before": "G",
+        "after": "G_geometry"
+      }
+    ]
+  },
+  "dd149fa46e85fd74c7d728769b251561dc485cdf81a538eaa7a660ebd32c9866": {
+    "beforeSha256": "dd149fa46e85fd74c7d728769b251561dc485cdf81a538eaa7a660ebd32c9866",
+    "activeSha256": "305c98eeb195b24935b7ebaf902ebbcb0e1d6a697bf8f29a231ca6197a6334f4",
+    "edits": [
+      {
+        "from": 94,
+        "before": "group",
+        "after": "namespace"
+      },
+      {
+        "from": 289,
+        "before": "",
+        "after": "\ngroup Piece_geometry = Piece::*"
+      },
+      {
+        "from": 290,
+        "before": "group",
+        "after": "namespace"
+      },
+      {
+        "from": 486,
+        "before": "",
+        "after": "\ngroup Control_geometry = Control::*"
+      },
+      {
+        "from": 487,
+        "before": "group",
+        "after": "namespace"
+      },
+      {
+        "from": 602,
+        "before": "Piece",
+        "after": "Piece_geometry"
+      },
+      {
+        "from": 662,
+        "before": "Control",
+        "after": "Control_geometry"
+      }
+    ]
+  },
+  "6136403b6028b10db680bff478c5a799ac718cae734bb258943e9a91aed1263c": {
+    "beforeSha256": "6136403b6028b10db680bff478c5a799ac718cae734bb258943e9a91aed1263c",
+    "activeSha256": "d26ac56fe953fff166b8ca0154a3ee241f39aec6f13b4300511c759746e23699",
+    "edits": [
+      {
+        "from": 98,
+        "before": "group",
+        "after": "namespace"
+      },
+      {
+        "from": 298,
+        "before": "group",
+        "after": "namespace"
+      }
+    ]
+  },
+  "7bee03f7909f2b7104dc646f693f18b7c94b842b0e3b848c7d13111fb1f1ae0e": {
+    "beforeSha256": "7bee03f7909f2b7104dc646f693f18b7c94b842b0e3b848c7d13111fb1f1ae0e",
+    "activeSha256": "51609750bbd6c7cf1c67e354144936b1218eb45915aad30261fdb98b6811c6f1",
+    "edits": [
+      {
+        "from": 94,
+        "before": "group",
+        "after": "namespace"
+      },
+      {
+        "from": 293,
+        "before": "",
+        "after": "\ngroup Piece_geometry = Piece::*"
+      },
+      {
+        "from": 294,
+        "before": "group",
+        "after": "namespace"
+      },
+      {
+        "from": 490,
+        "before": "",
+        "after": "\ngroup Control_geometry = Control::*"
+      },
+      {
+        "from": 491,
+        "before": "group",
+        "after": "namespace"
+      },
+      {
+        "from": 606,
+        "before": "Piece",
+        "after": "Piece_geometry"
+      },
+      {
+        "from": 666,
+        "before": "Control",
+        "after": "Control_geometry"
+      }
+    ]
+  },
+  "3d7cc150cc2e828cc6e52dbbd00123b9164b0a86a38a94ce4bb91cdd5a14fefd": {
+    "beforeSha256": "3d7cc150cc2e828cc6e52dbbd00123b9164b0a86a38a94ce4bb91cdd5a14fefd",
+    "activeSha256": "5b0fce3a5d300ce12d7ee76bdf41189aeee567c99b07dba081510ab79f113e15",
+    "edits": [
+      {
+        "from": 52,
+        "before": "group",
+        "after": "namespace"
+      },
+      {
+        "from": 67,
+        "before": "group",
+        "after": "namespace"
+      },
+      {
+        "from": 242,
+        "before": "",
+        "after": "\n group Inner_geometry = Inner::*"
+      },
+      {
+        "from": 244,
+        "before": "",
+        "after": "\ngroup Outer_geometry = Outer::*"
+      },
+      {
+        "from": 264,
+        "before": "Outer",
+        "after": "Outer_geometry"
+      },
+      {
+        "from": 358,
+        "before": "Outer::Inner",
+        "after": "Outer::Inner_geometry"
+      }
+    ]
+  },
+  "e978069d8f3251245dd6440bb882917e63f9bf9202edf744a194c5c95d996be0": {
+    "beforeSha256": "e978069d8f3251245dd6440bb882917e63f9bf9202edf744a194c5c95d996be0",
+    "activeSha256": "43d31d4930da2c7fc973f025d990235a8581baf248161264d2ea73806bbcbd69",
+    "edits": [
+      {
+        "from": 165,
+        "before": "group",
+        "after": "namespace"
+      },
+      {
+        "from": 294,
+        "before": "",
+        "after": "\ngroup G_geometry = G::*"
+      },
+      {
+        "from": 313,
+        "before": "G",
+        "after": "G_geometry"
+      }
+    ]
+  },
+  "66081751dfb7a5d0536888986592ecffb5debfdb3e0aac3138159d156119e514": {
+    "beforeSha256": "66081751dfb7a5d0536888986592ecffb5debfdb3e0aac3138159d156119e514",
+    "activeSha256": "b48f4cc67157f061dd9dab6b57a94759fdeb6b1fcdf2f5484514d70f65c1152e",
+    "edits": [
+      {
+        "from": 165,
+        "before": "group",
+        "after": "namespace"
+      },
+      {
+        "from": 277,
+        "before": "",
+        "after": "\ngroup G_geometry = G::*"
+      },
+      {
+        "from": 296,
+        "before": "G",
+        "after": "G_geometry"
+      }
+    ]
+  },
+  "f6fb8307a0ef31ffd847208e94571ca909bd6ee22f1c50233feeded3f6c8ec10": {
+    "beforeSha256": "f6fb8307a0ef31ffd847208e94571ca909bd6ee22f1c50233feeded3f6c8ec10",
+    "activeSha256": "eb845c722c583883ac746e7e095622b392965dd7b7a02578e3c51a411c9ed75c",
+    "edits": [
+      {
+        "from": 53,
+        "before": "group",
+        "after": "namespace"
+      },
+      {
+        "from": 165,
+        "before": "",
+        "after": "\ngroup G_geometry = G::*"
+      },
+      {
+        "from": 185,
+        "before": "G",
+        "after": "G_geometry"
+      }
+    ]
+  },
+  "98b27c1ca8e280524692e42fc8792c1dcc91bdcf31e92da8e592f489790c36e0": {
+    "beforeSha256": "98b27c1ca8e280524692e42fc8792c1dcc91bdcf31e92da8e592f489790c36e0",
+    "activeSha256": "6e1e1b9e830a2d4764cda612d4a71656f492a53db03fbf1a89b9f21f380a1997",
+    "edits": [
+      {
+        "from": 92,
+        "before": "group",
+        "after": "namespace"
+      }
+    ]
+  },
+  "cb56a5168a689463224c5116966760f80aec3a7a84dedf00ea447d10efff5e8a": {
+    "beforeSha256": "cb56a5168a689463224c5116966760f80aec3a7a84dedf00ea447d10efff5e8a",
+    "activeSha256": "7fd874acc2a263e6c7b78649c6ffd2210a10a986306fcbd5379bd949d20ed957",
+    "edits": [
+      {
+        "from": 85,
+        "before": "group",
+        "after": "namespace"
+      },
+      {
+        "from": 254,
+        "before": "",
+        "after": "\ngroup G_geometry = G::*"
+      },
+      {
+        "from": 274,
+        "before": "G",
+        "after": "G_geometry"
+      }
+    ]
+  },
+  "e829e913561f8cda79a4143d1c55ade4d37a065c7ec5b30404a53b7a00f29936": {
+    "beforeSha256": "e829e913561f8cda79a4143d1c55ade4d37a065c7ec5b30404a53b7a00f29936",
+    "activeSha256": "1f5158a40db36678e5ce87103b8c0e2a2c9360a3c04d582e3e819a83fea18334",
+    "edits": [
+      {
+        "from": 186,
+        "before": "group",
+        "after": "namespace"
+      },
+      {
+        "from": 453,
+        "before": "",
+        "after": "\ngroup Piece_geometry = Piece::*"
+      },
+      {
+        "from": 454,
+        "before": "group",
+        "after": "namespace"
+      },
+      {
+        "from": 650,
+        "before": "",
+        "after": "\ngroup Control_geometry = Control::*"
+      },
+      {
+        "from": 651,
+        "before": "group",
+        "after": "namespace"
+      },
+      {
+        "from": 766,
+        "before": "Piece",
+        "after": "Piece_geometry"
+      },
+      {
+        "from": 826,
+        "before": "Control",
+        "after": "Control_geometry"
+      }
+    ]
+  },
+  "48f3b622b70fb2ba7f5f0a5f8f88466171afab0b078c74fcd96b185192e2231d": {
+    "beforeSha256": "48f3b622b70fb2ba7f5f0a5f8f88466171afab0b078c74fcd96b185192e2231d",
+    "activeSha256": "136b3e7a296d837b5d0b9e4b2be7a75bbff5daa1dd7a1db601b8496fa45cb309",
+    "edits": [
+      {
+        "from": 58,
+        "before": "group",
+        "after": "namespace"
+      }
+    ]
+  },
+  "26f18daea816440ae7ab63feeabd5f03d682363d1a338e445ea7e4de07403ccb": {
+    "beforeSha256": "26f18daea816440ae7ab63feeabd5f03d682363d1a338e445ea7e4de07403ccb",
+    "activeSha256": "2fcd3a4a9377e89aa4cdf3dede4283548ad72d000351317f5e61f53472310af1",
+    "edits": [
+      {
+        "from": 90,
+        "before": "group",
+        "after": "namespace"
+      }
+    ]
+  },
+  "6bb5e04a609bf241afb4e2713d360fbb5dded6b032158ce8522e8ddd77fce24e": {
+    "beforeSha256": "6bb5e04a609bf241afb4e2713d360fbb5dded6b032158ce8522e8ddd77fce24e",
+    "activeSha256": "bab50c351132c85b97761454a1e10ac0059249a96a6dc89ea3de3a6d54bfa463",
+    "edits": [
+      {
+        "from": 246,
+        "before": "group",
+        "after": "namespace"
+      },
+      {
+        "from": 539,
+        "before": "",
+        "after": "\ngroup G_geometry = G::*"
+      },
+      {
+        "from": 558,
+        "before": "G",
+        "after": "G_geometry"
+      }
+    ]
+  },
+  "fbfe2c48cba0babaef868615f4c46a25777052aaf843ac2d5241871efc564d7c": {
+    "beforeSha256": "fbfe2c48cba0babaef868615f4c46a25777052aaf843ac2d5241871efc564d7c",
+    "activeSha256": "80390c80e07f338e701a5ace0cb5eea2d7e30a4043104505c2524d1434ff6f63",
+    "edits": [
+      {
+        "from": 165,
+        "before": "group",
+        "after": "namespace"
+      },
+      {
+        "from": 334,
+        "before": "",
+        "after": "\ngroup G_geometry = G::*"
+      },
+      {
+        "from": 353,
+        "before": "G",
+        "after": "G_geometry"
+      }
+    ]
+  },
+  "62ca01f3342f3448820774bf0dba788d02433e5b2ced5890b42b314f83b22cdf": {
+    "beforeSha256": "62ca01f3342f3448820774bf0dba788d02433e5b2ced5890b42b314f83b22cdf",
+    "activeSha256": "ee597baf742ba99533a92ef26d31ab51fae37f546e3e6260f3849bacb1b2e9f6",
+    "edits": [
+      {
+        "from": 189,
+        "before": "group",
+        "after": "namespace"
+      },
+      {
+        "from": 456,
+        "before": "",
+        "after": "\ngroup Piece_geometry = Piece::*"
+      },
+      {
+        "from": 457,
+        "before": "group",
+        "after": "namespace"
+      },
+      {
+        "from": 653,
+        "before": "",
+        "after": "\ngroup Control_geometry = Control::*"
+      },
+      {
+        "from": 654,
+        "before": "group",
+        "after": "namespace"
+      },
+      {
+        "from": 769,
+        "before": "Piece",
+        "after": "Piece_geometry"
+      },
+      {
+        "from": 829,
+        "before": "Control",
+        "after": "Control_geometry"
+      }
+    ]
+  },
+  "21f6cfc2c51e730d3e61e9c883c52a9e1d7615f165ba473cb416b1ca1e350c87": {
+    "beforeSha256": "21f6cfc2c51e730d3e61e9c883c52a9e1d7615f165ba473cb416b1ca1e350c87",
+    "activeSha256": "ed3da2d41af155e91ece1e1bf75b35dfde90c7dd701f4cf7f04d49936590cd31",
+    "edits": [
+      {
+        "from": 277,
+        "before": "group",
+        "after": "namespace"
+      },
+      {
+        "from": 952,
+        "before": "",
+        "after": "\ngroup Piece_geometry = Piece::*"
+      },
+      {
+        "from": 953,
+        "before": "group",
+        "after": "namespace"
+      },
+      {
+        "from": 1099,
+        "before": "",
+        "after": "\ngroup Control_geometry = Control::*"
+      },
+      {
+        "from": 1100,
+        "before": "group",
+        "after": "namespace"
+      },
+      {
+        "from": 1209,
+        "before": "Piece",
+        "after": "Piece_geometry"
+      },
+      {
+        "from": 1292,
+        "before": "Control",
+        "after": "Control_geometry"
+      }
+    ]
+  },
+  "c338df31c1250e90348dab677ab882a15bec951a2f46d08c0470fa8b70cb40e9": {
+    "beforeSha256": "c338df31c1250e90348dab677ab882a15bec951a2f46d08c0470fa8b70cb40e9",
+    "activeSha256": "25f662939b0dc67c0314af8d521a633b868d8c05e69523a0262fba2c49e735f9",
+    "edits": [
+      {
+        "from": 283,
+        "before": "group",
+        "after": "namespace"
+      }
+    ]
+  },
+  "3c1da4a950f40b25e6fec89cbc2c13991cf0c9791e4f2c80bf286304624260a8": {
+    "beforeSha256": "3c1da4a950f40b25e6fec89cbc2c13991cf0c9791e4f2c80bf286304624260a8",
+    "activeSha256": "a5eacd51032ee268f0a44f16d4ba3a405206f05efd55696f81bcaefa285b3787",
+    "edits": [
+      {
+        "from": 248,
+        "before": "group",
+        "after": "namespace"
+      },
+      {
+        "from": 432,
+        "before": "",
+        "after": "\ngroup G_geometry = G::*"
+      },
+      {
+        "from": 451,
+        "before": "G",
+        "after": "G_geometry"
+      }
+    ]
+  },
+  "a07579d9dce3302d3ea0ff6e1b523ab8bf26af2b7535268fd4a04ab66b27e9e0": {
+    "beforeSha256": "a07579d9dce3302d3ea0ff6e1b523ab8bf26af2b7535268fd4a04ab66b27e9e0",
+    "activeSha256": "0b810fd9b5f748509815800856c36280b4030d6e85e9814dc07339d0a11bfef3",
+    "edits": [
+      {
+        "from": 267,
+        "before": "group",
+        "after": "namespace"
+      }
+    ]
+  },
+  "fdc6a66533d36cc166585f52356200108d8d154d540a52fb5dde768bf07b8ce1": {
+    "beforeSha256": "fdc6a66533d36cc166585f52356200108d8d154d540a52fb5dde768bf07b8ce1",
+    "activeSha256": "e671b75c53ad757e393c4e831bf6089bc596bf5313ad6382596a7f938d9ea5e5",
+    "edits": [
+      {
+        "from": 165,
+        "before": "group",
+        "after": "namespace"
+      },
+      {
+        "from": 334,
+        "before": "",
+        "after": "\ngroup G_geometry = G::*"
+      },
+      {
+        "from": 353,
+        "before": "G",
+        "after": "G_geometry"
+      }
+    ]
+  },
+  "c688736ffebcbc04891f755139d07d5f989dd2b8b8745edf4c1712b55c3023fd": {
+    "beforeSha256": "c688736ffebcbc04891f755139d07d5f989dd2b8b8745edf4c1712b55c3023fd",
+    "activeSha256": "08e423d9f556779258bd30916c4e1f176363f460367fa6d5cfa43d27b2d67ade",
+    "edits": [
+      {
+        "from": 52,
+        "before": "group",
+        "after": "namespace"
+      },
+      {
+        "from": 166,
+        "before": "",
+        "after": "\ngroup G_geometry = G::*"
+      },
+      {
+        "from": 186,
+        "before": "G",
+        "after": "G_geometry"
+      }
+    ]
+  },
+  "7415b51745ecd20464c06b6c368856f94cedb482b5c12593ae4212e039beb1f9": {
+    "beforeSha256": "7415b51745ecd20464c06b6c368856f94cedb482b5c12593ae4212e039beb1f9",
+    "activeSha256": "7eef19e6d0c9e03e8ab29101f440657e0a0bb5579df8926c75c63966eb1411cc",
+    "edits": [
+      {
+        "from": 303,
+        "before": "group",
+        "after": "namespace"
+      },
+      {
+        "from": 1258,
+        "before": "",
+        "after": "\ngroup Piece_geometry = Piece::*"
+      },
+      {
+        "from": 1259,
+        "before": "group",
+        "after": "namespace"
+      },
+      {
+        "from": 1405,
+        "before": "",
+        "after": "\ngroup Control_geometry = Control::*"
+      },
+      {
+        "from": 1406,
+        "before": "group",
+        "after": "namespace"
+      },
+      {
+        "from": 1515,
+        "before": "Piece",
+        "after": "Piece_geometry"
+      },
+      {
+        "from": 1598,
+        "before": "Control",
+        "after": "Control_geometry"
+      }
+    ]
+  },
+  "f3cbf59f5ec31310c195655baa45160a7f415885a28e975a5b392d8f3ab0a7c4": {
+    "beforeSha256": "f3cbf59f5ec31310c195655baa45160a7f415885a28e975a5b392d8f3ab0a7c4",
+    "activeSha256": "1ed7d806ad23f78754e5ebf72f090d8370e23c23564b99a751b010802323a351",
+    "edits": [
+      {
+        "from": 277,
+        "before": "group",
+        "after": "namespace"
+      },
+      {
+        "from": 942,
+        "before": "",
+        "after": "\ngroup Piece_geometry = Piece::*"
+      },
+      {
+        "from": 943,
+        "before": "group",
+        "after": "namespace"
+      },
+      {
+        "from": 1089,
+        "before": "",
+        "after": "\ngroup Control_geometry = Control::*"
+      },
+      {
+        "from": 1090,
+        "before": "group",
+        "after": "namespace"
+      },
+      {
+        "from": 1199,
+        "before": "Piece",
+        "after": "Piece_geometry"
+      },
+      {
+        "from": 1282,
+        "before": "Control",
+        "after": "Control_geometry"
+      }
+    ]
+  },
+  "94861e7762c9698a20642a593eb1bb069665a23d4a0a51c13452d9fcb987dd2b": {
+    "beforeSha256": "94861e7762c9698a20642a593eb1bb069665a23d4a0a51c13452d9fcb987dd2b",
+    "activeSha256": "fb5c12c944903dd0d98b4b75a1e4b6aa708cffa7a74d899ab4b450c05181f69f",
+    "edits": [
+      {
+        "from": 62,
+        "before": "group",
+        "after": "namespace"
+      },
+      {
+        "from": 248,
+        "before": "",
+        "after": "\ngroup G_geometry = G::*"
+      },
+      {
+        "from": 268,
+        "before": "G",
+        "after": "G_geometry"
+      }
+    ]
+  },
+  "5c94eeec49f5e489a5b4035444837ec0cb65000999ab19850f5f000eb2d1e25e": {
+    "beforeSha256": "5c94eeec49f5e489a5b4035444837ec0cb65000999ab19850f5f000eb2d1e25e",
+    "activeSha256": "37535fabb9f91fbf7a7b62f4823578c8b1fd13d18e6a7e1ec4fd522bb6686928",
+    "edits": [
+      {
+        "from": 209,
+        "before": "group",
+        "after": "namespace"
+      },
+      {
+        "from": 519,
+        "before": "",
+        "after": "\ngroup Piece_geometry = Piece::*"
+      },
+      {
+        "from": 520,
+        "before": "group",
+        "after": "namespace"
+      },
+      {
+        "from": 716,
+        "before": "",
+        "after": "\ngroup Control_geometry = Control::*"
+      },
+      {
+        "from": 717,
+        "before": "group",
+        "after": "namespace"
+      },
+      {
+        "from": 832,
+        "before": "Piece",
+        "after": "Piece_geometry"
+      },
+      {
+        "from": 892,
+        "before": "Control",
+        "after": "Control_geometry"
+      }
+    ]
+  },
+  "787b6d51d3ed58421b7d3fcea508e4a6b8dbb628f733a07f57834c1173e2c888": {
+    "beforeSha256": "787b6d51d3ed58421b7d3fcea508e4a6b8dbb628f733a07f57834c1173e2c888",
+    "activeSha256": "536dd9a4cf9924e825811c6b9cbf680d49fd8760a36c2e6b4ae2ac536856e4b5",
+    "edits": [
+      {
+        "from": 84,
+        "before": "group",
+        "after": "namespace"
+      },
+      {
+        "from": 377,
+        "before": "",
+        "after": "\ngroup G_geometry = G::*"
+      },
+      {
+        "from": 396,
+        "before": "G",
+        "after": "G_geometry"
+      }
+    ]
+  },
+  "efcc48c9ad670ce0bfbc7dc192b454b95ec0bed33298efce8556a3779edd5961": {
+    "beforeSha256": "efcc48c9ad670ce0bfbc7dc192b454b95ec0bed33298efce8556a3779edd5961",
+    "activeSha256": "fe3d7bad4d0c660db46038f54e2aa0ea06e082597430b5e05e1938b9c2bb2205",
+    "edits": [
+      {
+        "from": 75,
+        "before": "group",
+        "after": "namespace"
+      }
+    ]
+  },
+  "0f9f7c5435b6799331fdb79b57267411289a35474ed4c84709d59e6d5cc1f391": {
+    "beforeSha256": "0f9f7c5435b6799331fdb79b57267411289a35474ed4c84709d59e6d5cc1f391",
+    "activeSha256": "7d9d33f278d7b3b58895da56be6b618948fd341422e05d9a4edc32e095f40bb7",
+    "edits": [
+      {
+        "from": 278,
+        "before": "group",
+        "after": "namespace"
+      },
+      {
+        "from": 952,
+        "before": "",
+        "after": "\ngroup Piece_geometry = Piece::*"
+      },
+      {
+        "from": 953,
+        "before": "group",
+        "after": "namespace"
+      },
+      {
+        "from": 1099,
+        "before": "",
+        "after": "\ngroup Control_geometry = Control::*"
+      },
+      {
+        "from": 1100,
+        "before": "group",
+        "after": "namespace"
+      },
+      {
+        "from": 1209,
+        "before": "Piece",
+        "after": "Piece_geometry"
+      },
+      {
+        "from": 1292,
+        "before": "Control",
+        "after": "Control_geometry"
+      }
+    ]
+  },
+  "69d189e34dd36ecf7213d49f5abac0dc00549a239cfbc9cc0cfa1b23a3d97e50": {
+    "beforeSha256": "69d189e34dd36ecf7213d49f5abac0dc00549a239cfbc9cc0cfa1b23a3d97e50",
+    "activeSha256": "208ef3dbdea33f9ace48ee4660373234fcdd05a728c86ac68f981b8ffe642758",
+    "edits": [
+      {
+        "from": 96,
+        "before": "group",
+        "after": "namespace"
+      }
+    ]
+  },
+  "69615bd11337767cf6ee0341fe6783017284bc2f9a851831d3090c694df5d364": {
+    "beforeSha256": "69615bd11337767cf6ee0341fe6783017284bc2f9a851831d3090c694df5d364",
+    "activeSha256": "b09500ca1cf8c688caeb9f1dc1a866d5235a923a5300f45b44b6e903ee920900",
+    "edits": [
+      {
+        "from": 94,
+        "before": "group",
+        "after": "namespace"
+      },
+      {
+        "from": 495,
+        "before": "",
+        "after": "\ngroup Piece_geometry = Piece::*"
+      },
+      {
+        "from": 496,
+        "before": "group",
+        "after": "namespace"
+      },
+      {
+        "from": 692,
+        "before": "",
+        "after": "\ngroup Control_geometry = Control::*"
+      },
+      {
+        "from": 693,
+        "before": "group",
+        "after": "namespace"
+      },
+      {
+        "from": 808,
+        "before": "Piece",
+        "after": "Piece_geometry"
+      },
+      {
+        "from": 868,
+        "before": "Control",
+        "after": "Control_geometry"
+      }
+    ]
+  },
+  "59ce171a34ce121918ce5270ecd3e758da1bdde6fa9e45525bf51274450ea468": {
+    "beforeSha256": "59ce171a34ce121918ce5270ecd3e758da1bdde6fa9e45525bf51274450ea468",
+    "activeSha256": "4b97aaf14ea501d8ab016d2443e6c5697d8e24a5364ab8b3930d924e62f1ab18",
+    "edits": [
+      {
+        "from": 277,
+        "before": "group",
+        "after": "namespace"
+      },
+      {
+        "from": 961,
+        "before": "",
+        "after": "\ngroup Piece_geometry = Piece::*"
+      },
+      {
+        "from": 962,
+        "before": "group",
+        "after": "namespace"
+      },
+      {
+        "from": 1108,
+        "before": "",
+        "after": "\ngroup Control_geometry = Control::*"
+      },
+      {
+        "from": 1109,
+        "before": "group",
+        "after": "namespace"
+      },
+      {
+        "from": 1218,
+        "before": "Piece",
+        "after": "Piece_geometry"
+      },
+      {
+        "from": 1301,
+        "before": "Control",
+        "after": "Control_geometry"
+      }
+    ]
+  },
+  "ac8e22ba3f2f4b6056a73c9115ffe3b9954dacf4d37117ca83b956ea67f89b99": {
+    "beforeSha256": "ac8e22ba3f2f4b6056a73c9115ffe3b9954dacf4d37117ca83b956ea67f89b99",
+    "activeSha256": "b00bc72287717d63cc8cbf40000b59e804ccab426113bdd7735cb34322b2a245",
+    "edits": [
+      {
+        "from": 107,
+        "before": "group",
+        "after": "namespace"
+      },
+      {
+        "from": 282,
+        "before": "",
+        "after": "\ngroup G_geometry = G::*"
+      },
+      {
+        "from": 301,
+        "before": "G",
+        "after": "G_geometry"
+      }
+    ]
+  },
+  "aa71625c94bbee9b194a816efb734173638fa99b497953f173e1bc926aa54e25": {
+    "beforeSha256": "aa71625c94bbee9b194a816efb734173638fa99b497953f173e1bc926aa54e25",
+    "activeSha256": "21fd67f22d4e6497e767658213d366b2eb6aa14b03eabc237d22be2243b413fc",
+    "edits": [
+      {
+        "from": 277,
+        "before": "group",
+        "after": "namespace"
+      },
+      {
+        "from": 1201,
+        "before": "",
+        "after": "\ngroup Piece_geometry = Piece::*"
+      },
+      {
+        "from": 1202,
+        "before": "group",
+        "after": "namespace"
+      },
+      {
+        "from": 1348,
+        "before": "",
+        "after": "\ngroup Control_geometry = Control::*"
+      },
+      {
+        "from": 1349,
+        "before": "group",
+        "after": "namespace"
+      },
+      {
+        "from": 1458,
+        "before": "Piece",
+        "after": "Piece_geometry"
+      },
+      {
+        "from": 1541,
+        "before": "Control",
+        "after": "Control_geometry"
+      }
+    ]
+  },
+  "f140100c3d0003678b93666dcd27712b8878cb637f990adee52acafc76860b35": {
+    "beforeSha256": "f140100c3d0003678b93666dcd27712b8878cb637f990adee52acafc76860b35",
+    "activeSha256": "3b4e44d37025d259025eacb4f6bfd217d0ecb9db70a169178f19e2016ff32b5e",
+    "edits": [
+      {
+        "from": 94,
+        "before": "group",
+        "after": "namespace"
+      },
+      {
+        "from": 289,
+        "before": "",
+        "after": "\ngroup Piece_geometry = Piece::*"
+      },
+      {
+        "from": 290,
+        "before": "group",
+        "after": "namespace"
+      },
+      {
+        "from": 486,
+        "before": "",
+        "after": "\ngroup Control_geometry = Control::*"
+      },
+      {
+        "from": 487,
+        "before": "group",
+        "after": "namespace"
+      },
+      {
+        "from": 602,
+        "before": "Piece",
+        "after": "Piece_geometry"
+      },
+      {
+        "from": 662,
+        "before": "Control",
+        "after": "Control_geometry"
+      }
+    ]
+  },
+  "a239272444d15213e8a2fae6a25079102a070bb69f068efe35abbc38e9951da1": {
+    "beforeSha256": "a239272444d15213e8a2fae6a25079102a070bb69f068efe35abbc38e9951da1",
+    "activeSha256": "c4010698133d1fd42e463b4b4a5a870ce87859867b30f87aa02731bad61871cd",
+    "edits": [
+      {
+        "from": 94,
+        "before": "group",
+        "after": "namespace"
+      },
+      {
+        "from": 293,
+        "before": "",
+        "after": "\ngroup Piece_geometry = Piece::*"
+      },
+      {
+        "from": 294,
+        "before": "group",
+        "after": "namespace"
+      },
+      {
+        "from": 490,
+        "before": "",
+        "after": "\ngroup Control_geometry = Control::*"
+      },
+      {
+        "from": 491,
+        "before": "group",
+        "after": "namespace"
+      },
+      {
+        "from": 606,
+        "before": "Piece",
+        "after": "Piece_geometry"
+      },
+      {
+        "from": 666,
+        "before": "Control",
+        "after": "Control_geometry"
+      }
+    ]
+  },
+  "6a171df134a5faae654e35dbe46f3b9c964939bfb539dd7bf0041a5a78b983ca": {
+    "beforeSha256": "6a171df134a5faae654e35dbe46f3b9c964939bfb539dd7bf0041a5a78b983ca",
+    "activeSha256": "cabff9aa001fbce0993fd01e24fb7c8b80fd7f20c64a83e43560a7d4260de548",
+    "edits": [
+      {
+        "from": 52,
+        "before": "group",
+        "after": "namespace"
+      },
+      {
+        "from": 160,
+        "before": "",
+        "after": "\ngroup G_geometry = G::*"
+      },
+      {
+        "from": 180,
+        "before": "G",
+        "after": "G_geometry"
+      }
+    ]
+  },
+  "af5a4569de5030c6ddd8ccd3e3716f590fbbc0c48c742b1d48ca572d178575a1": {
+    "beforeSha256": "af5a4569de5030c6ddd8ccd3e3716f590fbbc0c48c742b1d48ca572d178575a1",
+    "activeSha256": "db955900b4a03defc38be4eb686cffc658cc064293dbb41c0b98fc290a793909",
+    "edits": [
+      {
+        "from": 163,
+        "before": "group",
+        "after": "namespace"
+      },
+      {
+        "from": 414,
+        "before": "",
+        "after": "\ngroup Piece_geometry = Piece::*"
+      },
+      {
+        "from": 415,
+        "before": "group",
+        "after": "namespace"
+      },
+      {
+        "from": 611,
+        "before": "",
+        "after": "\ngroup Control_geometry = Control::*"
+      },
+      {
+        "from": 612,
+        "before": "group",
+        "after": "namespace"
+      },
+      {
+        "from": 727,
+        "before": "Piece",
+        "after": "Piece_geometry"
+      },
+      {
+        "from": 787,
+        "before": "Control",
+        "after": "Control_geometry"
+      }
+    ]
+  },
+  "be29ca77181a7b642f8142d55035b09e6d2e7f467b7dfc611d6b15b255933f99": {
+    "beforeSha256": "be29ca77181a7b642f8142d55035b09e6d2e7f467b7dfc611d6b15b255933f99",
+    "activeSha256": "eb12fef61dac8601824adfc0f71e7debd6b635e3112c2438d09f0631c925b38c",
+    "edits": [
+      {
+        "from": 92,
+        "before": "group",
+        "after": "namespace"
+      }
+    ]
+  },
+  "1fba2e8aabebe47edc96ceba51a9d6a5afde8169420da32bafac5bbaa5ef6239": {
+    "beforeSha256": "1fba2e8aabebe47edc96ceba51a9d6a5afde8169420da32bafac5bbaa5ef6239",
+    "activeSha256": "32f3f328ecd1c35873a67be68bf296a4aaea3785a455018a6d2e2372f8b9ccc7",
+    "edits": [
+      {
+        "from": 6,
+        "before": "group",
+        "after": "namespace"
+      },
+      {
+        "from": 118,
+        "before": "",
+        "after": "\ngroup G_geometry = G::*"
+      },
+      {
+        "from": 138,
+        "before": "G",
+        "after": "G_geometry"
+      }
+    ]
+  },
+  "96af065989050e33ad2dde1a01426ab2641b75dcfd2c89770d860668ec7db215": {
+    "beforeSha256": "96af065989050e33ad2dde1a01426ab2641b75dcfd2c89770d860668ec7db215",
+    "activeSha256": "feeccd05d6aaf685e17dafe3486f8de79b80a408174b0bc810181a8d1af9a285",
+    "edits": [
+      {
+        "from": 40,
+        "before": "group",
+        "after": "namespace"
+      },
+      {
+        "from": 142,
+        "before": "",
+        "after": "\ngroup Other_geometry = Other::*"
+      },
+      {
+        "from": 165,
+        "before": "Other",
+        "after": "Other_geometry"
+      }
+    ]
+  },
+  "1df2ccb271bad4e5049792196bad404380d488bd17c45156522ad5b1b7ffeb15": {
+    "beforeSha256": "1df2ccb271bad4e5049792196bad404380d488bd17c45156522ad5b1b7ffeb15",
+    "activeSha256": "cd2231f67ec6f7b7b41fdf8fc10e69e571bfa6baed291892d6621dd902e24425",
+    "edits": [
+      {
+        "from": 277,
+        "before": "group",
+        "after": "namespace"
+      },
+      {
+        "from": 968,
+        "before": "",
+        "after": "\ngroup Piece_geometry = Piece::*"
+      },
+      {
+        "from": 969,
+        "before": "group",
+        "after": "namespace"
+      },
+      {
+        "from": 1115,
+        "before": "",
+        "after": "\ngroup Control_geometry = Control::*"
+      },
+      {
+        "from": 1116,
+        "before": "group",
+        "after": "namespace"
+      },
+      {
+        "from": 1225,
+        "before": "Piece",
+        "after": "Piece_geometry"
+      },
+      {
+        "from": 1308,
+        "before": "Control",
+        "after": "Control_geometry"
+      }
+    ]
+  },
+  "cd9a8d70ede2589ee1c7cbfe3b8d0cfafc2f3658297b7ae35a292fa9238ade4b": {
+    "beforeSha256": "cd9a8d70ede2589ee1c7cbfe3b8d0cfafc2f3658297b7ae35a292fa9238ade4b",
+    "activeSha256": "2a26c0b777f550ce7d0450b70c03bce3e45d525dae0ed8be53c56953ba8aff62",
+    "edits": [
+      {
+        "from": 75,
+        "before": "group",
+        "after": "namespace"
+      }
+    ]
+  },
+  "8d1f7990a654ec1aa7954d97b67dc848d59056744c57b40a3772ed917dd8911c": {
+    "beforeSha256": "8d1f7990a654ec1aa7954d97b67dc848d59056744c57b40a3772ed917dd8911c",
+    "activeSha256": "17c39f98a671f201ca9be1724c21236b8e128ae8a2568a2e48f3f4fdf6a671af",
+    "edits": [
+      {
+        "from": 277,
+        "before": "group",
+        "after": "namespace"
+      },
+      {
+        "from": 951,
+        "before": "",
+        "after": "\ngroup Piece_geometry = Piece::*"
+      },
+      {
+        "from": 952,
+        "before": "group",
+        "after": "namespace"
+      },
+      {
+        "from": 1098,
+        "before": "",
+        "after": "\ngroup Control_geometry = Control::*"
+      },
+      {
+        "from": 1099,
+        "before": "group",
+        "after": "namespace"
+      },
+      {
+        "from": 1208,
+        "before": "Piece",
+        "after": "Piece_geometry"
+      },
+      {
+        "from": 1291,
+        "before": "Control",
+        "after": "Control_geometry"
+      }
+    ]
+  },
+  "f2da1d36a4cc06a34126a826cf217c7e75e9e974d86653a084e066d63f53f0a3": {
+    "beforeSha256": "f2da1d36a4cc06a34126a826cf217c7e75e9e974d86653a084e066d63f53f0a3",
+    "activeSha256": "e0280c0fe1d453c1392d97d4092d656facdbb01c90ed96939d5461eaeaee72cc",
+    "edits": [
+      {
+        "from": 72,
+        "before": "group",
+        "after": "namespace"
+      }
+    ]
+  },
+  "ae7c37ab2e5aebc2fb63e6b6d4a3ced17296682e576130c241270e5cc7e779e5": {
+    "beforeSha256": "ae7c37ab2e5aebc2fb63e6b6d4a3ced17296682e576130c241270e5cc7e779e5",
+    "activeSha256": "92be0f8e883a636663f5656bf39e65872df46fba004e7845a94392120222127c",
+    "edits": [
+      {
+        "from": 6,
+        "before": "group",
+        "after": "namespace"
+      },
+      {
+        "from": 111,
+        "before": "group",
+        "after": "namespace"
+      }
+    ]
+  },
+  "6f1641c2165c7417b0d6458ce17e30d3650ea98cb7c7c4d9247d93a97cfb2cb8": {
+    "beforeSha256": "6f1641c2165c7417b0d6458ce17e30d3650ea98cb7c7c4d9247d93a97cfb2cb8",
+    "activeSha256": "4e72892c8d65923014d5923927387a0e606d0c791fcabd5f6b648d4e5488b063",
+    "edits": [
+      {
+        "from": 160,
+        "before": "group",
+        "after": "namespace"
+      },
+      {
+        "from": 303,
+        "before": "",
+        "after": "\ngroup Piece_geometry = Piece::*"
+      },
+      {
+        "from": 304,
+        "before": "group",
+        "after": "namespace"
+      },
+      {
+        "from": 500,
+        "before": "",
+        "after": "\ngroup Control_geometry = Control::*"
+      },
+      {
+        "from": 501,
+        "before": "group",
+        "after": "namespace"
+      },
+      {
+        "from": 616,
+        "before": "Piece",
+        "after": "Piece_geometry"
+      },
+      {
+        "from": 676,
+        "before": "Control",
+        "after": "Control_geometry"
+      }
+    ]
+  },
+  "bcaacfd8cdb36dc60f176fc4251ef4df409df2ef74e5c0f8fb0552812a1f0c3f": {
+    "beforeSha256": "bcaacfd8cdb36dc60f176fc4251ef4df409df2ef74e5c0f8fb0552812a1f0c3f",
+    "activeSha256": "7139ce0eb5c6d9d2caaa82fa34599377d5f497cde09fc6cb9900fa9a4e3d43a0",
+    "edits": [
+      {
+        "from": 175,
+        "before": "group",
+        "after": "namespace"
+      }
+    ]
+  },
+  "c944bc121c0a67bd0b229bf0e6796e40e265cd2559816e99538988ac3ecce5d6": {
+    "beforeSha256": "c944bc121c0a67bd0b229bf0e6796e40e265cd2559816e99538988ac3ecce5d6",
+    "activeSha256": "c4e8f4a51297254e48da07d5b091d885d9b167c48c91c9444cd5fe7e4da893d2",
+    "edits": [
+      {
+        "from": 30,
+        "before": "group",
+        "after": "namespace"
+      }
+    ]
+  },
+  "2185001327469361feb2d914669b4e680bd3725030010587604c64f15ecf94d7": {
+    "beforeSha256": "2185001327469361feb2d914669b4e680bd3725030010587604c64f15ecf94d7",
+    "activeSha256": "0a90a861d9c1ee8cd8bf6911d9a9079f048ed21eca1965da4ad10ced0071bbf8",
+    "edits": [
+      {
+        "from": 225,
+        "before": "group",
+        "after": "namespace"
+      },
+      {
+        "from": 476,
+        "before": "",
+        "after": "\ngroup Piece_geometry = Piece::*"
+      },
+      {
+        "from": 477,
+        "before": "group",
+        "after": "namespace"
+      },
+      {
+        "from": 673,
+        "before": "",
+        "after": "\ngroup Control_geometry = Control::*"
+      },
+      {
+        "from": 674,
+        "before": "group",
+        "after": "namespace"
+      },
+      {
+        "from": 789,
+        "before": "Piece",
+        "after": "Piece_geometry"
+      },
+      {
+        "from": 849,
+        "before": "Control",
+        "after": "Control_geometry"
+      }
+    ]
+  },
+  "20ceb5f7d5d4610815f71b337d6ee72d6b001ca705bf8670baacb75dac0845ce": {
+    "beforeSha256": "20ceb5f7d5d4610815f71b337d6ee72d6b001ca705bf8670baacb75dac0845ce",
+    "activeSha256": "489fe32e8649b9e4d3aadd3111f45c609e4ae6adda671630836081ccfe73e92e",
+    "edits": [
+      {
+        "from": 277,
+        "before": "group",
+        "after": "namespace"
+      },
+      {
+        "from": 940,
+        "before": "",
+        "after": "\ngroup Piece_geometry = Piece::*"
+      },
+      {
+        "from": 941,
+        "before": "group",
+        "after": "namespace"
+      },
+      {
+        "from": 1087,
+        "before": "",
+        "after": "\ngroup Control_geometry = Control::*"
+      },
+      {
+        "from": 1088,
+        "before": "group",
+        "after": "namespace"
+      },
+      {
+        "from": 1197,
+        "before": "Piece",
+        "after": "Piece_geometry"
+      },
+      {
+        "from": 1280,
+        "before": "Control",
+        "after": "Control_geometry"
+      }
+    ]
+  },
+  "a84743a9c230800c8a038bdb5bf6e298efd00ddd9e8f4be8399e6998b6d0f70f": {
+    "beforeSha256": "a84743a9c230800c8a038bdb5bf6e298efd00ddd9e8f4be8399e6998b6d0f70f",
+    "activeSha256": "fd643d429cf8791c02cefaa1408630af45126a4416ac91bf0e77178b4528a6b7",
+    "edits": [
+      {
+        "from": 6,
+        "before": "group",
+        "after": "namespace"
+      }
+    ]
+  },
+  "7d17a179c645bfe411ac6eb4a4446926ebc77a54705fcfc65438a7b126f90d7d": {
+    "beforeSha256": "7d17a179c645bfe411ac6eb4a4446926ebc77a54705fcfc65438a7b126f90d7d",
+    "activeSha256": "6db64bc1937161e79c24dec1f0644d5468990954318d17c787c0e2dd9d4c7225",
+    "edits": [
+      {
+        "from": 46,
+        "before": "group",
+        "after": "namespace"
+      }
+    ]
+  },
+  "dbfe4fb689bc7dd5a98074445ae092df8f50dea8d851ada8d3c3c75680dbbd12": {
+    "beforeSha256": "dbfe4fb689bc7dd5a98074445ae092df8f50dea8d851ada8d3c3c75680dbbd12",
+    "activeSha256": "65bc6952aeb6bee2822605e5386a80eb25050835c0a46b1fbbc143af8f5e86f3",
+    "edits": [
+      {
+        "from": 94,
+        "before": "group",
+        "after": "namespace"
+      },
+      {
+        "from": 289,
+        "before": "",
+        "after": "\ngroup Piece_geometry = Piece::*"
+      },
+      {
+        "from": 290,
+        "before": "group",
+        "after": "namespace"
+      },
+      {
+        "from": 486,
+        "before": "",
+        "after": "\ngroup Control_geometry = Control::*"
+      },
+      {
+        "from": 487,
+        "before": "group",
+        "after": "namespace"
+      },
+      {
+        "from": 602,
+        "before": "Piece",
+        "after": "Piece_geometry"
+      },
+      {
+        "from": 687,
+        "before": "Control",
+        "after": "Control_geometry"
+      }
+    ]
+  },
+  "c66a321167e73cea537d6a00c73a24425607b7cc07c5cc80e606d5fa5d00dc9c": {
+    "beforeSha256": "c66a321167e73cea537d6a00c73a24425607b7cc07c5cc80e606d5fa5d00dc9c",
+    "activeSha256": "8709d21dc1181f8b3fe480004e53376fd2e8a6dcefa325caf291a594f8113d5f",
+    "edits": [
+      {
+        "from": 51,
+        "before": "group",
+        "after": "namespace"
+      },
+      {
+        "from": 219,
+        "before": "group",
+        "after": "namespace"
+      }
+    ]
+  },
+  "001ea38f84eb67f0b197a67abe916c242c00ee7c342395980648f64724142b86": {
+    "beforeSha256": "001ea38f84eb67f0b197a67abe916c242c00ee7c342395980648f64724142b86",
+    "activeSha256": "582647f4ac44c20906f9681682bf2439d913d1b3177969f72a5fae4a72cdd943",
+    "edits": [
+      {
+        "from": 277,
+        "before": "group",
+        "after": "namespace"
+      },
+      {
+        "from": 942,
+        "before": "",
+        "after": "\ngroup Piece_geometry = Piece::*"
+      },
+      {
+        "from": 943,
+        "before": "group",
+        "after": "namespace"
+      },
+      {
+        "from": 1089,
+        "before": "",
+        "after": "\ngroup Control_geometry = Control::*"
+      },
+      {
+        "from": 1090,
+        "before": "group",
+        "after": "namespace"
+      },
+      {
+        "from": 1199,
+        "before": "Piece",
+        "after": "Piece_geometry"
+      },
+      {
+        "from": 1282,
+        "before": "Control",
+        "after": "Control_geometry"
+      }
+    ]
+  },
+  "a5d49b438089c06add68b18387dcc07661c6c5676b787df2e0e75952e8b2631c": {
+    "beforeSha256": "a5d49b438089c06add68b18387dcc07661c6c5676b787df2e0e75952e8b2631c",
+    "activeSha256": "8e97e6c99163b5967c3b3378449631488e295453fda52cfc592de337b87a0d43",
+    "edits": [
+      {
+        "from": 329,
+        "before": "group",
+        "after": "namespace"
+      }
+    ]
+  },
+  "5525bf6c2fca0ecc7920a1ffe9e64b36ede6df327893af5dcdddf2ac2190721a": {
+    "beforeSha256": "5525bf6c2fca0ecc7920a1ffe9e64b36ede6df327893af5dcdddf2ac2190721a",
+    "activeSha256": "6d50f2f761ac7b4711b1cd2fb036ebbc2899f4b8463db27444bb86a7282cfa80",
+    "edits": [
+      {
+        "from": 277,
+        "before": "group",
+        "after": "namespace"
+      },
+      {
+        "from": 951,
+        "before": "",
+        "after": "\ngroup Piece_geometry = Piece::*"
+      },
+      {
+        "from": 952,
+        "before": "group",
+        "after": "namespace"
+      },
+      {
+        "from": 1098,
+        "before": "",
+        "after": "\ngroup Control_geometry = Control::*"
+      },
+      {
+        "from": 1099,
+        "before": "group",
+        "after": "namespace"
+      },
+      {
+        "from": 1208,
+        "before": "Piece",
+        "after": "Piece_geometry"
+      },
+      {
+        "from": 1291,
+        "before": "Control",
+        "after": "Control_geometry"
+      }
+    ]
+  },
+  "ba9742bb4fe5def7753b34e40c1c0b8b58b7a5363678ccaac34240b0b57f9a0a": {
+    "beforeSha256": "ba9742bb4fe5def7753b34e40c1c0b8b58b7a5363678ccaac34240b0b57f9a0a",
+    "activeSha256": "3b62b55f5776b9def32a29569a8617d1f768e5043ab39867f11a6797d706d729",
+    "edits": [
+      {
+        "from": 75,
+        "before": "group",
+        "after": "namespace"
+      }
+    ]
+  },
+  "d015aea4ed7b7ad7519575f6c30afe60ff517913db7f9dce6b5a07de1714240c": {
+    "beforeSha256": "d015aea4ed7b7ad7519575f6c30afe60ff517913db7f9dce6b5a07de1714240c",
+    "activeSha256": "13a1eaccc93cf0c772a788a9ef90b4b4d525723af0e01020562d77d6039834e9",
+    "edits": [
+      {
+        "from": 254,
+        "before": "group",
+        "after": "namespace"
+      },
+      {
+        "from": 505,
+        "before": "",
+        "after": "\ngroup Piece_geometry = Piece::*"
+      },
+      {
+        "from": 506,
+        "before": "group",
+        "after": "namespace"
+      },
+      {
+        "from": 702,
+        "before": "",
+        "after": "\ngroup Control_geometry = Control::*"
+      },
+      {
+        "from": 703,
+        "before": "group",
+        "after": "namespace"
+      },
+      {
+        "from": 818,
+        "before": "Piece",
+        "after": "Piece_geometry"
+      },
+      {
+        "from": 878,
+        "before": "Control",
+        "after": "Control_geometry"
+      }
+    ]
+  },
+  "51ebceb24bd8620262ede611b28609b9555e4e72721f25c15721ad3661e1cb95": {
+    "beforeSha256": "51ebceb24bd8620262ede611b28609b9555e4e72721f25c15721ad3661e1cb95",
+    "activeSha256": "72e9ebe34cda91f22af1377e1d19cb2f15dda29c2b1b76c980eb1ffe709547ea",
+    "edits": [
+      {
+        "from": 218,
+        "before": "group",
+        "after": "namespace"
+      },
+      {
+        "from": 485,
+        "before": "",
+        "after": "\ngroup Piece_geometry = Piece::*"
+      },
+      {
+        "from": 486,
+        "before": "group",
+        "after": "namespace"
+      },
+      {
+        "from": 682,
+        "before": "",
+        "after": "\ngroup Control_geometry = Control::*"
+      },
+      {
+        "from": 683,
+        "before": "group",
+        "after": "namespace"
+      },
+      {
+        "from": 798,
+        "before": "Piece",
+        "after": "Piece_geometry"
+      },
+      {
+        "from": 858,
+        "before": "Control",
+        "after": "Control_geometry"
+      }
+    ]
+  },
+  "ff95305791d80f21acd9361d5fa4bac6f0b4f2b2ad779b23b90ef3e566b78dac": {
+    "beforeSha256": "ff95305791d80f21acd9361d5fa4bac6f0b4f2b2ad779b23b90ef3e566b78dac",
+    "activeSha256": "ef88a0e0b8af6e015fa25553570ce08eacb0dd4b2f16b970441e04616b41df39",
+    "edits": [
+      {
+        "from": 165,
+        "before": "group",
+        "after": "namespace"
+      },
+      {
+        "from": 279,
+        "before": "",
+        "after": "\ngroup G_geometry = G::*"
+      },
+      {
+        "from": 298,
+        "before": "G",
+        "after": "G_geometry"
+      }
+    ]
+  },
+  "2a5dc1b44675a37114b22b8eba02048561f240a980a0f1b57b49673d574450bc": {
+    "beforeSha256": "2a5dc1b44675a37114b22b8eba02048561f240a980a0f1b57b49673d574450bc",
+    "activeSha256": "f3529a81595f683041b2dddbf65b1e8d282a49a14e46a5fc708d7ac503e9be87",
+    "edits": [
+      {
+        "from": 165,
+        "before": "group",
+        "after": "namespace"
+      },
+      {
+        "from": 279,
+        "before": "",
+        "after": "\ngroup G_geometry = G::*"
+      },
+      {
+        "from": 298,
+        "before": "G",
+        "after": "G_geometry"
+      }
+    ]
+  },
+  "f7cb2eb086b5ebf509c311493d555a28ea124ccda814b7ff8539ae32e80a278c": {
+    "beforeSha256": "f7cb2eb086b5ebf509c311493d555a28ea124ccda814b7ff8539ae32e80a278c",
+    "activeSha256": "68655a0b7e992164cc863c2486c0cf913dcc06fe9c249d5a940e5cda8eec1876",
+    "edits": [
+      {
+        "from": 52,
+        "before": "group",
+        "after": "namespace"
+      },
+      {
+        "from": 222,
+        "before": "",
+        "after": "\ngroup G_geometry = G::*"
+      },
+      {
+        "from": 242,
+        "before": "G",
+        "after": "G_geometry"
+      }
+    ]
+  },
+  "2f92aa5f57e89ce12e08adff436029881d557f6d92a7f539a4f60140a2028e8a": {
+    "beforeSha256": "2f92aa5f57e89ce12e08adff436029881d557f6d92a7f539a4f60140a2028e8a",
+    "activeSha256": "7642e3e5f5bcd8d02c3a9335b0d72f18a38c9d5849afe47a3e9693757c3d39cc",
+    "edits": [
+      {
+        "from": 165,
+        "before": "group",
+        "after": "namespace"
+      },
+      {
+        "from": 277,
+        "before": "",
+        "after": "\ngroup G_geometry = G::*"
+      },
+      {
+        "from": 296,
+        "before": "G",
+        "after": "G_geometry"
+      }
+    ]
+  },
+  "2a157f825a8050963a5c92a9b559e1df824c9edc8e123d71cd3851c6b31ccc1c": {
+    "beforeSha256": "2a157f825a8050963a5c92a9b559e1df824c9edc8e123d71cd3851c6b31ccc1c",
+    "activeSha256": "e7d4e91c421580c70d1dd2c7aefb4f1d9f8f09b797e0195eac8162cd422e993a",
+    "edits": [
+      {
+        "from": 123,
+        "before": "group",
+        "after": "namespace"
+      },
+      {
+        "from": 266,
+        "before": "",
+        "after": "\ngroup Piece_geometry = Piece::*"
+      },
+      {
+        "from": 267,
+        "before": "group",
+        "after": "namespace"
+      },
+      {
+        "from": 463,
+        "before": "",
+        "after": "\ngroup Control_geometry = Control::*"
+      },
+      {
+        "from": 464,
+        "before": "group",
+        "after": "namespace"
+      },
+      {
+        "from": 579,
+        "before": "Piece",
+        "after": "Piece_geometry"
+      },
+      {
+        "from": 639,
+        "before": "Control",
+        "after": "Control_geometry"
+      }
+    ]
+  },
+  "2d19a2824b431f0b6b7a17793a688fad8a50eff91ffb7b0833fd825750ca22a7": {
+    "beforeSha256": "2d19a2824b431f0b6b7a17793a688fad8a50eff91ffb7b0833fd825750ca22a7",
+    "activeSha256": "4a87a6eb6347cff92e6216e24a772213057e703775ca90443fd41daabe77949b",
+    "edits": [
+      {
+        "from": 305,
+        "before": "group",
+        "after": "namespace"
+      }
+    ]
+  },
+  "2e234b2cc056798d98366384cb0079cf03ddf69d83cc1ee0f154721fca2b5ca7": {
+    "beforeSha256": "2e234b2cc056798d98366384cb0079cf03ddf69d83cc1ee0f154721fca2b5ca7",
+    "activeSha256": "a7a26c1f285b29b59f8a22b43c655df8da924eb725c4bb5c376eb26974b7e1bb",
+    "edits": [
+      {
+        "from": 165,
+        "before": "group",
+        "after": "namespace"
+      },
+      {
+        "from": 334,
+        "before": "",
+        "after": "\ngroup G_geometry = G::*"
+      },
+      {
+        "from": 353,
+        "before": "G",
+        "after": "G_geometry"
+      }
+    ]
+  },
+  "09574ba314c8d94ea516b895db4159f43368b9ba538206f571f5b89d2bab1c9d": {
+    "beforeSha256": "09574ba314c8d94ea516b895db4159f43368b9ba538206f571f5b89d2bab1c9d",
+    "activeSha256": "caacebac8d769c656189b76feed40fb8610cecca952159e098a5bd34494011b5",
+    "edits": [
+      {
+        "from": 6,
+        "before": "group",
+        "after": "namespace"
+      },
+      {
+        "from": 221,
+        "before": "",
+        "after": "\ngroup G_geometry = G::*"
+      },
+      {
+        "from": 240,
+        "before": "G",
+        "after": "G_geometry"
+      }
+    ]
+  },
+  "33f54a970be2c3ac20e9110a460e4d1f78e6ce0d80e69c6d6b2168a15973377a": {
+    "beforeSha256": "33f54a970be2c3ac20e9110a460e4d1f78e6ce0d80e69c6d6b2168a15973377a",
+    "activeSha256": "018209bea745261f425b81547a297079a9b7cd2b56deead742074fdf69832eae",
+    "edits": [
+      {
+        "from": 219,
+        "before": "group",
+        "after": "namespace"
+      },
+      {
+        "from": 558,
+        "before": "",
+        "after": "\ngroup Piece_geometry = Piece::*"
+      },
+      {
+        "from": 559,
+        "before": "group",
+        "after": "namespace"
+      },
+      {
+        "from": 755,
+        "before": "",
+        "after": "\ngroup Control_geometry = Control::*"
+      },
+      {
+        "from": 756,
+        "before": "group",
+        "after": "namespace"
+      },
+      {
+        "from": 871,
+        "before": "Piece",
+        "after": "Piece_geometry"
+      },
+      {
+        "from": 931,
+        "before": "Control",
+        "after": "Control_geometry"
+      }
+    ]
+  },
+  "616f95787b17457a49f8a7a10a2f8c169047f62018aea71a0d863f5cadae4450": {
+    "beforeSha256": "616f95787b17457a49f8a7a10a2f8c169047f62018aea71a0d863f5cadae4450",
+    "activeSha256": "b77da7b7d9db147e792d6567181a345d46c5963dc39dd1fde32cd0a7e5fb7681",
+    "edits": [
+      {
+        "from": 109,
+        "before": "group",
+        "after": "namespace"
+      }
+    ]
+  },
+  "109804d6e99c696517aabeb1a85a3201da1f5c048a93e30878bb84d53d68be49": {
+    "beforeSha256": "109804d6e99c696517aabeb1a85a3201da1f5c048a93e30878bb84d53d68be49",
+    "activeSha256": "fc37f725e77d87ba6c65cc95b22192f934fd20e9630661154762983989dc1383",
+    "edits": [
+      {
+        "from": 165,
+        "before": "group",
+        "after": "namespace"
+      },
+      {
+        "from": 525,
+        "before": "",
+        "after": "\ngroup G_geometry = G::*"
+      },
+      {
+        "from": 544,
+        "before": "G",
+        "after": "G_geometry"
+      }
+    ]
+  },
+  "3c8445488346a95dda2ccc82adb0e9b7baa15b55992b2cbc3c722e6d2a0b5de5": {
+    "beforeSha256": "3c8445488346a95dda2ccc82adb0e9b7baa15b55992b2cbc3c722e6d2a0b5de5",
+    "activeSha256": "fbe3a9433bcb55db57bc7a72759fc648950a229d299ffee7195055a3ee9bfccc",
+    "edits": [
+      {
+        "from": 94,
+        "before": "group",
+        "after": "namespace"
+      },
+      {
+        "from": 289,
+        "before": "",
+        "after": "\ngroup Piece_geometry = Piece::*"
+      },
+      {
+        "from": 290,
+        "before": "group",
+        "after": "namespace"
+      },
+      {
+        "from": 486,
+        "before": "",
+        "after": "\ngroup Control_geometry = Control::*"
+      },
+      {
+        "from": 487,
+        "before": "group",
+        "after": "namespace"
+      },
+      {
+        "from": 602,
+        "before": "Piece",
+        "after": "Piece_geometry"
+      },
+      {
+        "from": 662,
+        "before": "Piece",
+        "after": "Piece_geometry"
+      },
+      {
+        "from": 725,
+        "before": "Control",
+        "after": "Control_geometry"
+      }
+    ]
+  },
+  "45412376d0e0be8a4a363baca3cb88e8fe444893c78c722996b27009afff8fa6": {
+    "beforeSha256": "45412376d0e0be8a4a363baca3cb88e8fe444893c78c722996b27009afff8fa6",
+    "activeSha256": "a561fa74f4858ccd3f5cfd7914914de307251a182c9112b0bbc619bc8af34b51",
+    "edits": [
+      {
+        "from": 165,
+        "before": "group",
+        "after": "namespace"
+      },
+      {
+        "from": 279,
+        "before": "",
+        "after": "\ngroup G_geometry = G::*"
+      },
+      {
+        "from": 298,
+        "before": "G",
+        "after": "G_geometry"
+      }
+    ]
+  },
+  "0efbb88c14c78c84a91966b7d92df695054026c80c0cbced147a64126057c815": {
+    "beforeSha256": "0efbb88c14c78c84a91966b7d92df695054026c80c0cbced147a64126057c815",
+    "activeSha256": "725271946969f06f2713dc78528cc35d9f2e06fc1bd5d7b725cf080cec94004d",
+    "edits": [
+      {
+        "from": 52,
+        "before": "group",
+        "after": "namespace"
+      },
+      {
+        "from": 166,
+        "before": "",
+        "after": "\ngroup G_geometry = G::*"
+      },
+      {
+        "from": 186,
+        "before": "G",
+        "after": "G_geometry"
+      }
+    ]
+  },
+  "a267e7148a24de84d1652e3e31913b136985dcf75b0ef80ebefe016595db2b4e": {
+    "beforeSha256": "a267e7148a24de84d1652e3e31913b136985dcf75b0ef80ebefe016595db2b4e",
+    "activeSha256": "4ec96095236dd2ad24e54b667261ed1bfbb63b75a45c37a1109ed6e3b2e78389",
+    "edits": [
+      {
+        "from": 52,
+        "before": "group",
+        "after": "namespace"
+      },
+      {
+        "from": 166,
+        "before": "",
+        "after": "\ngroup G_geometry = G::*"
+      },
+      {
+        "from": 186,
+        "before": "G",
+        "after": "G_geometry"
+      }
+    ]
+  },
+  "54093c571d8cab1a2205d39d7ac70a28caa790c040af7e2d947a6eaa336f58e7": {
+    "beforeSha256": "54093c571d8cab1a2205d39d7ac70a28caa790c040af7e2d947a6eaa336f58e7",
+    "activeSha256": "cf8127ab2b97e54cb5e4e18a321513cead2199c3e6bbe5345d9d2cb311af398a",
+    "edits": [
+      {
+        "from": 248,
+        "before": "group",
+        "after": "namespace"
+      },
+      {
+        "from": 432,
+        "before": "",
+        "after": "\ngroup G_geometry = G::*"
+      },
+      {
+        "from": 451,
+        "before": "G",
+        "after": "G_geometry"
+      }
+    ]
+  },
+  "2d31144e3e5427e45a57bfe1cb4aac8aed90b50d4be26d076bb8a42b433de9a8": {
+    "beforeSha256": "2d31144e3e5427e45a57bfe1cb4aac8aed90b50d4be26d076bb8a42b433de9a8",
+    "activeSha256": "abd9de82c70c0fff3fe18fcfdb87b2dfebeddd89ee7ccd610f917461d08c16a4",
+    "edits": [
+      {
+        "from": 165,
+        "before": "group",
+        "after": "namespace"
+      },
+      {
+        "from": 446,
+        "before": "",
+        "after": "\ngroup G_geometry = G::*"
+      },
+      {
+        "from": 465,
+        "before": "G",
+        "after": "G_geometry"
+      }
+    ]
+  },
+  "4f05831875a0462abbe83a7cb3ffc374e71f47be2327ce7978eaab48ba14f574": {
+    "beforeSha256": "4f05831875a0462abbe83a7cb3ffc374e71f47be2327ce7978eaab48ba14f574",
+    "activeSha256": "61e95969de8cfc9f583ad604c12e9ff9012fd38e92df7e0273cb406f320836d9",
+    "edits": [
+      {
+        "from": 277,
+        "before": "group",
+        "after": "namespace"
+      },
+      {
+        "from": 953,
+        "before": "",
+        "after": "\ngroup Piece_geometry = Piece::*"
+      },
+      {
+        "from": 954,
+        "before": "group",
+        "after": "namespace"
+      },
+      {
+        "from": 1100,
+        "before": "",
+        "after": "\ngroup Control_geometry = Control::*"
+      },
+      {
+        "from": 1101,
+        "before": "group",
+        "after": "namespace"
+      },
+      {
+        "from": 1210,
+        "before": "Piece",
+        "after": "Piece_geometry"
+      },
+      {
+        "from": 1295,
+        "before": "Control",
+        "after": "Control_geometry"
+      }
+    ]
+  },
+  "ea87e75a60123d3270a26eb32312466c71b7cb26c1cd1b5d09c03f086f1c4fb1": {
+    "beforeSha256": "ea87e75a60123d3270a26eb32312466c71b7cb26c1cd1b5d09c03f086f1c4fb1",
+    "activeSha256": "463f384971f5db3460261d922b53592124052cdf85d9c064985752d227daf8b7",
+    "edits": [
+      {
+        "from": 277,
+        "before": "group",
+        "after": "namespace"
+      },
+      {
+        "from": 940,
+        "before": "",
+        "after": "\ngroup Piece_geometry = Piece::*"
+      },
+      {
+        "from": 941,
+        "before": "group",
+        "after": "namespace"
+      },
+      {
+        "from": 1087,
+        "before": "",
+        "after": "\ngroup Control_geometry = Control::*"
+      },
+      {
+        "from": 1088,
+        "before": "group",
+        "after": "namespace"
+      },
+      {
+        "from": 1197,
+        "before": "Piece",
+        "after": "Piece_geometry"
+      },
+      {
+        "from": 1280,
+        "before": "Control",
+        "after": "Control_geometry"
+      }
+    ]
+  },
+  "0117afae795a7a41b73cee38aa6dc71eb8cabcfa2e40211d370e83a85bd0e00c": {
+    "beforeSha256": "0117afae795a7a41b73cee38aa6dc71eb8cabcfa2e40211d370e83a85bd0e00c",
+    "activeSha256": "7fba93abf14dde998dda1d91a85052f68e67987a7ab6287f68a4257d065ebeca",
+    "edits": [
+      {
+        "from": 277,
+        "before": "group",
+        "after": "namespace"
+      },
+      {
+        "from": 953,
+        "before": "",
+        "after": "\ngroup Piece_geometry = Piece::*"
+      },
+      {
+        "from": 954,
+        "before": "group",
+        "after": "namespace"
+      },
+      {
+        "from": 1100,
+        "before": "",
+        "after": "\ngroup Control_geometry = Control::*"
+      },
+      {
+        "from": 1101,
+        "before": "group",
+        "after": "namespace"
+      },
+      {
+        "from": 1210,
+        "before": "Piece",
+        "after": "Piece_geometry"
+      },
+      {
+        "from": 1295,
+        "before": "Control",
+        "after": "Control_geometry"
+      }
+    ]
+  },
+  "da06af8f106594c8d808cb5b2f80a099851e0192cc8e124007b6035c059c62dd": {
+    "beforeSha256": "da06af8f106594c8d808cb5b2f80a099851e0192cc8e124007b6035c059c62dd",
+    "activeSha256": "a891d3026f943b261f398869b556d87e3279c1845457cd04802d140a649937b2",
+    "edits": [
+      {
+        "from": 52,
+        "before": "group",
+        "after": "namespace"
+      },
+      {
+        "from": 199,
+        "before": "",
+        "after": "\ngroup G_geometry = G::*"
+      },
+      {
+        "from": 219,
+        "before": "G",
+        "after": "G_geometry"
+      }
+    ]
+  },
+  "846942c1fa60fcf7f5befd4c7d49ef1a994238e19acb7bb109c24531c6afbd45": {
+    "beforeSha256": "846942c1fa60fcf7f5befd4c7d49ef1a994238e19acb7bb109c24531c6afbd45",
+    "activeSha256": "5d5a17b1b1683adf207f083cceb0fe38861b426044cc3321496ded098969fa64",
+    "edits": [
+      {
+        "from": 98,
+        "before": "group",
+        "after": "namespace"
+      }
+    ]
+  },
+  "3aefdda9b5758a50db5afb1accd17caff06a91f93ee56e4fb40c9e61c50cb9e5": {
+    "beforeSha256": "3aefdda9b5758a50db5afb1accd17caff06a91f93ee56e4fb40c9e61c50cb9e5",
+    "activeSha256": "0e85214b80546a27ed636827bdfcec444573b298aedca6e695ccf7cc5f6065b0",
+    "edits": [
+      {
+        "from": 6,
+        "before": "group",
+        "after": "namespace"
+      },
+      {
+        "from": 221,
+        "before": "",
+        "after": "\ngroup G_geometry = G::*"
+      },
+      {
+        "from": 240,
+        "before": "G",
+        "after": "G_geometry"
+      }
+    ]
+  },
+  "89ac1cbfb07ac6670a0630e9a849bcbd1e9e0b438a6faf963ef0635b38b25b0b": {
+    "beforeSha256": "89ac1cbfb07ac6670a0630e9a849bcbd1e9e0b438a6faf963ef0635b38b25b0b",
+    "activeSha256": "bbf7f59b27eb60ae63ee21ddb631a2e5c3d70be2c4d17376d439fda9c2ddfaf7",
+    "edits": [
+      {
+        "from": 165,
+        "before": "group",
+        "after": "namespace"
+      },
+      {
+        "from": 658,
+        "before": "",
+        "after": "\ngroup G_geometry = G::*"
+      },
+      {
+        "from": 677,
+        "before": "G",
+        "after": "G_geometry"
+      }
+    ]
+  },
+  "6a87e517fb52d9be361c0d20f7913eebc6f3b6c1838de78adb8bab0a2abafa5b": {
+    "beforeSha256": "6a87e517fb52d9be361c0d20f7913eebc6f3b6c1838de78adb8bab0a2abafa5b",
+    "activeSha256": "2540b68d22c9cdcc18fb8531746912e6b8dcd2b8cf7d137f5438d050e8e38a4c",
+    "edits": [
+      {
+        "from": 158,
+        "before": "group",
+        "after": "namespace"
+      },
+      {
+        "from": 409,
+        "before": "",
+        "after": "\ngroup Piece_geometry = Piece::*"
+      },
+      {
+        "from": 410,
+        "before": "group",
+        "after": "namespace"
+      },
+      {
+        "from": 606,
+        "before": "",
+        "after": "\ngroup Control_geometry = Control::*"
+      },
+      {
+        "from": 607,
+        "before": "group",
+        "after": "namespace"
+      },
+      {
+        "from": 722,
+        "before": "Piece",
+        "after": "Piece_geometry"
+      },
+      {
+        "from": 782,
+        "before": "Control",
+        "after": "Control_geometry"
+      }
+    ]
+  },
+  "d96d1d03cc9b1815e6db644f5f55be857f99875592193ad214e35c960b97fd7b": {
+    "beforeSha256": "d96d1d03cc9b1815e6db644f5f55be857f99875592193ad214e35c960b97fd7b",
+    "activeSha256": "fb8c991bc3459be38f1028c3a54a091deeb8c2f9e43b50df6adcadaa42207e1a",
+    "edits": [
+      {
+        "from": 302,
+        "before": "group",
+        "after": "namespace"
+      },
+      {
+        "from": 479,
+        "before": "",
+        "after": "\ngroup G_geometry = G::*"
+      },
+      {
+        "from": 498,
+        "before": "G",
+        "after": "G_geometry"
+      }
+    ]
+  },
+  "b9a3bd9cffa45a64cbf7d0398d09b606cfd4add97cd0185f7ced35791213947f": {
+    "beforeSha256": "b9a3bd9cffa45a64cbf7d0398d09b606cfd4add97cd0185f7ced35791213947f",
+    "activeSha256": "5fbafa27e7963af32f276d395a1af8d922f3aa2f3567b205709eecff290b2e8e",
+    "edits": [
+      {
+        "from": 302,
+        "before": "group",
+        "after": "namespace"
+      },
+      {
+        "from": 479,
+        "before": "",
+        "after": "\ngroup G_geometry = G::*"
+      },
+      {
+        "from": 498,
+        "before": "G",
+        "after": "G_geometry"
+      }
+    ]
+  },
+  "c108158150b3c3bfd87d78178a51834f90a975066239a36b2d9e68af01f655ff": {
+    "beforeSha256": "c108158150b3c3bfd87d78178a51834f90a975066239a36b2d9e68af01f655ff",
+    "activeSha256": "1600ac3ca1079bcdabe7a390e9db227b9ccebe94b98b85170785f0f3dc9e7b74",
+    "edits": [
+      {
+        "from": 74,
+        "before": "group",
+        "after": "namespace"
+      },
+      {
+        "from": 92,
+        "before": "group",
+        "after": "namespace"
+      }
+    ]
+  },
+  "a5af0d2f38daa203690c91d7db98b961657e65c73bf2e3fb334d85ef5931c0cb": {
+    "beforeSha256": "a5af0d2f38daa203690c91d7db98b961657e65c73bf2e3fb334d85ef5931c0cb",
+    "activeSha256": "b7168feb3777c18a0b77de676f37bc9e883e6ab035a2fc840b99fb655f8448b4",
+    "edits": [
+      {
+        "from": 50,
+        "before": "group",
+        "after": "namespace"
+      },
+      {
+        "from": 1064,
+        "before": "group",
+        "after": "namespace"
+      },
+      {
+        "from": 1563,
+        "before": "group",
+        "after": "namespace"
+      }
+    ]
+  }
+}

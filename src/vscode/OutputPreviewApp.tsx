@@ -1697,7 +1697,7 @@ export const OutputPreviewApp = ({ api }: { api: VscodeWebviewApi }) => {
         position: message.normalizedSourceOffset
       });
       if (sourceTarget.status === "resolved") {
-        if (sourceTarget.target.kind === "group" || sourceTarget.target.kind === "geometry" || sourceTarget.target.kind === "semantic") {
+        if (sourceTarget.target.kind === "group" || sourceTarget.target.kind === "geometry" || sourceTarget.target.kind === "semantic" || sourceTarget.target.kind==="geometrySet") {
           const runtimeTarget = projectDslOutputPreviewRevealRuntimeTarget({
             target: sourceTarget.target,
             compiled,

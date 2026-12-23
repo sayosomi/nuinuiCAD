@@ -602,6 +602,7 @@ fn joined_path_consumes_its_compiler_selected_drawable_stage_snapshot() {
         instance_base_geometry: HashMap::new(),
         errors: Vec::new(),
         geometry_value_errors: Vec::new(),
+        inactive_geometry_value_instance_paths: Vec::new(),
         warnings: Vec::new(),
     };
 

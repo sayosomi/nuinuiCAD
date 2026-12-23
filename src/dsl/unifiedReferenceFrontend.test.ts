@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { compileDslDocument, parseDslSnapshot, serializeDocumentToDsl } from "@nuinuicad/nui-language";
-import { dslReferenceCompletionOptions } from "./dslCompletionCandidates";
+import { createNuiLanguageSession } from "@nuinuicad/nui-language";
 import { parseScalarExpression } from "@nuinuicad/nui-language";
 
 describe("ordinary source-reference frontend", () => {
@@ -92,18 +92,10 @@ describe("ordinary source-reference frontend", () => {
       "line AB = segment(start: A, end: B)",
       "point C = offset(from: A, dx: 1, dy: 0)"
     ].join("\n");
-    const compiled = compileDslDocument(source);
-    const line = source.split("\n").length;
-    const options = dslReferenceCompletionOptions({
-      source,
-      cursorLine: line,
-      kind: "reference",
-      query: "",
-      statementElementIds: new Map(Array.from(compiled.statementMap!.byElementId.entries(), ([elementId, statement]) => [statement.line, elementId] as const)),
-      elements: compiled.document!.elements
-    });
-    const a = options.find((option) => option.label === "A");
-    expect(a).toMatchObject({ label: "A", sourceToken: "A" });
+    const at=source.lastIndexOf("from: A")+"from: ".length;
+    const candidates=createNuiLanguageSession(source,{stagedRootScalarReferenceRoles:true}).completion(at)?.candidates??[];
+    expect(candidates).toContainEqual(expect.objectContaining({label:"A"}));
+    expect(candidates.some(candidate=>candidate.label.startsWith("@"))).toBe(false);
   });
 
   it("uses the same bare qualified path grammar for typed scalar properties", () => {

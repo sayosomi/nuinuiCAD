@@ -4322,6 +4322,7 @@ fn evaluate_document_input_with_graph_carry<const GRAPH_REQUEST: bool>(
         instance_base_geometry: HashMap::new(),
         errors: Vec::new(),
         geometry_value_errors: Vec::new(),
+        inactive_geometry_value_instance_paths: Vec::new(),
         warnings: Vec::new(),
     };
     let module_instance_ids_within_evaluation_limit = instance_snapshots
@@ -5892,6 +5893,17 @@ fn evaluate_document_input_with_graph_carry<const GRAPH_REQUEST: bool>(
             inactive_conditional_group_id(&element, &state, &conditional_group_states)
         {
             condition_inactive_ids.insert(id.clone());
+            if element_type(&element) == Some("moduleInstance") {
+                if let Some(snapshot) = instance_snapshots
+                    .iter()
+                    .find(|snapshot| snapshot.instance_id == id)
+                {
+                    geometry_value_runtime::mark_geometry_value_instance_inactive(
+                        &mut state,
+                        &snapshot.instance_path,
+                    );
+                }
+            }
             state
                 .group_states
                 .entry(id.clone())
@@ -6743,6 +6755,7 @@ fn evaluate_document_input_with_graph_carry<const GRAPH_REQUEST: bool>(
         .iter()
         .filter(|snapshot| {
             failed_instance_ids.contains(&snapshot.instance_id)
+                || condition_inactive_ids.contains(&snapshot.instance_id)
                 || !module_instance_ids_within_evaluation_limit.contains(&snapshot.instance_id)
         })
         .map(|snapshot| snapshot.instance_id.clone())

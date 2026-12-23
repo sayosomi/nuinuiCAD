@@ -334,7 +334,7 @@ export const registerOutputPreviewFeature = (host: OutputPreviewFeatureHost): Ou
       });
       if (sourceTarget.status === "resolved") {
         const target = sourceTarget.target;
-        if (target.kind === "group" || target.kind === "geometry" || target.kind === "semantic") {
+        if (target.kind === "group" || target.kind === "geometry" || target.kind === "semantic" || target.kind==="geometrySet") {
           const projected = projectDslOutputPreviewRevealRuntimeTarget({
             target, compiled, moduleGeometryRuntime: compiled.moduleGeometryRuntime, elements: compiled.document.elements
           });

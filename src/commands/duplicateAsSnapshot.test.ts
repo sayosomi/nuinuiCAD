@@ -13,7 +13,7 @@ import { useCadDocumentStore, initialCadDocumentState } from "../state/cadDocume
 import { useCadUiStore, initialCadUiState } from "../state/cadUiStore";
 import type { CadElement, EvaluationResult } from "../types/geometry";
 import { dispatchCommand } from "./commands";
-import { dslReferenceCompletionOptions } from "../dsl/dslCompletionCandidates";
+import { createNuiLanguageSession } from "@nuinuicad/nui-language";
 import { referencePickCandidates } from "../model/referencePickCandidates";
 import {
   planDuplicateAsSnapshot,
@@ -403,15 +403,9 @@ describe("Duplicate as Snapshot planner and command", () => {
     expect(snapshotReferenceCandidates.every((candidate) => candidate.options.length === 0)).toBe(true);
 
     const completionSource = `${snap.sourceText}\npoint Next = from(source: )`;
-    const completionMap = new Map([...snap.doc.statementMap.byElementId].map(([id, info]) => [info.line, id]));
-    const completionOptions = dslReferenceCompletionOptions({
-      source: completionSource,
-      cursorLine: completionSource.split("\n").length,
-      kind: "reference",
-      statementElementIds: completionMap,
-      elements: snap.doc.document.elements
-    });
-    expect(completionOptions.every((option) => plan.generatedElementIds.every((id) => !option.label.includes(id)))).toBe(true);
+    const completionOptions=createNuiLanguageSession(completionSource,{stagedRootScalarReferenceRoles:true})
+      .completion(completionSource.lastIndexOf(")"))?.candidates??[];
+    expect(completionOptions.every(option=>plan.generatedElementIds.every(id=>!option.label.includes(id)))).toBe(true);
 
     const persisted = compileFreshCanonicalText(patched);
     expect(persisted.status).not.toBe("fatal");

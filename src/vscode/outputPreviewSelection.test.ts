@@ -8,10 +8,10 @@ import { outputPreviewManualE2eSource } from "./outputPreviewManualFixture";
 
 const source = [
   "nui 1",
-  "namespace G {",
+  "namespace G_scope {",
   "  line AB = segment(start: (0, 0), end: (10, 0))",
   "}",
-  "layout L {",
+  "group G=G_scope::*", "layout L {",
   "  place G(at: (0, 0))",
   "}",
   "svg Vector(layout: L, layers: [default], margin: 2)",
@@ -20,10 +20,10 @@ const source = [
 
 const multilineOutputSource = [
   "nui 1",
-  "namespace G {",
+  "namespace G_scope {",
   "  line AB = segment(start: (0, 0), end: (10, 0))",
   "}",
-  "layout L {",
+  "group G=G_scope::*", "layout L {",
   "  place G(at: (0, 0))",
   "}",
   "print Paper(",

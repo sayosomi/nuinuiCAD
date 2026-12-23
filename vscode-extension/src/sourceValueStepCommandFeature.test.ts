@@ -470,19 +470,18 @@ describe("VS Code Source Value Step feature", () => {
   });
 });
 
-describe("#2095 registered own Instance option commands", () => {
+describe("registered ordinary Module boolean argument commands", () => {
   it.each(["forward", "backward", "selection moved", "document changed", "stale graph", "readonly"] as const)(
     "uses a real imported alias, edits one CRLF token, and guards the editor: %s", async (scenario) => {
       const normalizedSource = [
         "nui 1", 'import "./shape.nui" as Alias', "layer finished",
-        "instance One(", "  enabled: true, // option", "  visible: false,",
-        ") in finished = Alias::Shape(y: 30, enabled: false)",
+        `instance One in finished = Alias::Shape(y:30,enabled: ${scenario==="backward"?"false":"true"})`,
       ].join("\n");
       const source = normalizedSource.replaceAll("\n", "\r\n");
       const backward = scenario === "backward";
       const old = backward ? "false" : "true";
       const next = backward ? "true" : "false";
-      const ownGate = backward ? "visible" : "enabled";
+      const ownGate = "enabled";
       const start = source.indexOf(`${ownGate}: ${old}`) + ownGate.length + 2;
       const { editor, document, source: currentSource } = createEditor(source, start);
       const session = createLanguageAnalysisSession(source);
@@ -557,7 +556,7 @@ describe("#2095 registered own Instance option commands", () => {
 });
 
 
-describe("#2776 registered root Layer visibility Step", () => {
+describe("#2776 retired root Layer visibility Step refuses Source writes", () => {
   const heads = ["layer all drafting", "layer default", "layer drafting"];
   const commands = [VSCODE_SOURCE_VALUE_STEP_FORWARD_COMMAND_ID, VSCODE_SOURCE_VALUE_STEP_BACKWARD_KEYBINDING_COMMAND_ID];
   const fullSelection = (from: number, to: number): TestSelection => ({
@@ -566,7 +565,7 @@ describe("#2776 registered root Layer visibility Step", () => {
   const cases = heads.flatMap(head => (["true", "false"] as const).flatMap(old => commands.flatMap(command =>
     (["start", "inside", "end", "whole", "saved", "stale saved"] as const).map(scenario => ({ head, old, command, scenario }))
   )));
-  it.each(cases)("applies $command at $scenario to $head ($old)", async ({ head, old, command, scenario }) => {
+  it.each(cases)("refuses $command at $scenario to $head ($old)", async ({ head, old, command, scenario }) => {
     const saved = scenario === "saved" || scenario === "stale saved";
     const normalizedSource = ["nui 1", ...(saved ? ['import "./dep.nui" as lib',
       "instance Current = lib::Shape()"] : []), `${head}(visible: ${old}) // keep comment`, "point Kept = coordinate(x: 1, y: 2)"].join("\n");
@@ -597,14 +596,14 @@ describe("#2776 registered root Layer visibility Step", () => {
         },
         declarationContributors: [moduleDeclarationContributor]
       });
-      expect(graph.valid).toBe(true);
+      expect(graph.valid).toBe(false);
       const node = graph.nodes.get(rootId)!;
       const compiled = compileDslDocument(normalizedSource, {
         preparsed: node.artifact.parsed, sourceRevision: 81,
         assignedStatementIds: node.artifact.statementIdByStatementIndex,
         moduleRuntimeContext: createModuleRuntimeContext(graph, analyzeMultiDocumentModuleSemantics(graph))
       });
-      expect(compiled.diagnostics.filter(row => row.severity === "error")).toEqual([]);
+      expect(compiled.diagnostics.some(row=>row.severity==="error")).toBe(true);
       return { semantic: { sourceRevision: 81, sourceText: normalizedSource, compiled },
         isCurrent: () => scenario !== "stale saved" };
     });
@@ -613,16 +612,8 @@ describe("#2776 registered root Layer visibility Step", () => {
       const handler = mocks.commands.get(command);
       expect(handler).toBeDefined();
       await handler!();
-      if (scenario === "stale saved") {
-        expect(current()).toBe(source);
-        expect(editor.edit).not.toHaveBeenCalled();
-      } else {
-        const next = old === "true" ? "false" : "true";
-        expect(current()).toBe(source.slice(0, token) + next + source.slice(token + old.length));
-        expect(editor.edit).toHaveBeenCalledExactlyOnceWith(expect.any(Function), { undoStopBefore: true, undoStopAfter: true });
-      }
-      if (saved) expect(graphAuthorityFor).toHaveBeenCalledExactlyOnceWith(document);
-      else expect(graphAuthorityFor).not.toHaveBeenCalled();
+      expect(current()).toBe(source);
+      expect(editor.edit).not.toHaveBeenCalled();
       expect(mocks.executeCommand.mock.calls.filter(([id]) => id !== "setContext")).toEqual([]);
     } finally { feature.dispose(); }
   });

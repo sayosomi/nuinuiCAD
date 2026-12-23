@@ -159,6 +159,23 @@ const evaluateCompiledWithRust = (compiled: ReturnType<typeof compileDslDocument
   ));
 };
 
+it.each([false,true])("does not evaluate geometry-value intervals of an inactive saved Module (active=%s)",async active=>{
+  const libraryText=["nui 1","export module Piece(guide: path) {","namespace Five {","namespace Deep {",
+    "line L=segment(start:(0,0),end:(100,0))",
+    "extract E(source:L,parts:[Part:guide#start..guide#end])","}","}","}"].join("\n");
+  const root=rootSource("file:///inactive-extract/root.nui",["nui 1",'import "./lib.nui" as Lib',
+    "line Good=segment(start:(20,0),end:(70,0))","line Bad=segment(start:(20,20),end:(70,20))",
+    "instance Keep=Lib::Piece(guide:Good)",`if (${active}) {`,"instance Conditional=Lib::Piece(guide:Bad)","}"].join("\n"));
+  const library=savedSource("file:///inactive-extract/lib.nui","sealed",libraryText);
+  const {compiled}=await compileImported(root,new Map([[root.documentId+"|./lib.nui",library]]),undefined,undefined,true);
+  expect(compiled.diagnostics.filter(d=>d.severity==="error")).toEqual([]);
+  for(const result of [evaluateCompiled(compiled),evaluateCompiledWithRust(compiled)]){
+    expect([...result.computedGeometry.values()].filter(row=>row.name==="Part")).toHaveLength(1);
+    if(active)expect(result.geometryValueErrors?.some(error=>error.extract)).toBe(true);
+    else {expect(result.errors).toEqual([]);expect(result.geometryValueErrors).toEqual([]);}
+  }
+});
+
 it("#2389 evaluates imported extract endpoint intervals through the saved graph", async () => {
   const libraryText = [
     "nui 1", "export module Piece(guide: path) {",

@@ -1904,11 +1904,15 @@ export const evaluateElements = (
     return structuralPointForValueTarget(point.target, sourceOrder);
   };
 
+  const inactiveGeometryValueInstancePaths:(readonly string[])[]=[];
+  const inactiveGeometryValueOccurrence=(occurrence:import("@nuinuicad/nui-language").GeometryValueOccurrence)=>inactiveGeometryValueInstancePaths.some(path=>
+    path.length>0&&occurrence.instancePath.length>=path.length&&path.every((part,index)=>occurrence.instancePath[index]===part));
   const evaluateGeometryValueEntry = (
     entry: import("@nuinuicad/nui-language").GeometryValueProgramEntry,
     schedulerSourceOrder?: number,
     skipLinearAdvance = false
   ) => {
+    if(inactiveGeometryValueOccurrence(entry.occurrence))return;
     const sourceOrder = entry.sourceExecutionPosition ?? entry.executionPosition;
     if (linearMutationResolver && !skipLinearAdvance) {
       const advanceSourceOrder = Math.min(sourceOrder, schedulerSourceOrder ?? sourceOrder);
@@ -2706,6 +2710,17 @@ export const evaluateElements = (
     if (inactiveGroupId) {
       conditionInactiveElementIds.add(element.id);
       disabledByGroupId.set(element.id, inactiveGroupId);
+      if(element.type==="moduleInstance"){
+        const snapshot=instanceSnapshots.find(candidate=>candidate.instanceId===element.id);
+        const path=snapshot?.instancePath??options.moduleMaterialization?.originByRuntimeElementId.get(element.id)?.runtimeInstancePath;
+        if(path?.length){
+          inactiveGeometryValueInstancePaths.push(path);
+          for(const [key,row] of computedGeometryValues)if(inactiveGeometryValueOccurrence(row.occurrence))computedGeometryValues.delete(key);
+          for(const [key,occurrence] of explicitNoneGeometryValues)if(inactiveGeometryValueOccurrence(occurrence))explicitNoneGeometryValues.delete(key);
+          for(let i=geometryValueErrors.length-1;i>=0;i--)
+            if(inactiveGeometryValueOccurrence(geometryValueErrors[i]!.occurrence))geometryValueErrors.splice(i,1);
+        }
+      }
       return;
     }
 
@@ -5527,7 +5542,7 @@ export const evaluateElements = (
   const computedScalarBindings = linearFinal?.resultsByBindingId ?? declarationResolver?.finalize().resultsByBindingId;
   const unavailableModuleScalarBindingIds = new Set<BindingId>();
   const unavailableModuleSnapshots = instanceSnapshots.filter((snapshot) =>
-    failedModuleInstanceIds.has(snapshot.instanceId) ||
+    failedModuleInstanceIds.has(snapshot.instanceId) || conditionInactiveElementIds.has(snapshot.instanceId) ||
     !moduleInstanceIdsWithinEvaluationLimit.has(snapshot.instanceId)
   );
   const bindingIdsToWithhold = new Set<BindingId>([

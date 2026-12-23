@@ -1217,7 +1217,7 @@ describe("#2570 S2b2 registered mutation contract", () => {
     }finally{await rm(dir,{recursive:true,force:true});}
   },20000);
 
-  it.each([["module::Rail", 0, false], ["Rail", 8, false], ["module::Rail", 0, true]] as const)(
+  it.each([["::Rail", 0, false], ["Rail", 8, false], ["::Rail", 0, true]] as const)(
     "#2733 registered extension checks actual saved graph for %s (stale=%s,%s)", async (base, y, stale) => {
       const dir = realpathSync(await mkdtemp(join(tmpdir(), "nui-2733-")));
       const root = join(dir, "root.nui"), library = join(dir, "library.nui");
@@ -1236,7 +1236,7 @@ describe("#2570 S2b2 registered mutation contract", () => {
             expect(message.targetProof).toMatchObject({range: proof, oldText: "Alt"});
             return message.graphSnapshot.result;
           });
-          expect(started.candidateReferences).toEqual(expect.arrayContaining([{base:"module::Rail"},{base:"Rail"}]));
+          expect(started.candidateReferences).toEqual(expect.arrayContaining([{base:"::Rail"},{base:"Rail"}]));
           expect(started.candidateReferences).not.toContainEqual({base:"Dependent"});
           await emit(started);
           const count = verify.mock.calls.length;
@@ -5767,7 +5767,7 @@ it.each(["pick", "cancel", "stale"] as const)("#2682 registered Source reference
     "module Cut(P: point) {", "line Edge = segment(start:(0,0),end:(10,0))", "path Track = from(source:Edge)",
     "namespace One {", "namespace Two {", "namespace Three {",
     "line Edge = segment(start:(0,4),end:(10,4))", "path Track = from(source:Edge)",
-    "path ReadEdge = from(source:module::Edge)", "path ReadTrack = from(source:module::Track)",
+    "path ReadEdge = from(source:::Edge)", "path ReadTrack = from(source:::Track)",
     "point Anchor = coordinate(x:3,y:4)", "point Use = offset(from: Anchor,dx:2,dy:0)",
     "point Parameter = offset(from: P,dx:2,dy:0)", "}", "}", "}", "}",
     "example {", "point First = coordinate(x:1,y:2)", "point Second = coordinate(x:8,y:7)",
@@ -5816,7 +5816,7 @@ it.each(["pick", "cancel", "stale"] as const)("#2682 registered Source reference
         expect(mocks.writeReferenceClipboard).toHaveBeenLastCalledWith(text);
       }
       for (const target of ["Edge", "Track"]) {
-        const text = `module::${target}`;
+        const text = `::${target}`;
         for (const needle of [`source:${text}`, text]) {
           select(needle);
           mocks.showQuickPick.mockImplementation(async (items: readonly { text?: string }[]) => {
@@ -5829,7 +5829,7 @@ it.each(["pick", "cancel", "stale"] as const)("#2682 registered Source reference
       }
       expect(mocks.writeReferenceClipboard.mock.calls).toEqual([
         ["One::Two::Three::Anchor"], ["P"], ["One::Two::Three::Anchor"], ["Face::Anchor"], ["Face::L"], ["Face::M"],
-        ["module::Edge"], ["module::Edge"], ["module::Track"], ["module::Track"]
+        ["::Edge"], ["::Edge"], ["::Track"], ["::Track"]
       ]);
       const lists = mocks.showQuickPick.mock.calls.length;
       select("baseLines: [L, M])");

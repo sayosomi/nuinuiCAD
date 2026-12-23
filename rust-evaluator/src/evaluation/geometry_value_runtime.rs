@@ -2322,6 +2322,36 @@ fn joined_path_json(geometries: &[Value], closed: bool) -> Result<Value, String>
     }))
 }
 
+fn inactive_geometry_value_occurrence(
+    paths: &[Vec<String>],
+    occurrence: &GeometryValueOccurrence,
+) -> bool {
+    paths
+        .iter()
+        .any(|path| !path.is_empty() && occurrence.instance_path.starts_with(path))
+}
+
+/// Exclusion is owned by the exact materialized call, not by geometry
+/// result errors or the name of its declaration.
+pub(crate) fn mark_geometry_value_instance_inactive(state: &mut EvaluationState, path: &[String]) {
+    if path.is_empty() {
+        return;
+    }
+    state
+        .inactive_geometry_value_instance_paths
+        .push(path.to_vec());
+    let paths = &state.inactive_geometry_value_instance_paths;
+    state
+        .computed_geometry_values
+        .retain(|occurrence, _| !inactive_geometry_value_occurrence(paths, occurrence));
+    state
+        .explicit_none_geometry_values
+        .retain(|occurrence| !inactive_geometry_value_occurrence(paths, occurrence));
+    state
+        .geometry_value_errors
+        .retain(|error| !inactive_geometry_value_occurrence(paths, &error.occurrence));
+}
+
 pub(crate) fn evaluate_geometry_value_entry(
     entry: &GeometryValueProgramEntry,
     resolver: &dyn ScalarDocumentBindingResolver,
@@ -2347,7 +2377,12 @@ pub(crate) fn evaluate_geometry_value_program_parts(
     resolver: &dyn ScalarDocumentBindingResolver,
     state: &mut EvaluationState,
 ) {
-    if source_statement_id != occurrence.source_statement_id {
+    if source_statement_id != occurrence.source_statement_id
+        || inactive_geometry_value_occurrence(
+            &state.inactive_geometry_value_instance_paths,
+            occurrence,
+        )
+    {
         return;
     }
     let entry = GeometryValueProgramEntryView {
@@ -2369,6 +2404,12 @@ pub(crate) fn evaluate_geometry_value_coalesce_left_at_path(
     resolver: &dyn ScalarDocumentBindingResolver,
     state: &mut EvaluationState,
 ) -> Option<bool> {
+    if inactive_geometry_value_occurrence(
+        &state.inactive_geometry_value_instance_paths,
+        &entry.occurrence,
+    ) {
+        return None;
+    }
     fn node_at_path<'a>(
         mut node: &'a GeometryValueConstruction,
         path: &[String],

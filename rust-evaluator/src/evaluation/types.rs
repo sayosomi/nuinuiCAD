@@ -501,6 +501,8 @@ pub(crate) struct EvaluationState {
     pub(crate) instance_base_geometry: HashMap<ElementId, Vec<Value>>,
     pub(crate) errors: Vec<DependencyError>,
     pub(crate) geometry_value_errors: Vec<GeometryValueEvaluationError>,
+    /// Concrete Module paths excluded by an evaluated conditional branch.
+    pub(crate) inactive_geometry_value_instance_paths: Vec<Vec<String>>,
     pub(crate) warnings: Vec<EvaluationWarning>,
 }
 

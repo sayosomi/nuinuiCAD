@@ -4,11 +4,11 @@ module Face() {
   point Axis = coordinate(x: 0, y: 20)
   line Base = segment(start: O, end: (20, 0))
   point Cut = coordinate(x: 10, y: 0)
-  group face {
+  namespace face {
     line Other = segment(start: (0, 5), end: (20, 5))
     transformCopy head_dart_upper(startPoint: O, endPoint: Axis, angleDeg: 0, mirrorX: false, parts: [upper: Base])
   }
-  group seam {
+  namespace seam {
     extract Extract(source: Base, parts: [top_line: start..Cut, side_lower_line: Cut..end])
     line Target = mirrorCopy(axis1: O, axis2: Axis, baseLines: [
       Base,
