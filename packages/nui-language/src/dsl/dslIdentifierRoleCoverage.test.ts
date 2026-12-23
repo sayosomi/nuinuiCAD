@@ -21,7 +21,7 @@ import { createModuleRuntimeContext } from "./moduleRuntimeContext";
 import {
   analyzeMultiDocumentModuleSemantics, buildMultiDocumentImportGraph, buildMultiDocumentSemanticOccurrenceIndex,
   documentIdFromHost, moduleDeclarationContributor, projectMultiDocumentModuleSemanticDocumentView, queryMultiDocumentDefinition, queryMultiDocumentReferences,
-  savedSourceFingerprintFromHost
+  savedSourceFingerprintFromHost, querySourceIdentifierOperation
 } from "../workspace-entry";
 
 type InventoryRole = { id: string; shape: string };
@@ -208,7 +208,7 @@ const literalProof = "non-identifier";
 const censusProof = "schema-census";
 
 const ordinary = allOperations("legacy-proven", "Existing ordinary point reference is proved by exact declaration/occurrence/edit ranges; shared receipt migration remains pending.", ordinaryProof);
-const namedArgumentGap = allOperations("migration-needed", "Local label resolves but saved Module label has caller-document identity; both sides and all three operation paths must use canonical parameter declaration.", moduleParameterProof);
+const namedArgumentGap = allOperations("migration-needed", "Local and saved labels use the declaring Module slot; registered operation migration and complete rename proof still pending.", moduleParameterProof);
 const generatedGap = allOperations("migration-needed", "Canonical member references include move, mirrorCopy and scalar reader; legacy rename candidate omits move. Migrate all paths and prove native equivalence.", generatedProof);
 
 /** Every row has an explicit per-operation disposition. Stage 1 does not
@@ -270,10 +270,14 @@ const dependency = [
   "  point Out = offset(from: centerEnd, dx: 3, dy: 0)", "  export { Out }", "}"
 ].join("\n");
 
-const fixture = async (text: string) => {
+const fixture = async (text: string, sameModuleIds = false) => {
   const source = { kind: "root-current" as const, documentId: rootId, normalizedSource: text, sourceRevision: 7 };
   const graph = await buildMultiDocumentImportGraph({
     root: source, stagedAuthoredEndpoint: true, declarationContributors: [moduleDeclarationContributor],
+    ...(sameModuleIds ? {
+      rootStatementIdByStatementIndex: new Map([[2, "same-local-module-id"]]),
+      savedDependencyStatementIdsForDocument: () => new Map([[1, "same-local-module-id"]])
+    } : {}),
     loader: { loadSavedDependency: async () => ({ status: "loaded", snapshot: {
       kind: "dependency-saved", documentId: libraryId, normalizedSource: dependency,
       savedSourceFingerprint: savedSourceFingerprintFromHost("identifier-ledger-v1")
@@ -289,7 +293,7 @@ const fixture = async (text: string) => {
   const index = buildMultiDocumentSemanticOccurrenceIndex({
     graph, documentViews: [projectMultiDocumentModuleSemanticDocumentView({ source, compiled })]
   });
-  return { source, compiled, index };
+  return { source, compiled, index, graph };
 };
 
 type Proof = { id: string; run: () => void | Promise<void> };
@@ -317,20 +321,67 @@ const proofCases: readonly Proof[] = [
     const text = [
       "nui 1", 'import "./lib.nui" as lib', "module Maker(centerEnd: point) {",
       "  point LocalOut = offset(from: centerEnd, dx: 1, dy: 0)", "  export { LocalOut }", "}",
-      "point Base = coordinate(x: 10, y: 20)", "instance Local = Maker(centerEnd: Base)",
-      "instance Remote = lib::Maker(centerEnd: Base)"
+      "module Caller() {", "  point center_bottom = coordinate(x:10,y:20)", "  group G {",
+      "    instance Local = Maker(centerEnd: module::center_bottom)",
+      "    instance Remote = lib::Maker(centerEnd: module::center_bottom)", "  }", "}", "instance Use = Caller()"
     ].join("\n");
-    const { index } = await fixture(text);
+    const { source, compiled, index, graph } = await fixture(text, true);
     const local = text.indexOf("Local = Maker(centerEnd") + "Local = Maker(".length;
     const remote = text.indexOf("Remote = lib::Maker(centerEnd") + "Remote = lib::Maker(".length;
     const param = text.indexOf("Maker(centerEnd") + "Maker(".length;
-    const base = text.indexOf("Base =");
+    const base = text.indexOf("center_bottom =");
     const at = (position: number) => queryMultiDocumentDefinition({ index, documentId: rootId, position });
-    expect(at(local + 1)).toMatchObject({ target: { source: { documentId: rootId }, range: { from: param, to: param + 9 } } });
-    expect(at(remote + 1)).toBeNull(); // Deliberate Stage 2 gap, not a supported non-applicable role.
-    for (const offset of [local, remote]) {
-      expect(at(offset + "centerEnd: ".length + 1)).toMatchObject({ target: { range: { from: base, to: base + 4 } } });
+    const dependencyParam = dependency.indexOf("Maker(centerEnd") + "Maker(".length;
+    const slotId = "module:parameter:same-local-module-id:0";
+    const librarySource = { kind: "root-current" as const, documentId: libraryId, normalizedSource: dependency, sourceRevision: 8 };
+    const libraryGraph = await buildMultiDocumentImportGraph({
+      root: librarySource, declarationContributors: [moduleDeclarationContributor], stagedAuthoredEndpoint: true,
+      rootStatementIdByStatementIndex: graph.nodes.get(libraryId)!.artifact.statementIdByStatementIndex,
+      loader: { loadSavedDependency: async () => ({ status: "failed", reason: "missing" }) }
+    });
+    const libArtifact = libraryGraph.nodes.get(libraryId)!.artifact;
+    const libCompiled = compileDslDocument(dependency, { preparsed: libArtifact.parsed,
+      assignedStatementIds: libArtifact.statementIdByStatementIndex, sourceRevision: 8, stagedRootScalarReferenceRoles: true,
+      moduleRuntimeContext: createModuleRuntimeContext(libraryGraph, analyzeMultiDocumentModuleSemantics(libraryGraph, { stagedRootScalarReferenceRoles: true })) });
+    const libraryIndex = buildMultiDocumentSemanticOccurrenceIndex({ graph: libraryGraph,
+      documentViews: [projectMultiDocumentModuleSemanticDocumentView({ source: librarySource, compiled: libCompiled })] });
+    for (const [offset, owner, ownerText, expectedFrom] of [
+      [local, rootId, text, param], [remote, libraryId, dependency, dependencyParam]
+    ] as const) {
+      const expectedIdentity = { documentId: owner, localIdentity: slotId };
+      expect(at(offset + 1)).toMatchObject({ identity: expectedIdentity, target: {
+        source: { documentId: owner }, range: { from: expectedFrom, to: expectedFrom + 9 }
+      } });
+      expect(querySourceIdentifierOperation({ compiled, source, position: offset + 1 })).toMatchObject({
+        status: "ready", identifier: { identity: expectedIdentity,
+          occurrence: { source: { documentId: rootId }, range: { from: offset, to: offset + 9 } },
+          declaration: { source: { documentId: owner }, range: { from: expectedFrom, to: expectedFrom + 9 } } }
+      });
+      const body = ownerText.indexOf("from: centerEnd") + "from: ".length;
+      const refs = queryMultiDocumentReferences({ index, documentId: rootId, position: offset + 1,
+        reverseImporters: { status: "complete", indexes: [libraryIndex] } });
+      expect(refs?.identity).toEqual(expectedIdentity);
+      expect(refs?.references.map(ref => ({ documentId: ref.source.documentId, ...ref.range }))).toEqual(
+        [{ documentId: rootId, from: offset, to: offset + 9 }, { documentId: owner, from: body, to: body + 9 }]
+          .sort((a,b) => a.documentId.localeCompare(b.documentId) || a.from - b.from)
+      );
+      const rhs = offset + "centerEnd: module::".length;
+      expect(at(rhs + 1)).toMatchObject({ target: { source: { documentId: rootId }, range: { from: base, to: base + 13 } } });
     }
+    // Existing locally authorized rename in the ordinary graph must retain
+    // exactly three parameter occurrences. Equal document-local IDs remain
+    // fail-closed at the legacy candidate compiler until Stage 6/7 migration.
+    const ordinaryGraph = await fixture(text);
+    const localRename = planDslRenameEditsResult({
+      source: ordinaryGraph.source, semantic: { sourceRevision: 7, compiled: ordinaryGraph.compiled }
+    }, local + 1, "LocalEnd");
+    expect(localRename).toMatchObject({ status: "ok", plan: { edits: [
+      { from: param, to: param + 9, newText: "LocalEnd" },
+      { from: text.indexOf("from: centerEnd") + 6, to: text.indexOf("from: centerEnd") + 15, newText: "LocalEnd" },
+      { from: local, to: local + 9, newText: "LocalEnd" }
+    ] } });
+    expect(planDslRenameEditsResult({ source, semantic: { sourceRevision: 7, compiled } }, local + 1, "LocalEnd"))
+      .toMatchObject({ status: "rejected" });
   } },
   { id: generatedProof, run: async () => {
     const text = [

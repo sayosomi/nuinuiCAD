@@ -172,6 +172,16 @@ export const createMultiDocumentModuleIdentityResolver = (
         }
       }
     }
+    if (identity.kind === "module" && identity.target.kind === "moduleParameter" && identity.target.documentId !== undefined) {
+      const { documentId: owner, slot } = identity.target;
+      const context = compiled.moduleRuntimeContext;
+      if (!context?.valid || !slot.definitionIdentity || slot.definitionIdentity.documentId !== owner ||
+          slot.definitionIdentity.localIdentity !== slot.definitionStatementId ||
+          context.definitionFor(slot.definitionIdentity)?.parameters[slot.parameterIndex]?.parameterIndex !== slot.parameterIndex) return null;
+      // Remove only the occurrence-side foreign qualifier; the declaring
+      // document itself qualifies the same local slot identity.
+      return publicModuleParameterIdentity(owner, slot.definitionStatementId, slot.parameterIndex);
+    }
     if (identity.kind === "module" && identity.target.kind === "moduleExportSlot") {
       const { documentId: declaringDocument, ...target } = identity.target;
       return declaringDocument ? qualifySemanticIdentity(declaringDocument, dslSemanticIdentityKey({
@@ -232,6 +242,11 @@ export const queryMultiDocumentCopyOperandDefinition = (
   }
   return null;
 };
+
+const publicModuleParameterIdentity = (documentId: DocumentId, definitionStatementId: string, parameterIndex: number) =>
+  qualifySemanticIdentity(documentId, dslSemanticIdentityKey({ kind: "module", target: {
+    kind: "moduleParameter", slot: { definitionStatementId, parameterIndex }
+  } }));
 
 const publicGeometryMemberIdentity = (documentId: DocumentId, statementId: string) =>
   qualifySemanticIdentity(documentId, dslSemanticIdentityKey({ kind: "module", target: { kind: "moduleSource", statementId } }));
@@ -298,6 +313,21 @@ const publicModuleMemberDeclarations = (
       const definition = defining.definitionsByStatementId.get(apiEntry.identity.localIdentity);
       if (!definition?.identity || !sameIdentity(definition.identity, apiEntry.identity) ||
           node.artifact.statementIdByStatementIndex.get(definition.statementIndex) !== definition.statementId) continue;
+      const declaration = node.artifact.parsed.statements[definition.statementIndex];
+      if (declaration?.kind === "moduleDefinition") {
+        for (const parameter of definition.parameters) {
+          const parsed = declaration.parameters[parameter.parameterIndex];
+          const spans = parsed?.namePhysicalSpan?.segments;
+          if (parsed?.name !== parameter.name || spans?.length !== 1 || !parsed.namePhysicalSpan) continue;
+          const range = spans[0]!;
+          if (parsed.namePhysicalSpan.sourceRevision !== (owner.kind === "root-current" ? owner.sourceRevision : 0) ||
+              owner.normalizedSource.slice(range.from, range.to) !== parameter.name) continue;
+          result.push({
+            source: owner, identity: publicModuleParameterIdentity(documentId, definition.statementId, parameter.parameterIndex), range,
+            sourceSlot: { name: parameter.name, targetStatementId: definition.statementId }
+          });
+        }
+      }
       for (const slot of definition.sourceExportEntries ?? []) {
         if (!slot.layerKeywordSpan || node.artifact.parsed.statements[slot.targetStatementIndex]?.kind !== "layerDeclaration" ||
             node.artifact.statementIdByStatementIndex.get(slot.targetStatementIndex) !== slot.targetStatementId) continue;

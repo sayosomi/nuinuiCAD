@@ -20,6 +20,7 @@ import {
   publicSlotTarget,
   moduleSourceTargetForDeferredGeometry,
   moduleShorthandParameterTargetAt,
+  moduleCallParameterTarget,
   moduleExportShorthandSlotAt,
   type ModuleSemanticTarget
 } from "./moduleSemanticEditor";
@@ -2215,11 +2216,8 @@ const addModuleSemanticPathOccurrences = (compiled: CompiledDslDocument, add: Ad
               !value.expression.localArgumentOccurrences.has(ref.span.start)) continue;
           const parameter = instance.parameterBindings.find(target => target.parameterName === ref.name);
           if (!parameter) continue;
-          const identity = semanticIdentityForModuleTarget(compiled, {
-            kind: "moduleParameter",
-            ...(instance.callee.definitionDocumentId ? { documentId: instance.callee.definitionDocumentId } : {}),
-            slot: { definitionStatementId: instance.callee.definitionStatementId, parameterIndex: parameter.parameterIndex }
-          });
+          const target = moduleCallParameterTarget(compiled, instance, parameter.parameterIndex);
+          const identity = target && semanticIdentityForModuleTarget(compiled, target);
           if (identity) addPhysicalOccurrence(add, compiled, instance.statementIndex, { start: ref.span.start + 1, end: ref.span.end }, identity, "reference");
         }
       }

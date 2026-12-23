@@ -6,6 +6,7 @@ import { physicalSpanForLogicalRange } from "./logicalStatementSourceMap";
 import type { CompiledDslDocument } from "./dslDocument";
 import type {
   ModuleGeometrySourceTarget,
+  ModuleInstanceSemantic,
   ModuleParameterSlot,
   ModuleRecordSourceTarget,
   ModuleRecordValueExpressionSemantic,
@@ -26,7 +27,7 @@ import { isDslGeometryValueType } from "./dslValueTypes";
  * runtime element id && no name-derived registry key. */
 export type ModuleSemanticTarget =
   | { kind: "moduleDefinition"; statementId: StatementIdentity; documentId?: DocumentId }
-  | { kind: "moduleParameter"; slot: ModuleParameterSlot }
+  | { kind: "moduleParameter"; slot: ModuleParameterSlot; documentId?: DocumentId }
   | { kind: "moduleInstance"; statementId: StatementIdentity }
   | { kind: "moduleSource"; statementId: StatementIdentity; documentId?: DocumentId }
   | { kind: "moduleExportSlot"; statementId: StatementIdentity; moduleStatementId: StatementIdentity; entryIndex: number; namespace?: "layer"; documentId?: DocumentId }
@@ -93,7 +94,9 @@ export type ModuleSemanticRangeIndex = {
 
 export const moduleSemanticTargetKey = (target: ModuleSemanticTarget): string => {
   if (target.kind === "moduleParameter") {
-    return `parameter:${target.slot.definitionStatementId}:${target.slot.parameterIndex}`;
+    return target.documentId === undefined
+      ? `parameter:${target.slot.definitionStatementId}:${target.slot.parameterIndex}`
+      : `foreignParameter:${JSON.stringify([target.documentId, target.slot.definitionStatementId, target.slot.parameterIndex])}`;
   }
   if (target.kind === "documentBinding") return `documentBinding:${target.bindingId}`;
   if (target.kind === "moduleExportSlot") {
@@ -144,6 +147,41 @@ export const modulePublicSlotForTypedReference = (
   return publicSlotTarget(entry.sourceSlot, definition.statementId, foreign ? documentId : undefined);
 };
 
+/** The authored left-hand argument label (and call-local argument reference)
+ * belongs to the actual resolved callee's parameter slot, never the caller's
+ * same-spelled declaration or a module with an equal document-local ID. */
+export const moduleCallParameterTarget = (
+  compiled: CompiledDslDocument, instance: ModuleInstanceSemantic, parameterIndex: number
+): Extract<ModuleSemanticTarget, { kind: "moduleParameter" }> | null => {
+  const analysis = compiled.moduleSemanticAnalysis ?? compiled.sourceSemanticAnalysis;
+  const callee = instance.callee;
+  if (!analysis || !callee || instance.calleeResolution !== "resolved" ||
+      analysis.instancesByStatementId.get(instance.statementId) !== instance) return null;
+  const binding = instance.parameterBindings.find(item => item.parameterIndex === parameterIndex);
+  if (!binding) return null;
+  const owner = callee.definitionIdentity;
+  if (owner && (owner.localIdentity !== callee.definitionStatementId ||
+      (callee.definitionDocumentId !== undefined && callee.definitionDocumentId !== owner.documentId))) return null;
+  const foreignDocument = callee.definitionDocumentId ?? owner?.documentId;
+  const foreign = foreignDocument !== undefined && foreignDocument !== analysis.documentId;
+  if (foreign) {
+    const context = compiled.moduleRuntimeContext;
+    if (!context?.valid || context.analysis.graph !== context.graph || context.rootDocumentId !== analysis.documentId ||
+        context.analysisFor(context.rootDocumentId) !== analysis || !owner || owner.documentId !== foreignDocument || owner.localIdentity !== callee.definitionStatementId) return null;
+    const definition = context.definitionFor(owner);
+    if (!definition || definition.statementId !== callee.definitionStatementId ||
+        definition.parameters[parameterIndex]?.parameterIndex !== parameterIndex ||
+        definition.parameters[parameterIndex]?.name !== binding.parameterName) return null;
+    return { kind: "moduleParameter", documentId: owner.documentId, slot: {
+      definitionStatementId: owner.localIdentity, definitionIdentity: owner, parameterIndex
+    } };
+  }
+  const definition = analysis.definitionsByStatementId.get(callee.definitionStatementId);
+  if (!definition || definition.parameters[parameterIndex]?.parameterIndex !== parameterIndex ||
+      definition.parameters[parameterIndex]?.name !== binding.parameterName) return null;
+  return { kind: "moduleParameter", slot: { definitionStatementId: definition.statementId, parameterIndex } };
+};
+
 export const moduleShorthandParameterTargetAt = (
   compiled: CompiledDslDocument,
   from: number,
@@ -163,13 +201,7 @@ export const moduleShorthandParameterTargetAt = (
   if (argumentIndex < 0) return null;
   const binding = instance.parameterBindings.find((candidate) => candidate.argumentIndex === argumentIndex);
   if (!binding) return null;
-  return {
-    kind: "moduleParameter",
-    slot: {
-      definitionStatementId: instance.callee.definitionStatementId,
-      parameterIndex: binding.parameterIndex
-    }
-  };
+  return moduleCallParameterTarget(compiled, instance, binding.parameterIndex);
 };
 
 /** The exact authored identifier serves both export slot and backing reference. */
@@ -567,10 +599,8 @@ export const createModuleSemanticRangeIndex = (compiled: CompiledDslDocument): M
     }
     for (const binding of instance.parameterBindings) {
       const argument = binding.argumentIndex === null ? null : statement.arguments[binding.argumentIndex];
-      if (argument?.labelSpan && instance.callee) add(statementIndex, argument.labelSpan, { kind: "moduleParameter", slot: {
-        definitionStatementId: instance.callee.definitionStatementId,
-        parameterIndex: binding.parameterIndex
-      }});
+      const parameterTarget = argument?.labelSpan ? moduleCallParameterTarget(compiled, instance, binding.parameterIndex) : null;
+      if (argument?.labelSpan && parameterTarget) add(statementIndex, argument.labelSpan, parameterTarget);
       if (binding.argumentIndex !== null && binding.value?.kind === "scalar") {
         for (const reference of binding.value.expression.references) {
           if (reference.target?.kind === "deferredModuleScalarExport") addScalarReference(compiled, statementIndex, reference, add, addSourceTarget);
