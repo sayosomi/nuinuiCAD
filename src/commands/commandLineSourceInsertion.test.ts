@@ -68,7 +68,7 @@ describe("command-line source insertion", () => {
   it("inserts a comment-line cursor inside its enclosing group", () => {
     const result = compiled([
       "nui 1",
-      "group G {",
+      "namespace G {",
       "  point A = coordinate(x: 0, y: 0)",
       "  // keep this comment with the following insertion",
       "}",

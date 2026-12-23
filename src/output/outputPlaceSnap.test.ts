@@ -98,7 +98,7 @@ it("takes independently calculated transformed endpoints, visible mirror sides a
     "style Hidden {",
     "  visible: false,",
     "}",
-    "group G {",
+    "namespace G {",
     "  point Origin = coordinate(x: 2, y: 3)",
     "  line Core = segment(start: (5, 7), end: (9, 7))",
     "  line Other = segment(start: (6, 8), end: (10, 8))",

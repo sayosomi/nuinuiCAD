@@ -158,6 +158,7 @@ export const VSCodeBenchmarkCaptureRunner = ({
           sourceText: state.sourceText,
           docText: state.docText,
           compiledDocumentRevision: state.compiledDocumentRevision,
+          compiled:state.doc,
           elements: state.elements
         };
       },

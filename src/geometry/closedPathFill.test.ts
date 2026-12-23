@@ -100,7 +100,7 @@ describe("closed path fill semantics", () => {
       "style Hidden {",
       "  visible: false,",
       "}",
-      "group G {",
+      "namespace G {",
       "  line A [Hidden] = segment(start: (0, 0), end: (10, 0))",
       "  line B [Hidden] = segment(start: (10, 0), end: (10, 10))",
       "  line C [Hidden] = segment(start: (10, 10), end: (0, 10))",

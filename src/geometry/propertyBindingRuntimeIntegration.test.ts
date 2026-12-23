@@ -221,7 +221,7 @@ describe("Task 23 standard property runtime, end-to-end through the real compile
       "nui 1",
       "const seed: number = 0",
       "line Base = segment(start: (0, 0), end: (10, 0))",
-      "group G {",
+      "namespace G {",
       "  line Offset = offset(sources: [Base], distance: 3, side: @left, closed: false)",
       "}",
       "line Offset = offset(sources: [Base], distance: 3, side: @right, closed: false)",

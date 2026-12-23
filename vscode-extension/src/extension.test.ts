@@ -14958,7 +14958,7 @@ describe("VS Code production document lifecycle", () => {
       "  line CaseDecoy in Color = segment(start: (10, 4), end: (20, 4))",
       "  instance A = Lib::Outer(Y: 10)", "  instance B = Lib::Outer(Y: 20)", "}",
       "namespace Unplaced {", "  instance C = Lib::Outer(Y: 30)", "}",
-      "layout Sheet {", "  place Placed(at: (10, 10))", "  place Placed(at: (70, 10))", "}",
+      "group Placement=Placed::*", "layout Sheet {", "  place Placement(at: (10, 10))", "  place Placement(at: (70, 10))", "}",
       ...(format === "svg"
         ? ["svg Probe(layout: Sheet, layers: [all color, color, Placed::A.Color], margin: 0)"]
         : ["print Probe(layout: Sheet, layers: [all color, color, Placed::A.Color], paper: a4, overlap: 0)"]),

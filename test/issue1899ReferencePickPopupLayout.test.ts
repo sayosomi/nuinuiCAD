@@ -573,10 +573,10 @@ const combinedSource = `nui 1
 point A = coordinate(x: -140, y: 56)
 point B = coordinate(x: -140, y: 56)
 point C = coordinate(x: 142, y: -108)
-group Front {
+namespace Front {
   line Seam = segment(start: A, end: C)
 }
-group Back {
+namespace Back {
   line Seam = segment(start: B, end: C)
 }
 arc Arch = arc(center: (45, 20), radius: 14, start: 10, end: 170, direction: @counterclockwise)
@@ -674,8 +674,8 @@ const browserPayloadFor = (fixture: ReturnType<typeof compileCombinedFixture>) =
 const ordinarySource = `nui 1
 layer seam
 point OrdinaryA = coordinate(x: -40, y: 25)
-group BackWithAVeryLongNameForHierarchyDisplay {
-  group NestedWithAnotherLongNameForNaturalWrapping {
+namespace BackWithAVeryLongNameForHierarchyDisplay {
+  namespace NestedWithAnotherLongNameForNaturalWrapping {
     point NestedB in seam = coordinate(x: -40, y: 25)
   }
 }

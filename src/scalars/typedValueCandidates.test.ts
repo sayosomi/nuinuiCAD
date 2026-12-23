@@ -151,7 +151,7 @@ describe("typedBindingReferenceCandidates: pre-declaration visibility", () => {
   });
 
   it("keeps an outer same-name binding visible even before its own inner declaration line", () => {
-    const source = ["nui 1", "const outer: number = 1", "group G {", "const inner: number = outer", "}"].join("\n");
+    const source = ["nui 1", "const outer: number = 1", "namespace G {", "const inner: number = outer", "}"].join("\n");
     const { catalog, entriesById } = compileFor(source);
     const inner = bindingIdByName(catalog, "inner");
     const site = { scopeId: inner.effectiveScopeId, statementIndex: inner.statementIndex };
@@ -160,7 +160,7 @@ describe("typedBindingReferenceCandidates: pre-declaration visibility", () => {
   });
 
   it("includes a same-scope later declaration", () => {
-    const source = ["nui 1", "group G {", "const b: number = 1", "const c: number = 1", "}"].join("\n");
+    const source = ["nui 1", "namespace G {", "const b: number = 1", "const c: number = 1", "}"].join("\n");
     const { catalog, entriesById } = compileFor(source);
     const b = bindingIdByName(catalog, "b");
     const site = { scopeId: b.effectiveScopeId, statementIndex: b.statementIndex };

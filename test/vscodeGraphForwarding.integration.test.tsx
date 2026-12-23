@@ -5399,7 +5399,7 @@ line Joined = join(paths: ${paths}, closed: false)`;
     ].join("\n");
     const rootOnly = ["nui 1", ...[10, 20, 30].map(x => `line Root${x} = segment(start: (${x}, 0), end: (${x}, 10))`)].join("\n");
     const f2 = [
-      "nui 1", "layer draft", "layer finished", "group G {",
+      "nui 1", "layer draft", "layer finished", "namespace G {",
       "  for outer in range(min: 0, max: 1, step: 1) {",
       "    line Base in draft = segment(start: (10,10), end: (110,10))",
       "    point Cut = coordinate(x: 50, y: 10)",
@@ -5412,7 +5412,7 @@ line Joined = join(paths: ${paths}, closed: false)`;
       "svg DraftSVG(layout: Layout, layers: [draft])"
     ].join("\n");
     const single = [
-      "nui 1", "layer draft", "layer finished", "group G {",
+      "nui 1", "layer draft", "layer finished", "namespace G {",
       "  line Base in draft = segment(start: (10,10), end: (110,10))",
       "  point Cut = coordinate(x: 50, y: 10)",
       "  for i in range(min: 0, max: 1, step: 1) {",
@@ -5883,7 +5883,7 @@ line Joined = join(paths: ${paths}, closed: false)`;
     const admittedFace = kind === "original" || kind === "original-load-failure";
     const initial = hasOriginalLabels ? original : kind === "reduced"
       ? ["nui 1", "export module NaturalLabel() {", "  " + line, "}", "example {", "  instance Trial = NaturalLabel()", "}", ""].join("\n")
-      : ["nui 1", "group G {", "  " + line, "}", ""].join("\n");
+      : ["nui 1", "namespace G {", "  " + line, "}", ""].join("\n");
     let sourceText = initial;
     const path = "/tmp/issue-2061-" + kind + "/sample.nui";
     const uri = vscode.Uri.file(path) as unknown as HostTestUri;

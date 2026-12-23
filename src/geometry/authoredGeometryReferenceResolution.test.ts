@@ -41,7 +41,7 @@ const fixture = [
   "point A = coordinate(x: 2, y: 3)",
   "point B = coordinate(x: 9, y: 3)",
   "line L = segment(start: A, end: B)",
-  "group G {",
+  "namespace G {",
   "  point P = coordinate(x: 10, y: 20)",
   "  point Q = coordinate(x: 40, y: 20)",
   "  line L = segment(start: P, end: Q)",
@@ -58,7 +58,7 @@ const fixture = [
   "  export { Edge: Edge }",
   "}",
   "instance Item = Marker()",
-  "group Holder {",
+  "namespace Holder {",
   "  instance Item = Other()",
   "}",
   "point Use = coordinate(x: 0, y: 0)"
@@ -175,7 +175,7 @@ const compileRootAuthoredScalar = (expression: string) => {
     "point A = coordinate(x: 2, y: 3)",
     "point B = coordinate(x: 9, y: 3)",
     "line L = segment(start: A, end: B)",
-    "group G {",
+    "namespace G {",
     "  point P = coordinate(x: 10, y: 20)",
     "  point Q = coordinate(x: 40, y: 20)",
     "  line L = segment(start: P, end: Q)",
@@ -441,7 +441,7 @@ it.each(["Child.Private", "Child::Width", "Child#Width", "Child.Edge"])(
 const compileAuthoredRootModuleMember = (expression: string, drawable: boolean) => {
   const text = [
     "nui 1",
-    "group Panel {",
+    "namespace Panel {",
     "  line Edge = segment(start: (0, 0), end: (7, 0))",
     "}",
     "module Part() {",
@@ -1027,7 +1027,7 @@ it.each(["Copy.Edge#end", "Copy.Hidden#end", "Copy::Edge#end", "Root.Edge#end"])
   "#2320 checks the member owner of an authored endpoint %s", reference => {
     const text = [
       "nui 1",
-      "group Root {",
+      "namespace Root {",
       "  line Edge = segment(start: (0, 0), end: (7, 0))",
       "}",
       "module Part() {",
@@ -1317,7 +1317,7 @@ it.each([
     "  line Private = segment(start: (0, 0), end: (17, 0))",
     "}",
     "instance Use = Maker()",
-    "group Group {",
+    "namespace Group {",
     "  line Edge = segment(start: (0, 0), end: (19, 0))",
     "  transformCopy GroupCopy(startPoint: (0, 0), parts: [LocalPart: Edge])",
     "}",
@@ -1386,7 +1386,7 @@ it("#2320 emits and evaluates authored layout, placement, print and SVG values",
   const source = [
     "nui 1",
     "line Guide = segment(start: (2, 3), end: (12, 3))",
-    "group Pattern {",
+    "namespace Pattern {",
     "  line Visible = segment(start: (0, 0), end: (4, 0))",
     "}",
     "layout Sheet(scale: Guide#length / 5) {",
@@ -1483,7 +1483,7 @@ it("#2320 preserves the exact authored drawable occurrence in output-time expres
 for i in range(min: 0, max: 1, step: 1) {
   line Mark = segment(start: (0, 0), end: (10 + i * 5, 0))
 }
-group Pattern {
+namespace Pattern {
   line Visible = segment(start: (0, 0), end: (4, 0))
 }
 layout Sheet(scale: Mark[1]#length / 5) {

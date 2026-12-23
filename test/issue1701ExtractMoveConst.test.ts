@@ -93,7 +93,7 @@ describe("M2 materialized path lexical scopes", () => {
   it.each(cells)("$kind / $scope / before source $angleBefore", async ({ kind, scope, angleBefore }) => {
     const body = bodyFor(kind, angleBefore);
     const nested = body.map(row => `  ${row}`);
-    const rows = scope === "Group" ? ["group G {", ...nested, "}"]
+    const rows = scope === "Group" ? ["namespace G {", ...nested, "}"]
       : scope === "Module" ? ["module Shape() {", ...nested, "}", "instance First = Shape()", "instance Second = Shape()"] : body;
     await checkGeometry(sourceFor(rows), kind, []);
   }, 20_000);

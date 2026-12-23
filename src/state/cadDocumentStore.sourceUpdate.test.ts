@@ -145,7 +145,7 @@ describe("cadDocumentStore source updates", () => {
     const edited = useCadDocumentStore.getState();
     expect(writes).toBe(1);
     expect(edited.past).toHaveLength(before.past.length + 1);
-    expect(edited.sourceText).toBe(source.replace("group {", "group [Guide] {")
+    expect(edited.sourceText).toBe(source.replace("group {", "namespace [Guide] {")
       .replace("point =", "point [Guide] =").replace("point Named =", "point Named [Guide] ="));
     expect(edited.diagnostics).toEqual([]);
     edited.undo();
@@ -158,7 +158,7 @@ describe("cadDocumentStore source updates", () => {
     const source = [
       "nui 1", "layer Finished", "module Shape() {",
       "  line Edge = segment(start: (0, 0), end: (10, 0))", "}",
-      "group G {", "  style Ink {", "    width: 2px,", "  }",
+      "namespace G {", "  style Ink {", "    width: 2px,", "  }",
       "  instance First(enabled: true) in Finished = Shape() // keep",
       "  instance Second = Shape()", "}"
     ].join("\n");

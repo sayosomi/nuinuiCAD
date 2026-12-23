@@ -183,7 +183,7 @@ describe.skip("planExtractModule checkpoint 9 bare mutations (superseded)", () =
     ].join("\n");
 
     const compiled = compileCurrent(source);
-    const groupIndex = compiled.statements.findIndex((statement) => statement.kind === "group" && statement.name === "Pocket");
+    const groupIndex = compiled.statements.findIndex((statement) => statement.kind === "namespace" && statement.name === "Pocket");
     expect(groupIndex).toBeGreaterThanOrEqual(0);
     const result = planExtractModule({
       source: { normalizedSource: source, sourceRevision: REVISION },

@@ -23,7 +23,7 @@ const parseAllowingDiagnostics = (source: string): readonly DslStatement[] => pa
 
 describe("buildLexicalScopeIndex", () => {
   it("builds a parent/child chain for nested groups", () => {
-    const statements = parse(["group Outer {", "  group Inner {", "    const x: number = 1", "  }", "}"].join("\n"));
+    const statements = parse(["namespace Outer {", "  group Inner {", "    const x: number = 1", "  }", "}"].join("\n"));
     const index = buildLexicalScopeIndex(statements, byName);
 
     const outerId = "group:Outer";
@@ -82,7 +82,7 @@ describe("buildLexicalScopeIndex", () => {
   });
 
   it("gives an empty block a sentinel entry and a real exit", () => {
-    const statements = parse(["group A {", "}"].join("\n"));
+    const statements = parse(["namespace A {", "}"].join("\n"));
     const index = buildLexicalScopeIndex(statements, byName);
     const scope = index.scopes.get("group:A");
     expect(scope?.entryStatementIndex).toBe(1); // the blockEnd is the only member
@@ -90,7 +90,7 @@ describe("buildLexicalScopeIndex", () => {
   });
 
   it("stays deterministic through an unclosed block", () => {
-    const statements = parseAllowingDiagnostics("group A {");
+    const statements = parseAllowingDiagnostics("namespace A {");
     const index = buildLexicalScopeIndex(statements, byName);
     const scope = index.scopes.get("group:A");
     expect(scope).toBeDefined();
@@ -105,7 +105,7 @@ describe("buildLexicalScopeIndex", () => {
   });
 
   it("stays deterministic and does not corrupt an unrelated scope when else is misused outside if/then", () => {
-    const statements = parseAllowingDiagnostics(["group A {", "} else {", "}"].join("\n"));
+    const statements = parseAllowingDiagnostics(["namespace A {", "} else {", "}"].join("\n"));
     const index = buildLexicalScopeIndex(statements, byName);
     const scope = index.scopes.get("group:A");
     expect(scope).toBeDefined();
@@ -121,9 +121,9 @@ describe("buildLexicalScopeIndex", () => {
   });
 
   it("never derives a scope id from statementIndex - only from the injected resolver", () => {
-    const withoutPadding = parse(["group Outer {", "  const x: number = 1", "}"].join("\n"));
+    const withoutPadding = parse(["namespace Outer {", "  const x: number = 1", "}"].join("\n"));
     const withPadding = parse(
-      ["const Unrelated: number = 99", "group Outer {", "  const x: number = 1", "}"].join("\n")
+      ["const Unrelated: number = 99", "namespace Outer {", "  const x: number = 1", "}"].join("\n")
     );
     const indexA = buildLexicalScopeIndex(withoutPadding, byName);
     const indexB = buildLexicalScopeIndex(withPadding, byName);
@@ -141,7 +141,7 @@ describe("buildLexicalScopeIndex", () => {
   it("uses a module scope for direct bodies and inherits CAD group scope metadata", () => {
     const statements = parse(
       [
-        "group Outer {",
+        "namespace Outer {",
         "  module M() {",
         "    group Inner {",
         "      const x: number = 1",
@@ -212,7 +212,7 @@ describe("buildLexicalScopeIndex", () => {
   it("maps every statement to a scope across 1000 statements", () => {
     const lines: string[] = [];
     for (let i = 0; i < 250; i += 1) {
-      lines.push(`group G${i} {`);
+      lines.push(`namespace G${i} {`);
       lines.push(`  const V${i}: number = ${i}`);
       lines.push(`}`);
       lines.push(`const Top${i}: number = ${i}`);

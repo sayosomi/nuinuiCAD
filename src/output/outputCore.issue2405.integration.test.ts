@@ -35,7 +35,7 @@ const definitions = [
 
 const diagram = (modulePrefix: string, override: string) => [
   `instance Palette = ${modulePrefix}ThreadPalette()`,
-  "group Figure {",
+  "namespace Figure {",
   "  point Origin = coordinate(x: 0, y: 0)",
   `  instance A = ${modulePrefix}Painted(dx: 0, tint: ${override})`,
   `  instance B = ${modulePrefix}Painted(dx: 40, tint: Palette.DMC300)`,
@@ -398,7 +398,7 @@ it("#2418 publishes changing supplier text and paint to Canvas, output plans, SV
         "nui 1",
         'const First: string = "#6F2F00"',
         'const Second: string = "#D0FBB2"',
-        "group Figure {",
+        "namespace Figure {",
         "  point Origin = coordinate(x: 0, y: 0)",
         "  style Hair {", `    fill: ${name},`, "    width: 0px,", "  }",
         "  line Patch[Hair] = polyline(points: [(0, 0), (20, 0), (20, 20)], closed: true)",
@@ -502,7 +502,7 @@ it.each([
       "  line Edge[Ink] = segment(start: (0, i), end: (20, i))",
       "}"
     ] : ["line Edge[Ink] = segment(start: (0, 0), end: (20, 0))"]),
-    "group Figure {", "  point Origin = coordinate(x: 0, y: 0)",
+    "namespace Figure {", "  point Origin = coordinate(x: 0, y: 0)",
     "  line LayoutEdge = segment(start: (0, 0), end: (20, 0))", "}",
     ...(margin === "IndirectWidth" ? ["const IndirectWidth: number = Edge#style#width"] : []),
     "layout Page {", "  place Figure(origin: Figure::Origin, at: (20, 20))", "}",

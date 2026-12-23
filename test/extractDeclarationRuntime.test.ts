@@ -85,7 +85,7 @@ describe("authored extract declarations", () => {
     ]],
     ["qualified group and captured prefix", [
       "line L = segment(start: (0, 0), end: (100, 0))",
-      "group G {", "  line Guide = segment(start: (10, 0), end: (60, 0))", "}",
+      "namespace G {", "  line Guide = segment(start: (10, 0), end: (60, 0))", "}",
       "move G::Guide(from: (0, 0), to: (10, 0))",
       "extract E(source: L, parts: [middle: G::Guide#start..G::Guide#end])",
       "move G::Guide(from: (0, 0), to: (0, 50))"
@@ -219,7 +219,7 @@ record Settings(width: number)
 style Mark {
   color: foreground,
 }
-group G {
+namespace G {
   line L = segment(start: (0, 0), end: (10, 0))
   extract E[Mark](source: L, parts: [part: start..end])
   move E.part(from: (0, 0), to: (0, 0))

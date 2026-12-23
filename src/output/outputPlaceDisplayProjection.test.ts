@@ -275,7 +275,7 @@ describe("Output Preview place display projection", () => {
   it("matches canonical output recomputed from the patched place coordinate", async () => {
     const source = [
       "nui 1",
-      "group G {",
+      "namespace G {",
       "  line AB = segment(start: (0, 0), end: (10, 0))",
       "}",
       "layout L {",
@@ -314,7 +314,7 @@ describe("Output Preview place display projection", () => {
   it("retains exact fractional SVG margin across large coordinates and repeated absolute movement", async () => {
     const source = [
       "nui 1",
-      "group G {",
+      "namespace G {",
       "  line Large = segment(start: (100000000, 0), end: (100000010, 10))",
       "}",
       "layout L {",
@@ -407,7 +407,7 @@ describe("Output Preview place display projection", () => {
   it("translates both sides and the ordinary label through one mirror-both placement", async () => {
     const compiled = compileFreshCanonicalText([
       "nui 1",
-      "group G {",
+      "namespace G {",
       "  line Seam = segment(start: (-10, 0), end: (10, 0))",
       "  text Label = label(text: \"label\", anchor: (0, 5), size: 4)",
       "}",

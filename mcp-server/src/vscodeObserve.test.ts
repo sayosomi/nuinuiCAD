@@ -147,7 +147,7 @@ describe("vscode_observe", () => {
     const documentPath = join(descriptorDirectory, "selection.nui");
     const sourceText = [
       "nui 1",
-      "group G {",
+      "namespace G {",
       "  line AB = segment(start: (0, 0), end: (10, 0))",
       "}",
       "layout L {",

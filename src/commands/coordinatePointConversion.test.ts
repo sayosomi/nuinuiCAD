@@ -253,7 +253,7 @@ reverse L()`);
       "  visible: true,",
       "}",
       "point Base = coordinate(x: 10, y: 20)",
-      "group G {",
+      "namespace G {",
       "  point Target [Guide] = coordinate(x: 30, y: 5, visible: false, id: \"target-fixed\")",
       "  line Use = segment(start: Target, end: Base)",
       "}"

@@ -4,10 +4,10 @@ import { readFileSync } from "node:fs";
 import { join } from "node:path";
 
 export const NATIVE_RELEASE_FIXTURE_IDS = [
-  "release-small-v1",
-  "interactive-medium-v4",
-  "interactive-large-v4",
-  "release-imported-large-v1"
+  "release-small-v2",
+  "interactive-medium-v5",
+  "interactive-large-v5",
+  "release-imported-large-v2"
 ] as const;
 
 export type NativeReleaseFixtureId = (typeof NATIVE_RELEASE_FIXTURE_IDS)[number];
@@ -19,14 +19,14 @@ const makeFile = (name: string, source: string): File => ({ name, source, sha256
 const fixtureFilesFor = (root: string, id: NativeReleaseFixtureId): readonly File[] => {
   const read = (file: string) => readFileSync(join(root, file), "utf8");
   switch (id) {
-    case "release-small-v1":
-      return [makeFile("root.nui", read("native-release-v1/small.nui"))];
-    case "interactive-medium-v4":
-    case "interactive-large-v4":
+    case "release-small-v2":
+      return [makeFile("root.nui", read("native-release-v2/small.nui"))];
+    case "interactive-medium-v5":
+    case "interactive-large-v5":
       return [makeFile("root.nui", read(`${id}.nui`))];
-    case "release-imported-large-v1": {
+    case "release-imported-large-v2": {
       const importedRoot = read("canvas-open-v1/imported-root.nui").replace(/\s*$/, "\n");
-      const releaseGroup = read("native-release-v1/small.nui").replace(/^nui 1\r?\n/, "");
+      const releaseGroup = read("native-release-v2/small.nui").replace(/^nui 1\r?\n/, "");
       return [
         makeFile("root.nui", importedRoot + releaseGroup),
         makeFile("panel-library.nui", read("canvas-open-v1/panel-library.nui"))

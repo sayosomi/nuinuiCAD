@@ -276,7 +276,7 @@ describe("planExtractModule checkpoint 8 Module structures", () => {
     const source = ["nui 1", "module M() {", "}", ...structure].join("\n");
     const compiled = compileCurrent(source);
     const index = compiled.statements.findIndex((statement) =>
-      (_label === "group" && statement.kind === "group") ||
+      (_label === "group" && statement.kind === "namespace") ||
       (_label === "if" && statement.kind === "element" && statement.type === "conditionalGroup") ||
       (_label === "for" && statement.kind === "element" && statement.type === "forGroup")
     );

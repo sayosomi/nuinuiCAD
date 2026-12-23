@@ -70,7 +70,7 @@ record Settings(width: number)
 style Mark {
   color: foreground,
 }
-group G {
+namespace G {
   line L = segment(start: (0, 0), end: (10, 0))
   transformCopy E[Mark](startPoint: (0, 0), endPoint: (20, 0), parts: [part: L])
   move E.part(from: (0, 0), to: (0, 0))
@@ -287,7 +287,7 @@ for i in range(min: 0, max: 2, step: 1, visible: draw) {
 style ancestor {
   width: 2px,
 }
-group G[ancestor] {
+namespace G[ancestor] {
   line Hidden[guide] in construction = segment(start: (0, 0), end: (4, 0), visible: false)
   transformCopy Inherited[outline] in finished(startPoint: (0, 0),
     parts: [normal: Hidden, accent[guide] in construction: Shoulder])
@@ -374,7 +374,7 @@ instance One = Shape()`;
 
 const operandContexts = [
   ["root", (body: string) => body],
-  ["Group", (body: string) => `group G {\n${body}\n}`],
+  ["Group", (body: string) => `namespace G {\n${body}\n}`],
   ["Module", inOperandModule],
   ["for/if", (body: string) => `const draw: boolean = true
 for i in range(min: 0, max: 1, step: 1, visible: draw) {
@@ -518,7 +518,7 @@ describe("#1813 declaration operands", () => {
   it("keeps ordinary nearest-scope shadowing (D)", () => {
     const evaluated = evaluate(`nui 1
 ${operandLine}
-group G {
+namespace G {
   line L = segment(start: (0, 3), end: (10, 3))
   ${operandHead("extract", "L")}
 }`);

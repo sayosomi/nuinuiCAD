@@ -191,7 +191,7 @@ describe("analyzeTypedDeclarations resolution buckets", () => {
     const source = [
       "nui 1",
       "const width: number = 50",
-      "group Copy {",
+      "namespace Copy {",
       "  const width: number = ::width",
       "}"
     ].join("\n");
@@ -312,7 +312,7 @@ describe("analyzeTypedDeclarations resolution buckets", () => {
   it("resolves scoped and local geometry properties inside a nested group", () => {
     const fixture = typedDeclarationAnalysisFor([
       "nui 1",
-      "group 後ろ身頃 {",
+      "namespace 後ろ身頃 {",
       "  line 先に縫う = segment(start: (0, 0), end: (10, 0))",
       "  group 縫い代 {",
       "    group 縫い代写し {",

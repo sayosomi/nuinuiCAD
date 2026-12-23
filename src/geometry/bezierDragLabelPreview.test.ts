@@ -22,11 +22,11 @@ const fixture = (source: string) => {
 describe("#1705 Bezier drag label plan", () => {
   it("uses canonical identity for direct and alias reads, while ignoring a same-name curve and unsupported mixtures", () => {
     const { doc, evaluation, textIds, elements } = fixture([
-      "group Other {",
+      "namespace Other {",
       bezier(40),
       label("OtherText", "other=${Bend#length}"),
       "}",
-      "group Subject {",
+      "namespace Subject {",
       bezier(),
       "const Current: number = Bend#length",
       "const Target: number = 120",

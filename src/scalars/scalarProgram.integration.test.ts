@@ -51,7 +51,7 @@ describe("compiled scalar program", () => {
     const compiled = compileCanonical([
       "nui 1",
       "const outer: number = 2",
-      "group G {",
+      "namespace G {",
       "  const inner: number = outer + 1",
       "  point A = coordinate(x: 0, y: 0)",
       "}"

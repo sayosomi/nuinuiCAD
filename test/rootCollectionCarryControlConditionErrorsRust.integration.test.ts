@@ -266,7 +266,7 @@ describe("#2430 ordinary array control condition", () => {
       `const out: number[] = if (${role === "literal only" ? "true" : `(${term}) > 0`}) { ${role === "condition only" ? "[8]" : `[(${term}) + 1]`} } else { xs }`,
       "point Probe = coordinate(x: out[0], y: 0)"
     ];
-    const source = ["nui 1", "record Pair(x: number)", "record Box(inner: Pair?)", ...(scope === "group" ? ["group Front {", ...lines.map(line => `  ${line}`), "}"] : lines)].join("\n");
+    const source = ["nui 1", "record Pair(x: number)", "record Box(inner: Pair?)", ...(scope === "group" ? ["namespace Front {", ...lines.map(line => `  ${line}`), "}"] : lines)].join("\n");
     const snapshot = { normalizedSource: source, sourceRevision: 17 };
     const preparsed = parseDslSnapshot(snapshot, true);
     const authoredIds = new Map(preparsed.statements.map((_, index) => [index, `fixed:2430:${scope}:${index}`]));

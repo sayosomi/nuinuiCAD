@@ -123,7 +123,7 @@ describe("geometry collection value-for Rust evaluation", () => {
   it("projects the consuming line but not its range values into SVG and print", () => {
     const fixture = fixtureFromSource([
       "nui 1",
-      "group Pattern {",
+      "namespace Pattern {",
       "  const points: point[] = for i in range(min: 0, max: 4, step: 1) { coordinate(x: i * 10, y: 0) }",
       "  line Selected = segment(start: points[0], end: points[2])",
       "}",

@@ -309,7 +309,7 @@ describe("cadDocumentStore file state", () => {
   it("seeds every nested group collapsed on load, but never re-seeds on undo/redo", () => {
     const source = [
       "nui 1",
-      "group Outer {",
+      "namespace Outer {",
       "  group Inner {",
       "    point A = coordinate(x: 0, y: 0)",
       "  }",
@@ -350,7 +350,7 @@ describe("cadDocumentStore file state", () => {
     });
 
     useCadDocumentStore.getState().commitText(
-      ["nui 1", "point A = coordinate(x: 0, y: 0)", "group Fresh {", "}"].join("\n"),
+      ["nui 1", "point A = coordinate(x: 0, y: 0)", "namespace Fresh {", "}"].join("\n"),
       "test"
     );
 

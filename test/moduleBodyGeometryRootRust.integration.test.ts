@@ -23,7 +23,7 @@ it.each(["authoring", "formal-output"] as const)(
     "line Back = polyline(points: [(X,20), (X + 6,20), (X + 6,22)], closed: false)",
     "path Wire = from(source: Back)",
     "line Straight = segment(start: (X,30), end: (X + 7,30))",
-    "group A {", "group Deep {",
+    "namespace A {", "namespace Deep {",
     "line head_dart_lower = segment(start: I, end: (30,10))",
     "line Axis = segment(start: (X + 5,-5), end: (X + 5,5))",
     "point I = intersection(line1: module::head_dart_lower, line2: Axis, index: 0, extensions: false)",
@@ -222,7 +222,7 @@ it.each([
   ["module::Tip", "(8, 8)", [4, 5.5]]
 ] as const)("#2868 keeps Module-root endpoint qualification for %s", async (start, end, cutX) => {
   const source = segmentOffsetModuleSource("line", start, end)
-    .replace("  group G {", "  point Tip = coordinate(x: shift, y: 0)\n  group G {")
+    .replace("  group G {", "  point Tip = coordinate(x: shift, y: 0)\n  namespace G {")
     .replace("    point Tip = coordinate(x: shift, y: 0)", "    point Tip = coordinate(x: shift + 50, y: 0)");
   const { results } = await evaluateSegmentOffsetModule(source);
   for (const result of results) {

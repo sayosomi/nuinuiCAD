@@ -142,7 +142,7 @@ describe("native Style completion (#1776)", () => {
     const source = [
       "nui 1", "// 🧵", "style Ink {", "  width: 1px,", "}",
       "module Shape() {", "  point Origin = coordinate(x: 1, y: 0)", "}",
-      "group Front[Ink] {", "  style Ink {", "    width: 2px,", "  }",
+      "namespace Front {", "  style Ink {", "    width: 2px,", "  }",
       "  instance Use[Ink] = Shape()", "}"
     ].join("\r\n");
     const draft = source.replace("Use[Ink]", "Use[In]");
@@ -1569,7 +1569,7 @@ it("#2257 projects native CRLF completion ranges for public selectors and typed 
     "  line Seam = segment(start: (0, 0), end: (20, 0))",
     "  export { layer publicSeam: layer Seam, publicLine: Seam }", "}",
     "namespace Placed {", "  instance A = Piece()", "}",
-    "layout L {", "  place Placed(at: (0, 0))", "}",
+    "layout L {", "  place Placed::A(at: (0, 0))", "}",
     "svg S(layout: L, layers: [Placed::A.publicSeam, default], margin: 0)"
   ];
   const source = lines.join("\r\n");
@@ -1602,7 +1602,7 @@ it.each([
     "  line Stitch in Inner = segment(start: (0, 10), end: (20, 10))",
     "  export { Common: Inner, layer Common: layer Inner }", "}",
     "namespace Placed {", "  instance A = M()", "  line Styled[Common] in Common = segment(start: (0, 0), end: (3, 3))", "}",
-    "layout Sheet {", "  place Placed(at: (0, 0))", "}",
+    "group All=Placed::*", "layout Sheet {", "  place All(at: (0, 0))", "}",
     "line Use = segment(start: (0, 0), end: Placed::A.Common)",
     "svg Page(layout: Sheet, layers: [Placed::A.Common], margin: 0)"
   ].join("\r\n");
@@ -1646,7 +1646,7 @@ it.each([["en", "Layer"], ["ja-JP", "レイヤー"]])(
   ].join("\n");
   const rows = [
     "nui 1", 'import "./library.nui" as lib', "namespace G {", "  instance A = lib::Piece()", "}",
-    "layout L {", "  place G(at: (0, 0))", "}",
+    "layout L {", "  place G::A(at: (0, 0))", "}",
     "line Use = segment(start: (0, 0), end: G::A.Common)", "svg Page(layout: L, layers: [G::A.Common], margin: 0)"
   ];
   const normalized = rows.join("\n");

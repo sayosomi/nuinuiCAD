@@ -24,7 +24,7 @@ import { buildEvaluationOptions } from "../src/geometry/productionEvaluationCont
 import { canUseRustEvaluationForElements } from "../src/geometry/rustEvaluationEligibility";
 import { getDirectParentIds } from "@nuinuicad/nui-language";
 import { pointAnchorForElement } from "../src/model/pointAnchors";
-import { resolveElementNamePath } from "@nuinuicad/nui-language";
+import { parseDslReferenceToken, resolveSourceLexicalPath } from "@nuinuicad/nui-language";
 import { geometryPropertiesIn, referencesIn } from "@nuinuicad/nui-language";
 import {
   assertBenchmarkResult,
@@ -117,19 +117,19 @@ const resultFilePair = (): { directory: string; baselinePath: string; candidateP
 const compileBenchmarkFixture = (source: string) =>
   compileCanonicalText(regenerateCanonicalFromModel(emptyDocument(), 1), source);
 
-const deepChainFixtures = new Set(["dependency-chain-250-v3", "dependency-chain-1000-v3"]);
+const deepChainFixtures = new Set(["dependency-chain-250-v4", "dependency-chain-1000-v4"]);
 
 const interactiveFixtureExpectations = new Map([
-  ["interactive-medium-v4", {
-    file: "interactive-medium-v4.nui",
-    hash: "sha256:c53ab33236f43edcff57fab9ce3c5119894b0984167c0d3d26a95cb1947aad2b",
+  ["interactive-medium-v5", {
+    file: "interactive-medium-v5.nui",
+    hash: "sha256:019e9c068532894475882723edf13b1cd2cfb10501ad85dc1eac42a295ecb7ad",
     forGroupIterations: 50,
     generatedGeometryPerIteration: 4,
     generatedRows: 200
   }],
-  ["interactive-large-v4", {
-    file: "interactive-large-v4.nui",
-    hash: "sha256:fffdd23dbe530b547addd7753d7b45ebb9b933e64cc15b797083b1cbe5c66b66",
+  ["interactive-large-v5", {
+    file: "interactive-large-v5.nui",
+    hash: "sha256:e5eb72e02309dc9f620b83afa91613f3f1c871f15f467b2962204c3ac574b328",
     forGroupIterations: 250,
     generatedGeometryPerIteration: 4,
     generatedRows: 1000
@@ -156,9 +156,9 @@ const assertDeepChainFixture = ({
   if (compiled.status !== "valid") throw new Error("deep benchmark fixture did not compile");
 
   const elements = compiled.doc.document.elements;
-  const benchmark = elements.find((element) => element.type === "group" && element.name === "Benchmark");
-  const load = elements.find((element) => element.type === "group" && element.name === "Load");
-  const forGroup = elements.find((element) => element.type === "forGroup" && element.parentGroupId === load?.id);
+  const benchmark=compiled.doc.sourceLexicalNamespace?.allDeclarations.find(d=>d.kind==="namespace"&&d.name==="Benchmark");
+  const load=compiled.doc.sourceLexicalNamespace?.allDeclarations.find(d=>d.kind==="namespace"&&d.name==="Load");
+  const forGroup=elements.find(element=>element.type==="forGroup"&&compiled.doc.statements[compiled.doc.statementMap.byElementId.get(element.id)!.statementIndex]?.enclosing?.statementIndex===load?.statementIndex);
   const dragPoint = elements.find((element) => element.name === "DragPoint");
   const dragCurve = elements.find((element) => element.name === "DragCurve");
   const chain = elements
@@ -216,16 +216,12 @@ const assertDeepChainFixture = ({
     if (index > 0) expect(getDirectParentIds(point)).toEqual([chain[index - 1]!.id]);
   }
 
-  const dependentResolution = resolveElementNamePath({
-    path: {
-      absolute: false,
-      parts: fixture.anchors.dependentElementPath.split("::")
-    },
-    elements
-  });
-  expect(dependentResolution.status).toBe("resolved");
-  if (dependentResolution.status !== "resolved") throw new Error("deep benchmark terminal path did not resolve");
-  expect(dependentResolution.element.id).toBe(terminal.id);
+  const namespace=compiled.doc.sourceLexicalNamespace!;
+  const terminalIndex=compiled.doc.statementMap.byElementId.get(terminal.id)!.statementIndex;
+  const dependentResolution=resolveSourceLexicalPath(namespace,terminalIndex,parseDslReferenceToken(fixture.anchors.dependentElementPath));
+  expect(dependentResolution.kind).toBe("resolved");
+  if(dependentResolution.kind!=="resolved")throw new Error("deep benchmark terminal path did not resolve");
+  expect(compiled.doc.statementMap.elementIdByStatementIndex.get(dependentResolution.declaration.statementIndex)).toBe(terminal.id);
 
   const evaluationOptions = buildEvaluationOptions({
     compiledDocument: compiled.doc,
@@ -334,12 +330,11 @@ const assertInteractiveFixture = ({
   expect(source).toContain("side: @right");
 
   const elements = compiled.doc.document.elements;
-  const benchmark = elements.find((element) => element.type === "group" && element.name === "Benchmark");
-  const load = elements.find((element) => element.type === "group" && element.name === "Load");
-  const forGroup = elements.find((element) => element.type === "forGroup" && element.parentGroupId === load?.id);
+  const benchmark=compiled.doc.sourceLexicalNamespace?.allDeclarations.find(d=>d.kind==="namespace"&&d.name==="Benchmark");
+  const load=compiled.doc.sourceLexicalNamespace?.allDeclarations.find(d=>d.kind==="namespace"&&d.name==="Load");
+  const forGroup=elements.find(element=>element.type==="forGroup"&&compiled.doc.statements[compiled.doc.statementMap.byElementId.get(element.id)!.statementIndex]?.enclosing?.statementIndex===load?.statementIndex);
   const benchmarkGeometry = elements
-    .filter((element) => element.parentGroupId === benchmark?.id)
-    .filter((element) => element.type !== "group");
+    .filter(element=>compiled.doc.statements[compiled.doc.statementMap.byElementId.get(element.id)!.statementIndex]?.enclosing?.statementIndex===benchmark?.statementIndex);
   expect(benchmark).toBeDefined();
   expect(load).toBeDefined();
   expect(forGroup).toBeDefined();
@@ -545,8 +540,8 @@ describe("benchmark fixtures", () => {
     expect(manifest.fixtures
       .filter((fixture) => fixture.id.startsWith("interactive-"))
       .map((fixture) => fixture.id)).toEqual([
-      "interactive-medium-v4",
-      "interactive-large-v4"
+      "interactive-medium-v5",
+      "interactive-large-v5"
     ]);
 
     for (const fixture of manifest.fixtures) {
@@ -562,7 +557,7 @@ describe("benchmark fixtures", () => {
       expect(source).toContain("line");
       expect(source).toContain("curve");
       expect(source).toContain("offset");
-      expect(source).toContain("group");
+      expect(source).toContain("namespace");
       expect(source).toContain("for i in range");
 
       const parsed = parseDslSnapshot({ normalizedSource: source, sourceRevision: 0 });
@@ -597,7 +592,7 @@ describe("benchmark fixtures", () => {
     }
   });
 
-  it.each(["interactive-medium-v4", "interactive-large-v4"])(
+  it.each(["interactive-medium-v5", "interactive-large-v5"])(
     "evaluates %s through the TypeScript oracle and production Rust parity boundary",
     (fixtureId) => {
       const manifestPath = resolve(process.cwd(), "performance/fixtures/manifest.json");
@@ -622,7 +617,7 @@ describe("benchmark fixtures", () => {
     60_000
   );
 
-  it.each(["dependency-chain-250-v3", "dependency-chain-1000-v3"])(
+  it.each(["dependency-chain-250-v4", "dependency-chain-1000-v4"])(
     "rejects truncated, malformed, and non-adjacent %s chains",
     (fixtureId) => {
       const manifestPath = resolve(process.cwd(), "performance/fixtures/manifest.json");

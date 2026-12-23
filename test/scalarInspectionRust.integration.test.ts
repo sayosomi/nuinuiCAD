@@ -599,7 +599,7 @@ describe("#2167 explicit scalar inspection through a real saved Module graph", (
       ...(ordered ? ["for i in range(min: 0, max: 0, step: 1) carry count: number = 0 {",
         "  next count = count + 1", "}"] : []),
       "const Width: number = 7 + 5", "const Flag: boolean = false", 'const Text: string = "cotton"',
-      "group Details {", "  const Depth: number = Width + 1", "}",
+      "namespace Details {", "  const Depth: number = Width + 1", "}",
       ...(ordered ? ["instance Part = lib::Mark()"] : [])
     ];
     const source = lines.join("\n");
@@ -1693,7 +1693,7 @@ it.each([
     "module M() {", `  ${declaration}`, "  export { P: P }", "}",
     "instance Use = M()",
     "point A = coordinate(x: 0, y: 0)",
-    "group G {",
+    "namespace G {",
     "  point B = coordinate(x: 3, y: 4)",
     "  const local: number = distance(A, B)",
     "}",
@@ -1762,7 +1762,7 @@ it.each([false, true])("#2148 inspects only the typed coordinate slot applied by
       "for i in range(min: 0, max: 0, step: 1) carry total: number = 0 {",
       "  next total = total + 1", "}"
     ] : []),
-    "group G {",
+    "namespace G {",
     "  point P = coordinate(x: n + 3, y: n * 4)",
     "  point Q = coordinate(x: n + 3, y: n + 3)",
     "  point Opaque = coordinate(x: abs(a - 125), y: n - 2, visible: false)",
@@ -1875,7 +1875,7 @@ it.each([
     "nui 1",
     ...(mode === "ordered" ? ["for i in range(min: 0, max: 0, step: 1) carry total: number = 0 {",
       "  next total = total + 1", "}"] : []),
-    "group G {", point, `  point Q = coordinate(x: ${x}, y: ${y})`,
+    "namespace G {", point, `  point Q = coordinate(x: ${x}, y: ${y})`,
     "  point Disabled = coordinate(x: 7, y: 9, enabled: false)", "}"
   ];
   const f = fixtureFromSource(lines.join("\n"));
@@ -1941,7 +1941,7 @@ it.each([false, true])("#2148 reads the applied polar/between/label typed slot i
     "nui 1", "const n: number = 2",
     ...(ordered ? ["for i in range(min: 0, max: 0, step: 1) carry total: number = 0 {",
       "  next total = total + 1", "}"] : []),
-    "group G {", "  point A = coordinate(x: 0, y: 0)", "  point B = coordinate(x: 10, y: 0)",
+    "namespace G {", "  point A = coordinate(x: 0, y: 0)", "  point B = coordinate(x: 10, y: 0)",
     "  point P = polar(from: A, angle: n * 45, distance: n + 3)",
     "  point Q = between(start: A, end: B, ratio: n / 4)",
     "  point R = between(start: A, end: B, distance: n + 3)",
@@ -2013,7 +2013,7 @@ it.each([false, true])("#2148 reads the applied polar/between/label typed slot i
 it.each([false, true])("#2148 inspects static drawable properties and call values in the same typed parameter attempt (ordered=%s)", async ordered => {
   const lines = ["nui 1", "const offset: number = 2",
     ...(ordered ? ["for i in range(min: 0, max: 0, step: 1) carry total: number = 0 {",
-      "  next total = total + 1", "}"] : []), "group G {",
+      "  next total = total + 1", "}"] : []), "namespace G {",
     "  point A = coordinate(x: 0, y: 0)", "  point B = coordinate(x: 3, y: 4)",
     "  point U = coordinate(x: 0, y: 1)", "  line AB = segment(start: A, end: B)",
     "  point C = coordinate(x: offset + AB#length, y: B#x + B#y)",
@@ -2120,7 +2120,7 @@ it.each(["no-program", "ordinary-program", "ordered"] as const)(
       ...(mode === "ordinary-program" ? ["const n: number = 2"] : []),
       ...(mode === "ordered" ? ["for i in range(min: 0, max: 0, step: 1) carry total: number = 0 {",
         "  next total = total + 1", "}"] : []),
-      "group G {", "  point A = coordinate(x: 0, y: 0)", "  point B = coordinate(x: 10, y: 0)",
+      "namespace G {", "  point A = coordinate(x: 0, y: 0)", "  point B = coordinate(x: 10, y: 0)",
       "  point P = polar(from: A, angle: 90, distance: 5)", "  point Q = between(start: A, end: B, ratio: 0.5)",
       "  point R = between(start: A, end: B, distance: 5)",
       '  text L = label(text: "probe", anchor: A, size: 6, angleDeg: -30)',
@@ -2195,7 +2195,7 @@ it.each(["no-program", "ordinary", "ordered"] as const)("#2187 reads canonical p
     ...(mode === "ordered" ? [
       "for i in range(min: 0, max: 0, step: 1) carry total: number = 0 {", "  next total = total + 1", "}"
     ] : []),
-    "group G {",
+    "namespace G {",
     "  point A = coordinate(x: 0, y: 0)", "  point B = coordinate(x: 100, y: 40)",
     "  point Ratio = between(start: A, end: B, ratio: 0.25)",
     "  point Same = coordinate(x: 25, y: 10)",
@@ -2761,7 +2761,7 @@ it.each([false, true])("#2156 captures the actual record slot in TS and persiste
   const lines = ["nui 1", "record Other(amount: number)", "const other: Other = Other(amount: 99)",
     "record Config(amount: number, flag: boolean, label: string)",
     ...(ordered ? ["for i in range(min: 0, max: 0, step: 1) carry total: number = 0 {",
-      "  next total = total + 1", "}", "group Scope {", "  " + declaration, "}"] : [declaration])];
+      "  next total = total + 1", "}", "namespace Scope {", "  " + declaration, "}"] : [declaration])];
   const f = fixtureFromSource(lines.join("\r\n"));
   expect(f.compiled!.diagnostics).toEqual([]);
   const doc = f.compiled!.doc;
@@ -3035,7 +3035,7 @@ describe("#2199 materialized point final publication", () => {
       "move Seed(from: (0, 0), to: (8, -2))",
       "point Transformed = from(source: Seed#start)",
       "move Seed(from: (0, 0), to: (100, 200))",
-      "group Details {", "  point Twin = from(source: Q, visible: false)",
+      "namespace Details {", "  point Twin = from(source: Q, visible: false)",
       "  point Disabled = from(source: Q, enabled: false)", "}"
     ];
     const fixture = fixtureFromSource(source.join("\n"), true);
@@ -3667,7 +3667,7 @@ describe("#2367 S3 ordinary scope and concrete publication matrix in actual TS/R
       "move BaseOnly(from: (0,0), to: (50,60))",
       "move ResultEdge(from: (0,0), to: (20,30))"
     ];
-    const lines = ["nui 1", ...(grouped ? ["group G {", ...contents.map(text => "  " + text), "}"] : contents)];
+    const lines = ["nui 1", ...(grouped ? ["namespace G {", ...contents.map(text => "  " + text), "}"] : contents)];
     const fixture = fixtureFromSource(lines.join("\n"), true);
     expect(fixture.compiled?.diagnostics).toEqual([]);
     const doc = fixture.compiled!.doc;
@@ -3749,7 +3749,7 @@ it.each([false, true])("#2367 S4 reads eight exact authored construction publica
   ] as const;
   const body = [...declarations.slice(0, -1).map(row => row[3]), "line N = segment(start: (10,0), end: (10,10))",
     declarations[7][3], "move L(from: (0,0), to: (20,30))", "move R(from: (0,0), to: (20,30))"];
-  const lines = ["nui 1", ...(grouped ? ["group G {", ...body.map(text => "  " + text), "}"] : body)];
+  const lines = ["nui 1", ...(grouped ? ["namespace G {", ...body.map(text => "  " + text), "}"] : body)];
   const fixture = fixtureFromSource(lines.join("\r\n"), true);
   expect(fixture.compiled!.diagnostics).toEqual([]);
   const doc = fixture.compiled!.doc;
@@ -3798,7 +3798,7 @@ it.each([false, true])("#2367 S4 keeps exact callee results across visibility, f
   ] as const;
   const body = declarations.map(([, declaration]) => declaration);
   const lines = ["nui 1", "const Zero: number = 0",
-    ...(grouped ? ["group G {", ...body.map(row => "  " + row), "}"] : body)];
+    ...(grouped ? ["namespace G {", ...body.map(row => "  " + row), "}"] : body)];
   const fixture = fixtureFromSource(lines.join("\n"), true);
   expect(fixture.compiled!.diagnostics).toEqual([]);
   const doc = fixture.compiled!.doc;
@@ -3866,7 +3866,7 @@ it.each([false, true])("#2367 S5 preserves point construction publications and c
     "point After = offset(from: B, dx: 2, dy: 3)",
     "point Disabled = offset(from: A, dx: 5, dy: 6, enabled: false)"
   ];
-  const lines = ["nui 1", ...(grouped ? ["group 確認 {", ...body.map(line => "  " + line), "}"] : body)];
+  const lines = ["nui 1", ...(grouped ? ["namespace 確認 {", ...body.map(line => "  " + line), "}"] : body)];
   const fixture = fixtureFromSource(lines.join("\r\n"), true);
   expect(fixture.compiled!.diagnostics).toEqual([]);
   const doc = fixture.compiled!.doc;
@@ -3947,7 +3947,7 @@ describe("#2417 authored reference names", () => {
     {
       scenario: "a static name in a typed scalar initializer",
       lines: [
-        "group Outer {",
+        "namespace Outer {",
         "  const Width: number = 10",
         "}",
         "const Caption: string = nameOf(Outer::Width)",
@@ -4009,7 +4009,7 @@ describe("#2417 authored reference names", () => {
       scenario: "lexical shadowing and explicit Group qualification",
       lines: [
         "const Waist: number = 10",
-        "group Outer {",
+        "namespace Outer {",
         "  const Width: number = 10",
         "  group Inner {",
         "    const Width: number = Waist",
@@ -4586,7 +4586,7 @@ it.each([
   const definitions = ["nui 1", "record Config(amount: number, flag: boolean, label: string)",
     "record Other(amount: number)",
     'const cfg: Config = Config(amount: 12, flag: false, label: "")',
-    "const outerAmount: number = cfg.amount", "group Shadow {",
+    "const outerAmount: number = cfg.amount", "namespace Shadow {",
     '  const cfg: Config = Config(amount: 19, flag: true, label: "ok")',
     "  const shadowAmount: number = cfg.amount", "  const shadowLabel: string = cfg.label", "}",
     "const other: Other = Other(amount: 12)", "const otherAmount: number = other.amount"];
@@ -4598,7 +4598,7 @@ it.each([
   const lines = [...definitions, ...(carry ? [
     "for order in range(min: 0, max: 0, step: 1) carry unrelated: number = 0 {",
     "  next unrelated = unrelated + 1", "}"
-  ] : []), ...(group ? ["group Local {", ...[local, ...body].map(line => "  " + line), "}"] : body)];
+  ] : []), ...(group ? ["namespace Local {", ...[local, ...body].map(line => "  " + line), "}"] : body)];
 
   const f = fixtureFromSource(lines.join("\r\n"), true);
   const doc = f.compiled!.doc;
@@ -6029,7 +6029,7 @@ describe("#2153 S1 compiled geometry collections across both current evaluators"
 
   it.each(["root", "group"] as const)("retains the authored canonical operands and independently expected values in %s", async scope => {
     const lines = [...definitions, ...values.map(([name, value]) => `const ${name}: number = ${value}`)];
-    const source = ["nui 1", ...(scope === "root" ? lines : ["group Measure {", ...lines.map(line => `  ${line}`), "}"])].join("\n");
+    const source = ["nui 1", ...(scope === "root" ? lines : ["namespace Measure {", ...lines.map(line => `  ${line}`), "}"])].join("\n");
     const fixture = fixtureFromSource(source, true);
     const doc = fixture.compiled!.doc;
     expect(doc.diagnostics.filter(diagnostic => diagnostic.severity === "error")).toEqual([]);
@@ -6401,7 +6401,7 @@ it.each(["root", "group"] as const)("#2153 S1b canonical mapped builtin keeps eq
     "const mapped: point[] = for item in seeds { coordinate(x: item#x * 5, y: item#y) }",
     "const first: number = distance(mapped[0], Origin)",
     "const second: number = distance(mapped[1], Origin)"];
-  const lines = ["nui 1", ...(scope === "root" ? body : ["group Measure {", ...body.map(line => "  " + line), "}"])];
+  const lines = ["nui 1", ...(scope === "root" ? body : ["namespace Measure {", ...body.map(line => "  " + line), "}"])];
   const f = fixtureFromSource(lines.join("\n"), true);
   const doc = f.compiled!.doc;
   const options = optionsFor(f);
@@ -6487,7 +6487,7 @@ describe("#2153 S2a geometry collection cardinality", () => {
     ];
     const expected = { paths: 2, lines: 2, points: 2, emptyPaths: 0, emptyLines: 0, emptyPoints: 0, alias: 2, conditional: 0 };
     const sources = [...setup, ...Object.keys(expected).map((name, i) => `const count${i}: number = ${name}.length`)];
-    const lines = ["nui 1", ...(group ? ["group Details {", ...sources.map(text => `  ${text}`), "}"] : sources)];
+    const lines = ["nui 1", ...(group ? ["namespace Details {", ...sources.map(text => `  ${text}`), "}"] : sources)];
     const fixture = fixtureFromSource(lines.join("\n"), true);
     const doc = fixture.compiled!.doc;
     expect(doc.diagnostics.filter(diagnostic => diagnostic.severity === "error")).toEqual([]);
@@ -6547,7 +6547,7 @@ describe("#2153 S2b canonical geometry builtin index", () => {
       "const across: number = distance(points[0],points[pick])",
       "const along: number = pathDistance(point2: points[1],path: paths[0],point1: points[0])",
     ];
-    const lines = ["nui 1", ...(group ? ["group Details {", ...sources.map(text => `  ${text}`), "}"] : sources)];
+    const lines = ["nui 1", ...(group ? ["namespace Details {", ...sources.map(text => `  ${text}`), "}"] : sources)];
     const fixture = fixtureFromSource(lines.join("\n"), true);
     const doc = fixture.compiled!.doc;
     expect(doc.diagnostics.filter(diagnostic => diagnostic.severity === "error")).toEqual([]);
@@ -6667,7 +6667,7 @@ describe("#2153 S3 selected indexed geometry property", () => {
       "const x: number = mapped[1]#x",
       ...(ordered ? ["const count: number = paths.length"] : []),
     ];
-    const lines = ["nui 1", ...(group ? ["group Details {", ...body.map(text => `  ${text}`), "}"] : body)];
+    const lines = ["nui 1", ...(group ? ["namespace Details {", ...body.map(text => `  ${text}`), "}"] : body)];
     const fixture = fixtureFromSource(lines.join("\n"), true);
     const doc = fixture.compiled!.doc;
     expect(doc.diagnostics.filter(diagnostic => diagnostic.severity === "error")).toEqual([]);
@@ -6906,7 +6906,7 @@ describe("#2200 S0 exact ordinary geometry reference carriers", () => {
   it("connects each authored segment operand to its own point, not a same-value twin or shadow", async () => {
     const lines = ["nui 1", "point P = coordinate(x: 4, y: 6)", "point Twin = coordinate(x: 4, y: 6)",
       "line Use = segment(start: P, end: (0, 0))", "line UseTwin = segment(start: Twin, end: (0, 0))",
-      "group G {", "  point P = coordinate(x: 8, y: 9)", "  line Nested = segment(start: P, end: (0, 0))", "}"];
+      "namespace G {", "  point P = coordinate(x: 8, y: 9)", "  line Nested = segment(start: P, end: (0, 0))", "}"];
     const { fixture, evaluations } = await actualGeometry(lines.join("\n"));
     const doc = fixture.compiled!.doc;
     const analysis = doc.moduleSemanticAnalysis ?? doc.sourceSemanticAnalysis;
@@ -7097,7 +7097,7 @@ it.each([[false, false], [false, true], [true, false], [true, true]] as const)(
     ];
     const lines = [...declarations, ...(carry ? [
       "for i in range(min: 0, max: 0, step: 1) carry total: number = 0 {", "  next total = total + 1", "}"
-    ] : []), ...(group ? ["group Nested {", ...body.map(line => `  ${line}`), "}"] : body)];
+    ] : []), ...(group ? ["namespace Nested {", ...body.map(line => `  ${line}`), "}"] : body)];
     const source = lines.join("\r\n");
     const fixture = fixtureFromSource(source, true);
     expect(fixture.compiled!.diagnostics).toEqual([]);
@@ -7906,7 +7906,7 @@ describe("#2159 S0 canonical generated and escaped-carry owners", () => {
     { label: "zero-iteration seed", lines: zero, kind: "carry",
       values: [["angle", null], ["length", 0], ["startX", 2], ["startY", 2], ["endX", 2], ["endY", 2]] },
     { label: "same-named carries in distinct scopes", kind: "carry",
-      lines: [...escaped("Curve40"), "group Local {", "  const ticks: number[] = [1]",
+      lines: [...escaped("Curve40"), "namespace Local {", "  const ticks: number[] = [1]",
         "  for i in ticks carry Edge: path = Curve40 {", "    next Edge = Curve25", "  }",
         "  const inner: number = Edge#startAngleDeg", "}"],
       values: [["builtin", 40], ["property", 40], ["inner", 25]] }
@@ -8156,8 +8156,8 @@ describe("#2159 S0 canonical generated and escaped-carry owners", () => {
     } finally { await rust.dispose(); }
   });
   it("keeps same-named generated siblings distinct and refuses the ambiguous outside read", async () => {
-    const lines = ["nui 1", "group Left {", "  for i in range(min: 0, max: 0, step: 1) {",
-      "    line H = segment(start: (0, 0), end: (10, 0))", "  }", "}", "group Right {",
+    const lines = ["nui 1", "namespace Left {", "  for i in range(min: 0, max: 0, step: 1) {",
+      "    line H = segment(start: (0, 0), end: (10, 0))", "  }", "}", "namespace Right {",
       "  for j in range(min: 0, max: 0, step: 1) {", "    line H = segment(start: (0, 0), end: (10, 0))", "  }", "}"];
     const fixture = fixtureFromSource(lines.join("\n"), true);
     expect(fixture.compiled?.diagnostics).toEqual([]);
@@ -8204,7 +8204,7 @@ it.each([false, true])("#2159 S2 reads the actual escaped geometry carry after i
     "const builtin: number = lineAngle(Edge#start, Axis#start)",
     "const property: number = Edge#startAngleDeg",
   ];
-  const lines = ["nui 1", ...(group ? ["group Local {", ...body.map(text => "  " + text), "}"] : body)];
+  const lines = ["nui 1", ...(group ? ["namespace Local {", ...body.map(text => "  " + text), "}"] : body)];
   const fixture = fixtureFromSource(lines.join("\n"), true);
   const doc = fixture.compiled!.doc;
   expect(doc.diagnostics.filter(diagnostic => diagnostic.severity === "error")).toEqual([]);
@@ -8342,7 +8342,7 @@ it("#2159 applies one occurrence budget to AST work and repeated generated-owner
 it("#2200 projects exact ordinary segment point operands on TS and real Rust, excluding limited and disabled consumers", async () => {
   const lines = ["nui 1", "point P = coordinate(x: 4, y: 6, visible: false)", "point Twin = coordinate(x: 4, y: 6)",
     "line RootUse = segment(start: P, end: (0, 0))", "line TwinUse = segment(start: (0, 0), end: Twin)",
-    "group G {", "  point P = coordinate(x: 8, y: 9)", "  line InnerUse = segment(start: (0, 0), end: P)", "}",
+    "namespace G {", "  point P = coordinate(x: 8, y: 9)", "  line InnerUse = segment(start: (0, 0), end: P)", "}",
     "line Off = segment(start: P, end: (0, 0), enabled: false)",
     "move RootUse (from: (0, 0), to: (20, 40))"];
   const fixture = fixtureFromSource(lines.join("\n"), true);
@@ -8390,9 +8390,9 @@ it("#2200 projects exact ordinary segment point operands on TS and real Rust, ex
 
 it("#2200 S2 proves equal-value qualified endpoints are distinct current publications on TS and Rust", async () => {
   const lines = ["nui 1", "point P = coordinate(x: 88, y: 99)",
-    "group G {", "  point P = coordinate(x: 4, y: 6)", "}",
+    "namespace G {", "  point P = coordinate(x: 4, y: 6)", "}",
     "line OuterUse = segment(start: G::P, end: (0, 0))",
-    "group Area {", "  group G {", "    point P = coordinate(x: 4, y: 6)", "  }",
+    "namespace Area {", "  group G {", "    point P = coordinate(x: 4, y: 6)", "  }",
     "  line InnerUse = segment(start: (0, 0), end: G::P)", "}"];
   const fixture = fixtureFromSource(lines.join("\r\n"), true);
   expect(fixture.compiled!.diagnostics).toEqual([]);
@@ -8743,8 +8743,8 @@ it("#2200 S10 uses the same default-start line with actual TS and Rust and fails
 });
 
 it("#2200 S11 projects qualified operands of the existing point construction slots in real TS and Rust", async () => {
-  const source = ["nui 1", "group G {", "  point P = coordinate(x: 4, y: 6)",
-    "  point Q = coordinate(x: 14, y: 16)", "}", "group Room {", "  group G {",
+  const source = ["nui 1", "namespace G {", "  point P = coordinate(x: 4, y: 6)",
+    "  point Q = coordinate(x: 14, y: 16)", "}", "namespace Room {", "  group G {",
     "    point P = coordinate(x: 8, y: 9)", "  }", "  curve C = bezier(start: G::P, end: ::G::Q)",
     "  point Off = offset(from: G::P, dx: 10, dy: 5)",
     "  point Pol = polar(from: ::G::P, angle: 0, distance: 10)",

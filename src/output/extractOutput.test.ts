@@ -24,11 +24,11 @@ const compile = (source: string) => {
 const crossGroup = (place: string, layers: string, bad = "Parent::B::Cut", upperLayer = "finished") => `nui 1
 layer draft
 layer finished
-group Parent {
-  group A {
+namespace Parent {
+  namespace A {
     line L in draft = segment(start: (0,0), end: (100,0))
   }
-  group B {
+  namespace B {
     point Cut = coordinate(x: 40, y: 0)
     extract E in finished(source: Parent::A::L, parts: [lower: start..Parent::B::Cut, upper in ${upperLayer}: ${bad}..end])
   }
@@ -48,7 +48,7 @@ const cases = [
 
 describe("extract Canvas and output ownership", () => {
   it.each(["missing", "Off"])("blocks a selected dependency of invalid excluded part %s", bound => {
-    const source = `nui 1\nlayer draft\nlayer finished\ngroup G {\n  line L in draft = segment(start: (0,0), end: (100,0))\n  point Off = coordinate(x: 40, y: 9)\n  extract E(source: L, parts: [bad in draft: ${bound}..end, good in finished: start..end])\n  path Dependent in finished = from(source: E::bad)\n}\nlayout Layout {\n  place G(at: (0,0))\n}\nsvg S(layout: Layout, layers: [finished])`;
+    const source = `nui 1\nlayer draft\nlayer finished\nnamespace G {\n  line L in draft = segment(start: (0,0), end: (100,0))\n  point Off = coordinate(x: 40, y: 9)\n  extract E(source: L, parts: [bad in draft: ${bound}..end, good in finished: start..end])\n  path Dependent in finished = from(source: E::bad)\n}\nlayout Layout {\n  place G(at: (0,0))\n}\nsvg S(layout: Layout, layers: [finished])`;
     expect(() => compile(source).plan("S")).toThrow();
     expect(compile(source.replace("  path Dependent in finished = from(source: E::bad)\n", "")).plan("S").drawables.map(d => d.name)).toEqual(["good"]);
   });
@@ -59,7 +59,7 @@ module M() {
   line L in draft = segment(start: (0,0), end: (100,0))
   extract E(source: L, parts: [bad in draft: missing..end, good: start..end])
 }
-group G {
+namespace G {
   instance One = M()
   instance Two = M()
 }
@@ -92,7 +92,7 @@ svg S(layout: Layout, layers: [default])`);
     const { doc } = compile(`nui 1
 layer draft
 layer finished
-group G {
+namespace G {
   line L in draft = segment(start: (0,0), end: (100,0))
   extract E${head}(source: L, parts: [whole${part}: start..end])
 }
@@ -120,7 +120,7 @@ style Shared {
 style Local {
   width: 4px,
 }
-group G[Parent] {
+namespace G[Parent] {
   line L[Source] = segment(start: (0,0), end: (100,0))
   point Cut = coordinate(x: 40, y: 0)
   extract E[Shared](source: L, parts: [lower: start..Cut, upper[Local]: Cut..end])
@@ -167,7 +167,7 @@ describe("#1813 source and member output membership (F)", () => {
       const { doc, evaluation, plan } = compile(`nui 1
 layer draft
 layer finished
-group G {
+namespace G {
   line L in draft = segment(start: (0, 0), end: (10, 0))
   ${head}
   move C::${part}(from: (0, 0), to: (0, 5))

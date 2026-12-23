@@ -26,7 +26,7 @@ describe("selection move commands", () => {
     useCadDocumentStore.getState().commitText([
       "nui 1",
       "point Before = coordinate(x: 0, y: 0)",
-      "group G {",
+      "namespace G {",
       "  point Child = coordinate(x: 1, y: 1)",
       "}",
       "point After = coordinate(x: 2, y: 2)"

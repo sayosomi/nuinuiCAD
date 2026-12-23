@@ -12,7 +12,7 @@ const observedOriginalSource = `nui 1
 
 const benchOffset: number = 6
 
-group Benchmark {
+namespace Benchmark {
   point DragPoint = coordinate(
     x: 0,
     y: 0

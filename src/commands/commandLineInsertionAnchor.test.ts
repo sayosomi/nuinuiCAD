@@ -32,7 +32,7 @@ describe("command-line insertion anchors", () => {
   it("keeps a child anchor in its structural parent without consulting fold state", () => {
     const compiled = compileDslDocument([
       "nui 1",
-      "group 外側 {",
+      "namespace 外側 {",
       "  group 内側 {",
       "    point A = coordinate(x: 0, y: 0)",
       "  }",

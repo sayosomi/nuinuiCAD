@@ -180,7 +180,7 @@ describe("pure geometry construction runtime", () => {
     const source = ({ includeNewMember, placeInOtherGroup = false }: { includeNewMember: boolean; placeInOtherGroup?: boolean }) => [
       "nui 1",
       "line Individual = segment(start: (3, 0), end: (5, 2))",
-      "group Piece {",
+      "namespace Piece {",
       "  line Shoulder = segment(start: (20, 0), end: (25, 0))",
       "  group Detail {",
       "    line Dart = segment(start: (30, 0), end: (33, 3))",
@@ -188,7 +188,7 @@ describe("pure geometry construction runtime", () => {
       "  }",
       "}",
       ...(includeNewMember && placeInOtherGroup ? [
-        "group Other {",
+        "namespace Other {",
         "  line Fold = segment(start: (40, 0), end: (44, 4))",
         "}"
       ] : []),
@@ -371,7 +371,7 @@ describe("pure geometry construction runtime", () => {
   it("reports an empty line-like group selector without fallback geometry", () => {
     const compiled = compile([
       "nui 1",
-      "group Notes {",
+      "namespace Notes {",
       "  point Origin = coordinate(x: 0, y: 0)",
       "}",
       "line Preview = mirrorCopy(axis1: (0, 0), axis2: (0, 10), baseLines: [Notes])"
@@ -2527,8 +2527,8 @@ describe("#2830 immutable from values", () => {
     "reads exactly the referenced stage while keeping constants non-drawable in %s",
     (scope) => {
       const instances = "instance A = Part()\ninstance B = Part()";
-      const wrap = (body: string) => scope === "root" ? body : scope === "static Group" ? `group G {\n${body}\n}` :
-        `module Part() {\n  group G {\n${body}\n  }\n}\n${scope === "Module Group in Example" ? `example {\n${instances}\n}` : instances}`;
+      const wrap = (body: string) => scope === "root" ? body : scope === "static Group" ? `namespace G {\n${body}\n}` :
+        `module Part() {\n  namespace G {\n${body}\n  }\n}\n${scope === "Module Group in Example" ? `example {\n${instances}\n}` : instances}`;
       for (const x of [10, 11]) {
         const source = `nui 1\n${wrap(stageSource(x))}`;
         const { compiled, result } = evaluate(source);
@@ -2601,7 +2601,7 @@ describe("#2830 immutable from values", () => {
       prior,
       `const Invalid: ${expected} = from(source: Prior#start)`
     ].join("\n");
-    const source = scope === "root" ? body : `module Part() {\n  group G {\n${body}\n  }\n}\nexample {\n instance A = Part()\n}`;
+    const source = scope === "root" ? body : `module Part() {\n  namespace G {\n${body}\n  }\n}\nexample {\n instance A = Part()\n}`;
     const compiled = compile(`nui 1\n${source}`);
     expect(compiled.diagnostics.filter(diagnostic => diagnostic.severity === "error").map(diagnostic => diagnostic.code)).toContain(code);
     expect(compiled.document).toBeNull();

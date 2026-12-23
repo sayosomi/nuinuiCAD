@@ -33,7 +33,7 @@ import exampleOutput from "../../test/fixtures/issue-1760/output.nui?raw";
 
 const source = [
   "nui 1",
-  "group Placed {",
+  "namespace Placed {",
   "  line Base = segment(start: (0, 0), end: (100, 0))",
   "  line Preview = mirrorCopy(axis1: (0, 0), axis2: (0, 100), baseLines: [Base])",
   "}",
@@ -307,7 +307,7 @@ describe("#1796 source paint and semantic closed fill", () => {
       const root = [
         "nui 1",
         'import "./piece.nui" as piece',
-        "group Placed {",
+        "namespace Placed {",
         "  instance Panel = piece::Piece()",
         `  line Reflected = mirrorCopy(axis1: (${x}, 0), axis2: (${x}, 100), baseLines: [Panel.Ear])`,
         "}",
@@ -382,7 +382,7 @@ describe("#1796 source paint and semantic closed fill", () => {
       "  color: #182b50,",
       "  lineType: dashed,",
       "}",
-      "group Placed {",
+      "namespace Placed {",
       "  line Ear [Green] = polyline(points: [(2, 3), (6, 3), (6, 7), (2, 7)], closed: true)",
       "  line Eye [Ink] = segment(start: (12, 4), end: (16, 4))",
       "  line Reflected = mirrorCopy(axis1: (0, 0), axis2: (0, 100), baseLines: [Ear, Eye])",
@@ -519,7 +519,7 @@ describe("#1801 const-backed paint in production artifacts", () => {
       "  color: Paint,",
       "  width: 2px,",
       "}",
-      "group Placed {",
+      "namespace Placed {",
       "  line Ear [Filled] = polyline(points: [(10, 10), (30, 10), (30, 20)], closed: true)",
       "  line Eye [Outline] = segment(start: (10, 30), end: (30, 30))",
       "}",
@@ -581,9 +581,9 @@ describe("#2257 exact instance Layer selection in real SVG and PDF output", () =
     const callee = imported ? "p::Piece()" : "Piece()";
     const root = [
       "nui 1", imported ? 'import "./piece.nui" as p' : definition, "layer Seam",
-      "group Left {", "  instance A = " + callee,
+      "namespace Left {", "  instance A = " + callee,
       "  line Decoy in Seam = segment(start: (0, 420), end: (20, 420))", "}",
-      "group Right {", "  instance B = " + callee, "}",
+      "namespace Right {", "  instance B = " + callee, "}",
       "point OrdinaryProbe = coordinate(x: Left::A.seam#length, y: 0)",
       "layout L {", direct ? "  place Left::A(origin: Left::A.base, at: (12, 14))" : "  place Left(at: (10, 10))",
       direct ? "  place Right::B(at: (260, 40))" : "  place Right(at: (260, 40))", "}",
@@ -721,9 +721,9 @@ it.each([false, true])("#2257 selects nested inheritors, not overrides or siblin
   const callee = imported ? "lib::Outer()" : "Outer()";
   const source = [
     "nui 1", imported ? 'import "./lib.nui" as lib' : leaf + "\n" + outer,
-    "group Left {", "  instance A = " + callee,
+    "namespace Left {", "  instance A = " + callee,
     "  line RootDefault = segment(start: (2, 20), end: (7, 20))", "}",
-    "group Right {", "  instance B = " + callee, "}",
+    "namespace Right {", "  instance B = " + callee, "}",
     "layout L {", "  place Left(at: (10, 10))", "  place Right(at: (260, 40))", "}",
     "svg S(layout: L, layers: [Left::A.seam], margin: 0)",
     "print P(layout: L, layers: [Left::A.seam], paper: a4, orientation: portrait, overlap: 10)",
@@ -858,7 +858,7 @@ describe("#2817 optional Style fill in concrete Module instances", () => {
       "nui 1", imported ? 'import "./style.nui" as lib' : authored,
       ...(opts?.probe ? ['const Named: string = "#A10203"'] : []),
       "style Parent {", "  color: #223344,", "  width: 2px,", "  fill: #aabbcc,", "}",
-      "group Placed[Parent] {",
+      "namespace Placed[Parent] {",
       ...calls.map((call, i) => `  instance I${i} = ${bang}(${call})`), "}",
       ...(opts?.probe ? [
         'const ReadInk: string? = Placed::I0.patch#style#fill',
@@ -1009,11 +1009,11 @@ it("#2818 places an entire Group using an imported descendant's exact public poi
   const libraryId = documentIdFromHost("file:///2818/head.nui");
   const compile = async (origin: string) => {
     const text = [
-      "nui 1", 'import "./head.nui" as lib', "group Whole {",
+      "nui 1", 'import "./head.nui" as lib', "namespace Whole {",
       "  line Peer = segment(start: (30, 20), end: (40, 20))",
       "  group Inner {", "    instance A = lib::Head(x: 5)", "    instance B = lib::Head(x: 15)", "  }",
       "  point Helper = from(source: Inner::A.anchor)", "}",
-      "group Outside {", "  instance A = lib::Head(x: 50)", "}",
+      "namespace Outside {", "  instance A = lib::Head(x: 50)", "}",
       "layout L {", `  place Whole(origin: ${origin}, at: (70, 70), angle: 90, mirror: true)`, "}",
       "svg S(layout: L, layers: [default])", "print P(layout: L, layers: [default], paper: a4, overlap: 0)"
     ].join("\n");
@@ -1083,7 +1083,7 @@ it("#2838 re-evaluates a moved root point without changing an imported public pl
     "nui 1", 'import "./head.nui" as lib',
     "point Base = coordinate(x: 0, y: 10)",
     "point Dep = offset(from: Base, dx: 2, dy: 3)",
-    "group Whole {", "  instance A = lib::Head()", "}",
+    "namespace Whole {", "  instance A = lib::Head()", "}",
     "layout L {", "  place Whole(origin: Whole::A.anchor, at: (70, 70)) // preserve", "}",
     "svg S(layout: L, layers: [default])", "print P(layout: L, layers: [default], paper: a4, overlap: 0)"
   ].join("\n");
@@ -1167,8 +1167,8 @@ it("#2839 resolves sibling origins for Preview, SVG and PDF without selecting ou
     "point P = coordinate(x: 2, y: 3)",
     "line Decoy in Ink = segment(start: (1000, 1000), end: (2000, 2000))",
     "instance A = lib::Head(x: 5)",
-    "group G {", "  point P = coordinate(x: 3, y: 4)", "  instance A = lib::Head(x: 10)", "}",
-    "group Other {", "  point P = coordinate(x: 99, y: 98)", "  instance A = lib::Head(x: 50)", "}"
+    "namespace G {", "  point P = coordinate(x: 3, y: 4)", "  instance A = lib::Head(x: 10)", "}",
+    "namespace Other {", "  point P = coordinate(x: 99, y: 98)", "  instance A = lib::Head(x: 50)", "}"
   ].join("\n");
   const rootId = documentIdFromHost("file:///2839/root.nui");
   const libraryId = documentIdFromHost("file:///2839/head.nui");
@@ -1419,7 +1419,7 @@ it("#2830 renders only drawable consumers of immutable from values in a saved Mo
   ].join("\n");
   const text = [
     "nui 1", 'import "./part.nui" as lib', "layer Probe",
-    "group Pieces {",
+    "namespace Pieces {",
     "  instance A = lib::Part(x: 20)", "  instance B = lib::Part(x: 60)",
     "  const PublicPoint: point = from(source: A.anchor)",
     "  const PublicPath: path = from(source: B.curve)",

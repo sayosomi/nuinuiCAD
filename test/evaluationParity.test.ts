@@ -194,7 +194,7 @@ describe("#2834 Module optional paint", () => {
     "  export { patch: Patch }",
     "}",
     ...(stroke === "donor" ? ["style RuntimeDonor {", "  color: Donor#style#color,", "}"] : []),
-    stroke === "donor" ? "group Placed[Outer, RuntimeDonor] {" : "group Placed[Outer] {",
+    stroke === "donor" ? "group Placed[Outer, RuntimeDonor] {" : "namespace Placed[Outer] {",
     ...(invalid
       ? [direct ? '  instance I0 = P(color: "not a color")' : '  instance I0 = P(light: "not a color")']
       : [
@@ -817,7 +817,7 @@ describe.skipIf(!runRustParity)("TypeScript/Rust evaluation parity fixtures", ()
   it("#2320 uses only the authored grammar through the ordinary compiler and actual Rust", async () => {
     const source = [
       "nui 1",
-      "group Pattern {",
+      "namespace Pattern {",
       "  line Edge = segment(start: (0, 0), end: (7, 0))",
       "}",
       "module Maker(offset: number) {",
@@ -1211,9 +1211,9 @@ point Control = coordinate(x: ${x}, y: ControlHeight)
       [30, 20, false, false],
       [10, 20, true, true]
     ] as const) {
-      const frontGroup = ["group Front {", `  line Edge = segment(start: (0, 0), end: (${front}, 0))`, "}"];
+      const frontGroup = ["namespace Front {", `  line Edge = segment(start: (0, 0), end: (${front}, 0))`, "}"];
       const backGroup = [
-        "group Back {",
+        "namespace Back {",
         `  line Edge = segment(start: (0, 0), end: (${back}, 0))`,
         ...(includeConst ? ["  const via_const: number = Edge#length"] : []),
         includeConst
@@ -1258,7 +1258,7 @@ point Control = coordinate(x: ${x}, y: ControlHeight)
     const fixture = fixtureFromSource([
       "nui 1",
       "line AB = segment(start: (1, 0), end: (11, 0))",
-      "group Outer {",
+      "namespace Outer {",
       "  line AB = segment(start: (2, 0), end: (32, 0))",
       "  group Inner {",
       '    text Probe = label(text: "near=${AB#length + 5} x=${AB#start#x} outer=${::Outer::AB#length} root=${::AB#length} pure=${2+3}", anchor: (0, 10), size: 3)',
@@ -1686,10 +1686,10 @@ point Control = coordinate(x: ${x}, y: ControlHeight)
     const fixture = fixtureFromSource([
       "nui 1",
       ...(shadowed ? [
-        "group Front {",
+        "namespace Front {",
         "  line Edge = segment(start: (0, 0), end: (30, 0))",
         "}",
-        "group Back {",
+        "namespace Back {",
         ...body.map(line => "  " + line),
         "}"
       ] : body)
@@ -1913,7 +1913,7 @@ point Control = coordinate(x: ${x}, y: ControlHeight)
   it.each([false, true] as const)("#1652 renders concatenated templates and string operands through both evaluators (grouped: %s)", async (grouped) => {
     const original = readFileSync(join(repoRoot, "test/fixtures/issue-1652/label-concatenation.nui"), "utf8");
     const source = grouped
-      ? original.replace(/^instance P = [^\n]+/m, instance => `group Front {\n  ${instance}\n}`).replace("P.title", "Front::P.title")
+      ? original.replace(/^instance P = [^\n]+/m, instance => `namespace Front {\n  ${instance}\n}`).replace("P.title", "Front::P.title")
       : original;
     const fixture = fixtureFromSource(source, true);
     expect(fixture.compiled!.diagnostics.filter(diagnostic => diagnostic.severity === "error")).toEqual([]);
@@ -2174,7 +2174,7 @@ point Control = coordinate(x: ${x}, y: ControlHeight)
     const fixture = fixtureFromSource([
       "nui 1",
       `const Include: boolean = ${enabled}`,
-      "group Piece {",
+      "namespace Piece {",
       "  line Seam = segment(start: (2, 3), end: (6, 3))",
       "}",
       "line Loose = segment(start: (10, 4), end: (15, 4))",
@@ -2243,7 +2243,7 @@ point Control = coordinate(x: ${x}, y: ControlHeight)
     "#1741 preserves indexed path semantics (with Group: %s, index: %s)", async (includeGroup, index) => {
     const fixture = fixtureFromSource([
       "nui 1",
-      "group Piece {",
+      "namespace Piece {",
       "  line Seam = segment(start: (2, 0), end: (6, 0))",
       "}",
       "line A = segment(start: (11, 0), end: (14, 0))",
@@ -11485,7 +11485,7 @@ it.skipIf(!runRustParity).each([
 describe.runIf(runRustParity)("#2310 Source Layer boolean publication", () => {
   it.each([false, true])("retains ordinary geometry and formal output effects of a shared Boolean (%s)", show => {
     const sourceFor = (flag: boolean) => [
-      "nui 1", `const Show: boolean = ${flag}`, "layer Guide(visible: Show)", "group Pattern {",
+      "nui 1", `const Show: boolean = ${flag}`, "layer Guide(visible: Show)", "namespace Pattern {",
       "  line Base in Guide = segment(start: (10, 10), end: (30, 10))",
       "  line Optional in Guide = segment(start: (40, 20), end: (50, 20), enabled: Show)",
       "}", "layout Sheet {", "  place Pattern(at: (0, 0))", "}",

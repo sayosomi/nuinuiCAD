@@ -1180,13 +1180,13 @@ describe("statement-for drawable occurrence targets through persistent Rust stdi
         ...(type === "path" ? ["path A = from(source: ASegment)", "path Backup = from(source: BackupSegment)"] : []),
         `const spare: ${type} = Backup`,
         `const unavailable: ${type}? = none`,
-        "group Left {",
+        "namespace Left {",
         `  const entries: ${type}?[] = [unavailable, none, A]`,
         "  for item in entries {",
         `    const selected: ${type} = item ?? spare`,
         "    point LeftMark = offset(from: selected#end, dx: 0, dy: 0)",
         "  }", "}",
-        "group Right {",
+        "namespace Right {",
         `  const entries: ${type}?[] = [A, none]`,
         "  for item in entries {",
         `    const selected: ${type} = item ?? (if ((1 / 0) == 0) { spare } else { A })`,
@@ -1291,9 +1291,9 @@ describe("statement-for drawable occurrence targets through persistent Rust stdi
     it("retains separate source IDs for same-spelled optional collections", async () => {
       const fixture = fixtureFromSource([
         "nui 1", "point A = coordinate(x: 1, y: 2)", "point B = coordinate(x: 10, y: 20)",
-        "group Left {", "  const items: point?[] = [A, none]",
+        "namespace Left {", "  const items: point?[] = [A, none]",
         "  for item in items {", "    point LeftMark = coordinate(x: 43, y: 0)", "  }", "}",
-        "group Right {", "  const items: point?[] = [none, B, A]",
+        "namespace Right {", "  const items: point?[] = [none, B, A]",
         "  for item in items {", "    point RightMark = coordinate(x: 47, y: 0)", "  }", "}"
       ].join("\n"), true);
       expectCompiledWithoutErrors(fixture);

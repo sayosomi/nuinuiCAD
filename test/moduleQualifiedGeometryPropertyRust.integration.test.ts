@@ -1190,7 +1190,7 @@ describe("#2894 safe property reads retain exact optional geometry alias receipt
 
 describe("#2835 conditional point exports", () => {
   const group = [
-    "group colored {",
+    "namespace colored {",
     "  point annotation_dark = coordinate(x:n/denom,y:8)",
     "  point annotation_light = coordinate(x:n/denom+1,y:9)",
     "}"

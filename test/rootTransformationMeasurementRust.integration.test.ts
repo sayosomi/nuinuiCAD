@@ -120,7 +120,7 @@ describe("#2470 root transformation measurement operands", () => {
   });
 
   it("retains the exact Group-local point even when the outer point has equal coordinates", async () => {
-    const result = compile([p, "group Panel {", `  ${p}`, `  ${q}`, `  ${line}`, `  ${move("distance(P,Q)")}`, "}"]);
+    const result = compile([p, "namespace Panel {", `  ${p}`, `  ${q}`, `  ${line}`, `  ${move("distance(P,Q)")}`, "}"]);
     const panel = result.id("Panel"), P = result.id("P", panel), Q = result.id("Q", panel);
     expect(P).not.toBe(result.id("P"));
     result.checkMeasurement("distance", [point(P), point(Q)], [drawable(P), drawable(Q)]);

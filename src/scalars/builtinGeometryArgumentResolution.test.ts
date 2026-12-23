@@ -19,7 +19,7 @@ const documentSource = [
   "line AB = segment(start: A, end: B)",
   "arc ArcA = arc(center: A, radius: 10, start: 0, end: 90)",
   "curve CurveA = bezier(start: A, end: B)",
-  "group Group {",
+  "namespace Group {",
   "  point Inner = coordinate(x: 1, y: 1)",
   "}",
   "point C = coordinate(x: 0, y: 5)",

@@ -28,7 +28,7 @@ const statementIdAt = (compiled: CompiledDslDocument, index: number): string => 
 };
 
 const groupIndexNamed = (compiled: CompiledDslDocument, name: string): number => {
-  const index = compiled.statements.findIndex((statement) => statement.kind === "group" && statement.name === name);
+  const index = compiled.statements.findIndex((statement) => statement.kind === "namespace" && statement.name === name);
   if (index < 0) throw new Error(`missing group ${name}`);
   return index;
 };

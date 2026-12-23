@@ -35,7 +35,7 @@ it("#2152 does not admit a compiler-typed root in either mode or a legacy point 
       "for i in range(min: 0, max: 0, step: 1) carry n: number = 0 {",
       "  next n = n + 1", "}"
     ], point: "point P = coordinate(x: 2 + n + 4, y: 0)", ordered: true, typed: true },
-    { prefix: ["group G {"], point: "  point P = coordinate(x: 2 + 3 + 4, y: 0)", suffix: ["}"], ordered: false, typed: false }
+    { prefix: ["namespace G {"], point: "  point P = coordinate(x: 2 + 3 + 4, y: 0)", suffix: ["}"], ordered: false, typed: false }
   ];
   for (const { prefix, point, suffix, ordered, typed } of bodies) {
     const fixture = fixtureFromSource(["nui 1", ...prefix, point, ...suffix ?? []].join("\n"), true);

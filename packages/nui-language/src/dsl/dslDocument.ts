@@ -851,6 +851,12 @@ export const serializeDocumentToDsl = (
 ): string => {
   options = { ...options, stagedAuthoredEndpoints: true };
   if (data.requiresAuthoredSource) throw Error("名前空間・Group集合・apply は正規Sourceから編集する必要があります。");
+  if(data.elements.some(element=>element.type==="group"||element.enabled===false||element.visible===false||
+    element.activity==="disabled"||element.activity==="hidden")||
+    data.transformationRecipes?.some(recipe=>!recipe.enabled)||
+    data.sourceLayerDeclarations?.some(layer=>layer.scopeKind==="group"||layer.visibilityLiteral!==undefined)||
+    data.sourceDefaultLayerVisibilityLiteral!==undefined||data.sourceNamedLayerVisibilitySettings?.length)
+    throw Error("廃止されたgroup・enabled・visibleを含むモデルは現在のnui Sourceに再生成できません。");
   const sourceLayerDeclarations = data.sourceLayerDeclarations ?? [];
   // Flat legacy serialization places children outside their group lexical
   // scope. Preserve layer lookup by serializing grouped documents as nested

@@ -134,7 +134,7 @@ describe("renameTypedBindingWithPropagation", () => {
     const source = [
       "nui 1",
       "const outer: number = 1",
-      "group G {",
+      "namespace G {",
       "const inner: number = 2",
       "const usesOuter: number = outer",
       "}"

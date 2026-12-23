@@ -47,7 +47,7 @@ describe("Issue 1583 production Rust and Canvas reproduction controls", () => {
       "nui 1",
       "style Blue {", "  width: 0px,", "  fill: #0000ff,", "}",
       "style Red {", "  width: 2px,", "  color: #ff0000,", "}",
-      "group Figure {",
+      "namespace Figure {",
       "  line Back [Blue] = polyline(points: [(0, 0), (30, 0), (30, 30), (0, 30)], closed: true)",
       "  line Reflected = mirrorCopy(axis1: (0, 0), axis2: (0, 100), baseLines: [Back])",
       '  text Caption = label(text: "Caption", anchor: (10, 10), size: 6)',
@@ -104,7 +104,7 @@ describe("Issue 1583 production Rust and Canvas reproduction controls", () => {
 module Sample() {
   line Piece = segment(start: (10, 1), end: (20, 1))
 }
-group Figure {
+namespace Figure {
   line Back = segment(start: (10, 0), end: (20, 0))
   instance A = Sample()
   for i in range(min: 0, max: 1, step: 1) {
@@ -161,7 +161,7 @@ svg PrintIt(layout: L, layers: [default], margin: 0)`, true);
   it("#2404 paints actual Rust-evaluated closed styles without implying openness from stroke width", async () => {
     const fixture = fixtureFromSource([
       "nui 1", "style Paint {", "  width: 0px,", "  fill: #506070,", "  fillOpacity: 0.5,", "}",
-      "group Figure {",
+      "namespace Figure {",
       "  line Box [Paint] = polyline(points: [(1, 2), (11, 2), (11, 12), (1, 12)], closed: true)",
       "  line Open [Paint] = polyline(points: [(21, 22), (31, 22), (31, 32), (21, 22)], closed: false)",
       "}"

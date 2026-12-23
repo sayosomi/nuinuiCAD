@@ -30,7 +30,7 @@ describe.skipIf(!runRustParity)("Drawing Modifier inspection Rust parity", () =>
       "  line Inherited = segment(start: (1, 2), end: (11, 2))",
       "  line Weighted[Ink] = segment(start: (1, 4), end: (11, 4))", "}",
       "module Envelope() {", "  instance Nested = Leaf()", "}",
-      "group Wrapper[Dash] {",
+      "namespace Wrapper[Dash] {",
       "  instance First[Ink, Accent](enabled: true, visible: true) in Finished = Envelope()",
       "  instance Second[Accent, Ink](enabled: true, visible: true) in Finished = Envelope()",
       "  instance Hidden[Ink, Accent](enabled: true, visible: false) in Finished = Envelope()",
@@ -106,9 +106,9 @@ describe.skipIf(!runRustParity)("Drawing Modifier inspection Rust parity", () =>
   it("matches independent winners for equal Style names in three scopes", () => {
     const fixture = fixtureFromSource([
       "nui 1", "style Ink {", "  width: 1px,", "}",
-      "group Left {", "  style Ink {", "    width: 2px,", "  }",
+      "namespace Left {", "  style Ink {", "    width: 2px,", "  }",
       "  point A[Ink] = coordinate(x: 0, y: 0)", "}",
-      "group Right {", "  point B[Ink] = coordinate(x: 1, y: 0)",
+      "namespace Right {", "  point B[Ink] = coordinate(x: 1, y: 0)",
       "  style Ink {", "    width: 3px,", "  }", "}",
       "point C[Ink] = coordinate(x: 2, y: 0)"
     ].join("\n"));
@@ -324,7 +324,7 @@ it.skipIf(!runRustParity)("#2416 resolves background defaults, independent paint
     "nui 1", 'const slate: string = "#223344"',
     "style Base {", "  background: slate,", "  color: muted,", "  fill: accent,", "}",
     "style Clear {", "  background: none,", "}",
-    "group Frame[Base] {",
+    "namespace Frame[Base] {",
     '  text A = label(text: "A", anchor: (2, 3), size: 4)',
     '  text B[Clear] = label(text: "B", anchor: (20, 3), size: 4)',
     "}",

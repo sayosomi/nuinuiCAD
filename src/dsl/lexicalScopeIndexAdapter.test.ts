@@ -20,7 +20,7 @@ describe("buildLexicalScopeIndexFromStatements", () => {
   it("wires a caller-supplied stable id map straight through to scope ids", () => {
     const statements = parseDsl("namespace A {\n}").statements;
     const index = buildLexicalScopeIndexFromStatements(statements, unstableIndexKeyedIdsForTesting(statements));
-    expect(index.scopes.has("group:stmt0")).toBe(true);
+    expect(index.scopes.has("namespace:stmt0")).toBe(true);
   });
 
   it("does not collide scope ids for identically-named, identically-shaped sibling blocks, given distinct injected ids", () => {
@@ -35,8 +35,8 @@ describe("buildLexicalScopeIndexFromStatements", () => {
       [3, "elem-2"]
     ]);
     const index = buildLexicalScopeIndexFromStatements(statements, stableIds);
-    expect(index.scopes.has("group:elem-1")).toBe(true);
-    expect(index.scopes.has("group:elem-2")).toBe(true);
+    expect(index.scopes.has("namespace:elem-1")).toBe(true);
+    expect(index.scopes.has("namespace:elem-2")).toBe(true);
     expect(index.scopes.size).toBe(3); // root + the two distinct group scopes
   });
 
@@ -51,8 +51,8 @@ describe("buildLexicalScopeIndexFromStatements", () => {
     const indexBefore = buildLexicalScopeIndexFromStatements(before, sameStableIdEachTime);
     const indexAfter = buildLexicalScopeIndexFromStatements(after, sameStableIdEachTime);
 
-    expect(indexBefore.scopes.has("group:elem-1")).toBe(true);
-    expect(indexAfter.scopes.has("group:elem-1")).toBe(true);
+    expect(indexBefore.scopes.has("namespace:elem-1")).toBe(true);
+    expect(indexAfter.scopes.has("namespace:elem-1")).toBe(true);
   });
 
   it("inherits an existing scope id across a forward insertion, as long as the injected mapping tracks the shift", () => {
@@ -76,8 +76,8 @@ describe("buildLexicalScopeIndexFromStatements", () => {
     const indexBefore = buildLexicalScopeIndexFromStatements(before, stableIdsBefore);
     const indexAfter = buildLexicalScopeIndexFromStatements(after, stableIdsAfter);
 
-    expect(indexBefore.scopes.has("group:elem-outer")).toBe(true);
-    expect(indexAfter.scopes.has("group:elem-outer")).toBe(true);
+    expect(indexBefore.scopes.has("namespace:elem-outer")).toBe(true);
+    expect(indexAfter.scopes.has("namespace:elem-outer")).toBe(true);
 
     const declBefore = indexBefore.allDeclarations.find((decl) => decl.name === "x");
     const declAfter = indexAfter.allDeclarations.find((decl) => decl.name === "x");

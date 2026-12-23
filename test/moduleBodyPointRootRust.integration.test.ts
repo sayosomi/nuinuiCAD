@@ -18,11 +18,11 @@ it("uses the defining Module's ordinary point in two calls from a saved import, 
     "nui 1", "point top = coordinate(x: 400, y: 50)",
     "module Small(base: point) {", "point N = offset(from: base, dx: 1, dy: 2)", "export { N }", "}",
     "export module Face(X: number) {", "point top = coordinate(x: X, y: 0)",
-    "group A {", "group notch {", "instance top = Small(base: module::top)",
+    "namespace A {", "namespace notch {", "instance top = Small(base: module::top)",
     "point P = offset(from: top.N, dx: 0, dy: 0)",
     "point Q = offset(from: module::top, dx: 2, dy: 3)",
     'text Label = label(anchor: module::top, text: "Tag", size: 2)', "}", "}",
-    "group Near {", "point top = coordinate(x: 66, y: 2)",
+    "namespace Near {", "point top = coordinate(x: 66, y: 2)",
     "point Own = offset(from: top, dx: 1, dy: 1)", "}",
     "export { Out: A::notch::P, Shift: A::notch::Q, top: module::top, Bare: Near::Own }", "}"
   ].join("\n");
@@ -107,7 +107,7 @@ const scopeBaseline = (depth: number, moduleOperand: string = "module::Anchor") 
     "point Private = coordinate(x: 99, y: 9)",
     "line Edge = segment(start: (X, 0), end: (X + 10, 0))",
     ...Array.from({ length: depth }, (_, i) => [
-      `group G${i + 1} {`,
+      `namespace G${i + 1} {`,
       `point Anchor = coordinate(x: X + ${100 * (i + 1)}, y: ${i + 1})`
     ]).flat(),
     "point Nearest = offset(from: Anchor, dx: 1, dy: 0)",
@@ -120,7 +120,7 @@ const scopeBaseline = (depth: number, moduleOperand: string = "module::Anchor") 
     "nui 1", 'import "./piece.nui" as lib',
     "point Anchor = coordinate(x: 800, y: 80)",
     ...Array.from({ length: depth }, (_, i) => [
-      `group G${i + 1} {`,
+      `namespace G${i + 1} {`,
       `point Anchor = coordinate(x: ${900 + i}, y: ${i + 1})`
     ]).flat(),
     "point FileAbsolute = offset(from: ::Anchor, dx: 0, dy: 0)",
@@ -327,7 +327,7 @@ it.each(["authoring", "formal-output"] as const)(
 const sameNameInterval = (extractName: string, prefix: string) => ({
   library: [
     "nui 1",
-    "group Guide {",
+    "namespace Guide {",
     " point Upper = coordinate(x: 402, y: 0)",
     " point Lower = coordinate(x: 408, y: 0)",
     "}",
@@ -362,7 +362,7 @@ it.each(["authoring", "formal-output"] as const)(
     const declaration = lib.parsed.statements[extractIndex]!;
     if (declaration.kind !== "extract" || declaration.parts[0]?.kind !== "interval") throw Error("Missing authored interval");
     const interval = declaration.parts[0];
-    const groupFrom = control.library.lastIndexOf("group Guide {") + "group ".length;
+    const groupFrom = control.library.lastIndexOf("namespace Guide {") + "group ".length;
     for (const [name, expectedFrom] of [
       ["Upper", control.library.lastIndexOf("Upper =")],
       ["Lower", control.library.lastIndexOf("Lower =")]
@@ -747,7 +747,7 @@ it("namespace transition: pure scope does not interrupt iteration and conditiona
 it.each([0, 1, 5])("namespace transition: legacy mirrorCopy Group includes descendants through depth %i", async depth => {
   const library = "nui 1\nexport module Piece() {\npoint P = coordinate(x: 1, y: 2)\nexport { P }\n}";
   const root = [
-    "nui 1", 'import "./piece.nui" as lib', "group G {",
+    "nui 1", 'import "./piece.nui" as lib', "namespace G {",
     ...Array.from({length:depth},(_,i)=>"namespace N"+i+" {"),
     "point P = coordinate(x: 1, y: 2)", "line L = segment(start: P, end: (2, 2))",
     ...Array.from({length:depth},()=>"}"), "}",

@@ -293,7 +293,7 @@ describe("planExtractModule record-valued interfaces", () => {
     ].join("\n");
     const compiled = compileCurrent(source);
     const groupIndex = compiled.statements.findIndex((statement) =>
-      statement.kind === "group" && statement.name === "Outer"
+      statement.kind === "namespace" && statement.name === "Outer"
     );
     expect(groupIndex).toBeGreaterThanOrEqual(0);
     const result = planAtIndex(source, groupIndex);

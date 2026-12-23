@@ -307,7 +307,7 @@ describe("compileTextTemplates: numeric-expression holes", () => {
   ])("fails closed for $kind geometry-property holes", ({ expression }) => {
     const compiled = compileTemplatesFor([
       "const _unused: number = 0",
-      "group G {",
+      "namespace G {",
       "  line L = segment(start: (0, 0), end: (10, 0))",
       "}",
       'text T = label(text: "${' + expression + '}", anchor: none, size: 3)'

@@ -156,10 +156,10 @@ describe("benchmark fixture metadata", () => {
     );
     expect(() => assertBenchmarkFixtureManifest(manifest)).not.toThrow();
     expect(manifest.fixtures.map((fixture) => fixture.id)).toEqual([
-      "interactive-medium-v4",
-      "interactive-large-v4",
-      "dependency-chain-250-v3",
-      "dependency-chain-1000-v3"
+      "interactive-medium-v5",
+      "interactive-large-v5",
+      "dependency-chain-250-v4",
+      "dependency-chain-1000-v4"
     ]);
 
     for (const fixture of manifest.fixtures) {
@@ -186,17 +186,21 @@ describe("benchmark fixture metadata", () => {
       expect(Number(max) + 1).toBe(fixture.workload.forGroupIterations);
     }
 
-    expect(manifest.fixtures.find((fixture) => fixture.id === "interactive-medium-v4")?.anchors.dependentElementPath)
+    expect(manifest.fixtures.find((fixture) => fixture.id === "interactive-medium-v5")?.anchors.dependentElementPath)
       .toBe("Benchmark::DependentOffset");
-    expect(manifest.fixtures.find((fixture) => fixture.id === "interactive-large-v4")?.anchors.dependentElementPath)
+    expect(manifest.fixtures.find((fixture) => fixture.id === "interactive-large-v5")?.anchors.dependentElementPath)
       .toBe("Benchmark::DependentOffset");
-    expect(manifest.fixtures.find((fixture) => fixture.id === "dependency-chain-250-v3")?.anchors.dependentElementPath)
+    expect(manifest.fixtures.find((fixture) => fixture.id === "dependency-chain-250-v4")?.anchors.dependentElementPath)
       .toBe("P0249");
-    expect(manifest.fixtures.find((fixture) => fixture.id === "dependency-chain-1000-v3")?.anchors.dependentElementPath)
+    expect(manifest.fixtures.find((fixture) => fixture.id === "dependency-chain-1000-v4")?.anchors.dependentElementPath)
       .toBe("P0999");
   });
 
   it.each([
+    ["interactive-medium-v4.nui", "sha256:c53ab33236f43edcff57fab9ce3c5119894b0984167c0d3d26a95cb1947aad2b"],
+    ["interactive-large-v4.nui", "sha256:fffdd23dbe530b547addd7753d7b45ebb9b933e64cc15b797083b1cbe5c66b66"],
+    ["dependency-chain-250-v3.nui", "sha256:2731c9c5ab24816a9a0fcaf42b2c9bc7452d2cf72a2686b9dd31da08e24f19bd"],
+    ["dependency-chain-1000-v3.nui", "sha256:b81916e9f579f839fb85cac36a64b104b56b32b3444ce4c95f9d959c0c8c40a3"],
     ["interactive-medium-v3.nui", "sha256:74dca7bf6d55fc3db8552e9d62fedb2614cc825056c42ee924bfeea83e3d0f3a"],
     ["interactive-large-v3.nui", "sha256:dea6d97deb3c5ba1124b2d31df14eb8e2fdba6360f60b4635f23d697209726fa"],
     ["dependency-chain-250-v2.nui", "sha256:7afb075f37772cafff7f6d37fcc6c83e4ecec098bfb70238a110555c997e67e5"],

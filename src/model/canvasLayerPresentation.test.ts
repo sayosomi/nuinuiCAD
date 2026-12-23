@@ -47,11 +47,11 @@ describe("Canvas layer presentation projection", () => {
       "layer empty",
       "point Plain = coordinate(x: 0, y: 0)",
       "point ExplicitDefault in default = coordinate(x: 0, y: 1)",
-      "group Front {",
+      "namespace Front {",
       "  layer seams",
       "  point FrontPoint in seams = coordinate(x: 1, y: 0)",
       "}",
-      "group Back {",
+      "namespace Back {",
       "  layer seams",
       "  point BackPoint in seams = coordinate(x: 2, y: 0)",
       "}"
@@ -326,11 +326,11 @@ describe("Canvas layer presentation projection", () => {
     const root = compile([
       "nui 1",
       "layer draft",
-      "group Front {",
+      "namespace Front {",
       "  layer draft",
       "  point FrontPoint in draft = coordinate(x: 1, y: 0)",
       "}",
-      "group Back {",
+      "namespace Back {",
       "  layer draft",
       "  point BackPoint in draft = coordinate(x: -1, y: 0)",
       "}",
@@ -418,7 +418,7 @@ it("#1601 keeps extract membership, Source dependencies and formal outputs indep
   const { buildOutputPlan } = await import("../output/outputCore");
   const source = [
     "nui 1", "layer draft", "layer finish",
-    "group Placed {",
+    "namespace Placed {",
     "  line Base in draft = segment(start: (0, 0), end: (10, 0))",
     "  extract E in finish(source: Base, parts: [DraftPart in draft: start..end, FinishPart: start..end])",
     "  path Use in finish = from(source: E.DraftPart)",
@@ -472,7 +472,7 @@ it("#2310 projects Source visibility per exact root/Group declaration and keeps 
     "layer default(visible: false)",
     "point RootInk in Ink = coordinate(x: 1, y: 0)",
     "point DefaultPoint = coordinate(x: 2, y: 0)",
-    "group G {",
+    "namespace G {",
     "  layer Ink(visible: true)",
     "  point GroupInk in Ink = coordinate(x: 3, y: 0)",
     "}"
@@ -622,7 +622,7 @@ it("#2403 projects a root name gate over same-name rows without replacing member
   const source = [
     "nui 1", "const Show: boolean = true", "layer Seam(visible: Show)", "layer Draft(visible: Show)",
     "layer seam(visible: false)", "point Root in Seam = coordinate(x: 0, y: 0)",
-    "group Front {", "  layer Seam(visible: false)", "  point Other in Seam = coordinate(x: 1, y: 0)", "}",
+    "namespace Front {", "  layer Seam(visible: false)", "  point Other in Seam = coordinate(x: 1, y: 0)", "}",
     "point Guide in Draft = coordinate(x: 2, y: 0)"
   ].join("\n");
   const before = compile(source, "named", true);
@@ -655,11 +655,11 @@ it("#2403 projects a root name gate over same-name rows without replacing member
 it("#2766 combines exact per-row temporary visibility with current authored defaults", () => {
   const source = `nui 1
 layer default(visible: false)
-group A {
+namespace A {
   layer Seam(visible: true)
   point One in Seam = coordinate(x:1,y:2)
 }
-group B {
+namespace B {
   layer Seam(visible: false)
   point Two in Seam = coordinate(x:3,y:4)
 }

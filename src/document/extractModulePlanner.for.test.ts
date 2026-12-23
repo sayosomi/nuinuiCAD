@@ -230,7 +230,7 @@ describe("planExtractModule checkpoint 7 recursive structural descendants", () =
     ].join("\n");
     const compiled = compileCurrent(source);
     const groupIndex = compiled.statements.findIndex((statement) =>
-      statement.kind === "group" && statement.enclosing === null
+      statement.kind === "namespace" && statement.enclosing === null
     );
     const forIndex = rootForIndex(compiled);
     expect(groupIndex).toBeGreaterThanOrEqual(0);

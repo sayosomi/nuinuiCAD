@@ -543,7 +543,7 @@ describe("general numeric typed binding runtime", () => {
     const source = [
       "nui 1",
       owner,
-      "group Piece {",
+      "namespace Piece {",
       `  for i in range(min: 0, max: ${read} - 1, step: 1) {`,
       "    point Mark = coordinate(x: i, y: 0)",
       "  }",

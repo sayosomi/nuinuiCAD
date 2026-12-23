@@ -77,7 +77,7 @@ describe("referencePickCandidates source scope", () => {
       "nui 1",
       "point A = coordinate(x: 0, y: 0)",
       "point B = coordinate(x: 10, y: 0)",
-      "group G {",
+      "namespace G {",
       "  line In = segment(start: A, end: B)",
       "  line InnerUse = offset(sources: [In], distance: 1, side: @left, closed: false, suppressTrimWarnings: false)",
       "}",
@@ -98,14 +98,14 @@ describe("referencePickCandidates source scope", () => {
       "  line Private = segment(start: (0, 5), end: (width, 5))",
       "  export { Out: Out }",
       "}",
-      "group G {",
+      "namespace G {",
       "  group Nested {",
       "    instance I = M(width: 10)",
       "  }",
       "  line OuterBase = segment(start: (0, 20), end: (10, 20))",
       "  line OuterTarget = offset(sources: [OuterBase], distance: 1, side: @left, closed: false, suppressTrimWarnings: false)",
       "}",
-      "group H {",
+      "namespace H {",
       "  group G {",
       "    group Nested {",
       "      instance I = M(width: 30)",
@@ -183,10 +183,10 @@ describe("referencePickCandidates source scope", () => {
       "  line Out = segment(start: (0, 0), end: (width, 0))",
       "  export { Out: Out }",
       "}",
-      "group G {",
+      "namespace G {",
       "  instance I = M(width: 10)",
       "}",
-      "group H {",
+      "namespace H {",
       shadow,
       "  line InnerBase = segment(start: (0, 40), end: (10, 40))",
       "  line InnerTarget = offset(sources: [InnerBase], distance: 1, side: @left, closed: false, suppressTrimWarnings: false)",
@@ -243,7 +243,7 @@ module M() {
   export { Public: Public }
 }
 instance X = M()
-group G {
+namespace G {
  line In = segment(start: (0,20), end: (20,20))
 }`;
   const compiled = compileSource(source);
@@ -263,13 +263,13 @@ it("Browse qualifies group-local Module exports and preserves target-bound relat
     "  export { Out: Out }",
     "}",
     "instance Root = M()",
-    "group G1 {",
+    "namespace G1 {",
     "  instance I = M()",
     "  const Proof: line = I.Out",
     "  line Use = offset(sources: [I.Out], distance: 1, side: @left, closed: false, suppressTrimWarnings: false)",
     "  line Ordinary = segment(start: (0, 30), end: (20, 30))",
     "}",
-    "group G2 {",
+    "namespace G2 {",
     "  instance I = M()",
     "  line Ordinary = segment(start: (0, 40), end: (20, 40))",
     "}",
@@ -752,12 +752,12 @@ describe("generated Module parameter Pick in both evaluators", () => {
 it("#1772 proves an absolute root point without widening visibility or closed scope", () => {
   const source = `nui 1
 point Root = coordinate(x: 10, y: 0)
-group G {
+namespace G {
   point Hidden = coordinate(x: 1, y: 6, visible: false)
   point Disabled = coordinate(x: 1, y: 7, enabled: false)
 }
 point A = coordinate(x: 20, y: 0)
-group Local {
+namespace Local {
   point Root = coordinate(x: 30, y: 0)
   line G = segment(start: (0, 30), end: (10, 30))
   line Pick = segment(start: A, end: Root)

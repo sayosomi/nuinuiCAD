@@ -9,7 +9,7 @@ layer Finish
 style Fabric {
   fill: #E8A0BF,
 }
-group Motif {
+namespace Motif {
   curve Outline = bezier(start: (0,0), startAngle: 90, startLength: 10, intermediates: [knot(point: (10,0), angle: 270, incoming: 10, outgoing: 10)], end: (0,0), endAngle: 90, endLength: 10)
   line Guide = segment(start: (5,-20), end: (5,20))
   point A = intersection(line1: Outline, line2: Guide, index: 0)

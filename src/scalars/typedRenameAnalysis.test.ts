@@ -106,7 +106,7 @@ describe("typed binding rename safety analysis", () => {
       [
         "nui 1",
         "const outer: number = 1",
-        "group G {",
+        "namespace G {",
         "const inner: number = 2",
         "const usesOuter: number = outer",
         "}"
@@ -140,7 +140,7 @@ describe("typed binding rename safety analysis", () => {
         "nui 1",
         "const angleA: number = 30",
         "const angleB: number = 45",
-        "group G {",
+        "namespace G {",
         "  point A = coordinate(x: 0, y: 0)",
         "}",
         "layout Main (scale: 1) {",

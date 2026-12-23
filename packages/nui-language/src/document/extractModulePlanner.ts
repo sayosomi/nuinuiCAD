@@ -1106,7 +1106,7 @@ const checkpointStatementRejection = (
     );
   }
   if (
-    statement.kind === "group" ||
+    statement.kind === "namespace" ||
     isConditionalGroupStatement(statement) ||
     isForGroupStatement(statement) ||
     statement.kind === "moduleDefinition" ||
@@ -1122,7 +1122,7 @@ const checkpointStructuralDescendantRejection = (
   insideModuleDefinition: boolean
 ): ExtractModuleRejection | null => {
   if (
-    statement.kind === "group" || statement.kind === "modifierDefinition" ||
+    statement.kind === "namespace" || statement.kind === "modifierDefinition" ||
     isConditionalGroupStatement(statement) ||
     isForGroupStatement(statement) ||
     (insideModuleDefinition && statement.kind === "moduleExportBlock") ||
@@ -1516,7 +1516,7 @@ export const planExtractModule = (input: ExtractModulePlanInput): ExtractModuleP
     if (selectedRootIndex === null || selectedRootIndex === entry.statementIndex) continue;
     const selectedRoot = compiled.statements[selectedRootIndex];
     const rejection = selectedRoot && (
-      selectedRoot.kind === "group" ||
+      selectedRoot.kind === "namespace" ||
       isConditionalGroupStatement(selectedRoot) ||
       isForGroupStatement(selectedRoot) ||
       selectedRoot.kind === "moduleDefinition"
@@ -1728,7 +1728,7 @@ export const planExtractModule = (input: ExtractModulePlanInput): ExtractModuleP
       .filter((entry) =>
         entry.statement.kind === "typedDeclaration" ||
         entry.statement.kind === "element" ||
-        entry.statement.kind === "group" ||
+        entry.statement.kind === "namespace" ||
         entry.statement.kind === "moduleDefinition" ||
         entry.statement.kind === "moduleInstance"
       )

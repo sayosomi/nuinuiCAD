@@ -79,7 +79,7 @@ const successfulCases = [
       "const pointRead: number = items[P#x]?.amount ?? 0",
       "const reversed: Config?[] = [b, a, none]",
       "const chosen: Config?[] = if (P#x == 1) { reversed } else { items }",
-      "group Piece {",
+      "namespace Piece {",
       "  const branchRead: number = chosen[j]?.amount ?? 0",
       "  point C = coordinate(x: pointRead, y: branchRead)",
       "}",

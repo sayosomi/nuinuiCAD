@@ -8,7 +8,7 @@ describe("pointAnchorName", () => {
     const source = [
       "nui 1",
       "point Root = coordinate(x: 0, y: 0)",
-      "group Outer {",
+      "namespace Outer {",
       "  point Nested = coordinate(x: 1, y: 2)",
       "  line Edge = segment(start: Nested, end: (3, 4))",
       "}"

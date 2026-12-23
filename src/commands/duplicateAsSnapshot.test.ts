@@ -169,7 +169,7 @@ describe("Duplicate as Snapshot planner and command", () => {
       "point B = coordinate(",
       "  x: 3, y: 4",
       ")",
-      "group G {",
+      "namespace G {",
       "  // nested comment is not a root boundary",
       "",
       "  point C = coordinate(x: 5, y: 6)",
@@ -220,7 +220,7 @@ describe("Duplicate as Snapshot planner and command", () => {
       "   caret here",
       "*/",
       "// outside",
-      "group G { // trailing comment includes } and {",
+      "namespace G { // trailing comment includes } and {",
       "  point A = coordinate(x: 5, y: 6)",
       "}   // trailing comment includes }",
       "point Q = coordinate(x: 3, y: 4)"
@@ -261,7 +261,7 @@ describe("Duplicate as Snapshot planner and command", () => {
       "   caret here",
       "*/",
       "// outside",
-      "group G { // trailing comment includes } and {",
+      "namespace G { // trailing comment includes } and {",
       "  point A = coordinate(x: 5, y: 6)",
       "}   // trailing comment includes }",
       "point Q = coordinate(x: 3, y: 4)"
@@ -560,7 +560,7 @@ describe("Duplicate as Snapshot planner and command", () => {
       "point P = coordinate(x: 1, y: 2)",
       "point Hidden = coordinate(x: 3, y: 4, visible: false)",
       "point Disabled = coordinate(x: 5, y: 6, enabled: false)",
-      "group Container {",
+      "namespace Container {",
       "  point Child = coordinate(x: 7, y: 8)",
       "}"
     ].join("\n"));

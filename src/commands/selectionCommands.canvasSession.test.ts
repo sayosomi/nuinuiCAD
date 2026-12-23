@@ -538,7 +538,7 @@ describe("#2161 editable Canvas controls remain available", () => {
   });
 
   it("indents, outdents, and reorders an authored point", () => {
-    const { current, named, select } = setup(["group G {", "  " + a, "}", b]);
+    const { current, named, select } = setup(["namespace G {", "  " + a, "}", b]);
     select("B");
     commands.indentSelectedElements.run();
     expect(named("B").parentGroupId).toBe(named("G").id);

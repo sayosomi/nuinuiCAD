@@ -388,7 +388,7 @@ it("#2154 emits one initializer dependency for each authored required Record fie
     "const plain: number = 1",
     "const direct: number = cfg.amount",
     "const combined: number = cfg.amount + cfg.amount + twin.amount + cfg.fee + plain",
-    "group Front {",
+    "namespace Front {",
     "  const cfg: Config = Config(amount: 19, fee: 8)",
     "  const scoped: number = cfg.amount + plain",
     "}"

@@ -78,7 +78,7 @@ it.each(["Edge#length", "Outer.Edge#length"])(
   expression => {
     const source = [
       "nui 1",
-      "group Outer {",
+      "namespace Outer {",
       "  line Edge = segment(start: (0, 0), end: (12, 0))",
       "  group Inner {",
       `    text T = label(text: "\${${expression}}", anchor: (0, 10), size: 3)`,
@@ -142,7 +142,7 @@ it.each([
     ...(expression.includes("Parts.") ? ["extract Parts(source: Edge, parts: [Bit: start..end])"] : []),
     "line Horizontal = segment(start: (0, 0), end: (5, 0))",
     "line Vertical = segment(start: (0, 0), end: (0, 6))",
-    "group G {",
+    "namespace G {",
     "  line Edge = segment(start: (0, 0), end: (5, 12))",
     "}",
     ...(expression.includes("Saved#") ? ["const Saved: line = segment(start: (0, 0), end: (9, 12))"] : []),
@@ -345,7 +345,7 @@ describe("Task 27 production routing: compileDslDocument -> evaluateElements/can
   it("resolves a group-qualified geometry property into the text hole, graph edge, and Rust payload", () => {
     const source = [
       "nui 1",
-      "group G {",
+      "namespace G {",
       "  line L = segment(start: (0, 0), end: (10, 0))",
       "}",
       'text T = label(text: "${G::L#length}", anchor: (0, 10), size: 3)'
@@ -432,12 +432,12 @@ describe("Task 27 production routing: compileDslDocument -> evaluateElements/can
   it("evaluates same-group, root, and cross-group geometry properties to 10", () => {
     const { compiled, elements, result } = evaluateSource([
       "nui 1",
-      "group G {",
+      "namespace G {",
       "  line L = segment(start: (0, 0), end: (10, 0))",
       '  text Same = label(text: "${L#length}", anchor: (0, 10), size: 3)',
       "}",
       'text Root = label(text: "${G::L#length}", anchor: (0, 20), size: 3)',
-      "group Test {",
+      "namespace Test {",
       '  text Cross = label(text: "${G::L#length}", anchor: (0, 30), size: 3)',
       "}"
     ].join("\n"));
@@ -726,7 +726,7 @@ it("preserves the same authored anchor coordinate in TS and Rust for all label a
 it("retains a Module Group label anchor position when Example is materialized", () => {
   const source = `nui 1
 module Panel() {
-  group Marks {
+  namespace Marks {
     text T = label(text: "AB", anchor: (7, 6), size: 4, angleDeg: 90, anchorPosition: @topCenter)
   }
 }

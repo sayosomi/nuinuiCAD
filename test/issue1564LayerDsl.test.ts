@@ -189,11 +189,11 @@ describe("#1564 source layers", () => {
     const source = [
       "nui 1",
       "layer seams",
-      "group Front {",
+      "namespace Front {",
       "  layer seams",
       "  point A in seams = coordinate(x: 0, y: 0)",
       "}",
-      "group Back {",
+      "namespace Back {",
       "  layer seams",
       "  point B in seams = coordinate(x: 1, y: 1)",
       "}"
@@ -296,7 +296,7 @@ describe("#1564 source layers", () => {
       "point A in shell = coordinate(x: 0, y: 0)",
       "point Plain = coordinate(x: 1, y: 1)",
       "point Default in default = coordinate(x: 2, y: 2)",
-      "group Cuff {",
+      "namespace Cuff {",
       "  layer seam",
       "  line B in seam = segment(start: (0, 0), end: (10, 0))",
       "}"

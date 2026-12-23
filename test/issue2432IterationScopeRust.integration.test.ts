@@ -211,7 +211,7 @@ describe("#2432 exact ordinary iteration bindings through Group and if", () => {
   const loop = "for i in range(min: 0, max: 1, step: 1) {";
   const body = ["const local: number = i + 12", "point P = coordinate(x: local, y: 0)"];
   const indent = (lines: string[]) => lines.map(line => "  " + line);
-  const group = (lines: string[]) => ["group Shape {", ...indent(lines), "}"];
+  const group = (lines: string[]) => ["namespace Shape {", ...indent(lines), "}"];
   const branch = (condition: string, lines: string[]) => [`if (${condition}) {`, ...indent(lines), "}"];
   const withinLoop = (lines: string[]) => [loop, ...indent(lines), "}"];
   const cases = [

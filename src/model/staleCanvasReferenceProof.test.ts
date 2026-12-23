@@ -197,7 +197,7 @@ describe("#1743 stale Canvas reference proof", () => {
   });
 
   it("keeps two instances with the same local name distinct while a sibling caller changes", async () => {
-    const original = stage8 + "\ngroup Other {\n  instance N = lib::Marker(origin: (30, 0))\n}\n";
+    const original = stage8 + "\nnamespace Other {\n  instance N = lib::Marker(origin: (30, 0))\n}\n";
     const old = await compileStage8(original, 1);
     const ids = {
       rootStatementIdByStatementIndex: old.graph.nodes.get(rootId)!.artifact.statementIdByStatementIndex,

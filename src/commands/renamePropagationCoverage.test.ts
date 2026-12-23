@@ -213,7 +213,7 @@ describe("rename propagation reference-form coverage", () => {
       "    y: 0,",
       "    )",
       "}",
-      "group Consumer {",
+      "namespace Consumer {",
       "  point User = offset(",
       "    from: G::P,",
       "    dx: 1,",
@@ -280,10 +280,10 @@ describe("rename propagation reference-form coverage", () => {
   it("keeps the absolute path on its original target across a same-name declaration in an inner group", () => {
     const source = [
       "nui 1",
-      "group A {",
+      "namespace A {",
       "  point Target = coordinate(x: 0, y: 0)",
       "}",
-      "group B {",
+      "namespace B {",
       "  group A {",
       "    point Renamed = coordinate(x: 1, y: 0)",
       "  }",
@@ -321,7 +321,7 @@ describe("rename propagation reference-form coverage", () => {
     const source = [
       "nui 1",
       "point Outer = coordinate(x: 0, y: 0)",
-      "group G {",
+      "namespace G {",
       "  point Inner = coordinate(x: 1, y: 0)",
       "  point User = offset(from: Outer, dx: 1, dy: 0)",
       "}"

@@ -109,7 +109,7 @@ describe("renameElementWithPropagation", () => {
     const source = [
       "nui 1",
       "// unchanged before group",
-      "group G {",
+      "namespace G {",
       "}",
       "",
       "layout Layout {",

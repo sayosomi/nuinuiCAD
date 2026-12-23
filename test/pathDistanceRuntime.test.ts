@@ -533,7 +533,7 @@ move L(from:(0,0),to:(if (use) { Basis#x } else { Dormant#x },0))`);
   it("retains dependency-cycle and lexical-scope failures", () => {
     for (const source of [
       `nui 1\nline L = segment(start:(0,0),end:(100,0))\npoint P = coordinate(x:pathDistance(path:L,point1:P,point2:L#end),y:0)`,
-      `nui 1\nline L = segment(start:(0,0),end:(100,0))\ngroup G {\n  point P = coordinate(x:20,y:0)\n}\nconst d: number = pathDistance(path:L,point1:P,point2:L#end)`
+      `nui 1\nline L = segment(start:(0,0),end:(100,0))\nnamespace G {\n  point P = coordinate(x:20,y:0)\n}\nconst d: number = pathDistance(path:L,point1:P,point2:L#end)`
     ]) {
       const compiled = compileCanonicalText(regenerateCanonicalFromModel(emptyDocument(),1),source, { stagedRootScalarReferenceRoles: true });
       expect(compiled.diagnostics.some(d => d.severity === "error")).toBe(true);

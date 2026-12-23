@@ -32,7 +32,7 @@ const sourceFor = (lines: string[]) => {
 const simpleSource = (extra: string[] = [], lineStyle = "") => sourceFor([
   "nui 1",
   ...extra,
-  "group G {",
+  "namespace G {",
   "  point A = coordinate(x: 0, y: 0)",
   "  point B = coordinate(x: 10, y: 0)",
   `  line AB${lineStyle ? `[${lineStyle}]` : ""} = segment(start: A, end: B)`,
@@ -70,7 +70,7 @@ const printPlanForLine = (
     "style TestStroke {",
     `  width: ${strokeWidthPx}px,`,
     "}",
-    "group G {",
+    "namespace G {",
     `  line Test [TestStroke] = segment(start: (${start.x}, ${start.y}), end: (${end.x}, ${end.y}))`,
     "}",
     "layout L {",
@@ -159,7 +159,7 @@ describe("SAY-64 output core", () => {
       "  layer seam",
       "  line Body in seam = segment(start: (0, 0), end: (10, 0))",
       "}",
-      "group Caller {",
+      "namespace Caller {",
       "  instance One in seam = Pattern()",
       "}",
       "layout L {",
@@ -187,7 +187,7 @@ describe("SAY-64 output core", () => {
   it("includes evaluated mirrorCopy previews in SVG and physical print plans", () => {
     const doc = sourceFor([
       "nui 1",
-      "group G {",
+      "namespace G {",
       "  line Base = segment(start: (0, 0), end: (100, 0))",
       "  line Preview = mirrorCopy(axis1: (0, 0), axis2: (0, 100), baseLines: [Base])",
       "}",
@@ -227,7 +227,7 @@ describe("SAY-64 output core", () => {
       "style NoOutline {",
       "  width: 0px,",
       "}",
-      "group G {",
+      "namespace G {",
       "  line Base = segment(start: (2, 3), end: (6, 5))",
       "  line Preview[NoOutline] = mirrorCopy(axis1: (0, 0), axis2: (0, 100), baseLines: [Base])",
       "}",
@@ -260,7 +260,7 @@ describe("SAY-64 output core", () => {
   it("fails closed when a selected visible placed mirrorCopy owner has no current result", () => {
     const doc = sourceFor([
       "nui 1",
-      "group G {",
+      "namespace G {",
       "  line Base = segment(start: (0, 0), end: (100, 0))",
       "  line Preview = mirrorCopy(axis1: (0, 0), axis2: (0, 100), baseLines: [Base])",
       "}",
@@ -298,7 +298,7 @@ describe("SAY-64 output core", () => {
       "style Hidden {",
       "  visible: false,",
       "}",
-      "group Placed {",
+      "namespace Placed {",
       "  line Base = segment(start: (0, 0), end: (100, 0))",
       "  line HiddenPreview[Hidden] = mirrorCopy(axis1: (0, 0), axis2: (0, 100), baseLines: [Base])",
       "  line DisabledPreview = mirrorCopy(axis1: (0, 0), axis2: (0, 100), baseLines: [Base], enabled: false)",
@@ -354,10 +354,10 @@ describe("SAY-64 output core", () => {
       "curve Bezier = bezier(start: (20, 10), end: (30, 10), startAngle: 90, startLength: 2, endAngle: 90, endLength: 4)",
       "line Composite = polyline(points: [(40, 0), (45, 0), (40, 0)], closed: false)",
       "const Paths: path[] = [Straight, Arc, Bezier, Composite]",
-      "group Selectors {",
+      "namespace Selectors {",
       "  line GroupLine = segment(start: (50, 0), end: (60, 0))",
       "}",
-      "group Placed {",
+      "namespace Placed {",
       "  line PreviewPaths = mirrorCopy(axis1: (0, 0), axis2: (0, 100), baseLines: Paths)",
       "  line PreviewMixed = mirrorCopy(axis1: (0, 0), axis2: (0, 100), baseLines: [Selectors, Straight, Composite])",
       "}",
@@ -399,7 +399,7 @@ describe("SAY-64 output core", () => {
     const doc = sourceFor([
       "nui 1",
       "line Base = segment(start: (2, 3), end: (6, 5))",
-      "group Placed {",
+      "namespace Placed {",
       "  point Origin = coordinate(x: 1, y: 1)",
       "  line Preview = mirrorCopy(axis1: (0, 0), axis2: (0, 100), baseLines: [Base])",
       "}",
@@ -426,7 +426,7 @@ describe("SAY-64 output core", () => {
   it("includes both 180 mm halves in stroke bounds, SVG margin, and A4 tiling", () => {
     const doc = sourceFor([
       "nui 1",
-      "group Placed {",
+      "namespace Placed {",
       "  line Base = segment(start: (10, 0), end: (190, 0))",
       "  line Preview = mirrorCopy(axis1: (0, 0), axis2: (0, 100), baseLines: [Base])",
       "}",
@@ -461,7 +461,7 @@ describe("SAY-64 output core", () => {
       "layer source",
       "layer owner",
       "line Base in source = segment(start: (2, 3), end: (6, 5))",
-      "group Placed {",
+      "namespace Placed {",
       "  line Preview in owner = mirrorCopy(axis1: (0, 0), axis2: (0, 100), baseLines: [Base])",
       "}",
       "layout L {",
@@ -488,7 +488,7 @@ describe("SAY-64 output core", () => {
       "  lineType: dotted,",
       "  fill: #abcdef,",
       "}",
-      "group Placed {",
+      "namespace Placed {",
       "  line Base = segment(start: (0, 0), end: (10, 0))",
       "  line Preview[Reflected] = mirrorCopy(axis1: (0, 0), axis2: (0, 100), baseLines: [Base])",
       "  line Outline[Reflected] = polyline(points: [(20, 0), (30, 0), (30, 10)], closed: true)",
@@ -535,7 +535,7 @@ describe("SAY-64 output core", () => {
     const doc = sourceFor([
       "nui 1",
       "const Value: path = segment(start: (12, 3), end: (16, 5))",
-      "group Placed {",
+      "namespace Placed {",
       "  line Preview = mirrorCopy(axis1: (0, 0), axis2: (0, 10), baseLines: [Value])",
       "}",
       "layout L {",
@@ -572,7 +572,7 @@ describe("SAY-64 output core", () => {
       "  line Base in seam = segment(start: Start, end: End)",
       "  line Preview = mirrorCopy(axis1: AxisA, axis2: AxisB, baseLines: [Base])",
       "}",
-      "group Placed {",
+      "namespace Placed {",
       "  instance One in seam = Pattern()",
       "}",
       "layout L {",
@@ -607,7 +607,7 @@ describe("SAY-64 output core", () => {
       "  line Base = segment(start: Start, end: End)",
       "  line Preview = mirrorCopy(axis1: AxisA, axis2: AxisB, baseLines: [Base])",
       "}",
-      "group Placed {",
+      "namespace Placed {",
       "  instance First = Pattern()",
       "  instance Second = Pattern()",
       "}",
@@ -632,10 +632,10 @@ describe("SAY-64 output core", () => {
     const doc = sourceFor([
       "nui 1",
       "layer finished",
-      "group Sources {",
+      "namespace Sources {",
       "  line Base in finished = segment(start: (0, 10), end: (10, 10))",
       "}",
-      "group Placed {",
+      "namespace Placed {",
       "  line Preview in finished = mirrorCopy(axis1: (0, 0), axis2: (10, 0), baseLines: [Sources::Base])",
       "  line DisabledOwner in finished = mirrorCopy(axis1: (0, 0), axis2: (10, 0), baseLines: [Sources::Base], enabled: false)",
       "}",
@@ -679,7 +679,7 @@ describe("SAY-64 output core", () => {
       "nui 1",
       "const active: boolean = false",
       "line Base = segment(start: (0, 0), end: (10, 0))",
-      "group Placed {",
+      "namespace Placed {",
       "  if (active) {",
       "    line ConditionalPreview = mirrorCopy(axis1: (0, 0), axis2: (0, 10), baseLines: [Base])",
       "  } else {",
@@ -705,7 +705,7 @@ describe("SAY-64 output core", () => {
   it("keeps generated mirrorCopy occurrence order at authored forGroup positions", () => {
     const doc = sourceFor([
       "nui 1",
-      "group Placed {",
+      "namespace Placed {",
       "  for i in range(min: 1, max: 2, step: 1) {",
       "    line Base = segment(start: (i, 0), end: (i + 5, 0))",
       "    line Preview = mirrorCopy(axis1: (0, 0), axis2: (0, 100), baseLines: [Base])",
@@ -757,10 +757,10 @@ describe("SAY-64 output core", () => {
       "nui 1",
       "point AxisA = coordinate(x: 0, y: 0)",
       "point AxisB = coordinate(x: 0, y: 100)",
-      "group Sources {",
+      "namespace Sources {",
       "  line First = segment(start: (2, 3), end: (6, 5))",
       "}",
-      "group Placed {",
+      "namespace Placed {",
       "  line Preview = mirrorCopy(axis1: AxisA, axis2: AxisB, baseLines: [Sources])",
       "}",
       "layout L {",
@@ -791,7 +791,7 @@ describe("SAY-64 output core", () => {
       "layer finished",
       "layer draft",
       "line Base = segment(start: (0, 0), end: (10, 0))",
-      "group Placed {",
+      "namespace Placed {",
       "  line Good in finished = mirrorCopy(axis1: (0, 0), axis2: (0, 10), baseLines: [Base])",
       "  line Bad in draft = mirrorCopy(axis1: (0, 0), axis2: (0, 0), baseLines: [Base])",
       "}",
@@ -819,7 +819,7 @@ describe("SAY-64 output core", () => {
       "  color: #123456,",
       "  fill: #abcdef,",
       "}",
-      "group G {",
+      "namespace G {",
       "  line Cut[Outline] in finished = polyline(points: [(0, 0), (10, 0), (10, 10)], closed: true)",
       "  line Draft in draft = segment(start: (1000, 1000), end: (2000, 1000))",
       "}",
@@ -846,7 +846,7 @@ describe("SAY-64 output core", () => {
     const doc = sourceFor([
       "nui 1",
       "layer finished",
-      "group G {",
+      "namespace G {",
       "  line Ordinary = segment(start: (0, 0), end: (10, 0))",
       "  line Finished in finished = segment(start: (0, 10), end: (10, 10))",
       "}",
@@ -866,7 +866,7 @@ describe("SAY-64 output core", () => {
       "nui 1",
       "layer finished",
       "layer draft",
-      "group G {",
+      "namespace G {",
       "  line Cut in finished = segment(start: (0, 0), end: (20, 0))",
       "  line Draft in draft = segment(start: (1000, 0), end: (2000, 0))",
       "}",
@@ -906,7 +906,7 @@ describe("SAY-64 output core", () => {
         "style NoOutline {",
         "  width: 0px,",
         "}",
-        "group G {",
+        "namespace G {",
         `  line ${testCase.name} [NoOutline] = segment(start: (${testCase.start.x}, ${testCase.start.y}), end: (${testCase.end.x}, ${testCase.end.y}))`,
         "}",
         "layout L {",
@@ -971,7 +971,7 @@ describe("SAY-64 output core", () => {
     const doc = sourceFor([
       "nui 1",
       "layer finished",
-      "group G {",
+      "namespace G {",
       "  line Cut = segment(start: (0, 0), end: (10, 0))",
       "}",
       "layout L {",
@@ -1019,7 +1019,7 @@ describe("SAY-64 output core", () => {
       "style Suppress {",
       "  visible: false,",
       "}",
-      "group G {",
+      "namespace G {",
       "  line Cut in finished = segment(start: (0, 0), end: (10, 0))",
       "  line Hidden[Suppress] in finished = segment(start: (0, 10), end: (10, 10))",
       "  line Disabled in finished = segment(start: (0, 20), end: (10, 20), enabled: false)",
@@ -1042,7 +1042,7 @@ describe("SAY-64 output core", () => {
       "nui 1",
       "layer finished",
       "layer draft",
-      "group G {",
+      "namespace G {",
       "  line Cut in finished = segment(start: (0, 0), end: (10, 0))",
       "  text Invalid in draft = label(text: \"invalid\", anchor: (500, 500), size: 0)",
       "}",
@@ -1066,7 +1066,7 @@ describe("SAY-64 output core", () => {
       "nui 1",
       "layer finished",
       "layer draft",
-      "group G {",
+      "namespace G {",
       "  point DraftPoint in draft = coordinate(x: 0, y: 0)",
       "  line Cut in finished = segment(start: DraftPoint, end: (10, 0))",
       "}",
@@ -1127,7 +1127,7 @@ describe("SAY-64 output core", () => {
   it("uses mirror, scale, rotation, and translation in a stable transform order", () => {
     const doc = sourceFor([
       "nui 1",
-      "group G {",
+      "namespace G {",
       "  point A = coordinate(x: 0, y: 0)",
       "  point B = coordinate(x: 10, y: 0)",
       "  line AB = segment(start: A, end: B)",
@@ -1150,7 +1150,7 @@ describe("SAY-64 output core", () => {
       "nui 1",
       "layer final",
       "layer construction",
-      "group G {",
+      "namespace G {",
       "  line Base in construction = segment(start: (2, 3), end: (12, 3), visible: false)",
       "  transformCopy C in final(startPoint: (0, 0), endPoint: (0, 20), parts: [main: Base, guide in construction: Base])",
       "}",
@@ -1170,7 +1170,7 @@ describe("SAY-64 output core", () => {
   it("emits supported final geometry from alternate and derived constructions", () => {
     const doc = sourceFor([
       "nui 1",
-      "group G {",
+      "namespace G {",
       "  point A = coordinate(x: 0, y: 0)",
       "  point B = coordinate(x: 10, y: 0)",
       "  point C = coordinate(x: 5, y: 5)",
@@ -1193,7 +1193,7 @@ describe("SAY-64 output core", () => {
   it("emits a positive direct arc as output geometry", () => {
     const doc = sourceFor([
       "nui 1",
-      "group G {",
+      "namespace G {",
       "  arc A = arc(center: (0, 0), radius: 12, start: 30, end: 150)",
       "}",
       "layout L {",
@@ -1211,7 +1211,7 @@ describe("SAY-64 output core", () => {
   it("emits a polyline as one ordered output drawable", () => {
     const doc = sourceFor([
       "nui 1",
-      "group G {",
+      "namespace G {",
       "  line Outline = polyline(points: [(0, 0), (10, 0), (10, 10)], closed: true)",
       "}",
       "layout L {",
@@ -1236,7 +1236,7 @@ describe("SAY-64 output core", () => {
       "  fill: #123456,",
       "  fillOpacity: 0.25,",
       "}",
-      "group G {",
+      "namespace G {",
       "  line Outline [Fill] = polyline(points: [(0, 0), (10, 0), (10, 10)], closed: true)",
       "  line Open [Fill] = polyline(points: [(20, 0), (30, 0), (20, 0)], closed: false)",
       "  line StrokeOnly [Fill] = segment(start: (40, 0), end: (50, 0))",
@@ -1270,7 +1270,7 @@ describe("SAY-64 output core", () => {
   it("carries fill on closed joined and offset paths and suppresses it for self-intersection", () => {
     const doc = sourceFor([
       "nui 1",
-      "group G {",
+      "namespace G {",
       "  line Base = polyline(points: [(0, 0), (10, 0), (10, 10), (0, 10)], closed: true)",
       "  line Offset = offset(sources: [Base], distance: 1, side: @left, closed: true, suppressTrimWarnings: false)",
       "  line A = segment(start: (20, 0), end: (30, 10))",
@@ -1302,7 +1302,7 @@ describe("SAY-64 output core", () => {
   it("supports nested targets and repeated independent placements", () => {
     const doc = sourceFor([
       "nui 1",
-      "group Outer {",
+      "namespace Outer {",
       "  group Inner {",
       "    point A = coordinate(x: 0, y: 0)",
       "    point B = coordinate(x: 10, y: 0)",
@@ -1325,7 +1325,7 @@ describe("SAY-64 output core", () => {
     const doc = sourceFor([
       "nui 1",
       "const unit: number = 2",
-      "group G {",
+      "namespace G {",
       "  line AB = segment(start: (0, 0), end: (10, 0))",
       "}",
       "layout L(scale: unit) {",
@@ -1343,7 +1343,7 @@ describe("SAY-64 output core", () => {
       "nui 1",
       "const negative: number = -90",
       "const over: number = 450",
-      "group G {",
+      "namespace G {",
       "  point A = coordinate(x: 0, y: 0)",
       "  point B = coordinate(x: 10, y: 0)",
       "  line AB = segment(start: A, end: B)",
@@ -1389,7 +1389,7 @@ describe("SAY-64 output core", () => {
       "style Hidden {",
       "  visible: false,",
       "}",
-      "group G {",
+      "namespace G {",
       "  line A [Hidden] = segment(start: (0, 0), end: (10, 0))",
       "  line B [Hidden] = segment(start: (10, 0), end: (10, 10))",
       "  line C [Hidden] = segment(start: (10, 10), end: (0, 10))",
@@ -1481,7 +1481,7 @@ describe("SAY-64 output core", () => {
   it.each([0, -1])("fails Output closed for Text geometry with a non-positive font size (%s)", (fontSize) => {
     const doc = sourceFor([
       "nui 1",
-      "group G {",
+      "namespace G {",
       "  point A = coordinate(x: 0, y: 0)",
       "  point B = coordinate(x: 10, y: 0)",
       "  line AB = segment(start: A, end: B)",
@@ -1512,7 +1512,7 @@ describe("SAY-64 output core", () => {
       "style Styled {",
       "  width: 1px,",
       "}",
-      "group G {",
+      "namespace G {",
       "  point A = coordinate(x: 0, y: 0)",
       "  point B = coordinate(x: 10, y: 0)",
       "  line AB [Styled] = segment(start: A, end: B)",
@@ -1564,7 +1564,7 @@ describe("SAY-64 output core", () => {
   it("starts print pagination at the fixed usable origin and counts positive extents", () => {
     const doc = sourceFor([
       "nui 1",
-      "group G {",
+      "namespace G {",
       "  line Remote = segment(start: (500, 50), end: (1000, 50))",
       "}",
       "layout L {",
@@ -1598,7 +1598,7 @@ describe("SAY-64 output core", () => {
     for (const testCase of cases) {
       const doc = sourceFor([
         "nui 1",
-        "group G {",
+        "namespace G {",
         "  line Large = segment(start: (0, 0), end: (650, 500))",
         "}",
         "layout L {",
@@ -1652,7 +1652,7 @@ describe("SAY-64 output core", () => {
   it("emits unique matching labels, resolved centers, and rotated shrink-to-fit guides", () => {
     const doc = sourceFor([
       "nui 1",
-      "group G {",
+      "namespace G {",
       "  line Large = segment(start: (0, 0), end: (2500, 2500))",
       "}",
       "layout L {",
@@ -1734,7 +1734,7 @@ describe("SAY-64 output core", () => {
     const paperHeightMm = 420;
     const doc = sourceFor([
       "nui 1",
-      "group G {",
+      "namespace G {",
       "  line Large = segment(start: (0, 0), end: (2.3, 500))",
       "}",
       "layout L {",
@@ -1839,7 +1839,7 @@ describe("SAY-64 output core", () => {
   it("absorbs rotation-scale rounding at exact boundaries without absorbing real crossings", () => {
     const doc = sourceFor([
       "nui 1",
-      "group G {",
+      "namespace G {",
       "  line Exact = segment(start: (0, 0), end: (190, 277))",
       "}",
       "layout L {",
@@ -1892,7 +1892,7 @@ describe("SAY-64 output core", () => {
   it("uses exact curve and composite-path extrema, not control-point or stroke bounds, for pages", () => {
     const doc = sourceFor([
       "nui 1",
-      "group G {",
+      "namespace G {",
       "  curve Overshoot = bezier(start: (0, 0), end: (10, 0), startAngle: 0, startLength: 200, endAngle: 180, endLength: 200)",
       "  line Composite = polyline(points: [(180, 0), (190, 10)], closed: false)",
       "  arc Quarter = arc(center: (20, 20), radius: 5, start: 0, end: 90, direction: @counterclockwise)",
@@ -1925,7 +1925,7 @@ describe("SAY-64 output core", () => {
   it("counts the final transformed drawables from every selected placement", () => {
     const doc = sourceFor([
       "nui 1",
-      "group G {",
+      "namespace G {",
       "  line L = segment(start: (0, 0), end: (10, 0))",
       "}",
       "layout Sheet {",
@@ -2003,7 +2003,7 @@ describe("SAY-64 output core", () => {
 
     const emptyDoc = sourceFor([
       "nui 1",
-      "group Empty {",
+      "namespace Empty {",
       "}",
       "layout L {",
       "  place Empty(at: (0, 0))",
@@ -2109,7 +2109,7 @@ describe("SAY-64 output core", () => {
   it("#2416 warns for background overflow without adding print pages", () => {
     const source = (paint: string) => [
       "nui 1", "style Back {", `  background: ${paint},`, "}",
-      "group G {",
+      "namespace G {",
       '  text T[Back] = label(text: "P", anchor: (-9, 20), size: 8)',
       "}",
       "layout L {", "  place G(at: (0, 0))", "}",
@@ -2133,7 +2133,7 @@ describe("SAY-64 output core", () => {
     const makeTextPlan = (anchorX: number) => {
       const doc = sourceFor([
         "nui 1",
-        "group G {",
+        "namespace G {",
         `  point A = coordinate(x: ${anchorX}, y: 20)`,
         "  text Label = label(text: \"P\", anchor: A, size: 10)",
         "}",
@@ -2162,7 +2162,7 @@ describe("SAY-64 output core", () => {
       "nui 1",
       "layer selected",
       "layer ignored",
-      "group G {",
+      "namespace G {",
       "  line Good in selected = segment(start: (1, 1), end: (20, 20))",
       "  line OffSheet in ignored = segment(start: (-30, -30), end: (-20, -20))",
       "}",
@@ -2191,7 +2191,7 @@ describe("SAY-64 output core", () => {
   it("emits no joining guides or labels when physical overlap is zero", () => {
     const doc = sourceFor([
       "nui 1",
-      "group G {",
+      "namespace G {",
       "  line Large = segment(start: (0, 0), end: (500, 500))",
       "}",
       "layout L {",
@@ -2225,7 +2225,7 @@ describe("SAY-64 output core", () => {
   it("uses one baseline-anchor text layout for Latin, Japanese, multiline, rotation, and mirroring", () => {
     const doc = sourceFor([
       "nui 1",
-      "group G {",
+      "namespace G {",
       "  text Label = label(text: \"AB\\n日本\", anchor: (0, 0), size: 4)",
       "}",
       "layout L {",
@@ -2269,7 +2269,7 @@ it.each([
 ])("#1823 pads nonempty SVG rows only, before authored margin ($suffix)", ({ suffix, rawMinY, protectedMinY }) => {
   const doc = sourceFor([
     "nui 1",
-    "group G {",
+    "namespace G {",
     `  text Broad = label(text: "WWWWWWWWWW${suffix}", anchor: (20, 30), size: 5)`,
     "}",
     "layout L {",
@@ -2301,7 +2301,7 @@ it.each([
 describe("Issue 1766 ordinary-then-mirrored placement plans", () => {
   const numericPlacementDocument = (angle: number) => sourceFor([
     "nui 1",
-    "group Pattern {",
+    "namespace Pattern {",
     "  point Origin = coordinate(x: 2, y: 3)",
     "  line Probe = segment(start: (7, 6), end: (8, 9))",
     "}",
@@ -2669,7 +2669,7 @@ describe("#1796 mirrorCopy paint override boundaries", () => {
       "style Zero {",
       "  width: 0px,",
       "}",
-      "group Placed {",
+      "namespace Placed {",
       "  line Ear [Green] = polyline(points: [(2, 3), (6, 3), (6, 7), (2, 7)], closed: true)",
       "  line Accent [Purple] = polyline(points: [(10, 3), (14, 3), (14, 7), (10, 7)], closed: true)",
       "  line Open [Green] = polyline(points: [(20, 3), (26, 3), (26, 7), (20, 3)], closed: false)",
@@ -2724,7 +2724,7 @@ describe("#1801 shared Style constants in the production output plan", () => {
       "  width: 3px,",
       "}",
       "const Opacity: number = 0.4",
-      "group Placed {",
+      "namespace Placed {",
       "  line Ear [Filled] = polyline(points: [(20, 20), (30, 20), (30, 30), (20, 30)], closed: true)",
       "  line Eye [Ink] = segment(start: (10, 20), end: (15, 20))",
       "}",

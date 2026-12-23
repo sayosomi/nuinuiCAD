@@ -128,7 +128,7 @@ describe("extract source language features", () => {
       expectedIdentity = declarationId(compiled.statements.findIndex(statement =>
         statement.kind === "element" && statement.name === "inner" && statement.extractPart?.declarationIndex === seed));
     } else {
-      const group = compiled.statements.findIndex(statement => statement.kind === "group" && statement.name === "G");
+      const group = compiled.statements.findIndex(statement => statement.kind === "namespace" && statement.name === "G");
       expectedIdentity = declarationId(compiled.statements.findIndex(statement => statement.kind === "element" &&
         statement.name === "Guide" && (name === "Group" ? statement.enclosing?.statementIndex === group : !statement.enclosing)));
     }

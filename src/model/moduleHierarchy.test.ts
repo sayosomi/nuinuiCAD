@@ -20,7 +20,7 @@ describe("moduleHierarchy", () => {
       "  line Public = segment(start: (0, 0), end: (10, 0))",
       "  export { Public: Public }",
       "}",
-      "group Outer {",
+      "namespace Outer {",
       "  instance Call = M()",
       "}"
     ].join("\n"));

@@ -87,7 +87,7 @@ const recipeBody = (destination: string, offset = "dx") => [
   `move [L, R](from: L#start${destination}, angleDeg: 90)`,
   "reverse L()"
 ];
-const groupBody = (rows: string[]) => ["group Shell {", ...rows.map(row => `  ${row}`), "}"].join("\n");
+const groupBody = (rows: string[]) => ["namespace Shell {", ...rows.map(row => `  ${row}`), "}"].join("\n");
 const moduleBody = (destination: string) =>
   ["export module Part(dx: number) {", ...groupBody(recipeBody(destination)).split("\n").map(row => `  ${row}`), "}"].join("\n");
 const instances = ["instance Left = Part(dx: 0)", "instance Right = Part(dx: 100)"];

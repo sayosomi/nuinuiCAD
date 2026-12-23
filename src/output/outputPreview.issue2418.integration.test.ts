@@ -31,7 +31,7 @@ it("#2418 renders matching label and fill colors in Output Preview after a suppl
       "nui 1",
       'const First: string = "#6F2F00"',
       'const Second: string = "#D0FBB2"',
-      "group Figure {",
+      "namespace Figure {",
       "  point Origin = coordinate(x: 0, y: 0)",
       "  style Hair {", `    fill: ${name},`, "    width: 0px,", "  }",
       "  line Patch[Hair] = polyline(points: [(0, 0), (20, 0), (20, 20)], closed: true)",

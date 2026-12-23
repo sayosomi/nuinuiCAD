@@ -279,7 +279,7 @@ describe("canonical measurement source slots", () => {
       const declaration = `const Measure: number = ${expression}`;
       const source = ["nui 1", "module Shape() {",
         "point A=coordinate(x:0,y:0)", "point B=coordinate(x:10,y:0)",
-        "group G {", "line Rail=segment(start:A,end:B)", "}",
+        "namespace G {", "line Rail=segment(start:A,end:B)", "}",
         ...(form === "direct" ? [`export { ${declaration} }`] :
           [declaration, ...(form === "alias" ? ["export { Measure }"] : [])]), "}"].join("\n");
       const parsed = parseDslSnapshot({ normalizedSource: source, sourceRevision: 24 }, true);

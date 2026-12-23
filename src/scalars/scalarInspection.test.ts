@@ -517,7 +517,7 @@ it.each([false, true])("#2148 observes the selected typed coordinate after its r
     "nui 1",
     "const n: number = 2",
     ...(ordered ? ["for i in range(min: 0, max: 0, step: 1) carry total: number = 0 {", "  next total = total + 1", "}"] : []),
-    "group G {",
+    "namespace G {",
     "  point P = coordinate(x: n + 3, y: n * 4)",
     "  point Q = coordinate(x: n + 3, y: n * 4)",
     "}"
