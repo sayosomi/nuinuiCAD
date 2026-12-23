@@ -301,7 +301,7 @@ const graphSemanticSnapshotFor = async (
 /** These command-lifecycle tests mock the bridge, not the real graph
  * authority. A migrated construction must not fall back to a bridge when the
  * Host graph is absent. Real registered Host/Rust tests prove prewrite. */
-const useStaticGraphCommandFixture=async(editor:TestEditor,session:ReturnType<typeof createLanguageAnalysisSession>)=>{
+const createStaticGraphCommandFixture=async(editor:TestEditor,session:ReturnType<typeof createLanguageAnalysisSession>)=>{
   const snapshots=new Map<number,Awaited<ReturnType<typeof graphSemanticSnapshotFor>>>();
   const snapshotFor=async()=>{
     let snapshot=snapshots.get(editor.document.version);
@@ -379,14 +379,16 @@ describe("registerVscodeReferencePickFeature", () => {
     mocks.activeTextEditor = editor;
     mocks.showTextDocument.mockResolvedValue(editor);
     const languageSession = createLanguageAnalysisSession(text);
+    const authority=await createStaticGraphCommandFixture(editor,languageSession);
     const { panel } = createPanel();
     const bridge = createBridge();
     mocks.bridgeFactory.mockReturnValue(bridge);
     const feature = registerVscodeReferencePickFeature({
-      languageAnalysisSessionFor: () => languageSession,
-      ensureCanvas: () => ({ document: editor.document, panel, isAuthoritativeReady: () => true })
+      languageAnalysisSessionFor: () => languageSession, rustTransport:authority.rustTransport,
+      ensureCanvas: () => ({ document: editor.document, panel, isAuthoritativeReady: () => true,verifyPreparedGraph:authority.verifyPreparedGraph })
     });
     await mocks.commands.get(VSCODE_REFERENCE_PICK_COMMAND_ID)?.();
+    await vi.waitFor(()=>expect(bridge.start).toHaveBeenCalledTimes(1));
     expect(mocks.bridgeFactory).toHaveBeenCalledWith(expect.objectContaining({
       initialDraftReferences: [{ base: "A" }],
       expectedTargetProof: expect.objectContaining({ oldText: "[A, ]" })
@@ -408,7 +410,7 @@ group Outer {
     mocks.activeTextEditor = editor;
     mocks.showTextDocument.mockResolvedValue(editor);
     const languageSession = createLanguageAnalysisSession(text);
-    const authority=await useStaticGraphCommandFixture(editor,languageSession);
+    const authority=await createStaticGraphCommandFixture(editor,languageSession);
     const { panel } = createPanel();
     const bridge = createBridge();
     mocks.bridgeFactory.mockReturnValue(bridge);
@@ -441,15 +443,17 @@ group Outer {
       mocks.activeTextEditor = editor;
       mocks.showTextDocument.mockResolvedValue(editor);
       const languageSession = createLanguageAnalysisSession(text);
+      mocks.multiDocumentHost=null;
+      const authority=header===completed||header.endsWith(", ]")?await createStaticGraphCommandFixture(editor,languageSession):undefined;
       const { panel } = createPanel();
       const bridge = createBridge();
       mocks.bridgeFactory.mockReturnValue(bridge);
       const feature = registerVscodeReferencePickFeature({
-        languageAnalysisSessionFor: () => languageSession,
-        ensureCanvas: () => ({ document: editor.document, panel, isAuthoritativeReady: () => true })
+        languageAnalysisSessionFor: () => languageSession,...(authority?{rustTransport:authority.rustTransport}:{}),
+        ensureCanvas: () => ({ document: editor.document, panel, isAuthoritativeReady: () => true,...(authority?{verifyPreparedGraph:authority.verifyPreparedGraph}:{}) })
       });
       await mocks.commands.get(VSCODE_REFERENCE_PICK_COMMAND_ID)?.();
-      expect(bridge.start, `${operation} ${header}`).toHaveBeenCalledTimes(1);
+      await vi.waitFor(()=>expect(bridge.start, `${operation} ${header}`).toHaveBeenCalledTimes(1));
       expect(mocks.bridgeFactory).toHaveBeenCalledWith(expect.objectContaining({
         expectedTargetProof: expect.objectContaining({ syntax: "transformationTarget", oldText: header.trimEnd() })
       }));
@@ -1411,7 +1415,7 @@ group Outer {
     mocks.activeTextEditor = editor;
     mocks.showTextDocument.mockResolvedValue(editor);
     const languageSession = createLanguageAnalysisSession(ambiguousSource);
-    const authority=await useStaticGraphCommandFixture(editor,languageSession);
+    const authority=await createStaticGraphCommandFixture(editor,languageSession);
     const { panel } = createPanel();
     const bridge = createBridge();
     mocks.bridgeFactory.mockReturnValue(bridge);
@@ -1626,7 +1630,7 @@ group Outer {
     mocks.activeTextEditor = editor;
     mocks.showTextDocument.mockResolvedValue(editor);
     const languageSession = createLanguageAnalysisSession(duplicateSource);
-    const authority=await useStaticGraphCommandFixture(editor,languageSession);
+    const authority=await createStaticGraphCommandFixture(editor,languageSession);
     const { panel } = createPanel();
     const bridge = createBridge();
     mocks.bridgeFactory.mockReturnValue(bridge);
@@ -1714,7 +1718,7 @@ group Outer {
     mocks.activeTextEditor = editor;
     mocks.showTextDocument.mockResolvedValue(editor);
     const languageSession = createLanguageAnalysisSession(numericSource, { stagedRootScalarReferenceRoles: true });
-    const authority=await useStaticGraphCommandFixture(editor,languageSession);
+    const authority=await createStaticGraphCommandFixture(editor,languageSession);
     const { panel } = createPanel();
     const bridge = createBridge();
     mocks.bridgeFactory.mockReturnValue(bridge);
@@ -1868,7 +1872,7 @@ group Outer {
     mocks.activeTextEditor = editor;
     mocks.showTextDocument.mockResolvedValue(editor);
     const languageSession = createLanguageAnalysisSession(source);
-    const authority=await useStaticGraphCommandFixture(editor,languageSession);
+    const authority=await createStaticGraphCommandFixture(editor,languageSession);
     const { panel, webviewListeners } = createPanel();
     let ready = false;
     const ensureCanvas = vi.fn(async () => ({
@@ -1923,7 +1927,7 @@ group Outer {
     mocks.activeTextEditor = editor;
     mocks.showTextDocument.mockResolvedValue(editor);
     const languageSession = createLanguageAnalysisSession(source);
-    const authority=await useStaticGraphCommandFixture(editor,languageSession);
+    const authority=await createStaticGraphCommandFixture(editor,languageSession);
     const { panel, webviewListeners } = createPanel();
     const bridge = createBridge();
     bridge.handleResult.mockResolvedValue("canceled");
@@ -1994,7 +1998,7 @@ group Outer {
     mocks.activeTextEditor = editor;
     mocks.showTextDocument.mockResolvedValue(editor);
     const languageSession = createLanguageAnalysisSession(initialSource);
-    const authority=await useStaticGraphCommandFixture(editor,languageSession);
+    const authority=await createStaticGraphCommandFixture(editor,languageSession);
     const { panel, webviewListeners } = createPanel();
     const bridge = createBridge();
     bridge.handleResult.mockResolvedValue("rejected");
@@ -2061,7 +2065,7 @@ group Outer {
     mocks.activeTextEditor = editor;
     mocks.showTextDocument.mockResolvedValue(editor);
     const languageSession = createLanguageAnalysisSession(source);
-    const authority=await useStaticGraphCommandFixture(editor,languageSession);
+    const authority=await createStaticGraphCommandFixture(editor,languageSession);
     const { panel, webviewListeners } = createPanel();
     const bridge = createBridge();
     mocks.bridgeFactory.mockReturnValue(bridge);
@@ -2116,8 +2120,8 @@ group Outer {
       .mockResolvedValueOnce("applied");
     const targetSource = { normalizedSource: source, sourceRevision: languageSession.getSourceRevision() };
     const imported = source.includes('import "./library.nui"');
-    const staticGraph=!imported&&(source.includes("offset(")||source.includes("end: Outer::Other"));
-    const authority=staticGraph||imported?await useStaticGraphCommandFixture(editor,languageSession):undefined;
+    const staticGraph=!imported&&(source.includes("offset(")||source.includes("end: Outer::Other")||source.includes("reverse A")||source.includes("move [A, ]"));
+    const authority=staticGraph||imported?await createStaticGraphCommandFixture(editor,languageSession):undefined;
     const graphSnapshots = new Map<number, Awaited<ReturnType<typeof graphSemanticSnapshotFor>>>();
     if (imported) {
       graphSnapshots.set(editor.document.version, await graphSemanticSnapshotFor(editor, languageSession));

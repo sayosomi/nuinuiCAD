@@ -1,3 +1,4 @@
+import { moduleQualifiedOwnerFor } from "./moduleTransformationOwner";
 import { parseDslSourceReference, parseDslAuthoredTransformationTarget } from "./dslReferenceTokens";
 import { resolveSourceLexicalPath } from "./sourceLexicalNamespaceIndex";
 import type { CompiledDslDocument } from "./dslDocument";
@@ -142,11 +143,20 @@ const completedStageRecipeSourceForAnchor=(compiled:CompiledDslDocument,anchor:R
     const endpoint=recipe.construction==="extend"||recipe.construction==="edge";
     if(!headers.every((header,index)=>{
       const selector=recipe.targets[index]!,plain=parseDslSourceReference(header.source);
-      const parsed=endpoint?parseDslAuthoredTransformationTarget(header.source):
-        plain.kind==="valid"&&!plain.reference.postfix?.length?plain.reference:null;
-      return !!parsed&&parsed.occurrenceIndex===null&&!parsed.postfix?.some(part=>part.kind!=="geometry")&&
-        selector.source===header.source&&parsed.property===(selector.endpointKey??null)&&
-        endpoint===Boolean(selector.endpointKey)&&stageGeometryIdForPath(compiled,anchor.statementIndex,parsed.path,"path",occurrence,true)===selector.ownerId;
+      const parsed=parseDslAuthoredTransformationTarget(header.source)??(plain.kind==="valid"?plain.reference:null);
+      if(!parsed||parsed.occurrenceIndex!==null||parsed.postfix?.some(part=>part.kind==="index"||part.optional)||
+        selector.source!==header.source||parsed.property!==(selector.endpointKey??null)||endpoint!==Boolean(selector.endpointKey))return false;
+      const local=parsed.postfix?.some(part=>part.kind==="member")?null:
+        stageGeometryIdForPath(compiled,anchor.statementIndex,parsed.path,"path",occurrence,true);
+      if(local!==null)return local===selector.ownerId;
+      // Published root headers use the very same compiler export owner
+      // resolver; an exact runtime materialization/plan is still required.
+      if(occurrence.definitionId||!compiled.moduleSemanticAnalysis||!compiled.moduleMaterialization)return false;
+      const publicOwner=moduleQualifiedOwnerFor({target:parsed,statementIndex:anchor.statementIndex,
+        sourceNamespace:compiled.sourceLexicalNamespace,moduleSemanticAnalysis:compiled.moduleSemanticAnalysis,
+        materialization:compiled.moduleMaterialization,moduleRuntimeContext:compiled.moduleRuntimeContext,runtime:true});
+      return !!publicOwner&&publicOwner.id===selector.ownerId&&
+        !!compiled.document?.elements.some(element=>element.id===publicOwner.id);
     }))return null;
     const planMatches=compiled.typedDependencyGraph?.transformationPlans.filter(plan=>plan.recipeId===recipe.id);
     const plan=planMatches?.length===1?planMatches[0]:undefined;

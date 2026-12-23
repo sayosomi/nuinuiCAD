@@ -1,3 +1,4 @@
+import { moduleQualifiedOwnerFor } from "./moduleTransformationOwner";
 import { parseScalarExpression } from "../scalars/expressionParser";
 import type { StatementIdentity } from "../document/statementIdentity";
 import { isPreflightOptionalModuleFillConst, isPreflightStyleModuleParameter, projectModuleStylePaints, recordStylePaintFailureMessage, resolveRecordStylePaint, resolveStyleModuleParameter, type DependentStylePaint } from "./dslModuleStyleParameterResolution";
@@ -1268,51 +1269,6 @@ export const collectTransformationPrefixDeclarationsForSource = ({
 const sameStatementPath = (left: readonly string[], right: readonly string[]) =>
   left.length === right.length && left.every((value, index) => value === right[index]);
 
-const moduleQualifiedOwnerFor = ({
-  target,
-  statementIndex,
-  sourceNamespace,
-  moduleSemanticAnalysis,
-  materialization,
-  moduleRuntimeContext,
-  runtime
-}: {
-  target: DslSourceReference;
-  statementIndex: number;
-  sourceNamespace?: SourceLexicalNamespaceIndex;
-  moduleSemanticAnalysis: NonNullable<CompileDslContext["moduleSemanticAnalysis"]>;
-  materialization: ModuleMaterialization;
-  moduleRuntimeContext?: CompileDslContext["moduleRuntimeContext"];
-  runtime: boolean;
-}): ResolvedModuleTransformationOwner | undefined => {
-  if (!sourceNamespace) return undefined;
-  const postfix = target.postfix?.[0];
-  const member = postfix?.kind === "member" ? postfix.name : undefined;
-  const segments = target.path.segments;
-  if (!member && (segments.length < 2 || target.postfix)) return undefined;
-  const instanceLookup = member
-    ? resolveSourceLexicalPath(sourceNamespace, statementIndex, target.path, { authoredRolePath: true })
-    : resolveSourceLexicalPath(sourceNamespace, statementIndex, {
-        absolute: target.path.absolute, segments: segments.slice(0, -1)
-      });
-  if (instanceLookup.kind !== "resolved" || instanceLookup.declaration.kind !== "moduleInstance") return undefined;
-  const instance = moduleSemanticAnalysis.instancesByStatementId.get(instanceLookup.declaration.statementId);
-  if (!instance?.callee) return undefined;
-  const definition = moduleRuntimeContext?.definitionFor(instance.callee.definitionIdentity)
-    ?? moduleSemanticAnalysis.definitionsByStatementId.get(instance.callee.definitionStatementId);
-  const exported = definition?.exports.find((candidate) =>
-    candidate.kind === "geometry" && candidate.name === (member ?? segments.at(-1))
-  );
-  if (!definition || !exported || exported.kind !== "geometry") return undefined;
-  const entry = materialization.executionStatements.find((candidate) =>
-    candidate.origin?.kind === "moduleBody" &&
-    sameStatementPath(candidate.instancePath, [instance.statementId]) &&
-    candidate.sourceStatementIndex === exported.exportedStatementIndex
-  );
-  if (!entry) return undefined;
-  const id = runtime ? entry.runtimeElementId : entry.sourceStatementId;
-  return id ? { id, instanceStatementIndex: instance.statementIndex } : undefined;
-};
 
 const sourceElementsForTransformationRecipes = ({
   elements,
