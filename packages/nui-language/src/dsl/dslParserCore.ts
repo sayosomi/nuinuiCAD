@@ -1772,7 +1772,15 @@ export const parseDslSnapshot = (snapshot: SourceSnapshot, stagedAuthoredEndpoin
     const parsed = parseLine(authored, logical.range.startLine, logical.range.endLine, opensOnNextLine, project, stagedAuthoredEndpoint, namespaceTransition);
     if (parsed.statement) {
       const statement = decorateStatement(parsed.statement, logical, sourceMap);
-      if (namespaceTransition) reportRetiredActivityGates(statement, logical, sourceMap, diagnostics);
+      if (namespaceTransition) {
+        reportRetiredActivityGates(statement, logical, sourceMap, diagnostics);
+        if (statement.kind === "group") {
+          diagnostics.push({
+            ...diagnostic(statement.line, "group ブロックは廃止されました。名前空間には namespace、図形の集合には group Name = Namespace::* または参照配列を使用してください。", "namespace-group-block-retired", statement.keywordPhysicalSpan ?? undefined),
+            exactSpanOnly: true
+          });
+        }
+      }
       if (statement.kind === "modifierProperty" && !statement.property.hasTrailingComma) {
         let nextIndex = index + 1;
         let nextCode = sourceMap.statements[nextIndex];

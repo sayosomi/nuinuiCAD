@@ -1296,7 +1296,7 @@ export const resolveSourcePublicModuleMemberReceiver = (
   const receiver = resolveSourceLexicalPathSegments(index, statementIndex, receiverPath, { authoredRolePath: true });
   if (receiver.lookup.kind !== "resolved" || receiver.lookup.declaration.kind !== "moduleInstance" ||
       receiver.segments.length !== receiverPath.segments.length ||
-      receiver.segments.slice(0, -1).some(segment => segment.kind !== "group")) return null;
+      receiver.segments.slice(0, -1).some(segment => segment.kind !== "group" && !(index.namespaceTransition && segment.kind === "namespace"))) return null;
   const receiverDecl = receiver.lookup.declaration;
   const moduleScope = (scopeId: ScopeId | undefined) => scopeId &&
     [...scopeChain(index.scopeIndex, scopeId)].find(scope => index.scopeIndex.scopes.get(scope)?.kind === "module");
@@ -1350,7 +1350,7 @@ export const sourcePublicLayerSelectionIdentity = (
   instancePath: readonly string[], documentId: string | undefined, layerStatementId: string
 ): string => "public-layer:" + JSON.stringify([instancePath, documentId ?? null, layerStatementId]);
 
-/** A public selector uses ordinary Group traversal for its receiver and the
+/** A public selector uses ordinary lexical traversal for its receiver and the
  * same exact source export table as the defining Module's language queries. */
 export const resolveSourcePublicLayer = (
   index: SourceLexicalNamespaceIndex,
@@ -1360,22 +1360,12 @@ export const resolveSourcePublicLayer = (
   analysis: ModuleSemanticAnalysis,
   runtime?: ModuleRuntimeContext
 ) => {
-  const receiver = resolveSourceLexicalPathSegments(index, statementIndex, receiverPath, { authoredRolePath: true });
-  if (receiver.lookup.kind !== "resolved" || receiver.lookup.declaration.kind !== "moduleInstance" ||
-      receiver.segments.length !== receiverPath.segments.length ||
-      receiver.segments.slice(0, -1).some(segment => segment.kind !== "group")) return null;
-  const receiverDecl = receiver.lookup.declaration;
-  const instance = analysis.instancesByStatementId.get(receiverDecl.statementId);
-  if (!instance?.callee || instance.statementIndex !== receiverDecl.statementIndex) return null;
-  const definition = runtime
-    ? runtime.definitionFor(instance.callee.definitionIdentity)
-    : analysis.definitionsByStatementId.get(instance.callee.definitionStatementId);
-  if (!definition) return null;
-  const slot = definition.sourceExportEntries?.find(entry => entry.name === memberName && entry.layerKeywordSpan !== undefined);
-  if (!slot) return null;
-  const documentId = runtime ? definition.identity?.documentId : undefined;
-  const owner = runtime && documentId ? runtime.documentFor(documentId) : undefined;
-  if (runtime && (!runtime.valid || !owner || !documentId)) return null;
+  const scope = resolveSourcePublicModuleMemberReceiver(index, statementIndex, receiverPath, analysis, runtime);
+  if (!scope) return null;
+  const { receiver, instance, definition, documentId, owner } = scope;
+  const slots = definition.sourceExportEntries?.filter(entry => entry.name === memberName && entry.layerKeywordSpan !== undefined) ?? [];
+  if (slots.length !== 1) return null;
+  const slot = slots[0]!;
   const definingNamespace = owner?.sourceLexicalNamespace ?? index;
   const layerScope = definingNamespace.scopeIndex.scopeOfStatement.get(slot.targetStatementIndex);
   const layerName = slot.targetSegments.at(-1)?.name;

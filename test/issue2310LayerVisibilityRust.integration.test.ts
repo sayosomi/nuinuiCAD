@@ -3,6 +3,7 @@ import { mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { isAbsolute, join } from "node:path";
 import { expect, inject, it } from "vitest";
+import { compileFreshCanonicalText } from "@nuinuicad/nui-language/document";
 import { evaluateElementsReferencePayload } from "../src/geometry/evaluationEngine";
 import { evaluationPayloadToResult, type EvaluationPayload } from "../src/geometry/evaluationPayload";
 import { canvasPresentationEligibleElementIds } from "../src/geometry/canvasDrawingBounds";
@@ -130,13 +131,25 @@ it.each([["#2310", false], ["#2403", true]] as const)(
   }
 }, 140_000);
 
-it("#2310 official Layer-visibility example compiles with the documented public override", () => {
-  const example = fixtureFromSource(readFileSync("examples/layer-visibility.nui", "utf8"), true);
-  expect(example.compiled?.doc.diagnostics).toEqual([]);
-  expect(example.compiled?.doc.document?.sourcePublicLayerVisibilityConfigurations).toEqual([
-    expect.objectContaining({ reference: "A.VisibleInk" })
-  ]);
-  expect(example.compiled?.doc.document?.sourceLayerBindingControls?.map(control => control.name)).toEqual(["showGuide"]);
+it("official Layer example uses Canvas-only visibility, including a public Layer", () => {
+  const example=compileFreshCanonicalText(readFileSync("examples/layer-visibility.nui","utf8"),true,true);
+  expect(example.status).not.toBe("fatal");
+  if(example.status==="fatal")throw Error("invalid Layer example");
+  const compiled=example.doc;
+  expect(compiled.diagnostics).toEqual([]);
+  expect(compiled.document.sourcePublicLayerVisibilityConfigurations).toBeUndefined();
+  expect(compiled.document.sourceLayerBindingControls).toBeUndefined();
+  const {elements,evaluationLimitIndex}=compiled.document;
+  const evaluation=evaluationPayloadToResult(evaluateElementsReferencePayload(elements,optionsFor({elements,evaluationLimitIndex,compiled:example})));
+  const options={compiledDocument:compiled,moduleMaterialization:compiled.moduleMaterialization,elements,evaluation,sourceVisibility:true};
+  const initial=projectCanvasLayerPresentation(options);
+  const line=elements.find(e=>e.name==="GuideLine")!;
+  const guide=initial.layers.find(row=>row.id===initial.layerIdByElementId.get(line.id))!;
+  expect(guide).toMatchObject({name:"Guide",viewVisible:true});
+  const next=projectCanvasLayerPresentation({...options,viewOverrides:new Map([[guide.id,{rowId:guide.id,sourceVisible:true,visible:false}]])});
+  expect(next.hiddenLayerIds.has(guide.id)).toBe(true);
+  expect(canvasLayerVisibleElementIds(new Set(evaluation.computedGeometry.keys()),next).has(line.id)).toBe(false);
+  expect(evaluation.computedGeometry.has(line.id)).toBe(true);
 });
 
 it.each(["enabled","visible"] as const)("#2969 removing direct %s changes actual SVG and PDF geometry", gate => {

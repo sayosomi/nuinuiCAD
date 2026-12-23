@@ -17,8 +17,8 @@ line Axis = segment(
   end: AxisTop,
 )
 
-group Pattern {
-  group HalfPattern {
+namespace Pattern {
+  namespace HalfPattern {
     line Base = segment(
       start: A,
       end: B,
@@ -28,12 +28,14 @@ group Pattern {
   line Mirrored = mirrorCopy(
     axis1: AxisBottom,
     axis2: AxisTop,
-    baseLines: [HalfPattern],
+    baseLines: [HalfPattern::Base],
   )
 }
 
+group PatternGeometry = Pattern::*
+
 layout Preview {
-  place Pattern(at: (0, 0))
+  place PatternGeometry(at: (0, 0))
 }
 
 svg PreviewSvg(layout: Preview, layers: [default], margin: 5)

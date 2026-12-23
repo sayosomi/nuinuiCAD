@@ -28,7 +28,9 @@ describe("internal ordered geometry selection",()=>{
     expect(resolveSourceLexicalPath(namespace,row.statementIndex,{absolute:false,segments:["S","P"]}).kind).toBe("invalidTraversal");
     expect(plan("S").members.map(m=>parsed.statements[m.atom.statementIndex]?.name)).toEqual(["P"]);
     const legacy="nui 1\ngroup G (visible: 1 == 1) {\npoint P = coordinate(x:1,y:2)\n}";
-    expect(parse(legacy,true).parsed.diagnostics).toMatchObject([{code:"retired-activity-group-visible",severity:"error"}]);
+    expect(parse(legacy,true).parsed.diagnostics).toMatchObject([{code:"retired-activity-group-visible",severity:"error"},{code:"namespace-group-block-retired",severity:"error"}]);
+    const block="nui 1\ngroup G {\npoint P=coordinate(x:1,y:2)\n}";
+    expect(parse(block,true).parsed.diagnostics).toMatchObject([{code:"namespace-group-block-retired",severity:"error",line:2,physicalSpan:{segments:[{from:6,to:11}]}}]);
     expect(parse(legacy).parsed.diagnostics).toEqual([]);
   });
   it.each([1,2,3,4,5])("enumerates wildcard authoring members at depth %i, including anonymous draws and instance heads",depth=>{

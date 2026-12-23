@@ -26,7 +26,7 @@ describe("internal activity gate transition", () => {
     expect(parse(source).diagnostics).toEqual([]);
     const key = body.includes("visible:") ? "visible" : "enabled";
     const from = source.indexOf(key + (owner === "moduleInstance" ? ":false" : ":"));
-    expect(parse(source, true).diagnostics).toMatchObject([{
+    expect(parse(source, true).diagnostics.filter(d=>d.code!=="namespace-group-block-retired")).toMatchObject([{
       severity: "error", code: "retired-activity-" + owner + "-" + key, sourceRevision: 17,
       line: source.slice(0, from).split("\n").length, column: from - source.lastIndexOf("\n", from),
       physicalSpan: { sourceRevision: 17, segments: [{ from, to: from + key.length }] }
