@@ -669,3 +669,38 @@ it("#2388 leaves a first unowned diagnostic generic even when a later missing bi
   expect(verifyGeometryConstConversionSemantics(source,competing,text.indexOf("A ="),"to-const"))
     .toEqual({status:"rejected",reason:"semantic-proof-failed"});
 });
+
+
+describe("namespace cutover Geometry/Const membership proof", () => {
+  const text = [
+    "nui 1", "namespace N {",
+    "  point A = coordinate(x: 3, y: 4)",
+    "  point B = coordinate(x: 9, y: 7)", "}",
+    "point C = coordinate(x: 11, y: 12)",
+    "group Inner = N::*", "group Both = [C, Inner, C]"
+  ].join("\n");
+  it("admits only the converted drawable's wildcard membership in composed selections, both directions", () => {
+    const { source, compiled } = compile(text, 1);
+    const first = verifyGeometryConstConversionSemantics(source, compiled, text.indexOf("A ="), "to-const");
+    if (first.status !== "candidate") throw new Error(first.reason);
+    const members = (doc: typeof first.change.candidate, name: string) => {
+      const declaration = doc.sourceLexicalNamespace!.allDeclarations.find(d => d.kind === "geometrySet" && d.name === name)!;
+      return doc.sourceLexicalNamespace!.geometrySetPlans!.get(declaration.statementId)!.members.map(row => doc.statements[row.atom.statementIndex]!.name);
+    };
+    expect(members(first.change.before, "Both")).toEqual(["C", "A", "B"]);
+    expect(members(first.change.candidate, "Both")).toEqual(["C", "B"]);
+    const reversed = verifyGeometryConstConversionSemantics(
+      { normalizedSource: first.change.proposedSource, sourceRevision: 2 }, first.change.candidate,
+      first.change.proposedSource.indexOf("A: point"), "to-drawable"
+    );
+    if (reversed.status !== "candidate") throw new Error(reversed.reason);
+    expect(reversed.change.proposedSource).toBe(text);
+    expect(members(reversed.change.candidate, "Both")).toEqual(["C", "A", "B"]);
+  });
+  it("refuses an explicitly named member, even if an earlier wildcard deduplicates it", () => {
+    const explicit = text.replace("group Both = [C, Inner, C]", "group Both = [C, Inner, N::A]");
+    const { source, compiled } = compile(explicit, 1);
+    expect(compiled.diagnostics.filter(d => d.severity === "error")).toEqual([]);
+    expect(verifyGeometryConstConversionSemantics(source, compiled, explicit.indexOf("A ="), "to-const").status).toBe("rejected");
+  });
+});
