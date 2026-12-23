@@ -205,7 +205,8 @@ export const setupNative = async <R>(raw: string, key: string | number, value: s
       // one-second polling deadline unrelated to the registered test budget.
       const runAndWaitForPickStart = async () => {
         type Start = Extract<ExtensionToVscodeMessage, { type: "referencePickStartRequest" }>;
-        const originalPost = canvas.webview.postMessage.getMockImplementation();
+        const originalPost = canvas.webview.postMessage.getMockImplementation() as
+          ((message: ExtensionToVscodeMessage) => Promise<boolean> | boolean) | undefined;
         const originalError = mocks.showErrorMessage.getMockImplementation();
         let publish!: (request: Start) => void;
         let refuse!: (error: Error) => void;
