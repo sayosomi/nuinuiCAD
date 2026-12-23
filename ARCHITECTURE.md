@@ -257,6 +257,21 @@ equal names or coordinates. The temporary public Group-only depth guards in
 legacy operation lanes remain separately inventoried for the coordinated
 cutover; they are not constraints on the new canonical namespace.
 
+The internal activity-gate transition rejects retired authored `enabled`
+and `visible` options before materialization. Diagnostics are owned by the
+authored AST attribute; inheritance and generated parts do not emit duplicates.
+The saved import graph retains an invalid transition artifact for exact
+diagnostic location but neither traverses it nor creates a usable public
+binding through a failed edge. Ordinary user-defined variables, members,
+Module arguments, and if/for controls keep their own binding rules. Authoring
+projections omit retired option offers and source Layer visibility writes;
+canonical model edits and high-level Source reconstructions compile their
+candidate with the same interpretation before adoption. A gate's removal
+can be non-equivalent, so neither the parser nor an editor performs
+automatic deletion. The public legacy behavior remains until cutover,
+and runtime evaluation/visibility facts and Canvas view state are not
+themselves retired DSL attributes.
+
 The internal transition also defines source-only ordered drawable sets.
 `dsl/geometrySetSelection.ts` builds membership from canonical declaration and
 namespace identities, preserving author order and detecting cycles before

@@ -671,6 +671,11 @@ const buildImportGraph = async <Metadata>(
 
         const targetArtifact = artifactForSaved(targetSnapshot);
         if (!targetArtifact.syntaxValid) {
+          // Under the internal transition, retain the exact invalid saved
+          // source artifact for located migration diagnostics. visit() does
+          // not traverse this invalid dependency; the failed edge and
+          // invalid node cannot contribute imports, binding or evaluation.
+          if (input.namespaceTransition) await visit(targetArtifact, nextStackDocumentIds, [...stackEdges, edge]);
           edge.status = "failed";
           edge.failureReason = "invalid-source";
           diagnostics.push({

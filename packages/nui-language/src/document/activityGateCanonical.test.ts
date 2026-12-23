@@ -1,3 +1,8 @@
+import { planExtractModule } from "./extractModulePlanner";
+
+import { planInlineModule } from "./inlineModulePlanner";
+import { applyLineSplices } from "./textPatch";
+
 import { describe, expect, it } from "vitest";
 import {
   commitModelBridge, compileCanonicalText, compileFormalOutputFor,
@@ -56,4 +61,36 @@ describe("canonical activity transition", () => {
     expect(formal.namespaceTransition).toBe(true);
     expect(formal.document?.elements.map(e => e.name)).toEqual(["P"]);
   });
+});
+
+it("source refactor candidates retain the same parser gate and never synthesize a retired attribute",()=>{
+  const source=["nui 1","namespace Separate {","point Other=coordinate(x:8,y:9)","}","module M() {",
+    "point P=coordinate(x:1,y:2)","}","instance I=M()"].join("\n");
+  const before=compileFreshCanonicalText(source,true,true).doc;
+  expect(before.diagnostics).toEqual([]);
+  const snapshot={source:{normalizedSource:source,sourceRevision:before.spans.sourceMap.sourceRevision},compiled:before};
+  const id=(name:string)=>before.statementMap?.statementIdByStatementIndex?.get(before.statements.findIndex(statement=>statement.name===name));
+  const result=planInlineModule({...snapshot,targets:[{documentKey:null,statementId:id("I")!}],policy:{includeHiddenInstances:false,includeDisabledInstances:false}});
+  expect(result.status).toBe("planned");
+  if(result.status==="planned"){
+    const next=applyLineSplices(source,result.splices);
+    expect(next).not.toMatch(/\b(?:enabled|visible)\s*:/);
+    expect(compileFreshCanonicalText(next,true,true).status).toBe("valid");
+  }
+});
+
+it("Extract validates generated source in the existing namespace interpretation",()=>{
+  const source=["nui 1","namespace Separate {","point Other=coordinate(x:8,y:9)","}",
+    "const width:number=10","const height:number=20","const inside:number=height+width","const after:number=inside*2"].join("\n");
+  const before=compileFreshCanonicalText(source,true,true).doc;
+  expect(before.diagnostics).toEqual([]);
+  const snapshot={source:{normalizedSource:source,sourceRevision:before.spans.sourceMap.sourceRevision},compiled:before};
+  const id=before.statementMap?.statementIdByStatementIndex?.get(before.statements.findIndex(statement=>statement.name==="inside"));
+  const result=planExtractModule({...snapshot,statementIds:[id!],moduleName:"Extracted",instanceName:"Part"});
+  expect(result.status).toBe("planned");
+  if(result.status==="planned"){
+    const next=applyLineSplices(source,result.splices);
+    expect(next).not.toMatch(/\b(?:enabled|visible)\s*:/);
+    expect(compileFreshCanonicalText(next,true,true).status).toBe("valid");
+  }
 });

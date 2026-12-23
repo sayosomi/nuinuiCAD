@@ -37,3 +37,25 @@ existing constraints rather than making a second evaluator or scheduler.
 The gate-removal implementation still requires the parent contract's
 individual re-audit at the integrated baseline; this file is temporary
 cutover evidence, not a public-language change.
+
+## Internal transition, after the namespace Source migration
+
+The canonical parser reports the exact old key once on its authored owner.
+The internal mode rejects physical source gates before executable or formal
+materialization, including saved dependencies. Invalid saved transition
+artifacts retain provenance for diagnostics, without traversing or resolving
+their failed imports or granting execution. Completion/signature, Step Value,
+Layer Source writes, and canonical model/Source reconstruction all consume
+the same internal interpretation; valid ordinary controls and same-named
+user values remain valid.
+
+Registered Host tests exercise root and saved-graph physical diagnostic spans,
+failed formal projection and no native edit/fallback when stepping a retired
+value, saved dependency diagnostics on the exact saved source, ordinary
+Module argument signature, and actual Rust evaluation of an authored if
+with an unrelated namespace. Recovery requires an actual user edit. The
+old public comparison fixtures remain in place and retain their different
+evaluation/visibility/output effects; no migration equivalence is inferred.
+Canvas-only layer display state is separate; its final UI ownership and
+actual old gate representation removal remain part of the coordinated
+later stages.
