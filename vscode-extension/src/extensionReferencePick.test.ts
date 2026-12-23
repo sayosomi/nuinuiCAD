@@ -313,7 +313,7 @@ describe("#2570 S2a registered transformCopy slot command (contract fixture)", (
     ["root", "point Rail = coordinate(x: <?>#y, y: 21)", "<?>",
       [["unexpected-token", 0, "Unexpected token.", 64, 65]]],
     ["example", "namespace A1 {\nnamespace A2 {\nnamespace A3 {\nline Rail = segment(start: <?>, end: B)\n}\n}\n}", "<?>",
-      [["unassigned-geometry-reference", 0, "Choose a geometry reference for argument 'start'.", 106, 109]]]
+      [["unassigned-geometry-reference", 1, "The geometry reference is a placeholder. Pick in Canvas or enter a reference.", 118, 121]]]
   ] as const)("#2698 ordinary invalid control %s %s", async (owner, line, token, expected) => {
     const source = ["nui 1", ...(owner === "example" ? ["example {"] : []), "point B = coordinate(x:1,y:2)",
       line, ...(owner === "example" ? ["}"] : []), ""].join("\n");
@@ -362,7 +362,7 @@ describe("#2570 S2a registered transformCopy slot command (contract fixture)", (
     });
   const fileEndLibrary = "nui 1\nexport module Other() {\n point ExternalPoint = coordinate(x:90,y:91)\n export { ExternalPoint }\n}\n";
 
-  it.each([0, 1, 2])("#2698 file-side segment.end with saved Module at depth %s", async depth => {
+  it.each([0, 1, 2, 3, 5])("#2698 file-side segment.end with saved Module at depth %s", async depth => {
     if (depth === 1) mocks.displayLanguage = "ja";
     const source = ["nui 1", 'import "./lib.nui" as lib', "instance External = lib::Other()",
       ...Array.from({ length: depth }, (_, i) => `namespace G${i} {`),
@@ -715,7 +715,7 @@ describe("#2570 S2a registered transformCopy slot command (contract fixture)", (
       ...(mode === "different-scope" ? [] : [`point A = coordinate(x:${mode === "coordinate-expression" ? "1+0" : "1"},y:2)`]),
       "point B = coordinate(x:6,y:2)", `line Rail = segment(start: ${fixed}, end: ${marker})`,
       ...Array.from({ length: groupDepth }, () => "}"), ...(example ? ["}"] : []), ""].join("\n");
-    await setupNative(source, source.indexOf(marker), marker, async ({ doc, proof, patches }) => {
+    await setupNative(source, source.indexOf(marker), marker, async ({ doc, proof, patches,run,replies,emit,pickListenerCount,waitForPickRetirement,rust,currentCompleted,undo }) => {
       const native = doc as unknown as vscode.TextDocument;
       const collection = mocks.diagnosticCollections.find(item => item.name === "nuinuiCAD")!;
       const rows = await vi.waitFor(() => {
@@ -723,6 +723,19 @@ describe("#2570 S2a registered transformCopy slot command (contract fixture)", (
         if (!found?.length) throw Error("No diagnostic rows");
         return found;
       });
+      if(mode==="nested-example"||mode==="depth-three"){
+        expect(rows).toContainEqual(expect.objectContaining({code:"unassigned-geometry-reference",severity:vscode.DiagnosticSeverity.Warning}));
+        const idle=pickListenerCount();await run();
+        const request=await vi.waitFor(()=>{const m=replies().findLast(item=>item.type==="referencePickStartRequest");if(m?.graphSnapshot?.result.status!=="started")throw Error("No deep namespace Pick");return m;});
+        const result=request.graphSnapshot!.result;
+        expect(result.candidateReferences).toContainEqual({base:"B"});
+        const retired=waitForPickRetirement(idle);await emit(result);await emit({...result,status:"confirmed",resultKind:"geometry",references:[{base:"B"}]});await retired;
+        expect(patches).toEqual([{...proof,text:"B"}]);
+        const compiled=await currentCompleted(doc.getText());const evaluated=evaluationPayloadToResult(await rust.evaluate(compiled.document.elements,buildEvaluationOptions({compiledDocument:compiled,evaluationLimitIndex:undefined})));
+        expect(evaluated.errors).toEqual([]);
+        expect([...evaluated.computedGeometry.values()].find(g=>g.name==="Rail")).toMatchObject({kind:"line",start:{x:1,y:2},end:{x:6,y:2}});
+        await undo();expect(doc.getText()).toBe(source);return;
+      }
       expect(rows.some(row => row.message.includes("is a placeholder"))).toBe(false);
       const current = rows.find(row => row.code === code);
       expect(current).toBeDefined();
@@ -2108,7 +2121,7 @@ describe("#2570 S2a registered transformCopy slot command (contract fixture)", (
     {op:"mirrorMove",key:"axis2",old:"D",next:"B",x:12,y:0,depEnd:"E",depX:20,depY:0},
     {op:"extend",key:"to",old:"E",next:"B",x:12,y:0,depEnd:"E",depX:20,depY:0}
   ] as const;
-  it.each(["file","group1","group2","example0","example1","example2","module0","module","module2"].flatMap(scope=>
+  it.each(["file","group1","group2","group3","example0","example1","example2","module0","module","module2","module3"].flatMap(scope=>
     completedSavedStageRows.flatMap((row,index)=>["positive",...(index===0&&["file","example2","module2"].includes(scope)?
       ["stale-saved","stale-saved-final","stale-source","cancel","wrong-owner","wrong-kind","forged-final","missing-reader","forged-reader","noop","parity"]:[]),...(index===2&&["file","example2","module2"].includes(scope)?["parity"]:[]),...(index===0&&scope==="module2"?["forged-instance-base"]:[]),
       ...(index===0&&["file","module2"].includes(scope)?["parity-reopen","parity-batch","observer-divergent","observer-equal"]:[]),
@@ -2334,11 +2347,12 @@ describe("#2570 S2a registered transformCopy slot command (contract fixture)", (
       });
     });
 
-  it.each(["hidden call","forged call path","missing changed call reader"] as const)("#2916 shared stage refuses %s",async mode=>{
+  it.each(["failed call","forged call path","missing changed call reader"] as const)("#2916 shared stage refuses %s",async mode=>{
     let raw=savedStageSource("module0","move");
     for(const value of savedStageValues("move"))raw=raw.replace("<?>",value);
     raw=raw.replace("line Dep=segment(start:After,end:E)","line Dep=segment(start:After,end:(20,8))")
-      .replace("instance P=Piece()","instance P=Piece()\ninstance Q"+(mode==="hidden call"?"(visible:false)":"")+"=Piece()");
+      .replace("module Piece() {","module Piece(fail: boolean = false) {\nif(fail) {\npoint Bad=coordinate(x:1/0,y:0)\n}")
+      .replace("instance P=Piece()","instance P=Piece()\ninstance Q=Piece(fail:"+(mode==="failed call"?"true":"false")+")");
     const from=raw.indexOf("from: A",raw.indexOf("move Rail"))+6;
     await setupNative(raw,from,"A",async({doc,currentCompleted,rust,run,replies,emit,patches,pickListenerCount,waitForPickRetirement})=>{
       const c=await currentCompleted(raw),context=c.moduleRuntimeContext!,lang=await import("@nuinuicad/nui-language");
@@ -2351,7 +2365,7 @@ describe("#2570 S2a registered transformCopy slot command (contract fixture)", (
         return;
       }
       const idle=pickListenerCount();await run();
-      if(mode==="hidden call"){
+      if(mode==="failed call"){
         await vi.waitFor(()=>expect(mocks.showErrorMessage).toHaveBeenCalled());
         expect(replies().some(item=>item.type==="referencePickStartRequest"&&item.graphSnapshot?.result.status==="started")).toBe(false);
         expect(patches).toEqual([]);expect(doc.getText()).toBe(raw);return;
@@ -2603,14 +2617,12 @@ describe("#2570 S2a registered transformCopy slot command (contract fixture)", (
     });
   });
 
-  it.each(["extra formal", "two direct calls", "grouped instance", "deep module", "deep file", "two stages", "mixed ordinary"] as const)(
+  it.each(["extra formal", "two direct calls", "grouped instance", "two stages", "mixed ordinary"] as const)(
     "#2626 refuses unproved stage scope %s", async mode => {
       let source = savedStageSource("module", "move");
       if (mode === "extra formal") source = source.replace("example {", "instance Extra=Piece()\nexample {");
       if (mode === "two direct calls") source = source.replace("instance P=Piece()", "instance P=Piece()\ninstance Other=Piece()");
       if (mode === "grouped instance") source = source.replace("instance P=Piece()", "namespace Preview {\ninstance P=Piece()\n}");
-      if (mode === "deep module") source = savedStageSource("module3", "move");
-      if (mode === "deep file") source = savedStageSource("group3", "move");
       if (mode === "two stages") source = source.replace("move <?>", "move Rail(from:A,to:D)\nmove <?>");
       if (mode === "mixed ordinary") source = source.replace("move <?>", "line Unfinished=segment(start: <?>,end:E)\nmove <?>");
       const offset = source.indexOf("move <?>") + "move ".length;
@@ -2726,7 +2738,7 @@ describe("#2570 S2a registered transformCopy slot command (contract fixture)", (
   };
   const moduleAngleLibrary = library.replace("point Fixed = coordinate(x: 31,y:41)",
     "point Fixed = coordinate(x: 31,y:41)\n export { Public: Fixed }") + "export module Follow(X: number) {\n point FollowingPoint = coordinate(x:X,y:14)\n export { Output: FollowingPoint }\n}\n";
-  it.each([[0, 0, 90], [1, 1, 270], [2, 0, 90], [2, 1, 270]] as const)(
+  it.each([[0, 0, 90], [1, 1, 270], [2, 0, 90], [2, 1, 270], [3, 0, 90], [5, 1, 270]] as const)(
     "#2628 saved Module angle uses the exact direct occurrence at depth %s, operand %s",
     async (depth, ordinal, angle) => {
       const fixed = depth === 2 && ordinal === 1 ? "Level0::Level1::B" : undefined;
@@ -2827,7 +2839,6 @@ describe("#2570 S2a registered transformCopy slot command (contract fixture)", (
   it.each([
     ["two direct calls", 2, ["instance Live = Draft()", "instance Second = Draft()"], undefined],
     ["only a grouped call", 2, ["namespace Nested {", "instance Live = Draft()", "}"], undefined],
-    ["a deeper Module Group", 3, ["instance Live = Draft()"], undefined],
     ["an operand in another owner", 2, ["instance Live = Draft()"], "Sibling::A"],
   ] as const)("#2628 saved Module angle rejects %s", async (_, depth, calls, fixed) => {
     const source = moduleAngleInput(depth, 0, calls, fixed);
@@ -3074,8 +3085,8 @@ describe("#2570 S2a registered transformCopy slot command (contract fixture)", (
       "namespace Other {", "point SeamStart = coordinate(x:-999,y:76)", "}", "}", ""
   ].join("\n");
 
-  it.each(["hidden","disabled"] as const)("#2627 mixed Module measurement releases intentionally %s ordinary owner",async activity=>{
-    const raw=mixedAngleSource(false).replace("end:SeamEnd)","end:SeamEnd,"+(activity==="hidden"?"visible:false":"enabled:false")+")");
+  it.each(["plain","layered"] as const)("#2627 mixed Module measurement releases %s ordinary owner",async activity=>{
+    const raw=activity==="layered"?mixedAngleSource(false).replace("line Seam =","layer Guide\nline Seam in Guide ="):mixedAngleSource(false);
     const at=raw.indexOf("start:<?>")+"start:".length;
     await setupNative(raw,at,"<?>" ,async({doc,run,replies,patches,emit,rust,pickListenerCount,waitForPickRetirement,currentDraftAt})=>{
       const initial=await currentDraftAt(at+1);
@@ -3093,10 +3104,10 @@ describe("#2570 S2a registered transformCopy slot command (contract fixture)", (
         const seam=input.elements.find(row=>row.name==="Seam");
         if(seam){
           expect(result.errors).toEqual([]);expect(result.evaluatedElementIds).toContain(seam.id);
-          expect(result.effectiveVisibleElementIds).not.toContain(seam.id);
-          expect(result.effectiveEnabledElementIds.includes(seam.id)).toBe(activity==="hidden");
-          expect(result.computedGeometry.some(row=>row.elementId===seam.id)).toBe(activity==="hidden");
-          expect(result.preMutationGeometry?.some(row=>row.elementId===seam.id)??false).toBe(activity==="hidden");
+          expect(result.effectiveVisibleElementIds).toContain(seam.id);
+          expect(result.effectiveEnabledElementIds).toContain(seam.id);
+          expect(result.computedGeometry.some(row=>row.elementId===seam.id)).toBe(true);
+          expect(result.preMutationGeometry?.some(row=>row.elementId===seam.id)??false).toBe(true);
           published=true;
         }
         return result;
@@ -4020,7 +4031,7 @@ describe("#2570 S2a registered transformCopy slot command (contract fixture)", (
   const receiverCasesWithAxis = (["x", "y"] as const).flatMap(axis => receiverCases.map(test => ({
     ...test, axis, selector: axis === "x" ? "y" as const : "x" as const, depth: 0, localModule: false
   })));
-  const staticCoordinateReceivers = ([0, 1, 2] as const).flatMap(depth => (["x", "y"] as const).flatMap(axis =>
+  const staticCoordinateReceivers = ([0, 1, 2, 3, 5] as const).flatMap(depth => (["x", "y"] as const).flatMap(axis =>
     (["x", "y"] as const).map(selector => ({
       mode: `local Module depth ${depth}, #${selector}`,
       selection: depth === 1 ? "B" : "A",
@@ -4045,7 +4056,7 @@ describe("#2570 S2a registered transformCopy slot command (contract fixture)", (
       : `point Measured = coordinate(x: 11, y: <?>${suffix}) // untouched`;
     let source = exampleCoordinateReceiverSource(receiver, { localModule });
     if (depth) source = source
-      .replace("example {\n", `example {\npoint Parent = coordinate(x:32,y:41)\n${"namespace Nested {\n"}${depth === 2 ? "namespace Deep {\n" : ""}`)
+      .replace("example {\n", `example {\npoint Parent = coordinate(x:32,y:41)\n${"namespace Nested {\n"}${Array.from({length:depth-1},(_,i)=>"namespace Deep"+(i?i+1:"")+" {\n").join("")}`)
       .replace("namespace Other {\npoint NestedOnly = coordinate(x: 18, y: 19)\n}\n", "")
       .replace('instance Saved = lib::Mark()', `${"}\n".repeat(depth)}namespace Other {\npoint NestedOnly = coordinate(x:18,y:19)\n}\ninstance Saved = lib::Mark()`);
     const instantiateLocal = "instantiateLocal" in input && input.instantiateLocal;
@@ -4177,7 +4188,6 @@ describe("#2570 S2a registered transformCopy slot command (contract fixture)", (
     ["an Example Group", exampleCoordinateReceiver, { group: true }],
     ["no saved import", exampleCoordinateReceiver, { saved: false }],
     ["a second marker", exampleCoordinateReceiver, { secondMarker: true }],
-    ["a third static Group with a local Module", exampleCoordinateReceiver, { localModule: true, outside: "groups" }],
     ["a condition with a local Module", exampleCoordinateReceiver, { localModule: true, outside: "conditional" }]
   ] as const)("#2628 does not admit an Example coordinate receiver for %s", async (_mode, statement, options) => {
     // Group fixtures need a qualified consumer; keep it valid if the receiver
@@ -4185,9 +4195,8 @@ describe("#2570 S2a registered transformCopy slot command (contract fixture)", (
     const original = exampleCoordinateReceiverSource(statement, options);
     const source = "group" in options ? original.replace("from: Measured", "from: Nested::Measured") :
       "outside" in options ? original.replace(exampleCoordinateReceiver,
-        options.outside === "groups" ? "namespace G1 {\nnamespace G2 {\nnamespace G3 {\n" + exampleCoordinateReceiver :
-          "if (true) {\n" + exampleCoordinateReceiver)
-        .replace("instance Saved = lib::Mark()", "}".repeat(options.outside === "groups" ? 3 : 1).split("").join("\n") +
+        "if (true) {\n" + exampleCoordinateReceiver)
+        .replace("instance Saved = lib::Mark()", "}".repeat(1).split("").join("\n") +
           "\ninstance Saved = lib::Mark()") : original;
     await setupNative(source, source.indexOf("<?>"), "<?>", async ({ doc, host, proof, run, replies, patches }) => {
       expect(await host.unassignedReferencePickSemanticSnapshotFor(doc as unknown as vscode.TextDocument, proof.to)).toBeNull();
@@ -6428,7 +6437,7 @@ describe("#2570 S2a registered transformCopy slot command (contract fixture)", (
       });
     });
   it("#2628 shared literal Text does not offer a point missing from one visible occurrence", async () => {
-    const source = sharedAnchorText().replace("coordinate(x:S.x,y:2)", "coordinate(x:S.x,y:2,visible:S.x < 40)");
+    const source = sharedAnchorText().replace("point P = coordinate(x:S.x,y:2)", "if(S.x < 40) {\npoint P = coordinate(x:S.x,y:2)\n}");
     await setupNative(source, textSlotStart(source, "anchor"), "<?>", async rig => {
       const native = rig.doc as unknown as vscode.TextDocument;
       const authority = await rig.host.unassignedReferencePickSemanticSnapshotFor(native, rig.proof.to);
@@ -6609,15 +6618,15 @@ describe("#2570 S2a registered transformCopy slot command (contract fixture)", (
       });
     });
 
-  it.each(["property change","forged scalar","forged geometry","hidden call"] as const)("#2916 occupied numeric property verifies %s",async mode=>{
+  it.each(["property change","forged scalar","forged geometry","failed call"] as const)("#2916 occupied numeric property verifies %s",async mode=>{
     const source=["nui 1","module Value(X:number) {","point A=coordinate(x:0,y:0)","point P=coordinate(x:X,y:3)",
       "line Short=segment(start:(0,0),end:(10,0))","const D:number=Short#length","point Trial=coordinate(x:D,y:14)",
       "point Keep=coordinate(x:X,y:50)","export { Keep }","}","example {","instance One=Value(X:20)",
-      "instance Two"+(mode==="hidden call"?"(visible:false)":"")+"=Value(X:40)","}","instance Formal=Value(X:60)"].join("\n");
+      "instance Two=Value(X:"+(mode==="failed call"?"40/0":"40")+")","}","instance Formal=Value(X:60)"].join("\n");
     const old="Short#length",from=source.indexOf(old);
     await setupNative(source,from,old,async({doc,run,replies,emit,patches,pickListenerCount,waitForPickRetirement,currentCompleted,rust,undo})=>{
       const idle=pickListenerCount();await run();
-      if(mode==="hidden call"){
+      if(mode==="failed call"){
         await vi.waitFor(()=>expect(mocks.showErrorMessage).toHaveBeenCalled());
         expect(replies().some(item=>item.type==="referencePickStartRequest"&&item.graphSnapshot?.result.status==="started")).toBe(false);
         expect(patches).toEqual([]);expect(doc.getText()).toBe(source);return;
@@ -6790,7 +6799,7 @@ describe("#2570 S2a registered transformCopy slot command (contract fixture)", (
 
   it.each([false,true])("#2916 transformCopy verifies both direct Example occurrences hidden=%s",async hidden=>{
     const source=moduleCopy(complete.replace("Top: A","Top: <?>")).replace("instance Demo = Ear(S: Settings)",
-      "instance Demo = Ear(S: Settings)\n  instance Other"+(hidden?"(visible:false)":"")+" = Ear(S: Settings)");
+      "instance Demo = Ear(S: Settings)\n  instance Other = Ear(S: "+(hidden?"lib::Config(x:1/0)":"Settings")+")");
     await setupNative(source,"Top","<?>",async({run,replies,doc,proof,emit,patches,rust,currentCompleted,pickListenerCount,waitForPickRetirement,undo})=>{
       const idle=pickListenerCount();await run();
       if(hidden){
@@ -7618,7 +7627,7 @@ describe("#2570 S2a registered transformCopy slot command (contract fixture)", (
     const draft = moduleCopy(complete
       .replace("Top: A", "Top: <?>")
       .replace("point AfterCopy = offset(from: Copy.Top#end, dx:0, dy:0)",
-        "point AfterCopy = offset(from: Copy.Top#end, dx:0, dy:0, enabled:false)\n" +
+        "if(false) {\npoint AfterCopy = offset(from: Copy.Top#end, dx:0, dy:0)\n}\n" +
         "line Preview = mirrorCopy(axis1: From, axis2: To, baseLines: [Copy.Top])"));
     await setupNative(draft, "Top", "<?>", async ({ run, replies, emit, patches, proof, rust }) => {
       await run();
@@ -7636,7 +7645,7 @@ describe("#2570 S2a registered transformCopy slot command (contract fixture)", (
         if (!disabled || !preview) return result;
         completedRuntime = true;
         expect(result.errors).toEqual([]);
-        expect(result.evaluatedElementIds).toEqual(expect.arrayContaining([disabled.id, preview.id]));
+        expect(result.evaluatedElementIds).toContain(preview.id);
         expect(result.effectiveEnabledElementIds).not.toContain(disabled.id);
         expect(result.computedGeometry.some(item => item.elementId === disabled.id || item.elementId === preview.id)).toBe(false);
         expect(result.mirrorCopyPreviews?.some(item => item.elementId === preview.id)).toBe(true);
@@ -7721,33 +7730,18 @@ describe("#2570 S2a registered transformCopy slot command (contract fixture)", (
     });
   });
 
-  it("accepts an intentionally disabled completed copy without inventing geometry", async () => {
-    const disabled = complete.replace("Top: A", "Top: <?>").replace("startPoint: From,", "startPoint: From, enabled: false,")
-      .replace(/^point AfterCopy .*\n/m, "");
-    await setupNative(disabled, "Top", "<?>", async ({ run, replies, doc, emit, patches, proof, host, rust }) => {
+  it("rejects retired transformCopy activity without inventing geometry", async () => {
+    const disabled=complete.replace("Top: A","Top: <?>").replace("startPoint: From,", "startPoint: From, enabled: false,");
+    await setupNative(disabled, "Top", "<?>", async ({run,replies,doc,patches,host})=>{
+      const state=await vi.waitFor(()=>{
+        const d=host.diagnosticsStateFor(doc as unknown as vscode.TextDocument);
+        if(d.status!=="current")throw Error("No current diagnostic");
+        return d;
+      });
+      expect(state.owner==="multi-document"?state.snapshot.diagnostics:state.diagnostics).toEqual(expect.arrayContaining([expect.objectContaining({code:expect.stringMatching(/^retired-activity-/)})]));
       await run();
-      const request = await vi.waitFor(() => {
-        const message = replies().findLast(reply => reply.type === "referencePickStartRequest");
-        if (!message?.graphSnapshot) throw new Error("No registered disabled copy slot");
-        return message;
-      });
-      const started = request.graphSnapshot!.result;
-      await emit(started);
-      await emit({ ...started, status: "confirmed", resultKind: "geometry", references: [{ base: "A" }] });
-      await vi.waitFor(() => expect(patches).toEqual([{ ...proof, text: "A" }]));
-      const completed = await vi.waitFor(async () => {
-        const result = (await host.languageSemanticSnapshotFor(doc as unknown as vscode.TextDocument))?.compiled;
-        if (!result || !isLastGoodDslDocument(result)) throw new Error("No clean completed disabled copy");
-        return result;
-      });
-      const geometry = evaluationPayloadToResult(await rust.evaluate(completed.document.elements,
-        buildEvaluationOptions({ compiledDocument: completed, evaluationLimitIndex: undefined })));
-      const top = completed.document.elements.find(item => item.name === "Top");
-      expect(top?.id).toBeDefined();
-      expect(geometry.errors).toEqual([]);
-      expect(geometry.evaluatedElementIds?.has(top!.id)).toBe(true);
-      expect(geometry.effectiveEnabledElementIds?.has(top!.id)).toBe(false);
-      expect(geometry.computedGeometry.has(top!.id)).toBe(false);
+      expect(replies().some(item=>item.type==="referencePickStartRequest"&&item.graphSnapshot?.result.status==="started")).toBe(false);
+      expect(patches).toEqual([]);expect(doc.getText()).toBe(disabled);
     });
   });
 

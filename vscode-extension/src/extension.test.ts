@@ -1967,7 +1967,7 @@ describe("VS Code production document lifecycle", () => {
       "nui 1", "export module M(y: number) {", "  layer Guide",
       ...(layerRecoveryProbe ? ["  layer Hidden", "  line HiddenLine in Hidden = segment(start:(0,y+8),end:(10,y+8))"] : []),
       "  line Out in Guide = segment(start:(0,y), end:(10,y))",
-      ...(layerRecoveryProbe ? [] : ["  layer Concealed", "  line ExplicitlyHidden in Concealed = segment(start:(0,y+6), end:(10,y+6))"]),
+      ...(layerViewProbe===true ? ["  layer Concealed", "  line ExplicitlyHidden in Concealed = segment(start:(0,y+6), end:(10,y+6))"] : []),
       "  export { Out: Out, layer Guide: layer Guide }", "}"
     ].join("\n") : rootOnly ? "nui 1\nexport record SeamSettings(width: number)\n" : generated ? [
       "nui 1", "export module M(y: number) {",
@@ -2034,15 +2034,15 @@ describe("VS Code production document lifecycle", () => {
       "}"
     ].join("\n") : layerViewProbe ? [
       "nui 1", 'import "./library.nui" as lib', "instance A = lib::M(y:0)", "instance B = lib::M(y:20)",
-      "layer A.Guide(visible:false)", "point Base = coordinate(x:0,y:40)",
+      "point Base = coordinate(x:0,y:40)",
       ...(draftLayerProbe ? [
-        "export module Local() {", "  layer LocalDraft(visible:false)", "  point P in LocalDraft = coordinate(x:5,y:30)",
+        "export module Local() {", "  layer LocalDraft", "  point P in LocalDraft = coordinate(x:5,y:30)",
         "  line TestLine in LocalDraft = segment(start:(30,32), end:(45,32))",
         "  point LocalEnd=coordinate(x:10,y:60)", "}",
         "example {", "  instance Draw = Local()", "  point End = coordinate(x:10,y:60)", "}"
       ] : []),
       ...(layerViewProbe === "consumers" ? [
-        "layer LocalGuide(visible:false)", "line CopyProbe in LocalGuide = segment(start:(0,52), end:(10,52))"
+        "layer LocalGuide", "line CopyProbe in LocalGuide = segment(start:(0,52), end:(10,52))"
       ] : []),
       ...(layerViewProbe === "consumers" || layerViewProbe === "pick" ? [
         "line Overlap = segment(start:(0,20), end:(10,20))",
@@ -2599,15 +2599,15 @@ describe("VS Code production document lifecycle", () => {
               expect(name()?.disabled).toBe(false);
               expect(visible()).toEqual(after);
             });
-            expect(useCadUiStore.getState().canvasLayerViewOverrides.size).toBe(first ? 0 : 1);
+            expect(useCadUiStore.getState().canvasLayerViewOverrides.size).toBe(first ? 0 : 2);
             expect(generation()).toBe(currentGeneration);
           };
-          await deliverDuringPreview([false, true], [false, true], true);
+          await deliverDuringPreview([true, true], [true, true], true);
           await act(async () => { fireEvent.click(name()!); await Promise.all([...pending]); });
           await vi.waitFor(() => expect(heldLayerReply?.requestId).toBeDefined());
-          await deliverDuringPreview([false, true], [true, true], false);
+          await deliverDuringPreview([true, true], [false, false], false);
           await act(async () => { postToView(firstRestore); await Promise.all([...pending]); });
-          expect(visible()).toEqual([true, true]);
+          expect(visible()).toEqual([false, false]);
           expect(mocks.applyEdit.mock.calls).toHaveLength(beforeWrites);
           expect(document.version).toBe(beforeVersion);
           expect(document.getText()).toBe(source);
@@ -2619,7 +2619,7 @@ describe("VS Code production document lifecycle", () => {
           expect(controlElement?.disabled).toBe(false);
           return controlElement!;
         });
-        await vi.waitFor(() => expect(visible()).toEqual(layerRecoveryProbe ? [true, true] : [false, true]));
+        await vi.waitFor(() => expect(visible()).toEqual([true, true]));
         const beforeRust = evaluate.mock.calls.length;
         const beforeVersion = document.version;
         const beforeWrites = mocks.applyEdit.mock.calls.length;
@@ -2733,13 +2733,13 @@ describe("VS Code production document lifecycle", () => {
           const layerA = () => control("Show all layers named LocalDraft");
           await click(viewport.querySelector('button[aria-label="Individual layers for Guide"]'));
           const aLayer = () => control("Show layer A.Guide") ?? control("Show layer ::A.Guide");
-          expect(aLayer()?.checked).toBe(false);
-          expect(layerA()?.checked).toBe(false);
-          if (shown) {
+          expect(aLayer()?.checked).toBe(true);
+          expect(layerA()?.checked).toBe(true);
+          if (!shown || layerViewProbe === "draftRetentionDrift") {
             await click(aLayer());
-            await vi.waitFor(() => expect(aLayer()?.checked).toBe(true));
+            await vi.waitFor(() => expect(aLayer()?.checked).toBe(false));
             await click(layerA());
-            await vi.waitFor(() => expect(layerA()?.checked).toBe(true));
+            await vi.waitFor(() => expect(layerA()?.checked).toBe(false));
           }
           const prior = toView.findLast((m): m is Extract<ExtensionToVscodeMessage, {type:"canvasLayerViewRestore"}> =>
             m.type === "canvasLayerViewRestore" && m.frame.documentVersion === beforeVersion);
@@ -2781,8 +2781,8 @@ describe("VS Code production document lifecycle", () => {
           const aDuringDraft = aLayer()?.checked;
           const overlayCount = useCadUiStore.getState().canvasLayerViewOverrides.size;
           if (layerViewProbe === "draftRetentionDrift") {
-            expect(duringDraft).toBe(true);
-            const override = "\nlayer all LocalDraft(visible: true)\n";
+            expect(duringDraft).toBe(false);
+            const override = "\n// unrelated ordinary draft source edit\n";
             const observeDraft = async (to: number, text: string) => {
               const from = changedSource.length;
               await act(async () => {
@@ -2800,10 +2800,10 @@ describe("VS Code production document lifecycle", () => {
                 m.documentVersion === document.version && m.graphIdentity)).toBe(true), { timeout: 3000 });
               await settleDeliveredTransport();
               expect(layerA()?.disabled).toBe(true);
-              expect(aLayer()?.checked).toBe(true);
+              expect(aLayer()?.checked).toBe(false);
             };
             await observeDraft(changedSource.length, override);
-            expect(layerA()?.checked).toBe(true);
+            expect(layerA()?.checked).toBe(false);
             await observeDraft(changedSource.length + override.length, "");
             expect(layerA()?.checked).toBe(false);
             expect(useCadUiStore.getState().canvasLayerViewOverrides.size).toBe(0);
@@ -2927,13 +2927,17 @@ describe("VS Code production document lifecycle", () => {
           await click(viewport.querySelector('button[aria-label="Individual layers for Guide"]'));
           const aToggle = control("Show layer A.Guide") ?? control("Show layer ::A.Guide");
           const bToggle = control("Show layer ::B.Guide");
-          expect(aToggle?.checked).toBe(false);
+          expect(aToggle?.checked).toBe(true);
           expect(bToggle?.checked).toBe(true);
+          await click(aToggle);
+          await vi.waitFor(() => expect(aToggle?.checked).toBe(false));
           if (layerViewProbe === "consumers") {
+            const local = control("Show all layers named LocalGuide");
+            await click(local);
+            await vi.waitFor(() => expect(local?.checked).toBe(false));
             await pointer(52, 27661);
             expect(useCadUiStore.getState().selectedElementId).toBeNull();
             expect(latestContextValueFor("nuinuiCAD.canvasCanCopyReference")).not.toBe(true);
-            const local = control("Show all layers named LocalGuide");
             await click(local);
             await vi.waitFor(() => expect(local?.checked).toBe(true));
             await pointer(52, 27662);
@@ -3006,8 +3010,10 @@ describe("VS Code production document lifecycle", () => {
           expect(errors).toEqual([]);
           return;
         }
-        await click(name); // Mixed -> show both, including the authored Source OFF row.
-        await vi.waitFor(() => expect(visible()).toEqual([true, true]));
+        await click(name); // All visible -> hide both.
+        await vi.waitFor(() => expect(visible()).toEqual([false, false]));
+        await click(name);
+        await vi.waitFor(() => expect(visible()).toEqual([true,true]));
         const disclosure = viewport.querySelector<HTMLButtonElement>('button[aria-label="Individual layers for Guide"]');
         await click(disclosure);
         const bToggle = control("Show layer ::B.Guide");
@@ -3017,14 +3023,19 @@ describe("VS Code production document lifecycle", () => {
         await act(async () => { fireEvent.contextMenu(bToggle!.closest(".canvas-layer-entry")!); });
         await click(globalThis.document.querySelector('[role="menuitem"][aria-label="Restore Source visibility for ::B.Guide"]'));
         await vi.waitFor(() => expect(visible()).toEqual([true, true]));
+        await click(name);
+        await vi.waitFor(() => expect(visible()).toEqual([false,false]));
         await act(async () => { fireEvent.contextMenu(name!.closest("label")!); });
         await click(globalThis.document.querySelector('[role="menuitem"][aria-label="Restore Source visibility for Guide"]'));
-        await vi.waitFor(() => expect(visible()).toEqual([false, true]));
+        await vi.waitFor(() => expect(visible()).toEqual([true, true]));
+        const concealed = control("Show all layers named Concealed");
+        await click(concealed);
+        await vi.waitFor(() => expect(concealed?.checked).toBe(false));
         for (const y of [6, 26]) {
           const hidden = shapeAt(y);
           if (hidden) expect(useCadUiStore.getState().canvasSelectionEligibleElementIds?.has(hidden)).toBe(false);
         }
-        expect(toHost.filter(message => message.type === "canvasLayerViewUpdate")).toHaveLength(4);
+        expect(toHost.filter(message => message.type === "canvasLayerViewUpdate")).toHaveLength(7);
         expect(evaluate).toHaveBeenCalledTimes(beforeRust);
         expect(editor.edit).not.toHaveBeenCalled();
         expect(mocks.applyEdit).toHaveBeenCalledTimes(beforeWrites);
@@ -3033,13 +3044,10 @@ describe("VS Code production document lifecycle", () => {
         expect(document.isDirty).toBeFalsy();
         expect(await readFile(rootPath, "utf8")).toBe(source);
         expect(await readFile(libraryPath, "utf8")).toBe(library);
-        // Both temporary rows survive one ordinary frame, but authoring a changed
-        // effective default clears only that row. Returning to the prior Source
-        // spelling must not revive the dropped temporary value.
-        await click(name);
+        // Temporary view rows survive unrelated Source edits in both directions.
         await click(bToggle);
         await vi.waitFor(() => expect(visible()).toEqual([true, false]));
-        const changedSource = source.replace("layer A.Guide(visible:false)", "layer A.Guide(visible:true)");
+        const changedSource = source+"\n// unrelated current Source edit";
         const sourceChange = async (text: string, from: string) => {
           await act(async () => {
             const end = document.positionAt(from.length);
@@ -3062,9 +3070,7 @@ describe("VS Code production document lifecycle", () => {
         };
         await sourceChange(changedSource, source);
         await vi.waitFor(() => {
-          expect([...useCadUiStore.getState().canvasLayerViewOverrides.values()]).toEqual([
-            expect.objectContaining({ sourceVisible: true, visible: false })
-          ]);
+          expect([...useCadUiStore.getState().canvasLayerViewOverrides.values()]).toEqual(Array.from({length:3},()=>expect.objectContaining({ sourceVisible: true, visible: false })));
         });
         await sourceChange(source, changedSource);
         const currentVisible = await vi.waitFor(() => {
@@ -3076,7 +3082,7 @@ describe("VS Code production document lifecycle", () => {
           return (latest!.payload as EvaluationPayload).computedGeometry.filter(shape =>
             shape.kind === "line" && eligible?.has(shape.elementId));
         });
-        expect(currentVisible).toEqual([]);
+        expect(currentVisible.map(item=>item.name)).toEqual(["Out"]);
         expect(editor.edit).not.toHaveBeenCalled();
         expect(mocks.applyEdit).toHaveBeenCalledTimes(beforeWrites);
         const raw = async (message: unknown) => {
@@ -3108,12 +3114,8 @@ describe("VS Code production document lifecycle", () => {
         // panel even if its reply is held and the renderer is destroyed.
         holdLayerReply = true;
         await click(name);
-        expect(heldLayerReply?.overlays).toEqual([
-          expect.objectContaining({ sourceVisible: false, visible: true })
-        ]);
-        expect([...useCadUiStore.getState().canvasLayerViewOverrides.values()]).toEqual([
-          expect.objectContaining({ sourceVisible: true, visible: false })
-        ]);
+        expect(heldLayerReply?.overlays).toEqual(Array.from({length:2},()=>expect.objectContaining({ sourceVisible: true, visible: false })));
+        expect([...useCadUiStore.getState().canvasLayerViewOverrides.values()]).toEqual(Array.from({length:3},()=>expect.objectContaining({ sourceVisible: true, visible: false })));
         holdLayerReply = false;
         panel.visible = false;
         emitPanelViewState(panel);
