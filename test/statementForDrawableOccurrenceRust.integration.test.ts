@@ -1525,6 +1525,20 @@ describe("statement-for drawable occurrence targets through persistent Rust stdi
     expect(compileFreshCanonicalText(shadow,true).status).toBe("fatal");
   });
 
+  it("uses the file absolute root inside Example instead of the local repeated template",async()=>{
+    const source=["nui 1","for i in range(min:0,max:1,step:1) {","point P=coordinate(x:i,y:0)","}",
+      "example {","for i in range(min:0,max:1,step:1) {","point P=coordinate(x:i+10,y:0)","}",
+      "point Local=from(source:P[1])","point Root=from(source: ::P[1])","}"].join("\n");
+    const fixture=fixtureFromSource(source,true);
+    const evaluated=await evaluateBoth(fixture);
+    for(const result of [evaluated.reference,evaluated.rust]){
+      expect(result.errors).toEqual([]);
+      expect(result.computedGeometry.get(elementNamed(fixture,"Local").id)).toMatchObject({x:11,y:0});
+      expect(result.computedGeometry.get(elementNamed(fixture,"Root").id)).toMatchObject({x:1,y:0});
+    }
+    expect(compileFreshCanonicalText(source.replace("for i in range(min:0,max:1,step:1) {\npoint P=coordinate(x:i+10,y:0)\n}",""),true).status).not.toBe("fatal");
+  });
+
   it.each(["range", "collection"] as const)(
     "admits %s statement-for drawables without changing occurrence identity when normally hidden",
     async (kind) => {

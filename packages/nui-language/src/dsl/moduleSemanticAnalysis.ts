@@ -31,6 +31,7 @@ import {
   sourceDeclarationsInNamespace,
   staticSourceOwnerForStatement,
   sourceNamespaceScopeIdForDeclaration,
+  sourceAbsoluteRootScope,
 } from "./sourceLexicalNamespaceIndex";
 import type { DslDiagnostic, DslDiagnosticRelatedInformation, DslDiagnosticPresentation, DslModuleParameterType, DslSpan, DslStatement } from "./dslTypes";
 import {
@@ -314,8 +315,7 @@ export const indexedForGroupTemplateDeclarationsAt = (
       if(prefix.kind!=="resolved"||!(prefix.declaration.kind==="namespace"||prefix.declaration.kind==="group"))return {declarations:[],hiddenExample:false};
       expectedScope=sourceNamespaceScopeIdForDeclaration(prefix.declaration)??undefined;
     } else {
-      expectedScope=scopeChain(sourceNamespace.scopeIndex,sourceNamespace.scopeIndex.scopeOfStatement.get(useIndex)??sourceNamespace.scopeIndex.rootScopeId)
-        .find(id=>["root","module","example"].includes(sourceNamespace.scopeIndex.scopes.get(id)?.kind??""));
+      expectedScope=sourceAbsoluteRootScope(sourceNamespace,useIndex)??undefined;
     }
     if(!expectedScope)return {declarations:[],hiddenExample:false};
   }
