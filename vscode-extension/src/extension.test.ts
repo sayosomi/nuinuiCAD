@@ -1,4 +1,3 @@
-import { projectCanvasLayerPresentation, canvasLayerSourceDefault } from "../../src/model/canvasLayerPresentation";
 import {
   acceptCoordinatePointCreationStart,
   canvasObservationSnapshotFor,
@@ -59,6 +58,7 @@ import issue1743Stage8 from "../../test/fixtures/issue-1710/stage8.nui?raw";
 import issue1743MiniLib from "../../test/fixtures/issue-1710/mini_lib.nui?raw";
 import { setDslCompilerEntryObserverForTest } from "../../packages/nui-language/test-support/mockDslCompilerEntry";
 import { setSourceHoverWorkObserverForTest } from "../../packages/nui-language/test-support/observeSourceHoverWork";
+import { projectCanvasLayerPresentation, canvasLayerSourceDefault } from "../../src/model/canvasLayerPresentation";
 import { referencePickReferenceKey } from "../../src/vscode/referencePickProtocol";
 import { evaluateElementsReference } from "../../src/geometry/evaluationEngine";
 import { referencePickIdentityForSelectedElement } from "../../src/model/referencePickCandidates";
