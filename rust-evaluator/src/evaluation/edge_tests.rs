@@ -98,11 +98,15 @@ fn issue1591_joined_path_truncation_preserves_path_ids_without_fabricating_stati
 
 #[test]
 fn issue1591_offset_line_endpoint_extension_and_truncation_retain_base_line_ids() {
-    let offset_line = endpoint_move_path("offsetLine");
+    let mut offset_line = endpoint_move_path("offsetLine");
+    offset_line["offsetDistance"] = json!(7.0);
+    offset_line["offsetSide"] = json!("right");
 
     let extended = move_path_endpoint(&offset_line, "start", -5.0, 0.0);
     assert_eq!(extended["kind"], "offsetLine");
     assert_eq!(extended["baseLineIds"], json!(["base-a"]));
+    assert_eq!(extended["offsetDistance"], json!(7.0));
+    assert_eq!(extended["offsetSide"], json!("right"));
     assert!(extended.get("pathIds").is_none());
     assert!(extended.get("extractionStations").is_none());
     assert_eq!(extended["closed"], json!(false));
@@ -115,6 +119,8 @@ fn issue1591_offset_line_endpoint_extension_and_truncation_retain_base_line_ids(
     let truncated = move_path_endpoint(&offset_line, "end", 5.0, 0.0);
     assert_eq!(truncated["kind"], "offsetLine");
     assert_eq!(truncated["baseLineIds"], json!(["base-a"]));
+    assert_eq!(truncated["offsetDistance"], json!(7.0));
+    assert_eq!(truncated["offsetSide"], json!("right"));
     assert!(truncated.get("pathIds").is_none());
     assert!(truncated.get("extractionStations").is_none());
     assert_eq!(truncated["closed"], json!(false));

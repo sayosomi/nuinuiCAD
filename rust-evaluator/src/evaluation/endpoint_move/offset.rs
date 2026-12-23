@@ -182,6 +182,14 @@ fn analytic_geometry(line: &Value, segments: Vec<Value>) -> Option<Value> {
                 .get("baseLineIds")
                 .cloned()
                 .unwrap_or_else(|| json!([]));
+            // Endpoint edits change the path, not the authored offset
+            // parameters. Preserve the same optional publication metadata
+            // as the TypeScript analytic path reconstruction.
+            for key in ["offsetDistance", "offsetSide"] {
+                if let Some(value) = line.get(key) {
+                    geometry[key] = value.clone();
+                }
+            }
         }
         _ => {
             geometry["baseLineIds"] = line
