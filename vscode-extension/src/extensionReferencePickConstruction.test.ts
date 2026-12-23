@@ -204,6 +204,49 @@ describe("#2570 S2a registered transformCopy slot command (contract fixture)", (
       });
     });
 
+  it.each(["null-forged","angle-forged","null-control","angle-control"] as const)(
+    "#2916 short construction publication cannot bypass its exact native witness %s",async mode=>{
+      const tiny=mode.startsWith("null");
+      const raw=["nui 1",'import "./lib.nui" as lib',"module Part() {","point A=coordinate(x:0,y:0)","point B=coordinate(x:10,y:0)",
+        `point C=coordinate(x:${tiny?"0.00000000104":"0.00000001"},y:0)`,"line Work=segment(start:A,end:B)",
+        "point Keep=coordinate(x:99,y:8)","export { Keep }","}","example {","instance First=Part()","instance Other=Part()","instance Saved=lib::Mark()","}"].join("\n");
+      const from=raw.indexOf("end:B")+4;
+      await setupNative(raw,from,"B",async({doc,run,replies,emit,patches,pickListenerCount,waitForPickRetirement,rust,currentCompleted,undo})=>{
+        const idle=pickListenerCount();await run();
+        const pick=await vi.waitFor(()=>{const result=replies().findLast(message=>message.type==="referencePickStartRequest")?.graphSnapshot?.result;if(result?.status!=="started")throw Error("Missing Pick");return result;});
+        const ref=pick.candidateReferences.find(candidate=>sourceReferenceText(candidate,true)==="C");expect(ref).toBeDefined();
+        const retired=waitForPickRetirement(idle);await emit(pick);
+        const original=mocks.evaluateRust;let calls=0,forged=false;
+        try{
+          mocks.evaluateRust=async input=>{
+            const real=await rust.evaluateInput(input);
+            if(++calls!==2||mode.endsWith("control"))return real;
+            const change=(row:ComputedGeometry):ComputedGeometry=>{
+              if(row.name!=="Work"||row.kind!=="line")return row;
+              expect(row.startAngleDeg).toBe(0);forged=true;
+              if(tiny)return {...row,end:{...row.end,x:0.96e-9},length:0.96e-9,startAngleDeg:null,endAngleDeg:null,startTangentAngleDeg:null,endTangentAngleDeg:null};
+              const end={...row.end,y:9e-11},startAngleDeg=Math.atan2(end.y,end.x)*180/Math.PI,endAngleDeg=startAngleDeg+180;
+              return {...row,end,length:Math.hypot(end.x,end.y),startAngleDeg,endAngleDeg,startTangentAngleDeg:startAngleDeg,endTangentAngleDeg:endAngleDeg};
+            };
+            return {...real,computedGeometry:real.computedGeometry.map(change),preMutationGeometry:real.preMutationGeometry?.map(change),
+              instanceBaseGeometry:real.instanceBaseGeometry?.map(base=>({...base,geometry:base.geometry.map(change)}))};
+          };
+          await emit({...pick,status:"confirmed",resultKind:"geometry",references:[ref!]});await retired;
+        }finally{mocks.evaluateRust=original;}
+        if(mode.endsWith("forged")){
+          expect(forged).toBe(true);expect(doc.getText()).toBe(raw);expect(patches).toEqual([]);
+          expect(calls).toBe(tiny?2:3);
+        }else{
+          expect(forged).toBe(false);const expected=raw.slice(0,from)+"C"+raw.slice(from+1);
+          expect(doc.getText()).toBe(expected);expect(patches).toEqual([{from,to:from+1,text:"C"}]);
+          const completed=await currentCompleted(expected),result=evaluationPayloadToResult(await rust.evaluate(completed.document.elements,buildEvaluationOptions({compiledDocument:completed,evaluationLimitIndex:undefined})));
+          expect(result.errors).toEqual([]);
+          expect([...result.computedGeometry.values()].flatMap(row=>row.name==="Work"&&row.kind==="line"?[row.startAngleDeg]:[])).toEqual([0,0]);
+          await undo();expect(doc.getText()).toBe(raw);
+        }
+      });
+    });
+
   const structuredCases = [
     ["polyline", "line Work = polyline(points: [<?>, <?>, B])", "A", "Mid", "point", "polyline"],
     ["knot", "curve Work = bezier(start:A,end:B,startAngle:0,endAngle:0,startLength:4,endLength:4,intermediates:[knot(point:<?>,angle:0,incoming:3,outgoing:3), knot(angle:15,point:<?>,incoming:4,outgoing:5)])", "Mid", "High", "point", "bezierCurve"],

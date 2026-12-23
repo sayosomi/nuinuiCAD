@@ -19,8 +19,9 @@ describe("construction publication derived metrics",()=>{
     const reference=kind==="line"?straight(0.03):segmented(kind,0.03);
     const actual=kind==="line"?straight(0.03+1e-11):segmented(kind,0.03+1e-11);
     expect(finiteArithmeticPublicationMatches(reference.startTangentAngleDeg!,actual.startTangentAngleDeg!)).toBe(false);
-    expect(sameConstructionPublication(reference,actual)).toBe(true);
-    expect(sameConstructionPublication(reference,{...actual,startTangentAngleDeg:actual.startTangentAngleDeg!+1e-5})).toBe(false);
+    expect(sameConstructionPublication(reference,actual)).toBe(false);
+    expect(witnessedArithmeticSanityMatches(reference,actual)).toBe(true);
+    expect(witnessedArithmeticSanityMatches(reference,{...actual,startTangentAngleDeg:actual.startTangentAngleDeg!+1e-5})).toBe(false);
     expect(sameConstructionPublication(reference,{...actual,elementId:"foreign"})).toBe(false);
     const wrong=kind==="line"?straight(0.03+1e-6):segmented(kind,0.03+1e-6);
     expect(sameConstructionPublication(reference,wrong)).toBe(false);
@@ -36,6 +37,22 @@ describe("construction publication derived metrics",()=>{
     expect(reference.startAngleDeg).toBeGreaterThan(359);
     expect(witnessedArithmeticSanityMatches(reference,{...reference,startAngleDeg:0,startTangentAngleDeg:0})).toBe(true);
     expect(witnessedArithmeticSanityMatches(reference,{...reference,startAngleDeg:1,startTangentAngleDeg:1})).toBe(false);
+  });
+
+  it.each(["line","offsetLine","joinedPath","polyline"] as const)("does not admit a %s angle-presence change at the degenerate-segment threshold",kind=>{
+    const row=(length:number)=>{
+      const start=point("start",0,0),end=point("end",length,0);
+      const segments:ComputedOffsetLineSegment[]=[{kind:"line",start,end,length}];
+      return kind==="line"?{kind,start,end,length,...lineTangentAngles(start,end)}:
+        {kind,segments,length,...offsetLineEndpointMeasurements(segments)};
+    };
+    const reference=row(1.04e-9),actual=row(0.96e-9);
+    expect(reference.startTangentAngleDeg).toBe(0);
+    expect(actual.startTangentAngleDeg).toBeNull();
+    for(const [a,b] of [[reference,actual],[actual,reference]]){
+      expect(sameConstructionPublication(a,b)).toBe(false);
+      expect(witnessedArithmeticSanityMatches(a,b)).toBe(false);
+    }
   });
 
 });

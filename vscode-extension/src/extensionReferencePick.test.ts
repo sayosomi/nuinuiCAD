@@ -7448,7 +7448,9 @@ describe("#2570 S2a registered transformCopy slot command (contract fixture)", (
             {...candidate,value:{...candidate.value,startTangentAngleDeg:candidate.value.startTangentAngleDeg+1e-12}}:candidate)};
       };
       await rig.emit({...started,status:"confirmed",resultKind:"geometry",references:[{base:"A"}]});await retired;
-      expect(calls).toBe(2);expect(changed).toBe(true);expect(rig.patches).toEqual([]);expect(rig.doc.getText()).toBe(source);
+      // A numerically plausible but forged tangent requires the additional
+      // independently recompiled native witness; missing publication fails immediately.
+      expect(calls).toBe(mode==="forged redundant tangent"?3:2);expect(changed).toBe(true);expect(rig.patches).toEqual([]);expect(rig.doc.getText()).toBe(source);
       }finally{mocks.evaluateRust=original;}
     },undefined,undefined,downstreamCopyLibrary);
   });

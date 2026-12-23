@@ -34,22 +34,7 @@ export const sameConstructionPublication=(expected:unknown,actual:unknown):boole
   if(Array.isArray(expected))return Array.isArray(actual)&&expected.length===actual.length&&
     expected.every((item,index)=>sameConstructionPublication(item,actual[index]));
   const value=record(expected),native=record(actual);
-  if(value){
-    if(!native)return false;
-    const mismatched=Object.entries(value).filter(([key,item])=>!Object.hasOwn(native,key)||!sameConstructionPublication(item,native[key]));
-    if(!mismatched.length)return true;
-    // Endpoint angles are ill-conditioned for short primitives:
-    // even already-validated endpoint arithmetic can amplify rounding.
-    // Check derived measurements against each frame's own primitives,
-    // instead of increasing coordinate or angular tolerances.
-    if(native.kind!==value.kind)return false;
-    try{
-      const referenceMetrics=derived(value),actualMetrics=derived(native);
-      return !!referenceMetrics&&!!actualMetrics&&mismatched.every(([key,item])=>
-        Object.hasOwn(native,key)&&Object.hasOwn(referenceMetrics,key)&&Object.hasOwn(actualMetrics,key)&&
-        sameConstructionPublication(referenceMetrics[key],item)&&sameConstructionPublication(actualMetrics[key],native[key]));
-    }catch{return false;}
-  }
+  if(value)return !!native&&Object.entries(value).every(([key,item])=>Object.hasOwn(native,key)&&sameConstructionPublication(item,native[key]));
   return expected===actual;
 };
 
@@ -81,6 +66,7 @@ export const witnessedArithmeticSanityMatches=(expected:unknown,actual:unknown):
     const metricMatches=(metric:unknown,publication:unknown)=>sameConstructionPublication(metric,publication)||
       typeof metric==="number"&&publication===0&&(Math.abs(metric)<1e-9||Math.abs(360-metric)<1e-9);
     return differences.every(key=>Object.hasOwn(referenceMetrics,key)&&Object.hasOwn(actualMetrics,key)&&
+      typeof a[key]==="number"&&Number.isFinite(a[key])&&typeof b[key]==="number"&&Number.isFinite(b[key])&&
       metricMatches(referenceMetrics[key],a[key])&&metricMatches(actualMetrics[key],b[key]));
   }catch{return false;}
 };
