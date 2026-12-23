@@ -3,7 +3,7 @@ import { moduleExportShorthandSlotAt, moduleSemanticTargetKey, moduleShorthandPa
 import { exactPhysicalSpan } from "./dslDiagnosticSpan";
 import { compileDslDocument, type CompiledDslDocument } from "./dslDocument";
 import {
-  createDslSemanticOccurrenceIndex,
+  createDslSemanticOccurrenceIndex, dslSemanticOccurrenceSet,
   dslSemanticIdentityKey,
   dslSemanticReferenceOccurrenceAt,
   type DslSemanticIdentity,
@@ -19,7 +19,7 @@ import {
   type TypedRenameAnalysisRejected
 } from "../document/typedRenameAnalysis";
 import {
-  projectTypedRenameEdits,
+  projectTypedRenameEdits, exactRenameEditsCoverOccurrences, directConstEditsExactlyCover, type DirectConstRelocation,
   type TypedRenameSpliceEntry
 } from "../document/typedRenameSplice";
 import {
@@ -902,6 +902,7 @@ export const planDslRenameEditsResult = (
   if (!selected) return { status: "rejected", rejection: unavailableRenameRejection() };
 
   let edits: readonly DslRenameEdit[];
+  let relocation: DirectConstRelocation|undefined;
   const selectedIdentity = selected.candidate.identity;
   const directRecordBacking = selectedIdentity.kind === "recordValue" &&
     exact.compiled.statements.some((statement, index) =>
@@ -943,7 +944,7 @@ export const planDslRenameEditsResult = (
   } else if (identity.kind === "module") {
     const analysis = analyzeModuleSemanticRename(exact.source.normalizedSource, exact.compiled, identity.target, newName);
     if (analysis.verdict !== "ok") return { status: "rejected", rejection: moduleRenameRejection(analysis, newName, exact.compiled) };
-    if (analysis.directEdits) edits = analysis.directEdits;
+    if (analysis.directEdits) { edits = analysis.directEdits; relocation=analysis.directRelocation?.plan; }
     else {
       const projection = projectTypedRenameEdits(exact.source.normalizedSource, exact.compiled, analysis.entries);
       if (!projection.ok) return { status: "rejected", rejection: unavailableRenameRejection() };
@@ -1039,7 +1040,13 @@ export const planDslRenameEditsResult = (
     }
   }
 
-  if (!editsAreSafe(edits)) return { status: "rejected", rejection: unavailableRenameRejection() };
+  if(edits.length){
+    const occurrences=dslSemanticOccurrenceSet(createDslSemanticOccurrenceIndex(exact.compiled),selectedIdentity);
+    if(occurrences.status!=="ready"||!(relocation
+      ?directConstEditsExactlyCover(exact.source.normalizedSource,edits,relocation,occurrences.occurrences)
+      :exactRenameEditsCoverOccurrences(exact.source.normalizedSource,edits,occurrences.occurrences)))
+      return {status:"rejected",rejection:unavailableRenameRejection()};
+  }
   return {
     status: "ok",
     plan: { sourceRevision: exact.source.sourceRevision, target: selected.target, edits }

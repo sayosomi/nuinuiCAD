@@ -23,7 +23,7 @@ import type { EvaluationPayload } from "../../src/geometry/evaluationPayload";
 import { createHash } from "node:crypto";
 import { constants as fileFlags, realpathSync, type BigIntStats } from "node:fs";
 import { open, realpath, stat } from "node:fs/promises";
-import { isLastGoodDslDocument, type LastGoodDslDocument } from "@nuinuicad/nui-language/document";
+import { exactRenameEditsMatchSource, isLastGoodDslDocument, type LastGoodDslDocument } from "@nuinuicad/nui-language/document";
 import * as path from "node:path";
 import { TextDecoder } from "node:util";
 import * as vscode from "vscode";
@@ -3649,20 +3649,7 @@ export class VscodeMultiDocumentHost implements vscode.Disposable {
       plan.edits.length === 0
     ) return { handled: true, value: undefined };
 
-    const ordered = [...plan.edits].sort((left, right) => left.from - right.from || left.to - right.to);
-    for (let index = 0; index < ordered.length; index += 1) {
-      const edit = ordered[index]!;
-      if (
-        !Number.isInteger(edit.from) ||
-        !Number.isInteger(edit.to) ||
-        edit.from < 0 ||
-        edit.to < edit.from ||
-        edit.to > authority.sourceText.length ||
-        authority.sourceText.slice(edit.from, edit.to) !== edit.expectedText ||
-        (index > 0 && edit.from < ordered[index - 1]!.to)
-      ) return { handled: true, value: undefined };
-    }
-
+    if(!exactRenameEditsMatchSource(authority.sourceText,plan.edits,true))return {handled:true,value:undefined};
     const workspaceEdit = new vscode.WorkspaceEdit();
     const uri = vscode.Uri.parse(authority.documentUri);
     for (const edit of plan.edits) {

@@ -42,6 +42,27 @@ export type ExactRenameEdit = {
   readonly newText: string;
 };
 
+/** Shared final physical edit fence. A structural insertion is admitted
+ * only when its caller has proved that operation's explicit relocation. */
+export const exactRenameEditsMatchSource=(source:string,edits:readonly ExactRenameEdit[],allowInsertion=false):boolean=>{
+  if(source.includes("\r"))return false;
+  const ordered=[...edits].sort((a,b)=>a.from-b.from||a.to-b.to);
+  return ordered.every((edit,index)=>Number.isSafeInteger(edit.from)&&Number.isSafeInteger(edit.to)&&
+    edit.from>=0&&edit.to>=edit.from&&edit.to<=source.length&&(allowInsertion||edit.to>edit.from)&&
+    source.slice(edit.from,edit.to)===edit.expectedText&&
+    (index===0||(ordered[index-1]!.to<=edit.from&&
+      (ordered[index-1]!.from!==edit.from||ordered[index-1]!.to!==edit.to))));
+};
+
+/** A token-only rename must edit every and only the exact occurrences of the
+ * canonical identity. Semantic candidate proof is separate. */
+export const exactRenameEditsCoverOccurrences=(source:string,edits:readonly ExactRenameEdit[],
+  occurrences:readonly {from:number;to:number}[]):boolean=>{
+  if(!exactRenameEditsMatchSource(source,edits)||edits.length!==occurrences.length)return false;
+  const keys=new Set(edits.map(edit=>`${edit.from}:${edit.to}`));
+  return occurrences.every(occurrence=>keys.delete(`${occurrence.from}:${occurrence.to}`))&&keys.size===0;
+};
+
 export type ExactRenameEditProjectionResult =
   | { ok: true; edits: readonly ExactRenameEdit[] }
   | { ok: false; reason: string };

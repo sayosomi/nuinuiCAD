@@ -7,6 +7,7 @@ import { createDslSemanticOccurrenceIndex, dslSemanticIdentityKey, dslSemanticOc
 import { parseGeometryArrayDeferredModuleExportId } from "../dsl/geometryArraySemanticAnalysis";
 import { isModifierColorProperty, modifierPublicColorReference } from "../dsl/dslModifierAuthoring";
 import { isAuthoredDslIdentifierChar } from "../dsl/dslTokens";
+import { authoredLogicalStatementIndexForRange } from "../dsl/sourceOwnership";
 import {
   createModuleSemanticRangeIndex,
   moduleSemanticDeclarationRange,
@@ -62,10 +63,6 @@ const validIdentifier = (name: string) => {
   if (!name || ![...name].every(isAuthoredDslIdentifierChar) || !/^[^0-9\s]/.test(name)) return false;
   return !new Set(["true", "false", "module", "export", "point", "line", "path", "curve", "arc"]).has(name);
 };
-
-const statementIndexForOffset = (compiled: CompiledDslDocument, offset: number) => compiled.statements.findIndex((statement) =>
-  statement.physicalSpan.segments.some((segment) => offset >= segment.from && offset <= segment.to)
-);
 
 const publicStyleProperty = (statement: CompiledDslDocument["statements"][number] | undefined) =>
   statement?.kind === "modifierProperty" && modifierPublicColorReference(statement.property.key, statement.property.value) !== null;
@@ -316,8 +313,9 @@ export const moduleSemanticStableFingerprint = (compiled: CompiledDslDocument, r
       ? [[index, { segments: statement.physicalSpan.segments, public: publicStyleProperty(statement) }]] as const
       : []));
   const styleReferences = styleProperties.size ? createDslSemanticOccurrenceIndex(compiled).occurrences.flatMap(occurrence => {
-    const index = statementIndexForOffset(compiled, occurrence.from);
-    const property = styleProperties.get(index);
+    const index=authoredLogicalStatementIndexForRange({normalizedSource:compiled.spans.sourceMap.source,
+      sourceRevision:compiled.spans.sourceMap.sourceRevision},compiled,occurrence);
+    const property = index===null?undefined:styleProperties.get(index);
     if (!property?.segments.some(segment => occurrence.from >= segment.from && occurrence.to <= segment.to)) return [];
     // A recompile still succeeds when a bare parameter is renamed to a
     // reserved role or captured by a closer const. Its authored parameter
@@ -656,8 +654,12 @@ export const analyzeModuleSemanticRename = (
   }
   for (const token of canonical.tokens) {
     if (moduleSemanticTargetKey(token.target) !== targetKey) continue;
-    const statementIndex = statementIndexForOffset(compiled, token.from);
-    if (statementIndex < 0 || token.to <= token.from || sourceText.slice(token.from, token.to) !== oldName) {
+    // Canonical semantic identity + complete occurrence set establish which
+    // token is being renamed. Its authored logical projection supplies the
+    // splice range; final exact candidate recompilation remains mandatory.
+    const statementIndex=authoredLogicalStatementIndexForRange({normalizedSource:sourceText,
+      sourceRevision:compiled.spans.sourceMap.sourceRevision},compiled,token);
+    if (statementIndex===null || sourceText.slice(token.from, token.to) !== oldName) {
       return { verdict: "rejected", reason: "span-mismatch" };
     }
     const replacement = shorthandRenameReplacement(sourceText, compiled, index, token, target, oldName, newName) ?? {
@@ -824,12 +826,9 @@ export const analyzeRecordSemanticRename = (
   if (!validIdentifier(newName)) return { verdict: "rejected", reason: "invalid-name", detail: "名前をDSL識別子として安全に表現できません。" };
 
   const occurrenceIndex = createDslSemanticOccurrenceIndex(compiled);
-  const identityKey = dslSemanticIdentityKey(target);
-  const occurrences = occurrenceIndex.occurrences.filter((occurrence) => dslSemanticIdentityKey(occurrence.identity) === identityKey);
-  const declaration = occurrences.find((occurrence) => occurrence.kind === "declaration");
-  if (!declaration || occurrences.filter((occurrence) => occurrence.kind === "declaration").length !== 1) {
-    return { verdict: "rejected", reason: "target-not-found" };
-  }
+  const selected=dslSemanticOccurrenceSet(occurrenceIndex,target);
+  if(selected.status!=="ready")return {verdict:"rejected",reason:"target-not-found"};
+  const {declaration,occurrences}=selected;
   const oldName = sourceText.slice(declaration.from, declaration.to);
   if (!oldName || !validIdentifier(oldName)) return { verdict: "rejected", reason: "span-mismatch" };
   if (newName === oldName) return { verdict: "ok", target, oldName, newName, entries: [] };
@@ -841,7 +840,9 @@ export const analyzeRecordSemanticRename = (
   const entries: SourceSemanticRenameSpliceEntry[] = [];
   const seen = new Set<string>();
   for (const occurrence of occurrences) {
-    if (occurrence.to <= occurrence.from || sourceText.slice(occurrence.from, occurrence.to) !== oldName) {
+    const statementIndex=authoredLogicalStatementIndexForRange({normalizedSource:sourceText,
+      sourceRevision:compiled.spans.sourceMap.sourceRevision},compiled,occurrence);
+    if (statementIndex===null || sourceText.slice(occurrence.from, occurrence.to) !== oldName) {
       return { verdict: "rejected", reason: "span-mismatch" };
     }
     let from = occurrence.from;
@@ -865,7 +866,7 @@ export const analyzeRecordSemanticRename = (
     if (seen.has(key)) continue;
     seen.add(key);
     entries.push({
-      statementIndex: statementIndexForOffset(compiled, occurrence.from),
+      statementIndex,
       span: { start: 0, end: 0 },
       oldName: expectedText,
       newName: replacement,

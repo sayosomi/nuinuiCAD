@@ -103,22 +103,30 @@ const authoredPhysicalClaimsForRange=(source:SourceSnapshot,compiled:PhysicalSou
   return {status:"ready" as const,claimIndices:minimal};
 };
 
-/** A read-only result already has a uniquely proven semantic declaration.
- * Equal parser projections (e.g. an extract head/member) can cover the
- * same physical token, and a partial compiler can lack an edit-ready
- * identity. Neither is an excuse to publish a stale or crossing range.
- * This proof is deliberately not an edit authority. */
-export const authoredReadOnlyRangeMatches=(source:SourceSnapshot,compiled:PhysicalSourceDocument,range:{from:number;to:number}):boolean=>{
+/** One authored physical statement may be represented by several parser
+ * projections (e.g. an extract header and generated member). For an
+ * already-proven semantic token, equivalent claims share its *logical
+ * statement projection*, not its declaration identity. This is exclusively
+ * a range projection: callers must separately authorize their operation. */
+export const authoredLogicalStatementIndexForRange=(source:SourceSnapshot,compiled:PhysicalSourceDocument,range:{from:number;to:number}):number|null=>{
   const result=authoredPhysicalClaimsForRange(source,compiled,range);
-  if(result.status!=="ready"||!result.claimIndices.length)return false;
+  if(result.status!=="ready"||!result.claimIndices.length)return null;
   const first=compiled.statements[result.claimIndices[0]!]!;
-  return result.claimIndices.every(index=>{
+  if(!result.claimIndices.every(index=>{
     const item=compiled.statements[index]!;
     return item.documentRange.from===first.documentRange.from&&item.documentRange.to===first.documentRange.to&&
       item.physicalSpan.segments.length===first.physicalSpan.segments.length&&
       item.physicalSpan.segments.every((segment,i)=>segment.from===first.physicalSpan.segments[i]!.from&&segment.to===first.physicalSpan.segments[i]!.to);
-  });
+  }))return null;
+  const logical=compiled.spans.logicalStatementByRangeFrom.get(first.documentRange.from);
+  if(!logical||logical.range.to!==first.documentRange.to)return null;
+  return result.claimIndices[0]!;
 };
+
+/** Physical location proof for a separately proven read-only identity.
+ * It does not establish the editable owner or authorize any edit. */
+export const authoredReadOnlyRangeMatches=(source:SourceSnapshot,compiled:PhysicalSourceDocument,range:{from:number;to:number}):boolean=>
+  authoredLogicalStatementIndexForRange(source,compiled,range)!==null;
 
 /** Strict owner identity remains required for Source edits. */
 export const authoredPhysicalOwnerForRange = (

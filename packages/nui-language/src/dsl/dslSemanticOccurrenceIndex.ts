@@ -146,8 +146,18 @@ export const semanticIdentityForModuleTarget = (
   if (target.kind === "documentBinding") return { kind: "typed", bindingId: target.bindingId };
   if (target.kind === "moduleSource" && target.documentId === undefined) {
     const statementIndex = statementIndexForId(compiled, target.statementId);
-    if (statementIndex !== undefined && compiled.statements[statementIndex]?.kind === "layerDeclaration") {
-      return { kind: "source", statementId: target.statementId };
+    const namespace=compiled.sourceLexicalNamespace;
+    const name=statementIndex===undefined?undefined:compiled.statements[statementIndex]?.name;
+    const scope=statementIndex===undefined?undefined:namespace?.scopeIndex.scopeOfStatement.get(statementIndex);
+    const declarations=(scope&&name?namespace?.declarationsByScopeAndName.get(scope)?.get(name):undefined)?.filter(declaration=>
+      declaration.statementId===target.statementId&&declaration.statementIndex===statementIndex)??[];
+    // Definition, reference, and rename must normalize a source statement to
+    // the same canonical declaration identity. In particular a Record value
+    // is not a generic Module member merely because it is authored inside a
+    // Module. This also reuses the existing element/source/typed decisions.
+    if(declarations.length===1){
+      const identity=declarationIdentity(compiled,declarations[0]!);
+      if(identity)return identity;
     }
     const elementId = statementIndex === undefined ? null : elementIdForStatementIndex(compiled, statementIndex);
     if (elementId) return { kind: "element", elementId };

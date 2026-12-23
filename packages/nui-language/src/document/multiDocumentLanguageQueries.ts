@@ -27,7 +27,7 @@ import {
   type DocumentTextRange,
   type MultiDocumentSourceSnapshot
 } from "./multiDocumentPrimitives";
-import { directConstEditsExactlyCover, type DirectConstRelocation } from "./typedRenameSplice";
+import { directConstEditsExactlyCover, exactRenameEditsCoverOccurrences, type DirectConstRelocation } from "./typedRenameSplice";
 import type { MultiDocumentPublicApiEntry } from "./multiDocumentPublicApi";
 
 export type MultiDocumentSemanticOccurrence = {
@@ -745,28 +745,6 @@ export type MultiDocumentRenamePlanResult =
       reason: "unavailable" | "incomplete-discovery" | "stale-or-invalid" | "unsafe-edit-proof";
     };
 
-const editsSafelyCoverOccurrences = (
-  source: string,
-  edits: readonly MultiDocumentRenameEdit[],
-  occurrences: readonly MultiDocumentSemanticOccurrence[]
-) => {
-  const ordered = [...edits].sort((left, right) => left.from - right.from || left.to - right.to);
-  for (const [index, edit] of ordered.entries()) {
-    if (
-      !Number.isInteger(edit.from) || !Number.isInteger(edit.to) ||
-      edit.from < 0 || edit.to <= edit.from || edit.to > source.length ||
-      source.slice(edit.from, edit.to) !== edit.expectedText
-    ) return false;
-    if (index > 0 && edit.from < ordered[index - 1]!.to) return false;
-    if (!occurrences.some((occurrence) =>
-      edit.from === occurrence.location.range.from && edit.to === occurrence.location.range.to
-    )) return false;
-  }
-  return occurrences.every((occurrence) => ordered.some((edit) =>
-    edit.from === occurrence.location.range.from && edit.to === occurrence.location.range.to
-  ));
-};
-
 /**
  * Group a rename by exact source owner and require every document-specific
  * semantic owner to prove its complete edit set. One rejection rejects the
@@ -825,7 +803,7 @@ export const planMultiDocumentRename = (input: {
     if (proof.status !== "ok" || !(proof.directConst
       ? directConstEditsExactlyCover(source.normalizedSource, proof.edits, proof.directConst,
           occurrences.map(item => ({ ...item.location.range, kind: item.kind })))
-      : editsSafelyCoverOccurrences(source.normalizedSource, proof.edits, occurrences))) {
+      : exactRenameEditsCoverOccurrences(source.normalizedSource, proof.edits, occurrences.map(item=>item.location.range)))) {
       return { status: "rejected", reason: "unsafe-edit-proof" };
     }
     documents.push({
