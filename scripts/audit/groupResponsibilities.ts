@@ -345,12 +345,25 @@ export const parsedGroupResponsibilities = (input: ExtractedSource) => {
 };
 
 export type FixedGroupDepthGuard = { path: string; expression: string };
+const explicitGroupDepthOperand = /\bgroupDepth\b|\b(?:groups|groupPath|groupScopes|ancestorGroupIds|groupAncestors)\.length\b|\.filter\([^)]*["']group["'][^)]*\)\.length/i;
+const directGroupAncestorOperand = /^(?:parent\.parentGroupId|group\.enclosing)$/;
+const groupWord = /\bgroup\b/i;
+const genericDepthWord = /\bdepth\b/i;
+// Every accepted AST match must contain one of these exact source-text
+// fragments (getText reads the original script). This is a negative proof,
+// not a replacement parser: ambiguous candidates still enter the same AST
+// traversal, and comments/strings can only cause extra parsing, not a guard.
+const couldContainGroupDepthGuard = (content: string): boolean =>
+  explicitGroupDepthOperand.test(content) ||
+  /(?:parent\.parentGroupId|group\.enclosing)/.test(content) ||
+  (genericDepthWord.test(content) && groupWord.test(content));
 /** Deliberately narrow guard: exact Group-depth comparisons in TS production
  * code. Ambiguous path/physical-segment counts remain in the broad search
  * ledger; a one-segment physical range check is not a hierarchy limit. */
 export const fixedGroupDepthGuards = (path: string, content: string): FixedGroupDepthGuard[] => {
   if (!/\.[cm]?tsx?$/.test(path) || /\.(?:test|spec)\./.test(path) ||
-      !/^(?:packages\/nui-language\/src|src|vscode-extension\/src)\//.test(path)) return [];
+      !/^(?:packages\/nui-language\/src|src|vscode-extension\/src)\//.test(path) ||
+      !couldContainGroupDepthGuard(content)) return [];
   const file = ts.createSourceFile(path, content, ts.ScriptTarget.Latest, true);
   const guards: FixedGroupDepthGuard[] = [];
   const comparisons = new Set([ts.SyntaxKind.EqualsEqualsToken, ts.SyntaxKind.EqualsEqualsEqualsToken,
@@ -358,18 +371,21 @@ export const fixedGroupDepthGuards = (path: string, content: string): FixedGroup
     ts.SyntaxKind.LessThanEqualsToken, ts.SyntaxKind.GreaterThanToken, ts.SyntaxKind.GreaterThanEqualsToken]);
   const visit = (node: ts.Node) => {
     if (ts.isBinaryExpression(node) && comparisons.has(node.operatorToken.kind)) {
-      const left = node.left.getText(file);
-      const right = node.right.getText(file);
       const positiveInteger = /^\d+$/;
-      const operand = positiveInteger.test(right) ? left : positiveInteger.test(left) ? right : null;
-      const explicitGroupDepth = operand && (/\bgroupDepth\b/i.test(operand) ||
-        /\b(?:groups|groupPath|groupScopes|ancestorGroupIds|groupAncestors)\.length\b/i.test(operand) || /\.filter\([^)]*["']group["'][^)]*\)\.length/i.test(operand));
+      // getText on both sides of every comparison is expensive in bulk
+      // compiler files. A bare integer literal is a necessary token kind.
+      const numeric = (operand: ts.Expression) =>
+        ts.isNumericLiteral(operand) && positiveInteger.test(operand.getText(file));
+      const operand = numeric(node.right) ? node.left.getText(file)
+        : numeric(node.left) ? node.right.getText(file) : null;
+      const explicitGroupDepth = operand && explicitGroupDepthOperand.test(operand);
       const genericDepth = operand && /^(?:\+\+)?depth$/i.test(operand) &&
-        /\bgroup\b/i.test(node.parent.getText(file));
+        groupWord.test(node.parent.getText(file));
       if (explicitGroupDepth || genericDepth) guards.push({ path, expression: node.getText(file).replace(/\s+/g, " ").trim() });
     }
     if (ts.isPropertyAccessExpression(node) &&
-        /^(?:parent\.parentGroupId|group\.enclosing)$/.test(node.getText(file))) {
+        (node.name.text === "parentGroupId" || node.name.text === "enclosing") &&
+        directGroupAncestorOperand.test(node.getText(file))) {
       // A direct Boolean test of the next ancestor is a one-hop admission
       // candidate, unlike reading that edge to continue iterative traversal.
       const parent = node.parent;
