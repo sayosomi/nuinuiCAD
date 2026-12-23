@@ -16,7 +16,7 @@
 import type { DslSpan, DslStatement } from "../dsl/dslTypes";
 import { dslRequiredValueTypeOf, nominalRecordTypeOfDslValueType, type DslNonArrayValueType, type DslValueType } from "../dsl/dslValueTypes";
 
-export type ScopeKind = "root" | "group" | "then" | "else" | "forGroup" | "module" | "layout" | "extract" | "example";
+export type ScopeKind = "root" | "group" | "namespace" | "then" | "else" | "forGroup" | "module" | "layout" | "extract" | "example";
 export type ScopeId = string;
 
 export type LexicalScope = {
@@ -120,8 +120,8 @@ export const buildLexicalScopeIndex = (
       scopeId = ROOT_SCOPE_ID;
     } else {
       const parent = statements[enclosing.statementIndex];
-      if (parent.kind === "group") {
-        scopeId = `group:${resolveStatementId(enclosing.statementIndex, parent)}`;
+      if (parent.kind === "group" || parent.kind === "namespace") {
+        scopeId = `${parent.kind}:${resolveStatementId(enclosing.statementIndex, parent)}`;
       } else if (parent.kind === "example") {
         scopeId = `example:${resolveStatementId(enclosing.statementIndex, parent)}`;
       } else if (isForGroup(parent)) {
@@ -173,8 +173,8 @@ export const buildLexicalScopeIndex = (
     const parentId = scopeOfStatement(index);
     if (statement.kind === "extract") {
       registerScope(`extract:${resolveStatementId(index, statement)}`, "extract", parentId, index);
-    } else if (statement.kind === "group") {
-      registerScope(`group:${resolveStatementId(index, statement)}`, "group", parentId, index);
+    } else if (statement.kind === "group" || statement.kind === "namespace") {
+      registerScope(`${statement.kind}:${resolveStatementId(index, statement)}`, statement.kind, parentId, index);
     } else if (statement.kind === "example") {
       registerScope(`example:${resolveStatementId(index, statement)}`, "example", parentId, index);
     } else if (isForGroup(statement)) {

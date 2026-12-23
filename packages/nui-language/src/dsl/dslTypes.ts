@@ -348,6 +348,8 @@ export type DslLayerConfiguration =
 export type DslStatement =
   | (DslStatementBase & { kind: "moduleExportBlock"; entries: readonly DslModuleExportEntry[] })
   | (DslStatementBase & { kind: "example" })
+  /** Transitional pure lexical scope; it is never a runtime CAD element. */
+  | (DslStatementBase & { kind: "namespace" })
   | (DslStatementBase & { kind: "layerDeclaration"; configuration?: DslLayerConfiguration })
   | (DslStatementBase & { kind: "layout" })
   | (DslStatementBase & { kind: "print" })
@@ -492,6 +494,8 @@ export type DslStatement =
   | (DslStatementBase & { kind: "blockElse" });
 
 export type ParseDslResult = {
+  /** Internal coordinated cutover only; the public nui1 source mode remains legacy until #2971. */
+  namespaceTransition?: true;
   /** Exact indexes of declarations with an admitted authored geometry marker. */
   unassignedReferenceStatementIndexes?: readonly number[];
   statements: DslStatement[];

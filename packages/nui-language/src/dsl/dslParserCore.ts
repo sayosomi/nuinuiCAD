@@ -16,7 +16,7 @@ import type {
   DrawingModifierStrokeStyle,
   DrawingModifierStrokeColor
 } from "../types/geometry";
-import { isBareDslIdentifierChar, isDslNamedLayerVisibilityName, isDslSymbolicOperatorChar, splitDslTerms, unquoteDslString } from "./dslTokens";
+import { isAuthoredDslName, isBareDslIdentifierChar, isDslNamedLayerVisibilityName, isDslSymbolicOperatorChar, splitDslTerms, unquoteDslString } from "./dslTokens";
 import {
   createLogicalStatementSourceMap,
   logicalSubstatement,
@@ -117,6 +117,7 @@ const mutationKeywords = new Set<string>([
 
 const nonElementKinds = new Set<DslStatement["kind"]>([
   "example",
+  "namespace",
   "extract",
   "layerDeclaration",
   "layout",
@@ -966,6 +967,7 @@ const parseLine = (
   opensOnNextLine: boolean,
   project: (span: DslSpan) => DslPhysicalSpan | null,
   stagedAuthoredEndpoint?: true,
+  namespaceTransition?: true,
 ): ParsedLine => {
   if (/^stop(?:\s|$)/.test(logicalText)) {
     return fromSettings(parseDslSettingsStatement(logicalText, { opensBlock: opensOnNextLine }), line, endLine, project);
@@ -1007,6 +1009,28 @@ const parseLine = (
     return { statement, diagnostics };
   }
   const keyword = logicalText.match(leadingIdentifier)?.[0] ?? "";
+  if (namespaceTransition && keyword === "namespace") {
+    // The new statement uses the same logical statement, identifier and
+    // physical-span machinery. It deliberately accepts no drawing attributes.
+    const brace = opensOnNextLine ? null : /\{\s*$/.exec(logicalText);
+    const end = brace?.index ?? logicalText.length;
+    const name = logicalText.slice(keyword.length, end).trim();
+    const start = logicalText.indexOf(name, keyword.length);
+    if ((!brace && !opensOnNextLine) || !isAuthoredDslName(name) || name.startsWith("@")) {
+      return { diagnostics: [diagnostic(line, "namespace には名前とブロックだけを指定してください。",
+        "invalid-namespace-header", project({ start: 0, end: keyword.length }) ?? undefined)] };
+    }
+    return {
+      statement: {
+        ...baseFrom({
+          name, nameSpan: { start, end: start + name.length }, keywordSpan: { start: 0, end: keyword.length },
+          opensBlock: true, payloadSpans: {}, attrs: []
+        }, line, endLine),
+        kind: "namespace"
+      },
+      diagnostics: []
+    };
+  }
   if (keyword === dslStatementKeywords.example) {
     const invalidHeader = () => ({
       diagnostics: [diagnostic(line, "example は名前を持たないブロックです。", "invalid-example-header")]
@@ -1084,7 +1108,7 @@ const parseLine = (
       diagnostics: [removedProfileSyntax]
     };
   }
-  const exportBlock = /^export\s*\{/.test(logicalText) ? parseDslModuleExportBlock(logicalText) : null;
+  const exportBlock = /^export\s*\{/.test(logicalText) ? parseDslModuleExportBlock(logicalText, namespaceTransition) : null;
   if (exportBlock) {
     return {
       statement: {
@@ -1175,7 +1199,7 @@ const parseLine = (
 
 type BlockFrame = {
   statementIndex: number;
-  kind: "group" | "conditionalGroup" | "forGroup" | "layout" | "moduleDefinition" | "recordDefinition" | "modifier" | "modifierProfile" | "example";
+  kind: "group" | "namespace" | "conditionalGroup" | "forGroup" | "layout" | "moduleDefinition" | "recordDefinition" | "modifier" | "modifierProfile" | "example";
   branch: "then" | "else";
   line: number;
 };
@@ -1187,6 +1211,7 @@ export const blockFrameKind = (statement: DslStatement): BlockFrame["kind"] | nu
   if (statement.kind === "modifierDefinition") return "modifier";
   if (statement.kind === "modifierProfileBlock") return "modifierProfile";
   if (statement.kind === "group") return "group";
+  if (statement.kind === "namespace") return "namespace";
   if (statement.kind === "layout") return "layout";
   if (statement.kind === "element") {
     if (statement.type === "conditionalGroup") return "conditionalGroup";
@@ -1254,7 +1279,7 @@ const applyBlockStructure = (
         hasExample = true;
       }
     } else if (stack.some((frame) => frame.kind === "example")) {
-      const allowed = directExampleImport || statement.kind === "group" || statement.kind === "moduleInstance" ||
+      const allowed = directExampleImport || statement.kind === "group" || statement.kind === "namespace" || statement.kind === "moduleInstance" ||
         statement.kind === "transformation" || statement.kind === "extract" || statement.kind === "next" ||
         statement.kind === "layerDeclaration" ||
         ((statement.kind === "typedDeclaration" || statement.kind === "element") && !statement.exported);
@@ -1518,7 +1543,7 @@ const decorateStatement = (statement: DslStatement, logical: LogicalStatement, s
   if (statement.kind === "example" && statement.modifierNameSpans) {
     statement.modifierNamePhysicalSpans = statement.modifierNameSpans.map(span => project(span));
   }
-  if (statement.kind === "element" || statement.kind === "group" || statement.kind === "extract" || statement.kind === "moduleInstance") {
+  if (statement.kind === "element" || statement.kind === "group" || statement.kind === "namespace" || statement.kind === "extract" || statement.kind === "moduleInstance") {
     if (statement.kind === "element") {
       statement.exportPhysicalSpan = statement.exportSpan ? project(statement.exportSpan) : null;
       statement.layerReferencePhysicalSpan = statement.layerReferenceSpan ? project(statement.layerReferenceSpan) : null;
@@ -1612,7 +1637,7 @@ const decorateDiagnostic = (
   return { ...item, sourceRevision: sourceMap.sourceRevision, ...(logical ? { physicalSpan: physicalSpanForStatement(logical) } : {}) };
 };
 
-export const parseDslSnapshot = (snapshot: SourceSnapshot, stagedAuthoredEndpoint?: true): ParseDslResult => {
+export const parseDslSnapshot = (snapshot: SourceSnapshot, stagedAuthoredEndpoint?: true, namespaceTransition?: true): ParseDslResult => {
   const statements: DslStatement[] = [];
   const diagnostics: DslDiagnostic[] = [];
   const sourceMap = createLogicalStatementSourceMap(snapshot, stagedAuthoredEndpoint);
@@ -1701,7 +1726,7 @@ export const parseDslSnapshot = (snapshot: SourceSnapshot, stagedAuthoredEndpoin
     const project = (span: DslSpan) => physicalSpanForLogicalRange(sourceMap, logical, span);
     const authored = /^export\s*\{/.test(logical.logicalText)
       ? logicalTextWithPhysicalNewlines(sourceMap.source, logical) : logical.logicalText;
-    const parsed = parseLine(authored, logical.range.startLine, logical.range.endLine, opensOnNextLine, project, stagedAuthoredEndpoint);
+    const parsed = parseLine(authored, logical.range.startLine, logical.range.endLine, opensOnNextLine, project, stagedAuthoredEndpoint, namespaceTransition);
     if (parsed.statement) {
       const statement = decorateStatement(parsed.statement, logical, sourceMap);
       if (statement.kind === "modifierProperty" && !statement.property.hasTrailingComma) {
@@ -1847,11 +1872,12 @@ export const parseDslSnapshot = (snapshot: SourceSnapshot, stagedAuthoredEndpoin
     statement.enclosing = { statementIndex: statement.extractPart.declarationIndex, branch: "then" };
   }
   validateModifierPropertySeparators(statements, adjacentCloseByProperty, diagnostics);
-  classifyCopyMembers(statements);
+  classifyCopyMembers(statements, namespaceTransition);
   finalizeModifierStatements(statements, diagnostics);
   reportDuplicateNames(statements, diagnostics);
   return {
     statements,
+    ...(namespaceTransition ? { namespaceTransition } : {}),
     ...(unassignedReferenceStatementIndexes.length ? { unassignedReferenceStatementIndexes } : {}),
     diagnostics: diagnostics.map((item) => decorateDiagnostic(item, sourceMap)),
     sourceRevision: snapshot.sourceRevision,

@@ -56,6 +56,19 @@ describe("legacy Group-depth guard census", () => {
     expect(unclassifiedGroupDepthGuards(guards, [])).toEqual(guards);
     expect(unclassifiedGroupDepthGuards(guards, [guards[0]!])).toEqual(guards.slice(1));
   });
+  it("retains reversed comparisons and generic depth with Group context after the safe source prefilter", () => {
+    const path = "src/commands/sample.ts";
+    const cases = [
+      ["if (2 < groupDepth) return null", "2 < groupDepth"],
+      ["if (depth > 3 && group) return null", "depth > 3"],
+      ['if (items.filter(x => x.kind === "group").length > 4) return null', 'items.filter(x => x.kind === "group").length > 4'],
+      ["if (parent.parentGroupId) return null", "parent.parentGroupId"],
+      ["if (group.enclosing) return null", "group.enclosing"]
+    ];
+    for (const [source, expression] of cases) expect(fixedGroupDepthGuards(path, source)).toEqual([{ path, expression }]);
+    expect(fixedGroupDepthGuards(path, "// groupDepth > 2\nif (counter > 3) return null")).toEqual([]);
+    expect(fixedGroupDepthGuards(path, "if (depth > 3) return null")).toEqual([]);
+  });
   it("keeps actual production Group-depth checks classified", () => {
     const actual = groupAuditFilePaths(process.cwd()).flatMap(path =>
       /^(?:packages\/nui-language\/src|src|vscode-extension\/src)\/.+\.[cm]?tsx?$/.test(path) && !/\.(?:test|spec)\./.test(path)

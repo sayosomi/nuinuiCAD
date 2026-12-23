@@ -27,6 +27,7 @@ export type SourceLexicalDeclarationKind =
   | "recordValue"
   | "extract"
   | "group"
+  | "namespace"
   | "geometry"
   | "conditionalGroup"
   | "forGroup"
@@ -58,6 +59,8 @@ export type SourceLexicalNamespaceCollision = {
 };
 
 export type SourceLexicalNamespaceIndex = {
+  /** Internal phase only. Public nui1 retains the file-root absolute rule until cutover. */
+  namespaceTransition?: true;
   scopeIndex: LexicalScopeIndex;
   declarationsByScope: ReadonlyMap<ScopeId, readonly SourceLexicalDeclaration[]>;
   declarationsByScopeAndName: ReadonlyMap<ScopeId, ReadonlyMap<string, readonly SourceLexicalDeclaration[]>>;
@@ -114,7 +117,7 @@ export const sourceLayerDeclarationsInScope = (
       if (declarations.length !== 1 || name === "default") continue;
       const declaration = declarations[0]!;
       const kind = index.scopeIndex.scopes.get(id)?.kind;
-      if (declaration.kind === "layer" && (kind === "root" || kind === "group" || kind === "module" || kind === "example")) layers.push(declaration);
+      if (declaration.kind === "layer" && (kind === "root" || kind === "group" || kind === "namespace" || kind === "module" || kind === "example")) layers.push(declaration);
     }
   }
   return layers;
@@ -269,6 +272,7 @@ export type SourceLexicalPathResolution = {
 };
 
 export type BuildSourceLexicalNamespaceOptions = {
+  namespaceTransition?: true;
   stagedAuthoredEndpoint?: true;
   recordSemanticAnalysis?: RecordSemanticAnalysis;
   recordTypes?: Pick<RecordSemanticAnalysisInput, "identityForDefinition" | "externalDefinitions" | "resolveExternalDefinition" | "deferImportedTypes">;
@@ -299,6 +303,7 @@ const declarationKindOf = (statement: DslStatement): SourceLexicalDeclarationKin
   if (statement.kind === "moduleInstance") return "moduleInstance";
   if (statement.kind === "recordDefinition") return "recordDefinition";
   if (statement.kind === "group") return "group";
+  if (statement.kind === "namespace") return "namespace";
   if (statement.kind === "extract") return "extract";
   if (statement.kind === "typedDeclaration") {
     return nominalRecordTypeOfDslValueType(dslRequiredValueTypeOf(statement.valueType)) ? "recordValue" : "typedDeclaration";
@@ -351,13 +356,13 @@ export const sourceNamespaceScopeIdForDeclaration = (
   declaration: SourceLexicalDeclaration
 ): ScopeId | null => {
   if (declaration.kind === "extract") return `extract:${declaration.statementId}`;
-  if (declaration.kind === "group") return `group:${declaration.statementId}`;
+  if (declaration.kind === "group" || declaration.kind === "namespace") return `${declaration.kind}:${declaration.statementId}`;
   if (declaration.kind === "forGroup") return `for:${declaration.statementId}`;
   if (declaration.kind === "conditionalGroup") return `if:${declaration.statementId}:then`;
   return null;
 };
 
-const sourceNamespaceScopeIdsForDeclaration = (
+export const sourceNamespaceScopeIdsForDeclaration = (
   index: SourceLexicalNamespaceIndex,
   declaration: SourceLexicalDeclaration
 ): readonly ScopeId[] => {
@@ -479,6 +484,7 @@ export const buildSourceLexicalNamespaceIndex = (
             (candidate.kind === "layer" && declaration.kind === "layer") ||
             (candidate.kind === "style" && declaration.kind === "style") ||
             candidate.kind === "extract" || declaration.kind === "extract" ||
+            candidate.kind === "namespace" || declaration.kind === "namespace" ||
             (isSourceOnlyDeclaration(candidate) && isSourceOnlyDeclaration(declaration))
           )
         );
@@ -639,7 +645,7 @@ export const buildSourceLexicalNamespaceIndex = (
         declaration.statement.namePhysicalSpan ?? null
       );
     }
-    if (scopeKind !== "root" && scopeKind !== "module" && scopeKind !== "group" && scopeKind !== "example") {
+    if (scopeKind !== "root" && scopeKind !== "module" && scopeKind !== "group" && scopeKind !== "namespace" && scopeKind !== "example") {
       addLayerDiagnostic(
         declaration.statement,
         declaration.statementIndex,
@@ -787,6 +793,7 @@ export const buildSourceLexicalNamespaceIndex = (
   });
 
   const baseIndex: SourceLexicalNamespaceIndex = {
+    ...(options.namespaceTransition ? { namespaceTransition: options.namespaceTransition } : {}),
     scopeIndex,
     declarationsByScope,
     declarationsByScopeAndName,
@@ -1000,6 +1007,20 @@ export const sourceModuleBodyGeometryScope = (
  * resolved by the preceding segment. Import aliases use this same first-step
  * lexical rule and delegate only their public member lookup through the
  * optional external namespace resolver. */
+/** Absolute lookup's lexical root, not a runtime instance or container. */
+export const sourceAbsoluteRootScope = (
+  index: Pick<SourceLexicalNamespaceIndex, "scopeIndex" | "namespaceTransition">,
+  statementIndex: number,
+  spendWork?: (units: number) => boolean
+): ScopeId | null => {
+  if (!index.namespaceTransition) return index.scopeIndex.rootScopeId;
+  const start = index.scopeIndex.scopeOfStatement.get(statementIndex);
+  if (!start) return null;
+  const chain = scopeChain(index.scopeIndex, start, spendWork);
+  if (!chain.length) return null;
+  return chain.find(id => index.scopeIndex.scopes.get(id)?.kind === "module") ?? index.scopeIndex.rootScopeId;
+};
+
 export function resolveSourceLexicalPath(
   index: SourceLexicalNamespaceIndex,
   statementIndex: number,
@@ -1018,6 +1039,7 @@ export function resolveSourceLexicalPath(
   options: ResolveSourceLexicalPathOptions = {}
 ): SourceLexicalLookupWithExternal {
   if (path.moduleBody) {
+    if (index.namespaceTransition) return { kind: "undefined" };
     if (!options.moduleBodyGeometry || options.terminalNamespace || path.absolute ||
         path.segments.length !== 2 || path.segments[0] !== "module") return { kind: "undefined" };
     const owner = sourceModuleBodyGeometryScope(index, statementIndex, options.spendWork);
@@ -1037,7 +1059,8 @@ export function resolveSourceLexicalPath(
   if (path.segments.length === 0) return { kind: "undefined" };
   if (path.segments.length === 1 && options.terminalNamespace === "layer") {
     const start = index.scopeIndex.scopeOfStatement.get(statementIndex);
-    const scopes = path.absolute ? [index.scopeIndex.rootScopeId] : start
+    const absoluteRoot = path.absolute ? sourceAbsoluteRootScope(index, statementIndex, options.spendWork) : null;
+    const scopes = path.absolute ? absoluteRoot ? [absoluteRoot] : [] : start
       ? closedModuleScopeChain(index.scopeIndex, start, options.spendWork) : [];
     for (const scopeId of scopes) {
       const bucket = index.declarationsByScopeAndName.get(scopeId)?.get(path.segments[0]!) ?? [];
@@ -1054,14 +1077,15 @@ export function resolveSourceLexicalPath(
 
   const startScope = index.scopeIndex.scopeOfStatement.get(statementIndex);
   if (!startScope) return { kind: "undefined" };
-  const rootScope = index.scopeIndex.rootScopeId;
+  const rootScope = path.absolute ? sourceAbsoluteRootScope(index, statementIndex, options.spendWork) : null;
+  if (path.absolute && !rootScope) return { kind: "undefined" };
   const first = path.absolute
     ? (() => {
-        const bucket = index.declarationsByScopeAndName.get(rootScope)?.get(path.segments[0]) ?? [];
+        const bucket = index.declarationsByScopeAndName.get(rootScope!)?.get(path.segments[0]) ?? [];
         if (options.spendWork && !options.spendWork(1 + bucket.length)) return { kind: "undefined" as const };
         const declarations = sourceDeclarationsInNamespace(bucket);
         if (declarations.length === 1) return { kind: "resolved" as const, declaration: declarations[0] };
-        if (declarations.length > 1) return { kind: "ambiguous" as const, scopeId: rootScope, declarations };
+        if (declarations.length > 1) return { kind: "ambiguous" as const, scopeId: rootScope!, declarations };
         return { kind: "undefined" as const };
       })()
     : resolveSourceLexicalDeclaration(index, statementIndex, path.segments[0], options.spendWork);
@@ -1142,8 +1166,9 @@ export const resolveSourceOutputLayerPath = (
   if (!name) return resolution;
   const startScope = index.scopeIndex.scopeOfStatement.get(statementIndex);
   if (!startScope) return resolution;
+  const root = path.absolute ? sourceAbsoluteRootScope(index, statementIndex) : null;
   const scopes = path.segments.length === 1
-    ? path.absolute ? [index.scopeIndex.rootScopeId] : closedModuleScopeChain(index.scopeIndex, startScope)
+    ? path.absolute ? root ? [root] : [] : closedModuleScopeChain(index.scopeIndex, startScope)
     : (() => {
         const parent = resolveSourceLexicalPath(index, statementIndex, {
           ...path, segments: path.segments.slice(0, -1)
@@ -1278,12 +1303,13 @@ export const lexicalReferencePathToDeclaration = (
     const lookup = resolveSourceLexicalPath(namespace, useIndex, { absolute, segments });
     return lookup.kind === "resolved" && lookup.declaration.statementId === statementId;
   };
+  const absoluteRoot = sourceAbsoluteRootScope(namespace, useIndex);
   let scopeId: string | null = declaration.scopeId;
   while (scopeId !== null) {
     if (resolves(false)) return { path: { absolute: false, segments }, declaration };
-    if (scopeId === namespace.scopeIndex.rootScopeId && resolves(true)) return { path: { absolute: true, segments }, declaration };
+    if (scopeId === absoluteRoot && resolves(true)) return { path: { absolute: true, segments }, declaration };
     const scope = namespace.scopeIndex.scopes.get(scopeId);
-    if (!scope || (scope.kind !== "group" && scope.kind !== "extract")) break;
+    if (!scope || (scope.kind !== "group" && scope.kind !== "namespace" && scope.kind !== "extract")) break;
     const owner = namespace.allDeclarations.find((item) => sourceNamespaceScopeIdForDeclaration(item) === scopeId);
     if (!owner) break;
     segments.unshift(owner.name);

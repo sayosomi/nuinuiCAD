@@ -23,7 +23,7 @@ import {
   sourceModuleBodyGeometryScope,
   resolveSourceGeneratedPart,
   resolveSourceLexicalPathFromDeclaration,
-  sourceNamespaceScopeIdForDeclaration,
+  sourceNamespaceScopeIdsForDeclaration,
   type SourceLexicalDeclaration,
   type SourceLexicalLookup,
   type SourceLexicalExternalLookup,
@@ -3120,6 +3120,7 @@ export const analyzeModuleSemantics = (input: ModuleSemanticAnalysisInput): Modu
         addLocal(statementIndex, issue(code, at, message));
         return semantic(null, "invalid");
       };
+      if (sourceNamespace.namespaceTransition) return reject("namespace-module-root-retired", prefix, "module:: は廃止されました。定義ルートの :: を使用してください。");
       if (ownerIndex === null) return reject("module-body-root-outside-module", prefix, "module:: は Module 定義の中でのみ使用できます。");
       const parsed = parseDslSourceReference(trimmed);
       const reference = parsed.kind === "valid" ? parsed.reference : null;
@@ -3590,7 +3591,7 @@ export const analyzeModuleSemantics = (input: ModuleSemanticAnalysisInput): Modu
       return semantic(null, "invalid", null, derivedRole);
     };
     const path = reference.path;
-    const absoluteLookup = ownerIndex === null && path.absolute && reference.occurrenceIndex === null && inputMembers[0] !== "input"
+    const absoluteLookup = (ownerIndex === null || sourceNamespace.namespaceTransition) && path.absolute && reference.occurrenceIndex === null && inputMembers[0] !== "input"
       ? resolveSourceLexicalPath(sourceNamespace, lookupIndex, path)
       : null;
     // Explicit lexical roots never fall back to instance exports. Keep the
@@ -5655,17 +5656,14 @@ export const analyzeModuleSemantics = (input: ModuleSemanticAnalysisInput): Modu
 
     const descendants: SourceLexicalDeclaration[] = [];
     const visitedScopes = new Set<string>();
-    const visitContainer = (declaration: SourceLexicalDeclaration) => {
-      const baseScope = sourceNamespaceScopeIdForDeclaration(declaration);
-      const childScopes = declaration.kind === "conditionalGroup"
-        ? [`if:${declaration.statementId}:then`, `if:${declaration.statementId}:else`]
-        : baseScope ? [baseScope] : [];
-      for (const scopeId of childScopes) {
+    const visitScopes = (scopeIds: readonly string[]) => {
+      for (const scopeId of scopeIds) {
         if (visitedScopes.has(scopeId)) continue;
         visitedScopes.add(scopeId);
         for (const child of sourceNamespace.declarationsByScope.get(scopeId) ?? []) {
-          if (child.kind === "group" || child.kind === "conditionalGroup" || child.kind === "forGroup" || child.kind === "extract") {
-            visitContainer(child);
+          const childScopes = sourceNamespaceScopeIdsForDeclaration(sourceNamespace, child);
+          if (childScopes.length) {
+            visitScopes(childScopes);
           } else if (
             child.kind === "geometry" &&
             child.statement.kind === "element" &&
@@ -5677,7 +5675,7 @@ export const analyzeModuleSemantics = (input: ModuleSemanticAnalysisInput): Modu
         }
       }
     };
-    visitContainer(groupDeclaration);
+    visitScopes(sourceNamespaceScopeIdsForDeclaration(sourceNamespace, groupDeclaration));
 
     const references = descendants.flatMap((declaration) => {
       const target = declarationGeometryTarget(declaration, stableStatementIdByIndex);

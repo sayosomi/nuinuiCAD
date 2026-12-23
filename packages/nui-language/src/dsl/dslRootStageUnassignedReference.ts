@@ -400,6 +400,7 @@ const projectLocalRootStageUnassignedReference = (
   const exampleStatementId = exampleIndex === undefined ? undefined : stableIds?.get(exampleIndex);
   if ((exampleIndex !== undefined && !exampleStatementId) || (directGroup !== undefined && !directGroupStatementId) || !stableIds || !ownerStatementId || authored.statements.some((item, index) => item.kind !== "version" && item.kind !== "blockEnd" && !stableIds.has(index))) return;
   const namespace = root?.sourceLexicalNamespace ?? buildSourceLexicalNamespaceIndex(authored.statements, stableIds, {
+    namespaceTransition: authored.namespaceTransition,
     stagedAuthoredEndpoint: options.stagedRootScalarReferenceRoles
   });
   if (namespace.diagnostics.some(diagnostic => diagnostic.severity === "error")) return;

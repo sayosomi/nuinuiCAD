@@ -117,10 +117,10 @@ export const extractMemberStatements = (head: Extract<DslStatement, { kind: "ext
 
 // Resolve at the head, before downstream readers bind generated members.
 // Follow forward copies too. The semantic pass diagnoses cycles and invalid inputs.
-export const classifyCopyMembers = (statements: DslStatement[]) => {
+export const classifyCopyMembers = (statements: DslStatement[], namespaceTransition?: true) => {
   if (!statements.some(item => item.kind === "extract" && item.declaration === "transformCopy")) return;
   const ids = new Map(statements.map((_, i) => [i, String(i)]));
-  const namespace = buildSourceLexicalNamespaceIndex(statements, ids);
+  const namespace = buildSourceLexicalNamespaceIndex(statements, ids, { namespaceTransition });
   const lexical = {
     sourceNamespace: namespace, stableStatementIdByIndex: ids,
     parameterOverlays: statements.flatMap((statement, index) => statement.kind === "moduleDefinition"

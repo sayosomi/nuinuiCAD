@@ -234,6 +234,15 @@ structural relationships while retaining their independent policy gates.
 Container membership alone is not a proof that geometry evaluated or is
 visible, nor that it is included in a formal output.
 
+The lexical and runtime indexes support source-only lexical namespace scopes
+without a corresponding geometry/container identity. The coordinated #2962
+transition uses the canonical parser, source namespace, saved graph and
+compiler to exercise those scopes and definition-root lookup before the
+public cutover. The temporary interpretation context is carried through the
+parse and graph; caches must not reuse identities parsed under the other
+interpretation. The public language remains the current normative nui1
+specification until the coordinated cutover.
+
 
 ### Typed scalar expressions
 

@@ -145,7 +145,7 @@ export const semanticIdentityForModuleTarget = (
   if (target.kind === "documentBinding") return { kind: "typed", bindingId: target.bindingId };
   if (target.kind === "moduleSource" && target.documentId === undefined) {
     const statementIndex = statementIndexForId(compiled, target.statementId);
-    if (statementIndex !== undefined && compiled.statements[statementIndex]?.kind === "layerDeclaration") {
+    if (statementIndex !== undefined && (compiled.statements[statementIndex]?.kind === "layerDeclaration" || compiled.statements[statementIndex]?.kind === "namespace")) {
       return { kind: "source", statementId: target.statementId };
     }
     const elementId = statementIndex === undefined ? null : elementIdForStatementIndex(compiled, statementIndex);
@@ -189,6 +189,7 @@ const declarationIdentity = (
   }
   if (
     declaration.kind === "extract" ||
+    declaration.kind === "namespace" ||
     declaration.kind === "layer" ||
     declaration.kind === "layout" ||
     declaration.kind === "print" ||
@@ -560,7 +561,8 @@ const addQualifiedPathOccurrences = (
   nameSpan: { start: number; end: number },
   finalTarget: DslSemanticIdentity | null,
   authoredRolePath?: true,
-  outputLayer?: true
+  outputLayer?: true,
+  expectedStatementId?: string
 ) => {
   const physical = physicalRange(compiled, statementIndex, nameSpan);
   const namespace = compiled.sourceLexicalNamespace;
@@ -572,7 +574,9 @@ const addQualifiedPathOccurrences = (
   const resolved = outputLayer
     ? resolveSourceOutputLayerPath(namespace, compiled.statements, lookupIndex, path)
     : resolveSourceLexicalPathSegments(namespace, lookupIndex, path, { authoredRolePath });
-  if (resolved.segments.length !== path.segments.length) return;
+  if (resolved.segments.length !== path.segments.length ||
+      (expectedStatementId !== undefined && (resolved.lookup.kind !== "resolved" ||
+        resolved.lookup.declaration.statementId !== expectedStatementId))) return;
   // A caller prefix can end immediately before another :: in the full
   // source. Read the exact proved slice so that separator is not consumed.
   const ranges = readDslReferencePathSegments(pathText);
@@ -1149,9 +1153,11 @@ const addDeferredGeometryOccurrences = (
 ) => {
   // Resolve only the caller-side prefix lexically. The member carries its
   // defining Module identity, never a declaration from the caller's scope.
-  if (nameSpan.start < target.instanceSpan.start) {
+  const receiverStart = compiled.sourceLexicalNamespace?.namespaceTransition
+    ? Math.min(nameSpan.start, target.referenceSpan.start) : nameSpan.start;
+  if (receiverStart < target.instanceSpan.start) {
     addQualifiedPathOccurrences(compiled, add, statementIndex,
-      { start: nameSpan.start, end: target.instanceSpan.end }, null);
+      { start: receiverStart, end: target.instanceSpan.end }, null, undefined, undefined, target.instanceStatementId);
   }
   addPhysicalOccurrence(add, compiled, statementIndex, target.instanceSpan, {
     kind: "module", target: { kind: "moduleInstance", statementId: target.instanceStatementId }
@@ -1517,6 +1523,9 @@ const addModuleSemanticPathOccurrences = (compiled: CompiledDslDocument, add: Ad
     const path = range && readDslReferencePathSegments(compiled.spans.sourceMap.source, range.from, range.to);
     const token = path && path.kind === "valid" ? path.segments.at(-1) : undefined;
     const identity = semanticIdentityForModuleTarget(compiled, target);
+    if (compiled.sourceLexicalNamespace?.namespaceTransition && path && path.kind === "valid" && path.segments.length > 1) {
+      addQualifiedPathOccurrences(compiled, add, statementIndex, span, identity);
+    }
     if (token && identity) add("reference", token.start, token.end, identity);
   };
   for (const definition of analysis.definitions) {
@@ -1704,8 +1713,28 @@ const addModuleSemanticPathOccurrences = (compiled: CompiledDslDocument, add: Ad
   };
   const addSpecialScalarOccurrences = (
     statementIndex: number,
-    expression: Pick<ModuleScalarExpressionSemantic, "geometryBuiltinArguments" | "staticNames"> | null | undefined
+    expression: Pick<ModuleScalarExpressionSemantic, "geometryBuiltinArguments" | "staticNames" | "references"> | null | undefined
   ) => {
+    if (compiled.sourceLexicalNamespace?.namespaceTransition) {
+      for (const reference of expression?.references ?? []) {
+        const target = reference.target;
+        if (!target || reference.resolution !== "resolved") continue;
+        if (target.kind === "documentBinding" || target.kind === "moduleLocal" || target.kind === "collectionValue") {
+          const range = physicalRange(compiled, statementIndex, reference.nameSpan);
+          const path = range && readDslReferencePathSegments(compiled.spans.sourceMap.source, range.from, range.to);
+          if (!path || path.kind !== "valid" || path.segments.length < 2) continue;
+          const identity = target.kind === "documentBinding" ? { kind: "typed", bindingId: target.bindingId } as const :
+            semanticIdentityForModuleTarget(compiled, { kind: "moduleSource", statementId: target.statementId });
+          addQualifiedPathOccurrences(compiled, add, statementIndex, reference.nameSpan, identity, undefined, undefined, target.statementId);
+        } else if (target.kind === "deferredModuleScalarExport" || target.kind === "deferredModuleCollectionExport") {
+          if (target.referenceSpan.start < target.instanceSpan.start)
+            addQualifiedPathOccurrences(compiled, add, statementIndex,
+              { start: target.referenceSpan.start, end: target.instanceSpan.end }, {
+                kind: "module", target: { kind: "moduleInstance", statementId: target.instanceStatementId }
+              }, undefined, undefined, target.instanceStatementId);
+        }
+      }
+    }
     for (const argument of expression?.geometryBuiltinArguments ?? []) addGeometry(statementIndex, argument.reference);
     for (const reference of expression?.staticNames ?? []) {
       const target = reference.target;
@@ -1729,6 +1758,11 @@ const addModuleSemanticPathOccurrences = (compiled: CompiledDslDocument, add: Ad
         const physical = physicalRange(compiled, statementIndex, reference.nameSpan);
         if (!physical) continue;
         const path = readDslReferencePathSegments(compiled.spans.sourceMap.source, physical.from, physical.to);
+        if (compiled.sourceLexicalNamespace?.namespaceTransition && path.kind === "valid" && path.segments.length > 1) {
+          addQualifiedPathOccurrences(compiled, add, statementIndex, reference.nameSpan, identity,
+            undefined, undefined, target.statementId);
+          continue;
+        }
         const leaf = path.kind === "valid" ? path.segments.at(-1) : undefined;
         if (leaf) add("reference", leaf.start, leaf.end, identity);
       }
@@ -2203,6 +2237,13 @@ const addModuleSemanticPathOccurrences = (compiled: CompiledDslDocument, add: Ad
   }
 
   for (const instance of analysis.instances) {
+    const declaration = compiled.statements[instance.statementIndex];
+    if (compiled.sourceLexicalNamespace?.namespaceTransition && declaration?.kind === "moduleInstance" &&
+        declaration.moduleNameSpan && instance.callee && !instance.authoredCalleeImport) {
+      addProvenFinalPathToken(instance.statementIndex, declaration.moduleNameSpan, {
+        kind: "moduleDefinition", statementId: instance.callee.definitionStatementId
+      });
+    }
     for (const binding of instance.parameterBindings) {
       const value = binding.value;
       if (value?.kind === "instanceView" && binding.argumentSpan) {
@@ -2308,6 +2349,7 @@ const addRootDeclarations = (compiled: CompiledDslDocument, add: AddOccurrence) 
   for (const declaration of namespace.allDeclarations) {
     if (
       declaration.kind !== "extract" &&
+      declaration.kind !== "namespace" &&
       declaration.kind !== "layer" &&
       declaration.kind !== "group" &&
       declaration.kind !== "geometry" &&
