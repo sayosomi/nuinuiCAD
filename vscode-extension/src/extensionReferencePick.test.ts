@@ -1615,6 +1615,57 @@ describe("#2570 S2a registered transformCopy slot command (contract fixture)", (
     });
   },30000);
 
+  const moduleArgumentLibrary=["nui 1","export module Shape(base:point,track:line,route:path) {",
+    "point P=offset(from:base,dx:2,dy:3)","line L=from(source:track)","path R=from(source:route)",
+    "export { P, L, R }","}"].join("\n");
+  it.each(["root","example","group","nested"].flatMap(scope=>[false,true].flatMap(external=>
+    ["point","line","path"].flatMap(role=>[false,true].map(forged=>({scope,external,role,forged}))))))("#2916 completed Module geometry argument $scope external=$external $role forged=$forged",async({scope,external,role,forged})=>{
+    const definitions=external?['import "./lib.nui" as lib']:moduleArgumentLibrary.split("\n").slice(1).map(line=>line.replace("export module","module"));
+    const callee=external?"lib::Shape":"Shape";
+    const body=["point Old=coordinate(x:0,y:0)","point New=coordinate(x:20,y:10)",
+      "line OldLine=segment(start:(0,4),end:(10,4))","line NewLine=segment(start:(0,8),end:(10,8))",
+      "curve OldPath=bezier(start:(0,12),end:(10,12),startAngle:45,endAngle:45,startLength:2,endLength:2)",
+      "curve NewPath=bezier(start:(0,20),end:(10,20),startAngle:45,endAngle:45,startLength:4,endLength:4)",
+      "instance Work="+callee+"(base:Old,track:OldLine,route:OldPath)",
+      "point Read=offset(from:Work.P,dx:1,dy:1)","point Keep=coordinate(x:17,y:19)"];
+    const source=["nui 1",...definitions,...(scope==="root"?body:scope==="example"?["example {",...body,"}"]:
+      scope==="group"?["group G {",...body,"}"]:["module Outer(dx:number) {",...body.map(line=>line.replace(/coordinate\(x:(\d+)/u,(_,x)=>"coordinate(x:dx+"+x)),
+        "export { Keep }","}","example {","instance Demo=Outer(dx:0)","instance Sibling=Outer(dx:70)","}","instance Output=Outer(dx:140)"])].join("\n");
+    const [key,old,replacement]=role==="point"?["base","Old","New"]:role==="line"?["track","OldLine","NewLine"]:["route","OldPath","NewPath"];
+    const from=source.indexOf(key+":"+old,source.indexOf("instance Work"))+key.length+1;
+    await setupNative(source,from,old,async({doc,run,replies,emit,patches,pickListenerCount,waitForPickRetirement,currentCompleted,rust,undo})=>{
+      const compiled=await currentCompleted(source);
+      const lang=await import("@nuinuicad/nui-language");
+      const target=lang.queryDslReferencePickTarget({source:{normalizedSource:source,sourceRevision:compiled.spans.sourceMap.sourceRevision},
+        position:from,semantic:{compiled,sourceRevision:compiled.spans.sourceMap.sourceRevision}});
+      expect(target&&lang.completedModuleArgumentSourceAt(compiled,target)).toMatchObject({label:key,geometryInterface:role});
+      const idle=pickListenerCount();await run();
+      const request=await vi.waitFor(()=>{const m=replies().findLast(item=>item.type==="referencePickStartRequest");
+        if(!m)throw Error("No completed Module argument Pick");return m;});
+      const evaluation=evaluationPayloadToResult(await rust.evaluate(compiled.document.elements,buildEvaluationOptions({compiledDocument:compiled,evaluationLimitIndex:undefined})));
+      const pick=request.graphSnapshot?.result??startVscodeReferencePickCanvasSession({request,compiled,
+        source:{normalizedSource:source,sourceRevision:compiled.spans.sourceMap.sourceRevision},evaluation,evaluationIsCurrent:true,
+        authoritativeDocumentUri:doc.uri.toString(),authoritativeDocumentVersion:doc.version}).result;
+      if(pick.status!=="started")throw Error("No target-bound module argument Pick");
+      const selected=pick.candidateReferences.find(ref=>sourceReferenceText(ref,true)===replacement);
+      expect(selected).toBeDefined();
+      const retired=waitForPickRetirement(idle);await emit(pick);
+      const original=mocks.evaluateRust;let calls=0;
+      try{mocks.evaluateRust=async input=>{
+        const real=await rust.evaluateInput(input);
+        if(++calls!==2||!forged)return real;
+        const id=input.elements.filter(element=>element.name===(role==="point"?"P":role==="line"?"L":"R")).at(-1)!.id;
+        return {...real,computedGeometry:real.computedGeometry.filter(row=>row.elementId!==id)};
+      };
+        await emit({...pick,status:"confirmed",resultKind:"geometry",references:[selected!]});await retired;
+        expect(calls).toBe(2);
+      }finally{mocks.evaluateRust=original;}
+      expect(doc.getText()).toBe(forged?source:source.slice(0,from)+replacement+source.slice(from+old.length));
+      expect(patches).toHaveLength(forged?0:1);
+      if(!forged){await undo();expect(doc.getText()).toBe(source);}
+    },undefined,undefined,moduleArgumentLibrary);
+  });
+
   it.each([
     "example", "root", "key", "cancel", "scalar", "other callee", "path", "saved stale", "start stale", "source stale", "forged", "no-op", "CRLF", "shorthand", "optional", "invalid default"
   ] as const)("#2907 completed external point argument %s", async mode => {
@@ -1624,7 +1675,7 @@ describe("#2570 S2a registered transformCopy slot command (contract fixture)", (
       "  point Other=coordinate(x: base, y: 0)", "}"].join("\n");
     const raw = ["nui 1", 'import "./lib.nui" as lib', 'import "./other.nui" as other',
       ...(mode === "root" ? [] : ["example {"]),
-      `point ${mode === "shorthand" ? "base" : "Old"}=coordinate(x:0,y:0)`, "point New=coordinate(x:10,y:6)", "line Rail=segment(start:(0,4),end:(10,4))",
+      `point ${mode === "shorthand" ? "base" : "Old"}=coordinate(x:0,y:0)`, "point New=coordinate(x:10,y:6)", "line Rail=segment(start:(0,4),end:(10,4))", "line Rail2=segment(start:(0,8),end:(10,8))",
       "instance Demo=lib::Shape(", mode === "shorthand" ? "  base, // keep" : "  base: Old, // keep", "  size: 5,", "  track: Rail,", ")",
       "instance Other=other::Shape(base: 20)", ...(mode === "root" ? [] : ["}"])].join(mode === "CRLF" ? "\r\n" : "\n");
     const key = mode === "shorthand" ? raw.indexOf("  base, // keep") + 2 : mode === "scalar" ? "size" : mode === "path" ? "track" : "base";
@@ -1668,7 +1719,7 @@ describe("#2570 S2a registered transformCopy slot command (contract fixture)", (
         if (!message?.graphSnapshot) throw new Error("Expected current graph Pick publication");
         return message;
       });
-      if (mode === "shorthand" || mode === "optional") {
+      if (mode === "shorthand") {
         const compiled = (await host.languageSemanticSnapshotFor(doc as unknown as vscode.TextDocument))?.compiled;
         expect(compiled && isLastGoodDslDocument(compiled)).toBe(true);
         if (!compiled || !isLastGoodDslDocument(compiled)) throw Error("Missing valid saved graph");
@@ -1691,18 +1742,19 @@ describe("#2570 S2a registered transformCopy slot command (contract fixture)", (
         expect(doc.getText()).toBe(raw);
         return;
       }
-      if (mode === "scalar" || mode === "other callee" || mode === "path") {
+      if (mode === "scalar" || mode === "other callee") {
         expect(request).toMatchObject({ mode: "browse", targetProof: null });
         expect(patches).toEqual([]);
         return;
       }
       const normalizedProof = { from: raw.slice(0, proof.from).replace(/\r\n/g, "\n").length, to: raw.slice(0, proof.to).replace(/\r\n/g, "\n").length };
-      expect(request).toMatchObject({ mode: "target-bound", targetProof: { range: normalizedProof, oldText: "Old", expectedGeometryInterface: "point" } });
+      const replacement=mode==="path"?"Rail2":mode==="no-op"?"Old":"New";
+      expect(request).toMatchObject({mode:"target-bound",targetProof:{range:normalizedProof,oldText:old,expectedGeometryInterface:mode==="path"?"path":"point"}});
       const started = request.graphSnapshot!.result;
       expect(started.status).toBe("started");
       if (started.status !== "started") throw new Error("Missing current target-bound session");
-      expect(request.graphSnapshot!.session.draft.draftReferences).toEqual([{ base: "Old" }]);
-      const candidate = started.candidateReferences.find(ref => ref.base === (mode === "no-op" ? "Old" : "New") && !ref.pointKey);
+      expect(request.graphSnapshot!.session.draft.draftReferences).toEqual([{base:old}]);
+      const candidate = started.candidateReferences.find(ref => ref.base === replacement && !ref.pointKey);
       expect(candidate).toBeDefined();
       expect(patches).toEqual([]);
       const retired = waitForPickRetirement(idle);
@@ -1726,14 +1778,14 @@ describe("#2570 S2a registered transformCopy slot command (contract fixture)", (
         expect(doc.getText()).toBe(mode === "source stale" ? raw + "\n// changed" : raw);
         return;
       }
-      expect(patches).toEqual([{ ...proof, text: "New" }]);
-      const changed = raw.slice(0, proof.from) + "New" + raw.slice(proof.to);
+      expect(patches).toEqual([{...proof,text:replacement}]);
+      const changed=raw.slice(0,proof.from)+replacement+raw.slice(proof.to);
       expect(doc.getText()).toBe(changed);
       const compiled = await currentCompleted(changed);
       const evaluation = evaluationPayloadToResult(await rust.evaluate(compiled.document.elements,
         buildEvaluationOptions({ compiledDocument: compiled, evaluationLimitIndex: undefined })));
       expect(evaluation.errors).toEqual([]);
-      expect([...evaluation.computedGeometry.values()].find(value => value.name === "Out")).toMatchObject({ kind: "point", x: 15, y: 6 });
+      expect([...evaluation.computedGeometry.values()].find(value => value.name === "Out")).toMatchObject({kind:"point",x:mode==="path"||mode==="optional"?5:15,y:mode==="path"||mode==="optional"?0:6});
       expect([...evaluation.computedGeometry.values()].find(value => value.name === "Other")).toMatchObject({ kind: "point", x: 20, y: 0 });
       await undo();
       expect(doc.getText()).toBe(raw);

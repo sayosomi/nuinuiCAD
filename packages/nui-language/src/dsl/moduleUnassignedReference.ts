@@ -1,4 +1,6 @@
 import { measurementDraftSourceFor,parameterMeasurementSourceFor } from "./dslMeasurementDraftSource";
+import { dslValueTypesEqual } from "./dslValueTypes";
+import { isModuleShorthandArgument } from "./dslModuleParser";
 import { geometryReferenceRoleForValueType } from "./dslGeometryReferenceRole";
 import { geometryMeasurementSourcesInStatement } from "./dslScalarGeometryCall";
 import { moduleAngleMarkerFor, moduleAnglePointOwnerFor } from "./moduleAngleUnassignedReference";
@@ -55,10 +57,10 @@ export type GraphUnassignedReferenceTarget = {
  * document-qualified callee and checked signature still own the authored slot;
  * this proof alone does not authorize materialization or candidate geometry.
  */
-export const resolveModuleUnassignedArguments = (
+export const moduleGeometryArgumentSourceSlots = (
   authored: ParseDslResult,
   context: ModuleRuntimeContext,
-  statementIndex: number
+  statementIndex: number, state:"marker"|"occupied"
 ) => {
   const { graph, analysis, rootDocumentId } = context;
   const root = context.documentFor(rootDocumentId);
@@ -67,7 +69,8 @@ export const resolveModuleUnassignedArguments = (
       !root || root.source !== source || source.normalizedSource !== authored.sourceMap.source ||
       source.sourceRevision !== authored.sourceRevision) return [];
   const statement = authored.statements[statementIndex];
-  if (!statement || statement.kind !== "moduleInstance" || root.statements[statementIndex] !== statement) return [];
+  if (!statement || statement.kind !== "moduleInstance" || root.statements[statementIndex] !== statement||
+      !authoredReferenceSlotOwnerFor(authored.statements,statement)) return [];
   const statementId = root.statementIdByStatementIndex.get(statementIndex);
   if (!statementId) return [];
   const instance = root.moduleSemanticAnalysis.instancesByStatementId.get(statementId);
@@ -76,7 +79,7 @@ export const resolveModuleUnassignedArguments = (
       instance.calleeResolution !== "resolved") return [];
   const callerId = instance.callerModuleDefinitionStatementId;
   const exampleInstanceIds = callerId
-    ? exampleInstancesForBodyStatement(authored, root, statement, statementId, callerId)
+    ? exampleInstancesForBodyStatement(authored, root, statement, statementId, callerId,"static-example")
     : undefined;
   if (callerId && !exampleInstanceIds?.length) return [];
   const imported = instance.authoredCalleeImport;
@@ -100,20 +103,40 @@ export const resolveModuleUnassignedArguments = (
   if (!definition || definition.statementId !== definitionId.localIdentity) return [];
 
   const counts = namedArgumentCounts(statement);
-  return statement.arguments.flatMap((argument) => {
-    if (!argument.label || counts.get(argument.label) !== 1 || argument.value !== UNASSIGNED_GEOMETRY_REFERENCE_TOKEN) return [];
-    const matches = definition.parameters.filter(parameter => parameter.name === argument.label);
-    const parameter = matches[0];
-    const role = geometryReferenceRoleForValueType(parameter?.type);
-    if (matches.length !== 1 || !parameter?.required || role?.multiplicity !== "single" || role.optional) return [];
-    const physical = argument.valuePhysicalSpan;
-    const range = physical?.segments[0];
-    if (!range || physical.sourceRevision !== authored.sourceRevision || physical.segments.length !== 1 ||
-        source.normalizedSource.slice(range.from, range.to) !== UNASSIGNED_GEOMETRY_REFERENCE_TOKEN) return [];
+  return statement.arguments.flatMap((argument,argumentIndex) => {
+    if(!argument.label||counts.get(argument.label)!==1||!argument.value||isModuleShorthandArgument(argument)||
+       (state==="marker"?argument.value!==UNASSIGNED_GEOMETRY_REFERENCE_TOKEN:argument.value===UNASSIGNED_GEOMETRY_REFERENCE_TOKEN))return [];
+    const matches=definition.parameters.filter(parameter=>parameter.name===argument.label);
+    const parameter=matches[0],role=geometryReferenceRoleForValueType(parameter?.valueType);
+    if(matches.length!==1||!parameter||role?.multiplicity!=="single"||state==="marker"&&(!parameter.required||role.optional))return [];
+    const physical=argument.valuePhysicalSpan,range=physical?.segments[0];
+    const labelPhysical=argument.labelPhysicalSpan,labelRange=labelPhysical?.segments[0];
+    if(!range||physical.sourceRevision!==authored.sourceRevision||physical.segments.length!==1||
+       !argument.labelSpan||argument.labelSpan.end>argument.valueSpan.start||
+       !labelRange||labelPhysical.sourceRevision!==authored.sourceRevision||labelPhysical.segments.length!==1||
+       labelRange.to>range.from||source.normalizedSource.slice(labelRange.from,labelRange.to)!==argument.label||
+       source.normalizedSource.slice(range.from,range.to)!==argument.value)return [];
+    if(state==="occupied"){
+      const bindings=instance.parameterBindings.filter(binding=>binding.argumentLabel===argument.label&&
+        binding.argumentIndex===argumentIndex&&binding.argumentSpan?.start===argument.valueSpan.start&&
+        binding.argumentSpan.end===argument.valueSpan.end);
+      const binding=bindings[0],reference=binding?.value?.kind==="geometry"?binding.value.reference:null;
+      if(bindings.length!==1||binding?.state!=="supplied"||binding.usesDefault||
+         binding.parameterIndex!==parameter.parameterIndex||binding.parameterName!==parameter.name||
+         !binding.parameterValueType||!parameter.valueType||!dslValueTypesEqual(binding.parameterValueType,parameter.valueType)||
+         !reference||!reference.target||(reference.resolution!=="resolved"&&reference.resolution!=="deferred")||
+         reference.expectedGeometryKind!==(role.expectedGeometryInterface==="point"?"point":"line")||
+         reference.source!==argument.value)return [];
+    }
     return [{ argument, definitionId, parameterIndex: parameter.parameterIndex, label: argument.label,
       logicalSpan: argument.valueSpan, physicalSpan: physical, geometryInterface: role.expectedGeometryInterface, role: role.role, range, ...(exampleInstanceIds ? { exampleInstanceIds } : {}) }];
   });
 };
+
+/** Marker projection uses the same resolved Module parameter/argument slot
+ * as occupied arguments. Runtime occurrence admission remains separate. */
+export const resolveModuleUnassignedArguments=(authored:ParseDslResult,context:ModuleRuntimeContext,statementIndex:number)=>
+  moduleGeometryArgumentSourceSlots(authored,context,statementIndex,"marker");
 
 const structuredGraphTargets = (
   authored: ParseDslResult,

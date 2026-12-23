@@ -30,7 +30,7 @@ import {
   type ModuleGeometryInterfaceType
 } from "./moduleGeometryInterfaces";
 import { parseDslTypedDeclarationStatement } from "./dslDeclarationParser";
-import { isModuleShorthandArgument } from "./dslModuleParser";
+import { moduleGeometryArgumentSourceSlots } from "./moduleUnassignedReference";
 import { scalarTypeOfDslValueType } from "./dslValueTypes";
 import type { DslSpan, DslModuleParameterType } from "./dslTypes";
 import { resolveSourceLexicalDeclaration } from "./sourceLexicalNamespaceIndex";
@@ -1143,78 +1143,24 @@ export const setDslReferencePickProbeObserverForTest = (observer?: ReferencePick
   observeReferencePickProbe = observer;
 };
 
-/** Resolve an occupied named point parameter from the exact saved external
- * definition rather than the local completion namespace. This deliberately
- * does not extend the hole/draft route or admit arbitrary geometry types. */
-const completedSavedExternalPointArgumentRanges = (
-  compiled: CompiledDslDocument, anchor: DslReferencePickSourceAnchor
-): readonly DslReferencePickRange[] => {
-  const mode = compiled.moduleRuntimeContext;
-  const authored = compiled.statements[anchor.statementIndex];
-  if (!mode?.valid || !mode.graph.valid || compiled.unassignedReferenceDraft ||
-      compiled.graphUnassignedReferenceTargets?.size || authored?.kind !== "moduleInstance" ||
-      compiled.spans.sourceMap.sourceRevision !== anchor.sourceRevision ||
-      mode.graph.rootSource.sourceRevision !== anchor.sourceRevision ||
-      mode.graph.rootSource.normalizedSource !== compiled.spans.sourceMap.source ||
-      compiled.statementMap?.statementIdByStatementIndex?.get(anchor.statementIndex) !== anchor.statementId) return [];
-  const enclosing = authored.enclosing;
-  if (enclosing && (enclosing.branch !== "then" || compiled.statements[enclosing.statementIndex]?.kind !== "example" ||
-      compiled.statements[enclosing.statementIndex]?.enclosing)) return [];
-  const instance = compiled.moduleSemanticAnalysis?.instancesByStatementId.get(anchor.statementId);
-  const callee = instance?.callee;
-  const identity = callee?.definitionIdentity;
-  const imported = instance?.authoredCalleeImport;
-  if (!instance || instance.identity?.documentId !== mode.rootDocumentId || instance.identity.localIdentity !== anchor.statementId ||
-      instance.statementIndex !== anchor.statementIndex || instance.callerModuleDefinitionStatementId !== null ||
-      instance.calleeResolution !== "resolved" || !callee || !identity || !imported ||
-      callee.definitionDocumentId !== identity.documentId || identity.documentId === mode.rootDocumentId ||
-      callee.definitionStatementId !== identity.localIdentity) return [];
-  const provider = mode.documentFor(identity.documentId);
-  const definition = mode.definitionFor(identity);
-  if (provider?.source.kind !== "dependency-saved" ||
-      mode.graph.dependencyFingerprints.get(identity.documentId) !== provider.source.savedSourceFingerprint ||
-      !definition || definition.statementId !== identity.localIdentity || definition.documentId !== identity.documentId ||
-      definition.statementIndex !== callee.definitionStatementIndex || definition.name !== imported.memberName ||
-      compiled.statementMap?.statementIdByStatementIndex?.get(imported.statementIndex) !== imported.statementId ||
-      !mode.graph.edges.some(edge => edge.status === "resolved" && edge.importerDocumentId === mode.rootDocumentId &&
-        edge.targetDocumentId === identity.documentId && edge.importIdentity.localIdentity === imported.statementId)) return [];
-  return authored.arguments.flatMap((argument, argumentIndex) => {
-    const physical = argument.valuePhysicalSpan;
-    const segment = physical?.segments[0];
-    const labelPhysical = argument.labelPhysicalSpan;
-    const labelSegment = labelPhysical?.segments[0];
-    // A bare shorthand identifier is both the key and value; replacing it
-    // would change the parameter binding, not just its occupied RHS.
-    if (!argument.label || !argument.value || isModuleShorthandArgument(argument) ||
-        !argument.labelSpan || argument.labelSpan.end > argument.valueSpan.start ||
-        !labelSegment || labelPhysical?.sourceRevision !== anchor.sourceRevision || labelPhysical.segments.length !== 1 ||
-        !segment || labelSegment.to > segment.from ||
-        compiled.spans.sourceMap.source.slice(labelSegment.from, labelSegment.to) !== argument.label ||
-        physical?.sourceRevision !== anchor.sourceRevision || physical.segments.length !== 1 ||
-        compiled.spans.sourceMap.source.slice(segment.from, segment.to) !== argument.value ||
-        authored.arguments.filter(item => item.label === argument.label).length !== 1) return [];
-    const bindings = instance.parameterBindings.filter(binding => binding.argumentLabel === argument.label &&
-      binding.argumentIndex === argumentIndex && binding.argumentSpan?.start === argument.valueSpan.start &&
-      binding.argumentSpan.end === argument.valueSpan.end);
-    const binding = bindings[0];
-    const parameter = binding && definition.parameters.find(item => item.parameterIndex === binding.parameterIndex);
-    const reference = binding?.value?.kind === "geometry" ? binding.value.reference : null;
-    if (bindings.length !== 1 || binding?.state !== "supplied" || binding.usesDefault ||
-        binding.parameterName !== argument.label || binding.parameterType?.kind !== "point" ||
-        binding.parameterValueType?.kind !== "point" || parameter?.name !== binding.parameterName ||
-        parameter.type?.kind !== "point" || parameter.valueType?.kind !== "point" || !parameter.required ||
-        !reference || reference.resolution !== "resolved" || reference.expectedGeometryKind !== "point" ||
-        !reference.target || reference.source !== argument.value) return [];
-    return [{ from: segment.from, to: segment.to }];
-  });
+/** Exact authored Module argument, for both saved and same-document
+ * signatures. The shared source owner performs the callee and physical
+ * argument proof; candidate execution remains the Host's responsibility. */
+const occupiedModuleArgumentSourcesForAnchor=(compiled:CompiledDslDocument,anchor:DslReferencePickSourceAnchor)=>{
+  const context=compiled.moduleRuntimeContext;
+  const root=context?.graph.nodes.get(context.rootDocumentId)?.artifact.parsed;
+  if(!context||!root||compiled.statements[anchor.statementIndex]?.kind!=="moduleInstance"||
+      compiled.spans.sourceMap.sourceRevision!==anchor.sourceRevision||
+      compiled.statementMap?.statementIdByStatementIndex?.get(anchor.statementIndex)!==anchor.statementId)return [];
+  return moduleGeometryArgumentSourceSlots(root,context,anchor.statementIndex,"occupied");
 };
 
-/** Host's saved-graph fence uses the exact same proof as target admission. */
-export const isCompletedSavedExternalPointArgumentPickTarget = (
-  compiled: CompiledDslDocument, target: DslReferencePickTarget
-): boolean => target.role === "geometry" && target.multiplicity === "single" && target.expectedGeometryInterface === "point" &&
-  target.syntax !== "transformationTarget" && completedSavedExternalPointArgumentRanges(compiled, target.sourceAnchor).some(range =>
-    range.from === target.range.from && range.to === target.range.to);
+export const completedModuleArgumentSourceAt=(compiled:CompiledDslDocument,target:DslReferencePickTarget)=>{
+  if(compiled.unassignedReferenceDraft||target.role!=="geometry"||target.multiplicity!=="single"||target.syntax==="transformationTarget")return null;
+  const matching=occupiedModuleArgumentSourcesForAnchor(compiled,target.sourceAnchor).filter(slot=>
+    slot.geometryInterface===target.expectedGeometryInterface&&slot.range.from===target.range.from&&slot.range.to===target.range.to);
+  return matching.length===1?matching[0]!:null;
+};
 
 const targetCandidateAt = (
   source: SourceSnapshot,
@@ -1322,34 +1268,11 @@ const targetCandidateAt = (
     }, range);
     return { target, region: range, exactActivationOnly: true };
   }
-  if (authored?.kind === "moduleInstance") {
-    const range = completedSavedExternalPointArgumentRanges(compiled, anchor).find(range => position >= range.from && position <= range.to);
-    if (range) return { target: targetFromExpectation(anchor, {
-      expectedGeometryInterface: "point", role: "geometry", multiplicity: "single"
-    }, range), region: range };
-  }
-  if (authored?.kind === "moduleInstance" && compiled.unassignedReferenceDraft && compiled.graphUnassignedReferenceTargets) {
-    const mode = compiled.moduleRuntimeContext;
-    const instance = compiled.moduleSemanticAnalysis?.instancesByStatementId.get(anchor.statementId);
-    const argument = authored.arguments.find(arg => arg.label && arg.value &&
-      exact.logicalPosition >= arg.valueSpan.start && exact.logicalPosition <= arg.valueSpan.end);
-    if (instance?.identity?.documentId === mode?.rootDocumentId && instance?.identity?.localIdentity === anchor.statementId &&
-        instance.statementIndex === anchor.statementIndex && instance.calleeResolution === "resolved" && argument) {
-      const bindings = instance.parameterBindings.filter(binding => binding.argumentLabel === argument.label &&
-        binding.argumentSpan?.start === argument.valueSpan.start && binding.argumentSpan.end === argument.valueSpan.end);
-      const binding = bindings[0];
-      const role = geometryReferenceRoleForValueType(binding?.parameterType);
-      const reference = binding?.value?.kind === "geometry" ? binding.value.reference : null;
-      if (bindings.length === 1 && role?.multiplicity === "single" && !role.optional && reference &&
-          (reference.resolution === "resolved" || reference.resolution === "deferred")) {
-        const range = physicalRangeForLogical(exact, argument.valueSpan, position);
-        const physical = argument.valuePhysicalSpan;
-        if (range && physical?.sourceRevision === source.sourceRevision && physical.segments.length === 1 &&
-            physical.segments[0]?.from === range.from && physical.segments[0]?.to === range.to &&
-            source.normalizedSource.slice(range.from, range.to) === argument.value) {
-          return { target: targetFromExpectation(anchor, role, range), region: range };
-        }
-      }
+  if(authored?.kind==="moduleInstance"){
+    const slots=occupiedModuleArgumentSourcesForAnchor(compiled,anchor).filter(slot=>position>=slot.range.from&&position<=slot.range.to);
+    if(slots.length===1){
+      const slot=slots[0]!;
+      return {target:targetFromExpectation(anchor,{expectedGeometryInterface:slot.geometryInterface,role:slot.role,multiplicity:"single"},slot.range),region:slot.range};
     }
   }
   if (authored?.kind === "element") {

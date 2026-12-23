@@ -1,5 +1,5 @@
 import {
-  geometryValueOccurrenceKey, typedDependencyEndpointId, geometryLineConsumerPolicyFor, getParameterDefinitions, getParameterValue, occupiedConstructionPickSource, ordinaryConstructionDraftReplacementMatches, ordinaryConstructionDraftOwnerAt, ordinaryConstructionDraftSource, sourceOwnerForRuntimeElementId, structuredAuthoredPickScope, structuredPickScope, structuredReplacementMatches, type CompiledDslDocument, type DslReferencePickTarget
+  geometryValueOccurrenceKey, typedDependencyEndpointId, geometryLineConsumerPolicyFor, getParameterDefinitions, getParameterValue, completedModuleArgumentSourceAt, occupiedConstructionPickSource, ordinaryConstructionDraftReplacementMatches, ordinaryConstructionDraftOwnerAt, ordinaryConstructionDraftSource, sourceOwnerForRuntimeElementId, structuredAuthoredPickScope, structuredPickScope, structuredReplacementMatches, type CompiledDslDocument, type DslReferencePickTarget
 } from "@nuinuicad/nui-language";
 import { isLastGoodDslDocument, type LastGoodDslDocument } from "@nuinuicad/nui-language/document";
 import { evaluateElements } from "../geometry/evaluate";
@@ -317,6 +317,17 @@ export const verifyOccupiedConstructionPickCompletion = async (
     const newPaths=moduleReceiverPaths(completed,scope.definitionId,scope.calls,new Set(newReceivers),false);
     if(!oldPaths||!newPaths||!equalFinite(oldPaths,newPaths))return false;
   }else if(oldReceivers.length!==1)return false;
+  return verifyOccupiedReferenceRuntimeCompletion(source,completed,oldReceivers,newReceivers,evaluate,current);
+};
+
+/** The source-specific proof supplies an exact runtime receiver roster.
+ * Every occupied reference edit then uses the same native frame, mutation
+ * input census and retained publication contract. */
+const verifyOccupiedReferenceRuntimeCompletion=async(
+  source:LastGoodDslDocument,completed:LastGoodDslDocument,oldReceivers:readonly string[],newReceivers:readonly string[],
+  evaluate:(prepared:PreparedRustEvaluation)=>Promise<EvaluationResult>,current:()=>boolean
+):Promise<boolean>=>{
+  if(!oldReceivers.length||!equalFinite(oldReceivers,newReceivers))return false;
   const oldMutationTargets=constructionMutationTargets(source,oldReceivers);
   const newMutationTargets=constructionMutationTargets(completed,newReceivers);
   if(!oldMutationTargets||!newMutationTargets)return false;
@@ -350,4 +361,66 @@ export const verifyOccupiedConstructionPickCompletion = async (
     retainPreviews(before.mirrorCopyPreviews,after.mirrorCopyPreviews)&&
     retainBases(before.instanceBaseGeometry,after.instanceBaseGeometry)&&
     equalFinite(before.conditionInactiveElementIds,after.conditionInactiveElementIds);
+};
+
+
+/** The compiler, not the native result, owns every concrete call of the
+ * selected authored Module instance. Include descendants and their readers
+ * in the changed closure; formal and nested occurrences cannot go missing. */
+const moduleArgumentReceivers=(execution:LastGoodDslDocument,target:DslReferencePickTarget,
+  source:NonNullable<ReturnType<typeof completedModuleArgumentSourceAt>>)=>{
+  const context=execution.moduleRuntimeContext,materialization=execution.moduleMaterialization;
+  if(!context?.valid||!materialization||!context.graph.valid)return null;
+  const root=context.documentFor(context.rootDocumentId);
+  const instance=root?.moduleSemanticAnalysis.instancesByStatementId.get(target.sourceAnchor.statementId);
+  if(!instance||instance.statementIndex!==target.sourceAnchor.statementIndex||
+     instance.callee?.definitionIdentity?.documentId!==source.definitionId.documentId||
+     instance.callee.definitionIdentity.localIdentity!==source.definitionId.localIdentity)return null;
+  const caller=instance.callerModuleDefinitionIdentity;
+  const snapshots=materialization.instanceBaseGeometrySnapshots;
+  const parents=caller?snapshots.filter(snapshot=>{
+    const origin=sourceOwnerForRuntimeElementId(execution,snapshot.instanceId)?.origin;
+    return origin?.kind==="moduleInstance"&&origin.moduleDefinitionIdentity?.documentId===caller.documentId&&
+      origin.moduleDefinitionIdentity.localIdentity===caller.localIdentity;
+  }):[null];
+  if(!parents.length)return null;
+  const missing=new Set(source.exampleInstanceIds??[]);
+  const calls=new Map<string,readonly string[]>(),receivers=new Set<string>();
+  for(const parent of parents){
+    const parentOrigin=parent?sourceOwnerForRuntimeElementId(execution,parent.instanceId)?.origin:undefined;
+    if(parent&&(!parentOrigin?.runtimeInstancePath||!equalFinite(parent.instancePath,parentOrigin.runtimeInstancePath)))return null;
+    if(parentOrigin?.instancePath.length===1)missing.delete(parentOrigin.sourceStatementId);
+    const parentPath=parentOrigin?.runtimeInstancePath??[];
+    const path=context.runtimePathForInstance(parentPath,instance);
+    const authoredPath=[...parentOrigin?.instancePath??[],instance.statementId];
+    const matched=snapshots.filter(snapshot=>equalFinite(snapshot.instancePath,path));
+    const snapshot=matched.length===1?matched[0]:undefined;
+    const owner=snapshot&&sourceOwnerForRuntimeElementId(execution,snapshot.instanceId);
+    const origin=owner?.origin;
+    if(!snapshot||owner?.kind!=="moduleInstance"||owner.sourceDocumentId!==context.rootDocumentId||
+       owner.sourceStatementId!==instance.statementId||!origin||
+       origin.moduleDefinitionIdentity?.documentId!==source.definitionId.documentId||
+       origin.moduleDefinitionIdentity.localIdentity!==source.definitionId.localIdentity||
+       !equalFinite(origin.instancePath,authoredPath)||!equalFinite(origin.runtimeInstancePath,path)||calls.has(snapshot.instanceId))return null;
+    calls.set(snapshot.instanceId,snapshot.descendantIds);
+    for(const id of [snapshot.instanceId,...snapshot.descendantIds]){
+      if(receivers.has(id)||!execution.document.elements.some(el=>el.id===id))return null;
+      receivers.add(id);
+    }
+  }
+  return missing.size?null:{calls,receivers:[...receivers]};
+};
+
+export const verifyOccupiedModuleArgumentPickCompletion=async(
+  source:LastGoodDslDocument,completed:LastGoodDslDocument,target:DslReferencePickTarget,nextTarget:DslReferencePickTarget,
+  evaluate:(prepared:PreparedRustEvaluation)=>Promise<EvaluationResult>,current:()=>boolean
+):Promise<boolean>=>{
+  const before=completedModuleArgumentSourceAt(source,target),after=completedModuleArgumentSourceAt(completed,nextTarget);
+  if(!before||!after||target.sourceAnchor.statementId!==nextTarget.sourceAnchor.statementId||
+     !equalFinite(before.definitionId,after.definitionId)||before.parameterIndex!==after.parameterIndex||
+     before.label!==after.label||before.geometryInterface!==after.geometryInterface||
+     !equalFinite(before.exampleInstanceIds,after.exampleInstanceIds))return false;
+  const oldReceivers=moduleArgumentReceivers(source,target,before),newReceivers=moduleArgumentReceivers(completed,nextTarget,after);
+  if(!oldReceivers||!newReceivers||!equalFinite(oldReceivers.calls,newReceivers.calls))return false;
+  return verifyOccupiedReferenceRuntimeCompletion(source,completed,oldReceivers.receivers,newReceivers.receivers,evaluate,current);
 };

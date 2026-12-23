@@ -1,5 +1,5 @@
-import { isConstructionDraftGraphPick, verifyOccupiedConstructionPickCompletion, verifyConstructionDraftPickCompletion } from "../../src/vscode/referencePickStructuredReceipt";
-import { completedStagePointSlotForTarget, occupiedConstructionPickSource } from "@nuinuicad/nui-language";
+import { isConstructionDraftGraphPick, verifyOccupiedConstructionPickCompletion, verifyOccupiedModuleArgumentPickCompletion, verifyConstructionDraftPickCompletion } from "../../src/vscode/referencePickStructuredReceipt";
+import { completedStagePointSlotForTarget, completedModuleArgumentSourceAt, occupiedConstructionPickSource } from "@nuinuicad/nui-language";
 import { completedStagePointReceiptFor, completedStagePointProposals, completedStagePointReplacementMatches, prepareCompletedStagePublicationProof } from "../../src/vscode/referencePickStageReceipt";
 import { measurementExecutionReceiptFor, measurementReplacementProposals, measurementReplacementMatches, measurementRetainedEvaluationMatches, measurementDraftCandidateCompiled, measurementDraftTupleReceiptFor, parameterMeasurementDraftTupleReceiptFor, parameterMeasurementDraftTransitionMatches,parameterMeasurementDraftCompletionMatches, measurementDraftReplacementProposals, measurementDraftTransitionMatches, measurementDraftCompletionRetentionMatches,releasedDraftPublicationsMatch,measurementParameterExecutionReceiptFor,measurementDraftRetainedRuntimeMatches,measurementParameterReplacementProposals,measurementParameterReplacementMatches,measurementParameterRetainedEvaluationMatches } from "../../src/vscode/referencePickMeasurementReceipt";
 import { referencePickCandidates } from "../../src/model/referencePickCandidates";
@@ -2261,6 +2261,21 @@ export class VscodeMultiDocumentHost implements vscode.Disposable {
       const candidate=await context.rebuild();
       if(!candidate)return false;
       return await verifyOccupiedConstructionPickCompletion(context.compiled,candidate.completed,context.target,candidate.nextTarget,evaluate,context.stillCurrent)&&
+        await context.finalCurrent();
+    }catch{return false;}
+  }
+
+  /** Module call arguments share the current graph/rebuild fence and
+   * native occupied-runtime receipt with ordinary construction arguments. */
+  async verifyOccupiedModuleArgumentPickCompletion(document:vscode.TextDocument,edit:{
+    range:{from:number;to:number};replacement:string;
+  },evaluate:(prepared:PreparedRustEvaluation)=>Promise<EvaluationResult>):Promise<boolean>{
+    const context=await this.completedPickEditContext(document,edit,completedModuleArgumentSourceAt);
+    if(!context)return false;
+    try{
+      const candidate=await context.rebuild();
+      if(!candidate)return false;
+      return await verifyOccupiedModuleArgumentPickCompletion(context.compiled,candidate.completed,context.target,candidate.nextTarget,evaluate,context.stillCurrent)&&
         await context.finalCurrent();
     }catch{return false;}
   }
