@@ -29,7 +29,7 @@ import {
   typedGeometryStagesDependingOnDrawables
 } from "@nuinuicad/nui-language";
 import {
-  resolveSourceLexicalPath, sourceNamedScopePath, staticSourceOwnerForStatement,
+  resolveSourceLexicalPath, sourceNamedScopePath, staticSourceOwnerForStatement, staticExampleTailDeclarationPath,
   resolveSourceGeneratedPart,
   type DslReferencePath,
   type SourceLexicalNamespaceIndex
@@ -864,20 +864,11 @@ const scopedExampleBodyReference = (
         (statement.type === "line" && statement.construction === "segment"))) return null;
   const { scopeOfStatement, scopes, rootScopeId } = namespace.scopeIndex;
   if (compiled.namespaceTransition) {
-    const owner = staticSourceOwnerForStatement(namespace, sourceStatementIndex);
-    const example = owner?.boundary;
-    const innermost = owner?.scopes[0];
-    if (example?.kind !== "example" || example.parentId !== rootScopeId ||
-        example.openingStatementIndex == null || innermost?.openingStatementIndex == null ||
-        scopeOfStatement.get(example.exitStatementIndex) !== example.id || example.exitStatementIndex <= sourceStatementIndex) return null;
-    const names = sourceNamedScopePath(compiled.statements, namespace, scopeOfStatement.get(sourceStatementIndex), example.id, false);
-    if (!names?.length) return null;
-    const path = { absolute: false, segments: [...names, statement.name] };
-    const proof = resolveSourceLexicalPath(namespace, example.exitStatementIndex, path, { authoredRolePath: true });
-    if (proof.kind !== "resolved" || proof.declaration.kind !== "geometry" ||
-        proof.declaration.statementId !== sourceStatementId || proof.declaration.statementIndex !== sourceStatementIndex) return null;
-    return { reference: { base: formatDslReferencePath(path) }, declarationIndex: sourceStatementIndex,
-      groupIndex: innermost.openingStatementIndex, exampleIndex: example.openingStatementIndex };
+    const site=staticExampleTailDeclarationPath(namespace,compiled.statements,sourceStatementIndex);
+    if(!site||site.namedScopeIndex===null||site.example.openingStatementIndex===null||
+        site.declaration.kind!=="geometry"||site.declaration.statementId!==sourceStatementId)return null;
+    return {reference:{base:formatDslReferencePath(site.path)},declarationIndex:sourceStatementIndex,
+      groupIndex:site.namedScopeIndex,exampleIndex:site.example.openingStatementIndex};
   }
   const groupId = scopeOfStatement.get(sourceStatementIndex);
   const group = groupId === undefined ? undefined : scopes.get(groupId);

@@ -1087,6 +1087,28 @@ export const staticSourceOwnerForStatement = (
 ): { boundary: LexicalScope; scopes: readonly LexicalScope[] } | null =>
   staticSourceOwnerForScope(index, index.scopeIndex.scopeOfStatement.get(statementIndex), spendWork);
 
+/** Prove a declaration's spelling at the tail of its own static Example.
+ * This source-only fact is shared by ordinary and Module-member operations;
+ * no runtime container or fixed depth participates. */
+export const staticExampleTailDeclarationPath = (
+  namespace: SourceLexicalNamespaceIndex, statements: readonly DslStatement[], statementIndex:number
+) => {
+  if(!namespace.namespaceTransition)return null;
+  const statement=statements[statementIndex];
+  if(!statement?.name)return null;
+  const owner=staticSourceOwnerForStatement(namespace,statementIndex);
+  const example=owner?.boundary;
+  const {scopeOfStatement,rootScopeId}=namespace.scopeIndex;
+  if(example?.kind!=="example"||example.parentId!==rootScopeId||example.openingStatementIndex==null||
+      example.exitStatementIndex<=statementIndex||scopeOfStatement.get(example.exitStatementIndex)!==example.id)return null;
+  const names=sourceNamedScopePath(statements,namespace,scopeOfStatement.get(statementIndex),example.id,false);
+  if(!names)return null;
+  const path={absolute:false,segments:[...names,statement.name]};
+  const proof=resolveSourceLexicalPath(namespace,example.exitStatementIndex,path,{authoredRolePath:true});
+  if(proof.kind!=="resolved"||proof.declaration.statementIndex!==statementIndex)return null;
+  return {example,path,declaration:proof.declaration,namedScopeIndex:owner?.scopes[0]?.openingStatementIndex??null};
+};
+
 /** Absolute lookup's lexical root, not a runtime instance or container. */
 export const sourceAbsoluteRootScope = (
   index: Pick<SourceLexicalNamespaceIndex, "scopeIndex" | "namespaceTransition">,

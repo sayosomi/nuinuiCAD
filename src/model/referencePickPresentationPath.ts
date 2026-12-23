@@ -1,6 +1,6 @@
 import {
   indexedForGroupTemplateDeclarationsAt, parseDslReferenceToken, resolveSourceLexicalPath, scopeChain, sourceOwnerForRuntimeElementId,
-  type CompiledDslDocument
+  type CompiledDslDocument, type DslStatement
 } from "@nuinuicad/nui-language";
 import type { ModuleOrigin } from "@nuinuicad/nui-language";
 import type { CanonicalGeometrySourceReference } from "./moduleSemanticCandidateBoundary";
@@ -15,7 +15,10 @@ export type ReferencePickPresentationPath = {
 
 const pathKey = (path:readonly string[]) => JSON.stringify(path);
 
-const sourceLexicalCaptionsFor = (compiled:Pick<CompiledDslDocument,"sourceLexicalNamespace"|"statements">):
+const sourceLexicalCaptionsFor = (compiled: {
+  sourceLexicalNamespace?: CompiledDslDocument["sourceLexicalNamespace"];
+  statements: readonly DslStatement[];
+}, includeControls=false):
   ((scopeId:string)=>ReferencePickPresentationPath["scopes"]|null) => {
   const namespace=compiled.sourceLexicalNamespace;
   if(!namespace?.namespaceTransition)return ()=>null;
@@ -30,8 +33,19 @@ const sourceLexicalCaptionsFor = (compiled:Pick<CompiledDslDocument,"sourceLexic
     for(const id of [...chain].reverse()){
       const scope=scopeIndex.scopes.get(id);
       if(!scope)return null;
-      if(scope.kind!=="namespace"&&scope.kind!=="group")continue;
       const opener=scope.openingStatementIndex===null?undefined:compiled.statements[scope.openingStatementIndex];
+      if(includeControls&&scope.kind==="forGroup"){
+        if(opener?.kind!=="element"||opener.type!=="forGroup")return null;
+        const variable=scopeIndex.forGroupIterationSlots.get(id)?.name;
+        captions.push({id,label:`for${variable?` ${variable}`:""} (L${opener.line})`});
+        continue;
+      }
+      if(includeControls&&(scope.kind==="then"||scope.kind==="else")){
+        if(!opener)return null;
+        captions.push({id,label:`${scope.kind==="then"?"if":"else"} (L${opener.line})`});
+        continue;
+      }
+      if(scope.kind!=="namespace"&&scope.kind!=="group"&&scope.kind!=="extract")continue;
       if(opener?.kind!==scope.kind||!opener.name)return null;
       captions.push({id,label:opener.name});
     }
@@ -54,7 +68,7 @@ const materializedLexicalCaptionsFor = (compiled:CompiledDslDocument) => {
     const scopeId=document.sourceLexicalNamespace?.scopeIndex.scopeOfStatement.get(origin.sourceStatementIndex);
     if(!scopeId)return null;
     let captions=byDocument.get(document);
-    if(!captions){captions=sourceLexicalCaptionsFor(document);byDocument.set(document,captions);}
+    if(!captions){captions=sourceLexicalCaptionsFor(document,true);byDocument.set(document,captions);}
     return captions(scopeId);
   };
 };
@@ -125,7 +139,7 @@ export const canvasIdentityOwnerPathsFor = (compiled:CompiledDslDocument) => {
   const namespace=compiled.sourceLexicalNamespace;
   const map=compiled.statementMap;
   if(!compiled.namespaceTransition||!namespace||!map||map.sourceRevision!==compiled.spans.sourceMap.sourceRevision)return undefined;
-  const lexicalCaptions=sourceLexicalCaptionsFor(compiled);
+  const lexicalCaptions=sourceLexicalCaptionsFor(compiled,true);
   const instanceCaptionsFor=materializedInstanceCaptionsFor(compiled);
   const bodyCaptionsFor=materializedLexicalCaptionsFor(compiled);
   const declarations=new Map(namespace.allDeclarations.map(declaration=>[declaration.statementId,declaration]));

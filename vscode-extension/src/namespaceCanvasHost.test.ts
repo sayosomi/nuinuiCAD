@@ -5,7 +5,7 @@ import { referencePickCandidates, referencePickCandidateForSelectedElement, refe
 import { referencePickBrowseTree,visibleReferencePickBrowseRows } from "../../src/vscode/referencePickCandidatePresentation";
 import { navigateReferencePickTree } from "../../src/vscode/referencePickTreeNavigation";
 import { indexGeneratedCanvasSelection } from "../../src/model/generatedCanvasSelection";
-import { canvasReferenceCopyLeavesForCandidate, canvasModuleDefinitionReferenceCopyLeaf } from "../../src/vscode/canvasReferenceCopy";
+import { canvasReferenceCopyLeavesForCandidate, canvasModuleDefinitionReferenceCopyLeaf, canvasExampleTailPublicCopyLeaves, canvasExampleCopyOccurrenceFor, hostCanvasExampleCopyOccurrenceFor, canvasPartialExampleTailPublicLineCopyLeaf } from "../../src/vscode/canvasReferenceCopy";
 import { readFileSync } from "node:fs";
 import { expect,it,vi } from "vitest";
 import { mocks,emitDocumentChange,commandHandlerFor } from "./extensionTestFixture";
@@ -225,4 +225,133 @@ it("#2970 transports distinct nested saved caller captions even when their insta
     expect(privateCandidates).toHaveLength(2);
     expect(privateCandidates.every(row=>row.options.length===0)).toBe(true);
   },undefined,undefined,saved,undefined,{namespaceTransition:true});
+});
+
+it.each([0,5])("#2970 definition-only Copy inside a static Example at depth %s",async depth=>{
+  const names=Array.from({length:depth},(_,i)=>"Call"+i);
+  const raw=["nui 1",'import "./lib.nui" as lib',"module Own() {","point P=coordinate(x:30,y:40)","}",
+    "example {",...names.map(name=>"namespace "+name+" {"),"instance View=Own()",
+    ...names.map(()=>"}"),"instance Saved=lib::Marker(dx:90)","}"].join("\n");
+  await setupNative(raw,raw.indexOf("View"),"View",async({currentCompleted,rust})=>{
+    const compiled=await currentCompleted(raw);
+    const ev=evaluationPayloadToResult(await rust.evaluate(compiled.document.elements,buildEvaluationOptions({compiledDocument:compiled,evaluationLimitIndex:undefined})));
+    expect(ev.errors).toEqual([]);
+    const point=[...ev.computedGeometry.values()].find(item=>item.name==="P")!;
+    expect(point).toMatchObject({kind:"point",x:30,y:40});
+    expect(canvasModuleDefinitionReferenceCopyLeaf(compiled,point.elementId)).toMatchObject({sourceText:"P",moduleDefinitionScope:"Own"});
+    expect(canvasExampleCopyOccurrenceFor(compiled,point.elementId)).toMatchObject({runtimeElementId:point.elementId});
+  },undefined,undefined,library,undefined,{namespaceTransition:true});
+});
+
+it.each([1,5].flatMap(depth=>[false,true].map(generated=>({depth,generated}))))(
+  "#2970 public Example-tail Copy caller and definition depth $depth (generated=$generated)",async({depth,generated})=>{
+    const bodyNames=Array.from({length:depth},(_,i)=>"Body"+i);
+    const callerNames=Array.from({length:depth},(_,i)=>"Call"+i);
+    const operand=bodyNames.join("::")+"::"+(generated?"Copy.Moved":"P");
+    const raw=["nui 1",'import "./lib.nui" as lib',"module Own() {",...bodyNames.map(name=>"namespace "+name+" {"),
+      "line P=segment(start:(0,30),end:(10,30))",
+      ...(generated?["transformCopy Copy(startPoint:(0,30),endPoint:(0,40),parts:[Moved:P])"]:[]),
+      ...bodyNames.map(()=>"}"),"export { Out: "+operand+" }","}",
+      "example {",...callerNames.map(name=>"namespace "+name+" {"),"instance View=Own()",...callerNames.map(()=>"}"),
+      ...(generated?["instance Saved=lib::Marker(dx:90)"]:[]),"}"].join("\n");
+    await setupNative(raw,raw.indexOf("View"),"View",async({currentCompleted,rust})=>{
+      const compiled=await currentCompleted(raw);
+      const ev=evaluationPayloadToResult(await rust.evaluate(compiled.document.elements,buildEvaluationOptions({compiledDocument:compiled,evaluationLimitIndex:undefined})));
+      expect(ev.errors).toEqual([]);
+      const shape=[...ev.computedGeometry.values()].find(item=>item.name===(generated?"Moved":"P"))!;
+      expect(shape).toBeDefined();
+      const expected=callerNames.join("::")+"::View.Out";
+      expect(canvasExampleTailPublicCopyLeaves(compiled,shape,shape.elementId).map(leaf=>leaf.sourceText))
+        .toEqual(generated?[expected]:[expected,expected+"#start",expected+"#end"]);
+      if(!generated){
+        const publication=canvasExampleCopyOccurrenceFor(compiled,shape.elementId);
+        expect(publication).toMatchObject({exampleTailPublic:true,runtimeElementId:shape.elementId});
+        const {compileFreshCanonicalText}=await import("@nuinuicad/nui-language/document");
+        const local=compileFreshCanonicalText(raw,true,true).doc;
+        const localShape=local.document.elements.find(row=>row.name==="P");
+        // The local frame has an independently reconciled ID; physical
+        // receiver/declaration sites must select the sole Host occurrence.
+        expect(localShape).toBeDefined();
+        expect(hostCanvasExampleCopyOccurrenceFor(local,localShape!.id,[publication!])).toEqual(publication);
+      }
+    },undefined,undefined,library,undefined,{namespaceTransition:true});
+  });
+
+it("#2970 ordinary overlap captions distinguish identical generated part names by their authored head",async()=>{
+  const raw=["nui 1",'import "./lib.nui" as lib',"namespace A {","line Rail=segment(start:(0,30),end:(10,30))",
+    "transformCopy Left(startPoint:(0,30),endPoint:(0,10),parts:[Part:Rail])",
+    "transformCopy Right(startPoint:(0,30),endPoint:(0,10),parts:[Part:Rail])","}","instance Saved=lib::Marker(dx:90)"].join("\n");
+  await setupNative(raw,raw.indexOf("Left"),"Left",async({currentCompleted,rust})=>{
+    const compiled=await currentCompleted(raw);
+    const ev=evaluationPayloadToResult(await rust.evaluate(compiled.document.elements,buildEvaluationOptions({compiledDocument:compiled,evaluationLimitIndex:undefined})));
+    expect(ev.errors).toEqual([]);
+    const parts=[...ev.computedGeometry.values()].filter(item=>item.name==="Part");
+    expect(parts).toHaveLength(2);
+    const {canvasIdentityOwnerPathsFor}=await import("../../src/model/referencePickPresentationPath");
+    const captions=canvasIdentityOwnerPathsFor(compiled);
+    expect(parts.map(part=>captions?.get(part.elementId))).toEqual(["A › Left","A › Right"]);
+  },undefined,undefined,library,undefined,{namespaceTransition:true});
+});
+
+it.each([0,5])("#2970 import-free generated public Example member at depth %s",async depth=>{
+  const names=Array.from({length:depth},(_,i)=>"Call"+i);
+  const raw=["nui 1","module Own() {","line P=segment(start:(0,30),end:(10,30))",
+    "transformCopy Copy(startPoint:(0,30),endPoint:(0,40),parts:[Moved:P])","export { Out: Copy.Moved }","}",
+    "example {",...names.map(name=>"namespace "+name+" {"),"instance View=Own()",...names.map(()=>"}"),"}"].join("\n");
+  await setupNative(raw,raw.indexOf("View"),"View",async({currentCompleted,rust})=>{
+    const compiled=await currentCompleted(raw);
+    const ev=evaluationPayloadToResult(await rust.evaluate(compiled.document.elements,buildEvaluationOptions({compiledDocument:compiled,evaluationLimitIndex:undefined})));
+    expect(ev.errors).toEqual([]);
+    const shape=[...ev.computedGeometry.values()].find(item=>item.name==="Moved")!;
+    expect(shape).toBeDefined();
+    const leaves=canvasReferenceCopyLeavesForCandidate(referencePickCandidateForSelectedElement({
+      compiled,evaluation:ev,selectedElementId:shape.elementId,canvasEligibleElementIds:new Set([shape.elementId]),
+      singleCanvasCopy:true,stagedAuthoredMembers:true
+    }),true);
+    const expected=[...names,"View"].join("::")+".Out";
+    expect(leaves.some(leaf=>leaf.sourceText===expected)).toBe(true);
+  },undefined,undefined,undefined,undefined,{namespaceTransition:true});
+});
+
+it("#2970 two same-name generated loops have distinct readable control owners",async()=>{
+  const raw=["nui 1","namespace A {","for i in range(min:0,max:2,step:1) {",
+    "point P=coordinate(x:10*i,y:30)","}","for j in range(min:0,max:2,step:1) {",
+    "point P=coordinate(x:10*j,y:30)","}","}"].join("\n");
+  await setupNative(raw,raw.indexOf("point P")+6,"P",async({currentCompleted,rust})=>{
+    const compiled=await currentCompleted(raw);
+    const ev=evaluationPayloadToResult(await rust.evaluate(compiled.document.elements,buildEvaluationOptions({compiledDocument:compiled,evaluationLimitIndex:undefined})));
+    expect(ev.errors).toEqual([]);
+    const rows=indexGeneratedCanvasSelection({elements:compiled.document.elements,evaluation:ev,frame:{}});
+    expect(rows.size).toBe(6);
+    const {canvasIdentityOwnerPathsFor}=await import("../../src/model/referencePickPresentationPath");
+    const captions=canvasIdentityOwnerPathsFor(compiled);
+    const names=[...rows.values()].map(row=>captions?.get(row.templateElementId));
+    expect(new Set(names)).toEqual(new Set(["A › for i (L3)","A › for j (L6)"]));
+    expect([...rows.values()].map(row=>row.ordinal)).toEqual([0,1,2,0,1,2]);
+  },undefined,undefined,undefined,undefined,{namespaceTransition:true});
+});
+
+
+it("#2970 partial graph public segment Copy retains exact static Example owner inside a deep namespace",async()=>{
+  const names=["A","B","C","D","E"];
+  const body=["G","H","I","J","K"];
+  const raw=["nui 1",'import "./lib.nui" as lib',"module Own() {",...body.map(name=>"namespace "+name+" {"),
+    "line P=segment(start:(0,30),end:(10,30))",...body.map(()=>"}"),"export { Out: G::H::I::J::K::P }","}",
+    "example {",...names.map(name=>"namespace "+name+" {"),"instance View=Own()",...names.map(()=>"}"),
+    "namespace Work {","point Anchor=coordinate(x:0,y:0)",
+    "transformCopy Copy(startPoint:Anchor,endPoint:Anchor,parts:[Moved:<?>])",
+    "point After=from(source:Copy.Moved#start)","}","instance Saved=lib::Marker(dx:90)","}"].join("\n");
+  await setupNative(raw,raw.indexOf("<?>"),"<?>",async({currentDraftAt,rust})=>{
+    const authored=(await currentDraftAt(raw.indexOf("<?>"))).compiled;
+    const projection=authored.unassignedReferenceDraft?.compiled;
+    if(!projection?.document||!projection.statementMap)throw Error("Missing independent partial projection");
+    const ev=evaluationPayloadToResult(await rust.evaluate(projection.document.elements,
+      buildEvaluationOptions({compiledDocument:projection as Parameters<typeof buildEvaluationOptions>[0]["compiledDocument"],evaluationLimitIndex:undefined})));
+    expect(ev.errors).toEqual([]);
+    const shape=[...ev.computedGeometry.values()].find(item=>item.name==="P");
+    expect(shape).toBeDefined();
+    expect(canvasPartialExampleTailPublicLineCopyLeaf(authored,ev,shape!.elementId)).toMatchObject({
+      sourceText:"A::B::C::D::E::View.Out",exampleTailScope:true
+    });
+  },undefined,undefined,library,undefined,{namespaceTransition:true});
 });

@@ -1823,7 +1823,7 @@ describe("VS Code production document lifecycle", () => {
     reuseInactiveDefinitionTab?: boolean;
     f12LayerReceiptProbe?: "unchanged" | "hide";
     lockedBezierProbe?: "normal" | "shift" | "cancel" | "blur" | "source stale" | "dependency stale" | "ordinary editable" | "late";
-    auditPolar?: "root-angle"|"group-angle"|"root-distance"|"group-distance"|"local-root-angle"|"local-root-distance"|"local-const-angle"|"local-const-distance"|"local-group-angle"|"local-group-distance"|"center-distance"|"stale-angle"|"stale-dependency-angle" | "local-both-literals" | "local-tilted-angle" | "local-both-bound" | "local-snap-angle" | "local-coincident-heading" | "local-downward-angle" | "local-curve-distance" | "namespace-angle" | "namespace-distance" | "namespace-stale-angle" | "namespace-cancel-angle" | "local-namespace-angle";
+    auditPolar?: "root-angle"|"group-angle"|"root-distance"|"group-distance"|"local-root-angle"|"local-root-distance"|"local-const-angle"|"local-const-distance"|"local-group-angle"|"local-group-distance"|"center-distance"|"stale-angle"|"stale-dependency-angle" | "local-both-literals" | "local-tilted-angle" | "local-both-bound" | "local-snap-angle" | "local-coincident-heading" | "local-downward-angle" | "local-curve-distance" | "namespace-angle" | "namespace-distance" | "namespace-stale-angle" | "namespace-cancel-angle" | "local-namespace-angle" | "local-namespace-const-angle" | "local-namespace-const-distance";
     namespaceCanvasProbe?: true;
     publicExampleCopy?: true;
     publicGeneratedPath?: "segment" | "bezier";
@@ -1859,7 +1859,7 @@ describe("VS Code production document lifecycle", () => {
     ...(["root-angle","group-angle","root-distance","group-distance","local-root-angle","local-root-distance","local-const-angle","local-const-distance","local-group-angle","local-group-distance","center-distance","stale-angle","stale-dependency-angle", "local-both-literals", "local-tilted-angle", "local-both-bound", "local-snap-angle", "local-coincident-heading", "local-downward-angle", "local-curve-distance"] as const).map(auditPolar=>({name:"#2726 "+auditPolar+" mixed polar pointer",auditPolar,imported:!auditPolar.startsWith("local-"),generated:false,identityOnly:false,localModule:false,rootOnly:false,expected:[]})),
     { name:"#2970 namespace overlap owners",namespaceCanvasProbe:true,imported:true,
       generated:false,identityOnly:false,localModule:false,rootOnly:false,expected:[] },
-    ...(["namespace-angle","namespace-distance","namespace-stale-angle","namespace-cancel-angle","local-namespace-angle"] as const).map(auditPolar=>({
+    ...(["namespace-angle","namespace-distance","namespace-stale-angle","namespace-cancel-angle","local-namespace-angle","local-namespace-const-angle","local-namespace-const-distance"] as const).map(auditPolar=>({
       name:"#2970 "+auditPolar+" mixed polar pointer",auditPolar,imported:!auditPolar.startsWith("local-"),
       generated:false,identityOnly:false,localModule:false,rootOnly:false,expected:[]
     })),

@@ -15,7 +15,9 @@ nui 1 and the public default remain unchanged pending #2971.
   replacement, canonical history fallback, and graph Source editing
   projection. Static scope reconstruction uses the published exact Source IDs,
   not names split from runtime IDs. Mixed polar drag retains the exact existing
-  authored literal and runtime value proofs.
+  authored literal and runtime value proofs. Fixed numeric const references
+  additionally match the single binding version and exact lexical declaration;
+  the existing saved-dependency restriction on this scalar lane remains.
 * A frontmost read-only or non-draggable point cannot consume an overlap
   session. It opens the same existing selection chooser with the previous
   selection, rather than granting a drag or bypassing confirmation.
