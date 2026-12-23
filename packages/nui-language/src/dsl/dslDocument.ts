@@ -280,6 +280,7 @@ export type StatementMap = {
 };
 
 export type CompiledDslDocument = {
+  namespaceTransition?: true;
   /** Parser mode of this exact Source, even when diagnostics prevent semantic analysis. */
   stagedRootScalarReferenceRoles?: true;
   document: DslDocumentData | null;
@@ -1196,7 +1197,11 @@ const sourceElementsFor = (compiled: {
 export const compileDslDocument = (
   source: string,
   options: CompileDslDocumentOptions = {}
-): CompiledDslDocument => compileDslDocumentInternal(source, options);
+): CompiledDslDocument => {
+  const compiled = compileDslDocumentInternal(source, options);
+  // Incomplete input can lack a lexical index while still serving authoring queries.
+  return options.namespaceTransition ? { ...compiled, namespaceTransition: true } : compiled;
+};
 
 const compileDslDocumentInternal = (
   source: string,

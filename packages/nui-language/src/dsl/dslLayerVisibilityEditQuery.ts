@@ -160,6 +160,7 @@ const planVisibilityEdit = ({
   visible: boolean;
   resetToDefault?: boolean;
 }): PlannedVisibilityEdit | null => {
+  if (compiled.namespaceTransition) return null;
   const map = compiled.spans.sourceMap;
   if (!compiled.document || !compiled.statementMap || map.sourceRevision !== sourceRevision ||
       compiled.statementMap.sourceRevision !== sourceRevision || map.source !== sourceText.replace(/\r\n/g, "\n")) return null;

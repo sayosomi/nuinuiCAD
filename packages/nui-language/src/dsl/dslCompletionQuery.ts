@@ -11,11 +11,10 @@ import { scanCallArgs, scanDslNesting } from "./dslArgScanner";
 import { readableRecordFields } from "./recordSemanticAnalysis";
 import { isModuleLookupVisibleWithinBody, resolveModuleLexicalPath } from "./moduleLexicalResolution";
 import { mirrorCopyGroupDeclarationAt } from "./mirrorCopyGroupReference";
-import { transformCopyDeclarationArguments } from "./dslExtractParser";
 import { extractOperandLookupIndex } from "./extractSemantic";
 import { bezierKnotFields } from "./dslBezierKnots";
 import { dslModuleParameterTypeNames, dslTypedDeclarationTypeNames } from "./dslDeclarationParser";
-import { argumentCompletionCandidates, constructionCompletionCandidates, pureGeometryValueConstructionCandidates } from "./dslCallCompletionCandidates";
+import { argumentCompletionCandidates, constructionCompletionCandidates, pureGeometryValueConstructionCandidates, userFacingTransformCopyArguments } from "./dslCallCompletionCandidates";
 import {
   dslCompletionContextAt,
   dslGeometryReferenceKindForParameter,
@@ -1736,7 +1735,8 @@ const queryCandidates = (
   exact: boolean,
   statementIndex: number,
   recovery: DslCompletionRecoveryInput | undefined,
-  rankTransformationOwnerTypo?: true
+  rankTransformationOwnerTypo?: true,
+  namespaceTransition?: true
 ) => {
   if (context.kind === "keyword" && context.candidateKind === "literal") {
     return context.options.map((label) => ({ kind: "literal" as const, label }));
@@ -1840,7 +1840,7 @@ const queryCandidates = (
           sourceText: formatDslReferencePath({ absolute: false, segments: [declaration.name] }) }))
     ].filter(candidate => candidate.label.startsWith(prefix));
   }
-  if (context.kind === "transformCopyArgument") return transformCopyDeclarationArguments
+  if (context.kind === "transformCopyArgument") return userFacingTransformCopyArguments(namespaceTransition)
     .filter(arg => !context.used.has(arg.name))
     .map(arg => ({ kind: "argumentName" as const, label: arg.name, identity: arg.name }));
   if (context.kind === "knotArgument") return bezierKnotFields.filter(field => !context.used.has(field)).map(label => ({ kind: "argumentName" as const, label, identity: label }));
@@ -1912,7 +1912,7 @@ const queryCandidates = (
   }
   if (context.kind === "construction") return constructionCompletionCandidates(context.category).map((candidate) => ({ kind: "construction" as const, label: candidate.label, detail: candidate.detail, identity: candidate.label }));
   if (context.kind === "geometryValueInitializer") return pureGeometryValueConstructionCandidates(context.declaredType).map((candidate) => ({ kind: "construction" as const, label: candidate.label, detail: candidate.detail, identity: candidate.label }));
-  if (context.kind === "argument") return argumentCompletionCandidates(context.spec, context.usedArgumentNames).map((candidate) => ({ kind: "argumentName" as const, label: candidate.label, detail: candidate.detail, identity: candidate.label }));
+  if (context.kind === "argument") return argumentCompletionCandidates(context.spec, context.usedArgumentNames, namespaceTransition).map((candidate) => ({ kind: "argumentName" as const, label: candidate.label, detail: candidate.detail, identity: candidate.label }));
   if (context.kind === "transformationAs") return [];
   if (context.kind === "transformationStageName") return [];
   if (context.kind === "transformationTarget") {
@@ -2402,6 +2402,10 @@ export const queryDslCompletion = ({ source, position, semantic, recovery: reque
   if (source.normalizedSource.includes("\r") || position < 0 || position > source.normalizedSource.length) return null;
   const exactLocalContext = semanticIsExact(source, semantic) ? semantic?.compiled
     : recoveryIsExact(source, requestedRecovery) ? requestedRecovery?.liveCompiled : undefined;
+  // Never fall back to public gate suggestions for stale transition input.
+  if ((semantic?.compiled?.namespaceTransition || requestedRecovery?.liveCompiled.namespaceTransition) &&
+      (!exactLocalContext?.namespaceTransition || exactLocalContext.spans.sourceMap.source !== source.normalizedSource ||
+       exactLocalContext.spans.sourceMap.sourceRevision !== source.sourceRevision)) return null;
   const stagedAuthoredReferenceRoles = requestedAuthoredRoles ?? exactLocalContext?.stagedRootScalarReferenceRoles ??
     (exactLocalContext?.moduleSemanticAnalysis ?? exactLocalContext?.sourceSemanticAnalysis)?.stagedRootScalarReferenceRoles;
   const local = queryDslLocalArgumentCompletion(source, position, exactLocalContext, stagedAuthoredReferenceRoles);
@@ -2411,7 +2415,12 @@ export const queryDslCompletion = ({ source, position, semantic, recovery: reque
     replacementRange: local.range,
     candidates: local.names.map(label => ({ kind: "literal", label, detail: "number · earlier argument in this call" }))
   };
-  const modifierContext = dslModifierCompletionContextAt(source.normalizedSource, position, semantic?.compiled);
+  const namespaceTransition = exactLocalContext?.namespaceTransition;
+  let modifierContext = dslModifierCompletionContextAt(source.normalizedSource, position, semantic?.compiled);
+  if (namespaceTransition && modifierContext?.kind === "modifierProperty") {
+    modifierContext = { ...modifierContext, options: modifierContext.options.filter(key => key !== "visible") };
+  }
+  if (namespaceTransition && modifierContext?.kind === "modifierValue" && modifierContext.property === "visible") return null;
   if (modifierContext) {
     return {
       context: modifierContext,
@@ -2455,7 +2464,7 @@ export const queryDslCompletion = ({ source, position, semantic, recovery: reque
         ])
       }
     : classifiedContext;
-  if (!context) return null;
+  if (!context || (namespaceTransition && context.kind === "layerVisibilityOperand")) return null;
   const compiled = semantic?.compiled;
   const exact = semanticIsExact(source, semantic);
   const recovery = recoveryIsExact(source, requestedRecovery) ? requestedRecovery : undefined;
@@ -2480,7 +2489,7 @@ export const queryDslCompletion = ({ source, position, semantic, recovery: reque
       }
     }
   }
-  let candidates: DslCompletionCandidate[] = queryCandidates(context, input, position, semantic, compiled, exact, statementIndex, recovery, rankTransformationOwnerTypo);
+  let candidates: DslCompletionCandidate[] = queryCandidates(context, input, position, semantic, compiled, exact, statementIndex, recovery, rankTransformationOwnerTypo, namespaceTransition);
 
   // Module scalar references are intentionally additive to ordinary scalar
   // candidates, but only through the existing source semantic Module owner.

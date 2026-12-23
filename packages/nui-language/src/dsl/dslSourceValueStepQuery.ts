@@ -1,3 +1,4 @@
+import { targetsRetiredActivityValue } from "./activityGateTransition";
 import { extractDeclarationArgumentsFor } from "./dslExtractParser";
 import { classifyDslCaretHit, selectDslCaretTarget } from "./dslCaretTarget";
 import type { CompiledDslDocument } from "./dslDocument";
@@ -201,6 +202,9 @@ export const queryDslSourceValueStep = ({
   ) return null;
   const compiled = semantic.compiled;
 
+  if (compiled.namespaceTransition && compiled.statements.some(statement =>
+    statementContainsSelection(statement.physicalSpan.segments, selection) && targetsRetiredActivityValue(statement, selection)
+  )) return null;
   const modifierIndex = createModifierAuthoringIndex(compiled);
   for (const property of modifierIndex.properties) {
     for (const token of property.tokens) {
@@ -289,6 +293,9 @@ export const queryDslSourceValueStepIntent = (
   const matches = compiled.statements.flatMap((statement, index) =>
     statementContainsSelection(statement.physicalSpan.segments, selection) ? [{ statement, index }] : []
   );
+  if (compiled.namespaceTransition && matches.some(({ statement }) => targetsRetiredActivityValue(statement, selection))) {
+    return { kind: "noop" };
+  }
   const target = authoredSourceValueStepStatement(matches);
   if (!target) return { kind: "none" };
   const { index, statement } = target;
