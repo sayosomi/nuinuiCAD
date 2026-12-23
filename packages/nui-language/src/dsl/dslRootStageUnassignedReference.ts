@@ -12,6 +12,7 @@ import { projectStatementIndexMap } from "./exampleSourceProjection";
 import { createModuleRuntimeContext } from "./moduleRuntimeContext";
 import { rootOrdinarySegmentDraftSlot, type GraphUnassignedReferenceTarget } from "./moduleUnassignedReference";
 import { propertyBindingOccurrenceKey } from "../scalars/propertyBindingCompiler";
+import { canonicalRetainedTransformationGraphMatches } from "./moduleSegmentMoveProof";
 import { rootStageReferenceLayoutFor } from "./dslRootStageReferenceLayout";
 import { sameStageMarkerSource, stageReferenceSlotsInStatement, stageReferenceSourceForAnchor, stageSlotMatchesTarget, type StageReferenceTarget } from "./dslStageReferenceSource";
 import { resolveTransformationStageSelection, transformationPrefixName } from "./transformationRecipes";
@@ -104,7 +105,12 @@ const projectSavedStageUnassignedReference = (authored: ParseDslResult, options:
   if (options.sourcePurpose === "formal-output" || !options.stagedRootScalarReferenceRoles || !context?.graph.valid ||
     !root || context.analysis.graph !== context.graph || root.statements !== authored.statements || root.source !== context.graph.rootSource || context.graph.rootSource.normalizedSource !== authored.sourceMap.source || context.graph.rootSource.sourceRevision !== authored.sourceRevision ||
     authored.diagnostics.some(x => x.severity === "error")) return;
-  const ops = authored.statements.flatMap((s, i) => s.kind === "transformation" ? [{ s, i }] : []);
+  const allOperations = authored.statements.flatMap((s,i)=>s.kind==="transformation"?[{s,i}]:[]);
+  // Preserve the existing saved-dependency multi-operation admission route.
+  // This expansion establishes same-file recipe correspondence; imported
+  // multi-operation drafts still use their proven concrete Module receipt.
+  if(context.graph.dependencyFingerprints.size&&allOperations.length!==1)return;
+  const ops = allOperations.filter(({s})=>exactStageUnassignedSlots(s,authored).length);
   if (ops.length !== 1) return;
   const { s: statement, i: statementIndex } = ops[0]!;
   const construction = statement.construction;
@@ -192,15 +198,39 @@ const projectSavedStageUnassignedReference = (authored: ParseDslResult, options:
   const potential = new Set([...fixedTargets.values()].map(f => f.id));
   if (slots.some(s => s.phase === "stageHeader")) for (const id of targetOwnerIds) potential.add(id);
   const affected = new Set<string>([ownerStatementId]), priorRefs = new Map<string, Set<string>>();
+  const existingRecipes = b.runtimeTransformationRecipes ?? b.transformationRecipes ?? [];
+  const priorRecipeOwners = new Set<string>();
   const endpointOwner = (ep: TypedDependencyEndpoint) => ep.kind === "element" ? owner(b, ep.id) : ep.kind === "geometry-stage" ? owner(b, ep.ownerId) : undefined;
   for (const edge of b.typedDependencyGraph!.edges) {
     if (edge.reason || edge.to.kind !== "geometry-stage") continue;
     const prod = endpointOwner(edge.to); if (!prod || !potential.has(prod)) continue;
+    if (edge.from.kind === "transformation-recipe") {
+      const id=edge.from.id;
+      const recipes=existingRecipes.filter(recipe=>id===`recipe:${recipe.id}`);
+      const recipe=recipes[0], index=recipe?.sourceStatementId===undefined?undefined:originalById.get(recipe.sourceStatementId);
+      // A complete earlier recipe still needs its actual input and target,
+      // even while that owner is a possible write of the unfinished stage.
+      // Later effects touching that possible write need a separate closure.
+      if(recipes.length!==1||index===undefined||index>=statementIndex)return;
+      priorRecipeOwners.add(prod);
+      continue;
+    }
     const cons = endpointOwner(edge.from); if (!cons) return;
     if (prod === cons) continue;
     const i = originalById.get(cons); if (i === undefined) return;
     const stage = !edge.to.occurrenceIndex && edge.to.stagePath.length === 1 ? edge.to.stagePath[0] : undefined;
-    const unchangedBase = stage === "base" || stage === "input" || (stage === "final" &&
+    // A concrete published checkpoint of a prior recipe is immutable to
+    // this new write, even when its generated positional prefix changes in
+    // the projected document. Never infer the producer from its spelling.
+    const checkpoint = edge.to;
+    const producers = stage !== "base" && stage !== "final" && stage !== "input" ?
+      b.typedDependencyGraph!.transformationPlans.filter(plan=>plan.outputStages.some(output=>
+        output.ownerId===checkpoint.ownerId&&output.occurrenceIndex===checkpoint.occurrenceIndex&&
+        JSON.stringify(output.stagePath)===JSON.stringify(checkpoint.stagePath))) : [];
+    const priorRecipe=producers.length===1?existingRecipes[producers[0]!.recipeIndex]:undefined;
+    const producerIndex=priorRecipe?.sourceStatementId===undefined?undefined:originalById.get(priorRecipe.sourceStatementId);
+    const unchangedCheckpoint=producerIndex!==undefined&&producerIndex<statementIndex;
+    const unchangedBase = unchangedCheckpoint || stage === "base" || stage === "input" || (stage === "final" &&
       resolveTransformationStageSelection({
         ownerId: edge.to.ownerId, members: [], recipes: [], useStatementIndex: i,
         stageDeclarations: [{ ownerId: edge.to.ownerId, stagePath: [transformationPrefixName(statementIndex)] }]
@@ -233,10 +263,12 @@ const projectSavedStageUnassignedReference = (authored: ParseDslResult, options:
   if (moduleId && root.moduleSemanticAnalysis.definitionsByStatementId.get(moduleId)?.exports.some(e => affected.has(e.exportedStatementId) || potential.has(e.exportedStatementId))) return;
   // Private header selection uses pre-write geometry; the displayed draft withholds possible writes and their downstream readers.
   const hd = project(affected); if (!hd) return;
-  const hidden = new Set([...potential].filter(id => [...(priorRefs.get(id) ?? [])].some(reader => !affected.has(reader))));
+  const hidden = new Set([...potential].filter(id => priorRecipeOwners.has(id) ||
+    [...(priorRefs.get(id) ?? [])].some(reader => !affected.has(reader))));
   const omitted = new Set([...affected, ...[...potential].filter(id => !hidden.has(id))]);
   const ed = project(omitted); if (!ed) return;
   const sameRetained = (other: CompiledDslDocument) => {
+    if(existingRecipes.length)return canonicalRetainedTransformationGraphMatches(b,other);
     const present = new Set(other.document!.elements.map(e => e.id));
     const includes = (ep: TypedDependencyEndpoint) => ep.kind === "element" ? present.has(ep.id) : ep.kind === "geometry-stage" ? present.has(ep.ownerId) : true;
     const identity = (endpoint: TypedDependencyEndpoint) => {

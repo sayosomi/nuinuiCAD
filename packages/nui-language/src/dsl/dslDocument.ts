@@ -1246,6 +1246,11 @@ const compileDslDocumentInternal = (
     const projected = rootStage.draft.compiled;
     return {
       ...projected,
+      // The execution projection may retain other recipes whose positional
+      // indexes differ from authored Source. Its recipes are never Source
+      // identity evidence; retain them only inside the draft.
+      transformationRecipes: undefined,
+      runtimeTransformationRecipes: undefined,
       document: null,
       statements: authored.statements,
       statementMap: buildStatementMap(authored.statements, sourceLines.length,

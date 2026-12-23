@@ -145,29 +145,38 @@ const independentSnippetGeometry = [
   "line Cross = segment(start:(10,-10),end:(10,10))", "curve Round = bezier(start:A,end:B,startAngle:90,startLength:10,endAngle:270,endLength:10)",
   "point KeepBefore = coordinate(x:99,y:98)"
 ];
-const scopedSnippet = (snippet: string) => [
+const scopedSnippet = (snippet: string, mixed = false) => [
   "nui 1", "module Shape() {", "  group Work {",
-  ...independentSnippetGeometry.map(line => "    " + line), ...snippet.split("\n").map(line => "    " + line),
+  ...independentSnippetGeometry.map(line => "    " + line), ...(mixed ? ["    line Spare=segment(start:(40,40),end:(50,40))","    move Spare(from:(40,40),to:(40,45))","    point PriorReader=onLine(from:Spare#start,distance:2)"] : []), ...snippet.split("\n").map(line => "    " + line),
+  ...(mixed ? ["    line AfterSpare=segment(start:(60,60),end:(70,60))","    move AfterSpare(from:(60,60),to:(60,65))"] : []),
   "    point KeepTail = coordinate(x:97,y:96)", "  }", "}", "example {", "  instance Demo = Shape()", "}"
 ].join("\n");
 
-const snippetPhysicalCases = snippets.flatMap(snippet => snippet.picks.map((_, initial) => ({ snippet, initial })));
+const permutations=(values:number[]):number[][]=>values.length?values.flatMap((value,i)=>permutations(values.filter((_,j)=>j!==i)).map(rest=>[value,...rest])):[[]];
+const orderedCases=(source:typeof snippets,mixed:boolean)=>source.flatMap(snippet=>
+  permutations(snippet.picks.map((_,i)=>i)).map(order=>({snippet,initial:order[0]!,mixed,order})));
+const snippetCases=orderedCases(snippets,false);
+const mixedCases=orderedCases(snippets.filter(snippet=>["edge","extend","move","mirrorMove"].includes(snippet.id)),true);
+const priorTargetCase={snippet:{...snippets.find(s=>s.id==="move")!,id:"move-prior-target",picks:["Spare","A","D"]},
+  initial:2,mixed:true,order:[2,1,0]};
 
 describe("#2954 all 29 saved snippet expansions / every physical slot", () => {
   it("has exactly the contracted 61 physical locations independent of Tab stops", () => {
     expect(snippets).toHaveLength(29);
-    expect(snippetPhysicalCases).toHaveLength(61);
+    expect(snippets.reduce((count,snippet)=>count+snippet.picks.length,0)).toBe(61);
+    expect(snippetCases).toHaveLength(122);
+    expect(mixedCases).toHaveLength(16);
     for (const snippet of snippets) expect([...snippet.source.matchAll(/<\?>/g)]).toHaveLength(snippet.picks.length);
   });
 
-  it.each(snippetPhysicalCases)("opens and confirms $snippet.id physical slot $initial", async ({ snippet, initial }) => {
-    const raw = scopedSnippet(snippet.source);
+  it.each([...snippetCases,...mixedCases,priorTargetCase])("opens and confirms $snippet.id physical slot $initial mixed $mixed order $order", async ({ snippet, initial, mixed, order }) => {
+    const raw = scopedSnippet(snippet.source,mixed);
     const original = [...raw.matchAll(/<\?>/g)].map(marker => marker.index!);
     await setupNative(raw, original[initial]!, "<?>", async ({ doc, editor, run, replies, emit, patches, currentDraftAt, currentCompleted, rust, undo, acknowledge, pickListenerCount, waitForPickRetirement }) => {
       const pending = original.map((_, index) => index);
-      // Every physical slot is independently first. For last-first cases,
-      // fill all remaining slots in reverse order and verify actual release.
-      const sequence = initial === original.length - 1 ? [...pending].reverse() : [initial];
+      // Every physical slot is independently first and every possible
+      // order is completed through the registered command with actual Rust.
+      const sequence = order;
       const cycle = snippet.id === "line-segment" && initial === 1;
       const steps = cycle ? [initial, ...sequence] : sequence;
       for (const [step, ordinal] of steps.entries()) {
@@ -180,6 +189,15 @@ describe("#2954 all 29 saved snippet expansions / every physical slot", () => {
         const native = evaluationPayloadToResult(await rust.evaluate(draft.document!.elements,
           buildEvaluationOptions({ compiledDocument: draft, evaluationLimitIndex: undefined })));
         expect(native.errors).toEqual([]);
+        if(mixed){
+          expect([...native.computedGeometry.values()].find(item=>item.name==="Spare")).toMatchObject({
+            kind:"line",start:{x:40,y:45},end:{x:50,y:45}
+          });
+          expect([...native.computedGeometry.values()].find(item=>item.name==="PriorReader")).toMatchObject({kind:"point",x:42,y:45});
+          expect([...native.computedGeometry.values()].find(item=>item.name==="AfterSpare")).toMatchObject({
+            kind:"line",start:{x:60,y:65},end:{x:70,y:65}
+          });
+        }
         expect([...native.computedGeometry.values()].find(item => item.name === "KeepBefore")).toMatchObject({ kind: "point", x: 99, y: 98 });
         expect([...native.computedGeometry.values()].find(item => item.name === "KeepTail")).toMatchObject({ kind: "point", x: 97, y: 96 });
         Object.assign(editor.selection, { anchor: doc.positionAt(from), active: doc.positionAt(from + 3),
@@ -228,6 +246,15 @@ describe("#2954 all 29 saved snippet expansions / every physical slot", () => {
           const result = evaluationPayloadToResult(await rust.evaluate(completed.document.elements,
             buildEvaluationOptions({ compiledDocument: completed, evaluationLimitIndex: undefined })));
           expect(result.errors, `${snippet.id} complete real Rust`).toEqual([]);
+          if(mixed){
+            expect([...result.computedGeometry.values()].find(item=>item.name==="Spare")).toMatchObject({
+              kind:"line",start:{x:40,y:snippet.id==="move-prior-target"?65:45},end:{x:50,y:snippet.id==="move-prior-target"?65:45}
+            });
+            expect([...result.computedGeometry.values()].find(item=>item.name==="PriorReader")).toMatchObject({kind:"point",x:42,y:45});
+            expect([...result.computedGeometry.values()].find(item=>item.name==="AfterSpare")).toMatchObject({
+              kind:"line",start:{x:60,y:65},end:{x:70,y:65}
+            });
+          }
           expect([...result.computedGeometry.values()].find(item => item.name === "KeepBefore")).toMatchObject({ kind: "point", x: 99, y: 98 });
           expect([...result.computedGeometry.values()].find(item => item.name === "KeepTail")).toMatchObject({ kind: "point", x: 97, y: 96 });
         }

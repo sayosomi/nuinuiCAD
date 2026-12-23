@@ -74,7 +74,7 @@ const rawStageKey = (owner: ElementId, occurrence: string | undefined, path: rea
  * correspond across two compiler snapshots. Named stages and both base/final
  * remain literal and their incoming/outgoing edges must still match.
  */
-const canonicalTransformationEvidence = (compiled: TransformProofInput, allowOrdinaryRoot = false) => {
+const canonicalTransformationEvidence = (compiled: TransformProofInput, allowOrdinaryRoot = false, retainEdge?: (edge: import("../scalars/typedDependencyGraph").TypedDependencyEdge) => boolean) => {
   const graph = compiled.typedDependencyGraph;
   const materialization = compiled.moduleMaterialization;
   const context = compiled.moduleRuntimeContext;
@@ -177,7 +177,7 @@ const canonicalTransformationEvidence = (compiled: TransformProofInput, allowOrd
       recipe.targets.map(target => [dependency(target), target.endpointKey])
     ]);
   });
-  const canonicalEdges = graph.edges.map(edge => {
+  const canonicalEdges = graph.edges.filter(edge => !retainEdge || retainEdge(edge)).map(edge => {
     requireEvidence(!edge.reason);
     return key([edge.kind, canonicalEndpoint(edge.from), canonicalEndpoint(edge.to),
       edge.requiredness, edge.activation]);
@@ -204,6 +204,32 @@ const canonicalTransformationEvidence = (compiled: TransformProofInput, allowOrd
  * its concrete instance and exact published producer. */
 export const canonicalTransformationStageIdentity=(compiled:TransformProofInput):ReadonlyMap<string,string>|null=>{
   try{return canonicalTransformationEvidence(compiled,true)?.stageIdentity??null;}catch{return null;}
+};
+
+/** Preserve the exact existing recipes and all edges between retained
+ * runtime owners when privately omitting draft-only drawables. Generated
+ * checkpoint positions are compared through their unique authored producer. */
+export const canonicalRetainedTransformationGraphMatches = (before: TransformProofInput, after: TransformProofInput): boolean => {
+  try {
+    const present = new Set(after.document?.elements.map(element=>element.id));
+    const retained = (endpoint: TypedDependencyEndpoint) =>
+      endpoint.kind === "element" ? present.has(endpoint.id) :
+      endpoint.kind === "geometry-stage" ? present.has(endpoint.ownerId) : true;
+    const a = canonicalTransformationEvidence(before,true,edge=>retained(edge.from)&&retained(edge.to));
+    const b = canonicalTransformationEvidence(after,true);
+    return !!a&&!!b&&key(a.identities)===key(b.identities)&&key(a.plans)===key(b.plans)&&key(a.edges)===key(b.edges);
+  } catch { return false; }
+};
+
+/** A single newly admitted recipe must not change an already executable
+ * recipe's owner, operation, predecessor or typed publication plan. */
+export const canonicalRetainedTransformationPlansMatch = (before: TransformProofInput, after: TransformProofInput): boolean => {
+  try {
+    const a=canonicalTransformationEvidence(before,true),b=canonicalTransformationEvidence(after,true);
+    return !!a&&!!b&&b.identities.length===a.identities.length+1&&
+      key(a.identities)===key(b.identities.filter(identity=>a.identities.includes(identity)))&&
+      key(a.plans)===key(b.plans.filter((_,index)=>a.identities.includes(b.identities[index]!)));
+  } catch { return false; }
 };
 
 const statementIndex = (document: CompiledDslDocument, id: string) =>
