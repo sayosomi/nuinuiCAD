@@ -1,3 +1,4 @@
+import { indexLocalPickIdentities } from "./referencePickLocalIdentity";
 import { hasUnassignedReferenceDiagnostics, terminalGeometryHoleForPickRequest } from "./referencePickCandidateProjection";
 import { evaluationPayloadToResult } from "../geometry/evaluationPayload";
 import { canvasRuntimePresentationFor, deserializeSourceEditingDocument, type VscodeMultiDocumentCanvasRuntimePresentation } from "./multiDocumentRuntimeTransport";
@@ -382,25 +383,19 @@ export const useVSCodeReferencePickSession = ({
           const candidate=deserializeSourceEditingDocument(frame.candidate,undefined);
           const evaluation=evaluationPayloadToResult(frame.evaluation);
           if(evaluation.errors.length)throw Error("Local Pick frame could not be evaluated");
-          // Same verified source, independent compiler identities. Map each
-          // candidate through the unique authored physical statement, not a
-          // drawing name or position. Live layer overrides belong to local IDs.
-          const localIds=new Map<string,string>();
-          const hostElements=candidate.compiled.document?.elements,localElements=current.compiled.document?.elements;
-          for(const item of prepared.session.candidates){
-            const entries=[...candidate.compiled.statementMap?.elementIdByStatementIndex??[]].filter(([,id])=>id===item.elementId);
-            const index=entries.length===1?entries[0]![0]:undefined;
-            const localId=index!==undefined?current.compiled.statementMap?.elementIdByStatementIndex.get(index):undefined;
-            const hostStatement=index!==undefined?candidate.compiled.statements[index]:undefined;
-            const localStatement=index!==undefined?current.compiled.statements[index]:undefined;
-            const hostElement=hostElements?.find(el=>el.id===item.elementId);
-            const localElement=localElements?.find(el=>el.id===localId);
-            if(!localId||!hostStatement||!localStatement||!hostElement||!localElement||
-               hostStatement.kind!==localStatement.kind||hostStatement.documentRange.from!==localStatement.documentRange.from||
-               hostStatement.documentRange.to!==localStatement.documentRange.to||hostElement.type!==localElement.type||
-               localIds.has(item.elementId)||[...localIds.values()].includes(localId))throw Error("Local Pick source identity mismatch");
-            localIds.set(item.elementId,localId);
+          // The Host projected the canonical source/occurrence identity
+          // for each candidate. Local visibility is joined through that
+          // identity, not matching unrelated runtime IDs or drawing names.
+          const index=indexLocalPickIdentities(current.compiled,current.evaluation);
+          const expected=new Set([...prepared.session.candidates,...prepared.session.browseCandidates??[]].map(item=>item.elementId));
+          if(!index||frame.candidateIdentities.length!==expected.size)throw Error("Local Pick identity census mismatch");
+          const localIds=new Map<string,string>(),used=new Set<string>();
+          for(const [hostId,key] of frame.candidateIdentities){
+            const localId=index.uniqueIdFor(key);
+            if(!expected.delete(hostId)||!localId||used.has(localId))throw Error("Local Pick source identity mismatch");
+            localIds.set(hostId,localId);used.add(localId);
           }
+          if(expected.size)throw Error("Missing local Pick identity");
           publishStart(prepared.result,{...prepared.session,request:message},current.compiled,{
             source:{normalizedSource:candidate.sourceText,sourceRevision:candidate.sourceRevision},compiled:candidate.compiled,evaluation,localCandidateElementIds:localIds
           });

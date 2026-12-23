@@ -1310,12 +1310,16 @@ export const registerVscodeReferencePickFeature = ({
     if(completedStageTarget&&(!graphSemantic||!expected||!host||!rustTransport)){clearActive(false);return;}
     const completedStagePick=completedStageTarget;
     const occupiedConstructionSource=semantic?.compiled&&freshTarget&&occupiedConstructionPickSource(semantic.compiled,freshTarget);
-    const occupiedConstructionPick=!!(semantic?.compiled&&freshTarget&&isOccupiedConstructionGraphPick(semantic.compiled,freshTarget));
+    const occupiedConstructionPick=!partialRepair&&!!(semantic?.compiled&&freshTarget&&isOccupiedConstructionGraphPick(semantic.compiled,freshTarget));
     // File/Example static slots must never fall back to an unverified write
     // when their current graph disappears. Unmigrated Module admission
     // remains separate until its runtime occurrence proof is available.
-    if((occupiedConstructionPick||occupiedConstructionSource&&occupiedConstructionSource.scope.kind!=="module")&&
-      (!occupiedConstructionPick||!graphSemantic||!expected||!host||!rustTransport)){clearActive(false);return;}
+    if(!partialRepair&&(occupiedConstructionPick||occupiedConstructionSource&&occupiedConstructionSource.scope.kind!=="module")&&
+      (!occupiedConstructionPick||!graphSemantic||!expected||!host||!rustTransport)){
+      clearActive(false);
+      void vscode.window.showErrorMessage(referencePickTranslatorFor(displayLanguageFor())("referencePick.candidateUnavailable"));
+      return;
+    }
     const measurementPick = !!(graphSemantic && freshTarget && expected &&
       (wholeMeasurementCheckedSourceAtTarget(graphSemantic.compiled,freshTarget)||parameterMeasurementCheckedSourceAtTarget(graphSemantic.compiled,freshTarget)));
     const measurementDraftPick = !!(graphSemantic && freshTarget && expected &&
@@ -1411,38 +1415,21 @@ export const registerVscodeReferencePickFeature = ({
         const runtime = projectVscodeMultiDocumentCanvasRuntime({
           graph: runtimeContext.graph, compiled: pickCompiled, graphRevision: graphSemantic.graphRevision
         });
-        // A completed local drawing deliberately has no separate graph
-        // Canvas frame. Keep its current local candidate presentation and
-        // the shared Host graph/prewrite fence; a graph snapshot here would
-        // instead wait forever for a runtime presentation that cannot exist.
-        // Stage receipts still require their explicit native publication at
-        // presentation and are admitted by their separate proof.
-        if (!runtime && !completedSavedGraphPick && !measurementPick && !completedStagePick && (!savedRootOffsetFrom || projectVscodeMultiDocumentCanvasIdentity({
+        // Local Canvas compiles its own drawable IDs. For a migrated
+        // completed construction, the Host must still own the exact native
+        // candidate census; use a private local frame rather than trusting a
+        // locally reported allowed list.
+        if (!runtime && !completedSavedGraphPick && !measurementPick && !completedStagePick &&
+            !occupiedConstructionPick && (!savedRootOffsetFrom || projectVscodeMultiDocumentCanvasIdentity({
           graph: runtimeContext.graph, compiled: pickCompiled, graphRevision: graphSemantic.graphRevision,
           requireLocalEvaluation: true
-        }))) {
-          if(!occupiedConstructionPick)return current.endpoint.panel.webview.postMessage(message);
-          return (async()=>{
-            const verified=await current.endpoint.verifyPreparedGraph?.(graphSemantic);
-            if(active!==current)return false;
-            if(!verified?.()||current.editor.document.version!==current.documentVersion||
-              current.editor.document.getText()!==capturedSource||!current.endpoint.isAuthoritativeReady())
-              throw Error("Local completed Pick graph changed before candidate presentation");
-            return await current.endpoint.panel.webview.postMessage(message);
-          })().catch(()=>{
-            if(active===current){
-              cancelActive();
-              void vscode.window.showErrorMessage(referencePickTranslatorFor(displayLanguageFor())("referencePick.candidateUnavailable"));
-            }
-            return false;
-          });
-        }
-        if (savedRootOffsetFrom || completedSavedGraphPick) current.requiresPublishedPointGraph = true;
+        }))) return current.endpoint.panel.webview.postMessage(message);
+        current.requiresPublishedPointGraph = true;
         void (async () => {
           // Ordinary root graphs intentionally have no separate Canvas runtime
           // materialization. A completed typed mutation still needs one exact
           // native request frame, not a synthetic imported-module runtime.
-          const localCompletedPrepared=completedStagePick&&!runtime&&isLastGoodDslDocument(pickCompiled)
+          const localCompletedPrepared=(completedStagePick||occupiedConstructionPick)&&!runtime&&isLastGoodDslDocument(pickCompiled)
             ? prepareRustEvaluation(pickCompiled.document.elements,buildEvaluationOptions({compiledDocument:pickCompiled,evaluationLimitIndex:undefined}))
             : undefined;
           const prepared=runtime?.preparedRustEvaluation??localCompletedPrepared;
@@ -1455,8 +1442,8 @@ export const registerVscodeReferencePickFeature = ({
             if (!currentGraph?.()) throw new Error("Saved graph changed before Pick evaluation");
           }
           const reuse = reusable ? current.endpoint.evaluatePreparedGraph : undefined;
-          const evaluation = await (occupiedConstructionPick ? evaluateStructuredPick(prepared,rustTransport) :
-            reuse?.(graphSemantic, prepared) ?? evaluatePreparedRust(prepared, rustTransport));
+          const evaluation = await (reuse?.(graphSemantic, prepared) ?? (occupiedConstructionPick
+            ? evaluateStructuredPick(prepared,rustTransport) : evaluatePreparedRust(prepared, rustTransport)));
           const latest = await graphSemanticSnapshotFor(current.editor.document, current.normalizedSourceOffset);
           if (active !== current) return;
           if (!latest || latest.compiled !== graphSemantic.compiled || latest.sourceDocumentUri !== graphSemantic.sourceDocumentUri ||

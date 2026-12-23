@@ -1,3 +1,4 @@
+import { indexLocalPickIdentities } from "./referencePickLocalIdentity";
 import pickExample from "../../test/fixtures/issue-1760/pick.nui?raw";
 import { describe, expect, it } from "vitest";
 import { compileDslDocument, createModuleRuntimeContext, parseDslReferenceToken, resolveSourceLexicalPath, type CompiledDslDocument } from "@nuinuicad/nui-language";
@@ -81,6 +82,54 @@ const evaluate = (compiled: CompiledDslDocument): EvaluationResult => {
     compiledDocument: compiled as LastGoodDslDocument, evaluationLimitIndex: compiled.document.evaluationLimitIndex
   }));
 };
+
+it("maps independent local compilers by authored owner and nested generated occurrence",()=>{
+  const source=["nui 1", "point First = coordinate(x: -5, y: 0)",
+    "for i in range(min: 0, max: 1, step: 1) {",
+    "  for j in range(min: 0, max: 1, step: 1) {",
+    "    point P = coordinate(x: i * 10 + j, y: 5)", "  }", "}",
+    "point Last = coordinate(x: 16, y: 0)"].join("\n");
+  const host=compileStaged(source,HOST_REVISION,"host"),local=compileStaged(source,CANVAS_REVISION,"local");
+  const hEval=evaluate(host),lEval=evaluate(local);
+  const h=indexLocalPickIdentities(host,hEval),l=indexLocalPickIdentities(local,lEval);
+  expect(hEval.errors).toEqual([]);expect(lEval.errors).toEqual([]);
+  expect(hEval.forGroupGeneratedRows).toHaveLength(4);expect(lEval.forGroupGeneratedRows).toHaveLength(4);
+  const mapped=new Set<string>();
+  for(const row of hEval.forGroupGeneratedRows!){
+    const key=h?.keyFor(row.generatedElementId);
+    expect(key).toBeTruthy();
+    const id=l?.uniqueIdFor(key!);
+    expect(id).toBeTruthy();expect(id).not.toBe(row.generatedElementId);
+    const p=hEval.computedGeometry.get(row.generatedElementId),q=lEval.computedGeometry.get(id!);
+    expect(p?.kind).toBe("point");expect(q?.kind).toBe("point");
+    if(p?.kind!=="point"||q?.kind!=="point")throw Error("Expected generated point");
+    expect([p.x,p.y]).toEqual([q.x,q.y]);mapped.add(id!);
+  }
+  expect(mapped.size).toBe(4);
+  expect(indexLocalPickIdentities(local,{...lEval,forGroupGeneratedRows:[...lEval.forGroupGeneratedRows!,lEval.forGroupGeneratedRows![0]!]})).toBeNull();
+});
+
+it("maps identical authored Module children by independent call path, not geometry name",()=>{
+  const source=["nui 1", "module Maker(base: point) {",
+    "  point P = offset(from: base, dx: 2, dy: 1)", "  export { P }", "}",
+    "point A = coordinate(x: 0, y: 0)", "point B = coordinate(x: 10, y: 0)",
+    "instance One = Maker(base: A)", "instance Two = Maker(base: B)"].join("\n");
+  const host=compileStaged(source,HOST_REVISION,"host"),local=compileStaged(source,CANVAS_REVISION,"local");
+  const hEval=evaluate(host),lEval=evaluate(local);
+  const h=indexLocalPickIdentities(host,hEval),l=indexLocalPickIdentities(local,lEval);
+  expect(hEval.errors).toEqual([]);expect(lEval.errors).toEqual([]);
+  const hostPoints=[...hEval.computedGeometry.values()].filter(p=>p.kind==="point"&&p.name==="P");
+  expect(hostPoints).toHaveLength(2);
+  const mapped=new Set<string>();
+  for(const p of hostPoints){
+    const key=h?.keyFor(p.elementId);expect(key).toBeTruthy();
+    const id=l?.uniqueIdFor(key!);expect(id).toBeTruthy();expect(id).not.toBe(p.elementId);
+    const q=lEval.computedGeometry.get(id!);
+    if(p.kind!=="point"||q?.kind!=="point")throw Error("Expected point in Module call");
+    expect([p.x,p.y]).toEqual([q.x,q.y]);mapped.add(id!);
+  }
+  expect(mapped.size).toBe(2);
+});
 
 const setup = (source: string, fragment: string, compiled = compile(source)) => {
   if (!compiled.document || !compiled.statementMap) throw new Error("fixture did not compile");

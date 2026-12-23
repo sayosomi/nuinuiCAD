@@ -2105,7 +2105,7 @@ group Outer {
     const targetSource = { normalizedSource: source, sourceRevision: languageSession.getSourceRevision() };
     const imported = source.includes('import "./library.nui"');
     const staticGraph=!imported&&(source.includes("offset(")||source.includes("end: Outer::Other"));
-    const authority=staticGraph?await useStaticGraphCommandFixture(editor,languageSession):undefined;
+    const authority=staticGraph||imported?await useStaticGraphCommandFixture(editor,languageSession):undefined;
     const graphSnapshots = new Map<number, Awaited<ReturnType<typeof graphSemanticSnapshotFor>>>();
     if (imported) {
       graphSnapshots.set(editor.document.version, await graphSemanticSnapshotFor(editor, languageSession));
@@ -2301,14 +2301,15 @@ it.each((["C", "F"] as const).flatMap(relation => [false, true].map(reuse => ({ 
   });
   const transport = vi.fn(async () => evaluationResultToPayload(f.evaluation));
   const evaluatePreparedGraph = vi.fn(() => reuse ? Promise.resolve(f.evaluation) : undefined);
+  const verifyPreparedGraph=vi.fn(async()=>()=>editor.document.getText()===semantic.sourceText&&editor.document.version===semantic.documentVersion);
   const feature = registerVscodeReferencePickFeature({ languageAnalysisSessionFor: () => session,
-    ensureCanvas: async () => ({ document: editor.document, panel, isAuthoritativeReady: () => true, evaluatePreparedGraph }) as never,
+    ensureCanvas: async () => ({ document: editor.document, panel, isAuthoritativeReady: () => true, verifyPreparedGraph,evaluatePreparedGraph }) as never,
     rustTransport: transport });
   await mocks.commands.get(VSCODE_REFERENCE_PICK_COMMAND_ID)!();
   await vi.waitFor(() => expect(panel.webview.postMessage).toHaveBeenCalledWith(expect.objectContaining({ graphSnapshot: expect.any(Object) })));
-  expect(evaluatePreparedGraph).toHaveBeenCalledExactlyOnceWith(semantic, expect.objectContaining({
-    rustEligible: true, input: expect.objectContaining({ elements: expect.any(Array) })
-  }));
+  expect(verifyPreparedGraph).toHaveBeenCalledWith(semantic);
+  // The real cache admits only raw native payloads with an exact key census.
+  expect(evaluatePreparedGraph).toHaveBeenCalledTimes(1);
   expect(transport).toHaveBeenCalledTimes(reuse ? 0 : 1);
   expect(mocks.bridgeFactory).toHaveBeenCalledWith(expect.objectContaining({ semanticSnapshot: semantic }));
   const message = panel.webview.postMessage.mock.calls.map(([m]) => m).find(m => m.graphSnapshot);
@@ -2363,7 +2364,8 @@ it.each((["target-bound", "browse"] as const).flatMap(mode => [true, false].map(
     const { panel, webviewListeners } = createPanel();
     const bridge = createBridge();
     let ready = warm;
-    const ensureCanvas = vi.fn(async () => ({ document: editor.document, panel, isAuthoritativeReady: () => ready }));
+    const verifyPreparedGraph=vi.fn(async()=>()=>editor.document.getText()===source&&editor.document.version===semantic.documentVersion);
+    const ensureCanvas = vi.fn(async () => ({ document: editor.document, panel, isAuthoritativeReady: () => ready,verifyPreparedGraph }));
     mocks.multiDocumentHost = { languageSemanticSnapshotFor: vi.fn(async () => semantic) };
     mocks.bridgeFactory.mockImplementation(options => {
       bridge.start.mockImplementation(() => {
@@ -2589,6 +2591,12 @@ it.each([["module::Rail", "none"], ["Rail", "none"], ["module::Rail", "after-sta
     const saved=join(scratch,"verify-lib.nui");
     await fs.writeFile(saved,library);
     const verifyPreparedGraph=vi.fn(async()=>await fs.readFile(saved,"utf8")===library ? ()=>true : null);
+    const verifyOccupied=vi.fn(async(verifiedDocument:TestDocument,edit:{range:{from:number;to:number};replacement:string},evaluate:unknown)=>{
+      expect(verifiedDocument).toBe(document);expect(edit).toMatchObject({range:{from:offset,to:offset+3},replacement:base});
+      expect(evaluate).toEqual(expect.any(Function));
+      return raw===source&&await fs.readFile(saved,"utf8")===library;
+    });
+    mocks.multiDocumentHost.verifyOccupiedConstructionReferencePickCompletion=verifyOccupied;
     const edits = vi.fn(async (callback, options) => {
       expect(options).toEqual({ undoStopBefore: true, undoStopAfter: true });
       callback({ replace: (range: vscode.Range, replacement: string) => {
@@ -2633,6 +2641,7 @@ it.each([["module::Rail", "none"], ["Rail", "none"], ["module::Rail", "after-sta
       }else{
         expect(raw).toBe(source.slice(0,offset)+base+source.slice(offset+3));
         expect(edits).toHaveBeenCalledTimes(1);
+        expect(verifyOccupied).toHaveBeenCalledTimes(1);
       }
     } finally {
       feature.dispose();

@@ -667,6 +667,28 @@ describe("#2570 S2a registered transformCopy slot command (contract fixture)", (
     },undefined,undefined,library);
   });
 
+  it.each(["ordinary","structured"])("local Host candidate census refuses forged hidden start %s",async kind=>{
+    const raw=["nui 1","point A=coordinate(x:0,y:0)","point B=coordinate(x:40,y:0)","point C=coordinate(x:15,y:7,visible:false)",
+      kind==="ordinary"?"point Work=offset(from:A,dx:3,dy:2)":"line Work=polyline(points:[A, B])"].join("\n");
+    const old=kind==="ordinary"?"A":"[A, B]", from=raw.indexOf(old,raw.indexOf(" Work"));
+    await setupNative(raw,from,old,async({doc,run,replies,emit,patches,pickListenerCount,waitForPickRetirement,rust,currentCompleted})=>{
+      const compiled=await currentCompleted(raw);
+      const evaluation=evaluationPayloadToResult(await rust.evaluate(compiled.document.elements,buildEvaluationOptions({compiledDocument:compiled,evaluationLimitIndex:undefined})));
+      const idle=pickListenerCount(); await run();
+      const request=await vi.waitFor(()=>{const m=replies().findLast(item=>item.type==="referencePickStartRequest"); if(!m)throw Error("Missing Pick");return m;});
+      expect(request.graphSnapshot?.localCompletedFrame).toBeDefined();
+      expect(evaluation.effectiveVisibleElementIds?.has(compiled.document.elements.find(e=>e.name==="C")!.id)).toBe(false);
+      const pick=request.graphSnapshot!.result;
+      if(pick.status!=="started")throw Error("Pick rejected");
+      expect(pick.candidateReferences).not.toContainEqual({base:"C"});
+      const retired=waitForPickRetirement(idle);
+      await emit({...pick,candidateReferences:[...pick.candidateReferences,{base:"C"}]});
+      await emit({...pick,status:"confirmed",resultKind:"geometry",references:kind==="ordinary"?[{base:"C"}]:[{base:"C"},{base:"B"}]});
+      await retired;
+      expect(patches).toEqual([]);expect(doc.getText()).toBe(raw);
+    });
+  });
+
   const ordinaryCompletedCases = [
     ["point Work=offset(from:A,dx:3,dy:2)","from","A","C"],
     ["point Work=polar(from:A,angle:45,distance:5)","from","A","C"],

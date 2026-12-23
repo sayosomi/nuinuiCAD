@@ -1,3 +1,4 @@
+import { indexLocalPickIdentities } from "./referencePickLocalIdentity";
 import type { NumericRuntimePublicationProof } from "./referencePickNumericPublication";
 import { rootStageSlotForPick, referencePickDraftExecutionFor } from "./referencePickDraftExecution";
 import { evaluationResultToPayload, type EvaluationPayload } from "../geometry/evaluationPayload";
@@ -28,7 +29,7 @@ export type VscodeReferencePickGraphSnapshot = {
   /** Recovery frame scoped to this exact Pick request, never an ordinary Canvas frame. */
   terminalFrame?: ReferencePickFrame;
   /** Exact Host candidate frame for a current local Canvas with independent compiler IDs. */
-  localCompletedFrame?: Omit<ReferencePickFrame,"runtime">;
+  localCompletedFrame?: Omit<ReferencePickFrame,"runtime">&{candidateIdentities:readonly (readonly [string,string])[]};
   /** Exact pre-effect geometry while picking an unfinished root stage header. */
   stageHeaderFrame?: ReferencePickFrame & { savedStage?: { ownerStatementId: string; scopeId: string; exampleInstanceId?: string } };
 };
@@ -91,14 +92,20 @@ export const projectReferencePickGraphSnapshot = ({ request, semantic, evaluatio
   const snapshot = { ...started.result.snapshot!, graphRevision: semantic.graphRevision,
     ...(terminal ? { sourceRevision: semantic.sourceRevision } : {}) };
   const localCandidate=localCompletedFrame&&!terminal&&!draft&&!evaluation.errors.length&&serializeSourceEditingDocument(semantic.compiled);
-  if(localCompletedFrame&&!localCandidate)return null;
+  const localIdentities=localCandidate&&indexLocalPickIdentities(semantic.compiled,evaluation);
+  const localCandidateIdentities=localIdentities&&[...new Set([...session.candidates,...session.browseCandidates??[]].map(item=>item.elementId))].map(id=>{
+    const key=localIdentities.keyFor(id);
+    return key&&localIdentities.uniqueIdFor(key)===id?[id,key] as const:null;
+  });
+  if(localCompletedFrame&&(!localCandidate||!localCandidateIdentities||localCandidateIdentities.some(item=>!item)))return null;
   const candidate = terminal && serializeSourceEditingDocument(terminal.candidate);
   const headerCandidate = stageHeader && draft && serializeSourceEditingDocument(draft);
   if ((terminal && !candidate) || (stageHeader && !headerCandidate)) return null;
   return { documentUri: semantic.sourceDocumentUri, rootDocumentId: semantic.rootDocumentId,
     documentVersion: semantic.documentVersion, graphRevision: semantic.graphRevision,
     source, session: { ...session, snapshot }, result: { ...started.result, snapshot },
-    ...(localCandidate?{localCompletedFrame:{candidate:localCandidate,evaluation:evaluationResultToPayload(evaluation)}}:{}),
+    ...(localCandidate&&localCandidateIdentities?{localCompletedFrame:{candidate:localCandidate,
+      evaluation:evaluationResultToPayload(evaluation),candidateIdentities:localCandidateIdentities.filter(item=>item!==null)}}:{}),
     ...(terminal && candidate ? { terminalFrame: { candidate, runtime: terminal.runtime, evaluation: evaluationResultToPayload(evaluation) } } : {}),
     ...(phaseRuntime && headerCandidate ? {
       stageHeaderFrame: { candidate: headerCandidate, runtime: phaseRuntime, evaluation: evaluationResultToPayload(evaluation),

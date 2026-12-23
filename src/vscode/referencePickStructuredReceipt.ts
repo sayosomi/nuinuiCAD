@@ -3,7 +3,7 @@ import {
 } from "@nuinuicad/nui-language";
 import { isLastGoodDslDocument, type LastGoodDslDocument } from "@nuinuicad/nui-language/document";
 import { evaluateElements } from "../geometry/evaluate";
-import { evaluationPayloadToResult } from "../geometry/evaluationPayload";
+import { evaluationPayloadToResult, type EvaluationPayload } from "../geometry/evaluationPayload";
 import { buildEvaluationOptions } from "../geometry/productionEvaluationContext";
 import { sameConstructionPublication } from "../geometry/runtimeArithmeticPublication";
 import { prepareRustEvaluation, type PreparedRustEvaluation, type RustEvaluationTransport } from "../geometry/rustEvaluationRunner";
@@ -24,8 +24,7 @@ export const isConstructionDraftGraphPick = (compiled: CompiledDslDocument, targ
 };
 
 /** Reject repeated native keys before the Map/Set conversion loses them. */
-export const evaluateStructuredPick = async (prepared: PreparedRustEvaluation, transport: RustEvaluationTransport) => {
-  const raw = await transport(prepared.input);
+export const decodeStructuredPickPayload = (raw: EvaluationPayload) => {
   const result = evaluationPayloadToResult(raw);
   if (raw.computedGeometry.length !== result.computedGeometry.size ||
       (raw.preMutationGeometry?.length ?? 0) !== result.preMutationGeometry?.size ||
@@ -42,6 +41,9 @@ export const evaluateStructuredPick = async (prepared: PreparedRustEvaluation, t
     throw Error("Duplicate structured Pick publication");
   return result;
 };
+
+export const evaluateStructuredPick = async (prepared: PreparedRustEvaluation, transport: RustEvaluationTransport) =>
+  decodeStructuredPickPayload(await transport(prepared.input));
 
 const optionsFor = (compiled: LastGoodDslDocument) => buildEvaluationOptions({
   compiledDocument: compiled, evaluationLimitIndex: compiled.document.evaluationLimitIndex

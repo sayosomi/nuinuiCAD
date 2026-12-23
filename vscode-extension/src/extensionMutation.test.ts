@@ -776,7 +776,7 @@ describe("#2570 S2b2 registered mutation contract", () => {
       const from=raw.lastIndexOf("A,");const to=from+1; const anchor=doc.positionAt(from),active=doc.positionAt(to);
       Object.assign(editor.selection,{anchor,active,start:anchor,end:active,isEmpty:false});editor.selections=[editor.selection];
       await run();const req=await vi.waitFor(()=>{const m=replies().findLast(x=>x.type==="referencePickStartRequest");if(!m||m.mode!=="target-bound")throw Error("missing registered line");return m;});
-      expect(req.graphSnapshot).toBeUndefined(); // Ordinary local Canvas has no imported runtime presentation.
+      expect(req.graphSnapshot?.localCompletedFrame).toBeDefined(); // Host proof with independent local Canvas identities.
       expect(req.targetProof).toMatchObject({range:{from,to},oldText:"A",multiplicity:"single"});
       const sem=await host.languageSemanticSnapshotFor(doc as unknown as vscode.TextDocument);
       const compiled=sem!.compiled;
@@ -788,7 +788,8 @@ describe("#2570 S2b2 registered mutation contract", () => {
       const {VSCodeReferencePickOverlay}=await import("../../src/vscode/VSCodeReferencePickOverlay");
       const {LEGACY_CANVAS_THEME}=await import("../../src/components/canvasTheme");
       const {worldToScreen}=await import("../../src/components/canvasViewport");
-      const ctx={source,compiled,evaluation,evaluationIsCurrent:true};
+      const graph=req.graphSnapshot!;
+      const ctx={source,compiled,evaluation,evaluationIsCurrent:true,graph:{rootDocumentId:graph.rootDocumentId,sourceRevision:graph.source.sourceRevision,graphRevision:graph.graphRevision,ready:true,localFrame:true as const}};
       const api={postMessage:trackMock(vi.fn())};
       const viewport=document.createElement("div"); viewport.tabIndex=0;document.body.append(viewport);
       const viewportSize={width:640,height:480},canvasViewport={panX:0,panY:0,zoom:10};
