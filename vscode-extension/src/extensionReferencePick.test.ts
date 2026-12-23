@@ -5445,7 +5445,7 @@ describe("#2570 S2a registered transformCopy slot command (contract fixture)", (
     "#2628 Extract slot $scope $hole", async ({scope,hole}) => {
       const source = extractProbe(scope, hole === "complete" ? [] : [hole]);
       const target = hole === "complete" ? "source" : "<?>";
-      await setupNative(source, source.indexOf(target), target,async({doc,host,proof,run,replies,rust})=>{
+      await setupNative(source, source.indexOf(target), target,async({doc,host,proof,runAndWaitForPickStart,rust})=>{
         const native=doc as unknown as vscode.TextDocument;
         const state=host.diagnosticsStateFor(native);
         expect(state).toMatchObject({status:"current",owner:"multi-document"});
@@ -5466,9 +5466,8 @@ describe("#2570 S2a registered transformCopy slot command (contract fixture)", (
           .toEqual([[extract, 0, "First"], [extract, 1, "Middle"], [extract, 2, "Last"]]);
         const headId = auth.statementIdByStatementIndex.get(extract)!;
         const snapshot=hole!=="complete"?await host.unassignedReferencePickSemanticSnapshotFor(native,proof.to):undefined;
-        if(hole!=="complete") await run();
-        const seen=()=>replies().findLast(m=>m.type==="referencePickStartRequest");
-        const request=snapshot?await vi.waitFor(()=>{const found=seen();if(!found)throw Error("Pick not dispatched");return found;},{timeout:1000}):seen();
+        if (hole !== "complete") expect(snapshot).toBeDefined();
+        const request = hole !== "complete" ? await runAndWaitForPickStart() : undefined;
         if (hole !== "complete") {
           expect(request?.mode).toBe("target-bound");
           expect(request?.targetProof).toMatchObject({ range: proof, oldText: "<?>",

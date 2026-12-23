@@ -29,6 +29,7 @@ export const library = "nui 1\nexport record Config(x: number)\nexport module Ma
 export const setupNative = async <R>(raw: string, key: string | number, value: string, action: (input: {
     run: NonNullable<ReturnType<typeof commandHandlerFor>>;
     replies: () => ExtensionToVscodeMessage[];
+    runAndWaitForPickStart: () => Promise<Extract<ExtensionToVscodeMessage, { type: "referencePickStartRequest" }>>;
     proof: { from: number; to: number };
     doc: TestDocument; editor: TestEditor; panel: TestPanel;
     emit: (data: unknown) => Promise<void>;
@@ -199,7 +200,36 @@ export const setupNative = async <R>(raw: string, key: string | number, value: s
       await receive({ type: "webviewAuthoritativeDocumentReady", documentVersion: doc.version });
       const run = commandHandlerFor("nuinuiCAD.pickReferenceFromCanvas");
       if (!run) throw Error("Reference Pick was not registered");
-      return await action({ run, replies, proof: { from, to }, doc, editor, panel: canvas, emit, patches, host, rust, savedPath: lib, undo: async () => vscode.commands.executeCommand("undo"),
+      // A command can return before the native graph proof publishes its
+      // start message. Observe the actual publication (or refusal), not a
+      // one-second polling deadline unrelated to the registered test budget.
+      const runAndWaitForPickStart = async () => {
+        type Start = Extract<ExtensionToVscodeMessage, { type: "referencePickStartRequest" }>;
+        const originalPost = canvas.webview.postMessage.getMockImplementation();
+        const originalError = mocks.showErrorMessage.getMockImplementation();
+        let publish!: (request: Start) => void;
+        let refuse!: (error: Error) => void;
+        const publication = new Promise<Start>((resolve, reject) => { publish = resolve; refuse = reject; });
+        onTestFinished(() => refuse(Error("Registered fixture finished before Pick start publication")));
+        canvas.webview.postMessage.mockImplementation((message: ExtensionToVscodeMessage) => {
+          const sent = originalPost?.(message);
+          if (message.type === "referencePickStartRequest") publish(message);
+          else if (message.type === "referencePickCancelRequest") refuse(Error("Pick cancelled before publication"));
+          return sent;
+        });
+        mocks.showErrorMessage.mockImplementation((...args) => {
+          refuse(Error("Pick refused before publication: " + String(args[0])));
+          return originalError?.(...args);
+        });
+        try {
+          const [, request] = await Promise.all([Promise.resolve().then(() => run()), publication]);
+          return request;
+        } finally {
+          canvas.webview.postMessage.mockImplementation(originalPost!);
+          mocks.showErrorMessage.mockImplementation(originalError ?? (() => undefined));
+        }
+      };
+      return await action({ run, replies, runAndWaitForPickStart, proof: { from, to }, doc, editor, panel: canvas, emit, patches, host, rust, savedPath: lib, undo: async () => vscode.commands.executeCommand("undo"),
         pickListenerCount: () => listeners.size, waitForPickRetirement, currentDraftAt, currentCompleted,
         acknowledge: async () => receive({ type: "webviewAuthoritativeDocumentReady", documentVersion: doc.version })
       });
