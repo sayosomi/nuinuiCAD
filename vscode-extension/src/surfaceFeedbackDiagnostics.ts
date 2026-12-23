@@ -374,9 +374,15 @@ export class SurfaceFeedbackDiagnostics implements vscode.Disposable {
     if (session.surface === "canvas" && progress && publication.canvasUpdate?.generation === progress.generation &&
         publication.documentVersion === progress.documentVersion) {
       if (publication.canvasUpdate.outcome === "terminal") {
-        state.canvasUpdate = null;
-        state.terminalDiagnostic = null;
-        state.terminalGeneration = null;
+        // The renderer can receive progress before the graph publication for
+        // that generation. Its provisional diagnostics may describe an
+        // unavailable presentation even though the Host has a current graph.
+        // Only a terminal tied to that graph can consume the update.
+        if (!progress.graphIdentity || sameGraphIdentity(progress.graphIdentity, publication.graphIdentity)) {
+          state.canvasUpdate = null;
+          state.terminalDiagnostic = null;
+          state.terminalGeneration = null;
+        }
       } else {
         progress.frameIdentity = publication.canvasUpdate.frameIdentity ?? null;
       }
