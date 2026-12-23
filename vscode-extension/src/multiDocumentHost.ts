@@ -2254,16 +2254,24 @@ export class VscodeMultiDocumentHost implements vscode.Disposable {
    * any claimed geometry in the evaluated frame. The complete native input
    * must be identical before its independent publication can authorize
    * a numerically discrepant reference frame. */
-  private async occupiedRuntimeWitness(execution:LastGoodDslDocument,prepared:PreparedRustEvaluation,
-    evaluate:(prepared:PreparedRustEvaluation)=>Promise<EvaluationResult>,current:()=>boolean):Promise<EvaluationResult|null>{
-    const graph=execution.moduleRuntimeContext?.graph;
+  private async structuredRuntimeWitness(execution:LastGoodDslDocument,prepared:PreparedRustEvaluation,
+    evaluate:(prepared:PreparedRustEvaluation)=>Promise<EvaluationResult>,current:()=>boolean,authority:CompiledDslDocument=execution):Promise<EvaluationResult|null>{
+    if((authority.unassignedReferenceDraft?.compiled??authority)!==execution)return null;
+    const graph=authority.moduleRuntimeContext?.graph;
     const artifact=graph?.nodes.get(graph.rootDocumentId)?.artifact;
     if(!graph||!artifact||artifact.source!==graph.rootSource||!current()||!this.options.semanticRootCompiler)return null;
     const rebuild=savedReferencePickGraphRebuilder(graph,this.options.declarationContributors,this.options.stagedRootScalarReferenceRoles);
     const next=await rebuild?.(graph.rootSource.normalizedSource,artifact.statementIdByStatementIndex);
     if(!next||next===graph||!current())return null;
-    const compiled=this.options.semanticRootCompiler(next);
-    if(!compiled||!isLastGoodDslDocument(compiled)||compiled.moduleRuntimeContext?.graph!==next)return null;
+    const authored=this.options.semanticRootCompiler(next);
+    const compiled=authored?.unassignedReferenceDraft?.compiled??authored;
+    if(!authored||authored.moduleRuntimeContext?.graph!==next||!compiled||!isLastGoodDslDocument(compiled))return null;
+    if(authority.unassignedReferenceDraft){
+      const projected=compiled.moduleRuntimeContext?.graph;
+      if(!authored.unassignedReferenceDraft||!projected||projected.rootSource!==next.rootSource||
+        !isDeepStrictEqual(authored.unassignedReferenceDraft.excludedStatementIds,authority.unassignedReferenceDraft.excludedStatementIds)||
+        !isDeepStrictEqual(projected.dependencyFingerprints,next.dependencyFingerprints))return null;
+    }else if(authored.unassignedReferenceDraft||compiled.moduleRuntimeContext?.graph!==next)return null;
     const input=prepareRustEvaluation(compiled.document.elements,buildEvaluationOptions({
       compiledDocument:compiled,evaluationLimitIndex:compiled.document.evaluationLimitIndex
     }));
@@ -2282,7 +2290,7 @@ export class VscodeMultiDocumentHost implements vscode.Disposable {
     try{
       const candidate=await context.rebuild();
       if(!candidate)return false;
-      return await verifyOccupiedConstructionPickCompletion(context.compiled,candidate.completed,context.target,candidate.nextTarget,evaluate,context.stillCurrent,(execution,prepared)=>this.occupiedRuntimeWitness(execution,prepared,evaluate,context.stillCurrent))&&
+      return await verifyOccupiedConstructionPickCompletion(context.compiled,candidate.completed,context.target,candidate.nextTarget,evaluate,context.stillCurrent,(execution,prepared)=>this.structuredRuntimeWitness(execution,prepared,evaluate,context.stillCurrent))&&
         await context.finalCurrent();
     }catch{return false;}
   }
@@ -2297,7 +2305,7 @@ export class VscodeMultiDocumentHost implements vscode.Disposable {
     try{
       const candidate=await context.rebuild();
       if(!candidate)return false;
-      return await verifyOccupiedModuleArgumentPickCompletion(context.compiled,candidate.completed,context.target,candidate.nextTarget,evaluate,context.stillCurrent,(execution,prepared)=>this.occupiedRuntimeWitness(execution,prepared,evaluate,context.stillCurrent))&&
+      return await verifyOccupiedModuleArgumentPickCompletion(context.compiled,candidate.completed,context.target,candidate.nextTarget,evaluate,context.stillCurrent,(execution,prepared)=>this.structuredRuntimeWitness(execution,prepared,evaluate,context.stillCurrent))&&
         await context.finalCurrent();
     }catch{return false;}
   }
@@ -2555,7 +2563,7 @@ export class VscodeMultiDocumentHost implements vscode.Disposable {
       if (!evaluateFinalDraft) return false;
       const exact = () => current.isCurrent() && valid();
       try {
-        return await verifyConstructionDraftPickCompletion(compiled, completed, target, edit.replacement, evaluateFinalDraft, exact) &&
+        return await verifyConstructionDraftPickCompletion(compiled, completed, target, edit.replacement, evaluateFinalDraft, exact,(execution,prepared)=>this.structuredRuntimeWitness(execution,prepared,evaluateFinalDraft,exact,execution===beforeDraft.compiled?compiled:completed)) &&
           exact() && await this.savedGraphSourcesCurrent(graph, exact) && exact();
       } catch {
         return false;

@@ -1,3 +1,4 @@
+import { runtimeGeometryStagePublication } from "../geometry/runtimeGeometryStagePublication";
 import { sameConstructionPublication } from "../geometry/runtimeArithmeticPublication";
 import { affectedRuntimeFromSeeds, retainedAffectedRuntimeMatches, ownedRuntimeValueSeeds, generatedOccurrenceTemplateIndex, runtimeBindingPublicationPlan, checkedScalarPublication } from "./referencePickRuntimeRetention";
 import {
@@ -1041,7 +1042,7 @@ const requiredReleasedPublicationsMatch = (
     for(const stage of plan.outputStages){
       const key=transformationStageKey(stage.ownerId,stage.occurrenceIndex,stage.stagePath);
       if(!affected.stages.has(key)||before.transformationStageGeometry?.has(key))continue;
-      if(!geometryMatches(stage.ownerId,after.transformationStageGeometry?.get(key)))return false;
+      if(!geometryMatches(stage.ownerId,runtimeGeometryStagePublication(after,stage.ownerId,stage.stagePath,stage.occurrenceIndex)))return false;
     }
   }
   return true;
@@ -1183,6 +1184,34 @@ export const releasedDraftPublicationsMatch=(
         paths=roster;
       }
       if(!hasRelease)return false;
+    }else if(statement.kind==="transformation"){
+      // A recipe is not a drawable. Prove its actual compiled publication
+      // roster by authored statement and concrete runtime owner, including
+      // every released target and stage, rather than requiring a fake row.
+      const recipes=completed.runtimeTransformationRecipes??completed.transformationRecipes??[];
+      const matches=recipes.filter(recipe=>recipe.sourceStatementId===id);
+      const identities=canonicalTransformationStageIdentity(completed);
+      if(!matches.length||!identities)return false;
+      const paths=new Set<string>(),releasedIds=new Set(released.map(element=>element.id));
+      for(const recipe of matches){
+        const path=recipe.runtimeInstancePath??[];
+        const key=JSON.stringify(path);
+        const plans=completed.typedDependencyGraph?.transformationPlans.filter(plan=>plan.recipeId===recipe.id)??[];
+        const plan=plans[0];
+        if(paths.has(key)||recipe.sourceStatementIndex!==index||recipe.construction!==statement.construction||
+           !recipe.targets.length||plans.length!==1||!plan||plan.statementIndex!==index||
+           plan.recipeIndex!==recipes.indexOf(recipe)||
+           recipe.targets.some(target=>!releasedIds.has(target.ownerId)||!equal(ownerFor(target.ownerId)?.origin?.runtimeInstancePath??[],path))||
+           !plan.outputStages.length||plan.outputStages.some(stage=>{
+             const stageKey=transformationStageKey(stage.ownerId,stage.occurrenceIndex,stage.stagePath);
+             return !releasedIds.has(stage.ownerId)||!affected.stages.has(stageKey)||!identities.has(stageKey);
+           }))return false;
+        paths.add(key);
+      }
+      const templateIds=new Set(matches.flatMap(recipe=>recipe.targets.map(target=>ownerFor(target.ownerId)?.sourceStatementId)));
+      const expected=new Set(released.filter(element=>templateIds.has(ownerFor(element.id)?.sourceStatementId)).map(element=>
+        JSON.stringify(ownerFor(element.id)?.origin?.runtimeInstancePath??[])));
+      if(paths.size!==expected.size||[...expected].some(path=>!paths.has(path)))return false;
     }else if(statement.kind==="typedDeclaration"&&statement.valueType?.kind==="number"){
       const definition=completed.moduleSemanticAnalysis?.definitions.find(candidate=>
         candidate.localScalars.some(scalar=>scalar.statementId===id&&scalar.statementIndex===index));
@@ -1204,8 +1233,12 @@ export const releasedDraftPublicationsMatch=(
     if(!equal([...oldRows],[...newRows].filter(([id])=>!releasedRows.has(id))))return false;
     generated=releasedRows;
   }
-  const stageIdentity=completed.moduleMaterialization?undefined:canonicalTransformationStageIdentity(beforeCompiled);
-  if(!completed.moduleMaterialization&&!stageIdentity)return false;
+  // Anonymous recipe prefixes depend on physical statement positions.
+  // The same canonical stage identity is required when a Module draft
+  // omitted a preceding source statement, not just in the document root.
+  const recipeBearing=!!(beforeCompiled.runtimeTransformationRecipes?.length||completed.runtimeTransformationRecipes?.length);
+  const stageIdentity=!completed.moduleMaterialization||recipeBearing?canonicalTransformationStageIdentity(beforeCompiled):undefined;
+  if((!completed.moduleMaterialization||recipeBearing)&&!stageIdentity)return false;
   return draftReleaseRetentionMatches({excludedStatementIds:releasedSourceIds,...(stageIdentity?{stageIdentity}:{})},
     before,completed,affected,prepared,after,equal,previewIds,retainedChange,releasedRuntimeIds,generated);
 };

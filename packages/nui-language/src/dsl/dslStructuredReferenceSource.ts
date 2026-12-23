@@ -227,9 +227,7 @@ export const occupiedStructuredPickSource = (compiled: CompiledDslDocument, targ
 
 const staticOrdinaryConstructionOwner=(compiled:CompiledDslDocument,target:DslReferencePickTarget,draft:boolean)=>{
   const owner=constructionSourceOwner(compiled,target,draft);
-  const execution=compiled.unassignedReferenceDraft?.compiled??compiled;
-  if(!owner||!isGeometryDeclarationCategory(owner.statement.category)||target.multiplicity!=="single"||
-     execution.runtimeTransformationRecipes?.length)return null;
+  if(!owner||!isGeometryDeclarationCategory(owner.statement.category)||target.multiplicity!=="single")return null;
   return owner;
 };
 
@@ -319,7 +317,7 @@ export const occupiedNumericConstructionSource=(compiled:CompiledDslDocument,tar
   if(!compiled.document||compiled.unassignedReferenceDraft||target.role!=="numericPropertyBase"||!target.numericProperty||target.multiplicity!=="single")return null;
   const anchor=target.sourceAnchor,owner=referencePickSourceOwnerForAnchor(compiled,anchor),statement=owner?.statement;
   const scope=statement&&authoredReferenceSlotOwnerFor(compiled.statements,statement);
-  if(!statement||!scope||compiled.runtimeTransformationRecipes?.length)return null;
+  if(!statement||!scope)return null;
   if(statement.kind!=="typedDeclaration"&&(statement.kind!=="element"||!statement.type||statement.extractPart||!isGeometryDeclarationCategory(statement.category)))return null;
   if(statement.kind==="typedDeclaration"&&(statement.valueType?.kind!=="number"||statement.directModuleExportConst))return null;
   const logical=compiled.spans.logicalStatementByRangeFrom.get(statement.documentRange.from);
@@ -345,8 +343,8 @@ export const occupiedNumericConstructionSource=(compiled:CompiledDslDocument,tar
 /** Ordinary construction parameters use the very same physical
  * argument owner and the registry's typed role as empty markers. The
  * static authored file, Example and Module slots use the same occurrence
- * owner as structured arguments. Dynamic control and transformation
- * recipes require their existing separate proof. */
+ * owner as structured arguments. Dynamic control and transformation recipes are admitted only when
+ * the common execution receipt proves the actual affected stage closure. */
 export const occupiedConstructionPickSource=(compiled:CompiledDslDocument,target:DslReferencePickTarget)=>{
   const numeric=occupiedNumericConstructionSource(compiled,target);if(numeric)return numeric;
   const generated=completedGeneratedReferenceSourceAt(compiled,target);

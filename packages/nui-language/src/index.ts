@@ -252,3 +252,5 @@ export { completedStagePointSlotForTarget, completedStagePointIdForReference } f
 export { generatedDraftReferenceSourceAt, completedGeneratedReferenceSourceAt, generatedReferenceSourceForAnchor, generatedMemberCensus } from "./dsl/dslGeneratedReferenceSource";
 
 export { staticModuleOccurrencesFor } from "./dsl/referencePickExampleOccurrenceScope";
+
+export { geometryConstructionReferenceInventory } from "./dsl/dslGeometryReferenceRole";

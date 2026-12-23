@@ -5038,6 +5038,7 @@ describe("#2570 S2a registered transformCopy slot command (contract fixture)", (
     ["segment end", "line Trial = segment(start: A, end: <?>)"],
     ["transformCopy point", "transformCopy Work(startPoint: <?>, endPoint: A, parts: [Top: L])"],
     ["two declarations", "line Trial = segment(start: <?>, end: A)\npoint Other = offset(from: <?>, dx: 0, dy: 0)"],
+    ["two declarations reverse", "line Trial = segment(start: <?>, end: A)\npoint Other = offset(from: <?>, dx: 0, dy: 0)"],
     ["two operands", "transformCopy Work(startPoint: A, endPoint: A, parts: [Top: <?>, Bottom: <?>])"],
     ["invalid offset", "point Trial = offset(from: <?>, dx: UnknownScalar, dy: 0)"],
     ["missing end", "line Trial = segment(start: <?>)"],
@@ -5052,8 +5053,31 @@ describe("#2570 S2a registered transformCopy slot command (contract fixture)", (
     const source = ["nui 1", "export module Face() {", "point Q = coordinate(x:55,y:11)", "point Hidden = coordinate(x:55,y:14)", "line B = segment(start:(0,21),end:(6,21))", "export { Point: Q, Out: B }", "}",
       "example {", "instance Demo = Face()", "point A = coordinate(x:0,y:0)",
       "line L=segment(start:(0,30),end:(10,30))", statement, "}", ""].join("\n");
-    await setupNative(source, source.indexOf("<?>"), "<?>", async ({doc,host,proof,patches,run,replies,emit,rust,currentCompleted,pickListenerCount,waitForPickRetirement,undo}) => {
+    await setupNative(source, kind==="two declarations reverse"?source.lastIndexOf("<?>"):source.indexOf("<?>"), "<?>", async ({doc,editor,host,proof,patches,run,replies,emit,rust,currentCompleted,currentDraftAt,acknowledge,pickListenerCount,waitForPickRetirement,undo}) => {
       const draft=await host.unassignedReferencePickSemanticSnapshotFor(doc as unknown as vscode.TextDocument,proof.to);
+      if(kind.startsWith("two declarations")){
+        expect(draft).not.toBeNull();
+        let text=source,previousRequest:number|undefined;
+        for(const name of kind.endsWith("reverse")?["Other","Trial"]:["Trial","Other"]){
+          const from=text.indexOf("<?>",text.indexOf(" "+name+" =")),to=from+3;
+          const start=doc.positionAt(from),end=doc.positionAt(to);
+          Object.assign(editor.selection,{anchor:start,active:end,start,end,isEmpty:false});editor.selections=[editor.selection];
+          await acknowledge();await currentDraftAt(from);
+          const idle=pickListenerCount();await run();
+          const request=await vi.waitFor(()=>{const m=replies().findLast(item=>item.type==="referencePickStartRequest");if(m?.requestId===previousRequest||m?.graphSnapshot?.result.status!=="started")throw Error("Missing disjoint declaration Pick");return m;});
+          previousRequest=request.requestId;
+          const result=request.graphSnapshot!.result,spelling=name==="Trial"?"Demo.Point":"A";
+          const selected=result.candidateReferences.find(ref=>sourceReferenceText(ref,true)===spelling);expect(selected).toBeDefined();
+          const retired=waitForPickRetirement(idle);await emit(result);await emit({...result,status:"confirmed",resultKind:"geometry",references:[selected!]});await retired;
+          text=text.slice(0,from)+spelling+text.slice(to);expect(doc.getText()).toBe(text);expect(patches.at(-1)).toEqual({from,to,text:spelling});
+        }
+        expect(patches).toHaveLength(2);
+        const compiled=await currentCompleted(text),native=evaluationPayloadToResult(await rust.evaluate(compiled.document.elements,buildEvaluationOptions({compiledDocument:compiled,evaluationLimitIndex:undefined})));
+        expect(native.errors).toEqual([]);
+        expect([...native.computedGeometry.values()].find(row=>row.name==="Trial")).toMatchObject({kind:"line",start:{x:55,y:11},end:{x:0,y:0}});
+        expect([...native.computedGeometry.values()].find(row=>row.name==="Other")).toMatchObject({kind:"point",x:0,y:0});
+        await undo();await undo();expect(doc.getText()).toBe(source);return;
+      }
       if(kind==="segment end"||kind==="dynamic owner"){
         expect(draft).not.toBeNull();const idle=pickListenerCount();await run();
         const request=await vi.waitFor(()=>{const m=replies().findLast(item=>item.type==="referencePickStartRequest");

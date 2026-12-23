@@ -1,6 +1,7 @@
+import { runtimeGeometryStagePublication } from "../geometry/runtimeGeometryStagePublication";
 import { exactNumericRuntimePublicationsMatch, numericRuntimePublicationProofMatches, prepareNumericRuntimePublicationProof, type NumericRuntimePublicationProof } from "./referencePickNumericPublication";
 import { affectedRuntimeFromSeeds, retainedAffectedRuntimeMatches } from "./referencePickRuntimeRetention";
-import { completedStagePointIdForReference, completedStagePointSlotForTarget, transformationStageKey, sourceOwnerForRuntimeElementId, type DslReferencePickTarget } from "@nuinuicad/nui-language";
+import { completedStagePointIdForReference, completedStagePointSlotForTarget, sourceOwnerForRuntimeElementId, type DslReferencePickTarget } from "@nuinuicad/nui-language";
 import type { LastGoodDslDocument } from "@nuinuicad/nui-language/document";
 import { equalFinite } from "../geometry/staticSegmentMoveEvidence";
 import type { PreparedRustEvaluation } from "../geometry/rustEvaluationRunner";
@@ -33,10 +34,7 @@ export const completedStagePointReceiptFor = (
     !equalFinite(payload.recipes[plan.recipeIndex],recipe)||!equalFinite(payload.dependencyPlans[plan.recipeIndex],plan)))return null;
   const publicationFor=(dependency: {ownerId:string;stagePath:readonly string[];occurrenceIndex?:string})=>{
     if(dependency.occurrenceIndex!==undefined)return undefined;
-    const path=dependency.stagePath;
-    return path.length===1&&path[0]==="base"?evaluation.preMutationGeometry?.get(dependency.ownerId):
-      path.length===1&&path[0]==="final"?evaluation.computedGeometry.get(dependency.ownerId):
-      evaluation.transformationStageGeometry?.get(transformationStageKey(dependency.ownerId,undefined,path));
+    return runtimeGeometryStagePublication(evaluation,dependency.ownerId,dependency.stagePath);
   };
   if(proof.source.occurrences.some(({plan})=>plan.prerequisites.some(dependency=>publicationFor(dependency)?.kind!=="line")||
     plan.outputStages.some(dependency=>publicationFor(dependency)?.kind!=="line")||
