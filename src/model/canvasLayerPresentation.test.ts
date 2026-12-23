@@ -423,7 +423,7 @@ it("#1601 keeps extract membership, Source dependencies and formal outputs indep
     "  extract E in finish(source: Base, parts: [DraftPart in draft: start..end, FinishPart: start..end])",
     "  path Use in finish = from(source: E.DraftPart)",
     "}",
-    "layout Sheet {", "  place Placed(at: (0, 0))", "}",
+    "group Selected = Placed::*", "layout Sheet {", "  place Selected(at: (0, 0))", "}",
     "svg S(layout: Sheet, layers: [draft], margin: 0)",
     "print P(layout: Sheet, layers: [finish], paper: a4, overlap: 0)"
   ].join("\n");
@@ -463,31 +463,28 @@ it("#1601 keeps extract membership, Source dependencies and formal outputs indep
   expect(planIds()).toEqual(expected);
 });
 
-it("#2310 projects Source visibility per exact root/Group declaration and keeps explicit default separate", () => {
+it("#2310 projects per-row view visibility per exact root/Group declaration and keeps explicit default separate", () => {
   const compiled = compile([
     "nui 1",
-    "const Show: boolean = false",
-    "layer Ink(visible: Show)",
-    "layer Unused(visible: true)",
-    "layer default(visible: false)",
+    
+    "layer Ink",
+    "layer Unused",
+    
     "point RootInk in Ink = coordinate(x: 1, y: 0)",
     "point DefaultPoint = coordinate(x: 2, y: 0)",
     "namespace G {",
-    "  layer Ink(visible: true)",
+    "  layer Ink",
     "  point GroupInk in Ink = coordinate(x: 3, y: 0)",
     "}"
   ].join("\n"));
   expect(compiled.diagnostics).toEqual([]);
   const elements = compiled.document!.elements;
   const byName = (name: string) => elements.find(element => element.name === name)!.id;
-  const presentation = projectCanvasLayerPresentation({
-    compiledDocument: compiled, elements, sourceVisibility: true,
-    evaluation: emptyEvaluation({
-      computedScalarBindings: new Map([["binding:test:statement:1", {
-        status: "ok", type: { kind: "boolean" }, value: { kind: "boolean", value: false }
-      }]])
-    })
-  });
+  const base = projectCanvasLayerPresentation({compiledDocument:compiled,elements,sourceVisibility:true,evaluation:emptyEvaluation()});
+  const row=base.layerIdByElementId.get(byName("RootInk"))!;
+  const defaultId=base.layerIdByElementId.get(byName("DefaultPoint"))!;
+  const viewOverrides=new Map([row,defaultId].map(rowId=>[rowId,{rowId,sourceVisible:true,visible:false}]));
+  const presentation=projectCanvasLayerPresentation({compiledDocument:compiled,elements,sourceVisibility:true,evaluation:emptyEvaluation(),viewOverrides});
   const ink = presentation.layers.filter(row => row.name === "Ink");
   expect(ink).toHaveLength(2);
   expect(presentation.layers.some(row => row.name === "Unused")).toBe(true);
@@ -499,26 +496,25 @@ it("#2310 projects Source visibility per exact root/Group declaration and keeps 
     compiledDocument: compiled, elements, sourceVisibility: true, evaluation: emptyEvaluation()
   });
   const rootId = unproven.layerIdByElementId.get(byName("RootInk"));
-  expect(unproven.layers.find(row => row.id === rootId)?.sourceVisible).toBeNull();
+  expect(unproven.layers.find(row => row.id === rootId)?.sourceVisible).toBe(true);
   expect(unproven.hiddenLayerIds.has(rootId!)).toBe(false);
 });
 
-it("#2310 uses actual runtime boolean results and applies a caller override only to its own instance", async () => {
+it("#2310 applies exact view overrides independently to multiple Module instances", async () => {
   const { evaluateElementsReference } = await import("../geometry/evaluationEngine");
   const { buildEvaluationOptions } = await import("../geometry/productionEvaluationContext");
   const compiled = compile([
     "nui 1",
     "module Piece(gate: boolean) {",
-    "  layer Ink(visible: gate)",
-    "  layer Empty(visible: true)",
+    "  layer Ink",
+    "  layer Empty",
     "  line Edge in Ink = segment(start: (0, 0), end: (20, 0))",
     "  export { layer Public: layer Ink, layer Empty: layer Empty }",
     "}",
-    "layer Ink(visible: false)",
+    "layer Ink",
     "instance A = Piece(gate: true)",
     "instance B = Piece(gate: true)",
-    "instance C = Piece(gate: false)",
-    "layer A.Public(visible: false)"
+    "instance C = Piece(gate: false)"
   ].join("\n"));
   expect(compiled.diagnostics).toEqual([]);
   const { isLastGoodDslDocument } = await import("@nuinuicad/nui-language/document");
@@ -540,9 +536,11 @@ it("#2310 uses actual runtime boolean results and applies a caller override only
     return rows[0]![0];
   };
   const a = runtimeFor("A"), b = runtimeFor("B"), c = runtimeFor("C");
-  const presentation = projectCanvasLayerPresentation({
+  const base = projectCanvasLayerPresentation({
     compiledDocument: compiled, moduleMaterialization: materialization, elements, evaluation, sourceVisibility: true
   });
+  const overrides=new Map([a,c].map(id=>base.layerIdByElementId.get(id)!).map(rowId=>[rowId,{rowId,sourceVisible:true,visible:false}]));
+  const presentation=projectCanvasLayerPresentation({compiledDocument:compiled,moduleMaterialization:materialization,elements,evaluation,sourceVisibility:true,viewOverrides:overrides});
   expect(new Set([a, b, c].map(id => presentation.layerIdByElementId.get(id))).size).toBe(3);
   expect([a, b, c].map(id => evaluation.computedGeometry.has(id))).toEqual([true, true, true]);
   expect(canvasLayerVisibleElementIds(new Set([a, b, c]), presentation)).toEqual(new Set([b]));
@@ -552,10 +550,10 @@ it("#2310 uses actual runtime boolean results and applies a caller override only
     ["::A.Empty", true], ["::B.Empty", true], ["::C.Empty", true]
   ]);
   const rowFor = (id: string) => presentation.layers.find(row => row.id === presentation.layerIdByElementId.get(id));
-  expect([rowFor(a)?.sourceVisible, rowFor(b)?.sourceVisible, rowFor(c)?.sourceVisible]).toEqual([false, true, false]);
+  expect([rowFor(a)?.sourceVisible, rowFor(b)?.sourceVisible, rowFor(c)?.sourceVisible]).toEqual([true, true, true]);
 });
 
-it("#2310 honors the saved Module definition when there is no caller override, without leaking to a same-name root Layer", async () => {
+it("#2310 honors saved Module row identities, without leaking to a same-name root Layer", async () => {
   const { buildMultiDocumentImportGraph, analyzeMultiDocumentModuleSemantics, documentIdFromHost,
     moduleDeclarationContributor, savedSourceFingerprintFromHost } = await import("@nuinuicad/nui-language/workspace");
   const { createModuleRuntimeContext } = await import("@nuinuicad/nui-language");
@@ -564,12 +562,11 @@ it("#2310 honors the saved Module definition when there is no caller override, w
   const rootId = documentIdFromHost("canvas-2310-root");
   const libraryId = documentIdFromHost("canvas-2310-library");
   const caller = [
-    "nui 1", 'import "./piece.nui" as lib', "layer Ink(visible: true)",
-    "point RootInk in Ink = coordinate(x: 1, y: 1)", "instance A = lib::Piece()", "instance B = lib::Piece()",
-    "layer A.Public(visible: true)"
+    "nui 1", 'import "./piece.nui" as lib', "layer Ink",
+    "point RootInk in Ink = coordinate(x: 1, y: 1)", "instance A = lib::Piece()", "instance B = lib::Piece()"
   ].join("\n");
   const library = [
-    "nui 1", "export module Piece() {", "  const closed: boolean = false", "  layer Ink(visible: closed)",
+    "nui 1", "export module Piece() {", "  const closed: boolean = false", "  layer Ink",
     "  line Edge in Ink = segment(start: (0, 0), end: (20, 0))", "  export { layer Public: layer Ink }", "}"
   ].join("\n");
   const graph = await buildMultiDocumentImportGraph({
@@ -612,55 +609,41 @@ it("#2310 honors the saved Module definition when there is no caller override, w
     expect(bodyIds).toHaveLength(1);
     const layerId = presentation.layerIdByElementId.get(bodyIds[0]!);
     expect(layerId).not.toBe(presentation.layerIdByElementId.get(root));
-    expect(canvasLayerVisibleElementIds(new Set([root, ...bodyIds]), presentation)).toEqual(
+    const viewOverrides=new Map(visible?[]:[[layerId!,{rowId:layerId!,sourceVisible:true,visible:false}]]);
+    const view=projectCanvasLayerPresentation({compiledDocument:compiled,moduleMaterialization:materialization,elements,evaluation,sourceVisibility:true,viewOverrides});
+    expect(canvasLayerVisibleElementIds(new Set([root, ...bodyIds]), view)).toEqual(
       new Set(visible ? [root, ...bodyIds] : [root])
     );
   }
 });
 
-it("#2403 projects a root name gate over same-name rows without replacing memberships or individual control", () => {
-  const source = [
-    "nui 1", "const Show: boolean = true", "layer Seam(visible: Show)", "layer Draft(visible: Show)",
-    "layer seam(visible: false)", "point Root in Seam = coordinate(x: 0, y: 0)",
-    "namespace Front {", "  layer Seam(visible: false)", "  point Other in Seam = coordinate(x: 1, y: 0)", "}",
-    "point Guide in Draft = coordinate(x: 2, y: 0)"
-  ].join("\n");
-  const before = compile(source, "named", true);
-  const withSetting = compile(source + "\nlayer all Seam(visible: true)\nlayer all Unused(visible: false)", "named", true);
-  expect(before.diagnostics).toEqual([]);
-  expect(withSetting.diagnostics).toEqual([]);
-  const view = (compiled: typeof before) => projectCanvasLayerPresentation({
-    compiledDocument: compiled, elements: compiled.document!.elements,
-    evaluation: emptyEvaluation(), sourceVisibility: true
-  });
-  const beforeView = view(before);
-  const after = view(withSetting);
-  expect(after.layerIdByElementId).toEqual(beforeView.layerIdByElementId);
-  const seamRows = after.layers.filter(row => row.name === "Seam");
+it("#2403 controls same-name view rows without changing membership or similarly spelled rows", () => {
+  const source=["nui 1","layer Seam","layer Draft","layer seam","point Root in Seam = coordinate(x:0,y:0)","namespace Front {","layer Seam","point Other in Seam = coordinate(x:1,y:0)","}","point Guide in Draft = coordinate(x:2,y:0)"].join("\n");
+  const compiled=compile(source,"named",true);
+  expect(compiled.diagnostics).toEqual([]);
+  const elements=compiled.document!.elements;
+  const view=(viewOverrides?: Parameters<typeof projectCanvasLayerPresentation>[0]["viewOverrides"])=>projectCanvasLayerPresentation({compiledDocument:compiled,elements,evaluation:emptyEvaluation(),sourceVisibility:true,viewOverrides});
+  const before=view(), seamRows=before.layers.filter(row=>row.name==="Seam");
   expect(seamRows).toHaveLength(2);
-  expect(seamRows.map(row => [row.sourceVisible, row.effectiveSourceVisible])).toEqual([[null, true], [false, true]]);
-  expect(seamRows.every(row => !after.hiddenLayerIds.has(row.id))).toBe(true);
-  expect(after.hiddenLayerIds.has(after.layers.find(row => row.name === "seam")!.id)).toBe(true);
-  expect(after.namedGroups?.find(group => group.name === "Seam")).toMatchObject({
-    state: "on", setting: true, rows: seamRows
-  });
-  expect(after.namedGroups?.find(group => group.name === "Unused")).toMatchObject({
-    state: "off", setting: false, rows: []
-  });
-  expect(beforeView.namedGroups?.find(group => group.name === "Seam")?.state).toBe("mixed");
-  expect(after.namedGroups?.find(group => group.name === "Draft")?.state).toBe("unavailable");
-  expect(after.namedGroups?.some(group => group.name === "default")).toBe(false);
+  const entries=new Map(seamRows.map(row=>[row.id,{rowId:row.id,sourceVisible:true,visible:false}]));
+  const off=view(entries);
+  expect(off.layerIdByElementId).toEqual(before.layerIdByElementId);
+  expect(off.namedGroups?.find(group=>group.name==="Seam")?.state).toBe("off");
+  expect(off.hiddenLayerIds.has(before.layers.find(row=>row.name==="seam")!.id)).toBe(false);
+  entries.delete(seamRows[0]!.id);
+  expect(view(entries).namedGroups?.find(group=>group.name==="Seam")?.state).toBe("mixed");
+  expect(view().namedGroups?.find(group=>group.name==="Seam")?.state).toBe("on");
+  expect(view().namedGroups?.some(group=>group.name==="default")).toBe(false);
 });
 
-it("#2766 combines exact per-row temporary visibility with current authored defaults", () => {
+it("#2766 persists exact per-row temporary visibility over unchanged authored memberships", () => {
   const source = `nui 1
-layer default(visible: false)
 namespace A {
-  layer Seam(visible: true)
+  layer Seam
   point One in Seam = coordinate(x:1,y:2)
 }
 namespace B {
-  layer Seam(visible: false)
+  layer Seam
   point Two in Seam = coordinate(x:3,y:4)
 }
 point Three = coordinate(x:5,y:6)
@@ -678,19 +661,14 @@ point Three = coordinate(x:5,y:6)
   const visibleNames = ({ projection, elements }: ReturnType<typeof project>) =>
     elements.filter(element => !["A", "B"].includes(element.name ?? "") &&
       canvasLayerVisibleElementIds(new Set([element.id]), projection).has(element.id)).map(element => element.name);
-  expect(visibleNames(initial)).toEqual(["One"]);
-  const overrides = new Map([
-    [base!.id, { rowId: base!.id, sourceVisible: false, visible: true }],
-    [a!.id, { rowId: a!.id, sourceVisible: true, visible: false }],
-    [b!.id, { rowId: b!.id, sourceVisible: false, visible: true }]
-  ]);
-  expect(visibleNames(project(source, overrides))).toEqual(["Two", "Three"]);
-  expect(project(source, overrides).projection.namedGroups?.[0]?.state).toBe("mixed");
-  overrides.delete(b!.id);
-  expect(visibleNames(project(source, overrides))).toEqual(["Three"]);
-  // The changed authored value wins, while the unchanged default-row override survives.
-  const edited = project(source.replace("layer Seam(visible: true)", "layer Seam(visible: false)"), overrides);
-  expect(edited.projection.layers.find(row => row.id === a!.id)?.hasViewOverride).toBeUndefined();
-  expect(edited.projection.layers.find(row => row.id === base!.id)?.hasViewOverride).toBe(true);
-  expect(visibleNames(project(source))).toEqual(["One"]);
+  expect(visibleNames(initial)).toEqual(["One","Two","Three"]);
+  const overrides=new Map([[base!.id,{rowId:base!.id,sourceVisible:true,visible:false}],[a!.id,{rowId:a!.id,sourceVisible:true,visible:false}]]);
+  expect(visibleNames(project(source,overrides))).toEqual(["Two"]);
+  expect(project(source,overrides).projection.namedGroups?.[0]?.state).toBe("mixed");
+  overrides.delete(a!.id);
+  expect(visibleNames(project(source,overrides))).toEqual(["One","Two"]);
+  const edited=project(source.replace("point One", "// unrelated edit\npoint One"),overrides);
+  expect(edited.projection.layers.find(row=>row.id===base!.id)?.hasViewOverride).toBe(true);
+  expect(visibleNames(edited)).toEqual(["One","Two"]);
+  expect(visibleNames(project(source))).toEqual(["One","Two","Three"]);
 });

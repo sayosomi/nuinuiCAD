@@ -31,8 +31,8 @@ describe("moduleHierarchy", () => {
       moduleMaterialization: compiled.moduleMaterialization,
       moduleSemanticAnalysis: compiled.moduleSemanticAnalysis
     });
-    const outer = roots.find((node) => node.displayName === "Outer")!;
-    const instance = outer.children.find((node) => node.displayName === "Call")!;
+    expect(roots.some(node=>node.displayName==="Outer")).toBe(false);
+    const instance = roots.find((node) => node.displayName === "Call")!;
     expect(instance.kind).toBe("moduleInstance");
     expect(instance.moduleDefinitionName).toBe("M");
     expect(instance.children.map((node) => [node.displayName, node.memberVisibility])).toEqual([

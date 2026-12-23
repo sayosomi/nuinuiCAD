@@ -126,7 +126,7 @@ describe("#1761 selected reference candidates", () => {
   it("selects anonymous styled geometry on Canvas without exposing a reference (#1715)", () => {
     const compiled = compileSource([
       "nui 1", "style Guide {", "  width: 2px,", "}",
-      "namespace [Guide] {",
+      "namespace AnonymousSet {",
       "  line [Guide] = segment(start: (0, 0), end: (20, 0))",
       "}",
       "line Named = segment(start: (0, 10), end: (20, 10))"
@@ -382,7 +382,7 @@ describe("referencePickCandidates", () => {
       "nui 1",
       "namespace Outer {",
       "  point Other = coordinate(x: 0, y: 0)",
-      "  group Inner {",
+      "  namespace Inner {",
       "    point Other = coordinate(x: 10, y: 0)",
       "    line OuterUse = segment(start: Outer::Other, end: Outer::Inner::Other)",
       "    line InnerUse = segment(start: Other, end: Outer::Inner::Other)",
@@ -721,7 +721,7 @@ it("Browse separates compiler reference identity from display names and excludes
 it("#1967 Pick and Copy use the public alias of the exact grouped runtime origin, never the private spelling", () => {
   const source = [
     "nui 1", "module Maker(n: number) {",
-    "  group Internal {", "    line Edge = segment(start: (0, 0), end: (n, 0))", "  }",
+    "  namespace Internal {", "    line Edge = segment(start: (0, 0), end: (n, 0))", "  }",
     "  line Hidden = segment(start: (0, 5), end: (n, 5))",
     "  export { Visible: Internal::Edge }", "}",
     "instance First = Maker(n: 10)", "instance Second = Maker(n: 20)",
