@@ -1,9 +1,12 @@
 import { describe, expect, it } from "vitest";
 import { compileDslDocument } from "../dsl/dslDocument";
+import { selectMultiDocumentSemanticOccurrenceAt } from "./multiDocumentLanguageQueries";
 import { createModuleRuntimeContext } from "../dsl/moduleRuntimeContext";
 import {
   analyzeMultiDocumentModuleSemantics, buildMultiDocumentImportGraph, moduleDeclarationContributor,
-  documentIdFromHost, savedSourceFingerprintFromHost, queryAuthoredSourceOperationOwner
+  documentIdFromHost, savedSourceFingerprintFromHost, queryAuthoredSourceOperationOwner, querySourceIdentifierOperation,
+  buildMultiDocumentSemanticOccurrenceIndex, projectMultiDocumentModuleSemanticDocumentView,
+  queryMultiDocumentDefinition, queryMultiDocumentReferences, planMultiDocumentRename, createMultiDocumentModuleRenameDocumentProof
 } from "../workspace-entry";
 
 const local = [
@@ -131,4 +134,82 @@ describe("#2944 exact authored source owner", () => {
     } })).toEqual({ status: "stale", reason: "content" });
   });
 
+});
+
+describe("#2944 shared identifier occurrence", () => {
+  it("uses the same canonical identity as Definition, References and Rename for same-spelled local and saved Modules", async () => {
+    const { root, dependency, compiled, graph } = await fixture();
+    const libraryRoot = { kind: "root-current" as const, documentId: libraryId, normalizedSource: saved, sourceRevision: 8 };
+    const libraryGraph = await buildMultiDocumentImportGraph({
+      root: libraryRoot, declarationContributors: [moduleDeclarationContributor],
+      rootStatementIdByStatementIndex: graph.nodes.get(libraryId)!.artifact.statementIdByStatementIndex,
+      loader: { loadSavedDependency: async () => ({ status: "failed", reason: "missing" }) }
+    });
+    const artifact = libraryGraph.nodes.get(libraryId)!.artifact;
+    const libCompiled = compileDslDocument(saved, {
+      preparsed: artifact.parsed, assignedStatementIds: artifact.statementIdByStatementIndex, sourceRevision: 8,
+      moduleRuntimeContext: createModuleRuntimeContext(libraryGraph, analyzeMultiDocumentModuleSemantics(libraryGraph))
+    });
+    const index = buildMultiDocumentSemanticOccurrenceIndex({
+      graph, documentViews: [projectMultiDocumentModuleSemanticDocumentView({ source: root, compiled })]
+    });
+    const libraryIndex = buildMultiDocumentSemanticOccurrenceIndex({
+      graph: libraryGraph, documentViews: [projectMultiDocumentModuleSemanticDocumentView({ source: libraryRoot, compiled: libCompiled })]
+    });
+    const proof = createMultiDocumentModuleRenameDocumentProof({
+      graph, analysis: compiled.moduleRuntimeContext!.analysis,
+      compiledByDocument: new Map([[rootId, compiled], [libraryId, libCompiled]])
+    });
+    for (const [fragment, owner, ownerText] of [
+      ["Local = Maker", root, local], ["Remote = lib::Maker", dependency, saved]
+    ] as const) {
+      const from = local.indexOf(fragment) + fragment.length - "Maker".length;
+      const declaredFrom = ownerText.indexOf("module Maker") + "module ".length;
+      const expectedIdentity = { documentId: owner.documentId,
+        localIdentity: graph.nodes.get(owner.documentId)!.artifact.statementIdByStatementIndex.get(owner === root ? 2 : 1) };
+      const result = querySourceIdentifierOperation({ compiled, source: root, position: from + 1 });
+      expect(result).toMatchObject({ status: "ready", identifier: {
+        occurrenceKind: "reference", identity: expectedIdentity,
+        occurrence: { source: { documentId: rootId }, range: { from, to: from + 5 }, expectedText: "Maker" },
+        declaration: { source: { documentId: owner.documentId }, range: { from: declaredFrom, to: declaredFrom + 5 }, expectedText: "Maker" }
+      } });
+      const query = { index, position: from + 1, documentId: rootId,
+        reverseImporters: { status: "complete" as const, indexes: [libraryIndex] } };
+      expect(queryMultiDocumentDefinition(query)?.identity).toEqual(expectedIdentity);
+      expect(queryMultiDocumentReferences(query)?.identity).toEqual(expectedIdentity);
+      expect(planMultiDocumentRename({ ...query, newName: owner === root ? "NewLocal" : "NewRemote", proveDocument: proof }))
+        .toMatchObject({ status: "ok", plan: { identity: expectedIdentity } });
+    }
+  });
+
+  it("also resolves ordinary geometry references without a Module or import", async () => {
+    const text = "nui 1\npoint A = coordinate(x: 2, y: 3)\npoint B = offset(from: A, dx: 4, dy: 5)";
+    const { root, compiled, graph } = await fixture(text);
+    const from = text.indexOf("from: A") + "from: ".length;
+    const index = buildMultiDocumentSemanticOccurrenceIndex({
+      graph, documentViews: [projectMultiDocumentModuleSemanticDocumentView({ source: root, compiled })]
+    });
+    const existing = queryMultiDocumentDefinition({ index, documentId: rootId, position: from });
+    expect(existing?.target.range).toEqual({ from: text.indexOf("A ="), to: text.indexOf("A =") + 1 });
+    expect(querySourceIdentifierOperation({ compiled, source: root, position: from })).toMatchObject({
+      status: "ready", identifier: { identity: existing?.identity, occurrence: { statementIndex: 2 }, declaration: { statementIndex: 1 } }
+    });
+  });
+
+  it("distinguishes missing and ambiguous occurrence selection and rejects stale current input", async () => {
+    const { root, compiled, graph } = await fixture();
+    const from = local.indexOf("Local = Maker") + "Local = ".length;
+    const index = buildMultiDocumentSemanticOccurrenceIndex({
+      graph, documentViews: [projectMultiDocumentModuleSemanticDocumentView({ source: root, compiled })]
+    });
+    const selection = selectMultiDocumentSemanticOccurrenceAt(index, rootId, from + 1);
+    if (selection.status !== "ready") throw new Error("fixture must resolve");
+    const forged = { ...selection.occurrence, identity: { documentId: libraryId, localIdentity: "not-local" } };
+    expect(selectMultiDocumentSemanticOccurrenceAt({ ...index, occurrences: [...index.occurrences, forged] }, rootId, from + 1))
+      .toEqual({ status: "ambiguous" });
+    expect(querySourceIdentifierOperation({ compiled, source: root, position: local.indexOf("dx: 5") + 4 }))
+      .toEqual({ status: "missing", reason: "identifier" });
+    expect(querySourceIdentifierOperation({ compiled, source: { ...root, sourceRevision: 6 }, position: from + 1 }))
+      .toEqual({ status: "stale", reason: "document" });
+  });
 });

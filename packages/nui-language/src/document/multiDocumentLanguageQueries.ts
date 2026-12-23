@@ -364,13 +364,17 @@ export const selectProvenExportShorthandBacking = (
   return backings.length === 1 ? backings[0]! : null;
 };
 
-const occurrenceAt = (
+export type MultiDocumentOccurrenceSelection =
+  | { status: "ready"; occurrence: MultiDocumentSemanticOccurrence }
+  | { status: "missing" | "ambiguous" };
+
+export const selectMultiDocumentSemanticOccurrenceAt = (
   index: MultiDocumentSemanticOccurrenceIndex,
   documentId: DocumentId,
   position: number
-): MultiDocumentSemanticOccurrence | null => {
+): MultiDocumentOccurrenceSelection => {
   const source = index.sourceByDocument.get(documentId);
-  if (!source || position < 0 || position > source.normalizedSource.length) return null;
+  if (!source || position < 0 || position > source.normalizedSource.length) return { status: "missing" };
   const ownerKey = sourceIdentityKey(sourceIdentityOf(source));
   const owned = index.occurrences.filter((occurrence) =>
     occurrence.location.source.documentId === documentId &&
@@ -380,14 +384,33 @@ const occurrenceAt = (
       (left.location.range.to - left.location.range.from) -
       (right.location.range.to - right.location.range.from)
     );
-  if (matches.length === 0) return null;
+  if (matches.length === 0) return { status: "missing" };
   const shortest = matches[0]!.location.range.to - matches[0]!.location.range.from;
   const shortestMatches = matches.filter((occurrence) =>
     occurrence.location.range.to - occurrence.location.range.from === shortest
   );
   const identities = new Set(shortestMatches.map((occurrence) => identityKey(occurrence.identity)));
-  if (identities.size === 1) return shortestMatches[0]!;
-  return selectProvenExportShorthandBacking(shortestMatches);
+  if (identities.size === 1) return { status: "ready", occurrence: shortestMatches[0]! };
+  const backing = selectProvenExportShorthandBacking(shortestMatches);
+  return backing ? { status: "ready", occurrence: backing } : { status: "ambiguous" };
+};
+
+const occurrenceAt = (index: MultiDocumentSemanticOccurrenceIndex, documentId: DocumentId, position: number) => {
+  const result = selectMultiDocumentSemanticOccurrenceAt(index, documentId, position);
+  return result.status === "ready" ? result.occurrence : null;
+};
+
+/** The declaration is identified by the occurrence's canonical identity,
+ * not by spelling or by the document in which a caller happens to use it. */
+export const selectMultiDocumentSemanticDeclaration = (
+  index: MultiDocumentSemanticOccurrenceIndex, identity: DocumentQualifiedSemanticIdentity<string>
+): MultiDocumentOccurrenceSelection => {
+  if (!index.valid || !publicMemberAuthorityIsCurrent(index, identity)) return { status: "missing" };
+  const declarations = index.occurrences.filter(
+    occurrence => occurrence.kind === "declaration" && sameIdentity(occurrence.identity, identity)
+  );
+  return declarations.length === 1 ? { status: "ready", occurrence: declarations[0]! }
+    : { status: declarations.length ? "ambiguous" : "missing" };
 };
 
 export type MultiDocumentDefinitionResult = {
@@ -405,11 +428,9 @@ export const queryMultiDocumentDefinition = (input: {
   if (!input.index.valid) return null;
   const selected = occurrenceAt(input.index, input.documentId, input.position);
   if (!selected || selected.kind !== "reference" || !publicMemberAuthorityIsCurrent(input.index, selected.identity)) return null;
-  const declarations = input.index.occurrences.filter((occurrence) =>
-    occurrence.kind === "declaration" && sameIdentity(occurrence.identity, selected.identity)
-  );
-  if (declarations.length !== 1) return null;
-  const target = declarations[0]!.location;
+  const declaration = selectMultiDocumentSemanticDeclaration(input.index, selected.identity);
+  if (declaration.status !== "ready") return null;
+  const target = declaration.occurrence.location;
   if (
     sourceIdentityKey(target.source) === sourceIdentityKey(selected.location.source) &&
     target.range.from === selected.location.range.from &&
