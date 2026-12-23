@@ -54,7 +54,7 @@ describe("#2121 R1 authored transformation numeric spelling", () => {
 
   it("refuses to shorten to a same-value shadow in a named Group", () => {
     const text = [
-      "nui 1", "const dx: number = 3", "group G {", "  const dx: number = 3",
+      "nui 1", "const dx: number = 3", "namespace G {", "  const dx: number = 3",
       "  line L = segment(start: (0, 0), end: (20, 0))", "  move L(from: (0, 0), to: (::dx, dx))", "}"
     ].join("\n");
     const { compiled, sourceRevision } = compile(text, true);
@@ -67,7 +67,7 @@ describe("#2121 R1 authored transformation numeric spelling", () => {
 describe("#2121 R2 closed Module property operands", () => {
   it.each([false, true])("proves the authored property slot separately from materialization (instances=%s)", instances => {
     const forPath = (path: string) => [
-      "nui 1", "module Mark(dx: number) {", "  group Shell {",
+      "nui 1", "module Mark(dx: number) {", "  namespace Shell {",
       "    point P = coordinate(x: dx, y: 0)",
       "    line Edge = segment(start: (0, 0), end: (20, 0))",
       `    move Edge(from: (0, 0), to: (${path}#x, dx))`,

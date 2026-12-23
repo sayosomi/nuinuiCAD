@@ -57,7 +57,7 @@ describe("drawing style batch assignment", () => {
   it("adds local Style to named instances without replacing their gates, Layer, callee or comment", () => {
     const source = sourceLines(
       "nui 1", "layer Finished", "module M() {", "  point Tip = coordinate(x: 0, y: 0)", "}",
-      "group Front {", "  style Local {", "    width: 2px,", "  }",
+      "namespace Front {", "  style Local {", "    width: 2px,", "  }",
       "  instance One(enabled: true, visible: false) in Finished = M() // keep",
       "  instance Two in Finished = M()", "}"
     );
@@ -78,7 +78,7 @@ describe("drawing style batch assignment", () => {
   it("rejects a whole batch before altering any target when equal names resolve to different Styles", () => {
     const source = sourceLines(
       "nui 1", "style Ink {", "  width: 1px,", "}", "point Root = coordinate(x: 1, y: 0)",
-      "group Front {", "  style Ink {", "    width: 2px,", "  }", "  point Inside = coordinate(x: 2, y: 0)", "}"
+      "namespace Front {", "  style Ink {", "    width: 2px,", "  }", "  point Inside = coordinate(x: 2, y: 0)", "}"
     );
     const current = setup(source);
     const commit = vi.fn();
@@ -184,7 +184,7 @@ describe("drawing style batch assignment", () => {
       "}",
       "point A [Base] = coordinate(x: 0, y: 0)",
       "line L [Base, Guide] = segment(start: A, end: A)",
-      "group G {",
+      "namespace G {",
       "}"
     );
     const current = setup(source);
@@ -372,7 +372,7 @@ describe("drawing style batch assignment", () => {
   it("does not treat a nested style definition as a document-level add target", () => {
     const source = sourceLines(
       "nui 1",
-      "group Outer {",
+      "namespace Outer {",
       "  style Nested {",
       "    ",
       "  }",
@@ -464,7 +464,7 @@ describe("drawing style batch assignment", () => {
     const source = sourceLines(
       "nui 1",
       "point A = coordinate(x: 0, y: 0)",
-      "group G {",
+      "namespace G {",
       "}",
       "const width: number = 10"
     );

@@ -4,7 +4,7 @@ import { compileDslDocument, parseDslSnapshot, queryDslReferenceSpellingEdits } 
 const text = (form: string) => [
   "nui 1", "module M(p: number, q: number = 0) {",
   "  point P = coordinate(x:p,y:q)", "  export { P }", "}", "const Width: number = 90",
-  "group Band {", "  const Width: number = 7",
+  "namespace Band {", "  const Width: number = 7",
   `  instance Cut = M(p: ${form}, q: .p * 2) // keep`,
   "  point Probe = offset(from:Cut.P,dx:0,dy:0)", "}"
 ].join("\n");
@@ -75,7 +75,7 @@ it.each([
   "keeps a differently named primitive $kind argument (named Group=$group)", ({ kind, value, name, group }) => {
     const fixture = (path: string) => [
       "nui 1", `module M(p: ${kind}) {`, `  const Read: ${kind} = p`, "  export { Read }", "}",
-      ...(group ? ["group Band {"] : []),
+      ...(group ? ["namespace Band {"] : []),
       `const ${name}: ${kind} = ${value}`, `instance Cut = M(p: ${path}) // keep`, ...(group ? ["}"] : [])
     ].join("\n");
     const absolute = group ? `::Band::${name}` : `::${name}`;
@@ -132,7 +132,7 @@ it.each([["Band::Width", "expand", "::Band::Width"], ["::Band::Width", "shorten"
   "resolves a named Group supplier from an ordinary root call: %s", (form, direction, replacement) => {
     const fixture = (value: string) => [
       "nui 1", "module M(p: number) {", "  point P = coordinate(x: p, y: 0)", "}",
-      "const Width: number = 7", "group Band {", "  const Width: number = 7", "}",
+      "const Width: number = 7", "namespace Band {", "  const Width: number = 7", "}",
       `instance Cut = M(p: ${value}) // keep`
     ].join("\n");
     const input = fixture(form);

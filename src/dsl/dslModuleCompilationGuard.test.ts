@@ -63,7 +63,7 @@ describe("module definition compilation guard", () => {
     const source = [
       "nui 1",
       "module M() {",
-      "  group G {",
+      "  namespace G {",
       "    point P = coordinate(x: 10, y: 20)",
       "  }",
       "}",
@@ -96,7 +96,7 @@ describe("module definition compilation guard", () => {
   });
 
   it("keeps module AST and enclosing metadata available after compilation", () => {
-    const source = "nui 1\nmodule M() {\n  group G {\n    point P = coordinate(x: 10, y: 20)\n  }\n}";
+    const source = "nui 1\nmodule M() {\n  namespace G {\n    point P = coordinate(x: 10, y: 20)\n  }\n}";
     const { parsed, compiled } = compileWithStableIds(source);
     expect(compiled.statements.map((statement) => statement.kind)).toEqual([
       "version",
@@ -163,7 +163,7 @@ describe("module definition compilation guard", () => {
     const source = [
       "nui 1",
       "module M() {",
-      "  group G {",
+      "  namespace G {",
       "    const inner: number = 1",
       "  }",
       "}",

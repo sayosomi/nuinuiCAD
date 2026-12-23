@@ -60,7 +60,7 @@ describe("DSL fixed-color query", () => {
     const source = [
       "nui 1",
       'const Shade: string = "#D0FbB2" // #AbAbAb',
-      "group Part {",
+      "namespace Part {",
       '  const Shade: string = "#6F2F00"',
       "}",
       "module Stamp() {",

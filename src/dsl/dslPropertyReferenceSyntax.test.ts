@@ -123,15 +123,15 @@ describe("nui 1 element-property reference spelling", () => {
   it("accepts scoped geometry properties in const and let initializers", () => {
     const oneLevel = [
       "nui 1",
-      "group G {",
+      "namespace G {",
       "  line AB = segment(start: (0, 0), end: (10, 0))",
       "}",
       "const x: number = G::AB#length"
     ].join("\n");
     const nested = [
       "nui 1",
-      "group G {",
-      "  group H {",
+      "namespace G {",
+      "  namespace H {",
       "    line AB = segment(start: (0, 0), end: (10, 0))",
       "  }",
       "}",

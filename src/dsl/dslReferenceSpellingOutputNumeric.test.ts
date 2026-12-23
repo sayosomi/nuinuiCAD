@@ -9,12 +9,13 @@ import { buildEvaluationOptions } from "../geometry/productionEvaluationContext"
 const sourceFor = () => [
   "nui 1",
   "const N: number = 2",
-  "group G {",
+  "namespace G {",
   "  line Edge = segment(start: (0, 0), end: (12, 0))",
   "}",
+  "group Placed=G::*",
   "layout Sheet(scale: N) {",
-  "  place G(at: (100, 0))",
-  "  place G(at: (N,N), scale: N, angle: N) // preserve",
+  "  place Placed(at: (100, 0))",
+  "  place Placed(at: (N,N), scale: N, angle: N) // preserve",
   "}",
   "print Paper(layout: Sheet, layers: [default], paper: a4, overlap: N)"
 ].join("\n");
@@ -29,8 +30,8 @@ const compile = (normalizedSource: string) => {
 };
 
 it.each([
-  ["scale: N) {", 7, "5:scale"], ["at: (N,N)", 5, "7:at:x"], ["at: (N,N)", 7, "7:at:y"],
-  ["scale: N, angle", 7, "7:scale"], ["angle: N) //", 7, "7:angle"], ["overlap: N)", 9, "9:overlap"],
+  ["scale: N) {", 7, "6:scale"], ["at: (N,N)", 5, "8:at:x"], ["at: (N,N)", 7, "8:at:y"],
+  ["scale: N, angle", 7, "8:scale"], ["angle: N) //", 7, "8:angle"], ["overlap: N)", 9, "10:overlap"],
 ] as const)("spells only the selected formal output numeric slot %s (%s)", (marker, offset, slot) => {
   const original = sourceFor();
   const from = original.indexOf(marker) + offset;
@@ -48,7 +49,7 @@ it.each([
       from, to: from + name.length, expectedText: name, newText
     });
     expect(compiled.document?.layouts[0]).toMatchObject({
-      id: "output:5", placements: [{ id: "output:6" }, { id: "output:7" }]
+      id: "output:6", placements: [{ id: "output:7" }, { id: "output:8" }]
     });
     if (!isLastGoodDslDocument(compiled)) throw new Error("missing current compiled document");
     const output = compiled.document.printOutputs[0]!;
@@ -56,7 +57,7 @@ it.each([
       compiledDocument: compiled, evaluationLimitIndex: compiled.document.evaluationLimitIndex
     }));
     const plan = buildOutputPlan({ compiledDocument: compiled, output, evaluation });
-    expect(plan.placements[1]).toMatchObject({ id: "output:7", at: { x: 2, y: 2 }, scale: 2, angleDeg: 2 });
+    expect(plan.placements[1]).toMatchObject({ id: "output:8", at: { x: 2, y: 2 }, scale: 2, angleDeg: 2 });
     expect(plan.print?.overlapMm).toBe(2);
   }
 });

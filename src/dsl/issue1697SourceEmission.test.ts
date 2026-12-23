@@ -95,7 +95,7 @@ const roundTripSource = [
   "point B = coordinate(x: 40, y: 20)",
   "line AB = segment(start: A, end: B)",
   "point Derived = onLine(from: AB#end, distance: AB#length / 2)",
-  "group front {",
+  "namespace front {",
   "  point A = coordinate(x: 5, y: 5)",
   "  line edge = segment(start: ::A, end: ::A)",
   "}",
@@ -211,7 +211,7 @@ describe("Issue #1697 canonical source emission", () => {
   ])("validates numeric reference spelling at %s", (body) => {
     const prelude = [
       "nui 1",
-      "group G {",
+      "namespace G {",
       "  line A = segment(start: (0, 0), end: (10, 0))",
       "}",
       "for i in range(min: 0, max: 1, step: 1) {",

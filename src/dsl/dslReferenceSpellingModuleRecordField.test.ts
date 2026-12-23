@@ -2,7 +2,7 @@ import { expect, it } from "vitest";
 import { compileDslDocument, parseDslSnapshot, queryDslReferenceSpellingEdits } from "@nuinuicad/nui-language";
 
 const text = (name: string, instantiate: boolean) => [
-  "nui 1", "record Pair(x: number)", "module Outer() {", "  group Band {",
+  "nui 1", "record Pair(x: number)", "module Outer() {", "  namespace Band {",
   "    const cfg: Pair = Pair(x: 7)", `    const V: number = ${name}.x // preserve`,
   "    point Probe = coordinate(x: V, y: 0)", "  }", "}",
   ...(instantiate ? ["instance Draw = Outer()"] : [])
@@ -40,7 +40,7 @@ it.each([false, true])("uses the exact closed-Module nominal Record field (insta
 
 it("does not treat a Record parameter as a local constructor-backed value", () => {
   const input = [
-    "nui 1", "record Pair(x: number)", "module Outer(cfg: Pair) {", "  group Band {",
+    "nui 1", "record Pair(x: number)", "module Outer(cfg: Pair) {", "  namespace Band {",
     "    const V: number = cfg.x", "    point Probe = coordinate(x: V, y: 0)", "  }", "}"
   ].join("\n");
   const { compiled, query } = compile(input);
@@ -54,7 +54,7 @@ it.each([
 ] as const)("preserves a %s field's exact nominal Record receiver", (type, other, value, use) => {
   const fixture = (path: string) => [
     "nui 1", `record Packet(input: ${type})`, `const Model: Packet = Packet(input:${other})`,
-    "module Picture() {", "  group Band {", `    const Model: Packet = Packet(input:${value})`,
+    "module Picture() {", "  namespace Band {", `    const Model: Packet = Packet(input:${value})`,
     `    const Local: ${type} = ${path}.input`, `    point Result = coordinate(x:if (${use}) { 7 } else { 21 },y:0)`, "  }", "}"
   ].join("\n");
   for (const [path, direction, replacement] of [
@@ -83,7 +83,7 @@ it.each([
 it.each([false, true])("spells the exact direct Record alias in a closed Module (instantiated=%s)", instantiated => {
   const fixture = (path: string) => [
     "nui 1", "record Packet(input: number)", "const Model: Packet = Packet(input:91)",
-    "module Picture() {", "  group Band {", "    const Model: Packet = Packet(input:7)",
+    "module Picture() {", "  namespace Band {", "    const Model: Packet = Packet(input:7)",
     `    const Local: Packet = ${path} // keep`, "    point Result = coordinate(x:Local.input,y:0)",
     "  }", "}", ...(instantiated ? ["instance Draw = Picture()"] : [])
   ].join("\n");

@@ -68,7 +68,7 @@ describe("planExtractModule checkpoint 10 non-root source scopes", () => {
     const source = [
       "nui 1",
       "point Root = coordinate(x: 0, y: 0)",
-      "group Pocket {",
+      "namespace Pocket {",
       "  const length: number = 10",
       "  line AB = segment(start: Root, end: (length, 0))",
       "  point After = offset(from: AB#start, dx: 1, dy: 0)",
@@ -87,7 +87,7 @@ describe("planExtractModule checkpoint 10 non-root source scopes", () => {
     expect(applyLineSplices(source, result.splices)).toBe([
       "nui 1",
       "point Root = coordinate(x: 0, y: 0)",
-      "group Pocket {",
+      "namespace Pocket {",
       "  const length: number = 10",
       "  module Extracted(Root: point, length: number) {",
       "    line AB = segment(start: Root, end: (length, 0))",
@@ -141,7 +141,7 @@ describe("planExtractModule checkpoint 10 non-root source scopes", () => {
   it("parameterizes a geometry-array dependency declared in the same nested source scope", () => {
     const source = [
       "nui 1",
-      "group Pocket {",
+      "namespace Pocket {",
       "  line A = segment(start: (0, 0), end: (10, 0))",
       "  const source: line[] = [A]",
       "  const moved: path[] = source",
@@ -157,10 +157,10 @@ describe("planExtractModule checkpoint 10 non-root source scopes", () => {
   it("keeps cross-scope selections and same-scope generated-name collisions fail closed", () => {
     const source = [
       "nui 1",
-      "group First {",
+      "namespace First {",
       "  const A: number = 1",
       "}",
-      "group Second {",
+      "namespace Second {",
       "  module Extracted() {",
       "  }",
       "  const B: number = 2",
@@ -342,7 +342,7 @@ describe("planExtractModule checkpoint 10 non-root source scopes", () => {
   it("supports a target inside a nested group/conditional/for scope owned by a Module", () => {
     const cases = [
       [
-        "group G {",
+        "namespace G {",
         "  const inside: number = width + 1",
         "}"
       ],

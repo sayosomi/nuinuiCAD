@@ -1,7 +1,8 @@
 import { readDslReferencePathSegments } from "./dslReferenceTokens";
 import { parseGeometrySetHeader, parseGeometrySetApplyHeader } from "./dslGeometrySetParser";
+import { scanLabelTextTemplate } from "../scalars/textTemplateScan";
 import { reportRetiredActivityGates } from "./activityGateTransition";
-import { matchingDslDelimiter, MISSING_ATTRIBUTE_VALUE_CODE, scanCallArgs } from "./dslArgScanner";
+import { matchingDslDelimiter, MISSING_ATTRIBUTE_VALUE_CODE, scanCallArgs, scanDslNesting } from "./dslArgScanner";
 import { classifyCopyMembers, parseDslExtract, extractMemberStatements } from "./dslExtractParser";
 import { parseDslRecordDefinitionStatement } from "./dslRecordParser";
 import type {
@@ -1769,6 +1770,32 @@ export const parseDslSnapshot = (snapshot: SourceSnapshot, stagedAuthoredEndpoin
     const authored = /^export\s*\{/.test(logical.logicalText)
       ? logicalTextWithPhysicalNewlines(sourceMap.source, logical) : logical.logicalText;
     const parsed = parseLine(authored, logical.range.startLine, logical.range.endLine, opensOnNextLine, project, stagedAuthoredEndpoint);
+    if (logical.logicalText.includes("module::")) {
+      // The same quote-aware scanner used by argument parsing admits exact
+      // retired reference prefixes, not strings, comments or substrings of names.
+      const retired = (offset:number) => {
+        const raw=logical.logicalText;
+        if(!raw.startsWith("module::",offset) ||
+            offset>0&&isBareDslIdentifierChar(raw[offset-1]!) ||
+            raw.slice(Math.max(0,offset-2),offset)==="::") return;
+        const span=project({start:offset,end:offset+"module::".length});
+        if(!span||parsed.diagnostics.some(d=>d.code==="namespace-module-root-retired"&&
+            d.physicalSpan?.segments[0]?.from===span.segments[0]?.from))return;
+        const from=span.segments[0]?.from;
+        const line=from===undefined?logical.range.startLine:logical.range.startLine+
+          (sourceMap.source.slice(logical.range.from,from).match(/\n/g)?.length??0);
+        diagnostics.push({...diagnostic(line,"module:: は廃止されました。定義ルートの :: を使用してください。","namespace-module-root-retired",span),exactSpanOnly:true});
+      };
+      scanDslNesting(logical.logicalText,undefined,retired);
+      const text=parsed.statement?.kind==="element"&&parsed.statement.construction==="label"
+        ?parsed.statement.attrs.find(attr=>attr.key==="text"):undefined;
+      if(text){
+        const template=scanLabelTextTemplate(logical.logicalText,{start:text.valueStart,end:text.valueEnd});
+        if(template&&template.kind!=="error")for(const part of template.segments){
+          if(part.kind==="hole")scanDslNesting(logical.logicalText,part.contentSpan,retired);
+        }
+      }
+    }
     if (parsed.statement) {
       const statement = decorateStatement(parsed.statement, logical, sourceMap);
       reportRetiredActivityGates(statement, logical, sourceMap, diagnostics);

@@ -145,16 +145,31 @@
           "match": "(?<![\\p{L}\\p{N}_-])example(?=\\s*(?:\\{|$))"
         },
         {
-          "begin": "(?<![\\p{L}\\p{N}_-])(group)(?=\\s+[\\p{L}\\p{N}_](?:[\\p{L}\\p{N}_-]*[\\p{L}\\p{N}_])?)",
+          "begin": "(?<![\\p{L}\\p{N}_-])(namespace)(?=\\s+[\\p{L}\\p{N}_](?:[\\p{L}\\p{N}_-]*[\\p{L}\\p{N}_])?)",
           "beginCaptures": {
             "1": {
-              "name": "keyword.declaration.group.nui"
+              "name": "keyword.declaration.namespace.nui"
             }
           },
           "end": "(?=\\{|\\n|$)",
           "patterns": [
             {
               "name": "entity.name.namespace.nui",
+              "match": "[\\p{L}\\p{N}_](?:[\\p{L}\\p{N}_-]*[\\p{L}\\p{N}_])?"
+            }
+          ]
+        },
+        {
+          "begin": "(?<![\\p{L}\\p{N}_-])(group)(?=\\s+[\\p{L}\\p{N}_](?:[\\p{L}\\p{N}_-]*[\\p{L}\\p{N}_])?)",
+          "beginCaptures": {
+            "1": {
+              "name": "keyword.declaration.group.nui"
+            }
+          },
+          "end": "(?==|\\{|\\n|$)",
+          "patterns": [
+            {
+              "name": "entity.name.variable.nui",
               "match": "[\\p{L}\\p{N}_](?:[\\p{L}\\p{N}_-]*[\\p{L}\\p{N}_])?"
             }
           ]
@@ -232,6 +247,10 @@
     },
     "statement-heads": {
       "patterns": [
+        {
+          "name": "keyword.control.apply.nui",
+          "match": "(?<![\\p{L}\\p{N}_-])apply(?=\\s)"
+        },
         {
           "begin": "(?<![\\p{L}\\p{N}_-])(?:color|role|view|printLayout)(?=\\s+[\\p{L}\\p{N}_](?:[\\p{L}\\p{N}_-]*[\\p{L}\\p{N}_])?\\s*\\()",
           "end": "(?=\\()"

@@ -2,7 +2,7 @@ import { expect, it } from "vitest";
 import { compileDslDocument, parseDslSnapshot, queryDslReferenceSpellingEdits } from "@nuinuicad/nui-language";
 
 const text = (form: string, instantiate: boolean) => [
-  "nui 1", "const angle: number = 90", "module M() {", "  group Band {",
+  "nui 1", "const angle: number = 90", "module M() {", "  namespace Band {",
   "    const angle: number = 30", "    line Edge = segment(start:(0,0),end:(12,0))",
   `    move Edge(from:(0,0),to:(4,0),angleDeg:${form}) // keep`,
   "  }", "  export { Edge: Band::Edge }", "}", ...(instantiate ? ["instance One = M()"] : [])
@@ -62,7 +62,7 @@ it.each([
   ["mirrorMove Edge(axis1:(3,0),axis2:(3,VALUE))", "axisPoint2.y"]
 ] as const)("edits only the direct Module scalar %s (%s)", (operation, key) => {
   const fixture = (path: string) => [
-    "nui 1", "const dx: number = 3", "module Piece() {", "  group Band {",
+    "nui 1", "const dx: number = 3", "module Piece() {", "  namespace Band {",
     "    const dx: number = 3",
     key === "point.y" ? "    line Edge = segment(start:(0,0),end:(0,12))" : "    line Edge = segment(start:(0,0),end:(12,0))",
     `    ${operation.replace("VALUE", path)} // keep`, "  }", "}"
@@ -94,7 +94,7 @@ it.each([
 
 it.each([0, 1] as const)("edits only repeated eager Module recipe operand %s", selected => {
   const fixture = (path: string) => [
-    "nui 1", "const dx: number = 3", "module Piece() {", "  group Band {",
+    "nui 1", "const dx: number = 3", "module Piece() {", "  namespace Band {",
     "    const dx: number = 3", "    point P = coordinate(x:2,y:0)", "    line Edge = segment(start:(0,0),end:(12,0))",
     `    move Edge(from:(0,0),to:(${selected === 0 ? path : "dx"}+P#x+${selected === 1 ? path : "dx"},dx)) // keep`, "  }", "}"
   ].join("\n");
@@ -127,7 +127,7 @@ it.each([0, 1] as const)("edits only repeated eager Module recipe operand %s", s
 
 it("spells the source Module edge index without touching its target list", () => {
   const input = [
-    "nui 1", "module Piece() {", "  group Band {", "    const pick: number = 0",
+    "nui 1", "module Piece() {", "  namespace Band {", "    const pick: number = 0",
     "    line Edge = segment(start:(0,0),end:(12,0))", "    line Other = segment(start:(3,-10),end:(3,10))",
     "    edge [Edge#end, Other#start](index:pick)", "  }", "}"
   ].join("\n");
@@ -138,7 +138,7 @@ it("spells the source Module edge index without touching its target list", () =>
 
 it.each([true, false])("uses the exact Module operand even when literal activation is %s", active => {
   const fixture = (path: string) => [
-    "nui 1", "module Piece() {", "  group Band {",
+    "nui 1", "module Piece() {", "  namespace Band {",
     "    const dx: number = 3", "    point P = coordinate(x:2,y:0)",
     "    line Edge = segment(start:(0,0),end:(12,0))",
     `    move Edge(from:(0,0),to:(if (${active}) { ${path}+P#x } else { 40 },0)) // keep`, "  }", "}"
@@ -166,7 +166,7 @@ it.each([true, false])("uses the exact Module operand even when literal activati
 
 it.each([false, true])("spells only the selected branch operand under an exact caller guard (instances=%s)", instantiate => {
   const fixture = (operand: string) => [
-    "nui 1", "module Piece(gate: boolean) {", "  group Band {",
+    "nui 1", "module Piece(gate: boolean) {", "  namespace Band {",
     "    const dx: number = 3", "    line Edge = segment(start:(0,0),end:(12,0))",
     `    move Edge(from:(0,0),to:(if (gate) { ${operand} } else { 40 },0)) // keep`, "  }", "}",
     ...(instantiate ? ["instance Left = Piece(gate:true)", "instance Right = Piece(gate:false)"] : [])
@@ -206,7 +206,7 @@ it.each([
   ["Anchor", false], ["Delta", false], ["Anchor", true], ["Delta", true]
 ] as const)("preserves the exact %s operand and instance ownership (materialized=%s)", (name, instantiate) => {
   const fixture = (path: string) => [
-    "nui 1", "const Delta: number = 77", "module Piece(width: number) {", "  group Band {",
+    "nui 1", "const Delta: number = 77", "module Piece(width: number) {", "  namespace Band {",
     "    const Delta: number = 2", "    point Anchor = coordinate(x:width,y:0)", "    line Edge = segment(start:(0,0),end:(12,0))",
     `    move Edge(from:(0,0),to:(${name === "Anchor" ? path : "Anchor"}#x+${name === "Delta" ? path : "Delta"},0))`,
     "  }", "}", ...(instantiate ? ["instance A = Piece(width:3)", "instance B = Piece(width:7)"] : [])
@@ -252,7 +252,7 @@ const measure = (role: number, spelling: string, instantiate: boolean, guarded =
   const args = keys.map((key, i) => `${key}: ${i === role ? spelling : names[i]}`).join(", ");
   const call = `pathDistance(${args})`;
   return [
-    "nui 1", "point P = coordinate(x: 88, y: 0)", "module Piece() {", "  group Band {",
+    "nui 1", "point P = coordinate(x: 88, y: 0)", "module Piece() {", "  namespace Band {",
     "    point P = coordinate(x: 2, y: 0)", "    point Q = coordinate(x: 12, y: 0)",
     "    line Guide = segment(start: P, end: Q)", "    line Edge = segment(start: (0, 0), end: (12, 0))",
     `    move Edge(from: (0, 0), to: (${guarded ? `if (true) { ${call} } else { 0 }` : call}, 0)) // keep`,
@@ -298,7 +298,7 @@ it("keeps guarded measurement outside this exact direct admission", () => {
 
 it("keeps a reordered measurement endpoint role and its preceding recipe prefix", () => {
   const fixture = (receiver: string) => [
-    "nui 1", "module Piece() {", "  group Band {",
+    "nui 1", "module Piece() {", "  namespace Band {",
     "    line Guide = segment(start: (0, 0), end: (10, 0))",
     "    line Edge = segment(start: (0, 0), end: (12, 0))",
     "    move Guide(from: (0, 0), to: (0, 0), scale: 2)",

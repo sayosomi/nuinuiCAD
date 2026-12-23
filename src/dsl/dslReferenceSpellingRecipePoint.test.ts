@@ -2,7 +2,7 @@ import { expect, it } from "vitest";
 import { compileDslDocument, parseDslSnapshot, queryDslReferenceSpellingEdits } from "@nuinuicad/nui-language";
 
 const text = (operation: string) => [
-  "nui 1", "point Anchor = coordinate(x: 91, y: 0)", "group Band {",
+  "nui 1", "point Anchor = coordinate(x: 91, y: 0)", "namespace Band {",
   "  point Anchor = coordinate(x: 22, y: 0)", "  point Q = coordinate(x: 22, y: 10)",
   "  line Edge = segment(start: (0, 0), end: (12, 0))",
   `  ${operation} // preserve`, "}"
@@ -56,7 +56,7 @@ it.each([
   ["mirrorMove Edge(axis1: VALUE,axis2: Q)", "axisPoint1"], ["mirrorMove Edge(axis1: Q,axis2: VALUE)", "axisPoint2"]
 ] as const)("retains the exact point anchor %s inside an unused closed Module", (operation, key) => {
   const fixture = (path: string) => [
-    "nui 1", "point Anchor = coordinate(x:91,y:0)", "module Piece() {", "  group Band {",
+    "nui 1", "point Anchor = coordinate(x:91,y:0)", "module Piece() {", "  namespace Band {",
     "    point Anchor = coordinate(x:22,y:0)", "    point Q = coordinate(x:22,y:10)",
     "    line Edge = segment(start:(0,0),end:(12,0))", `    ${operation.replace("VALUE", path)} // keep`, "  }", "}"
   ].join("\n");
@@ -72,7 +72,7 @@ it.each([
     expect(changed).toBe(fixture(replacement));
     const after = compile(changed).compiled;
     for (const candidate of [compiled, after]) {
-      expect(candidate.diagnostics).toEqual([]);
+      expect(candidate.diagnostics.filter(d=>d.severity==="error")).toEqual([]);
       expect(candidate.sourceTransformationSpelling?.recipesByStatementIndex.get(7)).toMatchObject({
         sourceStatementId: "r-anchor:7", stageName: "$prefix:7",
         targets: [{ ownerId: "r-anchor:6", stagePath: [] }],

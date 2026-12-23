@@ -84,7 +84,7 @@ or public slot as a string. It does not evaluate the referenced value or
 create an evaluation dependency. A named drawable can be disabled and still
 have a name. A string containing a name is not a reference.
 
-For a direct required string field of a file-scope or direct Group
+For a direct required string field of a file-scope or static namespace
 `const` record, `sourceName(Colors.ink) ?? ""` reads the selected initializer's
 source name instead of its string value. For `ink: Palette.DMC300`, the name
 is `"DMC300"`. An omitted field using the default `ink: string = Palette.DMC300`

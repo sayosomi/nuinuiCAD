@@ -123,9 +123,9 @@ describe("dangling reference diagnostics and retention", () => {
       kind: "ambiguous",
       source: [
         "nui 1",
-        "group A {",
+        "namespace A {",
         "}",
-        "group A {",
+        "namespace A {",
         "}",
         "point Use = coordinate(x: 0, y: 0)"
       ].join("\n"),
@@ -244,7 +244,7 @@ describe("dangling automatic recovery and evaluation", () => {
 
   it("preserves the physical token of a qualified missing reference in current source", () => {
     const normalized = [
-      "nui 1", "group 形 {", "  point Good = coordinate(x: 0, y: 0)", "}",
+      "nui 1", "namespace 形 {", "  point Good = coordinate(x: 0, y: 0)", "}",
       "point User = offset(", "  from: 形::Missing,", "  dx: 1,", "  dy: 0,", ")"
     ].join("\n");
     const compiled = compileFreshCanonicalText(normalized.replaceAll("\n", "\r\n")).currentCompiled;
@@ -271,7 +271,7 @@ describe("dangling automatic recovery and evaluation", () => {
 
     const after = compileRecoverable([
       "nui 1",
-      'group Outer_Group {',
+      'namespace Outer_Group {',
       '  point Target_Point = coordinate(x: 0, y: 0)',
       "}",
       'point User = offset(from: Outer_Group::Target_Point, dx: 1, dy: 0)'

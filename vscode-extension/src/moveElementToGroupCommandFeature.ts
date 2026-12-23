@@ -24,7 +24,7 @@ import { applySourceLineSplices } from "./textDocumentLineSplices";
 
 export const VSCODE_MOVE_ELEMENT_TO_GROUP_COMMAND_ID = "nuinuiCAD.moveElementToGroup";
 export const moveElementToGroupTitle = (language: string) =>
-  language.toLowerCase().startsWith("ja") ? "別グループへ移動…" : "Move to Another Group…";
+  language.toLowerCase().startsWith("ja") ? "別の名前空間へ移動…" : "Move to Another Namespace…";
 
 type MoveElementToGroupHost = {
   activeSourceEditor: () => vscode.TextEditor | undefined;
@@ -177,8 +177,8 @@ export const registerVscodeMoveElementToGroupCommandFeature = ({
         destination,
         label: destination.path.length ? destination.path.join(" › ")
           : destination.afterParent ? (ja ? `Module本体（「${destination.afterParent}」の直後）` : `Module body (after “${destination.afterParent}”)`)
-          : destination.moduleBody ? (ja ? "Module本体（グループ外）" : "Module body (outside groups)")
-          : ja ? "ルート（グループ外）" : "Root (outside groups)"
+          : destination.moduleBody ? (ja ? "Module本体（名前空間外）" : "Module body (outside namespaces)")
+          : ja ? "ルート（名前空間外）" : "Root (outside namespaces)"
       }));
       if (!choices.length) {
         if (liftRefusal) return warnRefusal(liftRefusal.reason, liftRefusal.detail, liftRefusal.parent);
@@ -186,12 +186,12 @@ export const registerVscodeMoveElementToGroupCommandFeature = ({
           warn("There is no eligible preceding sibling Group or verified Module body position after the parent. Nothing was moved.",
             "直前の兄弟グループか、親の直後のModule本体に、安全な移動先を確認できませんでした。変更はありません。");
         } else {
-          warn("There is no other ordinary group in this file.", "このファイルに別の移動先グループはありません。");
+          warn("There is no other namespace in this file.", "このファイルに別の移動先名前空間はありません。");
         }
         return;
       }
       const picked = await nativeShowQuickPick(choices, {
-        placeHolder: ja ? "移動先のグループを選ぶ" : "Choose the destination group"
+        placeHolder: ja ? "移動先の名前空間を選ぶ" : "Choose the destination namespace"
       });
       if (!picked) return;
       if (!choices.includes(picked) || !current() || (moduleAuthority && !await moduleAuthority.verify()) || !current()) return stale();

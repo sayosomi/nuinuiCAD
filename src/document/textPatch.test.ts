@@ -18,9 +18,9 @@ import { commitModelBridge, compileFreshCanonicalText, regenerateCanonicalFromMo
 
 it("#1831 a model layout-scale edit preserves its literal and all authored placement options", () => {
   const source = [
-    "nui 1", "group G {", "  point P = coordinate(x: 0, y: 0)", "}",
-    "layout L(scale: 2.4(step: 0.1)) { // keep",
-    "  place G(at: (7(step: 0.1), 8(step: 0.1)), scale: 3.2(step: 0.1))", "}"
+    "nui 1", "namespace G {", "  point P = coordinate(x: 0, y: 0)", "}",
+    "group Geometry = G::*", "layout L(scale: 2.4(step: 0.1)) { // keep",
+    "  place Geometry(at: (7(step: 0.1), 8(step: 0.1)), scale: 3.2(step: 0.1))", "}"
   ].join("\r\n");
   const old = compileDslDocument(source);
   const document = old.document!;
@@ -120,7 +120,7 @@ const BASE_SOURCE = [
   "// Canvas visibility is transient",
   "",
   "// 本体",
-  "group G {",
+  "namespace G {",
   "  point A = coordinate(x: 0, y: 0)  // Aの注釈",
   "  point B = coordinate(x: 1, y: 1)",
   "  // グループ末尾コメント",
@@ -269,13 +269,13 @@ describe("textPatch 要素の更新", () => {
     const result = commitModelBridge(current, {
       ...current.doc.document,
       elements: current.doc.document.elements.map((element) =>
-        element.id === offset.id ? { ...element, enabled: true, visible: false, activity: "hidden" } as CadElement : element
+        element.id === offset.id ? { ...element, offset: 2 } as CadElement : element
       )
     });
     expect(result.status).toBe("committed");
     if (result.status !== "committed") return;
     expect(result.value.sourceText).toContain(`closed: ${expression}`);
-    expect(result.value.sourceText).toContain("visible: false");
+    expect(result.value.sourceText).toContain("distance: 2");
     expect(result.value.sourceText).toContain("point A = coordinate(x: 0, y: 0)");
   });
 
@@ -287,11 +287,11 @@ describe("textPatch 要素の更新", () => {
     const { splices, patched } = applyChange(BASE_SOURCE, (document) => ({
       ...document,
       elements: document.elements.map((element) =>
-        element.name === "B" ? ({ ...element, enabled: false, visible: true, activity: "disabled" } as CadElement) : element
+        element.name === "B" ? ({ ...element, x: 8 } as CadElement) : element
       )
     }));
     expectLinesUntouched(splices, [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 15, 16]);
-    expect(patched).toContain("enabled: false");
+    expect(patched).toContain("x: 8");
     expect(patched).toContain("point A = coordinate(x: 0, y: 0)  // Aの注釈");
     expect(patched).toContain("// グループ末尾コメント");
     expect(patched).toContain("// 本体");
@@ -301,13 +301,13 @@ describe("textPatch 要素の更新", () => {
     const { patched } = applyChange(BASE_SOURCE, (document) => ({
       ...document,
       elements: document.elements.map((element) =>
-        element.name === "A" ? ({ ...element, enabled: false, visible: true, activity: "disabled" } as CadElement) : element
+        element.name === "A" ? ({ ...element, x: 8 } as CadElement) : element
       )
     }));
     // 旧statementが単一物理行だった場合、行末コメントはヘッダ行に付く
     // (mergeFromSingleLineOld)。
     expect(patched).toContain("point A = coordinate(  // Aの注釈");
-    expect(patched).toContain("enabled: false");
+    expect(patched).toContain("x: 8");
   });
 
   it("コンテナの属性編集は開き行の末尾 `{` を保つ", () => {
@@ -376,7 +376,7 @@ describe("textPatch 要素の挿入", () => {
 
   it("サブツリー(グループごと)の挿入は1回の挿入runで入る", () => {
     const { patched, splices } = applyChange(BASE_SOURCE, (document) => {
-      const group = makeElement("group H {\n}");
+      const group = makeElement("namespace H {\n}");
       const child = makeElement("point HP = coordinate(x: 7, y: 7)", { parentGroupId: group.id });
       return {
         ...document,
@@ -387,7 +387,7 @@ describe("textPatch 要素の挿入", () => {
     expect(splices).toHaveLength(1);
     // v2の正準出力はコンテナヘッダ行の末尾に `{` を直接付ける(独立した `{` 行は
     // 生成しない)。
-    expect(patched.split("\n").some((line) => line.trim() === "group H {")).toBe(true);
+    expect(patched.split("\n").some((line) => line.trim() === "namespace H {")).toBe(true);
     expect(patched).toContain("  point HP = coordinate(");
     expect(patched).toContain("    x: 7");
     expect(patched).toContain("    y: 7");
@@ -521,7 +521,7 @@ describe("textPatch 要素の移動・親変更", () => {
   });
 
   it("非連続な親子順序は parent: フォールバックで表現される", () => {
-    const source = ["nui 1", "group G {", "  point A = coordinate(x: 0, y: 0)", "}", "point C = coordinate(x: 2, y: 2)"].join("\n");
+    const source = ["nui 1", "namespace G {", "  point A = coordinate(x: 0, y: 0)", "}", "point C = coordinate(x: 2, y: 2)"].join("\n");
     const { patched } = applyChange(source, (document) => {
       const group = elementByName(document, "G");
       const inserted = makeElement("point B = coordinate(x: 1, y: 1)", { parentGroupId: group.id });
@@ -539,7 +539,7 @@ describe("textPatch 要素の移動・親変更", () => {
     // (発見・修正はW2実装時)。ここで固定する。
     const source = ["nui 1", "point A = coordinate(x: 0, y: 0)", "point B = coordinate(x: 1, y: 1)"].join("\n");
     const { patched } = applyChange(source, (document) => {
-      const group = makeElement("group G {\n}");
+      const group = makeElement("namespace G {\n}");
       return {
         ...document,
         elements: [
@@ -551,7 +551,7 @@ describe("textPatch 要素の移動・親変更", () => {
     });
     const lines = patched.split("\n");
     // v2の正準コンテナヘッダは `{` を自身の行末に直接持つ(独立した `{` 行はない)。
-    const groupIndex = lines.findIndex((line) => line.trim() === "group G {");
+    const groupIndex = lines.findIndex((line) => line.trim() === "namespace G {");
     const aIndex = lines.findIndex((line) => line.includes("point A"));
     const bIndex = lines.findIndex((line) => line.includes("point B"));
     expect(groupIndex).toBeGreaterThanOrEqual(0);
@@ -587,7 +587,7 @@ describe("textPatch 複数行statement(括弧継続)", () => {
   });
 
   it("内容変更のない継続statementの移動(既存groupへのdepth変更)も全範囲を置換する", () => {
-    const source = ["nui 1", "group G {", "}", "point A = coordinate(", "  x: 0,", "  y: 0,", "  visible: false", ")"].join("\n");
+    const source = ["nui 1", "namespace G {", "}", "point A = coordinate(", "  x: 0,", "  y: 0,", "  visible: false", ")"].join("\n");
     const { patched } = applyChange(source, (document) => {
       const group = elementByName(document, "G");
       return {
@@ -722,8 +722,8 @@ describe("diffDocuments", () => {
 describe("elementUpdateSet 高速経路とfull比較の等価性", () => {
   const NESTED_SOURCE = [
     "nui 1",
-    "group Outer {",
-    "  group Inner {",
+    "namespace Outer {",
+    "  namespace Inner {",
     "    point P1 = coordinate(x: 0, y: 0)",
     "    point P2 = offset(from: P1, dx: 1, dy: 1)",
     "  }",
@@ -934,7 +934,7 @@ it("#2257 keeps public Layer output spelling and trivia across a real output edi
     "nui 1", "module Piece() {", "  layer Seam",
     "  line Stitch in Seam = segment(start: (0, 5), end: (20, 5))",
     "  export { layer seam: layer Seam } // keep the public mapping", "}",
-    "group Placed {", "  instance A = Piece()", "}",
+    "namespace Placed {", "  instance A = Piece()", "}",
     "layout L {", "  place Placed(at: (10, 10))", "}",
     "svg S(", "  layout: L,", "  layers: [default, ::Placed::A.seam], // preserve exact selector",
     "  margin: 2, // keep margin comment", ")"
@@ -983,7 +983,7 @@ it("#2257 patches only a public Layer print overlap literal while retaining its 
     "nui 1", "module Piece() {", "  layer 縫い目",
     "  line Stitch in 縫い目 = segment(start: (0, 5), end: (20, 5))",
     "  export { layer seam: layer 縫い目 } // retain slot", "}",
-    "group Placed {", "  instance A = Piece()", "}",
+    "namespace Placed {", "  instance A = Piece()", "}",
     "layout L {", "  place Placed(at: (10, 10))", "}",
     "print P(", "  layout: L,", "  layers: [default, ::Placed::A.seam], // retain receiver",
     "  paper: a4,", "  orientation: portrait,", "  overlap: 2, // retain numeric remark", ")"
@@ -1018,12 +1018,12 @@ it("#2257 patches only a public Layer print overlap literal while retaining its 
 
 it.each(["\n", "\r\n"])("#2458 a root drag retains explicit Layer membership without rewriting unrelated Source (%j)", eol => {
   const source = [
-    "nui 1", "layer Guide", "layer all Guide(visible: false)", "point A = coordinate(x: 0, y: 0)", "point B = coordinate(x: 20, y: 0)",
-    "group Front {", "  layer Guide", "  point P in Guide = coordinate(x: 10(step: 1), y: 20) // keep P",
+    "nui 1", "layer Guide", "point A = coordinate(x: 0, y: 0)", "point B = coordinate(x: 20, y: 0)",
+    "namespace Front {", "  layer Guide", "  point P in Guide = coordinate(x: 10(step: 1), y: 20) // keep P",
     "  point M in Guide = between(start: A, end: B, ratio: 0.5) // keep M",
     "  point ExplicitDefault in default = coordinate(x: 2, y: 4)", "}",
-    "group Back {", "  layer Guide", "  point Peer in Guide = coordinate(x: 30, y: 40)", "}",
-    "group Inherited in Guide {", "  point Plain = coordinate(x: 50, y: 60)", "}"
+    "namespace Back {", "  layer Guide", "  point Peer in Guide = coordinate(x: 30, y: 40)", "}",
+    "namespace Inherited {", "  point Plain = coordinate(x: 50, y: 60)", "}", "group InheritedShapes = Inherited::*", "apply InheritedShapes(layer: Guide)"
   ].join(eol) + eol;
   const current = compileFreshCanonicalText(source);
   expect(current.status).toBe("valid");

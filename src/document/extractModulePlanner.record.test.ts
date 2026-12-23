@@ -286,7 +286,7 @@ describe("planExtractModule record-valued interfaces", () => {
     const source = [
       "nui 1",
       "record Config(amount: number)",
-      "group Outer {",
+      "namespace Outer {",
       "  const config: Config = Config(amount: 1)",
       "  const inside: number = config.amount + 1",
       "}"
@@ -300,7 +300,7 @@ describe("planExtractModule record-valued interfaces", () => {
     const transformed = expectCleanTransformedSource(source, result);
     expect(transformed).toContain([
       "module Extracted() {",
-      "  group Outer {",
+      "  namespace Outer {",
       "    const config: Config = Config(amount: 1)",
       "    const inside: number = config.amount + 1",
       "  }",

@@ -1,3 +1,4 @@
+import { numericConstructionInputBindingIdFor, isRootNumericConstructionInputBinding } from "./rootNumericConstructionInputs";
 import { sourcePlacementFor } from "./dslSourceOutputProducts";
 import { geometrySetPublicDrawableExport } from "./geometrySetRuntimeSelection";
 import { resolveRecordStylePaint, resolveStyleModuleParameter } from "./dslModuleStyleParameterResolution";
@@ -591,6 +592,40 @@ const addQualifiedPathOccurrences = (
     const range = ranges.segments[index];
     if (range) add("reference", physical.from + range.start, physical.from + range.end, identity);
   });
+};
+
+/** Synthetic input bindings are scalar values, but their physical receiver
+ * is an ordinary authored geometry path. Prove that path against the graph,
+ * sidecar and lexical namespace before publishing the shared occurrences. */
+const addConstructionInputReceiverOccurrences = (compiled: CompiledDslDocument, add: AddOccurrence) => {
+  const namespace = compiled.sourceLexicalNamespace;
+  const source = compiled.spans.sourceMap.source;
+  if (!namespace) return;
+  for (const edge of compiled.typedDependencyGraph?.edges ?? []) {
+    if (edge.to.kind !== "binding" || !isRootNumericConstructionInputBinding(edge.to.id) || !edge.span || edge.reason) continue;
+    const statement = compiled.statements[edge.from.statementIndex];
+    const physical = statement && exactPhysicalSpan(compiled.spans, statement, edge.span);
+    const whole = physical?.segments[0];
+    if (!whole || physical.segments.length !== 1) continue;
+    const receiver = readDslReferencePathSegments(source, whole.from, whole.to);
+    if (receiver.kind !== "valid") continue;
+    const suffix = source.slice(receiver.end, whole.to);
+    const argument = (compiled.stagedRootScalarReferenceRoles
+      ? /^#input#([A-Za-z_][A-Za-z0-9_]*)$/u
+      : /^\.input\.([A-Za-z_][A-Za-z0-9_]*)$/u).exec(suffix)?.[1];
+    if (!argument) continue;
+    const argumentStart = whole.to - argument.length;
+    const site = compiled.numericConstructionInputReferences?.get(argumentStart);
+    if (!site || site.argument !== argument || site.referenceRange.from !== argumentStart || site.referenceRange.to !== whole.to) continue;
+    const path = { absolute: receiver.absolute, segments: receiver.segments.map(segment => segment.name) };
+    const lexical = resolveSourceLexicalPathSegments(namespace, edge.from.statementIndex, path);
+    if (lexical.lookup.kind !== "resolved" || lexical.segments.length !== receiver.segments.length ||
+        lexical.lookup.declaration.statementIndex !== edge.to.statementIndex ||
+        numericConstructionInputBindingIdFor(lexical.lookup.declaration.statementId, argument) !== edge.to.id) continue;
+    for (const [index, segment] of receiver.segments.entries()) {
+      add("reference", segment.start, segment.end, declarationIdentity(compiled, lexical.segments[index]!));
+    }
+  }
 };
 
 const recordTypeIdentityOccurrence = (identity: string): DslSemanticIdentity => ({ kind: "recordType", statementId: identity });
@@ -2778,6 +2813,7 @@ export const createDslSemanticOccurrenceIndex = (
   ) => addQualifiedPathOccurrences(compiled, add, statementIndex, nameSpan, finalTarget);
 
   addTypedOccurrences(compiled, bindingAnalysis, add, addQualifiedPath);
+  addConstructionInputReceiverOccurrences(compiled, add);
   const namespace = compiled.sourceLexicalNamespace;
   if (namespace) {
     const addStaticNameReferences = (statementIndex: number, references: NonNullable<import("../scalars/textTemplate").TextTemplateAst["staticNameReferences"]>) => {

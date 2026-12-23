@@ -1,15 +1,15 @@
 # Control flow
 
 Control-flow blocks preserve authored order and introduce lexical scopes. A
-`group` creates a named container, and named group/container members can be
+`namespace` creates a pure lexical scope, and named members can be
 reached through a qualified namespace path such as `Front::Hem`, subject to
-the usual lexical and activity rules. `if` and `for` create unnamed
+the usual lexical rules. `if` and `for` create unnamed
 lexical scopes; their children have no user-visible `::` path and follow the
 normal block-scope rules. Modules are closed scopes: callers can reach only
 public names in the Module’s `export { … }` block, through an instance path such as `front.Hem`.
 
 ```text
-group Front {
+namespace Front {
   ...
 }
 
@@ -39,7 +39,7 @@ exactly. Equal bounds produce one value, and a step larger than the interval
 still produces `min` once. Invalid, non-finite, or over-limit ranges are
 evaluation diagnostics. The canonical spacing is `range(min: ..., max: ...,
 step: ...)`. The variable is not added to the surrounding scope.
-Generated drawables use the same visibility, enabled, ancestor, and Layer
+Generated drawables use the same effective Layer and evaluated occurrence
 rules as other drawables. There is no separate for-display option:
 `showGenerated` is not a valid argument.
 
@@ -106,7 +106,7 @@ container still evaluates children but does not draw them. See [Styles](modifier
 ```nui
 nui 1
 const show: boolean = true
-group Front {
+namespace Front {
   point A = coordinate(x: 0, y: 0)
 }
 if (show) {

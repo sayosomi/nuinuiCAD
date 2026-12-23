@@ -26,7 +26,7 @@ import sampleFixture from "./__fixtures__/sample.nui?raw";
 it("#1831 passes the same numeric inputs to the CAD model with or without source-only annotations", () => {
   const plain = [
     "nui 1",
-    "group G {",
+    "namespace G {",
     "  point P = coordinate(x: 5, y: 0)",
     "}",
     "layout L(scale: 2) {",
@@ -55,7 +55,7 @@ it("#1831 passes the same numeric inputs to the CAD model with or without source
 it("#1831 diagnoses malformed options on real geometry and output attributes", () => {
   const source = [
     "nui 1",
-    "group G {",
+    "namespace G {",
     "  point P = coordinate(x: 5(step: 0), y: 0)",
     "}",
     "layout L(scale: 2(min: 3, max: 1)) {",
@@ -95,7 +95,7 @@ it.each(["", "(step: 0.1)"])("#1831 Style uses literal const values and keeps do
 
 it.each(["", "(step: 1)"])("#1831 preserves output's decimal fast path (%s)", suffix => {
   const compiled = compileDslDocument([
-    "nui 1", "group G {", "  point P = coordinate(x: 0, y: 0)", "}",
+    "nui 1", "namespace G {", "  point P = coordinate(x: 0, y: 0)", "}",
     `layout L(scale: 1e2${suffix}) {`, `  place G(at: (0, 0), scale: 2.${suffix})`, "}"
   ].join("\n"));
   expect(compiled.diagnostics.filter(diagnostic => diagnostic.severity === "error")).toEqual([]);
@@ -103,7 +103,7 @@ it.each(["", "(step: 1)"])("#1831 preserves output's decimal fast path (%s)", su
 });
 
 it.each(["5(step: 1)6", "5(step: 1).2"])("#1831 rejects extra numeric tokens after a suffix (%s)", expression => {
-  const source = ["nui 1", "group G {", `  point P = coordinate(x: ${expression}, y: 0)`, "}",
+  const source = ["nui 1", "namespace G {", `  point P = coordinate(x: ${expression}, y: 0)`, "}",
     `layout L(scale: ${expression}) {`, "  place G(at: (0, 0))", "}"].join("\n");
   expect(new Set(compileDslDocument(source).diagnostics.filter(d => d.code === "invalid-number-literal-options").map(d => d.line)))
     .toEqual(new Set([3, 5]));
@@ -344,9 +344,9 @@ describe("dslDocument round-trip matrix", () => {
 describe("dslDocument nesting", () => {
   it("round-trips nested groups", () => {
     const source = [
-      "group 前身頃 {",
+      "namespace 前身頃 {",
       "  point A = coordinate(x: 0,y: 0)",
-      "  group 襟 {",
+      "  namespace 襟 {",
       "    point B = coordinate(x: 1,y: 1)",
       "  }",
       "  point C = coordinate(x: 2,y: 2)",
@@ -371,7 +371,7 @@ describe("dslDocument nesting", () => {
 
   it("round-trips deeply nested group/if/for combinations", () => {
     const source = [
-      "group 外 {",
+      "namespace 外 {",
       "  if (true) {",
       "    for i in range(min: 0, max: 1, step: 1) {",
       "      point P = coordinate(x: i,y: 0)",
@@ -423,7 +423,7 @@ describe("dslDocument canonical blocks", () => {
 
 describe("dslDocument layoutElementTree ElementTreeRow shape", () => {
   it("bakes a container's `{` onto its own header row and emits multi-line vertical-call rows for regular elements", () => {
-    const source = ["nui 1", "group G {", "  point A = coordinate(x: 0, y: 0)", "  point B = coordinate(x: 1, y: 1)", "}"].join("\n");
+    const source = ["nui 1", "namespace G {", "  point A = coordinate(x: 0, y: 0)", "  point B = coordinate(x: 1, y: 1)", "}"].join("\n");
     const compiled = compileDslDocument(source);
     const document = compiled.document!;
     const refs = documentDslRefs(document.elements);
@@ -434,7 +434,7 @@ describe("dslDocument layoutElementTree ElementTreeRow shape", () => {
     expect(rows.map((row) => row.role)).toEqual(["statement", "statement", "statement", "blockEnd"]);
 
     const groupRow = rows[0];
-    expect(groupRow.lines).toEqual(["group G {"]);
+    expect(groupRow.lines).toEqual(["namespace G {"]);
     expect(groupRow.argKeys).toEqual([null]);
 
     // Regular (non-container) elements now serialize as vertical calls:
@@ -1302,7 +1302,7 @@ it("#2310 regenerates root and Group literal visibility without changing Layer m
     "layer default(visible: false)",
     "layer Mark(visible: true)",
     "line RootLine in Mark = segment(start: (0, 0), end: (10, 0))",
-    "group Front {",
+    "namespace Front {",
     "  layer Mark(visible: false)",
     "  line GroupLine in Mark = segment(start: (0, 5), end: (10, 5))",
     "}"

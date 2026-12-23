@@ -2,7 +2,7 @@ import { expect, it } from "vitest";
 import { compileDslDocument, parseDslSnapshot, queryDslReferenceSpellingEdits } from "@nuinuicad/nui-language";
 
 const text = (form: string, instantiate: boolean) => [
-  "nui 1", "point Anchor = coordinate(x:90,y:1)", "module M() {", "  group Band {",
+  "nui 1", "point Anchor = coordinate(x:90,y:1)", "module M() {", "  namespace Band {",
   "    point Anchor = coordinate(x:7,y:2)",
   `    point Out = offset(from: ${form}, dx: 2, dy: 0) // keep`,
   "  }", "  export { Out: Band::Out }", "}",

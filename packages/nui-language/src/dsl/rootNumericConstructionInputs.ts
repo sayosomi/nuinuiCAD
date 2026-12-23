@@ -41,7 +41,7 @@ export const createOrdinaryConstructionInputOwnerResolver = (
         break;
       }
       const scope = scopeIndex.scopes.get(candidate);
-      if (scope?.kind !== "group" && scope?.kind !== "forGroup" &&
+      if (scope?.kind !== "namespace" && scope?.kind !== "forGroup" &&
           scope?.kind !== "then" && scope?.kind !== "else" && scope?.kind !== "example") {
         inputScopeById.set(candidate, null);
         break;

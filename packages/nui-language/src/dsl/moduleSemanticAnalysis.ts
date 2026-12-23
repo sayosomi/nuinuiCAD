@@ -3113,34 +3113,10 @@ export const analyzeModuleSemantics = (input: ModuleSemanticAnalysisInput): Modu
     const segmentPointOffset = options.allowPointOffset === "segmentEndpoint" && expectedDiagnosticType === "point"
       ? inlinePointOffsetFor(statementIndex, ownerIndex, trimmed, semanticSpan)
       : null;
-    let moduleBodyGeometry: Extract<SourceLexicalLookup, { kind: "resolved" }> | null = null;
     if (!segmentPointOffset && trimmed.startsWith("module::")) {
-      const prefix = { start: semanticSpan.start, end: semanticSpan.start + "module::".length };
-      const reject = (code: string, at: DslSpan, message: string) => {
-        addLocal(statementIndex, issue(code, at, message));
-        return semantic(null, "invalid");
-      };
-      if (sourceNamespace.namespaceTransition) return reject("namespace-module-root-retired", prefix, "module:: は廃止されました。定義ルートの :: を使用してください。");
-      if (ownerIndex === null) return reject("module-body-root-outside-module", prefix, "module:: は Module 定義の中でのみ使用できます。");
-      const parsed = parseDslSourceReference(trimmed);
-      const reference = parsed.kind === "valid" ? parsed.reference : null;
-      const initializer = statement?.kind === "typedDeclaration" ? statement.payloadSpans.initializer : undefined;
-      if (!reference?.path.moduleBody || options.requireOptional ||
-          (initializer?.start === semanticSpan.start && initializer.end === semanticSpan.end) ||
-          reference.path.segments.length !== 2 || reference.property !== null ||
-          reference.occurrenceIndex !== null || reference.postfix?.length) {
-        return reject("module-body-root-requires-whole-geometry", semanticSpan, "module:: には Module 直下の通常の図形名を一つだけ指定してください。");
-      }
-      const lookup = resolveSourceLexicalPath(sourceNamespace, lookupIndex, reference.path, { moduleBodyGeometry: true });
-      if (lookup.kind !== "resolved") {
-        if (expected === "line" && sourceModuleBodyGeometryScope(sourceNamespace, lookupIndex)?.staticUse === false) {
-          return reject("module-body-root-requires-static-group", prefix,
-            "module:: で点以外の図形を読むには、Module 本体または通常の Group 内で指定してください。");
-        }
-        return reject("module-body-geometry-not-found",
-          { start: prefix.end, end: semanticSpan.start + reference.pathRange.end }, "Module 直下に指定した通常の図形がありません。");
-      }
-      moduleBodyGeometry = lookup;
+      const prefix={start:semanticSpan.start,end:semanticSpan.start+"module::".length};
+      addLocal(statementIndex,issue("namespace-module-root-retired",prefix,"module:: は廃止されました。定義ルートの :: を使用してください。"));
+      return semantic(null,"invalid");
     }
     if (segmentPointOffset || (options.allowPointOffset === true && expectedDiagnosticType === "point")) {
       const value = segmentPointOffset ?? inlinePointOffsetFor(statementIndex, ownerIndex, trimmed, semanticSpan);
@@ -3462,7 +3438,7 @@ export const analyzeModuleSemantics = (input: ModuleSemanticAnalysisInput): Modu
       start: semanticSpan.start + reference.pathRange.start,
       end: semanticSpan.start + reference.pathRange.end
     };
-    referenceNameSpan = moduleBodyGeometry ? { start: baseSpan.start + "module::".length, end: baseSpan.end } : baseSpan;
+    referenceNameSpan = baseSpan;
     const inputMembers = pointKey?.split(".") ?? [];
     if (input.stagedRootScalarReferenceRoles && inputMembers[0] === "input" && !authoredInput) {
       addLocal(statementIndex, issue("invalid-source-reference", semanticSpan,
@@ -3591,14 +3567,14 @@ export const analyzeModuleSemantics = (input: ModuleSemanticAnalysisInput): Modu
       return semantic(null, "invalid", null, derivedRole);
     };
     const path = reference.path;
-    const absoluteLookup = (ownerIndex === null || sourceNamespace.namespaceTransition) && path.absolute && reference.occurrenceIndex === null && inputMembers[0] !== "input"
+    const absoluteLookup = path.absolute && reference.occurrenceIndex === null && inputMembers[0] !== "input"
       ? resolveSourceLexicalPath(sourceNamespace, lookupIndex, path)
       : null;
     // Explicit lexical roots never fall back to instance exports. Keep the
     // selected ordinary geometry in the same geometry and stage lowering as
     // any other resolved source declaration.
-    const rootedGeometry = moduleBodyGeometry ?? (absoluteLookup?.kind === "resolved" && absoluteLookup.declaration.kind === "geometry"
-      ? absoluteLookup : null);
+    const rootedGeometry = absoluteLookup?.kind === "resolved" && absoluteLookup.declaration.kind === "geometry"
+      ? absoluteLookup : null;
     if (ownerIndex !== null && authoredMember?.kind === "member" && !path.absolute && path.segments.length === 1) {
       const name = authoredMember.name;
       const memberSpan = {

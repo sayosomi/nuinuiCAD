@@ -212,7 +212,7 @@ describe("#1890 coordinated public member proof", () => {
   it("#1967 follows only the exact saved public slot, not a same-named foreign slot or the internal target", async () => {
     const memberText = [
       "nui 1", "export module Marker() {",
-      "  group Inner {", "    point Hidden = coordinate(x: 2, y: 3)", "  }",
+      "  namespace Inner {", "    point Hidden = coordinate(x: 2, y: 3)", "  }",
       "  export { Tip: Inner::Hidden }", "}"
     ].join("\n");
     const left = savedSource("slot-left", "left-slot-v1", memberText);
@@ -1044,7 +1044,7 @@ it("#2257 sends an imported Layer selector to the saved public slot, and F2 edit
   ].join("\n"));
   const root = rootSource("2257-language-root", [
     "nui 1", 'import "./piece.nui" as p',
-    "group Placed {", "  instance A = p::Piece()", "  instance B = p::Piece()", "}",
+    "namespace Placed {", "  instance A = p::Piece()", "  instance B = p::Piece()", "}",
     "const Ordinary: number = Placed::A.publicLine#length",
     "layout L {", "  place Placed(at: (0, 0))", "}",
     "svg SA(layout: L, layers: [Placed::A.publicSeam], margin: 0)",
@@ -1105,7 +1105,7 @@ it.each([false, true])("#2257 completes equal saved public names in their roles 
     "  export { " + table + " }", "}"
   ].join("\n"));
   const root = rootSource("2257-equal-root", [
-    "nui 1", 'import "./piece.nui" as p', "group Placed {", "  instance A = p::Piece()", "}",
+    "nui 1", 'import "./piece.nui" as p', "namespace Placed {", "  instance A = p::Piece()", "}",
     "layout L {", "  place Placed(at: (0, 0))", "}",
     "line Use = segment(start: (0, 0), end: Placed::A.Common)",
     "svg S(layout: L, layers: [Placed::A.Common], margin: 0)"
@@ -1153,7 +1153,7 @@ it.each([false, true])("#2393 keeps the saved shorthand slot separate from its b
   const ownerId = documentIdFromHost("2393-shorthand-owner");
   const saved = savedSource(ownerId, "2393-saved-v1", memberText);
   const source = rootSource("2393-shorthand-caller", [
-    "nui 1", 'import "./piece.nui" as p', "group Placed {", "  instance A = p::Piece()", "}",
+    "nui 1", 'import "./piece.nui" as p', "namespace Placed {", "  instance A = p::Piece()", "}",
     ...(layer ? ["layout L {", "  place Placed(at: (0, 0))", "}",
       "svg SA(layout: L, layers: [Placed::A.Outline], margin: 0)"] :
       ["point Result = coordinate(x: Placed::A.Outline, y: 0)"])

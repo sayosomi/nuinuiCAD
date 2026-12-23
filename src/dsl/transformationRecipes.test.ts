@@ -29,7 +29,7 @@ describe("nui1 declarative transformation recipes", () => {
   });
 
   it("resolves qualified mutation owners through the ordinary lexical namespace", () => {
-    const result = compile(`group front {\n${line}\n}\nmove front::A(from: (0, 0), to: (1, 0))`);
+    const result = compile(`namespace front {\n${line}\n}\nmove front::A(from: (0, 0), to: (1, 0))`);
     expect(errors(result)).toEqual([]);
     expect(result.transformationRecipes?.[0]?.targets[0]).toMatchObject({ canonical: "front::A", stagePath: [] });
   });

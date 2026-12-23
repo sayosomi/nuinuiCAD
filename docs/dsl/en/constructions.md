@@ -27,11 +27,6 @@ interpreted, and where its restrictions matter.
 | --- | --- | --- | --- | --- |
 | `x` | number | no | no | — |
 | `y` | number | no | no | — |
-| `enabled` | boolean | no | no | — |
-| `visible` | boolean | no | no | — |
-| `id` | — | no | no | id |
-| `parent` | — | no | no | parent |
-| `branch` | — | no | no | branch |
 
 <!-- dsl-ref:construction:point/from -->
 ### `point / from`
@@ -43,11 +38,6 @@ interpreted, and where its restrictions matter.
 | Spelling | Kind and constraints | Required | Positional | Special |
 | --- | --- | --- | --- | --- |
 | `source` | point | yes | no | — |
-| `enabled` | boolean | no | no | — |
-| `visible` | boolean | no | no | — |
-| `id` | — | no | no | id |
-| `parent` | — | no | no | parent |
-| `branch` | — | no | no | branch |
 
 <!-- dsl-ref:construction:point/offset -->
 ### `point / offset`
@@ -63,11 +53,6 @@ interpreted, and where its restrictions matter.
 | `from` | point | yes | no | — |
 | `dx` | number | no | no | — |
 | `dy` | number | no | no | — |
-| `enabled` | boolean | no | no | — |
-| `visible` | boolean | no | no | — |
-| `id` | — | no | no | id |
-| `parent` | — | no | no | parent |
-| `branch` | — | no | no | branch |
 
 <!-- dsl-ref:construction:point/polar -->
 ### `point / polar`
@@ -83,11 +68,6 @@ interpreted, and where its restrictions matter.
 | `from` | point | yes | no | — |
 | `angle` | number; steps: 0.1, 1, 15, 60, 90 | no | no | — |
 | `distance` | number | no | no | — |
-| `enabled` | boolean | no | no | — |
-| `visible` | boolean | no | no | — |
-| `id` | — | no | no | id |
-| `parent` | — | no | no | parent |
-| `branch` | — | no | no | branch |
 
 <!-- dsl-ref:construction:point/between -->
 ### `point / between`
@@ -104,11 +84,6 @@ interpreted, and where its restrictions matter.
 | `end` | point | yes | no | — |
 | `distance` | number | no | no | — |
 | `ratio` | number; steps: 0.01, 0.1, 1, 10 | no | no | — |
-| `enabled` | boolean | no | no | — |
-| `visible` | boolean | no | no | — |
-| `id` | — | no | no | id |
-| `parent` | — | no | no | parent |
-| `branch` | — | no | no | branch |
 
 <!-- dsl-ref:construction:point/onLine -->
 ### `point / onLine`
@@ -124,11 +99,6 @@ interpreted, and where its restrictions matter.
 | `from` | point | yes | no | — |
 | `distance` | number | no | no | — |
 | `ratio` | number; steps: 0.01, 0.1, 1, 10 | no | no | — |
-| `enabled` | boolean | no | no | — |
-| `visible` | boolean | no | no | — |
-| `id` | — | no | no | id |
-| `parent` | — | no | no | parent |
-| `branch` | — | no | no | branch |
 
 <!-- dsl-ref:construction:point/intersection -->
 ### `point / intersection`
@@ -145,11 +115,6 @@ interpreted, and where its restrictions matter.
 | `line2` | path | yes | no | — |
 | `index` | number | no | no | — |
 | `extensions` | boolean | no | no | — |
-| `enabled` | boolean | no | no | — |
-| `visible` | boolean | no | no | — |
-| `id` | — | no | no | id |
-| `parent` | — | no | no | parent |
-| `branch` | — | no | no | branch |
 
 <!-- dsl-ref:construction:point/tangentOffset -->
 ### `point / tangentOffset`
@@ -167,11 +132,6 @@ interpreted, and where its restrictions matter.
 | `angle` | number; steps: 0.1, 1, 15, 60, 90 | no | no | — |
 | `curveSide` | choice(convex, concave) | no | no | — |
 | `distance` | number | no | no | — |
-| `enabled` | boolean | no | no | — |
-| `visible` | boolean | no | no | — |
-| `id` | — | no | no | id |
-| `parent` | — | no | no | parent |
-| `branch` | — | no | no | branch |
 
 <!-- dsl-ref:construction:point/bezierExtremePoint -->
 ### `point / bezierExtremePoint`
@@ -187,11 +147,6 @@ interpreted, and where its restrictions matter.
 | `source` | path | yes | no | — |
 | `segmentIndex` | number | no | no | — |
 | `direction` | number; steps: 0.1, 1, 15, 60, 90 | yes | no | — |
-| `enabled` | boolean | no | no | — |
-| `visible` | boolean | no | no | — |
-| `id` | — | no | no | id |
-| `parent` | — | no | no | parent |
-| `branch` | — | no | no | branch |
 
 <!-- dsl-ref:construction:point/bezierBulgePoint -->
 ### `point / bezierBulgePoint`
@@ -206,11 +161,6 @@ interpreted, and where its restrictions matter.
 | --- | --- | --- | --- | --- |
 | `source` | path | yes | no | — |
 | `segmentIndex` | number | no | no | — |
-| `enabled` | boolean | no | no | — |
-| `visible` | boolean | no | no | — |
-| `id` | — | no | no | id |
-| `parent` | — | no | no | parent |
-| `branch` | — | no | no | branch |
 
 <!-- dsl-ref:construction:line/segment -->
 ### `line / segment`
@@ -225,11 +175,6 @@ interpreted, and where its restrictions matter.
 | --- | --- | --- | --- | --- |
 | `start` | point; coordinates allowed | yes | no | — |
 | `end` | point; coordinates allowed | yes | no | — |
-| `enabled` | boolean | no | no | — |
-| `visible` | boolean | no | no | — |
-| `id` | — | no | no | id |
-| `parent` | — | no | no | parent |
-| `branch` | — | no | no | branch |
 
 <!-- dsl-ref:construction:line/from -->
 ### `line / from`
@@ -241,11 +186,6 @@ interpreted, and where its restrictions matter.
 | Spelling | Kind and constraints | Required | Positional | Special |
 | --- | --- | --- | --- | --- |
 | `source` | line | yes | no | — |
-| `enabled` | boolean | no | no | — |
-| `visible` | boolean | no | no | — |
-| `id` | — | no | no | id |
-| `parent` | — | no | no | parent |
-| `branch` | — | no | no | branch |
 
 <!-- dsl-ref:construction:line/polar -->
 ### `line / polar`
@@ -261,11 +201,6 @@ interpreted, and where its restrictions matter.
 | `start` | point; coordinates allowed | yes | no | — |
 | `angle` | number; steps: 0.1, 1, 15, 60, 90 | no | no | — |
 | `length` | number | no | no | — |
-| `enabled` | boolean | no | no | — |
-| `visible` | boolean | no | no | — |
-| `id` | — | no | no | id |
-| `parent` | — | no | no | parent |
-| `branch` | — | no | no | branch |
 
 <!-- dsl-ref:construction:line/commonTangent -->
 ### `line / commonTangent`
@@ -282,11 +217,6 @@ interpreted, and where its restrictions matter.
 | `second` | path | yes | no | — |
 | `kind` | choice(external, internal) | yes | no | — |
 | `side` | choice(left, right) | yes | no | — |
-| `enabled` | boolean | no | no | — |
-| `visible` | boolean | no | no | — |
-| `id` | — | no | no | id |
-| `parent` | — | no | no | parent |
-| `branch` | — | no | no | branch |
 
 <!-- dsl-ref:construction:line/offset -->
 ### `line / offset`
@@ -304,11 +234,6 @@ interpreted, and where its restrictions matter.
 | `side` | choice(right, left) | no | no | — |
 | `closed` | boolean | no | no | — |
 | `suppressTrimWarnings` | boolean | no | no | — |
-| `enabled` | boolean | no | no | — |
-| `visible` | boolean | no | no | — |
-| `id` | — | no | no | id |
-| `parent` | — | no | no | parent |
-| `branch` | — | no | no | branch |
 
 <!-- dsl-ref:construction:line/join -->
 ### `line / join`
@@ -323,11 +248,6 @@ interpreted, and where its restrictions matter.
 | --- | --- | --- | --- | --- |
 | `paths` | path[] | yes | no | — |
 | `closed` | boolean | no | no | — |
-| `enabled` | boolean | no | no | — |
-| `visible` | boolean | no | no | — |
-| `id` | — | no | no | id |
-| `parent` | — | no | no | parent |
-| `branch` | — | no | no | branch |
 
 <!-- dsl-ref:construction:line/polyline -->
 ### `line / polyline`
@@ -342,11 +262,6 @@ interpreted, and where its restrictions matter.
 | --- | --- | --- | --- | --- |
 | `points` | — | yes | no | points |
 | `closed` | boolean | no | no | — |
-| `enabled` | boolean | no | no | — |
-| `visible` | boolean | no | no | — |
-| `id` | — | no | no | id |
-| `parent` | — | no | no | parent |
-| `branch` | — | no | no | branch |
 
 <!-- dsl-ref:construction:line/split -->
 ### `line / split`
@@ -359,11 +274,6 @@ interpreted, and where its restrictions matter.
 | --- | --- | --- | --- | --- |
 | `source` | path | yes | no | — |
 | `at` | point | yes | no | — |
-| `enabled` | boolean | no | no | — |
-| `visible` | boolean | no | no | — |
-| `id` | — | no | no | id |
-| `parent` | — | no | no | parent |
-| `branch` | — | no | no | branch |
 
 <!-- dsl-ref:construction:line/mirrorCopy -->
 ### `line / mirrorCopy`
@@ -377,11 +287,6 @@ interpreted, and where its restrictions matter.
 | `axis1` | point | yes | no | — |
 | `axis2` | point | yes | no | — |
 | `baseLines` | path[] | yes | no | — |
-| `enabled` | boolean | no | no | — |
-| `visible` | boolean | no | no | — |
-| `id` | — | no | no | id |
-| `parent` | — | no | no | parent |
-| `branch` | — | no | no | branch |
 
 <!-- dsl-ref:construction:path/from -->
 ### `path / from`
@@ -393,11 +298,6 @@ interpreted, and where its restrictions matter.
 | Spelling | Kind and constraints | Required | Positional | Special |
 | --- | --- | --- | --- | --- |
 | `source` | path | yes | no | — |
-| `enabled` | boolean | no | no | — |
-| `visible` | boolean | no | no | — |
-| `id` | — | no | no | id |
-| `parent` | — | no | no | parent |
-| `branch` | — | no | no | branch |
 
 <!-- dsl-ref:construction:curve/bezier -->
 ### `curve / bezier`
@@ -417,11 +317,6 @@ interpreted, and where its restrictions matter.
 | `endAngle` | number; steps: 0.1, 1, 15, 60, 90 | no | no | — |
 | `endLength` | number | no | no | — |
 | `intermediates` | — | no | no | intermediates |
-| `enabled` | boolean | no | no | — |
-| `visible` | boolean | no | no | — |
-| `id` | — | no | no | id |
-| `parent` | — | no | no | parent |
-| `branch` | — | no | no | branch |
 
 <!-- dsl-ref:construction:arc/arc -->
 ### `arc / arc`
@@ -439,11 +334,6 @@ interpreted, and where its restrictions matter.
 | `start` | number; steps: 0.1, 1, 15, 60, 90 | no | no | — |
 | `end` | number; steps: 0.1, 1, 15, 60, 90 | no | no | — |
 | `direction` | choice(counterclockwise, clockwise) | no | no | — |
-| `enabled` | boolean | no | no | — |
-| `visible` | boolean | no | no | — |
-| `id` | — | no | no | id |
-| `parent` | — | no | no | parent |
-| `branch` | — | no | no | branch |
 
 <!-- dsl-ref:construction:arc/through -->
 ### `arc / through`
@@ -461,11 +351,6 @@ interpreted, and where its restrictions matter.
 | `point3` | point; coordinates allowed | yes | no | — |
 | `start` | number; steps: 0.1, 1, 15, 60, 90 | no | no | — |
 | `end` | number; steps: 0.1, 1, 15, 60, 90 | no | no | — |
-| `enabled` | boolean | no | no | — |
-| `visible` | boolean | no | no | — |
-| `id` | — | no | no | id |
-| `parent` | — | no | no | parent |
-| `branch` | — | no | no | branch |
 
 <!-- dsl-ref:construction:arc/corner -->
 ### `arc / corner`
@@ -480,11 +365,6 @@ interpreted, and where its restrictions matter.
 | `end2` | point | yes | no | — |
 | `radius` | number | no | no | — |
 | `index` | number | no | no | — |
-| `enabled` | boolean | no | no | — |
-| `visible` | boolean | no | no | — |
-| `id` | — | no | no | id |
-| `parent` | — | no | no | parent |
-| `branch` | — | no | no | branch |
 
 <!-- dsl-ref:construction:text/label -->
 ### `text / label`
@@ -500,11 +380,6 @@ interpreted, and where its restrictions matter.
 | `size` | number | no | no | — |
 | `angleDeg` | number | no | no | — |
 | `anchorPosition` | choice(topLeft, bottomLeft, topRight, bottomRight, topCenter, bottomCenter) | no | no | — |
-| `enabled` | boolean | no | no | — |
-| `visible` | boolean | no | no | — |
-| `id` | — | no | no | id |
-| `parent` | — | no | no | parent |
-| `branch` | — | no | no | branch |
 
 <!-- dsl-ref:construction:image/image -->
 ### `image / image`
@@ -524,11 +399,6 @@ interpreted, and where its restrictions matter.
 | `scale` | number; steps: 0.01, 0.1, 1, 10 | no | no | — |
 | `angleDeg` | number; steps: 0.1, 1, 15, 60, 90 | no | no | — |
 | `mirrorX` | boolean | no | no | — |
-| `enabled` | boolean | no | no | — |
-| `visible` | boolean | no | no | — |
-| `id` | — | no | no | id |
-| `parent` | — | no | no | parent |
-| `branch` | — | no | no | branch |
 
 <!-- dsl-ref:construction:transformation/edge -->
 ### `transformation / edge`
@@ -540,7 +410,6 @@ interpreted, and where its restrictions matter.
 | Spelling | Kind and constraints | Required | Positional | Special |
 | --- | --- | --- | --- | --- |
 | `index` | number | no | no | — |
-| `enabled` | — | no | no | — |
 
 <!-- dsl-ref:construction:transformation/extend -->
 ### `transformation / extend`
@@ -552,7 +421,6 @@ interpreted, and where its restrictions matter.
 | Spelling | Kind and constraints | Required | Positional | Special |
 | --- | --- | --- | --- | --- |
 | `to` | point | yes | no | — |
-| `enabled` | — | no | no | — |
 
 <!-- dsl-ref:construction:transformation/move -->
 ### `transformation / move`
@@ -568,7 +436,6 @@ interpreted, and where its restrictions matter.
 | `scale` | number; steps: 0.01, 0.1, 1, 10 | no | no | — |
 | `angleDeg` | number; steps: 0.1, 1, 15, 60, 90 | no | no | — |
 | `mirrorX` | boolean | no | no | — |
-| `enabled` | — | no | no | — |
 
 <!-- dsl-ref:construction:transformation/mirrorMove -->
 ### `transformation / mirrorMove`
@@ -581,7 +448,6 @@ interpreted, and where its restrictions matter.
 | --- | --- | --- | --- | --- |
 | `axis1` | point | yes | no | — |
 | `axis2` | point | yes | no | — |
-| `enabled` | — | no | no | — |
 
 <!-- dsl-ref:construction:transformation/reverse -->
 ### `transformation / reverse`
@@ -592,7 +458,6 @@ interpreted, and where its restrictions matter.
 
 | Spelling | Kind and constraints | Required | Positional | Special |
 | --- | --- | --- | --- | --- |
-| `enabled` | — | no | no | — |
 
 <!-- dsl-ref:generated:end constructions -->
 
@@ -832,19 +697,17 @@ The declaration head owns no drawable. Parts can override its Style and Layer.
 
 `mirrorCopy` declares a live, display-only symmetric preview. The mirror axis
 must be defined by two distinct available points. `mirrorCopy.baseLines`
-accepts individual line-like references and named `path[]` values. In its
-inline list, an ordinary Group reference such as `HalfPattern` or
-`Body::HalfPattern` recursively selects the group's line-like descendants.
-Groups, ordinary paths, and named path arrays can be mixed in authored order.
-A Group is not itself a `path` or `path[]`. The deprecated `@HalfPattern`
-spelling is rejected here; choice literals such as `@clockwise` are unchanged. Separate source geometries remain
+accepts individual line-like references and named `path[]` values. The inline
+list preserves explicit occurrences and order, including repeated paths.
+Neither a geometry set nor a namespace is a path list. Separate source
+geometries remain
 separate, preserving their segment order and orientation, Bezier controls, arc
 radius, and signed sweep. The preview has no referenceable geometry identity
 and is not editable, pickable, or referenceable. The evaluated reflection
 appears in Output Preview, SVG, PDF, and printing when its owner is inside a
-placed Group and the owner's effective output Layer is selected. The owner
+placed geometry set or Module instance and the owner's effective output Layer is selected. The owner
 supplies the output layer. Each source retains its own effective paint unless
-a directly assigned mirror Style overrides a specific property. Source-less
+a direct or applied mirror Style overrides a specific property. Source-less
 paths use the owner's effective Style. Semantically closed, non-intersecting
 paths can fill in the construction Canvas, Output Preview, SVG, and PDF.
 The Canvas Display ribbon can hide fills without changing Source or output.
@@ -950,11 +813,11 @@ line Shifted = offset(sources: [Bottom], distance: 5, side: @right, closed: fals
 line Outline = polyline(points: [A, B, C, D], closed: true)
 line Half = split(source: Bottom, at: Mid)
 transformCopy Copy(startPoint: A, endPoint: D, parts: [bottom: Bottom])
-group HalfPattern {
+namespace HalfPattern {
   line MirrorBottom = segment(start: A, end: B)
   line MirrorSide = segment(start: B, end: C)
 }
-line Mirror = mirrorCopy(axis1: A, axis2: D, baseLines: [HalfPattern])
+line Mirror = mirrorCopy(axis1: A, axis2: D, baseLines: [HalfPattern::MirrorBottom, HalfPattern::MirrorSide])
 ```
 
 ## Text and images
@@ -987,7 +850,7 @@ does not turn image data into geometry.
 
 ## Transformation recipes
 
-Transformations apply ordered operations to drawable owners. `enabled: false`
+Transformations apply ordered operations to drawable owners. Conditional control
 skips only that operation. A value reference such as `L` or `L#start` reads
 the recipe prefix preceding its source use; arguments inside a recipe observe
 the pre-recipe state, including for coupled operations.

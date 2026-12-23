@@ -2,8 +2,8 @@ import { expect, it } from "vitest";
 import { compileDslDocument, parseDslSnapshot, queryDslReferenceSpellingEdits } from "@nuinuicad/nui-language";
 
 const text = (name: string, space = " ") => [
-  "nui 1", "const Margin: number = 5", "group G {", "  line Edge = segment(start:(0,0),end:(12,0))", "}",
-  "layout Sheet {", "  place G(at:(0,0))", "}",
+  "nui 1", "const Margin: number = 5", "namespace G {", "  line Edge = segment(start:(0,0),end:(12,0))", "}",
+  "group Placed=G::*", "layout Sheet {", "  place Placed(at:(0,0))", "}",
   `svg Preview(layout:Sheet,layers:[default],margin:${space}${name}) // keep`
 ].join("\n");
 
@@ -29,8 +29,8 @@ it.each([
   expect(after).toBe(text(newText));
   for (const checked of [compiled, compile(after).compiled]) {
     expect(checked.diagnostics).toEqual([]);
-    expect(checked.document?.svgOutputs[0]).toMatchObject({ id: "d-margin:8", layoutId: "d-margin:5" });
-    expect(checked.numericBindings?.get("8:margin")?.typedExpression)
+    expect(checked.document?.svgOutputs[0]).toMatchObject({ id: "d-margin:9", layoutId: "d-margin:6" });
+    expect(checked.numericBindings?.get("9:margin")?.typedExpression)
       .toMatchObject({ kind: "reference", bindingId: "binding:d-margin:1" });
   }
 });

@@ -108,7 +108,7 @@ describe("queryDslGeometryHoverTarget", () => {
   it("targets a qualified element segment for a choice geometry property", () => {
     const source = [
       "nui 1",
-      "group Outer {",
+      "namespace Outer {",
       "  point Start = coordinate(x: 0, y: 0)",
       "  point End = coordinate(x: 10, y: 0)",
       "  line Base = segment(start: Start, end: End)",
@@ -131,7 +131,7 @@ describe("queryDslGeometryHoverTarget", () => {
     const source = [
       "nui 1",
       "const width: number = 10",
-      "group Front {",
+      "namespace Front {",
       "  point A = coordinate(x: width, y: 0)",
       "}",
       "text Label = label(text: \"A\", anchor: (0, 0))"

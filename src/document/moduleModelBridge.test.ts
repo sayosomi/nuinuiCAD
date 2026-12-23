@@ -135,7 +135,7 @@ describe("Module source owner patch", () => {
   it("#2838 still dispatches changed output data to the normal source patcher", () => {
     const source = [
       "nui 1", "module Sample() {", "}", "instance S = Sample()",
-      "group Whole {", "  point A = coordinate(x: 0, y: 10)", "}",
+      "namespace Whole {", "  point A = coordinate(x: 0, y: 10)", "}",
       "layout L {", "  place Whole(at: (7,8))", "}"
     ].join("\n");
     const current = AutomationDocument.fromSource(source).getState();

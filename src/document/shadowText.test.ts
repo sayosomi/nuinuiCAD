@@ -263,7 +263,7 @@ describe("advanceShadow 構造ケース(group入れ子・if/else・for・無名�
   it("group入れ子内の属性編集は同一IDのまま反映される", () => {
     const source = [
       "nui 1",
-      "group G {",
+      "namespace G {",
       "  point A = coordinate(x: 0, y: 0)",
       "  point B = coordinate(x: 1, y: 1)",
       "}"
@@ -278,7 +278,7 @@ describe("advanceShadow 構造ケース(group入れ子・if/else・for・無名�
     };
     const next = advanceShadow(prev, afterDoc, 1);
     expect(next.compiled.document!.elements.map((e) => e.id)).toEqual(afterDoc.elements.map((e) => e.id));
-    expect(next.text).toContain("group G {");
+    expect(next.text).toContain("namespace G {");
     expect(next.text).toContain("enabled: false");
   });
 
@@ -348,7 +348,7 @@ describe("advanceShadow 構造ケース(group入れ子・if/else・for・無名�
   });
 
   it("非連続な親子順序(parent=フォールバック)を保ったまま編集を反映する", () => {
-    const source = ["nui 1", "group G {", "  point A = coordinate(x: 0, y: 0)", "}", "point C = coordinate(x: 2, y: 2)"].join(
+    const source = ["nui 1", "namespace G {", "  point A = coordinate(x: 0, y: 0)", "}", "point C = coordinate(x: 2, y: 2)"].join(
       "\n"
     );
     const prev = seedShadow(source);

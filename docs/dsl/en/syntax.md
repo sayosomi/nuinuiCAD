@@ -19,8 +19,8 @@ selectors after a name:
 
 | Selector | Meaning | Example |
 | --- | --- | --- |
-| `module::` | Read one ordinary drawable directly in the current defining Module in a compatible typed geometry argument or direct export | `module::head_dart_lower` |
-| `::` | Traverse a lexical namespace such as a Group or an import alias | `Front::Sleeve` |
+| leading `::` | Start at the current defining root (Module or file) | `::head::upper` |
+| `::` | Traverse a lexical namespace such as a namespace or an import alias | `Front::Sleeve` |
 | `.` | Select a public Module export, named generated part, record field or collection member | `Front::Sleeve.hem`, `Copy.side`, `paths.length` |
 | `#` | Read a geometry attribute or derived point | `Line[0]#length`, `Line#start#x` |
 | `?.` / `?#` | Perform an ordinary member or geometry read through an optional receiver | `R?.outline?#length` |
@@ -39,13 +39,10 @@ lexical scope. A line, Style, and Layer may all be named `Outline`. In
 selects the Layer, and an ordinary geometry reference selects the line.
 Only declarations in the same namespace shadow or collide with one another.
 
-At document root, `layer all Outline(visible: false)` is a Canvas setting, not
-a declaration. Its case-sensitive bare key matches actual Layer names, not
-public aliases. The Boolean literal overrides individual Layer visibility and
-public overrides without changing membership or formal output. Removing the
-setting restores the individual behavior. A not-yet-used name is valid, but
-`default` and duplicate keys are not. Settings in an imported file do not
-affect its caller. `layer all` still declares a Layer named `all`.
+Namespace blocks are lexical only. `group Name = Namespace::*` or an
+explicit reference array declares an ordered drawable selection. `apply`
+assigns a Layer or Style to a selection. Canvas visibility is a panel setting;
+the old Source `enabled` and `visible` attributes and `module::` are rejected.
 
 ## Statement spellings
 
@@ -107,6 +104,10 @@ reference rather than a second place to edit parser behavior.
 | `image` | `dsl-ref:statement:image` |
 <!-- dsl-ref:statement:group -->
 | `group` | `dsl-ref:statement:group` |
+<!-- dsl-ref:statement:namespace -->
+| `namespace` | `dsl-ref:statement:namespace` |
+<!-- dsl-ref:statement:apply -->
+| `apply` | `dsl-ref:statement:apply` |
 <!-- dsl-ref:statement:example -->
 | `example` | `dsl-ref:statement:example` |
 <!-- dsl-ref:statement:module -->
@@ -135,8 +136,8 @@ point Name = coordinate(x: 0, y: 0)
 
 Transformation clauses such as `move A (...)` select an existing design object
 with a bare owner/branch selector; their targets are part of the clause header,
-not ordinary call arguments. A `group` has a name and contains
-declarations; `if`, `for`, `module`, and `layout`
+not ordinary call arguments. A `namespace` has a name and contains declarations; a `group` is a named
+selection without a block; `if`, `for`, `module`, and `layout`
 introduce their own block rules. Blocks use braces and preserve authored order.
 Declarations in the same legal lexical scope are resolved declaratively, so a
 reference may name a declaration written later in that scope. Evaluation then

@@ -141,7 +141,7 @@ describe("record definition parser", () => {
       "nui 1",
       "record Settings(width: number)",
       "line L = segment(start: (0, 0), end: (10, 0))",
-      "group G {",
+      "namespace G {",
       "  extract InGroup(source: L, parts: [part: start..end])",
       "}",
       "module M() {",

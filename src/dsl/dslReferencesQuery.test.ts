@@ -48,7 +48,7 @@ describe("queryDslReferences", () => {
       "nui 1", "style Outline {", "  width: 2px,", "}", "layer Outline",
       "line Outline[Outline] in Outline = segment(start: (0, 0), end: (30, 0))",
       "line Copy = segment(start: Outline#start, end: (0, 10))",
-      "group Detail {", "  layer Outline", "}",
+      "namespace Detail {", "  layer Outline", "}",
       "layout L {", "}", "svg Preview(layout: L, layers: [Detail::Outline, ::Outline])"
     ];
     const source = lines.join("\n");
@@ -310,7 +310,7 @@ describe("queryDslReferences", () => {
   it("resolves ordinary containers, parent references, and geometry properties", () => {
     const parentSource = [
       "nui 1",
-      "group Outer {",
+      "namespace Outer {",
       "}",
       "group Inner (parent: Outer) {",
       "}"
@@ -335,7 +335,7 @@ describe("queryDslReferences", () => {
   it("keeps qualified root typed geometry-property references at path-segment identity", () => {
     const source = [
       "nui 1",
-      "group Outer {",
+      "namespace Outer {",
       "  point A = coordinate(x: 0, y: 0)",
       "}",
       "const first: number = Outer::A#x",
@@ -364,7 +364,7 @@ describe("queryDslReferences", () => {
   it("indexes choice geometry properties across typed expression consumers", () => {
     const source = [
       "nui 1",
-      "group Outer {",
+      "namespace Outer {",
       "  arc A = arc(center: (0, 0), radius: 40, start: 15, end: 155, direction: @clockwise)",
       "}",
       "const direction: choice(counterclockwise, clockwise) = Outer::A#direction",
@@ -461,7 +461,7 @@ describe("queryDslReferences", () => {
       "nui 1",
       "const value: number = 1",
       "const rootUse: number = value",
-      "group Inner {",
+      "namespace Inner {",
       "  const value: number = 2",
       "  const innerUse: number = value",
       "}"
@@ -746,8 +746,8 @@ describe("queryDslReferences", () => {
 
     const ambiguous = [
       "nui 1",
-      "group One {}",
-      "group One {}",
+      "namespace One {}",
+      "namespace One {}",
       "point Use = offset(from: One, dx: 1, dy: 0)"
     ].join("\n");
     expect(queryAt(ambiguous, "from: One")).toBeNull();
@@ -812,8 +812,8 @@ describe("queryDslReferences", () => {
     const source = [
       "nui 1",
       "layer OutputLayer",
-      "group Outer {",
-      "  group Inner {",
+      "namespace Outer {",
+      "  namespace Inner {",
       "    point Origin = coordinate(x: 0, y: 0)",
       "  }",
       "}",
@@ -864,7 +864,7 @@ it("#2257 keeps the authored output slot, backing Layer, Group and receiver as s
     "nui 1", "module Piece() {", "  layer Seam",
     "  line Edge in Seam = segment(start: (0, 0), end: (20, 0))",
     "  export { layer publicSeam: layer Seam }", "}",
-    "group Placed {", "  instance A = Piece()", "  instance B = Piece()", "}",
+    "namespace Placed {", "  instance A = Piece()", "  instance B = Piece()", "}",
     "layout L {", "  place Placed(at: (0, 0))", "}",
     "print P(layout: L, layers: [Placed::A.publicSeam], paper: a4, overlap: 0)",
     "svg S(layout: L, layers: [Placed::B.publicSeam], margin: 0)",
@@ -910,7 +910,7 @@ it("#2310 binds visibility references to the exact boolean rather than the Layer
     "nui 1",
     "const Gate: boolean = false",
     "layer Gate(visible: Gate)",
-    "group G {",
+    "namespace G {",
     "  const Gate: boolean = true",
     "  layer Mark(visible: Gate)",
     "  layer Outer(visible: ::Gate)",

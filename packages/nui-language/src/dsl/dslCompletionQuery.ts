@@ -48,7 +48,7 @@ import {
   resolveSourcePublicStyleColorConst,
   resolveSourceStylePaletteReceiver,
   resolveSourceLexicalDeclaration,
-  sourceNamespaceScopeIdForDeclaration, lexicalReferencePathToDeclaration, sourceNamedScopePath
+  sourceNamespaceScopeIdForDeclaration, lexicalReferencePathToDeclaration, sourceNamedScopePath, sourceAbsoluteRootScope
 } from "./sourceLexicalNamespaceIndex";
 import {
   moduleCompletionCandidates,
@@ -1835,7 +1835,7 @@ const queryCandidates = (
       layerScope = child;
     }
     if (compiled.diagnostics.some(diagnostic => diagnostic.severity === "error" &&
-      ["missing-block", "module-definition-missing-block", "unmatched-block-end"].includes(diagnostic.code ?? ""))) return [];
+      ["missing-block", "module-definition-missing-block", "invalid-namespace-header", "unmatched-block-end"].includes(diagnostic.code ?? ""))) return [];
     return sourceLayerDeclarationsInScope(namespace, layerScope).filter(declaration => declaration.scopeId === layerScope &&
       declaration.name.startsWith(context.prefix)).map(declaration => ({
         kind: "layer" as const, label: declaration.name, identity: declaration.statementId,
@@ -1850,7 +1850,7 @@ const queryCandidates = (
     // Missing/stray body delimiters make the intended lexical site uncertain.
     // Keep only the scope-independent builtin until the structure is repaired.
     const scopeIsUncertain = compiled.diagnostics.some(diagnostic => diagnostic.severity === "error" &&
-      ["missing-block", "module-definition-missing-block", "unmatched-block-end"].includes(diagnostic.code ?? ""));
+      ["missing-block", "module-definition-missing-block", "invalid-namespace-header", "unmatched-block-end"].includes(diagnostic.code ?? ""));
     const declarations = scopeIsUncertain ? [] : sourceLayerDeclarationsInScope(namespace, scopeId);
     return [
       { kind: "layer" as const, label: "default", identity: DEFAULT_SOURCE_LAYER_ID, sourceText: "default" },
@@ -2423,10 +2423,6 @@ export const queryDslCompletion = ({ source, position, semantic, recovery: reque
   if (source.normalizedSource.includes("\r") || position < 0 || position > source.normalizedSource.length) return null;
   const exactLocalContext = semanticIsExact(source, semantic) ? semantic?.compiled
     : recoveryIsExact(source, requestedRecovery) ? requestedRecovery?.liveCompiled : undefined;
-  // Never fall back to public gate suggestions for stale transition input.
-  if ((semantic?.compiled?.namespaceTransition || requestedRecovery?.liveCompiled.namespaceTransition) &&
-      (!exactLocalContext?.namespaceTransition || exactLocalContext.spans.sourceMap.source !== source.normalizedSource ||
-       exactLocalContext.spans.sourceMap.sourceRevision !== source.sourceRevision)) return null;
   const stagedAuthoredReferenceRoles = requestedAuthoredRoles ?? exactLocalContext?.stagedRootScalarReferenceRoles ??
     (exactLocalContext?.moduleSemanticAnalysis ?? exactLocalContext?.sourceSemanticAnalysis)?.stagedRootScalarReferenceRoles;
   const local = queryDslLocalArgumentCompletion(source, position, exactLocalContext, stagedAuthoredReferenceRoles);
@@ -2436,7 +2432,7 @@ export const queryDslCompletion = ({ source, position, semantic, recovery: reque
     replacementRange: local.range,
     candidates: local.names.map(label => ({ kind: "literal", label, detail: "number · earlier argument in this call" }))
   };
-  const namespaceTransition = exactLocalContext?.namespaceTransition;
+  const namespaceTransition = true;
   let modifierContext = dslModifierCompletionContextAt(source.normalizedSource, position, semantic?.compiled);
   if (namespaceTransition && modifierContext?.kind === "modifierProperty") {
     modifierContext = { ...modifierContext, options: modifierContext.options.filter(key => key !== "visible") };
@@ -2574,6 +2570,52 @@ export const queryDslCompletion = ({ source, position, semantic, recovery: reque
   );
 
   const logicalRange = replacementRangeInLogicalText(input.lineText, context);
+  // A leading definition-root token is a real part of the reference, not a
+  // disposable prefix. Project existing typed candidates through the same
+  // exact lexical declaration/root lookup used by compilation.
+  if(compiled&&exact&&compiled.sourceLexicalNamespace&&
+      input.lineText.slice(logicalRange.from,logicalRange.to).startsWith("::")&&
+      context.kind!=="moduleQualifiedMember"){
+    const namespace=compiled.sourceLexicalNamespace;
+    const root=sourceAbsoluteRootScope(namespace,statementIndex);
+    const owner=root?namespace.scopeIndex.scopes.get(root):undefined;
+    const ownerStatement=owner?.openingStatementIndex===null||owner?.openingStatementIndex===undefined?undefined:compiled.statements[owner.openingStatementIndex];
+    const rooted:DslCompletionCandidate[]=[];
+    for(const candidate of candidates){
+      if(!root||!candidate.identity)continue;
+      const sourceText=candidate.sourceText??candidate.label;
+      const parsed=parseDslSourceReferenceAt(sourceText,0,sourceText.length,{rolePostfix:true});
+      if(parsed.kind!=="valid"||parsed.end!==sourceText.length)continue;
+      const ref=parsed.reference;
+      const suffix=sourceText.slice(ref.pathRange.end);
+      const declaration=namespace.allDeclarations.find(row=>[row.statementId,`statement:${row.statementId}`,`binding:${row.statementId}`].includes(candidate.identity!));
+      if(declaration){
+        const path=sourceNamedScopePath(compiled.statements,namespace,declaration.scopeId,root,false);
+        if(!path)continue;
+        const absolute={absolute:true,segments:[...path,declaration.name]};
+        const lookup=resolveSourceLexicalPath(namespace,statementIndex,absolute,
+          candidate.kind==="layer"?{terminalNamespace:"layer"}:candidate.kind==="style"?{terminalNamespace:"style"}:{});
+        if(lookup.kind!=="resolved"||lookup.declaration.statementId!==declaration.statementId)continue;
+        const text=formatDslReferencePath(absolute)+suffix;
+        rooted.push({...candidate,label:text,sourceText:text});
+      } else if(ownerStatement?.kind==="moduleDefinition"&&owner?.kind==="module"&&
+          ref.path.segments.length===1&&candidate.identity===`module-parameter:${ref.path.segments[0]}`){
+        const name=ref.path.segments[0]!;
+        const ids=compiled.statementMap?.statementIdByStatementIndex;
+        if(!ids)continue;
+        const absolute={absolute:true,segments:[name]};
+        const proof=resolveModuleLexicalPath({sourceNamespace:namespace,stableStatementIdByIndex:ids,
+          parameterOverlays:[{bodyScopeId:owner.id,value:ownerStatement,parameters:ownerStatement.parameters.map((value,index)=>({name:value.name,index,value}))}]},
+          statementIndex,absolute);
+        if(proof.kind!=="parameter")continue;
+        const text=formatDslReferencePath(absolute)+suffix;
+        rooted.push({...candidate,label:text,sourceText:text});
+      }
+    }
+    candidates=rooted;
+    const selector=parseDslSourceReferenceAt(input.lineText,logicalRange.from,input.lineText.length,{rolePostfix:true,allowIncompleteProperty:true});
+    if(selector.kind==="valid")logicalRange.to=Math.max(logicalRange.to,selector.reference.pathRange.end);
+  }
   if (stagedAuthoredReferenceRoles && (context.kind === "transformationTarget" ||
       (context.kind === "moduleQualifiedMember" && context.targetSyntax))) {
     const selector = parseDslSourceReferenceAt(input.lineText, logicalRange.from, input.lineText.length,

@@ -2,7 +2,7 @@ import { expect, it } from "vitest";
 import { compileDslDocument, parseDslSnapshot, queryDslReferenceSpellingEdits } from "@nuinuicad/nui-language";
 
 const fixture = (path: string, suffix: string) => [
-  "nui 1", "for i in range(min:0,max:2,step:1) {", "  group Band {",
+  "nui 1", "for i in range(min:0,max:2,step:1) {", "  namespace Band {",
   "    line Mark = segment(start:(0,i),end:(7,i))", `    reverse ${path}${suffix}() // keep`, "  }", "}"
 ].join("\n");
 const compile = (normalizedSource: string) => {
@@ -76,7 +76,7 @@ it.each([0, 1] as const)("preserves both ordered generated edge targets when cha
   const names = ["First", "Second"];
   const name = names[ordinal]!;
   const text = (path: string) => [
-    "nui 1", "for i in range(min:0,max:2,step:1) {", "  group Band {",
+    "nui 1", "for i in range(min:0,max:2,step:1) {", "  namespace Band {",
     "    line First = segment(start:(0,i),end:(7,i))", "    line Second = segment(start:(3,i-10),end:(3,i+10))",
     `    edge [${ordinal === 0 ? path : "First"}[1]#end, ${ordinal === 1 ? path : "Second"}[1]#start](index:0) // keep`,
     "  }", "}"
@@ -106,7 +106,7 @@ it.each([0, 1] as const)("preserves both ordered generated edge targets when cha
 
 it.each([false, true])("retains the source-owned reverse target inside a closed Module, instantiated=%s", instantiated => {
   const text = (path: string) => [
-    "nui 1", "line Edge = segment(start:(0,0),end:(90,0))", "module Piece() {", "  group Band {",
+    "nui 1", "line Edge = segment(start:(0,0),end:(90,0))", "module Piece() {", "  namespace Band {",
     "    line Edge = segment(start:(0,0),end:(7,0))", `    reverse ${path}() // keep`, "  }", "}",
     ...(instantiated ? ["instance P = Piece()"] : [])
   ].join("\n");
@@ -137,7 +137,7 @@ it.each([
   ["extend", "#start", "to:(-4,0)"]
 ] as const)("retains Module recipe %s and its endpoint or role", (operation, endpoint, args) => {
   const text = (path: string) => [
-    "nui 1", "module Piece() {", "  group Band {",
+    "nui 1", "module Piece() {", "  namespace Band {",
     "    line Edge = segment(start:(0,0),end:(7,0))",
     `    ${operation} ${path}${endpoint}(${args}) // keep`, "  }", "}"
   ].join("\n");
@@ -167,7 +167,7 @@ it.each([
 it.each([0, 1] as const)("preserves both ordered closed Module edge targets when editing member %s", ordinal => {
   const name = ordinal === 0 ? "First" : "Second";
   const text = (path: string) => [
-    "nui 1", "module Piece() {", "  group Band {",
+    "nui 1", "module Piece() {", "  namespace Band {",
     "    line First = segment(start:(0,0),end:(7,0))", "    line Second = segment(start:(3,-10),end:(3,10))",
     `    edge [${ordinal === 0 ? path : "First"}#end, ${ordinal === 1 ? path : "Second"}#start](index:0) // keep`,
     "  }", "}"
@@ -206,7 +206,7 @@ it.each([
   (operation, args, ordinal) => {
     const name = ordinal === 0 ? "First" : "Second";
     const text = (path: string) => [
-      "nui 1", "module Piece() {", "  group Band {",
+      "nui 1", "module Piece() {", "  namespace Band {",
       "    line First = segment(start:(0,0),end:(7,0))", "    line Second = segment(start:(3,-10),end:(3,10))",
       `    ${operation} [${ordinal === 0 ? path : "First"}, ${ordinal === 1 ? path : "Second"}](${args}) // keep`,
       "  }", "}"
@@ -248,7 +248,7 @@ it.each([
 ] as const)("keeps the generated %s role (%s%s, args %s, member %s)", (op, selector, suffix, args, ordinal) => {
   const name = ordinal === 1 ? "Second" : "First";
   const fixture = (path: string) => [
-    "nui 1", "for i in range(min:0,max:2,step:1) {", "  group Band {",
+    "nui 1", "for i in range(min:0,max:2,step:1) {", "  namespace Band {",
     "    line First = segment(start:(0,i),end:(7,i))", "    line Second = segment(start:(2,i),end:(9,i))",
     `    ${op} ${ordinal === null ? path + selector + suffix :
       `[${ordinal === 0 ? path : "First"}${selector}, ${ordinal === 1 ? path : "Second"}${selector}]`}(${args}) // keep`,

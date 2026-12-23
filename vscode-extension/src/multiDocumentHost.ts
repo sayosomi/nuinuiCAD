@@ -5,7 +5,7 @@ import { measurementExecutionReceiptFor, measurementReplacementProposals, measur
 import { referencePickCandidates } from "../../src/model/referencePickCandidates";
 import type { PublicAliasDiscoveryRejection } from "./renameLocalization";
 import { isDeepStrictEqual } from "node:util";
-import { isUnassignedScalarGeometryName, resolveSourceLexicalPath, parseDslAuthoredTransformationTarget, parseDslSourceReference, occupiedModuleStagePointSlotForTarget } from "@nuinuicad/nui-language";
+import { isStaticNamedAuthoredScope,isUnassignedScalarGeometryName, resolveSourceLexicalPath, parseDslAuthoredTransformationTarget, parseDslSourceReference, occupiedModuleStagePointSlotForTarget } from "@nuinuicad/nui-language";
 import { completedCoordinateMeasurement, completedExampleCoordinateReceiver, hasInvalidClosedExamplePickArgument, ordinaryScopedPickOwnerForReference, ordinaryScopedPickSlotFor, rootStageSlotForPick, referencePickDraftExampleOccurrenceMatches } from "../../src/vscode/referencePickDraftExecution";
 import { canvasExampleTailCopyLeaf, canvasLocalExampleTailPublicLineCopyLeaf, canvasModuleDefinitionReferenceCopyLeaf } from "../../src/vscode/canvasReferenceCopy";
 import {
@@ -2707,7 +2707,7 @@ export class VscodeMultiDocumentHost implements vscode.Disposable {
     if (authoredExampleId) {
       const finalIndex = execution.statementMap.statementIndexByStatementId?.get(target.sourceAnchor.statementId);
       let enclosing = finalIndex === undefined ? undefined : execution.statements[finalIndex]?.enclosing;
-      while (enclosing && execution.statements[enclosing.statementIndex]?.kind === "group") {
+      while (enclosing && isStaticNamedAuthoredScope(execution.statements[enclosing.statementIndex])) {
         enclosing = execution.statements[enclosing.statementIndex]?.enclosing;
       }
       if (!enclosing || execution.statements[enclosing.statementIndex]?.kind !== "example" ||
@@ -2856,7 +2856,7 @@ export class VscodeMultiDocumentHost implements vscode.Disposable {
       const completedGroupId = completedGroupIndex === undefined ? undefined
         : execution.statementMap.statementIdByStatementIndex?.get(completedGroupIndex);
       let exampleAncestor = authored?.enclosing;
-      while (exampleAncestor && execution.statements[exampleAncestor.statementIndex]?.kind === "group") {
+      while (exampleAncestor && isStaticNamedAuthoredScope(execution.statements[exampleAncestor.statementIndex])) {
         exampleAncestor = execution.statements[exampleAncestor.statementIndex]?.enclosing;
       }
       const exampleIndex = exampleAncestor?.statementIndex;

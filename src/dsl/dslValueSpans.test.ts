@@ -102,7 +102,7 @@ describe("dslLineValueSpans", () => {
     expect(dslLineValueSpans("")).toEqual([]);
     expect(dslLineValueSpans("   // just a comment")).toEqual([]);
     expect(dslLineValueSpans("}")).toEqual([]);
-    expect(dslLineValueSpans("group G {")).toEqual([]);
+    expect(dslLineValueSpans("namespace G {")).toEqual([]);
   });
 
   it("returns no spans for a line whose parse produced an error diagnostic", () => {

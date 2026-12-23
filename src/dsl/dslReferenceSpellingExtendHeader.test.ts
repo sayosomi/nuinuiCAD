@@ -2,7 +2,7 @@ import { expect, it } from "vitest";
 import { compileDslDocument, parseDslSnapshot, queryDslReferenceSpellingEdits } from "@nuinuicad/nui-language";
 
 const text = (spelling: string, endpoint: "start" | "end") => [
-  "nui 1", "line Edge = segment(start:(0,0),end:(12,0))", "group Band {",
+  "nui 1", "line Edge = segment(start:(0,0),end:(12,0))", "namespace Band {",
   "  line Edge = segment(start:(0,0),end:(12,0))",
   `  extend ${spelling}#${endpoint}(to:(${endpoint === "end" ? 22 : -10},0)) // keep`, "}"
 ].join("\n");

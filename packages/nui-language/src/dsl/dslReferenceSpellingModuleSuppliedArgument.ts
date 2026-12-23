@@ -60,7 +60,7 @@ export const localModuleSuppliedArgumentSpellingSiteAt = (
   const useScope = namespace.scopeIndex.scopeOfStatement.get(useIndex);
   const rootSupplied = useScope === namespace.scopeIndex.rootScopeId;
   const scopeKind = useScope ? namespace.scopeIndex.scopes.get(useScope)?.kind : undefined;
-  const statementScope = scopeKind === "group" || scopeKind === "then" || scopeKind === "else" ||
+  const statementScope = scopeKind === "namespace" || scopeKind === "then" || scopeKind === "else" ||
     scopeKind === "forGroup" || scopeKind === "example";
   if (!useScope || (!runtime && !rootSupplied && !statementScope)) return null;
   const selected = selectDslCaretTarget(use.arguments.flatMap((arg, argumentIndex) => {

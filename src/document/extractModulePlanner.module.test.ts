@@ -257,7 +257,7 @@ describe("planExtractModule checkpoint 8 Module structures", () => {
 
   it.each([
     ["group", [
-      "group G {",
+      "namespace G {",
       "  instance Inside = M()",
       "}"
     ]],
@@ -319,7 +319,7 @@ describe("planExtractModule checkpoint 8 Module structures", () => {
   it("rejects generated names colliding with moved Module declarations", () => {
     const source = [
       "nui 1",
-      "group G {",
+      "namespace G {",
       "  module Inner() {",
       "  }",
       "  instance Child = Inner()",

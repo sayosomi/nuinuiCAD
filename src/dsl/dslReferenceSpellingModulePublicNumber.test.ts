@@ -30,7 +30,7 @@ it.each([
 ] as const)("retains the renamed public sourceName receiver %s (%s to %s, grouped %s)", (name, direction, replacement, grouped) => {
   const fixture = (receiver: string) => [
     "nui 1", "module Piece() {", "  const RealWidth: number = 7", "  export { Width: RealWidth }", "}",
-    ...(grouped ? ["group G {", "  instance Cut = Piece()", "}"] : ["instance Cut = Piece()"]),
+    ...(grouped ? ["namespace G {", "  instance Cut = Piece()", "}"] : ["instance Cut = Piece()"]),
     `const Read: string? = sourceName(${receiver}.Width) // keep`
   ].join("\n");
   const compile = (normalizedSource: string) => {

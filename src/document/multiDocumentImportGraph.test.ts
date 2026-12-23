@@ -962,7 +962,7 @@ describe("#2351 scoped aliases and deliberate traversal boundaries", () => {
     ["scope|./formal.nui", rootLib], ["scope|./demo.nui", demoLib]
   ]);
   const rootImport = 'import "./formal.nui" as alias';
-  const example = ['example {', '  group G {', '    instance Demo = alias::Shared()', "  }", '  import "./demo.nui" as alias', "}"];
+  const example = ['example {', '  namespace G {', '    instance Demo = alias::Shared()', "  }", '  import "./demo.nui" as alias', "}"];
   const build = async (source: string, purpose: "authoring" | "formal-output" = "authoring",
     values: ReadonlyMap<string, DependencySavedSourceSnapshot> = table) => {
     const root = rootSource("scope", source, 6);

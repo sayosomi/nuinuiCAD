@@ -396,13 +396,13 @@ describe("queryDslCanvasRevealSourceTarget", () => {
 it("projects exact named geometry operands and both drawable export sides within authored groups", () => {
   const source = [
     "nui 1",
-    "group Root {",
+    "namespace Root {",
     "  line RootHorizontal = segment(start: (0, 0), end: (60, 0))",
     "  line RootVertical = segment(start: (30, -10), end: (30, 10))",
     "  point RootCross = intersection(line1: RootHorizontal, line2: RootVertical)",
     "}",
     "module Panel() {",
-    "  group Outline {",
+    "  namespace Outline {",
     "    line Horizontal = segment(start: (0, 0), end: (60, 0))",
     "    line Vertical = segment(start: (30, -10), end: (30, 10))",
     "    point Cross = intersection(line1: Horizontal, line2: Vertical)",

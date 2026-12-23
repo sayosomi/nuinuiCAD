@@ -15,8 +15,8 @@ it.each([
   ["Example", ["point top = coordinate(x: 4, y: 0)", "example {", "point P = offset(from: module::top, dx: 1, dy: 2)", "}"]],
   ["root/caller fallback", ["point top = coordinate(x: 4, y: 0)", "module Face() {", "point P = offset(from: module::top, dx: 1, dy: 2)", "}", "instance Read = Face()"]],
   ["parameter is not a drawing point", ["module Face(top: point) {", "point P = offset(from: module::top, dx: 1, dy: 2)", "}", "instance Read = Face(top: (0,0))"]],
-  ["Group namespace", ["module Face() {", "group Group {", "point top = coordinate(x: 4, y: 0)", "}", "point P = offset(from: module::Group::top, dx: 1, dy: 2)", "}"]],
-  ["Group fallback", ["module Face() {", "group G {", "point top = coordinate(x: 4, y: 0)", "point P = offset(from: module::top, dx: 1, dy: 2)", "}", "}"]],
+  ["Group namespace", ["module Face() {", "namespace Group {", "point top = coordinate(x: 4, y: 0)", "}", "point P = offset(from: module::Group::top, dx: 1, dy: 2)", "}"]],
+  ["Group fallback", ["module Face() {", "namespace G {", "point top = coordinate(x: 4, y: 0)", "point P = offset(from: module::top, dx: 1, dy: 2)", "}", "}"]],
   ["line target", ["module Face() {", "line top = segment(start: (0,0), end: (4,0))", "point P = offset(from: module::top, dx: 1, dy: 2)", "}"]],
   ["line slot", ["module Face() {", "point top = coordinate(x: 4, y: 0)", "point P = along(line: module::top, distance: 1)", "}"]],
   ["member", ["module Face() {", "point top = coordinate(x: 4, y: 0)", "point P = offset(from: module::top.start, dx: 1, dy: 2)", "}"]],
@@ -33,7 +33,7 @@ it.each([
 });
 
 it.each([
-  ["group", ["group module {", "}"]],
+  ["group", ["namespace module {", "}"]],
   ["geometry", ["point module = coordinate(x: 0, y: 1)"]],
   ["binding", ["const module: number = 2"]],
   ["definition", ["module module() {", "}"]],
@@ -67,14 +67,14 @@ it.each([
 it("does not rebind an old legal module:: path when its legacy Group is reserved", () => {
   const source = [
     "nui 1", "module Face() {", "  point top = coordinate(x: 4, y: 0)",
-    "  group module {", "    point top = coordinate(x: 40, y: 0)", "  }",
+    "  namespace module {", "    point top = coordinate(x: 40, y: 0)", "  }",
     "  point 見返し = offset(from: module::top, dx: 1, dy: 2)", "}",
     "instance Draw = Face()"
   ].join("\n");
   for (const sourcePurpose of ["authoring", "formal-output"] as const) {
     const result = compileDslDocument(source, { sourceRevision: 8, stagedRootScalarReferenceRoles: true, sourcePurpose });
     const error = result.diagnostics.find(item => item.code === "reserved-module-identifier");
-    const start = source.indexOf("group module") + "group ".length;
+    const start = source.indexOf("namespace module") + "namespace ".length;
     expect(error).toMatchObject({
       severity: "error", physicalSpan: { segments: [{ from: start, to: start + "module".length }] }
     });
@@ -86,7 +86,7 @@ it("preserves exact case/Unicode names, string values, comments, and the Module 
   const result = compile(
     "point module物 = coordinate(x: 0, y: 1)", "point Module = coordinate(x: 0, y: 1) // module",
     "module Face() {", "point top = coordinate(x: 0, y: 1)",
-    'text Tag = label(anchor: module::top, text: "module", size: 2)', "}"
+    'text Tag = label(anchor: ::top, text: "module", size: 2)', "}"
   );
   expect(result.diagnostics).toEqual([]);
   expect(result.document).toBeDefined();
@@ -95,26 +95,26 @@ it("preserves exact case/Unicode names, string values, comments, and the Module 
 it("preserves the explicit root in argument and export formatting", () => {
   const source = [
     "nui 1", "module Face() {", "point top = coordinate(x: 0, y: 0)",
-    "point P = offset(from: module::top, dx: 2, dy: 3)", "export { top: module::top }", "}"
+    "point P = offset(from: ::top, dx: 2, dy: 3)", "export { top: ::top }", "}"
   ].join("\n");
   const edits = queryDslFormatting({ normalizedSource: source, options: { tabSize: 2, insertSpaces: true } });
   expect(edits.length).toBeGreaterThan(0);
   const formatted = [...edits].sort((a, b) => b.range.from - a.range.from)
     .reduce((text, { range, newText }) => text.slice(0, range.from) + newText + text.slice(range.to), source);
-  expect(formatted.match(/module::top/g)).toHaveLength(2);
+  expect(formatted.match(/::top/g)).toHaveLength(2);
   expect(compileDslDocument(formatted).diagnostics).toEqual([]);
 });
 
-it("does not offer file or Group points as module:: candidates", () => {
+it("does not offer file or Group points as definition-root candidates", () => {
   const source = [
     "nui 1", "point FilePoint = coordinate(x: 0, y: 0)", "module Face() {",
-    "point top = coordinate(x: 5, y: 0)", "group Near {",
+    "point top = coordinate(x: 5, y: 0)", "namespace Near {",
     "point GroupPoint = coordinate(x: 10, y: 0)",
-    "point P = offset(from: module::top, dx: 1, dy: 2)", "}", "}"
+    "point P = offset(from: ::top, dx: 1, dy: 2)", "}", "}"
   ].join("\n");
   const compiled = compileDslDocument(source, { sourceRevision: 8, stagedRootScalarReferenceRoles: true });
   expect(compiled.diagnostics).toEqual([]);
-  const position = source.indexOf("module::") + "module::".length;
+  const position = source.indexOf("::top") + "::".length;
   const completion = queryDslCompletion({
     source: { normalizedSource: source, sourceRevision: 8 }, position,
     semantic: { sourceRevision: 8, compiled }

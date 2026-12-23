@@ -146,7 +146,7 @@ describe("planExtractModule checkpoint 5 root if", () => {
       "nui 1",
       "record Config(amount: number)",
       "const config: Config = Config(amount: 1)",
-      "group Outer {",
+      "namespace Outer {",
       "  if (true) {",
       "    const nested: number = 1",
       "  }",

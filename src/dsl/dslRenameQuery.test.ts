@@ -48,7 +48,7 @@ it("#2040 renames only the chosen declaration and the exact qualified segment", 
     "nui 1", "style Outline {", "  width: 2px,", "}", "layer Outline",
     "line Outline[Outline] in Outline = segment(start: (0, 0), end: (30, 0))",
     "line Copy = segment(start: Outline#start, end: (0, 10))",
-    "group Detail {", "  layer Outline", "}",
+    "namespace Detail {", "  layer Outline", "}",
     "layout L {", "}", "svg Preview(layout: L, layers: [Detail::Outline, ::Outline])"
   ];
   const source = lines.join("\n");
@@ -56,7 +56,7 @@ it("#2040 renames only the chosen declaration and the exact qualified segment", 
     ["style Outline", 6, "Ink", [[1, "style Ink {"], [5, lines[5].replace("[Outline]", "[Ink]")]]],
     ["in Outline", 3, "Seam", [[4, "layer Seam"], [5, lines[5].replace("in Outline", "in Seam")], [12, lines[12].replace(", ::Outline", ", ::Seam")]]],
     ["start: Outline#start", 7, "Edge", [[5, lines[5].replace("line Outline", "line Edge")], [6, lines[6].replace("Outline#start", "Edge#start")]]],
-    ["Detail::Outline", 0, "Details", [[7, "group Details {"], [12, lines[12].replace("Detail::Outline", "Details::Outline")]]],
+    ["Detail::Outline", 0, "Details", [[7, "namespace Details {"], [12, lines[12].replace("Detail::Outline", "Details::Outline")]]],
     ["Detail::Outline", 8, "LocalLayer", [[8, "  layer LocalLayer"], [12, lines[12].replace("Detail::Outline", "Detail::LocalLayer")]]]
   ] as const;
   for (const [token, within, replacement, replacements] of cases) {
@@ -74,7 +74,7 @@ it("#2165 edits only the selected Layer declaration and its const and drawable r
     "nui 1", "layer Ink", "point Origin = coordinate(x: 3, y: 4)",
     "const Anchor: point in Ink = Origin",
     "line Edge in Ink = segment(start: (0, 0), end: Anchor)",
-    "group Side {", "  layer Ink", "  const Pin: point in Ink = coordinate(x: 1, y: 2)", "}"
+    "namespace Side {", "  layer Ink", "  const Pin: point in Ink = coordinate(x: 1, y: 2)", "}"
   ].join("\n");
   const atClause = source.indexOf("in Ink") + 4;
   const result = planDslRenameEditsResult(snapshot(source), atClause, "Seam");
@@ -111,14 +111,14 @@ const qualifiedTypedRenameCases: readonly TypedRenameCase[] = [
     label: "A group-qualified reference",
     source: [
       "nui 1",
-      "group Front {",
+      "namespace Front {",
       "  const dart_close_angle: number = 15",
       "}",
       "const outside_angle: number = Front::dart_close_angle + 30"
     ].join("\n"),
     expectedSource: [
       "nui 1",
-      "group Front {",
+      "namespace Front {",
       "  const chest_dart_angle: number = 15",
       "}",
       "const outside_angle: number = Front::chest_dart_angle + 30"
@@ -133,14 +133,14 @@ const qualifiedTypedRenameCases: readonly TypedRenameCase[] = [
     source: [
       "nui 1",
       "const dart_close_angle: number = 15",
-      "group Inside {",
+      "namespace Inside {",
       "  const outside_angle: number = ::dart_close_angle + 30",
       "}"
     ].join("\n"),
     expectedSource: [
       "nui 1",
       "const chest_dart_angle: number = 15",
-      "group Inside {",
+      "namespace Inside {",
       "  const outside_angle: number = ::chest_dart_angle + 30",
       "}"
     ].join("\n"),
@@ -154,7 +154,7 @@ const qualifiedTypedRenameCases: readonly TypedRenameCase[] = [
     source: [
       "nui 1",
       "const dart_close_angle: number = 15",
-      "group Inside {",
+      "namespace Inside {",
       "  const chest_dart_angle: number = 99",
       "  const outside_angle: number = ::dart_close_angle + 30",
       "}"
@@ -162,7 +162,7 @@ const qualifiedTypedRenameCases: readonly TypedRenameCase[] = [
     expectedSource: [
       "nui 1",
       "const chest_dart_angle: number = 15",
-      "group Inside {",
+      "namespace Inside {",
       "  const chest_dart_angle: number = 99",
       "  const outside_angle: number = ::chest_dart_angle + 30",
       "}"
@@ -177,7 +177,7 @@ const qualifiedTypedRenameCases: readonly TypedRenameCase[] = [
     source: [
       "nui 1",
       "const dart_close_angle: number = 15",
-      "group Inside {",
+      "namespace Inside {",
       "  const chest_dart_angle: number = 99",
       "  const outside_angle: number = ::dart_close_angle + 30",
       "}"
@@ -185,7 +185,7 @@ const qualifiedTypedRenameCases: readonly TypedRenameCase[] = [
     expectedSource: [
       "nui 1",
       "const test: number = 15",
-      "group Inside {",
+      "namespace Inside {",
       "  const chest_dart_angle: number = 99",
       "  const outside_angle: number = ::test + 30",
       "}"
@@ -624,7 +624,7 @@ describe("host-neutral DSL rename query", () => {
 
     const captureSource = [
       importedExtractRenameSource,
-      "group Inner {",
+      "namespace Inner {",
       "  line Local = segment(start: (0, 0), end: (20, 0))",
       "  extract Renamed(source: Local, parts: [part: start..end])",
       "  reverse E::part()",
@@ -773,7 +773,7 @@ describe("host-neutral DSL rename query", () => {
       importedElementRenameSource,
       "// A in a comment",
       'const label: string = "A"',
-      "group Other {",
+      "namespace Other {",
       "  point A = coordinate(x: 100, y: 20)",
       "}"
     ].join("\n");
@@ -1194,7 +1194,7 @@ describe("host-neutral DSL rename query", () => {
     const source = [
       "nui 1",
       "const outer: number = 1",
-      "group G {",
+      "namespace G {",
       "  const inner: number = 2",
       "  const use: number = outer",
       "}"
@@ -1269,8 +1269,8 @@ describe("host-neutral DSL rename query", () => {
   it("renames nested qualified and unqualified uses of one binding while preserving unrelated text", () => {
     const source = [
       "nui 1",
-      "group Front {",
-      "  group Inner {",
+      "namespace Front {",
+      "  namespace Inner {",
       "    const dart_close_angle: number = 15",
       "    const inside_use: number = dart_close_angle + 1",
       "  }",
@@ -1279,14 +1279,14 @@ describe("host-neutral DSL rename query", () => {
       "const second_use: number = Front::Inner::dart_close_angle + 3",
       "// @Front::Inner::dart_close_angle in a comment stays authored",
       "const note: string = \"@Front::Inner::dart_close_angle\"",
-      "group Other {",
+      "namespace Other {",
       "  const dart_close_angle: number = 99",
       "}"
     ].join("\n");
     const expectedSource = [
       "nui 1",
-      "group Front {",
-      "  group Inner {",
+      "namespace Front {",
+      "  namespace Inner {",
       "    const chest_dart_angle: number = 15",
       "    const inside_use: number = chest_dart_angle + 1",
       "  }",
@@ -1295,7 +1295,7 @@ describe("host-neutral DSL rename query", () => {
       "const second_use: number = Front::Inner::chest_dart_angle + 3",
       "// @Front::Inner::dart_close_angle in a comment stays authored",
       "const note: string = \"@Front::Inner::dart_close_angle\"",
-      "group Other {",
+      "namespace Other {",
       "  const dart_close_angle: number = 99",
       "}"
     ].join("\n");
@@ -1328,7 +1328,7 @@ describe("host-neutral DSL rename query", () => {
   it("keeps qualified separators outside the target range", () => {
     const source = [
       "nui 1",
-      "group Front {",
+      "namespace Front {",
       "  point Shoulder = coordinate(x: 0, y: 0)",
       "}",
       "point Use = offset(from: Front::Shoulder, dx: 1, dy: 0)"
@@ -1413,7 +1413,7 @@ describe("host-neutral DSL rename query", () => {
   it("projects qualified numeric geometry-property segments independently", () => {
     const source = [
       "nui 1",
-      "group Group {",
+      "namespace Group {",
       "  point A = coordinate(",
       "    x: 0,",
       "    y: 0,",
@@ -1468,7 +1468,7 @@ describe("host-neutral DSL rename query", () => {
   it("renames the element path of a qualified choice geometry property", () => {
     const source = [
       "nui 1",
-      "group Outer {",
+      "namespace Outer {",
       "  arc A = arc(center: (0, 0), radius: 40, start: 15, end: 155, direction: @clockwise)",
       "}",
       "const direction: choice(counterclockwise, clockwise) = Outer::A#direction"
@@ -1492,7 +1492,7 @@ describe("host-neutral DSL rename query", () => {
     const source = [
       "nui 1",
       "arc A = arc(center: (0, 0), radius: 40, start: 15, end: 155, direction: @clockwise)",
-      "group Nested {",
+      "namespace Nested {",
       "  arc Taken = arc(center: (0, 0), radius: 20, start: 10, end: 90, direction: @clockwise)",
       "  line Use = offset(sources: [A], distance: 5, side: @right, closed: false, suppressTrimWarnings: false)",
       "}",
@@ -1549,7 +1549,7 @@ describe("host-neutral DSL rename query", () => {
       "  x: 0,",
       "  y: 0,",
       ")",
-      "group G {",
+      "namespace G {",
       "}",
       "layout Sheet(",
       "  scale: 1+A#x,",
@@ -1874,7 +1874,7 @@ describe("host-neutral DSL rename query", () => {
   it("renames qualified module-backed element segments without projecting aggregate candidates", () => {
     const source = [
       "nui 1",
-      "group Front {",
+      "namespace Front {",
       "  point Shoulder = coordinate(x: 0, y: 20)",
       "}",
       "point QualifiedUse = offset(",
@@ -1970,8 +1970,8 @@ describe("host-neutral DSL rename query", () => {
     const source = [
       "nui 1",
       "layer OutputLayer",
-      "group Outer {",
-      "  group Inner {",
+      "namespace Outer {",
+      "  namespace Inner {",
       "    point Origin = coordinate(x: 0, y: 0)",
       "  }",
       "}",
@@ -2051,7 +2051,7 @@ describe("host-neutral DSL rename query", () => {
   it("renames print and SVG declarations and rejects same-scope source collisions", () => {
     const source = [
       "nui 1",
-      "group Existing {",
+      "namespace Existing {",
       "}",
       "layout Layout {",
       "  place Existing(at: (0, 0))",
@@ -2108,7 +2108,7 @@ describe("#1678 same-call references follow declaration-wide Rename", () => {
 
 it("#2320 renames an authored public geometry member without touching same-named lexical geometry", () => {
   const source = [
-    "nui 1", "group G {", " line Edge = segment(start: (0, 0), end: (7, 0))", "}",
+    "nui 1", "namespace G {", " line Edge = segment(start: (0, 0), end: (7, 0))", "}",
     "module Maker() {", " line Edge = segment(start: (0, 0), end: (10, 0))", "  export { Edge: Edge }", "}",
     "instance M = Maker()", "point P = coordinate(x: M.Edge#length, y: G::Edge#length)",
     "line Q = segment(start: (0, 0), end: M.Edge#end)"
@@ -2145,7 +2145,7 @@ it("#2320 preserves root element identity and authored endpoint/property selecto
     "point Start = offset(from: L#start, dx: 1, dy: 0)",
     "point End = offset(from: L#end, dx: 2, dy: 0)",
     "point Measure = coordinate(x: L#length, y: 0)",
-    "group Shadow {",
+    "namespace Shadow {",
     "  line L = segment(start: (0, 0), end: (10, 0))",
     "  point Other = coordinate(x: L#length, y: 0)",
     "}"
@@ -2178,7 +2178,7 @@ it("#2320 preserves root element identity and authored endpoint/property selecto
 
 it("#1967 keeps the public export slot rename separate from its authored target and refuses public collisions", () => {
   const source = [
-    "nui 1", "module Maker() {", "  group Inner {",
+    "nui 1", "module Maker() {", "  namespace Inner {",
     "    line Edge = segment(start: (0, 0), end: (10, 0))",
     "    line Second = segment(start: (0, 0), end: (8, 0))", "  }",
     "  export { PublicEdge: Inner::Edge, Occupied: Inner::Second }", "}", "instance M = Maker()",
@@ -2218,7 +2218,7 @@ it("#2257 renames the public Layer slot, backing Layer and same-name line indepe
     "  line Stitch in Seam = segment(start: (0, 5), end: (20, 5))",
     "  layer Spare",
     "  export { layer publicSeam: layer Seam, publicLine: Seam, layer taken: layer Spare }", "}",
-    "group Placed {", "  instance A = Piece()", "}", "layout L {", "  place Placed(at: (0, 0))", "}",
+    "namespace Placed {", "  instance A = Piece()", "}", "layout L {", "  place Placed(at: (0, 0))", "}",
     "svg S(layout: L, layers: [Placed::A.publicSeam], margin: 0)",
     "layer ::Placed::A.publicSeam(visible: false)"
   ].join("\n");
@@ -2272,7 +2272,7 @@ it("#2257 F2 on a public Layer receiver edits the instance and its own selector 
     "nui 1", "module Piece() {", "  layer Seam",
     "  line Stitch in Seam = segment(start: (0, 5), end: (20, 5))",
     "  export { layer visible: layer Seam }", "}",
-    "group Placed {", "  instance A = Piece()", "  instance B = Piece()", "}",
+    "namespace Placed {", "  instance A = Piece()", "  instance B = Piece()", "}",
     "layout L {", "  place Placed(at: (0, 0))", "}",
     "svg S(layout: L, layers: [Placed::A.visible, Placed::B.visible], margin: 0)"
   ].join("\n");
@@ -2307,7 +2307,7 @@ it("#2257 F2 on a public Layer receiver edits the instance and its own selector 
 it("#2310 renames a visibility binding without renaming the Layer with the same spelling", () => {
   const source = [
     "nui 1", "const Gate: boolean = false", "layer Gate(visible: Gate)",
-    "group G {", "  const Gate: boolean = true", "  layer Local(visible: Gate)",
+    "namespace G {", "  const Gate: boolean = true", "  layer Local(visible: Gate)",
     "  layer Outer(visible: ::Gate)", "}", "layer default(visible: Gate)"
   ].join("\n");
   const state = snapshot(source, 41, true);

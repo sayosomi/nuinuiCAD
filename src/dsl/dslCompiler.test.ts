@@ -10,7 +10,7 @@ describe("#2365 canonical Bézier endpoint angle vocabulary", () => {
   const bezier = "bezier(start: (0, 0), end: (10, 0), startAngle: 0, startLength: 3, endAngle: 0, endLength: 3)";
   it.each([
     ["ordinary", `curve C = ${bezier}`, "C", "startHandleLength"],
-    ["Group", `group G {\n  curve C = ${bezier}\n}`, "G::C", "endHandleLength"],
+    ["Group", `namespace G {\n  curve C = ${bezier}\n}`, "G::C", "endHandleLength"],
     ["immutable path", `const C: path = ${bezier}`, "C", "length"],
     ["proven split", `curve C = ${bezier}\npoint Mid = coordinate(x: 5, y: 0)\nline Part = split(source: C, at: Mid)`, "Part", "endHandleLength"]
   ])("rejects legacy properties on %s while the concrete surface remains valid", (_kind, declarations, reference, positiveKey) => {
@@ -210,9 +210,9 @@ describe("DSL compiler", () => {
   it("resolves duplicate element names by parent namespace and qualified path", () => {
     const result = compileDslToElements(
       [
-        "group front {",
+        "namespace front {",
         "}",
-        "group back {",
+        "namespace back {",
         "}",
         "point A = coordinate(x: 0,y: 0,parent: front)",
         "point B = coordinate(x: 100,y: 0,parent: front)",
@@ -634,9 +634,9 @@ describe("DSL compiler blocks", () => {
   it("assigns parentGroupId from group blocks", () => {
     const result = compileDslToElements(
       [
-        "group 前身頃 {",
+        "namespace 前身頃 {",
         "  point A = coordinate(x: 0,y: 0)",
-        "  group 襟 {",
+        "  namespace 襟 {",
         "    point B = coordinate(x: 1,y: 1)",
         "  }",
         "}"
@@ -695,7 +695,7 @@ describe("DSL compiler blocks", () => {
   it("prefers block structure over parent: attributes with a warning", () => {
     const result = compileDslToElements(
       [
-        "group 前身頃 {",
+        "namespace 前身頃 {",
         "  point A = coordinate(x: 0,y: 0,parent: どこか)",
         "}"
       ].join("\n"),

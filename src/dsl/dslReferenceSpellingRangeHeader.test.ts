@@ -2,7 +2,7 @@ import { expect, it } from "vitest";
 import { compileDslDocument, parseDslSnapshot, queryDslReferenceSpellingEdits } from "@nuinuicad/nui-language";
 
 const text = (spelling: string, space = " ") => [
-  "nui 1", "const Limit: number = 90", "group Band {", "  const Limit: number = 2",
+  "nui 1", "const Limit: number = 90", "namespace Band {", "  const Limit: number = 2",
   `  for i in range(min:0,max:${space}${spelling},step:1) {`,
   "    point Probe = coordinate(x:i,y:0)", "  }", "}"
 ].join("\n");
@@ -32,7 +32,7 @@ it.each([
     expect(candidate.diagnostics).toEqual([]);
     expect(candidate.numericBindings?.get("4:max")).toMatchObject({
       typedExpression: { kind: "reference", bindingId: "binding:c-range:3" },
-      references: [{ bindingId: "binding:c-range:3", site: { statementIndex: 4, scopeId: "group:c-range:2" } }]
+      references: [{ bindingId: "binding:c-range:3", site: { statementIndex: 4, scopeId: "namespace:c-range:2" } }]
     });
     expect(candidate.numericBindings?.get("5:x")).toMatchObject({
       typedExpression: { kind: "reference", bindingId: "binding:iteration:c-range:4" }
@@ -52,7 +52,7 @@ it.each([
   ["min", "Start", 4], ["step", "Size", 5],
 ] as const)("uses the exact authored %s slot, not a neighboring control argument", (slot, name, bindingIndex) => {
   const before = [
-    "nui 1", "const Start: number = 9", "const Size: number = 9", "group Band {",
+    "nui 1", "const Start: number = 9", "const Size: number = 9", "namespace Band {",
     "  const Start: number = 2", "  const Size: number = 3",
     "  for i in range(min: Start,max:9,step: Size) {",
     "    point Probe = coordinate(x:i,y:0)", "  }", "}"
@@ -67,7 +67,7 @@ it.each([
     expect(compiled.diagnostics).toEqual([]);
     expect(compiled.numericBindings?.get(`6:${slot}`)).toMatchObject({
       typedExpression: { kind: "reference", bindingId: `binding:c-range:${bindingIndex}` },
-      references: [{ bindingId: `binding:c-range:${bindingIndex}`, site: { statementIndex: 6, scopeId: "group:c-range:3" } }]
+      references: [{ bindingId: `binding:c-range:${bindingIndex}`, site: { statementIndex: 6, scopeId: "namespace:c-range:3" } }]
     });
     expect(compiled.numericBindings?.get("7:x")?.typedExpression).toMatchObject({ bindingId: "binding:iteration:c-range:6" });
     expect(query(from + oldText.length)[direction]).toEqual({ from, to: from + oldText.length, expectedText: oldText, newText });

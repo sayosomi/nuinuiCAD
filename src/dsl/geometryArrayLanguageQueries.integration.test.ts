@@ -158,7 +158,7 @@ point Read = coordinate(x: joined#length, y: 0)`;
 it("#1967 keeps public drawable array members distinct from the exported array alias", () => {
   const text = [
     "nui 1", "module Provider() {",
-    "  group Inner {", "    point Hidden = coordinate(x: 2, y: 3)", "  }",
+    "  namespace Inner {", "    point Hidden = coordinate(x: 2, y: 3)", "  }",
     "  point Local = coordinate(x: 4, y: 5)",
     "  const hiddenPins: point[] = [Local]",
     "  export { tip: Inner::Hidden, pins: hiddenPins }", "}",

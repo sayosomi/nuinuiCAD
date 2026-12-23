@@ -36,7 +36,7 @@ describe("optional terminal Style comma", () => {
       "nui 1",
       "style Ink {", "  width: 2px,", "  color: #112233", "}",
       "line Root[Ink] = segment(start: (0, 0), end: (10, 0))",
-      "group Pieces {", "  style Ink {", "    width: 3px,", "    color: #224466", "  }",
+      "namespace Pieces {", "  style Ink {", "    width: 3px,", "    color: #224466", "  }",
       "  line GroupEdge[Ink] = segment(start: (0, 1), end: (10, 1))", "}",
       "module Shape() {", "  style Ink {", "    color: #335599", "  }",
       "  line ModuleEdge[Ink] = segment(start: (0, 2), end: (10, 2))", "}",
@@ -108,9 +108,9 @@ describe("nui1 drawing style source model", () => {
   it("resolves lexical Style definitions independently", () => {
     const source = sourceLines(
       "nui 1", "style Guide {", "  color: foreground,", "}",
-      "group Front {", "  style Guide {", "    color: muted,", "    lineType: dashed,", "  }",
+      "namespace Front {", "  style Guide {", "    color: muted,", "    lineType: dashed,", "  }",
       "  line A[Guide] = segment(start: (0, 0), end: (100, 0))", "}",
-      "group Back {", "  line B[Guide] = segment(start: (0, 50), end: (100, 50))",
+      "namespace Back {", "  line B[Guide] = segment(start: (0, 50), end: (100, 50))",
       "  style Guide {", "    color: accent,", "    lineType: dotted,", "  }", "}",
       "line C[Guide] = segment(start: (0, 100), end: (100, 100))"
     );

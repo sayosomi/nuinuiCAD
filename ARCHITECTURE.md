@@ -228,21 +228,17 @@ The workspace declaration-facts query joins the current graph's source-owner
 proof with the canonical lexical scope index. A declaration's scope chain is
 not its materialized runtime ancestry: distinct Module instances can have the
 same qualified declaration and different runtime IDs. Runtime containment
-queries live in Language Core's `model/containers.ts`; Group selection,
-activity/Style inheritance, Layer projection and placement consume those
-structural relationships while retaining their independent policy gates.
+queries live in Language Core's `model/containers.ts`; actual Module and
+control occurrences use runtime relationships, while geometry-set selection
+is computed from lexical declarations and exact occurrence provenance. Layer
+projection, attributes and placement consume the resulting identities.
 Container membership alone is not a proof that geometry evaluated or is
 visible, nor that it is included in a formal output.
 
-The lexical and runtime indexes support source-only lexical namespace scopes
-without a corresponding geometry/container identity. The coordinated #2962
-transition uses the canonical parser, source namespace, saved graph and
-compiler to exercise those scopes and definition-root lookup before the
-public cutover. The temporary interpretation context is carried through the
-parse and graph; caches must not reuse identities parsed under the other
-interpretation. The public language remains the current normative nui1
-specification until the coordinated cutover.
-
+The single public nui1 grammar uses source-only namespaces without a geometry
+or runtime container identity. The lexical index resolves relative names and
+definition-root paths identically at any static namespace depth. The saved graph
+uses one exact-source artifact cache identity, and no alternate public interpretation.
 Source operations preserve that exact interpretation in canonical text
 reconciliation, fatal revisions, saved-graph candidates, and private
 measurement/Pick projections. Named scope paths and static lexical owners are
@@ -253,14 +249,11 @@ existing operation-specific source-range, dependency, and runtime proofs.
 A namespace-only move or const conversion may not implicitly change the
 ordered membership of a source-only drawable set. Fresh candidate compilation
 checks stable member identities and their selector/composition provenance, not
-equal names or coordinates. The temporary public Group-only depth guards in
-legacy operation lanes remain separately inventoried for the coordinated
-cutover; they are not constraints on the new canonical namespace.
+equal names or coordinates. Static namespace ownership is independent of runtime parent depth.
 
-The internal interpretation also reaches the registered Canvas and Output
-Preview Source replacement path. The Host fixes the interpretation for the
-open-document registry; canonical edits, history fallback, and graph-backed
-Source editing retain it rather than guessing from a displayed shape.
+The same source interpretation reaches the registered Canvas and Output
+Preview Source replacement path. Canonical edits, history fallback, and graph-backed
+Source editing retain exact source ownership rather than guessing from displayed shapes.
 Outline and candidate trees use lexical declaration/scope identities, while
 Canvas overlap captions use the actual declared receiver and materialized
 instance path. Those captions are display-only: they neither admit private
@@ -269,10 +262,10 @@ rows retain the evaluator-owned template and ordinal. Mixed polar drag uses
 the shared static Source owner and exact lexical scope, retaining its existing
 runtime, literal-field and fixed-value proofs independently of nesting depth.
 
-The internal activity-gate transition rejects retired authored `enabled`
+The canonical parser rejects retired authored `enabled`
 and `visible` options before materialization. Diagnostics are owned by the
 authored AST attribute; inheritance and generated parts do not emit duplicates.
-The saved import graph retains an invalid transition artifact for exact
+The saved import graph retains an invalid source artifact for exact
 diagnostic location but neither traverses it nor creates a usable public
 binding through a failed edge. Ordinary user-defined variables, members,
 Module arguments, and if/for controls keep their own binding rules. Authoring
@@ -280,11 +273,10 @@ projections omit retired option offers and source Layer visibility writes;
 canonical model edits and high-level Source reconstructions compile their
 candidate with the same interpretation before adoption. A gate's removal
 can be non-equivalent, so neither the parser nor an editor performs
-automatic deletion. The public legacy behavior remains until cutover,
-and runtime evaluation/visibility facts and Canvas view state are not
-themselves retired DSL attributes.
+automatic deletion. Runtime evaluation/visibility facts and Canvas view state are not themselves
+DSL attributes.
 
-The internal transition also defines source-only ordered drawable sets.
+Source-only ordered drawable sets are public nui1 declarations.
 `dsl/geometrySetSelection.ts` builds membership from canonical declaration and
 namespace identities, preserving author order and detecting cycles before
 materialization. `dsl/geometrySetRuntimeSelection.ts` joins that plan with the
@@ -302,18 +294,20 @@ identity and its own document/instance path independently of visibility. One
 selection per Group and exact context is reused across applications. Placement
 and editor consumers use these canonical queries rather than interpreting the
 authored selection again.
-The placement compiler distinguishes a source-only set target from a legacy
-runtime Group or Module instance target. The independent origin is resolved
+The placement compiler distinguishes a source-only set target from a Module
+instance target. The independent origin is resolved
 as a point, not as a member of the selected set. Output dependency roots use
 the template query; SVG, PDF and Output Preview use the exact concrete
 occurrence query and the shared Layer/visibility policy. A generated control
 container has no drawable row; the evaluator attaches its actual template owner
-to a failed invocation so output can distinguish an executed failure from an
-unexecuted empty nested loop without interpreting generated IDs. Source-facing
+to a failed invocation. Output uses the reached conditional trace and the forward
+occurrence identity constructor shared with generated Canvas selection, retaining
+executed failures while excluding non-executed branches without interpreting runtime IDs. Source-facing
 placement products are selected by stable statement ID
 (`dsl/dslSourceOutputProducts.ts`), not by array position. Model regeneration
 cannot invent erased set declarations: Source edits preserve their selection.
-Public syntax does not change until cutover.
+Output and Canvas use the same source-derived selections, rather than lexical
+names encoded in runtime parents.
 
 
 ### Typed scalar expressions

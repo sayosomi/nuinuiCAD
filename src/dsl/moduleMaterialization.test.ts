@@ -254,11 +254,11 @@ extend Second.Edge#end(to: (-4, 2))`;
     const compiled = runtimeNames([
       "nui 1",
       "module M() {",
-      "  group Inner {",
+      "  namespace Inner {",
       "    point P = coordinate(x: 1, y: 2)",
       "  }",
       "}",
-      "group Outer {",
+      "namespace Outer {",
       "  instance A = M()",
       "}"
     ].join("\n"));
@@ -730,7 +730,7 @@ it("#2320 reads the concrete arc choice through #, without widening the drawable
 arc Arc = arc(center: (0, 0), radius: 40, start: 15, end: 155, direction: @clockwise)
 const RootDirection: choice(counterclockwise, clockwise) = Arc#direction
 const IsClockwise: boolean = Arc#direction == @clockwise
-group G {
+namespace G {
   arc Arc = arc(center: (30, 0), radius: 10, start: 15, end: 155, direction: @counterclockwise)
 }
 text ChoiceLabel = label(text: "clockwise=\${IsClockwise}, direct=\${Arc#direction == @clockwise}, radius=\${Arc#length > 0}, group=\${G::Arc#direction == @clockwise}", anchor: none, size: 3)

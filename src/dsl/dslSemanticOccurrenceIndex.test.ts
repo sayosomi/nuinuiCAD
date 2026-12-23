@@ -71,7 +71,7 @@ const endpointFixtures: readonly Fixture[] = [
     name: "C group multiline",
     source: [
       "nui 1",
-      "group Sample {",
+      "namespace Sample {",
       "  point A = coordinate(x: 0, y: 0)",
       "  point B = coordinate(x: 50, y: 0)",
       "  line ProbeLine = segment(start: A, end: B)",
@@ -682,7 +682,7 @@ describe("compiler-resolved geometry builtin semantic occurrences", () => {
       "line ProbeLineCopy = segment(start: A, end: B)",
       "const note: string = \"ProbeLine\"",
       "const rootTurn: number = angle(ProbeLine#end, ProbeLine#start)",
-      "group OtherScope {",
+      "namespace OtherScope {",
       "  point C = coordinate(x: 20, y: 0)",
       "  point D = coordinate(x: 30, y: 0)",
       "  line ProbeLine = segment(start: C, end: D)",

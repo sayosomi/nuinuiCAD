@@ -2,7 +2,7 @@ import { expect, it } from "vitest";
 import { compileDslDocument, parseDslSnapshot, queryDslReferenceSpellingEdits } from "@nuinuicad/nui-language";
 
 const fixture = (path: string) => [
-  "nui 1", "group G {", "  const values: number[] = [1, 7]", `  for item in ${path} { // keep`,
+  "nui 1", "namespace G {", "  const values: number[] = [1, 7]", `  for item in ${path} { // keep`,
   "    const value: number = item", "    point Mark = coordinate(x: value, y: 0)", "  }", "}"
 ].join("\n");
 
@@ -37,7 +37,7 @@ it.each([
 
 it("does not shorten to a different collection with the same name", () => {
   const input = [
-    "nui 1", "const values: number[] = [5]", "group G {", "  const values: number[] = [41]",
+    "nui 1", "const values: number[] = [5]", "namespace G {", "  const values: number[] = [41]",
     "  for item in ::values {", "    point Mark = coordinate(x: item, y: 0)", "  }", "}"
   ].join("\n");
   const { compiled, query } = compile(input);
@@ -47,7 +47,7 @@ it("does not shorten to a different collection with the same name", () => {
 });
 
 const moduleFixture = (path: string, materialized: boolean) => [
-  "nui 1", "module Cut() {", "  group Band {", "    const values: number[] = [1, 7]",
+  "nui 1", "module Cut() {", "  namespace Band {", "    const values: number[] = [1, 7]",
   `    for item in ${path} { // keep`, "      const value: number = item",
   "      point Mark = coordinate(x: value, y: 0)", "    }", "  }", "}",
   ...(materialized ? ["instance Sample = Cut()"] : [])
@@ -85,7 +85,7 @@ it.each([
   ["items", "expand", "::G::items"], ["::G::items", "shorten", "items"]
 ] as const)("preserves the collection and the independent carry plan when changing %s", (path, direction, replacement) => {
   const text = (source: string) => [
-    "nui 1", "group G {", "  const Seed: number = 7", "  const items: number[] = [1, 2, 3]",
+    "nui 1", "namespace G {", "  const Seed: number = 7", "  const items: number[] = [1, 2, 3]",
     `  for item in ${source} carry total: number = Seed { // keep`, "    next total = total + item",
     "  }", "  point Mark = coordinate(x: total, y: 0)", "}"
   ].join("\n");

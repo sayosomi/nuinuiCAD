@@ -57,9 +57,7 @@ export const ordinaryScopedPickOwnerForReference = (
     const scope=authoredReferenceSlotOwnerFor(compiled.statements,owner,true);
     return scope?.kind==="example"&&compiled.statementMap?.statementIdByStatementIndex?.get(scope.exampleIndex)===slot.authoredExampleStatementId?id:null;
   }
-  let groupDepth = 0;
   while (enclosing?.branch === "then" && isStaticNamedAuthoredScope(compiled.statements[enclosing.statementIndex])) {
-    if (++groupDepth > 2 && !compiled.namespaceTransition) return null;
     enclosing = compiled.statements[enclosing.statementIndex]?.enclosing;
   }
   if (slot.coordinateDistanceFixedPointId && !slot.authoredExampleStatementId) return enclosing ? null : id;

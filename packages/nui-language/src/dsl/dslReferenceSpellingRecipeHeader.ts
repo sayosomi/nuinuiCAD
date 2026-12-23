@@ -12,10 +12,10 @@ const rootGroupRecipe = (compiled: CompiledDslDocument, use: Extract<DslStatemen
   const map = compiled.statementMap;
   const scopes = compiled.sourceLexicalNamespace?.scopeIndex;
   const scopeId = scopes?.scopeOfStatement.get(useIndex);
-  if (!map || !scopes || !scopeId || scopes.scopes.get(scopeId)?.kind !== "group") return null;
+  if (!map || !scopes || !scopeId || scopes.scopes.get(scopeId)?.kind !== "namespace") return null;
   for (let id = scopeId; id !== scopes.rootScopeId;) {
     const scope = scopes.scopes.get(id);
-    if (scope?.kind !== "group" || !scope.parentId) return null;
+    if (scope?.kind !== "namespace" || !scope.parentId) return null;
     id = scope.parentId;
   }
   const id = map.statementIdByStatementIndex?.get(useIndex);
@@ -107,7 +107,7 @@ export const rootGeneratedRecipeHeaderSpellingSiteAt = (
   const useScope = scopes.scopeOfStatement.get(useIndex);
   const group = useScope ? scopes.scopes.get(useScope) : undefined;
   const loop = group?.parentId ? scopes.scopes.get(group.parentId) : undefined;
-  if (group?.kind !== "group" || loop?.kind !== "forGroup" || loop.parentId !== scopes.rootScopeId ||
+  if (group?.kind !== "namespace" || loop?.kind !== "forGroup" || loop.parentId !== scopes.rootScopeId ||
       loop.openingStatementIndex === null) return null;
   const header = compiled.statements[loop.openingStatementIndex];
   const loopElement = compiled.sourceElementsByStatementIndex.get(loop.openingStatementIndex);

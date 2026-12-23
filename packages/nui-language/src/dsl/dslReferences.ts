@@ -29,6 +29,8 @@ export type NameIndex = {
   idsByName: Map<string, ElementId[]>;
   nameContext: ElementNameContext;
   sourceLexicalResolution?: {
+    /** Exact authored use site for operations that are not drawable declarations. */
+    useStatementIndex?: number;
     sourceNamespace: SourceLexicalNamespaceIndex;
     elementIdByStatementIndex: ReadonlyMap<number, ElementId>;
     statementIndexByElementId: ReadonlyMap<ElementId, number>;
@@ -246,7 +248,7 @@ export const resolveId = (
   }
   const sourceResolution = index.sourceLexicalResolution && currentElement
     ? (() => {
-        const statementIndex = index.sourceLexicalResolution!.statementIndexByElementId.get(currentElement.id);
+        const statementIndex = index.sourceLexicalResolution!.useStatementIndex ?? index.sourceLexicalResolution!.statementIndexByElementId.get(currentElement.id);
         return statementIndex === undefined
           ? null
           : resolveSourceLexicalPath(index.sourceLexicalResolution!.sourceNamespace, statementIndex, path);
@@ -423,7 +425,7 @@ export const resolveAnchor = (
   if (!reference) return referenceAnchor(value.trim());
   const sourceResolution = index.sourceLexicalResolution && currentElement
     ? (() => {
-        const statementIndex = index.sourceLexicalResolution!.statementIndexByElementId.get(currentElement.id);
+        const statementIndex = index.sourceLexicalResolution!.useStatementIndex ?? index.sourceLexicalResolution!.statementIndexByElementId.get(currentElement.id);
         return statementIndex === undefined
           ? null
           : resolveSourceLexicalPath(

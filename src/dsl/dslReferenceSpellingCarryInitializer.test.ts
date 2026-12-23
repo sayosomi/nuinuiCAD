@@ -2,7 +2,7 @@ import { expect, it } from "vitest";
 import { compileDslDocument, parseDslSnapshot, queryDslReferenceSpellingEdits } from "@nuinuicad/nui-language";
 
 const text = (init: string, next: string) => [
-  "nui 1", "const Seed: number = 90", "group Band {", "  const Seed: number = 7",
+  "nui 1", "const Seed: number = 90", "namespace Band {", "  const Seed: number = 7",
   `  for i in range(min:0,max:2,step:1) carry total: number = ${init} {`,
   `    next total = ${next}`, "  }", "  point Probe = coordinate(x:total,y:0)", "}"
 ].join("\n");

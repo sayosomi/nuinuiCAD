@@ -172,7 +172,7 @@ describe.skip("planExtractModule checkpoint 9 bare mutations (superseded)", () =
     const source = [
       "nui 1",
       "point To = coordinate(x: 20, y: 0)",
-      "group Pocket {",
+      "namespace Pocket {",
       "  line A = segment(start: (0, 0), end: (10, 0))",
       "  if (true) {",
       "    for i in range(min: 0, max: 0, step: 1) {",
@@ -220,7 +220,7 @@ describe.skip("planExtractModule checkpoint 9 bare mutations (superseded)", () =
   it("retains the cross-boundary mutation guard for a nested bare mutation", () => {
     const source = [
       "nui 1",
-      "group Pocket {",
+      "namespace Pocket {",
       "  line A = segment(start: (0, 0), end: (10, 0))",
       "  reverse(target: @A)",
       "}"

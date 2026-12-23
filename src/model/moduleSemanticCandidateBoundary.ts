@@ -467,8 +467,7 @@ export const directPublishedGeometryResolverForPick = (
   const scopes = scopeChainIncludingSelf(context, scope.scopeId)
     .map(id => context.sourceLexicalNamespace?.scopeIndex.scopes.get(id)?.kind);
   if (!scopes.length || scopes.at(-1) !== "root" ||
-      scopes.some(kind => kind !== "group" && !(compiled.namespaceTransition && kind === "namespace") && kind !== "example" && kind !== "root") ||
-      (expected === "line" && scopes.filter(kind => kind === "group").length > 2 && !compiled.namespaceTransition)) return null;
+      scopes.some(kind => kind !== "group" && !(compiled.namespaceTransition && kind === "namespace") && kind !== "example" && kind !== "root")) return null;
   const runtime = compiled.moduleGeometryRuntime;
   if (!runtime) return null;
   return runtimeElementId => {

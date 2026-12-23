@@ -2,7 +2,6 @@ import { buildGeometrySetApplyPlans, type GeometrySetApplySourcePlan } from "./g
 import { buildGeometrySetSourcePlans, type GeometrySetSourcePlan } from "./geometrySetSelection";
 import { encodeIdentityTuple } from "../document/identityTuple";
 import { resolveModuleLexicalDeclaration, resolveModuleLexicalPath, moduleExplicitExportTargets } from "./moduleLexicalResolution";
-import { moduleGeometryInterfaceTypeOfElement } from "./moduleGeometryInterfaces";
 import { isGeometryDeclarationCategory } from "./dslConstructions";
 import { isInUnloweredModuleSubtree } from "./dslCompilationGuard";
 import { parseDslReferenceToken, parseDslSourceReference } from "./dslReferenceTokens";
@@ -474,7 +473,7 @@ export const buildSourceLexicalNamespaceIndex = (
     const scopePath = closedModuleScopeChain(scopeIndex, scopeId);
     const isStaticModuleGroup = scopePath.length > 1 &&
       scopeIndex.scopes.get(scopePath.at(-1)!)?.kind === "module" &&
-      scopePath.slice(0, -1).every(id => scopeIndex.scopes.get(id)?.kind === "group");
+      scopePath.slice(0, -1).every(id => scopeIndex.scopes.get(id)?.kind === "namespace");
     for (const [name, declarations] of names) {
       const firstDiagnostic = diagnostics.length;
       const firstCollision = collisions.length;
@@ -1032,7 +1031,7 @@ export const sourceModuleBodyGeometryScope = (
   const scopes = closedModuleScopeChain(index.scopeIndex, start, spendWork);
   const scopeId = scopes.at(-1);
   if (!scopeId || index.scopeIndex.scopes.get(scopeId)?.kind !== "module") return null;
-  const staticUse = scopes.slice(0, -1).every(scope => index.scopeIndex.scopes.get(scope)?.kind === "group");
+  const staticUse = scopes.slice(0, -1).every(scope => index.scopeIndex.scopes.get(scope)?.kind === "namespace");
   return { scopeId, staticUse };
 };
 
@@ -1116,7 +1115,6 @@ export const sourceAbsoluteRootScope = (
   statementIndex: number,
   spendWork?: (units: number) => boolean
 ): ScopeId | null => {
-  if (!index.namespaceTransition) return index.scopeIndex.rootScopeId;
   const start = index.scopeIndex.scopeOfStatement.get(statementIndex);
   if (!start) return null;
   const chain = scopeChain(index.scopeIndex, start, spendWork);
@@ -1141,24 +1139,7 @@ export function resolveSourceLexicalPath(
   path: DslReferencePath,
   options: ResolveSourceLexicalPathOptions = {}
 ): SourceLexicalLookupWithExternal {
-  if (path.moduleBody) {
-    if (index.namespaceTransition) return { kind: "undefined" };
-    if (!options.moduleBodyGeometry || options.terminalNamespace || path.absolute ||
-        path.segments.length !== 2 || path.segments[0] !== "module") return { kind: "undefined" };
-    const owner = sourceModuleBodyGeometryScope(index, statementIndex, options.spendWork);
-    if (!owner) return { kind: "undefined" };
-    const { scopeId, staticUse } = owner;
-    const bucket = index.declarationsByScopeAndName.get(scopeId)?.get(path.segments[1]!) ?? [];
-    if (options.spendWork && !options.spendWork(1 + bucket.length)) return { kind: "undefined" };
-    const declarations = sourceDeclarationsInNamespace(bucket);
-    if (declarations.length > 1) return { kind: "ambiguous", scopeId, declarations };
-    const declaration = declarations[0];
-    if (declaration?.kind !== "geometry" || declaration.statement.kind !== "element" || declaration.statement.extractPart) {
-      return { kind: "undefined" };
-    }
-    const type = moduleGeometryInterfaceTypeOfElement(declaration.statement);
-    return type !== null && (staticUse || type === "point") ? { kind: "resolved", declaration } : { kind: "undefined" };
-  }
+  if (path.moduleBody) return { kind: "undefined" };
   if (path.segments.length === 0) return { kind: "undefined" };
   if (path.segments.length === 1 && options.terminalNamespace) {
     const start = index.scopeIndex.scopeOfStatement.get(statementIndex);

@@ -51,10 +51,9 @@ export const moduleAngleMarkerFor = (authored: ParseDslResult, context: ModuleRu
   const owner = authoredReferenceSlotOwnerFor(authored.statements, statement);
   if (owner?.kind !== "module") return;
   let enclosing = statement.enclosing;
-  let depth = 0;
   while (enclosing && enclosing.statementIndex !== owner.definitionIndex) {
     const group = authored.statements[enclosing.statementIndex];
-    if (!isStaticNamedAuthoredScope(group) || enclosing.branch !== "then" || (++depth > 2 && !authored.namespaceTransition)) return;
+    if (!isStaticNamedAuthoredScope(group) || enclosing.branch !== "then") return;
     enclosing = group.enclosing;
   }
   if (!enclosing || enclosing.branch !== "then") return;

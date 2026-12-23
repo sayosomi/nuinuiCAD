@@ -339,7 +339,7 @@ describe("#2386 source-only Style selectors on geometry const", () => {
 
   it("binds const and drawable uses to the same lexical declaration without paint leakage", () => {
     const text = [...declarations,
-      "group Shape {",
+      "namespace Shape {",
       "  const Anchor: point[Guide, Accent] = coordinate(x: 3, y: 4)",
       "  style Guide {", "    width: 5px,", "  }",
       "  line Styled[Guide] = segment(start: (0, 0), end: Anchor)",
@@ -385,7 +385,7 @@ describe("#1776 lexical Style authoring", () => {
     "  point End[Ink] = coordinate(x: 10, y: 0)", "}",
     "group Front[Ink] {", "  style Ink {", "    width: 2px,", "  }",
     "  instance Draw[Ink](enabled: true) = Shape()", "  point Surface[Ink] = coordinate(x: 0, y: 0)", "}",
-    "group Back {", "  style Other {", "    width: 4px,", "  }",
+    "namespace Back {", "  style Other {", "    width: 4px,", "  }",
     "  point Another[Other] = coordinate(x: 0, y: 1)", "}"
   ].join("\n");
 
@@ -415,9 +415,9 @@ describe("#1776 lexical Style authoring", () => {
   it("rejects both ways of capture even when the candidate remains legal", () => {
     const draft = [
       "nui 1", "style A {", "  width: 1px,", "}", "style B {", "  width: 2px,", "}",
-      "group Outer {", "  style Local {", "    width: 3px,", "  }",
+      "namespace Outer {", "  style Local {", "    width: 3px,", "  }",
       "  point One[B] = coordinate(x: 1, y: 0)",
-      "  group Inner {", "    style Taken {", "      width: 4px,", "    }",
+      "  namespace Inner {", "    style Taken {", "      width: 4px,", "    }",
       "    point Two[Local] = coordinate(x: 2, y: 0)",
       "    point Three[A] = coordinate(x: 3, y: 0)", "  }", "}"
     ].join("\n");
@@ -460,7 +460,7 @@ describe("#1776 lexical Style authoring", () => {
     const prefix = [
       "nui 1", "style Ink {", "  width: 1px,", "}",
       "module Shape() {", "  point Tip = coordinate(x: 0, y: 0)", "}",
-      "group Front {", "  style Ink {", "    width: 2px,", "  }", "  instance Use["
+      "namespace Front {", "  style Ink {", "    width: 2px,", "  }", "  instance Use["
     ].join("\n");
     for (const suffix of ["\n  ] = Shape()\n}", "", "\n    "]) {
       const source = prefix + "\n    " + suffix;
@@ -488,7 +488,7 @@ describe("#1776 lexical Style authoring", () => {
     const source = [
       "nui 1", "style RootOnly {", "  width: 1px,", "}",
       "module Shape() {", "  point Tip = coordinate(x: 0, y: 0)", "}",
-      "group Front {", "  style Ink {", "    width: 2px,", "  }",
+      "namespace Front {", "  style Ink {", "    width: 2px,", "  }",
       "  style Other {", "    width: 3px,", "  }", ...header, "}"
     ].join("\n");
     const caret = source.indexOf("|");
@@ -589,7 +589,7 @@ describe("#1801 Style const references", () => {
   it("rejects wrong const targets at the precise property value without falling back to a Style default", () => {
     for (const [declaration, field, token, code] of [
       ["", "color", "Missing", "style-const-unresolved"],
-      ["group G {\n  const Scoped: number = 2\n}", "width", "Scoped", "style-const-unresolved"],
+      ["namespace G {\n  const Scoped: number = 2\n}", "width", "Scoped", "style-const-unresolved"],
       ["point Pin = coordinate(x: 0, y: 0)", "width", "Pin", "style-const-invalid-type"],
       ["const Bad: number = 2", "color", "Bad", "style-const-invalid-type"],
       ['const Bad: string = "accent"', "fill", "Bad", "style-const-invalid-color"],
@@ -672,7 +672,7 @@ describe("#1801 Style const references", () => {
 
   it("binds root Style uses to the root const, never to the shadow inside a Group", () => {
     const scoped = text + "\n" + [
-      "group Local {",
+      "namespace Local {",
       "  const LineWidth: number = 9",
       "  const Hidden: number = 8",
       "  point Probe = coordinate(x: LineWidth, y: Hidden)",

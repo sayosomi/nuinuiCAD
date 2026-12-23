@@ -1,3 +1,4 @@
+import { staticSourceOwnerForStatement } from "./sourceLexicalNamespaceIndex";
 import { isStaticNamedAuthoredScope } from "./sourceOwnership";
 import { compileGeometrySetEffectiveAttributes } from "./geometrySetEffectiveAttributes";
 import { geometrySetPublicMemberDiagnostics } from "./geometrySetRuntimeSelection";
@@ -4895,7 +4896,7 @@ const compileDslDocumentCore = (
         const scopes = sourceLexicalNamespace.scopeIndex;
         const scopeId = scopes.scopeOfStatement.get(statementIndex);
         const scope = scopeId && scopes.scopes.get(scopeId);
-        if (!scope || (scope.kind !== "root" && (scope.kind !== "group" || scope.parentId !== scopes.rootScopeId))) return [];
+        if (staticSourceOwnerForStatement(sourceLexicalNamespace,statementIndex)?.boundary.kind!=="root") return [];
         const record = moduleSemanticCompilation.rootRecordValuesByStatementId.get(id);
         if (record?.value.statementIndex !== statementIndex || record.valueExpression?.kind !== "constructor") return [];
         const type = record.value.typeIdentity;

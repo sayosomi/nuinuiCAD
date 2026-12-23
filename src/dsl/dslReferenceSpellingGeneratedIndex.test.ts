@@ -2,7 +2,7 @@ import { expect, it } from "vitest";
 import { compileDslDocument, parseDslSnapshot, queryDslReferenceSpellingEdits } from "@nuinuicad/nui-language";
 
 const text = (name: string, local = false) => [
-  "nui 1", ...(local ? [] : ["const I: number = 0"]), "for i in range(min:0,max:1,step:1) {", "  group G {",
+  "nui 1", ...(local ? [] : ["const I: number = 0"]), "for i in range(min:0,max:1,step:1) {", "  namespace G {",
   "    line Mark = segment(start:(0,i),end:(10,i))", ...(local ? ["    const I: number = 0"] : []),
   `    const Read: number = Mark[${name}]#length // preserve`,
   "    point Consumer = coordinate(x:Read,y:0)", "  }", "}"
@@ -82,7 +82,7 @@ it.each([
 });
 
 const loop = (spelling: string, localValue = 0) => [
-  "nui 1", "const I: number = 1", "for i in range(min: 0, max: 1, step: 1) {", "  group G {",
+  "nui 1", "const I: number = 1", "for i in range(min: 0, max: 1, step: 1) {", "  namespace G {",
   "    line Mark = segment(start: (0, i), end: (10 + 10 * i, i))", `    const I: number = ${localValue}`,
   `    const Read: number = Mark[${spelling}]#length // keep`, "    point Consumer = coordinate(x: Read, y: 0)", "  }", "}"
 ].join("\n");
@@ -114,7 +114,7 @@ it.each([
   ["Mark", "expand", "Band::Mark"], ["Band::Mark", "shorten", "Mark"]
 ] as const)("keeps a literal nested occurrence in its innermost loop: %s", (receiver, direction, replacement) => {
   const fixture = (name: string) => [
-    "nui 1", "for i in range(min:0,max:1,step:1) {", "  for j in range(min:0,max:1,step:1) {", "    group Band {",
+    "nui 1", "for i in range(min:0,max:1,step:1) {", "  for j in range(min:0,max:1,step:1) {", "    namespace Band {",
     "      line Mark = segment(start:(0,0),end:(7 + 10 * i + j, 0))",
     `      const Read: number = ${name}[0]#length // keep`, "      point Probe = coordinate(x:Read,y:0)",
     "    }", "  }", "}"
@@ -153,7 +153,7 @@ it.each([
 ] as const)("spells a proven root zero index in a nested loop: %s", (indexText, direction, replacement) => {
   const fixture = (name: string, value = 0) => [
     "nui 1", `const Sel: number = ${value}`, "for i in range(min:0,max:1,step:1) {",
-    "  for j in range(min:0,max:1,step:1) {", "    group Band {",
+    "  for j in range(min:0,max:1,step:1) {", "    namespace Band {",
     "      line Mark = segment(start:(0,0),end:(7 + 10 * i + j, 0))",
     `      const Read: number = Mark[${name}]#length // keep`,
     "      point Probe = coordinate(x:Read,y:0)", "    }", "  }", "}"

@@ -3,7 +3,7 @@ import { compileFreshCanonicalText } from "@nuinuicad/nui-language/document";
 import { queryDslDefinition } from "@nuinuicad/nui-language";
 
 const source = `nui 1
-group face {
+namespace face {
   line original = segment(start: (0,0), end: (80,0))
   extract Extract(source: original, parts: [side_line: start..end])
 }
@@ -35,8 +35,8 @@ const declarationRange = { from: declarationStart, to: declarationStart + "side_
 describe("qualified geometry definition navigation", () => {
   it("maps bare non-extract nested geometry references to their declared segments", () => {
     const input = `nui 1
-group face {
-  group Inner {
+namespace face {
+  namespace Inner {
     line side_line = segment(start: (0,0), end: (80,0))
   }
 }
@@ -64,8 +64,8 @@ line Use = from(source: face::Inner::side_line)
 
   it("maps existing line angle and authored endpoint properties through nested qualified paths", () => {
     const input = `nui 1
-group face {
-  group Inner {
+namespace face {
+  namespace Inner {
     line side_line = segment(start: (0,0), end: (80,30))
   }
 }
@@ -116,7 +116,7 @@ const StartX: number = face::Inner::side_line#start#x
 
   it("maps choice-valued geometry properties through qualified paths", () => {
     const input = `nui 1
-group face {
+namespace face {
   arc A = arc(center: (0,0), radius: 20, start: 0, end: 90, direction: @clockwise)
 }
 const Direction: choice(counterclockwise, clockwise) = face::A#direction
@@ -185,14 +185,14 @@ const Direction: choice(counterclockwise, clockwise) = face::A#direction
 
   it("keeps same-named geometry identities isolated across extracts and nested groups", () => {
     const input = `nui 1
-group face {
+namespace face {
   line original = segment(start: (0,0), end: (80,0))
   extract Extract(source: original, parts: [side_line: start..end])
-  group Inner {
+  namespace Inner {
     line side_line = segment(start: (0,10), end: (80,10))
   }
 }
-group back {
+namespace back {
   line original = segment(start: (0,20), end: (80,20))
   extract Extract(source: original, parts: [side_line: start..end])
 }
@@ -248,7 +248,7 @@ const BackLength: number = back::Extract.side_line#length
 
   it("returns no ancestor definition for unresolved, ambiguous, or incomplete qualified paths", () => {
     const unresolved = `nui 1
-group face {
+namespace face {
   line original = segment(start: (0,0), end: (80,0))
 }
 line Use = segment(start: face::Missing::side_line#start, end: (100,0))
@@ -261,10 +261,10 @@ line UseBare = segment(start: face::Missing::side_line, end: (100,10))
     expect(queryDslDefinition({ ...unresolvedContext, position: unresolvedBareStart + 1 })).toBeNull();
 
     const ambiguous = `nui 1
-group One {
+namespace One {
   line Same = segment(start: (0,0), end: (80,0))
 }
-group Two {
+namespace Two {
   line Same = segment(start: (0,10), end: (80,10))
 }
 point Use = offset(from: Same#start, dx: 1, dy: 0)
@@ -276,7 +276,7 @@ point Use = offset(from: Same#start, dx: 1, dy: 0)
     })).toBeNull();
 
     const incomplete = `nui 1
-group face {
+namespace face {
   line original = segment(start: (0,0), end: (80,0))
 }
 line Use = segment(start: face::, end: (100,0))

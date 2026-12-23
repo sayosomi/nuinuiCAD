@@ -91,8 +91,8 @@ selectors after a name:
 
 | Selector | Meaning | Example |
 | --- | --- | --- |
-| `module::` | Read one ordinary drawable directly in the current defining Module in a compatible typed geometry argument or direct export | `module::head_dart_lower` |
-| `::` | Traverse a lexical namespace such as a Group or an import alias | `Front::Sleeve` |
+| leading `::` | Start at the current defining root (Module or file) | `::head::upper` |
+| `::` | Traverse a lexical namespace such as a namespace or an import alias | `Front::Sleeve` |
 | `.` | Select a public Module export, named generated part, record field or collection member | `Front::Sleeve.hem`, `Copy.side`, `paths.length` |
 | `#` | Read a geometry attribute or derived point | `Line[0]#length`, `Line#start#x` |
 | `?.` / `?#` | Perform an ordinary member or geometry read through an optional receiver | `R?.outline?#length` |
@@ -111,13 +111,10 @@ lexical scope. A line, Style, and Layer may all be named `Outline`. In
 selects the Layer, and an ordinary geometry reference selects the line.
 Only declarations in the same namespace shadow or collide with one another.
 
-At document root, `layer all Outline(visible: false)` is a Canvas setting, not
-a declaration. Its case-sensitive bare key matches actual Layer names, not
-public aliases. The Boolean literal overrides individual Layer visibility and
-public overrides without changing membership or formal output. Removing the
-setting restores the individual behavior. A not-yet-used name is valid, but
-`default` and duplicate keys are not. Settings in an imported file do not
-affect its caller. `layer all` still declares a Layer named `all`.
+Namespace blocks are lexical only. `group Name = Namespace::*` or an
+explicit reference array declares an ordered drawable selection. `apply`
+assigns a Layer or Style to a selection. Canvas visibility is a panel setting;
+the old Source `enabled` and `visible` attributes and `module::` are rejected.
 
 ## Statement spellings
 
@@ -179,6 +176,10 @@ reference rather than a second place to edit parser behavior.
 | `image` | `dsl-ref:statement:image` |
 <!-- dsl-ref:statement:group -->
 | `group` | `dsl-ref:statement:group` |
+<!-- dsl-ref:statement:namespace -->
+| `namespace` | `dsl-ref:statement:namespace` |
+<!-- dsl-ref:statement:apply -->
+| `apply` | `dsl-ref:statement:apply` |
 <!-- dsl-ref:statement:example -->
 | `example` | `dsl-ref:statement:example` |
 <!-- dsl-ref:statement:module -->
@@ -207,8 +208,8 @@ point Name = coordinate(x: 0, y: 0)
 
 Transformation clauses such as `move A (...)` select an existing design object
 with a bare owner/branch selector; their targets are part of the clause header,
-not ordinary call arguments. A `group` has a name and contains
-declarations; `if`, `for`, `module`, and `layout`
+not ordinary call arguments. A `namespace` has a name and contains declarations; a `group` is a named
+selection without a block; `if`, `for`, `module`, and `layout`
 introduce their own block rules. Blocks use braces and preserve authored order.
 Declarations in the same legal lexical scope are resolved declaratively, so a
 reference may name a declaration written later in that scope. Evaluation then
@@ -752,8 +753,8 @@ input to `sqrt`, and a non-integral real result such as `(-1) ^ 0.5`.
 
 ## References and properties
 
-A bare `name` reads a declaration in the current scope. `Group::name`
-traverses a lexical Group, and `lib::name` selects an imported declaration.
+A bare `name` reads a declaration in the current scope. `Namespace::name`
+traverses a lexical namespace, and `lib::name` selects an imported declaration.
 `instance.name` reads a Module export, `Copy.Part` selects a named part,
 and `value.member` reads an ordinary Record or collection member.
 `geometry#property` reads a geometry attribute. Collection values expose the read-only numeric
@@ -1082,13 +1083,12 @@ independent. Changes to original construction parameters reevaluate the parts.
 Part names are local to the extract namespace, including inside Modules and
 loops. A head may use `[Style]`, `in layer`, `enabled`, and `visible`; each part
 may use `[Style]` and `in layer` before `:`. Style properties cascade from
-group to head to part. Source Style/visibility/layer are not inherited. Layer
+head to part. Source Style and Layer are not inherited. Layer
 precedence is part, head, then built-in `default`.
 
 One invalid boundary retains a part-specific diagnostic and healthy siblings.
 An export checks the selected dependency closure, so an invalid unselected part
-does not block an unrelated healthy layer or placement. Layout group placement
-uses each part's actual enclosing group; the source can be placed separately.
+does not block an unrelated healthy layer or placement. Layout explicitly selects parts or their namespace wildcard; the source can be placed separately.
 
 In Source, write Extract declarations directly or use VS Code's built-in
 **Insert Snippet** command with a snippet that you configure in your profile
@@ -1101,7 +1101,7 @@ Save/reopen preserves the authored text.
 
 ## Unassigned geometry references
 
-In an ordinary drawing declaration at file scope or inside a Group, use
+In an ordinary drawing declaration at file scope or inside a namespace, use
 `<?>` as the complete value of a named argument that takes one geometry
 reference (a point, line, path, or endpoint). For example,
 `point Cross = intersection(line1: <?>, line2: <?>)` leaves both arguments
@@ -1124,7 +1124,7 @@ it can occupy the `point` field of a `knot` while its numeric fields remain
 ordinary values. Reference Pick from a marker replaces only that item or field,
 not the whole list. In a `transformCopy` declaration, a marker can
 stand for `startPoint`, `endPoint`, or the value of a named part, not the
-part's name. This works in ordinary Groups and in a Module body (also in
+part's name. This works in namespaces and in a Module body (also in
 Groups inside it) when the current Source proves one direct same-file Example
 instance for that Module. The copy's generated parts and their consumers wait
 until all marked references have been filled. Other eligible geometry remains in
@@ -1156,14 +1156,14 @@ must be an endpoint of a different eligible segment. After one endpoint is
 chosen, the other pick excludes both endpoints of that same segment, not
 endpoints of other segments that happen to overlap.
 
-A single `extend` also supports markers inside an ordinary Group. The
+A single `extend` also supports markers inside a namespace. The
 segment and destination point must both belong directly to that same
-Group. References outside it can still be affected by the operation once
-it is complete. A Group in a single ordinary `example` supports the same pick
+Group. References outside the namespace can still be affected by the operation once
+it is complete. A namespace in an `example` supports the same pick
 constraints. The Example remains excluded from formal output.
 
 A direct numeric declaration such as `const Turn: number = angle(<?>, B)`
-can leave either point argument unassigned in a file or ordinary Group.
+can leave either point argument unassigned in a file or namespace.
 Pick a named point in either order. The unfinished declaration and its
 dependent geometry are held back; an independent drawing can still be edited.
 At the file root an independent Text label's `${<?>#length}` receiver and
@@ -1498,16 +1498,12 @@ const side: choice(left, right) = @right
 <!-- dsl-example: compile-success -->
 ```nui
 nui 1
-const showGuide: boolean = false
-layer Guide(visible: showGuide)
-layer default(visible: true)
+layer Guide
 line Edge in Guide = segment(start: (0, 0), end: (20, 0))
 ```
 
-A Layer is visible by default. Use a Boolean literal or a resolved Boolean
-reference to set its visibility. Only the document root can configure the
-built-in `default` Layer. This setting changes the Canvas, not formal output.
-When a Canvas control edits a shared Boolean, all its Source consumers update.
+Use the Layers panel to show or hide Guide on the Canvas. The view change
+does not affect evaluation, Source or formal output.
 
 <!-- Source document: docs/dsl/en/constructions.md -->
 <!-- Source URL: https://raw.githubusercontent.com/sayosomi/nuinuiCAD/main/docs/dsl/en/constructions.md -->
@@ -1541,11 +1537,6 @@ interpreted, and where its restrictions matter.
 | --- | --- | --- | --- | --- |
 | `x` | number | no | no | — |
 | `y` | number | no | no | — |
-| `enabled` | boolean | no | no | — |
-| `visible` | boolean | no | no | — |
-| `id` | — | no | no | id |
-| `parent` | — | no | no | parent |
-| `branch` | — | no | no | branch |
 
 <!-- dsl-ref:construction:point/from -->
 ### `point / from`
@@ -1557,11 +1548,6 @@ interpreted, and where its restrictions matter.
 | Spelling | Kind and constraints | Required | Positional | Special |
 | --- | --- | --- | --- | --- |
 | `source` | point | yes | no | — |
-| `enabled` | boolean | no | no | — |
-| `visible` | boolean | no | no | — |
-| `id` | — | no | no | id |
-| `parent` | — | no | no | parent |
-| `branch` | — | no | no | branch |
 
 <!-- dsl-ref:construction:point/offset -->
 ### `point / offset`
@@ -1577,11 +1563,6 @@ interpreted, and where its restrictions matter.
 | `from` | point | yes | no | — |
 | `dx` | number | no | no | — |
 | `dy` | number | no | no | — |
-| `enabled` | boolean | no | no | — |
-| `visible` | boolean | no | no | — |
-| `id` | — | no | no | id |
-| `parent` | — | no | no | parent |
-| `branch` | — | no | no | branch |
 
 <!-- dsl-ref:construction:point/polar -->
 ### `point / polar`
@@ -1597,11 +1578,6 @@ interpreted, and where its restrictions matter.
 | `from` | point | yes | no | — |
 | `angle` | number; steps: 0.1, 1, 15, 60, 90 | no | no | — |
 | `distance` | number | no | no | — |
-| `enabled` | boolean | no | no | — |
-| `visible` | boolean | no | no | — |
-| `id` | — | no | no | id |
-| `parent` | — | no | no | parent |
-| `branch` | — | no | no | branch |
 
 <!-- dsl-ref:construction:point/between -->
 ### `point / between`
@@ -1618,11 +1594,6 @@ interpreted, and where its restrictions matter.
 | `end` | point | yes | no | — |
 | `distance` | number | no | no | — |
 | `ratio` | number; steps: 0.01, 0.1, 1, 10 | no | no | — |
-| `enabled` | boolean | no | no | — |
-| `visible` | boolean | no | no | — |
-| `id` | — | no | no | id |
-| `parent` | — | no | no | parent |
-| `branch` | — | no | no | branch |
 
 <!-- dsl-ref:construction:point/onLine -->
 ### `point / onLine`
@@ -1638,11 +1609,6 @@ interpreted, and where its restrictions matter.
 | `from` | point | yes | no | — |
 | `distance` | number | no | no | — |
 | `ratio` | number; steps: 0.01, 0.1, 1, 10 | no | no | — |
-| `enabled` | boolean | no | no | — |
-| `visible` | boolean | no | no | — |
-| `id` | — | no | no | id |
-| `parent` | — | no | no | parent |
-| `branch` | — | no | no | branch |
 
 <!-- dsl-ref:construction:point/intersection -->
 ### `point / intersection`
@@ -1659,11 +1625,6 @@ interpreted, and where its restrictions matter.
 | `line2` | path | yes | no | — |
 | `index` | number | no | no | — |
 | `extensions` | boolean | no | no | — |
-| `enabled` | boolean | no | no | — |
-| `visible` | boolean | no | no | — |
-| `id` | — | no | no | id |
-| `parent` | — | no | no | parent |
-| `branch` | — | no | no | branch |
 
 <!-- dsl-ref:construction:point/tangentOffset -->
 ### `point / tangentOffset`
@@ -1681,11 +1642,6 @@ interpreted, and where its restrictions matter.
 | `angle` | number; steps: 0.1, 1, 15, 60, 90 | no | no | — |
 | `curveSide` | choice(convex, concave) | no | no | — |
 | `distance` | number | no | no | — |
-| `enabled` | boolean | no | no | — |
-| `visible` | boolean | no | no | — |
-| `id` | — | no | no | id |
-| `parent` | — | no | no | parent |
-| `branch` | — | no | no | branch |
 
 <!-- dsl-ref:construction:point/bezierExtremePoint -->
 ### `point / bezierExtremePoint`
@@ -1701,11 +1657,6 @@ interpreted, and where its restrictions matter.
 | `source` | path | yes | no | — |
 | `segmentIndex` | number | no | no | — |
 | `direction` | number; steps: 0.1, 1, 15, 60, 90 | yes | no | — |
-| `enabled` | boolean | no | no | — |
-| `visible` | boolean | no | no | — |
-| `id` | — | no | no | id |
-| `parent` | — | no | no | parent |
-| `branch` | — | no | no | branch |
 
 <!-- dsl-ref:construction:point/bezierBulgePoint -->
 ### `point / bezierBulgePoint`
@@ -1720,11 +1671,6 @@ interpreted, and where its restrictions matter.
 | --- | --- | --- | --- | --- |
 | `source` | path | yes | no | — |
 | `segmentIndex` | number | no | no | — |
-| `enabled` | boolean | no | no | — |
-| `visible` | boolean | no | no | — |
-| `id` | — | no | no | id |
-| `parent` | — | no | no | parent |
-| `branch` | — | no | no | branch |
 
 <!-- dsl-ref:construction:line/segment -->
 ### `line / segment`
@@ -1739,11 +1685,6 @@ interpreted, and where its restrictions matter.
 | --- | --- | --- | --- | --- |
 | `start` | point; coordinates allowed | yes | no | — |
 | `end` | point; coordinates allowed | yes | no | — |
-| `enabled` | boolean | no | no | — |
-| `visible` | boolean | no | no | — |
-| `id` | — | no | no | id |
-| `parent` | — | no | no | parent |
-| `branch` | — | no | no | branch |
 
 <!-- dsl-ref:construction:line/from -->
 ### `line / from`
@@ -1755,11 +1696,6 @@ interpreted, and where its restrictions matter.
 | Spelling | Kind and constraints | Required | Positional | Special |
 | --- | --- | --- | --- | --- |
 | `source` | line | yes | no | — |
-| `enabled` | boolean | no | no | — |
-| `visible` | boolean | no | no | — |
-| `id` | — | no | no | id |
-| `parent` | — | no | no | parent |
-| `branch` | — | no | no | branch |
 
 <!-- dsl-ref:construction:line/polar -->
 ### `line / polar`
@@ -1775,11 +1711,6 @@ interpreted, and where its restrictions matter.
 | `start` | point; coordinates allowed | yes | no | — |
 | `angle` | number; steps: 0.1, 1, 15, 60, 90 | no | no | — |
 | `length` | number | no | no | — |
-| `enabled` | boolean | no | no | — |
-| `visible` | boolean | no | no | — |
-| `id` | — | no | no | id |
-| `parent` | — | no | no | parent |
-| `branch` | — | no | no | branch |
 
 <!-- dsl-ref:construction:line/commonTangent -->
 ### `line / commonTangent`
@@ -1796,11 +1727,6 @@ interpreted, and where its restrictions matter.
 | `second` | path | yes | no | — |
 | `kind` | choice(external, internal) | yes | no | — |
 | `side` | choice(left, right) | yes | no | — |
-| `enabled` | boolean | no | no | — |
-| `visible` | boolean | no | no | — |
-| `id` | — | no | no | id |
-| `parent` | — | no | no | parent |
-| `branch` | — | no | no | branch |
 
 <!-- dsl-ref:construction:line/offset -->
 ### `line / offset`
@@ -1818,11 +1744,6 @@ interpreted, and where its restrictions matter.
 | `side` | choice(right, left) | no | no | — |
 | `closed` | boolean | no | no | — |
 | `suppressTrimWarnings` | boolean | no | no | — |
-| `enabled` | boolean | no | no | — |
-| `visible` | boolean | no | no | — |
-| `id` | — | no | no | id |
-| `parent` | — | no | no | parent |
-| `branch` | — | no | no | branch |
 
 <!-- dsl-ref:construction:line/join -->
 ### `line / join`
@@ -1837,11 +1758,6 @@ interpreted, and where its restrictions matter.
 | --- | --- | --- | --- | --- |
 | `paths` | path[] | yes | no | — |
 | `closed` | boolean | no | no | — |
-| `enabled` | boolean | no | no | — |
-| `visible` | boolean | no | no | — |
-| `id` | — | no | no | id |
-| `parent` | — | no | no | parent |
-| `branch` | — | no | no | branch |
 
 <!-- dsl-ref:construction:line/polyline -->
 ### `line / polyline`
@@ -1856,11 +1772,6 @@ interpreted, and where its restrictions matter.
 | --- | --- | --- | --- | --- |
 | `points` | — | yes | no | points |
 | `closed` | boolean | no | no | — |
-| `enabled` | boolean | no | no | — |
-| `visible` | boolean | no | no | — |
-| `id` | — | no | no | id |
-| `parent` | — | no | no | parent |
-| `branch` | — | no | no | branch |
 
 <!-- dsl-ref:construction:line/split -->
 ### `line / split`
@@ -1873,11 +1784,6 @@ interpreted, and where its restrictions matter.
 | --- | --- | --- | --- | --- |
 | `source` | path | yes | no | — |
 | `at` | point | yes | no | — |
-| `enabled` | boolean | no | no | — |
-| `visible` | boolean | no | no | — |
-| `id` | — | no | no | id |
-| `parent` | — | no | no | parent |
-| `branch` | — | no | no | branch |
 
 <!-- dsl-ref:construction:line/mirrorCopy -->
 ### `line / mirrorCopy`
@@ -1891,11 +1797,6 @@ interpreted, and where its restrictions matter.
 | `axis1` | point | yes | no | — |
 | `axis2` | point | yes | no | — |
 | `baseLines` | path[] | yes | no | — |
-| `enabled` | boolean | no | no | — |
-| `visible` | boolean | no | no | — |
-| `id` | — | no | no | id |
-| `parent` | — | no | no | parent |
-| `branch` | — | no | no | branch |
 
 <!-- dsl-ref:construction:path/from -->
 ### `path / from`
@@ -1907,11 +1808,6 @@ interpreted, and where its restrictions matter.
 | Spelling | Kind and constraints | Required | Positional | Special |
 | --- | --- | --- | --- | --- |
 | `source` | path | yes | no | — |
-| `enabled` | boolean | no | no | — |
-| `visible` | boolean | no | no | — |
-| `id` | — | no | no | id |
-| `parent` | — | no | no | parent |
-| `branch` | — | no | no | branch |
 
 <!-- dsl-ref:construction:curve/bezier -->
 ### `curve / bezier`
@@ -1931,11 +1827,6 @@ interpreted, and where its restrictions matter.
 | `endAngle` | number; steps: 0.1, 1, 15, 60, 90 | no | no | — |
 | `endLength` | number | no | no | — |
 | `intermediates` | — | no | no | intermediates |
-| `enabled` | boolean | no | no | — |
-| `visible` | boolean | no | no | — |
-| `id` | — | no | no | id |
-| `parent` | — | no | no | parent |
-| `branch` | — | no | no | branch |
 
 <!-- dsl-ref:construction:arc/arc -->
 ### `arc / arc`
@@ -1953,11 +1844,6 @@ interpreted, and where its restrictions matter.
 | `start` | number; steps: 0.1, 1, 15, 60, 90 | no | no | — |
 | `end` | number; steps: 0.1, 1, 15, 60, 90 | no | no | — |
 | `direction` | choice(counterclockwise, clockwise) | no | no | — |
-| `enabled` | boolean | no | no | — |
-| `visible` | boolean | no | no | — |
-| `id` | — | no | no | id |
-| `parent` | — | no | no | parent |
-| `branch` | — | no | no | branch |
 
 <!-- dsl-ref:construction:arc/through -->
 ### `arc / through`
@@ -1975,11 +1861,6 @@ interpreted, and where its restrictions matter.
 | `point3` | point; coordinates allowed | yes | no | — |
 | `start` | number; steps: 0.1, 1, 15, 60, 90 | no | no | — |
 | `end` | number; steps: 0.1, 1, 15, 60, 90 | no | no | — |
-| `enabled` | boolean | no | no | — |
-| `visible` | boolean | no | no | — |
-| `id` | — | no | no | id |
-| `parent` | — | no | no | parent |
-| `branch` | — | no | no | branch |
 
 <!-- dsl-ref:construction:arc/corner -->
 ### `arc / corner`
@@ -1994,11 +1875,6 @@ interpreted, and where its restrictions matter.
 | `end2` | point | yes | no | — |
 | `radius` | number | no | no | — |
 | `index` | number | no | no | — |
-| `enabled` | boolean | no | no | — |
-| `visible` | boolean | no | no | — |
-| `id` | — | no | no | id |
-| `parent` | — | no | no | parent |
-| `branch` | — | no | no | branch |
 
 <!-- dsl-ref:construction:text/label -->
 ### `text / label`
@@ -2014,11 +1890,6 @@ interpreted, and where its restrictions matter.
 | `size` | number | no | no | — |
 | `angleDeg` | number | no | no | — |
 | `anchorPosition` | choice(topLeft, bottomLeft, topRight, bottomRight, topCenter, bottomCenter) | no | no | — |
-| `enabled` | boolean | no | no | — |
-| `visible` | boolean | no | no | — |
-| `id` | — | no | no | id |
-| `parent` | — | no | no | parent |
-| `branch` | — | no | no | branch |
 
 <!-- dsl-ref:construction:image/image -->
 ### `image / image`
@@ -2038,11 +1909,6 @@ interpreted, and where its restrictions matter.
 | `scale` | number; steps: 0.01, 0.1, 1, 10 | no | no | — |
 | `angleDeg` | number; steps: 0.1, 1, 15, 60, 90 | no | no | — |
 | `mirrorX` | boolean | no | no | — |
-| `enabled` | boolean | no | no | — |
-| `visible` | boolean | no | no | — |
-| `id` | — | no | no | id |
-| `parent` | — | no | no | parent |
-| `branch` | — | no | no | branch |
 
 <!-- dsl-ref:construction:transformation/edge -->
 ### `transformation / edge`
@@ -2054,7 +1920,6 @@ interpreted, and where its restrictions matter.
 | Spelling | Kind and constraints | Required | Positional | Special |
 | --- | --- | --- | --- | --- |
 | `index` | number | no | no | — |
-| `enabled` | — | no | no | — |
 
 <!-- dsl-ref:construction:transformation/extend -->
 ### `transformation / extend`
@@ -2066,7 +1931,6 @@ interpreted, and where its restrictions matter.
 | Spelling | Kind and constraints | Required | Positional | Special |
 | --- | --- | --- | --- | --- |
 | `to` | point | yes | no | — |
-| `enabled` | — | no | no | — |
 
 <!-- dsl-ref:construction:transformation/move -->
 ### `transformation / move`
@@ -2082,7 +1946,6 @@ interpreted, and where its restrictions matter.
 | `scale` | number; steps: 0.01, 0.1, 1, 10 | no | no | — |
 | `angleDeg` | number; steps: 0.1, 1, 15, 60, 90 | no | no | — |
 | `mirrorX` | boolean | no | no | — |
-| `enabled` | — | no | no | — |
 
 <!-- dsl-ref:construction:transformation/mirrorMove -->
 ### `transformation / mirrorMove`
@@ -2095,7 +1958,6 @@ interpreted, and where its restrictions matter.
 | --- | --- | --- | --- | --- |
 | `axis1` | point | yes | no | — |
 | `axis2` | point | yes | no | — |
-| `enabled` | — | no | no | — |
 
 <!-- dsl-ref:construction:transformation/reverse -->
 ### `transformation / reverse`
@@ -2106,7 +1968,6 @@ interpreted, and where its restrictions matter.
 
 | Spelling | Kind and constraints | Required | Positional | Special |
 | --- | --- | --- | --- | --- |
-| `enabled` | — | no | no | — |
 
 <!-- dsl-ref:generated:end constructions -->
 
@@ -2346,19 +2207,17 @@ The declaration head owns no drawable. Parts can override its Style and Layer.
 
 `mirrorCopy` declares a live, display-only symmetric preview. The mirror axis
 must be defined by two distinct available points. `mirrorCopy.baseLines`
-accepts individual line-like references and named `path[]` values. In its
-inline list, an ordinary Group reference such as `HalfPattern` or
-`Body::HalfPattern` recursively selects the group's line-like descendants.
-Groups, ordinary paths, and named path arrays can be mixed in authored order.
-A Group is not itself a `path` or `path[]`. The deprecated `@HalfPattern`
-spelling is rejected here; choice literals such as `@clockwise` are unchanged. Separate source geometries remain
+accepts individual line-like references and named `path[]` values. The inline
+list preserves explicit occurrences and order, including repeated paths.
+Neither a geometry set nor a namespace is a path list. Separate source
+geometries remain
 separate, preserving their segment order and orientation, Bezier controls, arc
 radius, and signed sweep. The preview has no referenceable geometry identity
 and is not editable, pickable, or referenceable. The evaluated reflection
 appears in Output Preview, SVG, PDF, and printing when its owner is inside a
-placed Group and the owner's effective output Layer is selected. The owner
+placed geometry set or Module instance and the owner's effective output Layer is selected. The owner
 supplies the output layer. Each source retains its own effective paint unless
-a directly assigned mirror Style overrides a specific property. Source-less
+a direct or applied mirror Style overrides a specific property. Source-less
 paths use the owner's effective Style. Semantically closed, non-intersecting
 paths can fill in the construction Canvas, Output Preview, SVG, and PDF.
 The Canvas Display ribbon can hide fills without changing Source or output.
@@ -2464,11 +2323,11 @@ line Shifted = offset(sources: [Bottom], distance: 5, side: @right, closed: fals
 line Outline = polyline(points: [A, B, C, D], closed: true)
 line Half = split(source: Bottom, at: Mid)
 transformCopy Copy(startPoint: A, endPoint: D, parts: [bottom: Bottom])
-group HalfPattern {
+namespace HalfPattern {
   line MirrorBottom = segment(start: A, end: B)
   line MirrorSide = segment(start: B, end: C)
 }
-line Mirror = mirrorCopy(axis1: A, axis2: D, baseLines: [HalfPattern])
+line Mirror = mirrorCopy(axis1: A, axis2: D, baseLines: [HalfPattern::MirrorBottom, HalfPattern::MirrorSide])
 ```
 
 ## Text and images
@@ -2501,7 +2360,7 @@ does not turn image data into geometry.
 
 ## Transformation recipes
 
-Transformations apply ordered operations to drawable owners. `enabled: false`
+Transformations apply ordered operations to drawable owners. Conditional control
 skips only that operation. A value reference such as `L` or `L#start` reads
 the recipe prefix preceding its source use; arguments inside a recipe observe
 the pre-recipe state, including for coupled operations.
@@ -2584,15 +2443,15 @@ move [EarlierLine] (
 # Control flow
 
 Control-flow blocks preserve authored order and introduce lexical scopes. A
-`group` creates a named container, and named group/container members can be
+`namespace` creates a pure lexical scope, and named members can be
 reached through a qualified namespace path such as `Front::Hem`, subject to
-the usual lexical and activity rules. `if` and `for` create unnamed
+the usual lexical rules. `if` and `for` create unnamed
 lexical scopes; their children have no user-visible `::` path and follow the
 normal block-scope rules. Modules are closed scopes: callers can reach only
 public names in the Module’s `export { … }` block, through an instance path such as `front.Hem`.
 
 ```text
-group Front {
+namespace Front {
   ...
 }
 
@@ -2622,7 +2481,7 @@ exactly. Equal bounds produce one value, and a step larger than the interval
 still produces `min` once. Invalid, non-finite, or over-limit ranges are
 evaluation diagnostics. The canonical spacing is `range(min: ..., max: ...,
 step: ...)`. The variable is not added to the surrounding scope.
-Generated drawables use the same visibility, enabled, ancestor, and Layer
+Generated drawables use the same effective Layer and evaluated occurrence
 rules as other drawables. There is no separate for-display option:
 `showGenerated` is not a valid argument.
 
@@ -2689,7 +2548,7 @@ container still evaluates children but does not draw them. See [Styles](https://
 ```nui
 nui 1
 const show: boolean = true
-group Front {
+namespace Front {
   point A = coordinate(x: 0, y: 0)
 }
 if (show) {
@@ -2763,14 +2622,14 @@ receives the same geometry, choose the intended parameter.
 
 `module` defines a reusable, closed lexical body. `instance` creates a module
 occurrence from that definition. A module never implicitly captures an outer
-scalar, geometry value, group member, or loop binding; anything it needs must
+scalar, geometry value, namespace member, or loop binding; anything it needs must
 be declared as a parameter. Definitions and instances are resolved in their
 legal lexical scopes, and runtime dependencies use the document dependency
 graph.
 
-A static Group inside a Module can explicitly read a drawable declared directly
-in the Module body. Use `module::Name` for a compatible whole-geometry
-argument or on the right-hand side of a direct geometry export. For a point:
+A namespace inside a Module can use a definition-root reference `::Name`
+to avoid a nearer shadow. It works through arbitrarily many namespace segments
+without capturing the caller's scope. The old `module::Name` syntax is invalid.
 
 <!-- dsl-example: compile-success -->
 ```nui
@@ -2778,32 +2637,16 @@ nui 1
 module Small(base: point) {
   point Shift = offset(from: base, dx: 5, dy: 0)
 }
-
 module Face() {
   point top = coordinate(x: 12, y: 4)
-  group notch {
-    instance top = Small(base: module::top)
+  namespace notch {
+    instance top = Small(base: ::top)
   }
-  export { top: module::top }
+  export { top: ::top }
 }
-
 instance face = Face()
 point Read = offset(from: face.top, dx: 0, dy: 2)
 ```
-
-Here the argument and the export both refer to the body point. A bare name
-still uses ordinary lexical lookup; `::top` still starts at the file root.
-`module::` does not look into a Group, another Module, a caller, or an
-instance. It cannot be combined with selectors such as `#x`, and cannot
-refer to a parameter, const, generated part, or other non-drawable value.
-
-For example, `intersection(line1: module::head_dart_lower, line2: Axis, ...)`
-can read a body Bézier even when a nearer Group has a line with the same name.
-`export { Wire: module::head_dart_lower }` publishes the Bézier as a path; it
-does not make it a strict `line` for arguments that require one. Line and path
-operands with this qualifier are available in the Module body and static
-Groups, not inside conditionals or loops. Existing typed point arguments
-keep their previous scope rules.
 
 Module parameters may use scalar types, `point`, `line`, `path`, record types
 (including exported imported types such as `seam::SeamSettings`),
@@ -2843,7 +2686,7 @@ the module's caller.
 ## Instance Styles
 
 Place Style selectors before options or an explicit Layer:
-`instance Use[Guide](visible: true) in Finished = Shape()`. Selectors use
+`instance Use[Guide] in Finished = Shape()`. Selectors use
 the caller's scope. The Module's body can declare its own Styles without
 capturing caller Styles of the same name. See [Styles](https://raw.githubusercontent.com/sayosomi/nuinuiCAD/main/docs/dsl/en/modifiers.md#scope-and-instance-presentation).
 
@@ -2859,7 +2702,7 @@ errors.
 
 A parameter of type `instance Face` reads public geometry from an existing
 instance of that exact Module definition. For a qualified definition, write
-`face: instance faceLib::Face`; for an instance inside a Group, pass
+`face: instance faceLib::Face`; for an instance inside a namespace, pass
 `face: Parts::Front`. The caller's instance must be in the same Source, even
 when the Module definitions are imported. Another Module with the same
 published geometry is not a substitute.
@@ -2872,14 +2715,14 @@ them and cannot be stored, forwarded, or made optional.
 Module body declarations are private unless listed in its single optional
 `export { PublicName: internal::Name }` block. Entries can publish a named drawable
 or an eligible named const, including geometry, scalar, Record, and collection values.
-An internal reference may traverse ordinary Groups in the same Module with `::`.
+An internal reference may traverse namespaces in the same Module with `::`.
 For a simple unqualified name, `export { Edge }` is shorthand for
 `export { Edge: Edge }`. Explicit and shorthand entries can be mixed;
 qualified targets still need the explicit mapping. Public names are unique in
 their own namespace; a declaration may appear only once.
 
-A conditional point can be exposed as `PublicName?: GroupName::PointName`
-when the point is directly inside a static Group in the then branch of a
+A conditional point can be exposed as `PublicName?: NamespaceName::PointName`
+when the point is inside a static namespace chain in the then branch of a
 Module's direct `if`. The slot has type `point?`: each instance receives its
 selected point or `none` when the branch is not selected. It creates no
 drawable. A bad target or a failing selected point is an error. Use a
@@ -2891,7 +2734,7 @@ nui 1
 module Piece(enabled: boolean, x: number) {
   point Always = coordinate(x: x, y: 0)
   if (enabled) {
-    group colored {
+    namespace colored {
       point Label = coordinate(x: x, y: 10)
     }
   }
@@ -2905,7 +2748,7 @@ point ReadB = coordinate(x: OptionalLabel?#x ?? 99, y: 0)
 ```
 
 The conditional syntax cannot be used for a path, an else branch, a nested
-conditional or Group, or a loop. Ordinary `PublicName: InternalTarget`
+conditional, or a loop. Ordinary `PublicName: InternalTarget`
 entries keep their original visibility; invalid entries do not publish a
 partial export table.
 
@@ -2965,25 +2808,22 @@ module Piece() {
   line Stitch in Seam = segment(start: (0, 5), end: (20, 5))
   export { layer seam: layer Seam }
 }
-group Pieces {
+namespace Pieces {
   instance A = Piece()
   instance B = Piece()
 }
+group PieceGeometry=Pieces::*
 layout Pattern {
-  place Pieces(at: (10, 10))
+  place PieceGeometry(at: (10, 10))
 }
 svg FirstPiece(layout: Pattern, layers: [Pieces::A.seam], margin: 2)
 ```
 
 An external reference uses `instance.PublicName`; an exported record field can
 then be read with `.`, for example `front.measure.height`. When the instance
-is inside an ordinary group, include that namespace prefix, for example
+is inside a namespace, include that namespace prefix, for example
 `Pieces::front.measure.height`; the record retains its original nominal type.
-A module instance
-may carry direct `enabled` and `visible` options. `enabled: false` prevents
-the instance body from evaluating/materializing; `visible: false` evaluates the
-instance and its exports but hides its presentation. Both options accept
-boolean literals or shared boolean references.
+A Module instance may select Styles and a Layer; Source activity options are retired.
 
 An explicit private-member reference reports a visibility diagnostic.
 From an external use, Go to Definition opens the public entry’s left side.
@@ -3112,13 +2952,12 @@ module Name(
 ```
 
 
-## Override the visibility of a public Layer
+## Show or hide a Module Layer
 
-After creating instance `A`, `layer A.Guide(visible: false)` hides its public
-Layer `Guide` on the Canvas. This does not change the Module definition, a
-peer instance, or the layers included in SVG or PDF. Private Layers cannot be
-addressed through an instance. Removing the override restores the Module
-default.
+Use the Canvas Layers panel to show or hide a concrete Layer of an instance.
+View visibility does not change its definition, a peer instance, or the
+layers included in SVG and PDF. Formal output can select an exported public
+Layer explicitly, independently of Canvas visibility.
 
 <!-- Source document: docs/dsl/en/records.md -->
 <!-- Source URL: https://raw.githubusercontent.com/sayosomi/nuinuiCAD/main/docs/dsl/en/records.md -->
@@ -3406,13 +3245,12 @@ blocks are rejected.
 
 ## Scope and instance presentation
 
-Declare a Style at the root, inside a Group, or inside a Module. A bare
+Declare a Style at the root, inside a namespace, or inside a Module. A bare
 selector resolves to the nearest Style declaration, even if it appears later.
 Ordinary declarations and Layers with the same name do not shadow a Style.
-Style lookup in a Module does not reach the document root. A Group header uses
-its parent scope.
+Style lookup in a Module does not reach the document root. A namespace is not a Style owner.
 
-A named instance can use Styles after its name, before its options and Layer.
+A named instance can use Styles after its name, before its Layer.
 The selector is resolved at the call site and applies to the instance's
 descendants without changing what references inside the Module resolve to.
 
@@ -3547,49 +3385,36 @@ style LabelWhite {
 text Note[LabelWhite] = label(text: "前身頃\n縫い代 10 mm", anchor: (10, 10), size: 3)
 ```
 
-## Inheritance and activity
+## Ordered drawing attributes
 
-Multiple Style owners cascade from outer group to inner group to element in
-source/list order. Each property merges independently; a later value overrides
-only the property it supplies.
-A drawable or group does not need a declaration name to use a selector list.
-For example, `line [SeamLine] = segment(...)` remains anonymous and cannot
-be referenced by name.
-
-Computation and presentation are separate from styling. `enabled: false`
-prevents evaluation/materialization; `visible: false` evaluates but is not
-drawn. Ancestor gates cannot be overridden by children, and Style `visible`
-cannot override a direct or ancestor `visible: false`. See [Control flow](https://raw.githubusercontent.com/sayosomi/nuinuiCAD/main/docs/dsl/en/control-flow.md)
-and [Expressions](https://raw.githubusercontent.com/sayosomi/nuinuiCAD/main/docs/dsl/en/expressions.md).
+A drawable can specify its Style directly, or be selected by a Group and
+receive a Style using `apply`. Namespaces do not contribute inherited drawing
+attributes. Within one application level, later Source assignments win
+property by property. Module definition contributions are applied before
+caller-side apply, limited to the selected instance. Layer assignments and
+Style assignments are independent.
 
 <!-- dsl-example: compile-success -->
 ```nui
 nui 1
 style SeamLine {
-  visible: true,
   width: 1px,
   lineType: solid,
   color: foreground,
-  fill: none,
-  fillOpacity: 1,
 }
+namespace Front {
+  line Edge=segment(start:(0,0),end:(10,0))
+}
+group Piece=Front::*
+apply Piece(style:SeamLine)
 ```
 
-<!-- dsl-example: syntax-fragment -->
-```nui
-style Name {
-  visible: true,
-  width: 1px,
-  lineType: dashed,
-  color: #RRGGBB,
-  fill: accent,
-  fillOpacity: 0.5,
-}
-```
-
+`enabled` and `visible` are retired Source options. Use `if` for computation
+control, non-drawing consts where appropriate, and the Canvas Layers panel
+for view visibility.
 
 For `mirrorCopy` previews, paint is inherited from each reflected source
-element. Only paint set by a Style assigned directly to the mirror declaration
+element. Paint set by a direct or applied Style on the mirror declaration
 overrides it, including explicit `fill: none` or `width: 0px`. A source-less
 path value falls back to the mirror owner's effective Style. The Canvas Fill
 toggle hides ordinary and reflected fills together without changing the
@@ -3601,7 +3426,7 @@ See the [mirrorCopy reference](https://raw.githubusercontent.com/sayosomi/nuinui
 
 Use `example [Guide, Accent] { ... }` to apply Styles to geometry authored in
 the example. Start with the muted theme color, then apply the header Styles
-left to right, then the ordinary Group and drawable Styles. Each property
+left to right, then ordinary drawable Styles. Each property
 overrides only that property. Geometry authored inside a Module definition
 does not inherit the example header or muted default.
 
@@ -3655,7 +3480,7 @@ in the visible Output Preview; you do not need to focus the panel first.
 ## Layouts and placement
 
 `layout` is a named top-level declaration containing direct `place` entries.
-Each `place` selects a Group or an existing Module instance and can set an
+Each `place` selects a declared geometry set or an existing Module instance and can set an
 origin, position, scale, angle, and
 mirror flag. Layouts cannot contain arbitrary geometry declarations. `print`
 and `svg` are bodyless output declarations that refer to a layout in the same
@@ -3664,23 +3489,14 @@ legal lexical scope.
 The defaults are layout scale `1`, local origin `(0, 0)`, place
 scale inherited from the layout, angle `0`, and `mirror: false`. Literal scales
 must be finite and positive. Literal angles are normalized to `[0, 360)`.
-Placement `enabled`/`visible` gates and drawing Styles still apply to the placed
-target; see [Styles](https://raw.githubusercontent.com/sayosomi/nuinuiCAD/main/docs/dsl/en/modifiers.md).
+Drawables retain their effective Layer and Style; see [Styles](https://raw.githubusercontent.com/sayosomi/nuinuiCAD/main/docs/dsl/en/modifiers.md).
 
-For `instance bang = Bang()`, write `place bang(at: (10, 20))`. To align a
-published point with that position, use `place bang(origin: bang.base, at: (10, 20))`.
-A member such as `bang.base` must be a public point declaration on that same
-instance. Private points, computed value exports and points on another instance
-are invalid. You can also use a drawable point declared next to the instance:
-`place bang(origin: Base, at: (10, 20))`. Inside a Group, qualify both paths,
-for example `place Pieces::bang(origin: Pieces::Base, at: (10, 20))`. A point
-from a different or enclosing scope is not a substitute. The sibling point
-sets the origin without adding any geometry to the output. A Module definition
-cannot be placed directly. To place a whole Group but align it
-using a point published by one of its instances, write
-`place Pieces(origin: Pieces::Nested::bang.base, at: (10, 20))`.
-The instance must be inside the placed Group. The other contents of the
-Group are placed with the same transform.
+For `instance bang = Bang()`, write `place bang(at: (10, 20))`.
+Use `place bang(origin: bang.base, at: (10, 20))` to align its supported
+public point. A geometry set declaration such as `group Pieces = Face::*`
+can be placed with an independently resolved origin point:
+`place Pieces(origin: Face::Base, at: (10, 20))`. The origin need not be
+a member of the selected geometry set and does not add geometry to output.
 
 When you drag a placement in print Output Preview, a nearby geometry vertex
 exactly on the competing overlap guide can snap both coordinates rather than
@@ -3705,7 +3521,7 @@ Print supports paper sizes `a4` and `a3`, orientations `portrait` and
 non-negative `overlap`. Both print and SVG require a nonempty `layers: [layer,
 ...]` selector. Ordinary selectors resolve to Layer declaration identities. A bare name
 uses the Layer namespace, `::Outline` selects a root Layer, and
-`Detail::Outline` traverses the ordinary Group `Detail` before selecting its
+`Detail::Outline` traverses the namespace `Detail` before selecting its
 Layer `Outline`. `default` is selectable explicitly. A drawable is
 included only when its source layer is selected, independently of Canvas
 visibility. A valid selector that matches no drawable produces an explicit
@@ -3734,19 +3550,20 @@ module Piece() {
   line Stitch in Seam = segment(start: (0, 5), end: (20, 5))
   export { layer seam: layer Seam }
 }
-group Pieces {
+namespace Pieces {
   instance A = Piece()
   instance B = Piece()
 }
+group PieceGeometry = Pieces::*
 layout Pattern {
-  place Pieces(at: (10, 10))
+  place PieceGeometry(at: (10, 10))
 }
 svg FirstPiece(layout: Pattern, layers: [Pieces::A.seam], margin: 2)
 ```
 
 Use `layers: [all color]` in either SVG or print to select all effective Layers
 named exactly `color` inside the Groups or instances placed by that layout. The match is
-case-sensitive, includes nested ordinary Groups and Modules (also private
+case-sensitive, includes nested namespaces and Modules (also private
 Layers in saved imported Modules), and does not require a public Layer export.
 A bare `color` still selects just one resolved declaration. Use a single
 unqualified name after `all`; `all default` selects effective default
@@ -3821,11 +3638,12 @@ canvas around the rendered bounds; it is independent of print overlap.
 nui 1
 layer finished
 layer markings
-group Front {
+namespace Front {
   point A = coordinate(x: 0, y: 0)
 }
+group FrontGeometry = Front::*
 layout Pattern {
-  place Front(at: (0, 0), angle: 0, mirror: both)
+  place FrontGeometry(at: (0, 0), angle: 0, mirror: both)
 }
 print HomeA4(layout: Pattern, layers: [finished, markings], paper: a4, orientation: portrait, overlap: 10)
 svg Preview(layout: Pattern, layers: [finished], margin: 5)
@@ -3837,12 +3655,12 @@ For a complete sewing-pattern sample with a label and `mirrorCopy`, see
 <!-- dsl-example: syntax-fragment -->
 ```nui
 layout Name(scale: number) {
-  place Group(origin: Group::Origin, at: (x, y), angle: 0, mirror: false)
+  place Group(origin: Namespace::Origin, at: (x, y), angle: 0, mirror: false)
 }
 ```
 
 
-A Layer's Source `visible:` setting only changes the Canvas. Output Preview,
+A Layer's Canvas view visibility only changes the Canvas. Output Preview,
 SVG, and PDF still follow the output declaration's Layer selection.
 
 <!-- Source document: docs/dsl/en/builtins.md -->
@@ -3934,7 +3752,7 @@ or public slot as a string. It does not evaluate the referenced value or
 create an evaluation dependency. A named drawable can be disabled and still
 have a name. A string containing a name is not a reference.
 
-For a direct required string field of a file-scope or direct Group
+For a direct required string field of a file-scope or static namespace
 `const` record, `sourceName(Colors.ink) ?? ""` reads the selected initializer's
 source name instead of its string value. For `ink: Palette.DMC300`, the name
 is `"DMC300"`. An omitted field using the default `ink: string = Palette.DMC300`

@@ -56,7 +56,7 @@ describe("planExtractModule checkpoint 4 plain groups", () => {
   it("moves local Style definitions and their matching selectors together", () => {
     const source = [
       "nui 1", "style Ink {", "  width: 1px,", "}",
-      "group Pocket {", "  style Ink {", "    width: 2px,", "  }",
+      "namespace Pocket {", "  style Ink {", "    width: 2px,", "  }",
       "  line Edge[Ink] = segment(start: (0, 0), end: (10, 0))", "}"
     ].join("\n");
     const result = planGroup(source);
@@ -72,7 +72,7 @@ describe("planExtractModule checkpoint 4 plain groups", () => {
   it("rejects moving a selector across a Module boundary away from its Style", () => {
     const source = [
       "nui 1", "style Ink {", "  width: 1px,", "}",
-      "group Pocket {", "  line Edge[Ink] = segment(start: (0, 0), end: (10, 0))", "}"
+      "namespace Pocket {", "  line Edge[Ink] = segment(start: (0, 0), end: (10, 0))", "}"
     ].join("\n");
     expectRejectedWithoutPatch(planGroup(source), "unsafe-rewrite");
   });
@@ -81,11 +81,11 @@ describe("planExtractModule checkpoint 4 plain groups", () => {
     const source = [
       "nui 1",
       "const width: number = 10",
-      "group Pocket {",
+      "namespace Pocket {",
       "  const first: number = width + 1",
       "  // keep inside the authored group",
       "",
-      "  group Detail {",
+      "  namespace Detail {",
       "    const second: number = first + 1",
       "  }",
       "}"
@@ -103,11 +103,11 @@ describe("planExtractModule checkpoint 4 plain groups", () => {
       "nui 1",
       "const width: number = 10",
       "module Extracted(width: number) {",
-      "  group Pocket {",
+      "  namespace Pocket {",
       "    const first: number = width + 1",
       "    // keep inside the authored group",
       "",
-      "    group Detail {",
+      "    namespace Detail {",
       "      const second: number = first + 1",
       "    }",
       "  }",
@@ -120,7 +120,7 @@ describe("planExtractModule checkpoint 4 plain groups", () => {
     const source = [
       "nui 1",
       "point Base = coordinate(x: 0, y: 0)",
-      "group Pocket {",
+      "namespace Pocket {",
       "  point Local = offset(from: Base, dx: 1, dy: 0)",
       "  line Edge = segment(start: Local, end: (10, 0))",
       "  const lines: line[] = [Edge]",
@@ -145,7 +145,7 @@ describe("planExtractModule checkpoint 4 plain groups", () => {
   it("fails closed when a geometry declaration nested inside the selected group is referenced from outside", () => {
     const source = [
       "nui 1",
-      "group Pocket {",
+      "namespace Pocket {",
       "  point Inside = coordinate(x: 0, y: 0)",
       "}",
       "point After = offset(from: Pocket::Inside, dx: 1, dy: 0)"
@@ -161,10 +161,10 @@ describe("planExtractModule checkpoint 4 plain groups", () => {
       "const start: number = 1",
       "const count: number = 2",
       "const width: number = 10",
-      "group Pocket {",
+      "namespace Pocket {",
       "  if (flag) {",
       "    for j in range(min: start, max: start + (count - 1), step: 1) {",
-      "      group Detail {",
+      "      namespace Detail {",
       "        const inside: number = width + j",
       "      }",
       "    }",
@@ -185,10 +185,10 @@ describe("planExtractModule checkpoint 4 plain groups", () => {
     expect(result.exports).toEqual([]);
     expect(applyLineSplices(source, result.splices)).toContain([
       "module Extracted(flag: boolean, start: number, count: number, width: number) {",
-      "  group Pocket {",
+      "  namespace Pocket {",
       "    if (flag) {",
       "      for j in range(min: start, max: start + (count - 1), step: 1) {",
-      "        group Detail {",
+      "        namespace Detail {",
       "          const inside: number = width + j",
       "        }",
       "      }",

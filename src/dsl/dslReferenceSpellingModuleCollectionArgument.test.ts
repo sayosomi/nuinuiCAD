@@ -3,7 +3,7 @@ import { compileDslDocument, parseDslSnapshot, queryDslReferenceSpellingEdits } 
 
 const text = (form: string, space = " ") => [
   "nui 1", "module M(items: number[]) {", "  const Pick: number = items[0]", "  export { Pick }", "}",
-  "const values: number[] = [90, 91]", "group Band {", "  const values: number[] = [7, 8]",
+  "const values: number[] = [90, 91]", "namespace Band {", "  const values: number[] = [7, 8]",
   `  instance Cut = M(items:${space}${form}) // keep`,
   "  point Probe = coordinate(x:Cut.Pick,y:0)", "}"
 ].join("\n");

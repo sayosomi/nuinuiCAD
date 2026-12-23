@@ -640,6 +640,21 @@ const layerReferenceContextAt = (code: string, pos: number): DslCompletionContex
     const head = parseNameWithModifiers(code, { start, end: layerAt }, diagnostics, allowLayerMembership);
     return head.name && diagnostics.length === 0 ? referenceAt(layerAt + 2, end) : null;
   };
+  const apply = /^\s*apply\s+[^\s(]+\s*\(/.exec(code);
+  if (apply) {
+    const open = apply[0].length - 1;
+    const end = scanDslNesting(code).matchedDelimiters.find(pair => pair.open.index === open)?.close.index ?? code.length;
+    const argument = scanCallArgs(code, { start: open + 1, end }).args.find(arg => {
+      const span = arg.rawValueSpan ?? arg.valueSpan;
+      return (arg.key === "layer" || arg.key === "style") && pos >= span.start && pos <= span.end;
+    });
+    if (!argument) return null;
+    const span = argument.rawValueSpan ?? argument.valueSpan;
+    const reference = referenceAt(span.start, span.end);
+    if (argument.key === "layer") return reference;
+    if (reference?.kind !== "layerReference" || reference.prefix === null) return null;
+    return { kind: "modifierReference", from: reference.from, to: reference.to };
+  }
   const declaration = /^\s*(?:export\s+)?(const)\s+/.exec(code);
   if (declaration) {
     const declarationStart = declaration[0].lastIndexOf("const");
@@ -653,7 +668,7 @@ const layerReferenceContextAt = (code: string, pos: number): DslCompletionContex
         prefix.diagnostics.some(diagnostic => diagnostic.code !== "missing-declaration-initializer")) return null;
     return referenceAt(layerAt + 2, headerEnd);
   }
-  const keyword = /^\s*(?:export\s+)?(point|line|path|curve|arc|text|image|extract|transformCopy|group|instance|print|svg)\s+/.exec(code);
+  const keyword = /^\s*(?:export\s+)?(point|line|path|curve|arc|text|image|extract|transformCopy|instance|print|svg)\s+/.exec(code);
   if (!keyword) return null;
   const kind = keyword[1]!;
   const nesting = scanDslNesting(code);
@@ -677,9 +692,9 @@ const layerReferenceContextAt = (code: string, pos: number): DslCompletionContex
     return null;
   }
   if (kind !== "print" && kind !== "svg") {
-    const boundaries = kind === "group" ? new Set(["(", "{"]) : new Set(["=", "("]);
+    const boundaries = new Set(["=", "("]);
     const headEnd = [...nesting.topLevelPositions].find(index => boundaries.has(code[index]!)) ?? code.length;
-    if (pos <= headEnd) return headAt(keyword[0].length, headEnd, kind === "group");
+    if (pos <= headEnd) return headAt(keyword[0].length, headEnd);
     if (kind !== "extract" && kind !== "transformCopy") return null;
   }
   const callOpen = [...nesting.topLevelPositions].find(index => code[index] === "(");
@@ -793,29 +808,6 @@ const publicLayerContextAt = (code: string, pos: number): DslCompletionContext =
     return { kind: "publicLayerMember", from: member.nameRange.start, to: member.nameRange.end,
       prefix: code.slice(member.nameRange.start, pos), receiver: read.reference.pathText };
   };
-  const setting = /^\s*layer\s+/.exec(code);
-  if (setting) {
-    const start = setting[0].length;
-    const token = /^[^\s(]+/.exec(code.slice(start))?.[0];
-    if (token && pos >= start && pos <= start + token.length) return publicMemberAt(start, start + token.length);
-    if (!token) return null;
-    const opener = /^\s*\(/.exec(code.slice(start + token.length));
-    if (!opener) return null;
-    const open = start + token.length + opener[0].length - 1;
-    const end = scanDslNesting(code).matchedDelimiters.find(pair => pair.open.index === open)?.close.index ?? code.length;
-    if (pos <= open || pos > end) return null;
-    const argument = /^\s*visible\s*:/.exec(code.slice(open + 1, end));
-    if (!argument) return null;
-    const valueStart = open + 1 + argument[0].length;
-    if (pos < valueStart) return null;
-    const whole = code.slice(valueStart, end);
-    const value = whole.trim();
-    if (!value) return { kind: "layerVisibilityOperand", from: pos, to: pos, prefix: "" };
-    const from = valueStart + whole.length - whole.trimStart().length;
-    const to = from + value.length;
-    if (pos < from || pos > to || !/^(?:::)?[\p{L}\p{N}_]+(?:::[\p{L}\p{N}_]*)*$/u.test(value)) return null;
-    return { kind: "layerVisibilityOperand", from, to, prefix: code.slice(from, pos) };
-  }
   const output = /^\s*(?:svg|print)\s+[^\s(]+\s*\(/.exec(code);
   if (!output) return null;
   const open = output[0].length - 1;

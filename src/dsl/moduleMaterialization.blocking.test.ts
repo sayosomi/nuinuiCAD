@@ -87,7 +87,7 @@ describe("module materialization blocking regressions", () => {
       "  instance Nested = Inner()",
       "}",
       "instance A = Outer()",
-      "group G {",
+      "namespace G {",
       "  point Child = coordinate(x: 5, y: 6)",
       "}",
       "point Outside = offset(from: G::Child, dx: 1, dy: 2)"

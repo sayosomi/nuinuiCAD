@@ -341,7 +341,7 @@ describe("#2391 public fixed palette colors", () => {
     const source = [
       "nui 1", "module ThreadPalette() {", ...paletteBody, "}",
       "module Other() {", 'const Bright: string = "#000000"', "export { DMC14: Bright }", "}",
-      "instance Palette = Other()", "group Grouped {", "instance Palette = ThreadPalette()", "}",
+      "instance Palette = Other()", "namespace Grouped {", "instance Palette = ThreadPalette()", "}",
       "style Hair {", "width: 0px,", "fill: Grouped::Palette.DMC14,", "}",
       "style Edge {", "color: Grouped::Palette.DMC300,", "}",
       "line Closed[Hair] = polyline(points: [(0,0),(20,0),(20,20)], closed: true)",
@@ -400,7 +400,7 @@ it("#2416 resolves exact public background identities in a saved palette", async
 
 const savedRootPaletteSource = (receiver: string) => [
   "nui 1", 'import "./palette.nui" as library',
-  "group Colors {", "  instance Palette = library::ThreadPalette()", "  style Hair {",
+  "namespace Colors {", "  instance Palette = library::ThreadPalette()", "  style Hair {",
   `    fill: ${receiver}.DMC14,`, "  }",
   "  line Closed[Hair] = polyline(points: [(0,0),(20,0),(20,20)], closed: true)", "}"
 ].join("\n");

@@ -2,7 +2,7 @@ import { expect, it } from "vitest";
 import { compileDslDocument, parseDslSnapshot, queryDslReferenceSpellingEdits } from "@nuinuicad/nui-language";
 
 const text = (op: string) => [
-  "nui 1", "line Edge = segment(start:(0,0),end:(9,0))", "group G {",
+  "nui 1", "line Edge = segment(start:(0,0),end:(9,0))", "namespace G {",
   "  line Edge = segment(start:(0,0),end:(9,0))", `  ${op} // preserve`, "}"
 ].join("\n");
 

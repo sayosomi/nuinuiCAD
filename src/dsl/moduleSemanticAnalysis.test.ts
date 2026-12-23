@@ -950,7 +950,7 @@ describe("module semantic analysis", () => {
       "nui 1",
       "module Target() {",
       "}",
-      "group G {",
+      "namespace G {",
       "  instance x = Target()",
       "  module Target() {",
       "  }",
@@ -967,7 +967,7 @@ describe("module semantic analysis", () => {
       "nui 1",
       "module Target() {",
       "}",
-      "group G {",
+      "namespace G {",
       "  point Target = coordinate(x: 0, y: 0)",
       "  instance x = Target()",
       "}"
@@ -992,7 +992,7 @@ describe("module semantic analysis", () => {
     const compiled = compileWithIds([
       "nui 1",
       "module M(x: number) {",
-      "  group G {",
+      "  namespace G {",
       "    const x: number = 1",
       "    const y: number = x",
       "  }",
@@ -1230,7 +1230,7 @@ describe("module semantic analysis", () => {
     const compiled = compileWithIds([
       "nui 1",
       "module Outer(x: number) {",
-      "  group G {",
+      "  namespace G {",
       "    const x: number = 20",
       "    module Inner(value: number = x) {",
       "    }",
@@ -1345,7 +1345,7 @@ describe("module semantic analysis", () => {
   it("projects root parent references by source container StatementIdentity", () => {
     const source = [
       "nui 1",
-      "group Front {",
+      "namespace Front {",
       "}",
       "point Child = coordinate(x: 0, y: 0, parent: Front)"
     ].join("\n");
@@ -1371,7 +1371,7 @@ describe("module semantic analysis", () => {
   it("projects root group, conditional, and for parent references without materialization", () => {
     const source = [
       "nui 1",
-      "group Outer {",
+      "namespace Outer {",
       "}",
       "group Inner (parent: Outer) {",
       "}",
@@ -1946,7 +1946,7 @@ point SelectedEnd = offset(from: I.Selected#end, dx: 0, dy: 0)
     const compiled = compileWithIds([
       "nui 1",
       "module M() {",
-      "  group G {",
+      "  namespace G {",
       "    const X: number = 1",
       "    point P = coordinate(x: 0, y: 0)",
       "  }",
@@ -1972,7 +1972,7 @@ point SelectedEnd = offset(from: I.Selected#end, dx: 0, dy: 0)
   it("does not fall through an overlaid module parameter during qualified traversal", () => {
     const compiled = compileWithIds([
       "nui 1",
-      "group G {",
+      "namespace G {",
       "  point P = coordinate(x: 0, y: 0)",
       "}",
       "module M(G: point) {",
@@ -1994,7 +1994,7 @@ point SelectedEnd = offset(from: I.Selected#end, dx: 0, dy: 0)
     const compiled = compileWithIds([
       "nui 1",
       "module M() {",
-      "  group G {",
+      "  namespace G {",
       "    const X: number = 1",
       "    point P = coordinate(x: 0, y: 0)",
       "  }",
@@ -2022,7 +2022,7 @@ point SelectedEnd = offset(from: I.Selected#end, dx: 0, dy: 0)
   it("does not traverse through an iteration overlay that shadows a qualified path", () => {
     const compiled = compileWithIds([
       "nui 1",
-      "group G {",
+      "namespace G {",
       "  point P = coordinate(x: 0, y: 0)",
       "}",
       "module M() {",
@@ -2047,7 +2047,7 @@ point SelectedEnd = offset(from: I.Selected#end, dx: 0, dy: 0)
       "nui 1",
       "module M() {",
       "  point Use = offset(from: G::P, dx: 0, dy: 0)",
-      "  group G {",
+      "  namespace G {",
       "    point P = coordinate(x: 0, y: 0)",
       "  }",
       "}"
@@ -2068,7 +2068,7 @@ point SelectedEnd = offset(from: I.Selected#end, dx: 0, dy: 0)
     const compiled = compileWithIds([
       "nui 1",
       "module M() {",
-      "  group G {",
+      "  namespace G {",
       "    point Use = offset(from: G::P, dx: 0, dy: 0)",
       "    point P = coordinate(x: 0, y: 0)",
       "  }",
@@ -2088,7 +2088,7 @@ point SelectedEnd = offset(from: I.Selected#end, dx: 0, dy: 0)
   it("rejects an ordinary qualified path that captures an outer module geometry", () => {
     const compiled = compileWithIds([
       "nui 1",
-      "group G {",
+      "namespace G {",
       "  point P = coordinate(x: 0, y: 0)",
       "}",
       "module M() {",
@@ -2107,7 +2107,7 @@ point SelectedEnd = offset(from: I.Selected#end, dx: 0, dy: 0)
     const compiled = compileWithIds([
       "nui 1",
       "module M() {",
-      "  group G {",
+      "  namespace G {",
       "    line L = segment(start: (0, 0), end: (10, 0))",
       "  }",
       "  const length: number = G::L#length",

@@ -444,7 +444,7 @@ describe("queryDslCompletion", () => {
       "  place G(at: (0, 0), angle: 10)",
       "  place G(at: (0, 0), mirror: both) // both",
       "}",
-      "group G {",
+      "namespace G {",
       "  line L = mirrorCopy(axis1: (0, 0), axis2: (0, 10), baseLines: [L], mirrorX: true)",
       "}"
     ].join("\n");
@@ -808,7 +808,7 @@ describe("queryDslCompletion", () => {
     const shadowed = [
       "nui 1",
       "const length: number = 10",
-      "group G {",
+      "namespace G {",
       '  const length: string = "inner"',
       "  const control: number = 2",
       "  point Existing = coordinate(x: control, y: 0)",
@@ -987,7 +987,7 @@ describe("queryDslCompletion", () => {
   it("completes qualified members in the ordinary CAD namespace", () => {
     const source = [
       "nui 1",
-      "group 前身頃 {",
+      "namespace 前身頃 {",
       "  point か = coordinate(x: 0, y: 0)",
       "}",
       "point 使用 = offset(from: 前身頃::か, dx: 0, dy: 0)"
@@ -1002,7 +1002,7 @@ describe("queryDslCompletion", () => {
   it("filters ordinary CAD qualified members by the point reference parameter kind", () => {
     const source = [
       "nui 1",
-      "group G {",
+      "namespace G {",
       "  point P = coordinate(x: 0, y: 0)",
       "  line L = segment(start: P, end: P)",
       "}",
@@ -1016,7 +1016,7 @@ describe("queryDslCompletion", () => {
   it("filters ordinary CAD qualified members by the line reference parameter kind", () => {
     const source = [
       "nui 1",
-      "group G {",
+      "namespace G {",
       "  point P = coordinate(x: 0, y: 0)",
       "  line L = segment(start: P, end: P)",
       "}",
@@ -1265,8 +1265,8 @@ describe("queryDslCompletion", () => {
     const source = [
       "nui 1", "module M1() {", "  const first: number = 1", "  export { first: first }", "}",
       "module M2() {", "  const second: number = 2", "  export { second: second }", "}",
-      "group A {", "  instance foo = M1()", "  const resultA: number = foo.first", "}",
-      "group B {", "  instance foo = M2()", "  const resultB: number = foo.second", "}"
+      "namespace A {", "  instance foo = M1()", "  const resultA: number = foo.first", "}",
+      "namespace B {", "  instance foo = M2()", "  const resultB: number = foo.second", "}"
     ].join("\n");
     expect(labels(authoredQuery(source, "foo.first", "foo.".length))).toEqual(["first"]);
     expect(labels(authoredQuery(source, "foo.second", "foo.".length))).toEqual(["second"]);
@@ -1571,7 +1571,7 @@ describe("queryDslCompletion", () => {
 
 it("example Style completion uses document scope on complete and unfinished headers", () => {
   const head = "nui 1\nstyle Guide {\n  width: 0.8px,\n}\n";
-  const completed = head + "example [Gu] {\n  group Child {\n    style PrivateGuide {\n      width: 2px,\n    }\n  }\n}";
+  const completed = head + "example [Gu] {\n  namespace Child {\n    style PrivateGuide {\n      width: 2px,\n    }\n  }\n}";
   expect(labels(exactQuery(completed, "example [Gu"))).toContain("Guide");
   expect(labels(exactQuery(completed, "example [Gu"))).not.toContain("PrivateGuide");
   const unfinished = head + "example [Gu";
@@ -1583,7 +1583,7 @@ it.each([
   ["G::L#start#x", "", "x", "x"],
   ["G::L#end#y", "", "y", "y"]
 ] as const)("#2320 replaces only the authored geometry selector in %s", (expression, prefix, expected, oldToken) => {
-  const source = ["nui 1", "group G {", " line L = segment(start: (0, 0), end: (20, 4))", "}",
+  const source = ["nui 1", "namespace G {", " line L = segment(start: (0, 0), end: (20, 4))", "}",
     `const width: number = ${expression}`].join("\n");
   const sourceRevision = 7;
   const preparsed = parseDslSnapshot({ normalizedSource: source, sourceRevision });
@@ -1634,7 +1634,7 @@ it.each([
 
 it.each(["M.Private#length", "G.Edge#length"] as const)("#2320 offers no geometry properties through an unproved member %s", reference => {
   const source = [
-    "nui 1", "group G {", " line Edge = segment(start: (0, 0), end: (7, 0))", "}",
+    "nui 1", "namespace G {", " line Edge = segment(start: (0, 0), end: (7, 0))", "}",
     "module Maker() {", " line Edge = segment(start: (0, 0), end: (10, 0))",
     " line Private = segment(start: (0, 0), end: (11, 0))", " export { Edge: Edge }", "}", "instance M = Maker()",
     `const value: number = ${reference}`
@@ -1781,7 +1781,7 @@ it.each([
 it("#2320 does not complete a retired instance namespace but retains current Module and Group spellings", () => {
   const head = [
     "nui 1", "module Maker() {", "  const Width: number = 10", "  export { Width: Width }", "}",
-    "instance I = Maker()", "group G {", "  point Pin = coordinate(x: 0, y: 0)", "}"
+    "instance I = Maker()", "namespace G {", "  point Pin = coordinate(x: 0, y: 0)", "}"
   ].join("\n");
   for (const expression of ["I::", "I::Wi"]) {
     const source = head + `\nconst result: number = ${expression}`;
@@ -1805,7 +1805,7 @@ it("#2320 does not complete a retired instance namespace but retains current Mod
 
 it("#2320 replaces a lexical Group selector suffix without changing spacing or arguments", () => {
   const source = [
-    "nui 1", "group Pack {", "  line Edge = segment(start: (0, 0), end: (20, 0))", "}",
+    "nui 1", "namespace Pack {", "  line Edge = segment(start: (0, 0), end: (20, 0))", "}",
     "extend Pack::Edge#end (to: (25, 0))"
   ].join("\n");
   const result = exactQuery(source, "extend Pack::");
@@ -1819,7 +1819,7 @@ it("#2320 replaces a lexical Group selector suffix without changing spacing or a
 
 it("#1967 completes the exact public geometry and whole-array aliases in dirty source", () => {
   const provider = [
-    "nui 1", "module Maker() {", "  group Frame {",
+    "nui 1", "module Maker() {", "  namespace Frame {",
     "    point PrivatePoint = coordinate(x: 2, y: 3)",
     "    line PrivateEdge = segment(start: (0, 0), end: (5, 0))", "  }",
     "  const PrivateSeries: point[] = [(1, 2), (3, 4)]",

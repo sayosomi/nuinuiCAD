@@ -3,7 +3,7 @@ import { compileDslDocument, parseDslSnapshot, queryDslReferenceSpellingEdits } 
 
 const text = (name: string) => [
   "nui 1", "style Ink {", "  width: 4px,", "}", "line Edge = segment(start:(0,0),end:(10,0))",
-  "group Band {", "  line Edge[Ink] = segment(start:(0,0),end:(10,0))",
+  "namespace Band {", "  line Edge[Ink] = segment(start:(0,0),end:(10,0))",
   `  const Read: number = ${name}#style#width // preserve`, "  point Probe = coordinate(x:Read,y:0)", "}"
 ].join("\n");
 

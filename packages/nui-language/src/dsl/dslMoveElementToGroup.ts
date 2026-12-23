@@ -5,7 +5,6 @@ import { prepareSourceSemanticGraphCandidate } from "../document/sourceSemanticR
 import { reconcileStatements } from "../document/statementReconciler";
 import { applyLineSplices, type LineSplice } from "../document/textPatch";
 import { exactPhysicalSpan } from "./dslDiagnosticSpan";
-import { numericConstructionInputBindingIdFor, isRootNumericConstructionInputBinding } from "./rootNumericConstructionInputs";
 import { preservesGeometrySetSelections } from "./geometrySetSelection";
 import { compileDslDocument, sourceInterpretationFor, type CompiledDslDocument } from "./dslDocument";
 import { queryDslAuthoredStatementAtCaret } from "./dslNavigationQuery";
@@ -545,54 +544,8 @@ type PathSite = {
 
 const occurrenceKey = (occurrence: DslSemanticOccurrence) => dslSemanticIdentityKey(occurrence.identity);
 
-/** Typed construction input reads deliberately target a synthetic scalar
- * binding, not a navigation occurrence for its geometry receiver. Admit
- * that receiver only when the compiler edge, visible namespace, Source input
- * sidecar and argument binding all identify the same physical operand. */
-const provedMoveOccurrences = (compiled: CompiledDslDocument): readonly DslSemanticOccurrence[] => {
-  const index = createDslSemanticOccurrenceIndex(compiled);
-  const namespace = compiled.sourceLexicalNamespace;
-  const map = compiled.statementMap;
-  if (!namespace || !map) return index.occurrences;
-  const source = compiled.spans.sourceMap.source;
-  const all = new Map(index.occurrences.map(occurrence => [
-    JSON.stringify([occurrence.kind, occurrence.from, occurrence.to, occurrenceKey(occurrence)]), occurrence
-  ]));
-  for (const edge of compiled.typedDependencyGraph?.edges ?? []) {
-    if (edge.to.kind !== "binding" || !isRootNumericConstructionInputBinding(edge.to.id) || !edge.span || edge.reason) continue;
-    const statement = compiled.statements[edge.from.statementIndex];
-    if (!statement) continue;
-    const physical = exactPhysicalSpan(compiled.spans, statement, edge.span);
-    const whole = physical?.segments[0];
-    if (!whole || physical.segments.length !== 1) continue;
-    const receiver = readDslReferencePathSegments(source, whole.from, whole.to);
-    if (receiver.kind !== "valid") continue;
-    const suffix = source.slice(receiver.end, whole.to);
-    const inputSuffix = compiled.stagedRootScalarReferenceRoles
-      ? /^#input#([A-Za-z_][A-Za-z0-9_]*)$/u
-      : /^\.input\.([A-Za-z_][A-Za-z0-9_]*)$/u;
-    const argument = inputSuffix.exec(suffix)?.[1];
-    if (!argument) continue;
-    const argumentStart = whole.to - argument.length;
-    const site = compiled.numericConstructionInputReferences?.get(argumentStart);
-    if (!site || site.argument !== argument || site.referenceRange.from !== argumentStart || site.referenceRange.to !== whole.to) continue;
-    const path = { absolute: receiver.absolute, segments: receiver.segments.map(segment => segment.name) };
-    const lexical = resolveSourceLexicalPathSegments(namespace, edge.from.statementIndex, path);
-    if (lexical.lookup.kind !== "resolved" || lexical.segments.length !== receiver.segments.length ||
-        lexical.lookup.declaration.statementIndex !== edge.to.statementIndex ||
-        numericConstructionInputBindingIdFor(lexical.lookup.declaration.statementId, argument) !== edge.to.id) continue;
-    const elements = lexical.segments.map(declaration => map.elementIdByStatementIndex.get(declaration.statementIndex));
-    if (elements.some(id => !id)) continue;
-    for (const [index, segment] of receiver.segments.entries()) {
-      const occurrence: DslSemanticOccurrence = {
-        kind: "reference", from: segment.start, to: segment.end,
-        identity: { kind: "element", elementId: elements[index]! }
-      };
-      all.set(JSON.stringify([occurrence.kind, occurrence.from, occurrence.to, occurrenceKey(occurrence)]), occurrence);
-    }
-  }
-  return [...all.values()];
-};
+const provedMoveOccurrences = (compiled: CompiledDslDocument): readonly DslSemanticOccurrence[] =>
+  createDslSemanticOccurrenceIndex(compiled).occurrences;
 
 /** Collect only path sites corroborated by both the physical semantic index
  * and the compiler lexical resolution for every token. Other index entries

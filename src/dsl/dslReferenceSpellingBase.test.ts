@@ -153,7 +153,7 @@ describe("#2120 closed Slice 0 baseline for exact source identities", () => {
     const source = [
       "nui 1",
       "const width: number = 50",
-      "group Copy {",
+      "namespace Copy {",
       "  const width: number = ::width",
       "  const result: number = width",
       "}"
@@ -200,7 +200,7 @@ describe("#2120 closed Slice 0 baseline for exact source identities", () => {
 
   it.each([false, true])("keeps grouped record and collection owners separate from an instance in TS and Rust (%s)", async shadow => {
     const c = compile([
-      "record Pair(x: number)", "const idx: number = 0", "group Section {",
+      "record Pair(x: number)", "const idx: number = 0", "namespace Section {",
       "  const nums: number[] = [7, 8]",
       "  const row: Pair = Pair(x: 7)", "  const rows: Pair[] = [Pair(x: 7), Pair(x: 8)]",
       "  point A = coordinate(x: 7, y: 7)", "  point B = coordinate(x: 8, y: 8)",
@@ -209,7 +209,7 @@ describe("#2120 closed Slice 0 baseline for exact source identities", () => {
       "  const row: Pair = Pair(x: 7)", "  const rows: Pair[] = [Pair(x: 7), Pair(x: 8)]",
       "  point A = coordinate(x: 7, y: 7)", "  point B = coordinate(x: 8, y: 8)",
       "  const pts: point[] = [A, B]", "  export { nums, row, rows, pts }", "}",
-      "group Inner {", ...(shadow ? ["  instance Section = Maker()"] : []),
+      "namespace Inner {", ...(shadow ? ["  instance Section = Maker()"] : []),
       "  const scalar: number = ::Section::nums[idx]",
       "  const alias: Pair = ::Section::row",
       "  const field: number = ::Section::rows[idx].x",
@@ -446,9 +446,9 @@ describe("#2120 Slice 0 definition sites, carry and negative controls", () => {
 
   it.each([false, true])("S1 lexical contrast: a rooted Group path is not captured by a nearer Module instance (shadow=%s)", shadow => {
     const body = [
-      "group Section {", "  const metric: number = 7", "}",
+      "namespace Section {", "  const metric: number = 7", "}",
       "module Maker() {", "  const metric: number = 99", "  export { metric }", "}",
-      "group Inner {",
+      "namespace Inner {",
       ...(shadow ? ["  instance Section = Maker()"] : []),
       "  const actual: number = ::Section::metric",
       "  point Probe = coordinate(x: actual, y: 0)",

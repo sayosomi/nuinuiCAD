@@ -105,7 +105,7 @@ describe("dslElementParameterCompletionOptions", () => {
   it("excludes a group-scoped element outside the cursor's live group scope", () => {
     const source = [
       "nui 1",
-      "group Outer {",
+      "namespace Outer {",
       "  point A = coordinate(x: 0, y: 0)",
       "  point B = coordinate(x: 10, y: 0)",
       "  line AB = segment(start: A, end: B)",
@@ -147,7 +147,7 @@ describe("dslElementParameterCompletionOptions", () => {
       "point A = coordinate(x: 0, y: 0)",
       "point B = coordinate(x: 10, y: 0)",
       "line AB = segment(start: A, end: B)",
-      "group G {",
+      "namespace G {",
       "  point C = coordinate(x: 0, y: 0)",
       "}",
       "layout Layout1 (",
@@ -182,7 +182,7 @@ describe("dslElementParameterCompletionOptions", () => {
       "point A = coordinate(x: 0, y: 0)",
       "point B = coordinate(x: 10, y: 0)",
       "line AB = segment(start: A, end: B)",
-      "group G {",
+      "namespace G {",
       "  point C = coordinate(x: 0, y: 0)",
       "}",
       "layout Layout1 (",
@@ -266,7 +266,7 @@ describe("dslElementParameterCompletionOptions", () => {
   it("resolves namespace-qualified and Japanese element names", () => {
     const source = [
       "nui 1",
-      "group グループ1 {",
+      "namespace グループ1 {",
       "  point A = coordinate(x: 0, y: 0)",
       "  point B = coordinate(x: 10, y: 0)",
       "  line 直線AB = segment(start: A, end: B)",

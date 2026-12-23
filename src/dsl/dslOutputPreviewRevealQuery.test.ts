@@ -70,7 +70,7 @@ describe("queryDslOutputPreviewRevealSourceTarget", () => {
   it("resolves output, layout, place, group, and ordinary geometry owners by current identities", () => {
     const { source, compiled, snapshot } = compileSource([
       "nui 1",
-      "group G {",
+      "namespace G {",
       "  line A = segment(start: (0, 0), end: (10, 0))",
       "}",
       "layout L {",
@@ -144,14 +144,14 @@ describe("queryDslOutputPreviewRevealSourceTarget", () => {
   it("projects structural availability from current authored output ownership", () => {
     const { source, compiled, snapshot } = compileSource([
       "nui 1",
-      "group G {",
+      "namespace G {",
       "  line A = segment(start: (0, 0), end: (10, 0))",
       "  line B = segment(start: A#start, end: A#end)",
-      "  group N {",
+      "  namespace N {",
       "    point P = coordinate(x: 1, y: 1)",
       "  }",
       "}",
-      "group U {",
+      "namespace U {",
       "  point X = coordinate(x: 2, y: 2)",
       "  point Y = offset(from: X, dx: 1, dy: 0)",
       "}",
@@ -204,7 +204,7 @@ describe("queryDslOutputPreviewRevealSourceTarget", () => {
       "  point Output = offset(from: input, dx: 1, dy: 0)",
       "  point Derived = offset(from: Output, dx: 1, dy: 0)",
       "}",
-      "group Placed {",
+      "namespace Placed {",
       "  instance First = M(input: Input)",
       "  instance Second = M(input: Input)",
       "}",

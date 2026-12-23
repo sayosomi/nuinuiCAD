@@ -111,10 +111,9 @@ const scalarClosureForModuleSegment = (
   const owner = authoredReferenceSlotOwnerFor(authored.statements, segment);
   if (owner?.kind !== "module") return null;
   let enclosing = segment.enclosing;
-  let depth = 0;
   while (enclosing && enclosing.statementIndex !== owner.definitionIndex) {
     const group = authored.statements[enclosing.statementIndex];
-    if (!isStaticNamedAuthoredScope(group) || enclosing.branch !== "then" || (++depth > 2 && !authored.namespaceTransition)) return null;
+    if (!isStaticNamedAuthoredScope(group) || enclosing.branch !== "then") return null;
     enclosing = group.enclosing;
   }
   if (!enclosing || enclosing.branch !== "then") return null;

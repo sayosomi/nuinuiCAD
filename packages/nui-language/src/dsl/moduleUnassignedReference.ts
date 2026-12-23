@@ -224,7 +224,8 @@ const moduleBezierAngleTargets = (
   let depth = 0;
   while (enclosing && enclosing.statementIndex !== owner.definitionIndex) {
     const group = authored.statements[enclosing.statementIndex];
-    if (enclosing.branch !== "then" || !isStaticNamedAuthoredScope(group) || (++depth > 2 && !authored.namespaceTransition)) return [];
+    if (enclosing.branch !== "then" || !isStaticNamedAuthoredScope(group)) return [];
+    depth++;
     enclosing = group.enclosing;
   }
   if (!depth || enclosing?.branch !== "then") return [];
@@ -451,12 +452,11 @@ const exampleSegmentEndIsProven = (
   if (parent?.branch !== "then" || authored.unassignedReferenceStatementIndexes?.length ||
       context.graph.dependencyFingerprints.size !== 1) return false;
   let cursor = parent;
-  let groups = 0;
   while (cursor.statementIndex !== exampleIndex) {
     const group = root.statements[cursor.statementIndex];
     if (!isStaticNamedAuthoredScope(group) || group !== authored.statements[cursor.statementIndex] ||
         !root.statementIdByStatementIndex.has(cursor.statementIndex) ||
-        group.enclosing?.branch !== "then" || (++groups > 2 && !authored.namespaceTransition)) return false;
+        group.enclosing?.branch !== "then") return false;
     cursor = group.enclosing;
   }
   const usedSavedModule = root.moduleSemanticAnalysis.instances.some(instance => {
@@ -568,11 +568,10 @@ const resolveLegacyGraphUnassignedReferences = (
     if (!coordinateDistanceFixedPointId) return [];
     if (owner.kind === "file") {
       let parent = statement.enclosing;
-      let depth = 0;
       while (parent) {
         const group = authored.statements[parent.statementIndex];
         if (parent.branch !== "then" || !isStaticNamedAuthoredScope(group) || root.statements[parent.statementIndex] !== group ||
-            !root.statementIdByStatementIndex.has(parent.statementIndex) || (++depth > 2 && !authored.namespaceTransition)) return [];
+            !root.statementIdByStatementIndex.has(parent.statementIndex)) return [];
         parent = group.enclosing;
       }
       return slots.map(slot => ({ ...slot, coordinateDistanceFixedPointId }));
@@ -610,13 +609,13 @@ const resolveLegacyGraphUnassignedReferences = (
     const supported = constructionSlots || statement.kind === "extract" && statement.declaration === "transformCopy" &&
         slot.label === "parts" && slot.structuredSlot?.field === "source";
     if ((!supported && !coordinateReceiver && !coordinateAngle && !coordinateDistance) || root.statements[index] !== statement) return [];
-    let parent=statement.enclosing,groups=0;
+    let parent=statement.enclosing;
     while(parent&&parent.statementIndex!==owner.exampleIndex){
       const ancestor=authored.statements[parent.statementIndex];
       if(root.statements[parent.statementIndex]!==ancestor||!root.statementIdByStatementIndex.has(parent.statementIndex))return [];
       const ordinaryGroup=isStaticNamedAuthoredScope(ancestor)&&parent.branch==="then";
       const stableControl=constructionSlots&&ancestor?.kind==="element"&&(ancestor.type==="conditionalGroup"||ancestor.type==="forGroup"&&parent.branch==="then");
-      if(!ordinaryGroup&&!stableControl||!constructionSlots&&(++groups>2&&!authored.namespaceTransition))return [];
+      if(!ordinaryGroup&&!stableControl)return [];
       parent=ancestor.enclosing;
     }
     if (parent?.branch !== "then" || parent.statementIndex !== owner.exampleIndex) return [];

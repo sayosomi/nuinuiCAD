@@ -15,8 +15,8 @@ const library = (length: number) => [
 ].join("\n");
 const fixture = (path: string, target: "svg" | "print" | "visibility") => [
   "nui 1", 'import "./lib.nui" as lib', 'import "./other.nui" as other',
-  "group Placed {", "  instance A = lib::Piece()", "  instance B = other::Piece()", "}",
-  `layer ${target === "visibility" ? path : "Placed::A"}.Public(visible: false)`, "layout Sheet {", "  place Placed(at:(0,0))", "}",
+  "namespace Placed {", "  instance A = lib::Piece()", "  instance B = other::Piece()", "}",
+  ...(target==="visibility"?[`layer ${path}.Public(visible:false)`]:[]), "group Placement=Placed::*", "layout Sheet {", "  place Placement(at:(0,0))", "}",
   `svg Preview(layout:Sheet,layers:[${target === "svg" ? path : "Placed::A"}.Public, Placed::B.Public],margin:0)`,
   `print Pages(layout:Sheet,layers:[${target === "print" ? path : "Placed::A"}.Public, Placed::B.Public],paper:a4,orientation:portrait,overlap:10)`
 ].join("\n");
@@ -45,12 +45,12 @@ const compile = async (normalizedSource: string, missing = false) => {
   return { compiled, source, runtime, query: (caret: number) => queryDslReferenceSpellingEdits(source, compiled, caret) };
 };
 
-it.each(["svg", "print", "visibility"] as const)("keeps the exact saved public Layer for %s", async (target) => {
+it.each(["svg", "print"] as const)("keeps the exact saved public Layer for %s", async (target) => {
   for (const [path, direction, replacement] of [
     ["Placed::A", "expand", "::Placed::A"], ["::Placed::A", "shorten", "Placed::A"]
   ] as const) {
     const input = fixture(path, target);
-    const start = target === "visibility" ? "layer " : target === "svg" ? "svg Preview" : "print Pages";
+    const start = target === "svg" ? "svg Preview" : "print Pages";
     const from = input.indexOf(path, input.indexOf(start));
     const { compiled, source, query, runtime } = await compile(input);
     expect(runtime.valid).toBe(true);
@@ -66,14 +66,20 @@ it.each(["svg", "print", "visibility"] as const)("keeps the exact saved public L
       const output = target === "print" ? candidate.document?.printOutputs[0] : candidate.document?.svgOutputs[0];
       expect(output?.layers.map(layer => layer.publicLayer?.documentId)).toEqual([libId, otherId]);
       expect(output?.layers.map(layer => layer.publicLayer?.layerStatementId)).toEqual(["saved-layer:2", "saved-layer:2"]);
-      const selected = candidate.document?.sourcePublicLayerVisibilityConfigurations?.[0];
-      expect(selected?.definitionDocumentId).toBe(libId);
-      expect(candidate.document?.sourceLayerVisibilityValues?.get(7)).toEqual({ kind: "literal", value: false });
-      return { output: output?.layers.map(layer => [layer.identity, layer.publicLayer]), visibility: selected?.instancePath };
+      expect(candidate.document?.sourcePublicLayerVisibilityConfigurations).toBeUndefined();
+      return output?.layers.map(layer=>[layer.identity,layer.publicLayer]);
     };
     expect(projection(after.compiled)).toEqual(projection(compiled));
     expect(after.runtime.graph.dependencyFingerprints).toEqual(runtime.graph.dependencyFingerprints);
     expect(queryDslReferenceSpellingEdits(source, { ...compiled, moduleRuntimeContext: after.runtime }, from + 2)).toEqual({});
     expect((await compile(input, true)).query(from + 2)).toEqual({});
   }
+});
+
+
+it("does not offer a spelling edit on retired public Layer visibility",async()=>{
+  const text=fixture("Placed::A","visibility");
+  const {compiled,query}=await compile(text);
+  expect(compiled.diagnostics.map(d=>d.code)).toContain("retired-activity-layerConfiguration-visible");
+  expect(query(text.indexOf("Placed::A.Public(visible")+1)).toEqual({});
 });

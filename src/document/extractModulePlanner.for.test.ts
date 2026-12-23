@@ -219,7 +219,7 @@ describe("planExtractModule checkpoint 7 recursive structural descendants", () =
       "nui 1",
       "record Config(amount: number)",
       "const config: Config = Config(amount: 1)",
-      "group Outer {",
+      "namespace Outer {",
       "  for j in range(min: 0, max: 1, step: 1) {",
       "    const nested: number = j",
       "  }",

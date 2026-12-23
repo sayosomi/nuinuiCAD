@@ -269,11 +269,11 @@ describe("queryDslDefinition", () => {
   it("resolves ordinary geometry from source semantics without runtime materialization", () => {
     const source = [
       "nui 1",
-      "group Front {",
+      "namespace Front {",
       "  point Same = coordinate(x: 0, y: 0)",
       "  point Use = offset(from: Same, dx: 1, dy: 0)",
       "}",
-      "group Back {",
+      "namespace Back {",
       "  point Same = coordinate(x: 10, y: 0)",
       "}"
     ].join("\n");
@@ -297,7 +297,7 @@ describe("queryDslDefinition", () => {
   it("resolves parent references to source container declarations without runtime materialization", () => {
     const source = [
       "nui 1",
-      "group Front {",
+      "namespace Front {",
       "}",
       "point Child = coordinate(x: 0, y: 0, parent: Front)"
     ].join("\n");
@@ -330,7 +330,7 @@ describe("queryDslDefinition", () => {
   it("resolves parent references from root group declarations", () => {
     const source = [
       "nui 1",
-      "group Outer {",
+      "namespace Outer {",
       "}",
       "group Inner (parent: Outer) {",
       "}"
@@ -360,7 +360,7 @@ describe("queryDslDefinition", () => {
   it("resolves parent references from root conditional and for containers", () => {
     const source = [
       "nui 1",
-      "group Outer {",
+      "namespace Outer {",
       "}",
       "if (true, parent: Outer) {",
       "}",
@@ -394,8 +394,8 @@ describe("queryDslDefinition", () => {
 
     const ambiguous = [
       "nui 1",
-      "group One {}",
-      "group One {}",
+      "namespace One {}",
+      "namespace One {}",
       "point Child = coordinate(x: 0, y: 0, parent: One)"
     ].join("\n");
     expect(exactQuery(ambiguous, "parent: One")).toBeNull();
@@ -433,7 +433,7 @@ describe("queryDslDefinition", () => {
     const source = [
       "nui 1",
       "const value: number = 1",
-      "group Inner {",
+      "namespace Inner {",
       "  const value: number = 2",
       "  const result: number = value",
       "}"
@@ -624,10 +624,10 @@ describe("queryDslDefinition", () => {
 
     const ambiguous = [
       "nui 1",
-      "group One {",
+      "namespace One {",
       "  point Same = coordinate(x: 0, y: 0)",
       "}",
-      "group Two {",
+      "namespace Two {",
       "  point Same = coordinate(x: 1, y: 0)",
       "}",
       "point Use = offset(from: Same, dx: 1, dy: 0)"
@@ -705,7 +705,7 @@ describe("queryDslDefinition", () => {
   it("resolves a qualified choice geometry property from its element path only", () => {
     const source = [
       "nui 1",
-      "group Outer {",
+      "namespace Outer {",
       "  arc A = arc(center: (0, 0), radius: 40, start: 15, end: 155, direction: @clockwise)",
       "}",
       "const direction: choice(counterclockwise, clockwise) = Outer::A#direction"
@@ -787,8 +787,8 @@ describe("queryDslDefinition", () => {
     const source = [
       "nui 1",
       "layer OutputLayer",
-      "group Outer {",
-      "  group Inner {",
+      "namespace Outer {",
+      "  namespace Inner {",
       "    point Origin = coordinate(x: 0, y: 0)",
       "  }",
       "}",
@@ -857,7 +857,7 @@ describe("queryDslDefinition", () => {
 
 it("#2320 separates a Module member, its receiver, and its computed selector in native definition", () => {
   const source = [
-    "nui 1", "group G {", " line Edge = segment(start: (0, 0), end: (7, 0))", "}",
+    "nui 1", "namespace G {", " line Edge = segment(start: (0, 0), end: (7, 0))", "}",
     "module Maker() {", " line Edge = segment(start: (0, 0), end: (10, 0))", "  export { Edge: Edge }", "}",
     "instance M = Maker()", "point P = coordinate(x: M.Edge#length, y: G::Edge#length)",
     "line Q = segment(start: (0, 0), end: M.Edge#end)"
@@ -903,7 +903,7 @@ it("#2320 separates a Module member, its receiver, and its computed selector in 
 it("#2320 gives writable member targets separate exact receiver and member definitions", () => {
   const source = [
     "nui 1", "module Maker() {", "  line Edge = segment(start: (0, 0), end: (10, 0))", "  export { Edge: Edge }", "}",
-    "instance M = Maker()", "group G {",
+    "instance M = Maker()", "namespace G {",
     "  line Edge = segment(start: (0, 0), end: (18, 0))",
     "  extract Cut(source: Edge, parts: [Part: start..end])", "}",
     "extend M.Edge#end(to: (15, 0))", "reverse G::Cut.Part()"
@@ -934,7 +934,7 @@ it("#2320 gives writable member targets separate exact receiver and member defin
 
 it("#1967 sends public use to its slot and each table target segment to its internal declaration", () => {
   const source = [
-    "nui 1", "module Maker() {", "  group Inner {",
+    "nui 1", "module Maker() {", "  namespace Inner {",
     "    line Edge = segment(start: (0, 0), end: (10, 0))", "  }",
     "  export { PublicEdge: Inner::Edge }", "}", "instance M = Maker()",
     "point P = coordinate(x: M.PublicEdge#length, y: 0)",

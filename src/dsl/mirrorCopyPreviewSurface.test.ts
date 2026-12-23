@@ -63,7 +63,7 @@ describe("mirrorCopy preview language and pick boundaries", () => {
   it("rejects a mirrorCopy group selector in ordinary path-list consumers", () => {
     const compiled = compile([
       "nui 1",
-      "group Piece {",
+      "namespace Piece {",
       "  line Base = segment(start: (0, 0), end: (10, 0))",
       "}",
       "line Preview = mirrorCopy(axis1: (0, 0), axis2: (0, 10), baseLines: [Piece])",
@@ -83,10 +83,10 @@ describe("mirrorCopy preview language and pick boundaries", () => {
 describe("#1741 bare mirrorCopy Group references", () => {
   const specimen = [
     "nui 1",
-    "group Shell {",
-    "  group Piece {",
+    "namespace Shell {",
+    "  namespace Piece {",
     "    line First = segment(start: (2, 3), end: (7, 11))",
-    "    group Inner {",
+    "    namespace Inner {",
     "      line Second = segment(start: (4, 6), end: (8, 10))",
     "    }",
     "  }",
@@ -115,7 +115,7 @@ describe("#1741 bare mirrorCopy Group references", () => {
 
   it.each([false, true])("#2121 G2 proves the authored mixed list and unchanged expanded order (Module=%s)", inModule => {
     const group = [
-      "  group Piece {",
+      "  namespace Piece {",
       "    line First = segment(start: (2, 3), end: (7, 11))",
       "    line Second = segment(start: (4, 6), end: (8, 10))",
       "  }",
@@ -127,7 +127,7 @@ describe("#1741 bare mirrorCopy Group references", () => {
     const other = inModule ? "Piece" : "::Shell::Piece";
     const sourceFor = (first: string, neighbor: string) => ["nui 1",
       ...(inModule ? ["module Panel() {"] : []),
-      "group Shell {", ...group,
+      "namespace Shell {", ...group,
       `  line Copied = mirrorCopy(axis1: AxisA, axis2: AxisB, baseLines: [${first}, ${neighbor}, ${relative}])`,
       "}", ...(inModule ? ["}", "instance One = Panel()"] : [])
     ].join("\n");
@@ -178,8 +178,8 @@ describe("#1741 bare mirrorCopy Group references", () => {
   });
 
   it("#2121 G2 refuses to shorten a Group reference into its same-name shadow", () => {
-    const text = ["nui 1", "group Members {", "  line Root = segment(start: (2, 3), end: (8, 3))", "}",
-      "group Local {", "  group Members {", "    line Inner = segment(start: (6, 7), end: (10, 7))", "  }",
+    const text = ["nui 1", "namespace Members {", "  line Root = segment(start: (2, 3), end: (8, 3))", "}",
+      "namespace Local {", "  namespace Members {", "    line Inner = segment(start: (6, 7), end: (10, 7))", "  }",
       "  line Copy = mirrorCopy(axis1: (0, 0), axis2: (0, 100), baseLines: [::Members, Members])", "}"].join("\n");
     const compiled = compile(text, true);
     expect(compiled.diagnostics.filter(d => d.severity === "error")).toEqual([]);
@@ -220,11 +220,11 @@ describe("#1741 bare mirrorCopy Group references", () => {
   it("preserves independent shadowed Group identities through formatting and reload", () => {
     const source = [
       "nui 1",
-      "group Members {",
+      "namespace Members {",
       "line Root = segment(start: (2, 3), end: (8, 3))",
       "}",
-      "group Local {",
-      "group Members {",
+      "namespace Local {",
+      "namespace Members {",
       "line Inner = segment(start: (6, 7), end: (10, 7))",
       "}",
       "line LocalMirror = mirrorCopy(axis1:(0,0), axis2:(0,100), baseLines:[Members])",

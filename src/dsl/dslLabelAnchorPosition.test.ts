@@ -39,7 +39,7 @@ it.each(["@center", '"topRight"', "42", "Choice"])(
 it("keeps the literal inside a Module Group used by Example", () => {
   const source = `nui 1
 module Pattern() {
-  group G {
+  namespace G {
     ${label(", anchorPosition: @bottomCenter")}
   }
 }
