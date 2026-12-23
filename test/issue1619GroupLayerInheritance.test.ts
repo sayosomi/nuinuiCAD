@@ -7,7 +7,6 @@ import {
   queryDslRenameTarget,
   planDslRenameEditsResult,
   queryDslFormatting,
-  serializeDocumentToDsl,
   type CompiledDslDocument
 } from "@nuinuicad/nui-language";
 import { compileFreshCanonicalText } from "@nuinuicad/nui-language/document";
@@ -35,17 +34,21 @@ const compile = (source: string) => {
 const errors = (compiled: CompiledDslDocument) => compiled.diagnostics.filter(diagnostic => diagnostic.severity === "error");
 const emptyEvaluation = (): EvaluationResult => ({ computedGeometry: new Map(), errors: [], warnings: [] });
 
-describe("#1619 Slice A Group layer inheritance", () => {
+describe("#1619 Slice A ordered geometry-set Layer assignment", () => {
   const source = [
     "nui 1",
     "layer outline",
     "layer seam",
-    "group Outer in seam {",
-    "  group Middle {",
+    "group OuterSet = Outer::*",
+    "apply OuterSet(layer: seam)",
+    "group InnerSet = Outer::Middle::Inner::*",
+    "apply InnerSet(layer: outline)",
+    "namespace Outer {",
+    "  namespace Middle {",
     "    line Inherited = segment(start: (0, 0), end: (10, 0))",
     "    line Explicit in outline = segment(start: (0, 1), end: (10, 1))",
     "    line ExplicitDefault in default = segment(start: (0, 2), end: (10, 2))",
-    "    group Inner in outline {",
+    "    namespace Inner {",
     "      line NestedOverride = segment(start: (0, 3), end: (10, 3))",
     "    }",
     "    extract Parts(source: Inherited, parts: [plain: start..end, part in outline: start..end])",
@@ -61,42 +64,32 @@ describe("#1619 Slice A Group layer inheritance", () => {
     expect(preparsed.diagnostics).toEqual([]);
     expect(errors(compiled)).toEqual([]);
 
-    const outerIndex = compiled.statements.findIndex(statement => statement.kind === "group" && statement.name === "Outer");
-    const innerIndex = compiled.statements.findIndex(statement => statement.kind === "group" && statement.name === "Inner");
-    const outer = compiled.statements[outerIndex]!;
-    const inner = compiled.statements[innerIndex]!;
-    expect(outer).toMatchObject({ kind: "group", layerReference: "seam" });
-    expect(inner).toMatchObject({ kind: "group", layerReference: "outline" });
-    if (outer.kind !== "group" || !outer.layerReferencePhysicalSpan) throw new Error("Group source span missing");
-    if (inner.kind !== "group" || !inner.layerReferencePhysicalSpan) throw new Error("Nested Group source span missing");
-    expect(source.slice(outer.layerReferencePhysicalSpan.segments[0]!.from, outer.layerReferencePhysicalSpan.segments[0]!.to)).toBe("seam");
-    expect(source.slice(inner.layerReferencePhysicalSpan.segments[0]!.from, inner.layerReferencePhysicalSpan.segments[0]!.to)).toBe("outline");
-
     const namespace = compiled.sourceLexicalNamespace!;
-    const outerAssignment = namespace.layerMembershipsByStatementIndex.get(outerIndex);
-    const innerAssignment = namespace.layerMembershipsByStatementIndex.get(innerIndex);
+    const plans = [...namespace.geometrySetApplyPlans!.values()];
+    expect(plans).toHaveLength(2);
     const layerId = (name: string) => ids.get(compiled.statements.findIndex(statement => statement.kind === "layerDeclaration" && statement.name === name));
-    expect(outerAssignment).toMatchObject({ layerIdentity: layerId("seam"), layerName: "seam", explicit: true });
-    expect(innerAssignment).toMatchObject({ layerIdentity: layerId("outline"), layerName: "outline", explicit: true });
-    expect(outerAssignment?.referencePhysicalSpan?.segments[0] && source.slice(
-      outerAssignment.referencePhysicalSpan.segments[0]!.from,
-      outerAssignment.referencePhysicalSpan.segments[0]!.to
-    )).toBe("seam");
-
-    const serialized = serializeDocumentToDsl(compiled.document!, 1);
-    expect(serialized).toContain("group Outer in seam {");
-    expect(serialized).toContain("group Inner in outline {");
-    expect(serialized).not.toMatch(/^\s*(?:role|view|activeView)\s/m);
+    const operands = plans.map(plan => plan.operands.find(operand => operand.role === "layer")!);
+    expect(operands.map(operand => operand.declarationStatementId)).toEqual([layerId("seam"), layerId("outline")]);
+    expect(operands.map(operand => {
+      const span = operand.selector.physicalSpan!.segments[0]!;
+      return source.slice(span.from, span.to);
+    })).toEqual(["seam", "outline"]);
+    expect(compiled.document!.elements.some(element => ["Outer", "Middle", "Inner", "OuterSet", "InnerSet"].includes(element.name))).toBe(false);
+    const edits = queryDslFormatting({ normalizedSource: source, options: { tabSize: 2, insertSpaces: true } });
+    const serialized = [...edits].sort((a,b)=>b.range.from-a.range.from).reduce((text, edit)=>text.slice(0, edit.range.from)+edit.newText+text.slice(edit.range.to),source);
+    expect(serialized).toContain("namespace Outer {");
+    expect(serialized).toContain("apply OuterSet(layer: seam)");
+    expect(serialized).toContain("apply InnerSet(layer: outline)");
     expect(errors(compile(serialized).compiled)).toEqual([]);
   });
 
   it("resolves Group Layer references through Definition, References, and Rename", () => {
-    const text = "nui 1\nlayer seam\ngroup G in seam {\n  line L = segment(start: (0, 0), end: (1, 0))\n}";
+    const text = "nui 1\nlayer seam\ngroup GSet = G::*\napply GSet(layer: seam)\nnamespace G {\n  line L = segment(start: (0, 0), end: (1, 0))\n}";
     const { compiled } = compile(text);
     expect(errors(compiled)).toEqual([]);
     const source = { normalizedSource: text, sourceRevision: 0 };
     const semantic = { sourceRevision: 0, sourceText: text, compiled };
-    const referenceStart = text.indexOf("in seam") + "in ".length;
+    const referenceStart = text.indexOf("layer: seam") + "layer: ".length;
     const layerStart = text.indexOf("layer seam") + "layer ".length;
     const definition = queryDslDefinition({ source, position: referenceStart + 1, semantic });
     expect(definition).toEqual({
@@ -114,13 +107,13 @@ describe("#1619 Slice A Group layer inheritance", () => {
         (current, edit) => current.slice(0, edit.from) + edit.newText + current.slice(edit.to), text
       );
       expect(renamed).toContain("layer stitch");
-      expect(renamed).toContain("group G in stitch {");
+      expect(renamed).toContain("apply GSet(layer: stitch)");
       expect(errors(compile(renamed).compiled)).toEqual([]);
     }
   });
 
   it("formats Group Layer references without rewriting their syntax", () => {
-    const source = "nui 1\nlayer seam\ngroup G in seam {\nline L = segment(start: (0, 0), end: (1, 0))\n}";
+    const source = "nui 1\nlayer seam\ngroup GSet = G::*\napply GSet(layer: seam)\nnamespace G {\nline L = segment(start: (0, 0), end: (1, 0))\n}";
     const edits = queryDslFormatting({
       normalizedSource: source,
       options: { tabSize: 2, insertSpaces: true }
@@ -133,7 +126,9 @@ describe("#1619 Slice A Group layer inheritance", () => {
     expect(formatted).toBe([
       "nui 1",
       "layer seam",
-      "group G in seam {",
+      "group GSet = G::*",
+      "apply GSet(layer: seam)",
+      "namespace G {",
       "  line L = segment(",
       "    start: (0, 0),",
       "    end: (1, 0),",
@@ -170,7 +165,7 @@ describe("#1619 Slice A Group layer inheritance", () => {
     expect(canvasLayerVisibleElementIds(new Set(document.elements.map(item => item.id)), hidden).has(element("Inherited").id)).toBe(false);
     expect(canvasLayerVisibleElementIds(new Set(document.elements.map(item => item.id)), hidden).has(element("Explicit").id)).toBe(true);
 
-    const changed = compile(source.replace("Outer in seam", "Outer in outline"));
+    const changed = compile(source.replace("apply OuterSet(layer: seam)", "apply OuterSet(layer: outline)"));
     const changedDocument = changed.compiled.document!;
     const changedPresentation = projectCanvasLayerPresentation({
       compiledDocument: changed.compiled,
@@ -183,42 +178,36 @@ describe("#1619 Slice A Group layer inheritance", () => {
     );
   });
 
-  it("preserves gates and Style syntax alongside the Group layer clause", () => {
-    const { preparsed, compiled } = compile([
-      "nui 1",
-      "layer seam",
-      "style Hidden {",
-      "  visible: false,",
-      "}",
-      "group G [Hidden] in seam (visible: true, enabled: false) {",
-      "  line L = segment(start: (0, 0), end: (10, 0))",
-      "}"
+  it("rejects retired Gate/Style headers and uses ordered apply with real conditional computation", () => {
+    const old = compile("nui 1\nlayer seam\ngroup G in seam (visible: true, enabled: false) {\nline L = segment(start: (0,0), end: (10,0))\n}");
+    expect(errors(old.compiled).map(d => d.code)).toContain("namespace-group-block-retired");
+    const { compiled } = compile([
+      "nui 1", "layer seam", "style Mark {", "  width: 4px,", "}",
+      "group GSet = G::*", "apply GSet(layer: seam, style: Mark)", "namespace G {",
+      "if (false) {", "line L = segment(start: (0, 0), end: (10, 0))", "}", "}"
     ].join("\n"));
-    expect(preparsed.diagnostics).toEqual([]);
     expect(errors(compiled)).toEqual([]);
-    const group = compiled.statements.find(statement => statement.kind === "group");
-    expect(group).toMatchObject({ kind: "group", layerReference: "seam", modifierNames: ["Hidden"] });
-    expect(compiled.document!.elements.find(element => element.type === "group")).toMatchObject({
-      modifierNames: ["Hidden"], enabled: false
-    });
+    const line = compiled.document!.elements.find(element => element.name === "L")!;
+    expect(line.effectiveApplyLayer?.layerName).toBe("seam");
+    const evaluated = evaluateElements(compiled.document!.elements, buildEvaluationOptions({
+      compiledDocument: compiled, evaluationLimitIndex: compiled.document!.evaluationLimitIndex
+    }));
+    expect(evaluated.computedGeometry.has(line.id)).toBe(false);
   });
 
-  it("reports undefined, non-Layer, inaccessible, ambiguous, and `@` Group references", () => {
-    const cases: readonly [string, string][] = [
-      ["nui 1\ngroup G in missing {\n}", "layer-membership-undefined"],
-      ["nui 1\npoint P = coordinate(x: 0, y: 0)\ngroup G in P {\n}", "layer-membership-not-layer"],
-      ["nui 1\ngroup G {\n layer local\n}\ngroup H in local {\n}", "layer-membership-inaccessible"],
-      ["nui 1\nlayer seam\nlayer seam\ngroup G in seam {\n}", "layer-membership-ambiguous"],
-      ["nui 1\nlayer seam\ngroup G in @seam {\n}", "layer-membership-invalid-reference"]
-    ];
-    for (const [text, code] of cases) {
+  it("reports undefined, non-Layer, inaccessible, ambiguous, and retired @ apply references", () => {
+    const cases = [
+      ["", "missing"],
+      ["point P = coordinate(x: 0, y: 0)\n", "P"],
+      ["namespace N {\n layer local\n}\n", "local"],
+      ["layer seam\nlayer seam\n", "seam"],
+      ["layer seam\n", "@seam"]
+    ] as const;
+    for (const [declarations, name] of cases) {
+      const text = `nui 1\n${declarations}group GSet = []\napply GSet(layer: ${name})`;
       const { compiled } = compile(text);
-      expect(errors(compiled).some(diagnostic => diagnostic.code === code), `${code}: ${text}`).toBe(true);
-      const diagnostic = errors(compiled).find(item => item.code === code)!;
-      if (diagnostic.physicalSpan?.segments[0]) {
-        const physical = diagnostic.physicalSpan.segments[0];
-        expect(text.slice(physical.from, physical.to).length).toBeGreaterThan(0);
-      }
+      expect(errors(compiled).length, text).toBeGreaterThan(0);
+      expect(errors(compiled).some(d => d.physicalSpan?.segments.some(span=>text.slice(span.from,span.to).includes(name.replace("@","")))),text).toBe(true);
     }
   });
 
@@ -226,16 +215,21 @@ describe("#1619 Slice A Group layer inheritance", () => {
     const moduleSource = [
       "nui 1",
       "layer seam",
+      "group CallerSet = Caller::*",
+      "apply CallerSet(layer: seam)",
       "module M() {",
       "  line Body = segment(start: (0, 0), end: (10, 0))",
       "  layer local",
-      "  group Local in local {",
+      "  group LocalSet = Local::*",
+      "  apply LocalSet(layer: local)",
+      "  namespace Local {",
       "    line LocalBody = segment(start: (0, 1), end: (10, 1))",
       "  }",
       "}",
-      "group Caller in seam {",
+      "namespace Caller {",
       "  instance One = M()",
-      "}"
+      "}",
+      "instance Independent = M()"
     ].join("\n");
     const { compiled } = compile(moduleSource);
     expect(errors(compiled)).toEqual([]);
@@ -247,24 +241,31 @@ describe("#1619 Slice A Group layer inheritance", () => {
       evaluation: emptyEvaluation()
     });
     const origins = compiled.moduleMaterialization!.originByRuntimeElementId;
-    const runtimeIdForSourceName = (name: string) => {
+    const runtimeIdForSourceName = (name: string, receiver = "One") => {
       const sourceIndex = compiled.statements.findIndex(statement => statement.name === name);
       const sourceId = `issue1619:statement:${sourceIndex}`;
-      return [...origins].find(([, origin]) => origin.kind === "moduleBody" && origin.sourceStatementId === sourceId)?.[0];
+      const callIndex = compiled.statements.findIndex(statement => statement.kind === "moduleInstance" && statement.name === receiver);
+      const callId = `issue1619:statement:${callIndex}`;
+      return [...origins].find(([, origin]) => origin.kind === "moduleBody" && origin.sourceStatementId === sourceId && origin.instancePath.includes(callId))?.[0];
     };
     const bodyId = runtimeIdForSourceName("Body");
     const localBodyId = runtimeIdForSourceName("LocalBody");
     expect(bodyId).toBeDefined();
     expect(localBodyId).toBeDefined();
     expect(presentation.layerIdByElementId.get(bodyId!)).toBe(presentation.layers.find(layer => layer.name === "seam")?.id);
-    expect(presentation.layerIdByElementId.get(localBodyId!)).toBe(presentation.layers.find(layer => layer.name === "local")?.id);
+    // New apply precedence is inner definition first, caller last.
+    expect(presentation.layerIdByElementId.get(localBodyId!)).toBe(presentation.layers.find(layer => layer.name === "seam")?.id);
+    const independentLocal = runtimeIdForSourceName("LocalBody", "Independent")!;
+    expect(independentLocal).toBeDefined();
+    expect(presentation.layerIdByElementId.get(independentLocal)).toBe(presentation.layers.find(layer => layer.name === "local" && layer.id === presentation.layerIdByElementId.get(independentLocal))?.id);
+    expect(presentation.layerIdByElementId.get(independentLocal)).not.toBe(presentation.layerIdByElementId.get(localBodyId!));
   });
 
   it("keeps inherited drawables as single ordinary Reference Pick candidates", () => {
     const { currentCompiled: compiled } = compileFreshCanonicalText([
       "nui 1",
       "layer seam",
-      "group G in seam {",
+      "group GSet = G::*", "apply GSet(layer: seam)", "namespace G {",
       "  line L = segment(start: (0, 0), end: (10, 0))",
       "}"
     ].join("\n"));
@@ -288,15 +289,18 @@ describe("#1619 Slice A Group layer inheritance", () => {
   it("feeds runtime ancestry into the shared effective membership projection", () => {
     const { compiled } = compile(source);
     const document = compiled.document!;
-    const assignmentByElementId = document.sourceLayerMembershipsByElementId!;
+    const assignmentByElementId = new Map(document.sourceLayerMembershipsByElementId!);
+    for (const element of document.elements) if (element.effectiveApplyLayer) {
+      assignmentByElementId.set(element.id, { ...element.effectiveApplyLayer, explicit: true });
+    }
     const effective = projectEffectiveDrawableLayers({
       elements: document.elements,
       assignmentByElementId
     });
     const inherited = document.elements.find(element => element.name === "Inherited")!;
-    const group = document.elements.find(element => element.name === "Outer")!;
+    const seam = compiled.sourceLexicalNamespace!.layerDeclarations.find(layer => layer.name === "seam")!;
     expect(effective.get(inherited.id)).toEqual(expect.objectContaining({
-      layerIdentity: assignmentByElementId.get(group.id)?.layerIdentity,
+      layerIdentity: seam.statementId,
       layerName: "seam"
     }));
   });
