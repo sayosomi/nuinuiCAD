@@ -5,6 +5,7 @@ import dedicatedExportProjections from "./fixtures/module-export-dedicated-repla
 import activeModuleExportProjections from "./fixtures/module-export-regression-projections.json";
 import sealedScopedStyleSources from "./fixtures/scoped-style-regression-sources.json";
 import generatedVisibilityProjections from "./fixtures/generated-visibility-regression-projections.json";
+import namespaceCutoverProjections from "./fixtures/namespace-cutover-replay-projections.json";
 
 const fingerprint = (source: string) => createHash("sha256").update(source).digest("hex");
 const sources: Readonly<Record<string, { source: string; sha256: string } | undefined>> = sealedSources;
@@ -45,14 +46,21 @@ const replayGeneratedVisibility = (source: string) => {
 export const projectGeneratedVisibilityReplaySource = (source: string): string =>
   replayGeneratedVisibility(source).active;
 
+const namespaceCutover:Readonly<Record<string,ModuleExportProjection|undefined>>=namespaceCutoverProjections;
+const replayNamespaceCutover=(source:string)=>{
+  const projection=namespaceCutover[fingerprint(source)];
+  return {projection,active:projection?applyModuleExportProjection(source,projection):source};
+};
+export const projectNamespaceCutoverReplaySource=(source:string)=>replayNamespaceCutover(source).active;
+
 const dedicatedProjections: Readonly<Record<string, ModuleExportProjection | undefined>> = dedicatedExportProjections;
 
 /** Apply after verifying the caller's independently sealed source or bundle. */
 export const projectDedicatedModuleExportSource = (source: string): string => {
   const projection = dedicatedProjections[fingerprint(source)];
-  return projectGeneratedVisibilityReplaySource(
+  return projectNamespaceCutoverReplaySource(projectGeneratedVisibilityReplaySource(
     projection ? applyModuleExportProjection(source, projection) : source
-  );
+  ));
 };
 
 export const projectDedicatedModuleExportBundle = <T extends { source: string; saved?: Record<string, string> }>(
@@ -72,7 +80,8 @@ const replay = (archived: string) => {
   const projection = projections[key];
   const afterExport = projection ? applyModuleExportProjection(source, projection) : source;
   const visibility = replayGeneratedVisibility(afterExport);
-  return { source, projection, visibilityProjection: visibility.projection, active: visibility.active };
+  const cutover=dedicatedProjections[fingerprint(visibility.active)]?{projection:undefined,active:visibility.active}:replayNamespaceCutover(visibility.active);
+  return {source,projection,visibilityProjection:visibility.projection,namespaceProjection:cutover.projection,active:cutover.active};
 };
 
 /** Returns the separately sealed current spelling of an archived regression. */
@@ -84,7 +93,7 @@ export const scopedStyleRegressionSource = (archived: string): string => {
   const canonical = (sealedScopedStyleSources as typeof sources)[fingerprint(archived)];
   if (!canonical) return canonicalRegressionSource(archived);
   expect(fingerprint(canonical.source)).toBe(canonical.sha256);
-  return projectGeneratedVisibilityReplaySource(canonical.source);
+  return projectNamespaceCutoverReplaySource(projectGeneratedVisibilityReplaySource(canonical.source));
 };
 
 export const canonicalRegressionFiles = (archived: Record<string, string>) => Object.fromEntries(
@@ -96,7 +105,7 @@ export const canonicalRegressionRanges = <T extends { from: number; to: number }
   archived: string,
   ranges: readonly T[]
 ): T[] => {
-  const { source, projection, visibilityProjection, active } = replay(archived);
+  const { source, projection, visibilityProjection, namespaceProjection, active } = replay(archived);
   const removed: number[] = [];
   let currentOffset = 0;
   for (let archivedOffset = 0; archivedOffset < archived.length; archivedOffset++) {
@@ -120,7 +129,7 @@ export const canonicalRegressionRanges = <T extends { from: number; to: number }
   const project = (offset: number, includeInsertion: boolean) => {
     const canonical = offset - removed.filter(marker => marker < offset).length;
     const exported = through(canonical, projection?.edits ?? [], includeInsertion);
-    return through(exported, visibilityProjection?.edits ?? [], includeInsertion);
+    return through(through(exported,visibilityProjection?.edits??[],includeInsertion),namespaceProjection?.edits??[],includeInsertion);
   };
   return ranges.map(range => {
     const from = project(range.from, true);

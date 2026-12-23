@@ -47,14 +47,14 @@ describe("Issue 1583 production Rust and Canvas reproduction controls", () => {
       "nui 1",
       "style Blue {", "  width: 0px,", "  fill: #0000ff,", "}",
       "style Red {", "  width: 2px,", "  color: #ff0000,", "}",
-      "group Figure {",
+      "namespace Figure {",
       "  line Back [Blue] = polyline(points: [(0, 0), (30, 0), (30, 30), (0, 30)], closed: true)",
       "  line Reflected = mirrorCopy(axis1: (0, 0), axis2: (0, 100), baseLines: [Back])",
       '  text Caption = label(text: "Caption", anchor: (10, 10), size: 6)',
       "  line Fore [Red] = segment(start: Later, end: (25, 15))",
       "  point Later = coordinate(x: 5, y: 15)",
       "}",
-      "layout L {", "  place Figure(at: (0, 0))", "}",
+      "group FigureSet = Figure::*", "layout L {", "  place FigureSet(at: (0, 0))", "}",
       "svg PrintIt(layout: L, layers: [default], margin: 0)"
     ].join("\n"), true);
     expect(fixture.compiled!.diagnostics).toEqual([]);
@@ -104,7 +104,7 @@ describe("Issue 1583 production Rust and Canvas reproduction controls", () => {
 module Sample() {
   line Piece = segment(start: (10, 1), end: (20, 1))
 }
-group Figure {
+namespace Figure {
   line Back = segment(start: (10, 0), end: (20, 0))
   instance A = Sample()
   for i in range(min: 0, max: 1, step: 1) {
@@ -115,8 +115,9 @@ group Figure {
   transformCopy Copies(startPoint: (10, 0), endPoint: (10, 6), parts: [Patch: Back])
   line Fore = segment(start: (10, 7), end: (20, 7))
 }
+group FigureSet = Figure::*
 layout L {
-  place Figure(at: (0, 0))
+  place FigureSet(at: (0, 0))
 }
 svg PrintIt(layout: L, layers: [default], margin: 0)`, true);
     expect(fixture.compiled!.diagnostics).toEqual([]);
@@ -161,7 +162,7 @@ svg PrintIt(layout: L, layers: [default], margin: 0)`, true);
   it("#2404 paints actual Rust-evaluated closed styles without implying openness from stroke width", async () => {
     const fixture = fixtureFromSource([
       "nui 1", "style Paint {", "  width: 0px,", "  fill: #506070,", "  fillOpacity: 0.5,", "}",
-      "group Figure {",
+      "namespace Figure {",
       "  line Box [Paint] = polyline(points: [(1, 2), (11, 2), (11, 12), (1, 12)], closed: true)",
       "  line Open [Paint] = polyline(points: [(21, 22), (31, 22), (31, 32), (21, 22)], closed: false)",
       "}"
@@ -314,12 +315,12 @@ svg PrintIt(layout: L, layers: [default], margin: 0)`, true);
   });
 
   it.each([
-    { name: "four-point nested groups", source: shortSource, layerName: "boxLayer", closed: true, segments: 4 },
+    { name: "four-point nested namespaces", source: shortSource, layerName: "boxLayer", closed: true, segments: 4 },
     { name: "parent points, record values and Bezier", source: handSource, layerName: "box_layer", closed: true, segments: 4 },
     { name: "open polyline control", source: shortSource.replace("closed: true", "closed: false"), layerName: "boxLayer", closed: false, segments: 3 },
     { name: "four-segment comparator", source: comparatorSource, layerName: "boxLayer", closed: false, segments: 4 }
   ])("$name preserves evaluated boundaries, draw, hit testing and layer toggles", async ({ source, layerName, closed, segments }) => {
-    const fixture = fixtureFromSource(source, true);
+    const fixture = fixtureFromSource(source, true, true);
     const compiledDocument = fixture.compiled!.doc;
     expect(fixture.compiled!.diagnostics).toEqual([]);
     const elements = fixture.elements;
@@ -406,7 +407,7 @@ svg PrintIt(layout: L, layers: [default], margin: 0)`, true);
   }, 60000);
 
   it("rejects an unresolved explicit layer before producing Canvas geometry", () => {
-    expect(() => fixtureFromSource(shortSource.replace("layer boxLayer", "")))
+    expect(() => fixtureFromSource(shortSource.replace("layer boxLayer", ""), true, true))
       .toThrow("layer-membership-undefined");
   });
 });

@@ -1,3 +1,4 @@
+import { isStaticNamedAuthoredScope } from "./sourceOwnership";
 import { projectAuthoringRootOnSavedGraph } from "../document/multiDocumentImportGraph";
 import { analyzeMultiDocumentModuleSemantics, moduleDeclarationContributor } from "../document/multiDocumentModuleSemantics";
 import { analyzeTypedDeclarations } from "../scalars/typedDeclarationAnalysis";
@@ -152,7 +153,7 @@ export const projectScalarGeometryUnassignedReference = (
         !attribute.unassignedReference && !plainGeometryOperand(attribute.value))) return;
       continue;
     }
-    if (statement.kind === "group" && !statement.attrs.length) { groups.add(at); continue; }
+    if (isStaticNamedAuthoredScope(statement) && (statement.kind === "namespace" || !statement.attrs.length)) { groups.add(at); continue; }
     if (statement.kind === "typedDeclaration" && !statement.exported && statement.valueType?.kind === "number" &&
         (at === index || savedImports || simpleScalar.test(statement.initializer) && !/[\p{ID_Continue}]\s*\(/u.test(statement.initializer))) continue;
     if (statement.kind === "element" && !statement.exported && !statement.extractPart &&

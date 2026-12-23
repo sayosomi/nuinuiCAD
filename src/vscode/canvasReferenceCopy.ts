@@ -238,7 +238,12 @@ export const canvasExampleCopyOccurrenceFor = (
       };
     }
   }
-  if (!compiled.namespaceTransition && instanceScope.kind !== "example") return null;
+  // Local unqualified Webview proof for a nested Example must establish a
+  // public slot. A graph-owned exact definition can still authorize a
+  // definition-only copy (never a caller-visible public name).
+  if (compiled.namespaceTransition
+      ? namespaceSite?.groupIndex !== null && !compiled.moduleRuntimeContext
+      : instanceScope.kind !== "example") return null;
   if (declaration?.kind !== "element" ||
       !moduleGeometryInterfaceTypeOfElement(declaration)) return null;
   if (declaration.extractPart) return canvasModuleDefinitionReferenceCopyLeaf(compiled, runtimeElementId, expectedGraphRoot)
@@ -335,7 +340,7 @@ const resolveCanvasExampleTailPublicMember = (
   let operandSegments:string[]=[];
   if (member === "segment") {
     const names=moduleNamesAt(origin.sourceStatementIndex);
-    if (body.extractPart || body.type !== "line" || body.construction !== "segment" || !names) return null;
+    if (body.extractPart || body.type !== "line" || body.construction !== "segment" || !body.name || !names) return null;
     operandSegments=[...names,body.name];
     operand=formatDslReferencePath({absolute:false,segments:operandSegments});
   } else {

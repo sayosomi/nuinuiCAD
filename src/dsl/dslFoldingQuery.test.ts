@@ -25,7 +25,7 @@ describe("DSL structural folding query", () => {
   });
   it("folds a simple multiline brace block", () => {
     expect(syntaxFoldsFor([
-      "group A {",
+      "namespace A {",
       "  point P = coordinate(x: 0, y: 0)",
       "}"
     ].join("\n"))).toEqual([
@@ -45,8 +45,8 @@ describe("DSL structural folding query", () => {
 
   it("folds nested multiline brace blocks independently", () => {
     expect(syntaxFoldsFor([
-      "group Outer {",
-      "  group Inner {",
+      "namespace Outer {",
+      "  namespace Inner {",
       "    point P = coordinate(x: 0, y: 0)",
       "  }",
       "}"
@@ -69,7 +69,7 @@ describe("DSL structural folding query", () => {
 
   it("anchors an inline brace block at the header line", () => {
     expect(syntaxFoldsFor([
-      "group A {",
+      "namespace A {",
       "  point P = coordinate(x: 0, y: 0)",
       "}"
     ].join("\n"))).toEqual([
@@ -159,7 +159,7 @@ describe("DSL structural folding query", () => {
 
   it("does not create an EOF-sized fold for an unclosed brace", () => {
     expect(syntaxFoldsFor([
-      "group A {",
+      "namespace A {",
       "  point P = coordinate(x: 0, y: 0)"
     ].join("\n"))).toEqual([]);
   });
@@ -167,7 +167,7 @@ describe("DSL structural folding query", () => {
   it("fails closed for an invalid else in a non-conditional block", () => {
     expect(syntaxFoldsFor([
       "}",
-      "group A {",
+      "namespace A {",
       "  point P = coordinate(x: 0, y: 0)",
       "} else {",
       "  point Q = coordinate(x: 1, y: 1)",
@@ -189,15 +189,15 @@ describe("DSL structural folding query", () => {
 
   it("keeps independent valid blocks around an invalid else", () => {
     expect(syntaxFoldsFor([
-      "group Before {",
+      "namespace Before {",
       "  point A = coordinate(x: 0, y: 0)",
       "}",
-      "group Broken {",
+      "namespace Broken {",
       "  point B = coordinate(x: 1, y: 1)",
       "} else {",
       "  point C = coordinate(x: 2, y: 2)",
       "}",
-      "group After {",
+      "namespace After {",
       "  point D = coordinate(x: 3, y: 3)",
       "}"
     ].join("\n"))).toEqual([
@@ -227,7 +227,7 @@ describe("DSL structural folding query", () => {
       "foo(",
       "  bar()",
       "",
-      "group A {",
+      "namespace A {",
       "  point P = coordinate(x: 0, y: 0)",
       "}"
     ].join("\n"))).toEqual([
@@ -237,14 +237,14 @@ describe("DSL structural folding query", () => {
 
   it("keeps independent valid structure around a malformed area", () => {
     expect(syntaxFoldsFor([
-      "group Before {",
+      "namespace Before {",
       "  point A = coordinate(x: 0, y: 0)",
       "}",
       "foo([",
       "  value",
       ")",
       "",
-      "group After {",
+      "namespace After {",
       "  point B = coordinate(x: 1, y: 1)",
       "}"
     ].join("\n"))).toEqual([

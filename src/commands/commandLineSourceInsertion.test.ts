@@ -65,16 +65,15 @@ describe("command-line source insertion", () => {
     });
   });
 
-  it("inserts a comment-line cursor inside its enclosing group", () => {
+  it("inserts a comment-line cursor inside its enclosing namespace without a runtime container", () => {
     const result = compiled([
       "nui 1",
-      "group G {",
+      "namespace G {",
       "  point A = coordinate(x: 0, y: 0)",
       "  // keep this comment with the following insertion",
       "}",
       "point B = coordinate(x: 1, y: 1)"
     ]);
-    const group = result.document!.elements.find((element) => element.name === "G")!;
 
     expect(sourceInsertionForCreation({
       cursor: { sourceRevision: 1, line: 4, lineCount: result.sourceLines.length, elementId: null },
@@ -82,7 +81,7 @@ describe("command-line source insertion", () => {
       statementMap: result.statementMap!
     })).toEqual({
       sourceRevision: 1,
-      insertionTarget: { insertionIndex: 2, parentGroupId: group.id },
+      insertionTarget: { insertionIndex: 1 },
       sourceInsertionLine: 4
     });
   });

@@ -121,7 +121,7 @@ describe("English DSL reference generator", () => {
     if (!coordinate) throw new Error("coordinate construction is missing");
 
     expect(coordinate.arguments.map((argument) => argument.arg)).toEqual([
-      "x", "y", "enabled", "visible", "id", "parent", "branch",
+      "x", "y",
     ]);
     expect(coordinate.arguments.find((argument) => argument.arg === "x")?.parameter).toMatchObject({
       key: "x",
@@ -456,7 +456,7 @@ describe("English DSL reference examples", () => {
       "```nui",
       "nui 1",
       "style Unused {",
-      "  visible: true,",
+      "  width: 1px,",
       "}",
       "```",
     ].join("\n"));
@@ -467,7 +467,7 @@ describe("English DSL reference examples", () => {
       "```nui",
       "nui 1",
       "style Unused {",
-      "  visible: true,",
+      "  width: 1px,",
       "}",
       "point Broken = unknown()",
       "```",

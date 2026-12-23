@@ -1,4 +1,5 @@
-import type { ElementId } from "../types/geometry";
+import { forGroupGeneratedElementId } from "../geometry/forGroupExpansion";
+import type { CadElement, ElementId } from "../types/geometry";
 import type { DependencyError, ForGroupGeneratedRow } from "../geometry/evaluationTypes";
 
 /** Project the evaluator's actual generated-to-template rows. This is not a
@@ -21,4 +22,45 @@ export const runtimeErrorTemplateOwner = (
   const rowOwner = templates.get(error.elementId);
   if (rowOwner && error.generatedTemplateElementId && rowOwner !== error.generatedTemplateElementId) return null;
   return error.generatedTemplateElementId ?? rowOwner ?? error.elementId;
+};
+
+
+/** Reconstruct each real ancestor occurrence from authored containment and
+ * the evaluator's ordinal path. Controls may have no generated drawable row;
+ * the same forward identity constructor is authoritative for both. */
+export const runtimeOccurrenceIdsFor = (
+  template: CadElement,
+  elementsById: ReadonlyMap<ElementId, CadElement>,
+  row: ForGroupGeneratedRow
+): ReadonlyMap<ElementId, ElementId> | null => {
+  if (row.templateElementId !== template.id || row.elementType !== template.type ||
+      !Array.isArray(row.occurrencePath) || !row.occurrencePath.length) return null;
+  const chain: CadElement[] = [template];
+  const visited = new Set([template.id]);
+  let parentId = template.parentGroupId;
+  while (parentId) {
+    const parent = elementsById.get(parentId);
+    if (!parent || visited.has(parent.id)) return null;
+    visited.add(parent.id);
+    chain.push(parent);
+    parentId = parent.parentGroupId;
+  }
+  const ids = new Map<ElementId, ElementId>();
+  let runtimeLoopId: ElementId | undefined;
+  let iterationIndex: number | undefined;
+  let depth = 0;
+  for (const element of chain.reverse()) {
+    const runtimeId = runtimeLoopId !== undefined && iterationIndex !== undefined
+      ? forGroupGeneratedElementId({forGroupId:runtimeLoopId, templateElementId:element.id, iterationIndex})
+      : element.id;
+    ids.set(element.id, runtimeId);
+    if (element.type !== "forGroup") continue;
+    const step = row.occurrencePath[depth++];
+    if (!step || step.templateForGroupId !== element.id ||
+        !Number.isSafeInteger(step.iterationIndex) || step.iterationIndex < 0) return null;
+    runtimeLoopId = runtimeId;
+    iterationIndex = step.iterationIndex;
+  }
+  return depth === row.occurrencePath.length && runtimeLoopId === row.forGroupId &&
+    iterationIndex === row.iterationIndex && ids.get(template.id) === row.generatedElementId ? ids : null;
 };

@@ -5399,7 +5399,7 @@ line Joined = join(paths: ${paths}, closed: false)`;
     ].join("\n");
     const rootOnly = ["nui 1", ...[10, 20, 30].map(x => `line Root${x} = segment(start: (${x}, 0), end: (${x}, 10))`)].join("\n");
     const f2 = [
-      "nui 1", "layer draft", "layer finished", "group G {",
+      "nui 1", "layer draft", "layer finished", "namespace G {",
       "  for outer in range(min: 0, max: 1, step: 1) {",
       "    line Base in draft = segment(start: (10,10), end: (110,10))",
       "    point Cut = coordinate(x: 50, y: 10)",
@@ -5407,19 +5407,19 @@ line Joined = join(paths: ${paths}, closed: false)`;
       "      point Bound = coordinate(x: 70, y: 10 + 10*inner)",
       "      extract E in finished(source: Base, parts: [lower: start..Cut, upper in draft: Bound..end])",
       "      move E::lower(from: (0,0), to: (0,50*outer + 20*inner))",
-      "    }", "  }", "}", "layout Layout {", "  place G(at: (0,0))", "}",
+      "    }", "  }", "}", "group GPrint = G::*", "layout Layout {", "  place GPrint(at: (0,0))", "}",
       "svg FinishedSVG(layout: Layout, layers: [finished])",
       "svg DraftSVG(layout: Layout, layers: [draft])"
     ].join("\n");
     const single = [
-      "nui 1", "layer draft", "layer finished", "group G {",
+      "nui 1", "layer draft", "layer finished", "namespace G {",
       "  line Base in draft = segment(start: (10,10), end: (110,10))",
       "  point Cut = coordinate(x: 50, y: 10)",
       "  for i in range(min: 0, max: 1, step: 1) {",
       "    point Bound = coordinate(x: 70, y: 10 + 10*i)",
       "    extract E in finished(source: Base, parts: [lower: start..Cut, upper in draft: Bound..end])",
       "    move E::lower(from: (0,0), to: (0,20*i))",
-      "  }", "}", "layout Layout {", "  place G(at: (0,0))", "}",
+      "  }", "}", "group GPrint = G::*", "layout Layout {", "  place GPrint(at: (0,0))", "}",
       "svg FinishedSVG(layout: Layout, layers: [finished])",
       "svg DraftSVG(layout: Layout, layers: [draft])"
     ].join("\n");
@@ -5442,13 +5442,13 @@ line Joined = join(paths: ${paths}, closed: false)`;
       { name: "F1", source: f1, probe: "Mark", count: 3, expected: { zoom: 21.8, panX: -436, panY: 109 } },
       { name: "root only", source: rootOnly, probe: "Root10", count: 3, expected: { zoom: 21.8, panX: -436, panY: 109 } },
       { name: "mixed", source: f1 + "\nline Control = segment(start: (200,0), end: (200,10))", probe: "Control", count: 4, expected: { zoom: 436 / 190, panX: -105 * 436 / 190, panY: 5 * 436 / 190 } },
-      { name: "generated hidden", source: f1.replace("end: (i, 10)", "end: (i, 10), visible: false"), probe: "Mark", count: 0, expected: displaced },
-      { name: "F2 error", source: f2, probe: "G", count: 4, expected: { zoom: 4.8, panX: -144, panY: 216 }, finished: true, errors: 2 },
-      { name: "F2 repaired", source: f2.replace("10 + 10*inner", "10"), probe: "G", count: 4, expected: { zoom: 4.8, panX: -144, panY: 216 }, finished: true, errors: 0, edit: true },
-      { name: "F2 reintroduced error", source: f2, probe: "G", count: 4, expected: { zoom: 4.8, panX: -144, panY: 216 }, finished: true, errors: 2, edit: true },
-      { name: "F2 recovered again", source: f2.replace("10 + 10*inner", "10"), probe: "G", count: 4, expected: { zoom: 4.8, panX: -144, panY: 216 }, finished: true, errors: 0, edit: true },
-      { name: "D1 single-for error", source: single, probe: "G", count: 2, expected: singleFit, errors: 1, single: true },
-      { name: "D3 single-for repaired", source: single.replace("10 + 10*i", "10"), probe: "G", count: 2, expected: singleFit, errors: 0, single: true, edit: true }
+      { name: "generated hidden", source: f1.replace("nui 1","nui 1\nlayer HiddenLayer").replace("line Mark =", "line Mark in HiddenLayer ="), probe: "Mark", count: 0, expected: displaced },
+      { name: "F2 error", source: f2, probe: "Base", count: 4, expected: { zoom: 4.8, panX: -144, panY: 216 }, finished: true, errors: 2 },
+      { name: "F2 repaired", source: f2.replace("10 + 10*inner", "10"), probe: "Base", count: 4, expected: { zoom: 4.8, panX: -144, panY: 216 }, finished: true, errors: 0, edit: true },
+      { name: "F2 reintroduced error", source: f2, probe: "Base", count: 4, expected: { zoom: 4.8, panX: -144, panY: 216 }, finished: true, errors: 2, edit: true },
+      { name: "F2 recovered again", source: f2.replace("10 + 10*inner", "10"), probe: "Base", count: 4, expected: { zoom: 4.8, panX: -144, panY: 216 }, finished: true, errors: 0, edit: true },
+      { name: "D1 single-for error", source: single, probe: "Base", count: 2, expected: singleFit, errors: 1, single: true },
+      { name: "D3 single-for repaired", source: single.replace("10 + 10*i", "10"), probe: "Base", count: 2, expected: singleFit, errors: 0, single: true, edit: true }
     ];
     const rootUri = "file:///tmp/issue-1952/root.nui";
     const view = render(<VSCodeApp api={api} />);
@@ -5456,6 +5456,7 @@ line Joined = join(paths: ${paths}, closed: false)`;
       let nextVersion = 0;
       for (const fixture of cases) {
         const version = ++nextVersion;
+        act(()=>useCadUiStore.setState({canvasLayerViewOverrides:new Map()}));
         const requestStart = requests.length;
         const frameStart = canvas.productionFrames.length;
         await send({
@@ -5471,6 +5472,11 @@ line Joined = join(paths: ${paths}, closed: false)`;
         await waitFor(() => expect(canvas.productionFrames.slice(frameStart).some(frame =>
           frame.documentVersion === version && frame.hostRootDocumentId === rootUri && frame.isCurrentDraw && !frame.isProjectedDraw
         ), fixture.name).toBe(true));
+        if (fixture.name==="generated hidden") {
+          const hidden=drawingSurface.props!.hostAdapter.canvasLayerPresentation!.layers.find(row=>row.name==="HiddenLayer")!;
+          act(()=>useCadUiStore.setState({canvasLayerViewOverrides:new Map([[hidden.id,{rowId:hidden.id,sourceVisible:true,visible:false}]])}));
+          await waitFor(()=>expect(drawingSurface.props!.hostAdapter.canvasLayerPresentation!.hiddenLayerIds.has(hidden.id)).toBe(true));
+        }
         if (fixture.finished || fixture.single) {
           const layers = drawingSurface.props!.hostAdapter.canvasLayerPresentation!.layers;
           const draft = layers.find(layer => layer.name === "draft");
@@ -5541,22 +5547,9 @@ line Joined = join(paths: ${paths}, closed: false)`;
             }));
           }
           if (fixture.finished) {
-            const updated = fixture.source.replace("layer draft", "layer draft(visible: false)");
-            const hiddenVersion = ++nextVersion;
-            const requestStart = requests.length;
-            const frameStart = canvas.productionFrames.length;
-            await send({
-              type: "commitText", sourceText: updated, reason: "edit", documentVersion: hiddenVersion, hostDocumentUri: rootUri
-            });
-            await waitFor(() => expect(requests.slice(requestStart)).toHaveLength(1));
-            const hidden = requests[requestStart]!;
-            const payload = await rust.evaluateInput(hidden.input);
-            await send({ type: "rustEvaluationResponse", id: hidden.id, payload });
-            await waitFor(() => expect(canvas.productionFrames.slice(frameStart).some(frame =>
-              frame.documentVersion === hiddenVersion && frame.isCurrentDraw && !frame.isProjectedDraw)).toBe(true));
-            const hiddenDraft = drawingSurface.props!.hostAdapter.canvasLayerPresentation!.layers.find(layer => layer.name === "draft")!;
-            expect(hiddenDraft.id).toBe(draft.id);
-            expect(hiddenDraft.sourceVisible).toBe(false);
+            act(()=>useCadUiStore.setState({canvasLayerViewOverrides:new Map([[draft.id,{rowId:draft.id,sourceVisible:true,visible:false}]])}));
+            await waitFor(()=>expect(drawingSurface.props!.hostAdapter.canvasLayerPresentation!.hiddenLayerIds.has(draft.id)).toBe(true));
+
           }
         }
         const requestsBeforeFit = requests.length;
@@ -5883,7 +5876,7 @@ line Joined = join(paths: ${paths}, closed: false)`;
     const admittedFace = kind === "original" || kind === "original-load-failure";
     const initial = hasOriginalLabels ? original : kind === "reduced"
       ? ["nui 1", "export module NaturalLabel() {", "  " + line, "}", "example {", "  instance Trial = NaturalLabel()", "}", ""].join("\n")
-      : ["nui 1", "group G {", "  " + line, "}", ""].join("\n");
+      : ["nui 1", "namespace G {", "  " + line, "}", ""].join("\n");
     let sourceText = initial;
     const path = "/tmp/issue-2061-" + kind + "/sample.nui";
     const uri = vscode.Uri.file(path) as unknown as HostTestUri;

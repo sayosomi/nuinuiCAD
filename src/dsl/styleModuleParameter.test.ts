@@ -123,7 +123,7 @@ it("leaves an uninstantiated required parameter as an authored declaration, not 
 
 it("does not fall through to a parameter when a nearer Group const owns the same name", () => {
   const text = source("hair")
-    .replace("  style Hair {", '  group Inner {\n    const hair: string = "#FFC9C9"\n  style Hair {')
+    .replace("  style Hair {", '  namespace Inner {\n    const hair: string = "#FFC9C9"\n  style Hair {')
     .replace("\n}\ninstance Lime", "\n  }\n}\ninstance Lime");
   const compiled = compileFreshCanonicalText(text);
   expect(compiled.diagnostics.filter(item => item.severity === "error")).toEqual([]);
@@ -293,7 +293,7 @@ it("attributes a default forwarding refusal to the earlier default in the saved 
 
 it("refuses F2 rather than capturing a closer Group const used by a fixed Style", () => {
   const text = source("hair")
-    .replace("  style Hair {", '  group Inner {\n    const shade: string = "#FFC9C9"\n  style Hair {')
+    .replace("  style Hair {", '  namespace Inner {\n    const shade: string = "#FFC9C9"\n  style Hair {')
     .replace("\n}\ninstance Lime", "\n  }\n}\ninstance Lime");
   const compiled = compileFreshCanonicalText(text).currentCompiled;
   expect(compiled.diagnostics).toEqual([]);

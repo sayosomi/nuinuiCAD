@@ -1,5 +1,4 @@
 import { describe, expect, it } from "vitest";
-import { projectEffectiveDrawableLayers } from "../model/effectiveDrawableLayer";
 import {
   compileDslDocument, DEFAULT_SOURCE_LAYER_ID, parseDslSnapshot,
   verifyGeometryConstConversionSemantics,
@@ -235,8 +234,8 @@ describe("geometry const conversion compiler proof", () => {
   });
 
   it("does not discard a drawable-bound placement origin used by print and SVG (N3)", () => {
-    const prefix = ["nui 1", "group Pattern {", "  point A = coordinate(x: 3, y: 4)", "}"];
-    const text = [...prefix, "layout L {", "  place Pattern(origin: Pattern::A, at: (10, 20))", "}",
+    const prefix = ["nui 1", "namespace Pattern {", "  point A = coordinate(x: 3, y: 4)", "}"];
+    const text = [...prefix, "group PatternGeometry=[]", "layout L {", "  place PatternGeometry(origin: Pattern::A, at: (10, 20))", "}",
       "print Paper(layout: L, layers: [default], paper: a4, overlap: 0)",
       "svg Vector(layout: L, layers: [default], margin: 0)"].join("\n");
     const input = compile(text, 1);
@@ -270,9 +269,9 @@ describe("geometry const conversion compiler proof", () => {
 
 describe("geometry conversion preserves output layer references through source offset changes", () => {
   const prefix = [
-    "nui 1", "layer Ink", "group Pattern in Ink {",
-    "  line Edge = segment(start: (0, 0), end: (10, 10))", "}",
-    "layout L {", "  place Pattern(at: (10, 20))", "}"
+    "nui 1", "layer Ink", "namespace Pattern {",
+    "  line Edge in Ink = segment(start: (0, 0), end: (10, 10))", "}",
+    "group PatternGeometry=Pattern::*", "layout L {", "  place PatternGeometry(at: (10, 20))", "}"
   ];
   const target = "point A = coordinate(x: 3, y: 4)";
   const print = "print Paper(layout: L, layers: [Ink], paper: a4, overlap: 0)";
@@ -369,7 +368,7 @@ it.each([
   ["arc A", "const A: path", "arc(center: (0, 0), radius: 5, start: 0, end: 90, direction: @counterclockwise)"],
   ["curve A", "const A: path", "bezier(start: (0, 0), end: (3, 4), startAngle: 0, startLength: 1, endAngle: 180, endLength: 1)"]
 ])("#2166 preserves scoped explicit Layer with %s", (header, constant, initializer) => {
-  const text = ["nui 1", "layer Outer", "layer Ink", "group G in Outer {",
+  const text = ["nui 1", "layer Ink", "namespace G {",
     "  " + header + "\t in Ink = " + initializer, "}"].join("\n");
   const input = compile(text, 1);
   expect(input.compiled.diagnostics).toEqual([]);
@@ -408,34 +407,21 @@ it.each(["Ink", "default"])("#2166 refuses missing, stale or conflicting members
   }
 });
 
-it("#2166 keeps an inherited Group assignment after an unannotated round trip", () => {
-  const text = ["nui 1", "layer Base", "group G in Base {",
-    "  line A = segment(start: (0, 0), end: (3, 4))", "}"].join("\n");
-  const input = compile(text, 1);
+it("#2166 rejects conversion that would change an applied Group membership and leaves unrelated namespace geometry convertible",()=>{
+  const text=["nui 1","layer Base","namespace G {","line A=segment(start:(0,0),end:(3,4))",
+    "line B=segment(start:(0,2),end:(3,6))","}","group Selected=[G::A]","apply Selected(layer:Base)"].join("\n");
+  const input=compile(text,1);
   expect(input.compiled.diagnostics).toEqual([]);
-  const forward = verifyGeometryConstConversionSemantics(input.source, input.compiled, text.indexOf("A ="), "to-const");
+  const rejected=verifyGeometryConstConversionSemantics(input.source,input.compiled,text.indexOf("A="),"to-const");
+  expect(rejected.status).toBe("rejected");
+  const forward=verifyGeometryConstConversionSemantics(input.source,input.compiled,text.indexOf("B="),"to-const");
   expect(forward.status).toBe("candidate");
-  if (forward.status !== "candidate") throw new Error("missing inherited conversion");
-  const { header, before, candidate, proposedSource } = forward.change;
-  expect(proposedSource).toBe(text.replace("line A", "const A: line"));
-  const reverse = verifyGeometryConstConversionSemantics({ normalizedSource: proposedSource, sourceRevision: 2 },
-    candidate, proposedSource.indexOf("A:"), "to-drawable");
+  if(forward.status!=="candidate")throw Error(forward.reason);
+  expect(forward.change.proposedSource).toBe(text.replace("line B","const B: line"));
+  const reverse=verifyGeometryConstConversionSemantics({normalizedSource:forward.change.proposedSource,sourceRevision:2},
+    forward.change.candidate,forward.change.proposedSource.indexOf("B:"),"to-drawable");
   expect(reverse.status).toBe("candidate");
-  if (reverse.status !== "candidate") throw new Error("missing inherited restoration");
-  expect(reverse.change.proposedSource).toBe(text);
-  const layerId = before.sourceLexicalNamespace!.layerDeclarations.find(layer => layer.name === "Base")!.statementId;
-  for (const artifact of [before, reverse.change.candidate]) {
-    const id = artifact.statementMap.elementIdByStatementIndex.get(header.statementIndex)!;
-    expect(artifact.sourceLexicalNamespace!.layerMembershipsByStatementIndex.get(header.statementIndex)).toMatchObject({
-      sourceStatementId: header.statementId, layerIdentity: DEFAULT_SOURCE_LAYER_ID, layerName: "default", explicit: false
-    });
-    expect(projectEffectiveDrawableLayers({
-      elements: artifact.document.elements, assignmentByElementId: artifact.document.sourceLayerMembershipsByElementId!
-    }).get(id)).toMatchObject({ layerName: "Base", layerIdentity: layerId });
-  }
-  expect(candidate.sourceLexicalNamespace!.layerMembershipsByStatementIndex.has(header.statementIndex)).toBe(false);
-  expect(candidate.document.sourceLayerMembershipsBySourceStatementId?.get(header.statementId)).toBeUndefined();
-  expect(candidate.statementMap.elementIdByStatementIndex.has(header.statementIndex)).toBe(false);
+  if(reverse.status==="candidate")expect(reverse.change.proposedSource).toBe(text);
 });
 
 it.each(["point A", "const A: point"] as const)(
@@ -484,7 +470,7 @@ it("#2166 keeps the existing refusal for a Module body with only an instance-sco
 describe("#2387 Style selector authority", () => {
   const stroke = (name: string, width: number) => [`style ${name} {`, `  width: ${width}px,`, "}"];
   const base = (header: string, selector = "[Guide, Accent]") => [
-    "nui 1", ...stroke("Guide", 2), ...stroke("Accent", 5), "group G {",
+    "nui 1", ...stroke("Guide", 2), ...stroke("Accent", 5), "namespace G {",
     ...stroke("Guide", 7).map(line => "  " + line),
     `  ${header}${selector} = coordinate(x: 3, y: 4)`,
     "}", "line Other[Guide] = segment(start: (0, 0), end: (10, 0))"
@@ -534,7 +520,7 @@ describe("#2387 Style selector authority", () => {
         invalid.source.normalizedSource.indexOf(header), direction)).toMatchObject({ status: "rejected" });
     }
     for (const [tail, selector] of [
-      [["group OtherScope {", ...stroke("Hidden", 5).map(line => "  " + line), "}"], "Hidden"],
+      [["namespace OtherScope {", ...stroke("Hidden", 5).map(line => "  " + line), "}"], "Hidden"],
       [[...stroke("Duplicate", 1), ...stroke("Duplicate", 2)], "Duplicate"]
     ] as const) {
       const text = ["nui 1", `${header}[${selector}] = coordinate(x: 3, y: 4)`, ...tail].join("\n");
@@ -564,10 +550,10 @@ describe("#2387 Style selector authority", () => {
       .toMatchObject({ status: "rejected" });
   });
 
-  it("keeps Group, Module instance and extract selectors while converting an inherited-only member", () => {
+  it("keeps Module instance and extract selectors while converting an unrelated namespace member", () => {
     const text = ["nui 1", ...stroke("Guide", 3), "module Shape() {",
       "  line Child = segment(start: (0, 0), end: (5, 0))", "}",
-      "group G[Guide] {", "  point A = coordinate(x: 3, y: 4)", "}",
+      "namespace G {", "  point A = coordinate(x: 3, y: 4)", "}",
       "instance Use[Guide] = Shape()", "line Base = segment(start: (0, 0), end: (8, 0))",
       "extract E[Guide](source: Base, parts: [Cut[Guide]: start..end])"
     ].join("\n");
@@ -580,7 +566,7 @@ describe("#2387 Style selector authority", () => {
     const entries = [...result.change.candidate.sourceLexicalNamespace!.styleSelectorsByStatementIndex];
     expect(entries.map(([owner, rows]) => [
       result.change.candidate.statements[owner]!.name, rows.map(r => [r.partIndex, r.slot, r.declaration?.statementId])
-    ])).toEqual([["G", [[null, 0, "proof:1"]]], ["Use", [[null, 0, "proof:1"]]],
+    ])).toEqual([["Use", [[null, 0, "proof:1"]]],
       ["E", [[null, 0, "proof:1"], [0, 0, "proof:1"]]]]);
   });
 });
@@ -602,8 +588,8 @@ describe("#2388 evidence is classified only for the exact original conversion re
       "module Panel() {", "  point A = coordinate(x: 3, y: 4)", "}", "instance I = Panel()"
     ], "semantic-proof-failed", undefined, null],
     ["layout origin", "A =", "to-const", [
-      "group Pattern {", "  point A = coordinate(x: 3, y: 4)", "}", "layout L {",
-      "  place Pattern(origin: Pattern::A, at: (10, 20))", "}",
+      "namespace Pattern {", "  point A = coordinate(x: 3, y: 4)", "}", "group PatternGeometry=[]", "layout L {",
+      "  place PatternGeometry(origin: Pattern::A, at: (10, 20))", "}",
       "print Paper(layout: L, layers: [default], paper: a4, overlap: 0)"
     ], "candidate-unavailable", {kind:"layout-origin", name:"A"}, "Pattern::A"],
     ["drawable-only read", "A =", "to-const", [
@@ -681,4 +667,29 @@ it("#2388 leaves a first unowned diagnostic generic even when a later missing bi
   };
   expect(verifyGeometryConstConversionSemantics(source,competing,text.indexOf("A ="),"to-const"))
     .toEqual({status:"rejected",reason:"semantic-proof-failed"});
+});
+
+
+describe("namespace cutover Geometry/Const membership proof", () => {
+  const text = [
+    "nui 1", "namespace N {",
+    "  point A = coordinate(x: 3, y: 4)",
+    "  point B = coordinate(x: 9, y: 7)", "}",
+    "point C = coordinate(x: 11, y: 12)",
+    "group Inner = N::*", "group Both = [C, Inner, C]"
+  ].join("\n");
+  it("does not implicitly change wildcard membership in composed selections in either direction", () => {
+    const { source, compiled } = compile(text, 1);
+    expect(verifyGeometryConstConversionSemantics(source, compiled, text.indexOf("A ="), "to-const").status).toBe("rejected");
+    const constant=text.replace("point A =","const A: point =");
+    const after=compile(constant,2);
+    expect(verifyGeometryConstConversionSemantics(after.source,after.compiled,constant.indexOf("A: point"),"to-drawable").status).toBe("rejected");
+    expect(verifyGeometryConstConversionSemantics(source,compiled,text.indexOf("C ="),"to-const").status).toBe("rejected");
+  });
+  it("refuses an explicitly named member, even if an earlier wildcard deduplicates it", () => {
+    const explicit = text.replace("group Both = [C, Inner, C]", "group Both = [C, Inner, N::A]");
+    const { source, compiled } = compile(explicit, 1);
+    expect(compiled.diagnostics.filter(d => d.severity === "error")).toEqual([]);
+    expect(verifyGeometryConstConversionSemantics(source, compiled, explicit.indexOf("A ="), "to-const").status).toBe("rejected");
+  });
 });

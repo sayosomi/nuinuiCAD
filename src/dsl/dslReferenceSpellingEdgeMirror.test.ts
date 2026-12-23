@@ -6,7 +6,7 @@ const text = (kind: "edge" | "mirrorMove", first: string, second: string) => {
     ? `edge [${first}#end, ${second}#start](index:0)`
     : `mirrorMove [${first}, ${second}](axis1:(0,0),axis2:(0,1))`;
   return [
-    "nui 1", "line First = segment(start:(0,0),end:(12,0))", "group Band {",
+    "nui 1", "line First = segment(start:(0,0),end:(12,0))", "namespace Band {",
     "  line First = segment(start:(0,0),end:(12,0))",
     "  line Second = segment(start:(12,4),end:(12,-4))",
     `  ${header} // keep`, "}"

@@ -266,7 +266,7 @@ describe("#2430 ordinary array control condition", () => {
       `const out: number[] = if (${role === "literal only" ? "true" : `(${term}) > 0`}) { ${role === "condition only" ? "[8]" : `[(${term}) + 1]`} } else { xs }`,
       "point Probe = coordinate(x: out[0], y: 0)"
     ];
-    const source = ["nui 1", "record Pair(x: number)", "record Box(inner: Pair?)", ...(scope === "group" ? ["group Front {", ...lines.map(line => `  ${line}`), "}"] : lines)].join("\n");
+    const source = ["nui 1", "record Pair(x: number)", "record Box(inner: Pair?)", ...(scope === "group" ? ["namespace Front {", ...lines.map(line => `  ${line}`), "}"] : lines)].join("\n");
     const snapshot = { normalizedSource: source, sourceRevision: 17 };
     const preparsed = parseDslSnapshot(snapshot, true);
     const authoredIds = new Map(preparsed.statements.map((_, index) => [index, `fixed:2430:${scope}:${index}`]));
@@ -300,7 +300,7 @@ describe("#2430 ordinary array control condition", () => {
     const maybeFieldPath = [{ recordStatementId: identityFor("Box"), fieldIndex: 0 }, pairField];
     const maybeRecord = recordValueCollectionIdFor([], identityFor("maybe"));
     const expectedProjection = recordFieldCollectionValueIdFor(maybeRecord, pairField, maybeFieldPath);
-    const delta = scope === "group" ? 1 : 0;
+    const delta = 0; // Pure namespaces add no runtime source-order entry.
     expect(descriptor.sourceOrder).toBe(6 + delta);
     const valueOrder = 1.5 + delta;
     const admitted = (node: TypedScalarExpression, placement: "condition" | "member") => {
@@ -327,7 +327,7 @@ describe("#2430 ordinary array control condition", () => {
         if (authored.kind !== "binary" || authored.operator !== "??") throw new Error("Missing authored fallback");
         expect(unwrap(authored.left)).toMatchObject({ kind: "optionalMember", target: {
           kind: "recordField", collectionValueId: expectedProjection,
-          targetSourceOrder: (placement === "condition" ? 4 : 8) + delta,
+          targetSourceOrder: placement === "condition" ? 4 + delta : 8 + (scope === "group" ? 1 : 0),
           field: { ...pairField, fieldPath: maybeFieldPath }
         } });
         expect((input.bindingVersions?.collectionValues ?? input.scalarProgram?.collectionValues)?.find(
@@ -354,7 +354,7 @@ describe("#2430 ordinary array control condition", () => {
       }
       expect(selected).toMatchObject({ valueId: `${identityFor("out")}:then`,
         sourceValueId: `${identityFor("out")}:then:literal-ordinals`,
-        binderId: `${identityFor("out")}:then:literal-member`, sourceOrder: 10 + delta });
+        binderId: `${identityFor("out")}:then:literal-member`, sourceOrder: sourceDoc.statements.findIndex(statement => statement.name === "out") });
       expect((input.bindingVersions?.collectionValues ?? input.scalarProgram?.collectionValues)?.find(
         value => value.valueId === selected.sourceValueId)).toMatchObject({ kind: "literal",
           members: [{ kind: "literal", value: { kind: "number", value: 0 } }] });

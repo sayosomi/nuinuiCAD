@@ -421,6 +421,7 @@ mod tests {
             instance_base_geometry: HashMap::new(),
             errors: Vec::new(),
             geometry_value_errors: Vec::new(),
+            inactive_geometry_value_instance_paths: Vec::new(),
             warnings: Vec::new(),
         };
         evaluate_bezier_extreme_point(&element, &(HashMap::new(), HashMap::new()), &mut state);
@@ -484,6 +485,7 @@ mod tests {
             instance_base_geometry: HashMap::new(),
             errors: Vec::new(),
             geometry_value_errors: Vec::new(),
+            inactive_geometry_value_instance_paths: Vec::new(),
             warnings: Vec::new(),
         };
 

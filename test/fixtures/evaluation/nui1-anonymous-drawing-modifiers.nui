@@ -13,10 +13,13 @@ style NoStroke {
   width: 0px,
 }
 layer Finished
-group [Guide] {
+layer Hidden
+group StyledGeometry=Styled::*
+apply StyledGeometry(style:Guide)
+namespace Styled {
   line [Weight, Accent] in Finished = segment(start: (0, 0), end: (10, 0))
   line [NoStroke] in Finished = segment(start: (0, 2), end: (10, 2))
-  line = segment(start: (0, 4), end: (10, 4), visible: false)
+  line in Hidden = segment(start: (0, 4), end: (10, 4))
   point [Accent] = coordinate(x: 2, y: 3)
   text [Accent] = label(text: "note", anchor: none, size: 3)
 }

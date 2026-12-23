@@ -16,7 +16,6 @@ import { tokenizeScalarExpression } from "../scalars/expressionTokenizer";
 import { typecheckScalarExpression } from "../scalars/expressionTypecheck";
 import { createCadElementId } from "../model/cadIds";
 import { isLineLikeElement, referenceAnchor } from "../model/pointAnchors";
-import { descendantIdsForGroup } from "../model/groups";
 import type { ElementNameContext } from "../model/elementNames";
 import { dslValueTypeForParameterDefinition, findParameterDefinition } from "../parameters/parameterDefinitions";
 import { setParameterValue } from "../parameters/parameterAccess";
@@ -29,7 +28,7 @@ import {
 } from "./dslReferences";
 import type { RuntimeGeometryInputTarget } from "./moduleGeometryRuntimeLowering";
 import { formatDslSourceReference, parseDslAuthoredConstructionInputReference, parseDslAuthoredGeometryOperandReference, parseDslSourceReference } from "./dslReferenceTokens";
-import { invalidMirrorCopyGroupReference, legacyMirrorCopyGroupSelector, resolveMirrorCopyGroupReference } from "./mirrorCopyGroupReference";
+import { legacyMirrorCopyGroupSelector } from "./mirrorCopyGroupReference";
 import { unquoteDslString } from "./dslTokens";
 import type { DslDiagnostic, DslSpan } from "./dslTypes";
 import type { ScannedArg } from "./dslArgScanner";
@@ -435,15 +434,11 @@ export const applyArgs = (
       }
       return resolvedId;
     })();
-  const mirrorCopyGroupReferenceList = (value: string, sourceSpan: DslSpan): string[] | null => {
-    if (next.type !== "symmetricCopyLine") return null;
+  const mirrorCopyPathReferenceList = (value: string, sourceSpan: DslSpan): string[] | null => {
+    if (next.type !== "symmetricCopyLine" || !value.trim().startsWith("[") || !value.trim().endsWith("]")) return null;
+    // A path list preserves each authored occurrence, including collections
+    // and repeats. A namespace or a geometry Set is not a path collection.
     const items = referenceListItems(value);
-    const lexical = resolvers.index.sourceLexicalResolution;
-    const statementIndex = lexical?.statementIndexByElementId.get(next.id);
-    const groups = items.map(({ text }) => lexical && statementIndex !== undefined
-      ? resolveMirrorCopyGroupReference(lexical.sourceNamespace, statementIndex, text)
-      : null);
-    if (!groups.some(Boolean) && !items.some(item => item.text.trim().startsWith("@"))) return null;
     const ids: string[] = [];
     const targets: RuntimeGeometryInputTarget[] = [];
     let hasInputTargets = false;
@@ -451,84 +446,45 @@ export const applyArgs = (
       ids.push(id);
       targets.push({ kind: "drawable", elementId: id, geometryType: "line" });
     };
-    for (const [index, item] of items.entries()) {
+    for (const item of items) {
       const selector = item.text.trim();
       const itemSpan = {
         start: sourceSpan.start + item.offset,
         end: sourceSpan.start + item.offset + item.text.length
       };
-      const group = groups[index];
-      if (selector.startsWith("@") || (group && !group.bare)) {
-        diagnostics.push({
-          ...(group && !group.bare ? invalidMirrorCopyGroupReference : legacyMirrorCopyGroupSelector),
-          severity: "error",
-          line: resolvers.line,
-          column: itemSpan.start + 1,
-          logicalSpan: itemSpan
-        });
+      if (selector.startsWith("@")) {
+        diagnostics.push({ ...legacyMirrorCopyGroupSelector, severity:"error",
+          line:resolvers.line,column:itemSpan.start+1,logicalSpan:itemSpan });
         continue;
       }
-      if (!group) {
-        const collection = resolvers.resolveLineReferenceList?.(
-          selector, resolvers.index, resolvers.line, diagnostics, next, itemSpan
-        ) ?? lowerSourceGeometryArrayLineReferenceList(selector, resolvers.index, next);
-        if (Array.isArray(collection)) {
-          for (const target of collection) {
-            if (typeof target === "string") appendDrawable(target);
-            else {
-              targets.push(target);
-              ids.push(target.kind === "drawable" ? target.elementId : "");
-              hasInputTargets = true;
-            }
+      const collection = resolvers.resolveLineReferenceList?.(
+        selector, resolvers.index, resolvers.line, diagnostics, next, itemSpan
+      ) ?? lowerSourceGeometryArrayLineReferenceList(selector, resolvers.index, next);
+      if (Array.isArray(collection)) {
+        for (const target of collection) {
+          if (typeof target === "string") appendDrawable(target);
+          else {
+            targets.push(target);
+            ids.push(target.kind === "drawable" ? target.elementId : "");
+            hasInputTargets = true;
           }
-          continue;
-        }
-        if (collection && isDeferredGeometryInputTarget(collection)) {
-          targets.push(collection);
-          ids.push(collection.kind === "drawable" ? collection.elementId : "");
-          hasInputTargets = true;
-          continue;
-        }
-        if (canDeferSourceLineCollection(selector, resolvers.index, next)) continue;
-        const first = targets.length;
-        const id = lineReferenceId(item.text, "baseLineIds", itemSpan, targets);
-        if (targets.length === first) appendDrawable(id);
-        else {
-          ids.push(id);
-          hasInputTargets = true;
         }
         continue;
       }
-      const groupId = lexical?.elementIdByStatementIndex.get(group.declaration.statementIndex);
-      if (!groupId || !resolvers.index.elementsById.has(groupId)) {
-        diagnostics.push({
-          severity: "error",
-          line: resolvers.line,
-          column: itemSpan.start + 1,
-          code: "mirror-copy-group-unavailable",
-          message: `mirrorCopy group「${selector}」のcompiled membershipを取得できません。`,
-          presentation: { key: "diagnostic.mirror-copy-group-unavailable", parameters: { name: selector } },
-          logicalSpan: itemSpan
-        });
+      if (collection && isDeferredGeometryInputTarget(collection)) {
+        targets.push(collection);
+        ids.push(collection.kind === "drawable" ? collection.elementId : "");
+        hasInputTargets = true;
         continue;
       }
-      const members = descendantIdsForGroup(resolvers.index.elements, groupId).flatMap((memberId) => {
-        const element = resolvers.index.elementsById.get(memberId);
-        return element && element.type !== "symmetricCopyLine" && isLineLikeElement(element) ? [memberId] : [];
-      });
-      if (members.length === 0) {
-        diagnostics.push({
-          severity: "error",
-          line: resolvers.line,
-          column: itemSpan.start + 1,
-          code: "mirror-copy-group-empty",
-          message: `mirrorCopy group「${selector}」にline-like geometry declarationがありません。`,
-          presentation: { key: "diagnostic.mirror-copy-group-empty", parameters: { name: selector } },
-          logicalSpan: itemSpan
-        });
-        continue;
+      if (canDeferSourceLineCollection(selector, resolvers.index, next)) continue;
+      const first = targets.length;
+      const id = lineReferenceId(item.text, "baseLineIds", itemSpan, targets);
+      if (targets.length === first) appendDrawable(id);
+      else {
+        ids.push(id);
+        hasInputTargets = true;
       }
-      for (const member of members) appendDrawable(member);
     }
     if (hasInputTargets) resolvers.recordGeometryInputTarget?.(next.id, "baseLineIds", targets);
     return ids;
@@ -759,11 +715,11 @@ export const applyArgs = (
             ));
             break;
           }
-          const mirrorCopyGroups = moduleLowered === null
-            ? mirrorCopyGroupReferenceList(value, scanned.valueSpan)
+          const mirrorCopyPaths = moduleLowered === null
+            ? mirrorCopyPathReferenceList(value, scanned.valueSpan)
             : null;
-          if (mirrorCopyGroups) {
-            next = setParameterValue(next, parameterKey, mirrorCopyGroups);
+          if (mirrorCopyPaths) {
+            next = setParameterValue(next, parameterKey, mirrorCopyPaths);
             break;
           }
           if (moduleLowered && isDeferredGeometryInputTarget(moduleLowered)) {

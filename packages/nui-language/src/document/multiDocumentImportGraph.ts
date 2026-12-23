@@ -188,13 +188,11 @@ export type BuildMultiDocumentImportGraphInput<Metadata = unknown> = {
   ) => void;
 };
 
-// All source uses the canonical grammar; the temporary pre-cutover interpretation
-// is part of both cache keys so an identical saved snapshot cannot carry the
-// other phase's declaration indexes. Remove the partition at coordinated cutover.
-const cacheKey = (documentId: DocumentId, fingerprint: SavedSourceFingerprint, namespaceTransition?: true) =>
-  `${namespaceTransition ? "namespace-transition" : "public"}\u0000${documentId}\u0000${fingerprint}`;
-const authoredIdentityKey = (documentId: DocumentId, normalizedSource: string, namespaceTransition?: true) =>
-  `${namespaceTransition ? "namespace-transition" : "public"}\u0000${documentId}\u0000${normalizedSource}`;
+// One public grammar, one cache identity per exact Source.
+const cacheKey = (documentId: DocumentId, fingerprint: SavedSourceFingerprint, _namespaceTransition?: true) =>
+  (void _namespaceTransition, `${documentId}\u0000${fingerprint}`);
+const authoredIdentityKey = (documentId: DocumentId, normalizedSource: string, _namespaceTransition?: true) =>
+  (void _namespaceTransition, `${documentId}\u0000${normalizedSource}`);
 
 type RetainedRootIdentityAuthority = {
   statementIds: ReadonlyMap<number, string>;
@@ -541,7 +539,7 @@ const buildImportGraph = async <Metadata>(
   input: BuildMultiDocumentImportGraphInput<Metadata>,
   assertCurrent: () => void
 ): Promise<MultiDocumentImportGraph<Metadata>> => {
-  input = { ...input, stagedAuthoredEndpoint: true };
+  input = { ...input, stagedAuthoredEndpoint: true, namespaceTransition:true };
   assertCurrent();
   const cache = input.cache ?? new SavedDocumentArtifactCache<Metadata>();
   const nodes = new Map<DocumentId, MutableNode<Metadata>>();

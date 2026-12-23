@@ -76,16 +76,16 @@ describe("DSL parser spans", () => {
   });
 
   it("records keyword, name, and attribute spans", () => {
-    const source = "point A = coordinate(x: 10, y: 20, visible: false)";
+    const source = "point A = coordinate(x: 10, y: 20)";
     const statement = single(source);
     expect(statement.kind).toBe("element");
     expect(statement.keywordSpan).toEqual({ start: 0, end: 5 });
     expect(statement.nameSpan).toEqual({ start: 6, end: 7 });
-    const visibleAttr = statement.attrs.find((attr) => attr.key === "visible");
-    const keyStart = source.indexOf("visible:");
-    const valueStart = source.indexOf("false");
-    expect(visibleAttr).toMatchObject({ keyStart, valueStart, valueEnd: valueStart + "false".length });
-    expect(source.slice(visibleAttr!.valueStart, visibleAttr!.valueEnd)).toBe("false");
+    const visibleAttr = statement.attrs.find((attr) => attr.key === "y");
+    const keyStart = source.indexOf("y:");
+    const valueStart = source.indexOf("20");
+    expect(visibleAttr).toMatchObject({ keyStart, valueStart, valueEnd: valueStart + "20".length });
+    expect(source.slice(visibleAttr!.valueStart, visibleAttr!.valueEnd)).toBe("20");
   });
 
   it("records coordinate payload spans", () => {
@@ -126,48 +126,35 @@ describe("DSL parser unnamed statements", () => {
     if (statement.kind === "element") expect(statement.type).toBe("freePoint");
   });
 
-  it("parses unnamed group blocks", () => {
-    const parsed = parseDsl(["group {", "}"].join("\n"));
-    expect(parsed.diagnostics).toEqual([]);
-    expect(parsed.statements[0]).toMatchObject({ kind: "group", name: "", opensBlock: true });
-    expect(parsed.statements[1].kind).toBe("blockEnd");
+  it.each(["group {", "group (visible: true) {", "group 前身頃 (visible: true) {"])("rejects retired Group headers: %s", header => {
+    expect(errors(header + "\n}").map(d => d.code)).toContain("namespace-group-block-retired");
   });
 
-  // v1 allowed a bare `group expanded=true` header with no block; v2 containers
-  // always require a block, so the closest equivalent is an unnamed group
-  // header carrying an argument before its (mandatory) block.
-  it("parses unnamed statements when the keyword is followed by attributes", () => {
-    const parsed = parseDsl(["group (visible: true) {", "}"].join("\n"));
+  it("keeps named namespace declarations named", () => {
+    const parsed = parseDsl("namespace 前身頃 {\n}");
     expect(parsed.diagnostics).toEqual([]);
-    expect(parsed.statements[0]).toMatchObject({ kind: "group", name: "" });
-  });
-
-  it("keeps named statements named", () => {
-    const parsed = parseDsl(["group 前身頃 (visible: true) {", "}"].join("\n"));
-    expect(parsed.diagnostics).toEqual([]);
-    expect(parsed.statements[0]).toMatchObject({ kind: "group", name: "前身頃" });
+    expect(parsed.statements[0]).toMatchObject({ kind: "namespace", name: "前身頃" });
   });
 });
 
 describe("DSL parser blocks", () => {
   it("accepts a multi-line block header followed by its own opening-brace line", () => {
     const parsed = parseDsl([
-      "group A (visible: true",
-      ")",
+      "namespace A",
       "{",
       "  point P = coordinate(x: 0, y: 0)",
       "}"
     ].join("\n"));
     expect(parsed.diagnostics).toEqual([]);
-    expect(parsed.statements[0]).toMatchObject({ kind: "group", line: 1, endLine: 2, opensBlock: true });
+    expect(parsed.statements[0]).toMatchObject({ kind: "namespace", line: 1, endLine: 1, opensBlock: true });
     expect(parsed.statements[1]).toMatchObject({ kind: "element" });
   });
 
   it("assigns enclosing block info to nested statements", () => {
     const parsed = parseDsl([
-      "group 前身頃 {",
+      "namespace 前身頃 {",
       "  point A = coordinate(x: 0, y: 0)",
-      "  group 襟 {",
+      "  namespace 襟 {",
       "    point B = coordinate(x: 1, y: 1)",
       "  }",
       "  point C = coordinate(x: 2, y: 2)",
@@ -222,7 +209,7 @@ describe("DSL parser blocks", () => {
 
   it("allows comments and blank lines inside blocks", () => {
     const parsed = parseDsl([
-      "group A {",
+      "namespace A {",
       "",
       "  // コメント",
       "  point P = coordinate(x: 0, y: 0) // 行末コメント",
@@ -233,9 +220,9 @@ describe("DSL parser blocks", () => {
   });
 
   it("reports unclosed blocks", () => {
-    expect(errors("group A {")).toHaveLength(1);
-    expect(errors("group A {")[0].code).toBe("unclosed-block");
-    expect(errors("group A {")[0].message).toContain("閉じられていません");
+    expect(errors("namespace A {")).toHaveLength(1);
+    expect(errors("namespace A {")[0].code).toBe("unclosed-block");
+    expect(errors("namespace A {")[0].message).toContain("閉じられていません");
   });
 
   it("reports stray closing braces", () => {
@@ -246,7 +233,7 @@ describe("DSL parser blocks", () => {
   });
 
   it("reports else outside if blocks", () => {
-    expect(errors(["group A {", "} else {", "}"].join("\n"))[0]).toMatchObject({
+    expect(errors(["namespace A {", "} else {", "}"].join("\n"))[0]).toMatchObject({
       code: "invalid-else-placement",
       message: expect.stringContaining("} else {")
     });
@@ -264,7 +251,7 @@ describe("DSL parser blocks", () => {
   });
 
   it("reports mid-line braces", () => {
-    expect(errors("group A { point B = coordinate(x: 0, y: 0)").length).toBeGreaterThan(0);
+    expect(errors("namespace A { point B = coordinate(x: 0, y: 0)").length).toBeGreaterThan(0);
   });
 });
 
@@ -453,7 +440,7 @@ describe("DSL typed declarations", () => {
 
   it("is legal inside group and if/else blocks and records enclosing scope", () => {
     const parsed = parseDsl([
-      "group 前身頃 {",
+      "namespace 前身頃 {",
       "  const 幅: number = 10",
       "}",
       "if (@condition) {",
@@ -497,13 +484,13 @@ describe("DSL typed declarations", () => {
   it("supports line and block comments without allowing comment delimiters to alter blocks", () => {
     const parsed = parseDsl([
       "nui 1 // header",
-      "group A {",
+      "namespace A {",
       "  /* } { ( [ ] ) // ignored */",
       "  point P = coordinate(x: 0, y: 0) /* inline ) ] */ // trailing",
       "}"
     ].join("\n"));
     expect(parsed.diagnostics).toEqual([]);
-    expect(parsed.statements.map((statement) => statement.kind)).toEqual(["version", "group", "element", "blockEnd"]);
+    expect(parsed.statements.map((statement) => statement.kind)).toEqual(["version", "namespace", "element", "blockEnd"]);
   });
 
   it("fails closed for an unterminated block comment and does not treat old hash comments as comments", () => {
@@ -630,17 +617,17 @@ describe("DSL parser duplicate names", () => {
 
   it("allows the same name in different blocks", () => {
     const parsed = parseDsl([
-      "group 前身頃 {",
+      "namespace 前身頃 {",
       "  point A = coordinate(x: 0, y: 0)",
       "}",
-      "group 後身頃 {",
+      "namespace 後身頃 {",
       "  point A = coordinate(x: 1, y: 1)",
       "}"
     ].join("\n"));
     expect(parsed.diagnostics).toEqual([]);
   });
 
-  it("allows the same name under different, parent: attributes (legacy flat export)", () => {
+  it("rejects legacy flat export using retired Group blocks", () => {
     const parsed = parseDsl([
       "group 前身頃 (id: g1) {",
       "}",
@@ -649,7 +636,7 @@ describe("DSL parser duplicate names", () => {
       "point A = coordinate(x: 0, y: 0, id: p1, parent: g1)",
       "point A = coordinate(x: 1, y: 1, id: p2, parent: g2)"
     ].join("\n"));
-    expect(parsed.diagnostics).toEqual([]);
+    expect(parsed.diagnostics.map(d => d.code)).toContain("namespace-group-block-retired");
   });
 
   it("allows duplicate names when both statements carry distinct ids", () => {
@@ -677,7 +664,7 @@ describe("DSL parser duplicate names", () => {
   // `"parent:Base X\0Y"` として区別され、衝突しない。
   it("does not report a false collision when an unquoted multi-word parent value and a quoted name land on the same space-joined key", () => {
     const parsed = parseDsl([
-      "group Base {",
+      "namespace Base {",
       "}",
       'group "Base X" {',
       "}",
@@ -735,7 +722,7 @@ describe("DSL parser compatibility", () => {
   });
 
   it("parses CRLF sources", () => {
-    const parsed = parseDsl("group A {\r\n  point P = coordinate(x: 0, y: 0)\r\n}\r\n");
+    const parsed = parseDsl("namespace A {\r\n  point P = coordinate(x: 0, y: 0)\r\n}\r\n");
     expect(parsed.diagnostics).toEqual([]);
     expect(parsed.statements).toHaveLength(3);
   });
@@ -804,11 +791,11 @@ describe("#2351 import placement", () => {
   });
 
   it.each([
-    'group G {\n  import "./x.nui" as local\n}',
+    'namespace G {\n  import "./x.nui" as local\n}',
     'if (true) {\n  import "./x.nui" as local\n}',
     'for i in range(min: 0, max: 1, step: 1) {\n  import "./x.nui" as local\n}',
     'module M() {\n  import "./x.nui" as local\n}',
-    'example {\n  group G {\n    import "./x.nui" as local\n  }\n}'
+    'example {\n  namespace G {\n    import "./x.nui" as local\n  }\n}'
   ])("rejects imports inside another lexical scope at the keyword", block => {
     const source = "nui 1\n" + block;
     const from = source.indexOf("import");

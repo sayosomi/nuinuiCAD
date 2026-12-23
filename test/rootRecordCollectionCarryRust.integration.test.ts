@@ -79,7 +79,7 @@ const successfulCases = [
       "const pointRead: number = items[P#x]?.amount ?? 0",
       "const reversed: Config?[] = [b, a, none]",
       "const chosen: Config?[] = if (P#x == 1) { reversed } else { items }",
-      "group Piece {",
+      "namespace Piece {",
       "  const branchRead: number = chosen[j]?.amount ?? 0",
       "  point C = coordinate(x: pointRead, y: branchRead)",
       "}",
@@ -1048,14 +1048,14 @@ describe("SAY-488 record collection carry indexing through persistent Rust stdio
     await expect(rustStdio!.evaluateInput(wire)).rejects.toThrow(/invalid type or inactive owner/);
   }, 60_000);
 
-  it.each([false, true])("#2145 ordered direct index only reaches disabled geometry when selected (%s)", async enabled => {
+  it.each([false, true])("#2145 ordered direct index only reaches unavailable geometry when selected (%s)", async enabled => {
     const fixture = fixtureFromSource([
       "nui 1", "record Config(amount: number)",
       "const mark: Config = Config(amount: 12)",
       "const items: Config?[] = [mark]",
       `const useGeometry: boolean = ${enabled}`,
       "const selected: number = if (useGeometry) { items[Unavailable#x]?.amount ?? 99 } else { 17 }",
-      "point Unavailable = coordinate(x: 0, y: 0, enabled: false)"
+      "point Unavailable = coordinate(x: 1 / 0, y: 0)"
     ].join("\n"));
     expect(isRustEligibleFixture(fixture)).toBe(true);
     const doc = fixture.compiled!.doc;
@@ -1083,7 +1083,7 @@ describe("SAY-488 record collection carry indexing through persistent Rust stdio
       evaluateElementsReferencePayload(fixture.elements, options),
       await rustStdio!.evaluate(fixture.elements, options)
     ]) {
-      expect(payload.errors).toEqual([]);
+      expect(payload.errors.map(error => error.elementId)).toEqual([unavailableId]);
       expect(payload.computedGeometry.some(geometry => geometry.elementId === unavailableId)).toBe(false);
       expect(scalarFor(fixture, payload, "selected")).toMatchObject(enabled
         ? { status: "error", issueCode: "evaluation-geometry-property-unavailable" }

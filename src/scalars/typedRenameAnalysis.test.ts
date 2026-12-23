@@ -52,7 +52,7 @@ describe("typed binding rename safety analysis", () => {
 
 
   it("allows a safe rename of a property binding reference", () => {
-    const compiled = compile(["nui 1", "const flag: boolean = true", "for i in range(min: 0, max: 0, step: 1, visible: flag) {", "}"].join("\n"));
+    const compiled = compile(["nui 1", "const flag: boolean = true", "line Shape = polyline(points: [(0,0),(1,0),(1,1)], closed: flag)"].join("\n"));
     const analysis = rename(compiled, "flag", "enabled");
     expect(analysis.verdict).toBe("ok");
     if (analysis.verdict !== "ok") return;
@@ -106,7 +106,7 @@ describe("typed binding rename safety analysis", () => {
       [
         "nui 1",
         "const outer: number = 1",
-        "group G {",
+        "namespace G {",
         "const inner: number = 2",
         "const usesOuter: number = outer",
         "}"
@@ -140,11 +140,11 @@ describe("typed binding rename safety analysis", () => {
         "nui 1",
         "const angleA: number = 30",
         "const angleB: number = 45",
-        "group G {",
+        "namespace G {",
         "  point A = coordinate(x: 0, y: 0)",
         "}",
-        "layout Main (scale: 1) {",
-        "  place G(at: (0, 0), angle: angleA)",
+        "group Selected = G::*", "layout Main (scale: 1) {",
+        "  place Selected(at: (0, 0), angle: angleA)",
         "}"
       ].join("\n")
     );

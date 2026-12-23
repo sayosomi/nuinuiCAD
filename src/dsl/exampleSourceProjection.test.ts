@@ -37,7 +37,7 @@ describe("example authoring and formal source", () => {
     "example {\n  bad {\n}",
     "example {\n  /*\n}",
     "example named {\n}",
-    "example {\n  group Inside {\n}",
+    "example {\n  namespace Inside {\n}",
     "example {\n}\nexample {\n}",
   ])("fails closed when the boundary is unproven (%s)", (example) => {
     const source = `nui 1\n${example}`;

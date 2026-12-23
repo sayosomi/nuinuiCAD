@@ -82,7 +82,7 @@ describe("headless MCP semantic document queries", () => {
       "  line Edge = segment(start: (0, 0), end: (10, 5))",
       "  export { Edge: Edge }",
       "}",
-      "group G {",
+      "namespace G {",
       "  instance M = Panel()",
       "}",
       'text Note = label(text: "🧵", anchor: (0, 10), size: 4)',

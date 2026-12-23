@@ -173,10 +173,10 @@ describe("#2570 S2a registered transformCopy slot command (contract fixture)", (
       mode==="other-error"?"line Rail = segment(start: <?>, end: Missing)":
       mode==="unsupported"?"point Rail = coordinate(x: <?>#y, y:21)":"line Rail = segment(start: <?>, end: B)";
     const selected=mode==="bad-reference"?"Missing":mode==="malformed"?"<?>x":"<?>";
-    const source=["nui 1",'import "./lib.nui" as lib',"module Draft() {","group Body {",
+    const source=["nui 1",'import "./lib.nui" as lib',"module Draft() {","namespace Body {",
       "point A = coordinate(x:0,y:0)","point B = coordinate(x:40,y:0)",line,"}","}",
       ...(mode==="formal"?["instance Forbidden = Draft()"]:[]),
-      "example {","group Nested {","instance Preview = Draft()","}","instance Saved=lib::Mark()","}",""].join("\n");
+      "example {","namespace Nested {","instance Preview = Draft()","}","instance Saved=lib::Mark()","}",""].join("\n");
     await setupNative(source,source.indexOf(selected),selected,async({doc,host,proof,run,replies,patches,rust,emit,undo, currentCompleted})=>{
       const native=doc as unknown as vscode.TextDocument;
       const id=native.uri.toString();
@@ -250,7 +250,7 @@ describe("#2570 S2a registered transformCopy slot command (contract fixture)", (
     "#2698 ordinary segment.start saved=$saved example=$example depth=$depth",async({saved,example,depth})=>{
     const source=["nui 1",...(saved?['import "./lib.nui" as lib',"instance External = lib::Other()"]:[]),
       "point Outside = coordinate(x:100,y:99)", ...(example?["example {"]:[]),
-      ...Array.from({length:depth},(_,i)=>`group G${i} {`),
+      ...Array.from({length:depth},(_,i)=>`namespace G${i} {`),
       "point A = coordinate(x:1,y:2)","point B = coordinate(x:6,y:2)",
       "line Rail = segment(start: <?>, end: B)", "point Kept = coordinate(x:8,y:9)",
       ...Array.from({length:depth},()=>"}"),...(example?["}"]:[]),""].join("\n");
@@ -312,8 +312,8 @@ describe("#2570 S2a registered transformCopy slot command (contract fixture)", (
        ["undefined-geometry-reference", 1, "Geometry reference 'NotDefined' could not be resolved.", 83, 93]]],
     ["root", "point Rail = coordinate(x: <?>#y, y: 21)", "<?>",
       [["unexpected-token", 0, "Unexpected token.", 64, 65]]],
-    ["example", "group A1 {\ngroup A2 {\ngroup A3 {\nline Rail = segment(start: <?>, end: B)\n}\n}\n}", "<?>",
-      [["unassigned-geometry-reference", 0, "Choose a geometry reference for argument 'start'.", 106, 109]]]
+    ["example", "namespace A1 {\nnamespace A2 {\nnamespace A3 {\nline Rail = segment(start: <?>, end: B)\n}\n}\n}", "<?>",
+      [["unassigned-geometry-reference", 1, "The geometry reference is a placeholder. Pick in Canvas or enter a reference.", 118, 121]]]
   ] as const)("#2698 ordinary invalid control %s %s", async (owner, line, token, expected) => {
     const source = ["nui 1", ...(owner === "example" ? ["example {"] : []), "point B = coordinate(x:1,y:2)",
       line, ...(owner === "example" ? ["}"] : []), ""].join("\n");
@@ -362,10 +362,10 @@ describe("#2570 S2a registered transformCopy slot command (contract fixture)", (
     });
   const fileEndLibrary = "nui 1\nexport module Other() {\n point ExternalPoint = coordinate(x:90,y:91)\n export { ExternalPoint }\n}\n";
 
-  it.each([0, 1, 2])("#2698 file-side segment.end with saved Module at depth %s", async depth => {
+  it.each([0, 1, 2, 3, 5])("#2698 file-side segment.end with saved Module at depth %s", async depth => {
     if (depth === 1) mocks.displayLanguage = "ja";
     const source = ["nui 1", 'import "./lib.nui" as lib', "instance External = lib::Other()",
-      ...Array.from({ length: depth }, (_, i) => `group G${i} {`),
+      ...Array.from({ length: depth }, (_, i) => `namespace G${i} {`),
       "point A = coordinate(x:1,y:2)", "point B = coordinate(x:6,y:2)",
       "line Rail = segment(start: A, end: <?>)", ...Array.from({ length: depth }, () => "}"),
       "example {", "point PreviewOnly = coordinate(x:3,y:4)", "}", ""].join("\n");
@@ -478,7 +478,7 @@ describe("#2570 S2a registered transformCopy slot command (contract fixture)", (
       ...(saved && mode!=="unused-saved"?["instance External = lib::Other()"]:[]),
       ...(mode==="local-module"?["module Local() {","}"]:[]),
       "point Outside = coordinate(x:100,y:99)", ...(example?["example {"]:[]),
-      ...Array.from({length:depth},(_,i)=>`group G${i} {`),
+      ...Array.from({length:depth},(_,i)=>`namespace G${i} {`),
       mode==="computed-fixed"?"point A = coordinate(x:1+0,y:2)":"point A = coordinate(x:1,y:2)","point B = coordinate(x:6,y:2)",
       mode==="saved-fixed" ? "line Rail = segment(start: External.ExternalPoint, end: <?>)" :
       mode==="two-holes" ? "line Rail = segment(start: <?>, end: <?>)" :
@@ -584,10 +584,10 @@ describe("#2570 S2a registered transformCopy slot command (contract fixture)", (
       ...(saved && mode!=="unused-saved"?["instance External = lib::Other()"]:[]),
       ...(mode==="local-module"?["module Local() {","}"]:[]),
       "point Outside = coordinate(x:100,y:99)", ...(example?["example {"]:[]),
-      "point ParentPoint = coordinate(x:5,y:5)", "group Other {", "point Foreign = coordinate(x:5,y:6)","}",
-      ...(mode==="sibling-fixed"?["group Extra {","point Seed = coordinate(x:1,y:2)","}"]:[]),
+      "point ParentPoint = coordinate(x:5,y:5)", "namespace Other {", "point Foreign = coordinate(x:5,y:6)","}",
+      ...(mode==="sibling-fixed"?["namespace Extra {","point Seed = coordinate(x:1,y:2)","}"]:[]),
       ...Array.from({length:depth},(_,i)=>i === 0 && depth === 2 && mode === "parent-fixed"
-        ? "group G0 {\npoint ImmediateParent = coordinate(x:4,y:5)" : `group G${i} {`),
+        ? "namespace G0 {\npoint ImmediateParent = coordinate(x:4,y:5)" : `namespace G${i} {`),
       mode==="computed-fixed"?"point A = coordinate(x:1+0,y:2)":"point A = coordinate(x:1,y:2)","point B = coordinate(x:6,y:2)",
       mode==="saved-fixed" ? "line Rail = segment(start: External.ExternalPoint, end: <?>)" :
       mode==="two-holes" ? "line Rail = segment(start: <?>, end: <?>)" :
@@ -711,11 +711,11 @@ describe("#2570 S2a registered transformCopy slot command (contract fixture)", (
       ...(["unused-module", "no-saved-module"].includes(mode) ? [] : ["instance External = lib::Other()"]),
       ...(mode === "different-scope" ? ["point A = coordinate(x:1,y:2)"] : []),
       ...(example ? ["example {"] : []),
-      ...Array.from({ length: groupDepth }, (_, i) => `group G${i} {`),
+      ...Array.from({ length: groupDepth }, (_, i) => `namespace G${i} {`),
       ...(mode === "different-scope" ? [] : [`point A = coordinate(x:${mode === "coordinate-expression" ? "1+0" : "1"},y:2)`]),
       "point B = coordinate(x:6,y:2)", `line Rail = segment(start: ${fixed}, end: ${marker})`,
       ...Array.from({ length: groupDepth }, () => "}"), ...(example ? ["}"] : []), ""].join("\n");
-    await setupNative(source, source.indexOf(marker), marker, async ({ doc, proof, patches }) => {
+    await setupNative(source, source.indexOf(marker), marker, async ({ doc, proof, patches,run,replies,emit,pickListenerCount,waitForPickRetirement,rust,currentCompleted,undo }) => {
       const native = doc as unknown as vscode.TextDocument;
       const collection = mocks.diagnosticCollections.find(item => item.name === "nuinuiCAD")!;
       const rows = await vi.waitFor(() => {
@@ -723,6 +723,19 @@ describe("#2570 S2a registered transformCopy slot command (contract fixture)", (
         if (!found?.length) throw Error("No diagnostic rows");
         return found;
       });
+      if(mode==="nested-example"||mode==="depth-three"){
+        expect(rows).toContainEqual(expect.objectContaining({code:"unassigned-geometry-reference",severity:vscode.DiagnosticSeverity.Warning}));
+        const idle=pickListenerCount();await run();
+        const request=await vi.waitFor(()=>{const m=replies().findLast(item=>item.type==="referencePickStartRequest");if(m?.graphSnapshot?.result.status!=="started")throw Error("No deep namespace Pick");return m;});
+        const result=request.graphSnapshot!.result;
+        expect(result.candidateReferences).toContainEqual({base:"B"});
+        const retired=waitForPickRetirement(idle);await emit(result);await emit({...result,status:"confirmed",resultKind:"geometry",references:[{base:"B"}]});await retired;
+        expect(patches).toEqual([{...proof,text:"B"}]);
+        const compiled=await currentCompleted(doc.getText());const evaluated=evaluationPayloadToResult(await rust.evaluate(compiled.document.elements,buildEvaluationOptions({compiledDocument:compiled,evaluationLimitIndex:undefined})));
+        expect(evaluated.errors).toEqual([]);
+        expect([...evaluated.computedGeometry.values()].find(g=>g.name==="Rail")).toMatchObject({kind:"line",start:{x:1,y:2},end:{x:6,y:2}});
+        await undo();expect(doc.getText()).toBe(source);return;
+      }
       expect(rows.some(row => row.message.includes("is a placeholder"))).toBe(false);
       const current = rows.find(row => row.code === code);
       expect(current).toBeDefined();
@@ -745,7 +758,7 @@ describe("#2570 S2a registered transformCopy slot command (contract fixture)", (
     async ({ depth, withLength }) => {
       const source = [
         "nui 1", 'import "./lib.nui" as lib',
-        "module Draft() {", ...Array.from({ length: depth }, (_, index) => `group Level${index} {`),
+        "module Draft() {", ...Array.from({ length: depth }, (_, index) => `namespace Level${index} {`),
         "point A = coordinate(x: 0, y: 0)", "point B = coordinate(x: 40, y: 0)",
         "point Off = coordinate(x: 0, y: 5)",
         "line Rail = segment(start: <?>, end: B)",
@@ -874,7 +887,7 @@ describe("#2570 S2a registered transformCopy slot command (contract fixture)", (
 
   it.each([
     ["two direct instances", ["  instance Preview = Draft()", "  instance Duplicate = Draft()"]],
-    ["instance inside Example Group", ["  group Nested {", "    instance Preview = Draft()", "  }"]]
+    ["instance inside Example Group", ["  namespace Nested {", "    instance Preview = Draft()", "  }"]]
   ] as const)("#2670 does not extend the saved Module graph to %s", async (_, instances) => {
     const source = [
       "nui 1", 'import "./lib.nui" as lib', "module Draft() {",
@@ -897,8 +910,8 @@ describe("#2570 S2a registered transformCopy slot command (contract fixture)", (
     "nui 1", 'import "./lib.nui" as lib',
     "point A = coordinate(x: 71, y: 17)",
     "module Draft() {",
-    "group Sibling {", "  point A = coordinate(x: 81, y: 18)", "}",
-    "group Body {",
+    "namespace Sibling {", "  point A = coordinate(x: 81, y: 18)", "}",
+    "namespace Body {",
     "  point A = coordinate(x: 0, y: 0)", "  point B = coordinate(x: 40, y: 0)",
     ...(kind === "point" ? ["  line Rail = segment(start: <?>, end: B)"] : [
       "  line Seed = segment(start: A, end: B)", `  ${kind} Rail = from(source: <?>)`
@@ -914,7 +927,7 @@ describe("#2570 S2a registered transformCopy slot command (contract fixture)", (
   ] as const)("#2654 registered $kind slot uses the exact Module instance under Example $groups",
     async ({ kind, groups, replacement, key }) => {
       const source = groupedExampleSource(kind, [
-        ...groups.map(name => `group ${name} {`), "instance Preview = Draft()", ...groups.map(() => "}")
+        ...groups.map(name => `namespace ${name} {`), "instance Preview = Draft()", ...groups.map(() => "}")
       ]);
       const completed = source.replace("<?>", replacement);
       const evaluate = async (compiled: LastGoodDslDocument, rust: ReturnType<typeof createRustStdioParityClient>) => {
@@ -1015,8 +1028,8 @@ describe("#2570 S2a registered transformCopy slot command (contract fixture)", (
     });
 
   it.each([
-    ["same-name calls in sibling Groups", ["group Outer {", "instance Preview = Draft()", "}", "group Other {", "instance Preview = Draft()", "}"]],
-    ["a dynamic enclosing statement", ["if (true) {", "group Outer {", "instance Preview = Draft()", "}", "}"]],
+    ["same-name calls in sibling Groups", ["namespace Outer {", "instance Preview = Draft()", "}", "namespace Other {", "instance Preview = Draft()", "}"]],
+    ["a dynamic enclosing statement", ["if (true) {", "namespace Outer {", "instance Preview = Draft()", "}", "}"]],
     ["no Example occurrence", ["point Independent = coordinate(x: 1, y: 2)"]]
   ] as const)("#2654 grouped occurrence admission with %s", async (mode, instance) => {
     const source = groupedExampleSource("point", instance);
@@ -1051,7 +1064,7 @@ describe("#2570 S2a registered transformCopy slot command (contract fixture)", (
     const source = [
       "nui 1", 'import "./lib.nui" as lib',
       "point A = coordinate(x: 0, y: 0)", "point B = coordinate(x: 0, y: 20)",
-      "group Sibling {", "  point A = coordinate(x: 41, y: 19)",
+      "namespace Sibling {", "  point A = coordinate(x: 41, y: 19)",
       "  line StableMeasure = segment(start: A,end: (41,39))",
       '  text StableLabel = label(text: "${StableMeasure#length}",anchor:A,size:3)', "}",
       `const Turn: number = ${expression}`,
@@ -1167,7 +1180,7 @@ describe("#2570 S2a registered transformCopy slot command (contract fixture)", (
 
   it.each([
     ["both missing", "const Turn: number = angle(<?>, <?>)"],
-    ["Group-owned", "group Other {\n  const Turn: number = angle(<?>, B)\n}"],
+    ["Group-owned", "namespace Other {\n  const Turn: number = angle(<?>, B)\n}"],
     ["fixed operand from a saved instance", "const Turn: number = angle(<?>, Saved.Public)"],
   ] as const)("#2628 saved root angle common owner %s", async (kind, statement) => {
     const source = [
@@ -1216,7 +1229,7 @@ describe("#2570 S2a registered transformCopy slot command (contract fixture)", (
     const expression=builtin==="pathDistance"?"pathDistance(path:<?>,point1:<?>,point2:<?>)":builtin==="tangentAngle"?"tangentAngle(path:<?>,point:<?>)":builtin+"(<?>,<?>)";
     const X=owner==="module"?"X":"0",W=owner==="module"?"Width":"12";
     return ["nui 1",'import "./lib.nui" as lib',
-      ...(owner==="module"?["module Shape(X:number,Width:number) {","group Body {"]:owner==="example"?["example {","group Body {"]:["group Body {"]),
+      ...(owner==="module"?["module Shape(X:number,Width:number) {","namespace Body {"]:owner==="example"?["example {","namespace Body {"]:["namespace Body {"]),
       `point A=coordinate(x:${X},y:0)`,`point B=coordinate(x:${X}+${W},y:0)`,`point C=coordinate(x:${X}+${W},y:5)`,
       "line AB=segment(start:A,end:B)","line BC=segment(start:B,end:C)","line Rail=join(paths:[AB,BC],closed:false)",
       "point Outside=coordinate(x:99,y:99)",`point Reader=coordinate(x:${expression}+3,y:1)`,
@@ -1421,8 +1434,8 @@ describe("#2570 S2a registered transformCopy slot command (contract fixture)", (
 
   const bezierAngleAuditSource = (side: "start"|"end", raw:string, typed = false, deep = false, saved = true) => [
     "nui 1",...(saved?['import "./lib.nui" as lib']:[]),"point RootKeep = coordinate(x: -25,y:4)","module Shape(X: number) {",
-    "group Sibling {","point B = coordinate(x:X+200,y:400)","}",
-    "group Body {", ...(deep?["group Nested {"]:[]), "point Begin = coordinate(x:X,y:0)", "point End = coordinate(x:X+100,y:0)",
+    "namespace Sibling {","point B = coordinate(x:X+200,y:400)","}",
+    "namespace Body {", ...(deep?["namespace Nested {"]:[]), "point Begin = coordinate(x:X,y:0)", "point End = coordinate(x:X+100,y:0)",
     "point A = coordinate(x:X+10,y:10)", "point B = coordinate(x:X+40,y:50)",
     "point C = coordinate(x:X+10,y:70)", "line Wrong = segment(start:A,end:B)",
     ...(typed ? [`const Theta: number = ${raw}`] : []),
@@ -1551,7 +1564,7 @@ describe("#2570 S2a registered transformCopy slot command (contract fixture)", (
       const source=bezier?bezierAngleAuditSource(field,"angle(<?>, <?>)+15",false,true,true)
         .replace("endLength:6",mode==="dependent-length"?"endLength:.startLength":
           mode.includes("intermediate")?"endLength:6,intermediates:[knot(point:C,angle:30,incoming:4,outgoing:5)]":"endLength:6"):
-        ["nui 1","point A=coordinate(x:0,y:0)","point B=coordinate(x:12,y:0)","group G {",
+        ["nui 1","point A=coordinate(x:0,y:0)","point B=coordinate(x:12,y:0)","namespace G {",
           `point Reader=coordinate(x:${field==="x"?"angle(<?>,<?>)+15":"3"},y:${field==="y"?"angle(<?>,<?>)+15":"3"})`,
           "point After=offset(from:Reader,dx:2,dy:3)","}"].join("\n");
       await setupNative(source,source.indexOf("<?>"),"<?>",async({doc,editor,run,replies,patches,emit,
@@ -1875,9 +1888,9 @@ describe("#2570 S2a registered transformCopy slot command (contract fixture)", (
     let source=bezierAngleAuditSource("start",exp,false,false,saved);
     if(mode==="duplicate call")source=source.replace("instance Live = Shape(X:8)","instance Live = Shape(X:8)\ninstance Second = Shape(X:80)");
     if(mode==="formal call")source=source.replace("example {","instance Outside = Shape(X:9)\nexample {");
-    if(mode==="group depth three")source=source.replace("group Body {","group Body {\ngroup Second {\ngroup Third {").replace("point Keep = coordinate(x:X+70,y:12)","point Keep = coordinate(x:X+70,y:12)\n}\n}");
-    if(mode==="module root")source=source.replace("group Body {\n","").replace("point Keep = coordinate(x:X+70,y:12)\n}","point Keep = coordinate(x:X+70,y:12)");
-    if(mode==="conditional owner")source=source.replace("group Body {","group Body {\nif (X > 0) {").replace("point Keep = coordinate(x:X+70,y:12)","point Keep = coordinate(x:X+70,y:12)\n}");
+    if(mode==="group depth three")source=source.replace("namespace Body {","namespace Body {\nnamespace Second {\nnamespace Third {").replace("point Keep = coordinate(x:X+70,y:12)","point Keep = coordinate(x:X+70,y:12)\n}\n}");
+    if(mode==="module root")source=source.replace("namespace Body {\n","").replace("point Keep = coordinate(x:X+70,y:12)\n}","point Keep = coordinate(x:X+70,y:12)");
+    if(mode==="conditional owner")source=source.replace("namespace Body {","namespace Body {\nif (X > 0) {").replace("point Keep = coordinate(x:X+70,y:12)","point Keep = coordinate(x:X+70,y:12)\n}");
     if(mode==="both angle fields")source=source.replace("endAngle:0","endAngle:angle(A, <?>)");
     if(mode==="mixed geometry marker")source=source.replace("bezier(start:Begin","bezier(start:<?>");
     if(mode==="independent marker")source=source.replace("segment(start:A,end:B)","segment(start:<?>,end:B)");
@@ -2033,9 +2046,9 @@ describe("#2570 S2a registered transformCopy slot command (contract fixture)", (
       "line Rail=segment(start:A,end:B)", "line Next=segment(start:(8,-2),end:(8,8))", "point Prior=from(source: Rail#end)",
       form, "point After=from(source: Rail#end)", "point Other=from(source: Next#end)", "line Dep=segment(start:After,end:E)", "line Keep=segment(start:(0,40),end:(12,40))"];
     const depth = scope === "module" ? 1 : Number(scope.slice(-1));
-    const groups = Array.from({ length: Number.isInteger(depth) ? depth : 0 }, (_, i) => "group G" + i + " {"), ends = groups.map(() => "}");
+    const groups = Array.from({ length: Number.isInteger(depth) ? depth : 0 }, (_, i) => "namespace G" + i + " {"), ends = groups.map(() => "}");
     return ["nui 1", 'import "./lib.nui" as lib', ...(scope.startsWith("example") ? ["example {", ...groups, ...body, ...ends, "}"] : scope.startsWith("group") ? [...groups, ...body, ...ends] : scope === "file" ? body : ["module Piece() {", ...groups, ...body, ...ends, "}", "example {", "instance P=Piece()", "}"]),
-      "group Decoy {", "point A=coordinate(x:90,y:92)", "line Rail=segment(start:(90,90),end:(92,90))", "}", "instance Saved=lib::Mark()", ""].join("\n");
+      "namespace Decoy {", "point A=coordinate(x:90,y:92)", "line Rail=segment(start:(90,90),end:(92,90))", "}", "instance Saved=lib::Mark()", ""].join("\n");
   };
   it.each(["published", "superseded"] as const)("#2626 shared fixture waits for current saved-graph readiness (%s)", async mode => {
     const source = savedStageSource("module", "mirrorMove");
@@ -2108,7 +2121,7 @@ describe("#2570 S2a registered transformCopy slot command (contract fixture)", (
     {op:"mirrorMove",key:"axis2",old:"D",next:"B",x:12,y:0,depEnd:"E",depX:20,depY:0},
     {op:"extend",key:"to",old:"E",next:"B",x:12,y:0,depEnd:"E",depX:20,depY:0}
   ] as const;
-  it.each(["file","group1","group2","example0","example1","example2","module0","module","module2"].flatMap(scope=>
+  it.each(["file","group1","group2","group3","example0","example1","example2","module0","module","module2","module3"].flatMap(scope=>
     completedSavedStageRows.flatMap((row,index)=>["positive",...(index===0&&["file","example2","module2"].includes(scope)?
       ["stale-saved","stale-saved-final","stale-source","cancel","wrong-owner","wrong-kind","forged-final","missing-reader","forged-reader","noop","parity"]:[]),...(index===2&&["file","example2","module2"].includes(scope)?["parity"]:[]),...(index===0&&scope==="module2"?["forged-instance-base"]:[]),
       ...(index===0&&["file","module2"].includes(scope)?["parity-reopen","parity-batch","observer-divergent","observer-equal"]:[]),
@@ -2311,9 +2324,9 @@ describe("#2570 S2a registered transformCopy slot command (contract fixture)", (
       let raw=savedStageSource(mode==="deep Group"?"group3":"module0",row.op);
       for(const value of savedStageValues(row.op))raw=raw.replace("<?>",value);
       raw=raw.replace("line Dep=segment(start:After,end:E)","line Dep=segment(start:After,end:"+row.depEnd+")");
-      if(mode==="multiple instances")raw=raw.replace("instance P=Piece()","instance P=Piece()\ninstance Q=Piece()").replace("group Decoy {","instance Formal=Piece()\ngroup Decoy {");
+      if(mode==="multiple instances")raw=raw.replace("instance P=Piece()","instance P=Piece()\ninstance Q=Piece()").replace("namespace Decoy {","instance Formal=Piece()\nnamespace Decoy {");
       if(mode==="nested instance")raw=raw.replace("example {\ninstance P=Piece()\n}","module Outer() {\ninstance Inner=Piece()\n}\nexample {\ninstance P=Outer()\ninstance Q=Outer()\n}\ninstance Formal=Outer()");
-      if(mode==="wrapped Example instance")raw=raw.replace("instance P=Piece()","group Wrapped {\ninstance P=Piece()\n}");
+      if(mode==="wrapped Example instance")raw=raw.replace("instance P=Piece()","namespace Wrapped {\ninstance P=Piece()\n}");
       if(!saved)raw=raw.replace('import "./lib.nui" as lib\n',"").replace("instance Saved=lib::Mark()\n","");
       const from=raw.indexOf(row.key+": "+row.old,raw.indexOf(row.op+" Rail"))+row.key.length+2,to=from+row.old.length;
       const count=mode==="multiple instances"||mode==="nested instance"?3:1;
@@ -2334,11 +2347,12 @@ describe("#2570 S2a registered transformCopy slot command (contract fixture)", (
       });
     });
 
-  it.each(["hidden call","forged call path","missing changed call reader"] as const)("#2916 shared stage refuses %s",async mode=>{
+  it.each(["failed call","forged call path","missing changed call reader"] as const)("#2916 shared stage refuses %s",async mode=>{
     let raw=savedStageSource("module0","move");
     for(const value of savedStageValues("move"))raw=raw.replace("<?>",value);
     raw=raw.replace("line Dep=segment(start:After,end:E)","line Dep=segment(start:After,end:(20,8))")
-      .replace("instance P=Piece()","instance P=Piece()\ninstance Q"+(mode==="hidden call"?"(visible:false)":"")+"=Piece()");
+      .replace("module Piece() {","module Piece(fail: boolean = false) {\nif(fail) {\npoint Bad=coordinate(x:1/0,y:0)\n}")
+      .replace("instance P=Piece()","instance P=Piece()\ninstance Q=Piece(fail:"+(mode==="failed call"?"true":"false")+")");
     const from=raw.indexOf("from: A",raw.indexOf("move Rail"))+6;
     await setupNative(raw,from,"A",async({doc,currentCompleted,rust,run,replies,emit,patches,pickListenerCount,waitForPickRetirement})=>{
       const c=await currentCompleted(raw),context=c.moduleRuntimeContext!,lang=await import("@nuinuicad/nui-language");
@@ -2351,7 +2365,7 @@ describe("#2570 S2a registered transformCopy slot command (contract fixture)", (
         return;
       }
       const idle=pickListenerCount();await run();
-      if(mode==="hidden call"){
+      if(mode==="failed call"){
         await vi.waitFor(()=>expect(mocks.showErrorMessage).toHaveBeenCalled());
         expect(replies().some(item=>item.type==="referencePickStartRequest"&&item.graphSnapshot?.result.status==="started")).toBe(false);
         expect(patches).toEqual([]);expect(doc.getText()).toBe(raw);return;
@@ -2440,7 +2454,8 @@ describe("#2570 S2a registered transformCopy slot command (contract fixture)", (
             const formal = state.snapshot.formalOutput?.compiled;
             expect(formal?.document).not.toBeNull();
             expect(formal?.document?.elements.some(e => ["Keep", "Prior", "After", "Next", "Dep"].includes(e.name)) ?? false).toBe(false);
-            expect(formal?.document?.elements.some(e => e.name === "Decoy")).toBe(true);
+            expect(formal?.sourceLexicalNamespace?.allDeclarations.some(d=>d.kind==="namespace"&&d.name==="Decoy")).toBe(true);
+            expect(formal?.document?.elements.some(e=>e.name==="Rail")).toBe(true);
             expect(formal?.document?.elements.some(e => e.name === "Saved")).toBe(true);
           } else expect(state.snapshot.formalOutput?.compiled?.document ?? null).toBeNull();
           expect(draft.compiled.moduleRuntimeContext?.graph.dependencyFingerprints).toBe(state.snapshot.graph.dependencyFingerprints);
@@ -2523,7 +2538,8 @@ describe("#2570 S2a registered transformCopy slot command (contract fixture)", (
         if (state.status !== "current" || state.owner !== "multi-document") throw Error("missing formal snapshot");
         const formal = state.snapshot.formalOutput?.compiled;
         expect(formal?.document?.elements.some(e => ["Keep", "Prior", "After", "Next", "Dep"].includes(e.name)) ?? false).toBe(false);
-        expect(formal?.document?.elements.some(e => e.name === "Decoy")).toBe(true);
+        expect(formal?.sourceLexicalNamespace?.allDeclarations.some(d=>d.kind==="namespace"&&d.name==="Decoy")).toBe(true);
+            expect(formal?.document?.elements.some(e=>e.name==="Rail")).toBe(true);
       }
       expect([...ev.computedGeometry.values()].find(g => g.name === "After")).toMatchObject(savedStageExpected(op));
       expect([...ev.computedGeometry.values()].find(g => g.name === "Dep")).toMatchObject({
@@ -2601,14 +2617,12 @@ describe("#2570 S2a registered transformCopy slot command (contract fixture)", (
     });
   });
 
-  it.each(["extra formal", "two direct calls", "grouped instance", "deep module", "deep file", "two stages", "mixed ordinary"] as const)(
+  it.each(["extra formal", "two direct calls", "grouped instance", "two stages", "mixed ordinary"] as const)(
     "#2626 refuses unproved stage scope %s", async mode => {
       let source = savedStageSource("module", "move");
       if (mode === "extra formal") source = source.replace("example {", "instance Extra=Piece()\nexample {");
       if (mode === "two direct calls") source = source.replace("instance P=Piece()", "instance P=Piece()\ninstance Other=Piece()");
-      if (mode === "grouped instance") source = source.replace("instance P=Piece()", "group Preview {\ninstance P=Piece()\n}");
-      if (mode === "deep module") source = savedStageSource("module3", "move");
-      if (mode === "deep file") source = savedStageSource("group3", "move");
+      if (mode === "grouped instance") source = source.replace("instance P=Piece()", "namespace Preview {\ninstance P=Piece()\n}");
       if (mode === "two stages") source = source.replace("move <?>", "move Rail(from:A,to:D)\nmove <?>");
       if (mode === "mixed ordinary") source = source.replace("move <?>", "line Unfinished=segment(start: <?>,end:E)\nmove <?>");
       const offset = source.indexOf("move <?>") + "move ".length;
@@ -2697,8 +2711,8 @@ describe("#2570 S2a registered transformCopy slot command (contract fixture)", (
       "nui 1", 'import "./lib.nui" as lib',
       "point A = coordinate(x: -25,y: 4)",
       "module Draft() {",
-      "group Sibling {", "  point A = coordinate(x: 31,y: 17)", "}",
-      ...Array.from({ length: depth }, (_, index) => `group Level${index} {`),
+      "namespace Sibling {", "  point A = coordinate(x: 31,y: 17)", "}",
+      ...Array.from({ length: depth }, (_, index) => `namespace Level${index} {`),
       "point A = coordinate(x: 0, y: 0)", "point B = coordinate(x: 0, y: 20)",
       `const Turn: number = ${expression}`,
       "point After = coordinate(x: Turn, y: 12)",
@@ -2712,7 +2726,7 @@ describe("#2570 S2a registered transformCopy slot command (contract fixture)", (
       ...Array.from({ length: depth }, () => "}"),
       ...(exampleReader ? [`export { Public: ${after}${scalarReader ? ", Direction: Level0::Level1::Turn" : ""} }`] : []),
       "}", "example {", ...calls,
-      ...(exampleReader ? ["group Readback {",
+      ...(exampleReader ? ["namespace Readback {",
         ...(ordinal === 1 && depth === 2 ? ["const PublicX: number = Live.Public#x",
           "point Reader = coordinate(x: PublicX+1,y:13)"] : depth === 1 ?
           ["point Reader = offset(from: Live.Public, dx:1, dy:1)"] :
@@ -2724,7 +2738,7 @@ describe("#2570 S2a registered transformCopy slot command (contract fixture)", (
   };
   const moduleAngleLibrary = library.replace("point Fixed = coordinate(x: 31,y:41)",
     "point Fixed = coordinate(x: 31,y:41)\n export { Public: Fixed }") + "export module Follow(X: number) {\n point FollowingPoint = coordinate(x:X,y:14)\n export { Output: FollowingPoint }\n}\n";
-  it.each([[0, 0, 90], [1, 1, 270], [2, 0, 90], [2, 1, 270]] as const)(
+  it.each([[0, 0, 90], [1, 1, 270], [2, 0, 90], [2, 1, 270], [3, 0, 90], [5, 1, 270]] as const)(
     "#2628 saved Module angle uses the exact direct occurrence at depth %s, operand %s",
     async (depth, ordinal, angle) => {
       const fixed = depth === 2 && ordinal === 1 ? "Level0::Level1::B" : undefined;
@@ -2824,8 +2838,7 @@ describe("#2570 S2a registered transformCopy slot command (contract fixture)", (
 
   it.each([
     ["two direct calls", 2, ["instance Live = Draft()", "instance Second = Draft()"], undefined],
-    ["only a grouped call", 2, ["group Nested {", "instance Live = Draft()", "}"], undefined],
-    ["a deeper Module Group", 3, ["instance Live = Draft()"], undefined],
+    ["only a grouped call", 2, ["namespace Nested {", "instance Live = Draft()", "}"], undefined],
     ["an operand in another owner", 2, ["instance Live = Draft()"], "Sibling::A"],
   ] as const)("#2628 saved Module angle rejects %s", async (_, depth, calls, fixed) => {
     const source = moduleAngleInput(depth, 0, calls, fixed);
@@ -2898,8 +2911,8 @@ describe("#2570 S2a registered transformCopy slot command (contract fixture)", (
           "point RecordRead = coordinate(x:Settings.config.value,y:99)"
         ] : []),
         `instance A = ${use}(X:11)`, `instance B = ${use}(X:31)`,
-        `instance Invisible(visible:false) = ${use}(X:31)`,
-        "group Sibling {", `  instance B = ${use}(X:51)`, "}",
+        `if (false) {\ninstance Invisible = ${use}(X:31)\n}`,
+        "namespace Sibling {", `  instance B = ${use}(X:51)`, "}",
         "point Seed = coordinate(x:2,y:4)",
         `point Trial = offset(from: ${old}, dx:1, dy:0) // keep`, ""
       ].join("\n");
@@ -3026,7 +3039,7 @@ describe("#2570 S2a registered transformCopy slot command (contract fixture)", (
         "module Outer() {", "  instance Inner = Child()", "  export { Edge: Inner.Pin }", "}",
         "instance A = Outer()", "point Seed = coordinate(x:2,y:4)",
         "line Rail = segment(start:(0,0),end:(10,0))",
-        ...(form === "group-consumer" ? ["group Other {"] : []),
+        ...(form === "group-consumer" ? ["namespace Other {"] : []),
         form === "other-construction" ? "point Trial = polar(from: Seed, angle:30, distance:2)" :
           `point Trial = offset(from: ${form === "endpoint-seed" ? "Rail#end" : "Seed"}, dx:1, dy:0)`,
         ...(form === "group-consumer" ? ["}"] : []), ""].join("\n");
@@ -3061,7 +3074,7 @@ describe("#2570 S2a registered transformCopy slot command (contract fixture)", (
 
   const mixedAngleSource=(withLength:boolean)=>[
       "nui 1", 'import "./lib.nui" as lib',
-      "module Pattern() {", "group Outer {", "group Inner {",
+      "module Pattern() {", "namespace Outer {", "namespace Inner {",
       "point SeamStart = coordinate(x:7,y:0)", "point SeamEnd = coordinate(x:17,y:0)",
       "line Seam = segment(start:<?>,end:SeamEnd)",
       ...(withLength ? ["const SeamLength: number = Seam#length", "point SeamRead = coordinate(x:SeamLength,y:54)"] : []),
@@ -3069,11 +3082,11 @@ describe("#2570 S2a registered transformCopy slot command (contract fixture)", (
       "const Tilt: number = angle(<?>,PinB)", "point Read = coordinate(x:Tilt,y:31)",
       "point Kept = coordinate(x:36,y:39)", "}", "}", "}",
       "example {", "instance Current = Pattern()", "instance Neighbor = lib::Mark()",
-      "group Other {", "point SeamStart = coordinate(x:-999,y:76)", "}", "}", ""
+      "namespace Other {", "point SeamStart = coordinate(x:-999,y:76)", "}", "}", ""
   ].join("\n");
 
-  it.each(["hidden","disabled"] as const)("#2627 mixed Module measurement releases intentionally %s ordinary owner",async activity=>{
-    const raw=mixedAngleSource(false).replace("end:SeamEnd)","end:SeamEnd,"+(activity==="hidden"?"visible:false":"enabled:false")+")");
+  it.each(["plain","layered"] as const)("#2627 mixed Module measurement releases %s ordinary owner",async activity=>{
+    const raw=activity==="layered"?mixedAngleSource(false).replace("line Seam =","layer Guide\nline Seam in Guide ="):mixedAngleSource(false);
     const at=raw.indexOf("start:<?>")+"start:".length;
     await setupNative(raw,at,"<?>" ,async({doc,run,replies,patches,emit,rust,pickListenerCount,waitForPickRetirement,currentDraftAt})=>{
       const initial=await currentDraftAt(at+1);
@@ -3091,10 +3104,10 @@ describe("#2570 S2a registered transformCopy slot command (contract fixture)", (
         const seam=input.elements.find(row=>row.name==="Seam");
         if(seam){
           expect(result.errors).toEqual([]);expect(result.evaluatedElementIds).toContain(seam.id);
-          expect(result.effectiveVisibleElementIds).not.toContain(seam.id);
-          expect(result.effectiveEnabledElementIds.includes(seam.id)).toBe(activity==="hidden");
-          expect(result.computedGeometry.some(row=>row.elementId===seam.id)).toBe(activity==="hidden");
-          expect(result.preMutationGeometry?.some(row=>row.elementId===seam.id)??false).toBe(activity==="hidden");
+          expect(result.effectiveVisibleElementIds).toContain(seam.id);
+          expect(result.effectiveEnabledElementIds).toContain(seam.id);
+          expect(result.computedGeometry.some(row=>row.elementId===seam.id)).toBe(true);
+          expect(result.preMutationGeometry?.some(row=>row.elementId===seam.id)??false).toBe(true);
           published=true;
         }
         return result;
@@ -3268,7 +3281,7 @@ describe("#2570 S2a registered transformCopy slot command (contract fixture)", (
   it.each(unsupportedMixedAngleCases)("#2627 mixed Module angle audit rejects $reason ($at)", async ({ at, reason }) => {
     const source = [
       "nui 1", 'import "./lib.nui" as lib',
-      "module Pattern() {", "group Outer {",
+      "module Pattern() {", "namespace Outer {",
       "point A = coordinate(x:7,y:0)", "point B = coordinate(x:17,y:0)",
       "point C = coordinate(x:27,y:13)", "line Seam = segment(start:<?>,end:B)",
       "const Tilt: number = angle(<?>,C)", "point Read = coordinate(x:Tilt,y:31)",
@@ -3296,8 +3309,8 @@ describe("#2570 S2a registered transformCopy slot command (contract fixture)", (
     const replacement=kind==="parts"?"Rail":kind==="parts-point"?"Inside":"A";
     const source=["nui 1",...(saved?['import "./lib.nui" as lib',"instance External = lib::Other()"]:[]),
       "point Outside = coordinate(x:100,y:99)", "line OutsideRail = segment(start:(20,0),end:(30,0))", "example {",
-      "group Deep1 {", "group Deep2 {", "group Deep3 {", "point DeepPoint = coordinate(x:18,y:19)",
-      "line DeepRail = segment(start:(20,10),end:(30,10))", "}", "}", "}", ...Array.from({length:depth},(_,i)=>`group G${i} {`),
+      "namespace Deep1 {", "namespace Deep2 {", "namespace Deep3 {", "point DeepPoint = coordinate(x:18,y:19)",
+      "line DeepRail = segment(start:(20,10),end:(30,10))", "}", "}", "}", ...Array.from({length:depth},(_,i)=>`namespace G${i} {`),
       "point A = coordinate(x:1,y:2)","point B = coordinate(x:6,y:2)", "line Rail = segment(start:(0,0),end:(10,0))", "point Inside = coordinate(x:8,y:9)",line,
       ...(kind==="segment"?["point Dependent = offset(from: Trial#end,dx:1,dy:1)"]:kind==="offset"?["point Dependent = offset(from:Trial, dx:1,dy:1)"]:
         kind==="parts"?["point Dependent = offset(from: Work.Top#end,dx:1,dy:1)"]:[]),
@@ -3390,7 +3403,7 @@ describe("#2570 S2a registered transformCopy slot command (contract fixture)", (
     if (depth === 1) mocks.displayLanguage = "ja";
     const source = ["nui 1", ...(saved ? ['import "./lib.nui" as lib', "instance External = lib::Other()"] : []),
       "point Outside = coordinate(x:100,y:99)", "example {",
-      ...Array.from({ length: depth }, (_, i) => `group G${i} {`),
+      ...Array.from({ length: depth }, (_, i) => `namespace G${i} {`),
       "point A = coordinate(x:1,y:2)", "point Trial = offset(from: <?>, dx:1, dy:2)",
       "point Dependent = offset(from: Trial, dx:1, dy:1)",
       ...Array.from({ length: depth }, () => "}"), "}", ""].join("\n");
@@ -3568,7 +3581,7 @@ describe("#2570 S2a registered transformCopy slot command (contract fixture)", (
     });
   });
 
-  it.each(["if (true) {\npoint Trial = offset(from: <?>, dx:1,dy:0)\n}","group D1 {\ngroup D2 {\ngroup D3 {\npoint Trial = offset(from: <?>, dx:1,dy:0)\n}\n}\n}"])(
+  it.each(["if (true) {\npoint Trial = offset(from: <?>, dx:1,dy:0)\n}","namespace D1 {\nnamespace D2 {\nnamespace D3 {\npoint Trial = offset(from: <?>, dx:1,dy:0)\n}\n}\n}"])(
     "#2693 migrated Example scope %s",async line=>{
       const source=["nui 1","example {","point A = coordinate(x:1,y:2)","line Rail = segment(start:(0,0),end:(10,0))",line,"}",""].join("\n");
       await setupNative(source,source.indexOf("<?>"),"<?>",async({doc,host,proof,run,replies,emit,patches,pickListenerCount,waitForPickRetirement,rust,currentCompleted,undo})=>{
@@ -3725,9 +3738,9 @@ describe("#2570 S2a registered transformCopy slot command (contract fixture)", (
       "point RootPoint = coordinate(x:0,y:0)", "line RootRail = segment(start:(0,0),end:(12,0))",
       "example {", ...(mode.startsWith("example-import") ? ["instance Saved = lib::Mark()"] : []), ...(local === "instance" ? ["instance LocalExample = Local()"] : []),
       ...(depth ? ["point Parent = coordinate(x:7,y:0)"] : []),
-      "group Other {", "point Foreign = coordinate(x:7,y:0)", "}",
+      "namespace Other {", "point Foreign = coordinate(x:7,y:0)", "}",
       ...(dynamic ? ["if (true) {"] : []),
-      ...Array.from({ length: depth }, (_, i) => i ? `group Deep${i} {` : "group Work {"),
+      ...Array.from({ length: depth }, (_, i) => i ? `namespace Deep${i} {` : "namespace Work {"),
       "point A = coordinate(x:0,y:0)", "point B = coordinate(x:12,y:0)", "point Interior = coordinate(x:3,y:0)",
       ...(polyline ? ["point K = coordinate(x:6,y:8)", "point InBend = coordinate(x:9,y:4)",
         "line Bent = polyline(points:[A,K,B], closed:false)", "line Closed = polyline(points:[A,K,B], closed:true)",
@@ -3873,9 +3886,9 @@ describe("#2570 S2a registered transformCopy slot command (contract fixture)", (
       ...importedCoordinate, "line RootRail = segment(start:(0,0),end:(12,0))",
       "example {", ...(importedInExample ? ["instance Saved = lib::Mark()"] : []), ...(local === "instance" ? ["instance LocalExample = Local()"] : []),
       ...(depth ? ["point Parent = coordinate(x:7,y:0)"] : []),
-      "group Other {", "point Foreign = coordinate(x:7,y:0)", "}",
+      "namespace Other {", "point Foreign = coordinate(x:7,y:0)", "}",
       ...(dynamic ? ["if (true) {"] : []),
-      ...Array.from({ length: depth }, (_, i) => i ? `group Deep${i} {` : "group Work {"),
+      ...Array.from({ length: depth }, (_, i) => i ? `namespace Deep${i} {` : "namespace Work {"),
       "point A = coordinate(x:0,y:0)", "point B = coordinate(x:12,y:0)", "point Interior = coordinate(x:3,y:4)",
       "line Rail = segment(start:A,end:B)", "point Off = coordinate(x:6,y:2)",
       `const L: number = ${initializer}${mode === "expression" ? " + 1" : ""}`,
@@ -3987,8 +4000,8 @@ describe("#2570 S2a registered transformCopy slot command (contract fixture)", (
     "example {",
     "point A = coordinate(x: 3, y: 4)",
     "point B = coordinate(x: 8, y: 9)",
-    "group Other {", "point NestedOnly = coordinate(x: 18, y: 19)", "}",
-    ...(options.group ? ["group Nested {", statement, "}"] : [statement]),
+    "namespace Other {", "point NestedOnly = coordinate(x: 18, y: 19)", "}",
+    ...(options.group ? ["namespace Nested {", statement, "}"] : [statement]),
     "point After = offset(from: Measured, dx: 2, dy: 3)",
     "point ScalarAfter = coordinate(x: After#x + 1, y: After#y)",
     ...(options.secondMarker ? ["line OtherLine = segment(start: <?>, end: B)"] : []),
@@ -4018,7 +4031,7 @@ describe("#2570 S2a registered transformCopy slot command (contract fixture)", (
   const receiverCasesWithAxis = (["x", "y"] as const).flatMap(axis => receiverCases.map(test => ({
     ...test, axis, selector: axis === "x" ? "y" as const : "x" as const, depth: 0, localModule: false
   })));
-  const staticCoordinateReceivers = ([0, 1, 2] as const).flatMap(depth => (["x", "y"] as const).flatMap(axis =>
+  const staticCoordinateReceivers = ([0, 1, 2, 3, 5] as const).flatMap(depth => (["x", "y"] as const).flatMap(axis =>
     (["x", "y"] as const).map(selector => ({
       mode: `local Module depth ${depth}, #${selector}`,
       selection: depth === 1 ? "B" : "A",
@@ -4043,9 +4056,9 @@ describe("#2570 S2a registered transformCopy slot command (contract fixture)", (
       : `point Measured = coordinate(x: 11, y: <?>${suffix}) // untouched`;
     let source = exampleCoordinateReceiverSource(receiver, { localModule });
     if (depth) source = source
-      .replace("example {\n", `example {\npoint Parent = coordinate(x:32,y:41)\n${"group Nested {\n"}${depth === 2 ? "group Deep {\n" : ""}`)
-      .replace("group Other {\npoint NestedOnly = coordinate(x: 18, y: 19)\n}\n", "")
-      .replace('instance Saved = lib::Mark()', `${"}\n".repeat(depth)}group Other {\npoint NestedOnly = coordinate(x:18,y:19)\n}\ninstance Saved = lib::Mark()`);
+      .replace("example {\n", `example {\npoint Parent = coordinate(x:32,y:41)\n${"namespace Nested {\n"}${Array.from({length:depth-1},(_,i)=>"namespace Deep"+(i?i+1:"")+" {\n").join("")}`)
+      .replace("namespace Other {\npoint NestedOnly = coordinate(x: 18, y: 19)\n}\n", "")
+      .replace('instance Saved = lib::Mark()', `${"}\n".repeat(depth)}namespace Other {\npoint NestedOnly = coordinate(x:18,y:19)\n}\ninstance Saved = lib::Mark()`);
     const instantiateLocal = "instantiateLocal" in input && input.instantiateLocal;
     if (instantiateLocal) source = source.replace("instance Saved = lib::Mark()", "instance LocalExample = Unused()\ninstance Saved = lib::Mark()");
     const point = expected && { x: axis === "x" ? expected[selector] : 11, y: axis === "y" ? expected[selector] : 11 };
@@ -4175,7 +4188,6 @@ describe("#2570 S2a registered transformCopy slot command (contract fixture)", (
     ["an Example Group", exampleCoordinateReceiver, { group: true }],
     ["no saved import", exampleCoordinateReceiver, { saved: false }],
     ["a second marker", exampleCoordinateReceiver, { secondMarker: true }],
-    ["a third static Group with a local Module", exampleCoordinateReceiver, { localModule: true, outside: "groups" }],
     ["a condition with a local Module", exampleCoordinateReceiver, { localModule: true, outside: "conditional" }]
   ] as const)("#2628 does not admit an Example coordinate receiver for %s", async (_mode, statement, options) => {
     // Group fixtures need a qualified consumer; keep it valid if the receiver
@@ -4183,9 +4195,8 @@ describe("#2570 S2a registered transformCopy slot command (contract fixture)", (
     const original = exampleCoordinateReceiverSource(statement, options);
     const source = "group" in options ? original.replace("from: Measured", "from: Nested::Measured") :
       "outside" in options ? original.replace(exampleCoordinateReceiver,
-        options.outside === "groups" ? "group G1 {\ngroup G2 {\ngroup G3 {\n" + exampleCoordinateReceiver :
-          "if (true) {\n" + exampleCoordinateReceiver)
-        .replace("instance Saved = lib::Mark()", "}".repeat(options.outside === "groups" ? 3 : 1).split("").join("\n") +
+        "if (true) {\n" + exampleCoordinateReceiver)
+        .replace("instance Saved = lib::Mark()", "}".repeat(1).split("").join("\n") +
           "\ninstance Saved = lib::Mark()") : original;
     await setupNative(source, source.indexOf("<?>"), "<?>", async ({ doc, host, proof, run, replies, patches }) => {
       expect(await host.unassignedReferencePickSemanticSnapshotFor(doc as unknown as vscode.TextDocument, proof.to)).toBeNull();
@@ -4212,7 +4223,7 @@ describe("#2570 S2a registered transformCopy slot command (contract fixture)", (
     const root = join(directory, "root.nui");
     const source = [
       "nui 1", 'import "./lib.nui" as lib', ...(example ? ["module Unused() {", "point Local = coordinate(x:64,y:19)", "}", "example {"] : []),
-      "group Work {", "group Detail {",
+      "namespace Work {", "namespace Detail {",
       "point A = coordinate(x:3,y:4)", distanceCase ? "point B = coordinate(x:6,y:8)" : "point B = coordinate(x:8,y:9)",
       `point Measured = coordinate(${coordinate})`, "point After = offset(from:Measured,dx:2,dy:3)",
       "}", "}", "instance Saved = lib::Mark()", ...(example ? ["}"] : []), ""
@@ -4294,7 +4305,7 @@ describe("#2570 S2a registered transformCopy slot command (contract fixture)", (
       const source = [
         "nui 1", 'import "./lib.nui" as lib', "point Independent = coordinate(x:42,y:14)",
         "module Unused() {", "point Local = coordinate(x:64,y:19)", "}",
-        "example {", ...(depth ? ["group Work {"] : []), ...(depth === 2 ? ["group Detail {"] : []),
+        "example {", ...(depth ? ["namespace Work {"] : []), ...(depth === 2 ? ["namespace Detail {"] : []),
         "point A = coordinate(x:3,y:4)", "point B = coordinate(x:3,y:9)",
         `point Measured = coordinate(${coordinate}) // keep`, "point After = offset(from:Measured,dx:2,dy:3)",
         ...Array.from({ length: depth }, () => "}"), "instance Saved = lib::Mark()", "}", ""
@@ -4426,8 +4437,8 @@ describe("#2570 S2a registered transformCopy slot command (contract fixture)", (
     const source = [
       "nui 1", 'import "./lib.nui" as lib', "point Independent = coordinate(x:42,y:14)",
       ...(example ? ["module Unused() {", "point Local = coordinate(x:64,y:19)", "}", "example {"] : []),
-      "group Other {", "point Foreign = coordinate(x:80,y:12)", "}",
-      ...(depth ? ["group Work {"] : []), ...(depth === 2 ? ["group Detail {"] : []),
+      "namespace Other {", "point Foreign = coordinate(x:80,y:12)", "}",
+      ...(depth ? ["namespace Work {"] : []), ...(depth === 2 ? ["namespace Detail {"] : []),
        "point A = coordinate(x:3,y:4)",
       mode === "large distance" ? "point B = coordinate(x:1234570.8,y:7654325.8)" : "point B = coordinate(x:6,y:8)",
       "point C = coordinate(x:3,y:7)",
@@ -4574,9 +4585,9 @@ describe("#2570 S2a registered transformCopy slot command (contract fixture)", (
       "nui 1", ...(mode === "without saved import" ? [] : ['import "./lib.nui" as lib', "instance Saved = lib::Mark()"]),
       ...(example && mode !== "without local Module" ? ["module Unused() {", "point Local = coordinate(x:64,y:19)", "}"] : []),
       ...(example ? ["example {"] : mode === "Module body" ? ["module Owner() {"] : []),
-      "group Other {", "point Foreign = coordinate(x:80,y:12)", "}",
+      "namespace Other {", "point Foreign = coordinate(x:80,y:12)", "}",
       ...(mode === "condition" ? ["if (true) {"] : []),
-      ...Array.from({ length: depth }, (_, i) => `group G${i} {`),
+      ...Array.from({ length: depth }, (_, i) => `namespace G${i} {`),
       "point A = coordinate(x:3,y:4)", "point B = coordinate(x:6,y:8)", "line Rail = segment(start:A,end:B)",
       `point Measured = coordinate(x: ${expression}, y: ${y})`,
       "point After = offset(from:Measured,dx:2,dy:3)",
@@ -4620,7 +4631,7 @@ describe("#2570 S2a registered transformCopy slot command (contract fixture)", (
       "  transformCopy Guard(startPoint: (0, 0), parts: [Part: Inner.Rail])",
       "  export { Edge: Inner.Rail, PathOnly: Guard.Part }", "}"
     ] : [
-      "export module Maker(X: number) {", "  group SourceGroup {",
+      "export module Maker(X: number) {", "  namespace SourceGroup {",
       "    line Rail = segment(start: (X, 10), end: (X+10, 10))",
       form === "extract" ? "    extract Build(source: Rail, parts: [Part: start..end])"
         : "    transformCopy Build(startPoint: (0, 0), parts: [Part: Rail])",
@@ -4631,10 +4642,10 @@ describe("#2570 S2a registered transformCopy slot command (contract fixture)", (
       "nui 1", 'import "./lib.nui" as lib', ...(saved ? [] : provider),
       ...(strictLine ? ["module Consumer(Trace: line) {", "  point Tip = offset(from: Trace#end, dx: 1, dy: 0)",
         "  export { Tip }", "}"] : []),
-      ...(example ? ["example {"] : []), ...Array.from({ length: depth }, (_, index) => `group Level${index} {`),
+      ...(example ? ["example {"] : []), ...Array.from({ length: depth }, (_, index) => `namespace Level${index} {`),
       `instance A = ${saved ? "lib::" : ""}Maker(X: 11)`,
       `instance B = ${saved ? "lib::" : ""}Maker(X: 31)`,
-      `instance Hidden(visible: false) = ${saved ? "lib::" : ""}Maker(X: 61)`,
+      `if (false) {\ninstance Hidden = ${saved ? "lib::" : ""}Maker(X: 61)\n}`,
       "line Seed = segment(start: (1, 2), end: (4, 2))",
       strictLine ? `instance Use = Consumer(Trace: ${old})`
         : `transformCopy Use(startPoint: (0, 0), endPoint: (1, 0), parts: [Check: ${old}])`,
@@ -4903,9 +4914,9 @@ describe("#2570 S2a registered transformCopy slot command (contract fixture)", (
       "  point Pub = coordinate(x:X,y:11)", "  point Hidden = coordinate(x:X,y:199)", "  line Rail=segment(start: (X,31), end:(X+10,31))", "  export { Point: Pub, Out: Rail }", "}",
       ...(isRoot?[]:["example {"]),
       ...(direct ? ["instance Demo = Face(X:55)", "instance Other = Face(X:77)", "instance Third = Face(X:88)"] : [
-        "group One {", "  instance Demo = Face(X:55)", "}",
-        "group Two {", "  instance Demo = Face(X:77)", "}",
-        "group Work {", "  instance Demo = Face(X:88)"
+        "namespace One {", "  instance Demo = Face(X:55)", "}",
+        "namespace Two {", "  instance Demo = Face(X:77)", "}",
+        "namespace Work {", "  instance Demo = Face(X:88)"
       ]), "  point A=coordinate(x:0,y:0)", ...(noImport ? [] : ["  instance Saved = lib::Other()"]), "  line L=segment(start:(0,30),end:(10,30))",
       line,
       ...(kind === "segment" ? ["point Dependent = offset(from: Trial#start, dx: 0, dy: 0)"]
@@ -5270,7 +5281,7 @@ describe("#2570 S2a registered transformCopy slot command (contract fixture)", (
       "  const Hidden: point = coordinate(x:X+2,y:0)",
       "  const PublicLine: line = segment(start:(X,0),end:(X+20,0))",
       "  export { Point: Q, Fixed: PublicPoint, FixedLine: PublicLine }", "}",
-      "example {", "  instance Demo=Face(X:0)", "  group Sibling {", "    instance Other=Face(X:100)", "  }",
+      "example {", "  instance Demo=Face(X:0)", "  namespace Sibling {", "    instance Other=Face(X:100)", "  }",
       `  line Trial = segment(start: <?>, end: ${fixed})`, "}", ""
     ].join("\n");
     await setupNative(source, source.indexOf("<?>"), "<?>", async ({doc,host,proof,patches}) => {
@@ -5427,17 +5438,17 @@ describe("#2570 S2a registered transformCopy slot command (contract fixture)", (
       "nui 1", 'import "./lib.nui" as lib', "instance Saved = lib::Mark()",
       "point Outside = coordinate(x:111,y:171)",
       ...(scope==="module"?[
-        "export module Face(S: lib::Config) {", " group Outer {","  group Inner {", ...local.map(line=>"   "+line), "  }", " }",
+        "export module Face(S: lib::Config) {", " namespace Outer {","  namespace Inner {", ...local.map(line=>"   "+line), "  }", " }",
         " path ShowMid = from(source:Outer::Inner::Work.Middle)",
         " path ShowLate = from(source:Outer::Inner::Work.Last)",
         " export { Mid: ShowMid, Late: ShowLate }",
         "}", "const Settings: lib::Config = lib::Config(x:18)",
-        "module Shadow() {", " group Outer {", "  group Inner {",
+        "module Shadow() {", " namespace Outer {", "  namespace Inner {",
         "   line Seed = segment(start:(220,90),end:(280,90))",
         "   point CutEarly = coordinate(x:235,y:90)", "  }", " }", "}",
         "example {", " instance Homonym = Shadow()", " instance Demo = Face(S:Settings)",
         " point Published = offset(from:Demo.Late#end,dx:3,dy:0)", "}"
-      ]:scope==="group"?["group Outer {"," group Inner {",...local.map(line=>"  "+line)," }","}"]:local)
+      ]:scope==="group"?["namespace Outer {"," namespace Inner {",...local.map(line=>"  "+line)," }","}"]:local)
     ].join("\n");
   };
 
@@ -5881,7 +5892,7 @@ describe("#2570 S2a registered transformCopy slot command (contract fixture)", (
       `text Measured = label(text: "literal <?> | \${${receiver}#length}", anchor: ${anchor}, size:3)`,
       "point Independent = coordinate(x:" + (scope === "Module" ? "S.x" : "Settings.x") + ",y:31)"
     ];
-    const block = scope === "Root" ? body : ["group Outer {", "  group Inner {", ...body.map(line => "    " + line), "  }", "}"];
+    const block = scope === "Root" ? body : ["namespace Outer {", "  namespace Inner {", ...body.map(line => "    " + line), "  }", "}"];
     return ["nui 1", 'import "./lib.nui" as lib', "const Settings: lib::Config = lib::Config(x:23)",
       ...(scope === "Module"
         ? ["export module Ear(S:lib::Config) {", ...block.map(line => "  " + line), "}",
@@ -6426,7 +6437,7 @@ describe("#2570 S2a registered transformCopy slot command (contract fixture)", (
       });
     });
   it("#2628 shared literal Text does not offer a point missing from one visible occurrence", async () => {
-    const source = sharedAnchorText().replace("coordinate(x:S.x,y:2)", "coordinate(x:S.x,y:2,visible:S.x < 40)");
+    const source = sharedAnchorText().replace("point P = coordinate(x:S.x,y:2)", "if(S.x < 40) {\npoint P = coordinate(x:S.x,y:2)\n}");
     await setupNative(source, textSlotStart(source, "anchor"), "<?>", async rig => {
       const native = rig.doc as unknown as vscode.TextDocument;
       const authority = await rig.host.unassignedReferencePickSemanticSnapshotFor(native, rig.proof.to);
@@ -6467,9 +6478,9 @@ describe("#2570 S2a registered transformCopy slot command (contract fixture)", (
     const original = sharedAnchorText();
     return mode === "third direct"
         ? original.replace("  instance Homonym", "  instance Third = Ear(S:Settings)\n  instance Homonym")
-        : mode === "grouped call" ? original.replace("  instance OtherDemo = Ear(S:OtherSettings)", "  group Calls {\n    instance OtherDemo = Ear(S:OtherSettings)\n  }")
+        : mode === "grouped call" ? original.replace("  instance OtherDemo = Ear(S:OtherSettings)", "  namespace Calls {\n    instance OtherDemo = Ear(S:OtherSettings)\n  }")
         : mode === "formal call" ? original + "\ninstance Formal = Ear(S:Settings)"
-        : mode === "shallower author" ? original.replace("    group Inner {\n", "").replace("    }\n  }\n}", "  }\n}")
+        : mode === "shallower author" ? original.replace("    namespace Inner {\n", "").replace("    }\n  }\n}", "  }\n}")
         : mode === "interpolation" ? original.replace('literal <?>"','literal <?> | ${L#length}"')
         : original.replace("line L = segment(start:(0,0),end:(40,0))", "line L = segment(start: <?>,end:(40,0))");
   };
@@ -6524,7 +6535,7 @@ describe("#2570 S2a registered transformCopy slot command (contract fixture)", (
       const source=["nui 1",...(saved?['import "./lib.nui" as lib',"instance Saved=lib::Mark()"]:[]),
         "module Inner(dx:number) {","point A=coordinate(x:dx,y:3)","point P=coordinate(x:dx+20,y:9)",`text Note=label(text:"literal <?>",anchor:${old},size:3)`,
         "point Keep=coordinate(x:dx+17,y:50)","export { Keep }","}","module Outer(dx:number) {",
-        "instance Left=Inner(dx:dx)","group G {","instance Right=Inner(dx:dx+40)","}","export { Keep: Left.Keep }","}",
+        "instance Left=Inner(dx:dx)","namespace G {","instance Right=Inner(dx:dx+40)","}","export { Keep: Left.Keep }","}",
         "example {","instance Demo=Outer(dx:0)","instance Sibling=Outer(dx:100)","}","instance Formal=Outer(dx:200)"].join("\n");
       const from=source.indexOf("anchor:")+7;
       await setupNative(source,from,old,async({doc,run,replies,emit,patches,pickListenerCount,waitForPickRetirement,currentCompleted,currentDraftAt,rust,undo})=>{
@@ -6565,7 +6576,7 @@ describe("#2570 S2a registered transformCopy slot command (contract fixture)", (
         "line Short=segment(start:A,end:(10,3))","line Rail=segment(start:A,end:P)",
         site==="text"?'text Note=label(text:"literal <?> | ${Short#length}",anchor:P,size:3)':"point Trial=coordinate(x:Short#length,y:14)",
         "point Keep=coordinate(x:dx+17,y:50)","export { Keep }","}","module Outer(dx:number) {",
-        "instance Left=Inner(dx:dx)","group G {","instance Right=Inner(dx:dx+40)","}","export { Keep: Left.Keep }","}",
+        "instance Left=Inner(dx:dx)","namespace G {","instance Right=Inner(dx:dx+40)","}","export { Keep: Left.Keep }","}",
         "example {","instance Demo=Outer(dx:0)","instance Sibling=Outer(dx:100)","}","instance Formal=Outer(dx:200)"].join("\n");
       const old="Short#length",from=source.indexOf(old);
       await setupNative(source,from,old,async({doc,run,replies,emit,patches,pickListenerCount,waitForPickRetirement,currentCompleted,rust,undo})=>{
@@ -6589,7 +6600,7 @@ describe("#2570 S2a registered transformCopy slot command (contract fixture)", (
       const body=["point A=coordinate(x:0,y:3)","point P=coordinate(x:20,y:3)","line Short=segment(start:A,end:(10,3))","line Rail=segment(start:A,end:P)",
         "const D:number=Short#length","point Trial=coordinate(x:D,y:14)","point Keep=coordinate(x:17,y:50)"];
       const source=["nui 1",...(saved?['import "./lib.nui" as lib',"instance Saved=lib::Mark()"]:[]),
-        ...(scope==="file"?body:["module Inner() {",...body,"export { Keep }","}","module Outer() {","instance Left=Inner()","group G {","instance Right=Inner()","}","export { Keep: Left.Keep }","}",
+        ...(scope==="file"?body:["module Inner() {",...body,"export { Keep }","}","module Outer() {","instance Left=Inner()","namespace G {","instance Right=Inner()","}","export { Keep: Left.Keep }","}",
           "example {","instance Demo=Outer()","instance Sibling=Outer()","}","instance Formal=Outer()"])].join("\n");
       const old="Short#length",from=source.indexOf(old);
       await setupNative(source,from,old,async({doc,run,replies,emit,patches,pickListenerCount,waitForPickRetirement,currentCompleted,rust,undo})=>{
@@ -6607,15 +6618,15 @@ describe("#2570 S2a registered transformCopy slot command (contract fixture)", (
       });
     });
 
-  it.each(["property change","forged scalar","forged geometry","hidden call"] as const)("#2916 occupied numeric property verifies %s",async mode=>{
+  it.each(["property change","forged scalar","forged geometry","failed call"] as const)("#2916 occupied numeric property verifies %s",async mode=>{
     const source=["nui 1","module Value(X:number) {","point A=coordinate(x:0,y:0)","point P=coordinate(x:X,y:3)",
       "line Short=segment(start:(0,0),end:(10,0))","const D:number=Short#length","point Trial=coordinate(x:D,y:14)",
       "point Keep=coordinate(x:X,y:50)","export { Keep }","}","example {","instance One=Value(X:20)",
-      "instance Two"+(mode==="hidden call"?"(visible:false)":"")+"=Value(X:40)","}","instance Formal=Value(X:60)"].join("\n");
+      "instance Two=Value(X:"+(mode==="failed call"?"40/0":"40")+")","}","instance Formal=Value(X:60)"].join("\n");
     const old="Short#length",from=source.indexOf(old);
     await setupNative(source,from,old,async({doc,run,replies,emit,patches,pickListenerCount,waitForPickRetirement,currentCompleted,rust,undo})=>{
       const idle=pickListenerCount();await run();
-      if(mode==="hidden call"){
+      if(mode==="failed call"){
         await vi.waitFor(()=>expect(mocks.showErrorMessage).toHaveBeenCalled());
         expect(replies().some(item=>item.type==="referencePickStartRequest"&&item.graphSnapshot?.result.status==="started")).toBe(false);
         expect(patches).toEqual([]);expect(doc.getText()).toBe(source);return;
@@ -6648,7 +6659,7 @@ describe("#2570 S2a registered transformCopy slot command (contract fixture)", (
       "module Inner(dx:number) {","point A=coordinate(x:dx,y:3)","point P=coordinate(x:dx+20,y:3)","line Rail=segment(start:A,end:P)",
       'text Note=label(text:"literal <?> | ${<?>#length}",anchor:P,size:3)',
       "point Keep=coordinate(x:dx+17,y:50)","export { Keep }","}","module Outer(dx:number) {",
-      "instance Left=Inner(dx:dx)","group G {","instance Right=Inner(dx:dx+40)","}","export { Keep: Left.Keep }","}",
+      "instance Left=Inner(dx:dx)","namespace G {","instance Right=Inner(dx:dx+40)","}","export { Keep: Left.Keep }","}",
       "example {","instance Demo=Outer(dx:0)","instance Sibling=Outer(dx:100)","}","instance Formal=Outer(dx:200)"].join("\n");
     const from=source.indexOf("${<?>#length}")+2;
     await setupNative(source,from,"<?>",async({doc,run,replies,emit,patches,pickListenerCount,waitForPickRetirement,currentCompleted,currentDraftAt,rust,undo})=>{
@@ -6687,7 +6698,7 @@ describe("#2570 S2a registered transformCopy slot command (contract fixture)", (
 
   const moduleCopy = (src: string) => {
     const lines = src.trimEnd().split("\n");
-    return [...lines.slice(0,2), "export module Ear(S: lib::Config) {", "  group outer {", "    group ear {",
+    return [...lines.slice(0,2), "export module Ear(S: lib::Config) {", "  namespace outer {", "    namespace ear {",
       ...lines.slice(2).filter(line => line !== "instance Neighbor = lib::Mark()").map(line =>
         "      " + line.replace("point Kept = coordinate(x:4,y:44)", "point Kept = coordinate(x:S.x,y:44)")),
       "    }", "  }", "}", "const Settings: lib::Config = lib::Config(x: 4)",
@@ -6788,7 +6799,7 @@ describe("#2570 S2a registered transformCopy slot command (contract fixture)", (
 
   it.each([false,true])("#2916 transformCopy verifies both direct Example occurrences hidden=%s",async hidden=>{
     const source=moduleCopy(complete.replace("Top: A","Top: <?>")).replace("instance Demo = Ear(S: Settings)",
-      "instance Demo = Ear(S: Settings)\n  instance Other"+(hidden?"(visible:false)":"")+" = Ear(S: Settings)");
+      "instance Demo = Ear(S: Settings)\n  instance Other = Ear(S: "+(hidden?"lib::Config(x:1/0)":"Settings")+")");
     await setupNative(source,"Top","<?>",async({run,replies,doc,proof,emit,patches,rust,currentCompleted,pickListenerCount,waitForPickRetirement,undo})=>{
       const idle=pickListenerCount();await run();
       if(hidden){
@@ -7095,8 +7106,8 @@ describe("#2570 S2a registered transformCopy slot command (contract fixture)", (
       ...(mode === "root" ? target : [
         "export module Unrelated(X:number) {", " instance In=lib::Pin(X:X)", "}",
         "export module Face(X:number) {",
-        ...(mode === "lexical-shadow" ? ["group Sibling {"," instance In=lib::Other(X:X+100)", "}"] : []),
-        "group Ear {", local, ...target, "}", "}",
+        ...(mode === "lexical-shadow" ? ["namespace Sibling {"," instance In=lib::Other(X:X+100)", "}"] : []),
+        "namespace Ear {", local, ...target, "}", "}",
         "example {", "instance Demo=Face(X:11)", ...(mode === "nested-two" ? ["instance Second=Face(X:41)"] : []),
         "instance Elsewhere=Unrelated(X:999)", "}"
       ])
@@ -7150,7 +7161,7 @@ describe("#2570 S2a registered transformCopy slot command (contract fixture)", (
         " line Hidden=segment(start:(0,17),end:(10,17))", " export { Track: Public }", "}"
       ].join("\n");
       const source = [
-        "nui 1", 'import "./lib.nui" as lib', "module Face() {", "group Body {", "instance In=lib::Rail()",
+        "nui 1", 'import "./lib.nui" as lib', "module Face() {", "namespace Body {", "instance In=lib::Rail()",
         "point End=coordinate(x:25,y:4)", declaration, "}", "}", "example {","instance Demo=Face()","}"
       ].join("\n");
       await setupNative(source,kind==="point"?"start":"source","<?>",async({doc,host,proof,run,replies,emit,patches,rust})=>{
@@ -7299,7 +7310,7 @@ describe("#2570 S2a registered transformCopy slot command (contract fixture)", (
   });
   it.each(["file", "Module"] as const)("keeps a same-named copy and generated part in a different Group within %s", async mode => {
     const source = holes + [
-      "group Elsewhere {",
+      "namespace Elsewhere {",
       "  transformCopy Copy(startPoint: From, endPoint: To, parts: [Top: A, Bottom: B])",
       "}",
       "point OtherAfter = offset(from: Elsewhere::Copy.Top#end, dx: 0, dy: 0)", ""
@@ -7325,7 +7336,7 @@ describe("#2570 S2a registered transformCopy slot command (contract fixture)", (
   const downstreamCopyLibrary = "nui 1\nexport record Size(width: number = 2)\n";
   const downstreamCopySource = (seed: string, pivot: string, copiedLine: string) => [
     "nui 1", 'import "./lib.nui" as lib', "export module Piece(S: lib::Size) {",
-    "  group G {",
+    "  namespace G {",
     "    point A = coordinate(x: 0, y: 0)",
     "    point B = coordinate(x: 6, y: 0)",
     `    ${seed}`,
@@ -7333,7 +7344,7 @@ describe("#2570 S2a registered transformCopy slot command (contract fixture)", (
     `    transformCopy Copy(startPoint: ${pivot}, endPoint: (12, 3), parts: [First: A, Second: B, Span: ${copiedLine}])`,
     "    point FromCopy = from(source: Copy.First)",
     "  }",
-    "  group Other {",
+    "  namespace Other {",
     "    point C = coordinate(x: 8, y: 0)",
     "    point D = coordinate(x: 10, y: 0)",
     "    transformCopy Copy(startPoint: C, endPoint: (0, 4), parts: [Here: D])",
@@ -7616,7 +7627,7 @@ describe("#2570 S2a registered transformCopy slot command (contract fixture)", (
     const draft = moduleCopy(complete
       .replace("Top: A", "Top: <?>")
       .replace("point AfterCopy = offset(from: Copy.Top#end, dx:0, dy:0)",
-        "point AfterCopy = offset(from: Copy.Top#end, dx:0, dy:0, enabled:false)\n" +
+        "if(false) {\npoint AfterCopy = offset(from: Copy.Top#end, dx:0, dy:0)\n}\n" +
         "line Preview = mirrorCopy(axis1: From, axis2: To, baseLines: [Copy.Top])"));
     await setupNative(draft, "Top", "<?>", async ({ run, replies, emit, patches, proof, rust }) => {
       await run();
@@ -7634,7 +7645,7 @@ describe("#2570 S2a registered transformCopy slot command (contract fixture)", (
         if (!disabled || !preview) return result;
         completedRuntime = true;
         expect(result.errors).toEqual([]);
-        expect(result.evaluatedElementIds).toEqual(expect.arrayContaining([disabled.id, preview.id]));
+        expect(result.evaluatedElementIds).toContain(preview.id);
         expect(result.effectiveEnabledElementIds).not.toContain(disabled.id);
         expect(result.computedGeometry.some(item => item.elementId === disabled.id || item.elementId === preview.id)).toBe(false);
         expect(result.mirrorCopyPreviews?.some(item => item.elementId === preview.id)).toBe(true);
@@ -7719,33 +7730,18 @@ describe("#2570 S2a registered transformCopy slot command (contract fixture)", (
     });
   });
 
-  it("accepts an intentionally disabled completed copy without inventing geometry", async () => {
-    const disabled = complete.replace("Top: A", "Top: <?>").replace("startPoint: From,", "startPoint: From, enabled: false,")
-      .replace(/^point AfterCopy .*\n/m, "");
-    await setupNative(disabled, "Top", "<?>", async ({ run, replies, doc, emit, patches, proof, host, rust }) => {
+  it("rejects retired transformCopy activity without inventing geometry", async () => {
+    const disabled=complete.replace("Top: A","Top: <?>").replace("startPoint: From,", "startPoint: From, enabled: false,");
+    await setupNative(disabled, "Top", "<?>", async ({run,replies,doc,patches,host})=>{
+      const state=await vi.waitFor(()=>{
+        const d=host.diagnosticsStateFor(doc as unknown as vscode.TextDocument);
+        if(d.status!=="current")throw Error("No current diagnostic");
+        return d;
+      });
+      expect(state.owner==="multi-document"?state.snapshot.diagnostics:mocks.diagnosticCollections.find(c=>c.name==="nuinuiCAD")?.entries.get(doc.uri.toString())).toEqual(expect.arrayContaining([expect.objectContaining({code:expect.stringMatching(/^retired-activity-/)})]));
       await run();
-      const request = await vi.waitFor(() => {
-        const message = replies().findLast(reply => reply.type === "referencePickStartRequest");
-        if (!message?.graphSnapshot) throw new Error("No registered disabled copy slot");
-        return message;
-      });
-      const started = request.graphSnapshot!.result;
-      await emit(started);
-      await emit({ ...started, status: "confirmed", resultKind: "geometry", references: [{ base: "A" }] });
-      await vi.waitFor(() => expect(patches).toEqual([{ ...proof, text: "A" }]));
-      const completed = await vi.waitFor(async () => {
-        const result = (await host.languageSemanticSnapshotFor(doc as unknown as vscode.TextDocument))?.compiled;
-        if (!result || !isLastGoodDslDocument(result)) throw new Error("No clean completed disabled copy");
-        return result;
-      });
-      const geometry = evaluationPayloadToResult(await rust.evaluate(completed.document.elements,
-        buildEvaluationOptions({ compiledDocument: completed, evaluationLimitIndex: undefined })));
-      const top = completed.document.elements.find(item => item.name === "Top");
-      expect(top?.id).toBeDefined();
-      expect(geometry.errors).toEqual([]);
-      expect(geometry.evaluatedElementIds?.has(top!.id)).toBe(true);
-      expect(geometry.effectiveEnabledElementIds?.has(top!.id)).toBe(false);
-      expect(geometry.computedGeometry.has(top!.id)).toBe(false);
+      expect(replies().some(item=>item.type==="referencePickStartRequest"&&item.graphSnapshot?.result.status==="started")).toBe(false);
+      expect(patches).toEqual([]);expect(doc.getText()).toBe(disabled);
     });
   });
 

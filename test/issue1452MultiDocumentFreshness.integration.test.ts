@@ -328,7 +328,9 @@ describe("#1452 frozen multi-document freshness sequences", () => {
       expect(g.dependencyFingerprints.get(id(key))).toBe(saved(key).savedSourceFingerprint);
       if (key === "lib1") compile(g);
       else {
-        expect(g.nodes.has(id(key))).toBe(false);
+        expect(g.nodes.get(id(key))?.artifact.parsed.sourceMap.source).toBe(saved(key).normalizedSource);
+        expect(g.nodes.get(id(key))?.valid).toBe(false);
+        expect(g.valid).toBe(false);
         expect(g.diagnostics.map((d) => [d.code, d.location])).toEqual([
           ["import-invalid-source", location(current("importOnly"), sources.importOnly.imports[0]!)]
         ]);

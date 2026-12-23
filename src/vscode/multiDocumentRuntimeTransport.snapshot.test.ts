@@ -16,7 +16,7 @@ describe("multi-document snapshot ownership transport", () => {
   it("keeps separate same-name Style ranges, placements and runtime bindings after JSON transport", () => {
     const source = [
       "nui 1", "style Ink {", "  width: 1px,", "}",
-      "group Front {", "  style Ink {", "    width: 2px,", "  }",
+      "namespace Front {", "  style Ink {", "    width: 2px,", "  }",
       "  point Inner[Ink] = coordinate(x: 0, y: 0)", "}",
       "point Outer[Ink] = coordinate(x: 1, y: 0)"
     ].join("\n");
@@ -114,8 +114,8 @@ it("#2257 round-trips the two same-Layer but distinct instance selectors as plai
     "nui 1", "module Piece() {", "  layer Seam",
     "  line Stitch in Seam = segment(start: (0, 5), end: (20, 5))",
     "  export { layer seam: layer Seam }", "}",
-    "group Front {", "  instance A = Piece()", "  instance B = Piece()", "}",
-    "layout L {", "  place Front(at: (0, 0))", "}",
+    "namespace Front {", "  instance A = Piece()", "  instance B = Piece()", "}",
+    "group Selected=Front::*","layout L {", "  place Selected(at: (0, 0))", "}",
     "svg S(layout: L, layers: [Front::A.seam, Front::B.seam], margin: 0)"
   ].join("\n");
   const current = compileDslDocument(source);
@@ -138,18 +138,17 @@ it("#2403 transports only the caller name gate and keeps actual public and priva
   const rootId = documentIdFromHost("file:///patterns/root.nui");
   const libraryId = documentIdFromHost("file:///patterns/piece.nui");
   const library = [
-    "nui 1", "layer all LibraryOnly(visible: false)", "layer all Seam(visible: false)",
-    "module Under() {", "  layer Seam(visible: false)",
+    "nui 1",
+    "module Under() {", "  layer Seam",
     "  line PrivateEdge in Seam = segment(start: (0, 2), end: (20, 2))", "}",
-    "export module Piece() {", "  layer Seam(visible: true)",
+    "export module Piece() {", "  layer Seam",
     "  line Edge in Seam = segment(start: (0, 3), end: (20, 3))",
     "  instance Inner = Under()", "  export { layer Alias: layer Seam }", "}"
   ].join("\n");
   const source = [
-    "nui 1", 'import "./piece.nui" as lib', "layer Seam(visible: false)", "layer Alias(visible: true)",
+    "nui 1", 'import "./piece.nui" as lib', "layer Seam", "layer Alias",
     "point RootSeam in Seam = coordinate(x: 1, y: 1)", "point RootAlias in Alias = coordinate(x: 2, y: 2)",
-    "instance A = lib::Piece()", "instance B = lib::Piece()", "layer A.Alias(visible: false)",
-    "layer all Seam(visible: true)", "layer all Alias(visible: false)"
+    "instance A = lib::Piece()", "instance B = lib::Piece()"
   ].join("\n");
   const graph = await buildMultiDocumentImportGraph({
     root: { kind: "root-current", documentId: rootId, normalizedSource: source, sourceRevision: 31 },
@@ -172,9 +171,7 @@ it("#2403 transports only the caller name gate and keeps actual public and priva
   const transport = projectVscodeMultiDocumentCanvasRuntime({ graph, compiled, graphRevision: 70 });
   if (!transport) throw new Error("expected an authoritative Canvas graph transport");
   const snapshot = canvasRuntimePresentationFor(JSON.parse(JSON.stringify(transport)));
-  expect(snapshot.layerSourceDocuments.find(doc => doc.documentId === rootId)?.namedVisibility).toEqual([
-    { name: "Seam", visibility: true }, { name: "Alias", visibility: false }
-  ]);
+  expect(snapshot.layerSourceDocuments.find(doc => doc.documentId === rootId)?.namedVisibility).toBeUndefined();
   const dependency = snapshot.layerSourceDocuments.find(doc => doc.documentId === libraryId);
   expect(dependency).toBeDefined();
   expect(dependency?.namedVisibility).toBeUndefined();
@@ -190,7 +187,8 @@ it("#2403 transports only the caller name gate and keeps actual public and priva
   });
   const runtimeRows = snapshot.elements.filter(element => ["RootSeam", "RootAlias", "Edge", "PrivateEdge"].includes(element.name ?? ""));
   expect(runtimeRows).toHaveLength(6);
-  expect(canvasLayerVisibleElementIds(new Set(runtimeRows.map(row => row.id)), presentation))
+  const alias=presentation.layerIdByElementId.get(runtimeRows.find(row=>row.name==="RootAlias")!.id)!;
+  expect(canvasLayerVisibleElementIds(new Set(runtimeRows.map(row => row.id)), {...presentation,hiddenLayerIds:new Set([alias])}))
     .toEqual(new Set(runtimeRows.filter(row => row.name !== "RootAlias").map(row => row.id)));
   const seam = presentation.namedGroups?.find(group => group.name === "Seam");
   expect(seam?.rows).toHaveLength(5);
@@ -204,7 +202,7 @@ it("#2403 transports only the caller name gate and keeps actual public and priva
     (documentId === libraryId ? library : source).slice(nameRange.from, nameRange.to) === "Seam")).toBe(true);
 
   expect(seam?.rows.find(row => row.label === "A.Alias" || row.label === "::A.Alias"))
-    .toMatchObject({ sourceVisible: false, effectiveSourceVisible: true, hasPublicOverride: true });
+    .toMatchObject({sourceVisible:true});
   const privateRows = seam?.rows.filter(row => row.sourceTarget === undefined) ?? [];
   expect(privateRows.map(row => row.label)).toEqual(expect.arrayContaining([
     expect.stringMatching(/^A::Inner .* Seam$/), expect.stringMatching(/^B::Inner .* Seam$/)

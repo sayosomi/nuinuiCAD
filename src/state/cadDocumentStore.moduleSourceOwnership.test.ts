@@ -237,29 +237,18 @@ describe("module source-owned model mutation", () => {
     expect(state.elements.filter((element) => element.name === "P").map((element) => (element as Extract<CadElement, { type: "freePoint" }>).x)).toEqual([7, 7]);
   });
 
-  it("patches module-body activity in the definition and rematerializes every call", () => {
+  it("rejects retired module-body activity edits atomically", () => {
     seed(moduleSource);
     const first = elementNamed("First")!;
-    const firstPoint = elementNamed("P", first.id)!;
-
-    useCadDocumentStore.getState().updateElement(firstPoint.id, { activity: "hidden", enabled: true, visible: false });
-    let state = useCadDocumentStore.getState();
-    expect(state.sourceText).toContain("point P = coordinate(x: 1, y: 2, visible: false)");
-    expect(state.sourceText).toContain("instance First = M()");
-    expect(state.sourceText).toContain("instance Second = M()");
-    expect(state.elements.filter((element) => element.name === "P").map((element) => element.activity)).toEqual(["hidden", "hidden"]);
-
-    const hiddenPoint = elementNamed("P", first.id)!;
-    useCadDocumentStore.getState().updateElement(hiddenPoint.id, { activity: "disabled", enabled: false, visible: true });
-    state = useCadDocumentStore.getState();
-    expect(state.sourceText).toContain("enabled: false");
-    expect(state.elements.filter((element) => element.name === "P").map((element) => element.activity)).toEqual(["disabled", "disabled"]);
-
-    const disabledPoint = elementNamed("P", first.id)!;
-    useCadDocumentStore.getState().updateElement(disabledPoint.id, { activity: "visible", enabled: true, visible: true });
-    state = useCadDocumentStore.getState();
-    expect(state.sourceText).toContain("");
-    expect(state.elements.filter((element) => element.name === "P").map((element) => element.activity)).toEqual(["visible", "visible"]);
+    const point = elementNamed("P", first.id)!;
+    const before=useCadDocumentStore.getState();
+    for(const patch of [{activity:"hidden",enabled:true,visible:false},{activity:"disabled",enabled:false,visible:true}] as const){
+      useCadDocumentStore.getState().updateElement(point.id,patch);
+      const state=useCadDocumentStore.getState();
+      expect(state.sourceText).toBe(before.sourceText);
+      expect(state.elements).toEqual(before.elements);
+      expect(state.past).toEqual(before.past);
+    }
   });
 
   it("patches only a coordinate component when the anchor parent is synthetic", () => {
@@ -338,22 +327,16 @@ describe("module source-owned model mutation", () => {
     expect(state.sourceText.match(/point P/g)).toHaveLength(1);
   });
 
-  it("maps module instance activity to the call statement without changing definition source", () => {
+  it("rejects retired module-instance activity edits without changing Source or either occurrence", () => {
     seed(moduleSource);
     const first = elementNamed("First")!;
-    useCadDocumentStore.getState().updateElement(first.id, { activity: "hidden", enabled: true, visible: false } as Partial<CadElement>);
-
-    let state = useCadDocumentStore.getState();
-    expect(state.sourceText).toContain("instance First(visible: false) = M()");
-    expect(state.sourceText).toContain("instance Second = M()");
-    expect(state.sourceText.match(/point P/g)).toHaveLength(1);
-    const activities = effectiveElementActivityById(state.elements);
-    expect(activities.get(state.elements.find((element) => element.name === "P" && element.parentGroupId === first.id)!.id)?.activity).toBe("hidden");
-
-    useCadDocumentStore.getState().updateElement(first.id, { activity: "visible", enabled: true, visible: true } as Partial<CadElement>);
-    state = useCadDocumentStore.getState();
-    expect(state.sourceText).toContain("instance First = M()");
-    expect(state.sourceText).not.toContain("instance First(state:");
+    const before=useCadDocumentStore.getState();
+    useCadDocumentStore.getState().updateElement(first.id, { activity:"hidden",enabled:true,visible:false } as Partial<CadElement>);
+    const state=useCadDocumentStore.getState();
+    expect(state.sourceText).toBe(before.sourceText);
+    expect(state.elements).toEqual(before.elements);
+    expect(state.past).toEqual(before.past);
+    expect(effectiveElementActivityById(state.elements).get(first.id)?.activity).toBe("visible");
   });
 
   it("fails closed for a structural runtime mutation instead of flattening the module", () => {

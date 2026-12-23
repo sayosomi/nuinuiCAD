@@ -4,6 +4,7 @@ nui 1
 const 縫い代幅: number = 5
 
 module 縫い代写し(基準点: point, 写し元縫い線: path, 合わせ先縫い線: path, 写し元先に縫う縫い代線: path, 写し元後で縫う縫い代線: path, mirrorX: boolean = false) {
+  layer Helpers
   transformCopy 写し_脇コピー(
     startPoint: 基準点,
     endPoint: 合わせ先縫い線#end,
@@ -15,24 +16,22 @@ module 縫い代写し(基準点: point, 写し元縫い線: path, 合わせ先�
 
   const 角度: number = 合わせ先縫い線#endAngleDeg - 写し_脇コピー.脇コピー#endAngleDeg
 
-  transformCopy 写し_先に縫う(
+  transformCopy 写し_先に縫う in Helpers(
     startPoint: 基準点,
     endPoint: 写し_脇コピー.脇コピー#end,
     scale: 1,
     angleDeg: 角度,
     mirrorX: false,
-    visible: false,
     parts: [part: 写し元先に縫う縫い代線]
   )
   path 先に縫う = from(source: 写し_先に縫う.part)
 
-  transformCopy 写し_後で縫う(
+  transformCopy 写し_後で縫う in Helpers(
     startPoint: 基準点,
     endPoint: 写し_脇コピー.脇コピー#end,
     scale: 1,
     angleDeg: 角度,
     mirrorX: false,
-    visible: false,
     parts: [part: 写し元後で縫う縫い代線]
   )
   path 後で縫う = from(source: 写し_後で縫う.part)
@@ -42,7 +41,7 @@ module 縫い代写し(基準点: point, 写し元縫い線: path, 合わせ先�
   }
 }
 
-group 前身頃 {
+namespace 前身頃 {
   point 点A = coordinate(
     x: 50,
     y: -50
@@ -89,7 +88,7 @@ group 前身頃 {
     extensions: false
   )
 
-  group 縫い代 {
+  namespace 縫い代 {
     line 先に縫う = offset(
       sources: [前身頃::先に縫う],
       distance: 縫い代幅,
@@ -107,7 +106,7 @@ group 前身頃 {
   }
 }
 
-group 後ろ身頃 {
+namespace 後ろ身頃 {
   line 後で縫う = split(
     source: 前身頃::後で縫う,
     at: 前身頃::交点
@@ -122,7 +121,7 @@ group 後ろ身頃 {
     parts: [先に縫う: 前身頃::先に縫う]
   )
 
-  group 縫い代 {
+  namespace 縫い代 {
     line 先に縫う = offset(
       sources: [後ろ身頃::写し_先に縫う.先に縫う],
       distance: 縫い代幅,

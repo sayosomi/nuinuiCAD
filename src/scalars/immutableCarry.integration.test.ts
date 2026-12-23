@@ -68,7 +68,7 @@ describe("immutable statement-for carries", () => {
       "const Other: number[] = [11]",
       "for item in Inputs carry first: number = item {",
       "  const inFirst: number = item",
-      "  group Inner {",
+      "  namespace Inner {",
       "    const seen: number = item",
       "    const item: number = 19",
       "  }",
@@ -84,7 +84,7 @@ describe("immutable statement-for carries", () => {
     const { catalog } = doc.bindingAnalysis!;
     const bindings = catalog.bindings.filter(binding => binding.name === "item");
     const outer = bindings.find(binding => binding.effectiveScopeId === catalog.scopeIndex.rootScopeId)!;
-    const inner = bindings.find(binding => catalog.scopeIndex.scopes.get(binding.effectiveScopeId)?.kind === "group")!;
+    const inner = bindings.find(binding => catalog.scopeIndex.scopes.get(binding.effectiveScopeId)?.kind === "namespace")!;
     const iterations = bindings.filter(binding => binding.kind === "iteration");
     expect(iterations).toHaveLength(2);
     expect(new Set(iterations.map(binding => binding.id)).size).toBe(2);
@@ -936,14 +936,14 @@ describe("immutable statement-for carries", () => {
     const compiled = compile([
       "nui 1",
       "module M(items: number[]) {",
-      "  group DeclarationShadow {",
+      "  namespace DeclarationShadow {",
       "    const items: number[] = [2]",
       "    for i in range(min: 0, max: 0, step: 1) carry a: number[] = items {",
       "      next a = a",
       "    }",
       "    const value: number = a[0]",
       "  }",
-      "  group CarryShadow {",
+      "  namespace CarryShadow {",
       "    for i in range(min: 0, max: 0, step: 1) carry items: number[] = [3] {",
       "      next items = items",
       "    }",
@@ -1615,7 +1615,7 @@ describe("immutable statement-for carries", () => {
     const compiled = compile([
       "nui 1",
       "point Seed = coordinate(x: 0, y: 0)",
-      "point Missing = coordinate(x: 7, y: 9, enabled: false)",
+      "point Missing = coordinate(x: 1 / 0, y: 9)",
       "const points: point[] = [Missing]",
       "const mapped: point[] = for p in points { p }",
       "for p in mapped carry last: point = Seed {",

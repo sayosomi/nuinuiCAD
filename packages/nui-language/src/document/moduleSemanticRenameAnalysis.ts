@@ -1,7 +1,7 @@
-import { sourceDeclarationsInNamespace } from "../dsl/sourceLexicalNamespaceIndex";
+import { sourceDeclarationsInNamespace, staticSourceOwnerForStatement } from "../dsl/sourceLexicalNamespaceIndex";
 import { documentRecordTypeIdentity, readableRecordFields } from "../dsl/recordSemanticAnalysis";
 import type { CompiledDslDocument } from "../dsl/dslDocument";
-import type { DslDiagnostic, DslEnclosing } from "../dsl/dslTypes";
+import type { DslDiagnostic } from "../dsl/dslTypes";
 import { exactPhysicalSpan } from "../dsl/dslDiagnosticSpan";
 import { compileSourceSemanticRenameCandidate } from "./sourceSemanticRenameCandidate";
 import { createDslSemanticOccurrenceIndex, dslSemanticIdentityKey } from "../dsl/dslSemanticOccurrenceIndex";
@@ -178,14 +178,11 @@ const canonicalModuleOccurrences = (
 };
 
 const staticEnclosingModuleIndex = (compiled: CompiledDslDocument, statementIndex: number): number | null => {
-  for (let edge: DslEnclosing | null | undefined = compiled.statements[statementIndex]?.enclosing; edge;) {
-    if (edge.branch !== "then") return null;
-    const owner: (typeof compiled.statements)[number] | undefined = compiled.statements[edge.statementIndex];
-    if (owner?.kind === "moduleDefinition" && !owner.enclosing) return edge.statementIndex;
-    if (owner?.kind !== "group") return null;
-    edge = owner.enclosing;
-  }
-  return null;
+  const owner = compiled.sourceLexicalNamespace &&
+    staticSourceOwnerForStatement(compiled.sourceLexicalNamespace,statementIndex);
+  const index=owner?.boundary.openingStatementIndex;
+  return owner?.boundary.kind==="module" && index!==null && index!==undefined &&
+    !compiled.statements[index]?.enclosing ? index : null;
 };
 
 /** Recover only the stage target tokens omitted by legacy Module rename.

@@ -290,7 +290,7 @@ describe("SAY-511 geometry carry next endpoint projection through persistent Rus
 
     const unavailableFixture = fixtureFromSource([
       "nui 1",
-      "line Hidden = segment(start: (1,2), end: (4,6), enabled: false)",
+      "line Hidden = segment(start: (1,2), end: (4,6))",
       "const origin: point = coordinate(x: 0, y: 0)",
       "for n in range(min: 0, max: 0, step: 1) carry route: path = Hidden carry cursor: point = origin {",
       "  next route = route",
@@ -306,7 +306,7 @@ describe("SAY-511 geometry carry next endpoint projection through persistent Rus
       pointKey: "start"
     });
     const unavailablePayload = evaluateElementsReferencePayload(
-      unavailableFixture.elements,
+      unavailableFixture.elements.map(element=>element.name==="Hidden" ? {...element,enabled:false,activity:"disabled"} : element),
       optionsFor(unavailableFixture)
     );
     const unavailableResult = evaluationPayloadToResult(unavailablePayload);

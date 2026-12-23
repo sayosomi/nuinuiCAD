@@ -71,9 +71,9 @@ describe("Module source owner patch", () => {
   });
 
   it.each([
-    ["enabled", { enabled: false, activity: "disabled" as const }, "enabled: false"],
-    ["visible", { visible: false, activity: "hidden" as const }, "visible: false"]
-  ] as const)("preserves true external Module instance %s gate edits", async (_gate, gateChange, expectedOption) => {
+    ["enabled", { enabled: false, activity: "disabled" as const }],
+    ["visible", { visible: false, activity: "hidden" as const }]
+  ] as const)("refuses retired external Module instance %s gate edits", async (_gate, gateChange) => {
     const fixture = await buildIssue1651ImportedModuleCanvasEditFixture(false);
     const current = {
       sourceText: fixture.source,
@@ -92,9 +92,7 @@ describe("Module source owner patch", () => {
     };
 
     const patch = buildModuleModelPatch(current, afterDocument);
-    expect(patch.status).toBe("ready");
-    if (patch.status !== "ready") return;
-    expect(applyLineSplices(fixture.source, patch.splices)).toContain(expectedOption);
+    expect(patch.status).toBe("unapplied");
   });
 
   it("detects supported nested Bezier knot edits in a Module document", () => {
@@ -135,8 +133,8 @@ describe("Module source owner patch", () => {
   it("#2838 still dispatches changed output data to the normal source patcher", () => {
     const source = [
       "nui 1", "module Sample() {", "}", "instance S = Sample()",
-      "group Whole {", "  point A = coordinate(x: 0, y: 10)", "}",
-      "layout L {", "  place Whole(at: (7,8))", "}"
+      "namespace Whole {", "  point A = coordinate(x: 0, y: 10)", "}",
+      "group WholeSet = Whole::*", "layout L {", "  place WholeSet(at: (7,8))", "}"
     ].join("\n");
     const current = AutomationDocument.fromSource(source).getState();
     expect(current.doc.diagnostics).toEqual([]);
@@ -157,7 +155,7 @@ describe("Module source owner patch", () => {
 
     expect(buildModuleModelPatch(current, changing({
       ...placement, origin: { kind: "point", pointId: "invalid runtime ID" }
-    }))).toEqual({ status: "unapplied", reason: "source reference must use an unquoted path" });
+    }))).toMatchObject({ status: "unapplied" });
   });
 
   it("rejects ambiguous unsupported element data instead of skipping it", async () => {

@@ -44,7 +44,7 @@ import type {
   VscodeMultiDocumentRevealMaterialization
 } from "./multiDocumentRuntimeTransport";
 import {
-  projectVscodeMultiDocumentCanvasIdentity,
+  canvasRuntimePresentationFor, projectVscodeMultiDocumentCanvasIdentity,
   projectVscodeMultiDocumentCanvasRuntime
 } from "./multiDocumentRuntimeTransport";
 import type { VscodeReferencePickAuthorityFor } from "./useVSCodeReferencePickSession";
@@ -1196,10 +1196,10 @@ describe("VSCodeApp Canvas history coordinator", () => {
     expect(useCadDocumentStore.getState().sourceText).toBe(sourceBefore);
   });
 
-  it("#2310 sends a local definition witness only from the current acknowledged Source", async () => {
+  it("#2310 never sends retired source visibility binding witness", async () => {
     const api = { postMessage: vi.fn(), getState: () => undefined, setState: vi.fn() };
     const mounted = render(<VSCodeAppForTest api={api} />);
-    const sourceText = "nui 1\r\nconst Show: boolean = true\r\nlayer Guide(visible: Show)\r\n";
+    const sourceText = "nui 1\r\nconst Show: boolean = true\r\nlayer Guide\r\n";
     const normalizedSource = sourceText.replace(/\r\n/g, "\n");
     const documentUri = "file:///layer-definition.nui";
     await act(async () => {
@@ -1215,14 +1215,12 @@ describe("VSCodeApp Canvas history coordinator", () => {
     const requests = () => api.postMessage.mock.calls.map(([entry]) => entry)
       .filter(entry => entry.type === "canvasLayerBindingDefinition");
     post("canvas-group", revision, undefined, witness);
-    expect(requests()).toEqual([{ type: "canvasLayerBindingDefinition", documentUri, documentVersion: 4,
-      sourceRevision: revision, graphRevision: undefined, bindingId: "canvas-group",
-      normalizedSource, localWitness: witness }]);
+    expect(requests()).toEqual([]);
     post("canvas-group", revision, 123, witness);
     try {
       act(() => useCadDocumentStore.setState({ sourceText: state.sourceText + " " }));
       post("canvas-group", revision, undefined, witness);
-      expect(requests()).toHaveLength(1);
+      expect(requests()).toHaveLength(0);
     } finally {
       act(() => useCadDocumentStore.setState({ sourceText: state.sourceText }));
       mounted.unmount();
@@ -1232,7 +1230,7 @@ describe("VSCodeApp Canvas history coordinator", () => {
   it("#2636 sends a declaration request only for the current acknowledged Source", async () => {
     const api = { postMessage: vi.fn(), getState: () => undefined, setState: vi.fn() };
     const mounted = render(<VSCodeAppForTest api={api} />);
-    const sourceText = "nui 1\r\nlayer Seam(visible: true)\r\n";
+    const sourceText = "nui 1\r\nlayer Seam\r\n";
     const documentUri = "file:///layer-definition.nui";
     await act(async () => {
       window.dispatchEvent(new MessageEvent("message", { data: {
@@ -1310,7 +1308,7 @@ describe("VSCodeApp Canvas history coordinator", () => {
     }
   });
 
-  it("takes Layer visibility from Source through edit, Undo, Redo and panel recreation", async () => {
+  it("keeps source Layer membership stable through edit, Undo, Redo and panel recreation", async () => {
     let saved: unknown;
     const api = { postMessage: vi.fn(), getState: () => saved,
       setState: vi.fn((value: unknown) => { saved = JSON.parse(JSON.stringify(value)); }) };
@@ -1318,7 +1316,7 @@ describe("VSCodeApp Canvas history coordinator", () => {
     let mounted = render(<VSCodeAppForTest api={api} />);
     try {
       const source = "nui 1\nlayer seam\npoint P in seam = coordinate(x: 0, y: 0)";
-      const editedSource = source.replace("layer seam", "layer seam(visible: false)");
+      const editedSource = source.replace("x: 0","x: 3");
       const hostDocumentUri = "file:///layer-e2e.nui";
 
       await act(async () => {
@@ -1361,7 +1359,7 @@ describe("VSCodeApp Canvas history coordinator", () => {
       });
       expect(useCadUiStore.getState().hiddenCanvasLayerIds).toEqual(new Set());
       expect(projectedDraft().layerId).toBe(initialProjection.layerId);
-      expect(projectedDraft().visibleElementIds).toEqual(new Set());
+      expect(projectedDraft().visibleElementIds.size).toBe(1);
 
       await act(async () => {
         window.dispatchEvent(new MessageEvent("message", {
@@ -1384,7 +1382,7 @@ describe("VSCodeApp Canvas history coordinator", () => {
       expect(useCadDocumentStore.getState().sourceText).toBe(editedSource);
       expect(useCadUiStore.getState().hiddenCanvasLayerIds).toEqual(new Set());
       expect(redoProjection.layerId).toBe(initialProjection.layerId);
-      expect(redoProjection.visibleElementIds).toEqual(new Set());
+      expect(redoProjection.visibleElementIds.size).toBe(1);
 
       await act(async () => {
         window.dispatchEvent(new MessageEvent("message", {
@@ -1392,7 +1390,7 @@ describe("VSCodeApp Canvas history coordinator", () => {
         }));
       });
       expect(useCadUiStore.getState().hiddenCanvasLayerIds).toEqual(new Set());
-      expect(projectedDraft().visibleElementIds).toEqual(new Set());
+      expect(projectedDraft().visibleElementIds.size).toBe(1);
 
       await act(async () => {
         useCadUiStore.getState().setCanvasViewport({ panX: 137, panY: -53, zoom: 2 });
@@ -1418,7 +1416,7 @@ describe("VSCodeApp Canvas history coordinator", () => {
         }));
       });
       expect(useCadDocumentStore.getState().sourceText).toBe(editedSource);
-      expect(projectedDraft().visibleElementIds).toEqual(new Set());
+      expect(projectedDraft().visibleElementIds.size).toBe(1);
       expect(api.setState).toHaveBeenCalledTimes(writesBefore);
     } finally {
       stop();
@@ -2972,7 +2970,7 @@ describe("VSCodeApp Canvas history coordinator", () => {
     const source = [
       "nui 1",
       'import "./scalar-knot-probe.nui" as probe',
-      "group test {",
+      "namespace test {",
       "  point A = coordinate(x: 0, y: 0)",
       "  point B = coordinate(x: 20, y: 0)",
       "  point M = coordinate(x: 10, y: 5)",
@@ -3277,7 +3275,7 @@ describe("VSCodeApp Canvas history coordinator", () => {
 
   it.each([false, true])("#1799 selects the graph semantic reference, with existing hidden-target fallback (hidden=%s)", async hidden => {
     const source = importedRevealRootSource +
-      `\npoint A = coordinate(x: 13, y: 25${hidden ? ", visible: false" : ""})\npoint B = offset(from: A, dx: 20, dy: 0)`;
+      `\n${hidden ? "layer HiddenLayer\n" : ""}point A${hidden ? " in HiddenLayer" : ""} = coordinate(x: 13, y: 25)\npoint B = offset(from: A, dx: 20, dy: 0)`;
     const referenceText = "A, dx";
     const fixture = await buildImportedRevealFreshnessFixture(source, referenceText);
     const publication = { ...fixture.publication, hostDocumentUri: fixture.publication.graph.rootDocumentId };
@@ -3305,6 +3303,17 @@ describe("VSCodeApp Canvas history coordinator", () => {
       window.dispatchEvent(new MessageEvent("message", { data: publication }));
     });
     expect(useCadDocumentStore.getState().doc.spans.sourceMap.source).not.toBe(source);
+    if (hidden) {
+      const layerPresentation = projectCanvasLayerPresentation({
+        compiledDocument: compiled, elements, sourceDocuments: fixture.runtimePresentation.layerSourceDocuments,
+        moduleMaterialization: fixture.runtimePresentation.revealMaterialization,
+        evaluation: drawingCanvasProps.evaluation, sourceVisibility: true
+      });
+      const row = layerPresentation.layers.find(layer=>layer.name==="HiddenLayer")!;
+      expect(row).toBeDefined();
+      // The renderer in this test is mocked; model its acknowledged view choice.
+      act(()=>useCadUiStore.setState({canvasLayerViewOverrides:new Map([[row.id,{rowId:row.id,sourceVisible:true,visible:false}]])}));
+    }
     const request = {
       type: "canvasNavigationRequest",
       documentVersion: importedRevealDocumentVersion,
@@ -5581,12 +5590,12 @@ describe("VSCodeApp Canvas history coordinator", () => {
       textInsertion: {
         originalSourceText: source,
         offset: source.length,
-        insertedText: "\ngroup {\n  line = segment(start: (2, 4), end: (12, 4))\n}"
+        insertedText: "\nline = segment(start: (2, 4), end: (12, 4))"
       },
       sourceText: useCadDocumentStore.getState().sourceText
     });
     expect(useCadDocumentStore.getState().sourceText).toContain(
-      "group {\n  line = segment(start: (2, 4), end: (12, 4))\n}"
+      "line = segment(start: (2, 4), end: (12, 4))"
     );
     expect(useCadUiStore.getState().selectedElementIds).toEqual([line.id]);
   });
@@ -5705,7 +5714,7 @@ describe("VSCodeApp Canvas history coordinator", () => {
     const offset = crlf ? rawSource.indexOf("point A =") + character : rawSource.length;
     const newline = crlf ? "\r\n" : "\n";
     const declaration = [
-      "group {", "  point = coordinate(x: 50, y: 0)", "  point = coordinate(x: 0, y: 0)", "}"
+      "point = coordinate(x: 50, y: 0)", "point = coordinate(x: 0, y: 0)"
     ].join(newline);
     const insertedText = (rawSource.slice(0, offset).endsWith(newline) ? "" : newline) +
       declaration + (crlf ? newline : "");
@@ -6028,7 +6037,7 @@ describe("VSCodeApp Canvas history coordinator", () => {
       "nui 1",
       "point Existing = coordinate(x: 0, y: 0)",
       "module M() {",
-      "  point P = coordinate(x: 80, y: 0, visible: false)",
+      "  if (false) {", "    point P = coordinate(x: 80, y: 0)", "  }",
       "}",
       "instance A = M()"
     ].join("\n");
@@ -6042,15 +6051,6 @@ describe("VSCodeApp Canvas history coordinator", () => {
     });
     const state = useCadDocumentStore.getState();
     const existing = state.elements.find((element) => element.name === "Existing")!;
-    const instance = state.elements.find((element) => element.type === "moduleInstance" && element.name === "A")!;
-    const child = state.elements.find((element) => element.parentGroupId === instance.id && element.name === "P")!;
-    drawingCanvasProps.evaluation.computedGeometry.set(child.id, {
-      kind: "point",
-      elementId: child.id,
-      name: child.name,
-      x: 80,
-      y: 0
-    });
     useCadUiStore.getState().setCanvasSelectionEligibility(state.elements, new Set([existing.id]));
     selectElement(existing.id, "replace", true);
     useCadUiStore.getState().setCanvasViewport({ panX: 17, panY: -9, zoom: 2 });
@@ -6145,29 +6145,21 @@ describe("VSCodeApp Canvas history coordinator", () => {
     });
     const after = useCadDocumentStore.getState();
     const generatedGroupIndexes = after.doc.statements.flatMap((statement, index) =>
-      statement.kind === "group" && (statement.name === "FirstChild" || statement.name === "SecondChild")
+      statement.kind === "namespace" && (statement.name === "FirstChild" || statement.name === "SecondChild")
         ? [index]
         : []
     );
     expect(generatedGroupIndexes).toHaveLength(2);
     const generatedGroups = generatedGroupIndexes.map((index) => after.doc.statements[index]);
-    expect(generatedGroups.every((statement) => statement?.kind === "group")).toBe(true);
-    if (generatedGroups.some((statement) => statement?.kind !== "group")) return;
+    expect(generatedGroups.every((statement) => statement?.kind === "namespace")).toBe(true);
+    if (generatedGroups.some((statement) => statement?.kind !== "namespace")) return;
 
-    const generatedGroupMaterializations = after.doc.moduleMaterialization!.executionStatements
-      .filter((entry) => generatedGroupIndexes.includes(entry.sourceStatementIndex))
-      .map((entry) => entry.runtimeElementId)
-      .filter((id) => after.elements.some((element) => element.id === id));
-    expect(generatedGroupMaterializations.length).toBeGreaterThanOrEqual(4);
-    const generatedGroupMaterializationsInSourceOrder = generatedGroupIndexes.flatMap((groupIndex) =>
-      after.doc.moduleMaterialization!.executionStatements
-        .filter((entry) => entry.sourceStatementIndex === groupIndex)
-        .map((entry) => entry.runtimeElementId)
-        .filter((id) => after.elements.some((element) => element.id === id))
-    );
-    const generatedGeometryMaterializations = generatedGroupMaterializationsInSourceOrder.flatMap((groupId) =>
-      after.elements.filter((element) => element.parentGroupId === groupId && element.name === "P").map((element) => element.id)
-    );
+    expect(after.elements.some(element=>["FirstChild","SecondChild"].includes(element.name)&&element.type==="group")).toBe(false);
+    const generatedGeometryMaterializations = generatedGroupIndexes.flatMap(groupIndex =>
+      after.doc.moduleMaterialization!.executionStatements.filter(entry =>
+        after.doc.statements[entry.sourceStatementIndex]?.enclosing?.statementIndex===groupIndex &&
+        entry.statement.name==="P"
+      ).map(entry=>entry.runtimeElementId));
     expect(generatedGeometryMaterializations.length).toBeGreaterThanOrEqual(4);
     for (const element of after.elements.filter((element) => element.name === "P")) {
       drawingCanvasProps.evaluation.computedGeometry.set(element.id, {
@@ -6268,7 +6260,7 @@ describe("VSCodeApp Canvas history coordinator", () => {
     expect(planned.status).toBe("planned");
     if (planned.status !== "planned") return;
     const nextSource = applyLineSplices(source, planned.splices);
-    expect(nextSource).toContain("group One {");
+    expect(nextSource).toContain("namespace One {");
 
     // Model the successful Canvas-origin Source mutation through the same
     // pending commit/authoritative publication boundary used in production.
@@ -6289,22 +6281,16 @@ describe("VSCodeApp Canvas history coordinator", () => {
 
     const after = useCadDocumentStore.getState();
     const generatedGroupIndex = after.doc.statements.findIndex((statement) =>
-      statement.kind === "group" && statement.name === "One"
+      statement.kind === "namespace" && statement.name === "One"
     );
     expect(generatedGroupIndex).toBeGreaterThanOrEqual(0);
     if (generatedGroupIndex < 0) return;
     const generatedGroup = after.doc.statements[generatedGroupIndex];
-    expect(generatedGroup?.kind).toBe("group");
-    if (!generatedGroup || generatedGroup.kind !== "group") return;
-    const generatedGroupRuntimeIds = after.doc.moduleMaterialization!.executionStatements
-      .filter((entry) => entry.sourceStatementIndex === generatedGroupIndex)
-      .map((entry) => entry.runtimeElementId)
-      .filter((id) => after.elements.some((element) => element.id === id));
-    const generatedGeometryIds = generatedGroupRuntimeIds.flatMap((groupId) =>
-      after.elements
-        .filter((element) => element.parentGroupId === groupId && element.name === "Anchor")
-        .map((element) => element.id)
-    );
+    expect(generatedGroup?.kind).toBe("namespace");
+    if (!generatedGroup || generatedGroup.kind !== "namespace") return;
+    const anchorIndex = after.doc.statements.findIndex(statement=>statement.name==="Anchor" && statement.enclosing?.statementIndex===generatedGroupIndex);
+    expect(anchorIndex).toBeGreaterThanOrEqual(0);
+    const generatedGeometryIds = [after.doc.statementMap.elementIdByStatementIndex.get(anchorIndex)!];
     expect(generatedGeometryIds).not.toHaveLength(0);
     if (generatedGeometryIds.length === 0) return;
     for (const element of after.elements.filter((element) => element.name === "Anchor")) {
@@ -6406,15 +6392,9 @@ describe("VSCodeApp Canvas history coordinator", () => {
       await Promise.resolve();
     });
     const redoState = useCadDocumentStore.getState();
-    const redoGroupRuntimeIds = redoState.doc.moduleMaterialization!.executionStatements
-      .filter((entry) => entry.sourceStatementIndex === generatedGroupIndex)
-      .map((entry) => entry.runtimeElementId)
-      .filter((id) => redoState.elements.some((element) => element.id === id));
-    const redoGeneratedGeometryIds = redoGroupRuntimeIds.flatMap((groupId) =>
-      redoState.elements
-        .filter((element) => element.parentGroupId === groupId && element.name === "Anchor")
-        .map((element) => element.id)
-    );
+    const redoAnchorIndex = redoState.doc.statements.findIndex(statement=>statement.name==="Anchor" && statement.enclosing?.statementIndex===generatedGroupIndex);
+    expect(redoAnchorIndex).toBeGreaterThanOrEqual(0);
+    const redoGeneratedGeometryIds = [redoState.doc.statementMap.elementIdByStatementIndex.get(redoAnchorIndex)!];
     expect(redoGeneratedGeometryIds).not.toHaveLength(0);
     await send(canvasHistoryReplyFor(api));
     for (const element of redoState.elements.filter((element) => element.name === "Anchor")) {
@@ -6431,8 +6411,8 @@ describe("VSCodeApp Canvas history coordinator", () => {
       await Promise.resolve();
     });
     const redoGroupStatement = redoState.doc.statements[generatedGroupIndex];
-    expect(redoGroupStatement?.kind).toBe("group");
-    if (!redoGroupStatement || redoGroupStatement.kind !== "group") return;
+    expect(redoGroupStatement?.kind).toBe("namespace");
+    if (!redoGroupStatement || redoGroupStatement.kind !== "namespace") return;
     await send({
       type: "inlineModuleSelectionRequest",
       requestId: 633,
@@ -6622,15 +6602,17 @@ describe("#2227 release through native Host messages and DrawingCanvas", () => {
 import "./library.nui" as lib
 export module Ear(base: point) {
   instance import_anchor = lib::Anchor(base: base)
-  group moved {
-    point moved_notch = from(source: base, visible: ${mode !== "single"})
+  namespace moved {
+    ${mode === "single" ? "layer MovedHidden" : ""}
+    point moved_notch${mode === "single" ? " in MovedHidden" : ""} = from(source: base)
   }
   export {
     notch: moved::moved_notch,
   }
 }
 example {
-  point ear_base = coordinate(x: 0, y: 0${mode === "ordinary-fixed-menu" ? ", visible: false" : ""})
+  ${mode === "ordinary-fixed-menu" ? "layer EarHidden" : ""}
+  point ear_base${mode === "ordinary-fixed-menu" ? " in EarHidden" : ""} = coordinate(x: 0, y: 0)
   ${mode === "ordinary-fixed-menu" ? "point fixed_ref = from(source: ear_base)" : ""}
   ${mode === "writable-derived" ? "point writable_offset = offset(from: ear_base, dx: 0, dy: 0)" : ""}
   instance ear = Ear(base: ear_base)
@@ -6716,7 +6698,27 @@ export module Anchor(base: point) {
         const initialVersion = 7;
         const view = render(<VSCodeAppForTest api={api} />);
         await send({ type: "replaceTextDocument", sourceText: source, documentVersion: initialVersion, hostDocumentUri: rootUri });
-        const points = await settle(await publicationFor(source, initialVersion, 41), 0);
+        const initialPublication = await publicationFor(source, initialVersion, 41);
+        const points = await settle(initialPublication, 0);
+        if (mode === "single" || mode === "ordinary-fixed-menu") {
+          const name = mode === "single" ? "MovedHidden" : "EarHidden";
+          const input = view.container.querySelector<HTMLInputElement>(
+            `input[aria-label="Show all layers named ${name}"], input[aria-label="Show layer ${name}"]`);
+          expect(input).not.toBeNull();
+          expect(input?.checked).toBe(true);
+          const runtime = canvasRuntimePresentationFor(initialPublication.canvasRuntime);
+          const projection = projectCanvasLayerPresentation({
+            compiledDocument: runtime.sourceEditing?.compiled, elements: runtime.elements,
+            sourceDocuments: runtime.layerSourceDocuments, moduleMaterialization:runtime.revealMaterialization,
+            evaluation: {computedGeometry:new Map(),errors:[],warnings:[]}, sourceVisibility:true
+          });
+          const row = projection.layers.find(layer=>layer.name===name)!;
+          expect(row).toBeDefined();
+          // Reuse the acknowledged overlay state. The separate #2766
+          // protocol test verifies the actual Host handshake.
+          await act(async ()=>useCadUiStore.setState({canvasLayerViewOverrides:new Map([[row.id,{rowId:row.id,sourceVisible:true,visible:false}]])}));
+          expect(input?.checked).toBe(false);
+        }
         const viewport = view.container.querySelector<HTMLDivElement>(".canvas-viewport")!;
         viewport.setPointerCapture = vi.fn();
         viewport.releasePointerCapture = vi.fn();

@@ -66,11 +66,16 @@ describe("Issue 1439 shared nominal records", () => {
       expect.objectContaining({ code: "record-constructor-undefined", line: 3 })
     );
   });
-  it("rejects a no-import invalid saved dependency before publishing its node", async () => {
+  it("retains an invalid saved dependency only for located diagnostics, never as an executable import", async () => {
     const invalid = readFileSync("test/fixtures/issue-1439/no-import-undefined.nui", "utf8");
     const result = await buildRecordImport('nui 1\nimport "./invalid.nui" as invalid', { "invalid.nui": invalid });
     expect(result.graph.valid).toBe(false);
-    expect(result.graph.nodes.has(documentIdFromHost("/issue1439/invalid.nui"))).toBe(false);
+    const invalidNode = result.graph.nodes.get(documentIdFromHost("/issue1439/invalid.nui"))!;
+    expect(invalidNode.valid).toBe(false);
+    expect(invalidNode.artifact.syntaxValid).toBe(false);
+    expect(invalidNode.sourceDiagnostics).toContainEqual(expect.objectContaining({code:"record-type-undefined"}));
+    expect(result.graph.edges).toContainEqual(expect.objectContaining({status:"failed",failureReason:"invalid-source"}));
+    expect(result.context.valid).toBe(false);
     expect(result.graph.diagnostics).toContainEqual(expect.objectContaining({
       code: "import-invalid-source", location: expect.objectContaining({
         source: { kind: "root-current", documentId: result.graph.rootDocumentId, sourceRevision: 1 }

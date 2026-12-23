@@ -365,10 +365,8 @@ export const projectVscodeModuleDiagnostics = (
   const owner = roots ? compiled?.statements[roots[0]] : undefined;
   const slot = roots?.[1].length === 1 ? roots[1][0] : undefined;
   let authored = owner?.enclosing;
-  let depth = 0;
   while (authored && isStaticNamedAuthoredScope(compiled?.statements[authored.statementIndex]) &&
-      authored.branch === "then" && (depth < 3 || compiled?.namespaceTransition)) {
-    depth++;
+      authored.branch === "then") {
     authored = compiled?.statements[authored.statementIndex]?.enclosing;
   }
   const ordinaryExample = authored && authored.branch === "then" &&
@@ -417,7 +415,7 @@ export const projectVscodeModuleDiagnostics = (
         numericLiteral(attr.value, requireFinite));
   };
   const ordinaryOwner = !compiled?.statements.some(statement => statement.kind === "moduleDefinition") &&
-    !slot?.exampleInstanceIds && depth <= 2;
+    !slot?.exampleInstanceIds;
   const ordinaryStart = ordinaryOwner && (graph.dependencyFingerprints.size === 0 ||
     usedSavedModule && independentCoordinateAt("endPoint")) &&
     (authored ? !!ordinaryExample : slot?.authoredExampleStatementId === undefined);

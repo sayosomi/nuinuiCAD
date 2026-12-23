@@ -127,8 +127,9 @@ describe("#1943 initial authored move selection", () => {
   });
 
   it("does not admit disabled or geometry-dependent moves", () => {
+    const retired=[...rows.slice(0,-1),clause.replace("factor + 1","factor, enabled: false")].join("\n");
+    expect(compileDslDocument(retired).diagnostics.map(d=>d.code)).toContain("retired-activity-transformation-enabled");
     const sources = [
-      [...rows.slice(0, -1), clause.replace("factor + 1", "factor, enabled: false")],
       [...rows.slice(0, -1), "line M = segment(start: (2, 0), end: (4, 0))",
         clause.replace("factor + 1", "M#length + factor")]
     ];
@@ -435,7 +436,7 @@ describe("#2167 imported-root scalar result selection", () => {
       "const Width: number = 7 + 5",
       "const Flag: boolean = false",
       'const Text: string = "cotton"',
-      "group Details {",
+      "namespace Details {",
       "  const Depth: number = Width + 1",
       "}",
       "instance Marker = lib::Mark()",
@@ -490,7 +491,7 @@ describe("Source const result query", () => {
   });
 
   it("uses the inner binding identity and identifies the selected arithmetic operand", () => {
-    const doc = compiled("nui 1\nconst width: number = 5\ngroup G {\n  const width: number = 7\n  const copy: number = width\n  const sum: number = width + 1\n}");
+    const doc = compiled("nui 1\nconst width: number = 5\nnamespace G {\n  const width: number = 7\n  const copy: number = width\n  const sum: number = width + 1\n}");
     const outer = queryDslEvaluationResult(doc, { line: 1, character: 7 });
     const inner = queryDslEvaluationResult(doc, { line: 3, character: 9 });
     const ref = queryDslEvaluationResult(doc, { line: 4, character: 24 });
@@ -704,7 +705,7 @@ it("#2141 leaves numeric metadata protected rather than selecting an adjacent li
 it("#2149 selects a geometry callee and property token, not their geometry receivers", () => {
   const lines = [
     "nui 1",
-    "group G {",
+    "namespace G {",
     "  point A = coordinate(x: 0, y: 0)",
     "  point B = coordinate(x: 3, y: 4)",
     "  const answer: number = distance(A, B) + B#x",
@@ -748,7 +749,7 @@ it("#2153 keeps geometry-only tokens opaque when admitting the existing call and
 
 it("#2148 finds the selected authored typed coordinate subtree without using normalized spelling", () => {
   const point = "  point P = coordinate(x: n + 3, y: n * 4)";
-  const source = ["nui 1", "const n: number = 2", "group G {", point, "}"].join("\n");
+  const source = ["nui 1", "const n: number = 2", "namespace G {", point, "}"].join("\n");
   const doc = compiled(source);
   const caret = (character: number) => queryDslDrawableNumericEvaluationResult(doc, { line: 3, character });
   const x = point.indexOf("n + 3");
@@ -785,7 +786,7 @@ it("#2148 does not treat literal-only coordinates or generated template paramete
 
 it("#2148 projects CRLF multiline physical spans and excludes non-argument text", () => {
   const lines = [
-    "nui 1", "// 日本語 and unicode 🧵", "const n: number = 2", "group G {",
+    "nui 1", "// 日本語 and unicode 🧵", "const n: number = 2", "namespace G {",
     "  point P = coordinate(",
     "    x: n + 3,",
     "    y: n * 4",
@@ -861,7 +862,7 @@ it("#2148 never projects typed coordinate literal metadata onto an inspection no
 
 it.each(["3", "-2.5", "0", "+3", "1e2"])("#2148 proves the actual plain coordinate token %s without fabricating a typed AST", spelling => {
   const line = `  x: ${spelling},`;
-  const lines = ["nui 1", "group G {", "  point P = coordinate(", line, "  y: 4", "  )", "}"];
+  const lines = ["nui 1", "namespace G {", "  point P = coordinate(", line, "  y: 4", "  )", "}"];
   const doc = compiled(lines.join("\r\n"));
   const at = (character: number) => queryDslDrawableNumericLiteralEvaluationResult(doc, { line: 3, character });
   const offset = line.indexOf(spelling);
@@ -913,7 +914,7 @@ it("#2148 literal inspection excludes generated coordinate and never invents a d
 
 it("#2148 binds flat typed parameters to canonical keys and only the active between mode", () => {
   const lines = [
-    "nui 1", "const n: number = 2", "group G {",
+    "nui 1", "const n: number = 2", "namespace G {",
     "  point A = coordinate(x: 0, y: 0)", "  point B = coordinate(x: 10, y: 0)",
     "  point P = polar(from: A,", "    angle: n * 45, distance: n + 3)",
     "  point Q = between(start: A, end: B, ratio: n / 4)",
@@ -962,7 +963,7 @@ it("#2148 binds flat typed parameters to canonical keys and only the active betw
 });
 
 it("#2148 selects only exact authored geometry property and callee tokens in flat numeric arguments", () => {
-  const lines = ["nui 1", "// 🧵", "const offset: number = 2", "group G {",
+  const lines = ["nui 1", "// 🧵", "const offset: number = 2", "namespace G {",
     "  point A = coordinate(x: 0, y: 0)", "  point B = coordinate(x: 3, y: 4)",
     "  line AB = segment(start: A, end: B)", "  point C = coordinate(",
     "    x: offset + AB#length,", "    y: offset + distance(AB#start, B)", "  )", "}"];
@@ -1005,7 +1006,7 @@ it("#2148 leaves immutable and same-document Module export operands out of typed
 });
 
 it("#2148 proves plain literal spelling for all audited flat keys without inventing a typed carrier", () => {
-  const lines = ["nui 1", "group G {",
+  const lines = ["nui 1", "namespace G {",
     "  point A = coordinate(x: 0, y: 0)", "  point B = coordinate(x: 10, y: 0)",
     "  point P = polar(from: A, angle: 90, distance: 5)",
     "  point Q = between(start: A, end: B, ratio: 0.5)",
@@ -1172,7 +1173,7 @@ it("#2186 refuses malformed typed key proof without weakening the supported valu
 });
 
 it("#2187 admits only the authored exact point name in an ordinary group", () => {
-  const lines = ["nui 1", "// 🧵", "group G {",
+  const lines = ["nui 1", "// 🧵", "namespace G {",
     "  point A = coordinate(x: 0, y: 0)", "  point B = coordinate(x: 100, y: 40)",
     "  point Ratio = between(start: A,", "    end: B, ratio: 0.25) // Ratio",
     "  line Edge = segment(start: A, end: B)", "}"];
@@ -1218,8 +1219,8 @@ it("#2187 rejects conflicting authored ownership even if only one owner has a cu
   expect(queryDslPointEvaluationResult(doc, at)).not.toBeNull();
   const duplicate = { ...doc, statements: [...doc.statements, { ...statement }] };
   expect(queryDslPointEvaluationResult(duplicate, at)).toBeNull();
-  const grouped = compiled(["nui 1", "group First {", "  point A = coordinate(x: 1, y: 2)", "}",
-    "group Second {", "  point A = coordinate(x: 1, y: 2)", "}"].join("\n"));
+  const grouped = compiled(["nui 1", "namespace First {", "  point A = coordinate(x: 1, y: 2)", "}",
+    "namespace Second {", "  point A = coordinate(x: 1, y: 2)", "}"].join("\n"));
   const a = queryDslPointEvaluationResult(grouped, { line: 2, character: "  point A".length });
   const b = queryDslPointEvaluationResult(grouped, { line: 5, character: "  point A".length });
   expect(a?.elementId).toBeDefined();
@@ -1267,7 +1268,7 @@ describe("#2172 definition-local scalar inspection", () => {
   it.each([
     { calls: [] },
     { calls: ["instance First = M(value: 10)", "instance Second = M(value: 20)"] },
-    { calls: ["instance First = M(value: 10)", "instance Off(enabled: false) = M(value: 20)"] },
+    { calls: ["instance First = M(value: 10)", "if (false) {", "instance Off = M(value: 20)", "}"] },
     { calls: ["if (true) {", "  instance Conditional = M(value: 10)", "}"] },
     { calls: ["for i in range(min: 0, max: 0, step: 1) {", "  instance Generated = M(value: 10)", "}"] }
   ])("rejects missing, ambiguous, or non-ordinary instances ($calls)", ({ calls }) => {
@@ -1309,7 +1310,7 @@ describe("#2156 direct record constructor scalar fields", () => {
     "record Config(amount: number, flag: boolean, label: string, fallback: number = 99)",
     "record Other(amount: number)",
     "const other: Other = Other(amount: 31)",
-    "group G {",
+    "namespace G {",
     "  const c: Config = Config(",
     '    label: "", flag: false,',
     "    amount:  5 + 7",
@@ -1402,7 +1403,7 @@ describe("#2197 standalone immutable point declarations", () => {
     "const Saved: point = coordinate(x: 3, y: 4) // Saved", "const Twin: point = coordinate(x: 3, y: 4)",
     "const Alias: point = Saved", "const Optional: point? = none",
     "const Conditional: point = if (true) { coordinate(x: 1, y: 2) } else { coordinate(x: 9, y: 8) }",
-    "group G {", "  const InGroup: point = coordinate(x: 3, y: 4)", "}",
+    "namespace G {", "  const InGroup: point = coordinate(x: 3, y: 4)", "}",
     "module M() {", "  const InModule: point = coordinate(x: 3, y: 4)", "  export { InModule: InModule }", "}",
     "point Drawn = offset(from: Saved, dx: 0, dy: 0)", "const n: number = 2"];
   const caret = (line: number, token: string) => ({ line, character: lines[line]!.indexOf(token) });
@@ -1537,7 +1538,7 @@ describe("#2197 standalone immutable point declarations", () => {
 
 describe("#2188 Source target proof for ordinary non-point declarations", () => {
   const lines = [
-    "nui 1", "// UTF-16 🧵", "group G {",
+    "nui 1", "// UTF-16 🧵", "namespace G {",
     "  line Left = segment(", "    start: (0, 0), end: (10, 0)) // Left",
     "  line Next = segment(start: (10, 0), end: (10, 10))",
     "  line Split = split(source: Left, at: (4, 0))",
@@ -1596,7 +1597,7 @@ describe("#2188 Source target proof for ordinary non-point declarations", () => 
 describe("#2199 materialized point declaration identity", () => {
   it.each([false, true])("separates the real from declaration from the source occurrence (group=%s)", grouped => {
     const lines = ["nui 1", "// UTF-16 🧵", "const P: point = coordinate(x: 3, y: 4)",
-      "const Q: point = coordinate(x: 3, y: 4)", ...(grouped ? ["group G {"] : [])];
+      "const Q: point = coordinate(x: 3, y: 4)", ...(grouped ? ["namespace G {"] : [])];
     const row = lines.length;
     const indent = grouped ? "  " : "";
     lines.push(indent + "point Observed = from(source: P)", indent + "point Twin = from(source: Q)",
@@ -1632,7 +1633,7 @@ describe("#2199 materialized point declaration identity", () => {
       const scopeId = scopeIndex.scopeOfStatement.get(index);
       if (grouped) {
         expect(scopeId).not.toBe(scopeIndex.rootScopeId);
-        expect(scopeIndex.scopes.get(scopeId!)?.kind).toBe("group");
+        expect(scopeIndex.scopes.get(scopeId!)?.kind).toBe("namespace");
       } else expect(scopeId).toBe(scopeIndex.rootScopeId);
       const statementId = map.statementIdByStatementIndex!.get(index);
       expect(statementId).toBeTruthy();
@@ -1745,7 +1746,7 @@ it("#2199 leaves Module, conditional and generated from declarations out of scop
 
 it.each([false, true])("#2199 admits exact independent line/path destinations (group=%s)", grouped => {
   const lines = ["nui 1", "// UTF-16 🧵", "line Edge = segment(start: (0,0), end: (10,0))",
-    "const Captured: path = Edge", ...(grouped ? ["group A {", "  group B {"] : [])];
+    "const Captured: path = Edge", ...(grouped ? ["namespace A {", "  namespace B {"] : [])];
   const first = lines.length;
   const indent = grouped ? "    " : "";
   lines.push(indent + "line 針目 = from(source: Edge)", indent + "path 測定 = from(source: Captured)");
@@ -1790,10 +1791,10 @@ it.each([false, true])("#2199 admits exact independent line/path destinations (g
       };
       const { scopeIndex } = namespace;
       const owner = scopeIndex.scopes.get(scope)!;
-      expect(owner.kind).toBe("group");
+      expect(owner.kind).toBe("namespace");
       const openingIndex = owner.openingStatementIndex!;
       const opening = doc.statements[openingIndex]!;
-      expect(opening).toMatchObject({ kind: "group", name: "B", opensBlock: true });
+      expect(opening).toMatchObject({ kind: "namespace", name: "B", opensBlock: true });
       expect(owner.parentId).not.toBe(scopeIndex.rootScopeId);
       const declarations = namespace.declarationsByScopeAndName.get(scope)!;
       const authored = declarations.get(name)![0]!;
@@ -1919,7 +1920,7 @@ it("#2381 attests documentation only when the selected node is the public scalar
 it.each([false, true])("#2367 S1 proves the authored call, argument spans and exact occurrence before production edits (group=%s)", grouped => {
   const row = grouped ? "  point Observed = from(source: P)" : "point Observed = from(source: P)";
   const lines = ["nui 1", "// 🧵", "const P: point = coordinate(x: 3, y: 4)",
-    ...(grouped ? ["group G {", row, "}"] : [row])];
+    ...(grouped ? ["namespace G {", row, "}"] : [row])];
   const doc = compiled(lines.join("\r\n"), true);
   expect(doc.diagnostics).toEqual([]);
   const index = doc.statements.findIndex(statement => statement.name === "Observed");
@@ -1967,9 +1968,9 @@ it.each([false, true])("#2367 S1 proves the authored call, argument spans and ex
 });
 
 it.each([false, true])("#2367 selects the authored call/key/operand, not a nearby name (group=%s)", grouped => {
-  const syntax = "point Observed = from(source: P, visible: false)";
+  const syntax = "point Observed = from(source: P)";
   const lines = ["nui 1", "// UTF-16 🧵", "const P: point = coordinate(x: 3, y: 4)",
-    "const Twin: point = coordinate(x: 3, y: 4)", ...(grouped ? ["group G {"] : [])];
+    "const Twin: point = coordinate(x: 3, y: 4)", ...(grouped ? ["namespace G {"] : [])];
   const line = lines.length;
   const row = (grouped ? "  " : "") + syntax;
   lines.push(row, ...(grouped ? ["}"] : []));
@@ -2056,7 +2057,7 @@ it("#2367 S2 selects only the exact authored materialized line stage and immutab
     "move Edge(from: (0, 0), to: (4, 5))", "line Read = from(source: Edge)",
     "path ReadAsPath = from(source: Edge)", "move Edge(from: (0, 0), to: (100, 200))",
     "const P: path = polyline(points: [(0, 0), (4, 0), (4, 3)], closed: false)", "path Route = from(source: P)",
-    "group G {", "  line OutsideScope = from(source: Edge)", "}"
+    "namespace G {", "  line OutsideScope = from(source: Edge)", "}"
   ];
   const doc = compiled(rows.join("\r\n"), true);
   expect(doc.diagnostics).toEqual([]);
@@ -2115,7 +2116,7 @@ it("#2367 S2 selects only the exact authored materialized line stage and immutab
 });
 
 it("#2367 S3 accepts same-scope authored ordinary Group operands without admitting outer or qualified paths", () => {
-  const rows = ["nui 1", "line Outer = segment(start: (0,0), end: (10,0))", "group G {",
+  const rows = ["nui 1", "line Outer = segment(start: (0,0), end: (10,0))", "namespace G {",
     "  line Edge = segment(start: (0,0), end: (10,0))", "  move Edge(from: (0,0), to: (4,5))",
     "  const Round: path = arc(center: (0,0), radius: 10, start: 0, end: 90, direction: @counterclockwise)",
     "  path A = from(source: Edge)", "  path B = from(source: Round)",
@@ -2148,7 +2149,7 @@ it("#2367 S3 accepts same-scope authored ordinary Group operands without admitti
 });
 
 it("#2367 S3 admits a same-Group direct arc construction without opening cross-scope uses", () => {
-  const rows = ["nui 1", "line Outer = segment(start: (0,0), end: (5,0))", "group G {",
+  const rows = ["nui 1", "line Outer = segment(start: (0,0), end: (5,0))", "namespace G {",
     "  const Arc: path = arc(center: (0,0), radius: 10, start: 0, end: 90, direction: @counterclockwise)",
     "  path Result = from(source: Arc)", "  path CrossScope = from(source: Outer)", "}"];
   const doc = compiled(rows.join("\r\n"), true);
@@ -2165,7 +2166,7 @@ it("#2367 S3 admits a same-Group direct arc construction without opening cross-s
 });
 
 it("#2367 S4 selects only the exact ordinary direct callee, including CRLF Unicode shadowing", () => {
-  const lines = ["nui 1", "point 針 = coordinate(x: 30, y: 40)", "group G {",
+  const lines = ["nui 1", "point 針 = coordinate(x: 30, y: 40)", "namespace G {",
     "  point 針 = coordinate(", "    x: 3, y: 4)", "}", "const Seed: point = coordinate(x: 3, y: 4)",
     "point Copy = from(source: Seed)", 'text Text = label(text: "coordinate", anchor: (0,0), size: 4)',
     "for i in range(min: 0, max: 1, step: 1) {", "  point Loop = coordinate(x: i, y: 0)", "}",
@@ -2194,7 +2195,7 @@ it("#2367 S4 selects only the exact ordinary direct callee, including CRLF Unico
 it("#2367 S5 admits only exact drawable point callees at their authored scope", () => {
   const lines = ["nui 1", "point A = coordinate(x: 0, y: 0)", "point B = coordinate(x: 10, y: 0)",
     "line H = segment(start: A, end: B)", "line V = segment(start: (4,-5), end: (4,5))",
-    "point 針 = offset(from: A, dx: 2, dy: 3)", "group 試験 {",
+    "point 針 = offset(from: A, dx: 2, dy: 3)", "namespace 試験 {",
     "  point 針 = offset(from: A, dx: 2, dy: 3)", "  point P = polar(from: A, angle: 0, distance: 5)",
     "  point R = between(start: A, end: B, ratio: 0.25)",
     "  point T = onLine(from: H#end, distance: 3)",
@@ -2241,7 +2242,7 @@ it("#2154 selects only a proven authored required scalar field token", () => {
     'const cfg: Config = Config(amount: 12, label: "")',
     "const alias: Config = cfg", "const direct: number = cfg.amount",
     "const mixed: number = cfg.amount + 1", "const inheritedRead: number = cfg.inherited",
-    "const aliasRead: number = alias.amount", "group Front {",
+    "const aliasRead: number = alias.amount", "namespace Front {",
     '  const cfg: Config = Config(amount: 19, label: "ok")',
     "  const sameName: number = cfg.amount", "}"
   ];
@@ -2455,13 +2456,13 @@ describe("#2468 directly authored local range selection proof", () => {
     expect(at(line + 2, 0)).toBeNull();
   });
 
-  it("admits a compiled primitive collection but not an unrelated enclosing Group", () => {
+  it("admits a compiled primitive collection and a source-only enclosing namespace", () => {
     const collection = compiled([
       "nui 1", "const values: number[] = [5, 7]",
       "for i in values {", "  point P = coordinate(x: i, y: 0)", "}"
     ].join("\n"), true);
     const nested = compiled([
-      "nui 1", "group Panel {", "  for i in range(min: 0, max: 1, step: 1) {",
+      "nui 1", "namespace Panel {", "  for i in range(min: 0, max: 1, step: 1) {",
       "    point P = coordinate(x: i, y: 0)", "  }", "}"
     ].join("\n"), true);
     expect(queryDslLocalRangeInspectionSite(collection, { line: 2, character: 4 })).toMatchObject({
@@ -2469,7 +2470,7 @@ describe("#2468 directly authored local range selection proof", () => {
         ? collection.statementMap?.statementIdByStatementIndex?.get(1) : undefined, valueType: "number" },
       expression: "i", selected: { kind: "binder" }
     });
-    expect(queryDslLocalRangeInspectionSite(nested, { line: 2, character: 6 })).toBeNull();
+    expect(queryDslLocalRangeInspectionSite(nested, { line: 2, character: 6 })).toMatchObject({expression:"i",selected:{kind:"binder"}});
   });
 });
 
@@ -2646,7 +2647,7 @@ describe("#2200 ordinary segment point-operand admission", () => {
   });
 
   it.each([
-    ["group G {\n  line Other = segment(start: (4, 6), end: (7, 8))\n}", "G::Other#start", "segment"],
+    ["namespace G {\n  line Other = segment(start: (4, 6), end: (7, 8))\n}", "G::Other#start", "segment"],
   ])("does not treat unsupported reference %s as an ordinary anchor", (extra, operand, construction) => {
     const line = `line L = ${construction}(start: ${operand}, end: (0, 0))`;
     const lines = ["nui 1", "point P = coordinate(x: 4, y: 6)", extra, line].join("\n").split("\n");
@@ -2659,7 +2660,7 @@ describe("#2200 ordinary segment point-operand admission", () => {
 
 describe("#2200 S2 exact qualified ordinary point-operand admission", () => {
   it("uses one UTF-16 span, not separate targets for the Group, separator or point name", () => {
-    const lines = ["nui 1", "group 𐐀G {", "  point 終 = coordinate(x: 4, y: 6)", "}",
+    const lines = ["nui 1", "namespace 𐐀G {", "  point 終 = coordinate(x: 4, y: 6)", "}",
       "line Use = segment(", "  start: (0, 0),", "  end: 𐐀G::終   , // keep 𐐀G::終 literal text", ")"];
     const doc = compiled(lines.join("\r\n"), true);
     const line = 6, expression = "𐐀G::終", from = lines[line]!.indexOf(expression);
@@ -2680,11 +2681,11 @@ describe("#2200 S2 exact qualified ordinary point-operand admission", () => {
   });
 
   it.each([
-    ["unresolved", ["group G {", "  point Other = coordinate(x: 4, y: 6)", "}"], "G::P"],
-    ["ambiguous group", ["group G {", "  point P = coordinate(x: 4, y: 6)", "}",
-      "group G {", "  point P = coordinate(x: 10, y: 20)", "}"], "G::P"],
+    ["unresolved", ["namespace G {", "  point Other = coordinate(x: 4, y: 6)", "}"], "G::P"],
+    ["ambiguous group", ["namespace G {", "  point P = coordinate(x: 4, y: 6)", "}",
+      "namespace G {", "  point P = coordinate(x: 10, y: 20)", "}"], "G::P"],
     ["quoted qualifier", ['group "G" {', "  point P = coordinate(x: 4, y: 6)", "}"], '"G"::P'],
-    ["different operand role", ["group G {", "  line L = segment(start: (0, 0), end: (4, 6))", "}"], "G::L#end"]
+    ["different operand role", ["namespace G {", "  line L = segment(start: (0, 0), end: (4, 6))", "}"], "G::L#end"]
   ] as const)("fails closed for %s", (_name, declarations, target) => {
     const use = `line Use = segment(start: ${target}, end: (0, 0))`;
     const source = compileDslDocument(["nui 1", ...declarations, use].join("\n"));
@@ -2721,11 +2722,11 @@ describe("#2200 S3 immutable root segment-operand admission", () => {
   });
 
   it.each([
-    [["point P = coordinate(x: 4, y: 6)", "const Alias: point = P", "group G {",
+    [["point P = coordinate(x: 4, y: 6)", "const Alias: point = P", "namespace G {",
       "  line Use = segment(start: Alias, end: (0, 0))", "}"], 4, "Alias"],
-    [["group G {", "  const Alias: point = coordinate(x: 4, y: 6)",
+    [["namespace G {", "  const Alias: point = coordinate(x: 4, y: 6)",
       "  line Use = segment(start: Alias, end: (0, 0))", "}"], 3, "Alias"],
-    [["group G {", "  const Alias: point = coordinate(x: 4, y: 6)", "}",
+    [["namespace G {", "  const Alias: point = coordinate(x: 4, y: 6)", "}",
       "line Use = segment(start: G::Alias, end: (0, 0))"], 4, "G::Alias"],
     [["const Alias: point? = coordinate(x: 4, y: 6)", "line Use = segment(start: Alias, end: (0, 0))"], 2, "Alias"]
   ] as const)("does not expand immutable scope beyond the single required root use (fixture %#)", (body, line, name) => {
@@ -2738,7 +2739,7 @@ describe("#2200 S3 immutable root segment-operand admission", () => {
 
 describe("#2200 S4 exact ordinary derived endpoint admission", () => {
   it("projects one entire derived spelling, with independent owner-only span and exact stage edge", () => {
-    const lines = ["nui 1", "group G {", "  line 𐐀Base = segment(start: (4, 6), end: (5, 7))",
+    const lines = ["nui 1", "namespace G {", "  line 𐐀Base = segment(start: (4, 6), end: (5, 7))",
       "  move 𐐀Base(from: (0, 0), to: (10, 20))",
       "  line Read = segment(", "    start: (0, 0),", "    end: 𐐀Base#end  , // 𐐀Base#end", "  )", "}"];
     const doc = compiled(lines.join("\r\n"), true);
@@ -2767,7 +2768,7 @@ describe("#2200 S4 exact ordinary derived endpoint admission", () => {
   });
 
   it.each([
-    [["group G {", "  line Base = segment(start: (4, 6), end: (5, 7))", "}"], "G::Base#start"],
+    [["namespace G {", "  line Base = segment(start: (4, 6), end: (5, 7))", "}"], "G::Base#start"],
     [["line Base = segment(start: (4, 6), end: (5, 7))"], "::Base#start"],
     [["line Base = segment(start: (4, 6), end: (5, 7))"], "Base#start#x"],
     [["line Base = segment(start: (4, 6), end: (5, 7))", "const Saved: line = Base"], "Saved#start"]
@@ -2780,7 +2781,7 @@ describe("#2200 S4 exact ordinary derived endpoint admission", () => {
 
 describe("#2200 S5 exact extra construction point names", () => {
   it("uses only the allowed written fields without taking callee, key or numeric tokens", () => {
-    const rows = ["nui 1", "group G {", "  point 𐐀P = coordinate(x: 4, y: 6)", "  point Q = coordinate(x: 11, y: 15)",
+    const rows = ["nui 1", "namespace G {", "  point 𐐀P = coordinate(x: 4, y: 6)", "  point Q = coordinate(x: 11, y: 15)",
       "  line L = polar(start: 𐐀P, angle: 45, length: 20)",
       "  arc A = arc(center: 𐐀P, radius: 5, start: 0, end: 90)",
       "  curve C = bezier(start: 𐐀P, end: Q)", "}"];
@@ -2841,12 +2842,12 @@ describe("#2200 S6 root-only point const aliases and polar values", () => {
   it.each([
     [["const A: point = B", "const B: point = A"], "A"],
     [["point P = coordinate(x: 4, y: 6)", "const Maybe: point? = P", "const A: point = Maybe"], "A"],
-    [["group G {", "  point P = coordinate(x: 4, y: 6)", "}", "const A: point = G::P"], "A"],
+    [["namespace G {", "  point P = coordinate(x: 4, y: 6)", "}", "const A: point = G::P"], "A"],
     [["point P = coordinate(x: 4, y: 6)", "const X: point = offset(from: P, dx: 10, dy: 0)",
       "const A: point = X"], "A"],
     [["point P = coordinate(x: 4, y: 6)", "const X: point = polar(from: P, angle: 0, distance: 10)",
       "const A: point = X"], "A"],
-    [["group G {", "  point P = coordinate(x: 4, y: 6)", "}",
+    [["namespace G {", "  point P = coordinate(x: 4, y: 6)", "}",
       "const A: point = polar(from: G::P, angle: 0, distance: 10)"], "A"],
   ] as const)("refuses an unproved chain: %s", (prefix, name) => {
     const line = `line Use = segment(start: ${name}, end: (0, 0))`;
@@ -2858,7 +2859,7 @@ describe("#2200 S6 root-only point const aliases and polar values", () => {
 });
 
 it("#2200 S7 requires the selected mandatory point edge independently of other operands", () => {
-  const rows = ["nui 1", "group G {", "  point Origin = coordinate(x: 4, y: 6)",
+  const rows = ["nui 1", "namespace G {", "  point Origin = coordinate(x: 4, y: 6)",
     "  point Twin = coordinate(x: 4, y: 6)",
     "  point Half = between(start: Origin, end: Twin, ratio: 0.5)", "}"];
   const doc = compiled(rows.join("\r\n"), true);
@@ -2883,8 +2884,8 @@ it("#2200 S7 requires the selected mandatory point edge independently of other o
 });
 
 it("#2200 S8 distinguishes same-coordinate deep lexical and root paths by exact identity", () => {
-  const rows = ["nui 1", "group Outer {", "  group 中 {", "    point P = coordinate(x: 4, y: 6)", "  }", "}",
-    "group Room {", "  group Outer {", "    group 中 {", "      point P = coordinate(x: 4, y: 6)", "    }", "  }",
+  const rows = ["nui 1", "namespace Outer {", "  namespace 中 {", "    point P = coordinate(x: 4, y: 6)", "  }", "}",
+    "namespace Room {", "  namespace Outer {", "    namespace 中 {", "      point P = coordinate(x: 4, y: 6)", "    }", "  }",
     "  line Use = segment(start: Outer::中::P, end: ::Outer::中::P   )", "}"];
   const doc = compiled(rows.join("\r\n"), true);
   const line = 12;
@@ -2909,10 +2910,10 @@ it("#2200 S8 distinguishes same-coordinate deep lexical and root paths by exact 
 });
 
 it.each([
-  [["group Outer {", "  group Inner {", "    point P = coordinate(x: 4, y: 6)", "  }",
-    "  group Inner {", "    point P = coordinate(x: 4, y: 6)", "  }", "}"],
+  [["namespace Outer {", "  namespace Inner {", "    point P = coordinate(x: 4, y: 6)", "  }",
+    "  namespace Inner {", "    point P = coordinate(x: 4, y: 6)", "  }", "}"],
   "line Use = segment(start: Outer::Inner::P, end: (0, 0))"],
-  [["group Outer {", "  group Inner {", "    line P = segment(start: (4, 6), end: (14, 6))", "  }", "}"],
+  [["namespace Outer {", "  namespace Inner {", "    line P = segment(start: (4, 6), end: (14, 6))", "  }", "}"],
   "point Use = onLine(from: ::Outer::Inner::P, distance: 1)"],
 ] as const)("#2200 S8 fails closed on an ambiguous Group or a different recipe %#", (prefix, line) => {
   const doc = compileDslDocument(["nui 1", ...prefix, line].join("\n"));
@@ -2922,7 +2923,7 @@ it.each([
 });
 
 it("#2200 S9 requires an exact intersection slot and an independent required final line edge", () => {
-  const rows = ["nui 1", "group G {", "  line 𐐀L = segment(start: (0, 0), end: (100, 0))",
+  const rows = ["nui 1", "namespace G {", "  line 𐐀L = segment(start: (0, 0), end: (100, 0))",
     "  line Twin = segment(start: (0, 0), end: (100, 0))", "  line V = segment(start: (70, -10), end: (70, 10))",
     "  point At = onLine(from: 𐐀L#end, distance: 20)", "  point Cross = intersection(line1: 𐐀L, line2: V)", "}"];
   const doc = compiled(rows.join("\r\n"), true);
@@ -2956,7 +2957,7 @@ it("#2200 S9 requires an exact intersection slot and an independent required fin
 });
 
 it("#2200 S10 requires the existing invalid endpoint site and its exact bind to the default-start line slot", () => {
-  const rows = ["nui 1", "group G {", "  line Twin = segment(start: (0, 0), end: (100, 0))",
+  const rows = ["nui 1", "namespace G {", "  line Twin = segment(start: (0, 0), end: (100, 0))",
     "  line L = segment(start: (0, 0), end: (100, 0))", "  point At = onLine(from: L, distance: 20)",
     "  point Explicit = onLine(from: L#end, distance: 20)", "}"];
   const doc = compiled(rows.join("\r\n"), true);
@@ -2995,8 +2996,8 @@ it("#2200 S10 requires the existing invalid endpoint site and its exact bind to 
 });
 
 it("#2200 S11 distinguishes equal-coordinate paths and requires the selected endpoint edge and its ordinary child scope", () => {
-  const lines = ["nui 1", "group G {", "  point P = coordinate(x: 4, y: 6)", "}",
-    "group Room {", "  group G {", "    point P = coordinate(x: 4, y: 6)", "  }",
+  const lines = ["nui 1", "namespace G {", "  point P = coordinate(x: 4, y: 6)", "}",
+    "namespace Room {", "  namespace G {", "    point P = coordinate(x: 4, y: 6)", "  }",
     "  curve Use = bezier(start: G::P, end: ::G::P)", "}"];
   const doc = compiled(lines.join("\r\n"), true);
   const line = 8;
@@ -3027,7 +3028,7 @@ it("#2200 S11 distinguishes equal-coordinate paths and requires the selected end
 });
 
 it("#2200 S12 admits bare ordinary arc inputs without admitting qualified arcs, explicit endpoints or split", () => {
-  const rows = ["nui 1", "group G {", "  arc A = arc(center: (0, 0), radius: 10, start: 0, end: 180)",
+  const rows = ["nui 1", "namespace G {", "  arc A = arc(center: (0, 0), radius: 10, start: 0, end: 180)",
     "  line V = segment(start: (3, -10), end: (3, 15))",
     "  point Good = intersection(line1: A, line2: V)",
     "  point Qualified = intersection(line1: ::G::A, line2: V)",
@@ -3044,7 +3045,7 @@ it("#2200 S12 admits bare ordinary arc inputs without admitting qualified arcs, 
 });
 
 it("#2200 S13 requires the exact source-use phase, override and authored endpoint of onLine", () => {
-  const lines = ["nui 1", "line Base = segment(start: (0, 0), end: (100, 0))", "group G {",
+  const lines = ["nui 1", "line Base = segment(start: (0, 0), end: (100, 0))", "namespace G {",
     "  point Before = onLine(from: Base#start, distance: 20)", "  move Base(from: (0, 0), to: (10, 20))",
     "  point After = onLine(from: Base#end, distance: 20)", "  reverse Base()", "}"];
   const doc = compiled(lines.join("\r\n"), true);
@@ -3114,9 +3115,9 @@ it("#2200 bounds cumulative relative-path work across real lexical ancestor and 
   const exercise = (depth: number, groups: number, local: boolean, extraBucketWork = 0) => {
     const inner = Array.from({ length: groups }, (_, i) => `G${i}`);
     const relative = [...inner, "P"].join("::");
-    const defs = (x: number) => [...inner.map(name => `group ${name} {`), `point P = coordinate(x: ${x}, y: 6)`,
+    const defs = (x: number) => [...inner.map(name => `namespace ${name} {`), `point P = coordinate(x: ${x}, y: 6)`,
       ...inner.map(() => "}")];
-    const before = ["nui 1", ...defs(4), ...Array.from({ length: depth }, (_, i) => `group A${i} {`), ...(local ? defs(8) : [])];
+    const before = ["nui 1", ...defs(4), ...Array.from({ length: depth }, (_, i) => `namespace A${i} {`), ...(local ? defs(8) : [])];
     const use = `line Use = segment(start: ${relative}, end: (0,0))`;
     const doc = compiled([...before, use, ...Array.from({ length: depth }, () => "}")].join("\n"), true);
     const original = doc.sourceLexicalNamespace!;

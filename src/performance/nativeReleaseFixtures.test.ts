@@ -69,7 +69,7 @@ describe("native release capture fixture matrix", () => {
   it.each(NATIVE_RELEASE_FIXTURE_IDS)("compiles %s through the canonical graph", async (id) => {
     const fixture = loadNativeReleaseFixture(fixtureDirectory, id);
     await compileFixture(fixture);
-    if (id === "release-imported-large-v1") {
+    if (id === "release-imported-large-v2") {
       expect(fixture.root.source.match(/^instance Panel\d+ = pattern::Panel/gm)).toHaveLength(256);
       expect(fixture.files[1]?.name).toBe("panel-library.nui");
     }

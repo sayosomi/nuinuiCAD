@@ -50,7 +50,7 @@ const moduleSource = (form: "direct" | "alias" | "private", path: "joined" | "be
   const measurement = `const Measure:number=pathDistance(path:Parts::Rail,point1:Parts::Rail#start,point2:${offPath ? "Outside" : "Parts::Rail#end"})`;
   return ["nui 1", 'import "./lib.nui" as lib', "module Shape(base:point,len:number) {",
     "point A=from(source:base)", "point B=offset(from:A,dx:len,dy:0)", "point C=offset(from:B,dx:0,dy:5)",
-    "point Outside=offset(from:A,dx:2,dy:-8)", "group Parts {",
+    "point Outside=offset(from:A,dx:2,dy:-8)", "namespace Parts {",
     ...(path === "joined" ? ["line AB=segment(start:A,end:B)", "line BC=segment(start:B,end:C)", "line Rail=join(paths:[AB,BC],closed:false)"] :
       ["curve Rail=bezier(start:A,end:B,startAngle:20,startLength:3,endAngle:0,endLength:3)"]), "}",
     ...(form === "direct" ? [`export { ${measurement} }`] : [measurement, ...(form === "alias" ? ["export { Measure }"] : [])]), "}",
@@ -184,7 +184,7 @@ it.each([[0,1,2],[0,2,1],[1,0,2],[1,2,0],[2,0,1],[2,1,0]] as const)(
       const current=await compileFixture(source,ids,cache);const {compiled}=current;cache=current.cache;
       ids=compiled.statementMap?.statementIdByStatementIndex;
       const draft=compiled.unassignedReferenceDraft?.compiled;
-      if(!draft || !isLastGoodDslDocument(draft))throw Error("missing draft");
+      if(!draft || !isLastGoodDslDocument(draft))throw Error("missing draft: "+JSON.stringify(compiled.diagnostics));
       const prepared=prepareRustEvaluation(draft.document.elements,buildEvaluationOptions({compiledDocument:draft,evaluationLimitIndex:undefined}));
       const rust=createRustStdioParityClient(process.cwd(),{prebuiltBinaryPath:inject("rustStdioParityBinaryPath" as never) as unknown as string});
       try{
@@ -247,7 +247,7 @@ it.each(["angle","distance"].flatMap(builtin=>[1,2].flatMap(count=>[true,false].
   for(const ordinal of order){
     const current=await compileFixture(source,ids,cache),{compiled}=current;cache=current.cache;
     ids=compiled.statementMap?.statementIdByStatementIndex;
-    const draft=compiled.unassignedReferenceDraft?.compiled;if(!draft||!isLastGoodDslDocument(draft))throw Error("missing draft");
+    const draft=compiled.unassignedReferenceDraft?.compiled;if(!draft||!isLastGoodDslDocument(draft))throw Error("missing draft: "+JSON.stringify(compiled.diagnostics));
     const prepared=prepareRustEvaluation(draft.document.elements,buildEvaluationOptions({compiledDocument:draft,evaluationLimitIndex:undefined}));
     const rust=createRustStdioParityClient(process.cwd(),{prebuiltBinaryPath:inject("rustStdioParityBinaryPath" as never) as unknown as string});
     try{
@@ -326,7 +326,7 @@ it("closed whole measurement draft uses the same canonical station membership",a
   const picks=["Parts::Rail","A","C"];let ids:ReadonlyMap<number,string>|undefined,cache:SavedDocumentArtifactCache|undefined;
   for(const ordinal of [2,0,1]){
     const current=await compileFixture(source,ids,cache),{compiled}=current;cache=current.cache;ids=compiled.statementMap?.statementIdByStatementIndex;
-    const draft=compiled.unassignedReferenceDraft?.compiled;if(!draft||!isLastGoodDslDocument(draft))throw Error("missing draft");
+    const draft=compiled.unassignedReferenceDraft?.compiled;if(!draft||!isLastGoodDslDocument(draft))throw Error("missing draft: "+JSON.stringify(compiled.diagnostics));
     const prepared=prepareRustEvaluation(draft.document.elements,buildEvaluationOptions({compiledDocument:draft,evaluationLimitIndex:undefined}));
     const rust=createRustStdioParityClient(process.cwd(),{prebuiltBinaryPath:inject("rustStdioParityBinaryPath" as never) as unknown as string});
     try{
@@ -352,13 +352,27 @@ it("closed whole measurement draft uses the same canonical station membership",a
 
 
 it.each(["visible","hidden","disabled","conditional-selected","conditional-inactive","dynamic-hidden","dynamic-disabled"] as const)("completes a real shared dependent scalar and drawable with %s activity",async activity=>{
-  const gate=activity==="hidden"?",visible:false":activity==="disabled"?",enabled:false":activity==="dynamic-hidden"?",visible:Next<0":activity==="dynamic-disabled"?",enabled:Next<0":"";
-  const point=`point First=coordinate(x:Next,y:1${gate})`;
+  const hidden=activity.endsWith("hidden");
+  const inactive=activity.endsWith("disabled")||activity==="conditional-inactive";
+  const point=`point First${hidden?" in HiddenLayer":""}=coordinate(x:Next,y:1)`;
+  const gate=activity==="dynamic-disabled"?"Next<0":inactive?"false":activity==="conditional-selected"?"true":null;
   const source=moduleSource("direct","joined").replace("point2:Parts::Rail#end","point2:<?>")
-    .replace("point First=coordinate(x:One.Measure,y:1)",`const Next:number=One.Measure*2\n${activity.startsWith("conditional-")?`if (${activity==="conditional-selected"?"true":"false"}) {\n${point}\n}`:point}`);
+    .replace("point First=coordinate(x:One.Measure,y:1)",`const Next:number=One.Measure*2\n${hidden?"layer HiddenLayer\n":""}${gate?`if (${gate}) {\n${point}\n}`:point}`);
   const {compiled,cache}=await compileFixture(source);
   const draft=compiled.unassignedReferenceDraft?.compiled;
-  if(!draft||!isLastGoodDslDocument(draft))throw Error("missing draft");
+  // A dependent dynamic control changes the occurrence schedule. The existing
+  // measurement draft contract deliberately refuses this until there is an
+  // exact control-schedule proof; a completed authored condition still works.
+  if(activity==="dynamic-disabled"){
+    expect(draft).toBeUndefined();
+    expect(compiled.document).toBeNull();
+    const complete=await fixture(source.replace("point2:<?>","point2:Parts::Rail#end"),compiled.statementMap?.statementIdByStatementIndex,cache);
+    const element=complete.compiled.document.elements.find(element=>element.name==="First")!;
+    expect(complete.evaluation.conditionInactiveElementIds?.has(element.id)).toBe(true);
+    expect(complete.evaluation.computedGeometry.has(element.id)).toBe(false);
+    return;
+  }
+  if(!draft||!isLastGoodDslDocument(draft))throw Error("missing draft: "+JSON.stringify(compiled.diagnostics));
   const prepared=prepareRustEvaluation(draft.document.elements,buildEvaluationOptions({compiledDocument:draft,evaluationLimitIndex:undefined}));
   const rust=createRustStdioParityClient(process.cwd(),{prebuiltBinaryPath:inject("rustStdioParityBinaryPath" as never) as unknown as string});
   try{
@@ -368,9 +382,9 @@ it.each(["visible","hidden","disabled","conditional-selected","conditional-inact
     const final=await fixture(source.replace("point2:<?>","point2:Parts::Rail#end"),compiled.statementMap?.statementIdByStatementIndex,cache);
     const actual=measurementExecutionReceiptFor(final.compiled,final.ownerIndex,final.prepared,final.evaluation);
     const element=final.compiled.document.elements.find(element=>element.name==="First")!;
-    expect(final.evaluation.computedGeometry.has(element.id)).toBe(activity!=="disabled"&&activity!=="dynamic-disabled"&&activity!=="conditional-inactive");
-    expect(final.evaluation.conditionInactiveElementIds?.has(element.id)).toBe(activity==="conditional-inactive");
-    expect(final.evaluation.effectiveVisibleElementIds?.has(element.id)).toBe(!activity.endsWith("hidden")&&!activity.endsWith("disabled"));
+    expect(final.evaluation.computedGeometry.has(element.id)).toBe(!inactive);
+    expect(final.evaluation.conditionInactiveElementIds?.has(element.id)).toBe(inactive);
+    expect(final.evaluation.effectiveVisibleElementIds?.has(element.id)).toBe(true);
     expect(actual&&measurementDraftCompletionRetentionMatches(receipt,evaluation,final.compiled,actual,final.prepared,final.evaluation,isDeepStrictEqual)).toBe(true);
     const reader=final.prepared.input.bindingVersions?.versions.find(version=>version.versionId===final.compiled.statementMap?.statementIdByStatementIndex?.get(final.compiled.statements.findIndex(statement=>statement.kind==="typedDeclaration"&&statement.name==="Next")));
     if(!reader||typeof reader.bindingId!=="string")throw Error("missing dependent scalar owner");
@@ -389,7 +403,7 @@ it("requires each released same-authored drawable occurrence and its constructio
     .replace("export { Measure }","point Reader=coordinate(x:Measure,y:0)\nline Reading=segment(start:A,end:Reader)\nexport { Measure }");
   const {compiled,cache}=await compileFixture(source);
   const draft=compiled.unassignedReferenceDraft?.compiled;
-  if(!draft||!isLastGoodDslDocument(draft))throw Error("missing draft");
+  if(!draft||!isLastGoodDslDocument(draft))throw Error("missing draft: "+JSON.stringify(compiled.diagnostics));
   const prepared=prepareRustEvaluation(draft.document.elements,buildEvaluationOptions({compiledDocument:draft,evaluationLimitIndex:undefined}));
   const rust=createRustStdioParityClient(process.cwd(),{prebuiltBinaryPath:inject("rustStdioParityBinaryPath" as never) as unknown as string});
   try{
@@ -413,7 +427,7 @@ it("requires each released same-authored drawable occurrence and its constructio
 });
 
 const staticDocumentMeasurement=(owner:"file"|"example",builtin:"angle"|"distance"|"pathDistance",depth:number,saved:boolean)=>{
-  const body=[...Array.from({length:depth},(_,i)=>`group G${i} {`),
+  const body=[...Array.from({length:depth},(_,i)=>`namespace G${i} {`),
     "point A=coordinate(x:0,y:0)","point B=coordinate(x:12,y:0)","point C=coordinate(x:12,y:5)",
     "line AB=segment(start:A,end:B)","line BC=segment(start:B,end:C)","line Rail=join(paths:[AB,BC],closed:false)",
     `const Measure:number=${builtin==="pathDistance"?"pathDistance(path:<?>,point1:<?>,point2:<?>)":builtin+"(<?>,<?>)"}`,
@@ -586,8 +600,8 @@ const expressionParameterFixture=(owner:"file"|"example"|"module",field:"startAn
     "line Rail=join(paths:[AB,BC],closed:false)",
     ...(field==="x"||field==="y"?[`point Target=coordinate(x:${field==="x"?value:"2"},y:${field==="y"?value:"2"})`]:
       [`curve Target=bezier(start:A,end:B,startAngle:${field==="startAngle"?value:"0"},endAngle:${field==="endAngle"?value:"0"},startLength:2,endLength:3)`])];
-  return ["nui 1",...(owner==="module"?['import "./lib.nui" as lib',"module Shape(X:number,Width:number) {","group G {"]:
-    owner==="example"?["example {","group G {"]:[]),...body,
+  return ["nui 1",...(owner==="module"?['import "./lib.nui" as lib',"module Shape(X:number,Width:number) {","namespace G {"]:
+    owner==="example"?["example {","namespace G {"]:[]),...body,
     ...(owner==="module"?["}","}","example {","instance One=Shape(X:0,Width:12)","instance Two=Shape(X:30,Width:35)","instance Saved=lib::Mark()","}"]:
       owner==="example"?["}","}"]:[])].join("\n");
 };

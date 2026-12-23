@@ -39,22 +39,21 @@ describe("module definition compilation guard", () => {
     });
   });
 
-  it("materializes option-bearing module instances while keeping the definition source-only", () => {
+  it("materializes ordinary argument-bearing module instances while keeping the definition source-only", () => {
     const source = [
       "nui 1",
       "module M(state: boolean) {",
       "}",
-      "instance X(visible: false) = M(state: true)",
+      "instance X = M(state: true)",
       "point Root = coordinate(x: 1, y: 2)"
     ].join("\n");
     const { parsed, compiled } = compileWithStableIds(source);
 
     expect(compiled.diagnostics.filter((diagnostic) => diagnostic.severity === "error")).toEqual([]);
     expect(compiled.document?.elements.map((element) => element.name)).toEqual(["X", "Root"]);
-    expect(compiled.document?.elements[0]).toMatchObject({ type: "moduleInstance", visible: false });
+    expect(compiled.document?.elements[0]).toMatchObject({ type: "moduleInstance" });
     expect(parsed.statements.find((statement) => statement.kind === "moduleInstance")).toMatchObject({
       kind: "moduleInstance",
-      options: [{ name: "visible", value: "false" }],
       arguments: [{ label: "state", value: "true" }]
     });
   });
@@ -63,7 +62,7 @@ describe("module definition compilation guard", () => {
     const source = [
       "nui 1",
       "module M() {",
-      "  group G {",
+      "  namespace G {",
       "    point P = coordinate(x: 10, y: 20)",
       "  }",
       "}",
@@ -96,12 +95,12 @@ describe("module definition compilation guard", () => {
   });
 
   it("keeps module AST and enclosing metadata available after compilation", () => {
-    const source = "nui 1\nmodule M() {\n  group G {\n    point P = coordinate(x: 10, y: 20)\n  }\n}";
+    const source = "nui 1\nmodule M() {\n  namespace G {\n    point P = coordinate(x: 10, y: 20)\n  }\n}";
     const { parsed, compiled } = compileWithStableIds(source);
     expect(compiled.statements.map((statement) => statement.kind)).toEqual([
       "version",
       "moduleDefinition",
-      "group",
+      "namespace",
       "element",
       "blockEnd",
       "blockEnd"
@@ -163,7 +162,7 @@ describe("module definition compilation guard", () => {
     const source = [
       "nui 1",
       "module M() {",
-      "  group G {",
+      "  namespace G {",
       "    const inner: number = 1",
       "  }",
       "}",

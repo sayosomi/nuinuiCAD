@@ -24,7 +24,7 @@ point P = coordinate(x: 5, y: 5)`;
 describe("Issue #1697 transformation target source syntax", () => {
   it("compiles canonical single, list, endpoint, and qualified owner targets by identity", () => {
     const source = `${lines}
-group front {
+namespace front {
   line seam = segment(start: (0, 20), end: (20, 20))
 }
 reverse A()
@@ -82,7 +82,7 @@ for i in range(min: 0, max: 2, step: 1) {
   });
 
   it("routes absolute qualified transformations without changing style property parsing", () => {
-    const source = `${lines}\ngroup front {\n  line seam = segment(start: (0, 20), end: (20, 20))\n}\nstyle Guide {\n  color: accent,\n}\nreverse ::front::seam()`;
+    const source = `${lines}\nnamespace front {\n  line seam = segment(start: (0, 20), end: (20, 20))\n}\nstyle Guide {\n  color: accent,\n}\nreverse ::front::seam()`;
     const parsed = parseDslSnapshot({ normalizedSource: source, sourceRevision: 41 }, true);
     const compiled = compileDslDocument(source, {
       preparsed: parsed,

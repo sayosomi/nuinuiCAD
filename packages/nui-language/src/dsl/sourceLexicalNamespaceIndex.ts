@@ -2,7 +2,6 @@ import { buildGeometrySetApplyPlans, type GeometrySetApplySourcePlan } from "./g
 import { buildGeometrySetSourcePlans, type GeometrySetSourcePlan } from "./geometrySetSelection";
 import { encodeIdentityTuple } from "../document/identityTuple";
 import { resolveModuleLexicalDeclaration, resolveModuleLexicalPath, moduleExplicitExportTargets } from "./moduleLexicalResolution";
-import { moduleGeometryInterfaceTypeOfElement } from "./moduleGeometryInterfaces";
 import { isGeometryDeclarationCategory } from "./dslConstructions";
 import { isInUnloweredModuleSubtree } from "./dslCompilationGuard";
 import { parseDslReferenceToken, parseDslSourceReference } from "./dslReferenceTokens";
@@ -395,6 +394,7 @@ export const buildSourceLexicalNamespaceIndex = (
   stableStatementIdByIndex: ReadonlyMap<number, string>,
   options: BuildSourceLexicalNamespaceOptions = {}
 ): SourceLexicalNamespaceIndex => {
+  options = {...options,namespaceTransition:true};
   const includeStatement = options.includeStatement ?? (() => true);
   const scopeIndex = options.scopeIndex ?? buildLexicalScopeIndexFromStatements(statements, stableStatementIdByIndex, includeStatement);
   const declarationsByScope = new Map<ScopeId, SourceLexicalDeclaration[]>();
@@ -473,7 +473,7 @@ export const buildSourceLexicalNamespaceIndex = (
     const scopePath = closedModuleScopeChain(scopeIndex, scopeId);
     const isStaticModuleGroup = scopePath.length > 1 &&
       scopeIndex.scopes.get(scopePath.at(-1)!)?.kind === "module" &&
-      scopePath.slice(0, -1).every(id => scopeIndex.scopes.get(id)?.kind === "group");
+      scopePath.slice(0, -1).every(id => scopeIndex.scopes.get(id)?.kind === "namespace");
     for (const [name, declarations] of names) {
       const firstDiagnostic = diagnostics.length;
       const firstCollision = collisions.length;
@@ -1031,7 +1031,7 @@ export const sourceModuleBodyGeometryScope = (
   const scopes = closedModuleScopeChain(index.scopeIndex, start, spendWork);
   const scopeId = scopes.at(-1);
   if (!scopeId || index.scopeIndex.scopes.get(scopeId)?.kind !== "module") return null;
-  const staticUse = scopes.slice(0, -1).every(scope => index.scopeIndex.scopes.get(scope)?.kind === "group");
+  const staticUse = scopes.slice(0, -1).every(scope => index.scopeIndex.scopes.get(scope)?.kind === "namespace");
   return { scopeId, staticUse };
 };
 
@@ -1115,7 +1115,6 @@ export const sourceAbsoluteRootScope = (
   statementIndex: number,
   spendWork?: (units: number) => boolean
 ): ScopeId | null => {
-  if (!index.namespaceTransition) return index.scopeIndex.rootScopeId;
   const start = index.scopeIndex.scopeOfStatement.get(statementIndex);
   if (!start) return null;
   const chain = scopeChain(index.scopeIndex, start, spendWork);
@@ -1140,24 +1139,7 @@ export function resolveSourceLexicalPath(
   path: DslReferencePath,
   options: ResolveSourceLexicalPathOptions = {}
 ): SourceLexicalLookupWithExternal {
-  if (path.moduleBody) {
-    if (index.namespaceTransition) return { kind: "undefined" };
-    if (!options.moduleBodyGeometry || options.terminalNamespace || path.absolute ||
-        path.segments.length !== 2 || path.segments[0] !== "module") return { kind: "undefined" };
-    const owner = sourceModuleBodyGeometryScope(index, statementIndex, options.spendWork);
-    if (!owner) return { kind: "undefined" };
-    const { scopeId, staticUse } = owner;
-    const bucket = index.declarationsByScopeAndName.get(scopeId)?.get(path.segments[1]!) ?? [];
-    if (options.spendWork && !options.spendWork(1 + bucket.length)) return { kind: "undefined" };
-    const declarations = sourceDeclarationsInNamespace(bucket);
-    if (declarations.length > 1) return { kind: "ambiguous", scopeId, declarations };
-    const declaration = declarations[0];
-    if (declaration?.kind !== "geometry" || declaration.statement.kind !== "element" || declaration.statement.extractPart) {
-      return { kind: "undefined" };
-    }
-    const type = moduleGeometryInterfaceTypeOfElement(declaration.statement);
-    return type !== null && (staticUse || type === "point") ? { kind: "resolved", declaration } : { kind: "undefined" };
-  }
+  if (path.moduleBody) return { kind: "undefined" };
   if (path.segments.length === 0) return { kind: "undefined" };
   if (path.segments.length === 1 && options.terminalNamespace) {
     const start = index.scopeIndex.scopeOfStatement.get(statementIndex);
@@ -1296,7 +1278,7 @@ export const resolveSourcePublicModuleMemberReceiver = (
   const receiver = resolveSourceLexicalPathSegments(index, statementIndex, receiverPath, { authoredRolePath: true });
   if (receiver.lookup.kind !== "resolved" || receiver.lookup.declaration.kind !== "moduleInstance" ||
       receiver.segments.length !== receiverPath.segments.length ||
-      receiver.segments.slice(0, -1).some(segment => segment.kind !== "group")) return null;
+      receiver.segments.slice(0, -1).some(segment => segment.kind !== "group" && !(index.namespaceTransition && segment.kind === "namespace"))) return null;
   const receiverDecl = receiver.lookup.declaration;
   const moduleScope = (scopeId: ScopeId | undefined) => scopeId &&
     [...scopeChain(index.scopeIndex, scopeId)].find(scope => index.scopeIndex.scopes.get(scope)?.kind === "module");
@@ -1350,7 +1332,7 @@ export const sourcePublicLayerSelectionIdentity = (
   instancePath: readonly string[], documentId: string | undefined, layerStatementId: string
 ): string => "public-layer:" + JSON.stringify([instancePath, documentId ?? null, layerStatementId]);
 
-/** A public selector uses ordinary Group traversal for its receiver and the
+/** A public selector uses ordinary lexical traversal for its receiver and the
  * same exact source export table as the defining Module's language queries. */
 export const resolveSourcePublicLayer = (
   index: SourceLexicalNamespaceIndex,
@@ -1360,22 +1342,12 @@ export const resolveSourcePublicLayer = (
   analysis: ModuleSemanticAnalysis,
   runtime?: ModuleRuntimeContext
 ) => {
-  const receiver = resolveSourceLexicalPathSegments(index, statementIndex, receiverPath, { authoredRolePath: true });
-  if (receiver.lookup.kind !== "resolved" || receiver.lookup.declaration.kind !== "moduleInstance" ||
-      receiver.segments.length !== receiverPath.segments.length ||
-      receiver.segments.slice(0, -1).some(segment => segment.kind !== "group")) return null;
-  const receiverDecl = receiver.lookup.declaration;
-  const instance = analysis.instancesByStatementId.get(receiverDecl.statementId);
-  if (!instance?.callee || instance.statementIndex !== receiverDecl.statementIndex) return null;
-  const definition = runtime
-    ? runtime.definitionFor(instance.callee.definitionIdentity)
-    : analysis.definitionsByStatementId.get(instance.callee.definitionStatementId);
-  if (!definition) return null;
-  const slot = definition.sourceExportEntries?.find(entry => entry.name === memberName && entry.layerKeywordSpan !== undefined);
-  if (!slot) return null;
-  const documentId = runtime ? definition.identity?.documentId : undefined;
-  const owner = runtime && documentId ? runtime.documentFor(documentId) : undefined;
-  if (runtime && (!runtime.valid || !owner || !documentId)) return null;
+  const scope = resolveSourcePublicModuleMemberReceiver(index, statementIndex, receiverPath, analysis, runtime);
+  if (!scope) return null;
+  const { receiver, instance, definition, documentId, owner } = scope;
+  const slots = definition.sourceExportEntries?.filter(entry => entry.name === memberName && entry.layerKeywordSpan !== undefined) ?? [];
+  if (slots.length !== 1) return null;
+  const slot = slots[0]!;
   const definingNamespace = owner?.sourceLexicalNamespace ?? index;
   const layerScope = definingNamespace.scopeIndex.scopeOfStatement.get(slot.targetStatementIndex);
   const layerName = slot.targetSegments.at(-1)?.name;

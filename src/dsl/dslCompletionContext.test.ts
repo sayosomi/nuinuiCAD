@@ -122,7 +122,7 @@ describe("dslCompletionContextAt", () => {
     const candidates = argumentCompletionCandidates(spec!, new Set(["min", "max"]))
       .map(candidate => candidate.label);
     expect(candidates).toContain("step");
-    expect(candidates).toContain("visible");
+    expect(candidates).not.toContain("visible");
     expect(candidates).not.toContain("showGenerated");
   });
 

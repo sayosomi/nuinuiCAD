@@ -70,7 +70,7 @@ const formatText = (source: string, options: DslFormattingOptions = defaultOptio
 
 it("#2165 keeps the annotated const and exact Layer identity after formatting and reopen", () => {
   const source = [
-    "nui 1", "layer Guide", "group G {",
+    "nui 1", "layer Guide", "namespace G {",
     "const A : point in Guide = coordinate(x: 3, y: 4)",
     "line L = segment(start: (0, 0), end: A)", "}"
   ].join("\n");
@@ -138,7 +138,7 @@ describe("nui source formatting query", () => {
     const source = [
       "nui 1",
       "const Score: number = 3",
-      "group G {",
+      "namespace G {",
       " text N = label(",
       '  text: "A  ${Score}\\n" + // keep this comment',
       ' "日本 + /* literal */  " + "B",',
@@ -228,15 +228,16 @@ describe("nui source formatting query", () => {
 
   it("formats anonymous Style clauses without inventing names (#1715)", () => {
     const source = ["nui 1", "style Guide {", "width: 2px,", "}", "layer Finished",
-      "group [Guide] {", "line [Guide] in Finished = segment(start:(0,0),end:(10,0)) // keep", "}"
+      "group Shapes=G::*", "apply Shapes(style:Guide)", "namespace G {", "line [Guide] in Finished = segment(start:(0,0),end:(10,0)) // keep", "}"
     ].join("\n");
     const formatted = formatText(source);
-    expect(formatted).toContain("group [Guide] {");
+    expect(formatted).toContain("namespace G {");
+    expect(formatted).toMatch(/apply Shapes\(style:\s*Guide\)/);
     expect(formatted).toContain("  line [Guide] in Finished = segment(");
     expect(formatted).toContain("// keep");
     const { compiled, evaluation } = compileAndEvaluate(formatted);
     expect(compiled.document.elements.map(element => [element.name, element.modifierNames]))
-      .toEqual([["", ["Guide"]], ["", ["Guide"]]]);
+      .toEqual([["", ["Guide"]]]);
     expect(evaluation.errors).toEqual([]);
     expect(formatText(formatted)).toBe(formatted);
   });
@@ -244,8 +245,8 @@ describe("nui source formatting query", () => {
   it("canonically indents nested hand/box groups and multiline polyline construction", () => {
     const source = [
       "nui 1",
-      "group hand {",
-      "group box {",
+      "namespace hand {",
+      "namespace box {",
       "point left = coordinate(x:0,y:0)",
       "point right = coordinate(x:40,y:0)",
       "line border = polyline(points: [left, right], closed:true)",
@@ -255,8 +256,8 @@ describe("nui source formatting query", () => {
 
     expect(formatText(source)).toBe([
       "nui 1",
-      "group hand {",
-      "  group box {",
+      "namespace hand {",
+      "  namespace box {",
       "    point left = coordinate(",
       "      x: 0,",
       "      y: 0,",
@@ -277,8 +278,8 @@ describe("nui source formatting query", () => {
   it("preserves compiled statement identities, references, and evaluated geometry", () => {
     const source = [
       "nui 1",
-      "group hand {",
-      "group box {",
+      "namespace hand {",
+      "namespace box {",
       "point left = coordinate(x: 0, y: 0)",
       "point right = coordinate(x: 40, y: 0)",
       "point top = coordinate(x: 20, y: 30)",
@@ -311,7 +312,7 @@ describe("nui source formatting query", () => {
   it("keeps a range-format edit inside the selected declaration bytes", () => {
     const source = [
       "// outside before",
-      "group hand {",
+      "namespace hand {",
       "  // outside in the group",
       "  point left = coordinate(x: 0, y: 0)",
       "  point right = coordinate(x: 40, y: 0)",
@@ -559,12 +560,12 @@ describe("nui source formatting query", () => {
   });
 
   it("respects indentation width and tabs", () => {
-    const source = "group G {\npoint P = coordinate(x:0,y:0)\n}";
+    const source = "namespace G {\npoint P = coordinate(x:0,y:0)\n}";
     expect(formatText(source, { tabSize: 4, insertSpaces: true })).toContain(
       "    point P = coordinate(\n        x: 0,\n        y: 0,\n    )"
     );
     expect(formatText(source, { tabSize: 4, insertSpaces: false })).toBe(
-      "group G {\n\tpoint P = coordinate(\n\t\tx: 0,\n\t\ty: 0,\n\t)\n}"
+      "namespace G {\n\tpoint P = coordinate(\n\t\tx: 0,\n\t\ty: 0,\n\t)\n}"
     );
   });
 
@@ -597,7 +598,7 @@ describe("nui source formatting query", () => {
     const source = [
       "// keep me",
       "layer paper",
-      "group G {",
+      "namespace G {",
       "point A = coordinate(x:0,y:0) // end comment",
       "",
       "line L in paper = segment(start:lib::A, end:A)",
@@ -619,7 +620,7 @@ describe("nui source formatting query", () => {
 
   it("keeps numeric operator continuations deeper than their declarations", () => {
     const source = [
-      "group G {",
+      "namespace G {",
       "const leading: number = 1",
       "     + 2",
       "const trailing: number = 1 +",
@@ -627,7 +628,7 @@ describe("nui source formatting query", () => {
       "}"
     ].join("\n");
     expect(formatText(source)).toBe([
-      "group G {",
+      "namespace G {",
       "  const leading: number = 1",
       "    + 2",
       "  const trailing: number = 1 +",
@@ -637,9 +638,9 @@ describe("nui source formatting query", () => {
   });
 
   it("keeps an operator-leading RHS attached when formatting an equal-prefix input", () => {
-    const source = ["group G {", "  const a: number = 5", "  - 3", "  const intact: number = 20", "}"].join("\n");
+    const source = ["namespace G {", "  const a: number = 5", "  - 3", "  const intact: number = 20", "}"].join("\n");
     const formatted = formatText(source);
-    expect(formatted).toBe(["group G {", "  const a: number = 5", "    - 3", "  const intact: number = 20", "}"].join("\n"));
+    expect(formatted).toBe(["namespace G {", "  const a: number = 5", "    - 3", "  const intact: number = 20", "}"].join("\n"));
     expect(format(formatted)).toEqual([]);
   });
 
@@ -649,7 +650,7 @@ describe("nui source formatting query", () => {
     const source = [
       missingValue,
       incomplete,
-      "group safe {",
+      "namespace safe {",
       "point P = coordinate(x:0,y:0)",
       "}",
       "const independent: number = 4"
@@ -658,7 +659,7 @@ describe("nui source formatting query", () => {
 
     expect(formatted).toContain(missingValue);
     expect(formatted).toContain(incomplete);
-    expect(formatted).toContain("group safe {\n  point P = coordinate(\n    x: 0,\n    y: 0,\n  )\n}");
+    expect(formatted).toContain("namespace safe {\n  point P = coordinate(\n    x: 0,\n    y: 0,\n  )\n}");
     expect(formatted).toContain("const independent: number = 4");
     expect(format(formatted)).toEqual([]);
   });
@@ -668,8 +669,8 @@ describe("nui source formatting query", () => {
       "nui 1",
       "record Label(text: string)",
       "const item: Label = Label(text: \"sample\")",
-      "group hand {",
-      "group box {",
+      "namespace hand {",
+      "namespace box {",
       "point left = coordinate(x: 0, y: 0)",
       "point right = coordinate(x: 40, y: 0)",
       "point top = coordinate(x: 20, y: 30)",
@@ -735,13 +736,13 @@ describe("nui source formatting query", () => {
   });
 
   it("produces no edits on a second pass", () => {
-    const source = "group G {\npoint A = coordinate(x:0,y:0)\nline AB = segment(start:A,end:(10,0))\n}";
+    const source = "namespace G {\npoint A = coordinate(x:0,y:0)\nline AB = segment(start:A,end:(10,0))\n}";
     const once = formatText(source);
     expect(format(once)).toEqual([]);
   });
 
   it("fails closed for raw CRLF input and invalid selection bounds", () => {
-    expect(format("group G {\r\npoint P\r\n}")).toEqual([]);
+    expect(format("namespace G {\r\npoint P\r\n}")).toEqual([]);
     expect(format("point P", defaultOptions, { from: 2, to: 100 })).toEqual([]);
   });
 });
@@ -784,7 +785,7 @@ it("keeps an example Style header's order, comments and opener identity through 
 
 it("#1967 formats and reloads a public table without changing its comments, slot or geometry", () => {
   const source = [
-    "nui 1", "module Maker(){", "group Frame{",
+    "nui 1", "module Maker(){", "namespace Frame{",
     "point Anchor = coordinate(x: 3,y: 4)", "}", "export {",
     "/// @en", "/// Public anchor.", "Visible: Frame::Anchor, // exact authored target", "}", "}",
     "instance One=Maker()", "point P = offset(from: One.Visible,dx: 1,dy: 2)"
@@ -812,54 +813,30 @@ it("#1967 formats and reloads a public table without changing its comments, slot
   expect(format(formatted)).toEqual([]);
 });
 
-it("#2310 keeps named, public and default visibility values after formatting", () => {
-  const source = [
-    "nui 1",
-    "const On: boolean = true",
-    "layer default( visible:false ) // keep",
-    "module Piece() {",
-    "  layer Mark(visible:false)",
-    "  line Edge in Mark = segment(start: (0,0), end: (20,0))",
-    "  export { layer Public: layer Mark }",
-    "}",
-    "instance Part = Piece()",
-    "layer Part.Public( visible: On )"
-  ].join("\n");
-  const formatted = formatText(source);
+it("preserves retired Layer setting text when formatting without making it executable", () => {
+  const source=["nui 1","layer Mark(visible:false) // keep","layer default(visible:false)","layer all Mark(visible:true)"].join("\n");
+  const formatted=formatText(source);
   expect(formatted).toContain("// keep");
-  const doc = compileDslDocument(formatted);
-  expect(doc.diagnostics).toEqual([]);
-  const values = doc.document?.sourceLayerVisibilityValues;
-  const actual = doc.statements.flatMap((statement, index) => statement.kind === "layerDeclaration" ? [[
-    statement.name, statement.configuration?.kind ?? "declaration", statement.attrs.map(attr => [attr.key, attr.value]),
-    values?.get(index)?.kind
-  ]] : []);
-  expect(actual).toEqual([
-    ["default", "default", [["visible", "false"]], "literal"],
-    ["Mark", "declaration", [["visible", "false"]], "literal"],
-    ["Part.Public", "public", [["visible", "On"]], "binding"]
+  expect(compileDslDocument(formatted).diagnostics.map(d=>d.code)).toEqual([
+    "retired-activity-layerDeclaration-visible","retired-activity-layerConfiguration-visible","retired-activity-layerConfiguration-visible"
   ]);
+  expect(compileDslDocument(formatted).document).toBeNull();
 });
 
-it("#2403 preserves contextual name settings and separate Layer declarations when formatting", () => {
-  const source = [
-    "nui 1", "layer all(visible:false)", "layer Seam",
-    "layer  all  Seam ( visible:true ) // keep",
-    "point Mark in Seam = coordinate( x:1, y:2 )"
-  ].join("\n");
-  expect(compileDslDocument(source).diagnostics).toEqual([]);
-  const formatted = formatText(source);
+it("formats separate Layer declarations and contextual name all without a visibility configuration", () => {
+  const source=["nui 1","layer all // keep","layer Seam","point Mark in Seam = coordinate( x:1, y:2 )"].join("\n");
+  const formatted=formatText(source);
   expect(formatted).not.toBe(source);
   expect(formatted).toContain("// keep");
-  const compiled = compileDslDocument(formatted);
+  const compiled=compileDslDocument(formatted);
   expect(compiled.diagnostics).toEqual([]);
-  expect(compiled.document?.sourceNamedLayerVisibilitySettings).toMatchObject([{ name: "Seam", visibility: true }]);
-  expect(compiled.sourceLexicalNamespace?.layerDeclarations.map(layer => layer.name)).toEqual(["all", "Seam"]);
+  expect(compiled.document?.sourceNamedLayerVisibilitySettings).toBeUndefined();
+  expect(compiled.sourceLexicalNamespace?.layerDeclarations.map(layer=>layer.name)).toEqual(["all","Seam"]);
 });
 
 it("#2835 preserves conditional public marker, slot and backing identity when formatting", () => {
   const source = [
-    "nui 1", "module Piece(show:boolean){", "if(show){", "group G{",
+    "nui 1", "module Piece(show:boolean){", "if(show){", "namespace G{",
     "point P = coordinate(x:1,y:2)", "}", "}", "export {", "/// Label when present.",
     "Label?:G::P, // conditional target", "}", "}",
     "instance A=Piece(show:true)", "point Read = coordinate(x:A.Label?#x ?? 99,y:0)"

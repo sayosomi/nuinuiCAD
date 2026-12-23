@@ -109,7 +109,7 @@ export const modulePointArgumentMoveSites = (compiled: CompiledDslDocument, move
       const parsed = parseDslSourceReference(arg.value);
       if (parsed.kind !== "valid" || parsed.reference.pathText !== arg.value ||
           parsed.reference.property !== null || parsed.reference.occurrenceRange !== null ||
-          parsed.reference.path.absolute) continue;
+          (parsed.reference.path.absolute && !namespace.namespaceTransition)) continue;
       const path = parsed.reference.path;
       const declaration = resolveSourceLexicalPath(namespace, statementIndex, path, { moduleBodyGeometry: true });
       if (declaration.kind !== "resolved" || declaration.declaration.kind !== "geometry" ||

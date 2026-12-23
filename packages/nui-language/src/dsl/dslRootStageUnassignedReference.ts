@@ -123,9 +123,9 @@ const projectSavedStageUnassignedReference = (authored: ParseDslResult, options:
   const namespace = root.sourceLexicalNamespace;
   const scopeId = namespace.scopeIndex.scopeOfStatement.get(statementIndex);
   if (!scopeId || namespace.diagnostics.some(diagnostic => diagnostic.severity === "error")) return;
-  let moduleId: string | undefined, exampleInstanceId: string | undefined, exampleStatementId: string | undefined, parent = statement.enclosing, depth = 0;
+  let moduleId: string | undefined, exampleInstanceId: string | undefined, exampleStatementId: string | undefined, parent = statement.enclosing;
   const directGroup = parent?.statementIndex;
-  while (parent && isStaticNamedAuthoredScope(authored.statements[parent.statementIndex]) && parent.branch === "then" && (++depth <= 2 || authored.namespaceTransition)) parent = authored.statements[parent.statementIndex]?.enclosing;
+  while (parent && isStaticNamedAuthoredScope(authored.statements[parent.statementIndex]) && parent.branch === "then") parent = authored.statements[parent.statementIndex]?.enclosing;
   if (parent?.branch === "then" && authored.statements[parent.statementIndex]?.kind === "example") {
     if (authored.statements[parent.statementIndex]!.enclosing || authored.statements.filter(s => s.kind === "example").length !== 1) return;
     exampleStatementId = stableIds.get(parent.statementIndex); if (!exampleStatementId) return;

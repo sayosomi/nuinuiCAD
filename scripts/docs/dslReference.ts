@@ -4,7 +4,7 @@ import { fileURLToPath } from "node:url";
 import {
   DSL_CONTAINER_CATEGORIES,
   DSL_GEOMETRY_DECLARATION_CATEGORIES,
-  commonArgSpecs,
+  userFacingConstructionArgumentSpecs,
   constructionCandidatesFor,
   type DslConstructionCategory,
   type DslConstructionSpec,
@@ -169,15 +169,7 @@ const parameterFactFor = (definition: ParameterDefinition): ParameterFact => {
   };
 };
 
-const effectiveArgsFor = (spec: DslConstructionSpec): readonly DslConstructionSpec["args"][number][] => {
-  if (spec.category === "transformation") return spec.args;
-  const seen = new Set<string>();
-  return [...spec.args, ...commonArgSpecs].filter((argument) => {
-    if (seen.has(argument.arg)) return false;
-    seen.add(argument.arg);
-    return true;
-  });
-};
+const effectiveArgsFor = userFacingConstructionArgumentSpecs;
 
 const parameterForArgument = (
   argument: DslConstructionSpec["args"][number],
@@ -271,7 +263,6 @@ export const buildDslReferenceFacts = (): DslReferenceFacts => ({
 const markdownCell = (value: string | number | boolean): string => String(value).replaceAll("|", "\\|");
 
 const constructionSyntax = (fact: ConstructionFact): string => {
-  if (fact.category === "group") return "group Name { … }";
   if (fact.category === "if") return "if (condition) { … }";
   if (fact.category === "for") return "for variable in range(...) { … }";
   if (fact.category === "transformation") return `${fact.construction} target (...)`;

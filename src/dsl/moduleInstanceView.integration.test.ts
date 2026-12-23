@@ -100,16 +100,17 @@ export module Consumer(face: instance producer::Producer) {
 import "./producer.nui" as prod
 import "./producer.nui" as prodAgain
 import "./consumer.nui" as con
-group G {
+namespace G {
  instance P1 = prod::Producer(x: 10)
  instance P2 = prodAgain::Producer(x: 100)
 }
-group Result {
+namespace Result {
  instance C1 = con::Consumer(face: G::P1)
  instance C2 = con::Consumer(face: G::P2)
 }
+group ResultSet = Result::*
 layout Sheet {
- place Result(at: (0, 0))
+ place ResultSet(at: (0, 0))
 }
 svg Vector(layout: Sheet, layers: [default], margin: 0)
 print Paper(layout: Sheet, layers: [default], paper: a4, overlap: 0)`;

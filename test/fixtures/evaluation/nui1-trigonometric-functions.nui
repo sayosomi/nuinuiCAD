@@ -71,7 +71,7 @@ instance TrigInstance = TrigModule(
   value: 30,
 )
 
-group Pattern {
+namespace Pattern {
   point P2 = coordinate(
     x: 8,
     y: 2,

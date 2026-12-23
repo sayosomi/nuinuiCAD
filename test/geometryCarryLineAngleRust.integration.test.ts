@@ -225,7 +225,7 @@ describe("Issue #1381 TypeScript geometry-carry lineAngle resolution through per
       "nui 1",
       "line Axis = segment(start: (0, 0), end: (10, 0))",
       "line Missing = segment(start: (0, 0), end: (1 / 0, 0))",
-      "line Disabled = segment(start: (0, 0), end: (10, 0), enabled: false)",
+      "line Disabled = segment(start: (0, 0), end: (10, 0))",
       "line Zero = segment(start: (3, 4), end: (3, 4))",
       "const empty: number[] = []",
       "for n in empty carry missingCarry: line = Missing carry disabledCarry: line = Disabled carry zeroCarry: line = Zero {",
@@ -239,6 +239,7 @@ describe("Issue #1381 TypeScript geometry-carry lineAngle resolution through per
       "const zeroAngle: number = lineAngle(zeroCarry#start, Axis#start)"
     ].join("\n"), true);
     expectAccepted(fixture, "unavailable and undefined carried tangent source");
+    fixture.elements = fixture.elements.map(element=>element.name==="Disabled" ? {...element,enabled:false,activity:"disabled"} : element);
     expect(isRustEligibleFixture(fixture), "failure fixture Rust host eligibility").toBe(true);
     const options = optionsFor(fixture);
     const tsPayload = evaluateElementsReferencePayload(fixture.elements, options);

@@ -127,7 +127,7 @@ describe("numeric construction-input completion", () => {
       "nui 1",
       "module M() {",
       "  point Origin = coordinate(x: 0, y: 0)",
-      "  group G {",
+      "  namespace G {",
       "    point Lower = offset(from: Origin, dx: 5, dy: 0)",
       "  }",
       "  const Pick: number = G::Lower#input#dx",
@@ -152,7 +152,7 @@ describe("numeric construction-input completion", () => {
       "module M() {",
       "  line Guide = segment(start: (0, 0), end: (100, 0))",
       "  point Lower = onLine(from: Guide#end, distance: 5)",
-      "  group G {",
+      "  namespace G {",
       "    point Lower = onLine(from: Guide#end, distance: 7)",
       "  }",
       `  const Use: number = ${owner}?#input#d ?? 0`,
@@ -175,7 +175,7 @@ describe("numeric construction-input completion", () => {
       "nui 1",
       "module M() {",
       "  for i in range(min: 1, max: 2, step: 1) {",
-      "    group G {",
+      "    namespace G {",
       "      point Lower = coordinate(x: i + 5, y: 0)",
       "    }",
       "    point Use = coordinate(x: G::Lower#input#x, y: 0)",
@@ -255,7 +255,7 @@ describe("numeric construction-input completion", () => {
     const qualified = [
       "nui 1",
       "point Origin = coordinate(x: 0, y: 0)",
-      "group G {",
+      "namespace G {",
       "  point Lower = offset(from: Origin, dx: 5, dy: 0)",
       "}",
       "const Read: number = G::Lower#input#dx"
@@ -293,7 +293,7 @@ describe("numeric construction-input source navigation", () => {
     [
       [
         "point Origin = coordinate(x: 0, y: 0)",
-        "group G {",
+        "namespace G {",
         "  point Mark = offset(from: Origin, dx: 5, dy: 0)",
         "}",
         "const Read: number = G::Mark#input#dx + 1"
@@ -463,13 +463,13 @@ describe("SAY-357 construction-input references", () => {
     expect(errorCodes(invalid)).toContain("module-invalid-construction-input");
   });
 
-  it("retains stage, immutable-value, inline-coordinate, gate, and transformation semantics", () => {
+  it("retains stage, immutable-value, inline-coordinate, and transformation semantics", () => {
     const source = [
       "nui 1",
       "line A = segment(start: (0, 0), end: (10, 0))",
       "move A(from: (0, 0), to: (10, 0))",
       "const A_moved: line = A",
-      "line B = from(source: A_moved, visible: false, enabled: false)",
+      "line B = from(source: A_moved)",
       "reverse B ()",
       "line C = from(source: B#input#source)",
       "const Value: point = coordinate(x: 5, y: 5)",
@@ -798,7 +798,7 @@ describe("#1648 deleted numeric construction-input member with a remaining opera
 it("#2320 completes authored construction-input operands in their original lexical scope", () => {
   const source = `nui 1
 point Origin = coordinate(x: 0, y: 0)
-group G {
+namespace G {
   point Holder = offset(from: Origin, dx: 5, dy: 0)
 }
 const Read: number = G::Holder#input#dx

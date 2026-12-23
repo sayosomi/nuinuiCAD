@@ -4,7 +4,7 @@ import { compileDslDocument, parseDslSnapshot, queryDslReferenceSpellingEdits } 
 const text = (form: string, wrongRecord = false) => [
   "nui 1", "record Packet(tag: number)", "module M(p: Packet) {",
   "  const Pick: number = p.tag", "  export { Pick }", "}",
-  "const Value: Packet = Packet(tag:90)", "group Band {",
+  "const Value: Packet = Packet(tag:90)", "namespace Band {",
   ...(wrongRecord ? ["  record Other(tag: number)", "  const Value: Other = Other(tag:7)"]
     : ["  const Value: Packet = Packet(tag:7)"]),
   `  instance Cut = M(p: ${form}) // keep`,

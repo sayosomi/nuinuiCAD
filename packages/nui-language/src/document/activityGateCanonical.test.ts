@@ -19,7 +19,7 @@ describe("canonical activity transition", () => {
       ...current.doc.document,
       elements: current.doc.document.elements.map(element => ({ ...element, [key]: false }))
     };
-    expect(regenerateCanonicalFromModel(model, 1).sourceText).toContain(key + ": false");
+    expect(() => regenerateCanonicalFromModel(model, 1)).toThrow(key);
     expect(() => regenerateCanonicalFromModel(model, 1, true, true)).toThrow(key);
     expect(commitModelBridge(current, model).status).toBe("failed");
     expect(current.sourceText).toBe(point);
@@ -93,4 +93,29 @@ it("Extract validates generated source in the existing namespace interpretation"
     expect(next).not.toMatch(/\b(?:enabled|visible)\s*:/);
     expect(compileFreshCanonicalText(next,true,true).status).toBe("valid");
   }
+});
+
+it("inlines instance attributes as an independently resolved ordered geometry set",()=>{
+  const source=["nui 1","layer Ink","style S {","width:3px,","}","style T {","color:#112233,","}",
+    "module M() {","point P=coordinate(x:1,y:2)","}","instance I[S,T] in Ink = M()",
+    "point Other=coordinate(x:8,y:9)"].join("\n");
+  const before=compileFreshCanonicalText(source).doc;
+  expect(before.diagnostics).toEqual([]);
+  const snapshot={source:{normalizedSource:source,sourceRevision:before.spans.sourceMap.sourceRevision},compiled:before};
+  const id=before.statementMap?.statementIdByStatementIndex?.get(before.statements.findIndex(statement=>statement.name==="I"));
+  const result=planInlineModule({...snapshot,targets:[{documentKey:null,statementId:id!}],policy:{includeHiddenInstances:false,includeDisabledInstances:false}});
+  expect(result.status,result.status==="rejected"?result.message:undefined).toBe("planned");
+  if(result.status!=="planned")return;
+  const next=applyLineSplices(source,result.splices);
+  expect(next).toContain("namespace I {");
+  expect(next).toContain("group I_geometry = I::*");
+  expect(next).toContain("apply I_geometry(style: S)");
+  expect(next).toContain("apply I_geometry(style: T)");
+  expect(next).toContain("apply I_geometry(layer: Ink)");
+  const after=compileFreshCanonicalText(next);
+  expect(after.status).toBe("valid");
+  const point=after.doc.document.elements.find(e=>e.name==="P")!;
+  expect(point.effectiveApplyLayer?.layerName).toBe("Ink");
+  expect(point.orderedStyleContributions).toHaveLength(2);
+  expect(after.doc.document.elements.find(e=>e.name==="Other")?.effectiveApplyLayer).toBeUndefined();
 });

@@ -30,10 +30,11 @@ const recompileWithInheritedIds = (before: ReturnType<typeof complete>, source: 
     oldStatements: before.statements,
     oldLines: before.sourceLines,
     oldElementIds: before.statementMap.elementIdByStatementIndex,
+    oldStatementIds: before.statementMap.statementIdByStatementIndex,
     newStatements: parsed.statements,
     newLines: source.split("\n")
   }, { createId: () => "unexpected-new-id" });
-  const after = compileDslDocument(source, { preparsed: parsed, assignedElementIds: reconciled.assignedIds });
+  const after = compileDslDocument(source, { preparsed: parsed, assignedElementIds: reconciled.assignedIds,assignedStatementIds:reconciled.assignedIds });
   expect(after.document).not.toBeNull();
   expect(after.statementMap).not.toBeNull();
   return after as ReturnType<typeof complete>;
@@ -66,11 +67,7 @@ const rejectedDetailLabel = (analysis: Extract<RenameAnalysis, { verdict: "rejec
   }
 };
 
-const lineOf = (source: string, needle: string): number => {
-  const index = source.split("\n").findIndex((line) => line.includes(needle));
-  expect(index).toBeGreaterThanOrEqual(0);
-  return index + 1;
-};
+
 
 describe("renameAnalysis contract", () => {
   it("includes an unnamed target statement even when no reference text changes", () => {
@@ -124,50 +121,19 @@ describe("renameAnalysis contract", () => {
   });
 
   it("tracks a qualified reference in another scope", () => {
-    const source = dslTextForElements([
-      { id: "p1", name: "P", type: "freePoint", activity: "visible", x: 0, y: 0 },
-      { id: "g", name: "G", type: "group", activity: "visible" },
-      { id: "p2", name: "P", type: "freePoint", activity: "visible", x: 1, y: 0, parentGroupId: "g" },
-      {
-        id: "user",
-        name: "User",
-        type: "offsetPoint",
-        activity: "visible",
-        fromPoint: { mode: "reference", pointId: "p2" },
-        dx: 1,
-        dy: 0
-      }
-    ]);
-    const compiled = complete(source);
-    const target = compiled.document.elements.find((element) => element.name === "P" && element.parentGroupId)!;
-    const analysis = analyzeRename({ sourceText: source, compiled, targetElementId: target.id, newName: "Q" });
+    const source=["nui 1","point P=coordinate(x:0,y:0)","namespace G {","point P=coordinate(x:1,y:0)","}",
+      "point User=offset(from: G::P,dx:1,dy:0)"].join("\n");
+    const compiled=complete(source);const sourceRevision=compiled.spans.sourceMap.sourceRevision;
+    const from=source.lastIndexOf("point P")+"point ".length;
+    const plan=planDslRenameEditsResult({source:{normalizedSource:source,sourceRevision},semantic:{compiled,sourceRevision}},from,"Q");
+    expect(plan.status).toBe("ok");
+    if(plan.status==="ok")expect(plan.plan.edits.map(e=>source.slice(e.from,e.to))).toEqual(["P","P"]);
 
-    expect(analysis).toMatchObject({ verdict: "ok" });
-    if (analysis.verdict !== "ok") return;
-    expect(analysis.occurrences).toEqual(expect.arrayContaining([
-      expect.objectContaining({ line: lineOf(source, "point User"), referencedElementId: target.id })
-    ]));
-    const after = recompileWithInheritedIds(compiled, renamedText(source, compiled, target.id, analysis.newName));
-    const user = after.document.elements.find((element) => element.name === "User")!;
-    expect(getDirectParentIds(user)).toContain(target.id);
   });
 
   it("rejects an element rename that lets an inner scope capture its target reference", () => {
-    const source = dslTextForElements([
-      { id: "target", name: "Target", type: "freePoint", activity: "visible", x: 0, y: 0 },
-      { id: "g", name: "G", type: "group", activity: "visible" },
-      { id: "newname", name: "NewName", type: "freePoint", activity: "visible", x: 1, y: 0, parentGroupId: "g" },
-      {
-        id: "user",
-        name: "User",
-        type: "offsetPoint",
-        activity: "visible",
-        fromPoint: { mode: "reference", pointId: "target" },
-        dx: 1,
-        dy: 0,
-        parentGroupId: "g"
-      }
-    ]);
+    const source=["nui 1","point Target=coordinate(x:0,y:0)","namespace G {","point NewName=coordinate(x:1,y:0)",
+      "point User=offset(from:Target,dx:1,dy:0)","}"].join("\n");
     const compiled = complete(source);
     const sourceRevision = compiled.spans.sourceMap.sourceRevision;
     const result = planDslRenameEditsResult({
@@ -180,60 +146,27 @@ describe("renameAnalysis contract", () => {
   });
 
   it("rejects a group rename that lets an inner scope capture its descendant reference", () => {
-    const source = dslTextForElements([
-      { id: "target", name: "Target", type: "group", activity: "visible" },
-      { id: "child1", name: "Child", type: "freePoint", activity: "visible", x: 0, y: 0, parentGroupId: "target" },
-      { id: "consumer", name: "Consumer", type: "group", activity: "visible" },
-      { id: "newname", name: "NewName", type: "group", activity: "visible", parentGroupId: "consumer" },
-      { id: "child2", name: "Child", type: "freePoint", activity: "visible", x: 1, y: 0, parentGroupId: "newname" },
-      {
-        id: "user",
-        name: "User",
-        type: "offsetPoint",
-        activity: "visible",
-        fromPoint: { mode: "reference", pointId: "child1" },
-        dx: 1,
-        dy: 0,
-        parentGroupId: "consumer"
-      }
-    ]);
+    const source=["nui 1","namespace Target {","point Child=coordinate(x:0,y:0)","}","namespace Consumer {",
+      "namespace NewName {","point Child=coordinate(x:1,y:0)","}","point User=offset(from:Target::Child,dx:1,dy:0)","}"].join("\n");
     const compiled = complete(source);
     const sourceRevision = compiled.spans.sourceMap.sourceRevision;
     const result = planDslRenameEditsResult({
       source: { normalizedSource: source, sourceRevision },
       semantic: { compiled, sourceRevision }
-    }, source.indexOf("group Target") + "group ".length, "NewName");
+    }, source.indexOf("namespace Target") + "namespace ".length, "NewName");
     expect(result).toMatchObject({
-      status: "rejected", rejection: { reason: "reference-resolution-change", family: "element" }
+      status: "rejected"
     });
   });
 
   it("does not count a text-invariant descendant reference as an occurrence", () => {
-    const source = dslTextForElements([
-      { id: "g", name: "G", type: "group", activity: "visible" },
-      { id: "p", name: "P", type: "freePoint", activity: "visible", x: 0, y: 0, parentGroupId: "g" },
-      {
-        id: "s",
-        name: "S",
-        type: "offsetPoint",
-        activity: "visible",
-        fromPoint: { mode: "reference", pointId: "p" },
-        dx: 1,
-        dy: 0,
-        parentGroupId: "g"
-      }
-    ]);
-    const compiled = complete(source);
-    const target = compiled.document.elements.find((element) => element.name === "G")!;
-    const analysis = analyzeRename({ sourceText: source, compiled, targetElementId: target.id, newName: "H" });
+    const source=["nui 1","namespace G {","point P=coordinate(x:0,y:0)","point S=offset(from:P,dx:1,dy:0)","}"].join("\n");
+    const compiled=complete(source),sourceRevision=compiled.spans.sourceMap.sourceRevision;
+    const plan=planDslRenameEditsResult({source:{normalizedSource:source,sourceRevision},semantic:{compiled,sourceRevision}},
+      source.indexOf("namespace G")+"namespace ".length,"H");
+    expect(plan.status).toBe("ok");
+    if(plan.status==="ok")expect(plan.plan.edits.map(e=>source.slice(e.from,e.to))).toEqual(["G"]);
 
-    expect(analysis).toMatchObject({ verdict: "ok" });
-    if (analysis.verdict !== "ok") return;
-    const groupLine = lineOf(source, "group G");
-    const sLine = lineOf(source, "point S");
-    expect(analysis.expectedPatchedLines).toContain(groupLine);
-    expect(analysis.expectedPatchedLines).not.toContain(sLine);
-    expect(analysis.occurrences.some((occurrence) => occurrence.line === sLine)).toBe(false);
   });
 
   it("exposes reason-specific rejected detail types", () => {

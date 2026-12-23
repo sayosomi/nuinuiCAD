@@ -85,32 +85,30 @@ describe("lexical Layer reference completion (#1581)", () => {
     ]);
   });
 
-  it("classifies complete and incomplete Group layer headers with lexical candidates", () => {
-    const setup = "nui 1\nlayer outline\nlayer seam\ngroup Outer {\n  layer local\n";
-    for (const site of ["group Inner in | {", "group Inner [Ink] in | (visible: true) {"]) {
+  it("completes Layer and Style on explicit apply, not retired Group blocks", () => {
+    const setup = "nui 1\nlayer outline\nlayer seam\nnamespace Outer {\n  layer local\n  style Ink {\n width: 1px,\n }\n  point P = coordinate(x:0,y:0)\n  group Inner = [P]\n";
+    for (const site of ["apply Inner(layer: |)", "apply Inner(layer: |, style: Ink)"]) {
       const { source, result } = query(setup + site + "\n}");
-      const cursor = (setup + site + "\n}").indexOf("|");
       expect(result?.category).toBe("layerReference");
       expect(result?.candidates.map(candidate => candidate.label)).toEqual(["default", "local", "outline", "seam"]);
-      expect(result?.replacementRange).toEqual({ from: cursor, to: cursor });
       const seam = result!.candidates.find(candidate => candidate.label === "seam")!;
       const range = result!.replacementRange;
-      const completed = source.slice(0, range.from) + dslCompletionInsertionTextFor(seam, result!.category, range, source) + source.slice(range.to);
+      const completed = source.slice(0, range.from) + seam.sourceText + source.slice(range.to);
       expect(completed).toContain(site.replace("|", "seam"));
+      expect(compile(completed).diagnostics.filter(d => d.severity === "error")).toEqual([]);
     }
-
-    const { source, result } = query("nui 1\nlayer seam\ngroup G in se|am {");
-    expect(result?.category).toBe("layerReference");
-    expect(result?.candidates.map(candidate => candidate.label)).toEqual(["seam"]);
-    expect(source.slice(result!.replacementRange.from, result!.replacementRange.to)).toBe("seam");
+    const style = query(setup + "apply Inner(style: I|nk)\n}");
+    expect(style.result?.category).toBe("modifierReference");
+    expect(style.result?.candidates.map(c => c.label)).toEqual(["Ink"]);
+    expect(query("nui 1\nlayer seam\ngroup G in se|am {").result?.category).not.toBe("layerReference");
   });
 
   it("classifies instance Layer references and resumes Module callee and argument completion", () => {
-    const reference = query(layers + "module Pattern() {\n}\ninstance Use(enabled: true) in | = Pattern()");
+    const reference = query(layers + "module Pattern() {\n}\ninstance Use in | = Pattern()");
     expect(reference.result?.category).toBe("layerReference");
     expect(reference.result?.candidates.map(candidate => candidate.label)).toEqual(["default", "outline", "seam", "guide"]);
 
-    const callee = query(layers + "module Pattern() {\n}\ninstance Use(enabled: true) in seam = Pat|");
+    const callee = query(layers + "module Pattern() {\n}\ninstance Use in seam = Pat|");
     expect(callee.result?.category).toBe("moduleCallee");
     expect(callee.result?.candidates.map(candidate => candidate.label)).toContain("Pattern");
 
@@ -118,16 +116,12 @@ describe("lexical Layer reference completion (#1581)", () => {
     expect(argument.result?.category).toBe("moduleArgumentValue");
   });
 
-  it("keeps malformed Group references and uncertain lexical scopes fail-closed", () => {
-    for (const site of ["group G in I::| {", 'group G in "se|am" {']) {
-      const { result } = query("nui 1\nlayer seam\n" + site);
-      expect(result?.category).toBe("layerReference");
-      expect(result?.candidates).toEqual([]);
+  it("keeps malformed apply Layer references and uncertain lexical scopes fail-closed", () => {
+    for (const site of ["apply G(layer: I::|)", 'apply G(layer: "se|am")']) {
+      expect(query("nui 1\nlayer seam\n" + site).result?.candidates ?? []).toEqual([]);
     }
-    expect(names("nui 1\nlayer outside\nmodule M() {\n group G in | {"))
-      .toEqual(["default"]);
-    expect(names("nui 1\nlayer outside\nmodule M() {\n group G in | {\n}\n}"))
-      .toEqual(["default"]);
+    expect(names("nui 1\nlayer outside\nmodule M() {\n apply G(layer: |)")).toEqual(["default"]);
+    expect(names("nui 1\nlayer outside\nmodule M() {\n apply G(layer: |)\n}")).toEqual(["default"]);
   });
 
   it.each([
@@ -159,7 +153,7 @@ describe("lexical Layer reference completion (#1581)", () => {
     "print P(layout: Layout, layers: [outline, |], paper: a4, overlap: 10)",
     "svg S(\n layout: Layout,\n layers: [|],\n margin: 0,\n)"
   ])("produces a compilable resolved reference at each complete site: %s", site => {
-    const setup = layers + "style Ink {\n width: 1px,\n}\nline Base = segment(start: (0, 0), end: (20, 0))\ngroup Shape {\n line Placed = segment(start: (0, 0), end: (10, 0))\n}\nlayout Layout {\n place Shape(at: (0, 0))\n}\n";
+    const setup = layers + "style Ink {\n width: 1px,\n}\nline Base = segment(start: (0, 0), end: (20, 0))\nnamespace Shape {\n line Placed = segment(start: (0, 0), end: (10, 0))\n}\ngroup Shapes = Shape::*\nlayout Layout {\n place Shapes(at: (0, 0))\n}\n";
     const { source, result } = query(setup + site);
     const candidate = result!.candidates.find(c => c.label === "seam")!;
     const range = result!.replacementRange;
@@ -184,18 +178,18 @@ describe("lexical Layer reference completion (#1581)", () => {
 
   it("uses nearest Layer identities and forward declarations without cross-namespace shadowing", () => {
     const root = "nui 1\nlayer root\nlayer same\nlayer blocked\n";
-    const grouped = root + "group G {\n const blocked: number = 1\n layer same\n group Inner {\n" + line + "\n layer future\n }\n layer local\n}\nmodule Hidden() {\n layer private\n}";
+    const grouped = root + "namespace G {\n const blocked: number = 1\n layer same\n namespace Inner {\n" + line + "\n layer future\n }\n layer local\n}\nmodule Hidden() {\n layer private\n}";
     const { compiled, result } = query(grouped);
     expect(result?.candidates.map(c => c.label)).toEqual(["default", "future", "same", "local", "root", "blocked"]);
     expect(result?.candidates.find(c => c.label === "same")?.identity).toBe(
       compiled.sourceLexicalNamespace!.layerDeclarations.filter(d => d.name === "same")[1]!.statementId);
-    expect(names(root + line + "\ngroup G {\n layer local\n}\nmodule M() {\n layer private\n}"))
+    expect(names(root + line + "\nnamespace G {\n layer local\n}\nmodule M() {\n layer private\n}"))
       .toEqual(["default", "root", "same", "blocked"]);
   });
 
   it("closes outer scopes at each Module boundary, including unfinished declarations", () => {
     for (const site of [line, "line L in |"]) {
-      expect(names("nui 1\nlayer outer\nmodule M() {\n layer local\n group G {\n" + site + "\n }\n}"))
+      expect(names("nui 1\nlayer outer\nmodule M() {\n layer local\n namespace G {\n" + site + "\n }\n}"))
         .toEqual(["default", "local"]);
       expect(names("nui 1\nlayer outer\nmodule M() {\n layer local\n module N() {\n" + site + "\n layer nested\n }\n}"))
         .toEqual(["default", "nested"]);
@@ -205,7 +199,7 @@ describe("lexical Layer reference completion (#1581)", () => {
   it("excludes ambiguous, invalid-scope and non-Layer declarations", () => {
     expect(names("nui 1\nlayer duplicate\nlayer duplicate\nconst scalar: number = 1\npoint P = coordinate(x: 0, y: 0)\nstyle Ink {\n}\nmodule M() {\n}\n" + line))
       .toEqual(["default"]);
-    expect(names("nui 1\nlayer hidden\ngroup G {\n layer hidden\n const hidden: number = 1\n" + line + "\n}"))
+    expect(names("nui 1\nlayer hidden\nnamespace G {\n layer hidden\n const hidden: number = 1\n" + line + "\n}"))
       .toEqual(["default", "hidden"]);
     expect(names("nui 1\nif (true) {\n layer invalid\n" + line + "\n}"))
       .toEqual(["default"]);
@@ -213,7 +207,7 @@ describe("lexical Layer reference completion (#1581)", () => {
   });
 
   it("does not publish names from an uncertain scope while delimiters are edited", () => {
-    for (const header of ["module M()", "group G", "}"]) {
+    for (const header of ["module M()", "namespace G", "}"]) {
       expect(names("nui 1\nlayer outside\n" + header + "\n" + line)).toEqual(["default"]);
     }
     const session = createNuiLanguageSession("nui 1\nlayer outside\n" + line.replace("|", ""));
@@ -313,10 +307,10 @@ describe("#2257 role-specific Layer completion", () => {
   const prefix = [
     "nui 1", "layer Elsewhere", "module Piece() {", "  layer Seam",
     "  line Seam = segment(start: (0, 0), end: (10, 0))", "  layer Hidden",
-    "  group Inner {", "    layer Mark", "  }",
+    "  namespace Inner {", "    layer Mark", "  }",
     "  export { layer publicSeam: layer Seam, publicLine: Seam }", "}",
-    "group Placed {", "  instance A = Piece()", "}",
-    "layout L {", "  place Placed(at: (0, 0))", "}"
+    "namespace Placed {", "  instance A = Piece()", "}",
+    "group PlacedShapes = Placed::*", "layout L {", "  place PlacedShapes(at: (0, 0))", "}"
   ].join("\n");
 
   it("offers only the current receiver's public Layer at the output member", () => {
@@ -336,17 +330,12 @@ describe("#2257 role-specific Layer completion", () => {
     expect(ordinary.result?.candidates.map(row => row.label)).not.toContain("publicSeam");
   });
 
-  it("completes the same public slot in a visibility setter, not an ordinary export", () => {
-    const full = query(prefix + "\nlayer Placed::A.pub|licSeam(visible: true)");
-    expect(full.result?.category).toBe("publicLayerMember");
-    expect(full.result?.candidates.map(row => row.label)).toEqual(["publicSeam"]);
-    expect(full.source.slice(full.result!.replacementRange.from, full.result!.replacementRange.to)).toBe("publicSeam");
-    const editing = query(prefix + "\nlayer Placed::A.|(visible: true)");
-    expect(editing.compiled.document).toBeNull();
-    expect(editing.compiled.diagnostics.map(item => item.code)).toContain("layer-visibility-public-target-incomplete");
-    expect(editing.result?.candidates.map(row => row.label)).toEqual(["publicSeam"]);
-    expect(query(prefix + "\nlayer Placed::Missing.|(visible: true)").result?.candidates).toEqual([]);
-    expect(query(prefix + "\nlayer Placed::A.Child.|(visible: true)").result?.category).not.toBe("publicLayerMember");
+  it("does not complete the retired public Layer visibility setter", () => {
+    for (const site of ["layer Placed::A.pub|licSeam(visible: true)", "layer Placed::A.|(visible: true)"]) {
+      const result = query(prefix + "\n" + site);
+      expect(result.compiled.diagnostics.some(d => d.severity === "error")).toBe(true);
+      expect(result.result?.category).not.toBe("publicLayerMember");
+    }
   });
 
   it("refuses ambiguous typed Layer terminals in the exact Module or qualified Group", () => {
@@ -354,7 +343,7 @@ describe("#2257 role-specific Layer completion", () => {
     expect(query(moduleSite.replace("  layer Seam", "  layer Seam\n  layer Seam")).result?.candidates).toEqual([]);
     const groupSite = prefix.replace("layer Seam, publicLine:", "layer Inner::M|ark, publicLine:");
     expect(query(groupSite.replace("    layer Mark", "    layer Mark\n    layer Mark")).result?.candidates).toEqual([]);
-    const differentScope = groupSite.replace("  group Inner {", "  layer Mark\n  group Inner {");
+    const differentScope = groupSite.replace("  namespace Inner {", "  layer Mark\n  namespace Inner {");
     expect(query(differentScope).result?.candidates.map(candidate => candidate.label)).toEqual(["Mark"]);
   });
 
@@ -385,8 +374,8 @@ it.each([false, true])("#2257 completes the same public spelling independently (
   const table = layerFirst ? "layer Common: layer Inside, Common: Inside" : "Common: Inside, layer Common: layer Inside";
   const source = [
     "nui 1", "module Piece() {", "  layer Inside", "  point Inside = coordinate(x: 7, y: 8)",
-    "  export { " + table + " }", "}", "group Placed {", "  instance A = Piece()", "}",
-    "layout L {", "  place Placed(at: (0, 0))", "}",
+    "  export { " + table + " }", "}", "namespace Placed {", "  instance A = Piece()", "}",
+    "group PlacedShapes = Placed::*", "layout L {", "  place PlacedShapes(at: (0, 0))", "}",
     "line Use = segment(start: (0, 0), end: Placed::A.Common)",
     "svg S(layout: L, layers: [Placed::A.Common], margin: 0)"
   ].join("\n");
@@ -413,37 +402,17 @@ it.each([false, true])("#2257 completes the same public spelling independently (
   })]);
 });
 
-it("#2310 offers only Boolean literals and the canonical visible binding in all Layer visibility forms", () => {
+it("retires source Layer visibility completion without retiring ordinary Boolean values", () => {
   const root = "nui 1\nconst Show: boolean = false\nconst Size: number = 20\n";
   for (const setting of ["layer Guide", "layer default", "layer A.Guide"]) {
     const lead = setting === "layer A.Guide" ? root + [
       "module M() {", "  layer Inside", "  export { layer Guide: layer Inside }", "}", "instance A = M()", ""
     ].join("\n") : root;
-    const marked = lead + setting + "(visible: |)";
-    const { result } = query(marked);
-    expect(result?.replacementRange).toEqual({ from: marked.indexOf("|"), to: marked.indexOf("|") });
-    expect(result?.candidates.map(c => c.label).sort()).toEqual(["Show", "false", "true"]);
+    for (const operand of ["|", "Sh|ow", "true|"]) {
+      const { compiled, result } = query(lead + setting + "(visible: " + operand + ")");
+      expect(compiled.diagnostics.some(d => d.severity === "error")).toBe(true);
+      expect(result?.category).not.toBe("layerVisibilityOperand");
+    }
   }
-  const shadowed = root + "group G {\n  const Show: number = 0\n  const Local: boolean = true\n  layer Inner(visible: |)\n}";
-  expect(names(shadowed)?.sort()).toEqual(["Local", "false", "true"]);
-  const partial = root + "layer Guide(visible: Sh|ow)";
-  expect(query(partial).result?.replacementRange).toEqual({ from: partial.lastIndexOf("Sh"), to: partial.indexOf("|") + 2 });
-  expect(names(partial)).toEqual(["Show"]);
-  expect(query(root + "layer Guide(visible: !|Show)").result?.category).not.toBe("layerVisibilityOperand");
-});
-
-it("#2310 offers Module Boolean parameters and body bindings without a root capture", () => {
-  const source = [
-    "nui 1", "const Global: boolean = true", "module M(gate: boolean, maybe: boolean?, size: number) {",
-    "  const Local: boolean = false", "  layer Ink(visible: |)", "}"
-  ].join("\n");
-  const { result, source: blank } = query(source);
-  expect(result?.candidates.map(candidate => candidate.label).sort()).toEqual(["Local", "false", "gate", "true"]);
-  for (const candidate of result!.candidates) {
-    const range = result!.replacementRange;
-    const edited = blank.slice(0, range.from) + candidate.label + blank.slice(range.to);
-    expect(compile(edited).diagnostics).toEqual([]);
-  }
-  expect(compile(source.replace("|", "maybe")).diagnostics.map(diagnostic => diagnostic.code))
-    .toContain("layer-visibility-value-not-boolean");
+  expect(names(root + "const visible: boolean = Sh|ow")).toContain("Show");
 });

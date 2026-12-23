@@ -29,6 +29,8 @@ export type NameIndex = {
   idsByName: Map<string, ElementId[]>;
   nameContext: ElementNameContext;
   sourceLexicalResolution?: {
+    /** Exact authored use site for operations that are not drawable declarations. */
+    useStatementIndex?: number;
     sourceNamespace: SourceLexicalNamespaceIndex;
     elementIdByStatementIndex: ReadonlyMap<number, ElementId>;
     statementIndexByElementId: ReadonlyMap<ElementId, number>;
@@ -218,7 +220,16 @@ export const resolveId = (
   // The preliminary compiler pass does not own source-aware collection
   // lowering. Preserve any typed collection-index expression for the
   // semantic Module/runtime pass, which records its resolved target sidecar.
-  if (parseScalarExpression(token, { start: 0, end: token.length }).ast?.kind === "collectionIndex") {
+  const indexed=parseScalarExpression(token,{start:0,end:token.length}).ast;
+  if(indexed?.kind==="collectionIndex"){
+    const lexical=index.sourceLexicalResolution;
+    const useIndex=lexical?.useStatementIndex??(currentElement&&lexical?.statementIndexByElementId.get(currentElement.id));
+    const path=readDslReferencePath(indexed.name);
+    if(lexical&&useIndex!==undefined&&path.kind==="valid"&&path.end===indexed.name.length){
+      const lookup=resolveSourceLexicalPath(lexical.sourceNamespace,useIndex,path.path,{authoredRolePath:true});
+      if(lookup.kind==="resolved"&&(lookup.declaration.kind==="namespace"||lookup.declaration.kind==="geometrySet"))
+        diagnostics.push(invalidReferenceDiagnostic(line,token,`参照先「${lookup.declaration.name}」は添字付きgeometry参照の対象ではありません。`,sourceSpan,indexed.nameSpan));
+    }
     return token.trim();
   }
   const existing = bareOperatorId(token);
@@ -246,7 +257,7 @@ export const resolveId = (
   }
   const sourceResolution = index.sourceLexicalResolution && currentElement
     ? (() => {
-        const statementIndex = index.sourceLexicalResolution!.statementIndexByElementId.get(currentElement.id);
+        const statementIndex = index.sourceLexicalResolution!.useStatementIndex ?? index.sourceLexicalResolution!.statementIndexByElementId.get(currentElement.id);
         return statementIndex === undefined
           ? null
           : resolveSourceLexicalPath(index.sourceLexicalResolution!.sourceNamespace, statementIndex, path);
@@ -423,7 +434,7 @@ export const resolveAnchor = (
   if (!reference) return referenceAnchor(value.trim());
   const sourceResolution = index.sourceLexicalResolution && currentElement
     ? (() => {
-        const statementIndex = index.sourceLexicalResolution!.statementIndexByElementId.get(currentElement.id);
+        const statementIndex = index.sourceLexicalResolution!.useStatementIndex ?? index.sourceLexicalResolution!.statementIndexByElementId.get(currentElement.id);
         return statementIndex === undefined
           ? null
           : resolveSourceLexicalPath(

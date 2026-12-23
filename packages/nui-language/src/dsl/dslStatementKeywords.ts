@@ -32,6 +32,8 @@ export const dslStatementKeywords = {
   text: "text",
   image: "image",
   group: "group",
+  namespace: "namespace",
+  apply: "apply",
   example: "example",
   module: "module",
   record: "record",

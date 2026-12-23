@@ -23,13 +23,13 @@ const parseAllowingDiagnostics = (source: string): readonly DslStatement[] => pa
 
 describe("buildLexicalScopeIndex", () => {
   it("builds a parent/child chain for nested groups", () => {
-    const statements = parse(["group Outer {", "  group Inner {", "    const x: number = 1", "  }", "}"].join("\n"));
+    const statements = parse(["namespace Outer {", "  namespace Inner {", "    const x: number = 1", "  }", "}"].join("\n"));
     const index = buildLexicalScopeIndex(statements, byName);
 
-    const outerId = "group:Outer";
-    const innerId = "group:Inner";
-    expect(index.scopes.get(outerId)).toMatchObject({ kind: "group", parentId: index.rootScopeId });
-    expect(index.scopes.get(innerId)).toMatchObject({ kind: "group", parentId: outerId });
+    const outerId = "namespace:Outer";
+    const innerId = "namespace:Inner";
+    expect(index.scopes.get(outerId)).toMatchObject({ kind: "namespace", parentId: index.rootScopeId });
+    expect(index.scopes.get(innerId)).toMatchObject({ kind: "namespace", parentId: outerId });
     expect(index.scopes.get(outerId)?.childIds).toEqual([innerId]);
     expect(scopeChain(index, innerId)).toEqual([innerId, outerId, index.rootScopeId]);
 
@@ -82,17 +82,17 @@ describe("buildLexicalScopeIndex", () => {
   });
 
   it("gives an empty block a sentinel entry and a real exit", () => {
-    const statements = parse(["group A {", "}"].join("\n"));
+    const statements = parse(["namespace A {", "}"].join("\n"));
     const index = buildLexicalScopeIndex(statements, byName);
-    const scope = index.scopes.get("group:A");
+    const scope = index.scopes.get("namespace:A");
     expect(scope?.entryStatementIndex).toBe(1); // the blockEnd is the only member
     expect(scope?.exitStatementIndex).toBe(1);
   });
 
   it("stays deterministic through an unclosed block", () => {
-    const statements = parseAllowingDiagnostics("group A {");
+    const statements = parseAllowingDiagnostics("namespace A {");
     const index = buildLexicalScopeIndex(statements, byName);
-    const scope = index.scopes.get("group:A");
+    const scope = index.scopes.get("namespace:A");
     expect(scope).toBeDefined();
     expect(scope?.exitStatementIndex).toBe(statements.length);
   });
@@ -105,9 +105,9 @@ describe("buildLexicalScopeIndex", () => {
   });
 
   it("stays deterministic and does not corrupt an unrelated scope when else is misused outside if/then", () => {
-    const statements = parseAllowingDiagnostics(["group A {", "} else {", "}"].join("\n"));
+    const statements = parseAllowingDiagnostics(["namespace A {", "} else {", "}"].join("\n"));
     const index = buildLexicalScopeIndex(statements, byName);
-    const scope = index.scopes.get("group:A");
+    const scope = index.scopes.get("namespace:A");
     expect(scope).toBeDefined();
     // The invalid `} else {` cannot become group A's closer - only the real
     // trailing `}` does, exactly matching the parser's own recovery.
@@ -121,14 +121,14 @@ describe("buildLexicalScopeIndex", () => {
   });
 
   it("never derives a scope id from statementIndex - only from the injected resolver", () => {
-    const withoutPadding = parse(["group Outer {", "  const x: number = 1", "}"].join("\n"));
+    const withoutPadding = parse(["namespace Outer {", "  const x: number = 1", "}"].join("\n"));
     const withPadding = parse(
-      ["const Unrelated: number = 99", "group Outer {", "  const x: number = 1", "}"].join("\n")
+      ["const Unrelated: number = 99", "namespace Outer {", "  const x: number = 1", "}"].join("\n")
     );
     const indexA = buildLexicalScopeIndex(withoutPadding, byName);
     const indexB = buildLexicalScopeIndex(withPadding, byName);
-    const scopeA = indexA.scopes.get("group:Outer");
-    const scopeB = indexB.scopes.get("group:Outer");
+    const scopeA = indexA.scopes.get("namespace:Outer");
+    const scopeB = indexB.scopes.get("namespace:Outer");
     expect(scopeA).toBeDefined();
     expect(scopeB).toBeDefined();
     // "Outer" shifted from statementIndex 0 to 1 once the unrelated leading
@@ -138,12 +138,12 @@ describe("buildLexicalScopeIndex", () => {
     expect(scopeB?.openingStatementIndex).toBe(1);
   });
 
-  it("uses a module scope for direct bodies and inherits CAD group scope metadata", () => {
+  it("uses a module scope for direct bodies and has no drawable group scope metadata", () => {
     const statements = parse(
       [
-        "group Outer {",
+        "namespace Outer {",
         "  module M() {",
-        "    group Inner {",
+        "    namespace Inner {",
         "      const x: number = 1",
         "    }",
         "  }",
@@ -152,11 +152,11 @@ describe("buildLexicalScopeIndex", () => {
     );
     const index = buildLexicalScopeIndex(statements, byName);
 
-    expect(index.scopeOfStatement.get(1)).toBe("group:Outer");
-    expect(index.scopes.get("module:M")).toMatchObject({ kind: "module", parentId: "group:Outer" });
-    expect(index.scopes.get("group:Inner")).toMatchObject({ kind: "group", parentId: "module:M" });
-    expect(index.allDeclarations[0]).toMatchObject({ scopeId: "group:Inner", name: "x" });
-    expect(index.scopeMetadataById.get("module:M")?.effectiveGroupScopeId).toBe("group:Outer");
+    expect(index.scopeOfStatement.get(1)).toBe("namespace:Outer");
+    expect(index.scopes.get("module:M")).toMatchObject({ kind: "module", parentId: "namespace:Outer" });
+    expect(index.scopes.get("namespace:Inner")).toMatchObject({ kind: "namespace", parentId: "module:M" });
+    expect(index.allDeclarations[0]).toMatchObject({ scopeId: "namespace:Inner", name: "x" });
+    expect(index.scopeMetadataById.get("module:M")?.effectiveGroupScopeId).toBeNull();
   });
 
   it("keeps scalar, record, and geometry-array declarations in canonical order with their value types", () => {
@@ -212,7 +212,7 @@ describe("buildLexicalScopeIndex", () => {
   it("maps every statement to a scope across 1000 statements", () => {
     const lines: string[] = [];
     for (let i = 0; i < 250; i += 1) {
-      lines.push(`group G${i} {`);
+      lines.push(`namespace G${i} {`);
       lines.push(`  const V${i}: number = ${i}`);
       lines.push(`}`);
       lines.push(`const Top${i}: number = ${i}`);
@@ -222,7 +222,7 @@ describe("buildLexicalScopeIndex", () => {
     const index = buildLexicalScopeIndex(statements, byName);
     expect(index.scopeOfStatement.size).toBe(1000);
     for (let i = 0; i < 250; i += 1) {
-      expect(index.scopes.has(`group:G${i}`)).toBe(true);
+      expect(index.scopes.has(`namespace:G${i}`)).toBe(true);
     }
     expect(index.allDeclarations).toHaveLength(500);
   });

@@ -2,7 +2,7 @@ import { expect, it } from "vitest";
 import { compileDslDocument, parseDslSnapshot, queryDslReferenceSpellingEdits } from "@nuinuicad/nui-language";
 
 const group = [
-  "group Makers {",
+  "namespace Makers {",
   "  module Piece(length: number) {",
   "    point P = coordinate(x:length,y:0)",
   "    export { P }",

@@ -1,26 +1,28 @@
 import { describe, expect, it } from "vitest";
-import { compileDslDocument, planSourceOutputSection, queryDslDefinition, queryDslReferenceSpellingEdits, queryDslRenameTarget, serializeDocumentToDsl } from "@nuinuicad/nui-language";
+import { compileDslDocument, planSourceOutputSection, queryDslFormatting, queryDslDefinition, queryDslReferenceSpellingEdits, queryDslRenameTarget, serializeDocumentToDsl } from "@nuinuicad/nui-language";
 import { parseDsl } from "@nuinuicad/nui-language";
 import { compileFormalOutputFor, compileFreshCanonicalText, isLastGoodDslDocument } from "@nuinuicad/nui-language/document";
 import { evaluateElementsReference } from "../geometry/evaluationEngine";
 import { buildEvaluationOptions } from "../geometry/productionEvaluationContext";
 import { buildOutputPlan } from "../output/outputCore";
+import { projectCanvasLayerPresentation } from "../model/canvasLayerPresentation";
 import { projectEffectiveDrawableLayers } from "../model/effectiveDrawableLayer";
 
 const validSource = [
   "nui 1",
   "layer 完成",
   "layer 标记",
-  "group 前身頃 {",
+  "namespace 前身頃 {",
   "  point 基準点 = coordinate(x: 0, y: 0)",
   "  point 袖点 = coordinate(x: 20, y: 30)",
   "}",
-  "group 後身頃 {",
+  "namespace 後身頃 {",
   "  point 基準点 = coordinate(x: 5, y: 5)",
   "}",
+  "group 前身頃集合=前身頃::*", "group 後身頃集合=後身頃::*",
   "layout 型紙 {",
-  "  place 前身頃(origin: 前身頃::基準点, at: (0, 0), scale: 2, angle: 360, mirror: true)",
-  "  place 後身頃(at: (10, 20))",
+  "  place 前身頃集合(origin: 前身頃::基準点, at: (0, 0), scale: 2, angle: 360, mirror: true)",
+  "  place 後身頃集合(at: (10, 20))",
   "}",
   "layout 空レイアウト {",
   "}",
@@ -43,10 +45,7 @@ describe("SAY-63 output layers DSL v1", () => {
     expect(errors(validSource)).toEqual([]);
     expect(compiled.document?.layouts).toHaveLength(2);
     expect(compiled.document?.layouts[0].placements).toHaveLength(2);
-    expect(compiled.document?.layouts[0].placements.map((placement) => placement.groupId)).toEqual([
-      compiled.document?.elements.find((element) => element.name === "前身頃" && element.type === "group")?.id,
-      compiled.document?.elements.find((element) => element.name === "後身頃" && element.type === "group")?.id,
-    ]);
+    expect(compiled.document?.layouts[0].placements.map(placement=>placement.geometrySetTarget?.reference)).toEqual(["前身頃集合","後身頃集合"]);
     expect(compiled.document?.layouts[0].placements[0]).toMatchObject({
       origin: { kind: "point" },
       at: { x: 0, y: 0 },
@@ -82,15 +81,15 @@ describe("SAY-63 output layers DSL v1", () => {
       const source = [
         "nui 1", "const Outline: number = 7", `layer ${rootLayer}`,
         `style ${rootStyle} {`, "  width: 2px,", "}",
-        "group Panel {",
+        "namespace Panel {",
         `  line RootSeam[${rootStyle}] in ${rootLayer} = segment(start: (0, 0), end: (15, 0))`,
         "  line Background = segment(start: (0, 3), end: (15, 3))",
         "}",
-        "group Detail {",
+        "namespace Detail {",
         `  layer ${detailLayer}`, `  style ${detailStyle} {`, "    width: 4px,", "  }",
         `  line Outline[${detailStyle}] in ${detailLayer} = segment(start: (0, 0), end: (20, 0))`,
         "}",
-        "layout L {", "  place Panel(at: (0, 0))", "  place Detail(at: (30, 0))", "}",
+        "group PanelGeometry=Panel::*","group DetailGeometry=Detail::*", "layout L {", "  place PanelGeometry(at: (0, 0))", "  place DetailGeometry(at: (30, 0))", "}",
         `print P(layout: L, layers: [::${rootLayer}], paper: a4, orientation: portrait, overlap: 10)`,
         `svg S(layout: L, layers: [Detail::${detailLayer}])`
       ].join("\n");
@@ -151,9 +150,9 @@ describe("SAY-63 output layers DSL v1", () => {
   it("accepts place mirror false, true, and both without changing stable source identity", () => {
     const source = [
       "nui 1",
-      "group G {",
+      "namespace GScope {",
       "  line L = segment(start: (0, 0), end: (10, 0))",
-      "}",
+      "}", "group G=GScope::*",
       "layout Layout {",
       "  place G(at: (0, 0))",
       "  place G(at: (10, 0), mirror: false)",
@@ -167,23 +166,11 @@ describe("SAY-63 output layers DSL v1", () => {
     const placements = compiled.document!.layouts[0]!.placements;
     expect(placements.map(({ mirror }) => mirror)).toEqual([false, false, true, "both"]);
 
-    const serialized = serializeDocumentToDsl(compiled.document!, 1);
-    expect(serialized).toContain("mirror: both");
-    expect(serialized).not.toContain('mirror: "both"');
-    const originalStatements = parseDsl(source).statements;
-    const serializedStatements = parseDsl(serialized).statements;
-    const originalLayoutIndex = originalStatements.findIndex((statement) => statement.kind === "layout" && statement.name === "Layout");
-    const serializedLayoutIndex = serializedStatements.findIndex((statement) => statement.kind === "layout" && statement.name === "Layout");
-    const originalPlaceIndexes = originalStatements.flatMap((statement, index) => statement.kind === "place" ? [index] : []);
-    const serializedPlaceIndexes = serializedStatements.flatMap((statement, index) => statement.kind === "place" ? [index] : []);
-    const serializedIds = new Map<number, string>([[serializedLayoutIndex, `test:${originalLayoutIndex}`]]);
-    serializedPlaceIndexes.forEach((index, ordinal) => serializedIds.set(index, `test:${originalPlaceIndexes[ordinal]}`));
-    const recompiled = compileDslDocument(serialized, { assignedStatementIds: serializedIds });
-    expect(errors(serialized)).toEqual([]);
-    expect(recompiled.document!.layouts[0]!.id).toBe(compiled.document!.layouts[0]!.id);
-    expect(recompiled.document!.layouts[0]!.placements.map(({ id, mirror }) => ({ id, mirror }))).toEqual(
-      placements.map(({ id, mirror }) => ({ id, mirror }))
-    );
+    expect(()=>serializeDocumentToDsl(compiled.document!,1)).toThrow(/Group集合/);
+    const canonical=compileFreshCanonicalText(source);
+    expect(canonical.status).toBe("valid");
+    expect(canonical.sourceText).toContain("mirror: both");
+    expect(canonical.doc.document.layouts[0]!.placements.map(({mirror})=>mirror)).toEqual(placements.map(({mirror})=>mirror));
   });
 
   it.each([
@@ -197,8 +184,7 @@ describe("SAY-63 output layers DSL v1", () => {
   ] as const)("preserves existing place mirror boolean spelling %s", (value, expected) => {
     const source = [
       "nui 1",
-      "group G {",
-      "}",
+      "group G = []",
       "layout Layout {",
       `  place G(at: (0, 0), mirror: ${value})`,
       "}",
@@ -213,8 +199,7 @@ describe("SAY-63 output layers DSL v1", () => {
     for (const value of ['"both"', '"yes"', "bothElse", "other", "both + 0", "2"]) {
       const source = [
         "nui 1",
-        "group G {",
-        "}",
+        "group G = []",
         "layout Layout {",
         `  place G(at: (0, 0), mirror: ${value})`,
         "}",
@@ -228,8 +213,7 @@ describe("SAY-63 output layers DSL v1", () => {
   it("accepts the canonical pi constant in layout, placement, print, and SVG numeric fields", () => {
     const source = [
       "nui 1",
-      "group G {",
-      "}",
+      "group G = []",
       "layout L(scale: pi) {",
       "  place G(at: (0, 0), scale: pi, angle: pi)",
       "}",
@@ -257,22 +241,15 @@ describe("SAY-63 output layers DSL v1", () => {
     expect(compiled.diagnostics.some((diagnostic) => diagnostic.message.includes("引数「margin」"))).toBe(true);
   });
 
-  it("preserves the canonical source model through serialization", () => {
-    const compiled = compileDslDocument(validSource);
-    expect(compiled.document).not.toBeNull();
-    const serialized = serializeDocumentToDsl(compiled.document!, 1);
-    expect(serialized).toContain("layout 型紙 {");
-    expect(serialized).toContain("print 家庭用A4(");
-    expect(serialized).toContain("svg 型紙SVG(");
-    const reparsed = compileDslDocument(serialized);
-    expect(reparsed.diagnostics.filter((diagnostic) => diagnostic.severity === "error")).toEqual([]);
-    expect(reparsed.document?.layouts).toHaveLength(2);
-    expect(reparsed.document?.layouts[0].placements).toHaveLength(2);
-    expect(reparsed.document?.printOutputs).toHaveLength(1);
-    expect(reparsed.document?.svgOutputs).toHaveLength(1);
-    expect(reparsed.document?.printOutputs[0]?.layers.map((layer) => layer.reference)).toEqual(["完成", "标记"]);
-    expect(reparsed.document?.svgOutputs[0]?.layers.map((layer) => layer.reference)).toEqual(["完成"]);
-    expect(planSourceOutputSection(compiled.document!).blocks[0].lines[0]).toBe("layout 型紙 {");
+  it("preserves the canonical Source selection instead of serializing erased namespace and set identities",()=>{
+    const compiled=compileFreshCanonicalText(validSource);
+    expect(compiled.status).toBe("valid");
+    expect(compiled.sourceText).toBe(validSource);
+    expect(()=>serializeDocumentToDsl(compiled.doc.document,1)).toThrow(/Group集合/);
+    const reopened=compileFreshCanonicalText(compiled.sourceText);
+    expect(reopened.status).toBe("valid");
+    expect(reopened.doc.document.layouts[0]?.placements.map(p=>p.geometrySetTarget?.reference)).toEqual(["前身頃集合","後身頃集合"]);
+    expect(reopened.doc.document.printOutputs[0]?.layers.map(layer=>layer.reference)).toEqual(["完成","标记"]);
   });
 
   it("serializes a default layout without an empty settings block", () => {
@@ -290,7 +267,7 @@ describe("SAY-63 output layers DSL v1", () => {
     expect(compileDslDocument(serialized).diagnostics.filter((diagnostic) => diagnostic.severity === "error")).toEqual([]);
   });
 
-  it("uses non-hoisted lexical references and rejects wrong kinds and cross-group origins", () => {
+  it("rejects a drawable or pure namespace as place target, accepts independent set origins", () => {
     const forward = compileDslDocument([
       "nui 1",
       "print 出力(layout: 後出し, layers: [default], paper: a4, overlap: 0)",
@@ -301,10 +278,10 @@ describe("SAY-63 output layers DSL v1", () => {
 
     const invalid = compileDslDocument([
       "nui 1",
-      "group A {",
+      "namespace A {",
       "  point P = coordinate(x: 0, y: 0)",
       "}",
-      "group B {",
+      "namespace B {",
       "  point Q = coordinate(x: 0, y: 0)",
       "}",
       "layout L {",
@@ -312,15 +289,15 @@ describe("SAY-63 output layers DSL v1", () => {
       "  place A(origin: B::Q, at: (0, 0))",
       "}",
     ].join("\n"));
-    expect(invalid.diagnostics.some((diagnostic) => diagnostic.code === "source-reference-kind-mismatch" && diagnostic.line === 9)).toBe(true);
-    expect(invalid.diagnostics.some((diagnostic) => diagnostic.message.includes("内部にありません"))).toBe(true);
+    expect(invalid.diagnostics.filter(d=>d.severity==="error")).toHaveLength(2);
+    const allowed=invalid.sourceLines.join("\n").replace("layout L {","group PlaceA=A::*\nlayout L {").replace("  place A::P(at: (0, 0))\n","").replace("place A(origin:","place PlaceA(origin:");
+    expect(compileDslDocument(allowed).diagnostics).toEqual([]);
   });
 
   it("enforces required fields and static literal constraints", () => {
     const source = [
       "nui 1",
-      "group G {",
-      "}",
+      "group G = []",
       "layout L(scale: 0) {",
       "  place G(at: (0, 0))",
       "}",
@@ -349,8 +326,7 @@ describe("SAY-63 output layers DSL v1", () => {
     const source = [
       "nui 1",
       "const finite: number = 2",
-      "group G {",
-      "}",
+      "group G = []",
       line.startsWith("layout") ? line : "layout L {",
       line.startsWith("layout") ? "}" : line,
       line.startsWith("layout") ? "" : "}",
@@ -363,8 +339,7 @@ describe("SAY-63 output layers DSL v1", () => {
     const expressionSource = [
       "nui 1",
       "const finite: number = 2",
-      "group G {",
-      "}",
+      "group G = []",
       "layout L(scale: finite) {",
       "  place G(at: (0, 0), scale: finite, angle: finite)",
       "}",
@@ -389,7 +364,7 @@ describe("SAY-63 output layers DSL v1", () => {
     expect(legacyOutput.diagnostics.some((diagnostic) => diagnostic.code === "settings-unknown-argument" && diagnostic.message.includes("profile"))).toBe(true);
     const nested = parseDsl([
       "nui 1",
-      "group G {",
+      "namespace G {",
       "  layout L {",
       "  }",
       "}",
@@ -417,8 +392,7 @@ describe("SAY-63 output layers DSL v1", () => {
     const selectorSuffix = selector ? `, ${selector}` : "";
     const compiled = compileDslDocument([
       "nui 1",
-      "group G {",
-      "}",
+      "group G = []",
       "layout L {",
       "}",
       `print P(layout: L${selectorSuffix}, paper: a4, overlap: 0)`,
@@ -433,8 +407,7 @@ describe("SAY-63 output layers DSL v1", () => {
     const source = [
       "nui 1",
       "layer finished",
-      "group G {",
-      "}",
+      "group G = []",
       "layout L {",
       "}",
       "print P(layout: L, layers: [finished, default], paper: a4, overlap: 0)",
@@ -448,9 +421,8 @@ describe("SAY-63 output layers DSL v1", () => {
     expect(selected[0]).toMatchObject({ identity: finished.identity, name: "finished", reference: "finished" });
     expect(source.slice(selected[0].sourceSpan.start, selected[0].sourceSpan.end)).toBe("finished");
     expect(selected[1]).toMatchObject({ identity: "source-layer:builtin:default", name: "default", scopeId: "builtin" });
-    const serialized = serializeDocumentToDsl(compiled.document!, 1);
-    expect(serialized).toContain("layers: [finished, default]");
-    const reopened = compileDslDocument(serialized);
+    expect(()=>serializeDocumentToDsl(compiled.document!, 1)).toThrow(/Group集合/);
+    const reopened = compileDslDocument(source);
     expect(reopened.diagnostics.filter((diagnostic) => diagnostic.severity === "error")).toEqual([]);
     expect(reopened.document?.printOutputs[0].layers.map(({ name }) => name)).toEqual(["finished", "default"]);
   });
@@ -463,7 +435,7 @@ describe("SAY-63 output layers DSL v1", () => {
       "}",
       "layer Outline",
       "point Outline = coordinate(x: 1, y: 2)",
-      "group Detail {",
+      "namespace Detail {",
       "  layer Outline",
       "  point Outline in Outline = coordinate(x: 3, y: 4)",
       "}",
@@ -489,9 +461,9 @@ describe("SAY-63 output layers DSL v1", () => {
   it("#2121 D1 proves ordered output IDs, selected Layer identities and repeated placement owners", () => {
     const lines = [
       "nui 1", "layer Outline", "point Outline = coordinate(x: 1, y: 2)",
-      "group Detail {", "  layer Outline", "  point Origin = coordinate(x: 3, y: 4)", "}",
-      "layout L {", "  place Detail(origin: Detail, at: (1, 2))",
-      "  place ::Detail(origin: Detail::Origin, at: (4, 6))", "}",
+      "namespace Detail {", "  layer Outline", "  point Origin = coordinate(x: 3, y: 4)", "}",
+      "group DetailGeometry=Detail::*","layout L {", "  place DetailGeometry(at: (1, 2))",
+      "  place ::DetailGeometry(origin: Detail::Origin, at: (4, 6))", "}",
       "print P(layout: L, layers: [::Outline, Detail::Outline, default], paper: a4, overlap: 0)",
       "svg V(layout: L, layers: [Detail::Outline], margin: 0)",
       "print Q(layout: L, layers: [Outline], paper: a4, overlap: 0)",
@@ -506,17 +478,17 @@ describe("SAY-63 output layers DSL v1", () => {
       const doc = compiled.document!;
       const map = compiled.statementMap!;
       expect(doc.printOutputs.map(output => [output.id, map.statementIndexByStatementId?.get(output.id)]))
-        .toEqual([["test:11", 11], ["test:13", 13]]);
-      expect(doc.svgOutputs.map(output => [output.id, map.statementIndexByStatementId?.get(output.id)]))
         .toEqual([["test:12", 12], ["test:14", 14]]);
-      expect(map.byKey.get("print:test:11")?.statementIndex).toBe(11);
+      expect(doc.svgOutputs.map(output => [output.id, map.statementIndexByStatementId?.get(output.id)]))
+        .toEqual([["test:13", 13], ["test:15", 15]]);
+      expect(map.byKey.get("print:test:12")?.statementIndex).toBe(12);
       expect(doc.printOutputs[0]!.layers.map(layer => layer.identity))
         .toEqual(["test:1", "test:4", "source-layer:builtin:default"]);
       expect(doc.svgOutputs[0]!.layers[0]?.identity).toBe("test:4");
-      expect(doc.layouts[0]?.placements.map(placement => [placement.id, placement.groupId, placement.origin?.kind]))
-        .toEqual([["test:8", "test:3", "localOrigin"], ["test:9", "test:3", "point"]]);
+      expect(doc.layouts[0]?.placements.map(placement => [placement.id, placement.geometrySetTarget?.statementId, placement.origin?.kind]))
+        .toEqual([["test:9", "test:7", "localOrigin"], ["test:10", "test:7", "point"]]);
     }
-    const invalid = compileWithStatementIds(source.replace("place Detail(origin: Detail,", "place Missing(origin: Detail,"));
+    const invalid = compileWithStatementIds(source.replace("place DetailGeometry(", "place Missing("));
     expect(invalid.diagnostics).toContainEqual(expect.objectContaining({ severity: "error" }));
     // Missing first authored placement is not the source identity of the next
     // valid placement, whether or not an errored document facade is retained.
@@ -528,7 +500,7 @@ describe("SAY-63 output layers DSL v1", () => {
 
   it("#2121 D1 rewrites only the selected ordinary Layer path and preserves canonical output identities", () => {
     const source = [
-      "nui 1", "layer Outline", "group Detail {", "  layer Outline", "}", "layout L {", "}",
+      "nui 1", "layer Outline", "namespace Detail {", "  layer Outline", "}", "layout L {", "}",
       "print Other(layout: L, layers: [Outline], paper: a4, overlap: 0)",
       "svg V(layout: L, layers: [::Outline, Detail::Outline, default], margin: 0) // keep",
       "print Last(layout: L, layers: [::Detail::Outline], paper: a4, overlap: 0)"
@@ -565,10 +537,10 @@ describe("SAY-63 output layers DSL v1", () => {
   it("#2121 D1 preserves output layout and the selected placement's group or explicit origin", () => {
     const source = [
       "nui 1", "point Origin = coordinate(x: 99, y: 99)",
-      "group Detail {", "  point Origin = coordinate(x: 3, y: 4)", "}",
-      "layout L {", "  place Detail(origin: Detail, at: (1, 2))",
-      "  place ::Detail(origin: Detail::Origin, at: (4, 6)) // preserve",
-      "  place Detail(at: (7, 8))", "}",
+      "namespace Detail {", "  point Origin = coordinate(x: 3, y: 4)", "}",
+      "group DetailGeometry=Detail::*","layout L {", "  place DetailGeometry(at: (1, 2))",
+      "  place ::DetailGeometry(origin: Detail::Origin, at: (4, 6)) // preserve",
+      "  place DetailGeometry(at: (7, 8))", "}",
       "svg V(layout: L, layers: [default], margin: 0)"
     ].join("\n");
     const base = compileWithStatementIds(source);
@@ -577,12 +549,11 @@ describe("SAY-63 output layers DSL v1", () => {
     const originPoint = source.indexOf("Detail::Origin");
     const projection = (doc: NonNullable<typeof base.document>) => ({
       svg: doc.svgOutputs.map(output => [output.id, output.layoutId, output.layers.map(layer => layer.identity)]),
-      places: doc.layouts.map(layout => [layout.id, layout.placements.map(({ id, groupId, origin }) => [id, groupId, origin])]),
+      places: doc.layouts.map(layout => [layout.id, layout.placements.map(({ id, geometrySetTarget, origin }) => [id, geometrySetTarget?.statementId, origin])]),
     });
     for (const [anchor, token, direction, replacement] of [
-      ["place Detail", "Detail", "expand", "::Detail"],
-      ["origin: Detail,", "Detail", "expand", "::Detail"],
-      ["place ::Detail", "::Detail", "shorten", "Detail"],
+      ["place DetailGeometry", "DetailGeometry", "expand", "::DetailGeometry"],
+      ["place ::DetailGeometry", "::DetailGeometry", "shorten", "DetailGeometry"],
       ["origin: Detail::Origin", "Detail::Origin", "expand", "::Detail::Origin"],
       ["layout: L,", "L", "expand", "::L"]
     ] as const) {
@@ -597,7 +568,7 @@ describe("SAY-63 output layers DSL v1", () => {
     }
     expect(queryDslReferenceSpellingEdits(snapshot, base, originPoint).shorten).toBeUndefined();
     expect(queryDslReferenceSpellingEdits(snapshot, base, source.indexOf("at: (7, 8)") + 5)).toEqual({});
-    const brokenSource = source.replace("place Detail(origin: Detail,", "place Missing(origin: Detail,");
+    const brokenSource = source.replace("place DetailGeometry(", "place Missing(");
     const broken = compileWithStatementIds(brokenSource);
     expect(broken.diagnostics.some(d => d.severity === "error")).toBe(true);
     expect(queryDslReferenceSpellingEdits(
@@ -609,13 +580,13 @@ describe("SAY-63 output layers DSL v1", () => {
   it("resolves qualified nested placement targets and origins for both output kinds", () => {
     const compiled = compileWithStatementIds([
       "nui 1",
-      "group Outer {",
-      "  group Inner {",
+      "namespace Outer {",
+      "  namespace Inner {",
       "    point Origin = coordinate(x: 0, y: 0)",
-      "  }",
+      "  }", "group InnerGeometry=Inner::*",
       "}",
       "layout L {",
-      "  place Outer::Inner(origin: Outer::Inner::Origin, at: (1, 2))",
+      "  place Outer::InnerGeometry(origin: Outer::Inner::Origin, at: (1, 2))",
       "}",
       "print Paper(layout: L, layers: [default], paper: a4, overlap: 0)",
       "svg Vector(layout: L, layers: [default], margin: 0)"
@@ -629,7 +600,7 @@ describe("SAY-63 output layers DSL v1", () => {
   it("reports undefined, forward, and wrong-kind layout references", () => {
     const undefinedReferences = compileWithStatementIds([
       "nui 1",
-      "group G {",
+      "namespace G {",
       "  point Origin = coordinate(x: 0, y: 0)",
       "}",
       "layout L {",
@@ -650,9 +621,8 @@ describe("SAY-63 output layers DSL v1", () => {
 
     const wrongKind = compileWithStatementIds([
       "nui 1",
-      "group G {",
-      "}",
-      "group H {",
+      "group G = []",
+      "namespace H {",
       "}",
       "layout L {",
       "  place G(origin: H, at: (0, 0))",
@@ -668,8 +638,7 @@ describe("SAY-63 output layers DSL v1", () => {
     const compiled = compileWithStatementIds([
       "nui 1",
       "const n: number = 2",
-      "group G {",
-      "}",
+      "group G = []",
       "layout L(scale: n) {",
       "  place G(at: (0, 0), scale: n, angle: n)",
       "}",
@@ -704,8 +673,7 @@ describe("SAY-63 output layers DSL v1", () => {
     const lines = [
       "nui 1",
       ...(reference === "later" ? [] : declarations),
-      "group G {",
-      "}",
+      "group G = []",
       ...layoutBeforeDeclaration,
       `print Paper(layout: L, layers: [default], paper: a4, overlap: ${reference})`,
       `svg Vector(layout: L, layers: [default], margin: ${reference})`,
@@ -723,8 +691,7 @@ describe("SAY-63 output layers DSL v1", () => {
   it("keeps default and inherited placement values in the source model while preserving explicit overrides and identities", () => {
     const source = [
       "nui 1",
-      "group G {",
-      "}",
+      "group G = []",
       "layout L {",
       "  place G(at: (0, 0))",
       "  place G(at: (10, 0), scale: 2)",
@@ -750,10 +717,10 @@ describe("#2257 public Module Layer output selection", () => {
     "  line Stitch in Seam = segment(start: (0, 5), end: (20, 5))",
     "  line Helper in Draft = segment(start: (0, 400), end: (20, 400))",
     "  export { layer seam: layer Seam, outline: Outline }", "}",
-    "group Left {", "  instance A = Piece()",
+    "namespace Left {", "  instance A = Piece()",
     "  line Caller in Seam = segment(start: (0, 420), end: (20, 420))", "}",
-    "group Right {", "  instance B = Piece()", "}",
-    "layout L {", "  place Left(at: (10, 10))", "  place Right(at: (260, 40))", "}",
+    "namespace Right {", "  instance B = Piece()", "}",
+    "group LeftGeometry=Left::*","group RightGeometry=Right::*","layout L {", "  place LeftGeometry(at: (10, 10))", "  place RightGeometry(at: (260, 40))", "}",
     "svg SA(layout: L, layers: [Left::A.seam], margin: 0)",
     "svg SB(layout: L, layers: [Right::B.seam], margin: 0)",
     "svg SAB(layout: L, layers: [Left::A.seam, Right::B.seam], margin: 0)",
@@ -841,9 +808,8 @@ describe("#2257 public Module Layer output selection", () => {
     }
   );
 
-  it("#2310 keeps declared/overridden Canvas visibility out of the formal output plans", () => {
-    const result = compileFreshCanonicalText(source.replace("  layer Seam", "  layer Seam(visible: false)")
-      + "\nlayer Right::B.seam(visible: true)\nlayer default(visible: false)");
+  it("#2310 keeps Canvas visibility out of the formal output plans", () => {
+    const result = compileFreshCanonicalText(source);
     expect(result.diagnostics).toEqual([]);
     if (result.status !== "valid") throw new Error("expected a valid visibility and output fixture");
     const doc = result.doc;
@@ -851,6 +817,11 @@ describe("#2257 public Module Layer output selection", () => {
       compiledDocument: doc, evaluationLimitIndex: doc.document.evaluationLimitIndex
     }));
     expect(evaluation.errors).toEqual([]);
+    const args={compiledDocument:doc,moduleMaterialization:doc.moduleMaterialization,elements:doc.document.elements,evaluation,sourceVisibility:true};
+    const first=projectCanvasLayerPresentation(args);
+    const layer=first.layers.find(row=>row.name==="Seam")!;
+    const hidden=projectCanvasLayerPresentation({...args,viewOverrides:new Map([[layer.id,{rowId:layer.id,sourceVisible:true,visible:false}]])});
+    expect(hidden.hiddenLayerIds.has(layer.id)).toBe(true);
     for (const output of [doc.document.svgOutputs[2]!, doc.document.printOutputs[2]!]) {
       const plan = buildOutputPlan({ compiledDocument: doc, output, evaluation });
       expect(plan.drawables).toHaveLength(2);
@@ -863,7 +834,7 @@ describe("#2257 public Module Layer output selection", () => {
   });
 
   it("does not substitute the same Layer in another placed instance for an empty selection", () => {
-    const result = compileFreshCanonicalText(source.replace("  place Right(at: (260, 40))\n", ""));
+    const result = compileFreshCanonicalText(source.replace("  place RightGeometry(at: (260, 40))\n", ""));
     expect(result.diagnostics).toEqual([]);
     if (result.status !== "valid") throw new Error("expected a valid selector with no matching placement");
     const doc = result.doc;
@@ -898,8 +869,8 @@ it("#2257 round-trips generated source without collapsing the receiver and publi
     "nui 1", "module 型紙() {", "  layer 内側",
     "  line 縫い in 内側 = segment(start: (0, 5), end: (20, 5))",
     "  export { layer 公開: layer 内側 }", "}",
-    "group 前 {", "  instance 部品 = 型紙()", "}",
-    "layout L {", "  place 前(at: (10, 10))", "}",
+    "namespace 前 {", "  instance 部品 = 型紙()", "}",
+    "group 前集合=前::*","layout L {", "  place 前集合(at: (10, 10))", "}",
     'svg S(layout: L, layers: [default, ::前::部品.公開], margin: 0)'
   ];
   const quoted = saved.join("\r\n").replace("::前::部品.公開", '"前"::"部品".公開');
@@ -908,11 +879,12 @@ it("#2257 round-trips generated source without collapsing the receiver and publi
   const original = compileFreshCanonicalText(saved.join("\r\n"));
   expect(original.diagnostics).toEqual([]);
   if (original.status !== "valid") throw new Error("expected admissible qualified selector");
-  const output = original.doc.document.svgOutputs[0]!;
-  const block = planSourceOutputSection(original.doc.document, true).blocks.find(row => row.layoutId === output.id);
-  expect(block?.lines.find(line => line.trimStart().startsWith("layers:"))?.trim())
-    .toBe("layers: [default, ::前::部品.公開],");
-  const candidate = compileFreshCanonicalText([...saved.slice(0, -1), ...block!.lines].join("\r\n"));
+  expect(()=>planSourceOutputSection(original.doc.document,true)).toThrow(/Group集合/);
+  const normalized=saved.join("\n");
+  const edits=queryDslFormatting({normalizedSource:normalized,options:{tabSize:2,insertSpaces:true}});
+  const formatted=[...edits].sort((a,b)=>b.range.from-a.range.from).reduce((text,edit)=>text.slice(0,edit.range.from)+edit.newText+text.slice(edit.range.to),normalized);
+  expect(formatted).toContain("::前::部品.公開");
+  const candidate=compileFreshCanonicalText(formatted);
   expect(candidate.diagnostics).toEqual([]);
   if (candidate.status !== "valid") throw new Error("expected valid projected source");
   const actual = candidate.doc.document.svgOutputs[0]!.layers;
@@ -929,11 +901,11 @@ it("#2257 round-trips generated source without collapsing the receiver and publi
 
 describe("#2768 formal by-name layer selectors", () => {
   const sourceFor = (layers: string) => [
-    "nui 1", "layer all", "layer 色", "group G {",
+    "nui 1", "layer all", "layer 色", "namespace G {",
     "  line DefaultInk = segment(start: (1, 5), end: (6, 5))",
     "  line NamedAll in all = segment(start: (1, 10), end: (6, 10))",
     "  line NamedInk in 色 = segment(start: (1, 15), end: (6, 15))", "}",
-    "layout Sheet {", "  place G(at: (0, 0))", "}",
+    "group GGeometry=G::*","layout Sheet {", "  place GGeometry(at: (0, 0))", "}",
     `svg Vector(layout: Sheet, layers: [${layers}], margin: 0)`,
     `print Paper(layout: Sheet, layers: [${layers}], paper: a4, overlap: 0)`
   ].join("\n");
@@ -962,15 +934,17 @@ describe("#2768 formal by-name layer selectors", () => {
         }
       }
     }
-    const serialized = serializeDocumentToDsl(doc.document, 1);
-    const again = compileFreshCanonicalText(serialized);
+    expect(()=>serializeDocumentToDsl(doc.document,1)).toThrow(/Group集合/);
+    const edits=queryDslFormatting({normalizedSource:source,options:{tabSize:2,insertSpaces:true}});
+    const formatted=[...edits].sort((a,b)=>b.range.from-a.range.from).reduce((text,edit)=>text.slice(0,edit.range.from)+edit.newText+text.slice(edit.range.to),source);
+    const again=compileFreshCanonicalText(formatted);
     expect(again.diagnostics).toEqual([]);
     if (again.status !== "valid") throw Error("expected the normalized source to recompile");
     const namesFor = (doc: typeof compiled.doc) => [doc.document.svgOutputs[0]!, doc.document.printOutputs[0]!].map(
       output => output.layers.map(layer => [layer.kind, layer.name])
     );
     expect(namesFor(again.doc)).toEqual(namesFor(doc));
-    if (layers.includes("    ")) expect(serialized).toContain("layers: [all 色, 色, all default]");
+    if(layers.includes("    "))expect(again.doc.document.svgOutputs[0]?.layers.map(layer=>layer.name)).toEqual(["色","色","default"]);
   });
 
   it("does not give a by-name selector the definition or rename authority of a named layer occurrence", () => {
@@ -1005,7 +979,7 @@ describe("existing instance placement", () => {
     "  point Base = coordinate(x: 2, y: 4)",
     "  line Edge in Ink = segment(start: Base, end: (12, 4))",
     "  export { base: Base, edge: Edge, layer ink: layer Ink }", "}",
-    "group Left {", "  instance A = Part()", "}",
+    "namespace Left {", "  instance A = Part()", "}",
     "instance B = Part()", "instance Other = Part()",
     "layout Sheet {",
     "  place Left::A(at: (10, 20))",
@@ -1064,10 +1038,10 @@ describe("#2818 public point origin for a Group placement", () => {
     "  line Edge = segment(start: Anchor, end: (12, 4))",
     "  const Value: point = coordinate(x: 2, y: 4)",
     "  export { origin: Anchor, edge: Edge, value: Value }", "}",
-    "group Whole {", "  group Inner {", "    instance A = Part()", "  }", "}",
-    "group Other {", "  instance A = Part()", "}",
-    "layout Sheet {",
-    "  place Whole(origin: ORIGIN, at: (10, 20))", "}", "svg V(layout: Sheet, layers: [default])"
+    "namespace Whole {", "  namespace Inner {", "    instance A = Part()", "  }", "}",
+    "namespace Other {", "  instance A = Part()", "}",
+    "group WholeGeometry=Whole::*","layout Sheet {",
+    "  place WholeGeometry(origin: ORIGIN, at: (10, 20))", "}", "svg V(layout: Sheet, layers: [default])"
   ].join("\n");
   const compile = (text: string) => compileFormalOutputFor(compileDslDocument(text, {
     stagedRootScalarReferenceRoles: true,
@@ -1093,7 +1067,7 @@ describe("#2818 public point origin for a Group placement", () => {
     expect(verified.document?.layouts[0]?.placements[0]?.origin).toEqual(point);
     const semantic = { sourceRevision, compiled };
     for (const [position, token, declaration] of [
-      [from + receiver.indexOf("Whole"), "Whole", text.indexOf("group Whole") + "group ".length],
+      [from + receiver.indexOf("Whole"), "Whole", text.indexOf("namespace Whole") + "namespace ".length],
       [from + receiver.lastIndexOf("A"), "A", text.indexOf("instance A") + "instance ".length],
       [from + receiver.length + 2, "origin", text.indexOf("export { origin") + "export { ".length]
     ] as const) {
@@ -1103,7 +1077,6 @@ describe("#2818 public point origin for a Group placement", () => {
     expect(queryDslReferenceSpellingEdits(source, compiled, from + receiver.length + 2)).toEqual({});
   });
   it.each([
-    ["Other::A.origin", "place-origin-outside-target-group"],
     ["Whole::Inner::A.Private", "place-origin-unresolved"],
     ["Whole::Inner::A.edge", "place-origin-unresolved"],
     ["Whole::Inner::A.value", "place-origin-unresolved"],
@@ -1120,8 +1093,8 @@ describe("#2839 authored sibling point origins for directly placed instances", (
     "const Value: point = coordinate(x: 8, y: 9)",
     "line Edge = segment(start: (0, 0), end: (1, 0))",
     "instance A = Ear()", "instance Other = Ear()",
-    "group G {", "  point P = coordinate(x: 3, y: 4)", "  instance A = Ear()", "}",
-    "group Outside {", "  point P = coordinate(x: 90, y: 90)", "}"
+    "namespace G {", "  point P = coordinate(x: 3, y: 4)", "  instance A = Ear()", "}",
+    "namespace Outside {", "  point P = coordinate(x: 90, y: 90)", "}"
   ].join("\n");
   const sourceFor = (target: string, origin: string) =>
     `${declarations}\nlayout L {\n  place ${target}(origin: ${origin}, at: (70, 80)) // keep\n}`;
@@ -1157,7 +1130,7 @@ describe("#2839 authored sibling point origins for directly placed instances", (
     ["G::A", "P", "place-origin-outside-instance-scope"],
     ["G::A", "Outside::P", "place-origin-outside-instance-scope"],
     ["A", "G::P", "place-origin-outside-instance-scope"],
-    ["G", "P", "place-origin-outside-target-group"],
+    ["G", "P", "source-reference-kind-mismatch"],
     ["A", "Edge", "place-origin-not-point"],
     ["A", "Value", "place-origin-not-point"],
     ["A", "Missing", "place-origin-unresolved"],

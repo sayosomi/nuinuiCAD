@@ -1,4 +1,7 @@
 import { authoredNumericLiteralParts } from "../dsl/dslNumericLiteralMetadata";
+import { coordinateComponent } from "../dsl/dslParameterSpanScanner";
+import { exactPhysicalSpan } from "../dsl/dslDiagnosticSpan";
+import { numericLiteralForExpression } from "../scalars/numericLiteral";
 import { lowerAuthoredGeometryNumeric } from "../geometry/numericExpressions";
 import {
   layoutElementTree,
@@ -457,6 +460,19 @@ const patchElements = (input: TextPatchInput, ops: PatchOps) => {
   const statementMap = old.statementMap!;
   const authoredEndpoints = authoredEndpointsForPatch(input);
   const newById = new Map(newDocument.elements.map((element) => [element.id, element]));
+  const oldById = new Map(oldDocument.elements.map(element => [element.id, element]));
+  // A namespace has no drawable parent. Model-only parent edits cannot
+  // express a namespace relocation; the Source move planner proves those.
+  const hasNamespaces = old.statements.some(statement => statement.kind === "namespace");
+  if (hasNamespaces) {
+    const surviving = oldDocument.elements.filter(element => newById.has(element.id));
+    const nextSurviving = newDocument.elements.filter(element => oldById.has(element.id));
+    if (surviving.some((element, index) => {
+      const next = nextSurviving[index];
+      return next?.id !== element.id || next.parentGroupId !== element.parentGroupId ||
+        next.conditionalBranch !== element.conditionalBranch;
+    })) throw new UnappliedTextPatchError("名前空間の移動には Source の移動操作が必要です。");
+  }
   const preserveAuthoredReferences = sourceNamesAndParentsUnchanged(oldDocument.elements, newDocument.elements);
   // Existing Source owns the Layer clause for an in-place model edit.
   // Do not reuse the old lexical membership if a statement crosses scopes.
@@ -581,12 +597,13 @@ const patchElements = (input: TextPatchInput, ops: PatchOps) => {
       const newElement = newById.get(elementId)!;
       const oldFallback = oldStatement.attrs.some((attr) => attr.key === "parent");
       const newOpens = !layoutLine.fallback && isContainer(newElement);
+      const depth = hasNamespaces && oldById.has(elementId) ? info.indentDepth : layoutLine.depth;
       const structureChanged =
-        info.indentDepth !== layoutLine.depth ||
+        info.indentDepth !== depth ||
         oldFallback !== Boolean(layoutLine.fallback) ||
         oldStatement.opensBlock !== newOpens;
       if (updates.has(elementId) || structureChanged) {
-        const indent = DSL_INDENT.repeat(layoutLine.depth);
+        const indent = DSL_INDENT.repeat(depth);
         const oldLines = old.sourceLines.slice(info.line - 1, endLine);
         // next はP5の未加工構造化出力(header/args/close)を直接使う。
         // layoutLine.lines(物理行化・インデント・brace装飾済みの表示用出力)
@@ -639,7 +656,7 @@ const patchElements = (input: TextPatchInput, ops: PatchOps) => {
     // Structural rows only change for indentation changes.
     // (blockEnd/blockElse の正準深さは対応する開き文の深さに等しい。)
     const info = statementMap.byElementId.get(layoutLine.elementId!)!;
-    if (info.indentDepth !== layoutLine.depth) {
+    if (!hasNamespaces && info.indentDepth !== layoutLine.depth) {
       const replacement = preserveDslLineComments(
         soleCanonicalLine(layoutLine, layoutLine.elementId),
         sourceLexicalLineAt(old, oldLineNumber)
@@ -676,6 +693,11 @@ const patchElements = (input: TextPatchInput, ops: PatchOps) => {
 
   // 複数行文の継続行の途中へ挿入されないよう、末尾は実際のendLine基準で計算する。
   const lastMatchedOldLine = Math.max(0, ...matchedOldEndByLayout.values());
+  const outerNamespaceAt = (line: number) => old.statements.findIndex((statement, index) => {
+    if (statement.kind !== "namespace") return false;
+    const info = statementMap.statements[index];
+    return !!info && info.line <= line && line <= (info.closeBraceLine ?? info.endLine);
+  });
   for (const run of runs) {
     const texts = layout.slice(run.start, run.end).flatMap((line) => line.lines);
     let nextMatched: number | undefined;
@@ -687,9 +709,15 @@ const patchElements = (input: TextPatchInput, ops: PatchOps) => {
       }
     }
     if (nextMatched !== undefined) {
+      if (hasNamespaces && outerNamespaceAt(nextMatched) >= 0) {
+        throw new UnappliedTextPatchError("名前空間内への挿入には Source の挿入位置が必要です。");
+      }
       insertBefore(ops, nextMatched, texts);
     } else if (matchedOldLineByLayout.size > 0) {
-      insertBefore(ops, lastMatchedOldLine + 1, texts);
+      const owner = hasNamespaces ? outerNamespaceAt(lastMatchedOldLine) : -1;
+      const end = owner < 0 ? lastMatchedOldLine : statementMap.statements[owner]!.closeBraceLine;
+      if (end === undefined) throw new UnappliedTextPatchError("名前空間の終端が不明です。");
+      insertBefore(ops, end + 1, texts);
     } else {
       // 旧テキストに要素セクションが無い(または全消し後の全新規)。
       // printLayoutはcanonicalに常にelementsより後なので、その手前にanchorする。
@@ -845,11 +873,102 @@ const patchAuthoredOutputNumber = (
   return true;
 };
 
+/** A model edit of an existing placement must preserve its exact authored
+ * collection, origin and all unrelated text. Reuse the physical span scanner
+ * instead of trying to reconstruct a namespace or a runtime Group. */
+const patchAuthoredPlacementCoordinates = (input: TextPatchInput, ops: PatchOps): boolean => {
+  const {old,newDocument}=input;
+  const original=old.document!;
+  const source=old.spans.sourceMap.source;
+  if(!sameModelValue(original.svgOutputs,newDocument.svgOutputs)||
+     !sameModelValue(original.printOutputs,newDocument.printOutputs)||
+     original.layouts.length!==newDocument.layouts.length)return false;
+  const edits:{from:number;to:number;replacement:string}[]=[];
+  for(const [layoutIndex,before] of original.layouts.entries()){
+    const after=newDocument.layouts[layoutIndex];
+    if(!after||!sameModelValue({...before,placements:after.placements},after)||
+      before.placements.length!==after.placements.length)return false;
+    for(const [index,placement] of before.placements.entries()){
+      const next=after.placements[index]!;
+      if(sameModelValue(placement,next))continue;
+      if(!sameModelValue({...placement,at:next.at},next))return false;
+      const info=old.statementMap!.byKey.get(`place:${before.id}:${index}`);
+      const statement=info?old.statements[info.statementIndex]:undefined;
+      const logical=statement?old.spans.logicalStatementByRangeFrom.get(statement.documentRange.from):undefined;
+      if(statement?.kind!=="place"||!logical||!statement.payloadSpans.at||
+        old.statementMap!.statementIdByStatementIndex?.get(info!.statementIndex)!==placement.id)return false;
+      for(const axis of ["x","y"] as const){
+        const prior=placement.at[axis],value=next.at[axis];
+        if(sameModelValue(prior,value))continue;
+        if(typeof prior!=="number"||typeof value!=="number")return false;
+        const span=coordinateComponent(logical.logicalText,statement.payloadSpans.at,axis);
+        const physical=span?exactPhysicalSpan(old.spans,statement,span):null;
+        if(physical?.segments.length!==1)return false;
+        const segment=physical.segments[0]!;
+        const raw=source.slice(segment.from,segment.to);
+        const literal=authoredNumericLiteralParts(raw);
+        const replacement=numericLiteralForExpression(value);
+        if(!literal||literal.raw!==raw||Number(raw)!==prior||replacement===null)return false;
+        edits.push({...segment,replacement});
+      }
+    }
+  }
+  if(!edits.length)return false;
+  const byLine=new Map<number,typeof edits>();
+  for(const edit of edits){
+    const line=lineNumberAtOffset(old.sourceLines,edit.from);
+    if(line!==lineNumberAtOffset(old.sourceLines,edit.to))return false;
+    const group=byLine.get(line);if(group)group.push(edit);else byLine.set(line,[edit]);
+  }
+  for(const [line,group] of byLine){
+    let text=old.sourceLines[line-1]!;
+    const offset=source.lastIndexOf("\n",group[0]!.from-1)+1;
+    for(const edit of group.sort((a,b)=>b.from-a.from))text=text.slice(0,edit.from-offset)+edit.replacement+text.slice(edit.to-offset);
+    setLineOp(ops,line,text);
+  }
+  return true;
+};
+
 const patchSourceOutputs = (input: TextPatchInput, ops: PatchOps) => {
   const { old, newDocument } = input;
   const oldDocument = old.document!;
   const statementMap = old.statementMap!;
   const authoredEndpoints = authoredEndpointsForPatch(input);
+  // The source owns namespace/set placement. Compare existing output model
+  // values directly before asking the legacy model serializer to render them.
+  const outputKeys = ["layouts", "svgOutputs", "printOutputs"] as const;
+  if (outputKeys.every(key => sameModelValue(oldDocument[key], newDocument[key]))) return;
+  if(patchAuthoredPlacementCoordinates(input,ops))return;
+  const literalEdits: Array<{
+    info: StatementInfo; site: Parameters<typeof patchAuthoredOutputNumber>[3]; before: number; after: number
+  }> = [];
+  const literalOnly = <T extends { id: string }, K extends keyof T>(
+    before: readonly T[], after: readonly T[], key: K, kind: "layout" | "svg" | "print"
+  ) => before.length === after.length && before.every((item, index) => {
+    const next = after[index];
+    if (!next || item.id !== next.id) return false;
+    if (sameModelValue(item, next)) return true;
+    const oldValue = item[key], newValue = next[key];
+    const info = statementMap.byKey.get(`${kind}:${item.id}`);
+    if (!info || typeof oldValue !== "number" || typeof newValue !== "number" ||
+        !Number.isFinite(newValue) || newValue < 0 || kind === "layout" && newValue === 0 ||
+        !sameModelValue({ ...item, [key]: newValue }, next)) return false;
+    const site = { kind, key } as Parameters<typeof patchAuthoredOutputNumber>[3];
+    literalEdits.push({ info, site, before: oldValue, after: newValue });
+    return true;
+  });
+  if (literalOnly(oldDocument.layouts, newDocument.layouts, "scale", "layout") &&
+      literalOnly(oldDocument.svgOutputs, newDocument.svgOutputs, "margin", "svg") &&
+      literalOnly(oldDocument.printOutputs, newDocument.printOutputs, "overlap", "print")) {
+    const probe: PatchOps = { lineOps: new Map(), insertsBefore: new Map() };
+    if (literalEdits.every(edit => patchAuthoredOutputNumber(probe, old, edit.info, edit.site, edit.before, edit.after))) {
+      for (const [line, operation] of probe.lineOps) setLineOp(ops, line, operation);
+      return;
+    }
+  }
+  if ([...oldDocument.layouts, ...newDocument.layouts].some(layout => layout.placements.some(placement => placement.geometrySetTarget))) {
+    throw new UnappliedTextPatchError("Group集合の配置を安全に対応付けられません。正規Sourceから編集してください。");
+  }
   const oldPlan = planSourceOutputSection(oldDocument, authoredEndpoints);
   const newPlan = planSourceOutputSection(newDocument, authoredEndpoints);
   const planEqual =

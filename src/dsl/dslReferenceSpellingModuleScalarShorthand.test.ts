@@ -84,7 +84,7 @@ const groupCall = (argument: string, dependent = false) => [
   "nui 1", "const base: number = 90",
   `module Marker(base: number${dependent ? ", extra: number" : ""}) {`,
   `  const Read: number = ${dependent ? "base + extra" : "base"}`, "  export { Read }", "}",
-  "group Band {", "  const base: number = 7",
+  "namespace Band {", "  const base: number = 7",
   `  instance Sample = Marker(${argument}${dependent ? ", extra: .base * 2" : ""}) // keep`,
   "  point Mark = coordinate(x: Sample.Read, y: 0)", "}"
 ].join("\n");
@@ -129,7 +129,7 @@ it("keeps the explicit label of a Group argument consumed by a later .base", () 
 });
 
 const nestedShorthand = (argument: string) => [
-  "nui 1", "const base: number = 91", "module Outer() {", "  group Band {", "    const base: number = 7",
+  "nui 1", "const base: number = 91", "module Outer() {", "  namespace Band {", "    const base: number = 7",
   "    module Inner(base: number, extra: number = 0) {", "      point Result = coordinate(x:base+extra,y:0)",
   "      export { Result }", "    }", `    instance Cut = Inner(${argument})`, "  }", "}"
 ].join("\n");
@@ -179,7 +179,7 @@ it.each([
   ["Ink", "string", "scalar", '    const Ink: string = "face"', 'coordinate(x:if (Ink == "face") { 7 } else { 90 },y:0)']
 ] as const)("retains nested %s's exact %s slot in shorthand", (name, type, kind, declaration, geometry) => {
   const fixture = (argument: string) => [
-    "nui 1", "record Packet(tag: number)", "module Outer() {", "  group Band {", declaration,
+    "nui 1", "record Packet(tag: number)", "module Outer() {", "  namespace Band {", declaration,
     `    module Inner(${name}: ${type}) {`, `      point Result = ${geometry}`,
     "      export { Result }", "    }", `    instance Cut = Inner(${argument}) // keep`, "  }", "}"
   ].join("\n");

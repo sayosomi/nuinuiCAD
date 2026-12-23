@@ -27,7 +27,7 @@ vi.mock("./VSCodeBenchmarkCaptureRunner", () => ({
 const source = [
   "nui 1",
   "style Guide {",
-  "  visible: true,",
+  "  color: #123456,",
   "}",
   "point A = coordinate(x: 0, y: 0)",
   "point B = coordinate(x: 100, y: 0)",
@@ -42,8 +42,8 @@ const source = [
 ].join("\n");
 
 const rustBinary = process.env.NUINUICAD_RUST_EVALUATION_BINARY ?? resolve(
-  process.cwd(),
-  "rust-evaluator/target/debug/evaluation_stdio"
+  process.env.CARGO_TARGET_DIR ?? resolve(process.cwd(),"rust-evaluator/target"),
+  "debug/evaluation_stdio"
 );
 
 const productionApi = () => {
@@ -176,7 +176,7 @@ describe.skipIf(!existsSync(rustBinary))("VS Code production Snapshot path", () 
     const splitting = variant === "mid-declaration";
     const caret = splitting ? { line: 4, character: 12 } : { line: 5, character: 0 };
     const offset = splitting ? originalSourceText.indexOf("point A =") + 12 : originalSourceText.indexOf("point B =");
-    const insertedText = (splitting ? "\n" : "") + "group {\n  point = coordinate(x: 25, y: 0)\n}\n";
+    const insertedText = (splitting ? "\n" : "") + "point = coordinate(x: 25, y: 0)\n";
     await act(async () => {
       window.dispatchEvent(new MessageEvent("message", {
         data: { type: "canvasCommand", commandId: "duplicateAsSnapshot", hostDocumentUri: "file:///tmp/snapshot-production.nui",
@@ -210,17 +210,12 @@ describe.skipIf(!existsSync(rustBinary))("VS Code production Snapshot path", () 
     }
     const committedElements = useCadDocumentStore.getState().doc.document.elements;
     const added = committedElements.filter(({ id }) => !originalIds.has(id));
-    expect(added).toHaveLength(2);
-    const root = added.find(({ type }) => type === "group");
-    const child = added.find(({ id }) => id !== root?.id);
-    expect(root).toMatchObject({ name: "" });
-    expect(child).toMatchObject({ name: "", parentGroupId: root!.id });
-    expect(root?.modifierNames ?? []).toEqual([]);
-    expect(child?.modifierNames ?? []).toEqual([]);
-    for (const key of ["styleId", "layerId", "style", "layer"]) {
-      expect(root).not.toHaveProperty(key);
-      expect(child).not.toHaveProperty(key);
-    }
+    expect(added).toHaveLength(1);
+    const child = added[0]!;
+    expect(child).toMatchObject({type:"freePoint",name:""});
+    expect(child.parentGroupId).toBeUndefined();
+    expect(child.modifierNames ?? []).toEqual([]);
+    for (const key of ["styleId","layerId","style","layer"]) expect(child).not.toHaveProperty(key);
     for (const id of originalIds) expect(committedElements.some((element) => element.id === id)).toBe(true);
 
     await waitFor(() => {
@@ -232,15 +227,13 @@ describe.skipIf(!existsSync(rustBinary))("VS Code production Snapshot path", () 
 
     act(() => useCadDocumentStore.getState().undo());
     expect(useCadDocumentStore.getState().sourceText).toBe(originalSourceText);
-    expect(useCadDocumentStore.getState().doc.document.elements.some(({ id }) => id === root!.id)).toBe(false);
+    expect(useCadDocumentStore.getState().doc.document.elements.some(({ id }) => id === child.id)).toBe(false);
     act(() => useCadDocumentStore.getState().redo());
     expect(useCadDocumentStore.getState().sourceText).toBe(committedSource);
     const redoneElements = useCadDocumentStore.getState().doc.document.elements;
     const redoneAdded = redoneElements.filter(({ id }) => !originalIds.has(id));
-    expect(redoneAdded).toHaveLength(2);
-    const redoneRoot = redoneAdded.find(({ type }) => type === "group");
-    expect(redoneRoot).toMatchObject({ name: "" });
-    expect(redoneAdded.some(({ id }) => id !== redoneRoot?.id &&
-      redoneElements.find((element) => element.id === id)?.parentGroupId === redoneRoot?.id)).toBe(true);
+    expect(redoneAdded).toHaveLength(1);
+    expect(redoneAdded[0]).toMatchObject({type:"freePoint",name:""});
+    expect(redoneAdded[0]?.parentGroupId).toBeUndefined();
   }, 30_000);
 });

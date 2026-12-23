@@ -3122,14 +3122,8 @@ const verifyCopiedBodyOwners = (
   const previous = compiled.sourceLexicalNamespace;
   const next = nextCompiled.sourceLexicalNamespace;
   if (!previous || !next) return false;
-  const previousSelectors = previous.styleSelectorsByStatementIndex.get(entry.statementInfo.statementIndex) ?? [];
-  const nextSelectors = next.styleSelectorsByStatementIndex.get(nextGroupIndex) ?? [];
-  if (previousSelectors.length !== nextSelectors.length || previousSelectors.some((selector, slot) =>
-    !selector.declaration || selector.declaration.statementId !== nextSelectors[slot]?.declaration?.statementId
-  )) return false;
-  const previousLayer = previous.layerMembershipsByStatementIndex.get(entry.statementInfo.statementIndex)?.layerIdentity;
-  const nextLayer = next.layerMembershipsByStatementIndex.get(nextGroupIndex)?.layerIdentity;
-  if (previousLayer !== nextLayer) return false;
+  if (inlineAttributeSetName(compiled,entry)!==null &&
+      !inlineAttributeSetProof(compiled,nextCompiled,entry,mapping.generatedGroupStatementId)) return false;
 
 
   for (const [oldBodyId, nextBodyId] of mapping.bodyStatementIds) {
@@ -3271,7 +3265,7 @@ const verifyCopiedBodyOwners = (
     }
   }
 
-  return nextCompiled.statements[nextGroupIndex]?.kind === "group";
+  return nextCompiled.statements[nextGroupIndex]?.kind === "namespace";
 };
 
 const generatedGroupFor = (
@@ -3282,7 +3276,7 @@ const generatedGroupFor = (
   const scopeId = compiled.sourceLexicalNamespace?.scopeIndex.scopeOfStatement.get(entry.statementIndex);
   if (!scopeId || !nextCompiled.sourceLexicalNamespace) return null;
   const candidates = nextCompiled.sourceLexicalNamespace.allDeclarations.filter((declaration) =>
-    declaration.kind === "group" &&
+    declaration.kind === "namespace" &&
     declaration.name === entry.statement.name &&
     declaration.scopeId === scopeId
   );
@@ -3354,6 +3348,42 @@ const generatedParameterMappingsFor = (
   return mappings;
 };
 
+const inlineAttributeSetName = (compiled: CompiledDslDocument, entry: InlineEntry): string | null => {
+  if (!entry.statement.modifierNames?.length && entry.statement.layerReference === undefined) return null;
+  const namespace=compiled.sourceLexicalNamespace;
+  const scope=namespace?.scopeIndex.scopeOfStatement.get(entry.statementIndex);
+  if(!namespace||!scope)return null;
+  const taken=new Set(namespace.allDeclarations.filter(declaration=>declaration.scopeId===scope).map(declaration=>declaration.name));
+  const base=entry.statement.name+"_geometry";
+  let name=base;
+  for(let suffix=2;taken.has(name);suffix++)name=base+suffix;
+  return name;
+};
+
+const inlineAttributeSetProof = (
+  compiled:CompiledDslDocument,nextCompiled:CompiledDslDocument,entry:InlineEntry,generatedNamespaceId:string
+): string|null => {
+  const name=inlineAttributeSetName(compiled,entry);
+  if(!name)return null;
+  const next=nextCompiled.sourceLexicalNamespace;
+  const previous=compiled.sourceLexicalNamespace;
+  const scope=previous?.scopeIndex.scopeOfStatement.get(entry.statementIndex);
+  const declarations=next?.allDeclarations.filter(declaration=>declaration.kind==="geometrySet"&&declaration.scopeId===scope&&declaration.name===name)??[];
+  if(declarations.length!==1||!next||!previous)return null;
+  const id=declarations[0]!.statementId;
+  const plan=next.geometrySetPlans?.get(id);
+  if(plan?.status!=="ready"||plan.selectors.length!==1||plan.selectors[0]?.targetStatementId!==generatedNamespaceId||
+      plan.selectors[0]?.selector.kind!=="namespaceWildcard")return null;
+  const expectedStyles=(previous.styleSelectorsByStatementIndex.get(entry.statementIndex)??[]).map(selector=>selector.declaration?.statementId);
+  if(expectedStyles.some(id=>!id))return null;
+  const expectedLayer=previous.layerMembershipsByStatementIndex.get(entry.statementIndex);
+  const expected=[...expectedStyles.map(id=>["style",id]),...(expectedLayer?.explicit?[["layer",expectedLayer.layerIdentity]]:[])];
+  const actual=[...next.geometrySetApplyPlans?.values()??[]].filter(plan=>plan.operands.some(operand=>operand.role==="target"&&operand.declarationStatementId===id))
+    .flatMap(plan=>plan.status==="ready"?plan.operands.filter(operand=>operand.role!=="target").map(operand=>[operand.role,operand.declarationStatementId]):[["invalid",null]]);
+  if(JSON.stringify(actual)!==JSON.stringify(expected))return null;
+  return id;
+};
+
 const replacementFor = (
   source: string,
   starts: readonly number[],
@@ -3370,15 +3400,14 @@ const replacementFor = (
   if (suffix === null) {
     return reject("unsafe-source-span", "Inline target の exact-current source range を解決できません。", entry.target);
   }
-  const gateText = entry.activity === "disabled"
-    ? "(enabled: false)"
-    : entry.activity === "hidden"
-      ? "(visible: false)"
-      : "";
-  const styles = entry.statement.modifierNames?.length
-    ? `[${entry.statement.modifierNames.map(formatDslName).join(", ")}]` : "";
-  const layer = entry.statement.layerReference === undefined
-    ? "" : ` in ${formatDslName(entry.statement.layerReference)}`;
+  if (entry.activity !== "visible") return reject("unsafe-rewrite", "廃止済みの activity 属性を移すことはできません。", entry.target);
+  const setName=inlineAttributeSetName(compiled,entry);
+  if((entry.statement.modifierNames?.length||entry.statement.layerReference!==undefined)&&!setName)return reject("unsafe-rewrite","Inline の属性集合名を証明できません。",entry.target);
+  const attributeLines=setName?[
+    `${instanceIndent}group ${formatDslName(setName)} = ${formatDslName(entry.statement.name)}::*`,
+    ...(entry.statement.modifierNames??[]).map(style=>`${instanceIndent}apply ${formatDslName(setName)}(style: ${formatDslName(style)})`),
+    ...(entry.statement.layerReference===undefined?[]:[`${instanceIndent}apply ${formatDslName(setName)}(layer: ${formatDslName(entry.statement.layerReference)})`])
+  ]:[];
   const localParameterLines = localParameterLoweringsFor(entry).map(({ parameter }) =>
       `${instanceIndent}${DSL_INDENT}const ${parameter.nameSource}: ${parameter.typeSource} = ${parameter.initializerSource}`
     );
@@ -3386,7 +3415,8 @@ const replacementFor = (
     startLine: entry.statementInfo.range.startLine,
     endLine: entry.statementInfo.range.endLine,
     replacementLines: [
-      `${instanceIndent}group ${formatDslName(entry.statement.name)}${styles}${layer}${gateText} {${suffix}`,
+      ...attributeLines,
+      `${instanceIndent}namespace ${formatDslName(entry.statement.name)} {${suffix}`,
       ...localParameterLines,
       ...rebaseBodyLines(entry.bodyTransformation.bodyLines, body.definitionIndent, instanceIndent),
       `${instanceIndent}}`
@@ -4141,7 +4171,12 @@ export const planInlineModule = (input: InlineModulePlanInput): InlineModulePlan
     }
   }
 
-  if (!preservesGeometrySetSelections(compiled.sourceLexicalNamespace, nextCompiled.sourceLexicalNamespace)) return reject("unsafe-rewrite", "Inline would change geometry-set membership.");
+  const provenNewGroupIds=new Set(activeEntries.flatMap(entry=>{
+    const mapping=mappings.get(entry.target.statementId);
+    const id=mapping&&inlineAttributeSetProof(compiled,nextCompiled,entry,mapping.generatedGroupStatementId);
+    return id?[id]:[];
+  }));
+  if (!preservesGeometrySetSelections(compiled.sourceLexicalNamespace, nextCompiled.sourceLexicalNamespace, provenNewGroupIds)) return reject("unsafe-rewrite", "Inline would change geometry-set membership.");
   const replacedIds = new Set(activeEntries.map((entry) => entry.target.statementId));
   if (!verifyPreservedSemanticOwners(source, compiled, nextCompiled, replacedIds, mappings)) {
     return reject("unsafe-rewrite", "Inline 後に preserved statement の semantic resolution が変化するため適用できません。");

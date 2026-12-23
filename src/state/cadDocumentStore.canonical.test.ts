@@ -25,6 +25,28 @@ describe("cadDocumentStore canonical text", () => {
     useCadDocumentStore.setState(initialCadDocumentState());
   });
 
+  it("never regenerates model-only text across an authored namespace or collection", () => {
+    const text = ["nui 1","namespace G {","  point A = coordinate(x:0,y:0) // keep","}","group Shapes = G::*"].join("\n");
+    seedText(text);
+    const state = useCadDocumentStore.getState();
+    expect(state.doc.document.requiresAuthoredSource).toBe(true);
+    const id = pointId("A");
+    state.updateElement(id, {x:3} as Partial<CadElement>);
+    const changed = useCadDocumentStore.getState();
+    expect(changed.elements.find(element=>element.id===id)).toMatchObject({x:3});
+    expect(changed.sourceText).toContain("namespace G {");
+    expect(changed.sourceText).toContain("group Shapes = G::*");
+    expect(changed.sourceText).toContain("// keep");
+    const before = changed.sourceText;
+    const errors = vi.spyOn(console,"error").mockImplementation(()=>{});
+    try {
+      const result = changed.commitDocumentChange({elements: changed.elements.map(element=>({...element, enabled:false,activity:"disabled"} as CadElement))});
+      expect(result.status).toBe("rejected");
+      expect(useCadDocumentStore.getState().sourceText).toBe(before);
+      expect(useCadDocumentStore.getState().doc).toBe(changed.doc);
+    } finally { errors.mockRestore(); }
+  });
+
   it("separates valid, warning-only, and fatal text states", () => {
     const valid = onePointSource();
     seedText(valid);
@@ -93,20 +115,20 @@ describe("cadDocumentStore canonical text", () => {
     );
     const renamedId = pointId("Renamed");
     const changed = useCadDocumentStore.getState().elements.map((element) =>
-      element.name === "B" ? ({ ...element, activity: "disabled", enabled: false, visible: true } as CadElement) : element
+      element.name === "B" ? ({ ...element, x: 12 } as CadElement) : element
     );
     useCadDocumentStore.getState().commitDocumentChange({ elements: changed });
     expect(useCadDocumentStore.getState().past).toHaveLength(2);
 
     useCadDocumentStore.getState().undo();
-    expect(useCadDocumentStore.getState().elements.find((element) => element.name === "B")?.activity).toBe("visible");
+    expect(useCadDocumentStore.getState().elements.find((element) => element.name === "B")).toMatchObject({x:10});
     expect(pointId("Renamed")).toBe(renamedId);
 
     useCadDocumentStore.getState().undo();
     expect(pointId("A")).toBe(renamedId);
     useCadDocumentStore.getState().redo();
     useCadDocumentStore.getState().redo();
-    expect(useCadDocumentStore.getState().elements.find((element) => element.name === "B")?.activity).toBe("disabled");
+    expect(useCadDocumentStore.getState().elements.find((element) => element.name === "B")).toMatchObject({x:12});
   });
 
   // コメント・空行・未解決の color: 参照がモデルブリッジ編集後も保持されるかを
@@ -120,39 +142,20 @@ describe("cadDocumentStore canonical text", () => {
       "point B = coordinate(x: 10, y: 0)"
     ].join("\n"));
     const nextElements = useCadDocumentStore.getState().elements.map((element) =>
-      element.name === "B" ? ({ ...element, activity: "disabled", enabled: false, visible: true } as CadElement) : element
+      element.name === "B" ? ({ ...element, x: 12 } as CadElement) : element
     );
     useCadDocumentStore.getState().commitDocumentChange({ elements: nextElements });
     expect(useCadDocumentStore.getState().sourceText).toContain("// keep this comment");
   });
 
-  it("uses reconciler IDs for rename, line move, and cross-group move", () => {
-    seedText(dslTextForElements([
-      { id: "g", name: "G", type: "group", activity: "visible" },
-      { id: "a", name: "A", type: "freePoint", activity: "visible", x: 0, y: 0, parentGroupId: "g" },
-      { id: "h", name: "H", type: "group", activity: "visible" },
-      { id: "b", name: "B", type: "freePoint", activity: "visible", x: 10, y: 0, parentGroupId: "h" }
-    ]));
-    const aId = pointId("A");
-    const bId = pointId("B");
-
-    useCadDocumentStore.getState().commitText(dslTextForElements([
-      { id: "g", name: "G", type: "group", activity: "visible" },
-      { id: "a", name: "Renamed", type: "freePoint", activity: "visible", x: 0, y: 0, parentGroupId: "g" },
-      { id: "h", name: "H", type: "group", activity: "visible" },
-      { id: "b", name: "B", type: "freePoint", activity: "visible", x: 10, y: 0, parentGroupId: "h" }
-    ]), "test");
+  it("uses reconciler IDs for rename, line move, and cross-namespace move", () => {
+    seedText(["nui 1","namespace G {","  point A = coordinate(x:0,y:0)","}","namespace H {","  point B = coordinate(x:10,y:0)","}"].join("\n"));
+    const aId=pointId("A"), bId=pointId("B");
+    useCadDocumentStore.getState().commitText(useCadDocumentStore.getState().sourceText.replace("point A","point Renamed"),"test");
     expect(pointId("Renamed")).toBe(aId);
-
-    useCadDocumentStore.getState().commitText(dslTextForElements([
-      { id: "g", name: "G", type: "group", activity: "visible" },
-      { id: "h", name: "H", type: "group", activity: "visible" },
-      { id: "b", name: "B", type: "freePoint", activity: "visible", x: 10, y: 0, parentGroupId: "h" },
-      { id: "a", name: "Renamed", type: "freePoint", activity: "visible", x: 0, y: 0, parentGroupId: "h" }
-    ]), "test");
+    useCadDocumentStore.getState().commitText(["nui 1","namespace G {","}","namespace H {","  point B = coordinate(x:10,y:0)","  point Renamed = coordinate(x:0,y:0)","}"].join("\n"),"test");
     expect(pointId("Renamed")).toBe(aId);
     expect(pointId("B")).toBe(bId);
-
     useCadDocumentStore.getState().undo();
     expect(pointId("Renamed")).toBe(aId);
     expect(pointId("B")).toBe(bId);
@@ -179,7 +182,7 @@ describe("cadDocumentStore canonical text", () => {
   it("keeps bridge element object identity and ignores preview/snapshot state", () => {
     seedText(twoPointSource());
     const before = useCadDocumentStore.getState();
-    const changedA = { ...before.elements[0], activity: "disabled", enabled: false, visible: true } as CadElement;
+    const changedA = { ...before.elements[0], x: 4 } as CadElement;
     const nextElements = [changedA, before.elements[1]];
     useCadDocumentStore.getState().previewDocumentChange({
       elements: before.elements.map((element) => ({ ...element }) as CadElement)

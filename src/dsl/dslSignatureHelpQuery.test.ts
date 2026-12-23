@@ -61,12 +61,12 @@ describe("DSL Signature Help query", () => {
     const transformation = queryAt("nui 1\nmove @A (from: @P, ");
 
     expect(construction?.signatures[0]?.parameters.map((parameter) => parameter.name)).toEqual([
-      "x", "y", "enabled", "visible"
+      "x", "y"
     ]);
     expect(construction?.activeParameter).toBe(1);
     expect(construction?.signatures[0]?.parameters.some((parameter) => ["id", "roles", "parent", "branch"].includes(parameter.name))).toBe(false);
     expect(transformation?.signatures[0]?.parameters.map((parameter) => parameter.name)).toEqual([
-      "from", "to", "scale", "angleDeg", "mirrorX", "enabled"
+      "from", "to", "scale", "angleDeg", "mirrorX"
     ]);
     expect(transformation?.signatures[0]?.parameters[0]).toMatchObject({
       type: "point",

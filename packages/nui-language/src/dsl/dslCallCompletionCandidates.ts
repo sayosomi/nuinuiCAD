@@ -4,9 +4,7 @@ import { elementTypeLabels } from "../types/geometry";
 import { dslCompletionMetadataForType } from "./dslCompletionMetadata";
 import {
   allConstructionSpecs,
-  commonArgSpecs,
   constructionCandidatesFor,
-  MUTATION_CATEGORY,
   type DslConstructionCategory,
   type DslConstructionSpec,
 } from "./dslConstructions";
@@ -40,24 +38,14 @@ export const pureGeometryValueConstructionCandidates = (
     }));
 };
 
-export const userFacingTransformCopyArguments = (namespaceTransition?: true) =>
-  namespaceTransition ? transformCopyDeclarationArguments.filter(arg => !isActivityGateKey(arg.name)) : transformCopyDeclarationArguments;
+export const userFacingTransformCopyArguments = (_namespaceTransition?: true) =>
+  (void _namespaceTransition, transformCopyDeclarationArguments.filter(arg => !isActivityGateKey(arg.name)));
 
-/**
- * The user-facing construction argument projection is shared by Completion
- * and Signature Help. Serializer/runtime-owned arguments remain deliberately
- * outside this projection.
- */
-export const userFacingConstructionArgumentSpecs = (spec: DslConstructionSpec, namespaceTransition?: true): readonly DslConstructionSpec["args"][number][] => {
-  if (namespaceTransition) return spec.args.filter(arg => !isActivityGateKey(arg.arg));
-  if (spec.category === "transformation") return spec.args;
-  const byName = new Map(spec.args.map((arg) => [arg.arg, arg]));
-  for (const arg of commonArgSpecs) {
-    if (arg.arg === "color" && spec.category === MUTATION_CATEGORY) continue;
-    if (isActivityGateKey(arg.arg) && !byName.has(arg.arg)) byName.set(arg.arg, arg);
-  }
-  return [...byName.values()];
-};
+/** The public construction argument projection is shared by Completion,
+ * Signature Help and the generated reference. Runtime-owned model fields
+ * and retired activity controls do not become Source arguments. */
+export const userFacingConstructionArgumentSpecs = (spec:DslConstructionSpec,_namespaceTransition?:true):readonly DslConstructionSpec["args"][number][] =>
+  (void _namespaceTransition, spec.args.filter(arg=>!isActivityGateKey(arg.arg)));
 
 /**
  * The construction spec is the sole argument-key authority. Completion

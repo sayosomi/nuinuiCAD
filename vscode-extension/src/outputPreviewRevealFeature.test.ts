@@ -383,13 +383,13 @@ describe("VS Code Output Preview Reveal lifecycle", () => {
     const uri = "file:///tmp/reveal.nui";
     const graphSource = [
       "nui 1", 'import "./probe.nui" as probe',
-      "group G {",
+      "namespace G {",
       "  instance inserted = probe::Panel()",
       "  line L = segment(start: (0, 0), end: (10, 0))",
       "  line M = segment(start: (0, 20), end: (10, 20))",
       "}",
-      "layout Printed {",
-      "  place G(at: (0, 0))",
+      "group GPrint=G::*","layout Printed {",
+      "  place GPrint(at: (0, 0))",
       "}",
       "svg P(layout: Printed, layers: [default], margin: 1)"
     ].join("\n");

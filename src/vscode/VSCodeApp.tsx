@@ -1,3 +1,4 @@
+import { runtimeTemplateIdsByGeneratedId } from "../model/runtimeOccurrence";
 import type { CanvasLayerDefinitionSelection, CanvasLayerViewOverride } from "../model/canvasLayerPresentation";
 import { currentImmutableRevealLine, immutableRevealLineBounds } from "./canvasImmutableLineReveal";
 import { isCanvasLayerViewOverrides, sameCanvasLayerViewFrame, type CanvasLayerSourceDefault, type VscodeCanvasLocalLayerBindingWitness, type VscodeCanvasLayerViewRestore, type VscodeCanvasLayerViewUpdate } from "./canvasLayerVisibilityProtocol";
@@ -44,7 +45,7 @@ import { parseCssColor, readVSCodeCanvasTheme } from "./vscodeCanvasTheme";
 import {
   isDslRevealRuntimeSemanticProjection,
   queryDslCanvasSourceDefinition,
-  sourceOwnerForRuntimeElementId
+  sourceOwnerForRuntimeElementId, authoredNamespaceRuntimeDescendants
 } from "@nuinuicad/nui-language";
 import { projectDslRevealImmutableLine, queryDslCanvasRevealSourceTarget } from "@nuinuicad/nui-language";
 import {
@@ -56,8 +57,7 @@ import { runtimeScalarDiagnostics } from "../scalars/runtimeScalarDiagnostics";
 import { runtimeGeometryDiagnostics } from "../geometry/runtimeGeometryDiagnostics";
 import { canvasDrawablePresentationElementIds, canvasElementDrawingBounds, canvasPathSegmentsDrawingBounds, effectiveCanvasVisibleElementIds } from "../geometry/canvasDrawingBounds";
 import { navigableMirrorCopyPreviewGroups } from "../geometry/mirrorCopyPreviewPresentation";
-import { projectCanvasLayerPresentation } from "../model/canvasLayerPresentation";
-import { groupCanvasGeometry } from "../geometry/groupCanvasGeometry";
+import { projectCanvasLayerPresentation, canvasLayerVisibleElementIds } from "../model/canvasLayerPresentation";
 import {
   canvasSelectionEligibleElementIds as computeCanvasSelectionEligibleElementIds
 } from "../geometry/canvasSelectionEligibility";
@@ -2845,9 +2845,6 @@ export const VSCodeApp = ({ api }: { api: VscodeWebviewApi }) => {
         viewOverrides: useCadUiStore.getState().canvasLayerViewOverrides,
         sourceVisibility: true
       });
-      const drawingModifiers = current.state.modifiers ?? [];
-      const effectiveVisibleElementIds = effectiveDrawElementIds(runtimeElements, drawingModifiers);
-      const effectiveEnabledElementIds = effectiveEvaluationElementIds(runtimeElements, drawingModifiers);
       const selectionEligibleIds = computeCanvasSelectionEligibleElementIds({
         elements: runtimeElements,
         evaluation: currentEvaluation,
@@ -2855,11 +2852,6 @@ export const VSCodeApp = ({ api }: { api: VscodeWebviewApi }) => {
         showCanvasPoints: useCadUiStore.getState().showCanvasPoints,
         canvasLayerPresentation: layerPresentation
       });
-      const revealEligibleIds = new Set(selectionEligibleIds);
-      for (const element of runtimeElements) {
-        if (element.type === "group") revealEligibleIds.add(element.id);
-      }
-
       const selectionIds: string[] = [];
       const seenSelectionIds = new Set<string>();
       for (const proof of message.generatedGroups) {
@@ -2868,46 +2860,20 @@ export const VSCodeApp = ({ api }: { api: VscodeWebviewApi }) => {
         if (
           !statementId ||
           !statement ||
-          statement.kind !== "group" ||
+          statement.kind !== "namespace" ||
           statement.name !== proof.generatedGroupName ||
           statement.sourceRevision !== current.source.sourceRevision ||
           statement.documentRange.from !== proof.sourceRange.from ||
           statement.documentRange.to !== proof.sourceRange.to
         ) continue;
-        const sourceTarget = queryDslCanvasRevealSourceTarget({
-          source: current.source,
-          compiled: current.compiled,
-          position: proof.sourceRange.from
-        });
-        if (
-          sourceTarget.status !== "resolved" ||
-          sourceTarget.target.kind !== "statement-owner" ||
-          sourceTarget.target.sourceStatementIndex !== proof.sourceStatementIndex
-        ) continue;
-        const revealResult = queryDslCanvasRevealRuntimeTarget({
-          target: sourceTarget.target,
-          compiled: current.compiled,
-          moduleGeometryRuntime: current.compiled.moduleGeometryRuntime,
-          elements: runtimeElements,
-          effectiveVisibleElementIds,
-          effectiveEnabledElementIds,
-          selectionEligibleElementIds: revealEligibleIds
-        });
-        if (revealResult.status !== "resolved") continue;
-        for (const runtimeElementId of revealResult.runtimeElementIds) {
-          const element = runtimeElements.find((candidate) => candidate.id === runtimeElementId);
-          const descendants = element?.type === "group"
-            ? groupCanvasGeometry({
-                groupId: runtimeElementId,
-                elements: runtimeElements,
-                evaluation: currentEvaluation,
-              })?.renderableDescendantIds ?? []
-            : [runtimeElementId];
-          for (const selectionId of descendants) {
-            if (!selectionEligibleIds.has(selectionId) || seenSelectionIds.has(selectionId)) continue;
-            seenSelectionIds.add(selectionId);
-            selectionIds.push(selectionId);
-          }
+        for (const id of authoredNamespaceRuntimeDescendants(
+          { ...current.compiled, moduleMaterialization: runtimePresentation?.revealMaterialization ?? current.compiled.moduleMaterialization,
+            statementMap: current.compiled.statementMap! },
+          proof.sourceStatementIndex, runtimeElements, runtimeTemplateIdsByGeneratedId(currentEvaluation.forGroupGeneratedRows)
+        )) {
+          if (!selectionEligibleIds.has(id) || seenSelectionIds.has(id)) continue;
+          seenSelectionIds.add(id);
+          selectionIds.push(id);
         }
       }
 
@@ -3726,7 +3692,7 @@ export const VSCodeApp = ({ api }: { api: VscodeWebviewApi }) => {
             : selectionEligibleIds;
           const revealPresentation = {
             elements: runtimeElements,
-            effectiveVisibleElementIds,
+            effectiveVisibleElementIds: canvasLayerVisibleElementIds(effectiveVisibleElementIds, layers),
             effectiveEnabledElementIds,
             selectionEligibleElementIds: revealEligibility
           };
@@ -4357,18 +4323,9 @@ export const VSCodeApp = ({ api }: { api: VscodeWebviewApi }) => {
   }, [api]);
 
   const postLayerBindingDefinition = useCallback((
-    bindingId: string, sourceRevision: number, graphRevision?: number,
-    localWitness?: VscodeCanvasLocalLayerBindingWitness
-  ) => {
-    const source = lastAuthoritativeHostSourceSnapshotRef.current;
-    const state = useCadDocumentStore.getState();
-    if (!source?.hostDocumentUri || latestHostDocumentVersionRef.current !== source.documentVersion ||
-        graphRevision !== multiDocumentRuntimePresentationRef.current?.graphRevision ||
-        state.sourceText !== state.docText || normalizedSourceFor(state.sourceText) !== source.normalizedSource) return;
-    api.postMessage({ type: "canvasLayerBindingDefinition", documentUri: source.hostDocumentUri,
-      documentVersion: source.documentVersion, sourceRevision, graphRevision, bindingId,
-      ...(localWitness ? { localWitness, normalizedSource: source.normalizedSource } : {}) });
-  }, [api]);
+    _bindingId: string, _sourceRevision: number, _graphRevision?: number,
+    _localWitness?: VscodeCanvasLocalLayerBindingWitness
+  ) => { void _bindingId; void _sourceRevision; void _graphRevision; void _localWitness; /* Source Layer visibility bindings are retired. */ }, []);
 
   const currentImmutableLineReveal = immutableLineReveal &&
     immutableLineReveal.documentVersion === latestHostDocumentVersion &&

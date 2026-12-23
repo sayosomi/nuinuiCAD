@@ -1,4 +1,4 @@
-import { sourceDeclarationsInNamespace } from "./sourceLexicalNamespaceIndex";
+import { sourceDeclarationsInNamespace, sourceNamespaceForKind } from "./sourceLexicalNamespaceIndex";
 import { moduleExportShorthandSlotAt, moduleSemanticTargetKey, moduleShorthandParameterTargetAt } from "./moduleSemanticEditor";
 import { exactPhysicalSpan } from "./dslDiagnosticSpan";
 import { compileDslDocument, sourceInterpretationFor, type CompiledDslDocument } from "./dslDocument";
@@ -588,6 +588,19 @@ const projectSourceRenameEdits = (
   if (!declaration || !beforeStatementMap || !beforeStatementMap.statementIdByStatementIndex) {
     return { ok: false, rejection: unavailableRenameRejection() };
   }
+  const conflicts=sourceDeclarationsInNamespace(
+    compiled.sourceLexicalNamespace?.declarationsByScopeAndName.get(declaration.scopeId)?.get(newName.trim())??[],
+    sourceNamespaceForKind(declaration.kind)
+  ).filter(item=>item.statementId!==statementId);
+  if(conflicts.length){
+    const conflict=conflicts[0]!;
+    const range=conflict.nameSpan?physicalRange(compiled,conflict.statementIndex,conflict.nameSpan):null;
+    return{ok:false,rejection:{reason:"same-scope-collision",conflictingName:conflict.name,
+      conflictingLine:conflict.statement.line,
+      ...(conflicts.length===1&&range&&declaration.kind==="namespace"&&conflict.kind==="namespace"
+        ?{conflictingGroup:{statementId:conflict.statementId,sourceRevision:compiled.spans.sourceMap.sourceRevision,range}}:{})
+    }};
+  }
   const occurrenceIndex = createDslSemanticOccurrenceIndex(compiled);
   const identityKey = dslSemanticIdentityKey({ kind: "source", statementId });
   const occurrences = occurrenceIndex.occurrences.filter(
@@ -623,6 +636,11 @@ const projectSourceRenameEdits = (
         assignedElementIds: beforeStatementMap.elementIdByStatementIndex,
         assignedStatementIds: beforeStatementMap.statementIdByStatementIndex
       });
+  if(after?.statementMap&&after.sourceLexicalNamespace&&
+    after.statementMap.statementIdByStatementIndex&&
+    mapsMatch(beforeStatementMap.statementIdByStatementIndex,after.statementMap.statementIdByStatementIndex)&&
+    !semanticOccurrencesRemainStable(compiled,after,edits))
+    return{ok:false,rejection:{reason:"reference-resolution-change",family:"element"}};
   if (
     !after ||
     after.diagnostics.some((diagnostic) => diagnostic.severity === "error") ||
@@ -640,8 +658,7 @@ const projectSourceRenameEdits = (
       !after.moduleRuntimeContext?.valid ||
       !after.moduleRuntimeContext.graph.valid ||
       after.moduleRuntimeContext.rootDocumentId !== compiled.moduleRuntimeContext.rootDocumentId
-    )) ||
-    !semanticOccurrencesRemainStable(compiled, after, edits)
+    ))
   ) return { ok: false, rejection: unavailableRenameRejection() };
   if (compiled.moduleRuntimeContext) {
     if (!compiled.moduleSemanticAnalysis || !after.moduleSemanticAnalysis) {

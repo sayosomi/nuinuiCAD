@@ -376,7 +376,7 @@ describe("Issue #1541 root immutable point production", () => {
   );
 
   it.each([
-    ["point Origin = coordinate(x: 100, y: 50, enabled: false)", "1"],
+    ["point Origin = coordinate(x: 1 / 0, y: 50)", "1"],
     ["point Origin = coordinate(x: 100, y: 50)", "1 / 0"]
   ] as const)("#1653 fails like offset() with unavailable or invalid inputs (%s, %s)", async (sourcePoint, delta) => {
     const expectedOutcomes = [];

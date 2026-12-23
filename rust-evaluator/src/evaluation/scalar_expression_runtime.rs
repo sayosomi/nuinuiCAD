@@ -841,6 +841,34 @@ pub(super) fn resolve_effective_style_paint(
     visiting: &mut HashSet<(String, &'static str)>,
 ) -> Option<(Value, Option<String>, Value)> {
     geometry_builtin_runtime::selected_geometry(state, element_id, stage_path)?;
+    resolve_effective_style_paint_cell(state, resolver, element_id, slot, visiting)
+}
+
+/// Materialize a paint value for an actually evaluated drawing owner. Preview
+/// owners have no geometry snapshot, and this does not authorize geometry
+/// property reads from them. Both callers use the same winning-cell resolver.
+pub(super) fn resolve_effective_style_paint_for_presentation(
+    state: &EvaluationState,
+    resolver: &dyn ScalarDocumentBindingResolver,
+    element_id: &str,
+    slot: &'static str,
+    visiting: &mut HashSet<(String, &'static str)>,
+) -> Option<(Value, Option<String>, Value)> {
+    if !state.computed_geometry.contains_key(element_id)
+        && !state.mirror_copy_previews.contains_key(element_id)
+    {
+        return None;
+    }
+    resolve_effective_style_paint_cell(state, resolver, element_id, slot, visiting)
+}
+
+fn resolve_effective_style_paint_cell(
+    state: &EvaluationState,
+    resolver: &dyn ScalarDocumentBindingResolver,
+    element_id: &str,
+    slot: &'static str,
+    visiting: &mut HashSet<(String, &'static str)>,
+) -> Option<(Value, Option<String>, Value)> {
     let style = state.effective_style.get(element_id).or_else(|| {
         let row = state
             .for_group_generated_rows

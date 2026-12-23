@@ -30,7 +30,7 @@ export type TypedDeclarationAnalysisFixture = {
 
 export const typedDeclarationAnalysisFor = (
   source: string,
-  options: { readonly expectNoDiagnostics?: boolean } = {}
+  options: { readonly expectNoDiagnostics?: boolean; readonly authored?: true } = {}
 ): TypedDeclarationAnalysisFixture => {
   const parsed = parseDsl(source);
   expect(parsed.diagnostics.filter((item) => item.severity === "error")).toEqual([]);
@@ -47,7 +47,7 @@ export const typedDeclarationAnalysisFor = (
     stableStatementIdByIndex,
     reconciledContainers: { elementIdByStatementIndex, elements: compiled.elements },
     spans,
-    sourceNamespace
+    sourceNamespace, stagedRootScalarReferenceRoles: options.authored
   });
   if (options.expectNoDiagnostics !== false) expect(scalarAnalysisCompilation.diagnostics).toEqual([]);
   return {

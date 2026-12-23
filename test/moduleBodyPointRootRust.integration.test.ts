@@ -18,13 +18,13 @@ it("uses the defining Module's ordinary point in two calls from a saved import, 
     "nui 1", "point top = coordinate(x: 400, y: 50)",
     "module Small(base: point) {", "point N = offset(from: base, dx: 1, dy: 2)", "export { N }", "}",
     "export module Face(X: number) {", "point top = coordinate(x: X, y: 0)",
-    "group A {", "group notch {", "instance top = Small(base: module::top)",
+    "namespace A {", "namespace notch {", "instance top = Small(base: ::top)",
     "point P = offset(from: top.N, dx: 0, dy: 0)",
-    "point Q = offset(from: module::top, dx: 2, dy: 3)",
-    'text Label = label(anchor: module::top, text: "Tag", size: 2)', "}", "}",
-    "group Near {", "point top = coordinate(x: 66, y: 2)",
+    "point Q = offset(from: ::top, dx: 2, dy: 3)",
+    'text Label = label(anchor: ::top, text: "Tag", size: 2)', "}", "}",
+    "namespace Near {", "point top = coordinate(x: 66, y: 2)",
     "point Own = offset(from: top, dx: 1, dy: 1)", "}",
-    "export { Out: A::notch::P, Shift: A::notch::Q, top: module::top, Bare: Near::Own }", "}"
+    "export { Out: A::notch::P, Shift: A::notch::Q, top: ::top, Bare: Near::Own }", "}"
   ].join("\n");
   const source = [
     "nui 1", 'import "./lib.nui" as lib', "point top = coordinate(x: 800, y: 99)",
@@ -98,7 +98,7 @@ it("uses the defining Module's ordinary point in two calls from a saved import, 
  * The coordinates and expected source owner are authored independently; the
  * future defining-root rule is documented separately, not asserted as current.
  */
-const scopeBaseline = (depth: number, moduleOperand: string = "module::Anchor") => {
+const scopeBaseline = (depth: number, moduleOperand: string = "::Anchor") => {
   const library = [
     "nui 1",
     "point Anchor = coordinate(x: 400, y: 40)",
@@ -107,20 +107,20 @@ const scopeBaseline = (depth: number, moduleOperand: string = "module::Anchor") 
     "point Private = coordinate(x: 99, y: 9)",
     "line Edge = segment(start: (X, 0), end: (X + 10, 0))",
     ...Array.from({ length: depth }, (_, i) => [
-      `group G${i + 1} {`,
+      `namespace G${i + 1} {`,
       `point Anchor = coordinate(x: X + ${100 * (i + 1)}, y: ${i + 1})`
     ]).flat(),
     "point Nearest = offset(from: Anchor, dx: 1, dy: 0)",
     `point Defining = offset(from: ${moduleOperand}, dx: 2, dy: 0)`,
     ...Array.from({ length: depth }, () => "}"),
-    "export { Public: module::Anchor }",
+    "export { Public: ::Anchor }",
     "}"
   ].join("\n");
   const root = [
     "nui 1", 'import "./piece.nui" as lib',
     "point Anchor = coordinate(x: 800, y: 80)",
     ...Array.from({ length: depth }, (_, i) => [
-      `group G${i + 1} {`,
+      `namespace G${i + 1} {`,
       `point Anchor = coordinate(x: ${900 + i}, y: ${i + 1})`
     ]).flat(),
     "point FileAbsolute = offset(from: ::Anchor, dx: 0, dy: 0)",
@@ -192,7 +192,7 @@ const lexicalOwnerAt = (
 };
 
 it.each((["authoring", "formal-output"] as const).flatMap(purpose => [0, 1, 2, 3, 4, 5].map(depth => [depth, purpose] as const)))(
-  "#2964 S0 exact definition and file-root binding at Group depth %s (%s)",
+  "#2964 exact definition and file-root binding at namespace depth %s (%s)",
   async (depth, sourcePurpose) => {
     const fixture = scopeBaseline(depth);
     const context = await compileScopeBaseline(fixture, sourcePurpose);
@@ -209,7 +209,7 @@ it.each((["authoring", "formal-output"] as const).flatMap(purpose => [0, 1, 2, 3
     expect(anchors).toHaveLength(depth + 2);
     for (const [reader, operand, expectedFrom] of [
       ["Nearest", "Anchor", anchors[depth + 1]!],
-      ["Defining", "module::Anchor", anchors[1]!]
+      ["Defining", "::Anchor", anchors[1]!]
     ] as const) {
       const proof = lexicalOwnerAt(context, libraryId, fixture.library, reader, operand);
       expect(proof.resolution.lookup.kind).toBe("resolved");
@@ -243,7 +243,7 @@ it.each((["authoring", "formal-output"] as const).flatMap(purpose => [0, 1, 2, 3
     }));
     for (const [i, segment] of qualified.resolution.segments.entries()) {
       const expected = i === depth ? fixture.root.lastIndexOf("Anchor =") :
-        fixture.root.indexOf("group G" + (i + 1) + " {") + "group ".length;
+        fixture.root.indexOf("namespace G" + (i + 1) + " {") + "namespace ".length;
       expect(segment.statement.namePhysicalSpan?.segments).toEqual([{
         from: expected, to: expected + expectedNames[i]!.length
       }]);
@@ -294,30 +294,18 @@ it.each((["authoring", "formal-output"] as const).flatMap(purpose => [0, 1, 2, 3
   });
 
 it.each(["authoring", "formal-output"] as const)(
-  "#2964 S0 distinguishes the old absolute scope, forbidden outer capture, and multi-segment qualifier (%s)",
+  "#2964 rejects retired module qualifier, private capture, and wrong type (%s)",
   async sourcePurpose => {
-    const absolute = scopeBaseline(4, "::Anchor");
-    const context = await compileScopeBaseline(absolute, sourcePurpose);
-    const lexical = lexicalOwnerAt(context, context.libraryId, absolute.library, "Defining", "::Anchor");
-    expect(lexical.resolution.lookup.kind).toBe("resolved");
-    if (lexical.resolution.lookup.kind !== "resolved") throw Error("Missing old file scope");
-    expect(lexical.resolution.lookup.declaration.statement.namePhysicalSpan?.segments).toEqual([{
-      from: absolute.library.indexOf("Anchor ="), to: absolute.library.indexOf("Anchor =") + "Anchor".length
-    }]);
-    const reference = context.runtime.analysisFor(context.libraryId)?.definitions.find(item => item.name === "Piece")
-      ?.bodyStatements.find(body => body.statementIndex === lexical.index)?.geometryReferences[0]?.reference;
-    expect(reference).toMatchObject({ resolution: "outerCapture", target: null });
-    expect(context.compiled.document).toBeNull();
-    const multi = await compileScopeBaseline(scopeBaseline(4, "module::G1::Anchor"), sourcePurpose);
-    expect(multi.compiled.document).toBeNull();
-    expect(multi.runtime.analysisFor(multi.libraryId)?.diagnostics).toEqual(expect.arrayContaining([
-      expect.objectContaining({ code: "module-body-root-requires-whole-geometry", severity: "error" })
-    ]));
-    const wrongType = await compileScopeBaseline(scopeBaseline(4, "module::Edge"), sourcePurpose);
-    expect(wrongType.compiled.document).toBeNull();
-    expect(wrongType.runtime.analysisFor(wrongType.libraryId)?.diagnostics).toEqual(expect.arrayContaining([
-      expect.objectContaining({ code: "module-geometry-type-mismatch", severity: "error" })
-    ]));
+    for (const operand of ["module::Anchor", "module::G1::Anchor", "::Edge"]) {
+      const rejected = await compileScopeBaseline(scopeBaseline(4, operand), sourcePurpose);
+      expect(rejected.compiled.document).toBeNull();
+      expect([...(rejected.graph.nodes.get(rejected.libraryId)?.artifact.parsed.diagnostics ?? []), ...(rejected.runtime.analysisFor(rejected.libraryId)?.diagnostics ?? []), ...rejected.compiled.diagnostics].some(diagnostic =>
+        diagnostic.severity === "error" && diagnostic.code === (operand.startsWith("module::")
+          ? "namespace-module-root-retired" : "module-geometry-type-mismatch"))).toBe(true);
+    }
+    const multi = await compileScopeBaseline(scopeBaseline(4, "::G1::Anchor"), sourcePurpose);
+    expect(multi.compiled.diagnostics).toEqual([]);
+    expect(multi.compiled.document).not.toBeNull();
     const privateFixture = scopeBaseline(4);
     const privateUse = await compileScopeBaseline({ ...privateFixture, root: privateFixture.root.replace("First.Public", "First.Private") }, sourcePurpose);
     expect(privateUse.compiled.document).toBeNull();
@@ -327,17 +315,17 @@ it.each(["authoring", "formal-output"] as const)(
 const sameNameInterval = (extractName: string, prefix: string) => ({
   library: [
     "nui 1",
-    "group Guide {",
+    "namespace Guide {",
     " point Upper = coordinate(x: 402, y: 0)",
     " point Lower = coordinate(x: 408, y: 0)",
     "}",
     "export module Piece(X: number) {",
     " line Outline = segment(start: (X,0), end: (X + 10,0))",
-    " group Guide {",
+    " namespace Guide {",
     "  point Upper = coordinate(x: X + 2, y: 0)",
     "  point Lower = coordinate(x: X + 8, y: 0)",
     " }",
-    " group Inside {",
+    " namespace Inside {",
     `  extract ${extractName}(source: Outline, parts: [Part: ${prefix}Guide::Upper..${prefix}Guide::Lower])`,
     `  point Start = offset(from: ${extractName}.Part#start, dx: 0, dy: 0)`,
     `  point End = offset(from: ${extractName}.Part#end, dx: 0, dy: 0)`,
@@ -362,7 +350,7 @@ it.each(["authoring", "formal-output"] as const)(
     const declaration = lib.parsed.statements[extractIndex]!;
     if (declaration.kind !== "extract" || declaration.parts[0]?.kind !== "interval") throw Error("Missing authored interval");
     const interval = declaration.parts[0];
-    const groupFrom = control.library.lastIndexOf("group Guide {") + "group ".length;
+    const groupFrom = control.library.lastIndexOf("namespace Guide {") + "namespace ".length;
     for (const [name, expectedFrom] of [
       ["Upper", control.library.lastIndexOf("Upper =")],
       ["Lower", control.library.lastIndexOf("Lower =")]
@@ -409,13 +397,14 @@ it.each(["authoring", "formal-output"] as const)(
 
     const qualified = await compileScopeBaseline(sameNameInterval("Guide", "module::"), sourcePurpose);
     expect(qualified.compiled.document).toBeNull();
-    const errors = qualified.runtime.analysisFor(qualified.libraryId)?.diagnostics.filter(item => item.severity === "error") ?? [];
+    const errors = [...(qualified.graph.nodes.get(qualified.libraryId)?.artifact.parsed.diagnostics ?? []), ...(qualified.runtime.analysisFor(qualified.libraryId)?.diagnostics ?? []), ...qualified.compiled.diagnostics].filter(item => item.severity === "error");
     expect(errors).toEqual(expect.arrayContaining([
-      expect.objectContaining({ code: "module-body-root-requires-whole-geometry" })
+      expect.objectContaining({ code: "namespace-module-root-retired" })
     ]));
     const oldAbsoluteFixture = sameNameInterval("Guide", "::");
     const oldAbsolute = await compileScopeBaseline(oldAbsoluteFixture, sourcePurpose);
-    expect(oldAbsolute.compiled.document).toBeNull();
+    expect(oldAbsolute.compiled.diagnostics).toEqual([]);
+    expect(oldAbsolute.compiled.document).not.toBeNull();
     const absoluteLib = oldAbsolute.graph.nodes.get(oldAbsolute.libraryId)!.artifact;
     const absoluteHead = absoluteLib.parsed.statements.findIndex(statement => statement.kind === "extract" && statement.name === "Guide");
     const absolutePath = parseDslSourceReference("::Guide::Upper");
@@ -423,7 +412,7 @@ it.each(["authoring", "formal-output"] as const)(
     const absoluteOwner = resolveSourceLexicalPathSegments(absoluteLib.sourceLexicalNamespace, absoluteHead, absolutePath.reference.path);
     expect(absoluteOwner.lookup.kind).toBe("resolved");
     if (absoluteOwner.lookup.kind !== "resolved") throw Error("Expected old file Group");
-    const fileFrom = oldAbsoluteFixture.library.indexOf("Upper =");
+    const fileFrom = oldAbsoluteFixture.library.lastIndexOf("Upper =");
     expect(absoluteOwner.lookup.declaration.statement.namePhysicalSpan?.segments).toEqual([{ from: fileFrom, to: fileFrom + 5 }]);
   });
 
@@ -434,7 +423,7 @@ const mirrorShadow = (innerName: string, operand: string = "Mirror.Bottom") => (
     " point Bottom = coordinate(x: X + 4, y: 3)",
     " line Highlight = segment(start: Bottom, end: (X + 4, 8))",
     " transformCopy Mirror(startPoint: (X,0), mirrorX: true, parts: [Bottom: Bottom])",
-    " group Colored {",
+    " namespace Colored {",
     "  if (true) {",
     `   transformCopy ${innerName}(startPoint: Bottom, endPoint: ${operand}, parts: [Part1: Highlight])`,
     `   point Start = offset(from: ${innerName}.Part1#start, dx: 0, dy: 0)`,
@@ -486,8 +475,8 @@ it.each(["authoring", "formal-output"] as const)(
       expect.objectContaining({ code: "module-undefined-geometry-reference", severity: "error" })
     ]));
     const oldAbsolute = await compileScopeBaseline(mirrorShadow("Mirror", "::Mirror.Bottom"), sourcePurpose);
-    expect(oldAbsolute.compiled.document).toBeNull();
-    expect(oldAbsolute.runtime.analysisFor(oldAbsolute.libraryId)?.diagnostics.some(item => item.severity === "error")).toBe(true);
+    expect(oldAbsolute.compiled.diagnostics).toEqual([]);
+    expect(oldAbsolute.compiled.document).not.toBeNull();
   });
 
 it.each([0, 1, 2, 3, 4, 5].flatMap(depth => (["authoring", "formal-output"] as const).map(purpose => ({ depth, purpose }))))("namespace transition: saved definitions and file scopes $depth ($purpose)", async ({ depth, purpose }) => {
@@ -605,13 +594,14 @@ it.each(["extract", "copy"] as const)("namespace transition: same-name %s points
 
 it.each(["::PrivateFile", "::Edge", "module::Anchor", "::G1::Missing"])("namespace transition rejects invalid operand %s", async operand => {
   const fixture = scopeBaseline(4, operand);
-  fixture.library = fixture.library.replaceAll("group G", "namespace G").replace("export { Public: module::Anchor }", "export { Public: ::Anchor }")
+  fixture.library = fixture.library.replaceAll("group G", "namespace G").replace("export { Public: ::Anchor }", "export { Public: ::Anchor }")
     .replace("point Anchor = coordinate(x: 400, y: 40)", "point PrivateFile = coordinate(x: 400, y: 40)");
   fixture.root = fixture.root.replaceAll("group G", "namespace G");
-  const { compiled, runtime, libraryId } = await compileScopeBaseline(fixture, "authoring", true);
+  const { compiled, runtime, libraryId, graph } = await compileScopeBaseline(fixture, "authoring", true);
   expect(compiled.document).toBeNull();
-  expect(runtime.analysisFor(libraryId)?.diagnostics.some(d => d.severity === "error")).toBe(true);
-  if (operand === "module::Anchor") expect(runtime.analysisFor(libraryId)?.diagnostics).toEqual(expect.arrayContaining([expect.objectContaining({code:"namespace-module-root-retired"})]));
+  const diagnostics = [...(graph.nodes.get(libraryId)?.artifact.parsed.diagnostics ?? []), ...(runtime.analysisFor(libraryId)?.diagnostics ?? []), ...compiled.diagnostics];
+  expect(diagnostics.some(d => d.severity === "error")).toBe(true);
+  if (operand === "module::Anchor") expect(diagnostics).toEqual(expect.arrayContaining([expect.objectContaining({code:"namespace-module-root-retired"})]));
 });
 
 it("namespace transition: nested number declarations, exported point, conditional scope and distinct callers", async () => {
@@ -744,14 +734,14 @@ it("namespace transition: pure scope does not interrupt iteration and conditiona
   } finally { await rust.dispose(); }
 });
 
-it.each([0, 1, 5])("namespace transition: legacy mirrorCopy Group includes descendants through depth %i", async depth => {
+it.each([0, 1, 5])("namespace mirrorCopy explicit path includes descendant through depth %i", async depth => {
   const library = "nui 1\nexport module Piece() {\npoint P = coordinate(x: 1, y: 2)\nexport { P }\n}";
   const root = [
-    "nui 1", 'import "./piece.nui" as lib', "group G {",
+    "nui 1", 'import "./piece.nui" as lib', "namespace G {",
     ...Array.from({length:depth},(_,i)=>"namespace N"+i+" {"),
     "point P = coordinate(x: 1, y: 2)", "line L = segment(start: P, end: (2, 2))",
     ...Array.from({length:depth},()=>"}"), "}",
-    "line C = mirrorCopy(axis1: (0,0), axis2: (0,10), baseLines: [G])"
+    `line C = mirrorCopy(axis1: (0,0), axis2: (0,10), baseLines: [G::${Array.from({length:depth},(_,i)=>"N"+i+"::").join("")}L])`
   ].join("\n");
   const {compiled,runtime,rootId} = await compileScopeBaseline({root,library}, "authoring", true);
   expect(runtime.analysisFor(rootId)?.diagnostics).toEqual([]);
@@ -857,7 +847,7 @@ export { P }
   }
 });
 
-it.each([{scope:"namespace",phase:true},{scope:"group",phase:true},{scope:"group",phase:undefined}] as const)("namespace transition: record-only lexical scopes have concrete binding control ($scope, phase=$phase)", async ({scope,phase}) => {
+it.each([{scope:"namespace",phase:true},{scope:"namespace",phase:undefined},{scope:"group",phase:undefined}] as const)("namespace transition: record-only lexical scopes have concrete binding control ($scope, phase=$phase)", async ({scope,phase}) => {
   const library=[
     "nui 1","record Box(x: number)","export module Piece(X: number) {",
     scope+" Outer {", scope+" Inner {", "const B: Box = Box(x: X)", "}", "}",
@@ -865,6 +855,7 @@ it.each([{scope:"namespace",phase:true},{scope:"group",phase:true},{scope:"group
   ].join("\n");
   const root='nui 1\nimport "./piece.nui" as lib\ninstance One = lib::Piece(X:5)\ninstance Two = lib::Piece(X:30)\npoint Use = offset(from: One.Q, dx: 1,dy:2)';
   const {compiled,runtime,libraryId} = await compileScopeBaseline({root,library}, "authoring", phase);
+  if (scope === "group") { expect(compiled.document).toBeNull(); expect(compiled.diagnostics.some(d => d.severity === "error")).toBe(true); return; }
   expect(runtime.analysisFor(libraryId)?.diagnostics).toEqual([]);
   expect(compiled.diagnostics).toEqual([]);
   if (!compiled.document) throw Error("missing document");

@@ -339,7 +339,7 @@ describe("#2386 source-only Style selectors on geometry const", () => {
 
   it("binds const and drawable uses to the same lexical declaration without paint leakage", () => {
     const text = [...declarations,
-      "group Shape {",
+      "namespace Shape {",
       "  const Anchor: point[Guide, Accent] = coordinate(x: 3, y: 4)",
       "  style Guide {", "    width: 5px,", "  }",
       "  line Styled[Guide] = segment(start: (0, 0), end: Anchor)",
@@ -383,9 +383,9 @@ describe("#1776 lexical Style authoring", () => {
     "style Ink {", "  width: 1px,", "}",
     "module Shape() {", "  style Ink {", "    width: 3px,", "  }",
     "  point End[Ink] = coordinate(x: 10, y: 0)", "}",
-    "group Front[Ink] {", "  style Ink {", "    width: 2px,", "  }",
-    "  instance Draw[Ink](enabled: true) = Shape()", "  point Surface[Ink] = coordinate(x: 0, y: 0)", "}",
-    "group Back {", "  style Other {", "    width: 4px,", "  }",
+    "point RootMark[Ink] = coordinate(x: 1, y: 1)", "namespace Front {", "  style Ink {", "    width: 2px,", "  }",
+    "  instance Draw[Ink] = Shape()", "  point Surface[Ink] = coordinate(x: 0, y: 0)", "}",
+    "namespace Back {", "  style Other {", "    width: 4px,", "  }",
     "  point Another[Other] = coordinate(x: 0, y: 1)", "}"
   ].join("\n");
 
@@ -394,8 +394,8 @@ describe("#1776 lexical Style authoring", () => {
     expect(snapshot.semantic.compiled.diagnostics).toEqual([]);
     const root = rangeAfter(scoped, "\nstyle ", "Ink");
     const leaf = rangeAfter(scoped, "module Shape() {\n  style ", "Ink");
-    const front = rangeAfter(scoped, "group Front[Ink] {\n  style ", "Ink");
-    const header = rangeAfter(scoped, "group Front[", "Ink");
+    const front = rangeAfter(scoped, "namespace Front {\n  style ", "Ink");
+    const header = rangeAfter(scoped, "point RootMark[", "Ink");
     const endpoint = rangeAfter(scoped, "point End[", "Ink");
     const instance = rangeAfter(scoped, "instance Draw[", "Ink");
     const surface = rangeAfter(scoped, "point Surface[", "Ink");
@@ -415,9 +415,9 @@ describe("#1776 lexical Style authoring", () => {
   it("rejects both ways of capture even when the candidate remains legal", () => {
     const draft = [
       "nui 1", "style A {", "  width: 1px,", "}", "style B {", "  width: 2px,", "}",
-      "group Outer {", "  style Local {", "    width: 3px,", "  }",
+      "namespace Outer {", "  style Local {", "    width: 3px,", "  }",
       "  point One[B] = coordinate(x: 1, y: 0)",
-      "  group Inner {", "    style Taken {", "      width: 4px,", "    }",
+      "  namespace Inner {", "    style Taken {", "      width: 4px,", "    }",
       "    point Two[Local] = coordinate(x: 2, y: 0)",
       "    point Three[A] = coordinate(x: 3, y: 0)", "  }", "}"
     ].join("\n");
@@ -431,19 +431,19 @@ describe("#1776 lexical Style authoring", () => {
   });
 
   it("uses the current instance header scope while a selector is unfinished", () => {
-    const full = scoped.replace("  instance Draw[Ink](enabled: true) = Shape()",
-      "  instance Draw[In](enabled: true) = Shape()");
-    const unfinished = scoped.replace("  instance Draw[Ink](enabled: true) = Shape()", "  instance Draw[In");
+    const full = scoped.replace("  instance Draw[Ink] = Shape()",
+      "  instance Draw[In] = Shape()");
+    const unfinished = scoped.replace("  instance Draw[Ink] = Shape()", "  instance Draw[In");
     for (const text of [full, unfinished]) {
       const result = completion(text, "  instance Draw[In");
       expect(result?.category).toBe("modifierReference");
       const candidate = result?.candidates.find(item => item.label === "Ink");
-      const expected = compiled(text).sourceLexicalNamespace?.styleDeclarations.find(item => item.statement.line === 13);
+      const expected = compiled(text).sourceLexicalNamespace?.styleDeclarations.find(item => item.statement.line === 14);
       expect(candidate).toMatchObject({ kind: "style", identity: expected?.statementId });
       expect(expected?.statementId).toBeTruthy();
       expect(result?.candidates.map(item => item.label)).not.toContain("Other");
     }
-    const multiline = scoped.replace("Draw[Ink](enabled: true)", "Draw[\n    In,\n  ](enabled: true)");
+    const multiline = scoped.replace("Draw[Ink]", "Draw[\n    In,\n  ]");
     const continued = completion(multiline, "    In");
     const token = rangeAfter(multiline, "Draw[\n    ", "In");
     expect(continued?.replacementRange).toEqual(token);
@@ -460,7 +460,7 @@ describe("#1776 lexical Style authoring", () => {
     const prefix = [
       "nui 1", "style Ink {", "  width: 1px,", "}",
       "module Shape() {", "  point Tip = coordinate(x: 0, y: 0)", "}",
-      "group Front {", "  style Ink {", "    width: 2px,", "  }", "  instance Use["
+      "namespace Front {", "  style Ink {", "    width: 2px,", "  }", "  instance Use["
     ].join("\n");
     for (const suffix of ["\n  ] = Shape()\n}", "", "\n    "]) {
       const source = prefix + "\n    " + suffix;
@@ -488,7 +488,7 @@ describe("#1776 lexical Style authoring", () => {
     const source = [
       "nui 1", "style RootOnly {", "  width: 1px,", "}",
       "module Shape() {", "  point Tip = coordinate(x: 0, y: 0)", "}",
-      "group Front {", "  style Ink {", "    width: 2px,", "  }",
+      "namespace Front {", "  style Ink {", "    width: 2px,", "  }",
       "  style Other {", "    width: 3px,", "  }", ...header, "}"
     ].join("\n");
     const caret = source.indexOf("|");
@@ -511,7 +511,7 @@ describe("#1776 lexical Style authoring", () => {
       declarationRange: rangeAfter(text, "\nstyle ", "Ink"), referenceRange: ref
     });
     expect(queryDslReferences({ ...snapshot, position: ref.from + 1 })?.referenceRanges).toEqual([
-      rangeAfter(text, "group Front[", "Ink"), ref, rangeAfter(text, "point Surface[", "Ink")
+      rangeAfter(text, "point RootMark[", "Ink"), ref, rangeAfter(text, "point Surface[", "Ink")
     ]);
     expect(completion(text, "instance Draw[I")?.candidates.map(item => item.label)).toEqual(["Ink"]);
 
@@ -589,7 +589,7 @@ describe("#1801 Style const references", () => {
   it("rejects wrong const targets at the precise property value without falling back to a Style default", () => {
     for (const [declaration, field, token, code] of [
       ["", "color", "Missing", "style-const-unresolved"],
-      ["group G {\n  const Scoped: number = 2\n}", "width", "Scoped", "style-const-unresolved"],
+      ["namespace G {\n  const Scoped: number = 2\n}", "width", "Scoped", "style-const-unresolved"],
       ["point Pin = coordinate(x: 0, y: 0)", "width", "Pin", "style-const-invalid-type"],
       ["const Bad: number = 2", "color", "Bad", "style-const-invalid-type"],
       ['const Bad: string = "accent"', "fill", "Bad", "style-const-invalid-color"],
@@ -672,7 +672,7 @@ describe("#1801 Style const references", () => {
 
   it("binds root Style uses to the root const, never to the shadow inside a Group", () => {
     const scoped = text + "\n" + [
-      "group Local {",
+      "namespace Local {",
       "  const LineWidth: number = 9",
       "  const Hidden: number = 8",
       "  point Probe = coordinate(x: LineWidth, y: Hidden)",
@@ -683,7 +683,7 @@ describe("#1801 Style const references", () => {
     const root = scoped.indexOf("LineWidth");
     const range = (from: number) => ({ from, to: from + "LineWidth".length });
     const rootUses = [...scoped.matchAll(/width: LineWidth/g)].map(match => range(match.index + "width: ".length));
-    const nested = scoped.indexOf("LineWidth", scoped.indexOf("group Local"));
+    const nested = scoped.indexOf("LineWidth", scoped.indexOf("namespace Local"));
     const innerUse = scoped.lastIndexOf("LineWidth") + 1;
     const pos = rootUses[0]!.from + 1;
     const snapshot = {

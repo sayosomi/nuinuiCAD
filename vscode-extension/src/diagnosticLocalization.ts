@@ -29,8 +29,8 @@ export const diagnosticTranslationCatalog = {
     ja: "レコードのフィールドには「.」を使います。{reference} → {correction}"
   },
   "diagnostic.reference-separator-namespace": {
-    en: "Use '::' for references inside a group: {reference} → {correction}.",
-    ja: "グループ内の参照には「::」を使います。{reference} → {correction}"
+    en: "Use '::' for references inside a namespace: {reference} → {correction}.",
+    ja: "名前空間内の参照には「::」を使います。{reference} → {correction}"
   },
   "diagnostic.reference-separator-member": {
     en: "Use '.' for public members or generated parts: {reference} → {correction}.",
@@ -332,7 +332,7 @@ export const diagnosticTranslationCatalog = {
   "diagnostic.style-background-invalid": { en: "Style background must be foreground, muted, accent, info, warning, error, #RRGGBB, or none.", ja: "style の background は foreground / muted / accent / info / warning / error、#RRGGBB、または none で指定してください。" },
   "diagnostic.style-fill-opacity-invalid-number": { en: "Style fillOpacity must be a finite number.", ja: "style の fillOpacity は有限な数値で指定してください。" },
   "diagnostic.style-fill-opacity-out-of-range": { en: "Style fillOpacity must be between 0 and 1 inclusive.", ja: "style の fillOpacity は 0 以上 1 以下で指定してください。" },
-  "diagnostic.mirror-copy-legacy-group-selector": { en: "Use an ordinary Group reference without @ in mirrorCopy.", ja: "mirrorCopy の group は @ を付けず通常の参照で指定してください。" },
+  "diagnostic.mirror-copy-legacy-group-selector": { en: "Use a list of line or path references in mirrorCopy instead of @Group.", ja: "mirrorCopy には @Group ではなく、線や path の参照配列を指定してください。" },
   "diagnostic.mirror-copy-invalid-group-reference": { en: "A Group reference in mirrorCopy cannot have an index or property.", ja: "mirrorCopy の group には添字やプロパティを指定できません。" },
   "diagnostic.style-const-unresolved": { en: "Style const '{name}' is not resolvable in this scope.", ja: "style の定数「{name}」をこのスコープで解決できません。" },
   "diagnostic.style-const-invalid-type": { en: "Style property '{property}' requires a const of the appropriate type, not '{name}'.", ja: "style の {property} に指定した「{name}」は対応する型の const ではありません。" },
@@ -357,7 +357,7 @@ export const diagnosticTranslationCatalog = {
   "diagnostic.example-occurrence-inaccessible": { en: "Generated geometry {name} is local to its example.", ja: "example の generated geometry「{name}」は外側から参照できません。" },
   "diagnostic.style-property-outside-style": { en: "Style properties are allowed only inside a style block.", ja: "style プロパティは style ブロック内にのみ書けます。" },
   "diagnostic.style-nested-definition": { en: "A style definition cannot be nested inside another block.", ja: "style 定義を別のブロック内にネストできません。" },
-  "diagnostic.style-block-invalid-statement": { en: "A style block may contain only visible, width, lineType, color, fill, fillOpacity, and background.", ja: "style ブロック内には visible / width / lineType / color / fill / fillOpacity / background だけを書けます。" },
+  "diagnostic.style-block-invalid-statement": { en: "A style block may contain only width, lineType, color, fill, fillOpacity, and background.", ja: "style ブロック内には width / lineType / color / fill / fillOpacity / background だけを書けます。" },
   "diagnostic.layout-block-invalid-statement": { en: "A layout block may contain only place statements.", ja: "layout ブロック内には place のみ書けます。" },
   "diagnostic.place-outside-layout": { en: "Place statements are allowed only inside a layout block.", ja: "place は layout ブロック内にのみ書けます。" },
   "diagnostic.statement-block-not-allowed": { en: "This statement cannot open a block.", ja: "この文はブロックを開けません。" },

@@ -1,3 +1,4 @@
+import { numericConstructionInputBindingIdFor, isRootNumericConstructionInputBinding } from "./rootNumericConstructionInputs";
 import { sourcePlacementFor } from "./dslSourceOutputProducts";
 import { geometrySetPublicDrawableExport } from "./geometrySetRuntimeSelection";
 import { resolveRecordStylePaint, resolveStyleModuleParameter } from "./dslModuleStyleParameterResolution";
@@ -9,7 +10,6 @@ import { readableRecordFields, resolveRecordMember } from "./recordSemanticAnaly
 import { tokenizeScalarExpression } from "../scalars/expressionTokenizer";
 import { collectScalarExpressionReferences } from "../scalars/expressionReferenceCollector";
 import { parseScalarExpression } from "../scalars/expressionParser";
-import { mirrorCopyGroupDeclarationAt } from "./mirrorCopyGroupReference";
 import { parseGeometryArrayExpression } from "./geometryArrayExpression";
 import { extractOperandLookupIndex } from "./extractSemantic";
 import { exactPhysicalSpan } from "./dslDiagnosticSpan";
@@ -591,6 +591,40 @@ const addQualifiedPathOccurrences = (
     const range = ranges.segments[index];
     if (range) add("reference", physical.from + range.start, physical.from + range.end, identity);
   });
+};
+
+/** Synthetic input bindings are scalar values, but their physical receiver
+ * is an ordinary authored geometry path. Prove that path against the graph,
+ * sidecar and lexical namespace before publishing the shared occurrences. */
+const addConstructionInputReceiverOccurrences = (compiled: CompiledDslDocument, add: AddOccurrence) => {
+  const namespace = compiled.sourceLexicalNamespace;
+  const source = compiled.spans.sourceMap.source;
+  if (!namespace) return;
+  for (const edge of compiled.typedDependencyGraph?.edges ?? []) {
+    if (edge.to.kind !== "binding" || !isRootNumericConstructionInputBinding(edge.to.id) || !edge.span || edge.reason) continue;
+    const statement = compiled.statements[edge.from.statementIndex];
+    const physical = statement && exactPhysicalSpan(compiled.spans, statement, edge.span);
+    const whole = physical?.segments[0];
+    if (!whole || physical.segments.length !== 1) continue;
+    const receiver = readDslReferencePathSegments(source, whole.from, whole.to);
+    if (receiver.kind !== "valid") continue;
+    const suffix = source.slice(receiver.end, whole.to);
+    const argument = (compiled.stagedRootScalarReferenceRoles
+      ? /^#input#([A-Za-z_][A-Za-z0-9_]*)$/u
+      : /^\.input\.([A-Za-z_][A-Za-z0-9_]*)$/u).exec(suffix)?.[1];
+    if (!argument) continue;
+    const argumentStart = whole.to - argument.length;
+    const site = compiled.numericConstructionInputReferences?.get(argumentStart);
+    if (!site || site.argument !== argument || site.referenceRange.from !== argumentStart || site.referenceRange.to !== whole.to) continue;
+    const path = { absolute: receiver.absolute, segments: receiver.segments.map(segment => segment.name) };
+    const lexical = resolveSourceLexicalPathSegments(namespace, edge.from.statementIndex, path);
+    if (lexical.lookup.kind !== "resolved" || lexical.segments.length !== receiver.segments.length ||
+        lexical.lookup.declaration.statementIndex !== edge.to.statementIndex ||
+        numericConstructionInputBindingIdFor(lexical.lookup.declaration.statementId, argument) !== edge.to.id) continue;
+    for (const [index, segment] of receiver.segments.entries()) {
+      add("reference", segment.start, segment.end, declarationIdentity(compiled, lexical.segments[index]!));
+    }
+  }
 };
 
 const recordTypeIdentityOccurrence = (identity: string): DslSemanticIdentity => ({ kind: "recordType", statementId: identity });
@@ -2451,11 +2485,6 @@ const addMirrorCopyGroupOccurrences = (compiled: CompiledDslDocument, add: AddOc
     const members = expression.kind === "literal" ? expression.members : [{ text: input.value, span: expression.span }];
     for (const member of members) {
       const span = { start: input.valueStart + member.span.start, end: input.valueStart + member.span.end };
-      const declaration = expression.kind === "literal" ? mirrorCopyGroupDeclarationAt(namespace, statementIndex, member.text) : null;
-      if (declaration) {
-        addQualifiedPathOccurrences(compiled, add, statementIndex, span, declarationIdentity(compiled, declaration));
-        continue;
-      }
       const reference = parseDslSourceReference(member.text);
       if (reference.kind !== "valid" || reference.reference.property || reference.reference.occurrenceIndex !== null) continue;
       const { path } = reference.reference;
@@ -2764,6 +2793,17 @@ export const createDslSemanticOccurrenceIndex = (
   const byKey = new Map<string, DslSemanticOccurrence>();
   const add: AddOccurrence = (kind, from, to, identity) => {
     if (!identity || !Number.isInteger(from) || !Number.isInteger(to) || from < 0 || from >= to) return;
+    // Some compiler roles report the proved full ::Name operand, others
+    // report its terminal identifier. The definition-root marker carries no
+    // declaration identity, so all shared consumers own the same name span.
+    if (kind === "reference") {
+      const text = compiled.spans.sourceMap.source.slice(from, to);
+      if (text.startsWith("::")) {
+        const path = readDslReferencePathSegments(text);
+        const terminal = path.kind === "valid" && path.segments.length === 1 ? path.segments[0] : undefined;
+        if (terminal?.start === 2 && terminal.end === text.length) from += terminal.start;
+      }
+    }
     const key = `${dslSemanticIdentityKey(identity)}:${from}:${to}`;
     const current = byKey.get(key);
     if (!current || (kind === "declaration" && current.kind === "reference")) {
@@ -2778,6 +2818,7 @@ export const createDslSemanticOccurrenceIndex = (
   ) => addQualifiedPathOccurrences(compiled, add, statementIndex, nameSpan, finalTarget);
 
   addTypedOccurrences(compiled, bindingAnalysis, add, addQualifiedPath);
+  addConstructionInputReceiverOccurrences(compiled, add);
   const namespace = compiled.sourceLexicalNamespace;
   if (namespace) {
     const addStaticNameReferences = (statementIndex: number, references: NonNullable<import("../scalars/textTemplate").TextTemplateAst["staticNameReferences"]>) => {

@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
-import { compileDslDocument, type DslDocumentData } from "@nuinuicad/nui-language";
+import { compileDslDocument, planDslRenameEditsResult, type DslDocumentData } from "@nuinuicad/nui-language";
 import { dslTextForElements } from "@nuinuicad/nui-language";
 import { analyzeRename, validateRenameReferenceStability } from "@nuinuicad/nui-language/document";
 import { initialCadDocumentState, useCadDocumentStore } from "../state/cadDocumentStore";
@@ -207,39 +207,38 @@ describe("rename propagation reference-form coverage", () => {
       "  width: 1px,",
       "}",
       "",
-      "group G [Draft] {",
-      "  point P in seam = coordinate(",
+      "namespace G {",
+      "  point P [Draft] in seam = coordinate(",
       "    x: 0,",
       "    y: 0,",
       "    )",
       "}",
-      "group Consumer {",
+      "namespace Consumer {",
       "  point User = offset(",
       "    from: G::P,",
       "    dx: 1,",
       "    dy: 0,",
       "  )",
       "}",
+      "group Piece = G::*",
       "layout Layout {",
-      "  place G(",
+      "  place Piece(",
       "    at: (0, 0),",
       "    angle: 0,",
       "    mirror: false,",
       "    )",
       "}"
     ].join("\n");
-    const after = expectSuccessfulRename({
-      source,
-      targetName: "G",
-      newName: "Pattern",
-      changedLineNumbers: [7, 15, 21]
-    });
+    seed(source);
+    const current=useCadDocumentStore.getState();
+    const revision=current.doc.spans.sourceMap.sourceRevision;
+    const result=planDslRenameEditsResult({source:{normalizedSource:source,sourceRevision:revision},semantic:{sourceRevision:revision,compiled:current.doc}},source.indexOf("namespace G")+10,"Pattern");
+    expect(result.status).toBe("ok");
+    if(result.status!=="ok")return;
+    const after=[...result.plan.edits].sort((a,b)=>b.from-a.from).reduce((text,edit)=>text.slice(0,edit.from)+edit.newText+text.slice(edit.to),source);
+    expect(after).toBe(source.replace("namespace G","namespace Pattern").replace("from: G::P","from: Pattern::P").replace("= G::*","= Pattern::*"));
+    expect(compileDslDocument(after).diagnostics).toEqual([]);
 
-    expect(after).toContain("layer seam");
-    expect(after).toContain("style Draft {\n  width: 1px,\n}");
-    expect(after).toContain("point P in seam");
-    expect(after).toContain("from: Pattern::P");
-    expect(after).toContain("place Pattern(");
   });
 
   it("names an explicit-id unnamed element, propagates its raw reference, and reloads cleanly", () => {
@@ -280,11 +279,11 @@ describe("rename propagation reference-form coverage", () => {
   it("keeps the absolute path on its original target across a same-name declaration in an inner group", () => {
     const source = [
       "nui 1",
-      "group A {",
+      "namespace A {",
       "  point Target = coordinate(x: 0, y: 0)",
       "}",
-      "group B {",
-      "  group A {",
+      "namespace B {",
+      "  namespace A {",
       "    point Renamed = coordinate(x: 1, y: 0)",
       "  }",
       "  point User = offset(from: ::A::Target, dx: 1, dy: 0)",
@@ -321,7 +320,7 @@ describe("rename propagation reference-form coverage", () => {
     const source = [
       "nui 1",
       "point Outer = coordinate(x: 0, y: 0)",
-      "group G {",
+      "namespace G {",
       "  point Inner = coordinate(x: 1, y: 0)",
       "  point User = offset(from: Outer, dx: 1, dy: 0)",
       "}"

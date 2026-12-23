@@ -147,11 +147,11 @@ describe("vscode_observe", () => {
     const documentPath = join(descriptorDirectory, "selection.nui");
     const sourceText = [
       "nui 1",
-      "group G {",
+      "namespace G {",
       "  line AB = segment(start: (0, 0), end: (10, 0))",
       "}",
-      "layout L {",
-      "  place G(at: (0, 0))",
+      "group Selected=G::*","layout L {",
+      "  place Selected(at: (0, 0))",
       "}",
       ""
     ].join("\n");
@@ -209,7 +209,7 @@ describe("vscode_observe", () => {
     const sourceText = [
       "nui 1",
       "module Inner() {",
-      "  group Body {",
+      "  namespace Body {",
       "    point P = coordinate(x: 1, y: 2)",
       "  }",
       "}",
@@ -235,8 +235,8 @@ describe("vscode_observe", () => {
     const second = liveElements.find((element) => element.name === "Second")!;
     const firstNested = liveElements.find((element) => element.name === "Nested" && element.parentGroupId === first.id)!;
     const secondNested = liveElements.find((element) => element.name === "Nested" && element.parentGroupId === second.id)!;
-    const firstBody = liveElements.find((element) => element.name === "Body" && element.parentGroupId === firstNested.id)!;
-    const secondBody = liveElements.find((element) => element.name === "Body" && element.parentGroupId === secondNested.id)!;
+    const firstBody = liveElements.find((element) => element.name === "P" && element.parentGroupId === firstNested.id)!;
+    const secondBody = liveElements.find((element) => element.name === "P" && element.parentGroupId === secondNested.id)!;
     const selected = [first, secondBody, firstNested, second, firstBody];
     const selectedElementIds = selected.map((element) => element.id);
     const selectedElementSources = selectedElementSourcesForCanvasObservation(

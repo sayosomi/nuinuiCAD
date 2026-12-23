@@ -1,3 +1,4 @@
+import { compileFreshCanonicalText } from "@nuinuicad/nui-language/document";
 import { describe, expect, it } from "vitest";
 import { compileDslToElements } from "@nuinuicad/nui-language";
 import { parseDsl } from "@nuinuicad/nui-language";
@@ -305,15 +306,15 @@ describe("compileTextTemplates: numeric-expression holes", () => {
     { kind: "inaccessible", expression: "L.length" },
     { kind: "invalid", expression: "G::L.notAProperty" }
   ])("fails closed for $kind geometry-property holes", ({ expression }) => {
-    const compiled = compileTemplatesFor([
+    const document = compileFreshCanonicalText(["nui 1",
       "const _unused: number = 0",
-      "group G {",
+      "namespace G {",
       "  line L = segment(start: (0, 0), end: (10, 0))",
       "}",
       'text T = label(text: "${' + expression + '}", anchor: none, size: 3)'
     ].join("\n"));
-    expect(compiled.templatesByOccurrenceKey.size).toBe(0);
-    expect(compiled.diagnostics).toMatchObject([
+    expect(document.status).toBe("fatal");
+    expect(document.diagnostics).toMatchObject([
       expect.objectContaining({ code: TEXT_TEMPLATE_HOLE_INVALID_CODE })
     ]);
   });

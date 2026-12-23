@@ -1,4 +1,4 @@
-import { parseDslSourceReferenceAt } from "./dslReferenceTokens";
+import { parseDslSourceReferenceAt, qualifiedDslCompletionPrefix } from "./dslReferenceTokens";
 import { scanCallArgs } from "./dslArgScanner";
 import { isBareDslIdentifierChar } from "./dslTokens";
 import type { DslCompletionContext } from "./dslCompletionContext";
@@ -91,18 +91,11 @@ export const dslModuleParameterTypeCompletionContextAt = (
 };
 
 const qualifiedMemberContextAt = (source: string, from: number, pos: number, argumentIndex: number): DslCompletionContext | null => {
-  const qualified = source.slice(from, pos).match(new RegExp(`[^\\s"'#=()[\\]{},;:.]+::[^\\s"'#=()[\\]{},;:.]*$`));
-  if (!qualified) return null;
-  const qualifiedStart = from + (qualified.index ?? 0);
-  if (qualified[0].startsWith("@") || source[qualifiedStart - 1] === "@") return null;
-  const separator = qualified[0].indexOf("::");
-  return {
-    kind: "moduleQualifiedMember",
-    from: from + (qualified.index ?? 0) + separator + 2,
-    to: pos,
-    qualifiedInstanceName: qualified[0].slice(0, separator),
-    argumentIndex
-  };
+  const qualified=qualifiedDslCompletionPrefix(source,from,pos);
+  if(!qualified)return null;
+  return {kind:"moduleQualifiedMember",from:qualified.from,to:pos,
+    qualifiedInstanceName:qualified.qualifier,argumentIndex};
+
 };
 
 

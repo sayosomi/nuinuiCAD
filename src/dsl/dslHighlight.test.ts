@@ -61,7 +61,7 @@ describe("DSL highlighting", () => {
   });
 
   it("classifies block braces and new document keywords", () => {
-    expect(tokenKinds("group G {")).toEqual(["keyword", "plain", "reference", "plain", "operator"]);
+    expect(tokenKinds("namespace G {")).toEqual(["keyword", "plain", "reference", "plain", "operator"]);
     expect(tokenKinds("}")).toEqual(["operator"]);
     expect(tokenKinds("} else {")).toEqual(["operator", "plain", "keyword", "plain", "operator"]);
     expect(tokenKinds("if (1) {")).toEqual(expect.arrayContaining(["keyword", "number", "operator"]));

@@ -514,11 +514,11 @@ async function importedModuleControls(record: Record<string, unknown>): Promise<
     expect(modules.map(d => d.label)).not.toContain("DirtyOnly");
     evidence.push({ name: c.name, disposition: c.disposition, diagnostic: toNuiDiagnostic(c.source, diagnostic), result, positiveCandidates: modules, savedSource: positive.graph.nodes.get(libId)!.artifact.source });
   }
-  const shadow = createNuiLanguageSession(moduleOracle.shadowSource);
+  const shadow = createNuiLanguageSession(canonicalRegressionSource(moduleOracle.shadowSource));
   const d = shadow.diagnostics().find(d => d.code === moduleOracle.shadowCode)!;
   expect(d).toBeTruthy();
   expect(shadow.quickFixes(d as NuiQuickFixInput)).toEqual([]);
-  const unshadowed = createNuiLanguageSession(moduleOracle.shadowPositiveSource);
+  const unshadowed = createNuiLanguageSession(canonicalRegressionSource(moduleOracle.shadowPositiveSource));
   const good = unshadowed.diagnostics().find(d => d.code === moduleOracle.shadowCode)!;
   expect(unshadowed.quickFixes(good as NuiQuickFixInput).map(p => p.edit.newText)).toEqual(moduleOracle.shadowPositiveCandidates);
   evidence.push({ shadowing: "PASS", forbidden: moduleOracle.shadowForbiddenCandidates });

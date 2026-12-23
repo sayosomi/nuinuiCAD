@@ -94,7 +94,8 @@ const matchingCloserFor = (delimiter: DslNestingDelimiter): DslNestingCloser["de
  */
 export const scanDslNesting = (
   source: string,
-  span: DslSpan = { start: 0, end: source.length }
+  span: DslSpan = { start: 0, end: source.length },
+  visitUnquoted?: (index:number)=>void
 ): DslNestingScan => {
   const matchedDelimiters: DslMatchedDelimiter[] = [];
   const unmatchedClosers: DslNestingCloser[] = [];
@@ -120,6 +121,7 @@ export const scanDslNesting = (
       continue;
     }
 
+    visitUnquoted?.(index);
     if (stack.length === 0) topLevelPositions.add(index);
     if (character === "{" || character === "}") unquotedBracePositions.push(index);
     if (character === "(" || character === "[") {

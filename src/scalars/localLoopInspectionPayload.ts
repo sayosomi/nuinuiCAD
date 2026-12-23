@@ -111,8 +111,13 @@ export const parseLocalLoopInspectionSelector = (value: unknown): LocalLoopInspe
       if (value.ancestor && value.collection) return undefined;
       const lexical = selected.lexical;
       if (!record(lexical) || !id(lexical.ownerId) || lexical.ownerId === value.ownerStatementId ||
-        (lexical.kind === "group"
-          ? !shape(lexical, ["kind", "ownerId", "scopeId"]) || lexical.scopeId !== `group:${lexical.ownerId}`
+        (lexical.kind === "namespace"
+          ? !shape(lexical, ["kind", "ownerId", "scopeId", ...(Object.hasOwn(lexical,"conditional")?["conditional"]:[])]) ||
+            lexical.scopeId !== `namespace:${lexical.ownerId}` ||
+            (Object.hasOwn(lexical,"conditional") && (!record(lexical.conditional) ||
+              !shape(lexical.conditional,["ownerId","branch"]) || !id(lexical.conditional.ownerId) ||
+              lexical.conditional.ownerId===lexical.ownerId || lexical.conditional.ownerId===value.ownerStatementId ||
+              (lexical.conditional.branch!=="then" && lexical.conditional.branch!=="else")))
           : lexical.kind !== "if" || !shape(lexical, ["kind", "ownerId", "scopeId", "branch"]) ||
             (lexical.branch !== "then" && lexical.branch !== "else") ||
             lexical.scopeId !== `if:${lexical.ownerId}:${lexical.branch}`)) return undefined;
@@ -317,7 +322,9 @@ export const sameLocalLoopInspectionSelector = (
   return a.bindingId === b.bindingId && a.statementId === b.statementId &&
     a.sourceOrder === b.sourceOrder &&
     a.lexical?.kind === b.lexical?.kind && a.lexical?.ownerId === b.lexical?.ownerId && a.lexical?.scopeId === b.lexical?.scopeId &&
-    (a.lexical?.kind !== "if" || b.lexical?.kind === "if" && a.lexical.branch === b.lexical.branch);
+    (a.lexical?.kind !== "if" || b.lexical?.kind === "if" && a.lexical.branch === b.lexical.branch) &&
+    (a.lexical?.kind !== "namespace" || b.lexical?.kind === "namespace" &&
+      a.lexical.conditional?.ownerId === b.lexical.conditional?.ownerId && a.lexical.conditional?.branch === b.lexical.conditional?.branch);
 };
 
 export const parseModuleLoopInspectionBatchResult = (

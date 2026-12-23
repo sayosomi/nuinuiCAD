@@ -63,7 +63,7 @@ const scalarBindingProbe = savedSource("probe", "sha256:scalar-binding-probe", [
 const scalarKnotFixture = (includeImport: boolean, body: "knot" | "coordinate" | "handles") => [
   "nui 1",
   ...(includeImport ? ['import "./probe.nui" as probe'] : []),
-  "group test {",
+  "namespace test {",
   "  point A = coordinate(x: 0, y: 0)",
   "  point B = coordinate(x: 20, y: 0)",
   "  point M = coordinate(x: 10, y: 5)",
@@ -128,9 +128,9 @@ describe("multi-document Module semantics", () => {
       "const enabled: boolean = true",
       "const size: number = 1",
       "const rootCopy: number = size",
-      "group outer {",
+      "namespace outer {",
       "  const size: number = 2",
-      "  group inner {",
+      "  namespace inner {",
       "    const size: number = 3",
       "    const nestedCopy: number = size",
       "  }",
@@ -156,7 +156,7 @@ describe("multi-document Module semantics", () => {
         statement.kind === "typedDeclaration" && statement.name === name &&
         (enclosingNameOrType === undefined || (() => {
           const enclosing = node.artifact.parsed.statements[statement.enclosing?.statementIndex ?? -1];
-          return enclosing?.kind === "group"
+          return enclosing?.kind === "namespace"
             ? enclosing.name === enclosingNameOrType
             : enclosing?.kind === "element" && enclosing.type === enclosingNameOrType;
         })()) &&

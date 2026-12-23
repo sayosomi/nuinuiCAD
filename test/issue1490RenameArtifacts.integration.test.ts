@@ -9,7 +9,7 @@ import { MultiDocumentGraphCoordinator, SavedDocumentArtifactCache, buildMultiDo
   createMultiDocumentModuleRenameDocumentProof, planMultiDocumentRename, queryMultiDocumentDefinition,
   sourceIdentityOf, type MultiDocumentRenamePlan } from "@nuinuicad/nui-language/workspace";
 import { authoredGraphInput as graphInput, compileAuthoredGraph as compileGraph, id, saved } from "./issue1486Support";
-import { compare, runtimePath, checkFile } from "./patternArtifactAssertions";
+import { compare, runtimePath, placementTargetPath, checkFile } from "./patternArtifactAssertions";
 import { buildEvaluationOptions } from "../src/geometry/productionEvaluationContext";
 import { prepareRustEvaluation, evaluatePreparedRust, type RustEvaluationTransport } from "../src/geometry/rustEvaluationRunner";
 import { evaluateElementsReferencePayload } from "../src/geometry/evaluationEngine";
@@ -113,7 +113,7 @@ const physical = async (b: Bundle, expected: Oracle, label: string) => {
     expect(plan.outputId).toBe(selected.id);expect(plan.outputName).toBe(selected.name);
     compare(plan.renderedBounds,expected.bounds);
     expect(plan.placements).toHaveLength(expected.placements.length);
-    plan.placements.forEach((v,i)=>{const e=expected.placements[i];expect(runtimePath(doc,v.groupId)).toBe(e.group);compare(v,{at:e.at,scale:e.scale,angleDeg:e.angle,mirror:false,origin:{x:0,y:0}});});
+    plan.placements.forEach((v,i)=>{const e=expected.placements[i];expect(placementTargetPath(doc,v)).toBe(e.group);compare(v,{at:e.at,scale:e.scale,angleDeg:e.angle,mirror:false,origin:{x:0,y:0}});});
     compare(plan.drawables,expected.drawables.map(g=>({kind:g.kind,name:g.name,start:g.start,end:g.end})));
     if(plan.print){compare([plan.print.columns,plan.print.rows,plan.print.strideXmm,plan.print.strideYmm,plan.print.overlapMm],[printOracle.columns,printOracle.rows,190,277,10]);compare(plan.print.pages.map(p=>p.origin),printOracle.pageOrigins);}
     const path=join(directory,`${label}.${format}`);exports++;

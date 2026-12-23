@@ -33,7 +33,7 @@ const authoredFixtureSource = (archived: string): string => {
   if (!authored) return projectDedicatedModuleExportSource(canonicalRegressionSource(archived));
   expect(hash(authored.source)).toBe(authored.sha256);
   const projection = (moduleExportProjections as Readonly<Record<string, ModuleExportProjection | undefined>>)[hash(archived)];
-  return projection ? applyModuleExportProjection(authored.source, projection) : authored.source;
+  return projectDedicatedModuleExportSource(projection ? applyModuleExportProjection(authored.source, projection) : authored.source);
 };
 const statementPath = (doc: LastGoodDslDocument, index: number): string => {
   const s = doc.statements[index];
@@ -93,6 +93,7 @@ const assertReferences = (expected: ReferenceOracle[]) => {
       const binding=state().doc.bindingAnalysis?.catalog.bindingsById.get(identity.bindingId);
       return binding?state().doc.statementMap.statementIdByStatementIndex!.get(binding.statementIndex)??null:null;
     }
+    if(identity.kind==="source")return identity.statementId;
     if(identity.kind==="element")return state().doc.statementMap.byElementId.get(identity.elementId)?identity.elementId:null;
     if(identity.kind==="module" && "statementId" in identity.target)return identity.target.statementId;
     return null;
@@ -118,7 +119,7 @@ const assertReferences = (expected: ReferenceOracle[]) => {
         : ownerId(o)===toId));
     expect(target,`reference ${reference.from} -> ${reference.to}`).not.toHaveLength(0);
     if(reference.via) {
-      expect(state().doc.statements[statementAt(reference.via)]?.kind).toBe(inlined ? "group" : "moduleInstance");
+      expect(state().doc.statements[statementAt(reference.via)]?.kind).toBe(inlined ? "namespace" : "moduleInstance");
       const delimiter = inlined ? "::" : ".";
       expect(candidates.some(o=>ownerId(o)===viaId && target.some(t=>source.slice(o.to,t.from)===delimiter)),`qualified route ${reference.via} -> ${reference.to}`).toBe(true);
     }
@@ -201,13 +202,21 @@ const production = async (doc = state().doc) => {
 };
 const runtimePath = (doc: LastGoodDslDocument, id: string): string => {
   const entry = doc.moduleMaterialization?.executionStatements.find(e => e.runtimeElementId === id);
-  if (entry) {
-    const parent = entry.parentGroupId ? runtimePath(doc,entry.parentGroupId) : "";
-    return [parent,entry.statement.name ?? ""].filter(Boolean).join("::");
-  }
-  const e = doc.document.elements.find(e => e.id === id);
+  const e = doc.document.elements.find(item => item.id === id);
   if (!e) throw new Error(`missing runtime source for ${id}`);
-  return [e.parentGroupId ? runtimePath(doc,e.parentGroupId) : "", e.name].filter(Boolean).join("::");
+  const statement = entry?.statement ?? doc.statements[doc.statementMap.byElementId.get(id)?.statementIndex ?? -1];
+  // Independent source-route oracle: add the authored pure namespace chain,
+  // then the actual runtime instance/conditional chain, not synthetic Groups.
+  const namespaces: string[] = [];
+  let enclosing = statement?.enclosing;
+  while (enclosing) {
+    const opener = doc.statements[enclosing.statementIndex];
+    if (opener?.kind !== "namespace") break;
+    if (opener.name) namespaces.unshift(opener.name);
+    enclosing = opener.enclosing;
+  }
+  const parentId = entry?.parentGroupId ?? e.parentGroupId;
+  return [parentId ? runtimePath(doc,parentId) : "", ...namespaces, statement?.name ?? e.name].filter(Boolean).join("::");
 };
 const closeMatch = (actual: unknown, expected: unknown) => {
   if (typeof expected === "number") { expect(typeof actual).toBe("number"); expect(Math.abs((actual as number)-expected)).toBeLessThanOrEqual(1e-7); }
@@ -324,19 +333,13 @@ const commitSnapshot = async (
   expect(committedSource.startsWith(before.sourceText)).toBe(true);
   expect(useCadUiStore.getState().selectedElementIds).toEqual([invocation.selectedElementId]);
   const added = state().doc.document.elements.filter(({ id }) => !beforeIds.has(id));
-  expect(added).toHaveLength(2);
-  const root = added.find(({ type }) => type === "group");
-  const child = added.find(({ id }) => id !== root?.id);
-  expect(root).toBeDefined();
-  expect(child).toBeDefined();
-  let committedRootId = root!.id;
-  let committedChildId = child!.id;
-  expect(root).toMatchObject({ name: "" });
-  expect(child).toMatchObject({ name: "", parentGroupId: root!.id });
-  expect(root?.modifierNames ?? []).toEqual([]);
+  expect(added).toHaveLength(1);
+  const child = added[0]!;
+  let committedChildId = child.id;
+  expect(child).toMatchObject({ name: "" });
+  expect(child.parentGroupId).toBeUndefined();
   expect(child?.modifierNames ?? []).toEqual([]);
   for (const key of ["styleId", "layerId", "style", "layer"]) {
-    expect(root).not.toHaveProperty(key);
     expect(child).not.toHaveProperty(key);
   }
   const appendedSource = committedSource.slice(before.sourceText.length);
@@ -357,20 +360,17 @@ const commitSnapshot = async (
   if (verifyUndoRedo) {
     state().undo();
     expect(state().sourceText).toBe(before.sourceText);
-    expect(state().doc.document.elements.some(({ id }) => id === root!.id)).toBe(false);
+    expect(state().doc.document.elements.some(({ id }) => id === child.id)).toBe(false);
     state().redo();
     expect(state().sourceText).toBe(committedSource);
     const redoneElements = state().doc.document.elements;
     const redoneAdded = redoneElements.filter(({ id }) => !beforeIds.has(id));
-    expect(redoneAdded).toHaveLength(2);
-    const redoneRoot = redoneAdded.find(({ type }) => type === "group");
-    expect(redoneRoot).toMatchObject({ name: "" });
-    const redoneChild = redoneAdded.find(({ parentGroupId }) => parentGroupId === redoneRoot?.id);
-    expect(redoneChild).toMatchObject({ name: "", parentGroupId: redoneRoot!.id });
-    expect(redoneRoot?.modifierNames ?? []).toEqual([]);
+    expect(redoneAdded).toHaveLength(1);
+    const redoneChild = redoneAdded[0]!;
+    expect(redoneChild).toMatchObject({ name: "" });
+    expect(redoneChild.parentGroupId).toBeUndefined();
     expect(redoneChild?.modifierNames ?? []).toEqual([]);
     for (const key of ["styleId", "layerId", "style", "layer"]) {
-      expect(redoneRoot).not.toHaveProperty(key);
       expect(redoneChild).not.toHaveProperty(key);
     }
     const redoneEvaluation = await production();
@@ -378,10 +378,9 @@ const commitSnapshot = async (
     expect(redoneEvaluation.reference.errors).toEqual([]);
     closeMatch(redoneEvaluation.payload.computedGeometry.find(({ elementId }) => elementId === redoneChild!.id), expected);
     closeMatch(redoneEvaluation.reference.computedGeometry.find(({ elementId }) => elementId === redoneChild!.id), expected);
-    committedRootId = redoneRoot!.id;
     committedChildId = redoneChild!.id;
   }
-  return { rootId: committedRootId, childId: committedChildId, committedSource };
+  return { childId: committedChildId, committedSource };
 };
 
 describe("Issue #1464 frozen composite transformations", () => {
@@ -398,7 +397,14 @@ describe("Issue #1464 frozen composite transformations", () => {
     // active replay spelling changes at the removed type/suffix boundary.
     const source = row.id === "X04"
       ? canonical.replace("const width: number(step: 0.5) = 2.5", "const width: number = 2.5(step: 0.5)")
-      : canonical;
+      : row.id === "I05"
+        ? canonical.replace("instance Hidden(visible: false) = Stamp()", "instance Hidden = Stamp()")
+          .replace("instance Disabled(enabled: false) = Stamp()", "if (false) {\n  instance Disabled = Stamp()\n}")
+        : canonical;
+    if (row.id === "I05") {
+      const retired = compileCanonicalText(state(), canonical);
+      expect(retired.diagnostics.map(d=>d.code)).toEqual(expect.arrayContaining(["retired-activity-moduleInstance-visible","retired-activity-moduleInstance-enabled"]));
+    }
     state().commitText(source,"test");
     useCadDocumentStore.setState({past:[],future:[]});
     let oracle={...row.oracle};
@@ -411,6 +417,10 @@ describe("Issue #1464 frozen composite transformations", () => {
       const result = await production();
       assertOracle(oracle, scalars, result.payload);
       assertOracle(oracle, scalars, result.reference);
+      if (row.id === "I05") for (const payload of [result.payload,result.reference]) {
+        expect(payload.computedGeometry.some(g=>runtimePath(state().doc,g.elementId).startsWith("Disabled::"))).toBe(false);
+        expect(state().sourceText).toContain("if (false) {");
+      }
       assertSnapshotGeometryOracles(snapshotGeometryOracles, result.payload);
       assertSnapshotGeometryOracles(snapshotGeometryOracles, result.reference);
       return result;
@@ -473,7 +483,7 @@ describe("Issue #1464 frozen composite transformations", () => {
           step.plan=plan;
           expect(plan.status).toBe("planned");
           if (plan.status!=="planned") throw new Error(JSON.stringify(plan));
-          if (action.skipped) { expect(plan.targets).toMatchObject([{status:"skipped",code:action.skipped}]); expect(plan.splices).toEqual([]); rejected=true; }
+          if (action.skipped && row.id !== "I05") { expect(plan.targets).toMatchObject([{status:"skipped",code:action.skipped}]); expect(plan.splices).toEqual([]); rejected=true; }
           else expect(plan.targets).toMatchObject([{status:"inlined"}]);
           commit(plan.splices);
           if (staleSnapshot) {
@@ -577,7 +587,7 @@ describe("Issue #1464 frozen composite transformations", () => {
           }
           const committedSnapshot = await commitSnapshot(action.target, action.expected, evaluated.payload, action.kind === "history");
           snapshotGeometryOracles.push({ elementId: committedSnapshot.childId, expected: action.expected });
-          step.snapshotGeneratedElementIds = [committedSnapshot.rootId, committedSnapshot.childId];
+          step.snapshotGeneratedElementIds = [committedSnapshot.childId];
         }
         clean();
         for (const text of row.protected??[]) expect(state().sourceText).toContain(authoredFixtureSource(text));

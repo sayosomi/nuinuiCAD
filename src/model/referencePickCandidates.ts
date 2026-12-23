@@ -1,3 +1,4 @@
+import { sourceLexicalCaptionsFor } from "./sourceLexicalCaptions";
 import { referencePickPresentationPathFor, type ReferencePickPresentationPath } from "./referencePickPresentationPath";
 import { runtimeGeometryStagePublication } from "../geometry/runtimeGeometryStagePublication";
 import { isUnassignedScalarGeometryName, rootStageSlotForPick } from "@nuinuicad/nui-language";
@@ -458,10 +459,13 @@ const sourceReferenceForGeneratedRootCandidate = (
   const declaration = declarationForEntry(entry, context);
   if (!declaration || declaration.kind !== "geometry") return null;
   const useIndex = context.target?.sourceAnchor.statementIndex ?? 0;
-  const generated = context.generatedRootLookup?.indexedRootTemplates(declaration.name) ??
-    indexedForGroupTemplateDeclarationsAt(context.namespace, context.compiled.statements, useIndex, declaration.name);
-  if (generated.hiddenExample && !generated.declarations.some(item => item.statementId === declaration.statementId)) return null;
-  const templatePath = elementQualifiedNameParts(element, context.pathElements ?? [...context.elements]);
+  const lexical = sourceLexicalCaptionsFor(context.compiled)(declaration.scopeId);
+  const templatePath = lexical ? [...lexical.map(scope=>scope.label),declaration.name] :
+    elementQualifiedNameParts(element, context.pathElements ?? [...context.elements]);
+  const spelling=formatDslReferencePath({absolute:false,segments:templatePath});
+  const generated = context.generatedRootLookup?.indexedRootTemplates(spelling) ??
+    indexedForGroupTemplateDeclarationsAt(context.namespace, context.compiled.statements, useIndex, spelling);
+  if (generated.declarations.length!==1 || generated.declarations[0]?.statementId!==entry.sourceStatementId) return null;
   if (
     resolveSourceLexicalPath(context.namespace, (context.target?.sourceAnchor.statementIndex ?? 0), {
       absolute: false,
@@ -939,8 +943,9 @@ export const referencePickCandidateForSelectedElement = ({
     !compiled.bindingIssueDiagnostics?.some(diagnostic => diagnostic.severity === "error") &&
     ((element.type === "freePoint" && geometry.kind === "point") || (element.type === "line" && geometry.kind === "line"))
     ? scopedExampleBodyReference(compiled, selectedElementId, entry.sourceStatementIndex, entry.sourceStatementId) : null;
-  const reference = ordinary ?? exampleCoordinate ?? exampleTail?.reference ??
-    (singleCanvasCopy ? exampleTransformCopyReference(compiled, selectedElementId) : null);
+  const examplePart = singleCanvasCopy && !ordinary && !exampleCoordinate && !exampleTail
+    ? exampleTransformCopyReference(compiled, selectedElementId) : null;
+  const reference = ordinary ?? exampleCoordinate ?? exampleTail?.reference ?? examplePart;
   if (!reference) return null;
   // Point anchors need only the selected drawable's metadata (for example its
   // Bezier intermediate points); the canonical resolvers retain the full scope.
@@ -958,9 +963,11 @@ export const referencePickCandidateForSelectedElement = ({
     const path=pathFor(option.reference,exampleScope?.exitStatementIndex??0,entry.origin,entry.sourceStatementId);
     return path?{...option,presentationPath:path}:option;
   }):copyOptions;
+  const examplePartInstance = examplePart && compiled.moduleSemanticAnalysis?.instancesByStatementId.get(entry.instancePath[0]!);
+  const nestedExamplePart = examplePartInstance && (staticSourceOwnerForStatement(context.namespace, examplePartInstance.statementIndex)?.scopes.length ?? 0) > 0;
   return { elementId: selectedElementId, actualGeometryInterface, options: presented, geometry, identity,
     ...(exampleCoordinate ? { ownExampleCoordinate: true } : {}),
-    ...(exampleTail ? { exampleTailScope: true } : {}) };
+    ...(exampleTail || nestedExamplePart ? { exampleTailScope: true } : {}) };
 };
 
 const resolveGeneratedRoot = (
@@ -975,13 +982,6 @@ const resolveGeneratedRoot = (
   if (entry.origin?.kind === "moduleBody" ||
       entry.instancePath.length !== 0) return null;
   const direct = canonicalReferenceForEntry(entry, element, context);
-  if (!direct) {
-    const declaration = declarationForEntry(entry, context);
-    if (!declaration || declaration.kind !== "geometry") return null;
-    const { declarations } = lookup?.indexedRootTemplates(declaration.name) ??
-      indexedForGroupTemplateDeclarationsAt(context.namespace, compiled.statements, 0, declaration.name);
-    if (declarations.length !== 1 || declarations[0]?.statementId !== entry.sourceStatementId) return null;
-  }
   const reference = direct
     ? { ...direct, occurrenceIndex: ordinal }
     : sourceReferenceForGeneratedRootCandidate(ordinal, entry, element, context);

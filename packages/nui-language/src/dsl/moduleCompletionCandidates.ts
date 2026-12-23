@@ -1,3 +1,4 @@
+import { staticSourceOwnerForStatement } from "./sourceLexicalNamespaceIndex";
 import { moduleSemanticTargetKey, publicSlotTarget } from "./moduleSemanticEditor";
 import { extractOperandLookupIndex } from "./extractSemantic";
 import { indexedForGroupTemplateDeclarationsAt, isIndexedModuleConstructionInputSite, isUnindexedModuleConstructionInputSite } from "./moduleSemanticAnalysis";
@@ -1481,16 +1482,12 @@ const moduleScalarExpectedType = (
 };
 
 export const isStaticModuleArgumentCompletionOwner = (compiled: CompiledDslDocument, statementIndex: number) => {
-  const enclosing = compiled.statements[statementIndex]?.enclosing;
-  if (!enclosing) return false;
-  for (let edge: typeof enclosing | null = enclosing; edge;) {
-    if (edge.branch !== "then") return false;
-    const parent: (typeof compiled.statements)[number] | undefined = compiled.statements[edge.statementIndex];
-    if (parent?.kind === "moduleDefinition" || parent?.kind === "example") return !parent.enclosing;
-    if (parent?.kind !== "group") return false;
-    edge = parent.enclosing;
-  }
-  return true;
+  if(!compiled.statements[statementIndex]?.enclosing||!compiled.sourceLexicalNamespace)return false;
+  const owner=staticSourceOwnerForStatement(compiled.sourceLexicalNamespace,statementIndex);
+  if(!owner)return false;
+  if(owner.boundary.kind==="root")return true;
+  const opener=owner.boundary.openingStatementIndex;
+  return (owner.boundary.kind==="example"||owner.boundary.kind==="module")&&opener!==null&&!compiled.statements[opener]?.enclosing;
 };
 
 const priorArgumentInstance = (

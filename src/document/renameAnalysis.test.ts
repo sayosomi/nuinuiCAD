@@ -5,7 +5,6 @@ import { compileDslDocument, type CompiledDslDocument, type DslDocumentData } fr
 import { parseDsl } from "@nuinuicad/nui-language";
 import { dslFlatTextForElements, dslTextForElements } from "@nuinuicad/nui-language";
 import { reconcileStatements } from "@nuinuicad/nui-language/document";
-import { applyLineSplices, buildTextPatch } from "@nuinuicad/nui-language/document";
 import {
   analyzeRename,
   validateElementRenameRequest,
@@ -23,21 +22,17 @@ const complete = (source: string) => {
   };
 };
 
-const renameDocument = (document: DslDocumentData, id: string, name: string): DslDocumentData => ({
-  ...document,
-  elements: document.elements.map((element) => element.id === id ? { ...element, name } : element)
-});
-
 const compileWithInheritedIds = (before: ReturnType<typeof complete>, source: string) => {
   const parsed = parseDsl(source);
   const reconciled = reconcileStatements({
     oldStatements: before.statements,
     oldLines: before.sourceLines,
     oldElementIds: before.statementMap.elementIdByStatementIndex,
+    oldStatementIds: before.statementMap.statementIdByStatementIndex,
     newStatements: parsed.statements,
     newLines: source.split("\n")
   }, { createId: () => "unexpected-new-id" });
-  const after = compileDslDocument(source, { preparsed: parsed, assignedElementIds: reconciled.assignedIds });
+  const after = compileDslDocument(source, { preparsed: parsed, assignedElementIds: reconciled.assignedIds,assignedStatementIds:reconciled.assignedIds });
   expect(after.document).not.toBeNull();
   expect(after.statementMap).not.toBeNull();
   return after as ReturnType<typeof complete>;
@@ -56,65 +51,13 @@ const withMissingElementStatement = (compiled: ReturnType<typeof complete>, elem
 // 手段: シャドーイング・限定参照・ダングリング参照が密集した文書を生成するだけの
 // ヘルパ。参照密度をfast-checkで振るプロパティテスト用の入力生成であり、
 // v1構文自体は検証対象ではない。
-const referenceDenseElements = (generatedReferenceCount: number, includeDangling: boolean): DslDocumentData["elements"] => [
-  { id: "target", name: "Target", type: "freePoint", activity: "visible", x: 0, y: 0 },
-  { id: "front", name: "Front", type: "group", activity: "visible" },
-  { id: "front-shared", name: "Shared", type: "freePoint", activity: "visible", x: 1, y: 0, parentGroupId: "front" },
-  {
-    id: "front-user",
-    name: "FrontUser",
-    type: "offsetPoint",
-    activity: "visible",
-    fromPoint: { mode: "reference", pointId: "target" },
-    dx: 1,
-    dy: 0,
-    parentGroupId: "front"
-  },
-  { id: "back", name: "Back", type: "group", activity: "visible" },
-  { id: "back-shared", name: "Shared", type: "freePoint", activity: "visible", x: 2, y: 0, parentGroupId: "back" },
-  {
-    id: "qualified",
-    name: "Qualified",
-    type: "offsetPoint",
-    activity: "visible",
-    fromPoint: { mode: "reference", pointId: "front-shared" },
-    dx: 1,
-    dy: 0,
-    parentGroupId: "back"
-  },
-  {
-    id: "target-user",
-    name: "TargetUser",
-    type: "offsetPoint",
-    activity: "visible",
-    fromPoint: { mode: "reference", pointId: "target" },
-    dx: 1,
-    dy: 0,
-    parentGroupId: "back"
-  },
-  ...(includeDangling ? [{
-    id: "dangling",
-    name: "Dangling",
-    type: "offsetPoint" as const,
-    activity: "visible" as const,
-    fromPoint: { mode: "reference" as const, pointId: "missing-element" },
-    dx: 1,
-    dy: 0,
-    parentGroupId: "back"
-  }] : []),
-  ...Array.from({ length: generatedReferenceCount }, (_, index) => ({
-    id: `p${index}`,
-    name: `P${index}`,
-    type: "offsetPoint" as const,
-    activity: "visible" as const,
-    fromPoint: { mode: "reference" as const, pointId: "target" },
-    dx: index + 1,
-    dy: 0
-  }))
-];
-
-const referenceDenseSource = (generatedReferenceCount: number, includeDangling: boolean) =>
-  dslTextForElements(referenceDenseElements(generatedReferenceCount, includeDangling));
+const referenceDenseSource=(count:number,includeDangling:boolean)=>[
+  "nui 1","point Target=coordinate(x:0,y:0)","namespace Front {","point Shared=coordinate(x:1,y:0)",
+  "point FrontUser=offset(from:Target,dx:1,dy:0)","}","namespace Back {","point Shared=coordinate(x:2,y:0)",
+  "point Qualified=offset(from:Front::Shared,dx:1,dy:0)","point TargetUser=offset(from:Target,dx:1,dy:0)",
+  ...(includeDangling?["point Dangling=offset(from:missing-element,dx:1,dy:0)"]:[]),"}",
+  ...Array.from({length:count},(_,i)=>`point P${i}=offset(from:Target,dx:${i+1},dy:0)`)
+].join("\n");
 
 const runPerformanceGates = (globalThis as {
   process?: { env?: Record<string, string | undefined> };
@@ -222,12 +165,7 @@ describe("renameAnalysis", () => {
   });
 
   it("detects a shadowing resolution change using inherited element IDs", () => {
-    const beforeSource = dslTextForElements([
-      { id: "outer", name: "Outer", type: "freePoint", activity: "visible", x: 0, y: 0 },
-      { id: "g", name: "G", type: "group", activity: "visible" },
-      { id: "inner", name: "Inner", type: "freePoint", activity: "visible", x: 1, y: 0, parentGroupId: "g" },
-      { id: "user", name: "User", type: "offsetPoint", activity: "visible", fromPoint: { mode: "reference", pointId: "outer" }, dx: 1, dy: 0, parentGroupId: "g" }
-    ]);
+    const beforeSource=["nui 1","point Outer=coordinate(x:0,y:0)","namespace G {","point Inner=coordinate(x:1,y:0)","point User=offset(from:Outer,dx:1,dy:0)","}"].join("\n");
     const before = complete(beforeSource);
     const after = compileWithInheritedIds(before, beforeSource.replace("point Inner", "point Outer"));
     expect(validateRenameReferenceStability({ before, after }))
@@ -277,20 +215,20 @@ describe("renameAnalysis", () => {
     fc.assert(fc.property(fc.integer({ min: 2, max: 30 }), fc.integer(), (count, seed) => {
       const source = referenceDenseSource(count, true);
       const compiled = complete(source);
-      const target = compiled.document.elements.find((element) => element.name === "Target")!;
       const newName = `Renamed${Math.abs(seed)}`;
-      const analysis = analyzeRename({ sourceText: source, compiled, targetElementId: target.id, newName });
-      expect(analysis.verdict).toBe("ok");
-      if (analysis.verdict !== "ok") return;
-      const afterDocument = renameDocument(compiled.document, target.id, analysis.newName);
-      const patched = applyLineSplices(source, buildTextPatch({ old: compiled, newDocument: afterDocument }));
+      const sourceRevision=compiled.spans.sourceMap.sourceRevision;
+      const result=planDslRenameEditsResult({source:{normalizedSource:source,sourceRevision},semantic:{compiled,sourceRevision}},source.indexOf("point Target")+"point ".length,newName);
+      expect(result.status).toBe("ok");
+      if(result.status!=="ok")return;
+      let patched=source;for(const edit of [...result.plan.edits].sort((a,b)=>b.from-a.from))
+        patched=patched.slice(0,edit.from)+edit.newText+patched.slice(edit.to);
       const after = compileWithInheritedIds(compiled, patched);
       expect(validateRenameReferenceStability({ before: compiled, after })).toEqual({ verdict: "ok" });
     }), { numRuns: 40 });
   });
 
   itPerformanceGates("handles a clean, reference-dense 1,000 element rename within a loose pure-module guard", () => {
-    const source = referenceDenseSource(992, false);
+    const source = referenceDenseSource(994, false);
     const compiled = complete(source);
     expect(compiled.document.elements).toHaveLength(1000);
     const target = compiled.document.elements.find((element) => element.name === "Target")!;

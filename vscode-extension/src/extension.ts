@@ -1,3 +1,4 @@
+import { projectCanvasLayerPresentation } from "../../src/model/canvasLayerPresentation";
 import { lockedBezierStartLengthCandidateMatches, prepareLockedBezierStartLengthCandidate } from "./lockedBezierStartLengthCandidate";
 import type { LockedBezierStartLengthRequest, LockedBezierStartLengthCancel } from "../../src/vscode/lockedBezierStartLengthProtocol";
 import { showCanvasLayerDeclarationDefinition } from "./canvasLayerDeclarationDefinition";
@@ -5802,7 +5803,14 @@ export const activate = (
             if (stale && document) {
               const eligible = canvasPresentationEligibleElementIds({
                 elements: document.elements,
-                evaluation: stale.result, showCanvasPoints: true
+                evaluation: stale.result, showCanvasPoints: true,
+                canvasLayerPresentation: projectCanvasLayerPresentation({
+                  rootDocumentId: session.hostDocumentUri,
+                  compiledDocument: stale.continuity.oldCompiled,
+                  moduleMaterialization: stale.continuity.oldCompiled.moduleMaterialization,
+                  elements: document.elements, evaluation: stale.result, sourceVisibility: true,
+                  viewOverrides: new Map((session.canvasLayerViewOverrides ?? []).map(row => [row.rowId, row]))
+                })
               });
               const proof = proveStaleCanvasReference({
                 continuity: stale.continuity, elementId: identity.runtimeElementId,

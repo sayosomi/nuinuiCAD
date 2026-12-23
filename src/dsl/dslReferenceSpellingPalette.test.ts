@@ -3,7 +3,7 @@ import { compileDslDocument, parseDslSnapshot, queryDslReferenceSpellingEdits } 
 
 const text = (receiver: string, color = "#ABCDEF") => [
   "nui 1", "module PaletteMaker() {", `  const Paint: string = "${color}"`, "  export { Ink: Paint }", "}",
-  "group Colors {", "  instance Palette = PaletteMaker()", "  style Face {", `    fill: ${receiver}.Ink,`, "  }",
+  "namespace Colors {", "  instance Palette = PaletteMaker()", "  style Face {", `    fill: ${receiver}.Ink,`, "  }",
   "  line Shape[Face] = polyline(points:[(0,0),(20,0),(20,20)],closed:true)", "}"
 ].join("\n");
 

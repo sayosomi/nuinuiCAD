@@ -1,16 +1,21 @@
 nui 1
-// Active nui1 evaluation fixture.
+layer Print
+layer Reference
 const printVisible: boolean = true
 const printHidden: boolean = false
-group Visible {
-  point A = coordinate(x: 0, y: 0)
+namespace Visible {
+  point A in Print = coordinate(x: 0, y: 0)
 }
-group Hidden (visible: false) {
-  point B = coordinate(x: 10, y: 0)
+namespace Hidden {
+  const B: point = coordinate(x: 10, y: 0)
 }
-group Disabled (enabled: false) {
-  point C = coordinate(x: 20, y: 0)
+namespace Conditional {
+  if (printHidden) {
+    point C in Print = coordinate(x: 20, y: 0)
+  }
 }
-group NotPrinted {
-  point D = coordinate(x: 30, y: 0)
+namespace NotPrinted {
+  point D in Reference = coordinate(x: 30, y: 0)
 }
+group Inactive = Conditional::*
+group Selected = [Visible::A, Inactive]

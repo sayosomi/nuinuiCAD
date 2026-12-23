@@ -45,7 +45,6 @@ describe("#1967 explicit Module export-block grammar", () => {
     ["export { tip: A?.member }", "module-export-target-invalid", "A?.member"],
     ["export { tip: 2+3 }", "module-export-target-invalid", "2+3"],
     ["export { " + '"tip"' + ": A }", "module-export-entry-invalid", '"tip": A'],
-    ["export { tip: ::A }", "module-export-target-invalid", "::A"],
     ["export { tip: A, tip: B, }", "module-export-name-duplicate", "tip"],
     ["export { tip: A,, edge: B }", "module-export-entry-invalid", ""],
     ["export { tip: A", "module-export-block-unclosed", "{"]
@@ -68,7 +67,7 @@ it("#1967 keeps a multiline table in its Module and projects individual physical
     "",
     "    輪郭: Group::外側,",
     "  }",
-    "  group Group {",
+    "  namespace Group {",
     "    point P = coordinate(x: 0, y: 0)",
     "    point 外側 = coordinate(x: 1, y: 2)",
     "  }",
@@ -95,7 +94,7 @@ it("#1967 keeps a multiline table in its Module and projects individual physical
 
 it.each([
   ["export {}\n", "module-export-block-scope", 2],
-  ["module M() {\n  group G {\n    export {}\n  }\n}\n", "module-export-block-scope", 4],
+  ["module M() {\n  namespace G {\n    export {}\n  }\n}\n", "module-export-block-scope", 4],
   ["module M() {\n  export {}\n  export {}\n}\n", "module-export-block-duplicate", 4]
 ] as const)("#1967 rejects misplaced or duplicate tables without changing module-head export", (source, code, line) => {
   const parsed = parseDslSnapshot({ normalizedSource: "nui 1\n" + source, sourceRevision: 3 });
@@ -144,7 +143,7 @@ it.each([true, false])("#1967 resolves each public slot to its own authored targ
   const lines = ["nui 1", "record Nominal(x: number)", "module Notch() {",
     ...(tableFirst ? [table] : []),
     "  point center = coordinate(x: 0, y: 0)",
-    "  group result {",
+    "  namespace result {",
     "    line center = segment(start: (0, 0), end: (30, 0))",
     "  }",
     "  const Amount: number = 5",
@@ -169,7 +168,7 @@ it.each([true, false])("#1967 resolves each public slot to its own authored targ
     ["same", doc.statements.findIndex(row => row.name === "same"), 3, slotId],
     ["data", doc.statements.findIndex(row => row.name === "Data"), 4, slotId]
   ]);
-  const groupIndex = doc.statements.findIndex(row => row.kind === "group" && row.name === "result");
+  const groupIndex = doc.statements.findIndex(row => row.kind === "namespace" && row.name === "result");
   const groupId = doc.statementMap!.statementIdByStatementIndex!.get(groupIndex);
   expect(groupId).toBeTruthy();
   expect(entries[1]?.declarationStatementIds).toEqual([groupId, entries[1]!.targetStatementId]);
@@ -190,7 +189,7 @@ it.each([
   ["tip: Outer", "module-export-reference-ineligible", "Outer"]
 ] as const)("#1967 rejects %s at the canonical target boundary", (entries, code, token) => {
   const source = ["nui 1", "point Outer = coordinate(x: 8, y: 9)", "module M(n: number) {",
-    "  point P = coordinate(x: n, y: 0)", "  group G {", "    point Q = coordinate(x: 0, y: 1)", "  }",
+    "  point P = coordinate(x: n, y: 0)", "  namespace G {", "    point Q = coordinate(x: 0, y: 1)", "  }",
     "  export { " + entries + " }", "}"].join("\n");
   const result = compileFreshCanonicalText(source);
   const found = result.diagnostics.filter(row => row.code === code);
@@ -208,7 +207,7 @@ it.each([
 ] as const)("#1967 agrees on complete table authority: %j", (tables, code, expected) => {
   const source = ["nui 1", "module Provider() {",
     "  point P = coordinate(x: 10, y: 0)", "  point Q = coordinate(x: 20, y: 0)",
-    "  group G {", "    point R = coordinate(x: 30, y: 0)", "  }",
+    "  namespace G {", "    point R = coordinate(x: 30, y: 0)", "  }",
     ...tables.map(table => "  " + table), "}", "instance A = Provider()"].join("\n");
   const parsed = parseDslSnapshot({ normalizedSource: source, sourceRevision: 21 });
   const ids = new Map(parsed.statements.map((_, index) => [index, "s" + index]));
@@ -238,7 +237,7 @@ it("#1967 connects the public slot name to the canonical local Module export des
     "nui 1",
     "record Box(x: number)",
     "module Provider(n: number) {",
-    "  group result {",
+    "  namespace result {",
     "    point P = coordinate(x: n, y: 0)",
     "    line L = segment(start: (0, 0), end: (n, 0))",
     "  }",
@@ -277,7 +276,7 @@ it("#1967 rejects declaration exports throughout a Module at the exact authored 
     "export record Box(x: number)",
     "export module M() {",
     "  export const Num: number = 3",
-    "  group G {",
+    "  namespace G {",
     "    export point Old = coordinate(x: 0, y: 0)",
     "    point Current = coordinate(x: 1, y: 2)",
     "  }",
@@ -329,7 +328,7 @@ describe("#2257 typed public Layer slot syntax", () => {
     expect(ordinary?.targetSegments.map(segment => segment.name)).toEqual(["Group", "縫い目"]);
   });
 
-  it.each(["layer Group.S", "layer Group?.S", "layer Group::S#x", "layer Group::S[1]", "layer ::S", "layer Group::"])(
+  it.each(["layer Group.S", "layer Group?.S", "layer Group::S#x", "layer Group::S[1]", "layer Group::"])(
     "refuses unsupported typed target %s without publishing it", target => {
       const source = "export { layer seam: " + target + " }";
       const result = parseDslModuleExportBlock(source)!;
@@ -353,7 +352,7 @@ describe("#2257 typed public Layer slot syntax", () => {
 
 it("#2257 publishes a typed Layer slot without adding a value export, even with an identically named line", () => {
   const source = [
-    "nui 1", "module Piece() {", "  group G {", "    layer Seam",
+    "nui 1", "module Piece() {", "  namespace G {", "    layer Seam",
     "    line Seam = segment(start: (0, 0), end: (20, 0))",
     "    line Stitch in Seam = segment(start: (0, 5), end: (20, 5))",
     "  }", "  export { layer seamLayer: layer G::Seam, seamLine: G::Seam }", "}",
@@ -363,7 +362,7 @@ it("#2257 publishes a typed Layer slot without adding a value export, even with 
   expect(diagnostics).toEqual([]);
   const layerIndex = doc.statements.findIndex(row => row.kind === "layerDeclaration" && row.name === "Seam");
   const lineIndex = doc.statements.findIndex(row => row.kind === "element" && row.name === "Seam");
-  const groupIndex = doc.statements.findIndex(row => row.kind === "group" && row.name === "G");
+  const groupIndex = doc.statements.findIndex(row => row.kind === "namespace" && row.name === "G");
   const blockIndex = doc.statements.findIndex(row => row.kind === "moduleExportBlock");
   const ids = doc.statementMap!.statementIdByStatementIndex!;
   const [layerId, lineId, groupId, blockId] = [layerIndex, lineIndex, groupIndex, blockIndex].map(index => ids.get(index));
@@ -404,7 +403,7 @@ it.each([
 ] as const)("#2257 rejects %s without partial source or value export authority", (entry, code, token) => {
   const source = [
     "nui 1", "layer Outer", "module Piece() {",
-    "  point P = coordinate(x: 3, y: 4)", "  group G {", "    layer Seam",
+    "  point P = coordinate(x: 3, y: 4)", "  namespace G {", "    layer Seam",
     "    line Shape = segment(start: (0, 0), end: (20, 0))",
     "  }", "  export { valid: P, " + entry + " }", "}"
   ].join("\n");
@@ -562,11 +561,27 @@ describe("#2835 conditional point export marker", () => {
     expect(text.slice(entry.targetSpan.start, entry.targetSpan.end)).toBe("colored::P");
     expect(result.entries[2]?.optionalMarkerSpan).toBeUndefined();
   });
+  it("parses an arbitrary-depth conditional export operand",()=>{
+    const result=parseDslModuleExportBlock("export { label?: colored::nested::P }");
+    expect(result?.diagnostics).toEqual([]);
+    expect(result?.entries).toHaveLength(1);
+  });
   it.each([
-    "export { label?: P }", "export { label?: colored::nested::P }",
+    "export { label?: P }",
     "export { layer label?: layer P }", "export { label?: colored::P#x }",
     "export { label? }", "export { label?: colored::P, label: P }"
   ])("rejects unsupported or duplicate marker syntax %s", text => {
     expect(parseDslModuleExportBlock(text)?.diagnostics.length).toBeGreaterThan(0);
   });
+});
+
+
+it("accepts defining-root public geometry and Layer slots under the single nui1 interpretation",()=>{
+  const source=["nui 1","point P=coordinate(x:99,y:0)","layer Ink","module Piece() {","layer Ink",
+    "point P in Ink=coordinate(x:1,y:0)","export { tip: ::P, layer ink: layer ::Ink }","}","instance I=Piece()"].join("\n");
+  const compiled=compileFreshCanonicalText(source).doc;
+  expect(compiled.diagnostics).toEqual([]);
+  const localPoint=compiled.statements.findIndex((s,i)=>i>3&&s.kind==="element"&&s.name==="P");
+  const layer=compiled.statements.findIndex((s,i)=>i>3&&s.kind==="layerDeclaration"&&s.name==="Ink");
+  expect(compiled.moduleSemanticAnalysis?.definitions[0]?.sourceExportEntries?.map(e=>e.targetStatementIndex)).toEqual([localPoint,layer]);
 });

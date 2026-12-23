@@ -1,3 +1,4 @@
+import { runtimePath } from "./patternArtifactAssertions";
 import { spawn, execFileSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import { readFileSync, writeFileSync } from "node:fs";
@@ -61,11 +62,7 @@ afterAll(async () => {
     writeFileSync(process.env.ISSUE1466_RECORD, gzipSync(JSON.stringify({ revision, implementationSha256: Object.fromEntries(implementationFiles.map(path => [path, createHash("sha256").update(readFileSync(path)).digest("hex")])), requests, records }, (_k, value) => value instanceof Map ? [...value] : value)));
   }
 });
-const runtimePath = (doc: LastGoodDslDocument, id: string): string => {
-  const element = doc.document.elements.find(e => e.id === id);
-  if (!element) throw new Error(`missing runtime element ${id}`);
-  return [element.parentGroupId ? runtimePath(doc, element.parentGroupId) : "", element.name].filter(Boolean).join("::");
-};
+
 const authoredPath = (doc: LastGoodDslDocument, index: number): string => {
   const statement = doc.statements[index]!;
   const parent = statement.enclosing?.statementIndex;
@@ -154,7 +151,15 @@ const evaluate = async (source: string, previous: LastGoodDslDocument | undefine
   record.diagnostics = compiled.diagnostics;
   record.bindingIssueDiagnostics = compiled.bindingIssueDiagnostics;
   if (record.rejectCode) {
-    expect([...compiled.diagnostics, ...compiled.bindingIssueDiagnostics].some(d => d.severity === "error" && d.code === record.rejectCode)).toBe(true);
+    if (record.id === "X05") {
+      // :: is the closed definition root now, not the file root. No capture is authorized.
+      const from = source.indexOf("::Copy.n");
+      expect(from).toBeGreaterThanOrEqual(0);
+      expect(compiled.diagnostics).toContainEqual(expect.objectContaining({
+        severity: "error", code: "module-scalar-type-mismatch",
+        physicalSpan: expect.objectContaining({ segments: [{ from, to: from + "::Copy.n".length }] })
+      }));
+    } else expect([...compiled.diagnostics, ...compiled.bindingIssueDiagnostics].some(d => d.severity === "error" && d.code === record.rejectCode), JSON.stringify(compiled.diagnostics)).toBe(true);
     record.disposition = "SUPPORTED_REJECTION";
     return undefined;
   }

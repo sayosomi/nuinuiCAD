@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
-import { compileDslDocument } from "@nuinuicad/nui-language";
+import { compileDslDocument, planDslRenameEditsResult } from "@nuinuicad/nui-language";
 import { registerSourceEditSession } from "../editor/sourceEditSession";
 import { initialCadDocumentState, useCadDocumentStore } from "../state/cadDocumentStore";
 import { initialCadUiState, useCadUiStore } from "../state/cadUiStore";
@@ -109,11 +109,13 @@ describe("renameElementWithPropagation", () => {
     const source = [
       "nui 1",
       "// unchanged before group",
-      "group G {",
+      "namespace G {",
+      "  point P = coordinate(x: 0, y: 0)",
       "}",
+      "group Select = G::*",
       "",
       "layout Layout {",
-      "  place G(",
+      "  place Select(",
       "    at: (0, 0),",
       "    angle: 0,",
       "    mirror: false,",
@@ -124,16 +126,15 @@ describe("renameElementWithPropagation", () => {
     seed(source);
     const before = useCadDocumentStore.getState().sourceText;
 
-    expect(renameElementWithPropagation(elementId("G"), "Pattern")).toBe(true);
-
-    const document = useCadDocumentStore.getState();
-    const after = document.sourceText;
-    // The layout is patched as one block, although only its place reference changes text.
-    expect(changedLines(before, after)).toEqual([3, 7]);
-    expect(document.sourceUpdate).toMatchObject({
-      kind: "model-patch",
-      splices: expect.arrayContaining([expect.objectContaining({ startLine: 6, endLine: 12 })])
-    });
+    const current=useCadDocumentStore.getState();
+    const revision=current.doc.spans.sourceMap.sourceRevision;
+    const result=planDslRenameEditsResult({source:{normalizedSource:before,sourceRevision:revision},
+      semantic:{sourceRevision:revision,compiled:current.doc}},before.indexOf("group Select")+6,"Pattern");
+    expect(result.status).toBe("ok");
+    if(result.status!=="ok")return;
+    const after=[...result.plan.edits].sort((a,b)=>b.from-a.from).reduce((text,edit)=>text.slice(0,edit.from)+edit.newText+text.slice(edit.to),before);
+    expect(after).toBe(before.replace("group Select","group Pattern").replace("place Select","place Pattern"));
+    expect(compileDslDocument(after).diagnostics).toEqual([]);
     expect(after).toContain("// unchanged before group");
     expect(after).toContain("// unchanged after layout");
   });

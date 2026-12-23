@@ -40,7 +40,7 @@ it.each([0,1,2,4,5].flatMap(depth=>["definition","references","rename","spelling
 });
 
 
-it("retains the exact internal mode through a fatal edited revision and recovery, without changing public defaults",()=>{
+it("retains the single public namespace mode through a fatal edited revision and recovery",()=>{
   const {text}=fixture(5);
   const initial=compileFreshCanonicalText(text,true,true);
   expect(initial.status).toBe("valid");
@@ -54,7 +54,7 @@ it("retains the exact internal mode through a fatal edited revision and recovery
   expect(recovered.doc.namespaceTransition).toBe(true);
   expect(recovered.doc.document.elements.find(element=>element.name==="Edge")?.id)
     .toBe(initial.doc.document.elements.find(element=>element.name==="Edge")?.id);
-  expect(compileFreshCanonicalText(text).status).toBe("fatal");
+  expect(compileFreshCanonicalText(text).status).toBe("valid");
 });
 
 

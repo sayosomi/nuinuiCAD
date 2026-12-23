@@ -81,7 +81,7 @@ instance SpreadInstance = SpreadModule(
   spread: 20,
 )
 
-group Pattern {
+namespace Pattern {
   point End = coordinate(
     x: 8,
     y: 2,

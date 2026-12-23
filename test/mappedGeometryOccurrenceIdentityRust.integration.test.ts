@@ -318,7 +318,7 @@ describe("Rust mapped geometry occurrence identity", () => {
     const fixture = fixtureFromSource([
       "nui 1",
       "point Seed = coordinate(x: 0, y: 0)",
-      "point Missing = coordinate(x: 7, y: 9, enabled: false)",
+      "point Missing = coordinate(x: 1 / 0, y: 9)",
       "const points: point[] = [Missing]",
       "const mapped: point[] = for p in points { p }",
       "for p in mapped carry last: point = Seed {",

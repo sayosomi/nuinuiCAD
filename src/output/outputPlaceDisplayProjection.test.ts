@@ -275,17 +275,17 @@ describe("Output Preview place display projection", () => {
   it("matches canonical output recomputed from the patched place coordinate", async () => {
     const source = [
       "nui 1",
-      "group G {",
+      "namespace G {",
       "  line AB = segment(start: (0, 0), end: (10, 0))",
       "}",
-      "layout L {",
-      "  place G(at: (-20, 0))",
-      "  place G(at: (20, 5))",
+      "group GPrint = G::*", "layout L {",
+      "  place GPrint(at: (-20, 0))",
+      "  place GPrint(at: (20, 5))",
       "}",
       "print Sheet(layout: L, layers: [default], paper: a4, overlap: 10)",
       "svg Preview(layout: L, layers: [default], margin: 3)"
     ].join("\n");
-    const movedSource = source.replace("place G(at: (-20, 0))", "place G(at: (0, 0))");
+    const movedSource = source.replace("place GPrint(at: (-20, 0))", "place GPrint(at: (0, 0))");
     const original = compileFreshCanonicalText(source);
     if (original.status === "fatal") throw new Error("invalid projection fixture");
     const moved = compileDslDocument(movedSource, {
@@ -314,17 +314,17 @@ describe("Output Preview place display projection", () => {
   it("retains exact fractional SVG margin across large coordinates and repeated absolute movement", async () => {
     const source = [
       "nui 1",
-      "group G {",
+      "namespace G {",
       "  line Large = segment(start: (100000000, 0), end: (100000010, 10))",
       "}",
-      "layout L {",
-      "  place G(at: (0, 0))",
+      "group GPrint = G::*", "layout L {",
+      "  place GPrint(at: (0, 0))",
       "}",
       "svg Sheet(layout: L, layers: [default], margin: 0.1)"
     ].join("\n");
     const original = compileFreshCanonicalText(source);
     if (original.status === "fatal") throw new Error("invalid large-coordinate fixture");
-    const movedSource = source.replace("place G(at: (0, 0))", "place G(at: (0.2, 0.3))");
+    const movedSource = source.replace("place GPrint(at: (0, 0))", "place GPrint(at: (0.2, 0.3))");
     const moved = compileDslDocument(movedSource, {
       assignedStatementIds: original.doc.statementMap.statementIdByStatementIndex,
       sourceRevision: original.doc.statementMap.sourceRevision + 1
@@ -407,12 +407,12 @@ describe("Output Preview place display projection", () => {
   it("translates both sides and the ordinary label through one mirror-both placement", async () => {
     const compiled = compileFreshCanonicalText([
       "nui 1",
-      "group G {",
+      "namespace G {",
       "  line Seam = segment(start: (-10, 0), end: (10, 0))",
       "  text Label = label(text: \"label\", anchor: (0, 5), size: 4)",
       "}",
-      "layout L {",
-      "  place G(at: (20, 30), mirror: both)",
+      "group GPrint = G::*", "layout L {",
+      "  place GPrint(at: (20, 30), mirror: both)",
       "}",
       "svg S(layout: L, layers: [default], margin: 3)"
     ].join("\n"));

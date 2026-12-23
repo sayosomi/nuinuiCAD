@@ -2,7 +2,7 @@ import { expect, it } from "vitest";
 import { compileDslDocument, parseDslSnapshot, queryDslReferenceSpellingEdits } from "@nuinuicad/nui-language";
 
 const text = (name: string, instantiate: boolean, drawable = false) => [
-  "nui 1", "point P = coordinate(x: 90, y: 2)", "module M() {", "  group Band {",
+  "nui 1", "point P = coordinate(x: 90, y: 2)", "module M() {", "  namespace Band {",
   `    ${drawable ? "point P" : "const P: point"} = coordinate(x: 7, y: 2)`,
   `    const Alias: point = ${name} // preserve`, "    point Probe = offset(from: Alias, dx: 1, dy: 0)",
   "  }", "}", ...(instantiate ? ["instance Draw = M()"] : [])
@@ -71,7 +71,7 @@ it.each([false, true])("uses the exact immutable or drawable segment carrier (dr
     ["P", "expand", "Band::P"], ["Band::P", "shorten", "P"],
   ] as const) {
     const input = [
-      "nui 1", "line P = segment(start:(0,0),end:(90,0))", "module M() {", "  group Band {",
+      "nui 1", "line P = segment(start:(0,0),end:(90,0))", "module M() {", "  namespace Band {",
       `    ${drawable ? "line P" : "const P: line"} = segment(start:(0,0),end:(7,0))`,
       `    const Alias: line = ${name} // preserve`, "    line Probe = from(source: Alias)",
       "  }", "}", "instance Draw = M()"

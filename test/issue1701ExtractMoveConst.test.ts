@@ -93,7 +93,7 @@ describe("M2 materialized path lexical scopes", () => {
   it.each(cells)("$kind / $scope / before source $angleBefore", async ({ kind, scope, angleBefore }) => {
     const body = bodyFor(kind, angleBefore);
     const nested = body.map(row => `  ${row}`);
-    const rows = scope === "Group" ? ["group G {", ...nested, "}"]
+    const rows = scope === "Group" ? ["namespace G {", ...nested, "}"]
       : scope === "Module" ? ["module Shape() {", ...nested, "}", "instance First = Shape()", "instance Second = Shape()"] : body;
     await checkGeometry(sourceFor(rows), kind, []);
   }, 20_000);
@@ -142,10 +142,10 @@ describe("#1701 runtime dependency failure", () => {
   }, 20_000);
 });
 
-it("#1701 withholds a result when a required move point is disabled", async () => {
+it("#1701 withholds a result when a required move point cannot evaluate", async () => {
   const source = sourceFor([
     line, member("extract member"),
-    "point Off = coordinate(x: 0, y: 0, enabled: false)",
+    "point Off = coordinate(x: 1 / 0, y: 0)",
     "move C.copy(from: Off, to: (0, 0), angleDeg: -45)"
   ]);
   const fixture = fixtureFromSource(source, true);

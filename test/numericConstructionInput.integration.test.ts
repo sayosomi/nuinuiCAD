@@ -86,10 +86,10 @@ describe("numeric construction inputs", () => {
       "const Zero: number = 0",
       "if (Choose) {",
       "  point Read = coordinate(x: Lower#input#x + 1, y: 10)",
-      "  point Lower = coordinate(x: Datum#x, y: 0, enabled: false)",
+      "  point Lower = coordinate(x: Datum#x, y: 0)",
       "} else {",
       "  point ReadInactive = coordinate(x: LowerInactive#input#x + 1, y: 20)",
-      "  point LowerInactive = coordinate(x: 1 / Zero, y: 0, enabled: false)",
+      "  point LowerInactive = coordinate(x: 1 / Zero, y: 0)",
       "}",
       ...(position === "after" ? [datum] : [])
     ].join("\n"));
@@ -146,10 +146,10 @@ describe("numeric construction inputs", () => {
       "  point Inactive = coordinate(x: 1 / Zero, y: 0)",
       "  point Skip = coordinate(x: Inactive#input#x, y: 0)",
       "} else {",
-      "  group Active {",
+      "  namespace Active {",
       "    const Read: number = Lower#input#x + 1",
       "    point Upper = coordinate(x: Read, y: 1)",
-      "    point Lower = coordinate(x: 13, y: 1, enabled: false)",
+      "    point Lower = coordinate(x: 13, y: 1)",
       "  }",
       "}"
     ].join("\n"));
@@ -178,11 +178,11 @@ describe("numeric construction inputs", () => {
         "  if (Choose) {",
         "    const Result: number = Lower#input#x + 1",
         "    point Read = coordinate(x: Result, y: 10)",
-        "    point Lower = coordinate(x: Datum#x + Bias, y: 0, enabled: false)",
+        "    point Lower = coordinate(x: Datum#x + Bias, y: 0)",
         "  }"
       ] : [
         "  point Read = coordinate(x: Lower#input#x + 1, y: 10)",
-        "  point Lower = coordinate(x: Datum#x, y: 0, enabled: false)"
+        "  point Lower = coordinate(x: Datum#x, y: 0)"
       ]),
       "}",
       ...(position !== "before" ? [datum] : [])
@@ -214,11 +214,11 @@ describe("numeric construction inputs", () => {
       `if (${selected}) {`,
       "  const Bias: number = 3",
       "  point Read = coordinate(x: Lower#input#x + Bias, y: 10)",
-      "  point Lower = coordinate(x: Datum#x, y: 0, enabled: false)",
+      "  point Lower = coordinate(x: Datum#x, y: 0)",
       "} else {",
       "  const Bias: number = 70",
       "  point Other = coordinate(x: Alternate#input#x + Bias, y: 20)",
-      "  point Alternate = coordinate(x: Datum#x, y: 0, enabled: false)",
+      "  point Alternate = coordinate(x: Datum#x, y: 0)",
       "}",
       "point Datum = coordinate(x: 9, y: 0)"
     ].join("\n"));
@@ -395,7 +395,7 @@ describe("numeric construction inputs", () => {
 
   it("binds producer expressions in their source context and does not read resulting geometry", async () => {
     const result = await evaluate("Width / 4", "Lower#input#distance + Lower#input#distance + 23", {
-      prefix: "const Width: number = 20", producerOptions: ", enabled: false, visible: false"
+      prefix: "const Width: number = 20"
     });
     expect(result.errors).toEqual([[], []]);
     expect(result.points).toMatchObject([{ kind: "point", x: 67, y: 0 }, { kind: "point", x: 67, y: 0 }]);
@@ -415,15 +415,15 @@ describe("numeric construction inputs", () => {
       "line Center = segment(start: (0, 0), end: (100, 0))",
       "const Width: number = 25",
       "point RootInput = onLine(from: Center#end, distance: Width)",
-      "group Pattern {",
+      "namespace Pattern {",
       "  const Width: number = 5",
       "  point Lower = onLine(from: Center#end, distance: Width)",
       "  point Local = onLine(from: Center#end, distance: Lower#input#distance + 1)",
-      "  group Inner {",
+      "  namespace Inner {",
       "    point InnerInput = onLine(from: Center#end, distance: Local#input#distance + RootInput#input#distance)",
       "  }",
       "}",
-      "group Other {",
+      "namespace Other {",
       "  point Lower = onLine(from: Center#end, distance: 4)",
       "}",
       "point Outer = onLine(from: Center#end, distance: Pattern::Inner::InnerInput#input#distance + 1)",
@@ -450,7 +450,7 @@ describe("numeric construction inputs", () => {
         "nui 1",
         "line Center = segment(start: (0, 0), end: (100, 0))",
         `line Gauge = segment(start: (0, 0), end: (${gaugeLength}, 0))`,
-        "group Pattern {",
+        "namespace Pattern {",
         "  point Lower = onLine(from: Center#end, distance: Gauge#length / 2)",
         "  const LocalDistance: number = Lower#input#distance + 2",
         "  point Inside = onLine(from: Center#end, distance: LocalDistance)",
@@ -479,7 +479,7 @@ describe("numeric construction inputs", () => {
       "nui 1",
       "module Pattern(width: number) {",
       "  point Origin = coordinate(x: 0, y: 0)",
-      "  point Lower = offset(from: Origin, dx: width * 2, dy: 0, enabled: false)",
+      "  point Lower = offset(from: Origin, dx: width * 2, dy: 0)",
       "  point Middle = offset(from: Origin, dx: Lower#input#dx + 1, dy: 0)",
       "  const Read: number = Middle#input#dx + 3",
       "  point Upper = coordinate(x: Read, y: Lower#input#dx)",
@@ -505,7 +505,7 @@ describe("numeric construction inputs", () => {
   });
 
   it.each(["plain", "direct", "forward const"])("keeps generated Module input values private to each frame (%s)", async kind => {
-    const producer = "    point Lower = coordinate(x: width * 2 + i, y: 17, enabled: false)";
+    const producer = "    point Lower = coordinate(x: width * 2 + i, y: 17)";
     const fixture = fixtureFromSource([
       "nui 1",
       "module Pattern(width: number) {",
@@ -528,7 +528,7 @@ describe("numeric construction inputs", () => {
       expect(engine.errors).toEqual([]);
       const values = (engine.forGroupGeneratedRows ?? []).flatMap(row => {
         const geometry = engine.computedGeometry.get(row.generatedElementId);
-        return geometry?.kind === "point" ? [[geometry.x, geometry.y]] : [];
+        return geometry?.kind === "point" && fixture.elements.some(e=>e.id===row.templateElementId&&e.name==="Upper") ? [[geometry.x, geometry.y]] : [];
       }).sort((left, right) => left[0]! - right[0]!);
       expect(values).toEqual([[13, 5], [15, 5], [23, 10], [25, 10]]);
     }
@@ -547,18 +547,18 @@ describe("numeric construction inputs", () => {
     const fixture = fixtureFromSource([
       "nui 1",
       "module Pattern(width: number, Pick: number) {",
-      ...(inputOrdinal || hoistedOrdinal ? ["  point Ordinal = coordinate(x: Pick, y: 0, enabled: false)"] : []),
+      ...(inputOrdinal || hoistedOrdinal ? ["  point Ordinal = coordinate(x: Pick, y: 0)"] : []),
       ...(hoistedOrdinal ? ["  const Ord: number = Ordinal#input#x"] : []),
       ...(viaConst ? [`  const Read: number = ${value}`] : []),
       `  point Anchor = coordinate(x: ${viaConst ? "Read" : value} + 1, y: width)`,
       "  export { Anchor: Anchor }",
       ...(indexedOrdinal ? [
         "  for j in range(min: 0, max: 1, step: 1) {",
-        "    point Ordinal = coordinate(x: Pick + j, y: 31, enabled: false)",
+        "    point Ordinal = coordinate(x: Pick + j, y: 31)",
         "  }"
       ] : []),
       "  for i in range(min: 2, max: 4, step: 2) {",
-      "    point Lower = coordinate(x: width * 2 + i, y: 17, enabled: false)",
+      "    point Lower = coordinate(x: width * 2 + i, y: 17)",
       "  }",
       "}",
       `instance First = Pattern(width: 5, Pick: ${kind === "out of range" ? 2 : 1})`,
@@ -575,7 +575,7 @@ describe("numeric construction inputs", () => {
         expect(engine.errors).toEqual([]);
       }
       const points = [...engine.computedGeometry.values()].flatMap(geometry =>
-        geometry.kind === "point" ? [[geometry.x, geometry.y]] : []
+        geometry.kind === "point" && geometry.name==="Anchor" ? [[geometry.x, geometry.y]] : []
       ).sort((left, right) => left[0]! - right[0]!);
       expect(points).toEqual(kind === "out of range" ? [[23, 10]] : [[15, 5], [23, 10]]);
     }
@@ -588,7 +588,7 @@ describe("numeric construction inputs", () => {
       "  for i in range(min: 2, max: 4, step: 2) {",
       "    if (i == 2) {",
       "      point Upper = coordinate(x: Lower#input#x + 1, y: 0)",
-      "      point Lower = coordinate(x: i + 5, y: 0, enabled: false)",
+      "      point Lower = coordinate(x: i + 5, y: 0)",
       "    } else {",
       "      point Other = coordinate(x: i * 10, y: 1)",
       "    }",
@@ -604,7 +604,7 @@ describe("numeric construction inputs", () => {
     for (const engine of [ts, native]) {
       expect.soft(engine.errors).toEqual([]);
       const values = [...engine.computedGeometry.values()].flatMap(geometry =>
-        geometry.kind === "point" && geometry.x !== 0 ? [[geometry.x, geometry.y]] : []
+        geometry.kind === "point" && (geometry.name?.endsWith("Upper")||geometry.name?.endsWith("Other")) ? [[geometry.x, geometry.y]] : []
       ).sort((left, right) => left[0]! - right[0]!);
       expect.soft(values).toEqual([[8, 0], [40, 1]]);
     }
@@ -617,7 +617,7 @@ describe("numeric construction inputs", () => {
       "  for i in range(min: 2, max: 4, step: 2) {",
       "    point Sibling = coordinate(x: i * 10, y: 1)",
       "    point Upper = coordinate(x: Lower#input#x + Sibling#x, y: 2)",
-      "    point Lower = coordinate(x: i + 5, y: 0, enabled: false)",
+      "    point Lower = coordinate(x: i + 5, y: 0)",
       "  }",
       "  point Anchor = coordinate(x: 0, y: 0)",
       "  export { Anchor: Anchor }",
@@ -640,7 +640,7 @@ describe("numeric construction inputs", () => {
       "nui 1",
       "module Pattern() {",
       "  for i in range(min: 2, max: 4, step: 2) {",
-      "    point Lower = coordinate(x: i + 5, y: 0, enabled: false)",
+      "    point Lower = coordinate(x: i + 5, y: 0)",
       `    point Upper = coordinate(x: ${input} + SecondRead#x, y: 0)`,
       "    point SecondRead = coordinate(x: Upper#x, y: 0)",
       "  }",
@@ -660,7 +660,7 @@ describe("numeric construction inputs", () => {
       "  for i in range(min: 2, max: 4, step: 2) {",
       `    point Upper = coordinate(x: if (${guard}) { SecondRead#x } else { Lower#input#x }, y: 2)`,
       "    point SecondRead = coordinate(x: Upper#x, y: 3)",
-      "    point Lower = coordinate(x: i + 5, y: 0, enabled: false)",
+      "    point Lower = coordinate(x: i + 5, y: 0)",
       "  }",
       "  point Anchor = coordinate(x: 0, y: 0)",
       "  export { Anchor: Anchor }",
@@ -691,7 +691,7 @@ describe("numeric construction inputs", () => {
         `    point ${name} = coordinate(x: if (i < -${index + 1}) { Hub#x } else { Lower#input#x }, y: 1)`
       ),
       `    point Hub = coordinate(x: ${names.map(name => name + "#x").join(" + ")}, y: 2)`,
-      "    point Lower = coordinate(x: i + 5, y: 0, enabled: false)",
+      "    point Lower = coordinate(x: i + 5, y: 0)",
       "  }",
       "  point Anchor = coordinate(x: 0, y: 0)",
       "  export { Anchor: Anchor }",
@@ -776,7 +776,7 @@ describe("numeric construction inputs", () => {
     const fixture = fixtureFromSource([
       "nui 1",
       "module Pattern(width: number) {",
-      "  group Author {",
+      "  namespace Author {",
       "    const width: number = 2",
       "    line Gauge = segment(start: (0, 0), end: (6, 8))",
       "    point Mark = coordinate(x: width + Gauge#length, y: 0)",
@@ -824,7 +824,7 @@ describe("numeric construction inputs", () => {
       "nui 1",
       "module Pattern() {",
       "  line Guide = segment(start: (0, 0), end: (100, 0))",
-      "  point Lower = onLine(from: Guide#end, ratio: 0.5, enabled: true)",
+      "  point Lower = onLine(from: Guide#end, ratio: 0.5)",
       `  const Read: number = Lower#input#${argument}`,
       "}"
     ].join("\n");
@@ -847,7 +847,7 @@ describe("numeric construction inputs", () => {
       const source = [
         "nui 1",
         "line Center = segment(start: (0, 0), end: (100, 0))",
-        "point Lower = onLine(from: Center#end, ratio: 0.5, enabled: true)",
+        "point Lower = onLine(from: Center#end, ratio: 0.5)",
         consumer,
         ""
       ].join("\n");
@@ -901,7 +901,7 @@ describe("numeric construction inputs", () => {
       "for i in range(min: 2, max: 4, step: 2) {",
       ...(kind !== "direct" ? ["  const Authored: number = Lower#input#distance"] : []),
       `  point Upper = onLine(from: Center#end, distance: ${kind === "direct" ? "Lower#input#distance" : "Authored"} + 1)`,
-      `  point Lower = onLine(from: Center#end, distance: ${kind === "transitive const" ? "Distance" : "i + 5"}, enabled: false)`,
+      `  point Lower = onLine(from: Center#end, distance: ${kind === "transitive const" ? "Distance" : "i + 5"})`,
       ...(kind === "transitive const" ? ["  const Distance: number = i + 5"] : []),
       "}"
     ].join("\n"));
@@ -955,7 +955,7 @@ describe("numeric construction inputs", () => {
       "nui 1",
       "for i in range(min: 2, max: 4, step: 2) {",
       ...statements,
-      "  point Lower = coordinate(x: i + 5, y: i * 10, enabled: false)",
+      "  point Lower = coordinate(x: i + 5, y: i * 10)",
       "}"
     ].join("\n"));
     const template = fixture.elements.find(element => element.name === "Use");
@@ -978,7 +978,7 @@ describe("numeric construction inputs", () => {
       "line Center = segment(start: (0, 0), end: (100, 0))",
       "point First = onLine(from: Center#end, distance: Lower[0]#input#distance + 1)",
       "for i in range(min: 2, max: 4, step: 2) {",
-      "  point Lower = onLine(from: Center#end, distance: i + 5, enabled: false)",
+      "  point Lower = onLine(from: Center#end, distance: i + 5)",
       "}",
       "const Pick: number = 1",
       "const Selected: number = Lower[Pick]#input#distance",

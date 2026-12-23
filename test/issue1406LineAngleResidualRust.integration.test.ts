@@ -145,7 +145,7 @@ for (const geometry of geometries) for (const occurrence of [0, 1] as const)
       source: source("line Axis = segment(start: (300, 40), end: (310, 40))",
         "for i in range(min: 0, max: 1, step: 1) {",
         `  ${generatedShape(geometry)}`,
-        "  path A_base = from(source: A[i], visible: false)",
+        "  path A_base = from(source: A[i])",
         "  move A(from: (0, 0), to: (0, 0), angleDeg: 17)", "}",
         `const result: number = lineAngle(${stage === "base" ? "A_base" : "A"}[${occurrence}]#${aKey}, Axis#start)`),
       expected: axisAngle(tangent(geometry, aKey) + occurrence * 10 + (stage === "final" ? 17 : 0), 0),
@@ -525,7 +525,7 @@ for (const key of keys) {
     "A", "evaluation-geometry-endpoint-tangent-unavailable");
   add("N14-nonfinite-geometry", ["line A = segment(start: (0, 0), end: (1 / 0, 0))"],
     "A", "evaluation-geometry-builtin-unavailable");
-  add("N15-disabled", ["line A = segment(start: (0, 0), end: (10, 0), enabled: false)"],
+  add("N15-disabled", ["line A = segment(start: (0, 0), end: (10, 0))"],
     "A", "evaluation-geometry-builtin-disabled");
   add("N16-unresolved", [], "Missing", undefined, "builtin-geometry-argument-invalid");
   add("N17-dynamic-absent", [shape("line", "A", 0), "const Paths: path[] = [A]", "const index: number = 2"],
@@ -762,6 +762,7 @@ describe("Issue #1406 lineAngle residual conformance", () => {
     try { fixture = fixtureFromSource(testCase.source, true); } catch (error) {
       throw new Error(`${testCase.id}: ${String(error)}\n${testCase.source}`, { cause: error });
     }
+    if (testCase.id.startsWith("N15-disabled")) fixture.elements = fixture.elements.map(element=>element.name==="A" ? {...element,enabled:false,activity:"disabled"} : element);
     const diagnostics = fixture.compiled?.diagnostics.filter((d) => d.severity === "error") ?? [];
     expect(diagnostics, `${testCase.id}\n${testCase.source}`).toEqual([]);
     const binding = fixture.compiled?.doc.bindingAnalysis?.catalog.bindings.find((b) => b.kind === "typed" && b.name === "result");

@@ -12,7 +12,7 @@ import { checkCompiler, checkValues, recordsIn } from "./fixtures/issue1419/asse
 import { json } from "./fixtures/issue1419/model";
 import { campaign, renamed } from "./fixtures/issue-stage6/model";
 import { independentOracle } from "./fixtures/issue-stage6/oracles";
-import { canonicalRegressionSource } from "./canonicalRegressionSource";
+import { canonicalRegressionSource, projectDedicatedModuleExportSource } from "./canonicalRegressionSource";
 
 const initial = regenerateCanonicalFromModel(emptyDocument(), 1, true);
 // Retain both shapes: T forwards a typed array, point or scalar (S/O/X),
@@ -108,7 +108,7 @@ for (const c of cases.filter(candidate => !ids || ids.includes(candidate.id))) i
     ]);
   }
   counts.compiler++;
-  const compiled = compileCanonicalText(initial, canonicalRegressionSource(p.source));
+  const compiled = compileCanonicalText(initial, projectDedicatedModuleExportSource(canonicalRegressionSource(p.source)));
   expect(compiled.status).toBe("valid"); expect(compiled.diagnostics).toEqual([]);
   const elements = compiled.doc.document.elements, fixture = { compiled, elements };
   const limits = "limits" in oracle && oracle.limits ? oracle.limits : [{ placement: "full", through: undefined }];

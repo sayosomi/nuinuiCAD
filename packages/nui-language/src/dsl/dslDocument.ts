@@ -1,3 +1,4 @@
+import { staticSourceOwnerForStatement } from "./sourceLexicalNamespaceIndex";
 import { isStaticNamedAuthoredScope } from "./sourceOwnership";
 import { compileGeometrySetEffectiveAttributes } from "./geometrySetEffectiveAttributes";
 import { geometrySetPublicMemberDiagnostics } from "./geometrySetRuntimeSelection";
@@ -188,6 +189,8 @@ export type DslDocumentData = {
     sourceOffset?: number;
     impact: "nonLayer" | "unknown";
   }[];
+  /** Namespace and collection declarations are Source-only and cannot be regenerated from drawables. */
+  requiresAuthoredSource?: true;
   sourceDefaultLayerVisibilityLiteral?: boolean;
   sourceLayerDeclarations?: readonly {
     identity: string;
@@ -847,6 +850,13 @@ export const serializeDocumentToDsl = (
   options: SerializeDslDocumentOptions = {}
 ): string => {
   options = { ...options, stagedAuthoredEndpoints: true };
+  if (data.requiresAuthoredSource) throw Error("名前空間・Group集合・apply は正規Sourceから編集する必要があります。");
+  if(data.elements.some(element=>element.type==="group"||element.enabled===false||element.visible===false||
+    element.activity==="disabled"||element.activity==="hidden")||
+    data.transformationRecipes?.some(recipe=>!recipe.enabled)||
+    data.sourceLayerDeclarations?.some(layer=>layer.scopeKind==="group"||layer.visibilityLiteral!==undefined)||
+    data.sourceDefaultLayerVisibilityLiteral!==undefined||data.sourceNamedLayerVisibilitySettings?.length)
+    throw Error("廃止されたgroup・enabled・visibleを含むモデルは現在のnui Sourceに再生成できません。");
   const sourceLayerDeclarations = data.sourceLayerDeclarations ?? [];
   // Flat legacy serialization places children outside their group lexical
   // scope. Preserve layer lookup by serializing grouped documents as nested
@@ -1219,6 +1229,7 @@ const compileDslDocumentInternal = (
   unassignedGraphBindingOnly = false,
   preferLegacyDocumentMeasurement = false
 ): CompiledDslDocument => {
+  options = { ...options, namespaceTransition:true };
   const compiled = compileDslDocumentCore(source, options, unassignedGraphBindingOnly, preferLegacyDocumentMeasurement);
   return options.namespaceTransition ? { ...compiled, namespaceTransition: true } : compiled;
 };
@@ -4891,10 +4902,7 @@ const compileDslDocumentCore = (
         const declaration = parsed.statements[statementIndex];
         if (declaration?.kind !== "typedDeclaration" || declaration.bindingKind !== "const" ||
             declaration.valueType?.kind !== "record") return [];
-        const scopes = sourceLexicalNamespace.scopeIndex;
-        const scopeId = scopes.scopeOfStatement.get(statementIndex);
-        const scope = scopeId && scopes.scopes.get(scopeId);
-        if (!scope || (scope.kind !== "root" && (scope.kind !== "group" || scope.parentId !== scopes.rootScopeId))) return [];
+        if (staticSourceOwnerForStatement(sourceLexicalNamespace,statementIndex)?.boundary.kind!=="root") return [];
         const record = moduleSemanticCompilation.rootRecordValuesByStatementId.get(id);
         if (record?.value.statementIndex !== statementIndex || record.valueExpression?.kind !== "constructor") return [];
         const type = record.value.typeIdentity;
@@ -7545,7 +7553,7 @@ const compileDslDocumentCore = (
   // Resolve authored apply contributions before constructing style-property
   // dependencies. The dependency owner and both evaluators must observe the
   // same winning Style, including paint reads. Keep source elements unchanged.
-  const applyProjection=options.namespaceTransition&&!allDiagnostics.some(item=>item.severity==="error")
+  const applyProjection=options.namespaceTransition
     ? compileGeometrySetEffectiveAttributes({
         document:{elements:compiled.elements,modifiers:compiled.modifiers},
         statements:parsed.statements,statementMap:currentSourceStatementMap(),diagnostics:allDiagnostics,
@@ -7824,6 +7832,8 @@ const compileDslDocumentCore = (
   }
   const document: DslDocumentData = {
     elements: effectiveElements,
+    ...(parsed.statements.some(statement => statement.kind === "namespace" || statement.kind === "geometrySet" || statement.kind === "geometrySetApply")
+      ? { requiresAuthoredSource: true as const } : {}),
     ...(layerVisibility.values.size ? { sourceLayerVisibilityValues: layerVisibility.values } : {}),
     ...(namedLayerVisibility.settings.length ? { sourceNamedLayerVisibilitySettings: namedLayerVisibility.settings } : {}),
     ...(publicLayerVisibility.configurations.length ? { sourcePublicLayerVisibilityConfigurations: publicLayerVisibility.configurations } : {}),

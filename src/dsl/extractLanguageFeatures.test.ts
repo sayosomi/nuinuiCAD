@@ -88,7 +88,7 @@ describe("extract source language features", () => {
     { name: "right, partial with tail", lines: [mainLine, line("Guide"), "extract E(source: L, parts: [edge: start..Guide#st|art])"], fromDelta: -2, toDelta: 3, labels: ["start", "end"] },
     { name: "later drawable", lines: [mainLine, "extract E(source: L, parts: [edge: Guide#|..end])", line("Guide")], fromDelta: 0, toDelta: 0, labels: ["start", "end"] },
     { name: "later generated part", lines: [mainLine, line("Guide"), "extract E(source: L, parts: [edge: Seed.inner#|..end])", "extract Seed(source: Guide, parts: [inner: start..end])"], fromDelta: 0, toDelta: 0, labels: ["start", "end"] },
-    { name: "Group", lines: [mainLine, line("Guide"), "group G {", line("Guide"), "}", "extract E(source: L, parts: [edge: G::Guide#|..end])"], fromDelta: 0, toDelta: 0, labels: ["start", "end"] },
+    { name: "Group", lines: [mainLine, line("Guide"), "namespace G {", line("Guide"), "}", "extract E(source: L, parts: [edge: G::Guide#|..end])"], fromDelta: 0, toDelta: 0, labels: ["start", "end"] },
     { name: "Module argument", lines: ["module Piece(decoy: path, guide: path) {", mainLine, "extract E(source: L, parts: [edge: guide#|..end])", "}", line("Guide"), "instance A = Piece(decoy: Guide, guide: Guide)"], fromDelta: 0, toDelta: 0, labels: ["start", "end"] },
     { name: "public export", lines: [mainLine, "module Piece() {", line("Other"), line("Backing"), "export { Decoy: Other, Guide: Backing }", "}", "instance A = Piece()", "extract E(source: L, parts: [edge: A.Guide#|..end])"], fromDelta: 0, toDelta: 0, labels: ["start", "end"] },
     { name: "generated part", lines: [mainLine, line("Guide"), "extract Seed(source: Guide, parts: [inner: start..end])", "extract E(source: L, parts: [edge: Seed.inner#|..end])"], fromDelta: 0, toDelta: 0, labels: ["start", "end"] }
@@ -128,7 +128,7 @@ describe("extract source language features", () => {
       expectedIdentity = declarationId(compiled.statements.findIndex(statement =>
         statement.kind === "element" && statement.name === "inner" && statement.extractPart?.declarationIndex === seed));
     } else {
-      const group = compiled.statements.findIndex(statement => statement.kind === "group" && statement.name === "G");
+      const group = compiled.statements.findIndex(statement => statement.kind === "namespace" && statement.name === "G");
       expectedIdentity = declarationId(compiled.statements.findIndex(statement => statement.kind === "element" &&
         statement.name === "Guide" && (name === "Group" ? statement.enclosing?.statementIndex === group : !statement.enclosing)));
     }

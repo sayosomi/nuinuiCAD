@@ -48,7 +48,7 @@ describe("queryDslReferences", () => {
       "nui 1", "style Outline {", "  width: 2px,", "}", "layer Outline",
       "line Outline[Outline] in Outline = segment(start: (0, 0), end: (30, 0))",
       "line Copy = segment(start: Outline#start, end: (0, 10))",
-      "group Detail {", "  layer Outline", "}",
+      "namespace Detail {", "  layer Outline", "}",
       "layout L {", "}", "svg Preview(layout: L, layers: [Detail::Outline, ::Outline])"
     ];
     const source = lines.join("\n");
@@ -61,7 +61,7 @@ describe("queryDslReferences", () => {
       [range(1, "style "), [range(5, "line Outline[")]],
       [range(4, "layer "), [range(5, "line Outline[Outline] in "), range(12, "svg Preview(layout: L, layers: [Detail::Outline, ::")]],
       [range(5, "line "), [range(6, "line Copy = segment(start: ")]],
-      [range(7, "group ", "Detail"), [range(12, "svg Preview(layout: L, layers: [", "Detail")]],
+      [range(7, "namespace ", "Detail"), [range(12, "svg Preview(layout: L, layers: [", "Detail")]],
       [range(8, "  layer "), [range(12, "svg Preview(layout: L, layers: [Detail::")]]
     ] as const;
     for (const [declarationRange, referenceRanges] of cases) {
@@ -307,15 +307,15 @@ describe("queryDslReferences", () => {
     expect(slices(source, result!.referenceRanges)).toEqual(["A"]);
   });
 
-  it("resolves ordinary containers, parent references, and geometry properties", () => {
+  it("resolves source namespaces, collection selectors, and geometry properties", () => {
     const parentSource = [
       "nui 1",
-      "group Outer {",
+      "namespace Outer {",
+      "  point P = coordinate(x:0,y:0)",
       "}",
-      "group Inner (parent: Outer) {",
-      "}"
+      "group Inner = Outer::*"
     ].join("\n");
-    const parent = queryAt(parentSource, "parent: Outer");
+    const parent = queryDslReferences({source:{normalizedSource:parentSource,sourceRevision:7},position:parentSource.lastIndexOf("Outer::*")+1,semantic:snapshot(parentSource)});
     expect(parent).not.toBeNull();
     expect(slices(parentSource, parent!.declarationRange)).toEqual(["Outer"]);
     expect(slices(parentSource, parent!.referenceRanges)).toEqual(["Outer"]);
@@ -335,7 +335,7 @@ describe("queryDslReferences", () => {
   it("keeps qualified root typed geometry-property references at path-segment identity", () => {
     const source = [
       "nui 1",
-      "group Outer {",
+      "namespace Outer {",
       "  point A = coordinate(x: 0, y: 0)",
       "}",
       "const first: number = Outer::A#x",
@@ -364,7 +364,7 @@ describe("queryDslReferences", () => {
   it("indexes choice geometry properties across typed expression consumers", () => {
     const source = [
       "nui 1",
-      "group Outer {",
+      "namespace Outer {",
       "  arc A = arc(center: (0, 0), radius: 40, start: 15, end: 155, direction: @clockwise)",
       "}",
       "const direction: choice(counterclockwise, clockwise) = Outer::A#direction",
@@ -461,7 +461,7 @@ describe("queryDslReferences", () => {
       "nui 1",
       "const value: number = 1",
       "const rootUse: number = value",
-      "group Inner {",
+      "namespace Inner {",
       "  const value: number = 2",
       "  const innerUse: number = value",
       "}"
@@ -746,8 +746,8 @@ describe("queryDslReferences", () => {
 
     const ambiguous = [
       "nui 1",
-      "group One {}",
-      "group One {}",
+      "namespace One {}",
+      "namespace One {}",
       "point Use = offset(from: One, dx: 1, dy: 0)"
     ].join("\n");
     expect(queryAt(ambiguous, "from: One")).toBeNull();
@@ -812,13 +812,14 @@ describe("queryDslReferences", () => {
     const source = [
       "nui 1",
       "layer OutputLayer",
-      "group Outer {",
-      "  group Inner {",
+      "namespace Outer {",
+      "  namespace Inner {",
       "    point Origin = coordinate(x: 0, y: 0)",
+      "    group Geometry = [Origin]",
       "  }",
       "}",
       "layout Layout {",
-      "  place Outer::Inner(",
+      "  place Outer::Inner::Geometry(",
       "    origin: Outer::Inner::Origin,",
       "    at: (0, 0),",
       "  )",
@@ -853,7 +854,7 @@ describe("queryDslReferences", () => {
     expect(inner).not.toBeNull();
     expect(slices(source, inner!.referenceRanges)).toEqual(["Inner", "Inner"]);
     expect(origin).not.toBeNull();
-    expect(slices(source, origin!.referenceRanges)).toEqual(["Origin"]);
+    expect(slices(source, origin!.referenceRanges)).toEqual(["Origin","Origin"]);
     expect(outer!.referenceRanges.every((range) => source.slice(range.from, range.to) !== "Outer::Inner")).toBe(true);
     expect(inner!.referenceRanges.every((range) => source.slice(range.from, range.to) !== "Outer::Inner")).toBe(true);
   });
@@ -864,11 +865,11 @@ it("#2257 keeps the authored output slot, backing Layer, Group and receiver as s
     "nui 1", "module Piece() {", "  layer Seam",
     "  line Edge in Seam = segment(start: (0, 0), end: (20, 0))",
     "  export { layer publicSeam: layer Seam }", "}",
-    "group Placed {", "  instance A = Piece()", "  instance B = Piece()", "}",
-    "layout L {", "  place Placed(at: (0, 0))", "}",
+    "namespace Placed {", "  instance A = Piece()", "  instance B = Piece()", "}",
+    "group PlacedGeometry = Placed::*", "layout L {", "  place PlacedGeometry(at: (0, 0))", "}",
     "print P(layout: L, layers: [Placed::A.publicSeam], paper: a4, overlap: 0)",
     "svg S(layout: L, layers: [Placed::B.publicSeam], margin: 0)",
-    "layer ::Placed::A.publicSeam(visible: false)"
+    "svg S2(layout: L, layers: [::Placed::A.publicSeam], margin: 1)"
   ].join("\n");
   const doc = compile(source);
   expect(doc.diagnostics).toEqual([]);
@@ -880,7 +881,7 @@ it("#2257 keeps the authored output slot, backing Layer, Group and receiver as s
   const publicName = range("publicSeam:", 0, 10);
   const references = [
     range(a, "Placed::A.".length, 10), range(b, "Placed::B.".length, 10),
-    range("layer ::Placed::A.publicSeam", "layer ::Placed::A.".length, 10)
+    range("layers: [::Placed::A.publicSeam", "layers: [::Placed::A.".length, 10)
   ];
   const query = (position: number) => ({
     source: { normalizedSource: source, sourceRevision: 7 }, position, semantic: snapshot(source, 7, doc)
@@ -895,7 +896,7 @@ it("#2257 keeps the authored output slot, backing Layer, Group and receiver as s
   expect(queryDslReferences(query(rhs.from + 1))?.referenceRanges).toEqual([
     range("Edge in Seam", "Edge in ".length, 4), rhs
   ]);
-  const group = range("group Placed", "group ".length, 6);
+  const group = range("namespace Placed", "namespace ".length, 6);
   expect(queryDslDefinition(query(source.indexOf(a) + 1))).toEqual({
     referenceRange: range(a, 0, 6), declarationRange: group
   });
@@ -909,13 +910,13 @@ it("#2310 binds visibility references to the exact boolean rather than the Layer
   const source = [
     "nui 1",
     "const Gate: boolean = false",
-    "layer Gate(visible: Gate)",
-    "group G {",
+    "layer Gate", "const Read: boolean = Gate",
+    "namespace G {",
     "  const Gate: boolean = true",
-    "  layer Mark(visible: Gate)",
-    "  layer Outer(visible: ::Gate)",
+    "  const Mark: boolean = Gate",
+    "  const Outer: boolean = ::Gate",
     "}",
-    "layer default(visible: Gate)"
+    "const Tail: boolean = Gate"
   ].join("\n");
   const doc = compile(source);
   expect(doc.diagnostics).toEqual([]);
@@ -926,11 +927,11 @@ it("#2310 binds visibility references to the exact boolean rather than the Layer
   const root = range("const Gate", "const ".length);
   const local = range("  const Gate", "  const ".length);
   const rootReferences = [
-    range("layer Gate(visible: Gate", "layer Gate(visible: ".length),
-    range("visible: ::Gate", "visible: ::".length),
-    range("layer default(visible: Gate", "layer default(visible: ".length)
+    range("const Read: boolean = Gate", "const Read: boolean = ".length),
+    range("boolean = ::Gate", "boolean = ::".length),
+    range("const Tail: boolean = Gate", "const Tail: boolean = ".length)
   ];
-  const localReference = range("layer Mark(visible: Gate", "layer Mark(visible: ".length);
+  const localReference = range("const Mark: boolean = Gate", "const Mark: boolean = ".length);
   const query = (position: number) => ({
     source: { normalizedSource: source, sourceRevision: 7 }, position, semantic: snapshot(source, 7, doc)
   });

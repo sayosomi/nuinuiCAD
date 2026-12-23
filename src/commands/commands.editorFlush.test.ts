@@ -35,13 +35,13 @@ describe("dispatchCommand editor flush boundary", () => {
       flush
     });
 
-    dispatchCommand("setSelectedElementsHidden");
+    dispatchCommand("movePointElementByDelta", { elementId, dx: 2, dy: 3 });
 
     expect(flush).toHaveBeenCalledTimes(1);
     expect(flush).toHaveBeenCalledWith("command");
     const element = useCadDocumentStore.getState().elements[0];
     expect(element.id).toBe(elementId);
-    expect(element).toMatchObject({ x: 5, y: 5, activity: "hidden" });
+    expect(element).toMatchObject({ x: 7, y: 8, activity: "visible" });
   });
 
   it("does not run the command when the flush is blocked by an active IME composition", () => {

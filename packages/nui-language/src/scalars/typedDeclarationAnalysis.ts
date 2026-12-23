@@ -1,3 +1,4 @@
+import { staticSourceOwnerForStatement } from "../dsl/sourceLexicalNamespaceIndex";
 import { projectLocalNameOfCall } from "../dsl/dslReferenceNameSemantics";
 import { classifyScalarInitializer, createScalarSourceNameLookup, scalarSourceOriginStep, unwrapScalarInitializer } from "./scalarSourceNames";
 import { bezierKnotScalarArguments, parseBezierKnots } from "../dsl/dslBezierKnots";
@@ -1277,11 +1278,9 @@ export const analyzeTypedDeclarations = ({
     const additional = additionalInitializerByBindingId.get(binding.id);
     const resolved = resolvedByBindingId.get(binding.id) ?? [];
     const authored = unwrapScalarInitializer(parsed.ast);
-    const fieldScopes = additional?.directAuthoredRecordField ? sourceNamespace?.scopeIndex : undefined;
-    const fieldScopeId = fieldScopes?.scopeOfStatement.get(binding.statementIndex);
-    const fieldScope = fieldScopeId ? fieldScopes?.scopes.get(fieldScopeId) : undefined;
-    const recordField = binding.declaredType?.kind === "string" &&
-      (fieldScope?.kind === "root" || (fieldScope?.kind === "group" && fieldScope.parentId === fieldScopes?.rootScopeId));
+    const fieldOwner = additional?.directAuthoredRecordField && sourceNamespace
+      ? staticSourceOwnerForStatement(sourceNamespace,binding.statementIndex) : null;
+    const recordField = binding.declaredType?.kind === "string" && fieldOwner?.boundary.kind === "root";
     const publicName = (!additional || recordField) && (authored.kind === "reference" || authored.kind === "referenceAccess")
       ? authoredPublicScalarSourceName?.(sourceStatementIndexFor(binding), authored.span) : undefined;
     const inputSlot = !additional && authored.kind === "geometryProperty" && !authored.occurrenceIndex &&

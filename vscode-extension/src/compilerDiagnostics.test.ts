@@ -50,7 +50,7 @@ describe("VS Code compiler diagnostics adapter", () => {
   });
 
   it("flows an unused Style warning through the production diagnostic adapter", () => {
-    const source = "nui 1\nstyle Unused {\n  visible: true,\n}\n";
+    const source = "nui 1\nstyle Unused {\n  width: 2px,\n}\n";
     const document = AutomationDocument.fromSource(source);
 
     expect(compilerDiagnosticsForState(document.getSource(), document.getState())).toEqual([

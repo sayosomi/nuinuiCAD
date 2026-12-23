@@ -37,7 +37,7 @@ export const localModuleCalleeSpellingSiteAt = (
       (callee.definitionIdentity && (callee.definitionIdentity.documentId !== analysis.documentId ||
         callee.definitionIdentity.localIdentity !== definition.statementId))) return null;
   const useScope = namespace.scopeIndex.scopeOfStatement.get(useIndex);
-  if (!useScope || namespace.scopeIndex.scopes.get(useScope)?.kind !== "group" ||
+  if (!useScope || namespace.scopeIndex.scopes.get(useScope)?.kind !== "namespace" ||
       definition.declarationScopeId !== useScope) return null;
   const ownerIndex = moduleOwnerIndexOf(compiled.statements, useIndex);
   const ownerId = ownerIndex === null ? null : ids.get(ownerIndex);
@@ -50,7 +50,7 @@ export const localModuleCalleeSpellingSiteAt = (
   const boundaryId = closedScopeId ?? namespace.scopeIndex.rootScopeId;
   for (let scopeId = useScope; scopeId !== boundaryId;) {
     const scope = namespace.scopeIndex.scopes.get(scopeId);
-    if (scope?.kind !== "group" || !scope.parentId) return null;
+    if (scope?.kind !== "namespace" || !scope.parentId) return null;
     scopeId = scope.parentId;
   }
 

@@ -3,7 +3,7 @@ import { buildEvaluationOptions } from "../geometry/productionEvaluationContext"
 import { evaluationPayloadToResult } from "../geometry/evaluationPayload";
 import { evaluateWithRustOptions } from "../../test/evaluationParitySupport";
 import { isLastGoodDslDocument } from "@nuinuicad/nui-language/document";
-import { canvasLayerVisibilityKeyForName, projectCanvasLayerPresentation } from "../model/canvasLayerPresentation";
+import { projectCanvasLayerPresentation } from "../model/canvasLayerPresentation";
 import { describe, expect, inject, it, vi } from "vitest";
 import { dslDocument } from "@nuinuicad/nui-language";
 import { compileDslDocument, type CompiledDslDocument } from "@nuinuicad/nui-language";
@@ -95,32 +95,35 @@ const geometryTargetIds = (expression: TypedScalarExpression): string[] => {
 };
 
 describe("planInlineModule Checkpoint 1", () => {
-  it("preserves caller Style on the replacement Group and the copied callee-local Style", () => {
+  it("preserves caller Style and Layer via an explicit set and copied callee-local Style", () => {
     const source = [
       "nui 1", "layer Finished", "style Ink {", "  color: #6F2F00,", "}",
       "module Shape() {", "  style Ink {", "    width: 2px,", "  }",
       "  line Edge[Ink] = segment(start: (0, 0), end: (10, 0))", "}",
-      "instance Copy[Ink](enabled: true) in Finished = Shape() // keep this note"
+      "instance Copy[Ink] in Finished = Shape() // keep this note"
     ].join("\n");
     const before = plan(source, ["Copy"]);
     expect(before.result.status, before.result.status === "rejected" ? before.result.message : undefined).toBe("planned");
     if (before.result.status !== "planned") return;
     const changed = applyLineSplices(source, before.result.splices);
-    expect(changed).toContain("group Copy[Ink] in Finished { // keep this note");
+    expect(changed).toContain("namespace Copy { // keep this note");
     const next = compileCurrent(changed);
-    const group = next.statements.findIndex(stmt => stmt.kind === "group" && stmt.name === "Copy");
-    const drawable = next.statements.findIndex(stmt => stmt.kind === "element" && stmt.enclosing?.statementIndex === group);
+    const scope = next.statements.findIndex(stmt => stmt.kind === "namespace" && stmt.name === "Copy");
+    const drawable = next.statements.findIndex(stmt => stmt.kind === "element" && stmt.enclosing?.statementIndex === scope);
     const index = next.sourceLexicalNamespace!;
-    expect(index.styleSelectorsByStatementIndex.get(group)?.[0]?.declaration?.statement.line).toBe(3);
-    expect(index.styleSelectorsByStatementIndex.get(drawable)?.[0]?.declaration?.statement.enclosing?.statementIndex).toBe(group);
+    const operands = [...index.geometrySetApplyPlans!.values()].flatMap(plan => plan.operands);
+    expect(operands.filter(item => item.role === "style")).toHaveLength(1);
+    expect(operands.filter(item => item.role === "layer")).toHaveLength(1);
+    expect(index.styleSelectorsByStatementIndex.get(drawable)?.[0]?.declaration?.statement.enclosing?.statementIndex).toBe(scope);
+    const edge = next.document!.elements.find(e => e.name === "Edge")!;
+    expect(edge.effectiveApplyLayer).toBeDefined();
   });
 
-  it("rejects converting an assigned instance when a deeper Group could take its Layer", () => {
+  it("preserves assigned instance Layer even when its Module has a different direct Layer", () => {
     const source = [
-      "nui 1", "layer Finished", "style Ink {", "  color: #6F2F00,", "}",
-      "module Shape() {", "  group Inner in default {",
-      "    line Edge = segment(start: (0, 0), end: (10, 0))", "  }", "}",
-      "instance Copy[Ink] in Finished = Shape()"
+      "nui 1", "layer Finished", "module Shape() {", "  namespace Inner {",
+      "    line Edge in default = segment(start: (0, 0), end: (10, 0))", "  }", "}",
+      "instance Copy in Finished = Shape()"
     ].join("\n");
     const visibleLayer = (compiled: CompiledDslDocument) => {
       const elements = compiled.document!.elements;
@@ -132,17 +135,12 @@ describe("planInlineModule Checkpoint 1", () => {
       }).layerIdByElementId.get(edge.id);
     };
     const attempted = plan(source, ["Copy"]);
-    expect(visibleLayer(attempted.compiled)).toBe(canvasLayerVisibilityKeyForName("Finished"));
-    const hypothetical = compileCurrent(source.replace("instance Copy[Ink] in Finished = Shape()", [
-      "group Copy[Ink] in Finished {", "  group Inner in default {",
-      "    line Edge = segment(start: (0, 0), end: (10, 0))", "  }", "}"
-    ].join("\n")));
-    expect(visibleLayer(hypothetical)).toBe(canvasLayerVisibilityKeyForName("default"));
-    expect(attempted.result).toMatchObject({ status: "rejected", code: "unsafe-rewrite" });
-    const unassigned = source.replace("Copy[Ink] in Finished", "Copy[Ink]");
-    expect(plan(unassigned, ["Copy"]).result.status).toBe("planned");
-    const withoutInnerAssignment = source.replace("Inner in default", "Inner");
-    expect(plan(withoutInnerAssignment, ["Copy"]).result.status).toBe("planned");
+    expect(visibleLayer(attempted.compiled)).toBe("source-layer:builtin:default");
+    expect(attempted.result.status, attempted.result.status === "rejected" ? attempted.result.message : undefined).toBe("planned");
+    if (attempted.result.status === "planned") {
+      const actual = compileCurrent(applyLineSplices(source, attempted.result.splices));
+      expect(visibleLayer(actual)).toBe(visibleLayer(attempted.compiled));
+    }
   });
 
   it("inlines a parameterless local instance as a same-named group and preserves source layout", () => {
@@ -185,7 +183,7 @@ describe("planInlineModule Checkpoint 1", () => {
       "  point Other = offset(from: Anchor, dx: 1, dy: 0)",
       "  export { Anchor: Anchor }",
       "}",
-      "group Copy { // keep instance note",
+      "namespace Copy { // keep instance note",
       "  /// Anchor documentation",
       "  // keep this body note",
       "",
@@ -197,34 +195,16 @@ describe("planInlineModule Checkpoint 1", () => {
     expect(next.match(/export { Anchor: Anchor }/g)).toHaveLength(1);
   });
 
-  it("skips hidden and disabled instances by default and preserves included activity", () => {
+  it("rejects retired activity attributes before Inline, without synthesizing them", () => {
     const source = [
-      "nui 1",
-      "module Stamp() {",
-      "  point Anchor = coordinate(x: 0, y: 0)",
-      "}",
-      "instance Hidden(visible: false) = Stamp()",
-      "instance Disabled(enabled: false) = Stamp()"
+      "nui 1", "module Stamp() {", "  point Anchor = coordinate(x: 0, y: 0)", "}",
+      "instance Hidden(visible: false) = Stamp()", "instance Disabled(enabled: false) = Stamp()"
     ].join("\n");
-
-    const excluded = plan(source, ["Hidden", "Disabled"]).result;
-    expect(excluded).toMatchObject({ status: "planned", splices: [] });
-    if (excluded.status !== "planned") return;
-    expect(excluded.targets.map((target) => target.status === "skipped" ? target.code : null)).toEqual([
-      "hidden-excluded",
-      "disabled-excluded"
-    ]);
-
-    const included = plan(source, ["Hidden", "Disabled"], {
-      includeHiddenInstances: true,
-      includeDisabledInstances: true
-    }).result;
-    expect(included.status).toBe("planned");
-    if (included.status !== "planned") return;
-    expect(included.splices).toHaveLength(2);
-    const next = applyLineSplices(source, included.splices);
-    expect(next).toContain("group Hidden(visible: false) {");
-    expect(next).toContain("group Disabled(enabled: false) {");
+    const compiled = compileDslDocument(source);
+    expect(compiled.document).toBeNull();
+    expect(compiled.diagnostics.map(d => d.code)).toEqual(expect.arrayContaining([
+      "retired-activity-moduleInstance-visible", "retired-activity-moduleInstance-enabled"
+    ]));
   });
 
   it("deduplicates targets and reports in deterministic authored order", () => {
@@ -251,8 +231,8 @@ describe("planInlineModule Checkpoint 1", () => {
     expect(result.targets.map((target) => target.instanceName)).toEqual(["First", "Second"]);
     expect(result.splices.map((splice) => splice.startLine)).toEqual([5, 6]);
     const next = applyLineSplices(source, result.splices);
-    expect(next).toContain("group First {");
-    expect(next).toContain("group Second {");
+    expect(next).toContain("namespace First {");
+    expect(next).toContain("namespace Second {");
   });
 
   it("rejects stale source snapshots before constructing a mutation", () => {
@@ -405,7 +385,7 @@ describe("planInlineModule Checkpoint 1", () => {
     expect(nextSource).toContain("const enabled: boolean = true");
     expect(nextSource).toContain("const side: choice(right, left) = @left");
     const next = compileCurrent(nextSource, "inline-next");
-    const groupIndex = next.statements.findIndex((statement) => statement.kind === "group" && statement.name === "Copy");
+    const groupIndex = next.statements.findIndex((statement) => statement.kind === "namespace" && statement.name === "Copy");
     expect(groupIndex).toBeGreaterThanOrEqual(0);
     const generated = next.statements.filter((statement) =>
       statement.kind === "typedDeclaration" && statement.enclosing?.statementIndex === groupIndex
@@ -465,7 +445,7 @@ describe("planInlineModule Checkpoint 1", () => {
     expect(nextSource).toContain("const depth: number = width + 5");
     expect(nextSource.indexOf("const width")).toBeLessThan(nextSource.indexOf("const depth"));
     const next = compileCurrent(nextSource, "inline-next");
-    const groupIndex = next.statements.findIndex((statement) => statement.kind === "group" && statement.name === "Copy");
+    const groupIndex = next.statements.findIndex((statement) => statement.kind === "namespace" && statement.name === "Copy");
     const declarations = next.statements.filter((statement) =>
       statement.kind === "typedDeclaration" && statement.enclosing?.statementIndex === groupIndex
     );
@@ -690,7 +670,7 @@ describe("planInlineModule Checkpoint 1", () => {
     expect(rootWidth).toBeDefined();
     const nextIndex = createDslSemanticOccurrenceIndex(next);
     const generatedGroupIndexes = new Set(next.statements.flatMap((statement, statementIndex) =>
-      statement.kind === "group" ? [statementIndex] : []
+      statement.kind === "namespace" ? [statementIndex] : []
     ));
     const generatedWidths = next.statements.filter((statement) =>
       statement.kind === "typedDeclaration" && statement.name === "width" &&
@@ -732,7 +712,7 @@ describe("planInlineModule Checkpoint 1", () => {
 
     const next = compileCurrent(nextSource, "inline-next");
     const nextIndex = createDslSemanticOccurrenceIndex(next);
-    const groupIndex = next.statements.findIndex((statement) => statement.kind === "group" && statement.name === "Copy");
+    const groupIndex = next.statements.findIndex((statement) => statement.kind === "namespace" && statement.name === "Copy");
     const generated = next.statements.filter((statement) =>
       statement.kind === "typedDeclaration" && statement.enclosing?.statementIndex === groupIndex
     );
@@ -800,8 +780,8 @@ describe("planInlineModule Checkpoint 1", () => {
     expect(result.targets.filter((target) => target.status === "inlined")).toHaveLength(2);
 
     const nextSource = applyLineSplices(source, result.splices);
-    expect(nextSource).toContain("group First {");
-    expect(nextSource).toContain("group Second {");
+    expect(nextSource).toContain("namespace First {");
+    expect(nextSource).toContain("namespace Second {");
     expect(nextSource).toContain("const width: number = 10");
     expect(nextSource).toContain("const width: number = 20");
     expect(nextSource.match(/const depth: number = width \+ 5/g)).toHaveLength(2);
@@ -811,11 +791,11 @@ describe("planInlineModule Checkpoint 1", () => {
     const nextIndex = createDslSemanticOccurrenceIndex(next);
     const statementsForGroup = (name: string) => {
       const groupIndex = next.statements.findIndex(
-        (statement) => statement.kind === "group" && statement.name === name
+        (statement) => statement.kind === "namespace" && statement.name === name
       );
       expect(groupIndex).toBeGreaterThanOrEqual(0);
       const group = next.statements[groupIndex];
-      if (!group || group.kind !== "group") throw new Error(`Missing group ${name}`);
+      if (!group || group.kind !== "namespace") throw new Error(`Missing group ${name}`);
 
       const typedDeclarations = next.statements.filter((statement) =>
         statement.kind === "typedDeclaration" &&
@@ -952,7 +932,7 @@ describe("planInlineModule Checkpoint 1", () => {
     expect(next).toContain("point P = coordinate(x: settings.x, y: 0)");
     const compiledNext = compileCurrent(next, "inline-record-constructor-next");
     const groupIndex = compiledNext.statements.findIndex((statement) =>
-      statement.kind === "group" && statement.name === "Copy"
+      statement.kind === "namespace" && statement.name === "Copy"
     );
     expect(compiledNext.statements.filter((statement) =>
       statement.kind === "typedDeclaration" && statement.name === "settings" && statement.enclosing?.statementIndex === groupIndex
@@ -1021,7 +1001,7 @@ describe("planInlineModule Checkpoint 1", () => {
     expect(result.status, result.status === "rejected" ? result.message : undefined).toBe("planned");
     if (result.status !== "planned") return;
     const next = applyLineSplices(source, result.splices);
-    const groupStart = next.indexOf("group Copy {");
+    const groupStart = next.indexOf("namespace Copy {");
     const generated = [
       "const width: number = 2",
       "const settings: Pair = Pair(x: 3)",
@@ -1092,7 +1072,7 @@ describe("planInlineModule Checkpoint 1", () => {
 
     const compiledNext = compileCurrent(next, "inline-qualified-record-export-next", true);
     const groupIndex = compiledNext.statements.findIndex((statement) =>
-      statement.kind === "group" && statement.name === "Copy"
+      statement.kind === "namespace" && statement.name === "Copy"
     );
     const generated = compiledNext.statements.filter((statement) =>
       statement.kind === "typedDeclaration" &&
@@ -1109,7 +1089,7 @@ describe("planInlineModule Checkpoint 1", () => {
     const exported = definition.exports.find((entry) => entry.kind === "record" && entry.name === "output");
     if (!exported || exported.kind !== "record") throw new Error("missing record export");
     const index = createDslSemanticOccurrenceIndex(compiledNext);
-    const referenceStart = next.indexOf("Source.output", next.indexOf("group Copy"));
+    const referenceStart = next.indexOf("Source.output", next.indexOf("namespace Copy"));
     const sourceReference = index.occurrences.find((occurrence) =>
       occurrence.kind === "reference" &&
       occurrence.from === referenceStart &&
@@ -1143,7 +1123,7 @@ describe("planInlineModule Checkpoint 1", () => {
       "  export { output: output }",
       "}",
       "module Mixed(width: number, anchor: point, points: point[], settings: Pair) {",
-      "  group G {",
+      "  namespace G {",
       "    line P = polyline(points: points, closed: false)",
       "    point Q = offset(from: anchor, dx: width + settings.x, dy: 0)",
       "  }",
@@ -1156,7 +1136,7 @@ describe("planInlineModule Checkpoint 1", () => {
     if (result.status !== "planned") return;
 
     const nextSource = applyLineSplices(source, result.splices);
-    const groupStart = nextSource.indexOf("group Use {");
+    const groupStart = nextSource.indexOf("namespace Use {");
     const widthStart = nextSource.indexOf("const width: number = 2", groupStart);
     const pointsStart = nextSource.indexOf("const points: point[] = [A]", groupStart);
     const settingsStart = nextSource.indexOf("const settings: Pair = Source.output", groupStart);
@@ -1167,7 +1147,7 @@ describe("planInlineModule Checkpoint 1", () => {
     expect(nextSource).toContain("point Q = offset(from: Anchor, dx: width + settings.x, dy: 0)");
 
     const next = compileCurrent(nextSource, "inline-qualified-record-mix-next", true);
-    const groupIndex = next.statements.findIndex((statement) => statement.kind === "group" && statement.name === "Use");
+    const groupIndex = next.statements.findIndex((statement) => statement.kind === "namespace" && statement.name === "Use");
     const settings = next.statements.find((statement) =>
       statement.kind === "typedDeclaration" &&
       statement.name === "settings" &&
@@ -1227,7 +1207,7 @@ describe("planInlineModule Checkpoint 1", () => {
     const source = [
       "nui 1",
       "module Stamp() {",
-      "  group Inner {",
+      "  namespace Inner {",
       "    point P = coordinate(x: 0, y: 0)",
       "  }",
       "}",
@@ -1241,11 +1221,11 @@ describe("planInlineModule Checkpoint 1", () => {
     });
     if (result.status !== "planned") return;
     const nextSource = applyLineSplices(source, result.splices);
-    expect(nextSource).toContain("group Copy {\n  group Inner {\n    point P = coordinate(x: 0, y: 0)\n  }\n}");
+    expect(nextSource).toContain("namespace Copy {\n  namespace Inner {\n    point P = coordinate(x: 0, y: 0)\n  }\n}");
     const next = compileCurrent(nextSource, "inline-nested-group-next");
-    const copyIndex = next.statements.findIndex((statement) => statement.kind === "group" && statement.name === "Copy");
+    const copyIndex = next.statements.findIndex((statement) => statement.kind === "namespace" && statement.name === "Copy");
     const innerIndex = next.statements.findIndex((statement) =>
-      statement.kind === "group" && statement.name === "Inner" && statement.enclosing?.statementIndex === copyIndex
+      statement.kind === "namespace" && statement.name === "Inner" && statement.enclosing?.statementIndex === copyIndex
     );
     const pointIndex = next.statements.findIndex((statement) =>
       statement.kind === "element" && statement.name === "P" && statement.enclosing?.statementIndex === innerIndex
@@ -1260,9 +1240,9 @@ describe("planInlineModule Checkpoint 1", () => {
       "nui 1",
       "point Outside = coordinate(x: 10, y: 0)",
       "module M(anchor: point) {",
-      "  group G {",
+      "  namespace G {",
       "    point Local = coordinate(x: 0, y: 0)",
-      "    group Nested {",
+      "    namespace Nested {",
       "      point FromLocal = offset(from: Local, dx: 1, dy: 0)",
       "      point FromAnchor = offset(from: anchor, dx: 2, dy: 0)",
       "    }",
@@ -1277,12 +1257,12 @@ describe("planInlineModule Checkpoint 1", () => {
     const nextSource = applyLineSplices(source, result.splices);
     const next = compileCurrent(nextSource, "inline-nested-groups-next");
     const index = createDslSemanticOccurrenceIndex(next);
-    const useIndex = next.statements.findIndex((statement) => statement.kind === "group" && statement.name === "Use");
+    const useIndex = next.statements.findIndex((statement) => statement.kind === "namespace" && statement.name === "Use");
     const groupIndex = next.statements.findIndex((statement) =>
-      statement.kind === "group" && statement.name === "G" && statement.enclosing?.statementIndex === useIndex
+      statement.kind === "namespace" && statement.name === "G" && statement.enclosing?.statementIndex === useIndex
     );
     const nestedIndex = next.statements.findIndex((statement) =>
-      statement.kind === "group" && statement.name === "Nested" && statement.enclosing?.statementIndex === groupIndex
+      statement.kind === "namespace" && statement.name === "Nested" && statement.enclosing?.statementIndex === groupIndex
     );
     const localIndex = next.statements.findIndex((statement) =>
       statement.kind === "element" && statement.name === "Local" && statement.enclosing?.statementIndex === groupIndex
@@ -1336,7 +1316,7 @@ describe("planInlineModule Checkpoint 1", () => {
     const source = [
       "nui 1",
       "module M(flag: boolean) {",
-      "  group G {",
+      "  namespace G {",
       "    for i in range(min: 0, max: 1, step: 1) {",
       "      if (flag) {",
       "        point Then = coordinate(x: i, y: 0)",
@@ -1352,9 +1332,9 @@ describe("planInlineModule Checkpoint 1", () => {
     expect(result.status, result.status === "rejected" ? result.message : undefined).toBe("planned");
     if (result.status !== "planned") return;
     const next = compileCurrent(applyLineSplices(source, result.splices), "inline-nested-conditional-next");
-    const useIndex = next.statements.findIndex((statement) => statement.kind === "group" && statement.name === "Use");
+    const useIndex = next.statements.findIndex((statement) => statement.kind === "namespace" && statement.name === "Use");
     const groupIndex = next.statements.findIndex((statement) =>
-      statement.kind === "group" && statement.name === "G" && statement.enclosing?.statementIndex === useIndex
+      statement.kind === "namespace" && statement.name === "G" && statement.enclosing?.statementIndex === useIndex
     );
     const loopIndex = next.statements.findIndex((statement) =>
       statement.kind === "element" && statement.type === "forGroup" && statement.enclosing?.statementIndex === groupIndex
@@ -1409,7 +1389,7 @@ describe("planInlineModule Checkpoint 1", () => {
     expect(result.status, result.status === "rejected" ? result.message : undefined).toBe("planned");
     if (result.status !== "planned") return;
     const next = compileCurrent(applyLineSplices(source, result.splices), "inline-nested-loops-next");
-    const useIndex = next.statements.findIndex((statement) => statement.kind === "group" && statement.name === "Use");
+    const useIndex = next.statements.findIndex((statement) => statement.kind === "namespace" && statement.name === "Use");
     const loops = next.statements
       .map((statement, statementIndex) => ({ statement, statementIndex }))
       .filter(({ statement, statementIndex }) =>
@@ -1466,7 +1446,7 @@ describe("planInlineModule Checkpoint 1", () => {
     expect(nextSource).toContain("export { P: P }");
     const next = compileCurrent(nextSource, "inline-nested-module-next");
     const index = createDslSemanticOccurrenceIndex(next);
-    const useIndex = next.statements.findIndex((statement) => statement.kind === "group" && statement.name === "Use");
+    const useIndex = next.statements.findIndex((statement) => statement.kind === "namespace" && statement.name === "Use");
     const nestedDefinitionIndex = next.statements.findIndex((statement) =>
       statement.kind === "moduleDefinition" && statement.name === "Inner" && statement.enclosing?.statementIndex === useIndex
     );
@@ -1550,7 +1530,7 @@ describe("planInlineModule Checkpoint 1", () => {
     const next = compileCurrent(nextSource, "inline-local-instance-next", true);
     const outerIndex = next.statements.findIndex((statement) => statement.kind === "moduleDefinition" && statement.name === "Outer");
     const childGroupIndex = next.statements.findIndex((statement) =>
-      statement.kind === "group" && statement.name === "Child" && statement.enclosing?.statementIndex === outerIndex
+      statement.kind === "namespace" && statement.name === "Child" && statement.enclosing?.statementIndex === outerIndex
     );
     const pointIndex = next.statements.findIndex((statement) =>
       statement.kind === "element" && statement.name === "P" && statement.enclosing?.statementIndex === childGroupIndex
@@ -1600,7 +1580,7 @@ describe("planInlineModule Checkpoint 1", () => {
       "point Anchor = coordinate(x: 1, y: 2)",
       "point A = coordinate(x: 3, y: 4)",
       "module M(width: number, anchor: point, points: point[]) {",
-      "  group G {",
+      "  namespace G {",
       "    line P = polyline(points: points, closed: false)",
       "    point Q = offset(from: anchor, dx: width, dy: 0)",
       "  }",
@@ -1653,7 +1633,7 @@ describe("planInlineModule Checkpoint 1", () => {
     });
 
     const copyGroupIndex = next.statements.findIndex((statement) =>
-      statement.kind === "group" && statement.name === "Copy"
+      statement.kind === "namespace" && statement.name === "Copy"
     );
     const anchorIndex = next.statements.findIndex((statement) =>
       statement.name === "Anchor" && statement.enclosing?.statementIndex === copyGroupIndex
@@ -1794,7 +1774,7 @@ describe("planInlineModule Checkpoint 1", () => {
     expect(result.status, result.status === "rejected" ? result.message : undefined).toBe("planned");
     if (result.status !== "planned") return;
     const nextSource = applyLineSplices(source, result.splices);
-    const generated = nextSource.slice(nextSource.indexOf("group Use {"));
+    const generated = nextSource.slice(nextSource.indexOf("namespace Use {"));
     expect(generated).toContain("point Copy = offset(from: ::Input, dx: 1, dy: 0)");
     expect(generated).not.toContain("point Copy = offset(from: Input, dx: 1, dy: 0)");
     expect(compileCurrent(nextSource, "inline-capture-next").diagnostics).toEqual([]);
@@ -1813,7 +1793,7 @@ describe("planInlineModule Checkpoint 1", () => {
     if (result.status !== "planned") return;
     const nextSource = applyLineSplices(source, result.splices);
     expect(nextSource).toContain("point P = offset(from: (0, 0), dx: 1, dy: 0)");
-    const generated = nextSource.slice(nextSource.indexOf("group Use {"));
+    const generated = nextSource.slice(nextSource.indexOf("namespace Use {"));
     expect(generated).not.toContain("anchor");
     expect(nextSource).not.toContain("const anchor");
     expect(compileCurrent(nextSource, "inline-coordinate-next").diagnostics).toEqual([]);
@@ -1886,8 +1866,8 @@ describe("planInlineModule Checkpoint 1", () => {
     expect(result.status, result.status === "rejected" ? result.message : undefined).toBe("planned");
     if (result.status !== "planned") return;
     const nextSource = applyLineSplices(source, result.splices);
-    const first = nextSource.slice(nextSource.indexOf("group First {"), nextSource.indexOf("group Second {"));
-    const second = nextSource.slice(nextSource.indexOf("group Second {"));
+    const first = nextSource.slice(nextSource.indexOf("namespace First {"), nextSource.indexOf("namespace Second {"));
+    const second = nextSource.slice(nextSource.indexOf("namespace Second {"));
     expect(first).toContain("from: FirstInput");
     expect(first).not.toContain("from: SecondInput");
     expect(second).toContain("from: SecondInput");
@@ -1984,7 +1964,7 @@ describe("planInlineModule Checkpoint 5 geometry-array parameters", () => {
     expect(nextSource).toContain("const paths: path[] = producer.PublicPaths");
     expect(nextSource.match(/const paths: path\[\] = producer.PublicPaths/g)).toHaveLength(1);
     const next = compileCurrent(nextSource, "inline-array-export-next", true);
-    const groupIndex = next.statements.findIndex((statement) => statement.kind === "group" && statement.name === "Use");
+    const groupIndex = next.statements.findIndex((statement) => statement.kind === "namespace" && statement.name === "Use");
     const generated = next.statements.find((statement) =>
       statement.kind === "typedDeclaration" &&
       statement.name === "paths" &&
@@ -2098,8 +2078,8 @@ describe("planInlineModule Checkpoint 5 geometry-array parameters", () => {
     expect(result.status, result.status === "rejected" ? result.message : undefined).toBe("planned");
     if (result.status !== "planned") return;
     const next = applyLineSplices(source, result.splices);
-    const first = next.slice(next.indexOf("group First {"), next.indexOf("group Second {"));
-    const second = next.slice(next.indexOf("group Second {"));
+    const first = next.slice(next.indexOf("namespace First {"), next.indexOf("namespace Second {"));
+    const second = next.slice(next.indexOf("namespace Second {"));
     expect(first).toContain("const points: point[] = [FirstPoint]");
     expect(first).not.toContain("SecondPoint");
     expect(second).toContain("const points: point[] = [SecondPoint]");
@@ -2121,7 +2101,7 @@ describe("planInlineModule Checkpoint 5 geometry-array parameters", () => {
     if (result.status !== "planned") return;
     const nextSource = applyLineSplices(source, result.splices);
     const next = compileCurrent(nextSource, "inline-array-proof-next");
-    const groupIndex = next.statements.findIndex((statement) => statement.kind === "group" && statement.name === "Use");
+    const groupIndex = next.statements.findIndex((statement) => statement.kind === "namespace" && statement.name === "Use");
     const generated = next.statements.find((statement) =>
       statement.kind === "typedDeclaration" &&
       statement.name === "points" &&
@@ -2162,19 +2142,20 @@ it("#2320 inlines a Record provider by exact receiver and export identities", ()
   expect(next).toContain("point P = coordinate(x: Source::output.x, y: 0) // keep this");
   expect(next).toContain("point Q = coordinate(x: Other.output.x, y: Local.x)");
   const edited = compileCurrent(next, "inline-record-provider-after");
-  const groupIndex = edited.statements.findIndex(statement => statement.kind === "group" && statement.name === "Source");
+  const groupIndex = edited.statements.findIndex(statement => statement.kind === "namespace" && statement.name === "Source");
   const recordIndex = edited.statements.findIndex(statement => statement.kind === "typedDeclaration" &&
     statement.name === "output" && statement.enclosing?.statementIndex === groupIndex);
   expect(groupIndex).toBeGreaterThanOrEqual(0);
   expect(recordIndex).toBeGreaterThan(groupIndex);
-  const groupElementId = edited.statementMap!.elementIdByStatementIndex!.get(groupIndex);
-  expect(groupElementId).toBeDefined();
+  const groupId = edited.statementMap!.statementIdByStatementIndex!.get(groupIndex);
+  expect(groupId).toBeDefined();
+  expect(edited.statementMap!.elementIdByStatementIndex!.get(groupIndex)).toBeUndefined();
   const recordId = edited.statementMap!.statementIdByStatementIndex!.get(recordIndex);
   const start = next.indexOf("Source::output.x");
   const occurrences = createDslSemanticOccurrenceIndex(edited).occurrences;
   const identityAt = (from: number, to: number) => occurrences.filter(item =>
     item.kind === "reference" && item.from === from && item.to === to).map(item => dslSemanticIdentityKey(item.identity));
-  expect(identityAt(start, start + "Source".length)).toContain(`element:${groupElementId}`);
+  expect(identityAt(start, start + "Source".length)).toContain(`source:${groupId}`);
   expect(identityAt(start + "Source::".length, start + "Source::output".length)).toContain(`recordValue:${recordId}`);
   for (const document of [compiled, edited]) {
     if (!isLastGoodDslDocument(document)) throw new Error("Expected a valid document");
@@ -2192,7 +2173,7 @@ it("#2320 inlines a Record provider by exact receiver and export identities", ()
 
 it("#1967 inlines a grouped public alias to its proven internal path and retains entry comments", () => {
   const source = [
-    "nui 1", "module Maker() {", "  group Frame {",
+    "nui 1", "module Maker() {", "  namespace Frame {",
     "    line Edge = segment(start: (0, 0), end: (8, 0))", "  }",
     "  export {", "    // Keep this authored note.", "    Visible: Frame::Edge, // Keep this trailing note.",
     "  }", "}", "instance Part = Maker()",
@@ -2202,7 +2183,7 @@ it("#1967 inlines a grouped public alias to its proven internal path and retains
   expect(result.status, result.status === "rejected" ? result.message : undefined).toBe("planned");
   if (result.status !== "planned") return;
   const next = applyLineSplices(source, result.splices);
-  expect(next).toContain("group Part {");
+  expect(next).toContain("namespace Part {");
   expect(next).toContain("offset(from: Part::Frame::Edge#end, dx: 1, dy: 0)");
   expect(next.match(/export \{/gu)).toHaveLength(1);
   expect(next.match(/Keep this authored note\./gu)).toHaveLength(2);

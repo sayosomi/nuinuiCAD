@@ -198,7 +198,7 @@ const compileZippedModelText = (
   sourceRevision = 0,
   previous?: LastGoodDslDocument,
   stagedRootScalarReferenceRoles?: true,
-  namespaceTransition = previous?.namespaceTransition
+  namespaceTransition: true = true
 ): { ok: true; doc: LastGoodDslDocument } | { ok: false; reason: string } => {
   const sourceText = normalizedText(text);
   const parsed = parseDslSnapshot({ normalizedSource: sourceText.replace(/\r\n/g, "\n"), sourceRevision }, stagedRootScalarReferenceRoles, namespaceTransition);
@@ -427,7 +427,7 @@ export const regenerateCanonicalFromModel = (
   document: DslDocumentData,
   majorVersion: DslMajorVersion,
   _stagedRootScalarReferenceRoles?: true,
-  namespaceTransition?: true
+  namespaceTransition: true = true
 ): CanonicalDocumentValue => {
   void _stagedRootScalarReferenceRoles;
   assertDslLayerVisibilityRegenerable(document);

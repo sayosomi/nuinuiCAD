@@ -1,7 +1,8 @@
 import { readDslReferencePathSegments } from "./dslReferenceTokens";
 import { parseGeometrySetHeader, parseGeometrySetApplyHeader } from "./dslGeometrySetParser";
+import { scanLabelTextTemplate } from "../scalars/textTemplateScan";
 import { reportRetiredActivityGates } from "./activityGateTransition";
-import { matchingDslDelimiter, MISSING_ATTRIBUTE_VALUE_CODE, scanCallArgs } from "./dslArgScanner";
+import { matchingDslDelimiter, MISSING_ATTRIBUTE_VALUE_CODE, scanCallArgs, scanDslNesting } from "./dslArgScanner";
 import { classifyCopyMembers, parseDslExtract, extractMemberStatements } from "./dslExtractParser";
 import { parseDslRecordDefinitionStatement } from "./dslRecordParser";
 import type {
@@ -973,7 +974,6 @@ const parseLine = (
   opensOnNextLine: boolean,
   project: (span: DslSpan) => DslPhysicalSpan | null,
   stagedAuthoredEndpoint?: true,
-  namespaceTransition?: true,
 ): ParsedLine => {
   if (/^stop(?:\s|$)/.test(logicalText)) {
     return fromSettings(parseDslSettingsStatement(logicalText, { opensBlock: opensOnNextLine }), line, endLine, project);
@@ -1015,7 +1015,7 @@ const parseLine = (
     return { statement, diagnostics };
   }
   const keyword = logicalText.match(leadingIdentifier)?.[0] ?? "";
-  const collection = namespaceTransition && keyword === "group" ? parseGeometrySetHeader(logicalText) : null;
+  const collection = keyword === "group" ? parseGeometrySetHeader(logicalText) : null;
   if (collection) {
     if (collection.kind === "invalid" || opensOnNextLine) {
       return { diagnostics: [diagnostic(line, "Group集合には名前と namespace::* または図形参照配列が必要です。", "geometry-set-invalid-header",
@@ -1029,7 +1029,7 @@ const parseLine = (
       diagnostics:[]
     };
   }
-  if(namespaceTransition&&keyword==="apply"){
+  if(keyword==="apply"){
     const assignment=parseGeometrySetApplyHeader(logicalText);
     if(!assignment||assignment.kind==="invalid"||opensOnNextLine)return{diagnostics:[
       diagnostic(line,"apply には Group と layer または style の参照を指定してください。","geometry-set-apply-invalid-header",
@@ -1040,7 +1040,7 @@ const parseLine = (
       payloadSpans:assignment.payloadSpans,attrs:assignment.attrs
     },line,endLine),kind:"geometrySetApply",target:assignment.target,attributes:assignment.attributes},diagnostics:[]};
   }
-  if (namespaceTransition && keyword === "namespace") {
+  if (keyword === "namespace") {
     // The new statement uses the same logical statement, identifier and
     // physical-span machinery. It deliberately accepts no drawing attributes.
     const brace = opensOnNextLine ? null : /\{\s*$/.exec(logicalText);
@@ -1139,7 +1139,7 @@ const parseLine = (
       diagnostics: [removedProfileSyntax]
     };
   }
-  const exportBlock = /^export\s*\{/.test(logicalText) ? parseDslModuleExportBlock(logicalText, namespaceTransition) : null;
+  const exportBlock = /^export\s*\{/.test(logicalText) ? parseDslModuleExportBlock(logicalText, true) : null;
   if (exportBlock) {
     return {
       statement: {
@@ -1388,7 +1388,7 @@ const applyBlockStructure = (
     } else if (modifierAncestor && statement.kind === "modifierDefinition") {
       diagnostics.push(diagnostic(statement.line, "style 定義を別のブロック内にネストできません。", "style-nested-definition"));
     } else if (modifierAncestor && statement.kind !== "modifierProperty" && statement.kind !== "modifierProfileBlock") {
-      diagnostics.push(diagnostic(statement.line, "style ブロック内には visible / width / lineType / color / fill / fillOpacity / background だけを書けます。", "style-block-invalid-statement"));
+      diagnostics.push(diagnostic(statement.line, "style ブロック内には width / lineType / color / fill / fillOpacity / background だけを書けます。", "style-block-invalid-statement"));
     }
     if (
       top?.kind === "layout" &&
@@ -1489,7 +1489,7 @@ const finalizeModifierStatements = (statements: DslStatement[], diagnostics: Dsl
     const fillOpacityProperties = propertiesByKey.get("fillOpacity") ?? [];
     const backgroundProperties = propertiesByKey.get("background") ?? [];
     if (visibleProperties.length === 0 && widthProperties.length === 0 && lineTypeProperties.length === 0 && colorProperties.length === 0 && fillProperties.length === 0 && fillOpacityProperties.length === 0 && backgroundProperties.length === 0) {
-      diagnostics.push(diagnostic(definition.line, "style には visible / width / lineType / color / fill / fillOpacity / background のいずれかが必要です。", "style-empty"));
+      diagnostics.push(diagnostic(definition.line, "style には width / lineType / color / fill / fillOpacity / background のいずれかが必要です。", "style-empty"));
     }
     definition.visible = visibleProperties[0] ? parseModifierVisible(visibleProperties[0].value, diagnostics, definition.line) : null;
     definition.widthPx = widthProperties[0] && !modifierConstReference("width", widthProperties[0].value)
@@ -1680,7 +1680,7 @@ const decorateDiagnostic = (
   return { ...item, sourceRevision: sourceMap.sourceRevision, ...(logical ? { physicalSpan: physicalSpanForStatement(logical) } : {}) };
 };
 
-export const parseDslSnapshot = (snapshot: SourceSnapshot, stagedAuthoredEndpoint?: true, namespaceTransition?: true): ParseDslResult => {
+export const parseDslSnapshot = (snapshot: SourceSnapshot, stagedAuthoredEndpoint?: true): ParseDslResult => {
   const statements: DslStatement[] = [];
   const diagnostics: DslDiagnostic[] = [];
   const sourceMap = createLogicalStatementSourceMap(snapshot, stagedAuthoredEndpoint);
@@ -1769,10 +1769,42 @@ export const parseDslSnapshot = (snapshot: SourceSnapshot, stagedAuthoredEndpoin
     const project = (span: DslSpan) => physicalSpanForLogicalRange(sourceMap, logical, span);
     const authored = /^export\s*\{/.test(logical.logicalText)
       ? logicalTextWithPhysicalNewlines(sourceMap.source, logical) : logical.logicalText;
-    const parsed = parseLine(authored, logical.range.startLine, logical.range.endLine, opensOnNextLine, project, stagedAuthoredEndpoint, namespaceTransition);
+    const parsed = parseLine(authored, logical.range.startLine, logical.range.endLine, opensOnNextLine, project, stagedAuthoredEndpoint);
+    if (logical.logicalText.includes("module::")) {
+      // The same quote-aware scanner used by argument parsing admits exact
+      // retired reference prefixes, not strings, comments or substrings of names.
+      const retired = (offset:number) => {
+        const raw=logical.logicalText;
+        if(!raw.startsWith("module::",offset) ||
+            offset>0&&isBareDslIdentifierChar(raw[offset-1]!) ||
+            raw.slice(Math.max(0,offset-2),offset)==="::") return;
+        const span=project({start:offset,end:offset+"module::".length});
+        if(!span||parsed.diagnostics.some(d=>d.code==="namespace-module-root-retired"&&
+            d.physicalSpan?.segments[0]?.from===span.segments[0]?.from))return;
+        const from=span.segments[0]?.from;
+        const line=from===undefined?logical.range.startLine:logical.range.startLine+
+          (sourceMap.source.slice(logical.range.from,from).match(/\n/g)?.length??0);
+        diagnostics.push({...diagnostic(line,"module:: は廃止されました。定義ルートの :: を使用してください。","namespace-module-root-retired",span),exactSpanOnly:true});
+      };
+      scanDslNesting(logical.logicalText,undefined,retired);
+      const text=parsed.statement?.kind==="element"&&parsed.statement.construction==="label"
+        ?parsed.statement.attrs.find(attr=>attr.key==="text"):undefined;
+      if(text){
+        const template=scanLabelTextTemplate(logical.logicalText,{start:text.valueStart,end:text.valueEnd});
+        if(template&&template.kind!=="error")for(const part of template.segments){
+          if(part.kind==="hole")scanDslNesting(logical.logicalText,part.contentSpan,retired);
+        }
+      }
+    }
     if (parsed.statement) {
       const statement = decorateStatement(parsed.statement, logical, sourceMap);
-      if (namespaceTransition) reportRetiredActivityGates(statement, logical, sourceMap, diagnostics);
+      reportRetiredActivityGates(statement, logical, sourceMap, diagnostics);
+      if (statement.kind === "group") {
+        diagnostics.push({
+          ...diagnostic(statement.line, "group ブロックは廃止されました。名前空間には namespace、図形の集合には group Name = Namespace::* または参照配列を使用してください。", "namespace-group-block-retired", statement.keywordPhysicalSpan ?? undefined),
+          exactSpanOnly: true
+        });
+      }
       if (statement.kind === "modifierProperty" && !statement.property.hasTrailingComma) {
         let nextIndex = index + 1;
         let nextCode = sourceMap.statements[nextIndex];
@@ -1916,12 +1948,12 @@ export const parseDslSnapshot = (snapshot: SourceSnapshot, stagedAuthoredEndpoin
     statement.enclosing = { statementIndex: statement.extractPart.declarationIndex, branch: "then" };
   }
   validateModifierPropertySeparators(statements, adjacentCloseByProperty, diagnostics);
-  classifyCopyMembers(statements, namespaceTransition);
+  classifyCopyMembers(statements, true);
   finalizeModifierStatements(statements, diagnostics);
   reportDuplicateNames(statements, diagnostics);
   return {
     statements,
-    ...(namespaceTransition ? { namespaceTransition } : {}),
+    namespaceTransition:true,
     ...(unassignedReferenceStatementIndexes.length ? { unassignedReferenceStatementIndexes } : {}),
     diagnostics: diagnostics.map((item) => decorateDiagnostic(item, sourceMap)),
     sourceRevision: snapshot.sourceRevision,

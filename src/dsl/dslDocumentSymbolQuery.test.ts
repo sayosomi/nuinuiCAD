@@ -26,7 +26,7 @@ describe("DSL document symbol query", () => {
   it("places same-name Style declarations under their actual Group or Module", () => {
     const source = [
       "nui 1", "// 🧵", "style Ink {", "  width: 1px,", "}",
-      "group Front {", "  style Ink {", "    width: 2px,", "  }", "}",
+      "namespace Front {", "  style Ink {", "    width: 2px,", "  }", "}",
       "module Shape() {", "  style Ink {", "    width: 3px,", "  }", "}"
     ].join("\n");
     const root = symbolsFor(source);
@@ -153,9 +153,9 @@ describe("DSL document symbol query", () => {
     const source = [
       "nui 1",
       "module Panel() {",
-      "  group Outer {",
+      "  namespace Outer {",
       "    if (@condition) {",
-      "      group Inner {",
+      "      namespace Inner {",
       "        point ThenPoint = coordinate(x: 0, y: 0)",
       "      }",
       "    } else {",
@@ -219,7 +219,7 @@ describe("DSL document symbol query", () => {
 
   it("extends unclosed structural ranges to the current EOF", () => {
     const source = [
-      "group Open {",
+      "namespace Open {",
       "  point P = coordinate(x: 0, y: 0)"
     ].join("\n");
     const group = symbolsFor(source)[0]!;

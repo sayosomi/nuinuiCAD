@@ -10,7 +10,7 @@ style Clear {
   background: none,
 }
 
-group Pattern {
+namespace Pattern {
   point Origin = coordinate(x: 0, y: 0)
   line Behind[Backdrop] = segment(start: (2, 12), end: (54, 12))
   text Caption[LightText, Backdrop] = label(text: "AB\n日本", anchor: (8, 14), size: 4)
@@ -18,8 +18,9 @@ group Pattern {
   text Turned[LightText, Backdrop] = label(text: "前身頃\n縫い代 10 mm", anchor: (45, 14), size: 3, angleDeg: 35)
   text Blank[Backdrop] = label(text: "\n", anchor: (55, 14), size: 3)
 }
+group PatternGeometry = Pattern::*
 layout Page {
-  place Pattern(origin: Pattern::Origin, at: (30, 40), scale: 1, angle: 0, mirror: false)
+  place PatternGeometry(origin: Pattern::Origin, at: (30, 40), scale: 1, angle: 0, mirror: false)
 }
 svg Vector(layout: Page, layers: [default], margin: 1)
 print Paper(layout: Page, layers: [default], paper: a4, orientation: portrait, overlap: 0)

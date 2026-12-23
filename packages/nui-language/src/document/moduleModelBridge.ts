@@ -562,6 +562,10 @@ export const serializeOwnedElement = (
     return { status: "unapplied", reason: `要素 ${after.name || after.id} の構造変更はModule source bridgeで扱えません。` };
   }
 
+  if (compiled.namespaceTransition && (before.activity !== after.activity ||
+      before.enabled !== after.enabled || before.visible !== after.visible)) {
+    return statementUnapplied("enabled・visible は廃止されました。表示はCanvasのレイヤーで変更してください。");
+  }
   const rawChangedKeys = parameterKeysChanged(before, after);
   // A coordinate anchor exposes synthetic `:x`/`:y` coordinate parameters.
   // When a pick adopts a canonical Module reference, the anchor root changes
@@ -656,42 +660,6 @@ export const buildModuleOwnerElementPatch = (
   return { status: "ready", splices: [result.splice] };
 };
 
-const moduleInstanceGateSplice = (
-  compiled: CompiledDslDocument,
-  owner: SourceOwner,
-  before: CadElement,
-  after: CadElement
-) => {
-  if (owner.kind !== "moduleInstance") return { status: "noop" as const };
-  const source = compiled.statements[owner.sourceStatementIndex];
-  if (!source || source.kind !== "moduleInstance") return statementUnapplied("module instanceのcall statementが見つかりません。");
-  const enabled = after.enabled ?? after.activity !== "disabled";
-  const visible = after.visible ?? after.activity === "visible";
-  const nextOptions = [
-    ...(enabled ? [] : ["enabled: false"]),
-    ...(visible ? [] : ["visible: false"])
-  ].join(", ");
-  const options = singlePhysicalSegment(source.payloadPhysicalSpans?.options);
-  if (options) {
-    if (!nextOptions) {
-      const sourceText = compiled.sourceLines.join("\n");
-      const open = options.from > 0 && sourceText[options.from - 1] === "(" ? options.from - 1 : -1;
-      const close = sourceText[options.to] === ")" ? options.to + 1 : -1;
-      if (open < 0 || close < 0) return statementUnapplied("module instance option listの括弧を解決できません。");
-      return applyCharacterEdits(compiled.sourceLines, owner.statement, [{ from: open, to: close, replacement: "" }]);
-    }
-    return applyCharacterEdits(compiled.sourceLines, owner.statement, [{ from: options.from, to: options.to, replacement: nextOptions }]);
-  }
-  if (!nextOptions) return { status: "noop" as const };
-  const name = singlePhysicalSegment(source.namePhysicalSpan);
-  if (!name) return statementUnapplied("module instance nameのsource spanを解決できません。");
-  return applyCharacterEdits(compiled.sourceLines, owner.statement, [{
-    from: name.to,
-    to: name.to,
-    replacement: `(${nextOptions})`
-  }]);
-};
-
 const sameElementIdSequence = (before: readonly CadElement[], after: readonly CadElement[]) =>
   before.length === after.length && before.every((element, index) => element.id === after[index]?.id);
 
@@ -727,10 +695,10 @@ export const buildModuleModelPatch = (
   const elementBySourceStatementId = new Map<string, ChangedElement>();
   for (const entry of changed) {
     if (entry.owner.kind === "moduleInstance") {
-      const result = moduleInstanceGateSplice(compiled, entry.owner, entry.before, entry.after);
-      if (result.status === "unapplied") return result;
-      if (result.status === "ready") splices.push(result.splice);
-      continue;
+      // A call occurrence is not an editable drawable. Public nui1 no
+      // longer has instance activity options; Canvas Layer view changes
+      // belong to the view, and instance arguments are authored Source.
+      return unapplied("Module実体の状態はモデル差分からSourceへ書き戻せません。");
     }
     const existing = elementBySourceStatementId.get(entry.owner.sourceStatementId);
     if (existing && existing.after !== entry.after) {

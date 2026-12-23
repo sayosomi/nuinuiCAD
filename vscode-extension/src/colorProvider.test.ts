@@ -130,7 +130,7 @@ describe("VS Code fixed-color provider", () => {
       doc.getText().slice(doc.offsetAt(range.start), doc.offsetAt(range.end)));
     expect(read()).toEqual(["#ff00ff", "#000000"]);
     doc.setSourceText(source + '\n' + [
-      "group Part {",
+      "namespace Part {",
       '  record Illegal(face: string = "#abcdef")',
       "}"
     ].join("\n"));
@@ -141,7 +141,7 @@ describe("VS Code fixed-color provider", () => {
     const source = "\uFEFF" + [
       "nui 1",
       'const Bright: string = "#D0FBB2"',
-      "group Part {",
+      "namespace Part {",
       '  const Dark: string = "#6f2F00"',
       "}",
       "style Fill {",

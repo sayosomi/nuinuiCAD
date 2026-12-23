@@ -14,12 +14,12 @@ import { projectCanvasLayerPresentation } from "../../src/model/canvasLayerPrese
 import { effectiveCanvasVisibleElementIds } from "../../src/geometry/canvasDrawingBounds";
 import { queryRuntimeDeclarationFacts } from "@nuinuicad/nui-language/workspace";
 import { runtimeTemplateIdsByGeneratedId } from "../../src/model/runtimeOccurrence";
-import { runtimeDescendantIds, queryDslCanvasSourceDefinitionQualified } from "@nuinuicad/nui-language";
+import { selectGeometrySetTemplates, selectGeometrySetOccurrences, queryDslCanvasSourceDefinitionQualified } from "@nuinuicad/nui-language";
 import { RustEvaluationProcess } from "../../src/node/rustEvaluationProcess";
 import { parsePdf } from "../../test/pdfArtifactInspector";
 
-const root = readFileSync("test/fixtures/group-responsibility-baseline/root.nui", "utf8");
-const library = readFileSync("test/fixtures/group-responsibility-baseline/lib.nui", "utf8");
+const root = readFileSync("test/fixtures/group-responsibility-baseline/current-root.nui", "utf8");
+const library = readFileSync("test/fixtures/group-responsibility-baseline/current-lib.nui", "utf8");
 const position = root.indexOf("start: P") + "start: ".length;
 const expected = [
   { name: "RootLine", x: 51, y: 52, depth: 0 },
@@ -31,7 +31,7 @@ const expected = [
   { name: "Edge", x: 5, y: 14, depth: 2 }
 ];
 
-describe("#2963 existing Group behavior across Source and drawing owners", () => {
+describe("#2963 preserved behavior through the public namespace and collection cutover", () => {
   it("matches a hand-authored declaration and coordinate oracle through registered Host, real Rust, Canvas and formal outputs", async () => {
     await setupNative(root, position, "P", async ({ currentCompleted, rust, run, replies, emit, pickListenerCount, waitForPickRetirement, patches, doc, savedPath }) => {
       const compiled = await currentCompleted(root);
@@ -53,7 +53,7 @@ describe("#2963 existing Group behavior across Source and drawing owners", () =>
         const hidden = elements.find(element => element.name === "Hidden")!;
         const disabled = elements.find(element => element.name === "Disabled")!;
         expect(evaluation.computedGeometry.has(hidden.id)).toBe(true);
-        expect(evaluation.effectiveVisibleElementIds?.has(hidden.id)).toBe(false);
+        expect(evaluation.effectiveVisibleElementIds?.has(hidden.id)).toBe(true);
         expect(evaluation.computedGeometry.has(disabled.id)).toBe(false);
         expect(evaluation.effectiveEnabledElementIds?.has(disabled.id)).toBe(false);
       }
@@ -62,7 +62,7 @@ describe("#2963 existing Group behavior across Source and drawing owners", () =>
         const result = queryRuntimeDeclarationFacts(compiled, element.id);
         expect(result.status).toBe("ready");
         if (result.status !== "ready") throw Error("Missing declaration facts");
-        expect(result.facts.lexicalScopes.filter(scope => scope.kind === "group")).toHaveLength(item.depth);
+        expect(result.facts.lexicalScopes.filter(scope => scope.kind === "namespace")).toHaveLength(item.depth);
         expect(result.facts.owner.range.from).toEqual(root.indexOf(item.name + " ="));
         expect(queryDslCanvasSourceDefinitionQualified({
           source: compiled.moduleRuntimeContext!.graph.rootSource, compiled, runtimeElementId: element.id
@@ -79,18 +79,23 @@ describe("#2963 existing Group behavior across Source and drawing owners", () =>
       expect(edgeFacts[0].facts.owner.statement).toEqual(edgeFacts[1].facts.owner.statement);
       expect(edgeFacts[0].facts.owner.source.kind).toBe("dependency-saved");
       expect(edgeFacts[0].facts.owner.range.from).toBe(library.indexOf("Edge ="));
-      expect(edgeFacts[0].facts.lexicalScopes.map(scope => scope.kind)).toEqual(["group", "group", "module", "root"]);
+      expect(edgeFacts[0].facts.lexicalScopes.map(scope => scope.kind)).toEqual(["namespace", "namespace", "module", "root"]);
       expect(edgeElements[0]!.id).not.toEqual(edgeElements[1]!.id);
-      const pattern = elements.find(element => element.name === "Pattern")!;
-      const members = runtimeDescendantIds(elements, pattern.id);
-      expect(members).toHaveLength(elements.length - 3); // root point, root line, Pattern itself
-      const layer = projectCanvasLayerPresentation({ compiledDocument: compiled, elements, evaluation: actual });
+      expect(elements.some(element=>element.name==="Pattern")).toBe(false);
+      const set = compiled.sourceLexicalNamespace!.allDeclarations.find(decl=>decl.name==="PatternGeometry")!;
+      const members=selectGeometrySetOccurrences(selectGeometrySetTemplates(compiled,{groupStatementId:set.statementId,instancePath:[]}),actual);
+      expect(members.status).toBe("ready");
+      if(members.status!=="ready")throw Error("missing selection");
+      expect(members.members.map(member=>member.elementId)).not.toContain(elements.find(e=>e.name==="RootLine")?.id);
+      const initialLayer = projectCanvasLayerPresentation({compiledDocument:compiled,elements,evaluation:actual});
+      const hiddenLayer=initialLayer.layers.find(item=>item.name==="HiddenDraft")!;
+      const layer = projectCanvasLayerPresentation({ compiledDocument: compiled, elements, evaluation: actual,hiddenLayerIds:new Set([hiddenLayer.id]) });
       const visible = effectiveCanvasVisibleElementIds({ elements, evaluation: actual, canvasLayerPresentation: layer });
-      expect(elements.filter(element => element.type === "line" && visible.has(element.id)).map(element => element.name))
+      expect(elements.filter(element => element.type === "line" && actual.computedGeometry.has(element.id) && visible.has(element.id)).map(element => element.name))
         .toEqual(expected.map(item => item.name));
       const drafting = layer.layers.find(item => item.name === "drafting")!;
-      const off = projectCanvasLayerPresentation({ compiledDocument: compiled, elements, evaluation: actual, hiddenLayerIds: new Set([drafting.id]) });
-      expect(elements.filter(element => element.type === "line" && effectiveCanvasVisibleElementIds({
+      const off = projectCanvasLayerPresentation({ compiledDocument: compiled, elements, evaluation: actual, hiddenLayerIds: new Set([drafting.id,hiddenLayer.id]) });
+      expect(elements.filter(element => element.type === "line" && actual.computedGeometry.has(element.id) && effectiveCanvasVisibleElementIds({
         elements, evaluation: actual, canvasLayerPresentation: off
       }).has(element.id)).map(element => element.name)).toEqual(["RootLine"]);
 
@@ -161,19 +166,23 @@ describe("#2963 existing Group behavior across Source and drawing owners", () =>
   it("keeps if/for execution and generated template membership separate from declaration facts", async () => {
     const source = [
       "nui 1", "layer Draft", "point Root = coordinate(x: 0, y: 0)",
-      "group Outer in Draft {", " group Inner {",
+      "namespace Outer {", " namespace Inner {",
       "  if (true) {", "   for i in range(min: 1, max: 2, step: 1) {",
       "    point P = coordinate(x: i, y: 10 * i)", "   }",
-      "  } else {", "   point Inactive = coordinate(x: 99, y: 99)", "  }", " }", "}"
+      "  } else {", "   point Inactive = coordinate(x: 99, y: 99)", "  }", " }", "}", "group OuterGeometry=Outer::*", "apply OuterGeometry(layer:Draft)"
     ].join("\n");
     await setupNative(source, source.indexOf("Root"), "Root", async ({ currentCompleted, rust }) => {
       const compiled = await currentCompleted(source);
       const elements = compiled.document.elements;
       const template = elements.find(element => element.name === "P")!;
       const inactive = elements.find(element => element.name === "Inactive")!;
-      const group = elements.find(element => element.name === "Outer")!;
-      expect(runtimeDescendantIds(elements, group.id)).toContain(template.id);
-      expect(runtimeDescendantIds(elements, group.id)).toContain(inactive.id);
+      expect(elements.some(element=>element.name==="Outer")).toBe(false);
+      const set=compiled.sourceLexicalNamespace!.allDeclarations.find(decl=>decl.name==="OuterGeometry")!;
+      const selection=selectGeometrySetTemplates(compiled,{groupStatementId:set.statementId,instancePath:[]});
+      expect(selection.status).toBe("ready");
+      if(selection.status!=="ready")throw Error("missing templates");
+      expect(selection.members.map(member=>member.templateElementId)).toContain(template.id);
+      expect(selection.members.map(member=>member.templateElementId)).toContain(inactive.id);
       const options = buildEvaluationOptions({ compiledDocument: compiled, evaluationLimitIndex: undefined });
       const ts = evaluateElementsReference(elements, options);
       const native = evaluationPayloadToResult(await rust.evaluate(elements, options));

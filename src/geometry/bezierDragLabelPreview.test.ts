@@ -1,4 +1,5 @@
 import { describe, expect, it } from "vitest";
+import { canvasIdentityOwnerPathsFor } from "../model/referencePickPresentationPath";
 import { fixtureFromSource } from "../../test/evaluationParitySupport";
 import { prepareBezierDragLabels, renderBezierDragLabels } from "./bezierDragLabelPreview";
 import { evaluateElements } from "./evaluate";
@@ -22,11 +23,11 @@ const fixture = (source: string) => {
 describe("#1705 Bezier drag label plan", () => {
   it("uses canonical identity for direct and alias reads, while ignoring a same-name curve and unsupported mixtures", () => {
     const { doc, evaluation, textIds, elements } = fixture([
-      "group Other {",
+      "namespace Other {",
       bezier(40),
       label("OtherText", "other=${Bend#length}"),
       "}",
-      "group Subject {",
+      "namespace Subject {",
       bezier(),
       "const Current: number = Bend#length",
       "const Target: number = 120",
@@ -36,8 +37,8 @@ describe("#1705 Bezier drag label plan", () => {
       label("Unaffected", "target=${Target}"),
       "}"
     ].join("\n"));
-    const subject = elements.find(element => element.name === "Subject")!;
-    const owner = elements.find(element => element.name === "Bend" && element.parentGroupId === subject.id)!;
+    const paths=canvasIdentityOwnerPathsFor(doc);
+    const owner = elements.find(element=>element.name==="Bend"&&paths?.get(element.id)==="Subject")!;
     const plan = prepareBezierDragLabels(doc, evaluation, owner.id, textIds)!;
     expect(plan).not.toBeNull();
     expect([...plan.keys()].map(id => elements.find(element => element.id === id)?.name).sort()).toEqual(["Alias", "Direct"]);

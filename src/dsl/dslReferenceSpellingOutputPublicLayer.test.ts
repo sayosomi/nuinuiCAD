@@ -5,8 +5,8 @@ const input = (selector: string, kind: "svg" | "print" = "svg") => [
   "nui 1", "module Piece() {", "  layer Ink", "  layer Hidden",
   "  line Edge in Ink = segment(start:(0,0), end:(12,0))",
   "  export { layer Public: layer Ink }",
-  "}", "group Placed {", "  instance A = Piece()", "  instance B = Piece()", "}",
-  "layout Sheet {", "  place Placed(at:(0,0))", "}",
+  "}", "namespace Placed {", "  instance A = Piece()", "  instance B = Piece()", "}",
+  "group Placement=Placed::*", "layout Sheet {", "  place Placement(at:(0,0))", "}",
   `${kind} Preview(layout:Sheet,layers:[${selector}],${kind === "svg" ? "margin:0" : "paper:a4,orientation:portrait,overlap:10"}) // keep`
 ].join("\n");
 
@@ -57,7 +57,7 @@ it.each(["Placed::A.Ink", "Missing::A.Public", "Placed::A?.Public"])("cannot spe
 it("shortens the placement receiver and public origin independently", () => {
   const before = input("Placed::A.Public")
     .replace("  export {", "  point Base = coordinate(x:1,y:2)\n  export { base: Base,")
-    .replace("place Placed(", "place ::Placed::A(origin: ::Placed::A.base, ");
+    .replace("place Placement(", "place ::Placed::A(origin: ::Placed::A.base, ");
   const { compiled, query } = compile(before);
   expect(compiled.diagnostics).toEqual([]);
   for (const from of [before.indexOf("::Placed"), before.lastIndexOf("::Placed")]) {

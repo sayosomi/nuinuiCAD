@@ -127,17 +127,22 @@ describe("DSL document symbol query", () => {
 
   it("matches independent Base oracles for empty and partially invalid input", () => {
     const empty = queryFor("nui 1\n");
-    const partial = queryFor("nui 1\ngroup Draft {\n  if (true) {\n    point Broken =");
+    const partial = queryFor("nui 1\nnamespace Draft {\n  if (true) {\n    point Broken =");
 
     expect(empty.symbols).toEqual([]);
     expect(fingerprint(empty.symbols)).toBe("09612b07b5ecb5a5");
     expect(partial.parsed.statements).toHaveLength(3);
     expect(partial.symbols).toHaveLength(1);
-    expect(fingerprint(partial.symbols)).toBe("5571227e1ca56ef0");
+    expect(partial.symbols).toEqual([{name:"Draft",detail:"namespace",kind:"namespace",
+      range:{from:6,to:56},selectionRange:{from:16,to:21},children:[
+        {name:"if (true)",detail:"",kind:"namespace",range:{from:24,to:56},selectionRange:{from:26,to:28},children:[
+          {name:"THEN",detail:"",kind:"namespace",range:{from:24,to:56},selectionRange:{from:26,to:28},children:[]}
+        ]}
+      ]}]);
   });
 
   it("rejects a source map or statement set from a different revision", () => {
-    const source = snapshotFor("nui 1\ngroup G {\n  point P = coordinate(x: 0, y: 0)\n}");
+    const source = snapshotFor("nui 1\nnamespace G {\n  point P = coordinate(x: 0, y: 0)\n}");
     const parsed = parseDslSnapshot(source);
 
     expect(queryDslDocumentSymbols({

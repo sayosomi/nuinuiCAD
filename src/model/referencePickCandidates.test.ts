@@ -68,10 +68,10 @@ describe("#1761 selected reference candidates", () => {
     const source = [
       "nui 1",
       "point A = coordinate(x: 0, y: 0)",
-      "group Front {",
+      "namespace Front {",
       "  line Seam = segment(start: (0, 0), end: (20, 0))",
       "}",
-      "group Back {",
+      "namespace Back {",
       "  line Seam = segment(start: (0, 10), end: (20, 10))",
       "}",
       ...Array.from({ length: 18 }, (_, i) => `line Other${i} = segment(start: (0, ${20 + i}), end: (20, ${20 + i}))`)
@@ -126,7 +126,7 @@ describe("#1761 selected reference candidates", () => {
   it("selects anonymous styled geometry on Canvas without exposing a reference (#1715)", () => {
     const compiled = compileSource([
       "nui 1", "style Guide {", "  width: 2px,", "}",
-      "group [Guide] {",
+      "namespace AnonymousSet {",
       "  line [Guide] = segment(start: (0, 0), end: (20, 0))",
       "}",
       "line Named = segment(start: (0, 10), end: (20, 10))"
@@ -324,7 +324,7 @@ describe("referencePickCandidates", () => {
   it("spells only proven Module exports and generated parts as members", () => {
     const source = [
       "nui 1",
-      "group G {",
+      "namespace G {",
       "  line Part = segment(start: (0, 0), end: (7, 0))",
       "}",
       "module Maker() {",
@@ -380,9 +380,9 @@ describe("referencePickCandidates", () => {
   it("uses lexical declaration identity to distinguish shadowed candidate references", () => {
     const source = [
       "nui 1",
-      "group Outer {",
+      "namespace Outer {",
       "  point Other = coordinate(x: 0, y: 0)",
-      "  group Inner {",
+      "  namespace Inner {",
       "    point Other = coordinate(x: 10, y: 0)",
       "    line OuterUse = segment(start: Outer::Other, end: Outer::Inner::Other)",
       "    line InnerUse = segment(start: Other, end: Outer::Inner::Other)",
@@ -721,7 +721,7 @@ it("Browse separates compiler reference identity from display names and excludes
 it("#1967 Pick and Copy use the public alias of the exact grouped runtime origin, never the private spelling", () => {
   const source = [
     "nui 1", "module Maker(n: number) {",
-    "  group Internal {", "    line Edge = segment(start: (0, 0), end: (n, 0))", "  }",
+    "  namespace Internal {", "    line Edge = segment(start: (0, 0), end: (n, 0))", "  }",
     "  line Hidden = segment(start: (0, 5), end: (n, 5))",
     "  export { Visible: Internal::Edge }", "}",
     "instance First = Maker(n: 10)", "instance Second = Maker(n: 20)",
@@ -772,10 +772,10 @@ it("#1967 Pick and Copy use the public alias of the exact grouped runtime origin
 it.each(["root", "module"] as const)("#2607 keeps legal endpoint choices and drops only cyclic dependencies in %s", mode => {
   const source = [
     "nui 1", ...(mode === "module" ? ["module Draft() {"] : []),
-    "group Piece {",
+    "namespace Piece {",
     "line Safe = segment(start: (0, 0), end: (20, 0))",
-        "group Sibling {", "extract Cut(source: Safe, parts: [Top: start..end])", "}",
-    "group Closed {", "transformCopy Seed(startPoint: (0,2), parts: [Part: Safe])", "}",
+        "namespace Sibling {", "extract Cut(source: Safe, parts: [Top: start..end])", "}",
+    "namespace Closed {", "transformCopy Seed(startPoint: (0,2), parts: [Part: Safe])", "}",
     "curve Outline = bezier(", "  start: Closed::Seed.Part#start,", "  end: (20, 10),", "  startAngle: 10, startLength: 2, endAngle: 0, endLength: 2", ")",
     "extract Cut(source: Outline, parts: [Top: start..end])",
     "line Further = offset(sources: [Cut.Top], distance: 2, side: @right)",

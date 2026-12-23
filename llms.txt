@@ -83,6 +83,8 @@ Stable IDs map to the linked source document for each section.
 - `text` — `dsl-ref:statement:text`
 - `image` — `dsl-ref:statement:image`
 - `group` — `dsl-ref:statement:group`
+- `namespace` — `dsl-ref:statement:namespace`
+- `apply` — `dsl-ref:statement:apply`
 - `example` — `dsl-ref:statement:example`
 - `module` — `dsl-ref:statement:module`
 - `record` — `dsl-ref:statement:record`

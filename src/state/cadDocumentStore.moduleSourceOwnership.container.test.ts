@@ -5,7 +5,7 @@ import { initialCadDocumentState, useCadDocumentStore } from "./cadDocumentStore
 const groupModuleSource = [
   "nui 1",
   "module M() {",
-  "  group G {",
+  "  namespace G {",
   "    point P = coordinate(x: 0, y: 0)",
   "  }",
   "}",
@@ -40,32 +40,22 @@ describe("module source-owned container argument insertion", () => {
     useCadDocumentStore.setState(initialCadDocumentState());
   });
 
-  it("inserts omitted group state into the definition and rematerializes both calls", () => {
+  it("keeps a pure namespace out of runtime containers and rejects a forged activity edit", () => {
     seed(groupModuleSource);
-    const first = elementNamed("First")!;
-    const group = elementNamed("G", first.id)!;
-
-    useCadDocumentStore.getState().updateElement(group.id, { activity: "hidden", enabled: true, visible: false });
-
-    const state = useCadDocumentStore.getState();
-    expect(state.sourceText).toContain("group G (visible: false) {");
-    expect(state.sourceText).toContain("point P = coordinate(x: 0, y: 0)");
-    expect(state.sourceText).toContain("instance First = M()");
-    expect(state.sourceText).toContain("instance Second = M()");
-    expect(state.sourceText.match(/group G/g)).toHaveLength(1);
-    expect(state.elements.filter((element) => element.name === "G").map((element) => element.activity)).toEqual(["hidden", "hidden"]);
-
-    const hiddenGroup = elementNamed("G", first.id)!;
-    useCadDocumentStore.getState().updateElement(hiddenGroup.id, { activity: "disabled", enabled: false, visible: true });
-    let next = useCadDocumentStore.getState();
-    expect(next.sourceText).toContain("group G (visible: true, enabled: false) {");
-    expect(next.elements.filter((element) => element.name === "G").map((element) => element.activity)).toEqual(["disabled", "disabled"]);
-
-    const disabledGroup = elementNamed("G", first.id)!;
-    useCadDocumentStore.getState().updateElement(disabledGroup.id, { activity: "visible", enabled: true, visible: true });
-    next = useCadDocumentStore.getState();
-    expect(next.sourceText).toContain("group G (visible: true, enabled: true) {");
-    expect(next.elements.filter((element) => element.name === "G").map((element) => element.activity)).toEqual(["visible", "visible"]);
+    const before=useCadDocumentStore.getState();
+    const owner=before.doc.sourceLexicalNamespace?.allDeclarations.find(declaration=>declaration.kind==="namespace"&&declaration.name==="G");
+    expect(owner).toBeDefined();
+    expect(before.elements.some(element=>element.id===owner!.statementId||element.name==="G")).toBe(false);
+    useCadDocumentStore.getState().updateElement(owner!.statementId,{activity:"hidden",enabled:true,visible:false});
+    expect(useCadDocumentStore.getState().sourceText).toBe(before.sourceText);
+    expect(useCadDocumentStore.getState().past).toEqual(before.past);
+    const first=elementNamed("First")!;
+    const point=elementNamed("P",first.id)!;
+    expect(point).toBeDefined();
+    useCadDocumentStore.getState().updateElement(point.id,{x:7});
+    const after=useCadDocumentStore.getState();
+    expect(after.sourceText).toContain("namespace G {");
+    expect(after.elements.filter(element=>element.name==="P").map(element=>(element as Extract<CadElement,{type:"freePoint"}>).x)).toEqual([7,7]);
   });
 
   it("updates the required for step without changing the body", () => {

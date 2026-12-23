@@ -34,7 +34,7 @@ describe("#2570 S2a registered transformCopy slot command (contract fixture)", (
       const raw=["nui 1",'import "./lib.nui" as lib',"module Part(dx:number) {",
         "point A=coordinate(x:dx,y:0)","point B=coordinate(x:dx,y:20)",
         "const Guide:line=polar(start:A,angle:233,length:10)",
-        "line Seed=segment(start:(3,3),end:(8,7))","group Seam {","line Extra=from(source:Guide)","}",
+        "line Seed=segment(start:(3,3),end:(8,7))","namespace Seam {","line Extra=from(source:Guide)","}",
         "line Work=mirrorCopy(axis1:A,axis2:B,baseLines:[Seed])","point Keep=coordinate(x:99,y:8)",
         "}","example {","instance First=Part(dx:0)","instance Other=Part(dx:40)","instance Saved=lib::Mark()","}"].join("\n");
       const from=raw.indexOf("[Seed]"),selected="[Seed, Seam::Extra]";
@@ -421,7 +421,7 @@ describe("#2570 S2a registered transformCopy slot command (contract fixture)", (
       "line Seed=segment(start:A,end:B)", "line Second=segment(start:B,end:Mid)",
       form, ...(reader ? ["point Reader=onLine(from:Work#start,distance:1)"] : []), "point Keep=coordinate(x:17,y:19)", "export { Seed }", "}",
       "example {", "instance Demo=Part(dx:0)", "instance Sibling=Part(dx:70)", "}",
-      "group Product {", "instance OutputCopy=Part(dx:140)", "}"].join("\n");
+      "namespace Product {", "instance OutputCopy=Part(dx:140)", "}"].join("\n");
 
   it.each(structuredCases.flatMap(([key, form, first, second, geometry, kind]) =>
     [false, true].flatMap(inModule => [false, true].flatMap(saved => [false, true].map(reverse => ({ key, form, first, second, geometry, kind, saved, reverse, inModule })))))
@@ -728,10 +728,10 @@ describe("#2570 S2a registered transformCopy slot command (contract fixture)", (
       "line Seed=segment(start:A,end:B)","line Second=segment(start:B,end:Mid)","line Third=segment(start:B,end:High)",
       filled,"point Keep=coordinate(x:17,y:19)"];
     const moduleBody=scope.startsWith("module");
-    const raw=moduleBody?structuredModuleSource(scope==="module-group"?"group Inside {\n"+filled+"\n}":filled,saved,mode.startsWith("reader")).replace("point High=coordinate(x:dx+30,y:8)",
+    const raw=moduleBody?structuredModuleSource(scope==="module-group"?"namespace Inside {\n"+filled+"\n}":filled,saved,mode.startsWith("reader")).replace("point High=coordinate(x:dx+30,y:8)",
       "point High=coordinate(x:dx+30,y:8)\npoint New=coordinate(x:dx+20,y:7)").replace("line Second=segment(start:B,end:Mid)",
       "line Second=segment(start:B,end:Mid)\nline Third=segment(start:B,end:High)"):
-      ["nui 1",...(saved?['import "./lib.nui" as lib']:[]),...(scope==="example-group"?["example {","group Inside {"]:scope==="nested-group"?["group Outer {","group Inside {"]:scope==="group"?["group Inside {"]:["example {"]),
+      ["nui 1",...(saved?['import "./lib.nui" as lib']:[]),...(scope==="example-group"?["example {","namespace Inside {"]:scope==="nested-group"?["namespace Outer {","namespace Inside {"]:scope==="group"?["namespace Inside {"]:["example {"]),
         ...ordinary,...(scope==="example-group"||scope==="nested-group"?["}","}"]:["}"])].join("\n");
     const old=key==="knot"?first:key==="polyline"?"[A, Mid, B]":"[Seed, Second]";
     const chosen=key==="knot"?["New"]:key==="polyline"?["A","New","B"]:["Seed","Third"];
@@ -827,8 +827,8 @@ describe("#2570 S2a registered transformCopy slot command (contract fixture)", (
     },undefined,undefined,library);
   });
 
-  it.each(["ordinary","structured"])("local Host candidate census refuses forged hidden start %s",async kind=>{
-    const raw=["nui 1","point A=coordinate(x:0,y:0)","point B=coordinate(x:40,y:0)","point C=coordinate(x:15,y:7,visible:false)",
+  it.each(["ordinary","structured"])("local Host candidate census refuses forged inactive candidate %s",async kind=>{
+    const raw=["nui 1","point A=coordinate(x:0,y:0)","point B=coordinate(x:40,y:0)","if(false) {", "point C=coordinate(x:15,y:7)", "}",
       kind==="ordinary"?"point Work=offset(from:A,dx:3,dy:2)":"line Work=polyline(points:[A, B])"].join("\n");
     const old=kind==="ordinary"?"A":"[A, B]", from=raw.indexOf(old,raw.indexOf(" Work"));
     await setupNative(raw,from,old,async({doc,run,replies,emit,patches,pickListenerCount,waitForPickRetirement,rust,currentCompleted})=>{
@@ -837,7 +837,7 @@ describe("#2570 S2a registered transformCopy slot command (contract fixture)", (
       const idle=pickListenerCount(); await run();
       const request=await vi.waitFor(()=>{const m=replies().findLast(item=>item.type==="referencePickStartRequest"); if(!m)throw Error("Missing Pick");return m;});
       expect(request.graphSnapshot?.localCompletedFrame).toBeDefined();
-      expect(evaluation.effectiveVisibleElementIds?.has(compiled.document.elements.find(e=>e.name==="C")!.id)).toBe(false);
+      expect(evaluation.computedGeometry.has(compiled.document.elements.find(e=>e.name==="C")!.id)).toBe(false);
       const pick=request.graphSnapshot!.result;
       if(pick.status!=="started")throw Error("Pick rejected");
       expect(pick.candidateReferences).not.toContainEqual({base:"C"});
@@ -899,7 +899,7 @@ describe("#2570 S2a registered transformCopy slot command (contract fixture)", (
     expect(structuredCases.map(([kind,form])=>keyFor(form,structuredKeys[kind])).sort()).toEqual(entries.filter(item=>item.structure||item.role?.multiplicity==="multiple").map(item=>item.id).sort());
   });
   const ordinaryConstructionFixture=(form:string,group:boolean)=>{
-    return ["nui 1",...(group?['import "./lib.nui" as lib',"group Outer {","group Inside {"]:[]),"point A=coordinate(x:0,y:0)","point B=coordinate(x:50,y:0)",
+    return ["nui 1",...(group?['import "./lib.nui" as lib',"namespace Outer {","namespace Inside {"]:[]),"point A=coordinate(x:0,y:0)","point B=coordinate(x:50,y:0)",
       "point C=coordinate(x:0,y:20)","point D=coordinate(x:50,y:20)","point Mid=coordinate(x:25,y:0)",
       "point High=coordinate(x:25,y:20)","point New=coordinate(x:10,y:7)","point Cut2=coordinate(x:35,y:0)",
       "line L=segment(start:A,end:B)","line Lcopy=segment(start:A,end:B)","line Upper=segment(start:C,end:D)",
@@ -1094,7 +1094,7 @@ describe("#2570 S2a registered transformCopy slot command (contract fixture)", (
     const shifted=body.map(line=>line.replace(/coordinate\(x:(-?\d+)/u,(_,x)=>"coordinate(x:dx+"+x));
     return ["nui 1",'import "./lib.nui" as lib',"module Part(dx:number) {",...shifted,"export { A }","}",
       "example {","instance Demo=Part(dx:0)","instance Sibling=Part(dx:70)","}",
-      "group Product {","instance OutputCopy=Part(dx:140)","}","instance External=lib::Mark()"].join("\n");
+      "namespace Product {","instance OutputCopy=Part(dx:140)","}","instance External=lib::Mark()"].join("\n");
   };
   it.each(ordinaryCompletedCases.flatMap(([form,key,old,replacement])=>["example","file-import","module"].flatMap(scope=>[false,true].map(forged=>({form,key,old,replacement,scope,forged})))))("#2916 ordinary static occurrence $form $key $scope forged=$forged",async({form,key,old,replacement,scope,forged})=>{
     const raw=ordinaryOccurrenceFixture(form,scope);
@@ -1162,9 +1162,9 @@ describe("#2570 S2a registered transformCopy slot command (contract fixture)", (
     });
   });
 
-  it.each([false,true])("#2916 shared construction does not offer hidden occurrence draft=%s",async(draft)=>{
+  it.each([false,true])("#2916 shared construction does not offer an inactive occurrence draft=%s",async(draft)=>{
     const form=draft?"point Work=offset(from:<?>,dx:3,dy:2)":"point Work=offset(from:A,dx:3,dy:2)";
-    const raw=ordinaryOccurrenceFixture(form,"module").replace("point C=coordinate(x:dx+0,y:20)","point C=coordinate(x:dx+0,y:20,visible:dx < 40)");
+    const raw=ordinaryOccurrenceFixture(form,"module").replace("point C=coordinate(x:dx+0,y:20)","if(dx < 40) {\npoint C=coordinate(x:dx+0,y:20)\n}").replace("line Upper=segment(start:C,end:D)","line Upper=segment(start:(dx,20),end:D)").replace("arc Circle3=arc(center:C,","arc Circle3=arc(center:(dx,20),");
     const old=draft?"<?>":"A",from=raw.indexOf("from:"+old,raw.indexOf(" Work"))+5;
     await setupNative(raw,from,old,async({run,replies,patches,doc})=>{
       await run();
@@ -1180,7 +1180,7 @@ describe("#2570 S2a registered transformCopy slot command (contract fixture)", (
     const measurement = "const Measure:number=pathDistance(path:Parts::Rail,point1:Parts::Rail#start,point2:Parts::Rail#end)";
     return ["nui 1", 'import "./lib.nui" as lib', "module Shape(base:point,len:number) {",
       "point A=from(source:base)", "point B=offset(from:A,dx:len,dy:0)", "point C=offset(from:B,dx:0,dy:5)",
-      "point Outside=offset(from:A,dx:2,dy:-8)", "group Parts {", "line AB=segment(start:A,end:B)",
+      "point Outside=offset(from:A,dx:2,dy:-8)", "namespace Parts {", "line AB=segment(start:A,end:B)",
       "line BC=segment(start:B,end:C)", "line Rail=join(paths:[AB,BC],closed:false)", "}",
       ...(form === "direct" ? [`export { ${measurement} }`] : [measurement, ...(form === "alias" ? ["export { Measure }"] : [])]),
       "}", "example {", "instance One=Shape(base:(0,0),len:10)", "instance Two=Shape(base:(30,40),len:35)",
@@ -1453,7 +1453,7 @@ describe("#2570 S2a registered transformCopy slot command (contract fixture)", (
       if(kind==="transformCopy")source=source.replace(rail,rail+"\ntransformCopy Gen(startPoint:A,endPoint:C,parts:[Whole:Rail])");
       if(kind==="bezier")source=source.replace(rail,"curve Rail=bezier(start:A,end:B,startAngle:20,startLength:3,endAngle:0,endLength:3)");
       if(kind==="prefix")source=source.replace(rail,rail+"\nreverse Rail()").replace("point2:<?>)","point2:<?>)\nreverse Rail()");
-      const path=kind==="extract"||kind==="transformCopy"?"G0::Gen.Whole":"Rail";
+      const path=kind==="extract"||kind==="transformCopy"?(owner==="example"?"Gen.Whole":"G0::Gen.Whole"):"Rail";
       const picks=[path,path+"#start",path+"#end"];
       const valuePosition=(text:string,ordinal:number)=>{const key=["path","point1","point2"][ordinal]!;
         return text.indexOf(key+":",text.indexOf("const Measure"))+key.length+1;};
@@ -1842,7 +1842,7 @@ describe("#2570 S2a registered transformCopy slot command (contract fixture)", (
       "instance Work="+callee+"(base:Old,track:OldLine,route:OldPath)",
       "point Read=offset(from:Work.P,dx:1,dy:1)","point Keep=coordinate(x:17,y:19)"];
     const source=["nui 1",...definitions,...(scope==="root"?body:scope==="example"?["example {",...body,"}"]:
-      scope==="group"?["group G {",...body,"}"]:["module Outer(dx:number) {",...body.map(line=>line.replace(/coordinate\(x:(\d+)/u,(_,x)=>"coordinate(x:dx+"+x)),
+      scope==="group"?["namespace G {",...body,"}"]:["module Outer(dx:number) {",...body.map(line=>line.replace(/coordinate\(x:(\d+)/u,(_,x)=>"coordinate(x:dx+"+x)),
         "export { Keep }","}","example {","instance Demo=Outer(dx:0)","instance Sibling=Outer(dx:70)","}","instance Output=Outer(dx:140)"])].join("\n");
     const [key,old,replacement]=role==="point"?["base","Old","New"]:role==="line"?["track","OldLine","NewLine"]:["route","OldPath","NewPath"];
     const from=source.indexOf(key+":"+old,source.indexOf("instance Work"))+key.length+1;
@@ -1888,7 +1888,7 @@ describe("#2570 S2a registered transformCopy slot command (contract fixture)", (
       "curve OldPath=bezier(start:(0,12),end:(10,12),startAngle:45,endAngle:45,startLength:2,endLength:2)",
       "instance Work="+callee+"(base:<?>,track:"+(mode==="partial"?"<?>":"OldLine")+",route:OldPath)","point Keep=coordinate(x:17,y:19)"];
     const source=["nui 1",...definitions,...(scope==="root"?body:scope==="example"?["example {",...body,"}"]:
-      scope==="group"?["group G {",...body,"}"]:["module Outer(dx:number) {",...body.map(line=>line.replace(/coordinate\(x:(\d+)/u,(_,x)=>"coordinate(x:dx+"+x)),
+      scope==="group"?["namespace G {",...body,"}"]:["module Outer(dx:number) {",...body.map(line=>line.replace(/coordinate\(x:(\d+)/u,(_,x)=>"coordinate(x:dx+"+x)),
         "export { Keep }","}","example {","instance Demo=Outer(dx:0)","instance Sibling=Outer(dx:70)","}","instance Output=Outer(dx:140)"])].join("\n");
     const from=source.indexOf("<?>"),replacement="New";
     await setupNative(source,from,"<?>",async({doc,run,replies,emit,patches,pickListenerCount,waitForPickRetirement,currentDraftAt,rust,undo})=>{
@@ -1946,15 +1946,15 @@ describe("#2570 S2a registered transformCopy slot command (contract fixture)", (
     },undefined,undefined,moduleArgumentLibrary);
   });
 
-  it.each([false,true].flatMap(external=>["completed","draft","hidden occurrence"].map(mode=>({external,mode}))))(
+  it.each([false,true].flatMap(external=>["completed","draft","failed occurrence"].map(mode=>({external,mode}))))(
     "#2916 nested static caller paths $mode external=$external",async({external,mode})=>{
       const definitions=external?['import "./lib.nui" as lib']:moduleArgumentLibrary.split("\n").slice(1).map(line=>line.replace("export module","module"));
       const old=mode==="draft"?"<?>" : "Old";
       const source=["nui 1",...definitions,"module Inner(dx:number) {", "point Old=coordinate(x:dx,y:0)","point New=coordinate(x:dx+20,y:10)",
         "line OldLine=segment(start:(0,4),end:(10,4))","curve OldPath=bezier(start:(0,12),end:(10,12),startAngle:45,endAngle:45,startLength:2,endLength:2)",
         `instance Work=${external?"lib::Shape":"Shape"}(base:${old},track:OldLine,route:OldPath)`,"point Keep=coordinate(x:dx+17,y:19)","export { Keep }","}",
-        "module Outer(dx:number) {", "instance Left=Inner(dx:dx)","group G {","instance Right=Inner(dx:dx+40)","}","export { Keep: Left.Keep }","}",
-        "example {", "instance Demo=Outer(dx:0)",`instance Sibling${mode==="hidden occurrence"?"(visible:false)":""}=Outer(dx:100)`,"}","instance Formal=Outer(dx:200)"].join("\n");
+        "module Outer(dx:number) {", "instance Left=Inner(dx:dx)","namespace G {","instance Right=Inner(dx:dx+40)","}","export { Keep: Left.Keep }","}",
+        "example {", "instance Demo=Outer(dx:0)",`instance Sibling=Outer(dx:${mode==="failed occurrence"?"100/0":"100"})`,"}","instance Formal=Outer(dx:200)"].join("\n");
       const from=source.indexOf("instance Work");const start=source.indexOf("base:",from)+5;
       await setupNative(source,start,old,async({doc,run,replies,emit,patches,pickListenerCount,waitForPickRetirement,currentDraftAt,currentCompleted,rust,undo})=>{
         const compiled=mode==="draft"?(await currentDraftAt(start)).compiled:await currentCompleted(source);
@@ -1963,7 +1963,7 @@ describe("#2570 S2a registered transformCopy slot command (contract fixture)", (
         const slot=target&&(mode==="draft"?lang.moduleArgumentDraftSourceAt(compiled,target)?.slot:lang.completedModuleArgumentSourceAt(compiled,target));
         expect(slot?.exampleRuntimePaths).toHaveLength(4);expect(slot?.exampleRuntimePaths?.every(path=>path.length===2)).toBe(true);
         const idle=pickListenerCount();await run();
-        if(mode==="hidden occurrence"){
+        if(mode==="failed occurrence"){
           await vi.waitFor(()=>expect(mocks.showErrorMessage).toHaveBeenCalled());expect(replies().some(item=>item.type==="referencePickStartRequest"&&item.graphSnapshot?.result.status==="started")).toBe(false);
           expect(patches).toEqual([]);expect(doc.getText()).toBe(source);return;
         }
@@ -1978,14 +1978,14 @@ describe("#2570 S2a registered transformCopy slot command (contract fixture)", (
       },undefined,undefined,moduleArgumentLibrary);
     });
 
-  it.each(["ordinary","structured"].flatMap(kind=>["completed","draft","hidden occurrence"].map(mode=>({kind,mode}))))(
+  it.each(["ordinary","structured"].flatMap(kind=>["completed","draft","failed occurrence"].map(mode=>({kind,mode}))))(
     "#2916 shared nested static occurrence proof $kind $mode",async({kind,mode})=>{
       const old=mode==="draft"?"<?>" : "Old";
       const statement=kind==="ordinary"?`point Trial=offset(from:${old},dx:2,dy:3)`:`line Trial=polyline(points:[Start,${old},End])`;
       const source=["nui 1","module Inner(dx:number) {", "point Old=coordinate(x:dx+2,y:5)","point New=coordinate(x:dx+20,y:10)",
         "point Start=coordinate(x:dx,y:0)","point End=coordinate(x:dx+30,y:0)",statement,"point Keep=coordinate(x:dx+17,y:19)","export { Keep }","}",
-        "module Outer(dx:number) {", "instance Left=Inner(dx:dx)","group G {","instance Right=Inner(dx:dx+40)","}","export { Keep: Left.Keep }","}",
-        "example {", "instance Demo=Outer(dx:0)",`instance Sibling${mode==="hidden occurrence"?"(visible:false)":""}=Outer(dx:100)`,"}","instance Formal=Outer(dx:200)"].join("\n");
+        "module Outer(dx:number) {", "instance Left=Inner(dx:dx)","namespace G {","instance Right=Inner(dx:dx+40)","}","export { Keep: Left.Keep }","}",
+        "example {", "instance Demo=Outer(dx:0)",`instance Sibling=Outer(dx:${mode==="failed occurrence"?"100/0":"100"})`,"}","instance Formal=Outer(dx:200)"].join("\n");
       const start=source.indexOf(old,source.indexOf(statement));
       await setupNative(source,start,old,async({doc,run,replies,emit,patches,pickListenerCount,waitForPickRetirement,currentDraftAt,currentCompleted,rust,undo})=>{
         const compiled=mode==="draft"?(await currentDraftAt(start)).compiled:await currentCompleted(source);
@@ -1994,7 +1994,7 @@ describe("#2570 S2a registered transformCopy slot command (contract fixture)", (
         const scope=lang.structuredAuthoredPickScope(compiled.moduleRuntimeContext!,target!.sourceAnchor.statementIndex,target!.sourceAnchor.statementId);
         expect(scope).toMatchObject({kind:"module",runtimePaths:expect.arrayContaining([expect.any(Array)])});
         const idle=pickListenerCount();await run();
-        if(mode==="hidden occurrence"){
+        if(mode==="failed occurrence"){
           await vi.waitFor(()=>expect(mocks.showErrorMessage).toHaveBeenCalled());expect(replies().some(item=>item.type==="referencePickStartRequest"&&item.graphSnapshot?.result.status==="started")).toBe(false);
           expect(patches).toEqual([]);expect(doc.getText()).toBe(source);return;
         }
@@ -2020,7 +2020,7 @@ describe("#2570 S2a registered transformCopy slot command (contract fixture)", (
     const source=["nui 1",...(saved?['import "./lib.nui" as lib']:[]),"module Inner(dx:number) {", "point A=coordinate(x:dx,y:0)","point B=coordinate(x:dx+20,y:3)",
       "point End=coordinate(x:dx+40,y:0)","line Rail=segment(start:A,end:End)","transformCopy Copy(startPoint:A,endPoint:B,parts:[First:<?>,Second:Rail])",
       "point Keep=coordinate(x:dx+17,y:19)","export { Keep }","}",
-      "module Outer(dx:number) {", "instance Left=Inner(dx:dx)","group G {","instance Right=Inner(dx:dx+40)","}","export { Keep: Left.Keep }","}",
+      "module Outer(dx:number) {", "instance Left=Inner(dx:dx)","namespace G {","instance Right=Inner(dx:dx+40)","}","export { Keep: Left.Keep }","}",
       "example {", "instance Demo=Outer(dx:0)","instance Sibling=Outer(dx:100)",...(saved?["instance Saved=lib::Mark()"]:[]),"}","instance Formal=Outer(dx:200)"].join("\n");
     const from=source.indexOf("<?>"),name=kind==="point"?"A":"Rail";
     await setupNative(source,from,"<?>",async({doc,run,replies,emit,patches,pickListenerCount,waitForPickRetirement,currentDraftAt,currentCompleted,rust,undo})=>{
@@ -2043,7 +2043,7 @@ describe("#2570 S2a registered transformCopy slot command (contract fixture)", (
     const source=["nui 1",...(saved?['import "./lib.nui" as lib']:[]),"module Inner(dx:number) {", "point A=coordinate(x:dx,y:0)","point B=coordinate(x:dx+20,y:3)",
       "point End=coordinate(x:dx+40,y:0)","line Rail=segment(start:A,end:End)","line Rail2=segment(start:B,end:End)","transformCopy Copy(startPoint:A,endPoint:B,parts:[First:Rail,Second:Rail])",
       "point Keep=coordinate(x:dx+17,y:19)","export { Keep }","}",
-      "module Outer(dx:number) {", "instance Left=Inner(dx:dx)","group G {","instance Right=Inner(dx:dx+40)","}","export { Keep: Left.Keep }","}",
+      "module Outer(dx:number) {", "instance Left=Inner(dx:dx)","namespace G {","instance Right=Inner(dx:dx+40)","}","export { Keep: Left.Keep }","}",
       "example {", "instance Demo=Outer(dx:0)","instance Sibling=Outer(dx:100)",...(saved?["instance Saved=lib::Mark()"]:[]),"}","instance Formal=Outer(dx:200)"].join("\n");
     const from=source.indexOf("First:Rail")+6,name=kind==="point"?"A":"Rail2";
     await setupNative(source,from,"Rail",async({doc,run,replies,emit,patches,pickListenerCount,waitForPickRetirement,currentCompleted,rust,undo})=>{
@@ -2208,7 +2208,7 @@ describe("#2570 S2a registered transformCopy slot command (contract fixture)", (
         "point A=coordinate(x:dx,y:0)","point B=coordinate(x:dx+10,y:0)","point C=coordinate(x:dx+20,y:0)",
         ...(site==="binding"?[`const D:number=distance(A,${old})`,"point Trial=coordinate(x:D,y:15)"]:[`point Trial=coordinate(x:distance(A,${old}),y:15)`]),
         "point Keep=coordinate(x:dx+17,y:50)","export { Keep }","}","module Outer(dx:number) {",
-        "instance Left=Inner(dx:dx)","group G {","instance Right=Inner(dx:dx+40)","}","export { Keep: Left.Keep }","}",
+        "instance Left=Inner(dx:dx)","namespace G {","instance Right=Inner(dx:dx+40)","}","export { Keep: Left.Keep }","}",
         "example {","instance Demo=Outer(dx:0)","instance Sibling=Outer(dx:100)",...(saved?["instance Saved=lib::Mark()"]:[]),"}","instance Formal=Outer(dx:200)"].join("\n");
       const from=source.indexOf("distance(A,")+11;
       await setupNative(source,from,old,async({doc,run,replies,emit,patches,pickListenerCount,waitForPickRetirement,currentDraftAt,currentCompleted,rust,undo})=>{

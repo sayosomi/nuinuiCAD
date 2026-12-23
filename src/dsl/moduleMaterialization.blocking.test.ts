@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { buildNumericBindingRuntimeEntries } from "../geometry/numericBindingRuntime";
+import { buildEvaluationOptions } from "../geometry/productionEvaluationContext";
 import { evaluateElements } from "../geometry/evaluate";
 import { compileDslDocument } from "@nuinuicad/nui-language";
 import { parseDsl } from "@nuinuicad/nui-language";
@@ -15,25 +15,11 @@ const runtimeNames = (source: string) => {
 };
 
 const evaluateCompiled = (compiled: ReturnType<typeof runtimeNames>) => {
-  if (!compiled.document || !compiled.statementMap) throw new Error("expected compiled document");
-  return evaluateElements(compiled.document.elements, {
-    evaluationLimitIndex: compiled.document.evaluationLimitIndex,
-    drawingModifiers: compiled.document.modifiers ?? [],
-    scalarProgram: compiled.scalarProgram,
-    bindingVersions: compiled.bindingVersions,
-    statementInfoByElementId: compiled.statementMap.byElementId,
-    statementIdByStatementIndex: compiled.statementMap.statementIdByStatementIndex,
-    sourceExecutionPositionByElementId: compiled.moduleMaterialization?.sourceExecutionPositionByRuntimeElementId,
-    numericBindingEntries: compiled.scalarProgram && compiled.numericBindings
-      ? buildNumericBindingRuntimeEntries(
-          {
-            numericBindings: compiled.numericBindings,
-            elementIdByStatementIndex: compiled.statementMap.elementIdByStatementIndex
-          },
-          compiled.document.elements
-        )
-      : undefined
-  });
+  if (!compiled.document || !compiled.statementMap || compiled.majorVersion===null) throw new Error("expected compiled document");
+  return evaluateElements(compiled.document.elements, buildEvaluationOptions({
+    compiledDocument:{...compiled,document:compiled.document,statementMap:compiled.statementMap,majorVersion:compiled.majorVersion},
+    evaluationLimitIndex:compiled.document.evaluationLimitIndex
+  }));
 };
 
 describe("module materialization blocking regressions", () => {
@@ -87,7 +73,7 @@ describe("module materialization blocking regressions", () => {
       "  instance Nested = Inner()",
       "}",
       "instance A = Outer()",
-      "group G {",
+      "namespace G {",
       "  point Child = coordinate(x: 5, y: 6)",
       "}",
       "point Outside = offset(from: G::Child, dx: 1, dy: 2)"
@@ -102,69 +88,44 @@ describe("module materialization blocking regressions", () => {
     expect(outside).toMatchObject({ fromPoint: { mode: "reference", pointId: child.id } });
   });
 
-  it("propagates instance activity through materialized geometry evaluation", () => {
+  it("propagates branch activity through materialized geometry evaluation", () => {
     const compiled = runtimeNames([
-      "nui 1",
-      "module M() {",
-      "  point P = coordinate(x: 1, y: 2)",
-      "}",
-      "instance Default = M()",
-      "instance Hidden(visible: false) = M()",
-      "instance Disabled(enabled: false) = M()"
+      "nui 1", "module M() {", "  point P = coordinate(x: 1, y: 2)", "}",
+      "instance Default = M()", "if (false) {", "  instance Inactive = M()", "}"
     ].join("\n"));
     const elements = compiled.document!.elements;
     const instanceNamed = (name: string) => elements.find((element) => element.name === name && element.type === "moduleInstance")!;
     const pointOwnedBy = (instanceId: string) => elements.find((element) => element.name === "P" && element.parentGroupId === instanceId)!;
-    const defaultPoint = pointOwnedBy(instanceNamed("Default").id);
-    const hiddenPoint = pointOwnedBy(instanceNamed("Hidden").id);
-    const disabledPoint = pointOwnedBy(instanceNamed("Disabled").id);
+    const activePoint = pointOwnedBy(instanceNamed("Default").id);
+    const inactivePoint = pointOwnedBy(instanceNamed("Inactive").id);
     const result = evaluateCompiled(compiled);
-
     expect(result.errors).toEqual([]);
-    expect(result.computedGeometry.has(defaultPoint.id)).toBe(true);
-    expect(result.computedGeometry.has(hiddenPoint.id)).toBe(true);
-    expect(result.computedGeometry.has(disabledPoint.id)).toBe(false);
-    expect(result.effectiveVisibleElementIds).toContain(defaultPoint.id);
-    expect(result.effectiveVisibleElementIds).not.toContain(hiddenPoint.id);
-    expect(result.effectiveEnabledElementIds).toContain(hiddenPoint.id);
-    expect(result.effectiveEnabledElementIds).not.toContain(disabledPoint.id);
+    expect(result.computedGeometry.has(activePoint.id)).toBe(true);
+    expect(result.computedGeometry.has(inactivePoint.id)).toBe(false);
+    expect(result.conditionInactiveElementIds).toContain(inactivePoint.id);
   });
 
-  it("resolves caller and Module-local Styles through materialized nested module groups", () => {
+  it("resolves caller and Module-local Styles through collections across nested namespaces", () => {
     const compiled = runtimeNames([
-      "nui 1",
-      "style Hide {",
-      "  visible: false,",
-      "}",
-      "style Show {",
-      "  visible: true,",
-      "}",
-      "module M() {",
-      "  style Disable {",
-      "    visible: false,",
-      "  }",
-      "  group Inner [Disable] {",
-      "    point P = coordinate(x: 1, y: 2)",
-      "  }",
-      "}",
-      "group Outer [Hide] {",
-      "  instance Use = M()",
-      "}",
-      "point Visible = coordinate(x: 3, y: 4)"
+      "nui 1", "style Caller {", "  color: #123456,", "}",
+      "module M() {", "  style Local {", "    width: 3px,", "  }",
+      "  namespace Inner {", "    line P[Local] = segment(start: (1, 2), end: (3, 4))", "  }", "}",
+      "namespace Outer {", "  instance Use = M()", "}",
+      "group All = Outer::*", "apply All(style: Caller)",
+      "line Independent = segment(start: (3, 4), end: (5, 6))"
     ].join("\n"));
     const elements = compiled.document!.elements;
-    const inner = elements.find((element) => element.name === "Inner")!;
-    const point = elements.find((element) => element.name === "P" && element.parentGroupId === inner.id)!;
-    const outer = elements.find((element) => element.name === "Outer")!;
-    const visible = elements.find((element) => element.name === "Visible")!;
-
-    expect(point.parentGroupId).toBe(inner.id);
+    const point = elements.find(element => element.name === "P")!;
+    const use = elements.find(element => element.name === "Use")!;
+    const independent = elements.find(element => element.name === "Independent")!;
+    expect(point.parentGroupId).toBe(use.id);
+    expect(elements.some(element=>element.name==="Inner"||element.name==="Outer")).toBe(false);
     const result = evaluateCompiled(compiled);
     expect(result.errors).toEqual([]);
     expect(result.computedGeometry.has(point.id)).toBe(true);
-    expect(result.effectiveVisibleElementIds).not.toContain(point.id);
-    expect(result.effectiveEnabledElementIds).toContain(point.id);
-    expect(result.effectiveVisibleElementIds).not.toContain(outer.id);
-    expect(result.computedGeometry.has(visible.id)).toBe(true);
+    expect(result.effectiveDrawingModifierResolutions?.get(point.id)?.widthPx.value).toBe(3);
+    expect(result.effectiveDrawingModifierResolutions?.get(point.id)?.color.value).toEqual({kind:"fixed",hex:"#123456"});
+    expect(result.effectiveDrawingModifierResolutions?.get(independent.id)?.color.value).not.toEqual({kind:"fixed",hex:"#123456"});
+    expect(result.computedGeometry.has(independent.id)).toBe(true);
   });
 });

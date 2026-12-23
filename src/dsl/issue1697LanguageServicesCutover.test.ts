@@ -56,7 +56,7 @@ const simpleSource = `nui 1
 const left: number = 4
 const side: choice(left, right) = @left
 const message: string = "😀 @left"
-group front {
+namespace front {
   point A = coordinate(x: left, y: 0)
   line edge = segment(start: A, end: (10, 0))
 }
@@ -555,7 +555,7 @@ const selected: number = width`;
   it("uses the selected F12 identity in relative and absolute geometry paths", () => {
     const snapshot = compile(simpleSource);
     expect(errors(snapshot)).toEqual([]);
-    const group = range(simpleSource, "group front", "front");
+    const group = range(simpleSource, "namespace front", "front");
     const edge = range(simpleSource, "line edge", "edge");
     for (const context of ["= front::edge#length", "= ::front::edge#length"]) {
       for (const [name, declarationRange] of [["front", group], ["edge", edge], ["length", edge]] as const) {
@@ -680,7 +680,7 @@ const result: number = total`;
     const source = `nui 1
 const width: number = 4
 const occupied: number = 5
-group Inner {
+namespace Inner {
   const size: number = 7
   const copied: number = width
 }`;

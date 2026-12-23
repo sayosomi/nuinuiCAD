@@ -6,7 +6,7 @@ import { evaluationPayloadToResult } from "../src/geometry/evaluationPayload";
 const fixture = (exposure: string) => [
   "nui 1",
   "module Piece(Length: number, Which: number) {",
-  " group Shape {",
+  " namespace Shape {",
   "  line Seam = segment(start: (0, 0), end: (Length, 0))",
   "  move Seam(from: (0, 0), to: (6, 0))",
   " }",
@@ -234,7 +234,7 @@ it.each([
   const { compileDslDocument } = await import("@nuinuicad/nui-language");
   const compiled = compileDslDocument([
     "nui 1", "module Child() {", " point Hidden = coordinate(x: 2, y: 3)", "}", "module Example() {",
-    " instance Inner = Child()", " group G {", "  point Anchor = coordinate(x: 1, y: 1)", " }",
+    " instance Inner = Child()", " namespace G {", "  point Anchor = coordinate(x: 1, y: 1)", " }",
     " point P = coordinate(x: 0, y: 0)", " line L = segment(start: P, end: (10, 0))",
     " extract E(source: L, parts: [Good: start..end])", " const Points: point[] = [P]",
     " line Preview = mirrorCopy(axis1: (0, 0), axis2: (0, 10), baseLines: [L])",

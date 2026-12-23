@@ -12,7 +12,6 @@ import { structuredReferenceSource } from "./dslStructuredReferenceSource";
 import { classifyDslCaretHit, selectDslCaretTarget } from "./dslCaretTarget";
 import { modifierPublicColorReference, parseModifierConstLiteral } from "./dslModifierAuthoring";
 import { resolveDslPublicLayerVisibilityTarget } from "./dslLayerVisibility";
-import { mirrorCopyGroupDeclarationAt } from "./mirrorCopyGroupReference";
 import { exactPhysicalSpan } from "./dslDiagnosticSpan";
 import type { CompiledDslDocument } from "./dslDocument";
 import { parseDslAuthoredGeometryOperandReference, parseDslSourceReference, type DslReferencePath } from "./dslReferenceTokens";
@@ -785,15 +784,11 @@ export const mirrorCopySpellingSiteAt = (
   if (!selected) return null;
   const parsed = parseDslSourceReference(selected.raw);
   if (parsed.kind !== "valid" || parsed.reference.pathText !== selected.raw || parsed.reference.property !== null ||
-      parsed.reference.occurrenceIndex !== null ||
-      (boundary.kind === "module" && parsed.reference.path.absolute)) return null;
+      parsed.reference.occurrenceIndex !== null) return null;
   const resolved = resolveSourceLexicalPathSegments(namespace, useIndex, parsed.reference.path);
   const declaration = resolved.segments.at(-1);
   if (resolved.lookup.kind !== "resolved" || !declaration || boundaryFor(declaration.scopeId)?.id !== boundary.id) return null;
-  if (declaration.kind === "group") {
-    const group = mirrorCopyGroupDeclarationAt(namespace, useIndex, selected.raw);
-    if (group?.statementId !== declaration.statementId) return null;
-  } else if (declaration.kind !== "geometry" || declaration.statement.kind !== "element" ||
+  if (declaration.kind !== "geometry" || declaration.statement.kind !== "element" ||
       declaration.statement.type === "symmetricCopyLine" ||
       !isModuleGeometryInterfaceAssignable(moduleGeometryInterfaceTypeOfElement(declaration.statement), "path")) return null;
   return { reference: parsed.reference, range: selected.span, declaration, terminalNamespace: undefined,

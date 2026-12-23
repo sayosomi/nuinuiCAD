@@ -17,7 +17,7 @@ export function moduleFixture(shape: ModuleShape, count: number) {
     "module Inner() {", "  point P = coordinate(x: 1, y: -2)", "}",
     "module Outer() {", "  instance Nested = Inner()", "  point Q = coordinate(x: 3, y: -4)", "}"
   ] : shape === "M2" ? [
-    "module M() {", "  group G {", "    point P = coordinate(x: 1, y: -2)",
+    "module M() {", "  namespace G {", "    point P = coordinate(x: 1, y: -2)",
     "    point Q = coordinate(x: 3, y: -4)", "    line L = segment(start: P, end: Q)", "  }", "}"
   ] : shape === "M1" ? ["module M() {", "  point P = coordinate(x: 1, y: -2)", "}"] : [];
   const roots = shape === "M3" ? count / 2 : count;
@@ -69,10 +69,10 @@ export function moduleFixture(shape: ModuleShape, count: number) {
         snapshots.push({ instanceId: nestedId, endRuntimeIndex: start + 2, descendantIds: [p], instancePath: nestedPath });
         body("Q", "freePoint", rootId, path, definition, null, { kind: "point", x: 3, y: -4 });
       } else if (shape === "M2") {
-        const group = body("G", "group", rootId, path, definition, null);
-        body("P", "freePoint", group, path, definition, null, { kind: "point", x: 1, y: -2 });
-        body("Q", "freePoint", group, path, definition, null, { kind: "point", x: 3, y: -4 });
-        body("L", "line", group, path, definition, null, { kind: "line", start: { x: 1, y: -2 }, end: { x: 3, y: -4 } });
+        // Namespace is lexical only and must not emit a runtime container.
+        body("P", "freePoint", rootId, path, definition, null, { kind: "point", x: 1, y: -2 });
+        body("Q", "freePoint", rootId, path, definition, null, { kind: "point", x: 3, y: -4 });
+        body("L", "line", rootId, path, definition, null, { kind: "line", start: { x: 1, y: -2 }, end: { x: 3, y: -4 } });
       } else {
         body("P", "freePoint", rootId, path, definition, null, { kind: "point", x: 1, y: -2 });
       }

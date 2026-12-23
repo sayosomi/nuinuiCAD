@@ -27,7 +27,7 @@ const extractFixtures = [
 ] as const;
 describe("extract saved Source and serializer", () => {
   it("serializes head and per-part Style/layer selectors with legal reference syntax", () => {
-    const input = "extract E[Common] in finished(source: Path, parts: [a[Local] in draft: start..end, b: end..start], visible: true)";
+    const input = "extract E[Common] in finished(source: Path, parts: [a[Local] in draft: start..end, b: end..start])";
     const head = parseDsl(input).statements[0];
     if (head.kind !== "extract") throw new Error("Missing head");
     const formatted = serializeExtractDeclaration(head);

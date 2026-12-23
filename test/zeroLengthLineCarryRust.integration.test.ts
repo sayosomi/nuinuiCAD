@@ -370,7 +370,7 @@ describe("SAY-508 zero-length immutable geometry carries through persistent Rust
       "nui 1",
       "point probe = coordinate(x: 0, y: 0)",
       "line missing = segment(start: (0, 0), end: (1 / 0, 0))",
-      "line disabled = segment(start: (8, 9), end: (10, 12), enabled: false)",
+      "line disabled = segment(start: (8, 9), end: (10, 1 / 0))",
       "const empty: number[] = []",
       "for n in empty carry missingCarry: line = missing carry disabledCarry: line = disabled {",
       "  next missingCarry = missingCarry",
@@ -395,7 +395,7 @@ describe("SAY-508 zero-length immutable geometry carries through persistent Rust
         status: "error", issueCode: "evaluation-geometry-builtin-unavailable"
       });
       expectRootScalar(evaluated.fixture, payload, "disabledBuiltin", {
-        status: "error", issueCode: "evaluation-geometry-builtin-disabled"
+        status: "error", issueCode: "evaluation-geometry-builtin-unavailable"
       });
       const carryIds = new Set(carries.map((carry) => carry.bindingId));
       expect((payload.computedGeometryValues ?? []).some((entry) =>

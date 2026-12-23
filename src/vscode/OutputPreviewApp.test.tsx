@@ -1,3 +1,4 @@
+import {parseDsl} from "@nuinuicad/nui-language";
 import { createHash } from "node:crypto";
 import { readFileSync, realpathSync, statSync, writeFileSync } from "node:fs";
 import { relative, resolve, sep } from "node:path";
@@ -106,10 +107,10 @@ const api: VscodeWebviewApi = { postMessage: vi.fn((message: VscodeToExtensionMe
 
 const source = [
   "nui 1",
-  "group G {",
+  "namespace G_scope {",
   "  line AB = segment(start: (0, 0), end: (10, 0))",
   "}",
-  "layout L {",
+  "group G=G_scope::*", "layout L {",
   "  place G(at: (0, 0))",
   "}",
   "print A(",
@@ -136,7 +137,7 @@ const fillContourSource = [
   "  fill: #abcdef,",
   "  fillOpacity: 0.25,",
   "}",
-  "group G {",
+  "namespace G_scope {",
   "  line Square [Fill] = polyline(points: [(0, 0), (10, 0), (10, 10), (0, 10)], closed: true)",
   "  line Triangle [Fill] = polyline(points: [(15, 0), (20, 0), (17, 5)], closed: true)",
   "  line Plain = polyline(points: [(25, 0), (30, 0), (30, 5)], closed: true)",
@@ -147,7 +148,7 @@ const fillContourSource = [
   "  line D = segment(start: (55, 0), end: (45, 0))",
   "  line Crossing [Fill] = join(paths: [A, B, C, D], closed: true)",
   "}",
-  "layout L {",
+  "group G=G_scope::*", "layout L {",
   "  place G(at: (100, 20), scale: 2, angle: 90, mirror: true)",
   "}",
   "print A(layout: L, layers: [default], paper: a4, orientation: portrait, overlap: 0)",
@@ -155,13 +156,13 @@ const fillContourSource = [
 ].join("\n");
 const coldRevealSource = [
   "nui 1",
-  "group G {",
+  "namespace G_scope {",
   "  line AB = segment(start: (0, 0), end: (10, 0))",
   "}",
-  "group Other {",
+  "namespace Other_scope {",
   "  line CD = segment(start: (0, 0), end: (10, 0))",
   "}",
-  "layout First {",
+  "group G=G_scope::*", "group Other=Other_scope::*", "layout First {",
   "  place Other(at: (0, 0))",
   "}",
   "layout Target {",
@@ -401,10 +402,10 @@ const importedRoot = [
 
 const importedOutputRoot = [
   ...importedRoot.split("\n").slice(0, 2),
-  "group G {",
+  "namespace G_scope {",
   ...importedRoot.split("\n").slice(2).map(line => `  ${line}`),
   "}",
-  "layout L {",
+  "group G=G_scope::*", "layout L {",
   "  place G(at: (0, 0))",
   "}",
   "svg Probe(layout: L, layers: [default], margin: 1)"
@@ -413,10 +414,10 @@ const importedOutputRoot = [
 const importedTwoPlaceOutputRoot = [
   "nui 1",
   'import "./dart_seam.nui" as dart_seam',
-  "group G {",
+  "namespace G_scope {",
   "  instance dart_center = dart_seam::DartCenter()",
   "}",
-  "layout L {",
+  "group G=G_scope::*", "layout L {",
   "  place G(at: (0, 0))",
   "  place G(at: (40, 0))",
   "}",
@@ -426,10 +427,10 @@ const importedTwoPlaceOutputRoot = [
 const importedTwoPlacePrintOutputRoot = [
   "nui 1",
   'import "./dart_seam.nui" as dart_seam',
-  "group G {",
+  "namespace G_scope {",
   "  instance dart_center = dart_seam::DartCenter()",
   "}",
-  "layout L {",
+  "group G=G_scope::*", "layout L {",
   "  place G(at: (0, 0))",
   "  place G(at: (40, 0))",
   "}",
@@ -450,10 +451,10 @@ const drawableIdentityDependency = [
 const overlappingOutputRoot = [
   "nui 1",
   'import "./dart_seam.nui" as dart_seam',
-  "group G {",
+  "namespace G_scope {",
   "  instance center = dart_seam::DartCenter()",
   "}",
-  "layout L {",
+  "group G=G_scope::*", "layout L {",
   "  place G(at: (20, 30), mirror: false)",
   "  place G(at: (20, 30), mirror: false)",
   "  place G(at: (20, 30), mirror: true)",
@@ -464,10 +465,10 @@ const overlappingOutputRoot = [
 
 const standaloneTwoPlaceOutputSource = [
   "nui 1",
-  "group G {",
+  "namespace G_scope {",
   "  line AB = segment(start: (0, 0), end: (10, 0))",
   "}",
-  "layout L {",
+  "group G=G_scope::*", "layout L {",
   "  place G(at: (0, 0))",
   "  place G(at: (40, 0))",
   "}",
@@ -480,10 +481,10 @@ const printPageBoundarySource = (endX: number, placeX = 0) => [
   "style WideStroke {",
   "  width: 100px,",
   "}",
-  "group G {",
+  "namespace G_scope {",
   `  line Edge [WideStroke] = segment(start: (0, 20), end: (${endX}, 20))`,
   "}",
-  "layout L {",
+  "group G=G_scope::*", "layout L {",
   `  place G(at: (${placeX}, 0))`,
   "}",
   "print Pages(layout: L, layers: [default], paper: a4, orientation: portrait, overlap: 10)"
@@ -665,7 +666,7 @@ const confirmImportedTwoPlacePrintDragForHistory = async (pointerId = 17560) => 
   if (!commit) throw new Error("missing confirmed place commit request");
   const afterSource = sourceAfterPlaceCommit(importedTwoPlacePrintOutputRoot, commit);
   const statementIds = new Map([...(compiled.statementMap?.statementIdByStatementIndex ?? [])]
-    .filter(([statementIndex]) => [5, 6, 7, 9].includes(statementIndex)));
+    );
   const afterGraph = await importedGraphPublication(
     afterSource,
     2,
@@ -1674,13 +1675,13 @@ describe("Output Preview application", () => {
     vi.spyOn(HTMLElement.prototype, "getBoundingClientRect").mockReturnValue(viewportRect);
     const fixture = [
       "nui 1",
-      "group Moving {",
+      "namespace Moving_scope {",
       "  line M = segment(start: (10, 20), end: (50, 20))",
       "}",
-      "group Target {",
+      "namespace Target_scope {",
       "  line T = segment(start: (90, 40), end: (140, 40))",
       "}",
-      "layout L {",
+      "group Moving=Moving_scope::*", "group Target=Target_scope::*", "layout L {",
       "  place Moving(at: (100, 50))",
       "  place Target(at: (100, 50))",
       "}",
@@ -1765,13 +1766,13 @@ describe("Output Preview application", () => {
     vi.spyOn(HTMLElement.prototype, "getBoundingClientRect").mockReturnValue(viewportRect);
     const fixture = [
       "nui 1",
-      "group Moving {",
+      "namespace Moving_scope {",
       "  line M = segment(start: (10, 20), end: (50, 20))",
       "}",
-      "group Target {",
+      "namespace Target_scope {",
       "  line T = segment(start: (20, 40), end: (40, 40))",
       "}",
-      "layout L {",
+      "group Moving=Moving_scope::*", "group Target=Target_scope::*", "layout L {",
       "  place Moving(at: (100, 50))",
       "  place Target(at: (100, 50))",
       "}",
@@ -1976,12 +1977,12 @@ describe("Output Preview application", () => {
       `  color: ${argument === "DMC300" ? "#000000" : argument},`,
       mode === "fixed" ? "  background: #333333," : `  background: autoContrast("${argument}"),`,
       "}",
-      "group G {",
+      "namespace G_scope {",
       "  line Behind = segment(start: (0, 8), end: (24, 8))",
       '  text Shown[Dark, Choice] = label(text: "AB\\n日本", anchor: (3, 10), size: 4, angleDeg: 15)',
       '  text Bare[Dark, Clear] = label(text: "AB", anchor: (16, 10), size: 4)',
       "}",
-      "layout L {",
+      "group G=G_scope::*", "layout L {",
       "  place G(at: (20, 40), mirror: both)",
       "}",
       "svg S(layout: L, layers: [default], margin: 2)"
@@ -2021,10 +2022,10 @@ describe("Output Preview application", () => {
   it("shows the anchored bottom-right label at the same position in Preview and its placement highlight", async () => {
     vi.spyOn(HTMLElement.prototype, "getBoundingClientRect").mockReturnValue(viewportRect);
     const source = [
-      "nui 1", "group G {",
+      "nui 1", "namespace G_scope {",
       '  text Bare = label(text: "AB\\n日本", anchor: (3, 10), size: 4, angleDeg: 90)',
       '  text Chosen = label(text: "AB\\n日本", anchor: (3, 10), size: 4, angleDeg: 90, anchorPosition: @bottomRight)',
-      "}", "layout L {", "  place G(at: (20, 40), scale: 2)", "}",
+      "}", "group G=G_scope::*", "layout L {", "  place G(at: (20, 40), scale: 2)", "}",
       "svg S(layout: L, layers: [default], margin: 2)"
     ].join("\n");
     const actual = await vi.importActual<typeof import("../output/outputCore")>("../output/outputCore");
@@ -2058,11 +2059,11 @@ describe("Output Preview application", () => {
     const consoleError = vi.spyOn(console, "error").mockImplementation(() => {});
     const mirrorBothSource = [
       "nui 1",
-      "group G {",
+      "namespace G_scope {",
       "  line Overlap = segment(start: (-10, 0), end: (10, 0))",
       "  text Label = label(text: \"ordinary  side\\n日本語 \", anchor: (0, 5), size: 4)",
       "}",
-      "layout L {",
+      "group G=G_scope::*", "layout L {",
       "  place G(at: (20, 30), mirror: both)",
       "}",
       "svg S(layout: L, layers: [default], margin: 2)"
@@ -2430,7 +2431,7 @@ describe("Output Preview application", () => {
       importedDependency,
       importedRootUri,
       new Map([...(compiled.statementMap?.statementIdByStatementIndex ?? [])]
-        .filter(([statementIndex]) => [5, 6, 7, 9].includes(statementIndex)))
+        )
     );
     if (!isLastGoodDslDocument(acceptedCompiled)) throw new Error(`missing accepted imported commit compile: ${JSON.stringify(acceptedCompiled.diagnostics)}`);
     const actual = await vi.importActual<typeof import("../output/outputCore")>("../output/outputCore");
@@ -2530,7 +2531,7 @@ describe("Output Preview application", () => {
     const afterSource = sourceAfterPlaceCommit(importedTwoPlacePrintOutputRoot, commit);
     expect(afterSource).not.toBe(importedTwoPlacePrintOutputRoot);
     const statementIds = new Map([...(compiled.statementMap?.statementIdByStatementIndex ?? [])]
-      .filter(([statementIndex]) => [5, 6, 7, 9].includes(statementIndex)));
+      );
     const afterGraph = await importedGraphPublication(afterSource, 2, 2, importedDependency, importedRootUri, statementIds);
     if (!isLastGoodDslDocument(afterGraph.compiled)) throw new Error("missing canonical committed A4 compile");
     const actual = await vi.importActual<typeof import("../output/outputCore")>("../output/outputCore");
@@ -2854,7 +2855,7 @@ describe("Output Preview application", () => {
       )).publication;
     } else if (mismatch === "output identity mismatch") {
       const changedStatementIds = new Map(confirmed.statementIds);
-      changedStatementIds.set(9, "different-history-output-id");
+      changedStatementIds.set(parseDsl(importedTwoPlacePrintOutputRoot).statements.findIndex(s=>s.kind==="print"),"different-history-output-id");
       publication = (await importedGraphPublication(
         importedTwoPlacePrintOutputRoot, 3, 4, importedDependency, importedRootUri, changedStatementIds
       )).publication;
@@ -3459,7 +3460,7 @@ describe("Output Preview application", () => {
     expect(placeCommitMessages()).toHaveLength(1);
     const committedSource = sourceAfterPlaceCommit(importedTwoPlaceOutputRoot, placeCommitMessages()[0]!);
     const assignedIds = new Map([...(compiled.statementMap?.statementIdByStatementIndex ?? [])]
-      .filter(([statementIndex]) => [5, 6, 7, 9].includes(statementIndex)));
+      );
     const { compiled: committedCompiled, publication } = await importedGraphPublication(
       committedSource, 2, 2, importedDependency, importedRootUri, assignedIds
     );
@@ -4363,11 +4364,11 @@ describe("Output Preview application", () => {
       "nui 1",
       "layer seam",
       'import "./dart_seam.nui" as dart_seam',
-      "group Placed {",
+      "namespace Placed {",
       "  instance One in seam = dart_seam::Pattern()",
       "}",
       "layout L {",
-      "  place Placed(at: (0, 0))",
+      "  place Placed::One(at: (0, 0))",
       "}",
       "svg Caller(layout: L, layers: [seam], margin: 0)",
       "svg Default(layout: L, layers: [default], margin: 0)"
@@ -6549,11 +6550,11 @@ describe("Output Preview application", () => {
       "  fill: #abcdef,",
       "  fillOpacity: 0.25,",
       "}",
-      "group G {",
+      "namespace G_scope {",
       "  line Pattern [FillOnly] = polyline(points: [(0, 0), (10, 0), (10, 10), (0, 10)], closed: true)",
       "  line Mirror = mirrorCopy(axis1: (20, 0), axis2: (20, 100), baseLines: [Pattern])",
       "}",
-      "layout L {",
+      "group G=G_scope::*", "layout L {",
       "  place G(at: (0, 0))",
       "}",
       "print A(layout: L, layers: [default], paper: a4, overlap: 5)",
@@ -6660,10 +6661,10 @@ describe("Output Preview application", () => {
   it("keeps the explicit target fit through cross-output Reveal and delayed ordinary evaluation", async () => {
     const crossOutputSource = [
       "nui 1",
-      "group G {",
+      "namespace G_scope {",
       "  line AB = segment(start: (0, 0), end: (10, 0))",
       "}",
-      "layout Empty {",
+      "group G=G_scope::*", "layout Empty {",
       "}",
       "layout Target {",
       "  place G(at: (0, 0))",

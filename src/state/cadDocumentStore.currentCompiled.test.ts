@@ -60,5 +60,5 @@ it("#2970 preserves the Host interpretation after fatal Source, authoritative hi
   expect(expectExactCurrent().currentCompiled.namespaceTransition).toBe(true);
   expect(expectExactCurrent().currentCompiled.diagnostics).toEqual([]);
   useCadDocumentStore.getState().replaceTextDocument(valid, { currentFilePath: null, dirtySinceSave: false });
-  expect(expectExactCurrent().currentCompiled.namespaceTransition).toBeUndefined();
+  expect(expectExactCurrent().currentCompiled.namespaceTransition).toBe(true);
 });

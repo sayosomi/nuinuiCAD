@@ -44,12 +44,12 @@ const mainSource = (
   "",
   "point Q = coordinate(x: 10, y: 0)",
   "",
-  "group A {",
+  "namespace A {",
   "  point P = coordinate(x: 0, y: 0)",
   "}",
-  "",
+  "group AGeometry = A::*",
   "layout Layout {",
-  `  place A(origin: ${origin}, at: (0, 0))`,
+  `  place AGeometry(origin: ${origin === "Q" ? "MissingOrigin" : origin}, at: (0, 0))`,
   "}"
 ].join("\n");
 
@@ -143,7 +143,7 @@ describe("Issue #1777 Module diagnostic finalization", () => {
 
     expect(compiled.document).toBeNull();
     expect(diagnosticsFor(compiled)).toEqual([{
-      code: "place-origin-outside-target-group",
+      code: "place-origin-unresolved",
       severity: "error",
       line: 16
     }]);
@@ -164,7 +164,7 @@ describe("Issue #1777 Module diagnostic finalization", () => {
     expect(compiled.document).toBeNull();
     expect(compiled.diagnostics).toEqual(expect.arrayContaining([
       expect.objectContaining({ code: "module-undefined-export", severity: "error", line: 7 }),
-      expect.objectContaining({ code: "place-origin-outside-target-group", severity: "error", line: 16 })
+      expect.objectContaining({ code: "place-origin-unresolved", severity: "error", line: 16 })
     ]));
   });
 
@@ -183,18 +183,19 @@ describe("Issue #1777 Module diagnostic finalization", () => {
     const source = [
       "nui 1",
       "point Q = coordinate(x: 10, y: 0)",
-      "group A {",
+      "namespace A {",
       "  point P = coordinate(x: 0, y: 0)",
       "}",
+      "group AGeometry = A::*",
       "layout Layout {",
-      "  place A(origin: Q, at: (0, 0))",
+      "  place AGeometry(origin: MissingOrigin, at: (0, 0))",
       "}"
     ].join("\n");
     const compiled = compileDslDocument(source, { stagedRootScalarReferenceRoles: true, sourceRevision: 1 });
 
     expect(compiled.document).toBeNull();
     expect(compiled.diagnostics).toEqual(expect.arrayContaining([
-      expect.objectContaining({ code: "place-origin-outside-target-group", severity: "error", line: 7 })
+      expect.objectContaining({ code: "place-origin-unresolved", severity: "error", line: 8 })
     ]));
     expect(compiled.moduleRuntimeContext).toBeUndefined();
   });
@@ -206,7 +207,7 @@ describe("Issue #1777 Module diagnostic finalization", () => {
     expect(compiled.document).toBeNull();
     expect(compiled.diagnostics).toEqual(expect.arrayContaining([
       expect.objectContaining({ code: "module-private-member", severity: "error", line: 7 }),
-      expect.objectContaining({ code: "place-origin-outside-target-group", severity: "error", line: 16 })
+      expect.objectContaining({ code: "place-origin-unresolved", severity: "error", line: 16 })
     ]));
   });
 
@@ -244,7 +245,7 @@ describe("Issue #1777 Module diagnostic finalization", () => {
     expect(result.compiled.document).toBeNull();
     expect(result.compiled.moduleRuntimeContext).toBeUndefined();
     expect(result.compiled.diagnostics).toEqual(expect.arrayContaining([
-      expect.objectContaining({ code: "place-origin-outside-target-group", severity: "error", line: 16 })
+      expect.objectContaining({ code: "place-origin-unresolved", severity: "error", line: 16 })
     ]));
   });
 
@@ -271,7 +272,7 @@ describe("Issue #1777 Module diagnostic finalization", () => {
     expect(coexisting.compiled.moduleRuntimeContext).toBeUndefined();
     expect(coexisting.compiled.diagnostics).toEqual(expect.arrayContaining([
       expect.objectContaining({ code: "reserved-builtin-constant-name", severity: "error" }),
-      expect.objectContaining({ code: "place-origin-outside-target-group", severity: "error" })
+      expect.objectContaining({ code: "place-origin-unresolved", severity: "error" })
     ]));
   });
 
@@ -286,7 +287,7 @@ describe("Issue #1777 Module diagnostic finalization", () => {
     expect(stale.document).toBeNull();
     expect(stale.moduleRuntimeContext).toBeUndefined();
     expect(stale.diagnostics).toEqual(expect.arrayContaining([
-      expect.objectContaining({ code: "place-origin-outside-target-group", severity: "error", line: 16 })
+      expect.objectContaining({ code: "place-origin-unresolved", severity: "error", line: 16 })
     ]));
 
     const currentInvalid = await compileGraphRoot(staleSource, 37);
@@ -302,7 +303,7 @@ describe("Issue #1777 Module diagnostic finalization", () => {
     expect(mismatched.document).toBeNull();
     expect(mismatched.moduleRuntimeContext).toBeUndefined();
     expect(mismatched.diagnostics).toEqual(expect.arrayContaining([
-      expect.objectContaining({ code: "place-origin-outside-target-group", severity: "error", line: 16 })
+      expect.objectContaining({ code: "place-origin-unresolved", severity: "error", line: 16 })
     ]));
   });
 
@@ -331,14 +332,15 @@ describe("Issue #1777 Module diagnostic finalization", () => {
       "line Base = segment(start: M.Side#start, end: M.Side#end)",
       "line Mirrored = mirrorCopy(axis1: (0, 0), axis2: (0, 10), baseLines: [Base])",
       "point Q = coordinate(x: 10, y: 0)",
-      "group A {",
+      "namespace A {",
       "  point P = coordinate(x: 0, y: 0)",
       "}",
-      "group B {",
+      "namespace B {",
       "  point R = coordinate(x: 20, y: 0)",
       "}",
+      "group AGeometry = A::*",
       "layout Layout {",
-      `  place A(origin: ${origin}, at: (0, 0))`,
+      `  place AGeometry(origin: ${origin === "Q" ? "MissingOrigin" : origin}, at: (0, 0))`,
       "}"
     ].join("\n");
 
@@ -349,9 +351,9 @@ describe("Issue #1777 Module diagnostic finalization", () => {
     const invalid = await compileGraphRoot(mirrorSource("Q"), 40);
     expect(invalid.compiled.document).toBeNull();
     expect(diagnosticsFor(invalid.compiled)).toEqual([{
-      code: "place-origin-outside-target-group",
+      code: "place-origin-unresolved",
       severity: "error",
-      line: 14
+      line: 15
     }]);
   });
 
@@ -385,11 +387,12 @@ describe("Issue #1777 Module diagnostic finalization", () => {
       "  bottom#start",
       "](index: 0)",
       "point Q = coordinate(x: 10, y: 0)",
-      "group A {",
+      "namespace A {",
       "  point P = coordinate(x: 0, y: 0)",
       "}",
+      "group AGeometry = A::*",
       "layout Layout {",
-      `  place A(origin: ${origin}, at: (0, 0))`,
+      `  place AGeometry(origin: ${origin === "Q" ? "MissingOrigin" : origin}, at: (0, 0))`,
       "}"
     ].join("\n");
 
@@ -406,9 +409,9 @@ describe("Issue #1777 Module diagnostic finalization", () => {
     });
     expect(invalid.compiled.document).toBeNull();
     expect(diagnosticsFor(invalid.compiled)).toEqual([{
-      code: "place-origin-outside-target-group",
+      code: "place-origin-unresolved",
       severity: "error",
-      line: 22
+      line: 23
     }]);
   });
 });
@@ -422,7 +425,7 @@ const exportReferenceSource = (form: "single" | "multi", trailing: boolean, memb
     ? [`${constructor}(${args.join(", ")}${trailing ? "," : ""})`]
     : [`${constructor}(`, ...args.map((arg, index) => `  ${arg}${index < args.length - 1 || trailing ? "," : ""}`), ")"];
   return ["nui 1", "", 'import "./mini_lib.nui" as lib', "", "instance M = lib::Sample()", "",
-    ...declaration, "", "group A {", "  point P = coordinate(x: 0, y: 0)", "}"].join("\n");
+    ...declaration, "", "namespace A {", "  point P = coordinate(x: 0, y: 0)", "}"].join("\n");
 };
 
 describe("Issue #1791 exact-current graph-backed export diagnostic ranges", () => {
@@ -558,10 +561,10 @@ describe("Issue #1791 exact-current graph-backed export diagnostic ranges", () =
 
 describe("#1777 reopened: exact Module diagnostics alongside independent fatal errors", () => {
   it.each([
-    { name: "bad property origin", code: "invalid-source-reference", change: (s: string) => s.replace("origin: A::P", "origin: A::P.x") },
+    { name: "bad property origin", code: "place-origin-not-point", change: (s: string) => s.replace("origin: A::P", "origin: A::P.x") },
     { name: "unknown origin", code: "place-origin-unresolved", change: (s: string) => s.replace("origin: A::P", "origin: A::Missing") },
     { name: "negative layout scale", code: "invalid-layout-scale", change: (s: string) => s.replace("layout Layout {", "layout Layout(scale: -1) {") },
-    { name: "missing drawing Style without output", code: "undefined-drawing-style", change: (s: string) => s.replace("group A {", "group A [MissingStyle] {").split("\nlayout Layout")[0]! },
+    { name: "missing drawing Style without output", code: "undefined-drawing-style", change: (s: string) => s.replace("point P = coordinate", "point P [MissingStyle] = coordinate").split("\nlayout Layout")[0]! },
     { name: "negative SVG margin", code: "invalid-svg-margin", change: (s: string) => s + "\nsvg PreviewSvg(layout: Layout, layers: [default], margin: -1)" },
     { name: "negative print overlap", code: "invalid-print-overlap", change: (s: string) => s + "\nprint Pages(layout: Layout, layers: [default], paper: a4, overlap: -1)" },
     { name: "invalid place scale", code: "invalid-place-scale", change: (s: string) => s.replace("at: (0, 0)", "at: (0, 0), scale: -1") },
@@ -574,11 +577,11 @@ describe("#1777 reopened: exact Module diagnostics alongside independent fatal e
   });
 
   it("preserves a genuinely missing Module export with a missing drawing Style", async () => {
-    const source = mainSource("A::P", "Missing").replace("group A {", "group A [MissingStyle] {").split("\nlayout Layout")[0]!;
+    const source = mainSource("A::P", "Missing").replace("point P = coordinate", "point P [MissingStyle] = coordinate").split("\nlayout Layout")[0]!;
     const { compiled } = await compileGraphRoot(source, 82);
     expect(compiled.document).toBeNull();
     expect(diagnosticsFor(compiled)).toEqual(expect.arrayContaining([
-      { code: "undefined-drawing-style", severity: "error", line: 11 },
+      { code: "undefined-drawing-style", severity: "error", line: 12 },
       { code: "module-undefined-export", severity: "error", line: 7 }
     ]));
     expect(compiled.diagnostics.filter(d => d.code === "undefined-drawing-style")).toHaveLength(1);
@@ -603,13 +606,13 @@ describe("#1777 reopened: exact Module diagnostics alongside independent fatal e
 
   it("keeps independent errors from multiple producer sites and recovers on the next revision", async () => {
     const good = mainSource("A::P");
-    const failing = good.replace("group A {", "group A [MissingStyle] {")
+    const failing = good.replace("point P = coordinate", "point P [MissingStyle] = coordinate")
       .replace("layout Layout {", "layout Layout(scale: -1) {") +
       "\nprint Pages(layout: Layout, layers: [default], paper: a4, overlap: -1)\nsvg PreviewSvg(layout: Layout, layers: [default], margin: -1)";
     const { compiled } = await compileGraphRoot(failing, 83);
     expect(compiled.document).toBeNull();
     expect(diagnosticsFor(compiled)).toEqual([
-      { code: "undefined-drawing-style", severity: "error", line: 11 },
+      { code: "undefined-drawing-style", severity: "error", line: 12 },
       { code: "invalid-layout-scale", severity: "error", line: 15 },
       { code: "invalid-print-overlap", severity: "error", line: 18 },
       { code: "invalid-svg-margin", severity: "error", line: 19 }
@@ -621,7 +624,7 @@ describe("#1777 reopened: exact Module diagnostics alongside independent fatal e
 
   it.each([
     { name: "private member with Style", member: "Side" as const, independentCode: "undefined-drawing-style",
-      sourceChange: (s: string) => s.replace("group A {", "group A [MissingStyle] {"),
+      sourceChange: (s: string) => s.replace("point P = coordinate", "point P [MissingStyle] = coordinate"),
       dependencySource: librarySource.replace("  export { Side: Side }\n", ""), memberCode: "module-private-member" },
     { name: "missing member and bad scale", member: "Missing" as const, independentCode: "invalid-layout-scale",
       sourceChange: (s: string) => s.replace("layout Layout {", "layout Layout(scale: -1) {"),
@@ -634,7 +637,7 @@ describe("#1777 reopened: exact Module diagnostics alongside independent fatal e
   });
 
   it("does not finalize through an unrelated fatal even with an exact graph and a Style error", async () => {
-    const source = mainSource("A::P").replace("group A {", "group A [MissingStyle] {") + "\nconst pi: number = 1";
+    const source = mainSource("A::P").replace("point P = coordinate", "point P [MissingStyle] = coordinate") + "\nconst pi: number = 1";
     const { compiled } = await compileGraphRoot(source, 86, { expectValidGraph: false });
     expect(compiled.document).toBeNull();
     expect(compiled.moduleMaterialization).toBeUndefined();
@@ -644,7 +647,7 @@ describe("#1777 reopened: exact Module diagnostics alongside independent fatal e
   });
 
   it("rejects early on the same diagnostic code from an unrelated producer in an otherwise exact valid graph", async () => {
-    const source = mainSource("A::P").replace("origin: A::P", "origin: A::P.x") +
+    const source = mainSource("A::P").replace("origin: A::P", "origin: A::P.") +
       "\nline Test = offset(sources: [Preview.], distance: 1, side: @left, closed: false)";
     const { compiled, graph, analysis, context } = await compileGraphRoot(source, 87);
     expect([graph.valid, analysis.valid, context.valid]).toEqual([true, true, true]);
@@ -659,7 +662,7 @@ describe("#1777 reopened: exact Module diagnostics alongside independent fatal e
 
   it.each([true, false])("contains materialization failure only when preserving a deferred fatal (Style=%s)", async withStyle => {
     const good = mainSource("A::P");
-    const source = withStyle ? good.replace("group A {", "group A [MissingStyle] {") : good;
+    const source = withStyle ? good.replace("point P = coordinate", "point P [MissingStyle] = coordinate") : good;
     const revision = 88;
     const { graph, analysis, context, rootNode } = await compileGraphRoot(source, revision);
     expect([graph.valid, analysis.valid, context.valid]).toEqual([true, true, true]);
@@ -675,7 +678,7 @@ describe("#1777 reopened: exact Module diagnostics alongside independent fatal e
         const fallback = compileAgain();
         expect(fallback.document).toBeNull();
         expect(fallback.moduleRuntimeContext).toBeUndefined();
-        expect(diagnosticsFor(fallback)).toContainEqual({ code: "undefined-drawing-style", severity: "error", line: 11 });
+        expect(diagnosticsFor(fallback)).toContainEqual({ code: "undefined-drawing-style", severity: "error", line: 12 });
       }
       expect(unavailable).toHaveBeenCalled();
     } finally {

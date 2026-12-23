@@ -14,7 +14,7 @@ const source=[
   "apply Shared(layer:default)"
 ].join("\n");
 
-describe("internal ordered attribute apply source plan",()=>{
+describe("public ordered attribute apply source plan",()=>{
   it("uses separate terminal declaration families, canonical physical ranges and no extra CAD identity",()=>{
     const compiled=compileDslDocument(source,{namespaceTransition:true});
     expect(compiled.diagnostics).toEqual([]);
@@ -37,7 +37,7 @@ describe("internal ordered attribute apply source plan",()=>{
     expect(occurrences.filter(o=>o.from===styleOffset&&o.to===styleOffset+5)).toMatchObject([
       {kind:"reference",identity:{kind:"modifier",statementId:first.operands[2]!.declarationStatementId}}
     ]);
-    expect(compileDslDocument(source).document).toBeNull();
+    expect(compileDslDocument(source).diagnostics).toEqual([]);
   });
   it("keeps separate scopes inside a Module and resolves the nearest defining Layer",()=>{
     const input=[

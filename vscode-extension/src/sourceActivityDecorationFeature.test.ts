@@ -6,29 +6,19 @@ import { buildEvaluationOptions } from "../../src/geometry/productionEvaluationC
 import { createElementPresentationStatusIndex } from "../../src/model/elementPresentationStatus";
 import { createLanguageAnalysisSession } from "./languageAnalysisSession";
 
+const retiredActivitySource = [
+  "nui 1","point Hidden = coordinate(x:0,y:0,visible:false)","point Disabled = coordinate(x:1,y:1,enabled:false)"
+].join("\n");
 const activitySource = [
-  "nui 1",
-  "point Ordinary = coordinate(x: 7, y: 8)",
-  "point HiddenSelf = coordinate(x: 0, y: 0, visible: false)",
-  "point DisabledSelf = coordinate(x: 1, y: 1, enabled: false)",
-  "group HiddenGroup (visible: false) {",
-  "  point HiddenByGroup = coordinate(x: 2, y: 2)",
-  "}",
-  "group DisabledGroup (enabled: false) {",
-  "  point DisabledByGroup = coordinate(x: 3, y: 3)",
-  "}",
-  "if (false) {",
-  "  point ConditionInactive = coordinate(x: 5, y: 5)",
-  "}",
-  "point MultiHidden = coordinate(",
-  "  x: 0,",
-  "  y: 0,",
-  "  visible: false",
-  ")"
+  "nui 1","point Ordinary = coordinate(x:7,y:8)",
+  "namespace Scope {","point VisibleInNamespace=coordinate(x:2,y:2)","}",
+  "if (false) {","point ConditionInactive=coordinate(x:5,y:5)","}",
+  "if (true) {","point ConditionActive=coordinate(x:6,y:6)","}"
 ].join("\n");
 
 describe("#1840 controls for native Source fade removal", () => {
-  it("preserves shared authored, inherited and conditional activity", () => {
+  it("rejects retired Source gates and preserves actual conditional activity", () => {
+    expect(createLanguageAnalysisSession(retiredActivitySource).runtimeEvaluationSnapshot()).toBeNull();
     const snapshot = createLanguageAnalysisSession(activitySource).runtimeEvaluationSnapshot();
     if (!snapshot) throw new Error("expected exact-current compiled Source");
     const { compiled } = snapshot;
@@ -51,11 +41,8 @@ describe("#1840 controls for native Source fade removal", () => {
       return status;
     };
 
-    expect(statusFor("HiddenSelf")).toMatchObject({ hiddenSelf: true, disabledSelf: false });
-    expect(statusFor("HiddenByGroup")).toMatchObject({ hiddenByGroup: true, disabledByGroup: false });
-    expect(statusFor("MultiHidden")).toMatchObject({ hiddenSelf: true });
-    expect(statusFor("DisabledSelf")).toMatchObject({ disabledSelf: true, isEvaluated: false });
-    expect(statusFor("DisabledByGroup")).toMatchObject({ disabledByGroup: true, isEvaluated: false });
+    expect(statusFor("VisibleInNamespace")).toMatchObject({hiddenSelf:false,disabledSelf:false,isEvaluated:true});
+    expect(statusFor("ConditionActive")).toMatchObject({conditionInactive:false,isEvaluated:true});
     expect(statusFor("ConditionInactive")).toMatchObject({ conditionInactive: true, isEvaluated: false });
     const ordinary = statusFor("Ordinary");
     expect(ordinary).toMatchObject({ hiddenSelf: false, disabledSelf: false, isEvaluated: true });

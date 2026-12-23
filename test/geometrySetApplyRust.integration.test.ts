@@ -7,6 +7,7 @@ import { evaluateElements } from "../src/geometry/evaluate";
 import { evaluatePreparedRust,prepareRustEvaluation } from "../src/geometry/rustEvaluationRunner";
 import { RustEvaluationProcess } from "../src/node/rustEvaluationProcess";
 import type { EvaluationPayload } from "../src/geometry/evaluationPayload";
+import { effectiveDrawingModifierResolutionsFromResult } from "../src/model/drawingModifierInspectionRuntime";
 import { projectCanvasLayerPresentation } from "../src/model/canvasLayerPresentation";
 import { evaluateOutputPlan } from "../src/output/outputCore";
 import { mkdtempSync,readFileSync,rmSync } from "node:fs";
@@ -15,7 +16,7 @@ import { tmpdir } from "node:os";
 
 const styles=["layer Draft","layer Finish","style Thick {","width: 5px,","}","style Red {","color: #cc1122,","}","style Blue {","color: #1234ee,","}"];
 const pattern=(applies:boolean)=>[
-  "nui 1",...styles,"group Pattern {",
+  "nui 1",...styles,"namespace Pattern {",
   ...(applies?["group Both=[A,B]","apply Both(layer:Draft,style:Blue)"]:[]),
   applies?"line A[Thick,Red] in Finish=segment(start:(0,0),end:(10,0))":"line A[Thick,Blue] in Draft=segment(start:(0,0),end:(10,0))",
   applies?"line B[Thick] in default=segment(start:(0,10),end:(10,10))":"line B[Blue,Thick] in default=segment(start:(0,10),end:(10,10))",
@@ -25,7 +26,7 @@ const pattern=(applies:boolean)=>[
   applies?"line Y[Thick,Red]=segment(start:(i*20,2),end:(i*20+10,2))":"line Y[Thick,Blue] in Draft=segment(start:(i*20,2),end:(i*20+10,2))",
   "}","}",...(applies?["group Repeats=Repeated::*","apply Repeats(layer:Draft,style:Blue)"]:[]),
   "line Independent[Red] in Finish=segment(start:(99,0),end:(109,0))",
-  "}","layout L {","place Pattern(at:(0,0))","}",
+  "}","group Placed=Pattern::*","layout L {","place Placed(at:(0,0))","}",
   "svg DraftSvg(layout:L,layers:[Draft],margin:1)","svg DefaultSvg(layout:L,layers:[default],margin:1)"
 ].join("\n");
 
@@ -80,7 +81,9 @@ it("applies ordered layer/style contributions to Rust/TS, generated rows, Canvas
   }finally{rust.dispose();rmSync(dir,{recursive:true,force:true});}
 });
 
-it("uses the caller Layer owner and parameter-bound Style of each saved Module instance",async()=>{
+it.each([1,5])("uses the caller Layer owner and parameter-bound Style of each saved Module instance at depth %i",async depth=>{
+  const scopes=["Pattern",...Array.from({length:depth-1},(_,i)=>"N"+i)];
+  const prefix=scopes.join("::");
   const library=[
     "nui 1","module Leaf(dx:number) {","layer Inner","style Thick {","width: 5px,","}",
     "line Edge[Thick] in Inner=segment(start:(dx,0),end:(dx+10,0))","}",
@@ -90,11 +93,11 @@ it("uses the caller Layer owner and parameter-bound Style of each saved Module i
   ].join("\n");
   const source=[
     "nui 1",'import "./lib.nui" as lib',"layer Finish","style Blue {","color: #1234ee,","}",
-    "group Pattern {",'instance A=lib::Outer(dx:0,tone:"#dd1122")','instance B=lib::Outer(dx:20,tone:"#228833")','instance C=lib::Outer(dx:40,tone:"#aa7700")',"}",
-    "group OnlyA=[Pattern::A]","group OnlyC=[Pattern::C]",
+    ...scopes.map(name=>"namespace "+name+" {"),'instance A=lib::Outer(dx:0,tone:"#dd1122")','instance B=lib::Outer(dx:20,tone:"#228833")','instance C=lib::Outer(dx:40,tone:"#aa7700")',...scopes.map(()=>"}"),
+    `group OnlyA=[${prefix}::A]`,`group OnlyC=[${prefix}::C]`,
     "apply OnlyA(style:Blue)","apply OnlyC(layer:Finish)",
-    "layout L {","place Pattern(at:(0,0))","}",
-    "svg AInk(layout:L,layers:[Pattern::A.ink],margin:1)","svg BInk(layout:L,layers:[Pattern::B.ink],margin:1)",
+    "group Placed=Pattern::*","layout L {","place Placed(at:(0,0))","}",
+    `svg AInk(layout:L,layers:[${prefix}::A.ink],margin:1)`,`svg BInk(layout:L,layers:[${prefix}::B.ink],margin:1)`,
     "svg FinishSvg(layout:L,layers:[Finish],margin:1)"
   ].join("\n");
   const rootId=documentIdFromHost("file:///tmp/apply/root.nui"),libId=documentIdFromHost("file:///tmp/apply/lib.nui");
@@ -277,5 +280,88 @@ it("uses the applied effective paint as the source of a dependent Style before b
       expect(result.errors).toEqual([]);
       for(const element of elements)expect(result.effectiveDrawingModifierStrokes?.get(element.id)?.color).toEqual({kind:"fixed",hex:"#228833"});
     }
+  }finally{rust.dispose();}
+});
+
+it("materializes parameter-bound preview-owner fill separately for every evaluated Module instance",async()=>{
+  const binary=inject("rustStdioParityBinaryPath");
+  if(typeof binary!=="string")throw Error("missing Rust stdio");
+  const rust=new RustEvaluationProcess(binary);
+  try{
+    for(const applied of [true,false]){
+      const source=[
+        "nui 1","module Ear(paint:string?) {","style Tint {","width:0px,","fill:paint,","}",
+        "point Axis1=coordinate(x:0,y:0)","point Axis2=coordinate(x:0,y:20)",
+        "line A=segment(start:(10,0),end:(20,0))","line B=segment(start:(20,0),end:(15,10))",
+        "line C=segment(start:(15,10),end:(10,0))","if(paint != none) {","namespace Colored {",
+        applied?"line Outline=join(paths:[A,B,C],closed:true)":"line Outline[Tint]=join(paths:[A,B,C],closed:true)",
+        applied?"line Mirror=mirrorCopy(axis1:Axis1,axis2:Axis2,baseLines:[Outline])":"line Mirror[Tint]=mirrorCopy(axis1:Axis1,axis2:Axis2,baseLines:[Outline])",
+        "}",...(applied?["group Both=Colored::*","apply Both(style:Tint)"]:[]),"}","}",
+        'instance Left=Ear(paint:"#d0fbb2")','instance Right=Ear(paint:"#aa1122")',"instance Empty=Ear(paint:none)"
+      ].join("\n");
+      const compiled=compileDslDocument(source,{namespaceTransition:true});
+      expect(compiled.diagnostics.filter(d=>d.severity==="error")).toEqual([]);
+      if(!isLastGoodDslDocument(compiled))throw Error("invalid preview paint fixture");
+      const {elements,evaluationLimitIndex}=compiled.document;
+      const options=buildEvaluationOptions({compiledDocument:compiled,evaluationLimitIndex});
+      const prepared=prepareRustEvaluation(elements,options);
+      expect(prepared.rustEligible).toBe(true);
+      for(const result of [evaluateElements(elements,options),await evaluatePreparedRust(prepared,input=>rust.request(input) as Promise<EvaluationPayload>)]){
+        expect(result.errors).toEqual([]);
+        const previews=[...result.mirrorCopyPreviews!.entries()];
+        expect(previews).toHaveLength(2);
+        expect(previews.map(([,preview])=>preview.groups[0]?.fill?.color)).toEqual([
+          {kind:"fixed",hex:"#d0fbb2"},{kind:"fixed",hex:"#aa1122"}
+        ]);
+        for(const [id,preview] of previews){
+          expect(preview.groups).toHaveLength(1);
+          expect(preview.groups[0]?.segments[0]?.start.x).toBe(-10);
+          const paint=preview.groups[0]!.fill?.color;
+          expect(effectiveDrawingModifierResolutionsFromResult(result).get(id)?.fill.value).toEqual(paint);
+          expect(effectiveDrawingModifierResolutionsFromResult(result).get(preview.groups[0]!.sourceElementId!)?.fill.value).toEqual(paint);
+        }
+      }
+    }
+  }finally{rust.dispose();}
+});
+
+it("keeps layer captions distinct for same-named Module receivers under arbitrary namespace depth",async()=>{
+  const rootId=documentIdFromHost("file:///tmp/captions/root.nui"),libId=documentIdFromHost("file:///tmp/captions/lib.nui");
+  const library=["nui 1","export module Tile(x:number) {","namespace Inner {","layer Ink",
+    "line Edge in Ink=segment(start:(x,0),end:(x+5,0))","}","}"].join("\n");
+  const source=["nui 1",'import "./lib.nui" as lib',
+    ...["One","Two"].flatMap((name,i)=>["namespace "+name+" {","namespace N1 {","namespace N2 {","namespace N3 {","namespace N4 {",
+      "instance I=lib::Tile(x:"+i*20+")","}","}","}","}","}"])
+  ].join("\n");
+  const graph=await buildMultiDocumentImportGraph({namespaceTransition:true,declarationContributors:[moduleDeclarationContributor],
+    root:{kind:"root-current",documentId:rootId,normalizedSource:source,sourceRevision:1},
+    loader:{async loadSavedDependency(){return{status:"loaded",snapshot:{kind:"dependency-saved",documentId:libId,normalizedSource:library,savedSourceFingerprint:savedSourceFingerprintFromHost("1")}}}}});
+  expect(graph.valid).toBe(true);
+  const runtime=createModuleRuntimeContext(graph,analyzeMultiDocumentModuleSemantics(graph));
+  const artifact=graph.nodes.get(rootId)!.artifact;
+  const compiled=compileDslDocument(source,{namespaceTransition:true,sourceRevision:1,preparsed:artifact.parsed,
+    assignedStatementIds:artifact.statementIdByStatementIndex,moduleRuntimeContext:runtime});
+  expect(compiled.diagnostics).toEqual([]);
+  if(!isLastGoodDslDocument(compiled))throw Error("invalid namespace layer fixture");
+  const {elements,evaluationLimitIndex}=compiled.document;
+  const options=buildEvaluationOptions({compiledDocument:compiled,evaluationLimitIndex});
+  const prepared=prepareRustEvaluation(elements,options);
+  expect(prepared.rustEligible).toBe(true);
+  const binary=inject("rustStdioParityBinaryPath");
+  if(typeof binary!=="string")throw Error("missing Rust stdio");
+  const rust=new RustEvaluationProcess(binary);
+  try{
+    const evaluation=await evaluatePreparedRust(prepared,input=>rust.request(input) as Promise<EvaluationPayload>);
+    expect(evaluation.errors).toEqual([]);
+    const canvas=projectCanvasLayerPresentation({compiledDocument:compiled,moduleMaterialization:compiled.moduleMaterialization,elements,evaluation,sourceVisibility:true});
+    const edges=elements.filter(e=>e.name==="Edge");
+    expect(edges).toHaveLength(2);
+    const rows=edges.map(edge=>canvas.layers.find(row=>row.id===canvas.layerIdByElementId.get(edge.id))!);
+    expect(rows.map(row=>row.label)).toEqual(["One::N1::N2::N3::N4::I / Module Tile / Namespace Inner / Ink",
+      "Two::N1::N2::N3::N4::I / Module Tile / Namespace Inner / Ink"]);
+    expect(new Set(rows.map(row=>row.id)).size).toBe(2);
+    const overrides=new Map([[rows[0]!.id,{rowId:rows[0]!.id,sourceVisible:true,visible:false}]]);
+    const updated=projectCanvasLayerPresentation({compiledDocument:compiled,moduleMaterialization:compiled.moduleMaterialization,elements,evaluation,sourceVisibility:true,viewOverrides:overrides});
+    expect(updated.hiddenLayerIds).toEqual(new Set([rows[0]!.id]));
   }finally{rust.dispose();}
 });

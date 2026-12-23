@@ -1,4 +1,4 @@
-import { proveFormalStaticSegmentMoveCorrespondence, sourceOwnerForRuntimeElementId, type CompiledDslDocument, type prepareStaticSegmentOrderChange } from "@nuinuicad/nui-language";
+import { proveFormalStaticSegmentMoveCorrespondence, sourceOwnerForRuntimeElementId, staticSourceOwnerForStatement, sourceNamedScopePath, type CompiledDslDocument, type prepareStaticSegmentOrderChange } from "@nuinuicad/nui-language";
 import { isLastGoodDslDocument, type LastGoodDslDocument } from "@nuinuicad/nui-language/document";
 import { proveStaticSegmentMoveCanvasRank } from "../../src/components/staticSegmentMoveCanvasOrderProof";
 import type { RustEvaluationTransport } from "../../src/geometry/rustEvaluationRunner";
@@ -62,13 +62,25 @@ const qualifiedFigures = (document: LastGoodDslDocument, evaluation: EvaluationR
       name = `${declaration.name}.${statement.name}`;
     }
     if (!name) continue;
-    const path = [{ id, name }];
+    const lexicalNames = (runtimeId: ElementId): string[] => {
+      const source = sourceOwnerForRuntimeElementId(document, runtimeId);
+      const artifact = source?.sourceDocumentId && document.moduleRuntimeContext?.documentFor(source.sourceDocumentId);
+      const namespace = artifact ? artifact.sourceLexicalNamespace : document.sourceLexicalNamespace;
+      const authored = artifact ? artifact.statements : document.statements;
+      if (!source || !namespace?.namespaceTransition) return [];
+      const sourceIndex = source.sourceStatementIndex;
+      const sourceStatement = authored[sourceIndex];
+      const enclosingIndex = sourceStatement?.kind === "element" ? sourceStatement.extractPart?.declarationIndex ?? sourceIndex : sourceIndex;
+      const lexical = staticSourceOwnerForStatement(namespace, enclosingIndex);
+      return lexical ? sourceNamedScopePath(authored, namespace, namespace.scopeIndex.scopeOfStatement.get(enclosingIndex), lexical.boundary.id, false) ?? [] : [];
+    };
+    const path = [{ id, name: [...lexicalNames(id), name].join(" › ") }];
     const visited = new Set([id]);
     for (let parent = byId.get(id)?.parentGroupId; parent; parent = byId.get(parent)?.parentGroupId) {
       if (visited.has(parent)) break;
       visited.add(parent);
       const element = byId.get(parent);
-      if (element?.name) path.unshift({ id: parent, name: element.name });
+      if (element?.name) path.unshift({ id: parent, name: [...lexicalNames(parent), element.name].join(" › ") });
     }
     const label = path.map(item => item.name).join(" › ");
     const figure: StaticSegmentDisplayFigure = { runtimeId:id, label };
@@ -176,11 +188,16 @@ export const verifyStaticSegmentMove = async (
       for (const [outputIndex,output] of orders.entries()) for (const pair of output.reversals) {
         const front = formalName(pair.behindBefore), back = formalName(pair.inFrontBefore);
         if (!front || !back) return { kind: "rejected", stage: "output" };
-        const group = original.document.elements.find(item => item.id === pair.groupId)?.name;
-        if (!group) return { kind: "rejected", stage: "output" };
+        const target = pair.target;
+        const groupId = target.geometrySetTarget?.statementId ?? target.groupId;
+        const group = target.geometrySetTarget
+          ? original.sourceLexicalNamespace?.allDeclarations.find(declaration =>
+              declaration.kind === "geometrySet" && declaration.statementId === groupId)?.name
+          : original.document.elements.find(item => item.id === groupId)?.name;
+        if (!group || !groupId) return { kind: "rejected", stage: "output" };
         formal.push({
           front, back, moved:formalMoved.has(pair.behindBefore)?"front":"back", outputName: output.outputName, kind: output.outputKind, outputIndex,
-          placement: `${group} (${pair.placementIndex + 1})`,placementIndex:pair.placementIndex,groupId:pair.groupId
+          placement: `${group} (${pair.placementIndex + 1})`,placementIndex:pair.placementIndex,groupId
         });
       }
     } catch {

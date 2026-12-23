@@ -85,7 +85,7 @@ describe("authored extract declarations", () => {
     ]],
     ["qualified group and captured prefix", [
       "line L = segment(start: (0, 0), end: (100, 0))",
-      "group G {", "  line Guide = segment(start: (10, 0), end: (60, 0))", "}",
+      "namespace G {", "  line Guide = segment(start: (10, 0), end: (60, 0))", "}",
       "move G::Guide(from: (0, 0), to: (10, 0))",
       "extract E(source: L, parts: [middle: G::Guide#start..G::Guide#end])",
       "move G::Guide(from: (0, 0), to: (0, 50))"
@@ -219,13 +219,14 @@ record Settings(width: number)
 style Mark {
   color: foreground,
 }
-group G {
+namespace G {
   line L = segment(start: (0, 0), end: (10, 0))
   extract E[Mark](source: L, parts: [part: start..end])
   move E.part(from: (0, 0), to: (0, 0))
 }
+group GSet = G::*
 layout Sheet {
-  place G(at: (0, 0))
+  place GSet(at: (0, 0))
 }
 print P(layout: Sheet, layers: [default], paper: a4, overlap: 0)
 svg S(layout: Sheet, layers: [default], margin: 0)`;
@@ -363,7 +364,9 @@ for i in range(min: 0, max: 2, step: 1) {
   it("does not publish inactive or disabled parts or alter the source", () => {
     const { fixture, result, trace } = run(`nui 1
 line L = segment(start: (0,0), end: (100,0))
-extract Off(source: L, enabled: false, parts: [whole: start..end])
+if (false) {
+  extract Off(source: L, parts: [whole: start..end])
+}
 if (false) {
   extract Inactive(source: L, parts: [whole: start..end])
 }`);

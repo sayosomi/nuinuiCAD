@@ -5,7 +5,6 @@ import { prepareSourceSemanticGraphCandidate } from "../document/sourceSemanticR
 import { reconcileStatements } from "../document/statementReconciler";
 import { applyLineSplices, type LineSplice } from "../document/textPatch";
 import { exactPhysicalSpan } from "./dslDiagnosticSpan";
-import { numericConstructionInputBindingIdFor, isRootNumericConstructionInputBinding } from "./rootNumericConstructionInputs";
 import { preservesGeometrySetSelections } from "./geometrySetSelection";
 import { compileDslDocument, sourceInterpretationFor, type CompiledDslDocument } from "./dslDocument";
 import { queryDslAuthoredStatementAtCaret } from "./dslNavigationQuery";
@@ -97,7 +96,7 @@ export type MoveElementSource = {
 };
 
 const authoredStaticGroup = (statement: CompiledDslDocument["statements"][number]) =>
-  statement.kind === "group" && !!statement.name;
+  (statement.kind === "namespace" || statement.kind === "group") && !!statement.name;
 
 const staticSubtreeIndices = (compiled: CompiledDslDocument, index: number) => {
   const close = compiled.statementMap?.statements[index]?.closeBraceLine;
@@ -208,8 +207,16 @@ export const queryMoveElementSource = (
   if (isGroup && !subtree) return null;
   const { groups, module } = owner;
   if (module) {
-    const entries = moduleRuntimeEntriesForSource(compiled, statementId, module.id);
-    if (!entries.length || entries.some(entry => entry.sourceStatementIndex !== statementIndex)) return null;
+    const sourceIndices = new Set(subtree ?? [statementIndex]);
+    const sourceIds = new Set([...sourceIndices].flatMap(index => {
+      const id = compiled.statementMap?.statementIdByStatementIndex?.get(index);
+      return id ? [id] : [];
+    }));
+    const entries = (compiled.moduleMaterialization?.executionStatements ?? []).filter(entry =>
+      sourceIds.has(entry.sourceStatementId) && entry.origin?.kind === "moduleBody" &&
+      entry.origin.sourceDocumentId === compiled.moduleRuntimeContext?.rootDocumentId &&
+      entry.origin.moduleDefinitionStatementId === module.id);
+    if (!entries.length || entries.some(entry => !sourceIndices.has(entry.sourceStatementIndex))) return null;
     const parentAuthorId = runtimeGroup(compiled, groups)?.id;
     const origins = compiled.moduleMaterialization?.originByRuntimeElementId;
     if (entries.some(entry => {
@@ -517,8 +524,13 @@ const projectMove = (
     if (moved === undefined) return null;
     const nextOwner = ordinaryOwner(candidate, moved);
     if (!nextOwner || nextOwner.module?.id !== target.module?.id || (nextOwner.groups.at(-1)?.id ?? null) !== destinationId) return null;
-    if (target.module ? !moduleRuntimeEntriesForSource(candidate, target.statementId, target.module.id).length
-      : candidate.statementMap?.elementIdByStatementIndex.get(moved) !== target.elementId) return null;
+    if (target.module) {
+      // A lexical namespace has no drawable row. The complete set of moved
+      // descendant occurrences is proved by moduleMoveRuntimeRefusal below.
+      if (compiled.statements[target.statementIndex]?.kind === "namespace") {
+        if (candidate.statements[moved]?.kind !== "namespace" || !target.subtreeStatementIndices?.length) return null;
+      } else if (!moduleRuntimeEntriesForSource(candidate, target.statementId, target.module.id).length) return null;
+    } else if (candidate.statementMap?.elementIdByStatementIndex.get(moved) !== target.elementId) return null;
   }
 
   const mapOffset = (offset: number) => {
@@ -545,54 +557,8 @@ type PathSite = {
 
 const occurrenceKey = (occurrence: DslSemanticOccurrence) => dslSemanticIdentityKey(occurrence.identity);
 
-/** Typed construction input reads deliberately target a synthetic scalar
- * binding, not a navigation occurrence for its geometry receiver. Admit
- * that receiver only when the compiler edge, visible namespace, Source input
- * sidecar and argument binding all identify the same physical operand. */
-const provedMoveOccurrences = (compiled: CompiledDslDocument): readonly DslSemanticOccurrence[] => {
-  const index = createDslSemanticOccurrenceIndex(compiled);
-  const namespace = compiled.sourceLexicalNamespace;
-  const map = compiled.statementMap;
-  if (!namespace || !map) return index.occurrences;
-  const source = compiled.spans.sourceMap.source;
-  const all = new Map(index.occurrences.map(occurrence => [
-    JSON.stringify([occurrence.kind, occurrence.from, occurrence.to, occurrenceKey(occurrence)]), occurrence
-  ]));
-  for (const edge of compiled.typedDependencyGraph?.edges ?? []) {
-    if (edge.to.kind !== "binding" || !isRootNumericConstructionInputBinding(edge.to.id) || !edge.span || edge.reason) continue;
-    const statement = compiled.statements[edge.from.statementIndex];
-    if (!statement) continue;
-    const physical = exactPhysicalSpan(compiled.spans, statement, edge.span);
-    const whole = physical?.segments[0];
-    if (!whole || physical.segments.length !== 1) continue;
-    const receiver = readDslReferencePathSegments(source, whole.from, whole.to);
-    if (receiver.kind !== "valid") continue;
-    const suffix = source.slice(receiver.end, whole.to);
-    const inputSuffix = compiled.stagedRootScalarReferenceRoles
-      ? /^#input#([A-Za-z_][A-Za-z0-9_]*)$/u
-      : /^\.input\.([A-Za-z_][A-Za-z0-9_]*)$/u;
-    const argument = inputSuffix.exec(suffix)?.[1];
-    if (!argument) continue;
-    const argumentStart = whole.to - argument.length;
-    const site = compiled.numericConstructionInputReferences?.get(argumentStart);
-    if (!site || site.argument !== argument || site.referenceRange.from !== argumentStart || site.referenceRange.to !== whole.to) continue;
-    const path = { absolute: receiver.absolute, segments: receiver.segments.map(segment => segment.name) };
-    const lexical = resolveSourceLexicalPathSegments(namespace, edge.from.statementIndex, path);
-    if (lexical.lookup.kind !== "resolved" || lexical.segments.length !== receiver.segments.length ||
-        lexical.lookup.declaration.statementIndex !== edge.to.statementIndex ||
-        numericConstructionInputBindingIdFor(lexical.lookup.declaration.statementId, argument) !== edge.to.id) continue;
-    const elements = lexical.segments.map(declaration => map.elementIdByStatementIndex.get(declaration.statementIndex));
-    if (elements.some(id => !id)) continue;
-    for (const [index, segment] of receiver.segments.entries()) {
-      const occurrence: DslSemanticOccurrence = {
-        kind: "reference", from: segment.start, to: segment.end,
-        identity: { kind: "element", elementId: elements[index]! }
-      };
-      all.set(JSON.stringify([occurrence.kind, occurrence.from, occurrence.to, occurrenceKey(occurrence)]), occurrence);
-    }
-  }
-  return [...all.values()];
-};
+const provedMoveOccurrences = (compiled: CompiledDslDocument): readonly DslSemanticOccurrence[] =>
+  createDslSemanticOccurrenceIndex(compiled).occurrences;
 
 /** Collect only path sites corroborated by both the physical semantic index
  * and the compiler lexical resolution for every token. Other index entries
@@ -759,12 +725,20 @@ const moduleMoveRuntimeRefusal = (
   const moved = new Set(target.runtimeElementIds);
   const signature = (table: typeof oldPlan) => table.executionStatements.map(entry => JSON.stringify([
     entry.runtimeElementId, entry.sourceStatementId, entry.type, entry.instancePath, entry.runtimeInstancePath,
-    entry.conditionalBranch, moved.has(entry.runtimeElementId) ? null : [entry.parentGroupId, entry.sourceBlockChild],
+    entry.conditionalBranch, (before.statements[target.statementIndex]?.kind !== "namespace" && moved.has(entry.runtimeElementId)) ? null : [entry.parentGroupId, entry.sourceBlockChild],
     table.sourceExecutionPositionByRuntimeElementId.get(entry.runtimeElementId),
     entry.origin?.sourceIdentity, entry.origin?.moduleDefinitionIdentity, entry.origin?.callerModuleDefinitionIdentity
   ]));
-  const resultingEntries = moduleRuntimeEntriesForSource(next, target.statementId, module.id);
-  const bodyLift = Boolean(target.subtreeStatementIndices) && destinationId === null;
+  const namespaceSubtree = before.statements[target.statementIndex]?.kind === "namespace";
+  const sourceIds = new Set((target.subtreeStatementIndices ?? [target.statementIndex]).flatMap(index => {
+    const id = before.statementMap?.statementIdByStatementIndex?.get(index);
+    return id ? [id] : [];
+  }));
+  const resultingEntries = namespaceSubtree ? newPlan.executionStatements.filter(entry =>
+    sourceIds.has(entry.sourceStatementId) && entry.origin?.kind === "moduleBody" &&
+    entry.origin.sourceDocumentId === newPlan.rootDocumentId && entry.origin.moduleDefinitionStatementId === module.id)
+    : moduleRuntimeEntriesForSource(next, target.statementId, module.id);
+  const bodyLift = !namespaceSubtree && Boolean(target.subtreeStatementIndices) && destinationId === null;
   if (bodyLift && (oldPlan.executionStatements.some(entry => moved.has(entry.runtimeElementId) && !entry.sourceBlockChild) ||
       resultingEntries.some(entry => entry.sourceBlockChild))) return "module-execution";
   if (resultingEntries.some(entry => {

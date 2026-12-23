@@ -2,7 +2,7 @@ import { expect, it } from "vitest";
 import { compileDslDocument, parseDslSnapshot, queryDslReferenceSpellingEdits } from "@nuinuicad/nui-language";
 
 const text = (receiver: string, gap = " ") => [
-  "nui 1", "point Base = coordinate(x: 99, y: 0)", "group G {", "  point Base = coordinate(x: 4, y: 2)",
+  "nui 1", "point Base = coordinate(x: 99, y: 0)", "namespace G {", "  point Base = coordinate(x: 4, y: 2)",
   "  point Lower = offset(from: Base, dx: 6, dy: 0)",
   `  point Geo = offset(from:${gap}${receiver}#input#from, dx: 1, dy: 0)`, "}"
 ].join("\n");

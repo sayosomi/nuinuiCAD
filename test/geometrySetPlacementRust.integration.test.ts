@@ -1,13 +1,14 @@
+import { resolveOutputPreviewReveal } from "../src/output/outputPreviewReveal";
 import { analyzeMultiDocumentModuleSemantics,buildMultiDocumentImportGraph,documentIdFromHost,moduleDeclarationContributor,savedSourceFingerprintFromHost } from "@nuinuicad/nui-language/workspace";
 import { expect,inject,it } from "vitest";
-import { compileDslDocument,createDslSemanticOccurrenceIndex,createModuleRuntimeContext,queryDslReferenceSpellingEdits,queryDslOutputPreviewRevealSourceTarget,isDslOutputPreviewRevealSourceTargetStructurallyAvailable } from "@nuinuicad/nui-language";
+import { compileDslDocument,createDslSemanticOccurrenceIndex,createModuleRuntimeContext,queryDslReferenceSpellingEdits,queryDslOutputPreviewRevealSourceTarget,isDslOutputPreviewRevealSourceTargetStructurallyAvailable,projectDslOutputPreviewRevealRuntimeTarget } from "@nuinuicad/nui-language";
 import { compileFormalOutputFor,isLastGoodDslDocument } from "@nuinuicad/nui-language/document";
 import { evaluatePreparedRust,prepareRustEvaluation } from "../src/geometry/rustEvaluationRunner";
 import { evaluateElementsReferencePayload } from "../src/geometry/evaluationEngine";
 import { RustEvaluationProcess } from "../src/node/rustEvaluationProcess";
 import type { EvaluationPayload } from "../src/geometry/evaluationPayload";
 import { parsePdf } from "./pdfArtifactInspector";
-import { evaluateOutputPlan } from "../src/output/outputCore";
+import { evaluateOutputPlan,rebuildOutputPlanFromResolvedPlacements } from "../src/output/outputCore";
 import { projectOutputPlaces } from "../src/output/outputPlaceProjection";
 import { mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { join } from "node:path";
@@ -359,7 +360,8 @@ it("does not silently omit a selected failed repetition, while empty/inactive or
     await expect(planFor(sourceFor("nestedPartial",true,"Ink"))).rejects.toThrow(/Output evaluation failed/);
     await expect(planFor(sourceFor("orderedNested",true,"Ink"))).rejects.toThrow(/Output evaluation failed/);
     await expect(planFor(sourceFor("failedCondition",true,"Ink"))).rejects.toThrow(/Output evaluation failed/);
-    await expect(planFor(sourceFor("failed",true,"Ink",true),true)).rejects.toThrow(/Output evaluation failed/);
+    expect(compileDslDocument(sourceFor("failed",true,"Ink",true)).diagnostics)
+      .toContainEqual(expect.objectContaining({code:"namespace-group-block-retired",severity:"error"}));
     for(const [control,selected,layer] of [["failed",false,"Ink"],["failed",true,"Other"],["nested",false,"Ink"],["nested",true,"Other"],["nestedPartial",false,"Ink"],["empty",true,"Ink"],["nestedEmpty",true,"Ink"],["orderedNested",false,"Ink"],["orderedEmpty",true,"Ink"],["inactive",true,"Ink"]] as const){
       const plan=await planFor(sourceFor(control,selected,layer));
       expect(plan.drawables.map(d=>d.name)).toEqual(["Good"]);
@@ -373,6 +375,107 @@ it("does not silently omit a selected failed repetition, while empty/inactive or
     for(const control of ["nested","nestedPartial","nestedEmpty","orderedNested","orderedEmpty"] as const){
       const reference=await planFor(sourceFor(control,control==="nestedEmpty"||control==="orderedEmpty","Ink"),false,false);
       expect(reference.drawables.map(d=>d.name)).toEqual(["Good"]);
+    }
+  }finally{rust.dispose();}
+});
+
+it("requires only reached controls of selected inactive occurrences, retaining executed condition failures",async()=>{
+  const binary=inject("rustStdioParityBinaryPath");
+  if(typeof binary!=="string")throw Error("missing Rust stdio");
+  const rust=new RustEvaluationProcess(binary);
+  const source=(control:string,loop:"ordered"|"nested"|"none",onElse:boolean)=>[
+    "nui 1","layer Ink","line Rail=segment(start:(0,0),end:(10,0))",
+    "line Parallel=segment(start:(0,2),end:(10,2))","point Bad=intersection(line1:Rail,line2:Parallel)",
+    "namespace N {",
+    ...(loop==="ordered"?["for j in range(min:1,max:2,step:1) carry marker:number=0 {"]:
+      loop==="nested"?["for j in range(min:1,max:2,step:1) {","for k in range(min:1,max:2,step:1) {"]:[]),
+    "if("+control+") {",...(onElse?["} else {"]:[]),"if(Bad#x>0) {",
+    "line Broken in Ink=segment(start:(0,10),end:(1,10))","}","}",
+    ...(loop==="ordered"?["next marker=marker+1","}"]:loop==="nested"?["}","}"]:[]),
+    "}","line Good in Ink=segment(start:(30,30),end:(40,30))","group Part=N::*","group Selected=[Good,Part]",
+    "layout L {","place Selected(at:(0,0))","}","svg S(layout:L,layers:[Ink])"
+  ].join("\n");
+  try{
+    for(const native of [true,false]){
+      for(const loop of ["ordered","nested","none"] as const){
+        for(const onElse of [false,true]){
+          for(const active of [false,true]){
+            const text=source(String(onElse!==active),loop,onElse);
+            const compiled=compileDslDocument(text,{namespaceTransition:true});
+            expect(compiled.diagnostics).toEqual([]);
+            if(!isLastGoodDslDocument(compiled))throw Error("invalid conditional fixture");
+            const promise=evaluateOutputPlan({compiledDocument:compiled,output:compiled.document.svgOutputs[0]!,evaluate:async(elements,options)=>{
+              const prepared=prepareRustEvaluation(elements,options);
+              expect(prepared.rustEligible).toBe(true);
+              const result=await evaluatePreparedRust(prepared,input=>native?rust.request(input) as Promise<EvaluationPayload>:
+                Promise.resolve(evaluateElementsReferencePayload(elements,options)));
+              expect(result.errors.some(error=>error.elementName==="Bad")).toBe(true);
+              const outcomes=[...result.conditionEvaluationTraces!.values()].map(trace=>trace.finalEvaluation.status);
+              expect(outcomes.includes("error")).toBe(active);
+              return result;
+            }});
+            if(active) await expect(promise).rejects.toThrow(/Output evaluation failed/);
+            else expect((await promise).drawables.map(d=>d.name)).toEqual(["Good"]);
+          }
+        }
+      }
+      // Two concrete iterations, one reached failure and one pruned branch.
+      // No suppression can be based on the template's first trace alone.
+      for(const condition of ["j==1","j==2"]){
+        const compiled=compileDslDocument(source(condition,"ordered",false),{namespaceTransition:true});
+        expect(compiled.diagnostics).toEqual([]);
+        if(!isLastGoodDslDocument(compiled))throw Error("invalid mixed occurrence fixture");
+        await expect(evaluateOutputPlan({compiledDocument:compiled,output:compiled.document.svgOutputs[0]!,evaluate:async(elements,options)=>{
+          const prepared=prepareRustEvaluation(elements,options);
+          expect(prepared.rustEligible).toBe(true);
+          return evaluatePreparedRust(prepared,input=>native?rust.request(input) as Promise<EvaluationPayload>:
+            Promise.resolve(evaluateElementsReferencePayload(elements,options)));
+        }})).rejects.toThrow(/Output evaluation failed/);
+      }
+      // No authoritative reached-node receipt: retain the conservative roots.
+      const compiled=compileDslDocument(source("false","ordered",false),{namespaceTransition:true});
+      expect(compiled.diagnostics).toEqual([]);
+      if(!isLastGoodDslDocument(compiled))throw Error("invalid missing trace fixture");
+      await expect(evaluateOutputPlan({compiledDocument:compiled,output:compiled.document.svgOutputs[0]!,evaluate:async(elements,options)=>{
+        const prepared=prepareRustEvaluation(elements,options);
+        const result=await evaluatePreparedRust(prepared,input=>native?rust.request(input) as Promise<EvaluationPayload>:
+          Promise.resolve(evaluateElementsReferencePayload(elements,options)));
+        return {...result,conditionEvaluationTraces:new Map()};
+      }})).rejects.toThrow(/Output evaluation failed/);
+    }
+  }finally{rust.dispose();}
+});
+
+it("reveals exactly the generated members of a Group through actual Rust Output Plan provenance",async()=>{
+  const source=[
+    "nui 1","namespace G {","for i in range(min:0,max:1,step:1) {","line A=segment(start:(0,i),end:(10,i))","}","}",
+    "namespace Other {","for i in range(min:0,max:1,step:1) {","line A=segment(start:(20,i),end:(30,i))","}","}",
+    "group Parts=G::*","group OtherParts=Other::*","group All=[Parts,OtherParts]","layout L {","place All(at:(0,0))","place Parts(at:(0,10))","}",
+    "svg S(layout:L,layers:[default],margin:0)"
+  ].join("\n");
+  const compiled=compileDslDocument(source,{namespaceTransition:true});
+  expect(compiled.diagnostics).toEqual([]);
+  if(!isLastGoodDslDocument(compiled))throw Error("invalid Group placement");
+  const sourceTarget=queryDslOutputPreviewRevealSourceTarget({source:{normalizedSource:source,sourceRevision:compiled.spans.sourceMap.sourceRevision},compiled,position:source.indexOf("group Parts")+7});
+  if(sourceTarget.status!=="resolved"||sourceTarget.target.kind!=="geometrySet")throw Error("no Group source target");
+  const projected=projectDslOutputPreviewRevealRuntimeTarget({target:sourceTarget.target,compiled,elements:compiled.document.elements});
+  if(projected.status!=="resolved")throw Error("no Group projection");
+  const binary=inject("rustStdioParityBinaryPath");if(typeof binary!=="string")throw Error("missing Rust stdio");
+  const rust=new RustEvaluationProcess(binary);
+  try{
+    const plan=await evaluateOutputPlan({compiledDocument:compiled,output:compiled.document.svgOutputs[0]!,evaluate:async(elements,options)=>{
+      const prepared=prepareRustEvaluation(elements,options);
+      expect(prepared.rustEligible).toBe(true);
+      return evaluatePreparedRust(prepared,input=>rust.request(input) as Promise<EvaluationPayload>);
+    }});
+    expect(plan.placements.map(p=>p.drawables.length)).toEqual([4,2]);
+    const expected=[...plan.placements[0]!.drawables.slice(0,2),...plan.placements[1]!.drawables];
+    const received=JSON.parse(JSON.stringify(plan)) as typeof plan;
+    for(const current of [plan,received,rebuildOutputPlanFromResolvedPlacements(received,received.placements)]){
+      const reveal=resolveOutputPreviewReveal({target:projected.target,elements:compiled.document.elements,plans:[current],selectedOutputKey:null});
+      expect(reveal).toMatchObject({status:"resolved",highlightedDrawables:expected});
+      expect(current.rustPayload).toEqual(plan.rustPayload);
+      expect(current.rustPayload).not.toHaveProperty("generatedTemplateEntries");
     }
   }finally{rust.dispose();}
 });

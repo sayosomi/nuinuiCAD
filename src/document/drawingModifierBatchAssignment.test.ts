@@ -54,18 +54,18 @@ const modifierNamesFor = (source: string, name: string) => {
 };
 
 describe("drawing style batch assignment", () => {
-  it("adds local Style to named instances without replacing their gates, Layer, callee or comment", () => {
+  it("adds local Style to named instances without replacing their Layer, callee or comment", () => {
     const source = sourceLines(
       "nui 1", "layer Finished", "module M() {", "  point Tip = coordinate(x: 0, y: 0)", "}",
-      "group Front {", "  style Local {", "    width: 2px,", "  }",
-      "  instance One(enabled: true, visible: false) in Finished = M() // keep",
+      "namespace Front {", "  style Local {", "    width: 2px,", "  }",
+      "  instance One in Finished = M() // keep",
       "  instance Two in Finished = M()", "}"
     );
     const current = setup(source);
     const targets = [current.target("One"), current.target("Two")];
     const added = planAndApply({ source: current.source, parsed: current.parsed, targets,
       operation: { kind: "add", modifierName: "Local" } });
-    expect(added.source).toBe(source.replace("instance One(", "instance One[Local](").replace("instance Two in", "instance Two[Local] in"));
+    expect(added.source).toBe(source.replace("instance One in", "instance One[Local] in").replace("instance Two in", "instance Two[Local] in"));
     const next = setup(added.source, 18);
     const updatedTargets = [next.target("One"), next.target("Two")];
     expect(next.parsed.diagnostics).toEqual([]);
@@ -78,7 +78,7 @@ describe("drawing style batch assignment", () => {
   it("rejects a whole batch before altering any target when equal names resolve to different Styles", () => {
     const source = sourceLines(
       "nui 1", "style Ink {", "  width: 1px,", "}", "point Root = coordinate(x: 1, y: 0)",
-      "group Front {", "  style Ink {", "    width: 2px,", "  }", "  point Inside = coordinate(x: 2, y: 0)", "}"
+      "namespace Front {", "  style Ink {", "    width: 2px,", "  }", "  point Inside = coordinate(x: 2, y: 0)", "}"
     );
     const current = setup(source);
     const commit = vi.fn();
@@ -91,13 +91,13 @@ describe("drawing style batch assignment", () => {
   it("adds and removes Style on exact anonymous and named headers atomically (#1715)", () => {
     const original = sourceLines(
       "nui 1", "style Guide {", "  width: 2px,", "}", "layer Finished",
-      "group {",
+      "namespace Scope {",
       "  line in Finished = segment(start: (0, 0), end: (10, 0)) // keep",
       "  line = segment(start: (0, 1), end: (10, 1))", "}",
       "point Named = coordinate(x: 2, y: 3)"
     );
     const targetsFor = (current: ReturnType<typeof setup>) => current.parsed.statements.flatMap((statement, sourceStatementIndex) =>
-      [6, 7, 10].includes(statement.line) ? [{ sourceStatementIndex, sourceRevision: current.source.sourceRevision }] : []
+      [7, 8, 10].includes(statement.line) ? [{ sourceStatementIndex, sourceRevision: current.source.sourceRevision }] : []
     );
     const current = setup(original);
     const targets = targetsFor(current);
@@ -107,7 +107,7 @@ describe("drawing style batch assignment", () => {
       operation: { kind: "add", modifierName: "Guide" }
     });
     expect(added.result.plan.changedTargetCount).toBe(3);
-    expect(added.source).toBe(original.replace("group {", "group [Guide] {")
+    expect(added.source).toBe(original.replace("line = segment", "line [Guide] = segment")
       .replace("line in Finished", "line [Guide] in Finished")
       .replace("point Named =", "point Named [Guide] ="));
     const updated = setup(added.source, 18);
@@ -115,41 +115,29 @@ describe("drawing style batch assignment", () => {
     expect(planAndApply({
       source: updated.source, parsed: updated.parsed, targets: targetsFor(updated),
       operation: { kind: "remove", modifierName: "Guide" }
-    }).source).toBe(original.replace("group {", "group [] {")
+    }).source).toBe(original.replace("line = segment", "line [] = segment")
       .replace("line in Finished", "line [] in Finished")
       .replace("point Named =", "point Named [] ="));
   });
 
   it.each([
-    ["group", "group [Guide]"],
-    ["group Named", "group Named [Guide]"],
-    ["group [/* keep selector comment */]", "group [/* keep selector comment */Guide]"]
-  ])("keeps indexed group arguments intact when adding a Style to %s (#1715)", (before, after) => {
-    const gate = "(visible: @numbers[0] > 0) { // keep gate comment";
-    const source = sourceLines(
-      "nui 1", "style Guide {", "  width: 2px,", "}",
-      "const numbers: number[] = [1]",
-      `${before} ${gate}`, "  point = coordinate(x: 0, y: 0)", "}"
-    );
+    ["point", "point [Guide]"], ["point Named", "point Named [Guide]"],
+    ["point [/* keep selector comment */]", "point [/* keep selector comment */Guide]"]
+  ])("keeps indexed numeric arguments intact when adding a Style to %s (#1715)", (before, after) => {
+    const tail = "= coordinate(x: numbers[0], y: 0) // keep argument comment";
+    const source = sourceLines("nui 1", "style Guide {", "  width: 2px,", "}",
+      "const numbers: number[] = [1]", `${before} ${tail}`);
     const current = setup(source);
     expect(current.parsed.diagnostics).toEqual([]);
-    const sourceStatementIndex = current.parsed.statements.findIndex((statement) => statement.kind === "group");
-    expect(sourceStatementIndex).toBeGreaterThanOrEqual(0);
-    const added = planAndApply({
-      source: current.source,
-      parsed: current.parsed,
-      targets: [{ sourceStatementIndex, sourceRevision: current.source.sourceRevision }],
-      operation: { kind: "add", modifierName: "Guide" }
-    });
+    const sourceStatementIndex = current.parsed.statements.findIndex(statement=>statement.kind==="element");
+    const added = planAndApply({source:current.source,parsed:current.parsed,
+      targets:[{sourceStatementIndex,sourceRevision:current.source.sourceRevision}],
+      operation:{kind:"add",modifierName:"Guide"}});
     expect(added.result.plan.changedTargetCount).toBe(1);
-    expect(added.source).toBe(source.replace(`${before} ${gate}`, `${after} ${gate}`));
-    const reparsed = setup(added.source, 18).parsed;
+    expect(added.source).toBe(source.replace(`${before} ${tail}`,`${after} ${tail}`));
+    const reparsed = setup(added.source,18).parsed;
     expect(reparsed.diagnostics).toEqual([]);
-    expect(reparsed.statements[sourceStatementIndex]).toMatchObject({
-      kind: "group",
-      name: before === "group Named" ? "Named" : "",
-      modifierNames: ["Guide"]
-    });
+    expect(reparsed.statements[sourceStatementIndex]).toMatchObject({kind:"element",name:before==="point Named"?"Named":"",modifierNames:["Guide"]});
   });
 
   it("adds one bare Style reference using the existing name formatter", () => {
@@ -173,31 +161,32 @@ describe("drawing style batch assignment", () => {
     expect(applied.result.plan.changedTargetCount).toBe(1);
   });
 
-  it("batch-adds geometry and group targets, preserves order, dedupes targets, and is idempotent", () => {
+  it("batch-adds geometry in nested namespaces, preserves order, dedupes targets, and is idempotent", () => {
     const source = sourceLines(
       "nui 1",
       "style Base {",
       "  ",
       "}",
       "style Guide {",
-      "  visible: false,",
+      "  lineType: dashed,",
       "}",
       "point A [Base] = coordinate(x: 0, y: 0)",
       "line L [Base, Guide] = segment(start: A, end: A)",
-      "group G {",
+      "namespace G {",
+      "  point Inside = coordinate(x:1,y:1)",
       "}"
     );
     const current = setup(source);
     const applied = planAndApply({
       source: current.source,
       parsed: current.parsed,
-      targets: [current.target("A"), current.target("L"), current.target("G"), current.target("A")],
+      targets: [current.target("A"), current.target("L"), current.target("Inside"), current.target("A")],
       operation: { kind: "add", modifierName: "Guide" }
     });
 
     expect(modifierNamesFor(applied.source, "A")).toEqual(["Base", "Guide"]);
     expect(modifierNamesFor(applied.source, "L")).toEqual(["Base", "Guide"]);
-    expect(modifierNamesFor(applied.source, "G")).toEqual(["Guide"]);
+    expect(modifierNamesFor(applied.source, "Inside")).toEqual(["Guide"]);
     expect(applied.result.plan.targetCount).toBe(3);
     expect(applied.result.plan.changedTargetCount).toBe(2);
   });
@@ -234,8 +223,7 @@ describe("drawing style batch assignment", () => {
       "  ",
       "}",
       "point A = coordinate(x: 0, y: 0)",
-      "group G [Missing, Keep] {",
-      "}"
+      "point G [Missing, Keep] = coordinate(x:1,y:1)"
     );
     const current = setup(source);
     const applied = planAndApply({
@@ -321,8 +309,7 @@ describe("drawing style batch assignment", () => {
       "  ",
       "}",
       "point A [Guide] = coordinate(x: 0, y: 0)",
-      "group G [Guide] {",
-      "}"
+      "point G [Guide] = coordinate(x:1,y:1)"
     );
     const current = setup(source);
     const commit = vi.fn();
@@ -356,7 +343,7 @@ describe("drawing style batch assignment", () => {
       "  ",
       "}",
       "style Guide {",
-      "  visible: false,",
+      "  lineType: dashed,",
       "}",
       "point A = coordinate(x: 0, y: 0)"
     );
@@ -372,7 +359,7 @@ describe("drawing style batch assignment", () => {
   it("does not treat a nested style definition as a document-level add target", () => {
     const source = sourceLines(
       "nui 1",
-      "group Outer {",
+      "namespace Outer {",
       "  style Nested {",
       "    ",
       "  }",
@@ -464,7 +451,7 @@ describe("drawing style batch assignment", () => {
     const source = sourceLines(
       "nui 1",
       "point A = coordinate(x: 0, y: 0)",
-      "group G {",
+      "namespace G {",
       "}",
       "const width: number = 10"
     );
@@ -474,7 +461,7 @@ describe("drawing style batch assignment", () => {
     const typed = current.parsed.statements.find((statement) => statement.kind === "typedDeclaration")!;
 
     expect(analyzeDrawingModifierAssignmentTarget(point)).toEqual({ eligible: true });
-    expect(analyzeDrawingModifierAssignmentTarget(group)).toEqual({ eligible: true });
+    expect(analyzeDrawingModifierAssignmentTarget(group)).toEqual({ eligible:false, reason:"unsupported-statement-kind" });
     expect(analyzeDrawingModifierAssignmentTarget(typed)).toEqual({
       eligible: false,
       reason: "unsupported-statement-kind"

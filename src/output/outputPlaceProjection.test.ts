@@ -24,13 +24,13 @@ describe("SAY-108 output place projection", () => {
     const doc = compileSource([
       "nui 1",
       "const dx: number = 30",
-      "group G {",
+      "namespace G {",
       "  point A = coordinate(x: 5, y: 5)",
       "  point B = coordinate(x: 15, y: 5)",
       "  line AB = segment(start: A, end: B)",
       "}",
-      "layout L {",
-      "  place G(origin: G::A, at: (10, 20), scale: 2, angle: 30, mirror: true)",
+      "group GPrint = G::*", "layout L {",
+      "  place GPrint(origin: G::A, at: (10, 20), scale: 2, angle: 30, mirror: true)",
       "}",
       "svg S(layout: L, layers: [default])"
     ]);
@@ -41,14 +41,14 @@ describe("SAY-108 output place projection", () => {
     expect(projection).toBeDefined();
     expect(projection).toMatchObject({
       layoutName: "L",
-      groupName: "G",
+      groupName: "GPrint",
       transformedOrigin: { x: 10, y: 20 },
       dragability: { draggable: true, literals: { x: 10, y: 20 } }
     });
     expect(projection!.drawables.some((drawable) => drawable.name === "AB")).toBe(true);
     expect(rangeText(source, projection!.statementRange)).toContain("place G");
-    expect(spanText(source, projection!.authored.group.sourceSpan)).toBe("G");
-    expect(rangeText(source, projection!.authored.group.targetRange)).toBe("G");
+    expect(spanText(source, projection!.authored.group.sourceSpan)).toBe("GPrint");
+    expect(rangeText(source, projection!.authored.group.targetRange)).toBe("GPrint");
     expect(projection!.authored.at.text).toBe("(10, 20)");
     expect(spanText(source, projection!.authored.at.x?.sourceSpan ?? null)).toBe("10");
     expect(spanText(source, projection!.authored.at.y?.sourceSpan ?? null)).toBe("20");
@@ -64,11 +64,11 @@ describe("SAY-108 output place projection", () => {
       "nui 1",
       "const x: number = 10",
       "const y: number = 20",
-      "group G {",
+      "namespace G {",
       "  line AB = segment(start: (0, 0), end: (10, 0))",
       "}",
-      "layout L {",
-      "  place G(at: (x + 5, y))",
+      "group GPrint = G::*", "layout L {",
+      "  place GPrint(at: (x + 5, y))",
       "}",
       "svg S(layout: L, layers: [default])"
     ]);
@@ -119,11 +119,11 @@ describe("SAY-108 output place projection", () => {
   it("does not invent omitted place properties", async () => {
     const doc = compileSource([
       "nui 1",
-      "group G {",
+      "namespace G {",
       "  line AB = segment(start: (0, 0), end: (10, 0))",
       "}",
-      "layout L {",
-      "  place G(at: (0, 0))",
+      "group GPrint = G::*", "layout L {",
+      "  place GPrint(at: (0, 0))",
       "}",
       "svg S(layout: L, layers: [default])"
     ]);
@@ -139,12 +139,12 @@ describe("SAY-108 output place projection", () => {
   it("keeps one source projection and one source handle for both output sides", async () => {
     const doc = compileSource([
       "nui 1",
-      "group G {",
+      "namespace G {",
       "  line Symmetric = segment(start: (-10, 0), end: (10, 0))",
       "  text Label = label(text: \"label\", anchor: (0, 5))",
       "}",
-      "layout L {",
-      "  place G(at: (20, 30), mirror: both)",
+      "group GPrint = G::*", "layout L {",
+      "  place GPrint(at: (20, 30), mirror: both)",
       "}",
       "svg S(layout: L, layers: [default])"
     ]);

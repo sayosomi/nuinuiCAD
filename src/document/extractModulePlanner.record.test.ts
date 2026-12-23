@@ -286,21 +286,21 @@ describe("planExtractModule record-valued interfaces", () => {
     const source = [
       "nui 1",
       "record Config(amount: number)",
-      "group Outer {",
+      "namespace Outer {",
       "  const config: Config = Config(amount: 1)",
       "  const inside: number = config.amount + 1",
       "}"
     ].join("\n");
     const compiled = compileCurrent(source);
     const groupIndex = compiled.statements.findIndex((statement) =>
-      statement.kind === "group" && statement.name === "Outer"
+      statement.kind === "namespace" && statement.name === "Outer"
     );
     expect(groupIndex).toBeGreaterThanOrEqual(0);
     const result = planAtIndex(source, groupIndex);
     const transformed = expectCleanTransformedSource(source, result);
     expect(transformed).toContain([
       "module Extracted() {",
-      "  group Outer {",
+      "  namespace Outer {",
       "    const config: Config = Config(amount: 1)",
       "    const inside: number = config.amount + 1",
       "  }",

@@ -763,6 +763,7 @@ const compileTransformationOperation = ({
   diagnostics,
   stageDeclarations,
   sourceNamespace,
+  sourceElementIds,
   resolveArgumentAnchor,
   stagedAuthoredEndpoint
 }: {
@@ -774,6 +775,7 @@ const compileTransformationOperation = ({
   diagnostics: DslDiagnostic[];
   stageDeclarations: ReadonlySet<string>;
   sourceNamespace?: SourceLexicalNamespaceIndex;
+  sourceElementIds?: ReadonlyMap<number, ElementId>;
   stagedAuthoredEndpoint?: true;
   resolveArgumentAnchor?: (token: string, statementIndex: number) => PointAnchor | undefined;
 }): TransformationOperation | null => {
@@ -800,7 +802,7 @@ const compileTransformationOperation = ({
       majorVersion: undefined,
       stagedRootScalarReferenceRoles: stagedAuthoredEndpoint,
       normalizeNumeric: (source) => normalizedTransformationNumeric(source, elements, index.nameContext, stageDeclarations, statementIndex, stagedAuthoredEndpoint),
-      resolveAnchor: stageAwareAnchorResolver({ stageDeclarations, statementIndex, sourceNamespace, resolveArgumentAnchor, stagedAuthoredEndpoint })
+      resolveAnchor: stageAwareAnchorResolver({ stageDeclarations, statementIndex, sourceNamespace, sourceElementIds, resolveArgumentAnchor, stagedAuthoredEndpoint })
     }
   );
   diagnostics.push(...result.diagnostics.map((item) => ({ ...item, statementIndex })));
@@ -893,12 +895,13 @@ const prefixSelectionFromDeclarations = (
 });
 
 const stageAwareAnchorResolver = ({
-  stageDeclarations, statementIndex, sourceNamespace, resolveArgumentAnchor, stagedAuthoredEndpoint
+  stageDeclarations, statementIndex, sourceNamespace, sourceElementIds, resolveArgumentAnchor, stagedAuthoredEndpoint
 }: {
   stageDeclarations: ReadonlySet<string>;
   statementIndex: number;
   stagedAuthoredEndpoint?: true;
   sourceNamespace?: SourceLexicalNamespaceIndex;
+  sourceElementIds?: ReadonlyMap<number, ElementId>;
   resolveArgumentAnchor?: (token: string, statementIndex: number) => PointAnchor | undefined;
 }) => (
   token: string,
@@ -926,7 +929,14 @@ const stageAwareAnchorResolver = ({
       }
     }
   }
-  const anchor = resolveAnchorFromDsl(token, index, line, diagnostics, numeric, currentElement, sourceSpan, authoredOperand);
+  // The authored operand belongs to the recipe site, not its target's scope.
+  const lexicalIndex: NameIndex = sourceNamespace && sourceElementIds
+    ? { ...index, sourceLexicalResolution: {
+      ...index.sourceLexicalResolution, sourceNamespace, elementIdByStatementIndex: sourceElementIds,
+      statementIndexByElementId: index.sourceLexicalResolution?.statementIndexByElementId ?? new Map(),
+      useStatementIndex: statementIndex
+    } } : index;
+  const anchor = resolveAnchorFromDsl(token, lexicalIndex, line, diagnostics, numeric, currentElement, sourceSpan, authoredOperand);
   if (parsed.kind !== "valid" || (anchor.mode !== "derived" && anchor.mode !== "reference")) return anchor;
   const ownerId = anchor.mode === "derived" ? anchor.elementId : anchor.pointId;
   if (![...stageDeclarations].some(key => key.startsWith(`${ownerId}\u0000`))) return anchor;
@@ -1043,14 +1053,29 @@ const compileTransformationRecipes = ({
       // path above is what later target selectors resolve against.
       stageDeclarations.add(siblingKey);
     }
-    const operation = compileTransformationOperation({ statement, statementIndex, targets, elements, index, diagnostics, stageDeclarations, sourceNamespace, resolveArgumentAnchor, stagedAuthoredEndpoint });
+    const operation = compileTransformationOperation({ statement, statementIndex, targets, elements, index, diagnostics, stageDeclarations, sourceNamespace, sourceElementIds, resolveArgumentAnchor, stagedAuthoredEndpoint });
     if (!operation) continue;
     const enabledToken = attr(statement.attrs, "enabled");
     const enabled = enabledToken === undefined ? true : booleanValue(unquoteDslString(enabledToken));
     if (enabled === null) {
       diagnostics.push(transformationDiagnostic(statement, "enabled は true / false で指定してください。", "invalid-transformation-enabled", statement.payloadSpans.enabled, statementIndex));
     }
+    // Authored conditions govern recipe execution in every definition root.
+    // The same source-to-runtime identity map used for operands identifies
+    // controllers, including those nested under pure namespaces.
+    const guards: NonNullable<TransformationRecipe["runtimeConditionalGuards"]>[number][] = [];
+    let enclosing = statement.enclosing;
+    while (enclosing) {
+      const controller = statements[enclosing.statementIndex];
+      if (!controller || controller.kind === "moduleDefinition" || controller.kind === "example") break;
+      const controllerId = sourceElementIds?.get(enclosing.statementIndex);
+      if (controllerId && statementTypeOf(controller) === "conditionalGroup") {
+        guards.unshift({ controllerId, branch: enclosing.branch });
+      }
+      enclosing = controller.enclosing;
+    }
     recipes.push({
+      ...(guards.length ? { runtimeConditionalGuards: guards } : {}),
       id: stableStatementIdByIndex?.get(statementIndex) ?? `transformation:${statementIndex}`,
       sourceStatementIndex: statementIndex,
       ...(stableStatementIdByIndex?.get(statementIndex) ? { sourceStatementId: stableStatementIdByIndex.get(statementIndex) } : {}),
@@ -1567,17 +1592,6 @@ const compileModuleTransformationRecipes = ({
     for (const recipe of lowered) {
       const sourceRecipe = sourceRecipesByDefinition.get(definitionKey(definition))?.get(transformationRecipeIdentity(recipe));
       const position = definitionBodyIndexes.indexOf(recipe.sourceStatementIndex);
-      const guards: NonNullable<TransformationRecipe["runtimeConditionalGuards"]>[number][] = [];
-      let enclosing = statements[recipe.sourceStatementIndex]?.enclosing;
-      while (enclosing && enclosing.statementIndex !== definition.statementIndex) {
-        const controller = statements[enclosing.statementIndex];
-        if (!controller) break;
-        const controllerId = runtimeSourceElementIds.get(enclosing.statementIndex);
-        if (controllerId && statementTypeOf(controller) === "conditionalGroup") {
-          guards.unshift({ controllerId, branch: enclosing.branch });
-        }
-        enclosing = controller.enclosing;
-      }
       runtimeRecipes.push({
         ...recipe,
         id: encodeIdentityTuple(["module-transformation", ...(instanceEntry.runtimeInstancePath ?? instanceEntry.instancePath), recipe.id]),
@@ -1590,7 +1604,6 @@ const compileModuleTransformationRecipes = ({
               instanceEntry.runtimeInstancePath ?? instanceEntry.instancePath
             ) }
           : {}),
-        ...(guards.length ? { runtimeConditionalGuards: guards } : {}),
         runtimeSourceOrder: instanceEntry.executionUnitStatementIndex + (Math.max(0, position) + 1) / bodySpan
       });
     }

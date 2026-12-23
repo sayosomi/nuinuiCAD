@@ -24,7 +24,7 @@ The dedicated calculation examples are distance (034), angle (035), lineDistance
 
 The additional unnumbered [output-mirror-both.nui](output-mirror-both.nui) example demonstrates `place.mirror: both`, ordinary-side-only text, and `mirrorCopy` output. It is not counted among Samples 001–044.
 
-The files also exercise `nui 1`, ordinary comments, multiline named arguments, typed number/boolean constants, arithmetic, `@` references, endpoint selectors, text interpolation and `visible: false`. This is not dedicated coverage of all syntax, types, expression rules or statements.
+The files also exercise `nui 1`, ordinary comments, multiline named arguments, typed number/boolean constants, arithmetic, `@` references, endpoint selectors, text interpolation, namespaces, Geometry Sets and non-drawing geometry values. This is not dedicated coverage of all syntax, types, expression rules or statements.
 
 ## Existing later drafts — not implemented here
 

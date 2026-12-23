@@ -20,7 +20,7 @@ describe("container creation from the Source Editor", () => {
     useCadUiStore.setState(initialCadUiState());
   });
 
-  it.each(["group", "conditionalGroup", "forGroup"] as const)(
+  it.each(["conditionalGroup", "forGroup"] as const)(
     "inserts a %s block at a trailing blank cursor instead of the evaluation divider",
     (type) => {
       useCadDocumentStore.getState().commitText(source, "test");
@@ -38,7 +38,7 @@ describe("container creation from the Source Editor", () => {
       const next = useCadDocumentStore.getState();
       const inserted = next.elements.at(-1)!;
       expect(inserted.type).toBe(type);
-      const insertedHeader = type === "group" ? "group" : type === "conditionalGroup" ? "if" : "for";
+      const insertedHeader = type === "conditionalGroup" ? "if" : "for";
       expect(next.sourceText.indexOf("const BANGS_WIDTH")).toBeLessThan(next.sourceText.indexOf(insertedHeader));
       expect(useCadUiStore.getState().selectedElementId).toBeNull();
     }
@@ -53,7 +53,7 @@ describe("container creation from the Source Editor", () => {
     const document = useCadDocumentStore.getState();
     const pointA = document.elements.find((element) => element.name === "A")!;
 
-    addContainer("group", {
+    addContainer("forGroup", {
       currentSourceCursor: () => ({
         sourceRevision: document.sourceRevision,
         line: 2,
@@ -63,8 +63,8 @@ describe("container creation from the Source Editor", () => {
     });
 
     const next = useCadDocumentStore.getState().sourceText;
-    expect(next.indexOf("point A =")).toBeLessThan(next.indexOf("group "));
-    expect(next.indexOf("group ")).toBeLessThan(next.indexOf("point B ="));
+    expect(next.indexOf("point A =")).toBeLessThan(next.indexOf("for "));
+    expect(next.indexOf("for ")).toBeLessThan(next.indexOf("point B ="));
   });
 
   it("uses the enclosing conditional else branch for a comment-line cursor", () => {
@@ -80,7 +80,7 @@ describe("container creation from the Source Editor", () => {
     const document = useCadDocumentStore.getState();
     const conditional = document.elements.find((element) => element.type === "conditionalGroup")!;
 
-    addContainer("group", {
+    addContainer("forGroup", {
       currentSourceCursor: () => ({
         sourceRevision: document.sourceRevision,
         line: 5,
@@ -90,10 +90,10 @@ describe("container creation from the Source Editor", () => {
     });
 
     const next = useCadDocumentStore.getState();
-    const inserted = next.elements.find((element) => element.type === "group")!;
+    const inserted = next.elements.find((element) => element.type === "forGroup")!;
     expect(inserted.parentGroupId).toBe(conditional.id);
     expect(inserted.conditionalBranch).toBe("else");
-    expect(next.sourceText.indexOf("  group ")).toBeLessThan(next.sourceText.indexOf("  // insert here"));
+    expect(next.sourceText.indexOf("  for ")).toBeLessThan(next.sourceText.indexOf("  // insert here"));
   });
 
   it("rejects an unsafe Source cursor without using the evaluation-limit fallback", () => {
@@ -111,7 +111,7 @@ describe("container creation from the Source Editor", () => {
       future: before.future
     };
 
-    expect(addContainer("group", {
+    expect(addContainer("forGroup", {
       currentSourceCursor: () => ({
         sourceRevision: before.sourceRevision - 1,
         line: 2,

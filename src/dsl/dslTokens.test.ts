@@ -59,7 +59,7 @@ describe("splitDslTerms", () => {
   });
 
   it("splits braces adjacent to other terms", () => {
-    expect(splitDslTerms("group A{").map((term) => term.text)).toEqual(["group", "A", "{"]);
+    expect(splitDslTerms("namespace A{").map((term) => term.text)).toEqual(["namespace", "A", "{"]);
   });
 
   it("keeps braces inside quotes as part of the term", () => {
