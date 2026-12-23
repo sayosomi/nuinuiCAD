@@ -368,7 +368,7 @@ describe("#2486 resolves an explicit generated index through its current loop fr
       "const I: number = 1",
       "const RootZero: number = 0",
       "for iteration in range(min: 0, max: 1, step: 1) {",
-      "  group G {",
+      "  namespace G {",
       "    line Mark = segment(start: (0, iteration), end: (10 + 10 * iteration, iteration))",
       `    const I: number = ${localValue}`,
       "    point FrameValue = coordinate(x: I, y: 1)",
@@ -450,7 +450,7 @@ it("#2486 does not make a later occurrence available to an earlier loop-frame re
   const fixture = fixtureFromSource([
     "nui 1",
     "for iteration in range(min: 0, max: 1, step: 1) {",
-    "  group G {",
+    "  namespace G {",
     "    line Mark = segment(start: (0, iteration), end: (10 + 10 * iteration, iteration))",
     "    const second: number = 1",
     "    if (iteration == 0) {",
