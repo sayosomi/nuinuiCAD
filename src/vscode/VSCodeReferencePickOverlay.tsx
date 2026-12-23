@@ -1168,6 +1168,16 @@ export const VSCodeReferencePickOverlay = ({
   const candidateOwnerDetailFor = (hit: ReferencePickCandidateMenuHit) => {
     const owners = candidateOwnersByOptionKey.get(referencePickCandidateOptionKey(hit.option));
     if (!owners || owners.size <= 1) return "";
+    const path=hit.option.presentationPath;
+    if(path){
+      const source=[...path.scopes.map(scope=>scope.label),path.name].join("::");
+      const ordinal=[...owners].indexOf(hit.candidateElementId)+1;
+      const caption=path.occurrenceLabel??(source!==referencePickAuthoredText(hit.option.reference,undefined,session.stagedAuthoredMembers)
+        ? source:undefined);
+      // An ordinal is local to this exact menu; it is never a runtime or
+      // authored reference selector. Equal readable captions stay distinguishable.
+      return caption?`${caption} · #${ordinal}`:`#${ordinal}`;
+    }
     const referenceName = referencePickAuthoredText(hit.option.reference, undefined, session.stagedAuthoredMembers);
     const ownerNames = [...owners].map(ownerId => candidateOwnerNamesById.get(ownerId) ?? "");
     const hasDistinctReadableOwnerNames = ownerNames.every(name => name && name !== referenceName) &&

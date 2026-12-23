@@ -257,6 +257,18 @@ equal names or coordinates. The temporary public Group-only depth guards in
 legacy operation lanes remain separately inventoried for the coordinated
 cutover; they are not constraints on the new canonical namespace.
 
+The internal interpretation also reaches the registered Canvas and Output
+Preview Source replacement path. The Host fixes the interpretation for the
+open-document registry; canonical edits, history fallback, and graph-backed
+Source editing retain it rather than guessing from a displayed shape.
+Outline and candidate trees use lexical declaration/scope identities, while
+Canvas overlap captions use the actual declared receiver and materialized
+instance path. Those captions are display-only: they neither admit private
+Module members nor create runtime parents or duplicate set members. Generated
+rows retain the evaluator-owned template and ordinal. Mixed polar drag uses
+the shared static Source owner and exact lexical scope, retaining its existing
+runtime, literal-field and fixed-value proofs independently of nesting depth.
+
 The internal activity-gate transition rejects retired authored `enabled`
 and `visible` options before materialization. Diagnostics are owned by the
 authored AST attribute; inheritance and generated parts do not emit duplicates.

@@ -1,3 +1,4 @@
+import { canvasIdentityOwnerPathsFor } from "../model/referencePickPresentationPath";
 import { LockedBezierStartLengthClient, sameLockedBezierFrame, type LockedBezierDrawing, type LockedBezierFrame } from "./lockedBezierStartLengthClient";
 import type { LockedBezierStartLengthRequest, LockedBezierStartLengthCancel, LockedBezierStartLengthResult } from "./lockedBezierStartLengthProtocol";
 import type { ReferencePickCandidatePreview } from "./referencePickCanvasSession";
@@ -2742,8 +2743,17 @@ export const VSCodeDrawingCanvas = forwardRef<VSCodeDrawingCanvasHandle, VSCodeD
       return admitted ? { status:"pending" } : { status:"rejected" };
     }, [lockedBezierClient,lockedBezierFrame,runtimePresentation,commandEvaluation,surfaceFeedbackIncarnationId,lockedBezierError]);
 
+    const identityOwnerPaths=useMemo(()=>{
+      if(!canvasPresentation.hasCoherentSnapshot||canvasPresentation.isPinned||graphFramePinned)return;
+      if(multiDocumentRuntimePresentation)return graphSourceEditingIsCurrent
+        ?multiDocumentRuntimePresentation.identityOwnerPaths:undefined;
+      const exact=canvasPresentation.compiledDocument;
+      return exact?canvasIdentityOwnerPathsFor(exact):undefined;
+    },[graphSourceEditingIsCurrent,graphFramePinned,multiDocumentRuntimePresentation,
+      canvasPresentation.compiledDocument,canvasPresentation.hasCoherentSnapshot,canvasPresentation.isPinned]);
     const hostAdapter = useMemo<CanvasHostAdapter>(() => ({
       compiledDocument: canvasPresentation.compiledDocument,
+      identityOwnerPaths,
       elements: canvasPresentation.elements,
       canonicalElements: canvasPresentation.canonicalElements,
       runtimeElementIds: runtimeOnlyElementIds,
@@ -3432,6 +3442,7 @@ export const VSCodeDrawingCanvas = forwardRef<VSCodeDrawingCanvasHandle, VSCodeD
       referenceCopy.cancel,
       generatedHits,
       generatedDisplayNames,
+      identityOwnerPaths,
       generatedHighlight,
       generatedHighlights,
       currentSelectionGeneration,

@@ -1,5 +1,5 @@
 import type { NumericBindingRuntimeEntry } from "../geometry/numericBindingRuntime";
-import { atan2Degrees360, sourceOwnerForRuntimeElementId, type CompiledDslDocument } from "@nuinuicad/nui-language";
+import { atan2Degrees360, sourceOwnerForRuntimeElementId, staticSourceOwnerForStatement, resolveSourceLexicalPath, type CompiledDslDocument } from "@nuinuicad/nui-language";
 import { geometryDragSourceProofFor } from "@nuinuicad/nui-language/document";
 import { polarPointGeometryKernel } from "../geometry/geometryValueKernels";
 import { computedReferencePathValue } from "../geometry/numericExpressionsRuntime";
@@ -35,13 +35,21 @@ export const mixedPolarDragConstraintFor = (
   const target = sourceOf(point.id);
   if (target?.statement.construction !== "polar") return null;
   const scope = target.statement.enclosing;
-  if (scope) {
+  const namespace = compiled.namespaceTransition ? compiled.sourceLexicalNamespace : undefined;
+  const targetScope = namespace?.scopeIndex.scopeOfStatement.get(target.index);
+  if (namespace) {
+    // An ordinary root-owned Source declaration can live at any named lexical
+    // depth. The shared static owner rejects dynamic/control/module scopes.
+    if (!targetScope || staticSourceOwnerForStatement(namespace, target.index)?.boundary.kind !== "root") return null;
+  } else if (scope) {
     const group = compiled.statements[scope.statementIndex];
     if (scope.branch !== "then" || group?.kind !== "group" || group.enclosing) return null;
   }
   const sameScope = (id: string) => {
     const source = sourceOf(id);
-    return source && source.statement.enclosing?.statementIndex === scope?.statementIndex &&
+    if (!source) return null;
+    if (namespace) return namespace.scopeIndex.scopeOfStatement.get(source.index) === targetScope ? source : null;
+    return source.statement.enclosing?.statementIndex === scope?.statementIndex &&
       source.statement.enclosing?.branch === scope?.branch ? source : null;
   };
   const namedPoint = (id: string) => {
@@ -78,17 +86,27 @@ export const mixedPolarDragConstraintFor = (
   const expression = binding?.typedExpression;
   if (binding?.expression !== fixedInput.expression || expression?.type?.kind !== "number") return null;
   let boundValue: number | undefined;
-  if (expression.kind === "reference" && !scope && savedDependencyCount === 0 &&
+  if (expression.kind === "reference" && (namespace || !scope) && savedDependencyCount === 0 &&
       bareName.test(fixedText) && expression.name === fixedText && expression.bindingId) {
     const versions = compiled.bindingVersions;
     const versionIds = versions?.versionIdsByBindingId.get(expression.bindingId);
     const version = versionIds?.length === 1 ? versions?.versionsById.get(versionIds[0]!) : undefined;
     const declaration = version ? compiled.statements[version.sourceOrder] : undefined;
-    const matches = compiled.statements.filter(statement =>
-      statement.kind === "typedDeclaration" && !statement.enclosing && statement.name === fixedText);
     const value = evaluation.computedScalarBindings?.get(expression.bindingId);
-    if (version?.scopeId === "root" && version.sourceOrder < target.index &&
-        matches.length === 1 && matches[0] === declaration &&
+    const lexicallyIdentical = namespace
+      ? (() => {
+          const lookup=resolveSourceLexicalPath(namespace,target.index,{absolute:false,segments:[fixedText]});
+          return !!version && lookup.kind==="resolved" && lookup.declaration.kind==="typedDeclaration" &&
+            lookup.declaration.statementIndex===version?.sourceOrder && lookup.declaration.scopeId===version.scopeId &&
+            lookup.declaration.statement===declaration &&
+            staticSourceOwnerForStatement(namespace,lookup.declaration.statementIndex)?.boundary.kind==="root";
+        })()
+      : (() => {
+          const matches=compiled.statements.filter(statement=>
+            statement.kind==="typedDeclaration"&&!statement.enclosing&&statement.name===fixedText);
+          return version?.scopeId==="root"&&matches.length===1&&matches[0]===declaration;
+        })();
+    if (version && version.sourceOrder < target.index && lexicallyIdentical &&
         declaration?.kind === "typedDeclaration" && declaration.valueType?.kind === "number" &&
         value?.status === "ok" && value.value.kind === "number") boundValue = value.value.value;
   } else if (fixed === "angle" && expression.kind === "call" && expression.target?.name === "angle" &&

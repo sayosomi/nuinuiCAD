@@ -1,5 +1,5 @@
 import type { CompiledDslDocument, DslReferencePath, DslReferencePickTarget, StatementInfo } from "@nuinuicad/nui-language";
-import { formatDslReferencePath, parseDslAuthoredGeometryOperandReference, parseDslSourceReference, occupiedConstructionPickSource, resolveSourceGeneratedPart, resolveSourceLexicalDeclaration, resolveSourceLexicalPath, sourceNamespaceScopeIdForDeclaration, staticSourceOwnerForStatement } from "@nuinuicad/nui-language";
+import { formatDslReferencePath, parseDslAuthoredGeometryOperandReference, parseDslSourceReference, occupiedConstructionPickSource, resolveSourceGeneratedPart, resolveSourceLexicalDeclaration, resolveSourceLexicalPath, sourceNamespaceScopeIdForDeclaration, staticSourceOwnerForStatement, staticExampleTailDeclarationPath } from "@nuinuicad/nui-language";
 import type { ModuleDefinitionSemantic, ModuleGeometrySourceTarget, ModuleInstanceSemantic, ModuleMaterialization } from "@nuinuicad/nui-language";
 import type { ModuleSemanticAnalysis } from "@nuinuicad/nui-language";
 import type { ModuleRuntimeContext } from "@nuinuicad/nui-language";
@@ -134,14 +134,16 @@ export const exampleTransformCopyReference = (
   const scopes = namespace.scopeIndex;
   if (!definition || definition.statementId !== origin.moduleDefinitionStatementId ||
       instance?.calleeResolution !== "resolved" || instance.callee?.definitionStatementId !== definition.statementId ||
-      scopes.scopes.get(scopes.scopeOfStatement.get(instance.statementIndex) ?? "")?.kind !== "example" ||
       scopes.scopeOfStatement.get(instance.callee.definitionStatementIndex) !== scopes.rootScopeId) return null;
+  const site=compiled.namespaceTransition?staticExampleTailDeclarationPath(namespace,compiled.statements,instance.statementIndex):null;
+  if(compiled.namespaceTransition?site?.declaration.statementId!==instance.statementId:
+      scopes.scopes.get(scopes.scopeOfStatement.get(instance.statementIndex) ?? "")?.kind !== "example")return null;
   const owner = staticSourceOwnerForStatement(namespace, part.extractPart.declarationIndex)?.boundary;
   if (owner?.id !== `module:${definition.statementId}`) return null;
 
   const matches = definition.exports.filter(entry => wholeSourceGeometryExportMatches(entry, origin, "path"));
   return matches.length === 1
-    ? sourceReferenceBaseForProvenMember({ absolute: false, segments: [instance.name] }, matches[0]!.name, true)
+    ? sourceReferenceBaseForProvenMember(site?.path??{ absolute: false, segments: [instance.name] }, matches[0]!.name, true)
     : null;
 };
 

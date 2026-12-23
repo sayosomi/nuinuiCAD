@@ -37,7 +37,7 @@ export const VSCodeCanvasReferenceCopyPopup = ({
     });
     return referencePickBrowseTree(leaves.map(leaf => ({
       candidateElementId: elementId, option: leaf.presentation
-    })), authored ? true : undefined);
+    })), authored ? true : undefined, false);
   }, [elementId, leaves]);
   const [state, setState] = useState<{ activeId?: string; expanded: ReadonlySet<string> }>(() => ({ expanded: new Set() }));
   const ja = document.documentElement.lang.startsWith("ja");

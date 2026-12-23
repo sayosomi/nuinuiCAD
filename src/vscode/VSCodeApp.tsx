@@ -3178,7 +3178,8 @@ export const VSCodeApp = ({ api }: { api: VscodeWebviewApi }) => {
           pendingCanvasFreePointSelectionRef.current = null;
           useCadDocumentStore.getState().replaceTextDocument(pending.previousSourceText, {
             currentFilePath: null,
-            dirtySinceSave: false
+            dirtySinceSave: false,
+            namespaceTransition: useCadDocumentStore.getState().currentCompiled.namespaceTransition
           });
           pendingCanvasSelectionRestoreRef.current = {
             sourceText: normalizedSourceFor(pending.previousSourceText),
@@ -3939,7 +3940,8 @@ export const VSCodeApp = ({ api }: { api: VscodeWebviewApi }) => {
         try {
           useCadDocumentStore.getState().replaceTextDocument(message.sourceText, {
             currentFilePath: null,
-            dirtySinceSave: false
+            dirtySinceSave: false,
+            namespaceTransition: message.namespaceTransition
           });
         } catch (error) {
           recordLocalCompilerFailure(hostDocumentUri, message.documentVersion, error);

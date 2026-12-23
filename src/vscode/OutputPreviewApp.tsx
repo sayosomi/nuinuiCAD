@@ -1988,7 +1988,7 @@ export const OutputPreviewApp = ({ api }: { api: VscodeWebviewApi }) => {
         }
         let requiresGraph: boolean;
         try {
-          requiresGraph = outputPreviewRequiresGraph(message.sourceText);
+          requiresGraph = outputPreviewRequiresGraph(message.sourceText, message.namespaceTransition);
         } catch (error) {
           const details = error instanceof Error ? error.message : String(error);
           markCompilerFailure(uri, message.documentVersion, `Unexpected internal compiler failure: ${details}`, true, message.sourceText);
@@ -2122,7 +2122,7 @@ export const OutputPreviewApp = ({ api }: { api: VscodeWebviewApi }) => {
           try {
             if (message.type === "replaceTextDocument" || previous?.requiresGraph) {
               useCadDocumentStore.getState().replaceTextDocument(message.sourceText, {
-                currentFilePath: null, dirtySinceSave: false
+                currentFilePath: null, dirtySinceSave: false, namespaceTransition: message.namespaceTransition
               });
             } else {
               useCadDocumentStore.getState().commitText(message.sourceText, "editor");

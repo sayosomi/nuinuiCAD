@@ -1,6 +1,7 @@
 import {
   formatDslReferencePath, moduleGeometryInterfaceTypeOfElement, resolveAuthoredSourceGeometryDeclaration, resolveSourceLexicalPath,
-  type CompiledDslDocument
+  sourceNamedScopePath, staticSourceOwnerForStatement, staticExampleTailDeclarationPath,
+  type CompiledDslDocument, type DslStatement
 } from "@nuinuicad/nui-language";
 import type { ComputedGeometry, EvaluationResult } from "../types/geometry";
 import type { NumericComputedGeometryProperty } from "../geometry/numericExpressions";
@@ -77,6 +78,20 @@ export const canvasReferenceCopyLeavesForCandidate = (
   return [...leaves.values()];
 };
 
+/** One exact static Example-relative receiver, independent of named depth.
+ * For the migration only, anonymous/dynamic scopes still fail closed. */
+const namespaceExampleInstanceSite = (
+  compiled: { sourceLexicalNamespace?: CompiledDslDocument["sourceLexicalNamespace"]; statements: readonly DslStatement[] },
+  instanceIndex: number
+) => {
+  const namespace=compiled.sourceLexicalNamespace;
+  if(!namespace)return null;
+  const site=staticExampleTailDeclarationPath(namespace,compiled.statements,instanceIndex);
+  return site?.declaration.kind==="moduleInstance"
+    ? {example:site.example,receiver:site.path,instanceId:site.declaration.statementId,groupIndex:site.namedScopeIndex}
+    :null;
+};
+
 /**
  * Definition-only spelling for one exact authored body declaration in its own
  * Example. Named static generated parts are eligible here only when not exported.
@@ -100,7 +115,9 @@ export const canvasModuleDefinitionReferenceCopyLeaf = (
   const declarationScope = namespace.scopeIndex.scopeOfStatement.get(origin.sourceStatementIndex);
   const declaration = declarationScope === undefined ? undefined : namespace.declarationsByScope.get(declarationScope)
     ?.find(item => item.statementId === origin.sourceStatementId && item.statementIndex === origin.sourceStatementIndex);
-  if (instance?.kind !== "moduleInstance" || namespace.scopeIndex.scopes.get(instance.scopeId)?.kind !== "example" ||
+  if (instance?.kind !== "moduleInstance" || (compiled.namespaceTransition
+      ? namespaceExampleInstanceSite(compiled,instance.statementIndex)?.instanceId!==instance.statementId
+      : namespace.scopeIndex.scopes.get(instance.scopeId)?.kind !== "example") ||
       definition?.kind !== "moduleDefinition" || definition.scopeId !== namespace.scopeIndex.rootScopeId ||
       declaration?.kind !== "geometry" || declaration.statement.kind !== "element" ||
       !moduleGeometryInterfaceTypeOfElement(declaration.statement)) return null;
@@ -119,7 +136,12 @@ export const canvasModuleDefinitionReferenceCopyLeaf = (
   const moduleScope = `module:${definition.statementId}`;
   const segments = head ? [head.name, declaration.name] : [declaration.name];
   let anchor = head ?? declaration;
-  while (anchor.scopeId !== moduleScope) {
+  if (compiled.namespaceTransition) {
+    const owner = staticSourceOwnerForStatement(namespace, anchor.statementIndex);
+    const names = sourceNamedScopePath(compiled.statements, namespace, anchor.scopeId, moduleScope, false);
+    if (owner?.boundary.id !== moduleScope || !names) return null;
+    segments.unshift(...names);
+  } else while (anchor.scopeId !== moduleScope) {
     const scope = namespace.scopeIndex.scopes.get(anchor.scopeId);
     if (scope?.kind !== "group" || !scope.parentId) return null;
     const owner = namespace.declarationsByScope.get(scope.parentId)
@@ -187,11 +209,22 @@ export const canvasExampleCopyOccurrenceFor = (
   const instanceScope = instanceScopeId ? scopes.scopes.get(instanceScopeId) : undefined;
   if (!instanceScope || scopes.scopeOfStatement.get(definitionIndex) !== scopes.rootScopeId) return null;
   const declaration = compiled.statements[origin.sourceStatementIndex];
+  const namespaceSite=compiled.namespaceTransition?namespaceExampleInstanceSite(compiled,instanceIndex):null;
+  if(compiled.namespaceTransition&&!namespaceSite)return null;
+  if(namespaceSite&&namespaceSite.groupIndex!==null&&expectedGraphRoot===undefined&&!compiled.moduleRuntimeContext&&
+      declaration?.kind==="element"&&declaration.type==="line"&&declaration.construction==="segment"&&!declaration.extractPart&&
+      staticSourceOwnerForStatement(namespace,origin.sourceStatementIndex)?.boundary.id===`module:${origin.moduleDefinitionStatementId}`){
+    const definition=compiled.moduleSemanticAnalysis?.definitionsByStatementId.get(origin.moduleDefinitionStatementId);
+    const exported=definition?.exports.filter(entry=>entry.kind==="geometry"&&entry.interfaceType==="line"&&
+      entry.sourceSlot?.targetStatementId===origin.sourceStatementId&&entry.sourceSlot?.targetStatementIndex===origin.sourceStatementIndex);
+    if(exported?.length===1)return {exampleTailPublic:true,runtimeElementId,declarationIndex:origin.sourceStatementIndex,
+      groupIndex:namespaceSite.groupIndex,exampleIndex:namespaceSite.example.openingStatementIndex!,instanceIndex,definitionIndex};
+  }
   // A local rendered frame deliberately has no document-qualified semantic
   // runtime. Match only its physical owner sites to a unique Host-published
   // public occurrence from the same source; the local side supplies no leaf.
   if (expectedGraphRoot === undefined && !compiled.moduleRuntimeContext &&
-      instanceScope.kind === "group" && instanceScope.openingStatementIndex != null &&
+      !compiled.namespaceTransition && instanceScope.kind === "group" && instanceScope.openingStatementIndex != null &&
       declaration?.kind === "element" && declaration.type === "line" && declaration.construction === "segment" &&
       !declaration.extractPart && declaration.enclosing?.statementIndex === definitionIndex &&
       compiled.statements[instanceIndex]?.enclosing?.statementIndex === instanceScope.openingStatementIndex) {
@@ -205,14 +238,19 @@ export const canvasExampleCopyOccurrenceFor = (
       };
     }
   }
-  if (instanceScope.kind !== "example") return null;
+  if (!compiled.namespaceTransition && instanceScope.kind !== "example") return null;
   if (declaration?.kind !== "element" ||
       !moduleGeometryInterfaceTypeOfElement(declaration)) return null;
   if (declaration.extractPart) return canvasModuleDefinitionReferenceCopyLeaf(compiled, runtimeElementId, expectedGraphRoot)
     ? { declarationIndex: origin.sourceStatementIndex, instanceIndex, definitionIndex, runtimeElementId } : null;
-  let owner = scopes.scopeOfStatement.get(origin.sourceStatementIndex);
-  while (owner && scopes.scopes.get(owner)?.kind === "group") owner = scopes.scopes.get(owner)?.parentId ?? undefined;
-  if (owner !== `module:${origin.moduleDefinitionStatementId}`) return null;
+  if (compiled.namespaceTransition) {
+    if (staticSourceOwnerForStatement(namespace, origin.sourceStatementIndex)?.boundary.id !==
+        `module:${origin.moduleDefinitionStatementId}`) return null;
+  } else {
+    let owner = scopes.scopeOfStatement.get(origin.sourceStatementIndex);
+    while (owner && scopes.scopes.get(owner)?.kind === "group") owner = scopes.scopes.get(owner)?.parentId ?? undefined;
+    if (owner !== `module:${origin.moduleDefinitionStatementId}`) return null;
+  }
   return { declarationIndex: origin.sourceStatementIndex, instanceIndex, definitionIndex, runtimeElementId };
 };
 
@@ -284,21 +322,34 @@ const resolveCanvasExampleTailPublicMember = (
       runtime.runtimePathForInstance([], instance)[0] !== origin.runtimeInstancePath[0] ||
       !definition || body?.kind !== "element") return null;
 
+  const moduleScope=`module:${definition.statementId}`;
+  const moduleNamesAt=(index:number)=>{
+    const statement=compiled.statements[index];
+    if(!compiled.namespaceTransition)return statement?.enclosing?.statementIndex===definition.statementIndex?[]:null;
+    const owner=staticSourceOwnerForStatement(namespace,index);
+    return owner?.boundary.id===moduleScope
+      ?sourceNamedScopePath(compiled.statements,namespace,namespace.scopeIndex.scopeOfStatement.get(index),moduleScope,false)
+      :null;
+  };
   let operand = body.name;
+  let operandSegments:string[]=[];
   if (member === "segment") {
-    if (body.extractPart || body.type !== "line" || body.construction !== "segment" ||
-        body.enclosing?.statementIndex !== definition.statementIndex) return null;
+    const names=moduleNamesAt(origin.sourceStatementIndex);
+    if (body.extractPart || body.type !== "line" || body.construction !== "segment" || !names) return null;
+    operandSegments=[...names,body.name];
+    operand=formatDslReferencePath({absolute:false,segments:operandSegments});
   } else {
     const part = body.extractPart;
     const head = part && compiled.statements[part.declarationIndex];
     const slot = head?.kind === "extract" && part ? head.parts[part.partIndex] : undefined;
+    const names=part?moduleNamesAt(part.declarationIndex):null;
     const value = compiled.moduleSemanticAnalysis?.geometryValuesByStatementIndex.get(origin.sourceStatementIndex);
     const source = value?.construction?.kind === "transformCopy" ? value.construction.source : undefined;
     const target = source?.target;
     const sourceBody = target?.kind === "sourceGeometry" ? compiled.statements[target.statementIndex] : undefined;
     if (!runtime.graph.dependencyFingerprints.size || body.type !== "materializedPath" || !body.name ||
         part?.declaration !== "transformCopy" || head?.kind !== "extract" || head.declaration !== "transformCopy" ||
-        !head.name || head.enclosing?.statementIndex !== definition.statementIndex ||
+        !head.name || !names ||
         body.enclosing?.statementIndex !== part.declarationIndex || slot?.kind !== "source" || slot.name !== body.name ||
         value?.statementId !== origin.sourceStatementId || value.declaredInterfaceType !== "path" ||
         value.ownerModuleDefinitionStatementId !== definition.statementId ||
@@ -308,25 +359,38 @@ const resolveCanvasExampleTailPublicMember = (
         (target.stagePath !== undefined && (target.stagePath.length !== 1 || target.stagePath[0] !== "final")) ||
         compiled.statementMap?.statementIdByStatementIndex?.get(target.statementIndex) !== target.statementId ||
         sourceBody?.kind !== "element" || sourceBody.extractPart ||
-        sourceBody.enclosing?.statementIndex !== definition.statementIndex ||
+        !moduleNamesAt(target.statementIndex) ||
         !((sourceBody.type === "line" && sourceBody.construction === "segment") || sourceBody.type === "bezierCurve" && sourceBody.construction === "bezier")) return null;
-    operand = `${head.name}.${body.name}`;
+    operandSegments=[...names,head.name];
+    operand = `${formatDslReferencePath({absolute:false,segments:operandSegments})}.${body.name}`;
   }
 
   const { scopes, scopeOfStatement, rootScopeId } = namespace.scopeIndex;
   const groupId = scopeOfStatement.get(instance.statementIndex);
   const group = groupId ? scopes.get(groupId) : undefined;
-  const example = group?.parentId ? scopes.get(group.parentId) : undefined;
-  if (group?.kind !== "group" || group.openingStatementIndex == null ||
-      instanceStatement.enclosing?.statementIndex !== group.openingStatementIndex ||
-      example?.kind !== "example" || example.parentId !== rootScopeId || example.openingStatementIndex == null ||
-      compiled.statements[group.openingStatementIndex]?.enclosing?.statementIndex !== example.openingStatementIndex ||
-      example.exitStatementIndex <= instance.statementIndex || scopeOfStatement.get(example.exitStatementIndex) !== example.id) return null;
-  const groupDeclaration = namespace.declarationsByScope.get(example.id)?.find(declaration =>
-    declaration.kind === "group" && declaration.statementIndex === group.openingStatementIndex &&
-    `group:${declaration.statementId}` === groupId);
-  if (!groupDeclaration) return null;
-  const receiver = { absolute: false, segments: [groupDeclaration.name, instance.name] };
+  const staticSite=compiled.namespaceTransition?namespaceExampleInstanceSite(compiled,instance.statementIndex):null;
+  const example=compiled.namespaceTransition?staticSite?.example:
+    group?.parentId ? scopes.get(group.parentId) : undefined;
+  let receiver:ExampleTailReceiver;
+  let groupIndex:number;
+  if(compiled.namespaceTransition){
+    if(!staticSite||staticSite.groupIndex===null||staticSite.instanceId!==instance.statementId)return null;
+    receiver=staticSite.receiver;
+    groupIndex=staticSite.groupIndex;
+  }else{
+    if (group?.kind !== "group" || group.openingStatementIndex == null ||
+        instanceStatement.enclosing?.statementIndex !== group.openingStatementIndex ||
+        example?.kind !== "example" || example.parentId !== rootScopeId || example.openingStatementIndex == null ||
+        compiled.statements[group.openingStatementIndex]?.enclosing?.statementIndex !== example.openingStatementIndex ||
+        example.exitStatementIndex <= instance.statementIndex || scopeOfStatement.get(example.exitStatementIndex) !== example.id) return null;
+    const groupDeclaration = namespace.declarationsByScope.get(example.id)?.find(declaration =>
+      declaration.kind === "group" && declaration.statementIndex === group.openingStatementIndex &&
+      `group:${declaration.statementId}` === groupId);
+    if (!groupDeclaration) return null;
+    receiver = { absolute: false, segments: [groupDeclaration.name, instance.name] };
+    groupIndex=group.openingStatementIndex;
+  }
+  if(!example||example.openingStatementIndex===null)return null;
   const receiverProof = resolveSourceLexicalPath(namespace, example.exitStatementIndex, receiver);
   if (receiverProof.kind !== "resolved" || receiverProof.declaration.kind !== "moduleInstance" ||
       receiverProof.declaration.statementId !== instance.statementId ||
@@ -347,7 +411,9 @@ const resolveCanvasExampleTailPublicMember = (
     if (member === "segment") {
       if (entry.interfaceType !== "line" || entry.backingTarget || slot.geometryOperand || slot.referenceOperand ||
           entry.exportedIdentity.localIdentity !== origin.sourceStatementId ||
-          entry.exportedStatementIndex !== origin.sourceStatementIndex || slot.targetSegments.length !== 1) return false;
+          entry.exportedStatementIndex !== origin.sourceStatementIndex ||
+          slot.targetSegments.length !== operandSegments.length ||
+          !slot.targetSegments.every((segment,index)=>segment.name===operandSegments[index])) return false;
     } else {
       const target = entry.backingTarget;
       if (entry.interfaceType !== "path" || target?.kind !== "sourceGeometry" || target.geometryKind !== "line" ||
@@ -375,7 +441,7 @@ const resolveCanvasExampleTailPublicMember = (
       sourceSpans: JSON.stringify([sourceSlot.namePhysicalSpan, sourceSlot.targetPhysicalSpan]) },
     occurrence: {
       exampleTailPublic: true, runtimeElementId, declarationIndex: origin.sourceStatementIndex,
-      groupIndex: group.openingStatementIndex, exampleIndex: example.openingStatementIndex,
+      groupIndex, exampleIndex: example.openingStatementIndex,
       instanceIndex: instance.statementIndex, definitionIndex: definition.statementIndex
     },
     leaf: {
@@ -483,11 +549,15 @@ export const canvasPartialExampleTailPublicLineCopyLeaf = (
       marker.authoredExampleStatementId !== draftIds.get(exampleIndex) ||
       !headId || !projection.excludedStatementIds.has(headId) ||
       example?.kind !== "example" || example.enclosing ||
-      group?.kind !== "group" || group.enclosing?.statementIndex !== exampleAt ||
-      instance?.kind !== "moduleInstance" || instance.enclosing?.statementIndex !== groupAt ||
-      definition?.kind !== "moduleDefinition" || declaration?.kind !== "element" ||
-      declaration.enclosing?.statementIndex !== definitionAt) return null;
+      instance?.kind !== "moduleInstance" || definition?.kind !== "moduleDefinition" || declaration?.kind !== "element" ||
+      (!root.sourceLexicalNamespace.namespaceTransition&&(group?.kind !== "group" || group.enclosing?.statementIndex !== exampleAt ||
+        instance.enclosing?.statementIndex !== groupAt || declaration.enclosing?.statementIndex !== definitionAt))) return null;
   const namespace = root.sourceLexicalNamespace;
+  if(namespace.namespaceTransition){
+    const site=namespaceExampleInstanceSite(root,instanceAt);
+    if(!site||site.groupIndex!==groupAt||site.example.openingStatementIndex!==exampleAt||
+        staticSourceOwnerForStatement(namespace,declarationAt)?.boundary.id!==`module:${draftIds.get(definitionIndex)}`)return null;
+  }
   const scope = [...namespace.scopeIndex.scopes.values()].find(scope => scope.kind === "example" && scope.openingStatementIndex === exampleAt);
   if (scope?.kind !== "example" || scope.openingStatementIndex !== exampleAt) return null;
   const receiver = resolveSourceLexicalPath(namespace, scope.exitStatementIndex, result.receiver);

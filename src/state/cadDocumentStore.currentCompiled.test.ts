@@ -44,3 +44,21 @@ describe("CadDocumentStore exact-current authoring metadata", () => {
     expect(expectExactCurrent().sourceText).toBe(valid);
   });
 });
+
+it("#2970 preserves the Host interpretation after fatal Source, authoritative history reset and new document", () => {
+  const source = "nui 1\nnamespace A {\n point P = coordinate(x: 1, y: 2)\n}";
+  useCadDocumentStore.getState().replaceTextDocument(source, {
+    currentFilePath: null, dirtySinceSave: false, namespaceTransition: true
+  });
+  expect(expectExactCurrent().currentCompiled.namespaceTransition).toBe(true);
+  useCadDocumentStore.getState().commitText(source + "\nreverse ()", "editor");
+  const fatal = expectExactCurrent();
+  expect(fatal.currentCompiled.document).toBeNull();
+  expect(fatal.currentCompiled.namespaceTransition).toBe(true);
+  expect(fatal.doc.namespaceTransition).toBe(true);
+  expect(fatal.reconcileAuthoritativeHistory(source, "undo", { requireReset: true })).toBe("reset");
+  expect(expectExactCurrent().currentCompiled.namespaceTransition).toBe(true);
+  expect(expectExactCurrent().currentCompiled.diagnostics).toEqual([]);
+  useCadDocumentStore.getState().replaceTextDocument(valid, { currentFilePath: null, dirtySinceSave: false });
+  expect(expectExactCurrent().currentCompiled.namespaceTransition).toBeUndefined();
+});

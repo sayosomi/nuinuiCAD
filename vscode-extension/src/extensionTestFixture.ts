@@ -319,7 +319,7 @@ vi.mock("@nuinuicad/nui-language/document", async (importOriginal) => {
     compileFreshCanonicalText: (...args: Parameters<typeof actual.compileFreshCanonicalText>) => {
       copyCompilerTrace.webview += 1;
       return copyTestReferenceRoles.staged
-        ? actual.compileFreshCanonicalText(args[0], true)
+        ? actual.compileFreshCanonicalText(args[0], true, args[2])
         : actual.compileFreshCanonicalText(...args);
     }
   };

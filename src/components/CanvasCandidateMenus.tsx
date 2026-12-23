@@ -96,7 +96,7 @@ export const CanvasCandidateMenus = ({
   const ordinaryOverlapMenu = overlapCandidateSession ? (
     <CanvasOverlapCandidateMenu
       anchor={overlapCandidateSession.anchor}
-      candidates={overlapCandidateSession.candidates.map(({ elementId, name, kind, bezierHandle }) => {
+      candidates={overlapCandidateSession.candidates.map(({ elementId, name, kind, bezierHandle, ownerPath }) => {
         const element = overlapNameContext?.elementsById.get(elementId);
         const knot = bezierHandle?.intermediatePointId && element?.type === "bezierCurve"
           ? element.intermediatePoints.findIndex(point => point.id === bezierHandle.intermediatePointId) + 1
@@ -109,7 +109,7 @@ export const CanvasCandidateMenus = ({
               : presentation?.text("canvas.draggablePoint.unavailable", "ドラッグ不可") ?? "ドラッグ不可"
             : kind;
         return { id: bezierHandle?.id ?? elementId, name, detail: knot > 0 ? `${detail} ${knot}` : detail,
-          groupPath: overlapGroupPathFor(elementId, overlapNameContext) };
+          groupPath: ownerPath ?? overlapGroupPathFor(elementId, overlapNameContext) };
       })}
       className="canvas-overlap-candidate-menu--ordinary"
       activeIndex={overlapCandidateSession.activeIndex}
@@ -214,8 +214,8 @@ export const CanvasCandidateMenus = ({
       <CanvasMeasuredPopup
         className="canvas-hover-identity-candidate-menu"
         pointer={hoverIdentityCandidatePopup.pointer}
-        measurementKey={hoverIdentityCandidatePopup.candidates.map(({ elementId, name, kind }) =>
-          `${elementId}:${name ?? ""}:${kind}`).join("|")}
+        measurementKey={hoverIdentityCandidatePopup.candidates.map(({ elementId, name, kind, ownerPath }) =>
+          `${elementId}:${name ?? ""}:${kind}:${ownerPath ?? ""}`).join("|")}
         viewportSize={viewportSize}
         role="listbox"
         ariaLabel={presentation?.text("canvas.candidate.overlapNames", "重なった要素の名前") ?? "重なった要素の名前"}
@@ -223,7 +223,7 @@ export const CanvasCandidateMenus = ({
         {hoverIdentityCandidatePopup.candidates.map((candidate) => (
           <div key={candidate.elementId} role="option">
             <strong>{candidate.name}</strong>
-            <small>{candidate.kind}</small>
+            <small>{candidate.ownerPath ? `${candidate.kind} · ${candidate.ownerPath}` : candidate.kind}</small>
           </div>
         ))}
       </CanvasMeasuredPopup>

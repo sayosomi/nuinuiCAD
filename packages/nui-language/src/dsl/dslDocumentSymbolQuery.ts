@@ -34,10 +34,10 @@ export type DslDocumentSymbolQueryInput = {
   sourceMap: LogicalStatementSourceMap;
 };
 
-type StructuralSymbolKind = "moduleDefinition" | "modifierDefinition" | "group" | "conditionalGroup" | "forGroup" | "transformCopy" | "example";
+type StructuralSymbolKind = "moduleDefinition" | "modifierDefinition" | "namespace" | "group" | "conditionalGroup" | "forGroup" | "transformCopy" | "example";
 
 const structuralSymbolKindOf = (statement: DslStatement): StructuralSymbolKind | null => {
-  if (statement.kind === "moduleDefinition" || statement.kind === "modifierDefinition" || statement.kind === "group" || statement.kind === "example") return statement.kind;
+  if (statement.kind === "moduleDefinition" || statement.kind === "modifierDefinition" || statement.kind === "namespace" || statement.kind === "group" || statement.kind === "example") return statement.kind;
   if (statement.kind === "extract" && statement.declaration === "transformCopy") return "transformCopy";
   if (statement.kind !== "element") return null;
   return statement.type === "conditionalGroup" || statement.type === "forGroup"
@@ -122,6 +122,14 @@ const leafSymbolFor = (
     return selectionRange
       ? { name: statement.name, detail: "transformCopy", kind: "namespace", range, selectionRange, children: [] }
       : null;
+  }
+  if (statement.kind === "namespace" || statement.kind === "geometrySet") {
+    const selectionRange = symbolNameSelectionRange(statement, source);
+    if (!selectionRange) return null;
+    // A selected set is one source declaration, never another appearance
+    // of its drawables or a lexical scope.
+    return { name: statement.name, detail: statement.kind === "namespace" ? "namespace" : "geometry set",
+      kind: statement.kind === "namespace" ? "namespace" : "constant", range, selectionRange, children: [] };
   }
   if (statement.kind === "group") {
     const selectionRange = symbolNameSelectionRange(statement, source);

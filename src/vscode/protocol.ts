@@ -584,8 +584,8 @@ export type ExtensionToVscodeMessage =
       documentVersion: number;
       hostDocumentUri: string;
     }
-  | { type: "replaceTextDocument"; sourceText: string; documentVersion: number; hostDocumentUri?: string; imageResources?: VscodeCanvasImageResources; hoverSourceGeneration?: number }
-  | { type: "commitText"; sourceText: string; documentVersion: number; reason: VscodeDocumentChangeReason; hostDocumentUri?: string; imageResources?: VscodeCanvasImageResources; hoverSourceGeneration?: number }
+  | { type: "replaceTextDocument"; sourceText: string; documentVersion: number; hostDocumentUri?: string; imageResources?: VscodeCanvasImageResources; hoverSourceGeneration?: number; namespaceTransition?: true }
+  | { type: "commitText"; sourceText: string; documentVersion: number; reason: VscodeDocumentChangeReason; hostDocumentUri?: string; imageResources?: VscodeCanvasImageResources; hoverSourceGeneration?: number; namespaceTransition?: true }
   | VscodeMultiDocumentGraphPublication
   | VscodeExtensionToReferencePickMessage
   | GeometryReferenceRetargetCanvasStart

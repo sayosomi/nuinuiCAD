@@ -1,3 +1,4 @@
+import { referencePickPresentationPathFor, type ReferencePickPresentationPath } from "./referencePickPresentationPath";
 import { runtimeGeometryStagePublication } from "../geometry/runtimeGeometryStagePublication";
 import { isUnassignedScalarGeometryName, rootStageSlotForPick } from "@nuinuicad/nui-language";
 import type { DslReferencePickTarget } from "@nuinuicad/nui-language";
@@ -28,7 +29,7 @@ import {
   typedGeometryStagesDependingOnDrawables
 } from "@nuinuicad/nui-language";
 import {
-  resolveSourceLexicalPath, sourceNamedScopePath, staticSourceOwnerForStatement,
+  resolveSourceLexicalPath, sourceNamedScopePath, staticSourceOwnerForStatement, staticExampleTailDeclarationPath,
   resolveSourceGeneratedPart,
   type DslReferencePath,
   type SourceLexicalNamespaceIndex
@@ -100,7 +101,7 @@ export type ReferencePickCandidateOption = (
   | ReferencePickPointOption
   | ReferencePickGeometryOption
   | ReferencePickNumericPropertyOption
-) & { authority?: { status: "confirmed" | "unverified" | "incompatible"; reason: string } };
+) & { authority?: { status: "confirmed" | "unverified" | "incompatible"; reason: string }; presentationPath?: ReferencePickPresentationPath };
 
 export type ReferencePickCandidate = {
   elementId: ElementId;
@@ -862,6 +863,13 @@ const scopedExampleBodyReference = (
       !((statement.type === "freePoint" && statement.construction === "coordinate") ||
         (statement.type === "line" && statement.construction === "segment"))) return null;
   const { scopeOfStatement, scopes, rootScopeId } = namespace.scopeIndex;
+  if (compiled.namespaceTransition) {
+    const site=staticExampleTailDeclarationPath(namespace,compiled.statements,sourceStatementIndex);
+    if(!site||site.namedScopeIndex===null||site.example.openingStatementIndex===null||
+        site.declaration.kind!=="geometry"||site.declaration.statementId!==sourceStatementId)return null;
+    return {reference:{base:formatDslReferencePath(site.path)},declarationIndex:sourceStatementIndex,
+      groupIndex:site.namedScopeIndex,exampleIndex:site.example.openingStatementIndex};
+  }
   const groupId = scopeOfStatement.get(sourceStatementIndex);
   const group = groupId === undefined ? undefined : scopes.get(groupId);
   if (group?.kind !== "group" || group.openingStatementIndex == null ||
@@ -943,7 +951,14 @@ export const referencePickCandidateForSelectedElement = ({
   const copyOptions = exampleTail ? options?.filter(option => option.kind !== "numericProperty" &&
     option.reference.pointKey === undefined && option.reference.occurrenceIndex === undefined) : options;
   if (!copyOptions?.length) return null;
-  return { elementId: selectedElementId, actualGeometryInterface, options: copyOptions, geometry, identity,
+  const pathFor = referencePickPresentationPathFor(compiled);
+  const exampleScope = compiled.namespaceTransition && exampleTail ? [...context.namespace.scopeIndex.scopes.values()]
+    .find(scope => scope.kind === "example" && scope.openingStatementIndex === exampleTail.exampleIndex) : undefined;
+  const presented = compiled.namespaceTransition ? copyOptions.map(option=>{
+    const path=pathFor(option.reference,exampleScope?.exitStatementIndex??0,entry.origin,entry.sourceStatementId);
+    return path?{...option,presentationPath:path}:option;
+  }):copyOptions;
+  return { elementId: selectedElementId, actualGeometryInterface, options: presented, geometry, identity,
     ...(exampleCoordinate ? { ownExampleCoordinate: true } : {}),
     ...(exampleTail ? { exampleTailScope: true } : {}) };
 };
@@ -1074,7 +1089,12 @@ export const referencePickCandidateForSelectedGeneratedOccurrence = ({
   );
   if (!options?.length) return null;
   const sourceDocumentId = identity.sourceDocumentId ?? compiled.moduleRuntimeContext?.rootDocumentId;
-  return { elementId: selectedElementId, actualGeometryInterface, options, geometry, identity: {
+  const pathFor = referencePickPresentationPathFor(compiled);
+  const presented = compiled.namespaceTransition ? options.map(option => {
+    const path = pathFor(option.reference, 0, entry.origin, entry.sourceStatementId);
+    return path ? { ...option, presentationPath: path } : option;
+  }) : options;
+  return { elementId: selectedElementId, actualGeometryInterface, options: presented, geometry, identity: {
     ...identity, runtimeElementId: selectedElementId,
     ...(sourceDocumentId ? { sourceDocumentId } : {}),
     generated: { templateElementId: proof.templateElementId, ordinal: proof.ordinal, occurrencePath: proof.occurrencePath }
@@ -1141,6 +1161,7 @@ export const referencePickCandidates = ({
     elements
   };
   const candidates: ReferencePickCandidate[] = [];
+  const presentationEntries = new Map<ElementId,ReferencePickExecutionEntry>();
   const targetDefinition = target ? moduleDefinitionForScope(namespace, target.sourceAnchor.scopeId) : null;
   const directPublication = target && moduleSemanticContext
     ? directPublishedGeometryResolverForPick(compiled, target, moduleSemanticContext) : null;
@@ -1179,6 +1200,7 @@ export const referencePickCandidates = ({
     const { templateElement: element } = candidateGeometry;
     let { geometry } = candidateGeometry;
     const entry = entriesByRuntimeId.get(element.id);
+    if (compiled.namespaceTransition && entry) presentationEntries.set(geometry.elementId,entry);
     if (!entry) {
       if (!target && isVisible(element.id, geometry.elementId)) candidates.push({ elementId: geometry.elementId, actualGeometryInterface: geometry.kind === "point" ? "point" : "path", options: [], geometry,
         authority: { status: "unidentifiable", reason: "No compiler-owned declaration or materialization identity for this rendered geometry" } });
@@ -1344,11 +1366,18 @@ export const referencePickCandidates = ({
       }));
     }
   }
-  if (!blockedAuthoredReferences.size && !siblingExports.size) return candidates;
-  return candidates.flatMap(candidate => {
+  const retained = !blockedAuthoredReferences.size && !siblingExports.size ? candidates : candidates.flatMap(candidate => {
     const options = candidate.options.filter(option =>
       !blockedAuthoredReferences.has(referenceReceiverKey(option.reference)) &&
       (!siblingExports.size || !siblingExports.has(sourceReferenceText(option.reference, true) ?? "")));
     return options.length ? [{ ...candidate, options }] : [];
   });
+  if(!compiled.namespaceTransition)return retained;
+  const pathFor=referencePickPresentationPathFor(compiled);
+  const useIndex=target?.sourceAnchor.statementIndex??0;
+  return retained.map(candidate=>({...candidate,options:candidate.options.map(option=>{
+    const entry=presentationEntries.get(candidate.elementId);
+    const path=pathFor(option.reference,useIndex,entry?.origin,entry?.sourceStatementId);
+    return path?{...option,presentationPath:path}:option;
+  })}));
 };

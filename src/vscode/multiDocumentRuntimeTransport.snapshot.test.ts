@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { compileDslDocument, createModuleRuntimeContext, sourceOwnerForRuntimeElementId } from "@nuinuicad/nui-language";
+import { compileDslDocument, createModuleRuntimeContext, sourceOwnerForRuntimeElementId, staticSourceOwnerForStatement } from "@nuinuicad/nui-language";
 import {
   canvasRuntimePresentationFor, deserializeSourceEditingDocument, serializeSourceEditingDocument,
   projectVscodeMultiDocumentCanvasRuntime
@@ -210,4 +210,21 @@ it("#2403 transports only the caller name gate and keeps actual public and priva
     expect.stringMatching(/^A::Inner .* Seam$/), expect.stringMatching(/^B::Inner .* Seam$/)
   ]));
   expect(presentation.namedGroups?.some(group => group.name === "LibraryOnly")).toBe(false);
+});
+
+it("#2970 reconstructs the Host's exact lexical owner at arbitrary depth using transported Source IDs", () => {
+  const source = ["nui 1", ...["A","B","C","D","E"].map(name=>`namespace ${name} {`),
+    "point P = coordinate(x: 1, y: 2)", ...Array.from({length:5},()=>"}")].join("\n");
+  const before=compileDslDocument(source,{namespaceTransition:true});
+  expect(before.diagnostics).toEqual([]);
+  const serialized=serializeSourceEditingDocument(before);
+  if(!serialized)throw new Error("Missing exact Source snapshot");
+  const {compiled}=deserializeSourceEditingDocument(JSON.parse(JSON.stringify(serialized)),undefined);
+  expect(compiled.namespaceTransition).toBe(true);
+  const id=before.document!.elements.find(element=>element.name==="P")!.id;
+  const owner=sourceOwnerForRuntimeElementId(compiled,id);
+  expect(owner?.sourceStatementId).toBe(sourceOwnerForRuntimeElementId({...before,statementMap:before.statementMap!},id)?.sourceStatementId);
+  const scope=staticSourceOwnerForStatement(compiled.sourceLexicalNamespace!,owner!.sourceStatementIndex);
+  expect(scope?.boundary.kind).toBe("root");
+  expect(scope?.scopes).toHaveLength(5);
 });
