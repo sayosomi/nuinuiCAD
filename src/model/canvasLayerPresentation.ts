@@ -378,6 +378,9 @@ export const projectCanvasLayerPresentation = ({
     else if (origin.kind === "moduleBody" && drawableRuntimeIds.has(elementId)) unmappedModuleDrawableIds.add(elementId);
   }
 
+  for(const element of elements){
+    if(element.effectiveApplyLayer)assignmentByElementId.set(element.id,{...element.effectiveApplyLayer,explicit:true});
+  }
   const generatedTemplateById = runtimeTemplateIdsByGeneratedId(evaluation.forGroupGeneratedRows);
   for (const generatedId of generatedTemplateById.keys()) {
     if (unmappedModuleDrawableIds.has(generatedTemplateById.get(generatedId)!)) unmappedModuleDrawableIds.add(generatedId);
@@ -513,6 +516,15 @@ const projectSourceCanvasLayers = (
     const path = origin.runtimeInstancePath ?? origin.instancePath ?? [];
     if (membership) assign(elementId, docId, membership, origin.kind === "moduleInstance" ? path.slice(0, -1) : path);
     else if (origin.kind === "moduleBody" && drawableIds.has(elementId)) unmappedModuleDrawableIds.add(elementId);
+  }
+  for(const element of elements){
+    const layer=element.effectiveApplyLayer;
+    if(!layer)continue;
+    const documentId=layer.layerDocumentId??rootDocumentId;
+    if(layer.layerIdentity!==DEFAULT_SOURCE_LAYER_ID&&!declarations.has(sourceKey(documentId,layer.layerIdentity))){
+      unmappedModuleDrawableIds.add(element.id);continue;
+    }
+    assign(element.id,documentId,{layerIdentity:layer.layerIdentity,layerName:layer.layerName,explicit:true},layer.ownerInstancePath);
   }
   const generatedTemplateById = runtimeTemplateIdsByGeneratedId(evaluation.forGroupGeneratedRows);
   for (const [generatedId, templateId] of generatedTemplateById) {

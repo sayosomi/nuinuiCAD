@@ -415,25 +415,43 @@ pub(crate) fn effective_drawing_modifier_runtime_by_element_id(
                 }
             }
         }
-        for owner_index in modifier_owner_indices(index, elements, &by_id) {
-            let owner = &elements[owner_index];
-            let Some(owner_id) = element_id(owner) else {
-                continue;
-            };
-            let uses_identity = owner.get("modifierSourceIdentities").is_some();
-            let field = if uses_identity {
-                "modifierSourceIdentities"
-            } else {
-                "modifierNames"
-            };
-            let Some(bindings) = owner.get(field).and_then(Value::as_array) else {
-                continue;
-            };
-            for key in bindings.iter().filter_map(Value::as_str) {
-                let Some(contribution) = modifier_contributions.get(&(uses_identity, key)) else {
+        if let Some(ordered) = element
+            .get("orderedStyleContributions")
+            .and_then(Value::as_array)
+        {
+            for entry in ordered {
+                let (Some(identity), Some(owner_id)) = (
+                    entry.get("modifierSourceIdentity").and_then(Value::as_str),
+                    entry.get("ownerElementId").and_then(Value::as_str),
+                ) else {
                     continue;
                 };
-                apply(contribution, winner_for(&owner_id, contribution));
+                if let Some(contribution) = modifier_contributions.get(&(true, identity)) {
+                    apply(contribution, winner_for(owner_id, contribution));
+                }
+            }
+        } else {
+            for owner_index in modifier_owner_indices(index, elements, &by_id) {
+                let owner = &elements[owner_index];
+                let Some(owner_id) = element_id(owner) else {
+                    continue;
+                };
+                let uses_identity = owner.get("modifierSourceIdentities").is_some();
+                let field = if uses_identity {
+                    "modifierSourceIdentities"
+                } else {
+                    "modifierNames"
+                };
+                let Some(bindings) = owner.get(field).and_then(Value::as_array) else {
+                    continue;
+                };
+                for key in bindings.iter().filter_map(Value::as_str) {
+                    let Some(contribution) = modifier_contributions.get(&(uses_identity, key))
+                    else {
+                        continue;
+                    };
+                    apply(contribution, winner_for(&owner_id, contribution));
+                }
             }
         }
 

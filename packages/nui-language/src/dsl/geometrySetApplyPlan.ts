@@ -1,3 +1,4 @@
+import { scopeChain } from "../scalars/lexicalScopeIndex";
 import type { DslDiagnostic, DslGeometrySetSelector, DslStatement } from "./dslTypes";
 import {
   DEFAULT_SOURCE_LAYER_ID, resolveSourceLexicalPathSegments,
@@ -35,11 +36,11 @@ export const buildGeometrySetApplyPlans = (
     if(!statementId)throw Error("geometrySetApply: missing canonical statement identity");
     const operands:GeometrySetApplyResolvedOperand[]=[];
     let invalid=false;
-    const report=(selector:DslGeometrySetSelector,role:GeometrySetApplyResolvedOperand["role"])=>{
+    const report=(selector:DslGeometrySetSelector,role:GeometrySetApplyResolvedOperand["role"],crossControl=false)=>{
       invalid=true;
       diagnostics.push({
-        severity:"error",code:`geometry-set-apply-invalid-${role}`,
-        message:role==="target"?"apply の対象には Group集合を指定してください。":`apply の ${role} には参照可能な ${role} 宣言を指定してください。`,
+        severity:"error",code:crossControl?"geometry-set-apply-cross-control-scope":`geometry-set-apply-invalid-${role}`,
+        message:crossControl?"制御ブロック内の apply は同じ条件・反復の内側にある描画図形だけを対象にできます。":role==="target"?"apply の対象には Group集合を指定してください。":`apply の ${role} には参照可能な ${role} 宣言を指定してください。`,
         line:statement.line,column:selector.span.start+1,statementIndex,logicalSpan:selector.span,
         ...(selector.physicalSpan?{physicalSpan:selector.physicalSpan}:{}),exactSpanOnly:true
       });
@@ -57,8 +58,23 @@ export const buildGeometrySetApplyPlans = (
       if(!declaration||declaration.kind!==(role==="target"?"geometrySet":role)){
         report(selector,role);return;
       }
-      if(role==="target"&&namespace.geometrySetPlans?.get(declaration.statementId)?.status==="invalid"){
-        report(selector,role);return;
+      if(role==="target"){
+        const plan=namespace.geometrySetPlans?.get(declaration.statementId);
+        if(!plan||plan.status==="invalid"){report(selector,role);return;}
+        // A template projection is valid under a control block only when
+        // all selected atoms share its exact lexical branch/iteration scope;
+        // otherwise a conditional attribute assignment outside that scope
+        // would be silently converted to an unconditional assignment.
+        const scope=namespace.scopeIndex.scopeOfStatement.get(statementIndex);
+        const dynamicScopes=scope?scopeChain(namespace.scopeIndex,scope).filter(id=>{
+          const kind=namespace.scopeIndex.scopes.get(id)?.kind;
+          return kind==="then"||kind==="else"||kind==="forGroup";
+        }):[];
+        if(dynamicScopes.length&&plan.members.some(member=>{
+          const atomScope=namespace.scopeIndex.scopeOfStatement.get(member.atom.statementIndex);
+          const chain=atomScope?scopeChain(namespace.scopeIndex,atomScope):[];
+          return dynamicScopes.some(id=>!chain.includes(id));
+        })){report(selector,role,true);return;}
       }
       operands.push({role,selector,segmentStatements:resolved.segments.map(item=>item.statementId),
         declarationStatementId:declaration.statementId,declarationStatementIndex:declaration.statementIndex});

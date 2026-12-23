@@ -1,6 +1,6 @@
 import type { DocumentId } from "../document/multiDocumentPrimitives";
 import { isGeometryDeclarationCategory } from "./dslConstructions";
-import type { CompiledDslDocument } from "./dslDocument";
+import type { CompiledDslDocument,DslDocumentData } from "./dslDocument";
 import type { DslDiagnostic, DslStatement } from "./dslTypes";
 import type { GeometrySetSourceAtom, GeometrySetSourceMember } from "./geometrySetSelection";
 import type { ModuleSemanticAnalysis, ResolvedModuleGeometryExport } from "./moduleSemanticTypes";
@@ -61,6 +61,12 @@ export type GeometrySetContext = {
   instancePath: readonly string[];
 };
 
+/** Exact narrow compiler inventory; available before evaluation dependency
+ * graph construction as well as from a completed document. */
+export type GeometrySetSelectionDocument = Pick<CompiledDslDocument,
+  "statementMap"|"statements"|"diagnostics"|"sourceLexicalNamespace"|"moduleSemanticAnalysis"|"moduleRuntimeContext"|"moduleMaterialization"> & {
+  document:Pick<DslDocumentData,"elements">|null;
+};
 export type GeometrySetTemplateMember = {
   templateElementId: ElementId;
   source: GeometrySetSourceMember;
@@ -78,7 +84,7 @@ const pathFor = (owner:SourceOwner) => owner.origin?.runtimeInstancePath??owner.
  * is an aggregate of its existing descendants, not a new container. This
  * selection is intentionally independent of layer/visibility/evaluation. */
 export const selectGeometrySetTemplates = (
-  compiled:CompiledDslDocument, context:GeometrySetContext
+  compiled:GeometrySetSelectionDocument, context:GeometrySetContext
 ):GeometrySetTemplateSelection => {
   if(!compiled.document || !compiled.statementMap || compiled.diagnostics.some(item=>item.severity==="error"))
     return {status:"invalid",reason:"unavailable"};

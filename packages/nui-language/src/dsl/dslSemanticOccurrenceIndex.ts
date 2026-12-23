@@ -2385,19 +2385,20 @@ const addGeometrySetOccurrences = (compiled: CompiledDslDocument, add: AddOccurr
   };
   const addSegments=(selection:{selector:import("./dslTypes").DslGeometrySetSelector;segmentStatements:readonly string[]})=>{
     const spans=selection.selector.segmentPhysicalSpans;
-    if(spans?.length!==selection.segmentStatements.length)return;
+    if(spans?.length!==selection.segmentStatements.length)return false;
     for(const [index,id] of selection.segmentStatements.entries()){
       const span=spans[index];
       if(span?.sourceRevision!==compiled.spans.sourceMap.sourceRevision||span.segments.length!==1)continue;
       const range=span.segments[0]!;
       add("reference",range.from,range.to,identityFor(id));
     }
+    return true;
   };
   for(const apply of namespace.geometrySetApplyPlans?.values()??[])
     for(const operand of apply.operands)addSegments(operand);
   for(const plan of namespace.geometrySetPlans?.values()??[]){
     for(const selection of plan.selectors){
-      addSegments(selection);
+      if(!addSegments(selection))continue;
       const member=selection.selector.reference.postfix?.[0];
       if(member?.kind!=="member")continue;
       const span={

@@ -7,15 +7,18 @@ export type SourceLayerAssignment = {
   layerIdentity: string;
   layerName: string;
   layerDocumentId?: string;
+  /** Exact defining instance for a resolved apply Layer, independent of the drawable. */
+  ownerInstancePath?: readonly string[];
   explicit: boolean;
 };
 
-export type EffectiveDrawableLayer = Pick<SourceLayerAssignment, "layerIdentity" | "layerName" | "layerDocumentId">;
+export type EffectiveDrawableLayer = Pick<SourceLayerAssignment, "layerIdentity" | "layerName" | "layerDocumentId" | "ownerInstancePath">;
 
-const effectiveMembership = ({ layerIdentity, layerName, layerDocumentId }: SourceLayerAssignment): EffectiveDrawableLayer => ({
+const effectiveMembership = ({ layerIdentity, layerName, layerDocumentId,ownerInstancePath }: SourceLayerAssignment): EffectiveDrawableLayer => ({
   layerIdentity,
   layerName,
-  ...(layerDocumentId === undefined ? {} : { layerDocumentId })
+  ...(layerDocumentId === undefined ? {} : { layerDocumentId }),
+  ...(ownerInstancePath===undefined?{}:{ownerInstancePath})
 });
 
 /**

@@ -1629,6 +1629,11 @@ export const buildOutputPlan = ({
     }
     if (membership) assignmentByElementId.set(elementId, membership);
   }
+  // Explicit compiled apply membership is an effective assignment, not a
+  // mutation of the directly authored layer. Its owner may be a caller.
+  for(const element of compiledDocument.document.elements){
+    if(element.effectiveApplyLayer)assignmentByElementId.set(element.id,{...element.effectiveApplyLayer,explicit:true});
+  }
   const generatedTemplateById = runtimeTemplateIdsByGeneratedId(evaluation.forGroupGeneratedRows);
   const effectiveLayerByElementId = projectEffectiveDrawableLayers({
     elements: compiledDocument.document.elements,
@@ -1639,9 +1644,16 @@ export const buildOutputPlan = ({
     ? undefined
     : effectiveLayerByElementId.get(elementId);
   const selectsLayer = (elementId: ElementId, membership: EffectiveDrawableLayer) => {
-    if (selectedLayers.ordinary.has(membership.layerIdentity) || selectedLayers.allByName.has(membership.layerName)) return true;
+    if(selectedLayers.allByName.has(membership.layerName))return true;
+    if(selectedLayers.ordinary.has(membership.layerIdentity)){
+      const rootId=compiledDocument.moduleRuntimeContext?.rootDocumentId??compiledDocument.moduleMaterialization?.rootDocumentId;
+      if(membership.ownerInstancePath===undefined||membership.layerIdentity===DEFAULT_SOURCE_LAYER_ID||
+        (membership.ownerInstancePath.length===0&&membership.layerDocumentId===rootId))return true;
+    }
     const requested = selectedLayers.publicByLayer.get(membership.layerIdentity);
     if (!requested) return false;
+    if(membership.ownerInstancePath!==undefined)return requested.some(slot=>slot.documentId===membership.layerDocumentId&&
+      slot.instancePath.length===membership.ownerInstancePath!.length&&slot.instancePath.every((id,index)=>membership.ownerInstancePath![index]===id));
     const sourceId = generatedTemplateById.get(elementId) ?? elementId;
     const origin = compiledDocument.moduleMaterialization?.originByRuntimeElementId.get(sourceId);
     const path = origin?.runtimeInstancePath ?? origin?.instancePath;

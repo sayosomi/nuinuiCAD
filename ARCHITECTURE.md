@@ -251,8 +251,16 @@ same Module export, source-owner, runtime containment and generated-occurrence
 facts used by the compiler and evaluator. A set does not create a namespace,
 drawable or container. Template membership and evaluated drawable occurrence
 membership are separate queries; neither owns visibility or output filtering.
-Future attribute, placement and editor consumers reuse these queries rather
-than interpreting the authored selection again.
+Attribute application uses this selection through
+`dsl/geometrySetApplyPlan.ts` and `dsl/geometrySetEffectiveAttributes.ts`.
+The effective projection orders direct and apply contributions by
+definition/caller instance and authored position. It keeps direct source
+attributes intact; both evaluator implementations consume the same resolved
+Style contribution order, and Canvas/formal output consume the winning Layer
+identity and its own document/instance path independently of visibility. One
+selection per Group and exact context is reused across applications. Placement
+and editor consumers use these canonical queries rather than interpreting the
+authored selection again.
 
 
 ### Typed scalar expressions

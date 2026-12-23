@@ -84,7 +84,11 @@ const remapBaseLineIds = (baseLineIds: ElementId[], idMap: Map<ElementId, Elemen
   baseLineIds.map((id) => mapId(id, idMap));
 
 export const remapElementReferences = (source: CadElement, idMap: Map<ElementId, ElementId>): CadElement => {
-  const element = source;
+  const element = source.orderedStyleContributions ? {
+    ...source,orderedStyleContributions:source.orderedStyleContributions.map(entry=>({
+      ...entry,ownerElementId:mapId(entry.ownerElementId,idMap)
+    }))
+  } : source;
 
   switch (element.type) {
     case "group":
