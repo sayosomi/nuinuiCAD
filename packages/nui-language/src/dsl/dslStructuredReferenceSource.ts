@@ -1,3 +1,4 @@
+import { getPointAnchor } from "../parameters/parameterAccess";
 import { parseBezierKnots } from "./dslBezierKnots";
 import { constructionFor, isGeometryDeclarationCategory } from "./dslConstructions";
 import { geometryReferenceRoleForConstructionArgument } from "./dslGeometryReferenceRole";
@@ -198,7 +199,7 @@ export const occupiedStructuredPickSource = (compiled: CompiledDslDocument, targ
     geometryInterface:target.expectedGeometryInterface } : null;
 };
 
-/** Ordinary pure construction parameters use the very same physical
+/** Ordinary construction parameters use the very same physical
  * argument owner and the registry's typed role as empty markers. The
  * first completed ordinary slice admits only static file scope without
  * mutation recipes or materialized calls; other runtime owners remain
@@ -207,18 +208,24 @@ export const occupiedConstructionPickSource=(compiled:CompiledDslDocument,target
   const structured=occupiedStructuredPickSource(compiled,target);
   if(structured)return {...structured,slotKind:"structured" as const};
   const owner=completedConstructionOwner(compiled,target);
-  if(!owner||owner.scope.kind!=="file"||target.multiplicity!=="single"||
+  if(!owner||!isGeometryDeclarationCategory(owner.statement.category)||owner.scope.kind!=="file"||target.multiplicity!=="single"||
      compiled.runtimeTransformationRecipes?.length||compiled.moduleMaterialization?.instanceBaseGeometrySnapshots.length||
      compiled.statements.some(item=>item.kind==="element"&&(item.type==="forGroup"||item.type==="conditionalGroup")))return null;
   const {anchor,statement,scope,logical}=owner;
   const matches=statement.attrs.flatMap(attr=>{
     const schema=geometryReferenceRoleForConstructionArgument(statement,attr.key);
-    if(!schema||!schema.construction.pureValueInterface||schema.argument.special||schema.role.optional||
+    if(!schema||schema.argument.special||
        schema.role.multiplicity!=="single"||schema.role.role!==target.role||
        schema.role.expectedGeometryInterface!==target.expectedGeometryInterface)return [];
     const source=occupiedArgumentSource(statement,attr.key,logical,compiled.spans.sourceMap);
     if(!source||source.physical.segments.length!==1||
        source.physical.segments[0]?.from!==target.range.from||source.physical.segments[0]?.to!==target.range.to)return [];
+    if(schema.role.optional){
+      const parameter=schema.argument.parameterKey??attr.key;
+      const elementId=compiled.statementMap?.elementIdByStatementIndex.get(anchor.statementIndex);
+      const element=compiled.document?.elements.find(item=>item.id===elementId);
+      if(!element||!getPointAnchor(element,parameter))return [];
+    }
     return [{label:attr.key,ordinal:undefined as number|undefined}];
   });
   return matches.length===1?{...matches[0]!,slotKind:"ordinary" as const,statementId:anchor.statementId,type:statement.type,

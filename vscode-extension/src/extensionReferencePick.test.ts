@@ -689,20 +689,34 @@ describe("#2570 S2a registered transformCopy slot command (contract fixture)", (
     ["arc Work=arc(center:A,radius:3,start:0,end:180)","center","A","C"],
     ["arc Work=through(point1:A,point2:C,point3:B)","point1","A","New"],
     ["arc Work=through(point1:A,point2:C,point3:B)","point2","C","D"],
-    ["arc Work=through(point1:A,point2:C,point3:B)","point3","B","D"]
+    ["arc Work=through(point1:A,point2:C,point3:B)","point3","B","D"],
+    ["point Work=from(source:A)","source","A","C"],
+    ["line Work=from(source:L)","source","L","Upper"],
+    ["path Work=from(source:L)","source","L","Upper"],
+    ["line Work=split(source:L,at:Mid)","source","L","Lcopy"],
+    ["line Work=split(source:L,at:Mid)","at","Mid","Cut2"],
+    ["arc Work=corner(end1:L#end,end2:Right#start,radius:2)","end1","L#end","Lcopy#end"],
+    ["arc Work=corner(end1:L#end,end2:Right#start,radius:2)","end2","Right#start","RightCopy#start"],
+    ["line Work=mirrorCopy(axis1:A,axis2:C,baseLines:[L])","axis1","A","B"],
+    ["line Work=mirrorCopy(axis1:A,axis2:C,baseLines:[L])","axis2","C","D"],
+    ['image Work=image(source:"guide.png",origin:A,naturalWidthPx:300,naturalHeightPx:150,sourceDpi:300)',"origin","A","C"],
+    ['text Work=label(text:"X",anchor:A,size:3)',"anchor","A","C"]
   ] as const;
   it.each(ordinaryCompletedCases.flatMap(([form,key,old,replacement])=>
-    [false,true].flatMap(forged=>[false,...(form.includes("offset(from:")||form.includes("onLine(")||form.includes("intersection(")||form.includes("segment(")||form.includes("through(")?[true]:[])].map(group=>({form,key,old,replacement,forged,group})))
+    [false,true].flatMap(forged=>[false,...(form.includes("offset(from:")||form.includes("onLine(")||form.includes("intersection(")||form.includes("segment(")||form.includes("through(")||form.includes("split(")||form.includes("corner(")||form.includes("mirrorCopy(")||form.includes("label(")?[true]:[])].map(group=>({form,key,old,replacement,forged,group})))
   ))("#2916 completed ordinary source $form $key group=$group forged=$forged",async({form,key,old,replacement,forged,group})=>{
     const raw=["nui 1",...(group?['import "./lib.nui" as lib',"group Outer {","group Inside {"]:[]),"point A=coordinate(x:0,y:0)","point B=coordinate(x:50,y:0)",
       "point C=coordinate(x:0,y:20)","point D=coordinate(x:50,y:20)","point Mid=coordinate(x:25,y:0)",
-      "point High=coordinate(x:25,y:20)","point New=coordinate(x:10,y:7)",
+      "point High=coordinate(x:25,y:20)","point New=coordinate(x:10,y:7)","point Cut2=coordinate(x:35,y:0)",
       "line L=segment(start:A,end:B)","line Lcopy=segment(start:A,end:B)","line Upper=segment(start:C,end:D)",
       "line Rail=segment(start:Mid,end:High)","line Right=segment(start:B,end:D)","line RightCopy=segment(start:B,end:D)",
       "curve Curve1=bezier(start:A,end:B,startAngle:90,startLength:8,endAngle:90,endLength:8)",
       "curve Curve2=bezier(start:A,end:B,startAngle:90,startLength:12,endAngle:90,endLength:12)",
       "arc Circle1=arc(center:A,radius:3,start:0,end:360)","arc Circle2=arc(center:B,radius:4,start:0,end:360)",
-      "arc Circle3=arc(center:C,radius:2,start:0,end:360)",form,"point Keep=coordinate(x:17,y:19)",...(group?["}","}"]:[])].join("\n");
+      "arc Circle3=arc(center:C,radius:2,start:0,end:360)",form,
+      ...(form.includes("split(")||form.includes("corner(")?["point Reader=from(source:L#end)","point ReaderCopy=from(source:Lcopy#end)",
+        "point RightReader=from(source:Right#start)","const Len:number=L#length"]:[]),
+      "point Keep=coordinate(x:17,y:19)",...(group?["}","}"]:[])].join("\n");
     const from=raw.indexOf(key+":"+old,raw.indexOf(" Work"))+key.length+1;
     expect(from).toBeGreaterThan(0);
     await setupNative(raw,from,old,async({doc,run,replies,emit,patches,pickListenerCount,waitForPickRetirement,rust,undo,currentCompleted})=>{
@@ -729,7 +743,8 @@ describe("#2570 S2a registered transformCopy slot command (contract fixture)", (
           const real=await rust.evaluateInput(input);
           if(++calls!==2||!forged)return real;
           const id=input.elements.find(element=>element.name==="Work")!.id;
-          return {...real,computedGeometry:real.computedGeometry.filter(row=>row.elementId!==id)};
+          return {...real,computedGeometry:real.computedGeometry.filter(row=>row.elementId!==id),
+            mirrorCopyPreviews:real.mirrorCopyPreviews?.filter(row=>row.elementId!==id)};
         };
         await emit({...pick,status:"confirmed",resultKind:"geometry",references:[selected!]});
         await retired;

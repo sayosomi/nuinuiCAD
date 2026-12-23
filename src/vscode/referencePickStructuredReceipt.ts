@@ -1,5 +1,5 @@
 import {
-  occupiedConstructionPickSource, sourceOwnerForRuntimeElementId, structuredAuthoredPickScope, structuredPickScope, structuredReplacementMatches, type CompiledDslDocument, type DslReferencePickTarget
+  geometryLineConsumerPolicyFor, getParameterDefinitions, getParameterValue, occupiedConstructionPickSource, sourceOwnerForRuntimeElementId, structuredAuthoredPickScope, structuredPickScope, structuredReplacementMatches, type CompiledDslDocument, type DslReferencePickTarget
 } from "@nuinuicad/nui-language";
 import { isLastGoodDslDocument, type LastGoodDslDocument } from "@nuinuicad/nui-language/document";
 import { evaluateElements } from "../geometry/evaluate";
@@ -182,7 +182,35 @@ const occupiedScope=(compiled:CompiledDslDocument,target:DslReferencePickTarget)
 export const isOccupiedConstructionGraphPick=(compiled:CompiledDslDocument,target:DslReferencePickTarget)=>
   !!occupiedScope(compiled,target);
 
-/** Completed structured operands use the same independent frame proof as
+/** A construction can modify existing source geometry in addition to its
+ * own receiver (split and corner are examples). Derive its mutation inputs
+ * from the canonical parameter consumer policy and required graph edges.
+ * The union of old/new targets is necessary: replacement can restore an
+ * old source as well as modify the new one. Never expand by native results. */
+const constructionMutationTargets=(execution:LastGoodDslDocument,receivers:readonly string[])=>{
+  const graph=execution.typedDependencyGraph;
+  if(!graph)return null;
+  const ids=new Set<string>();
+  for(const receiver of receivers){
+    const element=execution.document.elements.find(item=>item.id===receiver);
+    if(!element)return null;
+    const direct=graph.directByEndpointId.get("element:"+receiver)??[];
+    for(const parameter of getParameterDefinitions(element)){
+      if(geometryLineConsumerPolicyFor(element.type,parameter.key)!=="identityMutation")continue;
+      const value=getParameterValue(element,parameter.key);
+      const id=parameter.kind==="lineReference"&&typeof value==="string"?value:
+        parameter.kind==="lineEndpointReference"&&value&&typeof value==="object"&&"lineId" in value&&typeof value.lineId==="string"?value.lineId:null;
+      if(!id||id===receiver||!execution.document.elements.some(item=>item.id===id)||
+         !direct.some(edge=>edge.kind==="geometry"&&!edge.reason&&edge.requiredness==="required"&&
+           edge.to.kind==="geometry-stage"&&edge.to.ownerId===id&&
+           equalFinite(edge.to.stagePath,["final"])&&edge.to.occurrenceIndex===undefined))return null;
+      ids.add(id);
+    }
+  }
+  return ids;
+};
+
+/** Completed structured and ordinary operands use the same independent frame proof as
  * released holes, but their existing receiver/dependents may change.
  * All other publications are retained exactly without geometry-name matching. */
 export const verifyOccupiedConstructionPickCompletion = async (
@@ -206,8 +234,14 @@ export const verifyOccupiedConstructionPickCompletion = async (
     const newPaths=moduleReceiverPaths(completed,scope.definitionId,scope.calls,new Set(newReceivers),false);
     if(!oldPaths||!newPaths||!equalFinite(oldPaths,newPaths))return false;
   }else if(oldReceivers.length!==1)return false;
-  const a=affectedRuntimeFromSeeds(source,{elements:oldReceivers});
-  const b=affectedRuntimeFromSeeds(completed,{elements:newReceivers});
+  const oldMutationTargets=constructionMutationTargets(source,oldReceivers);
+  const newMutationTargets=constructionMutationTargets(completed,newReceivers);
+  if(!oldMutationTargets||!newMutationTargets)return false;
+  const seeds=[...new Set([...oldReceivers,...oldMutationTargets,...newMutationTargets])];
+  if(seeds.some(id=>!source.document.elements.some(item=>item.id===id)||
+      !completed.document.elements.some(item=>item.id===id)))return false;
+  const a=affectedRuntimeFromSeeds(source,{elements:seeds});
+  const b=affectedRuntimeFromSeeds(completed,{elements:seeds});
   if(!a||!b)return false;
   const initial=prepareRustEvaluation(source.document.elements,optionsFor(source));
   const final=prepareRustEvaluation(completed.document.elements,optionsFor(completed));
