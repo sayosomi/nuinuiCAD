@@ -1,3 +1,4 @@
+import { canvasIdentityOwnerPathsFor } from "../model/referencePickPresentationPath";
 import type { NumericBindingRuntimeEntry } from "../geometry/numericBindingRuntime";
 import { canvasExampleCopyOccurrenceFor, type CanvasExampleCopyOccurrence } from "./canvasReferenceCopy";
 import { generatedCanvasReferenceRoots, type GeneratedCanvasReferenceRoot } from "../model/referencePickCandidates";
@@ -10,7 +11,7 @@ import {
   type PreparedRustEvaluation
 } from "../geometry/rustEvaluationRunner";
 import {
-  NEW_DOCUMENT_DSL_MAJOR_VERSION,
+  NEW_DOCUMENT_DSL_MAJOR_VERSION, buildSourceLexicalNamespaceIndex,
   type CompiledDslDocument,
   type DslDocumentData,
   type DslStatement,
@@ -84,6 +85,7 @@ type SerializedDslDocumentData = Omit<
 };
 
 export type SerializedSourceEditingDocument = {
+  namespaceTransition?: true;
   sourceText: string;
   sourceRevision: number;
   majorVersion: NonNullable<CompiledDslDocument["majorVersion"]>;
@@ -145,6 +147,8 @@ export type VscodeMultiDocumentCanvasRuntimeSnapshot = {
     revealMaterialization?: VscodeMultiDocumentRevealMaterialization;
     sourceEditing?: SerializedSourceEditingDocument;
     generatedReferenceRoots?: readonly (readonly [ElementId, GeneratedCanvasReferenceRoot])[];
+    /** Display only: lexical/instance captions from this complete Host graph. */
+    identityOwnerPaths?: readonly (readonly [ElementId,string])[];
     /** Narrow compiler-verified owner evidence; never includes ModuleRuntimeContext. */
     sourceOwnership?: DuplicateSnapshotRuntimeSourceOwnership;
     /** Mirror owners with a proven direct caller in this exact root frame. */
@@ -186,6 +190,7 @@ export type VscodeMultiDocumentCanvasRuntimePresentation = {
   lockedBezierStartLengthIds?: ReadonlySet<ElementId>;
   savedDependencyCount?: number;
   generatedReferenceRoots?: ReadonlyMap<ElementId, GeneratedCanvasReferenceRoot>;
+  identityOwnerPaths?: ReadonlyMap<ElementId,string>;
   sourceOwnership?: DuplicateSnapshotRuntimeSourceOwnership;
   directExternalMirrorNavigationIds?: ReadonlySet<ElementId>;
 };
@@ -272,6 +277,7 @@ export const serializeSourceEditingDocument = (
 ): SerializedSourceEditingDocument | undefined => {
   if (!compiled.document || !compiled.statementMap || !compiled.majorVersion) return undefined;
   return {
+    ...(compiled.namespaceTransition ? { namespaceTransition: true as const } : {}),
     sourceText: compiled.spans.sourceMap.source,
     sourceRevision: compiled.spans.sourceMap.sourceRevision,
     majorVersion: compiled.majorVersion,
@@ -305,6 +311,15 @@ export const deserializeSourceEditingDocument = (
     },
     sourceElementsByStatementIndex: new Map(sourceEditing.sourceElementsByStatementIndex),
     diagnostics: [],
+    // The published exact Source IDs also determine its static lexical owner.
+    // No local evaluation or external semantic resolution is authorized by this index.
+    ...(sourceEditing.namespaceTransition ? {
+      namespaceTransition: true as const,
+      sourceLexicalNamespace: buildSourceLexicalNamespaceIndex(
+        sourceEditing.statements, new Map(sourceEditing.statementMap.statementIdByStatementIndex ?? []),
+        { namespaceTransition: true, stagedAuthoredEndpoint: true }
+      )
+    } : {}),
     ...(moduleMaterialization ? { moduleMaterialization } : {})
   }
 });
@@ -655,6 +670,8 @@ const projectCanvasRuntime = ({
     ? [...generatedCanvasReferenceRoots(document)]
     : [];
 
+  const identityOwnerPaths = !evaluationOnly && !unassignedDraft && document.namespaceTransition
+    ? [...(canvasIdentityOwnerPathsFor(document) ?? [])] : [];
   const rootLayerSourceDocument = canvasLayerSourceDocumentFor({
     documentId: String(rootRuntimeDocument.documentId),
     sourceLexicalNamespace: rootRuntimeDocument.sourceLexicalNamespace,
@@ -683,6 +700,7 @@ const projectCanvasRuntime = ({
         origins: [],
         ...(!unassignedDraft ? { sourceEditing } : {}),
         ...(generatedReferenceRoots.length ? { generatedReferenceRoots } : {}),
+        ...(identityOwnerPaths.length ? { identityOwnerPaths } : {}),
         sourceOwnership
       }
     };
@@ -721,6 +739,7 @@ const projectCanvasRuntime = ({
       })),
       ...(!evaluationOnly ? { sourceEditing: serializeSourceEditingDocument(document) } : {}),
       ...(generatedReferenceRoots.length ? { generatedReferenceRoots } : {}),
+      ...(identityOwnerPaths.length ? { identityOwnerPaths } : {}),
       sourceOwnership,
       ...(lockedBezierStartLengthIds.length ? { lockedBezierStartLengthIds } : {}),
       ...(directExternalMirrorNavigationIds.length ? { directExternalMirrorNavigationIds } : {}),
@@ -906,6 +925,9 @@ export const canvasRuntimePresentationFor = (
         snapshot.modulePresentation.directExternalMirrorNavigationIds?.length
       ? { directExternalMirrorNavigationIds: new Set(snapshot.modulePresentation.directExternalMirrorNavigationIds) }
       : {}),
+    ...(!snapshot.identityOnly && !snapshot.evaluationOnly && !snapshot.partialEvaluation &&
+        snapshot.modulePresentation.identityOwnerPaths?.length
+      ? { identityOwnerPaths: new Map(snapshot.modulePresentation.identityOwnerPaths) } : {}),
     ...(snapshot.modulePresentation.sourceOwnership
       ? { sourceOwnership: snapshot.modulePresentation.sourceOwnership }
       : {})

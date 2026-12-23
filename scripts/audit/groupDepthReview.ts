@@ -37,7 +37,7 @@ export const reviewedGroupDepthGuards: readonly ReviewedGuard[] = [
     path: "src/vscode/canvasMixedPolarDrag.ts",
     expression: "group.enclosing",
     classification: "implementation-limit",
-    rationale: "Mixed polar drag admits one Group but refuses a Group with any enclosing statement. #2970 must preserve edit and evaluator proofs, not this one-hop ceiling."
+    rationale: "Legacy public mixed polar drag retains the one-Group guard until cutover. Internal namespace interpretation uses the exact static root-owned Source scope at arbitrary depth; the existing drag, numeric and evaluator proofs remain (#2970, #2971)."
   },
   {
     path: "packages/nui-language/src/dsl/dslMoveElementToGroup.ts",

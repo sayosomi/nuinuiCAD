@@ -133,8 +133,8 @@ export type VscodeOutputPreviewGraphAuthority = {
   rootSourceRevision: number;
 };
 
-export const outputPreviewRequiresGraph = (source: string): boolean =>
-  parseDslSnapshot({ normalizedSource: source.replace(/\r\n/g, "\n"), sourceRevision: 0 })
+export const outputPreviewRequiresGraph = (source: string, namespaceTransition?: true): boolean =>
+  parseDslSnapshot({ normalizedSource: source.replace(/\r\n/g, "\n"), sourceRevision: 0 }, undefined, namespaceTransition)
     .statements.some(statement => statement.kind === "import" && !statement.enclosing);
 
 export const outputPreviewGraphAuthorityFor = (

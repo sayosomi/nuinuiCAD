@@ -1,5 +1,6 @@
 import {
   formatDslReferencePath, moduleGeometryInterfaceTypeOfElement, resolveAuthoredSourceGeometryDeclaration, resolveSourceLexicalPath,
+  sourceNamedScopePath, staticSourceOwnerForStatement,
   type CompiledDslDocument
 } from "@nuinuicad/nui-language";
 import type { ComputedGeometry, EvaluationResult } from "../types/geometry";
@@ -119,7 +120,12 @@ export const canvasModuleDefinitionReferenceCopyLeaf = (
   const moduleScope = `module:${definition.statementId}`;
   const segments = head ? [head.name, declaration.name] : [declaration.name];
   let anchor = head ?? declaration;
-  while (anchor.scopeId !== moduleScope) {
+  if (compiled.namespaceTransition) {
+    const owner = staticSourceOwnerForStatement(namespace, anchor.statementIndex);
+    const names = sourceNamedScopePath(compiled.statements, namespace, anchor.scopeId, moduleScope, false);
+    if (owner?.boundary.id !== moduleScope || !names) return null;
+    segments.unshift(...names);
+  } else while (anchor.scopeId !== moduleScope) {
     const scope = namespace.scopeIndex.scopes.get(anchor.scopeId);
     if (scope?.kind !== "group" || !scope.parentId) return null;
     const owner = namespace.declarationsByScope.get(scope.parentId)
@@ -210,9 +216,14 @@ export const canvasExampleCopyOccurrenceFor = (
       !moduleGeometryInterfaceTypeOfElement(declaration)) return null;
   if (declaration.extractPart) return canvasModuleDefinitionReferenceCopyLeaf(compiled, runtimeElementId, expectedGraphRoot)
     ? { declarationIndex: origin.sourceStatementIndex, instanceIndex, definitionIndex, runtimeElementId } : null;
-  let owner = scopes.scopeOfStatement.get(origin.sourceStatementIndex);
-  while (owner && scopes.scopes.get(owner)?.kind === "group") owner = scopes.scopes.get(owner)?.parentId ?? undefined;
-  if (owner !== `module:${origin.moduleDefinitionStatementId}`) return null;
+  if (compiled.namespaceTransition) {
+    if (staticSourceOwnerForStatement(namespace, origin.sourceStatementIndex)?.boundary.id !==
+        `module:${origin.moduleDefinitionStatementId}`) return null;
+  } else {
+    let owner = scopes.scopeOfStatement.get(origin.sourceStatementIndex);
+    while (owner && scopes.scopes.get(owner)?.kind === "group") owner = scopes.scopes.get(owner)?.parentId ?? undefined;
+    if (owner !== `module:${origin.moduleDefinitionStatementId}`) return null;
+  }
   return { declarationIndex: origin.sourceStatementIndex, instanceIndex, definitionIndex, runtimeElementId };
 };
 

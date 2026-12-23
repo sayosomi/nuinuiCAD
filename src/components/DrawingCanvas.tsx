@@ -1304,8 +1304,12 @@ export const DrawingCanvas = forwardRef<DrawingCanvasHandle, DrawingCanvasProps>
   const generatedDisplayNames = hostAdapter.generatedSelection?.displayNames;
   const displayIdentityName = useCallback((candidate: CanvasIdentityCandidate) => {
     const name = generatedDisplayNames?.get(candidate.elementId);
-    return name === undefined ? candidate : { ...candidate, name };
-  }, [generatedDisplayNames]);
+    const template = generatedHitEligibility?.get(candidate.elementId)?.templateElementId;
+    const ownerPath = hostAdapter.identityOwnerPaths?.get(template ?? candidate.elementId);
+    return name === undefined && ownerPath === undefined ? candidate : {
+      ...candidate, ...(name !== undefined ? { name } : {}), ...(ownerPath !== undefined ? { ownerPath } : {})
+    };
+  }, [generatedDisplayNames, generatedHitEligibility, hostAdapter.identityOwnerPaths]);
   const interactiveOverlayIdentityCandidates = useMemo(
     () => computedOverlayIdentityCandidates.filter(({ elementId }) =>
       !previewElementIds.has(elementId) && selectionEligibleElementIds.has(elementId)
@@ -1349,10 +1353,10 @@ export const DrawingCanvas = forwardRef<DrawingCanvasHandle, DrawingCanvasProps>
       : null;
   }, [displayIdentityName, hoverIdentityState, primaryIdentityLabelId, showCanvasGeometryNames, showCanvasPointNames]);
   const displayedOverlapCandidateSession = useMemo(() =>
-    overlapCandidateSession && generatedDisplayNames?.size
+    overlapCandidateSession && (generatedDisplayNames?.size || hostAdapter.identityOwnerPaths?.size)
       ? { ...overlapCandidateSession, candidates: overlapCandidateSession.candidates.map(displayIdentityName) }
       : overlapCandidateSession,
-  [displayIdentityName, generatedDisplayNames, overlapCandidateSession]);
+  [displayIdentityName, generatedDisplayNames, hostAdapter.identityOwnerPaths, overlapCandidateSession]);
   const canvasFills = useMemo(() => projectCanvasFills(evaluation), [evaluation]);
   const canvasPaintOrder = useMemo(() => canvasAuthoredPaintOrder(elements, evaluation), [elements, evaluation]);
   const paintFills = useMemo(() => lockedCandidateEvaluation ? projectCanvasFills(lockedCandidateEvaluation) : canvasFills, [lockedCandidateEvaluation,canvasFills]);
@@ -3088,6 +3092,11 @@ export const DrawingCanvas = forwardRef<DrawingCanvasHandle, DrawingCanvasProps>
     }
     if (canvasSelectionContainsReadOnly(useCadUiStore.getState(), elementId) ||
         !interactiveOverlayPoints.some(({ point }) => point.elementId === elementId)) {
+      // A point which cannot start a drag must not swallow the provisional
+      // overlap choice. Open the existing selection session with its original
+      // snapshot; the selected drawable remains read-only.
+      if (overlapSelectionBefore && isPointCandidate &&
+          openOverlapSession(screen, identityCandidates, selectionMode, overlapSelectionBefore)) return;
       scheduleEditorFocus(intent.pointerId, intent.pointerReleased);
       return;
     }
@@ -3097,6 +3106,8 @@ export const DrawingCanvas = forwardRef<DrawingCanvasHandle, DrawingCanvasProps>
     const dragElement = dragBase.baseElements.find(element => element.id === elementId);
     const mixedPolar = dragElement && hostAdapter.mixedPolarDragFor?.(dragElement);
     if (mixedPolar === null || (mixedPolar && !dragBase.baseEvaluation)) {
+      if (overlapSelectionBefore && isPointCandidate &&
+          openOverlapSession(screen, identityCandidates, selectionMode, overlapSelectionBefore)) return;
       scheduleEditorFocus(intent.pointerId, intent.pointerReleased);
       return;
     }

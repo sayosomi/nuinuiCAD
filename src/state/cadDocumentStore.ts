@@ -153,7 +153,7 @@ export type CadDocumentState = {
   replaceDocument: (document: DslDocumentData, filePath: string | null) => void;
   replaceTextDocument: (
     sourceText: string,
-    options: { currentFilePath: string | null; dirtySinceSave: boolean; stagedRootScalarReferenceRoles?: true }
+    options: { currentFilePath: string | null; dirtySinceSave: boolean; stagedRootScalarReferenceRoles?: true; namespaceTransition?: true }
   ) => void;
   markDocumentSaved: (filePath: string, savedSourceText: string) => void;
   recordCanvasSelection: (previousSelection: SelectionSnapshot) => void;
@@ -859,7 +859,7 @@ export const useCadDocumentStore = create<CadDocumentState>((set, get) => ({
       selectionAnchorElementId: null
     };
     set((state) => {
-      const compiled = compileFreshCanonicalText(sourceText, options.stagedRootScalarReferenceRoles);
+      const compiled = compileFreshCanonicalText(sourceText, options.stagedRootScalarReferenceRoles, options.namespaceTransition);
       selectionElements = compiled.doc.document.elements;
       return {
         ...canonicalFields(compiled),
@@ -936,7 +936,7 @@ export const useCadDocumentStore = create<CadDocumentState>((set, get) => ({
     set((state) => {
       const adjacent = direction === "undo" ? state.past.at(-1) : state.future[0];
       if (options?.requireReset || !adjacent || adjacent.text !== sourceText) {
-        const authoritative = compileFreshCanonicalText(sourceText);
+        const authoritative = compileFreshCanonicalText(sourceText, state.currentCompiled.stagedRootScalarReferenceRoles, state.currentCompiled.namespaceTransition);
         selectionResult.value = {
           elements: authoritative.doc.document.elements,
           selection: {

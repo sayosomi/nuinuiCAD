@@ -1,5 +1,5 @@
 import type { NumericBindingRuntimeEntry } from "../geometry/numericBindingRuntime";
-import { atan2Degrees360, sourceOwnerForRuntimeElementId, type CompiledDslDocument } from "@nuinuicad/nui-language";
+import { atan2Degrees360, sourceOwnerForRuntimeElementId, staticSourceOwnerForStatement, type CompiledDslDocument } from "@nuinuicad/nui-language";
 import { geometryDragSourceProofFor } from "@nuinuicad/nui-language/document";
 import { polarPointGeometryKernel } from "../geometry/geometryValueKernels";
 import { computedReferencePathValue } from "../geometry/numericExpressionsRuntime";
@@ -35,13 +35,21 @@ export const mixedPolarDragConstraintFor = (
   const target = sourceOf(point.id);
   if (target?.statement.construction !== "polar") return null;
   const scope = target.statement.enclosing;
-  if (scope) {
+  const namespace = compiled.namespaceTransition ? compiled.sourceLexicalNamespace : undefined;
+  const targetScope = namespace?.scopeIndex.scopeOfStatement.get(target.index);
+  if (namespace) {
+    // An ordinary root-owned Source declaration can live at any named lexical
+    // depth. The shared static owner rejects dynamic/control/module scopes.
+    if (!targetScope || staticSourceOwnerForStatement(namespace, target.index)?.boundary.kind !== "root") return null;
+  } else if (scope) {
     const group = compiled.statements[scope.statementIndex];
     if (scope.branch !== "then" || group?.kind !== "group" || group.enclosing) return null;
   }
   const sameScope = (id: string) => {
     const source = sourceOf(id);
-    return source && source.statement.enclosing?.statementIndex === scope?.statementIndex &&
+    if (!source) return null;
+    if (namespace) return namespace.scopeIndex.scopeOfStatement.get(source.index) === targetScope ? source : null;
+    return source.statement.enclosing?.statementIndex === scope?.statementIndex &&
       source.statement.enclosing?.branch === scope?.branch ? source : null;
   };
   const namedPoint = (id: string) => {

@@ -253,3 +253,27 @@ describe("Browse candidate tree presentation", () => {
     ]);
   });
 });
+
+it("groups canonical source scopes without changing leaf identity or Copy heading", () => {
+  const base = "Pattern::Guide::Seam::Ends::Detail::Rail";
+  const scopes = ["Pattern", "Guide", "Seam", "Ends", "Detail"].map(label => ({ id: label, label }));
+  const option = { ...geometryOption(base), presentationPath: { scopes, name: "Rail" } };
+  const hits = ["runtime-one", "runtime-two"].map(candidateElementId => ({ candidateElementId, option }));
+  const roots = referencePickBrowseTree(hits, true);
+  expect(roots).toHaveLength(1);
+  let parent = roots[0]!;
+  for (const name of scopes.map(scope => scope.label)) {
+    expect(parent.label).toBe(name);
+    if (name === "Detail") break;
+    const child = parent.children[0];
+    if (child?.kind !== "branch") throw new Error("missing lexical scope");
+    parent = child;
+  }
+  expect(parent.children.map(node => node.kind === "branch" ? [node.label, node.drawableLabel] : null))
+    .toEqual([["Rail", "#1"], ["Rail", "#2"]]);
+  const copy = referencePickBrowseTree(hits, true, false);
+  expect(copy.map(node => node.label)).toEqual([base, base]);
+  expect(parent.children.map(node => node.id)).toEqual(copy.map(node => node.id));
+  expect(parent.children.map(node => node.kind === "branch" ? node.children[0]?.id : null))
+    .toEqual(copy.map(node => node.children[0]?.id));
+});

@@ -1,0 +1,20 @@
+nui 1
+export module Marker(dx: number) {
+  namespace Body {
+    namespace Guide {
+      namespace Seam {
+        namespace Ends {
+          namespace Detail {
+            point Tip = coordinate(x: dx, y: 10)
+            line Rail = segment(start: Tip, end: (dx + 10, 10))
+            point Secret = coordinate(x: dx + 5, y: 15)
+          }
+        }
+      }
+    }
+  }
+  export {
+    Tip: Body::Guide::Seam::Ends::Detail::Tip,
+    Rail: Body::Guide::Seam::Ends::Detail::Rail,
+  }
+}

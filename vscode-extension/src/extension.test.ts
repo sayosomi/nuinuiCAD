@@ -1823,7 +1823,8 @@ describe("VS Code production document lifecycle", () => {
     reuseInactiveDefinitionTab?: boolean;
     f12LayerReceiptProbe?: "unchanged" | "hide";
     lockedBezierProbe?: "normal" | "shift" | "cancel" | "blur" | "source stale" | "dependency stale" | "ordinary editable" | "late";
-    auditPolar?: "root-angle"|"group-angle"|"root-distance"|"group-distance"|"local-root-angle"|"local-root-distance"|"local-const-angle"|"local-const-distance"|"local-group-angle"|"local-group-distance"|"center-distance"|"stale-angle"|"stale-dependency-angle" | "local-both-literals" | "local-tilted-angle" | "local-both-bound" | "local-snap-angle" | "local-coincident-heading" | "local-downward-angle" | "local-curve-distance";
+    auditPolar?: "root-angle"|"group-angle"|"root-distance"|"group-distance"|"local-root-angle"|"local-root-distance"|"local-const-angle"|"local-const-distance"|"local-group-angle"|"local-group-distance"|"center-distance"|"stale-angle"|"stale-dependency-angle" | "local-both-literals" | "local-tilted-angle" | "local-both-bound" | "local-snap-angle" | "local-coincident-heading" | "local-downward-angle" | "local-curve-distance" | "namespace-angle" | "namespace-distance" | "namespace-stale-angle" | "namespace-cancel-angle" | "local-namespace-angle";
+    namespaceCanvasProbe?: true;
     publicExampleCopy?: true;
     publicGeneratedPath?: "segment" | "bezier";
     generatedPathOutsideContract?: "derived source" | "deep instance";
@@ -1856,6 +1857,12 @@ describe("VS Code production document lifecycle", () => {
     })),
     ...(["normal","shift","cancel","blur","source stale","dependency stale","ordinary editable","late"] as const).map(lockedBezierProbe=>({name:"#2827 "+lockedBezierProbe+" locked Bézier pointer",lockedBezierProbe,imported:true,generated:false,identityOnly:false,localModule:false,rootOnly:false,expected:[]})),
     ...(["root-angle","group-angle","root-distance","group-distance","local-root-angle","local-root-distance","local-const-angle","local-const-distance","local-group-angle","local-group-distance","center-distance","stale-angle","stale-dependency-angle", "local-both-literals", "local-tilted-angle", "local-both-bound", "local-snap-angle", "local-coincident-heading", "local-downward-angle", "local-curve-distance"] as const).map(auditPolar=>({name:"#2726 "+auditPolar+" mixed polar pointer",auditPolar,imported:!auditPolar.startsWith("local-"),generated:false,identityOnly:false,localModule:false,rootOnly:false,expected:[]})),
+    { name:"#2970 namespace overlap owners",namespaceCanvasProbe:true,imported:true,
+      generated:false,identityOnly:false,localModule:false,rootOnly:false,expected:[] },
+    ...(["namespace-angle","namespace-distance","namespace-stale-angle","namespace-cancel-angle","local-namespace-angle"] as const).map(auditPolar=>({
+      name:"#2970 "+auditPolar+" mixed polar pointer",auditPolar,imported:!auditPolar.startsWith("local-"),
+      generated:false,identityOnly:false,localModule:false,rootOnly:false,expected:[]
+    })),
     ...(["point", "line", "other-owner", "local-point", "local-line", "stale", "stale-source", "stale-selection", "stale-focus", "cancel"] as const).map(exampleCopyProbe => ({
       name: `#2701 actual Example tail ${exampleCopyProbe}`, exampleCopyProbe, imported: !exampleCopyProbe.startsWith("local-"),
       generated: false, identityOnly: false, localModule: false, rootOnly: false, expected: []
@@ -1945,7 +1952,7 @@ describe("VS Code production document lifecycle", () => {
     { name: "#1843 generated exact alias F12", aliasRoot: true, imported: true, generated: true, identityOnly: false, localModule: false, rootOnly: false, expected: ["Mark[0]", "Mark[1]", "Mark[2]"] },
     { name: "#1843 ordinary exact alias F12", aliasRoot: true, imported: true, generated: false, identityOnly: false, localModule: false, rootOnly: false, expected: ["Root::Out", "G1::I::Out", "G2::I::Out"] }
   ];
-  it.each(registeredCanvasCases)("real Canvas and registered Host copy: $name", async ({ imported, generated, identityOnly, rustBeforeGraph, localModule, rootOnly, overlapProbe, dirtyProbe, disposeProbe, graphReplacementProbe, aliasRoot, emptyCopyProbe, layerViewProbe, multiCopyProbe, publicMultiCopyProbe, snapshotProbe, snapshotMissingCaret, reuseInactiveDefinitionTab, f12LayerReceiptProbe, exampleCopyProbe, publicExampleCopy, publicEndpointProbe, publicGeneratedPath, generatedPathOutsideContract, publicExampleLocal, draftF12Probe, draftCopyProbe, draftIdlePhase, auditPolar, lockedBezierProbe, expected }) => {
+  it.each(registeredCanvasCases)("real Canvas and registered Host copy: $name", async ({ imported, generated, identityOnly, rustBeforeGraph, localModule, rootOnly, overlapProbe, dirtyProbe, disposeProbe, graphReplacementProbe, aliasRoot, emptyCopyProbe, layerViewProbe, multiCopyProbe, publicMultiCopyProbe, snapshotProbe, snapshotMissingCaret, reuseInactiveDefinitionTab, f12LayerReceiptProbe, exampleCopyProbe, publicExampleCopy, publicEndpointProbe, publicGeneratedPath, generatedPathOutsideContract, publicExampleLocal, draftF12Probe, draftCopyProbe, draftIdlePhase, auditPolar, lockedBezierProbe, namespaceCanvasProbe, expected }) => {
     const folder = realpathSync(await mkdtemp(join(tmpdir(), "nui-1761-host-webview-")));
     const canonicalRootPath = join(folder, "root.nui");
     const aliasDirectory = join(folder, "opened-alias");
@@ -1953,7 +1960,7 @@ describe("VS Code production document lifecycle", () => {
     const libraryPath = join(folder, "library.nui");
     const facadePath = join(folder, "facade.nui");
     const layerRecoveryProbe = layerViewProbe === "recovery2955" || layerViewProbe === "recovery2955Immediate";
-    const library = layerViewProbe ? [
+    const library = namespaceCanvasProbe ? readFileSync("test/fixtures/namespace-canvas/lib.nui","utf8") : layerViewProbe ? [
       "nui 1", "export module M(y: number) {", "  layer Guide(visible:true)",
       ...(layerRecoveryProbe ? ["  layer Hidden", "  line HiddenLine in Hidden = segment(start:(0,y+8),end:(10,y+8))"] : []),
       "  line Out in Guide = segment(start:(0,y), end:(10,y))",
@@ -1984,6 +1991,8 @@ describe("VS Code production document lifecycle", () => {
     const localExampleCopy = publicExampleLocal || exampleCopyProbe?.startsWith("local-");
     const draftLayerProbe = typeof layerViewProbe === "string" && layerViewProbe.startsWith("draftRetention");
     const groupPolar = auditPolar?.includes("group");
+    const namespacePolar = auditPolar?.includes("namespace");
+    const polarScopes = auditPolar === "local-namespace-angle" ? ["NS"] : ["NS","A","B","C","D"];
     const literalPolar = auditPolar === "local-both-literals";
     const tiltedPolar = auditPolar === "local-tilted-angle" || auditPolar === "local-downward-angle";
     const polarDirection = auditPolar === "local-downward-angle" ? -1 : 1;
@@ -1995,7 +2004,7 @@ describe("VS Code production document lifecycle", () => {
     const fullyBoundPolar = auditPolar === "local-both-bound";
     const constPolar = auditPolar?.includes("const");
     const boundDistance = auditPolar?.endsWith("distance");
-    const source = lockedBezierProbe ? [
+    const source = namespaceCanvasProbe ? readFileSync("test/fixtures/namespace-canvas/root.nui","utf8").replace("./lib.nui","./library.nui") : lockedBezierProbe ? [
       "nui 1", 'import "./library.nui" as lib', "module Shape(X:number) {",
       "point Start=coordinate(x:X,y:0)", "point End=coordinate(x:X+100,y:0)", "const Theta:number=15",
       lockedBezierProbe === "ordinary editable"
@@ -2006,12 +2015,13 @@ describe("VS Code production document lifecycle", () => {
       "}", "example {", "instance A=Shape(X:0)", "instance B=Shape(X:180)", "instance C=lib::M(y:70)", "}", ""
     ].join("\n") : auditPolar ? [
       "nui 1", ...(imported ? ['import "./library.nui" as lib', "instance N = lib::M(y:70)"] : []),
-      ...(groupPolar ? ["group G {"] : []), "point O = coordinate(x:0,y:0)", heading,
+      ...(groupPolar ? ["group G {"] : namespacePolar ? polarScopes.map(name => `namespace ${name} {`) : []),
+      "point O = coordinate(x:0,y:0)", heading,
       ...(fullyBoundPolar ? ["const A: number = 0","const D: number = 10"] : constPolar ? [boundDistance ? "const K: number = 10" : "const K: number = 0"] : boundDistance ? [guide] : []),
       fullyBoundPolar ? "point P = polar(from: O, angle: A, distance: D) // fixed bytes" :
       boundDistance ? `point P = polar(from: O, angle: 0, distance: ${constPolar ? "K" : "Guide#length"}) // fixed bytes`
       : `point P = polar(from: O, angle: ${literalPolar ? "0" : constPolar ? "K" : "angle(O, Heading)"}, distance: 10) // fixed bytes`,
-      "point Follower = offset(from: P, dx:23, dy:21)", ...(groupPolar ? ["}"] : []), ""].join("\n") : layerRecoveryProbe ? [
+      "point Follower = offset(from: P, dx:23, dy:21)", ...(groupPolar ? ["}"] : namespacePolar ? polarScopes.map(() => "}") : []), ""].join("\n") : layerRecoveryProbe ? [
       "nui 1", 'import "./library.nui" as lib',
       "example {",
       "  instance A = lib::M(y:0)",
@@ -2121,7 +2131,7 @@ describe("VS Code production document lifecycle", () => {
       "nui 1", library.split("\n").slice(1).join("\n").replace("export module", "module"),
       "instance Root = M(y: 0)", ""
     ].join("\n") : ["nui 1", "line Straight = segment(start: (0, 0), end: (10, 0))", ...ordinaryProbeLines, ""].join("\n");
-    const registry = createOpenDocumentAnalysisRegistry({ stagedRootScalarReferenceRoles: true });
+    const registry = createOpenDocumentAnalysisRegistry({ stagedRootScalarReferenceRoles: true, namespaceTransition:namespacePolar||namespaceCanvasProbe?true:undefined });
     const graphHost = createVscodeModuleMultiDocumentHost(registry, true);
     const publicSpellings: Readonly<Record<string, string>> = {
       "Root::Out": "Root.Out", "G1::I::Out": "G1::I.Out", "G2::I::Out": "G2::I.Out",
@@ -4098,6 +4108,63 @@ describe("VS Code production document lifecycle", () => {
         expect(editor.edit).toHaveBeenCalledTimes(1);
         return;
       }
+      if(namespaceCanvasProbe){
+        const current=await vi.waitFor(()=>{
+          const response=toView.findLast(m=>m.type==="rustEvaluationResponse"&&
+            (m.payload as EvaluationPayload).computedGeometry.filter(g=>g.kind==="point"&&g.name==="Tip").length===4);
+          if(response?.type!=="rustEvaluationResponse")throw new Error("Missing current namespace frame");
+          const tips=(response.payload as EvaluationPayload).computedGeometry.filter(g=>g.kind==="point"&&g.name==="Tip");
+          expect(tips.every(g=>useCadUiStore.getState().canvasSelectionEligibleElementIds?.has(g.elementId))).toBe(true);
+          return tips;
+        });
+        await vi.waitFor(()=>expect(toHost.some(m=>m.type==="canvasFrameDrawn")).toBe(true));
+        await settleDeliveredTransport();
+        await act(async()=>{
+          const ui=useCadUiStore.getState();
+          ui.setCanvasViewport({panX:0,panY:0,zoom:4});
+          ui.setShowCanvasPointNames(false);
+          ui.setShowCanvasGeometryNames(false);
+        });
+        const p=worldToScreen({x:0,y:10},{width:500,height:400},useCadUiStore.getState().canvasViewport);
+        await act(async()=>{fireEvent.pointerMove(viewport,{buttons:0,clientX:p.x,clientY:p.y,pointerId:2970});});
+        await vi.waitFor(()=>{
+          const hover=mounted!.container.querySelector(".canvas-hover-identity-candidate-menu");
+          expect(hover?.textContent).toContain("Pattern › Guide › Seam › Ends › Detail › First");
+        });
+        await act(async()=>{
+          fireEvent.pointerDown(viewport,{button:0,buttons:1,clientX:p.x,clientY:p.y,pointerId:2970});
+          await Promise.all([...pending]);
+        });
+        await act(async()=>{
+          fireEvent.pointerUp(viewport,{button:0,buttons:0,clientX:p.x,clientY:p.y,pointerId:2970});
+          await Promise.all([...pending]);
+        });
+        const menu=await vi.waitFor(()=>{
+          const menu=viewport.querySelector(".canvas-overlap-candidate-menu--ordinary");
+          expect(menu).not.toBeNull();return menu;
+        });
+        const options=[...menu!.querySelectorAll<HTMLButtonElement>('[role="option"]')];
+        const tipRows=options.filter(row=>row.querySelector("strong")?.textContent==="Tip");
+        expect(tipRows).toHaveLength(3);
+        expect(tipRows.map(row=>row.textContent)).toEqual(expect.arrayContaining([
+          expect.stringContaining("::"),expect.stringContaining("Pattern › Guide › Seam › Ends › Detail"),
+          expect.stringContaining("Pattern › Guide › Seam › Ends › Detail › First")
+        ]));
+        const first=tipRows.find(row=>row.textContent?.includes("Detail › First"))!;
+        await act(async()=>{fireEvent.click(first);await Promise.all([...pending]);});
+        expect(useCadUiStore.getState().selectedElementIds).toEqual([current[2]!.elementId]);
+        await vi.waitFor(()=>expect(toHost).toContainEqual(expect.objectContaining({
+          type:"canvasReferenceCopyProof",identity:expect.objectContaining({runtimeElementId:current[2]!.elementId})
+        })));
+        await act(async()=>{await commandHandlerFor("nuinuiCAD.copyCanvasReference")!();await Promise.all([...pending]);});
+        const copy=await screen.findByRole("tree",{name:"Copy Reference"});
+        const expected="Pattern::Guide::Seam::Ends::Detail::First.Tip";
+        expect(within(copy).getByRole("heading",{name:expected})).toBeVisible();
+        await act(async()=>{fireEvent.click(within(copy).getByRole("treeitem",{name:/^Body(?: |$)/}));await Promise.all([...pending]);});
+        await vi.waitFor(()=>expect(mocks.writeReferenceClipboard).toHaveBeenCalledExactlyOnceWith(expected));
+        expect(editor.edit).not.toHaveBeenCalled();
+        return;
+      }
       if (auditPolar) {
         type RenderedPoint = Extract<EvaluationPayload["computedGeometry"][number], { kind: "point" }>;
         const geometry = (name: string, x = 10) => toView.filter(m => m.type === "rustEvaluationResponse")
@@ -4131,7 +4198,15 @@ describe("VS Code production document lifecycle", () => {
         },{timeout:1200});
         const staleBytes = source + "// newer Source while pointer is down\n";
         if (auditPolar === "stale-dependency-angle") await writeFile(libraryPath, library + "// changed saved bytes\n");
-        if (auditPolar === "stale-angle") {
+        if (auditPolar === "namespace-cancel-angle") {
+          await act(async () => { fireEvent.pointerCancel(viewport,{pointerId:2726}); });
+          await settleDeliveredTransport();
+          expect(editor.edit).not.toHaveBeenCalled();
+          expect(toHost.some(m=>m.type==="canvasCommit")).toBe(false);
+          expect(document.getText()).toBe(source);
+          return;
+        }
+        if (auditPolar === "stale-angle" || auditPolar === "namespace-stale-angle") {
           await act(async () => { document.setSourceText(staleBytes); document.version++; emitDocumentChange(document); });
           await vi.waitFor(() => expect(useCadDocumentStore.getState().sourceText).toBe(staleBytes));
         }
@@ -4143,10 +4218,10 @@ describe("VS Code production document lifecycle", () => {
           expect(toHost.some(m=>m.type==="canvasCommit")).toBe(true);
           return;
         }
-        if (center || fullyBoundPolar || auditPolar === "stale-angle") {
+        if (center || fullyBoundPolar || auditPolar === "stale-angle" || auditPolar === "namespace-stale-angle") {
           expect(editor.edit).not.toHaveBeenCalled();
           expect(toHost.some(m=>m.type==="canvasCommit")).toBe(false);
-          expect(document.getText()).toBe(auditPolar === "stale-angle" ? staleBytes : source);
+          expect(document.getText()).toBe(auditPolar.endsWith("stale-angle") ? staleBytes : source);
           return;
         }
         await vi.waitFor(() => expect(editor.edit).toHaveBeenCalledTimes(1),{timeout:2500});

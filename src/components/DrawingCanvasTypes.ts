@@ -79,6 +79,7 @@ export type CanvasOverlayText = {
 export type CanvasIdentityCandidate = {
   elementId: ElementId;
   bezierHandle?: BezierHandleOverlay;
+  ownerPath?: string;
   name: string | null;
   kind: CanvasIdentityKind;
   representativeScreen: ScreenPoint;
