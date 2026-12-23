@@ -4,7 +4,9 @@ import { parseBezierKnots } from "./dslBezierKnots";
 import { constructionFor, isGeometryDeclarationCategory } from "./dslConstructions";
 import { geometryReferenceRoleForParameter } from "./dslGeometryReferenceRole";
 import { splitDslTopLevelSpans, trimDslSpan } from "./dslParameterSpanScanner";
-import { UNASSIGNED_GEOMETRY_REFERENCE_TOKEN } from "./dslReferenceTokens";
+import { parseDslSourceReference, UNASSIGNED_GEOMETRY_REFERENCE_TOKEN } from "./dslReferenceTokens";
+import { resolveSourceLexicalPath } from "./sourceLexicalNamespaceIndex";
+import { isModuleGeometryInterfaceAssignable } from "./moduleGeometryInterfaces";
 import type { CompiledDslDocument } from "./dslDocument";
 import type { DslReferencePickTarget } from "./dslReferencePickQuery";
 import type { DslSpan, DslStatement, DslStructuredReferenceMarker } from "./dslTypes";
@@ -151,6 +153,53 @@ export const structuredMarkersMatch = (
       actual.logicalSpan.end === marker.span.end && samePhysical(actual.physicalSpan, marker.physicalSpan) &&
       actual.range.from === range.from && actual.range.to === range.to;
   });
+};
+
+/** Exact completed structured argument/point leaf. The compiler-owned
+ * argument descriptor is shared with the caret query and empty-member
+ * projection. Static file-root readers can verify the same slot after
+ * rebuilding the graph without inferring a receiver from its name. */
+export const occupiedStructuredPickSource = (compiled: CompiledDslDocument, target: DslReferencePickTarget) => {
+  const anchor = target.sourceAnchor;
+  const statement = compiled.statements[anchor.statementIndex];
+  if (!compiled.document || compiled.unassignedReferenceDraft || statement?.kind !== "element" ||
+      statement.enclosing || anchor.scopeId !== compiled.sourceLexicalNamespace?.scopeIndex.rootScopeId ||
+      anchor.sourceRevision !== compiled.spans.sourceMap.sourceRevision ||
+      compiled.statementMap?.statementIdByStatementIndex?.get(anchor.statementIndex) !== anchor.statementId ||
+      target.role !== "geometry" || target.copySource || target.numericProperty) return null;
+  const logical = compiled.spans.logicalStatementByRangeFrom.get(statement.documentRange.from);
+  if (!logical || logical.range.from !== anchor.statementRange.from || logical.range.to !== anchor.statementRange.to) return null;
+  const matches = statement.attrs.flatMap(attr => {
+    const source = occupiedStructuredSource(statement, attr.key, logical, compiled.spans.sourceMap);
+    if (!source || source.geometryInterface !== target.expectedGeometryInterface) return [];
+    const matchesRange = (segments: readonly { from:number;to:number }[]) =>
+      segments[0]?.from === target.range.from && segments.at(-1)?.to === target.range.to;
+    if (target.multiplicity === "multiple" && !source.entries.some(entry=>entry.field) && matchesRange(source.physical.segments))
+      return [{ label:attr.key, ordinal:undefined as number|undefined }];
+    if (target.multiplicity !== "single") return [];
+    return source.entries.flatMap((entry,ordinal) => {
+      const physical = entry.field === "point" && physicalSpanForLogicalRange(compiled.spans.sourceMap,logical,entry.leaf);
+      return physical && physical.segments.length === 1 && matchesRange(physical.segments) ? [{label:attr.key,ordinal}] : [];
+    });
+  });
+  return matches.length === 1 ? { ...matches[0]!, statementId:anchor.statementId, type:statement.type,
+    geometryInterface:target.expectedGeometryInterface } : null;
+};
+
+/** A complete named collection is not a single drawable seed. Resolve
+ * the existing lexical binding and declared array type, rather than
+ * mistaking its spelling for a point/path in the candidate catalog. */
+export const occupiedStructuredPickCollectionSeed = (compiled:CompiledDslDocument,target:DslReferencePickTarget) => {
+  const slot=occupiedStructuredPickSource(compiled,target);
+  const namespace=compiled.sourceLexicalNamespace;
+  const statement=compiled.statements[target.sourceAnchor.statementIndex];
+  if(!slot||slot.ordinal!==undefined||!namespace||statement?.kind!=="element")return false;
+  const attr=statement.attrs.find(item=>item.key===slot.label);
+  const parsed=attr&&parseDslSourceReference(attr.value);
+  if(!parsed||parsed.kind!=="valid"||parsed.reference.property!==null||parsed.reference.occurrenceIndex!==null)return false;
+  const lookup=resolveSourceLexicalPath(namespace,target.sourceAnchor.statementIndex,parsed.reference.path);
+  const collection=lookup.kind==="resolved"&&namespace.geometryArraySemanticAnalysis?.valuesByStatementId.get(lookup.declaration.statementId);
+  return !!collection&&!!collection.value&&isModuleGeometryInterfaceAssignable(collection.type.elementType,slot.geometryInterface);
 };
 
 /** Match a rebuilt member by authored statement identity, never by the

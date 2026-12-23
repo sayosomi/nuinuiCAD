@@ -1,5 +1,5 @@
 import {
-  sourceOwnerForRuntimeElementId, structuredPickScope, structuredReplacementMatches, type CompiledDslDocument, type DslReferencePickTarget
+  occupiedStructuredPickSource, sourceOwnerForRuntimeElementId, structuredPickScope, structuredReplacementMatches, type CompiledDslDocument, type DslReferencePickTarget
 } from "@nuinuicad/nui-language";
 import { isLastGoodDslDocument, type LastGoodDslDocument } from "@nuinuicad/nui-language/document";
 import { evaluateElements } from "../geometry/evaluate";
@@ -10,6 +10,7 @@ import { prepareRustEvaluation, type PreparedRustEvaluation, type RustEvaluation
 import { equalFinite } from "../geometry/staticSegmentMoveEvidence";
 import type { EvaluationResult } from "../types/geometry";
 import { measurementReleasedDraftPublicationsMatch } from "./referencePickMeasurementReceipt";
+import { affectedRuntimeFromSeeds, retainedAffectedRuntimeMatches } from "./referencePickRuntimeRetention";
 import { exactRuntimePublicationsMatch } from "./referencePickNumericPublication";
 
 export const isStructuredGraphPick = (compiled: CompiledDslDocument, target: DslReferencePickTarget) => {
@@ -164,4 +165,43 @@ export const verifyStructuredPickCompletion = async (
   return equalFinite(kept.mirrorCopyPreviews, previews) &&
     measurementReleasedDraftPublicationsMatch(before, draft.excludedStatementIds, kept, after, excluded, final,
       result, equalFinite, previewIds);
+};
+
+/** Completed direct root structured operands use the same independent frame
+ * proof as released holes, but their existing receiver/dependents may change.
+ * All other publications are retained exactly, without geometry-name matching. */
+export const verifyOccupiedStructuredPickCompletion = async (
+  source:LastGoodDslDocument,completed:LastGoodDslDocument,target:DslReferencePickTarget,nextTarget:DslReferencePickTarget,
+  evaluate:(prepared:PreparedRustEvaluation)=>Promise<EvaluationResult>,current:()=>boolean
+):Promise<boolean>=>{
+  const slot=occupiedStructuredPickSource(source,target),next=occupiedStructuredPickSource(completed,nextTarget);
+  if(!slot||!next||!equalFinite(slot,next))return false;
+  const receiver=(execution:LastGoodDslDocument)=>{
+    const matches=execution.document.elements.filter(element=>{
+      const owner=sourceOwnerForRuntimeElementId(execution,element.id);
+      return owner?.kind==="ordinary"&&owner.sourceStatementId===slot.statementId&&element.type===slot.type;
+    });
+    return matches.length===1?matches[0]:undefined;
+  };
+  const oldReceiver=receiver(source),newReceiver=receiver(completed);
+  if(!oldReceiver||!newReceiver||oldReceiver.id!==newReceiver.id)return false;
+  const a=affectedRuntimeFromSeeds(source,{elements:[oldReceiver.id]});
+  const b=affectedRuntimeFromSeeds(completed,{elements:[newReceiver.id]});
+  if(!a||!b)return false;
+  const initial=prepareRustEvaluation(source.document.elements,optionsFor(source));
+  const final=prepareRustEvaluation(completed.document.elements,optionsFor(completed));
+  if(!initial.rustEligible||!final.rustEligible||!current())return false;
+  const before=await evaluate(initial);
+  if(!current()||!frameMatches(source,before,!!source.moduleMaterialization))return false;
+  const after=await evaluate(final);
+  if(!current()||!frameMatches(completed,after,!!completed.moduleMaterialization))return false;
+  const retainPreviews=(old:EvaluationResult["mirrorCopyPreviews"],next:EvaluationResult["mirrorCopyPreviews"])=>{
+    if(!old||!next)return old===next;
+    return old.size===next.size&&[...old].every(([id,row])=>next.has(id)&&
+      (a.elements.has(id)&&b.elements.has(id)||equalFinite(row,next.get(id))));
+  };
+  return retainedAffectedRuntimeMatches(source,initial,before,completed,final,after,a,b,equalFinite)&&
+    retainPreviews(before.mirrorCopyPreviews,after.mirrorCopyPreviews)&&
+    equalFinite(before.instanceBaseGeometry,after.instanceBaseGeometry)&&
+    equalFinite(before.conditionInactiveElementIds,after.conditionInactiveElementIds);
 };

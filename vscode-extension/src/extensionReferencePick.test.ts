@@ -485,6 +485,78 @@ describe("#2570 S2a registered transformCopy slot command (contract fixture)", (
     });
   });
 
+  it.each(structuredCases.flatMap(([key, form, first, second]) =>
+    [false,true].flatMap(saved=>["valid","forged-final",...(key==="polyline"?["retained","duplicate","stale source","noop","cancel","reader","forged reader","array variable","shorter",...(saved?["stale saved"]:[])]:key==="join"?["single path"]:[])].map(mode=>({key,form,first,second,saved,mode})))
+  ))("#2916 completed structured root $key saved=$saved $mode", async ({key,form,first,second,saved,mode})=>{
+    let filled=form.replace("<?>",first).replace("<?>",second);
+    if(mode==="array variable")filled=filled.replace("[A, Mid, B]","Points");
+    if(mode==="single path")filled=filled.replace("[Seed, Second]","Seed");
+    const raw=["nui 1",...(saved?['import "./lib.nui" as lib']:[]),
+      "point A=coordinate(x:0,y:0)","point B=coordinate(x:50,y:0)","point Mid=coordinate(x:10,y:10)",
+      "point High=coordinate(x:30,y:8)","point New=coordinate(x:20,y:7)",
+      "line Seed=segment(start:A,end:B)","line Second=segment(start:B,end:Mid)",
+      "line Third=segment(start:B,end:High)",...(mode==="array variable"?["const Points:point[]=[A, Mid, B]"]:[]),filled,"point Keep=coordinate(x:17,y:19)",...(mode.includes("reader")?["point Reader=onLine(from:Work#start,distance:1)"]:[])].join("\n");
+    const old=key==="knot"?first:mode==="array variable"?"Points":mode==="single path"?"Seed":key==="polyline"?"[A, Mid, B]":"[Seed, Second]";
+    const chosen=key==="knot"?["New"]:key==="polyline"?mode==="shorter"?["A","B"]:["A",mode==="noop"?"Mid":"New","B"]:["Seed","Third"];
+    const from=raw.indexOf(old,raw.indexOf(" Work"));
+    expect(from).toBeGreaterThan(0);
+    await setupNative(raw,from,old,async({doc,run,replies,emit,patches,pickListenerCount,waitForPickRetirement,rust,undo,currentCompleted,savedPath})=>{
+      const compiled=await currentCompleted(raw);
+      const evaluation=evaluationPayloadToResult(await rust.evaluate(compiled.document.elements,buildEvaluationOptions({compiledDocument:compiled,evaluationLimitIndex:undefined})));
+      expect(evaluation.errors).toEqual([]);
+      const idle=pickListenerCount();
+      await run();
+      const request=await vi.waitFor(()=>{
+        const result=replies().findLast(message=>message.type==="referencePickStartRequest");
+        if(!result)throw Error("Missing completed structured Pick: "+JSON.stringify(mocks.showErrorMessage.mock.calls));
+        return result;
+      });
+      const pick=request.graphSnapshot?.result??startVscodeReferencePickCanvasSession({request,compiled,source:{normalizedSource:raw,sourceRevision:compiled.spans.sourceMap.sourceRevision},evaluation,evaluationIsCurrent:true,authoritativeDocumentUri:doc.uri.toString(),authoritativeDocumentVersion:doc.version}).result;
+      if(pick.status!=="started")throw Error("Completed structured Pick rejected");
+      const refs=chosen.map(name=>pick.candidateReferences.find(ref=>sourceReferenceText(ref,true)===name));
+      expect(refs.every(Boolean)).toBe(true);
+      const retired=waitForPickRetirement(idle);
+      await emit(pick);
+      const original=mocks.evaluateRust;
+      let calls=0;
+      try{
+        mocks.evaluateRust=async input=>{
+          const real=await rust.evaluateInput(input);
+          if(++calls!==2)return real;
+          if(mode==="stale saved")await writeFile(savedPath,library+"\n// changed");
+          if(mode==="stale source"){doc.setSourceText(raw+"\n// changed");doc.version++;emitDocumentChange(doc);}
+          const row=real.computedGeometry.find(item=>item.name==="Keep");
+          if(mode==="retained"&&row?.kind==="point")return {...real,computedGeometry:real.computedGeometry.map(item=>item===row?{...row,x:row.x+1e-12}:item)};
+          if(mode==="duplicate"&&row)return {...real,computedGeometry:[...real.computedGeometry,row]};
+          if(mode==="forged reader")return {...real,computedGeometry:real.computedGeometry.filter(item=>item.name!=="Reader")};
+          if(mode!=="forged-final")return real;
+          const id=input.elements.find(element=>element.name==="Work")!.id;
+          return {...real,computedGeometry:real.computedGeometry.filter(row=>row.elementId!==id),
+            mirrorCopyPreviews:real.mirrorCopyPreviews?.filter(row=>row.elementId!==id)};
+        };
+        if(mode==="cancel")await emit({...pick,status:"canceled"});
+        else await emit({...pick,status:"confirmed",resultKind:"geometry",references:refs.map(ref=>ref!)});
+        await retired;
+        if(!["valid","reader","array variable","single path","shorter"].includes(mode)){
+          expect(doc.getText()).toBe(mode==="stale source"?raw+"\n// changed":raw);
+          expect(patches).toEqual([]);
+          expect(calls).toBe(mode==="noop"||mode==="cancel"?0:2);
+        }else{
+          const replacement=key==="knot"?"New":"["+chosen.join(", ")+"]";
+          expect(doc.getText()).toBe(raw.slice(0,from)+replacement+raw.slice(from+old.length));
+          expect(patches).toHaveLength(1);
+          expect(calls).toBe(2);
+          const after=await currentCompleted(doc.getText());
+          const verified=evaluationPayloadToResult(await rust.evaluate(after.document.elements,buildEvaluationOptions({compiledDocument:after,evaluationLimitIndex:undefined})));
+          expect(verified.errors).toEqual([]);
+          if(mode==="reader")expect([...verified.computedGeometry.values()].find(item=>item.name==="Reader")).toMatchObject({x:expect.closeTo(20/Math.hypot(20,7)),y:expect.closeTo(7/Math.hypot(20,7))});
+          await undo();
+          expect(doc.getText()).toBe(raw);
+        }
+      }finally{mocks.evaluateRust=original;}
+    });
+  });
+
   const sharedMeasurementFixture = (form: "direct" | "alias" | "private") => {
     const measurement = "const Measure:number=pathDistance(path:Parts::Rail,point1:Parts::Rail#start,point2:Parts::Rail#end)";
     return ["nui 1", 'import "./lib.nui" as lib', "module Shape(base:point,len:number) {",
