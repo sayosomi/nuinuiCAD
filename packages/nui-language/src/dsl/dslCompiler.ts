@@ -1060,7 +1060,22 @@ const compileTransformationRecipes = ({
     if (enabled === null) {
       diagnostics.push(transformationDiagnostic(statement, "enabled は true / false で指定してください。", "invalid-transformation-enabled", statement.payloadSpans.enabled, statementIndex));
     }
+    // Authored conditions govern recipe execution in every definition root.
+    // The same source-to-runtime identity map used for operands identifies
+    // controllers, including those nested under pure namespaces.
+    const guards: NonNullable<TransformationRecipe["runtimeConditionalGuards"]>[number][] = [];
+    let enclosing = statement.enclosing;
+    while (enclosing) {
+      const controller = statements[enclosing.statementIndex];
+      if (!controller || controller.kind === "moduleDefinition" || controller.kind === "example") break;
+      const controllerId = sourceElementIds?.get(enclosing.statementIndex);
+      if (controllerId && statementTypeOf(controller) === "conditionalGroup") {
+        guards.unshift({ controllerId, branch: enclosing.branch });
+      }
+      enclosing = controller.enclosing;
+    }
     recipes.push({
+      ...(guards.length ? { runtimeConditionalGuards: guards } : {}),
       id: stableStatementIdByIndex?.get(statementIndex) ?? `transformation:${statementIndex}`,
       sourceStatementIndex: statementIndex,
       ...(stableStatementIdByIndex?.get(statementIndex) ? { sourceStatementId: stableStatementIdByIndex.get(statementIndex) } : {}),
@@ -1577,17 +1592,6 @@ const compileModuleTransformationRecipes = ({
     for (const recipe of lowered) {
       const sourceRecipe = sourceRecipesByDefinition.get(definitionKey(definition))?.get(transformationRecipeIdentity(recipe));
       const position = definitionBodyIndexes.indexOf(recipe.sourceStatementIndex);
-      const guards: NonNullable<TransformationRecipe["runtimeConditionalGuards"]>[number][] = [];
-      let enclosing = statements[recipe.sourceStatementIndex]?.enclosing;
-      while (enclosing && enclosing.statementIndex !== definition.statementIndex) {
-        const controller = statements[enclosing.statementIndex];
-        if (!controller) break;
-        const controllerId = runtimeSourceElementIds.get(enclosing.statementIndex);
-        if (controllerId && statementTypeOf(controller) === "conditionalGroup") {
-          guards.unshift({ controllerId, branch: enclosing.branch });
-        }
-        enclosing = controller.enclosing;
-      }
       runtimeRecipes.push({
         ...recipe,
         id: encodeIdentityTuple(["module-transformation", ...(instanceEntry.runtimeInstancePath ?? instanceEntry.instancePath), recipe.id]),
@@ -1600,7 +1604,6 @@ const compileModuleTransformationRecipes = ({
               instanceEntry.runtimeInstancePath ?? instanceEntry.instancePath
             ) }
           : {}),
-        ...(guards.length ? { runtimeConditionalGuards: guards } : {}),
         runtimeSourceOrder: instanceEntry.executionUnitStatementIndex + (Math.max(0, position) + 1) / bodySpan
       });
     }

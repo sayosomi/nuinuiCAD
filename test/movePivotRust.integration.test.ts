@@ -60,18 +60,19 @@ it.each([
   { title: "rotate about a named point", from: "P", modifier: ", angleDeg: 90", expected: ["L", 10, 0, 10, 10] },
   { title: "scale and mirror about a coordinate", from: "(P#x, 0)", modifier: ", scale: 2, mirrorX: true", expected: ["L", 10, 0, -10, 0] },
   { title: "identity rather than implicitly disabled", from: "P", modifier: "", expected: ["L", 10, 0, 20, 0] },
-  { title: "skip a disabled rotation", from: "P", modifier: ", angleDeg: 90, enabled: false", expected: ["L", 20, 0, 10, 0] }
+  { title: "skip an inactive guarded rotation", from: "P", modifier: ", angleDeg: 90, enabled: false", expected: ["L", 20, 0, 10, 0] }
 ] satisfies Array<{ title: string; from: string; modifier: string; expected: Expected }>)("$title", async ({ from, modifier, expected }) => {
   for (const destination of ["", `, to: ${from}`]) {
     const disabled = modifier.includes("enabled: false");
-    const doc = compile(`${base}move L(from: ${from}${destination}${modifier})\n${disabled ? "reverse L()\n" : ""}`);
+    const move = `move L(from: ${from}${destination}${modifier.replace(", enabled: false", "")})`;
+    const doc = compile(`${base}${disabled ? `if (false) {\n${move}\n}\nreverse L()` : move}\n`);
     const recipe = doc.runtimeTransformationRecipes?.[0];
     expect(recipe?.operation.kind).toBe("move");
     if (!destination) {
       expect(recipe?.operation).not.toHaveProperty("endPoint");
       expect(doc.transformationNumericBindings?.some(entry => entry.parameterPath.startsWith("endPoint."))).not.toBe(true);
     }
-    expect(recipe?.enabled).toBe(!disabled);
+    expect(recipe?.enabled).toBe(true);
     await verify(doc, [expected]);
   }
 });
