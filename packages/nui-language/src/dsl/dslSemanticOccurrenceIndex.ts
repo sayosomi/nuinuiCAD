@@ -2793,6 +2793,17 @@ export const createDslSemanticOccurrenceIndex = (
   const byKey = new Map<string, DslSemanticOccurrence>();
   const add: AddOccurrence = (kind, from, to, identity) => {
     if (!identity || !Number.isInteger(from) || !Number.isInteger(to) || from < 0 || from >= to) return;
+    // Some compiler roles report the proved full ::Name operand, others
+    // report its terminal identifier. The definition-root marker carries no
+    // declaration identity, so all shared consumers own the same name span.
+    if (kind === "reference") {
+      const text = compiled.spans.sourceMap.source.slice(from, to);
+      if (text.startsWith("::")) {
+        const path = readDslReferencePathSegments(text);
+        const terminal = path.kind === "valid" && path.segments.length === 1 ? path.segments[0] : undefined;
+        if (terminal?.start === 2 && terminal.end === text.length) from += terminal.start;
+      }
+    }
     const key = `${dslSemanticIdentityKey(identity)}:${from}:${to}`;
     const current = byKey.get(key);
     if (!current || (kind === "declaration" && current.kind === "reference")) {
