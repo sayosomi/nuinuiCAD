@@ -1,11 +1,11 @@
 import {
-  geometryLineConsumerPolicyFor, getParameterDefinitions, getParameterValue, occupiedConstructionPickSource, ordinaryConstructionDraftReplacementMatches, ordinaryConstructionDraftOwnerAt, ordinaryConstructionDraftSource, sourceOwnerForRuntimeElementId, structuredAuthoredPickScope, structuredPickScope, structuredReplacementMatches, type CompiledDslDocument, type DslReferencePickTarget
+  geometryValueOccurrenceKey, typedDependencyEndpointId, geometryLineConsumerPolicyFor, getParameterDefinitions, getParameterValue, occupiedConstructionPickSource, ordinaryConstructionDraftReplacementMatches, ordinaryConstructionDraftOwnerAt, ordinaryConstructionDraftSource, sourceOwnerForRuntimeElementId, structuredAuthoredPickScope, structuredPickScope, structuredReplacementMatches, type CompiledDslDocument, type DslReferencePickTarget
 } from "@nuinuicad/nui-language";
 import { isLastGoodDslDocument, type LastGoodDslDocument } from "@nuinuicad/nui-language/document";
 import { evaluateElements } from "../geometry/evaluate";
 import { evaluationPayloadToResult, type EvaluationPayload } from "../geometry/evaluationPayload";
 import { buildEvaluationOptions } from "../geometry/productionEvaluationContext";
-import { sameConstructionPublication } from "../geometry/runtimeArithmeticPublication";
+import { finiteArithmeticPublicationMatches, sameConstructionPublication } from "../geometry/runtimeArithmeticPublication";
 import { prepareRustEvaluation, type PreparedRustEvaluation, type RustEvaluationTransport } from "../geometry/rustEvaluationRunner";
 import { equalFinite } from "../geometry/staticSegmentMoveEvidence";
 import type { EvaluationResult } from "../types/geometry";
@@ -49,9 +49,66 @@ const optionsFor = (compiled: LastGoodDslDocument) => buildEvaluationOptions({
   compiledDocument: compiled, evaluationLimitIndex: compiled.document.evaluationLimitIndex
 });
 
+/** Newly released immutable paths can expose the same terminal drawing
+ * through both its value and drawable publication. A redundant tangent on
+ * a straight-segment path is arithmetic metadata, not an identity witness.
+ * Admit the existing independent-construction arithmetic bound only after
+ * proving the whole value/drawable observer closure is terminal, every
+ * non-angle field is exact, and the native value is exactly its own native
+ * drawable. No tolerance applies to retained rows or actual readers. */
+const terminalReleasedValuePublicationMatches=(compiled:LastGoodDslDocument,expected:EvaluationResult,native:EvaluationResult,
+  previouslyExcluded:ReadonlySet<string>)=>{
+  const old=expected.computedGeometryValues,next=native.computedGeometryValues;
+  const graph=compiled.typedDependencyGraph;
+  if(!old||!next||!graph||old.size!==next.size)return false;
+  for(const [key,row] of old){
+    const actual=next.get(key);if(!actual)return false;
+    if(equalFinite(row,actual))continue;
+    const expectedValue=row.value,value=actual.value;
+    if(expectedValue.kind!=="offsetLine"||value.kind!=="offsetLine"||!equalFinite(row.occurrence,actual.occurrence)||
+       !previouslyExcluded.has(row.occurrence.sourceStatementId)||row.occurrence.mappedMemberIndex!==undefined||row.occurrence.runtimeGeneration!==undefined||
+       value.segments.some(segment=>segment.kind!=="line"))return false;
+    const {startTangentAngleDeg:start,endTangentAngleDeg:end,...body}=value;
+    const {startTangentAngleDeg:expectedStart,endTangentAngleDeg:expectedEnd,...expectedBody}=expectedValue;
+    if(!equalFinite(body,expectedBody)||start===null||end===null||expectedStart===null||expectedEnd===null||
+       !finiteArithmeticPublicationMatches(expectedStart,start)||!finiteArithmeticPublicationMatches(expectedEnd,end))return false;
+    const entries=compiled.geometryValueProgram?.filter(entry=>geometryValueOccurrenceKey(entry.occurrence)===key)??[];
+    const entry=entries[0];if(entries.length!==1||!entry||entry.lazy||entry.declaredInterfaceType!=="path"||entry.sourceStatementId!==row.occurrence.sourceStatementId)return false;
+    const owners=compiled.document.elements.filter(element=>{
+      const owner=sourceOwnerForRuntimeElementId(compiled,element.id);
+      return element.type==="materializedPath"&&owner?.sourceStatementId===entry.sourceStatementId&&owner.sourceStatementIndex===entry.sourceStatementIndex&&
+        (!owner.sourceDocumentId||owner.sourceDocumentId===compiled.moduleRuntimeContext?.rootDocumentId)&&
+        equalFinite(owner.origin?.runtimeInstancePath??[],row.occurrence.instancePath);
+    });
+    const owner=owners[0];if(owners.length!==1||!owner)return false;
+    const queue=["geometry-value:"+key,"element:"+owner.id],seen=new Set(queue);
+    const moduleAggregates=new Set((compiled.moduleMaterialization?.instanceBaseGeometrySnapshots??[])
+      .filter(snapshot=>snapshot.descendantIds.includes(owner.id)).map(snapshot=>"module-occurrence:"+snapshot.instanceId));
+    // Traverse actual reverse edges including aggregate and stage aliases.
+    // A scalar, other drawable, another immutable value, or runtime effect
+    // is an observer, even if it happened not to change on this input.
+    for(let i=0;i<queue.length;i++)for(const edge of graph.reverseByEndpointId.get(queue[i]!)??[]){
+      if(edge.reason||edge.requiredness==="conditional")return false;
+      const from=edge.from,endpoint=typedDependencyEndpointId(from);
+      if(from.kind==="element"&&from.id===owner.id||from.kind==="module-occurrence"&&moduleAggregates.has(from.id)||
+         from.kind==="geometry-stage"&&from.ownerId===owner.id&&from.stagePath.length===1&&["base","final"].includes(from.stagePath[0]!)){
+        if(!seen.has(endpoint)){seen.add(endpoint);queue.push(endpoint);}
+      }else return false;
+    }
+    const point=(p:{x:number;y:number}|null)=>p&&({x:p.x,y:p.y});
+    const drawable=native.computedGeometry.get(owner.id);
+    if(drawable?.kind!=="offsetLine"||drawable.segments.some(segment=>segment.kind!=="line"))return false;
+    const projected={kind:drawable.kind,start:point(drawable.start),end:point(drawable.end),closed:drawable.closed,length:drawable.length,
+      segments:drawable.segments.map(segment=>segment.kind==="line"?{kind:segment.kind,start:point(segment.start),end:point(segment.end),length:segment.length}:null),
+      startTangentAngleDeg:drawable.startTangentAngleDeg,endTangentAngleDeg:drawable.endTangentAngleDeg};
+    if(!equalFinite(value,projected))return false;
+  }
+  return true;
+};
+
 // Check construction arithmetic against the independent reference kernel.
 // Exact key sets, runtime status and native-to-native retention are separate.
-const frameMatches = (compiled: LastGoodDslDocument, native: EvaluationResult, module: boolean) => {
+const frameMatches = (compiled: LastGoodDslDocument, native: EvaluationResult, module: boolean, previouslyExcluded?:ReadonlySet<string>) => {
   const expected = evaluateElements(compiled.document.elements, optionsFor(compiled));
   const matches = <T>(reference: ReadonlyMap<string, T> | undefined, actual: ReadonlyMap<string, T> | undefined) =>
     reference && actual ? reference.size === actual.size && [...reference].every(([id, row]) =>
@@ -65,11 +122,12 @@ const frameMatches = (compiled: LastGoodDslDocument, native: EvaluationResult, m
           !equalFinite(row, native.computedGeometry.get(row.elementId)))) return false;
     }
   }
-  return matches(expected.computedGeometry, native.computedGeometry) &&
+  const valuesMatch=equalFinite(expected.computedGeometryValues,native.computedGeometryValues)||!!previouslyExcluded&&terminalReleasedValuePublicationMatches(compiled,expected,native,previouslyExcluded);
+  return valuesMatch&&matches(expected.computedGeometry, native.computedGeometry) &&
     matches(expected.preMutationGeometry, native.preMutationGeometry) &&
     matches(expected.mirrorCopyPreviews, native.mirrorCopyPreviews) &&
     exactRuntimePublicationsMatch({ ...expected, ...(module ? { instanceBaseGeometry: native.instanceBaseGeometry } : {}), computedGeometry: native.computedGeometry,
-      preMutationGeometry: native.preMutationGeometry, mirrorCopyPreviews: native.mirrorCopyPreviews }, native);
+      preMutationGeometry: native.preMutationGeometry, mirrorCopyPreviews: native.mirrorCopyPreviews, computedGeometryValues:native.computedGeometryValues }, native);
 };
 
 /** One source edit affects every materialized call, including instances
@@ -159,7 +217,7 @@ export const verifyConstructionDraftPickCompletion = async (
   const kept = await evaluate(initial);
   if (!current() || !frameMatches(before, kept, !!before.moduleMaterialization)) return false;
   const result = await evaluate(final);
-  if (!current() || !frameMatches(after, result, !!after.moduleMaterialization)) return false;
+  if (!current() || !frameMatches(after, result, !!after.moduleMaterialization,draft.excludedStatementIds)) return false;
 
   if (excluded.has(owner)) {
     return (!before.moduleMaterialization||retainedBasesMatch(kept,result))&&!receivers.length && equalFinite(draft.excludedStatementIds, excluded) &&

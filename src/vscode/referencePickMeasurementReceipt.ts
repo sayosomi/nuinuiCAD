@@ -1120,7 +1120,28 @@ export const releasedDraftPublicationsMatch=(
     return !!owner&&releasedSourceIds.has(owner.sourceStatementId);
   });
   if(!released.length||released.some(element=>!prepared.input.elements.some(candidate=>candidate.id===element.id)))return false;
-  const affected=affectedRuntimeFromSeeds(completed,{elements:released.map(element=>element.id)});
+  // A generated drawable reads its immutable value, i.e. the value edge
+  // points *into* the drawable. Reverse dependency traversal from the
+  // drawable alone cannot discover sibling generated values. Seed only the
+  // exact current compiler entries owned by released authored members and
+  // their proven call paths, never a key reported by Rust.
+  const values=new Set<string>();
+  for(const entry of completed.geometryValueProgram??[]){
+    if(!releasedSourceIds.has(entry.sourceStatementId))continue;
+    const owners=released.filter(element=>{
+      const owner=ownerFor(element.id);
+      return owner?.sourceStatementId===entry.sourceStatementId&&owner.sourceStatementIndex===entry.sourceStatementIndex&&
+        (!owner.sourceDocumentId||owner.sourceDocumentId===completed.moduleRuntimeContext?.rootDocumentId)&&
+        equal(owner.origin?.runtimeInstancePath??[],entry.occurrence.instancePath);
+    });
+    if(!owners.length)continue;
+    const key=geometryValueOccurrenceKey(entry.occurrence);
+    if(owners.length!==1||entry.lazy||entry.occurrence.mappedMemberIndex!==undefined||entry.occurrence.runtimeGeneration!==undefined||
+       values.has(key)||prepared.input.geometryValueProgram?.filter(candidate=>geometryValueOccurrenceKey(candidate.occurrence)===key).length!==1||
+       !prepared.input.geometryValueProgram.includes(entry))return false;
+    values.add(key);
+  }
+  const affected=affectedRuntimeFromSeeds(completed,{elements:released.map(element=>element.id),values:[...values]});
   if(!affected)return false;
   // Every released authored source owner must be represented by the new
   // executable graph. A scalar dependent reached through the ordinary
@@ -1131,6 +1152,38 @@ export const releasedDraftPublicationsMatch=(
     if(!statement)return false;
     if(statement.kind==="element"){
       if(!released.some(element=>ownerFor(element.id)?.sourceStatementId===id))return false;
+    }else if(statement.kind==="extract"){
+      // The generated declaration head is a source-only namespace. Its
+      // parser-owned member statements, not a fabricated head drawable,
+      // provide the exact runtime release roster. A head is released only
+      // when every part has a unique authored ordinal and the same concrete
+      // occurrence roster (including previously retained members).
+      const members=completed.statements.flatMap((candidate,memberIndex)=>
+        candidate.kind==="element"&&candidate.extractPart?.declarationIndex===index
+          ?[{candidate,memberIndex}]:[]);
+      if(members.length!==statement.parts.length||!members.length)return false;
+      let paths:ReadonlySet<string>|undefined,hasRelease=false;
+      for(const [ordinal,part] of statement.parts.entries()){
+        const rows=members.filter(({candidate})=>candidate.extractPart?.partIndex===ordinal&&
+          candidate.extractPart.declaration===statement.declaration&&candidate.name===part.name);
+        if(rows.length!==1)return false;
+        const memberIndex=rows[0]!.memberIndex,memberId=completed.statementMap.statementIdByStatementIndex?.get(memberIndex);
+        if(!memberId)return false;
+        const roster=new Set<string>();
+        for(const element of completed.document.elements){
+          const owner=ownerFor(element.id);
+          if(owner?.sourceStatementId!==memberId||owner.sourceStatementIndex!==memberIndex)continue;
+          if(owner.sourceDocumentId&&owner.sourceDocumentId!==completed.moduleRuntimeContext?.rootDocumentId)return false;
+          const path=JSON.stringify(owner.origin?.runtimeInstancePath??[]);
+          if(roster.has(path)||!prepared.input.elements.some(candidate=>candidate.id===element.id))return false;
+          roster.add(path);
+          if(releasedSourceIds.has(memberId))hasRelease=true;
+          else if(!beforeCompiled.document.elements.some(previous=>previous.id===element.id))return false;
+        }
+        if(!roster.size||paths&&(paths.size!==roster.size||[...paths].some(path=>!roster.has(path))))return false;
+        paths=roster;
+      }
+      if(!hasRelease)return false;
     }else if(statement.kind==="typedDeclaration"&&statement.valueType?.kind==="number"){
       const definition=completed.moduleSemanticAnalysis?.definitions.find(candidate=>
         candidate.localScalars.some(scalar=>scalar.statementId===id&&scalar.statementIndex===index));
