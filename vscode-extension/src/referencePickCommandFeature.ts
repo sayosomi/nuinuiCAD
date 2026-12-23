@@ -1411,16 +1411,38 @@ export const registerVscodeReferencePickFeature = ({
         const runtime = projectVscodeMultiDocumentCanvasRuntime({
           graph: runtimeContext.graph, compiled: pickCompiled, graphRevision: graphSemantic.graphRevision
         });
-        if (!runtime && !completedSavedGraphPick && !measurementPick && !completedStagePick && !occupiedConstructionPick && (!savedRootOffsetFrom || projectVscodeMultiDocumentCanvasIdentity({
+        // A completed local drawing deliberately has no separate graph
+        // Canvas frame. Keep its current local candidate presentation and
+        // the shared Host graph/prewrite fence; a graph snapshot here would
+        // instead wait forever for a runtime presentation that cannot exist.
+        // Stage receipts still require their explicit native publication at
+        // presentation and are admitted by their separate proof.
+        if (!runtime && !completedSavedGraphPick && !measurementPick && !completedStagePick && (!savedRootOffsetFrom || projectVscodeMultiDocumentCanvasIdentity({
           graph: runtimeContext.graph, compiled: pickCompiled, graphRevision: graphSemantic.graphRevision,
           requireLocalEvaluation: true
-        }))) return current.endpoint.panel.webview.postMessage(message);
+        }))) {
+          if(!occupiedConstructionPick)return current.endpoint.panel.webview.postMessage(message);
+          return (async()=>{
+            const verified=await current.endpoint.verifyPreparedGraph?.(graphSemantic);
+            if(active!==current)return false;
+            if(!verified?.()||current.editor.document.version!==current.documentVersion||
+              current.editor.document.getText()!==capturedSource||!current.endpoint.isAuthoritativeReady())
+              throw Error("Local completed Pick graph changed before candidate presentation");
+            return await current.endpoint.panel.webview.postMessage(message);
+          })().catch(()=>{
+            if(active===current){
+              cancelActive();
+              void vscode.window.showErrorMessage(referencePickTranslatorFor(displayLanguageFor())("referencePick.candidateUnavailable"));
+            }
+            return false;
+          });
+        }
         if (savedRootOffsetFrom || completedSavedGraphPick) current.requiresPublishedPointGraph = true;
         void (async () => {
           // Ordinary root graphs intentionally have no separate Canvas runtime
           // materialization. A completed typed mutation still needs one exact
           // native request frame, not a synthetic imported-module runtime.
-          const localCompletedPrepared=(completedStagePick||occupiedConstructionPick)&&!runtime&&isLastGoodDslDocument(pickCompiled)
+          const localCompletedPrepared=completedStagePick&&!runtime&&isLastGoodDslDocument(pickCompiled)
             ? prepareRustEvaluation(pickCompiled.document.elements,buildEvaluationOptions({compiledDocument:pickCompiled,evaluationLimitIndex:undefined}))
             : undefined;
           const prepared=runtime?.preparedRustEvaluation??localCompletedPrepared;

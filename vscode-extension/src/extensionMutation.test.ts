@@ -776,6 +776,7 @@ describe("#2570 S2b2 registered mutation contract", () => {
       const from=raw.lastIndexOf("A,");const to=from+1; const anchor=doc.positionAt(from),active=doc.positionAt(to);
       Object.assign(editor.selection,{anchor,active,start:anchor,end:active,isEmpty:false});editor.selections=[editor.selection];
       await run();const req=await vi.waitFor(()=>{const m=replies().findLast(x=>x.type==="referencePickStartRequest");if(!m||m.mode!=="target-bound")throw Error("missing registered line");return m;});
+      expect(req.graphSnapshot).toBeUndefined(); // Ordinary local Canvas has no imported runtime presentation.
       expect(req.targetProof).toMatchObject({range:{from,to},oldText:"A",multiplicity:"single"});
       const sem=await host.languageSemanticSnapshotFor(doc as unknown as vscode.TextDocument);
       const compiled=sem!.compiled;

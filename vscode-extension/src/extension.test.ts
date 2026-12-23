@@ -7597,7 +7597,7 @@ describe("VS Code production document lifecycle", () => {
       setup(false, editor, [doc], undefined, () => { registry.start(); host.start(); },
         (context, focus) => { context.subscriptions.push(registry); activate(context, focus, registry); });
       mocks.showTextDocument.mockResolvedValue(editor);
-      const verify=trackMock(vi.spyOn(host,"verifyOccupiedStructuredReferencePickCompletion"));
+      const verify=trackMock(vi.spyOn(host,"verifyOccupiedConstructionReferencePickCompletion"));
       // Completed list confirmation now uses the real literal one-edit
       // transaction, not VS Code snippet insertion. Keep both adapters
       // separate so the test proves the exact edit route as well as bytes.
