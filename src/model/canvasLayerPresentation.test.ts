@@ -466,10 +466,10 @@ it("#1601 keeps extract membership, Source dependencies and formal outputs indep
 it("#2310 projects per-row view visibility per exact root/Group declaration and keeps explicit default separate", () => {
   const compiled = compile([
     "nui 1",
-    
+
     "layer Ink",
     "layer Unused",
-    
+
     "point RootInk in Ink = coordinate(x: 1, y: 0)",
     "point DefaultPoint = coordinate(x: 2, y: 0)",
     "namespace G {",

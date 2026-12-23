@@ -42,4 +42,3 @@ export const sourceLexicalCaptionsFor = (compiled: {
   };
   return lexicalCaptions;
 };
-
