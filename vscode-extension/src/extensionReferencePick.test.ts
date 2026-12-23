@@ -1666,6 +1666,46 @@ describe("#2570 S2a registered transformCopy slot command (contract fixture)", (
     },undefined,undefined,moduleArgumentLibrary);
   });
 
+  it.each(["root","example","group","nested"].flatMap(scope=>[false,true].flatMap(external=>["complete","forge","partial"].map(mode=>({scope,external,mode})))))(
+    "#2916 draft Module geometry argument $scope external=$external $mode",async({scope,external,mode})=>{
+    const definitions=external?['import "./lib.nui" as lib']:moduleArgumentLibrary.split("\n").slice(1).map(line=>line.replace("export module","module"));
+    const callee=external?"lib::Shape":"Shape";
+    const body=["point Old=coordinate(x:0,y:0)","point New=coordinate(x:20,y:10)",
+      "line OldLine=segment(start:(0,4),end:(10,4))",
+      "curve OldPath=bezier(start:(0,12),end:(10,12),startAngle:45,endAngle:45,startLength:2,endLength:2)",
+      "instance Work="+callee+"(base:<?>,track:"+(mode==="partial"?"<?>":"OldLine")+",route:OldPath)","point Keep=coordinate(x:17,y:19)"];
+    const source=["nui 1",...definitions,...(scope==="root"?body:scope==="example"?["example {",...body,"}"]:
+      scope==="group"?["group G {",...body,"}"]:["module Outer(dx:number) {",...body.map(line=>line.replace(/coordinate\(x:(\d+)/u,(_,x)=>"coordinate(x:dx+"+x)),
+        "export { Keep }","}","example {","instance Demo=Outer(dx:0)","instance Sibling=Outer(dx:70)","}","instance Output=Outer(dx:140)"])].join("\n");
+    const from=source.indexOf("<?>"),replacement="New";
+    await setupNative(source,from,"<?>",async({doc,run,replies,emit,patches,pickListenerCount,waitForPickRetirement,currentDraftAt,rust,undo})=>{
+      const {compiled}=await currentDraftAt(from);
+      const lang=await import("@nuinuicad/nui-language");
+      const target=lang.queryDslReferencePickTarget({source:{normalizedSource:source,sourceRevision:compiled.spans.sourceMap.sourceRevision},
+        position:from,semantic:{compiled,sourceRevision:compiled.spans.sourceMap.sourceRevision}});
+      expect(target&&lang.moduleArgumentDraftSourceAt(compiled,target)).toMatchObject({slot:{label:"base",geometryInterface:"point"},marker:true});
+      const idle=pickListenerCount();await run();
+      const request=await vi.waitFor(()=>{const m=replies().findLast(item=>item.type==="referencePickStartRequest"&&item.graphSnapshot);
+        if(!m?.graphSnapshot)throw Error("No draft Module argument Pick");return m;});
+      const pick=request.graphSnapshot!.result;if(pick.status!=="started")throw Error("No target-bound draft Pick");
+      const selected=pick.candidateReferences.find(ref=>sourceReferenceText(ref,true)===replacement);expect(selected).toBeDefined();
+      const retired=waitForPickRetirement(idle);await emit(pick);
+      const original=mocks.evaluateRust;let calls=0;
+      try{mocks.evaluateRust=async input=>{
+        const real=await rust.evaluateInput(input);
+        if(++calls!==2||mode!=="forge")return real;
+        const id=input.elements.filter(element=>element.name==="P").at(-1)!.id;
+        return {...real,computedGeometry:real.computedGeometry.filter(row=>row.elementId!==id)};
+      };
+        await emit({...pick,status:"confirmed",resultKind:"geometry",references:[selected!]});await retired;
+        expect(calls).toBe(2);
+      }finally{mocks.evaluateRust=original;}
+      expect(doc.getText()).toBe(mode==="forge"?source:source.slice(0,from)+replacement+source.slice(from+3));
+      expect(patches).toHaveLength(mode==="forge"?0:1);
+      if(mode!=="forge"){await undo();expect(doc.getText()).toBe(source);}
+    },undefined,undefined,moduleArgumentLibrary);
+  });
+
   it.each([
     "example", "root", "key", "cancel", "scalar", "other callee", "path", "saved stale", "start stale", "source stale", "forged", "no-op", "CRLF", "shorthand", "optional", "invalid default"
   ] as const)("#2907 completed external point argument %s", async mode => {

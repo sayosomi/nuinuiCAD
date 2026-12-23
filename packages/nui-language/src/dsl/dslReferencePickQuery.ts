@@ -1162,6 +1162,25 @@ export const completedModuleArgumentSourceAt=(compiled:CompiledDslDocument,targe
   return matching.length===1?matching[0]!:null;
 };
 
+/** An incomplete call still has the same authored callee signature and
+ * source argument slots. Only the withheld owner and its exact graph marker
+ * roster authorize the draft transaction. */
+export const moduleArgumentDraftSourceAt=(compiled:CompiledDslDocument,target:DslReferencePickTarget)=>{
+  const draft=compiled.unassignedReferenceDraft,anchor=target.sourceAnchor;
+  const context=compiled.moduleRuntimeContext,root=context?.graph.nodes.get(context.rootDocumentId)?.artifact.parsed;
+  if(!draft||!context||!root||!draft.excludedStatementIds.has(anchor.statementId)||
+     target.role!=="geometry"||target.multiplicity!=="single"||compiled.statements[anchor.statementIndex]?.kind!=="moduleInstance"||
+     compiled.statementMap?.statementIdByStatementIndex?.get(anchor.statementIndex)!==anchor.statementId)return null;
+  const markers=moduleGeometryArgumentSourceSlots(root,context,anchor.statementIndex,"marker");
+  const graphMarkers=compiled.graphUnassignedReferenceTargets?.get(anchor.statementIndex);
+  if(!markers.length||markers.length!==graphMarkers?.length||markers.some(marker=>!graphMarkers.some(row=>
+    row.label===marker.label&&row.geometryInterface===marker.geometryInterface&&row.range.from===marker.range.from&&row.range.to===marker.range.to)))return null;
+  const occupied=occupiedModuleArgumentSourcesForAnchor(compiled,anchor);
+  const selected=[...markers.map(slot=>({slot,marker:true})),...occupied.map(slot=>({slot,marker:false}))].filter(({slot})=>
+    slot.geometryInterface===target.expectedGeometryInterface&&slot.range.from===target.range.from&&slot.range.to===target.range.to);
+  return selected.length===1?{...selected[0]!,markers,occupied}:null;
+};
+
 const targetCandidateAt = (
   source: SourceSnapshot,
   position: number,

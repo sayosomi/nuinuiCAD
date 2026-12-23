@@ -1006,6 +1006,8 @@ const requiredReleasedPublicationsMatch = (
       continue;
     }
     if(!enabled){if(geometry||capture)return false;continue;}
+    // Runtime containers have a required activity receipt but no drawable.
+    if(element.type==="moduleInstance"||element.type==="group"){if(geometry||capture)return false;continue;}
     if(!geometryMatches(id,geometry)||!geometryMatches(id,capture))return false;
     const plans=completed.typedDependencyGraph?.transformationPlans.filter(plan=>plan.ownerIds.includes(id))??[];
     if(!plans.length&&!equal(geometry,capture))return false;
@@ -1043,13 +1045,14 @@ const draftReleaseRetentionMatches=(
   beforeEvaluation:EvaluationResult,completed:CompiledDslDocument,
   affected:NonNullable<ReturnType<typeof affectedRuntimeFromSeeds>>,prepared:PreparedRustEvaluation,after:EvaluationResult,
   equal:(a:unknown,b:unknown)=>boolean, previewIds?: ReadonlySet<string>,
-  retainedChange?: {before:NonNullable<ReturnType<typeof affectedRuntimeFromSeeds>>;after:NonNullable<ReturnType<typeof affectedRuntimeFromSeeds>>}
+  retainedChange?: {before:NonNullable<ReturnType<typeof affectedRuntimeFromSeeds>>;after:NonNullable<ReturnType<typeof affectedRuntimeFromSeeds>>},
+  releasedRuntimeIds?:ReadonlySet<string>
 ):boolean=>{
   if(!completed.statementMap||beforeEvaluation.errors.length||after.errors.length||
      beforeEvaluation.geometryValueErrors?.length||after.geometryValueErrors?.length)return false;
   const excludedOwner=(id:string)=>{
     const owner=sourceOwnerForRuntimeElementId({...completed,statementMap:completed.statementMap!},id);
-    return !!owner&&previous.excludedStatementIds.has(owner.sourceStatementId);
+    return releasedRuntimeIds?.has(id)||!!owner&&previous.excludedStatementIds.has(owner.sourceStatementId);
   };
   const releasedElement=(id:string)=>affected.elements.has(id)&&excludedOwner(id);
   const retain=<K extends string,V>(old:ReadonlyMap<K,V>|undefined,next:ReadonlyMap<K,V>|undefined,
@@ -1109,7 +1112,8 @@ export const releasedDraftPublicationsMatch=(
   beforeCompiled:CompiledDslDocument,beforeExcluded:ReadonlySet<string>,before:EvaluationResult,
   completed:CompiledDslDocument,afterExcluded:ReadonlySet<string>,prepared:PreparedRustEvaluation,after:EvaluationResult,
   equal:(a:unknown,b:unknown)=>boolean, previewIds?: ReadonlySet<string>,
-  retainedChange?: {before:NonNullable<ReturnType<typeof affectedRuntimeFromSeeds>>;after:NonNullable<ReturnType<typeof affectedRuntimeFromSeeds>>}
+  retainedChange?: {before:NonNullable<ReturnType<typeof affectedRuntimeFromSeeds>>;after:NonNullable<ReturnType<typeof affectedRuntimeFromSeeds>>},
+  releasedRuntimeIds?:ReadonlySet<string>
 ):boolean=>{
   if(!beforeCompiled.document||!completed.document||!completed.statementMap||
      [...afterExcluded].some(id=>!beforeExcluded.has(id)))return false;
@@ -1117,7 +1121,7 @@ export const releasedDraftPublicationsMatch=(
   const ownerFor=(id:string)=>sourceOwnerForRuntimeElementId({...completed,statementMap:completed.statementMap!},id);
   const released=completed.document.elements.filter(element=>{
     const owner=ownerFor(element.id);
-    return !!owner&&releasedSourceIds.has(owner.sourceStatementId);
+    return releasedRuntimeIds?.has(element.id)||!!owner&&releasedSourceIds.has(owner.sourceStatementId);
   });
   if(!released.length||released.some(element=>!prepared.input.elements.some(candidate=>candidate.id===element.id)))return false;
   // A generated drawable reads its immutable value, i.e. the value edge
@@ -1150,7 +1154,7 @@ export const releasedDraftPublicationsMatch=(
     const index=completed.statementMap.statementIndexByStatementId?.get(id);
     const statement=index===undefined?undefined:completed.statements[index];
     if(!statement)return false;
-    if(statement.kind==="element"){
+    if(statement.kind==="element"||statement.kind==="moduleInstance"){
       if(!released.some(element=>ownerFor(element.id)?.sourceStatementId===id))return false;
     }else if(statement.kind==="extract"){
       // The generated declaration head is a source-only namespace. Its
@@ -1199,5 +1203,5 @@ export const releasedDraftPublicationsMatch=(
   const stageIdentity=completed.moduleMaterialization?undefined:canonicalTransformationStageIdentity(beforeCompiled);
   if(!completed.moduleMaterialization&&!stageIdentity)return false;
   return draftReleaseRetentionMatches({excludedStatementIds:releasedSourceIds,...(stageIdentity?{stageIdentity}:{})},
-    before,completed,affected,prepared,after,equal,previewIds,retainedChange);
+    before,completed,affected,prepared,after,equal,previewIds,retainedChange,releasedRuntimeIds);
 };
