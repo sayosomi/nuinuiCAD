@@ -80,7 +80,7 @@ it.each(["Edge#length", "Outer.Edge#length"])(
       "nui 1",
       "namespace Outer {",
       "  line Edge = segment(start: (0, 0), end: (12, 0))",
-      "  group Inner {",
+      "  namespace Inner {",
       `    text T = label(text: "\${${expression}}", anchor: (0, 10), size: 3)`,
       "    const Edge: number = 7",
       "  }",

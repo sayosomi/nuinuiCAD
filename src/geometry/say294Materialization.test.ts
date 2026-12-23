@@ -1,3 +1,4 @@
+import { projectCanvasLayerPresentation, canvasLayerVisibleElementIds } from "../model/canvasLayerPresentation";
 import { describe, expect, it } from "vitest";
 import { compileDslDocument, serializeDocumentToDsl } from "@nuinuicad/nui-language";
 import { parseDslSnapshot } from "@nuinuicad/nui-language";
@@ -180,8 +181,8 @@ describe("SAY-294 geometry value drawable materialization", () => {
     const compiled = compile([
       "nui 1",
       "point P = coordinate(x: 1, y: 2)",
-      "point Disabled = from(source: P, enabled: false)",
-      "point Hidden = from(source: P, visible: false)"
+      "if (false) {", "point Disabled = from(source: P)", "}",
+      "layer HiddenLayer", "point Hidden in HiddenLayer = from(source: P)"
     ].join("\n"));
     expect(compiled.diagnostics.filter((diagnostic) => diagnostic.severity === "error")).toEqual([]);
     const evaluation = evaluateElements(
@@ -192,7 +193,10 @@ describe("SAY-294 geometry value drawable materialization", () => {
     const hidden = compiled.document!.elements.find((element) => element.name === "Hidden")!;
     expect(evaluation.computedGeometry.has(disabled.id)).toBe(false);
     expect(evaluation.computedGeometry.get(hidden.id)).toMatchObject({ elementId: hidden.id, x: 1, y: 2 });
-    expect(evaluation.effectiveVisibleElementIds).not.toContain(hidden.id);
+    expect(evaluation.effectiveVisibleElementIds).toContain(hidden.id);
+    const layers=projectCanvasLayerPresentation({compiledDocument:compiled,elements:compiled.document!.elements,evaluation});
+    const layer=layers.layers.find(row=>row.name==="HiddenLayer")!;
+    expect(canvasLayerVisibleElementIds(evaluation.effectiveVisibleElementIds!,{...layers,hiddenLayerIds:new Set([layer.id])})).not.toContain(hidden.id);
   });
 
   it("projects compiled endpoint targets before materializing the selected geometry", () => {

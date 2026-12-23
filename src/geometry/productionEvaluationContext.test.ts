@@ -55,8 +55,9 @@ const controlSource = [
   "point A = coordinate(x: 0, y: 0)",
   "point B = coordinate(x: 10, y: 0)",
   "line AB = segment(start: A, end: B)",
-  "for i in range(min: 0, max: 1, step: 1, visible: show) carry loopTotal: number = total {",
+  "for i in range(min: 0, max: 1, step: 1) carry loopTotal: number = total {",
   "  next loopTotal = loopTotal + 1",
+  "  line Outline = polyline(points: [(0,0),(1,0),(1,1)], closed: show)",
   "  text T = label(text: \"${total}\", anchor: none, size: 3)",
   "  transformCopy Copies_Copy(startPoint: A, endPoint: B, scale: 1, angleDeg: 0, mirrorX: flag, parts: [Copy: AB])",
   "}",
@@ -129,14 +130,14 @@ describe("buildEvaluationOptions", () => {
     const compiled = compile([
       "nui 1",
       "style Hide {",
-      "  visible: false,",
+      "  width: 2px,",
       "}",
       "point P [Hide] = coordinate(x: 1, y: 2)"
     ].join("\n"));
 
     const sourceIdentity = compiled.document.elements.find(element => element.name === "P")?.modifierSourceIdentities?.[0];
     expect(sourceIdentity).toEqual(expect.any(String));
-    expect(optionsFor(compiled).drawingModifiers).toEqual([{ name: "Hide", visible: false, sourceIdentity }]);
+    expect(optionsFor(compiled).drawingModifiers).toEqual([{ name: "Hide", widthPx: 2, sourceIdentity }]);
   });
 
   it("builds source property, numeric, control, condition, and text runtime metadata", () => {
@@ -166,7 +167,7 @@ describe("buildEvaluationOptions", () => {
 
     const controlCompiled = compile(controlSource);
     const controlOptions = optionsFor(controlCompiled);
-    expect(entryKeys(controlCompiled, controlOptions.propertyBindingEntries)).toContain(":visible");
+    expect(entryKeys(controlCompiled, controlOptions.propertyBindingEntries)).toContain("Outline:closed");
     expect(controlOptions.conditionalGroupConditionsByElementId?.size).toBeGreaterThan(0);
     expect(controlOptions.textTemplateEntriesByElementId?.size).toBeGreaterThan(0);
 
@@ -205,14 +206,14 @@ describe("buildEvaluationOptions", () => {
     const controlCompiled = compile([
       "nui 1",
       "module M(show: boolean) {",
-      "  for i in range(min: 0, max: 1, step: 1, visible: show) {",
-      "    point P = coordinate(x: i, y: 0)",
+      "  for i in range(min: 0, max: 1, step: 1) {",
+      "    line P = polyline(points: [(i,0),(i+1,0),(i+1,1)], closed: show)",
       "  }",
       "}",
       "instance I = M(show: true)"
     ].join("\n"));
     const controlOptions = optionsFor(controlCompiled);
-    expect(controlOptions.propertyBindingEntries?.some(entry => entry.parameterKey === "visible")).toBe(true);
+    expect(controlOptions.propertyBindingEntries?.some(entry => entry.parameterKey === "closed")).toBe(true);
 
     const textCompiled = compile([
       "nui 1",

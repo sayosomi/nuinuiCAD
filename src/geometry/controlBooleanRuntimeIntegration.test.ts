@@ -9,6 +9,13 @@ import { compileCanonicalText, regenerateCanonicalFromModel, type LastGoodDslDoc
 import { emptyDocument } from "@nuinuicad/nui-language";
 import { buildEvaluationOptions } from "./productionEvaluationContext";
 import { evaluateElements } from "./evaluate";
+import { projectCanvasLayerPresentation, canvasLayerVisibleElementIds } from "../model/canvasLayerPresentation";
+const layerDrawIds=(compiled:LastGoodDslDocument,result:ReturnType<typeof evaluateElements>,hidden:boolean)=>{
+ const projected=projectCanvasLayerPresentation({compiledDocument:compiled,elements:compiled.document.elements,evaluation:result});
+ const id=projected.layers.find(row=>row.name==="HiddenLayer")?.id;
+ if(!id)throw Error("expected exact layer");
+ return canvasLayerVisibleElementIds(result.effectiveVisibleElementIds??new Set(),{...projected,hiddenLayerIds:new Set(hidden?[id]:[])});
+};
 
 const compileCanonical = (source: string): LastGoodDslDocument => {
   const baseline = regenerateCanonicalFromModel(emptyDocument(), 1, true);
@@ -139,7 +146,7 @@ describe("Task 25 conditionalGroup.condition, end-to-end through the real compil
       "nui 1",
       "point Z1 = coordinate(x: 0, y: 0)",
       "point Z2 = coordinate(x: 3, y: 4)",
-      "line D = segment(start: Z1, end: Z2, enabled: false)",
+      "line D = segment(start: Z1, end: (3, 1 / 0))",
       "const flag: boolean = D#length > 0",
       "if (flag) {",
       "  point A = coordinate(x: 0, y: 0)",
@@ -203,32 +210,32 @@ describe("Task 25 conditionalGroup.condition, end-to-end through the real compil
 });
 
 describe("#2370 ordinary visibility for generated occurrences", () => {
-  it("ordinary literal visibility never affects iteration count or generated rows", () => {
+  it("a view-hidden generated layer never affects iteration count or generated rows", () => {
     const compiled = compileCanonical([
-      "nui 1",
+      "nui 1", "layer HiddenLayer",
       "point A = coordinate(x: 0, y: 0)",
       "point B = coordinate(x: 10, y: 0)",
       "line AB = segment(start: A, end: B)",
-      "for i in range(min: 0, max: 2, step: 1, visible: false) {",
-      "  transformCopy Copies_C(startPoint: A, endPoint: B, scale: 1, angleDeg: 0, mirrorX: false, parts: [C: AB])",
+      "for i in range(min: 0, max: 2, step: 1) {",
+      "  transformCopy Copies_C in HiddenLayer(startPoint: A, endPoint: B, scale: 1, angleDeg: 0, mirrorX: false, parts: [C: AB])",
       "}"
     ].join("\n"));
     const result = evaluateElements(compiled.document.elements, optionsFor(compiled));
     expect(result.errors).toEqual([]);
     expect(result.forGroupGeneratedRows).toHaveLength(3);
     expect(result.forGroupGeneratedRows?.map(row =>
-      result.effectiveVisibleElementIds?.has(row.generatedElementId))).toEqual([false, false, false]);
+      layerDrawIds(compiled,result,true).has(row.generatedElementId))).toEqual([false, false, false]);
   });
 
-  it("typed false visibility never affects iteration count or generated rows", () => {
+  it("view-hidden copies retain their occurrence identities", () => {
     const compiled = compileCanonical([
-      "nui 1",
+      "nui 1", "layer HiddenLayer",
       "const 表示: boolean = false",
       "point A = coordinate(x: 0, y: 0)",
       "point B = coordinate(x: 10, y: 0)",
       "line AB = segment(start: A, end: B)",
-      "for i in range(min: 0, max: 2, step: 1, visible: 表示) {",
-      "  transformCopy Copies_C(startPoint: A, endPoint: B, scale: 1, angleDeg: 0, mirrorX: false, parts: [C: AB])",
+      "for i in range(min: 0, max: 2, step: 1) {",
+      "  transformCopy Copies_C in HiddenLayer(startPoint: A, endPoint: B, scale: 1, angleDeg: 0, mirrorX: false, parts: [C: AB])",
       "}"
     ].join("\n"));
     const result = evaluateElements(compiled.document.elements, optionsFor(compiled));
@@ -238,37 +245,38 @@ describe("#2370 ordinary visibility for generated occurrences", () => {
     expect(rows).toHaveLength(3);
     for (const row of rows) {
       expect(result.computedGeometry.has(row.generatedElementId)).toBe(true);
-      expect(result.effectiveVisibleElementIds?.has(row.generatedElementId)).toBe(false);
+      expect(result.effectiveVisibleElementIds?.has(row.generatedElementId)).toBe(true);
+      expect(layerDrawIds(compiled,result,true).has(row.generatedElementId)).toBe(false);
       expect(row.templateElementId).toBe(copyId);
     }
   });
 
-  it("typed true visibility admits the generated rows", () => {
+  it("view-shown layer admits the generated rows", () => {
     const compiled = compileCanonical([
-      "nui 1",
+      "nui 1", "layer HiddenLayer",
       "const 表示: boolean = true",
       "point A = coordinate(x: 0, y: 0)",
       "point B = coordinate(x: 10, y: 0)",
       "line AB = segment(start: A, end: B)",
-      "for i in range(min: 0, max: 2, step: 1, visible: 表示) {",
-      "  transformCopy Copies_C(startPoint: A, endPoint: B, scale: 1, angleDeg: 0, mirrorX: false, parts: [C: AB])",
+      "for i in range(min: 0, max: 2, step: 1) {",
+      "  transformCopy Copies_C in HiddenLayer(startPoint: A, endPoint: B, scale: 1, angleDeg: 0, mirrorX: false, parts: [C: AB])",
       "}"
     ].join("\n"));
     const result = evaluateElements(compiled.document.elements, optionsFor(compiled));
     expect(result.errors).toEqual([]);
     expect(result.forGroupGeneratedRows).toHaveLength(3);
     expect(result.forGroupGeneratedRows?.map(row =>
-      result.effectiveVisibleElementIds?.has(row.generatedElementId))).toEqual([true, true, true]);
+      layerDrawIds(compiled,result,false).has(row.generatedElementId))).toEqual([true, true, true]);
   });
 
-  it("an outer hidden loop removes every nested generated descendant from the draw mask", () => {
+  it("nested generated descendants obey the view layer mask", () => {
     const compiled = compileCanonical([
-      "nui 1",
+      "nui 1", "layer HiddenLayer",
       "const outerShown: boolean = false",
       "const innerShown: boolean = true",
-      "for i in range(min: 0, max: 1, step: 1, visible: outerShown) {",
-      "  for j in range(min: 0, max: 1, step: 1, visible: innerShown) {",
-      "    point P = coordinate(x: 10, y: 20)",
+      "for i in range(min: 0, max: 1, step: 1) {",
+      "  for j in range(min: 0, max: 1, step: 1) {",
+      "    point P in HiddenLayer = coordinate(x: 10, y: 20)",
       "  }",
       "}"
     ].join("\n"));
@@ -281,27 +289,28 @@ describe("#2370 ordinary visibility for generated occurrences", () => {
     for (const row of pointRows) {
       expect(result.computedGeometry.has(row.generatedElementId)).toBe(true);
       expect(result.effectiveEnabledElementIds?.has(row.generatedElementId)).toBe(true);
-      expect(result.effectiveVisibleElementIds?.has(row.generatedElementId)).toBe(false);
+      expect(result.effectiveVisibleElementIds?.has(row.generatedElementId)).toBe(true);
+      expect(layerDrawIds(compiled,result,true).has(row.generatedElementId)).toBe(false);
     }
   });
 
-  it("a poisoned ordinary visibility binding fails closed to hidden without affecting iteration/rows", () => {
+  it("unrelated poisoned scalar cannot change view-hidden iteration rows", () => {
     const compiled = compileCanonical([
-      "nui 1",
+      "nui 1", "layer HiddenLayer",
       "point Z1 = coordinate(x: 0, y: 0)",
       "point Z2 = coordinate(x: 3, y: 4)",
-      "line D = segment(start: Z1, end: Z2, enabled: false)",
+      "line D = segment(start: Z1, end: (3, 1 / 0))",
       "const 表示: boolean = D#length > 0",
       "point A = coordinate(x: 0, y: 0)",
       "point B = coordinate(x: 10, y: 0)",
       "line AB = segment(start: A, end: B)",
-      "for i in range(min: 0, max: 2, step: 1, visible: 表示) {",
-      "  transformCopy Copies_C(startPoint: A, endPoint: B, scale: 1, angleDeg: 0, mirrorX: false, parts: [C: AB])",
+      "for i in range(min: 0, max: 2, step: 1) {",
+      "  transformCopy Copies_C in HiddenLayer(startPoint: A, endPoint: B, scale: 1, angleDeg: 0, mirrorX: false, parts: [C: AB])",
       "}"
     ].join("\n"));
     const result = evaluateElements(compiled.document.elements, optionsFor(compiled));
     expect(result.forGroupGeneratedRows).toHaveLength(3);
     expect(result.forGroupGeneratedRows?.map(row =>
-      result.effectiveVisibleElementIds?.has(row.generatedElementId))).toEqual([false, false, false]);
+      layerDrawIds(compiled,result,true).has(row.generatedElementId))).toEqual([false, false, false]);
   });
 });

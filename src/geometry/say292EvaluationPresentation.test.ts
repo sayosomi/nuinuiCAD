@@ -95,27 +95,16 @@ describe("SAY-292 computation/presentation separation", () => {
     expect(result.effectiveEnabledElementIds).toEqual(new Set());
   });
 
-  it("resolves shared boolean enabled/visible bindings before ordinary inputs", () => {
-    const compiled = compileWithIds([
-      "nui 1",
-      "const heavy: boolean = false",
+  it("rejects retired authored activity bindings without generating runtime gates", () => {
+    const compiled=compileWithIds([
+      "nui 1","const heavy: boolean = false",
       "point A = coordinate(x: 1, y: 2, enabled: heavy)",
       "point B = coordinate(x: 3, y: 4, visible: heavy)"
     ].join("\n"));
-    expect(compiled.diagnostics).toEqual([]);
-    const entries = buildPropertyBindingRuntimeEntries({
-      propertyBindings: compiled.propertyBindings ?? new Map(),
-      elementIdByStatementIndex: compiled.statementMap!.elementIdByStatementIndex
-    }, compiled.document!.elements);
-    const result = evaluateElements(compiled.document!.elements, {
-      scalarProgram: compiled.scalarProgram,
-      propertyBindingEntries: entries
-    });
-
-    expect(result.computedGeometry.has("say292:2")).toBe(false);
-    expect(result.computedGeometry.has("say292:3")).toBe(true);
-    expect(result.effectiveEnabledElementIds).toEqual(new Set(["say292:3"]));
-    expect(result.effectiveVisibleElementIds).toEqual(new Set());
+    expect(compiled.diagnostics.map(d=>d.code)).toEqual([
+      "retired-activity-element-enabled","retired-activity-element-visible"
+    ]);
+    expect(compiled.document).toBeNull();
   });
 
   it("keeps Style cascade order and profile deltas presentation-only", () => {

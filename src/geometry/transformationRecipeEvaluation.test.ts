@@ -248,7 +248,7 @@ describe("transformation recipe evaluation", () => {
       "const moved: line = A",
       "reverse A ()",
       "line Branch = from(source: moved)",
-      "move Branch (from: (0, 0), to: (100, 0), enabled: false)"
+      "if (false) {", "move Branch (from: (0, 0), to: (100, 0))", "}"
     ].join("\n"));
     expect(evaluation.errors).toEqual([]);
     const get = (name: string) => lineOf(evaluation.computedGeometry.get(compiled.document.elements.find((e) => e.name === name)!.id));
@@ -410,7 +410,7 @@ describe("transformation recipe evaluation", () => {
   });
 
   it("preserves independent nested owner rows and applies indexed, direct, and disabled sequential reversals", () => {
-    const { compiled, evaluation } = compileAndEvaluate([
+    const { compiled, evaluation } = compileCanonicalAndEvaluate([
       "nui 1",
       "line Direct = segment(start: (-20, 0), end: (-10, 5))",
       "reverse Direct ()",
@@ -423,10 +423,10 @@ describe("transformation recipe evaluation", () => {
       "for i in range(min: 0, max: 1, step: 1) {",
       "  line Bulk = segment(start: (i * 30, 10), end: (i * 30 + 10, 15))",
       "  reverse Bulk ()",
-      "  move Bulk (from: (0, 0), to: (50, 0), enabled: false)",
+      "  if (false) {", "    move Bulk (from: (0, 0), to: (50, 0))", "  }",
       "  line Indexed = segment(start: (100 + i * 30, 20), end: (110 + i * 30, 25))",
       "  reverse Indexed[1] ()",
-      "  reverse Indexed[1] (enabled: false)",
+      "  if (false) {", "    reverse Indexed[1] ()", "  }",
       "}",
       "for j in range(min: 0, max: 1, step: 1) {",
       "  line Independent = segment(start: (j * 40, 40), end: (j * 40 + 15, 45))",
@@ -437,7 +437,7 @@ describe("transformation recipe evaluation", () => {
     expect(evaluation.errors).toEqual([]);
 
     const rowsFor = (name: string) => {
-      const template = compiled.elements.find((element) => element.name === name)!;
+      const template = compiled.document.elements.find((element) => element.name === name)!;
       return evaluation.forGroupGeneratedRows!.filter((row) => row.templateElementId === template.id);
     };
     const nestedRows = rowsFor("Nested");
@@ -498,7 +498,7 @@ describe("transformation recipe evaluation", () => {
           : { start: { x: 100, y: 20 }, end: { x: 110, y: 25 } }
       );
     }
-    const direct = compiled.elements.find((element) => element.name === "Direct")!;
+    const direct = compiled.document.elements.find((element) => element.name === "Direct")!;
     expect(lineOf(evaluation.computedGeometry.get(direct.id))).toMatchObject({
       start: { x: -10, y: 5 },
       end: { x: -20, y: 0 }
