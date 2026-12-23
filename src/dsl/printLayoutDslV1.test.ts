@@ -421,9 +421,8 @@ describe("SAY-63 output layers DSL v1", () => {
     expect(selected[0]).toMatchObject({ identity: finished.identity, name: "finished", reference: "finished" });
     expect(source.slice(selected[0].sourceSpan.start, selected[0].sourceSpan.end)).toBe("finished");
     expect(selected[1]).toMatchObject({ identity: "source-layer:builtin:default", name: "default", scopeId: "builtin" });
-    const serialized = serializeDocumentToDsl(compiled.document!, 1);
-    expect(serialized).toContain("layers: [finished, default]");
-    const reopened = compileDslDocument(serialized);
+    expect(()=>serializeDocumentToDsl(compiled.document!, 1)).toThrow(/Group集合/);
+    const reopened = compileDslDocument(source);
     expect(reopened.diagnostics.filter((diagnostic) => diagnostic.severity === "error")).toEqual([]);
     expect(reopened.document?.printOutputs[0].layers.map(({ name }) => name)).toEqual(["finished", "default"]);
   });

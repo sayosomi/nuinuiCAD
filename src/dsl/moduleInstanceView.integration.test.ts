@@ -108,8 +108,9 @@ namespace Result {
  instance C1 = con::Consumer(face: G::P1)
  instance C2 = con::Consumer(face: G::P2)
 }
+group ResultSet = Result::*
 layout Sheet {
- place Result(at: (0, 0))
+ place ResultSet(at: (0, 0))
 }
 svg Vector(layout: Sheet, layers: [default], margin: 0)
 print Paper(layout: Sheet, layers: [default], paper: a4, overlap: 0)`;

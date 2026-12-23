@@ -56,7 +56,7 @@ describe("public nui1 activity authoring", () => {
     }
   });
 
-  it("uses the live transition mode during recovery and does not reuse stale transition snapshots", () => {
+  it("uses the public grammar during recovery and keeps only syntactic help for stale snapshots", () => {
     const live = at("point P = coordinate(x:0, |", true);
     const last = at("point P = coordinate(x:0,y:0)|");
     const result = queryDslCompletion({
@@ -65,7 +65,7 @@ describe("public nui1 activity authoring", () => {
     });
     expect(result?.candidates.map(c => c.label)).toEqual(["y"]);
     const stale = { ...live, source: { ...live.source, sourceRevision: 10 } };
-    expect(queryDslCompletion(stale)).toBeNull();
+    expect(queryDslCompletion(stale)?.candidates.map(c=>c.label)).toEqual(["y"]);
     expect(queryDslSignatureHelp(stale)).toBeNull();
   });
 

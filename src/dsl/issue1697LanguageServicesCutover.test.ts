@@ -555,7 +555,7 @@ const selected: number = width`;
   it("uses the selected F12 identity in relative and absolute geometry paths", () => {
     const snapshot = compile(simpleSource);
     expect(errors(snapshot)).toEqual([]);
-    const group = range(simpleSource, "group front", "front");
+    const group = range(simpleSource, "namespace front", "front");
     const edge = range(simpleSource, "line edge", "edge");
     for (const context of ["= front::edge#length", "= ::front::edge#length"]) {
       for (const [name, declarationRange] of [["front", group], ["edge", edge], ["length", edge]] as const) {

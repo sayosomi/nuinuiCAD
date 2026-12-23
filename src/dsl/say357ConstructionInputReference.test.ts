@@ -463,13 +463,13 @@ describe("SAY-357 construction-input references", () => {
     expect(errorCodes(invalid)).toContain("module-invalid-construction-input");
   });
 
-  it("retains stage, immutable-value, inline-coordinate, gate, and transformation semantics", () => {
+  it("retains stage, immutable-value, inline-coordinate, and transformation semantics", () => {
     const source = [
       "nui 1",
       "line A = segment(start: (0, 0), end: (10, 0))",
       "move A(from: (0, 0), to: (10, 0))",
       "const A_moved: line = A",
-      "line B = from(source: A_moved, visible: false, enabled: false)",
+      "line B = from(source: A_moved)",
       "reverse B ()",
       "line C = from(source: B#input#source)",
       "const Value: point = coordinate(x: 5, y: 5)",

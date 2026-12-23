@@ -4850,7 +4850,7 @@ describe("#2814 conditional named copy values", () => {
     "module Copy(on: boolean = false) {",
     "  line Outside = segment(start: (0, 0), end: (10, 0))",
     "  if (on) {", "    namespace G {",
-    `      line Inside = segment(start: (0, 10), end: (${disabled ? "1 / 0" : "10"}, 10))`,
+    disabled ? "      arc Inside = arc(center: (0, 10), radius: 0, start: 0, end: 90, direction: @counterclockwise)" : "      line Inside = segment(start: (0, 10), end: (10, 10))",
     `      transformCopy T(startPoint: (0, 0), endPoint: (40, 0), parts: [item: ${inside ? "Inside" : "Outside"}])`,
     "    }", "  }", "}"
   ].join("\n");
@@ -4908,7 +4908,15 @@ describe("#2814 conditional named copy values", () => {
       expect(result.errors.map(error => error.elementName)).toEqual(["Inside","item"]);
       expect(result.geometryValueErrors).toHaveLength(1);
       expect(result.geometryValueErrors?.[0]?.message).toContain("transformCopy");
-      expect(projectedLines(result)).toEqual([["Outside", 0, 0, 10, 0], ["Outside", 0, 0, 10, 0]]);
+      // Unlike the retired gate, a genuinely invalid active body fails the
+      // entire Module instance. Its non-executed sibling remains intact.
+      const elements=currentCompiled.document!.elements;
+      const off=elements.find(e=>e.name==="Off")!;
+      const on=elements.find(e=>e.name==="On")!;
+      const outsideFor=(owner:string)=>elements.find(e=>e.name==="Outside"&&e.parentGroupId===owner)!;
+      expect(result.computedGeometry.has(outsideFor(off.id).id)).toBe(true);
+      expect(result.computedGeometry.has(outsideFor(on.id).id)).toBe(false);
+      expect(projectedLines(result)).toEqual([["Outside", 0, 0, 10, 0]]);
     }
   });
 

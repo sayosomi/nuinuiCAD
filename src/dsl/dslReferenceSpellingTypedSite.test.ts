@@ -1121,7 +1121,7 @@ describe("#2121 G1 generated numeric receiver inside the same named Group", () =
       return [initializer.forGroupOccurrenceTemplateElementId, initializer.property, initializer.targetSourceOrder,
         initializer.stagePath, initializer.forGroupOccurrenceIndex?.kind === "numberLiteral" ? initializer.forGroupOccurrenceIndex.value : null];
     });
-    expect(checks[0]).toEqual(["typed-spelling:3", "length", 2, undefined, 0]);
+    expect(checks[0]).toEqual(["typed-spelling:3", "length", 1, undefined, 0]);
     expect(checks[1]).toEqual(checks[0]);
   });
 

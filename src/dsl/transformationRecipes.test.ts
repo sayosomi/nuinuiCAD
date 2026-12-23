@@ -29,9 +29,9 @@ describe("nui1 declarative transformation recipes", () => {
   });
 
   it("resolves qualified mutation owners through the ordinary lexical namespace", () => {
-    const result = compile(`namespace front {\n${line}\n}\nmove front::A(from: (0, 0), to: (1, 0))`);
-    expect(errors(result)).toEqual([]);
-    expect(result.transformationRecipes?.[0]?.targets[0]).toMatchObject({ canonical: "front::A", stagePath: [] });
+    const result = compileDslDocument(`nui 1\nnamespace front {\n${line}\n}\nmove front::A(from: (0, 0), to: (1, 0))`);
+    expect(result.diagnostics).toEqual([]);
+    expect(result.document?.transformationRecipes?.[0]?.targets[0]).toMatchObject({ canonical: "front::A", stagePath: [] });
   });
 
   it.each([
@@ -65,12 +65,13 @@ describe("nui1 declarative transformation recipes", () => {
     ]));
   });
 
-  it("serializes only authored selectors and preserves disabled recipes", () => {
-    const result = compile(`${line}\nmove A(from: (0, 0), to: (1, 0), enabled: false)`);
+  it("serializes only authored selectors and rejects retired disabled recipes", () => {
+    expect(errors(compile(`${line}\nmove A(from: (0, 0), to: (1, 0), enabled: false)`))).toEqual(expect.arrayContaining([expect.objectContaining({code:"retired-activity-transformation-enabled"})]));
+    const result = compile(`${line}\nmove A(from: (0, 0), to: (1, 0))`);
     expect(errors(result)).toEqual([]);
     const serialized = serializeTransformationRecipeLines(result.transformationRecipes![0]!).join("\n");
     expect(serialized).toContain("move A (");
-    expect(serialized).toContain("enabled: false");
+    expect(serialized).not.toContain("enabled: false");
     expect(serialized).not.toMatch(/as |\$prefix|targets:/);
   });
 
@@ -81,13 +82,13 @@ describe("nui1 declarative transformation recipes", () => {
   });
 
   it("round-trips canonical headers without exposing anonymous prefixes", () => {
-    const compiled = compileDslDocument(`nui 1\n${line}\nmove A(from: (0, 0), to: (1, 0), enabled: false)`);
+    const compiled = compileDslDocument(`nui 1\n${line}\nmove A(from: (0, 0), to: (1, 0))`);
     expect(compiled.diagnostics).toEqual([]);
     const serialized = serializeDocumentToDsl(compiled.document!, 1);
     expect(serialized).toContain("move A (");
     expect(serialized).not.toMatch(/as |\$prefix|targets:/);
     const reparsed = compileDslDocument(serialized);
     expect(reparsed.diagnostics).toEqual([]);
-    expect(reparsed.document?.transformationRecipes).toMatchObject([{ construction: "move", enabled: false }]);
+    expect(reparsed.document?.transformationRecipes).toMatchObject([{ construction: "move" }]);
   });
 });
