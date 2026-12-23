@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { allConstructionSpecs } from "./dslConstructions";
+import { allConstructionSpecs, isGeometryDeclarationCategory } from "./dslConstructions";
 import { createCadElement } from "../model/elementFactory";
 import { getParameterDefinitions } from "../parameters/parameterDefinitions";
 import { BUILTIN_FUNCTION_DEFINITIONS } from "../scalars/builtinFunctions";
@@ -18,7 +18,7 @@ type InventoryRole = {
   role: DslGeometryReferenceRole | null;
   structure: string | null;
 };
-type Disposition = "ordinary-shared-type" | "structured-shared-source" | "stage-existing-proof" | "generated-head-shared-proof" |
+type Disposition = "ordinary-static-construction-proof" | "structured-shared-source" | "stage-existing-proof" | "generated-head-shared-proof" |
   "builtin-existing-proof" | "builtin-static-measurement" | "builtin-endpoint-selector" | "non-geometry-identity";
 
 type LedgerRow = InventoryRole & { disposition: Disposition; reason: string };
@@ -38,8 +38,8 @@ const rows = (
   reason: string, structure: string | null = null
 ): LedgerRow[] => ids.map(id => ({ id, role: type, disposition, reason, structure }));
 
-const ordinary = "The ordinary filled and marker type projection is shared; existing source and runtime guards still govern admission.";
-const structured = "Array members share typed source spans, ordinal and exact marker checks with completed spelling. File and direct Example Module holes check native retention and release across materialized calls, including mirror previews. Completed direct lists require matching logical and physical argument spans for whole-list Pick.";
+const ordinary = "Single construction roles share typed/physical source ownership and native before/after publication proof for occupied arguments, markers and occupied arguments of the same withheld construction in static file/Group/Example/Module scope, including saved imports, unrelated materialized instances and the complete current Module occurrence roster, without transformation recipes or dynamic control. Single- and multiple-marker completion, including mixed structured members, use exact retained/released publications. Candidates in shared Example calls must have exact visible occurrences. Existing optional anchors must be present; mutation inputs derive from canonical consumer policy and their old/new dependency closure. Dynamic/recipe execution, composite and multi-owner drafts, and unsupported nested scope admissions retain the earlier proof path until migrated.";
+const structured = "Array members share typed source spans, ordinal and exact marker checks with completed spelling. File and direct Example Module holes check native retention and release across materialized calls, including mirror previews. Completed file/static Group/Example/direct same-file Module whole lists and individual knot leaves now use the same native edit proof, with exact affected and retained publications across all materialized calls. Dynamic, nested/external call and non-graph scopes remain distinct.";
 const stage = "Transformation header and named argument roles derive from the same mutation/construction registry and ParameterDefinition as ordinary source slots. Edge/Extend/Move/MirrorMove draft leaves and the previously proved occupied Module point use the same compiler-owned physical slot and statement identity; completed whole header activation and native draft guards remain unchanged. Completed static import-free root and saved file/static Group/Example/unique direct Module named Move/MirrorMove/Extend operands use the same source leaf and actual recipe/plan, native prewrite full publication proof where independent reference/native arithmetic is exact. A non-exact derived terminal line measurement may be independently re-evaluated from exact reference endpoints using a canonical isolated native witness (no numeric observer, exact native result and retained publication); all other non-exact arithmetic still requires separate proof. Reverse has a completed header role only; other completed named-point runtime scopes, multi-instance/nested/external/dynamic stage owners and generated collections are not admitted by this proof.";
 const generatedHead = "Extract and transformCopy use the authored head's typed physical leaf in empty, marker and occupied state; generated member IDs are separately proved by head, ordinal and name. Existing static file/unique Module/verified Example admission and native retained/release proofs remain distinct. A copy source accepts point and path via its existing wire capability; endpoint/dynamic/external/collection extensions and unsupported Example Extract are not implied.";
 const builtin = "The existing builtin signature and source expression role own classification; expression-slot and measurement completion proofs remain separate.";
@@ -47,28 +47,28 @@ const wholeMeasurement = "Static numeric const and parameter measurements share 
 
 const ledger: readonly LedgerRow[] = [
   ...rows([
-    "point.from.source", "point.offset.from", "point.polar.from", "point.between.start",
-    "point.between.end", "point.tangentOffset.base", "line.segment.start", "line.segment.end",
-    "line.polar.start", "line.split.at", "line.mirrorCopy.axis1", "line.mirrorCopy.axis2",
+    "point.offset.from", "point.polar.from", "point.between.start", "point.between.end",
+    "point.tangentOffset.base", "line.segment.start", "line.segment.end", "line.polar.start",
     "curve.bezier.start", "curve.bezier.end", "arc.arc.center", "arc.through.point1",
-    "arc.through.point2", "arc.through.point3", "image.image.origin"
-  ], role("point"), "ordinary-shared-type", ordinary),
-  ...rows(["point.onLine.from", "arc.corner.end1", "arc.corner.end2"],
-    role("point", "endpoint"), "ordinary-shared-type", ordinary),
-  ...rows([
-    "point.intersection.line1", "point.intersection.line2", "point.tangentOffset.line",
-    "point.bezierExtremePoint.source", "point.bezierBulgePoint.source", "line.commonTangent.first",
-    "line.commonTangent.second", "line.split.source", "path.from.source"
-  ], role("path"), "ordinary-shared-type", ordinary),
-  ...rows(["line.from.source"], role("line"), "ordinary-shared-type", ordinary),
+    "arc.through.point2", "arc.through.point3"
+  ], role("point"), "ordinary-static-construction-proof", ordinary),
+  ...rows(["point.onLine.from"],role("point","endpoint"),"ordinary-static-construction-proof",ordinary),
+  ...rows(["point.intersection.line1","point.intersection.line2","point.tangentOffset.line","point.bezierExtremePoint.source",
+    "point.bezierBulgePoint.source","line.commonTangent.first","line.commonTangent.second"],
+    role("path"),"ordinary-static-construction-proof",ordinary),
+  ...rows(["point.from.source","line.split.at","line.mirrorCopy.axis1","line.mirrorCopy.axis2","image.image.origin"],
+    role("point"),"ordinary-static-construction-proof",ordinary),
+  ...rows(["arc.corner.end1","arc.corner.end2"],role("point","endpoint"),"ordinary-static-construction-proof",ordinary),
+  ...rows(["line.split.source","path.from.source"],role("path"),"ordinary-static-construction-proof",ordinary),
+  ...rows(["line.from.source"],role("line"),"ordinary-static-construction-proof",ordinary),
   ...rows(["text.label.anchor"], role("point", "geometry", "single", true),
-    "ordinary-shared-type", "Optional placement is distinct from an actual point; existing private Text anchor admission remains unchanged."),
+    "ordinary-static-construction-proof",ordinary+" Optional placement is not an occupied point when the anchor is absent."),
   ...rows(["line.offset.sources", "line.join.paths", "line.mirrorCopy.baseLines"],
     role("path", "geometry", "multiple"), "structured-shared-source", structured),
   ...rows(["line.polyline.points"], role("point", "geometry", "multiple"),
     "structured-shared-source", structured, "points"),
   ...rows(["curve.bezier.intermediates"], null,
-    "structured-shared-source", "The nested point shares structured source with completed knot spelling. Direct occupied Pick requires the matching point leaf and physical argument spans. File and direct Example Module holes check native retention and release including knot identities across materialized calls. Numeric handles remain separate.", "intermediates"),
+    "structured-shared-source", "The nested point shares structured source with completed knot spelling. Direct occupied Pick requires the matching point leaf and physical argument spans. File and direct Example Module holes and completed static file/Group/Example/direct Module leaves check native retention and actual knot identities across materialized calls. Numeric handles remain separate.", "intermediates"),
   ...rows([
     "transformation.extend.to", "transformation.move.from", "transformation.move.to",
     "transformation.mirrorMove.axis1", "transformation.mirrorMove.axis2", "mutation.extend.to",
@@ -146,6 +146,19 @@ const verifyLedger = (generated: readonly InventoryRole[], registered: readonly 
 describe("canonical geometry-reference role coverage", () => {
   it("classifies every construction and builtin registry role with an explicit disposition", () => {
     verifyLedger(registryInventory(), ledger);
+  });
+
+  it("requires explicit runtime proof disposition for every ordinary single reference role",()=>{
+    const single=allConstructionSpecs().flatMap(spec=>{
+      if(!isGeometryDeclarationCategory(spec.category))return [];
+      const parameters=getParameterDefinitions(createCadElement(spec.elementType,[],{createId:()=>"pure-reference-role-schema"}));
+      return spec.args.flatMap(arg=>{
+        const role=geometryReferenceRoleForParameter(parameters.find(item=>item.key===(arg.parameterKey??arg.arg)));
+        return !arg.special&&role?.multiplicity==="single"?
+          [[spec.category,spec.construction,arg.arg].join(".")]:[];
+      });
+    });
+    expect(ledger.filter(item=>item.disposition==="ordinary-static-construction-proof").map(item=>item.id).sort()).toEqual(single.sort());
   });
 
   it("rejects omitted, duplicated, changed, and unknown dispositions or new unclassified registry roles", () => {

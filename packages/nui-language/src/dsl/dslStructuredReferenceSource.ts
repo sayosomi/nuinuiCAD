@@ -1,11 +1,10 @@
-import { createCadElement } from "../model/elementFactory";
-import { findParameterDefinition } from "../parameters/parameterDefinitions";
+import { getPointAnchor } from "../parameters/parameterAccess";
 import { parseBezierKnots } from "./dslBezierKnots";
 import { constructionFor, isGeometryDeclarationCategory } from "./dslConstructions";
-import { geometryReferenceRoleForParameter } from "./dslGeometryReferenceRole";
+import { geometryReferenceRoleForConstructionArgument } from "./dslGeometryReferenceRole";
 import { splitDslTopLevelSpans, trimDslSpan } from "./dslParameterSpanScanner";
 import { parseDslSourceReference, UNASSIGNED_GEOMETRY_REFERENCE_TOKEN } from "./dslReferenceTokens";
-import { authoredReferenceSlotOwnerFor, referencePickSourceOwnerForAnchor } from "./sourceOwnership";
+import { authoredReferenceSlotOwnerFor, referencePickSourceOwnerForAnchor, sourceOwnerForRuntimeElementId } from "./sourceOwnership";
 import { resolveSourceLexicalPath } from "./sourceLexicalNamespaceIndex";
 import { isModuleGeometryInterfaceAssignable } from "./moduleGeometryInterfaces";
 import type { CompiledDslDocument } from "./dslDocument";
@@ -43,8 +42,7 @@ const readStructuredSource = (
     return { geometryInterface: "point" as const, entries };
   }
   if (argument.special && argument.special !== "points") return null;
-  const template = createCadElement(statement.type, [], { createId: () => "structured-reference-schema" });
-  const role = geometryReferenceRoleForParameter(findParameterDefinition(template, argument.parameterKey ?? key));
+  const role=geometryReferenceRoleForConstructionArgument(statement,key)?.role;
   if (!role || role.multiplicity !== "multiple" || role.optional) return null;
   if (text[span.start] !== "[") {
     if (span.start >= span.end) return null;
@@ -68,16 +66,16 @@ const readStructuredSource = (
 /** A complete direct argument has one compiler-owned value, even when a
  * whole-list edit bridges comments or continuation lines. Keep the logical
  * members and the physical projection together for caret queries. */
-export const occupiedStructuredSource = (
-  statement: ElementStatement, key: string, logical: LogicalStatement, map: LogicalStatementSourceMap
-) => {
+const constructionArgumentSource = (
+  statement:ElementStatement,key:string,logical:LogicalStatement,map:LogicalStatementSourceMap,state:"occupied"|"marker"="occupied"
+)=>{
   const attrs = statement.attrs.filter(attr => attr.key === key);
   const attr = attrs.length === 1 ? attrs[0] : undefined;
   const span = statement.payloadSpans[key];
   if (!attr?.physicalSpan || !span || statement.sourceRevision !== map.sourceRevision ||
       logical.logicalText.slice(attr.keyStart, attr.keyStart + key.length) !== key || attr.valueStart !== span.start || attr.valueEnd !== span.end ||
       logical.logicalText.slice(span.start, span.end) !== attr.value || attr.structuredReferenceMarkers?.length ||
-      attr.value.includes(UNASSIGNED_GEOMETRY_REFERENCE_TOKEN)) return null;
+      (state==="marker"?attr.value!==UNASSIGNED_GEOMETRY_REFERENCE_TOKEN:attr.value.includes(UNASSIGNED_GEOMETRY_REFERENCE_TOKEN))) return null;
   const physical = physicalSpanForLogicalRange(map, logical, span);
   if (!physical) return null;
   for (const recorded of [attr.physicalSpan, statement.payloadPhysicalSpans?.[key]]) {
@@ -85,8 +83,15 @@ export const occupiedStructuredSource = (
         recorded.segments.length !== physical.segments.length || physical.segments.some(({ from, to }, i) =>
           recorded.segments[i]?.from !== from || recorded.segments[i]?.to !== to)) return null;
   }
-  const operand = readStructuredSource(statement, key, logical.logicalText, span, "compiled-aggregate");
-  return operand && { ...operand, span, physical, keyStart: attr.keyStart };
+  return {attr,span,physical,keyStart:attr.keyStart};
+};
+
+export const occupiedStructuredSource = (
+  statement: ElementStatement, key: string, logical: LogicalStatement, map: LogicalStatementSourceMap
+) => {
+  const source=constructionArgumentSource(statement,key,logical,map);
+  const operand=source&&readStructuredSource(statement,key,logical.logicalText,source.span,"compiled-aggregate");
+  return source&&operand&&{...operand,span:source.span,physical:source.physical,keyStart:source.keyStart};
 };
 
 export const structuredMemberMarkers = (
@@ -156,20 +161,26 @@ export const structuredMarkersMatch = (
   });
 };
 
-/** Exact completed structured argument/point leaf. The compiler-owned
- * argument descriptor is shared with the caret query and empty-member
- * projection. Static authored geometry readers can verify the same slot after
- * rebuilding the graph without inferring a receiver from its name. */
-export const occupiedStructuredPickSource = (compiled: CompiledDslDocument, target: DslReferencePickTarget) => {
+/** Exact current authored construction owner, independent of whether its
+ * execution is published or withheld for a marker. The same compiler-owned
+ * physical argument descriptor is used for both and after graph rebuilding. */
+const constructionSourceOwner=(compiled:CompiledDslDocument,target:DslReferencePickTarget,draft=false)=>{
   const anchor = target.sourceAnchor;
   const owner=referencePickSourceOwnerForAnchor(compiled,anchor);
   const statement=owner?.statement;
   const scope=statement&&authoredReferenceSlotOwnerFor(compiled.statements,statement);
-  if (!compiled.document || compiled.unassignedReferenceDraft || statement?.kind !== "element" || !scope ||
+  if (!(draft?compiled.unassignedReferenceDraft?.compiled.document:compiled.document) || Boolean(compiled.unassignedReferenceDraft)!==draft || statement?.kind !== "element" || !scope ||
       compiled.statementMap?.statementIdByStatementIndex?.get(anchor.statementIndex) !== anchor.statementId ||
-      target.role !== "geometry" || target.copySource || target.numericProperty) return null;
+      target.copySource || target.numericProperty) return null;
   const logical = compiled.spans.logicalStatementByRangeFrom.get(statement.documentRange.from);
   if (!logical || logical.range.from !== anchor.statementRange.from || logical.range.to !== anchor.statementRange.to) return null;
+  return {anchor,statement,scope,logical};
+};
+
+export const occupiedStructuredPickSource = (compiled: CompiledDslDocument, target: DslReferencePickTarget) => {
+  const owner=constructionSourceOwner(compiled,target);
+  if(!owner||target.role!=="geometry")return null;
+  const {anchor,statement,scope,logical}=owner;
   const matches = statement.attrs.flatMap(attr => {
     const source = occupiedStructuredSource(statement, attr.key, logical, compiled.spans.sourceMap);
     if (!source || source.geometryInterface !== target.expectedGeometryInterface) return [];
@@ -185,6 +196,119 @@ export const occupiedStructuredPickSource = (compiled: CompiledDslDocument, targ
   });
   return matches.length === 1 ? { ...matches[0]!, statementId:anchor.statementId, type:statement.type, scope, scopeId:anchor.scopeId,
     geometryInterface:target.expectedGeometryInterface } : null;
+};
+
+const staticOrdinaryConstructionOwner=(compiled:CompiledDslDocument,target:DslReferencePickTarget,draft:boolean)=>{
+  const owner=constructionSourceOwner(compiled,target,draft);
+  const execution=compiled.unassignedReferenceDraft?.compiled??compiled;
+  if(!owner||!isGeometryDeclarationCategory(owner.statement.category)||target.multiplicity!=="single"||
+     execution.runtimeTransformationRecipes?.length||
+     compiled.statements.some(item=>item.kind==="element"&&(item.type==="forGroup"||item.type==="conditionalGroup")))return null;
+  return owner;
+};
+
+/** A graph-owned ordinary argument has the same physical slot whether
+ * occupied or a marker. Classify an exact authored slot before checking the
+ * marker census, so a mismatched receipt cannot fall back to compiler-only
+ * editing. This static proof covers a single withheld construction. */
+export const ordinaryConstructionDraftOwnerAt=(compiled:CompiledDslDocument,target:DslReferencePickTarget)=>{
+  const owner=staticOrdinaryConstructionOwner(compiled,target,true);
+  if(!owner||compiled.graphUnassignedReferenceTargets?.size!==1)return null;
+  const slots=compiled.graphUnassignedReferenceTargets.get(owner.anchor.statementIndex);
+  // Only direct construction arguments and their array/point members use
+  // this execution proof. A composite expression marker has a separate
+  // receiver publication contract until that contract is migrated.
+  if(!slots?.length||slots.some(slot=>slot.phase||slot.parameterMeasurement||
+     slot.structuredSlot?.field!==undefined&&slot.structuredSlot.field!=="point"))return null;
+  const {statement,logical}=owner;
+  const candidates=statement.attrs.filter(attr=>{
+    const schema=geometryReferenceRoleForConstructionArgument(statement,attr.key);
+    const state=attr.value===UNASSIGNED_GEOMETRY_REFERENCE_TOKEN?"marker":"occupied";
+    const source=constructionArgumentSource(statement,attr.key,logical,compiled.spans.sourceMap,state);
+    const range=source?.physical.segments[0];
+    return schema&&!schema.argument.special&&schema.role.multiplicity==="single"&&schema.role.role===target.role&&
+      schema.role.expectedGeometryInterface===target.expectedGeometryInterface&&source?.physical.segments.length===1&&
+      range?.from===target.range.from&&range.to===target.range.to;
+  });
+  return candidates.length===1?{...owner,argument:candidates[0]!}:null;
+};
+
+export const ordinaryConstructionDraftSource=(compiled:CompiledDslDocument,target:DslReferencePickTarget)=>{
+  const owner=ordinaryConstructionDraftOwnerAt(compiled,target);
+  if(!owner)return null;
+  const {anchor,statement,scope,logical}=owner;
+  const graph=compiled.graphUnassignedReferenceTargets;
+  const slots=graph?.get(anchor.statementIndex);
+  if(!slots?.length||!structuredMarkersMatch(statement,logical,compiled.spans.sourceMap,slots))return null;
+  const ordinarySlots=slots.filter(slot=>!slot.structuredSlot);
+  const markers=statement.attrs.filter(attr=>attr.value===UNASSIGNED_GEOMETRY_REFERENCE_TOKEN);
+  if(markers.length!==ordinarySlots.length)return null;
+  const checked=markers.map(attr=>{
+    const schema=geometryReferenceRoleForConstructionArgument(statement,attr.key);
+    const source=constructionArgumentSource(statement,attr.key,logical,compiled.spans.sourceMap,"marker");
+    const slot=ordinarySlots.find(item=>item.label===attr.key);
+    const physical=source?.physical;
+    const range=physical?.segments[0];
+    if(!schema||schema.argument.special||schema.role.multiplicity!=="single"||!source||!range||!physical||physical.segments.length!==1||
+       !slot||slot.structuredSlot||slot.phase||slot.parameterMeasurement||slot.role!==schema.role.role||
+       slot.geometryInterface!==schema.role.expectedGeometryInterface||
+       slot.logicalSpan.start!==source.span.start||slot.logicalSpan.end!==source.span.end||
+       !samePhysical(slot.physicalSpan,physical)||slot.range.from!==range.from||slot.range.to!==range.to)return null;
+    return {label:attr.key,range,role:schema.role.role,geometryInterface:schema.role.expectedGeometryInterface};
+  });
+  if(checked.some(item=>!item))return null;
+  const state=owner.argument.value===UNASSIGNED_GEOMETRY_REFERENCE_TOKEN?"marker":"occupied";
+  const matches=checked.filter(item=>item?.label===owner.argument.key&&item.range.from===target.range.from&&item.range.to===target.range.to&&
+    item.role===target.role&&item.geometryInterface===target.expectedGeometryInterface);
+  if(state==="marker"&&matches.length!==1||state==="occupied"&&matches.length)return null;
+  return {label:owner.argument.key,state,range:target.range,role:target.role,geometryInterface:target.expectedGeometryInterface,
+    statementId:anchor.statementId,type:statement.type,scope,scopeId:anchor.scopeId};
+};
+
+export const ordinaryConstructionDraftReplacementMatches=(before:CompiledDslDocument,after:CompiledDslDocument,
+  target:DslReferencePickTarget,replacement:string)=>{
+  const proof=ordinaryConstructionDraftSource(before,target);
+  const index=proof&&after.statementMap?.statementIndexByStatementId?.get(proof.statementId);
+  const old=before.statements[target.sourceAnchor.statementIndex];
+  const next=typeof index==="number"?after.statements[index]:undefined;
+  if(!proof||old?.kind!=="element"||next?.kind!=="element"||old.type!==next.type||
+      old.name!==next.name||old.construction!==next.construction||old.attrs.length!==next.attrs.length)return false;
+  return old.attrs.every((attr,i)=>next.attrs[i]?.key===attr.key&&next.attrs[i]?.value===(attr.key===proof.label?replacement:attr.value));
+};
+
+/** Ordinary construction parameters use the very same physical
+ * argument owner and the registry's typed role as empty markers. The
+ * static authored file, Example and Module slots use the same occurrence
+ * owner as structured arguments. Dynamic control and transformation
+ * recipes require their existing separate proof. */
+export const occupiedConstructionPickSource=(compiled:CompiledDslDocument,target:DslReferencePickTarget)=>{
+  const structured=occupiedStructuredPickSource(compiled,target);
+  if(structured)return {...structured,slotKind:"structured" as const};
+  const owner=staticOrdinaryConstructionOwner(compiled,target,false);
+  if(!owner)return null;
+  const {anchor,statement,scope,logical}=owner;
+  const matches=statement.attrs.flatMap(attr=>{
+    const schema=geometryReferenceRoleForConstructionArgument(statement,attr.key);
+    if(!schema||schema.argument.special||
+       schema.role.multiplicity!=="single"||schema.role.role!==target.role||
+       schema.role.expectedGeometryInterface!==target.expectedGeometryInterface)return [];
+    const source=constructionArgumentSource(statement,attr.key,logical,compiled.spans.sourceMap);
+    if(!source||source.physical.segments.length!==1||
+       source.physical.segments[0]?.from!==target.range.from||source.physical.segments[0]?.to!==target.range.to)return [];
+    if(schema.role.optional){
+      const parameter=schema.argument.parameterKey??attr.key;
+      const receivers=compiled.document?.elements.filter(element=>{
+        const sourceOwner=compiled.statementMap&&sourceOwnerForRuntimeElementId({...compiled,statementMap:compiled.statementMap},element.id);
+        return sourceOwner?.sourceStatementId===anchor.statementId&&
+          (scope.kind==="module"?sourceOwner.kind==="moduleBody"&&sourceOwner.sourceDocumentId===compiled.moduleRuntimeContext?.rootDocumentId:
+            sourceOwner.kind==="ordinary");
+      })??[];
+      if(!receivers.length||receivers.some(element=>!getPointAnchor(element,parameter)))return [];
+    }
+    return [{label:attr.key,ordinal:undefined as number|undefined}];
+  });
+  return matches.length===1?{...matches[0]!,slotKind:"ordinary" as const,statementId:anchor.statementId,type:statement.type,
+    scope,scopeId:anchor.scopeId,geometryInterface:target.expectedGeometryInterface}:null;
 };
 
 /** A complete named collection is not a single drawable seed. Resolve

@@ -645,7 +645,7 @@ describe("#2570 S2a registered transformCopy slot command (contract fixture)", (
     const from=raw.indexOf("Base,",raw.indexOf("baseLines:"));
     await setupNative(raw,from,"Base",async({doc,run,replies,emit,patches,pickListenerCount,waitForPickRetirement,host,undo})=>{
       const idle=pickListenerCount();
-      const verify=trackMock(vi.spyOn(host,"verifyOccupiedStructuredReferencePickCompletion"));
+      const verify=trackMock(vi.spyOn(host,"verifyOccupiedConstructionReferencePickCompletion"));
       await run();
       const pick=await vi.waitFor(()=>{
         const result=replies().findLast(message=>message.type==="referencePickStartRequest")?.graphSnapshot?.result;
@@ -665,6 +665,341 @@ describe("#2570 S2a registered transformCopy slot command (contract fixture)", (
       await undo();
       expect(doc.getText()).toBe(raw);
     },undefined,undefined,library);
+  });
+
+  it.each(["ordinary","structured"])("local Host candidate census refuses forged hidden start %s",async kind=>{
+    const raw=["nui 1","point A=coordinate(x:0,y:0)","point B=coordinate(x:40,y:0)","point C=coordinate(x:15,y:7,visible:false)",
+      kind==="ordinary"?"point Work=offset(from:A,dx:3,dy:2)":"line Work=polyline(points:[A, B])"].join("\n");
+    const old=kind==="ordinary"?"A":"[A, B]", from=raw.indexOf(old,raw.indexOf(" Work"));
+    await setupNative(raw,from,old,async({doc,run,replies,emit,patches,pickListenerCount,waitForPickRetirement,rust,currentCompleted})=>{
+      const compiled=await currentCompleted(raw);
+      const evaluation=evaluationPayloadToResult(await rust.evaluate(compiled.document.elements,buildEvaluationOptions({compiledDocument:compiled,evaluationLimitIndex:undefined})));
+      const idle=pickListenerCount(); await run();
+      const request=await vi.waitFor(()=>{const m=replies().findLast(item=>item.type==="referencePickStartRequest"); if(!m)throw Error("Missing Pick");return m;});
+      expect(request.graphSnapshot?.localCompletedFrame).toBeDefined();
+      expect(evaluation.effectiveVisibleElementIds?.has(compiled.document.elements.find(e=>e.name==="C")!.id)).toBe(false);
+      const pick=request.graphSnapshot!.result;
+      if(pick.status!=="started")throw Error("Pick rejected");
+      expect(pick.candidateReferences).not.toContainEqual({base:"C"});
+      const retired=waitForPickRetirement(idle);
+      await emit({...pick,candidateReferences:[...pick.candidateReferences,{base:"C"}]});
+      await emit({...pick,status:"confirmed",resultKind:"geometry",references:kind==="ordinary"?[{base:"C"}]:[{base:"C"},{base:"B"}]});
+      await retired;
+      expect(patches).toEqual([]);expect(doc.getText()).toBe(raw);
+    });
+  });
+
+  const ordinaryCompletedCases = [
+    ["point Work=offset(from:A,dx:3,dy:2)","from","A","C"],
+    ["point Work=polar(from:A,angle:45,distance:5)","from","A","C"],
+    ["point Work=between(start:A,end:B,ratio:0.4)","start","A","C"],
+    ["point Work=between(start:A,end:B,ratio:0.4)","end","B","D"],
+    ["point Work=onLine(from:L#start,distance:5)","from","L#start","L#end"],
+    ["point Work=intersection(line1:L,line2:Rail)","line1","L","Upper"],
+    ["point Work=intersection(line1:L,line2:Rail)","line2","Rail","Right"],
+    ["point Work=tangentOffset(line:L,base:Mid,angle:90,distance:4)","line","L","Lcopy"],
+    ["point Work=tangentOffset(line:L,base:Mid,angle:90,distance:4)","base","Mid","B"],
+    ["point Work=bezierExtremePoint(source:Curve1,direction:90)","source","Curve1","Curve2"],
+    ["point Work=bezierBulgePoint(source:Curve1)","source","Curve1","Curve2"],
+    ["line Work=segment(start:A,end:B)","start","A","C"],
+    ["line Work=segment(start:A,end:B)","end","B","D"],
+    ["line Work=polar(start:A,angle:45,length:5)","start","A","C"],
+    ["line Work=commonTangent(first:Circle1,second:Circle2,kind:@external,side:@left)","first","Circle1","Circle3"],
+    ["line Work=commonTangent(first:Circle1,second:Circle2,kind:@external,side:@left)","second","Circle2","Circle3"],
+    ["curve Work=bezier(start:A,end:B,startAngle:45,startLength:5,endAngle:45,endLength:5)","start","A","C"],
+    ["curve Work=bezier(start:A,end:B,startAngle:45,startLength:5,endAngle:45,endLength:5)","end","B","D"],
+    ["arc Work=arc(center:A,radius:3,start:0,end:180)","center","A","C"],
+    ["arc Work=through(point1:A,point2:C,point3:B)","point1","A","New"],
+    ["arc Work=through(point1:A,point2:C,point3:B)","point2","C","D"],
+    ["arc Work=through(point1:A,point2:C,point3:B)","point3","B","D"],
+    ["point Work=from(source:A)","source","A","C"],
+    ["line Work=from(source:L)","source","L","Upper"],
+    ["path Work=from(source:L)","source","L","Upper"],
+    ["line Work=split(source:L,at:Mid)","source","L","Lcopy"],
+    ["line Work=split(source:L,at:Mid)","at","Mid","Cut2"],
+    ["arc Work=corner(end1:L#end,end2:Right#start,radius:2)","end1","L#end","Lcopy#end"],
+    ["arc Work=corner(end1:L#end,end2:Right#start,radius:2)","end2","Right#start","RightCopy#start"],
+    ["line Work=mirrorCopy(axis1:A,axis2:C,baseLines:[L])","axis1","A","B"],
+    ["line Work=mirrorCopy(axis1:A,axis2:C,baseLines:[L])","axis2","C","D"],
+    ['image Work=image(source:"guide.png",origin:A,naturalWidthPx:300,naturalHeightPx:150,sourceDpi:300)',"origin","A","C"],
+    ['text Work=label(text:"X",anchor:A,size:3)',"anchor","A","C"]
+  ] as const;
+  const ordinaryConstructionFixture=(form:string,group:boolean)=>{
+    return ["nui 1",...(group?['import "./lib.nui" as lib',"group Outer {","group Inside {"]:[]),"point A=coordinate(x:0,y:0)","point B=coordinate(x:50,y:0)",
+      "point C=coordinate(x:0,y:20)","point D=coordinate(x:50,y:20)","point Mid=coordinate(x:25,y:0)",
+      "point High=coordinate(x:25,y:20)","point New=coordinate(x:10,y:7)","point Cut2=coordinate(x:35,y:0)",
+      "line L=segment(start:A,end:B)","line Lcopy=segment(start:A,end:B)","line Upper=segment(start:C,end:D)",
+      "line Rail=segment(start:Mid,end:High)","line Right=segment(start:B,end:D)","line RightCopy=segment(start:B,end:D)",
+      "curve Curve1=bezier(start:A,end:B,startAngle:90,startLength:8,endAngle:90,endLength:8)",
+      "curve Curve2=bezier(start:A,end:B,startAngle:90,startLength:12,endAngle:90,endLength:12)",
+      "arc Circle1=arc(center:A,radius:3,start:0,end:360)","arc Circle2=arc(center:B,radius:4,start:0,end:360)",
+      "arc Circle3=arc(center:C,radius:2,start:0,end:360)",form,
+      ...(form.includes("split(")||form.includes("corner(")?["point Reader=from(source:L#end)","point ReaderCopy=from(source:Lcopy#end)",
+        "point RightReader=from(source:Right#start)","const Len:number=L#length"]:[]),
+      "point Keep=coordinate(x:17,y:19)",...(group?["}","}"]:[])].join("\n");
+  };
+  it.each(ordinaryCompletedCases.flatMap(([form,key,old,replacement])=>
+    [false,true].flatMap(forged=>[false,...(form.includes("offset(from:")||form.includes("onLine(")||form.includes("intersection(")||form.includes("segment(")||form.includes("through(")||form.includes("split(")||form.includes("corner(")||form.includes("mirrorCopy(")||form.includes("label(")?[true]:[])].map(group=>({form,key,old,replacement,forged,group})))
+  ))("#2916 completed ordinary source $form $key group=$group forged=$forged",async({form,key,old,replacement,forged,group})=>{
+    const raw=ordinaryConstructionFixture(form,group);
+    const from=raw.indexOf(key+":"+old,raw.indexOf(" Work"))+key.length+1;
+    expect(from).toBeGreaterThan(0);
+    await setupNative(raw,from,old,async({doc,run,replies,emit,patches,pickListenerCount,waitForPickRetirement,rust,undo,currentCompleted})=>{
+      const compiled=await currentCompleted(raw);
+      const evaluation=evaluationPayloadToResult(await rust.evaluate(compiled.document.elements,buildEvaluationOptions({compiledDocument:compiled,evaluationLimitIndex:undefined})));
+      expect(evaluation.errors).toEqual([]);
+      const idle=pickListenerCount();
+      await run();
+      const request=await vi.waitFor(()=>{
+        const message=replies().findLast(msg=>msg.type==="referencePickStartRequest");
+        if(!message)throw Error("Missing completed ordinary Pick");
+        return message;
+      });
+      const pick=request.graphSnapshot?.result??startVscodeReferencePickCanvasSession({request,compiled,source:{normalizedSource:raw,sourceRevision:compiled.spans.sourceMap.sourceRevision},evaluation,evaluationIsCurrent:true,authoritativeDocumentUri:doc.uri.toString(),authoritativeDocumentVersion:doc.version}).result;
+      if(pick.status!=="started")throw Error("Completed ordinary Pick rejected");
+      const selected=pick.candidateReferences.find(ref=>sourceReferenceText(ref,true)===replacement);
+      expect(selected).toBeDefined();
+      const retired=waitForPickRetirement(idle);
+      await emit(pick);
+      const original=mocks.evaluateRust;
+      let calls=0;
+      try{
+        mocks.evaluateRust=async input=>{
+          const real=await rust.evaluateInput(input);
+          if(++calls!==2||!forged)return real;
+          const id=input.elements.find(element=>element.name==="Work")!.id;
+          return {...real,computedGeometry:real.computedGeometry.filter(row=>row.elementId!==id),
+            mirrorCopyPreviews:real.mirrorCopyPreviews?.filter(row=>row.elementId!==id)};
+        };
+        await emit({...pick,status:"confirmed",resultKind:"geometry",references:[selected!]});
+        await retired;
+        if(forged){
+          expect(doc.getText()).toBe(raw);
+          expect(patches).toEqual([]);
+          expect(calls).toBe(2);
+        }else{
+          expect(doc.getText()).toBe(raw.slice(0,from)+replacement+raw.slice(from+old.length));
+          expect(patches).toHaveLength(1);
+          expect(calls).toBe(2);
+          await undo();
+          expect(doc.getText()).toBe(raw);
+        }
+      }finally{mocks.evaluateRust=original;}
+    });
+  });
+
+  it.each(ordinaryCompletedCases.flatMap(([form,key,old,replacement])=>["valid","missing",...(form.includes("split(")||form.includes("corner(")?["retained"]:[])]
+    .flatMap(mode=>[false,...(form.includes("offset(from:")||form.includes("split(")||form.includes("corner(")||form.includes("label(")?[true]:[])]
+      .map(group=>({form,key,old,replacement,mode,group})))))("#2916 ordinary draft $form $key $mode group=$group",async({form,key,old,replacement,mode,group})=>{
+    const complete=ordinaryConstructionFixture(form,group);
+    const from=complete.indexOf(key+":"+old,complete.indexOf(" Work"))+key.length+1;
+    const raw=complete.slice(0,from)+"<?>"+complete.slice(from+old.length);
+    await setupNative(raw,from,"<?>",async({doc,run,replies,emit,patches,pickListenerCount,waitForPickRetirement,currentDraftAt,rust,undo})=>{
+      const graph=await currentDraftAt(from);
+      const {ordinaryConstructionDraftSource,queryDslReferencePickTarget}=await import("@nuinuicad/nui-language");
+      const target=queryDslReferencePickTarget({source:{normalizedSource:raw,sourceRevision:graph.sourceRevision},position:from,semantic:graph});
+      expect(target).toBeDefined();
+      expect(ordinaryConstructionDraftSource(graph.compiled,target!)).toMatchObject({label:key});
+      if(form.includes("offset(from:")&&mode==="valid"&&!group){
+        const markerMap=graph.compiled.graphUnassignedReferenceTargets!;
+        const index=target!.sourceAnchor.statementIndex;
+        const slots=markerMap.get(index)!;
+        const wrong=new Map(markerMap);
+        wrong.set(index,[...slots,...slots]);
+        expect(ordinaryConstructionDraftSource({...graph.compiled,graphUnassignedReferenceTargets:wrong},target!)).toBeNull();
+      }
+      const idle=pickListenerCount();await run();
+      const req=await vi.waitFor(()=>{
+        const m=replies().findLast(item=>item.type==="referencePickStartRequest");
+        if(!m?.graphSnapshot)throw Error("No exact draft Pick request");return m;
+      });
+      const pick=req.graphSnapshot!.result;
+      const selected=pick.candidateReferences.find(ref=>sourceReferenceText(ref,true)===replacement);
+      expect(selected).toBeDefined();
+      const retired=waitForPickRetirement(idle);await emit(pick);
+      const original=mocks.evaluateRust;let calls=0;
+      try{
+        mocks.evaluateRust=async input=>{
+          const real=await rust.evaluateInput(input);
+          if(++calls!==2||mode==="valid")return real;
+          if(mode==="retained"){
+            const keep=input.elements.find(element=>element.name==="Keep")!.id;
+            const change=(row:ComputedGeometry):ComputedGeometry=>row.elementId===keep&&row.kind==="point"?{...row,x:row.x+1e-12}:row;
+            return {...real,computedGeometry:real.computedGeometry.map(change),preMutationGeometry:real.preMutationGeometry?.map(change)};
+          }
+          const id=input.elements.find(element=>element.name==="Work")!.id;
+          return {...real,computedGeometry:real.computedGeometry.filter(row=>row.elementId!==id),
+            mirrorCopyPreviews:real.mirrorCopyPreviews?.filter(row=>row.elementId!==id)};
+        };
+        await emit({...pick,status:"confirmed",resultKind:"geometry",references:[selected!]});await retired;
+        expect(calls).toBe(2);
+        if(mode!=="valid"){expect(doc.getText()).toBe(raw);expect(patches).toEqual([]);}
+        else{
+          expect(doc.getText()).toBe(raw.slice(0,from)+replacement+raw.slice(from+3));
+          expect(patches).toHaveLength(1);await undo();expect(doc.getText()).toBe(raw);
+        }
+      }finally{mocks.evaluateRust=original;}
+    });
+  });
+
+  it.each(["ordinary","mixed"].flatMap(kind=>[false,true].map(reverse=>({kind,reverse}))))("#2916 proof for every partial and final construction marker $kind reverse=$reverse",async({kind,reverse})=>{
+    const form=kind==="ordinary"?"line Work=segment(start:<?>,end:<?>)":"line Work=mirrorCopy(axis1:<?>,axis2:C,baseLines:[<?>])";
+    const values=kind==="ordinary"?["A","B"]:["A","L"];
+    const raw=ordinaryConstructionFixture(form,false);
+    const order=reverse?[1,0]:[0,1];
+    await setupNative(raw,raw.indexOf("<?>",raw.indexOf(" Work")),"<?>",async({doc,editor,run,replies,emit,patches,pickListenerCount,waitForPickRetirement,currentDraftAt,rust,undo,acknowledge})=>{
+      let expected=raw,previous=-1;
+      for(let step=0;step<2;step++){
+        const ordinal=order[step]!;
+        const markers=[...expected.matchAll(/<\?>/gu)].map(match=>match.index!);
+        const from=markers[step===0?ordinal:0]!;
+        const anchor=doc.positionAt(from),active=doc.positionAt(from+3);
+        Object.assign(editor.selection,{anchor,active,start:anchor,end:active,isEmpty:false});editor.selections=[editor.selection];
+        await currentDraftAt(from);await acknowledge();
+        const idle=pickListenerCount();await run();
+        const req=await vi.waitFor(()=>{
+          const m=replies().findLast(item=>item.type==="referencePickStartRequest");
+          if(!m?.graphSnapshot||m.requestId===previous)throw Error("Missing current construction draft");return m;
+        });
+        previous=req.requestId;
+        const pick=req.graphSnapshot!.result;
+        const selected=pick.candidateReferences.find(ref=>sourceReferenceText(ref,true)===values[ordinal]);
+        expect(selected).toBeDefined();
+        const retired=waitForPickRetirement(idle);await emit(pick);
+        const original=mocks.evaluateRust;let calls=0;
+        try{mocks.evaluateRust=async input=>{calls++;return rust.evaluateInput(input);};
+          await emit({...pick,status:"confirmed",resultKind:"geometry",references:[selected!]});await retired;
+          expect(calls).toBe(2);
+        }finally{mocks.evaluateRust=original;}
+        expected=expected.slice(0,from)+values[ordinal]+expected.slice(from+3);
+        expect(doc.getText()).toBe(expected);expect(patches).toHaveLength(step+1);
+      }
+      await undo();await undo();expect(doc.getText()).toBe(raw);
+    });
+  });
+
+  it.each(["ordinary","mirror"].flatMap(kind=>[false,true].map(forged=>({kind,forged}))))("#2916 occupied argument before another marker $kind forged=$forged",async({kind,forged})=>{
+    const form=kind==="ordinary"?"line Work=segment(start:A,end:<?>)":"line Work=mirrorCopy(axis1:A,axis2:<?>,baseLines:[L])";
+    const key=kind==="ordinary"?"start":"axis1";
+    const raw=ordinaryConstructionFixture(form,false);
+    const from=raw.indexOf(key+":A",raw.indexOf(" Work"))+key.length+1;
+    await setupNative(raw,from,"A",async({doc,run,replies,emit,patches,pickListenerCount,waitForPickRetirement,currentDraftAt,rust,undo})=>{
+      const graph=await currentDraftAt(from);
+      const {ordinaryConstructionDraftSource,queryDslReferencePickTarget}=await import("@nuinuicad/nui-language");
+      const target=queryDslReferencePickTarget({source:{normalizedSource:raw,sourceRevision:graph.sourceRevision},position:from,semantic:graph});
+      expect(target).toBeDefined();expect(ordinaryConstructionDraftSource(graph.compiled,target!)).toMatchObject({label:key,state:"occupied"});
+      const idle=pickListenerCount();await run();
+      const request=await vi.waitFor(()=>{const m=replies().findLast(item=>item.type==="referencePickStartRequest");
+        if(!m?.graphSnapshot)throw Error("Missing Pick on occupied argument");return m;});
+      const pick=request.graphSnapshot!.result;
+      const selected=pick.candidateReferences.find(ref=>sourceReferenceText(ref,true)==="C");
+      expect(selected).toBeDefined();
+      expect(request.graphSnapshot!.session.draft.draftReferences).toEqual([{base:"A"}]);
+      const retired=waitForPickRetirement(idle);await emit(pick);
+      const original=mocks.evaluateRust;let calls=0;
+      try{mocks.evaluateRust=async input=>{
+        const real=await rust.evaluateInput(input);
+        if(++calls!==2||!forged)return real;
+        const keep=input.elements.find(e=>e.name==="Keep")!.id;
+        const change=(row:ComputedGeometry):ComputedGeometry=>row.elementId===keep&&row.kind==="point"?{...row,x:row.x+1e-12}:row;
+        return {...real,computedGeometry:real.computedGeometry.map(change),preMutationGeometry:real.preMutationGeometry?.map(change)};
+      };
+        await emit({...pick,status:"confirmed",resultKind:"geometry",references:[selected!]});await retired;
+        expect(calls).toBe(2);
+      }finally{mocks.evaluateRust=original;}
+      expect(doc.getText()).toBe(forged?raw:raw.slice(0,from)+"C"+raw.slice(from+1));
+      expect(patches).toHaveLength(forged?0:1);
+      if(!forged){await undo();expect(doc.getText()).toBe(raw);}
+    });
+  });
+
+  const ordinaryOccurrenceFixture=(form:string,scope:string)=>{
+    const body=ordinaryConstructionFixture(form,false).split("\n").slice(1);
+    if(scope==="example")return ["nui 1","example {",...body,"}"].join("\n");
+    if(scope==="file-import")return ["nui 1",'import "./lib.nui" as lib',...body,"instance External=lib::Mark()"].join("\n");
+    const shifted=body.map(line=>line.replace(/coordinate\(x:(-?\d+)/u,(_,x)=>"coordinate(x:dx+"+x));
+    return ["nui 1",'import "./lib.nui" as lib',"module Part(dx:number) {",...shifted,"export { A }","}",
+      "example {","instance Demo=Part(dx:0)","instance Sibling=Part(dx:70)","}",
+      "group Product {","instance OutputCopy=Part(dx:140)","}","instance External=lib::Mark()"].join("\n");
+  };
+  it.each(ordinaryCompletedCases.flatMap(([form,key,old,replacement])=>["example","file-import","module"].flatMap(scope=>[false,true].map(forged=>({form,key,old,replacement,scope,forged})))))("#2916 ordinary static occurrence $form $key $scope forged=$forged",async({form,key,old,replacement,scope,forged})=>{
+    const raw=ordinaryOccurrenceFixture(form,scope);
+    const from=raw.indexOf(key+":"+old,raw.indexOf(" Work"))+key.length+1;
+    await setupNative(raw,from,old,async({doc,run,replies,emit,patches,pickListenerCount,waitForPickRetirement,currentCompleted,rust,undo})=>{
+      const compiled=await currentCompleted(raw);
+      const evaluation=evaluationPayloadToResult(await rust.evaluate(compiled.document.elements,buildEvaluationOptions({compiledDocument:compiled,evaluationLimitIndex:undefined})));
+      expect(evaluation.errors).toEqual([]);
+      const idle=pickListenerCount();await run();
+      const request=await vi.waitFor(()=>{const m=replies().findLast(item=>item.type==="referencePickStartRequest");
+        if(!m)throw Error("Missing occupied static occurrence Pick");return m;});
+      const pick=request.graphSnapshot?.result??startVscodeReferencePickCanvasSession({request,compiled,source:{normalizedSource:raw,sourceRevision:compiled.spans.sourceMap.sourceRevision},evaluation,evaluationIsCurrent:true,authoritativeDocumentUri:doc.uri.toString(),authoritativeDocumentVersion:doc.version}).result;
+      if(pick.status!=="started")throw Error("No candidate graph");
+      const selected=pick.candidateReferences.find(ref=>sourceReferenceText(ref,true)===replacement);
+      expect(selected).toBeDefined();
+      const retired=waitForPickRetirement(idle);await emit(pick);
+      const original=mocks.evaluateRust;let calls=0;
+      try{mocks.evaluateRust=async input=>{
+        const real=await rust.evaluateInput(input);
+        if(++calls!==2||!forged)return real;
+        const id=input.elements.filter(element=>element.name==="Work").at(-1)!.id;
+        return {...real,computedGeometry:real.computedGeometry.filter(row=>row.elementId!==id),
+          mirrorCopyPreviews:real.mirrorCopyPreviews?.filter(row=>row.elementId!==id)};
+      };
+        await emit({...pick,status:"confirmed",resultKind:"geometry",references:[selected!]});await retired;
+        expect(calls).toBe(2);
+      }finally{mocks.evaluateRust=original;}
+      expect(doc.getText()).toBe(forged?raw:raw.slice(0,from)+replacement+raw.slice(from+old.length));
+      expect(patches).toHaveLength(forged?0:1);
+      if(!forged){await undo();expect(doc.getText()).toBe(raw);}
+    });
+  });
+
+  it.each(ordinaryCompletedCases.flatMap(([form,key,old,replacement])=>["example","file-import","module"].flatMap(scope=>
+    [false,true].map(forged=>({form,key,old,replacement,scope,forged})))))("#2916 ordinary draft occurrence $form $key $scope forged=$forged",async({form,key,old,replacement,scope,forged})=>{
+    const complete=ordinaryOccurrenceFixture(form,scope);
+    const from=complete.indexOf(key+":"+old,complete.indexOf(" Work"))+key.length+1;
+    const raw=complete.slice(0,from)+"<?>"+complete.slice(from+old.length);
+    await setupNative(raw,from,"<?>",async({doc,run,replies,emit,patches,pickListenerCount,waitForPickRetirement,currentDraftAt,rust,undo})=>{
+      const graph=await currentDraftAt(from);
+      const {ordinaryConstructionDraftSource,queryDslReferencePickTarget}=await import("@nuinuicad/nui-language");
+      const target=queryDslReferencePickTarget({source:{normalizedSource:raw,sourceRevision:graph.sourceRevision},position:from,semantic:graph});
+      expect(target&&ordinaryConstructionDraftSource(graph.compiled,target)).toMatchObject({label:key});
+      const idle=pickListenerCount();await run();
+      const request=await vi.waitFor(()=>{const m=replies().findLast(item=>item.type==="referencePickStartRequest");
+        if(!m?.graphSnapshot)throw Error("Missing current occurrence draft");return m;});
+      const pick=request.graphSnapshot!.result;
+      const selected=pick.candidateReferences.find(ref=>sourceReferenceText(ref,true)===replacement);
+      expect(selected).toBeDefined();
+      const retired=waitForPickRetirement(idle);await emit(pick);
+      const original=mocks.evaluateRust;let calls=0;
+      try{mocks.evaluateRust=async input=>{
+        const real=await rust.evaluateInput(input);
+        if(++calls!==2||!forged)return real;
+        const id=input.elements.filter(element=>element.name==="Work").at(-1)!.id;
+        return {...real,computedGeometry:real.computedGeometry.filter(row=>row.elementId!==id),
+          mirrorCopyPreviews:real.mirrorCopyPreviews?.filter(row=>row.elementId!==id)};
+      };
+        await emit({...pick,status:"confirmed",resultKind:"geometry",references:[selected!]});await retired;
+        expect(calls).toBe(2);
+      }finally{mocks.evaluateRust=original;}
+      expect(doc.getText()).toBe(forged?raw:raw.slice(0,from)+replacement+raw.slice(from+3));
+      expect(patches).toHaveLength(forged?0:1);
+      if(!forged){await undo();expect(doc.getText()).toBe(raw);}
+    });
+  });
+
+  it.each([false,true])("#2916 shared construction does not offer hidden occurrence draft=%s",async(draft)=>{
+    const form=draft?"point Work=offset(from:<?>,dx:3,dy:2)":"point Work=offset(from:A,dx:3,dy:2)";
+    const raw=ordinaryOccurrenceFixture(form,"module").replace("point C=coordinate(x:dx+0,y:20)","point C=coordinate(x:dx+0,y:20,visible:dx < 40)");
+    const old=draft?"<?>":"A",from=raw.indexOf("from:"+old,raw.indexOf(" Work"))+5;
+    await setupNative(raw,from,old,async({run,replies,patches,doc})=>{
+      await run();
+      const message=await vi.waitFor(()=>{const m=replies().findLast(item=>item.type==="referencePickStartRequest");
+        if(!m?.graphSnapshot)throw Error("Missing shared construction Pick");return m;});
+      expect(message.graphSnapshot!.result.candidateReferences).toContainEqual({base:"A"});
+      expect(message.graphSnapshot!.result.candidateReferences).not.toContainEqual({base:"C"});
+      expect(patches).toEqual([]);expect(doc.getText()).toBe(raw);
+    });
   });
 
   const sharedMeasurementFixture = (form: "direct" | "alias" | "private") => {
@@ -1407,7 +1742,7 @@ describe("#2570 S2a registered transformCopy slot command (contract fixture)", (
 
   it.each(["valid","valid-ja","bad-reference","malformed","other-error","unsupported","formal"] as const)(
     "#2698 registered E1 diagnostic %s",async mode=>{
-    const valid=mode==="valid"||mode==="valid-ja";
+    const valid=mode==="valid"||mode==="valid-ja"||mode==="formal";
     if(mode==="valid-ja")mocks.displayLanguage="ja";
     const line=mode==="bad-reference"?"line Rail = segment(start: Missing, end: B)":
       mode==="malformed"?"line Rail = segment(start: <?>x, end: B)":
@@ -1438,6 +1773,11 @@ describe("#2570 S2a registered transformCopy slot command (contract fixture)", (
         expect(placeholderRows[0]!.message).toBe(mode==="valid-ja"?"図形参照が仮置きです。Canvasから選択するか、参照を入力してください。":
           "The geometry reference is a placeholder. Pick in Canvas or enter a reference.");
         expect(c?.diagnostics.some(row => row.code === "unassigned-geometry-reference" && row.severity === "error")).toBe(true);
+        if(mode==="formal"){
+          expect(state).toMatchObject({status:"current",owner:"multi-document"});
+          if(state.status!=="current"||state.owner!=="multi-document")throw Error("No formal projection");
+          expect(state.snapshot.formalOutput?.compiled?.document??null).toBeNull();
+        }
       } else {
         const expected = {
           "bad-reference": ["Geometry 'Missing' is undefined."],
@@ -1470,18 +1810,14 @@ describe("#2570 S2a registered transformCopy slot command (contract fixture)", (
         const c = await currentCompleted(source.replace("<?>", "A"));
         const e=evaluationPayloadToResult(await rust.evaluate(c.document.elements,buildEvaluationOptions({compiledDocument:c,evaluationLimitIndex:undefined})));
         expect(e.errors).toEqual([]);
-        expect([...e.computedGeometry.values()].find(x=>x.name==="Rail")).toMatchObject({kind:"line",end:{x:40,y:0}});
+        const rails=[...e.computedGeometry.values()].filter(x=>x.name==="Rail");
+        expect(rails).toHaveLength(mode==="formal"?2:1);
+        for(const rail of rails)expect(rail).toMatchObject({kind:"line",start:{x:0,y:0},end:{x:40,y:0}});
         await vi.waitFor(()=>expect(((collection.entries.get(id)??[]) as vscode.Diagnostic[])
           .some(d=>d.code==="unassigned-geometry-reference"||d.code==="module-semantic-invalid")).toBe(false));
         await undo();expect(doc.getText()).toBe(source);
       }else{
         expect(patches).toEqual([]);expect(doc.getText()).toBe(source);
-        if(mode==="formal"){
-          expect(state).toMatchObject({status:"current",owner:"multi-document"});
-          if(state.status!=="current"||state.owner!=="multi-document")throw Error("missing formal owner");
-          expect(state.snapshot.formalOutput).toBeDefined();
-          expect(state.snapshot.formalOutput?.compiled?.document??null).toBeNull();
-        }
       }
     });
   });
@@ -1670,6 +2006,46 @@ describe("#2570 S2a registered transformCopy slot command (contract fixture)", (
     }, undefined, undefined, fileEndLibrary);
   });
 
+  const expandedExampleSegmentModes=new Set(["no-saved","unused-saved","local-module","computed-fixed","saved-fixed","two-holes","parent-fixed","sibling-fixed"]);
+  const verifyExpandedExampleSegment=async(rig:Parameters<Parameters<typeof setupNative>[3]>[0],source:string,mode:string,depth:number)=>{
+    const {doc,proof,rust,run,replies,emit,patches,undo,currentDraftAt,currentCompleted,editor,acknowledge,pickListenerCount,waitForPickRetirement}=rig;
+    let expected=source,priorRequest:number|undefined;
+    const chosen=mode==="two-holes"?["A","B"]:["B"];
+    const edits:typeof patches=[];
+    const drafts:string[]=[];
+    const frame=async(c:LastGoodDslDocument)=>evaluationPayloadToResult(await rust.evaluate(c.document.elements,buildEvaluationOptions({compiledDocument:c,evaluationLimitIndex:undefined})));
+    let retained:ComputedGeometry[]|undefined;
+    for(const name of chosen){
+      drafts.push(expected);
+      const from=expected.indexOf("<?>"),to=from+3;
+      if(!edits.length)expect({from,to}).toEqual(proof);
+      const {compiled}=await currentDraftAt(from);
+      const draft=compiled.unassignedReferenceDraft?.compiled;
+      if(!draft||!isLastGoodDslDocument(draft))throw Error("No exact expanded segment draft");
+      const before=await frame(draft);expect(before.errors).toEqual([]);
+      expect([...before.computedGeometry.values()].some(row=>row.name==="Rail")).toBe(false);
+      retained??=[...before.computedGeometry.values()];expect([...before.computedGeometry.values()]).toEqual(retained);
+      const start=doc.positionAt(from),end=doc.positionAt(to);
+      Object.assign(editor.selection,{start,end,anchor:start,active:end,isEmpty:false});
+      await acknowledge();const idle=pickListenerCount();await run();
+      const request=await vi.waitFor(()=>{const r=replies().findLast(m=>m.type==="referencePickStartRequest"&&m.requestId!==priorRequest);
+        if(r?.type!=="referencePickStartRequest"||!r.graphSnapshot||r.graphSnapshot.result.status!=="started")throw Error("No expanded typed segment Pick");return r;});
+      priorRequest=request.requestId;
+      expect(request.targetProof).toMatchObject({range:{from,to},oldText:"<?>"});
+      const result=request.graphSnapshot!.result;
+      const selected=result.candidateReferences.find(ref=>ref.base===name);expect(selected).toBeDefined();
+      const retired=waitForPickRetirement(idle);await emit(result);
+      await emit({...result,status:"confirmed",resultKind:"geometry",references:[selected!]});await retired;
+      edits.push({from,to,text:name});expected=expected.slice(0,from)+name+expected.slice(to);
+      expect(doc.getText()).toBe(expected);expect(patches).toEqual(edits);
+    }
+    const compiled=await currentCompleted(expected),after=await frame(compiled);expect(after.errors).toEqual([]);
+    expect([...after.computedGeometry.values()].filter(row=>row.name!=="Rail")).toEqual(retained);
+    const start=mode==="saved-fixed"?{x:90,y:91}:mode==="parent-fixed"?depth===2?{x:4,y:5}:{x:5,y:5}:mode==="sibling-fixed"?{x:5,y:6}:{x:1,y:2};
+    expect([...after.computedGeometry.values()].find(row=>row.name==="Rail")).toMatchObject({kind:"line",start,end:{x:6,y:2}});
+    for(const previous of drafts.reverse()){await undo();expect(doc.getText()).toBe(previous);}
+  };
+
   it.each(["en","ja","stale-source","stale-saved","wrong-fixed","nested","malformed","no-saved","unused-saved","local-module","computed-fixed","saved-fixed","two-holes"])(
     "#2698 direct Example segment.end mode=%s",async(mode)=>{
     const saved=mode!=="no-saved", example=true, depth=mode==="nested"?3:0;
@@ -1685,7 +2061,8 @@ describe("#2570 S2a registered transformCopy slot command (contract fixture)", (
       mode==="wrong-fixed" ? "line Rail = segment(start: Missing, end: <?>)" : mode==="malformed" ? "line Rail = segment(start: A, end: <?>x)" : "line Rail = segment(start: A, end: <?>)", "point Kept = coordinate(x:8,y:9)",
       ...Array.from({length:depth},()=>"}"),...(example?["}"]:[]),""].join("\n");
     const library="nui 1\nexport module Other() {\n point ExternalPoint = coordinate(x:90,y:91)\n export { ExternalPoint }\n}\n";
-    await setupNative(source,source.indexOf("<?>"),"<?>",async({host,doc,proof,rust,run,replies,emit,patches,undo,savedPath, currentCompleted})=>{
+    await setupNative(source,source.indexOf("<?>"),"<?>",async(rig)=>{
+      const {host,doc,proof,rust,run,replies,emit,patches,undo,savedPath,currentCompleted}=rig;
       const native=doc as unknown as vscode.TextDocument;
       const collection=mocks.diagnosticCollections.find(x=>x.name==="nuinuiCAD")!;
       const published=await vi.waitFor(()=>{
@@ -1707,16 +2084,23 @@ describe("#2570 S2a registered transformCopy slot command (contract fixture)", (
         expect(formal?.document?.elements.some(g=>g.name==="A"||g.name==="Rail")).toBe(false);
       }else expect(formal?.document??null).toBeNull();
       const draft=await host.unassignedReferencePickSemanticSnapshotFor(native,proof.to);
-      if(["wrong-fixed","nested","malformed","no-saved","unused-saved","local-module","computed-fixed","saved-fixed","two-holes"].includes(mode)) {
+      if(expandedExampleSegmentModes.has(mode)){
+        expect(draft).not.toBeNull();
+        const rows=published.filter(row=>row.code==="unassigned-geometry-reference");
+        expect(rows).toHaveLength(mode==="two-holes"?2:1);
+        expect(rows.some(row=>doc.offsetAt(row.range.start)===proof.from&&doc.offsetAt(row.range.end)===proof.to)).toBe(true);
+        expect(published.some(row=>row.code==="module-semantic-invalid"||row.code==="undefined-geometry-reference")).toBe(false);
+        await verifyExpandedExampleSegment(rig,source,mode,depth);
+        return;
+      }
+      if(["wrong-fixed","nested","malformed"].includes(mode)) {
         expect(draft).toBeNull();
         expect(published.some(row=>row.code==="unassigned-geometry-reference" && row.severity===vscode.DiagnosticSeverity.Warning)).toBe(false);
-        if (["no-saved", "unused-saved", "computed-fixed", "saved-fixed", "wrong-fixed"].includes(mode)) {
-          const atMarker = published.filter(row => doc.offsetAt(row.range.start) === proof.from);
-          expect(atMarker).toHaveLength(1);
-          const [row] = atMarker;
-          expect(row).toMatchObject({ code: "invalid-source-reference", severity: vscode.DiagnosticSeverity.Error,
-            message: "Invalid source reference '<?>'." });
-          expect(doc.offsetAt(row!.range.end)).toBe(proof.from + 1);
+        if(mode==="wrong-fixed"){
+          const atMarker=published.find(row=>doc.offsetAt(row.range.start)===proof.from);
+          expect(atMarker).toMatchObject({code:"unassigned-geometry-reference",severity:vscode.DiagnosticSeverity.Error,message:"Choose a geometry reference for argument 'end'."});
+          expect(doc.offsetAt(atMarker!.range.end)).toBe(proof.to);
+          expect(published).toContainEqual(expect.objectContaining({code:"undefined-geometry-reference",severity:vscode.DiagnosticSeverity.Warning,message:"Geometry reference 'Missing' could not be resolved."}));
         }
         await run();
         expect(replies().some(message=>message.type==="referencePickStartRequest" && message.graphSnapshot?.result.status==="started")).toBe(false);
@@ -1788,7 +2172,8 @@ describe("#2570 S2a registered transformCopy slot command (contract fixture)", (
       mode==="wrong-fixed" ? "line Rail = segment(start: Missing, end: <?>)" : mode==="malformed" ? "line Rail = segment(start: A, end: <?>x)" : "line Rail = segment(start: A, end: <?>)", "point Kept = coordinate(x:8,y:9)",
       ...Array.from({length:depth},()=>"}"),...(example?["}"]:[]),""].join("\n");
     const library="nui 1\nexport module Other() {\n point ExternalPoint = coordinate(x:90,y:91)\n export { ExternalPoint }\n}\n";
-    await setupNative(source,source.indexOf("<?>"),"<?>",async({host,doc,proof,rust,run,replies,emit,patches,undo,savedPath, currentCompleted})=>{
+    await setupNative(source,source.indexOf("<?>"),"<?>",async(rig)=>{
+      const {host,doc,proof,rust,run,replies,emit,patches,undo,savedPath,currentCompleted}=rig;
       const native=doc as unknown as vscode.TextDocument;
       const collection=mocks.diagnosticCollections.find(x=>x.name==="nuinuiCAD")!;
       const published=await vi.waitFor(()=>{
@@ -1810,16 +2195,23 @@ describe("#2570 S2a registered transformCopy slot command (contract fixture)", (
         expect(formal?.document?.elements.some(g=>g.name==="A"||g.name==="Rail")).toBe(false);
       }else expect(formal?.document??null).toBeNull();
       const draft=await host.unassignedReferencePickSemanticSnapshotFor(native,proof.to);
-      if(["wrong-fixed","depth3","parent-fixed","sibling-fixed","malformed","no-saved","unused-saved","local-module","computed-fixed","saved-fixed","two-holes"].includes(mode)) {
+      if(expandedExampleSegmentModes.has(mode)){
+        expect(draft).not.toBeNull();
+        const rows=published.filter(row=>row.code==="unassigned-geometry-reference");
+        expect(rows).toHaveLength(mode==="two-holes"?2:1);
+        expect(rows.some(row=>doc.offsetAt(row.range.start)===proof.from&&doc.offsetAt(row.range.end)===proof.to)).toBe(true);
+        expect(published.some(row=>row.code==="module-semantic-invalid"||row.code==="undefined-geometry-reference")).toBe(false);
+        await verifyExpandedExampleSegment(rig,source,mode,depth);
+        return;
+      }
+      if(["wrong-fixed","depth3","malformed"].includes(mode)) {
         expect(draft).toBeNull();
         expect(published.some(row=>row.code==="unassigned-geometry-reference" && row.severity===vscode.DiagnosticSeverity.Warning)).toBe(false);
-        if (["no-saved", "unused-saved", "computed-fixed", "saved-fixed", "wrong-fixed"].includes(mode)) {
-          const atMarker = published.filter(row => doc.offsetAt(row.range.start) === proof.from);
-          expect(atMarker).toHaveLength(1);
-          const [row] = atMarker;
-          expect(row).toMatchObject({ code: "invalid-source-reference", severity: vscode.DiagnosticSeverity.Error,
-            message: "Invalid source reference '<?>'." });
-          expect(doc.offsetAt(row!.range.end)).toBe(proof.from + 1);
+        if(mode==="wrong-fixed"){
+          const atMarker=published.find(row=>doc.offsetAt(row.range.start)===proof.from);
+          expect(atMarker).toMatchObject({code:"unassigned-geometry-reference",severity:vscode.DiagnosticSeverity.Error,message:"Choose a geometry reference for argument 'end'."});
+          expect(doc.offsetAt(atMarker!.range.end)).toBe(proof.to);
+          expect(published).toContainEqual(expect.objectContaining({code:"undefined-geometry-reference",severity:vscode.DiagnosticSeverity.Warning,message:"Geometry reference 'Missing' could not be resolved."}));
         }
         await run();
         expect(replies().some(message=>message.type==="referencePickStartRequest" && message.graphSnapshot?.result.status==="started")).toBe(false);
@@ -1879,7 +2271,7 @@ describe("#2570 S2a registered transformCopy slot command (contract fixture)", (
   });
 
   it.each([
-    ["nested-example", "A", "<?>", "invalid-source-reference"],
+    ["nested-example", "A", "<?>", "unassigned-geometry-reference"],
     ["malformed", "A", "<?>x", "invalid-source-reference"],
     ["real-reference-error", "Missing", "<?>", "undefined-geometry-reference"],
     ["unused-module", "A", "<?>", "unassigned-geometry-reference"],
@@ -2202,10 +2594,27 @@ describe("#2570 S2a registered transformCopy slot command (contract fixture)", (
     ["same-name calls in sibling Groups", ["group Outer {", "instance Preview = Draft()", "}", "group Other {", "instance Preview = Draft()", "}"]],
     ["a dynamic enclosing statement", ["if (true) {", "group Outer {", "instance Preview = Draft()", "}", "}"]],
     ["no Example occurrence", ["point Independent = coordinate(x: 1, y: 2)"]]
-  ] as const)("#2654 does not open the bounded grouped slot with %s", async (_, instance) => {
+  ] as const)("#2654 grouped occurrence admission with %s", async (mode, instance) => {
     const source = groupedExampleSource("point", instance);
-    await setupNative(source, "start", "<?>", async ({ doc, host, proof, run, replies, patches }) => {
-      expect(await host.unassignedReferencePickSemanticSnapshotFor(doc as unknown as vscode.TextDocument, proof.to)).toBeNull();
+    await setupNative(source, "start", "<?>", async ({ doc, host, proof, run, replies, patches, emit, rust, currentCompleted, pickListenerCount, waitForPickRetirement, undo }) => {
+      const draft=await host.unassignedReferencePickSemanticSnapshotFor(doc as unknown as vscode.TextDocument,proof.to);
+      if(mode==="same-name calls in sibling Groups"){
+        expect(draft).not.toBeNull();const idle=pickListenerCount();await run();
+        const request=await vi.waitFor(()=>{const m=replies().findLast(item=>item.type==="referencePickStartRequest");
+          if(!m?.graphSnapshot||m.graphSnapshot.result.status!=="started")throw Error("No exact sibling call Pick");return m;});
+        const result=request.graphSnapshot!.result;
+        const selected=result.candidateReferences.find(ref=>ref.base==="A");expect(selected).toBeDefined();
+        const retired=waitForPickRetirement(idle);await emit(result);
+        await emit({...result,status:"confirmed",resultKind:"geometry",references:[selected!]});await retired;
+        expect(patches).toEqual([{...proof,text:"A"}]);
+        const filled=source.replace("<?>","A");expect(doc.getText()).toBe(filled);
+        const compiled=await currentCompleted(filled),native=evaluationPayloadToResult(await rust.evaluate(compiled.document.elements,buildEvaluationOptions({compiledDocument:compiled,evaluationLimitIndex:undefined})));
+        expect(native.errors).toEqual([]);const rails=[...native.computedGeometry.values()].filter(g=>g.name==="Rail");
+        expect(rails).toHaveLength(2);expect(new Set(rails.map(g=>g.elementId)).size).toBe(2);
+        for(const rail of rails)expect(rail).toMatchObject({kind:"line",start:{x:0,y:0},end:{x:40,y:0}});
+        await undo();expect(doc.getText()).toBe(source);return;
+      }
+      expect(draft).toBeNull();
       await run();
       expect(replies().every(message => message.type !== "referencePickStartRequest" || !message.graphSnapshot)).toBe(true);
       expect(patches).toEqual([]);
@@ -2916,7 +3325,7 @@ describe("#2570 S2a registered transformCopy slot command (contract fixture)", (
   it.each((["start","end"] as const).flatMap(side=>[[0,1],[1,0]].flatMap(order=>[false,true].flatMap(deep=>[true,false].flatMap(saved=>[0,15].map(add=>({side,order,deep,saved,add})))))))("#2823 sequential $side $order deep=$deep saved=$saved add=$add",async({side,order,deep,saved,add})=>{
     const source=bezierAngleAuditSource(side,"angle(<?>, <?>)"+(add?" + "+add:""),false,deep,saved);
     const first=[...source.matchAll(/<\?>/g)][order[0]!]!.index;
-    await setupNative(source,first,"<?>",async({doc,editor,host,run,replies,patches,emit,rust,undo,acknowledge, currentDraftAt, currentCompleted})=>{
+    await setupNative(source,first,"<?>",async({doc,editor,host,run,replies,patches,emit,rust,undo,acknowledge, currentDraftAt, currentCompleted,pickListenerCount,waitForPickRetirement})=>{
       const native=doc as unknown as vscode.TextDocument;
       function select(from:number,to:number){
         const a=doc.positionAt(from),b=doc.positionAt(to);
@@ -2969,7 +3378,7 @@ describe("#2570 S2a registered transformCopy slot command (contract fixture)", (
         expect(match).toMatchObject({id:initial.owner[ordinal]!.id,label:side+"Angle",ordinal,range:{from,to:from+3},example:initial.owner[ordinal]!.example});
         select(from,from+3);
         await acknowledge();
-        const count=replies().length;
+        const count=replies().length,idle=pickListenerCount();
         await run();
         const session=await vi.waitFor(()=>{
           const req=replies().slice(count).findLast(msg=>msg.type==="referencePickStartRequest");
@@ -2981,8 +3390,15 @@ describe("#2570 S2a registered transformCopy slot command (contract fixture)", (
         prev=session.requestId;
         expect(session.candidateReferences.map(ref=>sourceReferenceText(ref,true)).sort()).toEqual(["Begin","End","A","B","C","Keep","Sibling::B","Wrong#start","Wrong#end"].sort());
         const selected=ordinal===0?"A":"B";
+        const retired=waitForPickRetirement(idle);
         await emit(session);
         await emit({...session,status:"confirmed",resultKind:"geometry",references:[{base:selected}]});
+        // A patch and its new semantic graph may be published before the
+        // old command has disposed its result listener. A second invocation
+        // during that window toggles the old Pick instead of opening a new
+        // one. Wait for the actual command retirement, not a timer or a
+        // longer start timeout; all original edit and geometry oracles stay.
+        await retired;
         expectedSource=expectedSource.slice(0,from)+selected+expectedSource.slice(from+3);
         await vi.waitFor(()=>expect(patches).toHaveLength(step+1));
         expect(patches[step]).toEqual({from,to:from+3,text:selected});
@@ -4032,7 +4448,7 @@ describe("#2570 S2a registered transformCopy slot command (contract fixture)", (
             return next;
           });
           expect(request.targetProof).toMatchObject({ range: proof, oldText: old, expectedGeometryInterface: "point" });
-          if (mode === "unused-record") expect(request.graphSnapshot).toBeUndefined();
+          if (mode === "unused-record") expect(request.graphSnapshot?.localCompletedFrame).toBeDefined();
           if (consumesRecord) expect(request.graphSnapshot?.result.status).toBe("started");
           const session = request.graphSnapshot?.result ?? startVscodeReferencePickCanvasSession({
             request, compiled: before, source: { normalizedSource: source, sourceRevision: before.spans.sourceMap.sourceRevision },
@@ -4044,7 +4460,9 @@ describe("#2570 S2a registered transformCopy slot command (contract fixture)", (
         };
         if (hops === 3) {
           await run();
-          if (saved && seed) {
+          if (seed) {
+            // A migrated local slot must not emit an unverified start when
+            // the seed exceeds the bounded publication proof either.
             await vi.waitFor(() => expect(mocks.showErrorMessage).toHaveBeenCalled());
             expect(replies().some(message => message.type === "referencePickStartRequest")).toBe(false);
           } else {
@@ -4436,9 +4854,14 @@ describe("#2570 S2a registered transformCopy slot command (contract fixture)", (
       expect(pg.some(g=>["Trial","Top","Dependent"].includes(g.name))).toBe(false);
       const pick=result.candidateReferences.find(ref=>ref.base===replacement);
       if(!pick)throw Error("no canonical local candidate");
+      const ordinary=kind==="segment"||kind==="offset";
       expect([...result.candidateReferences, ...(result.browseReferences ?? [])].some(ref =>
         /Outside|External|Deep/.test(ref.base) || ref.authoredMember !== undefined ||
-        ref.pointKey !== undefined || ref.occurrenceIndex !== undefined)).toBe(false);
+        (!ordinary&&ref.pointKey!==undefined) || ref.occurrenceIndex !== undefined)).toBe(false);
+      if(ordinary){
+        const endpoints=result.candidateReferences.filter(ref=>ref.pointKey!==undefined);
+        expect(endpoints.map(ref=>[ref.base,ref.pointKey]).sort()).toEqual([["Rail","end"],["Rail","start"]]);
+      }
       const foreign = kind === "parts" || kind === "parts-point" ?
         ["OutsideRail", "Deep1::Deep2::Deep3::DeepRail"] :
         ["Outside", "OutsideRail#end", "Deep1::Deep2::Deep3::DeepPoint", ...(saved ? ["External.ExternalPoint"] : [])];
@@ -4451,7 +4874,12 @@ describe("#2570 S2a registered transformCopy slot command (contract fixture)", (
       expect(evaluateCandidate).not.toHaveBeenCalled();
       expect(await host.verifyUnassignedReferencePickCompletion(native,
         { range: proof, replacement }, evaluateCandidate)).toBe(true);
-      expect(evaluateCandidate).toHaveBeenCalledOnce();
+      expect(evaluateCandidate).toHaveBeenCalledTimes(ordinary?2:1);
+      if(ordinary){
+        evaluateCandidate.mockClear();
+        expect(await host.verifyUnassignedReferencePickCompletion(native,{range:proof,replacement:"Rail#start"},evaluateCandidate)).toBe(true);
+        expect(evaluateCandidate).toHaveBeenCalledTimes(2);
+      }
       expect(patches).toEqual([]);
       expect(doc.getText()).toBe(source);
       await emit(result); await emit({...result,status:"confirmed",resultKind:"geometry",references:[pick]});
@@ -6103,12 +6531,27 @@ describe("#2570 S2a registered transformCopy slot command (contract fixture)", (
     ["out-of-scope fixed end", "line Trial = segment(start: <?>, end: Absent::Demo.Point)"],
     ["dynamic owner", "if (true) {\npoint Trial = offset(from: <?>, dx: 0, dy: 0)\n}"],
     ["malformed boundary", "point Trial = offset(from: <?>, dx: 0, dy: 0)\n{"]
-  ])("#2655 does not publish a draft for %s", async (_kind, statement) => {
+  ])("#2655 typed draft admission for %s", async (kind, statement) => {
     const source = ["nui 1", "export module Face() {", "point Q = coordinate(x:55,y:11)", "point Hidden = coordinate(x:55,y:14)", "line B = segment(start:(0,21),end:(6,21))", "export { Point: Q, Out: B }", "}",
       "example {", "instance Demo = Face()", "point A = coordinate(x:0,y:0)",
       "line L=segment(start:(0,30),end:(10,30))", statement, "}", ""].join("\n");
-    await setupNative(source, source.indexOf("<?>"), "<?>", async ({doc,host,proof,patches}) => {
-      expect(await host.unassignedReferencePickSemanticSnapshotFor(doc as unknown as vscode.TextDocument, proof.to)).toBeNull();
+    await setupNative(source, source.indexOf("<?>"), "<?>", async ({doc,host,proof,patches,run,replies,emit,rust,currentCompleted,pickListenerCount,waitForPickRetirement,undo}) => {
+      const draft=await host.unassignedReferencePickSemanticSnapshotFor(doc as unknown as vscode.TextDocument,proof.to);
+      if(kind==="segment end"){
+        expect(draft).not.toBeNull();const idle=pickListenerCount();await run();
+        const request=await vi.waitFor(()=>{const m=replies().findLast(item=>item.type==="referencePickStartRequest");
+          if(!m?.graphSnapshot||m.graphSnapshot.result.status!=="started")throw Error("No exact same-file Module coexistence Pick");return m;});
+        const result=request.graphSnapshot!.result;
+        const selected=result.candidateReferences.find(ref=>sourceReferenceText(ref,true)==="Demo.Point");expect(selected).toBeDefined();
+        const retired=waitForPickRetirement(idle);await emit(result);
+        await emit({...result,status:"confirmed",resultKind:"geometry",references:[selected!]});await retired;
+        expect(patches).toEqual([{...proof,text:"Demo.Point"}]);
+        const filled=source.replace("<?>","Demo.Point");expect(doc.getText()).toBe(filled);
+        const compiled=await currentCompleted(filled),native=evaluationPayloadToResult(await rust.evaluate(compiled.document.elements,buildEvaluationOptions({compiledDocument:compiled,evaluationLimitIndex:undefined})));
+        expect(native.errors).toEqual([]);expect([...native.computedGeometry.values()].find(g=>g.name==="Trial")).toMatchObject({kind:"line",start:{x:0,y:0},end:{x:55,y:11}});
+        await undo();expect(doc.getText()).toBe(source);return;
+      }
+      expect(draft).toBeNull();
       expect(doc.getText()).toBe(source);
       expect(patches).toEqual([]);
     });
@@ -7467,20 +7910,54 @@ describe("#2570 S2a registered transformCopy slot command (contract fixture)", (
     });
   });
 
-  it.each(["third direct", "grouped call", "formal call", "shallower author", "interpolation", "mixed slots"] as const)(
-    "#2628 shared literal Text excludes %s", async mode => {
-      const original = sharedAnchorText();
-      const source = mode === "third direct"
+  const sharedAnchorScopeSource=(mode:string)=>{
+    const original = sharedAnchorText();
+    return mode === "third direct"
         ? original.replace("  instance Homonym", "  instance Third = Ear(S:Settings)\n  instance Homonym")
         : mode === "grouped call" ? original.replace("  instance OtherDemo = Ear(S:OtherSettings)", "  group Calls {\n    instance OtherDemo = Ear(S:OtherSettings)\n  }")
         : mode === "formal call" ? original + "\ninstance Formal = Ear(S:Settings)"
         : mode === "shallower author" ? original.replace("    group Inner {\n", "").replace("    }\n  }\n}", "  }\n}")
         : mode === "interpolation" ? original.replace('literal <?>"','literal <?> | ${L#length}"')
         : original.replace("line L = segment(start:(0,0),end:(40,0))", "line L = segment(start: <?>,end:(40,0))");
+  };
+  it.each(["third direct","grouped call","formal call","shallower author"] as const)("#2916 literal Text anchor static occurrence proof $mode",async mode=>{
+    const source=sharedAnchorScopeSource(mode);
+    const from=textSlotStart(source,"anchor");
+    await setupNative(source,from,"<?>",async({doc,host,run,replies,emit,patches,pickListenerCount,waitForPickRetirement,rust,currentCompleted,undo})=>{
+      if(mode==="formal call"){
+        const state=host.diagnosticsStateFor(doc as unknown as vscode.TextDocument);
+        if(state.status!=="current"||state.owner!=="multi-document")throw Error("Missing formal graph");
+        const graph=state.snapshot.graph,artifact=graph.nodes.get(graph.rootDocumentId)!.artifact;
+        const formal=compileDslDocument(source,{sourcePurpose:"formal-output",preparsed:artifact.parsed,sourceRevision:graph.rootSource.sourceRevision,
+          assignedStatementIds:artifact.statementIdByStatementIndex,moduleRuntimeContext:createModuleRuntimeContext(graph,analyzeMultiDocumentModuleSemantics(graph))});
+        expect(formal.document).toBeNull();expect(formal.diagnostics.some(row=>row.severity==="error")).toBe(true);
+        expect(formal.unassignedReferenceDraft).toBeUndefined();
+      }
+      const idle=pickListenerCount();await run();
+      const request=await vi.waitFor(()=>{const m=replies().findLast(msg=>msg.type==="referencePickStartRequest");
+        if(!m?.graphSnapshot)throw Error("Missing static Text occurrence proof");return m;});
+      const pick=request.graphSnapshot!.result;
+      const selected=pick.candidateReferences.find(ref=>sourceReferenceText(ref,true)==="P");
+      expect(selected).toBeDefined();
+      const retired=waitForPickRetirement(idle);await emit(pick);
+      await emit({...pick,status:"confirmed",resultKind:"geometry",references:[selected!]});await retired;
+      const expected=source.slice(0,from)+"P"+source.slice(from+3);
+      expect(doc.getText()).toBe(expected);expect(patches).toHaveLength(1);
+      const compiled=await currentCompleted(expected);
+      const result=evaluationPayloadToResult(await rust.evaluate(compiled.document.elements,buildEvaluationOptions({compiledDocument:compiled,evaluationLimitIndex:undefined})));
+      expect(result.errors).toEqual([]);
+      const coordinates=[...result.computedGeometry.values()].flatMap(row=>row.kind==="text"&&row.anchor?[row.anchor.x]:[]).sort((a,b)=>a-b);
+      expect(coordinates).toEqual(mode==="third direct"||mode==="formal call"?[23,23,59]:[23,59]);
+      await undo();expect(doc.getText()).toBe(source);
+    });
+  });
+  it.each(["interpolation", "mixed slots"] as const)(
+    "#2628 shared literal Text excludes %s", async mode => {
+      const source=sharedAnchorScopeSource(mode);
       const from = textSlotStart(source, "anchor");
       await setupNative(source, from, "<?>", async rig => {
         const native = rig.doc as unknown as vscode.TextDocument;
-        const state = await vi.waitFor(() => {
+        await vi.waitFor(() => {
           const state = rig.host.diagnosticsStateFor(native);
           if (state.status !== "current" || state.owner !== "multi-document") throw Error("Missing saved Text graph");
           return state;
@@ -7489,18 +7966,6 @@ describe("#2570 S2a registered transformCopy slot command (contract fixture)", (
         await rig.run();
         expect(rig.replies().some(msg => msg.type === "referencePickStartRequest")).toBe(false);
         expect(rig.patches).toEqual([]);
-        if (mode === "formal call") {
-          const graph = state.snapshot.graph;
-          const artifact = graph.nodes.get(graph.rootDocumentId)!.artifact;
-          const formal = compileDslDocument(source, {
-            sourcePurpose: "formal-output", preparsed: artifact.parsed, sourceRevision: graph.rootSource.sourceRevision,
-            assignedStatementIds: artifact.statementIdByStatementIndex,
-            moduleRuntimeContext: createModuleRuntimeContext(graph, analyzeMultiDocumentModuleSemantics(graph))
-          });
-          expect(formal.document).toBeNull();
-          expect(formal.diagnostics.some(row => row.severity === "error")).toBe(true);
-          expect(formal.unassignedReferenceDraft).toBeUndefined();
-        }
       });
     });
 
@@ -8237,6 +8702,29 @@ describe("#2570 S2a registered transformCopy slot command (contract fixture)", (
       }
     }, undefined, undefined, downstreamCopyLibrary);
   }, 20000);
+
+  it.each(["missing generated value","forged redundant tangent"] as const)("#2856 rejects %s in a released generated path",async(mode)=>{
+    const source=downstreamCopySource("line Draft = segment(start: <?>, end: Copy.First)","A","Draft");
+    await setupNative(source,"start","<?>",async rig=>{
+      const idle=rig.pickListenerCount();await rig.run();
+      const request=await vi.waitFor(()=>{const m=rig.replies().findLast(item=>item.type==="referencePickStartRequest");
+        if(!m?.graphSnapshot||m.graphSnapshot.result.status!=="started")throw Error("No exact generated release Pick");return m;});
+      const started=request.graphSnapshot!.result,retired=rig.waitForPickRetirement(idle);await rig.emit(started);
+      const original=mocks.evaluateRust;let calls=0,changed=false;
+      try{mocks.evaluateRust=async input=>{
+        const raw=await rig.rust.evaluateInput(input);if(++calls!==2)return raw;
+        const span=input.elements.find(element=>element.name==="Span");expect(span).toBeDefined();
+        const row=raw.computedGeometryValues?.find(item=>item.value.kind==="offsetLine"&&item.value.start?.x===12&&item.value.end?.x===24);
+        expect(row).toBeDefined();changed=true;
+        return {...raw,computedGeometryValues:mode==="missing generated value"?raw.computedGeometryValues?.filter(candidate=>candidate!==row):
+          raw.computedGeometryValues?.map(candidate=>candidate===row&&candidate.value.kind==="offsetLine"&&candidate.value.startTangentAngleDeg!==null?
+            {...candidate,value:{...candidate.value,startTangentAngleDeg:candidate.value.startTangentAngleDeg+1e-12}}:candidate)};
+      };
+      await rig.emit({...started,status:"confirmed",resultKind:"geometry",references:[{base:"A"}]});await retired;
+      expect(calls).toBe(2);expect(changed).toBe(true);expect(rig.patches).toEqual([]);expect(rig.doc.getText()).toBe(source);
+      }finally{mocks.evaluateRust=original;}
+    },undefined,undefined,downstreamCopyLibrary);
+  });
 
   it.each(["cancel", "changed saved import"] as const)("#2856 makes no edit after %s", async outcome => {
     const source = downstreamCopySource("point Draft = offset(from: <?>, dx: 3, dy: 0)", "Draft", "Independent");

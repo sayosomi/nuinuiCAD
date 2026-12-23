@@ -8,7 +8,7 @@ import {
   queryDslReferencePickTarget,
   concreteEdgeOperandOrdinalAtPickTarget,
   occupiedModuleStagePointSlotForTarget,
-  completedStagePointSlotForTarget, occupiedStructuredPickSource,
+  completedStagePointSlotForTarget, occupiedConstructionPickSource, ordinaryConstructionDraftSource,
   compileDslDocument,
   createLogicalStatementSourceMap,
   parseDslSourceReferenceAt,
@@ -361,7 +361,8 @@ export const planVscodeReferencePickSourceEdit = ({
       slot.range.from === target.range.from && slot.range.to === target.range.to &&
       slot.role === target.role && slot.geometryInterface === target.expectedGeometryInterface);
   const literalOccupiedStage = exactGraphDraftSlot && occupiedModuleStagePointSlotForTarget(compiled, target);
-  const literalStructured = requiresGraphDraftValidation && occupiedStructuredPickSource(compiled,target);
+  const literalOccupiedConstruction = exactGraphDraftSlot && ordinaryConstructionDraftSource(compiled,target)?.state==="occupied";
+  const literalStructured = requiresGraphDraftValidation && occupiedConstructionPickSource(compiled,target);
   const literalMeasurement = wholeMeasurementCheckedSourceAtTarget(compiled,target) || wholeMeasurementDraftSourceAtTarget(compiled,target);
   const literalShadowedModuleLine = shadowedModuleLinePickScope(compiled, target) &&
     allowedCandidateReferences.some(reference => reference.base.startsWith("module::"));
@@ -369,7 +370,7 @@ export const planVscodeReferencePickSourceEdit = ({
     range: { ...target.range },
     replacement,
     caretNormalizedOffset: target.range.from + replacement.length,
-    ...(literalShadowedModuleLine || isMultilineList || terminalHole || stageSlot || literalDraftMarker || literalOccupiedStage || literalStructured || literalMeasurement || completedStagePointSlotForTarget(compiled,target) || concreteEdgeOperand ? { preserveWhitespace: true } : {})
+    ...(literalShadowedModuleLine || isMultilineList || terminalHole || stageSlot || literalDraftMarker || literalOccupiedStage || literalOccupiedConstruction || literalStructured || literalMeasurement || completedStagePointSlotForTarget(compiled,target) || concreteEdgeOperand ? { preserveWhitespace: true } : {})
   };
 };
 

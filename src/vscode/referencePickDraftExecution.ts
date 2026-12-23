@@ -1,4 +1,4 @@
-import { parseDslSourceReference, resolveSourceLexicalPath, rootStageSlotForPick, typecheckScalarExpression } from "@nuinuicad/nui-language";
+import { isModuleGeometryInterfaceAssignable, moduleGeometryInterfaceTypeOfElement, parseDslSourceReferenceAt, resolveSourceLexicalPath, rootStageSlotForPick, typecheckScalarExpression } from "@nuinuicad/nui-language";
 export { rootStageSlotForPick };
 import type { CompiledDslDocument, DslReferencePickTarget } from "@nuinuicad/nui-language";
 import { evaluateTypedExpression } from "../scalars/expressionEvaluator";
@@ -14,23 +14,29 @@ export const ordinaryScopedPickOwnerForReference = (
 ): string | null => {
   const slot = ordinaryScopedPickSlotFor(compiled, target);
   const namespace = compiled.sourceLexicalNamespace;
-  const parsed = parseDslSourceReference(spelling);
-  if (!slot || !namespace || parsed.kind !== "valid" || parsed.reference.property !== null ||
-      parsed.reference.occurrenceIndex !== null) return null;
+  const parsed=parseDslSourceReferenceAt(spelling,0,spelling.length,{rolePostfix:compiled.stagedRootScalarReferenceRoles});
+  if (!slot || !namespace || parsed.kind !== "valid" || parsed.end!==spelling.length||parsed.reference.occurrenceIndex !== null) return null;
   const resolved = resolveSourceLexicalPath(namespace, target.sourceAnchor.statementIndex, parsed.reference.path,
     { authoredRolePath: true });
   if (resolved.kind !== "resolved" || resolved.declaration.kind !== "geometry") return null;
   const coordinateReceiver = slot.structuredSlot?.field === "coordinateReceiver" || slot.structuredSlot?.field === "coordinateAngle" ||
     slot.structuredSlot?.field === "coordinateDistance";
-  if (coordinateReceiver && (parsed.reference.path.absolute || parsed.reference.path.moduleBody ||
+  if (coordinateReceiver && (parsed.reference.property!==null || parsed.reference.path.absolute || parsed.reference.path.moduleBody ||
       parsed.reference.path.segments.length !== 1 || parsed.reference.postfix?.length)) return null;
   const id = resolved.declaration.statementId;
   const index = resolved.declaration.statementIndex;
   if (compiled.statementMap?.statementIdByStatementIndex?.get(index) !== id) return null;
   const owner = compiled.statements[index];
-  if (owner?.kind !== "element" || owner.extractPart ||
-      (slot.geometryInterface === "point" ? owner.category !== "point" :
-        owner.category !== "line" && !(target.copySource && owner.category === "point"))) return null;
+  if (owner?.kind !== "element" || owner.extractPart) return null;
+  const actual=moduleGeometryInterfaceTypeOfElement(owner);
+  const postfix=parsed.reference.postfix??[];
+  const selector=postfix.length===1&&postfix[0]?.kind==="geometry"&&!postfix[0].optional?postfix[0].name:null;
+  if(postfix.length&&!selector)return null;
+  const property=selector??parsed.reference.property;
+  const endpoint=property==="start"||property==="end";
+  if((slot.role==="endpoint"&&!endpoint) ||
+     (endpoint?(slot.geometryInterface!=="point"||actual!=="line"&&actual!=="path"):
+      property!==null||!isModuleGeometryInterfaceAssignable(actual,slot.geometryInterface)&&!(target.copySource&&actual==="point")))return null;
   const consumer = compiled.statements[target.sourceAnchor.statementIndex];
   const parent = consumer?.enclosing;
   // A grouped segment end only accepts ordinary points from the exact same

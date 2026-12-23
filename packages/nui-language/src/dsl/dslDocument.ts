@@ -1394,14 +1394,18 @@ const compileDslDocumentInternal = (
       }
       const exactExampleSlot = [...targets.values()].some(slots => slots.some(slot => slot.authoredExampleStatementId));
       const exactCoordinateDistance = [...targets.values()].some(slots => slots.some(slot => slot.coordinateDistanceFixedPointId));
-      if (targets.size && (!(exactExampleSlot || exactCoordinateDistance) || (targets.size === 1 && [...targets.values()][0]?.length === 1))) {
+      const singleExampleConstruction=targets.size===1&&[...targets].every(([index,slots])=>
+        authored.statements[index]?.kind==="element"&&slots.every(slot=>slot.authoredExampleStatementId&&
+          !slot.phase&&!slot.parameterMeasurement&&(slot.structuredSlot?.field===undefined||slot.structuredSlot.field==="point")));
+      if (targets.size && (!(exactExampleSlot || exactCoordinateDistance) ||
+          targets.size === 1 && ([...targets.values()][0]?.length === 1 || singleExampleConstruction&&!exactCoordinateDistance))) {
         // Only the graph-proved Example endpoint borrows an ordinary
         // marker during this private dependency binding pass. The authored
         // parse and unsupported diagnostic path never see this annotation.
         const exampleEnd = targets.size === 1 ? targets.entries().next().value : undefined;
         const exampleEndSlot = exampleEnd?.[1].length === 1 ? exampleEnd[1][0] : undefined;
         const bindEnd = exampleEndSlot?.label === "end" && exampleEndSlot.ordinaryExampleCandidatesOnly === true &&
-          exampleEnd !== undefined;
+          exampleEnd !== undefined && !authored.unassignedReferenceStatementIndexes?.includes(exampleEnd[0]);
         const bindingAuthored = bindEnd ? {
           ...authored,
           unassignedReferenceStatementIndexes: [exampleEnd[0]],

@@ -256,7 +256,7 @@ export const resolveExampleModuleUnassignedReferences = (
       authored.sourceRevision !== context.graph.rootSource.sourceRevision || authored.sourceMap !== context.graph.nodes.get(context.rootDocumentId)?.artifact.parsed.sourceMap ||
       statement?.kind !== "element" || statement.exported || root.statements[statementIndex] !== statement) return [];
   const statementId = root.statementIdByStatementIndex.get(statementIndex);
-  const directIds = statementId ? exampleInstancesForBodyStatement(authored, root, statement, statementId) : [];
+  const directIds = statementId ? exampleInstancesForBodyStatement(authored, root, statement, statementId, undefined, "static-example") : [];
   if (statement.category === "curve" && statement.construction === "bezier" &&
       statement.attrs.some(a => (a.key === "startAngle" || a.key === "endAngle") && a.value.includes(UNASSIGNED_GEOMETRY_REFERENCE_TOKEN))) {
     return moduleBezierAngleTargets(authored, context, root, statement, statementIndex, directIds);
@@ -269,8 +269,9 @@ export const resolveExampleModuleUnassignedReferences = (
   // Do not mistake one direct occurrence plus an unadmitted grouped/formal
   // call for the previously supported truly single-instance literal Text.
   const extraCalls = definitionId !== undefined && callsOfDefinition(context, definitionId).length !== 1;
-  const needsSharedProof = text && (exampleInstanceIds.length !== 1 || extraCalls);
-  const shared = needsSharedProof
+  const literalAnchor=text&&hasLiteralTextAnchorMarker(statement);
+  const needsSharedProof = text && !literalAnchor && (exampleInstanceIds.length !== 1 || extraCalls);
+  const shared = literalAnchor&&directIds.length>1
     ? sharedTextAnchorExampleIds(authored, context, root, statement, statementIndex, directIds) : null;
   if (!exampleInstanceIds.length || (needsSharedProof && !shared)) return [];
   const grouped = !directIds.length;
@@ -306,7 +307,7 @@ export const resolveExampleModuleUnassignedReferences = (
 
 const exampleInstancesForBodyStatement = (
   authored: ParseDslResult, root: ModuleRuntimeDocument, statement: DslStatement, statementId: string,
-  expectedDefinitionId?: string, occurrenceScope: "direct" | "unique-grouped" = "direct"
+  expectedDefinitionId?: string, occurrenceScope: "direct" | "unique-grouped" | "static-example" = "direct"
 ) => {
   const scope = authoredReferenceSlotOwnerFor(authored.statements, statement);
   if (scope?.kind !== "module") return [];
@@ -318,8 +319,8 @@ const exampleInstancesForBodyStatement = (
   const calls = root.moduleSemanticAnalysis.instances.filter(instance =>
     instance.callee?.definitionIdentity?.documentId === root.documentId &&
     instance.callee.definitionIdentity.localIdentity === ownerId);
-  const exampleIndex = occurrenceScope === "unique-grouped" ? provenRootExampleBoundary(authored)?.openerIndex : undefined;
-  if (occurrenceScope === "unique-grouped" && (exampleIndex === undefined || calls.length !== 1)) return [];
+  const exampleIndex = occurrenceScope !== "direct" ? provenRootExampleBoundary(authored)?.openerIndex : undefined;
+  if (occurrenceScope !== "direct" && (exampleIndex === undefined || occurrenceScope==="unique-grouped"&&calls.length !== 1)) return [];
   return calls.flatMap(instance => {
     const source = authored.statements[instance.statementIndex];
     if (instance.identity?.documentId !== root.documentId || instance.identity.localIdentity !== instance.statementId ||
@@ -329,7 +330,7 @@ const exampleInstancesForBodyStatement = (
     if (occurrenceScope === "direct") return source.enclosing &&
       authored.statements[source.enclosing.statementIndex]?.kind === "example" ? [instance.statementId] : [];
     let cursor = source.enclosing;
-    if (!cursor || authored.statements[cursor.statementIndex]?.kind !== "group") return [];
+    if (!cursor || occurrenceScope==="unique-grouped"&&authored.statements[cursor.statementIndex]?.kind !== "group") return [];
     while (cursor?.branch === "then") {
       if (cursor.statementIndex === exampleIndex) return [instance.statementId];
       const ancestor: DslStatement | undefined = authored.statements[cursor.statementIndex];
@@ -558,7 +559,11 @@ const resolveLegacyGraphUnassignedReferences = (
   }
   if (owner?.kind !== "example") return slots;
   const exampleId = root?.statementIdByStatementIndex.get(owner.exampleIndex);
-  if (!exampleId || !root || slots.length !== 1 || provenRootExampleBoundary(authored)?.openerIndex !== owner.exampleIndex) return [];
+  const constructionSlots=statement.kind==="element"&&!statement.exported&&!statement.extractPart&&slots.every(slot=>
+    !slot.phase&&!slot.parameterMeasurement&&(slot.structuredSlot?.field===undefined||slot.structuredSlot.field==="point")&&
+    statement.attrs.some(attr=>attr.key===slot.label&&(slot.structuredSlot?attr.structuredReferenceMarkers?.some(marker=>
+      marker.index===slot.structuredSlot?.index&&marker.field===slot.structuredSlot?.field):attr.unassignedReference)));
+  if (!exampleId || !root || (!constructionSlots&&slots.length !== 1) || provenRootExampleBoundary(authored)?.openerIndex !== owner.exampleIndex) return [];
   const exampleOnly = !root.moduleSemanticAnalysis.definitions.some(definition => definition.identity?.documentId === root.documentId);
   const coordinateReceiver = slots[0]?.structuredSlot?.field === "coordinateReceiver";
   const coordinateAngle = slots[0]?.structuredSlot?.field === "coordinateAngle";
@@ -577,13 +582,11 @@ const resolveLegacyGraphUnassignedReferences = (
           slot.label === slot.coordinateReceiverProperty))) return [];
   }
   if (exampleOnly || coordinateReceiver || coordinateAngle || coordinateDistance) {
-    // Example can own these ordinary slots without declaring a Module. Keep
-    // the exact Example boundary and admit only the separately proven sites.
+    // Static Example uses the same compiler-recognized construction leaves.
+    // The generated-head and numeric projections keep their specialized
+    // proof until their runtime owner is migrated.
     const slot = slots[0]!;
-    const supported = statement.kind === "element" ?
-      (statement.category === "line" && statement.construction === "segment" && (slot.label === "start" || slot.label === "end" && slot.geometryInterface === "point" && slot.role === "geometry") ||
-        statement.category === "point" && statement.construction === "offset" && slot.label === "from") :
-      statement.kind === "extract" && statement.declaration === "transformCopy" &&
+    const supported = constructionSlots || statement.kind === "extract" && statement.declaration === "transformCopy" &&
         slot.label === "parts" && slot.structuredSlot?.field === "source";
     if ((!supported && !coordinateReceiver && !coordinateAngle && !coordinateDistance) || root.statements[index] !== statement) return [];
     let parent = statement.enclosing;
@@ -790,7 +793,7 @@ export const structuredAuthoredPickScope = (context:ModuleRuntimeContext,index:n
   if (scope?.kind === "file" || scope?.kind==="example") return scope;
   if (scope?.kind !== "module") return null;
   const definitionId = root.statementIdByStatementIndex.get(scope.definitionIndex);
-  const calls = exampleInstancesForBodyStatement(authored, root, statement, statementId, definitionId);
+  const calls = exampleInstancesForBodyStatement(authored, root, statement, statementId, definitionId,"static-example");
   if (!definitionId || !calls.length) return null;
   return { kind: "module" as const, definitionId, calls };
 };
@@ -801,6 +804,10 @@ export const structuredPickScope = (
   if(!slots.length)return null;
   const scope=structuredAuthoredPickScope(context,index,statementId);
   if(scope?.kind==="file") return slots.every(slot=>!slot.exampleInstanceIds)?scope:null;
+  if(scope?.kind==="example"){
+    const exampleId=context.documentFor(context.rootDocumentId)?.statementIdByStatementIndex.get(scope.exampleIndex);
+    return exampleId&&slots.every(slot=>slot.authoredExampleStatementId===exampleId&&!slot.exampleInstanceIds)?scope:null;
+  }
   if(scope?.kind!=="module"||slots.some(slot=>slot.exampleInstanceIds?.length!==scope.calls.length ||
       scope.calls.some((id,i)=>slot.exampleInstanceIds?.[i]!==id)))return null;
   return scope;

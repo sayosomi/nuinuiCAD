@@ -3,7 +3,7 @@ import { canvasExampleCopyOccurrenceFor } from "./canvasReferenceCopy";
 
 import { readFileSync } from "node:fs";
 import { resolve } from "node:path";
-import { compileDslDocument, createModuleRuntimeContext, queryDslReferencePickTarget } from "@nuinuicad/nui-language";
+import { compileDslDocument, createModuleRuntimeContext, queryDslReferencePickTarget, parseDslSnapshot } from "@nuinuicad/nui-language";
 import { isLastGoodDslDocument } from "@nuinuicad/nui-language/document";
 import {
   analyzeMultiDocumentModuleSemantics, buildMultiDocumentImportGraph, documentIdFromHost, moduleDeclarationContributor,
@@ -843,13 +843,15 @@ describe("VSCodeDrawingCanvas transient invalid-source selection presentation", 
     { mode: "browse", graph: false },
     { mode: "target-bound", graph: false },
     { mode: "browse", graph: true },
-    { mode: "target-bound", graph: true }
+    { mode: "target-bound", graph: true },
+    { mode: "target-bound", graph: "local" }
   ] as const)("cancels ordinary overlap before publishing a $mode Pick (graph=$graph)", ({ mode, graph }) => {
     const source = [
       "nui 1",
       "point A = coordinate(x: 0, y: 0)",
       "point B = coordinate(x: 0, y: 0)",
       "point C = coordinate(x: 60, y: 0)",
+      ...(graph==="local"?["layer secret", "point Secret in secret = coordinate(x: 0, y: 0)"]:[]),
       "line AC = segment(start: A, end: C)"
     ].join("\n");
     const postCanonicalSourceText = vi.fn();
@@ -865,7 +867,7 @@ describe("VSCodeDrawingCanvas transient invalid-source selection presentation", 
     };
     const evaluation = evaluateElements(elements);
     const documentUri = "file:///workspace/root.nui";
-    const runtimePresentation: VscodeMultiDocumentCanvasRuntimePresentation | undefined = graph ? {
+    const runtimePresentation: VscodeMultiDocumentCanvasRuntimePresentation | undefined = graph===true ? {
       graphRevision: compiledDocumentRevision,
       rootDocumentId: documentUri,
       rootSourceRevision: currentSourceRevision,
@@ -876,17 +878,28 @@ describe("VSCodeDrawingCanvas transient invalid-source selection presentation", 
       layerSourceDocuments: [],
       moduleMaterialization: { instanceBaseGeometrySnapshots: [], originByRuntimeElementId: new Map() }
     } : undefined;
+    const localGraph=graph==="local"?{hostDocumentUri:documentUri,graphRevision:compiledDocumentRevision+9,sourceRevision:currentSourceRevision+11}:undefined;
+    const hostCompiled=localGraph?(()=>{
+      const parsed=parseDslSnapshot({normalizedSource:source,sourceRevision:localGraph.sourceRevision},true);
+      return compileDslDocument(source,{preparsed:parsed,assignedStatementIds:new Map(parsed.statements.map((_,i)=>[i,"host-distinct-"+i])),stagedRootScalarReferenceRoles:true});
+    })():doc;
+    if(!isLastGoodDslDocument(hostCompiled))throw Error("Expected current Host compile");
+    if(localGraph)expect(hostCompiled.document.elements.map(e=>e.id)).not.toEqual(elements.map(e=>e.id));
+    const hostEvaluation=localGraph?evaluateElements(hostCompiled.document!.elements,buildEvaluationOptions({compiledDocument:hostCompiled,evaluationLimitIndex:undefined})):evaluation;
     const canvas = (
       <VSCodeDrawingCanvas
         evaluation={evaluation}
         evaluationState={evaluationState(evaluation, compiledDocumentRevision, compiledDocumentRevision)}
         canvasFocusRef={createRef()}
         multiDocumentRuntimePresentation={runtimePresentation}
+        {...(localGraph ? {hostRootDocumentId:documentUri,documentVersion:7,feedbackGraphIdentity:localGraph,
+          verifiedLocalFrameGraphAssociation:{normalizedSource:source,graphIdentity:localGraph}} : {})}
         postCanonicalSourceText={postCanonicalSourceText}
         currentReferencePickAuthorityFor={() => ({ documentVersion: 7, normalizedSource: source })}
       />
     );
     const view = render(canvas);
+    if(localGraph)fireEvent.click(screen.getByRole("checkbox",{name:"Show layer secret"}));
     act(() => useCadUiStore.getState().applySelection(elements, before));
     expect(useCadUiStore.getState().selectedElementId).toBe(idOf("C"));
     const viewport = view.container.querySelector<HTMLDivElement>(".canvas-viewport")!;
@@ -904,8 +917,8 @@ describe("VSCodeDrawingCanvas transient invalid-source selection presentation", 
 
     const position = source.indexOf("start: A") + "start: ".length;
     const target = queryDslReferencePickTarget({
-      source: { normalizedSource: source, sourceRevision: currentSourceRevision }, position,
-      semantic: { sourceRevision: currentSourceRevision, sourceText: source, compiled: doc }
+      source: { normalizedSource: source, sourceRevision: localGraph?.sourceRevision??currentSourceRevision }, position,
+      semantic: { sourceRevision: localGraph?.sourceRevision??currentSourceRevision, sourceText: source, compiled: hostCompiled }
     });
     if (!target) throw new Error("Expected a target at segment start");
     const request: VscodeReferencePickStartRequest = {
@@ -921,24 +934,35 @@ describe("VSCodeDrawingCanvas transient invalid-source selection presentation", 
     expect(ordinaryMenu()).toBeInTheDocument();
     expect(useCadDocumentStore.getState().selectionPast).toEqual([]);
 
-    pickApi.postMessage.mockImplementationOnce((message) => {
+    const assertStarted = (message: { status?: string }) => {
       expect(message.status).toBe("started");
       expect(useCadDocumentStore.getState().selectionPast).toEqual([]);
       expect(useCadUiStore.getState()).toMatchObject(before);
-    });
-    if (runtimePresentation) {
+    };
+    if (localGraph) {
+      // Local graph authority also enables the overlap-focus-watch channel.
+      // The start assertion must observe the Pick result, not that UI event.
+      pickApi.postMessage.mockImplementation(message => {
+        if(message.type==="referencePickResult"&&message.requestId===44&&message.status==="started"){
+          assertStarted(message);
+          pickApi.postMessage.mockImplementation(()=>undefined);
+        }
+      });
+    } else pickApi.postMessage.mockImplementationOnce(assertStarted);
+    if (runtimePresentation||localGraph) {
       const graphSnapshot = projectReferencePickGraphSnapshot({
-        request, evaluation, semantic: {
+        request,evaluation:hostEvaluation,...(localGraph?{localCompletedFrame:true as const}:{}), semantic: {
           sourceDocumentUri: documentUri,
-          rootDocumentId: runtimePresentation.rootDocumentId,
+          rootDocumentId: runtimePresentation?.rootDocumentId??documentUri,
           documentVersion: request.documentVersion,
-          graphRevision: runtimePresentation.graphRevision,
-          sourceRevision: currentSourceRevision,
+          graphRevision: runtimePresentation?.graphRevision??localGraph!.graphRevision,
+          sourceRevision: localGraph?.sourceRevision??currentSourceRevision,
           sourceText: source,
-          compiled: doc
+          compiled:hostCompiled
         }
       });
       if (!graphSnapshot) throw new Error("Expected a host graph Pick snapshot");
+      if(localGraph)expect(graphSnapshot.result.candidateReferences).toContainEqual({base:"Secret"});
       dispatch({ ...request, graphSnapshot });
     } else {
       dispatch(request);
@@ -951,6 +975,7 @@ describe("VSCodeDrawingCanvas transient invalid-source selection presentation", 
     fireEvent.pointerUp(viewport, { button: 0, ...coordinates, pointerId: 1 });
     clickRenderedGeometry(viewport, coordinates, 2);
     expect(pickMenu()).toBeInTheDocument();
+    if(localGraph)expect(pickMenu()!.textContent).not.toContain("Secret");
     expect(ordinaryMenu()).toBeNull();
     if (mode === "browse") {
       expect(pickMenu()).toHaveAttribute("role", "tree");

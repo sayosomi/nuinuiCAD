@@ -922,7 +922,7 @@ export const measurementDraftRetainedRuntimeMatches=(
 /** A release is a required publication, not merely permission for an extra
  * result row. The compiler's completed runtime plan supplies the census;
  * evaluator status/geometry rows must independently agree with that census. */
-const measurementReleasePublicationsMatch = (
+const requiredReleasedPublicationsMatch = (
   completed:CompiledDslDocument,prepared:PreparedRustEvaluation,
   affected:NonNullable<ReturnType<typeof measurementAffectedRuntime>>,
   excludedOwner:(id:string)=>boolean,before:EvaluationResult,after:EvaluationResult,
@@ -971,6 +971,10 @@ const measurementReleasePublicationsMatch = (
       (isPointElement(element) ? value.kind==="point"&&Number.isFinite(value.x)&&Number.isFinite(value.y) :
         element.type==="text"?value.kind==="text"&&typeof value.text==="string"&&Number.isFinite(value.fontSize)&&
           (value.anchor===null||Number.isFinite(value.anchor.x)&&Number.isFinite(value.anchor.y)):
+        element.type==="image"?value.kind==="image"&&value.sourcePath===element.sourcePath&&
+          Number.isFinite(value.origin.x)&&Number.isFinite(value.origin.y)&&Number.isFinite(value.angleDeg)&&
+          [value.naturalWidthPx,value.naturalHeightPx,value.sourceDpi,value.targetPixelsPerMm,value.scale,value.widthMm,value.heightMm]
+            .every(n=>Number.isFinite(n)&&n>0):
         isLineLikeElement(element)&&value.kind!=="point"&&value.kind!=="text"&&value.kind!=="image"&&Number.isFinite(value.length));
   };
   for(const {id} of released){
@@ -1038,7 +1042,8 @@ const draftReleaseRetentionMatches=(
   previous:{excludedStatementIds:ReadonlySet<string>;stageIdentity?:ReadonlyMap<string,string>},
   beforeEvaluation:EvaluationResult,completed:CompiledDslDocument,
   affected:NonNullable<ReturnType<typeof affectedRuntimeFromSeeds>>,prepared:PreparedRustEvaluation,after:EvaluationResult,
-  equal:(a:unknown,b:unknown)=>boolean, previewIds?: ReadonlySet<string>
+  equal:(a:unknown,b:unknown)=>boolean, previewIds?: ReadonlySet<string>,
+  retainedChange?: {before:NonNullable<ReturnType<typeof affectedRuntimeFromSeeds>>;after:NonNullable<ReturnType<typeof affectedRuntimeFromSeeds>>}
 ):boolean=>{
   if(!completed.statementMap||beforeEvaluation.errors.length||after.errors.length||
      beforeEvaluation.geometryValueErrors?.length||after.geometryValueErrors?.length)return false;
@@ -1048,15 +1053,16 @@ const draftReleaseRetentionMatches=(
   };
   const releasedElement=(id:string)=>affected.elements.has(id)&&excludedOwner(id);
   const retain=<K extends string,V>(old:ReadonlyMap<K,V>|undefined,next:ReadonlyMap<K,V>|undefined,
-    release:(key:K)=>boolean)=>{
+    release:(key:K)=>boolean,change:(key:K)=>boolean=()=>false)=>{
     if(!next)return !old;
-    return [...old??[]].every(([key,value])=>next.has(key)&&equal(value,next.get(key)))&&
+    return [...old??[]].every(([key,value])=>next.has(key)&&(change(key)||equal(value,next.get(key))))&&
       [...next.keys()].every(key=>!!old?.has(key)||release(key));
   };
   const retainSet=(old:ReadonlySet<string>|undefined,next:ReadonlySet<string>|undefined)=>{
     if(!old||!next)return old===next;
     return [...old].every(id=>next.has(id))&&[...next].every(id=>old.has(id)||releasedElement(id));
   };
+  const changed=(kind:"elements"|"bindings"|"values",id:string)=>!!retainedChange?.before[kind].has(id)&&retainedChange.after[kind].has(id);
   let retainedStages:boolean;
   if(previous.stageIdentity){
     const finalIdentity=canonicalTransformationStageIdentity(completed);
@@ -1075,11 +1081,11 @@ const draftReleaseRetentionMatches=(
     const allowed=new Set([...affected.stages].map(key=>finalIdentity.get(key)).filter((key):key is string=>!!key));
     retainedStages=!!old&&!!next&&retain(old,next,key=>allowed.has(key));
   }else retainedStages=retain(beforeEvaluation.transformationStageGeometry,after.transformationStageGeometry,key=>affected.stages.has(key));
-  return retainedStages&&measurementReleasePublicationsMatch(completed,prepared,affected,excludedOwner,beforeEvaluation,after,equal,previewIds)&&
-    retain(beforeEvaluation.computedGeometry,after.computedGeometry,releasedElement)&&
-    retain(beforeEvaluation.preMutationGeometry,after.preMutationGeometry,releasedElement)&&
-    retain(beforeEvaluation.computedGeometryValues,after.computedGeometryValues,key=>affected.values.has(key))&&
-    retain(beforeEvaluation.computedScalarBindings,after.computedScalarBindings,key=>affected.bindings.has(key))&&
+  return retainedStages&&requiredReleasedPublicationsMatch(completed,prepared,affected,excludedOwner,beforeEvaluation,after,equal,previewIds)&&
+    retain(beforeEvaluation.computedGeometry,after.computedGeometry,releasedElement,key=>changed("elements",key))&&
+    retain(beforeEvaluation.preMutationGeometry,after.preMutationGeometry,releasedElement,key=>changed("elements",key))&&
+    retain(beforeEvaluation.computedGeometryValues,after.computedGeometryValues,key=>affected.values.has(key),key=>changed("values",key))&&
+    retain(beforeEvaluation.computedScalarBindings,after.computedScalarBindings,key=>affected.bindings.has(key),key=>changed("bindings",key))&&
     retainSet(beforeEvaluation.evaluatedElementIds,after.evaluatedElementIds)&&
     retainSet(beforeEvaluation.effectiveEnabledElementIds,after.effectiveEnabledElementIds)&&
     retainSet(beforeEvaluation.effectiveVisibleElementIds,after.effectiveVisibleElementIds)&&
@@ -1099,10 +1105,11 @@ export const measurementDraftCompletionRetentionMatches = (
 /** A different obligation can release its static owner while the exact
  * measurement remains unpublished. Reuse the same required publication and
  * retained-result census from canonical runtime seeds, never native claims. */
-export const measurementReleasedDraftPublicationsMatch=(
+export const releasedDraftPublicationsMatch=(
   beforeCompiled:CompiledDslDocument,beforeExcluded:ReadonlySet<string>,before:EvaluationResult,
   completed:CompiledDslDocument,afterExcluded:ReadonlySet<string>,prepared:PreparedRustEvaluation,after:EvaluationResult,
-  equal:(a:unknown,b:unknown)=>boolean, previewIds?: ReadonlySet<string>
+  equal:(a:unknown,b:unknown)=>boolean, previewIds?: ReadonlySet<string>,
+  retainedChange?: {before:NonNullable<ReturnType<typeof affectedRuntimeFromSeeds>>;after:NonNullable<ReturnType<typeof affectedRuntimeFromSeeds>>}
 ):boolean=>{
   if(!beforeCompiled.document||!completed.document||!completed.statementMap||
      [...afterExcluded].some(id=>!beforeExcluded.has(id)))return false;
@@ -1113,7 +1120,28 @@ export const measurementReleasedDraftPublicationsMatch=(
     return !!owner&&releasedSourceIds.has(owner.sourceStatementId);
   });
   if(!released.length||released.some(element=>!prepared.input.elements.some(candidate=>candidate.id===element.id)))return false;
-  const affected=affectedRuntimeFromSeeds(completed,{elements:released.map(element=>element.id)});
+  // A generated drawable reads its immutable value, i.e. the value edge
+  // points *into* the drawable. Reverse dependency traversal from the
+  // drawable alone cannot discover sibling generated values. Seed only the
+  // exact current compiler entries owned by released authored members and
+  // their proven call paths, never a key reported by Rust.
+  const values=new Set<string>();
+  for(const entry of completed.geometryValueProgram??[]){
+    if(!releasedSourceIds.has(entry.sourceStatementId))continue;
+    const owners=released.filter(element=>{
+      const owner=ownerFor(element.id);
+      return owner?.sourceStatementId===entry.sourceStatementId&&owner.sourceStatementIndex===entry.sourceStatementIndex&&
+        (!owner.sourceDocumentId||owner.sourceDocumentId===completed.moduleRuntimeContext?.rootDocumentId)&&
+        equal(owner.origin?.runtimeInstancePath??[],entry.occurrence.instancePath);
+    });
+    if(!owners.length)continue;
+    const key=geometryValueOccurrenceKey(entry.occurrence);
+    if(owners.length!==1||entry.lazy||entry.occurrence.mappedMemberIndex!==undefined||entry.occurrence.runtimeGeneration!==undefined||
+       values.has(key)||prepared.input.geometryValueProgram?.filter(candidate=>geometryValueOccurrenceKey(candidate.occurrence)===key).length!==1||
+       !prepared.input.geometryValueProgram.includes(entry))return false;
+    values.add(key);
+  }
+  const affected=affectedRuntimeFromSeeds(completed,{elements:released.map(element=>element.id),values:[...values]});
   if(!affected)return false;
   // Every released authored source owner must be represented by the new
   // executable graph. A scalar dependent reached through the ordinary
@@ -1124,6 +1152,38 @@ export const measurementReleasedDraftPublicationsMatch=(
     if(!statement)return false;
     if(statement.kind==="element"){
       if(!released.some(element=>ownerFor(element.id)?.sourceStatementId===id))return false;
+    }else if(statement.kind==="extract"){
+      // The generated declaration head is a source-only namespace. Its
+      // parser-owned member statements, not a fabricated head drawable,
+      // provide the exact runtime release roster. A head is released only
+      // when every part has a unique authored ordinal and the same concrete
+      // occurrence roster (including previously retained members).
+      const members=completed.statements.flatMap((candidate,memberIndex)=>
+        candidate.kind==="element"&&candidate.extractPart?.declarationIndex===index
+          ?[{candidate,memberIndex}]:[]);
+      if(members.length!==statement.parts.length||!members.length)return false;
+      let paths:ReadonlySet<string>|undefined,hasRelease=false;
+      for(const [ordinal,part] of statement.parts.entries()){
+        const rows=members.filter(({candidate})=>candidate.extractPart?.partIndex===ordinal&&
+          candidate.extractPart.declaration===statement.declaration&&candidate.name===part.name);
+        if(rows.length!==1)return false;
+        const memberIndex=rows[0]!.memberIndex,memberId=completed.statementMap.statementIdByStatementIndex?.get(memberIndex);
+        if(!memberId)return false;
+        const roster=new Set<string>();
+        for(const element of completed.document.elements){
+          const owner=ownerFor(element.id);
+          if(owner?.sourceStatementId!==memberId||owner.sourceStatementIndex!==memberIndex)continue;
+          if(owner.sourceDocumentId&&owner.sourceDocumentId!==completed.moduleRuntimeContext?.rootDocumentId)return false;
+          const path=JSON.stringify(owner.origin?.runtimeInstancePath??[]);
+          if(roster.has(path)||!prepared.input.elements.some(candidate=>candidate.id===element.id))return false;
+          roster.add(path);
+          if(releasedSourceIds.has(memberId))hasRelease=true;
+          else if(!beforeCompiled.document.elements.some(previous=>previous.id===element.id))return false;
+        }
+        if(!roster.size||paths&&(paths.size!==roster.size||[...paths].some(path=>!roster.has(path))))return false;
+        paths=roster;
+      }
+      if(!hasRelease)return false;
     }else if(statement.kind==="typedDeclaration"&&statement.valueType?.kind==="number"){
       const definition=completed.moduleSemanticAnalysis?.definitions.find(candidate=>
         candidate.localScalars.some(scalar=>scalar.statementId===id&&scalar.statementIndex===index));
@@ -1139,5 +1199,5 @@ export const measurementReleasedDraftPublicationsMatch=(
   const stageIdentity=completed.moduleMaterialization?undefined:canonicalTransformationStageIdentity(beforeCompiled);
   if(!completed.moduleMaterialization&&!stageIdentity)return false;
   return draftReleaseRetentionMatches({excludedStatementIds:releasedSourceIds,...(stageIdentity?{stageIdentity}:{})},
-    before,completed,affected,prepared,after,equal,previewIds);
+    before,completed,affected,prepared,after,equal,previewIds,retainedChange);
 };

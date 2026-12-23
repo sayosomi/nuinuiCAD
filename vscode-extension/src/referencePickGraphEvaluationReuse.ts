@@ -1,4 +1,5 @@
-import { evaluationPayloadToResult, type EvaluationPayload } from "../../src/geometry/evaluationPayload";
+import type { EvaluationPayload } from "../../src/geometry/evaluationPayload";
+import { decodeStructuredPickPayload } from "../../src/vscode/referencePickStructuredReceipt";
 import type { VscodeMultiDocumentCanvasRuntimeSnapshot } from "../../src/vscode/multiDocumentRuntimeTransport";
 
 export const isReferencePickGraphRuntimeReusable = (
@@ -21,7 +22,7 @@ type GraphEvaluationEntry = {
   process: object;
   wire: string;
   payload: Promise<EvaluationPayload>;
-  result: Promise<ReturnType<typeof evaluationPayloadToResult>>;
+  result: Promise<ReturnType<typeof decodeStructuredPickPayload>>;
 };
 
 // One owner per Canvas session, and at most one entry for its live publication.
@@ -97,7 +98,7 @@ export class ReferencePickGraphEvaluationReuse {
             !Array.isArray(value.effectiveEnabledElementIds) || !Number.isFinite(value.evaluationLimitIndex)) {
           throw new Error("Incomplete Rust graph evaluation payload");
         }
-        return evaluationPayloadToResult(value);
+        return decodeStructuredPickPayload(value);
       } catch (error) {
         this.retireIfCurrent(entry);
         throw error;
@@ -112,7 +113,7 @@ export class ReferencePickGraphEvaluationReuse {
     return entry;
   }
 
-  decoded(entry: GraphEvaluationEntry): Promise<ReturnType<typeof evaluationPayloadToResult>> {
+  decoded(entry: GraphEvaluationEntry): Promise<ReturnType<typeof decodeStructuredPickPayload>> {
     return entry.result;
   }
 }

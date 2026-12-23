@@ -35,7 +35,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, expect, inject, it, onTestFailed, onTestFinished, vi } from "vitest";
 import { compileFreshCanonicalText, isLastGoodDslDocument, type LastGoodDslDocument } from "@nuinuicad/nui-language/document";
-import { compileDslDocument, queryDslFormatting, type CompiledDslDocument } from "@nuinuicad/nui-language";
+import { compileDslDocument, parseDslSnapshot, queryDslFormatting, type CompiledDslDocument } from "@nuinuicad/nui-language";
 import { createOpenDocumentAnalysisRegistry } from "./openDocumentAnalysisRegistry";
 import { useVSCodeReferencePickSession } from "../../src/vscode/useVSCodeReferencePickSession";
 import type { ExtensionToVscodeMessage, VscodeToExtensionMessage, VscodeWebviewApi } from "../../src/vscode/protocol";
@@ -776,6 +776,7 @@ describe("#2570 S2b2 registered mutation contract", () => {
       const from=raw.lastIndexOf("A,");const to=from+1; const anchor=doc.positionAt(from),active=doc.positionAt(to);
       Object.assign(editor.selection,{anchor,active,start:anchor,end:active,isEmpty:false});editor.selections=[editor.selection];
       await run();const req=await vi.waitFor(()=>{const m=replies().findLast(x=>x.type==="referencePickStartRequest");if(!m||m.mode!=="target-bound")throw Error("missing registered line");return m;});
+      expect(req.graphSnapshot?.localCompletedFrame).toBeDefined(); // Host proof with independent local Canvas identities.
       expect(req.targetProof).toMatchObject({range:{from,to},oldText:"A",multiplicity:"single"});
       const sem=await host.languageSemanticSnapshotFor(doc as unknown as vscode.TextDocument);
       const compiled=sem!.compiled;
@@ -787,7 +788,8 @@ describe("#2570 S2b2 registered mutation contract", () => {
       const {VSCodeReferencePickOverlay}=await import("../../src/vscode/VSCodeReferencePickOverlay");
       const {LEGACY_CANVAS_THEME}=await import("../../src/components/canvasTheme");
       const {worldToScreen}=await import("../../src/components/canvasViewport");
-      const ctx={source,compiled,evaluation,evaluationIsCurrent:true};
+      const graph=req.graphSnapshot!;
+      const ctx={source,compiled,evaluation,evaluationIsCurrent:true,graph:{rootDocumentId:graph.rootDocumentId,sourceRevision:graph.source.sourceRevision,graphRevision:graph.graphRevision,ready:true,localFrame:true as const}};
       const api={postMessage:trackMock(vi.fn())};
       const viewport=document.createElement("div"); viewport.tabIndex=0;document.body.append(viewport);
       const viewportSize={width:640,height:480},canvasViewport={panX:0,panY:0,zoom:10};
@@ -853,6 +855,7 @@ describe("#2570 S2b2 registered mutation contract", () => {
       const request=await vi.waitFor(()=>{const m=replies().findLast(m=>m.type==="referencePickStartRequest");
         if(!m?.graphSnapshot||m.mode!=="target-bound")throw Error("missing actual completed-stage request");return m;});
       const frame=request.graphSnapshot!;
+      expect(frame.localCompletedFrame).toBeDefined();
       expect(request.targetProof).toMatchObject({range:{from,to},oldText:row.old,expectedGeometryInterface:"point"});
       expect(frame.result.candidateReferences).toContainEqual({base:row.replacement});
       expect(frame.result.candidateReferences).not.toContainEqual({base:"A"});
@@ -873,9 +876,21 @@ describe("#2570 S2b2 registered mutation contract", () => {
       const replacement=mode==="noop"?row.old:mode==="wrong-kind"?"A":mode==="wrong-owner"?"Later":row.replacement;
       let confirmation:VscodeReferencePickConfirmedResult|undefined;
       if(mode==="positive"){
-        const ev=evaluationPayloadToResult(await rust.evaluate(compiled.document.elements,buildEvaluationOptions({compiledDocument:compiled,evaluationLimitIndex:undefined})));
-        const ctx={source:frame.source,compiled,evaluation:ev,evaluationIsCurrent:true,
-          graph:{rootDocumentId:frame.rootDocumentId,sourceRevision:frame.source.sourceRevision,graphRevision:frame.graphRevision,ready:true}};
+        // A local Canvas has independently assigned IDs and its own source
+        // revision; the verified graph identity, not compiler ID equality,
+        // authorizes the Host frame and its mapping to local visibility.
+        const source={normalizedSource:raw,sourceRevision:frame.source.sourceRevision+100};
+        const parsed=parseDslSnapshot(source,true);
+        const local=compileDslDocument(raw,{preparsed:parsed,assignedStatementIds:new Map(parsed.statements.map((_,i)=>[i,"webview-local-"+i])),stagedRootScalarReferenceRoles:true});
+        if(!isLastGoodDslDocument(local))throw Error("No local completed stage");
+        expect(local.document.elements.map(e=>e.id)).not.toEqual(compiled.document.elements.map(e=>e.id));
+        const ev=evaluationPayloadToResult(await rust.evaluate(local.document.elements,buildEvaluationOptions({compiledDocument:local,evaluationLimitIndex:undefined})));
+        const ctx={source,compiled:local,evaluation:ev,evaluationIsCurrent:true,
+          graph:{rootDocumentId:frame.rootDocumentId,sourceRevision:frame.source.sourceRevision,graphRevision:frame.graphRevision,ready:true,localFrame:true as const}};
+        const {referencePickGraphFreshness}=await import("../../src/vscode/referencePickGraphSnapshot");
+        expect(referencePickGraphFreshness(request,raw,ctx.graph)).toBe("ready");
+        expect(referencePickGraphFreshness({...request,graphSnapshot:{...frame,localCompletedFrame:undefined}},raw,ctx.graph)).toBe("stale");
+        expect(referencePickGraphFreshness(request,raw,{...ctx.graph,localFrame:undefined})).toBe("stale");
         const api={postMessage:trackMock(vi.fn())};
         const mounted=renderHook(()=>useVSCodeReferencePickSession({api,currentContextFor:()=>ctx,
           currentReferencePickAuthorityFor:()=>({documentVersion:doc.version,hostDocumentUri:request.documentUri,normalizedSource:raw})}));

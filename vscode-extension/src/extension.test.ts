@@ -7597,7 +7597,7 @@ describe("VS Code production document lifecycle", () => {
       setup(false, editor, [doc], undefined, () => { registry.start(); host.start(); },
         (context, focus) => { context.subscriptions.push(registry); activate(context, focus, registry); });
       mocks.showTextDocument.mockResolvedValue(editor);
-      const verify=trackMock(vi.spyOn(host,"verifyOccupiedStructuredReferencePickCompletion"));
+      const verify=trackMock(vi.spyOn(host,"verifyOccupiedConstructionReferencePickCompletion"));
       // Completed list confirmation now uses the real literal one-edit
       // transaction, not VS Code snippet insertion. Keep both adapters
       // separate so the test proves the exact edit route as well as bytes.
@@ -7693,11 +7693,9 @@ describe("VS Code production document lifecycle", () => {
       await retired;
       const applied = list ? "[H::N.Out]" : "H::N.Out";
       expect(edits).toEqual([{from,to,text:applied}]);
-      expect(verify).toHaveBeenCalledTimes(list?1:0);
-      if(list){
-        expect(await verify.mock.results[0]?.value).toBe(true);
-        expect(editor.edit).toHaveBeenCalledTimes(1);
-      }else expect(editor.edit).not.toHaveBeenCalled();
+      expect(verify).toHaveBeenCalledTimes(1);
+      expect(await verify.mock.results[0]?.value).toBe(true);
+      expect(editor.edit).toHaveBeenCalledTimes(1);
       expect(doc.getText()).toBe(source.slice(0, from) + applied + source.slice(to));
     } finally {
       panel?.dispose();
@@ -10042,6 +10040,19 @@ describe("VS Code production document lifecycle", () => {
         (context, focus) => { context.subscriptions.push(registry); activate(context, focus, registry); });
       mocks.showTextDocument.mockResolvedValue(editor);
       const edits: Array<{ from: number; to: number; text: string }> = [];
+      editor.edit.mockImplementation(async (callback, options) => {
+        expect(options).toEqual({undoStopBefore:true,undoStopAfter:true});
+        editor.editBuilder.replace.mockClear();
+        callback(editor.editBuilder);
+        expect(editor.editBuilder.replace).toHaveBeenCalledTimes(1);
+        const [range,text]=editor.editBuilder.replace.mock.calls[0]!;
+        const edit={from:doc.offsetAt(range.start),to:doc.offsetAt(range.end),text};
+        edits.push(edit);
+        doc.setSourceText(doc.getText().slice(0,edit.from)+edit.text+doc.getText().slice(edit.to));
+        doc.version++;
+        emitDocumentChange(doc);
+        return true;
+      });
       mocks.executeCommand.mockImplementation(async (name, args) => {
         if (name !== "editor.action.insertSnippet") return undefined;
         expect(args.ranges).toHaveLength(1);
@@ -10440,24 +10451,17 @@ describe("VS Code production document lifecycle", () => {
         }));
       });
       const beforeStale = replies.length;
+      const errorsBefore=mocks.showErrorMessage.mock.calls.length;
       selectOperand();
       await act(async () => { await startPick(); });
-      const staleStart = await vi.waitFor(() => {
-        const result = replies.slice(beforeStale).find(message => message.type === "referencePickStartRequest");
-        if (result?.type !== "referencePickStartRequest") throw Error("no registered stale target command request");
-        return result;
-      });
-      expect(staleStart.mode).toBe("target-bound");
-      expect(staleStart.targetProof).toMatchObject({ oldText: "Missing" });
-      expect(staleStart.graphSnapshot).toBeUndefined();
-      await vi.waitFor(() => expect(requests).toContainEqual(expect.objectContaining({
-        type: "referencePickResult", requestId: staleStart.requestId, status: "canceled"
-      })));
+      // Migrated completed slots reject the stale graph at the Host instead
+      // of starting an untrusted local request which the Webview cancels.
+      await vi.waitFor(()=>expect(mocks.showErrorMessage.mock.calls.length).toBe(errorsBefore+1));
+      expect(replies.slice(beforeStale)).not.toContainEqual(expect.objectContaining({type:"referencePickStartRequest"}));
       expect(mounted.container.querySelector("[data-reference-pick-ui]")).toBeNull();
       await act(async () => dispatch({
-        type: "referencePickResult", status: "confirmed", resultKind: "geometry",
-        requestId: staleStart.requestId, documentUri: staleStart.documentUri,
-        documentVersion: staleStart.documentVersion, targetProof: staleStart.targetProof,
+        ...accepted, status: "confirmed", resultKind: "geometry",
+        requestId: accepted.requestId+100, documentVersion: doc.version,
         references: [{ base: "Visible", pointKey: "start" }]
       }));
       expect(doc.getText()).toBe(bare);

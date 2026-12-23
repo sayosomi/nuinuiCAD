@@ -518,7 +518,12 @@ export const evaluateElements = (
       });
       if (evaluated.value !== undefined) return evaluated.value;
     }
-    if (candidate.mode === "reference" && typeof candidate.pointId === "string" && Array.isArray(candidate.stagePath)) {
+    // A final-stage anchor is still the live referenced drawable. Only a
+    // genuinely earlier stage is a coordinate snapshot, as in native
+    // evaluation; erasing final identity loses endpoint ownership.
+    const stagePath=Array.isArray(candidate.stagePath)?candidate.stagePath:undefined;
+    const historicalStage=!!stagePath&&stagePath.length>0&&!(stagePath.length===1&&stagePath[0]==="final");
+    if (candidate.mode === "reference" && typeof candidate.pointId === "string" && historicalStage) {
       const point = selectedTransformationGeometry(
         candidate.pointId,
         candidate.stagePath as readonly string[]
@@ -526,7 +531,7 @@ export const evaluateElements = (
       if (point?.kind === "point") return { mode: "coordinate", x: point.x, y: point.y };
     }
     if (candidate.mode === "derived" && typeof candidate.elementId === "string" &&
-      typeof candidate.pointKey === "string" && Array.isArray(candidate.stagePath)) {
+      typeof candidate.pointKey === "string" && historicalStage) {
       const point = resolveDerivedPoint(
         selectedTransformationGeometry(candidate.elementId, candidate.stagePath as readonly string[]),
         candidate.pointKey,
@@ -1626,10 +1631,12 @@ export const evaluateElements = (
         continue;
       }
       materialized.set(parameterKey, selected);
-      if (target.kind === "collectionIndex" || target.kind === "geometryValue" || target.kind === "geometryValueMap" || target.kind === "forGroupOccurrence" || target.kind === "geometryCarry") {
-        const anchor = pointAnchorForGeometryInputTarget(selected, isPointAnchorInput(element, parameterKey));
-        if (anchor) materializedElement = setParameterValue(materializedElement, parameterKey, anchor);
-      }
+      // The typed input target is the authority for every materialized
+      // point anchor, not only collection-derived or dynamic targets. A
+      // graph-lowered drawable endpoint must keep its source identity just
+      // like Rust; leaving the placeholder coordinate here loses that owner.
+      const anchor = pointAnchorForGeometryInputTarget(selected, isPointAnchorInput(element, parameterKey));
+      if (anchor) materializedElement = setParameterValue(materializedElement, parameterKey, anchor);
     }
     return { element: materializedElement, targets: materialized };
   };

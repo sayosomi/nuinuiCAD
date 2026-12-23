@@ -1,3 +1,7 @@
+import { createCadElement } from "../model/elementFactory";
+import { findParameterDefinition } from "../parameters/parameterDefinitions";
+import { constructionFor } from "./dslConstructions";
+import type { DslStatement } from "./dslTypes";
 import { dslValueTypeForParameterDefinition, type ParameterDefinition } from "../parameters/parameterDefinitions";
 import type { BuiltinParameterType } from "../scalars/builtinFunctions";
 import type { DslValueType } from "./dslValueTypes";
@@ -35,6 +39,20 @@ export const geometryReferenceRoleForParameter = (
   dslValueTypeForParameterDefinition(parameter),
   parameter?.kind === "lineEndpointReference" ? "endpoint" : "geometry"
 );
+
+/** Canonical construction argument schema. Empty markers and occupied
+ * authored operands must consult the same role and special-field metadata. */
+export const geometryReferenceRoleForConstructionArgument = (
+  statement:Extract<DslStatement,{kind:"element"}>,key:string
+)=>{
+  if(!statement.type||statement.extractPart)return null;
+  const construction=constructionFor(statement.category,statement.construction);
+  const argument=construction?.args.find(candidate=>candidate.arg===key&&!candidate.positional);
+  if(!construction||!argument)return null;
+  const template=createCadElement(statement.type,[],{createId:()=>"geometry-reference-schema"});
+  const role=geometryReferenceRoleForParameter(findParameterDefinition(template,argument.parameterKey??key));
+  return role&&{construction,argument,role};
+};
 
 /** A builtin endpoint is a path receiver plus its separate selector; the
  * existing Pick receiver range is not permission to rewrite that selector. */

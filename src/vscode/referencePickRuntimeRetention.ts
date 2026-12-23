@@ -50,13 +50,13 @@ export const checkedScalarPublication = (
  * of source names or a geometry-equality heuristic. Dynamic control closure
  * is outside this static completion proof. */
 export const affectedRuntimeFromSeeds=(compiled:CompiledDslDocument,seeds:{
-  bindings?:readonly string[];versions?:readonly string[];elements?:readonly string[];
+  bindings?:readonly string[];versions?:readonly string[];elements?:readonly string[];values?:readonly string[];
 })=>{
   const graph=compiled.typedDependencyGraph;
   if(!graph)return null;
   const bindings=new Set(seeds.bindings),versions=new Set(seeds.versions),elements=new Set(seeds.elements);
-  const stages=new Set<string>(),values=new Set<string>();
-  const queue=[...bindings].map(id=>`binding:${id}`).concat([...versions].map(id=>`version:${id}`),[...elements].map(id=>`element:${id}`));
+  const stages=new Set<string>(),values=new Set(seeds.values);
+  const queue=[...bindings].map(id=>`binding:${id}`).concat([...versions].map(id=>`version:${id}`),[...elements].map(id=>`element:${id}`),[...values].map(id=>`geometry-value:${id}`));
   const seen = new Set(queue);
   for (let i = 0; i < queue.length; i++) {
     for (const edge of graph.reverseByEndpointId.get(queue[i]!) ?? []) {

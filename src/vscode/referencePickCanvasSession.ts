@@ -15,7 +15,7 @@ import {
   isUnassignedScalarGeometryName,
   moduleSemanticIdentityKey,
   queryDslReferencePickTarget,
-  completedStagePointSlotForTarget,
+  completedStagePointSlotForTarget, ordinaryConstructionDraftSource, occupiedConstructionPickSource, structuredAuthoredPickScope,
   wholeMeasurementCheckedSourceAtTarget,
   wholeMeasurementDraftSourceAtTarget,parameterMeasurementTupleDraftAtTarget,parameterMeasurementDraftSourceAtTarget,parameterMeasurementCheckedSourceAtTarget,
   referencePickStatementIdentityAt,
@@ -746,8 +746,8 @@ export const startVscodeReferencePickCanvasSession = ({
         const id = index === undefined ? undefined : statementMap?.statementIdByStatementIndex?.get(index);
         if (!id || graphDraft?.moduleMaterialization?.originByRuntimeElementId.has(candidate.elementId)) return [];
         const options = candidate.options.filter(({ reference }) =>
-          !reference.authoredMember && reference.pointKey === undefined && reference.occurrenceIndex === undefined &&
-          ordinaryScopedPickOwnerForReference(compiled, target, reference.base) === id);
+          !reference.authoredMember && reference.occurrenceIndex === undefined &&
+          ordinaryScopedPickOwnerForReference(compiled, target,referencePickAuthoredText(reference,undefined,authoredRoles)) === id);
         return options.length ? [{ ...candidate, options }] : [];
       }
       if (!exampleInstances) return [candidate];
@@ -771,6 +771,50 @@ export const startVscodeReferencePickCanvasSession = ({
         nestedSavedDraftExportAllowed(compiled, graphDraft, target, exampleInstances, candidate, option));
       return options.length ? [{ ...candidate, options }] : [];
     });
+  // A shared authored construction may be evaluated by several Example
+  // calls. A source reference must have an authentic visible candidate in
+  // each call, not merely the one currently under the pointer.
+  const construction=authoringDraft?ordinaryConstructionDraftSource(compiled,target)||
+    (exactMarkedSlot?.structuredSlot&&
+      (exactMarkedSlot.structuredSlot.field===undefined||exactMarkedSlot.structuredSlot.field==="point")):
+    occupiedConstructionPickSource(compiled,target);
+  const context=graphDraft?.moduleRuntimeContext??candidateCompiled.moduleRuntimeContext;
+  const authoredScope=construction&&compiled.moduleRuntimeContext?structuredAuthoredPickScope(
+    compiled.moduleRuntimeContext,target.sourceAnchor.statementIndex,target.sourceAnchor.statementId):null;
+  if(authoredScope?.kind==="module"&&authoredScope.calls.length>1){
+    const expectedCalls=new Set(authoredScope.calls);
+    const callsByReference=new Map<string,Map<string,Set<string>>>();
+    const callFor=(id:string)=>{
+      const origin=candidateCompiled.moduleMaterialization?.originByRuntimeElementId.get(id);
+      const call=origin?.instancePath[0];
+      if(!context?.valid||!call||!expectedCalls.has(call)||!origin||
+         (origin.runtimeInstancePath?origin.runtimeInstancePath[0]!==context.runtimePathComponent(context.rootDocumentId,call):
+          context.qualifiesRuntimePaths)||
+         !candidateEvaluation.effectiveVisibleElementIds?.has(id)||!candidateEvaluation.effectiveEnabledElementIds?.has(id)||
+         !candidateEvaluation.evaluatedElementIds?.has(id))return null;
+      return call;
+    };
+    for(const candidate of candidates){
+      const call=callFor(candidate.elementId);
+      if(!call)continue;
+      for(const option of candidate.options){
+        const key=referencePickReferenceKey(option.reference);
+        const byCall=callsByReference.get(key)??new Map<string,Set<string>>();
+        const ids=byCall.get(call)??new Set<string>();
+        ids.add(candidate.elementId);byCall.set(call,ids);callsByReference.set(key,byCall);
+      }
+    }
+    candidates=candidates.flatMap(candidate=>{
+      const call=callFor(candidate.elementId);
+      if(!call)return [];
+      const options=candidate.options.filter(option=>{
+        const calls=callsByReference.get(referencePickReferenceKey(option.reference));
+        return !!calls&&calls.size===expectedCalls.size&&[...expectedCalls].every(id=>calls.get(id)?.size===1)&&
+          calls.get(call)?.has(candidate.elementId);
+      });
+      return options.length?[{...candidate,options}]:[];
+    });
+  }
   const parameterTuple=parameterMeasurementTupleDraftAtTarget(compiled,target);
   const measurementDraft = wholeMeasurementDraftSourceAtTarget(compiled,target)??parameterTuple;
   if (measurementDraft) {

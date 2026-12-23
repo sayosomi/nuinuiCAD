@@ -1,3 +1,4 @@
+import { indexLocalPickIdentities } from "./referencePickLocalIdentity";
 import { hasUnassignedReferenceDiagnostics, terminalGeometryHoleForPickRequest } from "./referencePickCandidateProjection";
 import { evaluationPayloadToResult } from "../geometry/evaluationPayload";
 import { canvasRuntimePresentationFor, deserializeSourceEditingDocument, type VscodeMultiDocumentCanvasRuntimePresentation } from "./multiDocumentRuntimeTransport";
@@ -49,6 +50,8 @@ const graphForPickRequest = (request: ReferencePickStartRequest, current: Vscode
 
 type PickRenderSnapshot = VscodeReferencePickCanvasSnapshot & {
   terminalRuntime?: VscodeMultiDocumentCanvasRuntimePresentation;
+  /** Host candidate ID to exact current local drawable ID for live visibility. */
+  localCandidateElementIds?:ReadonlyMap<string,string>;
 };
 
 export type VscodeReferencePickAuthority = {
@@ -209,6 +212,16 @@ export const useVSCodeReferencePickSession = ({
   const pickLayerPresentation = useMemo(() => {
     const document = candidateSnapshot?.compiled.document;
     if (!candidateSnapshot || !document || !canvasLayerPresentation) return canvasLayerPresentation;
+    if(candidateSnapshot.localCandidateElementIds){
+      const layers=new Map(canvasLayerPresentation.layerIdByElementId);
+      const unmapped=new Set(canvasLayerPresentation.unmappedModuleDrawableIds);
+      for(const [hostId,localId] of candidateSnapshot.localCandidateElementIds){
+        const layer=canvasLayerPresentation.layerIdByElementId.get(localId);
+        if(layer===undefined)layers.delete(hostId);else layers.set(hostId,layer);
+        if(canvasLayerPresentation.unmappedModuleDrawableIds.has(localId))unmapped.add(hostId);else unmapped.delete(hostId);
+      }
+      return {...canvasLayerPresentation,layerIdByElementId:layers,unmappedModuleDrawableIds:unmapped};
+    }
     return projectCanvasLayerPresentation({
       compiledDocument: candidateSnapshot.compiled,
       moduleMaterialization: candidateSnapshot.terminalRuntime?.moduleMaterialization ?? candidateSnapshot.compiled.moduleMaterialization,
@@ -364,6 +377,31 @@ export const useVSCodeReferencePickSession = ({
     }
     if (message.graphSnapshot) {
       const prepared = message.graphSnapshot;
+      if(prepared.localCompletedFrame){
+        try{
+          const frame=prepared.localCompletedFrame;
+          const candidate=deserializeSourceEditingDocument(frame.candidate,undefined);
+          const evaluation=evaluationPayloadToResult(frame.evaluation);
+          if(evaluation.errors.length)throw Error("Local Pick frame could not be evaluated");
+          // The Host projected the canonical source/occurrence identity
+          // for each candidate. Local visibility is joined through that
+          // identity, not matching unrelated runtime IDs or drawing names.
+          const index=indexLocalPickIdentities(current.compiled,current.evaluation);
+          const expected=new Set([...prepared.session.candidates,...prepared.session.browseCandidates??[]].map(item=>item.elementId));
+          if(!index||frame.candidateIdentities.length!==expected.size)throw Error("Local Pick identity census mismatch");
+          const localIds=new Map<string,string>(),used=new Set<string>();
+          for(const [hostId,key] of frame.candidateIdentities){
+            const localId=index.uniqueIdFor(key);
+            if(!expected.delete(hostId)||!localId||used.has(localId))throw Error("Local Pick source identity mismatch");
+            localIds.set(hostId,localId);used.add(localId);
+          }
+          if(expected.size)throw Error("Missing local Pick identity");
+          publishStart(prepared.result,{...prepared.session,request:message},current.compiled,{
+            source:{normalizedSource:candidate.sourceText,sourceRevision:candidate.sourceRevision},compiled:candidate.compiled,evaluation,localCandidateElementIds:localIds
+          });
+        }catch{pendingStartRequestRef.current=null;postStale(message);}
+        return;
+      }
       const candidateFrame = prepared.terminalFrame ?? prepared.stageHeaderFrame;
       if (candidateFrame) {
         try {

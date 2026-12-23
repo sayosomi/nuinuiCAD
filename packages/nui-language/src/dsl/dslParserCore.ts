@@ -73,7 +73,7 @@ import {
   parseModifierWidthValue
 } from "./dslModifierAuthoring";
 import { dslStatementKeywords } from "./dslStatementKeywords";
-import { authoredReferenceSlotOwnerFor, coordinateDraftMarkerFor, exampleOrdinaryUnassignedArgument, UNASSIGNED_GEOMETRY_REFERENCE_TOKEN, structuredReferenceMarkersFor, unassignedReferenceForOrdinaryArgument } from "./dslUnassignedReference";
+import { authoredReferenceSlotOwnerFor, coordinateDraftMarkerFor, UNASSIGNED_GEOMETRY_REFERENCE_TOKEN, structuredReferenceMarkersFor, unassignedReferenceForOrdinaryArgument } from "./dslUnassignedReference";
 
 export { dslStatementKeywordCompletions, dslStatementKeywords } from "./dslStatementKeywords";
 
@@ -1264,7 +1264,7 @@ const applyBlockStructure = (
     }
     if (statement.kind === "element" && statement.attrs.some(attr => attr.value.includes(UNASSIGNED_GEOMETRY_REFERENCE_TOKEN))) {
       const owner = authoredReferenceSlotOwnerFor(statements, statement);
-      const exampleArgument = owner?.kind === "example" ? exampleOrdinaryUnassignedArgument(statement) : undefined;
+      const ordinaryOwner = owner?.kind === "file" || owner?.kind === "example" && !statement.exported && !statement.extractPart;
       const logical = logicalByRange.get(statement.documentRange.from);
       let marked = false;
       for (const attr of statement.attrs) {
@@ -1273,10 +1273,10 @@ const applyBlockStructure = (
             span => physicalSpanForLogicalRange(sourceMap, logical, span));
           if (marker) { attr.structuredReferenceMarkers = [marker]; marked = true; continue; }
         }
-        if (owner?.kind !== "file" && attr !== exampleArgument) continue;
+        if (!ordinaryOwner) continue;
         const reference = unassignedReferenceForOrdinaryArgument(statement, attr);
         if (reference) { attr.unassignedReference = reference; marked = true; }
-        if (!logical || exampleArgument) continue;
+        if (!logical) continue;
         const markers = structuredReferenceMarkersFor(logical.logicalText, statement, attr, span => physicalSpanForLogicalRange(sourceMap, logical, span));
         if (markers) { attr.structuredReferenceMarkers = markers; marked = true; }
       }

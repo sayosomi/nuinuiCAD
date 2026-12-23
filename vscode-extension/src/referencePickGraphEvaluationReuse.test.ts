@@ -105,6 +105,22 @@ describe("Canvas-session Reference Pick graph evaluation reuse", () => {
     expect(send).toHaveBeenCalledTimes(2);
   });
 
+  it("rejects duplicate native geometry keys even when Canvas has shared the raw request", async () => {
+    const owner = new ReferencePickGraphEvaluationReuse();
+    const publication = {}, process = {};
+    const payload = await payloadFor();
+    expect(payload.computedGeometry.length).toBeGreaterThan(0);
+    const duplicate = { ...payload, computedGeometry: [...payload.computedGeometry, payload.computedGeometry[0]!] };
+    const send = vi.fn().mockResolvedValueOnce(duplicate).mockResolvedValueOnce(payload);
+    const entry = owner.request(publication, process, exampleWire, send);
+    await expect(entry.payload).resolves.toBe(duplicate);
+    await expect(owner.decoded(entry)).rejects.toThrow("Duplicate structured Pick publication");
+    const retry = owner.request(publication, process, exampleWire, send);
+    expect(retry).not.toBe(entry);
+    await expect(owner.decoded(retry)).resolves.toEqual(evaluationPayloadToResult(payload));
+    expect(send).toHaveBeenCalledTimes(2);
+  });
+
   it("admits only a confirmed current delivery and ignores superseded completions", async () => {
     const owner = new ReferencePickGraphEvaluationReuse();
     const first = {}, second = {};

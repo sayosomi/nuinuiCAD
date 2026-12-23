@@ -1,4 +1,4 @@
-import { evaluateStructuredPick, isOccupiedStructuredGraphPick, isStructuredGraphPick } from "../../src/vscode/referencePickStructuredReceipt";
+import { evaluateStructuredPick, isOccupiedConstructionGraphPick, isConstructionDraftGraphPick } from "../../src/vscode/referencePickStructuredReceipt";
 import { evaluateNumericPublicationWitness } from "../../src/vscode/referencePickNumericPublication";
 import { prepareCompletedStagePublicationProof } from "../../src/vscode/referencePickStageReceipt";
 import { buildEvaluationOptions } from "../../src/geometry/productionEvaluationContext";
@@ -34,7 +34,7 @@ import {
 } from "@nuinuicad/nui-language";
 import {
   isCompletedSavedExternalPointArgumentPickTarget,
-  completedStagePointSlotForTarget, occupiedStructuredPickSource, occupiedStructuredPickCollectionSeed,
+  completedStagePointSlotForTarget, occupiedConstructionPickSource, occupiedStructuredPickCollectionSeed,
   wholeMeasurementCheckedSourceAtTarget,
   wholeMeasurementDraftSourceAtTarget,parameterMeasurementTupleDraftAtTarget,parameterMeasurementDraftSourceAtTarget,parameterMeasurementCheckedSourceAtTarget,
   queryDslReferencePickTarget,
@@ -1309,19 +1309,23 @@ export const registerVscodeReferencePickFeature = ({
     const completedStageTarget=!!(semantic?.compiled&&freshTarget&&completedStagePointSlotForTarget(semantic.compiled,freshTarget));
     if(completedStageTarget&&(!graphSemantic||!expected||!host||!rustTransport)){clearActive(false);return;}
     const completedStagePick=completedStageTarget;
-    const occupiedStructuredSource=semantic?.compiled&&freshTarget&&occupiedStructuredPickSource(semantic.compiled,freshTarget);
-    const occupiedStructuredPick=!!(semantic?.compiled&&freshTarget&&isOccupiedStructuredGraphPick(semantic.compiled,freshTarget));
+    const occupiedConstructionSource=semantic?.compiled&&freshTarget&&occupiedConstructionPickSource(semantic.compiled,freshTarget);
+    const occupiedConstructionPick=!partialRepair&&!!(semantic?.compiled&&freshTarget&&isOccupiedConstructionGraphPick(semantic.compiled,freshTarget));
     // File/Example static slots must never fall back to an unverified write
     // when their current graph disappears. Unmigrated Module admission
     // remains separate until its runtime occurrence proof is available.
-    if((occupiedStructuredPick||occupiedStructuredSource&&occupiedStructuredSource.scope.kind!=="module")&&
-      (!occupiedStructuredPick||!graphSemantic||!expected||!host||!rustTransport)){clearActive(false);return;}
+    if(!partialRepair&&(occupiedConstructionPick||occupiedConstructionSource&&occupiedConstructionSource.scope.kind!=="module")&&
+      (!occupiedConstructionPick||!graphSemantic||!expected||!host||!rustTransport)){
+      clearActive(false);
+      void vscode.window.showErrorMessage(referencePickTranslatorFor(displayLanguageFor())("referencePick.candidateUnavailable"));
+      return;
+    }
     const measurementPick = !!(graphSemantic && freshTarget && expected &&
       (wholeMeasurementCheckedSourceAtTarget(graphSemantic.compiled,freshTarget)||parameterMeasurementCheckedSourceAtTarget(graphSemantic.compiled,freshTarget)));
     const measurementDraftPick = !!(graphSemantic && freshTarget && expected &&
       (wholeMeasurementDraftSourceAtTarget(graphSemantic.compiled,freshTarget)||parameterMeasurementTupleDraftAtTarget(graphSemantic.compiled,freshTarget)||parameterMeasurementDraftSourceAtTarget(graphSemantic.compiled,freshTarget)));
     let hasSavedForwardedPointCandidate = false;
-    if ((partialRepair || graphDraftPick || completedSavedGraphPick || measurementPick || completedStagePick || occupiedStructuredPick) && !current.endpoint.verifyPreparedGraph) {
+    if ((partialRepair || graphDraftPick || completedSavedGraphPick || measurementPick || completedStagePick || occupiedConstructionPick) && !current.endpoint.verifyPreparedGraph) {
       clearActive(false);
       return;
     }
@@ -1339,13 +1343,13 @@ export const registerVscodeReferencePickFeature = ({
         ? { initialNumericPropertyDraft: current.initialNumericPropertyDraft }
         : {}),
       ...(current.expectedTargetProof ? { expectedTargetProof: current.expectedTargetProof } : {}),
-      ...((completedSavedGraphPick || measurementPick || completedStagePick || occupiedStructuredPick || measurementDraftPick) ? { preserveUnchangedSource: true as const } : {}),
+      ...((completedSavedGraphPick || measurementPick || completedStagePick || occupiedConstructionPick || measurementDraftPick) ? { preserveUnchangedSource: true as const } : {}),
       ...(completedStagePick && host ? { validateGraphDraftEdit: async (plan: { range: { from: number; to: number }; replacement: string }) =>
         !!rustTransport && await host.verifyCompletedStagePointReferencePickCompletion(current.editor.document,plan,
           prepared=>evaluatePreparedRust(prepared,rustTransport),prepared=>evaluateNumericPublicationWitness(prepared,rustTransport)) && active === current &&
           current.editor.document.getText() === capturedSource && current.endpoint.isAuthoritativeReady() } : {}),
-      ...(occupiedStructuredPick && host ? { validateGraphDraftEdit: async (plan: { range: { from: number; to: number }; replacement: string }) =>
-        !!rustTransport && await host.verifyOccupiedStructuredReferencePickCompletion(current.editor.document,plan,
+      ...(occupiedConstructionPick && host ? { validateGraphDraftEdit: async (plan: { range: { from: number; to: number }; replacement: string }) =>
+        !!rustTransport && await host.verifyOccupiedConstructionReferencePickCompletion(current.editor.document,plan,
           prepared=>evaluateStructuredPick(prepared,rustTransport)) && active === current &&
           current.editor.document.getText() === capturedSource && current.endpoint.isAuthoritativeReady() } : {}),
       ...(measurementPick && host ? { validateGraphDraftEdit: async (plan: { range: { from: number; to: number }; replacement: string }) =>
@@ -1354,7 +1358,7 @@ export const registerVscodeReferencePickFeature = ({
           current.editor.document.getText() === capturedSource && current.endpoint.isAuthoritativeReady() } : {}),
       ...(graphDraftPick && host ? { validateGraphDraftEdit: async (plan: { range: { from: number; to: number }; replacement: string }) =>
         await host.verifyUnassignedReferencePickCompletion(current.editor.document, plan,
-          rustTransport ? prepared => graphSemantic && freshTarget && isStructuredGraphPick(graphSemantic.compiled, freshTarget)
+          rustTransport ? prepared => graphSemantic && freshTarget && isConstructionDraftGraphPick(graphSemantic.compiled, freshTarget)
             ? evaluateStructuredPick(prepared, rustTransport) : evaluatePreparedRust(prepared, rustTransport) : undefined) && active === current &&
           current.editor.document.getText() === capturedSource && current.endpoint.isAuthoritativeReady() } : {}),
       ...(terminalGraph ? { terminalGraphRoot: terminalGraph.evidence } : {}),
@@ -1369,7 +1373,7 @@ export const registerVscodeReferencePickFeature = ({
               latest.graphRevision !== graphSemantic.graphRevision || latest.documentVersion !== current.documentVersion) return false;
           const verifyShadowedModuleLine = freshTarget && shadowedModuleLinePickScope(graphSemantic.compiled, freshTarget) &&
             current.graphPickResult?.candidateReferences.some(candidate => candidate.base.startsWith("module::"));
-          if (!partialRepair && !graphDraftPick && !hasSavedForwardedPointCandidate && !verifyShadowedModuleLine && !completedSavedGraphPick && !measurementPick && !completedStagePick && !occupiedStructuredPick) return true;
+          if (!partialRepair && !graphDraftPick && !hasSavedForwardedPointCandidate && !verifyShadowedModuleLine && !completedSavedGraphPick && !measurementPick && !completedStagePick && !occupiedConstructionPick) return true;
           const verified = await current.endpoint.verifyPreparedGraph?.(graphSemantic);
           return active === current && current.editor.document.version === current.documentVersion &&
             current.editor.document.getText() === capturedSource && Boolean(verified?.());
@@ -1411,30 +1415,35 @@ export const registerVscodeReferencePickFeature = ({
         const runtime = projectVscodeMultiDocumentCanvasRuntime({
           graph: runtimeContext.graph, compiled: pickCompiled, graphRevision: graphSemantic.graphRevision
         });
-        if (!runtime && !completedSavedGraphPick && !measurementPick && !completedStagePick && !occupiedStructuredPick && (!savedRootOffsetFrom || projectVscodeMultiDocumentCanvasIdentity({
+        // Local Canvas compiles its own drawable IDs. For a migrated
+        // completed construction, the Host must still own the exact native
+        // candidate census; use a private local frame rather than trusting a
+        // locally reported allowed list.
+        if (!runtime && !completedSavedGraphPick && !measurementPick && !completedStagePick &&
+            !occupiedConstructionPick && (!savedRootOffsetFrom || projectVscodeMultiDocumentCanvasIdentity({
           graph: runtimeContext.graph, compiled: pickCompiled, graphRevision: graphSemantic.graphRevision,
           requireLocalEvaluation: true
         }))) return current.endpoint.panel.webview.postMessage(message);
-        if (savedRootOffsetFrom || completedSavedGraphPick) current.requiresPublishedPointGraph = true;
+        current.requiresPublishedPointGraph = true;
         void (async () => {
           // Ordinary root graphs intentionally have no separate Canvas runtime
           // materialization. A completed typed mutation still needs one exact
           // native request frame, not a synthetic imported-module runtime.
-          const localCompletedPrepared=(completedStagePick||occupiedStructuredPick)&&!runtime&&isLastGoodDslDocument(pickCompiled)
+          const localCompletedPrepared=(completedStagePick||occupiedConstructionPick)&&!runtime&&isLastGoodDslDocument(pickCompiled)
             ? prepareRustEvaluation(pickCompiled.document.elements,buildEvaluationOptions({compiledDocument:pickCompiled,evaluationLimitIndex:undefined}))
             : undefined;
           const prepared=runtime?.preparedRustEvaluation??localCompletedPrepared;
           if (!prepared?.rustEligible || !rustTransport) throw new Error("Graph runtime transport unavailable");
           const reusable = !!runtime&&isReferencePickGraphRuntimeReusable(runtime, runtimeContext.graph.dependencyFingerprints.size);
-          const verify = reusable || partialRepair || graphDraftPick || completedSavedGraphPick || measurementPick || completedStagePick || occupiedStructuredPick ? current.endpoint.verifyPreparedGraph : undefined;
+          const verify = reusable || partialRepair || graphDraftPick || completedSavedGraphPick || measurementPick || completedStagePick || occupiedConstructionPick ? current.endpoint.verifyPreparedGraph : undefined;
           if (verify) {
             const currentGraph = await verify(graphSemantic);
             if (active !== current) return;
             if (!currentGraph?.()) throw new Error("Saved graph changed before Pick evaluation");
           }
           const reuse = reusable ? current.endpoint.evaluatePreparedGraph : undefined;
-          const evaluation = await (occupiedStructuredPick ? evaluateStructuredPick(prepared,rustTransport) :
-            reuse?.(graphSemantic, prepared) ?? evaluatePreparedRust(prepared, rustTransport));
+          const evaluation = await (reuse?.(graphSemantic, prepared) ?? (occupiedConstructionPick
+            ? evaluateStructuredPick(prepared,rustTransport) : evaluatePreparedRust(prepared, rustTransport)));
           const latest = await graphSemanticSnapshotFor(current.editor.document, current.normalizedSourceOffset);
           if (active !== current) return;
           if (!latest || latest.compiled !== graphSemantic.compiled || latest.sourceDocumentUri !== graphSemantic.sourceDocumentUri ||
@@ -1458,6 +1467,7 @@ export const registerVscodeReferencePickFeature = ({
           }
           const graphSnapshot = projectReferencePickGraphSnapshot({ request: message, semantic: graphSemantic, evaluation,
             ...(stagePublicationProof?{stagePublicationProof}:{}),
+            ...(localCompletedPrepared?{localCompletedFrame:true as const}:{}),
             ...(runtime && execution && draft?.rootStagePhase?.headerCandidate === execution ? { phaseRuntime: runtime } : {}) });
           if (!graphSnapshot) throw new Error("Graph Pick projection unavailable");
           if (savedRootOffsetFrom && freshTarget && graphSnapshot.result.status === "started" &&
