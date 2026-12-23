@@ -4,7 +4,7 @@ import { constructionFor, isGeometryDeclarationCategory } from "./dslConstructio
 import { geometryReferenceRoleForConstructionArgument } from "./dslGeometryReferenceRole";
 import { splitDslTopLevelSpans, trimDslSpan } from "./dslParameterSpanScanner";
 import { parseDslSourceReference, UNASSIGNED_GEOMETRY_REFERENCE_TOKEN } from "./dslReferenceTokens";
-import { authoredReferenceSlotOwnerFor, referencePickSourceOwnerForAnchor } from "./sourceOwnership";
+import { authoredReferenceSlotOwnerFor, referencePickSourceOwnerForAnchor, sourceOwnerForRuntimeElementId } from "./sourceOwnership";
 import { resolveSourceLexicalPath } from "./sourceLexicalNamespaceIndex";
 import { isModuleGeometryInterfaceAssignable } from "./moduleGeometryInterfaces";
 import type { CompiledDslDocument } from "./dslDocument";
@@ -201,8 +201,8 @@ export const occupiedStructuredPickSource = (compiled: CompiledDslDocument, targ
 const staticOrdinaryConstructionOwner=(compiled:CompiledDslDocument,target:DslReferencePickTarget,draft:boolean)=>{
   const owner=constructionSourceOwner(compiled,target,draft);
   const execution=compiled.unassignedReferenceDraft?.compiled??compiled;
-  if(!owner||!isGeometryDeclarationCategory(owner.statement.category)||owner.scope.kind!=="file"||target.multiplicity!=="single"||
-     execution.runtimeTransformationRecipes?.length||execution.moduleMaterialization?.instanceBaseGeometrySnapshots.length||
+  if(!owner||!isGeometryDeclarationCategory(owner.statement.category)||target.multiplicity!=="single"||
+     execution.runtimeTransformationRecipes?.length||
      compiled.statements.some(item=>item.kind==="element"&&(item.type==="forGroup"||item.type==="conditionalGroup")))return null;
   return owner;
 };
@@ -214,6 +214,12 @@ const staticOrdinaryConstructionOwner=(compiled:CompiledDslDocument,target:DslRe
 export const ordinaryConstructionDraftOwnerAt=(compiled:CompiledDslDocument,target:DslReferencePickTarget)=>{
   const owner=staticOrdinaryConstructionOwner(compiled,target,true);
   if(!owner||compiled.graphUnassignedReferenceTargets?.size!==1)return null;
+  const slots=compiled.graphUnassignedReferenceTargets.get(owner.anchor.statementIndex);
+  // Only direct construction arguments and their array/point members use
+  // this execution proof. A composite expression marker has a separate
+  // receiver publication contract until that contract is migrated.
+  if(!slots?.length||slots.some(slot=>slot.phase||slot.parameterMeasurement||
+     slot.structuredSlot?.field!==undefined&&slot.structuredSlot.field!=="point"))return null;
   const {statement,logical}=owner;
   const candidates=statement.attrs.filter(attr=>{
     const schema=geometryReferenceRoleForConstructionArgument(statement,attr.key);
@@ -272,9 +278,9 @@ export const ordinaryConstructionDraftReplacementMatches=(before:CompiledDslDocu
 
 /** Ordinary construction parameters use the very same physical
  * argument owner and the registry's typed role as empty markers. The
- * first completed ordinary slice admits only static file scope without
- * mutation recipes or materialized calls; other runtime owners remain
- * on their established proof path until their occurrence proof is migrated. */
+ * static authored file, Example and Module slots use the same occurrence
+ * owner as structured arguments. Dynamic control and transformation
+ * recipes require their existing separate proof. */
 export const occupiedConstructionPickSource=(compiled:CompiledDslDocument,target:DslReferencePickTarget)=>{
   const structured=occupiedStructuredPickSource(compiled,target);
   if(structured)return {...structured,slotKind:"structured" as const};
@@ -291,9 +297,13 @@ export const occupiedConstructionPickSource=(compiled:CompiledDslDocument,target
        source.physical.segments[0]?.from!==target.range.from||source.physical.segments[0]?.to!==target.range.to)return [];
     if(schema.role.optional){
       const parameter=schema.argument.parameterKey??attr.key;
-      const elementId=compiled.statementMap?.elementIdByStatementIndex.get(anchor.statementIndex);
-      const element=compiled.document?.elements.find(item=>item.id===elementId);
-      if(!element||!getPointAnchor(element,parameter))return [];
+      const receivers=compiled.document?.elements.filter(element=>{
+        const sourceOwner=compiled.statementMap&&sourceOwnerForRuntimeElementId({...compiled,statementMap:compiled.statementMap},element.id);
+        return sourceOwner?.sourceStatementId===anchor.statementId&&
+          (scope.kind==="module"?sourceOwner.kind==="moduleBody"&&sourceOwner.sourceDocumentId===compiled.moduleRuntimeContext?.rootDocumentId:
+            sourceOwner.kind==="ordinary");
+      })??[];
+      if(!receivers.length||receivers.some(element=>!getPointAnchor(element,parameter)))return [];
     }
     return [{label:attr.key,ordinal:undefined as number|undefined}];
   });

@@ -107,14 +107,16 @@ const moduleReceiverPaths = (
   return !missing.size && seen.size === receivers.size ? calls : null;
 };
 
-const retainedBasesMatch = (before: EvaluationResult, after: EvaluationResult) => {
+const retainedBasesMatch = (before: EvaluationResult, after: EvaluationResult,mayChange:(id:string)=>boolean=()=>false) => {
   const previous = before.instanceBaseGeometry, current = after.instanceBaseGeometry;
   if (!previous || !current || previous.size !== current.size) return false;
   for (const [id, rows] of previous) {
     const next = current.get(id);
     if (!next) return false;
     const retained = new Set(rows.map(row => row.elementId));
-    if (!equalFinite(rows, next.filter(row => retained.has(row.elementId)))) return false;
+    const kept=next.filter(row=>retained.has(row.elementId));
+    if(rows.length!==kept.length||rows.some((row,i)=>row.elementId!==kept[i]?.elementId||
+      (!mayChange(row.elementId)&&!equalFinite(row,kept[i]))))return false;
   }
   return true;
 };
@@ -153,16 +155,15 @@ export const verifyConstructionDraftPickCompletion = async (
   const final = prepareRustEvaluation(after.document.elements, optionsFor(after));
   if (!initial.rustEligible || !final.rustEligible || !current()) return false;
   const kept = await evaluate(initial);
-  if (!current() || !frameMatches(before, kept, scope.kind === "module")) return false;
+  if (!current() || !frameMatches(before, kept, !!before.moduleMaterialization)) return false;
   const result = await evaluate(final);
-  if (!current() || !frameMatches(after, result, scope.kind === "module")) return false;
+  if (!current() || !frameMatches(after, result, !!after.moduleMaterialization)) return false;
 
-  if (scope.kind === "module" && !retainedBasesMatch(kept, result)) return false;
   if (excluded.has(owner)) {
-    return !receivers.length && equalFinite(draft.excludedStatementIds, excluded) &&
+    return (!before.moduleMaterialization||retainedBasesMatch(kept,result))&&!receivers.length && equalFinite(draft.excludedStatementIds, excluded) &&
       exactRuntimePublicationsMatch(kept, result);
   }
-  if (!receivers.length || (scope.kind === "file" && receivers.length !== 1)) return false;
+  if (!receivers.length || (scope.kind !== "module" && receivers.length !== 1)) return false;
   const released=ordinary?after.document.elements.filter(item=>{
     const id=sourceOwnerForRuntimeElementId(after,item.id)?.sourceStatementId;
     return !!id&&draft.excludedStatementIds.has(id)&&!excluded.has(id);
@@ -183,7 +184,8 @@ export const verifyConstructionDraftPickCompletion = async (
   const keptPreviews=changed?!!kept.mirrorCopyPreviews&&kept.mirrorCopyPreviews.size===previews.size&&
     [...kept.mirrorCopyPreviews].every(([id,row])=>previews.has(id)&&
       (changed.before.elements.has(id)&&changed.after.elements.has(id)||equalFinite(row,previews.get(id)))):equalFinite(kept.mirrorCopyPreviews,previews);
-  return keptPreviews &&
+  const baseRetained=!before.moduleMaterialization||retainedBasesMatch(kept,result,id=>!!changed?.before.elements.has(id)&&changed.after.elements.has(id));
+  return keptPreviews && baseRetained &&
     releasedDraftPublicationsMatch(before, draft.excludedStatementIds, kept, after, excluded, final,
       result, equalFinite, previewIds, changed);
 };

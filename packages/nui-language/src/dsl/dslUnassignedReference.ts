@@ -130,20 +130,6 @@ export const transformCopyHeadFor = (authored: ParseDslResult, index: number) =>
   return statement;
 };
 
-/** The initial Example envelope uses existing ordinary geometry slot schema.
- * A second hole in the same statement is not an admissible draft. */
-export const exampleOrdinaryUnassignedArgument = (
-  statement: Extract<DslStatement, { kind: "element" }>
-) => {
-  if (statement.exported || statement.extractPart) return undefined;
-  const key = statement.category === "line" && statement.construction === "segment" ? "start"
-    : statement.category === "point" && statement.construction === "offset" ? "from" : null;
-  if (!key) return undefined;
-  const holes = statement.attrs.filter(attr => attr.value.includes(UNASSIGNED_GEOMETRY_REFERENCE_TOKEN));
-  const attribute = holes.length === 1 && holes[0]?.key === key ? holes[0] : undefined;
-  return attribute && unassignedReferenceForOrdinaryArgument(statement, attribute) ? attribute : undefined;
-};
-
 /** Only the Source-only copy head owns these point slots and named part values. */
 export const transformCopyUnassignedSlotsFor = (
   authored: ParseDslResult, index: number

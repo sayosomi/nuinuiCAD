@@ -891,6 +891,95 @@ describe("#2570 S2a registered transformCopy slot command (contract fixture)", (
     });
   });
 
+  const ordinaryOccurrenceFixture=(form:string,scope:string)=>{
+    const body=ordinaryConstructionFixture(form,false).split("\n").slice(1);
+    if(scope==="example")return ["nui 1","example {",...body,"}"].join("\n");
+    if(scope==="file-import")return ["nui 1",'import "./lib.nui" as lib',...body,"instance External=lib::Mark()"].join("\n");
+    const shifted=body.map(line=>line.replace(/coordinate\(x:(-?\d+)/u,(_,x)=>"coordinate(x:dx+"+x));
+    return ["nui 1",'import "./lib.nui" as lib',"module Part(dx:number) {",...shifted,"export { A }","}",
+      "example {","instance Demo=Part(dx:0)","instance Sibling=Part(dx:70)","}",
+      "group Product {","instance OutputCopy=Part(dx:140)","}","instance External=lib::Mark()"].join("\n");
+  };
+  it.each(ordinaryCompletedCases.flatMap(([form,key,old,replacement])=>["example","file-import","module"].flatMap(scope=>[false,true].map(forged=>({form,key,old,replacement,scope,forged})))))("#2916 ordinary static occurrence $form $key $scope forged=$forged",async({form,key,old,replacement,scope,forged})=>{
+    const raw=ordinaryOccurrenceFixture(form,scope);
+    const from=raw.indexOf(key+":"+old,raw.indexOf(" Work"))+key.length+1;
+    await setupNative(raw,from,old,async({doc,run,replies,emit,patches,pickListenerCount,waitForPickRetirement,currentCompleted,rust,undo})=>{
+      const compiled=await currentCompleted(raw);
+      const evaluation=evaluationPayloadToResult(await rust.evaluate(compiled.document.elements,buildEvaluationOptions({compiledDocument:compiled,evaluationLimitIndex:undefined})));
+      expect(evaluation.errors).toEqual([]);
+      const idle=pickListenerCount();await run();
+      const request=await vi.waitFor(()=>{const m=replies().findLast(item=>item.type==="referencePickStartRequest");
+        if(!m)throw Error("Missing occupied static occurrence Pick");return m;});
+      const pick=request.graphSnapshot?.result??startVscodeReferencePickCanvasSession({request,compiled,source:{normalizedSource:raw,sourceRevision:compiled.spans.sourceMap.sourceRevision},evaluation,evaluationIsCurrent:true,authoritativeDocumentUri:doc.uri.toString(),authoritativeDocumentVersion:doc.version}).result;
+      if(pick.status!=="started")throw Error("No candidate graph");
+      const selected=pick.candidateReferences.find(ref=>sourceReferenceText(ref,true)===replacement);
+      expect(selected).toBeDefined();
+      const retired=waitForPickRetirement(idle);await emit(pick);
+      const original=mocks.evaluateRust;let calls=0;
+      try{mocks.evaluateRust=async input=>{
+        const real=await rust.evaluateInput(input);
+        if(++calls!==2||!forged)return real;
+        const id=input.elements.filter(element=>element.name==="Work").at(-1)!.id;
+        return {...real,computedGeometry:real.computedGeometry.filter(row=>row.elementId!==id),
+          mirrorCopyPreviews:real.mirrorCopyPreviews?.filter(row=>row.elementId!==id)};
+      };
+        await emit({...pick,status:"confirmed",resultKind:"geometry",references:[selected!]});await retired;
+        expect(calls).toBe(2);
+      }finally{mocks.evaluateRust=original;}
+      expect(doc.getText()).toBe(forged?raw:raw.slice(0,from)+replacement+raw.slice(from+old.length));
+      expect(patches).toHaveLength(forged?0:1);
+      if(!forged){await undo();expect(doc.getText()).toBe(raw);}
+    });
+  });
+
+  it.each(ordinaryCompletedCases.flatMap(([form,key,old,replacement])=>["example","file-import","module"].flatMap(scope=>
+    [false,true].map(forged=>({form,key,old,replacement,scope,forged})))))("#2916 ordinary draft occurrence $form $key $scope forged=$forged",async({form,key,old,replacement,scope,forged})=>{
+    const complete=ordinaryOccurrenceFixture(form,scope);
+    const from=complete.indexOf(key+":"+old,complete.indexOf(" Work"))+key.length+1;
+    const raw=complete.slice(0,from)+"<?>"+complete.slice(from+old.length);
+    await setupNative(raw,from,"<?>",async({doc,run,replies,emit,patches,pickListenerCount,waitForPickRetirement,currentDraftAt,rust,undo})=>{
+      const graph=await currentDraftAt(from);
+      const {ordinaryConstructionDraftSource,queryDslReferencePickTarget}=await import("@nuinuicad/nui-language");
+      const target=queryDslReferencePickTarget({source:{normalizedSource:raw,sourceRevision:graph.sourceRevision},position:from,semantic:graph});
+      expect(target&&ordinaryConstructionDraftSource(graph.compiled,target)).toMatchObject({label:key});
+      const idle=pickListenerCount();await run();
+      const request=await vi.waitFor(()=>{const m=replies().findLast(item=>item.type==="referencePickStartRequest");
+        if(!m?.graphSnapshot)throw Error("Missing current occurrence draft");return m;});
+      const pick=request.graphSnapshot!.result;
+      const selected=pick.candidateReferences.find(ref=>sourceReferenceText(ref,true)===replacement);
+      expect(selected).toBeDefined();
+      const retired=waitForPickRetirement(idle);await emit(pick);
+      const original=mocks.evaluateRust;let calls=0;
+      try{mocks.evaluateRust=async input=>{
+        const real=await rust.evaluateInput(input);
+        if(++calls!==2||!forged)return real;
+        const id=input.elements.filter(element=>element.name==="Work").at(-1)!.id;
+        return {...real,computedGeometry:real.computedGeometry.filter(row=>row.elementId!==id),
+          mirrorCopyPreviews:real.mirrorCopyPreviews?.filter(row=>row.elementId!==id)};
+      };
+        await emit({...pick,status:"confirmed",resultKind:"geometry",references:[selected!]});await retired;
+        expect(calls).toBe(2);
+      }finally{mocks.evaluateRust=original;}
+      expect(doc.getText()).toBe(forged?raw:raw.slice(0,from)+replacement+raw.slice(from+3));
+      expect(patches).toHaveLength(forged?0:1);
+      if(!forged){await undo();expect(doc.getText()).toBe(raw);}
+    });
+  });
+
+  it.each([false,true])("#2916 shared construction does not offer hidden occurrence draft=%s",async(draft)=>{
+    const form=draft?"point Work=offset(from:<?>,dx:3,dy:2)":"point Work=offset(from:A,dx:3,dy:2)";
+    const raw=ordinaryOccurrenceFixture(form,"module").replace("point C=coordinate(x:dx+0,y:20)","point C=coordinate(x:dx+0,y:20,visible:dx < 40)");
+    const old=draft?"<?>":"A",from=raw.indexOf("from:"+old,raw.indexOf(" Work"))+5;
+    await setupNative(raw,from,old,async({run,replies,patches,doc})=>{
+      await run();
+      const message=await vi.waitFor(()=>{const m=replies().findLast(item=>item.type==="referencePickStartRequest");
+        if(!m?.graphSnapshot)throw Error("Missing shared construction Pick");return m;});
+      expect(message.graphSnapshot!.result.candidateReferences).toContainEqual({base:"A"});
+      expect(message.graphSnapshot!.result.candidateReferences).not.toContainEqual({base:"C"});
+      expect(patches).toEqual([]);expect(doc.getText()).toBe(raw);
+    });
+  });
+
   const sharedMeasurementFixture = (form: "direct" | "alias" | "private") => {
     const measurement = "const Measure:number=pathDistance(path:Parts::Rail,point1:Parts::Rail#start,point2:Parts::Rail#end)";
     return ["nui 1", 'import "./lib.nui" as lib', "module Shape(base:point,len:number) {",
@@ -4660,9 +4749,14 @@ describe("#2570 S2a registered transformCopy slot command (contract fixture)", (
       expect(pg.some(g=>["Trial","Top","Dependent"].includes(g.name))).toBe(false);
       const pick=result.candidateReferences.find(ref=>ref.base===replacement);
       if(!pick)throw Error("no canonical local candidate");
+      const ordinary=kind==="segment"||kind==="offset";
       expect([...result.candidateReferences, ...(result.browseReferences ?? [])].some(ref =>
         /Outside|External|Deep/.test(ref.base) || ref.authoredMember !== undefined ||
-        ref.pointKey !== undefined || ref.occurrenceIndex !== undefined)).toBe(false);
+        (!ordinary&&ref.pointKey!==undefined) || ref.occurrenceIndex !== undefined)).toBe(false);
+      if(ordinary){
+        const endpoints=result.candidateReferences.filter(ref=>ref.pointKey!==undefined);
+        expect(endpoints.map(ref=>[ref.base,ref.pointKey]).sort()).toEqual([["Rail","end"],["Rail","start"]]);
+      }
       const foreign = kind === "parts" || kind === "parts-point" ?
         ["OutsideRail", "Deep1::Deep2::Deep3::DeepRail"] :
         ["Outside", "OutsideRail#end", "Deep1::Deep2::Deep3::DeepPoint", ...(saved ? ["External.ExternalPoint"] : [])];
@@ -4675,7 +4769,12 @@ describe("#2570 S2a registered transformCopy slot command (contract fixture)", (
       expect(evaluateCandidate).not.toHaveBeenCalled();
       expect(await host.verifyUnassignedReferencePickCompletion(native,
         { range: proof, replacement }, evaluateCandidate)).toBe(true);
-      expect(evaluateCandidate).toHaveBeenCalledOnce();
+      expect(evaluateCandidate).toHaveBeenCalledTimes(ordinary?2:1);
+      if(ordinary){
+        evaluateCandidate.mockClear();
+        expect(await host.verifyUnassignedReferencePickCompletion(native,{range:proof,replacement:"Rail#start"},evaluateCandidate)).toBe(true);
+        expect(evaluateCandidate).toHaveBeenCalledTimes(2);
+      }
       expect(patches).toEqual([]);
       expect(doc.getText()).toBe(source);
       await emit(result); await emit({...result,status:"confirmed",resultKind:"geometry",references:[pick]});
@@ -7691,20 +7790,54 @@ describe("#2570 S2a registered transformCopy slot command (contract fixture)", (
     });
   });
 
-  it.each(["third direct", "grouped call", "formal call", "shallower author", "interpolation", "mixed slots"] as const)(
-    "#2628 shared literal Text excludes %s", async mode => {
-      const original = sharedAnchorText();
-      const source = mode === "third direct"
+  const sharedAnchorScopeSource=(mode:string)=>{
+    const original = sharedAnchorText();
+    return mode === "third direct"
         ? original.replace("  instance Homonym", "  instance Third = Ear(S:Settings)\n  instance Homonym")
         : mode === "grouped call" ? original.replace("  instance OtherDemo = Ear(S:OtherSettings)", "  group Calls {\n    instance OtherDemo = Ear(S:OtherSettings)\n  }")
         : mode === "formal call" ? original + "\ninstance Formal = Ear(S:Settings)"
         : mode === "shallower author" ? original.replace("    group Inner {\n", "").replace("    }\n  }\n}", "  }\n}")
         : mode === "interpolation" ? original.replace('literal <?>"','literal <?> | ${L#length}"')
         : original.replace("line L = segment(start:(0,0),end:(40,0))", "line L = segment(start: <?>,end:(40,0))");
+  };
+  it.each(["third direct","grouped call","formal call","shallower author"] as const)("#2916 literal Text anchor static occurrence proof $mode",async mode=>{
+    const source=sharedAnchorScopeSource(mode);
+    const from=textSlotStart(source,"anchor");
+    await setupNative(source,from,"<?>",async({doc,host,run,replies,emit,patches,pickListenerCount,waitForPickRetirement,rust,currentCompleted,undo})=>{
+      if(mode==="formal call"){
+        const state=host.diagnosticsStateFor(doc as unknown as vscode.TextDocument);
+        if(state.status!=="current"||state.owner!=="multi-document")throw Error("Missing formal graph");
+        const graph=state.snapshot.graph,artifact=graph.nodes.get(graph.rootDocumentId)!.artifact;
+        const formal=compileDslDocument(source,{sourcePurpose:"formal-output",preparsed:artifact.parsed,sourceRevision:graph.rootSource.sourceRevision,
+          assignedStatementIds:artifact.statementIdByStatementIndex,moduleRuntimeContext:createModuleRuntimeContext(graph,analyzeMultiDocumentModuleSemantics(graph))});
+        expect(formal.document).toBeNull();expect(formal.diagnostics.some(row=>row.severity==="error")).toBe(true);
+        expect(formal.unassignedReferenceDraft).toBeUndefined();
+      }
+      const idle=pickListenerCount();await run();
+      const request=await vi.waitFor(()=>{const m=replies().findLast(msg=>msg.type==="referencePickStartRequest");
+        if(!m?.graphSnapshot)throw Error("Missing static Text occurrence proof");return m;});
+      const pick=request.graphSnapshot!.result;
+      const selected=pick.candidateReferences.find(ref=>sourceReferenceText(ref,true)==="P");
+      expect(selected).toBeDefined();
+      const retired=waitForPickRetirement(idle);await emit(pick);
+      await emit({...pick,status:"confirmed",resultKind:"geometry",references:[selected!]});await retired;
+      const expected=source.slice(0,from)+"P"+source.slice(from+3);
+      expect(doc.getText()).toBe(expected);expect(patches).toHaveLength(1);
+      const compiled=await currentCompleted(expected);
+      const result=evaluationPayloadToResult(await rust.evaluate(compiled.document.elements,buildEvaluationOptions({compiledDocument:compiled,evaluationLimitIndex:undefined})));
+      expect(result.errors).toEqual([]);
+      const coordinates=[...result.computedGeometry.values()].flatMap(row=>row.kind==="text"&&row.anchor?[row.anchor.x]:[]).sort((a,b)=>a-b);
+      expect(coordinates).toEqual(mode==="third direct"||mode==="formal call"?[23,23,59]:[23,59]);
+      await undo();expect(doc.getText()).toBe(source);
+    });
+  });
+  it.each(["interpolation", "mixed slots"] as const)(
+    "#2628 shared literal Text excludes %s", async mode => {
+      const source=sharedAnchorScopeSource(mode);
       const from = textSlotStart(source, "anchor");
       await setupNative(source, from, "<?>", async rig => {
         const native = rig.doc as unknown as vscode.TextDocument;
-        const state = await vi.waitFor(() => {
+        await vi.waitFor(() => {
           const state = rig.host.diagnosticsStateFor(native);
           if (state.status !== "current" || state.owner !== "multi-document") throw Error("Missing saved Text graph");
           return state;
@@ -7713,18 +7846,6 @@ describe("#2570 S2a registered transformCopy slot command (contract fixture)", (
         await rig.run();
         expect(rig.replies().some(msg => msg.type === "referencePickStartRequest")).toBe(false);
         expect(rig.patches).toEqual([]);
-        if (mode === "formal call") {
-          const graph = state.snapshot.graph;
-          const artifact = graph.nodes.get(graph.rootDocumentId)!.artifact;
-          const formal = compileDslDocument(source, {
-            sourcePurpose: "formal-output", preparsed: artifact.parsed, sourceRevision: graph.rootSource.sourceRevision,
-            assignedStatementIds: artifact.statementIdByStatementIndex,
-            moduleRuntimeContext: createModuleRuntimeContext(graph, analyzeMultiDocumentModuleSemantics(graph))
-          });
-          expect(formal.document).toBeNull();
-          expect(formal.diagnostics.some(row => row.severity === "error")).toBe(true);
-          expect(formal.unassignedReferenceDraft).toBeUndefined();
-        }
       });
     });
 

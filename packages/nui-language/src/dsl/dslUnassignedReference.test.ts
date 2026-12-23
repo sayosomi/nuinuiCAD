@@ -20,12 +20,15 @@ describe("#2561 authored single geometry slots", () => {
       "  path M = from(source: <?>)",
       "  point E = onLine(from: <?>, distance: 2)",
       "  point Later = coordinate(x: 4, y: 5)",
+      "}",
+      "example {",
+      "  line ExampleLine = from(source: <?>)",
       "}"
     ].join("\n");
     expect(marked(text)).toEqual([
       ["S", "start", "point", "geometry"], ["S", "end", "point", "geometry"],
       ["L", "source", "line", "geometry"], ["M", "source", "path", "geometry"],
-      ["E", "from", "point", "endpoint"]
+      ["E", "from", "point", "endpoint"], ["ExampleLine", "source", "line", "geometry"]
     ].map(([name, key, geometryInterface, role]) => ({
       name, key, geometryInterface, role, kind: "unassignedReference", text: token, physical: [token]
     })));
@@ -39,8 +42,7 @@ describe("#2561 authored single geometry slots", () => {
     "path P = polyline(points: [<?>])",
     "path P = polyline(points: <?>)",
     "// <?>",
-    "module Sample() {\n  line L = from(source: <?>)\n}",
-    "example {\n  line L = from(source: <?>)\n}"
+    "module Sample() {\n  line L = from(source: <?>)\n}"
   ])("does not classify lexically or semantically unrelated source: %s", line => {
     expect(marked(fixture + line)).toEqual([]);
   });
