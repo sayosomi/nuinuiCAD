@@ -4902,9 +4902,6 @@ const compileDslDocumentCore = (
         const declaration = parsed.statements[statementIndex];
         if (declaration?.kind !== "typedDeclaration" || declaration.bindingKind !== "const" ||
             declaration.valueType?.kind !== "record") return [];
-        const scopes = sourceLexicalNamespace.scopeIndex;
-        const scopeId = scopes.scopeOfStatement.get(statementIndex);
-        const scope = scopeId && scopes.scopes.get(scopeId);
         if (staticSourceOwnerForStatement(sourceLexicalNamespace,statementIndex)?.boundary.kind!=="root") return [];
         const record = moduleSemanticCompilation.rootRecordValuesByStatementId.get(id);
         if (record?.value.statementIndex !== statementIndex || record.valueExpression?.kind !== "constructor") return [];

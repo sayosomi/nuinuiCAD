@@ -304,26 +304,22 @@ describe("canvasObservationSnapshot", () => {
     const group = compiled.document?.elements.find((element) => element.name === "G");
     const line = compiled.document?.elements.find((element) => element.name === "AB");
     expect(compiled.statementMap).not.toBeNull();
-    expect(group).toBeDefined();
+    expect(group).toBeUndefined();
     expect(line).toBeDefined();
 
     const sources = selectedElementSourcesForCanvasObservation(
-      [group!.id, line!.id],
+      [line!.id],
       compiled,
       compiled.document!.elements
     );
 
     expect(sources).toEqual([{
-      runtimeElementId: group!.id,
-      sourceStatementIndex: 1,
-      elementType: "group"
-    }, {
       runtimeElementId: line!.id,
       sourceStatementIndex: 2,
       elementType: "line"
     }]);
     expect(snapshot({
-      selectedElementIds: [group!.id, line!.id],
+      selectedElementIds: [line!.id],
       selectedElementSources: sources
     }).selectedElementSources).toEqual(sources);
   });
@@ -356,17 +352,16 @@ describe("canvasObservationSnapshot", () => {
     const second = elements.find((element) => element.name === "Second")!;
     const firstNested = elements.find((element) => element.name === "Nested" && element.parentGroupId === first.id)!;
     const secondNested = elements.find((element) => element.name === "Nested" && element.parentGroupId === second.id)!;
-    const firstBody = elements.find((element) => element.name === "Body" && element.parentGroupId === firstNested.id)!;
-    const secondBody = elements.find((element) => element.name === "Body" && element.parentGroupId === secondNested.id)!;
-    const firstPoint = elements.find((element) => element.name === "P" && element.parentGroupId === firstBody.id)!;
+    const secondPoint = elements.find((element) => element.name === "P" && element.parentGroupId === secondNested.id)!;
+    const firstPoint = elements.find((element) => element.name === "P" && element.parentGroupId === firstNested.id)!;
 
-    const selected = [first, second, firstNested, secondBody, firstPoint];
+    const selected = [first, second, firstNested, secondPoint, firstPoint];
     expect(selected.every(Boolean)).toBe(true);
     expect(selectedElementSourcesForCanvasObservation(selected.map((element) => element.id), compiled, elements)).toEqual([
       { runtimeElementId: first.id, runtimeKind: "moduleInstance", sourceStatementPath: [10] },
       { runtimeElementId: second.id, runtimeKind: "moduleInstance", sourceStatementPath: [11] },
       { runtimeElementId: firstNested.id, runtimeKind: "moduleInstance", sourceStatementPath: [10, 7] },
-      { runtimeElementId: secondBody.id, runtimeKind: "moduleBody", sourceStatementPath: [11, 7, 2] },
+      { runtimeElementId: secondPoint.id, runtimeKind: "moduleBody", sourceStatementPath: [11, 7, 3] },
       { runtimeElementId: firstPoint.id, runtimeKind: "moduleBody", sourceStatementPath: [10, 7, 3] }
     ]);
   });

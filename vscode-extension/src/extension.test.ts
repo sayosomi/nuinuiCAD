@@ -1,3 +1,4 @@
+import { projectCanvasLayerPresentation, canvasLayerSourceDefault } from "../../src/model/canvasLayerPresentation";
 import {
   acceptCoordinatePointCreationStart,
   canvasObservationSnapshotFor,
@@ -8259,7 +8260,7 @@ describe("VS Code production document lifecycle", () => {
     ]).join("\n");
     if (scope === "ExampleStructured") sourceText += [
       "namespace Product {", "  instance OutputCopy = Part(dx: 80)", "}",
-      "layout Sheet {", "  place Product(at: (0, 0))", "}",
+      "group ProductPrint = Product::*", "layout Sheet {", "  place ProductPrint(at: (0, 0))", "}",
       "svg Result(layout: Sheet, layers: [default], margin: 0)", ""
     ].join("\n");
     if (scope === "ExampleStructuredWrong") sourceText = sourceText
@@ -9943,7 +9944,7 @@ describe("VS Code production document lifecycle", () => {
     const directory = realpathSync(await mkdtemp(join(tmpdir(), "nuinui-1743-copy-")));
     const rootPath = join(directory, "stage8.nui");
     const libraryPath = join(directory, "mini_lib.nui");
-    const source = issue1743Stage8.replace("Visible.start", "Visible#start") + "\nline Hidden = segment(start: Base, end: (30, 10), visible: false)\n";
+    const source = issue1743Stage8.replace("Visible.start", "Visible#start") + "\nlayer HiddenLayer\nline Hidden in HiddenLayer = segment(start: Base, end: (30, 10))\n";
     const registry = createOpenDocumentAnalysisRegistry({ stagedRootScalarReferenceRoles: true });
     const graphHost = createVscodeModuleMultiDocumentHost(registry, true);
     const binary = inject("rustStdioParityBinaryPath" as never) as unknown as string;
@@ -9960,6 +9961,7 @@ describe("VS Code production document lifecycle", () => {
       mocks.writeReferenceClipboard.mockClear();
       mocks.multiDocumentHost = {
         diagnosticsStateFor: trackMock(vi.fn(candidate => graphHost.diagnosticsStateFor(candidate))),
+        canvasOpenMeasurementAuthorityFor: trackMock(vi.fn(candidate => graphHost.canvasOpenMeasurementAuthorityFor(candidate))),
         onDiagnosticsChanged: trackMock(vi.fn()),
         isCanvasEvaluationOnlyFor: trackMock(vi.fn(candidate => graphHost.isCanvasEvaluationOnlyFor(candidate))),
         staleCanvasReferenceContinuityFor: trackMock(vi.fn(candidate => graphHost.staleCanvasReferenceContinuityFor(candidate))),
@@ -9983,7 +9985,35 @@ describe("VS Code production document lifecycle", () => {
         }
         return found;
       });
-      await publicationFor(false);
+      const validPublication = await publicationFor(false);
+      if (race === "replacement incarnation") {
+        const state = graphHost.diagnosticsStateFor(document as unknown as vscode.TextDocument);
+        if (state?.status !== "current" || state.owner !== "multi-document") throw Error("missing current graph");
+        const prior = state.snapshot.compiled;
+        if (!prior || !isLastGoodDslDocument(prior)) throw Error("missing current compiled document");
+        const evaluation = evaluateElementsReference(prior.document.elements, buildEvaluationOptions({compiledDocument:prior,evaluationLimitIndex:undefined}));
+        const layerPresentation = projectCanvasLayerPresentation({
+          rootDocumentId: String(validPublication.graph.rootDocumentId), compiledDocument: prior,
+          moduleMaterialization: prior.moduleMaterialization, elements: prior.document.elements,
+          evaluation, sourceVisibility: true
+        });
+        const hidden = layerPresentation.layers.find(row => row.name === "HiddenLayer")!;
+        const progress = messages().findLast(message => message.type === "canvasUpdateProgress");
+        if (progress?.type !== "canvasUpdateProgress") throw Error("missing current update");
+        const frame = { documentVersion: document.version, updateGeneration: progress.generation,
+          sourceRevision: validPublication.graph.rootSource.sourceRevision,
+          graphIdentity: { hostDocumentUri:String(validPublication.graph.rootDocumentId), graphRevision:validPublication.graph.revision, sourceRevision:validPublication.graph.rootSource.sourceRevision },
+          evaluationRevision: 1, evaluationRequestRevision: 1 };
+        await handle({ type:"surfaceDiagnosticsPublication",surface:"canvas",documentVersion:document.version,
+          presentationId:1,graphIdentity:frame.graphIdentity,canvasUpdate:{generation:frame.updateGeneration,frameIdentity:frame},diagnostics:[] });
+        await handle({type:"canvasFrameDrawn",...frame,layerSourceDefaults:layerPresentation.layers.flatMap(row=>{
+          const sourceVisible=canvasLayerSourceDefault(row);return typeof sourceVisible==="boolean"?[{rowId:row.id,sourceVisible}]:[];
+        })});
+        const restore=messages().findLast(message=>message.type==="canvasLayerViewRestore");
+        if(restore?.type!=="canvasLayerViewRestore")throw Error("missing current layer authority");
+        await handle({type:"canvasLayerViewUpdate",hostDocumentUri:restore.hostDocumentUri,incarnationId:restore.incarnationId,frame:restore.frame,requestId:1,changes:[{rowId:hidden.id,visible:false}]});
+        expect(messages().findLast(m=>m.type==="canvasLayerViewRestore")).toMatchObject({overlays:[{rowId:hidden.id,sourceVisible:true,visible:false}]});
+      }
       const broken = source.replace("Visible#start", "Missing");
       document.setSourceText(broken);
       document.version += 1;
@@ -13001,8 +13031,8 @@ describe("VS Code production document lifecycle", () => {
       "namespace G {",
       "  line AB = segment(start: (0, 0), end: (10, 0))",
       "}",
-      "layout L {",
-      "  place G(at: (0, 10))",
+      "group GPrint = G::*", "layout L {",
+      "  place GPrint(at: (0, 10))",
       "}",
       "print Pages(layout: L, layers: [default], paper: a4, orientation: portrait, overlap: 0)",
       ""
@@ -13276,8 +13306,8 @@ describe("VS Code production document lifecycle", () => {
       "namespace G {",
       "  line AB = segment(start: (0, 0), end: (10, 0))",
       "}",
-      "layout L {",
-      `  place G(at: (${x}, 10))`,
+      "group GPrint = G::*", "layout L {",
+      `  place GPrint(at: (${x}, 10))`,
       "}",
       "print A(layout: L, layers: [default], paper: a4, orientation: portrait, overlap: 0)",
       ""
@@ -14443,15 +14473,15 @@ describe("VS Code production document lifecycle", () => {
       "  instance N = probe::Probe(x: 20)",
       "  line edge = segment(start: (0, 0), end: (20, 0))",
       "}",
-      "layout L {",
-      "  place G(at: (0, 0))",
+      "group GPrint = G::*", "layout L {",
+      "  place GPrint(at: (0, 0))",
       "}",
       "svg Probe(layout: L, layers: [default], margin: 1)"
     ].join("\n");
     const document = documentFor("/tmp/import-output-reveal.nui", "file:///tmp/import-output-reveal.nui", source);
     document.languageId = "nui";
     const editor = editorFor(document);
-    const position = source.indexOf("group G") + "group ".length;
+    const position = source.indexOf("group GPrint") + "group ".length;
     const cursor = document.positionAt(position);
     editor.selection = { anchor: cursor, active: cursor, start: cursor, end: cursor };
     editor.selections = [editor.selection];
@@ -14510,7 +14540,7 @@ describe("VS Code production document lifecycle", () => {
       "  instance N = lib::Panel()",
       "  line L = segment(start: (0, 0), end: (10, 0))",
       "}",
-      "layout Printed {", "  place G(at: (0, 0))", "}",
+      "group GPrint = G::*", "layout Printed {", "  place GPrint(at: (0, 0))", "}",
       "print P(layout: Printed, layers: [default], paper: a4, orientation: portrait, overlap: 0)"
     ].join("\n");
     const missing = valid.replace("./library.nui", "./missing.nui");
@@ -14642,7 +14672,7 @@ describe("VS Code production document lifecycle", () => {
       "  line copied = mirrorCopy(axis1: (0, 0), axis2: (20, 0), baseLines: [dart_center.center])",
       "}"
     ].join("\n");
-    const populated = `${noOutputs}\nlayout L {\n  place G(at: (0, 0))\n}\nsvg Probe(layout: L, layers: [default], margin: 1)`;
+    const populated = `${noOutputs}\ngroup GPrint = G::*\nlayout L {\n  place GPrint(at: (0, 0))\n}\nsvg Probe(layout: L, layers: [default], margin: 1)`;
     const document = documentFor("/tmp/import-output-roundtrip.nui", "file:///tmp/import-output-roundtrip.nui", noOutputs);
     document.languageId = "nui";
     for (const spelling of ["dart_center.unknown", "dart_center.center#start", "dart_center::center"]) {
@@ -14908,14 +14938,14 @@ describe("VS Code production document lifecycle", () => {
       }
       mocks.showSaveDialog.mockClear();
 
-      const position = document.positionAt(populated.indexOf("group G") + "group ".length);
+      const position = document.positionAt(populated.indexOf("group GPrint") + "group ".length);
       editor.selection = { anchor: position, active: position, start: position, end: position };
       mocks.activeTabInput = new mocks.TabInputText(document.uri);
       commandHandlerFor("nuinuiCAD.revealInOutputPreview")?.();
       await waitFor(() => expect(panel.reveal).toHaveBeenCalledWith(2, false));
       expect(messagesFor(panel)).toContainEqual(expect.objectContaining({
         type: "outputPreviewReveal", graphAuthority: expect.objectContaining({ graphRevision: 3 }),
-        runtimeTarget: expect.objectContaining({ kind: "group" })
+        runtimeTarget: expect.objectContaining({ kind: "geometry", runtimeElementIds: expect.any(Array) })
       }));
 
       // A saved dependency rebuild changes the graph without changing the root TextDocument.
@@ -14990,30 +15020,29 @@ describe("VS Code production document lifecycle", () => {
     const target = join(directory, `result.${format}`);
     const source = [
       "nui 1", 'import "./outer.nui" as Lib', "layer color", "layer Color",
-      "group Placed in color {",
-      "  line RootInk = segment(start: (10, 3), end: (20, 3))",
+      "namespace Placed {",
+      "  line RootInk in color = segment(start: (10, 3), end: (20, 3))",
       "  line CaseDecoy in Color = segment(start: (10, 4), end: (20, 4))",
       "  instance A = Lib::Outer(Y: 10)", "  instance B = Lib::Outer(Y: 20)", "}",
       "namespace Unplaced {", "  instance C = Lib::Outer(Y: 30)", "}",
       "group Placement=Placed::*", "layout Sheet {", "  place Placement(at: (10, 10))", "  place Placement(at: (70, 10))", "}",
       ...(format === "svg"
         ? ["svg Probe(layout: Sheet, layers: [all color, color, Placed::A.Color], margin: 0)"]
-        : ["print Probe(layout: Sheet, layers: [all color, color, Placed::A.Color], paper: a4, overlap: 0)"]),
-      "layer all color(visible: false)"
+        : ["print Probe(layout: Sheet, layers: [all color, color, Placed::A.Color], paper: a4, overlap: 0)"])
     ].join("\n");
     const outer = [
       "nui 1", 'import "./leaf.nui" as Lib', "export module Outer(Y: number) {",
-      "  layer color", "  layer other", "  group Nest in color {",
-      "    line OuterInk = segment(start: (10, Y), end: (20, Y))",
+      "  layer color", "  layer other", "  namespace Nest {",
+      "    line OuterInk in color = segment(start: (10, Y), end: (20, Y))",
       "    line OtherDecoy in other = segment(start: (30, Y), end: (40, Y))",
       "    instance Inner = Lib::Leaf(Y: Y + 1)", "  }",
       "  export { layer Color: layer color }", "}"
     ].join("\n");
     const leaf = [
-      "nui 1", "export module Leaf(Y: number) {", "  layer color", "  layer other", "  group Deep in color {",
-      "    line InnerInk = segment(start: (10, Y), end: (20, Y))",
+      "nui 1", "export module Leaf(Y: number) {", "  layer color", "  layer other", "  namespace Deep {",
+      "    line InnerInk in color = segment(start: (10, Y), end: (20, Y))",
       "    for i in range(min: 1, max: 2, step: 1) {",
-      "      line Template = segment(start: (50 + i, Y), end: (55 + i, Y))",
+      "      line Template in color = segment(start: (50 + i, Y), end: (55 + i, Y))",
       "      line GeneratedOther in other = segment(start: (60 + i, Y), end: (65 + i, Y))",
       "    }", "  }", "}"
     ].join("\n");
@@ -15109,7 +15138,7 @@ describe("VS Code production document lifecycle", () => {
       ];
       const source = [
         ...group,
-        "layout L {", "  place G(at: (0, 0))", "}",
+        "group GPrint = G::*", "layout L {", "  place GPrint(at: (0, 0))", "}",
         "svg Probe(layout: L, layers: [default], margin: 1)",
         ...(scenario === "broken example" ? ["example {", '  unknown "}" // {', "}"] : []),
         ...(scenario === "changed while checking export"
@@ -15262,7 +15291,7 @@ describe("VS Code production document lifecycle", () => {
             // The formal plan can render while authored export validation is still running.
             // Let that background check settle so Reveal, not export, detects the disk change.
             await waitFor(() => expect(screen.getByRole("button", { name: "Export SVG" })).toBeEnabled());
-            const position = document.positionAt(source.indexOf("group G") + "group ".length);
+            const position = document.positionAt(source.indexOf("group GPrint") + "group ".length);
             editor.selection = { anchor: position, active: position, start: position, end: position };
             mocks.activeTabInput = new mocks.TabInputText(document.uri);
             panel.reveal.mockClear();
@@ -15287,7 +15316,7 @@ describe("VS Code production document lifecycle", () => {
             const from = source.indexOf("0, 0");
             const commit = {
               type: "outputPreviewPlaceCommit", documentVersion: document.version, graphAuthority: plan.graphAuthority,
-              normalizedSourceSnapshot: source, statementRange: { from: source.indexOf("place G"), to: source.indexOf("))") + 2 },
+              normalizedSourceSnapshot: source, statementRange: { from: source.indexOf("place GPrint"), to: source.indexOf("))") + 2 },
               patches: [{ range: { from, to: from + 1 }, expectedText: "0", replacement: "1" }]
             };
             mocks.applyEdit.mockResolvedValue(true);
@@ -15719,8 +15748,8 @@ describe("VS Code production document lifecycle", () => {
       "namespace Piece {",
       "  line Seam = segment(start: (0, 0), end: (10, 0))",
       "}",
-      "layout L {",
-      "  place Piece(at: (0, 0))",
+      "group PiecePrint = Piece::*", "layout L {",
+      "  place PiecePrint(at: (0, 0))",
       "}",
       format === "pdf"
         ? "print Paper(layout: L, layers: [default], paper: a4, orientation: portrait, overlap: 0)"
@@ -15813,8 +15842,8 @@ describe("VS Code production document lifecycle", () => {
     if (imported) await writeFile(join(folder,"library.nui"),library);
     const source = [
       "nui 1",
-      ...(imported ? ['import "./library.nui" as lib',"instance Piece = lib::Piece()"] : ["namespace Piece {",...body,"}"]),
-      "layout L {", "  place Piece(at: (0, 0))", "}",
+      ...(imported ? ['import "./library.nui" as lib',"instance Piece = lib::Piece()"] : ["namespace Piece {",...body,"}", "group PiecePrint = Piece::*"]),
+      "layout L {", `  place ${imported ? "Piece" : "PiecePrint"}(at: (0, 0))`, "}",
       format === "pdf" ? "print Paper(layout: L, layers: [default], paper: a4, overlap: 10)" :
         "svg Vector(layout: L, layers: [default], margin: 1)"
     ].join("\n");
@@ -15924,8 +15953,8 @@ describe("VS Code production document lifecycle", () => {
         "namespace Piece {",
         "  line Seam = segment(start: (0, 0), end: (10, 0))",
         "}",
-        "layout L {",
-        "  place Piece(at: (0, 0))",
+        "group PiecePrint = Piece::*", "layout L {",
+        "  place PiecePrint(at: (0, 0))",
         "}",
         "svg Vector(layout: L, layers: [default], margin: 1)",
         "example {",
@@ -16113,7 +16142,7 @@ describe("VS Code production document lifecycle", () => {
       const source = [
         "nui 1",
         "namespace Piece {", "  line Seam = segment(start: (0, 0), end: (10, 0))", "}",
-        "layout L {", "  place Piece(at: (0, 0))", "}",
+        "group PiecePrint = Piece::*", "layout L {", "  place PiecePrint(at: (0, 0))", "}",
         "print Paper(layout: L, layers: [default], paper: a4, orientation: portrait, overlap: 0)",
         "example {", "  line Trial = segment(start: (0, 1), end: (10, 1))", "}"
       ].join("\n");
@@ -16205,7 +16234,7 @@ describe("VS Code production document lifecycle", () => {
     const source = [
       "nui 1",
       "namespace Piece {", "  line Seam = segment(start: (0, 0), end: (10, 0))", "}",
-      "layout L {", "  place Piece(at: (0, 0))", "}",
+      "group PiecePrint = Piece::*", "layout L {", "  place PiecePrint(at: (0, 0))", "}",
       "print Paper(layout: L, layers: [default], paper: a4, orientation: portrait, overlap: 0)"
     ].join("\n");
     const document = documentFor("/tmp/export-focus.nui", "file:///tmp/export-focus.nui", source);
@@ -17563,19 +17592,18 @@ describe("VS Code production document lifecycle", () => {
   });
 
   it("#2096 restores real Canvas rendering and keeps graph evaluation and output independent", async () => {
-    const { canvasLayerVisibilityKeyForName } = await import("../../src/model/canvasLayerPresentation");
-    const { buildOutputPlan } = await import("../../src/output/outputCore");
+        const { buildOutputPlan } = await import("../../src/output/outputCore");
     const folder = await mkdtemp(join(realpathSync(tmpdir()), "nui-2096-draw-"));
     const rootPath = join(folder, "root.nui");
     const libraryPath = join(folder, "piece.nui");
     const model = [
-      "layer default(visible: false)", "layer seam(visible: false)", "layer ink", "namespace Pattern {",
+      "layer seam", "layer ink", "namespace Pattern {",
       "  point Ref in seam = coordinate(x: 20, y: 20)",
       "  point VisiblePoint in ink = coordinate(x: 50, y: 35)",
       "  line HiddenDefault = segment(start: (0, 0), end: (10, 0))",
       "  line HiddenSeam in seam = segment(start: (0, 10), end: (10, 10))",
       "  line Kept in ink = segment(start: Ref, end: (60, 20))", "}",
-      "layout Sheet {", "  place Pattern(at: (0, 0))", "}",
+      "group PatternPrint = Pattern::*", "layout Sheet {", "  place PatternPrint(at: (0, 0))", "}",
       "svg Result(layout: Sheet, layers: [default, seam, ink], margin: 0)"
     ];
     const source = ["nui 1", 'import "./piece.nui" as lib', "instance Side = lib::Stamp()", ...model].join("\n");
@@ -17606,13 +17634,13 @@ describe("VS Code production document lifecycle", () => {
     let panel: TestPanel | undefined;
     let mounted: ReturnType<typeof render> | undefined;
     let stop: (() => void) | undefined;
-    const hidden = [canvasLayerVisibilityKeyForName("default"), canvasLayerVisibilityKeyForName("seam")];
+
     const display = {
       showCanvasPoints: false, showCanvasPointNames: false,
       showCanvasGeometryNames: true, showCanvasDirectionArrows: true,
     };
     const viewportStart = { panX: 137, panY: -53, zoom: 2 };
-    let nativeState: unknown = { version: 1, hiddenCanvasLayerIds: hidden, canvasViewport: viewportStart, ...display };
+    let nativeState: unknown = { version: 1, canvasViewport: viewportStart, ...display };
     const setState = trackMock(vi.fn((saved: unknown) => { nativeState = JSON.parse(JSON.stringify(saved)); }));
     try {
       await Promise.all([writeFile(rootPath, source), writeFile(libraryPath, library)]);
@@ -17688,6 +17716,16 @@ describe("VS Code production document lifecycle", () => {
 
       mount();
       expect(useCadUiStore.getState()).toMatchObject({ ...display, canvasViewport: viewportStart });
+      await vi.waitFor(()=>expect(incoming.some(m=>m.type==="canvasFrameDrawn"&&m.documentVersion===1)).toBe(true));
+      for(const label of ["Show layer default","Show all layers named seam"]){
+        const control=await vi.waitFor(()=>{
+          const found=viewport().querySelector<HTMLInputElement>(`input[aria-label="${label}"]`);
+          if(!found||found.disabled)throw Error("missing view control: "+label);
+          return found;
+        });
+        await act(async()=>{fireEvent.click(control);await Promise.all([...pending]);});
+        await vi.waitFor(()=>expect(control.checked).toBe(false));
+      }
       await awaitFrame(1, 0);
       assertContext(false);
       expect(useCadUiStore.getState().canvasViewport).toEqual(viewportStart);
@@ -19376,6 +19414,7 @@ describe("VS Code production document lifecycle", () => {
     expect(reopened).not.toBe(panelA);
     expect(reopened.webview.postMessage).toHaveBeenCalledWith({
       type: "replaceTextDocument",
+      namespaceTransition: true,
       hoverSourceGeneration: expect.any(Number),
       imageResources: {},
       sourceText: "nui 1\n// reopened\n",
@@ -19408,6 +19447,7 @@ describe("VS Code production document lifecycle", () => {
     expect(panelB).not.toBe(panelA);
     expect(panelB.webview.postMessage).toHaveBeenCalledWith({
       type: "replaceTextDocument",
+      namespaceTransition: true,
       hoverSourceGeneration: expect.any(Number),
       imageResources: {},
       sourceText: "nui 1\n// panel reopened\n",
@@ -19432,6 +19472,7 @@ describe("VS Code production document lifecycle", () => {
     expect(mocks.activeTextEditor!.edit).not.toHaveBeenCalled();
     expect(panel.webview.postMessage).toHaveBeenCalledWith({
       type: "replaceTextDocument",
+      namespaceTransition: true,
       hoverSourceGeneration: expect.any(Number),
       imageResources: {},
       sourceText: "nui 1\n// authoritative\n",
@@ -19666,6 +19707,7 @@ describe("VS Code production document lifecycle", () => {
     expect(panel.webview.postMessage.mock.calls.filter(([message]) => message?.type === "commitText")).toEqual([
       [{
         type: "commitText",
+        namespaceTransition: true,
         hoverSourceGeneration: expect.any(Number),
         imageResources: {},
         sourceText: postDrag,

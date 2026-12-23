@@ -1,5 +1,6 @@
 import {
   queryDslCanvasSourceDefinitionQualified,
+  staticSourceOwnerForStatement,
   type CompiledDslDocument
 } from "@nuinuicad/nui-language";
 import type { EvaluationResult } from "../../src/types/geometry";
@@ -51,15 +52,19 @@ export const canvasDraftSourceDefinitionTarget = (
       !definition?.exports.some(slot => slot.kind === "geometry" &&
         slot.interfaceType === "line" && slot.exportedStatementId === origin.sourceStatementId)) return null;
   const call = root.statements[instance.statementIndex];
-  const group = call?.enclosing?.branch === "then" ? root.statements[call.enclosing.statementIndex] : undefined;
-  const exampleIndex = group?.enclosing?.branch === "then" ? group.enclosing.statementIndex : undefined;
-  const example = exampleIndex !== undefined ? root.statements[exampleIndex] : undefined;
-  const exampleId = exampleIndex !== undefined ? root.statementIdByStatementIndex.get(exampleIndex) : undefined;
+  const namespace = root.sourceLexicalNamespace;
+  const callOwner = staticSourceOwnerForStatement(namespace, instance.statementIndex);
+  const exampleScope = callOwner?.boundary;
+  const exampleIndex = exampleScope?.openingStatementIndex;
+  const example = exampleIndex != null ? root.statements[exampleIndex] : undefined;
+  const exampleId = exampleIndex != null ? root.statementIdByStatementIndex.get(exampleIndex) : undefined;
   const statement = root.statements[origin.sourceStatementIndex];
-  if (call?.kind !== "moduleInstance" || group?.kind !== "group" || example?.kind !== "example" ||
+  if (call?.kind !== "moduleInstance" || exampleScope?.kind !== "example" ||
+      exampleScope.parentId !== namespace.scopeIndex.rootScopeId || example?.kind !== "example" ||
       example.enclosing || !exampleId || statement?.kind !== "element" || statement.extractPart ||
       statement.type !== "line" || statement.construction !== "segment" ||
-      statement.enclosing?.statementIndex !== definition.statementIndex ||
+      staticSourceOwnerForStatement(namespace, origin.sourceStatementIndex)?.boundary.id !==
+        `module:${definition.statementId}` ||
       root.statementIdByStatementIndex.get(origin.sourceStatementIndex) !== origin.sourceStatementId) return null;
 
   const markers = authored.graphUnassignedReferenceTargets;

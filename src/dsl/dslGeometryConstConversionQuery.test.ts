@@ -1,5 +1,4 @@
 import { describe, expect, it } from "vitest";
-import { projectEffectiveDrawableLayers } from "../model/effectiveDrawableLayer";
 import {
   compileDslDocument, DEFAULT_SOURCE_LAYER_ID, parseDslSnapshot,
   verifyGeometryConstConversionSemantics,

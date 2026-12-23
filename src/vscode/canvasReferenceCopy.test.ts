@@ -1,3 +1,4 @@
+import { projectCanvasLayerPresentation } from "../model/canvasLayerPresentation";
 import { describe, expect, it, vi } from "vitest";
 import * as language from "@nuinuicad/nui-language";
 import { compileDslDocument, createModuleRuntimeContext, parseDslSnapshot, type CompiledDslDocument } from "@nuinuicad/nui-language";
@@ -40,8 +41,10 @@ const setup = (compiled: CompiledDslDocument) => {
     evaluationLimitIndex: undefined
   }));
   expect(evaluation.errors).toEqual([]);
+  const layers=projectCanvasLayerPresentation({compiledDocument:compiled,elements,evaluation,moduleMaterialization:compiled.moduleMaterialization,sourceVisibility:true});
+  const hidden=layers.layers.find(row=>row.name==="HiddenLayer");
   const eligible = canvasPresentationEligibleElementIds({
-    elements, evaluation, showCanvasPoints: true
+    elements, evaluation, showCanvasPoints: true,canvasLayerPresentation:{...layers,hiddenLayerIds:new Set(hidden?[hidden.id]:[])}
   });
   const select = (id: string, stagedAuthoredMembers?: true) => referencePickCandidateForSelectedElement({
     compiled, evaluation, selectedElementId: id, canvasEligibleElementIds: eligible, stagedAuthoredMembers
@@ -70,7 +73,7 @@ describe("#1761 canonical Canvas reference copy leaves", () => {
       }), true);
     };
     expect(copy(13, false)).toEqual([]);
-    expect(copy(27, true)).toEqual([]);
+    expect(copy(27, true)).toEqual([expect.objectContaining({sourceText:"Work::Deep::Dot",exampleTailScope:true})]);
     expect(copy(1, true).some(leaf => leaf.exampleTailScope)).toBe(false);
     const work = copy(13, true);
     expect(work).toHaveLength(1);
@@ -212,7 +215,7 @@ describe("#1761 canonical Canvas reference copy leaves", () => {
       const { id, declaration } = runtimeId(name);
       const leaf = canvasModuleDefinitionReferenceCopyLeaf(compiled, id);
       expect(leaf).toMatchObject({ kind: "geometry", sourceText: `face::box::${name}`, moduleDefinitionScope: "Face" });
-      const anchor = namespace.allDeclarations.find(item => item.kind === "group" && item.name === "face")!;
+      const anchor = namespace.allDeclarations.find(item => item.kind === "namespace" && item.name === "face")!;
       const path = language.parseDslReferenceToken(leaf!.sourceText);
       expect(language.resolveAuthoredSourceGeometryDeclaration(namespace, anchor.statementIndex, path)?.statementId)
         .toBe(declaration.statementId);
@@ -334,8 +337,8 @@ describe("#1761 canonical Canvas reference copy leaves", () => {
         "namespace G2 {",
         "  instance I = lib::M(y: 40)",
         "}",
-        "instance Hidden(visible: false) = lib::M(y: 60)",
-        "instance Disabled(enabled: false) = lib::M(y: 80)"
+        "layer HiddenLayer","instance Hidden = lib::M(y: 60)","group HiddenSet=[Hidden]","apply HiddenSet(layer: HiddenLayer)",
+        "if (false) {","instance Disabled = lib::M(y: 80)","}"
       ].join("\n")
     };
     const library: DependencySavedSourceSnapshot = {
@@ -416,8 +419,8 @@ describe("#1761 canonical Canvas reference copy leaves", () => {
       expect(select(id, true)).toBeNull();
     }
     for (const [declaration, mode] of [
-      ["instance Hidden(visible: false)", "hidden"],
-      ["instance Disabled(enabled: false)", "disabled"]
+      ["instance Hidden", "hidden"],
+      ["instance Disabled", "disabled"]
     ] as const) {
       const instanceId = compilerStatementId(rootArtifact, root.normalizedSource, declaration);
       const pair = [...origins.entries()].find(([, origin]) =>
@@ -427,10 +430,10 @@ describe("#1761 canonical Canvas reference copy leaves", () => {
       expect(eligible.has(id), mode).toBe(false);
       if (mode === "hidden") {
         expect(evaluation.computedGeometry.has(id)).toBe(true);
-        expect(evaluation.effectiveVisibleElementIds?.has(id)).toBe(false);
-      } else expect(evaluation.effectiveEnabledElementIds?.has(id)).toBe(false);
+        expect(evaluation.effectiveVisibleElementIds?.has(id)).toBe(true);
+      } else expect(evaluation.computedGeometry.has(id)).toBe(false);
       expect(select(id, true), mode).toBeNull();
-      expect(referencePickCandidateForSelectedElement({
+      if(mode==="disabled") expect(referencePickCandidateForSelectedElement({
         compiled, evaluation, selectedElementId: id, canvasEligibleElementIds: new Set([id]), stagedAuthoredMembers: true
       }), mode).toBeNull();
     }
@@ -456,7 +459,7 @@ describe("#1797 generated Canvas reference leaves", () => {
     try {
       const roots = generatedCanvasReferenceRoots(compiled);
       expect([...roots.keys()]).toEqual([seam.id, mark.id]);
-      expect(resolve.mock.calls.map(call => call[3]).sort()).toEqual(["Mark", "Seam"]);
+      expect(resolve.mock.calls.map(call => call[3]).sort()).toEqual(["Front::Mark", "Front::Seam"]);
       for (const [id, proof] of eligible) {
         const geometry = evaluation.computedGeometry.get(id);
         const x = geometry?.kind === "line" ? geometry.start.x : geometry?.kind === "point" ? geometry.x : undefined;

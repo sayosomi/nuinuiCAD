@@ -5866,8 +5866,8 @@ describe("VS Code multi-document host lifecycle", () => {
       if (publicMember) expect(state.snapshot.diagnostics.filter(diagnostic => diagnostic.severity === "error")).toEqual([]);
       const pathStart = useLine.indexOf("G::H::B" + memberSeparator);
       const expected = [
-        { start: 0, file: rootPath, line: 2, column: 6, width: 1 },
-        { start: 3, file: rootPath, line: 3, column: 8, width: 1 },
+        { start: 0, file: rootPath, line: 2, column: 10, width: 1 },
+        { start: 3, file: rootPath, line: 3, column: 12, width: 1 },
         { start: 6, file: rootPath, line: 4, column: 13, width: 1 },
         { start: 7 + memberSeparator.length, file: libraryPath, line: 3, column: 11, width: 3 }
       ];
@@ -6776,7 +6776,7 @@ describe("VS Code multi-document host lifecycle", () => {
     host.dispose();
   });
 
-  it.each(["place-origin-outside-target-group", "undefined-drawing-style"] as const)(
+  it.each(["place-origin-unresolved", "undefined-drawing-style"] as const)(
     "finalizes Issue #1777 %s diagnostics across save, reopen, and dependency save", async independentCode => {
     const rootPath = "/workspace/issue-1777-main.nui";
     const libraryPath = "/workspace/mini_lib.nui";
@@ -6791,7 +6791,7 @@ describe("VS Code multi-document host lifecycle", () => {
       "  export { Side: Side }",
       "}"
     ].join("\n");
-    const rootSourceFor = (origin: "A::P" | "Q", exportName: "Side" | "Missing" = "Side") => [
+    const rootSourceFor = (origin: "A::P" | "MissingOrigin", exportName: "Side" | "Missing" = "Side") => [
       "nui 1",
       "",
       'import "./mini_lib.nui" as lib',
@@ -6806,8 +6806,9 @@ describe("VS Code multi-document host lifecycle", () => {
       "  point P = coordinate(x: 0, y: 0)",
       "}",
       "",
+      "group Selected = A::*",
       "layout Layout {",
-      `  place A(origin: ${origin}, at: (0, 0))`,
+      `  place Selected(origin: ${origin}, at: (0, 0))`,
       "}"
     ].join("\n");
     let sourceText = rootSourceFor("A::P");
@@ -6864,8 +6865,8 @@ describe("VS Code multi-document host lifecycle", () => {
       });
 
       const invalidSource = independentCode === "undefined-drawing-style"
-        ? rootSourceFor("A::P").replace("namespace A {", "group A [MissingStyle] {").split("\nlayout Layout")[0]!
-        : rootSourceFor("Q");
+        ? rootSourceFor("A::P").replace("point P =", "point P [MissingStyle] =").split("\nlayout Layout")[0]!
+        : rootSourceFor("MissingOrigin");
       const invalid = await changeRoot(root, invalidSource, 2);
       const invalidPublication = latestCurrentPublicationFor(rootUri)!;
       expect(invalid.snapshot.diagnostics.map(({ code, severity, location }) => ({
@@ -6935,10 +6936,10 @@ describe("VS Code multi-document host lifecycle", () => {
       ]));
       expect(latestCurrentPublicationFor(rootUri)?.canvasRuntime).toBeFalsy();
 
-      const bothErrors = await changeRoot(reopened, rootSourceFor("Q", "Missing"), 4);
+      const bothErrors = await changeRoot(reopened, rootSourceFor("MissingOrigin", "Missing"), 4);
       expect(bothErrors.snapshot.diagnostics).toEqual(expect.arrayContaining([
         expect.objectContaining({ code: "module-undefined-export", severity: "error" }),
-        expect.objectContaining({ code: "place-origin-outside-target-group", severity: "error" })
+        expect.objectContaining({ code: "place-origin-unresolved", severity: "error" })
       ]));
       expect(latestCurrentPublicationFor(rootUri)?.canvasRuntime).toBeFalsy();
     } finally {
@@ -7823,7 +7824,13 @@ export module Helper(x: number) {
             expect(library.offsetAt(links[0]!.targetSelectionRange!.start)).toBe(librarySource.indexOf("Edge: Edge"));
           }
           await expect(rename.provideRenameEdits!(editorDocument, root.positionAt(head), "L", undefined as never)).rejects.toThrow();
-          await expect(rename.provideRenameEdits!(editorDocument, root.positionAt(local), importedParts ? "first" : "L", undefined as never)).rejects.toThrow();
+          if(importedParts) await expect(rename.provideRenameEdits!(editorDocument, root.positionAt(local), "first", undefined as never)).rejects.toThrow();
+          else {
+            const separate=await rename.provideRenameEdits!(editorDocument,root.positionAt(local),"L",undefined as never);
+            expect(separate).toBeDefined();
+            const edits=editsFor(separate);
+            expect(applyWorkspaceEdit(rootSource,edits)).toBe(applyOffsets(rootSource,memberOffsets,"local","L"));
+          }
           const rust = createRustStdioParityClient(process.cwd(), { prebuiltBinaryPath });
           try {
             const expectCurrentProductionState = async (source: string, headName: string, localName: string) => {
@@ -8999,7 +9006,7 @@ it("#2351 publishes reciprocal example roots without lending preview dependencie
   const bPath = "/workspace/2351-b.nui";
   const aText = [
     "nui 1", "namespace Printed {", "  line Formal = segment(start: (0, 50), end: (7, 50))", "}",
-    "layout Sheet {", "  place Printed(at: (0, 0))", "}",
+    "group Selected = Printed::*", "layout Sheet {", "  place Selected(at: (0, 0))", "}",
     "svg Vector(layout: Sheet, layers: [default], margin: 0)",
     "print Paper(layout: Sheet, layers: [default], paper: a4, overlap: 0)",
     "export module A() {", "  line FromA = segment(start: (0, 0), end: (20, 0))", "}",
@@ -9389,7 +9396,7 @@ it.each([false, true])("#2393 native saved-graph F2 expands only the shorthand b
     layer ? "  export { layer Ink }" : "  export { Ink }", "}",
     "namespace Result {", "  instance Use = Local()", "}",
     ...(layer
-      ? ["layout L {", "  place Result(at: (0,0))", "}", "svg S(layout: L, layers: [Result::Use.Ink])"]
+      ? ["group Selected = Result::*", "layout L {", "  place Selected(at: (0,0))", "}", "svg S(layout: L, layers: [Result::Use.Ink])"]
       : ["const Length: number = Result::Use.Ink#length"])
   ];
   const source = lines.join("\n");

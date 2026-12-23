@@ -67,11 +67,7 @@ const rejectedDetailLabel = (analysis: Extract<RenameAnalysis, { verdict: "rejec
   }
 };
 
-const lineOf = (source: string, needle: string): number => {
-  const index = source.split("\n").findIndex((line) => line.includes(needle));
-  expect(index).toBeGreaterThanOrEqual(0);
-  return index + 1;
-};
+
 
 describe("renameAnalysis contract", () => {
   it("includes an unnamed target statement even when no reference text changes", () => {

@@ -14,6 +14,7 @@ import type { LastGoodDslDocument } from "@nuinuicad/nui-language/document";
 import { evaluateElements } from "../src/geometry/evaluate";
 import { buildEvaluationOptions } from "../src/geometry/productionEvaluationContext";
 import { referencePickCandidates } from "../src/model/referencePickCandidates";
+import { canvasIdentityOwnerPathsFor } from "../src/model/referencePickPresentationPath";
 import { projectCanvasLayerPresentation } from "../src/model/canvasLayerPresentation";
 import {
   startVscodeReferencePickCanvasSession,
@@ -182,7 +183,7 @@ let activeEvaluation = evaluation;
 let activeSessions = sessions;
 let activeLayerPresentation = {
   layers: [{ id: "default", name: "default", label: "default", isDefault: true }],
-  hiddenLayerIds: new Set()
+  hiddenLayerIds: new Set(), layerIdByElementId: new Map(), unmappedModuleDrawableIds: new Set()
 };
 const canvasFocusRef = createRef();
 const root = createRoot(document.getElementById("canvas-root"));
@@ -366,10 +367,10 @@ const hostAdapter = {
       pointPickCandidateMenu: null,
       linePickCandidateMenu: null,
       overlapCandidateSession: {
-        anchor: { x: 160, y: 120 },
+        anchor: { x: 520, y: 150 },
         candidates: [
-          { elementId: "ordinary-a", name: "A", kind: "point", representativeScreen: { x: 160, y: 120 } },
-          { elementId: "ordinary-b", name: "B", kind: "point", representativeScreen: { x: 160, y: 120 } }
+          { elementId: "ordinary-a", name: "A", kind: "point", representativeScreen: { x: 520, y: 150 } },
+          { elementId: "ordinary-b", name: "B", kind: "point", representativeScreen: { x: 520, y: 150 } }
         ],
         activeIndex: 0,
         selectionMode: "replace",
@@ -395,6 +396,7 @@ const hostAdapter = {
       canvasTheme: LEGACY_CANVAS_THEME,
       elements: activeElements,
       evaluation: activeEvaluation,
+      canvasLayerPresentation: activeLayerPresentation,
       visibilityProfiles: [],
       activeVisibilityProfileId: null,
       session,
@@ -472,7 +474,7 @@ const hostAdapter = {
 let conversionHost = {};
 const render = () => root.render(h(DrawingCanvas, {
   evaluation: activeEvaluation, canvasFocusRef,
-  hostAdapter: { ...hostAdapter, ...(isRealOrdinary() ? ordinarySelection : {}), ...(activeScenario === "conversion" ? conversionHost : {}), canvasReferenceCopyPopupOpen: activeScenario === "referenceCopy" || activeScenario === "referenceCopyAuthored" }
+  hostAdapter: { ...hostAdapter, canvasLayerPresentation: activeLayerPresentation, ...(isRealOrdinary() ? ordinarySelection : {}), ...(activeScenario === "conversion" ? conversionHost : {}), canvasReferenceCopyPopupOpen: activeScenario === "referenceCopy" || activeScenario === "referenceCopyAuthored" }
 }));
 render();
 window.issue1899Fixture = {
@@ -488,6 +490,7 @@ window.issue1899Fixture = {
     activeElements = payload.elements;
     hostAdapter.elements = activeElements;
     hostAdapter.canonicalElements = activeElements;
+    hostAdapter.identityOwnerPaths = new Map(payload.identityOwnerPaths ?? []);
     canvasPointsVisible = true;
     hostAdapter.showCanvasPoints = true;
     activeEvaluation = {
@@ -502,7 +505,7 @@ window.issue1899Fixture = {
     activeStatusContext = payload.statusContext;
     activeLayerPresentation = {
       layers: payload.layers,
-      hiddenLayerIds: new Set(payload.hiddenLayerIds)
+      hiddenLayerIds: new Set(payload.hiddenLayerIds), layerIdByElementId: new Map(payload.layerIdByElementId), unmappedModuleDrawableIds: new Set(payload.unmappedModuleDrawableIds)
     };
     activeScenario = "legalBrowse";
     selected.length = 0;
@@ -585,7 +588,8 @@ for i in range(min: 0, max: 2, step: 1) {
 }
 line Probe = offset(sources: [Front::Seam], distance: 3, side: @left, closed: false, suppressTrimWarnings: false)
 // Keep the hovered layout probe independent of the operand under edit.
-line PickTarget = offset(sources: [Front::Seam], distance: 8, side: @left, closed: false, suppressTrimWarnings: false, visible: false)
+layer PickTargetLayer
+line PickTarget in PickTargetLayer = offset(sources: [Front::Seam], distance: 8, side: @left, closed: false, suppressTrimWarnings: false)
 `;
 
 const compileCombinedFixture = () => {
@@ -600,10 +604,10 @@ const compileCombinedFixture = () => {
     evaluationLimitIndex: compiled.document.evaluationLimitIndex
   }));
   if (evaluation.errors.length) throw new Error(`combined fixture evaluation failed: ${JSON.stringify(evaluation.errors)}`);
+  const visibleLayers = projectCanvasLayerPresentation({ compiledDocument: compiled, elements: compiled.document.elements, evaluation });
+  const hidden = visibleLayers.layers.find(layer => layer.name === "PickTargetLayer")!;
   const layerPresentation = projectCanvasLayerPresentation({
-    compiledDocument: compiled,
-    elements: compiled.document.elements,
-    evaluation
+    compiledDocument: compiled, elements: compiled.document.elements, evaluation, hiddenLayerIds: new Set([hidden.id])
   });
   const browseCandidates = referencePickCandidates({ compiled, evaluation, target: null });
   const targetOffset = combinedSource.indexOf("Front::Seam", combinedSource.indexOf("line PickTarget")) + 2;
@@ -665,6 +669,9 @@ const browserPayloadFor = (fixture: ReturnType<typeof compileCombinedFixture>) =
     source: fixture.source,
     compiled: { statements: fixture.compiled.statements }
   },
+  identityOwnerPaths: [...(canvasIdentityOwnerPathsFor(fixture.compiled) ?? [])],
+  layerIdByElementId: [...fixture.layerPresentation.layerIdByElementId],
+  unmappedModuleDrawableIds: [...fixture.layerPresentation.unmappedModuleDrawableIds],
   layers: fixture.layerPresentation.layers,
   hiddenLayerIds: [...fixture.layerPresentation.hiddenLayerIds],
   browseSession: fixture.browseSession,
@@ -751,6 +758,9 @@ type Issue1899FixtureApi = {
     };
     layers: { id: string; name: string; label: string; isDefault: boolean }[];
     hiddenLayerIds: string[];
+    identityOwnerPaths: [string,string][];
+    layerIdByElementId: [string,string][];
+    unmappedModuleDrawableIds: string[];
     browseSession: VscodeReferencePickCanvasSession;
     targetBoundSession: VscodeReferencePickCanvasSession;
   }) => void;
@@ -1756,6 +1766,8 @@ describe("Issue #1899 actual-browser popup layout", () => {
         history: window.issue1899Fixture.canvasHistoryEvents,
         requestId: window.issue1899Fixture.sessionRequestId()
       }))).toEqual({ canvasSelections: [], history: [], requestId: 1899 });
+      // Restore the visible layer before testing live hit eligibility.
+      await layerControl.click();
       const controlsBeforePopup = await assertPopupControlsRestored(page);
       const frontCandidate = fixture.browseSession.candidates.find(candidate => candidate.options.some(option =>
         option.kind === "geometry" && option.reference.base === "Front::Seam"
@@ -1799,22 +1811,25 @@ describe("Issue #1899 actual-browser popup layout", () => {
       expect(measured.left).toBeGreaterThanOrEqual(8);
       expect(measured.top).toBeGreaterThanOrEqual(measured.topInset + 8 - 0.01);
       const seamRootLabels = await seamTree.locator("[role='treeitem'][aria-level='1'] strong").allTextContents();
-      expect(seamRootLabels.some(label => label.includes("Front::Seam"))).toBe(true);
-      expect(seamRootLabels.some(label => label.includes("Back::Seam"))).toBe(true);
+      expect(seamRootLabels.some(label => label.includes("Front")),JSON.stringify(seamRootLabels)).toBe(true);
+      expect(seamRootLabels.some(label => label.includes("Back"))).toBe(true);
       expect(await assertActiveRowVisibleInPopup(page, activePopup)).toBe(true);
-      const seamRoot = await treeRowAtLabel(page, activePopup, 1, "Front::Seam");
+      const frontScope = await treeRowAtLabel(page, activePopup, 1, "Front");
+      await frontScope.click();
+      const seamRoot = await treeRowAtLabel(page, activePopup, 2, "Seam");
       await seamRoot.click();
       expect(await seamRoot.getAttribute("aria-expanded")).toBe("true");
-      const expandedSeamLabels = await seamTree.locator("[role='treeitem'][aria-level='2'] strong").allTextContents();
+      const expandedSeamLabels = await seamTree.locator("[role='treeitem'][aria-level='3'] strong").allTextContents();
       expect(expandedSeamLabels).toContain("Front::Seam");
       expect(await seamTree.locator("[role='treeitem'][aria-level='2']").first().evaluate((row) =>
         getComputedStyle(row.querySelector("strong")!).whiteSpace === "normal"
       )).toBe(true);
 
-      const frontLeaf = await treeRowAtLabel(page, activePopup, 2, "Front::Seam");
+      const frontLeaf = await treeRowAtLabel(page, activePopup, 3, "Front::Seam");
       await frontLeaf.click();
       await page.waitForFunction(() => !document.querySelector(".reference-pick-candidate-tree"));
       expect(await page.evaluate(() => window.issue1899Fixture.selected)).toEqual([
+        null,
         null,
         null,
         {
@@ -1904,8 +1919,8 @@ describe("Issue #1899 actual-browser popup layout", () => {
         "▸ Mark[2]",
         "▸ Mark[1]",
         "▸ Mark[0]",
-        "▸ Back::Seam",
-        "▸ Front::Seam"
+        "▸ Back",
+        "▸ Front"
       ]);
       const generatedRows = fixture.evaluation.forGroupGeneratedRows?.filter(row =>
         row.templateElementId === fixture.compiled.document?.elements.find(element => element.name === "Mark")?.id
@@ -2578,10 +2593,10 @@ describe("Issue #1899 actual-browser popup layout", () => {
       const activeOption = popup.locator("[aria-selected='true']");
       const activeOptionHitAccess = await activeOption.evaluate(option => {
         const rect = option.getBoundingClientRect();
-        return document.elementFromPoint(rect.left + rect.width / 2, rect.top + rect.height / 2)
-          ?.closest("[role='option']") === option;
+        const hit=document.elementFromPoint(rect.left+rect.width/2,rect.top+rect.height/2);
+        return {matched:hit?.closest("[role='option']")===option,rect:rect.toJSON(),hit:hit?.outerHTML.slice(0,400),viewport:[innerWidth,innerHeight]};
       });
-      expect(activeOptionHitAccess).toBe(true);
+      expect(activeOptionHitAccess,JSON.stringify(activeOptionHitAccess)).toMatchObject({matched:true});
       await page.getByRole("checkbox", { name: "Show layer default" }).click();
       await page.locator(".command-ribbon-layer button[data-command-id='toggleCanvasPoints']").click();
       expect(await page.evaluate(() => window.issue1899Fixture.layerToggleActivations))

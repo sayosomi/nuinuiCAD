@@ -5,7 +5,6 @@ import { compileDslDocument, type CompiledDslDocument, type DslDocumentData } fr
 import { parseDsl } from "@nuinuicad/nui-language";
 import { dslFlatTextForElements, dslTextForElements } from "@nuinuicad/nui-language";
 import { reconcileStatements } from "@nuinuicad/nui-language/document";
-import { applyLineSplices, buildTextPatch } from "@nuinuicad/nui-language/document";
 import {
   analyzeRename,
   validateElementRenameRequest,
@@ -22,11 +21,6 @@ const complete = (source: string) => {
     statementMap: NonNullable<CompiledDslDocument["statementMap"]>;
   };
 };
-
-const renameDocument = (document: DslDocumentData, id: string, name: string): DslDocumentData => ({
-  ...document,
-  elements: document.elements.map((element) => element.id === id ? { ...element, name } : element)
-});
 
 const compileWithInheritedIds = (before: ReturnType<typeof complete>, source: string) => {
   const parsed = parseDsl(source);
@@ -221,7 +215,6 @@ describe("renameAnalysis", () => {
     fc.assert(fc.property(fc.integer({ min: 2, max: 30 }), fc.integer(), (count, seed) => {
       const source = referenceDenseSource(count, true);
       const compiled = complete(source);
-      const target = compiled.document.elements.find((element) => element.name === "Target")!;
       const newName = `Renamed${Math.abs(seed)}`;
       const sourceRevision=compiled.spans.sourceMap.sourceRevision;
       const result=planDslRenameEditsResult({source:{normalizedSource:source,sourceRevision},semantic:{compiled,sourceRevision}},source.indexOf("point Target")+"point ".length,newName);

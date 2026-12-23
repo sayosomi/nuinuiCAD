@@ -190,9 +190,9 @@ export type BuildMultiDocumentImportGraphInput<Metadata = unknown> = {
 
 // One public grammar, one cache identity per exact Source.
 const cacheKey = (documentId: DocumentId, fingerprint: SavedSourceFingerprint, _namespaceTransition?: true) =>
-  `${documentId}\u0000${fingerprint}`;
+  (void _namespaceTransition, `${documentId}\u0000${fingerprint}`);
 const authoredIdentityKey = (documentId: DocumentId, normalizedSource: string, _namespaceTransition?: true) =>
-  `${documentId}\u0000${normalizedSource}`;
+  (void _namespaceTransition, `${documentId}\u0000${normalizedSource}`);
 
 type RetainedRootIdentityAuthority = {
   statementIds: ReadonlyMap<number, string>;

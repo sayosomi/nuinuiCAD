@@ -47,7 +47,7 @@ function handPayload(elements: CadElement[], options: EvaluateElementsOptions): 
   const limit = options.evaluationLimitIndex ?? elements.length;
   const geometries: ComputedGeometry[] = [];
   for (const e of elements.slice(0, limit)) {
-    if (e.enabled === false) continue;
+    if (e.enabled === false || e.parentGroupId && elements.find(parent=>parent.id===e.parentGroupId)?.type==="conditionalGroup") continue;
     if (e.name === "A") geometries.push(point("A", elements.length === 1 ? 7 : 0, elements.length === 1 ? 9 : 0));
     if (e.name === "B") geometries.push(point("B", x, y));
     if (e.name === "AB") {
@@ -208,7 +208,8 @@ describe("#1472 frozen real React publication traces",()=>{
         }
         assertState(actual,expected,current.compiledDocumentRevision,ids.get(expected.request)!,mode);
         if(unit.id==="A5" && event.op==="resolve" && event.request===1) {
-          const disabledIds=props!.elements.filter(element=>element.enabled===false).map(element=>element.id);
+          const disabledIds=props!.elements.filter(element=>element.name==="A").map(element=>element.id);
+          expect(disabledIds).toHaveLength(1);
           for(const id of disabledIds) {
             expect(actual.evaluation.evaluatedElementIds).not.toContain(id);
             expect(actual.evaluation.effectiveEnabledElementIds).not.toContain(id);

@@ -6051,7 +6051,6 @@ describe("VSCodeApp Canvas history coordinator", () => {
     });
     const state = useCadDocumentStore.getState();
     const existing = state.elements.find((element) => element.name === "Existing")!;
-    const instance = state.elements.find((element) => element.type === "moduleInstance" && element.name === "A")!;
     useCadUiStore.getState().setCanvasSelectionEligibility(state.elements, new Set([existing.id]));
     selectElement(existing.id, "replace", true);
     useCadUiStore.getState().setCanvasViewport({ panX: 17, panY: -9, zoom: 2 });

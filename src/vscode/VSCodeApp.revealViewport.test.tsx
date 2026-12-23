@@ -185,7 +185,7 @@ describe("VSCodeApp Reveal viewport fitting", () => {
     });
   });
 
-  it("fits and selects a group from aggregate descendant bounds", async () => {
+  it("does not invent selectable geometry or alter the viewport for a pure namespace", async () => {
     const source = [
       "nui 1",
       "namespace G {",
@@ -204,44 +204,16 @@ describe("VSCodeApp Reveal viewport fitting", () => {
       }));
     });
 
-    const state = useCadDocumentStore.getState();
-    const group = state.elements.find((element) => element.type === "group" && element.name === "G")!;
-    const childP = state.elements.find((element) => element.parentGroupId === group.id && element.name === "P")!;
-    const childQ = state.elements.find((element) => element.parentGroupId === group.id && element.name === "Q")!;
-    drawingCanvasProps.evaluation.computedGeometry.set(
-      childP.id,
-      pointGeometry(childP.id, childP.name, 0, 0)
-    );
-    drawingCanvasProps.evaluation.computedGeometry.set(
-      childQ.id,
-      pointGeometry(childQ.id, childQ.name, 100, 50)
-    );
-
+    const state=useCadDocumentStore.getState();
+    expect(state.elements.map(e=>e.name)).toEqual(["P","Q"]);
     await act(async () => {
       window.dispatchEvent(new MessageEvent("message", {
-        data: {
-          type: "canvasNavigationRequest",
-          requestId: 541,
-          documentVersion: 54,
-          normalizedSourceOffset: source.indexOf("G {")
-        }
+        data:{type:"canvasNavigationRequest",requestId:541,documentVersion:54,normalizedSourceOffset:source.indexOf("G {")}
       }));
     });
-
-    expect(useCadUiStore.getState().selectedElementId).toBe(group.id);
-    expect(useCadUiStore.getState().selectedElementIds).toEqual([group.id]);
-    expect(useCadUiStore.getState().selectionAnchorElementId).toBe(group.id);
-    expect(useCadUiStore.getState().canvasViewport).toEqual({
-      zoom: 3.36,
-      panX: -168,
-      panY: 84
-    });
-    expect(api.postMessage).toHaveBeenCalledWith({
-      type: "canvasNavigationResult",
-      requestId: 541,
-      status: "resolved",
-      degradations: []
-    });
+    expect(useCadUiStore.getState().selectedElementIds).toEqual([]);
+    expect(useCadUiStore.getState().canvasViewport).toEqual({panX:30,panY:10,zoom:2});
+    expect(api.postMessage).toHaveBeenCalledWith({type:"canvasNavigationResult",requestId:541,status:"failed",reason:"no-target"});
   });
 
   it("fits and selects a concrete Module instance from its presented descendants", async () => {

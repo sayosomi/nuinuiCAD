@@ -9003,6 +9003,7 @@ it.each([1,5].flatMap(depth => [false,true].map(branch => ({depth,branch}))))("i
     expect(native.localLoopInspectionResult).toEqual(result.localLoopInspectionResult);
     const ordinary=await rust.evaluateInput(buildRustEvaluationInput(fixture.elements,optionsFor(fixture)));
     const {localLoopInspectionResult, ...unchanged}=native;
+    expect(localLoopInspectionResult).toBeDefined();
     expect(unchanged).toEqual(ordinary);
     if(target.selected.kind!=="const-name" || !target.selected.lexical)throw new Error("missing exact lexical owner");
     const selector={...localLoopInspectionSelectorFor(target),selected:{...target.selected,lexical:{...target.selected.lexical,scopeId:"namespace:wrong"}}};

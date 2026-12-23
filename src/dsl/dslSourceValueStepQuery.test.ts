@@ -663,7 +663,6 @@ describe("#2095 retired Instance activity options", () => {
     expect(compiled.document).toBeNull();
     const start = normalizedSource.indexOf(literal, normalizedSource.indexOf(option + ":", normalizedSource.indexOf("instance One")));
     const end = start + literal.length;
-    const replacement = literal === "true" ? "false" : "true";
     const target = mode === "after" ? { start: end, end } : mode === "exact" ? { start, end } : { start: start + 1, end: start + 1 };
     const intent = queryDslSourceValueStepIntent({
       source: { normalizedSource, sourceRevision: 11 },

@@ -609,7 +609,7 @@ it("#2320 preserves a proved indexed collection seed that is not a published bar
 it("#2570 a visible marker without current draft authority cannot be filled", () => {
   const top = "nui 1\npoint A = coordinate(x: 0, y: 0)\n";
   const withAllow = (allow: string) => top + `const Allow: ${allow}\n` +
-    "line Work = polyline(points: [A, (9,9), <?>], enabled: Allow)\n";
+    "line Work = polyline(points: [A, (9,9), <?>], closed: Allow)\n";
   for (const [source, expected] of [
     [withAllow("boolean = true"), true], [withAllow('string = "no"'), false]
   ] as const) {

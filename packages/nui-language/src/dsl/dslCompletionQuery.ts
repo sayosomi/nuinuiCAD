@@ -896,9 +896,9 @@ const authoredStyleCompletionCandidates = (
   if (!identity) {
     const owner = moduleOwnerIndexOf(compiled.statements, statementIndex);
     const direct = resolveAuthoredSourceGeometryDeclaration(namespace, statementIndex, path, context.authoredGeometryMember);
-    const generated = !direct && ordinal !== undefined && !context.authoredGeometryMember && !path.absolute && path.segments.length === 1 &&
+    const generated = !direct && ordinal !== undefined && !context.authoredGeometryMember &&
       resolveSourceLexicalPath(namespace, statementIndex, path, { authoredRolePath: true }).kind === "undefined"
-      ? indexedForGroupTemplateDeclarationsAt(namespace, compiled.statements, statementIndex, path.segments[0]!, owner).declarations
+      ? indexedForGroupTemplateDeclarationsAt(namespace, compiled.statements, statementIndex, context.elementToken, owner).declarations
       : [];
     const declaration = direct ?? (generated.length === 1 ? generated[0] : undefined);
     if (declaration?.kind !== "geometry" || declaration.statement.kind !== "element" ||
@@ -985,8 +985,8 @@ const sourceIndexedGeometryPropertyCandidates = (
       !/^\d+$/.test(ordinal) || !Number.isSafeInteger(Number(ordinal))) return [];
   const path = parseDslReferenceToken(elementToken);
   const lookup = resolveSourceLexicalPath(namespace, statementIndex, path, { authoredRolePath: true });
-  const generated = lookup.kind === "undefined" && !path.absolute && path.segments.length === 1
-    ? indexedForGroupTemplateDeclarationsAt(namespace, compiled.statements, statementIndex, path.segments[0]!, null).declarations
+  const generated = lookup.kind === "undefined"
+    ? indexedForGroupTemplateDeclarationsAt(namespace, compiled.statements, statementIndex, elementToken, null).declarations
     : [];
   const declaration = lookup.kind === "resolved" ? lookup.declaration : generated.length === 1 ? generated[0] : null;
   if (!declaration || declaration.statementIndex >= statementIndex ||

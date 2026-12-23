@@ -657,7 +657,7 @@ point Three = coordinate(x:5,y:6)
     return { projection, elements };
   };
   const initial = project(source);
-  const [base, a, b] = initial.projection.layers;
+  const [base, a] = initial.projection.layers;
   const visibleNames = ({ projection, elements }: ReturnType<typeof project>) =>
     elements.filter(element => !["A", "B"].includes(element.name ?? "") &&
       canvasLayerVisibleElementIds(new Set([element.id]), projection).has(element.id)).map(element => element.name);

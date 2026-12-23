@@ -33,7 +33,7 @@ describe("retired authored activity commands and view-only selection", () => {
     const a=named("A"), b=named("B");
     useCadUiStore.getState().setSelectedElementIds([a.id,b.id],a.id);
     const compiled=before.doc;
-    const evaluation=evaluateElements(before.elements,buildEvaluationOptions({compiledDocument:compiled}));
+    const evaluation=evaluateElements(before.elements,buildEvaluationOptions({compiledDocument:compiled,evaluationLimitIndex:undefined}));
     const projection=projectCanvasLayerPresentation({compiledDocument:compiled,elements:before.elements,evaluation});
     const layer=projection.layers.find(row=>row.name==="Guide")!;
     expect(layer).toBeDefined();

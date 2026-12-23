@@ -575,7 +575,6 @@ describe("textPatch 複数行statement(括弧継続)", () => {
         element.name === "A" ? ({ ...element, y: 8 } as CadElement) : element
       )
     }));
-    const lines = patched.split("\n");
     expect(patched).toContain("// 継続コメント");
     expect(patched).toContain("y: 8");
     expect(patched).toContain("point B = coordinate(x: 1, y: 1)");

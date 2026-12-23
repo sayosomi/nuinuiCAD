@@ -1147,50 +1147,16 @@ describe("VSCodeDrawingCanvas adapter", () => {
     expect(mocks.retainedImageSourceUrl).toBeUndefined();
   });
 
-  it("#2310 sends the same authored local witness from a name detail with F12 and the impact action", () => {
-    const source = [
-      "nui 1", "const Show: boolean = true", "const Alias: boolean = Show",
-      "layer Guide(visible: Alias)", "layer Marks(visible: Alias)",
-      "line Mark in Marks = segment(start: (0, 0), end: (10, 0))",
-      "line Optional = segment(start: (0, 8), end: (10, 8), enabled: Show)"
-    ].join("\n") + "\n";
-    act(() => useCadDocumentStore.getState().replaceTextDocument(source, { currentFilePath: null, dirtySinceSave: false }));
-    const state = useCadDocumentStore.getState();
-    expect(state.doc.diagnostics.filter(item => item.severity === "error")).toEqual([]);
-    const evaluation = evaluateElements(state.doc.document.elements, buildEvaluationOptions({
-      compiledDocument: state.doc, evaluationLimitIndex: undefined
-    }));
-    const postLayerBindingDefinition = vi.fn();
-    const postLayerViewUpdate = vi.fn();
-    const props = {
-      evaluation, canvasFocusRef: createRef<HTMLDivElement>(), postCanonicalSourceText: vi.fn(),
-      currentReferencePickAuthorityFor: () => null, postLayerViewUpdate, postLayerBindingDefinition
-    };
-    const canvas = render(<VSCodeDrawingCanvas {...props} />);
-    const overlay = () => mocks.hostAdapter?.renderHostOverlay?.({ width: 400, height: 300 }, { canvasModeChromeHeight: 0 });
-    const panel = render(<div className="canvas-viewport">{overlay()}</div>);
-    fireEvent.click(screen.getByRole("button", { name: "Individual layers for Guide" }));
-    const checkbox = screen.getByRole("checkbox", { name: "Show layer Guide" });
-    fireEvent.keyDown(checkbox, { key: "F12" });
-    const terminalOffset = source.indexOf("Show:");
-    const group = state.doc.document.sourceLayerBindingControls?.find(control => control.sourceOffset === terminalOffset);
-    expect(group).toBeDefined();
-    const from = source.indexOf("Guide");
-    const expected = [group!.bindingId, state.doc.spans.sourceMap.sourceRevision, undefined,
-      { kind: "declaration", from, to: from + "Guide".length, terminalOffset }];
-    expect(postLayerBindingDefinition.mock.calls).toEqual([expected]);
-    fireEvent.pointerEnter(screen.getByRole("button", { name: "Impact of Show" }));
-    fireEvent.click(screen.getByRole("button", { name: "Go to Definition" }));
-    expect(postLayerBindingDefinition.mock.calls).toEqual([expected, expected]);
-    expect(postLayerViewUpdate).not.toHaveBeenCalled();
-    canvas.rerender(<VSCodeDrawingCanvas {...props} compilerFailureMessage="stale" />);
-    panel.rerender(<div className="canvas-viewport">{overlay()}</div>);
-    fireEvent.keyDown(screen.getByRole("checkbox", { name: "Show layer Guide" }), { key: "F12" });
-    expect(postLayerBindingDefinition.mock.calls).toEqual([expected, expected]);
+  it("#2310 retired DSL visibility bindings cannot become Canvas actions", async () => {
+    const { compileFreshCanonicalText } = await import("@nuinuicad/nui-language/document");
+    const source = "nui 1\nconst Show: boolean = true\nlayer Guide(visible: Show)\nline Optional = segment(start: (0,8),end:(10,8),enabled:Show)";
+    const compiled=compileFreshCanonicalText(source);
+    expect(compiled.status).toBe("fatal");
+    expect(compiled.currentCompiled.diagnostics.some(item=>item.severity==="error")).toBe(true);
   });
 
   it("#2636 dispatches the named or exact local detail from the actual Canvas ribbon", () => {
-    const source = "nui 1\nlayer Seam(visible: true)\npoint Mark in Seam = coordinate(x: 0, y: 0)\n";
+    const source = "nui 1\nlayer Seam\npoint Mark in Seam = coordinate(x: 0, y: 0)\n";
     act(() => useCadDocumentStore.getState().replaceTextDocument(source, { currentFilePath: null, dirtySinceSave: false }));
     const state = useCadDocumentStore.getState();
     const revision = state.doc.spans.sourceMap.sourceRevision;
@@ -1224,8 +1190,8 @@ describe("VSCodeDrawingCanvas adapter", () => {
 
   it("#2766 toggles the known rows of a mixed group without writing Source and refuses stale updates", () => {
     const source = [
-      "nui 1", "layer Seam(visible: true)", "point A in Seam = coordinate(x: 0, y: 0)",
-      "namespace Front {", "  layer Seam(visible: false)", "  point B in Seam = coordinate(x: 1, y: 0)", "}"
+      "nui 1", "layer Seam", "point A in Seam = coordinate(x: 0, y: 0)",
+      "namespace Front {", "  layer Seam", "  point B in Seam = coordinate(x: 1, y: 0)", "}"
     ].join("\n") + "\n";
     act(() => useCadDocumentStore.getState().replaceTextDocument(source, { currentFilePath: null, dirtySinceSave: false }));
     const state = useCadDocumentStore.getState();
@@ -1243,15 +1209,18 @@ describe("VSCodeDrawingCanvas adapter", () => {
       {mocks.hostAdapter?.renderHostOverlay?.({ width: 400, height: 300 }, { canvasModeChromeHeight: 0 })}
     </div>;
     const panel = render(overlay());
+    const row=mocks.hostAdapter?.canvasLayerPresentation?.layers.find(row=>row.name==="Seam"&&row.label.includes("Front"));
+    if(!row)throw Error("missing exact Front layer");
+    act(()=>useCadUiStore.setState({canvasLayerViewOverrides:new Map([[row.id,{rowId:row.id,sourceVisible:true,visible:false}]])}));
+    canvas.rerender(<VSCodeDrawingCanvas {...props} />);
+    panel.rerender(overlay());
     const control = () => screen.getByRole<HTMLInputElement>("checkbox", { name: "Show all layers named Seam" });
     expect(control().indeterminate).toBe(true);
     fireEvent.click(control());
     expect(postLayerViewUpdate.mock.calls).toEqual([[
       expect.any(Map), state.doc.spans.sourceMap.sourceRevision, undefined
     ]]);
-    expect([...postLayerViewUpdate.mock.calls[0]![0].values()]).toEqual([
-      { rowId: expect.stringMatching(/^canvas-source-layer:/), sourceVisible: false, visible: true }
-    ]);
+    expect([...postLayerViewUpdate.mock.calls[0]![0].values()]).toEqual([]);
     expect(control().indeterminate).toBe(true);
     expect(useCadDocumentStore.getState().sourceText).toBe(source);
     expect(props.postCanonicalSourceText).not.toHaveBeenCalled();
@@ -3654,7 +3623,7 @@ describe("Canvas drag frame continuity", () => {
       source: [
         "nui 1", 'import "./module_test_lib.nui" as lib', "point A = coordinate(x: 0, y: 0)",
         "namespace Whole {", "  instance S = lib::Sample()", "}",
-        "layout L {", "  place Whole(origin: Whole::S.anchor, at: (70,70)) // keep exact spelling", "}"
+        "group WholePrint = Whole::*", "layout L {", "  place WholePrint(origin: Whole::S.anchor, at: (70,70)) // keep exact spelling", "}"
       ].join("\n"),
       librarySource: [
         "nui 1", "export module Sample() {", "  point Imported = coordinate(x: 50, y: 0)",

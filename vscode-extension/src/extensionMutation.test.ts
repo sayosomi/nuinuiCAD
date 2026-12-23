@@ -5752,7 +5752,7 @@ it.each(["pick", "cancel", "stale"] as const)("#2682 registered Source reference
     "module Cut(P: point) {", "line Edge = segment(start:(0,0),end:(10,0))", "path Track = from(source:Edge)",
     "namespace One {", "namespace Two {", "namespace Three {",
     "line Edge = segment(start:(0,4),end:(10,4))", "path Track = from(source:Edge)",
-    "path ReadEdge = from(source:::Edge)", "path ReadTrack = from(source:::Track)",
+    "path ReadEdge = from(source: ::Edge)", "path ReadTrack = from(source: ::Track)",
     "point Anchor = coordinate(x:3,y:4)", "point Use = offset(from: Anchor,dx:2,dy:0)",
     "point Parameter = offset(from: P,dx:2,dy:0)", "}", "}", "}", "}",
     "example {", "point First = coordinate(x:1,y:2)", "point Second = coordinate(x:8,y:7)",
@@ -5802,7 +5802,7 @@ it.each(["pick", "cancel", "stale"] as const)("#2682 registered Source reference
       }
       for (const target of ["Edge", "Track"]) {
         const text = `::${target}`;
-        for (const needle of [`source:${text}`, text]) {
+        for (const needle of [`source: ${text}`, text]) {
           select(needle);
           mocks.showQuickPick.mockImplementation(async (items: readonly { text?: string }[]) => {
             expect(items.flatMap(item => item.text === undefined ? [] : [item.text])).toEqual([text]);

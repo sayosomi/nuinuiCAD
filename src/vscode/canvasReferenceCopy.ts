@@ -238,7 +238,9 @@ export const canvasExampleCopyOccurrenceFor = (
       };
     }
   }
-  if (!compiled.namespaceTransition && instanceScope.kind !== "example") return null;
+  // An instance in a named Example scope must prove a unique public export;
+  // the direct-Example fallback is not authority for a private nested member.
+  if (compiled.namespaceTransition ? namespaceSite?.groupIndex !== null : instanceScope.kind !== "example") return null;
   if (declaration?.kind !== "element" ||
       !moduleGeometryInterfaceTypeOfElement(declaration)) return null;
   if (declaration.extractPart) return canvasModuleDefinitionReferenceCopyLeaf(compiled, runtimeElementId, expectedGraphRoot)

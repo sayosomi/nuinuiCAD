@@ -572,7 +572,7 @@ describe("#2776 retired root Layer visibility Step refuses Source writes", () =>
     const source = normalizedSource.replaceAll("\n", "\r\n");
     const token = source.indexOf(old, source.indexOf("visible:"));
     const offset = token + (scenario === "start" ? 0 : scenario === "end" ? old.length : 1);
-    const { editor, document, source: current } = createEditor(source, offset);
+    const { editor, source: current } = createEditor(source, offset);
     if (scenario === "whole") {
       const selection = fullSelection(token, token + old.length);
       editor.selection = selection;

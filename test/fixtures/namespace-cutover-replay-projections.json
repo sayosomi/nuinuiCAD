@@ -5551,22 +5551,12 @@
   },
   "787b6d51d3ed58421b7d3fcea508e4a6b8dbb628f733a07f57834c1173e2c888": {
     "beforeSha256": "787b6d51d3ed58421b7d3fcea508e4a6b8dbb628f733a07f57834c1173e2c888",
-    "activeSha256": "536dd9a4cf9924e825811c6b9cbf680d49fd8760a36c2e6b4ae2ac536856e4b5",
+    "activeSha256": "4074a0436b79a5643d99b82976317137867940e17b8ec67a24678f53f1774fe0",
     "edits": [
       {
-        "from": 84,
-        "before": "group",
-        "after": "namespace"
-      },
-      {
-        "from": 377,
-        "before": "",
-        "after": "\ngroup G_geometry = G::*"
-      },
-      {
-        "from": 396,
-        "before": "G",
-        "after": "G_geometry"
+        "from": 0,
+        "before": "nui 1\nstyle Ink {\n width: 2px,\n color: #123456,\n}\nstyle Hidden {\n visible: false,\n}\ngroup G {\n point Origin = coordinate(x: 0, y: 0)\n line A [Hidden] = segment(start: (5, 2), end: (245, 2))\n line B [Hidden] = segment(start: (245, 2), end: (245, 42))\n line Joined [Ink] = join(paths: [A, B], closed: false)\n text Caption = label(text: \"Alpha\\nBeta\", anchor: (12, 18), size: 5)\n}\nlayout L {\n place G(at: (31, -23))\n}\nprint P(layout: L, layers: [default], paper: a4, orientation: portrait, overlap: 10)\n",
+        "after": "nui 1\nstyle Ink {\n width: 2px,\n color: #123456,\n}\nlayer Hidden\nnamespace G {\n point Origin = coordinate(x: 0, y: 0)\n line A in Hidden = segment(start: (5, 2), end: (245, 2))\n line B in Hidden = segment(start: (245, 2), end: (245, 42))\n line Joined [Ink] = join(paths: [A, B], closed: false)\n text Caption = label(text: \"Alpha\\nBeta\", anchor: (12, 18), size: 5)\n}\ngroup G_geometry = G::*\nlayout L {\n place G_geometry(at: (31, -23))\n}\nprint P(layout: L, layers: [default], paper: a4, orientation: portrait, overlap: 10)\n"
       }
     ]
   },
@@ -14833,6 +14823,49 @@
         "from": 146,
         "before": ", enabled: false",
         "after": ""
+      }
+    ]
+  },
+  "1b58eece085c46df3428f6acf42b01377fde47f884ed065efa4328ba33fc0f56": {
+    "beforeSha256": "1b58eece085c46df3428f6acf42b01377fde47f884ed065efa4328ba33fc0f56",
+    "activeSha256": "e57a83a8f7f40d2f648aaab599e7781d545e4e3a2ab433ee4165a2bf6bd91ee0",
+    "edits": [
+      {
+        "from": 6,
+        "before": "",
+        "after": "if (false) {\n  "
+      },
+      {
+        "from": 37,
+        "before": ", enabled: false",
+        "after": ""
+      },
+      {
+        "from": 55,
+        "before": "",
+        "after": "}\n"
+      }
+    ]
+  },
+  "82892a878eb1b5472a74ec18afe6e389f348cbb8f6ea73e932fbc4c4284e48c3": {
+    "beforeSha256": "82892a878eb1b5472a74ec18afe6e389f348cbb8f6ea73e932fbc4c4284e48c3",
+    "activeSha256": "16d5d3e3b5ba01999a661718b3c1b16daf46c7a476dca3c164299b60a7566892",
+    "edits": [
+      {
+        "from": 39,
+        "before": "group",
+        "after": "namespace"
+      }
+    ]
+  },
+  "9c8e7bdc01db5299e8d2cf95b1890b4490fab4f8bf1d1c3cf67ecdd573835235": {
+    "beforeSha256": "9c8e7bdc01db5299e8d2cf95b1890b4490fab4f8bf1d1c3cf67ecdd573835235",
+    "activeSha256": "48494c810f205a176ce36a4773cbbacda97763f21ad3a5f010e34dc9a39654ee",
+    "edits": [
+      {
+        "from": 39,
+        "before": "group",
+        "after": "namespace"
       }
     ]
   }

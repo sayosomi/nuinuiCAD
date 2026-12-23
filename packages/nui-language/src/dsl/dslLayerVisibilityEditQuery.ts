@@ -19,8 +19,8 @@ export type DslLayerVisibilityOperation={targets:readonly DslLayerVisibilityEdit
 type Snapshot={sourceText:string;sourceRevision:number;compiled:CompiledDslDocument};
 type PublicTarget=Extract<DslLayerVisibilityEditTarget,{kind:"public"}>;
 
-export const planDslLayerVisibilityEdit=(_input:Snapshot&{target:DslLayerVisibilityEditTarget;visible:boolean;resetToDefault?:boolean}):DslLayerVisibilitySourceEdit|null=>null;
-export const planDslLayerVisibilityOperation=(_input:Snapshot&{operation:DslLayerVisibilityOperation}):{edits:readonly DslLayerVisibilitySourceEdit[];sourceText:string}|null=>null;
-export const compileDslLayerVisibilityCandidate=async(_sourceText:string,_before:CompiledDslDocument,_expected:{priorSourceText:string;operation:DslLayerVisibilityOperation}):Promise<CompiledDslDocument|null>=>null;
-export const readDslLocalPublicLayerResetWitness=(_compiled:CompiledDslDocument,_target:PublicTarget):DslLocalPublicLayerResetWitness|null=>null;
-export const resolveDslLocalPublicLayerResetTarget=(_compiled:CompiledDslDocument,_target:PublicTarget,_witness:unknown):PublicTarget|null=>null;
+export const planDslLayerVisibilityEdit=(_input:Snapshot&{target:DslLayerVisibilityEditTarget;visible:boolean;resetToDefault?:boolean}):DslLayerVisibilitySourceEdit|null=>(void _input,null);
+export const planDslLayerVisibilityOperation=(_input:Snapshot&{operation:DslLayerVisibilityOperation}):{edits:readonly DslLayerVisibilitySourceEdit[];sourceText:string}|null=>(void _input,null);
+export const compileDslLayerVisibilityCandidate=async(_sourceText:string,_before:CompiledDslDocument,_expected:{priorSourceText:string;operation:DslLayerVisibilityOperation}):Promise<CompiledDslDocument|null>=>(void _sourceText,void _before,void _expected,null);
+export const readDslLocalPublicLayerResetWitness=(_compiled:CompiledDslDocument,_target:PublicTarget):DslLocalPublicLayerResetWitness|null=>(void _compiled,void _target,null);
+export const resolveDslLocalPublicLayerResetTarget=(_compiled:CompiledDslDocument,_target:PublicTarget,_witness:unknown):PublicTarget|null=>(void _compiled,void _target,void _witness,null);

@@ -1,3 +1,4 @@
+import { projectCanvasLayerPresentation, canvasLayerVisibleElementIds } from "../model/canvasLayerPresentation";
 import { indexLocalPickIdentities } from "./referencePickLocalIdentity";
 import pickExample from "../../test/fixtures/issue-1760/pick.nui?raw";
 import { describe, expect, it } from "vitest";
@@ -812,8 +813,9 @@ line H = segment(start: ${reference}, end: (10, 20))
   it("does not offer a generated endpoint when its authored drawable is hidden", () => {
     const reference = "G[1].end";
     const source = `nui 1
+layer HiddenLayer
 for j in range(min: 0, max: 1, step: 1) {
-  line G = segment(start: (j * 20, 0), end: (j * 20 + 10, 0), visible: false)
+  line G in HiddenLayer = segment(start: (j * 20, 0), end: (j * 20 + 10, 0))
 }
 line H = segment(start: ${reference}, end: (10, 20))
 `;
@@ -826,14 +828,17 @@ line H = segment(start: ${reference}, end: (10, 20))
     ) ?? [];
     expect(generatedRows.map((row) => row.iterationIndex)).toEqual([0, 1]);
     for (const row of generatedRows) {
-      expect(fixture.evaluation.effectiveVisibleElementIds?.has(row.generatedElementId)).toBe(false);
+      expect(fixture.evaluation.effectiveVisibleElementIds?.has(row.generatedElementId)).toBe(true);
     }
     const candidates = referencePickCandidates({
       compiled: fixture.compiled,
       evaluation: fixture.evaluation,
       target: fixture.target
     });
-    const references = candidates.flatMap((candidate) => candidate.options.map((option) => option.reference));
+    const layers=projectCanvasLayerPresentation({compiledDocument:fixture.compiled,elements:fixture.compiled.document!.elements,evaluation:fixture.evaluation});
+    const hidden=layers.layers.find(row=>row.name==="HiddenLayer")!;
+    const visible=canvasLayerVisibleElementIds(new Set(candidates.map(c=>c.elementId)),{...layers,hiddenLayerIds:new Set([hidden.id])});
+    const references = candidates.filter(candidate=>visible.has(candidate.elementId)).flatMap((candidate) => candidate.options.map((option) => option.reference));
     expect(references).not.toContainEqual({ base: "G", occurrenceIndex: 1, pointKey: "end" });
     const seeds = referencePickSeedReferences(fixture.request.targetProof);
     const started = startSession({
@@ -842,8 +847,8 @@ line H = segment(start: ${reference}, end: (10, 20))
       request: { ...fixture.request, initialDraftReferences: seeds ?? [] }
     });
 
-    expect(started.result.status).toBe("rejected");
-    expect(started.session).toBeNull();
+    expect(started.result.status).toBe("started");
+    expect(started.session).not.toBeNull();
   });
 
   it("rejects a future generated endpoint seed instead of selecting occurrence zero", () => {
@@ -1119,7 +1124,7 @@ reverse L()`;
     if (started.result.status !== "started") return;
     expect(started.result.candidateReferences).toContainEqual({ base: "A" });
     expect(started.result.candidateReferences.some((reference) => reference.base === "B")).toBe(false);
-    expect(started.session?.target!.sourceAnchor.scopeId).toMatch(/^group:/);
+    expect(started.session?.target!.sourceAnchor.scopeId).toMatch(/^namespace:/);
 
     const namespace = fixture.canvasSnapshot.compiled.sourceLexicalNamespace!;
     const scopeOfStatement = new Map(namespace.scopeIndex.scopeOfStatement);
@@ -1861,7 +1866,7 @@ it.each(['no target', 'incomplete offset', 'extract source', 'extract left', 'mu
 it.each([['x', false], ['y', false], ['y', true]] as const)("picks actual point#%s and preserves one operand (nested=%s)", (property, nested) => {
   const points = 'point tip = coordinate(x: 10, y: 20)\npoint other = coordinate(x: 40, y: 50)';
   const source = nested
-    ? `nui 1\nrecord seamSize(box: number)\nconst S: seamSize = seamSize(box: 6.3)\ngroup ear {\n${points}\ngroup box {\nconst bottom_y: number = tip#${property} - S.box\n}\n}`
+    ? `nui 1\nrecord seamSize(box: number)\nconst S: seamSize = seamSize(box: 6.3)\nnamespace ear {\n${points}\nnamespace box {\nconst bottom_y: number = tip#${property} - S.box\n}\n}`
     : `nui 1\n${points}\nconst bottom_y: number = tip#${property} - 6.3`;
   const input = setup(source, `tip#${property}`, compileStaged(source));
   expect(input.compiled.diagnostics.filter(d => d.severity === 'error')).toEqual([]);

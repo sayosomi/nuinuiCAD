@@ -1,14 +1,11 @@
 import { describe, expect, it } from "vitest";
-import type { CadElement } from "../types/geometry";
-import { compileDslToElements } from "@nuinuicad/nui-language";
 import {
   compileDslDocument,
   layoutElementTree,
   parseDslDocument,
   queryDslFormatting,
   serializeDocumentToDsl,
-  type ImmutableGeometryCarryTargetPlan,
-  type DslDocumentData
+  type ImmutableGeometryCarryTargetPlan
 } from "@nuinuicad/nui-language";
 import {
   propertyBindingOccurrenceKey

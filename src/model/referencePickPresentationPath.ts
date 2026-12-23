@@ -73,8 +73,8 @@ export const referencePickPresentationPathFor = (compiled:CompiledDslDocument) =
     // Re-use the compiler's indexed-template lookup and the exact evaluator
     // template declaration, not the ordinal or an encoded runtime ID.
     const indexed=lookup.kind==="undefined"&&!member&&reference.occurrenceIndex!==undefined&&
-      !path.absolute&&path.segments.length===1&&sourceStatementId
-      ? indexedForGroupTemplateDeclarationsAt(namespace,compiled.statements,useIndex,path.segments[0]!).declarations
+      sourceStatementId
+      ? indexedForGroupTemplateDeclarationsAt(namespace,compiled.statements,useIndex,reference.base).declarations
       : [];
     const declaration=lookup.kind==="resolved"?lookup.declaration
       : indexed.length===1&&indexed[0]?.statementId===sourceStatementId?indexed[0]:undefined;

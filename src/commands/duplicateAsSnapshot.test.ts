@@ -17,8 +17,7 @@ import { createNuiLanguageSession } from "@nuinuicad/nui-language";
 import { projectCanvasLayerPresentation, canvasLayerVisibleElementIds } from "../model/canvasLayerPresentation";
 import { referencePickCandidates } from "../model/referencePickCandidates";
 import {
-  planDuplicateAsSnapshot,
-  type DuplicateAsSnapshotPlan
+  planDuplicateAsSnapshot
 } from "./duplicateAsSnapshot";
 
 const sourceFixture = [
@@ -546,8 +545,8 @@ describe("Duplicate as Snapshot planner and command", () => {
     const pointId = elementAtSourceLine(state, "point P");
     const hiddenId = elementAtSourceLine(state, "point Hidden");
     const disabledId = elementAtSourceLine(state, "point Disabled");
-    const containerId = state.doc.sourceLexicalNamespace?.allDeclarations.find(d=>d.kind==="namespace"&&d.name==="Container")?.statementId!;
-    expect(containerId).toBeTruthy();
+    const containerId = state.doc.sourceLexicalNamespace?.allDeclarations.find(d=>d.kind==="namespace"&&d.name==="Container")?.statementId;
+    if(!containerId)throw Error("missing namespace declaration");
     expect(state.elements.some(e=>e.id===containerId)).toBe(false);
     const evaluation = evaluateElements(state.elements, buildEvaluationOptions({
       compiledDocument: state.doc,

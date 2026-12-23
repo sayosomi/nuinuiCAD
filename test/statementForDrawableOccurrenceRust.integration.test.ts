@@ -1481,6 +1481,25 @@ describe("statement-for drawable occurrence targets through persistent Rust stdi
   const nested = (instance: string | null, template: string, points: number[][]): ExpectedOccurrenceGroup =>
     [instance, template, points.map((xy, index) => [[0, index], xy])];
 
+  it("resolves distinct generated templates through arbitrary-depth namespace paths and absolute root",async()=>{
+    const source=["nui 1",
+      "namespace Front {","namespace Deep {","for i in range(min:0,max:1,step:1) {","line Seam=segment(start:(0,i),end:(10,i))","}","}","}",
+      "namespace Back {","namespace Deep {","for i in range(min:0,max:1,step:1) {","line Seam=segment(start:(50,i),end:(70,i))","}","}","}",
+      "point A=from(source: Front::Deep::Seam[1]#end)",
+      "point B=from(source: ::Back::Deep::Seam[0]#end)"
+    ].join("\n");
+    const fixture=fixtureFromSource(source,true);
+    const evaluated=await evaluateBoth(fixture);
+    for(const result of [evaluated.reference,evaluated.rust]){
+      expect(result.errors).toEqual([]);
+      expect(result.computedGeometry.get(elementNamed(fixture,"A").id)).toMatchObject({x:10,y:1});
+      expect(result.computedGeometry.get(elementNamed(fixture,"B").id)).toMatchObject({x:70,y:0});
+    }
+    for(const wrong of ["Front::Wrong::Seam[1]#end","Seam[1]#end","::Seam[1]#end"]){
+      expect(compileFreshCanonicalText(source.replace("Front::Deep::Seam[1]#end",wrong),true).status).toBe("fatal");
+    }
+  });
+
   it.each(["range", "collection"] as const)(
     "admits %s statement-for drawables without changing occurrence identity when normally hidden",
     async (kind) => {

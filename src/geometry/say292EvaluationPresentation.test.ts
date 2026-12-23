@@ -1,7 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { compileDslDocument } from "@nuinuicad/nui-language";
 import { parseDsl } from "@nuinuicad/nui-language";
-import { buildPropertyBindingRuntimeEntries } from "./propertyBindingRuntime";
 import { evaluateElements } from "./evaluate";
 
 const compileWithIds = (source: string) => {

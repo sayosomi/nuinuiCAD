@@ -301,6 +301,7 @@ export const directModuleExportConstAuthoringSpanAt = (logicalText: string, curs
 /** Parse the closed slot mapping. The caller retains ordinary declaration
  * identity and Module scope authority; an entry itself is never executable. */
 export const parseDslModuleExportBlock = (logicalText: string, _namespaceTransition?: true): DslModuleExportBlockParseResult | null => {
+  void _namespaceTransition;
   const header = /^export\s*\{/.exec(logicalText);
   if (!header) return null;
   const open = header[0].length - 1;

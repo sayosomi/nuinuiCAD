@@ -67,7 +67,6 @@ it.each([["#2310", false], ["#2403", true]] as const)(
         const hidden=(visible:boolean)=>new Map([excludedId,...(!visible?[guideId]:[])].map(rowId=>[rowId,{rowId,sourceVisible:true,visible:false}]));
         const presentation=projectCanvasLayerPresentation({compiledDocument:doc,elements,evaluation:evaluated,sourceVisibility:true,viewOverrides:hidden(show)});
         expect([...canvasLayerVisibleElementIds(new Set(ids), presentation)]).toEqual(show ? ids : ids.slice(0, 1));
-        const guide = presentation.layers.find(row => row.name === "Guide")!;
         const flipped = projectCanvasLayerPresentation({
           compiledDocument: doc, elements, evaluation: evaluated, sourceVisibility: true,
           viewOverrides:hidden(!show)

@@ -30,6 +30,7 @@ import {
   resolveAuthoredSourceGeometryDeclaration,
   sourceDeclarationsInNamespace,
   staticSourceOwnerForStatement,
+  sourceNamespaceScopeIdForDeclaration,
 } from "./sourceLexicalNamespaceIndex";
 import type { DslDiagnostic, DslDiagnosticRelatedInformation, DslDiagnosticPresentation, DslModuleParameterType, DslSpan, DslStatement } from "./dslTypes";
 import {
@@ -299,11 +300,31 @@ export const indexedForGroupTemplateDeclarationsAt = (
   moduleOwner = moduleOwnerIndexOf(statements, useIndex)
 ) => {
   const exampleOwner = enclosingExampleIndex(statements, useIndex);
+  const path=parseDslReferenceToken(name);
+  const leaf=path.segments.at(-1);
+  const qualified=path.absolute||path.segments.length>1;
+  const namedScope=(candidate:SourceLexicalDeclaration) => scopeChain(sourceNamespace.scopeIndex,candidate.scopeId)
+    .map(id=>sourceNamespace.scopeIndex.scopes.get(id))
+    .find(scope=>scope?.kind==="namespace"||scope?.kind==="group"||scope?.kind==="module"||scope?.kind==="example"||scope?.kind==="root")?.id;
+  let expectedScope:string|undefined;
+  if(qualified){
+    const segments=path.segments.slice(0,-1);
+    if(segments.length){
+      const prefix=resolveSourceLexicalPath(sourceNamespace,useIndex,{absolute:path.absolute,segments});
+      if(prefix.kind!=="resolved"||!(prefix.declaration.kind==="namespace"||prefix.declaration.kind==="group"))return {declarations:[],hiddenExample:false};
+      expectedScope=sourceNamespaceScopeIdForDeclaration(prefix.declaration)??undefined;
+    } else {
+      expectedScope=scopeChain(sourceNamespace.scopeIndex,sourceNamespace.scopeIndex.scopeOfStatement.get(useIndex)??sourceNamespace.scopeIndex.rootScopeId)
+        .find(id=>["root","module","example"].includes(sourceNamespace.scopeIndex.scopes.get(id)?.kind??""));
+    }
+    if(!expectedScope)return {declarations:[],hiddenExample:false};
+  }
   const local = [];
   const outer = [];
   let hiddenExample = false;
   for (const candidate of sourceNamespace.allDeclarations) {
-    if (candidate.kind !== "geometry" || candidate.name !== name ||
+    if (candidate.kind !== "geometry" || candidate.name !== leaf ||
+        (qualified && namedScope(candidate)!==expectedScope) ||
         !isMaterializedForGroupTemplate(statements, candidate.statementIndex) ||
         moduleOwnerIndexOf(statements, candidate.statementIndex) !== moduleOwner) continue;
     const candidateExample = enclosingExampleIndex(statements, candidate.statementIndex);
@@ -3303,7 +3324,7 @@ export const analyzeModuleSemantics = (input: ModuleSemanticAnalysisInput): Modu
         ));
         return semantic(null, "invalid");
       }
-      const occurrenceCandidates = !path.absolute && path.segments.length === 1 && generatedLookup.kind !== "resolved"
+      const occurrenceCandidates = generatedLookup.kind !== "resolved"
         ? indexedForGroupCandidates(statementIndex, lookupIndex, ownerIndex, base, baseSpan)
         : [];
       if (occurrenceCandidates.length > 1) {
@@ -3863,7 +3884,7 @@ export const analyzeModuleSemantics = (input: ModuleSemanticAnalysisInput): Modu
       }
     }
     const occurrenceCandidates = reference.occurrenceIndex !== null && inputMembers[0] !== "input" &&
-      !path.absolute && path.segments.length === 1 && lexicalLookup.kind === "undefined"
+      lexicalLookup.kind === "undefined"
       ? indexedForGroupCandidates(statementIndex, lookupIndex, ownerIndex, base, baseSpan)
       : [];
     if (occurrenceCandidates.length > 1) {
@@ -6252,8 +6273,7 @@ export const analyzeModuleSemantics = (input: ModuleSemanticAnalysisInput): Modu
       : ownerIndex === null
         ? qualifiedSourceDeclarationResolution(sourceNamespace, lookupIndex, path) ?? sourceDeclarationResolution(sourceNamespace, lookupIndex, reference.elementName)
         : overlayLookup;
-    const occurrenceCandidates = reference.occurrenceIndex !== null && !path.absolute &&
-      path.segments.length === 1 && lexicalLookup.kind === "undefined"
+    const occurrenceCandidates = reference.occurrenceIndex !== null && lexicalLookup.kind === "undefined"
       ? indexedForGroupCandidates(statementIndex, lookupIndex, ownerIndex, reference.elementName, reference.span)
       : [];
     if (occurrenceCandidates.length > 1) {

@@ -1,3 +1,4 @@
+import { projectCanvasLayerPresentation } from "../model/canvasLayerPresentation";
 import { canvasExampleCopyOccurrenceFor } from "./canvasReferenceCopy";
 /// <reference types="node" />
 
@@ -467,7 +468,9 @@ describe("VSCodeDrawingCanvas transient invalid-source selection presentation", 
       expect([...presentation.generatedReferenceRoots?.keys() ?? []]).toEqual([template.id]);
       const rootProof = presentation.generatedReferenceRoots!.get(template.id)!;
       expect(rootProof.reference.base).toBe("Mark");
-      expect(presentation.sourceEditing?.compiled).not.toHaveProperty("sourceLexicalNamespace");
+      expect(presentation.sourceEditing?.compiled.sourceLexicalNamespace?.namespaceTransition).toBe(true);
+      expect(presentation.sourceEditing?.compiled.sourceLexicalNamespace?.allDeclarations.map(d=>[d.kind,d.name,d.statementId]))
+        .toEqual(root.artifact.sourceLexicalNamespace.allDeclarations.map(d=>[d.kind,d.name,d.statementId]));
       const evaluation = evaluateElementsReference(compiled.document.elements, buildEvaluationOptions({
         compiledDocument: compiled, evaluationLimitIndex: undefined
       }));
@@ -816,9 +819,16 @@ describe("VSCodeDrawingCanvas transient invalid-source selection presentation", 
     };
     const layerSource = source.replace("nui 1", "nui 1\nlayer marks")
       .replace("point P = ", "point P in marks = ").replace("i * 10", "i * 12");
-    presentSource(layerSource.replace(/(point P in marks = coordinate\([^\n]+)(\))/u, "$1, visible: false$2"));
+    const hiddenEvaluation=presentSource(layerSource);
+    const hiddenCompiled=useCadDocumentStore.getState().doc;
+    const hiddenLayer=projectCanvasLayerPresentation({compiledDocument:hiddenCompiled,elements:hiddenCompiled.document.elements,evaluation:hiddenEvaluation}).layers.find(row=>row.name==="marks");
+    if(!hiddenLayer)throw Error("missing generated point layer");
+    act(()=>useCadUiStore.getState().toggleCanvasLayerVisibility(hiddenLayer.id));
+    const hiddenState=useCadDocumentStore.getState();
+    view.rerender(renderNested(hiddenEvaluation,evaluationState(hiddenEvaluation,hiddenState.compiledDocumentRevision,hiddenState.compiledDocumentRevision)));
     expect(generatedProof()?.size ?? 0).toBe(0);
     expect(labels().map(label => label.textContent).sort()).toEqual(["First", "Guide", "Last"]);
+    act(()=>useCadUiStore.getState().resetCanvasLayerVisibility());
     const recovered = presentSource(layerSource);
     const recoveredRows = recovered.forGroupGeneratedRows!;
     expect(recoveredRows).toHaveLength(4);

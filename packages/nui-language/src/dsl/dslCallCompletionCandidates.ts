@@ -39,13 +39,13 @@ export const pureGeometryValueConstructionCandidates = (
 };
 
 export const userFacingTransformCopyArguments = (_namespaceTransition?: true) =>
-  transformCopyDeclarationArguments.filter(arg => !isActivityGateKey(arg.name));
+  (void _namespaceTransition, transformCopyDeclarationArguments.filter(arg => !isActivityGateKey(arg.name)));
 
 /** The public construction argument projection is shared by Completion,
  * Signature Help and the generated reference. Runtime-owned model fields
  * and retired activity controls do not become Source arguments. */
 export const userFacingConstructionArgumentSpecs = (spec:DslConstructionSpec,_namespaceTransition?:true):readonly DslConstructionSpec["args"][number][] =>
-  spec.args.filter(arg=>!isActivityGateKey(arg.arg));
+  (void _namespaceTransition, spec.args.filter(arg=>!isActivityGateKey(arg.arg)));
 
 /**
  * The construction spec is the sole argument-key authority. Completion

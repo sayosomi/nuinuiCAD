@@ -4325,7 +4325,7 @@ export const VSCodeApp = ({ api }: { api: VscodeWebviewApi }) => {
   const postLayerBindingDefinition = useCallback((
     _bindingId: string, _sourceRevision: number, _graphRevision?: number,
     _localWitness?: VscodeCanvasLocalLayerBindingWitness
-  ) => { /* Source Layer visibility bindings are retired. */ }, []);
+  ) => { void _bindingId; void _sourceRevision; void _graphRevision; void _localWitness; /* Source Layer visibility bindings are retired. */ }, []);
 
   const currentImmutableLineReveal = immutableLineReveal &&
     immutableLineReveal.documentVersion === latestHostDocumentVersion &&

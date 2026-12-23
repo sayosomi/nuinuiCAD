@@ -74,7 +74,7 @@ const unknownRecordTypeDiagnostics = (
 };
 
 export const parseDslSnapshot = (snapshot: SourceSnapshot, _stagedAuthoredEndpoint?: true, _namespaceTransition?: true): ParseDslResult => {
-  void _stagedAuthoredEndpoint;
+  void _stagedAuthoredEndpoint; void _namespaceTransition;
   const base = core.parseDslSnapshot(snapshot, true);
   annotateGeometryArraySourceTypes(base);
   return { ...base, diagnostics: [...base.diagnostics, ...unknownRecordTypeDiagnostics(base)] };

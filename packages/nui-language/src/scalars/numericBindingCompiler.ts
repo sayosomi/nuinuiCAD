@@ -862,8 +862,8 @@ export const compileNumericBindings = ({
               // without inferring a template from its display name or id.
               const path = parseDslReferenceToken(node.elementName);
               const lookup = resolveSourceLexicalPath(sourceNamespace, candidate.statementIndex, path, { authoredRolePath: true });
-              const bare = lookup.kind === "undefined" && !path.absolute && path.segments.length === 1
-                ? indexedForGroupTemplateDeclarationsAt(sourceNamespace, statements, candidate.statementIndex, path.segments[0]!, null).declarations
+              const bare = lookup.kind === "undefined"
+                ? indexedForGroupTemplateDeclarationsAt(sourceNamespace, statements, candidate.statementIndex, node.elementName, null).declarations
                 : [];
               const declaration = lookup.kind === "resolved" ? lookup.declaration : bare.length === 1 ? bare[0] : undefined;
               if (!declaration || declaration.kind !== "geometry" || declaration.statementIndex >= candidate.statementIndex ||
