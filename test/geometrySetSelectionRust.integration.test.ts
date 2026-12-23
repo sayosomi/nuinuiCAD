@@ -219,3 +219,53 @@ it("selects the exact repeated descendants of nested Module instances, not their
     }
   }finally{await rust.dispose();}
 });
+
+it("interleaves repeated siblings in wildcard and Module aggregate order, without reordering separate selectors",async()=>{
+  const source=[
+    "nui 1","module Pair(base:number) {","namespace Shape {",
+    "point Before=coordinate(x:base,y:0)",
+    "for i in range(min:1,max:2,step:1) {",
+    "point A=coordinate(x:base+i*10,y:0)",
+    "for j in range(min:1,max:2,step:1) {",
+    "point X=coordinate(x:base+i*10+j,y:1)",
+    "point Y=coordinate(x:base+i*10+j,y:2)","}",
+    "point B=coordinate(x:base+i*10,y:3)","}",
+    "point After=coordinate(x:base+30,y:0)","}",
+    "group Local=Shape::*","}",
+    "namespace N {","point Start=coordinate(x:0,y:0)",
+    "for i in range(min:1,max:2,step:1) {","point A=coordinate(x:i,y:0)","point B=coordinate(x:i,y:1)",
+    "transformCopy Copy(startPoint:(0,0),endPoint:(0,5),parts:[Part:A])",
+    "instance Repeat=Pair(base:200+i*100)","}",
+    "instance One=Pair(base:100)","point End=coordinate(x:999,y:0)","}",
+    "group Wild=N::*","group Aggregate=[N::One]","group Explicit=[N::End,N::One,N::Start]"
+  ].join("\n");
+  const compiled=compileDslDocument(source,{namespaceTransition:true});
+  expect(compiled.diagnostics).toEqual([]);
+  const {elements,evaluationLimitIndex}=compiled.document!;
+  const group=(name:string)=>compiled.sourceLexicalNamespace!.allDeclarations.find(d=>d.kind==="geometrySet"&&d.name===name)!;
+  const instanceId=elements.find(element=>element.name==="One")!.id;
+  const instance=compiled.moduleMaterialization!.originByRuntimeElementId.get(instanceId)!;
+  const path=instance.runtimeInstancePath??instance.instancePath;
+  const options=buildEvaluationOptions({compiledDocument:compiled,evaluationLimitIndex});
+  const prepared=prepareRustEvaluation(elements,options);
+  expect(prepared.rustEligible).toBe(true);
+  const binary=inject("rustStdioParityBinaryPath");
+  if(typeof binary!=="string")throw Error("Missing native evaluator");
+  const rust=createRustStdioParityClient(process.cwd(),{prebuiltBinaryPath:binary});
+  const expectedModule=[[100,0],[110,0],[111,1],[111,2],[112,1],[112,2],[110,3],[120,0],[121,1],[121,2],[122,1],[122,2],[120,3],[130,0]];
+  try{
+    for(const result of [evaluateElements(elements,options),await evaluatePreparedRust(prepared,rust.evaluateInput)]){
+      expect(result.errors).toEqual([]);
+      const positions=(name:string,instancePath:readonly string[]=[])=>{
+        const selected=selectGeometrySetOccurrences(selectGeometrySetTemplates(compiled,{groupStatementId:group(name).statementId,instancePath}),result);
+        if(selected.status!=="ready")throw Error(JSON.stringify(selected));
+        return selected.members.map(m=>result.computedGeometry.get(m.elementId)).map(g=>g?.kind==="point"?[g.x,g.y]:null);
+      };
+      expect(positions("Aggregate")).toEqual(expectedModule);
+      expect(positions("Local",path)).toEqual(expectedModule);
+      const shifted=(dx:number)=>expectedModule.map(([x,y])=>[x!+dx,y]);
+      expect(positions("Wild")).toEqual([[0,0],[1,0],[1,1],[1,5],...shifted(200),[2,0],[2,1],[2,5],...shifted(300),...expectedModule,[999,0]]);
+      expect(positions("Explicit")).toEqual([[999,0],...expectedModule,[0,0]]);
+    }
+  }finally{await rust.dispose();}
+});

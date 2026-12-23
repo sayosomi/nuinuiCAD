@@ -67,8 +67,8 @@ export type GeometrySetTemplateMember = {
   owner: SourceOwner;
 };
 export type GeometrySetTemplateSelection =
-  | { status:"ready"; members:readonly GeometrySetTemplateMember[] }
-  | { status:"invalid"; reason:"unavailable"|"wrongContext"|"unresolvedPublicMember"|"missingTemplate" };
+  | { status:"ready"; members:readonly GeometrySetTemplateMember[]; templateRanks:ReadonlyMap<ElementId,number> }
+  | { status:"invalid"; reason:"unavailable"|"wrongContext"|"unresolvedPublicMember"|"missingTemplate"|"missingOccurrenceOrder" };
 
 const samePath = (left:readonly string[],right:readonly string[]) =>
   left.length===right.length&&left.every((part,index)=>part===right[index]);
@@ -121,7 +121,9 @@ export const selectGeometrySetTemplates = (
     const statement=executionById.get(owner.runtimeElementId)??compiled.statements[owner.sourceStatementIndex];
     return statement?.kind==="element"&&isGeometryDeclarationCategory(statement.category);
   };
-  const ordered=compiled.moduleMaterialization?.executionStatements.map(row=>row.runtimeElementId)??elements.map(e=>e.id);
+  const ordered=compiled.moduleMaterialization?.executionStatements.map(row=>row.runtimeElementId)??
+    [...elements].sort((a,b)=>(owners.get(a.id)?.sourceStatementIndex??Number.MAX_SAFE_INTEGER)-
+      (owners.get(b.id)?.sourceStatementIndex??Number.MAX_SAFE_INTEGER)).map(element=>element.id);
   const childIds=runtimeChildIds(elements);
   const rank=new Map(ordered.map((id,index)=>[id,index]));
   const descendantIds=(id:ElementId)=>{
@@ -156,7 +158,8 @@ export const selectGeometrySetTemplates = (
         // independent of when the evaluator publishes any computed geometry.
         for(const id of descendantIds(target.runtimeElementId)){
           const owner=owners.get(id);
-          if(owner&&drawable(owner))append(owner,member);
+          if(!owner)return{status:"invalid",reason:"missingTemplate"};
+          if(drawable(owner))append(owner,member);
         }
       } else {
         const exported=geometrySetPublicDrawableExport(atom,analysis,runtime);
@@ -169,7 +172,7 @@ export const selectGeometrySetTemplates = (
       }
     }
   }
-  return{status:"ready",members};
+  return{status:"ready",members,templateRanks:rank};
 };
 
 /** A narrow view of the evaluator's exact occurrence rows, not a new model.
@@ -200,14 +203,53 @@ export const selectGeometrySetOccurrences = (
   }
   const members:GeometrySetOccurrence[]=[];
   const seen=new Set<ElementId>();
+  type RankedOccurrence={occurrence:GeometrySetOccurrence; order:readonly number[]};
+  let block:RankedOccurrence[]=[];
+  let blockKey:string|undefined;
+  const orderFor=(member:GeometrySetTemplateMember,generated?:GeometrySetGeneratedOccurrence):readonly number[]|null=>{
+    const rank=selection.templateRanks.get(member.templateElementId);
+    if(rank===undefined)return null;
+    const order:number[]=[];
+    for(const step of generated?.occurrencePath??[]){
+      const loopRank=selection.templateRanks.get(step.templateForGroupId);
+      if(loopRank===undefined||!Number.isInteger(step.iterationIndex))return null;
+      order.push(loopRank,step.iterationIndex);
+    }
+    order.push(rank);
+    return order;
+  };
+  const compare=(left:RankedOccurrence,right:RankedOccurrence)=>{
+    for(let i=0;i<Math.min(left.order.length,right.order.length);i++){
+      const difference=left.order[i]!-right.order[i]!;
+      if(difference)return difference;
+    }
+    return left.order.length-right.order.length;
+  };
+  const flush=()=>{
+    // Within one wildcard or aggregate selector, interleave siblings in
+    // canonical source/iteration order. Never reorder separate authored
+    // selectors (including separate selectors inherited via composition).
+    for(const {occurrence} of block.sort(compare)){
+      if(seen.has(occurrence.elementId))continue;
+      seen.add(occurrence.elementId);
+      members.push(occurrence);
+    }
+    block=[];
+  };
   const append=(member:GeometrySetTemplateMember,elementId:ElementId,generatedOccurrence?:GeometrySetGeneratedOccurrence)=>{
-    if(seen.has(elementId)||(!inventory.computedGeometry.has(elementId)&&!inventory.mirrorCopyPreviews?.has(elementId)))return;
-    seen.add(elementId);
-    members.push({...member,elementId,...(generatedOccurrence?{generatedOccurrence}:{})});
+    if(seen.has(elementId)||(!inventory.computedGeometry.has(elementId)&&!inventory.mirrorCopyPreviews?.has(elementId)))return true;
+    const order=orderFor(member,generatedOccurrence);
+    if(!order)return false;
+    block.push({order,occurrence:{...member,elementId,...(generatedOccurrence?{generatedOccurrence}:{})}});
+    return true;
   };
   for(const member of selection.members){
-    append(member,member.templateElementId);
-    for(const row of rows.get(member.templateElementId)??[])append(member,row.generatedElementId,row);
+    const key=JSON.stringify(member.source.via);
+    if(key!==blockKey){flush();blockKey=key;}
+    if(!append(member,member.templateElementId))return{status:"invalid",reason:"missingOccurrenceOrder"};
+    for(const row of rows.get(member.templateElementId)??[])
+      if(!append(member,row.generatedElementId,row))return{status:"invalid",reason:"missingOccurrenceOrder"};
   }
+  flush();
   return{status:"ready",members};
 };
