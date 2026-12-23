@@ -922,7 +922,7 @@ export const measurementDraftRetainedRuntimeMatches=(
 /** A release is a required publication, not merely permission for an extra
  * result row. The compiler's completed runtime plan supplies the census;
  * evaluator status/geometry rows must independently agree with that census. */
-const measurementReleasePublicationsMatch = (
+const requiredReleasedPublicationsMatch = (
   completed:CompiledDslDocument,prepared:PreparedRustEvaluation,
   affected:NonNullable<ReturnType<typeof measurementAffectedRuntime>>,
   excludedOwner:(id:string)=>boolean,before:EvaluationResult,after:EvaluationResult,
@@ -971,6 +971,10 @@ const measurementReleasePublicationsMatch = (
       (isPointElement(element) ? value.kind==="point"&&Number.isFinite(value.x)&&Number.isFinite(value.y) :
         element.type==="text"?value.kind==="text"&&typeof value.text==="string"&&Number.isFinite(value.fontSize)&&
           (value.anchor===null||Number.isFinite(value.anchor.x)&&Number.isFinite(value.anchor.y)):
+        element.type==="image"?value.kind==="image"&&value.sourcePath===element.sourcePath&&
+          Number.isFinite(value.origin.x)&&Number.isFinite(value.origin.y)&&Number.isFinite(value.angleDeg)&&
+          [value.naturalWidthPx,value.naturalHeightPx,value.sourceDpi,value.targetPixelsPerMm,value.scale,value.widthMm,value.heightMm]
+            .every(n=>Number.isFinite(n)&&n>0):
         isLineLikeElement(element)&&value.kind!=="point"&&value.kind!=="text"&&value.kind!=="image"&&Number.isFinite(value.length));
   };
   for(const {id} of released){
@@ -1038,7 +1042,8 @@ const draftReleaseRetentionMatches=(
   previous:{excludedStatementIds:ReadonlySet<string>;stageIdentity?:ReadonlyMap<string,string>},
   beforeEvaluation:EvaluationResult,completed:CompiledDslDocument,
   affected:NonNullable<ReturnType<typeof affectedRuntimeFromSeeds>>,prepared:PreparedRustEvaluation,after:EvaluationResult,
-  equal:(a:unknown,b:unknown)=>boolean, previewIds?: ReadonlySet<string>
+  equal:(a:unknown,b:unknown)=>boolean, previewIds?: ReadonlySet<string>,
+  retainedChange?: {before:NonNullable<ReturnType<typeof affectedRuntimeFromSeeds>>;after:NonNullable<ReturnType<typeof affectedRuntimeFromSeeds>>}
 ):boolean=>{
   if(!completed.statementMap||beforeEvaluation.errors.length||after.errors.length||
      beforeEvaluation.geometryValueErrors?.length||after.geometryValueErrors?.length)return false;
@@ -1048,15 +1053,16 @@ const draftReleaseRetentionMatches=(
   };
   const releasedElement=(id:string)=>affected.elements.has(id)&&excludedOwner(id);
   const retain=<K extends string,V>(old:ReadonlyMap<K,V>|undefined,next:ReadonlyMap<K,V>|undefined,
-    release:(key:K)=>boolean)=>{
+    release:(key:K)=>boolean,change:(key:K)=>boolean=()=>false)=>{
     if(!next)return !old;
-    return [...old??[]].every(([key,value])=>next.has(key)&&equal(value,next.get(key)))&&
+    return [...old??[]].every(([key,value])=>next.has(key)&&(change(key)||equal(value,next.get(key))))&&
       [...next.keys()].every(key=>!!old?.has(key)||release(key));
   };
   const retainSet=(old:ReadonlySet<string>|undefined,next:ReadonlySet<string>|undefined)=>{
     if(!old||!next)return old===next;
     return [...old].every(id=>next.has(id))&&[...next].every(id=>old.has(id)||releasedElement(id));
   };
+  const changed=(kind:"elements"|"bindings"|"values",id:string)=>!!retainedChange?.before[kind].has(id)&&retainedChange.after[kind].has(id);
   let retainedStages:boolean;
   if(previous.stageIdentity){
     const finalIdentity=canonicalTransformationStageIdentity(completed);
@@ -1075,11 +1081,11 @@ const draftReleaseRetentionMatches=(
     const allowed=new Set([...affected.stages].map(key=>finalIdentity.get(key)).filter((key):key is string=>!!key));
     retainedStages=!!old&&!!next&&retain(old,next,key=>allowed.has(key));
   }else retainedStages=retain(beforeEvaluation.transformationStageGeometry,after.transformationStageGeometry,key=>affected.stages.has(key));
-  return retainedStages&&measurementReleasePublicationsMatch(completed,prepared,affected,excludedOwner,beforeEvaluation,after,equal,previewIds)&&
-    retain(beforeEvaluation.computedGeometry,after.computedGeometry,releasedElement)&&
-    retain(beforeEvaluation.preMutationGeometry,after.preMutationGeometry,releasedElement)&&
-    retain(beforeEvaluation.computedGeometryValues,after.computedGeometryValues,key=>affected.values.has(key))&&
-    retain(beforeEvaluation.computedScalarBindings,after.computedScalarBindings,key=>affected.bindings.has(key))&&
+  return retainedStages&&requiredReleasedPublicationsMatch(completed,prepared,affected,excludedOwner,beforeEvaluation,after,equal,previewIds)&&
+    retain(beforeEvaluation.computedGeometry,after.computedGeometry,releasedElement,key=>changed("elements",key))&&
+    retain(beforeEvaluation.preMutationGeometry,after.preMutationGeometry,releasedElement,key=>changed("elements",key))&&
+    retain(beforeEvaluation.computedGeometryValues,after.computedGeometryValues,key=>affected.values.has(key),key=>changed("values",key))&&
+    retain(beforeEvaluation.computedScalarBindings,after.computedScalarBindings,key=>affected.bindings.has(key),key=>changed("bindings",key))&&
     retainSet(beforeEvaluation.evaluatedElementIds,after.evaluatedElementIds)&&
     retainSet(beforeEvaluation.effectiveEnabledElementIds,after.effectiveEnabledElementIds)&&
     retainSet(beforeEvaluation.effectiveVisibleElementIds,after.effectiveVisibleElementIds)&&
@@ -1099,10 +1105,11 @@ export const measurementDraftCompletionRetentionMatches = (
 /** A different obligation can release its static owner while the exact
  * measurement remains unpublished. Reuse the same required publication and
  * retained-result census from canonical runtime seeds, never native claims. */
-export const measurementReleasedDraftPublicationsMatch=(
+export const releasedDraftPublicationsMatch=(
   beforeCompiled:CompiledDslDocument,beforeExcluded:ReadonlySet<string>,before:EvaluationResult,
   completed:CompiledDslDocument,afterExcluded:ReadonlySet<string>,prepared:PreparedRustEvaluation,after:EvaluationResult,
-  equal:(a:unknown,b:unknown)=>boolean, previewIds?: ReadonlySet<string>
+  equal:(a:unknown,b:unknown)=>boolean, previewIds?: ReadonlySet<string>,
+  retainedChange?: {before:NonNullable<ReturnType<typeof affectedRuntimeFromSeeds>>;after:NonNullable<ReturnType<typeof affectedRuntimeFromSeeds>>}
 ):boolean=>{
   if(!beforeCompiled.document||!completed.document||!completed.statementMap||
      [...afterExcluded].some(id=>!beforeExcluded.has(id)))return false;
@@ -1139,5 +1146,5 @@ export const measurementReleasedDraftPublicationsMatch=(
   const stageIdentity=completed.moduleMaterialization?undefined:canonicalTransformationStageIdentity(beforeCompiled);
   if(!completed.moduleMaterialization&&!stageIdentity)return false;
   return draftReleaseRetentionMatches({excludedStatementIds:releasedSourceIds,...(stageIdentity?{stageIdentity}:{})},
-    before,completed,affected,prepared,after,equal,previewIds);
+    before,completed,affected,prepared,after,equal,previewIds,retainedChange);
 };

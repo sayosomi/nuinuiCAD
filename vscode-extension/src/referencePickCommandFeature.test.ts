@@ -295,6 +295,30 @@ const graphSemanticSnapshotFor = async (
   };
 };
 
+/** These command-lifecycle tests mock the bridge, not the real graph
+ * authority. A migrated construction must not fall back to a bridge when the
+ * Host graph is absent. Real registered Host/Rust tests prove prewrite. */
+const useStaticGraphCommandFixture=async(editor:TestEditor,session:ReturnType<typeof createLanguageAnalysisSession>)=>{
+  const snapshots=new Map<number,Awaited<ReturnType<typeof graphSemanticSnapshotFor>>>();
+  const snapshotFor=async()=>{
+    let snapshot=snapshots.get(editor.document.version);
+    if(!snapshot){
+      snapshot=await graphSemanticSnapshotFor(editor,session,editor.document.version+10,undefined,undefined,false);
+      snapshots.set(editor.document.version,snapshot);
+    }
+    return snapshot;
+  };
+  await snapshotFor();
+  mocks.multiDocumentHost={languageSemanticSnapshotFor:snapshotFor};
+  return {
+    verifyPreparedGraph:async()=>{
+      const text=editor.document.getText(),version=editor.document.version;
+      return ()=>editor.document.version===version&&editor.document.getText()===text;
+    },
+    rustTransport:async()=>{throw Error("The mocked Source bridge must not evaluate Rust");}
+  };
+};
+
 const graphRequiredLocalSessionFor = async (
   editor: TestEditor,
   source: string
@@ -381,15 +405,17 @@ group Outer {
     mocks.activeTextEditor = editor;
     mocks.showTextDocument.mockResolvedValue(editor);
     const languageSession = createLanguageAnalysisSession(text);
+    const authority=await useStaticGraphCommandFixture(editor,languageSession);
     const { panel } = createPanel();
     const bridge = createBridge();
     mocks.bridgeFactory.mockReturnValue(bridge);
     const feature = registerVscodeReferencePickFeature({
-      languageAnalysisSessionFor: () => languageSession,
-      ensureCanvas: () => ({ document: editor.document, panel, isAuthoritativeReady: () => true })
+      languageAnalysisSessionFor: () => languageSession, rustTransport:authority.rustTransport,
+      ensureCanvas: () => ({ document: editor.document, panel, isAuthoritativeReady: () => true,verifyPreparedGraph:authority.verifyPreparedGraph })
     });
 
     await mocks.commands.get(VSCODE_REFERENCE_PICK_COMMAND_ID)?.();
+    await vi.waitFor(()=>expect(bridge.start).toHaveBeenCalledTimes(1));
 
     expect(mocks.bridgeFactory).toHaveBeenCalledWith(expect.objectContaining({
       initialDraftReferences: [{ base: "Outer::Other" }],
@@ -1814,22 +1840,34 @@ group Outer {
     feature.dispose();
   });
 
+  it("does not start the migrated ordinary construction bridge without Host graph authority",async()=>{
+    const editor=createEditor();mocks.activeTextEditor=editor;mocks.showTextDocument.mockResolvedValue(editor);
+    const languageSession=createLanguageAnalysisSession(source);
+    const {panel,webviewListeners}=createPanel();
+    const feature=registerVscodeReferencePickFeature({languageAnalysisSessionFor:()=>languageSession,
+      ensureCanvas:()=>({document:editor.document,panel,isAuthoritativeReady:()=>true})});
+    try{await mocks.commands.get(VSCODE_REFERENCE_PICK_COMMAND_ID)!();
+      expect(mocks.bridgeFactory).not.toHaveBeenCalled();expect(webviewListeners).toHaveLength(0);
+    }finally{feature.dispose();}
+  });
+
   it("reuses the matching Canvas, waits for authoritative readiness, then focuses Canvas on started", async () => {
     const editor = createEditor();
     mocks.activeTextEditor = editor;
     mocks.showTextDocument.mockResolvedValue(editor);
     const languageSession = createLanguageAnalysisSession(source);
+    const authority=await useStaticGraphCommandFixture(editor,languageSession);
     const { panel, webviewListeners } = createPanel();
     let ready = false;
     const ensureCanvas = vi.fn(async () => ({
       document: editor.document,
       panel,
-      isAuthoritativeReady: () => ready
+      isAuthoritativeReady: () => ready,verifyPreparedGraph:authority.verifyPreparedGraph
     }));
     const bridge = createBridge();
     mocks.bridgeFactory.mockReturnValue(bridge);
     const feature = registerVscodeReferencePickFeature({
-      languageAnalysisSessionFor: () => languageSession,
+      languageAnalysisSessionFor: () => languageSession, rustTransport:authority.rustTransport,
       ensureCanvas: ensureCanvas as never
     });
 
@@ -1851,7 +1889,7 @@ group Outer {
     for (const listener of [...webviewListeners]) {
       listener({ type: "webviewAuthoritativeDocumentReady", documentVersion: editor.document.version });
     }
-    expect(mocks.bridgeFactory).toHaveBeenCalledTimes(1);
+    await vi.waitFor(()=>expect(mocks.bridgeFactory).toHaveBeenCalledTimes(1));
     expect(mocks.bridgeFactory).toHaveBeenCalledWith(expect.objectContaining({
       initialDraftReferences: [{ base: "A" }]
     }));
@@ -1873,16 +1911,17 @@ group Outer {
     mocks.activeTextEditor = editor;
     mocks.showTextDocument.mockResolvedValue(editor);
     const languageSession = createLanguageAnalysisSession(source);
+    const authority=await useStaticGraphCommandFixture(editor,languageSession);
     const { panel, webviewListeners } = createPanel();
     const bridge = createBridge();
     bridge.handleResult.mockResolvedValue("canceled");
     mocks.bridgeFactory.mockReturnValue(bridge);
     const feature = registerVscodeReferencePickFeature({
-      languageAnalysisSessionFor: () => languageSession,
+      languageAnalysisSessionFor: () => languageSession, rustTransport:authority.rustTransport,
       ensureCanvas: vi.fn(() => ({
         document: editor.document,
         panel,
-        isAuthoritativeReady: () => true
+        isAuthoritativeReady: () => true,verifyPreparedGraph:authority.verifyPreparedGraph
       }))
     });
 
@@ -1891,6 +1930,7 @@ group Outer {
     const idleBeforePick = feature.captureDraftDefinitionIdle();
     expect(idleBeforePick?.()).toBe(true);
     await command();
+    await vi.waitFor(()=>expect(bridge.start).toHaveBeenCalledTimes(1));
     expect(feature.captureDraftDefinitionIdle()).toBeNull();
     expect(idleBeforePick?.()).toBe(false);
 
@@ -1942,19 +1982,21 @@ group Outer {
     mocks.activeTextEditor = editor;
     mocks.showTextDocument.mockResolvedValue(editor);
     const languageSession = createLanguageAnalysisSession(initialSource);
+    const authority=await useStaticGraphCommandFixture(editor,languageSession);
     const { panel, webviewListeners } = createPanel();
     const bridge = createBridge();
     bridge.handleResult.mockResolvedValue("rejected");
     mocks.bridgeFactory.mockReturnValue(bridge);
     const feature = registerVscodeReferencePickFeature({
-      languageAnalysisSessionFor: () => languageSession,
+      languageAnalysisSessionFor: () => languageSession, rustTransport:authority.rustTransport,
       displayLanguageFor: () => locale,
-      ensureCanvas: () => ({ document: editor.document, panel, isAuthoritativeReady: () => true }) as never
+      ensureCanvas: () => ({ document: editor.document, panel, isAuthoritativeReady: () => true,verifyPreparedGraph:authority.verifyPreparedGraph }) as never
     });
 
     const command = mocks.commands.get(VSCODE_REFERENCE_PICK_COMMAND_ID);
     if (!command) throw new Error("reference pick command was not registered");
     await command();
+    await vi.waitFor(()=>expect(bridge.start).toHaveBeenCalledTimes(1));
     const listener = webviewListeners[0];
     if (!listener) throw new Error("reference pick listener was not installed");
     listener({ ...resultEnvelopeForLastMockBridge(), status: "rejected" });
@@ -2007,21 +2049,23 @@ group Outer {
     mocks.activeTextEditor = editor;
     mocks.showTextDocument.mockResolvedValue(editor);
     const languageSession = createLanguageAnalysisSession(source);
+    const authority=await useStaticGraphCommandFixture(editor,languageSession);
     const { panel, webviewListeners } = createPanel();
     const bridge = createBridge();
     mocks.bridgeFactory.mockReturnValue(bridge);
     const feature = registerVscodeReferencePickFeature({
-      languageAnalysisSessionFor: () => languageSession,
+      languageAnalysisSessionFor: () => languageSession, rustTransport:authority.rustTransport,
       ensureCanvas: async () => ({
         document: editor.document,
         panel,
-        isAuthoritativeReady: () => true
+        isAuthoritativeReady: () => true,verifyPreparedGraph:authority.verifyPreparedGraph
       }) as never
     });
 
     const command = mocks.commands.get(VSCODE_REFERENCE_PICK_COMMAND_ID);
     if (!command) throw new Error("reference pick command was not registered");
     await command();
+    await vi.waitFor(()=>expect(bridge.start).toHaveBeenCalledTimes(1));
     expect(bridge.start).toHaveBeenCalledTimes(1);
     expect(webviewListeners).toHaveLength(1);
 
@@ -2060,6 +2104,8 @@ group Outer {
       .mockResolvedValueOnce("applied");
     const targetSource = { normalizedSource: source, sourceRevision: languageSession.getSourceRevision() };
     const imported = source.includes('import "./library.nui"');
+    const staticGraph=!imported&&(source.includes("offset(")||source.includes("end: Outer::Other"));
+    const authority=staticGraph?await useStaticGraphCommandFixture(editor,languageSession):undefined;
     const graphSnapshots = new Map<number, Awaited<ReturnType<typeof graphSemanticSnapshotFor>>>();
     if (imported) {
       graphSnapshots.set(editor.document.version, await graphSemanticSnapshotFor(editor, languageSession));
@@ -2095,11 +2141,11 @@ group Outer {
       .mockReturnValueOnce(bridge)
       .mockReturnValueOnce(nextBridge);
     const feature = registerVscodeReferencePickFeature({
-      languageAnalysisSessionFor: () => languageSession,
+      languageAnalysisSessionFor: () => languageSession, ...(authority?{rustTransport:authority.rustTransport}:{}),
       ensureCanvas: async () => ({
         document: editor.document,
         panel,
-        isAuthoritativeReady: () => true
+        isAuthoritativeReady: () => true,...(authority?{verifyPreparedGraph:authority.verifyPreparedGraph}:{})
       }) as never
     });
 
@@ -2119,7 +2165,7 @@ group Outer {
     expect(bridge.cancel).not.toHaveBeenCalled();
     bridge.isApplying.mockReturnValue(false);
 
-    if (imported) bridge.handleResult.mockReset().mockImplementationOnce(async () => { setDocument(postSource, 8); return "applied"; });
+    if (imported||staticGraph) bridge.handleResult.mockReset().mockImplementationOnce(async () => { setDocument(postSource, 8); return "applied"; });
     else setDocument(postSource, 8);
     initialListener({ ...resultEnvelope, status: "confirmed" });
     await flush();

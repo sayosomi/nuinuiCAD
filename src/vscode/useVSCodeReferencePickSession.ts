@@ -49,6 +49,7 @@ const graphForPickRequest = (request: ReferencePickStartRequest, current: Vscode
 
 type PickRenderSnapshot = VscodeReferencePickCanvasSnapshot & {
   terminalRuntime?: VscodeMultiDocumentCanvasRuntimePresentation;
+  /** Host candidate ID to exact current local drawable ID for live visibility. */
   localCandidateElementIds?:ReadonlyMap<string,string>;
 };
 
@@ -381,6 +382,9 @@ export const useVSCodeReferencePickSession = ({
           const candidate=deserializeSourceEditingDocument(frame.candidate,undefined);
           const evaluation=evaluationPayloadToResult(frame.evaluation);
           if(evaluation.errors.length)throw Error("Local Pick frame could not be evaluated");
+          // Same verified source, independent compiler identities. Map each
+          // candidate through the unique authored physical statement, not a
+          // drawing name or position. Live layer overrides belong to local IDs.
           const localIds=new Map<string,string>();
           const hostElements=candidate.compiled.document?.elements,localElements=current.compiled.document?.elements;
           for(const item of prepared.session.candidates){

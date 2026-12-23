@@ -18,7 +18,7 @@ type InventoryRole = {
   role: DslGeometryReferenceRole | null;
   structure: string | null;
 };
-type Disposition = "ordinary-static-completed-proof" | "structured-shared-source" | "stage-existing-proof" | "generated-head-shared-proof" |
+type Disposition = "ordinary-static-construction-proof" | "structured-shared-source" | "stage-existing-proof" | "generated-head-shared-proof" |
   "builtin-existing-proof" | "builtin-static-measurement" | "builtin-endpoint-selector" | "non-geometry-identity";
 
 type LedgerRow = InventoryRole & { disposition: Disposition; reason: string };
@@ -38,7 +38,7 @@ const rows = (
   reason: string, structure: string | null = null
 ): LedgerRow[] => ids.map(id => ({ id, role: type, disposition, reason, structure }));
 
-const ordinary = "Single construction roles share typed/physical source ownership with markers and the completed native before/after proof in static file scope without transformation recipes or materialized calls. Existing optional anchors must be present; mutation inputs derive from canonical consumer policy and their old/new dependency closure. Other scope/runtime owners retain the earlier proof path until migrated.";
+const ordinary = "Single construction roles share typed/physical source ownership and native before/after publication proof for occupied arguments, markers and occupied arguments of the same withheld construction in static file scope without transformation recipes or materialized calls. Single- and multiple-marker completion, including mixed structured members, use exact retained/released publications. Existing optional anchors must be present; mutation inputs derive from canonical consumer policy and their old/new dependency closure. Other scope/runtime owners and multi-owner drafts retain the earlier proof path until migrated.";
 const structured = "Array members share typed source spans, ordinal and exact marker checks with completed spelling. File and direct Example Module holes check native retention and release across materialized calls, including mirror previews. Completed file/static Group/Example/direct same-file Module whole lists and individual knot leaves now use the same native edit proof, with exact affected and retained publications across all materialized calls. Dynamic, nested/external call and non-graph scopes remain distinct.";
 const stage = "Transformation header and named argument roles derive from the same mutation/construction registry and ParameterDefinition as ordinary source slots. Edge/Extend/Move/MirrorMove draft leaves and the previously proved occupied Module point use the same compiler-owned physical slot and statement identity; completed whole header activation and native draft guards remain unchanged. Completed static import-free root and saved file/static Group/Example/unique direct Module named Move/MirrorMove/Extend operands use the same source leaf and actual recipe/plan, native prewrite full publication proof where independent reference/native arithmetic is exact. A non-exact derived terminal line measurement may be independently re-evaluated from exact reference endpoints using a canonical isolated native witness (no numeric observer, exact native result and retained publication); all other non-exact arithmetic still requires separate proof. Reverse has a completed header role only; other completed named-point runtime scopes, multi-instance/nested/external/dynamic stage owners and generated collections are not admitted by this proof.";
 const generatedHead = "Extract and transformCopy use the authored head's typed physical leaf in empty, marker and occupied state; generated member IDs are separately proved by head, ordinal and name. Existing static file/unique Module/verified Example admission and native retained/release proofs remain distinct. A copy source accepts point and path via its existing wire capability; endpoint/dynamic/external/collection extensions and unsupported Example Extract are not implied.";
@@ -51,18 +51,18 @@ const ledger: readonly LedgerRow[] = [
     "point.tangentOffset.base", "line.segment.start", "line.segment.end", "line.polar.start",
     "curve.bezier.start", "curve.bezier.end", "arc.arc.center", "arc.through.point1",
     "arc.through.point2", "arc.through.point3"
-  ], role("point"), "ordinary-static-completed-proof", ordinary),
-  ...rows(["point.onLine.from"],role("point","endpoint"),"ordinary-static-completed-proof",ordinary),
+  ], role("point"), "ordinary-static-construction-proof", ordinary),
+  ...rows(["point.onLine.from"],role("point","endpoint"),"ordinary-static-construction-proof",ordinary),
   ...rows(["point.intersection.line1","point.intersection.line2","point.tangentOffset.line","point.bezierExtremePoint.source",
     "point.bezierBulgePoint.source","line.commonTangent.first","line.commonTangent.second"],
-    role("path"),"ordinary-static-completed-proof",ordinary),
+    role("path"),"ordinary-static-construction-proof",ordinary),
   ...rows(["point.from.source","line.split.at","line.mirrorCopy.axis1","line.mirrorCopy.axis2","image.image.origin"],
-    role("point"),"ordinary-static-completed-proof",ordinary),
-  ...rows(["arc.corner.end1","arc.corner.end2"],role("point","endpoint"),"ordinary-static-completed-proof",ordinary),
-  ...rows(["line.split.source","path.from.source"],role("path"),"ordinary-static-completed-proof",ordinary),
-  ...rows(["line.from.source"],role("line"),"ordinary-static-completed-proof",ordinary),
+    role("point"),"ordinary-static-construction-proof",ordinary),
+  ...rows(["arc.corner.end1","arc.corner.end2"],role("point","endpoint"),"ordinary-static-construction-proof",ordinary),
+  ...rows(["line.split.source","path.from.source"],role("path"),"ordinary-static-construction-proof",ordinary),
+  ...rows(["line.from.source"],role("line"),"ordinary-static-construction-proof",ordinary),
   ...rows(["text.label.anchor"], role("point", "geometry", "single", true),
-    "ordinary-static-completed-proof",ordinary+" Optional placement is not an occupied point when the anchor is absent."),
+    "ordinary-static-construction-proof",ordinary+" Optional placement is not an occupied point when the anchor is absent."),
   ...rows(["line.offset.sources", "line.join.paths", "line.mirrorCopy.baseLines"],
     role("path", "geometry", "multiple"), "structured-shared-source", structured),
   ...rows(["line.polyline.points"], role("point", "geometry", "multiple"),
@@ -158,7 +158,7 @@ describe("canonical geometry-reference role coverage", () => {
           [[spec.category,spec.construction,arg.arg].join(".")]:[];
       });
     });
-    expect(ledger.filter(item=>item.disposition==="ordinary-static-completed-proof").map(item=>item.id).sort()).toEqual(single.sort());
+    expect(ledger.filter(item=>item.disposition==="ordinary-static-construction-proof").map(item=>item.id).sort()).toEqual(single.sort());
   });
 
   it("rejects omitted, duplicated, changed, and unknown dispositions or new unclassified registry roles", () => {

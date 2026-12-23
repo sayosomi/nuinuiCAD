@@ -1,5 +1,5 @@
 import {
-  geometryLineConsumerPolicyFor, getParameterDefinitions, getParameterValue, occupiedConstructionPickSource, sourceOwnerForRuntimeElementId, structuredAuthoredPickScope, structuredPickScope, structuredReplacementMatches, type CompiledDslDocument, type DslReferencePickTarget
+  geometryLineConsumerPolicyFor, getParameterDefinitions, getParameterValue, occupiedConstructionPickSource, ordinaryConstructionDraftReplacementMatches, ordinaryConstructionDraftOwnerAt, ordinaryConstructionDraftSource, sourceOwnerForRuntimeElementId, structuredAuthoredPickScope, structuredPickScope, structuredReplacementMatches, type CompiledDslDocument, type DslReferencePickTarget
 } from "@nuinuicad/nui-language";
 import { isLastGoodDslDocument, type LastGoodDslDocument } from "@nuinuicad/nui-language/document";
 import { evaluateElements } from "../geometry/evaluate";
@@ -9,11 +9,12 @@ import { sameConstructionPublication } from "../geometry/runtimeArithmeticPublic
 import { prepareRustEvaluation, type PreparedRustEvaluation, type RustEvaluationTransport } from "../geometry/rustEvaluationRunner";
 import { equalFinite } from "../geometry/staticSegmentMoveEvidence";
 import type { EvaluationResult } from "../types/geometry";
-import { measurementReleasedDraftPublicationsMatch } from "./referencePickMeasurementReceipt";
+import { releasedDraftPublicationsMatch } from "./referencePickMeasurementReceipt";
 import { affectedRuntimeFromSeeds, retainedAffectedRuntimeMatches } from "./referencePickRuntimeRetention";
 import { exactRuntimePublicationsMatch } from "./referencePickNumericPublication";
 
-export const isStructuredGraphPick = (compiled: CompiledDslDocument, target: DslReferencePickTarget) => {
+export const isConstructionDraftGraphPick = (compiled: CompiledDslDocument, target: DslReferencePickTarget) => {
+  if(ordinaryConstructionDraftOwnerAt(compiled,target))return true;
   const statement = compiled.statements[target.sourceAnchor.statementIndex];
   const slot = compiled.graphUnassignedReferenceTargets?.get(target.sourceAnchor.statementIndex)?.find(item =>
     item.range.from === target.range.from && item.range.to === target.range.to);
@@ -118,7 +119,7 @@ const retainedBasesMatch = (before: EvaluationResult, after: EvaluationResult) =
   return true;
 };
 
-export const verifyStructuredPickCompletion = async (
+export const verifyConstructionDraftPickCompletion = async (
   source: CompiledDslDocument, completed: CompiledDslDocument, target: DslReferencePickTarget, replacement: string,
   evaluate: (prepared: PreparedRustEvaluation) => Promise<EvaluationResult>, current: () => boolean
 ): Promise<boolean> => {
@@ -126,8 +127,11 @@ export const verifyStructuredPickCompletion = async (
   const before = draft?.compiled;
   const after = completed.unassignedReferenceDraft?.compiled ?? completed;
   const owner = target.sourceAnchor.statementId;
+  const ordinary=ordinaryConstructionDraftSource(source,target);
+  const authoredMatches=ordinary?ordinaryConstructionDraftReplacementMatches(source,completed,target,replacement):
+    structuredReplacementMatches(source,completed,target,replacement);
   if (!draft || !before || !isLastGoodDslDocument(before) || !isLastGoodDslDocument(after) ||
-      !draft.excludedStatementIds.has(owner) || !structuredReplacementMatches(source, completed, target, replacement)) return false;
+      !draft.excludedStatementIds.has(owner) || !authoredMatches) return false;
   const ownedByTarget = (execution: LastGoodDslDocument, id: string) => {
     const origin = sourceOwnerForRuntimeElementId(execution, id);
     return origin?.sourceStatementId === owner && (!origin.origin?.sourceDocumentId ||
@@ -159,12 +163,29 @@ export const verifyStructuredPickCompletion = async (
       exactRuntimePublicationsMatch(kept, result);
   }
   if (!receivers.length || (scope.kind === "file" && receivers.length !== 1)) return false;
-  const previewIds = new Set(receivers.filter(item => item.type === "symmetricCopyLine").map(item => item.id));
+  const released=ordinary?after.document.elements.filter(item=>{
+    const id=sourceOwnerForRuntimeElementId(after,item.id)?.sourceStatementId;
+    return !!id&&draft.excludedStatementIds.has(id)&&!excluded.has(id);
+  }):receivers;
+  const previewIds = new Set(released.filter(item => item.type === "symmetricCopyLine").map(item => item.id));
   const previews = new Map(result.mirrorCopyPreviews);
   for (const id of previewIds) previews.delete(id);
-  return equalFinite(kept.mirrorCopyPreviews, previews) &&
-    measurementReleasedDraftPublicationsMatch(before, draft.excludedStatementIds, kept, after, excluded, final,
-      result, equalFinite, previewIds);
+  const mutationIds=ordinary?constructionMutationTargets(after,released.map(item=>item.id)):new Set<string>();
+  if(!mutationIds)return false;
+  // A released mutation can change existing source lines and their readers.
+  // The old and rebuilt compiler dependency closures must both admit the
+  // retained change; every newly released publication still needs its census.
+  const mutationRoots=[...mutationIds].filter(id=>before.document.elements.some(item=>item.id===id));
+  const previousMutation=mutationRoots.length?affectedRuntimeFromSeeds(before,{elements:mutationRoots}):undefined;
+  const nextMutation=mutationRoots.length?affectedRuntimeFromSeeds(after,{elements:mutationRoots}):undefined;
+  if(mutationRoots.length&&(!previousMutation||!nextMutation))return false;
+  const changed=previousMutation&&nextMutation?{before:previousMutation,after:nextMutation}:undefined;
+  const keptPreviews=changed?!!kept.mirrorCopyPreviews&&kept.mirrorCopyPreviews.size===previews.size&&
+    [...kept.mirrorCopyPreviews].every(([id,row])=>previews.has(id)&&
+      (changed.before.elements.has(id)&&changed.after.elements.has(id)||equalFinite(row,previews.get(id)))):equalFinite(kept.mirrorCopyPreviews,previews);
+  return keptPreviews &&
+    releasedDraftPublicationsMatch(before, draft.excludedStatementIds, kept, after, excluded, final,
+      result, equalFinite, previewIds, changed);
 };
 
 /** Admission for completed static authored slots: the same Module scope

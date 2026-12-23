@@ -27,6 +27,7 @@ export type VscodeReferencePickGraphSnapshot = {
   result: VscodeReferencePickStartedResult;
   /** Recovery frame scoped to this exact Pick request, never an ordinary Canvas frame. */
   terminalFrame?: ReferencePickFrame;
+  /** Exact Host candidate frame for a current local Canvas with independent compiler IDs. */
   localCompletedFrame?: Omit<ReferencePickFrame,"runtime">;
   /** Exact pre-effect geometry while picking an unfinished root stage header. */
   stageHeaderFrame?: ReferencePickFrame & { savedStage?: { ownerStatementId: string; scopeId: string; exampleInstanceId?: string } };
@@ -38,6 +39,7 @@ export type VscodeReferencePickGraphContext = {
   sourceRevision: number;
   ready: boolean;
   failed?: boolean;
+  /** Current source has a verified local frame association, not a materialized runtime. */
   localFrame?: true;
 };
 

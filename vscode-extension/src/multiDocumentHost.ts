@@ -1,7 +1,7 @@
-import { isStructuredGraphPick, verifyOccupiedConstructionPickCompletion, verifyStructuredPickCompletion } from "../../src/vscode/referencePickStructuredReceipt";
+import { isConstructionDraftGraphPick, verifyOccupiedConstructionPickCompletion, verifyConstructionDraftPickCompletion } from "../../src/vscode/referencePickStructuredReceipt";
 import { completedStagePointSlotForTarget, occupiedConstructionPickSource } from "@nuinuicad/nui-language";
 import { completedStagePointReceiptFor, completedStagePointProposals, completedStagePointReplacementMatches, prepareCompletedStagePublicationProof } from "../../src/vscode/referencePickStageReceipt";
-import { measurementExecutionReceiptFor, measurementReplacementProposals, measurementReplacementMatches, measurementRetainedEvaluationMatches, measurementDraftCandidateCompiled, measurementDraftTupleReceiptFor, parameterMeasurementDraftTupleReceiptFor, parameterMeasurementDraftTransitionMatches,parameterMeasurementDraftCompletionMatches, measurementDraftReplacementProposals, measurementDraftTransitionMatches, measurementDraftCompletionRetentionMatches,measurementReleasedDraftPublicationsMatch,measurementParameterExecutionReceiptFor,measurementDraftRetainedRuntimeMatches,measurementParameterReplacementProposals,measurementParameterReplacementMatches,measurementParameterRetainedEvaluationMatches } from "../../src/vscode/referencePickMeasurementReceipt";
+import { measurementExecutionReceiptFor, measurementReplacementProposals, measurementReplacementMatches, measurementRetainedEvaluationMatches, measurementDraftCandidateCompiled, measurementDraftTupleReceiptFor, parameterMeasurementDraftTupleReceiptFor, parameterMeasurementDraftTransitionMatches,parameterMeasurementDraftCompletionMatches, measurementDraftReplacementProposals, measurementDraftTransitionMatches, measurementDraftCompletionRetentionMatches,releasedDraftPublicationsMatch,measurementParameterExecutionReceiptFor,measurementDraftRetainedRuntimeMatches,measurementParameterReplacementProposals,measurementParameterReplacementMatches,measurementParameterRetainedEvaluationMatches } from "../../src/vscode/referencePickMeasurementReceipt";
 import { referencePickCandidates } from "../../src/model/referencePickCandidates";
 import type { PublicAliasDiscoveryRejection } from "./renameLocalization";
 import { isDeepStrictEqual } from "node:util";
@@ -2387,7 +2387,7 @@ export class VscodeMultiDocumentHost implements vscode.Disposable {
             source.site.kind==="parameter"&&source.site.parameterKey===site.parameterKey&&source.callOrdinal===parameterTuple.source.callOrdinal);
           const actual=sources.length===1?measurementParameterExecutionReceiptFor(completed,sources[0]!,after,final):null;
           accepted=!!actual&&parameterMeasurementDraftCompletionMatches(parameterReceipt,parameterProposals[0].completion,actual)&&
-            measurementReleasedDraftPublicationsMatch(execution,parameterReceipt.excludedStatementIds,oldEvaluation,completed,new Set<string>(),after,final,isDeepStrictEqual);
+            releasedDraftPublicationsMatch(execution,parameterReceipt.excludedStatementIds,oldEvaluation,completed,new Set<string>(),after,final,isDeepStrictEqual);
         }else if(scalarReceipt&&scalarProposals[0]?.completion){
           const actual=measurementExecutionReceiptFor(completed,target.sourceAnchor.statementIndex,after,final);
           accepted=!!actual&&measurementReplacementMatches(scalarReceipt,scalarProposals[0].completion,actual)&&
@@ -2530,11 +2530,11 @@ export class VscodeMultiDocumentHost implements vscode.Disposable {
     }
     const execution = completed.unassignedReferenceDraft?.compiled ?? completed;
     if (!isLastGoodDslDocument(execution)) return false;
-    if (isStructuredGraphPick(compiled, target)) {
+    if (isConstructionDraftGraphPick(compiled, target)) {
       if (!evaluateFinalDraft) return false;
       const exact = () => current.isCurrent() && valid();
       try {
-        return await verifyStructuredPickCompletion(compiled, completed, target, edit.replacement, evaluateFinalDraft, exact) &&
+        return await verifyConstructionDraftPickCompletion(compiled, completed, target, edit.replacement, evaluateFinalDraft, exact) &&
           exact() && await this.savedGraphSourcesCurrent(graph, exact) && exact();
       } catch {
         return false;
@@ -3021,7 +3021,7 @@ export class VscodeMultiDocumentHost implements vscode.Disposable {
       }
       if(bezierProof||measuredCoordinate||coordinateDraftSource){
         const previous=await previousEvaluationForRelease();
-        if(!previous||!measurementReleasedDraftPublicationsMatch(beforeDraft.compiled,beforeDraft.excludedStatementIds,previous,
+        if(!previous||!releasedDraftPublicationsMatch(beforeDraft.compiled,beforeDraft.excludedStatementIds,previous,
           execution,completed.unassignedReferenceDraft?.excludedStatementIds??new Set<string>(),prepared,evaluated,isDeepStrictEqual))return false;
       }
       if (savedStageBefore && stagePhase) {
@@ -3197,7 +3197,7 @@ export class VscodeMultiDocumentHost implements vscode.Disposable {
           compiledDocument:beforeDraft.compiled,evaluationLimitIndex:beforeDraft.compiled.document.evaluationLimitIndex}));
         if(!previous.rustEligible)return false;
         const previousEvaluation=await evaluateFinalDraft(previous);
-        if(!measurementReleasedDraftPublicationsMatch(beforeDraft.compiled,beforeDraft.excludedStatementIds,previousEvaluation,
+        if(!releasedDraftPublicationsMatch(beforeDraft.compiled,beforeDraft.excludedStatementIds,previousEvaluation,
           execution,completed.unassignedReferenceDraft.excludedStatementIds,prepared,evaluated,isDeepStrictEqual))return false;
       }
       if (completingScalarGeometry) {

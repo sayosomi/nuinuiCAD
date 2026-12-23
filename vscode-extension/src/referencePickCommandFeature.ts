@@ -1,4 +1,4 @@
-import { evaluateStructuredPick, isOccupiedConstructionGraphPick, isStructuredGraphPick } from "../../src/vscode/referencePickStructuredReceipt";
+import { evaluateStructuredPick, isOccupiedConstructionGraphPick, isConstructionDraftGraphPick } from "../../src/vscode/referencePickStructuredReceipt";
 import { evaluateNumericPublicationWitness } from "../../src/vscode/referencePickNumericPublication";
 import { prepareCompletedStagePublicationProof } from "../../src/vscode/referencePickStageReceipt";
 import { buildEvaluationOptions } from "../../src/geometry/productionEvaluationContext";
@@ -1314,7 +1314,7 @@ export const registerVscodeReferencePickFeature = ({
     // File/Example static slots must never fall back to an unverified write
     // when their current graph disappears. Unmigrated Module admission
     // remains separate until its runtime occurrence proof is available.
-    if((occupiedConstructionPick||occupiedConstructionSource&&occupiedConstructionSource.slotKind==="structured"&&occupiedConstructionSource.scope.kind!=="module")&&
+    if((occupiedConstructionPick||occupiedConstructionSource&&occupiedConstructionSource.scope.kind!=="module")&&
       (!occupiedConstructionPick||!graphSemantic||!expected||!host||!rustTransport)){clearActive(false);return;}
     const measurementPick = !!(graphSemantic && freshTarget && expected &&
       (wholeMeasurementCheckedSourceAtTarget(graphSemantic.compiled,freshTarget)||parameterMeasurementCheckedSourceAtTarget(graphSemantic.compiled,freshTarget)));
@@ -1354,7 +1354,7 @@ export const registerVscodeReferencePickFeature = ({
           current.editor.document.getText() === capturedSource && current.endpoint.isAuthoritativeReady() } : {}),
       ...(graphDraftPick && host ? { validateGraphDraftEdit: async (plan: { range: { from: number; to: number }; replacement: string }) =>
         await host.verifyUnassignedReferencePickCompletion(current.editor.document, plan,
-          rustTransport ? prepared => graphSemantic && freshTarget && isStructuredGraphPick(graphSemantic.compiled, freshTarget)
+          rustTransport ? prepared => graphSemantic && freshTarget && isConstructionDraftGraphPick(graphSemantic.compiled, freshTarget)
             ? evaluateStructuredPick(prepared, rustTransport) : evaluatePreparedRust(prepared, rustTransport) : undefined) && active === current &&
           current.editor.document.getText() === capturedSource && current.endpoint.isAuthoritativeReady() } : {}),
       ...(terminalGraph ? { terminalGraphRoot: terminalGraph.evidence } : {}),
