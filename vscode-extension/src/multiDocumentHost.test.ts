@@ -5523,6 +5523,42 @@ describe("VS Code multi-document host lifecycle", () => {
     host.dispose();
   });
 
+  it("#2943 native F12 separates same-named local and imported Module argument labels from their qualified RHS",async()=>{
+    const rootPath="/workspace/2943-root.nui",libPath="/workspace/2943-library.nui";
+    const text=[
+      "nui 1",'import "./2943-library.nui" as lib',"module Maker(centerEnd: point) {",
+      "  point LocalOut = offset(from: centerEnd, dx: 1, dy: 0)","  export { LocalOut }","}",
+      "module Caller() {","  point center_bottom = coordinate(x:10,y:20)","  group G {",
+      "    instance Local = Maker(centerEnd: module::center_bottom)",
+      "    instance Remote = lib::Maker(centerEnd: module::center_bottom)","  }","}","instance Use = Caller()"
+    ].join("\n");
+    const libraryText=["nui 1","export module Maker(centerEnd: point) {",
+      "  point RemoteOut = offset(from: centerEnd, dx: 2, dy: 0)","  export { RemoteOut }","}"].join("\n");
+    const root=documentFor(rootPath,text),library=documentFor(libPath,libraryText);
+    mocks.files.set(libPath,encoder.encode(libraryText));mocks.files.set(rootPath,encoder.encode(text));
+    mocks.textDocuments=[root];mocks.findFiles.mockResolvedValue([root.uri,library.uri]);
+    const host=createVscodeModuleMultiDocumentHost(undefined,true);host.start();
+    try {
+      await vi.waitFor(()=>expect(host.diagnosticsStateFor(root)).toMatchObject({status:"current",owner:"multi-document"}));
+      const provider=createNuiDefinitionProvider(doc=>createLanguageAnalysisSession(doc.getText(),{stagedRootScalarReferenceRoles:true}));
+      const local=text.indexOf("centerEnd: module::"),remote=text.lastIndexOf("centerEnd: module::");
+      for(const [offset,path,expectedText,expectedFrom,word] of [
+        [local,rootPath,text,text.indexOf("centerEnd: point"),"centerEnd"],
+        [remote,libPath,libraryText,libraryText.indexOf("centerEnd: point"),"centerEnd"],
+        [local+"centerEnd: module::".length,rootPath,text,text.indexOf("center_bottom ="),"center_bottom"],
+        [remote+"centerEnd: module::".length,rootPath,text,text.indexOf("center_bottom ="),"center_bottom"]
+      ] as const){
+        const result=await provider.provideDefinition(root,root.positionAt(offset+1),undefined as never) as vscode.DefinitionLink[];
+        expect(result).toHaveLength(1);
+        expect(result[0]!.targetUri.fsPath).toBe(path);
+        const targetPathDoc=documentFor(path,expectedText);
+        const range=result[0]!.targetSelectionRange!;
+        expect([targetPathDoc.offsetAt(range.start),targetPathDoc.offsetAt(range.end)]).toEqual([expectedFrom,expectedFrom+word.length]);
+      }
+      expect(await provider.provideDefinition(root,root.positionAt(remote+1),{isCancellationRequested:true} as never)).toBeUndefined();
+    } finally {host.dispose();}
+  });
+
   it.each([false, true])("#1967 navigates from saved geometry to the current public export slot (facade=%s)", async facade => {
     const rootPath = "/workspace/1967-root.nui";
     const libraryPath = "/workspace/1967-library.nui";

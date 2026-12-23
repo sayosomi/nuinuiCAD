@@ -66,12 +66,12 @@ import {
   planMultiDocumentRename,
   projectDslSemanticDocumentView,
   queryMultiDocumentDefinition,
+  querySourceDefinitionOperationInIndex,
   queryMultiDocumentImportFileTarget,
   queryMultiDocumentImportFileReferences,
   proveScopedImportAliasCandidate,
-  queryMultiDocumentCopyOperandDefinition,
   queryMultiDocumentReferences,
-  selectProvenExportShorthandBacking,
+  selectMultiDocumentSemanticOccurrenceAt,
   type MultiDocumentRenameDocumentProof,
   type MultiDocumentReverseImporterDiscovery,
   type MultiDocumentSemanticDocumentView,
@@ -94,7 +94,7 @@ import {
   queryDslCanvasSourceDefinitionQualified,
   queryDslDefinition,
   mayHaveDslLocalArgumentAt,
-  queryDslLocalArgumentUse,
+  queryDslLocalArgumentDefinition,
   queryDslReferences,
   type NormalizedSourceRange
 } from "@nuinuicad/nui-language";
@@ -514,6 +514,7 @@ type SelectedOccurrence = {
 
 type SemanticIndexAuthority = {
   index: MultiDocumentSemanticOccurrenceIndex;
+  compiled?: CompiledDslDocument;
   isCurrent: () => boolean;
   savedRoot?: DependencySavedSourceSnapshot;
   releaseIdentityAuthority?: () => void;
@@ -1788,7 +1789,7 @@ export class VscodeMultiDocumentHost implements vscode.Disposable {
         if (!query.isCurrent() || token?.isCancellationRequested) return { handled: true, value: undefined };
         if (current.kind === "current") {
           const { compiled, normalizedSource, sourceRevision } = current;
-          const local = queryDslLocalArgumentUse({ normalizedSource, sourceRevision },
+          const local = queryDslLocalArgumentDefinition({ normalizedSource, sourceRevision },
             normalizedOffsetAt(normalizedSource, position), compiled);
           // Go to Definition for a local use lands on its call-site label.
           // The canonical public member identity remains available to Rename.
@@ -1808,16 +1809,6 @@ export class VscodeMultiDocumentHost implements vscode.Disposable {
       if (current.kind === "unavailable") return { handled: true, value: undefined };
       const { compiled, normalizedSource, sourceRevision } = current;
       const offset = normalizedOffsetAt(normalizedSource, position);
-      const operand = queryMultiDocumentCopyOperandDefinition(compiled, offset);
-      if (operand) return {
-        handled: true,
-        value: [{
-          originSelectionRange: rangeFor(normalizedSource, operand.origin),
-          targetUri: vscode.Uri.parse(String(operand.target.source.documentId)),
-          targetRange: lineRangeFor(operand.targetSource.normalizedSource, operand.target.range),
-          targetSelectionRange: rangeFor(operand.targetSource.normalizedSource, operand.target.range)
-        }]
-      };
       const result = queryDslDefinition({
         source: { normalizedSource, sourceRevision },
         position: offset,
@@ -1834,12 +1825,29 @@ export class VscodeMultiDocumentHost implements vscode.Disposable {
       };
     }
     if (!query.index.valid) return { handled: true, value: undefined };
-    const result = queryMultiDocumentDefinition({
-      index: query.index,
-      documentId: query.documentId,
-      position: query.position
-    });
-    if (!result) return { handled: true, value: undefined };
+    // The graph-backed product path uses the shared identifier authority
+    // (same selected identity and both physical authored owner receipts).
+    // A declaration-only graph host has no compiled Module frame to prove;
+    // its public API declaration query remains the exact graph query.
+    const result = query.compiled?.moduleRuntimeContext
+      ? (() => {
+        if (!query.compiled) return null;
+        const source=query.index.graph.rootSource;
+        return querySourceDefinitionOperationInIndex({
+          compiled:query.compiled,source,position:query.position,index:query.index,
+          compilerForSource:source=>{
+            if(source.kind!=="root-current"||source.documentId===query.documentId)return query.compiled;
+            // Dirty dependency declarations use their own current root
+            // compiler, never the saved declaration's old text offsets.
+            const targetDocument=this.openDocumentFor(source.documentId);
+            const targetState=this.rootByDocumentId.get(source.documentId);
+            const target=targetDocument&&this.captureSettledRoot(targetDocument,targetState);
+            return target?.isCurrent()&&target.normalizedSource===source.normalizedSource&&
+              target.sourceRevision===source.sourceRevision?target.compiled??undefined:undefined;
+          }
+        });
+      })():queryMultiDocumentDefinition({index:query.index,documentId:query.documentId,position:query.position});
+    if (!result || !query.isCurrent() || token?.isCancellationRequested) return { handled: true, value: undefined };
 
     const originSource = query.index.sourceByDocument.get(result.reference.source.documentId);
     const targetSource = query.index.sourceByDocument.get(result.target.source.documentId);
@@ -3835,31 +3843,9 @@ export class VscodeMultiDocumentHost implements vscode.Disposable {
     documentId: DocumentId,
     position: number
   ): SelectedOccurrence | null {
-    const source = index.sourceByDocument.get(documentId);
-    if (!source) return null;
-    const matches = index.occurrences
-      .filter((occurrence) =>
-        occurrence.location.source.documentId === documentId &&
-        sourceSnapshotMatchesIdentity(source, occurrence.location.source) &&
-        occurrence.location.range.from <= position &&
-        position <= occurrence.location.range.to
-      )
-      .sort((left, right) =>
-        (left.location.range.to - left.location.range.from) -
-        (right.location.range.to - right.location.range.from)
-      );
-    if (matches.length === 0) return null;
-    const shortest = matches[0]!.location.range.to - matches[0]!.location.range.from;
-    const shortestMatches = matches.filter((occurrence) =>
-      occurrence.location.range.to - occurrence.location.range.from === shortest
-    );
-    const identities = new Map(
-      shortestMatches.map((occurrence) => [identityKey(occurrence.identity), occurrence])
-    );
-    const occurrence = identities.size === 1
-      ? shortestMatches[0]!
-      : selectProvenExportShorthandBacking(shortestMatches);
-    if (!occurrence) return null;
+    const selection = selectMultiDocumentSemanticOccurrenceAt(index, documentId, position);
+    if (selection.status !== "ready") return null;
+    const occurrence = selection.occurrence;
     return {
       occurrence,
       publicIdentity: isMultiDocumentPublicIdentity(index, occurrence.identity),
@@ -4669,7 +4655,7 @@ export class VscodeMultiDocumentHost implements vscode.Disposable {
         !(await this.savedGraphSourcesCurrent(graph, graphIsCurrent)) || !inputsAreCurrent()) return null;
       if (cached) return cached.isCurrent() ? cached : null;
 
-      const authority = { index, isCurrent: () => state.indexAuthority === authority && inputsAreCurrent() };
+      const authority = { index, compiled: compiled ?? undefined, isCurrent: () => state.indexAuthority === authority && inputsAreCurrent() };
       state.indexAuthority = authority;
       return authority;
     }).catch(() => null).finally(() => {

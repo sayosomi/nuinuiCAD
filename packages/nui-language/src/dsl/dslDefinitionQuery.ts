@@ -1,3 +1,4 @@
+import { authoredReadOnlyRangeMatches } from "./sourceOwnership";
 import { queryDslLocalArgumentUse } from "./dslLocalArgumentQueries";
 import { classifyDslCaretHit } from "./dslCaretTarget";
 import type { BindingAnalysis } from "../scalars/bindingAnalysis";
@@ -559,13 +560,23 @@ const directCopyPartExportDefinitionAt = (
   return null;
 };
 
+/** F12 on the local argument use is a jump to that call's authored label,
+ * not the Module parameter declaration. Reuse this single typed role
+ * projection for native graph and local definitions. */
+export const queryDslLocalArgumentDefinition = (source: SourceSnapshot,position:number,compiled:CompiledDslDocument):DslDefinitionQueryResult|null=>{
+  const local=queryDslLocalArgumentUse(source,position,compiled);
+  return local&&authoredReadOnlyRangeMatches(source,compiled,local.referenceRange)&&
+    authoredReadOnlyRangeMatches(source,compiled,local.declarationRange)?
+    {referenceRange:local.referenceRange,declarationRange:local.declarationRange}:null;
+};
+
 /** Query a resolved DSL reference without importing host APIs or CodeMirror. */
-export const queryDslDefinition = ({ source, position, semantic }: DslDefinitionQueryInput): DslDefinitionQueryResult | null => {
+const queryDslDefinitionTarget = ({ source, position, semantic }: DslDefinitionQueryInput): DslDefinitionQueryResult | null => {
   if (source.normalizedSource.includes("\r") || position < 0 || position > source.normalizedSource.length) return null;
   if (!semanticIsExact(source, semantic) || !semantic?.compiled) return null;
 
-  const local = queryDslLocalArgumentUse(source, position, semantic.compiled);
-  if (local) return { referenceRange: local.referenceRange, declarationRange: local.declarationRange };
+  const local = queryDslLocalArgumentDefinition(source, position, semantic.compiled);
+  if (local) return local;
   const length = source.normalizedSource.length;
   const input = numericConstructionInputReferenceAt(
     semantic.compiled.numericConstructionInputReferences, source.normalizedSource, position, "caret"
@@ -598,6 +609,16 @@ export const queryDslDefinition = ({ source, position, semantic }: DslDefinition
     if (result) return result;
   }
   return inputResult ?? (propertyDefinition.matched ? propertyDefinition.result : null);
+};
+
+/** Navigation uses a canonical semantic target and the same physical
+ * source-claim fence as graph-backed definitions. Read-only partial
+ * semantic locations do not constitute an edit receipt. */
+export const queryDslDefinition = (input:DslDefinitionQueryInput):DslDefinitionQueryResult|null => {
+  const result=queryDslDefinitionTarget(input);
+  const compiled=input.semantic?.compiled;
+  return compiled&&result&&authoredReadOnlyRangeMatches(input.source,compiled,result.referenceRange)&&
+    authoredReadOnlyRangeMatches(input.source,compiled,result.declarationRange)?result:null;
 };
 
 export type { SourceRevision, SourceSnapshot } from "./logicalStatementSourceMap";

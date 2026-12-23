@@ -1,15 +1,15 @@
 import type { CompiledDslDocument } from "../dsl/dslDocument";
 import {
-  buildMultiDocumentSemanticOccurrenceIndex, selectMultiDocumentSemanticDeclaration,
-  selectMultiDocumentSemanticOccurrenceAt, type MultiDocumentSemanticOccurrence
+  buildMultiDocumentSemanticOccurrenceIndex, queryMultiDocumentDefinition, selectMultiDocumentSemanticDeclaration,
+  selectMultiDocumentSemanticOccurrenceAt, type MultiDocumentSemanticOccurrence, type MultiDocumentSemanticOccurrenceIndex
 } from "./multiDocumentLanguageQueries";
 import { projectMultiDocumentModuleSemanticDocumentView } from "./multiDocumentModuleLanguage";
 import {
   sameDocumentSourceIdentity, sameDocumentSourceSnapshot, sourceIdentityOf,
-  type DocumentQualifiedSemanticIdentity, type RootCurrentSourceSnapshot
+  type DocumentQualifiedSemanticIdentity, type RootCurrentSourceSnapshot, type MultiDocumentSourceSnapshot
 } from "./multiDocumentPrimitives";
 import {
-  queryAuthoredSourceOperationOwner, sourceOperationGraphContext, type AuthoredSourceOperationOwner, type SourceOperationFailure
+  authoredGraphReadOnlyRangeMatches, queryAuthoredSourceOperationOwner, sourceOperationGraphContext, type AuthoredSourceOperationOwner, type SourceOperationFailure
 } from "./sourceOperationAuthority";
 
 export type SourceIdentifierOperationOwner = {
@@ -67,4 +67,26 @@ export const querySourceIdentifierOperation = (input: {
     occurrenceKind: item.kind, identity: { ...item.identity },
     occurrence: occurrence.owner, declaration: declaringOwner.owner
   } };
+};
+
+/** Reuse the registered consumer's canonical graph occurrence index for
+ * F12. A dirty dependent declaration has its own exact active compiler;
+ * never project saved coordinates into that differently-versioned text.
+ * The read-only proof cannot be used as a Source edit receipt. */
+export const querySourceDefinitionOperationInIndex=(input:{
+  compiled:CompiledDslDocument;source:RootCurrentSourceSnapshot;position:number;index:MultiDocumentSemanticOccurrenceIndex;
+  compilerForSource?:(source:MultiDocumentSourceSnapshot)=>CompiledDslDocument|undefined
+})=>{
+  const authority=sourceOperationGraphContext(input.compiled);
+  if(authority.status!=="ready"||authority.context.graph!==input.index.graph||
+    !sameDocumentSourceSnapshot(input.source,authority.context.graph.rootSource))return null;
+  const result=queryMultiDocumentDefinition({index:input.index,documentId:input.source.documentId,position:input.position});
+  if(!result)return null;
+  for(const location of [result.reference,result.target]){
+    const source=input.index.sourceByDocument.get(location.source.documentId);
+    if(!source||!sameDocumentSourceIdentity(location.source,sourceIdentityOf(source)))return null;
+    const compiled=input.compilerForSource?.(source)??input.compiled;
+    if(!authoredGraphReadOnlyRangeMatches({compiled,source,range:location.range}))return null;
+  }
+  return result;
 };

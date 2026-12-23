@@ -13,6 +13,7 @@ import { BUILTIN_FUNCTION_DEFINITIONS } from "../scalars/builtinFunctions";
 import { getParameterDefinitions, type ParameterValueKind } from "../parameters/parameterDefinitions";
 import { createCadElement } from "../model/elementFactory";
 import { compileDslDocument } from "./dslDocument";
+import { queryDslDefinition } from "./dslDefinitionQuery";
 import { createDslSemanticOccurrenceIndex, dslSemanticIdentityKey, dslSemanticOccurrenceSet } from "./dslSemanticOccurrenceIndex";
 import { analyzeModuleSemanticRename } from "../document/moduleSemanticRenameAnalysis";
 import { planDslRenameEditsResult } from "./dslRenameQuery";
@@ -21,7 +22,7 @@ import { createModuleRuntimeContext } from "./moduleRuntimeContext";
 import {
   analyzeMultiDocumentModuleSemantics, buildMultiDocumentImportGraph, buildMultiDocumentSemanticOccurrenceIndex,
   documentIdFromHost, moduleDeclarationContributor, projectMultiDocumentModuleSemanticDocumentView, queryMultiDocumentDefinition, queryMultiDocumentReferences,
-  savedSourceFingerprintFromHost, querySourceIdentifierOperation
+  savedSourceFingerprintFromHost, querySourceIdentifierOperation, querySourceDefinitionOperationInIndex
 } from "../workspace-entry";
 
 type InventoryRole = { id: string; shape: string };
@@ -208,7 +209,10 @@ const literalProof = "non-identifier";
 const censusProof = "schema-census";
 
 const ordinary = allOperations("legacy-proven", "Existing ordinary point reference is proved by exact declaration/occurrence/edit ranges; shared receipt migration remains pending.", ordinaryProof);
-const namedArgumentGap = allOperations("migration-needed", "Local and saved labels use the declaring Module slot; registered operation migration and complete rename proof still pending.", moduleParameterProof);
+const namedArgumentGap = allOperations("migration-needed", "Local and saved labels use the declaring Module slot; reference search and complete rename proof still pending.", moduleParameterProof);
+const namedArgumentDefinition = { ...namedArgumentGap,
+  definition: { status: "shared-proven" as const, reason: "Shared definition query and registered Host F12 prove same-named local and saved Module input labels and distinguish the qualified RHS.", evidence: moduleParameterProof }
+};
 const generatedGap = allOperations("migration-needed", "Canonical member occurrence set now includes declaration, move, mirrorCopy and scalar reader; registered command and complete candidate migration evidence still pending.", generatedProof);
 
 /** Every row has an explicit per-operation disposition. Stage 1 does not
@@ -223,8 +227,8 @@ const dispositionFor = (row: InventoryRole): LedgerRow["operations"] => {
   }
   if (row.shape === "metadata") return allOperations("not-applicable", "Span/source metadata describes a token; the identifier role is classified separately.", censusProof);
   if (row.id === "argument.point.offset.from") return ordinary;
-  if (row.id === "statement.moduleInstance.argument-label" || row.id === "module.moduleParameter" ||
-      row.id === "moduleArgumentField.label") return namedArgumentGap;
+  if (row.id === "statement.moduleInstance.argument-label" || row.id === "moduleArgumentField.label") return namedArgumentDefinition;
+  if (row.id === "module.moduleParameter") return namedArgumentGap;
   if (row.id === "statement.extract.member-name" || row.id === "statement.transformation.target" ||
       row.id === "generated.transformCopy.parts") return generatedGap;
   return {
@@ -330,7 +334,11 @@ const proofCases: readonly Proof[] = [
     const remote = text.indexOf("Remote = lib::Maker(centerEnd") + "Remote = lib::Maker(".length;
     const param = text.indexOf("Maker(centerEnd") + "Maker(".length;
     const base = text.indexOf("center_bottom =");
-    const at = (position: number) => queryMultiDocumentDefinition({ index, documentId: rootId, position });
+    const at = (position: number) => querySourceDefinitionOperationInIndex({ index, compiled,source,position });
+    // A matching revision number alone never proves that the same authored
+    // Source and current compiler/index graph own this read-only result.
+    expect(querySourceDefinitionOperationInIndex({ index,compiled,source:{...source,normalizedSource:text.replace("LocalOut","OtherOut")},position:local+1 })).toBeNull();
+    expect(querySourceDefinitionOperationInIndex({ index,compiled,source:{...source,sourceRevision:8},position:local+1 })).toBeNull();
     const dependencyParam = dependency.indexOf("Maker(centerEnd") + "Maker(".length;
     const slotId = "module:parameter:same-local-module-id:0";
     const librarySource = { kind: "root-current" as const, documentId: libraryId, normalizedSource: dependency, sourceRevision: 8 };
@@ -345,6 +353,11 @@ const proofCases: readonly Proof[] = [
       moduleRuntimeContext: createModuleRuntimeContext(libraryGraph, analyzeMultiDocumentModuleSemantics(libraryGraph, { stagedRootScalarReferenceRoles: true })) });
     const libraryIndex = buildMultiDocumentSemanticOccurrenceIndex({ graph: libraryGraph,
       documentViews: [projectMultiDocumentModuleSemanticDocumentView({ source: librarySource, compiled: libCompiled })] });
+    // A compiler for another current root is not a substitute for the root
+    // containing the selected occurrence, even when the parameter spelling
+    // and its stable local slot ID coincide.
+    expect(querySourceDefinitionOperationInIndex({index,compiled,source,position:remote+1,compilerForSource:()=>libCompiled})).toBeNull();
+
     for (const [offset, owner, ownerText, expectedFrom] of [
       [local, rootId, text, param], [remote, libraryId, dependency, dependencyParam]
     ] as const) {
@@ -404,6 +417,11 @@ const proofCases: readonly Proof[] = [
       status: "ready", declaration: { from: starts[0], to: starts[0]! + 5 },
       occurrences: starts.map(from => ({ from, to: from + 5 }))
     });
+    for(const from of starts.slice(1)){
+      expect(queryDslDefinition({source,position:from+1,semantic:{compiled,sourceRevision:source.sourceRevision}})).toEqual({
+        referenceRange:{from,to:from+5},declarationRange:{from:starts[0]!,to:starts[0]!+5}
+      });
+    }
     const duplicate = { ...index, occurrences: [...index.occurrences, same[1]!] };
     expect(dslSemanticOccurrenceSet(duplicate, declared.identity)).toEqual({ status: "ambiguous" });
     const missing = { ...index, occurrences: index.occurrences.filter(item => item !== declared) };

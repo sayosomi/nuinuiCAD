@@ -1,10 +1,12 @@
 import { classifyDslAuthoredStatementCaret, dslAuthoredStatementOwnsCaret } from "./dslCaretTarget";
-import { safePhysicalSegments, sourceAndCompiledMatch, sourceOwnerByRuntimeElementId, sourceOwnerForRuntimeElementId, type SourceOwner } from "./sourceOwnership";
+import { authoredReadOnlyRangeMatches, safePhysicalSegments, sourceAndCompiledMatch, sourceOwnerByRuntimeElementId, sourceOwnerForRuntimeElementId, type SourceOwner } from "./sourceOwnership";
 import { readDslReferencePathSegments } from "./dslReferenceTokens";
 import type { CompiledDslDocument } from "./dslDocument";
 import type { DslPhysicalSpan, SourceSnapshot } from "./logicalStatementSourceMap";
 import type { ElementId } from "../types/geometry";
+import { authoredGraphReadOnlyRangeMatches } from "../document/sourceOperationAuthority";
 import {
+  sameDocumentSourceIdentity,sourceIdentityOf,
   type DocumentSourceIdentity,
   type MultiDocumentSourceSnapshot
 } from "../document/multiDocumentPrimitives";
@@ -90,10 +92,8 @@ export const queryDslCanvasSourceDefinition = ({
   if (owner.source && owner.source.kind !== "root-current") return null;
   const statement = compiled.statements[owner.sourceStatementIndex];
   if (!statement || statement.sourceRevision !== source.sourceRevision) return null;
-  return singleSafePhysicalSegment(
-    source,
-    statement.name ? statement.namePhysicalSpan : statement.keywordPhysicalSpan
-  );
+  const range=singleSafePhysicalSegment(source,statement.name?statement.namePhysicalSpan:statement.keywordPhysicalSpan);
+  return range&&authoredReadOnlyRangeMatches(source,compiled,range)?range:null;
 };
 
 /** Only an imported body occurrence can redirect to its proven root call. */
@@ -150,7 +150,7 @@ const importedBodyRootCaller = (
  * The returned source identity is document-qualified and is safe to hand to a
  * host adapter only after that adapter revalidates the source itself.
  */
-export const queryDslCanvasSourceDefinitionQualified = ({
+const queryDslCanvasSourceDefinitionQualifiedTarget = ({
   source,
   compiled,
   runtimeElementId
@@ -211,6 +211,16 @@ export const queryDslCanvasSourceDefinitionQualified = ({
   return range
     ? { source: targetSource, sourceStatementIndex: owner.sourceStatementIndex, range }
     : null;
+};
+
+/** Runtime ownership chooses the declaration; the same authored physical
+ * range fence used by Source definitions then proves its destination. */
+export const queryDslCanvasSourceDefinitionQualified=(input:DslCanvasSourceDefinitionInput):DslCanvasSourceDefinitionTarget|null=>{
+  const target=queryDslCanvasSourceDefinitionQualifiedTarget(input);
+  if(!target)return null;
+  const snapshot=input.compiled.moduleRuntimeContext?.documentFor(target.source.documentId)?.source;
+  return snapshot&&sameDocumentSourceIdentity(sourceIdentityOf(snapshot),target.source)&&
+    authoredGraphReadOnlyRangeMatches({compiled:input.compiled,source:snapshot,range:target.range})?target:null;
 };
 
 /** Find a unique, operation-eligible authored statement for a collapsed
