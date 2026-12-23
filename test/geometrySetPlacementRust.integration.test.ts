@@ -317,3 +317,44 @@ it("places mirrorCopy occurrences and active loop members without placing their 
     ]);
   }finally{rust.dispose();}
 });
+
+it("does not silently omit a selected failed repetition, while empty/inactive or unrelated repetitions remain valid",async()=>{
+  const sourceFor=(control:"failed"|"nested"|"empty"|"inactive"|"valid"|"failedCondition"|"nestedPartial",selected:boolean,layer:"Ink"|"Other",legacy=false)=>{
+    const loop=[control==="empty"?"for i in Empty {":"for i in range(min:1,max:"+(control==="valid"?"2":control==="nestedPartial"?"if(j==1){2}else{Bad#x}":"Bad#x")+",step:1) {",
+      "line BadLoop in "+layer+"=segment(start:"+(control==="empty"?"Bad":"(i,10)")+",end:(i+1,10))","}"];
+    const body=control==="nested"||control==="nestedPartial"?["for j in range(min:1,max:2,step:1) {",...loop,"}"]:control==="inactive"?["if(false) {",...loop,"}"]:
+      control==="failedCondition"?["if(Bad#x>0) {","line BadLoop in "+layer+"=segment(start:(1,10),end:(2,10))","}"]:loop;
+    return ["nui 1","layer Ink","layer Other","const Empty:number[]=[]","line Rail=segment(start:(0,0),end:(10,0))",
+      "line Parallel=segment(start:(0,2),end:(10,2))","point Bad=intersection(line1:Rail,line2:Parallel)",
+      ...(legacy?["group Placed {","line Good in Ink=segment(start:(30,30),end:(40,30))",...body,"}"]:
+        ["namespace N {",...body,"}","line Good in Ink=segment(start:(30,30),end:(40,30))",
+        "group G=N::*","group Placed="+(selected?"[Good,G]":"[Good]")]),
+      "layout L {","place Placed(at:(0,0))","}","svg S(layout:L,layers:[Ink])"].join("\n");
+  };
+  const binary=inject("rustStdioParityBinaryPath");
+  if(typeof binary!=="string")throw Error("missing Rust stdio");
+  const rust=new RustEvaluationProcess(binary);
+  try{
+    const planFor=async(text:string,legacy=false)=>{
+      const compiled=compileDslDocument(text,legacy?{}:{namespaceTransition:true});
+      expect(compiled.diagnostics).toEqual([]);
+      if(!isLastGoodDslDocument(compiled))throw Error("invalid loop fixture");
+      return evaluateOutputPlan({compiledDocument:compiled,output:compiled.document.svgOutputs[0]!,evaluate:async(elements,options)=>{
+        const prepared=prepareRustEvaluation(elements,options);
+        expect(prepared.rustEligible).toBe(true);
+        return evaluatePreparedRust(prepared,input=>rust.request(input) as Promise<EvaluationPayload>);
+      }});
+    };
+    await expect(planFor(sourceFor("failed",true,"Ink"))).rejects.toThrow(/Output evaluation failed/);
+    await expect(planFor(sourceFor("nested",true,"Ink"))).rejects.toThrow(/Output evaluation failed/);
+    await expect(planFor(sourceFor("nestedPartial",true,"Ink"))).rejects.toThrow(/Output evaluation failed/);
+    await expect(planFor(sourceFor("failedCondition",true,"Ink"))).rejects.toThrow(/Output evaluation failed/);
+    await expect(planFor(sourceFor("failed",true,"Ink",true),true)).rejects.toThrow(/Output evaluation failed/);
+    for(const [control,selected,layer] of [["failed",false,"Ink"],["failed",true,"Other"],["empty",true,"Ink"],["inactive",true,"Ink"]] as const){
+      const plan=await planFor(sourceFor(control,selected,layer));
+      expect(plan.drawables.map(d=>d.name)).toEqual(["Good"]);
+    }
+    const plan=await planFor(sourceFor("valid",true,"Ink"));
+    expect(plan.drawables.map(d=>d.name)).toEqual(["Good","BadLoop","BadLoop"]);
+  }finally{rust.dispose();}
+});

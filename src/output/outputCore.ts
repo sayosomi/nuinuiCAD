@@ -912,8 +912,6 @@ const outputSelectionRoots = (
       row.generatedElementId
     ]);
   }
-  const isInsideForGroup = (element: CadElement) =>
-    runtimeAncestors(elementsById, element).some(parent => parent.type === "forGroup");
   for (const placement of layout.placements) {
     const selection=placementSelections.get(placement.id);
     if(!selection)throw new OutputPlanError(`Placement ${placement.id} has no selection proof.`);
@@ -929,6 +927,18 @@ const outputSelectionRoots = (
       }
       if (!selectsLayer(elementId, membership)) continue;
       const generatedIds = generatedRowsByTemplate.get(elementId);
+      const ancestors = runtimeAncestors(elementsById, element);
+      const insideForGroup = ancestors.some(parent => parent.type === "forGroup");
+      // A selected, potentially visible template can have no materialized rows
+      // because its generator failed before iteration. An empty or inactive
+      // loop is not a geometry failure; require its controlling dependencies,
+      // not the unevaluated template's own geometry dependencies.
+      if (insideForGroup && effectivelyVisible.has(elementId) &&
+          !evaluation.conditionInactiveElementIds?.has(elementId)) {
+        for (const ancestor of ancestors) {
+          if (!evaluation.conditionInactiveElementIds?.has(ancestor.id)) roots.add(ancestor.id);
+        }
+      }
       if (generatedIds?.length) {
         const visibleGeneratedIds = generatedIds.filter((generatedId) => effectivelyVisible.has(generatedId));
         if (!visibleGeneratedIds.length) continue;
@@ -939,17 +949,13 @@ const outputSelectionRoots = (
             }
           }
         }
-      } else if (isInsideForGroup(element) || !effectivelyVisible.has(elementId)) {
+      } else if (insideForGroup || !effectivelyVisible.has(elementId)) {
         continue;
       } else if (element.type === "symmetricCopyLine" && !evaluation.conditionInactiveElementIds?.has(elementId)) {
         requiredMirrorCopyOwnerIds.add(elementId);
       }
       roots.add(elementId);
-      let parentId = element.parentGroupId;
-      while (parentId) {
-        roots.add(parentId);
-        parentId = elementsById.get(parentId)?.parentGroupId;
-      }
+      for (const ancestor of ancestors) roots.add(ancestor.id);
     }
   }
   return { roots, requiredMirrorCopyOwnerIds };
