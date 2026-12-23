@@ -29,6 +29,7 @@ import {
   type SourceLexicalNamespaceIndex,
   resolveAuthoredSourceGeometryDeclaration,
   sourceDeclarationsInNamespace,
+  staticSourceOwnerForStatement,
 } from "./sourceLexicalNamespaceIndex";
 import type { DslDiagnostic, DslDiagnosticRelatedInformation, DslDiagnosticPresentation, DslModuleParameterType, DslSpan, DslStatement } from "./dslTypes";
 import {
@@ -5661,16 +5662,9 @@ export const analyzeModuleSemantics = (input: ModuleSemanticAnalysisInput): Modu
   type NumericInputSlot = Extract<ModuleGeometryPropertySourceTarget, { kind: "constructionInputScalarSlot" }>;
   const numericInputSlotsByDefinition = new Map<number, Map<string, NumericInputSlot>>();
   const numericConstructionInputSites: NumericConstructionInputSourceSite[] = [];
-  const ordinaryRootScalarSite = (statementIndex: number): boolean => {
-    const statement = statements[statementIndex];
-    if (statement?.kind !== "typedDeclaration") return false;
-    for (let parent = statement.enclosing; parent; ) {
-      const owner = statements[parent.statementIndex];
-      if (owner?.kind !== "group") return false;
-      parent = owner.enclosing;
-    }
-    return true;
-  };
+  const ordinaryRootScalarSite = (statementIndex: number): boolean =>
+    statements[statementIndex]?.kind === "typedDeclaration" &&
+    staticSourceOwnerForStatement(sourceNamespace, statementIndex)?.boundary.kind === "root";
   // The selected-record producer already handles these exact array shapes.
   // In particular, don't apply an array-level coalesce to the selected
   // element's presence: a present array may contain an absent record.
@@ -9447,8 +9441,9 @@ export const analyzeModuleSemantics = (input: ModuleSemanticAnalysisInput): Modu
       const raw = source.slice(hole.contentSpan.start, hole.contentSpan.end);
       const nameCall = /\b(?:nameOf|sourceName)\s*\(/u.test(raw);
       const possibleIndexedRecord = raw.includes("[") && raw.includes("]") && raw.includes(".") &&
-        (!statement.enclosing || statements[statement.enclosing.statementIndex]?.kind === "group");
-      if (!nameCall && !possibleIndexedRecord && (!raw.includes("?.") || statement.enclosing)) continue;
+        staticSourceOwnerForStatement(sourceNamespace, statementIndex)?.boundary.kind === "root";
+      if (!nameCall && !possibleIndexedRecord && (!raw.includes("?.") ||
+          staticSourceOwnerForStatement(sourceNamespace, statementIndex)?.boundary.kind !== "root")) continue;
       const before = localDiagnosticsByStatement.get(statementIndex)?.length ?? 0;
       const expression = analyzeExpression(statementIndex, null, raw, hole.contentSpan,
         hole.stringOperand ? { kind: "string" } : null,
