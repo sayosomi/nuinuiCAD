@@ -3676,7 +3676,7 @@ export const analyzeModuleSemantics = (input: ModuleSemanticAnalysisInput): Modu
         authoredOperand?.postfix?.length === 1;
       const marker = authoredMember.markerRange;
       const replaceMarker = (separator: string) => `${trimmed.slice(0, marker.start)}${separator}${trimmed.slice(marker.end)}`;
-      if (receiverOwned && receiver.declaration.kind === "group" && directMember) {
+      if (receiverOwned && (receiver.declaration.kind === "namespace" || receiver.declaration.kind === "group") && directMember) {
         const childPath = { ...path, segments: [...path.segments, authoredMember.name] };
         const child = ownerIndex === null
           ? resolveSourceLexicalPath(sourceNamespace, lookupIndex, childPath, { authoredRolePath: true })
@@ -3691,7 +3691,7 @@ export const analyzeModuleSemantics = (input: ModuleSemanticAnalysisInput): Modu
           if (compatible) {
             const correction = replaceMarker("::");
             addLocal(statementIndex, issue("invalid-source-reference", baseSpan,
-              `グループ内の参照には「::」を使います。${trimmed} → ${correction}`, {
+              `名前空間内の参照には「::」を使います。${trimmed} → ${correction}`, {
               presentation: { key: "diagnostic.reference-separator-namespace", parameters: { reference: trimmed, correction } }
             }));
             return semantic(null, "invalid", null, derivedRole);

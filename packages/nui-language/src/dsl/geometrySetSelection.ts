@@ -45,53 +45,29 @@ const keyOf=(atom:GeometrySetSourceAtom):string =>
 /** A Source refactor is not an implicit geometry-set membership edit.
  * Compare the compiler-owned, ordered identities and composition route,
  * ignoring statement positions and spelling which the refactor may change. */
-const compareGeometrySetSelections = (
+export const preservesGeometrySetSelections = (
   before: SourceLexicalNamespaceIndex | undefined,
   after: SourceLexicalNamespaceIndex | undefined,
-  provenNewGroupIds: ReadonlySet<string> = new Set(),
-  convertedDrawableStatementId?: string
+  provenNewGroupIds: ReadonlySet<string> = new Set()
 ): boolean => {
   const previous = before?.geometrySetPlans;
   const next = after?.geometrySetPlans;
   if (!previous?.size && !next?.size) return provenNewGroupIds.size === 0;
   if (!next || [...provenNewGroupIds].some(id=>previous?.has(id)||next.get(id)?.status!=="ready") ||
       (previous?.size??0)+provenNewGroupIds.size!==next.size) return false;
-  // A drawable/const conversion intentionally changes the drawable's
-  // participation in namespace wildcards, not any authored selector or
-  // other member. Explicit reference membership must never disappear.
-  const key = (plan: GeometrySetSourcePlan, plans: ReadonlyMap<string, GeometrySetSourcePlan>) => JSON.stringify([
+  const key = (plan: GeometrySetSourcePlan) => JSON.stringify([
     plan.status,
-    plan.members.filter(member => {
-      if (!convertedDrawableStatementId || member.atom.kind !== "drawable" ||
-          member.atom.statementId !== convertedDrawableStatementId) return true;
-      const last = member.via.at(-1);
-      return !last || plans.get(last.groupStatementId)?.selectors[last.selectorIndex]?.selector.kind !== "namespaceWildcard";
-    }).map(member => [keyOf(member.atom), member.via]),
+    plan.members.map(member => [keyOf(member.atom), member.via]),
     plan.selectors.map(selector => [selector.targetStatementId,
       selector.publicMember ? keyOf(selector.publicMember) : null])
   ]);
   for (const [id, plan] of previous ?? []) {
     const candidate = next.get(id);
     if (!candidate || plan.status === "invalid" || candidate.status === "invalid" ||
-        key(plan, previous!) !== key(candidate, next)) return false;
+        key(plan) !== key(candidate)) return false;
   }
   return true;
 };
-
-
-export const preservesGeometrySetSelections = (
-  before: SourceLexicalNamespaceIndex | undefined,
-  after: SourceLexicalNamespaceIndex | undefined,
-  provenNewGroupIds: ReadonlySet<string> = new Set()
-): boolean => compareGeometrySetSelections(before, after, provenNewGroupIds);
-
-/** Only the proved drawable/const header conversion may remove/admit its
- * own wildcard member. Other operations retain the strict comparison. */
-export const preservesGeometrySetSelectionsForDrawableConversion = (
-  before: SourceLexicalNamespaceIndex | undefined,
-  after: SourceLexicalNamespaceIndex | undefined,
-  statementId: string
-): boolean => compareGeometrySetSelections(before, after, new Set(), statementId);
 
 /** Build the ordered source membership plan once from canonical declaration
  * and scope identities. No geometry is evaluated here. Runtime aggregate

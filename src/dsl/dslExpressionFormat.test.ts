@@ -6,19 +6,15 @@ import { formatNumericValueForDsl } from "@nuinuicad/nui-language";
 
 const buildElements = () => {
   const result = compileDslToElements(
-    [
-      "group G (id: g1) {",
-      "}",
-      "point A = coordinate(x: 0, y: 0, id: p1)",
-      "point 前上 = coordinate(x: 0, y: 1, id: p10)",
-      "point X = coordinate(x: 3, y: 3, id: p2)",
-      "point X = coordinate(x: 4, y: 4, id: p3, parent: G)",
-      "line AB = segment(start: A, end: 前上, id: l1)"
-    ].join("\n"),
-    { elements: [] }
+    ["point A = coordinate(x: 0, y: 0, id: p1)","point 前上 = coordinate(x: 0, y: 1, id: p10)",
+      "point X = coordinate(x: 3, y: 3, id: p2)","point Other = coordinate(x: 4, y: 4, id: p3)",
+      "line AB = segment(start: A, end: 前上, id: l1)"].join("\n"),{ elements: [] }
   );
   expect(result.diagnostics.filter((item) => item.severity === "error")).toEqual([]);
-  return result.elements;
+  // This formatter operates on the runtime model, including structural
+  // containers still used internally. Do not parse retired Source syntax.
+  return [{id:"g1",name:"G",type:"group",activity:"visible"} as const,
+    ...result.elements.map(e=>e.id==="p3"?{...e,name:"X",parentGroupId:"g1"}:e)];
 };
 
 const elements = buildElements();

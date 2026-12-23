@@ -375,7 +375,8 @@ describe("Issue 1460 Canvas/OutputPlan/Output Preview", () => {
       near(edge.stroke.widthMm, c.expected.widthMm as number);
       expect(edge.stroke).toMatchObject({ style: c.expected.style, colorHex: c.expected.color });
       const canvasEdge = one(canvas, "Edge"); const hidden = one(canvas, "Hidden");
-      expect(canvas.effectiveVisibleElementIds?.has(hidden.elementId)).toBe(false);
+      expect(canvas.effectiveVisibleElementIds?.has(hidden.elementId)).toBe(true);
+      expect(plan.drawables.some(d=>d.name==="Hidden")).toBe(false);
       expect(canvas.effectiveDrawingModifierStrokes!.get(canvasEdge.elementId)).toEqual({ widthPx: 4, style: "dashed", color: { kind: "fixed", hex: "#aabbcc" } });
       const mutant = structuredClone(plan); mutant.drawables.push(structuredClone(edge));
       expect(() => checkOrder(mutant, c.expected.order as string[]), "suppressed geometry sensitivity").toThrow();

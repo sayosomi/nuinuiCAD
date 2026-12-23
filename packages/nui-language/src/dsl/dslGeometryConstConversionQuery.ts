@@ -1,4 +1,4 @@
-import { preservesGeometrySetSelectionsForDrawableConversion } from "./geometrySetSelection";
+import { preservesGeometrySetSelections } from "./geometrySetSelection";
 import { proveModuleOnLineConstBindings } from "./moduleOnLineConstProof";
 import { classifyDslAuthoredStatementCaret } from "./dslCaretTarget";
 import { DEFAULT_SOURCE_LAYER_ID, resolveSourceStyleDeclaration } from "./sourceLexicalNamespaceIndex";
@@ -809,7 +809,7 @@ export const verifyGeometryConstConversionSemantics = (
   const reject = rejected("semantic-proof-failed");
   if (!preservesSavedGraph(compiled, after)) return reject;
   if (!preservesOutputOwners(compiled, after, edit)) return reject;
-  if (!preservesGeometrySetSelectionsForDrawableConversion(compiled.sourceLexicalNamespace, after.sourceLexicalNamespace, edit.statementId)) return reject;
+  if (!preservesGeometrySetSelections(compiled.sourceLexicalNamespace, after.sourceLexicalNamespace)) return reject;
   if (!preservesStyleSelectors(compiled, after, edit)) return reject;
   const index = edit.statementIndex;
   if (direction === "to-const" && !compiled.statementMap.elementIdByStatementIndex.has(index)) {

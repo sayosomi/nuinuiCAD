@@ -113,7 +113,7 @@ it("#2970 registered Outline and folding use lexical namespaces, not membership 
         compiled,evaluation:ev,selectedElementId:id,eligibleOccurrences:generated,stagedAuthoredMembers:true});
       expect(selected?.identity.generated?.ordinal).toBe(row.ordinal);
       expect(canvasReferenceCopyLeavesForCandidate(selected,true).find(leaf=>leaf.kind==="point")?.sourceText)
-        .toBe(`Generated[${row.ordinal}]`);
+        .toBe(`Pattern::Guide::Seam::Ends::Detail::Generated[${row.ordinal}]`);
     }
 
     // Provider invalidates its exact source cache on ordinary caller edit.

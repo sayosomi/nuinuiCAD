@@ -561,8 +561,13 @@ describe("#2835 conditional point export marker", () => {
     expect(text.slice(entry.targetSpan.start, entry.targetSpan.end)).toBe("colored::P");
     expect(result.entries[2]?.optionalMarkerSpan).toBeUndefined();
   });
+  it("parses an arbitrary-depth conditional export operand",()=>{
+    const result=parseDslModuleExportBlock("export { label?: colored::nested::P }");
+    expect(result?.diagnostics).toEqual([]);
+    expect(result?.entries).toHaveLength(1);
+  });
   it.each([
-    "export { label?: P }", "export { label?: colored::nested::P }",
+    "export { label?: P }",
     "export { layer label?: layer P }", "export { label?: colored::P#x }",
     "export { label? }", "export { label?: colored::P, label: P }"
   ])("rejects unsupported or duplicate marker syntax %s", text => {

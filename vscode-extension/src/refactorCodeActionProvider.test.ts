@@ -171,7 +171,7 @@ describe("VS Code Refactor Code Action provider", () => {
     const expected = [
       ["Extract Module", "Moduleを抽出", "refactor.extract", "nuinuiCAD.extractModule"],
       ["Inline Module Instance", "Module instanceをインライン化", "refactor.inline", "nuinuiCAD.inlineModuleInstance"],
-      ["Move to Another Group…", "別グループへ移動…", "refactor.move", "nuinuiCAD.moveElementToGroup"],
+      ["Move to Another Namespace…", "別の名前空間へ移動…", "refactor.move", "nuinuiCAD.moveElementToGroup"],
       ["Replace Geometry References", "ジオメトリ参照を置換", "refactor.rewrite", "nuinuiCAD.replaceGeometryReferences"],
       ["XY Offset…", "XYオフセット…", "refactor.rewrite", "nuinuiCAD.convertPointToXYOffset"],
       ["Angle-Distance Offset…", "角度と距離のオフセット…", "refactor.rewrite", "nuinuiCAD.convertPointToAngleDistanceOffset"],

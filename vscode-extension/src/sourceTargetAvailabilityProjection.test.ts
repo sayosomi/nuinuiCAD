@@ -126,9 +126,9 @@ describe("Source target availability projection", () => {
     "  line L = segment(start: (0, 0), end: (10, 0))",
     "}",
     "layout Printed {",
-    "  place G(at: (0, 0))",
+    "  place GPrint(at: (0, 0))",
     "}",
-    "print P(layout: Printed, layers: [default], paper: a4, orientation: portrait, overlap: 0)"
+    "print P(layout: Printed, layers: [default], paper: a4, orientation: portrait, overlap: 0)","group GPrint=G::*"
   ].join("\n");
 
   const editorFor = (initial: string) => {
@@ -414,9 +414,9 @@ describe("Source target availability projection", () => {
       "  line L = segment(start: (0, 0), end: (10, 0))",
       "}",
       "layout Printed {",
-      "  place G(at: (0, 0))",
+      "  place GPrint(at: (0, 0))",
       "}",
-      "print P(layout: Printed, layers: [default], paper: a4, overlap: 0)"
+      "print P(layout: Printed, layers: [default], paper: a4, overlap: 0)","group GPrint=G::*"
     ].join("\n");
     const document = targetDocumentFor("/tmp/issue-1845.nui", () => source);
     const editor = editorAt(document, source.indexOf("line L") + 5);
@@ -478,7 +478,7 @@ describe("Source target availability projection", () => {
         const revision = analysis.getSourceRevision();
         expect(revision).toBeGreaterThan(originalRevision);
         const current = currentCompiledSemanticSnapshotFor(analysis, { normalizedSource: source, sourceRevision: revision });
-        expect(current?.compiled.statements).toContainEqual(expect.objectContaining({ kind: "group", name: "Extra" }));
+        expect(current?.compiled.statements).toContainEqual(expect.objectContaining({ kind: "namespace", name: "Extra" }));
 
         expect(outputPreviewRevealSourceTargetForEditor(editor, analysis)).toEqual({
           status: "failed", reason: "analysis-unavailable"
@@ -513,9 +513,9 @@ describe("Source target availability projection", () => {
       "  const width: number = L#length",
       "}",
       "layout Printed {",
-      "  place G(at: (0, 0))",
+      "  place GPrint(at: (0, 0))",
       "}",
-      "print P(layout: Printed, layers: [default], paper: a4, orientation: portrait, overlap: 0)"
+      "print P(layout: Printed, layers: [default], paper: a4, orientation: portrait, overlap: 0)","group GPrint=G::*"
     ].join("\n");
     const document = targetDocumentFor("/tmp/source-targets.nui", () => source);
     const editor = editorAt(document, source.indexOf("L#length") + 3);
@@ -554,8 +554,8 @@ describe("Source target availability projection", () => {
       "  const width: number = L#length",
       "}",
       "layout Unused {",
-      "  place Unplaced(at: (0, 0))",
-      "}"
+      "  place UnplacedPrint(at: (0, 0))",
+      "}","group UnplacedPrint=Unplaced::*"
     ].join("\n");
     const document = targetDocumentFor("/tmp/source-unplaced.nui", () => source);
     const editor = editorAt(document, source.indexOf("L#length") + 3);

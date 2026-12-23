@@ -21,7 +21,7 @@ const uri = "file:///workspace/export-root.nui";
 const libraryUri = "file:///workspace/library.nui";
 const valid = "nui 1\npoint Anchor = coordinate(x: 10, y: 0)";
 const broken = `${valid}\nexample {\n  const Bad: number = 1 / 0\n}`;
-const warned = `${valid}\nstyle ExportWarning {\n  visible: true,\n}`;
+const warned = `${valid}\nstyle ExportWarning {\n  width: 2px,\n}`;
 
 const deferred = () => {
   let resolve!: () => void;

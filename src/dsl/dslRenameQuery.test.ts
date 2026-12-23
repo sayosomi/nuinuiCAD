@@ -1723,9 +1723,7 @@ describe("host-neutral DSL rename query", () => {
       const collision = planDslRenameEditsResult(original, oldOffsets[0]!, "Blocker");
       expect(collision).toMatchObject({
         status: "rejected",
-        rejection: identityKind === "source"
-          ? { reason: "unavailable" } // Existing Layer queries use the generic refusal.
-          : { reason: "same-scope-collision", conflictingName: "Blocker" }
+        rejection: { reason: "same-scope-collision", conflictingName: "Blocker" }
       });
     }
   );

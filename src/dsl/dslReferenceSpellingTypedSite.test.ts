@@ -1127,7 +1127,7 @@ describe("#2121 G1 generated numeric receiver inside the same named Group", () =
 
   it("does not offer an invented qualified route to a template from outside the loop", () => {
     const f = use([textFor("Mark"), "const Outside: number = Mark[0]#length"].join("\n"), "Mark");
-    expect(f.compiled.diagnostics.filter(diagnostic => diagnostic.severity === "error")).toEqual([]);
+    expect(f.compiled.diagnostics.some(diagnostic=>diagnostic.code==="geometry-property-invalid")).toBe(true);
     expect(f.edit).toEqual({});
     const wrong = fixture([textFor("Mark"), "const Outside: number = G::Mark[0]#length"].join("\n"));
     expect(wrong.compiled.diagnostics.some(diagnostic => diagnostic.code === "geometry-property-invalid")).toBe(true);

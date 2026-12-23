@@ -485,7 +485,7 @@ namespace Outer {
         "  line L = segment(start: (0, 0), end: (10, 0))",
         "  line M = segment(start: (0, 20), end: (10, 20))", "}",
         ...(mode === "A3a" ? ["namespace Extra {", "  point Other = coordinate(x: 3, y: 4)", "", "}"] : []),
-        "layout Printed {", "  place G(at: (0, 0))", "}",
+        "group GPrint=G::*","layout Printed {", "  place GPrint(at: (0, 0))", "}",
         "print P(layout: Printed, layers: [default], paper: a4, orientation: portrait, overlap: 0)"
       ].join("\n"),
       library: "nui 1\nexport module Panel() {\n  line Edge = segment(start: (0, 10), end: (10, 10))\n}",
@@ -2580,7 +2580,7 @@ it("#1631 reports an explicit rejected start without diagnosing a Source edit", 
   mocks.commands.clear();
 });
 
-it.each([["module::Rail", "none"], ["Rail", "none"], ["module::Rail", "after-start"], ["Rail", "after-start"], ["module::Rail", "after-focus"]] as const)(
+it.each([["::Rail", "none"], ["Rail", "none"], ["::Rail", "after-start"], ["Rail", "after-start"], ["::Rail", "after-focus"]] as const)(
   "issue-2733-audit confirms %s with changed saved bytes=%s",
   async (base, changeSaved) => {
     const fs = await import("node:fs/promises");
@@ -2636,7 +2636,7 @@ it.each([["module::Rail", "none"], ["Rail", "none"], ["module::Rail", "after-sta
       },{timeout:3000});
       const result=message.graphSnapshot.result;
       expect(result.targetProof.oldText).toBe("Alt");
-      expect(result.candidateReferences).toEqual(expect.arrayContaining([{base:"Rail"},{base:"module::Rail"}]));
+      expect(result.candidateReferences).toEqual(expect.arrayContaining([{base:"Rail"},{base:"::Rail"}]));
       expect(result.candidateReferences).not.toContainEqual({base:"Dependent"});
       expect(result.candidateReferences).not.toContainEqual({base:"NotAPath"});
       expect(result.candidateReferences.some((candidate:{base:string})=>candidate.base.includes("Guide"))).toBe(false);

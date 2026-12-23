@@ -30,10 +30,10 @@ vi.mock("vscode", () => ({
 
 const fixture = (explicit = false) => [
   "nui 1", "layer outline", "layer allowance",
-  "group A in outline {", "  namespace Inner {",
+  "namespace A {", "  namespace Inner {",
   `    point Tip${explicit ? " in outline" : ""} = coordinate(x: 3, y: 4)`,
   "  }", "}",
-  "group B in allowance {", "  namespace Inner {", "  }", "}",
+  "namespace B {", "  namespace Inner {", "  }", "}",
   "point Use = offset(from: A::Inner::Tip, dx: 1, dy: 0)", ""
 ].join("\r\n");
 
@@ -86,17 +86,15 @@ beforeEach(() => {
 });
 
 describe("native Source Move to Another Group", () => {
-  it("offers full paths, confirms inherited Layer, and requests exactly one byte-pinned atomic edit", async () => {
+  it("offers full paths, keeps Layer independent and requests exactly one byte-pinned atomic edit", async () => {
     const { editor, invoke, apply } = setup();
     mock.showQuickPick.mockImplementation((items: readonly { label: string }[]) => {
-      expect(items.map(item => item.label)).toEqual(["Root (outside groups)", "A", "B", "B › Inner"]);
+      expect(items.map(item => item.label)).toEqual(["Root (outside namespaces)", "A", "B", "B › Inner"]);
       return pickB(items);
     });
     mock.showWarningMessage.mockResolvedValue("Move");
     await invoke();
-    expect(mock.showWarningMessage).toHaveBeenCalledExactlyOnceWith(
-      "The Layer will change from “outline” to “allowance”.", { modal: true }, "Move"
-    );
+    expect(mock.showWarningMessage).not.toHaveBeenCalled();
     expect(apply).toHaveBeenCalledTimes(1);
     const [sourceEditor, version, raw, splices, expected] = apply.mock.calls[0]!;
     expect(sourceEditor).toBe(editor);
@@ -117,7 +115,8 @@ describe("native Source Move to Another Group", () => {
     expect(edit).toHaveBeenCalledTimes(1);
     const after = snapshot()?.document?.elements.find(element => element.name === "Tip");
     expect(after?.id).toBe(before?.id);
-    expect(after?.parentGroupId).not.toBe(before?.parentGroupId);
+    expect(after?.parentGroupId).toBe(before?.parentGroupId);
+    expect(snapshot()?.spans.sourceMap.source).toContain("from: ::B::Inner::Tip");
     expect(snapshot()?.diagnostics).toEqual([]);
   });
 
@@ -145,7 +144,8 @@ describe("native Source Move to Another Group", () => {
       .replace("from: A::Inner::Tip", "from: ::B::Inner::Tip"));
     const after = snapshot()?.document?.elements.find(element => element.name === "Tip");
     expect(after?.id).toBe(before?.id);
-    expect(after?.parentGroupId).not.toBe(before?.parentGroupId);
+    expect(after?.parentGroupId).toBe(before?.parentGroupId);
+    expect(snapshot()?.spans.sourceMap.source).toContain("from: ::B::Inner::Tip");
     expect(snapshot()?.diagnostics).toEqual([]);
   });
 
@@ -166,7 +166,7 @@ describe("native Source Move to Another Group", () => {
   });
 
   it("opens the picker and preserves an unrelated warning after a real Source edit", async () => {
-    const { invoke, edit, snapshot } = setup(false, true, source => source + "style Spare {\r\n  visible: false,\r\n}\r\n");
+    const { invoke, edit, snapshot } = setup(false, true, source => source + "style Spare {\r\n  width: 2px,\r\n}\r\n");
     expect(snapshot()?.diagnostics.map(diagnostic => [diagnostic.code, diagnostic.severity]))
       .toEqual([["unused-drawing-style", "warning"]]);
     mock.showQuickPick.mockImplementation(pickB);
@@ -180,8 +180,8 @@ describe("native Source Move to Another Group", () => {
 
   it("explains why an existing warning in the destination prevents the edit", async () => {
     const { invoke, edit, snapshot } = setup(false, true, source => source.replace(
-      "group B in allowance {\r\n  namespace Inner {\r\n",
-      "group B in allowance {\r\n  namespace Inner {\r\n    style Spare {\r\n      visible: false,\r\n    }\r\n"
+      "namespace B {\r\n  namespace Inner {\r\n",
+      "namespace B {\r\n  namespace Inner {\r\n    style Spare {\r\n      width: 2px,\r\n    }\r\n"
     ));
     expect(snapshot()?.diagnostics.map(diagnostic => diagnostic.code)).toEqual(["unused-drawing-style"]);
     mock.showQuickPick.mockImplementation(pickB);
@@ -200,8 +200,8 @@ describe("native Source Move to Another Group", () => {
       "point Use = offset(from: A::Inner::Tip, dx: 1, dy: 0)", broken
     ));
     const compiled = snapshot();
-    const diagnostic = compiled?.diagnostics.find(item => item.code === "undefined-geometry-reference");
-    expect(diagnostic?.severity).toBe("warning");
+    const diagnostic = compiled?.diagnostics.find(item => item.code === "undefined-geometry-reference" || item.code === "module-semantic-invalid");
+    expect(diagnostic).toBeDefined();
     const location = diagnostic?.physicalSpan?.segments[0];
     const source = compiled?.spans.sourceMap.source;
     if (!location || !source) throw new Error("expected exact warning location");
@@ -226,32 +226,21 @@ describe("native Source Move to Another Group", () => {
     expect(apply.mock.calls[0]?.[4]).toContain("point Tip in outline");
   });
 
-  it("does not edit if selection is cancelled or Layer confirmation is declined", async () => {
-    const { invoke, apply } = setup();
-    mock.showQuickPick.mockResolvedValueOnce(undefined).mockImplementationOnce(pickB);
+  it("does not edit if the namespace picker is cancelled",async()=>{
+    const {invoke,apply}=setup();
+    mock.showQuickPick.mockResolvedValueOnce(undefined);
     await invoke();
-    await invoke();
-    expect(mock.showWarningMessage).toHaveBeenCalledTimes(1);
+    expect(mock.showWarningMessage).not.toHaveBeenCalled();
     expect(apply).not.toHaveBeenCalled();
   });
 
-  it("rejects an intervening write at either interactive boundary", async () => {
-    const first = setup();
-    mock.showQuickPick.mockImplementationOnce((rows: readonly { label: string }[]) => {
-      first.update();
-      return pickB(rows);
+  it("rejects a concurrent Source edit without changing the namespace",async()=>{
+    const state=setup();
+    mock.showQuickPick.mockImplementationOnce((rows:readonly {label:string}[])=>{
+      state.update();return pickB(rows);
     });
-    await first.invoke();
-    expect(first.apply).not.toHaveBeenCalled();
-
-    const second = setup();
-    mock.showQuickPick.mockImplementationOnce(pickB);
-    mock.showWarningMessage.mockImplementationOnce(() => {
-      second.update();
-      return "Move";
-    });
-    await second.invoke();
-    expect(second.apply).not.toHaveBeenCalled();
+    await state.invoke();
+    expect(state.apply).not.toHaveBeenCalled();
     expect(mock.showWarningMessage).toHaveBeenLastCalledWith("nuinuiCAD: Source changed. Nothing was moved.");
   });
 });

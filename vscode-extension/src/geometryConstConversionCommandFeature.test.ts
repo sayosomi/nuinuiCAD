@@ -178,9 +178,9 @@ describe("geometry const conversion Source transaction", () => {
 
   it("preserves CRLF print and SVG settings when applying the existing single-unit edit", async () => {
     const original = [
-      "nui 1", "point Subject = coordinate(x: 3, y: 4)", "layer Ink", "group Pattern in Ink {",
-      "  line Edge = segment(start: (0, 0), end: (10, 10))", "}",
-      "layout L {", "  place Pattern(at: (10, 20))", "}",
+      "nui 1", "point Subject = coordinate(x: 3, y: 4)", "layer Ink", "group PatternPrint=Pattern::*", "namespace Pattern {",
+      "  line Edge in Ink = segment(start: (0, 0), end: (10, 10))", "}",
+      "layout L {", "  place PatternPrint(at: (10, 20))", "}",
       "print Paper(layout: L, layers: [Ink], paper: a4, overlap: 0)",
       "svg Vector(layout: L, layers: [Ink], margin: 0)"
     ].join("\r\n");
@@ -389,8 +389,8 @@ describe("#2388 registered rejection text and navigation classification", () => 
     ], en:"Cannot verify that references and evaluation results are preserved. Source was not changed.",
     ja:"変換前後で参照や計算結果が維持されることを確認できませんでした。ソースは変更されていません。"},
     {title:"layout origin", marker:"A =", dir:"to-const", unproved:false, lines:[
-      "namespace Pattern {", "  point A = coordinate(x: 3, y: 4)", "}", "layout L {",
-      "  place Pattern(origin: Pattern::A, at: (10, 20))", "}",
+      "namespace Pattern {", "  point A = coordinate(x: 3, y: 4)", "}", "group PatternPrint=Pattern::*", "layout L {",
+      "  place PatternPrint(origin: Pattern::A, at: (10, 20))", "}",
       "print Paper(layout: L, layers: [default], paper: a4, overlap: 0)"
     ], en:"Geometry ‘A’ is used as an output layout origin and cannot be converted to const.",
     ja:"図形『A』は出力レイアウトの基準として使用されているため、constに変換できません。",

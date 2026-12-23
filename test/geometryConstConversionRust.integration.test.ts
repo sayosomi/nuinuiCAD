@@ -590,9 +590,9 @@ it("preserves the independently expected print and SVG output across a geometry/
   expect(await plans(backward.change.candidate)).toEqual(baseline);
 });
 
-it("#2166 retains explicit Ink through a real round trip while only its drawable leaves selected output", async () => {
+it("#2166 retains explicit Ink through a real round trip without silently changing the explicit output set", async () => {
   const original = [
-    "nui 1", "layer Base", "layer Ink", "group Pattern_geometry = Pattern::*", "apply Pattern_geometry(layer: Base)", "namespace Pattern {",
+    "nui 1", "layer Base", "layer Ink", "group Pattern_geometry = [Pattern::BaseEdge,Pattern::InkEdge]", "apply Pattern_geometry(layer: Base)", "namespace Pattern {",
     "  line BaseEdge = segment(start: (0, 15), end: (10, 15))",
     "  line Subject in Ink = segment(start: (0, 0), end: (3, 4))",
     "  line InkEdge in Ink = segment(start: (10, 0), end: Subject#end)",
@@ -644,11 +644,11 @@ it("#2166 retains explicit Ink through a real round trip while only its drawable
         return e;
       } });
       expect(plan.placements).toHaveLength(1);
-      expect(plan.drawables.map(item => item.name).sort()).toEqual(ink ? drawn ? ["InkEdge", "Subject"] : ["InkEdge"] : ["BaseEdge"]);
+      expect(plan.drawables.map(item => item.name).sort()).toEqual(ink ? ["InkEdge"] : ["BaseEdge"]);
       expect(plan.drawables.find(item => item.name === (ink ? "InkEdge" : "BaseEdge"))).toMatchObject(
         ink ? { kind: "line", start: xy(20, 20), end: xy(13, 24) } : { kind: "line", start: xy(10, 35), end: xy(20, 35) }
       );
-      if (ink && drawn) expect(plan.drawables.find(item => item.name === "Subject")).toMatchObject({ kind: "line", start: xy(10, 20), end: xy(13, 24) });
+      expect(plan.drawables.find(item=>item.name==="Subject")).toBeUndefined();
     }
   }
 }, 90_000);
@@ -689,7 +689,7 @@ it.each([
 it.each([[true, true], [false, true], [true, false], [false, false]] as const)(
   "#2166 keeps the Ink=%s and Base=%s Canvas controls independent in a real round trip", async (ink, base) => {
     const source = [
-      "nui 1", "layer Ink", "layer Base", "group G_geometry = G::*", "apply G_geometry(layer: Base)", "namespace G {",
+      "nui 1", "layer Ink", "layer Base", "group G_geometry = [G::BaseEdge,G::InkEdge]", "apply G_geometry(layer: Base)", "namespace G {",
       "  line Subject in Ink = segment(start: (0, 0), end: (3, 4))",
       "  line InkEdge in Ink = segment(start: (10, 0), end: Subject#end)",
       "  line BaseEdge = segment(start: (0, 15), end: (10, 15))", "}"
@@ -745,10 +745,10 @@ it.each([
     "style Last {", "  color: #3A729B,", "  width: 2px,", "}",
     "style Wrapper {", "  color: #572C83,", "  width: 4px,", "}",
     "style Own {", "  color: #1A682B,", "  width: 1px,", "}",
-    "layer Ink", "group Pattern_geometry = Pattern::*", "apply Pattern_geometry(style: Wrapper)", "namespace Pattern {",
+    "layer Ink", "group Pattern_geometry = [Pattern::Base,Pattern::Frame,Pattern::Consumer]", "apply Pattern_geometry(style: Wrapper)", "namespace Pattern {",
     "  line Base in Ink = segment(start: (0, 0), end: (3, 4))",
     "  line Frame in Ink = segment(start: (0, 0), end: (20, 20))",
-    `  ${category} Subject${selectors} in Ink = ${initializer}`,
+    `  ${category} Subject${selectors ? selectors.replace("[","[Wrapper, ") : "[Wrapper]"} in Ink = ${initializer}`,
     `  line Consumer[Own] in Ink = ${consumer}`,
     "}", "layout L {", "  place Pattern_geometry(at: (10, 20))", "}",
     "print Print(layout: L, layers: [Ink], paper: a4, overlap: 0)",
@@ -827,16 +827,15 @@ it.each([
           expect(result.errors).toEqual([]);
           return result;
         } });
-        const printable = drawn && category !== "point";
         expect(plan.placements[0]).toMatchObject({ at: { x: 10, y: 20 }, scale: 1, angleDeg: 0 });
-        expect(plan.drawables.map(d => d.name).sort()).toEqual(printable ? ["Base", "Consumer", "Frame", "Subject"] : ["Base", "Consumer", "Frame"]);
+        expect(plan.drawables.map(d => d.name).sort()).toEqual(["Base", "Consumer", "Frame"]);
         for (const { name, from, to, hex, px } of controls) {
           expect(plan.drawables.find(d => d.name === name)).toMatchObject({
             start: xy(10 + from[0], 20 + from[1]), end: xy(10 + to[0], 20 + to[1]),
             stroke: { colorHex: hex, widthMm: expect.closeTo(mm * px, 9) }
           });
         }
-        if (printable) expect(plan.drawables.find(d => d.name === "Subject")).toMatchObject({ stroke: { colorHex: color } });
+        expect(plan.drawables.find(d=>d.name==="Subject")).toBeUndefined();
         if (plan.kind === "svg") {
           const file = join(directory, `${stage}.svg`);
           expect(await exporter.exportOutput({ path: file, payload: plan.rustPayload })).toEqual({ exported: true });
@@ -852,8 +851,7 @@ it.each([
             expect(attributes.every(Boolean)).toBe(true);
             return attributes.join("|");
           }).sort();
-          const subjects = printable ? [svgRecord({ from: [0, 0], to: [3, 4], hex: color, px: selectors ? 2 : 4 })] : [];
-          expect(records).toEqual([...expectedControls, ...subjects].sort());
+          expect(records).toEqual([...expectedControls].sort());
         }
       }
     }

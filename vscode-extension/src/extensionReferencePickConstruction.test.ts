@@ -1453,7 +1453,7 @@ describe("#2570 S2a registered transformCopy slot command (contract fixture)", (
       if(kind==="transformCopy")source=source.replace(rail,rail+"\ntransformCopy Gen(startPoint:A,endPoint:C,parts:[Whole:Rail])");
       if(kind==="bezier")source=source.replace(rail,"curve Rail=bezier(start:A,end:B,startAngle:20,startLength:3,endAngle:0,endLength:3)");
       if(kind==="prefix")source=source.replace(rail,rail+"\nreverse Rail()").replace("point2:<?>)","point2:<?>)\nreverse Rail()");
-      const path=kind==="extract"||kind==="transformCopy"?"G0::Gen.Whole":"Rail";
+      const path=kind==="extract"||kind==="transformCopy"?(owner==="example"?"Gen.Whole":"G0::Gen.Whole"):"Rail";
       const picks=[path,path+"#start",path+"#end"];
       const valuePosition=(text:string,ordinal:number)=>{const key=["path","point1","point2"][ordinal]!;
         return text.indexOf(key+":",text.indexOf("const Measure"))+key.length+1;};

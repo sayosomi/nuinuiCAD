@@ -267,7 +267,7 @@ describe("VS Code native nui rename provider", () => {
     const source = [
       "nui 1", "// 🧵", "style Ink {", "  width: 1px,", "}",
       "module Shape() {", "  point Origin = coordinate(x: 1, y: 0)", "}",
-      "group Front[Ink] {", "  style Ink {", "    width: 2px,", "  }",
+      "namespace Front {", "  style Ink {", "    width: 2px,", "  }",
       "  instance Use[Ink] = Shape()", "}"
     ].join("\r\n");
     const { document, provider } = providerFor(source);
@@ -406,7 +406,7 @@ describe("VS Code native nui rename provider", () => {
     const source = [
       "nui 1",
       'style GuideLine {',
-      "  visible: true,",
+      "  width: 2px,",
       "}",
       "point A = coordinate(x: 0, y: 0)",
       'line L [GuideLine] = segment(start: A, end: A)'
@@ -899,9 +899,9 @@ describe("VS Code native nui rename provider", () => {
       "  line Stitch in 縫い目 = segment(start: (0, 0), end: (1, 2))",
       "  export { layer seam: layer 縫い目, edge: 縫い目 } // retained", "}",
       "namespace Pieces {", "  instance A = Piece()", "  instance B = Piece()", "}",
-      "layout L {", "  place Pieces(at: (10, 10))", "}",
+      "layout L {", "  place PiecesPrint(at: (10, 10))", "}",
       "svg One(layout: L, layers: [Pieces::A.seam])",
-      "svg Two(layout: L, layers: [Pieces::B.seam])"
+      "svg Two(layout: L, layers: [Pieces::B.seam])","group PiecesPrint=Pieces::*"
     ];
     const source = lines.join("\r\n");
     const { document, provider } = providerFor(source, undefined, true);

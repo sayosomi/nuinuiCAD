@@ -29,8 +29,8 @@ export const diagnosticTranslationCatalog = {
     ja: "レコードのフィールドには「.」を使います。{reference} → {correction}"
   },
   "diagnostic.reference-separator-namespace": {
-    en: "Use '::' for references inside a group: {reference} → {correction}.",
-    ja: "グループ内の参照には「::」を使います。{reference} → {correction}"
+    en: "Use '::' for references inside a namespace: {reference} → {correction}.",
+    ja: "名前空間内の参照には「::」を使います。{reference} → {correction}"
   },
   "diagnostic.reference-separator-member": {
     en: "Use '.' for public members or generated parts: {reference} → {correction}.",

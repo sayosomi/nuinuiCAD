@@ -255,22 +255,12 @@
   },
   "ab735e3fb5c75a45ee81d9d6b1073c732b0b470f049a16f3ae7e460a3f27e000": {
     "beforeSha256": "ab735e3fb5c75a45ee81d9d6b1073c732b0b470f049a16f3ae7e460a3f27e000",
-    "activeSha256": "f2ece41729a568f7e221b8b98e9f1353bc0e903a19536bcacc651585323cfb52",
+    "activeSha256": "2ebc46e675baad02de3dc3bbf0fdf21f5540d07415420ad8c75ec501bca5571d",
     "edits": [
       {
-        "from": 268,
-        "before": "group",
-        "after": "namespace"
-      },
-      {
-        "from": 449,
-        "before": "",
-        "after": "\ngroup G_geometry = G::*"
-      },
-      {
-        "from": 468,
-        "before": "G",
-        "after": "G_geometry"
+        "from": 0,
+        "before": "nui 1\nstyle ProfileInk {\n width: 4px,\n color: #123456,\n  lineType: dashed,\n}\nstyle Far {\n  visible: false,\n}\nstyle Ink {\n width: 2px,\n color: #123456,\n}\nstyle Hidden {\n visible: false,\n}\nstyle Fill {\n width: 2px,\n color: #123456,\n fill: #eebb99,\n fillOpacity: 0.35,\n}\ngroup G {\n point Origin = coordinate(x: 3, y: -4)\n line Edge [ProfileInk] = segment(start: (0, 0), end: (30, 15))\n line FarEdge [Far] = segment(start: (-400, -20), end: (500, 20))\n}\nlayout L {\n place G(at: (0, 0), scale: 1, angle: 0, mirror: false)\n}\nsvg S(layout: L, layers: [default], margin: 3)\nprint P(layout: L, layers: [default], paper: a4, orientation: portrait, overlap: 10)\n",
+        "after": "nui 1\nstyle ProfileInk {\n width: 4px,\n color: #123456,\n  lineType: dashed,\n}\nlayer Far\nstyle Ink {\n width: 2px,\n color: #123456,\n}\nlayer Hidden\nstyle Fill {\n width: 2px,\n color: #123456,\n fill: #eebb99,\n fillOpacity: 0.35,\n}\nnamespace G {\n point Origin = coordinate(x: 3, y: -4)\n line Edge [ProfileInk] = segment(start: (0, 0), end: (30, 15))\n line FarEdge in Far = segment(start: (-400, -20), end: (500, 20))\n}\ngroup G_geometry = G::*\nlayout L {\n place G_geometry(at: (0, 0), scale: 1, angle: 0, mirror: false)\n}\nsvg S(layout: L, layers: [default], margin: 3)\nprint P(layout: L, layers: [default], paper: a4, orientation: portrait, overlap: 10)\n"
       }
     ]
   },
@@ -317,22 +307,12 @@
   },
   "929661c31c1074b1e7aa8bf605e012dc55d3d7f08b26f37a3f1f027066673c9b": {
     "beforeSha256": "929661c31c1074b1e7aa8bf605e012dc55d3d7f08b26f37a3f1f027066673c9b",
-    "activeSha256": "343f8f9e7a366d4500f52de22ae7b0d041b73fab6ec5a6c85fbacbe5ca76a232",
+    "activeSha256": "45e77e58f2de00483b92038788ca94c08fc8d2e2db18304335f2c15b70d7d6ed",
     "edits": [
       {
-        "from": 165,
-        "before": "group",
-        "after": "namespace"
-      },
-      {
-        "from": 304,
-        "before": "",
-        "after": "\ngroup G_geometry = G::*"
-      },
-      {
-        "from": 323,
-        "before": "G",
-        "after": "G_geometry"
+        "from": 0,
+        "before": "nui 1\nstyle Ink {\n width: 2px,\n color: #123456,\n}\nstyle Hidden {\n visible: false,\n}\nstyle Fill {\n width: 2px,\n color: #123456,\n fill: #eebb99,\n fillOpacity: 0.35,\n}\ngroup G {\n point Origin = coordinate(x: 3, y: -4)\n line Edge [Ink] = polyline(points: [(-37, -41), (313, -21), (73, 209)], closed: false)\n}\nlayout L {\n place G(at: (0, 0), scale: 1, angle: 0, mirror: false)\n}\nsvg S(layout: L, layers: [default], margin: 3)\nprint P(layout: L, layers: [default], paper: a3, orientation: landscape, overlap: 10)\n",
+        "after": "nui 1\nstyle Ink {\n width: 2px,\n color: #123456,\n}\nlayer Hidden\nstyle Fill {\n width: 2px,\n color: #123456,\n fill: #eebb99,\n fillOpacity: 0.35,\n}\nnamespace G {\n point Origin = coordinate(x: 3, y: -4)\n line Edge [Ink] = polyline(points: [(-37, -41), (313, -21), (73, 209)], closed: false)\n}\ngroup G_geometry = G::*\nlayout L {\n place G_geometry(at: (0, 0), scale: 1, angle: 0, mirror: false)\n}\nsvg S(layout: L, layers: [default], margin: 3)\nprint P(layout: L, layers: [default], paper: a3, orientation: landscape, overlap: 10)\n"
       }
     ]
   },
@@ -435,48 +415,23 @@
   },
   "7ed9709850eaa35a4490a4332cb4d52b93bb115536ddb0ada5c6068a619a5429": {
     "beforeSha256": "7ed9709850eaa35a4490a4332cb4d52b93bb115536ddb0ada5c6068a619a5429",
-    "activeSha256": "41b9b2b1d36da6f67e70db96a145bd387515d528f81e8cdb42bf675005568aa0",
+    "activeSha256": "4846d58d113a01c685e7496351a7345fcddbd5cec99ea4f6bd1b786864f1de22",
     "edits": [
       {
-        "from": 248,
-        "before": "group",
-        "after": "namespace"
-      },
-      {
-        "from": 432,
-        "before": "",
-        "after": "\ngroup G_geometry = G::*"
-      },
-      {
-        "from": 451,
-        "before": "G",
-        "after": "G_geometry"
-      },
-      {
-        "from": 507,
-        "before": "G",
-        "after": "G_geometry"
+        "from": 0,
+        "before": "nui 1\nlayer draft\nstyle ProfileInk {\n width: 4px,\n color: #123456,\n  lineType: dashed,\n}\nstyle Ink {\n width: 2px,\n color: #123456,\n}\nstyle Hidden {\n visible: false,\n}\nstyle Fill {\n width: 2px,\n color: #123456,\n fill: #eebb99,\n fillOpacity: 0.35,\n}\ngroup G {\n point Origin = coordinate(x: 3, y: -4)\n line Edge [ProfileInk] = segment(start: (0, 0), end: (30, 15))\n line FarEdge in draft = segment(start: (-400, -20), end: (500, 20))\n}\nlayout L {\n place G(at: (0, 0), scale: 1, angle: 0, mirror: false)\n place G(at: (70, 0), scale: 2.5, angle: 0, mirror: false)\n}\nsvg S(layout: L, layers: [default, draft], margin: 3)\nprint P(layout: L, layers: [default, draft], paper: a4, orientation: portrait, overlap: 10)\n",
+        "after": "nui 1\nlayer draft\nstyle ProfileInk {\n width: 4px,\n color: #123456,\n  lineType: dashed,\n}\nstyle Ink {\n width: 2px,\n color: #123456,\n}\nlayer Hidden\nstyle Fill {\n width: 2px,\n color: #123456,\n fill: #eebb99,\n fillOpacity: 0.35,\n}\nnamespace G {\n point Origin = coordinate(x: 3, y: -4)\n line Edge [ProfileInk] = segment(start: (0, 0), end: (30, 15))\n line FarEdge in draft = segment(start: (-400, -20), end: (500, 20))\n}\ngroup G_geometry = G::*\nlayout L {\n place G_geometry(at: (0, 0), scale: 1, angle: 0, mirror: false)\n place G_geometry(at: (70, 0), scale: 2.5, angle: 0, mirror: false)\n}\nsvg S(layout: L, layers: [default, draft], margin: 3)\nprint P(layout: L, layers: [default, draft], paper: a4, orientation: portrait, overlap: 10)\n"
       }
     ]
   },
   "9b1d0bbb3da92c6cfa5dd0b7582a1b321076f472aa184cae91e462bc9d684de1": {
     "beforeSha256": "9b1d0bbb3da92c6cfa5dd0b7582a1b321076f472aa184cae91e462bc9d684de1",
-    "activeSha256": "27915a127a21ec3bfc134f1cedffaafdb989f989a7daaa865558f5d5eca03f91",
+    "activeSha256": "72749ce09f7473a269096e623cb97bd5df6e8c6501c30658959d0da5945e4b6d",
     "edits": [
       {
-        "from": 165,
-        "before": "group",
-        "after": "namespace"
-      },
-      {
-        "from": 294,
-        "before": "",
-        "after": "\ngroup G_geometry = G::*"
-      },
-      {
-        "from": 313,
-        "before": "G",
-        "after": "G_geometry"
+        "from": 0,
+        "before": "nui 1\nstyle Ink {\n width: 2px,\n color: #123456,\n}\nstyle Hidden {\n visible: false,\n}\nstyle Fill {\n width: 2px,\n color: #123456,\n fill: #eebb99,\n fillOpacity: 0.35,\n}\ngroup G {\n point Origin = coordinate(x: 3, y: -4)\n line Edge [Ink] = segment(start: (-31, -47), end: (158.47083333333333, -47))\n}\nlayout L {\n place G(at: (0, 0), scale: 1, angle: 0, mirror: false)\n}\nsvg S(layout: L, layers: [default], margin: 3)\nprint P(layout: L, layers: [default], paper: a4, orientation: portrait, overlap: 10)\n",
+        "after": "nui 1\nstyle Ink {\n width: 2px,\n color: #123456,\n}\nlayer Hidden\nstyle Fill {\n width: 2px,\n color: #123456,\n fill: #eebb99,\n fillOpacity: 0.35,\n}\nnamespace G {\n point Origin = coordinate(x: 3, y: -4)\n line Edge [Ink] = segment(start: (-31, -47), end: (158.47083333333333, -47))\n}\ngroup G_geometry = G::*\nlayout L {\n place G_geometry(at: (0, 0), scale: 1, angle: 0, mirror: false)\n}\nsvg S(layout: L, layers: [default], margin: 3)\nprint P(layout: L, layers: [default], paper: a4, orientation: portrait, overlap: 10)\n"
       }
     ]
   },
@@ -643,22 +598,12 @@
   },
   "d0cb2e43830b15d824122587b3966f77b451ea78a3cbb957557702e623b8256e": {
     "beforeSha256": "d0cb2e43830b15d824122587b3966f77b451ea78a3cbb957557702e623b8256e",
-    "activeSha256": "0213d2c87cba561e7817257d13f60dce98c54d434976e95b01bc116e067a3c0f",
+    "activeSha256": "c8af87358e118014a16df38034589aceae52056461a97f4e4c58019823a900ce",
     "edits": [
       {
-        "from": 165,
-        "before": "group",
-        "after": "namespace"
-      },
-      {
-        "from": 363,
-        "before": "",
-        "after": "\ngroup G_geometry = G::*"
-      },
-      {
-        "from": 382,
-        "before": "G",
-        "after": "G_geometry"
+        "from": 0,
+        "before": "nui 1\nstyle Ink {\n width: 2px,\n color: #123456,\n}\nstyle Hidden {\n visible: false,\n}\nstyle Fill {\n width: 2px,\n color: #123456,\n fill: #eebb99,\n fillOpacity: 0.35,\n}\ngroup G {\n point Origin = coordinate(x: 3, y: -4)\n // preserve this comment\n line Edge [Ink] = segment(start: (0, 0), end: (30, 15))\n\n line Control [Ink] = segment(start: (0, -10), end: (10, -10))\n}\nlayout L {\n place G(at: (0, 0), scale: 1, angle: 0, mirror: false)\n}\nsvg S(layout: L, layers: [default], margin: 3)\nprint P(layout: L, layers: [default], paper: a4, orientation: portrait, overlap: 10)\n",
+        "after": "nui 1\nstyle Ink {\n width: 2px,\n color: #123456,\n}\nlayer Hidden\nstyle Fill {\n width: 2px,\n color: #123456,\n fill: #eebb99,\n fillOpacity: 0.35,\n}\nnamespace G {\n point Origin = coordinate(x: 3, y: -4)\n // preserve this comment\n line Edge [Ink] = segment(start: (0, 0), end: (30, 15))\n\n line Control [Ink] = segment(start: (0, -10), end: (10, -10))\n}\ngroup G_geometry = G::*\nlayout L {\n place G_geometry(at: (0, 0), scale: 1, angle: 0, mirror: false)\n}\nsvg S(layout: L, layers: [default], margin: 3)\nprint P(layout: L, layers: [default], paper: a4, orientation: portrait, overlap: 10)\n"
       }
     ]
   },
@@ -706,22 +651,12 @@
   },
   "9500826892a2fb75b695dd005be870f51d0d3b31e82502cf38269eb6842b0810": {
     "beforeSha256": "9500826892a2fb75b695dd005be870f51d0d3b31e82502cf38269eb6842b0810",
-    "activeSha256": "ed8bdd428fe1aa61c55e5d978c2e0f4470c7da0eccc2e17cbd33aae2ec62bcc9",
+    "activeSha256": "d005f8d73b97b70d2ddd5e9a80deb1f76f62d9056b1848e49efac65f8f1cb047",
     "edits": [
       {
-        "from": 86,
-        "before": "group",
-        "after": "namespace"
-      },
-      {
-        "from": 381,
-        "before": "",
-        "after": "\ngroup G_geometry = G::*"
-      },
-      {
-        "from": 401,
-        "before": "G",
-        "after": "G_geometry"
+        "from": 0,
+        "before": "nui 1\nstyle Ink {\n  width: 2px,\n  color: #123456,\n}\nstyle Hidden {\n visible: false,\n}\ngroup G {\n point Origin = coordinate(x: 3, y: -4)\n line Lead [Hidden] = segment(start: (-10, 0), end: (0, 0))\n curve Curve [Hidden] = bezier(start: (0, 0), end: (10, 5), startAngle: 90, startLength: 40, endAngle: 0, endLength: 40)\n line Joined [Ink] = join(paths: [Lead, Curve], closed: false)\n}\nlayout L {\n  place G(origin: G::Origin, at: (41, -23), scale: 1.5, angle: 30, mirror: true)\n}\nsvg S(layout: L, layers: [default], margin: 0)\n",
+        "after": "nui 1\nstyle Ink {\n  width: 2px,\n  color: #123456,\n}\nlayer Hidden\nnamespace G {\n point Origin = coordinate(x: 3, y: -4)\n line Lead in Hidden = segment(start: (-10, 0), end: (0, 0))\n curve Curve in Hidden = bezier(start: (0, 0), end: (10, 5), startAngle: 90, startLength: 40, endAngle: 0, endLength: 40)\n line Joined [Ink] = join(paths: [Lead, Curve], closed: false)\n}\ngroup G_geometry = G::*\nlayout L {\n  place G_geometry(origin: G::Origin, at: (41, -23), scale: 1.5, angle: 30, mirror: true)\n}\nsvg S(layout: L, layers: [default], margin: 0)\n"
       }
     ]
   },
@@ -1320,22 +1255,12 @@
   },
   "56cac1d05f3a246347066641804c7e04dac725964d5bbf655cea8fd16cee824a": {
     "beforeSha256": "56cac1d05f3a246347066641804c7e04dac725964d5bbf655cea8fd16cee824a",
-    "activeSha256": "3fc98c86ec9e01b3f0c0cd4380f9c9458bc046e75acc8a58263941b32bc9fa06",
+    "activeSha256": "109664740f365647452a28937bed8f2fa3718d28456bb85ea7fc5cc1de4949f6",
     "edits": [
       {
-        "from": 165,
-        "before": "group",
-        "after": "namespace"
-      },
-      {
-        "from": 331,
-        "before": "",
-        "after": "\ngroup G_geometry = G::*"
-      },
-      {
-        "from": 350,
-        "before": "G",
-        "after": "G_geometry"
+        "from": 0,
+        "before": "nui 1\nstyle Ink {\n width: 2px,\n color: #123456,\n}\nstyle Hidden {\n visible: false,\n}\nstyle Fill {\n width: 2px,\n color: #123456,\n fill: #eebb99,\n fillOpacity: 0.35,\n}\ngroup G {\n point Origin = coordinate(x: 3, y: -4)\n line First [Ink] = segment(start: (5, 2), end: (22, 14))\n line Later [Ink] = segment(start: (5, 2), end: (12, 7))\n}\nlayout L {\n place G(at: (0, 0), scale: 1, angle: 0, mirror: false)\n}\nsvg S(layout: L, layers: [default], margin: 3)\nprint P(layout: L, layers: [default], paper: a4, orientation: portrait, overlap: 10)\n",
+        "after": "nui 1\nstyle Ink {\n width: 2px,\n color: #123456,\n}\nlayer Hidden\nstyle Fill {\n width: 2px,\n color: #123456,\n fill: #eebb99,\n fillOpacity: 0.35,\n}\nnamespace G {\n point Origin = coordinate(x: 3, y: -4)\n line First [Ink] = segment(start: (5, 2), end: (22, 14))\n line Later [Ink] = segment(start: (5, 2), end: (12, 7))\n}\ngroup G_geometry = G::*\nlayout L {\n place G_geometry(at: (0, 0), scale: 1, angle: 0, mirror: false)\n}\nsvg S(layout: L, layers: [default], margin: 3)\nprint P(layout: L, layers: [default], paper: a4, orientation: portrait, overlap: 10)\n"
       }
     ]
   },
@@ -1811,43 +1736,23 @@
   },
   "4c853d363eff14591eaa8db071272e6d4b1c42106931fb3677e306d782237a5b": {
     "beforeSha256": "4c853d363eff14591eaa8db071272e6d4b1c42106931fb3677e306d782237a5b",
-    "activeSha256": "6b2f9b0da9b947ef05b1c0cb15793838c7d701be3bac740917878a7be7c41238",
+    "activeSha256": "8e0462148243329186ab28f58eb5a6dd5e19b9281413a90be5e02dd2ac47efbe",
     "edits": [
       {
-        "from": 165,
-        "before": "group",
-        "after": "namespace"
-      },
-      {
-        "from": 273,
-        "before": "",
-        "after": "\ngroup G_geometry = G::*"
-      },
-      {
-        "from": 292,
-        "before": "G",
-        "after": "G_geometry"
+        "from": 0,
+        "before": "nui 1\nstyle Ink {\n width: 2px,\n color: #123456,\n}\nstyle Hidden {\n visible: false,\n}\nstyle Fill {\n width: 2px,\n color: #123456,\n fill: #eebb99,\n fillOpacity: 0.35,\n}\ngroup G {\n point Origin = coordinate(x: 3, y: -4)\n line Edge [Ink] = segment(start: (0, 0), end: (30, 15))\n}\nlayout L {\n place G(at: (0, 0), scale: 1, angle: 0, mirror: false)\n}\nsvg S(layout: L, layers: [default], margin: 3)\nprint P(layout: L, layers: [default], paper: a4, orientation: portrait, overlap: 7)\n",
+        "after": "nui 1\nstyle Ink {\n width: 2px,\n color: #123456,\n}\nlayer Hidden\nstyle Fill {\n width: 2px,\n color: #123456,\n fill: #eebb99,\n fillOpacity: 0.35,\n}\nnamespace G {\n point Origin = coordinate(x: 3, y: -4)\n line Edge [Ink] = segment(start: (0, 0), end: (30, 15))\n}\ngroup G_geometry = G::*\nlayout L {\n place G_geometry(at: (0, 0), scale: 1, angle: 0, mirror: false)\n}\nsvg S(layout: L, layers: [default], margin: 3)\nprint P(layout: L, layers: [default], paper: a4, orientation: portrait, overlap: 7)\n"
       }
     ]
   },
   "108e41ed02843f4a7b292b2985aa333a5a119b9bfcc1a81c3ae7c5f50a8abd35": {
     "beforeSha256": "108e41ed02843f4a7b292b2985aa333a5a119b9bfcc1a81c3ae7c5f50a8abd35",
-    "activeSha256": "ceec660ab88f38369a95e81213ef724cb0b6b32a2b665961f865610abd828745",
+    "activeSha256": "d6fc386a973e8d5216880496007750e58cff514e5849abd881a2d68c9f5aac5c",
     "edits": [
       {
-        "from": 165,
-        "before": "group",
-        "after": "namespace"
-      },
-      {
-        "from": 418,
-        "before": "",
-        "after": "\ngroup G_geometry = G::*"
-      },
-      {
-        "from": 437,
-        "before": "G",
-        "after": "G_geometry"
+        "from": 0,
+        "before": "nui 1\nstyle Ink {\n width: 2px,\n color: #123456,\n}\nstyle Hidden {\n visible: false,\n}\nstyle Fill {\n width: 2px,\n color: #123456,\n fill: #eebb99,\n fillOpacity: 0.35,\n}\ngroup G {\n point Origin = coordinate(x: 3, y: -4)\n point Scheduling = coordinate(x: 0, y: 0)\n line First [Ink] = segment(start: Later.start, end: (22, 14))\n line Later [Ink] = segment(start: Anchor, end: (12, 7))\n point Anchor = coordinate(x: 5, y: 2)\n}\nlayout L {\n place G(at: (0, 0), scale: 1, angle: 0, mirror: false)\n}\nsvg S(layout: L, layers: [default], margin: 3)\nprint P(layout: L, layers: [default], paper: a4, orientation: portrait, overlap: 10)\n",
+        "after": "nui 1\nstyle Ink {\n width: 2px,\n color: #123456,\n}\nlayer Hidden\nstyle Fill {\n width: 2px,\n color: #123456,\n fill: #eebb99,\n fillOpacity: 0.35,\n}\nnamespace G {\n point Origin = coordinate(x: 3, y: -4)\n point Scheduling = coordinate(x: 0, y: 0)\n line First [Ink] = segment(start: Later.start, end: (22, 14))\n line Later [Ink] = segment(start: Anchor, end: (12, 7))\n point Anchor = coordinate(x: 5, y: 2)\n}\ngroup G_geometry = G::*\nlayout L {\n place G_geometry(at: (0, 0), scale: 1, angle: 0, mirror: false)\n}\nsvg S(layout: L, layers: [default], margin: 3)\nprint P(layout: L, layers: [default], paper: a4, orientation: portrait, overlap: 10)\n"
       }
     ]
   },
@@ -1875,43 +1780,23 @@
   },
   "ddfe156aa26244843ff1d4ea56271ba124a7a153eb5560c6ac3d89f0863702b6": {
     "beforeSha256": "ddfe156aa26244843ff1d4ea56271ba124a7a153eb5560c6ac3d89f0863702b6",
-    "activeSha256": "07d08dd62cc4b483ed9e6b91a3ce6fb01a51e44293b8258f5ab3abe531b8c898",
+    "activeSha256": "bf9ceccfa1765879a0c980a5410660251f680df3fd9252463722c7fe686ac349",
     "edits": [
       {
-        "from": 165,
-        "before": "group",
-        "after": "namespace"
-      },
-      {
-        "from": 524,
-        "before": "",
-        "after": "\ngroup G_geometry = G::*"
-      },
-      {
-        "from": 543,
-        "before": "G",
-        "after": "G_geometry"
+        "from": 0,
+        "before": "nui 1\nstyle Ink {\n width: 2px,\n color: #123456,\n}\nstyle Hidden {\n visible: false,\n}\nstyle Fill {\n width: 2px,\n color: #123456,\n fill: #eebb99,\n fillOpacity: 0.35,\n}\ngroup G {\n point Origin = coordinate(x: 3, y: -4)\n line A [Hidden] = segment(start: (0, 0), end: (20, 0))\n arc B [Hidden] = arc(center: (20, 10), radius: 10, start: -90, end: 90)\n curve C [Hidden] = bezier(start: (20, 20), end: (0, 0), startAngle: 180, startLength: 10, endAngle: 270, endLength: 10)\n line Joined [Ink] = join(paths: [A, B, C], closed: true)\n}\nlayout L {\n place G(origin: G::Origin, at: (41, -23), scale: 1.7, angle: 23, mirror: true)\n}\nsvg S(layout: L, layers: [default], margin: 3)\nprint P(layout: L, layers: [default], paper: a4, orientation: portrait, overlap: 10)\n",
+        "after": "nui 1\nstyle Ink {\n width: 2px,\n color: #123456,\n}\nlayer Hidden\nstyle Fill {\n width: 2px,\n color: #123456,\n fill: #eebb99,\n fillOpacity: 0.35,\n}\nnamespace G {\n point Origin = coordinate(x: 3, y: -4)\n line A in Hidden = segment(start: (0, 0), end: (20, 0))\n arc B in Hidden = arc(center: (20, 10), radius: 10, start: -90, end: 90)\n curve C in Hidden = bezier(start: (20, 20), end: (0, 0), startAngle: 180, startLength: 10, endAngle: 270, endLength: 10)\n line Joined [Ink] = join(paths: [A, B, C], closed: true)\n}\ngroup G_geometry = G::*\nlayout L {\n place G_geometry(origin: G::Origin, at: (41, -23), scale: 1.7, angle: 23, mirror: true)\n}\nsvg S(layout: L, layers: [default], margin: 3)\nprint P(layout: L, layers: [default], paper: a4, orientation: portrait, overlap: 10)\n"
       }
     ]
   },
   "184c51d2b8e989d8b5f875426138a6e0eb9ec5351b0a9628821c5a96df52f9f8": {
     "beforeSha256": "184c51d2b8e989d8b5f875426138a6e0eb9ec5351b0a9628821c5a96df52f9f8",
-    "activeSha256": "efba7dc13deafba83a32952e6abd10b44c6d9c0feee632461366c3e0072341db",
+    "activeSha256": "1b2a20323e6b711ded4defb83ce6f0bcf095fcd0f1240d5431557e7124f3ac34",
     "edits": [
       {
-        "from": 246,
-        "before": "group",
-        "after": "namespace"
-      },
-      {
-        "from": 539,
-        "before": "",
-        "after": "\ngroup G_geometry = G::*"
-      },
-      {
-        "from": 558,
-        "before": "G",
-        "after": "G_geometry"
+        "from": 0,
+        "before": "nui 1\nstyle Blue {\n width: 2px,\n color: #123456,\n fill: #3366cc,\n fillOpacity: 0.75,\n}\nstyle Ink {\n width: 2px,\n color: #123456,\n}\nstyle Hidden {\n visible: false,\n}\nstyle Fill {\n width: 2px,\n color: #123456,\n fill: #eebb99,\n fillOpacity: 0.35,\n}\ngroup G {\n point Origin = coordinate(x: 3, y: -4)\n line Outer [Fill] = polyline(points: [(0, 0), (40, 0), (40, 30), (0, 30)], closed: true)\n line Inner [Blue] = polyline(points: [(10, 10), (30, 10), (30, 20), (10, 20)], closed: true)\n line Edge [Ink] = segment(start: (0, 15), end: (40, 15))\n}\nlayout L {\n place G(at: (0, 0), scale: 1, angle: 0, mirror: false)\n}\nsvg S(layout: L, layers: [default], margin: 3)\nprint P(layout: L, layers: [default], paper: a4, orientation: portrait, overlap: 10)\n",
+        "after": "nui 1\nstyle Blue {\n width: 2px,\n color: #123456,\n fill: #3366cc,\n fillOpacity: 0.75,\n}\nstyle Ink {\n width: 2px,\n color: #123456,\n}\nlayer Hidden\nstyle Fill {\n width: 2px,\n color: #123456,\n fill: #eebb99,\n fillOpacity: 0.35,\n}\nnamespace G {\n point Origin = coordinate(x: 3, y: -4)\n line Outer [Fill] = polyline(points: [(0, 0), (40, 0), (40, 30), (0, 30)], closed: true)\n line Inner [Blue] = polyline(points: [(10, 10), (30, 10), (30, 20), (10, 20)], closed: true)\n line Edge [Ink] = segment(start: (0, 15), end: (40, 15))\n}\ngroup G_geometry = G::*\nlayout L {\n place G_geometry(at: (0, 0), scale: 1, angle: 0, mirror: false)\n}\nsvg S(layout: L, layers: [default], margin: 3)\nprint P(layout: L, layers: [default], paper: a4, orientation: portrait, overlap: 10)\n"
       }
     ]
   },
@@ -1959,22 +1844,12 @@
   },
   "d99983ec589c977a8d12aea69b9d2918416c9adbd01aa1711aba887d9db3682a": {
     "beforeSha256": "d99983ec589c977a8d12aea69b9d2918416c9adbd01aa1711aba887d9db3682a",
-    "activeSha256": "0243b20307f24757e4545491b7c0db03262338eb318b92fbf981733fc927b4ad",
+    "activeSha256": "c3a9650d83d823838121c05cdb0d2ebe3a84e2694d5e191019fb7550c7d41815",
     "edits": [
       {
-        "from": 165,
-        "before": "group",
-        "after": "namespace"
-      },
-      {
-        "from": 331,
-        "before": "",
-        "after": "\ngroup G_geometry = G::*"
-      },
-      {
-        "from": 350,
-        "before": "G",
-        "after": "G_geometry"
+        "from": 0,
+        "before": "nui 1\nstyle Ink {\n width: 2px,\n color: #123456,\n}\nstyle Hidden {\n visible: false,\n}\nstyle Fill {\n width: 2px,\n color: #123456,\n fill: #eebb99,\n fillOpacity: 0.35,\n}\ngroup G {\n point Origin = coordinate(x: 3, y: -4)\n for i in range(min: 0, max: 1, step: 1) {\n line Edge [Ink] = segment(start: (i * 20, 0), end: (i * 20 + 8, 3))\n }\n}\nlayout L {\n place G(at: (0, 0), scale: 1, angle: 0, mirror: false)\n}\nsvg S(layout: L, layers: [default], margin: 3)\nprint P(layout: L, layers: [default], paper: a4, orientation: portrait, overlap: 10)\n",
+        "after": "nui 1\nstyle Ink {\n width: 2px,\n color: #123456,\n}\nlayer Hidden\nstyle Fill {\n width: 2px,\n color: #123456,\n fill: #eebb99,\n fillOpacity: 0.35,\n}\nnamespace G {\n point Origin = coordinate(x: 3, y: -4)\n for i in range(min: 0, max: 1, step: 1) {\n line Edge [Ink] = segment(start: (i * 20, 0), end: (i * 20 + 8, 3))\n }\n}\ngroup G_geometry = G::*\nlayout L {\n place G_geometry(at: (0, 0), scale: 1, angle: 0, mirror: false)\n}\nsvg S(layout: L, layers: [default], margin: 3)\nprint P(layout: L, layers: [default], paper: a4, orientation: portrait, overlap: 10)\n"
       }
     ]
   },
@@ -2053,43 +1928,23 @@
   },
   "c442b24089458df6f17ca10c0fb7d8199b30c6ef4c77cacddade57822279e4c3": {
     "beforeSha256": "c442b24089458df6f17ca10c0fb7d8199b30c6ef4c77cacddade57822279e4c3",
-    "activeSha256": "ff248731fa1a6579165eaa62b26bc87520b24ad8656949953563cefb0fae81a3",
+    "activeSha256": "284ae3ea9ee07e5ddf6b198c1b19ca4d92e246ad21bb229a8149e5e1a0809aaa",
     "edits": [
       {
-        "from": 165,
-        "before": "group",
-        "after": "namespace"
-      },
-      {
-        "from": 272,
-        "before": "",
-        "after": "\ngroup G_geometry = G::*"
-      },
-      {
-        "from": 291,
-        "before": "G",
-        "after": "G_geometry"
+        "from": 0,
+        "before": "nui 1\nstyle Ink {\n width: 2px,\n color: #123456,\n}\nstyle Hidden {\n visible: false,\n}\nstyle Fill {\n width: 2px,\n color: #123456,\n fill: #eebb99,\n fillOpacity: 0.35,\n}\ngroup G {\n point Origin = coordinate(x: 3, y: -4)\n text Label = label(text: \"A\", anchor: (0, 0), size: 4)\n}\nlayout L {\n place G(at: (0, 0), scale: 1, angle: 0, mirror: false)\n}\nsvg S(layout: L, layers: [default], margin: 3)\nprint P(layout: L, layers: [default], paper: a4, orientation: portrait, overlap: 10)\n",
+        "after": "nui 1\nstyle Ink {\n width: 2px,\n color: #123456,\n}\nlayer Hidden\nstyle Fill {\n width: 2px,\n color: #123456,\n fill: #eebb99,\n fillOpacity: 0.35,\n}\nnamespace G {\n point Origin = coordinate(x: 3, y: -4)\n text Label = label(text: \"A\", anchor: (0, 0), size: 4)\n}\ngroup G_geometry = G::*\nlayout L {\n place G_geometry(at: (0, 0), scale: 1, angle: 0, mirror: false)\n}\nsvg S(layout: L, layers: [default], margin: 3)\nprint P(layout: L, layers: [default], paper: a4, orientation: portrait, overlap: 10)\n"
       }
     ]
   },
   "fda710c94756ba5ff646c779a39a9eabc08722b94661dd2cecb9c299ca404060": {
     "beforeSha256": "fda710c94756ba5ff646c779a39a9eabc08722b94661dd2cecb9c299ca404060",
-    "activeSha256": "8d4718fd595d990486025f522a287a243975e87eef96513ac24b419ade522aac",
+    "activeSha256": "0d2410c36f7d63d7d0a77a3be0966851a1e56b47a8672546eec9b4ffe70d9cbe",
     "edits": [
       {
-        "from": 165,
-        "before": "group",
-        "after": "namespace"
-      },
-      {
-        "from": 284,
-        "before": "",
-        "after": "\ngroup G_geometry = G::*"
-      },
-      {
-        "from": 303,
-        "before": "G",
-        "after": "G_geometry"
+        "from": 0,
+        "before": "nui 1\nstyle Ink {\n width: 2px,\n color: #123456,\n}\nstyle Hidden {\n visible: false,\n}\nstyle Fill {\n width: 2px,\n color: #123456,\n fill: #eebb99,\n fillOpacity: 0.35,\n}\ngroup G {\n point Origin = coordinate(x: 3, y: -4)\n line Edge [Ink] = segment(start: (-10000, -700), end: (500, -300))\n}\nlayout L {\n place G(at: (0, 0), scale: 1, angle: 0, mirror: false)\n}\nsvg S(layout: L, layers: [default], margin: 11)\nprint P(layout: L, layers: [default], paper: a4, orientation: portrait, overlap: 10)\n",
+        "after": "nui 1\nstyle Ink {\n width: 2px,\n color: #123456,\n}\nlayer Hidden\nstyle Fill {\n width: 2px,\n color: #123456,\n fill: #eebb99,\n fillOpacity: 0.35,\n}\nnamespace G {\n point Origin = coordinate(x: 3, y: -4)\n line Edge [Ink] = segment(start: (-10000, -700), end: (500, -300))\n}\ngroup G_geometry = G::*\nlayout L {\n place G_geometry(at: (0, 0), scale: 1, angle: 0, mirror: false)\n}\nsvg S(layout: L, layers: [default], margin: 11)\nprint P(layout: L, layers: [default], paper: a4, orientation: portrait, overlap: 10)\n"
       }
     ]
   },
@@ -2157,22 +2012,12 @@
   },
   "3dcb95ebe148c04c2d73da86c643ea58a4ce3784c34b1c5aa240cf9b66109e84": {
     "beforeSha256": "3dcb95ebe148c04c2d73da86c643ea58a4ce3784c34b1c5aa240cf9b66109e84",
-    "activeSha256": "817deae84432a7621c3676fcc7685258cc93214577b636e41c80dc80d3ba3d2c",
+    "activeSha256": "476d8aa805370496ede7996e50914455bf3b90bcfd5261a963e19455ff44b43c",
     "edits": [
       {
-        "from": 165,
-        "before": "group",
-        "after": "namespace"
-      },
-      {
-        "from": 312,
-        "before": "",
-        "after": "\ngroup G_geometry = G::*"
-      },
-      {
-        "from": 331,
-        "before": "G",
-        "after": "G_geometry"
+        "from": 0,
+        "before": "nui 1\nstyle Ink {\n width: 2px,\n color: #123456,\n}\nstyle Hidden {\n visible: false,\n}\nstyle Fill {\n width: 2px,\n color: #123456,\n fill: #eebb99,\n fillOpacity: 0.35,\n}\ngroup G {\n point Origin = coordinate(x: 3, y: -4)\n arc Curve [Ink] = arc(center: (3, -5), radius: 17, start: 150, end: 30, direction: @clockwise)\n}\nlayout L {\n place G(origin: G::Origin, at: (41, -23), scale: 1.4, angle: 29, mirror: true)\n}\nsvg S(layout: L, layers: [default], margin: 3)\nprint P(layout: L, layers: [default], paper: a4, orientation: portrait, overlap: 10)\n",
+        "after": "nui 1\nstyle Ink {\n width: 2px,\n color: #123456,\n}\nlayer Hidden\nstyle Fill {\n width: 2px,\n color: #123456,\n fill: #eebb99,\n fillOpacity: 0.35,\n}\nnamespace G {\n point Origin = coordinate(x: 3, y: -4)\n arc Curve [Ink] = arc(center: (3, -5), radius: 17, start: 150, end: 30, direction: @clockwise)\n}\ngroup G_geometry = G::*\nlayout L {\n place G_geometry(origin: G::Origin, at: (41, -23), scale: 1.4, angle: 29, mirror: true)\n}\nsvg S(layout: L, layers: [default], margin: 3)\nprint P(layout: L, layers: [default], paper: a4, orientation: portrait, overlap: 10)\n"
       }
     ]
   },
@@ -2375,22 +2220,12 @@
   },
   "1a44b9ccc9d88af7d127175c5b10e7aaca16c86497e820807916c03a59d42102": {
     "beforeSha256": "1a44b9ccc9d88af7d127175c5b10e7aaca16c86497e820807916c03a59d42102",
-    "activeSha256": "00f767eb31a185ec11cdd1bcdbab14e187762fca9cd6c9b85771c22e3484d910",
+    "activeSha256": "19923dac4c8e90753ffe96fb41180e21fbf9efeb19ab52e7e3ef923c021e30fd",
     "edits": [
       {
-        "from": 165,
-        "before": "group",
-        "after": "namespace"
-      },
-      {
-        "from": 334,
-        "before": "",
-        "after": "\ngroup G_geometry = G::*"
-      },
-      {
-        "from": 353,
-        "before": "G",
-        "after": "G_geometry"
+        "from": 0,
+        "before": "nui 1\nstyle Ink {\n width: 2px,\n color: #123456,\n}\nstyle Hidden {\n visible: false,\n}\nstyle Fill {\n width: 2px,\n color: #123456,\n fill: #eebb99,\n fillOpacity: 0.35,\n}\ngroup G {\n point Origin = coordinate(x: 3, y: -4)\n curve Curve [Ink] = bezier(start: (0, 0), end: (10, 5), startAngle: 90, startLength: 40, endAngle: 0, endLength: 40)\n}\nlayout L {\n place G(origin: G::Origin, at: (41, -23), scale: 1.7, angle: 37, mirror: true)\n}\nsvg S(layout: L, layers: [default], margin: 3)\nprint P(layout: L, layers: [default], paper: a4, orientation: portrait, overlap: 10)\n",
+        "after": "nui 1\nstyle Ink {\n width: 2px,\n color: #123456,\n}\nlayer Hidden\nstyle Fill {\n width: 2px,\n color: #123456,\n fill: #eebb99,\n fillOpacity: 0.35,\n}\nnamespace G {\n point Origin = coordinate(x: 3, y: -4)\n curve Curve [Ink] = bezier(start: (0, 0), end: (10, 5), startAngle: 90, startLength: 40, endAngle: 0, endLength: 40)\n}\ngroup G_geometry = G::*\nlayout L {\n place G_geometry(origin: G::Origin, at: (41, -23), scale: 1.7, angle: 37, mirror: true)\n}\nsvg S(layout: L, layers: [default], margin: 3)\nprint P(layout: L, layers: [default], paper: a4, orientation: portrait, overlap: 10)\n"
       }
     ]
   },
@@ -2601,27 +2436,12 @@
   },
   "08967929f3d222cfaa5d4f311430011158f2a142c5b090c6f7db40edeb36f452": {
     "beforeSha256": "08967929f3d222cfaa5d4f311430011158f2a142c5b090c6f7db40edeb36f452",
-    "activeSha256": "b4266df5b2044ae9f9e42300f4536ef51d2d66203452353e7546a0d3ac1b0eee",
+    "activeSha256": "ae27db68b6ea3694163cd60f0adef309506de6f9acf3ab12ca6a43015747b497",
     "edits": [
       {
-        "from": 165,
-        "before": "group",
-        "after": "namespace"
-      },
-      {
-        "from": 331,
-        "before": "",
-        "after": "\ngroup G_geometry = G::*"
-      },
-      {
-        "from": 350,
-        "before": "G",
-        "after": "G_geometry"
-      },
-      {
-        "from": 406,
-        "before": "G",
-        "after": "G_geometry"
+        "from": 0,
+        "before": "nui 1\nstyle Ink {\n width: 2px,\n color: #123456,\n}\nstyle Hidden {\n visible: false,\n}\nstyle Fill {\n width: 2px,\n color: #123456,\n fill: #eebb99,\n fillOpacity: 0.35,\n}\ngroup G {\n point Origin = coordinate(x: 3, y: -4)\n for i in range(min: 0, max: 1, step: 1) {\n line Edge [Ink] = segment(start: (i * 20, 0), end: (i * 20 + 8, 3))\n }\n}\nlayout L {\n place G(at: (0, 0), scale: 1, angle: 0, mirror: false)\n place G(at: (70, -20), scale: 0.7, angle: 21, mirror: false)\n}\nsvg S(layout: L, layers: [default], margin: 3)\nprint P(layout: L, layers: [default], paper: a4, orientation: portrait, overlap: 10)\n",
+        "after": "nui 1\nstyle Ink {\n width: 2px,\n color: #123456,\n}\nlayer Hidden\nstyle Fill {\n width: 2px,\n color: #123456,\n fill: #eebb99,\n fillOpacity: 0.35,\n}\nnamespace G {\n point Origin = coordinate(x: 3, y: -4)\n for i in range(min: 0, max: 1, step: 1) {\n line Edge [Ink] = segment(start: (i * 20, 0), end: (i * 20 + 8, 3))\n }\n}\ngroup G_geometry = G::*\nlayout L {\n place G_geometry(at: (0, 0), scale: 1, angle: 0, mirror: false)\n place G_geometry(at: (70, -20), scale: 0.7, angle: 21, mirror: false)\n}\nsvg S(layout: L, layers: [default], margin: 3)\nprint P(layout: L, layers: [default], paper: a4, orientation: portrait, overlap: 10)\n"
       }
     ]
   },
@@ -2649,22 +2469,12 @@
   },
   "c2505f4f8008759f09386fc004d73f274c8da722992590fae0b375d758f2308c": {
     "beforeSha256": "c2505f4f8008759f09386fc004d73f274c8da722992590fae0b375d758f2308c",
-    "activeSha256": "486b037bf9582f88eaa50d5b1ec9b743ebbd68e65fcc541d0963c40232929180",
+    "activeSha256": "e858f87a44c4a5e7742b70ba48910c078e9df6f97d7c4dc2cc7c6653ce0e51d1",
     "edits": [
       {
-        "from": 165,
-        "before": "group",
-        "after": "namespace"
-      },
-      {
-        "from": 319,
-        "before": "",
-        "after": "\ngroup G_geometry = G::*"
-      },
-      {
-        "from": 338,
-        "before": "G",
-        "after": "G_geometry"
+        "from": 0,
+        "before": "nui 1\nstyle Ink {\n width: 2px,\n color: #123456,\n}\nstyle Hidden {\n visible: false,\n}\nstyle Fill {\n width: 2px,\n color: #123456,\n fill: #eebb99,\n fillOpacity: 0.35,\n}\ngroup G {\n point Origin = coordinate(x: 3, y: -4)\n arc Curve [Ink] = arc(center: (3, -5), radius: 17, start: 30, end: 150, direction: @counterclockwise)\n}\nlayout L {\n place G(origin: G::Origin, at: (41, -23), scale: 1.4, angle: 29, mirror: true)\n}\nsvg S(layout: L, layers: [default], margin: 3)\nprint P(layout: L, layers: [default], paper: a4, orientation: portrait, overlap: 10)\n",
+        "after": "nui 1\nstyle Ink {\n width: 2px,\n color: #123456,\n}\nlayer Hidden\nstyle Fill {\n width: 2px,\n color: #123456,\n fill: #eebb99,\n fillOpacity: 0.35,\n}\nnamespace G {\n point Origin = coordinate(x: 3, y: -4)\n arc Curve [Ink] = arc(center: (3, -5), radius: 17, start: 30, end: 150, direction: @counterclockwise)\n}\ngroup G_geometry = G::*\nlayout L {\n place G_geometry(origin: G::Origin, at: (41, -23), scale: 1.4, angle: 29, mirror: true)\n}\nsvg S(layout: L, layers: [default], margin: 3)\nprint P(layout: L, layers: [default], paper: a4, orientation: portrait, overlap: 10)\n"
       }
     ]
   },
@@ -2711,22 +2521,12 @@
   },
   "c3316ccfdb3952be09c9919603ce8acdfc479cc2ea2551097bb84e84a07ef734": {
     "beforeSha256": "c3316ccfdb3952be09c9919603ce8acdfc479cc2ea2551097bb84e84a07ef734",
-    "activeSha256": "ca670a2490cc4c0730e299efeb7ece1b8b2cf284dca9ccbcfef7363e23c07334",
+    "activeSha256": "c725224ed96f51532df462c60d57de6e930db720316def9a595da0f40a1d6a23",
     "edits": [
       {
-        "from": 165,
-        "before": "group",
-        "after": "namespace"
-      },
-      {
-        "from": 273,
-        "before": "",
-        "after": "\ngroup G_geometry = G::*"
-      },
-      {
-        "from": 292,
-        "before": "G",
-        "after": "G_geometry"
+        "from": 0,
+        "before": "nui 1\nstyle Ink {\n width: 2px,\n color: #123456,\n}\nstyle Hidden {\n visible: false,\n}\nstyle Fill {\n width: 2px,\n color: #123456,\n fill: #eebb99,\n fillOpacity: 0.35,\n}\ngroup G {\n point Origin = coordinate(x: 3, y: -4)\n line Edge [Ink] = segment(start: (0, 0), end: (0, 3.2))\n}\nlayout L {\n place G(at: (0, 0), scale: 1, angle: 0, mirror: false)\n}\nsvg S(layout: L, layers: [default], margin: 3)\nprint P(layout: L, layers: [default], paper: a4, orientation: portrait, overlap: 10)\n",
+        "after": "nui 1\nstyle Ink {\n width: 2px,\n color: #123456,\n}\nlayer Hidden\nstyle Fill {\n width: 2px,\n color: #123456,\n fill: #eebb99,\n fillOpacity: 0.35,\n}\nnamespace G {\n point Origin = coordinate(x: 3, y: -4)\n line Edge [Ink] = segment(start: (0, 0), end: (0, 3.2))\n}\ngroup G_geometry = G::*\nlayout L {\n place G_geometry(at: (0, 0), scale: 1, angle: 0, mirror: false)\n}\nsvg S(layout: L, layers: [default], margin: 3)\nprint P(layout: L, layers: [default], paper: a4, orientation: portrait, overlap: 10)\n"
       }
     ]
   },
@@ -2914,22 +2714,12 @@
   },
   "00d7a65f091b6feb95bcf38e56a179e0dc986140587567b13db646ed3f75ce71": {
     "beforeSha256": "00d7a65f091b6feb95bcf38e56a179e0dc986140587567b13db646ed3f75ce71",
-    "activeSha256": "9103ac0c0ac5ac7d47b5e5e0582522f40d4a24f10511d1f858ac32fe1983d453",
+    "activeSha256": "5fafa4139c2a3becf215b9944074c0334bdee0638001793e7dc401a93ec50ba5",
     "edits": [
       {
-        "from": 165,
-        "before": "group",
-        "after": "namespace"
-      },
-      {
-        "from": 657,
-        "before": "",
-        "after": "\ngroup G_geometry = G::*"
-      },
-      {
-        "from": 676,
-        "before": "G",
-        "after": "G_geometry"
+        "from": 0,
+        "before": "nui 1\nstyle Ink {\n width: 2px,\n color: #123456,\n}\nstyle Hidden {\n visible: false,\n}\nstyle Fill {\n width: 2px,\n color: #123456,\n fill: #eebb99,\n fillOpacity: 0.35,\n}\ngroup G {\n point Origin = coordinate(x: 3, y: -4)\n line A [Hidden] = segment(start: (0, 0), end: (250, 0))\n line B [Hidden] = segment(start: (250, 0), end: (0, 40))\n line C [Hidden] = segment(start: (0, 40), end: (0, 0))\n line Joined [Ink] = join(paths: [A, B, C], closed: true)\n line Base [Hidden] = polyline(points: [(280, 0), (310, 0), (310, 20), (280, 20)], closed: true)\n line Offset [Fill] = offset(sources: [Base], distance: 2, side: @left, closed: true, suppressTrimWarnings: false)\n}\nlayout L {\n place G(at: (-51, -22), scale: 1, angle: 17, mirror: false)\n}\nsvg S(layout: L, layers: [default], margin: 3)\nprint P(layout: L, layers: [default], paper: a4, orientation: portrait, overlap: 10)\n",
+        "after": "nui 1\nstyle Ink {\n width: 2px,\n color: #123456,\n}\nlayer Hidden\nstyle Fill {\n width: 2px,\n color: #123456,\n fill: #eebb99,\n fillOpacity: 0.35,\n}\nnamespace G {\n point Origin = coordinate(x: 3, y: -4)\n line A in Hidden = segment(start: (0, 0), end: (250, 0))\n line B in Hidden = segment(start: (250, 0), end: (0, 40))\n line C in Hidden = segment(start: (0, 40), end: (0, 0))\n line Joined [Ink] = join(paths: [A, B, C], closed: true)\n line Base in Hidden = polyline(points: [(280, 0), (310, 0), (310, 20), (280, 20)], closed: true)\n line Offset [Fill] = offset(sources: [Base], distance: 2, side: @left, closed: true, suppressTrimWarnings: false)\n}\ngroup G_geometry = G::*\nlayout L {\n place G_geometry(at: (-51, -22), scale: 1, angle: 17, mirror: false)\n}\nsvg S(layout: L, layers: [default], margin: 3)\nprint P(layout: L, layers: [default], paper: a4, orientation: portrait, overlap: 10)\n"
       }
     ]
   },
@@ -3083,85 +2873,45 @@
   },
   "1cd1745a85ec4f8b03932663523a24ca59fac1f5d1487148476b96ef65fda1d8": {
     "beforeSha256": "1cd1745a85ec4f8b03932663523a24ca59fac1f5d1487148476b96ef65fda1d8",
-    "activeSha256": "50fdca3879a3b4e22e43c05367d484c4cffd77b70bc74eb92297c391fe4a28f3",
+    "activeSha256": "9793ba446d5ee7d9229e56897c77e16de7b0dde06e5ac0899e2b97967d6fc7e0",
     "edits": [
       {
-        "from": 165,
-        "before": "group",
-        "after": "namespace"
-      },
-      {
-        "from": 334,
-        "before": "",
-        "after": "\ngroup G_geometry = G::*"
-      },
-      {
-        "from": 353,
-        "before": "G",
-        "after": "G_geometry"
+        "from": 0,
+        "before": "nui 1\nstyle Ink {\n width: 2px,\n color: #123456,\n}\nstyle Hidden {\n visible: false,\n}\nstyle Fill {\n width: 2px,\n color: #123456,\n fill: #eebb99,\n fillOpacity: 0.35,\n}\ngroup G {\n point Origin = coordinate(x: 3, y: -4)\n curve Curve [Ink] = bezier(start: (0, 0), end: (10, 5), startAngle: 90, startLength: 40, endAngle: 0, endLength: 40)\n}\nlayout L {\n place G(at: (0, 0), scale: 2, angle: 0, mirror: false)\n}\nsvg S(layout: L, layers: [default], margin: 3)\nprint P(layout: L, layers: [default], paper: a4, orientation: portrait, overlap: 10)\n",
+        "after": "nui 1\nstyle Ink {\n width: 2px,\n color: #123456,\n}\nlayer Hidden\nstyle Fill {\n width: 2px,\n color: #123456,\n fill: #eebb99,\n fillOpacity: 0.35,\n}\nnamespace G {\n point Origin = coordinate(x: 3, y: -4)\n curve Curve [Ink] = bezier(start: (0, 0), end: (10, 5), startAngle: 90, startLength: 40, endAngle: 0, endLength: 40)\n}\ngroup G_geometry = G::*\nlayout L {\n place G_geometry(at: (0, 0), scale: 2, angle: 0, mirror: false)\n}\nsvg S(layout: L, layers: [default], margin: 3)\nprint P(layout: L, layers: [default], paper: a4, orientation: portrait, overlap: 10)\n"
       }
     ]
   },
   "1199f8bcb20cea6f538449c536c56c43857f1c869bf269dac9799d9a770b3548": {
     "beforeSha256": "1199f8bcb20cea6f538449c536c56c43857f1c869bf269dac9799d9a770b3548",
-    "activeSha256": "1cb603d22e2d0e50b802613ec99cf4a363de79f3017df1d41af32a9396847b3d",
+    "activeSha256": "46c87c3a02c419510a812306dd4e08c6db253880ce955d415cef02e0971170fc",
     "edits": [
       {
-        "from": 165,
-        "before": "group",
-        "after": "namespace"
-      },
-      {
-        "from": 304,
-        "before": "",
-        "after": "\ngroup G_geometry = G::*"
-      },
-      {
-        "from": 323,
-        "before": "G",
-        "after": "G_geometry"
+        "from": 0,
+        "before": "nui 1\nstyle Ink {\n width: 2px,\n color: #123456,\n}\nstyle Hidden {\n visible: false,\n}\nstyle Fill {\n width: 2px,\n color: #123456,\n fill: #eebb99,\n fillOpacity: 0.35,\n}\ngroup G {\n point Origin = coordinate(x: 3, y: -4)\n line Edge [Ink] = polyline(points: [(-37, -41), (313, -21), (73, 209)], closed: false)\n}\nlayout L {\n place G(at: (0, 0), scale: 1, angle: 0, mirror: false)\n}\nsvg S(layout: L, layers: [default], margin: 3)\nprint P(layout: L, layers: [default], paper: a4, orientation: landscape, overlap: 10)\n",
+        "after": "nui 1\nstyle Ink {\n width: 2px,\n color: #123456,\n}\nlayer Hidden\nstyle Fill {\n width: 2px,\n color: #123456,\n fill: #eebb99,\n fillOpacity: 0.35,\n}\nnamespace G {\n point Origin = coordinate(x: 3, y: -4)\n line Edge [Ink] = polyline(points: [(-37, -41), (313, -21), (73, 209)], closed: false)\n}\ngroup G_geometry = G::*\nlayout L {\n place G_geometry(at: (0, 0), scale: 1, angle: 0, mirror: false)\n}\nsvg S(layout: L, layers: [default], margin: 3)\nprint P(layout: L, layers: [default], paper: a4, orientation: landscape, overlap: 10)\n"
       }
     ]
   },
   "cefb18d6b8bfe91b00000563a69ba06e09ea9160511d4b763b647c5fff0d4dc3": {
     "beforeSha256": "cefb18d6b8bfe91b00000563a69ba06e09ea9160511d4b763b647c5fff0d4dc3",
-    "activeSha256": "75e96d93613b2b1e6b2cdecc4a8efbae435b8c607142a99c6ec9794c835d1ac4",
+    "activeSha256": "476aefb06427d7ac6867d40a6008f4cf02c70cbda09ac2b4840cee2d20d39212",
     "edits": [
       {
-        "from": 165,
-        "before": "group",
-        "after": "namespace"
-      },
-      {
-        "from": 273,
-        "before": "",
-        "after": "\ngroup G_geometry = G::*"
-      },
-      {
-        "from": 292,
-        "before": "G",
-        "after": "G_geometry"
+        "from": 0,
+        "before": "nui 1\nstyle Ink {\n width: 2px,\n color: #123456,\n}\nstyle Hidden {\n visible: false,\n}\nstyle Fill {\n width: 2px,\n color: #123456,\n fill: #eebb99,\n fillOpacity: 0.35,\n}\ngroup G {\n point Origin = coordinate(x: 3, y: -4)\n line Edge [Ink] = segment(start: (0, 0), end: (30, 15))\n}\nlayout L {\n place G(at: (0, 0), scale: 1, angle: 0, mirror: false)\n}\nsvg S(layout: L, layers: [default], margin: 3)\nprint P(layout: L, layers: [default], paper: a4, orientation: portrait, overlap: 10)\n",
+        "after": "nui 1\nstyle Ink {\n width: 2px,\n color: #123456,\n}\nlayer Hidden\nstyle Fill {\n width: 2px,\n color: #123456,\n fill: #eebb99,\n fillOpacity: 0.35,\n}\nnamespace G {\n point Origin = coordinate(x: 3, y: -4)\n line Edge [Ink] = segment(start: (0, 0), end: (30, 15))\n}\ngroup G_geometry = G::*\nlayout L {\n place G_geometry(at: (0, 0), scale: 1, angle: 0, mirror: false)\n}\nsvg S(layout: L, layers: [default], margin: 3)\nprint P(layout: L, layers: [default], paper: a4, orientation: portrait, overlap: 10)\n"
       }
     ]
   },
   "eff0a567aefb3e12312b84867d9b798f667e0e5e6888a1b760e609e467c248db": {
     "beforeSha256": "eff0a567aefb3e12312b84867d9b798f667e0e5e6888a1b760e609e467c248db",
-    "activeSha256": "af8424613b50f7a34cb022205a46e841913e0d78ec028b0881fd374fbc91725e",
+    "activeSha256": "67b77d69796ba89a7fbfa320e8478aea59f2e03f30a5d36a572825f55b91a4ef",
     "edits": [
       {
-        "from": 165,
-        "before": "group",
-        "after": "namespace"
-      },
-      {
-        "from": 334,
-        "before": "",
-        "after": "\ngroup G_geometry = G::*"
-      },
-      {
-        "from": 353,
-        "before": "G",
-        "after": "G_geometry"
+        "from": 0,
+        "before": "nui 1\nstyle Ink {\n width: 2px,\n color: #123456,\n}\nstyle Hidden {\n visible: false,\n}\nstyle Fill {\n width: 2px,\n color: #123456,\n fill: #eebb99,\n fillOpacity: 0.35,\n}\ngroup G {\n point Origin = coordinate(x: 3, y: -4)\n curve Curve [Ink] = bezier(start: (0, 0), end: (10, 5), startAngle: 90, startLength: 40, endAngle: 0, endLength: 40)\n}\nlayout L {\n place G(origin: G::Origin, at: (41, -23), scale: 0.8, angle: 113, mirror: false)\n}\nsvg S(layout: L, layers: [default], margin: 3)\nprint P(layout: L, layers: [default], paper: a4, orientation: portrait, overlap: 10)\n",
+        "after": "nui 1\nstyle Ink {\n width: 2px,\n color: #123456,\n}\nlayer Hidden\nstyle Fill {\n width: 2px,\n color: #123456,\n fill: #eebb99,\n fillOpacity: 0.35,\n}\nnamespace G {\n point Origin = coordinate(x: 3, y: -4)\n curve Curve [Ink] = bezier(start: (0, 0), end: (10, 5), startAngle: 90, startLength: 40, endAngle: 0, endLength: 40)\n}\ngroup G_geometry = G::*\nlayout L {\n place G_geometry(origin: G::Origin, at: (41, -23), scale: 0.8, angle: 113, mirror: false)\n}\nsvg S(layout: L, layers: [default], margin: 3)\nprint P(layout: L, layers: [default], paper: a4, orientation: portrait, overlap: 10)\n"
       }
     ]
   },
@@ -3253,22 +3003,12 @@
   },
   "185b5538446c185eba23135ebefa868d591cfbf4ac45b325f2fae4aa8a18608f": {
     "beforeSha256": "185b5538446c185eba23135ebefa868d591cfbf4ac45b325f2fae4aa8a18608f",
-    "activeSha256": "5e7513b7f3d55854fe0f1bd3205332e2d7688512b4846b13b7ad27714eb65302",
+    "activeSha256": "5dcdc68ca3f8722ec677eccd33a7bc1d92edfceee87c7b2b5f4bdc53be9e6ec2",
     "edits": [
       {
-        "from": 268,
-        "before": "group",
-        "after": "namespace"
-      },
-      {
-        "from": 449,
-        "before": "",
-        "after": "\ngroup G_geometry = G::*"
-      },
-      {
-        "from": 468,
-        "before": "G",
-        "after": "G_geometry"
+        "from": 0,
+        "before": "nui 1\nstyle ProfileInk {\n width: 7px,\n color: #123456,\n  lineType: dashed,\n}\nstyle Far {\n  visible: false,\n}\nstyle Ink {\n width: 2px,\n color: #123456,\n}\nstyle Hidden {\n visible: false,\n}\nstyle Fill {\n width: 2px,\n color: #123456,\n fill: #eebb99,\n fillOpacity: 0.35,\n}\ngroup G {\n point Origin = coordinate(x: 3, y: -4)\n line Edge [ProfileInk] = segment(start: (0, 0), end: (30, 15))\n line FarEdge [Far] = segment(start: (-400, -20), end: (500, 20))\n}\nlayout L {\n place G(at: (0, 0), scale: 1, angle: 0, mirror: false)\n}\nsvg S(layout: L, layers: [default], margin: 3)\nprint P(layout: L, layers: [default], paper: a4, orientation: portrait, overlap: 10)\n",
+        "after": "nui 1\nstyle ProfileInk {\n width: 7px,\n color: #123456,\n  lineType: dashed,\n}\nlayer Far\nstyle Ink {\n width: 2px,\n color: #123456,\n}\nlayer Hidden\nstyle Fill {\n width: 2px,\n color: #123456,\n fill: #eebb99,\n fillOpacity: 0.35,\n}\nnamespace G {\n point Origin = coordinate(x: 3, y: -4)\n line Edge [ProfileInk] = segment(start: (0, 0), end: (30, 15))\n line FarEdge in Far = segment(start: (-400, -20), end: (500, 20))\n}\ngroup G_geometry = G::*\nlayout L {\n place G_geometry(at: (0, 0), scale: 1, angle: 0, mirror: false)\n}\nsvg S(layout: L, layers: [default], margin: 3)\nprint P(layout: L, layers: [default], paper: a4, orientation: portrait, overlap: 10)\n"
       }
     ]
   },
@@ -3498,22 +3238,12 @@
   },
   "4bee0d6823c057541f594f1a5808362d3edd4f1a779c17b9aaad5a78cb9d2f1f": {
     "beforeSha256": "4bee0d6823c057541f594f1a5808362d3edd4f1a779c17b9aaad5a78cb9d2f1f",
-    "activeSha256": "2980549bfafd3c095f0bb54c336c4cebadefc91aecd1deaf4e0a06791e376085",
+    "activeSha256": "956a582bc84bd2ba478b6fe87ddef27e8e8589eb9941d40d9b3a710859c380b6",
     "edits": [
       {
-        "from": 165,
-        "before": "group",
-        "after": "namespace"
-      },
-      {
-        "from": 279,
-        "before": "",
-        "after": "\ngroup G_geometry = G::*"
-      },
-      {
-        "from": 298,
-        "before": "G",
-        "after": "G_geometry"
+        "from": 0,
+        "before": "nui 1\nstyle Ink {\n width: 2px,\n color: #123456,\n}\nstyle Hidden {\n visible: false,\n}\nstyle Fill {\n width: 2px,\n color: #123456,\n fill: #eebb99,\n fillOpacity: 0.35,\n}\ngroup G {\n point Origin = coordinate(x: 3, y: -4)\n line Edge [Ink] = segment(start: (-50, -20), end: (139, -20))\n}\nlayout L {\n place G(at: (0, 0), scale: 1, angle: 0, mirror: false)\n}\nsvg S(layout: L, layers: [default], margin: 3)\nprint P(layout: L, layers: [default], paper: a4, orientation: portrait, overlap: 10)\n",
+        "after": "nui 1\nstyle Ink {\n width: 2px,\n color: #123456,\n}\nlayer Hidden\nstyle Fill {\n width: 2px,\n color: #123456,\n fill: #eebb99,\n fillOpacity: 0.35,\n}\nnamespace G {\n point Origin = coordinate(x: 3, y: -4)\n line Edge [Ink] = segment(start: (-50, -20), end: (139, -20))\n}\ngroup G_geometry = G::*\nlayout L {\n place G_geometry(at: (0, 0), scale: 1, angle: 0, mirror: false)\n}\nsvg S(layout: L, layers: [default], margin: 3)\nprint P(layout: L, layers: [default], paper: a4, orientation: portrait, overlap: 10)\n"
       }
     ]
   },
@@ -3540,43 +3270,23 @@
   },
   "0c08b96312cdc1b5212a3834e2d38a446ff86cf0bff433205fa2063febe72139": {
     "beforeSha256": "0c08b96312cdc1b5212a3834e2d38a446ff86cf0bff433205fa2063febe72139",
-    "activeSha256": "93e447748ae1f451c0ea01041da68813ef664cd97036ae00967657c701170d79",
+    "activeSha256": "a947569d7be5b19b9a67ec99aab6eb14ac61143932c6e9c0027b7d9188b542d1",
     "edits": [
       {
-        "from": 165,
-        "before": "group",
-        "after": "namespace"
-      },
-      {
-        "from": 445,
-        "before": "",
-        "after": "\ngroup G_geometry = G::*"
-      },
-      {
-        "from": 464,
-        "before": "G",
-        "after": "G_geometry"
+        "from": 0,
+        "before": "nui 1\nstyle Ink {\n width: 2px,\n color: #123456,\n}\nstyle Hidden {\n visible: false,\n}\nstyle Fill {\n width: 2px,\n color: #123456,\n fill: #eebb99,\n fillOpacity: 0.35,\n}\ngroup G {\n point Origin = coordinate(x: 3, y: -4)\n line A [Hidden] = segment(start: (0, 0), end: (250, 0))\n line B [Hidden] = segment(start: (250, 0), end: (0, 40))\n line C [Hidden] = segment(start: (0, 40), end: (0, 0))\n line Joined [Ink] = join(paths: [A, B, C], closed: true)\n}\nlayout L {\n place G(at: (-65, -20), scale: 1, angle: 0, mirror: false)\n}\nsvg S(layout: L, layers: [default], margin: 3)\nprint P(layout: L, layers: [default], paper: a4, orientation: portrait, overlap: 10)\n",
+        "after": "nui 1\nstyle Ink {\n width: 2px,\n color: #123456,\n}\nlayer Hidden\nstyle Fill {\n width: 2px,\n color: #123456,\n fill: #eebb99,\n fillOpacity: 0.35,\n}\nnamespace G {\n point Origin = coordinate(x: 3, y: -4)\n line A in Hidden = segment(start: (0, 0), end: (250, 0))\n line B in Hidden = segment(start: (250, 0), end: (0, 40))\n line C in Hidden = segment(start: (0, 40), end: (0, 0))\n line Joined [Ink] = join(paths: [A, B, C], closed: true)\n}\ngroup G_geometry = G::*\nlayout L {\n place G_geometry(at: (-65, -20), scale: 1, angle: 0, mirror: false)\n}\nsvg S(layout: L, layers: [default], margin: 3)\nprint P(layout: L, layers: [default], paper: a4, orientation: portrait, overlap: 10)\n"
       }
     ]
   },
   "be6807c3a48e063f114f82beb0d9b86ccf263079bc2d075ae1e08c1f3c3f8db8": {
     "beforeSha256": "be6807c3a48e063f114f82beb0d9b86ccf263079bc2d075ae1e08c1f3c3f8db8",
-    "activeSha256": "11b30dd99f1f663d3fe295147bd2a6198866c04b769da5affcbe96eeaf6a3f16",
+    "activeSha256": "a2094b052eb692c7f5a12e09722e1d4de28418cd2dbf4f669389040496188619",
     "edits": [
       {
-        "from": 193,
-        "before": "group",
-        "after": "namespace"
-      },
-      {
-        "from": 301,
-        "before": "",
-        "after": "\ngroup G_geometry = G::*"
-      },
-      {
-        "from": 320,
-        "before": "G",
-        "after": "G_geometry"
+        "from": 0,
+        "before": "nui 1\nconst Overlap: number = 105\nstyle Ink {\n width: 2px,\n color: #123456,\n}\nstyle Hidden {\n visible: false,\n}\nstyle Fill {\n width: 2px,\n color: #123456,\n fill: #eebb99,\n fillOpacity: 0.35,\n}\ngroup G {\n point Origin = coordinate(x: 3, y: -4)\n line Edge [Ink] = segment(start: (0, 0), end: (30, 15))\n}\nlayout L {\n place G(at: (0, 0), scale: 1, angle: 0, mirror: false)\n}\nsvg S(layout: L, layers: [default], margin: 3)\nprint P(layout: L, layers: [default], paper: a4, orientation: portrait, overlap: Overlap)\n",
+        "after": "nui 1\nconst Overlap: number = 105\nstyle Ink {\n width: 2px,\n color: #123456,\n}\nlayer Hidden\nstyle Fill {\n width: 2px,\n color: #123456,\n fill: #eebb99,\n fillOpacity: 0.35,\n}\nnamespace G {\n point Origin = coordinate(x: 3, y: -4)\n line Edge [Ink] = segment(start: (0, 0), end: (30, 15))\n}\ngroup G_geometry = G::*\nlayout L {\n place G_geometry(at: (0, 0), scale: 1, angle: 0, mirror: false)\n}\nsvg S(layout: L, layers: [default], margin: 3)\nprint P(layout: L, layers: [default], paper: a4, orientation: portrait, overlap: Overlap)\n"
       }
     ]
   },
@@ -3593,43 +3303,23 @@
   },
   "922d081294b22f8385f0c67de3677dc93ee04d03b059c9ceab86220d648c9f02": {
     "beforeSha256": "922d081294b22f8385f0c67de3677dc93ee04d03b059c9ceab86220d648c9f02",
-    "activeSha256": "b205a5a0d88c5a62c8d5fea6b26ed8129164f305c5f28b048f43389a33a4cf22",
+    "activeSha256": "0e8323f193f35fa88815f619c558294f61c7f0d47a750e38eda7eecfa178d23a",
     "edits": [
       {
-        "from": 165,
-        "before": "group",
-        "after": "namespace"
-      },
-      {
-        "from": 273,
-        "before": "",
-        "after": "\ngroup G_geometry = G::*"
-      },
-      {
-        "from": 292,
-        "before": "G",
-        "after": "G_geometry"
+        "from": 0,
+        "before": "nui 1\nstyle Ink {\n width: 2px,\n color: #123456,\n}\nstyle Hidden {\n visible: false,\n}\nstyle Fill {\n width: 2px,\n color: #123456,\n fill: #eebb99,\n fillOpacity: 0.35,\n}\ngroup G {\n point Origin = coordinate(x: 3, y: -4)\n line Edge [Ink] = segment(start: (0, 0), end: (51, 15))\n}\nlayout L {\n place G(at: (0, 0), scale: 1, angle: 0, mirror: false)\n}\nsvg S(layout: L, layers: [default], margin: 3)\nprint P(layout: L, layers: [default], paper: a4, orientation: portrait, overlap: 10)\n",
+        "after": "nui 1\nstyle Ink {\n width: 2px,\n color: #123456,\n}\nlayer Hidden\nstyle Fill {\n width: 2px,\n color: #123456,\n fill: #eebb99,\n fillOpacity: 0.35,\n}\nnamespace G {\n point Origin = coordinate(x: 3, y: -4)\n line Edge [Ink] = segment(start: (0, 0), end: (51, 15))\n}\ngroup G_geometry = G::*\nlayout L {\n place G_geometry(at: (0, 0), scale: 1, angle: 0, mirror: false)\n}\nsvg S(layout: L, layers: [default], margin: 3)\nprint P(layout: L, layers: [default], paper: a4, orientation: portrait, overlap: 10)\n"
       }
     ]
   },
   "c9a839ab63683c178bc5a3d0389dc4ad35cb0d07b6defe657b00451f946210e0": {
     "beforeSha256": "c9a839ab63683c178bc5a3d0389dc4ad35cb0d07b6defe657b00451f946210e0",
-    "activeSha256": "fd2dfababa95f3e3f635246f288ae851c687d5fcbff45e93899c3bdec2c8b89c",
+    "activeSha256": "e9a9cb8875f21142023b2367c56b9d845b0dc05f4c3d378833ab199794e67e58",
     "edits": [
       {
-        "from": 190,
-        "before": "group",
-        "after": "namespace"
-      },
-      {
-        "from": 362,
-        "before": "",
-        "after": "\ngroup G_geometry = G::*"
-      },
-      {
-        "from": 381,
-        "before": "G",
-        "after": "G_geometry"
+        "from": 0,
+        "before": "nui 1\nconst Reach: number = 40\nstyle Ink {\n width: 2px,\n color: #123456,\n}\nstyle Hidden {\n visible: false,\n}\nstyle Fill {\n width: 2px,\n color: #123456,\n fill: #eebb99,\n fillOpacity: 0.35,\n}\ngroup G {\n point Origin = coordinate(x: 3, y: -4)\n curve Curve [Ink] = bezier(start: (0, 0), end: (10, 5), startAngle: 90, startLength: Reach, endAngle: 0, endLength: 40)\n}\nlayout L {\n place G(origin: G::Origin, at: (41, -23), scale: 1.7, angle: 37, mirror: true)\n}\nsvg S(layout: L, layers: [default], margin: 3)\nprint P(layout: L, layers: [default], paper: a4, orientation: portrait, overlap: 10)\n",
+        "after": "nui 1\nconst Reach: number = 40\nstyle Ink {\n width: 2px,\n color: #123456,\n}\nlayer Hidden\nstyle Fill {\n width: 2px,\n color: #123456,\n fill: #eebb99,\n fillOpacity: 0.35,\n}\nnamespace G {\n point Origin = coordinate(x: 3, y: -4)\n curve Curve [Ink] = bezier(start: (0, 0), end: (10, 5), startAngle: 90, startLength: Reach, endAngle: 0, endLength: 40)\n}\ngroup G_geometry = G::*\nlayout L {\n place G_geometry(origin: G::Origin, at: (41, -23), scale: 1.7, angle: 37, mirror: true)\n}\nsvg S(layout: L, layers: [default], margin: 3)\nprint P(layout: L, layers: [default], paper: a4, orientation: portrait, overlap: 10)\n"
       }
     ]
   },
@@ -3773,43 +3463,23 @@
   },
   "7ee7cf4b8989f30884ce5788b4cc00be424b3b1342b2465688e8ab7300f7ec38": {
     "beforeSha256": "7ee7cf4b8989f30884ce5788b4cc00be424b3b1342b2465688e8ab7300f7ec38",
-    "activeSha256": "1bd2aa1208f3da76bcccc8b837a7648dd840c9ebe8c2f83399f41334bb51746f",
+    "activeSha256": "704c1ae7730765faa82d8f792e5811e023da11ecb48d858a4ae35bfa411d1caf",
     "edits": [
       {
-        "from": 165,
-        "before": "group",
-        "after": "namespace"
-      },
-      {
-        "from": 273,
-        "before": "",
-        "after": "\ngroup G_geometry = G::*"
-      },
-      {
-        "from": 292,
-        "before": "G",
-        "after": "G_geometry"
+        "from": 0,
+        "before": "nui 1\nstyle Ink {\n width: 2px,\n color: #123456,\n}\nstyle Hidden {\n visible: false,\n}\nstyle Fill {\n width: 2px,\n color: #123456,\n fill: #eebb99,\n fillOpacity: 0.35,\n}\ngroup G {\n point Origin = coordinate(x: 3, y: -4)\n text Label = label(text: \"😀\", anchor: (5, 2), size: 4)\n}\nlayout L {\n place G(at: (0, 0), scale: 1, angle: 0, mirror: false)\n}\nsvg S(layout: L, layers: [default], margin: 3)\nprint P(layout: L, layers: [default], paper: a4, orientation: portrait, overlap: 10)\n",
+        "after": "nui 1\nstyle Ink {\n width: 2px,\n color: #123456,\n}\nlayer Hidden\nstyle Fill {\n width: 2px,\n color: #123456,\n fill: #eebb99,\n fillOpacity: 0.35,\n}\nnamespace G {\n point Origin = coordinate(x: 3, y: -4)\n text Label = label(text: \"😀\", anchor: (5, 2), size: 4)\n}\ngroup G_geometry = G::*\nlayout L {\n place G_geometry(at: (0, 0), scale: 1, angle: 0, mirror: false)\n}\nsvg S(layout: L, layers: [default], margin: 3)\nprint P(layout: L, layers: [default], paper: a4, orientation: portrait, overlap: 10)\n"
       }
     ]
   },
   "1eeff23c9cb415af84f9183255cc784cd29ca29525fc169ee709cfc97476bec4": {
     "beforeSha256": "1eeff23c9cb415af84f9183255cc784cd29ca29525fc169ee709cfc97476bec4",
-    "activeSha256": "d0fd21a7f6f39a156359e694940cbdd1d166c4cf2c96a6895d250d3ba2d9e1e8",
+    "activeSha256": "67ae47743e53e22442d2cdddacc4060ed1079115a134a3157a64bc9eb4ffe637",
     "edits": [
       {
-        "from": 165,
-        "before": "group",
-        "after": "namespace"
-      },
-      {
-        "from": 319,
-        "before": "",
-        "after": "\ngroup G_geometry = G::*"
-      },
-      {
-        "from": 338,
-        "before": "G",
-        "after": "G_geometry"
+        "from": 0,
+        "before": "nui 1\nstyle Ink {\n width: 2px,\n color: #123456,\n}\nstyle Hidden {\n visible: false,\n}\nstyle Fill {\n width: 2px,\n color: #123456,\n fill: #eebb99,\n fillOpacity: 0.35,\n}\ngroup G {\n point Origin = coordinate(x: 3, y: -4)\n arc Curve [Ink] = arc(center: (3, -5), radius: 17, start: -60, end: 60, direction: @counterclockwise)\n}\nlayout L {\n place G(origin: G::Origin, at: (41, -23), scale: 1.4, angle: 29, mirror: true)\n}\nsvg S(layout: L, layers: [default], margin: 3)\nprint P(layout: L, layers: [default], paper: a4, orientation: portrait, overlap: 10)\n",
+        "after": "nui 1\nstyle Ink {\n width: 2px,\n color: #123456,\n}\nlayer Hidden\nstyle Fill {\n width: 2px,\n color: #123456,\n fill: #eebb99,\n fillOpacity: 0.35,\n}\nnamespace G {\n point Origin = coordinate(x: 3, y: -4)\n arc Curve [Ink] = arc(center: (3, -5), radius: 17, start: -60, end: 60, direction: @counterclockwise)\n}\ngroup G_geometry = G::*\nlayout L {\n place G_geometry(origin: G::Origin, at: (41, -23), scale: 1.4, angle: 29, mirror: true)\n}\nsvg S(layout: L, layers: [default], margin: 3)\nprint P(layout: L, layers: [default], paper: a4, orientation: portrait, overlap: 10)\n"
       }
     ]
   },
@@ -3987,22 +3657,12 @@
   },
   "7639d6c7ab8b502fd15f2e7bc42b25796e69eecc193570a21b796134d77d9fbd": {
     "beforeSha256": "7639d6c7ab8b502fd15f2e7bc42b25796e69eecc193570a21b796134d77d9fbd",
-    "activeSha256": "6c781b7182efc447ec6c207cfe152a30885fc9ecd814470f626e83458821b083",
+    "activeSha256": "8f06fbd4bdcf4a2a7b7bec94172a6e4012543b255209ff42558ba44ce11596ba",
     "edits": [
       {
-        "from": 165,
-        "before": "group",
-        "after": "namespace"
-      },
-      {
-        "from": 336,
-        "before": "",
-        "after": "\ngroup G_geometry = G::*"
-      },
-      {
-        "from": 355,
-        "before": "G",
-        "after": "G_geometry"
+        "from": 0,
+        "before": "nui 1\nstyle Ink {\n width: 2px,\n color: #123456,\n}\nstyle Hidden {\n visible: false,\n}\nstyle Fill {\n width: 2px,\n color: #123456,\n fill: #eebb99,\n fillOpacity: 0.35,\n}\ngroup G {\n point Origin = coordinate(x: 3, y: -4)\n line First [Ink] = segment(start: Later.start, end: (22, 14))\n line Later [Ink] = segment(start: (5, 2), end: (12, 7))\n}\nlayout L {\n place G(at: (0, 0), scale: 1, angle: 0, mirror: false)\n}\nsvg S(layout: L, layers: [default], margin: 3)\nprint P(layout: L, layers: [default], paper: a4, orientation: portrait, overlap: 10)\n",
+        "after": "nui 1\nstyle Ink {\n width: 2px,\n color: #123456,\n}\nlayer Hidden\nstyle Fill {\n width: 2px,\n color: #123456,\n fill: #eebb99,\n fillOpacity: 0.35,\n}\nnamespace G {\n point Origin = coordinate(x: 3, y: -4)\n line First [Ink] = segment(start: Later.start, end: (22, 14))\n line Later [Ink] = segment(start: (5, 2), end: (12, 7))\n}\ngroup G_geometry = G::*\nlayout L {\n place G_geometry(at: (0, 0), scale: 1, angle: 0, mirror: false)\n}\nsvg S(layout: L, layers: [default], margin: 3)\nprint P(layout: L, layers: [default], paper: a4, orientation: portrait, overlap: 10)\n"
       }
     ]
   },
@@ -4070,22 +3730,12 @@
   },
   "d93f299f5e3da36166b319e38baf3e42411e15f80410460501344cee56adc4c2": {
     "beforeSha256": "d93f299f5e3da36166b319e38baf3e42411e15f80410460501344cee56adc4c2",
-    "activeSha256": "0dddf8ee14b137fa408165c4eefd1e6b8e75d79398693a63203b9aaf94f91d5a",
+    "activeSha256": "9f3c0628e5c503b2b4605b82d18a14382f4774db277f7d29436bfa61b327e36e",
     "edits": [
       {
-        "from": 190,
-        "before": "group",
-        "after": "namespace"
-      },
-      {
-        "from": 362,
-        "before": "",
-        "after": "\ngroup G_geometry = G::*"
-      },
-      {
-        "from": 381,
-        "before": "G",
-        "after": "G_geometry"
+        "from": 0,
+        "before": "nui 1\nconst Reach: number = 63\nstyle Ink {\n width: 2px,\n color: #123456,\n}\nstyle Hidden {\n visible: false,\n}\nstyle Fill {\n width: 2px,\n color: #123456,\n fill: #eebb99,\n fillOpacity: 0.35,\n}\ngroup G {\n point Origin = coordinate(x: 3, y: -4)\n curve Curve [Ink] = bezier(start: (0, 0), end: (10, 5), startAngle: 90, startLength: Reach, endAngle: 0, endLength: 40)\n}\nlayout L {\n place G(origin: G::Origin, at: (41, -23), scale: 1.7, angle: 37, mirror: true)\n}\nsvg S(layout: L, layers: [default], margin: 3)\nprint P(layout: L, layers: [default], paper: a4, orientation: portrait, overlap: 10)\n",
+        "after": "nui 1\nconst Reach: number = 63\nstyle Ink {\n width: 2px,\n color: #123456,\n}\nlayer Hidden\nstyle Fill {\n width: 2px,\n color: #123456,\n fill: #eebb99,\n fillOpacity: 0.35,\n}\nnamespace G {\n point Origin = coordinate(x: 3, y: -4)\n curve Curve [Ink] = bezier(start: (0, 0), end: (10, 5), startAngle: 90, startLength: Reach, endAngle: 0, endLength: 40)\n}\ngroup G_geometry = G::*\nlayout L {\n place G_geometry(origin: G::Origin, at: (41, -23), scale: 1.7, angle: 37, mirror: true)\n}\nsvg S(layout: L, layers: [default], margin: 3)\nprint P(layout: L, layers: [default], paper: a4, orientation: portrait, overlap: 10)\n"
       }
     ]
   },
@@ -4218,48 +3868,23 @@
   },
   "2a7868f504dddff5a3c9a09d6248a0249fefe3cffef617495d205f86c5464af2": {
     "beforeSha256": "2a7868f504dddff5a3c9a09d6248a0249fefe3cffef617495d205f86c5464af2",
-    "activeSha256": "9708cc49f811b1760a057dcd23ae31c5fb27b39e3bff1f1bd4b11d06cd2679ef",
+    "activeSha256": "d24e77e40fcbb15f0cfdac8352dad29294abac33ddca35a1e1dc38bceaa5fe9a",
     "edits": [
       {
-        "from": 165,
-        "before": "group",
-        "after": "namespace"
-      },
-      {
-        "from": 418,
-        "before": "",
-        "after": "\ngroup G_geometry = G::*"
-      },
-      {
-        "from": 437,
-        "before": "G",
-        "after": "G_geometry"
+        "from": 0,
+        "before": "nui 1\nstyle Ink {\n width: 2px,\n color: #123456,\n}\nstyle Hidden {\n visible: false,\n}\nstyle Fill {\n width: 2px,\n color: #123456,\n fill: #eebb99,\n fillOpacity: 0.35,\n}\ngroup G {\n point Origin = coordinate(x: 3, y: -4)\n line First [Ink] = segment(start: Later.start, end: (22, 14))\n line Later [Ink] = segment(start: Anchor, end: (12, 7))\n point Anchor = coordinate(x: 5, y: 2)\n point Scheduling = coordinate(x: 0, y: 0)\n}\nlayout L {\n place G(at: (0, 0), scale: 1, angle: 0, mirror: false)\n}\nsvg S(layout: L, layers: [default], margin: 3)\nprint P(layout: L, layers: [default], paper: a4, orientation: portrait, overlap: 10)\n",
+        "after": "nui 1\nstyle Ink {\n width: 2px,\n color: #123456,\n}\nlayer Hidden\nstyle Fill {\n width: 2px,\n color: #123456,\n fill: #eebb99,\n fillOpacity: 0.35,\n}\nnamespace G {\n point Origin = coordinate(x: 3, y: -4)\n line First [Ink] = segment(start: Later.start, end: (22, 14))\n line Later [Ink] = segment(start: Anchor, end: (12, 7))\n point Anchor = coordinate(x: 5, y: 2)\n point Scheduling = coordinate(x: 0, y: 0)\n}\ngroup G_geometry = G::*\nlayout L {\n place G_geometry(at: (0, 0), scale: 1, angle: 0, mirror: false)\n}\nsvg S(layout: L, layers: [default], margin: 3)\nprint P(layout: L, layers: [default], paper: a4, orientation: portrait, overlap: 10)\n"
       }
     ]
   },
   "a4fa167fecf37efbbb54de966c8272d9db50f76ea42cddbffd6800d5486cc233": {
     "beforeSha256": "a4fa167fecf37efbbb54de966c8272d9db50f76ea42cddbffd6800d5486cc233",
-    "activeSha256": "a4cd97f4a903179ef1eac73660f8d0a4c551a28243ddb372aebbe5e678c5f7fc",
+    "activeSha256": "4e2f66ee4cda1507a44d6c67357f7f7c303a00fab717666368fc8ae219aefe1e",
     "edits": [
       {
-        "from": 248,
-        "before": "group",
-        "after": "namespace"
-      },
-      {
-        "from": 432,
-        "before": "",
-        "after": "\ngroup G_geometry = G::*"
-      },
-      {
-        "from": 451,
-        "before": "G",
-        "after": "G_geometry"
-      },
-      {
-        "from": 507,
-        "before": "G",
-        "after": "G_geometry"
+        "from": 0,
+        "before": "nui 1\nlayer draft\nstyle ProfileInk {\n width: 4px,\n color: #123456,\n  lineType: dashed,\n}\nstyle Ink {\n width: 2px,\n color: #123456,\n}\nstyle Hidden {\n visible: false,\n}\nstyle Fill {\n width: 2px,\n color: #123456,\n fill: #eebb99,\n fillOpacity: 0.35,\n}\ngroup G {\n point Origin = coordinate(x: 3, y: -4)\n line Edge [ProfileInk] = segment(start: (0, 0), end: (30, 15))\n line FarEdge in draft = segment(start: (-400, -20), end: (500, 20))\n}\nlayout L {\n place G(at: (0, 0), scale: 1, angle: 0, mirror: false)\n place G(at: (70, 0), scale: 2.5, angle: 0, mirror: false)\n}\nsvg S(layout: L, layers: [default], margin: 3)\nprint P(layout: L, layers: [default], paper: a4, orientation: portrait, overlap: 10)\n",
+        "after": "nui 1\nlayer draft\nstyle ProfileInk {\n width: 4px,\n color: #123456,\n  lineType: dashed,\n}\nstyle Ink {\n width: 2px,\n color: #123456,\n}\nlayer Hidden\nstyle Fill {\n width: 2px,\n color: #123456,\n fill: #eebb99,\n fillOpacity: 0.35,\n}\nnamespace G {\n point Origin = coordinate(x: 3, y: -4)\n line Edge [ProfileInk] = segment(start: (0, 0), end: (30, 15))\n line FarEdge in draft = segment(start: (-400, -20), end: (500, 20))\n}\ngroup G_geometry = G::*\nlayout L {\n place G_geometry(at: (0, 0), scale: 1, angle: 0, mirror: false)\n place G_geometry(at: (70, 0), scale: 2.5, angle: 0, mirror: false)\n}\nsvg S(layout: L, layers: [default], margin: 3)\nprint P(layout: L, layers: [default], paper: a4, orientation: portrait, overlap: 10)\n"
       }
     ]
   },
@@ -4406,22 +4031,12 @@
   },
   "e0496cb8ae974057b8261a8258e3c507042f2beccaa39ce17a51d9d254c3716f": {
     "beforeSha256": "e0496cb8ae974057b8261a8258e3c507042f2beccaa39ce17a51d9d254c3716f",
-    "activeSha256": "165a9429e25216d51248e24982a13a13ace0f6abe4f6768395c8408204e01eb7",
+    "activeSha256": "d5861ebd63ec81f9fb5b9f14d6a257fb16a3ae42d447a4d5f5b1768b59ec0438",
     "edits": [
       {
-        "from": 165,
-        "before": "group",
-        "after": "namespace"
-      },
-      {
-        "from": 363,
-        "before": "",
-        "after": "\ngroup G_geometry = G::*"
-      },
-      {
-        "from": 382,
-        "before": "G",
-        "after": "G_geometry"
+        "from": 0,
+        "before": "nui 1\nstyle Ink {\n width: 2px,\n color: #123456,\n}\nstyle Hidden {\n visible: false,\n}\nstyle Fill {\n width: 2px,\n color: #123456,\n fill: #eebb99,\n fillOpacity: 0.35,\n}\ngroup G {\n point Origin = coordinate(x: 3, y: -4)\n // preserve this comment\n line Edge [Ink] = segment(start: (0, 0), end: (47, 15))\n\n line Control [Ink] = segment(start: (0, -10), end: (10, -10))\n}\nlayout L {\n place G(at: (0, 0), scale: 1, angle: 0, mirror: false)\n}\nsvg S(layout: L, layers: [default], margin: 3)\nprint P(layout: L, layers: [default], paper: a4, orientation: portrait, overlap: 10)\n",
+        "after": "nui 1\nstyle Ink {\n width: 2px,\n color: #123456,\n}\nlayer Hidden\nstyle Fill {\n width: 2px,\n color: #123456,\n fill: #eebb99,\n fillOpacity: 0.35,\n}\nnamespace G {\n point Origin = coordinate(x: 3, y: -4)\n // preserve this comment\n line Edge [Ink] = segment(start: (0, 0), end: (47, 15))\n\n line Control [Ink] = segment(start: (0, -10), end: (10, -10))\n}\ngroup G_geometry = G::*\nlayout L {\n place G_geometry(at: (0, 0), scale: 1, angle: 0, mirror: false)\n}\nsvg S(layout: L, layers: [default], margin: 3)\nprint P(layout: L, layers: [default], paper: a4, orientation: portrait, overlap: 10)\n"
       }
     ]
   },
@@ -4522,22 +4137,12 @@
   },
   "a949127ebd2815faea305b3f9146e48048fca74dcbd53f1c7f47580955edd967": {
     "beforeSha256": "a949127ebd2815faea305b3f9146e48048fca74dcbd53f1c7f47580955edd967",
-    "activeSha256": "6ac3d584a8412f87e95118fbfa70942711990763c0d1f762443f79b3b076344d",
+    "activeSha256": "ced6070f9c394f7a2684102858f9b983f8f519227df1850e659719075a17369f",
     "edits": [
       {
-        "from": 165,
-        "before": "group",
-        "after": "namespace"
-      },
-      {
-        "from": 284,
-        "before": "",
-        "after": "\ngroup G_geometry = G::*"
-      },
-      {
-        "from": 303,
-        "before": "G",
-        "after": "G_geometry"
+        "from": 0,
+        "before": "nui 1\nstyle Ink {\n width: 2px,\n color: #123456,\n}\nstyle Hidden {\n visible: false,\n}\nstyle Fill {\n width: 2px,\n color: #123456,\n fill: #eebb99,\n fillOpacity: 0.35,\n}\ngroup G {\n point Origin = coordinate(x: 3, y: -4)\n line Edge [Ink] = segment(start: (-10000, -700), end: (500, -300))\n}\nlayout L {\n place G(at: (0, 0), scale: 1, angle: 0, mirror: false)\n}\nsvg S(layout: L, layers: [default], margin: 0)\nprint P(layout: L, layers: [default], paper: a4, orientation: portrait, overlap: 10)\n",
+        "after": "nui 1\nstyle Ink {\n width: 2px,\n color: #123456,\n}\nlayer Hidden\nstyle Fill {\n width: 2px,\n color: #123456,\n fill: #eebb99,\n fillOpacity: 0.35,\n}\nnamespace G {\n point Origin = coordinate(x: 3, y: -4)\n line Edge [Ink] = segment(start: (-10000, -700), end: (500, -300))\n}\ngroup G_geometry = G::*\nlayout L {\n place G_geometry(at: (0, 0), scale: 1, angle: 0, mirror: false)\n}\nsvg S(layout: L, layers: [default], margin: 0)\nprint P(layout: L, layers: [default], paper: a4, orientation: portrait, overlap: 10)\n"
       }
     ]
   },
@@ -4600,22 +4205,12 @@
   },
   "61b53c072a9375f4be801d45dbefa7b2d91a5187be06d85d073ea265c61ba164": {
     "beforeSha256": "61b53c072a9375f4be801d45dbefa7b2d91a5187be06d85d073ea265c61ba164",
-    "activeSha256": "0e1c0665d69098a009467b6e40bc140e92a895b43dd11ec1553eea2248492404",
+    "activeSha256": "26e829ccc1c7ef2cdf154b95d62eec4d3c51863c9602a6b28e6dbb3589114991",
     "edits": [
       {
-        "from": 165,
-        "before": "group",
-        "after": "namespace"
-      },
-      {
-        "from": 272,
-        "before": "",
-        "after": "\ngroup G_geometry = G::*"
-      },
-      {
-        "from": 291,
-        "before": "G",
-        "after": "G_geometry"
+        "from": 0,
+        "before": "nui 1\nstyle Ink {\n width: 2px,\n color: #123456,\n}\nstyle Hidden {\n visible: false,\n}\nstyle Fill {\n width: 2px,\n color: #123456,\n fill: #eebb99,\n fillOpacity: 0.35,\n}\ngroup G {\n point Origin = coordinate(x: 3, y: -4)\n text Label = label(text: \"日\", anchor: (5, 2), size: 4)\n}\nlayout L {\n place G(at: (0, 0), scale: 1, angle: 0, mirror: false)\n}\nsvg S(layout: L, layers: [default], margin: 3)\nprint P(layout: L, layers: [default], paper: a4, orientation: portrait, overlap: 10)\n",
+        "after": "nui 1\nstyle Ink {\n width: 2px,\n color: #123456,\n}\nlayer Hidden\nstyle Fill {\n width: 2px,\n color: #123456,\n fill: #eebb99,\n fillOpacity: 0.35,\n}\nnamespace G {\n point Origin = coordinate(x: 3, y: -4)\n text Label = label(text: \"日\", anchor: (5, 2), size: 4)\n}\ngroup G_geometry = G::*\nlayout L {\n place G_geometry(at: (0, 0), scale: 1, angle: 0, mirror: false)\n}\nsvg S(layout: L, layers: [default], margin: 3)\nprint P(layout: L, layers: [default], paper: a4, orientation: portrait, overlap: 10)\n"
       }
     ]
   },
@@ -4632,22 +4227,12 @@
   },
   "dff99a4e56b40488e31dd0181ec85d869a4999160084fa27e51ac412f47c56fb": {
     "beforeSha256": "dff99a4e56b40488e31dd0181ec85d869a4999160084fa27e51ac412f47c56fb",
-    "activeSha256": "35d7ba6c7f8c3993ff038c4f441f100711148808973f5fa93776f599efee1ccd",
+    "activeSha256": "e6d55ae0363c7cf4c49227cb930fa8695add5a6f56a6295b19ea0e6c1d4b0583",
     "edits": [
       {
-        "from": 165,
-        "before": "group",
-        "after": "namespace"
-      },
-      {
-        "from": 279,
-        "before": "",
-        "after": "\ngroup G_geometry = G::*"
-      },
-      {
-        "from": 298,
-        "before": "G",
-        "after": "G_geometry"
+        "from": 0,
+        "before": "nui 1\nstyle Ink {\n width: 2px,\n color: #123456,\n}\nstyle Hidden {\n visible: false,\n}\nstyle Fill {\n width: 2px,\n color: #123456,\n fill: #eebb99,\n fillOpacity: 0.35,\n}\ngroup G {\n point Origin = coordinate(x: 3, y: -4)\n text Label = label(text: \"Wi\\n\\n日本\", anchor: (5, 2), size: 4)\n}\nlayout L {\n place G(origin: G::Origin, at: (41, -23), scale: 1.7, angle: 113, mirror: true)\n}\nsvg S(layout: L, layers: [default], margin: 3)\nprint P(layout: L, layers: [default], paper: a4, orientation: portrait, overlap: 10)\n",
+        "after": "nui 1\nstyle Ink {\n width: 2px,\n color: #123456,\n}\nlayer Hidden\nstyle Fill {\n width: 2px,\n color: #123456,\n fill: #eebb99,\n fillOpacity: 0.35,\n}\nnamespace G {\n point Origin = coordinate(x: 3, y: -4)\n text Label = label(text: \"Wi\\n\\n日本\", anchor: (5, 2), size: 4)\n}\ngroup G_geometry = G::*\nlayout L {\n place G_geometry(origin: G::Origin, at: (41, -23), scale: 1.7, angle: 113, mirror: true)\n}\nsvg S(layout: L, layers: [default], margin: 3)\nprint P(layout: L, layers: [default], paper: a4, orientation: portrait, overlap: 10)\n"
       }
     ]
   },
@@ -4870,43 +4455,23 @@
   },
   "e978069d8f3251245dd6440bb882917e63f9bf9202edf744a194c5c95d996be0": {
     "beforeSha256": "e978069d8f3251245dd6440bb882917e63f9bf9202edf744a194c5c95d996be0",
-    "activeSha256": "43d31d4930da2c7fc973f025d990235a8581baf248161264d2ea73806bbcbd69",
+    "activeSha256": "64e36f4e64566a81a905184345db0a00a5b56f8ccbc4c14d7fed92821a8c61ae",
     "edits": [
       {
-        "from": 165,
-        "before": "group",
-        "after": "namespace"
-      },
-      {
-        "from": 294,
-        "before": "",
-        "after": "\ngroup G_geometry = G::*"
-      },
-      {
-        "from": 313,
-        "before": "G",
-        "after": "G_geometry"
+        "from": 0,
+        "before": "nui 1\nstyle Ink {\n width: 2px,\n color: #123456,\n}\nstyle Hidden {\n visible: false,\n}\nstyle Fill {\n width: 2px,\n color: #123456,\n fill: #eebb99,\n fillOpacity: 0.35,\n}\ngroup G {\n point Origin = coordinate(x: 3, y: -4)\n line Edge [Ink] = segment(start: (-31, -47), end: (158.47283333333334, -47))\n}\nlayout L {\n place G(at: (0, 0), scale: 1, angle: 0, mirror: false)\n}\nsvg S(layout: L, layers: [default], margin: 3)\nprint P(layout: L, layers: [default], paper: a4, orientation: portrait, overlap: 10)\n",
+        "after": "nui 1\nstyle Ink {\n width: 2px,\n color: #123456,\n}\nlayer Hidden\nstyle Fill {\n width: 2px,\n color: #123456,\n fill: #eebb99,\n fillOpacity: 0.35,\n}\nnamespace G {\n point Origin = coordinate(x: 3, y: -4)\n line Edge [Ink] = segment(start: (-31, -47), end: (158.47283333333334, -47))\n}\ngroup G_geometry = G::*\nlayout L {\n place G_geometry(at: (0, 0), scale: 1, angle: 0, mirror: false)\n}\nsvg S(layout: L, layers: [default], margin: 3)\nprint P(layout: L, layers: [default], paper: a4, orientation: portrait, overlap: 10)\n"
       }
     ]
   },
   "66081751dfb7a5d0536888986592ecffb5debfdb3e0aac3138159d156119e514": {
     "beforeSha256": "66081751dfb7a5d0536888986592ecffb5debfdb3e0aac3138159d156119e514",
-    "activeSha256": "b48f4cc67157f061dd9dab6b57a94759fdeb6b1fcdf2f5484514d70f65c1152e",
+    "activeSha256": "f657fbe5a9174ecd887fd2edc73f3d88e4a35c3a2d8f5ca9e3432721553e4d38",
     "edits": [
       {
-        "from": 165,
-        "before": "group",
-        "after": "namespace"
-      },
-      {
-        "from": 277,
-        "before": "",
-        "after": "\ngroup G_geometry = G::*"
-      },
-      {
-        "from": 296,
-        "before": "G",
-        "after": "G_geometry"
+        "from": 0,
+        "before": "nui 1\nstyle Ink {\n width: 2px,\n color: #123456,\n}\nstyle Hidden {\n visible: false,\n}\nstyle Fill {\n width: 2px,\n color: #123456,\n fill: #eebb99,\n fillOpacity: 0.35,\n}\ngroup G {\n point Origin = coordinate(x: 3, y: -4)\n text Label = label(text: \"AB\\n日本\", anchor: (5, 2), size: 4)\n}\nlayout L {\n place G(origin: G::Origin, at: (41, -23), scale: 1.7, angle: 37, mirror: true)\n}\nsvg S(layout: L, layers: [default], margin: 3)\nprint P(layout: L, layers: [default], paper: a4, orientation: portrait, overlap: 10)\n",
+        "after": "nui 1\nstyle Ink {\n width: 2px,\n color: #123456,\n}\nlayer Hidden\nstyle Fill {\n width: 2px,\n color: #123456,\n fill: #eebb99,\n fillOpacity: 0.35,\n}\nnamespace G {\n point Origin = coordinate(x: 3, y: -4)\n text Label = label(text: \"AB\\n日本\", anchor: (5, 2), size: 4)\n}\ngroup G_geometry = G::*\nlayout L {\n place G_geometry(origin: G::Origin, at: (41, -23), scale: 1.7, angle: 37, mirror: true)\n}\nsvg S(layout: L, layers: [default], margin: 3)\nprint P(layout: L, layers: [default], paper: a4, orientation: portrait, overlap: 10)\n"
       }
     ]
   },
@@ -4944,22 +4509,12 @@
   },
   "cb56a5168a689463224c5116966760f80aec3a7a84dedf00ea447d10efff5e8a": {
     "beforeSha256": "cb56a5168a689463224c5116966760f80aec3a7a84dedf00ea447d10efff5e8a",
-    "activeSha256": "7fd874acc2a263e6c7b78649c6ffd2210a10a986306fcbd5379bd949d20ed957",
+    "activeSha256": "6f35f21d7fbf426033e1c7995c59f69f12da851ab0630dee3d071395423c8acf",
     "edits": [
       {
-        "from": 85,
-        "before": "group",
-        "after": "namespace"
-      },
-      {
-        "from": 254,
-        "before": "",
-        "after": "\ngroup G_geometry = G::*"
-      },
-      {
-        "from": 274,
-        "before": "G",
-        "after": "G_geometry"
+        "from": 0,
+        "before": "nui 1\nstyle Ink {\n width: 4px,\n color: #123456,\n}\nstyle Hidden {\n  visible: false,\n}\ngroup G {\n point Origin = coordinate(x: 3, y: -4)\n curve Curve [Ink] = bezier(start: (0, 0), end: (10, 5), startAngle: 90, startLength: 40, endAngle: 0, endLength: 40)\n}\nlayout L {\n  place G(origin: G::Origin, at: (41, -23), scale: 2.5, angle: 30, mirror: true)\n}\nsvg S(layout: L, layers: [default], margin: 7)\n",
+        "after": "nui 1\nstyle Ink {\n width: 4px,\n color: #123456,\n}\nlayer Hidden\nnamespace G {\n point Origin = coordinate(x: 3, y: -4)\n curve Curve [Ink] = bezier(start: (0, 0), end: (10, 5), startAngle: 90, startLength: 40, endAngle: 0, endLength: 40)\n}\ngroup G_geometry = G::*\nlayout L {\n  place G_geometry(origin: G::Origin, at: (41, -23), scale: 2.5, angle: 30, mirror: true)\n}\nsvg S(layout: L, layers: [default], margin: 7)\n"
       }
     ]
   },
@@ -5028,43 +4583,23 @@
   },
   "6bb5e04a609bf241afb4e2713d360fbb5dded6b032158ce8522e8ddd77fce24e": {
     "beforeSha256": "6bb5e04a609bf241afb4e2713d360fbb5dded6b032158ce8522e8ddd77fce24e",
-    "activeSha256": "bab50c351132c85b97761454a1e10ac0059249a96a6dc89ea3de3a6d54bfa463",
+    "activeSha256": "fa46198c4b3f5354a23fbafd5fbb4f15374d53d256e7713466ef8e70c70ff184",
     "edits": [
       {
-        "from": 246,
-        "before": "group",
-        "after": "namespace"
-      },
-      {
-        "from": 539,
-        "before": "",
-        "after": "\ngroup G_geometry = G::*"
-      },
-      {
-        "from": 558,
-        "before": "G",
-        "after": "G_geometry"
+        "from": 0,
+        "before": "nui 1\nstyle Blue {\n width: 2px,\n color: #123456,\n fill: #3366cc,\n fillOpacity: 0.75,\n}\nstyle Ink {\n width: 2px,\n color: #123456,\n}\nstyle Hidden {\n visible: false,\n}\nstyle Fill {\n width: 2px,\n color: #123456,\n fill: #eebb99,\n fillOpacity: 0.35,\n}\ngroup G {\n point Origin = coordinate(x: 3, y: -4)\n line Inner [Blue] = polyline(points: [(10, 10), (30, 10), (30, 20), (10, 20)], closed: true)\n line Outer [Fill] = polyline(points: [(0, 0), (40, 0), (40, 30), (0, 30)], closed: true)\n line Edge [Ink] = segment(start: (0, 15), end: (40, 15))\n}\nlayout L {\n place G(at: (0, 0), scale: 1, angle: 0, mirror: false)\n}\nsvg S(layout: L, layers: [default], margin: 3)\nprint P(layout: L, layers: [default], paper: a4, orientation: portrait, overlap: 10)\n",
+        "after": "nui 1\nstyle Blue {\n width: 2px,\n color: #123456,\n fill: #3366cc,\n fillOpacity: 0.75,\n}\nstyle Ink {\n width: 2px,\n color: #123456,\n}\nlayer Hidden\nstyle Fill {\n width: 2px,\n color: #123456,\n fill: #eebb99,\n fillOpacity: 0.35,\n}\nnamespace G {\n point Origin = coordinate(x: 3, y: -4)\n line Inner [Blue] = polyline(points: [(10, 10), (30, 10), (30, 20), (10, 20)], closed: true)\n line Outer [Fill] = polyline(points: [(0, 0), (40, 0), (40, 30), (0, 30)], closed: true)\n line Edge [Ink] = segment(start: (0, 15), end: (40, 15))\n}\ngroup G_geometry = G::*\nlayout L {\n place G_geometry(at: (0, 0), scale: 1, angle: 0, mirror: false)\n}\nsvg S(layout: L, layers: [default], margin: 3)\nprint P(layout: L, layers: [default], paper: a4, orientation: portrait, overlap: 10)\n"
       }
     ]
   },
   "fbfe2c48cba0babaef868615f4c46a25777052aaf843ac2d5241871efc564d7c": {
     "beforeSha256": "fbfe2c48cba0babaef868615f4c46a25777052aaf843ac2d5241871efc564d7c",
-    "activeSha256": "80390c80e07f338e701a5ace0cb5eea2d7e30a4043104505c2524d1434ff6f63",
+    "activeSha256": "0ed90d5739693975bd1397187dfa343768f98cdb787e561666203f912da78e85",
     "edits": [
       {
-        "from": 165,
-        "before": "group",
-        "after": "namespace"
-      },
-      {
-        "from": 334,
-        "before": "",
-        "after": "\ngroup G_geometry = G::*"
-      },
-      {
-        "from": 353,
-        "before": "G",
-        "after": "G_geometry"
+        "from": 0,
+        "before": "nui 1\nstyle Ink {\n width: 2px,\n color: #123456,\n}\nstyle Hidden {\n visible: false,\n}\nstyle Fill {\n width: 2px,\n color: #123456,\n fill: #eebb99,\n fillOpacity: 0.35,\n}\ngroup G {\n point Origin = coordinate(x: 3, y: -4)\n curve Curve [Ink] = bezier(start: (0, 0), end: (10, 5), startAngle: 90, startLength: 40, endAngle: 0, endLength: 40)\n}\nlayout L {\n place G(origin: G::Origin, at: (41, -23), scale: 12, angle: 31, mirror: true)\n}\nsvg S(layout: L, layers: [default], margin: 3)\nprint P(layout: L, layers: [default], paper: a4, orientation: portrait, overlap: 10)\n",
+        "after": "nui 1\nstyle Ink {\n width: 2px,\n color: #123456,\n}\nlayer Hidden\nstyle Fill {\n width: 2px,\n color: #123456,\n fill: #eebb99,\n fillOpacity: 0.35,\n}\nnamespace G {\n point Origin = coordinate(x: 3, y: -4)\n curve Curve [Ink] = bezier(start: (0, 0), end: (10, 5), startAngle: 90, startLength: 40, endAngle: 0, endLength: 40)\n}\ngroup G_geometry = G::*\nlayout L {\n place G_geometry(origin: G::Origin, at: (41, -23), scale: 12, angle: 31, mirror: true)\n}\nsvg S(layout: L, layers: [default], margin: 3)\nprint P(layout: L, layers: [default], paper: a4, orientation: portrait, overlap: 10)\n"
       }
     ]
   },
@@ -5208,22 +4743,12 @@
   },
   "3c1da4a950f40b25e6fec89cbc2c13991cf0c9791e4f2c80bf286304624260a8": {
     "beforeSha256": "3c1da4a950f40b25e6fec89cbc2c13991cf0c9791e4f2c80bf286304624260a8",
-    "activeSha256": "a5eacd51032ee268f0a44f16d4ba3a405206f05efd55696f81bcaefa285b3787",
+    "activeSha256": "80e00a6733944a93f27ebfc85c18a5e1e6f91db288e0739f1c1248d9773e589d",
     "edits": [
       {
-        "from": 248,
-        "before": "group",
-        "after": "namespace"
-      },
-      {
-        "from": 432,
-        "before": "",
-        "after": "\ngroup G_geometry = G::*"
-      },
-      {
-        "from": 451,
-        "before": "G",
-        "after": "G_geometry"
+        "from": 0,
+        "before": "nui 1\nlayer draft\nstyle ProfileInk {\n width: 4px,\n color: #123456,\n  lineType: dashed,\n}\nstyle Ink {\n width: 2px,\n color: #123456,\n}\nstyle Hidden {\n visible: false,\n}\nstyle Fill {\n width: 2px,\n color: #123456,\n fill: #eebb99,\n fillOpacity: 0.35,\n}\ngroup G {\n point Origin = coordinate(x: 3, y: -4)\n line Edge [ProfileInk] = segment(start: (0, 0), end: (30, 15))\n line FarEdge in draft = segment(start: (-400, -20), end: (500, 20))\n}\nlayout L {\n place G(at: (0, 0), scale: 1, angle: 0, mirror: false)\n}\nsvg S(layout: L, layers: [default, draft], margin: 3)\nprint P(layout: L, layers: [default, draft], paper: a4, orientation: portrait, overlap: 10)\n",
+        "after": "nui 1\nlayer draft\nstyle ProfileInk {\n width: 4px,\n color: #123456,\n  lineType: dashed,\n}\nstyle Ink {\n width: 2px,\n color: #123456,\n}\nlayer Hidden\nstyle Fill {\n width: 2px,\n color: #123456,\n fill: #eebb99,\n fillOpacity: 0.35,\n}\nnamespace G {\n point Origin = coordinate(x: 3, y: -4)\n line Edge [ProfileInk] = segment(start: (0, 0), end: (30, 15))\n line FarEdge in draft = segment(start: (-400, -20), end: (500, 20))\n}\ngroup G_geometry = G::*\nlayout L {\n place G_geometry(at: (0, 0), scale: 1, angle: 0, mirror: false)\n}\nsvg S(layout: L, layers: [default, draft], margin: 3)\nprint P(layout: L, layers: [default, draft], paper: a4, orientation: portrait, overlap: 10)\n"
       }
     ]
   },
@@ -5240,22 +4765,12 @@
   },
   "fdc6a66533d36cc166585f52356200108d8d154d540a52fb5dde768bf07b8ce1": {
     "beforeSha256": "fdc6a66533d36cc166585f52356200108d8d154d540a52fb5dde768bf07b8ce1",
-    "activeSha256": "e671b75c53ad757e393c4e831bf6089bc596bf5313ad6382596a7f938d9ea5e5",
+    "activeSha256": "f3c73b537a838492231e62c9e7807ae9bf2b9cfca191167290c957a8a961c09b",
     "edits": [
       {
-        "from": 165,
-        "before": "group",
-        "after": "namespace"
-      },
-      {
-        "from": 334,
-        "before": "",
-        "after": "\ngroup G_geometry = G::*"
-      },
-      {
-        "from": 353,
-        "before": "G",
-        "after": "G_geometry"
+        "from": 0,
+        "before": "nui 1\nstyle Ink {\n width: 2px,\n color: #123456,\n}\nstyle Hidden {\n visible: false,\n}\nstyle Fill {\n width: 2px,\n color: #123456,\n fill: #eebb99,\n fillOpacity: 0.35,\n}\ngroup G {\n point Origin = coordinate(x: 3, y: -4)\n curve Curve [Ink] = bezier(start: (0, 0), end: (10, 5), startAngle: 90, startLength: 40, endAngle: 0, endLength: 40)\n}\nlayout L {\n place G(origin: G::Origin, at: (41, -23), scale: 1.7, angle: 37, mirror: false)\n}\nsvg S(layout: L, layers: [default], margin: 7)\nprint P(layout: L, layers: [default], paper: a4, orientation: portrait, overlap: 10)\n",
+        "after": "nui 1\nstyle Ink {\n width: 2px,\n color: #123456,\n}\nlayer Hidden\nstyle Fill {\n width: 2px,\n color: #123456,\n fill: #eebb99,\n fillOpacity: 0.35,\n}\nnamespace G {\n point Origin = coordinate(x: 3, y: -4)\n curve Curve [Ink] = bezier(start: (0, 0), end: (10, 5), startAngle: 90, startLength: 40, endAngle: 0, endLength: 40)\n}\ngroup G_geometry = G::*\nlayout L {\n place G_geometry(origin: G::Origin, at: (41, -23), scale: 1.7, angle: 37, mirror: false)\n}\nsvg S(layout: L, layers: [default], margin: 7)\nprint P(layout: L, layers: [default], paper: a4, orientation: portrait, overlap: 10)\n"
       }
     ]
   },
@@ -5797,22 +5312,12 @@
   },
   "ac8e22ba3f2f4b6056a73c9115ffe3b9954dacf4d37117ca83b956ea67f89b99": {
     "beforeSha256": "ac8e22ba3f2f4b6056a73c9115ffe3b9954dacf4d37117ca83b956ea67f89b99",
-    "activeSha256": "b00bc72287717d63cc8cbf40000b59e804ccab426113bdd7735cb34322b2a245",
+    "activeSha256": "17b8d6eebad7a825329e7bc9da652a19e1f3c4cc3020919da91a2387b613a48a",
     "edits": [
       {
-        "from": 107,
-        "before": "group",
-        "after": "namespace"
-      },
-      {
-        "from": 282,
-        "before": "",
-        "after": "\ngroup G_geometry = G::*"
-      },
-      {
-        "from": 301,
-        "before": "G",
-        "after": "G_geometry"
+        "from": 0,
+        "before": "nui 1\nstyle Ink {\n width: 4px,\n color: #aabbcc,\n  lineType: dashed,\n}\nstyle Suppress {\n  visible: false,\n}\ngroup G {\n point Origin = coordinate(x: 0, y: 0)\n line Edge [Ink] = segment(start: (5, 2), end: (22, 14))\n line Hidden [Suppress] = segment(start: (-19, 31), end: (43, -11))\n}\nlayout L {\n place G(at: (11, -7), scale: 2)\n}\nsvg S(layout: L, layers: [default], margin: 0)\n",
+        "after": "nui 1\nstyle Ink {\n width: 4px,\n color: #aabbcc,\n  lineType: dashed,\n}\nlayer Suppress\nnamespace G {\n point Origin = coordinate(x: 0, y: 0)\n line Edge [Ink] = segment(start: (5, 2), end: (22, 14))\n line Hidden in Suppress = segment(start: (-19, 31), end: (43, -11))\n}\ngroup G_geometry = G::*\nlayout L {\n place G_geometry(at: (11, -7), scale: 2)\n}\nsvg S(layout: L, layers: [default], margin: 0)\n"
       }
     ]
   },
@@ -6891,43 +6396,23 @@
   },
   "ff95305791d80f21acd9361d5fa4bac6f0b4f2b2ad779b23b90ef3e566b78dac": {
     "beforeSha256": "ff95305791d80f21acd9361d5fa4bac6f0b4f2b2ad779b23b90ef3e566b78dac",
-    "activeSha256": "ef88a0e0b8af6e015fa25553570ce08eacb0dd4b2f16b970441e04616b41df39",
+    "activeSha256": "f9b4dd65c75a029a885c9909043bc31d44a46edba735f3018d80e27eb7784a1f",
     "edits": [
       {
-        "from": 165,
-        "before": "group",
-        "after": "namespace"
-      },
-      {
-        "from": 279,
-        "before": "",
-        "after": "\ngroup G_geometry = G::*"
-      },
-      {
-        "from": 298,
-        "before": "G",
-        "after": "G_geometry"
+        "from": 0,
+        "before": "nui 1\nstyle Ink {\n width: 2px,\n color: #123456,\n}\nstyle Hidden {\n visible: false,\n}\nstyle Fill {\n width: 2px,\n color: #123456,\n fill: #eebb99,\n fillOpacity: 0.35,\n}\ngroup G {\n point Origin = coordinate(x: 3, y: -4)\n line Edge [Ink] = segment(start: (-40, -50), end: (260, 350))\n}\nlayout L {\n place G(at: (0, 0), scale: 1, angle: 0, mirror: false)\n}\nsvg S(layout: L, layers: [default], margin: 3)\nprint P(layout: L, layers: [default], paper: a4, orientation: portrait, overlap: 0)\n",
+        "after": "nui 1\nstyle Ink {\n width: 2px,\n color: #123456,\n}\nlayer Hidden\nstyle Fill {\n width: 2px,\n color: #123456,\n fill: #eebb99,\n fillOpacity: 0.35,\n}\nnamespace G {\n point Origin = coordinate(x: 3, y: -4)\n line Edge [Ink] = segment(start: (-40, -50), end: (260, 350))\n}\ngroup G_geometry = G::*\nlayout L {\n place G_geometry(at: (0, 0), scale: 1, angle: 0, mirror: false)\n}\nsvg S(layout: L, layers: [default], margin: 3)\nprint P(layout: L, layers: [default], paper: a4, orientation: portrait, overlap: 0)\n"
       }
     ]
   },
   "2a5dc1b44675a37114b22b8eba02048561f240a980a0f1b57b49673d574450bc": {
     "beforeSha256": "2a5dc1b44675a37114b22b8eba02048561f240a980a0f1b57b49673d574450bc",
-    "activeSha256": "f3529a81595f683041b2dddbf65b1e8d282a49a14e46a5fc708d7ac503e9be87",
+    "activeSha256": "9a7be12201768158f7a23455a1ce92b6b4b547bdb5d16987ce10cf5b48c9a34d",
     "edits": [
       {
-        "from": 165,
-        "before": "group",
-        "after": "namespace"
-      },
-      {
-        "from": 279,
-        "before": "",
-        "after": "\ngroup G_geometry = G::*"
-      },
-      {
-        "from": 298,
-        "before": "G",
-        "after": "G_geometry"
+        "from": 0,
+        "before": "nui 1\nstyle Ink {\n width: 2px,\n color: #123456,\n}\nstyle Hidden {\n visible: false,\n}\nstyle Fill {\n width: 2px,\n color: #123456,\n fill: #eebb99,\n fillOpacity: 0.35,\n}\ngroup G {\n point Origin = coordinate(x: 3, y: -4)\n line Edge [Ink] = segment(start: (-40, -50), end: (260, 350))\n}\nlayout L {\n place G(at: (0, 0), scale: 1, angle: 0, mirror: false)\n}\nsvg S(layout: L, layers: [default], margin: 3)\nprint P(layout: L, layers: [default], paper: a4, orientation: portrait, overlap: 10)\n",
+        "after": "nui 1\nstyle Ink {\n width: 2px,\n color: #123456,\n}\nlayer Hidden\nstyle Fill {\n width: 2px,\n color: #123456,\n fill: #eebb99,\n fillOpacity: 0.35,\n}\nnamespace G {\n point Origin = coordinate(x: 3, y: -4)\n line Edge [Ink] = segment(start: (-40, -50), end: (260, 350))\n}\ngroup G_geometry = G::*\nlayout L {\n place G_geometry(at: (0, 0), scale: 1, angle: 0, mirror: false)\n}\nsvg S(layout: L, layers: [default], margin: 3)\nprint P(layout: L, layers: [default], paper: a4, orientation: portrait, overlap: 10)\n"
       }
     ]
   },
@@ -6954,22 +6439,12 @@
   },
   "2f92aa5f57e89ce12e08adff436029881d557f6d92a7f539a4f60140a2028e8a": {
     "beforeSha256": "2f92aa5f57e89ce12e08adff436029881d557f6d92a7f539a4f60140a2028e8a",
-    "activeSha256": "7642e3e5f5bcd8d02c3a9335b0d72f18a38c9d5849afe47a3e9693757c3d39cc",
+    "activeSha256": "4d38a6f4f3f06c855b171b9b3cf531d380476d3a6b1c70075d549253666674f5",
     "edits": [
       {
-        "from": 165,
-        "before": "group",
-        "after": "namespace"
-      },
-      {
-        "from": 277,
-        "before": "",
-        "after": "\ngroup G_geometry = G::*"
-      },
-      {
-        "from": 296,
-        "before": "G",
-        "after": "G_geometry"
+        "from": 0,
+        "before": "nui 1\nstyle Ink {\n width: 2px,\n color: #123456,\n}\nstyle Hidden {\n visible: false,\n}\nstyle Fill {\n width: 2px,\n color: #123456,\n fill: #eebb99,\n fillOpacity: 0.35,\n}\ngroup G {\n point Origin = coordinate(x: 3, y: -4)\n text Label = label(text: \"AB\\n日本\", anchor: (5, 2), size: 4)\n}\nlayout L {\n place G(at: (0, 0), scale: 1, angle: 0, mirror: false)\n}\nsvg S(layout: L, layers: [default], margin: 3)\nprint P(layout: L, layers: [default], paper: a4, orientation: portrait, overlap: 10)\n",
+        "after": "nui 1\nstyle Ink {\n width: 2px,\n color: #123456,\n}\nlayer Hidden\nstyle Fill {\n width: 2px,\n color: #123456,\n fill: #eebb99,\n fillOpacity: 0.35,\n}\nnamespace G {\n point Origin = coordinate(x: 3, y: -4)\n text Label = label(text: \"AB\\n日本\", anchor: (5, 2), size: 4)\n}\ngroup G_geometry = G::*\nlayout L {\n place G_geometry(at: (0, 0), scale: 1, angle: 0, mirror: false)\n}\nsvg S(layout: L, layers: [default], margin: 3)\nprint P(layout: L, layers: [default], paper: a4, orientation: portrait, overlap: 10)\n"
       }
     ]
   },
@@ -7027,22 +6502,12 @@
   },
   "2e234b2cc056798d98366384cb0079cf03ddf69d83cc1ee0f154721fca2b5ca7": {
     "beforeSha256": "2e234b2cc056798d98366384cb0079cf03ddf69d83cc1ee0f154721fca2b5ca7",
-    "activeSha256": "a7a26c1f285b29b59f8a22b43c655df8da924eb725c4bb5c376eb26974b7e1bb",
+    "activeSha256": "3cc8ece59dfee274559fc37792cded0071f1bbe45194ecc37c3f651411169bca",
     "edits": [
       {
-        "from": 165,
-        "before": "group",
-        "after": "namespace"
-      },
-      {
-        "from": 334,
-        "before": "",
-        "after": "\ngroup G_geometry = G::*"
-      },
-      {
-        "from": 353,
-        "before": "G",
-        "after": "G_geometry"
+        "from": 0,
+        "before": "nui 1\nstyle Ink {\n width: 2px,\n color: #123456,\n}\nstyle Hidden {\n visible: false,\n}\nstyle Fill {\n width: 2px,\n color: #123456,\n fill: #eebb99,\n fillOpacity: 0.35,\n}\ngroup G {\n point Origin = coordinate(x: 3, y: -4)\n curve Curve [Ink] = bezier(start: (0, 0), end: (10, 5), startAngle: 90, startLength: 40, endAngle: 0, endLength: 40)\n}\nlayout L {\n place G(origin: G::Origin, at: (41, -23), scale: 1.7, angle: 37, mirror: true)\n}\nsvg S(layout: L, layers: [default], margin: 7)\nprint P(layout: L, layers: [default], paper: a4, orientation: portrait, overlap: 10)\n",
+        "after": "nui 1\nstyle Ink {\n width: 2px,\n color: #123456,\n}\nlayer Hidden\nstyle Fill {\n width: 2px,\n color: #123456,\n fill: #eebb99,\n fillOpacity: 0.35,\n}\nnamespace G {\n point Origin = coordinate(x: 3, y: -4)\n curve Curve [Ink] = bezier(start: (0, 0), end: (10, 5), startAngle: 90, startLength: 40, endAngle: 0, endLength: 40)\n}\ngroup G_geometry = G::*\nlayout L {\n place G_geometry(origin: G::Origin, at: (41, -23), scale: 1.7, angle: 37, mirror: true)\n}\nsvg S(layout: L, layers: [default], margin: 7)\nprint P(layout: L, layers: [default], paper: a4, orientation: portrait, overlap: 10)\n"
       }
     ]
   },
@@ -7121,22 +6586,12 @@
   },
   "109804d6e99c696517aabeb1a85a3201da1f5c048a93e30878bb84d53d68be49": {
     "beforeSha256": "109804d6e99c696517aabeb1a85a3201da1f5c048a93e30878bb84d53d68be49",
-    "activeSha256": "fc37f725e77d87ba6c65cc95b22192f934fd20e9630661154762983989dc1383",
+    "activeSha256": "23126806a5bc0e027e7d23d0c29256c4135c9a10d7d792f57d7fb537405ec42f",
     "edits": [
       {
-        "from": 165,
-        "before": "group",
-        "after": "namespace"
-      },
-      {
-        "from": 525,
-        "before": "",
-        "after": "\ngroup G_geometry = G::*"
-      },
-      {
-        "from": 544,
-        "before": "G",
-        "after": "G_geometry"
+        "from": 0,
+        "before": "nui 1\nstyle Ink {\n width: 2px,\n color: #123456,\n}\nstyle Hidden {\n visible: false,\n}\nstyle Fill {\n width: 2px,\n color: #123456,\n fill: #eebb99,\n fillOpacity: 0.35,\n}\ngroup G {\n point Origin = coordinate(x: 3, y: -4)\n line A [Hidden] = segment(start: (0, 0), end: (20, 0))\n arc B [Hidden] = arc(center: (20, 10), radius: 10, start: -90, end: 90)\n curve C [Hidden] = bezier(start: (20, 20), end: (0, 0), startAngle: 180, startLength: 10, endAngle: 270, endLength: 10)\n line Joined [Fill] = join(paths: [A, B, C], closed: true)\n}\nlayout L {\n place G(origin: G::Origin, at: (41, -23), scale: 1.7, angle: 23, mirror: true)\n}\nsvg S(layout: L, layers: [default], margin: 3)\nprint P(layout: L, layers: [default], paper: a4, orientation: portrait, overlap: 10)\n",
+        "after": "nui 1\nstyle Ink {\n width: 2px,\n color: #123456,\n}\nlayer Hidden\nstyle Fill {\n width: 2px,\n color: #123456,\n fill: #eebb99,\n fillOpacity: 0.35,\n}\nnamespace G {\n point Origin = coordinate(x: 3, y: -4)\n line A in Hidden = segment(start: (0, 0), end: (20, 0))\n arc B in Hidden = arc(center: (20, 10), radius: 10, start: -90, end: 90)\n curve C in Hidden = bezier(start: (20, 20), end: (0, 0), startAngle: 180, startLength: 10, endAngle: 270, endLength: 10)\n line Joined [Fill] = join(paths: [A, B, C], closed: true)\n}\ngroup G_geometry = G::*\nlayout L {\n place G_geometry(origin: G::Origin, at: (41, -23), scale: 1.7, angle: 23, mirror: true)\n}\nsvg S(layout: L, layers: [default], margin: 3)\nprint P(layout: L, layers: [default], paper: a4, orientation: portrait, overlap: 10)\n"
       }
     ]
   },
@@ -7188,22 +6643,12 @@
   },
   "45412376d0e0be8a4a363baca3cb88e8fe444893c78c722996b27009afff8fa6": {
     "beforeSha256": "45412376d0e0be8a4a363baca3cb88e8fe444893c78c722996b27009afff8fa6",
-    "activeSha256": "a561fa74f4858ccd3f5cfd7914914de307251a182c9112b0bbc619bc8af34b51",
+    "activeSha256": "9cf1232b02ca54aa8adf8225ab8b604ade782b2754f0b2a343664fd6979e8ecc",
     "edits": [
       {
-        "from": 165,
-        "before": "group",
-        "after": "namespace"
-      },
-      {
-        "from": 279,
-        "before": "",
-        "after": "\ngroup G_geometry = G::*"
-      },
-      {
-        "from": 298,
-        "before": "G",
-        "after": "G_geometry"
+        "from": 0,
+        "before": "nui 1\nstyle Ink {\n width: 2px,\n color: #123456,\n}\nstyle Hidden {\n visible: false,\n}\nstyle Fill {\n width: 2px,\n color: #123456,\n fill: #eebb99,\n fillOpacity: 0.35,\n}\ngroup G {\n point Origin = coordinate(x: 3, y: -4)\n line Edge [Ink] = segment(start: (-50, -20), end: (141, -20))\n}\nlayout L {\n place G(at: (0, 0), scale: 1, angle: 0, mirror: false)\n}\nsvg S(layout: L, layers: [default], margin: 3)\nprint P(layout: L, layers: [default], paper: a4, orientation: portrait, overlap: 10)\n",
+        "after": "nui 1\nstyle Ink {\n width: 2px,\n color: #123456,\n}\nlayer Hidden\nstyle Fill {\n width: 2px,\n color: #123456,\n fill: #eebb99,\n fillOpacity: 0.35,\n}\nnamespace G {\n point Origin = coordinate(x: 3, y: -4)\n line Edge [Ink] = segment(start: (-50, -20), end: (141, -20))\n}\ngroup G_geometry = G::*\nlayout L {\n place G_geometry(at: (0, 0), scale: 1, angle: 0, mirror: false)\n}\nsvg S(layout: L, layers: [default], margin: 3)\nprint P(layout: L, layers: [default], paper: a4, orientation: portrait, overlap: 10)\n"
       }
     ]
   },
@@ -7251,43 +6696,23 @@
   },
   "54093c571d8cab1a2205d39d7ac70a28caa790c040af7e2d947a6eaa336f58e7": {
     "beforeSha256": "54093c571d8cab1a2205d39d7ac70a28caa790c040af7e2d947a6eaa336f58e7",
-    "activeSha256": "cf8127ab2b97e54cb5e4e18a321513cead2199c3e6bbe5345d9d2cb311af398a",
+    "activeSha256": "918decec2d7bbeb2336df64353dd13ed52dc97fac13f641227d4382b5a1ce16b",
     "edits": [
       {
-        "from": 248,
-        "before": "group",
-        "after": "namespace"
-      },
-      {
-        "from": 432,
-        "before": "",
-        "after": "\ngroup G_geometry = G::*"
-      },
-      {
-        "from": 451,
-        "before": "G",
-        "after": "G_geometry"
+        "from": 0,
+        "before": "nui 1\nlayer draft\nstyle ProfileInk {\n width: 4px,\n color: #123456,\n  lineType: dashed,\n}\nstyle Ink {\n width: 2px,\n color: #123456,\n}\nstyle Hidden {\n visible: false,\n}\nstyle Fill {\n width: 2px,\n color: #123456,\n fill: #eebb99,\n fillOpacity: 0.35,\n}\ngroup G {\n point Origin = coordinate(x: 3, y: -4)\n line Edge [ProfileInk] = segment(start: (0, 0), end: (30, 15))\n line FarEdge in draft = segment(start: (-400, -20), end: (500, 20))\n}\nlayout L {\n place G(at: (0, 0), scale: 1, angle: 0, mirror: false)\n}\nsvg S(layout: L, layers: [default], margin: 3)\nprint P(layout: L, layers: [default], paper: a4, orientation: portrait, overlap: 10)\n",
+        "after": "nui 1\nlayer draft\nstyle ProfileInk {\n width: 4px,\n color: #123456,\n  lineType: dashed,\n}\nstyle Ink {\n width: 2px,\n color: #123456,\n}\nlayer Hidden\nstyle Fill {\n width: 2px,\n color: #123456,\n fill: #eebb99,\n fillOpacity: 0.35,\n}\nnamespace G {\n point Origin = coordinate(x: 3, y: -4)\n line Edge [ProfileInk] = segment(start: (0, 0), end: (30, 15))\n line FarEdge in draft = segment(start: (-400, -20), end: (500, 20))\n}\ngroup G_geometry = G::*\nlayout L {\n place G_geometry(at: (0, 0), scale: 1, angle: 0, mirror: false)\n}\nsvg S(layout: L, layers: [default], margin: 3)\nprint P(layout: L, layers: [default], paper: a4, orientation: portrait, overlap: 10)\n"
       }
     ]
   },
   "2d31144e3e5427e45a57bfe1cb4aac8aed90b50d4be26d076bb8a42b433de9a8": {
     "beforeSha256": "2d31144e3e5427e45a57bfe1cb4aac8aed90b50d4be26d076bb8a42b433de9a8",
-    "activeSha256": "abd9de82c70c0fff3fe18fcfdb87b2dfebeddd89ee7ccd610f917461d08c16a4",
+    "activeSha256": "20c379ce9587a8190252c88c7a3bdec8f26e7344ad53b0406f1ccdd4a42d4cd4",
     "edits": [
       {
-        "from": 165,
-        "before": "group",
-        "after": "namespace"
-      },
-      {
-        "from": 446,
-        "before": "",
-        "after": "\ngroup G_geometry = G::*"
-      },
-      {
-        "from": 465,
-        "before": "G",
-        "after": "G_geometry"
+        "from": 0,
+        "before": "nui 1\nstyle Ink {\n width: 2px,\n color: #123456,\n}\nstyle Hidden {\n visible: false,\n}\nstyle Fill {\n width: 2px,\n color: #123456,\n fill: #eebb99,\n fillOpacity: 0.35,\n}\ngroup G {\n point Origin = coordinate(x: 3, y: -4)\n line A [Hidden] = segment(start: (0, 0), end: (250, 0))\n line B [Hidden] = segment(start: (250, 0), end: (0, 40))\n line C [Hidden] = segment(start: (0, 40), end: (0, 0))\n line Joined [Fill] = join(paths: [A, B, C], closed: true)\n}\nlayout L {\n place G(at: (-65, -20), scale: 1, angle: 0, mirror: false)\n}\nsvg S(layout: L, layers: [default], margin: 3)\nprint P(layout: L, layers: [default], paper: a4, orientation: portrait, overlap: 10)\n",
+        "after": "nui 1\nstyle Ink {\n width: 2px,\n color: #123456,\n}\nlayer Hidden\nstyle Fill {\n width: 2px,\n color: #123456,\n fill: #eebb99,\n fillOpacity: 0.35,\n}\nnamespace G {\n point Origin = coordinate(x: 3, y: -4)\n line A in Hidden = segment(start: (0, 0), end: (250, 0))\n line B in Hidden = segment(start: (250, 0), end: (0, 40))\n line C in Hidden = segment(start: (0, 40), end: (0, 0))\n line Joined [Fill] = join(paths: [A, B, C], closed: true)\n}\ngroup G_geometry = G::*\nlayout L {\n place G_geometry(at: (-65, -20), scale: 1, angle: 0, mirror: false)\n}\nsvg S(layout: L, layers: [default], margin: 3)\nprint P(layout: L, layers: [default], paper: a4, orientation: portrait, overlap: 10)\n"
       }
     ]
   },
@@ -7604,22 +7029,12 @@
   },
   "89ac1cbfb07ac6670a0630e9a849bcbd1e9e0b438a6faf963ef0635b38b25b0b": {
     "beforeSha256": "89ac1cbfb07ac6670a0630e9a849bcbd1e9e0b438a6faf963ef0635b38b25b0b",
-    "activeSha256": "bbf7f59b27eb60ae63ee21ddb631a2e5c3d70be2c4d17376d439fda9c2ddfaf7",
+    "activeSha256": "0b2c805bc57143ee0f3fff61871cacec26c54b67c8008e498cb9379a4799169b",
     "edits": [
       {
-        "from": 165,
-        "before": "group",
-        "after": "namespace"
-      },
-      {
-        "from": 658,
-        "before": "",
-        "after": "\ngroup G_geometry = G::*"
-      },
-      {
-        "from": 677,
-        "before": "G",
-        "after": "G_geometry"
+        "from": 0,
+        "before": "nui 1\nstyle Ink {\n width: 2px,\n color: #123456,\n}\nstyle Hidden {\n visible: false,\n}\nstyle Fill {\n width: 2px,\n color: #123456,\n fill: #eebb99,\n fillOpacity: 0.35,\n}\ngroup G {\n point Origin = coordinate(x: 3, y: -4)\n line A [Hidden] = segment(start: (0, 0), end: (250, 0))\n line B [Hidden] = segment(start: (250, 0), end: (0, 40))\n line C [Hidden] = segment(start: (0, 40), end: (0, 0))\n line Joined [Fill] = join(paths: [A, B, C], closed: true)\n line Base [Hidden] = polyline(points: [(280, 0), (310, 0), (310, 20), (280, 20)], closed: true)\n line Offset [Fill] = offset(sources: [Base], distance: 2, side: @left, closed: true, suppressTrimWarnings: false)\n}\nlayout L {\n place G(at: (-51, -22), scale: 1, angle: 17, mirror: false)\n}\nsvg S(layout: L, layers: [default], margin: 3)\nprint P(layout: L, layers: [default], paper: a4, orientation: portrait, overlap: 10)\n",
+        "after": "nui 1\nstyle Ink {\n width: 2px,\n color: #123456,\n}\nlayer Hidden\nstyle Fill {\n width: 2px,\n color: #123456,\n fill: #eebb99,\n fillOpacity: 0.35,\n}\nnamespace G {\n point Origin = coordinate(x: 3, y: -4)\n line A in Hidden = segment(start: (0, 0), end: (250, 0))\n line B in Hidden = segment(start: (250, 0), end: (0, 40))\n line C in Hidden = segment(start: (0, 40), end: (0, 0))\n line Joined [Fill] = join(paths: [A, B, C], closed: true)\n line Base in Hidden = polyline(points: [(280, 0), (310, 0), (310, 20), (280, 20)], closed: true)\n line Offset [Fill] = offset(sources: [Base], distance: 2, side: @left, closed: true, suppressTrimWarnings: false)\n}\ngroup G_geometry = G::*\nlayout L {\n place G_geometry(at: (-51, -22), scale: 1, angle: 17, mirror: false)\n}\nsvg S(layout: L, layers: [default], margin: 3)\nprint P(layout: L, layers: [default], paper: a4, orientation: portrait, overlap: 10)\n"
       }
     ]
   },
@@ -7666,43 +7081,23 @@
   },
   "d96d1d03cc9b1815e6db644f5f55be857f99875592193ad214e35c960b97fd7b": {
     "beforeSha256": "d96d1d03cc9b1815e6db644f5f55be857f99875592193ad214e35c960b97fd7b",
-    "activeSha256": "fb8c991bc3459be38f1028c3a54a091deeb8c2f9e43b50df6adcadaa42207e1a",
+    "activeSha256": "38ba55a65c5317988d60d8c828b966df7dbb109d71e411bdc26e4548fabb2724",
     "edits": [
       {
-        "from": 302,
-        "before": "group",
-        "after": "namespace"
-      },
-      {
-        "from": 479,
-        "before": "",
-        "after": "\ngroup G_geometry = G::*"
-      },
-      {
-        "from": 498,
-        "before": "G",
-        "after": "G_geometry"
+        "from": 0,
+        "before": "nui 1\nstyle DashStyle {\n width: 3px,\n lineType: dashed,\n color: #123456,\n}\nstyle DotStyle {\n width: 3px,\n lineType: dotted,\n color: #123456,\n}\nstyle Ink {\n width: 2px,\n color: #123456,\n}\nstyle Hidden {\n visible: false,\n}\nstyle Fill {\n width: 2px,\n color: #123456,\n fill: #eebb99,\n fillOpacity: 0.35,\n}\ngroup G {\n point Origin = coordinate(x: 3, y: -4)\n line Dash [DashStyle] = segment(start: (0, 0), end: (1100, 0))\n line Dot [DotStyle] = segment(start: (0, 12), end: (50, 20))\n}\nlayout L {\n place G(at: (0, 0), scale: 2, angle: 0, mirror: false)\n}\nsvg S(layout: L, layers: [default], margin: 3)\nprint P(layout: L, layers: [default], paper: a4, orientation: portrait, overlap: 0.2)\n",
+        "after": "nui 1\nstyle DashStyle {\n width: 3px,\n lineType: dashed,\n color: #123456,\n}\nstyle DotStyle {\n width: 3px,\n lineType: dotted,\n color: #123456,\n}\nstyle Ink {\n width: 2px,\n color: #123456,\n}\nlayer Hidden\nstyle Fill {\n width: 2px,\n color: #123456,\n fill: #eebb99,\n fillOpacity: 0.35,\n}\nnamespace G {\n point Origin = coordinate(x: 3, y: -4)\n line Dash [DashStyle] = segment(start: (0, 0), end: (1100, 0))\n line Dot [DotStyle] = segment(start: (0, 12), end: (50, 20))\n}\ngroup G_geometry = G::*\nlayout L {\n place G_geometry(at: (0, 0), scale: 2, angle: 0, mirror: false)\n}\nsvg S(layout: L, layers: [default], margin: 3)\nprint P(layout: L, layers: [default], paper: a4, orientation: portrait, overlap: 0.2)\n"
       }
     ]
   },
   "b9a3bd9cffa45a64cbf7d0398d09b606cfd4add97cd0185f7ced35791213947f": {
     "beforeSha256": "b9a3bd9cffa45a64cbf7d0398d09b606cfd4add97cd0185f7ced35791213947f",
-    "activeSha256": "5fbafa27e7963af32f276d395a1af8d922f3aa2f3567b205709eecff290b2e8e",
+    "activeSha256": "ed1f6b0a413a07de6bc0fcaf8941c33879f70e727d8fd5cef8e0ab458029debf",
     "edits": [
       {
-        "from": 302,
-        "before": "group",
-        "after": "namespace"
-      },
-      {
-        "from": 479,
-        "before": "",
-        "after": "\ngroup G_geometry = G::*"
-      },
-      {
-        "from": 498,
-        "before": "G",
-        "after": "G_geometry"
+        "from": 0,
+        "before": "nui 1\nstyle DashStyle {\n width: 3px,\n lineType: dashed,\n color: #123456,\n}\nstyle DotStyle {\n width: 3px,\n lineType: dotted,\n color: #123456,\n}\nstyle Ink {\n width: 2px,\n color: #123456,\n}\nstyle Hidden {\n visible: false,\n}\nstyle Fill {\n width: 2px,\n color: #123456,\n fill: #eebb99,\n fillOpacity: 0.35,\n}\ngroup G {\n point Origin = coordinate(x: 3, y: -4)\n line Dash [DashStyle] = segment(start: (0, 0), end: (1100, 0))\n line Dot [DotStyle] = segment(start: (0, 12), end: (50, 20))\n}\nlayout L {\n place G(at: (0, 0), scale: 0.5, angle: 0, mirror: false)\n}\nsvg S(layout: L, layers: [default], margin: 3)\nprint P(layout: L, layers: [default], paper: a4, orientation: portrait, overlap: 0.2)\n",
+        "after": "nui 1\nstyle DashStyle {\n width: 3px,\n lineType: dashed,\n color: #123456,\n}\nstyle DotStyle {\n width: 3px,\n lineType: dotted,\n color: #123456,\n}\nstyle Ink {\n width: 2px,\n color: #123456,\n}\nlayer Hidden\nstyle Fill {\n width: 2px,\n color: #123456,\n fill: #eebb99,\n fillOpacity: 0.35,\n}\nnamespace G {\n point Origin = coordinate(x: 3, y: -4)\n line Dash [DashStyle] = segment(start: (0, 0), end: (1100, 0))\n line Dot [DotStyle] = segment(start: (0, 12), end: (50, 20))\n}\ngroup G_geometry = G::*\nlayout L {\n place G_geometry(at: (0, 0), scale: 0.5, angle: 0, mirror: false)\n}\nsvg S(layout: L, layers: [default], margin: 3)\nprint P(layout: L, layers: [default], paper: a4, orientation: portrait, overlap: 0.2)\n"
       }
     ]
   },

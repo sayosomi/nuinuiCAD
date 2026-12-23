@@ -678,23 +678,13 @@ describe("namespace cutover Geometry/Const membership proof", () => {
     "point C = coordinate(x: 11, y: 12)",
     "group Inner = N::*", "group Both = [C, Inner, C]"
   ].join("\n");
-  it("admits only the converted drawable's wildcard membership in composed selections, both directions", () => {
+  it("does not implicitly change wildcard membership in composed selections in either direction", () => {
     const { source, compiled } = compile(text, 1);
-    const first = verifyGeometryConstConversionSemantics(source, compiled, text.indexOf("A ="), "to-const");
-    if (first.status !== "candidate") throw new Error(first.reason);
-    const members = (doc: typeof first.change.candidate, name: string) => {
-      const declaration = doc.sourceLexicalNamespace!.allDeclarations.find(d => d.kind === "geometrySet" && d.name === name)!;
-      return doc.sourceLexicalNamespace!.geometrySetPlans!.get(declaration.statementId)!.members.map(row => doc.statements[row.atom.statementIndex]!.name);
-    };
-    expect(members(first.change.before, "Both")).toEqual(["C", "A", "B"]);
-    expect(members(first.change.candidate, "Both")).toEqual(["C", "B"]);
-    const reversed = verifyGeometryConstConversionSemantics(
-      { normalizedSource: first.change.proposedSource, sourceRevision: 2 }, first.change.candidate,
-      first.change.proposedSource.indexOf("A: point"), "to-drawable"
-    );
-    if (reversed.status !== "candidate") throw new Error(reversed.reason);
-    expect(reversed.change.proposedSource).toBe(text);
-    expect(members(reversed.change.candidate, "Both")).toEqual(["C", "A", "B"]);
+    expect(verifyGeometryConstConversionSemantics(source, compiled, text.indexOf("A ="), "to-const").status).toBe("rejected");
+    const constant=text.replace("point A =","const A: point =");
+    const after=compile(constant,2);
+    expect(verifyGeometryConstConversionSemantics(after.source,after.compiled,constant.indexOf("A: point"),"to-drawable").status).toBe("rejected");
+    expect(verifyGeometryConstConversionSemantics(source,compiled,text.indexOf("C ="),"to-const").status).toBe("rejected");
   });
   it("refuses an explicitly named member, even if an earlier wildcard deduplicates it", () => {
     const explicit = text.replace("group Both = [C, Inner, C]", "group Both = [C, Inner, N::A]");

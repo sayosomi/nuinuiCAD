@@ -366,7 +366,7 @@ describe("VS Code Extract Module command feature", () => {
     const first = elements.find((element) => element.name === "First");
     const second = elements.find((element) => element.name === "Second");
     const ordinary = elements.find((element) => element.name === "Ordinary");
-    const body = elements.find((element) => element.name === "Body");
+    const body = elements.find((element) => element.name === "Anchor");
     expect(first && second && ordinary && body).toBeTruthy();
     if (!first || !second || !ordinary || !body) return;
     const selectedIds = [second.id, ordinary.id, first.id, second.id, body.id];
@@ -500,7 +500,7 @@ describe("VS Code Extract Module command feature", () => {
     const { session, compiled, sourceSnapshot } = compiledFor(moduleSource);
     const elements = compiled.document?.elements ?? [];
     const first = elements.find((element) => element.name === "First");
-    const body = elements.find((element) => element.name === "Body");
+    const body = elements.find((element) => element.name === "Anchor");
     expect(first && body).toBeTruthy();
     if (!first || !body) return;
     const selectedElementIds = [first.id, body.id];
@@ -531,7 +531,7 @@ describe("VS Code Extract Module command feature", () => {
 
   it("rejects a moduleBody-only Canvas selection and stale observation", () => {
     const { compiled, sourceSnapshot } = compiledFor(moduleSource);
-    const body = compiled.document?.elements.find((element) => element.name === "Body");
+    const body = compiled.document?.elements.find((element) => element.name === "Anchor");
     expect(body).toBeDefined();
     if (!body) return;
     const selectedSources = selectedElementSourcesForCanvasObservation([body.id], compiled, compiled.document?.elements ?? []);
@@ -994,7 +994,7 @@ describe("VS Code Extract Module command feature", () => {
       "file:///canvas-extract-lifecycle.nui"
     );
     const first = initial.compiled.document?.elements.find((element) => element.name === "First");
-    const body = initial.compiled.document?.elements.find((element) => element.name === "Body");
+    const body = initial.compiled.document?.elements.find((element) => element.name === "Anchor");
     expect(first && body).toBeTruthy();
     if (!first || !body) return;
     let currentObservation = observationFor({

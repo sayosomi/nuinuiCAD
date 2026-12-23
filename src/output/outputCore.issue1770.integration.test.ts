@@ -69,8 +69,8 @@ const placementSource = (placement: PlacementCase, text = "AB\n日本") => {
   );
   const withText = withOrigin.replace(fixtureLabel, `text Caption = label(text: ${JSON.stringify(text)}, anchor: (20, 30), size: 4)`);
   return withText.replace(
-    "place Pattern(at: (0, 0), scale: 1, angle: 0, mirror: false)",
-    `place Pattern(origin: Pattern::Origin, at: (100, 100), scale: ${placement.scale}, angle: ${placement.angle}, mirror: ${placement.mirror})`
+    "place PatternGeometry(at: (0, 0), scale: 1, angle: 0, mirror: false)",
+    `place PatternGeometry(origin: Pattern::Origin, at: (100, 100), scale: ${placement.scale}, angle: ${placement.angle}, mirror: ${placement.mirror})`
   );
 };
 let placementObservations: Array<{
