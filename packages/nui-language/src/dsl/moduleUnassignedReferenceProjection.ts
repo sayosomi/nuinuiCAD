@@ -16,6 +16,8 @@ import { createModuleRuntimeContext, type ModuleRuntimeContext, type ModuleRunti
 import { unwrapModuleGeometrySourceTarget, type ModuleGeometryReferenceSite, type ModuleScalarExpressionSemantic } from "./moduleSemanticTypes";
 import { moduleAngleMarkerFor } from "./moduleAngleUnassignedReference";
 import { moduleScalarBindingIdFor } from "../scalars/moduleScalarRuntime";
+import { sourceOwnerForRuntimeElementId } from "./sourceOwnership";
+import { typedDependencyEndpointId, type TypedDependencyEdge, type TypedDependencyEndpoint } from "../scalars/typedDependencyGraph";
 import { geometryValueOccurrenceKey } from "../model/geometryValueOccurrence";
 import { isModuleGeometryInterfaceAssignable, moduleGeometryInterfaceTypeOfElement } from "./moduleGeometryInterfaces";
 import type { ParseDslResult } from "./dslTypes";
@@ -416,9 +418,40 @@ export const projectGraphUnassignedReferenceDraft = (
       edge.producer === scalarClosure.railId)) return;
   for (const { producer, consumer } of scalarEdges) link(producer, consumer);
   for (const { producer, consumer } of authoredEdges) link(producer, consumer);
+  // Module-occurrence rows aggregate value/drawable publications for base
+  // snapshot evaluation; they are not authored consumers to be omitted.
+  // Confirm the exact terminal aggregate membership in the canonical
+  // materialization/program before excluding this structural edge. Unknown
+  // or observed occurrences still fail closed under the ordinary closure.
+  const structuralOccurrence=(edge:TypedDependencyEdge)=>{
+    if(edge.from.kind!=="module-occurrence"||edge.kind!=="geometry"||edge.span!==null||edge.reason||edge.activation||
+       edge.requiredness!=="required"||typed.reverseByEndpointId.get(typedDependencyEndpointId(edge.from))?.length)return false;
+    const matches=bindingAnalysis.moduleMaterialization?.instanceBaseGeometrySnapshots.filter(snapshot=>
+      edge.from.id==="module-occurrence:"+snapshot.instanceId)??[];
+    const snapshot=matches[0];if(matches.length!==1||!snapshot)return false;
+    if(edge.to.kind==="element")return snapshot.descendantIds.includes(edge.to.id);
+    if(edge.to.kind!=="geometry-value")return false;
+    const values=bindingAnalysis.geometryValueProgram?.filter(value=>geometryValueOccurrenceKey(value.occurrence)===edge.to.id)??[];
+    const value=values[0],path=snapshot.instancePath;return values.length===1&&!!value&&!!path?.length&&
+      value.occurrence.instancePath.length>=path.length&&path.every((step,i)=>value.occurrence.instancePath[i]===step);
+  };
+  const authoredEndpointId=(endpoint:TypedDependencyEndpoint)=>{
+    const direct=oldIds.get(endpoint.statementIndex);
+    const elementId=endpoint.kind==="element"?endpoint.id:endpoint.kind==="geometry-stage"||endpoint.kind==="transformation-recipe"||endpoint.kind==="style-property"?endpoint.ownerId:undefined;
+    if(elementId&&bindingAnalysis.statementMap){
+      const owner=sourceOwnerForRuntimeElementId({...bindingAnalysis,statementMap:bindingAnalysis.statementMap},elementId);
+      if(owner){
+        if(owner.sourceDocumentId&&owner.sourceDocumentId!==context.rootDocumentId)return undefined;
+        return oldIds.get(owner.sourceStatementIndex)===owner.sourceStatementId?owner.sourceStatementId:undefined;
+      }
+      if(bindingAnalysis.moduleMaterialization?.originByRuntimeElementId.has(elementId))return undefined;
+    }
+    return direct;
+  };
   for (const edge of typed.edges) {
-    const producer = oldIds.get(edge.to.statementIndex);
-    const consumer = oldIds.get(edge.from.statementIndex);
+    if(structuralOccurrence(edge))continue;
+    const producer = authoredEndpointId(edge.to);
+    const consumer = authoredEndpointId(edge.from);
     if (!producer || edge.reason) continue;
     link(producer, consumer ?? "");
   }

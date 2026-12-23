@@ -1156,10 +1156,19 @@ const occupiedModuleArgumentSourcesForAnchor=(compiled:CompiledDslDocument,ancho
 };
 
 export const completedModuleArgumentSourceAt=(compiled:CompiledDslDocument,target:DslReferencePickTarget)=>{
-  if(compiled.unassignedReferenceDraft||target.role!=="geometry"||target.multiplicity!=="single"||target.syntax==="transformationTarget")return null;
+  if(compiled.unassignedReferenceDraft||target.role!=="geometry"||target.syntax==="transformationTarget")return null;
   const matching=occupiedModuleArgumentSourcesForAnchor(compiled,target.sourceAnchor).filter(slot=>
-    slot.geometryInterface===target.expectedGeometryInterface&&slot.range.from===target.range.from&&slot.range.to===target.range.to);
+    slot.geometryInterface===target.expectedGeometryInterface&&slot.multiplicity===target.multiplicity&&slot.range.from===target.range.from&&slot.range.to===target.range.to);
   return matching.length===1?matching[0]!:null;
+};
+
+export const completedModuleArgumentCollectionSeed=(compiled:CompiledDslDocument,target:DslReferencePickTarget)=>{
+  const slot=completedModuleArgumentSourceAt(compiled,target);
+  if(slot?.multiplicity!=="multiple")return false;
+  const context=compiled.moduleRuntimeContext,root=context?.documentFor(context.rootDocumentId);
+  const instance=root?.moduleSemanticAnalysis.instancesByStatementId.get(target.sourceAnchor.statementId);
+  const binding=instance?.parameterBindings.filter(candidate=>candidate.parameterIndex===slot.parameterIndex&&candidate.argumentLabel===slot.label);
+  return binding?.length===1&&binding[0]?.value?.kind==="collection";
 };
 
 /** An incomplete call still has the same authored callee signature and
@@ -1169,15 +1178,16 @@ export const moduleArgumentDraftSourceAt=(compiled:CompiledDslDocument,target:Ds
   const draft=compiled.unassignedReferenceDraft,anchor=target.sourceAnchor;
   const context=compiled.moduleRuntimeContext,root=context?.graph.nodes.get(context.rootDocumentId)?.artifact.parsed;
   if(!draft||!context||!root||!draft.excludedStatementIds.has(anchor.statementId)||
-     target.role!=="geometry"||target.multiplicity!=="single"||compiled.statements[anchor.statementIndex]?.kind!=="moduleInstance"||
+     target.role!=="geometry"||compiled.statements[anchor.statementIndex]?.kind!=="moduleInstance"||
      compiled.statementMap?.statementIdByStatementIndex?.get(anchor.statementIndex)!==anchor.statementId)return null;
   const markers=moduleGeometryArgumentSourceSlots(root,context,anchor.statementIndex,"marker");
   const graphMarkers=compiled.graphUnassignedReferenceTargets?.get(anchor.statementIndex);
   if(!markers.length||markers.length!==graphMarkers?.length||markers.some(marker=>!graphMarkers.some(row=>
-    row.label===marker.label&&row.geometryInterface===marker.geometryInterface&&row.range.from===marker.range.from&&row.range.to===marker.range.to)))return null;
+    row.label===marker.label&&row.geometryInterface===marker.geometryInterface&&(row.multiplicity??"single")===marker.multiplicity&&row.range.from===marker.range.from&&row.range.to===marker.range.to&&
+    JSON.stringify(row.exampleRuntimePaths)===JSON.stringify(marker.exampleRuntimePaths))))return null;
   const occupied=occupiedModuleArgumentSourcesForAnchor(compiled,anchor);
   const selected=[...markers.map(slot=>({slot,marker:true})),...occupied.map(slot=>({slot,marker:false}))].filter(({slot})=>
-    slot.geometryInterface===target.expectedGeometryInterface&&slot.range.from===target.range.from&&slot.range.to===target.range.to);
+    slot.geometryInterface===target.expectedGeometryInterface&&slot.multiplicity===target.multiplicity&&slot.range.from===target.range.from&&slot.range.to===target.range.to);
   return selected.length===1?{...selected[0]!,markers,occupied}:null;
 };
 
@@ -1263,7 +1273,7 @@ const targetCandidateAt = (
       const range = physicalRangeForLogical(exact, marker.logicalSpan, position);
       if (range && range.from === marker.range.from && range.to === marker.range.to) {
         const target = targetFromExpectation(anchor, {
-          expectedGeometryInterface: marker.geometryInterface, role: marker.role, multiplicity: "single"
+          expectedGeometryInterface: marker.geometryInterface, role: marker.role, multiplicity: marker.multiplicity??"single"
         }, range);
         if (generated?.[0]?.copySource) target.copySource = true;
         return { target, region: range, ...(marker.structuredSlot ? { exactStructuredMarker: true } : {}) };
@@ -1291,7 +1301,7 @@ const targetCandidateAt = (
     const slots=occupiedModuleArgumentSourcesForAnchor(compiled,anchor).filter(slot=>position>=slot.range.from&&position<=slot.range.to);
     if(slots.length===1){
       const slot=slots[0]!;
-      return {target:targetFromExpectation(anchor,{expectedGeometryInterface:slot.geometryInterface,role:slot.role,multiplicity:"single"},slot.range),region:slot.range};
+      return {target:targetFromExpectation(anchor,{expectedGeometryInterface:slot.geometryInterface,role:slot.role,multiplicity:slot.multiplicity},slot.range),region:slot.range};
     }
   }
   if (authored?.kind === "element") {

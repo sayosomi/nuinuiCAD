@@ -33,7 +33,7 @@ import {
   type DslOutputPreviewRevealSourceTarget
 } from "@nuinuicad/nui-language";
 import {
-  completedModuleArgumentSourceAt,
+  completedModuleArgumentSourceAt, completedModuleArgumentCollectionSeed,
   completedStagePointSlotForTarget, occupiedConstructionPickSource, occupiedStructuredPickCollectionSeed,
   wholeMeasurementCheckedSourceAtTarget,
   wholeMeasurementDraftSourceAtTarget,parameterMeasurementTupleDraftAtTarget,parameterMeasurementDraftSourceAtTarget,parameterMeasurementCheckedSourceAtTarget,
@@ -1704,7 +1704,7 @@ export const registerVscodeReferencePickFeature = ({
     const authoredRoles = (capturedCompile?.moduleSemanticAnalysis ?? capturedCompile?.sourceSemanticAnalysis)?.stagedRootScalarReferenceRoles;
     const stageHeader = capturedCompile && selectedTarget &&
       rootStageSlotForPick(capturedCompile, selectedTarget)?.phase === "stageHeader";
-    const collectionSeed = capturedCompile && selectedTarget && occupiedStructuredPickCollectionSeed(capturedCompile,selectedTarget);
+    const collectionSeed = capturedCompile && selectedTarget && (occupiedStructuredPickCollectionSeed(capturedCompile,selectedTarget)||completedModuleArgumentCollectionSeed(capturedCompile,selectedTarget));
     const seedReferences = !targetProof || selectedTarget?.role === "numericPropertyBase" || stageHeader || collectionSeed
       ? []
       : referencePickSeedReferences(targetProof, authoredRoles);

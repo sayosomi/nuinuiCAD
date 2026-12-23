@@ -1,5 +1,5 @@
 import { isConstructionDraftGraphPick, verifyOccupiedConstructionPickCompletion, verifyOccupiedModuleArgumentPickCompletion, verifyConstructionDraftPickCompletion } from "../../src/vscode/referencePickStructuredReceipt";
-import { completedStagePointSlotForTarget, completedModuleArgumentSourceAt, occupiedConstructionPickSource } from "@nuinuicad/nui-language";
+import { completedStagePointSlotForTarget, completedModuleArgumentSourceAt, moduleArgumentDraftSourceAt, occupiedConstructionPickSource } from "@nuinuicad/nui-language";
 import { completedStagePointReceiptFor, completedStagePointProposals, completedStagePointReplacementMatches, prepareCompletedStagePublicationProof } from "../../src/vscode/referencePickStageReceipt";
 import { measurementExecutionReceiptFor, measurementReplacementProposals, measurementReplacementMatches, measurementRetainedEvaluationMatches, measurementDraftCandidateCompiled, measurementDraftTupleReceiptFor, parameterMeasurementDraftTupleReceiptFor, parameterMeasurementDraftTransitionMatches,parameterMeasurementDraftCompletionMatches, measurementDraftReplacementProposals, measurementDraftTransitionMatches, measurementDraftCompletionRetentionMatches,releasedDraftPublicationsMatch,measurementParameterExecutionReceiptFor,measurementDraftRetainedRuntimeMatches,measurementParameterReplacementProposals,measurementParameterReplacementMatches,measurementParameterRetainedEvaluationMatches } from "../../src/vscode/referencePickMeasurementReceipt";
 import { referencePickCandidates } from "../../src/model/referencePickCandidates";
@@ -2137,7 +2137,7 @@ export class VscodeMultiDocumentHost implements vscode.Disposable {
         !compiled.graphUnassignedReferenceTargets?.size) return null;
     const target = queryDslReferencePickTarget({ source: graph.rootSource, position: normalizedSourceOffset,
       semantic: { compiled, sourceRevision: graph.rootSource.sourceRevision } });
-    if (!target || target.multiplicity !== "single" || (target.syntax === "transformationTarget" && !rootStageSlotForPick(compiled, target)) ||
+    if (!target || (target.multiplicity !== "single"&&!moduleArgumentDraftSourceAt(compiled,target)) || (target.syntax === "transformationTarget" && !rootStageSlotForPick(compiled, target)) ||
         target.role === "numericPropertyBase" || normalizedSourceOffset < target.range.from ||
         normalizedSourceOffset > target.range.to) return null;
     if (hasInvalidClosedExamplePickArgument(compiled, target)) return null;
@@ -2437,7 +2437,7 @@ export class VscodeMultiDocumentHost implements vscode.Disposable {
         artifact.source !== graph.rootSource || !edit.replacement) return false;
     const target = queryDslReferencePickTarget({ source: graph.rootSource, position: edit.range.from,
       semantic: { compiled, sourceRevision: graph.rootSource.sourceRevision } });
-    if (!target || target.multiplicity !== "single" || (target.syntax === "transformationTarget" && !rootStageSlotForPick(compiled, target)) ||
+    if (!target || (target.multiplicity !== "single"&&!moduleArgumentDraftSourceAt(compiled,target)) || (target.syntax === "transformationTarget" && !rootStageSlotForPick(compiled, target)) ||
         target.role === "numericPropertyBase" || target.range.from !== edit.range.from || target.range.to !== edit.range.to) return false;
     if (hasInvalidClosedExamplePickArgument(compiled, target)) return false;
     if(wholeMeasurementDraftSourceAtTarget(compiled,target)||parameterMeasurementTupleDraftAtTarget(compiled,target))
@@ -2511,7 +2511,7 @@ export class VscodeMultiDocumentHost implements vscode.Disposable {
           const shift = beforeEdit && slot.range.from >= edit.range.to
             ? edit.replacement.length - (edit.range.to - edit.range.from) : 0;
           return JSON.stringify([document.statementMap?.statementIdByStatementIndex?.get(index), slot.label,
-            slot.geometryInterface, slot.role, slot.exampleInstanceIds, slot.authoredExampleStatementId, slot.ordinaryExampleCandidatesOnly, slot.structuredSlot, slot.phase, slot.stageOrdinal, slot.textLabelAnchor, slot.sharedModuleTextAnchor, slot.coordinateReceiverProperty, slot.coordinateAngleFixedPointId, slot.coordinateDistanceFixedPointId,
+            slot.geometryInterface, slot.role, slot.multiplicity, slot.exampleInstanceIds, slot.exampleRuntimePaths, slot.authoredExampleStatementId, slot.ordinaryExampleCandidatesOnly, slot.structuredSlot, slot.phase, slot.stageOrdinal, slot.textLabelAnchor, slot.sharedModuleTextAnchor, slot.coordinateReceiverProperty, slot.coordinateAngleFixedPointId, slot.coordinateDistanceFixedPointId,
             slot.range.from + shift, slot.range.to + shift]);
         })).sort();
     const remaining = remainingMarkers(compiled, true);

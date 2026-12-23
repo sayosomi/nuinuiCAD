@@ -1,3 +1,4 @@
+import { completedGeneratedReferenceSourceAt } from "./dslGeneratedReferenceSource";
 import { getPointAnchor } from "../parameters/parameterAccess";
 import { parseBezierKnots } from "./dslBezierKnots";
 import { constructionFor, isGeometryDeclarationCategory } from "./dslConstructions";
@@ -282,6 +283,9 @@ export const ordinaryConstructionDraftReplacementMatches=(before:CompiledDslDocu
  * owner as structured arguments. Dynamic control and transformation
  * recipes require their existing separate proof. */
 export const occupiedConstructionPickSource=(compiled:CompiledDslDocument,target:DslReferencePickTarget)=>{
+  const generated=completedGeneratedReferenceSourceAt(compiled,target);
+  if(generated)return {slotKind:"generated" as const,statementId:generated.statementId,type:null,scope:generated.scope,scopeId:target.sourceAnchor.scopeId,
+    geometryInterface:target.expectedGeometryInterface,label:generated.slot.label,ordinal:generated.slot.structuredSlot?.index,field:generated.slot.structuredSlot?.field};
   const structured=occupiedStructuredPickSource(compiled,target);
   if(structured)return {...structured,slotKind:"structured" as const};
   const owner=staticOrdinaryConstructionOwner(compiled,target,false);

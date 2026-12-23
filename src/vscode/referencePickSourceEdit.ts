@@ -8,7 +8,7 @@ import {
   queryDslReferencePickTarget,
   concreteEdgeOperandOrdinalAtPickTarget,
   occupiedModuleStagePointSlotForTarget,
-  completedStagePointSlotForTarget, completedModuleArgumentSourceAt, occupiedConstructionPickSource, ordinaryConstructionDraftSource,
+  completedStagePointSlotForTarget, completedModuleArgumentSourceAt, moduleArgumentDraftSourceAt, occupiedConstructionPickSource, ordinaryConstructionDraftSource,
   compileDslDocument,
   createLogicalStatementSourceMap,
   parseDslSourceReferenceAt,
@@ -336,7 +336,7 @@ export const planVscodeReferencePickSourceEdit = ({
       ? `${selectedText} ` : selectedText;
   if (replacement === null) return null;
   const exactGraphDraftSlot = requiresGraphDraftValidation && compiled.unassignedReferenceDraft &&
-    compiled.graphUnassignedReferenceTargets && target.multiplicity === "single" &&
+    compiled.graphUnassignedReferenceTargets && (target.multiplicity === "single"||!!moduleArgumentDraftSourceAt(compiled,target)) &&
     (target.syntax !== "transformationTarget" || stageSlot?.phase === "stageHeader");
   if (!exactGraphDraftSlot && !unassignedDraftReplacementIsValid(source, compiled, target.range, replacement)) return null;
   const terminalHole = proveTerminalTangentLineHole(source, compiled, target, terminalGraphRoot);
@@ -359,9 +359,9 @@ export const planVscodeReferencePickSourceEdit = ({
   const literalDraftMarker = targetProof.oldText === "<?>" && exactGraphDraftSlot &&
     compiled.graphUnassignedReferenceTargets?.get(target.sourceAnchor.statementIndex)?.some(slot =>
       slot.range.from === target.range.from && slot.range.to === target.range.to &&
-      slot.role === target.role && slot.geometryInterface === target.expectedGeometryInterface);
+      slot.role === target.role && slot.geometryInterface === target.expectedGeometryInterface&&(slot.multiplicity??"single")===target.multiplicity);
   const literalOccupiedStage = exactGraphDraftSlot && occupiedModuleStagePointSlotForTarget(compiled, target);
-  const literalOccupiedConstruction = exactGraphDraftSlot && ordinaryConstructionDraftSource(compiled,target)?.state==="occupied";
+  const literalOccupiedConstruction = exactGraphDraftSlot && (ordinaryConstructionDraftSource(compiled,target)?.state==="occupied"||moduleArgumentDraftSourceAt(compiled,target)?.marker===false);
   const literalCompletedReference = requiresGraphDraftValidation && (occupiedConstructionPickSource(compiled,target)||completedModuleArgumentSourceAt(compiled,target));
   const literalMeasurement = wholeMeasurementCheckedSourceAtTarget(compiled,target) || wholeMeasurementDraftSourceAtTarget(compiled,target);
   const literalShadowedModuleLine = shadowedModuleLinePickScope(compiled, target) &&

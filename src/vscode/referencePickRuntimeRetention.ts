@@ -1,5 +1,5 @@
 import {
-  bindingIdForStableStatementId, dslValueTypesEqual, scalarExpressionTypesEqual, scalarValueMatchesType,
+  bindingIdForStableStatementId, geometryValueOccurrenceKey, sourceOwnerForRuntimeElementId, dslValueTypesEqual, scalarExpressionTypesEqual, scalarValueMatchesType,
   typedDependencyEndpointId, type CompiledDslDocument, type ScalarEvaluation, type ScalarExpressionType
 } from "@nuinuicad/nui-language";
 import type { PreparedRustEvaluation } from "../geometry/rustEvaluationRunner";
@@ -45,6 +45,27 @@ export const checkedScalarPublication = (
 ):Extract<ScalarEvaluation,{status:"ok"}>|null =>
   actual?.status==="ok"&&equal(actual.type,declaredType)&&scalarValueMatchesType(declaredType,actual.value)&&
   (actual.value.kind!=="number"||Number.isFinite(actual.value.value))?actual:null;
+
+/** Immutable member values publish before their matching drawable. Seed
+ * those independently enumerated compiler occurrences alongside the actual
+ * receivers, rather than discovering keys from evaluation output. */
+export const ownedRuntimeValueSeeds=(compiled:CompiledDslDocument,prepared:PreparedRustEvaluation,receivers:readonly string[],equal:(a:unknown,b:unknown)=>boolean)=>{
+  if(!compiled.statementMap)return null;
+  const owners=receivers.map(id=>sourceOwnerForRuntimeElementId({...compiled,statementMap:compiled.statementMap!},id));
+  const values=new Set<string>();
+  for(const entry of compiled.geometryValueProgram??[]){
+    const matches=owners.filter(owner=>owner?.sourceStatementId===entry.sourceStatementId&&owner.sourceStatementIndex===entry.sourceStatementIndex&&
+      (!owner.sourceDocumentId||owner.sourceDocumentId===compiled.moduleRuntimeContext?.rootDocumentId)&&
+      equal(owner.origin?.runtimeInstancePath??[],entry.occurrence.instancePath));
+    if(!matches.length)continue;
+    const key=geometryValueOccurrenceKey(entry.occurrence);
+    if(matches.length!==1||entry.lazy||entry.occurrence.mappedMemberIndex!==undefined||entry.occurrence.runtimeGeneration!==undefined||
+       values.has(key)||prepared.input.geometryValueProgram?.filter(candidate=>geometryValueOccurrenceKey(candidate.occurrence)===key).length!==1||
+       !prepared.input.geometryValueProgram.includes(entry))return null;
+    values.add(key);
+  }
+  return [...values];
+};
 
 /** Static dependency closure from the canonical runtime graph, not a read
  * of source names or a geometry-equality heuristic. Dynamic control closure
