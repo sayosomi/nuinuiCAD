@@ -302,7 +302,7 @@ reverse L()`;
       const edit = planVscodeReferencePickSourceEdit({ source: pick.snapshot, compiled: pick.compiled,
         normalizedSourceOffset: pick.position, targetProof: referencePickTargetProofFor(source, pick.target)!,
         references: [], allowedCandidateReferences: [], numericProperty: { reference: option.reference, property: "endPoint.x" },
-        allowedNumericCandidates: [{ reference: option.reference, properties: option.properties }] })!;
+        allowedNumericCandidates: [{ reference: option.reference, properties: option.properties }], requiresGraphDraftValidation: true })!;
       expect(edit.replacement).toBe("L#end#x");
       const changed = fixtureFromSource(source.slice(0, edit.range.from) + edit.replacement + source.slice(edit.range.to));
       for (const result of await both(changed)) {
