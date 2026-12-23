@@ -373,7 +373,7 @@ describe("queryDslReferencePickTarget", () => {
     expect(queryAt(source, compiled, lineDistanceBase + 2)).toMatchObject({ expectedGeometryInterface: "line" });
 
     const lineAngleBase = source.indexOf("Base", source.indexOf("lineAngle("));
-    expect(queryAt(source, compiled, lineAngleBase + 2)).toMatchObject({ expectedGeometryInterface: "path" });
+    expect(queryAt(source, compiled, lineAngleBase + 2)).toMatchObject({ expectedGeometryInterface: "point", role:"endpoint", range:{from:lineAngleBase,to:lineAngleBase+"Base#start".length} });
   });
 
   it("replaces a numeric operand with a broad geometry base", () => {

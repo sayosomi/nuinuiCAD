@@ -67,6 +67,58 @@ export const ownedRuntimeValueSeeds=(compiled:CompiledDslDocument,prepared:Prepa
   return [...values];
 };
 
+/** Moving a stage checkpoint between owner geometries rebinds an existing
+ * reader's canonical prefix, without changing its authored reference. The
+ * changed root owner roster and each compiler graph must independently
+ * prove that exact before/after stage edge. No other lowered input value or
+ * reference identity is allowed to change (including unrelated stages). */
+export const retainedStageReaderInputsMatch=(
+  before:CompiledDslDocument,after:CompiledDslDocument,oldRows:PreparedRustEvaluation["input"]["elements"],
+  newRows:PreparedRustEvaluation["input"]["elements"],changedOwners:ReadonlySet<string>,
+  equal:(a:unknown,b:unknown)=>boolean
+)=>{
+  const record=(value:unknown):Record<string,unknown>|null=>{
+    if(!value||typeof value!=="object"||Array.isArray(value))return null;
+    const prototype=Object.getPrototypeOf(value);
+    return prototype===Object.prototype||prototype===null?value as Record<string,unknown>:null;
+  };
+  const owner=(value:Record<string,unknown>)=>
+    value.mode==="reference"&&typeof value.pointId==="string"?value.pointId:
+    typeof value.elementId==="string"?value.elementId:null;
+  const path=(value:unknown):readonly string[]|null=>
+    value===undefined?["final"]:Array.isArray(value)&&value.length>0&&value.every(part=>typeof part==="string")?value:null;
+  const proves=(compiled:CompiledDslDocument,consumer:string,id:string,stage:readonly string[])=>{
+    const edges=compiled.typedDependencyGraph?.directByEndpointId.get("element:"+consumer)?.filter(edge=>
+      edge.from.kind==="element"&&edge.from.id===consumer&&edge.to.kind==="geometry-stage"&&edge.to.ownerId===id);
+    // Multiple reads of the same owner can share one stage. Distinct or
+    // conditionally selected stages require a finer source-site receipt;
+    // membership in a union is not an identity proof.
+    return !!edges?.length&&edges.every(edge=>!edge.reason&&edge.requiredness==="required"&&!edge.activation&&
+      edge.to.kind==="geometry-stage"&&edge.to.occurrenceIndex===undefined&&equal(edge.to.stagePath,stage));
+  };
+  const compare=(left:unknown,right:unknown,consumer:string):boolean=>{
+    if(equal(left,right))return true;
+    if(Array.isArray(left)||Array.isArray(right))return Array.isArray(left)&&Array.isArray(right)&&
+      left.length===right.length&&left.every((value,index)=>compare(value,right[index],consumer));
+    const a=record(left),b=record(right);
+    if(!a||!b)return false;
+    if(!equal(a.stagePath,b.stagePath)){
+      const id=owner(a),oldPath=path(a.stagePath),nextPath=path(b.stagePath);
+      if(!id||id!==owner(b)||!changedOwners.has(id)||!oldPath||!nextPath||
+        !proves(before,consumer,id,oldPath)||!proves(after,consumer,id,nextPath))return false;
+      const {stagePath:old,...oldIdentity}=a,{stagePath:next,...newIdentity}=b;
+      void old;void next;
+      return equal(oldIdentity,newIdentity);
+    }
+    const keys=Object.keys(a);
+    return keys.length===Object.keys(b).length&&keys.every(key=>Object.hasOwn(b,key)&&compare(a[key],b[key],consumer));
+  };
+  return oldRows.length===newRows.length&&oldRows.every((row,index)=>{
+    const next=newRows[index];
+    return !!next&&row.id===next.id&&compare(row,next,row.id);
+  });
+};
+
 /** Static dependency closure from the canonical runtime graph, not a read
  * of source names or a geometry-equality heuristic. Dynamic control closure
  * is outside this static completion proof. */

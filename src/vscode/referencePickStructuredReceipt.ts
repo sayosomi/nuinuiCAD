@@ -11,7 +11,7 @@ import { runtimeGeometryStagePublication } from "../geometry/runtimeGeometryStag
 import { equalFinite } from "../geometry/staticSegmentMoveEvidence";
 import type { EvaluationResult } from "../types/geometry";
 import { releasedDraftPublicationsMatch } from "./referencePickMeasurementReceipt";
-import { affectedRuntimeFromSeeds, retainedAffectedRuntimeMatches, ownedRuntimeValueSeeds, generatedOccurrenceTemplateIndex, runtimeBindingPublicationPlan } from "./referencePickRuntimeRetention";
+import { affectedRuntimeFromSeeds, retainedStageReaderInputsMatch, retainedAffectedRuntimeMatches, ownedRuntimeValueSeeds, generatedOccurrenceTemplateIndex, runtimeBindingPublicationPlan } from "./referencePickRuntimeRetention";
 import { exactRuntimePublicationsMatch, lineMetricWitnessFamily, prepareNumericRuntimePublicationProof } from "./referencePickNumericPublication";
 
 export const isConstructionDraftGraphPick = (compiled: CompiledDslDocument, target: DslReferencePickTarget) => {
@@ -427,16 +427,20 @@ const verifyOccupiedStageHeaderRuntimeCompletion=async(
   const initial=prepareRustEvaluation(source.document.elements,optionsFor(source)),final=prepareRustEvaluation(completed.document.elements,optionsFor(completed));
   const before=initial.input.transformationRecipes,after=final.input.transformationRecipes;
   if(!initial.rustEligible||!final.rustEligible||!before||Array.isArray(before)||!("recipes" in before)||
-     !after||Array.isArray(after)||!("recipes" in after)||!equalFinite(initial.input.elements,final.input.elements))return false;
+     !after||Array.isArray(after)||!("recipes" in after))return false;
   const changed=new Map<string,typeof b.source.occurrences[number]>();
+  const changedOwners=new Set<string>();
   for(const [index,old] of a.source.occurrences.entries()){
     const next=b.source.occurrences[index];
     if(!next||!equalFinite(old.occurrence,next.occurrence)||old.recipe.id!==next.recipe.id||
        !equalFinite({...old.recipe,targets:next.recipe.targets,recipeOwnerPath:next.recipe.recipeOwnerPath},next.recipe))return false;
     if(a.ordinal!==undefined&&old.recipe.targets.some((selector,i)=>i!==a.ordinal&&!equalFinite(selector,next.recipe.targets[i])))return false;
+    for(const id of old.plan.ownerIds)if(!next.plan.ownerIds.includes(id))changedOwners.add(id);
+    for(const id of next.plan.ownerIds)if(!old.plan.ownerIds.includes(id))changedOwners.add(id);
     changed.set(old.recipe.id,next);
   }
-  if(!equalFinite(before.recipes.map(recipe=>changed.get(recipe.id)?.recipe??recipe),after.recipes)||
+  if(!retainedStageReaderInputsMatch(source,completed,initial.input.elements,final.input.elements,changedOwners,equalFinite)||
+     !equalFinite(before.recipes.map(recipe=>changed.get(recipe.id)?.recipe??recipe),after.recipes)||
      !equalFinite(before.dependencyPlans.map(plan=>changed.get(plan.recipeId)?.plan??plan),after.dependencyPlans)||
      !equalFinite(before.numericBindings,after.numericBindings))return false;
   const ids=[...new Set([...a.source.occurrences,...b.source.occurrences].flatMap(row=>row.plan.ownerIds))];
