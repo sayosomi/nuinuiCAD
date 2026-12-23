@@ -145,10 +145,19 @@ const independentSnippetGeometry = [
   "line Cross = segment(start:(10,-10),end:(10,10))", "curve Round = bezier(start:A,end:B,startAngle:90,startLength:10,endAngle:270,endLength:10)",
   "point KeepBefore = coordinate(x:99,y:98)"
 ];
-const scopedSnippet = (snippet: string, mixed = false, sandwich = false) => [
+type CoupledFixture = "move"|"edge"|"chain"|"reader";
+const scopedSnippet = (snippet: string, mixed = false, sandwich = false, coupled?:CoupledFixture) => [
   "nui 1", "module Shape() {", "  group Work {",
   ...independentSnippetGeometry.map(line => "    " + line), ...(mixed ? ["    line Spare=segment(start:(40,40),end:(50,40))","    move Spare(from:(40,40),to:(40,45))","    point PriorReader=onLine(from:Spare#start,distance:2)","    line AfterSpare=segment(start:(60,60),end:(70,60))"] : []), ...snippet.split("\n").map(line => "    " + line),
-  ...(mixed ? ["    move AfterSpare(from:(60,60),to:(60,65))"] : []),
+  ...(mixed ? coupled==="move" ? ["    line Late=segment(start:(80,80),end:(90,80))",
+    "    move [AfterSpare,Late](from:(60,60),to:(60,65))"] : coupled ? [
+    "    line Late=segment(start:(65,50),end:(65,70))","    edge [AfterSpare#end,Late#start](index:0)",
+    ...(coupled==="chain"?["    line Extra=segment(start:(100,100),end:(110,100))","    move [Late,Extra](from:(0,0),to:(0,5))"]:coupled==="reader"?[
+      "    point LaterReader=onLine(from:Late#start,distance:1)",
+      "    point FixedDest=coordinate(x:65,y:66)",
+      "    line Extra=segment(start:(100,100),end:(110,100))","    move Extra(from:LaterReader,to:FixedDest)"
+    ]:[])
+  ] : ["    move AfterSpare(from:(60,60),to:(60,65))"] : []),
   ...(sandwich ? ["    move Spare(from:(40,40),to:(40,43))"] : []),
   "    point KeepTail = coordinate(x:97,y:96)", "  }", "}", "example {", "  instance Demo = Shape()", "}"
 ].join("\n");
@@ -163,6 +172,10 @@ const priorTargetCase={snippet:{...snippets.find(s=>s.id==="move")!,id:"move-pri
 const laterTargetCase={snippet:{...snippets.find(s=>s.id==="move")!,id:"move-later-target",picks:["AfterSpare","A","D"]},
   initial:2,mixed:true,order:[2,1,0]};
 const sandwichCase={snippet:{...priorTargetCase.snippet,id:"move-sandwich-target"},initial:2,mixed:true,order:[2,1,0]};
+const coupledModes:CoupledFixture[]=["move","edge","chain","reader"];
+const coupledCases=coupledModes.flatMap(coupled=>mixedCases.map(x=>({...x,coupled})));
+const coupledTargets=coupledModes.map(coupled=>({...laterTargetCase,coupled,
+  snippet:{...laterTargetCase.snippet,id:"move-coupled-"+coupled+"-target"}}));
 
 describe("#2954 all 29 saved snippet expansions / every physical slot", () => {
   it("has exactly the contracted 61 physical locations independent of Tab stops", () => {
@@ -173,9 +186,10 @@ describe("#2954 all 29 saved snippet expansions / every physical slot", () => {
     for (const snippet of snippets) expect([...snippet.source.matchAll(/<\?>/g)]).toHaveLength(snippet.picks.length);
   });
 
-  it.each([...snippetCases,...mixedCases,priorTargetCase,laterTargetCase,sandwichCase])("opens and confirms $snippet.id physical slot $initial mixed $mixed order $order", async ({ snippet, initial, mixed, order }) => {
+  it.each([...[...snippetCases,...mixedCases,priorTargetCase,laterTargetCase,sandwichCase].map(x=>({...x,coupled:undefined as CoupledFixture|undefined})),...coupledCases,...coupledTargets])("opens and confirms $snippet.id physical slot $initial mixed $mixed order $order coupled $coupled", async ({ snippet, initial, mixed, order, coupled }) => {
     const sandwich = snippet.id==="move-sandwich-target";
-    const raw = scopedSnippet(snippet.source,mixed,sandwich);
+    const raw = scopedSnippet(snippet.source,mixed,sandwich,coupled);
+    const selectsLater=snippet.id==="move-later-target"||snippet.id.startsWith("move-coupled-");
     const original = [...raw.matchAll(/<\?>/g)].map(marker => marker.index!);
     await setupNative(raw, original[initial]!, "<?>", async ({ doc, editor, run, replies, emit, patches, currentDraftAt, currentCompleted, rust, undo, acknowledge, pickListenerCount, waitForPickRetirement }) => {
       const pending = original.map((_, index) => index);
@@ -201,8 +215,14 @@ describe("#2954 all 29 saved snippet expansions / every physical slot", () => {
             kind:"line",start:{x:40,y:sandwich?48:45},end:{x:50,y:sandwich?48:45}
           });
           expect([...native.computedGeometry.values()].find(item=>item.name==="PriorReader")).toMatchObject({kind:"point",x:42,y:45});
-          expect([...native.computedGeometry.values()].find(item=>item.name==="AfterSpare")).toMatchObject({
-            kind:"line",start:{x:60,y:65},end:{x:70,y:65}
+          expect([...native.computedGeometry.values()].find(item=>item.name==="AfterSpare")).toMatchObject(
+            coupled&&coupled!=="move"?{kind:"line",start:{x:60,y:60},end:{x:65,y:60}}:
+            {kind:"line",start:{x:60,y:65},end:{x:70,y:65}});
+          if(coupled) expect([...native.computedGeometry.values()].find(item=>item.name==="Late")).toMatchObject(
+            coupled==="move"?{kind:"line",start:{x:80,y:85},end:{x:90,y:85}}:
+            {kind:"line",start:{x:65,y:coupled==="chain"?65:60},end:{x:65,y:coupled==="chain"?75:70}});
+          if(coupled==="chain"||coupled==="reader")expect([...native.computedGeometry.values()].find(item=>item.name==="Extra")).toMatchObject({
+            kind:"line",start:{x:100,y:105},end:{x:110,y:105}
           });
         }
         expect([...native.computedGeometry.values()].find(item => item.name === "KeepBefore")).toMatchObject({ kind: "point", x: 99, y: 98 });
@@ -275,8 +295,18 @@ describe("#2954 all 29 saved snippet expansions / every physical slot", () => {
               end:{x:50,y:sandwich?68:snippet.id==="move-prior-target"?65:45}
             });
             expect([...result.computedGeometry.values()].find(item=>item.name==="PriorReader")).toMatchObject({kind:"point",x:42,y:45});
-            expect([...result.computedGeometry.values()].find(item=>item.name==="AfterSpare")).toMatchObject({
-              kind:"line",start:{x:60,y:snippet.id==="move-later-target"?85:65},end:{x:70,y:snippet.id==="move-later-target"?85:65}
+            expect([...result.computedGeometry.values()].find(item=>item.name==="AfterSpare")).toMatchObject(
+              coupled&&coupled!=="move"?{kind:"line",start:{x:60,y:selectsLater?80:60},end:{x:65,y:selectsLater?80:60}}:
+              {kind:"line",start:{x:60,y:selectsLater?85:65},end:{x:70,y:selectsLater?85:65}});
+            if(coupled)expect([...result.computedGeometry.values()].find(item=>item.name==="Late")).toMatchObject(
+              coupled==="move"?{kind:"line",start:{x:80,y:85},end:{x:90,y:85}}:
+              {kind:"line",start:{x:65,y:(selectsLater?80:60)+(coupled==="chain"?5:0)},end:{x:65,y:70+(coupled==="chain"?5:0)}});
+            if(coupled==="chain"||coupled==="reader")expect([...result.computedGeometry.values()].find(item=>item.name==="Extra")).toMatchObject({
+              kind:"line",start:{x:100,y:coupled==="reader"&&selectsLater?87:105},
+              end:{x:110,y:coupled==="reader"&&selectsLater?87:105}
+            });
+            if(coupled==="reader")expect([...result.computedGeometry.values()].find(item=>item.name==="LaterReader")).toMatchObject({
+              kind:"point",x:65,y:selectsLater?79:61
             });
           }
           expect([...result.computedGeometry.values()].find(item => item.name === "KeepBefore")).toMatchObject({ kind: "point", x: 99, y: 98 });

@@ -123,13 +123,14 @@ export const retainedStageReaderInputsMatch=(
  * of source names or a geometry-equality heuristic. Dynamic control closure
  * is outside this static completion proof. */
 export const affectedRuntimeFromSeeds=(compiled:CompiledDslDocument,seeds:{
-  bindings?:readonly string[];versions?:readonly string[];elements?:readonly string[];values?:readonly string[];
+  bindings?:readonly string[];versions?:readonly string[];elements?:readonly string[];values?:readonly string[];recipes?:readonly string[];
 })=>{
   const graph=compiled.typedDependencyGraph;
   if(!graph)return null;
   const bindings=new Set(seeds.bindings),versions=new Set(seeds.versions),elements=new Set(seeds.elements);
-  const stages=new Set<string>(),values=new Set(seeds.values);
-  const queue=[...bindings].map(id=>`binding:${id}`).concat([...versions].map(id=>`version:${id}`),[...elements].map(id=>`element:${id}`),[...values].map(id=>`geometry-value:${id}`));
+  const stages=new Set<string>(),values=new Set(seeds.values),recipes=new Set(seeds.recipes);
+  if([...recipes].some(id=>graph.transformationPlans.filter(plan=>plan.recipeId===id).length!==1))return null;
+  const queue=[...bindings].map(id=>`binding:${id}`).concat([...versions].map(id=>`version:${id}`),[...elements].map(id=>`element:${id}`),[...values].map(id=>`geometry-value:${id}`),[...recipes].map(id=>`transformation-recipe:recipe:${id}`));
   const seen = new Set(queue);
   for (let i = 0; i < queue.length; i++) {
     for (const edge of graph.reverseByEndpointId.get(queue[i]!) ?? []) {
@@ -146,9 +147,14 @@ export const affectedRuntimeFromSeeds=(compiled:CompiledDslDocument,seeds:{
       else if (edge.from.kind === "element") elements.add(edge.from.id);
       else if (edge.from.kind === "geometry-stage") { elements.add(edge.from.ownerId); stages.add(edge.from.id); }
       else if (edge.from.kind === "geometry-value") values.add(edge.from.id);
+      else if (edge.from.kind === "transformation-recipe") {
+        const id=edge.from.id;
+        if(!id.startsWith("recipe:")||graph.transformationPlans.filter(plan=>plan.recipeId===id.slice(7)).length!==1)return null;
+        recipes.add(id.slice(7));
+      }
     }
   }
-  return { bindings, versions, elements, stages, values };
+  return { bindings, versions, elements, stages, values, recipes };
 };
 
 /** Canonical generated occurrence ownership. Callers first independently

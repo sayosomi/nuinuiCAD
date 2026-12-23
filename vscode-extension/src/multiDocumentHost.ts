@@ -15,6 +15,7 @@ import {
 import type { StaleReferenceContinuity } from "../../src/model/staleCanvasReferenceProof";
 import { exactStaleCanvasOperandContinuation, startStaleCanvasOperandContinuity } from "./staleCanvasOperandContinuity";
 import type { ElementId, EvaluationResult } from "../../src/types/geometry";
+import { affectedRuntimeFromSeeds } from "../../src/vscode/referencePickRuntimeRetention";
 import { runtimeGeometryStagePublication } from "../../src/geometry/runtimeGeometryStagePublication";
 import { prepareRustEvaluation, type PreparedRustEvaluation } from "../../src/geometry/rustEvaluationRunner";
 import { buildEvaluationOptions } from "../../src/geometry/productionEvaluationContext";
@@ -3046,10 +3047,13 @@ export class VscodeMultiDocumentHost implements vscode.Disposable {
         const input=savedStageInputDependency(ownerId);
         return input&&runtimeGeometryStagePublication(evaluated,ownerId,input.stagePath,input.occurrenceIndex);
       };
-      const savedStageHasLaterEffects = (ownerId:ElementId) => !!savedStagePlan&&
-        execution.typedDependencyGraph!.transformationPlans.some(plan=>plan.recipeIndex>savedStagePlan.recipeIndex&&
-          plan.ownerIds.includes(ownerId)&&plan.predecessorRecipeIndices.includes(savedStagePlan.recipeIndex));
+      // Seed the exact new recipe, not its base geometry. The shared
+      // reverse graph closure reaches downstream coupled recipe outputs but
+      // does not give permission to change earlier checkpoints/readers.
+      const actualStageAffected=savedStagePlan&&recipe?affectedRuntimeFromSeeds(execution,{recipes:[recipe.id]}):null;
+      const hasLaterEffects=!!actualStageAffected&&actualStageAffected.recipes.size>1;
       if (savedStageBefore && stagePhase) {
+        if(!actualStageAffected||hasLaterEffects&&!exactStructuredRuntimePublicationMatches(execution,evaluated))return false;
         const header = stagePhase.headerCandidate;
         const preview = beforeDraft.compiled;
         if (!isLastGoodDslDocument(header) || !isLastGoodDslDocument(preview) ||
@@ -3085,7 +3089,8 @@ export class VscodeMultiDocumentHost implements vscode.Disposable {
         ))) return false;
         for (const [id, geometry] of beforePreview.computedGeometry) {
           const owner = sourceOwnerForRuntimeElementId(preview, id);
-          if (owner && savedStageBefore.potential.has(owner.sourceStatementId)) continue;
+          if (owner && (savedStageBefore.potential.has(owner.sourceStatementId)||
+            savedStageBefore.affected.has(owner.sourceStatementId)) && actualStageAffected.elements.has(id)) continue;
           if (!isDeepStrictEqual(geometry, evaluated.computedGeometry.get(id))) return false;
         }
         // The saved-stage closure contains one authored stage and its ordinary
@@ -3107,7 +3112,7 @@ export class VscodeMultiDocumentHost implements vscode.Disposable {
           runtimeIdsByAuthor.set(owner.sourceStatementId, ids);
         }
         for (const id of savedStageBefore.affected) {
-          if (id === stagePhase.ownerStatementId) continue;
+          if (id === stagePhase.ownerStatementId || savedStageBefore.potential.has(id)) continue;
           const ids = runtimeIdsByAuthor.get(id);
           if (ids?.length !== 1) return false;
           affectedReaders.add(ids[0]!);
@@ -3122,7 +3127,7 @@ export class VscodeMultiDocumentHost implements vscode.Disposable {
         for (const id of potentialOwners) {
           // Owners only withheld because the target had not yet been selected
           // must resume their independently proved pre-write geometry.
-          if (!actualTargets.has(id) && !isDeepStrictEqual(
+          if (!actualStageAffected.elements.has(id) && !isDeepStrictEqual(
             beforeHeader.computedGeometry.get(id), evaluated.computedGeometry.get(id)
           )) return false;
         }
@@ -3180,9 +3185,7 @@ export class VscodeMultiDocumentHost implements vscode.Disposable {
           // A subsequent same-branch recipe may legally change the final
           // row again. Its complete native publication must also agree with
           // the independent evaluator, not merely with the selected stage.
-          if (savedStageBefore && (savedStageHasLaterEffects(owner.ownerId)
-            ? !exactStructuredRuntimePublicationMatches(execution,evaluated)
-            : !isDeepStrictEqual(stage, evaluated.computedGeometry.get(owner.ownerId)))) return false;
+          if (savedStageBefore && !hasLaterEffects && !isDeepStrictEqual(stage, evaluated.computedGeometry.get(owner.ownerId))) return false;
           if (operation?.kind === "edge") {
             const key = owner.endpointKey;
             if (!key || (edgeEndpoint && !same(edgeEndpoint, stage[key])) ||
