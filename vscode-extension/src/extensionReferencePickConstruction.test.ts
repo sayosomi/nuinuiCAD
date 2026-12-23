@@ -827,8 +827,8 @@ describe("#2570 S2a registered transformCopy slot command (contract fixture)", (
     },undefined,undefined,library);
   });
 
-  it.each(["ordinary","structured"])("local Host candidate census refuses forged hidden start %s",async kind=>{
-    const raw=["nui 1","point A=coordinate(x:0,y:0)","point B=coordinate(x:40,y:0)","point C=coordinate(x:15,y:7,visible:false)",
+  it.each(["ordinary","structured"])("local Host candidate census refuses forged inactive candidate %s",async kind=>{
+    const raw=["nui 1","point A=coordinate(x:0,y:0)","point B=coordinate(x:40,y:0)","if(false) {", "point C=coordinate(x:15,y:7)", "}",
       kind==="ordinary"?"point Work=offset(from:A,dx:3,dy:2)":"line Work=polyline(points:[A, B])"].join("\n");
     const old=kind==="ordinary"?"A":"[A, B]", from=raw.indexOf(old,raw.indexOf(" Work"));
     await setupNative(raw,from,old,async({doc,run,replies,emit,patches,pickListenerCount,waitForPickRetirement,rust,currentCompleted})=>{
@@ -837,7 +837,7 @@ describe("#2570 S2a registered transformCopy slot command (contract fixture)", (
       const idle=pickListenerCount(); await run();
       const request=await vi.waitFor(()=>{const m=replies().findLast(item=>item.type==="referencePickStartRequest"); if(!m)throw Error("Missing Pick");return m;});
       expect(request.graphSnapshot?.localCompletedFrame).toBeDefined();
-      expect(evaluation.effectiveVisibleElementIds?.has(compiled.document.elements.find(e=>e.name==="C")!.id)).toBe(false);
+      expect(evaluation.computedGeometry.has(compiled.document.elements.find(e=>e.name==="C")!.id)).toBe(false);
       const pick=request.graphSnapshot!.result;
       if(pick.status!=="started")throw Error("Pick rejected");
       expect(pick.candidateReferences).not.toContainEqual({base:"C"});
@@ -1162,9 +1162,9 @@ describe("#2570 S2a registered transformCopy slot command (contract fixture)", (
     });
   });
 
-  it.each([false,true])("#2916 shared construction does not offer hidden occurrence draft=%s",async(draft)=>{
+  it.each([false,true])("#2916 shared construction does not offer an inactive occurrence draft=%s",async(draft)=>{
     const form=draft?"point Work=offset(from:<?>,dx:3,dy:2)":"point Work=offset(from:A,dx:3,dy:2)";
-    const raw=ordinaryOccurrenceFixture(form,"module").replace("point C=coordinate(x:dx+0,y:20)","point C=coordinate(x:dx+0,y:20,visible:dx < 40)");
+    const raw=ordinaryOccurrenceFixture(form,"module").replace("point C=coordinate(x:dx+0,y:20)","if(dx < 40) {\npoint C=coordinate(x:dx+0,y:20)\n}").replace("line Upper=segment(start:C,end:D)","line Upper=segment(start:(dx,20),end:D)").replace("arc Circle3=arc(center:C,","arc Circle3=arc(center:(dx,20),");
     const old=draft?"<?>":"A",from=raw.indexOf("from:"+old,raw.indexOf(" Work"))+5;
     await setupNative(raw,from,old,async({run,replies,patches,doc})=>{
       await run();
@@ -1946,7 +1946,7 @@ describe("#2570 S2a registered transformCopy slot command (contract fixture)", (
     },undefined,undefined,moduleArgumentLibrary);
   });
 
-  it.each([false,true].flatMap(external=>["completed","draft","hidden occurrence"].map(mode=>({external,mode}))))(
+  it.each([false,true].flatMap(external=>["completed","draft","failed occurrence"].map(mode=>({external,mode}))))(
     "#2916 nested static caller paths $mode external=$external",async({external,mode})=>{
       const definitions=external?['import "./lib.nui" as lib']:moduleArgumentLibrary.split("\n").slice(1).map(line=>line.replace("export module","module"));
       const old=mode==="draft"?"<?>" : "Old";
@@ -1954,7 +1954,7 @@ describe("#2570 S2a registered transformCopy slot command (contract fixture)", (
         "line OldLine=segment(start:(0,4),end:(10,4))","curve OldPath=bezier(start:(0,12),end:(10,12),startAngle:45,endAngle:45,startLength:2,endLength:2)",
         `instance Work=${external?"lib::Shape":"Shape"}(base:${old},track:OldLine,route:OldPath)`,"point Keep=coordinate(x:dx+17,y:19)","export { Keep }","}",
         "module Outer(dx:number) {", "instance Left=Inner(dx:dx)","namespace G {","instance Right=Inner(dx:dx+40)","}","export { Keep: Left.Keep }","}",
-        "example {", "instance Demo=Outer(dx:0)",`instance Sibling${mode==="hidden occurrence"?"(visible:false)":""}=Outer(dx:100)`,"}","instance Formal=Outer(dx:200)"].join("\n");
+        "example {", "instance Demo=Outer(dx:0)",`instance Sibling=Outer(dx:${mode==="failed occurrence"?"100/0":"100"})`,"}","instance Formal=Outer(dx:200)"].join("\n");
       const from=source.indexOf("instance Work");const start=source.indexOf("base:",from)+5;
       await setupNative(source,start,old,async({doc,run,replies,emit,patches,pickListenerCount,waitForPickRetirement,currentDraftAt,currentCompleted,rust,undo})=>{
         const compiled=mode==="draft"?(await currentDraftAt(start)).compiled:await currentCompleted(source);
@@ -1963,7 +1963,7 @@ describe("#2570 S2a registered transformCopy slot command (contract fixture)", (
         const slot=target&&(mode==="draft"?lang.moduleArgumentDraftSourceAt(compiled,target)?.slot:lang.completedModuleArgumentSourceAt(compiled,target));
         expect(slot?.exampleRuntimePaths).toHaveLength(4);expect(slot?.exampleRuntimePaths?.every(path=>path.length===2)).toBe(true);
         const idle=pickListenerCount();await run();
-        if(mode==="hidden occurrence"){
+        if(mode==="failed occurrence"){
           await vi.waitFor(()=>expect(mocks.showErrorMessage).toHaveBeenCalled());expect(replies().some(item=>item.type==="referencePickStartRequest"&&item.graphSnapshot?.result.status==="started")).toBe(false);
           expect(patches).toEqual([]);expect(doc.getText()).toBe(source);return;
         }
@@ -1978,14 +1978,14 @@ describe("#2570 S2a registered transformCopy slot command (contract fixture)", (
       },undefined,undefined,moduleArgumentLibrary);
     });
 
-  it.each(["ordinary","structured"].flatMap(kind=>["completed","draft","hidden occurrence"].map(mode=>({kind,mode}))))(
+  it.each(["ordinary","structured"].flatMap(kind=>["completed","draft","failed occurrence"].map(mode=>({kind,mode}))))(
     "#2916 shared nested static occurrence proof $kind $mode",async({kind,mode})=>{
       const old=mode==="draft"?"<?>" : "Old";
       const statement=kind==="ordinary"?`point Trial=offset(from:${old},dx:2,dy:3)`:`line Trial=polyline(points:[Start,${old},End])`;
       const source=["nui 1","module Inner(dx:number) {", "point Old=coordinate(x:dx+2,y:5)","point New=coordinate(x:dx+20,y:10)",
         "point Start=coordinate(x:dx,y:0)","point End=coordinate(x:dx+30,y:0)",statement,"point Keep=coordinate(x:dx+17,y:19)","export { Keep }","}",
         "module Outer(dx:number) {", "instance Left=Inner(dx:dx)","namespace G {","instance Right=Inner(dx:dx+40)","}","export { Keep: Left.Keep }","}",
-        "example {", "instance Demo=Outer(dx:0)",`instance Sibling${mode==="hidden occurrence"?"(visible:false)":""}=Outer(dx:100)`,"}","instance Formal=Outer(dx:200)"].join("\n");
+        "example {", "instance Demo=Outer(dx:0)",`instance Sibling=Outer(dx:${mode==="failed occurrence"?"100/0":"100"})`,"}","instance Formal=Outer(dx:200)"].join("\n");
       const start=source.indexOf(old,source.indexOf(statement));
       await setupNative(source,start,old,async({doc,run,replies,emit,patches,pickListenerCount,waitForPickRetirement,currentDraftAt,currentCompleted,rust,undo})=>{
         const compiled=mode==="draft"?(await currentDraftAt(start)).compiled:await currentCompleted(source);
@@ -1994,7 +1994,7 @@ describe("#2570 S2a registered transformCopy slot command (contract fixture)", (
         const scope=lang.structuredAuthoredPickScope(compiled.moduleRuntimeContext!,target!.sourceAnchor.statementIndex,target!.sourceAnchor.statementId);
         expect(scope).toMatchObject({kind:"module",runtimePaths:expect.arrayContaining([expect.any(Array)])});
         const idle=pickListenerCount();await run();
-        if(mode==="hidden occurrence"){
+        if(mode==="failed occurrence"){
           await vi.waitFor(()=>expect(mocks.showErrorMessage).toHaveBeenCalled());expect(replies().some(item=>item.type==="referencePickStartRequest"&&item.graphSnapshot?.result.status==="started")).toBe(false);
           expect(patches).toEqual([]);expect(doc.getText()).toBe(source);return;
         }
