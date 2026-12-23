@@ -7556,7 +7556,7 @@ const compileDslDocumentCore = (
   // Resolve authored apply contributions before constructing style-property
   // dependencies. The dependency owner and both evaluators must observe the
   // same winning Style, including paint reads. Keep source elements unchanged.
-  const applyProjection=options.namespaceTransition&&!allDiagnostics.some(item=>item.severity==="error")
+  const applyProjection=options.namespaceTransition
     ? compileGeometrySetEffectiveAttributes({
         document:{elements:compiled.elements,modifiers:compiled.modifiers},
         statements:parsed.statements,statementMap:currentSourceStatementMap(),diagnostics:allDiagnostics,

@@ -159,10 +159,10 @@ for (const boundary of ["index", "stage", "disabled", "zero", "nonfinite"]) for 
     const make = (invalid: boolean) => {
       const b = frame === "same" ? "i" : "g";
       let generated = shape("line", "Generated", `${b} * 11`, `${b} * 120`);
-      if (invalid && boundary === "disabled") generated = generated.replace("length: 33)", "length: 33, enabled: false)");
       if (invalid && boundary === "zero") generated = generated.replace("length: 33", "length: 0");
       if (invalid && boundary === "nonfinite") generated = generated.replace(`23 + ${b} * 11`, "1 / 0");
       generated += "\n" + stages("Generated", `${b}`);
+      if (invalid && boundary === "disabled") generated = `if (false) {\n${indent(generated)}\n}`;
       const selected = invalid && boundary === "stage" ? "Generated[i].nonexistent" : `Generated_selected[${invalid && boundary === "index" ? "bad" : "i"}]`;
       const loop = `for i in range(min: 0, max: 1, step: 1) carry edge: path = Seed carry bad: number = 9 {\n${indent([frame === "same" ? generated : "", `next edge = ${selected}`, "next bad = bad"].filter(Boolean).join("\n"))}\n}`;
       const forwarding = route === "alias" ? "const Alias: path = edge" : route === "module-carry" ? forward(true) + "\ninstance Routed = Forward(source: edge, other: Seed)" : pack + "\ninstance Packed = Pack(source: edge, other: Seed)";
@@ -191,8 +191,8 @@ for (const g of shapes) for (const depth of [2, 3]) for (const siblings of [2, 3
 for (const g of shapes) for (const form of ["if", "match"]) for (const stage of ["base", "selected"])
   for (const route of ["root", "module"]) for (const e of ends) {
     const good = `if (i == 0) { previous } else { Generated_${stage}[i] }`;
-    const branch = form === "if" ? `if (true) { Valid } else { Dormant }` : `match side { @left => Dormant @right => Valid }`;
-    const body = `line Dormant = polar(start: (900, 0), angle: 71, length: 20, enabled: false)\nconst side: choice(left, right) = @right\nfor i in range(min: 0, max: 1, step: 1) carry edge: path = Seed carry previous: path = Seed {\n${indent(shape(g, "Generated", "i * 11", "i * 120") + "\n" + stages("Generated"))}\n  const Valid: path = ${good}\n  next edge = ${branch}\n  next previous = edge\n}`;
+    const branch = form === "if" ? `if (true) { Valid } else { Dormant[9] }` : `match side { @left => Dormant[9] @right => Valid }`;
+    const body = `for unused in range(min: 0, max: 0, step: 1) {\n  line Dormant = polar(start: (900, 0), angle: 71, length: 20)\n}\nconst side: choice(left, right) = @right\nfor i in range(min: 0, max: 1, step: 1) carry edge: path = Seed carry previous: path = Seed {\n${indent(shape(g, "Generated", "i * 11", "i * 120") + "\n" + stages("Generated"))}\n  const Valid: path = ${good}\n  next edge = ${branch}\n  next previous = edge\n}`;
     const source = text(axis, seed, route === "root" ? body : `module Provider() {\n${indent(seed)}\n${indent(body)}\n  const out: path = edge\n  export { out: out }\n}\ninstance Chosen = Provider()`, measure(route === "root" ? "edge" : "Chosen.out", e));
     add("B", { shape: g, branch: form, stage, forwarding: route, endpoint: e }, source, angle(tangent(g, e) + 11 + (stage === "base" ? 0 : 13)),
       ["geometryCarryIfMatchNextRust:evaluates only the selected exhaustive match branch and preserves stage and endpoint projections", "geometryCarryIfMatchNextRust:commits independent geometry carries from one incoming snapshot in either next order", "geometryCarryNextEndpointProjectionRust:projects from the selected transformation-stage carry snapshot", "rootGeometryCollectionCarryValueForRust:captures conditional carry collections with mapped branches from one snapshot"],

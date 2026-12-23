@@ -7,7 +7,6 @@ import {
   advanceShadow,
   commitModelBridge,
   compileFreshCanonicalText,
-  regenerateCanonicalFromModel,
   generateShadowFromModel,
   safeGenerateShadowFromModel,
   snapshotToDslData,
@@ -46,20 +45,13 @@ describe("snapshotToDslData", () => {
     expect(dslData).toEqual(document);
   });
 
-  it("#2403 preserves named settings separately from declarations through shadow serialization", () => {
-    const document = compileOrThrow([
-      "nui 1", "layer Seam", "point Mark in Seam = coordinate(x: 3, y: 4)",
-      "layer all Seam(visible: false)", "layer all Future(visible: true)"
-    ].join("\n"));
-    const projected = snapshotToDslData(document);
-    expect(projected.sourceNamedLayerVisibilitySettings).toEqual(document.sourceNamedLayerVisibilitySettings);
-    const shadow = generateShadowFromModel(projected, 1);
-    expect(shadow.text).toContain("layer all Seam(visible: false)");
-    expect(shadow.text).toContain("layer all Future(visible: true)");
-    expect(shadow.compiled.document?.sourceNamedLayerVisibilitySettings).toMatchObject([
-      { name: "Seam", visibility: false }, { name: "Future", visibility: true }
-    ]);
-    expect(shadow.compiled.sourceLexicalNamespace?.layerDeclarations.map(layer => layer.name)).toEqual(["Seam"]);
+  it("#2403 rejects retired source Layer settings without losing ordinary Layer declarations",()=>{
+    const source=["nui 1","layer Seam","point Mark in Seam=coordinate(x:3,y:4)"].join("\n");
+    const document=compileOrThrow(source);
+    expect(compileDslDocument(source+"\nlayer all Seam(visible:false)").diagnostics.some(d=>d.severity==="error")).toBe(true);
+    const projected=snapshotToDslData(document);
+    const shadow=generateShadowFromModel(projected,1);
+    expect(shadow.text).toContain("layer Seam");expect(shadow.text).not.toContain("visible:");
   });
 
   it("preserves source layer identities and authored memberships through shadow serialization", () => {
@@ -133,13 +125,13 @@ describe("generateShadowFromModel / advanceShadow 基本往復", () => {
     const afterDoc: DslDocumentData = {
       ...before,
       elements: before.elements.map((element) =>
-        element.name === "B" ? ({ ...element, enabled: false, visible: true, activity: "disabled" } as CadElement) : element
+        element.name === "B" ? ({ ...element, x: 8 } as CadElement) : element
       )
     };
     const next = advanceShadow(prev, afterDoc, 1);
     expect(next.compiled.document).not.toBeNull();
     expect(next.compiled.document!.elements.map((e) => e.id)).toEqual(afterDoc.elements.map((e) => e.id));
-    expect(next.text).toContain("enabled: false");
+    expect(next.text).toContain("x: 8");
     expect(next.text).toContain("point A = coordinate(x: 0, y: 0)");
   });
 
@@ -273,13 +265,13 @@ describe("advanceShadow 構造ケース(group入れ子・if/else・for・無名�
     const afterDoc: DslDocumentData = {
       ...before,
       elements: before.elements.map((element) =>
-        element.name === "B" ? ({ ...element, enabled: false, visible: true, activity: "disabled" } as CadElement) : element
+        element.name === "B" ? ({ ...element, x: 8 } as CadElement) : element
       )
     };
     const next = advanceShadow(prev, afterDoc, 1);
     expect(next.compiled.document!.elements.map((e) => e.id)).toEqual(afterDoc.elements.map((e) => e.id));
     expect(next.text).toContain("namespace G {");
-    expect(next.text).toContain("enabled: false");
+    expect(next.text).toContain("x: 8");
   });
 
   it("if/elseブロックへの挿入は同一IDのまま反映される", () => {
@@ -322,7 +314,7 @@ describe("advanceShadow 構造ケース(group入れ子・if/else・for・無名�
     const afterDoc: DslDocumentData = {
       ...before,
       elements: before.elements.map((element) =>
-        element.name === "P" ? ({ ...element, enabled: false, visible: true, activity: "disabled" } as CadElement) : element
+        element.name === "P" ? ({ ...element, x: 8 } as CadElement) : element
       )
     };
     const next = advanceShadow(prev, afterDoc, 1);
@@ -347,49 +339,27 @@ describe("advanceShadow 構造ケース(group入れ子・if/else・for・無名�
     expect(next.text).toContain("y: 6");
   });
 
-  it("非連続な親子順序(parent=フォールバック)を保ったまま編集を反映する", () => {
-    const source = ["nui 1", "namespace G {", "  point A = coordinate(x: 0, y: 0)", "}", "point C = coordinate(x: 2, y: 2)"].join(
-      "\n"
-    );
-    const prev = seedShadow(source);
-    const before = prev.compiled.document!;
-    const group = elementByName(before, "G");
-    const inserted = compileOrThrow("nui 1\npoint B = coordinate(x: 1, y: 1)").elements[0];
-    const afterDoc: DslDocumentData = {
-      ...before,
-      elements: [...before.elements, { ...inserted, parentGroupId: group.id } as CadElement]
-    };
-    const next = advanceShadow(prev, afterDoc, 1);
-    expect(next.compiled.document!.elements.map((e) => e.id)).toEqual(afterDoc.elements.map((e) => e.id));
-    expect(next.text).toContain("parent: G");
+  it("refuses regeneration that would erase an authored namespace and set",()=>{
+    const source=["nui 1","namespace G {","point A=coordinate(x:0,y:0)","}","group Set=G::*"].join("\n");
+    const state=seedShadow(source);
+    expect(()=>generateShadowFromModel(state.compiled.document!,1)).toThrow();
+    expect(state.text).toBe(source);
   });
 });
 
 
-it("#2310 preserves authored visibility during unrelated model patches and refuses lossy regeneration", () => {
-  const source = [
-    "nui 1",
-    "const Show: boolean = false // source binding",
-    "layer Ink(visible: Show) // keep this setting",
-    "point Mark in Ink = coordinate(x: 1, y: 2)"
-  ].join("\n");
-  const canonical = compileFreshCanonicalText(source);
-  expect(canonical.status).toBe("valid");
-  if (canonical.status !== "valid") throw new Error("expected an exact Source view");
-  const data = canonical.doc.document;
-  const elements = data.elements.map(element => element.type === "freePoint" ? { ...element, x: 8 } : element);
-  const patched = commitModelBridge(canonical, { ...data, elements });
+it("#2310 retains ordinary Layer and scalar Source while the retired visibility declaration is rejected",()=>{
+  const source=["nui 1","const Show:boolean=false // user binding","layer Ink // keep this declaration","point Mark in Ink=coordinate(x:1,y:2)"].join("\n");
+  const invalid=source.replace("layer Ink //","layer Ink(visible:Show) //");
+  expect(compileDslDocument(invalid).diagnostics.some(d=>d.severity==="error")).toBe(true);
+  const canonical=compileFreshCanonicalText(source);
+  if(canonical.status!=="valid")throw Error("missing canonical source");
+  const data=canonical.doc.document;
+  const elements=data.elements.map(element=>element.type==="freePoint"?{...element,x:8}:element);
+  const patched=commitModelBridge(canonical,{...data,elements});
   expect(patched.status).toBe("committed");
-  if (patched.status !== "committed") throw new Error("expected an unrelated point edit");
-  expect(patched.value.sourceText.split("\n").slice(0, 3)).toEqual(source.split("\n").slice(0, 3));
-  expect(patched.value.doc.document.elements.find(element => element.name === "Mark")).toMatchObject({ x: 8 });
-  expect(() => regenerateCanonicalFromModel(data, 1)).toThrow("SourceのLayer表示設定");
-  const projected = snapshotToDslData(data);
-  expect(projected.sourceLayerVisibilityValues).toEqual(data.sourceLayerVisibilityValues);
-  expect(() => generateShadowFromModel(projected, 1)).toThrow("SourceのLayer表示設定");
-  const failure = vi.fn();
-  expect(() => safeGenerateShadowFromModel(projected, 1, failure)).toThrow("SourceのLayer表示設定");
-  expect(failure).toHaveBeenCalledTimes(1);
-  const old = { text: "nui 1\nprint Broken(", compiled: compileDslDocument("nui 1\nprint Broken(") };
-  expect(advanceShadow(old, projected, 1)).toBe(old);
+  if(patched.status==="committed"){
+    expect(patched.value.sourceText.split("\n").slice(0,3)).toEqual(source.split("\n").slice(0,3));
+    expect(patched.value.doc.document.elements.find(e=>e.name==="Mark")).toMatchObject({x:8});
+  }
 });

@@ -86,7 +86,10 @@ const pathFor = (owner:SourceOwner) => owner.origin?.runtimeInstancePath??owner.
 export const selectGeometrySetTemplates = (
   compiled:GeometrySetSelectionDocument, context:GeometrySetContext
 ):GeometrySetTemplateSelection => {
-  if(!compiled.document || !compiled.statementMap || compiled.diagnostics.some(item=>item.severity==="error"))
+  // A recoverable error outside this selection does not invalidate its owner
+  // identities. Consumers decide whether their selected dependencies carry
+  // errors; the plan and exact template matches below must still be proven.
+  if(!compiled.document || !compiled.statementMap)
     return {status:"invalid",reason:"unavailable"};
   const runtime=compiled.moduleRuntimeContext;
   const rootId=runtime?.rootDocumentId ?? compiled.moduleMaterialization?.rootDocumentId;

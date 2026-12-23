@@ -255,7 +255,7 @@ describe("VS Code document symbol provider", () => {
     expect(symbols[0]).toMatchObject({ name: "Outer", kind: 3 });
     expect(symbols[0]?.children[0]).toMatchObject({ name: "if (@condition)", kind: 3 });
     expect(symbols[0]?.range.start).toEqual({ line: 0, character: 0 });
-    expect(symbols[0]?.selectionRange.start).toEqual({ line: 0, character: 6 });
+    expect(symbols[0]?.selectionRange.start).toEqual({ line: 0, character: 10 });
   });
 
   it("synchronizes unsaved CRLF source and converts normalized ranges through the shared adapter", () => {

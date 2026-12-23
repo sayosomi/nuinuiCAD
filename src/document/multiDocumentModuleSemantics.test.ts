@@ -156,7 +156,7 @@ describe("multi-document Module semantics", () => {
         statement.kind === "typedDeclaration" && statement.name === name &&
         (enclosingNameOrType === undefined || (() => {
           const enclosing = node.artifact.parsed.statements[statement.enclosing?.statementIndex ?? -1];
-          return enclosing?.kind === "group"
+          return enclosing?.kind === "namespace"
             ? enclosing.name === enclosingNameOrType
             : enclosing?.kind === "element" && enclosing.type === enclosingNameOrType;
         })()) &&

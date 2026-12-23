@@ -32,7 +32,10 @@ namespace Parent {
     point Cut = coordinate(x: 40, y: 0)
     extract E in finished(source: Parent::A::L, parts: [lower: start..Parent::B::Cut, upper in ${upperLayer}: ${bad}..end])
   }
+  group ASet = A::*
+  group BSet = B::*
 }
+group ParentSet = Parent::*
 layout Layout {
   ${place}
 }
@@ -40,15 +43,15 @@ svg S(layout: Layout, layers: [${layers}], margin: 0)
 print P(layout: Layout, layers: [${layers}], paper: a4, overlap: 0)`;
 
 const cases = [
-  ["Parent::A", "draft", ["L"]], ["Parent::A", "finished", []],
-  ["Parent::B", "draft", []], ["Parent::B", "finished", ["lower", "upper"]],
-  ["Parent", "draft", ["L"]], ["Parent", "finished", ["lower", "upper"]],
-  ["Parent", "draft, finished", ["L", "lower", "upper"]]
+  ["Parent::ASet", "draft", ["L"]], ["Parent::ASet", "finished", []],
+  ["Parent::BSet", "draft", []], ["Parent::BSet", "finished", ["lower", "upper"]],
+  ["ParentSet", "draft", ["L"]], ["ParentSet", "finished", ["lower", "upper"]],
+  ["ParentSet", "draft, finished", ["L", "lower", "upper"]]
 ] as const;
 
 describe("extract Canvas and output ownership", () => {
   it.each(["missing", "Off"])("blocks a selected dependency of invalid excluded part %s", bound => {
-    const source = `nui 1\nlayer draft\nlayer finished\nnamespace G {\n  line L in draft = segment(start: (0,0), end: (100,0))\n  point Off = coordinate(x: 40, y: 9)\n  extract E(source: L, parts: [bad in draft: ${bound}..end, good in finished: start..end])\n  path Dependent in finished = from(source: E::bad)\n}\nlayout Layout {\n  place G(at: (0,0))\n}\nsvg S(layout: Layout, layers: [finished])`;
+    const source = `nui 1\nlayer draft\nlayer finished\nnamespace G {\n  line L in draft = segment(start: (0,0), end: (100,0))\n  point Off = coordinate(x: 40, y: 9)\n  extract E(source: L, parts: [bad in draft: ${bound}..end, good in finished: start..end])\n  path Dependent in finished = from(source: E::bad)\n}\ngroup GSet = G::*\nlayout Layout {\n  place GSet(at: (0,0))\n}\nsvg S(layout: Layout, layers: [finished])`;
     expect(() => compile(source).plan("S")).toThrow();
     expect(compile(source.replace("  path Dependent in finished = from(source: E::bad)\n", "")).plan("S").drawables.map(d => d.name)).toEqual(["good"]);
   });
@@ -63,8 +66,9 @@ namespace G {
   instance One = M()
   instance Two = M()
 }
+group GSet = G::*
 layout Layout {
-  place G(at: (0,0))
+  place GSet(at: (0,0))
 }
 svg S(layout: Layout, layers: [default])`);
     expect(plan("S").drawables.map(d => d.name)).toEqual(["good", "good"]);
@@ -74,14 +78,14 @@ svg S(layout: Layout, layers: [default])`);
     for (const format of ["S", "P"]) expect(plan(format).drawables.map(d => d.name).sort()).toEqual([...expected].sort());
   });
   it("retains source and parts in separate placements without suppression", () => {
-    const { plan } = compile(crossGroup("place Parent::A(at: (0,0))\nplace Parent::B(at: (200,0))", "draft, finished"));
+    const { plan } = compile(crossGroup("place Parent::ASet(at: (0,0))\nplace Parent::BSet(at: (200,0))", "draft, finished"));
     const shapes = plan("S").drawables;
     expect(shapes.map(d => d.name).sort()).toEqual(["L", "lower", "upper"]);
     expect(shapes.find(d => d.name === "L")).toMatchObject({ start: { x: 0, y: 0 } });
     expect(shapes.find(d => d.name === "lower")).toMatchObject({ segments: [{ start: { x: 200, y: 0 } }] });
   });
   it.each([[false,false,["L","lower","upper"]], [true,false,["lower","upper"]], [false,true,["L"]], [true,true,[]]] as const)("applies Canvas draft/finished hiding %s/%s", (hideDraft, hideFinished, expected) => {
-    const { doc, evaluation, plan } = compile(crossGroup("place Parent(at: (0,0))", "draft, finished"));
+    const { doc, evaluation, plan } = compile(crossGroup("place ParentSet(at: (0,0))", "draft, finished"));
     const projection = projectCanvasLayerPresentation({ compiledDocument: doc, elements: doc.document.elements, evaluation });
     const hidden = new Set(projection.layers.filter(l => l.name === "draft" ? hideDraft : l.name === "finished" && hideFinished).map(l => l.id));
     const ids = canvasLayerVisibleElementIds(evaluation.effectiveVisibleElementIds!, { ...projection, hiddenLayerIds: hidden });
@@ -96,21 +100,21 @@ namespace G {
   line L in draft = segment(start: (0,0), end: (100,0))
   extract E${head}(source: L, parts: [whole${part}: start..end])
 }
+group GSet = G::*
 layout Layout {
-  place G(at: (0,0))
+  place GSet(at: (0,0))
 }
 svg S(layout: Layout, layers: [default, draft, finished])`);
     const id = doc.document.elements.find(e => e.name === "whole")!.id;
     expect(doc.document.sourceLayerMembershipsByElementId?.get(id)?.layerName).toBe(expected);
   });
-  it("cascades group/head/part Style properties without inheriting source Style or visibility", () => {
+  it("composes head/part and group apply Style without inheriting source Style or Layer", () => {
     const { doc, evaluation, plan } = compile(`nui 1
 style Parent {
   color: #123456,
   width: 2px,
 }
 style Source {
-  visible: false,
   color: #ff0000,
   width: 9px,
 }
@@ -120,31 +124,59 @@ style Shared {
 style Local {
   width: 4px,
 }
-namespace G[Parent] {
-  line L[Source] = segment(start: (0,0), end: (100,0))
+layer hidden
+namespace G {
+  line L[Source] in hidden = segment(start: (0,0), end: (100,0))
   point Cut = coordinate(x: 40, y: 0)
   extract E[Shared](source: L, parts: [lower: start..Cut, upper[Local]: Cut..end])
 }
+group Parts = [G::E.lower, G::E.upper]
+apply Parts(style: Parent)
+apply Parts(style: Shared)
+group Upper = [G::E.upper]
+apply Upper(style: Local)
+group GSet = G::*
 layout Layout {
-  place G(at: (0,0))
+  place GSet(at: (0,0))
 }
 svg S(layout: Layout, layers: [default])`);
     const source = doc.document.elements.find(e => e.name === "L")!;
-    expect(evaluation.effectiveVisibleElementIds?.has(source.id)).toBe(false);
+    expect(evaluation.effectiveVisibleElementIds?.has(source.id)).toBe(true);
+    expect(doc.document.sourceLayerMembershipsByElementId?.get(source.id)?.layerName).toBe("hidden");
     const shapes = plan("S").drawables;
     expect(shapes.map(d => d.name).sort()).toEqual(["lower", "upper"]);
     const lower = shapes.find(d => d.name === "lower")!, upper = shapes.find(d => d.name === "upper")!;
     expect("stroke" in lower ? lower.stroke : undefined).toMatchObject({ colorHex: "#abcdef", widthMm: 2*PX_TO_MM });
     expect("stroke" in upper ? upper.stroke : undefined).toMatchObject({ colorHex: "#abcdef", widthMm: 4*PX_TO_MM });
   });
+  it("retains a proven apply assignment when an unrelated extract member is invalid", () => {
+    const source = `nui 1
+layer draft
+layer finished
+namespace G {
+  line L in draft = segment(start: (0,0), end: (100,0))
+  extract E(source: L, parts: [bad in draft: missing..end, good: start..end])
+}
+group Selected = [G::E.good]
+apply Selected(layer: finished)
+group Placed = G::*
+layout Layout {
+  place Placed(at: (0,0))
+}
+svg S(layout: Layout, layers: [finished])`;
+    const {doc, plan} = compile(source);
+    expect(doc.diagnostics.some(d => d.severity === "error" && d.isolatedExtractPart)).toBe(true);
+    expect(plan("S").drawables.map(d => d.name)).toEqual(["good"]);
+    expect(() => compile(source.replace("layers: [finished]", "layers: [draft]")).plan("S")).toThrow();
+  });
   it.each(["missing", "Parent::B::Off"])("scopes invalid part %s to selected layer and placement", bad => {
-    let source = crossGroup("place Parent(at: (0,0))", "finished", bad, "draft");
+    let source = crossGroup("place ParentSet(at: (0,0))", "finished", bad, "draft");
     if (bad.endsWith("Off")) source = source.replace("point Cut =", "point Off = coordinate(x: 50, y: 10)\n    point Cut =");
     const healthy = compile(source);
     for (const format of ["S", "P"]) expect(healthy.plan(format).drawables.map(d => d.name)).toEqual(["lower"]);
     const selected = compile(source.replaceAll("layers: [finished]", "layers: [draft]"));
     for (const format of ["S", "P"]) expect(() => selected.plan(format)).toThrow();
-    const excluded = compile(source.replace("place Parent(at:", "place Parent::A(at:"));
+    const excluded = compile(source.replace("place ParentSet(at:", "place Parent::ASet(at:"));
     expect(excluded.plan("S").drawables).toEqual([]);
   });
 });
@@ -172,8 +204,9 @@ namespace G {
   ${head}
   move C::${part}(from: (0, 0), to: (0, 5))
 }
+group GSet = G::*
 layout Sheet {
-  place G(at: (0, 0))
+  place GSet(at: (0, 0))
 }
 svg S(layout: Sheet, layers: [draft, finished], margin: 0)
 print P(layout: Sheet, layers: [draft, finished], paper: a4, overlap: 0)`);

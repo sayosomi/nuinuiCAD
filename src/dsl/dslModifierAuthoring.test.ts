@@ -383,8 +383,8 @@ describe("#1776 lexical Style authoring", () => {
     "style Ink {", "  width: 1px,", "}",
     "module Shape() {", "  style Ink {", "    width: 3px,", "  }",
     "  point End[Ink] = coordinate(x: 10, y: 0)", "}",
-    "group Front[Ink] {", "  style Ink {", "    width: 2px,", "  }",
-    "  instance Draw[Ink](enabled: true) = Shape()", "  point Surface[Ink] = coordinate(x: 0, y: 0)", "}",
+    "point RootMark[Ink] = coordinate(x: 1, y: 1)", "namespace Front {", "  style Ink {", "    width: 2px,", "  }",
+    "  instance Draw[Ink] = Shape()", "  point Surface[Ink] = coordinate(x: 0, y: 0)", "}",
     "namespace Back {", "  style Other {", "    width: 4px,", "  }",
     "  point Another[Other] = coordinate(x: 0, y: 1)", "}"
   ].join("\n");
@@ -394,8 +394,8 @@ describe("#1776 lexical Style authoring", () => {
     expect(snapshot.semantic.compiled.diagnostics).toEqual([]);
     const root = rangeAfter(scoped, "\nstyle ", "Ink");
     const leaf = rangeAfter(scoped, "module Shape() {\n  style ", "Ink");
-    const front = rangeAfter(scoped, "group Front[Ink] {\n  style ", "Ink");
-    const header = rangeAfter(scoped, "group Front[", "Ink");
+    const front = rangeAfter(scoped, "namespace Front {\n  style ", "Ink");
+    const header = rangeAfter(scoped, "point RootMark[", "Ink");
     const endpoint = rangeAfter(scoped, "point End[", "Ink");
     const instance = rangeAfter(scoped, "instance Draw[", "Ink");
     const surface = rangeAfter(scoped, "point Surface[", "Ink");
@@ -431,19 +431,19 @@ describe("#1776 lexical Style authoring", () => {
   });
 
   it("uses the current instance header scope while a selector is unfinished", () => {
-    const full = scoped.replace("  instance Draw[Ink](enabled: true) = Shape()",
-      "  instance Draw[In](enabled: true) = Shape()");
-    const unfinished = scoped.replace("  instance Draw[Ink](enabled: true) = Shape()", "  instance Draw[In");
+    const full = scoped.replace("  instance Draw[Ink] = Shape()",
+      "  instance Draw[In] = Shape()");
+    const unfinished = scoped.replace("  instance Draw[Ink] = Shape()", "  instance Draw[In");
     for (const text of [full, unfinished]) {
       const result = completion(text, "  instance Draw[In");
       expect(result?.category).toBe("modifierReference");
       const candidate = result?.candidates.find(item => item.label === "Ink");
-      const expected = compiled(text).sourceLexicalNamespace?.styleDeclarations.find(item => item.statement.line === 13);
+      const expected = compiled(text).sourceLexicalNamespace?.styleDeclarations.find(item => item.statement.line === 14);
       expect(candidate).toMatchObject({ kind: "style", identity: expected?.statementId });
       expect(expected?.statementId).toBeTruthy();
       expect(result?.candidates.map(item => item.label)).not.toContain("Other");
     }
-    const multiline = scoped.replace("Draw[Ink](enabled: true)", "Draw[\n    In,\n  ](enabled: true)");
+    const multiline = scoped.replace("Draw[Ink]", "Draw[\n    In,\n  ]");
     const continued = completion(multiline, "    In");
     const token = rangeAfter(multiline, "Draw[\n    ", "In");
     expect(continued?.replacementRange).toEqual(token);
@@ -511,7 +511,7 @@ describe("#1776 lexical Style authoring", () => {
       declarationRange: rangeAfter(text, "\nstyle ", "Ink"), referenceRange: ref
     });
     expect(queryDslReferences({ ...snapshot, position: ref.from + 1 })?.referenceRanges).toEqual([
-      rangeAfter(text, "group Front[", "Ink"), ref, rangeAfter(text, "point Surface[", "Ink")
+      rangeAfter(text, "point RootMark[", "Ink"), ref, rangeAfter(text, "point Surface[", "Ink")
     ]);
     expect(completion(text, "instance Draw[I")?.candidates.map(item => item.label)).toEqual(["Ink"]);
 
@@ -683,7 +683,7 @@ describe("#1801 Style const references", () => {
     const root = scoped.indexOf("LineWidth");
     const range = (from: number) => ({ from, to: from + "LineWidth".length });
     const rootUses = [...scoped.matchAll(/width: LineWidth/g)].map(match => range(match.index + "width: ".length));
-    const nested = scoped.indexOf("LineWidth", scoped.indexOf("group Local"));
+    const nested = scoped.indexOf("LineWidth", scoped.indexOf("namespace Local"));
     const innerUse = scoped.lastIndexOf("LineWidth") + 1;
     const pos = rootUses[0]!.from + 1;
     const snapshot = {

@@ -1,4 +1,7 @@
 import { authoredNumericLiteralParts } from "../dsl/dslNumericLiteralMetadata";
+import { coordinateComponent } from "../dsl/dslParameterSpanScanner";
+import { exactPhysicalSpan } from "../dsl/dslDiagnosticSpan";
+import { numericLiteralForExpression } from "../scalars/numericLiteral";
 import { lowerAuthoredGeometryNumeric } from "../geometry/numericExpressions";
 import {
   layoutElementTree,
@@ -870,6 +873,62 @@ const patchAuthoredOutputNumber = (
   return true;
 };
 
+/** A model edit of an existing placement must preserve its exact authored
+ * collection, origin and all unrelated text. Reuse the physical span scanner
+ * instead of trying to reconstruct a namespace or a runtime Group. */
+const patchAuthoredPlacementCoordinates = (input: TextPatchInput, ops: PatchOps): boolean => {
+  const {old,newDocument}=input;
+  const original=old.document!;
+  const source=old.spans.sourceMap.source;
+  if(!sameModelValue(original.svgOutputs,newDocument.svgOutputs)||
+     !sameModelValue(original.printOutputs,newDocument.printOutputs)||
+     original.layouts.length!==newDocument.layouts.length)return false;
+  const edits:{from:number;to:number;replacement:string}[]=[];
+  for(const [layoutIndex,before] of original.layouts.entries()){
+    const after=newDocument.layouts[layoutIndex];
+    if(!after||!sameModelValue({...before,placements:after.placements},after)||
+      before.placements.length!==after.placements.length)return false;
+    for(const [index,placement] of before.placements.entries()){
+      const next=after.placements[index]!;
+      if(sameModelValue(placement,next))continue;
+      if(!sameModelValue({...placement,at:next.at},next))return false;
+      const info=old.statementMap!.byKey.get(`place:${before.id}:${index}`);
+      const statement=info?old.statements[info.statementIndex]:undefined;
+      const logical=statement?old.spans.logicalStatementByRangeFrom.get(statement.documentRange.from):undefined;
+      if(statement?.kind!=="place"||!logical||!statement.payloadSpans.at||
+        old.statementMap!.statementIdByStatementIndex?.get(info!.statementIndex)!==placement.id)return false;
+      for(const axis of ["x","y"] as const){
+        const prior=placement.at[axis],value=next.at[axis];
+        if(sameModelValue(prior,value))continue;
+        if(typeof prior!=="number"||typeof value!=="number")return false;
+        const span=coordinateComponent(logical.logicalText,statement.payloadSpans.at,axis);
+        const physical=span?exactPhysicalSpan(old.spans,statement,span):null;
+        if(physical?.segments.length!==1)return false;
+        const segment=physical.segments[0]!;
+        const raw=source.slice(segment.from,segment.to);
+        const literal=authoredNumericLiteralParts(raw);
+        const replacement=numericLiteralForExpression(value);
+        if(!literal||literal.raw!==raw||Number(raw)!==prior||replacement===null)return false;
+        edits.push({...segment,replacement});
+      }
+    }
+  }
+  if(!edits.length)return false;
+  const byLine=new Map<number,typeof edits>();
+  for(const edit of edits){
+    const line=lineNumberAtOffset(old.sourceLines,edit.from);
+    if(line!==lineNumberAtOffset(old.sourceLines,edit.to))return false;
+    const group=byLine.get(line);if(group)group.push(edit);else byLine.set(line,[edit]);
+  }
+  for(const [line,group] of byLine){
+    let text=old.sourceLines[line-1]!;
+    const offset=source.lastIndexOf("\n",group[0]!.from-1)+1;
+    for(const edit of group.sort((a,b)=>b.from-a.from))text=text.slice(0,edit.from-offset)+edit.replacement+text.slice(edit.to-offset);
+    setLineOp(ops,line,text);
+  }
+  return true;
+};
+
 const patchSourceOutputs = (input: TextPatchInput, ops: PatchOps) => {
   const { old, newDocument } = input;
   const oldDocument = old.document!;
@@ -879,6 +938,7 @@ const patchSourceOutputs = (input: TextPatchInput, ops: PatchOps) => {
   // values directly before asking the legacy model serializer to render them.
   const outputKeys = ["layouts", "svgOutputs", "printOutputs"] as const;
   if (outputKeys.every(key => sameModelValue(oldDocument[key], newDocument[key]))) return;
+  if(patchAuthoredPlacementCoordinates(input,ops))return;
   const literalEdits: Array<{
     info: StatementInfo; site: Parameters<typeof patchAuthoredOutputNumber>[3]; before: number; after: number
   }> = [];

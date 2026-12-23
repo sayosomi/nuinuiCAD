@@ -295,11 +295,11 @@ describe("queryDslGeometryReferenceRetargetTarget", () => {
     expect(scopeTarget!.candidates.some((candidate) => candidate.name === "B")).toBe(false);
   });
 
-  it("excludes a disabled geometry candidate from current compiler availability", () => {
+  it("excludes an inactive scoped geometry candidate from current compiler availability", () => {
     const source = [
       "nui 1",
       "point A = coordinate(x: 0, y: 0)",
-      "point B = coordinate(x: 10, y: 0, enabled: false)",
+      "if (false) {", "  point B = coordinate(x: 10, y: 0)", "}",
       "point C = coordinate(x: 20, y: 0)",
       "point Use = offset(from: A, dx: 1, dy: 0)"
     ].join("\n");

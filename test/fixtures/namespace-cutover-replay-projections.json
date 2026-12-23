@@ -5797,5 +5797,1157 @@
         "after": "namespace"
       }
     ]
+  },
+  "f446081f83a8a1fb47a2b111dd1a09f8aac15778038ba703c85e2975298e780c": {
+    "beforeSha256": "f446081f83a8a1fb47a2b111dd1a09f8aac15778038ba703c85e2975298e780c",
+    "activeSha256": "ca0616c6c47446d479bdeb9d6ed0a733633578f837d4dac424b32ea09726defa",
+    "edits": [
+      {
+        "from": 124,
+        "before": "line Dormant = polar(start: (900, 0), angle: 71, length: 20, enabled: false)",
+        "after": "for unused in range(min: 0, max: 0, step: 1) {\n  line Dormant = polar(start: (900, 0), angle: 71, length: 20)\n}"
+      },
+      {
+        "from": 819,
+        "before": "Dormant",
+        "after": "Dormant[9]"
+      }
+    ]
+  },
+  "46dd473e6370aa46370ea47216a0a581966d9c31745e005d5957b459d4092b00": {
+    "beforeSha256": "46dd473e6370aa46370ea47216a0a581966d9c31745e005d5957b459d4092b00",
+    "activeSha256": "f2541ec14fd1a72c1c760ff6a9f47c27537a2fc596b5f5450b59f2a60e1d1a08",
+    "edits": [
+      {
+        "from": 124,
+        "before": "line Dormant = polar(start: (900, 0), angle: 71, length: 20, enabled: false)",
+        "after": "for unused in range(min: 0, max: 0, step: 1) {\n  line Dormant = polar(start: (900, 0), angle: 71, length: 20)\n}"
+      },
+      {
+        "from": 848,
+        "before": "Dormant",
+        "after": "Dormant[9]"
+      }
+    ]
+  },
+  "c3c1afc2c09bdd5e9aa8b6d07fda709a8ccf706f5e7f9a3dba39687d02f63414": {
+    "beforeSha256": "c3c1afc2c09bdd5e9aa8b6d07fda709a8ccf706f5e7f9a3dba39687d02f63414",
+    "activeSha256": "e11edbc53018bf0501dcdf77bf9c316e5089e63473c73016fbe63be0e1737e6a",
+    "edits": [
+      {
+        "from": 124,
+        "before": "line Dormant = polar(start: (900, 0), angle: 71, length: 20, enabled: false)",
+        "after": "for unused in range(min: 0, max: 0, step: 1) {\n  line Dormant = polar(start: (900, 0), angle: 71, length: 20)\n}"
+      },
+      {
+        "from": 819,
+        "before": "Dormant",
+        "after": "Dormant[9]"
+      }
+    ]
+  },
+  "ee6a67688b6949483d51e8f518e79e0c6079888aa330a8708954a5d646907655": {
+    "beforeSha256": "ee6a67688b6949483d51e8f518e79e0c6079888aa330a8708954a5d646907655",
+    "activeSha256": "a414c6a3f852a31f5c747da4288be89b716037af309ecff9c272d8efb1e54747",
+    "edits": [
+      {
+        "from": 124,
+        "before": "line Dormant = polar(start: (900, 0), angle: 71, length: 20, enabled: false)",
+        "after": "for unused in range(min: 0, max: 0, step: 1) {\n  line Dormant = polar(start: (900, 0), angle: 71, length: 20)\n}"
+      },
+      {
+        "from": 848,
+        "before": "Dormant",
+        "after": "Dormant[9]"
+      }
+    ]
+  },
+  "527481dbf6e5e845c1ead1520fdc23078b297300ef0ffa4fadcf17075e12ae53": {
+    "beforeSha256": "527481dbf6e5e845c1ead1520fdc23078b297300ef0ffa4fadcf17075e12ae53",
+    "activeSha256": "533890d330c95fc07e35a9af9e8355c25c8e67022b6857b877f7f2ba01700151",
+    "edits": [
+      {
+        "from": 205,
+        "before": "  line Dormant = polar(start: (900, 0), angle: 71, length: 20, enabled: false)",
+        "after": "  for unused in range(min: 0, max: 0, step: 1) {\n    line Dormant = polar(start: (900, 0), angle: 71, length: 20)\n  }"
+      },
+      {
+        "from": 945,
+        "before": "Dormant",
+        "after": "Dormant[9]"
+      }
+    ]
+  },
+  "cd84b62c4a57a7982fff9f8df21cadcf87302bfa2b8197ca954674b9a12c1eb7": {
+    "beforeSha256": "cd84b62c4a57a7982fff9f8df21cadcf87302bfa2b8197ca954674b9a12c1eb7",
+    "activeSha256": "daf66cf44918d99536b81033ea09bbc58f57ad0704804171092ca1483082dfa3",
+    "edits": [
+      {
+        "from": 205,
+        "before": "  line Dormant = polar(start: (900, 0), angle: 71, length: 20, enabled: false)",
+        "after": "  for unused in range(min: 0, max: 0, step: 1) {\n    line Dormant = polar(start: (900, 0), angle: 71, length: 20)\n  }"
+      },
+      {
+        "from": 945,
+        "before": "Dormant",
+        "after": "Dormant[9]"
+      }
+    ]
+  },
+  "46f13508f6752db784e692b269036a81b3c0264b44bcaf6bea40c4d3dee5a4d7": {
+    "beforeSha256": "46f13508f6752db784e692b269036a81b3c0264b44bcaf6bea40c4d3dee5a4d7",
+    "activeSha256": "14f38944d090f0ecea1ef18c989ccb1b4318bfd7221243c430a108a9ffaf3503",
+    "edits": [
+      {
+        "from": 124,
+        "before": "line Dormant = polar(start: (900, 0), angle: 71, length: 20, enabled: false)",
+        "after": "for unused in range(min: 0, max: 0, step: 1) {\n  line Dormant = polar(start: (900, 0), angle: 71, length: 20)\n}"
+      },
+      {
+        "from": 758,
+        "before": "Dormant",
+        "after": "Dormant[9]"
+      }
+    ]
+  },
+  "03d8af999d67bbb1953e9346550a2fa1bd05bef3a9734db883991890fab858d7": {
+    "beforeSha256": "03d8af999d67bbb1953e9346550a2fa1bd05bef3a9734db883991890fab858d7",
+    "activeSha256": "7bead38dc1b5619bf026c57784a6188228a6e0a833288b6533119d15b98fa5ab",
+    "edits": [
+      {
+        "from": 124,
+        "before": "line Dormant = polar(start: (900, 0), angle: 71, length: 20, enabled: false)",
+        "after": "for unused in range(min: 0, max: 0, step: 1) {\n  line Dormant = polar(start: (900, 0), angle: 71, length: 20)\n}"
+      },
+      {
+        "from": 787,
+        "before": "Dormant",
+        "after": "Dormant[9]"
+      }
+    ]
+  },
+  "afe0abe97f3cc7cdaf71364cc925058e339ca87283d8a70d43c5b4d6dde83684": {
+    "beforeSha256": "afe0abe97f3cc7cdaf71364cc925058e339ca87283d8a70d43c5b4d6dde83684",
+    "activeSha256": "bc6e980705c509dfda482e8a29239b3da3f8c62402ff3e20be3ab023a721e789",
+    "edits": [
+      {
+        "from": 124,
+        "before": "line Dormant = polar(start: (900, 0), angle: 71, length: 20, enabled: false)",
+        "after": "for unused in range(min: 0, max: 0, step: 1) {\n  line Dormant = polar(start: (900, 0), angle: 71, length: 20)\n}"
+      },
+      {
+        "from": 758,
+        "before": "Dormant",
+        "after": "Dormant[9]"
+      }
+    ]
+  },
+  "fff61a9783dc2f9ab70bd87dd9e160ee92f8c8064f0974f4e164e121288243fb": {
+    "beforeSha256": "fff61a9783dc2f9ab70bd87dd9e160ee92f8c8064f0974f4e164e121288243fb",
+    "activeSha256": "48c2b62605785e5ca6f613179866bcd06eb7de85957b6ca4702e76630154c1c7",
+    "edits": [
+      {
+        "from": 124,
+        "before": "line Dormant = polar(start: (900, 0), angle: 71, length: 20, enabled: false)",
+        "after": "for unused in range(min: 0, max: 0, step: 1) {\n  line Dormant = polar(start: (900, 0), angle: 71, length: 20)\n}"
+      },
+      {
+        "from": 787,
+        "before": "Dormant",
+        "after": "Dormant[9]"
+      }
+    ]
+  },
+  "78532312e37211833a4e25c6e0ebf3dacf403217891b929e19883d058cd91393": {
+    "beforeSha256": "78532312e37211833a4e25c6e0ebf3dacf403217891b929e19883d058cd91393",
+    "activeSha256": "9ab03da7a01e2a29c46ecdf66067acdcf39ded7934ee39ca34f5a9935d9fadd4",
+    "edits": [
+      {
+        "from": 205,
+        "before": "  line Dormant = polar(start: (900, 0), angle: 71, length: 20, enabled: false)",
+        "after": "  for unused in range(min: 0, max: 0, step: 1) {\n    line Dormant = polar(start: (900, 0), angle: 71, length: 20)\n  }"
+      },
+      {
+        "from": 884,
+        "before": "Dormant",
+        "after": "Dormant[9]"
+      }
+    ]
+  },
+  "f2261e0c25d869595814e7c266f018c489e6787aac274baacbd1209252637046": {
+    "beforeSha256": "f2261e0c25d869595814e7c266f018c489e6787aac274baacbd1209252637046",
+    "activeSha256": "1647e0c928d8e2c5368952b7f1dd8f1dd8ef15eb09f46d07bf795ba2924fc621",
+    "edits": [
+      {
+        "from": 205,
+        "before": "  line Dormant = polar(start: (900, 0), angle: 71, length: 20, enabled: false)",
+        "after": "  for unused in range(min: 0, max: 0, step: 1) {\n    line Dormant = polar(start: (900, 0), angle: 71, length: 20)\n  }"
+      },
+      {
+        "from": 884,
+        "before": "Dormant",
+        "after": "Dormant[9]"
+      }
+    ]
+  },
+  "eb8afb1bd135cd7fdcb0f8ffd414928419648d87b7375992b1af249e96f6b627": {
+    "beforeSha256": "eb8afb1bd135cd7fdcb0f8ffd414928419648d87b7375992b1af249e96f6b627",
+    "activeSha256": "f3577b7512d12953b02783726ad0a96b1bc9fb44a99a29569365922fee381acd",
+    "edits": [
+      {
+        "from": 124,
+        "before": "line Dormant = polar(start: (900, 0), angle: 71, length: 20, enabled: false)",
+        "after": "for unused in range(min: 0, max: 0, step: 1) {\n  line Dormant = polar(start: (900, 0), angle: 71, length: 20)\n}"
+      },
+      {
+        "from": 768,
+        "before": "Dormant",
+        "after": "Dormant[9]"
+      }
+    ]
+  },
+  "8a9349b354ae124331bade6590764adf04032bac1ba7c61b9b1c80feb96b2c70": {
+    "beforeSha256": "8a9349b354ae124331bade6590764adf04032bac1ba7c61b9b1c80feb96b2c70",
+    "activeSha256": "e51be77c7d696ad4d61567609ca245e37c0943d4e688b41887ce35eaaf4706f4",
+    "edits": [
+      {
+        "from": 124,
+        "before": "line Dormant = polar(start: (900, 0), angle: 71, length: 20, enabled: false)",
+        "after": "for unused in range(min: 0, max: 0, step: 1) {\n  line Dormant = polar(start: (900, 0), angle: 71, length: 20)\n}"
+      },
+      {
+        "from": 841,
+        "before": "Dormant",
+        "after": "Dormant[9]"
+      }
+    ]
+  },
+  "aa17c5a33128ef5ad9c5d0086d24a219b79c529dafb0d052d6d448058ab6810c": {
+    "beforeSha256": "aa17c5a33128ef5ad9c5d0086d24a219b79c529dafb0d052d6d448058ab6810c",
+    "activeSha256": "feb11d56c28c59577f79ad018719849498baa35421ae832001fc0583ef88f640",
+    "edits": [
+      {
+        "from": 124,
+        "before": "line Dormant = polar(start: (900, 0), angle: 71, length: 20, enabled: false)",
+        "after": "for unused in range(min: 0, max: 0, step: 1) {\n  line Dormant = polar(start: (900, 0), angle: 71, length: 20)\n}"
+      },
+      {
+        "from": 768,
+        "before": "Dormant",
+        "after": "Dormant[9]"
+      }
+    ]
+  },
+  "e7988c102352e952301b02928cc72f926847e2ac721df7b6a250208135ece0f2": {
+    "beforeSha256": "e7988c102352e952301b02928cc72f926847e2ac721df7b6a250208135ece0f2",
+    "activeSha256": "7f88c491943c73154632037be25695e85bfcd6d016c79a0d32b31419a3986792",
+    "edits": [
+      {
+        "from": 124,
+        "before": "line Dormant = polar(start: (900, 0), angle: 71, length: 20, enabled: false)",
+        "after": "for unused in range(min: 0, max: 0, step: 1) {\n  line Dormant = polar(start: (900, 0), angle: 71, length: 20)\n}"
+      },
+      {
+        "from": 841,
+        "before": "Dormant",
+        "after": "Dormant[9]"
+      }
+    ]
+  },
+  "f1b197d3f0dec5ea5f18ee751da6cd54642ee277b558cd8950bd1d6bae57933c": {
+    "beforeSha256": "f1b197d3f0dec5ea5f18ee751da6cd54642ee277b558cd8950bd1d6bae57933c",
+    "activeSha256": "a6009f8f8b4e4d32feaa6e7d94e43963f89cdfc18b8fd9bde3ac1578162bdc24",
+    "edits": [
+      {
+        "from": 205,
+        "before": "  line Dormant = polar(start: (900, 0), angle: 71, length: 20, enabled: false)",
+        "after": "  for unused in range(min: 0, max: 0, step: 1) {\n    line Dormant = polar(start: (900, 0), angle: 71, length: 20)\n  }"
+      },
+      {
+        "from": 938,
+        "before": "Dormant",
+        "after": "Dormant[9]"
+      }
+    ]
+  },
+  "81e78d91353b3a58a3158683ae5a23b0077e77d069addd60664f291c648f205f": {
+    "beforeSha256": "81e78d91353b3a58a3158683ae5a23b0077e77d069addd60664f291c648f205f",
+    "activeSha256": "209f10c31e4685e7a9e205edff765762d9430b7d04a6401ed54c9393cf00d817",
+    "edits": [
+      {
+        "from": 205,
+        "before": "  line Dormant = polar(start: (900, 0), angle: 71, length: 20, enabled: false)",
+        "after": "  for unused in range(min: 0, max: 0, step: 1) {\n    line Dormant = polar(start: (900, 0), angle: 71, length: 20)\n  }"
+      },
+      {
+        "from": 938,
+        "before": "Dormant",
+        "after": "Dormant[9]"
+      }
+    ]
+  },
+  "06b6da9e7f7b206b8b30678755d61a12e089fefdf947550978ec62407b19c420": {
+    "beforeSha256": "06b6da9e7f7b206b8b30678755d61a12e089fefdf947550978ec62407b19c420",
+    "activeSha256": "c7470d200a7148d4bae51dd559744a5d8273350ba4e4a0554775752320860f00",
+    "edits": [
+      {
+        "from": 124,
+        "before": "line Dormant = polar(start: (900, 0), angle: 71, length: 20, enabled: false)",
+        "after": "for unused in range(min: 0, max: 0, step: 1) {\n  line Dormant = polar(start: (900, 0), angle: 71, length: 20)\n}"
+      },
+      {
+        "from": 703,
+        "before": "Dormant",
+        "after": "Dormant[9]"
+      }
+    ]
+  },
+  "7f25f80fc45bbcbaa9637d55b97b5caf9eb8986d0fbbbd710ee9088dc10fc1c6": {
+    "beforeSha256": "7f25f80fc45bbcbaa9637d55b97b5caf9eb8986d0fbbbd710ee9088dc10fc1c6",
+    "activeSha256": "c78d6306e2e72fd6ee2dc24fd86e4b601ab001f7bb113424ac16e895a3cbc636",
+    "edits": [
+      {
+        "from": 124,
+        "before": "line Dormant = polar(start: (900, 0), angle: 71, length: 20, enabled: false)",
+        "after": "for unused in range(min: 0, max: 0, step: 1) {\n  line Dormant = polar(start: (900, 0), angle: 71, length: 20)\n}"
+      },
+      {
+        "from": 780,
+        "before": "Dormant",
+        "after": "Dormant[9]"
+      }
+    ]
+  },
+  "70e9e683cc6243de9f1f6848a28cd08763661dc77723cb4269a82764b96bada1": {
+    "beforeSha256": "70e9e683cc6243de9f1f6848a28cd08763661dc77723cb4269a82764b96bada1",
+    "activeSha256": "d1878ada124aa8ce0a8ae5c3460498969e19be0179e88859926df14f474a4153",
+    "edits": [
+      {
+        "from": 124,
+        "before": "line Dormant = polar(start: (900, 0), angle: 71, length: 20, enabled: false)",
+        "after": "for unused in range(min: 0, max: 0, step: 1) {\n  line Dormant = polar(start: (900, 0), angle: 71, length: 20)\n}"
+      },
+      {
+        "from": 703,
+        "before": "Dormant",
+        "after": "Dormant[9]"
+      }
+    ]
+  },
+  "8e40b783556826c6a1b21a87d6ed01670f0f73d157121d333eeba6073d8234ee": {
+    "beforeSha256": "8e40b783556826c6a1b21a87d6ed01670f0f73d157121d333eeba6073d8234ee",
+    "activeSha256": "a22f1ce6d19a3e439144ffbdccaa00339ee6d070f1d2307fd8f034680e2074cf",
+    "edits": [
+      {
+        "from": 124,
+        "before": "line Dormant = polar(start: (900, 0), angle: 71, length: 20, enabled: false)",
+        "after": "for unused in range(min: 0, max: 0, step: 1) {\n  line Dormant = polar(start: (900, 0), angle: 71, length: 20)\n}"
+      },
+      {
+        "from": 780,
+        "before": "Dormant",
+        "after": "Dormant[9]"
+      }
+    ]
+  },
+  "384c45604ca3016d8fcabf377fc12fa4edc0266b41b7de00f4fbe4179658828b": {
+    "beforeSha256": "384c45604ca3016d8fcabf377fc12fa4edc0266b41b7de00f4fbe4179658828b",
+    "activeSha256": "d0b091a196c3063003653721ce5b4c771a8c388afc3799c4cabdec374ce9e64c",
+    "edits": [
+      {
+        "from": 205,
+        "before": "  line Dormant = polar(start: (900, 0), angle: 71, length: 20, enabled: false)",
+        "after": "  for unused in range(min: 0, max: 0, step: 1) {\n    line Dormant = polar(start: (900, 0), angle: 71, length: 20)\n  }"
+      },
+      {
+        "from": 877,
+        "before": "Dormant",
+        "after": "Dormant[9]"
+      }
+    ]
+  },
+  "1c09b1ff9dc361809de327073dd39c557a4f8377d2b1f0098cbf3c1d676009cc": {
+    "beforeSha256": "1c09b1ff9dc361809de327073dd39c557a4f8377d2b1f0098cbf3c1d676009cc",
+    "activeSha256": "459db860e35b48dac836417e17a7ba176ef36dd82d338409514b4bc85370b9e0",
+    "edits": [
+      {
+        "from": 205,
+        "before": "  line Dormant = polar(start: (900, 0), angle: 71, length: 20, enabled: false)",
+        "after": "  for unused in range(min: 0, max: 0, step: 1) {\n    line Dormant = polar(start: (900, 0), angle: 71, length: 20)\n  }"
+      },
+      {
+        "from": 877,
+        "before": "Dormant",
+        "after": "Dormant[9]"
+      }
+    ]
+  },
+  "134518dc04dbc2771b8f93602fe9355d123a224364d59d14eef9d2323ef05a19": {
+    "beforeSha256": "134518dc04dbc2771b8f93602fe9355d123a224364d59d14eef9d2323ef05a19",
+    "activeSha256": "9ba0c845c85587b8d57ac80e8482408f1d325945a22df0903f54c8956180efd6",
+    "edits": [
+      {
+        "from": 124,
+        "before": "line Dormant = polar(start: (900, 0), angle: 71, length: 20, enabled: false)",
+        "after": "for unused in range(min: 0, max: 0, step: 1) {\n  line Dormant = polar(start: (900, 0), angle: 71, length: 20)\n}"
+      },
+      {
+        "from": 866,
+        "before": "Dormant",
+        "after": "Dormant[9]"
+      }
+    ]
+  },
+  "f944d3afa2ca0c210c807232477124859e05e79ccaf10ec174743ae6b2bf73ef": {
+    "beforeSha256": "f944d3afa2ca0c210c807232477124859e05e79ccaf10ec174743ae6b2bf73ef",
+    "activeSha256": "7342db2439aa38024b27268040f4fca9cf1f75bdbf54eed7e1eb46ae7675e9c1",
+    "edits": [
+      {
+        "from": 124,
+        "before": "line Dormant = polar(start: (900, 0), angle: 71, length: 20, enabled: false)",
+        "after": "for unused in range(min: 0, max: 0, step: 1) {\n  line Dormant = polar(start: (900, 0), angle: 71, length: 20)\n}"
+      },
+      {
+        "from": 895,
+        "before": "Dormant",
+        "after": "Dormant[9]"
+      }
+    ]
+  },
+  "3f06e940d09dec0847cb4a3ce251c626638e76527c609ee0994d5a0eee145e52": {
+    "beforeSha256": "3f06e940d09dec0847cb4a3ce251c626638e76527c609ee0994d5a0eee145e52",
+    "activeSha256": "f8e071aadbd0ebc3b245485ccb68d063dfcc794fd1a007ef2febe12693bb23e2",
+    "edits": [
+      {
+        "from": 124,
+        "before": "line Dormant = polar(start: (900, 0), angle: 71, length: 20, enabled: false)",
+        "after": "for unused in range(min: 0, max: 0, step: 1) {\n  line Dormant = polar(start: (900, 0), angle: 71, length: 20)\n}"
+      },
+      {
+        "from": 866,
+        "before": "Dormant",
+        "after": "Dormant[9]"
+      }
+    ]
+  },
+  "956fe917ddeea0d801f98b1a9f9151ce51e2a4f313a74447e15886e13338c978": {
+    "beforeSha256": "956fe917ddeea0d801f98b1a9f9151ce51e2a4f313a74447e15886e13338c978",
+    "activeSha256": "7a1037670518d756caf1945cf9bd12692144234b1aadd9782d2c15f967519d56",
+    "edits": [
+      {
+        "from": 124,
+        "before": "line Dormant = polar(start: (900, 0), angle: 71, length: 20, enabled: false)",
+        "after": "for unused in range(min: 0, max: 0, step: 1) {\n  line Dormant = polar(start: (900, 0), angle: 71, length: 20)\n}"
+      },
+      {
+        "from": 895,
+        "before": "Dormant",
+        "after": "Dormant[9]"
+      }
+    ]
+  },
+  "3f2d564173a58b671e959be2519e71aeac1ee1d1615ac1e469d5e5f351469c8b": {
+    "beforeSha256": "3f2d564173a58b671e959be2519e71aeac1ee1d1615ac1e469d5e5f351469c8b",
+    "activeSha256": "caa3aaf6781fb15698b00a6d9ffacf70d7116aea87552b78044b3990d45ce699",
+    "edits": [
+      {
+        "from": 205,
+        "before": "  line Dormant = polar(start: (900, 0), angle: 71, length: 20, enabled: false)",
+        "after": "  for unused in range(min: 0, max: 0, step: 1) {\n    line Dormant = polar(start: (900, 0), angle: 71, length: 20)\n  }"
+      },
+      {
+        "from": 992,
+        "before": "Dormant",
+        "after": "Dormant[9]"
+      }
+    ]
+  },
+  "c45feb3280c019b3a5f26c286555817356b7005b8678c70ccd88983543ea34a7": {
+    "beforeSha256": "c45feb3280c019b3a5f26c286555817356b7005b8678c70ccd88983543ea34a7",
+    "activeSha256": "30beb4e46b03c407c121240ab7e8de63919dae4e7ba58853aac604c5579b8639",
+    "edits": [
+      {
+        "from": 205,
+        "before": "  line Dormant = polar(start: (900, 0), angle: 71, length: 20, enabled: false)",
+        "after": "  for unused in range(min: 0, max: 0, step: 1) {\n    line Dormant = polar(start: (900, 0), angle: 71, length: 20)\n  }"
+      },
+      {
+        "from": 992,
+        "before": "Dormant",
+        "after": "Dormant[9]"
+      }
+    ]
+  },
+  "829e3ae4a42103a434bb234f36cbaf3cf95b40b69e526051ac6fdd722fbbb646": {
+    "beforeSha256": "829e3ae4a42103a434bb234f36cbaf3cf95b40b69e526051ac6fdd722fbbb646",
+    "activeSha256": "d4c27b77c483e4d44fc7b8a30238675d80b260dfaf19e3ac5ac5f8a550ab19ea",
+    "edits": [
+      {
+        "from": 124,
+        "before": "line Dormant = polar(start: (900, 0), angle: 71, length: 20, enabled: false)",
+        "after": "for unused in range(min: 0, max: 0, step: 1) {\n  line Dormant = polar(start: (900, 0), angle: 71, length: 20)\n}"
+      },
+      {
+        "from": 805,
+        "before": "Dormant",
+        "after": "Dormant[9]"
+      }
+    ]
+  },
+  "b231d0c6ebbabc899f086de035ecf163031f8b47bed9fe63ed61ca13bc94e93a": {
+    "beforeSha256": "b231d0c6ebbabc899f086de035ecf163031f8b47bed9fe63ed61ca13bc94e93a",
+    "activeSha256": "d0386eec9c269c091d94e46702bf1e1b53b6cf7c73829389eb14f8e05e31e7d0",
+    "edits": [
+      {
+        "from": 124,
+        "before": "line Dormant = polar(start: (900, 0), angle: 71, length: 20, enabled: false)",
+        "after": "for unused in range(min: 0, max: 0, step: 1) {\n  line Dormant = polar(start: (900, 0), angle: 71, length: 20)\n}"
+      },
+      {
+        "from": 834,
+        "before": "Dormant",
+        "after": "Dormant[9]"
+      }
+    ]
+  },
+  "4d065ff7f1d4966a9118dc004c8398c8bfe95ddb06d9e9791c6181713b653eb8": {
+    "beforeSha256": "4d065ff7f1d4966a9118dc004c8398c8bfe95ddb06d9e9791c6181713b653eb8",
+    "activeSha256": "392e5f5883df7749e3c106af19f55c7f431a15423fd38c1db21d0cffd61e4c04",
+    "edits": [
+      {
+        "from": 124,
+        "before": "line Dormant = polar(start: (900, 0), angle: 71, length: 20, enabled: false)",
+        "after": "for unused in range(min: 0, max: 0, step: 1) {\n  line Dormant = polar(start: (900, 0), angle: 71, length: 20)\n}"
+      },
+      {
+        "from": 805,
+        "before": "Dormant",
+        "after": "Dormant[9]"
+      }
+    ]
+  },
+  "4fefb370a15adf79a267cba3335927729799863d984ea778f3d4968df58fc386": {
+    "beforeSha256": "4fefb370a15adf79a267cba3335927729799863d984ea778f3d4968df58fc386",
+    "activeSha256": "757e62f29a5875284cce2b0f17b0751f9ca18f05832412081d870bde752f6e19",
+    "edits": [
+      {
+        "from": 124,
+        "before": "line Dormant = polar(start: (900, 0), angle: 71, length: 20, enabled: false)",
+        "after": "for unused in range(min: 0, max: 0, step: 1) {\n  line Dormant = polar(start: (900, 0), angle: 71, length: 20)\n}"
+      },
+      {
+        "from": 834,
+        "before": "Dormant",
+        "after": "Dormant[9]"
+      }
+    ]
+  },
+  "d4234db207d9e49f6f065ab3d5bc3a191762b004cafe12aae9e3c71b625506b2": {
+    "beforeSha256": "d4234db207d9e49f6f065ab3d5bc3a191762b004cafe12aae9e3c71b625506b2",
+    "activeSha256": "914dee478d162813bda1a4205aa38742897c8cb2334e88d2b5a57f0b1a705ae1",
+    "edits": [
+      {
+        "from": 205,
+        "before": "  line Dormant = polar(start: (900, 0), angle: 71, length: 20, enabled: false)",
+        "after": "  for unused in range(min: 0, max: 0, step: 1) {\n    line Dormant = polar(start: (900, 0), angle: 71, length: 20)\n  }"
+      },
+      {
+        "from": 931,
+        "before": "Dormant",
+        "after": "Dormant[9]"
+      }
+    ]
+  },
+  "e73f0136bdfee5a0277e07d2dd1330a49390a9c46e5ab4a5cc1e35aac43a5545": {
+    "beforeSha256": "e73f0136bdfee5a0277e07d2dd1330a49390a9c46e5ab4a5cc1e35aac43a5545",
+    "activeSha256": "a6240bcea5b9c084b89cb208583dc61e78f3a524924f20a03bd0523daaf74d7c",
+    "edits": [
+      {
+        "from": 205,
+        "before": "  line Dormant = polar(start: (900, 0), angle: 71, length: 20, enabled: false)",
+        "after": "  for unused in range(min: 0, max: 0, step: 1) {\n    line Dormant = polar(start: (900, 0), angle: 71, length: 20)\n  }"
+      },
+      {
+        "from": 931,
+        "before": "Dormant",
+        "after": "Dormant[9]"
+      }
+    ]
+  },
+  "b468f71cd9fb5c3d988827287ddacf468f9218731c1f49e932a8da5884f56b63": {
+    "beforeSha256": "b468f71cd9fb5c3d988827287ddacf468f9218731c1f49e932a8da5884f56b63",
+    "activeSha256": "8b0b94485e940afb8435ccdd4127a5c5343c26330b5523982b401691514dd51f",
+    "edits": [
+      {
+        "from": 124,
+        "before": "line Dormant = polar(start: (900, 0), angle: 71, length: 20, enabled: false)",
+        "after": "for unused in range(min: 0, max: 0, step: 1) {\n  line Dormant = polar(start: (900, 0), angle: 71, length: 20)\n}"
+      },
+      {
+        "from": 815,
+        "before": "Dormant",
+        "after": "Dormant[9]"
+      }
+    ]
+  },
+  "9bc2e81bddf0420178af32b4f203afeb6488ee0b5a16ae664996e80861303e14": {
+    "beforeSha256": "9bc2e81bddf0420178af32b4f203afeb6488ee0b5a16ae664996e80861303e14",
+    "activeSha256": "f11463ab2f96f39992df086c90bbfdb74fc7cd4a5d851e6d2c7e88fbefa1b266",
+    "edits": [
+      {
+        "from": 124,
+        "before": "line Dormant = polar(start: (900, 0), angle: 71, length: 20, enabled: false)",
+        "after": "for unused in range(min: 0, max: 0, step: 1) {\n  line Dormant = polar(start: (900, 0), angle: 71, length: 20)\n}"
+      },
+      {
+        "from": 888,
+        "before": "Dormant",
+        "after": "Dormant[9]"
+      }
+    ]
+  },
+  "4fc910f3e7ab485cd34b96511ba72ff8ebb9e1ef849340591cbef9477da28420": {
+    "beforeSha256": "4fc910f3e7ab485cd34b96511ba72ff8ebb9e1ef849340591cbef9477da28420",
+    "activeSha256": "dcd1457b9bafe841805a03b3fa64b0e2f6fbfa7132397b4881e9c280b6c98616",
+    "edits": [
+      {
+        "from": 124,
+        "before": "line Dormant = polar(start: (900, 0), angle: 71, length: 20, enabled: false)",
+        "after": "for unused in range(min: 0, max: 0, step: 1) {\n  line Dormant = polar(start: (900, 0), angle: 71, length: 20)\n}"
+      },
+      {
+        "from": 815,
+        "before": "Dormant",
+        "after": "Dormant[9]"
+      }
+    ]
+  },
+  "3bfc6c5408a29f3244309c0dbbd3b08aeca43e367fad1de49648e09953e5f929": {
+    "beforeSha256": "3bfc6c5408a29f3244309c0dbbd3b08aeca43e367fad1de49648e09953e5f929",
+    "activeSha256": "31dadcc995e9dba5c35932c7502e90aa3e3562d66d766f58ca26f12fb27f4fe7",
+    "edits": [
+      {
+        "from": 124,
+        "before": "line Dormant = polar(start: (900, 0), angle: 71, length: 20, enabled: false)",
+        "after": "for unused in range(min: 0, max: 0, step: 1) {\n  line Dormant = polar(start: (900, 0), angle: 71, length: 20)\n}"
+      },
+      {
+        "from": 888,
+        "before": "Dormant",
+        "after": "Dormant[9]"
+      }
+    ]
+  },
+  "7f90ec2c4cd1527a0b9f190005d44ae94ad21f052c46ca2216f74b1dc0742723": {
+    "beforeSha256": "7f90ec2c4cd1527a0b9f190005d44ae94ad21f052c46ca2216f74b1dc0742723",
+    "activeSha256": "d7c5983adcacf0e94fcbed2f6aa5400aaddcdce8e165c06f0a32da35488431b8",
+    "edits": [
+      {
+        "from": 205,
+        "before": "  line Dormant = polar(start: (900, 0), angle: 71, length: 20, enabled: false)",
+        "after": "  for unused in range(min: 0, max: 0, step: 1) {\n    line Dormant = polar(start: (900, 0), angle: 71, length: 20)\n  }"
+      },
+      {
+        "from": 985,
+        "before": "Dormant",
+        "after": "Dormant[9]"
+      }
+    ]
+  },
+  "2a079c7289c5581a9ce20e2319d301a84aeb7737b05d1d05a97e1b31523e3838": {
+    "beforeSha256": "2a079c7289c5581a9ce20e2319d301a84aeb7737b05d1d05a97e1b31523e3838",
+    "activeSha256": "883a37a04be944a790ad1fd044e8f3541afdd4ecebbf08c3a8ad998bbd9037d0",
+    "edits": [
+      {
+        "from": 205,
+        "before": "  line Dormant = polar(start: (900, 0), angle: 71, length: 20, enabled: false)",
+        "after": "  for unused in range(min: 0, max: 0, step: 1) {\n    line Dormant = polar(start: (900, 0), angle: 71, length: 20)\n  }"
+      },
+      {
+        "from": 985,
+        "before": "Dormant",
+        "after": "Dormant[9]"
+      }
+    ]
+  },
+  "800665d65e5366a23122b581d55d714ef5a14a0117191cb30d053cbccf1b222d": {
+    "beforeSha256": "800665d65e5366a23122b581d55d714ef5a14a0117191cb30d053cbccf1b222d",
+    "activeSha256": "57a3c2756733e720dbf87ca25b5b5e02616f5aedd2f4cefedba40c8b47e34587",
+    "edits": [
+      {
+        "from": 124,
+        "before": "line Dormant = polar(start: (900, 0), angle: 71, length: 20, enabled: false)",
+        "after": "for unused in range(min: 0, max: 0, step: 1) {\n  line Dormant = polar(start: (900, 0), angle: 71, length: 20)\n}"
+      },
+      {
+        "from": 750,
+        "before": "Dormant",
+        "after": "Dormant[9]"
+      }
+    ]
+  },
+  "3fa57854659f5a95f6529148270d043cc8fb78a8896777aba138aa32c0cfb0b9": {
+    "beforeSha256": "3fa57854659f5a95f6529148270d043cc8fb78a8896777aba138aa32c0cfb0b9",
+    "activeSha256": "f89ea1c88056429a434035177daa36d29658117965564216837690209e7dbf80",
+    "edits": [
+      {
+        "from": 124,
+        "before": "line Dormant = polar(start: (900, 0), angle: 71, length: 20, enabled: false)",
+        "after": "for unused in range(min: 0, max: 0, step: 1) {\n  line Dormant = polar(start: (900, 0), angle: 71, length: 20)\n}"
+      },
+      {
+        "from": 827,
+        "before": "Dormant",
+        "after": "Dormant[9]"
+      }
+    ]
+  },
+  "29bb8fc7a5e24c5855e5b6c0ddedcfa916ce9c7236d66698993d0c6e13364919": {
+    "beforeSha256": "29bb8fc7a5e24c5855e5b6c0ddedcfa916ce9c7236d66698993d0c6e13364919",
+    "activeSha256": "1aa8b748b5940a69c7395c8e76c42bc28bb67892ed2ea63817a5b28545b073c0",
+    "edits": [
+      {
+        "from": 124,
+        "before": "line Dormant = polar(start: (900, 0), angle: 71, length: 20, enabled: false)",
+        "after": "for unused in range(min: 0, max: 0, step: 1) {\n  line Dormant = polar(start: (900, 0), angle: 71, length: 20)\n}"
+      },
+      {
+        "from": 750,
+        "before": "Dormant",
+        "after": "Dormant[9]"
+      }
+    ]
+  },
+  "3f6b871069dfd304a64e34f4ecc6f82bbe9b4ae330e65e6da99e464b39475e50": {
+    "beforeSha256": "3f6b871069dfd304a64e34f4ecc6f82bbe9b4ae330e65e6da99e464b39475e50",
+    "activeSha256": "2bae121a7629854d4ed61b641e2b22e93b2a4bf98603c3d31027bee436aa634a",
+    "edits": [
+      {
+        "from": 124,
+        "before": "line Dormant = polar(start: (900, 0), angle: 71, length: 20, enabled: false)",
+        "after": "for unused in range(min: 0, max: 0, step: 1) {\n  line Dormant = polar(start: (900, 0), angle: 71, length: 20)\n}"
+      },
+      {
+        "from": 827,
+        "before": "Dormant",
+        "after": "Dormant[9]"
+      }
+    ]
+  },
+  "7f7c69838cd159688c75639e912c502fdf3ba90b44f0b3582db37604eaaf7911": {
+    "beforeSha256": "7f7c69838cd159688c75639e912c502fdf3ba90b44f0b3582db37604eaaf7911",
+    "activeSha256": "2fb851fd3687b4411fda62f43f8f411d3220c6dd8eada2fbe9059bec276f3ca9",
+    "edits": [
+      {
+        "from": 205,
+        "before": "  line Dormant = polar(start: (900, 0), angle: 71, length: 20, enabled: false)",
+        "after": "  for unused in range(min: 0, max: 0, step: 1) {\n    line Dormant = polar(start: (900, 0), angle: 71, length: 20)\n  }"
+      },
+      {
+        "from": 924,
+        "before": "Dormant",
+        "after": "Dormant[9]"
+      }
+    ]
+  },
+  "66e3039eb1c6df395c8b723aec2cc2fb91e072da18e44523522d4efb2a85d673": {
+    "beforeSha256": "66e3039eb1c6df395c8b723aec2cc2fb91e072da18e44523522d4efb2a85d673",
+    "activeSha256": "e0966f2d41225977fb58d3011fba294ef8f89c9cd6e708a09f95be37bf26c198",
+    "edits": [
+      {
+        "from": 205,
+        "before": "  line Dormant = polar(start: (900, 0), angle: 71, length: 20, enabled: false)",
+        "after": "  for unused in range(min: 0, max: 0, step: 1) {\n    line Dormant = polar(start: (900, 0), angle: 71, length: 20)\n  }"
+      },
+      {
+        "from": 924,
+        "before": "Dormant",
+        "after": "Dormant[9]"
+      }
+    ]
+  },
+  "15acedb293bf5808ffaf8e900cc6d763638e6ad3ef1c1021bf850ccff1425ccd": {
+    "beforeSha256": "15acedb293bf5808ffaf8e900cc6d763638e6ad3ef1c1021bf850ccff1425ccd",
+    "activeSha256": "bfca94e53d5da6eee3e85d617170f8a23a3f9406fa8cdcd3abf22fb20f8c5af3",
+    "edits": [
+      {
+        "from": 124,
+        "before": "line Dormant = polar(start: (900, 0), angle: 71, length: 20, enabled: false)",
+        "after": "for unused in range(min: 0, max: 0, step: 1) {\n  line Dormant = polar(start: (900, 0), angle: 71, length: 20)\n}"
+      },
+      {
+        "from": 895,
+        "before": "Dormant",
+        "after": "Dormant[9]"
+      }
+    ]
+  },
+  "a671717a404cbbe8beba3e086b2dc7fb59d739328bc1edbfa5b97aad931245bd": {
+    "beforeSha256": "a671717a404cbbe8beba3e086b2dc7fb59d739328bc1edbfa5b97aad931245bd",
+    "activeSha256": "c7a66abc53e188a72c270aef773f2c34070b432603c5f143996412af29488b7e",
+    "edits": [
+      {
+        "from": 124,
+        "before": "line Dormant = polar(start: (900, 0), angle: 71, length: 20, enabled: false)",
+        "after": "for unused in range(min: 0, max: 0, step: 1) {\n  line Dormant = polar(start: (900, 0), angle: 71, length: 20)\n}"
+      },
+      {
+        "from": 924,
+        "before": "Dormant",
+        "after": "Dormant[9]"
+      }
+    ]
+  },
+  "769bf895d1eb3c72a92e1b9889df34a6e67de09be1bb2f0f3df18306741b58ac": {
+    "beforeSha256": "769bf895d1eb3c72a92e1b9889df34a6e67de09be1bb2f0f3df18306741b58ac",
+    "activeSha256": "54d0596ad2a8609b757f7e32a771f2e4b2362ff7ec64ed7c902b6e6056040f45",
+    "edits": [
+      {
+        "from": 124,
+        "before": "line Dormant = polar(start: (900, 0), angle: 71, length: 20, enabled: false)",
+        "after": "for unused in range(min: 0, max: 0, step: 1) {\n  line Dormant = polar(start: (900, 0), angle: 71, length: 20)\n}"
+      },
+      {
+        "from": 895,
+        "before": "Dormant",
+        "after": "Dormant[9]"
+      }
+    ]
+  },
+  "be1d19477dc1ab5ef30bf352c3c9540847daa21b1abf7a5574847bd5e9bcf0ef": {
+    "beforeSha256": "be1d19477dc1ab5ef30bf352c3c9540847daa21b1abf7a5574847bd5e9bcf0ef",
+    "activeSha256": "d113060d0bdec1f054416cb2ec442789baf43c4949322772949907ae6f94aeb0",
+    "edits": [
+      {
+        "from": 124,
+        "before": "line Dormant = polar(start: (900, 0), angle: 71, length: 20, enabled: false)",
+        "after": "for unused in range(min: 0, max: 0, step: 1) {\n  line Dormant = polar(start: (900, 0), angle: 71, length: 20)\n}"
+      },
+      {
+        "from": 924,
+        "before": "Dormant",
+        "after": "Dormant[9]"
+      }
+    ]
+  },
+  "4a2093d13bae42c74c1c066469fbd53604b32096c79c2cd3a00b808f86baab22": {
+    "beforeSha256": "4a2093d13bae42c74c1c066469fbd53604b32096c79c2cd3a00b808f86baab22",
+    "activeSha256": "8a94dadbc5a27269a5be2d68a80e6ed7170642f6c902f763c976c82d20bfb09f",
+    "edits": [
+      {
+        "from": 205,
+        "before": "  line Dormant = polar(start: (900, 0), angle: 71, length: 20, enabled: false)",
+        "after": "  for unused in range(min: 0, max: 0, step: 1) {\n    line Dormant = polar(start: (900, 0), angle: 71, length: 20)\n  }"
+      },
+      {
+        "from": 1021,
+        "before": "Dormant",
+        "after": "Dormant[9]"
+      }
+    ]
+  },
+  "a7b651bec28c50ff9bdc23862e4b3394be6489dfc239b34e88dede9edba71a33": {
+    "beforeSha256": "a7b651bec28c50ff9bdc23862e4b3394be6489dfc239b34e88dede9edba71a33",
+    "activeSha256": "65e86ed136b3a6f42c6963fe07a85b51ad16e8e603337e9ea03071a61653ee2a",
+    "edits": [
+      {
+        "from": 205,
+        "before": "  line Dormant = polar(start: (900, 0), angle: 71, length: 20, enabled: false)",
+        "after": "  for unused in range(min: 0, max: 0, step: 1) {\n    line Dormant = polar(start: (900, 0), angle: 71, length: 20)\n  }"
+      },
+      {
+        "from": 1021,
+        "before": "Dormant",
+        "after": "Dormant[9]"
+      }
+    ]
+  },
+  "9ea06c9db88e6fe26c361381ee228504573f6d9a49b170aa73ce013e219abc37": {
+    "beforeSha256": "9ea06c9db88e6fe26c361381ee228504573f6d9a49b170aa73ce013e219abc37",
+    "activeSha256": "6dbf9315afacb026ab2fd6046acd2a6b9c8c512639b020970439eef5818305a2",
+    "edits": [
+      {
+        "from": 124,
+        "before": "line Dormant = polar(start: (900, 0), angle: 71, length: 20, enabled: false)",
+        "after": "for unused in range(min: 0, max: 0, step: 1) {\n  line Dormant = polar(start: (900, 0), angle: 71, length: 20)\n}"
+      },
+      {
+        "from": 834,
+        "before": "Dormant",
+        "after": "Dormant[9]"
+      }
+    ]
+  },
+  "779bb54a1a3885aa332152acdfb9a0db7a53f185d04c1981021db226ffe6f8f0": {
+    "beforeSha256": "779bb54a1a3885aa332152acdfb9a0db7a53f185d04c1981021db226ffe6f8f0",
+    "activeSha256": "589e02dfbd27720296a71e61fba27ea068d7b4144dcf9eeb1b0f00928f7ba763",
+    "edits": [
+      {
+        "from": 124,
+        "before": "line Dormant = polar(start: (900, 0), angle: 71, length: 20, enabled: false)",
+        "after": "for unused in range(min: 0, max: 0, step: 1) {\n  line Dormant = polar(start: (900, 0), angle: 71, length: 20)\n}"
+      },
+      {
+        "from": 863,
+        "before": "Dormant",
+        "after": "Dormant[9]"
+      }
+    ]
+  },
+  "ab9043b88f341de7c32f43cfc62bcd49233aa926788fab9a66c8a1da6c9ab8b6": {
+    "beforeSha256": "ab9043b88f341de7c32f43cfc62bcd49233aa926788fab9a66c8a1da6c9ab8b6",
+    "activeSha256": "8d8ad2cc1d0d1c6ae40663e73a8050948c98f4a3243d308dba31e99d11611f09",
+    "edits": [
+      {
+        "from": 124,
+        "before": "line Dormant = polar(start: (900, 0), angle: 71, length: 20, enabled: false)",
+        "after": "for unused in range(min: 0, max: 0, step: 1) {\n  line Dormant = polar(start: (900, 0), angle: 71, length: 20)\n}"
+      },
+      {
+        "from": 834,
+        "before": "Dormant",
+        "after": "Dormant[9]"
+      }
+    ]
+  },
+  "0a134f9bc06e1bdb195e2e5887dd09602a8454870133dbf81ea4b0dfd56ee53a": {
+    "beforeSha256": "0a134f9bc06e1bdb195e2e5887dd09602a8454870133dbf81ea4b0dfd56ee53a",
+    "activeSha256": "e0403acac414c0fbb11a60df65b362cdd82bc604a21a0d82e6e893061f4d47a4",
+    "edits": [
+      {
+        "from": 124,
+        "before": "line Dormant = polar(start: (900, 0), angle: 71, length: 20, enabled: false)",
+        "after": "for unused in range(min: 0, max: 0, step: 1) {\n  line Dormant = polar(start: (900, 0), angle: 71, length: 20)\n}"
+      },
+      {
+        "from": 863,
+        "before": "Dormant",
+        "after": "Dormant[9]"
+      }
+    ]
+  },
+  "f04ba9760c7bd546085bb022e481a0c834904f78eb263fdced9018a7b35230b1": {
+    "beforeSha256": "f04ba9760c7bd546085bb022e481a0c834904f78eb263fdced9018a7b35230b1",
+    "activeSha256": "11bda625b4d32cb41164438518567891b32ab56543bbdf1a1b0b83345fe8e2af",
+    "edits": [
+      {
+        "from": 205,
+        "before": "  line Dormant = polar(start: (900, 0), angle: 71, length: 20, enabled: false)",
+        "after": "  for unused in range(min: 0, max: 0, step: 1) {\n    line Dormant = polar(start: (900, 0), angle: 71, length: 20)\n  }"
+      },
+      {
+        "from": 960,
+        "before": "Dormant",
+        "after": "Dormant[9]"
+      }
+    ]
+  },
+  "bc1884057a5365e5094198348cc03597f545647cfa5ffdbfb98e06d3f8d8ca70": {
+    "beforeSha256": "bc1884057a5365e5094198348cc03597f545647cfa5ffdbfb98e06d3f8d8ca70",
+    "activeSha256": "21990ff814cceaeaa403c0a1d1bdae07d669bf266905b4286a82b1082db2a44d",
+    "edits": [
+      {
+        "from": 205,
+        "before": "  line Dormant = polar(start: (900, 0), angle: 71, length: 20, enabled: false)",
+        "after": "  for unused in range(min: 0, max: 0, step: 1) {\n    line Dormant = polar(start: (900, 0), angle: 71, length: 20)\n  }"
+      },
+      {
+        "from": 960,
+        "before": "Dormant",
+        "after": "Dormant[9]"
+      }
+    ]
+  },
+  "e2631b342492845652013477fa407c40e3d010e4224fd1f43403d1686edf2e14": {
+    "beforeSha256": "e2631b342492845652013477fa407c40e3d010e4224fd1f43403d1686edf2e14",
+    "activeSha256": "05ef312d44f135cf5dc22514fd794e441e31bcbafc0a186850eea47b1d540460",
+    "edits": [
+      {
+        "from": 124,
+        "before": "line Dormant = polar(start: (900, 0), angle: 71, length: 20, enabled: false)",
+        "after": "for unused in range(min: 0, max: 0, step: 1) {\n  line Dormant = polar(start: (900, 0), angle: 71, length: 20)\n}"
+      },
+      {
+        "from": 844,
+        "before": "Dormant",
+        "after": "Dormant[9]"
+      }
+    ]
+  },
+  "ea587186d36a75227b6b6e55c2269d6cbe34826d00d04c52f09262f7693f7e72": {
+    "beforeSha256": "ea587186d36a75227b6b6e55c2269d6cbe34826d00d04c52f09262f7693f7e72",
+    "activeSha256": "0764ea306dd6d035ba7bb0fa029e647e17a63dd398ad0a65ac5854a3d785f74c",
+    "edits": [
+      {
+        "from": 124,
+        "before": "line Dormant = polar(start: (900, 0), angle: 71, length: 20, enabled: false)",
+        "after": "for unused in range(min: 0, max: 0, step: 1) {\n  line Dormant = polar(start: (900, 0), angle: 71, length: 20)\n}"
+      },
+      {
+        "from": 917,
+        "before": "Dormant",
+        "after": "Dormant[9]"
+      }
+    ]
+  },
+  "a43c955b71dd991c5c278b8ee12e3f9e746ad855eae8641e5370558cbdbee500": {
+    "beforeSha256": "a43c955b71dd991c5c278b8ee12e3f9e746ad855eae8641e5370558cbdbee500",
+    "activeSha256": "41a5a931ce46659dae7ee8241b86c4a92a927513473c89268dad042172cafad6",
+    "edits": [
+      {
+        "from": 124,
+        "before": "line Dormant = polar(start: (900, 0), angle: 71, length: 20, enabled: false)",
+        "after": "for unused in range(min: 0, max: 0, step: 1) {\n  line Dormant = polar(start: (900, 0), angle: 71, length: 20)\n}"
+      },
+      {
+        "from": 844,
+        "before": "Dormant",
+        "after": "Dormant[9]"
+      }
+    ]
+  },
+  "d3e3161ebe25cc1f028f8e387eaf1ab6e5afbcc4daf03d168f52a601b7ec16b0": {
+    "beforeSha256": "d3e3161ebe25cc1f028f8e387eaf1ab6e5afbcc4daf03d168f52a601b7ec16b0",
+    "activeSha256": "e05881a9c50972c48e2b492f1d8ed198bbd5889667421e177f3f4b9fdb885bce",
+    "edits": [
+      {
+        "from": 124,
+        "before": "line Dormant = polar(start: (900, 0), angle: 71, length: 20, enabled: false)",
+        "after": "for unused in range(min: 0, max: 0, step: 1) {\n  line Dormant = polar(start: (900, 0), angle: 71, length: 20)\n}"
+      },
+      {
+        "from": 917,
+        "before": "Dormant",
+        "after": "Dormant[9]"
+      }
+    ]
+  },
+  "0714e47dfafa6989b60795dd91d00ba49598596064c00729b9f0a5e481bfb768": {
+    "beforeSha256": "0714e47dfafa6989b60795dd91d00ba49598596064c00729b9f0a5e481bfb768",
+    "activeSha256": "f682bec2ed63b9e95006c7701bb5bba5111f487f0d1f1159cbda60bd6fa0e124",
+    "edits": [
+      {
+        "from": 205,
+        "before": "  line Dormant = polar(start: (900, 0), angle: 71, length: 20, enabled: false)",
+        "after": "  for unused in range(min: 0, max: 0, step: 1) {\n    line Dormant = polar(start: (900, 0), angle: 71, length: 20)\n  }"
+      },
+      {
+        "from": 1014,
+        "before": "Dormant",
+        "after": "Dormant[9]"
+      }
+    ]
+  },
+  "2f20317f65c31df86f471db5c9b259a564839eedfaaa48edbcb8f7bc8f5f7640": {
+    "beforeSha256": "2f20317f65c31df86f471db5c9b259a564839eedfaaa48edbcb8f7bc8f5f7640",
+    "activeSha256": "022dba9927060bfba0eb1b1def5e7d110000e78a312b1fac016b18c79c7ec289",
+    "edits": [
+      {
+        "from": 205,
+        "before": "  line Dormant = polar(start: (900, 0), angle: 71, length: 20, enabled: false)",
+        "after": "  for unused in range(min: 0, max: 0, step: 1) {\n    line Dormant = polar(start: (900, 0), angle: 71, length: 20)\n  }"
+      },
+      {
+        "from": 1014,
+        "before": "Dormant",
+        "after": "Dormant[9]"
+      }
+    ]
+  },
+  "fbfb8b647bb4a5fd91be674b0d5f99b883f21f1c687fd2d2a82e1b45a240ff35": {
+    "beforeSha256": "fbfb8b647bb4a5fd91be674b0d5f99b883f21f1c687fd2d2a82e1b45a240ff35",
+    "activeSha256": "90c6c4f60208b5231cf549eb904d03724dabb578511a5bd6b446b0b52cced349",
+    "edits": [
+      {
+        "from": 124,
+        "before": "line Dormant = polar(start: (900, 0), angle: 71, length: 20, enabled: false)",
+        "after": "for unused in range(min: 0, max: 0, step: 1) {\n  line Dormant = polar(start: (900, 0), angle: 71, length: 20)\n}"
+      },
+      {
+        "from": 779,
+        "before": "Dormant",
+        "after": "Dormant[9]"
+      }
+    ]
+  },
+  "cb214c45ebe53e5e59132caf021ac90234bbfa3e18367bffe4d45582c66f69aa": {
+    "beforeSha256": "cb214c45ebe53e5e59132caf021ac90234bbfa3e18367bffe4d45582c66f69aa",
+    "activeSha256": "3bdcdf75d971346eba7ee43429d6734cd26d1631dc8e128e3749e0eae4bae2ee",
+    "edits": [
+      {
+        "from": 124,
+        "before": "line Dormant = polar(start: (900, 0), angle: 71, length: 20, enabled: false)",
+        "after": "for unused in range(min: 0, max: 0, step: 1) {\n  line Dormant = polar(start: (900, 0), angle: 71, length: 20)\n}"
+      },
+      {
+        "from": 856,
+        "before": "Dormant",
+        "after": "Dormant[9]"
+      }
+    ]
+  },
+  "02e29cb2f2cb819b9cfbf310137f7a36f3422cf64cfa6d91f66e9cc62dcc08cb": {
+    "beforeSha256": "02e29cb2f2cb819b9cfbf310137f7a36f3422cf64cfa6d91f66e9cc62dcc08cb",
+    "activeSha256": "56e972bda26f3449e038d9ad8cc0f2de5eb22c7de4a0f770592512fb633946c7",
+    "edits": [
+      {
+        "from": 124,
+        "before": "line Dormant = polar(start: (900, 0), angle: 71, length: 20, enabled: false)",
+        "after": "for unused in range(min: 0, max: 0, step: 1) {\n  line Dormant = polar(start: (900, 0), angle: 71, length: 20)\n}"
+      },
+      {
+        "from": 779,
+        "before": "Dormant",
+        "after": "Dormant[9]"
+      }
+    ]
+  },
+  "6cb47973aac660e66d98506cad13cb2e076d0ecd4ebc4503e89f532184187e04": {
+    "beforeSha256": "6cb47973aac660e66d98506cad13cb2e076d0ecd4ebc4503e89f532184187e04",
+    "activeSha256": "939ead3cfc7bc5677c4b25478177e7be179a405d4d68b5d50be6d52b0b2f495e",
+    "edits": [
+      {
+        "from": 124,
+        "before": "line Dormant = polar(start: (900, 0), angle: 71, length: 20, enabled: false)",
+        "after": "for unused in range(min: 0, max: 0, step: 1) {\n  line Dormant = polar(start: (900, 0), angle: 71, length: 20)\n}"
+      },
+      {
+        "from": 856,
+        "before": "Dormant",
+        "after": "Dormant[9]"
+      }
+    ]
+  },
+  "2a93d796b208f18d409140ec27999ba3c3532dd9ef1b5edb630b2eea4d110f3c": {
+    "beforeSha256": "2a93d796b208f18d409140ec27999ba3c3532dd9ef1b5edb630b2eea4d110f3c",
+    "activeSha256": "c4aece9dc15333cc45204a0d94b5103db450781e2da63b742da3c88617efeeb3",
+    "edits": [
+      {
+        "from": 205,
+        "before": "  line Dormant = polar(start: (900, 0), angle: 71, length: 20, enabled: false)",
+        "after": "  for unused in range(min: 0, max: 0, step: 1) {\n    line Dormant = polar(start: (900, 0), angle: 71, length: 20)\n  }"
+      },
+      {
+        "from": 953,
+        "before": "Dormant",
+        "after": "Dormant[9]"
+      }
+    ]
+  },
+  "7c3a1e417f541b29997b8768975668b1cb71b6bfa8e6728dd824bd35471633c0": {
+    "beforeSha256": "7c3a1e417f541b29997b8768975668b1cb71b6bfa8e6728dd824bd35471633c0",
+    "activeSha256": "3deeabaa30c5051c19f9c23c8ecdd6a82620b966d23bc053f407b5992e755176",
+    "edits": [
+      {
+        "from": 205,
+        "before": "  line Dormant = polar(start: (900, 0), angle: 71, length: 20, enabled: false)",
+        "after": "  for unused in range(min: 0, max: 0, step: 1) {\n    line Dormant = polar(start: (900, 0), angle: 71, length: 20)\n  }"
+      },
+      {
+        "from": 953,
+        "before": "Dormant",
+        "after": "Dormant[9]"
+      }
+    ]
   }
 }

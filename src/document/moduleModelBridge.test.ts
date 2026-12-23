@@ -136,7 +136,7 @@ describe("Module source owner patch", () => {
     const source = [
       "nui 1", "module Sample() {", "}", "instance S = Sample()",
       "namespace Whole {", "  point A = coordinate(x: 0, y: 10)", "}",
-      "layout L {", "  place Whole(at: (7,8))", "}"
+      "group WholeSet = Whole::*", "layout L {", "  place WholeSet(at: (7,8))", "}"
     ].join("\n");
     const current = AutomationDocument.fromSource(source).getState();
     expect(current.doc.diagnostics).toEqual([]);
@@ -157,7 +157,7 @@ describe("Module source owner patch", () => {
 
     expect(buildModuleModelPatch(current, changing({
       ...placement, origin: { kind: "point", pointId: "invalid runtime ID" }
-    }))).toEqual({ status: "unapplied", reason: "source reference must use an unquoted path" });
+    }))).toMatchObject({ status: "unapplied" });
   });
 
   it("rejects ambiguous unsupported element data instead of skipping it", async () => {

@@ -37,8 +37,9 @@ const source = [
   "  line Base = segment(start: (0, 0), end: (100, 0))",
   "  line Preview = mirrorCopy(axis1: (0, 0), axis2: (0, 100), baseLines: [Base])",
   "}",
+  "group PlacedSet = Placed::*",
   "layout L {",
-  "  place Placed(at: (0, 0))",
+  "  place PlacedSet(at: (0, 0))",
   "}",
   "svg Vector(layout: L, layers: [default], margin: 1)",
   "print Paper(layout: L, layers: [default], paper: a4, orientation: portrait, overlap: 0)"
@@ -252,7 +253,7 @@ describe("#1760 formal output through Rust artifacts", () => {
     const authored = compileFreshCanonicalText(source).currentCompiled;
     const formal = compileFormalOutputFor(authored);
     if (!isLastGoodDslDocument(formal)) throw new Error(JSON.stringify(formal.diagnostics));
-    expect(formal.document.elements.map(element => element.name)).toEqual(["Placed", "Base"]);
+    expect(formal.document.elements.map(element => element.name)).toEqual(["Base"]);
     const prepared = prepareRustEvaluation(formal.document.elements, buildEvaluationOptions({
       compiledDocument: formal, evaluationLimitIndex: formal.document.evaluationLimitIndex
     }));
@@ -311,8 +312,9 @@ describe("#1796 source paint and semantic closed fill", () => {
         "  instance Panel = piece::Piece()",
         `  line Reflected = mirrorCopy(axis1: (${x}, 0), axis2: (${x}, 100), baseLines: [Panel.Ear])`,
         "}",
+        "group PlacedSet = Placed::*",
         "layout L {",
-        "  place Placed(at: (0, 0))",
+        "  place PlacedSet(at: (0, 0))",
         "}",
         "svg Vector(layout: L, layers: [default], margin: 1)"
       ].join("\n");
@@ -387,8 +389,9 @@ describe("#1796 source paint and semantic closed fill", () => {
       "  line Eye [Ink] = segment(start: (12, 4), end: (16, 4))",
       "  line Reflected = mirrorCopy(axis1: (0, 0), axis2: (0, 100), baseLines: [Ear, Eye])",
       "}",
+      "group PlacedSet = Placed::*",
       "layout L {",
-      "  place Placed(at: (30, 0))",
+      "  place PlacedSet(at: (30, 0))",
       "}",
       "svg Vector(layout: L, layers: [default], margin: 1)",
       "print Paper(layout: L, layers: [default], paper: a4, orientation: portrait, overlap: 0)"
@@ -523,8 +526,9 @@ describe("#1801 const-backed paint in production artifacts", () => {
       "  line Ear [Filled] = polyline(points: [(10, 10), (30, 10), (30, 20)], closed: true)",
       "  line Eye [Outline] = segment(start: (10, 30), end: (30, 30))",
       "}",
+      "group PlacedSet = Placed::*",
       "layout L {",
-      "  place Placed(at: (10, 10))",
+      "  place PlacedSet(at: (10, 10))",
       "}",
       "svg S(layout: L, layers: [default], margin: 1)",
       "print P(layout: L, layers: [default], paper: a4, overlap: 0)"
@@ -584,9 +588,10 @@ describe("#2257 exact instance Layer selection in real SVG and PDF output", () =
       "namespace Left {", "  instance A = " + callee,
       "  line Decoy in Seam = segment(start: (0, 420), end: (20, 420))", "}",
       "namespace Right {", "  instance B = " + callee, "}",
+      "group LeftSet = Left::*", "group RightSet = Right::*",
       "point OrdinaryProbe = coordinate(x: Left::A.seam#length, y: 0)",
-      "layout L {", direct ? "  place Left::A(origin: Left::A.base, at: (12, 14))" : "  place Left(at: (10, 10))",
-      direct ? "  place Right::B(at: (260, 40))" : "  place Right(at: (260, 40))", "}",
+      "layout L {", direct ? "  place Left::A(origin: Left::A.base, at: (12, 14))" : "  place LeftSet(at: (10, 10))",
+      direct ? "  place Right::B(at: (260, 40))" : "  place RightSet(at: (260, 40))", "}",
       "svg SA(layout: L, layers: [Left::A.seam], margin: 0)",
       "svg SB(layout: L, layers: [Right::B.seam], margin: 0)",
       "svg SAB(layout: L, layers: [Left::A.seam, Right::B.seam], margin: 0)",
@@ -724,7 +729,8 @@ it.each([false, true])("#2257 selects nested inheritors, not overrides or siblin
     "namespace Left {", "  instance A = " + callee,
     "  line RootDefault = segment(start: (2, 20), end: (7, 20))", "}",
     "namespace Right {", "  instance B = " + callee, "}",
-    "layout L {", "  place Left(at: (10, 10))", "  place Right(at: (260, 40))", "}",
+      "group LeftSet = Left::*", "group RightSet = Right::*",
+    "layout L {", "  place LeftSet(at: (10, 10))", "  place RightSet(at: (260, 40))", "}",
     "svg S(layout: L, layers: [Left::A.seam], margin: 0)",
     "print P(layout: L, layers: [Left::A.seam], paper: a4, orientation: portrait, overlap: 10)",
     "svg Mixed(layout: L, layers: [default, Left::A.seam], margin: 0)",
@@ -827,7 +833,7 @@ describe("#2817 optional Style fill in concrete Module instances", () => {
     "  style DirectInk {",
     "    fill: color_bang,",
     "  }",
-    "  group Colored {",
+    "  namespace Colored {",
     "    const rim_ink: string? = if (color_rim != absent) { color_rim } else { color_bang }",
     "    style RimInk {",
     "      fill: rim_ink,",
@@ -857,9 +863,10 @@ describe("#2817 optional Style fill in concrete Module instances", () => {
     const root = [
       "nui 1", imported ? 'import "./style.nui" as lib' : authored,
       ...(opts?.probe ? ['const Named: string = "#A10203"'] : []),
-      "style Parent {", "  color: #223344,", "  width: 2px,", "  fill: #aabbcc,", "}",
-      "namespace Placed[Parent] {",
+      "style Parent {", "  color: #223344,", "  width: 2px,", "}",
+      "namespace Placed {",
       ...calls.map((call, i) => `  instance I${i} = ${bang}(${call})`), "}",
+      "group PlacedSet = Placed::*", "apply PlacedSet(style: Parent)",
       ...(opts?.probe ? [
         'const ReadInk: string? = Placed::I0.patch#style#fill',
         "style Relay {",
@@ -872,7 +879,7 @@ describe("#2817 optional Style fill in concrete Module instances", () => {
         'text Computed = label(text: ComputedOrigin ?? "unnamed", anchor: (40,5), size: 3)',
         'text Direct = label(text: DirectOrigin ?? "unnamed", anchor: (40,10), size: 3)'
       ] : []),
-      "layout L {", "  place Placed(at: (0, 0))", "}",
+      "layout L {", "  place PlacedSet(at: (0, 0))", "}",
       "svg Vector(layout: L, layers: [default], margin: 1)",
       "print Paper(layout: L, layers: [default], paper: a4, overlap: 0)"
     ].join("\n");
@@ -1000,7 +1007,7 @@ describe("#2817 optional Style fill in concrete Module instances", () => {
 
 it("#2818 places an entire Group using an imported descendant's exact public point", async () => {
   const dependency = [
-    "nui 1", "export module Head(x: number) {", "  group Internal {",
+    "nui 1", "export module Head(x: number) {", "  namespace Internal {",
     "    point Mark = coordinate(x: x, y: 6)",
     "    line Ink = segment(start: Mark, end: (x + 10, 6))", "  }",
     "  export { anchor: Internal::Mark }", "}"
@@ -1011,10 +1018,11 @@ it("#2818 places an entire Group using an imported descendant's exact public poi
     const text = [
       "nui 1", 'import "./head.nui" as lib', "namespace Whole {",
       "  line Peer = segment(start: (30, 20), end: (40, 20))",
-      "  group Inner {", "    instance A = lib::Head(x: 5)", "    instance B = lib::Head(x: 15)", "  }",
+      "  namespace Inner {", "    instance A = lib::Head(x: 5)", "    instance B = lib::Head(x: 15)", "  }",
       "  point Helper = from(source: Inner::A.anchor)", "}",
       "namespace Outside {", "  instance A = lib::Head(x: 50)", "}",
-      "layout L {", `  place Whole(origin: ${origin}, at: (70, 70), angle: 90, mirror: true)`, "}",
+      "group WholeSet = Whole::*",
+      "layout L {", `  place WholeSet(origin: ${origin}, at: (70, 70), angle: 90, mirror: true)`, "}",
       "svg S(layout: L, layers: [default])", "print P(layout: L, layers: [default], paper: a4, overlap: 0)"
     ].join("\n");
     const graph = await buildMultiDocumentImportGraph({
@@ -1042,7 +1050,8 @@ it("#2818 places an entire Group using an imported descendant's exact public poi
   ];
   const out = [];
   for (const [label, origin, yOffset] of [
-    ["helper", "Whole::Helper", 0], ["direct-A", "Whole::Inner::A.anchor", 0], ["direct-B", "Whole::Inner::B.anchor", 10]
+    ["helper", "Whole::Helper", 0], ["direct-A", "Whole::Inner::A.anchor", 0], ["direct-B", "Whole::Inner::B.anchor", 10],
+    ["independent-outside", "Outside::A.anchor", 45]
   ] as const) {
     const doc = await compile(origin);
     expect(doc.diagnostics.filter(row => row.severity === "error")).toEqual([]);
@@ -1073,9 +1082,8 @@ it("#2818 places an entire Group using an imported descendant's exact public poi
   }
   expect(out).toHaveLength(2);
   expect(out[0]).toEqual(out[1]);
-  const outside = await compile("Outside::A.anchor");
-  expect(outside.diagnostics.filter(row => row.severity === "error").map(row => row.code))
-    .toEqual(["place-origin-outside-target-group"]);
+  const missing = await compile("Outside::A.missing");
+  expect(missing.diagnostics.some(row => row.severity === "error")).toBe(true);
 }, 30_000);
 
 it("#2838 re-evaluates a moved root point without changing an imported public placement origin", async () => {
@@ -1083,8 +1091,8 @@ it("#2838 re-evaluates a moved root point without changing an imported public pl
     "nui 1", 'import "./head.nui" as lib',
     "point Base = coordinate(x: 0, y: 10)",
     "point Dep = offset(from: Base, dx: 2, dy: 3)",
-    "namespace Whole {", "  instance A = lib::Head()", "}",
-    "layout L {", "  place Whole(origin: Whole::A.anchor, at: (70, 70)) // preserve", "}",
+    "namespace Whole {", "  instance A = lib::Head()", "}", "group WholeSet = Whole::*",
+    "layout L {", "  place WholeSet(origin: Whole::A.anchor, at: (70, 70)) // preserve", "}",
     "svg S(layout: L, layers: [default])", "print P(layout: L, layers: [default], paper: a4, overlap: 0)"
   ].join("\n");
   const dependency = [
@@ -1399,7 +1407,7 @@ it("#2830 renders only drawable consumers of immutable from values in a saved Mo
     "export module Part(x: number) {",
     "  layer Draft",
     "  layer Ink",
-    "  group Detail {",
+    "  namespace Detail {",
     "    line Edge in Draft = segment(start: (x, 5), end: (x + 10, 5))",
     "    const Early: point = from(source: Edge#start)",
     "    point Marked in Draft = from(source: Early)",
@@ -1426,7 +1434,8 @@ it("#2830 renders only drawable consumers of immutable from values in a saved Mo
     "  line ExternalStitch in Probe = segment(start: PublicPoint, end: (20, 12))",
     "  path ExternalRound in Probe = from(source: PublicPath)",
     "}",
-    "layout L {", "  place Pieces(at: (0, 0))", "}",
+    "group PiecesSet = Pieces::*",
+    "layout L {", "  place PiecesSet(at: (0, 0))", "}",
     "svg S(layout: L, layers: [all Ink])", "print P(layout: L, layers: [all Ink], paper: a4, overlap: 0)"
   ].join("\n");
   const rootId = documentIdFromHost("file:///2830/root.nui");
