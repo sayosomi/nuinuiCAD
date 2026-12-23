@@ -648,3 +648,185 @@ it("#2177 applies a gate only once its consumer is within the evaluation limit",
     rust.dispose();
   }
 }, 30_000);
+
+// Each pair differs only by the designated DSL gate. These are current
+// behavior observations, not a proposed automatic migration.
+it.each([
+  {name:"direct visible",before:"line Mark in ink = segment(start:(1,2), end:(4,2), visible:false)",after:"line Mark in ink = segment(start:(1,2), end:(4,2))",enabled:true,visible:false,canvas:false,printed:false,x:1},
+  {name:"direct enabled",before:"line Mark in ink = segment(start:(1,2), end:(4,2), enabled:false)",after:"line Mark in ink = segment(start:(1,2), end:(4,2))",enabled:false,visible:false,canvas:false,printed:false,x:1},
+  {name:"literal true",before:"line Mark in ink = segment(start:(1,2), end:(4,2), visible:true)",after:"line Mark in ink = segment(start:(1,2), end:(4,2))",enabled:true,visible:true,canvas:true,printed:true,x:1},
+  {name:"expression uses ordinary identifier",before:"const visible: boolean = false\nline Mark in ink = segment(start:(1,2), end:(4,2), visible:visible)",after:"const visible: boolean = false\nline Mark in ink = segment(start:(1,2), end:(4,2))",enabled:true,visible:false,canvas:false,printed:false,x:1},
+  {name:"ancestor visible despite child true",before:"group G(visible:false) {\nline Mark in ink = segment(start:(1,2), end:(4,2), visible:true)\n}",after:"group G {\nline Mark in ink = segment(start:(1,2), end:(4,2), visible:true)\n}",enabled:true,visible:false,canvas:false,printed:false,x:1},
+  {name:"ancestor enabled despite child true",before:"group G(enabled:false) {\nline Mark in ink = segment(start:(1,2), end:(4,2), enabled:true)\n}",after:"group G {\nline Mark in ink = segment(start:(1,2), end:(4,2), enabled:true)\n}",enabled:false,visible:false,canvas:false,printed:false,x:1},
+  {name:"Style visible",before:"style Hidden {\nwidth:1px,\nvisible:false,\n}\nline Mark[Hidden] in ink = segment(start:(1,2), end:(4,2))",after:"style Hidden {\nwidth:1px,\n}\nline Mark[Hidden] in ink = segment(start:(1,2), end:(4,2))",enabled:true,visible:false,canvas:false,printed:false,x:1},
+  {name:"movement recipe enabled",before:"line Mark in ink = segment(start:(1,2), end:(4,2))\nmove Mark(from:(0,0),to:(10,0),enabled:false)",after:"line Mark in ink = segment(start:(1,2), end:(4,2))\nmove Mark(from:(0,0),to:(10,0))",enabled:true,visible:true,canvas:true,printed:true,x:1,afterX:11},
+] as const)("#2969 removing $name gate changes only the measured current behavior", async row => {
+  const rust=exactRust();
+  try {
+    for (const [position,body] of [row.before,row.after].entries()) {
+      const old=position===0;
+      const source=["nui 1","layer ink","group Pattern {",body,"}","layout L {","place Pattern(at:(0,0))","}","svg S(layout:L,layers:[ink],margin:0)","print Page(layout:L,layers:[ink],paper:a4,overlap:10)"].join("\n");
+      const fixture=fixtureFromSource(source,true);
+      const compiled=fixture.compiled!.doc;
+      expect(compiled.diagnostics.filter(d=>d.severity==="error")).toEqual([]);
+      expect(isRustEligibleFixture(fixture)).toBe(true);
+      const id=fixture.elements.find(e=>e.name==="Mark")!.id;
+      for (const wire of [evaluateElementsReferencePayload(fixture.elements,optionsFor(fixture)),await rust.evaluate(fixture.elements,optionsFor(fixture))]) {
+        const result=evaluationPayloadToResult(wire);
+        expect(result.errors).toEqual([]);
+        expect(result.effectiveEnabledElementIds?.has(id)).toBe(old?row.enabled:true);
+        expect(result.effectiveVisibleElementIds?.has(id)).toBe(old?row.visible:true);
+        if (old&&!row.enabled) expect(result.computedGeometry.has(id)).toBe(false);
+        else expect(result.computedGeometry.get(id)).toMatchObject({kind:"line",start:{x:old?row.x:("afterX" in row?row.afterX:row.x),y:2}});
+        const presentation=projectCanvasLayerPresentation({compiledDocument:compiled,elements:fixture.elements,evaluation:result});
+        const eligible=canvasPresentationEligibleElementIds({elements:fixture.elements,evaluation:result,canvasLayerPresentation:presentation,showCanvasPoints:true});
+        expect(eligible.has(id)).toBe(old?row.canvas:true);
+        for (const output of [compiled.document.svgOutputs[0]!,compiled.document.printOutputs[0]!]) {
+          expect(buildOutputPlan({compiledDocument:compiled,output,evaluation:result}).drawables.map(d=>d.name)).toEqual(old&&!row.printed?[]:["Mark"]);
+        }
+      }
+    }
+  } finally {await rust.dispose();}
+});
+
+it("#2969 removing Layer visible changes Canvas inclusion, not formal output inclusion", async () => {
+  const rust=exactRust();
+  try {
+    for (const gate of ["(visible:false)",""]) {
+      const fixture=fixtureFromSource([
+        "nui 1","layer ink"+gate,"group Pattern {","line Mark in ink = segment(start:(1,2),end:(4,2))","}",
+        "layout L {","place Pattern(at:(0,0))","}","svg S(layout:L,layers:[ink],margin:0)",
+        "print Page(layout:L,layers:[ink],paper:a4,overlap:10)"
+      ].join("\n"),true);
+      const compiled=fixture.compiled!.doc;
+      const id=fixture.elements.find(e=>e.name==="Mark")!.id;
+      expect(isRustEligibleFixture(fixture)).toBe(true);
+      for(const wire of [evaluateElementsReferencePayload(fixture.elements,optionsFor(fixture)),await rust.evaluate(fixture.elements,optionsFor(fixture))]){
+        const evaluation=evaluationPayloadToResult(wire);
+        expect(evaluation.errors).toEqual([]);
+        expect(evaluation.computedGeometry.get(id)).toMatchObject({kind:"line",start:{x:1,y:2},end:{x:4,y:2}});
+        expect(evaluation.effectiveVisibleElementIds?.has(id)).toBe(true);
+        const canvasLayerPresentation=projectCanvasLayerPresentation({compiledDocument:compiled,elements:fixture.elements,evaluation,sourceVisibility:true});
+        expect(canvasPresentationEligibleElementIds({elements:fixture.elements,evaluation,canvasLayerPresentation,showCanvasPoints:true}).has(id)).toBe(!gate);
+        for(const output of [compiled.document.svgOutputs[0]!,compiled.document.printOutputs[0]!]) {
+          expect(buildOutputPlan({compiledDocument:compiled,output,evaluation}).drawables.map(d=>d.name)).toEqual(["Mark"]);
+        }
+      }
+    }
+  } finally {await rust.dispose();}
+});
+
+it("#2969 removal of enabled can activate a previously unevaluated invalid value", async () => {
+  const rust=exactRust();
+  try {
+    for (const gate of [", enabled:false",""]) {
+      const fixture=fixtureFromSource(["nui 1","point Survivor = coordinate(x:2,y:3)",`text Bad = label(anchor:(0,0),text:"bad",size:0${gate})`].join("\n"),true);
+      expect(isRustEligibleFixture(fixture)).toBe(true);
+      const id=fixture.elements.find(e=>e.name==="Bad")!.id;
+      const survivor=fixture.elements.find(e=>e.name==="Survivor")!.id;
+      for (const wire of [evaluateElementsReferencePayload(fixture.elements,optionsFor(fixture)),await rust.evaluate(fixture.elements,optionsFor(fixture))]) {
+        const result=evaluationPayloadToResult(wire);
+        expect(result.computedGeometry.has(survivor)).toBe(true);
+        expect(result.computedGeometry.has(id)).toBe(false);
+        expect(result.errors.some(e=>e.elementId===id)).toBe(!gate);
+        expect(result.effectiveEnabledElementIds?.has(id)).toBe(!gate);
+      }
+    }
+  } finally {await rust.dispose();}
+});
+
+it.each(["visible","enabled"] as const)("#2969 hidden vs disabled reference source: %s", async gate => {
+  const rust=exactRust();
+  try {
+    for(const on of [true,false]) {
+      const fixture=fixtureFromSource(["nui 1",`point Base = coordinate(x:2,y:3${on?", "+gate+":false":""})`,"point Use = offset(from:Base,dx:2,dy:1)"].join("\n"),true);
+      expect(isRustEligibleFixture(fixture)).toBe(true);
+      const base=fixture.elements.find(e=>e.name==="Base")!.id;
+      const use=fixture.elements.find(e=>e.name==="Use")!.id;
+      for(const wire of [evaluateElementsReferencePayload(fixture.elements,optionsFor(fixture)),await rust.evaluate(fixture.elements,optionsFor(fixture))]){
+        const result=evaluationPayloadToResult(wire);
+        const evaluable=!(on&&gate==="enabled");
+        expect(result.computedGeometry.has(base)).toBe(evaluable);
+        expect(result.computedGeometry.has(use)).toBe(evaluable);
+        if(evaluable) expect(result.computedGeometry.get(use)).toMatchObject({kind:"point",x:4,y:4});
+      }
+    }
+  } finally {await rust.dispose();}
+});
+
+it.each(["visible","enabled"] as const)("#2969 removing %s on a Module instance or generated declaration", async gate => {
+  const rust=exactRust();
+  try {
+    for (const target of ["module","extract","copy"] as const) {
+      for(const old of [true,false]) {
+        const header=old?", "+gate+":false":"";
+        const source = target==="module" ? [
+          "nui 1","module Piece() {","line Mark = segment(start:(1,2),end:(4,2))","export { Mark }","}",
+          `instance I${old?"("+gate+":false)":""} = Piece()`
+        ] : [
+          "nui 1","line L = segment(start:(1,2),end:(4,2))",
+          ...(target==="extract"?[`extract E(source:L, parts:[Mark:start..end]${header})`]:
+            [`transformCopy E(startPoint:(0,0),parts:[Mark:L]${header})`])
+        ];
+        const fixture=fixtureFromSource(source.join("\n"),true);
+        expect(isRustEligibleFixture(fixture)).toBe(true);
+        const mark=fixture.elements.find(e=>e.name?.split("::").at(-1)==="Mark")!;
+        expect(mark).toBeDefined();
+        for (const wire of [evaluateElementsReferencePayload(fixture.elements,optionsFor(fixture)),await rust.evaluate(fixture.elements,optionsFor(fixture))]) {
+          const result=evaluationPayloadToResult(wire);
+          expect(result.errors).toEqual([]);
+          expect(result.computedGeometry.has(mark.id)).toBe(!(old&&gate==="enabled"));
+          expect(result.effectiveVisibleElementIds?.has(mark.id)).toBe(!old);
+        }
+      }
+    }
+  } finally {await rust.dispose();}
+});
+
+it.each(["visible","enabled"] as const)("#2969 enclosing %s gate affects the concrete iteration/if descendants without changing the if condition", async gate => {
+  const rust=exactRust();
+  try {
+    for(const old of [true,false]) {
+      const source=[
+        "nui 1",`group Outer${old?"("+gate+":false)":""} {`,
+        "for i in range(min:0,max:2,step:1) {","if (i > 0) {","point Mark = coordinate(x:i,y:3)","}","}","}"
+      ].join("\n");
+      const fixture=fixtureFromSource(source,true);
+      expect(isRustEligibleFixture(fixture)).toBe(true);
+      for(const wire of [evaluateElementsReferencePayload(fixture.elements,optionsFor(fixture)),await rust.evaluate(fixture.elements,optionsFor(fixture))]){
+        const result=evaluationPayloadToResult(wire);
+        expect(result.errors).toEqual([]);
+        const marks=[...result.computedGeometry.values()].filter(g=>g.kind==="point"&&g.name?.endsWith("Mark"));
+        expect(marks.map(g=>[g.x,g.y])).toEqual(old&&gate==="enabled"?[]:[[1,3],[2,3]]);
+        const ids = result.forGroupGeneratedRows?.filter(row=>result.computedGeometry.get(row.generatedElementId)?.kind==="point").map(row=>row.generatedElementId) ?? [];
+        const visible=effectiveCanvasVisibleElementIds({elements:fixture.elements,evaluation:result,showCanvasPoints:true});
+        expect(ids.filter(id=>visible.has(id)).length).toBe(old?0:2);
+      }
+    }
+  } finally {await rust.dispose();}
+});
+
+it("#2969 gate removal cannot delete ordinary Module parameters and conditional selection", async () => {
+  const rust=exactRust();
+  try {
+    for(const gate of ["(visible:false)",""]) {
+      const source=[
+        "nui 1","module M(enabled: boolean, visible: boolean) {",
+        "if (enabled) {","point Selected = coordinate(x:1,y:2)","}",
+        "if (visible) {","point Other = coordinate(x:3,y:4)","}","}",
+        `instance I${gate} = M(enabled:true,visible:false)`
+      ].join("\n");
+      const fixture=fixtureFromSource(source,true);
+      expect(isRustEligibleFixture(fixture)).toBe(true);
+      for(const wire of [evaluateElementsReferencePayload(fixture.elements,optionsFor(fixture)),await rust.evaluate(fixture.elements,optionsFor(fixture))]){
+        const result=evaluationPayloadToResult(wire);
+        expect(result.errors).toEqual([]);
+        const selected=fixture.elements.find(e=>e.name==="Selected")!.id;
+        const other=fixture.elements.find(e=>e.name==="Other")!.id;
+        expect(result.computedGeometry.get(selected)).toMatchObject({kind:"point",x:1,y:2});
+        expect(result.computedGeometry.has(other)).toBe(false);
+        expect(result.effectiveVisibleElementIds?.has(selected)).toBe(!gate);
+      }
+    }
+  } finally {await rust.dispose();}
+});
