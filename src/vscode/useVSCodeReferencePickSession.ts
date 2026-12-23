@@ -49,6 +49,7 @@ const graphForPickRequest = (request: ReferencePickStartRequest, current: Vscode
 
 type PickRenderSnapshot = VscodeReferencePickCanvasSnapshot & {
   terminalRuntime?: VscodeMultiDocumentCanvasRuntimePresentation;
+  localCandidateElementIds?:ReadonlyMap<string,string>;
 };
 
 export type VscodeReferencePickAuthority = {
@@ -209,6 +210,16 @@ export const useVSCodeReferencePickSession = ({
   const pickLayerPresentation = useMemo(() => {
     const document = candidateSnapshot?.compiled.document;
     if (!candidateSnapshot || !document || !canvasLayerPresentation) return canvasLayerPresentation;
+    if(candidateSnapshot.localCandidateElementIds){
+      const layers=new Map(canvasLayerPresentation.layerIdByElementId);
+      const unmapped=new Set(canvasLayerPresentation.unmappedModuleDrawableIds);
+      for(const [hostId,localId] of candidateSnapshot.localCandidateElementIds){
+        const layer=canvasLayerPresentation.layerIdByElementId.get(localId);
+        if(layer===undefined)layers.delete(hostId);else layers.set(hostId,layer);
+        if(canvasLayerPresentation.unmappedModuleDrawableIds.has(localId))unmapped.add(hostId);else unmapped.delete(hostId);
+      }
+      return {...canvasLayerPresentation,layerIdByElementId:layers,unmappedModuleDrawableIds:unmapped};
+    }
     return projectCanvasLayerPresentation({
       compiledDocument: candidateSnapshot.compiled,
       moduleMaterialization: candidateSnapshot.terminalRuntime?.moduleMaterialization ?? candidateSnapshot.compiled.moduleMaterialization,
@@ -364,6 +375,34 @@ export const useVSCodeReferencePickSession = ({
     }
     if (message.graphSnapshot) {
       const prepared = message.graphSnapshot;
+      if(prepared.localCompletedFrame){
+        try{
+          const frame=prepared.localCompletedFrame;
+          const candidate=deserializeSourceEditingDocument(frame.candidate,undefined);
+          const evaluation=evaluationPayloadToResult(frame.evaluation);
+          if(evaluation.errors.length)throw Error("Local Pick frame could not be evaluated");
+          const localIds=new Map<string,string>();
+          const hostElements=candidate.compiled.document?.elements,localElements=current.compiled.document?.elements;
+          for(const item of prepared.session.candidates){
+            const entries=[...candidate.compiled.statementMap?.elementIdByStatementIndex??[]].filter(([,id])=>id===item.elementId);
+            const index=entries.length===1?entries[0]![0]:undefined;
+            const localId=index!==undefined?current.compiled.statementMap?.elementIdByStatementIndex.get(index):undefined;
+            const hostStatement=index!==undefined?candidate.compiled.statements[index]:undefined;
+            const localStatement=index!==undefined?current.compiled.statements[index]:undefined;
+            const hostElement=hostElements?.find(el=>el.id===item.elementId);
+            const localElement=localElements?.find(el=>el.id===localId);
+            if(!localId||!hostStatement||!localStatement||!hostElement||!localElement||
+               hostStatement.kind!==localStatement.kind||hostStatement.documentRange.from!==localStatement.documentRange.from||
+               hostStatement.documentRange.to!==localStatement.documentRange.to||hostElement.type!==localElement.type||
+               localIds.has(item.elementId)||[...localIds.values()].includes(localId))throw Error("Local Pick source identity mismatch");
+            localIds.set(item.elementId,localId);
+          }
+          publishStart(prepared.result,{...prepared.session,request:message},current.compiled,{
+            source:{normalizedSource:candidate.sourceText,sourceRevision:candidate.sourceRevision},compiled:candidate.compiled,evaluation,localCandidateElementIds:localIds
+          });
+        }catch{pendingStartRequestRef.current=null;postStale(message);}
+        return;
+      }
       const candidateFrame = prepared.terminalFrame ?? prepared.stageHeaderFrame;
       if (candidateFrame) {
         try {

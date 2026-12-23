@@ -1282,7 +1282,11 @@ export const VSCodeDrawingCanvas = forwardRef<VSCodeDrawingCanvasHandle, VSCodeD
           graphRevision: multiDocumentRuntimePresentation.graphRevision,
           ready: evaluationStateIsCurrentFor(canvasPresentation.renderEvaluationState, multiDocumentRuntimePresentation.graphRevision),
           failed: canvasPresentation.renderEvaluationState?.status === "failed"
-        } } : {}),
+        } } : frameGraphIdentity && evaluationIsCurrent ? {graph:{
+          rootDocumentId:frameGraphIdentity.hostDocumentUri,
+          sourceRevision:frameGraphIdentity.sourceRevision,
+          graphRevision:frameGraphIdentity.graphRevision,ready:true,localFrame:true as const
+        }} : {}),
         ...(feedbackGraphHostDocumentUri && hostRootDocumentId === feedbackGraphHostDocumentUri &&
           feedbackGraphRevision !== undefined && feedbackGraphSourceRevision !== undefined ? { terminalGraph: {
             rootDocumentId: feedbackGraphHostDocumentUri, graphRevision: feedbackGraphRevision,
@@ -1292,7 +1296,7 @@ export const VSCodeDrawingCanvas = forwardRef<VSCodeDrawingCanvasHandle, VSCodeD
       };
     }, [
       multiDocumentRuntimePresentation,
-      feedbackGraphHostDocumentUri, feedbackGraphRevision, feedbackGraphSourceRevision, hostRootDocumentId,
+      feedbackGraphHostDocumentUri, feedbackGraphRevision, feedbackGraphSourceRevision, hostRootDocumentId, frameGraphIdentity,
       canvasPresentation.renderEvaluation,
       canvasPresentation.renderEvaluationState,
       canvasPresentation.hasCoherentSnapshot,

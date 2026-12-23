@@ -1480,6 +1480,7 @@ export const registerVscodeReferencePickFeature = ({
           }
           const graphSnapshot = projectReferencePickGraphSnapshot({ request: message, semantic: graphSemantic, evaluation,
             ...(stagePublicationProof?{stagePublicationProof}:{}),
+            ...(localCompletedPrepared?{localCompletedFrame:true as const}:{}),
             ...(runtime && execution && draft?.rootStagePhase?.headerCandidate === execution ? { phaseRuntime: runtime } : {}) });
           if (!graphSnapshot) throw new Error("Graph Pick projection unavailable");
           if (savedRootOffsetFrom && freshTarget && graphSnapshot.result.status === "started" &&
