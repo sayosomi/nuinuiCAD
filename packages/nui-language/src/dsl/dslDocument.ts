@@ -1375,7 +1375,7 @@ const compileDslDocumentInternal = (
   if (graphDraftAllowed &&
       (!graphDraftContext.valid || wholeDocumentMeasurement || parameterGraphDraft || authored.unassignedReferenceStatementIndexes?.length || extractHeadMarkers.length ||
         normalized.includes(UNASSIGNED_GEOMETRY_REFERENCE_TOKEN) && authored.statements.some(statement =>
-          statement.kind === "moduleInstance" ? statement.arguments.some(argument => argument.value === UNASSIGNED_GEOMETRY_REFERENCE_TOKEN) :
+          statement.kind === "moduleInstance" ? statement.arguments.some(argument => argument.value.includes(UNASSIGNED_GEOMETRY_REFERENCE_TOKEN)) :
           statement.kind === "element" && statement.category === "line" && statement.construction === "segment" &&
           statement.enclosing && statement.attrs.some(attribute => attribute.key === "end" &&
             attribute.value === UNASSIGNED_GEOMETRY_REFERENCE_TOKEN))) &&
@@ -1386,7 +1386,7 @@ const compileDslDocumentInternal = (
         root.source.sourceRevision === authored.sourceRevision && root.statements === authored.statements) {
       const targets = new Map<number, readonly GraphUnassignedReferenceTarget[]>();
       for (const [index, statement] of authored.statements.entries()) {
-        if (statement.kind === "moduleInstance" ? !statement.arguments.some(arg => arg.value === UNASSIGNED_GEOMETRY_REFERENCE_TOKEN)
+        if (statement.kind === "moduleInstance" ? !statement.arguments.some(arg => arg.value.includes(UNASSIGNED_GEOMETRY_REFERENCE_TOKEN))
           : statement.kind === "extract" ? !extractHeadOwners.has(index)
             : statement.kind === "typedDeclaration" ? !statement.initializer.includes(UNASSIGNED_GEOMETRY_REFERENCE_TOKEN)
               : statement.kind !== "element" || !statement.attrs.some(attr => attr.value.includes(UNASSIGNED_GEOMETRY_REFERENCE_TOKEN))) continue;

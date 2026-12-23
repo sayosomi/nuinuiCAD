@@ -450,14 +450,18 @@ const verifyModuleArgumentDraftPickCompletion=async(
   const nextTarget=queryDslReferencePickTarget({source:{normalizedSource:sourceText,sourceRevision:completed.spans.sourceMap.sourceRevision},
     position:target.range.from,semantic:{compiled:completed,sourceRevision:completed.spans.sourceMap.sourceRevision}});
   const oldStatement=source.statements[target.sourceAnchor.statementIndex],newStatement=completed.statements[target.sourceAnchor.statementIndex];
+  const slot=opening.slot,argument=slot.argument,argumentRange=argument.valuePhysicalSpan?.segments[0];
+  if(!argumentRange)return false;
+  const newValue=argument.value.slice(0,slot.range.from-argumentRange.from)+replacement+
+    argument.value.slice(slot.range.to-argumentRange.from);
   if(!nextTarget||oldStatement?.kind!=="moduleInstance"||newStatement?.kind!=="moduleInstance"||
     nextTarget.sourceAnchor.statementId!==target.sourceAnchor.statementId||oldStatement.arguments.length!==newStatement.arguments.length||
-    oldStatement.arguments.some((arg,i)=>arg.label!==newStatement.arguments[i]?.label||newStatement.arguments[i]?.value!==(arg===opening.slot.argument?replacement:arg.value)))return false;
+    oldStatement.arguments.some((arg,i)=>arg.label!==newStatement.arguments[i]?.label||newStatement.arguments[i]?.value!==(arg===argument?newValue:arg.value)))return false;
   const nextSlot=afterExcluded.has(target.sourceAnchor.statementId)?moduleArgumentDraftSourceAt(completed,nextTarget)?.slot:
     completedModuleArgumentSourceAt(completed,nextTarget);
-  const slot=opening.slot;
   if(!nextSlot||!equalFinite(slot.definitionId,nextSlot.definitionId)||slot.parameterIndex!==nextSlot.parameterIndex||slot.label!==nextSlot.label||
-    slot.geometryInterface!==nextSlot.geometryInterface||slot.multiplicity!==nextSlot.multiplicity||!equalFinite(slot.exampleInstanceIds,nextSlot.exampleInstanceIds)||!equalFinite(slot.exampleRuntimePaths,nextSlot.exampleRuntimePaths))return false;
+    slot.geometryInterface!==nextSlot.geometryInterface||(slot.moduleArrayMemberIndex===undefined?slot.multiplicity: "multiple")!==nextSlot.multiplicity||
+    !equalFinite(slot.exampleInstanceIds,nextSlot.exampleInstanceIds)||!equalFinite(slot.exampleRuntimePaths,nextSlot.exampleRuntimePaths))return false;
   const ownerId=target.sourceAnchor.statementId;
   const owned=(execution:LastGoodDslDocument)=>execution.document.elements.filter(element=>{
     const owner=sourceOwnerForRuntimeElementId(execution,element.id);

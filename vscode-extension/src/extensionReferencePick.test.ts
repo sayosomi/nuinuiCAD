@@ -1889,6 +1889,40 @@ describe("#2570 S2a registered transformCopy slot command (contract fixture)", (
       },undefined,undefined,lib);
     });
 
+  it.each([false,true].flatMap(external=>["member","members forward","members reverse"].flatMap(seed=>["point","line","path"].map(kind=>({external,seed,kind})))))(
+    "#2916 Module geometry-array argument $kind $seed external=$external",async({external,seed,kind})=>{
+      const lib=["nui 1",`export module Shape(Ps:${kind}[]) {`,kind==="point"?"line Out=polyline(points:Ps)":"line Out=join(paths:Ps)","export { Out }","}"].join("\n");
+      const definition=external?['import "./lib.nui" as lib']:lib.split("\n").slice(1).map(line=>line.replace("export module","module"));
+      const [a,c]=kind==="point"?["A","C"]:["L1","L3"];
+      const old=seed==="member"?`[${a},<?>]`:"[<?>,<?>]";
+      const source=["nui 1",...definition,"point A=coordinate(x:0,y:0)","point B=coordinate(x:10,y:0)","point C=coordinate(x:20,y:0)",
+        ...(kind==="point"?[]:["line L1=segment(start:A,end:B)","line L2=segment(start:B,end:C)","line L3=segment(start:B,end:(30,0))"]),`instance Work=${external?"lib::Shape":"Shape"}(Ps:${old})`].join("\n");
+      const order=seed==="member"?[1]:seed==="members forward"?[0,1]:[1,0];
+      await setupNative(source,source.indexOf("<?>"),"<?>",async({doc,editor,acknowledge,run,replies,emit,patches,pickListenerCount,waitForPickRetirement,currentDraftAt,currentCompleted,rust,undo})=>{
+        let filled=source,last:number|undefined;
+        const expected:typeof patches=[];
+        const lang=await import("@nuinuicad/nui-language");
+        for(const index of order){
+          const markers=[...filled.matchAll(/<\?>/g)];
+          const from=markers.length===2?markers[index]!.index:markers[0]!.index;
+          const anchor=doc.positionAt(from),active=doc.positionAt(from+3);
+          Object.assign(editor.selection,{anchor,active,start:anchor,end:active,isEmpty:false});editor.selections=[editor.selection];await acknowledge();
+          const compiled=(await currentDraftAt(from)).compiled;
+          const target=lang.queryDslReferencePickTarget({source:{normalizedSource:filled,sourceRevision:compiled.spans.sourceMap.sourceRevision},position:from,semantic:{compiled,sourceRevision:compiled.spans.sourceMap.sourceRevision}});
+          expect(target&&lang.moduleArgumentDraftSourceAt(compiled,target)?.slot).toMatchObject({label:"Ps",geometryInterface:kind,multiplicity:"single",moduleArrayMemberIndex:index});
+          const idle=pickListenerCount();await run();const request=await vi.waitFor(()=>{const m=replies().findLast(item=>item.type==="referencePickStartRequest");if(!m?.graphSnapshot||m.graphSnapshot.result.status!=="started"||m.requestId===last)throw Error("No typed Module collection member Pick");return m;});
+          last=request.requestId;const result=request.graphSnapshot!.result;expect(request.targetProof?.multiplicity).toBe("single");
+          const replacement=index===0?a:c,ref=result.candidateReferences.find(ref=>ref.base===replacement);expect(ref).toBeDefined();
+          const retired=waitForPickRetirement(idle);await emit(result);await emit({...result,status:"confirmed",resultKind:"geometry",references:[ref!]});await retired;
+          filled=filled.slice(0,from)+replacement+filled.slice(from+3);expected.push({from,to:from+3,text:replacement});
+          expect(doc.getText()).toBe(filled);expect(patches).toEqual(expected);
+        }
+        const completed=await currentCompleted(filled),native=evaluationPayloadToResult(await rust.evaluate(completed.document.elements,buildEvaluationOptions({compiledDocument:completed,evaluationLimitIndex:undefined})));
+        expect(native.errors).toEqual([]);expect([...native.computedGeometry.values()].find(row=>row.name==="Out")).toMatchObject({kind:kind==="point"?"polyline":"joinedPath",length:kind==="point"?20:30});
+        for(const _ of order)await undo();expect(doc.getText()).toBe(source);
+      },undefined,undefined,lib);
+    });
+
   it.each([
     "example", "root", "key", "cancel", "scalar", "other callee", "path", "saved stale", "start stale", "source stale", "forged", "no-op", "CRLF", "shorthand", "optional", "invalid default"
   ] as const)("#2907 completed external point argument %s", async mode => {

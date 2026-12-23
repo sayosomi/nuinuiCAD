@@ -1183,7 +1183,7 @@ export const moduleArgumentDraftSourceAt=(compiled:CompiledDslDocument,target:Ds
   const markers=moduleGeometryArgumentSourceSlots(root,context,anchor.statementIndex,"marker");
   const graphMarkers=compiled.graphUnassignedReferenceTargets?.get(anchor.statementIndex);
   if(!markers.length||markers.length!==graphMarkers?.length||markers.some(marker=>!graphMarkers.some(row=>
-    row.label===marker.label&&row.geometryInterface===marker.geometryInterface&&(row.multiplicity??"single")===marker.multiplicity&&row.range.from===marker.range.from&&row.range.to===marker.range.to&&
+    row.label===marker.label&&row.moduleArrayMemberIndex===marker.moduleArrayMemberIndex&&row.geometryInterface===marker.geometryInterface&&(row.multiplicity??"single")===marker.multiplicity&&row.range.from===marker.range.from&&row.range.to===marker.range.to&&
     JSON.stringify(row.exampleRuntimePaths)===JSON.stringify(marker.exampleRuntimePaths))))return null;
   const occupied=occupiedModuleArgumentSourcesForAnchor(compiled,anchor);
   const selected=[...markers.map(slot=>({slot,marker:true})),...occupied.map(slot=>({slot,marker:false}))].filter(({slot})=>
@@ -1276,7 +1276,7 @@ const targetCandidateAt = (
           expectedGeometryInterface: marker.geometryInterface, role: marker.role, multiplicity: marker.multiplicity??"single"
         }, range);
         if (generated?.[0]?.copySource) target.copySource = true;
-        return { target, region: range, ...(marker.structuredSlot ? { exactStructuredMarker: true } : {}) };
+        return { target, region: range, ...((marker.structuredSlot||marker.moduleArrayMemberIndex!==undefined) ? { exactStructuredMarker: true } : {}) };
       }
     }
   }

@@ -2511,7 +2511,7 @@ export class VscodeMultiDocumentHost implements vscode.Disposable {
           const shift = beforeEdit && slot.range.from >= edit.range.to
             ? edit.replacement.length - (edit.range.to - edit.range.from) : 0;
           return JSON.stringify([document.statementMap?.statementIdByStatementIndex?.get(index), slot.label,
-            slot.geometryInterface, slot.role, slot.multiplicity, slot.exampleInstanceIds, slot.exampleRuntimePaths, slot.authoredExampleStatementId, slot.ordinaryExampleCandidatesOnly, slot.structuredSlot, slot.phase, slot.stageOrdinal, slot.textLabelAnchor, slot.sharedModuleTextAnchor, slot.coordinateReceiverProperty, slot.coordinateAngleFixedPointId, slot.coordinateDistanceFixedPointId,
+            slot.geometryInterface, slot.role, slot.multiplicity, slot.moduleArrayMemberIndex, slot.exampleInstanceIds, slot.exampleRuntimePaths, slot.authoredExampleStatementId, slot.ordinaryExampleCandidatesOnly, slot.structuredSlot, slot.phase, slot.stageOrdinal, slot.textLabelAnchor, slot.sharedModuleTextAnchor, slot.coordinateReceiverProperty, slot.coordinateAngleFixedPointId, slot.coordinateDistanceFixedPointId,
             slot.range.from + shift, slot.range.to + shift]);
         })).sort();
     const remaining = remainingMarkers(compiled, true);

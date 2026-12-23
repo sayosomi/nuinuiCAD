@@ -33,6 +33,7 @@ export type GraphUnassignedReferenceTarget = {
   geometryInterface: "point" | "line" | "path";
   role: "geometry" | "endpoint";
   multiplicity?: "single" | "multiple";
+  moduleArrayMemberIndex?:number;
   range: { from: number; to: number };
   phase?: "stageHeader" | "stagePoint";
   stageOrdinal?: number;
@@ -109,7 +110,7 @@ export const moduleGeometryArgumentSourceSlots = (
   const counts = namedArgumentCounts(statement);
   return statement.arguments.flatMap((argument,argumentIndex) => {
     if(!argument.label||counts.get(argument.label)!==1||!argument.value||isModuleShorthandArgument(argument)||
-       (state==="marker"?argument.value!==UNASSIGNED_GEOMETRY_REFERENCE_TOKEN:argument.value===UNASSIGNED_GEOMETRY_REFERENCE_TOKEN))return [];
+       (state==="marker"?!argument.value.includes(UNASSIGNED_GEOMETRY_REFERENCE_TOKEN):argument.value===UNASSIGNED_GEOMETRY_REFERENCE_TOKEN))return [];
     const matches=definition.parameters.filter(parameter=>parameter.name===argument.label);
     const parameter=matches[0],role=geometryReferenceRoleForValueType(parameter?.valueType);
     if(matches.length!==1||!parameter||!role||state==="marker"&&(!parameter.required||role.optional))return [];
@@ -146,8 +147,24 @@ export const moduleGeometryArgumentSourceSlots = (
         }
       }
     }
-    return [{ argument, definitionId, parameterIndex: parameter.parameterIndex, label: argument.label,
-      logicalSpan: argument.valueSpan, physicalSpan: physical, geometryInterface: role.expectedGeometryInterface, role: role.role,multiplicity:role.multiplicity,range, ...(exampleInstanceIds ? { exampleInstanceIds, exampleRuntimePaths } : {}) }];
+    const base={argument,definitionId,parameterIndex:parameter.parameterIndex,label:argument.label,
+      logicalSpan:argument.valueSpan,physicalSpan:physical,geometryInterface:role.expectedGeometryInterface,role:role.role,
+      multiplicity:role.multiplicity,range,moduleArrayMemberIndex:undefined as number|undefined,...(exampleInstanceIds?{exampleInstanceIds,exampleRuntimePaths}:{})};
+    if(state!=="marker"||argument.value===UNASSIGNED_GEOMETRY_REFERENCE_TOKEN)return [base];
+    if(role.multiplicity!=="multiple")return [];
+    const parsed=parseGeometryArrayExpression(argument.value,undefined,root.moduleSemanticAnalysis.stagedRootScalarReferenceRoles);
+    if(parsed.expression?.kind!=="literal"||parsed.diagnostics.length)return [];
+    const members=parsed.expression.members;
+    // The AST owns each literal member and its exact source span; reject a
+    // marker buried in any unsupported expression rather than editing it.
+    if(members.some(member=>member.text!==UNASSIGNED_GEOMETRY_REFERENCE_TOKEN&&member.text.includes(UNASSIGNED_GEOMETRY_REFERENCE_TOKEN)))return [];
+    return members.flatMap((member,index)=>{
+      if(member.text!==UNASSIGNED_GEOMETRY_REFERENCE_TOKEN)return [];
+      const span={from:range.from+member.span.start,to:range.from+member.span.end};
+      if(source.normalizedSource.slice(span.from,span.to)!==member.text)return [];
+      return [{...base,logicalSpan:{start:argument.valueSpan.start+member.span.start,end:argument.valueSpan.start+member.span.end},
+        physicalSpan:{sourceRevision:physical.sourceRevision,segments:[span]},range:span,multiplicity:"single" as const,moduleArrayMemberIndex:index}];
+    });
   });
 };
 
