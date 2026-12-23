@@ -3,6 +3,7 @@ import { compileDslDocument, geometryValueOccurrenceKey, queryDslDefinition } fr
 import { parseDslSnapshot } from "@nuinuicad/nui-language";
 import { buildEvaluationOptions } from "./productionEvaluationContext";
 import { evaluateElements } from "./evaluate";
+import { projectCanvasLayerPresentation, canvasLayerVisibleElementIds } from "../model/canvasLayerPresentation";
 import { runtimeGeometryDiagnostics } from "./runtimeGeometryDiagnostics";
 import { evaluationPayloadToResult } from "./evaluationPayload";
 import { evaluateWithRustOptions } from "../../test/evaluationParitySupport";
@@ -71,16 +72,16 @@ describe("pure geometry construction runtime", () => {
     expect((compiled.geometryValueProgram ?? []).some((entry) => entry.construction.kind === "mirrorCopy")).toBe(false);
   });
 
-  it("resolves mirrorCopy group selectors inside the owning Module scope", () => {
+  it("resolves mirrorCopy namespace-qualified paths inside the owning Module scope", () => {
     const compiled = compile([
       "nui 1",
       "module Piece() {",
       "  point Axis1 = coordinate(x: 0, y: 0)",
       "  point Axis2 = coordinate(x: 0, y: 10)",
-      "  group HalfPattern {",
+      "  namespace HalfPattern {",
       "    line Shoulder = segment(start: (20, 0), end: (30, 0))",
       "  }",
-      "  line FullPattern = mirrorCopy(axis1: Axis1, axis2: Axis2, baseLines: [HalfPattern])",
+      "  line FullPattern = mirrorCopy(axis1: Axis1, axis2: Axis2, baseLines: [HalfPattern::Shoulder])",
       "}",
       "instance Draft = Piece()"
     ].join("\n"));
@@ -88,20 +89,20 @@ describe("pure geometry construction runtime", () => {
     expect(compiled.diagnostics).toEqual([]);
   });
 
-  it("expands nested Module groups and mixed individual inputs into preview groups", () => {
+  it("resolves nested Module names and mixed individual inputs into preview groups", () => {
     const { compiled, result } = evaluate([
       "nui 1",
       "module Piece() {",
       "  point Axis1 = coordinate(x: 0, y: 0)",
       "  point Axis2 = coordinate(x: 0, y: 10)",
       "  line Individual = segment(start: (5, 0), end: (8, 2))",
-      "  group HalfPattern {",
+      "  namespace HalfPattern {",
       "    line Shoulder = segment(start: (20, 0), end: (25, 0))",
-      "    group Detail {",
+      "    namespace Detail {",
       "      line Dart = segment(start: (30, 0), end: (33, 3))",
       "    }",
       "  }",
-      "  line FullPattern = mirrorCopy(axis1: Axis1, axis2: Axis2, baseLines: [Individual, HalfPattern])",
+      "  line FullPattern = mirrorCopy(axis1: Axis1, axis2: Axis2, baseLines: [Individual, HalfPattern::Shoulder, HalfPattern::Detail::Dart])",
       "}",
       "instance Draft = Piece()"
     ].join("\n"));
@@ -123,17 +124,17 @@ describe("pure geometry construction runtime", () => {
       "  point Axis1 = coordinate(x: 0, y: 0)",
       "  point Axis2 = coordinate(x: 0, y: 10)",
       "  line Individual = segment(start: (10, 1), end: (11, 1))",
-      "  group HalfPattern {",
+      "  namespace HalfPattern {",
       "    line Shoulder = segment(start: (20, 2), end: (21, 2))",
       "  }",
-      "  group Outer {",
-      "    group Inner {",
+      "  namespace Outer {",
+      "    namespace Inner {",
       "      line NestedDart = segment(start: (30, 3), end: (31, 3))",
       "    }",
       "  }",
-      "  line RepeatedGroup = mirrorCopy(axis1: Axis1, axis2: Axis2, baseLines: [HalfPattern, HalfPattern])",
-      "  line Mixed = mirrorCopy(axis1: Axis1, axis2: Axis2, baseLines: [Individual, HalfPattern, Individual])",
-      "  line Nested = mirrorCopy(axis1: Axis1, axis2: Axis2, baseLines: [Outer])",
+      "  line RepeatedGroup = mirrorCopy(axis1: Axis1, axis2: Axis2, baseLines: [HalfPattern::Shoulder, HalfPattern::Shoulder])",
+      "  line Mixed = mirrorCopy(axis1: Axis1, axis2: Axis2, baseLines: [Individual, HalfPattern::Shoulder, Individual])",
+      "  line Nested = mirrorCopy(axis1: Axis1, axis2: Axis2, baseLines: [Outer::Inner::NestedDart])",
       "}",
       "instance Draft = Piece()"
     ].join("\n"));
@@ -176,13 +177,13 @@ describe("pure geometry construction runtime", () => {
     expect((compiled.geometryValueProgram ?? []).some((entry) => entry.construction.kind === "mirrorCopy")).toBe(false);
   });
 
-  it("expands nested lexical groups and follows membership add, removal, and move revisions", () => {
+  it("resolves nested explicit paths through add, removal, and move revisions", () => {
     const source = ({ includeNewMember, placeInOtherGroup = false }: { includeNewMember: boolean; placeInOtherGroup?: boolean }) => [
       "nui 1",
       "line Individual = segment(start: (3, 0), end: (5, 2))",
       "namespace Piece {",
       "  line Shoulder = segment(start: (20, 0), end: (25, 0))",
-      "  group Detail {",
+      "  namespace Detail {",
       "    line Dart = segment(start: (30, 0), end: (33, 3))",
       ...(includeNewMember && !placeInOtherGroup ? ["    line Fold = segment(start: (40, 0), end: (44, 4))"] : []),
       "  }",
@@ -192,7 +193,7 @@ describe("pure geometry construction runtime", () => {
         "  line Fold = segment(start: (40, 0), end: (44, 4))",
         "}"
       ] : []),
-      "line Preview = mirrorCopy(axis1: (0, 0), axis2: (0, 10), baseLines: [Individual, Piece])"
+      `line Preview = mirrorCopy(axis1: (0, 0), axis2: (0, 10), baseLines: [Individual, Piece::Shoulder, Piece::Detail::Dart${includeNewMember && !placeInOtherGroup ? ", Piece::Detail::Fold" : ""}])`
     ].join("\n");
     const first = compile(source({ includeNewMember: false }), 0);
     expect(first.diagnostics).toEqual([]);
@@ -345,39 +346,47 @@ describe("pure geometry construction runtime", () => {
     expect(updatedSegment).not.toEqual(firstSegment);
   });
 
-  it("does not publish previews for disabled sources and retains hidden-source visibility gates", () => {
+  it("does not publish previews for internally disabled sources; Layer view hide does not change geometry", () => {
     const disabled = compile([
       "nui 1",
-      "line Disabled = segment(start: (0, 0), end: (10, 0), enabled: false)",
+      "line Disabled = segment(start: (0, 0), end: (10, 0))",
       "line Preview = mirrorCopy(axis1: (0, 0), axis2: (0, 10), baseLines: [Disabled])"
     ].join("\n"));
-    const disabledResult = evaluateElements(disabled.document!.elements, buildEvaluationOptions({ compiledDocument: disabled, evaluationLimitIndex: undefined }));
+    const disabledResult = evaluateElements(disabled.document!.elements.map(element => element.name==="Disabled"
+      ? {...element, enabled:false, activity:"disabled"} : element), buildEvaluationOptions({ compiledDocument: disabled, evaluationLimitIndex: undefined }));
     const disabledPreviewId = disabled.document!.elements.find((element) => element.name === "Preview")!.id;
     expect(disabledResult.mirrorCopyPreviews?.has(disabledPreviewId)).toBe(false);
     expect(disabledResult.errors.length).toBeGreaterThan(0);
 
     const hidden = compile([
       "nui 1",
-      "line Hidden = segment(start: (0, 0), end: (10, 0), visible: false)",
+      "layer HiddenLayer",
+      "line Hidden in HiddenLayer = segment(start: (0, 0), end: (10, 0))",
       "line Preview = mirrorCopy(axis1: (0, 0), axis2: (0, 10), baseLines: [Hidden])"
     ].join("\n"));
     const hiddenResult = evaluateElements(hidden.document!.elements, buildEvaluationOptions({ compiledDocument: hidden, evaluationLimitIndex: undefined }));
     const hiddenSourceId = hidden.document!.elements.find((element) => element.name === "Hidden")!.id;
     const hiddenPreviewId = hidden.document!.elements.find((element) => element.name === "Preview")!.id;
     expect(hiddenResult.mirrorCopyPreviews?.get(hiddenPreviewId)?.groups[0]?.sourceElementId).toBe(hiddenSourceId);
-    expect(hiddenResult.effectiveVisibleElementIds?.has(hiddenSourceId)).toBe(false);
+    expect(hiddenResult.effectiveVisibleElementIds?.has(hiddenSourceId)).toBe(true);
+    const sourcePresentation = projectCanvasLayerPresentation({ compiledDocument: hidden, elements: hidden.document!.elements, evaluation: hiddenResult, sourceVisibility: true });
+    const row = sourcePresentation.layers.find(layer=>layer.name==="HiddenLayer")!;
+    const hiddenPresentation = projectCanvasLayerPresentation({ compiledDocument: hidden, elements: hidden.document!.elements, evaluation: hiddenResult, sourceVisibility: true,
+      viewOverrides: new Map([[row.id,{sourceVisible:true,visible:false}]]) });
+    expect(canvasLayerVisibleElementIds(new Set(hiddenResult.computedGeometry.keys()),hiddenPresentation).has(hiddenSourceId)).toBe(false);
   });
 
-  it("reports an empty line-like group selector without fallback geometry", () => {
+  it("rejects a geometry set as a mirrorCopy path operand without fallback geometry", () => {
     const compiled = compile([
       "nui 1",
       "namespace Notes {",
       "  point Origin = coordinate(x: 0, y: 0)",
       "}",
-      "line Preview = mirrorCopy(axis1: (0, 0), axis2: (0, 10), baseLines: [Notes])"
+      "group NotesSet = Notes::*",
+      "line Preview = mirrorCopy(axis1: (0, 0), axis2: (0, 10), baseLines: [NotesSet])"
     ].join("\n"));
 
-    expect(compiled.diagnostics.some((diagnostic) => diagnostic.code === "mirror-copy-group-empty")).toBe(true);
+    expect(compiled.diagnostics.some((diagnostic) => diagnostic.severity === "error" && diagnostic.physicalSpan?.segments.some(segment=>segment.to>segment.from))).toBe(true);
     expect(compiled.document).toBeNull();
   });
 
@@ -561,7 +570,7 @@ describe("pure geometry construction runtime", () => {
     const supported = evaluate([
       "nui 1",
       "line Base = segment(start: (0, 0), end: (10, 0))",
-      "transformCopy Copies_Copied(startPoint: (0, 0), endPoint: (20, 10), visible: false, parts: [Copied: Base])"
+      "transformCopy Copies_Copied(startPoint: (0, 0), endPoint: (20, 10), parts: [Copied: Base])"
     ].join("\n"));
     const rejected = compile([
       "nui 1",
@@ -591,8 +600,8 @@ describe("pure geometry construction runtime", () => {
       "const Arc: path = arc(center: (0, 0), radius: 10, start: 0, end: 90, direction: @counterclockwise)",
       "const Polyline: path = polyline(points: [(0, 0), (10, 0), (10, 10)], closed: false)",
       "const Offset: path = offset(sources: [Polyline], distance: 1, side: @right, closed: false, suppressTrimWarnings: false)",
-      "transformCopy Copies_Transformed(startPoint: (0, 0), endPoint: (20, 10), scale: 2, angleDeg: 90, mirrorX: true, visible: false, parts: [Transformed: Curve])",
-      "transformCopy Copies_PolylineCopy(startPoint: (0, 0), endPoint: (0, 0), scale: 1, angleDeg: 0, mirrorX: false, visible: false, parts: [PolylineCopy: Polyline])",
+      "transformCopy Copies_Transformed(startPoint: (0, 0), endPoint: (20, 10), scale: 2, angleDeg: 90, mirrorX: true, parts: [Transformed: Curve])",
+      "transformCopy Copies_PolylineCopy(startPoint: (0, 0), endPoint: (0, 0), scale: 1, angleDeg: 0, mirrorX: false, parts: [PolylineCopy: Polyline])",
       "const TransformedLength: number = Copies_Transformed.Transformed#length",
       "line CopyUse = segment(start: Copies_Transformed.Transformed#start, end: Copies_Transformed.Transformed#end)"
     ].join("\n"));
@@ -651,7 +660,7 @@ describe("pure geometry construction runtime", () => {
     const { compiled, result } = evaluate([
       "nui 1",
       "const Failed: path = polyline(points: [(0, 0), (10 / 0, 0)], closed: false)",
-      "transformCopy Copies_Copied(startPoint: (0, 0), endPoint: (10, 0), visible: false, parts: [Copied: Failed])"
+      "transformCopy Copies_Copied(startPoint: (0, 0), endPoint: (10, 0), parts: [Copied: Failed])"
     ].join("\n"));
     const failed = compiled.geometryValueProgram?.find((entry) => entry.sourceStatementIndex === 1);
     const copied = compiled.geometryValueProgram?.find((entry) => entry.construction.kind === "transformCopy");
@@ -670,7 +679,7 @@ describe("pure geometry construction runtime", () => {
     const { compiled, result } = evaluate([
       "nui 1",
       "module M(source: path) {",
-      "  transformCopy Copies_copied(startPoint: (0, 0), endPoint: (20, 10), visible: false, parts: [copied: source])",
+      "  transformCopy Copies_copied(startPoint: (0, 0), endPoint: (20, 10), parts: [copied: source])",
       "  const output: path = Copies_copied.copied",
       "  export { output: output }",
       "}",
