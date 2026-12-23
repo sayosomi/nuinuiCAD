@@ -627,7 +627,7 @@ it("#2166 retains explicit Ink through a real round trip while only its drawable
     expect(inkRow.sourceVisible).toBe(true);
     const presentation = projectCanvasLayerPresentation({
       compiledDocument: artifact, elements: artifact.document.elements, evaluation, sourceVisibility: true,
-      viewOverrides: new Map([[inkRow.id, { sourceVisible: true, visible: false }]])
+      viewOverrides: new Map([[inkRow.id, { rowId:inkRow.id, sourceVisible: true, visible: false }]])
     });
     const displayIds = canvasLayerVisibleElementIds(new Set(evaluation.computedGeometry.keys()), presentation);
     const names = [...evaluation.computedGeometry].filter(([id]) => displayIds.has(id)).map(([, item]) => item.name);
@@ -718,7 +718,7 @@ it.each([[true, true], [false, true], [true, false], [false, false]] as const)(
         expect(baseRow.sourceVisible).toBe(true);
         const presentation = projectCanvasLayerPresentation({
           compiledDocument: artifact, elements: artifact.document.elements, evaluation, sourceVisibility: true,
-          viewOverrides: new Map([[inkRow.id, { sourceVisible: true, visible: ink }], [baseRow.id, { sourceVisible: true, visible: base }]])
+          viewOverrides: new Map([[inkRow.id, { rowId:inkRow.id, sourceVisible: true, visible: ink }], [baseRow.id, { rowId:baseRow.id, sourceVisible: true, visible: base }]])
         });
         for (const [name, row] of [["InkEdge", inkRow], ["BaseEdge", baseRow], ...(drawn ? [["Subject", inkRow] as const] : [])] as const) {
           const element = artifact.document.elements.find(element => element.name === name)!;

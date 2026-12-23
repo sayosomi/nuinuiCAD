@@ -372,7 +372,7 @@ describe("pure geometry construction runtime", () => {
     const sourcePresentation = projectCanvasLayerPresentation({ compiledDocument: hidden, elements: hidden.document!.elements, evaluation: hiddenResult, sourceVisibility: true });
     const row = sourcePresentation.layers.find(layer=>layer.name==="HiddenLayer")!;
     const hiddenPresentation = projectCanvasLayerPresentation({ compiledDocument: hidden, elements: hidden.document!.elements, evaluation: hiddenResult, sourceVisibility: true,
-      viewOverrides: new Map([[row.id,{sourceVisible:true,visible:false}]]) });
+      viewOverrides: new Map([[row.id,{rowId:row.id,sourceVisible:true,visible:false}]]) });
     expect(canvasLayerVisibleElementIds(new Set(hiddenResult.computedGeometry.keys()),hiddenPresentation).has(hiddenSourceId)).toBe(false);
   });
 
