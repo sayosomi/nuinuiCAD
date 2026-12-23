@@ -1,3 +1,4 @@
+import { staticModuleOccurrencesFor } from "./referencePickExampleOccurrenceScope";
 import type { ModuleGeometryBuiltinArgumentSemantic } from "./moduleSemanticTypes";
 import { geometryMeasurementSourcesInStatement, scanWholeGeometryMeasurement, isStaticMeasurementSourceOwner, type GeometryMeasurementBuiltin } from "./dslScalarGeometryCall";
 import { geometryReferenceRoleForBuiltinParameter, geometryReferenceRoleForParameter, geometryReferenceRoleForValueType } from "./dslGeometryReferenceRole";
@@ -418,12 +419,8 @@ export const measurementCheckedSourceFor = (compiled:CompiledDslDocument,request
         !arg.reference.target.stagePath) return null;
     args.set(slot.ordinal, arg);
   }
-  const calls = definition ? analysis.instances.filter(instance => instance.callee?.definitionIdentity?.documentId === documentId &&
-    instance.callee.definitionIdentity.localIdentity === definition.statementId) : [];
-  if (definition && (definition.identity?.documentId !== documentId || definition.identity.localIdentity !== definition.statementId ||
-      !calls.length || calls.some(instance => instance.calleeResolution !== "resolved" ||
-        instance.identity?.documentId !== documentId || instance.identity.localIdentity !== instance.statementId ||
-        !isStaticMeasurementSourceOwner(compiled.statements,instance.statementIndex)))) return null;
+  const calls=definition?staticModuleOccurrencesFor(context,{documentId,localIdentity:definition.statementId}):[];
+  if(definition&&(definition.identity?.documentId!==documentId||definition.identity.localIdentity!==definition.statementId||!calls.length))return null;
   return { source, context, documentId, definition, args, calls };
 };
 

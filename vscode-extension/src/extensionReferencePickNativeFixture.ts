@@ -1,0 +1,212 @@
+import { commandHandlerFor, documentFor, editorFor, emitDocumentChange, messageHandlerFor, mocks, openPanelFor, setup, type TestDocument, type TestEditor, type TestPanel } from "./extensionTestFixture";
+import { realpathSync } from "node:fs";
+import * as vscode from "vscode";
+import { mkdtemp, rm, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { expect, inject, onTestFinished } from "vitest";
+import { isLastGoodDslDocument, type LastGoodDslDocument } from "@nuinuicad/nui-language/document";
+import { createOpenDocumentAnalysisRegistry } from "./openDocumentAnalysisRegistry";
+import type { ExtensionToVscodeMessage } from "../../src/vscode/protocol";
+import { createRustStdioParityClient } from "../../test/evaluationParitySupport";
+import { type VscodeMultiDocumentHost, type VscodeMultiDocumentDiagnosticsState } from "./multiDocumentHost";
+import { createVscodeModuleMultiDocumentHost } from "./moduleMultiDocumentHost";
+import { activate } from "./extension";
+
+export const complete = [
+    "nui 1", 'import "./lib.nui" as lib',
+    "line A = segment(start: (0,0), end: (10,0))",
+    "line B = segment(start: (10,-10), end: (10,10))",
+    "point From = coordinate(x:0, y:0)", "point To = coordinate(x:15,y:0)",
+    "transformCopy Copy(", "  startPoint: From,", "  endPoint: To,",
+    "  parts: [", "    Top: A,", "    Bottom: B,", "  ],", ")",
+    "point AfterCopy = offset(from: Copy.Top#end, dx:0, dy:0)",
+    "point Kept = coordinate(x:4,y:44)", "instance Neighbor = lib::Mark()", ""
+  ].join("\n");
+export const holes = complete.replace("startPoint: From", "startPoint: <?>").replace("endPoint: To", "endPoint: <?>")
+    .replace("Top: A", "Top: <?>").replace("Bottom: B", "Bottom: <?>");
+export const library = "nui 1\nexport record Config(x: number)\nexport module Mark() {\n point Fixed = coordinate(x: 31,y:41)\n}\n";
+export const setupNative = async <R>(raw: string, key: string | number, value: string, action: (input: {
+    run: NonNullable<ReturnType<typeof commandHandlerFor>>;
+    replies: () => ExtensionToVscodeMessage[];
+    proof: { from: number; to: number };
+    doc: TestDocument; editor: TestEditor; panel: TestPanel;
+    emit: (data: unknown) => Promise<void>;
+    patches: {from: number; to: number; text: string}[];
+    host: ReturnType<typeof createVscodeModuleMultiDocumentHost>;
+    rust: ReturnType<typeof createRustStdioParityClient>;
+    acknowledge: () => Promise<unknown>;
+    currentDraftAt: (offset: number) => Promise<NonNullable<Awaited<ReturnType<VscodeMultiDocumentHost["unassignedReferencePickSemanticSnapshotFor"]>>>>;
+    currentCompleted: (source: string) => Promise<LastGoodDslDocument>;
+    savedPath: string;
+    pickListenerCount: () => number;
+    waitForPickRetirement: (idleListenerCount: number) => Promise<void>;
+    undo: () => Promise<unknown>;
+  }) => Promise<R>, existingDirectory?: string, rootOnDisk?: string, savedLibrary = library,
+  prepareSavedDependencies?: (dir: string) => Promise<void>) => {
+    const dir = existingDirectory ?? realpathSync(await mkdtemp(join(tmpdir(), "nui-2570-s2a-")));
+    const root = rootOnDisk ?? join(dir, "root.nui"), lib = join(dir, "lib.nui");
+    const registry = createOpenDocumentAnalysisRegistry({ stagedRootScalarReferenceRoles: true });
+    const host = createVscodeModuleMultiDocumentHost(registry, true);
+    const rust = createRustStdioParityClient(process.cwd(), { prebuiltBinaryPath: inject("rustStdioParityBinaryPath" as never) as unknown as string });
+    let panel: TestPanel | undefined;
+    const diagnosticsWaiters = new Set<() => void>();
+    const cancelDiagnosticsWaiters = () => { for (const stop of diagnosticsWaiters) stop(); };
+    onTestFinished(cancelDiagnosticsWaiters);
+    try {
+      await writeFile(root, raw);
+      await writeFile(lib, savedLibrary);
+      await prepareSavedDependencies?.(dir);
+      const doc = documentFor(root, `file://${root}`, raw);
+      doc.languageId = "nui";
+      const editor = editorFor(doc);
+      const from = typeof key === "number" ? key : raw.indexOf(`${key}: ${value}`) + key.length + 2;
+      const to = from + value.length;
+      const anchor = doc.positionAt(from), active = doc.positionAt(to);
+      Object.assign(editor.selection, { anchor, active, start: anchor, end: active, isEmpty: false });
+      editor.selections = [editor.selection];
+      mocks.evaluateRust = rust.evaluateInput;
+      setup(false, editor, [doc], undefined, () => { registry.start(); host.start(); },
+        (context, focus) => { context.subscriptions.push(registry); activate(context, focus, registry); });
+      mocks.showTextDocument.mockResolvedValue(editor);
+      const patches: {from: number; to: number; text: string}[] = [];
+      const undoStack: string[] = [];
+      const apply = (text: string, reason?: number) => {
+        doc.setSourceText(text);
+        doc.version++;
+        emitDocumentChange(doc, reason);
+      };
+      editor.edit.mockImplementation(async (callback, options) => {
+        expect(options).toEqual({undoStopBefore:true, undoStopAfter:true});
+        editor.editBuilder.replace.mockClear();
+        callback(editor.editBuilder);
+        expect(editor.editBuilder.replace).toHaveBeenCalledTimes(1);
+        const [range,text] = editor.editBuilder.replace.mock.calls[0]!;
+        const edit = {from:doc.offsetAt(range.start),to:doc.offsetAt(range.end),text};
+        patches.push(edit);
+        const before = doc.getText();
+        undoStack.push(before);
+        apply(before.slice(0, edit.from) + edit.text + before.slice(edit.to));
+        return true;
+      });
+      // Completed operands still take the ordinary editor command route.
+      mocks.executeCommand.mockImplementation(async (name, args) => {
+        if (name === "undo") {
+          const previous = undoStack.pop();
+          if (previous === undefined) throw new Error("No committed editor transaction to undo");
+          apply(previous, 1);
+          return true;
+        }
+        if (name !== "editor.action.insertSnippet") return undefined;
+        expect(args.ranges).toHaveLength(1);
+        const [range] = args.ranges;
+        const edit = {from:doc.offsetAt(range.start),to:doc.offsetAt(range.end),text:args.snippet as string};
+        patches.push(edit);
+        const before = doc.getText();
+        undoStack.push(before);
+        apply(before.slice(0, edit.from) + edit.text + before.slice(edit.to));
+        return true;
+      });
+      const canvas = panel = openPanelFor(editor);
+      canvas.webview.postMessage.mockResolvedValue(true);
+      const receive = messageHandlerFor(canvas);
+      const listeners = new Set<(message: unknown) => unknown>();
+      const retirements = new Map<(message: unknown) => unknown, () => void>();
+      canvas.webview.onDidReceiveMessage.mockImplementation(listener => {
+        listeners.add(listener);
+        return { dispose: () => {
+          listeners.delete(listener);
+          const retired = retirements.get(listener);
+          retirements.delete(listener);
+          retired?.();
+        } };
+      });
+      const waitForPickRetirement = (idleListenerCount: number) => {
+        expect(listeners.size).toBe(idleListenerCount + 1);
+        const listener = [...listeners].at(-1)!;
+        onTestFinished(() => { retirements.delete(listener); });
+        return new Promise<void>(resolve => retirements.set(listener, resolve));
+      };
+      const emit = async (data: unknown) => {
+        for (const listener of [...listeners]) await listener(JSON.parse(JSON.stringify(data)));
+      };
+      const replies = () => canvas.webview.postMessage.mock.calls.map(([msg]) => msg as ExtensionToVscodeMessage);
+      // All current-graph consumers in this fixture share the same terminal
+      // publication boundary, including subsequent edits and Undo. A Pick's
+      // retired listener proves its edit is finished, not that the next saved
+      // graph has been installed. Never retry a semantic query on a timer.
+      const native = doc as unknown as vscode.TextDocument;
+      const waitForCurrentDiagnostics = () => {
+        const sourceVersion = doc.version;
+        const sourceUri = doc.uri.toString();
+        const rawSource = doc.getText();
+        const normalized = rawSource.replace(/\r\n/g, "\n");
+        return new Promise<Extract<VscodeMultiDocumentDiagnosticsState, { status: "current" }>>((resolve, reject) => {
+          const cleanup = () => { subscription.dispose(); diagnosticsWaiters.delete(stop); };
+          const fail = (message: string) => { cleanup(); reject(Error(message)); };
+          const stop = () => fail("Registered fixture finished before diagnostics settled");
+          const observe = () => {
+            if (doc.version !== sourceVersion || doc.uri.toString() !== sourceUri || doc.getText() !== rawSource) {
+              fail("Registered fixture Source changed before diagnostics settled");
+              return;
+            }
+            const state = host.diagnosticsStateFor(native);
+            if (state.documentVersion !== sourceVersion) return;
+            if (state.status === "unavailable") {
+              fail("Registered fixture diagnostics are unavailable");
+            } else if (state.status === "current") {
+              if (state.owner === "multi-document" && (state.snapshot.documentVersion !== sourceVersion ||
+                  state.snapshot.graph.rootSource.normalizedSource !== normalized)) {
+                fail("Registered fixture graph does not own the captured Source");
+              } else {
+                cleanup();
+                resolve(state);
+              }
+            }
+          };
+          diagnosticsWaiters.add(stop);
+          // Subscribe before the first read to avoid losing a synchronous
+          // terminal event; current-at-entry and subsequent revisions share it.
+          const subscription = host.onDiagnosticsChanged(uri => { if (uri === sourceUri) observe(); });
+          observe();
+        });
+      };
+      const currentDraftAt = async (offset: number) => {
+        const state = await waitForCurrentDiagnostics();
+        const snapshot = await host.unassignedReferencePickSemanticSnapshotFor(native, offset);
+        if (state.owner !== "multi-document" || !snapshot?.compiled.unassignedReferenceDraft ||
+            snapshot.documentVersion !== state.documentVersion || snapshot.documentVersion !== doc.version ||
+            snapshot.compiled !== state.snapshot.compiled || snapshot.graphRevision !== state.snapshot.graphRevision ||
+            snapshot.sourceText !== doc.getText().replace(/\r\n/g, "\n")) {
+          throw Error("Missing exact current saved draft at the requested source slot");
+        }
+        return snapshot;
+      };
+      const currentCompleted = async (source: string) => {
+        const state = await waitForCurrentDiagnostics();
+        const snapshot = await host.languageSemanticSnapshotFor(native);
+        if (!snapshot || !isLastGoodDslDocument(snapshot.compiled) ||
+            snapshot.documentVersion !== state.documentVersion || snapshot.documentVersion !== doc.version ||
+            snapshot.sourceText !== source.replace(/\r\n/g, "\n") ||
+            snapshot.sourceText !== doc.getText().replace(/\r\n/g, "\n") ||
+            (state.owner === "multi-document" && (snapshot.compiled !== state.snapshot.compiled ||
+              snapshot.graphRevision !== state.snapshot.graphRevision))) {
+          throw Error("Missing exact current completed Source graph");
+        }
+        return snapshot.compiled;
+      };
+      await Promise.all([waitForCurrentDiagnostics(), receive({ type: "webviewReady" })]);
+      await receive({ type: "webviewAuthoritativeDocumentReady", documentVersion: doc.version });
+      const run = commandHandlerFor("nuinuiCAD.pickReferenceFromCanvas");
+      if (!run) throw Error("Reference Pick was not registered");
+      return await action({ run, replies, proof: { from, to }, doc, editor, panel: canvas, emit, patches, host, rust, savedPath: lib, undo: async () => vscode.commands.executeCommand("undo"),
+        pickListenerCount: () => listeners.size, waitForPickRetirement, currentDraftAt, currentCompleted,
+        acknowledge: async () => receive({ type: "webviewAuthoritativeDocumentReady", documentVersion: doc.version })
+      });
+    } finally {
+      cancelDiagnosticsWaiters();
+      panel?.dispose(); host.dispose(); registry.dispose(); await rust.dispose();
+      if (!existingDirectory) await rm(dir, {recursive:true,force:true});
+    }
+  };
+

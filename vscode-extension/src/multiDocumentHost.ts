@@ -2285,19 +2285,11 @@ export class VscodeMultiDocumentHost implements vscode.Disposable {
   async verifyWholeMeasurementReferencePickCompletion(document: vscode.TextDocument, edit: {
     range: { from: number; to: number }; replacement: string;
   }, evaluate: (prepared: PreparedRustEvaluation) => Promise<EvaluationResult>): Promise<boolean> {
-    const current = await this.currentRootSemanticStateFor(document);
-    if (!current?.isCurrent() || !this.options.semanticRootCompiler) return false;
-    const { graph, compiled } = current;
-    const artifact = graph.nodes.get(graph.rootDocumentId)?.artifact;
-    if (!compiled || !isLastGoodDslDocument(compiled) || artifact?.source !== graph.rootSource || !edit.replacement) return false;
-    const target = queryDslReferencePickTarget({ source: graph.rootSource, position: edit.range.from,
-      semantic: { compiled, sourceRevision: graph.rootSource.sourceRevision } });
-    if(!target||target.range.from!==edit.range.from||target.range.to!==edit.range.to)return false;
+    const context=await this.completedPickEditContext(document,edit,(compiled,target)=>
+      parameterMeasurementCheckedSourceAtTarget(compiled,target)||wholeMeasurementCheckedSourceAtTarget(compiled,target));
+    if(!context)return false;
+    const {compiled,target,stillCurrent,finalCurrent}=context;
     const parameterSource=parameterMeasurementCheckedSourceAtTarget(compiled,target);
-    if(!parameterSource&&!wholeMeasurementCheckedSourceAtTarget(compiled,target))return false;
-    const state = this.diagnosticsStateFor(document);
-    if (state.status !== "current" || state.owner !== "multi-document" || state.snapshot.compiled !== compiled ||
-        !await this.isSavedGraphSnapshotCurrent(document,state.snapshot) || !current.isCurrent()) return false;
     const prepare = (value: LastGoodDslDocument) => prepareRustEvaluation(value.document.elements, buildEvaluationOptions({
       compiledDocument: value, evaluationLimitIndex: undefined
     }));
@@ -2305,7 +2297,7 @@ export class VscodeMultiDocumentHost implements vscode.Disposable {
     if (!before.rustEligible) return false;
     try {
       const oldEvaluation = await evaluate(before);
-      if (!current.isCurrent()) return false;
+      if (!stillCurrent()) return false;
       const candidates=referencePickCandidates({compiled,evaluation:oldEvaluation,target,
         excludeCyclicSourceReferences:true,stagedAuthoredMembers:compiled.stagedRootScalarReferenceRoles});
       const parameter=parameterSource&&measurementParameterExecutionReceiptFor(compiled,parameterSource.source,before,oldEvaluation);
@@ -2316,13 +2308,9 @@ export class VscodeMultiDocumentHost implements vscode.Disposable {
       const scalarProposals=scalar?[...measurementReplacementProposals(compiled,scalar,target,before,oldEvaluation,candidates).values()]
         .filter(proposal=>proposal.replacement===edit.replacement):[];
       if(parameterProposals.length+scalarProposals.length!==1)return false;
-      const rebuild = savedReferencePickGraphRebuilder(graph,this.options.declarationContributors,this.options.stagedRootScalarReferenceRoles);
-      const text = graph.rootSource.normalizedSource;
-      const next = await rebuild?.(text.slice(0,edit.range.from)+edit.replacement+text.slice(edit.range.to),artifact.statementIdByStatementIndex);
-      if (!next || !current.isCurrent()) return false;
-      const completed = this.options.semanticRootCompiler(next);
-      if (!completed || !isLastGoodDslDocument(completed) || completed.moduleRuntimeContext?.graph !== next ||
-          completed.diagnostics.some(diagnostic=>diagnostic.severity==="error")) return false;
+      const rebuilt=await context.rebuild();
+      if(!rebuilt)return false;
+      const {completed}=rebuilt;
       const after = prepare(completed);
       if (!after.rustEligible) return false;
       const nextEvaluation = await evaluate(after);
@@ -2340,7 +2328,7 @@ export class VscodeMultiDocumentHost implements vscode.Disposable {
         accepted=!!receipt&&measurementReplacementMatches(scalar,scalarProposals[0]!,receipt)&&
           measurementRetainedEvaluationMatches(compiled,scalar,before,oldEvaluation,completed,receipt,after,nextEvaluation,isDeepStrictEqual);
       }
-      return accepted&&current.isCurrent()&&await this.isSavedGraphSnapshotCurrent(document,state.snapshot)&&current.isCurrent();
+      return accepted&&await finalCurrent();
     } catch { return false; }
   }
 

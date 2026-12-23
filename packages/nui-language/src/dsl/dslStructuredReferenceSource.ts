@@ -169,7 +169,7 @@ const constructionSourceOwner=(compiled:CompiledDslDocument,target:DslReferenceP
   const anchor = target.sourceAnchor;
   const owner=referencePickSourceOwnerForAnchor(compiled,anchor);
   const statement=owner?.statement;
-  const scope=statement&&authoredReferenceSlotOwnerFor(compiled.statements,statement);
+  const scope=statement&&authoredReferenceSlotOwnerFor(compiled.statements,statement,true);
   if (!(draft?compiled.unassignedReferenceDraft?.compiled.document:compiled.document) || Boolean(compiled.unassignedReferenceDraft)!==draft || statement?.kind !== "element" || !scope ||
       compiled.statementMap?.statementIdByStatementIndex?.get(anchor.statementIndex) !== anchor.statementId ||
       target.copySource || target.numericProperty) return null;
@@ -203,8 +203,7 @@ const staticOrdinaryConstructionOwner=(compiled:CompiledDslDocument,target:DslRe
   const owner=constructionSourceOwner(compiled,target,draft);
   const execution=compiled.unassignedReferenceDraft?.compiled??compiled;
   if(!owner||!isGeometryDeclarationCategory(owner.statement.category)||target.multiplicity!=="single"||
-     execution.runtimeTransformationRecipes?.length||
-     compiled.statements.some(item=>item.kind==="element"&&(item.type==="forGroup"||item.type==="conditionalGroup")))return null;
+     execution.runtimeTransformationRecipes?.length)return null;
   return owner;
 };
 

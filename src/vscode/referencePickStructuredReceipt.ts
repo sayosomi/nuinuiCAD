@@ -251,7 +251,7 @@ export const verifyConstructionDraftPickCompletion = async (
   const baseRetained=!before.moduleMaterialization||retainedBasesMatch(kept,result,id=>!!changed?.before.elements.has(id)&&changed.after.elements.has(id));
   return keptPreviews && baseRetained &&
     releasedDraftPublicationsMatch(before, draft.excludedStatementIds, kept, after, excluded, final,
-      result, equalFinite, previewIds, changed);
+      result, equalFinite, previewIds, changed, undefined, completed, !!ordinary);
 };
 
 /** Admission for completed static authored slots: the same Module scope
@@ -261,7 +261,7 @@ const occupiedScope=(compiled:CompiledDslDocument,target:DslReferencePickTarget)
   if(!slot)return null;
   const context=compiled.moduleRuntimeContext;
   const scope=context?.valid&&context.graph.valid?
-    structuredAuthoredPickScope(context,target.sourceAnchor.statementIndex,slot.statementId):null;
+    structuredAuthoredPickScope(context,target.sourceAnchor.statementIndex,slot.statementId,true):null;
   if(!scope||scope.kind!==slot.scope.kind)return null;
   return {slot,scope};
 };

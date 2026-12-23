@@ -1264,7 +1264,8 @@ const applyBlockStructure = (
     }
     if (statement.kind === "element" && statement.attrs.some(attr => attr.value.includes(UNASSIGNED_GEOMETRY_REFERENCE_TOKEN))) {
       const owner = authoredReferenceSlotOwnerFor(statements, statement);
-      const ordinaryOwner = owner?.kind === "file" || owner?.kind === "example" && !statement.exported && !statement.extractPart;
+      const ordinaryScope=authoredReferenceSlotOwnerFor(statements,statement,true);
+      const ordinaryOwner = ordinaryScope?.kind === "file" || ordinaryScope?.kind === "example" && !statement.exported && !statement.extractPart;
       const logical = logicalByRange.get(statement.documentRange.from);
       let marked = false;
       for (const attr of statement.attrs) {

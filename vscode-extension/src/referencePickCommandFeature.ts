@@ -1432,7 +1432,7 @@ export const registerVscodeReferencePickFeature = ({
           // Ordinary root graphs intentionally have no separate Canvas runtime
           // materialization. A completed typed mutation still needs one exact
           // native request frame, not a synthetic imported-module runtime.
-          const localCompletedPrepared=(completedStagePick||occupiedConstructionPick||completedModuleArgumentPick)&&!runtime&&isLastGoodDslDocument(pickCompiled)
+          const localCompletedPrepared=(completedStagePick||occupiedConstructionPick||completedModuleArgumentPick||measurementPick)&&!runtime&&isLastGoodDslDocument(pickCompiled)
             ? prepareRustEvaluation(pickCompiled.document.elements,buildEvaluationOptions({compiledDocument:pickCompiled,evaluationLimitIndex:undefined}))
             : undefined;
           const prepared=runtime?.preparedRustEvaluation??localCompletedPrepared;

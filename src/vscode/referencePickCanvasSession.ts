@@ -807,7 +807,7 @@ export const startVscodeReferencePickCanvasSession = ({
     completedModuleArgumentSourceAt(compiled,target)||occupiedConstructionPickSource(compiled,target);
   const context=graphDraft?.moduleRuntimeContext??candidateCompiled.moduleRuntimeContext;
   const authoredScope=construction&&compiled.moduleRuntimeContext?structuredAuthoredPickScope(
-    compiled.moduleRuntimeContext,target.sourceAnchor.statementIndex,target.sourceAnchor.statementId):null;
+    compiled.moduleRuntimeContext,target.sourceAnchor.statementIndex,target.sourceAnchor.statementId,!authoringDraft):null;
   if(authoredScope?.kind==="module"&&("runtimePaths" in authoredScope||authoredScope.calls.length>1)){
     const paths="runtimePaths" in authoredScope?authoredScope.runtimePaths:undefined;
     const expectedCalls=new Set(paths?paths.map(path=>JSON.stringify(path)):authoredScope.calls);

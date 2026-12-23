@@ -1,5 +1,5 @@
 import { sameConstructionPublication } from "../geometry/runtimeArithmeticPublication";
-import { affectedRuntimeFromSeeds, retainedAffectedRuntimeMatches, ownedRuntimeValueSeeds, runtimeBindingPublicationPlan, checkedScalarPublication } from "./referencePickRuntimeRetention";
+import { affectedRuntimeFromSeeds, retainedAffectedRuntimeMatches, ownedRuntimeValueSeeds, generatedOccurrenceTemplateIndex, runtimeBindingPublicationPlan, checkedScalarPublication } from "./referencePickRuntimeRetention";
 import {
   atan2Degrees360, bindingIdForStableStatementId, moduleScalarBindingIdFor,
   moduleScalarDeclarationVersionIdFor, wholeMeasurementCheckedSourceFor, wholeMeasurementSourceOwnerFor, measurementCheckedSourceFor,measurementSourceOwnersFor,propertyBindingOccurrenceKey, sourceOwnerForRuntimeElementId,
@@ -154,7 +154,7 @@ export const measurementExecutionReceiptFor = (
 ): MeasurementExecutionReceipt | null => {
   const checked = wholeMeasurementCheckedSourceFor(compiled, statementIndex);
   if (!checked || !prepared.rustEligible) return null;
-  const { source, context, documentId, definition, calls } = checked;
+  const { source, documentId, definition, calls } = checked;
   const ownerId = source.sourceAnchor.statementId;
   const occurrences: Omit<MeasurementOccurrenceReceipt, "operands" | "expectedValue" | "sourceOrder">[] = [];
   const origins = compiled.moduleMaterialization?.originByRuntimeElementId;
@@ -165,10 +165,9 @@ export const measurementExecutionReceiptFor = (
       origin.moduleDefinitionIdentity.localIdentity === definition.statementId);
     if (!calls.length || materializedCalls.length !== calls.length) return null;
     for (const instance of calls) {
-      const runtimeInstancePath = context.runtimePathForInstance([], instance);
-      const sourceInstancePath = [instance.statementId];
-      const actual = materializedCalls.filter(origin => origin.sourceIdentity?.documentId === documentId &&
-        origin.sourceIdentity.localIdentity === instance.statementId &&
+      const {runtimeInstancePath,sourceInstancePath}=instance;
+      const actual = materializedCalls.filter(origin => origin.sourceIdentity?.documentId === instance.instanceDocumentId &&
+        origin.sourceIdentity.localIdentity === instance.instanceId &&
         samePath(origin.instancePath, sourceInstancePath) && samePath(origin.runtimeInstancePath, runtimeInstancePath));
       if (actual.length !== 1) return null;
       occurrences.push({ sourceInstancePath, runtimeInstancePath,
@@ -373,7 +372,7 @@ export const measurementParameterExecutionReceiptFor=(
   const checked=measurementCheckedSourceFor(compiled,source);
   if(!checked||checked.source.site.kind!=="parameter"||!compiled.document||!prepared.rustEligible||
      evaluation.errors.length||evaluation.geometryValueErrors?.length)return null;
-  const {context,definition,documentId,calls}=checked;
+  const {definition,documentId,calls}=checked;
   const key=checked.source.site.parameterKey;
   const index=checked.source.sourceAnchor.statementIndex,sourceId=checked.source.sourceAnchor.statementId;
   const sameParameter=measurementSourceOwnersFor(compiled,index).filter(other=>other.site.kind==="parameter"&&other.site.parameterKey===key);
@@ -386,7 +385,7 @@ export const measurementParameterExecutionReceiptFor=(
   if(definition&&runtimeOwners.length!==calls.length)return null;
   const occurrences:ParameterMeasurementOccurrence[]=[];
   for(const call of definition?calls:[undefined]){
-    const sourceInstancePath=call?[call.statementId]:[],runtimeInstancePath=call?context.runtimePathForInstance([],call):[];
+    const sourceInstancePath=call?.sourceInstancePath??[],runtimeInstancePath=call?.runtimeInstancePath??[];
     const occurrence={sourceInstancePath,runtimeInstancePath};
     let elementId:string|undefined;
     if(definition){
@@ -701,9 +700,9 @@ const measurementDraftRuntimeTupleFor = (
   const resolve=measurementOperandValueResolver(prepared,evaluation);
   const occurrences:RuntimeMeasurementTuple[]=[];
   for(const call of proof.definitionId?proof.calls:[undefined]){
-    const sourceInstancePath=call?[call.instanceId]:[],runtimeInstancePath=call?.runtimeInstancePath??[];
+    const sourceInstancePath=call?.sourceInstancePath??[],runtimeInstancePath=call?.runtimeInstancePath??[];
     if(call){
-      const actual=calls.filter(origin=>origin.sourceIdentity?.documentId===proof.documentId &&
+      const actual=calls.filter(origin=>origin.sourceIdentity?.documentId===call.instanceDocumentId &&
         origin.sourceIdentity.localIdentity===call.instanceId && samePath(origin.instancePath,sourceInstancePath) &&
         samePath(origin.runtimeInstancePath,runtimeInstancePath));
       if(actual.length!==1)return null;
@@ -922,11 +921,13 @@ export const measurementDraftRetainedRuntimeMatches=(
 /** A release is a required publication, not merely permission for an extra
  * result row. The compiler's completed runtime plan supplies the census;
  * evaluator status/geometry rows must independently agree with that census. */
+type ReleasedGeneratedRows=ReadonlyMap<string,NonNullable<EvaluationResult["forGroupGeneratedRows"]>[number]>;
+
 const requiredReleasedPublicationsMatch = (
   completed:CompiledDslDocument,prepared:PreparedRustEvaluation,
   affected:NonNullable<ReturnType<typeof measurementAffectedRuntime>>,
   excludedOwner:(id:string)=>boolean,before:EvaluationResult,after:EvaluationResult,
-  equal:(a:unknown,b:unknown)=>boolean, previewIds?: ReadonlySet<string>
+  equal:(a:unknown,b:unknown)=>boolean, previewIds?: ReadonlySet<string>, generated?:ReleasedGeneratedRows
 ):boolean=>{
   if(!prepared.rustEligible || !completed.document || !after.evaluatedElementIds ||
     !after.effectiveEnabledElementIds || !after.effectiveVisibleElementIds)return false;
@@ -936,7 +937,9 @@ const requiredReleasedPublicationsMatch = (
   const released=input.elements.filter(element=>excludedOwner(element.id));
   if(released.some(element=>!affected.elements.has(element.id)))return false;
   const relevant=new Set<string>();
+  const generatedTemplates=new Set([...generated?.values()??[]].map(row=>row.templateElementId));
   for(const {id} of released){
+    if(generatedTemplates.has(id))continue;
     let element=elements.get(id);
     if(!element)return false;
     while(element){
@@ -980,6 +983,13 @@ const requiredReleasedPublicationsMatch = (
   for(const {id} of released){
     const element=elements.get(id),activity=activities.get(id)?.activity;
     if(!element||!activity)return false;
+    if(generatedTemplates.has(id)){
+      // The caller has checked actual generated values, status and complete
+      // occurrence roster against the independent frame. A loop template
+      // must not itself acquire a second ordinary geometry publication.
+      if(after.computedGeometry.has(id)||after.preMutationGeometry?.has(id))return false;
+      continue;
+    }
     // A retained conditional controller must publish the same proven branch
     // as the execution-only projection. A newly released controlling branch
     // requires a separate activation proof. Native visibility and condition
@@ -1046,7 +1056,7 @@ const draftReleaseRetentionMatches=(
   affected:NonNullable<ReturnType<typeof affectedRuntimeFromSeeds>>,prepared:PreparedRustEvaluation,after:EvaluationResult,
   equal:(a:unknown,b:unknown)=>boolean, previewIds?: ReadonlySet<string>,
   retainedChange?: {before:NonNullable<ReturnType<typeof affectedRuntimeFromSeeds>>;after:NonNullable<ReturnType<typeof affectedRuntimeFromSeeds>>},
-  releasedRuntimeIds?:ReadonlySet<string>
+  releasedRuntimeIds?:ReadonlySet<string>, generated?:ReleasedGeneratedRows
 ):boolean=>{
   if(!completed.statementMap||beforeEvaluation.errors.length||after.errors.length||
      beforeEvaluation.geometryValueErrors?.length||after.geometryValueErrors?.length)return false;
@@ -1054,7 +1064,7 @@ const draftReleaseRetentionMatches=(
     const owner=sourceOwnerForRuntimeElementId({...completed,statementMap:completed.statementMap!},id);
     return releasedRuntimeIds?.has(id)||!!owner&&previous.excludedStatementIds.has(owner.sourceStatementId);
   };
-  const releasedElement=(id:string)=>affected.elements.has(id)&&excludedOwner(id);
+  const releasedElement=(id:string)=>{const template=generated?.get(id)?.templateElementId??id;return affected.elements.has(template)&&excludedOwner(template);};
   const retain=<K extends string,V>(old:ReadonlyMap<K,V>|undefined,next:ReadonlyMap<K,V>|undefined,
     release:(key:K)=>boolean,change:(key:K)=>boolean=()=>false)=>{
     if(!next)return !old;
@@ -1084,7 +1094,7 @@ const draftReleaseRetentionMatches=(
     const allowed=new Set([...affected.stages].map(key=>finalIdentity.get(key)).filter((key):key is string=>!!key));
     retainedStages=!!old&&!!next&&retain(old,next,key=>allowed.has(key));
   }else retainedStages=retain(beforeEvaluation.transformationStageGeometry,after.transformationStageGeometry,key=>affected.stages.has(key));
-  return retainedStages&&requiredReleasedPublicationsMatch(completed,prepared,affected,excludedOwner,beforeEvaluation,after,equal,previewIds)&&
+  return retainedStages&&requiredReleasedPublicationsMatch(completed,prepared,affected,excludedOwner,beforeEvaluation,after,equal,previewIds,generated)&&
     retain(beforeEvaluation.computedGeometry,after.computedGeometry,releasedElement,key=>changed("elements",key))&&
     retain(beforeEvaluation.preMutationGeometry,after.preMutationGeometry,releasedElement,key=>changed("elements",key))&&
     retain(beforeEvaluation.computedGeometryValues,after.computedGeometryValues,key=>affected.values.has(key),key=>changed("values",key))&&
@@ -1113,7 +1123,7 @@ export const releasedDraftPublicationsMatch=(
   completed:CompiledDslDocument,afterExcluded:ReadonlySet<string>,prepared:PreparedRustEvaluation,after:EvaluationResult,
   equal:(a:unknown,b:unknown)=>boolean, previewIds?: ReadonlySet<string>,
   retainedChange?: {before:NonNullable<ReturnType<typeof affectedRuntimeFromSeeds>>;after:NonNullable<ReturnType<typeof affectedRuntimeFromSeeds>>},
-  releasedRuntimeIds?:ReadonlySet<string>, authoredCompleted:CompiledDslDocument=completed
+  releasedRuntimeIds?:ReadonlySet<string>, authoredCompleted:CompiledDslDocument=completed, independentGeneratedFrame=false
 ):boolean=>{
   if(!beforeCompiled.document||!completed.document||!completed.statementMap||
      [...afterExcluded].some(id=>!beforeExcluded.has(id)))return false;
@@ -1185,8 +1195,17 @@ export const releasedDraftPublicationsMatch=(
       }else if(!affected.bindings.has(bindingIdForStableStatementId(id)))return false;
     }else return false;
   }
+  let generated:ReleasedGeneratedRows|undefined;
+  if(independentGeneratedFrame){
+    const oldRows=generatedOccurrenceTemplateIndex(beforeCompiled,before),newRows=generatedOccurrenceTemplateIndex(completed,after);
+    if(!oldRows||!newRows||!equal(before.conditionEvaluationTraces,after.conditionEvaluationTraces))return false;
+    const ids=new Set(released.map(element=>element.id));
+    const releasedRows=new Map([...newRows].filter(([id,row])=>!oldRows.has(id)&&ids.has(row.templateElementId)));
+    if(!equal([...oldRows],[...newRows].filter(([id])=>!releasedRows.has(id))))return false;
+    generated=releasedRows;
+  }
   const stageIdentity=completed.moduleMaterialization?undefined:canonicalTransformationStageIdentity(beforeCompiled);
   if(!completed.moduleMaterialization&&!stageIdentity)return false;
   return draftReleaseRetentionMatches({excludedStatementIds:releasedSourceIds,...(stageIdentity?{stageIdentity}:{})},
-    before,completed,affected,prepared,after,equal,previewIds,retainedChange,releasedRuntimeIds);
+    before,completed,affected,prepared,after,equal,previewIds,retainedChange,releasedRuntimeIds,generated);
 };
