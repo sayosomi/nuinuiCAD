@@ -81,7 +81,7 @@ special `module::` path admission. The former is an implementation limitation,
 not a future contract; the latter is an **explicit current specification**.
 One-segment physical range checks in source write proof remain legitimate.
 The manifest ledger does not assert that all commands succeed at all depths.
-The graph-backed named Canvas navigation path now consumes the declaration-facts query, preserving separate anonymous and imported-caller policies.
+The graph-backed named Canvas navigation path now consumes the declaration-facts query, preserving separate anonymous and imported-caller policies. Generated parts can share a statement envelope with their head and siblings; the read-only exact name query uses distinct parser-owned physical name spans and the same graph identity proof. It does not loosen the general statement-envelope mutation proof.
 The registered baseline demonstrates supported behavior, not absence of other
 bugs. The wider #2917 and #2943 cases must be checked against their actual
 owners during stages 6–9.

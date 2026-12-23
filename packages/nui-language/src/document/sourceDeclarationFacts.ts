@@ -7,7 +7,7 @@ import {
   qualifySemanticIdentity, type DocumentQualifiedSemanticIdentity
 } from "./multiDocumentPrimitives";
 import {
-  queryAuthoredSourceOperationOwner, sourceOperationGraphContext, sourceOperationGraphDocument,
+  queryAuthoredSourceDeclarationNameOwner, sourceOperationGraphContext, sourceOperationGraphDocument,
   type AuthoredSourceOperationOwner, type SourceOperationFailure
 } from "./sourceOperationAuthority";
 
@@ -45,7 +45,7 @@ export const querySourceDeclarationFacts = (
   const segments = statement?.namePhysicalSpan?.segments;
   if (!segments || segments.length !== 1 || !statement) return { status: "missing", reason: "range" };
   const range = segments[0]!;
-  const owner = queryAuthoredSourceOperationOwner({
+  const owner = queryAuthoredSourceDeclarationNameOwner({
     compiled, source: document.source, range: { from: range.from, to: range.to },
     expectedText: declaration.name, expectedStatement: identity
   });
