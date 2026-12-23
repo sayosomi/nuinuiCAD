@@ -8742,12 +8742,14 @@ describe("#2565 registered Move to Another Group", () => {
       }
       const compiled = snapshot.compiled;
       const index = compiled.statements.findIndex(st => st.name === fixture.name &&
-        (st.kind === "element" && st.type === fixture.type || fixture.type === "group" && st.kind === "group"));
+        (st.kind === "element" && st.type === fixture.type || fixture.type === "namespace" && st.kind === "namespace"));
       const authoredId = compiled.statementMap!.statementIdByStatementIndex!.get(index)!;
       expect(authoredId).toBeTruthy();
       expect(compiled.moduleMaterialization?.originByRuntimeElementId.size).toBeGreaterThan(0);
-      expect([...compiled.moduleMaterialization!.originByRuntimeElementId.values()]
-        .filter(origin => origin.kind === "moduleBody" && origin.sourceStatementId === authoredId)).toHaveLength(2);
+      const owners=[...compiled.moduleMaterialization!.originByRuntimeElementId.values()]
+        .filter(origin => origin.kind === "moduleBody" && origin.sourceStatementId === authoredId);
+      expect(owners).toHaveLength(fixture.type==="namespace"?0:2);
+      if(fixture.type==="namespace")expect(compiled.sourceLexicalNamespace?.allDeclarations.some(d=>d.statementId===authoredId&&d.kind==="namespace")).toBe(true);
       const command = commandHandlerFor("nuinuiCAD.moveElementToGroup");
       expect(command).toBeDefined();
       await run({doc, editor, libPath, command: command!, host});
@@ -8782,7 +8784,8 @@ describe("#2565 registered Move to Another Group", () => {
         ...(scenario === "shadowed argument" ? [
           "  namespace Other {", "    point top = coordinate(x: 32, y: 19)", "  }"
         ] : []),
-        explicitLayer || changedLayer ? "  group face in Parent {" : "  namespace face {", declaration, "  }",
+        ...(changedLayer ? ["  group FaceSet = face::*","  apply FaceSet(layer: Parent)"] : []),
+        "  namespace face {", declaration, "  }",
         "  namespace notch {",
         ...(ja ? [`    instance ${child} = Small(`, `      base: ${authoredArgument}`, "    )"]
           : [`    instance ${child} = Small(base: ${authoredArgument})`]),
@@ -8814,7 +8817,7 @@ describe("#2565 registered Move to Another Group", () => {
         expect(invocation).toBeDefined();
         mocks.showQuickPick.mockImplementation(async (rows: readonly { label: string }[]) => {
           if (scenario === "expired dependency") await writeFile(libPath, library + "\n// saved revision changed\n");
-          return rows.find(row => row.label === (ja ? "Module本体（グループ外）" : "Module body (outside groups)"));
+          return rows.find(row => row.label === (ja ? "Module本体（名前空間外）" : "Module body (outside namespaces)"));
         });
         if (scenario === "shadowed argument") {
           if (!invocation) throw new Error("Missing registered Move code action");
@@ -8835,7 +8838,7 @@ describe("#2565 registered Move to Another Group", () => {
           }
           expect(mocks.showWarningMessage).toHaveBeenCalledWith(expect.stringMatching(
             scenario === "expired dependency" ? /Source changed.+Nothing was moved/
-              : changedLayer ? /Layer.+Nothing was changed/ : /Nothing was changed/
+              : changedLayer ? /dependent operation.+Nothing was changed/ : /Nothing was changed/
           ));
           return;
         }
@@ -8847,7 +8850,7 @@ describe("#2565 registered Move to Another Group", () => {
         const changed = edits.reduce((text, [start, end, replacement]) => text.slice(0, start) + replacement + text.slice(end), source);
         expect(changed).toBe(source
           .replace(`${declaration}\n  }`, `  }\n${declaration.slice(2)}`)
-          .replace("base: face::top", `base: ${shadow ? "module::top" : "top"}`)
+          .replace("base: face::top", `base: ${shadow ? "::top" : "top"}`)
           .replace("export { top: face::top, PublicRead: notch::Use }", "export { top: top, PublicRead: notch::Use }"));
         expect(await readFile(libPath, "utf8")).toBe(library);
 
@@ -8984,7 +8987,7 @@ describe("#2565 registered Move to Another Group", () => {
       .replace("extract E(source: C,", "extract E(source: Closed::C,");
     await inRegisteredHost(async ({doc, editor, command}) => {
       mocks.showQuickPick.mockImplementation(async (rows: readonly { label: string }[]) => {
-        expect(rows.map(row => row.label)).toEqual(["Module body (outside groups)"]);
+        expect(rows.map(row => row.label)).toEqual(["Module body (outside namespaces)"]);
         return rows[0];
       });
       await command();
@@ -9033,7 +9036,7 @@ describe("#2565 registered Move to Another Group", () => {
     async (innerStyle, allowed) => {
       const text = source.replace("  namespace Closed {", [
         "  style A {", "    width: 2px,", "  }", "  style B {", "    width: 2px,", "  }",
-        "  group Outer [A] {", `  group Closed [${innerStyle}] {`
+        "  namespace Outer {", `  namespace Closed {`
       ].join("\n")).replace(curve, curve + "\n  }")
         .replace("intersection(line1: C,", "intersection(line1: Outer::C,")
         .replace("extract E(source: C,", "extract E(source: Outer::C,");
@@ -9093,10 +9096,10 @@ describe("#2565 registered Move to Another Group", () => {
         "  namespace Origin {", moving, "  }",
         "  point Read = offset(from: Origin::Travel#end, dx: X, dy: 1)", "}",
         ...(formal ? ["namespace G1 {", "  instance One = Pattern(X: 1)", "}", "namespace G2 {",
-          "  instance Two = Pattern(X: 3)", "}"] : []),
+          "  instance Two = Pattern(X: 3)", "}", "group G1Set=G1::*", "group G2Set=G2::*"] : []),
         "example {", ...(formal ? [] : ["  instance One = Pattern(X: 1)", "  instance Two = Pattern(X: 3)"]),
         "  instance Control = lib::Other()", "}",
-        ...(formal ? ["layout Sheet {", "  place G1(at: (20,20))", "  place G2(at: (40,20))", "}",
+        ...(formal ? ["layout Sheet {", "  place G1Set(at: (20,20))", "  place G2Set(at: (40,20))", "}",
           "svg SOut(layout:Sheet,layers:[default],margin:1)",
           "print POut(layout:Sheet,layers:[default],paper:a4,orientation:portrait,overlap:0)"] : []), ""
       ].join("\n");
@@ -9111,10 +9114,10 @@ describe("#2565 registered Move to Another Group", () => {
           const result = await rust.evaluateInput(input);
           // The formal projection excludes Example's Control. The moved
           // occurrence is in Destination only in the prospective evaluation.
-          const destination = input.elements.find(element => element.type === "group" && element.name === "Destination");
-          if (action === "formal-only point changed" && destination &&
-              !input.elements.some(element => element.name === "Control") &&
-              input.elements.some(element => element.name === "Travel" && element.parentGroupId === destination.id)) {
+          const travel = input.elements.findIndex(element=>element.name==="Travel");
+          const rail=input.elements.findIndex(element=>element.name==="Rail");
+          if (action === "formal-only point changed" && travel>=0&&rail>=0&&travel<rail &&
+              !input.elements.some(element => element.name === "Control")) {
             const mark = result.computedGeometry.find(element => element.kind === "point" && element.name === "Mark");
             if (!mark || mark.kind !== "point") throw Error("Formal projection omitted unpainted Mark");
             forcedFormalChange = true;
@@ -9190,8 +9193,8 @@ describe("#2565 registered Move to Another Group", () => {
               expect(detail).toContain("Other importing files not checked");
             }
             if (formal) {
-              expect(detail).toMatch(/SVG SOut \/ G1 \(1\)\nTravel behind Rail and Pieces\.Whole/);
-              expect(detail).toMatch(/Print POut \/ G2 \(2\)\nTravel behind Rail and Pieces\.Whole/);
+              expect(detail).toMatch(/SVG SOut \/ G1Set \(1\)\nTravel behind Rail and Pieces\.Whole/);
+              expect(detail).toMatch(/Print POut \/ G2Set \(2\)\nTravel behind Rail and Pieces\.Whole/);
               expect((detail.match(/Formal outputs \(if overlapping\)/g)??[])).toHaveLength(1);
             }
             if (action !== "confirm" && !formal && !japanese && !mixed && !sameNamed) {
@@ -9296,14 +9299,14 @@ describe("#2565 registered Move to Another Group", () => {
         "  namespace Foreign {", "    point Fixed = coordinate(x: 1, y: 2)", "  }",
         "  export { Seed }", "}", ""
       ].join("\n");
-      const author = `    ${kind} DraftBase = from(source: FaceRef.Seed, visible: false)`;
-      const destination = [layerChange ? "    group Destination in OtherLayer {" :
-        differentStyle ? "    group Destination[Guide] {" : disabled ? "    group Destination(enabled:false) {" : "    namespace Destination {", "      point Marker = coordinate(x: 17, y: 19)", "    }"];
+      const author = `    ${kind} DraftBase in Fabric = from(source: FaceRef.Seed)`;
+      const destination = disabled ? ["    if (false) {", "      namespace Destination {", "        point Marker = coordinate(x: 17, y: 19)", "      }", "    }"] : ["    namespace Destination {", "      point Marker = coordinate(x: 17, y: 19)", "    }"];
       const source = [
         "nui 1", 'import "./lib.nui" as lib', "const Settings: lib::Config = lib::Config(x: 1)",
         "module Decoy() {", "  namespace Foreign {", "    point Fixed = coordinate(x: 1, y: 2)", "  }", "}",
         "module Pattern(S: lib::Config) {", "  layer Fabric", ...(layerChange ? ["  layer OtherLayer"] : []),
-        ...(differentStyle ? ["  style Guide {", "    width: 3px,", "  }"] : []), "  instance FaceRef = lib::Face()", "  group Outer in Fabric {",
+        ...(differentStyle ? ["  style Guide {", "    width: 3px,", "  }"] : []), "  instance FaceRef = lib::Face()", "  namespace Outer {",
+        ...(layerChange?["    group DestSet=Destination::*","    apply DestSet(layer: OtherLayer)"]:differentStyle?["    group DestSet=Destination::*","    apply DestSet(style: Guide)"]:[]),
         ...((cross || crossOrder) ? [author, "    line Intervening = segment(start: (5, 6), end: (7, 8))",
           ...(cross ? ["    move DraftBase(from: (7,9), to: (9,9))"] : []), ...destination] : [...destination, author]),
         ...(generated ? ["    transformCopy Copy(startPoint:(0,0), endPoint:(0,10), parts:[Top: DraftBase])"] : []),
@@ -9342,7 +9345,7 @@ describe("#2565 registered Move to Another Group", () => {
         mocks.showQuickPick.mockImplementation(async (rows: readonly { label: string }[]) => {
           expect(rows.some(row => row.label.endsWith("Foreign"))).toBe(false);
           if (foreign) {
-            const id = original.sourceLexicalNamespace?.allDeclarations.find(d => d.kind === "group" && d.name === "Foreign")?.statementId;
+            const id = original.sourceLexicalNamespace?.allDeclarations.find(d => d.kind === "namespace" && d.name === "Foreign")?.statementId;
             expect(id).toBeDefined();
             return { label: "Foreign", destination: { id, path: ["Foreign"] } };
           }
@@ -9420,7 +9423,7 @@ describe("#2565 registered Move to Another Group", () => {
   it.each(["safe", "nonadjacent", "foreign destination", "saved dependency changed"] as const)(
     "#2638 registered authored from point: %s", async scenario => {
       const nonadjacent = scenario === "nonadjacent";
-      const point = "    point DraftBase = from(source: FaceRef.Tip, visible: false)";
+      const point = "    point DraftBase = from(source: FaceRef.Tip)";
       const destination = ["    namespace Destination {", "      point Marker = coordinate(x: 17, y: 19)", "    }"];
       const source = [
         "nui 1", 'import "./lib.nui" as lib', "const Settings: lib::Config = lib::Config(x: 1)",
@@ -9485,7 +9488,7 @@ describe("#2565 registered Move to Another Group", () => {
           expect(option).toBeDefined();
           if (scenario === "foreign destination") {
             const id = original.sourceLexicalNamespace?.allDeclarations.find(declaration =>
-              declaration.kind === "group" && declaration.name === "Foreign")?.statementId;
+              declaration.kind === "namespace" && declaration.name === "Foreign")?.statementId;
             expect(id).toBeDefined();
             return { label: "Foreign", destination: { id, path: ["Foreign"] } };
           }
@@ -9548,12 +9551,12 @@ describe("#2565 registered Move to Another Group", () => {
 
   it.each(["safe", "underindented comments", "style", "layer", "visible", "stale", "forged", "nonadjacent", "public"] as const)(
     "#2714 registered static Group subtree: %s", async scenario => {
-      const destination = "    group Dest" + (scenario === "layer" ? " in Other" :
-        scenario === "style" ? "[Guide]" : scenario === "visible" ? "(visible: false)" : "") + " {";
+      const destination = "    namespace Dest {";
       const root = [
         "nui 1", 'import "./lib.nui" as Lib', "module Face(X: number) {",
         "  layer Common", "  layer Other", "  style Guide {", "    width: 3px,", "  }",
-        "  instance Base = Lib::Seed(X: X)", "  group Seam in Common {",
+        "  instance Base = Lib::Seed(X: X)", "  namespace Seam {",
+        ...(scenario==="layer"||scenario==="visible"?["    group DestSet=Dest::*","    apply DestSet(layer: Other)"]:scenario==="style"?["    group DestSet=Dest::*","    apply DestSet(style: Guide)"]:[]),
         "    point Origin = offset(from: Base.Anchor, dx: 0, dy: 0)",
         destination, "      point Origin = coordinate(x: 900, y: 40)"
       ];
@@ -9568,12 +9571,12 @@ describe("#2565 registered Move to Another Group", () => {
       const source = [
         ...root, "    }",
         ...(scenario === "nonadjacent" ? ["    point Between = coordinate(x: 20, y: 30)"] : []),
-        ...box, "  }", "  point Read = offset(from: Seam::box::Tip, dx: 1, dy: 0)",
+        ...box, "    point Tail = coordinate(x: 80, y: 80)", "  }", "  point Read = offset(from: Seam::box::Tip, dx: 1, dy: 0)",
         ...(scenario === "public" ? ["  export { Result: Seam::box::Tip }"] : []), ...instances
       ].join("\n");
       const expected = [
         ...root, ...box.map(line => exactComments.includes(line) ? line : "  " + line.replace("from: Origin", "from: Seam::Origin")),
-        "    }", "  }", "  point Read = offset(from: Seam::Dest::box::Tip, dx: 1, dy: 0)", ...instances
+        "    }", "    point Tail = coordinate(x: 80, y: 80)", "  }", "  point Read = offset(from: Seam::Dest::box::Tip, dx: 1, dy: 0)", ...instances
       ].join("\n");
       const library = "nui 1\nexport module Seed(X: number) {\npoint Anchor = coordinate(x: X, y: 0)\nexport { Anchor }\n}\n";
       await inRegisteredHost(async ({ doc, editor, libPath, command, host }) => {
@@ -9594,7 +9597,7 @@ describe("#2565 registered Move to Another Group", () => {
           expect(rows.map(row => row.label)).toEqual([expect.stringMatching(/Dest$/)]);
           if (scenario === "stale") await writeFile(libPath, library + "// stale\n");
           if (scenario === "forged") {
-            const id = before.sourceLexicalNamespace?.allDeclarations.find(declaration => declaration.kind === "group" && declaration.name === "Token")?.statementId;
+            const id = before.sourceLexicalNamespace?.allDeclarations.find(declaration => declaration.kind === "namespace" && declaration.name === "Token")?.statementId;
             return { label: "Token", destination: { id, path: ["Seam", "box", "Token"] } };
           }
           return rows[0];
@@ -9631,8 +9634,8 @@ describe("#2565 registered Move to Another Group", () => {
             };
           };
           const original = await evaluate(before);
-          expect(original.order).toHaveLength(26);
-          expect(original.geometry).toHaveLength(14);
+          expect(original.order).toHaveLength(20);
+          expect(original.geometry).toHaveLength(16);
           for (const [bytes, reason] of [[changed, undefined], [source, 1], [changed, 2]] as const) {
             doc.setSourceText(bytes);
             doc.version++;
@@ -9640,7 +9643,7 @@ describe("#2565 registered Move to Another Group", () => {
             expect(await evaluate(await capture(bytes))).toEqual(original);
           }
         } finally { await rust.dispose(); }
-      }, source, true, { focus: "group box", name: "box", type: "group", library });
+      }, source, true, { focus: "namespace box", name: "box", type: "namespace", library });
     }
   );
 
@@ -9658,8 +9661,8 @@ describe("#2565 registered Move to Another Group", () => {
         "nui 1", 'import "./lib.nui" as lib', "module Face(X: number) {", "  layer Common",
         "  style Guide {", "    width: 3px,", "  }", "  instance Seed = lib::Seed(X: X)",
         "  point Origin = coordinate(x: 100, y: 200)",
-        "  group Seam" + ((scenario === "layer" || scenario === "sibling only") ? " in Common" : scenario === "style" ? "[Guide]" :
-          scenario === "visible" ? "(visible: false)" : "") + " {",
+        ...(["layer","style","visible","sibling only"].includes(scenario)?["  group SeamSet=Seam::*", scenario==="style"?"  apply SeamSet(style: Guide)":"  apply SeamSet(layer: Common)"]:[]),
+        "  namespace Seam {",
         "    point Origin = offset(from: Seed.Anchor, dx: 0, dy: 0)"
       ];
       const close = ["    // belongs to Seam  \t", "  } // Seam closing comment  \t"];
@@ -9667,8 +9670,8 @@ describe("#2565 registered Move to Another Group", () => {
         "  \t", `  point Read = offset(from: Seam::${scenario === "nested" ? "Wrapper::" : ""}Box::Tip, dx: 1, dy: 0)`,
         "  line After = segment(start: Read, end: (30, 0))", "}",
         ...(scenario === "foreign" ? ["module Other() {", "  namespace Decoy {", "    point Tip = coordinate(x: 100, y: 200)", "  }", "}"] : []),
-        "namespace Sheet {", "  instance One = Face(X: 2)", "  instance Two = Face(X: 7)", "}",
-        "layout L {", "  place Sheet(at: (0, 0))", "}",
+        "namespace Sheet {", "  instance One = Face(X: 2)", "  instance Two = Face(X: 7)", "}", "group SheetSet=Sheet::*",
+        "layout L {", "  place SheetSet(at: (0, 0))", "}",
         "svg Vector(layout: L, layers: [default], margin: 1)",
         "print Paper(layout: L, layers: [default], paper: a4, orientation: portrait, overlap: 0)",
         "example {", "  point PreviewOnly = coordinate(x: 91, y: 2)", "}", ""
@@ -9716,8 +9719,9 @@ describe("#2565 registered Move to Another Group", () => {
               ? "nuinuiCAD: 「Seam」の直後のModule本体: 移動先に同じ名前の宣言があります。 変更はありません。"
               : "nuinuiCAD: Module body after “Seam”: The destination already has a declaration with this name. Nothing was changed.");
           } else if (scenario === "layer" || scenario === "style" || scenario === "visible") {
-            expect(mocks.showWarningMessage).toHaveBeenCalledExactlyOnceWith(
-              "nuinuiCAD: Module body after “Seam”: The move could not preserve visibility, enabled state, or an explicit Style or Layer. Nothing was changed.");
+            expect(mocks.showWarningMessage).toHaveBeenCalledExactlyOnceWith(scenario === "style"
+              ? "nuinuiCAD: Module body after “Seam”: The move could not preserve visibility, enabled state, or an explicit Style or Layer. Nothing was changed."
+              : "nuinuiCAD: Module body after “Seam”: A dependent operation could not be preserved. Nothing was changed.");
           } else if (scenario === "public") {
             expect(mocks.showWarningMessage).toHaveBeenCalledExactlyOnceWith(
               "nuinuiCAD: Module body after “Seam”: A dependent operation could not be preserved. Nothing was changed.");
@@ -9725,7 +9729,7 @@ describe("#2565 registered Move to Another Group", () => {
             expect(mocks.showWarningMessage).not.toHaveBeenCalled();
           } else if (scenario === "early" || scenario === "nested") {
             expect(mocks.showWarningMessage).toHaveBeenCalledExactlyOnceWith(
-              "nuinuiCAD: There is no eligible preceding sibling Group or verified Module body position after the parent. Nothing was moved.");
+              "nuinuiCAD: There is no eligible preceding sibling namespace or verified Module body position after the parent. Nothing was moved.");
           }
           return;
         }
@@ -9770,6 +9774,7 @@ describe("#2565 registered Move to Another Group", () => {
                 row.origin?.callerModuleDefinitionIdentity, row.runtimeInstancePath, row.conditionalBranch]
             }));
             const moved = compiled.document.elements.filter(element => element.name === "Box").map(element => element.id);
+            expect(moved).toEqual([]);
             return {
               rows, moved, endpoints, output, geometry: payload.computedGeometry, base: payload.instanceBaseGeometry,
               order: compiled.document.elements.map(element => [element.id, element.type]),
@@ -9778,7 +9783,7 @@ describe("#2565 registered Move to Another Group", () => {
           };
           const original = await evaluate(before);
           expect(original.geometry).toHaveLength(17);
-          expect(original.moved).toHaveLength(2);
+          expect(original.moved).toHaveLength(0);
           for (const [bytes, reason] of [[changed, undefined], [source, 1], [changed, 2]] as const) {
             doc.setSourceText(bytes); doc.version++; doc.isDirty = true; emitDocumentChange(doc, reason);
             const result = await evaluate(await capture(bytes));
@@ -9795,7 +9800,7 @@ describe("#2565 registered Move to Another Group", () => {
             }
           }
         } finally { await rust.dispose(); }
-      }, source, true, { focus: "group Box", name: "Box", type: "group", library });
+      }, source, true, { focus: "namespace Box", name: "Box", type: "namespace", library });
     }
   );
 

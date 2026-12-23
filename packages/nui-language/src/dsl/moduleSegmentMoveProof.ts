@@ -358,20 +358,25 @@ export const proveStaticSiblingSegmentMovePreconditions = (
     if (key(occurrences(oldPlan)) !== key([...moved].sort()) || key(occurrences(newPlan)) !== key([...moved].sort()))
       return reject("occurrence");
     const parentMatches = (
-      table: typeof oldPlan, row: typeof oldPlan.executionStatements[number], groupId: string
+      compiled: CompiledDslDocument, table: typeof oldPlan, row: typeof oldPlan.executionStatements[number], groupId: string
     ) => {
       const owner = row.parentGroupId ? table.originByRuntimeElementId.get(row.parentGroupId) : undefined;
-      return owner?.kind === "moduleBody" && owner.sourceStatementId === groupId &&
-        owner.sourceDocumentId === oldContext.rootDocumentId && owner.moduleDefinitionStatementId === input.moduleId &&
-        row.sourceBlockChild && row.runtimeInstancePath?.length &&
+      const lexical = compiled.sourceLexicalNamespace && staticSourceOwnerForStatement(compiled.sourceLexicalNamespace, row.sourceStatementIndex);
+      const ids = compiled.statementMap?.statementIdByStatementIndex;
+      const scopeIndex = lexical?.scopes[0]?.openingStatementIndex;
+      const moduleIndex = lexical?.boundary.openingStatementIndex;
+      return lexical?.boundary.kind === "module" && scopeIndex != null && moduleIndex != null &&
+        ids?.get(scopeIndex) === groupId && ids.get(moduleIndex) === input.moduleId &&
+        owner?.kind === "moduleInstance" && owner.moduleDefinitionStatementId === input.moduleId &&
+        !row.sourceBlockChild && row.runtimeInstancePath?.length &&
         key(row.runtimeInstancePath) === key(owner.runtimeInstancePath);
     };
     const paths = new Set<string>();
     for (const id of moved) {
       const old = oldRows.get(id);
       const next = newRows.get(id);
-      if (!old || !next || old.type !== "line" || !parentMatches(oldPlan, old, origin[0]!) ||
-          !parentMatches(newPlan, next, input.destinationId)) return reject("occurrence");
+      if (!old || !next || old.type !== "line" || !parentMatches(before, oldPlan, old, origin[0]!) ||
+          !parentMatches(after, newPlan, next, input.destinationId)) return reject("occurrence");
       paths.add(key(old.runtimeInstancePath));
     }
     if (paths.size !== moved.size) return reject("occurrence");

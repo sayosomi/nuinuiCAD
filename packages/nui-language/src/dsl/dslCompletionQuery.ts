@@ -10,7 +10,6 @@ import { queryDslLocalArgumentCompletion } from "./dslLocalArgumentQueries";
 import { scanCallArgs, scanDslNesting } from "./dslArgScanner";
 import { readableRecordFields } from "./recordSemanticAnalysis";
 import { isModuleLookupVisibleWithinBody, resolveModuleLexicalPath } from "./moduleLexicalResolution";
-import { mirrorCopyGroupDeclarationAt } from "./mirrorCopyGroupReference";
 import { extractOperandLookupIndex } from "./extractSemantic";
 import { bezierKnotFields } from "./dslBezierKnots";
 import { dslModuleParameterTypeNames, dslTypedDeclarationTypeNames } from "./dslDeclarationParser";
@@ -1698,25 +1697,6 @@ const statementElementReferenceCandidates = (
   });
 };
 
-const mirrorCopyGroupCandidates = (
-  context: Extract<Exclude<DslCompletionContext, null>, { kind: "parameter" }>,
-  compiled: CompiledDslDocument | undefined,
-  statementIndex: number
-): DslCompletionCandidate[] => {
-  const namespace = compiled?.sourceLexicalNamespace;
-  const statement = compiled?.statements[statementIndex];
-  if (!namespace || !compiled || statement?.kind !== "element" || statement.type !== "symmetricCopyLine" ||
-      context.parameter.definition.kind !== "lineReferenceList") return [];
-  return namespace.allDeclarations.flatMap(declaration => {
-    if (declaration.kind !== "group" || moduleOwnerIndexOf(compiled.statements, declaration.statementIndex) !==
-      moduleOwnerIndexOf(compiled.statements, statementIndex)) return [];
-    const sourceText = formatDslReferencePath({ absolute: false, segments: [declaration.name] });
-    return mirrorCopyGroupDeclarationAt(namespace, statementIndex, sourceText)?.statementId === declaration.statementId
-      ? [{ kind: "geometry", label: declaration.name, identity: declaration.statementId, sourceText }]
-      : [];
-  });
-};
-
 const sourceScopeAtPosition = (
   compiled: CompiledDslDocument,
   namespace: NonNullable<CompiledDslDocument["sourceLexicalNamespace"]>,
@@ -2276,10 +2256,9 @@ const queryCandidates = (
     const references = compiled && exact && isInsideModuleSemanticStatement(compiled, position)
       ? moduleBodyReferenceCandidates(input, position, semantic, compiled, exact, statementIndex, null)
       : statementElementReferenceCandidates(context, compiled, statementIndex);
-    const groupCandidates = exact ? mirrorCopyGroupCandidates(context, compiled, statementIndex) : [];
     return context.extractBoundary
       ? [...["start", "end"].map(label => ({ kind: "literal" as const, label })), ...references]
-      : groupCandidates.length > 0 ? uniqueCandidates([...references, ...groupCandidates]) : references;
+      : references;
   }
   return [];
 };

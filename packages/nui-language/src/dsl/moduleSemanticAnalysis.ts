@@ -2,7 +2,7 @@ import { modifierConstReference, modifierStylePaintRead, modifierOptionalPaintCo
 import { styleReadPropertyType } from "../model/drawingModifierInspection";
 import { scanLabelTextTemplate } from "../scalars/textTemplateScan";
 import { bezierPriorParentSlots, hasBezierParentLocalArgument, geometryLocalArgumentParameters, containsCallLocalArgument, parseCallLocalArgumentExpression } from "../scalars/callLocalArgumentReferences";
-import { invalidMirrorCopyGroupReference, legacyMirrorCopyGroupSelector, resolveMirrorCopyGroupReference } from "./mirrorCopyGroupReference";
+import { legacyMirrorCopyGroupSelector } from "./mirrorCopyGroupReference";
 import { analyzeExtractMember, extractOperandLookupIndex } from "./extractSemantic";
 import { structuredReferenceSource } from "./dslStructuredReferenceSource";
 import { bezierKnotScalarArguments, parseBezierKnots, knotSpans, knotField } from "./dslBezierKnots";
@@ -23,7 +23,6 @@ import {
   sourceModuleBodyGeometryScope,
   resolveSourceGeneratedPart,
   resolveSourceLexicalPathFromDeclaration,
-  sourceNamespaceScopeIdsForDeclaration,
   type SourceLexicalDeclaration,
   type SourceLexicalLookup,
   type SourceLexicalExternalLookup,
@@ -3074,8 +3073,7 @@ export const analyzeModuleSemantics = (input: ModuleSemanticAnalysisInput): Modu
       statement?.kind === "element" &&
       statement.type === "symmetricCopyLine"
     ) {
-      const references = mirrorCopyGroupReferences(statementIndex, ownerIndex, rawValue, span);
-      if (references) return references[0] ?? geometryReference(rawValue, span, "line", null, "invalid", null, "lineReferenceList", span);
+      if (rejectRetiredMirrorCopySelector(statementIndex, rawValue, span)) return geometryReference(rawValue, span, "line", null, "invalid", null, "lineReferenceList", span);
       const collection = collectionReferenceSemantic(statementIndex, ownerIndex, rawValue, span, {
         kind: "array", elementType: { kind: "path" }
       });
@@ -5595,97 +5593,11 @@ export const analyzeModuleSemantics = (input: ModuleSemanticAnalysisInput): Modu
     }
   };
 
-  const expandedMirrorCopyGroupReferencesBySite = new Map<string, readonly ModuleGeometryReferenceSemantic[]>();
-  const mirrorCopyGroupReferences = (
-    statementIndex: number,
-    ownerIndex: number | null,
-    selector: string,
-    span: DslSpan
-  ): ModuleGeometryReferenceSemantic[] | null => {
-    if (selector.trim().startsWith("@")) {
-      addLocal(statementIndex, issue(
-        legacyMirrorCopyGroupSelector.code, span, legacyMirrorCopyGroupSelector.message,
-        { presentation: legacyMirrorCopyGroupSelector.presentation }
-      ));
-      return [];
-    }
-    const group = resolveMirrorCopyGroupReference(sourceNamespace, statementIndex, selector);
-    if (!group) return null;
-    if (!group.bare) {
-      addLocal(statementIndex, issue(
-        invalidMirrorCopyGroupReference.code, span, invalidMirrorCopyGroupReference.message,
-        { presentation: invalidMirrorCopyGroupReference.presentation }
-      ));
-      return [];
-    }
-    const groupDeclaration = group.declaration;
-    const selectedOwner = moduleOwnerIndexOf(statements, groupDeclaration.statementIndex);
-    if (selectedOwner !== moduleOwnerIndexOf(statements, statementIndex) || (ownerIndex !== null && selectedOwner !== ownerIndex)) {
-      addLocal(statementIndex, issue(
-        "module-outer-capture",
-        span,
-        `mirrorCopy group「${groupDeclaration.name}」は現在の Module scope から参照できません。`,
-        { relatedSources: relatedForDeclaration(groupDeclaration), presentation: { key: "diagnostic.module-outer-capture", parameters: { name: groupDeclaration.name } } }
-      ));
-      return [];
-    }
-
-    const descendants: SourceLexicalDeclaration[] = [];
-    const visitedScopes = new Set<string>();
-    const visitScopes = (scopeIds: readonly string[]) => {
-      for (const scopeId of scopeIds) {
-        if (visitedScopes.has(scopeId)) continue;
-        visitedScopes.add(scopeId);
-        for (const child of sourceNamespace.declarationsByScope.get(scopeId) ?? []) {
-          const childScopes = sourceNamespaceScopeIdsForDeclaration(sourceNamespace, child);
-          if (childScopes.length) {
-            visitScopes(childScopes);
-          } else if (
-            child.kind === "geometry" &&
-            child.statement.kind === "element" &&
-            child.statement.construction !== "mirrorCopy" &&
-            isModuleGeometryInterfaceAssignable(moduleGeometryInterfaceTypeOfElement(child.statement), "path")
-          ) {
-            descendants.push(child);
-          }
-        }
-      }
-    };
-    visitScopes(sourceNamespaceScopeIdsForDeclaration(sourceNamespace, groupDeclaration));
-
-    const references = descendants.flatMap((declaration) => {
-      const target = declarationGeometryTarget(declaration, stableStatementIdByIndex);
-      const actualInterfaceType = declaration.statement.kind === "element"
-        ? moduleGeometryInterfaceTypeOfElement(declaration.statement)
-        : null;
-      if (!target || !actualInterfaceType || !isModuleGeometryInterfaceAssignable(actualInterfaceType, "path")) return [];
-      if (moduleOwnerIndexOf(statements, declaration.statementIndex) !== selectedOwner) return [];
-      const stagePath = input.resolveGeometryStageSelection?.({
-        useStatementIndex: statementIndex,
-        statementId: target.statementId,
-        members: []
-      }).stagePath ?? ["final"];
-      return [geometryReference(
-        selector,
-        span,
-        "line",
-        { ...target, stagePath },
-        "resolved",
-        null,
-        "lineReferenceList",
-        span
-      )];
-    });
-    if (references.length === 0) {
-      addLocal(statementIndex, issue(
-        "mirror-copy-group-empty",
-        span,
-        `mirrorCopy group「${groupDeclaration.name}」にline-like geometry declarationがありません。`,
-        { relatedSources: relatedForDeclaration(groupDeclaration), presentation: { key: "diagnostic.mirror-copy-group-empty", parameters: { name: groupDeclaration.name } } }
-      ));
-    }
-    expandedMirrorCopyGroupReferencesBySite.set(`${statementIndex}:${span.start}:${span.end}`, references);
-    return references;
+  const rejectRetiredMirrorCopySelector = (statementIndex:number,selector:string,span:DslSpan):boolean=>{
+    if(!selector.trim().startsWith("@"))return false;
+    addLocal(statementIndex,issue(legacyMirrorCopyGroupSelector.code,span,legacyMirrorCopyGroupSelector.message,
+      {presentation:legacyMirrorCopyGroupSelector.presentation}));
+    return true;
   };
 
   const resolveRootGeometry = (
@@ -8911,11 +8823,7 @@ export const analyzeModuleSemantics = (input: ModuleSemanticAnalysisInput): Modu
           cursor = offset + token.length;
           const tokenSpan = { start: valueSpan.start + Math.max(0, offset), end: valueSpan.start + Math.max(0, offset) + token.length };
           if (elementType === "symmetricCopyLine" && parameterKey === "baseLineIds") {
-            const references = mirrorCopyGroupReferences(statementIndex, null, token.trim(), tokenSpan);
-            if (references) {
-              for (const reference of references) sites.push({ parameterKey, span: tokenSpan, reference, runtimeOnly: true });
-              continue;
-            }
+            if (rejectRetiredMirrorCopySelector(statementIndex, token.trim(), tokenSpan)) continue;
             const collection = collectionReferenceSemantic(statementIndex, null, token, tokenSpan, {
               kind: "array", elementType: { kind: "path" }
             });
@@ -10297,17 +10205,7 @@ export const analyzeModuleSemantics = (input: ModuleSemanticAnalysisInput): Modu
     }
     mappedGeometryCollectionBodiesByDefinition.set(definition.statementIndex, mappedGeometryCollectionBodies);
     localGeometryValuesByDefinition.set(definition.statementIndex, body.localGeometryValues);
-    bodyStatementsByDefinition.set(definition.statementIndex, body.bodyStatements.map((bodyStatement) => ({
-      ...bodyStatement,
-      geometryReferences: bodyStatement.geometryReferences.flatMap((site) => {
-        const expanded = expandedMirrorCopyGroupReferencesBySite.get(
-          `${bodyStatement.statementIndex}:${site.span.start}:${site.span.end}`
-        );
-        return expanded?.length
-          ? expanded.map((reference) => ({ ...site, span: reference.span, reference, runtimeOnly: true }))
-          : [site];
-      })
-    })));
+    bodyStatementsByDefinition.set(definition.statementIndex, body.bodyStatements);
     const definitionRecordValues: ModuleRecordValueSemantic[] = [...(recordAnalysis?.valuesByStatementId.values() ?? [])]
       .filter((value) => moduleOwnerIndexOf(statements, value.statementIndex) === definition.statementIndex)
       .sort((left, right) => left.statementIndex - right.statementIndex)

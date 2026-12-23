@@ -332,7 +332,7 @@ export const diagnosticTranslationCatalog = {
   "diagnostic.style-background-invalid": { en: "Style background must be foreground, muted, accent, info, warning, error, #RRGGBB, or none.", ja: "style の background は foreground / muted / accent / info / warning / error、#RRGGBB、または none で指定してください。" },
   "diagnostic.style-fill-opacity-invalid-number": { en: "Style fillOpacity must be a finite number.", ja: "style の fillOpacity は有限な数値で指定してください。" },
   "diagnostic.style-fill-opacity-out-of-range": { en: "Style fillOpacity must be between 0 and 1 inclusive.", ja: "style の fillOpacity は 0 以上 1 以下で指定してください。" },
-  "diagnostic.mirror-copy-legacy-group-selector": { en: "Use an ordinary Group reference without @ in mirrorCopy.", ja: "mirrorCopy の group は @ を付けず通常の参照で指定してください。" },
+  "diagnostic.mirror-copy-legacy-group-selector": { en: "Use a list of line or path references in mirrorCopy instead of @Group.", ja: "mirrorCopy には @Group ではなく、線や path の参照配列を指定してください。" },
   "diagnostic.mirror-copy-invalid-group-reference": { en: "A Group reference in mirrorCopy cannot have an index or property.", ja: "mirrorCopy の group には添字やプロパティを指定できません。" },
   "diagnostic.style-const-unresolved": { en: "Style const '{name}' is not resolvable in this scope.", ja: "style の定数「{name}」をこのスコープで解決できません。" },
   "diagnostic.style-const-invalid-type": { en: "Style property '{property}' requires a const of the appropriate type, not '{name}'.", ja: "style の {property} に指定した「{name}」は対応する型の const ではありません。" },

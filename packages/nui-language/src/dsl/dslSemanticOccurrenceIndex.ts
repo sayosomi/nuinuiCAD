@@ -10,7 +10,6 @@ import { readableRecordFields, resolveRecordMember } from "./recordSemanticAnaly
 import { tokenizeScalarExpression } from "../scalars/expressionTokenizer";
 import { collectScalarExpressionReferences } from "../scalars/expressionReferenceCollector";
 import { parseScalarExpression } from "../scalars/expressionParser";
-import { mirrorCopyGroupDeclarationAt } from "./mirrorCopyGroupReference";
 import { parseGeometryArrayExpression } from "./geometryArrayExpression";
 import { extractOperandLookupIndex } from "./extractSemantic";
 import { exactPhysicalSpan } from "./dslDiagnosticSpan";
@@ -2486,11 +2485,6 @@ const addMirrorCopyGroupOccurrences = (compiled: CompiledDslDocument, add: AddOc
     const members = expression.kind === "literal" ? expression.members : [{ text: input.value, span: expression.span }];
     for (const member of members) {
       const span = { start: input.valueStart + member.span.start, end: input.valueStart + member.span.end };
-      const declaration = expression.kind === "literal" ? mirrorCopyGroupDeclarationAt(namespace, statementIndex, member.text) : null;
-      if (declaration) {
-        addQualifiedPathOccurrences(compiled, add, statementIndex, span, declarationIdentity(compiled, declaration));
-        continue;
-      }
       const reference = parseDslSourceReference(member.text);
       if (reference.kind !== "valid" || reference.reference.property || reference.reference.occurrenceIndex !== null) continue;
       const { path } = reference.reference;

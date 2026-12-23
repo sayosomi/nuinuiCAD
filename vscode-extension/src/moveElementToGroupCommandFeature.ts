@@ -183,7 +183,7 @@ export const registerVscodeMoveElementToGroupCommandFeature = ({
       if (!choices.length) {
         if (liftRefusal) return warnRefusal(liftRefusal.reason, liftRefusal.detail, liftRefusal.parent);
         if (target.subtreeStatementIndices) {
-          warn("There is no eligible preceding sibling Group or verified Module body position after the parent. Nothing was moved.",
+          warn("There is no eligible preceding sibling namespace or verified Module body position after the parent. Nothing was moved.",
             "直前の兄弟グループか、親の直後のModule本体に、安全な移動先を確認できませんでした。変更はありません。");
         } else {
           warn("There is no other namespace in this file.", "このファイルに別の移動先名前空間はありません。");

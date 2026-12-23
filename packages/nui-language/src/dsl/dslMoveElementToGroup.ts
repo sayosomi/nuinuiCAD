@@ -96,7 +96,7 @@ export type MoveElementSource = {
 };
 
 const authoredStaticGroup = (statement: CompiledDslDocument["statements"][number]) =>
-  statement.kind === "group" && !!statement.name;
+  (statement.kind === "namespace" || statement.kind === "group") && !!statement.name;
 
 const staticSubtreeIndices = (compiled: CompiledDslDocument, index: number) => {
   const close = compiled.statementMap?.statements[index]?.closeBraceLine;
@@ -207,8 +207,16 @@ export const queryMoveElementSource = (
   if (isGroup && !subtree) return null;
   const { groups, module } = owner;
   if (module) {
-    const entries = moduleRuntimeEntriesForSource(compiled, statementId, module.id);
-    if (!entries.length || entries.some(entry => entry.sourceStatementIndex !== statementIndex)) return null;
+    const sourceIndices = new Set(subtree ?? [statementIndex]);
+    const sourceIds = new Set([...sourceIndices].flatMap(index => {
+      const id = compiled.statementMap?.statementIdByStatementIndex?.get(index);
+      return id ? [id] : [];
+    }));
+    const entries = (compiled.moduleMaterialization?.executionStatements ?? []).filter(entry =>
+      sourceIds.has(entry.sourceStatementId) && entry.origin?.kind === "moduleBody" &&
+      entry.origin.sourceDocumentId === compiled.moduleRuntimeContext?.rootDocumentId &&
+      entry.origin.moduleDefinitionStatementId === module.id);
+    if (!entries.length || entries.some(entry => !sourceIndices.has(entry.sourceStatementIndex))) return null;
     const parentAuthorId = runtimeGroup(compiled, groups)?.id;
     const origins = compiled.moduleMaterialization?.originByRuntimeElementId;
     if (entries.some(entry => {
@@ -516,8 +524,13 @@ const projectMove = (
     if (moved === undefined) return null;
     const nextOwner = ordinaryOwner(candidate, moved);
     if (!nextOwner || nextOwner.module?.id !== target.module?.id || (nextOwner.groups.at(-1)?.id ?? null) !== destinationId) return null;
-    if (target.module ? !moduleRuntimeEntriesForSource(candidate, target.statementId, target.module.id).length
-      : candidate.statementMap?.elementIdByStatementIndex.get(moved) !== target.elementId) return null;
+    if (target.module) {
+      // A lexical namespace has no drawable row. The complete set of moved
+      // descendant occurrences is proved by moduleMoveRuntimeRefusal below.
+      if (compiled.statements[target.statementIndex]?.kind === "namespace") {
+        if (candidate.statements[moved]?.kind !== "namespace" || !target.subtreeStatementIndices?.length) return null;
+      } else if (!moduleRuntimeEntriesForSource(candidate, target.statementId, target.module.id).length) return null;
+    } else if (candidate.statementMap?.elementIdByStatementIndex.get(moved) !== target.elementId) return null;
   }
 
   const mapOffset = (offset: number) => {
@@ -712,12 +725,20 @@ const moduleMoveRuntimeRefusal = (
   const moved = new Set(target.runtimeElementIds);
   const signature = (table: typeof oldPlan) => table.executionStatements.map(entry => JSON.stringify([
     entry.runtimeElementId, entry.sourceStatementId, entry.type, entry.instancePath, entry.runtimeInstancePath,
-    entry.conditionalBranch, moved.has(entry.runtimeElementId) ? null : [entry.parentGroupId, entry.sourceBlockChild],
+    entry.conditionalBranch, (before.statements[target.statementIndex]?.kind !== "namespace" && moved.has(entry.runtimeElementId)) ? null : [entry.parentGroupId, entry.sourceBlockChild],
     table.sourceExecutionPositionByRuntimeElementId.get(entry.runtimeElementId),
     entry.origin?.sourceIdentity, entry.origin?.moduleDefinitionIdentity, entry.origin?.callerModuleDefinitionIdentity
   ]));
-  const resultingEntries = moduleRuntimeEntriesForSource(next, target.statementId, module.id);
-  const bodyLift = Boolean(target.subtreeStatementIndices) && destinationId === null;
+  const namespaceSubtree = before.statements[target.statementIndex]?.kind === "namespace";
+  const sourceIds = new Set((target.subtreeStatementIndices ?? [target.statementIndex]).flatMap(index => {
+    const id = before.statementMap?.statementIdByStatementIndex?.get(index);
+    return id ? [id] : [];
+  }));
+  const resultingEntries = namespaceSubtree ? newPlan.executionStatements.filter(entry =>
+    sourceIds.has(entry.sourceStatementId) && entry.origin?.kind === "moduleBody" &&
+    entry.origin.sourceDocumentId === newPlan.rootDocumentId && entry.origin.moduleDefinitionStatementId === module.id)
+    : moduleRuntimeEntriesForSource(next, target.statementId, module.id);
+  const bodyLift = !namespaceSubtree && Boolean(target.subtreeStatementIndices) && destinationId === null;
   if (bodyLift && (oldPlan.executionStatements.some(entry => moved.has(entry.runtimeElementId) && !entry.sourceBlockChild) ||
       resultingEntries.some(entry => entry.sourceBlockChild))) return "module-execution";
   if (resultingEntries.some(entry => {
