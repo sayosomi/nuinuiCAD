@@ -1166,8 +1166,9 @@ export const resolveSourceOutputLayerPath = (
   if (!name) return resolution;
   const startScope = index.scopeIndex.scopeOfStatement.get(statementIndex);
   if (!startScope) return resolution;
+  const root = path.absolute ? sourceAbsoluteRootScope(index, statementIndex) : null;
   const scopes = path.segments.length === 1
-    ? path.absolute ? [index.scopeIndex.rootScopeId] : closedModuleScopeChain(index.scopeIndex, startScope)
+    ? path.absolute ? root ? [root] : [] : closedModuleScopeChain(index.scopeIndex, startScope)
     : (() => {
         const parent = resolveSourceLexicalPath(index, statementIndex, {
           ...path, segments: path.segments.slice(0, -1)
@@ -1302,10 +1303,11 @@ export const lexicalReferencePathToDeclaration = (
     const lookup = resolveSourceLexicalPath(namespace, useIndex, { absolute, segments });
     return lookup.kind === "resolved" && lookup.declaration.statementId === statementId;
   };
+  const absoluteRoot = sourceAbsoluteRootScope(namespace, useIndex);
   let scopeId: string | null = declaration.scopeId;
   while (scopeId !== null) {
     if (resolves(false)) return { path: { absolute: false, segments }, declaration };
-    if (scopeId === sourceAbsoluteRootScope(namespace, useIndex) && resolves(true)) return { path: { absolute: true, segments }, declaration };
+    if (scopeId === absoluteRoot && resolves(true)) return { path: { absolute: true, segments }, declaration };
     const scope = namespace.scopeIndex.scopes.get(scopeId);
     if (!scope || (scope.kind !== "group" && scope.kind !== "namespace" && scope.kind !== "extract")) break;
     const owner = namespace.allDeclarations.find((item) => sourceNamespaceScopeIdForDeclaration(item) === scopeId);

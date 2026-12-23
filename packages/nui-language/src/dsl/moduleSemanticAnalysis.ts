@@ -3120,6 +3120,7 @@ export const analyzeModuleSemantics = (input: ModuleSemanticAnalysisInput): Modu
         addLocal(statementIndex, issue(code, at, message));
         return semantic(null, "invalid");
       };
+      if (sourceNamespace.namespaceTransition) return reject("namespace-module-root-retired", prefix, "module:: は廃止されました。定義ルートの :: を使用してください。");
       if (ownerIndex === null) return reject("module-body-root-outside-module", prefix, "module:: は Module 定義の中でのみ使用できます。");
       const parsed = parseDslSourceReference(trimmed);
       const reference = parsed.kind === "valid" ? parsed.reference : null;
@@ -3590,7 +3591,7 @@ export const analyzeModuleSemantics = (input: ModuleSemanticAnalysisInput): Modu
       return semantic(null, "invalid", null, derivedRole);
     };
     const path = reference.path;
-    const absoluteLookup = ownerIndex === null && path.absolute && reference.occurrenceIndex === null && inputMembers[0] !== "input"
+    const absoluteLookup = (ownerIndex === null || sourceNamespace.namespaceTransition) && path.absolute && reference.occurrenceIndex === null && inputMembers[0] !== "input"
       ? resolveSourceLexicalPath(sourceNamespace, lookupIndex, path)
       : null;
     // Explicit lexical roots never fall back to instance exports. Keep the

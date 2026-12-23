@@ -406,6 +406,7 @@ export type CompiledDslDocument = {
 };
 
 export type CompileDslDocumentOptions = {
+  namespaceTransition?: true;
   skipScalarGeometryUnassignedDraft?: true;
   assignedIntermediateIds?: ReadonlyMap<number, readonly string[]>;
   /** Internal slice gate for #2320 root scalar declarations; remove at cutover. */
@@ -1208,8 +1209,16 @@ const compileDslDocumentInternal = (
   const normalized = source.replace(/\r\n/g, "\n");
   const sourceLines = normalized.split("\n");
   const authored = options.preparsed ?? parseDslSnapshot(
-    { normalizedSource: normalized, sourceRevision: options.sourceRevision ?? 0 }, options.stagedRootScalarReferenceRoles
+    { normalizedSource: normalized, sourceRevision: options.sourceRevision ?? 0 }, options.stagedRootScalarReferenceRoles, options.namespaceTransition
   );
+  if (authored.namespaceTransition !== options.namespaceTransition ||
+      (options.moduleRuntimeContext && options.moduleRuntimeContext.graph.nodes.get(options.moduleRuntimeContext.rootDocumentId)?.artifact.parsed.namespaceTransition !== authored.namespaceTransition)) {
+    return { document: null, majorVersion: null, statementMap: null, statements: authored.statements, sourceLines,
+      spans: { sourceMap: authored.sourceMap, logicalStatementByRangeFrom: authored.logicalStatementByRangeFrom },
+      sourceElementsByStatementIndex: new Map(), diagnostics: [
+      versionDiagnostic(1, "Source の名前空間解釈が一致しません。", "namespace-transition-mismatch")
+    ] };
+  }
   // A numeric measurement marker in a live formal Source parameter is
   // never a construction value. The canonical AST marker/source owner
   // decides the formal fence, independently of authoring draft admission.
@@ -1671,7 +1680,7 @@ const compileDslDocumentInternal = (
     (statement, statementIndex) =>
       (statement.kind === "typedDeclaration" && isCanonicalValueBindingDeclaration(parsed.statements, statementIndex)) ||
       (includeStatement(statement, statementIndex) &&
-        (statement.kind === "recordDefinition" || statement.kind === "example" ||
+        (statement.kind === "recordDefinition" || statement.kind === "example" || statement.kind === "namespace" ||
           statement.kind === "import" ||
           statement.kind === "extract" || statement.kind === "layerDeclaration" ||
           statement.kind === "group" ||
@@ -1713,7 +1722,7 @@ const compileDslDocumentInternal = (
       if ((statement.kind === "layout" || statement.kind === "print" || statement.kind === "svg" || statement.kind === "place") && !stableStatementIdByIndex.has(statementIndex)) {
         stableStatementIdByIndex.set(statementIndex, createStatementIdentity(statement.kind));
       }
-      if ((statement.kind === "extract" || statement.kind === "layerDeclaration" || statement.kind === "modifierDefinition" || statement.kind === "example" ||
+      if ((statement.kind === "namespace" || statement.kind === "extract" || statement.kind === "layerDeclaration" || statement.kind === "modifierDefinition" || statement.kind === "example" ||
           statement.kind === "moduleExportBlock") && !stableStatementIdByIndex.has(statementIndex)) {
         stableStatementIdByIndex.set(statementIndex, createStatementIdentity(statement.kind));
       }
@@ -1756,7 +1765,7 @@ const compileDslDocumentInternal = (
     includeStatement
   );
   const sourceNamespaceRequiresIdentity = (statement: DslStatement) =>
-    statement.kind === "extract" || statement.kind === "layerDeclaration" || statement.kind === "modifierDefinition" || statement.kind === "example" ||
+    statement.kind === "namespace" || statement.kind === "extract" || statement.kind === "layerDeclaration" || statement.kind === "modifierDefinition" || statement.kind === "example" ||
     statement.kind === "recordDefinition" ||
     statement.kind === "moduleDefinition" ||
     statement.kind === "moduleInstance" ||
@@ -1790,6 +1799,7 @@ const compileDslDocumentInternal = (
       ? graphRoot.sourceLexicalNamespace : undefined;
   const initialBaseSourceLexicalNamespace = sourceNamespaceHasCompleteIdentity
     ? graphNamespace ?? buildSourceLexicalNamespaceIndex(parsed.statements, stableStatementIdByIndex!, {
+        namespaceTransition: parsed.namespaceTransition,
         stagedAuthoredEndpoint: options.stagedRootScalarReferenceRoles
       })
     : undefined;
@@ -1818,6 +1828,7 @@ const compileDslDocumentInternal = (
     : undefined;
   const baseSourceLexicalNamespace = initialBaseSourceLexicalNamespace && resolveGeometryArrayStageSelection
     ? buildSourceLexicalNamespaceIndex(parsed.statements, stableStatementIdByIndex!, {
+        namespaceTransition: parsed.namespaceTransition,
         stagedAuthoredEndpoint: options.stagedRootScalarReferenceRoles,
         resolveGeometryStageSelection: resolveGeometryArrayStageSelection,
         ...(graphNamespace && options.moduleRuntimeContext ? {

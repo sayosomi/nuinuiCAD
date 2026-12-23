@@ -1,4 +1,4 @@
-# Definition-root baseline (#2964 S0)
+# Definition-root baseline and internal transition (#2964)
 
 Temporary migration evidence, not a new language specification. Tested
 protected main 1fd0ae25fcad17eab03d99c716607751881c476b with the current
@@ -28,3 +28,26 @@ The old qualifier keyword is not a declaration. No test asserts a known
 unsupported future syntax as valid on current main.
 
 No product code, public grammar, live user patterns or Dogfood changed in S0.
+
+## Internal transition (S1/S2, not the public language)
+
+The existing parser and declaration reconciler now admit a source-only
+`namespace` declaration in the temporary internal transition context.
+The canonical scope and segment resolver, not a renamed Group element,
+owns the namespace. File and defining Module roots share the absolute
+lookup rule; the old `module::` root is rejected in the transition.
+Saved artifacts, root identity leases and compiled source contexts must
+agree on that interpretation; the default public parser remains unchanged.
+
+The integration fixtures run the same definition through depth 0–5, two
+saved Module instances (three in authoring), formal/output projection,
+generated extract/copy shadowing, nested scalars, direct export, actual
+TypeScript and Rust geometry, exact operand and declaration segment ranges,
+and same-instance final dependency edges. Namespace-only organization
+does not add a geometry or runtime container. The old public tests and
+the new internal tests deliberately run side by side until #2971 removes
+the transition and makes the agreed new grammar normative.
+
+Group selection, bulk attributes, placement and command-specific migration
+remain the later child contracts. The legacy/new spelling collision and
+migration of actual patterns are not inferred from these fixture results.

@@ -151,7 +151,7 @@ export const resolveModuleExportEntryTarget = <T, D>(
     }
     const declaration = lookup.declaration;
     if ((!previous && declaration.scopeId !== bodyScopeId) ||
-        (i + 1 < path.length ? declaration.kind !== "group" :
+        (i + 1 < path.length ? declaration.kind !== "group" && declaration.kind !== "namespace" :
           terminalLayer ? declaration.kind !== "layer" || declaration.statement.kind !== "layerDeclaration" :
           !(declaration.kind === "geometry" && declaration.statement.kind === "element" && !declaration.statement.extractPart ||
             (declaration.kind === "typedDeclaration" || declaration.kind === "recordValue") &&

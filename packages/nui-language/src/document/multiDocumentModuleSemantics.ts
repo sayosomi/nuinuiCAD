@@ -515,6 +515,7 @@ export const analyzeAuthoredModuleSemanticsForLint = (
     dependencies.add(dependency);
   }
   const preliminary = buildSourceLexicalNamespaceIndex(view.parsed.statements, view.statementIdByStatementIndex, {
+    namespaceTransition: view.parsed.namespaceTransition,
     stagedAuthoredEndpoint: true,
     recordTypes: { deferImportedTypes: true, identityForDefinition: id => documentRecordTypeIdentity(documentId, id) }
   });

@@ -1163,3 +1163,38 @@ it("#2351 keeps same-target aliases separate, with one saved artifact and no rep
   expect(formal.edges.map(edge => edge.importIdentity)).toEqual([authoring.edges[0]!.importIdentity]);
   expect(formal.dependencyFingerprints).toEqual(authoring.dependencyFingerprints);
 });
+
+it("keeps internal namespace transition and public saved artifacts and root identities separate", async () => {
+  const root = rootSource("phase-root", 'nui 1\nimport "./library.nui" as lib\ninstance P = lib::Piece()');
+  const saved = savedSource("phase-library", "same", [
+    "nui 1", "export module Piece() {", "namespace N {", "point A = coordinate(x: 1, y: 2)",
+    "}", "export { Public: ::N::A }", "}"
+  ].join("\n"));
+  const cache = new SavedDocumentArtifactCache<ModuleDocumentationMetadata>();
+  const build = (namespaceTransition?: true) => buildMultiDocumentImportGraph({
+    root, cache, namespaceTransition, declarationContributors: [moduleDeclarationContributor],
+    loader: loaderFrom(new Map([[root.documentId + "|./library.nui", saved]]))
+  });
+  const legacy = await build();
+  const transition = await build(true);
+  expect(legacy.valid).toBe(false);
+  expect(transition.valid).toBe(true);
+  expect((await build()).valid).toBe(false);
+  const oldArtifact = cache.get(saved.documentId, saved.savedSourceFingerprint);
+  const newArtifact = cache.get(saved.documentId, saved.savedSourceFingerprint, true, true);
+  expect(oldArtifact).toBeDefined();
+  expect(newArtifact).toBeDefined();
+  expect(oldArtifact).not.toBe(newArtifact);
+  expect(oldArtifact?.parsed.namespaceTransition).toBeUndefined();
+  expect(newArtifact?.parsed.namespaceTransition).toBe(true);
+  expect(newArtifact?.sourceLexicalNamespace.namespaceTransition).toBe(true);
+  expect(cache.authoredStatementIdsForExactSource(saved.documentId, saved.normalizedSource)).not.toBe(
+    cache.authoredStatementIdsForExactSource(saved.documentId, saved.normalizedSource, true, true));
+  const artifact = transition.nodes.get(root.documentId)!.artifact;
+  const runtime = createModuleRuntimeContext(transition, analyzeMultiDocumentModuleSemantics(transition));
+  const mismatch = compileDslDocument(root.normalizedSource, {
+    preparsed: artifact.parsed, assignedStatementIds: artifact.statementIdByStatementIndex, moduleRuntimeContext: runtime
+  });
+  expect(mismatch.document).toBeNull();
+  expect(mismatch.diagnostics.map(d=>d.code)).toEqual(["namespace-transition-mismatch"]);
+});

@@ -2556,7 +2556,7 @@ export const compileDslToElements = (source: string, context: CompileDslContext)
   ): { parentId: ElementId; branch?: "then" | "else" } | null => {
     if (!statement.enclosing) return null;
     let enclosing: DslStatement["enclosing"] = statement.enclosing;
-    while (enclosing && parsed.statements[enclosing.statementIndex]?.kind === "extract") enclosing = parsed.statements[enclosing.statementIndex].enclosing;
+    while (enclosing && ["extract", "namespace"].includes(parsed.statements[enclosing.statementIndex]?.kind)) enclosing = parsed.statements[enclosing.statementIndex].enclosing;
     if (!enclosing) return null;
     const parentStatement = parsed.statements[enclosing.statementIndex];
     if (!parentStatement || !isElementDslStatement(parentStatement)) return null;

@@ -191,6 +191,7 @@ export const reconcileStatements = (
 
   const isIdentityStatement = (statement: DslStatement) =>
     isElementDslStatement(statement) ||
+    statement.kind === "namespace" ||
     statement.kind === "extract" ||
     statement.kind === "transformation" ||
     statement.kind === "typedDeclaration" ||
@@ -207,6 +208,7 @@ export const reconcileStatements = (
     statement.kind === "import" ||
     statement.kind === "fileReExport" || statement.kind === "moduleExportBlock";
   const identityKindOf = (statement: DslStatement) =>
+    statement.kind === "namespace" ||
     statement.kind === "extract" ||
     statement.kind === "transformation" ||
     statement.kind === "typedDeclaration" ||

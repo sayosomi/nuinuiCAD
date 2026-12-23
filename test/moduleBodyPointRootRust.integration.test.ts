@@ -6,7 +6,7 @@ import { expect, inject, it } from "vitest";
 import { compileDslDocument, createModuleRuntimeContext, parseDslSourceReference, resolveSourceLexicalPathSegments, readDslReferencePathSegments, resolveAuthoredSourceGeometryDeclaration } from "@nuinuicad/nui-language";
 import {
   analyzeMultiDocumentModuleSemantics, buildMultiDocumentImportGraph, documentIdFromHost,
-  moduleDeclarationContributor, savedSourceFingerprintFromHost, queryRuntimeDeclarationFacts
+  moduleDeclarationContributor, savedSourceFingerprintFromHost, queryRuntimeDeclarationFacts, querySourceDeclarationFacts
 } from "@nuinuicad/nui-language/workspace";
 import { evaluateElements } from "../src/geometry/evaluate";
 import { evaluatePreparedRust, prepareRustEvaluation } from "../src/geometry/rustEvaluationRunner";
@@ -135,7 +135,7 @@ const scopeBaseline = (depth: number, moduleOperand: string = "module::Anchor") 
 };
 
 const compileScopeBaseline = async (
-  fixture: ReturnType<typeof scopeBaseline>, sourcePurpose: "authoring" | "formal-output"
+  fixture: ReturnType<typeof scopeBaseline>, sourcePurpose: "authoring" | "formal-output", namespaceTransition?: true
 ) => {
   const workspace = await mkdtemp(join(tmpdir(), "nuinui-definition-root-"));
   const savedPath = join(workspace, "piece.nui");
@@ -148,7 +148,7 @@ const compileScopeBaseline = async (
   try {
     await writeFile(savedPath, fixture.library);
     const graph = await buildMultiDocumentImportGraph({
-      root, rootPurpose: sourcePurpose, stagedAuthoredEndpoint: true,
+      root, rootPurpose: sourcePurpose, stagedAuthoredEndpoint: true, namespaceTransition,
       declarationContributors: [moduleDeclarationContributor],
       loader: { async loadSavedDependency(importer, path) {
         return importer === root.documentId && path === "./piece.nui"
@@ -161,7 +161,7 @@ const compileScopeBaseline = async (
     const artifact = graph.nodes.get(root.documentId)!.artifact;
     const runtime = createModuleRuntimeContext(graph, analyzeMultiDocumentModuleSemantics(graph));
     const compiled = compileDslDocument(fixture.root, {
-      sourcePurpose, sourceRevision: root.sourceRevision, preparsed: artifact.parsed,
+      sourcePurpose, sourceRevision: root.sourceRevision, preparsed: artifact.parsed, namespaceTransition,
       assignedStatementIds: artifact.statementIdByStatementIndex, moduleRuntimeContext: runtime,
       stagedRootScalarReferenceRoles: true
     });
@@ -489,3 +489,257 @@ it.each(["authoring", "formal-output"] as const)(
     expect(oldAbsolute.compiled.document).toBeNull();
     expect(oldAbsolute.runtime.analysisFor(oldAbsolute.libraryId)?.diagnostics.some(item => item.severity === "error")).toBe(true);
   });
+
+it.each([0, 1, 2, 3, 4, 5].flatMap(depth => (["authoring", "formal-output"] as const).map(purpose => ({ depth, purpose }))))("namespace transition: saved definitions and file scopes $depth ($purpose)", async ({ depth, purpose }) => {
+  const original = scopeBaseline(depth, "::Anchor");
+  const fixture = {
+    library: original.library.replaceAll("group G", "namespace G").replaceAll("module::Anchor", "::Anchor"),
+    root: original.root.replaceAll("group G", "namespace G")
+  };
+  const context = await compileScopeBaseline(fixture, purpose, true);
+  const { compiled, runtime, libraryId, graph, rootId } = context;
+  expect(graph.valid, JSON.stringify(graph.diagnostics)).toBe(true);
+  expect(runtime.analysisFor(libraryId)?.diagnostics).toEqual([]);
+  expect(compiled.diagnostics).toEqual([]);
+  if (!compiled.document) throw Error("Expected complete document");
+  const lib = graph.nodes.get(libraryId)!.artifact;
+  const root = graph.nodes.get(rootId)!.artifact;
+  const namespaceRows = [...lib.sourceLexicalNamespace.allDeclarations, ...root.sourceLexicalNamespace.allDeclarations].filter(row => row.kind === "namespace");
+  expect(namespaceRows).toHaveLength(2*depth);
+  const { elements, evaluationLimitIndex } = compiled.document;
+  const ids = new Set(elements.map(element => element.id));
+  expect(namespaceRows.every(row => !ids.has(row.statementId))).toBe(true);
+  expect(elements.some(element => /^G[0-9]+$/.test(element.name))).toBe(false);
+  const anchors = [...fixture.library.matchAll(/point Anchor =/g)].map(match => match.index! + "point ".length);
+  const definition = runtime.analysisFor(libraryId)?.definitions.find(item => item.name === "Piece");
+  for (const [reader, operand, from] of [
+    ["Nearest", "Anchor", anchors[depth+1]!], ["Defining", "::Anchor", anchors[1]!]
+  ] as const) {
+    const proof = lexicalOwnerAt(context, libraryId, fixture.library, reader, operand);
+    if (proof.resolution.lookup.kind !== "resolved") throw Error("Missing declaration");
+    const decl = proof.resolution.lookup.declaration;
+    expect(decl.statement.namePhysicalSpan?.segments).toEqual([{from,to:from+6}]);
+    expect(definition?.bodyStatements.find(body => body.statementIndex === proof.index)?.geometryReferences[0]?.reference.target).toMatchObject({
+      kind: "sourceGeometry", statementId: decl.statementId, statementIndex: decl.statementIndex
+    });
+    if (purpose === "authoring") expect(querySourceDeclarationFacts(compiled,{documentId:libraryId,localIdentity:decl.statementId})).toMatchObject({
+      status:"ready",facts:{owner:{range:{from,to:from+6}}}
+    });
+  }
+  const path = "::" + Array.from({length:depth},(_,i)=>"G"+(i+1)+"::").join("") + "Anchor";
+  const proof = lexicalOwnerAt(context, rootId, fixture.root, "Qualified", path);
+  const targetNames = [...Array.from({length:depth},(_,i)=>"G"+(i+1)), "Anchor"];
+  expect(proof.resolution.segments.map(segment=>segment.name)).toEqual(targetNames);
+  let offset = proof.from+2;
+  if (proof.physicalSegments.kind !== "valid") throw Error("No physical segments");
+  expect(proof.physicalSegments.segments).toEqual(targetNames.map(name => {
+    const segment = {name,start:offset,end:offset+name.length};offset+=name.length+2;return segment;
+  }));
+  if (purpose === "authoring") {
+    for (const row of root.sourceLexicalNamespace.allDeclarations.filter(row=>row.kind==="namespace")) {
+      expect(querySourceDeclarationFacts(compiled,{documentId:rootId,localIdentity:row.statementId})).toMatchObject({status:"ready",facts:{declaration:{kind:"namespace"}}});
+    }
+  }
+  for (const reader of elements.filter(element => element.name === "Defining" || element.name === "Nearest")) {
+    const origin = compiled.moduleMaterialization!.originByRuntimeElementId.get(reader.id)!;
+    const from = reader.name === "Defining" ? anchors[1] : anchors[depth+1];
+    const target = elements.find(element => {
+      const candidate = compiled.moduleMaterialization!.originByRuntimeElementId.get(element.id);
+      return candidate?.sourceDocumentId === libraryId &&
+        candidate.instancePath.join("/") === origin.instancePath.join("/") &&
+        lib.parsed.statements[candidate.sourceStatementIndex]?.namePhysicalSpan?.segments[0]?.from === from;
+    });
+    expect(target).toBeDefined();
+    expect(compiled.typedDependencyGraph!.directByEndpointId.get(`element:${reader.id}`)?.filter(edge=>edge.kind==="geometry")).toEqual([
+      expect.objectContaining({to:expect.objectContaining({kind:"geometry-stage",ownerId:target!.id,stagePath:["final"]})})
+    ]);
+  }
+  const options = buildEvaluationOptions({ compiledDocument: compiled, evaluationLimitIndex });
+  const prepared = prepareRustEvaluation(elements, options);
+  expect(prepared.rustEligible).toBe(true);
+  const binary = inject("rustStdioParityBinaryPath");
+  if (typeof binary !== "string") throw Error("Missing native binary");
+  const rust = createRustStdioParityClient(process.cwd(), { prebuiltBinaryPath: binary });
+  try {
+    for (const result of [evaluateElements(elements, options), await evaluatePreparedRust(prepared, rust.evaluateInput)]) {
+      expect(result.errors).toEqual([]);
+      const coords = (name: string) => [...result.computedGeometry.values()].flatMap(geometry =>
+        geometry.kind === "point" && geometry.name === name ? [[geometry.x, geometry.y]] : []);
+      const xs = purpose === "authoring" ? [5,30,55] : [5,30];
+      expect(coords("Nearest")).toEqual(xs.map(x => [x + 100*depth + 1, depth]));
+      expect(coords("Defining")).toEqual(xs.map(x => [x+2,0]));
+      expect(coords("FileAbsolute")).toEqual([[800,80]]);
+      expect(coords("Qualified")).toEqual([depth === 0 ? [800,80] : [899+depth,depth]]);
+      expect(coords("PublicRead")).toEqual([[6,0]]);
+    }
+  } finally { await rust.dispose(); }
+});
+
+it.each(["extract", "copy"] as const)("namespace transition: same-name %s points bind from the defining root", async kind => {
+  const original = kind === "extract" ? sameNameInterval("Guide", "::") : mirrorShadow("Mirror", "::Mirror.Bottom");
+  const fixture = { ...original, library: original.library.replaceAll("group ", "namespace ") };
+  const { compiled, runtime, libraryId, graph } = await compileScopeBaseline(fixture, "formal-output", true);
+  expect(graph.valid, JSON.stringify(graph.diagnostics)).toBe(true);
+  expect(runtime.analysisFor(libraryId)?.diagnostics).toEqual([]);
+  expect(compiled.diagnostics).toEqual([]);
+  if (!compiled.document) throw Error("Expected complete document");
+  const { elements, evaluationLimitIndex } = compiled.document;
+  const options = buildEvaluationOptions({ compiledDocument: compiled, evaluationLimitIndex });
+  const prepared = prepareRustEvaluation(elements, options);
+  expect(prepared.rustEligible).toBe(true);
+  const binary = inject("rustStdioParityBinaryPath");
+  if (typeof binary !== "string") throw Error("Missing native binary");
+  const rust = createRustStdioParityClient(process.cwd(), { prebuiltBinaryPath: binary });
+  try {
+    for (const result of [evaluateElements(elements, options), await evaluatePreparedRust(prepared, rust.evaluateInput)]) {
+      expect(result.errors).toEqual([]);
+      const position = (name: string) => [...result.computedGeometry.values()].flatMap(geometry =>
+        geometry.kind === "point" && geometry.name === name ? [[geometry.x, geometry.y]] : []);
+      expect(position("Start")).toEqual(kind === "extract" ? [[7,0],[32,0]] : [[1,3],[26,3]]);
+      expect(position("End")).toEqual(kind === "extract" ? [[13,0],[38,0]] : [[1,8],[26,8]]);
+    }
+  } finally { await rust.dispose(); }
+  const shadowed = { ...fixture, library: fixture.library.replaceAll(kind === "extract" ? "::Guide::" : "::Mirror.", kind === "extract" ? "Guide::" : "Mirror.") };
+  expect((await compileScopeBaseline(shadowed, "formal-output", true)).compiled.document).toBeNull();
+});
+
+it.each(["::PrivateFile", "::Edge", "module::Anchor", "::G1::Missing"])("namespace transition rejects invalid operand %s", async operand => {
+  const fixture = scopeBaseline(4, operand);
+  fixture.library = fixture.library.replaceAll("group G", "namespace G").replace("export { Public: module::Anchor }", "export { Public: ::Anchor }")
+    .replace("point Anchor = coordinate(x: 400, y: 40)", "point PrivateFile = coordinate(x: 400, y: 40)");
+  fixture.root = fixture.root.replaceAll("group G", "namespace G");
+  const { compiled, runtime, libraryId } = await compileScopeBaseline(fixture, "authoring", true);
+  expect(compiled.document).toBeNull();
+  expect(runtime.analysisFor(libraryId)?.diagnostics.some(d => d.severity === "error")).toBe(true);
+  if (operand === "module::Anchor") expect(runtime.analysisFor(libraryId)?.diagnostics).toEqual(expect.arrayContaining([expect.objectContaining({code:"namespace-module-root-retired"})]));
+});
+
+it("namespace transition: nested number declarations, exported point, conditional scope and distinct callers", async () => {
+  const fixture = {
+    library: [
+      "nui 1", "const A: number = 700", "export module Piece(X: number) {",
+      "const A: number = X", "namespace Outer {", "const A: number = X + 2",
+      "namespace Inner {", "const A: number = X + 4",
+      "point Near = coordinate(x: A, y: 1)",
+      "point Def = coordinate(x: ::A, y: 2)",
+      "point Qual = coordinate(x: ::Outer::A, y: 3)",
+      "}", "}", "export { Public: ::Outer::Inner::Def }", "}"
+    ].join("\n"),
+    root: [
+      "nui 1", 'import "./piece.nui" as lib', "const A: number = 800",
+      "namespace File {", "const A: number = 900", "namespace Inner {",
+      "point FileNear = coordinate(x: A, y: 0)", "point FileAbs = coordinate(x: ::A, y: 0)",
+      "}", "}", "if (true) {", "namespace Inside {",
+      "instance First = lib::Piece(X: 5)", "instance Second = lib::Piece(X: 30)",
+      "point Received = offset(from: First.Public, dx: 1, dy: 0)", "}", "}"
+    ].join("\n")
+  };
+  const { compiled, runtime, libraryId, graph } = await compileScopeBaseline(fixture, "formal-output", true);
+  expect(graph.valid, JSON.stringify(graph.diagnostics)).toBe(true);
+  expect(runtime.analysisFor(libraryId)?.diagnostics).toEqual([]);
+  expect(compiled.diagnostics).toEqual([]);
+  if (!compiled.document) throw Error("Expected complete document");
+  const { elements, evaluationLimitIndex } = compiled.document;
+  expect(elements.filter(element => element.type === "group")).toHaveLength(0); // no namespace drawing containers
+  const options = buildEvaluationOptions({ compiledDocument: compiled, evaluationLimitIndex });
+  const prepared = prepareRustEvaluation(elements, options);
+  expect(prepared.rustEligible).toBe(true);
+  const binary = inject("rustStdioParityBinaryPath");
+  if (typeof binary !== "string") throw Error("Missing native binary");
+  const rust = createRustStdioParityClient(process.cwd(), { prebuiltBinaryPath: binary });
+  try {
+    for (const result of [evaluateElements(elements, options), await evaluatePreparedRust(prepared, rust.evaluateInput)]) {
+      expect(result.errors).toEqual([]);
+      expect(result.geometryValueErrors ?? []).toEqual([]);
+      const position = (name: string) => [...result.computedGeometry.values()].flatMap(geometry =>
+        geometry.kind === "point" && geometry.name === name ? [[geometry.x, geometry.y]] : []);
+      expect(position("Near")).toEqual([[9,1],[34,1]]);
+      expect(position("Def")).toEqual([[5,2],[30,2]]);
+      expect(position("Qual")).toEqual([[7,3],[32,3]]);
+      expect(position("FileNear")).toEqual([[900,0]]);
+      expect(position("FileAbs")).toEqual([[800,0]]);
+      expect(position("Received")).toEqual([[6,2]]);
+    }
+  } finally { await rust.dispose(); }
+});
+
+it("namespace transition: namespace-only reorganization preserves drawing count and exact geometry, stale names reject", async () => {
+  const library = "nui 1\nexport module Piece() {\npoint P = coordinate(x: 1, y: 2)\nexport { P }\n}";
+  const flat = [
+    "nui 1", 'import "./piece.nui" as lib', "point Start = coordinate(x: 2, y: 3)",
+    "point End = offset(from: Start, dx: 5, dy: 1)", "line Edge = segment(start: Start, end: End)",
+    "point Read = offset(from: End, dx: 0, dy: 2)"
+  ];
+  const nested = (scope: string, reference: string) => [
+    ...flat.slice(0,2), "namespace Outer {", "namespace " + scope + " {", ...flat.slice(2,5),
+    "}", "}", "point Read = offset(from: " + reference + ", dx: 0, dy: 2)"
+  ];
+  const sources = [flat, nested("Inner", "::Outer::Inner::End"), nested("Renamed", "::Outer::Renamed::End")];
+  const binary = inject("rustStdioParityBinaryPath");
+  if (typeof binary !== "string") throw Error("Missing native binary");
+  const rust = createRustStdioParityClient(process.cwd(), { prebuiltBinaryPath: binary });
+  try {
+    for (const lines of sources) {
+      const { compiled } = await compileScopeBaseline({ library, root:lines.join("\n") }, "formal-output", true);
+      expect(compiled.diagnostics).toEqual([]);
+      if (!compiled.document) throw Error("missing document");
+      const {elements,evaluationLimitIndex} = compiled.document;
+      expect(elements).toHaveLength(4);
+      const options = buildEvaluationOptions({compiledDocument:compiled,evaluationLimitIndex});
+      const prepared = prepareRustEvaluation(elements, options);
+      expect(prepared.rustEligible).toBe(true);
+      for (const result of [evaluateElements(elements,options),await evaluatePreparedRust(prepared,rust.evaluateInput)]) {
+        expect(result.errors).toEqual([]);
+        expect([...result.computedGeometry.values()].filter(g=>g.kind==="point").map(g=>[g.name,g.x,g.y])).toEqual([
+          ["Start",2,3],["End",7,4],["Read",7,6]
+        ]);
+      }
+    }
+  } finally { await rust.dispose(); }
+  for (const reference of ["::Outer::Inner::End", "::Outer::Renamed", "::Outer::End"]) {
+    const { compiled } = await compileScopeBaseline({library,root:nested("Renamed",reference).join("\n")}, "formal-output", true);
+    if (!compiled.document) {
+      expect(compiled.diagnostics.some(d => d.severity === "error"), reference).toBe(true);
+      continue;
+    }
+    // Ordinary root geometry may preserve a partial document, but the
+    // evaluator must never silently substitute a same-spelled declaration.
+    const {elements,evaluationLimitIndex} = compiled.document;
+    const result = evaluateElements(elements, buildEvaluationOptions({compiledDocument:compiled,evaluationLimitIndex}));
+    const reader = elements.find(e=>e.name==="Read")!;
+    expect(result.computedGeometry.has(reader.id), reference).toBe(false);
+    expect(result.errors.length, reference).toBeGreaterThan(0);
+  }
+});
+
+it("namespace transition: pure scope does not interrupt iteration and conditional runtime owners", async () => {
+  const library = "nui 1\nexport module Piece() {\npoint P = coordinate(x: 1, y: 2)\nexport { P }\n}";
+  const root = [
+    "nui 1", 'import "./piece.nui" as lib',
+    "for i in range(min: 0, max: 2, step: 1) {",
+    "namespace N {", "const X: number = i * 10",
+    "if (i > 0) {", "namespace Deep {",
+    "point Iter = coordinate(x: X, y: i)", "}", "}", "}", "}"
+  ].join("\n");
+  const {compiled} = await compileScopeBaseline({root,library}, "authoring", true);
+  expect(compiled.diagnostics).toEqual([]);
+  if (!compiled.document) throw Error("missing document");
+  const {elements,evaluationLimitIndex} = compiled.document;
+  const loop = elements.find(e=>e.type==="forGroup")!;
+  const guard = elements.find(e=>e.type==="conditionalGroup")!;
+  const point = elements.find(e=>e.name==="Iter")!;
+  expect(guard.parentGroupId).toBe(loop.id);
+  expect(point.parentGroupId).toBe(guard.id);
+  const binary = inject("rustStdioParityBinaryPath");
+  if (typeof binary !== "string") throw Error("Missing native binary");
+  const rust = createRustStdioParityClient(process.cwd(), { prebuiltBinaryPath: binary });
+  const options = buildEvaluationOptions({compiledDocument:compiled,evaluationLimitIndex});
+  const prepared = prepareRustEvaluation(elements,options);
+  expect(prepared.rustEligible).toBe(true);
+  try {
+    for (const result of [evaluateElements(elements,options), await evaluatePreparedRust(prepared,rust.evaluateInput)]) {
+      expect(result.errors).toEqual([]);
+      expect([...result.computedGeometry.values()].filter(g=>g.kind==="point").map(g=>[g.x,g.y])).toEqual([[10,1],[20,2]]);
+    }
+  } finally { await rust.dispose(); }
+});

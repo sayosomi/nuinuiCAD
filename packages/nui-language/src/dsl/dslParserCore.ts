@@ -117,6 +117,7 @@ const mutationKeywords = new Set<string>([
 
 const nonElementKinds = new Set<DslStatement["kind"]>([
   "example",
+  "namespace",
   "extract",
   "layerDeclaration",
   "layout",
@@ -1107,7 +1108,7 @@ const parseLine = (
       diagnostics: [removedProfileSyntax]
     };
   }
-  const exportBlock = /^export\s*\{/.test(logicalText) ? parseDslModuleExportBlock(logicalText) : null;
+  const exportBlock = /^export\s*\{/.test(logicalText) ? parseDslModuleExportBlock(logicalText, namespaceTransition) : null;
   if (exportBlock) {
     return {
       statement: {
