@@ -3569,6 +3569,34 @@ export const compileModuleScalarRuntime = ({
   const bodyRuntimeEntry = (context: InstanceContext, body: ModuleBodyStatementSemantic) =>
     elementForBody(moduleMaterialization, context.path, body.statementId);
 
+
+  // Source lexical scopes are not enumerated from executable body statements:
+  // record fields and other lowered source-only values can own a binding in
+  // a scope with no direct executable statement. Both event exit ownership
+  // and binding-control projection consume the same defining scope tree.
+  const definitionScopeIdsByIndex = new WeakMap<LexicalScopeIndex, Map<string, readonly string[]>>();
+  const definitionScopeIdsForContext = (context: InstanceContext): readonly string[] => {
+    const index = moduleRuntimeContext?.documentFor(context.definitionDocumentId)?.sourceLexicalNamespace.scopeIndex ?? sourceScopeIndex;
+    if (!index) return [context.bodyScopeId];
+    let byOwner = definitionScopeIdsByIndex.get(index);
+    if (!byOwner) {
+      byOwner = new Map();
+      definitionScopeIdsByIndex.set(index, byOwner);
+    }
+    const cached = byOwner.get(context.bodyScopeId);
+    if (cached) return cached;
+    const result = [context.bodyScopeId];
+    for (let cursor = 0; cursor < result.length; cursor++) {
+      for (const childId of index.scopes.get(result[cursor]!)?.childIds ?? []) {
+        const child = index.scopes.get(childId);
+        // A nested definition is a separate lexical execution owner.
+        if (child && child.kind !== "module") result.push(childId);
+      }
+    }
+    byOwner.set(context.bodyScopeId, result);
+    return result;
+  };
+
   const emitInstance = (context: InstanceContext) => {
     const start = events.length;
     if (!contextIsReachable(context)) {
@@ -3659,12 +3687,7 @@ export const compileModuleScalarRuntime = ({
     }
     emitRecordValuesThrough(Number.MAX_SAFE_INTEGER);
     const contextEnd = Math.max(start, events.length);
-    const sourceScopeIds = new Set<string>([context.bodyScopeId]);
-    const definitionScopeIndex = moduleRuntimeContext?.documentFor(context.definitionDocumentId)?.sourceLexicalNamespace.scopeIndex ?? sourceScopeIndex;
-    for (const body of context.definition.bodyStatements) {
-      sourceScopeIds.add(definitionScopeIndex?.scopeOfStatement.get(body.statementIndex) ?? context.bodyScopeId);
-    }
-    for (const sourceScopeId of sourceScopeIds) {
+    for (const sourceScopeId of definitionScopeIdsForContext(context)) {
       scopeExitOrderById.set(moduleScopeIdFor(context.path, sourceScopeId), contextEnd);
     }
     scopeExitOrderById.set(context.scopeId, contextEnd);
@@ -9972,12 +9995,7 @@ export const compileModuleScalarRuntime = ({
   // separately; materialized module owners use the explicit qualified IDs.
   for (const context of contextsByKey.values()) {
     if (!contextIsReachable(context)) continue;
-    const relevantScopeIds = new Set<string>([context.bodyScopeId]);
-    const definitionScopeIndex = moduleRuntimeContext?.documentFor(context.definitionDocumentId)?.sourceLexicalNamespace.scopeIndex ?? sourceScopeIndex;
-    for (const body of context.definition.bodyStatements) {
-      relevantScopeIds.add(definitionScopeIndex?.scopeOfStatement.get(body.statementIndex) ?? context.bodyScopeId);
-    }
-    for (const sourceScopeId of relevantScopeIds) {
+    for (const sourceScopeId of definitionScopeIdsForContext(context)) {
       controlByScopeId.set(moduleScopeIdFor(context.path, sourceScopeId), controlForContextScope(context, sourceScopeId));
     }
     const rootExit = scopeExitOrderById.get(context.scopeId) ?? events.length;

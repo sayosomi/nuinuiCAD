@@ -856,3 +856,83 @@ export { P }
     ]);
   }
 });
+
+it.each([{scope:"namespace",phase:true},{scope:"group",phase:true},{scope:"group",phase:undefined}] as const)("namespace transition: record-only lexical scopes have concrete binding control ($scope, phase=$phase)", async ({scope,phase}) => {
+  const library=[
+    "nui 1","record Box(x: number)","export module Piece(X: number) {",
+    scope+" Outer {", scope+" Inner {", "const B: Box = Box(x: X)", "}", "}",
+    `point Q = coordinate(x: ${phase?"::":""}Outer::Inner::B.x, y: 0)`, "export { Q }","}"
+  ].join("\n");
+  const root='nui 1\nimport "./piece.nui" as lib\ninstance One = lib::Piece(X:5)\ninstance Two = lib::Piece(X:30)\npoint Use = offset(from: One.Q, dx: 1,dy:2)';
+  const {compiled,runtime,libraryId} = await compileScopeBaseline({root,library}, "authoring", phase);
+  expect(runtime.analysisFor(libraryId)?.diagnostics).toEqual([]);
+  expect(compiled.diagnostics).toEqual([]);
+  if (!compiled.document) throw Error("missing document");
+  const {elements,evaluationLimitIndex} = compiled.document;
+  const options = buildEvaluationOptions({compiledDocument:compiled,evaluationLimitIndex});
+  const prepared = prepareRustEvaluation(elements,options);
+  expect(prepared.rustEligible).toBe(true);
+  const binary = inject("rustStdioParityBinaryPath");
+  if (typeof binary !== "string") throw Error("Missing native binary");
+  const rust=createRustStdioParityClient(process.cwd(),{prebuiltBinaryPath:binary});
+  try {
+    for (const result of [evaluateElements(elements,options),await evaluatePreparedRust(prepared,rust.evaluateInput)]) {
+      expect(result.errors).toEqual([]);
+      const point=(name:string)=>[...result.computedGeometry.values()].filter(g=>g.kind==="point"&&g.name===name).map(g=>[g.x,g.y]);
+      expect(point("Q")).toEqual([[5,0],[30,0]]);
+      expect(point("Use")).toEqual([[6,2]]);
+    }
+  } finally {await rust.dispose();}
+});
+
+it("namespace transition: source-only record scopes inherit the concrete conditional owner", async () => {
+  const library=[
+    "nui 1","record Box(x: number)","export module Piece(X: number) {",
+    "if (X > 0) {","namespace Outer {", "namespace Inner {", "const B: Box = Box(x: X)", "}", "}",
+    "point Q = coordinate(x: Outer::Inner::B.x, y: 0)","}","}"
+  ].join("\n");
+  const root='nui 1\nimport "./piece.nui" as lib\ninstance One = lib::Piece(X:5)\ninstance Off = lib::Piece(X:0)\ninstance Two = lib::Piece(X:30)';
+  const {compiled,runtime,libraryId} = await compileScopeBaseline({root,library}, "authoring", true);
+  expect(runtime.analysisFor(libraryId)?.diagnostics).toEqual([]);
+  expect(compiled.diagnostics).toEqual([]);
+  if (!compiled.document) throw Error("missing document");
+  const {elements,evaluationLimitIndex}=compiled.document;
+  const options=buildEvaluationOptions({compiledDocument:compiled,evaluationLimitIndex});
+  const prepared=prepareRustEvaluation(elements,options);
+  expect(prepared.rustEligible).toBe(true);
+  const binary=inject("rustStdioParityBinaryPath");
+  if(typeof binary!=="string") throw Error("Missing native binary");
+  const rust=createRustStdioParityClient(process.cwd(),{prebuiltBinaryPath:binary});
+  try {
+    for(const result of [evaluateElements(elements,options),await evaluatePreparedRust(prepared,rust.evaluateInput)]) {
+      expect(result.errors).toEqual([]);
+      expect([...result.computedGeometry.values()].filter(g=>g.kind==="point"&&g.name==="Q").map(g=>[g.x,g.y])).toEqual([[5,0],[30,0]]);
+    }
+  } finally {await rust.dispose();}
+});
+
+it("namespace transition: record-only scopes under an iteration retain its per-occurrence scalar values", async () => {
+  const library=[
+    "nui 1","record Box(x: number)","export module Piece(X: number) {",
+    "for i in range(min: 0, max: 1, step: 1) {","namespace N {", "const B: Box = Box(x: X + i)", "}",
+    "point Q = coordinate(x: N::B.x, y: i)","}","}"
+  ].join("\n");
+  const root='nui 1\nimport "./piece.nui" as lib\ninstance One = lib::Piece(X:5)\ninstance Two = lib::Piece(X:30)';
+  const {compiled,runtime,libraryId}=await compileScopeBaseline({root,library}, "authoring",true);
+  expect(runtime.analysisFor(libraryId)?.diagnostics).toEqual([]);
+  expect(compiled.diagnostics).toEqual([]);
+  if(!compiled.document) throw Error("missing document");
+  const {elements,evaluationLimitIndex}=compiled.document;
+  const options=buildEvaluationOptions({compiledDocument:compiled,evaluationLimitIndex});
+  const prepared=prepareRustEvaluation(elements,options);
+  expect(prepared.rustEligible).toBe(true);
+  const binary=inject("rustStdioParityBinaryPath");
+  if(typeof binary!=="string") throw Error("Missing native binary");
+  const rust=createRustStdioParityClient(process.cwd(),{prebuiltBinaryPath:binary});
+  try {
+    for(const result of [evaluateElements(elements,options),await evaluatePreparedRust(prepared,rust.evaluateInput)]) {
+      expect(result.errors).toEqual([]);
+      expect([...result.computedGeometry.values()].filter(g=>g.kind==="point").map(g=>[g.name,g.x,g.y])).toEqual([["[i=0] Q",5,0],["[i=1] Q",6,1],["[i=0] Q",30,0],["[i=1] Q",31,1]]);
+    }
+  } finally {await rust.dispose();}
+});
