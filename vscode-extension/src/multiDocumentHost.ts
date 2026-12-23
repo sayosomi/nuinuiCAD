@@ -1,5 +1,5 @@
-import { isStructuredGraphPick, verifyStructuredPickCompletion } from "../../src/vscode/referencePickStructuredReceipt";
-import { completedStagePointSlotForTarget } from "@nuinuicad/nui-language";
+import { isStructuredGraphPick, verifyOccupiedStructuredPickCompletion, verifyStructuredPickCompletion } from "../../src/vscode/referencePickStructuredReceipt";
+import { completedStagePointSlotForTarget, occupiedStructuredPickSource } from "@nuinuicad/nui-language";
 import { completedStagePointReceiptFor, completedStagePointProposals, completedStagePointReplacementMatches, prepareCompletedStagePublicationProof } from "../../src/vscode/referencePickStageReceipt";
 import { measurementExecutionReceiptFor, measurementReplacementProposals, measurementReplacementMatches, measurementRetainedEvaluationMatches, measurementDraftCandidateCompiled, measurementDraftTupleReceiptFor, parameterMeasurementDraftTupleReceiptFor, parameterMeasurementDraftTransitionMatches,parameterMeasurementDraftCompletionMatches, measurementDraftReplacementProposals, measurementDraftTransitionMatches, measurementDraftCompletionRetentionMatches,measurementReleasedDraftPublicationsMatch,measurementParameterExecutionReceiptFor,measurementDraftRetainedRuntimeMatches,measurementParameterReplacementProposals,measurementParameterReplacementMatches,measurementParameterRetainedEvaluationMatches } from "../../src/vscode/referencePickMeasurementReceipt";
 import { referencePickCandidates } from "../../src/model/referencePickCandidates";
@@ -2165,33 +2165,60 @@ export class VscodeMultiDocumentHost implements vscode.Disposable {
     return current.isCurrent;
   }
 
-  /** Completed named stage point uses the same exact saved-graph fence and
-   * actual native prewrite as the other completed typed operand families. */
-  async verifyCompletedStagePointReferencePickCompletion(document: vscode.TextDocument, edit: {
-    range: { from: number; to: number }; replacement: string;
-  }, evaluate: (prepared: PreparedRustEvaluation) => Promise<EvaluationResult>,
-     evaluateWitness: (prepared: PreparedRustEvaluation) => Promise<EvaluationResult>): Promise<boolean> {
+  /** Completed authored-slot writes share graph ownership, edit range,
+   * candidate rebuild and post-evaluation freshness. Only the actual typed
+   * slot and runtime publication proof differ between callers. */
+  private async completedPickEditContext(document:vscode.TextDocument,edit:{
+    range:{from:number;to:number};replacement:string;
+  },accepts:(compiled:CompiledDslDocument,target:NonNullable<ReturnType<typeof queryDslReferencePickTarget>>)=>unknown){
     const current = await this.currentRootSemanticStateFor(document);
-    if(!current?.isCurrent()||!this.options.semanticRootCompiler)return false;
+    if(!current?.isCurrent()||!this.options.semanticRootCompiler)return null;
     const {graph,compiled}=current;
     const artifact=graph.nodes.get(graph.rootDocumentId)?.artifact;
-    if(!compiled||!isLastGoodDslDocument(compiled)||artifact?.source!==graph.rootSource||!edit.replacement)return false;
+    if(!compiled||!isLastGoodDslDocument(compiled)||artifact?.source!==graph.rootSource||!edit.replacement)return null;
     const target=queryDslReferencePickTarget({source:graph.rootSource,position:edit.range.from,
       semantic:{compiled,sourceRevision:graph.rootSource.sourceRevision}});
     if(!target||target.range.from!==edit.range.from||target.range.to!==edit.range.to||
-       !completedStagePointSlotForTarget(compiled,target))return false;
+       !accepts(compiled,target))return null;
     const state=this.diagnosticsStateFor(document);
     const saved=graph.dependencyFingerprints.size>0;
     const savedSnapshot=saved&&state.status==="current"&&state.owner==="multi-document"&&state.snapshot.compiled===compiled
       ?state.snapshot:undefined;
-    if(saved&&!savedSnapshot)return false;
+    if(saved&&!savedSnapshot)return null;
     const valid=savedSnapshot?await this.verifySavedPickGraph(document,savedSnapshot):
       await this.verifyLocalCompletedPickGraph(document,{
         compiled,documentVersion:current.documentVersion,sourceDocumentUri:current.documentUri,
         rootDocumentId:String(graph.rootDocumentId),graphRevision:current.graphRevision,
         sourceRevision:graph.rootSource.sourceRevision,sourceText:graph.rootSource.normalizedSource
       });
-    if(!valid?.()||!current.isCurrent())return false;
+    if(!valid?.()||!current.isCurrent())return null;
+    const stillCurrent=()=>current.isCurrent()&&valid();
+    const rebuild=async()=>{
+      const rebuildGraph=savedReferencePickGraphRebuilder(graph,this.options.declarationContributors,this.options.stagedRootScalarReferenceRoles);
+      const text=graph.rootSource.normalizedSource;
+      const next=await rebuildGraph?.(text.slice(0,edit.range.from)+edit.replacement+text.slice(edit.range.to),artifact.statementIdByStatementIndex);
+      if(!next||!stillCurrent())return null;
+      const completed=this.options.semanticRootCompiler?.(next);
+      if(!completed||!isLastGoodDslDocument(completed)||completed.moduleRuntimeContext?.graph!==next)return null;
+      const nextTarget=queryDslReferencePickTarget({source:next.rootSource,position:edit.range.from,
+        semantic:{compiled:completed,sourceRevision:next.rootSource.sourceRevision}});
+      if(!nextTarget||nextTarget.range.from!==edit.range.from||nextTarget.range.to!==edit.range.from+edit.replacement.length||
+         !accepts(completed,nextTarget))return null;
+      return {completed,nextTarget};
+    };
+    const finalCurrent=async()=>stillCurrent()&&(!savedSnapshot||await this.isSavedGraphSnapshotCurrent(document,savedSnapshot))&&stillCurrent();
+    return {compiled,target,rebuild,stillCurrent,finalCurrent};
+  }
+
+  /** Completed named stage point uses the same exact saved-graph fence and
+   * actual native prewrite as the other completed typed operand families. */
+  async verifyCompletedStagePointReferencePickCompletion(document: vscode.TextDocument, edit: {
+    range: { from: number; to: number }; replacement: string;
+  }, evaluate: (prepared: PreparedRustEvaluation) => Promise<EvaluationResult>,
+     evaluateWitness: (prepared: PreparedRustEvaluation) => Promise<EvaluationResult>): Promise<boolean> {
+    const context=await this.completedPickEditContext(document,edit,completedStagePointSlotForTarget);
+    if(!context)return false;
+    const {compiled,target,rebuild,stillCurrent,finalCurrent}=context;
     const prepare=(value:LastGoodDslDocument)=>prepareRustEvaluation(value.document.elements,buildEvaluationOptions({
       compiledDocument:value,evaluationLimitIndex:undefined
     }));
@@ -2199,8 +2226,8 @@ export class VscodeMultiDocumentHost implements vscode.Disposable {
       const before=prepare(compiled);
       if(!before.rustEligible)return false;
       const previous=await evaluate(before);
-      if(!current.isCurrent())return false;
-      const publicationProof=await prepareCompletedStagePublicationProof(compiled,target,previous,evaluateWitness,()=>current.isCurrent()&&valid());
+      if(!stillCurrent())return false;
+      const publicationProof=await prepareCompletedStagePublicationProof(compiled,target,previous,evaluateWitness,stillCurrent);
       if(!publicationProof)return false;
       const receipt=completedStagePointReceiptFor(compiled,target,before,previous,publicationProof);
       if(!receipt)return false;
@@ -2209,23 +2236,32 @@ export class VscodeMultiDocumentHost implements vscode.Disposable {
       const proposals=[...completedStagePointProposals(compiled,receipt,candidates,previous).values()]
         .filter(proposal=>proposal.replacement===edit.replacement);
       if(proposals.length!==1)return false;
-      const rebuild=savedReferencePickGraphRebuilder(graph,this.options.declarationContributors,this.options.stagedRootScalarReferenceRoles);
-      const text=graph.rootSource.normalizedSource;
-      const next=await rebuild?.(text.slice(0,edit.range.from)+edit.replacement+text.slice(edit.range.to),artifact.statementIdByStatementIndex);
-      if(!next||!current.isCurrent())return false;
-      const completed=this.options.semanticRootCompiler(next);
-      if(!completed||!isLastGoodDslDocument(completed)||completed.moduleRuntimeContext?.graph!==next)return false;
-      const nextTarget=queryDslReferencePickTarget({source:next.rootSource,position:edit.range.from,
-        semantic:{compiled:completed,sourceRevision:next.rootSource.sourceRevision}});
-      if(!nextTarget||nextTarget.range.from!==edit.range.from||nextTarget.range.to!==edit.range.from+edit.replacement.length)return false;
+      const candidate=await rebuild();
+      if(!candidate)return false;
+      const {completed,nextTarget}=candidate;
       const after=prepare(completed);
       if(!after.rustEligible)return false;
       const final=await evaluate(after);
-      const nextPublicationProof=await prepareCompletedStagePublicationProof(completed,nextTarget,final,evaluateWitness,()=>current.isCurrent()&&valid());
+      const nextPublicationProof=await prepareCompletedStagePublicationProof(completed,nextTarget,final,evaluateWitness,stillCurrent);
       if(!nextPublicationProof)return false;
       const actual=completedStagePointReceiptFor(completed,nextTarget,after,final,nextPublicationProof);
       return !!actual&&completedStagePointReplacementMatches(receipt,actual,compiled,before,previous,completed,after,final,proposals[0]!.candidateId)&&
-        current.isCurrent()&&valid()&&(!savedSnapshot||await this.isSavedGraphSnapshotCurrent(document,savedSnapshot))&&current.isCurrent()&&valid();
+        await finalCurrent();
+    }catch{return false;}
+  }
+
+  /** Rebuild the exact completed structured argument against the current
+   * saved/local graph before authorizing a Source transaction. */
+  async verifyOccupiedStructuredReferencePickCompletion(document:vscode.TextDocument,edit:{
+    range:{from:number;to:number};replacement:string;
+  },evaluate:(prepared:PreparedRustEvaluation)=>Promise<EvaluationResult>):Promise<boolean>{
+    const context=await this.completedPickEditContext(document,edit,occupiedStructuredPickSource);
+    if(!context)return false;
+    try{
+      const candidate=await context.rebuild();
+      if(!candidate)return false;
+      return await verifyOccupiedStructuredPickCompletion(context.compiled,candidate.completed,context.target,candidate.nextTarget,evaluate,context.stillCurrent)&&
+        await context.finalCurrent();
     }catch{return false;}
   }
 
