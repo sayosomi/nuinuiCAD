@@ -1,3 +1,4 @@
+import { geometrySetPublicMemberDiagnostics } from "./geometrySetRuntimeSelection";
 import { readableRecordFields } from "./recordSemanticAnalysis";
 import { independentCompilerDiagnostics, type IndependentDiagnosticContext } from "./independentCompilerDiagnostics";
 import { createGraphExternalNamespaceResolver } from "../document/multiDocumentImportGraph";
@@ -6093,6 +6094,7 @@ const compileDslDocumentInternal = (
         : diagnostic
     ),
     ...(sourceLexicalNamespace?.diagnostics ?? []).filter(item => !isSourceStyleSelectorDiagnostic(item)),
+    ...(!moduleRuntimeContext ? geometrySetPublicMemberDiagnostics(sourceLexicalNamespace, parsed.statements, sourceSemanticCompilation) : []),
     ...(immutableCarryCompilation?.diagnostics ?? []),
     ...scalarAnalysisCompilation.diagnostics,
     ...(moduleScalarCompilation?.diagnostics ?? []),

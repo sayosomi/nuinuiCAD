@@ -1,3 +1,4 @@
+import { geometrySetPublicDrawableExport } from "./geometrySetRuntimeSelection";
 import { resolveRecordStylePaint, resolveStyleModuleParameter } from "./dslModuleStyleParameterResolution";
 import { readDslPublicLayerVisibilityTarget, resolveDslPublicLayerVisibilityTarget } from "./dslLayerVisibility";
 import { moduleScalarBindingIdFor } from "../scalars/moduleScalarRuntime";
@@ -2392,13 +2393,25 @@ const addGeometrySetOccurrences = (compiled: CompiledDslDocument, add: AddOccurr
         add("reference",range.from,range.to,identityFor(id));
       }
       const member=selection.selector.reference.postfix?.[0];
-      if(member?.kind!=="member"||selection.targetStatementId===selection.segmentStatements.at(-1))continue;
-      // A deferred Module public slot is not yet a verified member target;
-      // only generated-part targets have an admitted different statement ID.
-      addPhysicalOccurrence(add,compiled,plan.groupStatementIndex,{
+      if(member?.kind!=="member")continue;
+      const span={
         start:selection.selector.span.start+member.nameRange.start,
         end:selection.selector.span.start+member.nameRange.end
-      },identityFor(selection.targetStatementId),"reference");
+      };
+      if(selection.targetStatementId!==selection.segmentStatements.at(-1)){
+        addPhysicalOccurrence(add,compiled,plan.groupStatementIndex,span,identityFor(selection.targetStatementId),"reference");
+        continue;
+      }
+      const receiver=byId.get(selection.targetStatementId);
+      if(receiver?.kind!=="moduleInstance")continue;
+      const exported=geometrySetPublicDrawableExport({
+        kind:"publicMember",statementId:receiver.statementId,statementIndex:receiver.statementIndex,memberName:member.name
+      },compiled.moduleSemanticAnalysis,compiled.moduleRuntimeContext);
+      if(!exported)continue;
+      const target=moduleSourceTargetForDeferredGeometry(compiled,{
+        instanceStatementId:receiver.statementId,exportName:member.name,exportedIdentity:exported.exportedIdentity
+      });
+      if(target)addPhysicalOccurrence(add,compiled,plan.groupStatementIndex,span,semanticIdentityForModuleTarget(compiled,target),"reference");
     }
   }
 };

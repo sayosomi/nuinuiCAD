@@ -10,7 +10,8 @@ import type { DslGeometrySetSelector, DslStatement } from "./dslTypes";
  * materialized instance; a public member needs a checked semantic export
  * before the occurrence stage is allowed to publish a drawing. */
 export type GeometrySetSourceAtom =
-  | {kind:"drawable"|"moduleInstance"; statementId:string; statementIndex:number}
+  | {kind:"drawable"; statementId:string; statementIndex:number}
+  | {kind:"moduleInstance"; statementId:string; statementIndex:number}
   | {kind:"publicMember"; statementId:string; statementIndex:number; memberName:string};
 
 export type GeometrySetSourceMember = {

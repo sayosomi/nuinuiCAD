@@ -1,5 +1,5 @@
 import { expect, inject, it } from "vitest";
-import { compileDslDocument, createModuleRuntimeContext, createDslSemanticOccurrenceIndex } from "@nuinuicad/nui-language";
+import { compileDslDocument, createModuleRuntimeContext, createDslSemanticOccurrenceIndex, selectGeometrySetTemplates, selectGeometrySetOccurrences } from "@nuinuicad/nui-language";
 import { analyzeMultiDocumentModuleSemantics, buildMultiDocumentImportGraph, documentIdFromHost, moduleDeclarationContributor, savedSourceFingerprintFromHost } from "@nuinuicad/nui-language/workspace";
 import { evaluateElements } from "../src/geometry/evaluate";
 import { buildEvaluationOptions } from "../src/geometry/productionEvaluationContext";
@@ -8,7 +8,7 @@ import { createRustStdioParityClient } from "./evaluationParitySupport";
 
 const library=[
   "nui 1","export module Eye(X:number) {",
-  "point Private=coordinate(x:X,y:1)","line Outline=segment(start:Private,end:(X+1,1))","export { Outline }","}"
+  "point Private=coordinate(x:X,y:1)","line Outline=segment(start:Private,end:(X+1,1))","group Inside=[Outline,Private]","export { Outline }","}"
 ].join("\n");
 const rootText=[
   "nui 1",'import "./eye.nui" as lib',"namespace Face {","point Base=coordinate(x:1,y:2)",
@@ -19,7 +19,8 @@ const rootText=[
   "transformCopy Copy(startPoint:(0,0),endPoint:(0,1),parts:[Part:Upper])",
   "}","}","line Upper=segment(start:(100,100),end:(101,100))",
   "group FaceSet = ::Face::*","group Explicit = [::Face::Detail::Upper, ::Face::Base, Face::Detail::Copy.Part]",
-  "group Combined = [Explicit, FaceSet, ::Face::Base]"
+  "group Combined = [Explicit, FaceSet, ::Face::Base]",
+  "group Public = [Face::Detail::Eye1.Outline, Face::Detail::Eye2.Outline, FaceSet]"
 ].join("\n");
 
 it("#2965 source plan survives saved Graph compilation without any runtime Group entity",async()=>{
@@ -55,6 +56,15 @@ it("#2965 source plan survives saved Graph compilation without any runtime Group
     {kind:"reference",from:explicitRef,to:explicitRef+"Explicit".length,identity:{kind:"source",statementId:explicit.statementId}}
   ]);
   expect(combined.statementId).not.toBe(explicit.statementId);
+  const inside=runtime.documentFor(libraryId)!.sourceLexicalNamespace.allDeclarations.find(d=>d.kind==="geometrySet"&&d.name==="Inside")!;
+  const instancePaths=[...compiled.moduleMaterialization!.originByRuntimeElementId.values()].filter(o=>o.kind==="moduleInstance").map(o=>o.runtimeInstancePath??o.instancePath);
+  expect(instancePaths).toHaveLength(2);
+  expect(selectGeometrySetTemplates(compiled,{documentId:libraryId,groupStatementId:inside.statementId,instancePath:[]})).toEqual({status:"invalid",reason:"wrongContext"});
+  expect(selectGeometrySetTemplates(compiled,{documentId:root.documentId,groupStatementId:group("FaceSet").statementId,instancePath:instancePaths[0]!})).toEqual({status:"invalid",reason:"wrongContext"});
+  const outlineRef=rootText.indexOf("Eye1.Outline")+5;
+  expect(occurrences.filter(o=>o.from===outlineRef&&o.to===outlineRef+7)).toMatchObject([
+    {kind:"reference",identity:{kind:"module",target:{kind:"moduleExportSlot"}}}
+  ]);
   const options=buildEvaluationOptions({compiledDocument:compiled,evaluationLimitIndex});
   const prepared=prepareRustEvaluation(elements,options);
   expect(prepared.rustEligible).toBe(true);
@@ -65,9 +75,92 @@ it("#2965 source plan survives saved Graph compilation without any runtime Group
     for(const result of [evaluateElements(elements,options),await evaluatePreparedRust(prepared,rust.evaluateInput)]){
       expect(result.errors).toEqual([]);
       expect(result.computedGeometry.size).toBe(10);
+      const selected=(name:string)=>selectGeometrySetOccurrences(selectGeometrySetTemplates(compiled,{
+        documentId:root.documentId,groupStatementId:group(name).statementId,instancePath:[]
+      }),result);
+      const face=selected("FaceSet");
+      expect(face.status).toBe("ready");
+      if(face.status!=="ready")throw Error(JSON.stringify(face));
+      const order=face.members.map(m=>result.computedGeometry.get(m.elementId)?.name);
+      expect(order).toEqual(["Base","Upper","Private","Outline","Private","Outline","[i=0] Repeated","[i=1] Repeated","Part"]);
+      expect(new Set(face.members.map(m=>m.elementId)).size).toBe(9);
+      const insideSelections=instancePaths.map(instancePath=>selectGeometrySetOccurrences(selectGeometrySetTemplates(compiled,{
+        documentId:libraryId,groupStatementId:inside.statementId,instancePath
+      }),result));
+      for(const insideSelection of insideSelections){
+        expect(insideSelection.status==="ready"&&insideSelection.members.map(m=>result.computedGeometry.get(m.elementId)?.name)).toEqual(["Outline","Private"]);
+      }
+      if(insideSelections[0]?.status!=="ready"||insideSelections[1]?.status!=="ready")throw Error("inside missing");
+      expect(new Set(insideSelections.flatMap(s=>s.status==="ready"?s.members.map(m=>m.elementId):[])).size).toBe(4);
+      const combinedSelection=selected("Combined");
+      expect(combinedSelection.status==="ready"&&combinedSelection.members.map(m=>result.computedGeometry.get(m.elementId)?.name)).toEqual(
+        ["Upper","Base","Part","Private","Outline","Private","Outline","[i=0] Repeated","[i=1] Repeated"]);
+      const publicSelection=selected("Public");
+      expect(publicSelection.status==="ready"&&publicSelection.members.map(m=>result.computedGeometry.get(m.elementId)?.name)).toEqual(
+        ["Outline","Outline","Base","Upper","Private","Private","[i=0] Repeated","[i=1] Repeated","Part"]);
       expect([...result.computedGeometry.values()].map(g=>g.name)).toEqual([
         "Private","Outline","Private","Outline","Base","Upper","Part","[i=0] Repeated","[i=1] Repeated","Upper"
       ]);
     }
+  }finally{await rust.dispose();}
+});
+
+it.each(["Private","Value"])("rejects non-public / non-drawable member %s at its exact selection",async member=>{
+  const rootSource=rootText+"\ngroup Invalid = [Face::Detail::Eye1."+member+"]";
+  const root={kind:"root-current" as const,documentId:documentIdFromHost("file:///tmp/group-set/root.nui"),normalizedSource:rootSource,sourceRevision:3};
+  const graph=await buildMultiDocumentImportGraph({root,namespaceTransition:true,declarationContributors:[moduleDeclarationContributor],
+    loader:{async loadSavedDependency(){return{status:"loaded",snapshot:{kind:"dependency-saved",documentId:documentIdFromHost("file:///tmp/group-set/eye.nui"),normalizedSource:library.replace("export { Outline }","const Value:point=coordinate(x:0,y:0)\nexport { Outline,Value }"),savedSourceFingerprint:savedSourceFingerprintFromHost("v2")}}}}});
+  expect(graph.valid).toBe(true);
+  const semantic=analyzeMultiDocumentModuleSemantics(graph);
+  expect(semantic.valid).toBe(false);
+  const diagnostic=semantic.diagnostics.find(d=>d.authoredDiagnostic?.code==="geometry-set-public-drawable-unavailable")!;
+  expect(diagnostic).toBeDefined();
+  expect(rootSource.slice(diagnostic.location.range.from,diagnostic.location.range.to)).toBe("Face::Detail::Eye1."+member);
+});
+
+it("preserves authored mirrorCopy line type/style/order/multiplicity during explicit migration",async()=>{
+  const styles=[
+    "nui 1","style Red {","color: #aa1122,","width: 3px,","}",
+    "style Blue {","color: #2244cc,","width: 5px,","}"
+  ];
+  const shapes=[
+    "line A[Red] = segment(start:(10,1),end:(15,1))",
+    "line B[Blue] = polyline(points:[(20,2),(25,2),(25,5)],closed:false)"
+  ];
+  const legacy=[...styles,"group Half {",...shapes,"}",
+    "line Preview=mirrorCopy(axis1:(0,0),axis2:(0,10),baseLines:[Half,Half::A])"].join("\n");
+  const migrated=[...styles,"namespace Half {",...shapes,"}","group Set=Half::*",
+    // A repeated legacy selector is a sequence, not a set; keep its explicit
+    // occurrence in migration instead of silently dropping it.
+    "line Preview=mirrorCopy(axis1:(0,0),axis2:(0,10),baseLines:[Half::A,Half::B,Half::A])",
+    "group All=[Set,Preview]"].join("\n");
+  const binary=inject("rustStdioParityBinaryPath");
+  if(typeof binary!=="string")throw Error("Missing native evaluator");
+  const rust=createRustStdioParityClient(process.cwd(),{prebuiltBinaryPath:binary});
+  const summaries=[];
+  try{
+    for(const [source,internal] of [[legacy,false],[migrated,true]] as const){
+      const compiled=compileDslDocument(source,internal?{namespaceTransition:true}:{});
+      expect(compiled.diagnostics).toEqual([]);
+      const {elements,evaluationLimitIndex}=compiled.document!;
+      const previewId=elements.find(e=>e.name==="Preview")!.id;
+      const options=buildEvaluationOptions({compiledDocument:compiled,evaluationLimitIndex});
+      const prepared=prepareRustEvaluation(elements,options);
+      expect(prepared.rustEligible).toBe(true);
+      for(const result of [evaluateElements(elements,options),await evaluatePreparedRust(prepared,rust.evaluateInput)]){
+        expect(result.errors).toEqual([]);
+        const groups=result.mirrorCopyPreviews?.get(previewId)?.groups;
+        expect(groups?.map(g=>g.segments[0]?.start.x)).toEqual([-10,-20,-10]);
+        if(!groups)throw Error("missing preview");
+        summaries.push(groups.map(({sourceElementId,...group})=>({...group,source:elements.find(e=>e.id===sourceElementId)?.name})));
+        if(internal){
+          const namespace=compiled.sourceLexicalNamespace!;
+          const group=namespace.allDeclarations.find(d=>d.kind==="geometrySet"&&d.name==="All")!;
+          const all=selectGeometrySetOccurrences(selectGeometrySetTemplates(compiled,{groupStatementId:group.statementId,instancePath:[]}),result);
+          expect(all.status==="ready"&&all.members.map(m=>elements.find(e=>e.id===m.elementId)?.name)).toEqual(["A","B","Preview"]);
+        }
+      }
+    }
+    for(const summary of summaries)expect(summary).toEqual(summaries[0]);
   }finally{await rust.dispose();}
 });

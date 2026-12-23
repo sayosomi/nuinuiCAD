@@ -256,3 +256,5 @@ export { staticModuleOccurrencesFor } from "./dsl/referencePickExampleOccurrence
 
 export { geometryConstructionReferenceInventory } from "./dsl/dslGeometryReferenceRole";
 export * from "./dsl/geometrySetSelection";
+
+export * from "./dsl/geometrySetRuntimeSelection";
