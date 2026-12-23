@@ -476,8 +476,8 @@ describe("VS Code Inline Module command feature", () => {
       "module Stamp() {",
       "  point Anchor = coordinate(x: 0, y: 0)",
       "}",
-      "instance Hidden(visible: false) = Stamp()",
-      "instance Disabled(enabled: false) = Stamp()"
+      "instance Hidden = Stamp()",
+      "instance Disabled = Stamp()"
     ].join("\n");
     const hiddenOffset = policySource.indexOf("instance Hidden");
     const editor = editorFor(policySource, { start: hiddenOffset, end: policySource.length, active: hiddenOffset });
@@ -610,11 +610,11 @@ describe("VS Code Inline Module command feature", () => {
     };
     const currentCompiled = currentCompiledSemanticSnapshotFor(fixture.session, currentSourceSnapshot)!.compiled;
     const generatedGroupIndex = currentCompiled.statements.findIndex((statement) =>
-      statement.kind === "group" && statement.name === "Top"
+      statement.kind === "namespace" && statement.name === "Top"
     );
     const generatedGroup = currentCompiled.statements[generatedGroupIndex];
-    expect(generatedGroup?.kind).toBe("group");
-    if (generatedGroupIndex < 0 || generatedGroup?.kind !== "group") return;
+    expect(generatedGroup?.kind).toBe("namespace");
+    if (generatedGroupIndex < 0 || generatedGroup?.kind !== "namespace") return;
 
     feature.handleCanvasTargetsPublication(fixture.document as never, {
       type: "inlineModuleCanvasTargetsPublication",

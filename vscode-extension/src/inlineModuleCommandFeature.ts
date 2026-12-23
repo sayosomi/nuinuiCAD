@@ -326,7 +326,7 @@ const generatedGroupProofsFor = (
     if (target.status !== "inlined") continue;
     const expectedLine = mappedLineFor(target.sourceRange.startLine, plan.splices);
     const candidates = compiled.statements.flatMap((statement, statementIndex) =>
-      statement.kind === "group" &&
+      statement.kind === "namespace" &&
       statement.name === target.generatedGroupName &&
       statement.documentRange.startLine === expectedLine &&
       statement.sourceRevision === source.sourceRevision

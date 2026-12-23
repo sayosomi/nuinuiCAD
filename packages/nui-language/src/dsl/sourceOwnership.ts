@@ -1,6 +1,6 @@
 import type { DslPhysicalSpan, SourceSnapshot } from "./logicalStatementSourceMap";
 import type { DslStatement } from "./dslTypes";
-import type { ElementId } from "../types/geometry";
+import type { CadElement, ElementId } from "../types/geometry";
 import type { StatementIdentity } from "../document/statementIdentity";
 import type { CompiledDslDocument, StatementInfo, StatementMap } from "./dslDocument";
 import type { DslReferencePickSourceAnchor } from "./dslReferencePickQuery";
@@ -228,4 +228,49 @@ export const sourceOwnerByRuntimeElementId = (
     if (owner) owners.set(elementId, owner);
   }
   return owners;
+};
+
+
+/** Resolve a pure authored namespace to its actual drawable descendants.
+ * The namespace itself never acquires a runtime geometry identity. Follow
+ * exact authored owner identities and instance ancestry, not displayed names. */
+export const authoredNamespaceRuntimeDescendants = (
+  document: SourceOwnershipDocument,
+  namespaceIndex: number,
+  elements: readonly CadElement[],
+  generatedTemplates: ReadonlyMap<ElementId, ElementId> = new Map()
+): readonly ElementId[] => {
+  const statements = document.statements;
+  if (!statements || statements[namespaceIndex]?.kind !== "namespace") return [];
+  const rootDocumentId = document.moduleRuntimeContext?.rootDocumentId ?? document.moduleMaterialization?.rootDocumentId;
+  const owners = sourceOwnerByRuntimeElementId(document);
+  const byId = new Map(elements.map(element=>[element.id,element]));
+  const lexicalDescendant = (id: ElementId) => {
+    const owner = owners.get(id);
+    if (!owner || (owner.sourceDocumentId !== undefined && owner.sourceDocumentId !== rootDocumentId) ||
+        document.statementMap.statementIdByStatementIndex?.get(owner.sourceStatementIndex) !== owner.sourceStatementId) return false;
+    let enclosing = statements[owner.sourceStatementIndex]?.enclosing;
+    while (enclosing) {
+      if (enclosing.statementIndex === namespaceIndex) return true;
+      enclosing = statements[enclosing.statementIndex]?.enclosing;
+    }
+    return false;
+  };
+  const belongs = (id: ElementId) => {
+    let element = byId.get(id);
+    const seen = new Set<ElementId>();
+    while (element && !seen.has(element.id)) {
+      seen.add(element.id);
+      if (lexicalDescendant(element.id)) return true;
+      element = element.parentGroupId ? byId.get(element.parentGroupId) : undefined;
+    }
+    return false;
+  };
+  const isDrawable = (element: CadElement) => !["group","conditionalGroup","forGroup","moduleInstance"].includes(element.type);
+  const candidates = elements.filter(element=>isDrawable(element)&&belongs(element.id)).map(element=>element.id);
+  for (const [id,template] of generatedTemplates) {
+    const element = byId.get(template);
+    if (element && isDrawable(element) && belongs(template)) candidates.push(id);
+  }
+  return candidates;
 };
