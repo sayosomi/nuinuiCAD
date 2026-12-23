@@ -11,9 +11,13 @@ import { evaluateWithRustFixture, fixtureFromSource, normalizeParityPayload, opt
 
 const repoRoot = join(dirname(fileURLToPath(import.meta.url)), "..");
 const parity = import.meta.env.VITE_RUN_RUST_PARITY === "1";
-const run = (source: string, stagedRootScalarReferenceRoles: true = true) => {
+const run = (source: string, stagedRootScalarReferenceRoles: true = true, runtimeDisabled?: string) => {
   const fixture = fixtureFromSource(source.startsWith("nui 1") ? source : `nui 1\n${source}`, stagedRootScalarReferenceRoles);
   expect(fixture.compiled!.diagnostics).toEqual([]);
+  // Internal wire regression only: the public authored gate is retired.
+  if (runtimeDisabled) fixture.elements = fixture.elements.map(element =>
+    element.name === runtimeDisabled ? { ...element, activity: "disabled", enabled: false } : element
+  );
   const payload = evaluateElementsReferencePayload(fixture.elements, optionsFor(fixture));
   if (parity) expect(normalizeParityPayload(evaluateWithRustFixture(repoRoot, fixture))).toEqual(normalizeParityPayload(payload));
   const result = evaluationPayloadToResult(payload);
@@ -266,14 +270,19 @@ point Control = coordinate(x:pathDistance(path:L,point1:L#start,point2:L#start),
     expect(named("Control")).toMatchObject({x:0,y:100});
   }, 30000);
 
-  it.each(["L", "P"])("preserves the disabled diagnostic for %s", disabled => {
-    const { scalar, named } = run(`line L = segment(start:(0,0),end:(100,0),enabled:${disabled === "L" ? "false" : "true"})
-point P = coordinate(x:20,y:0,enabled:${disabled === "P" ? "false" : "true"})
+  it.each(["L", "P"])("rejects a %s operand outside its inactive authored guard", guarded => {
+    const line = "line L = segment(start:(0,0),end:(100,0))";
+    const point = "point P = coordinate(x:20,y:0)";
+    const guard = (declaration: string) => `if (false) {\n${declaration}\n}`;
+    const source = `nui 1
+${guarded === "L" ? guard(line) : line}
+${guarded === "P" ? guard(point) : point}
 point Q = coordinate(x:70,y:0)
 const bad: number = pathDistance(path:L,point1:P,point2:Q)
-point Control = coordinate(x:10,y:0)`);
-    expect(scalar("bad")).toMatchObject({status:"error",issueCode:"evaluation-geometry-builtin-disabled"});
-    expect(named("Control")).toMatchObject({x:10});
+point Control = coordinate(x:10,y:0)`;
+    const compiled = compileCanonicalText(regenerateCanonicalFromModel(emptyDocument(), 1), source, { stagedRootScalarReferenceRoles: true });
+    expect(compiled.status).toBe("fatal");
+    expect(compiled.diagnostics).toContainEqual(expect.objectContaining({ severity: "error", code: "builtin-geometry-argument-invalid" }));
   }, 30000);
 
   const largeFiniteNumber = "1" + "0".repeat(308);
@@ -286,12 +295,12 @@ point Control = coordinate(x:pathDistance(path:L,point1:L#start,point2:L#end),y:
     expect(named("Control")).toMatchObject({x:100});
   }, 30000);
 
-  it("preserves the selected disabled point identity in a collection diagnostic", () => {
+  it("preserves the selected inactive runtime point identity in a collection diagnostic", () => {
     const { scalar, fixture } = run(`line L = segment(start:(0,0),end:(100,0))
-point P = coordinate(x:20,y:0,enabled:false)
+point P = coordinate(x:20,y:0)
 point Q = coordinate(x:70,y:0)
 const points: point[] = [P,Q]
-const bad: number = pathDistance(path:L,point1:points[0],point2:points[1])`);
+const bad: number = pathDistance(path:L,point1:points[0],point2:points[1])`, true, "P");
     expect(scalar("bad")).toMatchObject({status:"error",issueCode:"evaluation-geometry-builtin-disabled",context:{kind:"geometryBuiltinTarget",targetElementId:fixture.elements.find(e => e.name === "P")!.id}});
   }, 30000);
 
@@ -513,10 +522,10 @@ move Drive(from:(0,0),to:(17,0))`);
   it("does not turn guarded recipe properties into eager drawable prerequisites", () => {
     const { fixture, result, named } = run(`const use: boolean = true
 point Basis = coordinate(x:13,y:5)
-point Dormant = coordinate(x:44,y:4,enabled:false)
+point Dormant = coordinate(x:1/0,y:4)
 line L = segment(start:(0,0),end:(100,0))
 move L(from:(0,0),to:(if (use) { Basis#x } else { Dormant#x },0))`);
-    expect(result.errors).toEqual([]);
+    expect(result.errors.map(error=>error.elementId)).toEqual([fixture.elements.find(element=>element.name==="Dormant")!.id]);
     expect(named("L")).toMatchObject({ start: { x: 13, y: 0 }, end: { x: 113, y: 0 } });
     expect(fixture.compiled!.doc.typedDependencyGraph?.transformationPlans[0]?.argumentDependencies).toEqual([]);
   }, 30000);
