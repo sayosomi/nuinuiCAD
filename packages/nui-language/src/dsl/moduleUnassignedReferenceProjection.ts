@@ -1,4 +1,4 @@
-import { pureConstructionBlankDiagnosticMatches } from "./moduleUnassignedReference";
+import { pureConstructionBlankDiagnosticMatches, pureConstructionAggregateMarkerDiagnosticMatches } from "./moduleUnassignedReference";
 import { isStaticNamedAuthoredScope } from "./sourceOwnership";
 import { parseDslAuthoredTransformationTarget, parseDslSourceReference } from "./dslReferenceTokens";
 import { resolveSourceLexicalPath } from "./sourceLexicalNamespaceIndex";
@@ -419,7 +419,8 @@ export const projectGraphUnassignedReferenceDraft = (
     return !id || !seeds.has(id);
   })) return;
   const markerDiagnostic = (diagnostic: DslDiagnostic) =>
-    [...targets].some(([index,slots])=>slots.some(slot=>pureConstructionBlankDiagnosticMatches(authored,index,slot,diagnostic))) ||
+    [...targets].some(([index,slots])=>slots.some(slot=>pureConstructionBlankDiagnosticMatches(authored,index,slot,diagnostic)||
+      pureConstructionAggregateMarkerDiagnosticMatches(authored,slot,diagnostic))) ||
     diagnostic.physicalSpan?.sourceRevision === authored.sourceRevision &&
     diagnostic.physicalSpan.segments.length > 0 && diagnostic.physicalSpan.segments.every(segment =>
       markerRanges.some(marker =>

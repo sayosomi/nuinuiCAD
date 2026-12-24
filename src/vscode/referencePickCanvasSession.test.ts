@@ -2132,3 +2132,32 @@ it.each(["root","module"] as const)("#2997 S2 proves every old immutable value o
     authoritativeDocumentVersion:DOCUMENT_VERSION,source:{normalizedSource:source,sourceRevision:HOST_REVISION},
     compiled,evaluation:fixture.evaluation,evaluationIsCurrent:false}).session).toBeNull();
 });
+
+it("#2997 S4 keeps a proven immutable list member as a movable/removable draft entry, never a drawing candidate",async()=>{
+  const source=["nui 1","point P=coordinate(x:0,y:0)","point Q=coordinate(x:10,y:10)",
+    "const Old:point=coordinate(x:10,y:0)","const Result:path=polyline(points: [P, Old, Q],closed:false)","path Out=from(source:Result)"].join("\n");
+  const graph=await buildMultiDocumentImportGraph({stagedAuthoredEndpoint:true,root:{
+    kind:"root-current",documentId:documentIdFromHost(DOCUMENT_URI),normalizedSource:source,sourceRevision:HOST_REVISION},
+    loader:{async loadSavedDependency(){return {status:"failed",reason:"missing"};}},declarationContributors:[moduleDeclarationContributor]});
+  const analysis=analyzeMultiDocumentModuleSemantics(graph,{stagedRootScalarReferenceRoles:true});
+  const context=createModuleRuntimeContext(graph,analysis),root=graph.nodes.get(graph.rootDocumentId)!;
+  const compiled=compileDslDocument(source,{preparsed:root.artifact.parsed,stagedRootScalarReferenceRoles:true,
+    sourceRevision:HOST_REVISION,assignedStatementIds:root.artifact.statementIdByStatementIndex,moduleRuntimeContext:context});
+  const fixture=setup(source,"points: [P, Old, Q]",compiled);
+  const seeds=[{base:"P"},{base:"Old"},{base:"Q"}];
+  const started=startSession({source,...fixture,request:{...fixture.request,initialDraftReferences:seeds}});
+  expect(started.session?.draft.draftReferences).toEqual(seeds);
+  expect(started.session?.retainedImmutableReferences).toEqual([{base:"Old"}]);
+  expect(started.session?.candidates.some(row=>row.options.some(option=>option.reference.base==="Old"))).toBe(false);
+  if(!started.session)throw Error("Expected mixed-list session");
+  expect(confirmVscodeReferencePickCanvasSession(started.session).result).toMatchObject({resultKind:"geometry",references:seeds});
+  const key=referencePickDraftKey({base:"Old"});
+  const moved=moveVscodeReferencePickCanvasDraft(started.session,key,2);
+  expect(confirmVscodeReferencePickCanvasSession(moved).result).toMatchObject({resultKind:"geometry",references:[{base:"P"},{base:"Q"},{base:"Old"}]});
+  const removed=removeVscodeReferencePickCanvasDraft(started.session,key);
+  expect(confirmVscodeReferencePickCanvasSession(removed).result).toMatchObject({resultKind:"geometry",references:[{base:"P"},{base:"Q"}]});
+  const forged={...started.session,draft:{...started.session.draft,draftReferences:[{base:"P"},{base:"Forged"}]}};
+  expect(confirmVscodeReferencePickCanvasSession(forged).result).toBeNull();
+  const invalidFrame={...fixture.evaluation,computedGeometryValues:new Map()};
+  expect(startSession({source,...fixture,evaluation:invalidFrame,request:{...fixture.request,initialDraftReferences:seeds}}).session).toBeNull();
+});

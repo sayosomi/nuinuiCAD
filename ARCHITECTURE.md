@@ -831,8 +831,15 @@ occupied or released publication closure is checked against the actual
 native frames. Incomplete pure declarations and dependent readers are withheld
 only in the editor projection. The same typed Source slot identifies a blank
 or marker; completing one of several holes preserves the withheld closure.
-Structured array/knot operands remain fail-closed until their indexed
-runtime receipt is supplied, rather than borrowing a neighboring target.
+Structured pure array/knot operands use the same receiver and release
+proof, with exact logical member ordinals. Whole-list and individual-marker
+replacement share the typed Source projection, and finishing the last
+individual hole verifies its indexed span within the completed list.
+An immutable existing list member without a drawable is retained as an
+explicit named draft entry (not a hit-test candidate) only by an exact
+Host-issued per-member native proof. The current key-based multi-select UI
+cannot represent repeated identical authored entries; such a draft fails
+closed rather than silently collapsing them.
 For an occupied ordinary geometry operand, the immutable old input and
 initial Canvas selection have separate proof obligations. Exact authored
 parameter/semantic identity, lowered native input, every compiler-owned

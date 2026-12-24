@@ -1330,6 +1330,7 @@ export const registerVscodeReferencePickFeature = ({
       editor: current.editor,
       languageAnalysisSession: languageAnalysisSessionFor(current.editor.document),
       requestId: current.requestId,
+      verifiedRetainedReferencesForStart:()=>current.graphPickResult?.retainedImmutableReferences,
       ...(current.browse ? { browse: true } : {}),
       normalizedSourceOffset: current.normalizedSourceOffset,
       ...(!partialRepair && current.initialDraftReferences !== undefined

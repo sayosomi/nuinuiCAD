@@ -124,7 +124,7 @@ import { authoredReferenceSlotOwnerFor } from "./dslUnassignedReference";
 import { rootStageUnassignedDiagnostic, projectRootStageUnassignedReference } from "./dslRootStageUnassignedReference";
 import { projectModuleStagePointDraft } from "./moduleStagePointUnassignedReferenceProjection";
 import { measurementDraftSourceFor,parameterMeasurementSourceFor } from "./dslMeasurementDraftSource";
-import { resolveGraphUnassignedReferences, pureConstructionGraphDraftSlotsFor, pureConstructionBlankDiagnosticMatches, type GraphUnassignedReferenceTarget } from "./moduleUnassignedReference";
+import { resolveGraphUnassignedReferences, pureConstructionGraphDraftSlotsFor, pureConstructionBlankDiagnosticMatches, pureConstructionAggregateMarkerDiagnosticMatches, type GraphUnassignedReferenceTarget } from "./moduleUnassignedReference";
 import { MISSING_ATTRIBUTE_VALUE_CODE } from "./dslArgScanner";
 import { isElementDslStatement, parseDsl, parseDslSnapshot, isTransformationAuthoringDiagnostic } from "./dslParser";
 import { modifierConstReference, modifierPublicColorReference, modifierStylePaintRead } from "./dslModifierAuthoring";
@@ -1483,7 +1483,7 @@ const compileDslDocumentCore = (
             if (diagnostic.severity !== "error" || diagnostic.line < statement.line ||
                 diagnostic.line > statement.endLine) return false;
             const span = diagnostic.physicalSpan;
-            if(slots.some(slot=>pureConstructionBlankDiagnosticMatches(authored,index,slot,diagnostic)))return false;
+            if(slots.some(slot=>pureConstructionBlankDiagnosticMatches(authored,index,slot,diagnostic)||pureConstructionAggregateMarkerDiagnosticMatches(authored,slot,diagnostic)))return false;
             return !((diagnostic.code === UNASSIGNED_GEOMETRY_REFERENCE_CODE || diagnostic.code === "invalid-source-reference") &&
               span?.sourceRevision === authored.sourceRevision && span.segments.length > 0 &&
               span.segments.every(segment => slots.some(slot => segment.from >= slot.range.from && segment.to <= slot.range.to)));

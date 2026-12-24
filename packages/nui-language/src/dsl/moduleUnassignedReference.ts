@@ -546,11 +546,22 @@ const coordinateMeasurementFixedPoint = (authored:ParseDslResult,root: ModuleRun
  * query and dependency-withholding projection. A blank has a canonical
  * zero-width Source position; it is never a guessed neighbouring value. */
 export const pureConstructionBlankDiagnosticMatches=(authored:ParseDslResult,index:number,slot:GraphUnassignedReferenceTarget,diagnostic:DslDiagnostic)=>
-  slot.pureConstruction===true&&slot.range.from===slot.range.to&&diagnostic.code==="missing-attribute-value"&&
+  slot.pureConstruction===true&&slot.range.from===slot.range.to&&
   diagnostic.exactSpanOnly===true&&diagnostic.physicalSpan?.sourceRevision===authored.sourceRevision&&
   diagnostic.physicalSpan.segments.length===0&&diagnostic.line===authored.statements[index]?.line&&
-  diagnostic.column===slot.logicalSpan.start+1&&diagnostic.presentation?.key==="diagnostic.missing-attribute-value"&&
-  diagnostic.presentation.parameters?.parameter===slot.label;
+  diagnostic.column===slot.logicalSpan.start+1&&
+  (diagnostic.code==="missing-attribute-value"&&diagnostic.presentation?.key==="diagnostic.missing-attribute-value"&&
+    diagnostic.presentation.parameters?.parameter===(slot.structuredSlot?.field??slot.label)||
+   slot.multiplicity==="multiple"&&diagnostic.code==="geometry-array-expression-empty"&&
+    diagnostic.presentation?.key==="diagnostic.geometry-array-expression-empty");
+
+export const pureConstructionAggregateMarkerDiagnosticMatches=(authored:ParseDslResult,slot:GraphUnassignedReferenceTarget,diagnostic:DslDiagnostic)=>
+  slot.pureConstruction===true&&slot.multiplicity==="multiple"&&
+  authored.sourceMap.source.slice(slot.range.from,slot.range.to)===UNASSIGNED_GEOMETRY_REFERENCE_TOKEN&&
+  diagnostic.code==="geometry-array-invalid-expression"&&diagnostic.exactSpanOnly===true&&
+  diagnostic.physicalSpan?.sourceRevision===authored.sourceRevision&&diagnostic.physicalSpan.segments.length===1&&
+  diagnostic.physicalSpan.segments[0]?.from===slot.range.from&&diagnostic.physicalSpan.segments[0]?.to===slot.range.to;
+
 
 export const pureConstructionGraphDraftSlotsFor=(authored:ParseDslResult,context:ModuleRuntimeContext,index:number):GraphUnassignedReferenceTarget[]=>{
   const root=context.documentFor(context.rootDocumentId),statement=authored.statements[index],source=context.graph.rootSource;

@@ -146,6 +146,7 @@ export type VscodeReferencePickCanvasSession = {
   target: DslReferencePickTarget | null;
   candidates: readonly ReferencePickCandidate[];
   browseCandidates?: readonly ReferencePickCandidate[];
+  retainedImmutableReferences?: readonly CanonicalGeometrySourceReference[];
   draft: ReferencePickSession;
   mode?: "target-bound" | "browse";
   stagedAuthoredMembers?: true;
@@ -164,6 +165,7 @@ export type VscodeReferencePickCanvasSessionLike = {
   target: DslReferencePickTarget | null;
   candidates: readonly ReferencePickCandidate[];
   browseCandidates?: readonly ReferencePickCandidate[];
+  retainedImmutableReferences?: readonly CanonicalGeometrySourceReference[];
   draft: ReferencePickSession;
   mode?: "target-bound" | "browse" | "retarget";
   stagedAuthoredMembers?: true;
@@ -577,7 +579,8 @@ export const referencePickDraftIsConfirmed = (session: VscodeReferencePickCanvas
     referencePickReferenceKey(o.reference) === referencePickReferenceKey(ref) &&
     (!o.authority || o.authority.status === "confirmed") &&
     (numeric ? o.kind === "numericProperty" && o.properties.includes(numeric.property) : o.kind !== "numericProperty")
-  )));
+  ))||(!numeric&&session.draft.multiplicity==="multiple"&&session.retainedImmutableReferences?.some(old=>
+    referencePickAuthoredReferenceKey(old)===referencePickAuthoredReferenceKey(ref))));
 };
 
 /**
@@ -913,6 +916,11 @@ export const startVscodeReferencePickCanvasSession = ({
   const canonicalizeSeeds = (seeds: readonly CanonicalGeometrySourceReference[]) =>
     seeds.map((seed) => candidateReferenceForSeed(seed, authorizedCandidateReferences, candidateCompiled, candidateTarget));
   const canonicalAuthoredSeeds = authoredSeeds ? canonicalizeSeeds(authoredSeeds) : null;
+  // The current multi-pick draft is key-based (one entry per reference).
+  // A repeated authored occurrence cannot be silently collapsed by that UI.
+  if(candidateTarget.multiplicity==="multiple"&&occupiedConstructionPickSource(compiled,target)?.slotKind==="pure"&&
+    authoredSeeds&&new Set(authoredSeeds.map(referencePickReferenceKey)).size!==authoredSeeds.length)
+    return {session:null,result:rejected("rejected")};
   const transformationTarget = candidateTarget.syntax === "transformationTarget";
   // Validate authored prefixes even when the host supplies an explicit draft.
   // An invalid or unavailable prefix must never turn into an empty selection.
@@ -936,8 +944,27 @@ export const startVscodeReferencePickCanvasSession = ({
     authoringDraft&&!!pureDraft?draftImmutableGeometryValuePublicationMatches(compiled,target,candidateEvaluation,immutableValuePublicationProof):
     !authoringDraft&&!candidateSnapshot&&evaluationIsCurrent&&candidateCompiled===compiled&&isLastGoodDslDocument(compiled)&&
       !!occupiedImmutableGeometryValueReceipt(compiled,target,candidateEvaluation,immutableValuePublicationProof));
+  // Whole-list Pick retains exact authored immutable members as named
+  // draft entries, not hit-test candidates. The user can move or remove
+  // them without silently dropping a non-drawable member on confirmation.
+  const explicit=request.initialDraftReferences;
+  const retainedImmutableReferences:CanonicalGeometrySourceReference[]=[];
+  const exactListSeeds=!!(!authoringDraft&&!candidateSnapshot&&evaluationIsCurrent&&candidateCompiled===compiled&&
+    isLastGoodDslDocument(compiled)&&candidateTarget.multiplicity==="multiple"&&explicit?.length&&
+    explicit.length===authoredSeeds?.length&&new Set(explicit.map(referencePickReferenceKey)).size===explicit.length&&
+    explicit.every((ref,i)=>isCanonicalReferencePickReference(ref)&&referencePickAuthoredReferenceKey(ref)===referencePickAuthoredReferenceKey(authoredSeeds[i]!))&&
+    canonicalExplicitSeeds?.some(seed=>seed===null));
+  let listValueReceipts=false;
+  if(exactListSeeds&&isLastGoodDslDocument(compiled)){
+    listValueReceipts=canonicalExplicitSeeds!.every((seed,i)=>{
+      if(seed)return candidateReferenceKeys.has(referencePickReferenceKey(seed));
+      if(!occupiedImmutableGeometryValueReceipt(compiled,target,candidateEvaluation,immutableValuePublicationProof,i))return false;
+      retainedImmutableReferences.push(explicit![i]!);return true;
+    });
+    if(!listValueReceipts)retainedImmutableReferences.length=0;
+  }
   if (
-    !oldValueWithoutDrawable && request.initialDraftReferences !== undefined &&
+    !oldValueWithoutDrawable && !listValueReceipts && request.initialDraftReferences !== undefined &&
     (
       !request.initialDraftReferences.every(isCanonicalReferencePickReference) ||
       (candidateTarget.multiplicity === "single" && request.initialDraftReferences.length !== 1) ||
@@ -949,7 +976,7 @@ export const startVscodeReferencePickCanvasSession = ({
   ) {
     return { session: null, result: rejected("rejected") };
   }
-  const seedReferences = oldValueWithoutDrawable ? [] : request.initialDraftReferences !== undefined
+  const seedReferences = oldValueWithoutDrawable ? [] : listValueReceipts?canonicalExplicitSeeds!.map((seed,i)=>seed??explicit![i]!) : request.initialDraftReferences !== undefined
     ? canonicalExplicitSeeds as CanonicalGeometrySourceReference[]
     : transformationTarget || candidateTarget.multiplicity === "multiple"
       ? canonicalAuthoredSeeds?.filter((reference): reference is CanonicalGeometrySourceReference => reference !== null) ?? []
@@ -1008,6 +1035,7 @@ export const startVscodeReferencePickCanvasSession = ({
     snapshot,
     candidates,
     browseCandidates: presentedCandidates,
+    ...(retainedImmutableReferences.length?{retainedImmutableReferences}:{}),
     draft: seededDraft
   };
   const result: VscodeReferencePickStartedResult = {
@@ -1015,6 +1043,7 @@ export const startVscodeReferencePickCanvasSession = ({
     status: "started",
     sessionMode: "target-bound",
     candidateReferences: referencePickCandidateReferences(candidates),
+    ...(retainedImmutableReferences.length?{retainedImmutableReferences}:{}),
     browseReferences: referencePickCandidateReferences(presentedCandidates),
     browseNumericCandidates: uniqueNumericCandidates(presentedCandidates),
     snapshot,

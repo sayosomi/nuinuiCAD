@@ -386,11 +386,11 @@ export const occupiedConstructionReceiverIds=(execution:LastGoodDslDocument,targ
  * drawable. Prove each receiver's exact lowered slot and native publication
  * before treating the old value as an empty UI selection. */
 export const occupiedImmutableGeometryValueReceipt=(compiled:LastGoodDslDocument,target:DslReferencePickTarget,
-  native:EvaluationResult,publicationProof?:StructuredRuntimePublicationProof|null)=>{
+  native:EvaluationResult,publicationProof?:StructuredRuntimePublicationProof|null,memberOrdinal?:number)=>{
   // Null records a failed Host publication proof; it must never silently
   // become the direct-evaluation test/standalone proof route.
   if(publicationProof===null)return null;
-  const source=occupiedImmutableGeometryReferenceSource(compiled,target);
+  const source=occupiedImmutableGeometryReferenceSource(compiled,target,memberOrdinal);
   if(!source||source.slot.slotKind==="pureDraft"||native.errors.length||native.geometryValueErrors?.length)return null;
   const {slot,reference,value}=source;
   const pure=slot.slotKind==="pure";

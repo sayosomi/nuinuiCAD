@@ -92,6 +92,15 @@ const multilineReplacement = (
     if (matched < previous) reordered = true;
     previous = matched;
   }
+  // One-for-one replacement without moving a surviving member preserves
+  // the authored ordinal and its attached trivia. A remove+append edit
+  // would detach surviving inline comments from those exact slots.
+  if(keys.length===desired.length&&!reordered&&selection.every((entry,index)=>entry<0||entry===index)){
+    for(const [index,entry] of selection.entries())if(entry<0&&!used.has(index)){
+      selection[index]=index;
+      used.add(index);
+    }
+  }
   // Do not guess which entry owns a comment when moving existing entries.
   if (hasComments && (reordered || keys.some((key, index) =>
     keys.indexOf(key) !== index && keys.filter(item => item === key).length !== desired.filter(item => item === key).length))) return null;
@@ -232,6 +241,7 @@ export const planVscodeReferencePickSourceEdit = ({
   targetProof,
   references,
   allowedCandidateReferences,
+  retainedImmutableReferences=[],
   numericProperty,
   allowedNumericCandidates,
   terminalGraphRoot,
@@ -243,6 +253,7 @@ export const planVscodeReferencePickSourceEdit = ({
   targetProof: VscodeReferencePickTargetProof | null;
   references: readonly CanonicalGeometrySourceReference[];
   allowedCandidateReferences: readonly CanonicalGeometrySourceReference[];
+  retainedImmutableReferences?: readonly CanonicalGeometrySourceReference[];
   numericProperty?: VscodeReferencePickNumericPropertyDraft;
   allowedNumericCandidates?: readonly VscodeReferencePickNumericCandidate[];
   terminalGraphRoot?: TerminalGeometryHoleParserEvidence;
@@ -310,6 +321,12 @@ export const planVscodeReferencePickSourceEdit = ({
   ))) return null;
   const allowed = new Map<string, CanonicalGeometrySourceReference>();
   const ordinaryList = target.syntax !== "transformationTarget" && target.multiplicity === "multiple";
+  if(retainedImmutableReferences.length){
+    if(!ordinaryList||!requiresGraphDraftValidation||occupiedConstructionPickSource(compiled,target)?.slotKind!=="pure"||
+      !retainedImmutableReferences.every(reference=>isCanonicalReferencePickReference(reference)&&
+        authoredSeeds?.some(seed=>referencePickAuthoredReferenceKey(seed)===referencePickAuthoredReferenceKey(reference))))return null;
+    for(const reference of retainedImmutableReferences)allowed.set(referencePickReferenceKey(reference),reference);
+  }
   if (ordinaryList) {
     for (const seed of authoredSeeds ?? []) {
       if (!authoredRoles || candidateKeys.has(sourceKey(seed)) || referencePickSourceIdentityAtTarget(compiled, target, seed)) {
