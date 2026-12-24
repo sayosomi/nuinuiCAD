@@ -7963,3 +7963,85 @@ it.each([
     await rm(folder, { recursive: true, force: true });
   }
 });
+
+it.each(["warning","multiple","generated","clean","collision","capture","stale-saved","source-error"] as const)(
+  "#2914 registered Module path parameter rename preserves unchanged warnings (%s)",async variant=>{
+    const folder=await mkdtemp(join(realpathSync(tmpdir()),"nui-2914-"));
+    const path=join(folder,"pattern.nui"),dependency=join(folder,"guide.nui");
+    const guide=["nui 1","export module Guide(w:number) {",
+      "namespace Outline {","line Edge=segment(start:(0,0),end:(w,0))",
+      ...(variant==="generated"?["extract Parts(source:Edge,parts:[Whole:start..end])"]:[]),"}",
+      variant==="generated"?"export { Path: Outline::Parts.Whole }":"export { Path: Outline::Edge }","}"].join("\n");
+    const source=["nui 1",'import "./guide.nui" as guide',
+      "module Demo(input: path) {",
+      ...(variant==="clean"?[]:["style Unused {","width: 1px,","}"]),
+      ...(variant==="multiple"?["namespace Second {","style Unused {","width: 1px,","}","}"]:[]),
+      ...(variant==="collision"?["const replacement: number=2"]:[]),
+      "namespace Drawing {",
+      ...(variant==="capture"?["const replacement: number=2"]:[]),
+      "point Out=onLine(from:input#start,ratio:0.5)",
+      ...(variant==="source-error"?["point Invalid=from(source:Missing)"]:[]),
+      "}","}","example {","instance A=guide::Guide(w:10)","instance B=guide::Guide(w:20)",
+      "instance One=Demo(input:A.Path)","instance Two=Demo(input:B.Path)","}"].join("\n");
+    let context:ReturnType<typeof setup>|undefined;
+    try{
+      await writeFile(path,source);await writeFile(dependency,guide);
+      const doc=documentFor(path,`file://${path}`,source);doc.languageId="nui";
+      const native=doc as unknown as vscode.TextDocument;
+      context=setup(false,editorFor(doc),[doc],undefined,undefined,activateProductionEntry);
+      const host=(await import("./multiDocumentHost")).activeVscodeMultiDocumentHost()!;
+      const settled=(text:string)=>vi.waitFor(async()=>{
+        const state=host.diagnosticsStateFor(native);
+        if(state.status!=="current"||state.owner!=="multi-document"||state.documentVersion!==doc.version||
+          state.snapshot.graph.rootSource.normalizedSource!==text)throw Error("expected current graph");
+        const compiled=(await host.languageSemanticSnapshotFor(native))?.compiled;
+        if(variant==="source-error")expect(state.snapshot.diagnostics.some(d=>d.severity==="error")).toBe(true);
+        else {
+          const count=variant==="clean"?0:variant==="multiple"?2:1;
+          expect(compiled?.diagnostics.map(d=>[d.code,d.severity])).toEqual(Array.from({length:count},()=>["unused-drawing-style","warning"]));
+        }
+        return compiled;
+      });
+      const original=await settled(source);
+      const provider=mocks.renameRegistrations[0]!.provider as vscode.RenameProvider;
+      const from=source.indexOf("input: path"),caret=doc.positionAt(from+1) as unknown as vscode.Position;
+      const replacement="replacement";
+      if(variant==="stale-saved")await writeFile(dependency,guide.replace("end:(w,0)","end:(w+1,0)"));
+      const rename=()=>Promise.resolve().then(()=>provider.provideRenameEdits(native,caret,replacement,undefined as never));
+      if(["collision","capture","stale-saved","source-error"].includes(variant)){
+        await expect(rename()).rejects.toThrow();
+        expect(doc.getText()).toBe(source);expect(mocks.applyEdit).not.toHaveBeenCalled();return;
+      }
+      const edit=await rename() as unknown as {replacements:Array<{uri:vscode.Uri;range:vscode.Range;replacement:string}>};
+      expect(edit).toBeInstanceOf(vscode.WorkspaceEdit);
+      const ranges=edit.replacements.map(row=>{
+        expect(row.uri.toString()).toBe(native.uri.toString());
+        return [doc.offsetAt(row.range.start),doc.offsetAt(row.range.end),row.replacement] as const;
+      }).sort(([a],[b])=>a-b);
+      const offsets=[from,source.indexOf("from:input")+"from:".length,source.indexOf("Demo(input:A")+"Demo(".length,source.indexOf("Demo(input:B")+"Demo(".length];
+      expect(ranges).toEqual(offsets.map(start=>[start,start+"input".length,replacement]));
+      expect(doc.getText()).toBe(source);expect(mocks.applyEdit).not.toHaveBeenCalled();
+      const changed=ranges.reduceRight((text,[start,end,word])=>text.slice(0,start)+word+text.slice(end),source);
+      doc.setSourceText(changed);doc.version++;doc.isDirty=true;emitDocumentChange(doc);
+      const updated=await settled(changed);
+      expect(await readFile(path,"utf8")).toBe(source);expect(await readFile(dependency,"utf8")).toBe(guide);
+      const client=createRustStdioParityClient(process.cwd(),{prebuiltBinaryPath:inject("rustStdioParityBinaryPath" as never) as unknown as string});
+      try{
+        const observe=async(compiled:typeof original)=>{
+          if(!compiled||!isLastGoodDslDocument(compiled))throw Error("missing executable source");
+          const prepared=prepareRustEvaluation(compiled.document.elements,buildEvaluationOptions({compiledDocument:compiled,evaluationLimitIndex:compiled.document.evaluationLimitIndex}));
+          expect(prepared.rustEligible).toBe(true);
+          const result=await evaluatePreparedRust(prepared,client.evaluateInput);
+          expect(result.errors).toEqual([]);
+          const points=[...result.computedGeometry.values()].filter(row=>row.name==="Out");
+          expect(points).toEqual(expect.arrayContaining([expect.objectContaining({x:5,y:0}),expect.objectContaining({x:10,y:0})]));
+          return [...result.computedGeometry.entries()];
+        };
+        expect(await observe(updated)).toEqual(await observe(original));
+      }finally{await client.dispose();}
+    }finally{
+      for(const subscription of context?.subscriptions??[])subscription.dispose();
+      await rm(folder,{recursive:true,force:true});
+    }
+  }
+);
