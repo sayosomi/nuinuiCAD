@@ -104,7 +104,7 @@ export const proveNativeRepresentationRetention=(request:object,before:Transitio
 /** Generic paired seeded transition. The operation supplies independently
  * proved compiler-owned seeds on both independently built source pairs. */
 export const proveNativeSeededTransition=(
-  request:object,before:TransitionFrame,after:TransitionFrame,seeds:RuntimeImpactSeeds,independentSeeds:RuntimeImpactSeeds,stageRoster=false,attributeOwners:readonly string[]=[]
+  request:object,before:TransitionFrame,after:TransitionFrame,seeds:RuntimeImpactSeeds,independentSeeds:RuntimeImpactSeeds,stageRoster=false,attributeOwners?:readonly string[]
 ):NativeTransitionResult=>{
   let impact=nativePairedImpact(request,before,after,seeds,independentSeeds);
   if(impact.status!=="paired-impact")return impact;
@@ -160,7 +160,8 @@ export const proveNativeSeededTransition=(
   // A source-proved change of transformation targets can add/remove the
   // exact affected checkpoints, not unrelated fields or geometry owners.
   const attributes=new Set(attributeOwners);
-  if(attributes.size!==attributeOwners.length||[...attributes].some(id=>!impact.before.elements.has(id)||!impact.after.elements.has(id)))
+  if(attributes.size!==(attributeOwners?.length??0)||[...attributes].some(id=>
+    !before.compiled.document.elements.some(row=>row.id===id)||!after.compiled.document.elements.some(row=>row.id===id)))
     return {status:"unproved-dependency-graph"};
   const roster:RuntimeRosterPlan|null=stageRoster||attributes.size?currentNativeRuntimeRosterPlan(request,before.frame,before.prepared,after.frame,after.prepared):{};
   if(!roster)return {status:"stale-or-unissued-frame"};
@@ -171,7 +172,7 @@ export const proveNativeSeededTransition=(
       return true;
     })||roster.instanceBaseRows?.size)
     return {status:"unproved-dependency-graph"};
-  let stageScope:Parameters<typeof verifyRuntimeRetention>[4];
+  let stageScope:Parameters<typeof verifyRuntimeRetention>[4]=attributeOwners?{attributeOwners:attributes}:undefined;
   if(stageRoster){
     const old=canonicalTransformationStageIdentity(before.compiled),next=canonicalTransformationStageIdentity(after.compiled);
     const oldIndependent=canonicalTransformationStageIdentity(before.frame.compiled),nextIndependent=canonicalTransformationStageIdentity(after.frame.compiled);
@@ -179,7 +180,7 @@ export const proveNativeSeededTransition=(
       return {status:"unproved-dependency-graph"};
     const constructionCaptures=new Set([...impact.before.elements].filter(id=>
       impact.before.endpointIds.has("element:"+id)&&impact.after.endpointIds.has("element:"+id)));
-    stageScope={constructionCaptures,stageIdentity:{before:old,after:next,replaceAffected:true}};
+    stageScope={...stageScope,constructionCaptures,stageIdentity:{before:old,after:next,replaceAffected:true}};
   }
   const retained=verifyRuntimeRetention(
     {compiled:before.compiled,prepared:before.prepared,result:before.frame.result,closure:impact.before},

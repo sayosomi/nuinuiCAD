@@ -511,3 +511,36 @@ it("#3012 withheld recipe release protects earlier stages, construction captures
     expect(proveNativeRecipeRelease(request,oldFrame,badFrame,added.id,added.id)).toEqual({status:"retention-mismatch",field:"transformationStageGeometry"});
   }finally{process.dispose();}
 });
+
+it("#3012 exact attribute-only roster changes cannot license geometry or unrelated modifier changes",async()=>{
+  const {compileDslDocument}=await import("@nuinuicad/nui-language");
+  const {observeVerifiedNativeRuntimeFrame}=await import("../src/node/nativeRuntimeFrame");
+  const {proveNativeSeededTransition}=await import("../src/node/nativeRuntimeTransition");
+  const source=["nui 1","style Ink {","color:#ff0000,","}","point Old=coordinate(x:0,y:0)","point New=coordinate(x:20,y:10)",
+    "point Internal=offset(from:Old,dx:1,dy:2)","group G=[Old]","apply G(style:Ink)"].join("\n");
+  const before=compileFreshCanonicalText(source,true,true).doc;
+  if(!before||!isLastGoodDslDocument(before)||before.spans.sourceMap.source!==source||before.diagnostics.some(row=>row.severity==="error"))throw Error("attribute fixture invalid");
+  const ids=before.statementMap.statementIdByStatementIndex!,changedText=source.replace("group G=[Old]","group G=[New]");
+  const compile=(text:string)=>{
+    const c=compileDslDocument(text,{stagedRootScalarReferenceRoles:true,namespaceTransition:true,assignedStatementIds:ids});
+    if(!isLastGoodDslDocument(c))throw Error("attribute candidate invalid "+JSON.stringify(c.diagnostics));return c;
+  };
+  const after=compile(changedText),bad=compile(changedText.replace("dx:1","dx:9"));
+  const process=new RustEvaluationProcess(inject("rustStdioParityBinaryPath" as never) as unknown as string);
+  const request={},current=()=>true;
+  const prepare=(doc:typeof before)=>prepareRustEvaluation(doc.document.elements,buildEvaluationOptions({compiledDocument:doc,evaluationLimitIndex:undefined}));
+  const frame=async(compiled:typeof before)=>{
+    const rebuilt=compile(compiled.spans.sourceMap.source),prepared=prepare(compiled);
+    const observed=await observeVerifiedNativeRuntimeFrame({process,request,compiled:rebuilt,first:prepared,recompiled:prepare(rebuilt),current});
+    if(observed.status!=="verified-native-frame")throw Error(JSON.stringify(observed));
+    return {compiled,prepared,frame:observed.frame};
+  };
+  try{
+    const a=await frame(before),b=await frame(after),c=await frame(bad);
+    const owners=before.document.elements.filter(row=>["Old","New"].includes(row.name??"")).map(row=>row.id);
+    expect(owners).toHaveLength(2);
+    expect(proveNativeSeededTransition(request,a,b,{}, {},false,owners)).toEqual({status:"native-transition-proved"});
+    expect(proveNativeSeededTransition(request,a,c,{}, {},false,owners)).toEqual({status:"retention-mismatch",field:"computedGeometry"});
+    expect(proveNativeSeededTransition(request,a,b,{}, {},false,[]).status).not.toBe("native-transition-proved");
+  }finally{process.dispose();}
+});

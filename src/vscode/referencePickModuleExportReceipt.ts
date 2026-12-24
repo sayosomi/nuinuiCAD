@@ -233,6 +233,6 @@ export const moduleExportPickTransitionSeeds=(
     }
   }
   return {endpoints:endpoints.sort((a,b)=>typedDependencyEndpointId(a).localeCompare(typedDependencyEndpointId(b))),
-    ...(attributeOwners.size?{elements:[...attributeOwners].sort(),attributeOwners:[...attributeOwners].sort()}:{}),
+    ...(attributeOwners.size?{attributeOwners:[...attributeOwners].sort()}:{}),
     ...(recipes.length?{recipes:recipes.sort(),stageRoster:true as const,stageOwners:[...stageOwners].sort()}:{} )};
 };
