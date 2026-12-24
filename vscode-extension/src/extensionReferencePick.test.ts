@@ -3004,8 +3004,8 @@ describe("#2570 S2a registered transformCopy slot command (contract fixture)", (
         savedLeaf ? dir => writeFile(join(dir, "leaf.nui"), leafSource) : undefined);
     });
 
-  it.each(["other-construction", "group-consumer", "endpoint-seed"] as const)(
-    "#2656 does not offer the new forwarded point outside the bounded root offset slot (%s)",
+  it.each(["other-construction", "group-consumer", "endpoint-seed", "pure-point"] as const)(
+    "#2997 S5 static whole point slots use the same proven forwarded candidate (%s)",
     async form => {
       const source = ["nui 1",
         "module Child() {", "  point Pin = coordinate(x:5,y:3)", "  export { Pin }", "}",
@@ -3014,10 +3014,11 @@ describe("#2570 S2a registered transformCopy slot command (contract fixture)", (
         "line Rail = segment(start:(0,0),end:(10,0))",
         ...(form === "group-consumer" ? ["namespace Other {"] : []),
         form === "other-construction" ? "point Trial = polar(from: Seed, angle:30, distance:2)" :
+          form === "pure-point" ? "const Trial:point=polar(from: Seed, angle:30, distance:2)\npoint Out=from(source:Trial)" :
           `point Trial = offset(from: ${form === "endpoint-seed" ? "Rail#end" : "Seed"}, dx:1, dy:0)`,
         ...(form === "group-consumer" ? ["}"] : []), ""].join("\n");
       const old = form === "endpoint-seed" ? "Rail#end" : "Seed";
-      await setupNative(source, "from", old, async ({ doc, host, rust, run, replies, emit, patches }) => {
+      await setupNative(source, "from", old, async ({ doc, host, rust, run, replies, emit, patches, proof, undo }) => {
         const native = doc as unknown as vscode.TextDocument;
         const compiled = (await host.languageSemanticSnapshotFor(native))?.compiled;
         if (!compiled || !isLastGoodDslDocument(compiled)) throw Error("No current ordinary point-slot control");
@@ -3036,12 +3037,25 @@ describe("#2570 S2a registered transformCopy slot command (contract fixture)", (
           authoritativeDocumentVersion: native.version
         }).result;
         if (session.status !== "started") throw Error("Ordinary point Pick no longer starts");
-        expect(session.candidateReferences.some(ref => ref.authoredMember?.name === "Edge")).toBe(false);
+        const chosen=session.candidateReferences.find(ref=>ref.authoredMember?.name==="Edge"&&ref.authoredMember.receiver==="A");
+        if(!chosen)throw Error("Missing exact forwarded point for typed static operand");
         await emit(session);
-        await emit({ ...session, status: "confirmed", resultKind: "geometry",
-          references: [{ base: "A::Edge", authoredMember: { receiver: "A", name: "Edge" } }] });
-        expect(patches).toEqual([]);
-        expect(doc.getText()).toBe(source);
+        await emit({...session,status:"confirmed",resultKind:"geometry",references:[chosen]});
+        await vi.waitFor(()=>expect(patches).toEqual([{...proof,text:"A.Edge"}]));
+        const expected=source.slice(0,proof.from)+"A.Edge"+source.slice(proof.to);
+        const current=await vi.waitFor(async()=>{
+          const value=(await host.languageSemanticSnapshotFor(native))?.compiled;
+          if(!value||!isLastGoodDslDocument(value)||value.spans.sourceMap.source!==expected)throw Error("Await exact forwarded edit");
+          return value;
+        });
+        const frame=evaluationPayloadToResult(await rust.evaluate(current.document.elements,buildEvaluationOptions({compiledDocument:current,evaluationLimitIndex:undefined})));
+        expect(frame.errors).toEqual([]);
+        const output=[...frame.computedGeometry.values()].find(row=>row.name===(form==="pure-point"?"Out":"Trial"));
+        expect(output).toMatchObject({kind:"point"});
+        if(output?.kind!=="point")throw Error("Missing resulting geometry");
+        expect(output.x).toBeCloseTo(form==="other-construction"||form==="pure-point"?5+Math.sqrt(3):6);
+        expect(output.y).toBeCloseTo(form==="other-construction"||form==="pure-point"?4:3);
+        await undo();expect(doc.getText()).toBe(source);
       });
     });
 

@@ -2147,6 +2147,34 @@ describe("#2570 S2b2 registered mutation contract", () => {
     }finally{await rm(folder,{recursive:true,force:true});}
   },20000);
 
+  it.each(["root","module"].flatMap(scope=>["<?>",""].map(hole=>({scope,hole}))))(
+    "#2997 S5 static pure public point draft $scope hole=$hole",async({scope,hole})=>{
+      const provider=["module Leaf() {","point P=coordinate(x:5,y:3)","export { P }","}",
+        "module Middle() {","instance L=Leaf()","export { P: L.P }","}",
+        "module Outer() {","instance M=Middle()","export { P: M.P }","}"];
+      const body=["instance A=Outer()","point Seed=coordinate(x:1,y:1)","const Result:point=offset(from: "+hole+",dx:1,dy:2)","point Out=from(source:Result)"];
+      const raw=["nui 1",...provider,...(scope==="root"?body:["module Wrapped() {",...body,"}","example {","instance One=Wrapped()","instance Two=Wrapped()","}"])].join("\n");
+      await setupNative(raw,"pure:from",hole,async({run,replies,proof,doc,host,rust,patches,emit,undo,redo})=>{
+        await run();const graph=await vi.waitFor(()=>{
+          const req=replies().findLast(item=>item.type==="referencePickStartRequest");
+          if(!req?.graphSnapshot)throw Error("Missing bound pure point projection");return req.graphSnapshot;
+        });
+        const selected=graph.result.candidateReferences.find(row=>row.authoredMember?.receiver==="A"&&row.authoredMember.name==="P");
+        if(!selected)throw Error("Missing exact public point in pure draft");
+        await emit(graph.result);await emit({...graph.result,status:"confirmed",resultKind:"geometry",references:[selected]});
+        const expected=raw.slice(0,proof.from)+"A.P"+raw.slice(proof.to);
+        await vi.waitFor(()=>expect(patches).toEqual([{...proof,text:"A.P"}]));
+        const compiled=await vi.waitFor(async()=>{
+          const result=(await host.languageSemanticSnapshotFor(doc as unknown as vscode.TextDocument))?.compiled;
+          if(!result||!isLastGoodDslDocument(result)||result.spans.sourceMap.source!==expected)throw Error("Await exact point draft completion");return result;
+        });
+        const frame=await rust.evaluate(compiled.document.elements,buildEvaluationOptions({compiledDocument:compiled,evaluationLimitIndex:undefined}));
+        expect(frame.errors).toEqual([]);
+        expect(frame.computedGeometry.filter(row=>row.name==="Out").map(row=>row.kind==="point"?[row.x,row.y]:null)).toEqual(scope==="root"?[[6,5]]:[[6,5],[6,5]]);
+        await undo();expect(doc.getText()).toBe(raw);await redo();expect(doc.getText()).toBe(expected);
+      });
+    },20000);
+
   it.each([
     ["move A(from: Zero, to: <?>)", "Shift", 5, 15, "to"],
     ["move A(from: <?>, to: Shift)", "Zero", 5, 15, "from"],
