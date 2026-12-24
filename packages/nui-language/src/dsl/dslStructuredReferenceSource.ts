@@ -61,7 +61,8 @@ const readStructuredSource = (
  * proved construction owner (drawable or pure value). */
 export const structuredReferenceSourceForSpec=(
   spec:DslConstructionSpec,key:string,text:string,value:DslSpan,
-  mode:"members"|"single-path"|"compiled-aggregate"="members"
+  mode:"members"|"single-path"|"compiled-aggregate"="members",
+  allowEmptyPointLeaf=false
 )=>{
   const argument=spec.args.find(arg=>arg.arg===key&&!arg.positional);
   if(!argument)return null;
@@ -69,7 +70,14 @@ export const structuredReferenceSourceForSpec=(
   const entries: Member[] = [];
   if (spec.elementType === "bezierCurve" && argument.special === "intermediates") {
     const parsed = parseBezierKnots(text, span);
-    if (parsed.diagnostics.length) return null;
+    // Only the authoring projection may retain an explicitly empty point
+    // leaf. Numeric gaps, malformed/duplicate fields and incomplete knot
+    // syntax are not an alternative geometry slot or a completed receipt.
+    const emptyPoints=parsed.knots.flatMap(knot=>knot.args.filter(arg=>
+      arg.key==="point"&&arg.valueSpan.start===arg.valueSpan.end).map(arg=>arg.valueSpan));
+    if (parsed.diagnostics.some(diagnostic=>!allowEmptyPointLeaf||
+        diagnostic.code!=="missing-attribute-value"||!emptyPoints.some(leaf=>
+          leaf.start===diagnostic.span.start&&leaf.end===diagnostic.span.end))) return null;
     for (const knot of parsed.knots) {
       const point = knot.args.find(arg => arg.key === "point");
       if (!point) return null;

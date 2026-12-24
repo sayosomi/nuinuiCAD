@@ -117,3 +117,34 @@ it("owns an individual marker in a pure path array without changing its complete
     expect(pureConstructionPickTargetRequiresReceipt(compiled,result.target)).toBe(true);
   }
 });
+
+it("keeps a blank knot point and completed endpoints as independent pure slots",()=>{
+  const text=identifierConstructionBase+"\nconst Result:path=bezier(start:P,end:Q,startAngle:1,startLength:1,endAngle:1,endLength:1,intermediates:[knot(point: ,angle:1,incoming:1,outgoing:1)])";
+  const source={normalizedSource:text,sourceRevision:17},parsed=parseDslSnapshot(source,true,true);
+  const compiled=compileDslDocument(text,{preparsed:parsed,sourceRevision:17,stagedRootScalarReferenceRoles:true,namespaceTransition:true,
+    assignedStatementIds:new Map(parsed.statements.map((_,i)=>[i,"empty-knot:"+i]))});
+  for(const [label,value] of [["start:","P"],["end:","Q"],["point:",""]] as const){
+    const labelStart=text.lastIndexOf(label);
+    const from=labelStart+label.length+(value===""?1:0);
+    for(const position of [labelStart+1,from]){
+      const result=queryDslReferencePickTargetResolution({source,position,semantic:{sourceRevision:17,compiled}});
+      expect(result).toMatchObject({kind:"target",target:{range:{from,to:from+value.length},expectedGeometryInterface:"point",role:"geometry",multiplicity:"single"}});
+      if(result.kind!=="target")throw Error("missing exact point target");
+      expect(pureConstructionPickTargetRequiresReceipt(compiled,result.target)).toBe(true);
+    }
+  }
+  expect(queryDslReferencePickTargetResolution({source,position:text.lastIndexOf("incoming:1")+9,semantic:{sourceRevision:17,compiled}}).kind).toBe("none");
+});
+
+it("does not infer a target from an invalid missing array member or a numeric knot hole",()=>{
+  for(const [expression,caret] of [
+    ["join(paths:[Edge, ,Edge],closed:false)",", ,"],
+    ["bezier(start:P,end:Q,startAngle:1,startLength:1,endAngle:1,endLength:1,intermediates:[knot(point:R,angle: ,incoming:1,outgoing:1)])","angle: "]
+  ] as const){
+    const text=identifierConstructionBase+"\nconst Result:path="+expression;
+    const source={normalizedSource:text,sourceRevision:17},parsed=parseDslSnapshot(source,true,true);
+    const compiled=compileDslDocument(text,{preparsed:parsed,sourceRevision:17,stagedRootScalarReferenceRoles:true,namespaceTransition:true,
+      assignedStatementIds:new Map(parsed.statements.map((_,i)=>[i,"invalid:"+i]))});
+    expect(queryDslReferencePickTargetResolution({source,position:text.lastIndexOf(caret)+caret.length-1,semantic:{sourceRevision:17,compiled}}).kind).toBe("none");
+  }
+});

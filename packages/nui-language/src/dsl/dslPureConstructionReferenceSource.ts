@@ -39,9 +39,18 @@ export const pureConstructionReferenceSourceFor = (compiled:CompiledDslDocument,
   // Full values borrow the compiler's declaration/owner, not a merely
   // similar string. Markers are only syntax-side roles, never runtime proof.
   const marked=raw.includes(UNASSIGNED_GEOMETRY_REFERENCE_TOKEN);
-  const emptyRoles=call.args.filter(arg=>arg.key&&arg.valueSpan.start===arg.valueSpan.end&&geometryReferenceRoleForConstructionSpec(spec,arg.key));
+  const structuredByKey=new Map(call.args.flatMap(arg=>{
+    if(!arg.key||!spec.args.some(schema=>schema.arg===arg.key&&schema.special==="intermediates"))return [];
+    const structured=structuredReferenceSourceForSpec(spec,arg.key,logical.logicalText,arg.valueSpan,"members",true);
+    return structured?[[arg.key,structured] as const]:[];
+  }));
+  const emptyRoles=[
+    ...call.args.filter(arg=>arg.key&&arg.valueSpan.start===arg.valueSpan.end&&geometryReferenceRoleForConstructionSpec(spec,arg.key)).map(arg=>arg.valueSpan),
+    ...[...structuredByKey.values()].flatMap(structured=>structured.entries.filter(member=>member.field==="point"&&
+      member.leaf.start===member.leaf.end).map(member=>member.leaf))
+  ];
   const onlyExactEmptyRoleDiagnostics=parsed.diagnostics.every(diagnostic=>diagnostic.code==="missing-attribute-value"&&
-    emptyRoles.some(arg=>arg.valueSpan.start===diagnostic.span.start&&arg.valueSpan.end===diagnostic.span.end));
+    emptyRoles.some(leaf=>leaf.start===diagnostic.span.start&&leaf.end===diagnostic.span.end));
   const exactChecked=!!map&&checked?.statementId===id&&checked.declaredInterfaceType===type&&!!checked.construction&&
     (authored===undefined||authored===spec.construction);
   const slots:{key:string;span:DslSpan;activation:DslSpan;geometryInterface:"point"|"line"|"path";role:"geometry"|"endpoint";multiplicity:"single"|"multiple"}[]=[];
@@ -54,7 +63,7 @@ export const pureConstructionReferenceSourceFor = (compiled:CompiledDslDocument,
     if(!schema)continue;
     const activation={start:arg.keySpan.start,end:arg.valueSpan.end};
     if(schema.special==="intermediates"){
-      const structured=structuredReferenceSourceForSpec(spec,arg.key,logical.logicalText,arg.valueSpan);
+      const structured=structuredByKey.get(arg.key);
       for(const member of structured?.entries??[]){
         if(member.field!=="point")continue;
         slots.push({key:arg.key,span:member.leaf,activation:member.activation??member.leaf,
