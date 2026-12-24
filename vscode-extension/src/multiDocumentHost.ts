@@ -2183,8 +2183,10 @@ export class VscodeMultiDocumentHost implements vscode.Disposable {
     const target = queryDslReferencePickTarget({ source: graph.rootSource, position: normalizedSourceOffset,
       semantic: { compiled, sourceRevision: graph.rootSource.sourceRevision } });
     if (!target || (target.multiplicity !== "single"&&!moduleArgumentDraftSourceAt(compiled,target)&&!pureConstructionDraftSourceAt(compiled,target)&&!ordinaryConstructionDraftSource(compiled,target)) || (target.syntax === "transformationTarget" && !rootStageSlotForPick(compiled, target)) ||
-        target.role === "numericPropertyBase" || normalizedSourceOffset < target.range.from ||
-        normalizedSourceOffset > target.range.to) return null;
+        target.role === "numericPropertyBase") return null;
+    const blank=ordinaryConstructionDraftSource(compiled,target)?.state==="blank";
+    const activation=blank?target.activationRange??target.range:target.range;
+    if(normalizedSourceOffset<activation.from||normalizedSourceOffset>activation.to)return null;
     if (hasInvalidClosedExamplePickArgument(compiled, target)) return null;
     const state = this.diagnosticsStateFor(document);
     if (state.status !== "current" || state.owner !== "multi-document" || state.snapshot.compiled !== compiled ||

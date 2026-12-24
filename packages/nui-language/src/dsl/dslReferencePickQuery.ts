@@ -1,3 +1,4 @@
+import { ordinaryBlankReferenceArgumentSource } from "./dslConstructionArgumentSource";
 import { pureConstructionReferenceSourceFor, pureConstructionSlotForTarget } from "./dslPureConstructionReferenceSource";
 import { numericReferenceSourceSitesInStatement } from "./dslScalarGeometryCall";
 import { staticModuleOccurrencesFor } from "./referencePickExampleOccurrenceScope";
@@ -1318,6 +1319,31 @@ const targetCandidateAt = (
   }
 
   {
+    // A whitespace-filled empty field has one compiler-owned insertion
+    // position, regardless of which character in its raw value the caret
+    // is on. The activation region is not the edit range.
+    if(authored?.kind==="element"){
+      const blanks=(compiled.graphUnassignedReferenceTargets?.get(anchor.statementIndex)??[]).flatMap(slot=>{
+        if(slot.structuredSlot||slot.phase||slot.range.from!==slot.range.to)return [];
+        const blank=ordinaryBlankReferenceArgumentSource(authored,slot.label,exact.statement,map);
+        const raw=blank?.attr.rawValueSpan,canonical=blank?.physical.segments[0];
+        if(!blank||!raw||!canonical||canonical.from!==slot.range.from||canonical.to!==slot.range.to||
+           blank.schema.role.role!==slot.role||blank.schema.role.expectedGeometryInterface!==slot.geometryInterface||
+           blank.schema.role.multiplicity!==(slot.multiplicity??"single")||
+           exact.logicalPosition<raw.start||exact.logicalPosition>raw.end)return [];
+        // A continuation separator can be synthetic: its canonical
+        // insertion belongs to the next real fragment. Map the preceding
+        // raw boundary and bridge only actual ASCII/Unicode whitespace.
+        const start=logicalOffsetToPhysical(map,exact.statement,raw.start,-1);
+        const region=start!==null&&start<=canonical.from&&map.source.slice(start,canonical.from).trim()===""?
+          {from:start,to:canonical.from}:physicalRangeForLogical(exact,raw,position);
+        return region&&position>=region.from&&position<=region.to&&canonical.from>=region.from&&canonical.to<=region.to?
+          [{target:targetFromExpectation(anchor,{expectedGeometryInterface:slot.geometryInterface,role:slot.role,multiplicity:slot.multiplicity??"single"},canonical),
+            region,exactStructuredMarker:true as const}]:[];
+      });
+      if(blanks.length===1)return blanks[0]!;
+      if(blanks.length>1)return null;
+    }
     const marker = compiled.graphUnassignedReferenceTargets?.get(anchor.statementIndex)?.find(slot =>
       exact.logicalPosition >= slot.logicalSpan.start && exact.logicalPosition <= slot.logicalSpan.end);
     if (marker) {
