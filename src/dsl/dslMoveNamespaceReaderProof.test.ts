@@ -8,7 +8,7 @@ import { identifierConstructionBase } from "../../packages/nui-language/test-sup
 // than once on many physical lines, and endpoint suffixes must stay intact.
 const names=/\b(?:N|Flag|S|Side|OffsetSide|CurveSide|Direction|Tangent|P|Q|R|Edge|Cross|Curve|Circle|OtherCircle)\b/g;
 import { authoredInventory } from "../../packages/nui-language/test-support/identifierAuthoredInventory";
-import { moveConstructionReaderFixtures,moveConstructionScalarReaderFixtures,moveInsideNamespaceFixtures,moveStructuredInboundReceipts,moveSingleInternalRoles,moveBuiltinReaderFixtures,moveUnrelatedReaderFixtures,stage34ConstructionReaderRows,verifyMoveReaderLedger } from "../../packages/nui-language/test-support/moveNamespaceRoleLedger";
+import { moveConstructionReaderFixtures,moveConstructionScalarReaderFixtures,builtinDrawingCases,builtinNumericInbound,moveInsideNamespaceFixtures,moveStructuredInboundReceipts,moveSingleInternalRoles,moveBuiltinReaderFixtures,moveUnrelatedReaderFixtures,stage34ConstructionReaderRows,verifyMoveReaderLedger } from "../../packages/nui-language/test-support/moveNamespaceRoleLedger";
 const cases=moveConstructionReaderFixtures;
 const executed=new Set<string>();
 const receipt=(family:string,id:string,name?:string)=>executed.add([family,id,name??""].join("/"));
@@ -194,6 +194,16 @@ afterAll(()=>{
     set.add([role,kind,direction].join("/"));receiptLinks.set(evidence,set);
   };
   const inventory=authoredInventory(),shapes=new Map(inventory.map(row=>[row.id,row.shape]));
+  for(const proof of builtinDrawingCases){
+    for(const family of ["builtin-drawing-out","builtin-root-out","builtin-namespace-out"])
+      expect(executed.has([family,proof.id,""].join("/")),proof.id+"/"+family).toBe(true);
+    for(const role of proof.roles)for(const move of ["single","namespace"])
+      add("builtin-drawing-out-"+move,role,move,"inside-to-outside");
+  }
+  for(const proof of builtinNumericInbound)for(const move of ["single","namespace"]){
+    expect(executed.has(["builtin-numeric-in-"+move,proof.id,""].join("/")),proof.id+"/"+move).toBe(true);
+    for(const role of proof.roles)add("builtin-numeric-in-"+move,role,move,"outside-to-inside");
+  }
   for(const proof of cases)for(const role of proof.roles){
     // The fixture's explicit parameter label and authored operand family
     // govern receipt emission. Numeric cases replace every N with both
@@ -381,4 +391,72 @@ it.each(["whole","compound"] as const)("#2946 Module public/export and supplied 
     .replace("Base: Origin::P","Base: P").replace("Public: Origin::P","Public: P"));
   expect(target.runtimeElementIds).toHaveLength(2);
   receipt("module-arg-export",mode);
+});
+
+// Independently authored builtin signatures inside a movable drawing, rather
+// than only in a const consumer outside the moved range.
+it.each(builtinDrawingCases)("#2946 builtin in moved drawing $id",async({id,source:authored})=>{
+  const base=identifierConstructionBase.split("\n").slice(1),head=["nui 1","module Pattern() {","  namespace Origin {",
+    ...base.map(line=>"    "+line)],end=["  }","}","instance One=Pattern()","instance Two=Pattern()",""];
+  const raw=[...head,"    "+authored,"  }","  namespace Dest {",...end].join("\n");
+  const {source,compiled}=await compileModule(raw);
+  const target=queryMoveElementSource(source,compiled,raw.indexOf("Result"))!;
+  expect(target,id).not.toBeNull();
+  const dest=queryMoveElementDestinations(compiled,target).find(row=>row.path.join("::")==="Dest")!;
+  expect(dest,id).toBeDefined();
+  const refusal:string[]=[];
+  const plan=planMoveElementReferenceProof(source,compiled,target,dest.id,reason=>refusal.push(reason));
+  const expected=[...head,"  }","  namespace Dest {","    "+authored.replace(names,name=>"Origin::"+name),...end].join("\n");
+  expect(refusal,id).toEqual([]);
+  expect(plan?.candidateSource.normalizedSource,id).toBe(expected);
+  receipt("builtin-drawing-out",id);
+});
+
+it.each(builtinDrawingCases)("#2946 builtin in moved namespace $id",async({id,source:authored})=>{
+  const base=identifierConstructionBase.split("\n").slice(1),body=base.map(line=>"  "+line),shadow=base.map(line=>"    "+line);
+  const head=["nui 1","module Pattern() {",...body,"  namespace Dest {",...shadow];
+  const end=["}","instance One=Pattern()","instance Two=Pattern()",""];
+  const raw=[...head,"  }","  namespace Moved {","    "+authored,"  }",...end].join("\n");
+  const {source,compiled}=await compileModule(raw);
+  const target=queryMoveElementSource(source,compiled,raw.indexOf("namespace Moved")+10)!;expect(target,id).not.toBeNull();
+  const dest=queryMoveElementDestinations(compiled,target).find(row=>row.path.join("::")==="Dest")!;expect(dest,id).toBeDefined();
+  const refusal:string[]=[];
+  const plan=planMoveElementReferenceProof(source,compiled,target,dest.id,reason=>refusal.push(reason));
+  const expected=[...head,"    namespace Moved {","      "+authored.replace(names,name=>"::"+name).replace(/:\s*::/g,": ::"),"    }","  }",...end].join("\n");
+  expect(refusal,id).toEqual([]);expect(plan?.candidateSource.normalizedSource,id).toBe(expected);
+  receipt("builtin-namespace-out",id);
+});
+it.each(builtinNumericInbound.flatMap(proof=>["single","namespace"].map(move=>({proof,move}))))(
+  "#2946 builtin numeric reader of moved P $proof.id / $move",async({proof,move})=>{
+  const base=identifierConstructionBase.split("\n").slice(1),targetLine=base.find(line=>line.startsWith("point P="))!;
+  const index=base.indexOf(targetLine),tail=[...base.slice(index+1),proof.source],head=["nui 1","module Pattern() {",...base.slice(0,index).map(line=>"  "+line),"  namespace Dest {"];
+  const end=["}","instance One=Pattern()","instance Two=Pattern()",""];
+  const external=(line:string,path:string)=>line.replace(/\bP\b/g,path);
+  const raw=move==="single"?[...head,"  }","  "+targetLine,...tail.map(line=>"  "+line),...end].join("\n"):
+    [...head,"  }","  namespace Moved {","    "+targetLine,"  }",...tail.map(line=>"  "+external(line,"Moved::P")),...end].join("\n");
+  const {source,compiled}=await compileModule(raw);
+  const caret=move==="single"?raw.indexOf("point P")+6:raw.indexOf("namespace Moved")+10;
+  const target=queryMoveElementSource(source,compiled,caret)!;expect(target).not.toBeNull();
+  const dest=queryMoveElementDestinations(compiled,target).find(row=>row.path.join("::")==="Dest")!;expect(dest).toBeDefined();
+  const refusal:string[]=[];const plan=planMoveElementReferenceProof(source,compiled,target,dest.id,reason=>refusal.push(reason));
+  const expected=move==="single"?[...head,"    "+targetLine,"  }",...tail.map(line=>"  "+external(line,"Dest::P")),...end].join("\n"):
+    [...head,"    namespace Moved {","      "+targetLine,"    }","  }",...tail.map(line=>"  "+external(line,"Dest::Moved::P")),...end].join("\n");
+  expect(refusal,proof.id).toEqual([]);expect(plan?.candidateSource.normalizedSource,proof.id).toBe(expected);
+  receipt("builtin-numeric-in-"+move,proof.id);
+});
+
+it.each(builtinDrawingCases)("#2946 builtin in moved root drawing $id",({id,source:authored})=>{
+  const base=identifierConstructionBase.split("\n").slice(1).map(line=>"  "+line);
+  const head=["nui 1","namespace Origin {",...base],end=["}",""];
+  const raw=[...head,"  "+authored,"}","namespace Dest {",...end].join("\n");
+  const source={normalizedSource:raw,sourceRevision:31},preparsed=parseDslSnapshot(source,true);
+  const compiled=compileDslDocument(raw,{preparsed,sourceRevision:31,stagedRootScalarReferenceRoles:true,
+    assignedStatementIds:new Map(preparsed.statements.map((_,i)=>[i,"move-builtin:"+i]))});
+  expect(compiled.diagnostics.filter(row=>row.severity==="error"),id).toEqual([]);
+  const target=queryMoveElementSource(source,compiled,raw.indexOf("Result"))!;expect(target,id).not.toBeNull();
+  const dest=queryMoveElementDestinations(compiled,target).find(row=>row.path.join("::")==="Dest")!;expect(dest,id).toBeDefined();
+  const refusal:string[]=[];const plan=planMoveElementReferenceProof(source,compiled,target,dest.id,reason=>refusal.push(reason));
+  expect(refusal,id).toEqual([]);
+  expect(plan?.candidateSource.normalizedSource,id).toBe([...head,"}","namespace Dest {","  "+authored.replace(names,name=>"::Origin::"+name).replace(/:\s*::/g,": ::"),...end].join("\n"));
+  receipt("builtin-root-out",id);
 });

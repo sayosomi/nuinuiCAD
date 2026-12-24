@@ -131,6 +131,19 @@ const scalarReaderReplacements:Record<string,string>={N:"(P#input#x+P#x+2)",Flag
 export const moveConstructionScalarReaderFixtures=moveConstructionReaderFixtures.filter(proof=>/\b(?:N|Flag|S|Side|OffsetSide|CurveSide|Direction|Tangent)\b/.test(proof.source)).map(proof=>({
   ...proof,id:proof.id+".geometry-scalar",source:proof.source.replace(scalarReaderNames,name=>scalarReaderReplacements[name]!)
 }));
+export const builtinDrawingCases=identifierBuiltinProofs.flatMap(proof=>{
+  const match=/^const Result: (number|boolean|string\??) = (.*)$/u.exec(proof.source);
+  if(!match)return [];
+  const [,type,expression]=match;
+  const source=type==="number"?`point Result=coordinate(x:${expression},y:0)`:type==="boolean"?
+    `line Result=polyline(points:[P,Q,R],closed:${expression})`:
+    `text Result=label(text:${type==="string?"?`(${expression} ?? "")`:expression},anchor:P,size:3)`;
+  return [{...proof,source}];
+});
+export const builtinNumericInbound=builtinDrawingCases.filter(row=>/\bN\b/u.test(row.source)||row.id.startsWith("builtin.string")).map(row=>({
+  ...row,source:row.id.startsWith("builtin.sourceName")?row.source.replace(/\bN\b/g,"P#input#x"):
+    row.id.startsWith("builtin.string")?row.source.replace(/\bSide\b/g,"if(P#x==0){Side}else{Side}"):row.source.replace(/\bN\b/g,"(P#input#x+P#x+2)")
+}));
 export const moveInsideNamespaceFixtures=[...moveConstructionReaderFixtures,...moveConstructionScalarReaderFixtures].filter(proof=>
   /^(point|line|text) Result=/.test(proof.source)&&!proof.source.startsWith("line Result=from("));
 /** Only an actual local geometry operand (or scalar expression reading the
@@ -155,6 +168,8 @@ export const moveSingleInternalRoles=["argument.curve.bezier.endAngle","argument
 const singleInternalRoles=new Set<string>(moveSingleInternalRoles);
 const fixtureRoles=new Set(moveConstructionReaderFixtures.flatMap(proof=>proof.roles));
 const builtinRoles=new Set(moveBuiltinReaderFixtures.flatMap(proof=>proof.roles));
+const builtinDrawingRoles=new Set(builtinDrawingCases.flatMap(proof=>proof.roles));
+const builtinNumericInboundRoles=new Set(builtinNumericInbound.flatMap(proof=>proof.roles));
 const unrelatedRoles=new Set(moveUnrelatedReaderFixtures.flatMap(proof=>proof.roles));
 const constructionInboundRole=(row:InventoryRole)=>{
   const [kind,special]=row.shape.split("/");
@@ -164,7 +179,7 @@ const constructionInboundRole=(row:InventoryRole)=>{
 const provedConstruction=(evidence:string,reason:string):Disposition=>({status:"proved",evidence,reason});
 export const stage34ConstructionReaderRows:readonly MoveReaderRole[]=moveReaderLedger.map(row=>{
   if(!fixtureRoles.has(row.id)&&!builtinRoles.has(row.id)&&!unrelatedRoles.has(row.id)&&!insideRoles.has(row.id)&&
-    !structuredInboundRoles.has(row.id)&&!singleInternalRoles.has(row.id))return row;
+    !structuredInboundRoles.has(row.id)&&!singleInternalRoles.has(row.id)&&!builtinDrawingRoles.has(row.id)&&!builtinNumericInboundRoles.has(row.id))return row;
   const dispositions={single:{...row.dispositions.single},namespace:{...row.dispositions.namespace}};
   for(const kind of moveKinds){
     if(fixtureRoles.has(row.id)){
@@ -175,6 +190,10 @@ export const stage34ConstructionReaderRows:readonly MoveReaderRole[]=moveReaderL
     }
     if(builtinRoles.has(row.id))dispositions[kind]["outside-to-inside"]=provedConstruction("builtin-inbound-"+kind,
       "Move each independently authored geometry builtin receiver, preserve call argument and endpoint roles, and verify static subtree exclusions.");
+    if(builtinDrawingRoles.has(row.id))dispositions[kind]["inside-to-outside"]=provedConstruction("builtin-drawing-out-"+kind,
+      "Each signature in an authored drawing, including name/provenance queries; exact single and static namespace requalification.");
+    if(builtinNumericInboundRoles.has(row.id))dispositions[kind]["outside-to-inside"]=provedConstruction("builtin-numeric-in-"+kind,
+      "Each numeric/provenance/choice consumer of the moved point, using the independently authored input/evaluated property or conditional reader.");
     if(unrelatedRoles.has(row.id))dispositions[kind]["outside-to-outside"]=provedConstruction("unrelated-authored-"+kind,
       "Actual independently authored role fixture retained byte-for-byte while a separate live Module's declaration or namespace moves; canonical occurrence/dependency projection matches.");
   }
