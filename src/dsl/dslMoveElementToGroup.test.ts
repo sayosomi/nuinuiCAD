@@ -317,6 +317,20 @@ it("#2946 rejects stale logical/physical owners and forged move targets before d
   expect(planMoveElementReferenceProof(mismatched,compiled,target,destination.id)).toBeNull();
 });
 
+it("#2946 refuses a lexical parent contradicting the authored parser parent",()=>{
+  const raw=["nui 1","namespace A {","point Travel=coordinate(x:1,y:2)","}",
+    "namespace B {","point Other=coordinate(x:2,y:3)","}"].join("\n");
+  const {source,compiled}=before(raw);
+  const caret=raw.indexOf("Travel"),target=queryMoveElementSource(source,compiled,caret)!;
+  const namespace=compiled.sourceLexicalNamespace!,scope=namespace.scopeIndex;
+  const other=compiled.statements.findIndex(row=>row.name==="Other");
+  const bad={...compiled,sourceLexicalNamespace:{...namespace,scopeIndex:{...scope,
+    scopeOfStatement:new Map(scope.scopeOfStatement).set(target.statementIndex,scope.scopeOfStatement.get(other)!)}}};
+  expect(queryMoveElementSource(source,bad,caret)).toBeNull();
+  expect(queryMoveElementDestinations(bad,target)).toEqual([]);
+  expect(planMoveElementReferenceProof(source,bad,target,null)).toBeNull();
+});
+
 it("#2946 does not steal a parent comment or accept a forged physical insertion anchor",()=>{
   const raw=["nui 1","point Base=coordinate(x:1,y:2)","namespace Origin {",
     "  // belongs to Origin","  point Travel=offset(from:Base,dx:1,dy:0)","}",

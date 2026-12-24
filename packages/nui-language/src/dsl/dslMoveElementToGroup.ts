@@ -31,6 +31,17 @@ const ordinaryOwner = (compiled: CompiledDslDocument, index: number, allowUnrepa
     const namespace = compiled.sourceLexicalNamespace;
     const proof = staticSourceOwnerForStatement(namespace, index);
     if (!proof || proof.boundary.kind === "example") return null;
+    // The lexical index supplies the namespace chain, while the parser
+    // supplies actual authored structural enclosure. A pure namespace has
+    // no runtime parent; both source projections must agree at every depth.
+    let enclosing=compiled.statements[index]?.enclosing;
+    const parents=[...proof.scopes,...(proof.boundary.kind==="module"?[proof.boundary]:[])];
+    for(const parent of parents){
+      const opening=parent.openingStatementIndex;
+      if(opening===null||enclosing?.statementIndex!==opening||enclosing.branch!=="then")return null;
+      enclosing=compiled.statements[opening]?.enclosing;
+    }
+    if(enclosing!==null)return null;
     const named = (statementIndex: number | null): OrdinaryGroup | null => {
       if (statementIndex === null) return null;
       const name = compiled.statements[statementIndex]?.name;
@@ -127,6 +138,7 @@ const moveStatementIdentity=(source:SourceSnapshot,compiled:CompiledDslDocument,
       graphInfo.openBraceLine!==info.openBraceLine||graphInfo.closeBraceLine!==info.closeBraceLine||
       graphInfo.range.startLine!==info.range.startLine||graphInfo.range.endLine!==info.range.endLine)return null;
     if(graphRoot.statementIdByStatementIndex.get(index)!==identity.statementId||!authored||
+      authored.enclosing?.statementIndex!==statement.enclosing?.statementIndex||authored.enclosing?.branch!==statement.enclosing?.branch||
       authored.documentRange.from!==envelope.statement.documentRange.from||authored.documentRange.to!==envelope.statement.documentRange.to||
       authored.physicalSpan?.segments.length!==envelope.segments.length||
       envelope.segments.some((segment,i)=>segment.from!==authored.physicalSpan?.segments[i]?.from||segment.to!==authored.physicalSpan?.segments[i]?.to))return null;
