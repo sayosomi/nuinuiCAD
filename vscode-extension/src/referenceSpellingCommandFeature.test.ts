@@ -88,9 +88,10 @@ const host = (initial = fixture(), targetText = "::Front::A") => {
     const proof = readAuthority(document, raw);
     return proof ? feature.availableFor(editor as unknown as vscode.TextEditor, raw, proof) : [];
   };
-  return { initial, document, editor, feature, available, edit, replace, replaceSource, session, peek,
+  return { initial, document, editor, feature, available, edit, replace, replaceSource, session, peek, readAuthority,
     select: (offset: number) => { selection.active = selection.anchor = positionAt(offset); },
-    alter: (next: string) => { source = next; version += 1; }
+    alter: (next: string) => { source = next; version += 1; },
+    alterSameVersion: (next:string)=>{source=next;}
   };
 };
 
@@ -140,6 +141,21 @@ describe("#1838 S1 native reference spelling commands", () => {
     await mocks.commands.get(referenceSpellingCommandId.shorten)!(choice!.ticket);
     expect(h.edit).not.toHaveBeenCalled();
     expect(mocks.notify).toHaveBeenCalledOnce();
+  });
+
+  it("does not publish or execute an older source receipt even when the version is unchanged",async()=>{
+    const h=host(),raw=h.document.getText(),proof=h.readAuthority(h.document,raw)!;
+    const [choice]=h.available();
+    expect(choice?.direction).toBe("shorten");
+    const version=h.document.version;
+    h.alterSameVersion(raw.replace("untouched","different"));
+    expect(h.document.version).toBe(version);
+    expect(h.feature.availableFor(h.editor as unknown as vscode.TextEditor,raw,proof)).toEqual([]);
+    expect(h.feature.availableFor(h.editor as unknown as vscode.TextEditor,h.document.getText(),proof)).toEqual([]);
+    h.session.replaceSource(h.document.getText());
+    await mocks.commands.get(referenceSpellingCommandId.shorten)!(choice!.ticket);
+    expect(h.edit).not.toHaveBeenCalled();
+    expect(h.document.getText()).toBe(raw.replace("untouched","different"));
   });
 
   it("does not apply an explicit edit if focus leaves Source during the semantic read", async () => {
