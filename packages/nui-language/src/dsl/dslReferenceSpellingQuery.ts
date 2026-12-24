@@ -9,6 +9,8 @@ import { localModuleCalleeSpellingSiteAt } from "./dslReferenceSpellingModuleCal
 import { moduleExportReferenceSpellingEdits } from "./dslReferenceSpellingModuleExport";
 import { localModuleRecipeSpellingSiteAt, localModuleCollectionForSourceSpellingSiteAt, localControlledConstSpellingSiteAt, localGeneratedPropertySpellingSiteAt, localModuleBodyPointOffsetSpellingSiteAt, localModuleStaticGeometrySpellingSiteAt, localModuleGeneratedEndpointSpellingSiteAt, localModuleConstInitializerSpellingSiteAt, localModuleParameterDefaultSpellingSiteAt, localModuleSameNameArgumentSpellingEdits, typedReferenceSpellingSiteAt } from "./dslReferenceSpellingTypedSite";
 import { immutableGeometryOperandSpellingSiteAt, mirrorCopySpellingSiteAt, ordinaryReferenceSpellingSiteAt, outputOrPlacementReferenceSpellingSiteAt, publicLayerVisibilityReceiverSpellingSiteAt, publicStyleColorSpellingSiteAt, referenceSpellingGroupPath } from "./dslReferenceSpellingSite";
+import { isGeometryDeclarationCategory } from "./dslConstructions";
+import { scopeChain } from "../scalars/lexicalScopeIndex";
 import { extractOperandLookupIndex } from "./extractSemantic";
 import type { CompiledDslDocument } from "./dslDocument";
 import { referenceSpellingCandidateEdits } from "./dslReferenceSpellingCandidates";
@@ -107,7 +109,18 @@ const referenceSpellingEditsAtOwner = (
         : use?.kind === "modifierProperty" ? publicStyleColorSpellingSiteAt(source, compiled, useIndex, caret) : null;
   const closedScopeId = special && "closedScopeId" in special && typeof special.closedScopeId === "string"
     ? special.closedScopeId : undefined;
-  const ordinaryScope = special || referenceSpellingGroupPath(compiled, namespace, namespace.scopeIndex.scopeOfStatement.get(useIndex)) !== null;
+  const scopeId = namespace.scopeIndex.scopeOfStatement.get(useIndex);
+  const useChain = scopeId ? scopeChain(namespace.scopeIndex,scopeId) : [];
+  // A control body's use-site is not itself an addressable namespace. Its
+  // external target still needs an ordinary named declaration path and the
+  // same source/typed binding proof as a root drawable reference.
+  const rootControlUse = use?.kind === "element" && isGeometryDeclarationCategory(use.category) &&
+    useChain.some(id => ["then","else","forGroup"].includes(namespace.scopeIndex.scopes.get(id)?.kind ?? "")) && useChain.at(-1) === namespace.scopeIndex.rootScopeId &&
+    useChain.every(id => {
+      const kind = namespace.scopeIndex.scopes.get(id)?.kind;
+      return kind === "root" || kind === "namespace" || kind === "group" || kind === "then" || kind === "else" || kind === "forGroup";
+    });
+  const ordinaryScope = special || referenceSpellingGroupPath(compiled, namespace, scopeId) !== null || rootControlUse;
   const controlled = ordinaryScope ? null
     : use?.kind === "typedDeclaration" ? localControlledConstSpellingSiteAt(source, compiled, use, useIndex, caret)
     : use?.kind === "place" || use?.kind === "next" ? typedReferenceSpellingSiteAt(source, compiled, useIndex, caret)
