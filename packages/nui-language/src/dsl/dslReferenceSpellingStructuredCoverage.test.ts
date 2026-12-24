@@ -130,3 +130,17 @@ describe("independent structured unsupported versus invalid spelling witnesses",
     expect(compileDslDocument(invalid).diagnostics.some(item=>item.severity==="error")).toBe(true);
   });
 });
+
+it.each([
+  ["P","::P",["point P=coordinate(x:1,y:2)"]],
+  ["Box::P","::Box::P",["namespace Box {"," point P=coordinate(x:1,y:2)","}"]]
+] as const)("distinguishes existing same-name shorthand from legal qualified export target %s (#2985)",(short,long,body)=>{
+  const text=["nui 1","module M() {",...body,` export { Q: ${short} }`,"}","instance Use=M()"].join("\n");
+  const from=text.lastIndexOf(short);
+  const plain=compile(text),qualified=compile(text.slice(0,from)+long+text.slice(from+short.length));
+  const slot=(input:ReturnType<typeof compile>)=>input.compiled.moduleSemanticAnalysis!.definitions[0]!.sourceExportEntries![0]!;
+  const old=slot(plain),next=slot(qualified);
+  expect(old.name).toBe("Q");expect(next.name).toBe("Q");expect(next.targetStatementId).toBe(old.targetStatementId);
+  expect(queryDslReferenceSpellingEdits(plain.source,plain.compiled,from+terminalOffset(short))).toEqual({});
+  expect(queryDslReferenceSpellingEdits(qualified.source,qualified.compiled,from+terminalOffset(long))).toEqual({});
+});

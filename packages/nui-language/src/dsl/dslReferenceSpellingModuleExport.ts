@@ -6,8 +6,9 @@ import type { SourceSnapshot } from "./logicalStatementSourceMap";
 import { resolveModuleExportEntryTarget } from "./moduleLexicalResolution";
 
 /** The same-name collapse changes the entry form, not its public namespace
- * or internal binding. A direct-body shorthand has no legal expansion:
- * an explicit mapping to the same path is not qualification and :: is invalid. */
+ * or internal binding. This producer admits only proved same-name
+ * shorthand collapse. Legal qualified export targets under nui1's current
+ * definition root are not yet admitted by this operation (#2985). */
 export const moduleExportReferenceSpellingEdits = (
   source: SourceSnapshot, compiled: CompiledDslDocument, useIndex: number, caret: number
 ) => {
