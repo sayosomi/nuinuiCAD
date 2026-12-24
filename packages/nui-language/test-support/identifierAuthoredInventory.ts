@@ -182,4 +182,3 @@ export const authoredInventory = (): InventoryRole[] => [
   ...fieldRows("sourcePartField", sourcePartFields), ...fieldRows("carryField", carryFields),
   ...fieldRows("instanceOptionField", instanceOptionFields), ...fieldRows("modifierPropertyField", modifierPropertyFields)
 ];
-
