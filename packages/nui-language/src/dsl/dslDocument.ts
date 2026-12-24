@@ -124,7 +124,7 @@ import { authoredReferenceSlotOwnerFor } from "./dslUnassignedReference";
 import { rootStageUnassignedDiagnostic, projectRootStageUnassignedReference } from "./dslRootStageUnassignedReference";
 import { projectModuleStagePointDraft } from "./moduleStagePointUnassignedReferenceProjection";
 import { measurementDraftSourceFor,parameterMeasurementSourceFor } from "./dslMeasurementDraftSource";
-import { resolveGraphUnassignedReferences, type GraphUnassignedReferenceTarget } from "./moduleUnassignedReference";
+import { resolveGraphUnassignedReferences, pureConstructionGraphDraftSlotsFor, pureConstructionBlankDiagnosticMatches, type GraphUnassignedReferenceTarget } from "./moduleUnassignedReference";
 import { MISSING_ATTRIBUTE_VALUE_CODE } from "./dslArgScanner";
 import { isElementDslStatement, parseDsl, parseDslSnapshot, isTransformationAuthoringDiagnostic } from "./dslParser";
 import { modifierConstReference, modifierPublicColorReference, modifierStylePaintRead } from "./dslModifierAuthoring";
@@ -1439,7 +1439,7 @@ const compileDslDocumentCore = (
       for (const [index, statement] of authored.statements.entries()) {
         if (statement.kind === "moduleInstance" ? !statement.arguments.some(arg => arg.value.includes(UNASSIGNED_GEOMETRY_REFERENCE_TOKEN))
           : statement.kind === "extract" ? !extractHeadOwners.has(index)
-            : statement.kind === "typedDeclaration" ? !statement.initializer.includes(UNASSIGNED_GEOMETRY_REFERENCE_TOKEN)
+            : statement.kind === "typedDeclaration" ? !statement.initializer.includes(UNASSIGNED_GEOMETRY_REFERENCE_TOKEN)&&!pureConstructionGraphDraftSlotsFor(authored,graphDraftContext,index).length
               : statement.kind !== "element" || !statement.attrs.some(attr => attr.value.includes(UNASSIGNED_GEOMETRY_REFERENCE_TOKEN))) continue;
         const slots = resolveGraphUnassignedReferences(authored, graphDraftContext, index,preferLegacyDocumentMeasurement);
         if (slots.length) targets.set(index, slots);
@@ -1447,7 +1447,7 @@ const compileDslDocumentCore = (
       const exactExampleSlot = [...targets.values()].some(slots => slots.some(slot => slot.authoredExampleStatementId));
       const exactCoordinateDistance = [...targets.values()].some(slots => slots.some(slot => slot.coordinateDistanceFixedPointId));
       const exampleConstructions=[...targets].every(([index,slots])=>
-        authored.statements[index]?.kind==="element"&&slots.every(slot=>slot.authoredExampleStatementId&&
+        (authored.statements[index]?.kind==="element"||slots.every(slot=>slot.pureConstruction))&&slots.every(slot=>slot.authoredExampleStatementId&&
           !slot.phase&&!slot.parameterMeasurement&&(slot.structuredSlot?.field===undefined||slot.structuredSlot.field==="point")));
       if (targets.size && (!(exactExampleSlot || exactCoordinateDistance) ||
           (targets.size === 1 && [...targets.values()][0]?.length === 1 || exampleConstructions&&!exactCoordinateDistance))) {
@@ -1483,6 +1483,7 @@ const compileDslDocumentCore = (
             if (diagnostic.severity !== "error" || diagnostic.line < statement.line ||
                 diagnostic.line > statement.endLine) return false;
             const span = diagnostic.physicalSpan;
+            if(slots.some(slot=>pureConstructionBlankDiagnosticMatches(authored,index,slot,diagnostic)))return false;
             return !((diagnostic.code === UNASSIGNED_GEOMETRY_REFERENCE_CODE || diagnostic.code === "invalid-source-reference") &&
               span?.sourceRevision === authored.sourceRevision && span.segments.length > 0 &&
               span.segments.every(segment => slots.some(slot => segment.from >= slot.range.from && segment.to <= slot.range.to)));

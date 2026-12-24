@@ -1,4 +1,4 @@
-import { occupiedImmutableGeometryValueReceipt, occupiedPureConstructionPublicationMatches, type StructuredRuntimePublicationProof } from "./referencePickStructuredReceipt";
+import { occupiedImmutableGeometryValueReceipt, draftImmutableGeometryValuePublicationMatches, occupiedPureConstructionPublicationMatches, type StructuredRuntimePublicationProof } from "./referencePickStructuredReceipt";
 import { completedStagePointReceiptFor, completedStagePointProposals } from "./referencePickStageReceipt";
 import { measurementExecutionReceiptFor, measurementReplacementProposals, measurementDraftTupleReceiptFor, parameterMeasurementDraftTupleReceiptFor, measurementDraftReplacementProposals, measurementDraftCandidateCompiled,measurementParameterExecutionReceiptFor,measurementParameterReplacementProposals } from "./referencePickMeasurementReceipt";
 import { prepareRustEvaluation } from "../geometry/rustEvaluationRunner";
@@ -14,7 +14,7 @@ import {
   isUnassignedScalarGeometryName,
   moduleSemanticIdentityKey,
   queryDslReferencePickTarget,
-  completedStagePointSlotForTarget, completedModuleArgumentSourceAt, moduleArgumentDraftSourceAt, generatedDraftReferenceSourceAt, ordinaryConstructionDraftSource, occupiedConstructionPickSource, structuredAuthoredPickScope,
+  completedStagePointSlotForTarget, pureConstructionDraftSourceAt, completedModuleArgumentSourceAt, moduleArgumentDraftSourceAt, generatedDraftReferenceSourceAt, ordinaryConstructionDraftSource, occupiedConstructionPickSource, structuredAuthoredPickScope,
   wholeMeasurementCheckedSourceAtTarget,
   wholeMeasurementDraftSourceAtTarget,parameterMeasurementTupleDraftAtTarget,parameterMeasurementDraftSourceAtTarget,parameterMeasurementCheckedSourceAtTarget,
   referencePickStatementIdentityAt,
@@ -784,16 +784,17 @@ export const startVscodeReferencePickCanvasSession = ({
   // each call, not merely the one currently under the pointer.
   const parameterTuple=parameterMeasurementTupleDraftAtTarget(compiled,target);
   const measurementDraft = wholeMeasurementDraftSourceAtTarget(compiled,target)??parameterTuple;
-  const construction=authoringDraft?!measurementDraft&&(moduleArgumentDraft||generatedDraftReferenceSourceAt(compiled,target)||ordinaryConstructionDraftSource(compiled,target)||
+  const pureDraft=authoringDraft&&pureConstructionDraftSourceAt(compiled,target);
+  const construction=authoringDraft?!measurementDraft&&(pureDraft||moduleArgumentDraft||generatedDraftReferenceSourceAt(compiled,target)||ordinaryConstructionDraftSource(compiled,target)||
     (exactMarkedSlot?.structuredSlot&&
       (exactMarkedSlot.structuredSlot.field===undefined||exactMarkedSlot.structuredSlot.field==="point"))):
     completedModuleArgumentSourceAt(compiled,target)||occupiedConstructionPickSource(compiled,target);
   if(!authoringDraft&&occupiedConstructionPickSource(compiled,target)?.slotKind==="pure"&&
     (candidateCompiled!==compiled||!isLastGoodDslDocument(compiled)||
-      !occupiedPureConstructionPublicationMatches(compiled,target,candidateEvaluation)))return {session:null,result:rejected("rejected")};
+      !occupiedPureConstructionPublicationMatches(compiled,target,candidateEvaluation,immutableValuePublicationProof)))return {session:null,result:rejected("rejected")};
   const context=graphDraft?.moduleRuntimeContext??candidateCompiled.moduleRuntimeContext;
   const authoredScope=construction&&compiled.moduleRuntimeContext?structuredAuthoredPickScope(
-    compiled.moduleRuntimeContext,target.sourceAnchor.statementIndex,target.sourceAnchor.statementId,!authoringDraft,!authoringDraft):null;
+    compiled.moduleRuntimeContext,target.sourceAnchor.statementIndex,target.sourceAnchor.statementId,!authoringDraft,!authoringDraft||!!pureDraft):null;
   if(authoredScope?.kind==="module"&&("runtimePaths" in authoredScope||authoredScope.calls.length>1)){
     const paths="runtimePaths" in authoredScope?authoredScope.runtimePaths:undefined;
     const expectedCalls=new Set(paths?paths.map(path=>JSON.stringify(path)):authoredScope.calls);
@@ -927,12 +928,14 @@ export const startVscodeReferencePickCanvasSession = ({
     : null;
   // A proven authored immutable value has no drawable seed. Never discard
   // an arbitrary explicit seed, an unproved old operand, or a stale frame.
-  const oldValueWithoutDrawable=!!(!authoringDraft&&!candidateSnapshot&&evaluationIsCurrent&&
-    candidateCompiled===compiled&&isLastGoodDslDocument(compiled)&&!transformationTarget&&
-    candidateTarget.multiplicity==="single"&&request.initialDraftReferences?.length===1&&
-    authoredSeeds?.length===1&&request.initialDraftReferences.every(isCanonicalReferencePickReference)&&
+  const authoredImmutableSeed=!!(!transformationTarget&&candidateTarget.multiplicity==="single"&&
+    request.initialDraftReferences?.length===1&&authoredSeeds?.length===1&&request.initialDraftReferences.every(isCanonicalReferencePickReference)&&
     referencePickAuthoredReferenceKey(request.initialDraftReferences[0]!)===referencePickAuthoredReferenceKey(authoredSeeds[0]!)&&
-    canonicalExplicitSeeds?.[0]===null&&occupiedImmutableGeometryValueReceipt(compiled,target,candidateEvaluation,immutableValuePublicationProof));
+    canonicalExplicitSeeds?.[0]===null);
+  const oldValueWithoutDrawable=authoredImmutableSeed&&(
+    authoringDraft&&!!pureDraft?draftImmutableGeometryValuePublicationMatches(compiled,target,candidateEvaluation,immutableValuePublicationProof):
+    !authoringDraft&&!candidateSnapshot&&evaluationIsCurrent&&candidateCompiled===compiled&&isLastGoodDslDocument(compiled)&&
+      !!occupiedImmutableGeometryValueReceipt(compiled,target,candidateEvaluation,immutableValuePublicationProof));
   if (
     !oldValueWithoutDrawable && request.initialDraftReferences !== undefined &&
     (

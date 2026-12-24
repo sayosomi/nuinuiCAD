@@ -1,7 +1,7 @@
 import { isStaticNamedAuthoredScope } from "@nuinuicad/nui-language";
 import type { OpenDocumentAnalysisRegistry } from "./openDocumentAnalysisRegistry";
 import { knotIdsForRevision, untouchedBezierKnotIdsForCandidate } from "@nuinuicad/nui-language/document";
-import { compileDslDocument, scanWholeGeometryMeasurement } from "@nuinuicad/nui-language";
+import { compileDslDocument, scanWholeGeometryMeasurement, pureConstructionGraphDraftSlotsFor } from "@nuinuicad/nui-language";
 import { createModuleRuntimeContext, hasIsolatedRootTransformCopyFailure } from "@nuinuicad/nui-language";
 import {
   projectMultiDocumentModuleSemanticDocumentView,
@@ -79,13 +79,14 @@ const moduleRootCompilationFor = (
   const context = createModuleRuntimeContext(graph, analysis);
   if (context.graph !== graph || context.rootDocumentId !== graph.rootDocumentId) return null;
   if (!context.valid && !context.isolatedRootTransformCopyDiagnostic &&
-      !rootNode.artifact.parsed.statements.some(statement => statement.kind === "moduleInstance"
+      !rootNode.artifact.parsed.statements.some((statement,index) => statement.kind === "moduleInstance"
         ? statement.arguments.some(argument => argument.value === "<?>")
         : statement.kind === "extract"
           ? statement.attrs.some(attribute => attribute.value === "<?>") || statement.parts.some(part => part.kind === "source" ? part.source === "<?>" : part.left === "<?>" || part.right === "<?>")
           : statement.kind === "transformation" && (statement.construction === "edge" || statement.construction === "extend" || statement.construction === "move" || statement.construction === "mirrorMove")
             ? statement.targets.some(target => target.source === "<?>") || statement.attrs.some(attr => attr.value === "<?>")
-            : statement.kind === "typedDeclaration" ? scanWholeGeometryMeasurement(statement.initializer)?.operands.some(operand => operand.arg.value === "<?>")
+            : statement.kind === "typedDeclaration" ? pureConstructionGraphDraftSlotsFor(rootNode.artifact.parsed,context,index).length>0 ||
+                scanWholeGeometryMeasurement(statement.initializer)?.operands.some(operand => operand.arg.value === "<?>")
               : statement.kind === "element" && statement.attrs.some(attribute => attribute.value.includes("<?>")))) return null;
 
   const proof = identityContext?.counterfactual;

@@ -822,8 +822,17 @@ operand roles from the same construction registry and structured list/knot
 projection as drawable constructions. This identifies the authored operand
 without treating a non-drawable value as a Canvas shape. A pure construction
 operand needs a separately proven immutable runtime receipt before the Host
-can admit a target-bound edit; until that receipt is implemented, these
-operands fail closed rather than borrowing a neighboring target.
+can admit a target-bound edit. Single static pure construction operands
+share the occupied construction and unassigned-draft graph pathways. Their
+runtime owner is an immutable value-program occurrence instead of a drawable.
+All static call paths and native value publications are enumerated from
+compiler ownership; dependency traversal starts at that value, and the
+occupied or released publication closure is checked against the actual
+native frames. Incomplete pure declarations and dependent readers are withheld
+only in the editor projection. The same typed Source slot identifies a blank
+or marker; completing one of several holes preserves the withheld closure.
+Structured array/knot operands remain fail-closed until their indexed
+runtime receipt is supplied, rather than borrowing a neighboring target.
 For an occupied ordinary geometry operand, the immutable old input and
 initial Canvas selection have separate proof obligations. Exact authored
 parameter/semantic identity, lowered native input, every compiler-owned

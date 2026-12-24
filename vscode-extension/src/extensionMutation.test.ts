@@ -592,7 +592,7 @@ describe("#2570 S2b2 registered mutation contract", () => {
       const editor = editorFor(doc);
       const operation=raw.split("\n").find(line=>/^(?:move|mirrorMove|edge)\s/.test(line))!;
       const operationFrom=raw.indexOf(operation);
-      const from=key==="occupied-line2"?raw.indexOf("line2: "+value)+"line2: ".length:key==="concrete-edge"?raw.indexOf(value):operationFrom+(key==="header-first"?operation.indexOf(value):key==="header-last"?operation.slice(0,operation.indexOf("(")).lastIndexOf(value):operation.indexOf(key+": "+value)+key.length+2);
+      const from=key.startsWith("pure:")?raw.lastIndexOf(key.slice(5)+": "+value)+key.slice(5).length+2:key==="occupied-line2"?raw.indexOf("line2: "+value)+"line2: ".length:key==="concrete-edge"?raw.indexOf(value):operationFrom+(key==="header-first"?operation.indexOf(value):key==="header-last"?operation.slice(0,operation.indexOf("(")).lastIndexOf(value):operation.indexOf(key+": "+value)+key.length+2);
       const to = from + value.length;
       const anchor = doc.positionAt(from), active = doc.positionAt(to);
       Object.assign(editor.selection, { anchor, active, start: anchor, end: active, isEmpty: false });
@@ -1296,6 +1296,273 @@ describe("#2570 S2b2 registered mutation contract", () => {
     });
   },20000);
 
+  // Independently authored runtime-valid examples, not generated expectations
+  // from the production role registry. Coincident alternate geometry gives
+  // a strict same-shape oracle while the actual Source reference changes.
+  const pureSingleRows=[
+    ["point.offset.from","point","offset(from: P,dx:2,dy:3)","P","PA"],
+    ["point.polar.from","point","polar(from: P,angle:0,distance:3)","P","PA"],
+    ["point.between.start","point","between(start: P,end: Q,ratio:0.25)","P","PA"],
+    ["point.between.end","point","between(start: P,end: Q,ratio:0.25)","Q","QA"],
+    ["point.onLine.from","point","onLine(from: Edge#start,ratio:0.25)","Edge#start","EdgeA#start"],
+    ["point.intersection.line1","point","intersection(line1: Edge,line2: Cross)","Edge","EdgeA"],
+    ["point.intersection.line2","point","intersection(line1: Edge,line2: Cross)","Cross","CrossA"],
+    ["point.tangentOffset.line","point","tangentOffset(line: Edge,base: P,angle:45,distance:3)","Edge","EdgeA"],
+    ["point.tangentOffset.base","point","tangentOffset(line: Edge,base: P,angle:45,distance:3)","P","PA"],
+    ["point.bezierExtremePoint.source","point","bezierExtremePoint(source: Curve,segmentIndex:0,direction:90)","Curve","CurveA"],
+    ["point.bezierBulgePoint.source","point","bezierBulgePoint(source: Curve,segmentIndex:0)","Curve","CurveA"],
+    ["line.segment.start","line","segment(start: P,end: Q)","P","PA"],
+    ["line.segment.end","line","segment(start: P,end: Q)","Q","QA"],
+    ["line.polar.start","line","polar(start: P,angle:0,length:5)","P","PA"],
+    ["line.commonTangent.first","line","commonTangent(first: Circle,second: OtherCircle,kind:@external,side:@left)","Circle","CircleA"],
+    ["line.commonTangent.second","line","commonTangent(first: Circle,second: OtherCircle,kind:@external,side:@left)","OtherCircle","OtherCircleA"],
+    ["curve.bezier.start","path","bezier(start: P,end: Q,startAngle:45,startLength:8,endAngle:-45,endLength:8)","P","PA"],
+    ["curve.bezier.end","path","bezier(start: P,end: Q,startAngle:45,startLength:8,endAngle:-45,endLength:8)","Q","QA"],
+    ["arc.arc.center","path","arc(center: P,radius:5,start:0,end:180)","P","PA"],
+    ["arc.through.point1","path","through(point1: P,point2: Q,point3: R,start:0,end:90)","P","PA"],
+    ["arc.through.point2","path","through(point1: P,point2: Q,point3: R,start:0,end:90)","Q","QA"],
+    ["arc.through.point3","path","through(point1: P,point2: Q,point3: R,start:0,end:90)","R","RA"]
+  ] as const;
+  it("registers all 22 single pure runtime role witnesses without treating aggregate/knot as covered",async()=>{
+    const lang=await import("@nuinuicad/nui-language");
+    expect(pureSingleRows.map(row=>row[0]).sort()).toEqual(lang.geometryPureConstructionReferenceInventory()
+      .filter(row=>row.role?.multiplicity==="single"&&row.structure!=="intermediates").map(row=>row.id).sort());
+  });
+  it.each(pureSingleRows.flatMap(row=>["occupied","marker","blank"].map(mode=>({row,mode}))))("#2997 S3 matrix $row.0 $mode",async({row,mode})=>{
+    const [id,type,expression,old,alt]=row,key=id.split(".").at(-1)!;
+    const base=["nui 1","point P=coordinate(x:0,y:0)","point PA=coordinate(x:0,y:0)",
+      "point Q=coordinate(x:20,y:0)","point QA=coordinate(x:20,y:0)","point R=coordinate(x:10,y:10)","point RA=coordinate(x:10,y:10)",
+      "line Edge=segment(start:P,end:Q)","line EdgeA=segment(start:PA,end:QA)",
+      "line Cross=segment(start:(5,-5),end:(5,5))","line CrossA=segment(start:(5,-5),end:(5,5))",
+      "curve Curve=bezier(start:P,end:Q,startAngle:45,startLength:8,endAngle:-45,endLength:8)",
+      "curve CurveA=bezier(start:PA,end:QA,startAngle:45,startLength:8,endAngle:-45,endLength:8)",
+      "arc Circle=arc(center:P,radius:3,start:0,end:360)","arc CircleA=arc(center:PA,radius:3,start:0,end:360)",
+      "arc OtherCircle=arc(center:Q,radius:3,start:0,end:360)","arc OtherCircleA=arc(center:QA,radius:3,start:0,end:360)"];
+    const input=mode==="occupied"?old:mode==="marker"?"<?>":"";
+    const complete="const Result:"+type+"="+expression.replace(key+": "+old,key+": "+input);
+    const expectedExpression=expression.replace(key+": "+old,key+": "+alt);
+    expect(complete).toContain(key+": "+input);
+    expect(expectedExpression).not.toBe(expression);
+    const raw=[...base,"const Expected:"+type+"="+expression,complete,type+" Out=from(source:Result)"].join("\n");
+    await setupNative(raw,"pure:"+key,input,async({run,replies,proof,doc,host,rust,patches,emit,undo,redo})=>{
+      const native=doc as unknown as vscode.TextDocument;
+      const before=mode==="occupied"?await host.languageSemanticSnapshotFor(native):await host.unassignedReferencePickSemanticSnapshotFor(native,proof.from);
+      expect(before).toBeTruthy();
+      await run();
+      const graph=await vi.waitFor(()=>{
+        const req=replies().findLast(item=>item.type==="referencePickStartRequest");
+        if(!req?.graphSnapshot)throw Error("No exact runtime graph Pick for "+id+" "+mode);
+        expect(req.targetProof?.range).toEqual(proof);
+        return req.graphSnapshot;
+      });
+      const point=alt.endsWith("#start");
+      const reference=point?{base:alt.slice(0,-6),pointKey:"start" as const}:{base:alt};
+      expect(graph.result.candidateReferences).toContainEqual(reference);
+      if(mode!=="occupied")expect(graph.session.draft.draftReferences).toEqual([]);
+      await emit(graph.result);
+      await emit({...graph.result,status:"confirmed",resultKind:"geometry",references:[reference]});
+      const expected=raw.slice(0,proof.from)+alt+raw.slice(proof.to);
+      expect(expected).toContain("const Result:"+type+"="+expectedExpression);
+      await vi.waitFor(()=>expect(patches).toEqual([{...proof,text:alt}]));
+      const candidate=await vi.waitFor(async()=>{
+        const result=(await host.languageSemanticSnapshotFor(native))?.compiled;
+        if(!result||!isLastGoodDslDocument(result)||result.spans.sourceMap.source!==expected)throw Error("Await completed pure runtime");
+        return result;
+      });
+      const evaluation=await rust.evaluate(candidate.document.elements,buildEvaluationOptions({compiledDocument:candidate,evaluationLimitIndex:undefined}));
+      expect(evaluation.errors).toEqual([]);
+      expect(evaluation.geometryValueErrors??[]).toEqual([]);
+      expect(evaluation.computedGeometry.filter(value=>value.name==="Out")).toHaveLength(1);
+      const idFor=(name:string)=>{
+        const index=candidate.statements.findIndex(statement=>statement.kind==="typedDeclaration"&&statement.name===name);
+        return candidate.statementMap.statementIdByStatementIndex?.get(index);
+      };
+      const resultRow=evaluation.computedGeometryValues?.find(entry=>entry.occurrence.sourceStatementId===idFor("Result"));
+      const expectedRow=evaluation.computedGeometryValues?.find(entry=>entry.occurrence.sourceStatementId===idFor("Expected"));
+      expect(resultRow?.value).toBeDefined();
+      expect(resultRow?.value).toEqual(expectedRow?.value);
+      // The actual recompiled input is the independent alternate symbol,
+      // even though the test deliberately supplies coincident geometry.
+      const referenceSites=candidate.moduleSemanticAnalysis?.rootGeometryReferencesByStatementId.get(idFor("Result")!)??
+        candidate.sourceSemanticAnalysis?.rootGeometryReferencesByStatementId.get(idFor("Result")!);
+      const resolved=referenceSites?.filter(site=>site.parameterKey===key&&site.reference.source===alt);
+      expect(resolved).toHaveLength(1);
+      expect(resolved?.[0]?.reference.target?.kind).toBe("sourceGeometry");
+      await undo();expect(doc.getText()).toBe(raw);await redo();expect(doc.getText()).toBe(expected);
+    });
+  },20000);
+
+  it.each(["root","example","module"].flatMap(scope=>["<?>",""].map(hole=>({scope,hole}))))("#2997 S3 pure draft $scope $hole",async({scope,hole})=>{
+    const body=["namespace Box {","line A=segment(start:(0,0),end:(10,0))","line B=segment(start:(5,-5),end:(5,5))","line Alt=segment(start:(7,-5),end:(7,5))",
+      "const P:point=intersection(line1: A,line2: "+hole+")","point Out=from(source:P)","}"];
+    const raw=["nui 1",...(scope==="module"?["module M() {",...body,"}","example {","instance One=M()","instance Two=M()","}"]:
+      scope==="example"?["example {",...body,"}"]:body)].join("\n");
+    await setupNative(raw,"occupied-line2",hole,async({run,replies,proof,doc,host,rust,patches,emit,undo,redo})=>{
+      const native=doc as unknown as vscode.TextDocument;
+      const draft=await host.unassignedReferencePickSemanticSnapshotFor(native,proof.from);
+      expect(draft?.compiled.unassignedReferenceDraft?.excludedStatementIds.size).toBe(2);
+      await run();
+      const graph=await vi.waitFor(()=>{
+        const req=replies().findLast(item=>item.type==="referencePickStartRequest");
+        if(!req?.graphSnapshot)throw Error("Missing pure draft Pick");
+        expect(req.targetProof?.range).toEqual(proof);
+        return req.graphSnapshot;
+      });
+      expect(graph.session.draft.draftReferences).toEqual([]);
+      expect(graph.result.candidateReferences).toContainEqual({base:"Alt"});
+      expect(graph.result.candidateReferences).not.toContainEqual({base:"Out"});
+      await emit(graph.result);
+      await emit({...graph.result,status:"confirmed",resultKind:"geometry",references:[{base:"Alt"}]});
+      const expected=raw.slice(0,proof.from)+"Alt"+raw.slice(proof.to);
+      await vi.waitFor(()=>expect(patches).toEqual([{...proof,text:"Alt"}]));
+      const compiled=await vi.waitFor(async()=>{
+        const result=(await host.languageSemanticSnapshotFor(native))?.compiled;
+        if(!result||!isLastGoodDslDocument(result)||result.spans.sourceMap.source!==expected)throw Error("Await edited pure draft");
+        return result;
+      });
+      const evaluation=await rust.evaluate(compiled.document.elements,buildEvaluationOptions({compiledDocument:compiled,evaluationLimitIndex:undefined}));
+      expect(evaluation.errors).toEqual([]);
+      const points=evaluation.computedGeometry.filter(row=>row.name==="Out");
+      expect(points).toHaveLength(scope==="module"?2:1);
+      expect(points.every(row=>row.kind==="point"&&row.x===7&&row.y===0)).toBe(true);
+      await undo();expect(doc.getText()).toBe(raw);await redo();expect(doc.getText()).toBe(expected);
+    });
+  },20000);
+
+  it.each(["root","module"] as const)("#2997 S3 pure owner reads a drawless old value (%s)",async scope=>{
+    const body=["namespace Box {","const Old:point=coordinate(x:2,y:5)","point Other=coordinate(x:7,y:5)",
+      "const Result:point=offset(from: Old,dx:1,dy:2)","point Out=from(source:Result)","}"];
+    const raw=["nui 1",...(scope==="module"?["module M() {",...body,"}","example {","instance One=M()","instance Two=M()","}"]:body)].join("\n");
+    await setupNative(raw,"pure:from","Old",async({run,replies,proof,doc,host,rust,patches,emit,undo,redo})=>{
+      await run();
+      const graph=await vi.waitFor(()=>{
+        const req=replies().findLast(item=>item.type==="referencePickStartRequest");
+        if(!req?.graphSnapshot)throw Error("Missing exact immutable-input + pure-owner receipt");
+        return req.graphSnapshot;
+      });
+      expect(graph.session.draft.draftReferences).toEqual([]);
+      expect(graph.result.candidateReferences).toContainEqual({base:"Other"});
+      expect(graph.result.candidateReferences).not.toContainEqual({base:"Old"});
+      await emit(graph.result);
+      await emit({...graph.result,status:"confirmed",resultKind:"geometry",references:[{base:"Other"}]});
+      const expected=raw.slice(0,proof.from)+"Other"+raw.slice(proof.to);
+      await vi.waitFor(()=>expect(patches).toEqual([{...proof,text:"Other"}]));
+      const compiled=await vi.waitFor(async()=>{
+        const result=(await host.languageSemanticSnapshotFor(doc as unknown as vscode.TextDocument))?.compiled;
+        if(!result||!isLastGoodDslDocument(result)||result.spans.sourceMap.source!==expected)throw Error("Await exact pure change");
+        return result;
+      });
+      const evalResult=await rust.evaluate(compiled.document.elements,buildEvaluationOptions({compiledDocument:compiled,evaluationLimitIndex:undefined}));
+      expect(evalResult.errors).toEqual([]);
+      const points=evalResult.computedGeometry.filter(row=>row.name==="Out");
+      expect(points).toHaveLength(scope==="module"?2:1);
+      expect(points.every(row=>row.kind==="point"&&row.x===8&&row.y===7)).toBe(true);
+      await undo();expect(doc.getText()).toBe(raw);await redo();expect(doc.getText()).toBe(expected);
+    });
+  },20000);
+
+  it.each(["root","module"] as const)("#2997 S3 choose a drawless occupied sibling while the pure owner is incomplete (%s)",async scope=>{
+    const body=["const Old:point=coordinate(x:2,y:5)","point Other=coordinate(x:7,y:5)",
+      "const Result:point=between(start: Old,end: <?>,ratio:0.5)","point Out=from(source:Result)"];
+    const raw=["nui 1",...(scope==="module"?["module M() {",...body,"}","example {","instance One=M()","instance Two=M()","}"]:body)].join("\n");
+    await setupNative(raw,"pure:start","Old",async({run,replies,proof,doc,host,patches,emit,undo,redo})=>{
+      const native=doc as unknown as vscode.TextDocument;
+      const before=await host.unassignedReferencePickSemanticSnapshotFor(native,proof.from);
+      expect(before?.compiled.unassignedReferenceDraft?.excludedStatementIds.size).toBe(2);
+      await run();
+      const graph=await vi.waitFor(()=>{
+        const req=replies().findLast(item=>item.type==="referencePickStartRequest");
+        if(!req?.graphSnapshot)throw Error("Missing exact retained drawless value");
+        return req.graphSnapshot;
+      });
+      expect(graph.session.draft.draftReferences).toEqual([]);
+      expect(graph.result.candidateReferences).toContainEqual({base:"Other"});
+      await emit(graph.result);
+      await emit({...graph.result,status:"confirmed",resultKind:"geometry",references:[{base:"Other"}]});
+      const expected=raw.slice(0,proof.from)+"Other"+raw.slice(proof.to);
+      await vi.waitFor(()=>expect(patches).toEqual([{...proof,text:"Other"}]));
+      const remaining=await vi.waitFor(async()=>{
+        const next=await host.unassignedReferencePickSemanticSnapshotFor(native,expected.indexOf("<?>"));
+        if(!next||next.sourceText!==expected)throw Error("Await remaining marker");
+        return next;
+      });
+      expect(remaining.compiled.unassignedReferenceDraft?.excludedStatementIds).toEqual(before?.compiled.unassignedReferenceDraft?.excludedStatementIds);
+      await undo();expect(doc.getText()).toBe(raw);await redo();expect(doc.getText()).toBe(expected);
+    });
+  },20000);
+
+  it.each(["start","end"] as const)("#2997 S3 completing one of two pure holes keeps the exact unpublished closure (%s)",async key=>{
+    const raw=["nui 1","point A=coordinate(x:0,y:0)","point B=coordinate(x:5,y:0)",
+      "const Result:point=between(start: <?>,end: <?>,ratio:0.5)","point Out=from(source:Result)"].join("\n");
+    await setupNative(raw,"pure:"+key,"<?>",async({run,replies,proof,doc,host,patches,emit,undo,redo})=>{
+      const native=doc as unknown as vscode.TextDocument;
+      const before=await host.unassignedReferencePickSemanticSnapshotFor(native,proof.from);
+      expect(before?.compiled.unassignedReferenceDraft?.excludedStatementIds.size).toBe(2);
+      await run();
+      const graph=await vi.waitFor(()=>{
+        const req=replies().findLast(item=>item.type==="referencePickStartRequest");
+        if(!req?.graphSnapshot)throw Error("Missing exact multi-hole pure draft");
+        return req.graphSnapshot;
+      });
+      const fill=key==="start"?"A":"B";
+      await emit(graph.result);
+      await emit({...graph.result,status:"confirmed",resultKind:"geometry",references:[{base:fill}]});
+      const expected=raw.slice(0,proof.from)+fill+raw.slice(proof.to);
+      await vi.waitFor(()=>expect(patches).toEqual([{...proof,text:fill}]));
+      const remaining=await vi.waitFor(async()=>{
+        const next=await host.unassignedReferencePickSemanticSnapshotFor(native,expected.indexOf("<?>"));
+        if(!next||next.sourceText!==expected)throw Error("Await remaining marker");
+        return next;
+      });
+      expect(remaining.compiled.unassignedReferenceDraft?.excludedStatementIds).toEqual(before?.compiled.unassignedReferenceDraft?.excludedStatementIds);
+      await undo();expect(doc.getText()).toBe(raw);await redo();expect(doc.getText()).toBe(expected);
+    });
+  },20000);
+
+  it.each(["commit","cancel","noop","stale","one-instance-invalid"] as const)("#2997 S3 saved graph pure value all-occurrence verification (%s)",async mode=>{
+    const folder=realpathSync(await mkdtemp(join(tmpdir(),"nui-2997-s3-saved-")));
+    const root=join(folder,"root.nui"),library=join(folder,"lib.nui");
+    const saved="nui 1\nexport module Guide() {\npoint X=coordinate(x:90,y:90)\n}\n";
+    const raw=["nui 1",'import "./lib.nui" as lib',"instance Other=lib::Guide()","module M(dy:number) {",
+      "namespace Box {","line A=segment(start:(0,dy),end:(10,dy))","line B=segment(start:(5,dy-5),end:(5,dy+5))",
+      mode==="one-instance-invalid"?"line Alt=segment(start:(7,-5),end:(7,5))":"line Alt=segment(start:(7,dy-5),end:(7,dy+5))",
+      "const Result:point=intersection(line1: A,line2: B,extensions:false)","point Out=from(source:Result)","}","}",
+      "example {","instance One=M(dy:0)","instance Two=M(dy:20)","}"].join("\n");
+    try{
+      await writeFile(root,raw);await writeFile(library,saved);
+      await setupNative(raw,"occupied-line2","B",async({run,replies,proof,doc,host,rust,patches,emit,undo,redo,pickListenerCount,waitForPickRetirement})=>{
+        const idle=pickListenerCount();
+        await run();
+        const graph=await vi.waitFor(()=>{
+          const req=replies().findLast(item=>item.type==="referencePickStartRequest");
+          if(!req?.graphSnapshot)throw Error("Missing exact saved pure owner receipt");
+          return req.graphSnapshot;
+        });
+        expect(graph.session.draft.draftReferences).toEqual([{base:"B"}]);
+        expect(graph.result.candidateReferences).toContainEqual({base:"Alt"});
+        await emit(graph.result);
+        const retirement=waitForPickRetirement(idle);
+        if(mode==="stale")await writeFile(library,saved+"// changed\n");
+        if(mode==="cancel")await emit({...graph.result,status:"canceled"});
+        else await emit({...graph.result,status:"confirmed",resultKind:"geometry",references:[{base:mode==="noop"?"B":"Alt"}]});
+        await retirement;
+        if(mode!=="commit"){expect(patches).toEqual([]);expect(doc.getText()).toBe(raw);return;}
+        const expected=raw.slice(0,proof.from)+"Alt"+raw.slice(proof.to);
+        expect(patches).toEqual([{...proof,text:"Alt"}]);
+        const compiled=await vi.waitFor(async()=>{
+          const result=(await host.languageSemanticSnapshotFor(doc as unknown as vscode.TextDocument))?.compiled;
+          if(!result||!isLastGoodDslDocument(result)||result.spans.sourceMap.source!==expected)throw Error("Await committed graph");
+          return result;
+        });
+        const evaluated=await rust.evaluate(compiled.document.elements,buildEvaluationOptions({compiledDocument:compiled,evaluationLimitIndex:undefined}));
+        expect(evaluated.errors).toEqual([]);
+        expect(evaluated.computedGeometry.filter(row=>row.name==="Out")).toEqual(expect.arrayContaining([
+          expect.objectContaining({x:7,y:0}),expect.objectContaining({x:7,y:20})]));
+        await undo();expect(doc.getText()).toBe(raw);await redo();expect(doc.getText()).toBe(expected);
+      },root);
+    }finally{await rm(folder,{recursive:true,force:true});}
+  },20000);
+
   it("#2997 S3 occupied pure intersection commits exact immutable owner and its readers",async()=>{
     const raw=["nui 1","module M(dy:number) {","namespace Box {","line A=segment(start:(0,dy),end:(10,dy))",
       "line B=segment(start:(5,dy-5),end:(5,dy+5))","line Alt=segment(start:(7,dy-5),end:(7,dy+5))",
@@ -1372,7 +1639,7 @@ describe("#2570 S2b2 registered mutation contract", () => {
         expect(started.candidateReferences).not.toContainEqual({base:"Dependent"});
         await emit(started);
         if(mode==="cancel"){
-          await emit({...started,status:"cancelled"});expect(patches).toEqual([]);expect(doc.getText()).toBe(raw);return;
+          await emit({...started,status:"canceled"});expect(patches).toEqual([]);expect(doc.getText()).toBe(raw);return;
         }
         if(mode==="stale")await writeFile(library,saved+"// changed\n");
         await emit({...started,status:"confirmed",resultKind:"geometry",references:[{base:"Alt"}]});

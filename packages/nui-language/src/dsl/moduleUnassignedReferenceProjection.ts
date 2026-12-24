@@ -1,3 +1,4 @@
+import { pureConstructionBlankDiagnosticMatches } from "./moduleUnassignedReference";
 import { isStaticNamedAuthoredScope } from "./sourceOwnership";
 import { parseDslAuthoredTransformationTarget, parseDslSourceReference } from "./dslReferenceTokens";
 import { resolveSourceLexicalPath } from "./sourceLexicalNamespaceIndex";
@@ -44,7 +45,7 @@ const authoredGeometryEdges = (context: ModuleRuntimeContext) => {
       if (!input) continue;
       const resolved = unwrapModuleGeometrySourceTarget(input);
       const target = resolved.target;
-      if (target.kind !== "sourceGeometry" || target.identity?.documentId !== context.rootDocumentId ||
+      if ((target.kind !== "sourceGeometry"&&target.kind!=="geometryValue") || target.identity?.documentId !== context.rootDocumentId ||
           root.statementIdByStatementIndex.get(target.statementIndex) !== target.identity.localIdentity) continue;
       const producer = target.identity.localIdentity;
       const rejectedTypeSpan = rejected && consumerStatement && parsed && site.reference.nameSpan
@@ -53,7 +54,7 @@ const authoredGeometryEdges = (context: ModuleRuntimeContext) => {
       if (rejected && !rejectedTypeSpan) continue;
       result.push({
         consumer, producer,
-        key: JSON.stringify([consumer, producer, site.parameterKey, site.span, target.category, target.stagePath, resolved.pointKey,
+        key: JSON.stringify([consumer, producer, site.parameterKey, site.span, target.kind==="sourceGeometry"?target.category:target.declaredInterfaceType, target.stagePath, resolved.pointKey,
           ...(rejected ? ["rejected-type"] : [])]),
         readsOwnFinalGeometry: consumer === producer && target.stagePath?.length === 1 && target.stagePath[0] === "final",
         ...(rejectedTypeSpan ? { rejectedTypeSpan } : {})
@@ -212,14 +213,14 @@ const authoredScalarEdges = (root: ModuleRuntimeDocument, definitionId?: string,
     }
     for (const { reference, span, builtinName, argumentIndex, expectedGeometryType, endpointKey } of expr.geometryBuiltinArguments) {
       const target = reference.target;
-      if (reference.resolution !== "resolved" || target?.kind !== "sourceGeometry" || !proven(target)) continue;
+      if (reference.resolution !== "resolved" || (target?.kind !== "sourceGeometry"&&target?.kind!=="geometryValue") || !proven(target)) continue;
       addEdge(consumer, target.statementId, ["builtinArgument", span, builtinName, argumentIndex, expectedGeometryType,
-        endpointKey, target.category, target.stagePath, target.pointKey]);
+        endpointKey, target.kind==="sourceGeometry"?target.category:target.declaredInterfaceType, target.stagePath, target.pointKey]);
     }
     for (const { resolution, target, span, property } of expr.geometryProperties) {
-      if (resolution !== "resolved" || target?.kind !== "sourceGeometryProperty" || !proven(target)) continue;
+      if (resolution !== "resolved" || (target?.kind !== "sourceGeometryProperty"&&target?.kind!=="geometryValueProperty") || !proven(target)) continue;
       addEdge(consumer, target.statementId, ["geometryProperty", span, property, target.property,
-        target.category, target.stagePath, target.pointKey]);
+        target.kind==="sourceGeometryProperty"?target.category:target.declaredInterfaceType, target.stagePath, target.pointKey]);
     }
   };
   if(!definition){
@@ -272,6 +273,8 @@ export const projectGraphUnassignedReferenceDraft = (
   const authoredExampleSlots = new Set<number>();
   const copySeeds = new Set<number>();
   const ordinarySeedDefinitions = new Set<number>();
+  const pureSeedDefinitions=new Set<string>();
+  let pureSeed=false;
   const extractSeeds = new Map<number, ReturnType<typeof extractUnassignedSlotsFor>>();
   const copyMembers = new Set<string>();
   const markerRanges: { from: number; to: number; allowsScalarMarkerDiagnostic: boolean }[] = [];
@@ -309,6 +312,16 @@ export const projectGraphUnassignedReferenceDraft = (
       parameterMeasurement=proof;
     }
     if (markers.length) {
+      if(markers.some(marker=>marker.pureConstruction)){
+        if(statement.kind!=="typedDeclaration"||markers.some(marker=>!marker.pureConstruction))return;
+        const scope=authoredReferenceSlotOwnerFor(authored.statements,statement);
+        if(!scope)return;
+        pureSeed=true;
+        if(scope.kind==="module"){
+          const definitionId=oldIds.get(scope.definitionIndex);if(!definitionId)return;
+          pureSeedDefinitions.add(definitionId);ordinarySeedDefinitions.add(scope.definitionIndex);
+        }
+      }
       if (markers.length === 1 && markers[0]!.label === "start" && statement.kind === "element") {
         solePointMarker = { index, marker: markers[0]! };
       }
@@ -330,7 +343,7 @@ export const projectGraphUnassignedReferenceDraft = (
         }
       }
       markerRanges.push(...markers.map(marker => ({ ...marker.range,
-        allowsScalarMarkerDiagnostic: !!marker.moduleBezierAngle || !!angle || !!wholeMeasurement || !!parameterMeasurement || marker.structuredSlot?.field === "lengthReceiver" ||
+        allowsScalarMarkerDiagnostic: !!marker.pureConstruction || !!marker.moduleBezierAngle || !!angle || !!wholeMeasurement || !!parameterMeasurement || marker.structuredSlot?.field === "lengthReceiver" ||
           (marker.structuredSlot?.field === "coordinateReceiver" || marker.structuredSlot?.field === "coordinateAngle" || marker.structuredSlot?.field === "coordinateDistance") })));
     }
   }
@@ -406,6 +419,7 @@ export const projectGraphUnassignedReferenceDraft = (
     return !id || !seeds.has(id);
   })) return;
   const markerDiagnostic = (diagnostic: DslDiagnostic) =>
+    [...targets].some(([index,slots])=>slots.some(slot=>pureConstructionBlankDiagnosticMatches(authored,index,slot,diagnostic))) ||
     diagnostic.physicalSpan?.sourceRevision === authored.sourceRevision &&
     diagnostic.physicalSpan.segments.length > 0 && diagnostic.physicalSpan.segments.every(segment =>
       markerRanges.some(marker =>
@@ -415,7 +429,7 @@ export const projectGraphUnassignedReferenceDraft = (
   const scalarClosure = seeds.size === 1 && markerRanges.length === 1 && solePointMarker
     ? scalarClosureForModuleSegment(authored, root, solePointMarker.index, solePointMarker.marker) : null;
   const lengthClosure = scalarClosure?.kind === "length" ? scalarClosure : null;
-  const includeAdditionalConsumers = Boolean(moduleAngle || activeMeasurement || lengthClosure || bezierProof);
+  const includeAdditionalConsumers = Boolean(moduleAngle || activeMeasurement || lengthClosure || bezierProof || pureSeed);
   const moduleEdges = importedUnassignedModuleGeometryEdges(context, includeAdditionalConsumers);
   if (!moduleEdges) return;
   const consumers = new Map<string, Set<string>>();
@@ -428,8 +442,9 @@ export const projectGraphUnassignedReferenceDraft = (
     if (exportDocumentId === context.rootDocumentId) link(exportStatementId, consumerId);
   }
   const authoredEdges = authoredGeometryEdges(context);
-  const scalarDefinitionId = activeMeasurement?.definitionId ?? moduleAngle?.definitionId ?? scalarClosure?.definitionId ?? bezierProof?.definitionId;
-  const scalarEdges = scalarDefinitionId || activeMeasurement ? authoredScalarEdges(root, scalarDefinitionId, includeAdditionalConsumers) : [];
+  if(pureSeedDefinitions.size>1)return;
+  const scalarDefinitionId = activeMeasurement?.definitionId ?? moduleAngle?.definitionId ?? scalarClosure?.definitionId ?? bezierProof?.definitionId ?? [...pureSeedDefinitions][0];
+  const scalarEdges = scalarDefinitionId || activeMeasurement || pureSeed ? authoredScalarEdges(root, scalarDefinitionId, includeAdditionalConsumers) : [];
   if (scalarClosure && !scalarEdges.some(edge => edge.consumer === scalarClosure.readerId &&
       edge.producer === scalarClosure.railId)) return;
   for (const { producer, consumer } of scalarEdges) link(producer, consumer);
@@ -652,7 +667,7 @@ export const projectGraphUnassignedReferenceDraft = (
     JSON.stringify(authoredEdges.filter(edge => !excluded.has(edge.consumer)).map(edge => edge.key).sort())) return;
 
   const projectedDocument = projectedContext.documentFor(projectedContext.rootDocumentId);
-  if ((scalarDefinitionId || activeMeasurement) && (!projectedDocument || JSON.stringify(authoredScalarEdges(projectedDocument, scalarDefinitionId, includeAdditionalConsumers).map(edge => edge.key).sort()) !==
+  if ((scalarDefinitionId || activeMeasurement || pureSeed) && (!projectedDocument || JSON.stringify(authoredScalarEdges(projectedDocument, scalarDefinitionId, includeAdditionalConsumers).map(edge => edge.key).sort()) !==
       JSON.stringify(scalarEdges.filter(edge => !excluded.has(edge.consumer)).map(edge => edge.key).sort()))) return;
 
   const exportKeys = (value: typeof root.moduleSemanticAnalysis, omit?: ReadonlySet<string>) => value.definitions.flatMap(definition =>

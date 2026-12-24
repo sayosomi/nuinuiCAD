@@ -574,7 +574,7 @@ type GeometryValueProgramDependency = {
 /** Walk the compiler-owned geometry-value AST by its declared node shapes.
  * This preserves control-flow activation instead of treating branch payloads
  * as an unconditional structural object graph. */
-const geometryValueProgramDependencies = (
+export const geometryValueProgramDependencies = (
   entry: GeometryValueProgramEntry
 ): readonly GeometryValueProgramDependency[] => {
   const dependencies: GeometryValueProgramDependency[] = [];

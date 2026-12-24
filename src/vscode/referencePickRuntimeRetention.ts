@@ -1,6 +1,6 @@
 import {
   bindingIdForStableStatementId, geometryValueOccurrenceKey, sourceOwnerForRuntimeElementId, dslValueTypesEqual, scalarExpressionTypesEqual, scalarValueMatchesType,
-  typedDependencyEndpointId, type CompiledDslDocument, type ScalarEvaluation, type ScalarExpressionType
+  typedDependencyEndpointId, authoredReferenceSlotOwnerFor, staticModuleOccurrencesFor, type CompiledDslDocument, type ScalarEvaluation, type ScalarExpressionType
 } from "@nuinuicad/nui-language";
 import type { PreparedRustEvaluation } from "../geometry/rustEvaluationRunner";
 import type { EvaluationResult } from "../types/geometry";
@@ -65,6 +65,42 @@ export const ownedRuntimeValueSeeds=(compiled:CompiledDslDocument,prepared:Prepa
     values.add(key);
   }
   return [...values];
+};
+
+/** Independently enumerate every static immutable geometry declaration
+ * publication (no fabricated drawable or native-derived occurrence census). */
+export const authoredImmutableValueKeys=(execution:CompiledDslDocument,prepared:PreparedRustEvaluation,statementId:string,equal:(a:unknown,b:unknown)=>boolean)=>{
+  const context=execution.moduleRuntimeContext,map=execution.statementMap;
+  const index=map?.statementIndexByStatementId?.get(statementId);
+  const statement=index===undefined?undefined:execution.statements[index];
+  const value=index===undefined?undefined:(execution.moduleSemanticAnalysis??execution.sourceSemanticAnalysis)?.geometryValuesByStatementIndex.get(index);
+  const scope=statement&&authoredReferenceSlotOwnerFor(execution.statements,statement);
+  if(!context?.valid||!map||index===undefined||map.statementIdByStatementIndex?.get(index)!==statementId||
+    statement?.kind!=="typedDeclaration"||statement.bindingKind!=="const"||!scope||!value||value.statementId!==statementId||!prepared.rustEligible)return null;
+  const definitionId=scope.kind==="module"?map.statementIdByStatementIndex?.get(scope.definitionIndex):undefined;
+  if(scope.kind==="module"&&(!definitionId||value.ownerModuleDefinitionStatementId!==definitionId))return null;
+  if(scope.kind!=="module"&&value.ownerModuleDefinitionStatementId!==null)return null;
+  const paths=definitionId?staticModuleOccurrencesFor(context,{documentId:context.rootDocumentId,localIdentity:definitionId}).map(row=>row.runtimeInstancePath):[[]];
+  if(!paths.length||new Set(paths.map(path=>JSON.stringify(path))).size!==paths.length)return null;
+  if(definitionId){
+    const actual=execution.moduleMaterialization?.instanceBaseGeometrySnapshots.filter(snapshot=>{
+      const origin=sourceOwnerForRuntimeElementId({...execution,statementMap:map},snapshot.instanceId)?.origin;
+      return origin?.moduleDefinitionIdentity?.documentId===context.rootDocumentId&&origin.moduleDefinitionIdentity.localIdentity===definitionId;
+    })??[];
+    if(actual.length!==paths.length||paths.some(path=>actual.filter(snapshot=>equal(snapshot.instancePath,path)).length!==1))return null;
+  }
+  const rows=execution.geometryValueProgram?.filter(row=>row.sourceStatementId===statementId&&row.sourceStatementIndex===index)??[];
+  if(rows.length!==paths.length)return null;
+  const keys=paths.map(path=>{
+    const matches=rows.filter(row=>equal(row.occurrence.instancePath,path));
+    const row=matches.length===1?matches[0]:undefined;
+    if(!row||row.lazy||row.frameOwnerIds?.length||row.occurrence.sourceStatementId!==statementId||
+      row.occurrence.mappedMemberIndex!==undefined||row.occurrence.runtimeGeneration!==undefined||row.declaredInterfaceType!==value.declaredInterfaceType)return null;
+    const key=geometryValueOccurrenceKey(row.occurrence);
+    return prepared.input.geometryValueProgram?.filter(item=>geometryValueOccurrenceKey(item.occurrence)===key).length===1&&
+      prepared.input.geometryValueProgram.includes(row)?key:null;
+  });
+  return keys.every(key=>key!==null)?keys as string[]:null;
 };
 
 /** Moving a stage checkpoint between owner geometries rebinds an existing
