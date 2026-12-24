@@ -1,3 +1,4 @@
+import type { SourceLexicalCaption } from "../model/sourceLexicalCaptions";
 import type { MixedPolarDragConstraint } from "../model/mixedPolarDrag";
 import type { GeneratedCanvasSelectionIndex } from "../model/generatedCanvasSelection";
 import type {
@@ -129,6 +130,7 @@ export type CanvasHostAdapter = {
   compiledDocument?: CompiledDslDocument;
   /** Current, display-only lexical/instance owner captions. */
   identityOwnerPaths?: ReadonlyMap<ElementId,string>;
+  identityOwnerCaptions?: ReadonlyMap<ElementId,readonly SourceLexicalCaption[]>;
   /** Effective runtime elements, including an active ephemeral preview. */
   elements: CadElement[];
   /** Canonical document elements used for document-order and drag snapshots. */

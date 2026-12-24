@@ -1,0 +1,16 @@
+nui 1
+import "./lib.nui" as lib
+point Tip = coordinate(x: 0, y: 10)
+namespace Same {
+  point Tip = coordinate(x: 0, y: 10)
+  point Axis = coordinate(x: 10, y: 10)
+  line Rail = segment(start: Tip, end: Axis)
+  instance Same = lib::Marker(dx: 0)
+}
+namespace Extracts {
+  extract Same(source: ::Same::Rail, parts: [Part: ::Same::Tip..::Same::Axis])
+}
+namespace Copies {
+  transformCopy Same(startPoint: (0, 10), endPoint: (0, 10), parts: [Part: ::Same::Rail])
+}
+group Piece = [Same::Rail]

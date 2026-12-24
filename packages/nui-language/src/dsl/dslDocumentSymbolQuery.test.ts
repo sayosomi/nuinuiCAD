@@ -70,7 +70,7 @@ describe("DSL document symbol query", () => {
 
     expect(queryFor(source).symbols).toEqual([
       {
-        name: "Sleeve", detail: "", kind: "module",
+        name: "Sleeve", detail: "module", kind: "module",
         range: { from: 12, to: 239 }, selectionRange: { from: 19, to: 25 },
         children: [{
           name: "Panel", detail: "group", kind: "namespace",
@@ -106,7 +106,7 @@ describe("DSL document symbol query", () => {
         }]
       },
       {
-        name: "Cut", detail: "", kind: "object",
+        name: "Cut", detail: "instance", kind: "object",
         range: { from: 240, to: 263 }, selectionRange: { from: 249, to: 252 }, children: []
       }
     ]);
@@ -122,7 +122,14 @@ describe("DSL document symbol query", () => {
     expect(parsed.statements).toHaveLength(1501);
     expect(symbols).toHaveLength(250);
     expect(nodeCount(symbols)).toBe(1125);
-    expect(fingerprint(symbols)).toBe("1aa914991657f1ee");
+    // Preserve the independent original full-tree oracle except the two
+    // explicitly approved display-only kind labels.
+    const oldDetail=(nodes:typeof symbols):typeof symbols=>nodes.map(node=>{
+      if(node.kind==="module")expect(node.detail).toBe("module");
+      if(node.kind==="object")expect(node.detail).toBe("instance");
+      return {...node,detail:node.kind==="module"||node.kind==="object"?"":node.detail,children:oldDetail(node.children)};
+    });
+    expect(fingerprint(oldDetail(symbols))).toBe("1aa914991657f1ee");
   });
 
   it("matches independent Base oracles for empty and partially invalid input", () => {
@@ -173,4 +180,25 @@ it.each([0,1,2,4,5])("projects namespace ownership at depth %i and never duplica
       else {expect(node.children).toHaveLength(1);node=node.children[0]!;}
     }
   }else expect(symbols.map(node=>node.name)).toEqual(["Root","Tip","Edge","One","Two"]);
+});
+
+it("identifies namespace versus instance and both generated declaration heads without duplicating members",()=>{
+  const text=["nui 1","module Maker() {"," point Origin=coordinate(x:0,y:0)"," export { Origin }","}",
+    "namespace Same {"," point A=coordinate(x:0,y:0)"," point B=coordinate(x:10,y:0)",
+    " line Rail=segment(start:A,end:B)","}",
+    "namespace Instances {"," instance Same=Maker()","}","namespace Extracts {",
+    " extract Same(source: ::Same::Rail,parts:[Part: ::Same::A..::Same::B])","}","namespace Copies {",
+    " transformCopy Same(startPoint:(0,0),endPoint:(10,0),parts:[Part: ::Same::Rail])","}",
+    "group Set=[Same::Rail]"].join("\n");
+  const source=snapshotFor(text),parsed=parseDslSnapshot(source,true,true);
+  expect(parsed.diagnostics).toEqual([]);
+  const symbols=queryDslDocumentSymbols({source,statements:parsed.statements,sourceMap:parsed.sourceMap});
+  const heads=[symbols.find(n=>n.name==="Same")!,...["Instances","Extracts","Copies"].map(name=>symbols.find(n=>n.name===name)!.children.find(n=>n.name==="Same")!)];
+  expect(heads.map(head=>[head.name,head.detail,head.kind])).toEqual([
+    ["Same","namespace","namespace"],["Same","instance","object"],["Same","extract","object"],["Same","transformCopy","object"]
+  ]);
+  for(const head of heads)expect(text.slice(head.selectionRange.from,head.selectionRange.to)).toBe("Same");
+  expect(symbols.find(n=>n.name==="Maker")?.detail).toBe("module");
+  expect(symbols.find(n=>n.name==="Set")?.detail).toBe("group (geometry set)");
+  for(const head of heads.slice(2))expect(head.children.map(n=>n.name)).toEqual(["Part"]);
 });

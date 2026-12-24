@@ -2838,6 +2838,11 @@ textarea {
   max-height: min(420px, max(0px, calc(100% - 16px)));
 }
 
+/* Hierarchy kind comes from authored owner metadata. Keep theme colors
+   and distinguish structurally by font weight, even in high contrast. */
+.canvas-owner-caption[data-owner-kind="namespace"] { font-weight:400; }
+.canvas-owner-caption:not([data-owner-kind="namespace"]) { font-weight:600; }
+
 .canvas-overlap-candidate-menu--ordinary button:has(> .canvas-overlap-candidate-menu__group-path) {
   row-gap: 3px;
 }

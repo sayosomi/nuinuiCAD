@@ -360,7 +360,7 @@ parts: [part: L],
     expect(signature?.signatures[0]?.parameters).toContainEqual(expect.objectContaining({ name: "endPoint", optional: true }));
     const symbols = queryDslDocumentSymbols({ source: snapshot, statements: compiled.statements, sourceMap: compiled.spans.sourceMap });
     expect(symbols.find(symbol => symbol.name === "C")).toMatchObject({
-      kind: "namespace", children: [{ name: "part" }]
+      kind: "object", detail: "transformCopy", children: [{ name: "part" }]
     });
     const prefix = "nui 1\ntransformCopy Incomplete(";
     const completions = queryDslCompletion({ source: { normalizedSource: prefix, sourceRevision: 0 }, position: prefix.length });

@@ -1,3 +1,4 @@
+import type { SourceLexicalCaption,SourceLexicalCaptionKind } from "../model/sourceLexicalCaptions";
 import type { ElementId } from "../types/geometry";
 import {
   referencePickCandidateOptionKey,
@@ -102,9 +103,28 @@ type BrowseCandidateBranch = {
   children: BrowseCandidateNode[];
   explanation?: ReferencePickCandidateExplanation;
   drawableLabel?: string;
+  scopeKind?: SourceLexicalCaptionKind;
+  labelParts?: readonly {text:string;kind?:SourceLexicalCaptionKind}[];
 };
 
 type BrowseCandidateNode = BrowseCandidateBranch | BrowseCandidateLeaf;
+
+/** Flat Copy labels keep their exact canonical text. Only when the
+ * typed path proves the complete segmentation do we style its owners. */
+const ownerLabelParts=(scopes:readonly SourceLexicalCaption[],leaf:string,label:string)=>{
+  if(!scopes.length)return undefined;
+  const parts:{text:string;kind?:SourceLexicalCaptionKind}[]=[];
+  for(const [index,scope] of scopes.entries()){
+    if(index>0)parts.push({text:scopes[index-1]!.kind==="namespace"||scopes[index-1]!.kind==="group"?"::":"."});
+    parts.push({text:scope.label,kind:scope.kind});
+  }
+  const last=scopes.at(-1)!;
+  parts.push({text:last.kind==="namespace"||last.kind==="group"?"::":"."},{text:leaf});
+  const joined=parts.map(part=>part.text).join("");
+  if(label===joined)return parts;
+  if(label==="::"+joined)return [{text:"::"},...parts];
+  return undefined;
+};
 
 export const referencePickBrowseTree = (
   hits: readonly ReferencePickCandidateMenuHit[],
@@ -126,22 +146,27 @@ export const referencePickBrowseTree = (
     const rootId = JSON.stringify([candidateElementId, referencePickReferenceKey(rootReference)]);
     let root = roots.get(rootId);
     if (!root) {
-      const presentation=groupLexicalScopes?option.presentationPath:undefined;
+      const authoredPresentation=option.presentationPath;
+      const presentation=groupLexicalScopes?authoredPresentation:undefined;
       let siblings:BrowseCandidateNode[]=treeRoots;
       let parentId:string|null=null;
       for(const scope of presentation?.scopes??[]){
         const id:string=JSON.stringify(["source-scope",parentId,scope.id]);
         let branch=scopeBranches.get(id);
-        if(!branch){branch={id,kind:"branch",label:scope.label,children:[]};scopeBranches.set(id,branch);siblings.push(branch);}
+        if(!branch){branch={id,kind:"branch",label:scope.label,scopeKind:scope.kind,children:[]};scopeBranches.set(id,branch);siblings.push(branch);}
         siblings=branch.children;
         parentId=id;
       }
+      const leafLabel=authoredPresentation?authoredPresentation.name+(occurrenceIndex===undefined?"":`[${occurrenceIndex}]`):undefined;
+      const displayedLabel=presentation?leafLabel!:referencePickAuthoredText(rootReference,undefined,stagedAuthoredMembers);
+      const labelParts=!groupLexicalScopes&&authoredPresentation&&leafLabel
+        ?ownerLabelParts(authoredPresentation.scopes,leafLabel,displayedLabel):undefined;
       root = {
         id: rootId,
         kind: "branch",
         candidateElementId,
-        label: presentation ? presentation.name+(occurrenceIndex===undefined?"":`[${occurrenceIndex}]`)
-          : referencePickAuthoredText(rootReference, undefined, stagedAuthoredMembers),
+        label:displayedLabel,
+        ...(labelParts?{labelParts}:{}),
         ...(presentation ? {scoped:true as const,...(presentation.occurrenceLabel?{drawableLabel:presentation.occurrenceLabel}:{})} : {}),
         explanation: occurrenceIndex !== undefined ? "individualOccurrence"
           : occurrencesByDrawable.has(JSON.stringify([candidateElementId, base])) ? "allOccurrences" : "sourceGeometry",
@@ -220,7 +245,7 @@ export type ReferencePickBrowseRow = {
   position: number;
   siblingCount: number;
   parentId?: string;
-  heading?: { id: string; label: string };
+  heading?: Pick<BrowseCandidateBranch, "id" | "label" | "labelParts">;
 };
 
 export const visibleReferencePickBrowseRows = (
@@ -250,6 +275,6 @@ export const visibleReferenceCopyRows = (
   });
   return visibleReferencePickBrowseRows(children, expanded).map(row => ({
     ...row,
-    heading: { id: root.id, label: root.label }
+    heading: { id: root.id, label: root.label, labelParts: root.labelParts }
   }));
 });

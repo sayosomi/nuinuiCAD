@@ -282,7 +282,7 @@
             {
               "name": "Panel",
               "kind": "module",
-              "detail": "",
+              "detail": "module",
               "range": {
                 "to": 476,
                 "from": 421
@@ -311,7 +311,7 @@
             {
               "name": "panel",
               "kind": "object",
-              "detail": "",
+              "detail": "instance",
               "range": {
                 "to": 501,
                 "from": 477
@@ -561,7 +561,7 @@
             {
               "name": "Panel",
               "kind": 1,
-              "detail": "",
+              "detail": "module",
               "range": {
                 "start": {
                   "line": 13,
@@ -614,7 +614,7 @@
             {
               "name": "panel",
               "kind": 18,
-              "detail": "",
+              "detail": "instance",
               "range": {
                 "start": {
                   "line": 16,
@@ -825,7 +825,7 @@
             {
               "name": "Panel",
               "kind": "module",
-              "detail": "",
+              "detail": "module",
               "range": {
                 "to": 259,
                 "from": 6
@@ -960,7 +960,7 @@
             {
               "name": "Panel",
               "kind": 1,
-              "detail": "",
+              "detail": "module",
               "range": {
                 "start": {
                   "line": 1,

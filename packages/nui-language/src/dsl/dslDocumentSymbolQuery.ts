@@ -34,11 +34,11 @@ export type DslDocumentSymbolQueryInput = {
   sourceMap: LogicalStatementSourceMap;
 };
 
-type StructuralSymbolKind = "moduleDefinition" | "modifierDefinition" | "namespace" | "group" | "conditionalGroup" | "forGroup" | "transformCopy" | "example";
+type StructuralSymbolKind = "moduleDefinition" | "modifierDefinition" | "namespace" | "group" | "conditionalGroup" | "forGroup" | "extract" | "transformCopy" | "example";
 
 const structuralSymbolKindOf = (statement: DslStatement): StructuralSymbolKind | null => {
   if (statement.kind === "moduleDefinition" || statement.kind === "modifierDefinition" || statement.kind === "namespace" || statement.kind === "group" || statement.kind === "example") return statement.kind;
-  if (statement.kind === "extract" && statement.declaration === "transformCopy") return "transformCopy";
+  if (statement.kind === "extract") return statement.declaration;
   if (statement.kind !== "element") return null;
   return statement.type === "conditionalGroup" || statement.type === "forGroup"
     ? statement.type
@@ -108,19 +108,19 @@ const leafSymbolFor = (
   if (statement.kind === "moduleDefinition") {
     const selectionRange = symbolNameSelectionRange(statement, source);
     return selectionRange
-      ? { name: statement.name, detail: "", kind: "module", range, selectionRange, children: [] }
+      ? { name: statement.name, detail: "module", kind: "module", range, selectionRange, children: [] }
       : null;
   }
   if (statement.kind === "moduleInstance") {
     const selectionRange = symbolNameSelectionRange(statement, source);
     return selectionRange
-      ? { name: statement.name, detail: "", kind: "object", range, selectionRange, children: [] }
+      ? { name: statement.name, detail: "instance", kind: "object", range, selectionRange, children: [] }
       : null;
   }
-  if (statement.kind === "extract" && statement.declaration === "transformCopy") {
+  if (statement.kind === "extract") {
     const selectionRange = symbolNameSelectionRange(statement, source);
     return selectionRange
-      ? { name: statement.name, detail: "transformCopy", kind: "namespace", range, selectionRange, children: [] }
+      ? { name: statement.name, detail: statement.declaration, kind: "object", range, selectionRange, children: [] }
       : null;
   }
   if (statement.kind === "namespace" || statement.kind === "geometrySet") {
@@ -128,7 +128,7 @@ const leafSymbolFor = (
     if (!selectionRange) return null;
     // A selected set is one source declaration, never another appearance
     // of its drawables or a lexical scope.
-    return { name: statement.name, detail: statement.kind === "namespace" ? "namespace" : "geometry set",
+    return { name: statement.name, detail: statement.kind === "namespace" ? "namespace" : "group (geometry set)",
       kind: statement.kind === "namespace" ? "namespace" : "constant", range, selectionRange, children: [] };
   }
   if (statement.kind === "group") {
@@ -163,7 +163,7 @@ const leafSymbolFor = (
       ? { name: statement.name, detail: "", kind: "struct", range, selectionRange, children: [] }
       : null;
   }
-  if (statement.kind !== "element" || !statement.name || (!isNamedGeometryCategory(statement.category) && statement.extractPart?.declaration !== "transformCopy")) return null;
+  if (statement.kind !== "element" || !statement.name || (!isNamedGeometryCategory(statement.category) && !statement.extractPart)) return null;
 
   const selectionRange = symbolNameSelectionRange(statement, source);
   if (!selectionRange) return null;
@@ -178,7 +178,7 @@ const leafSymbolFor = (
     name: statement.name,
     detail: detailWithModifiers(statement.category, statement.modifierNames),
     kind,
-    range: statement.extractPart?.declaration === "transformCopy" ? selectionRange : range,
+    range: statement.extractPart ? selectionRange : range,
     selectionRange,
     children: []
   };
@@ -297,7 +297,7 @@ const structuralSymbolFor = (
 ): DslDocumentSymbol | null => {
   const structuralKind = structuralSymbolKindOf(statement);
   if (!structuralKind) return null;
-  if (structuralKind === "transformCopy") return leafSymbolFor(statement, source);
+  if (structuralKind === "extract" || structuralKind === "transformCopy") return leafSymbolFor(statement, source);
   const range = structuralRangeFor(statement, statementIndex, blocks, source);
   if (!range) return null;
   if (structuralKind === "example") {
@@ -398,7 +398,9 @@ export const queryDslDocumentSymbols = (
   const roots: DslDocumentSymbol[] = [];
   for (const [statementIndex, symbol] of symbolsByIndex.entries()) {
     const statement = input.statements[statementIndex]!;
-    const parentIndex = nearestEmittedStructuralAncestor(statement, input.statements, structuralSymbolsByIndex);
+    const partOwner=statement.kind==="element"?statement.extractPart?.declarationIndex:undefined;
+    const parentIndex=partOwner!==undefined&&structuralSymbolsByIndex.has(partOwner)?partOwner:
+      nearestEmittedStructuralAncestor(statement,input.statements,structuralSymbolsByIndex);
     if (parentIndex !== null) {
       const parent = input.statements[parentIndex]!;
       if (parent.kind === "element" && parent.type === "conditionalGroup") {

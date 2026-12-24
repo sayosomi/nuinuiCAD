@@ -1,3 +1,4 @@
+import { canvasIdentityOwnerCaptionsFor } from "../../src/model/referencePickPresentationPath";
 
 import { sourceReferenceText } from "../../src/model/moduleSemanticCandidateBoundary";
 
@@ -37,6 +38,8 @@ it("#2970 registered Outline and folding use lexical namespaces, not membership 
       if(index<4){expect(node.children).toHaveLength(1);node=node.children[0]!;}
     }
     expect(node.children.map(child=>child.name)).toEqual(["Tip","Axis","Target","Rail","First","Second","for i"]);
+    expect(node.children.filter(child=>child.name==="First"||child.name==="Second").map(child=>[child.name,child.detail]))
+      .toEqual([["First","instance"],["Second","instance"]]);
     expect(node.children.at(-1)?.children.map(child=>child.name)).toEqual(["Generated"]);
     for(const set of symbols.slice(2)){expect(set.kind).toBe(vscode.SymbolKind.Constant);expect(set.children).toEqual([]);}
     const ranges=await folds.provideFoldingRanges(native,{},token);
@@ -47,6 +50,10 @@ it("#2970 registered Outline and folding use lexical namespaces, not membership 
     const tips=[...ev.computedGeometry.values()].filter(geometry=>geometry.kind==="point"&&geometry.name==="Tip");
     expect(tips.map(geometry=>geometry.kind==="point"?[geometry.x,geometry.y]:null)).toEqual([[0,10],[0,10],[0,10],[20,10]]);
     expect(new Set(tips.map(geometry=>geometry.elementId)).size).toBe(4);
+    const captions=canvasIdentityOwnerCaptionsFor(compiled)!;
+    expect(tips.map(tip=>captions.get(tip.elementId)?.filter(segment=>segment.kind==="instance").map(segment=>segment.label)))
+      .toEqual([[],[],["First"],["Second"]]);
+    expect(captions.get(tips[1]!.elementId)?.map(segment=>segment.kind)).toEqual(Array(5).fill("namespace"));
     const facts=tips.map(geometry=>queryRuntimeDeclarationFacts(compiled,geometry.elementId));
     expect(facts.map(row=>row.status==="ready"?row.facts.lexicalScopes.filter(scope=>scope.kind==="namespace").length:undefined)).toEqual([0,5,5,5]);
     const layer=projectCanvasLayerPresentation({compiledDocument:compiled,elements:compiled.document.elements,evaluation:ev});
@@ -69,7 +76,7 @@ it("#2970 registered Outline and folding use lexical namespaces, not membership 
     let current=tree[1]!;
     const expansions=new Set<string>();
     for(const name of ["Pattern","Guide","Seam","Ends","Detail"]){
-      expect(current.label).toBe(name);expansions.add(current.id);
+      expect(current.label).toBe(name);expect(current.scopeKind).toBe("namespace");expansions.add(current.id);
       if(name!=="Detail"){
         const child=current.children[0];
         if(child?.kind!=="branch")throw Error("Expected namespace branch");
@@ -80,6 +87,7 @@ it("#2970 registered Outline and folding use lexical namespaces, not membership 
     const first=current.children.find(node=>node.label==="First");
     const second=current.children.find(node=>node.label==="Second");
     if(first?.kind!=="branch"||second?.kind!=="branch")throw Error("Expected public instance branches");
+    expect(first.scopeKind).toBe("instance");expect(second.scopeKind).toBe("instance");
     expect(first.children.map(node=>node.label)).toEqual(["Tip"]);
     expect(second.children.map(node=>node.label)).toEqual(["Tip"]);
     for(const child of current.children)if(child.kind==="branch"){expansions.add(child.id);for(const nested of child.children)if(nested.kind==="branch")expansions.add(nested.id);}
@@ -220,6 +228,11 @@ it("#2970 transports distinct nested saved caller captions even when their insta
     const runtime=canvasRuntimePresentationFor(JSON.parse(JSON.stringify(snapshot)));
     expect(tips.map(tip=>runtime.identityOwnerPaths?.get(tip.elementId)))
       .toEqual(["First › A › B › Same","First › C › D › Same"]);
+    expect(tips.map(tip=>runtime.identityOwnerCaptions?.get(tip.elementId)?.map(segment=>[segment.label,segment.kind])))
+      .toEqual([
+        [["First","instance"],["A","namespace"],["B","namespace"],["Same","instance"]],
+        [["First","instance"],["C","namespace"],["D","namespace"],["Same","instance"]]
+      ]);
     const privateCandidates=referencePickCandidates({compiled,evaluation:ev,target:null,stagedAuthoredMembers:true})
       .filter(row=>tips.some(tip=>tip.elementId===row.elementId));
     expect(privateCandidates).toHaveLength(2);
@@ -290,6 +303,9 @@ it("#2970 ordinary overlap captions distinguish identical generated part names b
     const {canvasIdentityOwnerPathsFor}=await import("../../src/model/referencePickPresentationPath");
     const captions=canvasIdentityOwnerPathsFor(compiled);
     expect(parts.map(part=>captions?.get(part.elementId))).toEqual(["A › Left","A › Right"]);
+    const kindCaptions=canvasIdentityOwnerCaptionsFor(compiled);
+    expect(parts.map(part=>kindCaptions?.get(part.elementId)?.map(segment=>[segment.label,segment.kind])))
+      .toEqual([[["A","namespace"],["Left","transformCopy"]],[["A","namespace"],["Right","transformCopy"]]]);
   },undefined,undefined,library,undefined,{namespaceTransition:true});
 });
 
@@ -353,5 +369,50 @@ it("#2970 partial graph public segment Copy retains exact static Example owner i
     expect(canvasPartialExampleTailPublicLineCopyLeaf(authored,ev,shape!.elementId)).toMatchObject({
       sourceText:"A::B::C::D::E::View.Out",exampleTailScope:true
     });
+  },undefined,undefined,library,undefined,{namespaceTransition:true});
+});
+
+it("C1: distinguishes a same-named namespace and instance in one exact saved caller path",async()=>{
+  const raw=["nui 1",'import "./lib.nui" as lib',"namespace Same {",
+    " point Tip=coordinate(x:0,y:10)"," instance Same=lib::Marker(dx:0)","}"].join("\n");
+  await setupNative(raw,raw.indexOf("point Tip")+6,"Tip",async({currentCompleted,rust})=>{
+    const compiled=await currentCompleted(raw);
+    const evaluation=evaluationPayloadToResult(await rust.evaluate(compiled.document.elements,buildEvaluationOptions({compiledDocument:compiled,evaluationLimitIndex:undefined})));
+    expect(evaluation.errors).toEqual([]);
+    const tips=[...evaluation.computedGeometry.values()].filter(g=>g.kind==="point"&&g.name==="Tip");
+    expect(tips).toHaveLength(2);
+    expect(tips.map(g=>g.kind==="point"?[g.x,g.y]:null)).toEqual([[0,10],[0,10]]);
+    const graph=compiled.moduleRuntimeContext!.graph;
+    const {canvasRuntimePresentationFor,projectVscodeMultiDocumentCanvasRuntime}=await import("../../src/vscode/multiDocumentRuntimeTransport");
+    const snapshot=projectVscodeMultiDocumentCanvasRuntime({graph,compiled,graphRevision:1});
+    const runtime=canvasRuntimePresentationFor(JSON.parse(JSON.stringify(snapshot)));
+    const first=runtime.identityOwnerCaptions?.get(tips[0]!.elementId),second=runtime.identityOwnerCaptions?.get(tips[1]!.elementId);
+    expect(first?.map(segment=>[segment.label,segment.kind])).toEqual([["Same","namespace"]]);
+    expect(second?.slice(0,2).map(segment=>[segment.label,segment.kind])).toEqual([["Same","namespace"],["Same","instance"]]);
+    expect(first?.[0]?.id).not.toBe(second?.[1]?.id);
+    const options=referencePickCandidates({compiled,evaluation,target:null,stagedAuthoredMembers:true});
+    const hits=tips.flatMap(tip=>{
+      const opt=options.find(candidate=>candidate.elementId===tip.elementId)?.options.find(option=>option.kind==="point"&&option.reference.pointKey===undefined);
+      return opt?[{candidateElementId:tip.elementId,option:opt}]:[];
+    });
+    expect(hits).toHaveLength(2);
+    const branch=referencePickBrowseTree(hits,true)[0]!;
+    expect(branch).toMatchObject({label:"Same",scopeKind:"namespace"});
+    const instance=branch.children.find(child=>child.label==="Same");
+    expect(instance).toMatchObject({label:"Same",scopeKind:"instance"});
+  },undefined,undefined,library,undefined,{namespaceTransition:true});
+});
+
+it("C1 follow-up fixture: actual overlapped generated parts have their authored kind captions",async()=>{
+  const raw=readFileSync("test/fixtures/namespace-canvas/c1-kinds.nui","utf8");
+  await setupNative(raw,raw.indexOf("point Tip")+6,"Tip",async({currentCompleted,rust})=>{
+    const compiled=await currentCompleted(raw);
+    const evaluation=evaluationPayloadToResult(await rust.evaluate(compiled.document.elements,buildEvaluationOptions({compiledDocument:compiled,evaluationLimitIndex:undefined})));
+    expect(evaluation.errors).toEqual([]);
+    const parts=[...evaluation.computedGeometry.values()].filter(g=>g.name==="Part");
+    expect(parts).toHaveLength(2);
+    const captions=canvasIdentityOwnerCaptionsFor(compiled)!;
+    expect(parts.map(shape=>captions.get(shape.elementId)?.map(segment=>[segment.label,segment.kind])))
+      .toEqual([[["Extracts","namespace"],["Same","extract"]],[["Copies","namespace"],["Same","transformCopy"]]]);
   },undefined,undefined,library,undefined,{namespaceTransition:true});
 });
