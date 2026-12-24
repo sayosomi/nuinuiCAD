@@ -1,4 +1,10 @@
 import { describe, expect, it } from "vitest";
+import { readFileSync } from "node:fs";
+import { dirname,resolve } from "node:path";
+import { fileURLToPath } from "node:url";
+import { authoredInventory } from "../../test-support/identifierAuthoredInventory";
+import { structuredLedger } from "../../test-support/identifierRoleLedgerRows";
+import { structuredSpellingEvidence } from "../../test-support/referenceSpellingStructuredLedger";
 import { identifierStructuredProofs, identifierAdditionalStructuredProofs, identifierIndexedAndLocalProofs } from "../../test-support/identifierConstructionProofs";
 import { compileDslDocument } from "./dslDocument";
 import { parseDslSnapshot } from "./dslParser";
@@ -47,6 +53,9 @@ const witnesses:readonly Witness[]=[
   ["structure.scalar-control-and-collection",8,"Count","::Count",1],
   ["structure.scalar-control-and-collection",9,"Mode","::Mode"],
   ["structure.scalar-control-and-collection",10,"Flag","::Flag"],
+  ["structure.scalar-control-and-collection",10,"Count","::Count"],
+  ["structure.scalar-control-and-collection",10,"Picked","::Picked"],
+  ["structure.scalar-control-and-collection",10,"ChoiceValue","::ChoiceValue"],
   ["structure.scalar-control-and-collection",10,"Matched","::Matched"],
   ["structure.scalar-control-and-collection",12,"Origin","::Origin"],
   ["structure.scalar-control-and-collection",12,"Count","::Count",1],
@@ -68,6 +77,7 @@ const witnesses:readonly Witness[]=[
   ["structure.collection-for",3,"Values","::Values"],
   ["structure.collection-for",6,"Values","::Values"],
   ["structure.indexed-record-field",5,"Items","::Items"],
+  ["structure.indexed-record-field",5,"Index","::Index"],
   ["structure.indexed-record-field",5,"Index","::Index",1],
   ["structure.record-default",3,"Initial","::Initial"],
   ["structure.record-default",5,"Initial","::Initial"]
@@ -143,4 +153,106 @@ it.each([
   expect(old.name).toBe("Q");expect(next.name).toBe("Q");expect(next.targetStatementId).toBe(old.targetStatementId);
   expect(queryDslReferenceSpellingEdits(plain.source,plain.compiled,from+terminalOffset(short))).toEqual({});
   expect(queryDslReferenceSpellingEdits(qualified.source,qualified.compiled,from+terminalOffset(long))).toEqual({});
+});
+
+it("distinguishes a fixed import re-export component and carry assignment from path references",()=>{
+  const parse=(text:string)=>parseDslSnapshot({normalizedSource:text,sourceRevision:1},true);
+  const reExport=(path:string)=>'nui 1\nimport "./lib.nui" as lib\nexport '+path;
+  expect(parse(reExport("lib::Piece")).diagnostics).toEqual([]);
+  expect(parse(reExport("::lib::Piece")).diagnostics.map(d=>d.code)).toContain("invalid-file-reexport");
+  const next=(name:string)=>"nui 1\nfor i in range(min:0,max:1,step:1) carry Sum:number=0 {\nnext "+name+"=Sum+1\n}";
+  expect(parse(next("Sum")).diagnostics).toEqual([]);
+  expect(parse(next("::Sum")).diagnostics.some(d=>d.severity==="error")).toBe(true);
+  const outputBase=["nui 1","const N:number=2","point P=coordinate(x:0,y:0)","group Part=[P]",
+    "layout Page {","place Part(at:(0,0))","}"].join("\n");
+  for(const statement of ["print Printed(layout:Page,layers:[default],paper:a4,overlap:0,scale:N)",
+    "svg Exported(layout:Page,layers:[default],margin:0,scale:N)"]){
+    expect(compileDslDocument(outputBase+"\n"+statement).diagnostics.some(d=>d.severity==="error"&&d.message.includes("scale"))).toBe(true);
+  }
+});
+
+it("records legal instance-view qualified Module reference as a separate gap (#2985)",()=>{
+  const short="Box::Maker",long="::Box::Maker";
+  const text=["nui 1","namespace Box {"," module Maker() {"," }","}",
+    `module Reader(Input: instance ${short}) {`,"}"].join("\n");
+  const from=text.lastIndexOf(short),plain=compile(text),qualified=compile(text.slice(0,from)+long+text.slice(from+short.length));
+  const identity=(input:ReturnType<typeof compile>)=>input.compiled.moduleSemanticAnalysis!.definitions.find(d=>d.name==="Reader")!.parameters[0]!.instanceViewType;
+  expect(identity(plain)).toEqual({definitionStatementId:"structured:2"});
+  expect(identity(qualified)).toEqual(identity(plain));
+  expect(queryDslReferenceSpellingEdits(plain.source,plain.compiled,from+terminalOffset(short))).toEqual({});
+  expect(queryDslReferenceSpellingEdits(qualified.source,qualified.compiled,from+terminalOffset(long))).toEqual({});
+});
+
+it.each([
+  ["reverse E()","E","::E"],
+  ["move E(from: P,to:(10,1))","P","::P"],
+  ["for i in range(min: N,max:3,step:1) {\npoint Temp=coordinate(x:i,y:0)\n}","N","::N"]
+])("records legal file-root recipe/range reference outside existing named-scope proof: %s", (statement,short,long)=>{
+  const base="nui 1\nconst N:number=2\npoint P=coordinate(x:0,y:0)\nline E=segment(start:P,end:(10,0))";
+  const text=base+"\n"+statement,from=base.length+1+statement.indexOf(short);
+  const plain=compile(text),qualified=compile(text.slice(0,from)+long+text.slice(from+short.length));
+  const left=from+terminalOffset(short),right=from+terminalOffset(long);
+  const a=dslSemanticReferenceOccurrenceAt(plain.compiled,plain.index,left),b=dslSemanticReferenceOccurrenceAt(qualified.compiled,qualified.index,right);
+  expect(a?.kind).toBe("reference");expect(b?.kind).toBe("reference");
+  expect(dslSemanticIdentityKey(b!.identity)).toBe(dslSemanticIdentityKey(a!.identity));
+  expect(queryDslReferenceSpellingEdits(plain.source,plain.compiled,left)).toEqual({});
+  expect(queryDslReferenceSpellingEdits(qualified.source,qualified.compiled,right)).toEqual({});
+});
+
+const structuredInventory=()=>authoredInventory().filter(row=>!/^(argument|builtin|generated|common|keyword)\./.test(row.id));
+const identityProjectionReason=(role:{id:string;shape:string})=>{
+  if(role.shape==="metadata")return "physical span/parser metadata; no independent path";
+  if(role.shape==="schema")return "schema data; reference leaf has its own role";
+  if(role.shape==="declaration")return "new/local declaration, not a use-site reference";
+  if(role.id.startsWith("lexical.")||role.id.startsWith("semantic.")||role.id.startsWith("module."))
+    return "canonical declaration identity classification, not a separately authored path";
+  return null;
+};
+const witnessIds=new Set([...witnesses.map(([id])=>"structured:"+id),
+  "structured:qualified-export","structured:selection","structured:instance-view","structured:root-recipe","registry:construction-builtin"]);
+const checkStructuredCoverage=(rows:readonly {id:string;shape:string}[],evidence:typeof structuredSpellingEvidence,proofs:ReadonlySet<string>)=>{
+  const expected=structuredLedger.map(([id,shape])=>({id,shape}));
+  const sort=(list:readonly {id:string;shape:string}[])=>[...list].sort((a,b)=>a.id.localeCompare(b.id));
+  if(JSON.stringify(sort(rows))!==JSON.stringify(sort(expected)))throw new Error("Structured authored census drift");
+  const known=new Set(rows.map(r=>r.id)),seen=new Set<string>(),keys=new Set<string>();
+  for(const entry of evidence){
+    for(const role of entry.roles){
+      if(!known.has(role))throw new Error("Unknown structured role: "+role);
+      const key=role+"|"+entry.owner;
+      if(keys.has(key))throw new Error("Duplicate structured owner disposition: "+key);
+      keys.add(key);seen.add(role);
+    }
+    for(const direction of ["shorten","expand"] as const){
+      const disposition=entry[direction];
+      if(!disposition)throw new Error("Missing structured direction");
+      if(disposition.kind==="not-a-path"){
+        if(!disposition.reason)throw new Error("Missing non-path reason");
+      }else{
+        if(!proofs.has(disposition.evidence))throw new Error("Missing structured witness: "+disposition.evidence);
+      }
+    }
+  }
+  for(const row of rows)if(!seen.has(row.id)&&!identityProjectionReason(row))
+    throw new Error("Unclassified structured role: "+row.id);
+};
+it("has explicit direction/context coverage and non-path rationale for the independent structured authored census",()=>{
+  const proofs=new Set(witnessIds);
+  const root=resolve(dirname(fileURLToPath(import.meta.url)),"../../../../src/dsl");
+  // Existing independent regression suites retain their full exact input and
+  // output checks in CI. The ledger links them without cloning their cases.
+  for(const entry of structuredSpellingEvidence)for(const direction of ["shorten","expand"] as const){
+    const disposition=entry[direction];
+    if(disposition.kind==="proved"&&disposition.evidence.endsWith(".test.ts")){
+      const suite=readFileSync(resolve(root,disposition.evidence),"utf8");
+      expect(suite).toContain("queryDslReferenceSpellingEdits");
+      expect(suite).toContain("expect(");
+      proofs.add(disposition.evidence);
+    }
+  }
+  const rows=structuredInventory();
+  checkStructuredCoverage(rows,structuredSpellingEvidence,proofs);
+  expect(()=>checkStructuredCoverage([...rows,{id:"statement.future.reference",shape:"reference"}],structuredSpellingEvidence,proofs)).toThrow("Structured authored census drift");
+  expect(()=>checkStructuredCoverage(rows,structuredSpellingEvidence.filter(entry=>!entry.roles.includes("statement.geometrySet.member-reference")),proofs)).toThrow("Unclassified structured role");
+  const missingProof=new Set(proofs);missingProof.delete("structured:instance-view");
+  expect(()=>checkStructuredCoverage(rows,structuredSpellingEvidence,missingProof)).toThrow("Missing structured witness");
 });
