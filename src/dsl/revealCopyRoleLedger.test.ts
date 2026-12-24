@@ -418,12 +418,12 @@ const semanticRoleProofs=[
   "cadElement.moduleInstance/canvasReveal","cadElement.moduleInstance/outputReveal"],run:proveExportOwners},
  {id:"typed-value-owners",roles:[...["geometryValue","collectionIndex","recordFieldValue"].flatMap(kind=>["canvasReveal","outputReveal","sourceCopy"].map(op=>"geometryTarget."+kind+"/"+op)),
   ...["collectionValueLength","sourceGeometryProperty","geometryCollectionIndexProperty","geometryValueProperty","recordField"].flatMap(kind=>["canvasReveal","outputReveal"].map(op=>"propertyTarget."+kind+"/"+op)),
-  ...operations.map(op=>"condition.immutableValue/"+op)],run:proveTypedValues},
+  ...operations.map(op=>"condition.immutableValue/"+op),"outputSourceTarget.semantic/outputReveal"],run:proveTypedValues},
  {id:"derived-point-operand",roles:["referenceRole.derivedPoint/canvasReveal","referenceRole.derivedPoint/outputReveal","referenceRole.derivedPoint/sourceCopy"],run:async()=>{for(const saved of [false,true])await proveRevealCopyConstructionRole({form:"point Work=offset(from:L#end,dx:3,dy:2)",key:"from",token:"L#end",saved});}},
  {id:"structural-output",roles:[...new Set([...structuralCases.flatMap(([, , ,roles])=>roles.flatMap(role=>["canvasReveal","outputReveal","sourceCopy"].map(operation=>role+"/"+operation))),...["geometrySet","layout","output","place"].map(kind=>"outputSourceTarget."+kind+"/outputReveal")])],run:proveStructural},
  {id:"named-module-label",roles:["authored.statement.moduleInstance.argument-label","authored.moduleArgumentField.label"].flatMap(role=>["canvasReveal","sourceCopy"].map(operation=>role+"/"+operation)),run:async()=>{await proveRevealCopyNamedModuleLabel(false);await proveRevealCopyNamedModuleLabel(true);}},
  {id:"named-builtin-label",roles:["authored.scalar.call.named-label/sourceCopy","authored.namedArgField.name/sourceCopy"],run:async()=>{await proveRevealCopyNamedBuiltinLabel(false);await proveRevealCopyNamedBuiltinLabel(true);}},
- {id:"geometry-property-owner",roles:["authored.scalar.geometryProperty.geometry-owner","authored.scalar.geometryProperty.property","propertyTarget.sourceGeometryProperty","authoredTarget.geometry-property"].flatMap(role=>["canvasReveal","outputReveal"].map(operation=>role+"/"+operation)),run:async()=>{await proveRevealCopyGeometryProperty(false);await proveRevealCopyGeometryProperty(true);}}
+ {id:"geometry-property-owner",roles:["authored.scalar.geometryProperty.geometry-owner","authored.scalar.geometryProperty.property","propertyTarget.sourceGeometryProperty","authoredTarget.geometry-property","authored.typed.geometryProperty.geometry-owner","authored.typed.geometryProperty.property"].flatMap(role=>["canvasReveal","outputReveal"].map(operation=>role+"/"+operation)),run:async()=>{await proveRevealCopyGeometryProperty(false);await proveRevealCopyGeometryProperty(true);}}
 ];
 const builtinRoleProofs=revealCopyBuiltinCases.map(([name,ordinal,form,token])=>{
   const role="builtin."+name+".0."+ordinal,rowId="authored."+role;
@@ -453,6 +453,7 @@ for(const proof of [...constructionRoleProofs,...structuredRoleProofs,...generat
   linked.push(proof.id);constructionRoleLinks.set(role,linked);
 }
 const provedStageLinks:Record<string,string>={
+ ...Object.fromEntries(["canvasReveal","outputReveal","sourceCopy"].map(operation=>["condition.staleSource/"+operation,"stale-current-source"])),
  "condition.partialVisibility/canvasReveal":"canvas-projected-presentation",
  "revealDegradation.partial-targets/canvasReveal":"canvas-projected-presentation",
  "revealDegradation.owner-fallback/canvasReveal":"canvas-projected-presentation",
@@ -463,6 +464,7 @@ const provedStageLinks:Record<string,string>={
  "outputSourceTarget.group/outputReveal":"root-instance-placement",
  ...Object.fromEntries(["canvasReveal","outputReveal","sourceCopy"].flatMap(operation=>[
   ["condition.savedGraph/"+operation,"saved-endpoint-authority"],
+  ["condition.multipleInstances/"+operation,"saved-endpoint-authority"],
   ["geometryTarget.deferredModuleExport/"+operation,"saved-endpoint-authority"],
   ["condition.staleDependency/"+operation,"stale-saved-authority"]
  ]))
@@ -537,7 +539,20 @@ const view=(lines:string[])=>{
   if(!isLastGoodDslDocument(compiled))throw Error("Expected complete source");
   return{source,compiled,at:(token:string)=>{const from=normalizedSource.indexOf(token);if(from<0)throw Error("Missing token "+token);return from;}};
 };
+const proveStaleCurrentSource=()=>{
+  const {source,compiled,at}=view(["nui 1","point A=coordinate(x:2,y:3)","point B=offset(from:A,dx:5,dy:0)"]);
+  const position=at("from:A")+5;
+  expect(queryDslCanvasRevealSourceTarget({source,compiled,position})).toMatchObject({status:"resolved",target:{kind:"semantic",semantic:{reference:{source:"A",target:{kind:"sourceGeometry",statementIndex:1}}}}});
+  expect(queryDslOutputPreviewRevealSourceTarget({source,compiled,position})).toMatchObject({status:"resolved",target:{kind:"semantic"}});
+  expect(queryDslSourceGeometryReferenceCopy(source,compiled,position)).toEqual([{text:"::A",kind:"full"},{text:"A",kind:"equivalent"}]);
+  for(const stale of [{...source,sourceRevision:source.sourceRevision+1},{...source,normalizedSource:source.normalizedSource.replace("from:A","from:B")}]){
+    expect(queryDslCanvasRevealSourceTarget({source:stale,compiled,position})).toEqual({status:"failed",reason:"source-mismatch"});
+    expect(queryDslOutputPreviewRevealSourceTarget({source:stale,compiled,position})).toEqual({status:"failed",reason:"source-mismatch"});
+    expect(queryDslSourceGeometryReferenceCopy(stale,compiled,position)).toEqual([]);
+  }
+};
 const proofCases=[
+  {id:"stale-current-source",roles:["canvasReveal","outputReveal","sourceCopy"].map(op=>"condition.staleSource/"+op),run:proveStaleCurrentSource},
   {id:"retained-root-public-copy",roles:["condition.savedGraph/sourceCopy","geometryTarget.deferredModuleExport/sourceCopy"],run:proveRetainedRootPublicCopy},
   {id:"builtin-endpoint-copy",roles:["authored.builtin.lineAngle.0.0/sourceCopy","authored.builtin.lineAngle.0.1/sourceCopy","condition.endpoint/sourceCopy"],run:proveBuiltinEndpointCopy},
   {id:"registered-canvas-host",roles:registeredHostRoles,run:()=>verifyRevealCopyHostRegistration()},
