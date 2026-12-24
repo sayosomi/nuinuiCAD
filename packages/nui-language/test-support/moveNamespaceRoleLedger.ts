@@ -184,8 +184,8 @@ export const localMatchInternalRoleLinks=moveReaderLedger.flatMap(row=>{
 });
 const localMatchLinkSet=new Set(localMatchInternalRoleLinks.map(row=>[row.role,row.move].join("/")));
 const singleSelfNameRoles=new Set(["builtin.nameOf.0.0","lexical.geometry","semantic.element","semantic.source","module.moduleSource"]);
-const selfInputRoles=new Set(["scalar.referenceAccess.receiver","scalar.referenceAccess.member","scalar.geometryProperty.geometry-owner","typed.geometryProperty.geometry-owner"]);
-export const constructionInputReceiverRoles=["scalar.referenceAccess.receiver","scalar.referenceAccess.member","lexical.geometry","semantic.element",
+const selfInputRoles=new Set(["scalar.referenceAccess.receiver","scalar.geometryProperty.geometry-owner","typed.geometryProperty.geometry-owner"]);
+export const constructionInputReceiverRoles=["scalar.referenceAccess.receiver","lexical.geometry","semantic.element",
   "semantic.source","module.moduleSource","semantic.module"] as const;
 const constructionInputReceiverRoleSet=new Set<string>(constructionInputReceiverRoles);
 
@@ -344,14 +344,14 @@ const complexInboundRoleSet=new Set<string>(complexInboundRoleLinks.flatMap(([,r
 export const internalComplexRoleLinks=["scalar.unary.operand","scalar.group.expression","scalar.valueIf.condition","scalar.valueIf.then","scalar.valueIf.else",
   "typed.unary.operand","typed.group.expression","typed.valueIf.condition","typed.valueIf.then","typed.valueIf.else","typed.binary.left","typed.binary.right","semantic.module"] as const;
 const internalComplexRoleSet=new Set<string>(internalComplexRoleLinks);
-export const internalIndexesRoles=["scalar.collectionIndex.index","typed.collectionIndex.index"] as const;
+export const internalIndexesRoles=["scalar.referenceAccess.index","scalar.collectionIndex.index","typed.collectionIndex.index"] as const;
 export const namespaceIndexRoles=["scalar.referenceAccess.index","scalar.recordFieldCollectionIndex.index","scalar.geometryProperty.index","typed.geometryProperty.index","lexical.namespace"] as const;
 export const internalMatchScrutineeRoles=["scalar.valueMatch.scrutinee","typed.valueMatch.scrutinee"] as const;
 export const internalExtraNamespaceRoles=["builtin.tangentAngle.0.0","builtin.tangentAngle.0.1","scalar.pointOffset.point"] as const;
 export const declarativeInboundRoles=[["record-default",["recordField.defaultInitializer"]],["record-computed",["statement.recordComputedField.initializer"]],
   ["modifier-property",["statement.modifierProperty.property-expression","modifierPropertyField.value"]]] as const;
 const declarativeRoleSet=new Set<string>(declarativeInboundRoles.flatMap(([,roles])=>[...roles]));
-export const singleIndexNoAdmissionRoles=["scalar.referenceAccess.index","scalar.recordFieldCollectionIndex.index","scalar.geometryProperty.index","typed.geometryProperty.index"] as const;
+export const singleSelfInputIndexRoles=["scalar.recordFieldCollectionIndex.index","scalar.geometryProperty.index","typed.geometryProperty.index"] as const;
 const knownGap=(issue:number,evidence:string,reason:string):Disposition=>({status:"known-unsupported",issue,evidence,reason});
 
 const internalNamespaceIdentityRoles=["lexical.geometry","semantic.element","semantic.source","module.moduleSource","scalar.reference.name-or-local-argument"] as const;
@@ -364,6 +364,8 @@ const classifyPendingDirection=(row:InventoryRole,kind:MoveKind,direction:Direct
   if(row.id==="argument.text.label.anchorPosition")return na("Current label anchor position accepts authored choice literals, not a separately resolved drawing/scalar reference.");
   if(direction==="outside-to-inside"&&kind==="namespace"&&["statement.moduleExportBlock.shorthand","statement.place.placement-expression"].includes(row.id))
     return na("An externally authored Module shorthand has only a simple public/backing name; a private namespace child requires an explicit target path. Root output placement cannot directly read a private Module drawing; the public slot is separately classified.");
+  if((direction==="outside-to-inside"||direction==="inside-to-inside")&&row.id==="scalar.referenceAccess.member")
+    return na("The raw dot member role is a Record field, public instance slot or generated part; it cannot itself name an ordinary movable drawing or a carried namespace. Geometry #input#x and #x use geometry postfixes, whose receiver/property identities have separate proofs.");
   if(direction==="outside-to-inside"&&["scalar.reference.name-or-local-argument","typed.reference.binding"].includes(row.id))
     return na("A plain scalar binding or local argument is not a movable drawing; authored construction-input and evaluated geometry properties use distinct receiver/property identities, proved separately.");
   if(direction==="outside-to-inside"&&(outsideCannotTargetMovedDrawable.has(row.id)||
@@ -477,7 +479,7 @@ export const stage34ConstructionReaderRows:readonly MoveReaderRole[]=moveReaderL
     dispositions[kind]["inside-to-outside"]=provedConstruction("direct-saved-scalar-no-admission","Direct saved exported scalar is not currently a legal numeric drawing operand (root and Module compiler no-admission); imported Module public value through local instance is separately proved.");
   if(row.id==="lexical.carry"){
     dispositions.single["inside-to-outside"]=knownGap(3035,"carry-provider-single","Unqualified scalar carry from the same old namespace requires a distinct carry-slot identity; current operation refuses without edit.");
-    dispositions.namespace["inside-to-outside"]=provedConstruction("carry-provider-namespace","Already qualified external carry provider remains identical when its reader namespace moves.");
+    dispositions.namespace["inside-to-outside"]=provedConstruction("carry-provider-namespace","Already qualified external carry provider remains identical when its reader namespace moves. Required requalification through shadowed carry still refuses without edit (#3035).");
   }
   if(declarativeRoleSet.has(row.id))for(const kind of moveKinds)
     dispositions[kind]["outside-to-inside"]=provedConstruction("declarative-in-"+kind,"Actual root or Module-private Style paint reader and Record declaration default/computed forms: preserve existing refusal for unadmitted rewrite or compiler admission failure.");
@@ -487,8 +489,8 @@ export const stage34ConstructionReaderRows:readonly MoveReaderRole[]=moveReaderL
     dispositions[kind]["inside-to-inside"]=provedConstruction("internal-indexes-"+kind,"Local numeric match binder or carried point property appears as the actual collection index and remains bound.");
   if(namespaceIndexRoles.some(role=>row.id===role))
     dispositions.namespace["inside-to-inside"]=provedConstruction("internal-indexes-namespace","Actual nested namespace qualifier and carried point property used as record and generated geometry indices; identities preserved.");
-  if(singleIndexNoAdmissionRoles.some(role=>row.id===role))
-    dispositions.single["inside-to-inside"]=knownGap(2983,"single-index-no-admission","Current Module compiler rejects a local match binder in indexed Record/geometry operands. Ordinary array index has a separate positive receipt; do not admit invalid Source.");
+  if(singleSelfInputIndexRoles.some(role=>row.id===role))
+    dispositions.single["inside-to-inside"]=provedConstruction("single-self-input-index","Actual independent indexed Record/geometry reads of the drawing's own authored input are preserved. The narrower invalid local match binder forms remain independently refused (#2983).");
   if(internalMatchScrutineeRoles.some(role=>row.id===role))for(const kind of moveKinds)
     dispositions[kind]["inside-to-inside"]=provedConstruction("internal-match-scrutinee-"+kind,"Optional match scrutinee directly reads the moved drawing's own or carried authored input via sourceName.");
   if(internalExtraNamespaceRoles.some(role=>row.id===role))

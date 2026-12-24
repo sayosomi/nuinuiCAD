@@ -8,7 +8,7 @@ import { identifierConstructionBase } from "../../packages/nui-language/test-sup
 // than once on many physical lines, and endpoint suffixes must stay intact.
 const names=/\b(?:N|Flag|S|Side|OffsetSide|CurveSide|Direction|Tangent|P|Q|R|Edge|Cross|Curve|Circle|OtherCircle)\b/g;
 import { authoredInventory } from "../../packages/nui-language/test-support/identifierAuthoredInventory";
-import { moveConstructionReaderFixtures,moveConstructionScalarReaderFixtures,builtinDrawingCases,builtinNumericInbound,nonordinaryInbound,nonordinaryInboundRoles,mixedOutboundRoles,localMatchDrawingCases,builtinInternalCases,builtinInternalRoles,localMatchInternalRoleLinks,localBuiltinCases,localBuiltinRoles,constructionInputReceiverRoles,savedUnrelatedGraphRoles,namespaceExternalReaderRoles,moveInsideNamespaceFixtures,moveStructuredInboundReceipts,moveSingleInternalRoles,moveBuiltinReaderFixtures,moveUnrelatedReaderFixtures,stage34ConstructionReaderRows,verifyMoveReaderLedger,complexInboundRoleLinks,internalComplexRoleLinks,internalNamespaceIdentityRoles,internalIndexesRoles,namespaceIndexRoles,internalMatchScrutineeRoles,internalExtraNamespaceRoles,declarativeInboundRoles,singleIndexNoAdmissionRoles } from "../../packages/nui-language/test-support/moveNamespaceRoleLedger";
+import { moveConstructionReaderFixtures,moveConstructionScalarReaderFixtures,builtinDrawingCases,builtinNumericInbound,nonordinaryInbound,nonordinaryInboundRoles,mixedOutboundRoles,localMatchDrawingCases,builtinInternalCases,builtinInternalRoles,localMatchInternalRoleLinks,localBuiltinCases,localBuiltinRoles,constructionInputReceiverRoles,savedUnrelatedGraphRoles,namespaceExternalReaderRoles,moveInsideNamespaceFixtures,moveStructuredInboundReceipts,moveSingleInternalRoles,moveBuiltinReaderFixtures,moveUnrelatedReaderFixtures,stage34ConstructionReaderRows,verifyMoveReaderLedger,complexInboundRoleLinks,internalComplexRoleLinks,internalNamespaceIdentityRoles,internalIndexesRoles,namespaceIndexRoles,internalMatchScrutineeRoles,internalExtraNamespaceRoles,declarativeInboundRoles,singleSelfInputIndexRoles } from "../../packages/nui-language/test-support/moveNamespaceRoleLedger";
 const cases=moveConstructionReaderFixtures;
 const executed=new Set<string>();
 const receipt=(family:string,id:string,name?:string)=>executed.add([family,id,name??""].join("/"));
@@ -272,7 +272,7 @@ afterAll(()=>{
     expect(executed.has(["builtin-local-binder",proof.id,""].join("/")),proof.id).toBe(true);
     for(const role of proof.roles)if(localBuiltinRoles.has(role))add("single-builtin-local-binder",role,"single","inside-to-inside");
   }
-  for(const role of ["scalar.referenceAccess.receiver","scalar.referenceAccess.member","scalar.geometryProperty.geometry-owner","typed.geometryProperty.geometry-owner"]){
+  for(const role of ["scalar.referenceAccess.receiver","scalar.geometryProperty.geometry-owner","typed.geometryProperty.geometry-owner"]){
     add("single-self-input",role,"single","inside-to-inside");
     add("namespace-builtin-geometry",role,"namespace","inside-to-inside");
   }
@@ -327,6 +327,7 @@ afterAll(()=>{
   for(const move of ["single","namespace"] as const){
     add("direct-saved-scalar-no-admission","lexical.import",move,"inside-to-outside");
     expect(executed.has(["mixed-out-"+move,"carry-provider",""].join("/"))).toBe(true);
+    if(move==="namespace")expect(executed.has(["namespace-carry-shadow","refusal",""].join("/"))).toBe(true);
     add("carry-provider-"+move,"lexical.carry",move,"inside-to-outside");
     for(const [fixture,roles] of declarativeInboundRoles){
       expect(executed.has([move==="single"?"root-declarative":"namespace-declarative",fixture,""].join("/"))).toBe(true);
@@ -340,8 +341,11 @@ afterAll(()=>{
     expect(executed.has(["internal-match-scrutinee",move,""].join("/"))).toBe(true);
     for(const role of internalMatchScrutineeRoles)add("internal-match-scrutinee-"+move,role,move,"inside-to-inside");
   }
-  for(const mode of ["record","generated"])expect(executed.has(["single-index-no-admission",mode,""].join("/"))).toBe(true);
-  for(const role of singleIndexNoAdmissionRoles)add("single-index-no-admission",role,"single","inside-to-inside");
+  for(const mode of ["record","generated"]){
+    expect(executed.has(["single-index-no-admission",mode,""].join("/"))).toBe(true);
+    expect(executed.has(["single-self-input-index",mode,""].join("/"))).toBe(true);
+  }
+  for(const role of singleSelfInputIndexRoles)add("single-self-input-index",role,"single","inside-to-inside");
   expect(executed.has(["internal-extra","namespace",""].join("/"))).toBe(true);
   for(const role of internalExtraNamespaceRoles)add("internal-extra-namespace",role,"namespace","inside-to-inside");
   // The structured fixture supersedes the construction role receipt where
@@ -1058,4 +1062,32 @@ it("#2946 nested Module geometry default is an independently tracked compiler bl
   // move command does not attempt a source edit based on an absent snapshot.
   await expect(compileModule(raw,undefined,true)).rejects.toThrow(/isRangeGeometryBinderPath/);
   receipt("nested-module-default-no-admission","current");
+});
+
+it.each(["record","generated"] as const)("#2946 single drawing self-input in independently indexed reader %s",async mode=>{
+  const head=["nui 1","record Pack(values:number[])","module Pattern(){","  const Items:Pack[]=[Pack(values:[2,3])]",
+    "  for i in range(min:0,max:1,step:1) {","    point Mark=coordinate(x:1,y:2)","  }","  namespace Origin {"];
+  const operand=mode==="record"?"Items[Result#input#x].values[Result#input#x]":"Mark[Result#input#x]#y";
+  const drawing=`point Result=coordinate(x:0,y:${operand})`;
+  const end=["  }","}","instance One=Pattern()","instance Two=Pattern()",""];
+  const raw=[...head,"    "+drawing,"  }","  namespace Dest {",...end].join("\n");
+  const {source,compiled}=await compileModule(raw);
+  const target=queryMoveElementSource(source,compiled,raw.indexOf("point Result")+6)!;
+  expect(target).not.toBeNull();const dest=queryMoveElementDestinations(compiled,target).find(row=>row.path.join("::")==="Dest")!;
+  const refusal:string[]=[];const plan=planMoveElementReferenceProof(source,compiled,target,dest.id,reason=>refusal.push(reason));
+  expect(refusal).toEqual([]);expect(plan?.candidateSource.normalizedSource).toBe([...head,"  }","  namespace Dest {","    "+drawing,...end].join("\n"));
+  receipt("single-self-input-index",mode);
+});
+
+it("#2946 refuses unproved namespace carry-slot requalification on shadowing",async()=>{
+  const raw=["nui 1","module Pattern(){","  for i in range(min:0,max:1,step:1) carry Sum:number=0 {","    next Sum=Sum+1","  }",
+    "  namespace Dest {","    for i in range(min:0,max:1,step:1) carry Sum:number=50 {","      next Sum=Sum+1","    }","  }",
+    "  namespace Moved {","    point Result=coordinate(x:Sum,y:0)","  }","}","instance One=Pattern()","instance Two=Pattern()",""].join("\n");
+  const {source,compiled}=await compileModule(raw);
+  const target=queryMoveElementSource(source,compiled,raw.indexOf("namespace Moved")+10)!;expect(target).not.toBeNull();
+  const dest=queryMoveElementDestinations(compiled,target).find(row=>row.path.join("::")==="Dest")!;
+  expect(dest).toBeDefined();
+  const refusal:string[]=[];const plan=planMoveElementReferenceProof(source,compiled,target,dest.id,reason=>refusal.push(reason));
+  expect(plan).toBeNull();expect(refusal).toEqual(["dependent-operation"]);
+  receipt("namespace-carry-shadow","refusal");
 });
