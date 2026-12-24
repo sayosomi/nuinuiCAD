@@ -294,8 +294,8 @@ const view=(lines:string[])=>{
   return{source,compiled,at:(token:string)=>{const from=normalizedSource.indexOf(token);if(from<0)throw Error("Missing token "+token);return from;}};
 };
 const proofCases=[
-  {id:"canvas-projected-presentation",roles:Object.keys(stage45PartialLinks).filter(link=>stage45PartialLinks[link]==="canvas-projected-presentation"),run:proveProjectedCanvasPresentation},
-  {id:"root-instance-placement",roles:Object.keys(stage45PartialLinks).filter(link=>stage45PartialLinks[link]==="root-instance-placement"),run:proveRootInstancePlacement},
+  {id:"canvas-projected-presentation",roles:["condition.partialVisibility/canvasReveal","revealDegradation.partial-targets/canvasReveal","revealDegradation.owner-fallback/canvasReveal","revealOmission.hidden/canvasReveal","revealOmission.disabled/canvasReveal","revealOmission.runtime-target-unavailable/canvasReveal"],run:proveProjectedCanvasPresentation},
+  {id:"root-instance-placement",roles:["condition.unplaced/outputReveal","condition.multiplePlacements/outputReveal","outputRuntimeTarget.group/outputReveal","outputSourceTarget.group/outputReveal"],run:proveRootInstancePlacement},
   {id:"generated-runtime-stage",roles:["condition.generatedPart/canvasReveal","condition.processingStage/canvasReveal",
     "cadElement.materializedPath/canvasReveal","computed.offsetLine/canvasReveal"],run:proveGeneratedRuntimeStageOwnership},
   {id:"canvas-endpoint",roles:["baseline.canvasOperand/canvasReveal","authored.argument.point.offset.from/canvasReveal",
@@ -366,6 +366,9 @@ describe("#2947 four operation coverage ledger",()=>{
     expect(()=>verifyLedger(inventory,ledger,new Map([...verified].filter(([id])=>id!=="source-copy")))).toThrow("missing/unrelated verification");
     expect(()=>verifyLedger(inventory,ledger,new Map([...verified].filter(([id])=>id!=="generated-runtime-stage")))).toThrow("missing/unrelated verification");
     expect(()=>verifyLedger(inventory,ledger,new Map([...verified].map(([id,roles])=>[id,id==="source-copy"?new Set(["baseline.canvasOperand/canvasReveal"]):roles])))).toThrow("missing/unrelated verification");
+    const withoutPlacementLink=ledger.map(row=>row.id==="condition.unplaced"?{...row,operations:{...row.operations,outputReveal:{...row.operations.outputReveal,partialEvidence:undefined}}}:row);
+    expect(()=>verifyLedger(inventory,withoutPlacementLink,verified)).toThrow("proof link removed condition.unplaced/outputReveal");
+    expect(()=>verifyLedger(inventory,ledger,new Map([...verified].filter(([id])=>id!=="canvas-projected-presentation")))).toThrow("missing/unrelated verification");
     const removeLink=ledger.map(row=>row.id==="condition.endpoint"?{...row,operations:{...row.operations,sourceCopy:{...row.operations.sourceCopy,partialEvidence:undefined}}}:row);
     expect(()=>verifyLedger(inventory,removeLink,verified)).toThrow("proof link removed condition.endpoint/sourceCopy");
     const downgrade=ledger.map(row=>row.id==="baseline.canvasOperand"?{...row,operations:{...row.operations,canvasReveal:pending(4,"Wrongly downgraded proof")}}:row);
