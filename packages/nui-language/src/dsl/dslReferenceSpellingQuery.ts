@@ -1,4 +1,6 @@
 import { authoredLogicalStatementEnvelopeAtIndex, sourceAndCompiledMatch } from "./sourceOwnership";
+import { instanceViewReferenceSpellingEdits } from "./dslReferenceSpellingInstanceView";
+import { geometrySetReferenceSpellingEdits } from "./dslReferenceSpellingGeometrySet";
 import { sourceOperationGraphContext } from "../document/sourceOperationAuthority";
 import { constructionPointSpellingSiteAt } from "./dslReferenceSpellingConstructionPoint";
 import { rootGeneratedRecipeHeaderSpellingSiteAt, rootRecipeNamedPointSpellingSiteAt, rootSimpleRecipeHeaderSpellingSiteAt } from "./dslReferenceSpellingRecipeHeader";
@@ -71,6 +73,11 @@ const referenceSpellingEditsAtOwner = (
   namespace:NonNullable<CompiledDslDocument["sourceLexicalNamespace"]>
 ):DslReferenceSpellingEdits=>{
   const use = compiled.statements[useIndex];
+  if (use?.kind === "geometrySet" || use?.kind === "geometrySetApply") return geometrySetReferenceSpellingEdits(source,compiled,useIndex,caret);
+  if (use?.kind === "moduleDefinition") {
+    const view=instanceViewReferenceSpellingEdits(source,compiled,useIndex,caret);
+    if(view)return view;
+  }
   if (use?.kind === "moduleExportBlock") return moduleExportReferenceSpellingEdits(source, compiled, useIndex, caret);
   if (use?.kind === "moduleInstance") {
     const argument = importedModuleCalleeSpellingEdits(source, compiled, useIndex, caret) ??

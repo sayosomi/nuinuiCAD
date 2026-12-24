@@ -13,9 +13,6 @@ const both=(roles:string,owner:string,evidence:string):RoleEvidence=>({
 const noPath=(roles:string,reason:string):RoleEvidence=>({
   roles:roles.split(/\s+/),owner:"authored grammar",shorten:{kind:"not-a-path",reason},expand:{kind:"not-a-path",reason}
 });
-const gap=(roles:string,owner:string,evidence:string):RoleEvidence=>({
-  roles:roles.split(/\s+/),owner,shorten:{kind:"gap",issue:2985,evidence},expand:{kind:"gap",issue:2985,evidence}
-});
 const shortenOnly=(roles:string,owner:string,evidence:string):RoleEvidence=>({
   roles:roles.split(/\s+/),owner,shorten:{kind:"proved",evidence},
   expand:{kind:"shorten-only",reason:"Existing static Module operation intentionally offers only a proved shortening; no expansion admission.",evidence}
@@ -29,8 +26,8 @@ export const structuredSpellingEvidence:readonly RoleEvidence[]=[
   {roles:exportRoles.split(" "),owner:"same-name explicit Module export entry",
     shorten:{kind:"proved",evidence:"dslReferenceSpellingModuleExport.test.ts"},
     expand:{kind:"not-a-path",reason:"same-name shorthand is already collapsed; explicit qualified-target positions are separately classified"}},
-  gap(exportRoles,"legal ordinary/qualified Module export target","structured:qualified-export"),
-  gap("statement.geometrySet.member-reference statement.geometrySet.namespace-wildcard statement.geometrySetApply.target statement.geometrySetApply.layer-reference statement.geometrySetApply.style-reference",
+  both(exportRoles,"legal ordinary/qualified Module export target","structured:qualified-export"),
+  both("statement.geometrySet.member-reference statement.geometrySet.namespace-wildcard statement.geometrySetApply.target statement.geometrySetApply.layer-reference statement.geometrySetApply.style-reference",
     "geometry set selection/apply","structured:selection"),
   both("statement.layout.placement statement.place.group-reference statement.place.placement-expression statement.print.layout statement.print.layers statement.svg.layout statement.svg.layers",
     "ordinary layout/print/svg numeric and layer paths","structured:structure.namespace-sets-output"),
@@ -47,7 +44,7 @@ export const structuredSpellingEvidence:readonly RoleEvidence[]=[
     "generated interval endpoint","structured:structure.extract-style-layer"),
   both("statement.extract.member-source sourcePartField.source","generated recipe source leaf","registry:construction-builtin"),
   both("statement.transformation.target","ordinary recipe target in named static scope","dslReferenceSpellingRecipeHeader.test.ts"),
-  gap("statement.transformation.target statement.transformation.argument","file-root recipe named target/point","structured:root-recipe"),
+  both("statement.transformation.target statement.transformation.argument","file-root recipe named target/point","structured:root-recipe"),
   both("statement.element.for-source","collection source and iteration ownership","dslReferenceSpellingCollectionForSource.test.ts"),
   both("statement.element.carry carryField.initializer statement.next.expression","immutable carry initializer and next expression","dslReferenceSpellingCarryInitializer.test.ts"),
   both("statement.typedDeclaration.initializer scalar.reference.name-or-local-argument typed.reference.binding scalar.unary.operand scalar.binary.left scalar.binary.right scalar.group.expression typed.unary.operand typed.binary.left typed.binary.right typed.group.expression scalar.valueIf.condition scalar.valueIf.then scalar.valueIf.else typed.valueIf.condition typed.valueIf.then typed.valueIf.else scalar.valueMatch.scrutinee scalar.valueMatch.arm-expression typed.valueMatch.scrutinee typed.valueMatch.arm-expression matchArmField.expression",
@@ -87,7 +84,7 @@ export const structuredSpellingEvidence:readonly RoleEvidence[]=[
     "member/property suffix has no standalone path; preserve exact member while qualifying the receiver"),
   noPath("statement.typedDeclaration.type moduleParameterField.recordTypeReference",
     "nominal Record type syntax; not an ordinary expression path"),
-  gap("moduleParameterField.instanceViewReference","qualified Module instance-view type","structured:instance-view"),
+  both("moduleParameterField.instanceViewReference","qualified Module instance-view type","structured:instance-view"),
   noPath("statement.next.carry-target","local mutation target name; next-expression reference is separately covered"),
   noPath("scalar.valueMatch.binder typed.valueMatch.binder matchArmField.binder","local binder declaration, not a qualified path"),
   noPath("statement.version.version-literal statement.blockEnd.delimiter statement.blockElse.delimiter scalar.numberLiteral.literal scalar.stringLiteral.literal scalar.booleanLiteral.literal scalar.noneLiteral.literal typed.numberLiteral.literal typed.stringLiteral.literal typed.booleanLiteral.literal typed.noneLiteral.literal",

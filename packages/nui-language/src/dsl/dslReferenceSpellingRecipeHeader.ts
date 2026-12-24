@@ -12,7 +12,7 @@ const rootGroupRecipe = (compiled: CompiledDslDocument, use: Extract<DslStatemen
   const map = compiled.statementMap;
   const scopes = compiled.sourceLexicalNamespace?.scopeIndex;
   const scopeId = scopes?.scopeOfStatement.get(useIndex);
-  if (!map || !scopes || !scopeId || scopes.scopes.get(scopeId)?.kind !== "namespace") return null;
+  if (!map || !scopes || !scopeId) return null;
   for (let id = scopeId; id !== scopes.rootScopeId;) {
     const scope = scopes.scopes.get(id);
     if (scope?.kind !== "namespace" || !scope.parentId) return null;

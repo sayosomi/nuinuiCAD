@@ -3529,7 +3529,7 @@ const rootRangeHeaderSpellingSiteAt = (
   const scopeId = namespace?.scopeIndex.scopeOfStatement.get(useIndex);
   const id = map?.elementIdByStatementIndex.get(useIndex);
   const info = id ? map?.byElementId.get(id) : undefined;
-  if (!map || !namespace || !scopeId || namespace.scopeIndex.scopes.get(scopeId)?.kind !== "namespace" ||
+  if (!map || !namespace || !scopeId || (scopeId !== namespace.scopeIndex.rootScopeId && namespace.scopeIndex.scopes.get(scopeId)?.kind !== "namespace") ||
       !id || info?.sourceRevision !== source.sourceRevision || info.statementIndex !== useIndex ||
       compiled.sourceElementsByStatementIndex.get(useIndex)?.id !== id) return null;
   const sourceOrder = compiled.scalarExecutionPositionByRuntimeElementId?.get(id) ??
