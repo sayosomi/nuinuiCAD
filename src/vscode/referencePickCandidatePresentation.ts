@@ -245,7 +245,7 @@ export type ReferencePickBrowseRow = {
   position: number;
   siblingCount: number;
   parentId?: string;
-  heading?: { id: string; label: string };
+  heading?: Pick<BrowseCandidateBranch, "id" | "label" | "labelParts">;
 };
 
 export const visibleReferencePickBrowseRows = (
@@ -275,6 +275,6 @@ export const visibleReferenceCopyRows = (
   });
   return visibleReferencePickBrowseRows(children, expanded).map(row => ({
     ...row,
-    heading: { id: root.id, label: root.label }
+    heading: { id: root.id, label: root.label, labelParts: root.labelParts }
   }));
 });

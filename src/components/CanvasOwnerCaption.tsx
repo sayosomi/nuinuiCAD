@@ -11,3 +11,9 @@ export const CanvasOwnerPath=({captions}:{captions:readonly SourceLexicalCaption
       {index>0?" › ":null}<CanvasOwnerSegment label={caption.label} kind={caption.kind}/>
     </span>)}
   </>;
+
+/** Shared rendering for proven flat labels, including nonselectable headings. */
+export const CanvasOwnerLabel=({label,scopeKind,parts}:{label:string;scopeKind?:SourceLexicalCaptionKind;parts?:readonly {text:string;kind?:SourceLexicalCaptionKind}[]})=>
+  scopeKind?<CanvasOwnerSegment label={label} kind={scopeKind}/>:parts?<>
+    {parts.map((part,index)=>part.kind?<CanvasOwnerSegment key={index} label={part.text} kind={part.kind}/>:<span key={index}>{part.text}</span>)}
+  </>:<>{label}</>;

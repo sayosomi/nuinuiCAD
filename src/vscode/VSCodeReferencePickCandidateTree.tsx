@@ -1,4 +1,4 @@
-import { CanvasOwnerSegment } from "../components/CanvasOwnerCaption";
+import { CanvasOwnerLabel } from "../components/CanvasOwnerCaption";
 import type { SourceLexicalCaptionKind } from "../model/sourceLexicalCaptions";
 import { useCallback, useEffect, useId, useLayoutEffect, useRef, useState } from "react";
 import { ReferenceCandidateAffordance } from "../components/CanvasOverlapCandidateMenu";
@@ -40,7 +40,7 @@ export const VSCodeReferencePickCandidateTree = ({
   const [popupMeasurementRevision, setPopupMeasurementRevision] = useState(0);
   const activeIndex = standaloneCopy ? 0 : rows.findIndex(({ node }) => node.id === activeId);
   const itemId = (index: number) => `${idPrefix}-${index}`;
-  const measurementKey = JSON.stringify(standaloneCopy ?? rows.map(({ node, heading }) => [node.id, node.label, heading?.label, detailFor(node)]));
+  const measurementKey = JSON.stringify(standaloneCopy ?? rows.map(({ node, heading }) => [node.id, node.label, node.kind==="branch"?[node.scopeKind,node.labelParts]:undefined, heading?.label, heading?.labelParts, detailFor(node)]));
   const onPopupMeasured = useCallback(() => {
     setPopupMeasurementRevision((revision) => revision + 1);
   }, []);
@@ -113,8 +113,7 @@ export const VSCodeReferencePickCandidateTree = ({
         <strong id={labelId}>
           {isExpanded !== undefined ? <ReferenceCandidateAffordance kind="disclosure" expanded={isExpanded} legacyText={!leafAffordance} />
             : leafAffordance ? <ReferenceCandidateAffordance kind={leafAffordance} /> : null}
-          {scopeKind?<CanvasOwnerSegment label={label} kind={scopeKind}/>
-            :labelParts?labelParts.map((part,i)=>part.kind?<CanvasOwnerSegment key={i} label={part.text} kind={part.kind}/>:<span key={i}>{part.text}</span>):label}
+          <CanvasOwnerLabel label={label} scopeKind={scopeKind} parts={labelParts}/>
         </strong>
         {detail ? <small id={detailId}>{detail}</small> : null}
       </button>
@@ -158,8 +157,8 @@ export const VSCodeReferencePickCandidateTree = ({
           const headingId = `${idPrefix}-heading-${index}`;
           return (
             <div role="group" aria-labelledby={headingId} key={heading.id}>
-              <div role="heading" aria-level={3} id={headingId} className="canvas-reference-copy-heading">
-                {heading.label}
+              <div role="heading" aria-level={3} id={headingId} aria-label={heading.label} className="canvas-reference-copy-heading">
+                <CanvasOwnerLabel label={heading.label} parts={heading.labelParts}/>
               </div>
               {items.map(({ row, index }) => renderRow(row, index))}
             </div>
