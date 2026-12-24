@@ -452,10 +452,26 @@ for(const proof of [...constructionRoleProofs,...structuredRoleProofs,...generat
   const linked=constructionRoleLinks.get(role)??[];
   linked.push(proof.id);constructionRoleLinks.set(role,linked);
 }
+const provedStageLinks:Record<string,string>={
+ "condition.partialVisibility/canvasReveal":"canvas-projected-presentation",
+ "revealDegradation.partial-targets/canvasReveal":"canvas-projected-presentation",
+ "revealDegradation.owner-fallback/canvasReveal":"canvas-projected-presentation",
+ "revealOmission.hidden/canvasReveal":"canvas-projected-presentation",
+ "revealOmission.disabled/canvasReveal":"canvas-projected-presentation",
+ "revealOmission.runtime-target-unavailable/canvasReveal":"canvas-projected-presentation",
+ "outputRuntimeTarget.group/outputReveal":"root-instance-placement",
+ "outputSourceTarget.group/outputReveal":"root-instance-placement",
+ ...Object.fromEntries(["canvasReveal","outputReveal","sourceCopy"].flatMap(operation=>[
+  ["condition.savedGraph/"+operation,"saved-endpoint-authority"],
+  ["geometryTarget.deferredModuleExport/"+operation,"saved-endpoint-authority"],
+  ["condition.staleDependency/"+operation,"stale-saved-authority"]
+ ]))
+};
 const ledger=[...authoredRows,...semanticRows,...conditionRows,...baselineRows].map(row=>({
   ...row,operations:Object.fromEntries(operations.map(operation=>{
     const link=row.id+"/"+operation,proofs=constructionRoleLinks.get(link)??[],proof=proofs[0];
     const partial=[...new Set([...[partialLinks[link],stage45PartialLinks[link],stage6PartialLinks[link],stage6ExtraLinks[link],generatedShapePartialLinks[link],registeredHostLinks[link]].filter((value):value is string=>!!value),...(integratedPartialLinks[link]?[integratedPartialLinks[link]]:[]),...(retiredMutationLinks[link]?[retiredMutationLinks[link]]:[]),...proofs.slice(1)])];
+    if(provedStageLinks[link])return[operation,{...proved(provedStageLinks[link]!,"Exact current source/graph authority or corresponding runtime presentation proof, with independent scoped controls."),partialEvidence:partial.filter(value=>value!==provedStageLinks[link])}];
     if(registeredHostCompleteLinks.has(link)&&!integratedCompleteLinks.has(link))return[operation,{status:"registered-proof",evidence:"registered-canvas-host",reason:"Actual required Host case registration and matching independent control; execution required by full Node CI.",partialEvidence:partial.filter(value=>value!=="registered-canvas-host")}];
     if(integratedCompleteLinks.has(link))return[operation,{...proved("combined-real-runtime","Exact combined saved/local real runtime fixture, distinct authored owner, placement and legal reference as applicable."),partialEvidence:partial.filter(value=>value!=="combined-real-runtime")}];
     if(proof&&(structuralNegativeLinks.has(link)||exportNA.has(link)||link==="condition.immutableValue/canvasCopy"||["authored.statement.moduleInstance.name/sourceCopy","authored.lexical.moduleInstance/sourceCopy","authored.module.moduleInstance/sourceCopy"].includes(link)))return[operation,{...na("Structural or output declaration has no independent geometry target in this operation."),partialEvidence:[proof,...partial]}];
