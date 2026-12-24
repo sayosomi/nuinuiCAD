@@ -4,7 +4,7 @@ import { RustEvaluationProcess } from "../../src/node/rustEvaluationProcess";
 import { replayCurrentPreparedRuntime } from "../../src/geometry/runtimePublicationEvidence";
 import { isConstructionDraftGraphPick, verifyOccupiedConstructionPickCompletion, verifyOccupiedModuleArgumentPickCompletion, occupiedConstructionTransitionPlan, nativeConstructionDraftPlan, nativeConstructionDraftRetainedMatch, occupiedModuleArgumentTransitionOwners, verifyConstructionDraftPickCompletion, exactStructuredRuntimePublicationMatches, occupiedConstructionReceiverIds, occupiedPureConstructionValueKeys, draftImmutableGeometryValueKeys, prepareStructuredRuntimePublicationProof } from "../../src/vscode/referencePickStructuredReceipt";
 import { ordinaryConstructionDraftSource, pureConstructionDraftSourceAt, completedStagePointSlotForTarget, completedModuleArgumentSourceAt, moduleArgumentDraftSourceAt, occupiedConstructionPickSource } from "@nuinuicad/nui-language";
-import { completedStagePointReceiptFor, completedStagePointProposals, completedStagePointReplacementMatches, prepareCompletedStagePublicationProof } from "../../src/vscode/referencePickStageReceipt";
+import { completedStagePointReceiptFor, completedStagePointProposals, completedStagePointReplacementMatches, completedStagePointOperationReceiptFor, completedStagePointTransitionPlan, prepareCompletedStagePublicationProof } from "../../src/vscode/referencePickStageReceipt";
 import { measurementExecutionReceiptFor, measurementReplacementProposals, measurementReplacementMatches, measurementRetainedEvaluationMatches, measurementDraftCandidateCompiled, measurementDraftTupleReceiptFor, parameterMeasurementDraftTupleReceiptFor, parameterMeasurementDraftTransitionMatches,parameterMeasurementDraftCompletionMatches, measurementDraftReplacementProposals, measurementDraftTransitionMatches, measurementDraftCompletionRetentionMatches,releasedDraftPublicationsMatch,measurementParameterExecutionReceiptFor,measurementDraftRetainedRuntimeMatches,measurementParameterReplacementProposals,measurementParameterReplacementMatches,measurementParameterRetainedEvaluationMatches } from "../../src/vscode/referencePickMeasurementReceipt";
 import { referencePickCandidates } from "../../src/model/referencePickCandidates";
 import type { PublicAliasDiscoveryRejection } from "./renameLocalization";
@@ -2259,7 +2259,7 @@ export class VscodeMultiDocumentHost implements vscode.Disposable {
    * actual native prewrite as the other completed typed operand families. */
   async verifyCompletedStagePointReferencePickCompletion(document: vscode.TextDocument, edit: {
     range: { from: number; to: number }; replacement: string;
-  }, evaluate: (prepared: PreparedRustEvaluation) => Promise<EvaluationResult>): Promise<boolean> {
+  }, evaluate: (prepared: PreparedRustEvaluation) => Promise<EvaluationResult>,nativeProcess?:RustEvaluationProcess): Promise<boolean> {
     const context=await this.completedPickEditContext(document,edit,completedStagePointSlotForTarget);
     if(!context)return false;
     const {compiled,target,rebuild,stillCurrent,finalCurrent}=context;
@@ -2269,6 +2269,34 @@ export class VscodeMultiDocumentHost implements vscode.Disposable {
     try{
       const before=prepare(compiled);
       if(!before.rustEligible)return false;
+      if(nativeProcess instanceof RustEvaluationProcess){
+        const candidate=await rebuild();if(!candidate)return false;
+        const after=prepare(candidate.completed);if(!after.rustEligible)return false;
+        const frames=await this.nativeTransitionFrames(compiled,candidate.completed,before,after,nativeProcess,stillCurrent);
+        if(!frames)return false;
+        const oldEval=frames.before.frame.result,newEval=frames.after.frame.result;
+        const planFor=(old:LastGoodDslDocument,next:LastGoodDslDocument,oldTarget:typeof target,newTarget:typeof target)=>{
+          const oldInput=prepare(old),newInput=prepare(next);
+          const receipt=completedStagePointOperationReceiptFor(old,oldTarget,oldInput,oldEval);
+          const actual=completedStagePointOperationReceiptFor(next,newTarget,newInput,newEval);
+          if(!receipt||!actual)return null;
+          const candidates=referencePickCandidates({compiled:old,evaluation:oldEval,target:oldTarget,excludeCyclicSourceReferences:true,
+            stagedAuthoredMembers:old.stagedRootScalarReferenceRoles});
+          const proposals=[...completedStagePointProposals(old,receipt,candidates,oldEval).values()].filter(row=>row.replacement===edit.replacement);
+          return proposals.length===1?completedStagePointTransitionPlan(receipt,actual,old,oldInput,next,newInput,proposals[0]!.selectedIds):null;
+        };
+        const plan=planFor(compiled,candidate.completed,target,candidate.nextTarget);
+        const targetAt=(document:LastGoodDslDocument,position:number)=>{
+          const source=document.moduleRuntimeContext?.graph.rootSource;
+          return source&&queryDslReferencePickTarget({source,position,semantic:{compiled:document,sourceRevision:source.sourceRevision}});
+        };
+        const old=frames.before.frame.compiled,next=frames.after.frame.compiled;
+        const oldTarget=targetAt(old,target.range.from),newTarget=targetAt(next,candidate.nextTarget.range.from);
+        if(!plan||!oldTarget||!newTarget)return false;
+        const independent=planFor(old,next,oldTarget,newTarget);
+        return !!independent&&proveNativeSeededTransition(frames.request,frames.before,frames.after,plan,independent).status==="native-transition-proved"&&
+          await finalCurrent()&&currentNativeTransition(frames.request,frames.before,frames.after);
+      }
       const previous=await evaluate(before);
       if(!stillCurrent())return false;
       const publicationProof=await prepareCompletedStagePublicationProof(compiled,target,before,previous,(execution,prepared)=>this.structuredRuntimeWitness(execution,prepared,evaluate,stillCurrent),stillCurrent,evaluate);

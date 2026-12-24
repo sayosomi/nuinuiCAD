@@ -22,14 +22,12 @@ export const prepareCompletedStagePublicationProof=async(
   return prepareStructuredRuntimePublicationProof(compiled,prepared,evaluation,stageOwnerIds(proof),isCurrent,witness,evaluateLiteral);
 };
 
-export const completedStagePointReceiptFor = (
+export const completedStagePointOperationReceiptFor = (
   compiled: LastGoodDslDocument, target: DslReferencePickTarget,
-  prepared: PreparedRustEvaluation, evaluation: EvaluationResult, publicationProof?:StructuredRuntimePublicationProof
+  prepared: PreparedRustEvaluation, evaluation: EvaluationResult
 ): StageSource | null => {
   const proof = completedStagePointSlotForTarget(compiled, target);
-  if (!proof || !prepared.rustEligible ||
-      !(publicationProof?structuredRuntimePublicationProofMatches(publicationProof,compiled,evaluation,stageOwnerIds(proof)):
-        exactStructuredRuntimePublicationMatches(compiled,evaluation))) return null;
+  if (!proof || !prepared.rustEligible) return null;
   const payload = prepared.input.transformationRecipes;
   if(!payload||Array.isArray(payload)||!("recipes" in payload)||proof.source.occurrences.some(({recipe,plan})=>
     !equalFinite(payload.recipes[plan.recipeIndex],recipe)||!equalFinite(payload.dependencyPlans[plan.recipeIndex],plan)))return null;
@@ -41,6 +39,19 @@ export const completedStagePointReceiptFor = (
     plan.outputStages.some(dependency=>!isLineLikeGeometry(publicationFor(dependency)))||
     plan.argumentDependencies.some(dependency=>publicationFor(dependency)?.kind!=="point")))return null;
   return proof;
+};
+
+/** Legacy publication adapter; the operation receipt by itself is not
+ * evidence that a frame is authentic. Native callers acquire a separate
+ * independently issued frame before calling the operation-only receipt. */
+export const completedStagePointReceiptFor = (
+  compiled:LastGoodDslDocument,target:DslReferencePickTarget,prepared:PreparedRustEvaluation,
+  evaluation:EvaluationResult,publicationProof?:StructuredRuntimePublicationProof
+)=>{
+  const proof=completedStagePointSlotForTarget(compiled,target);
+  return proof&&(publicationProof?structuredRuntimePublicationProofMatches(publicationProof,compiled,evaluation,stageOwnerIds(proof)):
+    exactStructuredRuntimePublicationMatches(compiled,evaluation))?
+    completedStagePointOperationReceiptFor(compiled,target,prepared,evaluation):null;
 };
 
 export const completedStagePointProposals = (
@@ -98,10 +109,10 @@ const stageRuntimeOwnerCensus=(compiled:LastGoodDslDocument,prepared:PreparedRus
   return owners;
 };
 
-export const completedStagePointReplacementMatches = (
+export const completedStagePointTransitionPlan = (
   before: StageSource, after: StageSource,
-  beforeCompiled:LastGoodDslDocument, beforePrepared: PreparedRustEvaluation,beforeEvaluation:EvaluationResult,
-  afterCompiled:LastGoodDslDocument,afterPrepared: PreparedRustEvaluation,afterEvaluation:EvaluationResult,
+  beforeCompiled:LastGoodDslDocument, beforePrepared: PreparedRustEvaluation,
+  afterCompiled:LastGoodDslDocument,afterPrepared: PreparedRustEvaluation,
   selectedIds: readonly string[]
 ) => {
   const {source: a, slot: old} = before;
@@ -113,13 +124,13 @@ export const completedStagePointReplacementMatches = (
       const rebuilt=b.occurrences[i];
       return !rebuilt||!equalFinite(row.occurrence,rebuilt.occurrence)||row.pointIds.length!==rebuilt.pointIds.length||
         rebuilt.pointIds.some((id,ordinal)=>id!==(ordinal===old.ordinal?selectedIds[i]:row.pointIds[ordinal]));
-    }))return false;
+    }))return null;
   const oldOwners=stageRuntimeOwnerCensus(beforeCompiled,beforePrepared),newOwners=stageRuntimeOwnerCensus(afterCompiled,afterPrepared);
-  if(!oldOwners||!newOwners||!equalFinite(oldOwners,newOwners))return false;
+  if(!oldOwners||!newOwners||!equalFinite(oldOwners,newOwners))return null;
   const beforePayload = beforePrepared.input.transformationRecipes;
   const afterPayload = afterPrepared.input.transformationRecipes;
   if (!beforePayload || Array.isArray(beforePayload) || !("recipes" in beforePayload) ||
-      !afterPayload || Array.isArray(afterPayload) || !("recipes" in afterPayload)) return false;
+      !afterPayload || Array.isArray(afterPayload) || !("recipes" in afterPayload)) return null;
   // The schema's canonical parameter key is the lowered operation key. Only
   // that argument may differ, never the target, sibling, scale/angle, earlier
   // or later recipe, predecessor or outputs.
@@ -132,9 +143,17 @@ export const completedStagePointReplacementMatches = (
     const next=changed.get(plan.recipeId);
     return next?{...plan,argumentDependencies:next.plan.argumentDependencies}:plan;
   });
-  return equalFinite(expectedRecipes, afterPayload.recipes) &&
-    equalFinite(expectedPlans, afterPayload.dependencyPlans) &&
-    equalFinite(beforePayload.numericBindings, afterPayload.numericBindings) &&
-    retainedAffectedRuntimeMatches(beforeCompiled,beforePrepared,beforeEvaluation,afterCompiled,afterPrepared,afterEvaluation,
-      affectedRuntimeFromSeeds(beforeCompiled,{elements:stageOwnerIds(before)}),affectedRuntimeFromSeeds(afterCompiled,{elements:stageOwnerIds(after)}),equalFinite);
+  if(!equalFinite(expectedRecipes,afterPayload.recipes)||
+    !equalFinite(expectedPlans,afterPayload.dependencyPlans)||
+    !equalFinite(beforePayload.numericBindings,afterPayload.numericBindings))return null;
+  return {elements:stageOwnerIds(before),recipes:[...changed.keys()]};
 };
+
+export const completedStagePointReplacementMatches = (
+  before: StageSource, after: StageSource,
+  beforeCompiled:LastGoodDslDocument,beforePrepared:PreparedRustEvaluation,beforeEvaluation:EvaluationResult,
+  afterCompiled:LastGoodDslDocument,afterPrepared:PreparedRustEvaluation,afterEvaluation:EvaluationResult,
+  selectedIds:readonly string[]
+)=>!!completedStagePointTransitionPlan(before,after,beforeCompiled,beforePrepared,afterCompiled,afterPrepared,selectedIds)&&
+  retainedAffectedRuntimeMatches(beforeCompiled,beforePrepared,beforeEvaluation,afterCompiled,afterPrepared,afterEvaluation,
+    affectedRuntimeFromSeeds(beforeCompiled,{elements:stageOwnerIds(before)}),affectedRuntimeFromSeeds(afterCompiled,{elements:stageOwnerIds(after)}),equalFinite);

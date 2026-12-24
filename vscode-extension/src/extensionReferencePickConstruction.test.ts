@@ -422,8 +422,8 @@ describe("#2570 S2a registered transformCopy slot command (contract fixture)", (
     });
   });
 
-  it.each([false,true].flatMap(saved=>["move","mirrorMove","extend"].map(op=>({saved,op}))))(
-    "#2916 completed named stage point across path targets $op saved=$saved",async({saved,op})=>{
+  it.each([false,true].flatMap(saved=>["move","mirrorMove","extend"].flatMap(op=>[false,true].map(native=>({saved,op,native})))))(
+    "#2916 completed named stage point across path targets $op saved=$saved native=$native",async({saved,op,native})=>{
       const extend=op==="extend",old=extend?"B":op==="move"?"B":"B",key=extend?"to":op==="move"?"to":"axis2";
       const raw=["nui 1",...(saved?['import "./lib.nui" as lib']:[]),"module Part() {",
         "point A=coordinate(x:0,y:0)",
@@ -435,13 +435,17 @@ describe("#2570 S2a registered transformCopy slot command (contract fixture)", (
         extend?"extend Work#end(to:B)":op==="move"?"move [Work, Spare](from:A,to:B)":"mirrorMove [Work, Spare](axis1:A,axis2:B)",
         "point Keep=coordinate(x:99,y:8)","}","example {","instance First=Part()","instance Other=Part()",...(saved?["instance Saved=lib::Mark()"]:[]),"}"].join("\n");
       const from=raw.lastIndexOf(key+":"+old)+key.length+1;
-      await setupNative(raw,from,old,async({doc,run,replies,emit,patches,pickListenerCount,waitForPickRetirement,currentCompleted,rust,undo})=>{
+      await setupNative(raw,from,old,async({doc,runAndWaitForPickStart,emit,patches,pickListenerCount,waitForPickRetirement,currentCompleted,rust,undo,redo})=>{
         const lang=await import("@nuinuicad/nui-language"),compiled=await currentCompleted(raw);
         const target=lang.queryDslReferencePickTarget({source:{normalizedSource:raw,sourceRevision:compiled.spans.sourceMap.sourceRevision},position:from,semantic:{compiled,sourceRevision:compiled.spans.sourceMap.sourceRevision}});
         expect(target&&lang.completedStagePointSlotForTarget(compiled,target)).not.toBeNull();
-        const idle=pickListenerCount();await run();const req=await vi.waitFor(()=>{const m=replies().findLast(item=>item.type==="referencePickStartRequest");if(m?.graphSnapshot?.result.status!=="started")throw Error("No path stage point Pick");return m;});
+        const idle=pickListenerCount();const req=await runAndWaitForPickStart();
         const pick=req.graphSnapshot!.result,ref=pick.candidateReferences.find(candidate=>sourceReferenceText(candidate,true)==="C");expect(ref).toBeDefined();
-        const retired=waitForPickRetirement(idle);await emit(pick);await emit({...pick,status:"confirmed",resultKind:"geometry",references:[ref!]});await retired;
+        const retired=waitForPickRetirement(idle);await emit(pick);
+        const actualWire=mocks.actualNativeRustProcess&&vi.spyOn(mocks.actualNativeRustProcess,"requestWithWireReceipt");
+        try{await emit({...pick,status:"confirmed",resultKind:"geometry",references:[ref!]});await retired;
+          if(native)expect(actualWire).toHaveBeenCalledTimes(2);
+        }finally{actualWire?.mockRestore();}
         const expected=raw.slice(0,from)+"C"+raw.slice(from+1);expect(doc.getText()).toBe(expected);expect(patches).toEqual([{from,to:from+1,text:"C"}]);
         const completed=await currentCompleted(expected),ev=evaluationPayloadToResult(await rust.evaluate(completed.document.elements,buildEvaluationOptions({compiledDocument:completed,evaluationLimitIndex:undefined})));
         expect(ev.errors).toEqual([]);
@@ -452,9 +456,9 @@ describe("#2570 S2a registered transformCopy slot command (contract fixture)", (
           const spare=[...ev.computedGeometry.values()].filter(row=>row.name==="Spare");
           for(const row of spare)expect(row).toMatchObject({kind:"line",start:op==="move"?{x:5,y:35}:{x:0,y:-15}});
         }
-        await undo();expect(doc.getText()).toBe(raw);
-      });
-    });
+        await undo();expect(doc.getText()).toBe(raw);if(native){await redo();expect(doc.getText()).toBe(expected);}
+      },undefined,undefined,undefined,undefined,native?{nativeTransition:true}:undefined);
+    },60000);
 
   const structuredCases = [
     ["polyline", "line Work = polyline(points: [<?>, <?>, B])", "A", "Mid", "point", "polyline"],

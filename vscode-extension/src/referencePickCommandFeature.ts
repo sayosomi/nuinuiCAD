@@ -1347,7 +1347,7 @@ export const registerVscodeReferencePickFeature = ({
         !!(graphSemantic&&freshTarget&&pureConstructionDraftSourceAt(graphSemantic.compiled,freshTarget))) ? { preserveUnchangedSource: true as const } : {}),
       ...(completedStagePick && host ? { validateGraphDraftEdit: async (plan: { range: { from: number; to: number }; replacement: string }) =>
         !!rustTransport && await host.verifyCompletedStagePointReferencePickCompletion(current.editor.document,plan,
-          prepared=>evaluateStructuredPick(prepared,rustTransport)) && active === current &&
+          prepared=>evaluateStructuredPick(prepared,rustTransport),nativeProcess?.()) && active === current &&
           current.editor.document.getText() === capturedSource && current.endpoint.isAuthoritativeReady() } : {}),
       ...(occupiedConstructionPick && host ? { validateGraphDraftEdit: async (plan: { range: { from: number; to: number }; replacement: string }) =>
         !!rustTransport && await host.verifyOccupiedConstructionReferencePickCompletion(current.editor.document,plan,
