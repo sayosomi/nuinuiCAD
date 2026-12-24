@@ -1,7 +1,7 @@
 import type { SourceLexicalCaption } from "../model/sourceLexicalCaptions";
 import { canvasIdentityOwnerCaptionsFor,canvasIdentityOwnerPathsFromCaptions } from "../model/referencePickPresentationPath";
 import type { NumericBindingRuntimeEntry } from "../geometry/numericBindingRuntime";
-import { canvasExampleCopyOccurrenceFor, type CanvasExampleCopyOccurrence } from "./canvasReferenceCopy";
+import { createCanvasExampleCopyOccurrenceLookup, type CanvasExampleCopyOccurrence } from "./canvasReferenceCopy";
 import { generatedCanvasReferenceRoots, type GeneratedCanvasReferenceRoot } from "../model/referencePickCandidates";
 import { lockedBezierStartLengthSourceProof, type LastGoodDslDocument } from "@nuinuicad/nui-language/document";
 import type { MultiDocumentImportGraph } from "@nuinuicad/nui-language/workspace";
@@ -865,8 +865,9 @@ export const projectVscodeLocalExampleCopyOccurrences = (
       document.spans.sourceMap.source !== graph.rootSource.normalizedSource ||
       document.spans.sourceMap.sourceRevision !== graph.rootSource.sourceRevision ||
       document.statementMap.sourceRevision !== graph.rootSource.sourceRevision || hasGatingError(compiled)) return [];
+  const occurrenceFor=createCanvasExampleCopyOccurrenceLookup(compiled,graph.rootDocumentId);
   return document.document.elements.flatMap(({ id: runtimeElementId }) => {
-      const occurrence = canvasExampleCopyOccurrenceFor(compiled, runtimeElementId, graph.rootDocumentId);
+      const occurrence = occurrenceFor(runtimeElementId);
       return occurrence ? [occurrence] : [];
     });
 };

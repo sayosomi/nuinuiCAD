@@ -1,3 +1,8 @@
+import { withRegisteredHostProof } from "../../test/registeredHostProof";
+import { sourceOwnerForRuntimeElementId,queryDslOutputPreviewRevealSourceTarget,projectDslOutputPreviewRevealRuntimeTarget } from "@nuinuicad/nui-language";
+import { buildOutputPlan } from "../../src/output/outputCore";
+import { resolveOutputPreviewReveal } from "../../src/output/outputPreviewReveal";
+import type { ExtensionToVscodeMessage } from "../../src/vscode/protocol";
 import { canvasIdentityOwnerCaptionsFor } from "../../src/model/referencePickPresentationPath";
 
 import { sourceReferenceText } from "../../src/model/moduleSemanticCandidateBoundary";
@@ -9,7 +14,7 @@ import { indexGeneratedCanvasSelection } from "../../src/model/generatedCanvasSe
 import { canvasReferenceCopyLeavesForCandidate, canvasModuleDefinitionReferenceCopyLeaf, canvasExampleTailPublicCopyLeaves, canvasExampleCopyOccurrenceFor, hostCanvasExampleCopyOccurrenceFor, canvasPartialExampleTailPublicLineCopyLeaf } from "../../src/vscode/canvasReferenceCopy";
 import { readFileSync } from "node:fs";
 import { expect,it,vi } from "vitest";
-import { mocks,emitDocumentChange,commandHandlerFor } from "./extensionTestFixture";
+import { mocks,emitDocumentChange,commandHandlerFor,messageHandlerFor,openOutputPreviewPanelFor } from "./extensionTestFixture";
 import { setupNative } from "./extensionReferencePickNativeFixture";
 import * as vscode from "vscode";
 import { buildEvaluationOptions } from "../../src/geometry/productionEvaluationContext";
@@ -416,3 +421,135 @@ it("C1 follow-up fixture: actual overlapped generated parts have their authored 
       .toEqual([[["Extracts","namespace"],["Same","extract"]],[["Copies","namespace"],["Same","transformCopy"]]]);
   },undefined,undefined,library,undefined,{namespaceTransition:true});
 });
+
+it("#2947 registered four operations share the same saved and generated fixture",withRegisteredHostProof(async()=>{
+  const {integratedRevealSource,integratedRevealLibrary}=await import("../../test/revealCopyIntegratedFixture");
+  const raw=integratedRevealSource;
+  await setupNative(raw,raw.indexOf("source:A.Edge")+7,"A.Edge",async({currentCompleted,doc,editor,panel,replies,rust,patches})=>{
+    const compiled=await currentCompleted(raw);
+    const elements=compiled.document.elements;
+    const evaluation=evaluationPayloadToResult(await rust.evaluate(elements,buildEvaluationOptions({compiledDocument:compiled,evaluationLimitIndex:undefined})));
+    expect(evaluation.errors).toEqual([]);
+    const a= [...evaluation.computedGeometry.values()].find(row=>row.name==="Edge"&&row.kind==="offsetLine"&&row.start?.x===10)!;
+    const b= [...evaluation.computedGeometry.values()].find(row=>row.name==="Edge"&&row.kind==="offsetLine"&&row.start?.x===50)!;
+    const generated=[...evaluation.computedGeometry.values()].find(row=>row.name==="LocalEdge"&&row.kind==="offsetLine")!;
+    const tip=[...evaluation.computedGeometry.values()].find(row=>row.name==="Tip"&&row.kind==="point"&&row.x===90)!;
+    expect([a?.elementId,b?.elementId,generated?.elementId,tip?.elementId].every(Boolean)).toBe(true);
+    expect(new Set([a.elementId,b.elementId,generated.elementId,tip.elementId]).size).toBe(4);
+    const sourceEditor=()=>{
+      mocks.activeTextEditor=editor;
+      mocks.activeTabInput=new mocks.TabInputText(doc.uri);
+    };
+    const caret=(offset:number)=>{
+      sourceEditor();const at=doc.positionAt(offset);
+      Object.assign(editor.selection,{anchor:at,active:at,start:at,end:at,isEmpty:true});
+      editor.selections=[editor.selection];
+    };
+    const witnesses=[
+      ["source:A.Edge",7,"::A.Edge",a.elementId],
+      ["from:A.Edge#start",5,"::A.Edge#start",a.elementId],
+      ["from:A.Edge#end",5,"::A.Edge#end",a.elementId],
+      ["from:B.Edge#start",5,"::B.Edge#start",b.elementId],
+      ["source:Generated.LocalEdge",7,"::Generated.LocalEdge",generated.elementId],
+      ["from:Generated.LocalEdge#start",5,"::Generated.LocalEdge#start",generated.elementId],
+      ["from:Generated.LocalEdge#end",5,"::Generated.LocalEdge#end",generated.elementId],
+      ["from:Tip",5,"Face::Tip",tip.elementId]
+    ] as const;
+    for(const [token,offset,copy,id] of witnesses){
+      caret(raw.lastIndexOf(token)+offset);
+      const previous=replies().filter(message=>message.type==="canvasNavigationRequest").length;
+      await commandHandlerFor("nuinuiCAD.revealInCanvas")!();
+      await vi.waitFor(()=>{
+        const requests=replies().filter(message=>message.type==="canvasNavigationRequest");
+        expect(requests).toHaveLength(previous+1);
+        expect(requests.at(-1)).toMatchObject({runtimeProjection:{candidates:[id]}});
+      });
+      sourceEditor();
+      mocks.showQuickPick.mockImplementation(async(items:readonly {text?:string}[])=>items.find(item=>item.text===copy));
+      const before=mocks.writeReferenceClipboard.mock.calls.length;
+      await commandHandlerFor("nuinuiCAD.copySourceGeometryReference")!();
+      expect(mocks.writeReferenceClipboard.mock.calls.slice(before)).toEqual([[copy]]);
+    }
+    // A native graph-backed Canvas Copy request is based on the actual Rust
+    // response admitted by this panel, never a fabricated renderer geometry.
+    const handle=messageHandlerFor(panel);
+    const publication=await vi.waitFor(()=>{
+      const found=replies().findLast(message=>message.type==="multiDocumentGraphPublication"&&message.status==="current"&&!!message.canvasRuntime&&!message.canvasRuntime.identityOnly);
+      if(found?.type!=="multiDocumentGraphPublication"||found.status!=="current"||!found.canvasRuntime)throw Error("Missing current integrated graph");
+      return found;
+    });
+    const hostDocumentUri=String(publication.graph.rootDocumentId),graphRevision=publication.graph.revision,sourceRevision=publication.graph.rootSource.sourceRevision;
+    await handle({type:"rustEvaluationRequest",id:42,input:publication.canvasRuntime!.preparedRustEvaluation.input,canvasGraphIdentity:{documentVersion:doc.version,graphRevision,sourceRevision,hostDocumentUri}});
+    expect(replies()).toContainEqual(expect.objectContaining({type:"rustEvaluationResponse",id:42}));
+    mocks.activeTabInput=new mocks.TabInputWebview("nuinuiCAD.canvas");
+    panel.active=true;
+    const railA=[...evaluation.computedGeometry.values()].find(row=>row.kind==="line"&&row.name==="Rail"&&row.start.x===0)!;
+    const railB=[...evaluation.computedGeometry.values()].find(row=>row.kind==="line"&&row.name==="Rail"&&row.start.x===40)!;
+    const rootTip=[...evaluation.computedGeometry.values()].find(row=>row.kind==="point"&&row.name==="Tip"&&row.x===1)!;
+    const canvasCases=[
+      [generated,"Generated.LocalEdge"],[generated,"Generated.LocalEdge#start"],[generated,"Generated.LocalEdge#end"],
+      [railA,"A.Rail"],[railB,"B.Rail#end"],[rootTip,"Face::Tip"],[tip,"Face::Tip"],[a,null],[b,null]
+    ] as const;
+    for(const [index,[subject,copy]] of canvasCases.entries()){
+      expect(subject).toBeDefined();
+      const owner=sourceOwnerForRuntimeElementId(compiled,subject.elementId)!;
+      expect(owner).toBeDefined();
+      const generation=index+1;
+      await handle({type:"canvasReferenceCopyProof",generation,incarnationId:panel.incarnationId,identity:{
+        generation,incarnationId:panel.incarnationId!,documentVersion:doc.version,hostDocumentUri,normalizedSource:raw,runtimeElementId:subject.elementId,
+        graph:{rootDocumentId:hostDocumentUri,graphRevision,sourceRevision,evaluationRequestId:42,sourceStatementId:owner.sourceStatementId,sourceDocumentId:owner.sourceDocumentId??hostDocumentUri,instancePath:owner.origin?.instancePath??[]}
+      }});
+      const proof=replies().findLast(message=>message.type==="canvasReferenceCopyProofResult"&&message.generation===generation);
+      if(proof?.type!=="canvasReferenceCopyProofResult")throw Error("Missing actual Host copy proof");
+      if(copy===null){
+        expect(proof.leaves).toEqual([]);
+        const before=mocks.writeReferenceClipboard.mock.calls.length;
+        const opened=replies().filter(message=>message.type==="canvasReferenceCopyOpen").length;
+        await commandHandlerFor("nuinuiCAD.copyCanvasReference")!();
+        expect(replies().filter(message=>message.type==="canvasReferenceCopyOpen")).toHaveLength(opened);
+        expect(mocks.writeReferenceClipboard.mock.calls).toHaveLength(before);
+        continue;
+      }
+      const leaf=proof.leaves.find(item=>item.sourceText===copy);
+      expect(leaf).toBeDefined();
+      if(subject===tip)expect(leaf).toMatchObject({exampleTailScope:true});
+      if(subject===rootTip)expect(leaf?.exampleTailScope).toBeUndefined();
+      const before=mocks.writeReferenceClipboard.mock.calls.length;
+      await commandHandlerFor("nuinuiCAD.copyCanvasReference")!();
+      const open=replies().findLast(message=>message.type==="canvasReferenceCopyOpen");
+      if(open?.type!=="canvasReferenceCopyOpen")throw Error("Missing registered Canvas copy invocation");
+      await handle({...open,type:"canvasReferenceCopyLeaf",leafKey:leaf!.key});
+      await handle({...open,type:"canvasReferenceCopyConfirmed",leafKey:leaf!.key});
+      expect(mocks.writeReferenceClipboard.mock.calls.slice(before)).toEqual([[copy]]);
+    }
+    // Output Preview uses the same fixture, actual registered command and
+    // document-authoritative request; the exact placed runtime receipt is
+    // independently evaluated from that request's offset and real Rust result.
+    const out=openOutputPreviewPanelFor(editor);
+    const receiveOutput=messageHandlerFor(out);
+    await receiveOutput({type:"webviewReady"});
+    await receiveOutput({type:"webviewAuthoritativeDocumentReady",documentVersion:doc.version});
+    const outReplies=()=>out.webview.postMessage.mock.calls.map(([message])=>message as ExtensionToVscodeMessage);
+    const plan=buildOutputPlan({compiledDocument:compiled,output:compiled.document.svgOutputs[0]!,evaluation});
+    for(const [token,offset,,id] of witnesses.slice(0,-1)){
+      caret(raw.lastIndexOf(token)+offset);
+      const previous=outReplies().filter(message=>message.type==="outputPreviewReveal").length;
+      await commandHandlerFor("nuinuiCAD.revealInOutputPreview")!();
+      const request=await vi.waitFor(()=>{
+        const found=outReplies().filter(message=>message.type==="outputPreviewReveal");
+        expect(found).toHaveLength(previous+1);
+        return found.at(-1)!;
+      });
+      expect(request.normalizedSourceOffset).toBe(raw.lastIndexOf(token)+offset);
+      const query=queryDslOutputPreviewRevealSourceTarget({source:{normalizedSource:raw,sourceRevision:compiled.statementMap.sourceRevision},compiled,position:request.normalizedSourceOffset});
+      if(query.status!=="resolved"||query.target.kind!=="semantic")throw Error("Missing exact placement from registered offset");
+      const projection=projectDslOutputPreviewRevealRuntimeTarget({target:query.target,compiled,elements,moduleGeometryRuntime:compiled.moduleGeometryRuntime});
+      if(projection.status!=="resolved")throw Error("Missing exact placement identity");
+      const revealed=resolveOutputPreviewReveal({target:projection.target,elements,plans:[plan],selectedOutputKey:null});
+      if(revealed.status!=="resolved")throw Error("Missing real output placement");
+      expect(revealed.highlightedDrawables.map(item=>item.elementId)).toEqual(id===a.elementId?[id,id]:[id]);
+      await receiveOutput({type:"outputPreviewRevealResult",requestId:request.requestId,documentVersion:doc.version,status:"resolved",outputKey:revealed.outputKey});
+    }
+    expect(doc.getText()).toBe(raw);expect(patches).toEqual([]);
+  },undefined,undefined,integratedRevealLibrary,undefined,{namespaceTransition:true});
+}));

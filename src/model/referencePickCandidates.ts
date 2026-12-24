@@ -1,7 +1,7 @@
 import { sourceLexicalCaptionsFor } from "./sourceLexicalCaptions";
 import { referencePickPresentationPathFor, type ReferencePickPresentationPath } from "./referencePickPresentationPath";
 import { runtimeGeometryStagePublication } from "../geometry/runtimeGeometryStagePublication";
-import { isUnassignedScalarGeometryName, rootStageSlotForPick } from "@nuinuicad/nui-language";
+import { isUnassignedScalarGeometryName, rootStageSlotForPick, exactAuthoredRuntimeSourceOccurrenceFor, createExactAuthoredRuntimeSourceOccurrenceLookup, sourceOwnerForRuntimeElementId } from "@nuinuicad/nui-language";
 import type { DslReferencePickTarget } from "@nuinuicad/nui-language";
 import type { CompiledDslDocument } from "@nuinuicad/nui-language";
 import {
@@ -334,6 +334,7 @@ type GeneratedRootLookup = {
   declarationsById: ReadonlyMap<string, GeometryDeclaration>;
   geometryDeclarationsByIndex: ReadonlyMap<number, GeometryDeclaration>;
   indexedRootTemplates: (name: string) => ReturnType<typeof indexedForGroupTemplateDeclarationsAt>;
+  exactSelectedOccurrenceFor: ReturnType<typeof createExactAuthoredRuntimeSourceOccurrenceLookup>;
 };
 
 const declarationForEntry = (entry: ReferencePickExecutionEntry, context: CandidateContext) =>
@@ -766,10 +767,15 @@ const resolveSelectedEntry = (
   if (!element || runtimeOnlyElementTypes.has(element.type)) return null;
 
   const origin = materialization?.originByRuntimeElementId.get(selectedElementId);
+  const owner=compiled.moduleRuntimeContext
+    ?(generatedRootLookup?generatedRootLookup.exactSelectedOccurrenceFor(selectedElementId):
+      exactAuthoredRuntimeSourceOccurrenceFor({...compiled,statementMap},selectedElementId))?.owner:undefined;
+  if(compiled.moduleRuntimeContext&&(!owner||owner.origin!==origin))return null;
   let entry: ReferencePickExecutionEntry | undefined;
   if (origin) {
     entry = materialization?.executionStatements.find(candidate => candidate.runtimeElementId === selectedElementId);
-    if (!entry || entry.origin !== origin) return null;
+    if (!entry || entry.origin !== origin||owner&&(entry.sourceStatementId!==owner.sourceStatementId||
+       entry.sourceStatementIndex!==owner.sourceStatementIndex)) return null;
   } else {
     const info = statementMap.byElementId.get(selectedElementId);
     if (!info || statementMap.elementIdByStatementIndex.get(info.statementIndex) !== selectedElementId) return null;
@@ -779,7 +785,8 @@ const resolveSelectedEntry = (
       : namespace.allDeclarations.find(candidate =>
           candidate.statementIndex === info.statementIndex && candidate.kind === "geometry"
         );
-    if (!statement || !declaration) return null;
+    if (!statement || !declaration||owner&&(owner.kind!=="ordinary"||owner.sourceStatementId!==declaration.statementId||
+       owner.sourceStatementIndex!==declaration.statementIndex)) return null;
     entry = {
       statement, sourceStatementId: declaration.statementId, sourceStatementIndex: info.statementIndex,
       runtimeElementId: selectedElementId, instancePath: []
@@ -895,12 +902,31 @@ const scopedExampleBodyReference = (
     groupIndex: group.openingStatementIndex, exampleIndex: example.openingStatementIndex };
 };
 
-export const scopedExampleBodyCopyFor = (compiled: CompiledDslDocument, runtimeElementId: ElementId) => {
+const scopedExampleBodyCopyWithOwner = (
+  compiled: CompiledDslDocument, runtimeElementId: ElementId,
+  exactOccurrenceFor?:ReturnType<typeof createExactAuthoredRuntimeSourceOccurrenceLookup>
+) => {
   const map = compiled.statementMap;
   const index = map?.byElementId.get(runtimeElementId)?.statementIndex;
   if (index === undefined || map?.elementIdByStatementIndex.get(index) !== runtimeElementId) return null;
   const id = map.statementIdByStatementIndex?.get(index);
-  return id ? scopedExampleBodyReference(compiled, runtimeElementId, index, id) : null;
+  if(!id)return null;
+  // Prove lexical eligibility before looking up a runtime roster. Most
+  // ordinary root elements cannot be Example-tail copies at all.
+  const site=scopedExampleBodyReference(compiled,runtimeElementId,index,id);
+  if(!site)return null;
+  const ownership={...compiled,statementMap:map};
+  const owner=compiled.moduleRuntimeContext?
+    (exactOccurrenceFor?exactOccurrenceFor(runtimeElementId):exactAuthoredRuntimeSourceOccurrenceFor(ownership,runtimeElementId))?.owner
+    :sourceOwnerForRuntimeElementId(ownership,runtimeElementId);
+  return owner?.kind==="ordinary"&&owner.sourceStatementId===id&&owner.sourceStatementIndex===index?site:null;
+};
+export const scopedExampleBodyCopyFor = (compiled:CompiledDslDocument,runtimeElementId:ElementId)=>
+  scopedExampleBodyCopyWithOwner(compiled,runtimeElementId);
+
+export const createScopedExampleBodyCopyLookup=(compiled:CompiledDslDocument)=>{
+  const exact=compiled.statementMap?createExactAuthoredRuntimeSourceOccurrenceLookup({...compiled,statementMap:compiled.statementMap}):undefined;
+  return (runtimeElementId:ElementId)=>scopedExampleBodyCopyWithOwner(compiled,runtimeElementId,exact);
 };
 
 /**
@@ -1013,6 +1039,7 @@ export const generatedCanvasReferenceRoots = (compiled: CompiledDslDocument) => 
   const indexedRootsByName = new Map<string, ReturnType<typeof indexedForGroupTemplateDeclarationsAt>>();
   const lookup: GeneratedRootLookup = {
     elementsById: byId, declarationsById, geometryDeclarationsByIndex,
+    exactSelectedOccurrenceFor:createExactAuthoredRuntimeSourceOccurrenceLookup({...compiled,statementMap:compiled.statementMap}),
     indexedRootTemplates(name) {
       const cached = indexedRootsByName.get(name);
       if (cached) return cached;

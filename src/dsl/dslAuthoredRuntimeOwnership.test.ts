@@ -1,5 +1,5 @@
 import { expect,it,inject } from "vitest";
-import { authoredRuntimeSourceOccurrences,sourceOwnerForRuntimeElementId,
+import { authoredRuntimeSourceOccurrences,sourceOwnerForRuntimeElementId,createExactAuthoredRuntimeSourceOccurrenceLookup,exactAuthoredRuntimeSourceOccurrenceFor,
   queryDslCanvasRevealSourceTarget,projectDslRevealRuntimeStatementOwner,projectDslRevealRuntimeTarget,
   queryDslOutputPreviewRevealSourceTarget,projectDslOutputPreviewRevealRuntimeTarget,isDslOutputPreviewRevealSourceTargetStructurallyAvailable } from "@nuinuicad/nui-language";
 import { isLastGoodDslDocument } from "@nuinuicad/nui-language/document";
@@ -7,6 +7,8 @@ import { prepareRustEvaluation } from "../geometry/rustEvaluationRunner";
 import { buildEvaluationOptions } from "../geometry/productionEvaluationContext";
 import { evaluationPayloadToResult } from "../geometry/evaluationPayload";
 import { createRustStdioParityClient } from "../../test/evaluationParitySupport";
+import { referencePickIdentityForSelectedElement, scopedExampleBodyCopyFor, generatedCanvasReferenceRoots } from "../model/referencePickCandidates";
+import { canvasModuleDefinitionReferenceCopyLeaf, canvasExampleCopyOccurrenceFor } from "../vscode/canvasReferenceCopy";
 
 import { fixture,rootId,libraryId,text,proveGeneratedRuntimeStageOwnership } from "../../test/revealCopyRuntimeOwnershipProof";
 
@@ -153,5 +155,113 @@ it("rejects a corrupted ordinary forward map at both Output name and owner caret
      expect(isDslOutputPreviewRevealSourceTargetStructurallyAvailable({compiled:corrupted,target:good.target})).toBe(false);
      expect(projectDslOutputPreviewRevealRuntimeTarget({compiled:corrupted,target:good.target,elements:compiled.document!.elements})).toEqual({status:"failed",reason:"no-runtime-target"});
    }
+ }
+});
+
+
+it("copying a selected private Module drawable requires the same exact reverse source owner",async()=>{
+ const sourceText=text.replace("export { Read }","point Private=offset(from:Read,dx:1,dy:0)\nexport { Read }");
+ const {compiled}=await fixture(sourceText);
+ const index=compiled.statements.findIndex(row=>row.name==="Private");
+ const rows=authoredRuntimeSourceOccurrences({...compiled,statementMap:compiled.statementMap!},index,rootId)!;
+ expect(rows).toHaveLength(2);
+ const id=rows[0]!.owner.runtimeElementId;
+ const leaf=canvasModuleDefinitionReferenceCopyLeaf(compiled,id,rootId);
+ expect(leaf?.sourceText).toContain("Private");
+ expect(leaf?.moduleDefinitionScope).toBeDefined();
+ const materialization=compiled.moduleMaterialization!,origin=materialization.originByRuntimeElementId.get(id)!;
+ const forged={...origin,sourceIdentity:{documentId:libraryId,localIdentity:origin.sourceStatementId}};
+ const corrupted={...materialization,originByRuntimeElementId:new Map(materialization.originByRuntimeElementId).set(id,forged)};
+ expect(canvasModuleDefinitionReferenceCopyLeaf({...compiled,moduleMaterialization:corrupted},id,rootId)).toBeNull();
+ expect(canvasModuleDefinitionReferenceCopyLeaf(compiled,id,libraryId)).toBeNull();
+});
+
+it("selected Copy requires the exact forward roster as well as its reverse source owner",async()=>{
+ const {compiled}=await fixture(text.replace("export { Read }","point Private=offset(from:Read,dx:1,dy:0)\nexport { Read }"));
+ const materialization=compiled.moduleMaterialization!;
+ const index=compiled.statements.findIndex(row=>row.name==="Private");
+ const privateId=authoredRuntimeSourceOccurrences({...compiled,statementMap:compiled.statementMap!},index,rootId)![0]!.owner.runtimeElementId;
+ const ordinaryId=compiled.document!.elements.find(row=>row.name==="A")!.id;
+ expect(canvasModuleDefinitionReferenceCopyLeaf(compiled,privateId,rootId)).not.toBeNull();
+ expect(canvasExampleCopyOccurrenceFor(compiled,privateId)).not.toBeNull();
+ expect(referencePickIdentityForSelectedElement(compiled,ordinaryId,true)).not.toBeNull();
+ for(const id of [privateId,ordinaryId]){
+  const row=materialization.executionStatements.find(entry=>entry.runtimeElementId===id)!;
+  const corruptions=[
+   materialization.executionStatements.filter(entry=>entry.runtimeElementId!==id),
+   [...materialization.executionStatements,row],
+   materialization.executionStatements.map(entry=>entry.runtimeElementId===id?{...entry,runtimeInstancePath:["wrong-instance"]}:entry)
+  ];
+  for(const executionStatements of corruptions){
+   const corrupt={...compiled,moduleMaterialization:{...materialization,executionStatements}};
+   if(id===privateId){
+    expect(canvasModuleDefinitionReferenceCopyLeaf(corrupt,id,rootId)).toBeNull();
+    expect(canvasExampleCopyOccurrenceFor(corrupt,id)).toBeNull();
+   }else expect(referencePickIdentityForSelectedElement(corrupt,id,true)).toBeNull();
+  }
+ }
+ const {compiled:example}=await fixture(text.replace("instance One=Local(base:A)","namespace TailScope {\npoint Tail=coordinate(x:71,y:72)\n}\ninstance One=Local(base:A)"));
+ const tail=example.document!.elements.find(row=>row.name==="Tail")!.id;
+ expect(scopedExampleBodyCopyFor(example,tail)).not.toBeNull();
+ const current=example.moduleMaterialization!;
+ expect(scopedExampleBodyCopyFor({...example,moduleMaterialization:{...current,executionStatements:current.executionStatements.filter(row=>row.runtimeElementId!==tail)}},tail)).toBeNull();
+});
+
+it.each([50,100])("keeps passive Example and generated name publication linear in %i authored rows",async count=>{
+ const {compileIntegratedReveal}=await import("../../test/revealCopyIntegratedFixture");
+ const {projectVscodeLocalExampleCopyOccurrences}=await import("../vscode/multiDocumentRuntimeTransport");
+ const common=["nui 1","module Local() {","point M=coordinate(x:1,y:2)","}","instance One=Local()"];
+ const ordinary=Array.from({length:count},(_,i)=>"point P"+i+"=coordinate(x:"+i+",y:0)");
+ const templates=Array.from({length:count},(_,i)=>"point X"+i+"=coordinate(x:"+i+",y:i)");
+ const scenarios=[
+   {lines:[...common,...ordinary,"example {","namespace Tail {",...ordinary.map((_,i)=>"point E"+i+"=coordinate(x:"+i+",y:10)"),"}","}"],kind:"tail"},
+   {lines:[...common,"for i in range(min:0,max:1,step:1) {",...templates,"}"],kind:"generated"},
+   {lines:["nui 1","module Draft() {","point A=coordinate(x:0,y:0)","line L=segment(start:A,end:(10,0))",
+     "transformCopy Work(startPoint:A,parts:["+Array.from({length:count},(_,i)=>"Part"+i+":L").join(",")+"])","}","example {","instance View=Draft()","}"],kind:"module-parts"}
+ ];
+ for(const {lines,kind} of scenarios){
+   const {compiled}=await compileIntegratedReveal(lines.join("\n"));
+   const materialization=compiled.moduleMaterialization!;
+   const rows=materialization.executionStatements;
+   let reads=0;
+   const counted=new Proxy(rows,{get(target,property,receiver){
+     if(property===Symbol.iterator)return function*(){for(const row of target){reads++;yield row;}};
+     return Reflect.get(target,property,receiver);
+   }});
+   const current={...compiled,moduleMaterialization:{...materialization,executionStatements:counted}};
+   if(kind==="generated"){
+     expect(generatedCanvasReferenceRoots(current).size).toBe(count);
+   }else{
+     const actual=projectVscodeLocalExampleCopyOccurrences(compiled.moduleRuntimeContext!.graph,current);
+     if(kind==="tail")expect(actual.filter(row=>"exampleTail" in row)).toHaveLength(count);
+     else expect(actual.filter(row=>compiled.document.elements.some(element=>element.id===row.runtimeElementId&&element.type==="materializedPath"))).toHaveLength(count);
+   }
+   // An operation-count gate, not a machine-dependent wall time. The
+   // former per-drawable full roster scan exceeded this by a wide margin.
+   expect(reads).toBeLessThanOrEqual(rows.length*5);
+ }
+});
+it("fresh indexed and single exact occurrence proofs reject the same damaged roster",async()=>{
+ const {compiled,localIndex}=await fixture();
+ const document={...compiled,statementMap:compiled.statementMap!};
+ const ids=authoredRuntimeSourceOccurrences(document,localIndex,rootId)!.map(row=>row.owner.runtimeElementId);
+ const materialization=compiled.moduleMaterialization!;
+ const id=ids[0]!,row=materialization.executionStatements.find(entry=>entry.runtimeElementId===id)!;
+ const candidates=[
+  materialization.executionStatements,
+  materialization.executionStatements.filter(entry=>entry.runtimeElementId!==id),
+  [...materialization.executionStatements,row],
+  materialization.executionStatements.map(entry=>entry.runtimeElementId===id?{...entry,sourceStatementIndex:localIndex+1}:entry),
+  materialization.executionStatements.map(entry=>entry.runtimeElementId===id?{...entry,runtimeInstancePath:["other"]}:entry),
+  materialization.executionStatements.map(entry=>entry.runtimeElementId===id?{...entry,origin:undefined}:entry)
+ ];
+ for(const [i,executionStatements] of candidates.entries()){
+  const current={...document,moduleMaterialization:{...materialization,executionStatements}};
+  const indexed=createExactAuthoredRuntimeSourceOccurrenceLookup(current);
+  for(const runtimeElementId of ids){
+    const direct=exactAuthoredRuntimeSourceOccurrenceFor(current,runtimeElementId);
+    expect(indexed(runtimeElementId)).toEqual(direct);
+    if(i===0)expect(direct).not.toBeNull();else expect(direct).toBeNull();
+  }
  }
 });

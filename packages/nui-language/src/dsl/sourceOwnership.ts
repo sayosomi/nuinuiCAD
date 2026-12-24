@@ -316,8 +316,9 @@ export type AuthoredRuntimeSourceOccurrence = {
 /** The forward execution plan and its reverse origin roster must agree.
  * A missing entry is not a legitimate absent source occurrence, and a
  * duplicate entry is not another instance. Both consumers use this boundary. */
-export const exactMaterializedExecutionRoster=(
-  materialization:ModuleMaterialization,matches:(origin:ModuleOrigin)=>boolean
+type MaterializedSourceRoster = Pick<ModuleMaterialization,"originByRuntimeElementId"|"executionStatements">;
+const exactMaterializedExecutionRosterForRows=(
+  materialization:MaterializedSourceRoster,matches:(origin:ModuleOrigin)=>boolean
 ):readonly ModuleMaterialization["executionStatements"][number][]|null=>{
   const expected=new Map([...materialization.originByRuntimeElementId].filter(([,origin])=>matches(origin)));
   const rows:ModuleMaterialization["executionStatements"][number][]=[];
@@ -332,10 +333,42 @@ export const exactMaterializedExecutionRoster=(
   return seen.size===expected.size?rows:null;
 };
 
-export const authoredRuntimeSourceOccurrences = (
+export const exactMaterializedExecutionRoster=(
+  materialization:ModuleMaterialization,matches:(origin:ModuleOrigin)=>boolean
+):readonly ModuleMaterialization["executionStatements"][number][]|null=>
+  exactMaterializedExecutionRosterForRows(materialization,matches);
+
+const sourceRosterKey=(documentId:DocumentId,statementIndex:number)=>JSON.stringify([documentId,statementIndex]);
+/** Fresh per-publication index. Index both sides of every execution row,
+ * including disagreement, so malformed rows cannot disappear from the exact
+ * proof when narrowed to a particular authored declaration. */
+const materializedSourceRosterIndex=(materialization:ModuleMaterialization,root:DocumentId)=>{
+  const group=new Map<string,{originByRuntimeElementId:Map<ElementId,ModuleOrigin>;executionStatements:ModuleMaterialization["executionStatements"][number][]}>();
+  const bucket=(key:string)=>{
+    let found=group.get(key);
+    if(!found){found={originByRuntimeElementId:new Map(),executionStatements:[]};group.set(key,found);}
+    return found;
+  };
+  const originKey=(origin:ModuleOrigin|undefined)=>origin?.sourceDocumentId===undefined?undefined:
+    sourceRosterKey(origin.sourceDocumentId,origin.sourceStatementIndex);
+  for(const [id,origin] of materialization.originByRuntimeElementId){
+    const key=originKey(origin);
+    if(key!==undefined)bucket(key).originByRuntimeElementId.set(id,origin);
+  }
+  for(const entry of materialization.executionStatements){
+    const keys=new Set([sourceRosterKey(entry.origin?.sourceDocumentId??root,entry.sourceStatementIndex),
+      originKey(entry.origin),originKey(materialization.originByRuntimeElementId.get(entry.runtimeElementId))]);
+    for(const key of keys)if(key!==undefined)bucket(key).executionStatements.push(entry);
+  }
+  const empty:MaterializedSourceRoster={originByRuntimeElementId:new Map(),executionStatements:[]};
+  return (documentId:DocumentId,statementIndex:number):MaterializedSourceRoster=>group.get(sourceRosterKey(documentId,statementIndex))??empty;
+};
+
+const authoredRuntimeSourceOccurrencesForRoster = (
   document:SourceOwnershipDocument,
   statementIndex:number,
-  authoredDocumentId?:DocumentId
+  authoredDocumentId?:DocumentId,
+  index?: ReturnType<typeof materializedSourceRosterIndex>
 ):readonly AuthoredRuntimeSourceOccurrence[]|null=>{
   const context=document.moduleRuntimeContext;
   const root=context?.documentFor(context.rootDocumentId);
@@ -374,11 +407,12 @@ export const authoredRuntimeSourceOccurrences = (
     ids.add(runtimeElementId);occurrencePaths.add(key);
     occurrences.push({owner,sourceInstancePath,runtimeInstancePath});return true;
   };
-  const materialized=materialization&&exactMaterializedExecutionRoster(materialization,origin=>
+  const roster=materialization?(index?.(selected.documentId,statementIndex)??materialization):undefined;
+  const materialized=roster&&exactMaterializedExecutionRosterForRows(roster,origin=>
     origin.sourceDocumentId===selected.documentId&&origin.sourceStatementIndex===statementIndex);
   if(materialization&&!materialized)return null;
   const provenRows=new Set(materialized??[]);
-  for(const entry of materialization?.executionStatements??[]){
+  for(const entry of roster?.executionStatements??[]){
     const entryDocumentId=entry.origin?.sourceDocumentId??context.rootDocumentId;
     if(entryDocumentId!==selected.documentId||entry.sourceStatementIndex!==statementIndex)continue;
     if(entry.origin&&!provenRows.delete(entry))return null;
@@ -395,6 +429,52 @@ export const authoredRuntimeSourceOccurrences = (
     }
   }
   return occurrences;
+};
+
+export const authoredRuntimeSourceOccurrences = (
+  document:SourceOwnershipDocument, statementIndex:number, authoredDocumentId?:DocumentId
+):readonly AuthoredRuntimeSourceOccurrence[]|null=>
+  authoredRuntimeSourceOccurrencesForRoster(document,statementIndex,authoredDocumentId);
+
+/** A selected runtime ID is a current authored occurrence only if its
+ * reverse owner belongs to the exact document-qualified forward roster.
+ * The same roster boundary is used by Reveal; consumers must not replace a
+ * missing or duplicated execution row with the reverse origin alone. */
+const exactAuthoredRuntimeSourceOccurrenceForRoster = (
+  document: SourceOwnershipDocument, runtimeElementId: ElementId,
+  index?: ReturnType<typeof materializedSourceRosterIndex>
+): AuthoredRuntimeSourceOccurrence | null => {
+  const context=document.moduleRuntimeContext;
+  if(!context)return null;
+  const owner=sourceOwnerForRuntimeElementId(document,runtimeElementId);
+  if(!owner)return null;
+  const occurrences=authoredRuntimeSourceOccurrencesForRoster(document,owner.sourceStatementIndex,
+    owner.sourceDocumentId??context.rootDocumentId,index);
+  return occurrences?.find(row=>row.owner.runtimeElementId===runtimeElementId)??null;
+};
+
+export const exactAuthoredRuntimeSourceOccurrenceFor = (
+  document: SourceOwnershipDocument, runtimeElementId: ElementId
+): AuthoredRuntimeSourceOccurrence | null => exactAuthoredRuntimeSourceOccurrenceForRoster(document,runtimeElementId);
+
+/** One index per synchronous compiler/publication read, never retained
+ * globally across a changed graph. Selection still uses the same exact proof. */
+export const createExactAuthoredRuntimeSourceOccurrenceLookup = (document:SourceOwnershipDocument) => {
+  const context=document.moduleRuntimeContext;
+  const index=context&&document.moduleMaterialization?materializedSourceRosterIndex(document.moduleMaterialization,context.rootDocumentId):undefined;
+  const cache=new Map<string,ReadonlyMap<ElementId,AuthoredRuntimeSourceOccurrence>|null>();
+  return (runtimeElementId:ElementId)=>{
+    if(!context)return null;
+    const owner=sourceOwnerForRuntimeElementId(document,runtimeElementId);
+    if(!owner)return null;
+    const authoredDocumentId=owner.sourceDocumentId??context.rootDocumentId;
+    const key=sourceRosterKey(authoredDocumentId,owner.sourceStatementIndex);
+    if(!cache.has(key)){
+      const rows=authoredRuntimeSourceOccurrencesForRoster(document,owner.sourceStatementIndex,authoredDocumentId,index);
+      cache.set(key,rows?new Map(rows.map(row=>[row.owner.runtimeElementId,row])):null);
+    }
+    return cache.get(key)?.get(runtimeElementId)??null;
+  };
 };
 
 /** Build the source-owner view used by editor/navigation consumers. */

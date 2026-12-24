@@ -1,3 +1,4 @@
+import { withRegisteredHostProof } from "../../test/registeredHostProof";
 import {
   canvasObservationSnapshotFor,
   canvasUpdateStatusItemFor,
@@ -605,7 +606,7 @@ describe("VS Code explicit Canvas navigation lifecycle", () => {
     expect(editor.edit).not.toHaveBeenCalled();
   });
 
-  it.each(["superseded", "caret moved", "Source edited"] as const)("#1809 ignores stale navigation while Canvas rehydrates: %s", async outcome => {
+  it.each(["superseded", "caret moved", "Source edited"] as const)("#1809 ignores stale navigation while Canvas rehydrates: %s", withRegisteredHostProof(async outcome => {
     const source = "nui 1\npoint A = coordinate(x: 0, y: 0)\npoint B = coordinate(x: 20, y: 0)";
     const doc = documentFor("/tmp/issue1809-pending.nui", "file:///tmp/issue1809-pending.nui", source);
     const editor = editorFor(doc);
@@ -657,7 +658,7 @@ describe("VS Code explicit Canvas navigation lifecycle", () => {
     } else {
       expect(requests()).toHaveLength(1);
     }
-  });
+  }));
 
   const prepareNavigation = async () => {
     const source = [

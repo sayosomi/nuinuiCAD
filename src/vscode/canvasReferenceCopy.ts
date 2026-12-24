@@ -1,13 +1,13 @@
 import {
   formatDslReferencePath, moduleGeometryInterfaceTypeOfElement, resolveAuthoredSourceGeometryDeclaration, resolveSourceLexicalPath,
-  sourceNamedScopePath, staticSourceOwnerForStatement, staticExampleTailDeclarationPath,
+  sourceNamedScopePath, staticSourceOwnerForStatement, staticExampleTailDeclarationPath, exactAuthoredRuntimeSourceOccurrenceFor, createExactAuthoredRuntimeSourceOccurrenceLookup,
   type CompiledDslDocument, type DslStatement
 } from "@nuinuicad/nui-language";
 import type { ComputedGeometry, EvaluationResult } from "../types/geometry";
 import type { NumericComputedGeometryProperty } from "../geometry/numericExpressions";
 import { isPrivateModuleSourceGeometryForCopy, sourceReferenceBaseForProvenMember, sourceReferenceForProvenGeneratedPart, type CanonicalGeometrySourceReference } from "../model/moduleSemanticCandidateBoundary";
 import {
-  referencePickCandidateOptionKey, scopedExampleBodyCopyFor,
+  referencePickCandidateOptionKey, scopedExampleBodyCopyFor, createScopedExampleBodyCopyLookup,
   type ReferencePickCandidateOption,
   type ReferencePickSelectedCandidate
 } from "../model/referencePickCandidates";
@@ -92,17 +92,33 @@ const namespaceExampleInstanceSite = (
     :null;
 };
 
+/** A graph-backed selected runtime ID must round-trip to its current
+ * authored owner before any copy-specific scope/public-member proof runs.
+ * Local presentation-only frames retain their existing non-authorizing
+ * origin lookup; the Host still re-proves any eventual clipboard write. */
+const canvasCopyModuleOrigin=(compiled:CompiledDslDocument,runtimeElementId:string,
+  exactOccurrenceFor?:ReturnType<typeof createExactAuthoredRuntimeSourceOccurrenceLookup>)=>{
+  const origin=compiled.moduleMaterialization?.originByRuntimeElementId.get(runtimeElementId);
+  if(!compiled.moduleRuntimeContext)return origin;
+  if(!origin||!compiled.statementMap)return undefined;
+  const owner=(exactOccurrenceFor?exactOccurrenceFor(runtimeElementId):
+    exactAuthoredRuntimeSourceOccurrenceFor({...compiled,statementMap:compiled.statementMap},runtimeElementId))?.owner;
+  return owner?.origin===origin&&owner.sourceStatementId===origin.sourceStatementId&&
+    owner.sourceStatementIndex===origin.sourceStatementIndex?origin:undefined;
+};
+
 /**
  * Definition-only spelling for one exact authored body declaration in its own
  * Example. Named static generated parts are eligible here only when not exported.
  */
-export const canvasModuleDefinitionReferenceCopyLeaf = (
+const canvasModuleDefinitionReferenceCopyLeafWithLookup = (
   compiled: CompiledDslDocument,
   runtimeElementId: string,
-  expectedGraphRoot?: string
+  expectedGraphRoot?: string,
+  exactOccurrenceFor?:ReturnType<typeof createExactAuthoredRuntimeSourceOccurrenceLookup>
 ): CanvasReferenceCopyLeaf | null => {
   const namespace = compiled.sourceLexicalNamespace;
-  const origin = compiled.moduleMaterialization?.originByRuntimeElementId.get(runtimeElementId);
+  const origin = canvasCopyModuleOrigin(compiled,runtimeElementId,exactOccurrenceFor);
   const rootDocumentId = compiled.moduleRuntimeContext?.rootDocumentId ?? null;
   if (!namespace || origin?.kind !== "moduleBody" || origin.instancePath.length !== 1 ||
       (expectedGraphRoot !== undefined && rootDocumentId !== expectedGraphRoot) ||
@@ -165,6 +181,9 @@ export const canvasModuleDefinitionReferenceCopyLeaf = (
   };
 };
 
+export const canvasModuleDefinitionReferenceCopyLeaf=(compiled:CompiledDslDocument,runtimeElementId:string,expectedGraphRoot?:string)=>
+  canvasModuleDefinitionReferenceCopyLeafWithLookup(compiled,runtimeElementId,expectedGraphRoot);
+
 /** Host-published correspondence across independently compiled exact Source. */
 export type CanvasExampleCopyOccurrence = {
   declarationIndex: number;
@@ -179,19 +198,21 @@ export type CanvasExampleCopyOccurrence = {
   instanceIndex: number; definitionIndex: number; runtimeElementId: string;
 };
 
-export const canvasExampleCopyOccurrenceFor = (
-  compiled: CompiledDslDocument, runtimeElementId: string, expectedGraphRoot?: string
+const canvasExampleCopyOccurrenceWithLookup = (
+  compiled: CompiledDslDocument, runtimeElementId: string, expectedGraphRoot?: string,
+  exactOccurrenceFor?:ReturnType<typeof createExactAuthoredRuntimeSourceOccurrenceLookup>,
+  tailFor?:ReturnType<typeof createScopedExampleBodyCopyLookup>
 ): CanvasExampleCopyOccurrence | null => {
   const graphRoot = compiled.moduleRuntimeContext?.rootDocumentId;
   if (expectedGraphRoot !== undefined && expectedGraphRoot !== graphRoot) return null;
-  const tail = scopedExampleBodyCopyFor(compiled, runtimeElementId);
+  const tail = tailFor?tailFor(runtimeElementId):scopedExampleBodyCopyFor(compiled, runtimeElementId);
   if (tail) return {
     exampleTail: true, runtimeElementId, declarationIndex: tail.declarationIndex,
     groupIndex: tail.groupIndex, exampleIndex: tail.exampleIndex
   };
-  const publicLine = resolveCanvasExampleTailPublicMember(compiled, runtimeElementId);
+  const publicLine = resolveCanvasExampleTailPublicMember(compiled, runtimeElementId,"segment",exactOccurrenceFor);
   if (publicLine) return publicLine.occurrence;
-  const origin = compiled.moduleMaterialization?.originByRuntimeElementId.get(runtimeElementId);
+  const origin = canvasCopyModuleOrigin(compiled,runtimeElementId,exactOccurrenceFor);
   const ids = compiled.statementMap?.statementIndexByStatementId;
   const namespace = compiled.sourceLexicalNamespace;
   const root = compiled.moduleRuntimeContext?.rootDocumentId ?? null;
@@ -246,7 +267,7 @@ export const canvasExampleCopyOccurrenceFor = (
       : instanceScope.kind !== "example") return null;
   if (declaration?.kind !== "element" ||
       !moduleGeometryInterfaceTypeOfElement(declaration)) return null;
-  if (declaration.extractPart) return canvasModuleDefinitionReferenceCopyLeaf(compiled, runtimeElementId, expectedGraphRoot)
+  if (declaration.extractPart) return canvasModuleDefinitionReferenceCopyLeafWithLookup(compiled, runtimeElementId, expectedGraphRoot,exactOccurrenceFor)
     ? { declarationIndex: origin.sourceStatementIndex, instanceIndex, definitionIndex, runtimeElementId } : null;
   if (compiled.namespaceTransition) {
     if (staticSourceOwnerForStatement(namespace, origin.sourceStatementIndex)?.boundary.id !==
@@ -257,6 +278,16 @@ export const canvasExampleCopyOccurrenceFor = (
     if (owner !== `module:${origin.moduleDefinitionStatementId}`) return null;
   }
   return { declarationIndex: origin.sourceStatementIndex, instanceIndex, definitionIndex, runtimeElementId };
+};
+
+export const canvasExampleCopyOccurrenceFor=(compiled:CompiledDslDocument,runtimeElementId:string,expectedGraphRoot?:string)=>
+  canvasExampleCopyOccurrenceWithLookup(compiled,runtimeElementId,expectedGraphRoot);
+
+/** Fresh proof index for one publication of many Example occurrences. */
+export const createCanvasExampleCopyOccurrenceLookup=(compiled:CompiledDslDocument,expectedGraphRoot?:string)=>{
+  const exact=compiled.statementMap?createExactAuthoredRuntimeSourceOccurrenceLookup({...compiled,statementMap:compiled.statementMap}):undefined;
+  const tail=createScopedExampleBodyCopyLookup(compiled);
+  return (runtimeElementId:string)=>canvasExampleCopyOccurrenceWithLookup(compiled,runtimeElementId,expectedGraphRoot,exact,tail);
 };
 
 export const hostCanvasExampleCopyOccurrenceFor = (
@@ -303,13 +334,14 @@ type ExampleTailReceiver = Parameters<typeof resolveSourceLexicalPath>[2];
 /** Resolve the author-side occurrence for both Host-graph and local-frame
  * presentation. This does not prove a frame or authorize clipboard writes. */
 const resolveCanvasExampleTailPublicMember = (
-  compiled: CompiledDslDocument, runtimeElementId: string, member: "segment" | "transformCopyPath" = "segment"
+  compiled: CompiledDslDocument, runtimeElementId: string, member: "segment" | "transformCopyPath" = "segment",
+  exactOccurrenceFor?:ReturnType<typeof createExactAuthoredRuntimeSourceOccurrenceLookup>
 ): { occurrence: Extract<CanvasExampleCopyOccurrence, { exampleTailPublic: true }>; leaf: CanvasReferenceCopyLeaf; receiver: ExampleTailReceiver; slot: { name: string; blockId: string; entryIndex: number; sourceSpans: string } } | null => {
   const namespace = compiled.sourceLexicalNamespace;
   const runtime = compiled.moduleRuntimeContext;
   const materialization = compiled.moduleMaterialization;
   const root = runtime?.rootDocumentId;
-  const origin = materialization?.originByRuntimeElementId.get(runtimeElementId);
+  const origin = canvasCopyModuleOrigin(compiled,runtimeElementId,exactOccurrenceFor);
   if (!namespace || !runtime?.valid || !root || materialization?.rootDocumentId !== root ||
       origin?.kind !== "moduleBody" || origin.sourceIdentity?.documentId !== root ||
       origin.sourceIdentity.localIdentity !== origin.sourceStatementId || origin.moduleDefinitionIdentity?.documentId !== root ||
