@@ -2,8 +2,8 @@ import { observeVerifiedNativeRuntimeFrame } from "../../src/node/nativeRuntimeF
 import { proveNativeModuleArgumentTransition, proveNativeSeededTransition, proveNativeRepresentationRetention, proveNativeDraftRetention, currentNativeTransition } from "../../src/node/nativeRuntimeTransition";
 import { RustEvaluationProcess } from "../../src/node/rustEvaluationProcess";
 import { replayCurrentPreparedRuntime } from "../../src/geometry/runtimePublicationEvidence";
-import { isConstructionDraftGraphPick, verifyOccupiedConstructionPickCompletion, verifyOccupiedModuleArgumentPickCompletion, occupiedConstructionTransitionPlan, constructionDraftRuntimePlan, constructionDraftRetainedPublicationsMatch, constructionDraftMutationSeeds, occupiedModuleArgumentTransitionOwners, verifyConstructionDraftPickCompletion, exactStructuredRuntimePublicationMatches, occupiedConstructionReceiverIds, occupiedPureConstructionValueKeys, draftImmutableGeometryValueKeys, prepareStructuredRuntimePublicationProof } from "../../src/vscode/referencePickStructuredReceipt";
-import { pureConstructionDraftSourceAt, completedStagePointSlotForTarget, completedModuleArgumentSourceAt, moduleArgumentDraftSourceAt, occupiedConstructionPickSource, generatedDraftReferenceSourceAt } from "@nuinuicad/nui-language";
+import { isConstructionDraftGraphPick, verifyOccupiedConstructionPickCompletion, verifyOccupiedModuleArgumentPickCompletion, occupiedConstructionTransitionPlan, nativeConstructionDraftPlan, nativeConstructionDraftRetainedMatch, occupiedModuleArgumentTransitionOwners, verifyConstructionDraftPickCompletion, exactStructuredRuntimePublicationMatches, occupiedConstructionReceiverIds, occupiedPureConstructionValueKeys, draftImmutableGeometryValueKeys, prepareStructuredRuntimePublicationProof } from "../../src/vscode/referencePickStructuredReceipt";
+import { pureConstructionDraftSourceAt, completedStagePointSlotForTarget, completedModuleArgumentSourceAt, moduleArgumentDraftSourceAt, occupiedConstructionPickSource } from "@nuinuicad/nui-language";
 import { completedStagePointReceiptFor, completedStagePointProposals, completedStagePointReplacementMatches, prepareCompletedStagePublicationProof } from "../../src/vscode/referencePickStageReceipt";
 import { measurementExecutionReceiptFor, measurementReplacementProposals, measurementReplacementMatches, measurementRetainedEvaluationMatches, measurementDraftCandidateCompiled, measurementDraftTupleReceiptFor, parameterMeasurementDraftTupleReceiptFor, parameterMeasurementDraftTransitionMatches,parameterMeasurementDraftCompletionMatches, measurementDraftReplacementProposals, measurementDraftTransitionMatches, measurementDraftCompletionRetentionMatches,releasedDraftPublicationsMatch,measurementParameterExecutionReceiptFor,measurementDraftRetainedRuntimeMatches,measurementParameterReplacementProposals,measurementParameterReplacementMatches,measurementParameterRetainedEvaluationMatches } from "../../src/vscode/referencePickMeasurementReceipt";
 import { referencePickCandidates } from "../../src/model/referencePickCandidates";
@@ -2383,7 +2383,7 @@ export class VscodeMultiDocumentHost implements vscode.Disposable {
       const candidate=await context.rebuild();
       if(!candidate)return false;
       const slot=occupiedConstructionPickSource(context.compiled,context.target);
-      if(nativeProcess instanceof RustEvaluationProcess&&slot&&(slot.slotKind==="ordinary"||slot.slotKind==="structured"||slot.slotKind==="pure")){
+      if(nativeProcess instanceof RustEvaluationProcess&&slot&&(slot.slotKind==="ordinary"||slot.slotKind==="structured"||slot.slotKind==="pure"||slot.slotKind==="generated")){
         const plan=occupiedConstructionTransitionPlan(context.compiled,candidate.completed,context.target,candidate.nextTarget);
         if(!plan)return false;
         const frames=await this.nativeTransitionFrames(context.compiled,candidate.completed,plan.initial,plan.final,nativeProcess,context.stillCurrent);
@@ -2687,38 +2687,30 @@ export class VscodeMultiDocumentHost implements vscode.Disposable {
       if (!evaluateFinalDraft) return false;
       const exact = () => current.isCurrent() && valid();
       try {
-        if(nativeProcess instanceof RustEvaluationProcess&&!moduleArgumentDraftSourceAt(compiled,target)&&
-           !generatedDraftReferenceSourceAt(compiled,target)){
-          const plan=constructionDraftRuntimePlan(compiled,completed,target,edit.replacement);
+        if(nativeProcess instanceof RustEvaluationProcess){
+          const plan=nativeConstructionDraftPlan(compiled,completed,target,edit.replacement);
           if(!plan)return false;
-          const partial=plan.excluded.has(plan.owner);
-          if(partial&&(plan.receivers.length||!isDeepStrictEqual(plan.draft.excludedStatementIds,plan.excluded)))return false;
           const frames=await this.nativeTransitionFrames(plan.before,plan.after,plan.initial,plan.final,nativeProcess,exact,compiled,completed);
           if(!frames)return false;
           const source=frames.beforeAuthority.moduleRuntimeContext?.graph.rootSource;
           const independentTarget=source&&queryDslReferencePickTarget({source,position:edit.range.from,
             semantic:{compiled:frames.beforeAuthority,sourceRevision:source.sourceRevision}});
           if(!independentTarget)return false;
-          const independent=constructionDraftRuntimePlan(frames.beforeAuthority,frames.afterAuthority,independentTarget,edit.replacement);
-          if(!independent||Boolean(independent.ordinary)!==Boolean(plan.ordinary)||Boolean(independent.pure)!==Boolean(plan.pure)||
-             independent.excluded.has(independent.owner)!==partial||
+          const independent=nativeConstructionDraftPlan(frames.beforeAuthority,frames.afterAuthority,independentTarget,edit.replacement);
+          if(!independent||independent.kind!==plan.kind||independent.retainedOnly!==plan.retainedOnly||
              !isDeepStrictEqual(independent.excluded,plan.excluded)||
              !isDeepStrictEqual(independent.draft.excludedStatementIds,plan.draft.excludedStatementIds)||
              !isDeepStrictEqual(independent.receivers,plan.receivers)||
+             !isDeepStrictEqual(independent.mutationSeeds,plan.mutationSeeds)||
              !isDeepStrictEqual(independent.initial.input,plan.initial.input)||
              !isDeepStrictEqual(independent.final.input,plan.final.input))return false;
-          if(partial){
-            const transition=proveNativeRepresentationRetention(frames.request,frames.before,frames.after);
-            return transition.status==="native-transition-proved"&&exact()&&await this.savedGraphSourcesCurrent(graph,exact)&&exact()&&
-              currentNativeTransition(frames.request,frames.before,frames.after);
-          }
-          if(!constructionDraftRetainedPublicationsMatch(plan,completed,target,edit.replacement,frames.before.frame.result,frames.after.frame.result)||
-             !constructionDraftRetainedPublicationsMatch(independent,frames.afterAuthority,independentTarget,edit.replacement,frames.before.frame.result,frames.after.frame.result))return false;
-          const seeds=constructionDraftMutationSeeds(plan),independentSeeds=constructionDraftMutationSeeds(independent);
-          if(!seeds||!independentSeeds)return false;
-          const transition=proveNativeDraftRetention(frames.request,frames.before,frames.after,seeds,independentSeeds);
+          if(!plan.retainedOnly&&(!nativeConstructionDraftRetainedMatch(plan,completed,target,edit.replacement,frames.before.frame.result,frames.after.frame.result)||
+             !nativeConstructionDraftRetainedMatch(independent,frames.afterAuthority,independentTarget,edit.replacement,frames.before.frame.result,frames.after.frame.result)))return false;
+          const transition=plan.retainedOnly
+            ? proveNativeRepresentationRetention(frames.request,frames.before,frames.after)
+            : proveNativeDraftRetention(frames.request,frames.before,frames.after,plan.mutationSeeds,independent.mutationSeeds);
           return transition.status==="native-transition-proved"&&exact()&&await this.savedGraphSourcesCurrent(graph,exact)&&exact()&&
-              currentNativeTransition(frames.request,frames.before,frames.after);
+            currentNativeTransition(frames.request,frames.before,frames.after);
         }
         return await verifyConstructionDraftPickCompletion(compiled, completed, target, edit.replacement, evaluateFinalDraft, exact,(execution,prepared)=>this.structuredRuntimeWitness(execution,prepared,evaluateFinalDraft,exact,execution===beforeDraft.compiled?compiled:completed)) &&
           exact() && await this.savedGraphSourcesCurrent(graph, exact) && exact();
