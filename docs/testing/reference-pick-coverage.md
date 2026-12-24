@@ -19,10 +19,11 @@ from the independently checked compiler execution, not from native rows
 claiming to be newly released. A partial draft with its owner still omitted
 must retain the entire evaluation.
 
-The registered fixture matrix covers every ordinary role in root scope,
-occupied, final marker release and literal blank release (Stage 2). In each other supported static
-scope it retains independent CI witnesses for point and line inputs, path
-values, identity mutation, preview, image and label publication. The
+The default local registered fixture matrix covers every ordinary role in root
+scope, occupied, final marker release and literal blank release (Stage 2). In
+other supported static scopes it retains independent witnesses for point and
+line inputs, path values, identity mutation, preview, image and label
+publication. The full Node CI lanes enable the complete cross-scope matrix. The
 existing full ordinary Source and Host matrices independently cover all
 role × scope combinations. A registry/manifest check fails if a role or
 runtime ownership/publication witness disappears.
@@ -41,9 +42,9 @@ Each actual native case checks candidate selection, fresh process-custody
 proof, one precise Source write, evaluation and Undo/Redo. Separate controls
 exercise valid partial/occupied/release, incorrect payloads in both frames,
 a genuine earlier same-input response and a changed saved dependency.
-The end-to-end full-scope local audit is not repeated mechanically in every
-CI job; the same manifest preserves the distinct ownership and publication
-paths. Structured/multiple references, generated parts, named stages,
+The full Node CI lanes run the cross-scope matrix through their normal test
+sharding; unrelated CI jobs do not repeat it. The manifest preserves the
+distinct ownership and publication paths. Structured/multiple references, generated parts, named stages,
 measurement/property and other command routes are separate migrations,
 not claims of coverage from these ordinary fixtures alone.
 
