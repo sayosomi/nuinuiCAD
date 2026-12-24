@@ -1,3 +1,5 @@
+import { authoredLogicalStatementEnvelopeAtIndex, sourceAndCompiledMatch } from "./sourceOwnership";
+import { sourceOperationGraphContext } from "../document/sourceOperationAuthority";
 import { constructionPointSpellingSiteAt } from "./dslReferenceSpellingConstructionPoint";
 import { rootGeneratedRecipeHeaderSpellingSiteAt, rootRecipeNamedPointSpellingSiteAt, rootSimpleRecipeHeaderSpellingSiteAt } from "./dslReferenceSpellingRecipeHeader";
 import { importedPublicPointSpellingEdits } from "./dslReferenceSpellingImportedPoint";
@@ -9,9 +11,9 @@ import { localModuleRecipeSpellingSiteAt, localModuleCollectionForSourceSpelling
 import { immutableGeometryOperandSpellingSiteAt, mirrorCopySpellingSiteAt, ordinaryReferenceSpellingSiteAt, outputOrPlacementReferenceSpellingSiteAt, publicLayerVisibilityReceiverSpellingSiteAt, publicStyleColorSpellingSiteAt, referenceSpellingGroupPath } from "./dslReferenceSpellingSite";
 import { extractOperandLookupIndex } from "./extractSemantic";
 import type { CompiledDslDocument } from "./dslDocument";
-import { formatDslReferencePath, type DslReferencePath } from "./dslReferenceTokens";
+import { referenceSpellingCandidateEdits } from "./dslReferenceSpellingCandidates";
 import type { SourceSnapshot } from "./logicalStatementSourceMap";
-import { resolveSourceGeneratedPart, resolveSourceLexicalPath, resolveSourceLexicalPathSegments } from "./sourceLexicalNamespaceIndex";
+import { resolveSourceGeneratedPart, resolveSourceLexicalPath, resolveSourceLexicalPathSegments, sameSourceLexicalDeclaration } from "./sourceLexicalNamespaceIndex";
 
 export type DslReferenceSpellingDirection = "shorten" | "expand";
 export type DslReferenceSpellingEdit = { from: number; to: number; expectedText: string; newText: string };
@@ -29,14 +31,6 @@ const statementIndexAt = (compiled: CompiledDslDocument, offset: number) => {
   return low - 1;
 };
 
-const spell = (path: DslReferencePath): string | null => {
-  try {
-    return formatDslReferencePath(path);
-  } catch {
-    return null;
-  }
-};
-
 /** Prove alternate spellings of one authored reference from a borrowed current
  * compiler product. No compile, evaluation, graph acquisition or index build. */
 export const queryDslReferenceSpellingEdits = (
@@ -44,14 +38,36 @@ export const queryDslReferenceSpellingEdits = (
   compiled: CompiledDslDocument,
   caret: number
 ): DslReferenceSpellingEdits => {
-  if (!Number.isInteger(caret) || caret < 0 || caret > source.normalizedSource.length ||
-      compiled.spans.sourceMap.source !== source.normalizedSource ||
-      compiled.spans.sourceMap.sourceRevision !== source.sourceRevision) return {};
-
-  const map = compiled.statementMap;
-  const namespace = compiled.sourceLexicalNamespace;
+  if (!Number.isSafeInteger(caret) || caret < 0 || caret > source.normalizedSource.length ||
+      !sourceAndCompiledMatch(source, compiled) ||
+      (compiled.moduleRuntimeContext && sourceOperationGraphContext(compiled).status !== "ready")) return {};
+  const map=compiled.statementMap, namespace=compiled.sourceLexicalNamespace;
   if (compiled.majorVersion !== 1 || !map || !namespace) return {};
   const useIndex = extractOperandLookupIndex(compiled.statements, statementIndexAt(compiled, caret));
+  // Every producer, including imported/exported forms, must use the exact
+  // current physical authored owner. The shared helper validates the
+  // compiler-selected projection without a whole-document scan.
+  const envelope=authoredLogicalStatementEnvelopeAtIndex(source,compiled,useIndex);
+  if(!envelope)return {};
+  const {segments}=envelope;
+  const edits=referenceSpellingEditsAtOwner(source,compiled,caret,useIndex,map,namespace);
+  const fenced: DslReferenceSpellingEdits={};
+  for(const direction of ["shorten","expand"] as const){
+    const edit=edits[direction];
+    if(!edit||!Number.isSafeInteger(edit.from)||!Number.isSafeInteger(edit.to)||edit.to<=edit.from||
+      source.normalizedSource.slice(edit.from,edit.to)!==edit.expectedText||
+      edit.expectedText===edit.newText||
+      !segments.some(segment=>segment.from<=edit.from&&edit.to<=segment.to))continue;
+    fenced[direction]=edit;
+  }
+  return fenced;
+};
+
+const referenceSpellingEditsAtOwner = (
+  source:SourceSnapshot, compiled:CompiledDslDocument, caret:number,useIndex:number,
+  map:NonNullable<CompiledDslDocument["statementMap"]>,
+  namespace:NonNullable<CompiledDslDocument["sourceLexicalNamespace"]>
+):DslReferenceSpellingEdits=>{
   const use = compiled.statements[useIndex];
   if (use?.kind === "moduleExportBlock") return moduleExportReferenceSpellingEdits(source, compiled, useIndex, caret);
   if (use?.kind === "moduleInstance") {
@@ -109,46 +125,23 @@ export const queryDslReferenceSpellingEdits = (
   const groups = referenceSpellingGroupPath(compiled, namespace, pathOwner.scopeId, closedScopeId);
   if (!groups) return {};
   const segments = [...groups, pathOwner.name];
-  const provenEdit = (candidate: DslReferencePath): DslReferenceSpellingEdit | undefined => {
-    const newText = spell(candidate);
-    // All source sites share the same lexical delimiter fence. Expanding a
-    // compact named operand would otherwise create the invalid key:::path
-    // token. Do not widen the proven reference range into surrounding syntax.
-    if (!newText || newText === reference.pathText ||
-        (candidate.absolute && source.normalizedSource[range.from - 1] === ":") ||
-        (special?.terminalNamespace === "layer" && !candidate.absolute && candidate.segments.length === 1 &&
-          candidate.segments[0] === "default")) return undefined;
-    if (special && "candidateProof" in special && typeof special.candidateProof === "function") {
-      return special.candidateProof(candidate) ? { ...range, expectedText: reference.pathText, newText } : undefined;
+  return referenceSpellingCandidateEdits({
+    source,range,expectedText:reference.pathText,segments,expansionAbsolute:closedScopeId===undefined,
+    shortenOnly:Boolean(special&&"shortenOnly" in special),
+    proveCandidate:(candidate,newText)=>{
+      if(special?.terminalNamespace==="layer"&&!candidate.absolute&&candidate.segments.length===1&&candidate.segments[0]==="default")return false;
+      if(special&&"candidateProof" in special&&typeof special.candidateProof==="function")return special.candidateProof(candidate);
+      if(special){
+        const proof=resolveSourceLexicalPathSegments(namespace,lookupIndex,candidate,{terminalNamespace:special.terminalNamespace});
+        const target=proof.segments.at(-1);
+        return proof.lookup.kind==="resolved"&&sameSourceLexicalDeclaration(target,declaration);
+      }
+      const candidateReceiver=resolveSourceLexicalPath(namespace,lookupIndex,candidate,generatedMember?{authoredRolePath:true}:{});
+      if(candidateReceiver.kind!=="resolved"||(generatedMember&&!sameSourceLexicalDeclaration(candidateReceiver.declaration,pathOwner)))return false;
+      const lookup=generatedMember?resolveSourceGeneratedPart(namespace,candidateReceiver.declaration,generatedMember):candidateReceiver;
+      if(lookup.kind!=="resolved"||!sameSourceLexicalDeclaration(lookup.declaration,declaration))return false;
+      return typed?typed.bindingProof(newText)
+        :map.elementIdByStatementIndex.get(lookup.declaration.statementIndex)===geometry?.targetId;
     }
-    if (special) {
-      const proof = resolveSourceLexicalPathSegments(namespace, lookupIndex, candidate, { terminalNamespace: special.terminalNamespace });
-      const target = proof.segments.at(-1);
-      return proof.lookup.kind === "resolved" && target?.kind === declaration.kind && target.statementId === declaration.statementId
-        ? { ...range, expectedText: reference.pathText, newText } : undefined;
-    }
-    const candidateReceiver = resolveSourceLexicalPath(namespace, lookupIndex, candidate,
-      generatedMember ? { authoredRolePath: true } : {});
-    if (candidateReceiver.kind !== "resolved" ||
-        (generatedMember && candidateReceiver.declaration.statementId !== pathOwner.statementId)) return undefined;
-    const lookup = generatedMember
-      ? resolveSourceGeneratedPart(namespace, candidateReceiver.declaration, generatedMember) : candidateReceiver;
-    if (lookup.kind !== "resolved" || lookup.declaration.statementId !== declaration.statementId) return undefined;
-    if (typed ? lookup.declaration.kind !== declaration.kind || !typed.bindingProof(newText)
-      : map.elementIdByStatementIndex.get(lookup.declaration.statementIndex) !== geometry?.targetId) return undefined;
-    return { ...range, expectedText: reference.pathText, newText };
-  };
-  const expand = special && "shortenOnly" in special ? undefined :
-    provenEdit({ absolute: closedScopeId === undefined, segments });
-  let shorten: DslReferenceSpellingEdit | undefined;
-  // A shorter suffix cannot be longer in characters than a suffix that
-  // includes it. Try just this declaration's relative path suffixes.
-  for (let index = segments.length - 1; index >= 0; index -= 1) {
-    const candidate = provenEdit({ absolute: false, segments: segments.slice(index) });
-    if (candidate && candidate.newText.length < reference.pathText.length) {
-      shorten = candidate;
-      break;
-    }
-  }
-  return { ...(shorten ? { shorten } : {}), ...(expand ? { expand } : {}) };
+  });
 };

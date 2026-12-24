@@ -77,7 +77,13 @@ export const sourceOperationGraphContext = (compiled: CompiledDslDocument) => {
       root.document.source.kind !== "root-current" || !sourceAndCompiledMatch(root.document.source, compiled)) {
     return failure("stale", "graph");
   }
-  return { status: "ready" as const, context };
+  return { status: "ready" as const, context, rootDocument: root.document };
+};
+
+/** Borrow the exact current graph root for a caller-provided Source snapshot. */
+export const sourceOperationGraphRootForSnapshot = (compiled:CompiledDslDocument, source:SourceSnapshot) => {
+  if(!sourceAndCompiledMatch(source,compiled))return failure("stale","content");
+  return sourceOperationGraphContext(compiled);
 };
 
 const sourceDocument = (

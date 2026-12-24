@@ -54,21 +54,29 @@ export const registerVscodeReferenceSpellingFeature = ({
     editorStamps.set(editor, stamp);
     return stamp;
   };
+  /** Availability and execution share the same editor, bytes and
+   * selection receipt; a matching version alone is not current authority. */
+  const captureEditor=(editor:vscode.TextEditor,raw:string)=>{
+    if(!isWritableSource(editor)||activeSourceEditor()!==editor||editor.selections.length!==1)return undefined;
+    const document=editor.document,version=document.version,uri=document.uri.toString();
+    const caret=document.offsetAt(editor.selection.active),anchor=document.offsetAt(editor.selection.anchor);
+    const selectionIsCurrent=()=>editor.selections.length===1&&
+      document.offsetAt(editor.selection.active)===caret&&document.offsetAt(editor.selection.anchor)===anchor;
+    const editorStateIsCurrent=()=>activeSourceEditor()===editor&&editor.document===document&&isWritableSource(editor)&&
+      document.version===version&&document.uri.toString()===uri&&selectionIsCurrent();
+    // Listing borrows the single synchronous Source read held by its
+    // caller; explicit execution rechecks bytes at asynchronous fences.
+    const isCurrent=()=>editorStateIsCurrent()&&document.getText()===raw;
+    return {document,version,uri,caret,anchor,raw,editorStateIsCurrent,isCurrent};
+  };
   const query = (editor: vscode.TextEditor, raw: string, authority: ReferenceSpellingExecutionAuthority) => {
-    if (!isWritableSource(editor) || activeSourceEditor() !== editor || editor.selections.length !== 1) return undefined;
-    const document = editor.document;
-    const version = document.version;
-    const uri = document.uri.toString();
-    const caret = document.offsetAt(editor.selection.active);
-    const anchor = document.offsetAt(editor.selection.anchor);
-    if (!authority.isCurrent()) return undefined;
-    const source = { normalizedSource: authority.compiled.spans.sourceMap.source, sourceRevision: authority.sourceRevision };
-    const edits = queryDslReferenceSpellingEdits(source, authority.compiled, normalizedOffsetFromRaw(raw, caret));
-    if (!authority.isCurrent() || activeSourceEditor() !== editor || !isWritableSource(editor) ||
-        editor.document !== document || document.version !== version || document.uri.toString() !== uri ||
-        editor.selections.length !== 1 || document.offsetAt(editor.selection.active) !== caret ||
-        document.offsetAt(editor.selection.anchor) !== anchor) return undefined;
-    return { edits, ticket: { uri, version, caret, anchor, sourceRevision: authority.sourceRevision, editorStamp: editorStampFor(editor), stamp: authority.stamp } };
+    const receipt=captureEditor(editor,raw);
+    if(!receipt?.editorStateIsCurrent()||!authority.isCurrent())return undefined;
+    const {uri,version,caret,anchor}=receipt;
+    const source={normalizedSource:normalizedSourceFor(raw),sourceRevision:authority.sourceRevision};
+    const edits=queryDslReferenceSpellingEdits(source,authority.compiled,normalizedOffsetFromRaw(raw,caret));
+    if(!authority.isCurrent()||!receipt.editorStateIsCurrent())return undefined;
+    return {edits,ticket:{uri,version,caret,anchor,sourceRevision:authority.sourceRevision,editorStamp:editorStampFor(editor),stamp:authority.stamp}};
   };
 
   const notify = (reason: "stale" | "no-alternative") => {
@@ -87,18 +95,13 @@ export const registerVscodeReferenceSpellingFeature = ({
       notify("stale");
       return;
     }
-    const document = editor.document;
-    const version = document.version;
-    const uri = document.uri.toString();
-    const caret = document.offsetAt(editor.selection.active);
-    const anchor = document.offsetAt(editor.selection.anchor);
-    const raw = document.getText();
-    const selectionIsCurrent = () => editor.selections.length === 1 &&
-      document.offsetAt(editor.selection.active) === caret &&
-      document.offsetAt(editor.selection.anchor) === anchor;
-    const editorIsCurrent = () =>
-      activeSourceEditor() === editor && editor.document === document && isWritableSource(editor) &&
-      document.version === version && document.uri.toString() === uri && selectionIsCurrent() && document.getText() === raw;
+    const raw=editor.document.getText();
+    const receipt=captureEditor(editor,raw);
+    if(!receipt?.isCurrent()){
+      notify("stale");
+      return;
+    }
+    const {document,version,uri,caret,anchor,isCurrent:editorIsCurrent}=receipt;
     if (ticket && (ticket.uri !== uri || ticket.version !== version || ticket.caret !== caret || ticket.anchor !== anchor ||
         ticket.editorStamp !== editorStamps.get(editor))) {
       notify("stale");

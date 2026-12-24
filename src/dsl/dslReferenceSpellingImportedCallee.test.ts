@@ -637,3 +637,13 @@ it("retains saved nominal type and public slot when spelling a Record-field rece
   expect(queryDslReferenceSpellingEdits(first.source, { ...first.compiled, moduleRuntimeContext: second.runtime }, from + 1))
     .toEqual({});
 });
+
+it("rejects a same-byte but non-authoritative saved document across imported spelling roles",async()=>{
+  const input=text("lib::Piece").replace("from:Cut.P","from: Cut.P")+"\nconst Read: number = Cut.Width";
+  const {source,compiled,runtime}=await compile(input);
+  const positions=[input.indexOf("lib::Piece")+1,input.indexOf("Cut.P")+1,input.indexOf("Cut.Width")+1];
+  for(const position of positions)expect(queryDslReferenceSpellingEdits(source,compiled,position).expand).toBeDefined();
+  const saved=runtime.documentFor(libId)!;
+  const poisoned={...runtime,documentsById:new Map(runtime.documentsById).set(libId,{...saved})};
+  for(const position of positions)expect(queryDslReferenceSpellingEdits(source,{...compiled,moduleRuntimeContext:poisoned},position)).toEqual({});
+});

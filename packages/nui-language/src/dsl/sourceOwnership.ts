@@ -83,6 +83,27 @@ export const safePhysicalSegments = (
 type PhysicalSourceDocument=Pick<CompiledDslDocument,"statementMap"|"spans"|"sourceLexicalNamespace"|"transformationRecipes"> &
   { statements:readonly DslStatement[] };
 
+/** Common physical envelope for compiler-owned Source operations. The
+ * caller must already have proved the document snapshot. */
+const authoredStatementPhysicalSegments = (source:SourceSnapshot, statement:DslStatement|undefined) => {
+  if(!statement || statement.sourceRevision!==source.sourceRevision ||
+     statement.documentRange.sourceRevision!==source.sourceRevision)return null;
+  const segments=safePhysicalSegments(source,statement.physicalSpan);
+  return segments?.length?segments:null;
+};
+
+/** Validate a known compiler-selected logical owner without scanning all
+ * statements. Selection and semantic identity are separate obligations. */
+export const authoredLogicalStatementEnvelopeAtIndex = (
+  source:SourceSnapshot,compiled:PhysicalSourceDocument,index:number
+) => {
+  const statement=compiled.statements[index];
+  const segments=authoredStatementPhysicalSegments(source,statement);
+  if(!statement||!segments)return null;
+  const logical=compiled.spans.logicalStatementByRangeFrom.get(statement.documentRange.from);
+  return logical&&logical.range.to===statement.documentRange.to?{statement,segments,logical}:null;
+};
+
 /** The shared physical Source claims of a known authored range. A nested
  * parser-projected member may share its container's exact spelling; equal
  * claims stay distinct, rather than inventing a separate resolver. */
@@ -94,9 +115,8 @@ const authoredPhysicalClaimsForRange=(source:SourceSnapshot,compiled:PhysicalSou
     range.to>source.normalizedSource.length)return {status:"stale" as const,reason:"range" as const};
   const matches=compiled.statements.flatMap((statement,index)=>{
     const outer=statement.documentRange;
-    const segments=safePhysicalSegments(source,statement.physicalSpan);
-    return statement.sourceRevision===source.sourceRevision&&outer.sourceRevision===source.sourceRevision&&
-      outer.from<=range.from&&range.to<=outer.to&&!!segments?.length&&
+    const segments=authoredStatementPhysicalSegments(source,statement);
+    return outer.from<=range.from&&range.to<=outer.to&&segments&&
       segments.some(segment=>segment.from<=range.from&&range.from<segment.to)&&
       segments.some(segment=>segment.from<range.to&&range.to<=segment.to)?[index]:[];
   });
@@ -124,8 +144,7 @@ export const authoredLogicalStatementIndexForRange=(source:SourceSnapshot,compil
       item.physicalSpan.segments.length===first.physicalSpan.segments.length&&
       item.physicalSpan.segments.every((segment,i)=>segment.from===first.physicalSpan.segments[i]!.from&&segment.to===first.physicalSpan.segments[i]!.to);
   }))return null;
-  const logical=compiled.spans.logicalStatementByRangeFrom.get(first.documentRange.from);
-  if(!logical||logical.range.to!==first.documentRange.to)return null;
+  if(!authoredLogicalStatementEnvelopeAtIndex(source,compiled,result.claimIndices[0]!))return null;
   return result.claimIndices[0]!;
 };
 

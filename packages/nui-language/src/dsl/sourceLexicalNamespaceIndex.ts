@@ -54,6 +54,13 @@ export type SourceLexicalDeclaration = {
   statement: DslStatement;
 };
 
+/** Same authored declaration within one current lexical index. Callers
+ * crossing document boundaries must also prove qualified document identity. */
+export const sameSourceLexicalDeclaration = (left:SourceLexicalDeclaration|null|undefined,right:SourceLexicalDeclaration|null|undefined):boolean =>
+  !!left && !!right && left.statementId===right.statementId &&
+  left.statementIndex===right.statementIndex && left.scopeId===right.scopeId &&
+  left.kind===right.kind;
+
 export type SourceLexicalNamespaceCollision = {
   scopeId: ScopeId;
   name: string;
