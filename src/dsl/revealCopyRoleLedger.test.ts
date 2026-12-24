@@ -1,3 +1,4 @@
+import { proveGeneratedRuntimeStageOwnership } from "../../test/revealCopyRuntimeOwnershipProof";
 import { describe, expect, it } from "vitest";
 import {
   compileDslDocument, parseDslSnapshot, queryDslCanvasRevealSourceTarget, projectDslRevealRuntimeTarget,
@@ -198,6 +199,10 @@ const sourceAuthorityLinks=Object.fromEntries((["canvasReveal","outputReveal","s
 ]));
 const partialLinks:Record<string,string>={
   ...sourceAuthorityLinks,
+  "condition.generatedPart/canvasReveal":"generated-runtime-stage",
+  "condition.processingStage/canvasReveal":"generated-runtime-stage",
+  "cadElement.materializedPath/canvasReveal":"generated-runtime-stage",
+  "computed.offsetLine/canvasReveal":"generated-runtime-stage",
   "authored.argument.point.offset.from/canvasReveal":"canvas-endpoint",
   "geometryTarget.sourceGeometry/canvasReveal":"canvas-endpoint",
   "referenceRole.derivedPoint/canvasReveal":"canvas-endpoint",
@@ -275,6 +280,8 @@ const view=(lines:string[])=>{
   return{source,compiled,at:(token:string)=>{const from=normalizedSource.indexOf(token);if(from<0)throw Error("Missing token "+token);return from;}};
 };
 const proofCases=[
+  {id:"generated-runtime-stage",roles:["condition.generatedPart/canvasReveal","condition.processingStage/canvasReveal",
+    "cadElement.materializedPath/canvasReveal","computed.offsetLine/canvasReveal"],run:proveGeneratedRuntimeStageOwnership},
   {id:"canvas-endpoint",roles:["baseline.canvasOperand/canvasReveal","authored.argument.point.offset.from/canvasReveal",
     "geometryTarget.sourceGeometry/canvasReveal","referenceRole.derivedPoint/canvasReveal","authoredTarget.geometry-reference/canvasReveal","canvasTarget.semantic/canvasReveal","condition.endpoint/canvasReveal"],run:()=>{
     const {source,compiled,at}=view(["nui 1","line L=segment(start:(0,0),end:(10,0))","point P=offset(from:L#end,dx:1,dy:0)"]);
@@ -319,7 +326,7 @@ describe("#2947 four operation coverage ledger",()=>{
     // order/shuffling cannot hide a proof or fail a valid independent case.
     const verified=new Map<string,ReadonlySet<string>>();
     for(const proof of proofCases){
-      proof.run();verified.set(proof.id,new Set(proof.roles));
+      await proof.run();verified.set(proof.id,new Set(proof.roles));
     }
     await proveSavedEndpointSourceAuthority();
     verified.set("saved-endpoint-authority",new Set(["condition.savedGraph/canvasReveal","condition.savedGraph/outputReveal","condition.savedGraph/sourceCopy",
@@ -341,6 +348,7 @@ describe("#2947 four operation coverage ledger",()=>{
     expect(()=>verifyLedger(inventory,ledger.filter(row=>row.id!=="condition.multiplePlacements"),verified)).toThrow("unclassified/changed role condition.multiplePlacements");
     expect(()=>verifyLedger(inventory,[...ledger,ledger[0]!],verified)).toThrow("duplicate role");
     expect(()=>verifyLedger(inventory,ledger,new Map([...verified].filter(([id])=>id!=="source-copy")))).toThrow("missing/unrelated verification");
+    expect(()=>verifyLedger(inventory,ledger,new Map([...verified].filter(([id])=>id!=="generated-runtime-stage")))).toThrow("missing/unrelated verification");
     expect(()=>verifyLedger(inventory,ledger,new Map([...verified].map(([id,roles])=>[id,id==="source-copy"?new Set(["baseline.canvasOperand/canvasReveal"]):roles])))).toThrow("missing/unrelated verification");
     const removeLink=ledger.map(row=>row.id==="condition.endpoint"?{...row,operations:{...row.operations,sourceCopy:{...row.operations.sourceCopy,partialEvidence:undefined}}}:row);
     expect(()=>verifyLedger(inventory,removeLink,verified)).toThrow("proof link removed condition.endpoint/sourceCopy");
