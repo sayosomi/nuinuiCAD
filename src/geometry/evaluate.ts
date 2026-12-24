@@ -5818,6 +5818,7 @@ export const evaluateElements = (
     effectiveDrawingModifierResolutions,
     conditionInactiveElementIds,
     conditionEvaluationTraces,
+    ...(conditionalBranchSelections.size?{dependencyActivationSelections:conditionalBranchSelections}:{}),
     forGroupGeneratedRows,
     ...(moduleParameterOccurrences.size ? { moduleParameterOccurrences } : {}),
     ...(inspectionResult ? { inspectionResult } : {}),

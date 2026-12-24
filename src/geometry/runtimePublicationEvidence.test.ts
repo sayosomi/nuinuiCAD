@@ -23,7 +23,7 @@ const observe = (request: object, prepared = point(), raw = payload(), current =
 
 describe("runtime publication evidence (consistency, not edit authority)", () => {
   it("covers the full typed wire and result field inventory, including scalar versions and modifier inspection", () => {
-    expect(Object.keys(runtimePublicationFields)).toHaveLength(27);
+    expect(Object.keys(runtimePublicationFields)).toHaveLength(28);
     expect(runtimePublicationFields.computedScalarBindingVersions).toEqual({ role: "value", collection: "map", validation: "specialized-decoder" });
     expect(runtimePublicationFields.effectiveDrawingModifierResolutions.role).toBe("inspection");
     expect(runtimePublicationFields.labelPresentation.role).toBe("presentation");

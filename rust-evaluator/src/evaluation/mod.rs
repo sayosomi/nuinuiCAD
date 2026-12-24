@@ -7283,6 +7283,11 @@ fn evaluate_document_input_with_graph_carry<const GRAPH_REQUEST: bool>(
         .as_ref()
         .and_then(|request| request.generated_legacy_result(&state));
 
+    let mut dependency_activation_selections = conditional_branch_selections
+        .into_iter()
+        .collect::<Vec<_>>();
+    dependency_activation_selections.sort_by(|left, right| left.0.cmp(&right.0));
+
     EvaluationPayload {
         computed_geometry,
         mirror_copy_previews: state
@@ -7327,6 +7332,8 @@ fn evaluate_document_input_with_graph_carry<const GRAPH_REQUEST: bool>(
             .filter(|id| condition_inactive_ids.contains(id))
             .collect(),
         condition_evaluation_traces: state.condition_evaluation_traces,
+        dependency_activation_selections: dependency_activation_selections.into_iter().map(|(controller_id, branch)|
+            serde_json::json!({"controllerId":controller_id,"branch":branch})).collect(),
         for_group_generated_rows: state.for_group_generated_rows,
         module_parameter_occurrences,
         computed_scalar_bindings,

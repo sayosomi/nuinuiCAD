@@ -137,6 +137,7 @@ const structuredFrameMatches=async(compiled:LastGoodDslDocument,prepared:Prepare
   if(!witness)return false;
   if(reference.errors.length||native.errors.length||reference.geometryValueErrors?.length||native.geometryValueErrors?.length||
     !equalFinite(reference.conditionEvaluationTraces,native.conditionEvaluationTraces)||
+    !equalFinite(reference.dependencyActivationSelections,native.dependencyActivationSelections)||
     !equalFinite(reference.conditionInactiveElementIds,native.conditionInactiveElementIds)||
     !equalFinite(reference.forGroupGeneratedRows,native.forGroupGeneratedRows)||
     !equalFinite(reference.moduleParameterOccurrences,native.moduleParameterOccurrences)||

@@ -73,6 +73,7 @@ export * from "./scalars/bindingAnalysis";
 export * from "./scalars/typedExpressionAst";
 export * from "./scalars/typedDeclarationAnalysis";
 export * from "./scalars/typedDependencyGraph";
+export * from "./scalars/runtimeImpactClosure";
 export * from "./scalars/scalarProgram";
 export * from "./scalars/rangeValues";
 export { moduleRecordCollectionBinderFieldIdForPath } from "./scalars/moduleScalarRuntime";

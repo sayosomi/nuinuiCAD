@@ -1,3 +1,4 @@
+import { typedRuntimeImpactClosure } from "@nuinuicad/nui-language";
 import {
   bindingIdForStableStatementId, geometryValueOccurrenceKey, sourceOwnerForRuntimeElementId, dslValueTypesEqual, scalarExpressionTypesEqual, scalarValueMatchesType,
   typedDependencyEndpointId, authoredReferenceSlotOwnerFor, staticModuleOccurrencesFor, type CompiledDslDocument, type ScalarEvaluation, type ScalarExpressionType
@@ -163,34 +164,10 @@ export const affectedRuntimeFromSeeds=(compiled:CompiledDslDocument,seeds:{
 })=>{
   const graph=compiled.typedDependencyGraph;
   if(!graph)return null;
-  const bindings=new Set(seeds.bindings),versions=new Set(seeds.versions),elements=new Set(seeds.elements);
-  const stages=new Set<string>(),values=new Set(seeds.values),recipes=new Set(seeds.recipes);
-  if([...recipes].some(id=>graph.transformationPlans.filter(plan=>plan.recipeId===id).length!==1))return null;
-  const queue=[...bindings].map(id=>`binding:${id}`).concat([...versions].map(id=>`version:${id}`),[...elements].map(id=>`element:${id}`),[...values].map(id=>`geometry-value:${id}`),[...recipes].map(id=>`transformation-recipe:recipe:${id}`));
-  const seen = new Set(queue);
-  for (let i = 0; i < queue.length; i++) {
-    for (const edge of graph.reverseByEndpointId.get(queue[i]!) ?? []) {
-      if (edge.reason) return null;
-      if (edge.requiredness === "conditional") {
-        if (edge.activation?.guards.some(guard => guard.staticSelection === "unselected")) continue;
-        if (!edge.activation?.guards.every(guard => guard.staticSelection === "selected")) return null;
-      }
-      const key = typedDependencyEndpointId(edge.from);
-      if (seen.has(key)) continue;
-      seen.add(key); queue.push(key);
-      if (edge.from.kind === "binding") bindings.add(edge.from.id);
-      else if (edge.from.kind === "version") { versions.add(edge.from.id); bindings.add(edge.from.bindingId); }
-      else if (edge.from.kind === "element") elements.add(edge.from.id);
-      else if (edge.from.kind === "geometry-stage") { elements.add(edge.from.ownerId); stages.add(edge.from.id); }
-      else if (edge.from.kind === "geometry-value") values.add(edge.from.id);
-      else if (edge.from.kind === "transformation-recipe") {
-        const id=edge.from.id;
-        if(!id.startsWith("recipe:")||graph.transformationPlans.filter(plan=>plan.recipeId===id.slice(7)).length!==1)return null;
-        recipes.add(id.slice(7));
-      }
-    }
-  }
-  return { bindings, versions, elements, stages, values, recipes };
+  const result=typedRuntimeImpactClosure(graph,seeds);
+  if(result.status!=="impact")return null;
+  const {bindings,versions,elements,stages,values,recipes}=result.closure;
+  return {bindings,versions,elements,stages,values,recipes};
 };
 
 /** Canonical generated occurrence ownership. Callers first independently
@@ -242,7 +219,8 @@ export const retainedAffectedRuntimeMatches=(
   // checked the complete roster; this transition may not change its
   // schedule, condition decisions, or any unrelated generated row.
   if(!equal(before.forGroupGeneratedRows,after.forGroupGeneratedRows)||
-     !equal(before.conditionEvaluationTraces,after.conditionEvaluationTraces))return false;
+     !equal(before.conditionEvaluationTraces,after.conditionEvaluationTraces)||
+     !equal(before.dependencyActivationSelections,after.dependencyActivationSelections))return false;
   const retainStages=()=>{
     const old=before.transformationStageGeometry,next=after.transformationStageGeometry;
     if(!allowAffectedStageRosterChange)return retainMap(old,next,a.stages,b.stages);

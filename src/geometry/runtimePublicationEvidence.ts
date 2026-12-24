@@ -38,6 +38,7 @@ export const runtimePublicationFields = {
   effectiveDrawingModifierResolutions: { role: "inspection", collection: "map", validation: "specialized-decoder" },
   conditionInactiveElementIds: { role: "runtime-control", collection: "set", legacyCardinality: true, validation: "primitive" },
   conditionEvaluationTraces: { role: "runtime-control", collection: "map", validation: "specialized-decoder" },
+  dependencyActivationSelections: { role: "runtime-control", collection: "map", validation: "specialized-decoder" },
   forGroupGeneratedRows: { role: "runtime-control", collection: "ordered", validation: "finite-wire" },
   moduleParameterOccurrences: { role: "runtime-control", collection: "map", legacyCardinality: true, validation: "finite-wire" },
   inspectionResult: { role: "inspection", collection: "scalar", validation: "specialized-decoder" },

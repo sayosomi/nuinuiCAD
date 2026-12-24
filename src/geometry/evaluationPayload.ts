@@ -123,6 +123,18 @@ const parseComputedScalarBindingVersions = (value: unknown): Map<BindingVersionI
   return history;
 };
 
+const parseDependencyActivationSelections=(value:unknown):ReadonlyMap<string,string>=>{
+  if(!Array.isArray(value))return failScalarOutput("dependencyActivationSelections must be an array");
+  const selections=new Map<string,string>();
+  for(const entry of value){
+    if(!isPlainObject(entry)||Object.keys(entry).length!==2||typeof entry.controllerId!=="string"||!entry.controllerId||
+      typeof entry.branch!=="string"||!entry.branch)return failScalarOutput("Malformed dependency activation selection");
+    if(selections.has(entry.controllerId))return failScalarOutput(`dependencyActivationSelections duplicates controllerId ${entry.controllerId}`);
+    selections.set(entry.controllerId,entry.branch);
+  }
+  return selections;
+};
+
 const parseConditionEvaluationTraces = (value: unknown): Map<ElementId, ConditionEvaluationTrace> => {
   if (!Array.isArray(value)) return failScalarOutput("conditionEvaluationTraces must be an array");
   const traces = new Map<ElementId, ConditionEvaluationTrace>();
@@ -340,6 +352,7 @@ export type EvaluationPayload = {
   }>;
   conditionInactiveElementIds?: ElementId[];
   conditionEvaluationTraces?: Array<{ elementId: ElementId; trace: ConditionEvaluationTrace }>;
+  dependencyActivationSelections?: Array<{controllerId:string;branch:string}>;
   forGroupGeneratedRows?: ForGroupGeneratedRow[];
   moduleParameterOccurrences?: Array<{ bindingKey: string; elementId: ElementId }>;
   /** Task 21: Rust && TypeScript share this JSON-friendly binding output. */
@@ -394,6 +407,9 @@ export const evaluationResultToPayload = (result: EvaluationResult): EvaluationP
     conditionInactiveElementIds: Array.from(result.conditionInactiveElementIds ?? []),
     conditionEvaluationTraces: result.conditionEvaluationTraces?.size
       ? Array.from(result.conditionEvaluationTraces, ([elementId, trace]) => ({ elementId, trace }))
+      : undefined,
+    dependencyActivationSelections: result.dependencyActivationSelections?.size
+      ? [...result.dependencyActivationSelections].sort(([a],[b])=>a.localeCompare(b)).map(([controllerId,branch])=>({controllerId,branch}))
       : undefined,
     forGroupGeneratedRows: result.forGroupGeneratedRows?.length
       ? result.forGroupGeneratedRows
@@ -615,6 +631,9 @@ export const evaluationPayloadToResult = (
   conditionEvaluationTraces: payload.conditionEvaluationTraces !== undefined
     ? parseConditionEvaluationTraces(payload.conditionEvaluationTraces)
     : new Map(),
+  ...(payload.dependencyActivationSelections!==undefined?{
+    dependencyActivationSelections:parseDependencyActivationSelections(payload.dependencyActivationSelections)
+  }:{}),
   forGroupGeneratedRows: payload.forGroupGeneratedRows ?? [],
   ...(payload.moduleParameterOccurrences?.length ? {
     moduleParameterOccurrences: new Map(payload.moduleParameterOccurrences.map(({ bindingKey, elementId }) => [bindingKey, elementId]))

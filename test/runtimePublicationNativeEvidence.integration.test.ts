@@ -107,3 +107,30 @@ it("#3013 unsupported dynamic publication census does not claim a static roster"
   const prepared=prepareRustEvaluation(doc.document.elements,buildEvaluationOptions({compiledDocument:doc,evaluationLimitIndex:undefined}));
   expect(staticRuntimePublicationCensus(doc,prepared)).toEqual({status:"unsupported-runtime-control"});
 });
+
+
+it("#3013 actual Rust publishes canonical reached lazy guard selections without inventing unexecuted branches",async()=>{
+  const source=["nui 1","const chooseLater: boolean = false",
+    "if (if (chooseLater) { Later#length > 0 } else { false }) {",
+    "point Inside=coordinate(x:1,y:1)","}","line Later=segment(start:(0,0),end:(10,0))"].join("\n");
+  const {doc}=compileFreshCanonicalText(source,true);
+  if(!doc||!isLastGoodDslDocument(doc))throw Error("Conditional fixture not compiled");
+  const prepared=prepareRustEvaluation(doc.document.elements,buildEvaluationOptions({compiledDocument:doc,evaluationLimitIndex:undefined}));
+  const process=new RustEvaluationProcess(inject("rustStdioParityBinaryPath" as never) as unknown as string);
+  const {checkRuntimeDependencyActivationSelections}=await import("@nuinuicad/nui-language");
+  try{
+    const native=await observeCurrentNativeRuntimeRequest({process,request:{},compiled:doc,prepared,current:()=>true});
+    if(native.status!=="native-observed")throw Error("Missing trusted native observation: "+native.status);
+    expect(native.census).toEqual({status:"unsupported-runtime-control"});
+    const selections=native.observation.result.dependencyActivationSelections;
+    expect(selections?.size).toBeGreaterThan(0);
+    expect([...selections!.values()]).toContain("else");
+    const graph=doc.typedDependencyGraph!;
+    expect(checkRuntimeDependencyActivationSelections(graph,selections!).status).toBe("activation-census");
+    expect(checkRuntimeDependencyActivationSelections(graph,new Map([["unknown-controller","else"]])))
+      .toEqual({status:"invalid-controller-selection",controllerId:"unknown-controller"});
+    const id=[...selections!.keys()][0]!;
+    expect(checkRuntimeDependencyActivationSelections(graph,new Map([[id,"not-a-branch"]])))
+      .toEqual({status:"invalid-controller-selection",controllerId:id});
+  }finally{process.dispose();}
+});
