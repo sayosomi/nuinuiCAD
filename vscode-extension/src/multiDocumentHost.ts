@@ -106,7 +106,7 @@ import {
 } from "@nuinuicad/nui-language";
 import { vscodeMultiDocumentGraphSnapshot, type VscodeMultiDocumentGraphPublication } from "../../src/vscode/multiDocumentGraphTransport";
 import type { VscodeCanvasGraphCommitAuthority } from "../../src/vscode/protocol";
-import {
+import { isProvenVscodeMissingSegmentPickTarget,
   projectVscodeMultiDocumentCanvasIdentity,
   projectVscodeLocalExampleCopyOccurrences,
   type VscodeMultiDocumentCanvasRuntimeSnapshot
@@ -2362,6 +2362,62 @@ export class VscodeMultiDocumentHost implements vscode.Disposable {
       (execution,input)=>this.structuredRuntimeWitness(execution,input,evaluate,current),evaluate):null;
   }
 
+  /** A positively identified unresolved existing endpoint is not the
+   * authority to ignore evaluation errors. Recompile only that authored
+   * operand as a typed withheld cell, against the same saved graph. Then
+   * use the exact normal draft/compiler/native proof while editing the
+   * original Source range. */
+  private async partialRepairDraftFor(authority:LastGoodDslDocument,target:NonNullable<ReturnType<typeof queryDslReferencePickTarget>>,current:()=>boolean){
+    if(!current()||!isProvenVscodeMissingSegmentPickTarget(authority,target)||!this.options.semanticRootCompiler)return null;
+    const graph=authority.moduleRuntimeContext?.graph,artifact=graph?.nodes.get(graph.rootDocumentId)?.artifact;
+    if(!graph||!artifact||artifact.source!==graph.rootSource)return null;
+    const rebuild=savedReferencePickGraphRebuilder(graph,this.options.declarationContributors,this.options.stagedRootScalarReferenceRoles);
+    const text=graph.rootSource.normalizedSource,edit={range:target.range,replacement:"<?>"};
+    const markedGraph=await rebuild?.(text.slice(0,target.range.from)+"<?>"+text.slice(target.range.to),artifact.statementIdByStatementIndex);
+    if(!markedGraph||!current())return null;
+    const marked=this.options.semanticRootCompiler(markedGraph,{counterfactual:{previous:authority,edit}});
+    const execution=marked?.unassignedReferenceDraft?.compiled;
+    if(!marked||!execution||!isLastGoodDslDocument(execution)||marked.moduleRuntimeContext?.graph!==markedGraph)return null;
+    const source=markedGraph.rootSource,slot=queryDslReferencePickTarget({source,position:target.range.from,
+      semantic:{compiled:marked,sourceRevision:source.sourceRevision}});
+    if(!slot||slot.sourceAnchor.statementId!==target.sourceAnchor.statementId||slot.range.from!==target.range.from||slot.range.to!==target.range.from+3||
+       slot.role!==target.role||slot.expectedGeometryInterface!==target.expectedGeometryInterface||slot.multiplicity!==target.multiplicity||
+       ordinaryConstructionDraftSource(marked,slot)?.state!=="marker")return null;
+    const prepared=prepareRustEvaluation(execution.document.elements,buildEvaluationOptions({compiledDocument:execution,evaluationLimitIndex:execution.document.evaluationLimitIndex}));
+    return prepared.rustEligible&&current()?{marked,slot,execution,prepared,rebuild,graph,artifact}:null;
+  }
+
+  async acquireNativePartialRepairOpening(authority:LastGoodDslDocument,target:NonNullable<ReturnType<typeof queryDslReferencePickTarget>>,
+    process:RustEvaluationProcess,current:()=>boolean){
+    const proof=await this.partialRepairDraftFor(authority,target,current);
+    return proof?this.acquireNativePickOpening(proof.marked,proof.execution,proof.prepared,process,current,proof.slot):null;
+  }
+
+  async verifyPartialRepairPickCompletion(document:vscode.TextDocument,edit:{range:{from:number;to:number};replacement:string},
+    evaluate:(prepared:PreparedRustEvaluation)=>Promise<EvaluationResult>,nativeProcess?:RustEvaluationProcess){
+    const state=await this.currentRootSemanticStateFor(document);
+    const authority=state?.compiled;
+    if(!state?.isCurrent()||!authority||!isLastGoodDslDocument(authority)||!this.options.semanticRootCompiler)return false;
+    const graph=state.graph,target=queryDslReferencePickTarget({source:graph.rootSource,position:edit.range.from,semantic:{compiled:authority,sourceRevision:graph.rootSource.sourceRevision}});
+    if(!target||!isDeepStrictEqual(target.range,edit.range))return false;
+    const diagnostic=this.diagnosticsStateFor(document);
+    if(diagnostic.status!=="current"||diagnostic.owner!=="multi-document"||diagnostic.snapshot.compiled!==authority)return false;
+    const fence=this.savedPickGraphCurrentFence(document,diagnostic.snapshot),current=()=>state.isCurrent()&&fence();
+    if(!await this.savedGraphSourcesCurrent(graph,current)||!current())return false;
+    const proof=await this.partialRepairDraftFor(authority,target,current);
+    if(!proof)return false;
+    const text=graph.rootSource.normalizedSource;
+    const next=await proof.rebuild?.(text.slice(0,edit.range.from)+edit.replacement+text.slice(edit.range.to),proof.artifact.statementIdByStatementIndex);
+    if(!next||!current())return false;
+    const completed=this.options.semanticRootCompiler(next,{counterfactual:{previous:authority,edit}});
+    if(!completed||!isLastGoodDslDocument(completed)||completed.moduleRuntimeContext?.graph!==next||completed.diagnostics.some(item=>item.severity==="error"))return false;
+    if(nativeProcess instanceof RustEvaluationProcess)return this.verifyNativeConstructionDraftTransition(proof.marked,completed,proof.slot,edit.replacement,nativeProcess,current,
+      ()=>this.savedGraphSourcesCurrent(graph,current));
+    return await verifyConstructionDraftPickCompletion(proof.marked,completed,proof.slot,edit.replacement,evaluate,current,
+      (execution,prepared)=>this.structuredRuntimeWitness(execution,prepared,evaluate,current,execution===proof.execution?proof.marked:completed))&&
+      current()&&await this.savedGraphSourcesCurrent(graph,current)&&current();
+  }
+
   /** Independently acquire one native opening frame, including the explicit
    * pre-effect projection used for an unfinished transformation header. Never
    * trust previously cached ordinary Canvas rows as Pick candidate authority. */
@@ -2692,6 +2748,34 @@ export class VscodeMultiDocumentHost implements vscode.Disposable {
     }catch{return false;}
   }
 
+  private async verifyNativeConstructionDraftTransition(compiled:CompiledDslDocument,completed:CompiledDslDocument,
+    target:NonNullable<ReturnType<typeof queryDslReferencePickTarget>>,replacement:string,process:RustEvaluationProcess,
+    current:()=>boolean,finalCurrent:()=>Promise<boolean>){
+          const plan=nativeConstructionDraftPlan(compiled,completed,target,replacement);
+          if(!plan)return false;
+          const frames=await this.nativeTransitionFrames(plan.before,plan.after,plan.initial,plan.final,process,current,compiled,completed);
+          if(!frames)return false;
+          const source=frames.beforeAuthority.moduleRuntimeContext?.graph.rootSource;
+          const independentTarget=source&&queryDslReferencePickTarget({source,position:target.range.from,
+            semantic:{compiled:frames.beforeAuthority,sourceRevision:source.sourceRevision}});
+          if(!independentTarget)return false;
+          const independent=nativeConstructionDraftPlan(frames.beforeAuthority,frames.afterAuthority,independentTarget,replacement);
+          if(!independent||independent.kind!==plan.kind||independent.retainedOnly!==plan.retainedOnly||
+             !isDeepStrictEqual(independent.excluded,plan.excluded)||
+             !isDeepStrictEqual(independent.draft.excludedStatementIds,plan.draft.excludedStatementIds)||
+             !isDeepStrictEqual(independent.receivers,plan.receivers)||
+             !isDeepStrictEqual(independent.mutationSeeds,plan.mutationSeeds)||
+             !isDeepStrictEqual(independent.initial.input,plan.initial.input)||
+             !isDeepStrictEqual(independent.final.input,plan.final.input))return false;
+          if(!plan.retainedOnly&&(!nativeConstructionDraftRetainedMatch(plan,completed,target,replacement,frames.before.frame.result,frames.after.frame.result)||
+             !nativeConstructionDraftRetainedMatch(independent,frames.afterAuthority,independentTarget,replacement,frames.before.frame.result,frames.after.frame.result)))return false;
+          const transition=plan.retainedOnly
+            ? proveNativeRepresentationRetention(frames.request,frames.before,frames.after)
+            : proveNativeDraftRetention(frames.request,frames.before,frames.after,plan.mutationSeeds,independent.mutationSeeds);
+          return transition.status==="native-transition-proved"&&current()&&await finalCurrent()&&current()&&
+            currentNativeTransition(frames.request,frames.before,frames.after);
+  }
+
   async verifyUnassignedReferencePickCompletion(document: vscode.TextDocument, edit: {
     range: { from: number; to: number }; replacement: string;
   }, evaluateFinalDraft?: (prepared: PreparedRustEvaluation) => Promise<EvaluationResult>,nativeProcess?:RustEvaluationProcess): Promise<boolean> {
@@ -2813,31 +2897,8 @@ export class VscodeMultiDocumentHost implements vscode.Disposable {
       if (!evaluateFinalDraft) return false;
       const exact = () => current.isCurrent() && valid();
       try {
-        if(nativeProcess instanceof RustEvaluationProcess){
-          const plan=nativeConstructionDraftPlan(compiled,completed,target,edit.replacement);
-          if(!plan)return false;
-          const frames=await this.nativeTransitionFrames(plan.before,plan.after,plan.initial,plan.final,nativeProcess,exact,compiled,completed);
-          if(!frames)return false;
-          const source=frames.beforeAuthority.moduleRuntimeContext?.graph.rootSource;
-          const independentTarget=source&&queryDslReferencePickTarget({source,position:edit.range.from,
-            semantic:{compiled:frames.beforeAuthority,sourceRevision:source.sourceRevision}});
-          if(!independentTarget)return false;
-          const independent=nativeConstructionDraftPlan(frames.beforeAuthority,frames.afterAuthority,independentTarget,edit.replacement);
-          if(!independent||independent.kind!==plan.kind||independent.retainedOnly!==plan.retainedOnly||
-             !isDeepStrictEqual(independent.excluded,plan.excluded)||
-             !isDeepStrictEqual(independent.draft.excludedStatementIds,plan.draft.excludedStatementIds)||
-             !isDeepStrictEqual(independent.receivers,plan.receivers)||
-             !isDeepStrictEqual(independent.mutationSeeds,plan.mutationSeeds)||
-             !isDeepStrictEqual(independent.initial.input,plan.initial.input)||
-             !isDeepStrictEqual(independent.final.input,plan.final.input))return false;
-          if(!plan.retainedOnly&&(!nativeConstructionDraftRetainedMatch(plan,completed,target,edit.replacement,frames.before.frame.result,frames.after.frame.result)||
-             !nativeConstructionDraftRetainedMatch(independent,frames.afterAuthority,independentTarget,edit.replacement,frames.before.frame.result,frames.after.frame.result)))return false;
-          const transition=plan.retainedOnly
-            ? proveNativeRepresentationRetention(frames.request,frames.before,frames.after)
-            : proveNativeDraftRetention(frames.request,frames.before,frames.after,plan.mutationSeeds,independent.mutationSeeds);
-          return transition.status==="native-transition-proved"&&exact()&&await this.savedGraphSourcesCurrent(graph,exact)&&exact()&&
-            currentNativeTransition(frames.request,frames.before,frames.after);
-        }
+        if(nativeProcess instanceof RustEvaluationProcess)return this.verifyNativeConstructionDraftTransition(compiled,completed,target,edit.replacement,nativeProcess,exact,
+          ()=>this.savedGraphSourcesCurrent(graph,exact));
         return await verifyConstructionDraftPickCompletion(compiled, completed, target, edit.replacement, evaluateFinalDraft, exact,(execution,prepared)=>this.structuredRuntimeWitness(execution,prepared,evaluateFinalDraft,exact,execution===beforeDraft.compiled?compiled:completed)) &&
           exact() && await this.savedGraphSourcesCurrent(graph, exact) && exact();
       } catch {

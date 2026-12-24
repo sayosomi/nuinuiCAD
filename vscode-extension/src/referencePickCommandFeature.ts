@@ -1343,12 +1343,16 @@ export const registerVscodeReferencePickFeature = ({
         ? { initialNumericPropertyDraft: current.initialNumericPropertyDraft }
         : {}),
       ...(current.expectedTargetProof ? { expectedTargetProof: current.expectedTargetProof } : {}),
-      ...((completedModuleArgumentPick || measurementPick || completedStagePick || occupiedConstructionPick || measurementDraftPick ||
+      ...((partialRepair || completedModuleArgumentPick || measurementPick || completedStagePick || occupiedConstructionPick || measurementDraftPick ||
         !!(graphSemantic&&freshTarget&&pureConstructionDraftSourceAt(graphSemantic.compiled,freshTarget))) ? { preserveUnchangedSource: true as const } : {}),
       ...(completedStagePick && host ? { validateGraphDraftEdit: async (plan: { range: { from: number; to: number }; replacement: string }) =>
         !!rustTransport && await host.verifyCompletedStagePointReferencePickCompletion(current.editor.document,plan,
           prepared=>evaluateStructuredPick(prepared,rustTransport),nativeProcess?.()) && active === current &&
           current.editor.document.getText() === capturedSource && current.endpoint.isAuthoritativeReady() } : {}),
+      ...(partialRepair&&host?{validateGraphDraftEdit:async(plan:{range:{from:number;to:number};replacement:string})=>
+        !!rustTransport&&await host.verifyPartialRepairPickCompletion(current.editor.document,plan,
+          prepared=>evaluateStructuredPick(prepared,rustTransport),nativeProcess?.())&&active===current&&
+          current.editor.document.getText()===capturedSource&&current.endpoint.isAuthoritativeReady()}:{}),
       ...(occupiedConstructionPick && host ? { validateGraphDraftEdit: async (plan: { range: { from: number; to: number }; replacement: string }) =>
         !!rustTransport && await host.verifyOccupiedConstructionReferencePickCompletion(current.editor.document,plan,
           prepared=>evaluateStructuredPick(prepared,rustTransport),nativeProcess?.()) && active === current &&
@@ -1451,6 +1455,7 @@ export const registerVscodeReferencePickFeature = ({
           const openingExecution=execution??draft?.compiled??graphSemantic.compiled;
           const openingCurrent=()=>active===current&&current.editor.document.getText()===capturedSource&&current.endpoint.isAuthoritativeReady();
           const nativeOpening=process&&host&&isLastGoodDslDocument(openingExecution)?
+            partialRepair&&freshTarget?await host.acquireNativePartialRepairOpening(openingExecution,freshTarget,process,openingCurrent):
             await host.acquireNativePickOpening(graphSemantic.compiled,openingExecution,prepared,process,openingCurrent,freshTarget??undefined):undefined;
           if(process&&!nativeOpening)throw new Error("Unproved native candidate opening");
           const evaluation = nativeOpening?.evaluation??await (reuse?.(graphSemantic, prepared) ?? (occupiedConstructionPick||completedModuleArgumentPick||completedStagePick

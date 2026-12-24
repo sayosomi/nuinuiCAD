@@ -461,6 +461,25 @@ describe("#2570 S2a registered transformCopy slot command (contract fixture)", (
       },undefined,undefined,undefined,undefined,native?{nativeTransition:true}:undefined);
     },60000);
 
+  it("#3012 native partial repair uses a private typed withheld graph",async()=>{
+    const raw=["nui 1",'import "./lib.nui" as lib',"instance Saved=lib::Mark()",
+      "point A=coordinate(x:0,y:0)","line Visible=segment(start:A,end:(80,0))",
+      "line Work=segment(start:Missing#start,end:(120,0))","point Keep=coordinate(x:17,y:19)"].join("\n");
+    const old="Missing#start",replacement="Visible#start",from=raw.indexOf(old);
+    await setupNative(raw,from,old,async({doc,runAndWaitForPickStart,emit,patches,pickListenerCount,waitForPickRetirement,currentCompleted,rust,undo,redo})=>{
+      const idle=pickListenerCount(),request=await runAndWaitForPickStart();
+      const pick=request.graphSnapshot?.result;if(pick?.status!=="started")throw Error("No canonical partial repair candidate");
+      const ref=pick.candidateReferences.find(ref=>sourceReferenceText(ref,true)===replacement);expect(ref).toBeDefined();
+      const wire=vi.spyOn(mocks.actualNativeRustProcess!,"requestWithWireReceipt"),retired=waitForPickRetirement(idle);
+      try{await emit(pick);await emit({...pick,status:"confirmed",resultKind:"geometry",references:[ref!]});await retired;expect(wire).toHaveBeenCalledTimes(2);}finally{wire.mockRestore();}
+      const filled=raw.slice(0,from)+replacement+raw.slice(from+old.length);
+      expect(doc.getText()).toBe(filled);expect(patches).toEqual([{from,to:from+old.length,text:replacement}]);
+      const compiled=await currentCompleted(filled),result=evaluationPayloadToResult(await rust.evaluate(compiled.document.elements,buildEvaluationOptions({compiledDocument:compiled,evaluationLimitIndex:undefined})));
+      expect(result.errors).toEqual([]);expect([...result.computedGeometry.values()].find(row=>row.name==="Work")).toMatchObject({kind:"line",start:{x:0,y:0},end:{x:120,y:0}});
+      await undo();expect(doc.getText()).toBe(raw);await redo();expect(doc.getText()).toBe(filled);
+    },undefined,undefined,undefined,undefined,{nativeTransition:true});
+  },60000);
+
   const structuredCases = [
     ["polyline", "line Work = polyline(points: [<?>, <?>, B])", "A", "Mid", "point", "polyline"],
     ["knot", "curve Work = bezier(start:A,end:B,startAngle:0,endAngle:0,startLength:4,endLength:4,intermediates:[knot(point:<?>,angle:0,incoming:3,outgoing:3), knot(angle:15,point:<?>,incoming:4,outgoing:5)])", "Mid", "High", "point", "bezierCurve"],
