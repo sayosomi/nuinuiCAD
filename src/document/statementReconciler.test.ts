@@ -594,3 +594,19 @@ describe("statementReconciler と typed declaration", () => {
     expect(idByName(next, "B")).toBe(idByName(old, "B"));
   });
 });
+
+describe("#2918 authored point representation identity",()=>{
+  const forms=["coordinate(x: Base#x + 3, y: Base#y + 4)","offset(from: Base, dx: 3, dy: 4)","polar(from: Base, angle: 53, distance: 5)"];
+  const source=(form:string,name="P")=>["nui 1","point Base=coordinate(x:0,y:0)",`point ${name}=${form}`,"point Reader=offset(from:P,dx:1,dy:2)"].join("\n");
+  it.each(forms.flatMap(before=>forms.filter(after=>after!==before).map(after=>[before,after])))("preserves ID: %s -> %s",(before,after)=>{
+    const {old,next}=reconcileSources(source(before),source(after));
+    expect(idByName(next,"P")).toBe(idByName(old,"P"));
+    expect(idByName(next,"Reader")).toBe(idByName(old,"Reader"));
+  });
+  it("does not join an unrelated point construction or a renamed replacement",()=>{
+    const a=reconcileSources(source(forms[0]!),source("between(start:Base,end:Base,ratio:0.5)"));
+    expect(idByName(a.next,"P")).not.toBe(idByName(a.old,"P"));
+    const b=reconcileSources(source(forms[0]!),source(forms[1]!,"Renamed").replace("from:P","from:Renamed"));
+    expect(idByName(b.next,"Renamed")).not.toBe(idByName(b.old,"P"));
+  });
+});

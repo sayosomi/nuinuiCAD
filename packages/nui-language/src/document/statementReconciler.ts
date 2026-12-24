@@ -496,6 +496,40 @@ export const reconcileStatements = (
   const replaceHunks = hunks.filter(
     (hunk) => hunk.oldEnd > hunk.oldStart && hunk.newEnd > hunk.newStart
   );
+  // The named point declaration is the same authored object when its
+  // coordinate/XY/polar *representation* changes in place. This is Source
+  // identity, not a proof that its numeric value is unchanged. Keep the
+  // rule confined to one exact replacement hunk, the same lexical owner
+  // and a unique identical name. All other construction/type changes,
+  // moved-and-renamed drawings and ambiguous declarations keep the
+  // ordinary reconciliation rules.
+  const pointRepresentation=(statement:DslStatement)=>
+    statement.kind==="element"&&statement.category==="point"&&!statement.extractPart&&
+    !statement.opensBlock&&["coordinate","offset","polar"].includes(statement.construction??"");
+  const pointNameCounts=new Map<"old"|"new",Map<string,number>>();
+  const uniquePointName=(side:"old"|"new",index:number)=>{
+    const statements=side==="old"?oldStatements:newStatements,name=statements[index]!.name;
+    if(!name)return false;
+    let counts=pointNameCounts.get(side);
+    const key=(i:number)=>JSON.stringify([scopeKey(side,i),statements[i]!.name]);
+    if(!counts){
+      counts=new Map();
+      for(let i=0;i<statements.length;i++)if(isIdentityStatement(statements[i]!)&&statements[i]!.name){
+        const k=key(i);counts.set(k,(counts.get(k)??0)+1);
+      }
+      pointNameCounts.set(side,counts);
+    }
+    return counts.get(key(index))===1;
+  };
+  for(const hunk of replaceHunks){
+    if(hunk.oldEnd-hunk.oldStart!==1||hunk.newEnd-hunk.newStart!==1)continue;
+    const oldIndex=hunk.oldStart,newIndex=hunk.newStart,old=oldStatements[oldIndex]!,next=newStatements[newIndex]!;
+    if(!oldResidue.has(oldIndex)||!newResidue.has(newIndex)||!pointRepresentation(old)||!pointRepresentation(next)||
+      old.name!==next.name||identityKindOf(old)===identityKindOf(next)||scopeKey("old",oldIndex)!==scopeKey("new",newIndex)||
+      !uniquePointName("old",oldIndex)||!uniquePointName("new",newIndex))continue;
+    match(oldIndex,newIndex,3);
+  }
+
   {
     let progress = true;
     while (progress) {

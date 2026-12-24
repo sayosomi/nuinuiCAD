@@ -27,9 +27,9 @@ export type StaticRuntimeCensusResult =
   | {status:"static-census";census:StaticCensus}
   | {status:"input-mismatch"|"unsupported-runtime-control"|"ambiguous-compiler-publication"};
 
-export const staticRuntimePublicationCensus = (compiled:LastGoodDslDocument,prepared:PreparedRustEvaluation):StaticRuntimeCensusResult => {
+export const staticRuntimePublicationCensus = (compiled:LastGoodDslDocument,prepared:PreparedRustEvaluation,purpose?:"canvas-authoring"):StaticRuntimeCensusResult => {
   const expected=prepareRustEvaluation(compiled.document.elements,buildEvaluationOptions({
-    compiledDocument:compiled,evaluationLimitIndex:compiled.document.evaluationLimitIndex
+    compiledDocument:compiled,evaluationLimitIndex:compiled.document.evaluationLimitIndex,purpose
   }));
   if(!prepared.rustEligible||!expected.rustEligible||!equalFinite(expected.input,prepared.input))return {status:"input-mismatch"};
   const input=prepared.input;
