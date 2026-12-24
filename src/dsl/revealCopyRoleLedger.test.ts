@@ -2,7 +2,7 @@ import { requiredRevealCopyHostCases,verifyRevealCopyHostRegistration,requiredRe
 import { registeredCanvasCases } from "../../test/registeredCanvasCases";
 import { proveIntegratedRevealCopy,provePrivateAndLayerPlacement } from "../../test/revealCopyIntegratedFixture";
 import { proveGeneratedRuntimeStageOwnership,proveProjectedCanvasPresentation,proveRootInstancePlacement,provePublicCopyIdentity,proveRetainedRootPublicCopy,proveBuiltinEndpointCopy } from "../../test/revealCopyRuntimeOwnershipProof";
-import { describe, expect, it } from "vitest";
+import { afterAll, describe, expect, it } from "vitest";
 import { withRegisteredHostProof } from "../../test/registeredHostProof";
 import {
   compileDslDocument, parseDslSnapshot, parseDslCallStatement, allConstructionSpecs, constructionForElementType, queryDslCanvasRevealSourceTarget, projectDslRevealRuntimeTarget,
@@ -881,23 +881,38 @@ const proofCases=[
   }}
 ] as const;
 describe("#2947 four operation coverage ledger",()=>{
-  it("executes all representative proofs and checks the independent role/evidence census in isolation",async()=>{
-    // Proof bodies and receipt validation are one isolated test: execution
-    // order/shuffling cannot hide a proof or fail a valid independent case.
-    const verified=new Map<string,ReadonlySet<string>>();
+  // Each independent witness gets the ordinary per-test budget and its own
+  // failure name. Successful execution produces the same exact role receipt;
+  // the final suite hook validates all receipts without relying on test order.
+  const verified=new Map<string,ReadonlySet<string>>();
+  const witnesses=[
+    ...proofCases,...constructionRoleProofs,...structuredRoleProofs,...generatedHeadProofs,...semanticRoleProofs,...builtinRoleProofs,...declarationRoleProofs,...runtimeConstructionProofs,...immutableRuntimeProofs,
+    {id:"saved-endpoint-authority",roles:["condition.savedGraph/canvasReveal","condition.savedGraph/outputReveal","condition.savedGraph/sourceCopy",
+      "condition.multipleInstances/canvasReveal","condition.multipleInstances/outputReveal","condition.multipleInstances/sourceCopy",
+      "geometryTarget.deferredModuleExport/canvasReveal","geometryTarget.deferredModuleExport/outputReveal","geometryTarget.deferredModuleExport/sourceCopy"],run:proveSavedEndpointSourceAuthority},
+    {id:"stale-saved-authority",roles:["condition.staleDependency/canvasReveal","condition.staleDependency/outputReveal","condition.staleDependency/sourceCopy"],run:proveStaleSavedSourceAuthority}
+  ];
+  it("checks independent construction, builtin and declaration census",()=>{
     verifyRevealCopyConstructionRoleCensus();
     const expectedGeometryBuiltins=authoredInventory().filter(row=>row.id.startsWith("builtin.")&&["point","line","path","geometryEndpoint"].includes(row.shape)).map(row=>row.id).sort();
     expect(builtinRoleProofs.map(proof=>proof.id).sort()).toEqual(expectedGeometryBuiltins);
     expect(declarationRoleProofs.map(proof=>proof.id).sort()).toEqual(Object.keys(declarationCategories).map(category=>"declaration:"+category).sort());
-    for(const proof of [...proofCases,...constructionRoleProofs,...structuredRoleProofs,...generatedHeadProofs,...semanticRoleProofs,...builtinRoleProofs,...declarationRoleProofs,...runtimeConstructionProofs,...immutableRuntimeProofs]){
-      await proof.run();verified.set(proof.id,new Set(proof.roles));
-    }
-    await proveSavedEndpointSourceAuthority();
-    verified.set("saved-endpoint-authority",new Set(["condition.savedGraph/canvasReveal","condition.savedGraph/outputReveal","condition.savedGraph/sourceCopy",
-      "condition.multipleInstances/canvasReveal","condition.multipleInstances/outputReveal","condition.multipleInstances/sourceCopy",
-      "geometryTarget.deferredModuleExport/canvasReveal","geometryTarget.deferredModuleExport/outputReveal","geometryTarget.deferredModuleExport/sourceCopy"]));
-    await proveStaleSavedSourceAuthority();
-    verified.set("stale-saved-authority",new Set(["condition.staleDependency/canvasReveal","condition.staleDependency/outputReveal","condition.staleDependency/sourceCopy"]));
+    expect(new Set(witnesses.map(proof=>proof.id)).size).toBe(witnesses.length);
+  });
+  it.each(witnesses)("executes exact proof $id",async proof=>{
+    await proof.run();
+    if(verified.has(proof.id))throw Error("Duplicate executed evidence "+proof.id);
+    verified.set(proof.id,new Set(proof.roles));
+  });
+  it("rejects a registered Host witness that executed no behavioral assertions",async()=>{
+    let vacuousFailure:unknown;
+    try{await withRegisteredHostProof(()=>{})();}catch(error){vacuousFailure=error;}
+    expect(vacuousFailure).toMatchObject({message:"Registered Host witness executed no assertions"});
+  });
+  afterAll(()=>{
+    // Deleting/skipping a proof still fails even if every remaining test
+    // passes. The receipt check is deliberately independent of witness order.
+    expect([...verified.keys()].sort()).toEqual(witnesses.map(proof=>proof.id).sort());
     // Semantic/runtime discriminants have compile-time exhaustive typed maps;
     // the independent authored inventory is compared at runtime.
     const inventory=[...requiredAuthoredRows(authoredInventory()),...requiredTypedRows,...requiredBaselineRows];
@@ -922,8 +937,6 @@ describe("#2947 four operation coverage ledger",()=>{
     expect(()=>verifyRevealCopySourceHostRegistration('it.each(["pick","cancel"])("#2682 registered Source reference copy uses the exact private authored site (%s)",()=>{})')).toThrow("Missing/changed required registered Source Host modes");
     expect(()=>verifyRevealCopyHostRegistration(registeredCanvasCases.filter(row=>row.name!=="#2701 path segment stale-source"))).toThrow("Missing/changed required registered Canvas Host case");
     expect(()=>verifyRevealCopyHostRegistration(registeredCanvasCases,'it.each(registeredCanvasCases)("real Canvas and registered Host copy: $name",withRegisteredHostProof(()=>{}))')).toThrow("Missing or duplicated");
-    let vacuousFailure:unknown;try{await withRegisteredHostProof(()=>{})();}catch(error){vacuousFailure=error;}
-    expect(vacuousFailure).toMatchObject({message:"Registered Host witness executed no assertions"});
     expect(()=>verifyRevealCopyHostRegistration(registeredCanvasCases,'it.skip.each(registeredCanvasCases)("real Canvas and registered Host copy: $name",()=>{})')).toThrow("Missing or duplicated");
     const withoutPlacementLink=ledger.map(row=>row.id==="condition.unplaced"?{...row,operations:{...row.operations,outputReveal:{...row.operations.outputReveal,partialEvidence:undefined}}}:row);
     expect(()=>verifyLedger(inventory,withoutPlacementLink,verified)).toThrow("proof link removed condition.unplaced/outputReveal");
