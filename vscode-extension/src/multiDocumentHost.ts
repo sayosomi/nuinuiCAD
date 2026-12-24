@@ -1,5 +1,8 @@
+import { observeVerifiedNativeRuntimeFrame } from "../../src/node/nativeRuntimeFrame";
+import { proveNativeModuleArgumentTransition } from "../../src/node/nativeRuntimeTransition";
+import { RustEvaluationProcess } from "../../src/node/rustEvaluationProcess";
 import { replayCurrentPreparedRuntime } from "../../src/geometry/runtimePublicationEvidence";
-import { isConstructionDraftGraphPick, verifyOccupiedConstructionPickCompletion, verifyOccupiedModuleArgumentPickCompletion, verifyConstructionDraftPickCompletion, exactStructuredRuntimePublicationMatches, occupiedConstructionReceiverIds, occupiedPureConstructionValueKeys, draftImmutableGeometryValueKeys, prepareStructuredRuntimePublicationProof } from "../../src/vscode/referencePickStructuredReceipt";
+import { isConstructionDraftGraphPick, verifyOccupiedConstructionPickCompletion, verifyOccupiedModuleArgumentPickCompletion, occupiedModuleArgumentTransitionOwners, verifyConstructionDraftPickCompletion, exactStructuredRuntimePublicationMatches, occupiedConstructionReceiverIds, occupiedPureConstructionValueKeys, draftImmutableGeometryValueKeys, prepareStructuredRuntimePublicationProof } from "../../src/vscode/referencePickStructuredReceipt";
 import { pureConstructionDraftSourceAt, completedStagePointSlotForTarget, completedModuleArgumentSourceAt, moduleArgumentDraftSourceAt, occupiedConstructionPickSource } from "@nuinuicad/nui-language";
 import { completedStagePointReceiptFor, completedStagePointProposals, completedStagePointReplacementMatches, prepareCompletedStagePublicationProof } from "../../src/vscode/referencePickStageReceipt";
 import { measurementExecutionReceiptFor, measurementReplacementProposals, measurementReplacementMatches, measurementRetainedEvaluationMatches, measurementDraftCandidateCompiled, measurementDraftTupleReceiptFor, parameterMeasurementDraftTupleReceiptFor, parameterMeasurementDraftTransitionMatches,parameterMeasurementDraftCompletionMatches, measurementDraftReplacementProposals, measurementDraftTransitionMatches, measurementDraftCompletionRetentionMatches,releasedDraftPublicationsMatch,measurementParameterExecutionReceiptFor,measurementDraftRetainedRuntimeMatches,measurementParameterReplacementProposals,measurementParameterReplacementMatches,measurementParameterRetainedEvaluationMatches } from "../../src/vscode/referencePickMeasurementReceipt";
@@ -2318,8 +2321,8 @@ export class VscodeMultiDocumentHost implements vscode.Disposable {
    * any claimed geometry in the evaluated frame. The complete native input
    * must be identical before its independent publication can authorize
    * a numerically discrepant reference frame. */
-  private async structuredRuntimeWitness(execution:LastGoodDslDocument,prepared:PreparedRustEvaluation,
-    evaluate:(prepared:PreparedRustEvaluation)=>Promise<EvaluationResult>,current:()=>boolean,authority:CompiledDslDocument=execution):Promise<EvaluationResult|null>{
+  private async rebuiltStructuredRuntimeInput(execution:LastGoodDslDocument,prepared:PreparedRustEvaluation,
+    current:()=>boolean,authority:CompiledDslDocument=execution):Promise<{compiled:LastGoodDslDocument;prepared:PreparedRustEvaluation}|null>{
     if((authority.unassignedReferenceDraft?.compiled??authority)!==execution)return null;
     const graph=authority.moduleRuntimeContext?.graph;
     const artifact=graph?.nodes.get(graph.rootDocumentId)?.artifact;
@@ -2339,7 +2342,14 @@ export class VscodeMultiDocumentHost implements vscode.Disposable {
     const input=prepareRustEvaluation(compiled.document.elements,buildEvaluationOptions({
       compiledDocument:compiled,evaluationLimitIndex:compiled.document.evaluationLimitIndex
     }));
-    const replay=await replayCurrentPreparedRuntime(prepared,input,evaluate,current,isDeepStrictEqual);
+    return current()&&prepared.rustEligible&&input.rustEligible&&isDeepStrictEqual(prepared.input,input.input)?{compiled,prepared:input}:null;
+  }
+
+  private async structuredRuntimeWitness(execution:LastGoodDslDocument,prepared:PreparedRustEvaluation,
+    evaluate:(prepared:PreparedRustEvaluation)=>Promise<EvaluationResult>,current:()=>boolean,authority:CompiledDslDocument=execution):Promise<EvaluationResult|null>{
+    const rebuilt=await this.rebuiltStructuredRuntimeInput(execution,prepared,current,authority);
+    if(!rebuilt)return null;
+    const replay=await replayCurrentPreparedRuntime(prepared,rebuilt.prepared,evaluate,current,isDeepStrictEqual);
     return replay.status==="replayed"?replay.result:null;
   }
 
@@ -2362,12 +2372,33 @@ export class VscodeMultiDocumentHost implements vscode.Disposable {
    * native occupied-runtime receipt with ordinary construction arguments. */
   async verifyOccupiedModuleArgumentPickCompletion(document:vscode.TextDocument,edit:{
     range:{from:number;to:number};replacement:string;
-  },evaluate:(prepared:PreparedRustEvaluation)=>Promise<EvaluationResult>):Promise<boolean>{
+  },evaluate:(prepared:PreparedRustEvaluation)=>Promise<EvaluationResult>,nativeProcess?:RustEvaluationProcess):Promise<boolean>{
     const context=await this.completedPickEditContext(document,edit,completedModuleArgumentSourceAt);
     if(!context)return false;
     try{
       const candidate=await context.rebuild();
       if(!candidate)return false;
+      if(nativeProcess instanceof RustEvaluationProcess){
+        const owners=occupiedModuleArgumentTransitionOwners(context.compiled,candidate.completed,context.target,candidate.nextTarget);
+        if(!owners)return false;
+        const before=context.compiled,after=candidate.completed,current=context.stillCurrent,request={};
+        const prepare=(compiled:LastGoodDslDocument)=>prepareRustEvaluation(compiled.document.elements,buildEvaluationOptions({
+          compiledDocument:compiled,evaluationLimitIndex:compiled.document.evaluationLimitIndex
+        }));
+        const initial=prepare(before),final=prepare(after);
+        const [oldRebuilt,newRebuilt]=await Promise.all([
+          this.rebuiltStructuredRuntimeInput(before,initial,current),this.rebuiltStructuredRuntimeInput(after,final,current)
+        ]);
+        if(!oldRebuilt||!newRebuilt)return false;
+        const [oldFrame,newFrame]=await Promise.all([
+          observeVerifiedNativeRuntimeFrame({process:nativeProcess,request,compiled:oldRebuilt.compiled,first:initial,recompiled:oldRebuilt.prepared,current}),
+          observeVerifiedNativeRuntimeFrame({process:nativeProcess,request,compiled:newRebuilt.compiled,first:final,recompiled:newRebuilt.prepared,current})
+        ]);
+        if(oldFrame.status!=="verified-native-frame"||newFrame.status!=="verified-native-frame")return false;
+        const transition=proveNativeModuleArgumentTransition(request,{compiled:before,prepared:initial,frame:oldFrame.frame},
+          {compiled:after,prepared:final,frame:newFrame.frame},[...owners.oldReceivers.calls.keys()]);
+        return transition.status==="native-transition-proved"&&await context.finalCurrent();
+      }
       return await verifyOccupiedModuleArgumentPickCompletion(context.compiled,candidate.completed,context.target,candidate.nextTarget,evaluate,context.stillCurrent,(execution,prepared)=>this.structuredRuntimeWitness(execution,prepared,evaluate,context.stillCurrent))&&
         await context.finalCurrent();
     }catch{return false;}

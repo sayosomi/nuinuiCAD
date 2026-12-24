@@ -1875,7 +1875,7 @@ describe("#2570 S2a registered transformCopy slot command (contract fixture)", (
     "point P=offset(from:base,dx:2,dy:3)","line L=from(source:track)","path R=from(source:route)",
     "export { P, L, R }","}"].join("\n");
   it.each(["root","example","group","nested"].flatMap(scope=>[false,true].flatMap(external=>
-    ["point","line","path"].flatMap(role=>[false,true].map(forged=>({scope,external,role,forged}))))))("#2916 completed Module geometry argument $scope external=$external $role forged=$forged",async({scope,external,role,forged})=>{
+    ["point","line","path"].flatMap(role=>[false,true].flatMap(forged=>[false,...(!forged?[true]:[])].map(native=>({scope,external,role,forged,native})))))))("#2916 completed Module geometry argument $scope external=$external $role forged=$forged native=$native",async({scope,external,role,forged,native})=>{
     const definitions=external?['import "./lib.nui" as lib']:moduleArgumentLibrary.split("\n").slice(1).map(line=>line.replace("export module","module"));
     const callee=external?"lib::Shape":"Shape";
     const body=["point Old=coordinate(x:0,y:0)","point New=coordinate(x:20,y:10)",
@@ -1906,6 +1906,7 @@ describe("#2570 S2a registered transformCopy slot command (contract fixture)", (
       const selected=pick.candidateReferences.find(ref=>sourceReferenceText(ref,true)===replacement);
       expect(selected).toBeDefined();
       const retired=waitForPickRetirement(idle);await emit(pick);
+      const actualWire=mocks.actualNativeRustProcess&&vi.spyOn(mocks.actualNativeRustProcess,"requestWithWireReceipt");
       const original=mocks.evaluateRust;let calls=0;
       try{mocks.evaluateRust=async input=>{
         const real=await rust.evaluateInput(input);
@@ -1914,12 +1915,12 @@ describe("#2570 S2a registered transformCopy slot command (contract fixture)", (
         return {...real,computedGeometry:real.computedGeometry.filter(row=>row.elementId!==id)};
       };
         await emit({...pick,status:"confirmed",resultKind:"geometry",references:[selected!]});await retired;
-        expect(calls).toBe(2);
-      }finally{mocks.evaluateRust=original;}
+        if(native)expect(actualWire).toHaveBeenCalledTimes(2);else expect(calls).toBe(2);
+      }finally{mocks.evaluateRust=original;actualWire?.mockRestore();}
       expect(doc.getText()).toBe(forged?source:source.slice(0,from)+replacement+source.slice(from+old.length));
       expect(patches).toHaveLength(forged?0:1);
       if(!forged){await undo();expect(doc.getText()).toBe(source);}
-    },undefined,undefined,moduleArgumentLibrary);
+    },undefined,undefined,moduleArgumentLibrary,undefined,native?{nativeTransition:true}:undefined);
   });
 
   it.each(["root","example","group","nested"].flatMap(scope=>[false,true].flatMap(external=>["complete","forge","partial"].map(mode=>({scope,external,mode})))))(
@@ -2409,3 +2410,43 @@ describe("#3013 compiler-owned change seeds across Module argument occurrences",
     },undefined,undefined,libraryText);
   });
 });
+
+it.each(["valid","first","second","both"] as const)("#3013 registered Module argument Pick uses actual verified native transition for inline geometry and retained sibling %s",async(mode)=>{
+  const lib=["nui 1","export module Nested(base:point) {",
+    "point Mark=offset(from:base,dx:2,dy:4)", 'text Caption=label(text:"label",anchor:base+(1,2),size:3)',
+    "point Fixed=coordinate(x:9,y:7)","export { Mark }","}",
+    "export module Shape(base:point) {","instance Inner=Nested(base:base)","point Mark=from(source:Inner.Mark)","export {Mark}","}"].join("\n");
+  const source=["nui 1",'import "./lib.nui" as lib',"point Old=coordinate(x:0,y:0)","point New=coordinate(x:20,y:10)",
+    "point OtherBase=coordinate(x:80,y:30)","instance Work=lib::Shape(base:Old)","instance Other=lib::Shape(base:OtherBase)",
+    "point Read=offset(from:Work.Mark,dx:1,dy:1)","point Keep=offset(from:Other.Mark,dx:1,dy:1)"].join("\n");
+  const from=source.indexOf("base:Old")+5;
+  await setupNative(source,from,"Old",async({doc,runAndWaitForPickStart,emit,pickListenerCount,waitForPickRetirement,patches,undo})=>{
+    const idle=pickListenerCount();
+    const request=await runAndWaitForPickStart();
+    const pick=request.graphSnapshot?.result;
+    if(pick?.status!=="started")throw Error("No graph Pick");
+    const selected=pick.candidateReferences.find(ref=>sourceReferenceText(ref,true)==="New");
+    if(!selected)throw Error("No candidate");
+    const process=mocks.actualNativeRustProcess!;
+    const requestWithReceipt=process.requestWithWireReceipt.bind(process);
+    let count=0;
+    const wire=vi.spyOn(process,"requestWithWireReceipt").mockImplementation(async(input)=>{
+      const receipt=await requestWithReceipt(input);
+      count++;
+      if(mode==="both"||mode==="first"&&count===1||mode==="second"&&count===2){
+        const payload=receipt.payload as EvaluationPayload;
+        const row=payload.computedGeometry.find(row=>row.kind==="point");
+        if(row?.kind==="point")row.x+=1e-12;
+        else throw Error("forged row fixture missing");
+      }
+      return receipt;
+    });
+    const retired=waitForPickRetirement(idle);await emit(pick);
+    await emit({...pick,status:"confirmed",resultKind:"geometry",references:[selected]});await retired;
+    expect(wire).toHaveBeenCalledTimes(2);
+    expect(doc.getText()).toBe(mode==="valid"?source.replace("base:Old","base:New"):source);
+    expect(patches).toHaveLength(mode==="valid"?1:0);
+    if(mode==="valid"){await undo();expect(doc.getText()).toBe(source);}
+    wire.mockRestore();
+  },undefined,undefined,lib,undefined,{nativeTransition:true});
+},60000);

@@ -1,3 +1,4 @@
+import type { RustEvaluationProcess } from "../../src/node/rustEvaluationProcess";
 import { evaluateStructuredPick, isOccupiedConstructionGraphPick, isConstructionDraftGraphPick } from "../../src/vscode/referencePickStructuredReceipt";
 import { buildEvaluationOptions } from "../../src/geometry/productionEvaluationContext";
 import { isLastGoodDslDocument } from "@nuinuicad/nui-language/document";
@@ -1045,7 +1046,8 @@ export const registerVscodeReferencePickFeature = ({
   languageAnalysisSessionFor,
   ensureCanvas,
   displayLanguageFor = vscodeDisplayLanguage,
-  rustTransport
+  rustTransport,
+  nativeProcess
 }: {
   languageAnalysisSessionFor: (document: vscode.TextDocument) => NuiLanguageAnalysisSession;
   ensureCanvas: (
@@ -1053,6 +1055,7 @@ export const registerVscodeReferencePickFeature = ({
   ) => VscodeReferencePickCanvasEndpoint | null | Promise<VscodeReferencePickCanvasEndpoint | null>;
   displayLanguageFor?: () => string;
   rustTransport?: RustEvaluationTransport;
+  nativeProcess?:()=>RustEvaluationProcess;
 }): vscode.Disposable & {
   isActiveFor: (document: vscode.TextDocument) => boolean;
   currentDraftDefinitionPickRequestFor: (document: vscode.TextDocument, panel: vscode.WebviewPanel) => number | undefined;
@@ -1352,7 +1355,7 @@ export const registerVscodeReferencePickFeature = ({
           current.editor.document.getText() === capturedSource && current.endpoint.isAuthoritativeReady() } : {}),
       ...(completedModuleArgumentPick&&host?{validateGraphDraftEdit:async(plan:{range:{from:number;to:number};replacement:string})=>
         !!rustTransport&&await host.verifyOccupiedModuleArgumentPickCompletion(current.editor.document,plan,
-          prepared=>evaluateStructuredPick(prepared,rustTransport))&&active===current&&
+          prepared=>evaluateStructuredPick(prepared,rustTransport),nativeProcess?.())&&active===current&&
           current.editor.document.getText()===capturedSource&&current.endpoint.isAuthoritativeReady()}:{}),
       ...(measurementPick && host ? { validateGraphDraftEdit: async (plan: { range: { from: number; to: number }; replacement: string }) =>
         !!rustTransport && await host.verifyWholeMeasurementReferencePickCompletion(current.editor.document,plan,

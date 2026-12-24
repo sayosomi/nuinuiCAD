@@ -179,6 +179,7 @@ const mocks = vi.hoisted(() => ({
   documentCloseListeners: [] as Array<(document: TestDocument) => void>,
   panels: [] as TestPanel[],
   rustProcesses: [] as TestRustProcess[],
+  actualNativeRustProcess: undefined as import("../../src/node/rustEvaluationProcess").RustEvaluationProcess|undefined,
   evaluateRust: undefined as ((input: EvaluateDocumentInput) => Promise<EvaluationPayload>) | undefined,
   diagnosticCollections: [] as TestDiagnosticCollection[],
   useRealCanonicalUris: false,
@@ -676,7 +677,9 @@ vi.mock("./runtimeEvaluationService", async (importOriginal) => {
 });
 
 vi.mock("./rustEvaluationProcess", () => ({
-  RustEvaluationProcess: class {
+  RustEvaluationProcess: function() {
+    if(mocks.actualNativeRustProcess)return mocks.actualNativeRustProcess;
+    return new class {
     readonly request = trackMock(vi.fn(async (input: EvaluateDocumentInput) => mocks.evaluateRust?.(input) ?? { input }));
     readonly exportOutput = trackMock(vi.fn(async () => ({ exported: true })));
     readonly dispose = trackMock(vi.fn());
@@ -684,6 +687,7 @@ vi.mock("./rustEvaluationProcess", () => ({
     constructor() {
       mocks.rustProcesses.push(this);
     }
+    }();
   }
 }));
 
@@ -1667,6 +1671,7 @@ afterEach(() => {
   mocks.configurationChangeListeners.length = 0;
   mocks.panels.length = 0;
   mocks.rustProcesses.length = 0;
+  mocks.actualNativeRustProcess = undefined;
   mocks.evaluateRust = undefined;
   mocks.createEvaluationResultPicker = undefined;
   mocks.diagnosticCollections.length = 0;

@@ -303,3 +303,103 @@ it.each(["true","false","none"] as const)("#3013 optional boolean controller cho
     expect(impact.closure.elements.has(inside)).toBe(mode!=="none");
   }finally{process.dispose();}
 });
+
+it("#3013 the same exact native retention proof supports a representation-preserving point conversion",async()=>{
+  const {compileDslDocument,planCoordinateOffsetConversion}=await import("@nuinuicad/nui-language");
+  const {observeVerifiedNativeRuntimeFrame,currentVerifiedNativeRuntimeFrame}=await import("../src/node/nativeRuntimeFrame");
+  const {proveNativeRepresentationRetention}=await import("../src/node/nativeRuntimeTransition");
+  const {proveCoordinateOffsetConversion}=await import("../src/geometry/coordinateOffsetConversionProof");
+  const source=["nui 1","point Base=coordinate(x:10,y:20)","point Target=coordinate(x:Base#x+3,y:Base#y+4)",
+    "point Reader=offset(from:Target,dx:2,dy:1)","point Keep=coordinate(x:7,y:9)"].join("\n");
+  const {doc}=compileFreshCanonicalText(source,true);
+  if(!doc||!isLastGoodDslDocument(doc))throw Error("fixture not compiled");
+  const caret=source.indexOf("Target");
+  const proposal=planCoordinateOffsetConversion({normalizedSource:source,sourceRevision:doc.spans.sourceMap.sourceRevision},doc,caret,caret,"to-offset");
+  if(proposal.status!=="planned")throw Error("point source contract not proved "+proposal.status);
+  const plan=proposal.plan;
+  const process=new RustEvaluationProcess(inject("rustStdioParityBinaryPath" as never) as unknown as string);
+  let active=true;
+  const request={},current=()=>active;
+  const prepare=(compiled:typeof doc)=>prepareRustEvaluation(compiled.document.elements,buildEvaluationOptions({compiledDocument:compiled,evaluationLimitIndex:undefined}));
+  const frameFor=async(compiled:typeof doc)=>{
+    const prepared=prepare(compiled),sourceMap=compiled.spans.sourceMap;
+    const rebuilt=compileDslDocument(sourceMap.source,{sourceRevision:sourceMap.sourceRevision,stagedRootScalarReferenceRoles:true,
+      assignedStatementIds:compiled.statementMap.statementIdByStatementIndex});
+    if(!isLastGoodDslDocument(rebuilt))throw Error("independent source rebuild failed");
+    const observed=await observeVerifiedNativeRuntimeFrame({process,request,compiled:rebuilt,first:prepared,recompiled:prepare(rebuilt),current});
+    if(observed.status!=="verified-native-frame")throw Error(JSON.stringify(observed));
+    return {compiled,prepared,frame:observed.frame};
+  };
+  try{
+    // The feature still has to prove its own source and geometry contract.
+    expect(await proveCoordinateOffsetConversion(plan,input=>process.request(input) as Promise<EvaluationPayload>,current)).toBe("proven");
+    const before=await frameFor(plan.before),after=await frameFor(plan.candidate);
+    expect(before.frame.result.computedScalarBindings?.size??0).toBe(0);
+    expect(after.frame.result.computedScalarBindings?.size??0).toBe(0);
+    expect(proveNativeRepresentationRetention(request,before,after)).toEqual({status:"native-transition-proved"});
+    expect(currentVerifiedNativeRuntimeFrame({...before.frame},request,before.prepared)).toBe(false);
+    expect(currentVerifiedNativeRuntimeFrame(before.frame,{},before.prepared)).toBe(false);
+    const wrongSource=plan.candidate.spans.sourceMap.source.replace("x:7,y:9","x:8,y:9");
+    expect(wrongSource).not.toBe(plan.candidate.spans.sourceMap.source);
+    const wrong=compileDslDocument(wrongSource,{sourceRevision:plan.candidate.spans.sourceMap.sourceRevision,stagedRootScalarReferenceRoles:true,
+      assignedStatementIds:plan.candidate.statementMap.statementIdByStatementIndex});
+    if(!isLastGoodDslDocument(wrong))throw Error("negative fixture not compiled");
+    const changed=await frameFor(wrong);
+    expect(proveNativeRepresentationRetention(request,before,changed)).toEqual({status:"retention-mismatch",field:"computedGeometry"});
+    const row=after.frame.result.computedGeometry.values().next().value!;
+    if(row.kind!=="point")throw Error("fixture point missing");
+    row.x+=1e-12;
+    expect(currentVerifiedNativeRuntimeFrame(after.frame,request,after.prepared)).toBe(false);
+    active=false;
+    expect(currentVerifiedNativeRuntimeFrame(before.frame,request,before.prepared)).toBe(false);
+  }finally{process.dispose();}
+});
+
+it("#3013 explicit roster release derives new runtime identities from compiler input and retains every old row",async()=>{
+  const {compileDslDocument,typedRuntimeImpactClosure}=await import("@nuinuicad/nui-language");
+  const {observeVerifiedNativeRuntimeFrame}=await import("../src/node/nativeRuntimeFrame");
+  const {verifyRuntimeRetention}=await import("../src/geometry/runtimeTransition");
+  const source=["nui 1","point A=coordinate(x:0,y:0)","point B=coordinate(x:10,y:20)"].join("\n");
+  const {doc}=compileFreshCanonicalText(source,true);
+  if(!doc||!isLastGoodDslDocument(doc))throw Error("fixture not compiled");
+  const addedSource=source+"\nline New=segment(start:A,end:B)";
+  const ids=new Map(doc.statementMap.statementIdByStatementIndex);ids.set(doc.statements.length,"released-segment");
+  // Source planner provides the precise new authored declaration; both
+  // runtime frames must be independently compiled, not inferred from their rows.
+  const candidate=compileDslDocument(addedSource,{sourceRevision:doc.spans.sourceMap.sourceRevision+1,stagedRootScalarReferenceRoles:true,assignedStatementIds:ids});
+  if(!isLastGoodDslDocument(candidate))throw Error("candidate not compiled");
+  const process=new RustEvaluationProcess(inject("rustStdioParityBinaryPath" as never) as unknown as string);
+  const request={},current=()=>true;
+  const frame=async(compiled:typeof doc)=>{
+    const prepare=(c:typeof doc)=>prepareRustEvaluation(c.document.elements,buildEvaluationOptions({compiledDocument:c,evaluationLimitIndex:undefined}));
+    const prepared=prepare(compiled);
+    const rebuilt=compileDslDocument(compiled.spans.sourceMap.source,{sourceRevision:compiled.spans.sourceMap.sourceRevision,
+      stagedRootScalarReferenceRoles:true,assignedStatementIds:compiled.statementMap.statementIdByStatementIndex});
+    if(!isLastGoodDslDocument(rebuilt))throw Error("independent rebuild failed");
+    const result=await observeVerifiedNativeRuntimeFrame({process,request,compiled:rebuilt,first:prepared,recompiled:prepare(rebuilt),current});
+    if(result.status!=="verified-native-frame")throw Error(JSON.stringify(result));
+    const impact=typedRuntimeImpactClosure(compiled.typedDependencyGraph!,{});
+    if(impact.status!=="impact")throw Error(impact.status);
+    return {compiled,prepared,result:result.frame.result,closure:impact.closure};
+  };
+  try{
+    const a=await frame(doc),b=await frame(candidate);
+    const oldIds=new Set(a.prepared.input.elements.map(row=>row.id));
+    const released=b.prepared.input.elements.filter(row=>!oldIds.has(row.id));
+    expect(released.map(row=>row.name)).toEqual(["New"]);
+    const delta={added:new Set(released.map(row=>row.id)),removed:new Set<string>()};
+    const limit={before:a.prepared.input.elements.length,after:b.prepared.input.elements.length};
+    const geometryFields={computedGeometry:delta,preMutationGeometry:delta,evaluatedElementIds:delta,effectiveEnabledElementIds:delta,effectiveVisibleElementIds:delta};
+    expect(verifyRuntimeRetention(a,b,new Set(),{fields:geometryFields,evaluationLimitIndex:limit}))
+      .toEqual({status:"retention-mismatch",field:"effectiveDrawingModifierResolutions"});
+    const fields={...geometryFields,effectiveDrawingModifierResolutions:delta};
+    expect(verifyRuntimeRetention(a,b,new Set(),{fields,evaluationLimitIndex:limit})).toEqual({status:"unrelated-publications-retained"});
+    expect(verifyRuntimeRetention(a,b)).toEqual({status:"retention-mismatch",field:"computedGeometry"});
+    const changed=new Map(b.result.computedGeometry);
+    const key=[...oldIds][0]!,row=changed.get(key)!;
+    if(row.kind!=="point")throw Error("expected point");
+    changed.set(key,{...row,x:row.x+1e-12});
+    expect(verifyRuntimeRetention(a,{...b,result:{...b.result,computedGeometry:changed}},new Set(),{fields,evaluationLimitIndex:limit}))
+      .toEqual({status:"retention-mismatch",field:"computedGeometry"});
+  }finally{process.dispose();}
+});
