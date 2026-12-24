@@ -323,7 +323,7 @@ it("#2946 proves the complete static namespace subtree, parent and exact destina
     "  point Use=offset(from:Moved::Inner::P,dx:0,dy:1)","}","instance One=Pattern(X:1)","instance Two=Pattern(X:30)"].join("\n");
   const source={normalizedSource,sourceRevision:31};
   const graph=await buildMultiDocumentImportGraph({root:{...source,kind:"root-current",documentId:documentIdFromHost("file:///move-subtree/root.nui")},
-    stagedAuthoredEndpoint:true,declarationContributors:[moduleDeclarationContributor],loader:{loadSavedDependency:async()=>({status:"missing"})}});
+    stagedAuthoredEndpoint:true,declarationContributors:[moduleDeclarationContributor],loader:{loadSavedDependency:async()=>({status:"failed",reason:"missing"})}});
   const artifact=graph.nodes.get(graph.rootDocumentId)!.artifact;
   const compiled=compileDslDocument(normalizedSource,{preparsed:artifact.parsed,assignedStatementIds:artifact.statementIdByStatementIndex,sourceRevision:31,
     stagedRootScalarReferenceRoles:true,moduleRuntimeContext:createModuleRuntimeContext(graph,analyzeMultiDocumentModuleSemantics(graph,{stagedRootScalarReferenceRoles:true}))});
