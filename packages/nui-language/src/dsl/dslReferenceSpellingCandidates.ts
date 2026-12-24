@@ -6,6 +6,12 @@ const spell = (path:DslReferencePath):string|null=>{
   try{return formatDslReferencePath(path);}catch{return null;}
 };
 
+/** Candidate path enumeration is a spelling-only operation. Source Copy
+ * and Shorten/Expand apply their own presentation/edit order and must prove
+ * every offered spelling against the same authored identity. */
+export const relativeReferenceSpellingPaths=(segments:readonly string[]):readonly DslReferencePath[]=>
+  segments.map((_,index)=>({absolute:false,segments:segments.slice(index)}));
+
 /** The direction policy is independent of the semantic site that proves a
  * candidate. Every path alternative uses the same exact edit, delimiter and
  * minimum-length rules. The callback must prove the site's canonical target;
@@ -28,8 +34,8 @@ export const referenceSpellingCandidateEdits=({
   };
   const expand=shortenOnly?undefined:proven({absolute:expansionAbsolute,segments:[...segments]});
   let shorten:DslReferenceSpellingEdit|undefined;
-  for(let i=segments.length-1;i>=0;i--){
-    const candidate=proven({absolute:false,segments:segments.slice(i)});
+  for(const path of [...relativeReferenceSpellingPaths(segments)].reverse()){
+    const candidate=proven(path);
     if(candidate&&candidate.newText.length<expectedText.length){shorten=candidate;break;}
   }
   return {...(shorten?{shorten}:{}),...(expand?{expand}:{})};
