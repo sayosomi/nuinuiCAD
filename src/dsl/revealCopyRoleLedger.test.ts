@@ -1,4 +1,4 @@
-import { proveGeneratedRuntimeStageOwnership } from "../../test/revealCopyRuntimeOwnershipProof";
+import { proveGeneratedRuntimeStageOwnership,proveProjectedCanvasPresentation,proveRootInstancePlacement } from "../../test/revealCopyRuntimeOwnershipProof";
 import { describe, expect, it } from "vitest";
 import {
   compileDslDocument, parseDslSnapshot, queryDslCanvasRevealSourceTarget, projectDslRevealRuntimeTarget,
@@ -30,7 +30,7 @@ type Disposition=(
   |{status:"migration-needed";stage:Stage;reason:string;issue:2947}
   |{status:"not-applicable";reason:string}
   |{status:"existing-proof";reason:string;evidence:string}
-)&{partialEvidence?:string};
+)&{partialEvidence?:readonly string[]};
 type Row={id:string;shape:string;operations:Record<Operation,Disposition>};
 const pending=(stage:Stage,reason:string):Disposition=>({status:"migration-needed",stage,reason,issue:2947});
 const na=(reason:string):Disposition=>({status:"not-applicable",reason});
@@ -222,10 +222,24 @@ const partialLinks:Record<string,string>={
   "cadElement.freePoint/canvasCopy":"canvas-copy",
   "condition.rootVsExample/canvasCopy":"canvas-copy"
 };
+const stage45PartialLinks:Record<string,string>={
+  "condition.partialVisibility/canvasReveal":"canvas-projected-presentation",
+  "revealDegradation.partial-targets/canvasReveal":"canvas-projected-presentation",
+  "revealDegradation.owner-fallback/canvasReveal":"canvas-projected-presentation",
+  "revealOmission.hidden/canvasReveal":"canvas-projected-presentation",
+  "revealOmission.disabled/canvasReveal":"canvas-projected-presentation",
+  "revealOmission.runtime-target-unavailable/canvasReveal":"canvas-projected-presentation",
+  "condition.unplaced/outputReveal":"root-instance-placement",
+  "condition.multiplePlacements/outputReveal":"root-instance-placement",
+  "outputRuntimeTarget.group/outputReveal":"root-instance-placement",
+  "outputSourceTarget.group/outputReveal":"root-instance-placement"
+};
 const ledger=[...authoredRows,...semanticRows,...conditionRows,...baselineRows].map(row=>({
-  ...row,operations:Object.fromEntries(operations.map(operation=>[operation,{
-    ...row.operations[operation],...(partialLinks[row.id+"/"+operation]?{partialEvidence:partialLinks[row.id+"/"+operation]}:{})
-  }])) as Row["operations"]
+  ...row,operations:Object.fromEntries(operations.map(operation=>{
+    const link=row.id+"/"+operation;
+    const proofs=[partialLinks[link],stage45PartialLinks[link]].filter((proof):proof is string=>!!proof);
+    return [operation,{...row.operations[operation],...(proofs.length?{partialEvidence:proofs}:{})}];
+  })) as Row["operations"]
 }));
 const requiredAuthoredRows=(inventory:readonly InventoryRole[])=>inventory.map(row=>({id:"authored."+row.id,shape:row.shape}));
 // Required axes come from the discriminant maps independently of the
@@ -250,7 +264,7 @@ const verifyLedger=(inventory:readonly {id:string;shape:string}[],rows:readonly 
       const disposition=row.operations[operation];
       if(!disposition||!disposition.reason.trim())throw Error("missing disposition "+required.id+" "+operation);
       if(disposition.status==="migration-needed"&&disposition.issue!==2947)throw Error("untracked migration "+required.id);
-      for(const proof of [disposition.status==="existing-proof"?disposition.evidence:undefined,disposition.partialEvidence]){
+      for(const proof of [disposition.status==="existing-proof"?disposition.evidence:undefined,...disposition.partialEvidence??[]]){
         if(proof&&!evidence.get(proof)?.has(required.id+"/"+operation))
           throw Error("missing/unrelated verification "+required.id+" "+operation);
       }
@@ -265,7 +279,7 @@ const verifyLedger=(inventory:readonly {id:string;shape:string}[],rows:readonly 
   for(const [proof,links] of evidence)for(const link of links){
     const last=link.lastIndexOf("/"),id=link.slice(0,last),operation=link.slice(last+1) as Operation;
     const cell=byRole.get(id)?.operations[operation];
-    if(!cell||!((cell.status==="existing-proof"&&cell.evidence===proof)||cell.partialEvidence===proof))
+    if(!cell||!((cell.status==="existing-proof"&&cell.evidence===proof)||cell.partialEvidence?.includes(proof)))
       throw Error("proof link removed "+link);
   }
 };
@@ -280,6 +294,8 @@ const view=(lines:string[])=>{
   return{source,compiled,at:(token:string)=>{const from=normalizedSource.indexOf(token);if(from<0)throw Error("Missing token "+token);return from;}};
 };
 const proofCases=[
+  {id:"canvas-projected-presentation",roles:["condition.partialVisibility/canvasReveal","revealDegradation.partial-targets/canvasReveal","revealDegradation.owner-fallback/canvasReveal","revealOmission.hidden/canvasReveal","revealOmission.disabled/canvasReveal","revealOmission.runtime-target-unavailable/canvasReveal"],run:proveProjectedCanvasPresentation},
+  {id:"root-instance-placement",roles:["condition.unplaced/outputReveal","condition.multiplePlacements/outputReveal","outputRuntimeTarget.group/outputReveal","outputSourceTarget.group/outputReveal"],run:proveRootInstancePlacement},
   {id:"generated-runtime-stage",roles:["condition.generatedPart/canvasReveal","condition.processingStage/canvasReveal",
     "cadElement.materializedPath/canvasReveal","computed.offsetLine/canvasReveal"],run:proveGeneratedRuntimeStageOwnership},
   {id:"canvas-endpoint",roles:["baseline.canvasOperand/canvasReveal","authored.argument.point.offset.from/canvasReveal",
@@ -338,7 +354,7 @@ describe("#2947 four operation coverage ledger",()=>{
     // the independent authored inventory is compared at runtime.
     const inventory=[...requiredAuthoredRows(authoredInventory()),...requiredTypedRows,...requiredBaselineRows];
     expect(()=>verifyLedger(inventory,ledger,verified)).not.toThrow();
-    for(const [key,evidence] of Object.entries(partialLinks)) {
+    for(const [key,evidence] of [...Object.entries(partialLinks),...Object.entries(stage45PartialLinks)]) {
       expect(verified.get(evidence)?.has(key)).toBe(true);
     }
     expect(()=>verifyLedger([...inventory,{id:"authored.argument.future",shape:"reference"}],ledger,verified)).toThrow("unclassified");
@@ -350,6 +366,9 @@ describe("#2947 four operation coverage ledger",()=>{
     expect(()=>verifyLedger(inventory,ledger,new Map([...verified].filter(([id])=>id!=="source-copy")))).toThrow("missing/unrelated verification");
     expect(()=>verifyLedger(inventory,ledger,new Map([...verified].filter(([id])=>id!=="generated-runtime-stage")))).toThrow("missing/unrelated verification");
     expect(()=>verifyLedger(inventory,ledger,new Map([...verified].map(([id,roles])=>[id,id==="source-copy"?new Set(["baseline.canvasOperand/canvasReveal"]):roles])))).toThrow("missing/unrelated verification");
+    const withoutPlacementLink=ledger.map(row=>row.id==="condition.unplaced"?{...row,operations:{...row.operations,outputReveal:{...row.operations.outputReveal,partialEvidence:undefined}}}:row);
+    expect(()=>verifyLedger(inventory,withoutPlacementLink,verified)).toThrow("proof link removed condition.unplaced/outputReveal");
+    expect(()=>verifyLedger(inventory,ledger,new Map([...verified].filter(([id])=>id!=="canvas-projected-presentation")))).toThrow("missing/unrelated verification");
     const removeLink=ledger.map(row=>row.id==="condition.endpoint"?{...row,operations:{...row.operations,sourceCopy:{...row.operations.sourceCopy,partialEvidence:undefined}}}:row);
     expect(()=>verifyLedger(inventory,removeLink,verified)).toThrow("proof link removed condition.endpoint/sourceCopy");
     const downgrade=ledger.map(row=>row.id==="baseline.canvasOperand"?{...row,operations:{...row.operations,canvasReveal:pending(4,"Wrongly downgraded proof")}}:row);

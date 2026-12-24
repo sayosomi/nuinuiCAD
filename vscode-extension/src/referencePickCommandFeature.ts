@@ -498,22 +498,6 @@ const hasRootModuleBodyAt = (authority: CurrentGraphRevealAuthority, index: numb
       isQualifiedRootBodyEntry(entry, authority, index, statementId)) ?? false);
 };
 
-// Invocation may collect the matching owners in canonical materialization order.
-const rootModuleBodyIdsAt = (authority: CurrentGraphRevealAuthority, index: number) => {
-  const { compiled, statementMap, root } = authority;
-  const statementId = statementMap.statementIdByStatementIndex?.get(index);
-  if (statementId === undefined) return [];
-  const ownership = { statementMap, moduleMaterialization: compiled.moduleMaterialization, moduleRuntimeContext: compiled.moduleRuntimeContext };
-  return (compiled.moduleMaterialization?.executionStatements ?? []).flatMap(entry => {
-    if (!isQualifiedRootBodyEntry(entry, authority, index, statementId)) return [];
-    const owner = sourceOwnerForRuntimeElementId(ownership, entry.runtimeElementId);
-    return owner?.kind === "moduleBody" && owner.sourceStatementIndex === index &&
-      owner.sourceStatementId === statementId && owner.source?.kind === "root-current" &&
-      owner.source.documentId === root.documentId && owner.source.sourceRevision === root.sourceRevision
-      ? [entry.runtimeElementId] : [];
-  });
-};
-
 const graphTargetIsInModuleBodyAt = (
   compiled: CompiledDslDocument,
   target: import("@nuinuicad/nui-language").DslCanvasRevealSourceTarget,
@@ -565,7 +549,7 @@ const revealFromCurrentGraphPublication = (
   document: vscode.TextDocument,
   state: EditorRevealQueryState,
   publication: ReturnType<typeof canvasPublicationFor>
-): Extract<VscodeCanvasRevealSourceTargetResult, { status: "resolved" }> | null => {
+): VscodeCanvasRevealSourceTargetResult | null => {
   const authority = currentGraphRevealAuthorityFor(document, state, publication);
   if (!authority) return null;
   const { compiled, root, graphRevision } = authority;
@@ -609,35 +593,23 @@ const revealFromCurrentGraphPublication = (
     ? sourceTarget.sourceStatementIndex
     : sourceTarget.ownerSourceStatementIndex;
   if (ownerIndex === null) return null;
-  const id = ordinaryGraphRuntimeIdAt(authority, ownerIndex);
-  const ownerCandidates = id !== null ? [id] : isModuleBodyOwnerAt(compiled, ownerIndex, state.normalizedSourceOffset)
-    ? rootModuleBodyIdsAt(authority, ownerIndex)
-    : [];
-  if (ownerCandidates.length === 0 && immutableLine === undefined) return null;
-
-  let runtimeProjection: DslRevealRuntimeNavigationProjection = { candidates: ownerCandidates };
+  const projection = projectDslRevealRuntimeTarget({
+    target: sourceTarget, compiled, moduleGeometryRuntime: compiled.moduleGeometryRuntime,
+    elements: authority.elements
+  });
+  // The current graph's common projection is authoritative for both the
+  // desired geometry and any containing-owner fallback. An empty/corrupt
+  // roster must not be replaced by a local or independently looked-up owner.
+  if (sourceTarget.kind === "statement-owner" && !projection.candidates.length)
+    return {status:"failed",reason:"no-target"};
+  let runtimeProjection: DslRevealRuntimeNavigationProjection = { candidates: projection.candidates };
   if (sourceTarget.kind === "semantic") {
-    // Preserve the canonical reference's precedence over the qualified body
-    // (or ordinary root) owner; Canvas decides whether fallback is needed.
     if (sourceTarget.semantic.sourceStatementIndex !== ownerIndex) return null;
     const reference = sourceTarget.semantic.reference;
     const destination = reference.target;
-    const { candidates } = projectDslRevealRuntimeTarget({
-      target: sourceTarget, compiled, moduleGeometryRuntime: compiled.moduleGeometryRuntime,
-      elements: authority.elements
-    });
-    const directRootTarget = destination?.kind === "sourceGeometry" || destination?.kind === "sourceGeometryProperty";
-    const exactDirectTarget = directRootTarget &&
-      (!destination.identity || (destination.identity.documentId === root.documentId &&
-        destination.identity.localIdentity === destination.statementId)) &&
-      authority.statementMap.statementIdByStatementIndex?.get(destination.statementIndex) === destination.statementId;
-    const expectedDirectId = exactDirectTarget ? ordinaryGraphRuntimeIdAt(authority, destination.statementIndex) : null;
-    const expectedBodyIds = exactDirectTarget && id === null && expectedDirectId === null
-      ? new Set(rootModuleBodyIdsAt(authority, destination.statementIndex)) : undefined;
     runtimeProjection = {
-      candidates: directRootTarget ? candidates.map(candidate =>
-        candidate !== null && (candidate === expectedDirectId || expectedBodyIds?.has(candidate)) ? candidate : null) : candidates,
-      ownerCandidates,
+      candidates: projection.candidates,
+      ownerCandidates: projection.ownerCandidates,
       ...(immutableLine === undefined ? {} : { immutableLine }),
       unresolvedCause: !destination || !["resolved", "deferred"].includes(reference.resolution)
         ? canvasRevealSemanticResolutionCause(sourceTarget.semantic, compiled)

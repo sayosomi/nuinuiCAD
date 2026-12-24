@@ -1,6 +1,7 @@
 import { expect,it,inject } from "vitest";
 import { authoredRuntimeSourceOccurrences,sourceOwnerForRuntimeElementId,
-  queryDslCanvasRevealSourceTarget,projectDslRevealRuntimeStatementOwner,projectDslRevealRuntimeTarget } from "@nuinuicad/nui-language";
+  queryDslCanvasRevealSourceTarget,projectDslRevealRuntimeStatementOwner,projectDslRevealRuntimeTarget,
+  queryDslOutputPreviewRevealSourceTarget,projectDslOutputPreviewRevealRuntimeTarget,isDslOutputPreviewRevealSourceTargetStructurallyAvailable } from "@nuinuicad/nui-language";
 import { isLastGoodDslDocument } from "@nuinuicad/nui-language/document";
 import { prepareRustEvaluation } from "../geometry/rustEvaluationRunner";
 import { buildEvaluationOptions } from "../geometry/productionEvaluationContext";
@@ -128,3 +129,29 @@ it.each([0,1,2])("distinguishes %s actual local Module occurrences from saved lo
  }finally{rust.dispose();}
 });
 it("keeps generated part ownership distinct from the generator and original geometry",proveGeneratedRuntimeStageOwnership);
+
+
+
+it("rejects a corrupted ordinary forward map at both Output name and owner caret",async()=>{
+ const {compiled,source}=await fixture();
+ const a=compiled.document?.elements.find(element=>element.name==="A");
+ const b=compiled.document?.elements.find(element=>element.name==="B");
+ if(!a||!b||!compiled.statementMap)throw Error("Missing ordinary fixture");
+ const index=compiled.statementMap.byElementId.get(a.id)?.statementIndex;
+ if(index===undefined)throw Error("Missing authored point");
+ const healthy=compiled.statementMap;
+ const bad={...compiled,statementMap:{...healthy,elementIdByStatementIndex:new Map(healthy.elementIdByStatementIndex).set(index,b.id)}};
+ for(const offset of [1,"point ".length]){
+   const position=source.normalizedSource.indexOf("point A")+offset;
+   const good=queryDslOutputPreviewRevealSourceTarget({source,compiled,position});
+   expect(good).toMatchObject({status:"resolved",target:{kind:"geometry",elementId:a.id,sourceStatementIndex:index}});
+   if(good.status!=="resolved"||good.target.kind!=="geometry")throw Error("Missing exact current target");
+   const materialization=compiled.moduleMaterialization!;
+   const missing={...compiled,moduleMaterialization:{...materialization,executionStatements:materialization.executionStatements.filter(row=>row.runtimeElementId!==a.id)}};
+   for(const corrupted of [bad,missing]){
+     expect(queryDslOutputPreviewRevealSourceTarget({source,compiled:corrupted,position})).toEqual({status:"failed",reason:"no-target"});
+     expect(isDslOutputPreviewRevealSourceTargetStructurallyAvailable({compiled:corrupted,target:good.target})).toBe(false);
+     expect(projectDslOutputPreviewRevealRuntimeTarget({compiled:corrupted,target:good.target,elements:compiled.document!.elements})).toEqual({status:"failed",reason:"no-runtime-target"});
+   }
+ }
+});
