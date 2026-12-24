@@ -22,7 +22,10 @@ as the real session's initial revision. `compileFreshCanonicalText` constructs
 an empty baseline then calls `compileCanonicalText`, producing revision 1 for
 these sources. `initial-harness.log` preserves that failure;
 `session-lifecycle-oracle.json` independently records the lifecycle correction.
-The original source/symbol/folding oracle was not rewritten after failure.
+The original source/symbol/folding oracle was not rewritten after that failure.
+The later #2970 C1 contract explicitly adds `module`/`instance` Outline
+details; only the six expected detail fields in S1/S2 were updated from that
+contract, with all original sources, ranges, kinds, order and folds unchanged.
 Direct queries intentionally exercise revisions starting at 0; real sessions
 start at 1, and both increase across edits. H2/H3 use separate URI sessions.
 
