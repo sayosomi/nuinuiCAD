@@ -548,7 +548,7 @@ it("#2947 registered four operations share the same saved and generated fixture"
       const revealed=resolveOutputPreviewReveal({target:projection.target,elements,plans:[plan],selectedOutputKey:null});
       if(revealed.status!=="resolved")throw Error("Missing real output placement");
       expect(revealed.highlightedDrawables.map(item=>item.elementId)).toEqual(id===a.elementId?[id,id]:[id]);
-      await receiveOutput({type:"outputPreviewRevealResult",requestId:request.requestId,documentVersion:doc.version,status:"resolved",outputKey:plan.outputKey});
+      await receiveOutput({type:"outputPreviewRevealResult",requestId:request.requestId,documentVersion:doc.version,status:"resolved",outputKey:revealed.outputKey});
     }
     expect(doc.getText()).toBe(raw);expect(patches).toEqual([]);
   },undefined,undefined,integratedRevealLibrary,undefined,{namespaceTransition:true});
