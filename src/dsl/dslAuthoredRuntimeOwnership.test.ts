@@ -7,7 +7,8 @@ import { prepareRustEvaluation } from "../geometry/rustEvaluationRunner";
 import { buildEvaluationOptions } from "../geometry/productionEvaluationContext";
 import { evaluationPayloadToResult } from "../geometry/evaluationPayload";
 import { createRustStdioParityClient } from "../../test/evaluationParitySupport";
-import { canvasModuleDefinitionReferenceCopyLeaf } from "../vscode/canvasReferenceCopy";
+import { referencePickIdentityForSelectedElement, scopedExampleBodyCopyFor } from "../model/referencePickCandidates";
+import { canvasModuleDefinitionReferenceCopyLeaf, canvasExampleCopyOccurrenceFor } from "../vscode/canvasReferenceCopy";
 
 import { fixture,rootId,libraryId,text,proveGeneratedRuntimeStageOwnership } from "../../test/revealCopyRuntimeOwnershipProof";
 
@@ -173,4 +174,35 @@ it("copying a selected private Module drawable requires the same exact reverse s
  const corrupted={...materialization,originByRuntimeElementId:new Map(materialization.originByRuntimeElementId).set(id,forged)};
  expect(canvasModuleDefinitionReferenceCopyLeaf({...compiled,moduleMaterialization:corrupted},id,rootId)).toBeNull();
  expect(canvasModuleDefinitionReferenceCopyLeaf(compiled,id,libraryId)).toBeNull();
+});
+
+it("selected Copy requires the exact forward roster as well as its reverse source owner",async()=>{
+ const {compiled}=await fixture(text.replace("export { Read }","point Private=offset(from:Read,dx:1,dy:0)\nexport { Read }"));
+ const materialization=compiled.moduleMaterialization!;
+ const index=compiled.statements.findIndex(row=>row.name==="Private");
+ const privateId=authoredRuntimeSourceOccurrences({...compiled,statementMap:compiled.statementMap!},index,rootId)![0]!.owner.runtimeElementId;
+ const ordinaryId=compiled.document!.elements.find(row=>row.name==="A")!.id;
+ expect(canvasModuleDefinitionReferenceCopyLeaf(compiled,privateId,rootId)).not.toBeNull();
+ expect(canvasExampleCopyOccurrenceFor(compiled,privateId)).not.toBeNull();
+ expect(referencePickIdentityForSelectedElement(compiled,ordinaryId,true)).not.toBeNull();
+ for(const id of [privateId,ordinaryId]){
+  const row=materialization.executionStatements.find(entry=>entry.runtimeElementId===id)!;
+  const corruptions=[
+   materialization.executionStatements.filter(entry=>entry.runtimeElementId!==id),
+   [...materialization.executionStatements,row],
+   materialization.executionStatements.map(entry=>entry.runtimeElementId===id?{...entry,runtimeInstancePath:["wrong-instance"]}:entry)
+  ];
+  for(const executionStatements of corruptions){
+   const corrupt={...compiled,moduleMaterialization:{...materialization,executionStatements}};
+   if(id===privateId){
+    expect(canvasModuleDefinitionReferenceCopyLeaf(corrupt,id,rootId)).toBeNull();
+    expect(canvasExampleCopyOccurrenceFor(corrupt,id)).toBeNull();
+   }else expect(referencePickIdentityForSelectedElement(corrupt,id,true)).toBeNull();
+  }
+ }
+ const {compiled:example}=await fixture(text.replace("instance One=Local(base:A)","namespace TailScope {\npoint Tail=coordinate(x:71,y:72)\n}\ninstance One=Local(base:A)"));
+ const tail=example.document!.elements.find(row=>row.name==="Tail")!.id;
+ expect(scopedExampleBodyCopyFor(example,tail)).not.toBeNull();
+ const current=example.moduleMaterialization!;
+ expect(scopedExampleBodyCopyFor({...example,moduleMaterialization:{...current,executionStatements:current.executionStatements.filter(row=>row.runtimeElementId!==tail)}},tail)).toBeNull();
 });

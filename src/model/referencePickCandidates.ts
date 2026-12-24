@@ -1,7 +1,7 @@
 import { sourceLexicalCaptionsFor } from "./sourceLexicalCaptions";
 import { referencePickPresentationPathFor, type ReferencePickPresentationPath } from "./referencePickPresentationPath";
 import { runtimeGeometryStagePublication } from "../geometry/runtimeGeometryStagePublication";
-import { isUnassignedScalarGeometryName, rootStageSlotForPick, sourceOwnerForRuntimeElementId } from "@nuinuicad/nui-language";
+import { isUnassignedScalarGeometryName, rootStageSlotForPick, exactAuthoredRuntimeSourceOccurrenceFor, sourceOwnerForRuntimeElementId } from "@nuinuicad/nui-language";
 import type { DslReferencePickTarget } from "@nuinuicad/nui-language";
 import type { CompiledDslDocument } from "@nuinuicad/nui-language";
 import {
@@ -767,7 +767,7 @@ const resolveSelectedEntry = (
 
   const origin = materialization?.originByRuntimeElementId.get(selectedElementId);
   const owner=compiled.moduleRuntimeContext
-    ?sourceOwnerForRuntimeElementId({...compiled,statementMap},selectedElementId):undefined;
+    ?exactAuthoredRuntimeSourceOccurrenceFor({...compiled,statementMap},selectedElementId)?.owner:undefined;
   if(compiled.moduleRuntimeContext&&(!owner||owner.origin!==origin))return null;
   let entry: ReferencePickExecutionEntry | undefined;
   if (origin) {
@@ -906,7 +906,9 @@ export const scopedExampleBodyCopyFor = (compiled: CompiledDslDocument, runtimeE
   if (index === undefined || map?.elementIdByStatementIndex.get(index) !== runtimeElementId) return null;
   const id = map.statementIdByStatementIndex?.get(index);
   if(!id)return null;
-  const owner=sourceOwnerForRuntimeElementId({...compiled,statementMap:map},runtimeElementId);
+  const ownership={...compiled,statementMap:map};
+  const owner=compiled.moduleRuntimeContext?exactAuthoredRuntimeSourceOccurrenceFor(ownership,runtimeElementId)?.owner
+    :sourceOwnerForRuntimeElementId(ownership,runtimeElementId);
   return owner?.kind==="ordinary"&&owner.sourceStatementId===id&&owner.sourceStatementIndex===index
     ?scopedExampleBodyReference(compiled,runtimeElementId,index,id):null;
 };

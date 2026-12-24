@@ -1,6 +1,6 @@
 import {
   formatDslReferencePath, moduleGeometryInterfaceTypeOfElement, resolveAuthoredSourceGeometryDeclaration, resolveSourceLexicalPath,
-  sourceNamedScopePath, staticSourceOwnerForStatement, staticExampleTailDeclarationPath, sourceOwnerForRuntimeElementId,
+  sourceNamedScopePath, staticSourceOwnerForStatement, staticExampleTailDeclarationPath, exactAuthoredRuntimeSourceOccurrenceFor,
   type CompiledDslDocument, type DslStatement
 } from "@nuinuicad/nui-language";
 import type { ComputedGeometry, EvaluationResult } from "../types/geometry";
@@ -100,7 +100,7 @@ const canvasCopyModuleOrigin=(compiled:CompiledDslDocument,runtimeElementId:stri
   const origin=compiled.moduleMaterialization?.originByRuntimeElementId.get(runtimeElementId);
   if(!compiled.moduleRuntimeContext)return origin;
   if(!origin||!compiled.statementMap)return undefined;
-  const owner=sourceOwnerForRuntimeElementId({...compiled,statementMap:compiled.statementMap},runtimeElementId);
+  const owner=exactAuthoredRuntimeSourceOccurrenceFor({...compiled,statementMap:compiled.statementMap},runtimeElementId)?.owner;
   return owner?.origin===origin&&owner.sourceStatementId===origin.sourceStatementId&&
     owner.sourceStatementIndex===origin.sourceStatementIndex?origin:undefined;
 };

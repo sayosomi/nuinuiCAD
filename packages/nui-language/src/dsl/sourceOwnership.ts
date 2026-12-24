@@ -397,6 +397,22 @@ export const authoredRuntimeSourceOccurrences = (
   return occurrences;
 };
 
+/** A selected runtime ID is a current authored occurrence only if its
+ * reverse owner belongs to the exact document-qualified forward roster.
+ * The same roster boundary is used by Reveal; consumers must not replace a
+ * missing or duplicated execution row with the reverse origin alone. */
+export const exactAuthoredRuntimeSourceOccurrenceFor = (
+  document: SourceOwnershipDocument, runtimeElementId: ElementId
+): AuthoredRuntimeSourceOccurrence | null => {
+  const context=document.moduleRuntimeContext;
+  if(!context)return null;
+  const owner=sourceOwnerForRuntimeElementId(document,runtimeElementId);
+  if(!owner)return null;
+  const occurrences=authoredRuntimeSourceOccurrences(document,owner.sourceStatementIndex,
+    owner.sourceDocumentId??context.rootDocumentId);
+  return occurrences?.find(row=>row.owner.runtimeElementId===runtimeElementId)??null;
+};
+
 /** Build the source-owner view used by editor/navigation consumers. */
 export const sourceOwnerByRuntimeElementId = (
   document: SourceOwnershipDocument
