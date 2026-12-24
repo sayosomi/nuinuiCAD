@@ -2575,7 +2575,8 @@ export class VscodeMultiDocumentHost implements vscode.Disposable {
       const oldTarget=targetAt(old,context.target.range.from),newTarget=targetAt(next,candidate.nextTarget.range.from);
       if(!oldTarget||!newTarget)return false;
       const independent=moduleExportPickTransitionSeeds(old,next,oldTarget,newTarget);
-      return !!independent&&proveNativeSeededTransition(frames.request,frames.before,frames.after,seeds,independent).status==="native-transition-proved"&&
+      if(seeds.stageOwners?.some(id=>!isDeepStrictEqual(frames.before.frame.result.preMutationGeometry?.get(id),frames.after.frame.result.preMutationGeometry?.get(id))))return false;
+      return !!independent&&proveNativeSeededTransition(frames.request,frames.before,frames.after,seeds,independent,!!seeds.stageRoster).status==="native-transition-proved"&&
         await context.finalCurrent()&&currentNativeTransition(frames.request,frames.before,frames.after);
     }catch{return false;}
   }

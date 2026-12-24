@@ -1,4 +1,4 @@
-import { getParameterDefinitions, getParameterValue, createDslSemanticOccurrenceIndex, dslSemanticIdentityKey, moduleExportPickReaders, typedDependencyTopologyChangedSources, typedDependencyEdgeIdentity, typedDependencyEndpointId, type DslReferencePickTarget, type TypedDependencyEdge, type RuntimeImpactSeeds } from "@nuinuicad/nui-language";
+import { getParameterDefinitions, getParameterValue, createDslSemanticOccurrenceIndex, dslSemanticIdentityKey, moduleExportPickReaders, typedDependencyTopologyChangedSources, typedDependencyEdgeIdentity, typedDependencyEndpointId, type DslReferencePickTarget, type TypedDependencyEdge, type TypedDependencyGraph, type TypedDependencyEndpoint, type RuntimeImpactSeeds } from "@nuinuicad/nui-language";
 import type { LastGoodDslDocument } from "@nuinuicad/nui-language/document";
 import { equalFinite } from "../geometry/runtimePublicationEquality";
 
@@ -13,7 +13,7 @@ const edgeKey=(edge:TypedDependencyEdge)=>JSON.stringify([typedDependencyEdgeIde
  * geometry is itself an impact seed. */
 export const moduleExportPickTransitionSeeds=(
   before:LastGoodDslDocument,after:LastGoodDslDocument,oldTarget:DslReferencePickTarget,newTarget:DslReferencePickTarget
-):RuntimeImpactSeeds|null=>{
+):(RuntimeImpactSeeds&{stageRoster?:true;stageOwners?:readonly string[]})|null=>{
   const a=moduleExportPickReaders(before,oldTarget),b=moduleExportPickReaders(after,newTarget);
   if(!a||!b||!equalFinite(a.selected.identity,b.selected.identity)||a.selected.entry.name!==b.selected.entry.name||
     a.selected.entry.interfaceType!==b.selected.entry.interfaceType)return null;
@@ -40,10 +40,67 @@ export const moduleExportPickTransitionSeeds=(
     {...row,relativeFrom:row.relativeFrom+delta,relativeTo:row.relativeTo+delta}:row);
   if(!equalFinite(oldLineage,b.lineage)||a.publicBindings.size!==b.publicBindings.size||
     [...a.publicBindings].some(([key,row])=>!equalFinite(row.path,b.publicBindings.get(key)?.path)))return null;
+  const placements=new Set(a.layoutOrigins.keys());
+  if(placements.size!==b.layoutOrigins.size||[...placements].some(id=>!b.layoutOrigins.has(id)))return null;
+  const layouts=before.document.layouts.map(layout=>({...layout,placements:layout.placements.map(placement=>{
+    if(!placements.has(placement.id))return placement;
+    return {...placement,origin:{kind:"point",pointId:b.layoutOrigins.get(placement.id)}};
+  })}));
+  if(!equalFinite(layouts,after.document.layouts)||!equalFinite(before.document.printOutputs,after.document.printOutputs)||
+    !equalFinite(before.document.svgOutputs,after.document.svgOutputs))return null;
   const oldGraph=before.typedDependencyGraph,newGraph=after.typedDependencyGraph;
   if(!oldGraph||!newGraph)return null;
   const endpoints:NonNullable<RuntimeImpactSeeds["endpoints"]>[number][]=[];
+  const stageOwners=new Set<string>(),recipes:string[]=[],stagePrefixes=new Map<string,Set<string>>();
+  if(a.stageReaders.size!==b.stageReaders.size)return null;
+  for(const [id,left] of a.stageReaders){
+    const right=b.stageReaders.get(id);
+    if(!right||!equalFinite([...left.ordinals].sort(),[...right.ordinals].sort()))return null;
+    const {recipe:oldRecipe,plan:oldPlan,occurrence:oldOccurrence}=left.proof,
+      {recipe:newRecipe,plan:newPlan,occurrence:newOccurrence}=right.proof;
+    if(!equalFinite(oldOccurrence,newOccurrence)||oldRecipe.targets.length!==newRecipe.targets.length||
+      !equalFinite({...oldRecipe,targets:newRecipe.targets,recipeOwnerPath:newRecipe.recipeOwnerPath},newRecipe)||
+      !equalFinite(oldPlan.argumentDependencies,newPlan.argumentDependencies)||
+      !equalFinite(oldPlan.scalarPrerequisites,newPlan.scalarPrerequisites)||
+      !equalFinite(oldPlan.geometryValuePrerequisites,newPlan.geometryValuePrerequisites))return null;
+    for(let i=0;i<oldRecipe.targets.length;i++){
+      const old=oldRecipe.targets[i]!,next=newRecipe.targets[i]!;
+      if(!left.ordinals.has(i)){if(!equalFinite(old,next))return null;continue;}
+      if(!equalFinite({...old,ownerId:next.ownerId},next))return null;
+      if(old.ownerId===next.ownerId)continue;
+      for(const owner of [old.ownerId,next.ownerId]){
+        stageOwners.add(owner);const names=stagePrefixes.get(owner)??new Set<string>();
+        if(!oldRecipe.stageName)return null;
+        names.add(oldRecipe.stageName);stagePrefixes.set(owner,names);
+      }
+    }
+    if(!equalFinite(oldRecipe,newRecipe))recipes.push(id);
+  }
+  const oldRecipes=before.runtimeTransformationRecipes??before.transformationRecipes??[],
+    newRecipes=after.runtimeTransformationRecipes??after.transformationRecipes??[];
+  if(!equalFinite(oldRecipes.map(row=>b.stageReaders.get(row.id)?.proof.recipe??row),newRecipes)||
+     !equalFinite(oldGraph.transformationPlans.map(row=>b.stageReaders.get(row.recipeId)?.proof.plan??row),newGraph.transformationPlans))return null;
+  const endpointFor=(graph:TypedDependencyGraph,id:string):TypedDependencyEndpoint|undefined=>
+    graph.directByEndpointId.get(id)?.[0]?.from??graph.reverseByEndpointId.get(id)?.[0]?.to;
+  const isOwnedStage=(endpoint:TypedDependencyEndpoint|undefined)=>endpoint?.kind==="geometry-stage"&&
+    endpoint.occurrenceIndex===undefined&&stageOwners.has(endpoint.ownerId)&&
+    (endpoint.stagePath.length===1&&endpoint.stagePath[0]==="final"||
+      stagePrefixes.get(endpoint.ownerId)?.has(endpoint.stagePath[0]!));
+  // Seed final-stage readers, not the target's base declaration. The recipe
+  // itself owns newly added/removed named stage outputs.
+  for(const owner of stageOwners){
+    const finals=[...new Set([...oldGraph.directByEndpointId.keys(),...oldGraph.reverseByEndpointId.keys()])]
+      .map(id=>endpointFor(oldGraph,id)).filter((row):row is Extract<TypedDependencyEndpoint,{kind:"geometry-stage"}>=>
+        row?.kind==="geometry-stage"&&row.ownerId===owner&&row.stagePath.length===1&&row.stagePath[0]==="final"&&row.occurrenceIndex===undefined);
+    if(finals.length!==1)return null;
+    const next=endpointFor(newGraph,typedDependencyEndpointId(finals[0]!));
+    if(!next||next.kind!=="geometry-stage"||next.ownerId!==owner)return null;
+    endpoints.push(finals[0]!);
+  }
   for(const id of typedDependencyTopologyChangedSources(oldGraph,newGraph)){
+    if(recipes.some(recipe=>"transformation-recipe:recipe:"+recipe===id))continue;
+    const oldStage=endpointFor(oldGraph,id),newStage=endpointFor(newGraph,id);
+    if((!oldStage||isOwnedStage(oldStage))&&(!newStage||isOwnedStage(newStage))&&(oldStage||newStage))continue;
     const left=a.receivers.get(id),right=b.receivers.get(id);
     if(!left||!right||!equalFinite(left.fields,right.fields))return null;
     const oldEdges=oldGraph.directByEndpointId.get(id)??[],newEdges=newGraph.directByEndpointId.get(id)??[];
@@ -148,5 +205,6 @@ export const moduleExportPickTransitionSeeds=(
       add(left.endpoint);
     }
   }
-  return {endpoints:endpoints.sort((a,b)=>typedDependencyEndpointId(a).localeCompare(typedDependencyEndpointId(b)))};
+  return {endpoints:endpoints.sort((a,b)=>typedDependencyEndpointId(a).localeCompare(typedDependencyEndpointId(b))),
+    ...(recipes.length?{recipes:recipes.sort(),stageRoster:true as const,stageOwners:[...stageOwners].sort()}:{} )};
 };

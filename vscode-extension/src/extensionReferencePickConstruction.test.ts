@@ -2840,7 +2840,7 @@ it.each(["root","module"].flatMap(scope=>[false,true].map(saved=>({scope,saved})
     },undefined,undefined,undefined,undefined,{nativeTransition:true});
   },60000);
 
-it.each(["unused","direct","scalar","property","measurement","text","forward","nested","view","external","external-forward","external-scalar","forged","stale"] as const)("#3012 native explicit Module export RHS %s",async(mode)=>{
+it.each(["unused","direct","scalar","property","measurement","text","pure","pure-alias","layout","forward","nested","view","external","external-forward","external-scalar","forged","stale"] as const)("#3012 native explicit Module export RHS %s",async(mode)=>{
   const source=["nui 1",...(mode.startsWith("external")?['import "./lib.nui" as lib']:[]),
     "module Shape(x:number) {","point Old=coordinate(x:x,y:0)","point NewPoint=coordinate(x:x+20,y:10)",
     "point Fixed=coordinate(x:x+50,y:7)","export { Public: Old, Keep:Fixed }","}",
@@ -2848,9 +2848,11 @@ it.each(["unused","direct","scalar","property","measurement","text","forward","n
     ...(mode==="nested"?["module Consumer(base:point) {","point Read=offset(from:base,dx:1,dy:2)","export { Read }","}"]:[]),
     ...(mode==="view"?["module Consumer(base:instance Shape) {","point Read=offset(from:base.Public,dx:1,dy:2)","const VX:number=base.Public#x","point ReadScalar=coordinate(x:VX,y:5)","export { Read }","}"]:[]),
     ...(mode==="text"?["module Consumer(base:point) {",'text Read=label(text:"x=${base#x}",anchor:(2,3),size:3)',"}"]:[]),
-    "example {","instance A="+(mode==="forward"?"Outer":"Shape")+"(x:0)","instance B="+(mode==="forward"?"Outer":"Shape")+"(x:80)",
+    ...(mode==="layout"?[]:["example {"]),"instance A="+(mode==="forward"?"Outer":"Shape")+"(x:0)","instance B="+(mode==="forward"?"Outer":"Shape")+"(x:80)",
     ...(mode==="direct"||mode==="forward"?["line Read=segment(start:A.Public,end:A.Keep)","point Other=offset(from:B.Public,dx:1,dy:2)"]:[]),
     ...(mode==="scalar"?["const X: number=A.Public#x","point Read=coordinate(x:X,y:7)"]:[]),
+    ...(mode==="pure"?["const P:point=from(source:A.Public)","point Read=offset(from:P,dx:1,dy:2)"]:[]),
+    ...(mode==="pure-alias"?["const P:point=A.Public","point Read=offset(from:P,dx:1,dy:2)"]:[]),
     ...(mode==="property"?["point Read=coordinate(x:A.Public#x,y:A.Keep#x)"]:[]),
     ...(mode==="measurement"?["point Read=coordinate(x:distance(A.Public,A.Keep),y:7)"]:[]),
     ...(mode==="text"?["instance C=Consumer(base:A.Public)","instance D=Consumer(base:B.Keep)"]:[]),
@@ -2859,7 +2861,7 @@ it.each(["unused","direct","scalar","property","measurement","text","forward","n
     ...(mode==="external"||mode==="external-forward"?["instance C=lib::Consumer(base:A.Public)","instance D=lib::Consumer(base:B.Keep)"]:[]),
     ...(mode==="external-forward"?["point Read=offset(from:C.Public,dx:1,dy:2)","point Other=offset(from:D.Public,dx:1,dy:2)"]:[]),
     ...(mode==="external-scalar"?["instance C=lib::Consumer(base:A.Public#x)","instance D=lib::Consumer(base:B.Keep#x)"]:[]),
-    "point Unrelated=coordinate(x:4,y:7)","}"].join("\n");
+    "point Unrelated=coordinate(x:4,y:7)",...(mode==="layout"?["layout L {","place A(origin:A.Public,at:(10,20))","place B(origin:B.Keep,at:(80,90))","}"]:["}"])].join("\n");
   const from=source.indexOf("Public: Old")+"Public: ".length;
   await setupNative(source,from,"Old",async({doc,runAndWaitForPickStart,emit,patches,pickListenerCount,waitForPickRetirement,currentCompleted,rust,undo,redo})=>{
     const before=await currentCompleted(source);
@@ -2893,8 +2895,13 @@ it.each(["unused","direct","scalar","property","measurement","text","forward","n
     const a=await evalFor(before),b=await evalFor(after);expect(b.errors).toEqual([]);
     for(const row of a.computedGeometry.values())if(["Old","NewPoint","Fixed","Unrelated"].includes(row.name))expect(b.computedGeometry.get(row.elementId)).toEqual(row);
     const readers=[...b.computedGeometry.values()].filter(row=>["Read","Other"].includes(row.name));
-    if(mode==="direct"||mode==="forward"||mode==="scalar"||mode==="property"||mode==="measurement"||mode==="text")expect(readers.some(row=>JSON.stringify(row)!==JSON.stringify(a.computedGeometry.get(row.elementId)))).toBe(true);
+    if(mode==="direct"||mode==="forward"||mode==="scalar"||mode==="property"||mode==="measurement"||mode==="text"||mode==="pure"||mode==="pure-alias")expect(readers.some(row=>JSON.stringify(row)!==JSON.stringify(a.computedGeometry.get(row.elementId)))).toBe(true);
     if(mode==="nested"||mode.startsWith("external"))expect(readers.filter(row=>JSON.stringify(row)!==JSON.stringify(a.computedGeometry.get(row.elementId)))).toHaveLength(1);
+    if(mode==="layout"){
+      const oldPlacements=before.document.layouts[0]!.placements,newPlacements=after.document.layouts[0]!.placements;
+      expect(oldPlacements[0]!.origin).not.toEqual(newPlacements[0]!.origin);
+      expect(oldPlacements[1]).toEqual(newPlacements[1]);
+    }
     if(mode==="view")expect(readers.filter(row=>JSON.stringify(row)!==JSON.stringify(a.computedGeometry.get(row.elementId)))).toHaveLength(2);
     if(mode==="direct"){
       const {queryDslReferencePickTarget}=await import("@nuinuicad/nui-language");
@@ -2915,6 +2922,35 @@ it.each(["unused","direct","scalar","property","measurement","text","forward","n
   },undefined,undefined,mode==="external-forward"?"nui 1\nmodule Inner(base:point) {\npoint Internal=offset(from:base,dx:1,dy:2)\nexport { Internal }\n}\nexport module Consumer(base:point) {\ninstance Child=Inner(base:base)\nexport { Public:Child.Internal }\n}":
       mode==="external-scalar"?"nui 1\nexport module Consumer(base:number) {\npoint Read=coordinate(x:base,y:2)\nexport {Read}\n}":
       mode==="external"?"nui 1\nexport module Consumer(base:point) {\npoint Read=offset(from:base,dx:1,dy:2)\nexport {Read}\n}":undefined,undefined,{nativeTransition:true});
+},60000);
+
+it("#3012 native Module export RHS retargets an existing move recipe",async()=>{
+  const source=["nui 1","module Shape(x:number) {","point P=coordinate(x:x,y:0)","point Q=coordinate(x:x+20,y:10)",
+    "point R=coordinate(x:x+50,y:7)","line Old=segment(start:P,end:Q)","line NewLine=segment(start:Q,end:R)",
+    "export { Public: Old, Keep:P }","}","example {","instance A=Shape(x:0)","instance B=Shape(x:80)",
+    "move A.Public(from:A.Keep,to:B.Keep)","point Read=offset(from:A.Public#start,dx:1,dy:2)","}"].join("\n");
+  const from=source.indexOf("Public: Old")+"Public: ".length;
+  await setupNative(source,from,"Old",async({doc,runAndWaitForPickStart,emit,patches,pickListenerCount,waitForPickRetirement,currentCompleted,rust,undo,redo})=>{
+    const before=await currentCompleted(source);
+    const idle=pickListenerCount(),request=await runAndWaitForPickStart(),pick=request.graphSnapshot?.result;
+    if(pick?.status!=="started")throw Error("Missing recipe export Pick");
+    const selected=pick.candidateReferences.find(ref=>sourceReferenceText(ref,true)==="NewLine");expect(selected).toBeDefined();
+    const retired=waitForPickRetirement(idle);await emit(pick);
+    await emit({...pick,status:"confirmed",resultKind:"geometry",references:[selected!]});await retired;
+    const final=source.replace("Public: Old","Public: NewLine");expect(doc.getText()).toBe(final);
+    expect(patches).toEqual([{from,to:from+3,text:"NewLine"}]);
+    const after=await currentCompleted(final);
+    const evaluate=async(compiled:typeof before)=>evaluationPayloadToResult(await rust.evaluate(compiled.document.elements,buildEvaluationOptions({compiledDocument:compiled,evaluationLimitIndex:undefined})));
+    const old=await evaluate(before),next=await evaluate(after);expect(next.errors).toEqual([]);
+    for(const [id,row] of old.preMutationGeometry??[])if(row.name!=="Read")expect(next.preMutationGeometry?.get(id)).toEqual(row);
+    const beforeRecipe=before.runtimeTransformationRecipes?.[0]??before.transformationRecipes![0]!;
+    const afterRecipe=after.runtimeTransformationRecipes?.[0]??after.transformationRecipes![0]!;
+    expect(beforeRecipe.targets[0]!.ownerId).not.toBe(afterRecipe.targets[0]!.ownerId);
+    expect(old.computedGeometry.get(beforeRecipe.targets[0]!.ownerId)).not.toEqual(next.computedGeometry.get(beforeRecipe.targets[0]!.ownerId));
+    expect(old.computedGeometry.get(afterRecipe.targets[0]!.ownerId)).not.toEqual(next.computedGeometry.get(afterRecipe.targets[0]!.ownerId));
+    expect([...next.computedGeometry.values()].find(row=>row.name==="Read")).toMatchObject({x:101,y:12});
+    await undo();expect(doc.getText()).toBe(source);await redo();expect(doc.getText()).toBe(final);
+  },undefined,undefined,undefined,undefined,{nativeTransition:true});
 },60000);
 
 it("#2651 registered native generated export RHS preserves other members",async()=>{

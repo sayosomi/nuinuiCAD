@@ -1,7 +1,11 @@
 import type { CompiledDslDocument } from "./dslDocument";
 import type { DslReferencePickTarget } from "./dslReferencePickQuery";
+import { sourcePlacementFor } from "./dslSourceOutputProducts";
+import { parseDslAuthoredGeometryOperandReference, parseDslAuthoredTransformationTarget } from "./dslReferenceTokens";
+import { completedStageHeaderSourceForTarget, stageReferenceSlotsInStatement } from "./dslStageReferenceSource";
+import { resolveSourceLexicalPath } from "./sourceLexicalNamespaceIndex";
 import { publicSlotTarget } from "./moduleSemanticEditor";
-import { createDslSemanticOccurrenceIndex, savedModuleOccurrenceSourceView, dslSemanticOccurrenceSet, dslSemanticIdentityKey, type DslSemanticIdentity } from "./dslSemanticOccurrenceIndex";
+import { createDslSemanticOccurrenceIndex, savedModuleOccurrenceSourceView, semanticIdentityForModuleTarget, dslSemanticOccurrenceSet, dslSemanticIdentityKey, type DslSemanticIdentity } from "./dslSemanticOccurrenceIndex";
 import { authoredLogicalStatementIndexForRange, sourceOwnerForRuntimeElementId } from "./sourceOwnership";
 import { exactPhysicalSpan } from "./dslDiagnosticSpan";
 import { staticModuleOccurrencesFor } from "./referencePickExampleOccurrenceScope";
@@ -60,7 +64,7 @@ export const moduleExportPickReaders = (compiled:LastGoodDslDocument,target:DslR
   };
   const initialPaths=staticModuleOccurrencesFor(context,{documentId:context.rootDocumentId,localIdentity:selected.definition.statementId}).map(row=>row.runtimeInstancePath);
   if(!initialPaths.length)return null;
-  type Item={identity:DslSemanticIdentity;documentId:DocumentId;path:readonly string[]};
+  type Item={identity:DslSemanticIdentity;documentId:DocumentId;path:readonly string[];geometryValueId?:string};
   const queue:Item[]=initialPaths.map(path=>({identity:{kind:"module",target:selected.identity},documentId:context.rootDocumentId,path}));
   const visited=new Set<string>();
   const receivers=new Map<string,{endpoint:TypedDependencyEndpoint; fields:Set<string>; spans:{start:number;end:number}[]; dependencies:Set<string>;reads:Map<string,LoweredReader>}>();
@@ -69,9 +73,9 @@ export const moduleExportPickReaders = (compiled:LastGoodDslDocument,target:DslR
   const elements=new Map(compiled.document.elements.map(row=>[row.id,row]));
   const lower=(target:ModuleGeometrySourceTarget|ModuleGeometryPropertySourceTarget|null|undefined,path:readonly string[])=>{
     if(!target)return null;
-    if(target.kind==="deferredModuleExportProperty"||target.kind==="parameterProperty"||target.kind==="instanceViewMemberProperty")
+    if(target.kind==="deferredModuleExportProperty"||target.kind==="parameterProperty"||target.kind==="instanceViewMemberProperty"||target.kind==="geometryValueProperty")
       return runtime.resolvePropertyTarget(target,path,elements)??null;
-    if(target.kind==="deferredModuleExport"||target.kind==="parameter"||target.kind==="instanceViewMember")
+    if(target.kind==="deferredModuleExport"||target.kind==="parameter"||target.kind==="instanceViewMember"||target.kind==="geometryValue")
       return runtime.resolveInputTarget!(target,path);
     return null;
   };
@@ -81,6 +85,9 @@ export const moduleExportPickReaders = (compiled:LastGoodDslDocument,target:DslR
     return null;
   };
   const publicBindings=new Map<string,{path:readonly string[];input:RuntimeGeometryInputTarget}>();
+  const layoutOrigins=new Map<string,string>();
+  type StageOccurrence=NonNullable<ReturnType<typeof completedStageHeaderSourceForTarget>>["source"]["occurrences"][number];
+  const stageReaders=new Map<string,{proof:StageOccurrence;ordinals:Set<number>}>();
   const lineage:{identity:string;documentId:DocumentId;statementId:string;relativeFrom:number;relativeTo:number;path:readonly string[]}[]=[];
   const add=(endpoint:TypedDependencyEndpoint,fields:readonly string[],spans:readonly {start:number;end:number}[],dependencies:readonly string[],reads:readonly LoweredReader[]=[])=>{
     const id=typedDependencyEndpointId(endpoint),old=receivers.get(id);
@@ -88,7 +95,7 @@ export const moduleExportPickReaders = (compiled:LastGoodDslDocument,target:DslR
     fields.forEach(key=>row.fields.add(key));row.spans.push(...spans);dependencies.forEach(id=>row.dependencies.add(id));for(const read of reads)row.reads.set(read.key,read);receivers.set(id,row);
   };
   for(let i=0;i<queue.length;i++){
-    const {identity,documentId:definitionDocumentId,path:targetPath}=queue[i]!,key=dslSemanticIdentityKey(identity),visitKey=JSON.stringify([definitionDocumentId,key,targetPath]);
+    const {identity,documentId:definitionDocumentId,path:targetPath,geometryValueId}=queue[i]!,key=dslSemanticIdentityKey(identity),visitKey=JSON.stringify([definitionDocumentId,key,targetPath]);
     if(visited.has(visitKey))continue;visited.add(visitKey);
     const defining=sourceViewFor(definitionDocumentId);
     if(!defining?.compiled.moduleSemanticAnalysis)return null;
@@ -139,6 +146,64 @@ export const moduleExportPickReaders = (compiled:LastGoodDslDocument,target:DslR
         const physical=exactPhysicalSpan(authored.spans,statement,span);
         return physical?.segments.some(segment=>segment.from<=occurrence.from&&segment.to>=occurrence.to)??false;
       };
+      // A layout origin is a compiler-owned output product, not an
+      // evaluated drawable reader. Its selected public binding must match
+      // the exact authored placement and concrete instance path.
+      if(statement.kind==="place"){
+        if(documentId!==context.rootDocumentId||identity.kind!=="module"||identity.target.kind!=="moduleExportSlot"||
+          !statement.payloadSpans.origin||!contains(statement.payloadSpans.origin)||!authored.sourceLexicalNamespace)return null;
+        const span=statement.payloadSpans.origin,logical=authored.spans.logicalStatementByRangeFrom.get(statement.documentRange.from);
+        const reference=logical&&parseDslAuthoredGeometryOperandReference(logical.logicalText.slice(span.start,span.end));
+        const member=reference?.postfix?.[0];
+        if(!reference||reference.postfix?.length!==1||member?.kind!=="member"||member.optional)return null;
+        const receiver=resolveSourceLexicalPath(authored.sourceLexicalNamespace,statementIndex,reference.path,{authoredRolePath:true});
+        const instance=receiver.kind==="resolved"&&receiver.declaration.kind==="moduleInstance"?
+          analysis.instancesByStatementId.get(receiver.declaration.statementId):undefined;
+        if(!instance)return null;
+        if(JSON.stringify(context.runtimePathForInstance([],instance))!==JSON.stringify(targetPath))continue;
+        const binding=runtime.resolvePublishedGeometryInput!({instanceStatementId:instance.statementId,instanceIdentity:instance.identity,
+          exportName:member.name},[]);
+        const placement=sourcePlacementFor(compiled,statement,statementIndex,statementId)?.placement;
+        if(!placement||placement.origin.kind!=="point"||!binding||binding.input.kind!=="drawable"||
+          binding.input.geometryType!=="point"||binding.input.pointKey||binding.input.stagePath||
+          binding.exported.sourceSlot?.blockStatementId!==identity.target.statementId||
+          binding.exported.sourceSlot.entryIndex!==identity.target.entryIndex||placement.origin.pointId!==binding.input.elementId||
+          layoutOrigins.has(placement.id))return null;
+        layoutOrigins.set(placement.id,placement.origin.pointId);
+        continue;
+      }
+      if(statement.kind==="transformation"){
+        const headerSlots=stageReferenceSlotsInStatement(authored.spans,statement).filter(slot=>slot.phase==="stageHeader"&&contains(slot.logicalSpan));
+        if(headerSlots.length){
+          // Borrow the same full parser/header/recipe ownership proof used by
+          // direct stage-target Pick, then bind the *public reader* occurrence.
+          if(documentId!==context.rootDocumentId||headerSlots.length!==1||!authored.sourceLexicalNamespace)return null;
+          const header=headerSlots[0]!,ref=parseDslAuthoredTransformationTarget(header.source);
+          if(!ref||identity.kind!=="module"||identity.target.kind!=="moduleExportSlot")return null;
+          const member=ref.postfix?.find(item=>item.kind==="member");
+          if(member?.kind!=="member"||member.optional)return null;
+          const receiver=resolveSourceLexicalPath(authored.sourceLexicalNamespace,statementIndex,ref.path,{authoredRolePath:true});
+          const instance=receiver.kind==="resolved"&&receiver.declaration.kind==="moduleInstance"?
+            analysis.instancesByStatementId.get(receiver.declaration.statementId):undefined;
+          if(!instance)return null;
+          const owned=completedStageHeaderSourceForTarget(compiled,{sourceAnchor:{statementIndex,statementId,
+            statementRange:statement.documentRange,sourceRevision:statement.sourceRevision},range:header.range,
+            role:header.role,expectedGeometryInterface:header.geometryInterface,multiplicity:"single",syntax:"transformationTarget"});
+          if(!owned)return null;
+          for(const proof of owned.source.occurrences){
+            const path=proof.occurrence.runtimePath;
+            if(JSON.stringify(context.runtimePathForInstance(path,instance))!==JSON.stringify(targetPath))continue;
+            const binding=runtime.resolvePublishedGeometryInput!({instanceStatementId:instance.statementId,instanceIdentity:instance.identity,exportName:member.name},path);
+            const selector=proof.recipe.targets[header.ordinal];
+            if(!binding||binding.input.kind!=="drawable"||!selector||
+              binding.input.elementId!==selector.ownerId||binding.exported.sourceSlot?.blockStatementId!==identity.target.statementId||
+              binding.exported.sourceSlot.entryIndex!==identity.target.entryIndex)return null;
+            const old=stageReaders.get(proof.recipe.id)??{proof,ordinals:new Set<number>()};
+            old.ordinals.add(header.ordinal);stageReaders.set(proof.recipe.id,old);
+          }
+          continue;
+        }
+      }
       const def=analysis.definitions.find(d=>d.bodyStatementIds.includes(statementId));
       const body=def?.bodyStatements.find(item=>item.statementId===statementId);
       const geometrySites:readonly ModuleGeometryReferenceSite[]=body?.geometryReferences??analysis.rootGeometryReferencesByStatementId.get(statementId)??[];
@@ -183,6 +248,10 @@ export const moduleExportPickReaders = (compiled:LastGoodDslDocument,target:DslR
           const member=sourceTarget.kind==="instanceViewMember"?sourceTarget:sourceTarget.member;
           const binding=runtime.resolvePublishedGeometryInput!(member,path);
           return !!binding&&pathKey(binding.instancePath)===pathKey(targetPath);
+        }
+        if(sourceTarget?.kind==="geometryValue"||sourceTarget?.kind==="geometryValueProperty"){
+          return sourceTarget.statementId===geometryValueId&&
+            (sourceTarget.identity?.documentId??documentId)===definitionDocumentId&&pathKey(path)===pathKey(targetPath);
         }
         if(sourceTarget?.kind==="parameter"||sourceTarget?.kind==="parameterProperty")return pathKey(path)===pathKey(targetPath);
         return false;
@@ -234,6 +303,15 @@ export const moduleExportPickReaders = (compiled:LastGoodDslDocument,target:DslR
           const target=lower(site.target,path);if(!target)return null;
           reads.push({key:JSON.stringify([site.span.start,site.span.end,site.field]),target});
         }
+        // A static immutable alias may be flattened by the compiler into
+        // its backing geometry at later readers. Follow that declaration's
+        // canonical identity and exact occurrence, never the terminal ID.
+        const value=analysis.geometryValuesByStatementId.get(statementId);
+        if(value?.backingTarget&&!value.inlinePointOffset){
+          const aliasIdentity=semanticIdentityForModuleTarget(authored,{kind:"moduleSource",statementId});
+          if(!aliasIdentity)return null;
+          queue.push({identity:aliasIdentity,documentId,path,geometryValueId:statementId});
+        }
         const samePath=(other:readonly string[])=>JSON.stringify(path)===JSON.stringify(other);
         for(const element of compiled.document.elements){
           const owner=sourceOwnerForRuntimeElementId(compiled,element.id);
@@ -261,5 +339,5 @@ export const moduleExportPickReaders = (compiled:LastGoodDslDocument,target:DslR
       }
     }
   }
-  return {selected,receivers,lineage,publicBindings};
+  return {selected,receivers,lineage,publicBindings,layoutOrigins,stageReaders};
 };
