@@ -7143,13 +7143,6 @@ describe("#2728 registered F2 for a saved Module Group", () => {
         expect(mocks.applyEdit).not.toHaveBeenCalled();
         return;
       }
-      if (mode === "lexical capture") {
-        await expect(Promise.resolve(provider.provideRenameEdits(native, position, name, token)))
-          .rejects.toThrow("名前を変更すると参照先が変わります。");
-        expect(doc.getText()).toBe(source);
-        expect(mocks.applyEdit).not.toHaveBeenCalled();
-        return;
-      }
       if (mode.startsWith("stale ")) {
         const read = vscode.workspace.fs.readFile.bind(vscode.workspace.fs);
         const newer = source + "\n// Changed during Rename\n";
@@ -7187,8 +7180,11 @@ describe("#2728 registered F2 for a saved Module Group", () => {
         const mirror=panel.indexOf("line Mirror =");
         for(const match of panel.slice(mirror).matchAll(/draft::/g))expectedOffsets.push(mirror+match.index);
       }
+      const capturedReader=mode==="lexical capture"?panel.indexOf("source: draft::Axis")+"source: ".length:-1;
+      if(capturedReader>=0)expectedOffsets.push(capturedReader);
+      const replacementFor=(from:number)=>from===capturedReader?"::"+name:name;
       expect(ranges.map(({ from, to, text }) => [from, to, text]))
-        .toEqual(expectedOffsets.map(from => [from, from + "draft".length, name]));
+        .toEqual(expectedOffsets.map(from => [from, from + "draft".length, replacementFor(from)]));
 
       const client = createRustStdioParityClient(process.cwd(), {
         prebuiltBinaryPath: inject("rustStdioParityBinaryPath" as never) as unknown as string
@@ -7204,6 +7200,9 @@ describe("#2728 registered F2 for a saved Module Group", () => {
           const geometry = [...result.computedGeometry.entries()].sort(([a], [b]) => a.localeCompare(b));
           const shifted = geometry.find(([, shape]) => shape.name === "ShiftedAxis")?.[1];
           expect(shifted).toMatchObject({ kind: "offsetLine", start: { x: 3, y: 4 }, end: { x: 33, y: 4 } });
+          if(mode==="lexical capture")expect(geometry.find(([,shape])=>shape.name==="Read")?.[1]).toMatchObject({
+            start:{x:0,y:0},end:{x:30,y:0}
+          });
           return {
             geometry,
             layerVisibility: [...compiled.document.sourceLayerVisibilityValues ?? []],
@@ -7228,7 +7227,7 @@ describe("#2728 registered F2 for a saved Module Group", () => {
         });
         await expect(vscode.workspace.applyEdit(edit as unknown as vscode.WorkspaceEdit)).resolves.toBe(true);
         const next = expectedOffsets.reduceRight((text, offset) =>
-          text.slice(0, offset) + name + text.slice(offset + "draft".length), source);
+          text.slice(0, offset) + replacementFor(offset) + text.slice(offset + "draft".length), source);
         expect(doc.getText()).toBe(next);
         expect(mocks.applyEdit).toHaveBeenCalledTimes(1);
         expect(undo).toHaveLength(1);
@@ -8094,9 +8093,8 @@ it.each(["warning", "clean", "collision", "capture", "source-error"] as const)(
         });
       }
       const rename = () => Promise.resolve().then(() => provider.provideRenameEdits(native, caret, "new_angle", token));
-      if (variant === "collision" || variant === "capture" || variant === "source-error") {
-        await expect(rename()).rejects.toThrow(variant === "collision" ? "すでに存在します"
-          : variant === "capture" ? "参照解決が変わります" : undefined);
+      if (variant === "collision" || variant === "source-error") {
+        await expect(rename()).rejects.toThrow(variant === "collision" ? "すでに存在します" : undefined);
         expect(doc.getText()).toBe(source);
         expect(mocks.applyEdit).not.toHaveBeenCalled();
         return;
@@ -8112,7 +8110,8 @@ it.each(["warning", "clean", "collision", "capture", "source-error"] as const)(
       }).sort(([a], [b]) => a - b);
       const expectedOffsets = [nameAt, source.indexOf("startAngle: old_angle") + "startAngle: ".length,
         source.indexOf("endAngle: old_angle") + "endAngle: ".length];
-      expect(ranges).toEqual(expectedOffsets.map(from => [from, from + "old_angle".length, "new_angle"]));
+      expect(ranges).toEqual(expectedOffsets.map(from => [from, from + "old_angle".length,
+        variant==="capture"&&from!==nameAt?"::new_angle":"new_angle"]));
       expect(doc.getText()).toBe(source);
       expect(mocks.applyEdit).not.toHaveBeenCalled();
 
@@ -8125,7 +8124,7 @@ it.each(["warning", "clean", "collision", "capture", "source-error"] as const)(
       const updated = await settled(renamed);
       expect(await readFile(path, "utf8")).toBe(source);
 
-      if (variant === "warning") {
+      if (variant === "warning" || variant === "capture") {
         const client = createRustStdioParityClient(process.cwd(), {
           prebuiltBinaryPath: inject("rustStdioParityBinaryPath" as never) as unknown as string
         });
