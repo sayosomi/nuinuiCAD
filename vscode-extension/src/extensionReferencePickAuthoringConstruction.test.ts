@@ -1,3 +1,4 @@
+import { writeFile } from "node:fs/promises";
 import { emitDocumentChange, mocks, trackMock } from "./extensionTestFixture";
 import { sourceReferenceText } from "../../src/model/moduleSemanticCandidateBoundary";
 import { buildEvaluationOptions } from "../../src/geometry/productionEvaluationContext";
