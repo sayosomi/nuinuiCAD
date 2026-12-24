@@ -1,3 +1,5 @@
+import { referenceSpellingCandidateEdits } from "./dslReferenceSpellingCandidates";
+import { sourceOperationGraphRootForSnapshot, sourceOperationGraphDocument } from "../document/sourceOperationAuthority";
 import { classifyDslCaretHit } from "./dslCaretTarget";
 import { exactPhysicalSpan } from "./dslDiagnosticSpan";
 import type { CompiledDslDocument } from "./dslDocument";
@@ -11,7 +13,9 @@ import { resolveSourceLexicalPath } from "./sourceLexicalNamespaceIndex";
 export const proveImportedModuleCallee = (
   source: SourceSnapshot, compiled: CompiledDslDocument, useIndex: number
 ) => {
-  const runtime = compiled.moduleRuntimeContext;
+  const authority=sourceOperationGraphRootForSnapshot(compiled,source);
+  if(authority.status!=="ready")return null;
+  const runtime=authority.context;
   const analysis = compiled.moduleSemanticAnalysis;
   const use = compiled.statements[useIndex];
   const namespace = compiled.sourceLexicalNamespace;
@@ -33,9 +37,7 @@ export const proveImportedModuleCallee = (
         !openingId || scope.id !== `example:${openingId}` || indexes.get(openingId) !== opening ||
         compiled.statements[opening]?.kind !== "example") return null;
   }
-  const root = runtime.documentFor(runtime.rootDocumentId);
-  if (root?.source.kind !== "root-current" || root.source.normalizedSource !== source.normalizedSource ||
-      root.source.sourceRevision !== source.sourceRevision) return null;
+  const root=authority.rootDocument;
   const id = ids.get(useIndex);
   const instance = id ? analysis.instancesByStatementId.get(id) : undefined;
   const imported = instance?.authoredCalleeImport;
@@ -47,10 +49,11 @@ export const proveImportedModuleCallee = (
       instance.documentId !== root.documentId || !imported || !callee || !identity || identity.documentId === root.documentId ||
       identity.localIdentity !== callee.definitionStatementId || identity.documentId !== callee.definitionDocumentId ||
       imported.span.start !== use.moduleNameSpan.start || imported.span.end !== use.moduleNameSpan.end) return null;
-  const owner = runtime.documentFor(identity.documentId);
+  const savedOwner=sourceOperationGraphDocument(runtime,identity.documentId);
+  if(savedOwner.status!=="ready")return null;
+  const owner=savedOwner.document;
   const definition = runtime.definitionFor(identity);
-  if (owner?.source.kind !== "dependency-saved" || owner.sourceIdentity.kind !== "dependency-saved" ||
-      owner.sourceIdentity.savedSourceFingerprint !== owner.source.savedSourceFingerprint ||
+  if (owner.source.kind !== "dependency-saved" ||
       definition?.statementId !== callee.definitionStatementId || definition.statementIndex !== callee.definitionStatementIndex ||
       owner.statementIdByStatementIndex.get(definition.statementIndex) !== definition.statementId ||
       owner.statements[definition.statementIndex]?.kind !== "moduleDefinition") return null;
@@ -85,8 +88,14 @@ export const importedModuleCalleeSpellingEdits = (
     if (lookup.kind !== "resolved" || lookup.declaration.kind !== "import" ||
         lookup.declaration.statementId !== imported.statementId || lookup.declaration.statementIndex !== imported.statementIndex) return null;
   }
-  const absolute = parsed.reference.path.absolute;
-  const newText = absolute ? use.moduleName.slice(2) : "::" + use.moduleName;
-  const edit = { ...range, expectedText: use.moduleName, newText };
-  return absolute ? { shorten: edit } : { expand: edit };
+  const segments=parsed.reference.path.segments;
+  return referenceSpellingCandidateEdits({
+    source,range,expectedText:use.moduleName,segments,expansionAbsolute:true,
+    proveCandidate:candidate=>candidate.segments.length===segments.length&&candidate.segments.every((segment,i)=>segment===segments[i]),
+    formatCandidate:candidate=>{
+      if(candidate.segments.length!==segments.length)return null;
+      const relative=parsed.reference.path.absolute?use.moduleName.slice(2):use.moduleName;
+      return candidate.absolute?"::"+relative:relative;
+    }
+  });
 };

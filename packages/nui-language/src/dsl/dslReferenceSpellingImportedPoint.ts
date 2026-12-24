@@ -1,3 +1,5 @@
+import { referenceSpellingCandidateEdits } from "./dslReferenceSpellingCandidates";
+import { sourceOperationGraphRootForSnapshot, sourceOperationGraphDocument } from "../document/sourceOperationAuthority";
 import { classifyDslCaretHit } from "./dslCaretTarget";
 import { exactPhysicalSpan } from "./dslDiagnosticSpan";
 import type { CompiledDslDocument } from "./dslDocument";
@@ -13,18 +15,19 @@ export const importedPublicPointSpellingEdits = (
   source: SourceSnapshot, compiled: CompiledDslDocument, index: number, caret: number
 ) => {
   const use = compiled.statements[index];
-  const runtime = compiled.moduleRuntimeContext;
+  const authority=sourceOperationGraphRootForSnapshot(compiled,source);
+  if(authority.status!=="ready")return null;
+  const runtime=authority.context;
   const analysis = compiled.moduleSemanticAnalysis;
   const namespace = compiled.sourceLexicalNamespace;
   const map = compiled.statementMap;
   if (use?.kind !== "element" || use.type !== "offsetPoint" || use.construction !== "offset" || use.enclosing ||
       use.sourceRevision !== source.sourceRevision || map?.sourceRevision !== source.sourceRevision ||
       !namespace || !runtime?.valid || analysis?.documentId !== runtime.rootDocumentId) return null;
-  const root = runtime.documentFor(runtime.rootDocumentId);
+  const root=authority.rootDocument;
   const useId = map.statementIdByStatementIndex?.get(index);
   if (!useId || map.statementIndexByStatementId?.get(useId) !== index ||
-      root?.source.kind !== "root-current" || root.source.normalizedSource !== source.normalizedSource ||
-      root.source.sourceRevision !== source.sourceRevision || root.statementIdByStatementIndex.get(index) !== useId) return null;
+      root.statementIdByStatementIndex.get(index) !== useId) return null;
   const sites = analysis.rootGeometryReferencesByStatementId.get(useId)?.filter(site => site.parameterKey === "fromPoint");
   if (sites?.length !== 1) return null;
   const site = sites[0]!;
@@ -45,9 +48,8 @@ export const importedPublicPointSpellingEdits = (
       root.statementIdByStatementIndex.get(instance.statementIndex) !== instance.statementId ||
       !definitionIdentity || definitionIdentity.documentId === runtime.rootDocumentId ||
       exportedIdentity?.documentId !== definitionIdentity.documentId) return null;
-  const owner = runtime.documentFor(definitionIdentity.documentId);
-  if (owner?.source.kind !== "dependency-saved" || owner.sourceIdentity.kind !== "dependency-saved" ||
-      owner.sourceIdentity.savedSourceFingerprint !== owner.source.savedSourceFingerprint) return null;
+  const savedOwner=sourceOperationGraphDocument(runtime,definitionIdentity.documentId);
+  if(savedOwner.status!=="ready"||savedOwner.document.source.kind!=="dependency-saved")return null;
   const parsed = parseDslAuthoredGeometryOperandReference(reference.source);
   const member = parsed?.postfix?.length === 1 ? parsed.postfix[0] : undefined;
   if (!parsed || parsed.path.segments.length !== 1 || parsed.path.segments[0] !== target.instanceName ||
@@ -74,6 +76,8 @@ export const importedPublicPointSpellingEdits = (
   for (const absolute of [false, true]) {
     if (resolve?.(index, { absolute, segments: parsed.path.segments }, member.name) !== pointId) return null;
   }
-  const edit = { ...range, expectedText: parsed.pathText, newText: parsed.path.absolute ? target.instanceName : `::${target.instanceName}` };
-  return parsed.path.absolute ? { shorten: edit } : { expand: edit };
+  return referenceSpellingCandidateEdits({
+    source,range,expectedText:parsed.pathText,segments:parsed.path.segments,expansionAbsolute:true,
+    proveCandidate:candidate=>resolve?.(index,candidate,member.name)===pointId
+  });
 };

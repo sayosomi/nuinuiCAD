@@ -10,7 +10,7 @@ import { isModuleShorthandArgument } from "./dslModuleParser";
 import { parseDslSourceReference, type DslReferencePath } from "./dslReferenceTokens";
 import type { SourceSnapshot } from "./logicalStatementSourceMap";
 import type { DslSpan, DslStatement } from "./dslTypes";
-import { resolveSourceLexicalPathSegments } from "./sourceLexicalNamespaceIndex";
+import { resolveSourceLexicalPathSegments, sameSourceLexicalDeclaration } from "./sourceLexicalNamespaceIndex";
 
 const sameSpan = (left: DslSpan | null | undefined, right: DslSpan) =>
   left?.start === right.start && left.end === right.end;
@@ -197,8 +197,7 @@ export const localModuleSuppliedArgumentSpellingSiteAt = (
     if (path.absolute && (caller || !separated)) return false;
     const lookup = resolveSourceLexicalPathSegments(namespace, useIndex, path);
     const candidate = lookup.segments.at(-1);
-    return lookup.lookup.kind === "resolved" && candidate?.kind === declaration.kind &&
-      candidate.statementId === declaration.statementId;
+    return lookup.lookup.kind === "resolved" && sameSourceLexicalDeclaration(candidate,declaration);
   };
   return { reference: parsed.reference, range: span, declaration, closedScopeId: caller?.bodyScopeId, terminalNamespace: undefined, candidateProof };
 };

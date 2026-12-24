@@ -481,6 +481,12 @@ it("uses only the fresh root's record template even when an ordinary saved impor
   const caret = second.source.normalizedSource.lastIndexOf("::margin") + 1;
   expect(queryDslReferenceSpellingEdits(second.source, second.compiled, caret).shorten?.newText).toBe("margin");
   expect(queryDslReferenceSpellingEdits(second.source, first.compiled, caret)).toEqual({});
+  const independent = await build(11, "margin");
+  expect(queryDslReferenceSpellingEdits(independent.source,independent.compiled,caret).shorten?.newText).toBe("margin");
+  expect(queryDslReferenceSpellingEdits(second.source,{
+    ...second.compiled,moduleRuntimeContext:independent.compiled.moduleRuntimeContext
+  },caret)).toEqual({});
+
   expect(second.compiled.recordDefinitionScalarTemplates).not.toBe(first.compiled.recordDefinitionScalarTemplates);
   expect(queryDslReferenceSpellingEdits(second.source, {
     ...second.compiled, recordDefinitionScalarTemplates: first.compiled.recordDefinitionScalarTemplates
