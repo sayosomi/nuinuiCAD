@@ -1,3 +1,5 @@
+import { CanvasOwnerSegment } from "../components/CanvasOwnerCaption";
+import type { SourceLexicalCaptionKind } from "../model/sourceLexicalCaptions";
 import { useCallback, useEffect, useId, useLayoutEffect, useRef, useState } from "react";
 import { ReferenceCandidateAffordance } from "../components/CanvasOverlapCandidateMenu";
 import { CanvasMeasuredPopup } from "../components/CanvasMeasuredPopup";
@@ -79,8 +81,9 @@ export const VSCodeReferencePickCandidateTree = ({
     else groups.push({ heading: row.heading, items: [{ row, index }] });
   });
 
-  const renderItem = ({ key, label, level, position, siblingCount, isExpanded, detail }: {
-    key: string; label: string; level: number; position: number; siblingCount: number; isExpanded?: boolean; detail: string;
+  const renderItem = ({ key, label, level, position, siblingCount, isExpanded, detail,scopeKind,labelParts }: {
+    key:string;label:string;level:number;position:number;siblingCount:number;isExpanded?:boolean;detail:string;
+    scopeKind?:SourceLexicalCaptionKind;labelParts?:readonly {text:string;kind?:SourceLexicalCaptionKind}[];
   }, index: number) => {
     const active = key === activeId;
     const id = itemId(index);
@@ -110,7 +113,8 @@ export const VSCodeReferencePickCandidateTree = ({
         <strong id={labelId}>
           {isExpanded !== undefined ? <ReferenceCandidateAffordance kind="disclosure" expanded={isExpanded} legacyText={!leafAffordance} />
             : leafAffordance ? <ReferenceCandidateAffordance kind={leafAffordance} /> : null}
-          {label}
+          {scopeKind?<CanvasOwnerSegment label={label} kind={scopeKind}/>
+            :labelParts?labelParts.map((part,i)=>part.kind?<CanvasOwnerSegment key={i} label={part.text} kind={part.kind}/>:<span key={i}>{part.text}</span>):label}
         </strong>
         {detail ? <small id={detailId}>{detail}</small> : null}
       </button>
@@ -119,7 +123,8 @@ export const VSCodeReferencePickCandidateTree = ({
 
   const renderRow = ({ node, level, position, siblingCount }: ReferencePickBrowseRow, index: number) =>
     renderItem({ key: node.id, label: node.label, level, position, siblingCount,
-      isExpanded: node.kind === "branch" ? expanded.has(node.id) : undefined, detail: detailFor(node) }, index);
+      isExpanded:node.kind==="branch"?expanded.has(node.id):undefined,detail:detailFor(node),
+      ...(node.kind==="branch"?{scopeKind:node.scopeKind,labelParts:node.labelParts}:{}) },index);
 
   return (
     <CanvasMeasuredPopup

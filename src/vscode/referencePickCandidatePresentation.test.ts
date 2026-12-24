@@ -256,7 +256,7 @@ describe("Browse candidate tree presentation", () => {
 
 it("groups canonical source scopes without changing leaf identity or Copy heading", () => {
   const base = "Pattern::Guide::Seam::Ends::Detail::Rail";
-  const scopes = ["Pattern", "Guide", "Seam", "Ends", "Detail"].map(label => ({ id: label, label }));
+  const scopes = ["Pattern", "Guide", "Seam", "Ends", "Detail"].map(label => ({ id: label, label,kind:"namespace" as const }));
   const option = { ...geometryOption(base), presentationPath: { scopes, name: "Rail" } };
   const hits = ["runtime-one", "runtime-two"].map(candidateElementId => ({ candidateElementId, option }));
   const roots = referencePickBrowseTree(hits, true);
