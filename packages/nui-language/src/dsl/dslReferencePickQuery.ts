@@ -658,6 +658,12 @@ const numericOperandTarget = (
   provenIndexedOperand = false
 ): NumericOperandTarget | null => {
   if (logicalPosition < expressionSpan.start || logicalPosition > expressionSpan.end) return null;
+  // An untyped geometry marker is not a numeric property operand. Its
+  // physical cell still owns the caret and must not redirect to another
+  // compatible numeric token on the same line.
+  if(source.slice(expressionSpan.start,expressionSpan.end).trim()===UNASSIGNED_GEOMETRY_REFERENCE_TOKEN){
+    noteUnsupportedAuthoredOperand?.();return null;
+  }
   const expectation: PickExpectation = {
     expectedGeometryInterface: "path",
     role: "numericPropertyBase",
@@ -1279,6 +1285,11 @@ const targetCandidateAt = (
   if (!anchor) return null;
 
   const authored = compiled.statements[anchor.statementIndex];
+  if(authored&&numericReferenceSourceSitesInStatement(authored).some(site=>
+    site.expression.trim()===UNASSIGNED_GEOMETRY_REFERENCE_TOKEN&&
+    exact.logicalPosition>=site.span.start&&exact.logicalPosition<=site.span.end)){
+    noteUnsupportedAuthoredOperand?.();return null;
+  }
   if(authored?.kind==="typedDeclaration"){
     const pure=pureConstructionCandidateAt(compiled,exact,anchor,position,queryCache);
     if(pure.candidate)return pure.candidate;

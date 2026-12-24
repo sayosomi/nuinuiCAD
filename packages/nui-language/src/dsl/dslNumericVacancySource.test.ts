@@ -3,6 +3,7 @@ import { analyzeMultiDocumentModuleSemantics,buildMultiDocumentImportGraph,docum
 import { createModuleRuntimeContext } from "./moduleRuntimeContext";
 import { compileDslDocument } from "./dslDocument";
 import { numericVacancySlotsFor } from "./dslNumericVacancySource";
+import { queryDslReferencePickTarget } from "./dslReferencePickQuery";
 it.each(["point Reader=coordinate(x:,y:3)","const N:number="].flatMap(line=>["example","module"].map(scope=>({scope,line}))))("projects only the typed empty cell $scope $line",async ({scope,line})=>{
  const body=["point A=coordinate(x:5,y:7)",line,...(line.startsWith("const")?["point Use=coordinate(x:N,y:1)"]:[])];
  const normalizedSource=["nui 1",...(scope==="module"?["module Part() {",...body,"}","example {","instance First=Part()","instance Second=Part()","}"]:["example {",...body,"}"])].join("\n");
@@ -14,4 +15,15 @@ it.each(["point Reader=coordinate(x:,y:3)","const N:number="].flatMap(line=>["ex
  expect(compiled.document).toBeNull();
  expect(compiled.graphUnassignedReferenceTargets?.get(3)).toMatchObject([{numericVacancy:true,role:"numericPropertyBase"}]);
  expect(compiled.unassignedReferenceDraft?.compiled.document?.elements.map(x=>x.name)).toEqual(scope==="module"?["First","A","Second","A"]:["A"]);
+});
+
+
+it("unsupported numeric geometry marker cannot redirect to a sibling scalar",()=>{
+  const normalizedSource="nui 1\npoint A=coordinate(x:5,y:7)\npoint Reader=coordinate(x:<?>,y:3)";
+  const sourceRevision=31,compiled=compileDslDocument(normalizedSource,{sourceRevision,stagedRootScalarReferenceRoles:true});
+  const source={normalizedSource,sourceRevision},semantic={compiled,sourceRevision};
+  const start=normalizedSource.indexOf("<?>");
+  for(let position=start;position<=start+3;position++)expect(queryDslReferencePickTarget({source,semantic,position})).toBeNull();
+  const y=normalizedSource.lastIndexOf("3");
+  expect(queryDslReferencePickTarget({source,semantic,position:y})).toMatchObject({role:"numericPropertyBase",range:{from:y,to:y+1}});
 });
