@@ -1694,8 +1694,8 @@ describe("#2570 S2a registered transformCopy slot command (contract fixture)", (
     expect(covered.sort()).toEqual(registry.sort());
   });
   it.each((["file","example"] as const).flatMap(owner=>registeredBuiltinFixtures.flatMap(({builtin,picks,expected:expectedValue})=>[0,1,2].flatMap(depth=>
-    [true,false].map(saved=>({owner,builtin,picks,expectedValue,depth,saved,withModule:owner==="example"&&depth===2,order:builtin==="pathDistance"?[[0,1,2],[0,2,1],[1,0,2],[1,2,0],[2,0,1],[2,1,0]][depth*2+(saved?0:1)]!:(saved?[0,1]:[1,0])}))))))(
-    "#2916 registered document $owner whole $builtin depth=$depth saved=$saved order=$order",async({owner,builtin,picks,expectedValue,depth,saved,withModule,order})=>{
+    [true,false].flatMap(saved=>[false,...(saved&&(owner==="file"?depth===1:depth===2)?[true]:[])].map(native=>({owner,builtin,picks,expectedValue,depth,saved,native,withModule:owner==="example"&&depth===2,order:builtin==="pathDistance"?[[0,1,2],[0,2,1],[1,0,2],[1,2,0],[2,0,1],[2,1,0]][depth*2+(saved?0:1)]!:(saved?[0,1]:[1,0])})))))))(
+    "#2916 registered document $owner whole $builtin depth=$depth saved=$saved order=$order native=$native",async({owner,builtin,picks,expectedValue,depth,saved,withModule,order,native})=>{
       const source=documentMeasurementFixture(owner,builtin,depth,saved,withModule);
       const valuePosition=(text:string,ordinal:number)=>{
         const start=text.indexOf(builtin+"(",text.indexOf("const Measure"))+builtin.length+1;
@@ -1704,18 +1704,18 @@ describe("#2570 S2a registered transformCopy slot command (contract fixture)", (
         }
         return ordinal===0?start:text.indexOf(",",start)+1;
       };
-      await setupNative(source,valuePosition(source,order[0]!),"<?>",async({doc,editor,run,replies,patches,emit,pickListenerCount,waitForPickRetirement,currentDraftAt,currentCompleted,acknowledge,rust,undo})=>{
+      await setupNative(source,valuePosition(source,order[0]!),"<?>",async({doc,editor,runAndWaitForPickStart,patches,emit,pickListenerCount,waitForPickRetirement,currentDraftAt,currentCompleted,acknowledge,rust,undo,redo})=>{
         let expected=source;let previous:number|undefined;const edits:typeof patches=[];
         for(const ordinal of order){
           const at=valuePosition(expected,ordinal),anchor=doc.positionAt(at),active=doc.positionAt(at+3);
           Object.assign(editor.selection,{anchor,active,start:anchor,end:active,isEmpty:false});editor.selections=[editor.selection];await acknowledge();
           const draft=await currentDraftAt(at+1);expect(draft.compiled.document).toBeNull();expect(draft.compiled.unassignedReferenceDraft?.measurementSource?.scalarId).toBeDefined();
-          const idle=pickListenerCount();await run();
-          const request=await vi.waitFor(()=>{const r=replies().findLast(q=>q.type==="referencePickStartRequest");
-            if(!r?.graphSnapshot||r.requestId===previous)throw Error("missing typed measurement graph");return r;},{timeout:5000});previous=request.requestId;
+          const idle=pickListenerCount();const request=await runAndWaitForPickStart();expect(request.requestId).not.toBe(previous);previous=request.requestId;
           const started=request.graphSnapshot!.result;if(started.status!=="started")throw Error("document draft rejected");
           const selected=started.candidateReferences.find(ref=>sourceReferenceText(ref,true)===picks[ordinal]);expect(selected).toBeDefined();
-          await emit(started);const retired=waitForPickRetirement(idle);await emit({...started,status:"confirmed",resultKind:"geometry",references:[selected!]});await retired;
+          await emit(started);const retired=waitForPickRetirement(idle);
+          const wire=mocks.actualNativeRustProcess&&vi.spyOn(mocks.actualNativeRustProcess,"requestWithWireReceipt");
+          try{await emit({...started,status:"confirmed",resultKind:"geometry",references:[selected!]});await retired;if(native)expect(wire).toHaveBeenCalledTimes(2);}finally{wire?.mockRestore();}
           expected=expected.slice(0,at)+picks[ordinal]+expected.slice(at+3);edits.push({from:at,to:at+3,text:picks[ordinal]!});
           expect(doc.getText()).toBe(expected);expect(patches).toEqual(edits);
         }
@@ -1724,9 +1724,9 @@ describe("#2570 S2a registered transformCopy slot command (contract fixture)", (
         expect(evaluation.errors).toEqual([]);
         const reader=[...evaluation.computedGeometry.values()].find(g=>g.name==="Reader");
         expect(reader?.kind).toBe("point");if(reader?.kind==="point")expect(reader.x).toBeCloseTo(2*expectedValue,10);
-        for(let undoIndex=0;undoIndex<order.length;undoIndex++)await undo();expect(doc.getText()).toBe(source);
-      });
-    });
+        for(let undoIndex=0;undoIndex<order.length;undoIndex++)await undo();expect(doc.getText()).toBe(source);if(native){for(let i=0;i<order.length;i++)await redo();expect(doc.getText()).toBe(expected);}
+      },undefined,undefined,undefined,undefined,native?{nativeTransition:true}:undefined);
+    },60000);
 
   it.each((["file","example"] as const).flatMap(owner=>["extract","transformCopy","bezier","prefix"].flatMap(kind=>
     [[0,1,2],[2,1,0]].map(order=>({owner,kind,order})))))(
@@ -2499,7 +2499,7 @@ describe("#2570 S2a registered transformCopy slot command (contract fixture)", (
     });
   });
 
-  it.each([false,true].flatMap(saved=>["binding","parameter"].flatMap(site=>[false,true].flatMap(draft=>[false,...(!draft?[true]:[])].map(native=>({saved,site,draft,native}))))) )(
+  it.each([false,true].flatMap(saved=>["binding","parameter"].flatMap(site=>[false,true].flatMap(draft=>[false,true].map(native=>({saved,site,draft,native}))))) )(
     "#2916 nested measurement occurrence $site draft=$draft saved=$saved native=$native",async({saved,site,draft,native})=>{
       const old=draft?"<?>":"B";
       const source=["nui 1",...(saved?['import "./lib.nui" as lib']:[]),"module Inner(dx:number) {",

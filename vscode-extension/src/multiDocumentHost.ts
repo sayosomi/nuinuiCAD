@@ -2549,7 +2549,7 @@ export class VscodeMultiDocumentHost implements vscode.Disposable {
 
   private async verifyWholeMeasurementDraftCompletion(document:vscode.TextDocument,edit:{
     range:{from:number;to:number};replacement:string;
-  },evaluate:(prepared:PreparedRustEvaluation)=>Promise<EvaluationResult>):Promise<boolean>{
+  },evaluate:(prepared:PreparedRustEvaluation)=>Promise<EvaluationResult>,nativeProcess?:RustEvaluationProcess):Promise<boolean>{
     const current=await this.currentRootSemanticStateFor(document);
     if(!current?.isCurrent()||!this.options.semanticRootCompiler)return false;
     const {graph,compiled}=current;
@@ -2559,7 +2559,6 @@ export class VscodeMultiDocumentHost implements vscode.Disposable {
       semantic:{compiled,sourceRevision:graph.rootSource.sourceRevision}});
     if(!target||target.range.from!==edit.range.from||target.range.to!==edit.range.to||
        !(wholeMeasurementDraftSourceAtTarget(compiled,target)||parameterMeasurementTupleDraftAtTarget(compiled,target)))return false;
-    const parameterTuple=parameterMeasurementTupleDraftAtTarget(compiled,target);
     const execution=compiled.unassignedReferenceDraft?.compiled;
     if(!execution||!isLastGoodDslDocument(execution))return false;
     const state=this.diagnosticsStateFor(document);
@@ -2571,60 +2570,83 @@ export class VscodeMultiDocumentHost implements vscode.Disposable {
     }));
     try{
       const before=prepare(execution);if(!before.rustEligible)return false;
-      const oldEvaluation=await evaluate(before);
-      const scalarReceipt=!parameterTuple?measurementDraftTupleReceiptFor(compiled,before,oldEvaluation):null;
-      const parameterReceipt=parameterTuple?parameterMeasurementDraftTupleReceiptFor(compiled,before,oldEvaluation):null;
-      const receipt=parameterReceipt??scalarReceipt;
-      const candidateCompiled=measurementDraftCandidateCompiled(compiled);
-      if(!receipt||!candidateCompiled||!current.isCurrent()||!valid())return false;
-      const catalogs=new Map(receipt.source.slots.map(slot=>[slot.ordinal,referencePickCandidates({
-        compiled:candidateCompiled,evaluation:oldEvaluation,target:slot.target,excludeCyclicSourceReferences:true,
-        stagedAuthoredMembers:compiled.stagedRootScalarReferenceRoles
-      })]));
-      const scalarProposals=scalarReceipt?[...measurementDraftReplacementProposals(candidateCompiled,scalarReceipt,target,before,oldEvaluation,catalogs).values()]
-        .filter(proposal=>proposal.replacement===edit.replacement):[];
-      const parameterProposals=parameterReceipt?[...measurementDraftReplacementProposals(candidateCompiled,parameterReceipt,target,before,oldEvaluation,catalogs).values()]
-        .filter(proposal=>proposal.replacement===edit.replacement):[];
-      if(scalarProposals.length+parameterProposals.length!==1)return false;
-      const proposal=scalarProposals[0]??parameterProposals[0]!;
+      const exact=()=>current.isCurrent()&&valid();
       const rebuild=savedReferencePickGraphRebuilder(graph,this.options.declarationContributors,this.options.stagedRootScalarReferenceRoles);
       const text=graph.rootSource.normalizedSource;
       const next=await rebuild?.(text.slice(0,edit.range.from)+edit.replacement+text.slice(edit.range.to),artifact.statementIdByStatementIndex);
-      if(!next||!current.isCurrent()||!valid())return false;
+      if(!next||!exact())return false;
       const completed=this.options.semanticRootCompiler(next,{counterfactual:{previous:compiled,edit}});
-      if(!completed||completed.moduleRuntimeContext?.graph!==next)return false;
-      let accepted=false;
-      if(proposal.completion){
-        if(!isLastGoodDslDocument(completed)||completed.diagnostics.some(item=>item.severity==="error"))return false;
-        const after=prepare(completed);if(!after.rustEligible)return false;
-        const final=await evaluate(after);
-        if(parameterReceipt&&parameterProposals[0]?.completion&&parameterTuple?.source.site.kind==="parameter"){
-          const site=parameterTuple.source.site;
-          const index=completed.statementMap.statementIndexByStatementId?.get(target.sourceAnchor.statementId);
-          const sources=index===undefined?[]:measurementSourceOwnersFor(completed,index).filter(source=>
-            source.site.kind==="parameter"&&source.site.parameterKey===site.parameterKey&&source.callOrdinal===parameterTuple.source.callOrdinal);
-          const actual=sources.length===1?measurementParameterExecutionReceiptFor(completed,sources[0]!,after,final):null;
-          accepted=!!actual&&parameterMeasurementDraftCompletionMatches(parameterReceipt,parameterProposals[0].completion,actual)&&
-            releasedDraftPublicationsMatch(execution,parameterReceipt.excludedStatementIds,oldEvaluation,completed,new Set<string>(),after,final,isDeepStrictEqual);
-        }else if(scalarReceipt&&scalarProposals[0]?.completion){
-          const actual=measurementExecutionReceiptFor(completed,target.sourceAnchor.statementIndex,after,final);
-          accepted=!!actual&&measurementReplacementMatches(scalarReceipt,scalarProposals[0].completion,actual)&&
-            measurementDraftCompletionRetentionMatches(scalarReceipt,oldEvaluation,completed,actual,after,final,isDeepStrictEqual);
+      const nextExecution=completed?.unassignedReferenceDraft?.compiled??completed;
+      if(!completed||completed.moduleRuntimeContext?.graph!==next||!nextExecution||!isLastGoodDslDocument(nextExecution))return false;
+      const after=prepare(nextExecution);if(!after.rustEligible)return false;
+      const frames=nativeProcess instanceof RustEvaluationProcess?
+        await this.nativeTransitionFrames(execution,nextExecution,before,after,nativeProcess,exact,compiled,completed):undefined;
+      if(nativeProcess instanceof RustEvaluationProcess&&!frames)return false;
+      const oldEvaluation=frames?.before.frame.result??await evaluate(before);
+      const final=frames?.after.frame.result??await evaluate(after);
+      if(!exact())return false;
+      const operationMatches=(old:CompiledDslDocument,next:CompiledDslDocument,oldTarget:typeof target)=>{
+        const oldExec=old.unassignedReferenceDraft?.compiled,newExec=next.unassignedReferenceDraft?.compiled??next;
+        if(!oldExec||!newExec||!isLastGoodDslDocument(oldExec)||!isLastGoodDslDocument(newExec))return false;
+        const initial=prepare(oldExec),finalPrepared=prepare(newExec);
+        const parameterTuple=parameterMeasurementTupleDraftAtTarget(old,oldTarget);
+        const scalarReceipt=!parameterTuple?measurementDraftTupleReceiptFor(old,initial,oldEvaluation):null;
+        const parameterReceipt=parameterTuple?parameterMeasurementDraftTupleReceiptFor(old,initial,oldEvaluation):null;
+        const receipt=parameterReceipt??scalarReceipt;
+        const candidateCompiled=measurementDraftCandidateCompiled(old);
+        if(!receipt||!candidateCompiled||!exact())return false;
+        const catalogs=new Map(receipt.source.slots.map(slot=>[slot.ordinal,referencePickCandidates({
+          compiled:candidateCompiled,evaluation:oldEvaluation,target:slot.target,excludeCyclicSourceReferences:true,
+          stagedAuthoredMembers:old.stagedRootScalarReferenceRoles
+        })]));
+        const scalarProposals=scalarReceipt?[...measurementDraftReplacementProposals(candidateCompiled,scalarReceipt,oldTarget,initial,oldEvaluation,catalogs).values()]
+          .filter(proposal=>proposal.replacement===edit.replacement):[];
+        const parameterProposals=parameterReceipt?[...measurementDraftReplacementProposals(candidateCompiled,parameterReceipt,oldTarget,initial,oldEvaluation,catalogs).values()]
+          .filter(proposal=>proposal.replacement===edit.replacement):[];
+        if(scalarProposals.length+parameterProposals.length!==1)return false;
+        const proposal=scalarProposals[0]??parameterProposals[0]!;
+        if(proposal.completion){
+          if(!isLastGoodDslDocument(next)||next.diagnostics.some(item=>item.severity==="error"))return false;
+          if(parameterReceipt&&parameterProposals[0]?.completion&&parameterTuple?.source.site.kind==="parameter"){
+            const site=parameterTuple.source.site;
+            const index=next.statementMap.statementIndexByStatementId?.get(oldTarget.sourceAnchor.statementId);
+            const sources=index===undefined?[]:measurementSourceOwnersFor(next,index).filter(source=>
+              source.site.kind==="parameter"&&source.site.parameterKey===site.parameterKey&&source.callOrdinal===parameterTuple.source.callOrdinal);
+            const actual=sources.length===1?measurementParameterExecutionReceiptFor(next,sources[0]!,finalPrepared,final):null;
+            return !!actual&&parameterMeasurementDraftCompletionMatches(parameterReceipt,parameterProposals[0].completion,actual)&&
+              releasedDraftPublicationsMatch(oldExec,parameterReceipt.excludedStatementIds,oldEvaluation,next,new Set<string>(),finalPrepared,final,isDeepStrictEqual);
+          }
+          if(scalarReceipt&&scalarProposals[0]?.completion){
+            const actual=measurementExecutionReceiptFor(next,oldTarget.sourceAnchor.statementIndex,finalPrepared,final);
+            return !!actual&&measurementReplacementMatches(scalarReceipt,scalarProposals[0].completion,actual)&&
+              measurementDraftCompletionRetentionMatches(scalarReceipt,oldEvaluation,next,actual,finalPrepared,final,isDeepStrictEqual);
+          }
+          return false;
         }
-      }else{
-        const nextExecution=completed.unassignedReferenceDraft?.compiled;
-        if(completed.document!==null||!nextExecution||!isLastGoodDslDocument(nextExecution))return false;
-        const after=prepare(nextExecution);if(!after.rustEligible)return false;
-        const partial=await evaluate(after);
+        if(next.document!==null||!next.unassignedReferenceDraft)return false;
         if(parameterReceipt&&parameterProposals[0]){
-          const actual=parameterMeasurementDraftTupleReceiptFor(completed,after,partial);
-          accepted=!!actual&&parameterMeasurementDraftTransitionMatches(parameterReceipt,parameterProposals[0],actual,oldEvaluation,partial,isDeepStrictEqual);
-        }else if(scalarReceipt&&scalarProposals[0]){
-          const actual=measurementDraftTupleReceiptFor(completed,after,partial);
-          accepted=!!actual&&measurementDraftTransitionMatches(scalarReceipt,scalarProposals[0],actual,oldEvaluation,partial,isDeepStrictEqual);
+          const actual=parameterMeasurementDraftTupleReceiptFor(next,finalPrepared,final);
+          return !!actual&&parameterMeasurementDraftTransitionMatches(parameterReceipt,parameterProposals[0],actual,oldEvaluation,final,isDeepStrictEqual);
         }
+        if(scalarReceipt&&scalarProposals[0]){
+          const actual=measurementDraftTupleReceiptFor(next,finalPrepared,final);
+          return !!actual&&measurementDraftTransitionMatches(scalarReceipt,scalarProposals[0],actual,oldEvaluation,final,isDeepStrictEqual);
+        }
+        return false;
+      };
+      if(!operationMatches(compiled,completed,target))return false;
+      if(frames){
+        const source=frames.beforeAuthority.moduleRuntimeContext?.graph.rootSource;
+        const independentTarget=source&&queryDslReferencePickTarget({source,position:edit.range.from,
+          semantic:{compiled:frames.beforeAuthority,sourceRevision:source.sourceRevision}});
+        if(!independentTarget||!operationMatches(frames.beforeAuthority,frames.afterAuthority,independentTarget))return false;
+        const transition=completed.unassignedReferenceDraft?
+          proveNativeRepresentationRetention(frames.request,frames.before,frames.after):
+          proveNativeDraftRetention(frames.request,frames.before,frames.after,[],[]);
+        if(transition.status!=="native-transition-proved"||!currentNativeTransition(frames.request,frames.before,frames.after))return false;
       }
-      return accepted&&current.isCurrent()&&valid()&&!!(await this.verifySavedUnassignedPickGraph(document,state.snapshot))&&current.isCurrent()&&valid();
+      return exact()&&!!(await this.verifySavedUnassignedPickGraph(document,state.snapshot))&&exact()&&
+        (!frames||currentNativeTransition(frames.request,frames.before,frames.after));
     }catch{return false;}
   }
 
@@ -2644,7 +2666,7 @@ export class VscodeMultiDocumentHost implements vscode.Disposable {
         target.role === "numericPropertyBase" || target.range.from !== edit.range.from || target.range.to !== edit.range.to) return false;
     if (hasInvalidClosedExamplePickArgument(compiled, target)) return false;
     if(wholeMeasurementDraftSourceAtTarget(compiled,target)||parameterMeasurementTupleDraftAtTarget(compiled,target))
-      return !!evaluateFinalDraft && this.verifyWholeMeasurementDraftCompletion(document,edit,evaluateFinalDraft);
+      return !!evaluateFinalDraft && this.verifyWholeMeasurementDraftCompletion(document,edit,evaluateFinalDraft,nativeProcess);
     const ordinaryScoped = ordinaryScopedPickSlotFor(compiled, target);
     const scopedOwners = ordinaryScoped && ordinaryScopedPickOwnersForReplacement(compiled,target,edit.replacement);
     if(ordinaryScoped&&!scopedOwners)return false;
