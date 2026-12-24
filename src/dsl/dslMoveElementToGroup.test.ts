@@ -317,6 +317,35 @@ it("#2946 rejects stale logical/physical owners and forged move targets before d
   expect(planMoveElementReferenceProof(mismatched,compiled,target,destination.id)).toBeNull();
 });
 
+it("#2946 does not steal a parent comment or accept a forged physical insertion anchor",()=>{
+  const raw=["nui 1","point Base=coordinate(x:1,y:2)","namespace Origin {",
+    "  // belongs to Origin","  point Travel=offset(from:Base,dx:1,dy:0)","}",
+    "namespace Dest {","  point Mark=coordinate(x:7,y:8)","}"].join("\n");
+  const {source,compiled}=before(raw);
+  const caret=raw.indexOf("Travel"),target=queryMoveElementSource(source,compiled,caret)!;
+  const dest=queryMoveElementDestinations(compiled,target).find(row=>row.path.join("::")==="Dest")!;
+  const healthy=planMoveElementReferenceProof(source,compiled,target,dest.id);
+  expect(healthy?.candidateSource.normalizedSource).toBe(["nui 1","point Base=coordinate(x:1,y:2)","namespace Origin {",
+    "  // belongs to Origin","}","namespace Dest {","  point Mark=coordinate(x:7,y:8)",
+    "  point Travel=offset(from:Base,dx:1,dy:0)","}"].join("\n"));
+  const map=compiled.statementMap!;
+  const mutate=(index:number,edit:(row:typeof map.statements[number])=>typeof map.statements[number])=>{
+    const next=edit(map.statements[index]!);
+    const id=map.statementIdByStatementIndex!.get(index)!;
+    return {...compiled,statementMap:{...map,statements:map.statements.map((row,i)=>i===index?next:row),
+      statementRangeById:new Map(map.statementRangeById).set(id,next)}};
+  };
+  for(const bad of [mutate(target.statementIndex,row=>({...row,line:row.line-1})),
+    mutate(target.statementIndex,row=>({...row,endLine:row.endLine+1})),
+    mutate(target.statementIndex,row=>({...row,range:{...row.range,startLine:row.line-1}})),
+    mutate(target.groups[0]!.statementIndex,row=>({...row,closeBraceLine:9,range:{...row.range,endLine:9}}))]){
+    expect(queryMoveElementSource(source,bad,caret)).toBeNull();
+    expect(queryMoveElementDestinations(bad,target)).toEqual([]);
+    expect(planMoveElementReferenceProof(source,bad,target,dest.id)).toBeNull();
+    expect(planMoveElementReferenceProof(source,bad,target,null)).toBeNull();
+  }
+});
+
 it("#2946 proves the complete static namespace subtree, parent and exact destination closing boundary",async()=>{
   const normalizedSource=["nui 1","module Pattern(X:number) {","  point Base=coordinate(x:X,y:0)",
     "  namespace Destination {","    point Mark=coordinate(x:X,y:5) // destination comment","  }",
@@ -363,6 +392,14 @@ it("#2946 proves the complete static namespace subtree, parent and exact destina
   expect(queryMoveElementDestinations(mixed,target)).toEqual([]);
   expect(planMoveElementReferenceProof(source,mixed,target,destination.id)).toBeNull();
   const materialization=compiled.moduleMaterialization!,runtimeId=target.runtimeElementIds![0]!;
+  const doc=compiled.document!,live=doc.elements.find(row=>row.id===runtimeId)!;
+  for(const elements of [doc.elements.filter(row=>row.id!==runtimeId),
+    doc.elements.map(row=>row.id===runtimeId?{...row,parentGroupId:"wrong-parent"}:row),[...doc.elements,live]]){
+    const broken={...compiled,document:{...doc,elements}};
+    expect(queryMoveElementSource(source,broken,caret)).toBeNull();
+    expect(queryMoveElementDestinations(broken,target)).toEqual([]);
+    expect(planMoveElementReferenceProof(source,broken,target,destination.id)).toBeNull();
+  }
   const selected=materialization.executionStatements.find(row=>row.runtimeElementId===runtimeId)!;
   const retired=selected.instancePath[0]!;
   const withoutInstanceRows=materialization.executionStatements.filter(row=>row.instancePath[0]!==retired);

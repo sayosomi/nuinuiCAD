@@ -109,8 +109,23 @@ const moveStatementIdentity=(source:SourceSnapshot,compiled:CompiledDslDocument,
      compiled.statementMap?.statementIndexByStatementId?.get(identity.statementId)!==index||
      envelope.segments.length!==envelope.logical.segments.length||
      envelope.segments.some((segment,i)=>segment.from!==envelope.logical.segments[i]?.from||segment.to!==envelope.logical.segments[i]?.to))return null;
+  const statement=envelope.statement, map=compiled.statementMap!;
+  const info=map.statements[index];
+  const close=statement.opensBlock?staticScopeCloseLine(compiled,index):undefined;
+  if(!info||map.statementRangeById.get(identity.statementId)!==info||
+     info.statementIndex!==index||info.kind!==statement.kind||info.sourceRevision!==source.sourceRevision||
+     info.line!==statement.line||info.line!==statement.documentRange.startLine||
+     info.endLine!==statement.endLine||info.endLine!==statement.documentRange.endLine||
+     info.openBraceLine!==statement.openBraceLine||info.range.startLine!==info.line||
+     info.enclosing?.statementIndex!==statement.enclosing?.statementIndex||info.enclosing?.branch!==statement.enclosing?.branch||
+     (statement.opensBlock?close===undefined||info.range.endLine!==close:
+      info.closeBraceLine!==undefined||info.range.endLine!==info.line))return null;
   if(graphRoot){
     const authored=graphRoot.statements[index];
+    const graphInfo=graphRoot.statementMap.statements[index];
+    if(!graphInfo||graphInfo.line!==info.line||graphInfo.endLine!==info.endLine||
+      graphInfo.openBraceLine!==info.openBraceLine||graphInfo.closeBraceLine!==info.closeBraceLine||
+      graphInfo.range.startLine!==info.range.startLine||graphInfo.range.endLine!==info.range.endLine)return null;
     if(graphRoot.statementIdByStatementIndex.get(index)!==identity.statementId||!authored||
       authored.documentRange.from!==envelope.statement.documentRange.from||authored.documentRange.to!==envelope.statement.documentRange.to||
       authored.physicalSpan?.segments.length!==envelope.segments.length||
@@ -129,8 +144,9 @@ const staticScopeCloseLine=(compiled:CompiledDslDocument,index:number)=>{
   const scope=id&&kind?compiled.sourceLexicalNamespace?.scopeIndex.scopes.get(kind+":"+id):undefined;
   if(close===undefined||!scope||scope.kind!==kind||scope.openingStatementIndex!==index)return undefined;
   const closer=compiled.statements[scope.exitStatementIndex];
-  if(closer?.kind!=="blockEnd"||closer.line!==close||
-     compiled.sourceLexicalNamespace?.scopeIndex.scopeOfStatement.get(scope.exitStatementIndex)!==scope.id)return undefined;
+  if(closer?.kind!=="blockEnd"||closer.line!==close||closer.documentRange.startLine!==close||
+     compiled.sourceLexicalNamespace?.scopeIndex.scopeOfStatement.get(scope.exitStatementIndex)!==scope.id||
+     compiled.spans.sourceMap.lexicalLines[close-1]?.code.trim()!=="}")return undefined;
   return close;
 };
 
@@ -253,8 +269,14 @@ const exactMoveSourceAt = (
   if (module) {
     const context=compiled.moduleRuntimeContext,map=compiled.statementMap,materialization=compiled.moduleMaterialization;
     if(!context?.valid||!map||!materialization)return null;
-    if(compiled.document?.elements.some(element=>element.type==="moduleInstance"&&
+    const elements=compiled.document!.elements;
+    const byRuntimeId=new Map(elements.map(element=>[element.id,element]));
+    if(byRuntimeId.size!==elements.length||elements.some(element=>element.type==="moduleInstance"&&
       materialization.originByRuntimeElementId.get(element.id)?.kind!=="moduleInstance"))return null;
+    const exactDrawable=(entry:typeof materialization.executionStatements[number])=>{
+      const element=byRuntimeId.get(entry.runtimeElementId);
+      return !!element&&element.type===entry.type&&(element.parentGroupId??undefined)===(entry.parentGroupId??undefined);
+    };
     const ownership={...compiled,statementMap:map};
     const occurrencesFor=createAuthoredRuntimeSourceOccurrencesLookup(ownership);
     const exactInstances=exactMaterializedExecutionRoster(materialization,origin=>origin.kind==="moduleInstance"&&
@@ -265,7 +287,7 @@ const exactMoveSourceAt = (
     for(const entry of exactInstances){
       const origin=entry.origin,instanceOwner=sourceOwnerForRuntimeElementId(ownership,entry.runtimeElementId);
       const runtimeIdentity=materialization.runtimeIdentityByElementId.get(entry.runtimeElementId);
-      if(origin?.kind!=="moduleInstance"||instanceOwner?.origin!==origin||runtimeIdentity?.kind!=="moduleInstance"||
+      if(!exactDrawable(entry)||origin?.kind!=="moduleInstance"||instanceOwner?.origin!==origin||runtimeIdentity?.kind!=="moduleInstance"||
          JSON.stringify(runtimeIdentity.path)!==JSON.stringify(origin.runtimeInstancePath??origin.instancePath)||
          entry.sourceStatementId!==origin.sourceStatementId||
          entry.sourceStatementIndex!==origin.sourceStatementIndex||
@@ -301,7 +323,7 @@ const exactMoveSourceAt = (
       }
     }
     const entries=materialization.executionStatements.filter(entry=>proved.has(entry.runtimeElementId));
-    if(!entries.length||entries.length!==proved.size)return null;
+    if(!entries.length||entries.length!==proved.size||!entries.every(exactDrawable))return null;
     const parentAuthorId = runtimeGroup(compiled, groups)?.id;
     const origins = compiled.moduleMaterialization?.originByRuntimeElementId;
     if (entries.some(entry => {

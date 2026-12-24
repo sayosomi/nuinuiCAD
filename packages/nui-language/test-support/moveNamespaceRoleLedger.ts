@@ -122,6 +122,7 @@ export const verifyMoveTargetLedger=(
   receipts:ReadonlyMap<string,ReadonlySet<string>>, complete=false
 )=>{
   const required=requiredMoveTargetKinds(inventory);
+  const expectedReceipts=new Map<string,string>();
   for(const axis of ["statement","runtime"] as const){
     const current=tables[axis];
     for(const key of required[axis]){
@@ -131,12 +132,17 @@ export const verifyMoveTargetLedger=(
         const status=row[index]!,link=["target",axis,key,kind].join("/");
         if(!status?.reason.trim())throw Error("Missing move target disposition "+link);
         if(complete&&status.status==="migration-needed")throw Error("Unmigrated move target "+link);
-        if((status.status==="proved"||status.status==="known-unsupported")&&!receipts.get(status.evidence)?.has(link))
-          throw Error("Missing exact move target proof "+link);
+        if(status.status==="proved"||status.status==="known-unsupported"){
+          if(!receipts.get(status.evidence)?.has(link))throw Error("Missing exact move target proof "+link);
+          expectedReceipts.set(link,status.evidence);
+        }
       }
     }
     const requiredKeys=new Set<string>(required[axis]);
     const unknown=Object.keys(current).filter(key=>!requiredKeys.has(key));
     if(unknown.length)throw Error("Unknown move target "+axis+"."+unknown[0]);
+  }
+  for(const [evidence,links] of receipts)for(const link of links){
+    if(expectedReceipts.get(link)!==evidence)throw Error("Unclaimed/mismatched move target proof "+link);
   }
 };

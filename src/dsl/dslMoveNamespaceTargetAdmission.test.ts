@@ -1,6 +1,6 @@
 import { afterAll,expect,it } from "vitest";
 import { authoredInventory } from "../../packages/nui-language/test-support/identifierAuthoredInventory";
-import { runtimeMoveTargets,stage2MoveTargetTables,verifyMoveTargetLedger } from "../../packages/nui-language/test-support/moveNamespaceRoleLedger";
+import { stage2MoveTargetTables,verifyMoveTargetLedger } from "../../packages/nui-language/test-support/moveNamespaceRoleLedger";
 import { compileDslDocument, createModuleRuntimeContext, parseDslSnapshot, queryMoveElementSource, queryMoveElementDestinations } from "@nuinuicad/nui-language";
 import { analyzeMultiDocumentModuleSemantics, buildMultiDocumentImportGraph,documentIdFromHost,moduleDeclarationContributor,savedSourceFingerprintFromHost } from "@nuinuicad/nui-language/workspace";
 import type { CadElement } from "../types/geometry";
@@ -101,8 +101,13 @@ it.each(admissionCases)("#2946 target %s separates single/namespace and Root/Mod
   }
  }
  if(kind==="materializedLine"||kind==="materializedPath")await adjacentPublicFrom(kind==="materializedLine"?"line":"path");
- const directions=["single","namespace"] as const;
- receipts.set("target-admission:"+kind,new Set(directions.filter((_,i)=>runtimeMoveTargets[kind][i]?.status==="migration-needed").map(move=>"target/runtime/"+kind+"/"+move)));
+ const links=new Set<string>();
+ // The executed witnesses, not the ledger under verification, own receipts.
+ if(rootSingle||moduleSingle||kind==="materializedLine"||kind==="materializedPath")links.add("target/runtime/"+kind+"/single");
+ if(moduleSubtree)links.add("target/runtime/"+kind+"/namespace");
+ receipts.set("target-admission:"+kind,links);
+ if(kind==="freePoint")receipts.set("target-admission-census",new Set([
+   "target/statement/element/single","target/statement/element/namespace","target/statement/namespace/namespace"]));
 });
 it("#2946 non-target declarations and recipe/generated owners do not become movable drawables",()=>{
  const normalizedSource=["nui 1","point A=coordinate(x:0,y:0)","line L=segment(start:A,end:(20,0))","const N:number=2",
@@ -124,9 +129,10 @@ it("#2946 non-target declarations and recipe/generated owners do not become mova
  receipts.set("non-target-admission",new Set());
 });
 afterAll(()=>{
- const required=Object.entries(runtimeMoveTargets).filter(([,rows])=>rows.some(row=>row.status==="migration-needed")).map(([kind])=>kind);
- expect(required.every(kind=>receipts.has("target-admission:"+kind))).toBe(true);
+ expect(admissionCases.every(([kind])=>receipts.has("target-admission:"+kind))).toBe(true);
  expect(receipts.has("non-target-admission")).toBe(true);
- receipts.set("target-admission-census",new Set(["target/statement/element/single","target/statement/element/namespace","target/statement/namespace/namespace"]));
  expect(()=>verifyMoveTargetLedger(authoredInventory(),stage2MoveTargetTables,receipts,true)).not.toThrow();
+ const downgraded={...stage2MoveTargetTables,runtime:{...stage2MoveTargetTables.runtime,
+   freePoint:[{status:"not-applicable" as const,reason:"False downgrade"},stage2MoveTargetTables.runtime.freePoint![1]!]}};
+ expect(()=>verifyMoveTargetLedger(authoredInventory(),downgraded,receipts,true)).toThrow("Unclaimed/mismatched move target proof target/runtime/freePoint/single");
 });
