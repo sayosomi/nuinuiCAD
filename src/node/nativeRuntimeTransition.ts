@@ -104,19 +104,31 @@ export const proveNativeRepresentationRetention=(request:object,before:Transitio
 /** Generic paired seeded transition. The operation supplies independently
  * proved compiler-owned seeds on both independently built source pairs. */
 export const proveNativeSeededTransition=(
-  request:object,before:TransitionFrame,after:TransitionFrame,seeds:RuntimeImpactSeeds,independentSeeds:RuntimeImpactSeeds
+  request:object,before:TransitionFrame,after:TransitionFrame,seeds:RuntimeImpactSeeds,independentSeeds:RuntimeImpactSeeds,stageRoster=false
 ):NativeTransitionResult=>{
   const impact=nativePairedImpact(request,before,after,seeds,independentSeeds);
   if(impact.status!=="paired-impact")return impact;
   const a=before.compiled.typedDependencyGraph!,b=after.compiled.typedDependencyGraph!,
     c=before.frame.compiled.typedDependencyGraph!,d=after.frame.compiled.typedDependencyGraph!;
   const changed=typedDependencyTopologyChangedSources(a,b);
+  const reached=(id:string,graph:typeof a,closure:RuntimeImpactClosure)=>closure.endpointIds.has(id)||
+    stageRoster&&!graph.directByEndpointId.has(id)&&!graph.reverseByEndpointId.has(id);
   if(!equalFinite(changed,typedDependencyTopologyChangedSources(c,d))||
-     [...changed].some(id=>!impact.before.endpointIds.has(id)||!impact.after.endpointIds.has(id)))
+     [...changed].some(id=>!reached(id,a,impact.before)||!reached(id,b,impact.after)))
     return {status:"unproved-dependency-graph"};
-  const retained=verifySameRosterRuntimeRetention(
+  // A source-proved change of transformation targets can add/remove the
+  // exact affected checkpoints, not unrelated fields or geometry owners.
+  const roster:RuntimeRosterPlan|null=stageRoster?currentNativeRuntimeRosterPlan(request,before.frame,before.prepared,after.frame,after.prepared):{};
+  if(!roster)return {status:"stale-or-unissued-frame"};
+  const delta=roster.fields?.transformationStageGeometry;
+  if(stageRoster&&(Object.keys(roster.fields??{}).some(field=>field!=="transformationStageGeometry")||
+    roster.instanceBaseRows?.size||
+    [...delta?.removed??[]].some(id=>!impact.before.stages.has(id))||
+    [...delta?.added??[]].some(id=>!impact.after.stages.has(id))))
+    return {status:"unproved-dependency-graph"};
+  const retained=verifyRuntimeRetention(
     {compiled:before.compiled,prepared:before.prepared,result:before.frame.result,closure:impact.before},
-    {compiled:after.compiled,prepared:after.prepared,result:after.frame.result,closure:impact.after});
+    {compiled:after.compiled,prepared:after.prepared,result:after.frame.result,closure:impact.after},new Set(),roster);
   return retained.status!=="unrelated-publications-retained"?retained:
     currentNativeTransition(request,before,after)?{status:"native-transition-proved"}:{status:"stale-or-unissued-frame"};
 };

@@ -2383,7 +2383,7 @@ export class VscodeMultiDocumentHost implements vscode.Disposable {
       const candidate=await context.rebuild();
       if(!candidate)return false;
       const slot=occupiedConstructionPickSource(context.compiled,context.target);
-      if(nativeProcess instanceof RustEvaluationProcess&&slot&&(slot.slotKind==="ordinary"||slot.slotKind==="structured"||slot.slotKind==="pure"||slot.slotKind==="generated")){
+      if(nativeProcess instanceof RustEvaluationProcess&&slot&&["ordinary","structured","pure","generated","stageHeader"].includes(slot.slotKind)){
         const plan=occupiedConstructionTransitionPlan(context.compiled,candidate.completed,context.target,candidate.nextTarget);
         if(!plan)return false;
         const frames=await this.nativeTransitionFrames(context.compiled,candidate.completed,plan.initial,plan.final,nativeProcess,context.stillCurrent);
@@ -2397,7 +2397,11 @@ export class VscodeMultiDocumentHost implements vscode.Disposable {
         if(!oldTarget||!newTarget)return false;
         const independent=occupiedConstructionTransitionPlan(before,after,oldTarget,newTarget);
         if(!independent||!isDeepStrictEqual(independent.initial.input,plan.initial.input)||!isDeepStrictEqual(independent.final.input,plan.final.input))return false;
-        const transition=proveNativeSeededTransition(frames.request,frames.before,frames.after,plan.seeds,independent.seeds);
+        const stage="stage" in plan?plan.stage:undefined,independentStage="stage" in independent?independent.stage:undefined;
+        if(!!stage!==!!independentStage||stage&&independentStage&&
+          (!isDeepStrictEqual(stage.recipeIds,independentStage.recipeIds)||
+           ![stage,independentStage].every(witness=>witness.validateBefore(frames.before.frame.result)&&witness.validateAfter(frames.after.frame.result))))return false;
+        const transition=proveNativeSeededTransition(frames.request,frames.before,frames.after,plan.seeds,independent.seeds,!!stage);
         return transition.status==="native-transition-proved"&&await context.finalCurrent()&&
           currentNativeTransition(frames.request,frames.before,frames.after);
       }

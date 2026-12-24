@@ -600,28 +600,27 @@ export const verifyOccupiedConstructionPickCompletion = async (
  * corresponding plan only. Named inputs and other recipes remain owned by
  * their original source slots. Old/new target owners, not their drawables'
  * construction mutation inputs, seed the common retained-runtime closure. */
-const verifyOccupiedStageHeaderRuntimeCompletion=async(
-  source:LastGoodDslDocument,completed:LastGoodDslDocument,target:DslReferencePickTarget,nextTarget:DslReferencePickTarget,
-  evaluate:(prepared:PreparedRustEvaluation)=>Promise<EvaluationResult>,current:()=>boolean,witness?:StructuredRuntimeWitness
+const occupiedStageHeaderPlan=(
+  source:LastGoodDslDocument,completed:LastGoodDslDocument,target:DslReferencePickTarget,nextTarget:DslReferencePickTarget
 )=>{
   const a=completedStageHeaderSourceForTarget(source,target),b=completedStageHeaderSourceForTarget(completed,nextTarget);
   if(!a||!b||a.source.statementId!==b.source.statementId||a.ordinal!==b.ordinal||
     a.source.occurrences.length!==b.source.occurrences.length||
     !equalFinite(a.source.slots.filter(slot=>slot.phase==="stagePoint").map(slot=>[slot.label,slot.source]),
-      b.source.slots.filter(slot=>slot.phase==="stagePoint").map(slot=>[slot.label,slot.source])))return false;
+      b.source.slots.filter(slot=>slot.phase==="stagePoint").map(slot=>[slot.label,slot.source])))return null;
   if(a.ordinal!==undefined&&(a.source.headers.length!==b.source.headers.length||
-     a.source.headers.some((slot,index)=>index!==a.ordinal&&slot.source!==b.source.headers[index]?.source)))return false;
+     a.source.headers.some((slot,index)=>index!==a.ordinal&&slot.source!==b.source.headers[index]?.source)))return null;
   const initial=prepareRustEvaluation(source.document.elements,optionsFor(source)),final=prepareRustEvaluation(completed.document.elements,optionsFor(completed));
   const before=initial.input.transformationRecipes,after=final.input.transformationRecipes;
   if(!initial.rustEligible||!final.rustEligible||!before||Array.isArray(before)||!("recipes" in before)||
-     !after||Array.isArray(after)||!("recipes" in after))return false;
+     !after||Array.isArray(after)||!("recipes" in after))return null;
   const changed=new Map<string,typeof b.source.occurrences[number]>();
   const changedOwners=new Set<string>();
   for(const [index,old] of a.source.occurrences.entries()){
     const next=b.source.occurrences[index];
     if(!next||!equalFinite(old.occurrence,next.occurrence)||old.recipe.id!==next.recipe.id||
-       !equalFinite({...old.recipe,targets:next.recipe.targets,recipeOwnerPath:next.recipe.recipeOwnerPath},next.recipe))return false;
-    if(a.ordinal!==undefined&&old.recipe.targets.some((selector,i)=>i!==a.ordinal&&!equalFinite(selector,next.recipe.targets[i])))return false;
+       !equalFinite({...old.recipe,targets:next.recipe.targets,recipeOwnerPath:next.recipe.recipeOwnerPath},next.recipe))return null;
+    if(a.ordinal!==undefined&&old.recipe.targets.some((selector,i)=>i!==a.ordinal&&!equalFinite(selector,next.recipe.targets[i])))return null;
     for(const id of old.plan.ownerIds)if(!next.plan.ownerIds.includes(id))changedOwners.add(id);
     for(const id of next.plan.ownerIds)if(!old.plan.ownerIds.includes(id))changedOwners.add(id);
     changed.set(old.recipe.id,next);
@@ -629,14 +628,24 @@ const verifyOccupiedStageHeaderRuntimeCompletion=async(
   if(!retainedStageReaderInputsMatch(source,completed,initial.input.elements,final.input.elements,changedOwners,equalFinite)||
      !equalFinite(before.recipes.map(recipe=>changed.get(recipe.id)?.recipe??recipe),after.recipes)||
      !equalFinite(before.dependencyPlans.map(plan=>changed.get(plan.recipeId)?.plan??plan),after.dependencyPlans)||
-     !equalFinite(before.numericBindings,after.numericBindings))return false;
+     !equalFinite(before.numericBindings,after.numericBindings))return null;
   const ids=[...new Set([...a.source.occurrences,...b.source.occurrences].flatMap(row=>row.plan.ownerIds))];
   const candidateOwners=b.source.occurrences.filter(row=>row.occurrence.pickVisible).flatMap(row=>row.recipe.targets.map(selector=>selector.ownerId));
-  return verifyOccupiedReferenceRuntimeCompletion(source,completed,ids,ids,evaluate,current,[],witness,
-    {stageHeader:true,validateBefore:frame=>candidateOwners.every(id=>frame.evaluatedElementIds?.has(id)&&
+  const plan=prepareOccupiedRuntimePlan(source,completed,ids,ids,[],true);
+  return plan?{...plan,stage:{recipeIds:[...changed.keys()],
+    validateBefore:(frame:EvaluationResult)=>candidateOwners.every(id=>frame.evaluatedElementIds?.has(id)&&
       frame.effectiveEnabledElementIds?.has(id)&&frame.effectiveVisibleElementIds?.has(id)),
-      validateAfter:frame=>b.source.occurrences.every(({plan})=>plan.outputStages.every(stage=>
-        runtimeGeometryStagePublication(frame,stage.ownerId,stage.stagePath,stage.occurrenceIndex)?.elementId===stage.ownerId))});
+    validateAfter:(frame:EvaluationResult)=>b.source.occurrences.every(({plan})=>plan.outputStages.every(stage=>
+        runtimeGeometryStagePublication(frame,stage.ownerId,stage.stagePath,stage.occurrenceIndex)?.elementId===stage.ownerId))}}:null;
+};
+
+const verifyOccupiedStageHeaderRuntimeCompletion=async(
+  source:LastGoodDslDocument,completed:LastGoodDslDocument,target:DslReferencePickTarget,nextTarget:DslReferencePickTarget,
+  evaluate:(prepared:PreparedRustEvaluation)=>Promise<EvaluationResult>,current:()=>boolean,witness?:StructuredRuntimeWitness
+)=>{
+  const plan=occupiedStageHeaderPlan(source,completed,target,nextTarget);
+  return !!plan&&verifyOccupiedReferenceRuntimeCompletion(source,completed,plan.seeds.elements,plan.seeds.elements,evaluate,current,[],witness,
+    {stageHeader:true,validateBefore:plan.stage.validateBefore,validateAfter:plan.stage.validateAfter});
 };
 
 /** The source-specific proof supplies an exact runtime receiver roster.
@@ -679,6 +688,10 @@ export const occupiedConstructionTransitionPlan=(
 )=>{
   const before=occupiedScope(source,target),after=occupiedScope(completed,nextTarget);
   if(!before||!after||!equalFinite(before,after))return null;
+  if(before.slot.slotKind==="stageHeader"){
+    const plan=occupiedStageHeaderPlan(source,completed,target,nextTarget);
+    return plan?{...plan,seeds:{...plan.seeds,recipes:plan.stage.recipeIds}}:null;
+  }
   if(before.slot.slotKind==="pure"){
     const a=occupiedPureConstructionValueKeys(source,target),b=occupiedPureConstructionValueKeys(completed,nextTarget);
     return a&&b&&equalFinite(a,b)?prepareOccupiedRuntimePlan(source,completed,[],[],[],false,a):null;

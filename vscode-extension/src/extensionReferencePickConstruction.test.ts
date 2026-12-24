@@ -290,8 +290,8 @@ describe("#2570 S2a registered transformCopy slot command (contract fixture)", (
       });
     });
 
-  it.each(["root","example","module"].flatMap(scope=>[false,true].flatMap(saved=>["move","mirrorMove","reverse","multi-add","multi-remove"].map(operation=>({scope,saved,operation})))))(
-    "#2916 completed stage header $operation $scope saved=$saved",async({scope,saved,operation})=>{
+  it.each(["root","example","module"].flatMap(scope=>[false,true].flatMap(saved=>["move","mirrorMove","reverse","multi-add","multi-remove"].flatMap(operation=>[false,true].map(native=>({scope,saved,operation,native}))))))(
+    "#2916 completed stage header $operation $scope saved=$saved native=$native",async({scope,saved,operation,native})=>{
       const header=operation==="multi-remove"?"[L, R]":operation==="multi-add"||operation==="move"||operation==="mirrorMove"?"[L]":"L";
       const op=operation.startsWith("multi")?"move":operation;
       const replacement=operation==="multi-add"?"[L, R]":operation==="multi-remove"?"[R]":op==="reverse"?"R":"[R]";
@@ -301,17 +301,20 @@ describe("#2570 S2a registered transformCopy slot command (contract fixture)", (
       const raw=["nui 1",...(saved?['import "./lib.nui" as lib']:[]),...(scope==="module"?["module Part() {",...body,"}","example {","instance First=Part()","instance Other=Part()"]:
         scope==="example"?["example {",...body]:body),...(saved?["instance Saved=lib::Mark()"]:[]),...(scope!=="root"?["}"]:[])].join("\n");
       const from=raw.indexOf(op+" "+header)+op.length+1;
-      await setupNative(raw,from,header,async({doc,run,replies,emit,patches,pickListenerCount,waitForPickRetirement,currentCompleted,rust,undo})=>{
+      await setupNative(raw,from,header,async({doc,runAndWaitForPickStart,emit,patches,pickListenerCount,waitForPickRetirement,currentCompleted,rust,undo,redo})=>{
         const lang=await import("@nuinuicad/nui-language"),compiled=await currentCompleted(raw);
         const target=lang.queryDslReferencePickTarget({source:{normalizedSource:raw,sourceRevision:compiled.spans.sourceMap.sourceRevision},position:from,semantic:{compiled,sourceRevision:compiled.spans.sourceMap.sourceRevision}});
         expect(target&&lang.completedStageHeaderSourceForTarget(compiled,target)).not.toBeNull();
         expect(target&&lang.occupiedConstructionPickSource(compiled,target)).toMatchObject({slotKind:"stageHeader"});
-        const idle=pickListenerCount();await run();
-        const req=await vi.waitFor(()=>{const m=replies().findLast(item=>item.type==="referencePickStartRequest");if(m?.graphSnapshot?.result.status!=="started")throw Error("No completed stage header Pick");return m;});
+        const idle=pickListenerCount();const req=await runAndWaitForPickStart();
         const pick=req.graphSnapshot!.result;
         const refs=(operation==="multi-add"?["L","R"]:["R"]).map(name=>pick.candidateReferences.find(candidate=>sourceReferenceText(candidate,true)===name));
         expect(refs.every(Boolean)).toBe(true);
-        const retired=waitForPickRetirement(idle);await emit(pick);await emit({...pick,status:"confirmed",resultKind:"geometry",references:refs.map(ref=>ref!)});await retired;
+        const retired=waitForPickRetirement(idle);await emit(pick);
+        const actualWire=mocks.actualNativeRustProcess&&vi.spyOn(mocks.actualNativeRustProcess,"requestWithWireReceipt");
+        try{await emit({...pick,status:"confirmed",resultKind:"geometry",references:refs.map(ref=>ref!)});await retired;
+          if(native)expect(actualWire).toHaveBeenCalledTimes(2);
+        }finally{actualWire?.mockRestore();}
         const expected=raw.slice(0,from)+replacement+raw.slice(from+header.length);expect(doc.getText()).toBe(expected);expect(patches).toEqual([{from,to:from+header.length,text:replacement}]);
         const completed=await currentCompleted(expected),ev=evaluationPayloadToResult(await rust.evaluate(completed.document.elements,buildEvaluationOptions({compiledDocument:completed,evaluationLimitIndex:undefined})));
         expect(ev.errors).toEqual([]);
@@ -319,12 +322,12 @@ describe("#2570 S2a registered transformCopy slot command (contract fixture)", (
         expect(left).toHaveLength(scope==="module"?2:1);expect(right).toHaveLength(left.length);
         for(const row of left)expect(row).toMatchObject({kind:"line",start:{x:0,y:operation==="multi-add"?10:0},end:{x:10,y:operation==="multi-add"?10:0}});
         for(const row of right)expect(row).toMatchObject(op==="move"?{kind:"line",start:{x:0,y:30},end:{x:10,y:30}}:op==="mirrorMove"?{kind:"line",start:{x:0,y:20},end:{x:-10,y:20}}:{kind:"line",start:{x:10,y:20},end:{x:0,y:20}});
-        await undo();expect(doc.getText()).toBe(raw);
-      });
-    });
+        await undo();expect(doc.getText()).toBe(raw);if(native){await redo();expect(doc.getText()).toBe(expected);}
+      },undefined,undefined,undefined,undefined,native?{nativeTransition:true}:undefined);
+    },60000);
 
-  it.each(["root","example","module"].flatMap(scope=>[false,true].flatMap(saved=>["edge","extend"].map(operation=>({scope,saved,operation})))))(
-    "#2916 completed endpoint stage header $operation $scope saved=$saved",async({scope,saved,operation})=>{
+  it.each(["root","example","module"].flatMap(scope=>[false,true].flatMap(saved=>["edge","extend"].flatMap(operation=>[false,true].map(native=>({scope,saved,operation,native}))))))(
+    "#2916 completed endpoint stage header $operation $scope saved=$saved native=$native",async({scope,saved,operation,native})=>{
       const edge=operation==="edge",header=edge?"[L#end, V#start]":"L#end",replacement=edge?"[R#end, V#start]":"R#end";
       const body=["point D=coordinate(x:25,y:0)","line L=segment(start:(0,0),end:(10,0))",
         edge?"line R=segment(start:(0,5),end:(20,5))":"line R=segment(start:(2,0),end:(8,0))",
@@ -333,14 +336,17 @@ describe("#2570 S2a registered transformCopy slot command (contract fixture)", (
       const raw=["nui 1",...(saved?['import "./lib.nui" as lib']:[]),...(scope==="module"?["module Part() {",...body,"}","example {","instance First=Part()","instance Other=Part()"]:
         scope==="example"?["example {",...body]:body),...(saved?["instance Saved=lib::Mark()"]:[]),...(scope!=="root"?["}"]:[])].join("\n");
       const from=raw.indexOf(operation+" "+header)+operation.length+1;
-      await setupNative(raw,from,header,async({doc,run,replies,emit,patches,pickListenerCount,waitForPickRetirement,currentCompleted,rust,undo})=>{
+      await setupNative(raw,from,header,async({doc,runAndWaitForPickStart,emit,patches,pickListenerCount,waitForPickRetirement,currentCompleted,rust,undo,redo})=>{
         const lang=await import("@nuinuicad/nui-language"),compiled=await currentCompleted(raw);
         const target=lang.queryDslReferencePickTarget({source:{normalizedSource:raw,sourceRevision:compiled.spans.sourceMap.sourceRevision},position:from,semantic:{compiled,sourceRevision:compiled.spans.sourceMap.sourceRevision}});
         expect(target&&lang.completedStageHeaderSourceForTarget(compiled,target)).not.toBeNull();
-        const idle=pickListenerCount();await run();
-        const req=await vi.waitFor(()=>{const m=replies().findLast(item=>item.type==="referencePickStartRequest");if(m?.graphSnapshot?.result.status!=="started")throw Error("No completed endpoint stage header Pick");return m;});
+        const idle=pickListenerCount();const req=await runAndWaitForPickStart();
         const pick=req.graphSnapshot!.result,refs=(edge?["R#end","V#start"]:["R#end"]).map(name=>pick.candidateReferences.find(candidate=>sourceReferenceText(candidate,true)===name));expect(refs.every(Boolean)).toBe(true);
-        const retired=waitForPickRetirement(idle);await emit(pick);await emit({...pick,status:"confirmed",resultKind:"geometry",references:refs.map(ref=>ref!)});await retired;
+        const retired=waitForPickRetirement(idle);await emit(pick);
+        const actualWire=mocks.actualNativeRustProcess&&vi.spyOn(mocks.actualNativeRustProcess,"requestWithWireReceipt");
+        try{await emit({...pick,status:"confirmed",resultKind:"geometry",references:refs.map(ref=>ref!)});await retired;
+          if(native)expect(actualWire).toHaveBeenCalledTimes(2);
+        }finally{actualWire?.mockRestore();}
         const expected=raw.slice(0,from)+replacement+raw.slice(from+header.length);expect(doc.getText()).toBe(expected);expect(patches).toEqual([{from,to:from+header.length,text:replacement}]);
         const completed=await currentCompleted(expected),ev=evaluationPayloadToResult(await rust.evaluate(completed.document.elements,buildEvaluationOptions({compiledDocument:completed,evaluationLimitIndex:undefined})));
         expect(ev.errors).toEqual([]);
@@ -349,12 +355,12 @@ describe("#2570 S2a registered transformCopy slot command (contract fixture)", (
         for(const row of left)expect(row).toMatchObject({kind:"line",end:{x:10,y:0}});
         for(const row of right)expect(row).toMatchObject(edge?{kind:"line",end:{x:8,y:5}}:{kind:"line",end:{x:25,y:0}});
         if(edge)for(const row of vertical)expect(row).toMatchObject({kind:"line",start:{x:8,y:5}});
-        await undo();expect(doc.getText()).toBe(raw);
-      });
-    });
+        await undo();expect(doc.getText()).toBe(raw);if(native){await redo();expect(doc.getText()).toBe(expected);}
+      },undefined,undefined,undefined,undefined,native?{nativeTransition:true}:undefined);
+    },60000);
 
-  it.each([false,true].flatMap(saved=>["extend","edge","offpath"].map(operation=>({saved,operation}))))(
-    "#2916 registered public stage header $operation saved=$saved",async({saved,operation})=>{
+  it.each([false,true].flatMap(saved=>["extend","edge","offpath"].flatMap(operation=>[false,true].map(native=>({saved,operation,native})))))(
+    "#2916 registered public stage header $operation saved=$saved native=$native",async({saved,operation,native})=>{
       const extend=operation!=="edge";
       const local=["module Maker() {",operation==="offpath"?"line Edge=segment(start:(5,5),end:(18,5))":"line Edge=segment(start:(5,0),end:(18,0))","export { Edge: Edge }","}"];
       const raw=["nui 1",...(saved?['import "./lib.nui" as lib']:local),
@@ -362,33 +368,33 @@ describe("#2570 S2a registered transformCopy slot command (contract fixture)", (
         ...(saved?["instance Saved=lib::Mark()"]:[]),
         extend?"extend A#end(to:(25,0))":"edge [A#end, B#start](index:0)"].join("\n");
       const old="A#end",next="Use.Edge#end",from=raw.lastIndexOf(old);
-      await setupNative(raw,from+1,old,async({doc,run,replies,emit,patches,pickListenerCount,waitForPickRetirement,currentCompleted,rust,undo,host,editor,acknowledge})=>{
-        const idle=pickListenerCount();await run();
-        const req=await vi.waitFor(()=>{const r=replies().findLast(q=>q.type==="referencePickStartRequest");
-          if(r?.graphSnapshot?.result.status!=="started")throw Error("missing current public stage header");return r;});
+      await setupNative(raw,from+1,old,async({doc,runAndWaitForPickStart,emit,patches,pickListenerCount,waitForPickRetirement,currentCompleted,rust,undo,host,editor,acknowledge})=>{
+        const idle=pickListenerCount();const req=await runAndWaitForPickStart();
         const pick=req.graphSnapshot!.result,selected=pick.candidateReferences.find(ref=>sourceReferenceText(ref,true)===next);expect(selected).toBeDefined();
         const validate=trackMock(vi.spyOn(host,"verifyOccupiedConstructionReferencePickCompletion"));
         const whole=!extend&&req.targetProof?.oldText==="[A#end, B#start]";
         const fixed=whole?pick.candidateReferences.find(ref=>sourceReferenceText(ref,true)==="B#start"):undefined;
         if(whole)expect(fixed).toBeDefined();
-        const retired=waitForPickRetirement(idle);await emit(pick);await emit({...pick,status:"confirmed",resultKind:"geometry",references:whole?[selected!,fixed!]:[selected!]});await retired;
+        const retired=waitForPickRetirement(idle);await emit(pick);
+        const actualWire=mocks.actualNativeRustProcess&&vi.spyOn(mocks.actualNativeRustProcess,"requestWithWireReceipt");
+        try{await emit({...pick,status:"confirmed",resultKind:"geometry",references:whole?[selected!,fixed!]:[selected!]});await retired;
+          if(native&&operation!=="offpath")expect(actualWire).toHaveBeenCalledTimes(2);
+        }finally{actualWire?.mockRestore();}
         expect(await validate.mock.results.at(-1)?.value).toBe(operation!=="offpath");
         if(operation==="offpath"){expect(doc.getText()).toBe(raw);expect(patches).toEqual([]);return;}
         const expected=raw.slice(0,from)+next+raw.slice(from+old.length);expect(doc.getText()).toBe(expected);expect(patches).toEqual([whole?{from:from-1,to:from-1+"[A#end, B#start]".length,text:"[Use.Edge#end, B#start]"}:{from,to:from+old.length,text:next}]);
         const compiled=await currentCompleted(expected),ev=evaluationPayloadToResult(await rust.evaluate(compiled.document.elements,buildEvaluationOptions({compiledDocument:compiled,evaluationLimitIndex:undefined})));
         expect(ev.errors).toEqual([]);expect(compiled.typedDependencyGraph?.transformationPlans.some(plan=>plan.ownerIds.some(id=>ev.computedGeometry.get(id)?.name==="Edge"))).toBe(true);
         const anchor=doc.positionAt(from+1);Object.assign(editor.selection,{anchor,active:anchor,start:anchor,end:anchor,isEmpty:true});editor.selections=[editor.selection];await acknowledge();
-        const reopenedIdle=pickListenerCount();await run();
-        const reopened=await vi.waitFor(()=>{const r=replies().findLast(q=>q.type==="referencePickStartRequest");
-          if(!r||r.requestId===req.requestId||r.graphSnapshot?.result.status!=="started")throw Error("missing public header re-Pick");return r;});
+        const reopenedIdle=pickListenerCount();const reopened=await runAndWaitForPickStart();expect(reopened.requestId).not.toBe(req.requestId);
         const result=reopened.graphSnapshot!.result,original=result.candidateReferences.find(ref=>sourceReferenceText(ref,true)===old);expect(original).toBeDefined();
         const kept=whole?result.candidateReferences.find(ref=>sourceReferenceText(ref,true)==="B#start"):undefined;
         if(whole)expect(kept).toBeDefined();
         const again=waitForPickRetirement(reopenedIdle);await emit(result);await emit({...result,status:"confirmed",resultKind:"geometry",references:whole?[original!,kept!]:[original!]});await again;
         expect(await validate.mock.results.at(-1)?.value).toBe(true);expect(doc.getText()).toBe(raw);
         await undo();expect(doc.getText()).toBe(expected);await undo();expect(doc.getText()).toBe(raw);
-      },undefined,undefined,library+"\nexport "+local.join("\n")+"\n");
-    });
+      },undefined,undefined,library+"\nexport "+local.join("\n")+"\n",undefined,native?{nativeTransition:true}:undefined);
+    },60000);
   it.each(["missing-stage","forged-retained","stale-saved"] as const)("#2916 completed stage header refuses %s",async mode=>{
     const raw=["nui 1",'import "./lib.nui" as lib',"module Part() {","point A=coordinate(x:0,y:0)","point B=coordinate(x:0,y:10)",
       "line L=segment(start:(0,0),end:(10,0))","line R=segment(start:(0,20),end:(10,20))","move [L](from:A,to:B)",
