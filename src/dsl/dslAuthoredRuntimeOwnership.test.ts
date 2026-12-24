@@ -214,10 +214,12 @@ it.each([50,100])("keeps passive Example and generated name publication linear i
  const ordinary=Array.from({length:count},(_,i)=>"point P"+i+"=coordinate(x:"+i+",y:0)");
  const templates=Array.from({length:count},(_,i)=>"point X"+i+"=coordinate(x:"+i+",y:i)");
  const scenarios=[
-   {lines:[...common,...ordinary,"example {","namespace Tail {",...ordinary.map((_,i)=>"point E"+i+"=coordinate(x:"+i+",y:10)"),"}","}"],generated:false},
-   {lines:[...common,"for i in range(min:0,max:1,step:1) {",...templates,"}"],generated:true}
+   {lines:[...common,...ordinary,"example {","namespace Tail {",...ordinary.map((_,i)=>"point E"+i+"=coordinate(x:"+i+",y:10)"),"}","}"],kind:"tail"},
+   {lines:[...common,"for i in range(min:0,max:1,step:1) {",...templates,"}"],kind:"generated"},
+   {lines:["nui 1","module Draft() {","point A=coordinate(x:0,y:0)","line L=segment(start:A,end:(10,0))",
+     "transformCopy Work(startPoint:A,parts:["+Array.from({length:count},(_,i)=>"Part"+i+":L").join(",")+"])","}","example {","instance View=Draft()","}"],kind:"module-parts"}
  ];
- for(const {lines,generated} of scenarios){
+ for(const {lines,kind} of scenarios){
    const {compiled}=await compileIntegratedReveal(lines.join("\n"));
    const materialization=compiled.moduleMaterialization!;
    const rows=materialization.executionStatements;
@@ -227,11 +229,12 @@ it.each([50,100])("keeps passive Example and generated name publication linear i
      return Reflect.get(target,property,receiver);
    }});
    const current={...compiled,moduleMaterialization:{...materialization,executionStatements:counted}};
-   if(generated){
+   if(kind==="generated"){
      expect(generatedCanvasReferenceRoots(current).size).toBe(count);
    }else{
      const actual=projectVscodeLocalExampleCopyOccurrences(compiled.moduleRuntimeContext!.graph,current);
-     expect(actual.filter(row=>"exampleTail" in row)).toHaveLength(count);
+     if(kind==="tail")expect(actual.filter(row=>"exampleTail" in row)).toHaveLength(count);
+     else expect(actual.filter(row=>compiled.document.elements.some(element=>element.id===row.runtimeElementId&&element.type==="materializedPath"))).toHaveLength(count);
    }
    // An operation-count gate, not a machine-dependent wall time. The
    // former per-drawable full roster scan exceeded this by a wide margin.

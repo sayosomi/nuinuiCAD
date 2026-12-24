@@ -111,13 +111,14 @@ const canvasCopyModuleOrigin=(compiled:CompiledDslDocument,runtimeElementId:stri
  * Definition-only spelling for one exact authored body declaration in its own
  * Example. Named static generated parts are eligible here only when not exported.
  */
-export const canvasModuleDefinitionReferenceCopyLeaf = (
+const canvasModuleDefinitionReferenceCopyLeafWithLookup = (
   compiled: CompiledDslDocument,
   runtimeElementId: string,
-  expectedGraphRoot?: string
+  expectedGraphRoot?: string,
+  exactOccurrenceFor?:ReturnType<typeof createExactAuthoredRuntimeSourceOccurrenceLookup>
 ): CanvasReferenceCopyLeaf | null => {
   const namespace = compiled.sourceLexicalNamespace;
-  const origin = canvasCopyModuleOrigin(compiled,runtimeElementId);
+  const origin = canvasCopyModuleOrigin(compiled,runtimeElementId,exactOccurrenceFor);
   const rootDocumentId = compiled.moduleRuntimeContext?.rootDocumentId ?? null;
   if (!namespace || origin?.kind !== "moduleBody" || origin.instancePath.length !== 1 ||
       (expectedGraphRoot !== undefined && rootDocumentId !== expectedGraphRoot) ||
@@ -179,6 +180,9 @@ export const canvasModuleDefinitionReferenceCopyLeaf = (
     kind: "geometry", presentation, reference, sourceText: base, moduleDefinitionScope: definition.name
   };
 };
+
+export const canvasModuleDefinitionReferenceCopyLeaf=(compiled:CompiledDslDocument,runtimeElementId:string,expectedGraphRoot?:string)=>
+  canvasModuleDefinitionReferenceCopyLeafWithLookup(compiled,runtimeElementId,expectedGraphRoot);
 
 /** Host-published correspondence across independently compiled exact Source. */
 export type CanvasExampleCopyOccurrence = {
@@ -263,7 +267,7 @@ const canvasExampleCopyOccurrenceWithLookup = (
       : instanceScope.kind !== "example") return null;
   if (declaration?.kind !== "element" ||
       !moduleGeometryInterfaceTypeOfElement(declaration)) return null;
-  if (declaration.extractPart) return canvasModuleDefinitionReferenceCopyLeaf(compiled, runtimeElementId, expectedGraphRoot)
+  if (declaration.extractPart) return canvasModuleDefinitionReferenceCopyLeafWithLookup(compiled, runtimeElementId, expectedGraphRoot,exactOccurrenceFor)
     ? { declarationIndex: origin.sourceStatementIndex, instanceIndex, definitionIndex, runtimeElementId } : null;
   if (compiled.namespaceTransition) {
     if (staticSourceOwnerForStatement(namespace, origin.sourceStatementIndex)?.boundary.id !==
