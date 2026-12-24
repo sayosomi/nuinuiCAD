@@ -24,6 +24,7 @@ import {
   occupiedImmutableGeometryReferenceSource,
   pureConstructionDraftSourceAt,
   sourceOwnerForRuntimeElementId,
+  authoredRuntimeSourceOccurrences,
   type CompiledDslDocument,
   type DslRevealRuntimeNavigationProjection,
   type MaterializedExecutionStatement
@@ -501,17 +502,9 @@ const hasRootModuleBodyAt = (authority: CurrentGraphRevealAuthority, index: numb
 // Invocation may collect the matching owners in canonical materialization order.
 const rootModuleBodyIdsAt = (authority: CurrentGraphRevealAuthority, index: number) => {
   const { compiled, statementMap, root } = authority;
-  const statementId = statementMap.statementIdByStatementIndex?.get(index);
-  if (statementId === undefined) return [];
-  const ownership = { statementMap, moduleMaterialization: compiled.moduleMaterialization, moduleRuntimeContext: compiled.moduleRuntimeContext };
-  return (compiled.moduleMaterialization?.executionStatements ?? []).flatMap(entry => {
-    if (!isQualifiedRootBodyEntry(entry, authority, index, statementId)) return [];
-    const owner = sourceOwnerForRuntimeElementId(ownership, entry.runtimeElementId);
-    return owner?.kind === "moduleBody" && owner.sourceStatementIndex === index &&
-      owner.sourceStatementId === statementId && owner.source?.kind === "root-current" &&
-      owner.source.documentId === root.documentId && owner.source.sourceRevision === root.sourceRevision
-      ? [entry.runtimeElementId] : [];
-  });
+  const rows=authoredRuntimeSourceOccurrences({...compiled,statementMap},index,root.documentId);
+  return rows?.filter(row=>row.owner.kind==="moduleBody"&&
+    row.owner.origin?.moduleDefinitionIdentity?.documentId===root.documentId).map(row=>row.owner.runtimeElementId)??[];
 };
 
 const graphTargetIsInModuleBodyAt = (
@@ -626,17 +619,11 @@ const revealFromCurrentGraphPublication = (
       target: sourceTarget, compiled, moduleGeometryRuntime: compiled.moduleGeometryRuntime,
       elements: authority.elements
     });
-    const directRootTarget = destination?.kind === "sourceGeometry" || destination?.kind === "sourceGeometryProperty";
-    const exactDirectTarget = directRootTarget &&
-      (!destination.identity || (destination.identity.documentId === root.documentId &&
-        destination.identity.localIdentity === destination.statementId)) &&
-      authority.statementMap.statementIdByStatementIndex?.get(destination.statementIndex) === destination.statementId;
-    const expectedDirectId = exactDirectTarget ? ordinaryGraphRuntimeIdAt(authority, destination.statementIndex) : null;
-    const expectedBodyIds = exactDirectTarget && id === null && expectedDirectId === null
-      ? new Set(rootModuleBodyIdsAt(authority, destination.statementIndex)) : undefined;
+    // The Core projection already proves the document-qualified direct
+    // owner or lowered alias and the exact calling occurrence. A second
+    // host-side lookup by statement index is not an independent authority.
     runtimeProjection = {
-      candidates: directRootTarget ? candidates.map(candidate =>
-        candidate !== null && (candidate === expectedDirectId || expectedBodyIds?.has(candidate)) ? candidate : null) : candidates,
+      candidates,
       ownerCandidates,
       ...(immutableLine === undefined ? {} : { immutableLine }),
       unresolvedCause: !destination || !["resolved", "deferred"].includes(reference.resolution)
