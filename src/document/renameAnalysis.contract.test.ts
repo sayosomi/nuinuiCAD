@@ -131,7 +131,7 @@ describe("renameAnalysis contract", () => {
 
   });
 
-  it("rejects an element rename that lets an inner scope capture its target reference", () => {
+  it("qualifies an element reference that an inner scope would capture", () => {
     const source=["nui 1","point Target=coordinate(x:0,y:0)","namespace G {","point NewName=coordinate(x:1,y:0)",
       "point User=offset(from:Target,dx:1,dy:0)","}"].join("\n");
     const compiled = complete(source);
@@ -140,12 +140,13 @@ describe("renameAnalysis contract", () => {
       source: { normalizedSource: source, sourceRevision },
       semantic: { compiled, sourceRevision }
     }, source.indexOf("point Target") + "point ".length, "NewName");
-    expect(result).toMatchObject({
-      status: "rejected", rejection: { reason: "reference-resolution-change", family: "element" }
-    });
+    expect(result.status).toBe("ok");
+    if(result.status!=="ok")throw Error(result.rejection.reason);
+    expect([...result.plan.edits].reverse().reduce((text,edit)=>text.slice(0,edit.from)+edit.newText+text.slice(edit.to),source))
+      .toBe(source.replace("point Target","point NewName").replace("from:Target","from: ::NewName"));
   });
 
-  it("rejects a group rename that lets an inner scope capture its descendant reference", () => {
+  it("qualifies a namespace rename that would capture its descendant reference", () => {
     const source=["nui 1","namespace Target {","point Child=coordinate(x:0,y:0)","}","namespace Consumer {",
       "namespace NewName {","point Child=coordinate(x:1,y:0)","}","point User=offset(from:Target::Child,dx:1,dy:0)","}"].join("\n");
     const compiled = complete(source);
@@ -154,9 +155,10 @@ describe("renameAnalysis contract", () => {
       source: { normalizedSource: source, sourceRevision },
       semantic: { compiled, sourceRevision }
     }, source.indexOf("namespace Target") + "namespace ".length, "NewName");
-    expect(result).toMatchObject({
-      status: "rejected"
-    });
+    expect(result.status).toBe("ok");
+    if(result.status!=="ok")throw Error(result.rejection.reason);
+    expect([...result.plan.edits].reverse().reduce((text,edit)=>text.slice(0,edit.from)+edit.newText+text.slice(edit.to),source))
+      .toBe(source.replace("namespace Target","namespace NewName").replace("from:Target::Child","from: ::NewName::Child"));
   });
 
   it("does not count a text-invariant descendant reference as an occurrence", () => {

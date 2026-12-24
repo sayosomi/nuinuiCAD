@@ -175,9 +175,12 @@ describe("renameAnalysis", () => {
       source: { normalizedSource: beforeSource, sourceRevision },
       semantic: { compiled: before, sourceRevision }
     }, beforeSource.indexOf("point Inner") + "point ".length, "Outer");
-    expect(plan).toMatchObject({ status: "rejected", rejection: {
-      reason: "reference-resolution-change", family: "element"
-    } });
+    expect(plan.status).toBe("ok");
+    if(plan.status!=="ok")throw Error(plan.rejection.reason);
+    const qualified=[...plan.plan.edits].sort((a,b)=>b.from-a.from).reduce((text,edit)=>
+      text.slice(0,edit.from)+edit.newText+text.slice(edit.to),beforeSource);
+    expect(qualified).toBe(beforeSource.replace("point Inner", "point Outer").replace("from:Outer", "from: ::Outer"));
+    expect(validateRenameReferenceStability({before,after:compileWithInheritedIds(before,qualified)})).toMatchObject({verdict:"ok"});
   });
 
   it("fails closed when the after catalog introduces an unmatched reference slot", () => {

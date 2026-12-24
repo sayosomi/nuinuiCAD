@@ -604,7 +604,7 @@ describe("host-neutral DSL rename query", () => {
     expect(moduleSemanticStableFingerprint(candidate)).toBe(moduleSemanticStableFingerprint(compiled));
   });
 
-  it("allows a Layer name but rejects ordinary same-scope collision and capture during imported extract rename", async () => {
+  it("allows a Layer name and safely qualifies capture but rejects ordinary same-scope collision during imported extract rename", async () => {
     const layerSource = `${importedExtractRenameSource}\nlayer Renamed`;
     const layerFixture = await importedExtractRenameSnapshot(layerSource);
     const offset = layerSource.indexOf("extract E") + "extract ".length;
@@ -656,7 +656,10 @@ describe("host-neutral DSL rename query", () => {
       .not.toEqual(renameIdentityAt(captureCompiled, declarationFrom, declarationFrom + 1));
     expect(moduleSemanticStableFingerprint(capturedFixture.compiled))
       .toBe(moduleSemanticStableFingerprint(captureCompiled));
-    expect(planDslRenameEditsResult(captureFixture.renameSnapshot, declarationFrom, "Renamed").status).toBe("rejected");
+    const qualified=planDslRenameEditsResult(captureFixture.renameSnapshot,declarationFrom,"Renamed");
+    expect(qualified.status).toBe("ok");
+    if(qualified.status!=="ok")throw Error(qualified.rejection.reason);
+    expect(applyEdits(captureSource,qualified.plan.edits)).toBe(captureSource.replace("extract E(","extract Renamed(").replace("reverse E::part()","reverse ::Renamed::part()"));
   });
 
   it("allows ordinary element Rename with a current imported Module context", async () => {
@@ -1190,7 +1193,7 @@ describe("host-neutral DSL rename query", () => {
     });
   });
 
-  it("returns a structured typed reference-resolution rejection for capture", () => {
+  it("qualifies a typed reference instead of rejecting a safely repairable capture", () => {
     const source = [
       "nui 1",
       "const outer: number = 1",
@@ -1202,12 +1205,9 @@ describe("host-neutral DSL rename query", () => {
 
     const result = planDslRenameEditsResult(snapshot(source), at(source, "= outer") + "= ".length, "inner");
 
-    expect(result.status).toBe("rejected");
-    expect(result.status === "rejected" ? result.rejection : null).toEqual({
-      reason: "reference-resolution-change",
-      family: "typed",
-      referencedName: "outer"
-    });
+    expect(result.status).toBe("ok");
+    if(result.status!=="ok")throw Error(result.rejection.reason);
+    expect(applyEdits(source,result.plan.edits)).toBe(source.replace("const outer:","const inner:").replace("= outer","= ::inner"));
   });
 
   const qualifiedTypedRenameVariants = [
@@ -1488,7 +1488,7 @@ describe("host-neutral DSL rename query", () => {
     expect(queryDslRenameTarget(baseSnapshot, referenceStart + "Outer::A#".length + 1)).toBeNull();
   });
 
-  it("rejects semantic fallback renames that capture an ordinary reference", () => {
+  it("qualifies only the captured ordinary reference in a semantic fallback rename", () => {
     const source = [
       "nui 1",
       "arc A = arc(center: (0, 0), radius: 40, start: 15, end: 155, direction: @clockwise)",
@@ -1501,14 +1501,15 @@ describe("host-neutral DSL rename query", () => {
     const referenceStart = at(source, "A#direction");
     const result = planDslRenameEditsResult(snapshot(source, 7, true), referenceStart, "Taken");
 
-    expect(result).toEqual({
-      status: "rejected",
-      rejection: {
-        reason: "reference-resolution-change",
-        family: "element",
-        line: 5
-      }
-    });
+    expect(result.status).toBe("ok");
+    if(result.status!=="ok")throw Error(result.rejection.reason);
+    expect(applyEdits(source,result.plan.edits)).toBe(source.replace("arc A =","arc Taken =").replace("sources: [A]","sources: [::Taken]").replace("A#direction","Taken#direction"));
+  });
+
+  it("#2991 still rejects an outer Module input that cannot be named after lexical capture",()=>{
+    const source=["nui 1","point P=coordinate(x:8,y:9)","module Maker(New:point) {","namespace Inner {","point Old=coordinate(x:0,y:0)","point Use=offset(from:New,dx:1,dy:2)","point Own=offset(from:Old,dx:1,dy:2)","}","}","instance Shape=Maker(New:P)"].join("\n");
+    const before=snapshot(source);
+    expect(planDslRenameEditsResult(before,at(source,"Old=coordinate")+1,"New")).toMatchObject({status:"rejected",rejection:{reason:"reference-resolution-change"}});
   });
 
   it("starts element rename from derived endpoint geometry properties", () => {

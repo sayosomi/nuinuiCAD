@@ -1,3 +1,4 @@
+import { planLexicalCaptureRename } from "../document/lexicalCaptureRename";
 import { semanticRenameOccurrencesRemainStable } from "../document/semanticRenameOccurrenceProof";
 import { sourceDeclarationsInNamespace, sourceNamespaceForKind } from "./sourceLexicalNamespaceIndex";
 import { moduleExportShorthandSlotAt, moduleShorthandParameterTargetAt } from "./moduleSemanticEditor";
@@ -74,6 +75,14 @@ export type DslRenameRejection =
 export type DslRenameEditPlanResult =
   | { status: "ok"; plan: DslRenameEditPlan }
   | { status: "rejected"; rejection: DslRenameRejection };
+
+// Only the unqualified planner can produce this internal result, after
+// validating the target and constructing the exact authored candidate.
+// It distinguishes a failed hypothetical compilation from unavailable input.
+type UnqualifiedRenameRejection = DslRenameRejection | { reason: "candidate-semantic-failure" };
+type UnqualifiedRenameResult = Extract<DslRenameEditPlanResult, { status: "ok" }>
+  | { status: "rejected"; rejection: UnqualifiedRenameRejection };
+const candidateSemanticFailure = (): UnqualifiedRenameRejection => ({ reason: "candidate-semantic-failure" });
 
 export type DslRenameSemanticSnapshot = {
   sourceRevision: SourceRevision;
@@ -304,7 +313,7 @@ const projectModuleElementRenameEdits = (
   elementId: ElementId,
   candidateRanges: readonly RenameCandidate[],
   newName: string
-): { ok: true; edits: readonly DslRenameEdit[] } | { ok: false; rejection: DslRenameRejection } => {
+): { ok: true; edits: readonly DslRenameEdit[] } | { ok: false; rejection: UnqualifiedRenameRejection } => {
   if (!compiled.statementMap) return { ok: false, rejection: unavailableRenameRejection() };
   const owner = sourceOwnerForRuntimeElementId({ ...compiled, statementMap: compiled.statementMap }, elementId);
   if (!owner || owner.kind !== "ordinary") return { ok: false, rejection: unavailableRenameRejection() };
@@ -381,7 +390,7 @@ const projectModuleElementRenameEdits = (
     !after.statementMap.statementIdByStatementIndex ||
     !mapsMatch(beforeStatementMap.statementIdByStatementIndex, after.statementMap.statementIdByStatementIndex) ||
     !after.document.elements.some((element) => element.id === elementId && element.name === validation.newName)
-  ) return { ok: false, rejection: unavailableRenameRejection() };
+  ) return { ok: false, rejection: candidateSemanticFailure() };
 
   const referenceStability = validateRenameReferenceStability({ before: compiled, after });
   if (referenceStability.verdict !== "ok") {
@@ -413,7 +422,7 @@ const projectElementSemanticRenameEdits = (
   compiled: CompiledDslDocument,
   elementId: ElementId,
   newName: string
-): { ok: true; edits: readonly DslRenameEdit[] } | { ok: false; rejection: DslRenameRejection } => {
+): { ok: true; edits: readonly DslRenameEdit[] } | { ok: false; rejection: UnqualifiedRenameRejection } => {
   const beforeStatementMap = compiled.statementMap;
   if (!beforeStatementMap || !compiled.sourceLexicalNamespace) {
     return { ok: false, rejection: unavailableRenameRejection() };
@@ -468,7 +477,7 @@ const projectElementSemanticRenameEdits = (
     (beforeStatementMap.statementIdByStatementIndex !== undefined &&
       (!after.statementMap.statementIdByStatementIndex ||
         !mapsMatch(beforeStatementMap.statementIdByStatementIndex, after.statementMap.statementIdByStatementIndex)))
-  ) return { ok: false, rejection: unavailableRenameRejection() };
+  ) return { ok: false, rejection: candidateSemanticFailure() };
 
   const referenceStability = validateRenameReferenceStability({ before: compiled, after });
   if (referenceStability.verdict !== "ok") {
@@ -495,7 +504,7 @@ const projectSourceRenameEdits = (
   compiled: CompiledDslDocument,
   statementId: string,
   newName: string
-): { ok: true; edits: readonly DslRenameEdit[] } | { ok: false; rejection: DslRenameRejection } => {
+): { ok: true; edits: readonly DslRenameEdit[] } | { ok: false; rejection: UnqualifiedRenameRejection } => {
   if (!isAuthoredDslName(newName.trim())) {
     return { ok: false, rejection: { reason: "invalid-name", message: "名前には単一の識別子が必要です。" } };
   }
@@ -584,7 +593,7 @@ const projectSourceRenameEdits = (
       !after.moduleRuntimeContext.graph.valid ||
       after.moduleRuntimeContext.rootDocumentId !== compiled.moduleRuntimeContext.rootDocumentId
     ))
-  ) return { ok: false, rejection: unavailableRenameRejection() };
+  ) return { ok: false, rejection: candidateSemanticFailure() };
   if (compiled.moduleRuntimeContext) {
     if (!compiled.moduleSemanticAnalysis || !after.moduleSemanticAnalysis) {
       return { ok: false, rejection: unavailableRenameRejection() };
@@ -742,7 +751,7 @@ const projectModifierRenameEdits = (
   compiled: CompiledDslDocument,
   statementId: string,
   newName: string
-): { ok: true; edits: readonly DslRenameEdit[] } | { ok: false; rejection: DslRenameRejection } => {
+): { ok: true; edits: readonly DslRenameEdit[] } | { ok: false; rejection: UnqualifiedRenameRejection } => {
   const normalizedName = newName.trim();
   if (!isAuthoredDslName(normalizedName)) {
     return { ok: false, rejection: { reason: "invalid-name", message: "Style名には単一の識別子が必要です。" } };
@@ -773,7 +782,7 @@ const projectModifierRenameEdits = (
   if (!after?.document || after.statements.length !== compiled.statements.length || !next ||
     after.diagnostics.some(diagnostic => diagnostic.severity === "error") ||
     !next.styleDeclarations.some(declaration => declaration.statementId === statementId && declaration.name === normalizedName)
-  ) return { ok: false, rejection: unavailableRenameRejection() };
+  ) return { ok: false, rejection: candidateSemanticFailure() };
   // An otherwise-valid rename can capture an existing outer Style or be
   // captured by an inner Style. Prove each authored slot still has its owner.
   const before = namespace.styleSelectorsByStatementIndex, afterBindings = next.styleSelectorsByStatementIndex;
@@ -844,11 +853,11 @@ export const queryDslRenameTarget = (snapshot: DslRenameSnapshot, sourceOffset: 
   return candidateAt(exact.compiled, sourceOffset)?.target ?? null;
 };
 
-export const planDslRenameEditsResult = (
+const planDslRenameEditsWithoutQualification = (
   snapshot: DslRenameSnapshot,
   sourceOffset: number,
   newName: string
-): DslRenameEditPlanResult => {
+): UnqualifiedRenameResult => {
   const exact = exactSnapshot(snapshot);
   if (!exact || sourceOffset < 0 || sourceOffset > exact.source.normalizedSource.length) {
     return { status: "rejected", rejection: unavailableRenameRejection() };
@@ -1006,6 +1015,26 @@ export const planDslRenameEditsResult = (
     status: "ok",
     plan: { sourceRevision: exact.source.sourceRevision, target: selected.target, edits }
   };
+};
+
+/** Existing rename analysis owns eligibility. A hypothetical candidate can
+ * fail before its new binding can be inspected (e.g. wrong operand type).
+ * Try the shared capture proof on that specific post-validation boundary too;
+ * genuine unavailable, invalid, colliding, or stale input remains refused. */
+export const planDslRenameEditsResult = (
+  snapshot: DslRenameSnapshot, sourceOffset: number, newName: string
+): DslRenameEditPlanResult => {
+  const ordinary=planDslRenameEditsWithoutQualification(snapshot,sourceOffset,newName);
+  if(ordinary.status==="ok")return ordinary;
+  const failedCandidate=ordinary.rejection.reason==="candidate-semantic-failure";
+  const rejected: DslRenameEditPlanResult = {status:"rejected",rejection:ordinary.rejection.reason==="candidate-semantic-failure"
+    ? unavailableRenameRejection() : ordinary.rejection};
+  if(!failedCandidate&&ordinary.rejection.reason!=="reference-resolution-change")return rejected;
+  const exact=exactSnapshot(snapshot);
+  const selected=exact&&candidateAt(exact.compiled,sourceOffset);
+  if(!exact||!selected)return rejected;
+  const edits=planLexicalCaptureRename(exact.compiled,selected.candidate.identity,selected.target.oldName,newName);
+  return edits?{status:"ok",plan:{sourceRevision:exact.source.sourceRevision,target:selected.target,edits}}:rejected;
 };
 
 export const planDslRenameEdits = (

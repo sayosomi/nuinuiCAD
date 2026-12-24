@@ -1375,13 +1375,14 @@ export const resolveSourcePublicLayer = (
 export const lexicalReferencePathToDeclaration = (
   namespace: SourceLexicalNamespaceIndex,
   useIndex: number,
-  statementId: string
+  statementId: string,
+  options: ResolveSourceLexicalPathOptions = {}
 ) => {
   const declaration = namespace.allDeclarations.find((item) => item.statementId === statementId);
   if (!declaration) return null;
   const segments = [declaration.name];
   const resolves = (absolute: boolean) => {
-    const lookup = resolveSourceLexicalPath(namespace, useIndex, { absolute, segments });
+    const lookup = resolveSourceLexicalPath(namespace, useIndex, { absolute, segments }, options);
     return lookup.kind === "resolved" && lookup.declaration.statementId === statementId;
   };
   const absoluteRoot = sourceAbsoluteRootScope(namespace, useIndex);

@@ -676,7 +676,7 @@ const result: number = total`;
     }))).toEqual([{ code, ranges: [expectedRange] }]);
   });
 
-  it("rejects a binding collision, lexical capture and invalid rename names", () => {
+  it("rejects binding collisions and invalid names but qualifies legal lexical capture", () => {
     const source = `nui 1
 const width: number = 4
 const occupied: number = 5
@@ -688,12 +688,16 @@ namespace Inner {
     expect(errors(snapshot)).toEqual([]);
     const cursor = range(source, "const width", "width").from;
     for (const [newName, reason] of [
-      ["occupied", "same-scope-collision"], ["size", "reference-resolution-change"], ['"width two"', "invalid-name"]
+      ["occupied", "same-scope-collision"], ['"width two"', "invalid-name"]
     ]) {
       expect(planDslRenameEditsResult(snapshot, cursor, newName)).toMatchObject({
         status: "rejected", rejection: { reason }
       });
     }
+    const qualified=planDslRenameEditsResult(snapshot,cursor,"size");
+    expect(qualified.status).toBe("ok");
+    if(qualified.status!=="ok")throw Error(qualified.rejection.reason);
+    expect(applyRenameEdits(source,qualified.plan.edits)).toBe(source.replace("const width:","const size:").replace("= width","= ::size"));
   });
 });
 

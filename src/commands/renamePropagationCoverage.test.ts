@@ -316,7 +316,7 @@ describe("rename propagation reference-form coverage", () => {
     expect(useCadUiStore.getState().commandErrorMessage).toContain("同じ名前");
   });
 
-  it("rejects a shadowing resolution change and an invalid name without mutation", () => {
+  it("qualifies a shadowing rename through the shared planner and rejects an invalid name without mutation", () => {
     const source = [
       "nui 1",
       "point Outer = coordinate(x: 0, y: 0)",
@@ -326,8 +326,13 @@ describe("rename propagation reference-form coverage", () => {
       "}"
     ].join("\n");
     seed(source);
-    expectRejectedWithoutMutation(() => renameElementWithPropagation(elementId("Inner"), "Outer"));
-    expect(useCadUiStore.getState().commandErrorMessage).toContain("参照先が変わる");
+    expect(renameElementWithPropagation(elementId("Inner"), "Outer")).toBe(true);
+    expect(useCadDocumentStore.getState().sourceText).toBe(source.replace("point Inner", "point Outer").replace("from: Outer", "from: ::Outer"));
+    expect(useCadDocumentStore.getState().past).toHaveLength(1);
+    useCadDocumentStore.getState().undo();
+    expect(useCadDocumentStore.getState().sourceText).toBe(source);
+    useCadDocumentStore.getState().redo();
+    expect(useCadDocumentStore.getState().sourceText).toBe(source.replace("point Inner", "point Outer").replace("from: Outer", "from: ::Outer"));
 
     seed("nui 1\npoint A = coordinate(x: 0, y: 0)");
     expectRejectedWithoutMutation(() => renameElementWithPropagation(elementId("A"), "A::B"));

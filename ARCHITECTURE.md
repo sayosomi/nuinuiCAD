@@ -224,6 +224,14 @@ Definition, References, Rename, Completion, source stepping, and related languag
 features reuse these compiler-resolved identities instead of introducing
 host-specific parsers or resolvers.
 
+When a legal lexical rename would capture a reference, the shared Source
+rename planner may qualify either an edited or otherwise unchanged reader
+using the existing lexical path resolver. Its candidate proof preserves the
+complete canonical occurrence set, including exact newly introduced
+namespace segments and independent shorthand roles; it never admits an
+unproved target or a same-scope collision. The host only applies the proved
+workspace edit.
+
 The workspace declaration-facts query joins the current graph's source-owner
 proof with the canonical lexical scope index. A declaration's scope chain is
 not its materialized runtime ancestry: distinct Module instances can have the
