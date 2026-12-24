@@ -85,8 +85,9 @@ describe("#2570 S2b1 registered extend authoring contract", () => {
       const cell = key === "header" ? "extend " : "to: ";
       const from = raw.indexOf(cell + value) + cell.length;
       const to = from + value.length;
-      const anchor = doc.positionAt(from), active = doc.positionAt(to);
-      Object.assign(editor.selection, { anchor, active, start: anchor, end: active, isEmpty: false });
+      const labelCaret=key.startsWith("pure-key:")?from-(pureLabel?.length??0)-2+1:null;
+      const anchor = doc.positionAt(labelCaret??from), active = doc.positionAt(labelCaret??to);
+      Object.assign(editor.selection, { anchor, active, start: anchor, end: active, isEmpty: labelCaret!==null });
       editor.selections = [editor.selection];
       mocks.evaluateRust = rust.evaluateInput;
       setup(false, editor, [doc], undefined, () => { registry.start(); host.start(); },
@@ -592,7 +593,8 @@ describe("#2570 S2b2 registered mutation contract", () => {
       const editor = editorFor(doc);
       const operation=raw.split("\n").find(line=>/^(?:move|mirrorMove|edge)\s/.test(line))!;
       const operationFrom=raw.indexOf(operation);
-      const from=key.startsWith("pure:")?raw.lastIndexOf(key.slice(5)+": "+value)+key.slice(5).length+2:key==="occupied-line2"?raw.indexOf("line2: "+value)+"line2: ".length:key==="concrete-edge"?raw.indexOf(value):operationFrom+(key==="header-first"?operation.indexOf(value):key==="header-last"?operation.slice(0,operation.indexOf("(")).lastIndexOf(value):operation.indexOf(key+": "+value)+key.length+2);
+      const pureLabel=key.startsWith("pure-key:")?key.slice(9):key.startsWith("pure:")?key.slice(5):null;
+      const from=pureLabel!==null?raw.lastIndexOf(pureLabel+": "+value)+pureLabel.length+2:key==="occupied-line2"?raw.indexOf("line2: "+value)+"line2: ".length:key==="concrete-edge"?raw.indexOf(value):operationFrom+(key==="header-first"?operation.indexOf(value):key==="header-last"?operation.slice(0,operation.indexOf("(")).lastIndexOf(value):operation.indexOf(key+": "+value)+key.length+2);
       const to = from + value.length;
       const anchor = doc.positionAt(from), active = doc.positionAt(to);
       Object.assign(editor.selection, { anchor, active, start: anchor, end: active, isEmpty: false });
@@ -1391,6 +1393,51 @@ describe("#2570 S2b2 registered mutation contract", () => {
       await undo();expect(doc.getText()).toBe(raw);await redo();expect(doc.getText()).toBe(expected);
     });
   },20000);
+
+  it.each(["root","example","module"].flatMap(scope=>[false,true].flatMap(saved=>["line1","line2"].flatMap(key=>["key","value"].map(site=>({scope,saved,key,site}))))))(
+    "#2997 S6 #2732 static intersection $scope saved=$saved $key $site",async({scope,saved,key,site})=>{
+      const folder=realpathSync(await mkdtemp(join(tmpdir(),"nui-2997-s6-")));
+      const root=join(folder,"root.nui"),library=join(folder,"lib.nui");
+      const body=["line H=segment(start:(0,dy),end:(10,dy))","line V=segment(start:(5,dy-5),end:(5,dy+5))",
+        "line HA=segment(start:(0,dy+2),end:(10,dy+2))","line VA=segment(start:(7,dy-5),end:(7,dy+5))",
+        "namespace Deep {","namespace Inner {","const Result:point=intersection(line1: H,line2: V,index:0,extensions:true)",
+        "point Out=from(source:Result)","}","}"];
+      const raw=["nui 1",...(saved?['import "./lib.nui" as lib',"instance Imported=lib::Anchor()"]:[]),
+        ...(scope==="module"?["module M(dy:number) {",...body,"}","example {","instance One=M(dy:0)","instance Two=M(dy:20)","}"]:
+          [...(scope==="example"?["example {"]:[]),"const dy:number=0",...body,...(scope==="example"?["}"]:[])])].join("\n");
+      const old=key==="line1"?"H":"V",alt=key==="line1"?"HA":"VA";
+      try{
+        await writeFile(root,raw);if(saved)await writeFile(library,"nui 1\nexport module Anchor() {\npoint Marker=coordinate(x:123,y:456)\n}");
+        await setupNative(raw,(site==="key"?"pure-key:":"pure:")+key,old,async({run,replies,proof,doc,host,rust,patches,emit,undo,redo})=>{
+          const native=doc as unknown as vscode.TextDocument;
+          const oracle=async(text:string,expectedX:number,expectedY:number)=>{
+            const compiled=await vi.waitFor(async()=>{
+              const result=(await host.languageSemanticSnapshotFor(native))?.compiled;
+              if(!result||!isLastGoodDslDocument(result)||result.spans.sourceMap.source!==text)throw Error("Await exact static intersection");
+              return result;
+            });
+            const evaluation=await rust.evaluate(compiled.document.elements,buildEvaluationOptions({compiledDocument:compiled,evaluationLimitIndex:undefined}));
+            expect(evaluation.errors).toEqual([]);expect(evaluation.geometryValueErrors??[]).toEqual([]);
+            const points=evaluation.computedGeometry.filter(row=>row.name==="Out");
+            expect(points.map(p=>p.kind==="point"?[p.x,p.y]:null)).toEqual(scope==="module"?[[expectedX,expectedY],[expectedX,expectedY+20]]:[[expectedX,expectedY]]);
+          };
+          await oracle(raw,5,0);await run();
+          const request=await vi.waitFor(()=>{
+            const found=replies().findLast(item=>item.type==="referencePickStartRequest");
+            if(!found?.graphSnapshot)throw Error("Missing exact #2732 Pick");return found;
+          });
+          expect(request.mode).toBe("target-bound");expect(request.targetProof?.range).toEqual(proof);
+          const graph=request.graphSnapshot!;
+          expect(graph.session.draft.draftReferences).toEqual([{base:old}]);
+          expect(graph.result.candidateReferences).toContainEqual({base:alt});
+          await emit(graph.result);await emit({...graph.result,status:"confirmed",resultKind:"geometry",references:[{base:alt}]});
+          const expected=raw.slice(0,proof.from)+alt+raw.slice(proof.to);
+          await vi.waitFor(()=>expect(patches).toEqual([{...proof,text:alt}]));
+          await oracle(expected,key==="line1"?5:7,key==="line1"?2:0);
+          await undo();await oracle(raw,5,0);await redo();await oracle(expected,key==="line1"?5:7,key==="line1"?2:0);
+        },root);
+      }finally{await rm(folder,{recursive:true,force:true});}
+    },20000);
 
   it.each(["root","example","module"].flatMap(scope=>["<?>",""].map(hole=>({scope,hole}))))("#2997 S3 pure draft $scope $hole",async({scope,hole})=>{
     const body=["namespace Box {","line A=segment(start:(0,0),end:(10,0))","line B=segment(start:(5,-5),end:(5,5))","line Alt=segment(start:(7,-5),end:(7,5))",
