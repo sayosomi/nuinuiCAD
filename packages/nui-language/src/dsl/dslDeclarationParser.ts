@@ -233,7 +233,7 @@ export const parseDslTypedDeclarationStatement = (logicalText: string): DslDecla
   const payloadSpans: Record<string, DslSpan> = {};
   if (name.nameSpan) payloadSpans.name = name.nameSpan;
   if (typeSpan.start !== typeSpan.end) payloadSpans.type = typeSpan;
-  if (initializerSpan.start !== initializerSpan.end) payloadSpans.initializer = initializerSpan;
+  if (initializerSpan.start !== initializerSpan.end || equals >= 0 && parsedType.valueType?.kind === "number") payloadSpans.initializer = initializerSpan;
 
   return {
     statement: {

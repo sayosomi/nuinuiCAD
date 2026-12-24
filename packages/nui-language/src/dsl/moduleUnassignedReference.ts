@@ -1,3 +1,4 @@
+import { numericVacancySlotsFor,numericVacancyDiagnosticSourceFor } from "./dslNumericVacancySource";
 import { ordinaryBlankReferenceArgumentSource,isOrdinaryBlankReferenceArgument,ordinaryBlankDiagnosticSourceFor } from "./dslConstructionArgumentSource";
 import { pureConstructionSyntaxFor } from "./dslPureConstructionReferenceSource";
 import { isStaticNamedAuthoredScope } from "./sourceOwnership";
@@ -34,7 +35,8 @@ export type GraphUnassignedReferenceTarget = {
   logicalSpan: DslModuleArgument["valueSpan"];
   physicalSpan: NonNullable<DslModuleArgument["valuePhysicalSpan"]>;
   geometryInterface: "point" | "line" | "path";
-  role: "geometry" | "endpoint";
+  role: "geometry" | "endpoint" | "numericPropertyBase";
+  numericVacancy?: true;
   multiplicity?: "single" | "multiple";
   moduleArrayMemberIndex?:number;
   range: { from: number; to: number };
@@ -580,6 +582,7 @@ const pureConstructionBlankDiagnosticMatches=(authored:ParseDslResult,index:numb
  * physical character; require the canonical blank source slot as well. */
 export const unassignedSlotBlankDiagnosticMatches=(authored:ParseDslResult,index:number,slot:GraphUnassignedReferenceTarget,diagnostic:DslDiagnostic)=>{
   if(pureConstructionBlankDiagnosticMatches(authored,index,slot,diagnostic))return true;
+  if(slot.numericVacancy)return numericVacancyDiagnosticSourceFor(authored,index,diagnostic)?.range.from===slot.range.from;
   if(slot.range.from!==slot.range.to||slot.structuredSlot||diagnostic.presentation?.parameters?.parameter!==slot.label)return false;
   const blank=ordinaryBlankDiagnosticSourceFor(authored,index,diagnostic);
   return !!blank&&blank.span.start===slot.logicalSpan.start&&blank.span.end===slot.logicalSpan.end&&
@@ -749,6 +752,22 @@ const resolveLegacyGraphUnassignedReferences = (
 export const resolveGraphUnassignedReferences=(
   authored:ParseDslResult,context:ModuleRuntimeContext,index:number,legacyOnly=false
 ):GraphUnassignedReferenceTarget[]=>{
+  const root=context.documentFor(context.rootDocumentId),statement=authored.statements[index];
+  const scope=statement&&authoredReferenceSlotOwnerFor(authored.statements,statement);
+  const vacancies=numericVacancySlotsFor(authored,index);
+  if(vacancies.length){
+    if(!root||root.statements[index]!==statement||!scope||!context.graph.valid||!root.statementIdByStatementIndex.has(index))return [];
+    if(scope.kind==="file")return vacancies;
+    if(scope.kind==="example"){
+      const example=root.statementIdByStatementIndex.get(scope.exampleIndex);
+      return example&&provenRootExampleBoundary(authored)?.openerIndex===scope.exampleIndex?
+        vacancies.map(slot=>({...slot,authoredExampleStatementId:example})):[];
+    }
+    const definitionId=root.statementIdByStatementIndex.get(scope.definitionIndex);
+    const occurrences=definitionId?staticExampleModuleOccurrencesFor(context,{documentId:context.rootDocumentId,localIdentity:definitionId}):[];
+    return occurrences.length?vacancies.map(slot=>({...slot,exampleInstanceIds:[...new Set(occurrences.map(row=>row.exampleInstanceId))],
+      exampleRuntimePaths:occurrences.map(row=>row.runtimePath)})):[];
+  }
   const proof=!legacyOnly?parameterMeasurementSourceFor(authored,context,index):undefined;
   return proof?proof.slots.map(slot=>({...slot,parameterMeasurement:true as const})):
     resolveLegacyGraphUnassignedReferences(authored,context,index);
@@ -932,7 +951,7 @@ export const structuredPickScope = (
   context: ModuleRuntimeContext, index: number, statementId: string, slots: readonly GraphUnassignedReferenceTarget[]
 ) => {
   if(!slots.length)return null;
-  const scope=structuredAuthoredPickScope(context,index,statementId,true,slots.every(slot=>slot.pureConstruction===true));
+  const scope=structuredAuthoredPickScope(context,index,statementId,true,slots.every(slot=>slot.pureConstruction===true||slot.numericVacancy===true));
   if(scope?.kind==="file") return slots.every(slot=>!slot.exampleInstanceIds)?scope:null;
   if(scope?.kind==="example"){
     const exampleId=context.documentFor(context.rootDocumentId)?.statementIdByStatementIndex.get(scope.exampleIndex);

@@ -1,3 +1,4 @@
+import { isNumericAuthoringVacancyDiagnostic } from "../dsl/dslNumericVacancySource";
 import { isOrdinaryAuthoringBlankDiagnostic } from "../dsl/dslConstructionArgumentSource";
 import { collectTransformationPrefixDeclarationsForSource } from "../dsl/dslCompiler";
 import { resolveTransformationStageSelection } from "../dsl/transformationRecipes";
@@ -428,7 +429,7 @@ const analyzeParsedMultiDocumentSource = <Metadata>(
     (!(source.kind === "dependency-saved" || options.rootPurpose === "formal-output") ||
       projection !== null || !authored.statements.some((statement) => statement.kind === "example")) &&
     !parsed.diagnostics.some((diagnostic) => diagnostic.severity === "error" &&
-      !(source.kind==="root-current"&&options.rootPurpose!=="formal-output"&&isOrdinaryAuthoringBlankDiagnostic(parsed,diagnostic))) &&
+      !(source.kind==="root-current"&&options.rootPurpose!=="formal-output"&&(isOrdinaryAuthoringBlankDiagnostic(parsed,diagnostic)||isNumericAuthoringVacancyDiagnostic(parsed,diagnostic)))) &&
     // Import-dependent value/type diagnostics are authoritative only after
     // the saved dependency catalogs have been resolved below. Lexical
     // collisions remain decidable in the file-local artifact.

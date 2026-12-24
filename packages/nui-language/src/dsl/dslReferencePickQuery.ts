@@ -1372,7 +1372,7 @@ const targetCandidateAt = (
       if (range && range.from === marker.range.from && range.to === marker.range.to) {
         const target = targetFromExpectation(anchor, {
           expectedGeometryInterface: marker.geometryInterface, role: marker.role, multiplicity: marker.multiplicity??"single"
-        }, range);
+        }, range,marker.numericVacancy?{numericProperty:{kind:"propertySelectionRequired"}}:{});
         if (generated?.[0]?.copySource) target.copySource = true;
         return { target, region: range, ...((marker.structuredSlot||marker.moduleArrayMemberIndex!==undefined) ? { exactStructuredMarker: true } : {}) };
       }

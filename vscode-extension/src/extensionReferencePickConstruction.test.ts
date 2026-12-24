@@ -3213,3 +3213,43 @@ it.each(["named","endpoint"] as const)("#3012 native Module scalar argument meas
     await undo();expect(doc.getText()).toBe(source);await redo();expect(doc.getText()).toBe(final);
   },undefined,undefined,undefined,undefined,{nativeTransition:true});
 },60000);
+
+it.each(["coordinate","offset","const"].flatMap(kind=>["root","namespace","example","saved","module"].map(scope=>({kind,scope,forged:false}))).concat(
+  ["coordinate","const"].map(kind=>({kind,scope:"root",forged:true}))))("#3012 native numeric vacancy $kind $scope forged=$forged", async({kind,scope,forged})=>{
+ const line=kind==="coordinate"?"point Reader=coordinate(x:,y:3)":kind==="offset"?"point Reader=offset(from:A,dx:1,dy:)":"const N:number=";
+ const body=["point A=coordinate(x:5,y:7)",line,...(kind==="const"?["point Use=coordinate(x:N,y:1)"]:[]),"point Keep=coordinate(x:99,y:99)"];
+ const source=["nui 1",...(scope==="saved"?['import "./lib.nui" as lib']:[]),...(scope==="namespace"?["namespace Inner {",...body,"}"]:scope==="example"?["example {",...body,"}"]:
+  scope==="module"?["module Part() {",...body,"}","example {","instance First=Part()","instance Second=Part()","}"]:body)].join("\n");
+ const from=source.indexOf(line)+(kind==="coordinate"?line.indexOf("x:")+2:kind==="offset"?line.indexOf("dy:")+3:line.length);
+ await setupNative(source,from,"",async({currentDraftAt,runAndWaitForPickStart,doc,emit,patches,pickListenerCount,waitForPickRetirement,currentCompleted,rust,undo,redo})=>{
+   const draft=await currentDraftAt(from);
+   expect(draft.compiled.unassignedReferenceDraft).toBeDefined();
+   const idle=pickListenerCount(),request=await runAndWaitForPickStart();
+   expect(request.graphSnapshot?.result.status).toBe("started");
+   const pick=request.graphSnapshot!.result;
+   if(pick.status!=="started")throw Error("Missing native vacancy graph");
+   const chosen=pick.numericCandidates?.find(row=>sourceReferenceText(row.reference,true)==="A"&&row.properties.includes("x"));
+   expect(chosen).toBeDefined();
+   const retired=waitForPickRetirement(idle);
+   await emit(pick);
+   const process=mocks.actualNativeRustProcess!,original=process.requestWithWireReceipt.bind(process);
+   const spy=forged?vi.spyOn(process,"requestWithWireReceipt").mockImplementation(async(input,invocation)=>{
+      const receipt=await original(input,invocation);
+      const row=(receipt.payload as EvaluationPayload).computedGeometry.find(item=>item.kind==="point");
+      if(row?.kind==="point")row.x+=1e-12;
+      return receipt;
+   }):undefined;
+   try{await emit({...pick,status:"confirmed",resultKind:"numericProperty",reference:chosen!.reference,property:"x"});
+   await retired;}finally{spy?.mockRestore();}
+   if(forged){expect(patches).toEqual([]);expect(doc.getText()).toBe(source);return;}
+   const final=source.slice(0,from)+"A#x"+source.slice(from);
+   expect(patches).toEqual([{from,to:from,text:"A#x"}]);expect(doc.getText()).toBe(final);
+   const completed=await currentCompleted(final);
+   const actual=evaluationPayloadToResult(await rust.evaluate(completed.document.elements,buildEvaluationOptions({compiledDocument:completed,evaluationLimitIndex:undefined})));
+   expect(actual.errors).toEqual([]);
+   const receivers=[...actual.computedGeometry.values()].filter(row=>row.name===(kind==="const"?"Use":"Reader"));
+   expect(receivers).toHaveLength(scope==="module"?2:1);
+   expect(receivers.every(row=>row.kind==="point"&&(kind==="offset"?row.y===12:row.x===5))).toBe(true);
+   await undo();expect(doc.getText()).toBe(source);await redo();expect(doc.getText()).toBe(final);
+ },undefined,undefined,undefined,undefined,{nativeTransition:true});
+},60000);

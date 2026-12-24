@@ -312,8 +312,8 @@ export const projectGraphUnassignedReferenceDraft = (
       parameterMeasurement=proof;
     }
     if (markers.length) {
-      if(markers.some(marker=>marker.pureConstruction)){
-        if(statement.kind!=="typedDeclaration"||markers.some(marker=>!marker.pureConstruction))return;
+      if(markers.some(marker=>marker.pureConstruction||marker.numericVacancy)){
+        if(markers.some(marker=>!marker.pureConstruction&&!marker.numericVacancy))return;
         const scope=authoredReferenceSlotOwnerFor(authored.statements,statement);
         if(!scope)return;
         pureSeed=true;

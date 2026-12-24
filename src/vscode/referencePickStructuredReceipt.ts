@@ -1,6 +1,6 @@
 import { decodeRuntimePublicationWithLegacyCardinality } from "../geometry/runtimePublicationEvidence";
 import {
-  completedStageHeaderSourceForTarget, bindingIdForStableStatementId, moduleScalarBindingIdFor, staticModuleOccurrencesFor, geometryValueOccurrenceKey, geometryValueProgramDependencies, typedDependencyEndpointId, geometryLineConsumerPolicyFor, getParameterDefinitions, getParameterValue, completedModuleArgumentSourceAt, moduleArgumentDraftSourceAt, generatedDraftReferenceSourceAt, completedGeneratedReferenceSourceAt, generatedReferenceSourceForAnchor, generatedMemberCensus, queryDslReferencePickTarget, completedPureConstructionSourceAt, pureConstructionDraftSourceAt, pureConstructionDraftReplacementMatches, occupiedImmutableGeometryReferenceSource, occupiedConstructionPickSource, ordinaryConstructionDraftReplacementMatches, ordinaryConstructionDraftOwnerAt, ordinaryConstructionDraftSource, sourceOwnerForRuntimeElementId, structuredAuthoredPickScope, structuredPickScope, structuredReplacementMatches, type CompiledDslDocument, type DslReferencePickTarget
+  numericVacancyDraftSourceAt,numericVacancyReplacementMatches,completedStageHeaderSourceForTarget, bindingIdForStableStatementId, moduleScalarBindingIdFor, staticModuleOccurrencesFor, geometryValueOccurrenceKey, geometryValueProgramDependencies, typedDependencyEndpointId, geometryLineConsumerPolicyFor, getParameterDefinitions, getParameterValue, completedModuleArgumentSourceAt, moduleArgumentDraftSourceAt, generatedDraftReferenceSourceAt, completedGeneratedReferenceSourceAt, generatedReferenceSourceForAnchor, generatedMemberCensus, queryDslReferencePickTarget, completedPureConstructionSourceAt, pureConstructionDraftSourceAt, pureConstructionDraftReplacementMatches, occupiedImmutableGeometryReferenceSource, occupiedConstructionPickSource, ordinaryConstructionDraftReplacementMatches, ordinaryConstructionDraftOwnerAt, ordinaryConstructionDraftSource, sourceOwnerForRuntimeElementId, structuredAuthoredPickScope, structuredPickScope, structuredReplacementMatches, type CompiledDslDocument, type DslReferencePickTarget
 } from "@nuinuicad/nui-language";
 import { isLastGoodDslDocument, type LastGoodDslDocument } from "@nuinuicad/nui-language/document";
 import { evaluateElements } from "../geometry/evaluate";
@@ -20,7 +20,7 @@ import { retainedStageReaderInputsMatch, ownedRuntimeValueSeeds, authoredImmutab
 import { exactRuntimePublicationsMatch, lineMetricWitnessFamily, prepareNumericRuntimePublicationProof } from "./referencePickNumericPublication";
 
 export const isConstructionDraftGraphPick = (compiled: CompiledDslDocument, target: DslReferencePickTarget) => {
-  if(moduleArgumentDraftSourceAt(compiled,target)||generatedDraftReferenceSourceAt(compiled,target)||ordinaryConstructionDraftOwnerAt(compiled,target)||pureConstructionDraftSourceAt(compiled,target))return true;
+  if(numericVacancyDraftSourceAt(compiled,target)||moduleArgumentDraftSourceAt(compiled,target)||generatedDraftReferenceSourceAt(compiled,target)||ordinaryConstructionDraftOwnerAt(compiled,target)||pureConstructionDraftSourceAt(compiled,target))return true;
   const statement = compiled.statements[target.sourceAnchor.statementIndex];
   const slot = compiled.graphUnassignedReferenceTargets?.get(target.sourceAnchor.statementIndex)?.find(item =>
     item.range.from === target.range.from && item.range.to === target.range.to);
@@ -265,7 +265,8 @@ export const constructionDraftRuntimePlan=(
   const owner = target.sourceAnchor.statementId;
   const pure=pureConstructionDraftSourceAt(source,target);
   const ordinary=ordinaryConstructionDraftSource(source,target);
-  const authoredMatches=pure?pureConstructionDraftReplacementMatches(source,completed,target,replacement):
+  const numeric=numericVacancyDraftSourceAt(source,target);
+  const authoredMatches=numeric?numericVacancyReplacementMatches(source,completed,target,replacement):pure?pureConstructionDraftReplacementMatches(source,completed,target,replacement):
     ordinary?ordinaryConstructionDraftReplacementMatches(source,completed,target,replacement):
     structuredReplacementMatches(source,completed,target,replacement);
   if (!draft || !before || !isLastGoodDslDocument(before) || !isLastGoodDslDocument(after) ||
@@ -285,13 +286,13 @@ export const constructionDraftRuntimePlan=(
   if (scope.kind === "module") {
     const previous = moduleReceiverPaths(before, scope.definitionId, scope.calls, new Set(), true,"runtimePaths" in scope?scope.runtimePaths:undefined);
     const currentPaths = moduleReceiverPaths(after, scope.definitionId, scope.calls,
-      new Set(receivers.map(item => item.id)), !!pure||excluded.has(owner),"runtimePaths" in scope?scope.runtimePaths:undefined);
+      new Set(receivers.map(item => item.id)), !!pure||!!numeric&&source.statements[target.sourceAnchor.statementIndex]?.kind==="typedDeclaration"||excluded.has(owner),"runtimePaths" in scope?scope.runtimePaths:undefined);
     if (!previous || !currentPaths || !equalFinite(previous, currentPaths)) return null;
   }
   const initial = prepareRustEvaluation(before.document.elements, optionsFor(before));
   const final = prepareRustEvaluation(after.document.elements, optionsFor(after));
   if (!initial.rustEligible || !final.rustEligible) return null;
-  return {draft,before,after,owner,pure,ordinary,scope,excluded,receivers,initial,final};
+  return {draft,before,after,owner,pure,ordinary,numeric,scope,excluded,receivers,initial,final};
 };
 
 export const verifyConstructionDraftPickCompletion = async (
@@ -316,7 +317,7 @@ export const constructionDraftRetainedPublicationsMatch=(
   plan:NonNullable<ReturnType<typeof constructionDraftRuntimePlan>>,completed:CompiledDslDocument,target:DslReferencePickTarget,
   replacement:string,kept:EvaluationResult,result:EvaluationResult
 ):boolean=>{
-  const {draft,before,after,owner,pure,ordinary,scope,excluded,receivers,final}=plan;
+  const {draft,before,after,owner,pure,ordinary,numeric,scope,excluded,receivers,final}=plan;
   if (excluded.has(owner)) {
     return (!before.moduleMaterialization||retainedBasesMatch(kept,result))&&!receivers.length && equalFinite(draft.excludedStatementIds, excluded) &&
       exactRuntimePublicationsMatch(kept, result);
@@ -342,8 +343,8 @@ export const constructionDraftRetainedPublicationsMatch=(
       releasedDraftPublicationsMatch(before,draft.excludedStatementIds,kept,after,excluded,final,result,equalFinite,
         releasedPreviews,undefined,undefined,completed,true);
   }
-  if (!receivers.length || (scope.kind !== "module" && receivers.length !== 1)) return false;
-  const released=ordinary?after.document.elements.filter(item=>{
+  if (!numeric&&(!receivers.length || (scope.kind !== "module" && receivers.length !== 1))) return false;
+  const released=ordinary||numeric?after.document.elements.filter(item=>{
     const id=sourceOwnerForRuntimeElementId(after,item.id)?.sourceStatementId;
     return !!id&&draft.excludedStatementIds.has(id)&&!excluded.has(id);
   }):receivers;
@@ -365,12 +366,12 @@ export const constructionDraftRetainedPublicationsMatch=(
   const baseRetained=!before.moduleMaterialization||retainedBasesMatch(kept,result,id=>!!changed?.before.elements.has(id)&&changed.after.elements.has(id));
   return keptPreviews && baseRetained &&
     releasedDraftPublicationsMatch(before, draft.excludedStatementIds, kept, after, excluded, final,
-      result, equalFinite, previewIds, changed, undefined, completed, !!ordinary);
+      result, equalFinite, previewIds, changed, undefined, completed, !!ordinary||!!numeric);
 };
 
 export const constructionDraftMutationSeeds=(plan:NonNullable<ReturnType<typeof constructionDraftRuntimePlan>>):readonly string[]|null=>{
-  const {ordinary,after,before,draft,excluded}=plan;
-  if(!ordinary)return [];
+  const {ordinary,numeric,after,before,draft,excluded}=plan;
+  if(!ordinary&&!numeric)return [];
   const released=after.document.elements.filter(item=>{
     const id=sourceOwnerForRuntimeElementId(after,item.id)?.sourceStatementId;
     return !!id&&draft.excludedStatementIds.has(id)&&!excluded.has(id);

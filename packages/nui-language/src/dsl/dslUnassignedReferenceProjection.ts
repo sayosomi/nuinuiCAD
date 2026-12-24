@@ -1,3 +1,4 @@
+import { numericVacancyDiagnosticSourceFor } from "./dslNumericVacancySource";
 import { ordinaryBlankDiagnosticSourceFor } from "./dslConstructionArgumentSource";
 import { authoredReferenceSlotOwnerFor } from "./dslUnassignedReference";
 import type { TypedDependencyEdge } from "../scalars/typedDependencyGraph";
@@ -111,7 +112,7 @@ export const projectUnassignedAuthoredStatements = (
   // Do not hide missing non-reference arguments or unrelated syntax errors.
   const diagnostics=authored.diagnostics.filter(diagnostic=>{
     const owners=authored.statements.flatMap((_,index)=>
-      ordinaryBlankDiagnosticSourceFor(authored,index,diagnostic)?[index]:[]);
+      (ordinaryBlankDiagnosticSourceFor(authored,index,diagnostic)||numericVacancyDiagnosticSourceFor(authored,index,diagnostic))?[index]:[]);
     return owners.length!==1||indexes.has(owners[0]!);
   });
   return { indexes, parsed: { ...authored, unassignedReferenceStatementIndexes: undefined, statements, diagnostics } };

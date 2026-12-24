@@ -1175,13 +1175,27 @@ export const releasedDraftPublicationsMatch=(
     if(!keys)return false;
     pureValues.set(id,keys);
   }
-  if(!released.length&&!pureValues.size)return false;
+  const numericBindings:string[]=[];
+  for(const id of releasedSourceIds){
+    const index=completed.statementMap.statementIndexByStatementId?.get(id);
+    const statement=index===undefined?undefined:completed.statements[index];
+    if(statement?.kind!=="typedDeclaration"||statement.valueType?.kind!=="number")continue;
+    const definition=completed.moduleSemanticAnalysis?.definitions.find(candidate=>
+      candidate.localScalars.some(scalar=>scalar.statementId===id&&scalar.statementIndex===index));
+    const bindings=definition?[...(completed.moduleMaterialization?.originByRuntimeElementId.values()??[])].filter(origin=>
+      origin.kind==="moduleInstance"&&origin.moduleDefinitionIdentity?.documentId===completed.moduleRuntimeContext?.rootDocumentId&&
+      origin.moduleDefinitionIdentity?.localIdentity===definition.statementId).flatMap(origin=>origin.runtimeInstancePath?
+        [moduleScalarBindingIdFor(origin.runtimeInstancePath,definition.statementId,id)]:[]):[bindingIdForStableStatementId(id)];
+    if(!bindings.length||bindings.some(key=>!runtimeBindingPublicationPlan(completed,prepared,key)?.linear))return false;
+    numericBindings.push(...bindings);
+  }
+  if(!released.length&&!pureValues.size&&!numericBindings.length)return false;
   const values=ownedRuntimeValueSeeds(completed,prepared,released.filter(element=>{
     const owner=ownerFor(element.id);
     return !!owner&&releasedSourceIds.has(owner.sourceStatementId);
   }).map(element=>element.id),equal);
   if(!values)return false;
-  const affected=affectedRuntimeFromSeeds(completed,{elements:released.map(element=>element.id),values:[...values,...[...pureValues.values()].flat()]});
+  const affected=affectedRuntimeFromSeeds(completed,{elements:released.map(element=>element.id),values:[...values,...[...pureValues.values()].flat()],bindings:numericBindings});
   if(!affected)return false;
   // Every released authored source owner must be represented by the new
   // executable graph. A scalar dependent reached through the ordinary

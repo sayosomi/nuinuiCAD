@@ -296,7 +296,8 @@ export const planVscodeReferencePickSourceEdit = ({
     // Confirmation identifies a published candidate; it cannot supply its
     // own spelling metadata, even when the canonical key is identical.
     const replacement = referencePickAuthoredText(allowedCandidate.reference, numericProperty.property, authoredRoles);
-    if (!unassignedDraftReplacementIsValid(source, compiled, target.range, replacement)) return null;
+    const exactVacancy=requiresGraphDraftValidation&&compiled.unassignedReferenceDraft&&compiled.graphUnassignedReferenceTargets?.get(target.sourceAnchor.statementIndex)?.some(slot=>slot.numericVacancy&&slot.range.from===target.range.from&&slot.range.to===target.range.to);
+    if (!exactVacancy&&!unassignedDraftReplacementIsValid(source, compiled, target.range, replacement)) return null;
     return {
       range: { ...target.range },
       replacement,

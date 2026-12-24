@@ -1,3 +1,4 @@
+import { numericVacancySlotsFor,numericVacancyDiagnosticSourceFor } from "./dslNumericVacancySource";
 import { isOrdinaryBlankReferenceArgument } from "./dslConstructionArgumentSource";
 import { staticSourceOwnerForStatement } from "./sourceLexicalNamespaceIndex";
 import { isStaticNamedAuthoredScope } from "./sourceOwnership";
@@ -1425,9 +1426,10 @@ const compileDslDocumentCore = (
   const graphDraftContext = options.moduleRuntimeContext;
   const ordinaryBlankOwners=new Set(authored.statements.flatMap((statement,index)=>statement.kind==="element"&&
     statement.attrs.some(attr=>isOrdinaryBlankReferenceArgument(statement,attr.key))?[index]:[]));
+  const numericVacancyOwners=new Set(authored.statements.flatMap((_,index)=>numericVacancySlotsFor(authored,index).length?[index]:[]));
   const graphDraftAllowed = options.sourcePurpose !== "formal-output" && !unassignedGraphBindingOnly && graphDraftContext;
   if (graphDraftAllowed &&
-      (!graphDraftContext.valid || wholeDocumentMeasurement || parameterGraphDraft || authored.unassignedReferenceStatementIndexes?.length || extractHeadMarkers.length || ordinaryBlankOwners.size ||
+      (!graphDraftContext.valid || wholeDocumentMeasurement || parameterGraphDraft || authored.unassignedReferenceStatementIndexes?.length || extractHeadMarkers.length || ordinaryBlankOwners.size || numericVacancyOwners.size ||
         normalized.includes(UNASSIGNED_GEOMETRY_REFERENCE_TOKEN) && authored.statements.some(statement =>
           statement.kind === "moduleInstance" ? statement.arguments.some(argument => argument.value.includes(UNASSIGNED_GEOMETRY_REFERENCE_TOKEN)) :
           statement.kind === "element" && statement.attrs.some(attribute =>
@@ -1439,10 +1441,10 @@ const compileDslDocumentCore = (
         root.source.sourceRevision === authored.sourceRevision && root.statements === authored.statements) {
       const targets = new Map<number, readonly GraphUnassignedReferenceTarget[]>();
       for (const [index, statement] of authored.statements.entries()) {
-        if (statement.kind === "moduleInstance" ? !statement.arguments.some(arg => arg.value.includes(UNASSIGNED_GEOMETRY_REFERENCE_TOKEN))
+        if (!numericVacancyOwners.has(index)&&(statement.kind === "moduleInstance" ? !statement.arguments.some(arg => arg.value.includes(UNASSIGNED_GEOMETRY_REFERENCE_TOKEN))
           : statement.kind === "extract" ? !extractHeadOwners.has(index)
             : statement.kind === "typedDeclaration" ? !statement.initializer.includes(UNASSIGNED_GEOMETRY_REFERENCE_TOKEN)&&!pureConstructionGraphDraftSlotsFor(authored,graphDraftContext,index).length
-              : statement.kind !== "element" || !statement.attrs.some(attr => attr.value.includes(UNASSIGNED_GEOMETRY_REFERENCE_TOKEN))&&!ordinaryBlankOwners.has(index)) continue;
+              : statement.kind !== "element" || !statement.attrs.some(attr => attr.value.includes(UNASSIGNED_GEOMETRY_REFERENCE_TOKEN))&&!ordinaryBlankOwners.has(index))) continue;
         const slots = resolveGraphUnassignedReferences(authored, graphDraftContext, index,preferLegacyDocumentMeasurement);
         if (slots.length) targets.set(index, slots);
       }
@@ -1475,7 +1477,11 @@ const compileDslDocumentCore = (
               })
             } : statement)
         } : authored;
-        const base = compileDslDocumentInternal(normalized, { ...options, preparsed: bindingAuthored,
+        const privateBindingAuthored=numericVacancyOwners.size?{...bindingAuthored,diagnostics:bindingAuthored.diagnostics.filter(diagnostic=>
+          ![...numericVacancyOwners].some(index=>targets.get(index)?.some(slot=>slot.numericVacancy&&
+            numericVacancyDiagnosticSourceFor(authored,index,diagnostic)?.range.from===slot.range.from)))}:bindingAuthored;
+        const base = compileDslDocumentInternal(normalized, { ...options, preparsed: privateBindingAuthored,
+          ...(numericVacancyOwners.size?{assignedStatementIds:root.statementIdByStatementIndex}:{}),
           ...(wholeDocumentMeasurement||parameterGraphDraft?{skipScalarGeometryUnassignedDraft:true as const}:{}) }, true);
         // Projection omits the unfinished owner. Do not thereby hide a
         // second error authored in one of its already-filled arguments.

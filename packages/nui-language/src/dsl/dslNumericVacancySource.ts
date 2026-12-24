@@ -1,0 +1,82 @@
+import type { CompiledDslDocument } from "./dslDocument";
+import type { DslReferencePickTarget } from "./dslReferencePickQuery";
+import { occupiedNumericConstructionSource } from "./dslStructuredReferenceSource";
+import { queryDslReferencePickTarget } from "./dslReferencePickQuery";
+import { physicalSpanForLogicalRange } from "./logicalStatementSourceMap";
+
+import { numericReferenceSourceSitesInStatement } from "./dslScalarGeometryCall";
+import { constructionArgumentSource } from "./dslConstructionArgumentSource";
+import { authoredReferenceSlotOwnerFor } from "./sourceOwnership";
+import { logicalOffsetToPhysical } from "./logicalStatementSourceMap";
+import type { DslDiagnostic, ParseDslResult } from "./dslTypes";
+
+/** A vacant numeric operand is an authored typed cell, not a synthetic
+ * number. Only the compiler's exact empty scalar site can be withheld. */
+export const numericVacancySlotsFor = (authored: ParseDslResult, index: number) => {
+  const statement = authored.statements[index];
+  if (!statement || !authoredReferenceSlotOwnerFor(authored.statements,statement) ||
+      statement.kind !== "typedDeclaration" && statement.kind !== "element" ||
+      statement.exported || statement.kind === "element" && statement.extractPart) return [];
+  const logical = authored.logicalStatementByRangeFrom.get(statement.documentRange.from);
+  if (!logical) return [];
+  return numericReferenceSourceSitesInStatement(statement).flatMap(site => {
+    if(site.kind==="textTemplate"||site.expression!==""||site.span.start!==site.span.end)return [];
+    const label=site.kind==="binding"?"initializer":site.label;
+    const offset=logicalOffsetToPhysical(authored.sourceMap,logical,site.span.start);
+    if(offset===null)return [];
+    if(statement.kind==="element"&&(!constructionArgumentSource(statement,label,logical,authored.sourceMap,"blank")))return [];
+    if(statement.kind==="typedDeclaration"&&(site.kind!=="binding"||logical.logicalText.slice(0,site.span.start).trimEnd().at(-1)!=="="))return [];
+    const range={from:offset,to:offset};
+    return [{label,logicalSpan:site.span,physicalSpan:{sourceRevision:authored.sourceRevision,segments:[range]},range,
+      geometryInterface:"path" as const,role:"numericPropertyBase" as const,multiplicity:"single" as const,numericVacancy:true as const}];
+  });
+};
+
+export const numericVacancyDiagnosticSourceFor=(authored:ParseDslResult,index:number,diagnostic:DslDiagnostic)=>{
+  const statement=authored.statements[index];
+  if(!statement||diagnostic.line!==statement.line||diagnostic.physicalSpan?.sourceRevision!==authored.sourceRevision||
+     diagnostic.physicalSpan.segments.length!==0||diagnostic.statementIndex!==undefined&&diagnostic.statementIndex!==index)return null;
+  const slots=numericVacancySlotsFor(authored,index).filter(slot=>
+    (diagnostic.code==="module-missing-operand"&&diagnostic.presentation?.key==="diagnostic.module-missing-operand"||
+     diagnostic.code==="missing-operand"&&diagnostic.presentation?.key==="diagnostic.missing-operand")&&
+      diagnostic.exactSpanOnly===true&&diagnostic.column===slot.logicalSpan.start+1?true:slot.label==="initializer"?
+    diagnostic.code==="empty-declaration-initializer"&&diagnostic.presentation?.key==="diagnostic.empty-declaration-initializer"&&
+      diagnostic.column===1:
+    diagnostic.code==="missing-attribute-value"&&diagnostic.presentation?.key==="diagnostic.missing-attribute-value"&&
+      diagnostic.presentation.parameters?.parameter===slot.label&&diagnostic.column===1);
+  return slots.length===1?slots[0]:null;
+};
+export const isNumericAuthoringVacancyDiagnostic=(authored:ParseDslResult,diagnostic:DslDiagnostic)=>
+  authored.statements.filter((_,index)=>!!numericVacancyDiagnosticSourceFor(authored,index,diagnostic)).length===1;
+
+export const numericVacancyDraftSourceAt=(compiled:CompiledDslDocument,target:DslReferencePickTarget)=>{
+  if(!compiled.unassignedReferenceDraft||target.role!=="numericPropertyBase"||target.range.from!==target.range.to||
+    compiled.statementMap?.statementIdByStatementIndex?.get(target.sourceAnchor.statementIndex)!==target.sourceAnchor.statementId)return null;
+  const matches=compiled.graphUnassignedReferenceTargets?.get(target.sourceAnchor.statementIndex)?.filter(slot=>
+    slot.numericVacancy&&slot.range.from===target.range.from&&slot.range.to===target.range.to);
+  return matches?.length===1?matches[0]:null;
+};
+
+/** The vacancy is filled only by the exact published reference spelling in
+ * the same authored numeric cell. Completed cells must acquire the normal
+ * occupied scalar site; partial releases still prove the exact syntax owner. */
+export const numericVacancyReplacementMatches=(source:CompiledDslDocument,completed:CompiledDslDocument,target:DslReferencePickTarget,replacement:string)=>{
+  const slot=numericVacancyDraftSourceAt(source,target);
+  const before=source.spans.sourceMap.source,after=completed.spans.sourceMap.source;
+  if(!slot||!replacement||after!==before.slice(0,target.range.from)+replacement+before.slice(target.range.to))return false;
+  const index=completed.statementMap?.statementIndexByStatementId?.get(target.sourceAnchor.statementId);
+  const statement=index===undefined?undefined:completed.statements[index];
+  const logical=statement&&completed.spans.logicalStatementByRangeFrom.get(statement.documentRange.from);
+  if(!statement||!logical)return false;
+  const sites=numericReferenceSourceSitesInStatement(statement).filter(site=>
+    (site.kind==="binding"?"initializer":site.label)===slot.label&&site.expression===replacement&&site.kind!=="textTemplate"&&
+    physicalSpanForLogicalRange(completed.spans.sourceMap,logical,site.span)?.segments.some(segment=>
+      segment.from===target.range.from&&segment.to===target.range.from+replacement.length));
+  if(sites.length!==1)return false;
+  if(completed.unassignedReferenceDraft?.excludedStatementIds.has(target.sourceAnchor.statementId))return true;
+  const next=queryDslReferencePickTarget({source:{normalizedSource:after,sourceRevision:completed.spans.sourceMap.sourceRevision},
+    position:target.range.from,semantic:{compiled:completed,sourceRevision:completed.spans.sourceMap.sourceRevision}});
+  const occupied=next&&occupiedNumericConstructionSource(completed,next);
+  return !!occupied&&occupied.statementId===target.sourceAnchor.statementId&&occupied.label===slot.label&&
+    next!.range.from===target.range.from&&next!.range.to===target.range.from+replacement.length;
+};
