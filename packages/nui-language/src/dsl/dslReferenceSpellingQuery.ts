@@ -1,4 +1,4 @@
-import { safePhysicalSegments, sourceAndCompiledMatch } from "./sourceOwnership";
+import { authoredLogicalStatementEnvelopeAtIndex, sourceAndCompiledMatch } from "./sourceOwnership";
 import { sourceOperationGraphContext } from "../document/sourceOperationAuthority";
 import { constructionPointSpellingSiteAt } from "./dslReferenceSpellingConstructionPoint";
 import { rootGeneratedRecipeHeaderSpellingSiteAt, rootRecipeNamedPointSpellingSiteAt, rootSimpleRecipeHeaderSpellingSiteAt } from "./dslReferenceSpellingRecipeHeader";
@@ -44,19 +44,12 @@ export const queryDslReferenceSpellingEdits = (
   const map=compiled.statementMap, namespace=compiled.sourceLexicalNamespace;
   if (compiled.majorVersion !== 1 || !map || !namespace) return {};
   const useIndex = extractOperandLookupIndex(compiled.statements, statementIndexAt(compiled, caret));
-  const use=compiled.statements[useIndex];
-  if(!use) return {};
-  // The site producers prove the reference identity. All their edits,
-  // including early-returning imported and exported forms, must also
-  // belong to this exact physical authored owner.
-  const segments=safePhysicalSegments(source,use.physicalSpan);
-  const logical=compiled.spans.logicalStatementByRangeFrom.get(use.documentRange.from);
-  // Parser-owned projections (for example a computed Record field) may
-  // share their declaration's semantic identity instead of inventing a
-  // drawable StatementId. The exact current logical and physical source
-  // envelope is independent of each site's declaration proof.
-  if(!segments?.length||!logical||logical.range.to!==use.documentRange.to||
-    use.sourceRevision!==source.sourceRevision||use.documentRange.sourceRevision!==source.sourceRevision)return {};
+  // Every producer, including imported/exported forms, must use the exact
+  // current physical authored owner. The shared helper validates the
+  // compiler-selected projection without a whole-document scan.
+  const envelope=authoredLogicalStatementEnvelopeAtIndex(source,compiled,useIndex);
+  if(!envelope)return {};
+  const {segments}=envelope;
   const edits=referenceSpellingEditsAtOwner(source,compiled,caret,useIndex,map,namespace);
   const fenced: DslReferenceSpellingEdits={};
   for(const direction of ["shorten","expand"] as const){
