@@ -3327,16 +3327,30 @@ it.each(["width","paint","group-paint"] as const)("#3012 native export RHS publi
     const evaluate=async(compiled:typeof before)=>evaluationPayloadToResult(await rust.evaluate(compiled.document.elements,buildEvaluationOptions({compiledDocument:compiled,evaluationLimitIndex:undefined})));
     const a=await evaluate(before),b=await evaluate(after);expect(b.errors).toEqual([]);
     const reader=before.document.elements.find(row=>row.name==="Read")!;
+    const {moduleExportPickTransitionSeeds}=await import("../../src/vscode/referencePickModuleExportReceipt");
+    const {queryDslReferencePickTarget}=await import("@nuinuicad/nui-language");
+    const target=(compiled:typeof before)=>queryDslReferencePickTarget({source:compiled.moduleRuntimeContext!.graph.rootSource,position:from,
+      semantic:{compiled,sourceRevision:compiled.spans.sourceMap.sourceRevision}})!;
+    const receipt=moduleExportPickTransitionSeeds(before,after,target(before),target(after));
+    expect(receipt).not.toBeNull();
     if(mode==="paint"){
+      expect(receipt?.endpoints?.map(row=>row.kind)).toEqual(["style-property"]);
+      const modifier=after.document.modifiers!.find(row=>row.name==="Ink")!;
+      expect(modifier.paintReads?.color?.read.kind).toBe("geometryProperty");
+      // A changed typed color leaf cannot license a sibling Style field
+      // or allow the selected read to be redirected to another occurrence.
+      const reject=(forged:typeof modifier)=>{
+        const invalid={...after,document:{...after.document,modifiers:after.document.modifiers!.map(row=>row===modifier?forged:row)}};
+        expect(moduleExportPickTransitionSeeds(before,invalid,target(before),target(after))).toBeNull();
+      };
+      reject({...modifier,widthPx:99});
+      const cell=modifier.paintReads?.color;
+      if(cell?.read.kind!=="geometryProperty")throw Error("Missing exact paint read");
+      reject({...modifier,paintReads:{...modifier.paintReads,color:{...cell,read:{...cell.read,property:"style.fill"}}}});
       expect(b.computedGeometry).toEqual(a.computedGeometry);
       expect(a.effectiveDrawingModifierStrokes?.get(reader.id)?.color).toEqual({kind:"fixed",hex:"#ff0000"});
       expect(b.effectiveDrawingModifierStrokes?.get(reader.id)?.color).toEqual({kind:"fixed",hex:"#0000ff"});
     }else if(mode==="group-paint"){
-      const {moduleExportPickTransitionSeeds}=await import("../../src/vscode/referencePickModuleExportReceipt");
-      const {queryDslReferencePickTarget}=await import("@nuinuicad/nui-language");
-      const target=(compiled:typeof before)=>queryDslReferencePickTarget({source:compiled.moduleRuntimeContext!.graph.rootSource,position:from,
-        semantic:{compiled,sourceRevision:compiled.spans.sourceMap.sourceRevision}})!;
-      const receipt=moduleExportPickTransitionSeeds(before,after,target(before),target(after));
       expect(receipt?.beforeOnlyEndpoints?.map(row=>row.kind)).toEqual(["style-property"]);
       expect(receipt?.afterOnlyEndpoints?.map(row=>row.kind)).toEqual(["style-property"]);
       expect(b.computedGeometry).toEqual(a.computedGeometry);

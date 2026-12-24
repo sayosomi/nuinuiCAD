@@ -83,9 +83,9 @@ export const moduleExportPickTransitionSeeds=(
         left.target.kind!=="runtime"||right.target.kind!=="runtime")return null;
       const oldCell=old.paintReads?.[key],newCell=next.paintReads?.[key];
       if(oldCell?.read.kind!=="geometryProperty"||newCell?.read.kind!=="geometryProperty")return null;
-      const {elementId:_oldId,targetSourceOrder:_oldOrder,stagePath:_oldStage,...oldRead}=oldCell.read;
-      const {elementId:_newId,targetSourceOrder:_newOrder,stagePath:_newStage,...newRead}=newCell.read;
-      if(!equalFinite({...oldCell,read:oldRead},{...newCell,read:newRead}))return null;
+      const retainedRead=(cell:typeof oldCell)=>Object.fromEntries(Object.entries(cell.read).filter(([key])=>
+        key!=="elementId"&&key!=="targetSourceOrder"&&key!=="stagePath"));
+      if(!equalFinite({...oldCell,read:retainedRead(oldCell)},{...newCell,read:retainedRead(newCell)}))return null;
       projected={...projected,paintReads:{...projected.paintReads,[key]:newCell}};
     }
     if(!equalFinite(projected,next))return null;
