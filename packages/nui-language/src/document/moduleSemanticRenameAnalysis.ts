@@ -563,37 +563,61 @@ const analyzeDirectConstRename = (
     directRelocation: { plan, additionalEdits: outside, backingId: slot.targetStatementId } };
 };
 
-const unusedStyleWarningOwner = (compiled: CompiledDslDocument, diagnostic: DslDiagnostic) => {
-  const span = diagnostic.physicalSpan;
-  if (diagnostic.severity !== "warning" || diagnostic.code !== "unused-drawing-style" ||
-      !span || span.sourceRevision !== compiled.spans.sourceMap.sourceRevision || span.segments.length !== 1) return null;
-  const segment = span.segments[0]!;
-  const styles = compiled.sourceLexicalNamespace?.styleDeclarations.filter(declaration => {
-    const name = declaration.statement.namePhysicalSpan;
-    return name?.sourceRevision === span.sourceRevision && name.segments.length === 1 &&
-      name.segments[0]?.from === segment.from && name.segments[0]?.to === segment.to;
-  });
-  return styles?.length === 1 ? styles[0]!.statementId : null;
+/** A warning can be retained only if its authored owner is uniquely proved
+ * in this exact compiler frame. Physical offsets may move during a rename;
+ * the stable statement identity, not the old offset or displayed name,
+ * identifies the diagnostic across those two frames. */
+const unusedStyleWarningOwners = (compiled:CompiledDslDocument):((diagnostic:DslDiagnostic)=>string|null) => {
+  const revision=compiled.spans.sourceMap.sourceRevision,map=compiled.statementMap;
+  const owners=new Map<string,string|null>();
+  const rangeKey=(range:{from:number;to:number})=>JSON.stringify([range.from,range.to]);
+  if(!map||map.sourceRevision!==revision)return ()=>null;
+  // Each frame's ownership index is built once, not one full style scan
+  // per warning. An ambiguous or malformed authored owner is unusable.
+  for(const declaration of compiled.sourceLexicalNamespace?.styleDeclarations??[]){
+    const name=declaration.statement.namePhysicalSpan;
+    if(!name||name.sourceRevision!==revision||name.segments.length!==1)continue;
+    const range=name.segments[0]!,key=rangeKey(range);
+    const valid=declaration.statement.kind==="modifierDefinition"&&
+      compiled.statements[declaration.statementIndex]?.kind==="modifierDefinition"&&
+      map.statementIdByStatementIndex?.get(declaration.statementIndex)===declaration.statementId&&
+      map.statementIndexByStatementId?.get(declaration.statementId)===declaration.statementIndex&&
+      compiled.spans.sourceMap.source.slice(range.from,range.to)===declaration.name;
+    owners.set(key,valid&&!owners.has(key)?declaration.statementId:null);
+  }
+  return (diagnostic:DslDiagnostic)=>{
+    const span=diagnostic.physicalSpan;
+    if(diagnostic.severity!=="warning"||diagnostic.code!=="unused-drawing-style"||
+      !span||span.sourceRevision!==revision||span.segments.length!==1)return null;
+    return owners.get(rangeKey(span.segments[0]!))??null;
+  };
 };
 
-const mayKeepExistingUnusedStyleWarning = (
-  before: CompiledDslDocument, after: CompiledDslDocument, target: ModuleSemanticTarget
-) => {
-  if (target.kind !== "moduleSource" || !before.moduleSemanticAnalysis) return false;
-  const definition = before.moduleSemanticAnalysis.definitions.find(owner =>
-    owner.localScalars.some(scalar => scalar.statementId === target.statementId && scalar.type?.kind === "number"));
-  if (!definition || definition.exports.some(entry => entry.exportedStatementId === target.statementId) ||
-      definition.sourceExportEntries?.some(entry => entry.targetStatementId === target.statementId)) return false;
-
-  const prior = new Map<string, string>();
-  for (const diagnostic of before.diagnostics) {
-    const owner = unusedStyleWarningOwner(before, diagnostic);
-    if (owner !== null) prior.set(owner, diagnostic.message);
+/** Source rename diagnostics have an independent proof from name resolution.
+ * Every existing and proposed diagnostic must be an explicitly supported,
+ * owner-qualified warning, and the complete multiset must be unchanged.
+ * No rename target kind is privileged and unknown severities/codes fail closed. */
+const equivalentRenameDiagnostics = (before:CompiledDslDocument,after:CompiledDslDocument):boolean => {
+  if(before.diagnostics.length!==after.diagnostics.length)return false;
+  if(!before.diagnostics.length)return true;
+  const beforeOwner=unusedStyleWarningOwners(before),afterOwner=unusedStyleWarningOwners(after);
+  const key=(owner:string|null,diagnostic:DslDiagnostic)=>
+    owner===null?null:JSON.stringify([owner,diagnostic.code,diagnostic.severity,diagnostic.message]);
+  const prior=new Map<string,number>();
+  for(const diagnostic of before.diagnostics){
+    const id=key(beforeOwner(diagnostic),diagnostic);
+    if(id===null)return false;
+    prior.set(id,(prior.get(id)??0)+1);
   }
-  return after.diagnostics.every(diagnostic => {
-    const owner = unusedStyleWarningOwner(after, diagnostic);
-    return owner !== null && prior.get(owner) === diagnostic.message;
-  });
+  for(const diagnostic of after.diagnostics){
+    const id=key(afterOwner(diagnostic),diagnostic);
+    if(id===null)return false;
+    const count=prior.get(id)??0;
+    if(count===0)return false;
+    if(count===1)prior.delete(id);
+    else prior.set(id,count-1);
+  }
+  return prior.size===0;
 };
 
 export const analyzeModuleSemanticRename = (
@@ -693,7 +717,7 @@ export const analyzeModuleSemanticRename = (
   const geometryArrayStillResolves = geometryArrayOnly && target.kind === "moduleSource" && after?.sourceLexicalNamespace?.geometryArraySemanticAnalysis?.valuesByStatementId.has(target.statementId);
   if (
     !after ||
-    (after.diagnostics.length > 0 && !mayKeepExistingUnusedStyleWarning(compiled, after, target)) ||
+    !equivalentRenameDiagnostics(compiled,after) ||
     (geometryArrayOnly ? !geometryArrayStillResolves : !after.moduleSemanticAnalysis || moduleSemanticStableFingerprint(after) !== moduleSemanticStableFingerprint(compiled))
   ) {
     return { verdict: "rejected", reason: "capture" };
