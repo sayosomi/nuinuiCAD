@@ -1426,7 +1426,7 @@ const compileDslDocumentCore = (
   const graphDraftContext = options.moduleRuntimeContext;
   const ordinaryBlankOwners=new Set(authored.statements.flatMap((statement,index)=>statement.kind==="element"&&
     statement.attrs.some(attr=>isOrdinaryBlankReferenceArgument(statement,attr.key))?[index]:[]));
-  const numericVacancyOwners=new Set(authored.statements.flatMap((_,index)=>numericVacancySlotsFor(authored,index).length?[index]:[]));
+  const numericVacancyOwners=new Set(authored.statements.flatMap((_,index)=>numericVacancySlotsFor(authored,index,graphDraftContext).length?[index]:[]));
   const graphDraftAllowed = options.sourcePurpose !== "formal-output" && !unassignedGraphBindingOnly && graphDraftContext;
   if (graphDraftAllowed &&
       (!graphDraftContext.valid || wholeDocumentMeasurement || parameterGraphDraft || authored.unassignedReferenceStatementIndexes?.length || extractHeadMarkers.length || ordinaryBlankOwners.size || numericVacancyOwners.size ||

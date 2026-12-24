@@ -79,7 +79,7 @@ const moduleRootCompilationFor = (
   const context = createModuleRuntimeContext(graph, analysis);
   if (context.graph !== graph || context.rootDocumentId !== graph.rootDocumentId) return null;
   if (!context.valid && !context.isolatedRootTransformCopyDiagnostic &&
-      !rootNode.artifact.parsed.statements.some((statement,index) => numericVacancySlotsFor(rootNode.artifact.parsed,index).length>0||(statement.kind === "moduleInstance"
+      !rootNode.artifact.parsed.statements.some((statement,index) => numericVacancySlotsFor(rootNode.artifact.parsed,index,context).length>0||(statement.kind === "moduleInstance"
         ? statement.arguments.some(argument => argument.value === "<?>")
         : statement.kind === "extract"
           ? statement.attrs.some(attribute => attribute.value === "<?>") || statement.parts.some(part => part.kind === "source" ? part.source === "<?>" : part.left === "<?>" || part.right === "<?>")

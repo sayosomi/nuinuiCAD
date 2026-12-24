@@ -744,11 +744,26 @@ it.each(["width","paint","group-paint"] as const)("#3012 native export RHS publi
   },undefined,undefined,undefined,undefined,{nativeTransition:true});
 },60000);
 
-it.each(["","10 +"] as const)("#3012 unproved Module scalar vacancy cannot fall through to the old Canvas write: %s",async value=>{
-  const source=["nui 1","point A=coordinate(x:8,y:4)","module Part(dx:number) {","point Read=coordinate(x:dx,y:3)","export { Read }","}","instance P=Part(dx:"+value+")"].join("\n");
+it.each(["", "10 +"].flatMap(value => ["boolean","string","number[]","number?"].map(type => ({value,type}))))(
+  "#3019 nonnumeric Module formal cannot fall through to the old Canvas write: $type $value",async ({value,type})=>{
+  const source=["nui 1","point A=coordinate(x:8,y:4)",`module Part(dx:${type}) {`,"point Read=coordinate(x:2,y:3)","export { Read }","}","instance P=Part(dx:"+value+")"].join("\n");
   const from=source.lastIndexOf("dx:")+"dx:".length+value.length;
-  await setupNative(source,from,"",async({doc,editor,runAndWaitForPickStart,patches})=>{
-    await expect(runAndWaitForPickStart()).rejects.toThrow(/Pick refused|Pick cancelled/);
+  await setupNative(source,from,"",async({doc,editor,runAndWaitForPickStart,patches,emit,pickListenerCount,waitForPickRetirement})=>{
+    const idle=pickListenerCount();
+    const started=await runAndWaitForPickStart().catch(error=>{
+      expect(String(error)).toMatch(/Pick refused|Pick cancelled/);
+      return null;
+    });
+    if(started){
+      // Browse remains a separate legacy feature; it has no typed destination.
+      // Even a fabricated numeric confirmation may not write to the unproved cell.
+      expect(started.mode).toBe("browse");expect(started.targetProof).toBeNull();
+      const retired=waitForPickRetirement(idle);
+      const envelope={type:"referencePickResult",requestId:started.requestId,documentUri:started.documentUri,documentVersion:started.documentVersion,targetProof:null};
+      await emit({...envelope,status:"started",sessionMode:"browse",candidateReferences:[],browseNumericCandidates:[{reference:{base:"A"},properties:["x"]}]});
+      await emit({...envelope,status:"confirmed",resultKind:"numericProperty",reference:{base:"A"},property:"x"});
+      await retired;
+    }
     expect(doc.getText()).toBe(source);expect(patches).toEqual([]);expect(editor.edit).not.toHaveBeenCalled();
   },undefined,undefined,undefined,undefined,{nativeTransition:true});
 },60000);
@@ -992,4 +1007,135 @@ it.each(["draft","completed"].flatMap(mode=>["example","formal"].map(failed=>({m
   expect(patches).toEqual([{from,to:from+old.length,text:"D"}]);
   expect(doc.getText()).toBe(source.slice(0,from)+"D"+source.slice(from+old.length));await undo();expect(doc.getText()).toBe(source);
  },undefined,undefined,undefined,undefined,{nativeTransition:true});
+},60000);
+
+it.each(["root","saved","namespace","example","nested","nested-saved"].flatMap(scope=>["","10 +"].map(expr=>({scope,expr}))))(
+  "#3019 native numeric formal vacancy $scope $expr",async({scope,expr})=>{
+  const external=scope==="saved"||scope==="nested-saved",nested=scope==="nested"||scope==="nested-saved";
+  const part=["module Part(X:number,Y:number) {","point Read=coordinate(x:X,y:Y)","export { Read }","}"];
+  const library=["nui 1",...part.map(line=>line.replace("module Part","export module Part"))].join("\n");
+  const call=external?"lib::Part":"Part";
+  const body=[`point A=coordinate(x:${nested?"dx+5":"5"},y:7)`,"point Keep=coordinate(x:99,y:99)",
+     `instance I=${call}(X:${expr},Y:A#y)`,`instance Other=${call}(X:99,Y:101)`];
+  const source=["nui 1",...(external?['import "./lib.nui" as lib']:part),
+    ...(nested?["module Outer(dx:number) {",...body,"}","example {","instance First=Outer(dx:0)","instance Second=Outer(dx:80)","}"]:
+       scope==="namespace"?["namespace Inner {",...body,"}"]:scope==="example"?["example {",...body,"}"]:body)].join("\n");
+  const from=source.indexOf("X:"+expr+",Y:")+2+expr.length;
+  await setupNative(source,from,"",async({doc,currentDraftAt,runAndWaitForPickStart,emit,patches,pickListenerCount,waitForPickRetirement,currentCompleted,rust,undo,redo})=>{
+    const draft=await currentDraftAt(from);expect(draft.compiled.unassignedReferenceDraft).toBeDefined();
+    const idle=pickListenerCount(),request=await runAndWaitForPickStart(),pick=request.graphSnapshot?.result;
+    expect(request.targetProof?.range).toEqual({from,to:from});
+    if(pick?.status!=="started")throw Error("Missing native numeric formal vacancy");
+    const ref=pick.numericCandidates?.find(row=>sourceReferenceText(row.reference,true)==="A"&&row.properties.includes("x"));expect(ref).toBeDefined();
+    const retired=waitForPickRetirement(idle);await emit(pick);await emit({...pick,status:"confirmed",resultKind:"numericProperty",reference:ref!.reference,property:"x"});await retired;
+    const expected=source.slice(0,from)+"A#x"+source.slice(from);
+    expect(patches).toEqual([{from,to:from,text:"A#x"}]);expect(doc.getText()).toBe(expected);
+    const compiled=await currentCompleted(expected),result=evaluationPayloadToResult(await rust.evaluate(compiled.document.elements,buildEvaluationOptions({compiledDocument:compiled,evaluationLimitIndex:undefined})));
+    expect(result.errors).toEqual([]);
+    const reads=[...result.computedGeometry.values()].filter(row=>row.name==="Read");
+    const wanted=expr.startsWith("10 +")?15:5;
+    expect(reads.filter(row=>row.kind==="point").map(row=>[row.x,row.y]).sort()).toEqual((nested?[[wanted,7],[wanted+80,7],[99,101],[99,101]]:[[wanted,7],[99,101]]).sort());
+    await undo();expect(doc.getText()).toBe(source);await redo();expect(doc.getText()).toBe(expected);
+  },undefined,undefined,external?library:undefined,undefined,{nativeTransition:true});
+},60000);
+
+it.each(["const","point","generated"].flatMap(family=>["10 +"].map(expr=>({family,expr}))))("#3019 native shared numeric authoring $family $expr",async({family,expr})=>{
+ const body=family==="const"?["const X:number="+expr,"point Read=coordinate(x:X,y:3)"]:family==="point"?["point Read=coordinate(x:"+expr+",y:3)"]:["transformCopy Copy(startPoint:A,endPoint:Keep,angleDeg:"+expr+",parts:[R:L])"];
+ const source=["nui 1","point A=coordinate(x:5,y:7)","point Keep=coordinate(x:99,y:99)","line L=segment(start:A,end:Keep)",...body].join("\n");
+ const old=expr.endsWith("<?>")?"<?>":"";
+ const from=source.lastIndexOf(expr)+expr.length-old.length;
+ await setupNative(source,from,old,async({doc,runAndWaitForPickStart,emit,patches,pickListenerCount,waitForPickRetirement,currentCompleted,rust,undo,currentDraftAt})=>{
+ const draft=await currentDraftAt(from);expect(draft.compiled.unassignedReferenceDraft).toBeDefined();
+  const idle=pickListenerCount(),request=await runAndWaitForPickStart(),pick=request.graphSnapshot?.result;
+  if(pick?.status!=="started")throw Error("No trailing numeric Pick");
+  const ref=pick.numericCandidates?.find(row=>row.reference.base==="A"&&row.properties.includes("x"));expect(ref).toBeDefined();
+  const retired=waitForPickRetirement(idle);await emit(pick);await emit({...pick,status:"confirmed",resultKind:"numericProperty",reference:ref!.reference,property:"x"});await retired;
+  const expected=source.slice(0,from)+"A#x"+source.slice(from+old.length);expect(patches).toEqual([{from,to:from+old.length,text:"A#x"}]);expect(doc.getText()).toBe(expected);
+  const compiled=await currentCompleted(expected),result=evaluationPayloadToResult(await rust.evaluate(compiled.document.elements,buildEvaluationOptions({compiledDocument:compiled,evaluationLimitIndex:undefined})));
+  expect(result.errors).toEqual([]);
+  if(family!=="generated")expect([...result.computedGeometry.values()].find(row=>row.name==="Read")).toMatchObject({x:expr.startsWith("10 +")?15:5,y:3});
+  await undo();expect(doc.getText()).toBe(source);
+ },undefined,undefined,undefined,undefined,{nativeTransition:true});
+},60000);
+
+it.each(["number","geometry"].flatMap(other=>["numeric","other"].map(first=>({other,first}))))(
+  "#3019 sequential numeric and sibling vacancy $other $first",async({other,first})=>{
+  const geometry=other==="geometry";
+  const raw=["nui 1","point A=coordinate(x:5,y:7)", "point B=coordinate(x:20,y:3)",
+    "module Part(X:number,Y:"+(geometry?"point":"number")+") {",
+    geometry?"point Read=offset(from:Y,dx:X,dy:0)":"point Read=coordinate(x:X,y:Y)",
+    "export {Read}","}",`instance I=Part(X:10 +,Y:${geometry?"<?>":""})`].join("\n");
+  const order=first==="numeric"?["numeric","other"]:["other","numeric"];
+  const offset=(text:string,role:string)=>role==="numeric"?text.indexOf("X:10 +,")+"X:10 +".length:text.lastIndexOf("Y:")+2;
+  const oldFor=(role:string)=>role==="other"&&geometry?"<?>":"";
+  await setupNative(raw,offset(raw,first),oldFor(first),async({doc,editor,currentDraftAt,runAndWaitForPickStart,emit,patches,pickListenerCount,waitForPickRetirement,currentCompleted,rust,undo,redo,acknowledge})=>{
+    let expected=raw;
+    for(const [step,role] of order.entries()){
+      const from=offset(expected,role),old=oldFor(role),replacement=role==="other"&&geometry?"B":role==="numeric"?"A#x":"B#y";
+      if(step){const anchor=doc.positionAt(from),active=doc.positionAt(from+old.length);Object.assign(editor.selection,{anchor,active,start:anchor,end:active,isEmpty:!old});editor.selections=[editor.selection];await acknowledge();}
+      await currentDraftAt(from);
+      const idle=pickListenerCount(),request=await runAndWaitForPickStart(),pick=request.graphSnapshot?.result;
+      expect(request.targetProof?.range).toEqual({from,to:from+old.length});
+      if(pick?.status!=="started")throw Error("Missing native sequential formal vacancy");
+      const retired=waitForPickRetirement(idle);await emit(pick);
+      if(role==="other"&&geometry){
+        const ref=pick.candidateReferences.find(row=>sourceReferenceText(row,true)==="B");expect(ref).toBeDefined();await emit({...pick,status:"confirmed",resultKind:"geometry",references:[ref!]});
+      }else{
+        const base=role==="numeric"?"A":"B",property=role==="numeric"?"x":"y";
+        const ref=pick.numericCandidates?.find(row=>sourceReferenceText(row.reference,true)===base&&row.properties.includes(property));expect(ref).toBeDefined();await emit({...pick,status:"confirmed",resultKind:"numericProperty",reference:ref!.reference,property});
+      }
+      await retired;expected=expected.slice(0,from)+replacement+expected.slice(from+old.length);
+      expect(patches).toHaveLength(step+1);expect(patches.at(-1)).toEqual({from,to:from+old.length,text:replacement});expect(doc.getText()).toBe(expected);
+    }
+    const completed=await currentCompleted(expected),result=evaluationPayloadToResult(await rust.evaluate(completed.document.elements,buildEvaluationOptions({compiledDocument:completed,evaluationLimitIndex:undefined})));
+    expect(result.errors).toEqual([]);expect([...result.computedGeometry.values()].find(row=>row.name==="Read")).toMatchObject({x:geometry?35:15,y:3});
+    await undo();await undo();expect(doc.getText()).toBe(raw);await redo();await redo();expect(doc.getText()).toBe(expected);
+  },undefined,undefined,undefined,undefined,{nativeTransition:true});
+},60000);
+
+it.each(["10 +","10 +\n   20 +"])(
+  "#3019 numeric formal preserves multiline argument source: %s",async(expr)=>{
+  const raw=["nui 1","point A=coordinate(x:5,y:7)","point B=coordinate(x:11,y:9)","module Part(X:number,Y:number) {","point Read=coordinate(x:X,y:Y)","export {Read}","}","instance I=Part("," X:"+expr+","," Y:A#y",")"].join("\n");
+  const from=raw.lastIndexOf(expr)+expr.length;
+  await setupNative(raw,from,"",async({doc,editor,currentDraftAt,runAndWaitForPickStart,emit,patches,pickListenerCount,waitForPickRetirement,currentCompleted,rust,undo,redo,acknowledge})=>{
+    await currentDraftAt(from);
+    const idle=pickListenerCount(),request=await runAndWaitForPickStart(),pick=request.graphSnapshot?.result;
+    expect(request.targetProof?.range).toEqual({from,to:from});
+    if(pick?.status!=="started")throw Error("Missing native numeric formal vacancy");
+    const ref=pick.numericCandidates?.find(row=>sourceReferenceText(row.reference,true)==="A"&&row.properties.includes("x"));expect(ref).toBeDefined();
+    const retired=waitForPickRetirement(idle);await emit(pick);await emit({...pick,status:"confirmed",resultKind:"numericProperty",reference:ref!.reference,property:"x"});await retired;
+    const expected=raw.slice(0,from)+"A#x"+raw.slice(from);
+    expect(patches).toEqual([{from,to:from,text:"A#x"}]);expect(doc.getText()).toBe(expected);
+    const completed=await currentCompleted(expected),result=evaluationPayloadToResult(await rust.evaluate(completed.document.elements,buildEvaluationOptions({compiledDocument:completed,evaluationLimitIndex:undefined})));
+    expect(result.errors).toEqual([]);expect([...result.computedGeometry.values()].find(row=>row.name==="Read")).toMatchObject({x:expr.includes("20")?35:15,y:7});
+    const anchor=doc.positionAt(from),active=doc.positionAt(from+3);Object.assign(editor.selection,{anchor,active,start:anchor,end:active,isEmpty:false});editor.selections=[editor.selection];await acknowledge();
+    const secondIdle=pickListenerCount(),second=(await runAndWaitForPickStart()).graphSnapshot?.result;
+    if(second?.status!=="started")throw Error("Missing completed multiline scalar Pick");
+    const next=second.numericCandidates?.find(row=>sourceReferenceText(row.reference,true)==="B"&&row.properties.includes("x"));expect(next).toBeDefined();
+    const secondRetired=waitForPickRetirement(secondIdle);await emit(second);await emit({...second,status:"confirmed",resultKind:"numericProperty",reference:next!.reference,property:"x"});await secondRetired;
+    const final=expected.slice(0,from)+"B#x"+expected.slice(from+3);
+    expect(patches).toHaveLength(2);expect(patches[1]).toEqual({from,to:from+3,text:"B#x"});expect(doc.getText()).toBe(final);
+    const after=await currentCompleted(final),later=evaluationPayloadToResult(await rust.evaluate(after.document.elements,buildEvaluationOptions({compiledDocument:after,evaluationLimitIndex:undefined})));
+    expect(later.errors).toEqual([]);expect([...later.computedGeometry.values()].find(row=>row.name==="Read")).toMatchObject({x:expr.includes("20")?41:21,y:7});
+    await undo();await undo();expect(doc.getText()).toBe(raw);await redo();await redo();expect(doc.getText()).toBe(final);
+  },undefined,undefined,undefined,undefined,{nativeTransition:true});
+},60000);
+
+it.each(["stale-saved","forged-candidate","cancel"])(
+  "#3019 native numeric formal vacancy rejects $mode",async mode=>{
+  const lib=["nui 1","export module Part(X:number) {","point Read=coordinate(x:X,y:3)","export { Read }","}"].join("\n");
+  const raw=["nui 1",'import "./lib.nui" as lib',"point A=coordinate(x:5,y:7)","instance I=lib::Part(X:10 +)"].join("\n");
+  const from=raw.lastIndexOf("X:10 +")+"X:10 +".length;
+  await setupNative(raw,from,"",async({doc,currentDraftAt,runAndWaitForPickStart,emit,patches,pickListenerCount,waitForPickRetirement,savedPath})=>{
+    await currentDraftAt(from);
+    const idle=pickListenerCount(),request=await runAndWaitForPickStart(),pick=request.graphSnapshot?.result;
+    if(pick?.status!=="started")throw Error("Missing native numeric formal vacancy");
+    const ref=pick.numericCandidates?.find(row=>sourceReferenceText(row.reference,true)==="A"&&row.properties.includes("x"));expect(ref).toBeDefined();
+    const retired=waitForPickRetirement(idle);await emit(pick);
+    if(mode==="stale-saved")await writeFile(savedPath,lib+"\n// changed");
+    if(mode==="cancel")await emit({...pick,status:"canceled"});
+    else await emit({...pick,status:"confirmed",resultKind:"numericProperty",reference:mode==="forged-candidate"?{base:"Missing"}:ref!.reference,property:"x"});
+    await retired;
+    expect(patches).toEqual([]);expect(doc.getText()).toBe(raw);
+  },undefined,undefined,lib,undefined,{nativeTransition:true});
 },60000);

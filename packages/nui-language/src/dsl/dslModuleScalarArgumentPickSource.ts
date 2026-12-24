@@ -4,9 +4,9 @@ import type { ModuleGeometryInterfaceType } from "./moduleGeometryInterfaces";
 import type { ModuleGeometrySourceTarget, ResolvedModuleParameter, ResolvedModuleParameterBinding } from "./moduleSemanticTypes";
 import type { CompiledDslDocument } from "./dslDocument";
 import type { DslReferencePickTarget } from "./dslReferencePickQuery";
-import { moduleCallSourceAuthority } from "./moduleUnassignedReference";
+import { moduleCallSourceAuthority } from "./moduleCallSourceAuthority";
 import { sourceOwnerForRuntimeElementId } from "./sourceOwnership";
-import { exactPhysicalSpan } from "./dslDiagnosticSpan";
+import { exactAuthoredValuePhysicalSpan, exactAuthoredValueSpan, exactPhysicalSpan } from "./dslDiagnosticSpan";
 import { staticModuleOccurrencesFor } from "./referencePickExampleOccurrenceScope";
 import { isModuleShorthandArgument } from "./dslModuleParser";
 import { dslValueTypesEqual, scalarTypeOfDslValueType } from "./dslValueTypes";
@@ -35,9 +35,9 @@ export const moduleScalarArgumentPickTarget=(compiled:CompiledDslDocument,target
   const authority=parsed&&moduleCallSourceAuthority(parsed,context,anchor.statementIndex);
   return !!authority?.instance.parameterBindings.some(binding=>{
     const argument=binding.argumentIndex===null?undefined:authority.statement.arguments[binding.argumentIndex];
-    const range=argument?.valuePhysicalSpan?.segments[0];
-    return binding.state==="supplied"&&binding.value?.kind==="scalar"&&!!range&&
-      argument?.valuePhysicalSpan?.segments.length===1&&target.range.from>=range.from&&target.range.to<=range.to;
+    const cell=argument&&exactAuthoredValuePhysicalSpan(compiled.spans,authority.statement,argument.valueSpan,argument.value,argument.valuePhysicalSpan??null);
+    return binding.state==="supplied"&&binding.value?.kind==="scalar"&&
+      !!cell?.segments.some(range=>target.range.from>=range.from&&target.range.to<=range.to);
   });
 };
 
@@ -57,16 +57,15 @@ export const completedModuleScalarArgumentPickSource=(compiled:CompiledDslDocume
     if(binding.state!=="supplied"||binding.usesDefault||binding.value?.kind!=="scalar"||binding.argumentIndex===null||
       !binding.argumentSpan||!binding.parameterValueType||scalarTypeOfDslValueType(binding.parameterValueType)?.kind!=="number")return [];
     const parameter=definition.parameters[binding.parameterIndex],argument=statement.arguments[binding.argumentIndex];
-    const physical=argument?.valuePhysicalSpan?.segments[0],label=argument?.labelPhysicalSpan?.segments[0];
+    const physical=argument&&exactAuthoredValuePhysicalSpan(compiled.spans,statement,argument.valueSpan,argument.value,argument.valuePhysicalSpan??null);
+    const label=argument?.label&&argument.labelSpan&&exactAuthoredValueSpan(compiled.spans,statement,argument.labelSpan,argument.label,argument.labelPhysicalSpan??null);
     if(!parameter||!parameter.valueType||scalarTypeOfDslValueType(parameter.valueType)?.kind!=="number"||
       !dslValueTypesEqual(binding.parameterValueType,parameter.valueType)||!argument||!argument.label||isModuleShorthandArgument(argument)||
       statement.arguments.filter(row=>row.label===argument.label).length!==1||
       binding.parameterName!==parameter.name||binding.argumentLabel!==argument.label||
       binding.argumentSpan.start!==argument.valueSpan.start||binding.argumentSpan.end!==argument.valueSpan.end||
-      !physical||!label||argument.labelPhysicalSpan?.segments.length!==1||argument.labelPhysicalSpan.sourceRevision!==anchor.sourceRevision||
-      argument.valuePhysicalSpan?.segments.length!==1||argument.valuePhysicalSpan.sourceRevision!==anchor.sourceRevision||label.to>physical.from||
-      authority.source.normalizedSource.slice(label.from,label.to)!==argument.label||authority.source.normalizedSource.slice(physical.from,physical.to)!==argument.value||
-      target.range.from<physical.from||target.range.to>physical.to)return [];
+      !physical?.segments.length||!label||label.range.to>physical.segments[0]!.from||
+      !physical.segments.some(range=>target.range.from>=range.from&&target.range.to<=range.to))return [];
     // Enumerate the exact source AST node; a resolved property token may
     // initially be the authored referenceAccess representation.
     // A measurement operand has no typed argument span at runtime. The

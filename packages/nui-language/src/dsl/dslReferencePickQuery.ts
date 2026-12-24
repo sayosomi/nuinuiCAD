@@ -36,7 +36,8 @@ import {
   type ModuleGeometryInterfaceType
 } from "./moduleGeometryInterfaces";
 import { parseDslTypedDeclarationStatement } from "./dslDeclarationParser";
-import { moduleCallSourceAuthority, moduleGeometryArgumentSourceSlots } from "./moduleUnassignedReference";
+import { moduleGeometryArgumentSourceSlots } from "./moduleUnassignedReference";
+import { moduleCallSourceAuthority } from "./moduleCallSourceAuthority";
 import { scalarTypeOfDslValueType } from "./dslValueTypes";
 import type { DslSpan, DslModuleParameterType } from "./dslTypes";
 import { resolveSourceLexicalDeclaration } from "./sourceLexicalNamespaceIndex";

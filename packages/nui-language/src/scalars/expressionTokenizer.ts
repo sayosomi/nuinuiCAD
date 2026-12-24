@@ -150,6 +150,16 @@ export const containsScalarWordOperator = (source: string): boolean => {
   return false;
 };
 
+/** Cheap lexical gate before asking the parser about a missing final operand.
+ * This is not syntax validation: it may admit a suffix inside another token. */
+export const mayEndWithScalarOperator = (source: string): boolean => {
+  const end = source.trimEnd().length;
+  return ONE_CHAR_OPERATORS.has(source.slice(end - 1, end)) ||
+    TWO_CHAR_OPERATORS.has(source.slice(end - 2, end)) ||
+    Object.keys(WORD_OPERATORS).some(word =>
+      end >= word.length && wordOperatorAt(source, end - word.length, 0, end) === word);
+};
+
 const remapLiteralIssueCode = (issueCode: string): ScalarExpressionIssueCode =>
   issueCode === "invalid-literal-token" ? "unexpected-token" : (issueCode as ScalarExpressionIssueCode);
 

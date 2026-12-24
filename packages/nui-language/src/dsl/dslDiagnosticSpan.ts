@@ -27,11 +27,9 @@ export const exactPhysicalSpan = (
   return physicalSpanForLogicalRange(spans.sourceMap, logical, span);
 };
 
-/** Exact authored value leaf, independent of the kind of geometry owner.
- * An explicitly supplied parser witness must agree (including an empty
- * span); callers with a typed AST subspan may omit that witness. A vacant
- * value has an insertion position, never a fabricated physical token. */
-export const exactAuthoredValueSpan = (
+/** Exact parser-owned value cell, including continuation fragments.
+ * The physical pieces must agree with the original source map. */
+export const exactAuthoredValuePhysicalSpan = (
   spans: DiagnosticSpanContext, statement: Pick<DslStatement, "documentRange" | "sourceRevision">,
   logicalSpan: DslSpan, source: string, parsedPhysical?: DslPhysicalSpan | null
 ) => {
@@ -45,6 +43,18 @@ export const exactAuthoredValueSpan = (
       (parsedPhysical !== undefined && (!parsedPhysical || parsedPhysical.sourceRevision !== map.sourceRevision ||
         parsedPhysical.segments.length !== physicalSpan.segments.length || parsedPhysical.segments.some((segment, i) =>
           segment.from !== physicalSpan.segments[i]?.from || segment.to !== physicalSpan.segments[i]?.to)))) return null;
+  return physicalSpan;
+};
+
+/** Exact contiguous authored value leaf, independent of the kind of geometry owner.
+ * A vacant value has an insertion position, never a fabricated physical token. */
+export const exactAuthoredValueSpan = (
+  spans: DiagnosticSpanContext, statement: Pick<DslStatement, "documentRange" | "sourceRevision">,
+  logicalSpan: DslSpan, source: string, parsedPhysical?: DslPhysicalSpan | null
+) => {
+  const physicalSpan = exactAuthoredValuePhysicalSpan(spans, statement, logicalSpan, source, parsedPhysical);
+  const map = spans.sourceMap, logical = spans.logicalStatementByRangeFrom.get(statement.documentRange.from);
+  if (!physicalSpan || !logical) return null;
   if (!source) {
     if (logicalSpan.start !== logicalSpan.end || physicalSpan.segments.length) return null;
     const at = logicalOffsetToPhysical(map, logical, logicalSpan.start);

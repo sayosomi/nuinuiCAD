@@ -1,7 +1,7 @@
 import { compileSourceSemanticDiagnosticWitness } from "../document/sourceSemanticRenameCandidate";
 import type { CompiledDslDocument } from "./dslDocument";
 import type { DslDiagnostic, ParseDslResult } from "./dslTypes";
-import type { GraphUnassignedReferenceTarget } from "./moduleUnassignedReference";
+import { moduleGeometryArgumentSourceSlots, type GraphUnassignedReferenceTarget } from "./moduleUnassignedReference";
 import { physicalToLogicalOffset, type DslPhysicalSpan } from "./logicalStatementSourceMap";
 import { retainedStaticGeometryWitnessChoices } from "./dslMeasurementDraftSource";
 import { directConstructionGeometryArgument } from "./dslGeometryReferenceRole";
@@ -30,15 +30,24 @@ export const numericVacancySourceDiagnostics=(
         edits.push({...slot.range,text:"1"});
         continue;
       }
-      if(statement?.kind!=="element"||slot.structuredSlot||slot.phase||slot.parameterMeasurement)return null;
-      const logical=authored.logicalStatementByRangeFrom.get(statement.documentRange.from);
-      const schema=directConstructionGeometryArgument(statement,slot.label);
-      const attr=statement.attrs.find(row=>row.key===slot.label);
-      const state=attr&&ordinaryConstructionArgumentState(attr.value);
-      const operand=logical&&state&&state!=="occupied"?constructionArgumentSource(statement,slot.label,logical,authored.sourceMap,state):null;
-      if(!schema||!operand||operand.physical.segments.length!==1||operand.physical.segments[0]?.from!==slot.range.from||
-          operand.physical.segments[0]?.to!==slot.range.to||schema.role.role!==slot.role||
-          schema.role.expectedGeometryInterface!==slot.geometryInterface||schema.role.multiplicity!==(slot.multiplicity??"single"))return null;
+      if(slot.structuredSlot||slot.phase||slot.parameterMeasurement)return null;
+      if(statement?.kind==="moduleInstance"){
+        const authorities=moduleGeometryArgumentSourceSlots(authored,context,index,"marker").filter(operand=>
+          operand.label===slot.label&&operand.role===slot.role&&operand.geometryInterface===slot.geometryInterface&&
+          operand.multiplicity===(slot.multiplicity??"single")&&operand.moduleArrayMemberIndex===slot.moduleArrayMemberIndex&&
+          operand.range.from===slot.range.from&&operand.range.to===slot.range.to);
+        if(authorities.length!==1)return null;
+      }else{
+        if(statement?.kind!=="element")return null;
+        const logical=authored.logicalStatementByRangeFrom.get(statement.documentRange.from);
+        const schema=directConstructionGeometryArgument(statement,slot.label);
+        const attr=statement.attrs.find(row=>row.key===slot.label);
+        const state=attr&&ordinaryConstructionArgumentState(attr.value);
+        const operand=logical&&state&&state!=="occupied"?constructionArgumentSource(statement,slot.label,logical,authored.sourceMap,state):null;
+        if(!schema||!operand||operand.physical.segments.length!==1||operand.physical.segments[0]?.from!==slot.range.from||
+            operand.physical.segments[0]?.to!==slot.range.to||schema.role.role!==slot.role||
+            schema.role.expectedGeometryInterface!==slot.geometryInterface||schema.role.multiplicity!==(slot.multiplicity??"single"))return null;
+      }
       const spelling=slot.role==="endpoint"?(choices!.has("path")?`${choices!.get("path")}#start`:undefined):choices!.get(slot.geometryInterface);
       if(!spelling)return null;
       edits.push({...slot.range,text:slot.multiplicity==="multiple"?`[${spelling}]`:spelling});
