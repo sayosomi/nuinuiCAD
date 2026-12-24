@@ -1,6 +1,6 @@
 import type { DslAttribute, DslGeometrySetSelector, DslStatement, DslStatementBase } from "../src/dsl/dslTypes";
 import type { ScalarExpressionAst, ScalarReferenceAccessPostfix } from "../src/scalars/expressionAst";
-import type { TypedScalarExpression, TypedScalarValueMatchArmNode } from "../src/scalars/typedExpressionAst";
+import type { TypedScalarExpression, TypedScalarValueMatchArmNode, TypedBuiltinArgument } from "../src/scalars/typedExpressionAst";
 
 /** Compile-time exhaustive field inventory independent of the occurrence
  * index. Each string identifies existing ledger roles or a non-identifier
@@ -92,3 +92,9 @@ export const postfixFields = {
 export const typedMatchArmFields = {
   label:"choice-label",labelSpan:"metadata",binder:"binder",binderSpan:"metadata",binderId:"resolved identity",binderType:"runtime metadata",expression:"arm-expression"
 } satisfies Fields<TypedScalarValueMatchArmNode>;
+
+export const typedBuiltinArgumentFields = {
+  scalar:{expression:"argument"},
+  geometryReference:{expectedGeometryType:"schema",target:"resolved identity"},
+  geometryEndpoint:{endpointKey:"schema",target:"resolved identity"}
+} satisfies VariantFields<TypedBuiltinArgument>;

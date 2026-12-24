@@ -9337,14 +9337,14 @@ it("#2351 publishes reciprocal example roots without lending preview dependencie
   }
 }, 20_000);
 
-it("#2351 resolves Record type and constructor separately from the scoped alias", async () => {
+it.each([false,true])("#2351 resolves Record type and constructor separately from the alias (scoped=%s)", async (scoped) => {
   const rootPath = "/workspace/2351-record.nui";
   const libraryPath = "/workspace/2351-record-library.nui";
   const originPath = "/workspace/2351-formal-library.nui";
-  const source = ["nui 1", 'import "./2351-formal-library.nui" as taken', "example {", '  import "./2351-record-library.nui" as sample',
+  const source = ["nui 1", 'import "./2351-formal-library.nui" as taken', ...(scoped?["example {"]:[]), '  import "./2351-record-library.nui" as sample',
     "  const opts: sample::Options = sample::Options(width: 27)",
     "  const other: taken::Options = taken::Options(width: 41)",
-    "  point P = coordinate(x: opts.width, y: other.width)", "}"].join("\n");
+    "  point P = coordinate(x: opts.width, y: other.width)", ...(scoped?["}"]:[])].join("\n");
   const root = documentFor(rootPath, source);
   mocks.files.set(libraryPath, encoder.encode("nui 1\nexport record Options(width: number)"));
   mocks.files.set(originPath, encoder.encode("nui 1\nexport record Options(width: number)"));

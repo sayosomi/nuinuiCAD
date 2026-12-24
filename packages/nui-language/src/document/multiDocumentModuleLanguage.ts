@@ -374,7 +374,7 @@ const moduleCallImportAliasReferences = (
 
 /** Split a compiler-proven imported nominal Record reference into its two
  * independently owned tokens. This is explicit navigation, not lint coverage. */
-const scopedRecordImportReferences = (
+const qualifiedRecordImportReferences = (
   compiled: CompiledDslDocument, source: MultiDocumentSourceSnapshot, index: DslSemanticOccurrenceIndex
 ) => {
   const references: Array<MultiDocumentSemanticDocumentView["occurrences"][number]> = [];
@@ -383,8 +383,7 @@ const scopedRecordImportReferences = (
   if (!context?.valid || !compiledSourceIsExact(source, compiled)) return { references, replaced };
   const graph = context.graph;
   const root = graph.nodes.get(source.documentId);
-  if (!root || root.artifact.source !== graph.rootSource ||
-      !root.artifact.imports.some(item => root.artifact.parsed.statements[item.statementIndex]?.enclosing)) {
+  if (!root || root.artifact.source !== graph.rootSource || !root.artifact.imports.length) {
     return { references, replaced };
   }
   const resolve = createGraphExternalNamespaceResolver(graph, source.documentId);
@@ -430,7 +429,7 @@ export const projectMultiDocumentModuleSemanticDocumentView = (input: {
     occurrenceIndex,
     identityFor: createMultiDocumentModuleIdentityResolver(input.compiled)
   });
-  const records = scopedRecordImportReferences(input.compiled, input.source, occurrenceIndex);
+  const records = qualifiedRecordImportReferences(input.compiled, input.source, occurrenceIndex);
   return {
     ...view,
     occurrences: [
@@ -459,7 +458,7 @@ const compiledSourceIsExact = (
 
 /** Explicit F2 proof. Compare candidate owners at the exact transformed ranges,
  * using the same saved dependencies and the canonical occurrence projection. */
-export const proveScopedImportAliasCandidate = (input: {
+export const proveGraphImportAliasCandidate = (input: {
   compiled: CompiledDslDocument;
   statementId: string;
   name: string;

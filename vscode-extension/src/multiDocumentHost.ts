@@ -70,7 +70,7 @@ import {
   querySourceReferencesOperationInIndex,
   queryMultiDocumentImportFileTarget,
   queryMultiDocumentImportFileReferences,
-  proveScopedImportAliasCandidate,
+  proveGraphImportAliasCandidate,
   queryMultiDocumentReferences,
   selectMultiDocumentSemanticOccurrenceAt,
   type MultiDocumentRenameDocumentProof,
@@ -3788,11 +3788,15 @@ export class VscodeMultiDocumentHost implements vscode.Disposable {
     });
     const hasExampleImports = checked.imports.some(directive => checked.parsed.statements[directive.statementIndex]?.enclosing);
     const compiled = this.rootByDocumentId.get(source.documentId)?.compiled;
-    const candidateIsValid = checked.syntaxValid && (!hasExampleImports || !!compiled &&
-      compiled.spans.sourceMap.source === source.normalizedSource &&
-      compiled.spans.sourceMap.sourceRevision === (source.kind === "root-current" ? source.sourceRevision : undefined) &&
-      proveScopedImportAliasCandidate({ compiled, candidateSource: nextSource,
-        statementId: identity.localIdentity, name: newName, edits }));
+    // A compiled import graph always uses the same semantic candidate proof,
+    // whether the selected alias is at file root or inside an Example. The
+    // existing declaration-only graph path retains its syntax-only boundary.
+    const candidateIsValid = checked.syntaxValid && (compiled?.moduleRuntimeContext
+      ? compiled.spans.sourceMap.source === source.normalizedSource &&
+        compiled.spans.sourceMap.sourceRevision === (source.kind === "root-current" ? source.sourceRevision : undefined) &&
+        proveGraphImportAliasCandidate({ compiled, candidateSource: nextSource,
+          statementId: identity.localIdentity, name: newName, edits })
+      : !hasExampleImports);
     return candidateIsValid
       ? { status: "ok", edits }
       : { status: "rejected", reason: "invalid alias rename" };

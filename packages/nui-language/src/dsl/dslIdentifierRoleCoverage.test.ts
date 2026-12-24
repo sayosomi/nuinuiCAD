@@ -1,4 +1,4 @@
-import { statementBaseFields, statementVariantFields, scalarVariantFields, typedVariantFields, attributeFields, selectorFields, postfixFields, typedMatchArmFields } from "../../test-support/identifierAstFields";
+import { statementBaseFields, statementVariantFields, scalarVariantFields, typedVariantFields, attributeFields, selectorFields, postfixFields, typedMatchArmFields, typedBuiltinArgumentFields } from "../../test-support/identifierAstFields";
 import { identifierConstructionBase, identifierConstructionProofs, identifierBuiltinProofs, identifierStructuredProofs, identifierAdditionalStructuredProofs, identifierIndexedAndLocalProofs, type IdentifierConstructionProof } from "../../test-support/identifierConstructionProofs";
 import { registryLedger, structuredLedger } from "../../test-support/identifierRoleLedgerRows";
 import { describe, expect, it } from "vitest";
@@ -26,7 +26,7 @@ import { createModuleRuntimeContext } from "./moduleRuntimeContext";
 import {
   analyzeMultiDocumentModuleSemantics, buildMultiDocumentImportGraph, buildMultiDocumentSemanticOccurrenceIndex,
   documentIdFromHost, moduleDeclarationContributor, projectMultiDocumentModuleSemanticDocumentView, queryMultiDocumentDefinition, queryMultiDocumentReferences,
-  savedSourceFingerprintFromHost, createMultiDocumentModuleRenameDocumentProof, planMultiDocumentRename, querySourceIdentifierOperation, querySourceDefinitionOperationInIndex, querySourceReferencesOperationInIndex
+  savedSourceFingerprintFromHost, proveGraphImportAliasCandidate, createMultiDocumentModuleRenameDocumentProof, planMultiDocumentRename, querySourceIdentifierOperation, querySourceDefinitionOperationInIndex, querySourceReferencesOperationInIndex
 } from "../workspace-entry";
 
 type InventoryRole = { id: string; shape: string };
@@ -312,9 +312,7 @@ const dispositionFor = (row: InventoryRole): LedgerRow["operations"] => {
   }
   if (["statement.import.alias","statement.fileReExport.import-alias","lexical.import"].includes(row.id)) {
     const result = allOperations("shared-proven", "Canonical document-qualified alias definition and complete references.", "saved-import-alias-and-reexport");
-    result.rename = row.id === "statement.fileReExport.import-alias"
-      ? {status:"not-applicable",reason:"File re-export aliases are root imports; the existing root Core rename policy excludes them.",evidence:"saved-import-alias-and-reexport"}
-      : {status:"shared-proven",reason:"Root import alias remains outside local Core rename authorization; registered scoped-import rename retains its exact admitted binding and capture veto (#2351).",evidence:"scoped-import-alias-rename"};
+    result.rename = {status:"shared-proven",reason:"Graph-owned aliases use the existing workspace rename authority; root and Example candidates preserve their exact identities, including dependencies and re-export paths.",evidence:row.id==="statement.fileReExport.import-alias"?"saved-import-alias-and-reexport":"scoped-import-alias-rename"};
     return result;
   }
   if (coveredRoles[row.id])
@@ -345,7 +343,8 @@ bindProof(generatedProof,["statement.extract.member-name"]);
 bindProof("direct-const-backed-public",["statement.moduleExportBlock.direct-const"]);
 bindProof("geometry-property-schema-selector",["scalar.referenceAccess.property","scalar.geometryProperty.property","typed.geometryProperty.property"],["definition"]);
 bindProof("fixed-schema-and-read-only-local",["module.moduleElementLocalVariable"],["definition"]);
-bindProof("saved-import-alias-and-reexport",["statement.import.alias","statement.fileReExport.import-alias","lexical.import"],["definition","references"]);
+bindProof("saved-import-alias-and-reexport",["statement.import.alias","lexical.import"],["definition","references"]);
+bindProof("saved-import-alias-and-reexport",["statement.fileReExport.import-alias"]);
 bindProof("scoped-import-alias-rename",["statement.import.alias","lexical.import"],["rename"]);
 
 const ledger: readonly LedgerRow[] = [
@@ -543,8 +542,9 @@ const proofCases: readonly Proof[] = [
     // The existing VS Code #2351 test separately verifies scoped alias
     // edits and capture rejection; this Core proof verifies the exact
     // graph identity of the same admitted scope (including a Record type).
-    const text=["nui 1","example {",'  import "./lib.nui" as sample',
-      "  const Value:sample::Options=sample::Options(width:2)","  point P=coordinate(x:Value.width,y:0)","}"].join("\n");
+    for(const scoped of [false,true]){
+    const text=["nui 1",...(scoped?["example {"]:[]),'  import "./lib.nui" as sample',
+      "  const Value:sample::Options=sample::Options(width:2)","  point P=coordinate(x:Value.width,y:0)",...(scoped?["}"]:[])].join("\n");
     const lib="nui 1\nexport record Options(width:number)";
     const source={kind:"root-current" as const,documentId:rootId,normalizedSource:text,sourceRevision:7};
     const graph=await buildMultiDocumentImportGraph({root:source,stagedAuthoredEndpoint:true,declarationContributors:[moduleDeclarationContributor],
@@ -563,6 +563,13 @@ const proofCases: readonly Proof[] = [
     }
     expect(querySourceReferencesOperationInIndex({source,compiled,index,position:aliases[1]!+1})?.references.map(location=>location.range))
       .toEqual(aliases.slice(1).map(from=>({from,to:from+6})));
+    const edits=aliases.map(from=>({from,to:from+6,expectedText:"sample",newText:"preview"}));
+    const changed=(selected:readonly typeof edits[number][])=>[...selected].reverse().reduce((value,edit)=>
+      value.slice(0,edit.from)+edit.newText+value.slice(edit.to),text);
+    const statementId=node.imports[0]!.identity.localIdentity;
+    expect(proveGraphImportAliasCandidate({compiled,statementId,name:"preview",edits,candidateSource:changed(edits)})).toBe(true);
+    expect(proveGraphImportAliasCandidate({compiled,statementId,name:"preview",edits:edits.slice(0,2),candidateSource:changed(edits.slice(0,2))})).toBe(false);
+    }
   } },
   { id: "saved-import-alias-and-reexport", run: async () => {
     const text=["nui 1",'import "./library.nui" as Library',"export Library::Maker",
@@ -576,6 +583,10 @@ const proofCases: readonly Proof[] = [
     const refs=querySourceReferencesOperationInIndex({source,compiled,index,position:alias+1});
     expect(refs?.references.map(location=>location.range)).toEqual(occurrences.map(from=>({from,to:from+7})));
     expect(planDslRenameEditsResult({source,semantic:{sourceRevision:7,compiled}},alias+1,"Renamed")).toMatchObject({status:"rejected"});
+    const aliasEdits=[alias,...occurrences].map(from=>({from,to:from+7,expectedText:"Library",newText:"Renamed"}));
+    const candidate=aliasEdits.reduceRight((value,edit)=>value.slice(0,edit.from)+edit.newText+value.slice(edit.to),text);
+    expect(proveGraphImportAliasCandidate({compiled,statementId:graph.nodes.get(rootId)!.artifact.imports[0]!.identity.localIdentity,
+      name:"Renamed",edits:aliasEdits,candidateSource:candidate})).toBe(true);
     const maker=dependency.indexOf("Maker");
     const libraryRoot={kind:"root-current" as const,documentId:libraryId,normalizedSource:dependency,sourceRevision:8};
     const libraryGraph=await buildMultiDocumentImportGraph({root:libraryRoot,
@@ -820,6 +831,7 @@ describe("#2943 independent identifier role inventory and migration ledger", () 
     check("scalar.referenceAccess",postfixFields.member);
     check("scalar.referenceAccess",postfixFields.index);
     check("typed.valueMatch",typedMatchArmFields);
+    for(const fields of Object.values(typedBuiltinArgumentFields))check("typed.call",fields);
     expect(()=>classify("scalar.call","future","missingRole")).toThrow("unclassified AST field");
   });
   it("detects additions, changes, omissions, and unregistered evidence instead of inheriting a passing family", () => {
