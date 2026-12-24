@@ -6620,7 +6620,7 @@ it("#2171 shows only the selected public scalar or authored argument through nat
 it.each([
   "registered Refactor", "registered command", "accept from Refactor", "cancel", "identical instances",
   "different instances", "changed Source", "changed dependency", "dependency changes during failed proof", "same-file only",
-  "shared caller parameter", "equal caller parameter values", "different caller parameter values"
+  "shared caller parameter", "equal caller parameter values", "different caller parameter values", "forward declaration"
 ] as const)("#2621 converts from an authored Module group: %s", async entry => {
   const folder = realpathSync(await mkdtemp(join(tmpdir(), "nui-2621-native-")));
   const path = join(folder, "root.nui");
@@ -6639,11 +6639,12 @@ it.each([
       `point CallerSecond = coordinate(x: ${sameDelta ? 3 : 4}, y: 2)`
     ] : []),
     `export module Ear(${parameterBasis ? "BaseParam: point" : "Shift: number"}) {`, "  namespace EarParts {",
-    ...(parameterBasis ? [] : ["    point Notch = coordinate(x: Shift, y: 2)"]),
+    ...(parameterBasis || entry==="forward declaration" ? [] : ["    point Notch = coordinate(x: Shift, y: 2)"]),
     `    point SafeEnd = offset(from: ${primaryBasis}, dx: 13, dy: 18)`,
     `    line Stable = segment(start: ${primaryBasis}, end: SafeEnd)`,
     "    point Target = coordinate(", "      x: 10, // preserve nearby text", "      y: 5,", "    )",
-    `    line Witness = segment(start: ${primaryBasis}, end: Target)`, "  }",
+    `    line Witness = segment(start: ${primaryBasis}, end: Target)`,
+    ...(entry==="forward declaration"?["    point Notch = coordinate(x: Shift, y: 2)"]:[]),"  }",
     "  export { Witness: EarParts::Witness }", "}",
     "example {", `  instance Sample = Ear(${parameterBasis ? "BaseParam: CallerFirst" : "Shift: 3"})`,
     ...(parameterBasis

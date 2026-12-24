@@ -2,7 +2,6 @@ import { polarConversionTicketFrom, type PolarConversionTicket } from "./coordin
 import * as vscode from "vscode";
 import {
   applyCoordinatePointConversionPlan,
-  canConvertSourceCoordinatePoint,
   coordinatePointConversionTargetEligibility,
   moduleAbsoluteCoordinateAt,
   moduleCoordinateConversionFor,
@@ -18,7 +17,7 @@ import {
 } from "../../src/commands/coordinatePointConversionSession";
 import type { LineSplice } from "@nuinuicad/nui-language/document";
 import { isLastGoodDslDocument, type CanonicalDocumentValue } from "@nuinuicad/nui-language/document";
-import { isXyOffsetAt, queryDslAuthoredStatementAtCaret, queryDslCanvasSourceTarget, type CompiledDslDocument, type SourceSnapshot } from "@nuinuicad/nui-language";
+import { isXyOffsetAt, queryDslAuthoredStatementAtCaret, sourcePointConversionAvailabilityAt, type CompiledDslDocument, type SourceSnapshot } from "@nuinuicad/nui-language";
 import { currentCompiledSemanticSnapshotFor, type NuiLanguageAnalysisSession } from "./languageAnalysisSession";
 import {
   createNuiRuntimeEvaluationService,
@@ -339,35 +338,16 @@ export const canvasVisualPickSourceStatementIndexesFor = (
     : null;
 };
 
-const projectSourceCoordinateTarget = (compiled: CompiledDslDocument, source: SourceSnapshot, position: number) => {
-  const target = queryDslCanvasSourceTarget({ source, compiled, position });
-  if (!target) return null;
-  const targetId = compiled.statementMap?.elementIdByStatementIndex.get(target.sourceStatementIndex);
-  return targetId ? { targetId, sourceStatementIndex: target.sourceStatementIndex } : null;
+const projectSourceCoordinateTarget = (compiled: CompiledDslDocument, source: SourceSnapshot, position: number,anchor=position) => {
+  const target=sourcePointConversionAvailabilityAt(source,compiled,position,anchor);
+  if(!target?.absolute||target.moduleDefinitionId)return null;
+  const targetId=compiled.statementMap?.elementIdByStatementIndex.get(target.statementIndex);
+  return targetId?{targetId,sourceStatementIndex:target.statementIndex}:null;
 };
 
-export const sourceCoordinateRefactorsAt = (compiled: CompiledDslDocument, source: SourceSnapshot, position: number) => {
-  const moduleAbsolute = moduleAbsoluteCoordinateAt(compiled, source, position) !== null;
-  const owner = queryDslCanvasSourceTarget({ source, compiled, position });
-  const sourceIndex = owner?.sourceStatementIndex;
-  const statement = sourceIndex === undefined ? undefined : compiled.statements[sourceIndex];
-  const targetId = sourceIndex === undefined ? undefined : compiled.statementMap?.elementIdByStatementIndex.get(sourceIndex);
-  const absolute = targetId !== undefined && canConvertSourceCoordinatePoint(compiled, targetId);
-  if (absolute || sourceIndex === undefined || statement?.kind !== "element" || statement.type !== "freePoint" ||
-      statement.construction !== "coordinate") return { xy: absolute || moduleAbsolute, absolute };
-
-  // Reuse only precomputed, exact-current axis sites. A scalar-only
-  // coordinate is not an XY offer; execution still owns the entire proof.
-  const id = compiled.statementMap?.statementIdByStatementIndex?.get(sourceIndex);
-  const analysis = compiled.moduleSemanticAnalysis ?? compiled.sourceSemanticAnalysis;
-  const sites = id ? analysis?.rootElementScalarExpressionsByStatementId.get(id) ??
-    analysis?.definitions.find(definition => definition.bodyStatementIds.includes(id))
-      ?.bodyStatements.find(member => member.statementId === id)?.scalarExpressions : undefined;
-  const readsPoint = (axis: "x" | "y") => sites?.some(site => site.parameterKey === axis &&
-    site.expression.geometryProperties.some(property => property.type?.kind === "number" &&
-      (property.resolution === "resolved" || property.resolution === "deferred") && property.target &&
-      "property" in property.target && (property.target.property === axis || property.target.property?.endsWith("." + axis))));
-  return { xy: readsPoint("x") === true && readsPoint("y") === true, absolute };
+export const sourceCoordinateRefactorsAt = (compiled: CompiledDslDocument, source: SourceSnapshot, position: number,anchor=position) => {
+  const available=sourcePointConversionAvailabilityAt(source,compiled,position,anchor);
+  return {xy:!!available?.toOffset,absolute:!!available?.absolute&&!available.moduleDefinitionId};
 };
 
 const sourceTargetResolutionFor = async (
@@ -384,6 +364,7 @@ const sourceTargetResolutionFor = async (
   const documentVersion = document.version;
   const rawSource = document.getText();
   const position = normalizedOffsetFromRaw(rawSource, document.offsetAt(editor.selection.active));
+  const anchor=normalizedOffsetFromRaw(rawSource,document.offsetAt(editor.selection.anchor));
   if (session.getSource() !== rawSource) session.replaceSource(rawSource);
   const source = {
     normalizedSource: normalizedSourceFor(rawSource),
@@ -406,7 +387,7 @@ const sourceTargetResolutionFor = async (
       snapshot.proof.sourceRevision !== source.sourceRevision) return {
     status: "rejected", message: "coordinatePointConversion.revalidation.staleEvaluation"
   };
-  const target = projectSourceCoordinateTarget(snapshot.compiled, source, position);
+  const target = projectSourceCoordinateTarget(snapshot.compiled, source, position,anchor);
   const canonical = canonicalDocumentFor(snapshot);
   if (!canonical) return { status: "rejected", message: "coordinatePointConversion.revalidation.evaluationUnavailable" };
   if (target && coordinatePointConversionTargetEligibility({
@@ -1132,11 +1113,11 @@ export const registerVscodeCoordinatePointConversionFeature = ({
 
   const convertFromSource = async (mode: "xy" | "angle-distance", ticket?: PolarConversionTicket): Promise<void> => {
     const editor = vscode.window.activeTextEditor;
-    if (!isSupportedSourceEditor(editor)) return;
+    if (!isSupportedSourceEditor(editor)||editor.selections.length!==1) return;
     const document = editor.document;
     if (!vscode.workspace.textDocuments.includes(document)) return;
     const version = document.version;
-    const caret = editor.selection.active;
+    const caret = editor.selection.active,anchor=editor.selection.anchor;
     sourceInteractionEpoch += 1;
     activeNativeRequest = null;
     const admission = { editor, document };
@@ -1144,7 +1125,8 @@ export const registerVscodeCoordinatePointConversionFeature = ({
     const stillCurrent = (): boolean =>
       !disposed && pendingSource === admission && vscode.window.activeTextEditor === editor &&
       isSupportedSourceEditor(editor) && editor.document === document && document.version === version &&
-      vscode.workspace.textDocuments.includes(document) && positionEquals(editor.selection.active, caret);
+      vscode.workspace.textDocuments.includes(document) && editor.selections.length===1&&positionEquals(editor.selection.active, caret)&&
+      positionEquals(editor.selection.anchor,anchor);
 
     let current: boolean;
     let resolution: SourceTargetLookup;
@@ -1155,7 +1137,7 @@ export const registerVscodeCoordinatePointConversionFeature = ({
         const raw = document.getText();
         const source = { normalizedSource: normalizedSourceFor(raw), sourceRevision: authority?.sourceRevision ?? -1 };
         const owner = authority && moduleAbsoluteCoordinateAt(authority.compiled, source,
-          normalizedOffsetFromRaw(raw, document.offsetAt(caret)));
+          normalizedOffsetFromRaw(raw, document.offsetAt(caret)),normalizedOffsetFromRaw(raw,document.offsetAt(anchor)));
         if (owner && authority) {
           await convertModuleCoordinate(editor, raw, authority, owner, stillCurrent);
           return;
@@ -1171,7 +1153,7 @@ export const registerVscodeCoordinatePointConversionFeature = ({
         const source = { normalizedSource: normalizedSourceFor(raw), sourceRevision: session.getSourceRevision() };
         const snapshot = currentCompiledSemanticSnapshotFor(session, source);
         const position = normalizedOffsetFromRaw(raw, document.offsetAt(caret));
-        const absolute = !!snapshot && sourceCoordinateRefactorsAt(snapshot.compiled, source, position).absolute;
+        const absolute = !!snapshot && sourceCoordinateRefactorsAt(snapshot.compiled, source, position,normalizedOffsetFromRaw(raw,document.offsetAt(anchor))).absolute;
         if (!stillCurrent() || document.getText() !== raw) return;
         const polarAuthority = mode === "angle-distance" && !ticket && !absolute ? readModuleSourceAuthority?.(document) : undefined;
         const directlyEditable = mode === "xy" ? !absolute : polarAuthority

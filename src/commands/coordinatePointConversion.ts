@@ -10,14 +10,13 @@ import { matchingDslDelimiter } from "@nuinuicad/nui-language";
 import type { DslReferencePickTarget } from "@nuinuicad/nui-language";
 import type { CompiledDslDocument, SourceSnapshot, StatementInfo } from "@nuinuicad/nui-language";
 import { parseDslCallStatement } from "@nuinuicad/nui-language";
-import { moduleCoordinatePointStatementAt, prepareModuleCoordinatePointOffset, sourceOwnerForRuntimeElementId } from "@nuinuicad/nui-language";
-import { referencePickCandidates, type ReferencePickPointOption } from "../model/referencePickCandidates";
+import { authoredRuntimeSourceOccurrences,moduleParameterIndexAtPickAnchor,moduleCoordinatePointStatementAt, prepareModuleCoordinatePointOffset, sourceOwnerForRuntimeElementId } from "@nuinuicad/nui-language";
+import { referencePickCandidates,referencePickSourceIdentityAtTarget,type ReferencePickPointOption } from "../model/referencePickCandidates";
 import { anchorReferenceElementId } from "../model/pointAnchors";
 import { sourceReferenceText, type CanonicalGeometrySourceReference } from "../model/moduleSemanticCandidateBoundary";
 import { normalizeDegrees360 } from "@nuinuicad/nui-language";
-import { getBuiltinFunctionDefinition } from "@nuinuicad/nui-language";
+import { constantPointNumericAst } from "@nuinuicad/nui-language";
 import { evaluateTypedExpression } from "../scalars/expressionEvaluator";
-import type { ScalarExpressionAst } from "@nuinuicad/nui-language";
 import { parseScalarExpression } from "@nuinuicad/nui-language";
 import { typecheckScalarExpression } from "@nuinuicad/nui-language";
 import type { ComputedPoint, ElementId, EvaluationResult, PointAnchor } from "../types/geometry";
@@ -157,53 +156,13 @@ const logicalSourceFor = (compiled: CompiledDslDocument, statement: StatementInf
   return logical;
 };
 
-const constantNumericAst = (ast: ScalarExpressionAst): boolean => {
-  switch (ast.kind) {
-    case "numberLiteral":
-      return true;
-    case "pointOffset":
-    case "noneLiteral":
-      return false;
-    case "unary":
-      return (ast.operator === "+" || ast.operator === "-") && constantNumericAst(ast.operand);
-    case "binary":
-      return ["+", "-", "*", "/", "%", "^"].includes(ast.operator) &&
-        constantNumericAst(ast.left) && constantNumericAst(ast.right);
-    case "group":
-      return constantNumericAst(ast.expression);
-    case "valueIf":
-      return false;
-    case "valueMatch":
-      return false;
-    case "optionalMember":
-      return false;
-    case "call": {
-      const definition = getBuiltinFunctionDefinition(ast.name);
-      if (!definition || !definition.signatures.every((signature) =>
-        signature.returnType.kind === "number" &&
-        signature.parameters.every((parameter) => typeof parameter.type !== "string" && parameter.type.kind === "number")
-      )) return false;
-      return ast.args.every((argument) => argument.kind === "positional" || argument.kind === "named") &&
-        ast.args.every((argument) => constantNumericAst(argument.expression));
-    }
-    case "stringLiteral":
-    case "booleanLiteral":
-    case "unresolvedChoiceLiteral":
-    case "reference":
-    case "referenceAccess":
-    case "geometryProperty":
-    case "collectionIndex":
-    case "recordFieldCollectionIndex":
-      return false;
-  }
-};
 
 const evaluateConstantNumber = (
   logicalText: string,
   span: { start: number; end: number }
 ): { ok: true; value: number } | { ok: false } => {
   const parsed = parseScalarExpression(logicalText, span);
-  if (!parsed.ast || parsed.diagnostics.length > 0 || !constantNumericAst(parsed.ast)) return { ok: false };
+  if (!parsed.ast || parsed.diagnostics.length > 0 || !constantPointNumericAst(parsed.ast)) return { ok: false };
 
   let checked;
   try {
@@ -504,16 +463,16 @@ const rewriteStatement = (
 };
 
 export const moduleAbsoluteCoordinateAt = (
-  compiled: CompiledDslDocument, source: SourceSnapshot, position: number
+  compiled: CompiledDslDocument, source: SourceSnapshot, position: number,anchor=position
 ) => {
-  const owner = moduleCoordinatePointStatementAt(source, compiled, position);
+  const owner = moduleCoordinatePointStatementAt(source, compiled, position,anchor);
   if (!owner) return null;
   const args = constantCoordinateArgumentsFor(owner.logicalText, owner.statementId);
   return args.eligible ? { ...owner, x: args.x, y: args.y } : null;
 };
 
 type ModuleAbsoluteCoordinate = NonNullable<ReturnType<typeof moduleAbsoluteCoordinateAt>>;
-type ModuleCoordinateBase = { text: string; reference: CanonicalGeometrySourceReference; point: ComputedPoint };
+type ModuleCoordinateBase = { text:string;reference:CanonicalGeometrySourceReference;point:ComputedPoint;sourceIdentity:string };
 
 export const moduleCoordinateConversionFor = (
   snapshot: CoordinatePointConversionSnapshot, owner: ModuleAbsoluteCoordinate
@@ -521,15 +480,13 @@ export const moduleCoordinateConversionFor = (
   const compiled = exactCurrentDocument(snapshot);
   const materialized = compiled?.moduleMaterialization;
   if (!compiled || !materialized) return null;
-  const targets = materialized.executionStatements.filter(({ origin, sourceStatementId, sourceStatementIndex }) =>
-    origin?.kind === "moduleBody" && sourceStatementId === owner.statementId &&
-    sourceStatementIndex === owner.statementIndex && origin.moduleDefinitionStatementId === owner.moduleDefinitionId &&
-    origin.sourceDocumentId === materialized.rootDocumentId
-  );
-  const occurrences = targets.map(entry => {
-    const id = entry.runtimeElementId;
-    const sourceOwner = sourceOwnerForRuntimeElementId({ ...compiled, statementMap: compiled.statementMap }, id);
-    const runtimePath = entry.runtimeInstancePath ?? entry.instancePath;
+  const targets=authoredRuntimeSourceOccurrences(compiled,owner.statementIndex,materialized.rootDocumentId);
+  if(!targets?.length)return null;
+  const occurrences=targets.map(entry=>{
+    const sourceOwner=entry.owner,id=sourceOwner.runtimeElementId;
+    if(sourceOwner.kind!=="moduleBody"||sourceOwner.origin?.moduleDefinitionStatementId!==owner.moduleDefinitionId||
+      sourceOwner.sourceDocumentId!==materialized.rootDocumentId)return null;
+    const runtimePath=entry.runtimeInstancePath;
     const element = compiled.document.elements.find(item => item.id === id);
     const point = snapshot.evaluation.preMutationGeometry?.get(id) ?? evaluatedPointFor(snapshot.evaluation, id);
     if (sourceOwner?.kind !== "moduleBody" || sourceOwner.sourceStatementIndex !== owner.statementIndex ||
@@ -554,7 +511,7 @@ export const moduleCoordinateConversionFor = (
     excludeCyclicSourceReferences: true, stagedAuthoredMembers: compiled.stagedRootScalarReferenceRoles,
     retainModuleParameterBindings: true
   });
-  const currentTargets = new Set(targets.map(row => row.runtimeElementId));
+  const currentTargets = new Set(targets.map(row => row.owner.runtimeElementId));
   const maps = all.map(({ runtimePath }) => {
     const candidates = new Map<string, ModuleCoordinateBase>();
     const admittedIdentity = new Map<string, string>();
@@ -573,12 +530,21 @@ export const moduleCoordinateConversionFor = (
             !runtimePath.every((part, index) => basePath[index] === part)) continue;
         const text = sourceReferenceText(option.reference, compiled.stagedRootScalarReferenceRoles);
         if (!text || !Number.isFinite(option.point.x) || !Number.isFinite(option.point.y)) continue;
-        const key = JSON.stringify([pointCandidateKey(option), option.moduleParameterBinding?.stagePath ?? null]);
+        const parameterIndex=parameter?moduleParameterIndexAtPickAnchor(compiled,pickTarget.sourceAnchor,owner.moduleDefinitionId,option.reference.base):null;
+        const sourceIdentity=parameter
+          ?parameterIndex===null?null:JSON.stringify(["formal",owner.moduleDefinitionId,parameterIndex,option.reference.pointKey??null,
+            option.reference.occurrenceIndex??null,parameter.stagePath??null])
+          :(()=>{
+            const identity=referencePickSourceIdentityAtTarget(compiled,pickTarget,option.reference);
+            return identity?JSON.stringify(["authored",identity,option.reference.pointKey??null,option.reference.occurrenceIndex??null]):null;
+          })();
+        if(!sourceIdentity)continue;
+        const key = JSON.stringify([sourceIdentity,pointCandidateKey(option), option.moduleParameterBinding?.stagePath ?? null]);
         const admitted = admittedIdentity.get(text);
         if (admitted && admitted !== key) ambiguous.add(text);
         else {
           admittedIdentity.set(text, key);
-          candidates.set(text, { text, point: option.point, reference: option.reference });
+          candidates.set(text, { text, point: option.point, reference: option.reference,sourceIdentity });
         }
       }
     }
@@ -586,11 +552,11 @@ export const moduleCoordinateConversionFor = (
     return candidates;
   });
   const first = maps[0]!;
-  const bases = [...first.values()].filter(({ text, point }) =>
-    Number.isFinite(owner.x - point.x) && Number.isFinite(owner.y - point.y) && maps.every(map => {
-      const other = map.get(text)?.point;
-      return other !== undefined && Object.is(owner.x - point.x, owner.x - other.x) &&
-        Object.is(owner.y - point.y, owner.y - other.y);
+  const bases = [...first.values()].filter(({text,point,sourceIdentity}) =>
+    Number.isFinite(owner.x-point.x)&&Number.isFinite(owner.y-point.y)&&maps.every(map=>{
+      const other=map.get(text);
+      return other?.sourceIdentity===sourceIdentity&&Object.is(owner.x-point.x,owner.x-other.point.x)&&
+        Object.is(owner.y-point.y,owner.y-other.point.y);
     }));
   return {
     bases,

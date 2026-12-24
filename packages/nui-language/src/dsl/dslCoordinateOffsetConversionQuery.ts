@@ -7,13 +7,15 @@ import { parseScalarExpression } from "../scalars/expressionParser";
 import type { TypedScalarExpression } from "../scalars/typedExpressionAst";
 import type { TypedDependencyEdge } from "../scalars/typedDependencyGraph";
 import { parseDslCallStatement } from "./dslCallParser";
-import { exactPhysicalSpan } from "./dslDiagnosticSpan";
+import { exactAuthoredValuePhysicalSpan,exactPhysicalSpan } from "./dslDiagnosticSpan";
 import { sourceTypedElementSites } from "./dslSourceTypedSites";
 import { compileDslDocument, sourceInterpretationFor, type CompiledDslDocument } from "./dslDocument";
 import { queryDslAuthoredStatementAtCaret } from "./dslNavigationQuery";
 import { parseDslSnapshot } from "./dslParser";
 import { moduleSourceTargetForDeferredGeometry } from "./moduleSemanticEditor";
-import { sourceOwnerForRuntimeElementId } from "./sourceOwnership";
+import { authoredLogicalStatementEnvelopeAtIndex,authoredStatementIdentityAt,sourceAndCompiledMatch,sourceOwnerForRuntimeElementId } from "./sourceOwnership";
+import { sourceOperationGraphRootForSnapshot } from "../document/sourceOperationAuthority";
+import { getBuiltinFunctionDefinition } from "../scalars/builtinFunctions";
 import { resolveSourceLexicalPath } from "./sourceLexicalNamespaceIndex";
 import { parseDslAuthoredGeometryOperandReference, parseDslSourceReference } from "./dslReferenceTokens";
 import type { DslSpan, DslStatement } from "./dslTypes";
@@ -70,6 +72,48 @@ const acceptsPointSpelling = (call: PointCall, spelling: string): boolean => {
     ? !!parseDslAuthoredGeometryOperandReference(spelling) || (parsed.kind === "valid" && !parsed.reference.property)
     : parsed.kind === "valid";
 };
+export const constantPointNumericAst = (ast: ScalarExpressionAst): boolean => {
+  switch (ast.kind) {
+    case "numberLiteral":
+      return Number.isFinite(ast.value);
+    case "pointOffset":
+    case "noneLiteral":
+      return false;
+    case "unary":
+      return (ast.operator === "+" || ast.operator === "-") && constantPointNumericAst(ast.operand);
+    case "binary":
+      return ["+", "-", "*", "/", "%", "^"].includes(ast.operator) &&
+        constantPointNumericAst(ast.left) && constantPointNumericAst(ast.right);
+    case "group":
+      return constantPointNumericAst(ast.expression);
+    case "valueIf":
+      return false;
+    case "valueMatch":
+      return false;
+    case "optionalMember":
+      return false;
+    case "call": {
+      const definition = getBuiltinFunctionDefinition(ast.name);
+      if (!definition || !definition.signatures.every((signature) =>
+        signature.returnType.kind === "number" &&
+        signature.parameters.every((parameter) => typeof parameter.type !== "string" && parameter.type.kind === "number")
+      )) return false;
+      return ast.args.every((argument) => argument.kind === "positional" || argument.kind === "named") &&
+        ast.args.every((argument) => constantPointNumericAst(argument.expression));
+    }
+    case "stringLiteral":
+    case "booleanLiteral":
+    case "unresolvedChoiceLiteral":
+    case "reference":
+    case "referenceAccess":
+    case "geometryProperty":
+    case "collectionIndex":
+    case "recordFieldCollectionIndex":
+      return false;
+  }
+};
+
+
 const expression = (call: PointCall, key: string) => {
   const arg = call.args.get(key);
   if (!arg) return null;
@@ -90,32 +134,37 @@ const typedIndexKey = (node: TypedScalarExpression): unknown => {
   }
 };
 
-const pointSemanticSites = (compiled: LastGoodDslDocument, id: string) => {
-  const sites = sourceTypedElementSites(compiled, id);
-  return sites.status === "ready" ? {
-    moduleDefinitionId: sites.moduleDefinitionId, scalar: sites.scalar, geometry: sites.geometry
-  } : { moduleDefinitionId: null, scalar: [], geometry: [] };
-};
 
 const functionCall = (compiled: LastGoodDslDocument, index: number): PointCall | null => {
-  const statement = compiled.statements[index];
-  const id = compiled.statementMap.statementIdByStatementIndex?.get(index);
-  const logical = statement && compiled.spans.logicalStatementByRangeFrom.get(statement.documentRange.from)?.logicalText;
-  if (!id || !logical || statement.kind !== "element" || statement.category !== "point" || !statement.name ||
+  const source={normalizedSource:compiled.spans.sourceMap.source,sourceRevision:compiled.spans.sourceMap.sourceRevision};
+  const envelope=authoredLogicalStatementEnvelopeAtIndex(source,compiled,index);
+  const statement=compiled.statements[index];
+  const identity=authoredStatementIdentityAt(compiled,index);
+  const id=identity.status==="ready"?identity.statementId:null;
+  const logical=envelope?.logical.logicalText;
+  if (!id || !logical || compiled.statementMap.statementIndexByStatementId?.get(id)!==index ||
+      statement?.kind !== "element" || statement.category !== "point" || !statement.name ||
       statement.extractPart || statement.opensBlock) return null;
   const begin = statement.keywordSpan.start;
   const parsed = parseDslCallStatement(logical.slice(begin));
   const call = parsed.statement;
-  if (!call || parsed.diagnostics.length || !call.constructionSpan ||
+  if (!call || parsed.diagnostics.length || !call.constructionSpan ||call.construction!==statement.construction||
       (call.construction !== "coordinate" && call.construction !== "offset" && call.construction !== "polar")) return null;
   const adjust = ({ start, end }: DslSpan) => ({ start: start + begin, end: end + begin });
   const args = new Map<string, Argument>();
   for (const arg of call.args) {
     if (!arg.key || !arg.keySpan || args.has(arg.key)) return null;
-    args.set(arg.key, { key: adjust(arg.keySpan), value: adjust(arg.valueSpan) });
+    const owner=statement.attrs.filter(attr=>attr.key===arg.key);
+    const key=adjust(arg.keySpan),value=adjust(arg.valueSpan);
+    if(owner.length!==1||owner[0]!.keyStart!==key.start||owner[0]!.valueStart!==value.start||
+      owner[0]!.valueEnd!==value.end||owner[0]!.value!==logical.slice(value.start,value.end)||
+      !exactAuthoredValuePhysicalSpan(compiled.spans,statement,value,owner[0]!.value,owner[0]!.physicalSpan))return null;
+    args.set(arg.key, { key, value });
   }
+  const sites=sourceTypedElementSites(compiled,id);
+  if(sites.status!=="ready")return null;
   return { construction: call.construction, nameSpan: adjust(call.constructionSpan), args, compiled, logical, statement, index, id,
-    ...pointSemanticSites(compiled, id) };
+    moduleDefinitionId:sites.moduleDefinitionId,scalar:sites.scalar,geometry:sites.geometry };
 };
 
 type SourceTarget = ModuleGeometryPropertySourceTarget | ModuleGeometrySourceTarget;
@@ -690,14 +739,12 @@ const matchingPoint = (call: PointCall) => {
 /** The exact authored point is independent of whether a Module instance was
  * materialized. Listing callers use only the already-compiled Source. */
 export const moduleCoordinatePointStatementAt = (
-  source: SourceSnapshot, compiled: CompiledDslDocument, position: number
+  source: SourceSnapshot, compiled: CompiledDslDocument, position: number,anchor=position
 ) => {
-  if (!isLastGood(compiled)) return null;
-  const index = queryDslAuthoredStatementAtCaret(source, compiled, position, statement =>
-    statement.kind === "element" && statement.category === "point" && statement.construction === "coordinate" &&
-    !!statement.name && !statement.extractPart && !statement.opensBlock);
-  const call = index === null ? null : functionCall(compiled, index);
-  const statement = call && compiled.statementMap.statementRangeById.get(call.id);
+  const selected=exactPointSelection(source,compiled,position,anchor);
+  if(selected.status!=="ready")return null;
+  const call=selected.call;
+  const statement=call.compiled.statementMap.statementRangeById.get(call.id);
   return call?.moduleDefinitionId && statement && call.construction === "coordinate" ? {
     statement, statementId: call.id, statementIndex: call.index, moduleDefinitionId: call.moduleDefinitionId,
     logicalText: call.logical
@@ -733,38 +780,29 @@ const pointConversionOwnerAt = (source: SourceSnapshot, compiled: CompiledDslDoc
   queryDslAuthoredStatementAtCaret(source, compiled, position, statement =>
     statement.kind === "element" && statement.category === "point" && !!statement.name, true);
 
+type PointSelection={status:"ready";call:PointCall}|{status:"rejected";reason:"stale"|"no-point"|"selection"|"unsupported"};
+const exactPointSelection=(source:SourceSnapshot,compiled:CompiledDslDocument,caret:number,anchor=caret):PointSelection=>{
+  if(!isLastGood(compiled)||!sourceAndCompiledMatch(source,compiled)||
+    (compiled.moduleRuntimeContext&&sourceOperationGraphRootForSnapshot(compiled,source).status!=="ready"))
+    return {status:"rejected",reason:"stale"};
+  const index=pointConversionOwnerAt(source,compiled,caret);
+  if(index===null)return {status:"rejected",reason:"no-point"};
+  if(anchor!==caret&&pointConversionOwnerAt(source,compiled,anchor)!==index)return {status:"rejected",reason:"selection"};
+  const call=functionCall(compiled,index);
+  return call?{status:"ready",call}:{status:"rejected",reason:"unsupported"};
+};
+const absoluteCoordinate=(call:PointCall)=>call.construction==="coordinate"&&["x","y"].every(key=>{
+  const sites=call.scalar.filter(site=>site.parameterKey===key);
+  const site=sites.length===1?sites[0]?.expression:undefined;
+  return !!site&&site.type?.kind==="number"&&!!site.ast&&constantPointNumericAst(site.ast)&&
+    !site.references.length&&!site.geometryProperties.length&&!site.localArgumentOccurrences?.size;
+});
+
 /** Check current operands and direction without planning a Source edit. */
 export const canConvertOffsetToCoordinateAt = (
   source: SourceSnapshot, compiled: CompiledDslDocument, caret: number, anchor: number
 ): boolean => {
-  if (!isLastGood(compiled)) return false;
-  const index = pointConversionOwnerAt(source, compiled, caret);
-  if (index === null || (anchor !== caret && pointConversionOwnerAt(source, compiled, anchor) !== index)) return false;
-  const statement = compiled.statements[index];
-  const statementId = compiled.statementMap.statementIdByStatementIndex?.get(index);
-  if (!statementId || statement?.kind !== "element" || statement.construction !== "offset" ||
-      statement.type !== "offsetPoint" || statement.extractPart || statement.opensBlock) return false;
-  const { geometry, scalar, moduleDefinitionId } = pointSemanticSites(compiled, statementId);
-  const input = offsetReference(geometry);
-  if (!input?.reference.nameSpan || input.reference.coordinate ||
-      !supportsCoordinateBase(input.target, moduleDefinitionId) ||
-      ("statementIndex" in input.target && input.target.statementIndex === index)) return false;
-  const validAxis = (key: "dx" | "dy") => {
-    const sites = scalar.filter(site => site.parameterKey === key);
-    if (sites.length > 1) return false;
-    const checked = sites[0]?.expression;
-    if (!checked) return !statement.attrs.some(attr => attr.key === key) ||
-      compiled.numericBindings?.get(`${index}:${key}`)?.typedExpression?.type?.kind === "number";
-    return checked.type?.kind === "number" && !checked.localArgumentOccurrences?.size &&
-      [...checked.references, ...checked.geometryProperties].every(use =>
-        !!use.target && ["resolved", "deferred"].includes(use.resolution));
-  };
-  if (!validAxis("dx") || !validAxis("dy")) return false;
-  return !hasRetiredInputConsumer(compiled, statement.attrs.flatMap(attr =>
-    attr.key === "from" || attr.key === "dx" || attr.key === "dy"
-      ? exactPhysicalSpan(compiled.spans, statement, { start: attr.keyStart, end: attr.keyStart + attr.key.length })?.segments ?? []
-      : []
-  ));
+  return sourcePointConversionAvailabilityAt(source,compiled,caret,anchor)?.toCoordinate===true;
 };
 
 /** Point rewrites keep the exact graph and the published IDs of provably
@@ -795,53 +833,31 @@ const compilePointRewriteCandidate = (
 export const planCoordinateOffsetConversion = (
   source: SourceSnapshot, compiled: CompiledDslDocument, caret: number, anchor: number, direction: CoordinateOffsetDirection
 ): CoordinateOffsetProposal => {
-  if (!isLastGood(compiled) || compiled.spans.sourceMap.source !== source.normalizedSource ||
-      compiled.spans.sourceMap.sourceRevision !== source.sourceRevision || !Number.isSafeInteger(source.sourceRevision + 1)) return reject("stale");
-  const index = pointConversionOwnerAt(source, compiled, caret);
-  if (index === null) return reject("no-point");
-  if (pointConversionOwnerAt(source, compiled, anchor) !== index) return reject("selection");
-  const construction = direction === "to-offset" ? "coordinate" : "offset";
-  const call = functionCall(compiled, index);
-  if (!call || call.construction !== construction) {
-    const authored = compiled.statements[index];
-    return reject(authored?.kind === "element" && authored.construction === construction ? "base" : "unsupported");
-  }
+  const selected=exactPointSelection(source,compiled,caret,anchor);
+  if(selected.status!=="ready")return reject(selected.reason);
+  if(!Number.isSafeInteger(source.sourceRevision+1))return reject("stale");
+  const {call}=selected,index=call.index;
+  if(call.construction!==(direction==="to-offset"?"coordinate":"offset"))return reject("unsupported");
+  const current=call.compiled;
   const match = matchingPoint(call);
   if (!match) {
-    if (direction === "to-offset" && ["x", "y"].every(key => {
-      const ast = expression(call, key);
-      if (!ast) return false;
-      // Only this dependency-free classification delegates to the existing
-      // absolute-constant transformation; its canonical evaluator remains
-      // the final admission authority for that separate operation.
-      const constant = (node: ScalarExpressionAst): boolean => {
-        const value = unwrap(node);
-        switch (value.kind) {
-          case "numberLiteral": return true;
-          case "unary": return constant(value.operand);
-          case "binary": return constant(value.left) && constant(value.right);
-          case "call": return value.args.every(arg => constant(arg.expression));
-          default: return false;
-        }
-      };
-      return constant(ast);
-    })) return { status: "not-relative-coordinate" };
+    if(direction==="to-offset"&&absoluteCoordinate(call))return {status:"not-relative-coordinate"};
     return reject("base");
   }
-  if (match.base.index === index || usesRetiredInputs(compiled, call)) return reject("proof");
-  const edits = editsFor(source, compiled, call, match, "axisSpelling" in match ? match.axisSpelling : undefined);
+  if (match.base.index === index || usesRetiredInputs(current, call)) return reject("proof");
+  const edits = editsFor(source, current, call, match, "axisSpelling" in match ? match.axisSpelling : undefined);
   if (!edits) return reject("proof");
   const nextSource = rewrite(source.normalizedSource, edits);
-  const next = compilePointRewriteCandidate(source, compiled, nextSource, edits);
+  const next = compilePointRewriteCandidate(source, current, nextSource, edits);
   if (!next) return reject("proof");
   const otherCall = functionCall(next, index);
   const other = otherCall && matchingPoint(otherCall);
   if (!otherCall || otherCall.construction === call.construction || !other || match.base.key !== other.base.key ||
       !sameTerm(match.x, other.x) || !sameTerm(match.y, other.y)) return reject("proof");
-  if (call.moduleDefinitionId !== otherCall.moduleDefinitionId || moduleInterfaceKey(compiled) !== moduleInterfaceKey(next) ||
-      !sameGraphInterface(compiled, next)) return reject("proof");
+  if (call.moduleDefinitionId !== otherCall.moduleDefinitionId || moduleInterfaceKey(current) !== moduleInterfaceKey(next) ||
+      !sameGraphInterface(current, next)) return reject("proof");
   if (call.moduleDefinitionId) {
-    const before = graphForModulePoint(compiled, call, match.base);
+    const before = graphForModulePoint(current, call, match.base);
     const after = graphForModulePoint(next, otherCall, other.base);
     if (!before || !after || comparable(before) !== comparable(after)) return reject("proof");
   } else if (match.base.indexed || other.base.indexed) {
@@ -850,7 +866,7 @@ export const planCoordinateOffsetConversion = (
     if (!before || !after || comparable(before) !== comparable(after)) return reject("proof");
   } else {
     if (match.base.index === null || other.base.index === null) return reject("proof");
-    const oldGraph = graphShape(compiled, index, match.base.index, call.construction === "coordinate", match.base.runtimeAnchor);
+    const oldGraph = graphShape(current, index, match.base.index, call.construction === "coordinate", match.base.runtimeAnchor);
     const newGraph = graphShape(next, index, other.base.index, otherCall.construction === "coordinate", other.base.runtimeAnchor);
     if (!oldGraph || !newGraph) {
       if (match.base.target.kind === "deferredModuleExportProperty" || match.base.target.kind === "deferredModuleExport") {
@@ -863,7 +879,7 @@ export const planCoordinateOffsetConversion = (
             requiredness: edge.requiredness ?? "required", activation: edge.activation
           })).sort()) : null;
         };
-        const before = graphKey(compiled), after = graphKey(next);
+        const before = graphKey(current), after = graphKey(next);
         if (match.base.runtimeAnchor || other.base.runtimeAnchor || before === null || before !== after) return reject("proof");
       } else {
         // An immutable point uses the exact same canonical geometry-value edge
@@ -897,16 +913,16 @@ export const planCoordinateOffsetConversion = (
             .map(edge => comparable({ kind: edge.kind, from: edge.from, to: edge.to,
               reason: edge.reason, requiredness: edge.requiredness ?? "required", activation: edge.activation })).sort();
         };
-        const before = valueGraph(compiled), after = valueGraph(next);
+        const before = valueGraph(current), after = valueGraph(next);
         if (!before || !after || comparable(before) !== comparable(after)) return reject("proof");
       }
     } else if (comparable(oldGraph) !== comparable(newGraph)) return reject("proof");
   }
-  const affected = affectedClosure(compiled, index);
-  const oldDiagnostics = diagnosticKeys(compiled, affected, edits), newDiagnostics = diagnosticKeys(next, affected, []);
+  const affected = affectedClosure(current, index);
+  const oldDiagnostics = diagnosticKeys(current, affected, edits), newDiagnostics = diagnosticKeys(next, affected, []);
   if (!oldDiagnostics || !newDiagnostics || comparable(oldDiagnostics) !== comparable(newDiagnostics) ||
-      outputKeys(compiled, edits) !== outputKeys(next, [])) return reject("proof");
-  return { status: "planned", plan: { before: compiled, candidate: next, statementIndex: index,
+      outputKeys(current, edits) !== outputKeys(next, [])) return reject("proof");
+  return { status: "planned", plan: { before: current, candidate: next, statementIndex: index,
     statementId: call.id, edits, affectedStatementIndices: affected } };
 };
 
@@ -943,12 +959,9 @@ const polarInputs = (call: PointCall) => {
   return { x, y, distance, angle };
 };
 
-const xyCallAt = (source: SourceSnapshot, compiled: CompiledDslDocument, caret: number) => {
-  if (!isLastGood(compiled) || compiled.spans.sourceMap.source !== source.normalizedSource ||
-    compiled.spans.sourceMap.sourceRevision !== source.sourceRevision) return null;
-  const index = queryDslAuthoredStatementAtCaret(source, compiled, caret, statement =>
-    statement.kind === "element" && statement.category === "point" && statement.construction === "offset" && !!statement.name);
-  return index === null ? null : functionCall(compiled, index);
+const xyCallAt=(source:SourceSnapshot,compiled:CompiledDslDocument,caret:number)=>{
+  const selected=exactPointSelection(source,compiled,caret);
+  return selected.status==="ready"&&selected.call.construction==="offset"?selected.call:null;
 };
 
 const polarBaseKey = (call: PointCall): string | null => {
@@ -958,34 +971,51 @@ const polarBaseKey = (call: PointCall): string | null => {
     ? comparable(reference.target) : null;
 };
 
+/** Shared source-only point conversion offer. No candidate compilation or
+ * evaluator request; the same exact owner is consumed by the planner.
+ * Additional directions become available only with their actual plans. */
+export const sourcePointConversionAvailabilityAt=(source:SourceSnapshot,compiled:CompiledDslDocument,caret:number,anchor=caret)=>{
+  const selected=exactPointSelection(source,compiled,caret,anchor);
+  if(selected.status!=="ready")return null;
+  const {call}=selected;
+  const absolute=absoluteCoordinate(call);
+  const match=call.construction!=="polar"?matchingPoint(call):null;
+  const relative=!!match&&match.base.index!==call.index&&!usesRetiredInputs(call.compiled,call);
+  const toOffset=call.construction==="coordinate"&&(absolute||relative);
+  const toCoordinate=call.construction==="offset"&&relative;
+  const toPolar=call.construction==="coordinate"&&absolute&&!call.moduleDefinitionId||
+    call.construction==="offset"&&!!polarInputs(call)&&!!polarBaseKey(call)&&!usesRetiredInputs(call.compiled,call,["dx","dy"]);
+  return {statementId:call.id,statementIndex:call.index,construction:call.construction,moduleDefinitionId:call.moduleDefinitionId,
+    absolute,toOffset,toCoordinate,toPolar};
+};
+
 export const isXyOffsetAt = (source: SourceSnapshot, compiled: CompiledDslDocument, caret: number) =>
   xyCallAt(source, compiled, caret) !== null;
 
 export const canConvertXyOffsetToPolarAt = (source: SourceSnapshot, compiled: CompiledDslDocument, caret: number, anchor: number = caret) => {
-  const call = xyCallAt(source, compiled, caret);
-  return !!call && xyCallAt(source, compiled, anchor)?.index === call.index && !!polarInputs(call) && !!polarBaseKey(call);
+  const available=sourcePointConversionAvailabilityAt(source,compiled,caret,anchor);
+  return available?.construction==="offset"&&available.toPolar===true;
 };
 
 export const planXyOffsetToPolar = (source: SourceSnapshot, compiled: CompiledDslDocument, caret: number, anchor: number):
   CoordinateOffsetProposal => {
-  if (!isLastGood(compiled) || compiled.spans.sourceMap.source !== source.normalizedSource ||
-    compiled.spans.sourceMap.sourceRevision !== source.sourceRevision ||
-    !Number.isSafeInteger(source.sourceRevision + 1)) return reject("stale");
-  const call = xyCallAt(source, compiled, caret);
-  if (!call) return { status: "not-relative-coordinate" };
-  if (xyCallAt(source, compiled, anchor)?.index !== call.index) return reject("selection");
+  const selected=exactPointSelection(source,compiled,caret,anchor);
+  if(selected.status!=="ready")return selected.reason==="unsupported"||selected.reason==="no-point"?{status:"not-relative-coordinate"}:reject(selected.reason);
+  if(!Number.isSafeInteger(source.sourceRevision+1))return reject("stale");
+  const {call}=selected,current=call.compiled;
+  if(call.construction!=="offset")return {status:"not-relative-coordinate"};
   const polar = polarInputs(call);
   if (!polar) return reject("unsupported");
   const base = polarBaseKey(call);
   const dx = call.args.get("dx"), dy = call.args.get("dy");
   if (!base) return reject("base");
-  if (!dx || !dy || usesRetiredInputs(compiled, call, ["dx", "dy"])) return reject("proof");
+  if (!dx || !dy || usesRetiredInputs(current, call, ["dx", "dy"])) return reject("proof");
   const edits: CoordinateOffsetEdit[] = [];
   for (const [span, newText] of [
     [call.nameSpan, "polar"], [dx.key, "angle"], [dy.key, "distance"],
     [dx.value, formatPolarConversionNumber(polar.angle)], [dy.value, formatPolarConversionNumber(polar.distance)]
   ] as const) {
-    const physical = exactPhysicalSpan(compiled.spans, call.statement, span);
+    const physical = exactPhysicalSpan(current.spans, call.statement, span);
     const piece = physical?.sourceRevision === source.sourceRevision && physical.segments.length === 1
       ? physical.segments[0] : null;
     const expectedText = call.logical.slice(span.start, span.end);
@@ -995,20 +1025,20 @@ export const planXyOffsetToPolar = (source: SourceSnapshot, compiled: CompiledDs
   edits.sort((a, b) => a.from - b.from);
   if (edits.some((edit, i) => i > 0 && edits[i - 1]!.to > edit.from)) return reject("proof");
   const text = rewrite(source.normalizedSource, edits);
-  const next = compilePointRewriteCandidate(source, compiled, text, edits);
+  const next = compilePointRewriteCandidate(source, current, text, edits);
   if (!next) return reject("proof");
   const other = functionCall(next, call.index);
   const edges = (doc: LastGoodDslDocument) => doc.typedDependencyGraph && !doc.typedDependencyGraph.cycles.length
     ? comparable(doc.typedDependencyGraph.edges.map(edge => comparable(edge)).sort()) : null;
-  const oldEdges = edges(compiled);
+  const oldEdges = edges(current);
   if (!other || other.construction !== "polar" || other.moduleDefinitionId !== call.moduleDefinitionId ||
     !Object.is(numericLiteralAt(other, "angle"), polar.angle) || !Object.is(numericLiteralAt(other, "distance"), polar.distance) ||
     base !== polarBaseKey(other) || !oldEdges || oldEdges !== edges(next) ||
-    moduleInterfaceKey(compiled) !== moduleInterfaceKey(next) || !sameGraphInterface(compiled, next)) return reject("proof");
-  const affected = affectedClosure(compiled, call.index);
-  const oldDiagnostics = diagnosticKeys(compiled, affected, edits), newDiagnostics = diagnosticKeys(next, affected, []);
+    moduleInterfaceKey(current) !== moduleInterfaceKey(next) || !sameGraphInterface(current, next)) return reject("proof");
+  const affected = affectedClosure(current, call.index);
+  const oldDiagnostics = diagnosticKeys(current, affected, edits), newDiagnostics = diagnosticKeys(next, affected, []);
   if (!oldDiagnostics || !newDiagnostics || comparable(oldDiagnostics) !== comparable(newDiagnostics) ||
-    outputKeys(compiled, edits) !== outputKeys(next, [])) return reject("proof");
-  return { status: "planned", plan: { before: compiled, candidate: next, statementIndex: call.index,
+    outputKeys(current, edits) !== outputKeys(next, [])) return reject("proof");
+  return { status: "planned", plan: { before: current, candidate: next, statementIndex: call.index,
     statementId: call.id, edits, affectedStatementIndices: affected, pointPolar: polar } };
 };

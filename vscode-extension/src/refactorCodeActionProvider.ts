@@ -2,7 +2,7 @@ import * as vscode from "vscode";
 import { coordinateOffsetConversionTitle, polarConversionTicketFor, VSCODE_CONVERT_POINT_TO_COORDINATE_COMMAND_ID } from "./coordinateOffsetConversionCommandFeature";
 import { moveElementToGroupTitle, VSCODE_MOVE_ELEMENT_TO_GROUP_COMMAND_ID } from "./moveElementToGroupCommandFeature";
 import { canExtractModuleSourceTargets, canInlineModuleSourceTargets } from "@nuinuicad/nui-language/document";
-import { authoredDrawableGroupMoveOfferAt, canConvertOffsetToCoordinateAt, canConvertXyOffsetToPolarAt, geometryConstConversionDirectionAt, usesLocalModuleGraphForGeometryConstConversion, canRetargetGeometryReferenceAtSource, type CompiledDslDocument, type SourceSnapshot } from "@nuinuicad/nui-language";
+import { authoredDrawableGroupMoveOfferAt, sourcePointConversionAvailabilityAt, geometryConstConversionDirectionAt, usesLocalModuleGraphForGeometryConstConversion, canRetargetGeometryReferenceAtSource, type CompiledDslDocument, type SourceSnapshot } from "@nuinuicad/nui-language";
 import { normalizedOffsetFromRaw } from "./sourceOffsetAdapter";
 import {
   referenceSpellingCommandId,
@@ -15,7 +15,6 @@ import { projectExtractModuleSourceTargets, VSCODE_EXTRACT_MODULE_COMMAND_ID } f
 import { projectInlineModuleSourceTargets, VSCODE_INLINE_MODULE_INSTANCE_COMMAND_ID } from "./inlineModuleCommandFeature";
 import { VSCODE_GEOMETRY_REFERENCE_RETARGET_COMMAND_ID } from "./geometryReferenceRetargetCommandFeature";
 import {
-  sourceCoordinateRefactorsAt,
   VSCODE_COORDINATE_POINT_CONVERSION_ANGLE_DISTANCE_COMMAND_ID,
   VSCODE_COORDINATE_POINT_CONVERSION_XY_COMMAND_ID
 } from "./coordinatePointConversionCommandFeature";
@@ -183,28 +182,24 @@ export const createNuiRefactorCodeActionProvider = ({
           }, position)) actions.push(actionFor(
             titleFor("replace", displayLanguageFor()), vscode.CodeActionKind.RefactorRewrite, VSCODE_GEOMETRY_REFERENCE_RETARGET_COMMAND_ID
           ));
-          const coordinates = local && sourceCoordinateRefactorsAt(local.compiled, local.source, position);
-          // Only the new symbolic XY route may use the existing exact graph
-          // artifact. Keep the other #2105 listing rules on their local path.
-          const graphCoordinates = !coordinates?.xy && exact.graphCoordinateCompiled
-            ? sourceCoordinateRefactorsAt(exact.graphCoordinateCompiled, exact.source, position) : null;
-          if (coordinates?.xy || (graphCoordinates?.xy && !graphCoordinates.absolute)) actions.push(actionFor(
-            titleFor("xy", displayLanguageFor()), vscode.CodeActionKind.RefactorRewrite, VSCODE_COORDINATE_POINT_CONVERSION_XY_COMMAND_ID
+          const anchor=normalizedOffsetFromRaw(exact.rawSource,document.offsetAt(selection.anchor));
+          // Prefer the existing exact graph artifact when available. Never
+          // manufacture a weaker local classification if that graph refuses.
+          const pointCompiled=exact.graphCoordinateCompiled??exact.conversionCompiled??local?.compiled;
+          const point=selections.length===1&&pointCompiled
+            ?sourcePointConversionAvailabilityAt(exact.source,pointCompiled,position,anchor):null;
+          if(point?.toOffset)actions.push(actionFor(
+            titleFor("xy",displayLanguageFor()),vscode.CodeActionKind.RefactorRewrite,VSCODE_COORDINATE_POINT_CONVERSION_XY_COMMAND_ID
           ));
-          const polarCompiled = exact.graphCoordinateCompiled ?? local?.compiled;
-          const polar = editor.selections.length === 1 && polarCompiled && canConvertXyOffsetToPolarAt(
-            exact.source, polarCompiled, position, normalizedOffsetFromRaw(exact.rawSource, document.offsetAt(editor.selection.anchor))
-          );
-          if (polar || coordinates?.absolute) actions.push(actionFor(
-            titleFor("angle-distance", displayLanguageFor()), vscode.CodeActionKind.RefactorRewrite,
-            VSCODE_COORDINATE_POINT_CONVERSION_ANGLE_DISTANCE_COMMAND_ID, polar ? [polarConversionTicketFor(editor)] : undefined
+          if(point?.toPolar)actions.push(actionFor(
+            titleFor("angle-distance",displayLanguageFor()),vscode.CodeActionKind.RefactorRewrite,
+            VSCODE_COORDINATE_POINT_CONVERSION_ANGLE_DISTANCE_COMMAND_ID,point.absolute?undefined:[polarConversionTicketFor(editor)]
           ));
-          if (selections.length === 1) {
-            const anchor = normalizedOffsetFromRaw(exact.rawSource, document.offsetAt(selection.anchor));
-            const ticket = conversionTicketFor(editor);
-            if (exact.conversionCompiled && canConvertOffsetToCoordinateAt(exact.source, exact.conversionCompiled, position, anchor)) actions.push(actionFor(
-              coordinateOffsetConversionTitle(displayLanguageFor()), vscode.CodeActionKind.RefactorRewrite,
-              VSCODE_CONVERT_POINT_TO_COORDINATE_COMMAND_ID, [ticket]
+          if(selections.length===1){
+            const ticket=conversionTicketFor(editor);
+            if(point?.toCoordinate)actions.push(actionFor(
+              coordinateOffsetConversionTitle(displayLanguageFor()),vscode.CodeActionKind.RefactorRewrite,
+              VSCODE_CONVERT_POINT_TO_COORDINATE_COMMAND_ID,[ticket]
             ));
             const moduleGraph = exact.localModuleConstCompiled;
             const constCompiled = moduleGraph && usesLocalModuleGraphForGeometryConstConversion(exact.source, moduleGraph, position)

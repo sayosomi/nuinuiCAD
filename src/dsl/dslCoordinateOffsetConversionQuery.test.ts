@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { planCoordinateOffsetConversion } from "@nuinuicad/nui-language";
+import { planCoordinateOffsetConversion,sourcePointConversionAvailabilityAt } from "@nuinuicad/nui-language";
 import { compileFreshCanonicalText } from "@nuinuicad/nui-language/document";
 import { evaluateElements } from "../geometry/evaluate";
 import { buildEvaluationOptions } from "../geometry/productionEvaluationContext";
@@ -192,4 +192,28 @@ it("does not treat unrelated definitions or recipe owners as changes to the lite
   const f = at(source, "to-offset");
   expect(f.status).toBe("planned");
   if (f.status === "planned") expect(f.plan.candidate.spans.sourceMap.source).toContain("offset(from: Base, dx: 0, dy: 4)");
+});
+
+
+it("#2918 shared authority distinguishes same-name drawings, value-only points, wrong selection and stale text without compiling a candidate",()=>{
+  const raw=["nui 1","point Base=coordinate(x:2,y:3)","namespace A {","  point P=coordinate(x:Base#x+3,y:Base#y+4)","}",
+    "namespace B {","  point P=offset(from:Base,dx:3,dy:4)","}","const Value:point=coordinate(x:1,y:2)",
+    "point Absolute=coordinate(x:3+4,y:8)","point Dynamic=coordinate(x:Base#x,y:2)",""].join("\n");
+  const result=compileFreshCanonicalText(raw,true);if(result.status==="fatal")throw Error(JSON.stringify(result.diagnostics));
+  const compiled=result.doc,source={normalizedSource:raw,sourceRevision:compiled.spans.sourceMap.sourceRevision};
+  const find=(text:string)=>raw.indexOf(text);
+  const first=find("point P=coordinate"),second=find("point P=offset"),abs=find("point Absolute");
+  const coordinate=sourcePointConversionAvailabilityAt(source,compiled,first);
+  const offset=sourcePointConversionAvailabilityAt(source,compiled,second);
+  expect(coordinate).toMatchObject({construction:"coordinate",absolute:false,toOffset:true,toCoordinate:false});
+  expect(offset).toMatchObject({construction:"offset",absolute:false,toOffset:false,toCoordinate:true,toPolar:true});
+  expect(coordinate?.statementId).not.toBe(offset?.statementId);
+  expect(sourcePointConversionAvailabilityAt(source,compiled,first+"point P=coordinate(x:Base#x+3,y:Base#y+4)".length)).toEqual(coordinate);
+  expect(sourcePointConversionAvailabilityAt(source,compiled,abs)).toMatchObject({absolute:true,toOffset:true,toPolar:true});
+  expect(sourcePointConversionAvailabilityAt(source,compiled,find("point Dynamic"))).toMatchObject({absolute:false,toOffset:false,toPolar:false});
+  expect(sourcePointConversionAvailabilityAt(source,compiled,find("const Value"))).toBeNull();
+  expect(sourcePointConversionAvailabilityAt(source,compiled,first,second)).toBeNull();
+  expect(sourcePointConversionAvailabilityAt({...source,normalizedSource:raw.replace("Base#y+4","Base#y+5")},compiled,first)).toBeNull();
+  expect(sourcePointConversionAvailabilityAt({...source,sourceRevision:source.sourceRevision+1},compiled,first)).toBeNull();
+  expect(planCoordinateOffsetConversion(source,compiled,first,second,"to-offset")).toMatchObject({status:"rejected",reason:"selection"});
 });
