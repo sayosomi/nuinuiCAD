@@ -1,3 +1,5 @@
+import { resolvedIndexedForGroupTemplatePath } from "./moduleSemanticAnalysis";
+import { addModuleGeometryValueExpressionOccurrences,type ModuleGeometryOccurrenceInput } from "./moduleGeometryValueReferenceTraversal";
 import { moduleParameterByName } from "./geometryArraySemanticAnalysis";
 import { authoredRootStructuredPointListReferences } from "./dslAuthoredGeometrySemanticSites";
 import { numericConstructionInputBindingIdFor, isRootNumericConstructionInputBinding } from "./rootNumericConstructionInputs";
@@ -57,9 +59,6 @@ import type {
   RecordValueExpressionSemantic
 } from "./recordSemanticAnalysis";
 import type {
-  ModuleArgumentSemantic,
-  ModuleGeometryReferenceSemantic,
-  ModuleGeometryValueExpressionSemantic,
   ModuleRecordReferenceSemantic,
   ModuleRecordFieldValueExpressionSemantic,
   ModuleRecordFieldSourceTarget,
@@ -1011,12 +1010,9 @@ const addModuleRecordTarget = (
         : compiled.bindingAnalysis?.catalog.bindings.find((candidate) =>
             candidate.kind === "typed" && candidate.statementIndex === declarationIndex && !isSyntheticRecordBinding(candidate.id)
           );
-      addPhysicalOccurrence(add, compiled, statementIndex, target.nameSpan, binding
-        ? { kind: "typed", bindingId: binding.id }
-        : semanticIdentityForModuleTarget(compiled, {
-            kind: "moduleSource",
-            statementId: collection.statementId
-          }), "reference");
+      const identity=binding?{kind:"typed" as const,bindingId:binding.id}:
+        semanticIdentityForModuleTarget(compiled,{kind:"moduleSource",statementId:collection.statementId});
+      addQualifiedPathOccurrences(compiled,add,statementIndex,target.nameSpan,identity,undefined,undefined,collection.statementId);
     }
     return;
   }
@@ -1181,72 +1177,6 @@ const geometryArrayParameterIdentity = (
     slot: { definitionStatementId, parameterIndex }
   }
 });
-
-type ModuleGeometryOccurrenceInput = {
-  span?: { start: number; end: number };
-  nameSpan?: { start: number; end: number };
-  elementNameSpan?: { start: number; end: number };
-  propertySpan?: { start: number; end: number };
-  target: unknown;
-};
-
-const addModuleGeometryValueExpressionOccurrences = (
-  expression: ModuleGeometryValueExpressionSemantic,
-  addGeometry: (reference: ModuleGeometryOccurrenceInput) => void,
-  addScalarReferences?: (scalar: ModuleScalarExpressionSemantic) => void,
-  addCollectionReference?: (collection: Extract<ModuleArgumentSemantic, { kind: "collection" }>) => void
-) => {
-  const addScalar = (scalar: ModuleScalarExpressionSemantic | null) => {
-    if (scalar) addScalarReferences?.(scalar);
-    for (const property of scalar?.geometryProperties ?? []) addGeometry(property);
-    for (const argument of scalar?.geometryBuiltinArguments ?? []) addGeometry(argument.reference);
-  };
-  const visitConstruction = (value: unknown): void => {
-    if (value === null || typeof value !== "object") return;
-    if (Array.isArray(value)) {
-      for (const child of value) visitConstruction(child);
-      return;
-    }
-    if ("expectedGeometryKind" in value && "resolution" in value && "span" in value) {
-      addGeometry(value as ModuleGeometryReferenceSemantic);
-      return;
-    }
-    if ("ast" in value && "geometryProperties" in value) {
-      addScalar(value as ModuleScalarExpressionSemantic);
-      return;
-    }
-    if ("kind" in value && value.kind === "collection" && "targetValueId" in value) {
-      addCollectionReference?.(value as Extract<ModuleArgumentSemantic, { kind: "collection" }>);
-      return;
-    }
-    for (const child of Object.values(value)) visitConstruction(child);
-  };
-  const visit = (current: ModuleGeometryValueExpressionSemantic): void => {
-    if (current.kind === "reference") {
-      addGeometry(current.reference);
-      return;
-    }
-    if (current.kind === "construction") {
-      visitConstruction(current.construction);
-      return;
-    }
-    if (current.kind === "if") {
-      addScalar(current.condition);
-      if (current.thenBranch) visit(current.thenBranch);
-      if (current.elseBranch) visit(current.elseBranch);
-      return;
-    }
-    if (current.kind === "none") return;
-    if (current.kind === "coalesce") {
-      visit(current.left);
-      visit(current.right);
-      return;
-    }
-    addScalar(current.scrutinee);
-    for (const arm of current.arms) if (arm.expression) visit(arm.expression);
-  };
-  visit(expression);
-};
 
 type DeferredGeometryOccurrenceTarget = Extract<ModuleSourceTarget, {
   kind: "deferredModuleExport" | "deferredModuleExportProperty";
@@ -1828,6 +1758,26 @@ const addModuleSemanticPathOccurrences = (compiled: CompiledDslDocument, add: Ad
         }
       }
     }
+    // Completed iteration templates have a source identity even though
+    // the ordinary lexical lookup cannot see their in-flight declarations.
+    // Project the compiler-proved template and its exact named qualifiers.
+    if(finalTarget&&(target.kind==="forGroupOccurrence"||target.kind==="forGroupOccurrenceProperty")){
+      const namespace=compiled.sourceLexicalNamespace,physical=physicalRange(compiled,statementIndex,nameSpan);
+      if(namespace&&physical){
+        const source=compiled.spans.sourceMap.source;
+        const token=parseDslSourceReferenceAt(source,physical.from,compiled.statements[statementIndex]!.documentRange.to,{rolePostfix:true});
+        if(token.kind==="valid"&&token.reference.pathRange.end===physical.to&&token.reference.postfix?.[0]?.kind==="index"){
+          const proof=resolvedIndexedForGroupTemplatePath(namespace,compiled.statements,statementIndex,token.reference.path,target.statementId);
+          const ranges=readDslReferencePathSegments(source,physical.from,physical.to);
+          if(proof&&ranges.kind==="valid"&&ranges.segments.length===proof.length){
+            for(const [index,range] of ranges.segments.entries()){
+              add("reference",range.start,range.end,index===ranges.segments.length-1?finalTarget:declarationIdentity(compiled,proof[index]!));
+            }
+            return;
+          }
+        }
+      }
+    }
     addQualifiedPathOccurrences(compiled, add, statementIndex, nameSpan, finalTarget);
   };
   const addSpecialScalarOccurrences = (
@@ -1980,12 +1930,9 @@ const addModuleSemanticPathOccurrences = (compiled: CompiledDslDocument, add: Ad
         : compiled.bindingAnalysis?.catalog.bindings.find((candidate) =>
             candidate.kind === "typed" && candidate.statementIndex === declarationIndex && !isSyntheticRecordBinding(candidate.id)
           );
-      addPhysicalOccurrence(add, compiled, statementIndex, reference.nameSpan, binding
-        ? { kind: "typed", bindingId: binding.id }
-        : semanticIdentityForModuleTarget(compiled, {
-            kind: "moduleSource",
-            statementId: target.statementId
-          }), "reference");
+      const identity=binding?{kind:"typed" as const,bindingId:binding.id}:
+        semanticIdentityForModuleTarget(compiled,{kind:"moduleSource",statementId:target.statementId});
+      addQualifiedPathOccurrences(compiled,add,statementIndex,reference.nameSpan,identity,undefined,undefined,target.statementId);
       return;
     }
     if (target.kind === "collectionParameter") {
@@ -2055,8 +2002,12 @@ const addModuleSemanticPathOccurrences = (compiled: CompiledDslDocument, add: Ad
       return;
     }
     if (target?.kind === "moduleLocal") {
-      addPhysicalOccurrence(add, compiled, statementIndex, reference.nameSpan,
-        semanticIdentityForModuleTarget(compiled, { kind: "moduleSource", statementId: target.statementId }), "reference");
+      addQualifiedPathOccurrences(compiled,add,statementIndex,reference.nameSpan,
+        semanticIdentityForModuleTarget(compiled,{kind:"moduleSource",statementId:target.statementId}),undefined,undefined,target.statementId);
+      return;
+    }
+    if(target?.kind==="parameter"){
+      addPhysicalOccurrence(add,compiled,statementIndex,reference.nameSpan,moduleParameterIdentity(target),"reference");
       return;
     }
     if (target?.kind !== "documentBinding") return;
@@ -2253,7 +2204,7 @@ const addModuleSemanticPathOccurrences = (compiled: CompiledDslDocument, add: Ad
   // Pure geometry construction inputs are semantic reference occurrences too.
   // Reuse the existing value-expression traversal and resolved scalar targets.
   for (const value of analysis.geometryValues) {
-    if (value.ownerModuleDefinitionStatementId !== null) continue;
+    if (value.ownerModuleDefinitionStatementId !== null&&!value.inlinePointOffset) continue;
     const expression = value.valueExpression ?? (value.construction
       ? { kind: "construction" as const, span: value.construction.span, construction: value.construction }
       : undefined);

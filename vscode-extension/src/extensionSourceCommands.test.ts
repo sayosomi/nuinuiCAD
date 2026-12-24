@@ -9132,6 +9132,77 @@ describe("#2565 registered Move to Another Group", () => {
     }
   );
 
+  it.each(["single","namespace"] as const)("#2946 registered mixed reader move, native output and Undo/Redo: %s",async move=>{
+    const drawing="point Result = coordinate(x: if(Flag){(-Values[Index]+P#input#x)}else{match Optional { none => P#x some Bound => Bound+P#y }}, y: Values[Index])";
+    const head=["nui 1",'import "./lib.nui" as lib',"module Pattern(X:number) {",
+      "  const Flag:boolean=X==1","  const Optional:number?=X","  const Values:number[]=[3,5,7]","  const Index:number=1",
+      "  point P=coordinate(x:2,y:3)","  instance Seed=lib::Other()","  namespace Dest {"];
+    const tail=["  point Reader=offset(from: Origin::Result,dx:10,dy:0)","  line Edge=segment(start:Reader,end:(20,0))",
+      "}","namespace Placed {","  instance One=Pattern(X:1)","  instance Two=Pattern(X:3)","}",
+      "group PlacedSet=Placed::*","layout Sheet {","  place PlacedSet(at:(0,0))","}",
+      "svg Vector(layout:Sheet,layers:[default],margin:1)","print Paper(layout:Sheet,layers:[default],paper:a4,orientation:portrait,overlap:0)","example {","  point Preview=coordinate(x:100,y:100)","}",""];
+    const raw=[...head,"  }","  namespace Origin {","    "+drawing,"  }",...tail].join("\n");
+    const expected=move==="single"?[...head,"    "+drawing,"  }","  namespace Origin {","  }",...tail.map(line=>line.replace("Origin::Result","Dest::Result"))].join("\n"):
+      [...head,"    namespace Origin {","      "+drawing,"    }","  }",...tail.map(line=>line.replace("Origin::Result","Dest::Origin::Result"))].join("\n");
+    await inRegisteredHost(async({doc,editor,host,command,libPath})=>{
+      const native=doc as unknown as vscode.TextDocument;
+      const capture=async(raw:string)=>{
+        const revision=doc.version;
+        await new Promise<void>((resolve,reject)=>{
+          const examine=()=>{
+            if(doc.version!==revision||doc.getText()!==raw){subscription.dispose();reject(Error("Source changed before graph publication"));return;}
+            const state=host.diagnosticsStateFor(native);
+            if(state.documentVersion!==revision)return;
+            if(state.status==="unavailable"){subscription.dispose();reject(Error("Current diagnostics unavailable"));return;}
+            if(state.status==="current"){subscription.dispose();resolve();}
+          };
+          const subscription=host.onDiagnosticsChanged(uri=>{if(uri===native.uri.toString())examine();});
+          examine();
+        });
+        const state=host.diagnosticsStateFor(native);
+        const compiled=(await host.languageSemanticSnapshotFor(native))?.compiled;
+        if(state.status!=="current"||state.owner!=="multi-document"||!compiled||!isLastGoodDslDocument(compiled)||
+          state.snapshot.compiled!==compiled||compiled.spans.sourceMap.source!==raw||!state.snapshot.formalOutput?.compiled||
+          !isLastGoodDslDocument(state.snapshot.formalOutput.compiled))throw Error("No current authoring/formal graph");
+        return {compiled,formal:state.snapshot.formalOutput.compiled};
+      };
+      const rust=createRustStdioParityClient(process.cwd(),{prebuiltBinaryPath:inject("rustStdioParityBinaryPath" as never) as unknown as string});
+      const {buildOutputPlan}=await import("../../src/output/outputCore");
+      const {canvasAuthoredPaintOrder}=await import("../../src/components/canvasDrawOrder");
+      const evaluate=async({compiled,formal}:Awaited<ReturnType<typeof capture>>)=>{
+        const run=async(document:typeof compiled)=>{
+          const options=buildEvaluationOptions({compiledDocument:document,evaluationLimitIndex:document.document.evaluationLimitIndex});
+          const prepared=prepareRustEvaluation(document.document.elements,options);expect(prepared.rustEligible).toBe(true);
+          const result=await evaluatePreparedRust(prepared,rust.evaluateInput);
+          expect(result.errors).toEqual([]);expect(result.geometryValueErrors??[]).toEqual([]);
+          return result;
+        };
+        const a=await run(compiled),b=await run(formal);
+        const rows=[...a.computedGeometry.values()].filter(row=>row.name==="Result");
+        expect(rows.map(row=>row.kind==="point"?[row.x,row.y]:null)).toEqual([[-3,5],[6,5]]);
+        const outputs=[...formal.document.svgOutputs,...formal.document.printOutputs].map(output=>buildOutputPlan({compiledDocument:formal,output,evaluation:b}));
+        expect(outputs).toHaveLength(2);expect(outputs.every(plan=>plan.placements.some(p=>p.drawables.length>0))).toBe(true);
+        return {geometry:a.computedGeometry,base:a.instanceBaseGeometry,paint:canvasAuthoredPaintOrder(compiled.document.elements,a),outputs,
+          identities:compiled.document.elements.map(row=>[row.id,row.type])};
+      };
+      try{
+        const original=await evaluate(await capture(raw));
+        mocks.showQuickPick.mockImplementation(async(rows:readonly {label:string}[])=>rows.find(row=>row.label==="Dest"));
+        await command();
+        expect(editor.edit).toHaveBeenCalledExactlyOnceWith(expect.any(Function),{undoStopBefore:true,undoStopAfter:true});
+        expect(mocks.showWarningMessage).not.toHaveBeenCalled();
+        const changes=editor.editBuilder.replace.mock.calls.map(([range,replacement])=>
+          [doc.offsetAt(range.start),doc.offsetAt(range.end),replacement] as const).sort((a,b)=>b[0]-a[0]);
+        const actual=changes.reduce((text,[from,to,replacement])=>text.slice(0,from)+replacement+text.slice(to),raw);
+        expect(actual).toBe(expected);expect(await readFile(libPath,"utf8")).toBe(savedLibrary);
+        for(const [bytes,reason] of [[actual,undefined],[raw,1],[actual,2]] as const){
+          doc.setSourceText(bytes);doc.version++;doc.isDirty=true;emitDocumentChange(doc,reason);
+          expect(await evaluate(await capture(bytes))).toEqual(original);
+        }
+      }finally{await rust.dispose();}
+    },raw,true,{focus:move==="single"?drawing:"namespace Origin",name:move==="single"?"Result":"Origin",type:move==="single"?"freePoint":"namespace",library:savedLibrary});
+  },60000);
+
   it.each(["clean","unrelated","unrelated-const","affected","affected-const","unknown","changed","duplicate","formal"] as const)(
     "#2946 preserves unchanged unrelated native diagnostics while confirming segment move: %s",async mode=>{
     const moving="    line Travel = segment(start: (2, 0), end: (8, 0))";

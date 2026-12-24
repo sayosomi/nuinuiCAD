@@ -1,3 +1,4 @@
+import { addModuleGeometryValueExpressionOccurrences } from "./moduleGeometryValueReferenceTraversal";
 import { parseDslSourceReferenceAt } from "./dslReferenceTokens";
 import { resolveAuthoredSourceGeometryDeclaration } from "./sourceLexicalNamespaceIndex";
 import { isModuleShorthandArgument } from "./dslModuleParser";
@@ -6,6 +7,7 @@ import { physicalSpanForLogicalRange } from "./logicalStatementSourceMap";
 import type { CompiledDslDocument } from "./dslDocument";
 import type {
   ModuleGeometrySourceTarget,
+  ModuleScalarExpressionSemantic,
   ModuleInstanceSemantic,
   ModuleParameterSlot,
   ModuleRecordSourceTarget,
@@ -610,6 +612,25 @@ export const createModuleSemanticRangeIndex = (compiled: CompiledDslDocument): M
         addPhysical(nameSpanFor(compiled, targetIndex), target, true);
         addPhysical(range, target);
       }
+    }
+    // Geometry-valued inline arguments are private compiler nodes, not
+    // authored declarations. Walk their existing semantic operand tree with
+    // the same reference traversal used for root geometry values; publish
+    // only the original real source targets, never the synthetic node ID.
+    for(const value of definition.localGeometryValues){
+      if(!value.inlinePointOffset||!value.construction)continue;
+      const index=value.statementIndex;
+      addModuleGeometryValueExpressionOccurrences(
+        {kind:"construction",span:value.construction.span,construction:value.construction},
+        reference=>{
+          if(reference.elementNameSpan) addGeometryPropertyReference(compiled,index,reference as ModuleScalarExpressionSemantic["geometryProperties"][number],add,addSourceTarget);
+          else if(reference.span) addGeometryReference(compiled,index,{span:reference.span,nameSpan:reference.nameSpan,target:reference.target as ModuleGeometrySourceTarget|null},add,addSourceTarget);
+        },
+        scalar=>{
+          for(const reference of scalar.references)
+            if(reference.target?.kind!=="recordField")addScalarReference(compiled,index,reference,add,addSourceTarget);
+        }
+      );
     }
     for (const body of definition.bodyStatements) {
       const bodyStatement = compiled.statements[body.statementIndex];

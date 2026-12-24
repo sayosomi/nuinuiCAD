@@ -108,7 +108,7 @@ const readReferencePath = (
   end: number,
   isSegmentChar: (value: string) => boolean
 ): DslReferencePathReadResult => {
-  const absolute = source.slice(start, start + 2) === "::";
+  const absolute = start+2<=end&&source.slice(start,start+2)==="::";
   const moduleBody = !absolute && source.slice(start, Math.min(end, start + "module::".length)) === "module::";
   let cursor = absolute ? start + 2 : start;
   const segments: string[] = [];
@@ -143,7 +143,9 @@ const readReferencePath = (
     }
 
     segments.push(unquoteDslString(source.slice(segmentStart, segmentEnd)));
-    if (source.slice(cursor, cursor + 2) !== "::") break;
+    // Respect the caller-owned token range. A Group wildcard or a different
+    // syntactic carrier may start with :: immediately after this path.
+    if (cursor+2>end||source.slice(cursor,cursor+2)!=="::") break;
     const separatorStart = cursor;
     cursor += 2;
     if (
@@ -202,7 +204,7 @@ export const readDslReferencePathSegments = (
       while (cursor < parsed.end && isPathSegmentChar(source[cursor])) cursor += 1;
     }
     segments.push({ name, start: segmentStart, end: cursor });
-    if (source.slice(cursor, cursor + 2) === "::") cursor += 2;
+    if (cursor+2<=parsed.end&&source.slice(cursor,cursor+2)==="::")cursor+=2;
   }
   return { kind: "valid", absolute, segments, end: parsed.end };
 };

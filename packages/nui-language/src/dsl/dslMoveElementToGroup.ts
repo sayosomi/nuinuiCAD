@@ -13,9 +13,10 @@ import { compileDslDocument, sourceInterpretationFor, type CompiledDslDocument }
 import { queryDslAuthoredStatementAtCaret } from "./dslNavigationQuery";
 import { authoredLogicalStatementEnvelopeAtIndex, createAuthoredPhysicalClaimsLookup, createAuthoredStatementIdentityLookup, sourceAndCompiledMatch, createAuthoredRuntimeSourceOccurrencesLookup, exactMaterializedExecutionRoster, sourceOwnerForRuntimeElementId, exactAuthoredRuntimeSourceOccurrenceFor } from "./sourceOwnership";
 import { parseDslSnapshot } from "./dslParser";
-import { formatDslReferencePath, readDslReferencePathSegments, type DslReferencePath } from "./dslReferenceTokens";
+import { formatDslReferencePath, parseDslSourceReferenceAt, readDslReferencePathSegments, type DslReferencePath } from "./dslReferenceTokens";
 import { createDslSemanticOccurrenceIndex, dslSemanticIdentityKey, type DslSemanticOccurrence } from "./dslSemanticOccurrenceIndex";
-import { buildSourceLexicalNamespaceIndex,resolveSourceLexicalPath, resolveSourceLexicalPathSegments, sourceDeclarationsInNamespace, staticSourceOwnerForStatement, type SourceLexicalDeclaration,type SourceLexicalNamespaceIndex } from "./sourceLexicalNamespaceIndex";
+import { buildSourceLexicalNamespaceIndex,sourceAbsoluteRootScope,sourceNamedScopePath,resolveSourceLexicalPath, resolveSourceLexicalPathSegments, sourceDeclarationsInNamespace, staticSourceOwnerForStatement, type SourceLexicalDeclaration,type SourceLexicalNamespaceIndex } from "./sourceLexicalNamespaceIndex";
+import { resolvedIndexedForGroupTemplatePath,indexedForGroupTemplateNamedScope } from "./moduleSemanticAnalysis";
 import { DSL_INDENT } from "./dslTokens";
 import type { DslPhysicalSegment, DslPhysicalSpan, SourceSnapshot } from "./logicalStatementSourceMap";
 import { modulePointArgumentMoveSites, modulePointExportMoveSites, type ModulePointMove } from "./dslMoveModulePointSites";
@@ -723,6 +724,7 @@ type PathSite = {
   statementIndex: number;
   path: DslReferencePath;
   typedPointArgument?: true;
+  indexedTemplate?: true;
   target: SourceLexicalDeclaration;
   terminalIdentity: string;
 };
@@ -861,15 +863,25 @@ const pathSites = (
     if(statementIndex===null)continue;
     const path = { absolute: parsed.absolute, segments: parsed.segments.map(segment => segment.name) };
     const lexical = resolveSourceLexicalPathSegments(namespace, statementIndex, path);
-    if (lexical.lookup.kind !== "resolved" || lexical.segments.length !== parsed.segments.length) continue;
-    const target = lexical.lookup.declaration;
-    if (!matchesDeclaration(ref.identity, target)) continue;
+    let target=lexical.lookup.kind==="resolved"?lexical.lookup.declaration:undefined;
+    let segments=lexical.segments;
+    let indexedTemplate:true|undefined;
+    if(!target&&lexical.lookup.kind==="undefined"&&ref.identity.kind==="module"&&ref.identity.target.kind==="moduleSource"){
+      const token=parseDslSourceReferenceAt(source,from,compiled.statements[statementIndex]!.documentRange.to,{rolePostfix:true});
+      if(token.kind==="valid"&&token.reference.pathRange.end===ref.to&&token.reference.postfix?.[0]?.kind==="index"){
+        const proof=resolvedIndexedForGroupTemplatePath(namespace,compiled.statements,statementIndex,path,ref.identity.target.statementId);
+        if(proof&&(!ref.identity.target.documentId||ref.identity.target.documentId===compiled.moduleRuntimeContext?.rootDocumentId)){
+          target=proof.at(-1);segments=[...proof];indexedTemplate=true;
+        }
+      }
+    }
+    if(!target||segments.length!==parsed.segments.length||(!indexedTemplate&&!matchesDeclaration(ref.identity,target)))continue;
     const witnessed = new Set<string>();
     let complete = true;
     for (const [index, segment] of parsed.segments.entries()) {
       const matching = (byFrom.get(segment.start) ?? []).filter(candidate => candidate.to === segment.end &&
         (index + 1 === parsed.segments.length ? occurrenceKey(candidate) === occurrenceKey(ref)
-          : matchesDeclaration(candidate.identity, lexical.segments[index]!)));
+          : matchesDeclaration(candidate.identity, segments[index]!)));
       if (!matching.length) { complete = false; break; }
       for (const occurrence of matching) witnessed.add(JSON.stringify([segment.start, segment.end, occurrenceKey(occurrence)]));
     }
@@ -878,7 +890,7 @@ const pathSites = (
     // Never hide an independent semantic occurrence under a rewritten path.
     witnessed.add(JSON.stringify([from, ref.to, occurrenceKey(ref)]));
     if(hasUnwitnessedOverlap(from,ref.to,witnessed,statementIndex,target))continue;
-    const site = { from, end: ref.to, statementIndex, path, target, terminalIdentity: occurrenceKey(ref) };
+    const site = { from, end: ref.to, statementIndex, path, target, ...(indexedTemplate?{indexedTemplate}:{}), terminalIdentity: occurrenceKey(ref) };
     result.set(`${site.from}:${site.end}:${site.terminalIdentity}`, site);
   }
   const pointArgumentKeys=new Set(pointArguments.map(site=>JSON.stringify([site.from,site.end,site.target.statementId])));
@@ -895,26 +907,38 @@ const pathSites = (
   return [...result.values()];
 };
 
+const movePathResolvesTo=(view:MoveLexicalView,useIndex:number,path:DslReferencePath,target:SourceLexicalDeclaration,indexedTemplate?:true,typedPointArgument?:true)=>{
+  const lookup=resolveSourceLexicalPath(view.namespace,useIndex,path,typedPointArgument?{moduleBodyGeometry:true}:{});
+  if(lookup.kind==="resolved")return !indexedTemplate&&lookup.declaration.statementId===target.statementId;
+  if(!indexedTemplate||lookup.kind!=="undefined")return false;
+  return !!resolvedIndexedForGroupTemplatePath(view.namespace,view.statements,useIndex,path,target.statementId);
+};
+
 const pathTo = (
   view:MoveLexicalView, useIndex: number, target: SourceLexicalDeclaration,
-  moduleId?: string, typedPointArgument?: true
+  moduleId?: string, typedPointArgument?: true,indexedTemplate?:true
 ): string | null => {
-  const owner=lexicalOrdinaryOwner(view,target.statementIndex);
-  if (!owner || owner.module?.id !== moduleId) return null;
-  const parts = [...owner.groups.map(group => group.name), target.name];
+  const namespace=view.namespace,scope=sourceAbsoluteRootScope(namespace,useIndex);
+  if(!scope||lexicalOrdinaryOwner(view,useIndex)?.module?.id!==moduleId)return null;
+  // A reference provider need not itself be a movable ordinary declaration.
+  // Generated collections expose a compiler-owned lexical declaration in
+  // their named scope; derive its spelling from that scope, not its physical
+  // control-flow parent. The exact resolver still has to accept the path.
+  const names=sourceNamedScopePath(view.statements,namespace,indexedTemplate?indexedForGroupTemplateNamedScope(namespace,target):target.scopeId,scope,false);
+  if(!names||view.ids.get(target.statementIndex)!==target.statementId)return null;
+  const parts=[...names,target.name];
   try {
-    if (!moduleId) return formatDslReferencePath({ absolute: true, segments: parts });
-    const namespace=view.namespace;
-    if(lexicalOrdinaryOwner(view,useIndex)?.module?.id!==moduleId)return null;
+    if(!moduleId){
+      const path={absolute:true,segments:parts};
+      return movePathResolvesTo(view,useIndex,path,target,indexedTemplate)?formatDslReferencePath(path):null;
+    }
     for (let from = parts.length - 1; from >= 0; from -= 1) {
       const path = { absolute: false, segments: parts.slice(from) };
-      const proof = resolveSourceLexicalPath(namespace, useIndex, path);
-      if (proof.kind === "resolved" && proof.declaration.statementId === target.statementId) return formatDslReferencePath(path);
+      if(movePathResolvesTo(view,useIndex,path,target,indexedTemplate))return formatDslReferencePath(path);
     }
     if (namespace.namespaceTransition) {
       const path = { absolute: true, segments: parts };
-      const proof = resolveSourceLexicalPath(namespace, useIndex, path);
-      if (proof.kind === "resolved" && proof.declaration.statementId === target.statementId) return formatDslReferencePath(path);
+      if(movePathResolvesTo(view,useIndex,path,target,indexedTemplate))return formatDslReferencePath(path);
     }
     // The new scope root is legal only in the already-proven whole point
     // argument. It is not a general fallback for an unproved reference.
@@ -1342,11 +1366,8 @@ const prepareMoveElement = (
   for (const site of oldSites) {
     const useIndex = provisional.newStatementIndexByOld.get(site.statementIndex);
     if (useIndex === undefined) return reject("source-boundary");
-    const samePath = site.typedPointArgument
-      ? resolveSourceLexicalPath(namespace, useIndex, site.path, { moduleBodyGeometry: true })
-      : resolveSourceLexicalPath(namespace, useIndex, site.path);
-    if (samePath.kind === "resolved" && samePath.declaration.statementId === site.target.statementId) continue;
     const targetDeclaration = declarationsById.get(site.target.statementId);
+    if(targetDeclaration&&movePathResolvesTo(provisional.view,useIndex,site.path,targetDeclaration,site.indexedTemplate,site.typedPointArgument))continue;
     if (!targetDeclaration) return reject("reference");
     // Do not re-spell inside a nonordinary producer (Module, transform,
     // generated scope, or output); unproved impacted consumers block the plan.
@@ -1375,7 +1396,7 @@ const prepareMoveElement = (
     }
     const authoredNewIndex = provisional.newStatementIndexByOld.get(authoredUseIndex);
     if (authoredNewIndex === undefined) return reject("source-boundary");
-    const text = pathTo(provisional.view, authoredNewIndex, targetDeclaration, target.module?.id, site.typedPointArgument);
+    const text = pathTo(provisional.view, authoredNewIndex, targetDeclaration, target.module?.id, site.typedPointArgument,site.indexedTemplate);
     if (!text) {
       const argument = site.typedPointArgument && argumentSites
         ? argumentSites.whole.find(value => value.terminalIdentity === site.terminalIdentity) : undefined;

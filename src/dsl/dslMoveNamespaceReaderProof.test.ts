@@ -1,6 +1,6 @@
 import { afterAll,expect,it } from "vitest";
-import { compileDslDocument,createModuleRuntimeContext,parseDslSnapshot,queryMoveElementSource,queryMoveElementDestinations,planMoveElementReferenceProof } from "@nuinuicad/nui-language";
-import { analyzeMultiDocumentModuleSemantics,buildMultiDocumentImportGraph,documentIdFromHost,moduleDeclarationContributor } from "@nuinuicad/nui-language/workspace";
+import { compileDslDocument,createModuleRuntimeContext,parseDslSnapshot,queryMoveElementSource,queryMoveElementDestinations,planMoveElementReferenceProof,queryDslDefinition,queryDslReferences } from "@nuinuicad/nui-language";
+import { analyzeMultiDocumentModuleSemantics,buildMultiDocumentImportGraph,documentIdFromHost,moduleDeclarationContributor,savedSourceFingerprintFromHost } from "@nuinuicad/nui-language/workspace";
 import { identifierConstructionBase } from "../../packages/nui-language/test-support/identifierConstructionProofs";
 
 // These names come from the independently authored construction fixtures,
@@ -8,7 +8,7 @@ import { identifierConstructionBase } from "../../packages/nui-language/test-sup
 // than once on many physical lines, and endpoint suffixes must stay intact.
 const names=/\b(?:N|Flag|S|Side|OffsetSide|CurveSide|Direction|Tangent|P|Q|R|Edge|Cross|Curve|Circle|OtherCircle)\b/g;
 import { authoredInventory } from "../../packages/nui-language/test-support/identifierAuthoredInventory";
-import { moveConstructionReaderFixtures,moveConstructionScalarReaderFixtures,builtinDrawingCases,builtinNumericInbound,nonordinaryInbound,nonordinaryInboundRoles,mixedOutboundRoles,localMatchDrawingCases,builtinInternalCases,builtinInternalRoles,localMatchInternalRoleLinks,localBuiltinCases,localBuiltinRoles,moveInsideNamespaceFixtures,moveStructuredInboundReceipts,moveSingleInternalRoles,moveBuiltinReaderFixtures,moveUnrelatedReaderFixtures,stage34ConstructionReaderRows,verifyMoveReaderLedger } from "../../packages/nui-language/test-support/moveNamespaceRoleLedger";
+import { moveConstructionReaderFixtures,moveConstructionScalarReaderFixtures,builtinDrawingCases,builtinNumericInbound,nonordinaryInbound,nonordinaryInboundRoles,mixedOutboundRoles,localMatchDrawingCases,builtinInternalCases,builtinInternalRoles,localMatchInternalRoleLinks,localBuiltinCases,localBuiltinRoles,constructionInputReceiverRoles,savedUnrelatedGraphRoles,namespaceExternalReaderRoles,moveInsideNamespaceFixtures,moveStructuredInboundReceipts,moveSingleInternalRoles,moveBuiltinReaderFixtures,moveUnrelatedReaderFixtures,stage34ConstructionReaderRows,verifyMoveReaderLedger,complexInboundRoleLinks,internalComplexRoleLinks,internalNamespaceIdentityRoles,internalIndexesRoles,namespaceIndexRoles,internalMatchScrutineeRoles,internalExtraNamespaceRoles,declarativeInboundRoles,singleIndexNoAdmissionRoles } from "../../packages/nui-language/test-support/moveNamespaceRoleLedger";
 const cases=moveConstructionReaderFixtures;
 const executed=new Set<string>();
 const receipt=(family:string,id:string,name?:string)=>executed.add([family,id,name??""].join("/"));
@@ -76,14 +76,16 @@ it.each(allIncoming)("#2946 ordinary inbound reader $proof.id / $name",({proof,n
   receipt("root-in",proof.id,name);
 });
 
-const compileModule=async(raw:string)=>{
+const compileModule=async(raw:string,library?:string,allowExistingErrors=false)=>{
   const source={normalizedSource:raw,sourceRevision:31};
   const graph=await buildMultiDocumentImportGraph({root:{...source,kind:"root-current",documentId:documentIdFromHost("file:///reader-move/root.nui")},
-    stagedAuthoredEndpoint:true,declarationContributors:[moduleDeclarationContributor],loader:{loadSavedDependency:async()=>({status:"failed",reason:"missing"})}});
+    stagedAuthoredEndpoint:true,declarationContributors:[moduleDeclarationContributor],loader:{loadSavedDependency:async(_importer,path)=>library&&path==="./lib.nui"?
+      {status:"loaded",snapshot:{kind:"dependency-saved",documentId:documentIdFromHost("file:///reader-move/lib.nui"),
+        normalizedSource:library,savedSourceFingerprint:savedSourceFingerprintFromHost("move-readers-v1")}}:{status:"failed",reason:"missing"}}});
   const artifact=graph.nodes.get(graph.rootDocumentId)!.artifact;
   const compiled=compileDslDocument(raw,{preparsed:artifact.parsed,sourceRevision:31,assignedStatementIds:artifact.statementIdByStatementIndex,
     stagedRootScalarReferenceRoles:true,moduleRuntimeContext:createModuleRuntimeContext(graph,analyzeMultiDocumentModuleSemantics(graph,{stagedRootScalarReferenceRoles:true}))});
-  expect(compiled.diagnostics.filter(row=>row.severity==="error"),raw).toEqual([]);
+  if(!allowExistingErrors)expect(compiled.diagnostics.filter(row=>row.severity==="error"),raw).toEqual([]);
   return {source,compiled};
 };
 
@@ -194,6 +196,16 @@ afterAll(()=>{
     set.add([role,kind,direction].join("/"));receiptLinks.set(evidence,set);
   };
   const inventory=authoredInventory(),shapes=new Map(inventory.map(row=>[row.id,row.shape]));
+  // Independently authored scalar geometry input + evaluated property in two
+  // distinct roles. The exact root, single Module, and subtree fixtures above
+  // assert rewritten paths and source identities, including repeated reads.
+  const inputWitness=scalarCases.find(proof=>proof.id==="construction.point.coordinate.x-y.geometry-scalar")!;
+  expect(inputWitness.source).toContain("P#input#x+P#x");
+  for(const family of ["root-in","module-in","namespace-in"])
+    expect(executed.has([family,inputWitness.id,"P"].join("/"))).toBe(true);
+  for(const move of ["single","namespace"])for(const role of constructionInputReceiverRoles)
+    add("construction-input-receiver-"+move,role,move,"outside-to-inside");
+
   for(const proof of builtinDrawingCases){
     for(const family of ["builtin-drawing-out","builtin-root-out","builtin-namespace-out"])
       expect(executed.has([family,proof.id,""].join("/")),proof.id+"/"+family).toBe(true);
@@ -260,7 +272,7 @@ afterAll(()=>{
     expect(executed.has(["builtin-local-binder",proof.id,""].join("/")),proof.id).toBe(true);
     for(const role of proof.roles)if(localBuiltinRoles.has(role))add("single-builtin-local-binder",role,"single","inside-to-inside");
   }
-  for(const role of ["scalar.geometryProperty.geometry-owner","typed.geometryProperty.geometry-owner"]){
+  for(const role of ["scalar.referenceAccess.receiver","scalar.referenceAccess.member","scalar.geometryProperty.geometry-owner","typed.geometryProperty.geometry-owner"]){
     add("single-self-input",role,"single","inside-to-inside");
     add("namespace-builtin-geometry",role,"namespace","inside-to-inside");
   }
@@ -268,6 +280,8 @@ afterAll(()=>{
   for(const move of ["single","namespace"])add("local-match-parameter-"+move,"module.moduleParameter",move,"inside-to-outside");
   for(const mode of ["module","root"])expect(executed.has(["single-inside",mode,""].join("/"))).toBe(true);
   for(const role of moveSingleInternalRoles)add("single-inside",role,"single","inside-to-inside");
+  expect(executed.has(["root-out","construction.point.coordinate.x-y",""].join("/"))).toBe(true);
+  add("root-document-binding","module.documentBinding","single","inside-to-outside");
   for(const [fixture,roles] of moveStructuredInboundReceipts){
     if(fixture==="module-argument-export"){
       for(const mode of ["whole","compound"])expect(executed.has(["module-arg-export",mode,""].join("/"))).toBe(true);
@@ -281,10 +295,59 @@ afterAll(()=>{
     expect(executed.has(["mixed-out-"+move,fixture,""].join("/")),fixture+"/"+move).toBe(true);
     for(const role of roles)add("mixed-out-"+move,role,move,"inside-to-outside");
   }
+  for(const move of ["single","namespace"]){
+    expect(executed.has(["saved-unrelated-"+move,"graph",""].join("/"))).toBe(true);
+    for(const role of savedUnrelatedGraphRoles)add("saved-unrelated-"+move,role,move,"outside-to-outside");
+  }
+  for(const [fixture,roles] of moveStructuredInboundReceipts.slice(0,2)){
+    expect(executed.has(["structured-namespace",fixture,""].join("/"))).toBe(true);
+    for(const role of roles)add("structured-namespace-inbound",role,"namespace","outside-to-inside");
+  }
+  for(const [fixture,roles] of namespaceExternalReaderRoles){
+    expect(executed.has(["namespace-external",fixture,""].join("/"))).toBe(true);
+    for(const role of roles)add("namespace-external",role,"namespace","outside-to-inside");
+  }
+  for(const move of ["single","namespace"] as const){
+    for(const [fixture,roles] of complexInboundRoleLinks){
+      expect(executed.has(["complex-in-"+move,fixture,""].join("/")),fixture+"/"+move).toBe(true);
+      for(const role of roles)add("complex-in-"+move,role,move,"outside-to-inside");
+    }
+    expect(executed.has(["internal-complex",move,""].join("/"))).toBe(true);
+    for(const role of [...internalComplexRoleLinks,...(move==="namespace"?internalNamespaceIdentityRoles:[])]){
+      // Preserve earlier exact receipts when an independently authored case already proves this role.
+      const link=[role,move,"inside-to-inside"].join("/");
+      if(![...receiptLinks.values()].some(values=>values.has(link)))add("internal-complex-"+move,role,move,"inside-to-inside");
+    }
+  }
+  expect(executed.has(["root-layout-inbound","origin",""].join("/"))).toBe(true);
+  add("root-layout-inbound","statement.place.placement-expression","single","outside-to-inside");
+  expect(executed.has(["unadmitted-reader","export-shorthand",""].join("/"))).toBe(true);
+  add("export-shorthand-inbound","statement.moduleExportBlock.shorthand","single","outside-to-inside");
+  for(const scope of ["root","module"])expect(executed.has(["saved-scalar-no-admission",scope,""].join("/"))).toBe(true);
+  for(const move of ["single","namespace"] as const){
+    add("direct-saved-scalar-no-admission","lexical.import",move,"inside-to-outside");
+    expect(executed.has(["mixed-out-"+move,"carry-provider",""].join("/"))).toBe(true);
+    add("carry-provider-"+move,"lexical.carry",move,"inside-to-outside");
+    for(const [fixture,roles] of declarativeInboundRoles){
+      expect(executed.has([move==="single"?"root-declarative":"namespace-declarative",fixture,""].join("/"))).toBe(true);
+      for(const role of roles)add("declarative-in-"+move,role,move,"outside-to-inside");
+    }
+    expect(executed.has(["nested-module-default-no-admission","current",""].join("/"))).toBe(true);
+    add("nested-module-default-no-admission","moduleParameterField.defaultValue",move,"outside-to-inside");
+    expect(executed.has(["internal-indexes",move,""].join("/"))).toBe(true);
+    for(const role of [...internalIndexesRoles,...(move==="namespace"?namespaceIndexRoles:[])])
+      add("internal-indexes-"+move,role,move,"inside-to-inside");
+    expect(executed.has(["internal-match-scrutinee",move,""].join("/"))).toBe(true);
+    for(const role of internalMatchScrutineeRoles)add("internal-match-scrutinee-"+move,role,move,"inside-to-inside");
+  }
+  for(const mode of ["record","generated"])expect(executed.has(["single-index-no-admission",mode,""].join("/"))).toBe(true);
+  for(const role of singleIndexNoAdmissionRoles)add("single-index-no-admission",role,"single","inside-to-inside");
+  expect(executed.has(["internal-extra","namespace",""].join("/"))).toBe(true);
+  for(const role of internalExtraNamespaceRoles)add("internal-extra-namespace",role,"namespace","inside-to-inside");
   // The structured fixture supersedes the construction role receipt where
   // both prove the same exact link; the tests for both still ran above.
   for(const link of receiptLinks.get("structured-inbound")??[])receiptLinks.get("construction-inbound-single")?.delete(link);
-  expect(()=>verifyMoveReaderLedger(inventory,stage34ConstructionReaderRows,receiptLinks)).not.toThrow();
+  expect(()=>verifyMoveReaderLedger(inventory,stage34ConstructionReaderRows,receiptLinks,true)).not.toThrow();
   const downgrade=stage34ConstructionReaderRows.map(row=>row.id==="argument.point.coordinate.x"?{...row,dispositions:{...row.dispositions,
     single:{...row.dispositions.single,"inside-to-outside":{status:"not-applicable" as const,reason:"Wrong downgrade"}}}}:row);
   expect(()=>verifyMoveReaderLedger(inventory,downgrade,receiptLinks)).toThrow("Unclaimed/mismatched move reader proof argument.point.coordinate.x/single/inside-to-outside");
@@ -553,6 +616,15 @@ const scalarOutgoingFixtures=[
   {id:"public",body:["instance Child=Provider()","point P=coordinate(x:2,y:3)"],
     drawing:"point Result=offset(from:Child.Public,dx:Child.Width,dy:P#x)",
     tokens:/\b(?:Child|P)\b/g},
+  {id:"point-offset",body:["const N:number=2","point P=coordinate(x:2,y:3)"],
+    drawing:"point Result=offset(from:P+(N,N),dx:N,dy:N)",tokens:/\b(?:P|N)\b/g},
+  {id:"generated",body:["line Rail=segment(start:(0,0),end:(10,0))","extract Pieces(source:Rail,parts:[Whole:start..end])"],
+    drawing:"point Result=offset(from:Pieces.Whole#end,dx:2,dy:3)",tokens:/\bPieces\b/g},
+  {id:"carry-provider",body:["for i in range(min:0,max:1,step:1) carry Sum:number=0 {","  next Sum=Sum+1","}"],drawing:"point Result=coordinate(x:Sum,y:0)",tokens:/\bSum\b/g},
+  {id:"indexed-record-drawing",body:["const Index:number=0",'const Items:Pack[]=[Pack(values:[2,3],label:"caption")]'],
+    drawing:"point Result=coordinate(x:Items[Index].values[Index],y:0)",tokens:/\b(?:Items|Index)\b/g},
+  {id:"indexed-drawing",body:["const Index:number=0","for i in range(min:0,max:1,step:1) {","  point Mark=coordinate(x:i,y:0)","}"],
+    drawing:"point Result=coordinate(x:Mark[Index]#x,y:0)",tokens:/\b(?:Mark|Index)\b/g},
   {id:"style-layer",body:["layer Draft","style Ink {","width:2px","}","point P=coordinate(x:2,y:3)"],
     drawing:"line Result[Ink] in Draft=segment(start:P,end:(20,0))",
     tokens:/\bP\b/g}
@@ -573,7 +645,26 @@ it.each(scalarOutgoingFixtures.flatMap(fixture=>["single","namespace"].map(move=
   const authored=fixture.drawing.replace(fixture.tokens,label=>"Origin::"+label);
   const expected=move==="single"?[...head,"  }","  namespace Dest {","    "+authored,...end].join("\n"):
     [...head,"  }","  namespace Dest {","    namespace Moved {","      "+authored,"    }","  }",...end.slice(1)].join("\n");
+  if(fixture.id==="carry-provider"&&move==="single"){
+    expect(refusal).toEqual(["reference"]);expect(plan).toBeNull();receipt("mixed-out-"+move,fixture.id);return;
+  }
   expect(refusal,fixture.id).toEqual([]);expect(plan?.candidateSource.normalizedSource,fixture.id).toBe(expected);
+  if(fixture.id==="point-offset"){
+    for(const [text,document] of [[raw,compiled],[expected,plan!.candidate]] as const){
+      const snapshot={normalizedSource:text,sourceRevision:document.spans.sourceMap.sourceRevision};
+      const declaration=text.indexOf("point P")+6,numeric=text.lastIndexOf("const N:number=2")+6;
+      const start=text.indexOf("point Result"),line=text.slice(start,text.indexOf("\n",start));
+      const refs=[...line.matchAll(/\b(?:P|N)\b/g)].map(match=>({name:match[0],position:start+match.index!}));
+      expect(refs).toHaveLength(5);
+      for(const ref of refs){
+        const expectedFrom=ref.name==="P"?declaration:numeric;
+        expect(queryDslDefinition({source:snapshot,position:ref.position,semantic:{sourceRevision:snapshot.sourceRevision,compiled:document}})?.declarationRange)
+          .toEqual({from:expectedFrom,to:expectedFrom+1});
+      }
+      expect(queryDslReferences({source:snapshot,position:numeric,semantic:{sourceRevision:snapshot.sourceRevision,compiled:document}})?.referenceRanges)
+        .toEqual(refs.filter(ref=>ref.name==="N").map(ref=>({from:ref.position,to:ref.position+1})));
+    }
+  }
   receipt("mixed-out-"+move,fixture.id);
 });
 
@@ -711,4 +802,260 @@ it.each([false,true])("#2946 self input provenance reader (Module=%s)",async mod
   const refusal:string[]=[];const plan=planMoveElementReferenceProof(source,compiled,target,dest.id,reason=>refusal.push(reason));
   expect(refusal).toEqual([]);expect(plan?.candidateSource.normalizedSource).toBe([...head,"}","namespace Dest {","  "+declaration,...end].join("\n"));
   receipt("self-provenance",module?"module":"root");
+});
+
+it.each(["single","namespace"] as const)("#2946 saved graph import and re-export owners are retained: %s",async move=>{
+  const library=["nui 1","export module Provider(X:number=7) {","  point Mark=coordinate(x:X,y:4)","  export { Mark }","}",""].join("\n");
+  const head=["nui 1",'import "./lib.nui" as lib',"export lib::Provider","module Pattern(X:number) {",
+    "  instance Seed=lib::Provider(X:X)","  namespace Dest {"];
+  const drawing="point Reader=offset(from:Seed.Mark,dx:2,dy:3)";
+  const end=["}","instance One=Pattern(X:1)","instance Two=Pattern(X:10)",""];
+  const raw=[...head,"  }","  namespace Origin {","    "+drawing,"  }",...end].join("\n");
+  const {source,compiled}=await compileModule(raw,library);
+  const target=queryMoveElementSource(source,compiled,move==="single"?raw.indexOf("Reader"):raw.indexOf("namespace Origin")+10)!;expect(target).not.toBeNull();
+  const dest=queryMoveElementDestinations(compiled,target).find(row=>row.path.join("::")==="Dest")!;
+  const refusal:string[]=[];const plan=planMoveElementReferenceProof(source,compiled,target,dest.id,reason=>refusal.push(reason));
+  const exact=move==="single"?[...head,"    "+drawing,"  }","  namespace Origin {","  }",...end].join("\n"):
+    [...head,"    namespace Origin {","      "+drawing,"    }","  }",...end].join("\n");
+  expect(refusal).toEqual([]);expect(plan?.candidateSource.normalizedSource).toBe(exact);
+  expect(plan?.candidate.moduleRuntimeContext?.graph.nodes.get(documentIdFromHost("file:///reader-move/lib.nui"))).toBe(
+    compiled.moduleRuntimeContext?.graph.nodes.get(documentIdFromHost("file:///reader-move/lib.nui")));
+  receipt("saved-unrelated-"+move,"graph");
+});
+
+it.each(structuredRootCases.filter(row=>row.id!=="explicit-set-style-layout"))("#2946 structured namespace readers $id",async({id,lines})=>{
+  const definitions=lines.filter(line=>line.startsWith("record ")),body=lines.filter(line=>!line.startsWith("record "));
+  const head=["nui 1",...definitions,"module Pattern(X:number) {","  namespace Dest {"],end=["}","instance One=Pattern(X:1)","instance Two=Pattern(X:10)",""];
+  const rewrite=(line:string,path:string)=>"  "+line.replace(/\bP\b/g,path);
+  const raw=[...head,"  }","  namespace Moved {","    point P=coordinate(x:0,y:0)","  }",...body.map(line=>rewrite(line,"Moved::P")),...end].join("\n");
+  const {source,compiled}=await compileModule(raw);
+  const target=queryMoveElementSource(source,compiled,raw.indexOf("namespace Moved")+10)!;expect(target).not.toBeNull();
+  const dest=queryMoveElementDestinations(compiled,target).find(row=>row.path.join("::")==="Dest")!;
+  const refusal:string[]=[];const plan=planMoveElementReferenceProof(source,compiled,target,dest.id,reason=>refusal.push(reason));
+  const expected=[...head,"    namespace Moved {","      point P=coordinate(x:0,y:0)","    }","  }",...body.map(line=>rewrite(line,"Dest::Moved::P")),...end].join("\n");
+  expect(refusal,id).toEqual([]);expect(plan?.candidateSource.normalizedSource,id).toBe(expected);
+  receipt("structured-namespace",id);
+});
+
+it.each(["explicit","wildcard","export","instance"] as const)("#2946 namespace external ownership reader %s",async mode=>{
+  const head=["nui 1","module Reader(Base:point) {","point Out=offset(from:Base,dx:2,dy:0)","export { Out }","}",
+    "module Pattern(X:number) {","  namespace Dest {"],end=["}","instance One=Pattern(X:1)","instance Two=Pattern(X:10)",""];
+  const reader=mode==="explicit"?"group Piece=[Moved::P]":mode==="wildcard"?"group Piece=Moved::*":
+    mode==="export"?"export { Public: Moved::P }":"instance Child=Reader(Base: Moved::P)";
+  const raw=[...head,"  }","  namespace Moved {","    point P=coordinate(x:X,y:2)","  }","  "+reader,...end].join("\n");
+  const {source,compiled}=await compileModule(raw);
+  const target=queryMoveElementSource(source,compiled,raw.indexOf("namespace Moved")+10)!;expect(target).not.toBeNull();
+  const dest=queryMoveElementDestinations(compiled,target).find(row=>row.path.join("::")==="Dest")!;
+  const refusal:string[]=[];const plan=planMoveElementReferenceProof(source,compiled,target,dest.id,reason=>refusal.push(reason));
+  if(mode==="export"||mode==="instance"){
+    expect(plan).toBeNull();expect(refusal[0]).toMatch(/^(dependent-operation|reference)$/u);
+  }else{
+    const expected=[...head,"    namespace Moved {","      point P=coordinate(x:X,y:2)","    }","  }","  "+reader.replace("Moved::","Dest::Moved::"),...end].join("\n");
+    expect(refusal).toEqual([]);expect(plan?.candidateSource.normalizedSource).toBe(expected);
+  }
+  receipt("namespace-external",mode);
+});
+
+it.each(["root","module"] as const)("#2946 unavailable direct saved scalar is not a move candidate: %s",async scope=>{
+  const library=["nui 1","export const N:number=7",""].join("\n");
+  const head=["nui 1",'import "./lib.nui" as lib',...(scope==="module"?["module Pattern() {"]:[]),"namespace Dest {"];
+  const drawing="point Reader=coordinate(x:lib::N,y:3)";
+  const raw=[...head,"}","namespace Origin {","  "+drawing,"}",...(scope==="module"?["}","instance One=Pattern()"]:[]),""].join("\n");
+  const {source,compiled}=await compileModule(raw,library,true);
+  expect(compiled.diagnostics.some(row=>row.severity==="error"&&row.code===(scope==="module"?"module-undefined-reference":"numeric-binding-unresolved"))).toBe(true);
+  expect(queryMoveElementSource(source,compiled,raw.indexOf("Reader"))).toBeNull();
+  receipt("saved-scalar-no-admission",scope);
+});
+
+const complexInboundCases=[
+  {id:"point-offset",header:[],body:["const Displacement:number=P#x","point Reader=offset(from:P+(Displacement,Displacement),dx:2,dy:3)"]},
+  {id:"point-offset-direct-property-invalid",header:[],body:["point Reader=offset(from:P+(P#x,P#y),dx:2,dy:3)"]},
+  {id:"indexed-array",header:[],body:["const Values:number[]=[3,5,7]","const Result:number=Values[P#x]","point Reader=coordinate(x:Result,y:0)"]},
+  {id:"indexed-record",header:["record Bundle(xs:number[])"],body:["const Items:Bundle[]=[Bundle(xs:[2,3])]","const Result:number=Items[P#x].xs[P#x]","point Reader=coordinate(x:Result,y:0)"]},
+  {id:"indexed-geometry",header:[],body:["for i in range(min:0,max:1,step:1) {","  point Mark=coordinate(x:i,y:0)","}","const Result:number=Mark[P#x]#x","point Reader=coordinate(x:Result,y:0)"]},
+  {id:"control",header:[],body:["const Choice:number?=P#x","const Result:number=if(P#x==0){0}else{match Choice {none=>P#x some Bound=>Bound+P#y}}","point Reader=coordinate(x:Result,y:0)"]},
+  {id:"match-provenance",header:[],body:["const Result:string=match sourceName(P#input#x) { none=>\"unknown\" some Bound=>Bound }","text Reader=label(text:Result,anchor:P,size:3)"]},
+  {id:"collection-for",header:[],body:["for Item in [P#x] {","  point Reader=coordinate(x:Item,y:0)","}"]},
+  {id:"carry",header:[],body:["for i in range(min:0,max:1,step:1) carry Sum:number=P#x {","  next Sum=Sum+P#y","}","point Reader=coordinate(x:Sum,y:0)"]}
+] as const;
+it.each(complexInboundCases.flatMap(fixture=>["single","namespace"].map(move=>({fixture,move}))))(
+  "#2946 complex consumer of moved point $fixture.id / $move",async({fixture,move})=>{
+  const head=["nui 1",...fixture.header,"module Pattern() {","  namespace Dest {"],end=["}","instance One=Pattern()","instance Two=Pattern()",""];
+  const point="point P=coordinate(x:0,y:0)",rewrite=(line:string,path:string)=>"  "+line.replace(/\bP\b/g,path);
+  const raw=move==="single"?[...head,"  }","  "+point,...fixture.body.map(line=>"  "+line),...end].join("\n"):
+    [...head,"  }","  namespace Moved {","    "+point,"  }",...fixture.body.map(line=>rewrite(line,"Moved::P")),...end].join("\n");
+  const invalid=fixture.id==="point-offset-direct-property-invalid"||fixture.id==="collection-for";
+  const {source,compiled}=await compileModule(raw,undefined,invalid);
+  if(invalid){
+    expect(compiled.diagnostics.some(row=>row.severity==="error"&&row.code===(fixture.id==="collection-for"?"invalid-for-source-reference":"invalid-source-reference"))).toBe(true);
+    expect(queryMoveElementSource(source,compiled,move==="single"?raw.indexOf("point P")+6:raw.indexOf("namespace Moved")+10)).toBeNull();
+    receipt("complex-in-"+move,fixture.id);return;
+  }
+  const target=queryMoveElementSource(source,compiled,move==="single"?raw.indexOf("point P")+6:raw.indexOf("namespace Moved")+10)!;
+  expect(target).not.toBeNull();
+  const dest=queryMoveElementDestinations(compiled,target).find(row=>row.path.join("::")==="Dest")!;
+  const refusal:string[]=[];const plan=planMoveElementReferenceProof(source,compiled,target,dest.id,reason=>refusal.push(reason));
+  const expected=move==="single"?[...head,"    "+point,"  }",...fixture.body.map(line=>rewrite(line,"Dest::P")),...end].join("\n"):
+    [...head,"    namespace Moved {","      "+point,"    }","  }",...fixture.body.map(line=>rewrite(line,"Dest::Moved::P")),...end].join("\n");
+  if(fixture.id==="carry"){
+    // Current static move does not authorize rewriting a carried initializer
+    // and next expression inside an ordered control-flow producer.
+    expect(plan).toBeNull();expect(refusal[0]).toMatch(/^(reference|dependent-operation)$/u);
+  }else{
+    expect(refusal,fixture.id).toEqual([]);expect(plan?.candidateSource.normalizedSource,fixture.id).toBe(expected);
+  }
+  receipt("complex-in-"+move,fixture.id);
+});
+
+it.each(["single","namespace"] as const)("#2946 internal conditional and indexed numeric readers %s",async move=>{
+  const head=["nui 1","module Pattern(Optional:number?) {","  const Values:number[]=[4,5,6]","  namespace Dest {"];
+  const drawing=move==="single"?
+    "point Result=coordinate(x:0,y:if(Result#input#x==0){(-Result#input#x)}else{match Optional {none=>Result#input#x some Bound=>Bound+Result#input#x}})":
+    "point Result=coordinate(x:if(P#input#x==0){(-P#x)}else{match Optional {none=>P#x some Bound=>Bound+P#y}},y:P#input#x)";
+  const local=move==="namespace"?["point P=coordinate(x:0,y:2)"]:[];
+  const end=["}","instance One=Pattern(Optional:1)","instance Two=Pattern(Optional:3)",""];
+  const raw=[...head,"  }","  namespace Moved {",...local.map(line=>"    "+line),"    "+drawing,"  }",...end].join("\n");
+  const {source,compiled}=await compileModule(raw);
+  const target=queryMoveElementSource(source,compiled,move==="single"?raw.indexOf("point Result")+6:raw.indexOf("namespace Moved")+10)!;
+  expect(target).not.toBeNull();const dest=queryMoveElementDestinations(compiled,target).find(row=>row.path.join("::")==="Dest")!;
+  const refusal:string[]=[];const plan=planMoveElementReferenceProof(source,compiled,target,dest.id,reason=>refusal.push(reason));
+  const expected=move==="single"?[...head,"    "+drawing,"  }","  namespace Moved {","  }",...end].join("\n"):
+    [...head,"    namespace Moved {",...local.map(line=>"      "+line),"      "+drawing,"    }","  }",...end].join("\n");
+  expect(refusal).toEqual([]);expect(plan?.candidateSource.normalizedSource).toBe(expected);
+  receipt("internal-complex",move);
+});
+
+it("#2946 refuses an existing whole-root output placement reader that requires requalification",()=>{
+  const raw=["nui 1","namespace Dest {","}","point P=coordinate(x:1,y:2)","line Edge=segment(start:(0,0),end:(10,0))",
+    "group Piece=[Edge]","layout Page {","  place Piece(origin:P,at:(0,0))","}","svg Vector(layout:Page,layers:[default],margin:1)",""].join("\n");
+  const source={normalizedSource:raw,sourceRevision:31},preparsed=parseDslSnapshot(source,true);
+  const compiled=compileDslDocument(raw,{preparsed,sourceRevision:31,stagedRootScalarReferenceRoles:true,
+    assignedStatementIds:new Map(preparsed.statements.map((_,i)=>[i,"move-layout:"+i]))});
+  expect(compiled.diagnostics.filter(row=>row.severity==="error")).toEqual([]);
+  const target=queryMoveElementSource(source,compiled,raw.indexOf("point P")+6)!;expect(target).not.toBeNull();
+  const dest=queryMoveElementDestinations(compiled,target).find(row=>row.path.join("::")==="Dest")!;
+  const refused:string[]=[];
+  expect(planMoveElementReferenceProof(source,compiled,target,dest.id,reason=>refused.push(reason))).toBeNull();
+  expect(refused[0]).toMatch(/^(reference|dependent-operation)$/u);
+  receipt("root-layout-inbound","origin");
+});
+it.each(["export-shorthand"] as const)("#2946 ordinary point with unadmitted external declaration reader %s",async mode=>{
+  const head=["nui 1","module Pattern() {","  namespace Dest {","  }","  point P=coordinate(x:1,y:2)"];
+  const raw=[...head,...(mode==="export-shorthand"?["  export { P }"]:["  module Read(X:number=P#x) {","    point Out=coordinate(x:X,y:0)","  }","  instance Child=Read()"]),
+    "}","instance One=Pattern()","instance Two=Pattern()",""].join("\n");
+  const {source,compiled}=await compileModule(raw);
+  const target=queryMoveElementSource(source,compiled,raw.indexOf("point P")+6)!;expect(target).not.toBeNull();
+  const dest=queryMoveElementDestinations(compiled,target).find(row=>row.path.join("::")==="Dest")!;
+  const refused:string[]=[];
+  expect(planMoveElementReferenceProof(source,compiled,target,dest.id,reason=>refused.push(reason))).toBeNull();
+  expect(refused[0]).toMatch(/^(source-boundary|reference|dependent-operation|module-execution)$/u);
+  receipt("unadmitted-reader",mode);
+});
+
+it.each(["single","namespace"] as const)("#2946 internal numeric index roles %s",async move=>{
+  const head=["nui 1","record Bundle(xs:number[])","module Pattern(Optional:number?) {","  const Values:number[]=[4,5,6]","  const Items:Bundle[]=[Bundle(xs:[2,3])]","  for i in range(min:0,max:1,step:1) {","    point Mark=coordinate(x:i,y:0)","  }","  namespace Dest {"];
+  const local=move==="namespace"?["namespace Local {","  point P=coordinate(x:0,y:0)","}"]:[];
+  const index=move==="single"?"Result#input#x":"Local::P#x";
+  const drawing=move==="single"?"point Result=coordinate(x:0,y:match Optional {none=>0 some Bound=>Values[Bound]})":
+    `point Result=coordinate(x:0,y:Values[${index}]+Items[${index}].xs[${index}]+Mark[${index}]#x)`;
+  const end=["}","instance One=Pattern(Optional:0)","instance Two=Pattern(Optional:1)",""];
+  const body=[...local,drawing];
+  const raw=[...head,"  }","  namespace Moved {",...body.map(line=>"    "+line),"  }",...end].join("\n");
+  const {source,compiled}=await compileModule(raw);
+  const target=queryMoveElementSource(source,compiled,move==="single"?raw.indexOf("point Result")+6:raw.indexOf("namespace Moved")+10)!;
+  expect(target).not.toBeNull();const dest=queryMoveElementDestinations(compiled,target).find(row=>row.path.join("::")==="Dest")!;
+  const refusal:string[]=[];const plan=planMoveElementReferenceProof(source,compiled,target,dest.id,reason=>refusal.push(reason));
+  const expected=move==="single"?[...head,"    "+drawing,"  }","  namespace Moved {","  }",...end].join("\n"):
+    [...head,"    namespace Moved {",...body.map(line=>"      "+line),"    }","  }",...end].join("\n");
+  expect(refusal).toEqual([]);expect(plan?.candidateSource.normalizedSource).toBe(expected);
+  receipt("internal-indexes",move);
+});
+
+
+it("#2946 internal namespace line tangent and point-offset readers",async()=>{
+  const head=["nui 1","module Pattern(){","  namespace Dest {","  }","  namespace Moved {"];
+  const body=["point P=coordinate(x:0,y:0)","point Q=coordinate(x:10,y:0)","line Edge=segment(start:P,end:Q)",
+    "point Result=offset(from:P+(1,2),dx:tangentAngle(path:Edge,point:P),dy:0)"];
+  const end=["  }","}","instance One=Pattern()","instance Two=Pattern()",""];
+  const raw=[...head,...body.map(line=>"    "+line),...end].join("\n");
+  const {source,compiled}=await compileModule(raw);
+  const target=queryMoveElementSource(source,compiled,raw.indexOf("namespace Moved")+10)!;
+  expect(target).not.toBeNull();const dest=queryMoveElementDestinations(compiled,target).find(row=>row.path.join("::")==="Dest")!;
+  const refusal:string[]=[];const plan=planMoveElementReferenceProof(source,compiled,target,dest.id,reason=>refusal.push(reason));
+  const expected=[...head.slice(0,3),"    namespace Moved {",...body.map(line=>"      "+line),"    }",...end].join("\n");
+  expect(refusal).toEqual([]);expect(plan?.candidateSource.normalizedSource).toBe(expected);
+  receipt("internal-extra","namespace");
+});
+
+
+it.each(["single","namespace"] as const)("#2946 internal match scrutinee reads an authored input %s",async move=>{
+  const head=["nui 1","module Pattern(){","  namespace Dest {","  }","  namespace Moved {"];
+  const body=move==="single"?["point Result=coordinate(x:0,y:match sourceName(Result#input#x) {none=>0 some Bound=>1})"]:
+    ["point P=coordinate(x:0,y:0)","point Result=coordinate(x:0,y:match sourceName(P#input#x) {none=>0 some Bound=>1})"];
+  const end=["  }","}","instance One=Pattern()","instance Two=Pattern()",""];
+  const raw=[...head,...body.map(line=>"    "+line),...end].join("\n");
+  const {source,compiled}=await compileModule(raw);
+  const target=queryMoveElementSource(source,compiled,move==="single"?raw.indexOf("point Result")+6:raw.indexOf("namespace Moved")+10)!;
+  expect(target).not.toBeNull();const dest=queryMoveElementDestinations(compiled,target).find(row=>row.path.join("::")==="Dest")!;
+  const refusal:string[]=[];const plan=planMoveElementReferenceProof(source,compiled,target,dest.id,reason=>refusal.push(reason));
+  const expected=move==="single"?[...head.slice(0,3),"    "+body[0],"  }","  namespace Moved {",...end].join("\n"):
+    [...head.slice(0,3),"    namespace Moved {",...body.map(line=>"      "+line),"    }",...end].join("\n");
+  expect(refusal).toEqual([]);expect(plan?.candidateSource.normalizedSource).toBe(expected);
+  receipt("internal-match-scrutinee",move);
+});
+
+const rootDeclarativeReaders=[
+  {id:"record-default",lines:["record Pack(X:number=P#x)","const Value:Pack=Pack()"]},
+  {id:"record-computed",lines:["record Pack(X:number) {"," const Value:number=P#x","}","const Data:Pack=Pack(X:2)"]},
+  {id:"modifier-property",lines:['style Ink {',' color:P#style#color','}','line Reader[Ink]=segment(start:(0,0),end:(10,0))']}
+] as const;
+it.each(rootDeclarativeReaders)("#2946 root declarative readers with explicit admission $id",async({id,lines})=>{
+  const raw=["nui 1","namespace Dest {","}","point P=coordinate(x:0,y:0)",...lines,""].join("\n");
+  const {source,compiled}=await compileModule(raw,undefined,true);
+  const errors=compiled.diagnostics.filter(row=>row.severity==="error");
+  const target=queryMoveElementSource(source,compiled,raw.indexOf("point P")+6);
+  if(id==="record-computed"){
+    expect(errors.some(row=>row.code==="unexpected-token")).toBe(true);expect(target).toBeNull();receipt("root-declarative",id);return;
+  }
+  expect(errors).toEqual([]);
+  expect(target).not.toBeNull();const dest=queryMoveElementDestinations(compiled,target!).find(row=>row.path.join("::")==="Dest")!;
+  const refusal:string[]=[];const plan=planMoveElementReferenceProof(source,compiled,target!,dest.id,reason=>refusal.push(reason));
+  expect(plan).toBeNull();expect(refusal[0]).toMatch(/^(reference|dependent-operation)$/u);
+  receipt("root-declarative",id);
+});
+
+it.each(rootDeclarativeReaders)("#2946 Module-private declarative readers $id",async({id,lines})=>{
+  const raw=["nui 1","module Pattern() {","  namespace Dest {","  }","  namespace Moved {","    point P=coordinate(x:0,y:0)","  }",...lines.map(line=>"  "+line.replace(/\bP\b/g,"Moved::P")),"}","instance One=Pattern()","instance Two=Pattern()",""].join("\n");
+  const {source,compiled}=await compileModule(raw,undefined,true);
+  const errors=compiled.diagnostics.filter(row=>row.severity==="error");
+  const target=queryMoveElementSource(source,compiled,raw.indexOf("namespace Moved")+10);
+  if(id!=="modifier-property"){
+    expect(errors.some(row=>row.code==="record-definition-not-top-level")).toBe(true);expect(target).toBeNull();receipt("namespace-declarative",id);return;
+  }
+  expect(errors).toEqual([]);
+  expect(target).not.toBeNull();const dest=queryMoveElementDestinations(compiled,target!).find(row=>row.path.join("::")==="Dest")!;
+  const refusal:string[]=[];const plan=planMoveElementReferenceProof(source,compiled,target!,dest.id,reason=>refusal.push(reason));
+  expect(plan).toBeNull();expect(refusal[0]).toMatch(/^(reference|dependent-operation)$/u);
+  receipt("namespace-declarative",id);
+});
+
+it.each(["record","generated"] as const)("#2946 independently refuses unresolved indexed match binder %s",async mode=>{
+  const body=mode==="record"?"Items[Bound].xs[Bound]":"Mark[Bound]#x";
+  const raw=["nui 1","record Bundle(xs:number[])","module Pattern(Optional:number?) {","  const Items:Bundle[]=[Bundle(xs:[2,3])]",
+    "  for i in range(min:0,max:1,step:1) {","    point Mark=coordinate(x:i,y:0)","  }","  namespace Dest {","  }",
+    "  namespace Moved {",`    point Result=coordinate(x:0,y:match Optional {none=>0 some Bound=>${body}})`,"  }","}",
+    "instance One=Pattern(Optional:0)","instance Two=Pattern(Optional:1)",""].join("\n");
+  const {source,compiled}=await compileModule(raw,undefined,true);
+  expect(compiled.diagnostics.some(row=>row.code==="module-undefined-reference"&&row.message.includes("Bound"))).toBe(true);
+  expect(queryMoveElementSource(source,compiled,raw.indexOf("point Result")+6)).toBeNull();
+  receipt("single-index-no-admission",mode);
+});
+
+it("#2946 nested Module geometry default is an independently tracked compiler blocker",async()=>{
+  const raw=["nui 1","module Pattern(){"," namespace Dest {"," }"," point P=coordinate(x:1,y:2)"," module Read(X:number=P#x){",
+    "  point Out=coordinate(x:X,y:0)"," }"," instance Child=Read()","}","instance One=Pattern()",""].join("\n");
+  // #3034 currently fails before a compiled snapshot can be admitted. The
+  // move command does not attempt a source edit based on an absent snapshot.
+  await expect(compileModule(raw,undefined,true)).rejects.toThrow(/isRangeGeometryBinderPath/);
+  receipt("nested-module-default-no-admission","current");
 });

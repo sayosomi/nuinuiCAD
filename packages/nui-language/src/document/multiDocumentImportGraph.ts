@@ -307,7 +307,7 @@ const payloadLocation = (
   }
 );
 
-const hasCurrentSupportedVersion = (parsed: ParseDslResult) => {
+export const hasCurrentSupportedVersion = (parsed: ParseDslResult) => {
   const versions = parsed.statements.filter(
     (statement): statement is Extract<DslStatement, { kind: "version" }> => statement.kind === "version"
   );
