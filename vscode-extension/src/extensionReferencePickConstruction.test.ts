@@ -160,19 +160,20 @@ describe("#2570 S2a registered transformCopy slot command (contract fixture)", (
         "point Reader=from(source:Work#end)","point Keep=coordinate(x:99,y:8)",
         "}","example {","instance First=Part(dx:0)","instance Other=Part(dx:80)",...(saved?["instance Saved=lib::Mark()"]:[]),"}"].join("\n");
       const from=raw.indexOf("angle:0")+6,replacement="Guide#startAngleDeg";
-      await setupNative(raw,from,"0",async({doc,run,replies,emit,patches,pickListenerCount,waitForPickRetirement,currentCompleted,rust,undo})=>{
+      await setupNative(raw,from,"0",async({doc,runAndWaitForPickStart,emit,patches,pickListenerCount,waitForPickRetirement,currentCompleted,rust,undo,redo})=>{
         const compiled=await currentCompleted(raw);expect(compiled.runtimeTransformationRecipes?.length).toBeGreaterThan(0);
-        const idle=pickListenerCount();await run();
-        const pick=await vi.waitFor(()=>{const result=replies().findLast(message=>message.type==="referencePickStartRequest")?.graphSnapshot?.result;if(result?.status!=="started")throw Error("Missing recipe-bearing numeric Pick");return result;});
+        const idle=pickListenerCount();const request=await runAndWaitForPickStart();const pick=request.graphSnapshot!.result;
         const ref=pick.numericCandidates?.find(candidate=>sourceReferenceText(candidate.reference,true)==="Guide"&&candidate.properties.includes("startAngleDeg"));expect(ref).toBeDefined();
-        const retired=waitForPickRetirement(idle);await emit(pick);await emit({...pick,status:"confirmed",resultKind:"numericProperty",reference:ref!.reference,property:"startAngleDeg"});await retired;
+        const retired=waitForPickRetirement(idle);await emit(pick);
+        const wire=vi.spyOn(mocks.actualNativeRustProcess!,"requestWithWireReceipt");
+        try{await emit({...pick,status:"confirmed",resultKind:"numericProperty",reference:ref!.reference,property:"startAngleDeg"});await retired;expect(wire).toHaveBeenCalledTimes(2);}finally{wire.mockRestore();}
         const expected=raw.slice(0,from)+replacement+raw.slice(from+1);expect(doc.getText()).toBe(expected);expect(patches).toEqual([{from,to:from+1,text:replacement}]);
         const completed=await currentCompleted(expected),ev=evaluationPayloadToResult(await rust.evaluate(completed.document.elements,buildEvaluationOptions({compiledDocument:completed,evaluationLimitIndex:undefined})));
         expect(ev.errors).toEqual([]);
         expect([...ev.computedGeometry.values()].flatMap(row=>row.name==="Reader"&&row.kind==="point"?[row.y]:[])).toEqual([related?30:10,related?30:10]);
-        await undo();expect(doc.getText()).toBe(raw);
-      });
-    });
+        await undo();expect(doc.getText()).toBe(raw);await redo();expect(doc.getText()).toBe(expected);
+      },undefined,undefined,undefined,undefined,{nativeTransition:true});
+    },60000);
 
   it.each([false,true].flatMap(saved=>[false,true].flatMap(related=>["valid",...(related&&!saved?["missing-stage","forged-retained"]:[])].map(mode=>({saved,related,mode})))))(
     "#2916 ordinary draft operand in recipe-bearing Module related=$related saved=$saved $mode",async({related,saved,mode})=>{

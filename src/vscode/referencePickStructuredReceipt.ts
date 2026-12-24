@@ -555,6 +555,26 @@ const constructionMutationTargets=(execution:LastGoodDslDocument,receivers:reado
   return ids;
 };
 
+/** Exact immutable scalar owner across every static occurrence. */
+const occupiedNumericBindingIds=(source:LastGoodDslDocument,completed:LastGoodDslDocument,slot:Extract<NonNullable<ReturnType<typeof occupiedScope>>["slot"],{slotKind:"numericBinding"}>,scope:NonNullable<ReturnType<typeof occupiedScope>>["scope"])=>{
+    const ids=(execution:LastGoodDslDocument)=>{
+      if(scope.kind!=="module")return [bindingIdForStableStatementId(slot.statementId)];
+      const context=execution.moduleRuntimeContext;
+      if(!context)return null;
+      const paths=staticModuleOccurrencesFor(context,{documentId:context.rootDocumentId,localIdentity:scope.definitionId});
+      const origins=[...execution.moduleMaterialization?.originByRuntimeElementId.values()??[]].filter(origin=>
+        origin.kind==="moduleInstance"&&origin.moduleDefinitionIdentity?.documentId===context.rootDocumentId&&
+        origin.moduleDefinitionIdentity.localIdentity===scope.definitionId);
+      if(!paths.length||paths.length!==origins.length||paths.some(path=>origins.filter(origin=>
+        origin.sourceDocumentId===path.instanceDocumentId&&origin.sourceStatementId===path.instanceId&&
+        equalFinite(origin.instancePath,path.sourceInstancePath)&&equalFinite(origin.runtimeInstancePath,path.runtimeInstancePath)).length!==1))return null;
+      return paths.map(path=>moduleScalarBindingIdFor(path.runtimeInstancePath,scope.definitionId,slot.statementId));
+    };
+    const old=ids(source),next=ids(completed);
+    if(!old||!next||!equalFinite(old,next)||new Set(old).size!==old.length)return null;
+    return old;
+};
+
 /** Completed structured and ordinary operands use the same independent frame proof as
  * released holes, but their existing receiver/dependents may change.
  * All other publications are retained exactly without geometry-name matching. */
@@ -572,22 +592,8 @@ export const verifyOccupiedConstructionPickCompletion = async (
     return verifyOccupiedReferenceRuntimeCompletion(source,completed,[],[],evaluate,current,[],witness,undefined,old);
   }
   if(slot.slotKind==="numericBinding"){
-    const ids=(execution:LastGoodDslDocument)=>{
-      if(scope.kind!=="module")return [bindingIdForStableStatementId(slot.statementId)];
-      const context=execution.moduleRuntimeContext;
-      if(!context)return null;
-      const paths=staticModuleOccurrencesFor(context,{documentId:context.rootDocumentId,localIdentity:scope.definitionId});
-      const origins=[...execution.moduleMaterialization?.originByRuntimeElementId.values()??[]].filter(origin=>
-        origin.kind==="moduleInstance"&&origin.moduleDefinitionIdentity?.documentId===context.rootDocumentId&&
-        origin.moduleDefinitionIdentity.localIdentity===scope.definitionId);
-      if(!paths.length||paths.length!==origins.length||paths.some(path=>origins.filter(origin=>
-        origin.sourceDocumentId===path.instanceDocumentId&&origin.sourceStatementId===path.instanceId&&
-        equalFinite(origin.instancePath,path.sourceInstancePath)&&equalFinite(origin.runtimeInstancePath,path.runtimeInstancePath)).length!==1))return null;
-      return paths.map(path=>moduleScalarBindingIdFor(path.runtimeInstancePath,scope.definitionId,slot.statementId));
-    };
-    const old=ids(source),next=ids(completed);
-    if(!old||!next||!equalFinite(old,next)||new Set(old).size!==old.length)return false;
-    return verifyOccupiedReferenceRuntimeCompletion(source,completed,[],[],evaluate,current,old,witness);
+    const ids=occupiedNumericBindingIds(source,completed,slot,scope);
+    return !!ids&&verifyOccupiedReferenceRuntimeCompletion(source,completed,[],[],evaluate,current,ids,witness);
   }
   if(slot.slotKind==="generated")return verifyOccupiedGeneratedReferencePickCompletion(source,completed,target,nextTarget,evaluate,current,witness);
   const oldRoster=occupiedConstructionReceiverIds(source,target),newRoster=occupiedConstructionReceiverIds(completed,nextTarget);
@@ -700,7 +706,11 @@ export const occupiedConstructionTransitionPlan=(
     const plan=generatedOccupiedRuntimePlan(source,completed,target,nextTarget);
     return plan?prepareOccupiedRuntimePlan(source,completed,plan.oldReceivers,plan.newReceivers):null;
   }
-  if(before.slot.slotKind!=="ordinary"&&before.slot.slotKind!=="structured")return null;
+  if(before.slot.slotKind==="numericBinding"){
+    const ids=occupiedNumericBindingIds(source,completed,before.slot,before.scope);
+    return ids?prepareOccupiedRuntimePlan(source,completed,[],[],ids):null;
+  }
+  if(before.slot.slotKind!=="ordinary"&&before.slot.slotKind!=="structured"&&before.slot.slotKind!=="numericProperty")return null;
   const a=occupiedConstructionReceiverIds(source,target),b=occupiedConstructionReceiverIds(completed,nextTarget);
   if(!a||!b||!equalFinite(a,b))return null;
   return prepareOccupiedRuntimePlan(source,completed,a.receivers,b.receivers);

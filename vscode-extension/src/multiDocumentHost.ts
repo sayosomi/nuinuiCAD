@@ -2419,7 +2419,7 @@ export class VscodeMultiDocumentHost implements vscode.Disposable {
       const candidate=await context.rebuild();
       if(!candidate)return false;
       const slot=occupiedConstructionPickSource(context.compiled,context.target);
-      if(nativeProcess instanceof RustEvaluationProcess&&slot&&["ordinary","structured","pure","generated","stageHeader"].includes(slot.slotKind)){
+      if(nativeProcess instanceof RustEvaluationProcess&&slot&&["ordinary","structured","pure","generated","stageHeader","numericBinding","numericProperty"].includes(slot.slotKind)){
         const plan=occupiedConstructionTransitionPlan(context.compiled,candidate.completed,context.target,candidate.nextTarget);
         if(!plan)return false;
         const frames=await this.nativeTransitionFrames(context.compiled,candidate.completed,plan.initial,plan.final,nativeProcess,context.stillCurrent);
