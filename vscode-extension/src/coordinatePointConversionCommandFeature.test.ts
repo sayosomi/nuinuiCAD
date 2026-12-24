@@ -15,6 +15,7 @@ const mocks = vi.hoisted(() => ({
   activeTextEditor: undefined as TestEditor | undefined,
   textDocuments: [] as TestDocument[],
   evaluateCurrent: vi.fn(),
+  prove:vi.fn().mockResolvedValue("proven"),
   showErrorMessage: vi.fn(),
   showInformationMessage: vi.fn(),
   showQuickPick: vi.fn(),
@@ -76,6 +77,10 @@ vi.mock("vscode", () => ({
 // @ts-expect-error Vitest's runtime supports the virtual-module options used here.
 }), { virtual: true });
 
+// These tests own Host admission, interactions, cancellation, and edit
+// cardinality. The actual proof is separately exercised in the registered
+// real-Rust integration suite and this replacement never enters production.
+vi.mock("../../src/geometry/coordinateOffsetConversionProof",()=>({proveCoordinateOffsetConversion:mocks.prove}));
 vi.mock("./nativeQuickInput", () => ({
   nativeShowQuickPick: mocks.showQuickPick
 }));
@@ -171,6 +176,7 @@ afterEach(() => {
   mocks.applySplices.mockReset();
   mocks.textDocuments.length = 0;
   mocks.evaluateCurrent.mockReset();
+  mocks.prove.mockReset().mockResolvedValue("proven");
   mocks.acquireSession.mockReset();
   mocks.invalidateDocument.mockReset();
   mocks.closeDocument.mockReset();

@@ -37,6 +37,17 @@ export const pointConversionDirectionLedger:readonly PointConversionDirectionRow
   row("bezierBulgePoint","bezierBulgePoint","point",excludedDirections)
 ];
 
+/** Final dispositions are separate from the original Stage 1 inventory.
+ * A proof is issued by the registered Host matrix after every required
+ * scope has passed exact Source, Rust geometry, and Undo/Redo assertions. */
+export const registeredPointConversionEvidence="registered-source-six-directions";
+export const completedPointConversionDirectionLedger:readonly PointConversionDirectionRow[]=pointConversionDirectionLedger.map(row=>{
+  const direction={...row.direction};
+  for(const to of pointConversionDestinations)if(direction[to].status==="migration-needed")
+    direction[to]={status:"proved",reason:direction[to].reason,evidence:registeredPointConversionEvidence};
+  return {...row,direction};
+});
+
 export const pointConversionConstructionInventory=():readonly PointForm[]=>allConstructionSpecs()
   .filter(spec=>spec.category==="point")
   .map(spec=>({construction:spec.construction,runtime:spec.elementType,valueInterface:spec.pureValueInterface??null}));

@@ -1,3 +1,5 @@
+import {completedPointConversionDirectionLedger,pointConversionConstructionInventory,registeredPointConversionEvidence,verifyPointConversionDirections}
+  from "../../packages/nui-language/test-support/pointConversionDirectionLedger";
 import { withRegisteredHostProof } from "../../test/registeredHostProof";
 import {
   canvasObservationSnapshotFor,
@@ -6200,8 +6202,8 @@ it.each([false, true])("#2620 lists only the applicable conversions in a Module 
     const conversionIds = ["nuinuiCAD.convertPointToCoordinate", "nuinuiCAD.convertGeometryToConst",
       "nuinuiCAD.convertConstToDrawableGeometry", "nuinuiCAD.convertPointToAngleDistanceOffset"];
     for (const [needle, expected, anchorNeedle] of [
-      ["point Anchor", [conversionIds[1]]],
-      ["y: 4)", [conversionIds[1]]],
+      ["point Anchor", [conversionIds[3],conversionIds[1]]],
+      ["y: 4)", [conversionIds[3],conversionIds[1]]],
       ["point Offset", [conversionIds[3], conversionIds[0], conversionIds[1]]],
       ["const Helper", [conversionIds[2]]],
       ["const Scalar", []],
@@ -6620,7 +6622,7 @@ it("#2171 shows only the selected public scalar or authored argument through nat
 it.each([
   "registered Refactor", "registered command", "accept from Refactor", "cancel", "identical instances",
   "different instances", "changed Source", "changed dependency", "dependency changes during failed proof", "same-file only",
-  "shared caller parameter", "equal caller parameter values", "different caller parameter values", "forward declaration"
+  "shared caller parameter", "equal caller parameter values", "different caller parameter values", "forward declaration","absolute polar exact","absolute polar approximate","absolute polar cancel"
 ] as const)("#2621 converts from an authored Module group: %s", async entry => {
   const folder = realpathSync(await mkdtemp(join(tmpdir(), "nui-2621-native-")));
   const path = join(folder, "root.nui");
@@ -6629,7 +6631,9 @@ it.each([
   const parameterBasis = entry.endsWith("caller parameter") || entry.endsWith("caller parameter values");
   const sameDelta = entry === "shared caller parameter" || entry === "equal caller parameter values";
   const differs = entry === "different instances" || entry === "different caller parameter values";
-  const primaryBasis = parameterBasis ? "BaseParam" : "Notch";
+  const primaryBasis=parameterBasis?"BaseParam":"Notch";
+  const polar=entry.startsWith("absolute polar"),polarExact=entry==="absolute polar exact";
+  const targetX=polar&&!polarExact?6:10,targetY=polarExact?2:polar?6:5;
   const raw = [
     "nui 1", ...(imported ? ['import "./library.nui" as lib'] : []),
     "point Notch = coordinate(x: 40, y: 50)",
@@ -6642,7 +6646,7 @@ it.each([
     ...(parameterBasis || entry==="forward declaration" ? [] : ["    point Notch = coordinate(x: Shift, y: 2)"]),
     `    point SafeEnd = offset(from: ${primaryBasis}, dx: 13, dy: 18)`,
     `    line Stable = segment(start: ${primaryBasis}, end: SafeEnd)`,
-    "    point Target = coordinate(", "      x: 10, // preserve nearby text", "      y: 5,", "    )",
+    "    point Target = coordinate(", `      x: ${targetX}, // preserve nearby text`,`      y: ${targetY},`, "    )",
     `    line Witness = segment(start: ${primaryBasis}, end: Target)`,
     ...(entry==="forward declaration"?["    point Notch = coordinate(x: Shift, y: 2)"]:[]),"  }",
     "  export { Witness: EarParts::Witness }", "}",
@@ -6698,7 +6702,7 @@ it.each([
     expect(prepared.rustEligible).toBe(true);
     const evaluation = await evaluatePreparedRust(prepared, input => rust.evaluateInput(input));
     expect(evaluation.errors).toEqual([]);
-    expect(evaluation.computedGeometry.get(target.id)).toMatchObject({ kind: "point", x: 10, y: 5 });
+    expect(evaluation.computedGeometry.get(target.id)).toMatchObject({kind:"point",x:targetX,y:targetY});
     expect(evaluation.computedGeometry.get(notch.id)).toMatchObject({ kind: "point", x: 3, y: 2 });
     const index = origin!.sourceStatementIndex;
     const statement = compiled.statements[index]!;
@@ -6719,7 +6723,8 @@ it.each([
     expect(candidates.find(item => item.elementId === notch.id)?.options).toContainEqual(expect.objectContaining({
       kind: "point", point: expect.objectContaining({ x: 3, y: 2 }), reference: { base: primaryBasis }
     }));
-    const command = "nuinuiCAD.convertPointToXYOffset";
+    const command=polar?"nuinuiCAD.convertPointToAngleDistanceOffset":"nuinuiCAD.convertPointToXYOffset";
+    if(polar)mocks.showWarningMessage.mockImplementation(async(_message,_options,...choices)=>entry==="absolute polar cancel"?undefined:choices[0]);
     const provider = mocks.codeActionRegistrations.find(item => item.providedCodeActionKinds.includes("refactor.rewrite"))!
       .provider as vscode.CodeActionProvider;
     const work = () => ({
@@ -6761,7 +6766,8 @@ it.each([
       expect(mocks.showQuickPick).not.toHaveBeenCalled();
       expect(mocks.showErrorMessage).toHaveBeenCalledWith(expect.stringContaining("every current Module instance"));
     } else expect(mocks.showQuickPick).toHaveBeenCalledOnce();
-    if (entry === "cancel" || differs || entry === "changed Source" || entry === "changed dependency" ||
+    if(entry==="absolute polar cancel")expect(mocks.showWarningMessage).toHaveBeenCalledOnce();
+    if (entry === "cancel" || entry==="absolute polar cancel" || differs || entry === "changed Source" || entry === "changed dependency" ||
         entry === "dependency changes during failed proof") {
       expect(editor.edit).not.toHaveBeenCalled();
       expect(document.getText()).toBe(raw);
@@ -6775,10 +6781,13 @@ it.each([
     expect(editor.editBuilder.replace).toHaveBeenCalledOnce();
     expect(document.offsetAt(range.start)).toBe(raw.indexOf("    point Target"));
     expect(document.offsetAt(range.end)).toBe(raw.indexOf("    line Witness"));
-    expect(replacement).toMatch(/point Target = offset\(/);
+    expect(replacement).toMatch(polar?/point Target = polar\(/:/point Target = offset\(/);
     expect(replacement).toContain(`from: ${primaryBasis}`);
-    expect(replacement).toContain("dx: 7");
-    expect(replacement).toContain("dy: 3");
+    if(polar){
+      expect(replacement).toContain(polarExact?"angle: 0":"angle: 53.13010235415");
+      expect(replacement).toContain(polarExact?"distance: 7":"distance: 5");
+      expect(mocks.showWarningMessage).toHaveBeenCalledTimes(polarExact?0:1);
+    }else{expect(replacement).toContain("dx: 7");expect(replacement).toContain("dy: 3");}
     expect(replacement).toContain("// preserve nearby text");
     const rewritten = raw.slice(0, document.offsetAt(range.start)) + replacement + raw.slice(document.offsetAt(range.end));
     document.setSourceText(rewritten);
@@ -6796,7 +6805,7 @@ it.each([
     expect(actual.errors).toEqual([]);
     const newTargets = edited.document.elements.filter(item => item.name === "Target");
     expect(newTargets).toHaveLength(entry === "identical instances" || sameDelta ? 2 : 1);
-    for (const { id } of newTargets) expect(actual.computedGeometry.get(id)).toMatchObject({ kind: "point", x: 10, y: 5 });
+    for(const{id}of newTargets)expect(actual.computedGeometry.get(id)).toMatchObject({kind:"point",x:expect.closeTo(targetX,8),y:expect.closeTo(targetY,8)});
   } finally {
     try { for (const subscription of context?.subscriptions ?? []) subscription.dispose(); }
     finally { rust.dispose(); await rm(folder, { recursive: true, force: true }); }
@@ -9944,3 +9953,116 @@ it.each([
     finally{await rm(folder,{recursive:true,force:true});}
   }
 },15_000);
+
+const pointConversionNativeReceipts=new Map<string,Set<string>>();
+const pointConversionRegisteredForms={
+  coordinate:"coordinate(x: Base#x + 3, y: Base#y + 0)",
+  offset:"offset(from: Base, dx: 3, dy: 0)",
+  polar:"polar(from: Base, angle: 0, distance: 3)"
+} as const;
+const pointConversionRegisteredDirections=[
+  ["coordinate","offset","offset(from: Base, dx: 3, dy: 0)"],
+  ["coordinate","polar","polar(from: Base, angle: 0, distance: 3)"],
+  ["offset","coordinate","coordinate( x: Base#x + 3, y: Base#y + 0)"],
+  ["offset","polar","polar(from: Base, angle: 0, distance: 3)"],
+  ["polar","coordinate","coordinate( x: Base#x + 3, y: Base#y + 0)"],
+  ["polar","offset","offset(from: Base, dx: 3, dy: 0)"]
+] as const;
+const pointCommandFor={coordinate:"nuinuiCAD.convertPointToCoordinate",offset:"nuinuiCAD.convertPointToXYOffset",polar:"nuinuiCAD.convertPointToAngleDistanceOffset"} as const;
+it.each([
+  ...pointConversionRegisteredDirections.flatMap(([from,to,expected])=>["root","namespace","module","example"].map(scope=>({from,to,form:pointConversionRegisteredForms[from],expected,scope,absolute:false,approximate:false,cancel:false}))),
+  ...["root","namespace","example"].flatMap(scope=>[
+    {from:"coordinate",to:"offset",form:"coordinate(x: 5, y: 7)",expected:"offset(from: Base, dx: 3, dy: 0)",scope,absolute:true,approximate:false,cancel:false},
+    {from:"coordinate",to:"polar",form:"coordinate(x: 5, y: 7)",expected:"polar(from: Base, angle: 0, distance: 3)",scope,absolute:true,approximate:false,cancel:false}
+  ]),
+  ...[false,true].map(cancel=>({from:"coordinate",to:"polar",form:"coordinate(x: 5, y: 11)",expected:"polar(from: Base, angle: 53.13010235415598, distance: 5)",scope:"root",absolute:true,approximate:true,cancel}))
+])("#2918 registered $scope $from -> $to absolute=$absolute approx=$approximate cancel=$cancel",async entry=>{
+  const folder=realpathSync(await mkdtemp(join(tmpdir(),"nui-2918-native-"))),path=join(folder,"root.nui"),libPath=join(folder,"lib.nui");
+  const library="nui 1\nexport module External(){\n point Independent=coordinate(x:100,y:200)\n export {Independent}\n}\n";
+  const header=["nui 1",'import "./lib.nui" as lib',"instance Foreign=lib::External()"];
+  const start=entry.scope==="root"?header:entry.scope==="module"?[...header,"module Pattern() {","namespace Shape {"]:
+    entry.scope==="namespace"?[...header,"namespace Shape {"]:[...header,"example {"];
+  const end=entry.scope==="root"?[]:entry.scope==="module"?["}","}","instance One=Pattern()","instance Two=Pattern()"]:["}"];
+  const raw=[...start,"point Base=coordinate(x: 2, y: 7)",`point Target=${entry.form}`,"// adjacent text","point Reader=offset(from: Target,dx:1,dy:2)",...end,""].join("\n");
+  const doc=documentFor(path,`file://${path}`,raw);doc.languageId="nui";
+  const get=doc.getText;doc.getText=(range?:vscode.Range)=>range?get().slice(doc.offsetAt(range.start),doc.offsetAt(range.end)):get();
+  const editor=editorFor(doc),caret=doc.positionAt(raw.indexOf("point Target")+6);editor.selection={active:caret,anchor:caret,start:caret,end:caret};editor.selections=[editor.selection];
+  const native=doc as unknown as vscode.TextDocument;
+  const rust=createRustStdioParityClient(process.cwd(),{prebuiltBinaryPath:inject("rustStdioParityBinaryPath" as never) as unknown as string});
+  let context:ReturnType<typeof setup>|undefined;
+  try{
+    await writeFile(path,raw);await writeFile(libPath,library);mocks.evaluateRust=input=>rust.evaluateInput(input);
+    context=setupAuthoredNativeGraph(editor,doc);
+    const host=(await import("./multiDocumentHost")).activeVscodeMultiDocumentHost()!;
+    const settled=async()=>{
+      const revision=doc.version;
+      await new Promise<void>((resolve,reject)=>{
+        const examine=()=>{
+          const state=host.diagnosticsStateFor(native);
+          if(doc.version!==revision){subscription.dispose();reject(Error("Unexpected Source change"));return;}
+          if(state.documentVersion!==revision)return;
+          if(state.status==="unavailable"){subscription.dispose();reject(Error("Current diagnostics unavailable"));return;}
+          if(state.status==="current"){subscription.dispose();resolve();}
+        };
+        const subscription=host.onDiagnosticsChanged(uri=>{if(uri===native.uri.toString())examine();});examine();
+      });
+      const compiled=(await host.languageSemanticSnapshotFor(native))?.compiled;
+      if(!compiled||!isLastGoodDslDocument(compiled))throw Error("Expected exact compiled graph");
+      return compiled;
+    };
+    const evaluate=async(compiled:Awaited<ReturnType<typeof settled>>)=>{
+      const prepared=prepareRustEvaluation(compiled.document.elements,buildEvaluationOptions({compiledDocument:compiled,evaluationLimitIndex:compiled.document.evaluationLimitIndex}));
+      expect(prepared.rustEligible).toBe(true);
+      const result=await evaluatePreparedRust(prepared,rust.evaluateInput);
+      expect(result.errors).toEqual([]);
+      const targets=[...result.computedGeometry.values()].filter(row=>row.name==="Target");
+      expect(targets).toHaveLength(entry.scope==="module"?2:1);
+      for(const row of targets)expect(row).toMatchObject({kind:"point",x:expect.closeTo(5,8),y:expect.closeTo(entry.approximate?11:7,8)});
+      return {ids:targets.map(row=>row.elementId),reader:[...result.computedGeometry.values()].filter(row=>row.name==="Reader").map(row=>row.elementId)};
+    };
+    const before=await evaluate(await settled());
+    const provider=mocks.codeActionRegistrations.find(item=>item.providedCodeActionKinds.includes("refactor.rewrite"))!.provider as vscode.CodeActionProvider;
+    const actions=await provider.provideCodeActions(native,undefined as never,{diagnostics:[],triggerKind:vscode.CodeActionTriggerKind.Invoke,
+      only:vscode.CodeActionKind.RefactorRewrite},{isCancellationRequested:false} as vscode.CancellationToken);
+    const action=actions?.find(item=>"command" in item&&typeof item.command==="object"&&item.command.command===pointCommandFor[entry.to as keyof typeof pointCommandFor]);
+    expect(action).toBeDefined();
+    if(entry.absolute)mocks.showQuickPick.mockImplementation(async(rows:readonly {label:string}[])=>rows.find(row=>row.label==="Base"));
+    mocks.showWarningMessage.mockImplementation(async(_message,_options,...choices)=>entry.cancel?undefined:choices[0]);
+    await commandHandlerFor(pointCommandFor[entry.to as keyof typeof pointCommandFor])!(...((action as vscode.CodeAction).command?.arguments??[]));
+    expect(mocks.showQuickPick).toHaveBeenCalledTimes(entry.absolute?1:0);
+    expect(mocks.showWarningMessage).toHaveBeenCalledTimes(entry.approximate?1:0);
+    if(entry.cancel){expect(editor.edit).not.toHaveBeenCalled();expect(doc.getText()).toBe(raw);return;}
+    expect(mocks.showErrorMessage.mock.calls).toEqual([]);
+    expect(editor.edit, JSON.stringify({info:mocks.showInformationMessage.mock.calls,error:mocks.showErrorMessage.mock.calls})).toHaveBeenCalledExactlyOnceWith(expect.any(Function),{undoStopBefore:true,undoStopAfter:true});
+    const changes=editor.editBuilder.replace.mock.calls.map(([range,text])=>[doc.offsetAt(range.start),doc.offsetAt(range.end),text] as const).sort((x,y)=>y[0]-x[0]);
+    const actual=changes.reduce((text,[from,to,replacement])=>text.slice(0,from)+replacement+text.slice(to),raw);
+    expect(actual).toBe(raw.replace(entry.form,entry.expected));
+    expect(await readFile(libPath,"utf8")).toBe(library);
+    for(const [bytes,reason] of [[actual,undefined],[raw,1],[actual,2]] as const){
+      doc.setSourceText(bytes);doc.version++;doc.isDirty=true;emitDocumentChange(doc,reason);
+      expect(await evaluate(await settled())).toEqual(before);
+    }
+    if(!entry.absolute){
+      const link=entry.from+"->"+entry.to;
+      const scopes=pointConversionNativeReceipts.get(link)??new Set<string>();
+      scopes.add(entry.scope);pointConversionNativeReceipts.set(link,scopes);
+    }
+  }finally{try{for(const sub of context?.subscriptions??[])sub.dispose();}finally{await rust.dispose();await rm(folder,{recursive:true,force:true});}}
+},60000);
+
+
+// Unlike the static direction table, this receipt is earned only after
+// every registered test for that link has actually finished successfully.
+it("#2918 final native coverage rejects any missing direction or scope",()=>{
+  const expectedScopes=["example","module","namespace","root"];
+  const complete=new Set([...pointConversionNativeReceipts].flatMap(([direction,scopes])=>
+    [...scopes].sort().join(",")===expectedScopes.join(",")?[direction]:[]));
+  const inventory=pointConversionConstructionInventory(),ledger=completedPointConversionDirectionLedger;
+  const receipt=new Map([[registeredPointConversionEvidence,complete]]);
+  expect(()=>verifyPointConversionDirections(inventory,ledger,receipt,true)).not.toThrow();
+  for(const missing of complete){
+    const incomplete=new Set(complete);incomplete.delete(missing);
+    expect(()=>verifyPointConversionDirections(inventory,ledger,new Map([[registeredPointConversionEvidence,incomplete]]),true))
+      .toThrow("Missing point conversion proof "+missing);
+  }
+});

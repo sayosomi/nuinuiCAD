@@ -4310,12 +4310,13 @@ export const activate = (
       canvasFreePointAtPointerFeature?.markCanvasEdit(message.operationId);
     }
     if (message.coordinatePointConversionRequestId !== undefined &&
-        (message.operationId === undefined || !handleCoordinatePointConversionCommitStart(
+        (message.operationId === undefined || !await handleCoordinatePointConversionCommitStart(
           document,
           session.panel,
           message.coordinatePointConversionRequestId,
           message.operationId,
-          normalizedSourceFor(message.sourceText)
+          normalizedSourceFor(message.sourceText),
+          message.coordinatePointConversionBaseReference
         ))) {
       reject();
       return;
@@ -6467,6 +6468,14 @@ export const activate = (
   const coordinatePointConversionFeature: VscodeCoordinatePointConversionFeature = registerVscodeCoordinatePointConversionFeature({
     sourceToOffset: coordinateOffsetConversionFeature.sourceToOffset,
     readModuleSourceAuthority: document => readSourceConversionAuthority(document, true),
+    readSourceAuthority: document => readSourceConversionAuthority(document),
+    graphAuthorityFor: document => {
+      const host = activeVscodeMultiDocumentHost();
+      if (!host || compilerFailuresByDocument.get(document)?.documentVersion === document.version) return null;
+      const authority = host.captureGraphScalarEvaluation(document);
+      return authority ? { ...authority, isCurrent: () => activeVscodeMultiDocumentHost() === host &&
+        compilerFailuresByDocument.get(document)?.documentVersion !== document.version && authority.isCurrent() } : null;
+    },
     sourceToPolar: coordinateOffsetConversionFeature.sourceToPolar,
     languageAnalysisSessionFor,
     rustProcessOwner,

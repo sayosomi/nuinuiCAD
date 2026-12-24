@@ -478,6 +478,7 @@ export type VscodeToExtensionMessage =
       nativeReleaseCapture?: { runId: string; purpose: "release" | "reset" };
       dragOrigin?: { incarnationId: string };
       coordinatePointConversionRequestId?: number;
+      coordinatePointConversionBaseReference?: string;
     }
   | ({ type: "coordinatePointConversionStarted"; checked?: true } & VscodeCoordinatePointConversionStartIdentity)
   | ({ type: "coordinatePointConversionInvalidated" } & VscodeCoordinatePointConversionStartIdentity)

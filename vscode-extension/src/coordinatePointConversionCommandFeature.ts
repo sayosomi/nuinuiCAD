@@ -1,8 +1,9 @@
-import { polarConversionTicketFrom, type PolarConversionTicket } from "./coordinateOffsetConversionCommandFeature";
+import { confirmApproximatePointSource,polarConversionTicketFrom, type PolarConversionTicket } from "./coordinateOffsetConversionCommandFeature";
 import * as vscode from "vscode";
 import {
   applyCoordinatePointConversionPlan,
   coordinatePointConversionTargetEligibility,
+  coordinatePointConversionBaseCandidates,planSourceAbsolutePointFromBase,
   moduleAbsoluteCoordinateAt,
   moduleCoordinateConversionFor,
   planCoordinatePointConversion,
@@ -17,13 +18,14 @@ import {
 } from "../../src/commands/coordinatePointConversionSession";
 import type { LineSplice } from "@nuinuicad/nui-language/document";
 import { isLastGoodDslDocument, type CanonicalDocumentValue } from "@nuinuicad/nui-language/document";
-import { isXyOffsetAt, queryDslAuthoredStatementAtCaret, sourcePointConversionAvailabilityAt, type CompiledDslDocument, type SourceSnapshot } from "@nuinuicad/nui-language";
+import { queryDslAuthoredStatementAtCaret, sourcePointConversionAvailabilityAt, type CompiledDslDocument, type SourceSnapshot } from "@nuinuicad/nui-language";
 import { currentCompiledSemanticSnapshotFor, type NuiLanguageAnalysisSession } from "./languageAnalysisSession";
 import {
   createNuiRuntimeEvaluationService,
   type NuiRuntimeEvaluationService
 } from "./runtimeEvaluationService";
 import type { RustEvaluationProcessOwner } from "./rustEvaluationProcessOwner";
+import { sourceReferenceText } from "../../src/model/moduleSemanticCandidateBoundary";
 import { normalizedOffsetFromRaw, normalizedSourceFor } from "./sourceOffsetAdapter";
 import {
   coordinatePointConversionTranslatorFor,
@@ -35,7 +37,7 @@ import { evaluatePreparedRust, prepareRustEvaluation, type RustEvaluationTranspo
 import { proveCoordinateOffsetConversion } from "../../src/geometry/coordinateOffsetConversionProof";
 import type { EvaluationPayload } from "../../src/geometry/evaluationPayload";
 import { nativeShowQuickPick } from "./nativeQuickInput";
-import { canonicalVscodeDocumentId } from "./multiDocumentHost";
+import { canonicalVscodeDocumentId, type VscodeGraphScalarEvaluationAuthority } from "./multiDocumentHost";
 import type {
   VscodeCanvasObservationElementSource,
   VscodeCanvasObservationSnapshot
@@ -67,7 +69,9 @@ type ModuleSourceAuthority = {
 };
 
 export type CoordinatePointConversionFeatureHost = {
+  graphAuthorityFor?: (document: vscode.TextDocument) => VscodeGraphScalarEvaluationAuthority | null;
   readModuleSourceAuthority?: (document: vscode.TextDocument) => ModuleSourceAuthority | null;
+  readSourceAuthority?: (document: vscode.TextDocument) => ModuleSourceAuthority | null;
   sourceToPolar?: (editor: vscode.TextEditor, isCurrent: () => boolean, ticket?: PolarConversionTicket) =>
     Promise<"applied" | "not-relative-coordinate" | "rejected">;
   sourceToOffset?: (editor: vscode.TextEditor, isCurrent: () => boolean) =>
@@ -90,8 +94,8 @@ export type CoordinatePointConversionFeatureHost = {
 
 export type VscodeCoordinatePointConversionFeature = vscode.Disposable & {
   handleCommitStart: (
-    document: vscode.TextDocument, panel: vscode.WebviewPanel, requestId: number, operationId: number, sourceText: string
-  ) => boolean;
+    document: vscode.TextDocument, panel: vscode.WebviewPanel, requestId: number, operationId: number, sourceText: string, sourceBaseReference?:string
+  ) => boolean|Promise<boolean>;
   handleDocumentChange: (document: vscode.TextDocument) => void;
   handleDocumentClose: (document: vscode.TextDocument) => void;
 };
@@ -355,7 +359,8 @@ const sourceTargetResolutionFor = async (
   session: NuiLanguageAnalysisSession,
   runtimeEvaluation: NuiRuntimeEvaluationService,
   isCurrent: () => boolean,
-  allowsDirectOffset: boolean
+  allowsDirectOffset: boolean,
+  graphAuthority?: VscodeGraphScalarEvaluationAuthority
 ): Promise<SourceTargetLookup> => {
   if (!isSupportedSourceEditor(editor)) return {
     status: "rejected", message: "coordinatePointConversion.revalidation.documentChanged"
@@ -375,6 +380,7 @@ const sourceTargetResolutionFor = async (
     documentVersion,
     source,
     session,
+    graphAuthority,
     isCancelled: () => !isCurrent()
   });
   if (!isCurrent() || document.getText() !== rawSource) return {
@@ -409,6 +415,8 @@ const sourceTargetResolutionFor = async (
 export const registerVscodeCoordinatePointConversionFeature = ({
   sourceToOffset,
   readModuleSourceAuthority,
+  readSourceAuthority,
+  graphAuthorityFor,
   sourceToPolar,
   languageAnalysisSessionFor,
   rustProcessOwner,
@@ -678,7 +686,8 @@ export const registerVscodeCoordinatePointConversionFeature = ({
   const runtimeSnapshotFor = async (
     editor: vscode.TextEditor,
     session = languageAnalysisSessionFor(editor.document),
-    isCancelled?: () => boolean
+    isCancelled?: () => boolean,
+    sourceOrigin = false
   ) => {
     const document = editor.document;
     const rawSource = document.getText();
@@ -692,6 +701,7 @@ export const registerVscodeCoordinatePointConversionFeature = ({
       documentVersion: document.version,
       source,
       session,
+      graphAuthority: sourceOrigin ? graphAuthorityFor?.(document) ?? undefined : undefined,
       isCancelled: () => isCancelled?.() === true || !vscode.workspace.textDocuments.some((candidate) =>
         sameDocument(candidate, document) && candidate.version === document.version
       )
@@ -759,7 +769,8 @@ export const registerVscodeCoordinatePointConversionFeature = ({
     const snapshot = await runtimeSnapshotFor(
       editor,
       undefined,
-      request.origin === "source" ? () => !isCurrentSource() : undefined
+      request.origin === "source" ? () => !isCurrentSource() : undefined,
+      request.origin === "source"
     );
     if (
       !snapshot ||
@@ -820,7 +831,54 @@ export const registerVscodeCoordinatePointConversionFeature = ({
       return;
     }
 
-    const snapshot = { document: canonicalDocumentFor(revalidated.snapshot)!, evaluation: revalidated.snapshot.evaluation };
+    const snapshot={document:canonicalDocumentFor(revalidated.snapshot)!,evaluation:revalidated.snapshot.evaluation};
+    if(current.request.origin==="source"){
+      // Source has one authored point. Reuse the exact shared absolute
+      // candidate and native proof; the Canvas batch behavior remains intact.
+      const {editor,request,session}=current;
+      const compiled=revalidated.snapshot.compiled;
+      const id=revalidated.session.targetIds.length===1?revalidated.session.targetIds[0]:undefined;
+      const source={normalizedSource:revalidated.snapshot.proof.normalizedSource,sourceRevision:revalidated.snapshot.proof.sourceRevision};
+      const fail=(key:Parameters<typeof presentationText>[0])=>presentResult(rejectedResultFor(request,
+        {code:"revalidation-failed",message:presentationText(key)},editor.document.version));
+      if(!id)return fail("coordinatePointConversion.revalidation.baseNotCandidate");
+      const proposal=planSourceAbsolutePointFromBase(snapshot,id,base,request.mode);
+      if(!proposal)return fail("coordinatePointConversion.revalidation.runtimeMismatch");
+      const {splice}=proposal;
+      const authority=readSourceAuthority?.(editor.document);
+      const live=()=>hasCurrentSourceProof(current)&&(!readSourceAuthority||!!authority)&&(!authority||authority.isCurrent());
+      const saved=async()=>{
+        try{
+          if(!live())return false;
+          if(authority){
+            if(authority.compiled.spans.sourceMap.source!==source.normalizedSource||
+              authority.sourceRevision!==source.sourceRevision||
+              authority.compiled.moduleRuntimeContext?.graph!==compiled.moduleRuntimeContext?.graph)return false;
+            if(!await authority.savedDependenciesAreCurrent())return false;
+          }else if(compiled.moduleRuntimeContext&&compiled.moduleRuntimeContext.graph.nodes.size>1)return false;
+          return live();
+        }catch{return false;}
+      };
+      if(!await saved())return fail("coordinatePointConversion.revalidation.staleEvaluation");
+      const transport:RustEvaluationTransport=input=>rustProcessOwner.get().request(input) as Promise<EvaluationPayload>;
+      const proof=await proveCoordinateOffsetConversion(proposal.proof,transport,live);
+      if(!await saved())return fail("coordinatePointConversion.revalidation.staleEvaluation");
+      if(typeof proof==="string"&&proof!=="proven")return fail(proof==="stale"?"coordinatePointConversion.revalidation.staleEvaluation":
+        proof==="rust-unavailable"?"coordinatePointConversion.revalidation.evaluationUnavailable":"coordinatePointConversion.revalidation.runtimeMismatch");
+      if(typeof proof!=="string"){
+        const confirmation=await confirmApproximatePointSource(proof,displayLanguageFor().toLowerCase().startsWith("ja"),editor,live);
+        if(confirmation==="cancelled")return;
+        if(confirmation==="stale"||!await saved())return fail("coordinatePointConversion.revalidation.staleEvaluation");
+      }
+      const completed:CoordinatePointConversionPlan={mode:request.mode,sourceText:source.normalizedSource,sourceRevision:source.sourceRevision,
+        targetIds:[id],base,classification:"all-success",splices:[splice],successfulTargetIds:[id],successfulTargetCount:1,skippedTargets:[],skippedTargetCount:0};
+      if(!await applySourceLineSplices(editor,request.documentVersion,session.sourceText,[splice])){
+        presentResult(conversionResultFor(request,"rejected",completed,editor.document.version));return;
+      }
+      presentResult(conversionResultFor(request,"applied",completed,editor.document.version));
+      void vscode.window.showTextDocument(editor.document,{preserveFocus:false,preview:false,selection:current.selection});
+      return;
+    }
     const plan = planCoordinatePointConversion({
       snapshot,
       targetIds: revalidated.session.targetIds,
@@ -1051,7 +1109,7 @@ export const registerVscodeCoordinatePointConversionFeature = ({
 
   const convertModuleCoordinate = async (
     editor: vscode.TextEditor, raw: string, authority: ModuleSourceAuthority,
-    owner: NonNullable<ReturnType<typeof moduleAbsoluteCoordinateAt>>, stillCurrent: () => boolean
+    owner:NonNullable<ReturnType<typeof moduleAbsoluteCoordinateAt>>,mode:CoordinatePointConversionMode,stillCurrent:()=>boolean
   ): Promise<void> => {
     const { compiled } = authority;
     const version = editor.document.version;
@@ -1079,14 +1137,14 @@ export const registerVscodeCoordinatePointConversionFeature = ({
           diagnostics: compiled.diagnostics, bindingIssueDiagnostics: compiled.bindingIssueDiagnostics ?? [],
           typedDependencyGraph: compiled.typedDependencyGraph },
         evaluation
-      }, owner);
+      },owner,mode);
       if (!conversion) return report("coordinatePointConversion.revalidation.evaluationUnavailable");
       if (!conversion.bases.length) return report("coordinatePointConversion.revalidation.moduleBaseMismatch");
       const selected = await nativeShowQuickPick(conversion.bases.map(({ text }) => ({
         label: text, kind: "base" as const, baseKey: text,
         description: presentationText("coordinatePointConversion.picker.legalCandidate")
       })), {
-        placeHolder: presentationText("coordinatePointConversion.picker.xyPlaceholder"),
+        placeHolder:presentationText(mode==="xy"?"coordinatePointConversion.picker.xyPlaceholder":"coordinatePointConversion.picker.anglePlaceholder"),
         matchOnDescription: true, matchOnDetail: true
       });
       if (!selected) return;
@@ -1095,10 +1153,15 @@ export const registerVscodeCoordinatePointConversionFeature = ({
       if (!plan) return report("coordinatePointConversion.revalidation.moduleBaseMismatch");
       const proof = await proveCoordinateOffsetConversion(plan.proof, transport, current);
       if (!await saved()) return report("coordinatePointConversion.revalidation.staleEvaluation");
-      if (proof !== "proven") return report(proof === "stale"
-        ? "coordinatePointConversion.revalidation.staleEvaluation"
-        : proof === "rust-unavailable" ? "coordinatePointConversion.revalidation.evaluationUnavailable"
-        : "coordinatePointConversion.revalidation.runtimeMismatch");
+      if(typeof proof==="string"&&proof!=="proven")return report(proof==="stale"
+        ?"coordinatePointConversion.revalidation.staleEvaluation"
+        :proof==="rust-unavailable"?"coordinatePointConversion.revalidation.evaluationUnavailable"
+        :"coordinatePointConversion.revalidation.runtimeMismatch");
+      if(typeof proof!=="string"){
+        const confirmation=await confirmApproximatePointSource(proof,displayLanguageFor().toLowerCase().startsWith("ja"),editor,current);
+        if(confirmation==="cancelled")return;
+        if(confirmation==="stale"||!await saved())return report("coordinatePointConversion.revalidation.staleEvaluation");
+      }
       if (!await applySourceLineSplices(editor, version, raw, [plan.splice])) {
         return report("coordinatePointConversion.revalidation.documentChanged");
       }
@@ -1132,14 +1195,14 @@ export const registerVscodeCoordinatePointConversionFeature = ({
     let resolution: SourceTargetLookup;
     try {
       const session = languageAnalysisSessionFor(document);
-      if (mode === "xy" && readModuleSourceAuthority) {
+      if(!ticket&&readModuleSourceAuthority){
         const authority = readModuleSourceAuthority(document);
         const raw = document.getText();
         const source = { normalizedSource: normalizedSourceFor(raw), sourceRevision: authority?.sourceRevision ?? -1 };
         const owner = authority && moduleAbsoluteCoordinateAt(authority.compiled, source,
           normalizedOffsetFromRaw(raw, document.offsetAt(caret)),normalizedOffsetFromRaw(raw,document.offsetAt(anchor)));
         if (owner && authority) {
-          await convertModuleCoordinate(editor, raw, authority, owner, stillCurrent);
+          await convertModuleCoordinate(editor,raw,authority,owner,mode,stillCurrent);
           return;
         }
       }
@@ -1155,10 +1218,11 @@ export const registerVscodeCoordinatePointConversionFeature = ({
         const position = normalizedOffsetFromRaw(raw, document.offsetAt(caret));
         const absolute = !!snapshot && sourceCoordinateRefactorsAt(snapshot.compiled, source, position,normalizedOffsetFromRaw(raw,document.offsetAt(anchor))).absolute;
         if (!stillCurrent() || document.getText() !== raw) return;
-        const polarAuthority = mode === "angle-distance" && !ticket && !absolute ? readModuleSourceAuthority?.(document) : undefined;
-        const directlyEditable = mode === "xy" ? !absolute : polarAuthority
-          ? isXyOffsetAt({ ...source, sourceRevision: polarAuthority.sourceRevision }, polarAuthority.compiled, position)
-          : Boolean(snapshot && isXyOffsetAt(source, snapshot.compiled, position));
+        const polarAuthority=mode==="angle-distance"&&!ticket&&!absolute?readModuleSourceAuthority?.(document):undefined;
+        const pointCompiled=polarAuthority?.compiled??snapshot?.compiled;
+        const point=pointCompiled&&sourcePointConversionAvailabilityAt(
+          {...source,sourceRevision:polarAuthority?.sourceRevision??source.sourceRevision},pointCompiled,position);
+        const directlyEditable=mode==="xy"?!absolute:!!point&&(point.construction==="offset"||point.construction==="coordinate"&&!point.absolute);
         if (ticket || directlyEditable) {
           const direct = await directConversion(editor, stillCurrent, ticket);
           if (ticket || direct !== "not-relative-coordinate" || !stillCurrent()) return;
@@ -1169,7 +1233,8 @@ export const registerVscodeCoordinatePointConversionFeature = ({
         session,
         runtimeEvaluation,
         stillCurrent,
-        mode === "angle-distance" && sourceToPolar !== undefined
+        mode === "angle-distance" && sourceToPolar !== undefined,
+        graphAuthorityFor?.(document) ?? undefined
       );
       current = stillCurrent();
     } finally {
@@ -1285,7 +1350,7 @@ export const registerVscodeCoordinatePointConversionFeature = ({
       }
     }
   ) as VscodeCoordinatePointConversionFeature;
-  disposable.handleCommitStart = (document, panel, requestId, operationId, sourceText) => {
+  disposable.handleCommitStart = async (document, panel, requestId, operationId, sourceText,sourceBaseReference) => {
     const current = activeRequest;
     if (!current || !current.dispatched || current.endpoint.panel !== panel ||
         !sameDocument(document, current.editor.document) || current.request.requestId !== requestId ||
@@ -1296,6 +1361,40 @@ export const registerVscodeCoordinatePointConversionFeature = ({
       retireCanvasRequest();
       return false;
     }
+    if(current.request.origin==="source"){
+      // This descriptor is only an untrusted selection hint. Rebind it to
+      // exactly one legal native base and regenerate the candidate bytes.
+      const live=()=>!disposed&&activeRequest===current&&sourceCanvasDocumentIsCurrent(current);
+      if(typeof sourceBaseReference!=="string"||!sourceBaseReference||!live())return false;
+      const authority=readSourceAuthority?.(document);
+      if(readSourceAuthority&&!authority)return false;
+      const saved=async()=>{
+        try{return live()&&(!authority||(authority.isCurrent()&&await authority.savedDependenciesAreCurrent()&&authority.isCurrent()))&&live();}
+        catch{return false;}
+      };
+      if(!await saved())return false;
+      const runtime=await runtimeSnapshotFor(current.editor,undefined,()=>!live(),true);
+      const canonical=canonicalDocumentFor(runtime),index=current.request.sourceTarget?.sourceStatementIndex;
+      if(!runtime||!canonical||index===undefined||!await saved())return false;
+      const targetId=runtime.compiled.statementMap.elementIdByStatementIndex.get(index);
+      if(!targetId)return false;
+      const snapshot={document:canonical,evaluation:runtime.evaluation};
+      const bases=coordinatePointConversionBaseCandidates({snapshot,targetIds:[targetId]}).filter(base=>{
+        const use=base.usesByTargetId.get(targetId);
+        return use&&sourceReferenceText(use.reference,runtime.compiled.stagedRootScalarReferenceRoles)===sourceBaseReference;
+      });
+      if(bases.length!==1)return false;
+      const proposal=planSourceAbsolutePointFromBase(snapshot,targetId,bases[0]!,current.request.mode);
+      if(!proposal||proposal.proof.candidate.spans.sourceMap.source!==sourceText)return false;
+      const transport:RustEvaluationTransport=input=>rustProcessOwner.get().request(input) as Promise<EvaluationPayload>;
+      const proof=await proveCoordinateOffsetConversion(proposal.proof,transport,live);
+      if(!await saved()||(typeof proof==="string"&&proof!=="proven"))return false;
+      if(typeof proof!=="string"){
+        const confirmation=await confirmApproximatePointSource(proof,displayLanguageFor().toLowerCase().startsWith("ja"),current.editor,live,true);
+        if(confirmation!=="confirmed"||!await saved())return false;
+      }
+      if(current.ownedCommitOperationId!==null||!live())return false;
+    }else if(sourceBaseReference!==undefined)return false;
     current.ownedCommitOperationId = operationId;
     current.ownedCommitSourceText = sourceText;
     current.ownedCommitChangeObserved = false;

@@ -115,7 +115,7 @@ export const useVSCodeCoordinatePointConversionSession = ({
   api: VscodeWebviewApi | null;
   currentContextFor: () => VscodeCoordinatePointConversionCurrentContext | null;
   currentAuthorityFor: (documentVersion: number) => VscodeCoordinatePointConversionAuthority | null;
-  postCanvasCommit: (operationId?: number, coordinatePointConversionRequestId?: number) => void;
+  postCanvasCommit: (operationId?: number, coordinatePointConversionRequestId?: number, sourceBaseReference?:string) => void;
   presentation?: CanvasPresentation;
   currentSelectionGeneration?: () => number;
   canStart?: () => boolean;
@@ -434,7 +434,8 @@ export const useVSCodeCoordinatePointConversionSession = ({
       snapshot: { document: current.document, evaluation: current.evaluation },
       targetIds: currentSession.targetIds,
       base,
-      mode: currentSession.mode
+      mode: currentSession.mode,
+      sourceOrigin:currentSession.origin==="source"
     });
     const applied = applyCoordinatePointConversionPlan(plan, {
       document: current.document,
@@ -493,12 +494,13 @@ export const useVSCodeCoordinatePointConversionSession = ({
       ) });
       return false;
     }
-    if (currentSession.origin === "source") {
-      useCadUiStore.getState().clearElementSelection();
-    }
+    // The speculative edit may preserve authored IDs. Selection still
+    // belongs to the authoritative post-edit frame, not to the pending one.
+    useCadUiStore.getState().clearElementSelection();
     pendingOperationRef.current = { operationId, session: currentSession, plan: applied.plan };
     replaceSession(null);
-    postCanvasCommit(operationId, currentSession.requestId);
+    if(applied.plan.sourceBaseReference)postCanvasCommit(operationId,currentSession.requestId,applied.plan.sourceBaseReference);
+    else postCanvasCommit(operationId,currentSession.requestId);
     return true;
   }, [api, canvasSelectionIsCurrent, currentAuthorityFor, currentContextFor, invalidate, postCanvasCommit, presentation, replaceSession]);
 

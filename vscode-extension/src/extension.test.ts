@@ -112,6 +112,7 @@ import { vscodeObservationState } from "./vscodeObservationState";
 import { canvasVisualPickSourceStatementIndexesFor, coordinatePointConversionCanvasTargetsFor } from "./coordinatePointConversionCommandFeature";
 import { canonicalVscodeDocumentId, observeVscodeMultiDocumentGraphPhases, type VscodeMultiDocumentDiagnosticsState, type VscodeMultiDocumentGraphPhaseEvent } from "./multiDocumentHost";
 import { createVscodeModuleMultiDocumentHost } from "./moduleMultiDocumentHost";
+import { activeVscodeMultiDocumentHost } from "./multiDocumentHost";
 import { publishVscodeMultiDocumentGraphPublication } from "../../src/vscode/vscodeWebviewSession";
 import type { WebviewEditableFocusContext } from "./webviewEditableFocusContext";
 import { activate } from "./extension";
@@ -1149,6 +1150,7 @@ describe("VS Code production document lifecycle", () => {
       const command = commandHandlerFor(polar
         ? "nuinuiCAD.convertPointToAngleDistanceOffset" : "nuinuiCAD.convertPointToXYOffset")!;
       mocks.showQuickPick.mockImplementation(async (items: readonly { kind?: string }[]) => items.find(item => item.kind === "canvas"));
+      if(polar)mocks.showWarningMessage.mockImplementation(async(_message,_options,...choices)=>choices[0]);
       let opening: Promise<unknown> | undefined;
       if (newlyOpened) {
         opening = Promise.resolve(command());
@@ -1475,6 +1477,7 @@ describe("VS Code production document lifecycle", () => {
       }
       await vi.waitFor(() => expect(editor.edit).toHaveBeenCalledTimes(1));
       expect(doc.getText()).toBe(writes[0]!.sourceText);
+      if(polar)expect(mocks.showWarningMessage).toHaveBeenCalledTimes(1);
       const compiled = compileDslDocument(doc.getText(), { stagedRootScalarReferenceRoles: derived ? true : undefined });
       expect(compiled.diagnostics.filter(diagnostic => diagnostic.severity === "error")).toEqual([]);
       if (!isLastGoodDslDocument(compiled)) throw new Error("Expected valid authored geometry");
@@ -19593,12 +19596,18 @@ describe("VS Code production document lifecycle", () => {
     document.languageId = "nui";
     const editor = editorFor(document);
     editor.selection.active = { line: 2, character: source.split("\n")[2]!.indexOf("Target") };
-    setup(false, editor, [document]);
+    editor.selection.anchor = editor.selection.active;
+    const rust=createRustStdioParityClient(process.cwd(),{prebuiltBinaryPath:inject("rustStdioParityBinaryPath" as never) as unknown as string});
+    try{
+    mocks.evaluateRust=rust.evaluateInput;
+    setupAuthoredNativeGraph(editor,document);
+    await vi.waitFor(()=>expect(activeVscodeMultiDocumentHost()?.diagnosticsStateFor(document as unknown as vscode.TextDocument)).toMatchObject({status:"current"}));
     mocks.activeTabInput = new mocks.TabInputText(document.uri);
     mocks.showQuickPick.mockImplementation(async (items: readonly { kind?: string; baseKey?: string }[]) =>
       items.find((item) => item.kind === "base")
     );
 
+    if(mode==="angle-distance")mocks.showWarningMessage.mockImplementation(async(_message,_options,...choices)=>choices[0]);
     commandHandlerFor(command)?.({
       symbol: {
         name: "Base",
@@ -19624,6 +19633,7 @@ describe("VS Code production document lifecycle", () => {
     });
     await vi.waitFor(() => expect(editor.edit).toHaveBeenCalledTimes(1));
     expect(editor.editBuilder.replace).toHaveBeenCalledWith(expect.anything(), expect.stringContaining("point Target ="));
+    }finally{await rust.dispose();}
   });
 
   it.each([
@@ -19738,12 +19748,14 @@ describe("VS Code production document lifecycle", () => {
     document.languageId = "nui";
     const editor = editorFor(document);
     editor.selection.active = { line: 2, character: source.split("\n")[2]!.indexOf("Target") };
+    editor.selection.anchor = editor.selection.active;
     setup(false, editor, [document]);
     mocks.activeTabInput = new mocks.TabInputText(document.uri);
     mocks.showQuickPick.mockImplementation(async (items: readonly { kind?: string; baseKey?: string }[]) =>
       items.find((item) => item.kind === "base")
     );
 
+    if(mode==="angle-distance")mocks.showWarningMessage.mockImplementation(async(_message,_options,...choices)=>choices[0]);
     commandHandlerFor(command)?.(document.uri);
 
     await vi.waitFor(() => expect(mocks.showQuickPick).toHaveBeenCalledTimes(1));
@@ -19833,6 +19845,7 @@ describe("VS Code production document lifecycle", () => {
     document.languageId = "nui";
     const editor = editorFor(document);
     editor.selection.active = { line: 2, character: source.split("\n")[2]!.indexOf("Target") };
+    editor.selection.anchor = editor.selection.active;
     setup(false, editor, [document]);
     mocks.showQuickPick.mockResolvedValue(undefined);
 
@@ -19883,6 +19896,7 @@ describe("VS Code production document lifecycle", () => {
     document.languageId = "nui";
     const editor = editorFor(document);
     editor.selection.active = { line: 2, character: source.split("\n")[2]!.indexOf("Target") };
+    editor.selection.anchor = editor.selection.active;
     setup(false, editor, [document]);
     let resolvePick: ((value: unknown) => void) | undefined;
     mocks.showQuickPick.mockImplementation(() => new Promise((resolve) => { resolvePick = resolve; }));
@@ -20132,6 +20146,7 @@ describe("VS Code production document lifecycle", () => {
     document.languageId = "nui";
     const editor = editorFor(document);
     editor.selection.active = { line: 2, character: source.split("\n")[2]!.indexOf("Target") };
+    editor.selection.anchor = editor.selection.active;
     setup(false, editor, [document]);
     const targetId = elementIdFor(document, "Target");
     mocks.showQuickPick.mockImplementation(async (items: readonly { kind?: string }[]) =>
@@ -20268,7 +20283,7 @@ describe("VS Code production document lifecycle", () => {
     }
   });
 
-  it("keeps the explicit Canvas conversion commit connected to one terminal result", async () => {
+  it.each([false,true])("keeps the explicit Canvas conversion commit connected to one terminal result (forged=%s)", async (forged) => {
     const source = [
       "nui 1",
       "point Base = coordinate(x: 0, y: 0)",
@@ -20278,7 +20293,12 @@ describe("VS Code production document lifecycle", () => {
     document.languageId = "nui";
     const editor = editorFor(document);
     editor.selection.active = { line: 2, character: source.split("\n")[2]!.indexOf("Target") };
-    setup(false, editor, [document]);
+    editor.selection.anchor = editor.selection.active;
+    const rust=createRustStdioParityClient(process.cwd(),{prebuiltBinaryPath:inject("rustStdioParityBinaryPath" as never) as unknown as string});
+    try{
+    mocks.evaluateRust=rust.evaluateInput;
+    setupAuthoredNativeGraph(editor,document);
+    await vi.waitFor(()=>expect(activeVscodeMultiDocumentHost()?.diagnosticsStateFor(document as unknown as vscode.TextDocument)).toMatchObject({status:"current"}));
     mocks.showQuickPick.mockImplementation(async (items: readonly { kind?: string }[]) =>
       items.find((item) => item.kind === "canvas")
     );
@@ -20315,7 +20335,16 @@ describe("VS Code production document lifecycle", () => {
     await conversionMessageHandler({ ...startup, checked: true });
     expect(panel.reveal).toHaveBeenCalledWith(vscode.ViewColumn.Beside, false);
 
-    const committedSource = `${source}\n// converted\n`;
+    if(forged){
+    await extensionMessageHandler({type:"canvasCommit",sourceText:source+"\n// forged",expectedDocumentVersion:1,
+      mutationKind:"reset",operationId:76,coordinatePointConversionRequestId:startRequest.requestId,
+      coordinatePointConversionBaseReference:"Base"});
+    expect(editor.edit).not.toHaveBeenCalled();
+    expect(panel.webview.postMessage).toHaveBeenCalledWith(expect.objectContaining({type:"canvasCommitResult",operationId:76,status:"rejected"}));
+      expect(document.getText()).toBe(source);
+      return;
+    }
+    const committedSource = source.replace("coordinate(x: 10, y: 5)", "offset(from: Base, dx: 10, dy: 5)");
     editor.edit.mockImplementationOnce(async (callback: (builder: typeof editor.editBuilder) => void) => {
       callback(editor.editBuilder);
       document.version = 2;
@@ -20327,9 +20356,11 @@ describe("VS Code production document lifecycle", () => {
       type: "canvasCommit",
       sourceText: committedSource,
       expectedDocumentVersion: 1,
-      mutationKind: "reset",
+      mutationKind: "model-patch",
+      splices:[{startLine:3,endLine:3,replacementLines:[committedSource.split("\n")[2]!]}],
       operationId: 77,
-      coordinatePointConversionRequestId: startRequest.requestId
+      coordinatePointConversionRequestId: startRequest.requestId,
+      coordinatePointConversionBaseReference:"Base"
     });
 
     expect(panel.webview.postMessage).toHaveBeenCalledWith({
@@ -20361,6 +20392,7 @@ describe("VS Code production document lifecycle", () => {
 
     expect(mocks.showInformationMessage).toHaveBeenCalledTimes(1);
     expect(mocks.showTextDocument).toHaveBeenCalledTimes(1);
+    }finally{await rust.dispose();}
   });
 
   it("maps accepted Canvas visual-pick terminal successes to Source statement indexes in result order", async () => {

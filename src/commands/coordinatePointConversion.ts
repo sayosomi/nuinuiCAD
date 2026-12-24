@@ -10,7 +10,7 @@ import { matchingDslDelimiter } from "@nuinuicad/nui-language";
 import type { DslReferencePickTarget } from "@nuinuicad/nui-language";
 import type { CompiledDslDocument, SourceSnapshot, StatementInfo } from "@nuinuicad/nui-language";
 import { parseDslCallStatement } from "@nuinuicad/nui-language";
-import { authoredRuntimeSourceOccurrences,moduleParameterIndexAtPickAnchor,moduleCoordinatePointStatementAt, prepareModuleCoordinatePointOffset, sourceOwnerForRuntimeElementId } from "@nuinuicad/nui-language";
+import { authoredRuntimeSourceOccurrences,moduleParameterIndexAtPickAnchor,moduleCoordinatePointStatementAt, planAbsolutePointConversion, sourceOwnerForRuntimeElementId,type CoordinateOffsetConversionPlan } from "@nuinuicad/nui-language";
 import { referencePickCandidates,referencePickSourceIdentityAtTarget,type ReferencePickPointOption } from "../model/referencePickCandidates";
 import { anchorReferenceElementId } from "../model/pointAnchors";
 import { sourceReferenceText, type CanonicalGeometrySourceReference } from "../model/moduleSemanticCandidateBoundary";
@@ -86,6 +86,7 @@ export type CoordinatePointConversionPlan = {
   successfulTargetCount: number;
   skippedTargets: readonly CoordinatePointConversionSkip[];
   skippedTargetCount: number;
+  sourceBaseReference?: string;
 };
 
 export type CoordinatePointConversionApplyResult =
@@ -475,7 +476,7 @@ type ModuleAbsoluteCoordinate = NonNullable<ReturnType<typeof moduleAbsoluteCoor
 type ModuleCoordinateBase = { text:string;reference:CanonicalGeometrySourceReference;point:ComputedPoint;sourceIdentity:string };
 
 export const moduleCoordinateConversionFor = (
-  snapshot: CoordinatePointConversionSnapshot, owner: ModuleAbsoluteCoordinate
+  snapshot: CoordinatePointConversionSnapshot,owner:ModuleAbsoluteCoordinate,mode:CoordinatePointConversionMode="xy"
 ) => {
   const compiled = exactCurrentDocument(snapshot);
   const materialized = compiled?.moduleMaterialization;
@@ -563,13 +564,44 @@ export const moduleCoordinateConversionFor = (
     plan(baseText: string) {
       const base = bases.find(({ text }) => text === baseText);
       if (!base) return null;
-      const splice = rewriteStatement(snapshot, all[0]!.target, base.point, base.reference, "xy");
-      if (!splice) return null;
-      const proof = prepareModuleCoordinatePointOffset(compiled, owner.statementIndex,
-        applyLineSplices(snapshot.document.sourceText, [splice]), baseText);
-      return proof ? { splice, proof } : null;
+      const start=compiled.statements[owner.statementIndex]?.namePhysicalSpan?.segments[0]?.from;
+      if(start===undefined)return null;
+      const source={normalizedSource:snapshot.document.sourceText,sourceRevision:compiled.statementMap.sourceRevision};
+      const proposal=planAbsolutePointConversion(source,compiled,start,start,mode==="xy"?"offset":"polar",baseText,
+        owner.x-base.point.x,owner.y-base.point.y);
+      if(proposal.status!=="planned")return null;
+      const splice=sourcePointConversionSplice(proposal.plan);
+      return splice?{splice,proof:proposal.plan}:null;
     }
   };
+};
+
+/** Keep the existing host line-splice boundary; the plan owns all text
+ * changes and both compiled statement identities. */
+export const sourcePointConversionSplice=(plan:CoordinateOffsetConversionPlan):LineSplice|null=>{
+  const before=plan.before.statements[plan.statementIndex],after=plan.candidate.statements[plan.statementIndex];
+  if(!before||!after||plan.before.statementMap.statementIdByStatementIndex?.get(plan.statementIndex)!==plan.statementId||
+    plan.candidate.statementMap.statementIdByStatementIndex?.get(plan.statementIndex)!==plan.statementId)return null;
+  const splice={startLine:before.line,endLine:before.endLine,replacementLines:plan.candidate.sourceLines.slice(after.line-1,after.endLine)};
+  return applyLineSplices(plan.before.spans.sourceMap.source,[splice])===plan.candidate.spans.sourceMap.source?splice:null;
+};
+
+/** Shared Source-origin absolute conversion, used by both native and Canvas
+ * base selection. The host must still prove the resulting runtime transition. */
+export const planSourceAbsolutePointFromBase=(snapshot:CoordinatePointConversionSnapshot,targetId:ElementId,
+  base:CoordinatePointConversionBaseCandidate,mode:CoordinatePointConversionMode)=>{
+  const compiled=exactCurrentDocument(snapshot),eligibility=targetEligibility(snapshot,targetId);
+  const use=base.usesByTargetId.get(targetId);
+  if(!compiled||!eligibility.eligible||!use)return null;
+  const reference=sourceReferenceText(use.reference,compiled.stagedRootScalarReferenceRoles);
+  const position=compiled.statements[eligibility.target.sourceStatementIndex]?.namePhysicalSpan?.segments[0]?.from;
+  if(!reference||position===undefined)return null;
+  const source={normalizedSource:snapshot.document.sourceText,sourceRevision:compiled.statementMap.sourceRevision};
+  const proposal=planAbsolutePointConversion(source,compiled,position,position,mode==="xy"?"offset":"polar",reference,
+    eligibility.target.currentPoint.x-use.point.x,eligibility.target.currentPoint.y-use.point.y);
+  if(proposal.status!=="planned")return null;
+  const splice=sourcePointConversionSplice(proposal.plan);
+  return splice?{splice,proof:proposal.plan,reference}:null;
 };
 
 const sameSplices = (left: readonly LineSplice[], right: readonly LineSplice[]) =>
@@ -587,12 +619,14 @@ export const planCoordinatePointConversion = ({
   snapshot,
   targetIds,
   base,
-  mode
+  mode,
+  sourceOrigin=false
 }: {
   snapshot: CoordinatePointConversionSnapshot;
   targetIds: readonly ElementId[];
   base: CoordinatePointConversionBaseCandidate;
   mode: CoordinatePointConversionMode;
+  sourceOrigin?:boolean;
 }): CoordinatePointConversionPlan => {
   const compiled = exactCurrentDocument(snapshot);
   const sourceRevision = compiled?.statementMap.sourceRevision ?? -1;
@@ -600,6 +634,7 @@ export const planCoordinatePointConversion = ({
   const skippedTargets: CoordinatePointConversionSkip[] = [];
   const successfulTargetIds: ElementId[] = [];
   const splices: LineSplice[] = [];
+  let sourceBaseReference:string|undefined;
   const candidates = coordinatePointConversionBaseCandidates({ snapshot, targetIds: uniqueTargetIds });
   const currentBase = candidates.find((candidate) => candidate.key === base.key);
   const selectedBaseElementId = anchorReferenceElementId(base.anchor);
@@ -633,7 +668,9 @@ export const planCoordinatePointConversion = ({
       skippedTargets.push({ targetId, reason: { code: "base-not-evaluated", message: "基準点の現在の評価座標がありません。" } });
       continue;
     }
-    const splice = rewriteStatement(snapshot, eligibility.target, use.point, use.reference, mode);
+    const sourcePlan=sourceOrigin&&uniqueTargetIds.length===1?planSourceAbsolutePointFromBase(snapshot,targetId,currentBase,mode):null;
+    const splice = sourceOrigin?sourcePlan?.splice:rewriteStatement(snapshot, eligibility.target, use.point, use.reference, mode);
+    if(sourcePlan)sourceBaseReference=sourcePlan.reference;
     if (!splice) {
       skippedTargets.push({ targetId, reason: { code: "source-rewrite-failed", message: "対象 statement を安全に書き換えられません。" } });
       continue;
@@ -655,7 +692,8 @@ export const planCoordinatePointConversion = ({
     successfulTargetIds,
     successfulTargetCount: successfulTargetIds.length,
     skippedTargets,
-    skippedTargetCount: skippedTargets.length
+    skippedTargetCount: skippedTargets.length,
+    ...(sourceBaseReference?{sourceBaseReference}:{})
   };
 };
 
@@ -672,7 +710,8 @@ export const applyCoordinatePointConversionPlan = (
     snapshot,
     targetIds: plan.targetIds,
     base: plan.base,
-    mode: plan.mode
+    mode: plan.mode,
+    sourceOrigin:plan.sourceBaseReference!==undefined
   });
   if (!sameSplices(plan.splices, revalidated.splices) ||
       plan.successfulTargetIds.length !== revalidated.successfulTargetIds.length ||

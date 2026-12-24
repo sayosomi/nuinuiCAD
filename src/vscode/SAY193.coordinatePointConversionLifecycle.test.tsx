@@ -794,8 +794,8 @@ describe("SAY-193 coordinate conversion Canvas lifecycle", () => {
     const postEditTargetA = postEditState.elements.find((element) => element.name === "TargetA");
     const postEditTargetB = postEditState.elements.find((element) => element.name === "TargetB");
     if (!postEditTargetA || !postEditTargetB) throw new Error("Expected post-edit target points");
-    expect(postEditTargetA.id).not.toBe(targetA.id);
-    expect(postEditTargetB.id).not.toBe(targetB.id);
+    expect(postEditTargetA.id).toBe(targetA.id);
+    expect(postEditTargetB.id).toBe(targetB.id);
     expect(useCadUiStore.getState().selectedElementIds).toEqual([postEditTargetA.id, postEditTargetB.id]);
     lifecycle.evaluationCurrent = true;
     useCadUiStore.getState().setCanvasSelectionEligibility(

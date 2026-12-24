@@ -908,6 +908,7 @@ const h3Source = [
 
 const editorFor = (document = documentFor()): TestEditor => {
   const editBuilder = { replace: trackMock(vi.fn<(range: vscode.Range, value: string) => void>()), insert: trackMock(vi.fn()) };
+  let explicitSelections: MockSelection[] | undefined;
   const editor = {
     document,
     selection: {
@@ -916,7 +917,8 @@ const editorFor = (document = documentFor()): TestEditor => {
       start: { line: 1, character: 0 },
       end: { line: 1, character: 0 }
     },
-    selections: [],
+    get selections(): MockSelection[] { return explicitSelections ?? [this.selection]; },
+    set selections(value:MockSelection[]) { explicitSelections=value; },
     editBuilder,
     revealRange: trackMock(vi.fn()),
     edit: fixtureMock(async (callback: (builder: typeof editBuilder) => void) => {
