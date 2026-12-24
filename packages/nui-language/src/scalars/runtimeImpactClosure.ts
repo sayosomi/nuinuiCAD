@@ -15,7 +15,7 @@ export type RuntimeImpactClosure = {
   endpointIds:ReadonlySet<string>;
 };
 export type RuntimeImpactResult = {status:"impact";closure:RuntimeImpactClosure}|
-  {status:"unproved-edge"|"unproved-recipe"|"unproved-endpoint";endpointId:string};
+  {status:"unproved-edge"|"unproved-recipe"|"unproved-endpoint"|"unproved-controller";endpointId:string};
 const endpointFor=(graph:TypedDependencyGraph,id:string)=>graph.directByEndpointId.get(id)?.[0]?.from??
   graph.reverseByEndpointId.get(id)?.[0]?.to;
 
@@ -24,6 +24,10 @@ const endpointFor=(graph:TypedDependencyGraph,id:string)=>graph.directByEndpoint
  * guards are allowed only when the caller supplies verified branch facts. */
 export const typedRuntimeImpactClosure = (graph:TypedDependencyGraph,seeds:RuntimeImpactSeeds,
   branches:TypedDependencyBranchSelection=new Map()):RuntimeImpactResult=>{
+  if(branches.size){
+    const checked=checkRuntimeDependencyActivationSelections(graph,branches);
+    if(checked.status!=="activation-census")return {status:"unproved-controller",endpointId:checked.controllerId};
+  }
   const bindings=new Set(seeds.bindings),versions=new Set(seeds.versions),elements=new Set(seeds.elements);
   const stages=new Set<string>(),values=new Set(seeds.values),recipes=new Set(seeds.recipes);
   const moduleOccurrences=new Set<string>(),styleProperties=new Set<string>();

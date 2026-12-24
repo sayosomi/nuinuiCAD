@@ -48,7 +48,7 @@ const map=<V>(values:ReadonlyMap<string,V>|undefined,project:(row:V)=>unknown)=>
 const projectors={
   labelPresentation:()=>undefined,
   computedGeometry:(e:EvaluationResult)=>map(e.computedGeometry,geometryShape),
-  mirrorCopyPreviews:(e:EvaluationResult)=>map(e.mirrorCopyPreviews,preview=>({groups:preview.groups.map(group=>({
+  mirrorCopyPreviews:(e:EvaluationResult)=>map(e.mirrorCopyPreviews,preview=>({...preview,groups:preview.groups.map(group=>({
     ...group,segments:geometryShape(group.segments)
   }))})),
   transformationStageGeometry:(e:EvaluationResult)=>map(e.transformationStageGeometry,geometryShape),

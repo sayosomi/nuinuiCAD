@@ -31,9 +31,10 @@ describe("compiler runtime impact closure",()=>{
 
   it("distinguishes known inactive, known active and unproved dynamic branches",()=>{
     const dependency=element("Point"),reader=element("ConditionalReader");
-    const guard={controllerId:"controller",branch:"then"};
+    const guard={controllerId:"controller",branch:"then",controllerExpression:{kind:"booleanLiteral",type:{kind:"boolean"},value:true,span:{start:0,end:1}}} as const;
     const g=graph([edge(reader,dependency,{requiredness:"conditional",activation:{guards:[guard]}})]);
     expect(typedRuntimeImpactClosure(g,{elements:["Point"]}).status).toBe("unproved-edge");
+    expect(typedRuntimeImpactClosure(g,{elements:["Point"]},new Map([["controller","forged"]]))).toEqual({status:"unproved-controller",endpointId:"controller"});
     const active=typedRuntimeImpactClosure(g,{elements:["Point"]},new Map([["controller","then"]]));
     const inactive=typedRuntimeImpactClosure(g,{elements:["Point"]},new Map([["controller","else"]]));
     if(active.status!=="impact"||inactive.status!=="impact")throw Error("Known guard not admitted");

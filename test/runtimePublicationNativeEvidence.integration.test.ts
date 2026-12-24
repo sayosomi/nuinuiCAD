@@ -49,6 +49,13 @@ it("#3013 native evidence is tied to the actual process response and exact prepa
     const missingPreview=structuredClone(raw);
     delete (missingPreview.mirrorCopyPreviews![0] as Partial<typeof previews[number]>).preview;
     expect(inspectRuntimePublication(missingPreview)).toEqual({status:"malformed-publication",field:"mirrorCopyPreviews"});
+    const forgedPreview=structuredClone(raw);
+    Object.assign(forgedPreview.mirrorCopyPreviews![0]!.preview,{forgedOwnerId:"other"});
+    const decodedForged=inspectRuntimePublication(forgedPreview);
+    expect(decodedForged.status).toBe("decoded");
+    if(decodedForged.status!=="decoded")throw Error("Expected projector negative");
+    expect(verifyRuntimeScheduleCensus(compiled,prepared,decodedForged.result))
+      .toEqual({status:"schedule-mismatch",fields:["mirrorCopyPreviews"]});
     const previewId=previews[0]!.elementId;
     expect(verifyStaticRuntimePublicationCensus(census.census,{...a.observation.result,mirrorCopyPreviews:new Map([[previewId,undefined]]) as never}))
       .toEqual({status:"publication-type-mismatch",field:"mirrorCopyPreviews",key:previewId});
