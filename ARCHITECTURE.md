@@ -813,7 +813,7 @@ filled operands and markers, Module inputs, and the existing whole-measurement
 routes share that type classification. The role inventory is checked against
 explicit admission and outstanding proof dispositions by
 `dslGeometryReferenceCoverage.test.ts`; a new role cannot silently inherit
-support. Source Pick uses the compiler-owned logical source map and exact
+support. The [registered coverage matrix](docs/testing/reference-pick-coverage.md) records owner/state coverage and explicit proof limits. Source Pick uses the compiler-owned logical source map and exact
 statement identity. Whole measurement operands use the same
 signature-to-physical-slot projection for a value and a marker; this source
 proof alone is not authorization for a runtime occurrence or a native edit.

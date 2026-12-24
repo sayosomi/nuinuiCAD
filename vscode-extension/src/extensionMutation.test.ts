@@ -503,8 +503,9 @@ it("#2607 registered Module endpoint Pick omits the extract that depends on its 
     "namespace Closed {", "transformCopy Seed(startPoint: (0,2), parts: [Part: Safe])", "}",
     "curve Outline = bezier(", "  start: " + operand + ",", "  end: (20, 10),", "  startAngle: 10, startLength: 2, endAngle: 0, endLength: 2", ")",
     "extract Cut(source: Outline, parts: [Top: start..end])",
+    "line Further=offset(sources:[Cut.Top],distance:2,side:@right)",
     "namespace Sibling {", "extract Cut(source: Safe, parts: [Top: start..end])", "}",
-    "}", "}", "example {", "instance Demo = Draft()", "}"
+    "}", "}", "example {", "instance Demo = Draft()", "instance Second = Draft()", "}"
   ].join("\n");
   const registry = createOpenDocumentAnalysisRegistry({ stagedRootScalarReferenceRoles: true });
   const host = createVscodeModuleMultiDocumentHost(registry, true);
@@ -544,7 +545,7 @@ it("#2607 registered Module endpoint Pick omits the extract that depends on its 
     expect(started.candidateReferences).toContainEqual(expect.objectContaining({
       authoredMember: { receiver: expect.stringMatching(/Sibling::Cut$/), name: "Top" }, pointKey: "start"
     }));
-    expect(started.candidateReferences.some(ref => ref.authoredMember?.name === "Top" &&
+    expect(started.candidateReferences.some(ref => /(?:^|::)(Outline|Further)$/.test(ref.base)||ref.authoredMember?.name === "Top" &&
       !ref.authoredMember.receiver.includes("Sibling"))).toBe(false);
     expect(editor.edit).not.toHaveBeenCalled();
     expect(doc.getText()).toBe(source);
@@ -1301,6 +1302,13 @@ describe("#2570 S2b2 registered mutation contract", () => {
   // Independently authored runtime-valid examples, not generated expectations
   // from the production role registry. Coincident alternate geometry gives
   // a strict same-shape oracle while the actual Source reference changes.
+  // A shared test fixture wrapper puts every role through the actual same
+  // file, Example and five-level namespace/Module paths (two native instances).
+  const scopedPureFixture=(body:string[],scope:string)=>{
+    const named=["namespace N1 {","namespace N2 {","namespace N3 {","namespace N4 {","namespace N5 {",...body,"}","}","}","}","}"];
+    return ["nui 1",...(scope==="root"?body:scope==="example"?["example {",...named,"}"]:
+      ["module M() {",...named,"}","example {","instance One=M()","instance Two=M()","}"])].join("\n");
+  };
   const pureSingleRows=[
     ["point.offset.from","point","offset(from: P,dx:2,dy:3)","P","PA"],
     ["point.polar.from","point","polar(from: P,angle:0,distance:3)","P","PA"],
@@ -1330,7 +1338,7 @@ describe("#2570 S2b2 registered mutation contract", () => {
     expect(pureSingleRows.map(row=>row[0]).sort()).toEqual(lang.geometryPureConstructionReferenceInventory()
       .filter(row=>row.role?.multiplicity==="single"&&row.structure!=="intermediates").map(row=>row.id).sort());
   });
-  it.each(pureSingleRows.flatMap(row=>["occupied","marker","blank"].map(mode=>({row,mode}))))("#2997 S3 matrix $row.0 $mode",async({row,mode})=>{
+  it.each(pureSingleRows.flatMap(row=>["root","example","module"].flatMap(scope=>["occupied","marker","blank"].map(mode=>({row,mode,scope})))))("#2997 S3/S6 matrix $row.0 $mode $scope",async({row,mode,scope})=>{
     const [id,type,expression,old,alt]=row,key=id.split(".").at(-1)!;
     const base=["nui 1","point P=coordinate(x:0,y:0)","point PA=coordinate(x:0,y:0)",
       "point Q=coordinate(x:20,y:0)","point QA=coordinate(x:20,y:0)","point R=coordinate(x:10,y:10)","point RA=coordinate(x:10,y:10)",
@@ -1345,7 +1353,8 @@ describe("#2570 S2b2 registered mutation contract", () => {
     const expectedExpression=expression.replace(key+": "+old,key+": "+alt);
     expect(complete).toContain(key+": "+input);
     expect(expectedExpression).not.toBe(expression);
-    const raw=[...base,"const Expected:"+type+"="+expression,complete,type+" Out=from(source:Result)"].join("\n");
+    const body=[...base.slice(1),"const Expected:"+type+"="+expression,complete,type+" Out=from(source:Result)"];
+    const raw=scopedPureFixture(body,scope);
     await setupNative(raw,"pure:"+key,input,async({run,replies,proof,doc,host,rust,patches,emit,undo,redo})=>{
       const native=doc as unknown as vscode.TextDocument;
       const before=mode==="occupied"?await host.languageSemanticSnapshotFor(native):await host.unassignedReferencePickSemanticSnapshotFor(native,proof.from);
@@ -1374,20 +1383,23 @@ describe("#2570 S2b2 registered mutation contract", () => {
       const evaluation=await rust.evaluate(candidate.document.elements,buildEvaluationOptions({compiledDocument:candidate,evaluationLimitIndex:undefined}));
       expect(evaluation.errors).toEqual([]);
       expect(evaluation.geometryValueErrors??[]).toEqual([]);
-      expect(evaluation.computedGeometry.filter(value=>value.name==="Out")).toHaveLength(1);
+      expect(evaluation.computedGeometry.filter(value=>value.name==="Out")).toHaveLength(scope==="module"?2:1);
       const idFor=(name:string)=>{
         const index=candidate.statements.findIndex(statement=>statement.kind==="typedDeclaration"&&statement.name===name);
         return candidate.statementMap.statementIdByStatementIndex?.get(index);
       };
-      const resultRow=evaluation.computedGeometryValues?.find(entry=>entry.occurrence.sourceStatementId===idFor("Result"));
-      const expectedRow=evaluation.computedGeometryValues?.find(entry=>entry.occurrence.sourceStatementId===idFor("Expected"));
-      expect(resultRow?.value).toBeDefined();
-      expect(resultRow?.value).toEqual(expectedRow?.value);
-      // The actual recompiled input is the independent alternate symbol,
-      // even though the test deliberately supplies coincident geometry.
-      const referenceSites=candidate.moduleSemanticAnalysis?.rootGeometryReferencesByStatementId.get(idFor("Result")!)??
-        candidate.sourceSemanticAnalysis?.rootGeometryReferencesByStatementId.get(idFor("Result")!);
-      const resolved=referenceSites?.filter(site=>site.parameterKey===key&&site.reference.source===alt);
+      const resultRows=evaluation.computedGeometryValues?.filter(entry=>entry.occurrence.sourceStatementId===idFor("Result"))??[];
+      const expectedRows=evaluation.computedGeometryValues?.filter(entry=>entry.occurrence.sourceStatementId===idFor("Expected"))??[];
+      expect(resultRows).toHaveLength(scope==="module"?2:1);expect(expectedRows).toHaveLength(resultRows.length);
+      for(const resultRow of resultRows){
+        const expectedRow=expectedRows.find(row=>JSON.stringify(row.occurrence.instancePath)===JSON.stringify(resultRow.occurrence.instancePath));
+        expect(expectedRow?.value).toBeDefined();expect(resultRow.value).toEqual(expectedRow?.value);
+      }
+      // Independent Source symbol oracle, not merely coincident coordinates.
+      const semantic=candidate.moduleSemanticAnalysis??candidate.sourceSemanticAnalysis;
+      const referenceSites=scope==="module"?semantic?.definitions.flatMap(d=>d.bodyStatements).find(row=>row.statementId===idFor("Result"))?.geometryReferences:
+        semantic?.rootGeometryReferencesByStatementId.get(idFor("Result")!);
+      const resolved=referenceSites?.filter(site=>site.parameterKey===(scope==="module"?"construction:"+key:key)&&site.reference.source===alt);
       expect(resolved).toHaveLength(1);
       expect(resolved?.[0]?.reference.target?.kind).toBe("sourceGeometry");
       await undo();expect(doc.getText()).toBe(raw);await redo();expect(doc.getText()).toBe(expected);
@@ -1654,8 +1666,8 @@ describe("#2570 S2b2 registered mutation contract", () => {
     expect(lang.geometryPureConstructionReferenceInventory().filter(row=>row.role?.multiplicity==="multiple"||row.structure==="intermediates")
       .map(row=>row.id).sort()).toEqual([...structuredPureRows.map(row=>row.id),"curve.bezier.intermediates"].sort());
   });
-  it.each(structuredPureRows.flatMap(row=>["occupied","whole-marker","whole-blank","member-marker"].map(mode=>({row,mode}))))(
-    "#2997 S4 $row.id $mode",async({row,mode})=>{
+  it.each(structuredPureRows.flatMap(row=>["root","example","module"].flatMap(scope=>["occupied","whole-marker","whole-blank","member-marker"].map(mode=>({row,mode,scope})))))(
+    "#2997 S4/S6 $row.id $mode $scope",async({row,mode,scope})=>{
       const base=["nui 1","point P=coordinate(x:0,y:0)","point PA=coordinate(x:0,y:0)",
         "point Q=coordinate(x:20,y:0)","point QA=coordinate(x:20,y:0)","point R=coordinate(x:20,y:10)","point RA=coordinate(x:20,y:10)",
         "line Edge=segment(start:P,end:Q)","line EdgeA=segment(start:PA,end:QA)","line Cross=segment(start:Q,end:R)","line CrossA=segment(start:QA,end:RA)"];
@@ -1664,7 +1676,7 @@ describe("#2570 S2b2 registered mutation contract", () => {
         row.expression.replace(row.old,mode==="occupied"?row.old:mode==="whole-marker"?"<?>":"");
       const input=member?"<?>":mode==="occupied"?row.old:mode==="whole-marker"?"<?>":"";
       const alternatives=member?[row.alternate[0]]:row.alternate;
-      const raw=[...base,"const Expected:path="+row.expression,"const Result:path="+expression,"path Out=from(source:Result)"].join("\n");
+      const raw=scopedPureFixture([...base.slice(1),"const Expected:path="+row.expression,"const Result:path="+expression,"path Out=from(source:Result)"],scope);
       await setupNative(raw,member?"concrete-edge":"pure:"+row.key,input,async({run,replies,proof,doc,host,rust,patches,emit,undo,redo})=>{
         const native=doc as unknown as vscode.TextDocument;
         const before=mode==="occupied"?await host.languageSemanticSnapshotFor(native):await host.unassignedReferencePickSemanticSnapshotFor(native,proof.from);
@@ -1691,9 +1703,10 @@ describe("#2570 S2b2 registered mutation contract", () => {
         const value=await rust.evaluate(candidate.document.elements,buildEvaluationOptions({compiledDocument:candidate,evaluationLimitIndex:undefined}));
         expect(value.errors).toEqual([]);expect(value.geometryValueErrors??[]).toEqual([]);
         const id=(name:string)=>candidate.statementMap.statementIdByStatementIndex?.get(candidate.statements.findIndex(s=>s.kind==="typedDeclaration"&&s.name===name));
-        const actual=value.computedGeometryValues?.find(row=>row.occurrence.sourceStatementId===id("Result"));
-        const oracle=value.computedGeometryValues?.find(row=>row.occurrence.sourceStatementId===id("Expected"));
-        expect(actual?.value).toBeDefined();expect(actual?.value).toEqual(oracle?.value);
+        const actual=value.computedGeometryValues?.filter(row=>row.occurrence.sourceStatementId===id("Result"))??[];
+        const oracle=value.computedGeometryValues?.filter(row=>row.occurrence.sourceStatementId===id("Expected"))??[];
+        expect(actual).toHaveLength(scope==="module"?2:1);expect(oracle).toHaveLength(actual.length);
+        for(const result of actual)expect(result.value).toEqual(oracle.find(row=>JSON.stringify(row.occurrence.instancePath)===JSON.stringify(result.occurrence.instancePath))?.value);
         await undo();expect(doc.getText()).toBe(raw);await redo();expect(doc.getText()).toBe(expected);
       });
     },20000);
@@ -1937,11 +1950,11 @@ describe("#2570 S2b2 registered mutation contract", () => {
     });
   },20000);
 
-  it.each(["occupied","marker","blank"] as const)("#2997 S4 pure Bézier knot %s",async mode=>{
+  it.each(["root","example","module"].flatMap(scope=>["occupied","marker","blank"].map(mode=>({scope,mode}))))("#2997 S4/S6 pure Bézier knot $scope $mode",async({scope,mode})=>{
     const base=["nui 1","point P=coordinate(x:0,y:0)","point Q=coordinate(x:20,y:0)","point R=coordinate(x:10,y:10)","point RA=coordinate(x:10,y:10)"];
     const formula="bezier(start: P,end: Q,startAngle:45,startLength:4,endAngle:-45,endLength:4,intermediates:[knot(point: R,angle:0,incoming:3,outgoing:3)])";
     const input=mode==="occupied"?"R":mode==="marker"?"<?>":"";
-    const raw=[...base,"const Expected:path="+formula,"const Result:path="+formula.replace("point: R","point: "+input),"path Out=from(source:Result)"].join("\n");
+    const raw=scopedPureFixture([...base.slice(1),"const Expected:path="+formula,"const Result:path="+formula.replace("point: R","point: "+input),"path Out=from(source:Result)"],scope);
     await setupNative(raw,"pure:point",input,async({run,replies,proof,doc,host,rust,patches,emit,undo,redo})=>{
       await run();
       const graph=await vi.waitFor(()=>{
@@ -1960,8 +1973,10 @@ describe("#2570 S2b2 registered mutation contract", () => {
       const value=await rust.evaluate(candidate.document.elements,buildEvaluationOptions({compiledDocument:candidate,evaluationLimitIndex:undefined}));
       expect(value.errors).toEqual([]);expect(value.geometryValueErrors??[]).toEqual([]);
       const id=(name:string)=>candidate.statementMap.statementIdByStatementIndex?.get(candidate.statements.findIndex(s=>s.kind==="typedDeclaration"&&s.name===name));
-      expect(value.computedGeometryValues?.find(row=>row.occurrence.sourceStatementId===id("Result"))?.value)
-        .toEqual(value.computedGeometryValues?.find(row=>row.occurrence.sourceStatementId===id("Expected"))?.value);
+      const actual=value.computedGeometryValues?.filter(row=>row.occurrence.sourceStatementId===id("Result"))??[];
+      const oracle=value.computedGeometryValues?.filter(row=>row.occurrence.sourceStatementId===id("Expected"))??[];
+      expect(actual).toHaveLength(scope==="module"?2:1);expect(oracle).toHaveLength(actual.length);
+      for(const result of actual)expect(result.value).toEqual(oracle.find(row=>JSON.stringify(row.occurrence.instancePath)===JSON.stringify(result.occurrence.instancePath))?.value);
       await undo();expect(doc.getText()).toBe(raw);await redo();expect(doc.getText()).toBe(expected);
     });
   },20000);
@@ -2834,7 +2849,7 @@ describe("#2570 S2b2 registered mutation contract", () => {
     });
   });
 
-  it.each([["root", 0], ["module", 1]] as const)("#2609 starts and commits concrete multiline %s Edge endpoint %i", async (mode, ordinal) => {
+  it.each([["root", 0], ["root",1], ["module",0], ["module", 1]] as const)("#2609 starts and commits concrete multiline %s Edge endpoint %i", async (mode, ordinal) => {
     const old = ordinal === 0 ? "Outer::Seam::A#end" : "Seam::B#start";
     const replacement = ordinal === 0 ? "C" : "D";
     const endpoint = ordinal === 0 ? "end" : "start";
