@@ -621,11 +621,17 @@ export const recordFieldValueSourceFor = (
   return { expression, recordValueExpression, fieldContextPath, fieldOccurrencePath, fieldRecordTarget, mapBinders };
 };
 
+/** Runtime-publication lookup needs a semantic slot and caller identity,
+ * not a fabricated source range. Parser-owned operand targets also satisfy
+ * this shape unchanged. */
+export type ModulePublishedGeometryLookup = Pick<Extract<ModuleGeometrySourceTarget,{kind:"deferredModuleExport"}>,
+  "instanceStatementId" | "instanceIdentity" | "exportName" | "stagePath" | "pointKey">;
+
 /** Resolve the existing public slot in the caller's immediate Module
  * occurrence. Consumers that need provenance may retain this same binding
  * instead of reconstructing the export route from its terminal geometry. */
 export const boundModuleGeometryExport = (
-  target: Extract<ModuleGeometrySourceTarget, { kind: "deferredModuleExport" }>,
+  target: ModulePublishedGeometryLookup,
   currentPath: readonly string[],
   contextsByPath: ReadonlyMap<string, InstanceContext>,
   exportsByPath: ReadonlyMap<string, ReadonlyMap<string, ExportEntry>>,

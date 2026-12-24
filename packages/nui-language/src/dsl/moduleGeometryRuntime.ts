@@ -38,6 +38,7 @@ import {
   type GeometryAlias,
   geometryInputTargetSourceForAlias,
   type RuntimeGeometryInputTarget,
+  type ModulePublishedGeometryLookup,
   type ForGroupOccurrenceInputTargetSource,
   type RuntimeGeometryCollectionNode,
   type InstanceContext,
@@ -136,7 +137,7 @@ export type ModuleGeometryRuntimeCompilation = {
     currentPath: readonly string[]
   ) => RuntimeGeometryInputTarget | null;
   /** The canonical public binding, as well as the lowered input it supplies. */
-  resolvePublishedGeometryInput?: (target: Extract<ModuleGeometrySourceTarget, { kind: "deferredModuleExport" }>, instancePath: readonly string[]) => {
+  resolvePublishedGeometryInput?: (target: ModulePublishedGeometryLookup | Extract<ModuleGeometrySourceTarget, { kind: "deferredModuleExport" }>, instancePath: readonly string[]) => {
     instancePath: readonly string[];
     exported: Extract<ResolvedModuleExport, { kind: "geometry" }>;
     input: RuntimeGeometryInputTarget;

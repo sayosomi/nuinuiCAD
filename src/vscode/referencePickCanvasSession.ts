@@ -45,7 +45,7 @@ import {
   type ReferencePickHover,
   type ReferencePickSession
 } from "../model/referencePickSession";
-import type { CanonicalGeometrySourceReference } from "../model/moduleSemanticCandidateBoundary";
+import { proveGraphPublishedDrawableForPick, type CanonicalGeometrySourceReference } from "../model/moduleSemanticCandidateBoundary";
 import type { EvaluationResult } from "../types/geometry";
 import {
   referencePickReferenceKey,
@@ -77,68 +77,42 @@ const nestedSavedDraftExportAllowed = (
   target: DslReferencePickTarget,
   examples: ReadonlySet<string>,
   candidate: ReferencePickCandidate,
-  option: ReferencePickCandidateOption
+  option: ReferencePickCandidateOption,
+  evaluation: EvaluationResult
 ): boolean => {
-  const member = option.reference.authoredMember;
-  const original = authored.moduleRuntimeContext;
-  const projected = execution.moduleRuntimeContext;
-  const materialization = execution.moduleMaterialization;
-  const origin = materialization?.originByRuntimeElementId.get(candidate.elementId);
-  const rootId = original?.rootDocumentId;
-  if (!member || option.reference.occurrenceIndex !== undefined || target.syntax === "transformationTarget" ||
-      !original?.graph.valid || !projected?.valid || !projected.graph.valid || !rootId ||
-      projected.rootDocumentId !== rootId || materialization?.rootDocumentId !== rootId ||
-      original.graph.rootSource.normalizedSource !== projected.graph.rootSource.normalizedSource ||
-      original.graph.rootSource.sourceRevision !== target.sourceAnchor.sourceRevision ||
-      projected.graph.rootSource.sourceRevision !== target.sourceAnchor.sourceRevision ||
-      origin?.kind !== "moduleBody" || origin.instancePath.length !== 2 || origin.runtimeInstancePath?.length !== 2 ||
-      !origin.sourceDocumentId || origin.sourceDocumentId === rootId || origin.source?.kind !== "dependency-saved" ||
-      origin.source.documentId !== origin.sourceDocumentId || !origin.sourceIdentity ||
-      origin.sourceIdentity.documentId !== origin.sourceDocumentId ||
-      origin.sourceIdentity.localIdentity !== origin.sourceStatementId) return false;
-
-  const [outerId, nestedId] = origin.instancePath;
-  if (!outerId || !nestedId || !examples.has(outerId) || outerId === nestedId) return false;
-  const fingerprint = projected.graph.dependencyFingerprints.get(origin.sourceDocumentId);
-  if (!fingerprint || original.graph.dependencyFingerprints.get(origin.sourceDocumentId) !== fingerprint ||
-      origin.source.savedSourceFingerprint !== fingerprint) return false;
-
-  const instances = authored.moduleSemanticAnalysis?.instancesByStatementId;
-  const outer = instances?.get(outerId);
-  const nested = instances?.get(nestedId);
-  const caller = origin.callerModuleDefinitionIdentity;
-  const callee = origin.moduleDefinitionIdentity;
-  if (!caller || caller.documentId !== rootId || !callee || callee.documentId !== origin.sourceDocumentId ||
-      outer?.identity?.documentId !== rootId || outer.identity.localIdentity !== outerId ||
-      nested?.identity?.documentId !== rootId || nested.identity.localIdentity !== nestedId ||
-      outer.calleeResolution !== "resolved" || nested.calleeResolution !== "resolved" ||
-      !nested.authoredCalleeImport || outer.callerModuleDefinitionStatementId !== null ||
-      nested.callerModuleDefinitionIdentity?.documentId !== caller.documentId ||
-      nested.callerModuleDefinitionIdentity.localIdentity !== caller.localIdentity ||
-      outer.callee?.definitionIdentity?.documentId !== caller.documentId ||
-      outer.callee.definitionIdentity.localIdentity !== caller.localIdentity ||
-      nested.callee?.definitionIdentity?.documentId !== callee.documentId ||
-      nested.callee.definitionIdentity.localIdentity !== callee.localIdentity) return false;
-  const outerExecution = projected.instanceFor(outer.identity);
-  const nestedExecution = projected.instanceFor(nested.identity);
-  if (!outerExecution || !nestedExecution) return false;
-  const runtimePath = projected.runtimePathForInstance(projected.runtimePathForInstance([], outerExecution), nestedExecution);
-  if (runtimePath.some((step, index) => step !== origin.runtimeInstancePath?.[index])) return false;
-
-  const owner = original.definitionFor(caller);
-  if (owner?.identity?.documentId !== rootId || !owner.bodyStatementIds.includes(target.sourceAnchor.statementId) ||
-      !owner.bodyStatementIds.includes(nestedId)) return false;
-  const publicMembers = projected.definitionFor(callee)?.exports.filter(entry =>
-    entry.kind === "geometry" && entry.name === member.name);
-  const exported = publicMembers?.length === 1 ? publicMembers[0]?.exportedIdentity : undefined;
-  if (!exported || exported.documentId !== origin.sourceIdentity.documentId ||
-      exported.localIdentity !== origin.sourceIdentity.localIdentity) return false;
-
-  const exact = referencePickSourceIdentityAtTarget(authored, target, option.reference);
-  return Boolean(exact?.declarationDocumentId === exported.documentId &&
-    exact.declarationStatementId === exported.localIdentity && exact.moduleInstanceStatementIds.length === 1 &&
-    exact.moduleInstanceStatementIds[0] === nestedId && exact.moduleInstanceIdentityKeys?.length === 1 &&
-    exact.moduleInstanceIdentityKeys[0] === moduleSemanticIdentityKey(nested.identity));
+  const member=option.reference.authoredMember;
+  const original=authored.moduleRuntimeContext,projected=execution.moduleRuntimeContext;
+  const origin=execution.moduleMaterialization?.originByRuntimeElementId.get(candidate.elementId);
+  const rootId=original?.rootDocumentId;
+  if(!member||option.reference.occurrenceIndex!==undefined||target.syntax==="transformationTarget"||
+    !original?.graph.valid||!projected?.graph.valid||!sameSavedCandidateSources(authored,execution)||!rootId||
+    original.graph.rootSource.normalizedSource!==projected.graph.rootSource.normalizedSource||
+    projected.graph.rootSource.sourceRevision!==target.sourceAnchor.sourceRevision||
+    origin?.kind!=="moduleBody"||origin.instancePath.length<2||
+    origin.source?.kind!=="dependency-saved"||origin.sourceDocumentId===rootId)return false;
+  const [outerId,nestedId]=origin.instancePath;
+  if(!outerId||!nestedId||!examples.has(outerId))return false;
+  const outer=authored.moduleSemanticAnalysis?.instancesByStatementId.get(outerId);
+  const nested=authored.moduleSemanticAnalysis?.instancesByStatementId.get(nestedId);
+  if(!outer?.identity||!nested?.identity||outer.identity.documentId!==rootId||nested.identity.documentId!==rootId||
+    !outer.callee?.definitionIdentity||nested.callerModuleDefinitionIdentity?.documentId!==rootId||
+    nested.callerModuleDefinitionStatementId!==outer.callee.definitionStatementId||!nested.authoredCalleeImport)return false;
+  const owner=original.definitionFor(outer.callee.definitionIdentity);
+  if(!owner?.bodyStatementIds.includes(target.sourceAnchor.statementId)||!owner.bodyStatementIds.includes(nestedId))return false;
+  const outerExecution=projected.instanceFor(outer.identity);
+  const nestedExecution=projected.instanceFor(nested.identity);
+  if(!outerExecution||!nestedExecution?.callee?.definitionIdentity)return false;
+  const exported=projected.definitionFor(nestedExecution.callee.definitionIdentity)?.exports.filter(entry=>entry.kind==="geometry"&&entry.name===member.name);
+  const entry=exported?.length===1?exported[0]:undefined;
+  if(entry?.kind!=="geometry"||!entry.exportedIdentity||
+    (entry.interfaceType!=="point"&&entry.interfaceType!=="line"&&entry.interfaceType!=="path"))return false;
+  const proved=proveGraphPublishedDrawableForPick(execution,outerExecution,candidate.elementId,entry.interfaceType,evaluation,1);
+  if(!proved.some(row=>row.name===entry.name&&row.exportedStatementId===entry.exportedStatementId&&row.exportedIdentity?.documentId===entry.exportedIdentity?.documentId))return false;
+  const exact=referencePickSourceIdentityAtTarget(authored,target,option.reference);
+  return Boolean(exact?.declarationDocumentId===entry.exportedIdentity.documentId&&
+    exact.declarationStatementId===entry.exportedIdentity.localIdentity&&exact.moduleInstanceStatementIds.length===1&&
+    exact.moduleInstanceStatementIds[0]===nestedId&&exact.moduleInstanceIdentityKeys?.length===1&&
+    exact.moduleInstanceIdentityKeys[0]===moduleSemanticIdentityKey(nested.identity));
 };
 
 export type VscodeReferencePickCanvasSession = {
@@ -753,11 +727,20 @@ export const startVscodeReferencePickCanvasSession = ({
         if(!origin||!runtime)return [];
         const options=candidate.options.filter(option=>{
           const exact=referencePickSourceIdentityAtTarget(compiled,target,option.reference);
-          if(!exact||exact.declarationStatementId!==origin.sourceStatementId||
-             exact.declarationDocumentId&&exact.declarationDocumentId!==origin.sourceDocumentId)return false;
-          return runtime.length===path.length?origin.sourceDocumentId===compiled.moduleRuntimeContext?.rootDocumentId:
-            !!option.reference.authoredMember&&exact.moduleInstanceStatementIds.length>0&&
-            origin.instancePath[path.length]===exact.moduleInstanceStatementIds[0];
+          if(!exact)return false;
+          if(runtime.length===path.length)return exact.declarationStatementId===origin.sourceStatementId&&
+            (!exact.declarationDocumentId||exact.declarationDocumentId===origin.sourceDocumentId)&&
+            origin.sourceDocumentId===compiled.moduleRuntimeContext?.rootDocumentId;
+          if(!graphDraft||!option.reference.authoredMember||exact.moduleInstanceStatementIds.length!==1||
+             origin.instancePath[path.length]!==exact.moduleInstanceStatementIds[0])return false;
+          const graph=graphDraft.moduleRuntimeContext;
+          const outerId=origin.instancePath[0],rootId=graph?.rootDocumentId;
+          const outer=outerId&&rootId?graph?.instanceFor({documentId:rootId,localIdentity:outerId}):undefined;
+          const type=candidate.actualGeometryInterface;
+          if(!outer||(type!=="point"&&type!=="line"&&type!=="path"))return false;
+          return proveGraphPublishedDrawableForPick(graphDraft,outer,candidate.elementId,type,candidateEvaluation,path.length).some(entry=>
+            entry.name===option.reference.authoredMember?.name&&entry.exportedStatementId===exact.declarationStatementId&&
+            entry.exportedIdentity?.documentId===exact.declarationDocumentId);
         });
         return options.length?[{...candidate,options}]:[];
       }
@@ -779,7 +762,7 @@ export const startVscodeReferencePickCanvasSession = ({
       if (localOccurrence) return [candidate];
       if (!graphDraft || (exactMarkedSlot?.role !== target.role && moduleArgumentDraft?.slot.role!==target.role)) return [];
       const options = candidate.options.filter(option =>
-        nestedSavedDraftExportAllowed(compiled, graphDraft, target, exampleInstances, candidate, option));
+        nestedSavedDraftExportAllowed(compiled, graphDraft, target, exampleInstances, candidate, option, candidateEvaluation));
       return options.length ? [{ ...candidate, options }] : [];
     });
   // A shared authored construction may be evaluated by several Example

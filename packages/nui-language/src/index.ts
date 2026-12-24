@@ -36,6 +36,7 @@ export { pureConstructionDraftSourceAt, pureConstructionDraftReplacementMatches,
 export { occupiedImmutableGeometryReferenceSource, occupiedConstructionPickSource, ordinaryConstructionDraftOwnerAt, ordinaryConstructionDraftSource, ordinaryConstructionDraftReplacementMatches, occupiedStructuredPickSource, occupiedStructuredPickCollectionSeed, structuredReplacementMatches } from "./dsl/dslStructuredReferenceSource";
 export * from "./dsl/dslSourceValueStepQuery";
 export * from "./dsl/dslReferenceSpellingQuery";
+export { proveGraphModuleBodyOrigin, proveModuleInstance, sameRuntimePath } from "./dsl/dslModuleScalarSourceProof";
 export * from "./dsl/dslSourceGeometryReferenceCopyQuery";
 export * from "./dsl/dslRandomNumberSourceEditQuery";
 export * from "./dsl/dslFixedColorQuery";

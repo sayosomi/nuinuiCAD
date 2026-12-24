@@ -2872,7 +2872,7 @@ describe("#2570 S2a registered transformCopy slot command (contract fixture)", (
     [false, true].flatMap(seed => (mode === "unused-record" ? [false, true] : [true])
       .map(forwarded => ({ mode, seed, forwarded, hops: 1 }))));
   const twoHopPointCases = (["local", "saved", "saved-leaf"] as const).flatMap(mode =>
-    [false, true].flatMap(seed => (mode === "saved-leaf" ? [2] : [2, 3])
+    [false, true].flatMap(seed => (mode === "saved-leaf" ? [2] : [2, 3, 5])
       .map(hops => ({ mode, seed, forwarded: true, hops }))));
   it.each([...singleHopPointCases, ...twoHopPointCases])(
     "#2656/#2691 root offset.from publication (mode=$mode hops=$hops forwarded=$forwarded public seed=$seed)",
@@ -2894,10 +2894,12 @@ describe("#2570 S2a registered transformCopy slot command (contract fixture)", (
         ...(hops >= 2 ? ["module WrapPoint(X: number) {",
           `  instance Leaf = ${savedLeaf ? "leaf::" : ""}ChildPoint(X: X)`,
           "  export { Pin: Leaf.Pin, Wire: Leaf.Wire }", "}"] : []),
-        ...(hops === 3 ? ["module MorePoint(X: number) {", "  instance Wrap = WrapPoint(X: X)",
-          "  export { Pin: Wrap.Pin, Wire: Wrap.Wire }", "}"] : []),
+        ...Array.from({length:Math.max(0,hops-2)},(_,index)=>[
+          `module MorePoint${index}(X: number) {`,
+          `  instance Wrap = ${index===0?"WrapPoint":`MorePoint${index-1}`}(X: X)`,
+          "  export { Pin: Wrap.Pin, Wire: Wrap.Wire }", "}"]).flat(),
         "export module PanelPoint(X: number) {",
-        `  instance Inner = ${hops === 3 ? "MorePoint" : hops === 2 ? "WrapPoint" : "ChildPoint"}(X: X)`,
+        `  instance Inner = ${hops >= 3 ? `MorePoint${hops-3}` : hops === 2 ? "WrapPoint" : "ChildPoint"}(X: X)`,
         ...(forwarded ? ["  export { Edge: Inner.Pin, Wrong: Inner.Wire }"] :
           ["  point LocalPin = coordinate(x:X,y:3)", "  export { Edge: LocalPin, Wrong: Inner.Wire }"]), "}"
       ];
@@ -2952,38 +2954,9 @@ describe("#2570 S2a registered transformCopy slot command (contract fixture)", (
           if (session.status !== "started") throw Error("The exact occupied point has no canonical Pick candidate");
           return session;
         };
-        if (hops === 3) {
-          await run();
-          if (seed) {
-            // A migrated local slot must not emit an unverified start when
-            // the seed exceeds the bounded publication proof either.
-            await vi.waitFor(() => expect(mocks.showErrorMessage).toHaveBeenCalled());
-            expect(replies().some(message => message.type === "referencePickStartRequest")).toBe(false);
-          } else {
-            const request = await vi.waitFor(() => {
-              const posted = replies().findLast(message => message.type === "referencePickStartRequest");
-              if (!posted) throw Error("Expected registered request for the bounded-occurrence control");
-              return posted;
-            });
-            const result = request.graphSnapshot?.result ?? startVscodeReferencePickCanvasSession({
-              request, compiled: before,
-              source: { normalizedSource: source, sourceRevision: before.spans.sourceMap.sourceRevision },
-              evaluation: state, evaluationIsCurrent: true, authoritativeDocumentUri: native.uri.toString(),
-              authoritativeDocumentVersion: native.version
-            }).result;
-            if (seed) expect(result.status).toBe("rejected");
-            else {
-              if (result.status !== "started") throw Error("Expected normal point Pick");
-              expect(result.candidateReferences.map(ref => sourceReferenceText(ref, true))).toEqual(["Seed"]);
-              await emit(result);
-              await emit({ ...result, status: "confirmed", resultKind: "geometry",
-                references: [{ base: "B::Edge", authoredMember: { receiver: "B", name: "Edge" } }] });
-            }
-          }
-          expect(patches).toEqual([]);
-          expect(doc.getText()).toBe(source);
-          return;
-        }
+        // #2997 replaces the old fixed-hop refusal with a complete
+        // graph-qualified forwarding proof. All depths exercise the same
+        // actual binding, privacy, exact edit, and native evaluation oracle.
         let session = await open();
         const refs = session.candidateReferences ?? [];
         const choices = refs.filter(ref => ref.authoredMember?.name === "Edge");

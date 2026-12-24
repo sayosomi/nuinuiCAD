@@ -840,6 +840,16 @@ explicit named draft entry (not a hit-test candidate) only by an exact
 Host-issued per-member native proof. The current key-based multi-select UI
 cannot represent repeated identical authored entries; such a draft fails
 closed rather than silently collapsing them.
+For a whole published geometry operand, the graph-backed candidate boundary
+uses the shared document-qualified Module call-chain proof and the runtime's
+canonical public binding. Each forwarding export is verified against the
+same terminal drawable; static namespaces do not add runtime hops and no
+fixed Module depth is assumed. The particular published stage's complete
+native geometry payload must equal the current final drawn payload. Missing,
+different-stage, hidden, private, or unrelated owner/instance candidates do
+not become selectable by name or coordinate similarity. For a draft, Source
+lookup uses the authored scopes while runtime provenance uses only the
+matching compiler-projected execution and saved dependency fingerprints.
 For an occupied ordinary geometry operand, the immutable old input and
 initial Canvas selection have separate proof obligations. Exact authored
 parameter/semantic identity, lowered native input, every compiler-owned
