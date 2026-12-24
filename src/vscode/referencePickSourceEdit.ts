@@ -377,7 +377,7 @@ export const planVscodeReferencePickSourceEdit = ({
   // Workbench snippet insertion can decline or mirror an already active
   // snippet's placeholders. A proved draft marker is a literal one-cell
   // document transaction, regardless of the construct that owns the slot.
-  const literalDraftMarker = targetProof.oldText === "<?>" && exactGraphDraftSlot &&
+  const literalDraftMarker = (targetProof.oldText === "<?>"||targetProof.oldText === "") && exactGraphDraftSlot &&
     compiled.graphUnassignedReferenceTargets?.get(target.sourceAnchor.statementIndex)?.some(slot =>
       slot.range.from === target.range.from && slot.range.to === target.range.to &&
       slot.role === target.role && slot.geometryInterface === target.expectedGeometryInterface&&(slot.multiplicity??"single")===target.multiplicity);

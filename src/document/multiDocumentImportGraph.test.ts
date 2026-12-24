@@ -1200,3 +1200,34 @@ it("uses one public grammar and exact saved artifact / root identity for every e
   expect(mismatch.document).not.toBeNull();
   expect(mismatch.diagnostics).toEqual([]);
 });
+
+describe("#3012 exact ordinary blank graph admission",()=>{
+  const prefix="nui 1\npoint A=coordinate(x:0,y:0)\n";
+  const blank=prefix+"line Segment=segment(start:,end:A)";
+  const build=(source:string,rootPurpose:"authoring"|"formal-output"="authoring",saved:ReadonlyMap<string,DependencySavedSourceSnapshot>=new Map())=>
+    buildMultiDocumentImportGraph({root:rootSource("ordinary-blank",source),rootPurpose,
+      declarationContributors:[moduleDeclarationContributor],loader:loaderFrom(saved)});
+  it("keeps an authored typed blank diagnostic and exact withheld projection, never a public compiled value",async()=>{
+    const graph=await build(blank);
+    expect(graph.valid).toBe(true);
+    const root=graph.nodes.get(graph.rootDocumentId)!;
+    expect(root.sourceDiagnostics).toContainEqual(expect.objectContaining({code:"missing-attribute-value",severity:"error"}));
+    const context=createModuleRuntimeContext(graph,analyzeMultiDocumentModuleSemantics(graph));
+    const compiled=compileDslDocument(blank,{preparsed:root.artifact.parsed,sourceRevision:graph.rootSource.sourceRevision,
+      assignedStatementIds:root.artifact.statementIdByStatementIndex,moduleRuntimeContext:context});
+    expect(compiled.document).toBeNull();
+    expect(compiled.unassignedReferenceDraft?.compiled.document?.elements.map(element=>element.name)).toEqual(["A"]);
+    const slot=[...(compiled.graphUnassignedReferenceTargets?.values()??[])].flat()[0];
+    const offset=blank.indexOf("start:")+6;
+    expect(slot).toMatchObject({label:"start",range:{from:offset,to:offset},role:"geometry",geometryInterface:"point"});
+    expect(compiled.diagnostics).toContainEqual(expect.objectContaining({code:"unassigned-geometry-reference",severity:"error"}));
+  });
+  it("does not tolerate blank numeric arguments, unrelated syntax errors, saved or formal blanks",async()=>{
+    expect((await build(prefix+"point P=coordinate(x:,y:0)")).valid).toBe(false);
+    expect((await build(blank+"\npoint B=coordinate(x:1 y:2)")).valid).toBe(false);
+    expect((await build(blank,"formal-output")).valid).toBe(false);
+    const dependency=savedSource("saved-blank","saved-blank-v1",blank);
+    const graph=await build('nui 1\nimport "./lib.nui" as lib', "authoring",new Map([["ordinary-blank|./lib.nui",dependency]]));
+    expect(graph.valid).toBe(false);
+  });
+});

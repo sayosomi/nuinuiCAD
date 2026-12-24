@@ -1,7 +1,7 @@
 import { isStaticNamedAuthoredScope } from "@nuinuicad/nui-language";
 import type { OpenDocumentAnalysisRegistry } from "./openDocumentAnalysisRegistry";
 import { knotIdsForRevision, untouchedBezierKnotIdsForCandidate } from "@nuinuicad/nui-language/document";
-import { compileDslDocument, scanWholeGeometryMeasurement, pureConstructionGraphDraftSlotsFor } from "@nuinuicad/nui-language";
+import { compileDslDocument, scanWholeGeometryMeasurement, pureConstructionGraphDraftSlotsFor, isOrdinaryBlankReferenceArgument } from "@nuinuicad/nui-language";
 import { createModuleRuntimeContext, hasIsolatedRootTransformCopyFailure } from "@nuinuicad/nui-language";
 import {
   projectMultiDocumentModuleSemanticDocumentView,
@@ -87,7 +87,7 @@ const moduleRootCompilationFor = (
             ? statement.targets.some(target => target.source === "<?>") || statement.attrs.some(attr => attr.value === "<?>")
             : statement.kind === "typedDeclaration" ? pureConstructionGraphDraftSlotsFor(rootNode.artifact.parsed,context,index).length>0 ||
                 scanWholeGeometryMeasurement(statement.initializer)?.operands.some(operand => operand.arg.value === "<?>")
-              : statement.kind === "element" && statement.attrs.some(attribute => attribute.value.includes("<?>")))) return null;
+              : statement.kind === "element" && statement.attrs.some(attribute => attribute.value.includes("<?>")||isOrdinaryBlankReferenceArgument(statement,attribute.key)))) return null;
 
   const proof = identityContext?.counterfactual;
   let counterfactualIds: ReadonlyMap<number, readonly string[]> | undefined;

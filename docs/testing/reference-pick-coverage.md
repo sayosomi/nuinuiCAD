@@ -20,7 +20,7 @@ claiming to be newly released. A partial draft with its owner still omitted
 must retain the entire evaluation.
 
 The registered fixture matrix covers every ordinary role in root scope,
-both occupied and final marker release. In each other supported static
+occupied, final marker release and literal blank release (Stage 2). In each other supported static
 scope it retains independent CI witnesses for point and line inputs, path
 values, identity mutation, preview, image and label publication. The
 existing full ordinary Source and Host matrices independently cover all
@@ -28,7 +28,7 @@ role × scope combinations. A registry/manifest check fails if a role or
 runtime ownership/publication witness disappears.
 
 To repeat the full native cross-scope migration audit (all 33 roles ×
-occupied/release × file root, namespace, Example, saved import and Module),
+occupied/marker/blank × file root, namespace, Example, saved import and Module),
 run:
 
 ```sh

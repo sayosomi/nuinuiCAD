@@ -1,3 +1,4 @@
+import { constructionArgumentSource, ordinaryConstructionArgumentState } from "./dslConstructionArgumentSource";
 import { occupiedPureConstructionPickSource, pureConstructionDraftSourceAt, pureConstructionSlotForTarget } from "./dslPureConstructionReferenceSource";
 import { completedStageHeaderSourceForTarget } from "./dslStageReferenceSource";
 import { scanLabelTextTemplate } from "../scalars/textTemplateScan";
@@ -109,29 +110,6 @@ export const structuredReferenceSourceForSpec=(
   return { geometryInterface: role.expectedGeometryInterface, entries };
 };
 
-/** A complete direct argument has one compiler-owned value, even when a
- * whole-list edit bridges comments or continuation lines. Keep the logical
- * members and the physical projection together for caret queries. */
-const constructionArgumentSource = (
-  statement:ElementStatement,key:string,logical:LogicalStatement,map:LogicalStatementSourceMap,state:"occupied"|"marker"="occupied"
-)=>{
-  const attrs = statement.attrs.filter(attr => attr.key === key);
-  const attr = attrs.length === 1 ? attrs[0] : undefined;
-  const span = statement.payloadSpans[key];
-  if (!attr?.physicalSpan || !span || statement.sourceRevision !== map.sourceRevision ||
-      logical.logicalText.slice(attr.keyStart, attr.keyStart + key.length) !== key || attr.valueStart !== span.start || attr.valueEnd !== span.end ||
-      logical.logicalText.slice(span.start, span.end) !== attr.value || attr.structuredReferenceMarkers?.length ||
-      (state==="marker"?attr.value!==UNASSIGNED_GEOMETRY_REFERENCE_TOKEN:attr.value.includes(UNASSIGNED_GEOMETRY_REFERENCE_TOKEN))) return null;
-  const physical = physicalSpanForLogicalRange(map, logical, span);
-  if (!physical) return null;
-  for (const recorded of [attr.physicalSpan, statement.payloadPhysicalSpans?.[key]]) {
-    if (!recorded || recorded.sourceRevision !== physical.sourceRevision ||
-        recorded.segments.length !== physical.segments.length || physical.segments.some(({ from, to }, i) =>
-          recorded.segments[i]?.from !== from || recorded.segments[i]?.to !== to)) return null;
-  }
-  return {attr,span,physical,keyStart:attr.keyStart};
-};
-
 export const occupiedStructuredSource = (
   statement: ElementStatement, key: string, logical: LogicalStatement, map: LogicalStatementSourceMap
 ) => {
@@ -195,9 +173,13 @@ export const structuredMarkersMatch = (
   if (!graph) return true;
   // Only ordinary, separately authored whole arguments may accompany these
   // members. A renamed duplicate at the same span is still an extra receipt.
-  const members = graph.filter(slot => slot.structuredSlot || !statement.attrs.some(attr =>
-    attr.key === slot.label && attr.value === UNASSIGNED_GEOMETRY_REFERENCE_TOKEN &&
-    attr.valueStart === slot.logicalSpan.start && attr.valueEnd === slot.logicalSpan.end));
+  const members = graph.filter(slot => slot.structuredSlot || !statement.attrs.some(attr => {
+    const state=ordinaryConstructionArgumentState(attr.value);
+    if(attr.key!==slot.label||state==="occupied")return false;
+    const source=constructionArgumentSource(statement,attr.key,logical,map,state);
+    return !!source&&source.span.start===slot.logicalSpan.start&&source.span.end===slot.logicalSpan.end&&
+      samePhysical(source.physical,slot.physicalSpan);
+  }));
   return members.length === expected.length && expected.every(({ label, marker }, i) => {
     const actual = members[i]!;
     const range = marker.physicalSpan.segments[0]!;
@@ -277,7 +259,7 @@ export const ordinaryConstructionDraftOwnerAt=(compiled:CompiledDslDocument,targ
   const {statement,logical}=owner;
   const candidates=statement.attrs.filter(attr=>{
     const schema=geometryReferenceRoleForConstructionArgument(statement,attr.key);
-    const state=attr.value===UNASSIGNED_GEOMETRY_REFERENCE_TOKEN?"marker":"occupied";
+    const state=ordinaryConstructionArgumentState(attr.value);
     const source=constructionArgumentSource(statement,attr.key,logical,compiled.spans.sourceMap,state);
     const range=source?.physical.segments[0];
     return schema&&!schema.argument.special&&schema.role.multiplicity==="single"&&schema.role.role===target.role&&
@@ -295,11 +277,11 @@ export const ordinaryConstructionDraftSource=(compiled:CompiledDslDocument,targe
   const slots=graph?.get(anchor.statementIndex);
   if(!slots?.length||!structuredMarkersMatch(statement,logical,compiled.spans.sourceMap,slots))return null;
   const ordinarySlots=slots.filter(slot=>!slot.structuredSlot);
-  const markers=statement.attrs.filter(attr=>attr.value===UNASSIGNED_GEOMETRY_REFERENCE_TOKEN);
+  const markers=statement.attrs.filter(attr=>ordinaryConstructionArgumentState(attr.value)!=="occupied");
   if(markers.length!==ordinarySlots.length)return null;
   const checked=markers.map(attr=>{
     const schema=geometryReferenceRoleForConstructionArgument(statement,attr.key);
-    const source=constructionArgumentSource(statement,attr.key,logical,compiled.spans.sourceMap,"marker");
+    const source=constructionArgumentSource(statement,attr.key,logical,compiled.spans.sourceMap,ordinaryConstructionArgumentState(attr.value));
     const slot=ordinarySlots.find(item=>item.label===attr.key);
     const physical=source?.physical;
     const range=physical?.segments[0];
@@ -311,10 +293,10 @@ export const ordinaryConstructionDraftSource=(compiled:CompiledDslDocument,targe
     return {label:attr.key,range,role:schema.role.role,geometryInterface:schema.role.expectedGeometryInterface};
   });
   if(checked.some(item=>!item))return null;
-  const state=owner.argument.value===UNASSIGNED_GEOMETRY_REFERENCE_TOKEN?"marker":"occupied";
+  const state=ordinaryConstructionArgumentState(owner.argument.value);
   const matches=checked.filter(item=>item?.label===owner.argument.key&&item.range.from===target.range.from&&item.range.to===target.range.to&&
     item.role===target.role&&item.geometryInterface===target.expectedGeometryInterface);
-  if(state==="marker"&&matches.length!==1||state==="occupied"&&matches.length)return null;
+  if(state!=="occupied"&&matches.length!==1||state==="occupied"&&matches.length)return null;
   return {label:owner.argument.key,state,range:target.range,role:target.role,geometryInterface:target.expectedGeometryInterface,
     statementId:anchor.statementId,type:statement.type,scope,scopeId:anchor.scopeId};
 };

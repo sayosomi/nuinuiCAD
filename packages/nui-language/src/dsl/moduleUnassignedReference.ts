@@ -1,3 +1,4 @@
+import { ordinaryBlankReferenceArgumentSource,isOrdinaryBlankReferenceArgument,ordinaryBlankDiagnosticSourceFor } from "./dslConstructionArgumentSource";
 import { pureConstructionSyntaxFor } from "./dslPureConstructionReferenceSource";
 import { isStaticNamedAuthoredScope } from "./sourceOwnership";
 import { parseGeometryArrayExpression } from "./geometryArrayExpression";
@@ -192,10 +193,10 @@ const structuredGraphTargets = (
     ...(exampleInstanceIds ? { exampleInstanceIds } : {}) }];
 });
 
-const hasLiteralTextAnchor = (statement: Extract<DslStatement, { kind: "element" }>) => {
+const hasLiteralTextWithAnchorSlot = (statement: Extract<DslStatement, { kind: "element" }>) => {
   const texts = statement.attrs.filter(attribute => attribute.key === "text");
   const anchors = statement.attrs.filter(attribute => attribute.key === "anchor");
-  if (texts.length !== 1 || anchors.length !== 1 || !anchors[0]?.value) return false;
+  if(texts.length!==1||anchors.length!==1||(!anchors[0]?.value&&!isOrdinaryBlankReferenceArgument(statement,"anchor")))return false;
   const raw = texts[0]!.value;
   const literal = scanLabelTextTemplate(raw, { start: 0, end: raw.length });
   return literal && literal.kind !== "error" && !literal.concatenated &&
@@ -276,6 +277,27 @@ const moduleBezierAngleTargets = (
   return targets.length === markers.length ? targets.map(slot => ({ ...slot, moduleBezierAngle: proof })) : [];
 };
 
+/** Canonical physical ordinary unassigned argument, before the separate
+ * scope/occurrence proof attaches its exact runtime owners. */
+const ordinaryGraphTargetForAttribute=(
+  authored:ParseDslResult,statement:Extract<DslStatement,{kind:"element"}>,
+  attribute:Extract<DslStatement,{kind:"element"}>["attrs"][number],
+  marker:{geometryInterface:"point"|"line"|"path";role:"geometry"|"endpoint"}|undefined
+):GraphUnassignedReferenceTarget|undefined=>{
+  if(!marker&&isOrdinaryBlankReferenceArgument(statement,attribute.key)){
+    const logical=authored.logicalStatementByRangeFrom.get(statement.documentRange.from);
+    const blank=logical&&ordinaryBlankReferenceArgumentSource(statement,attribute.key,logical,authored.sourceMap);
+    const range=blank?.physical.segments[0];
+    return blank&&range?{label:attribute.key,logicalSpan:blank.span,physicalSpan:blank.physical,range,
+      geometryInterface:blank.schema.role.expectedGeometryInterface,role:blank.schema.role.role,multiplicity:"single"}:undefined;
+  }
+  const physicalSpan=attribute.physicalSpan,range=physicalSpan?.segments[0];
+  if(!marker||!physicalSpan||physicalSpan.sourceRevision!==authored.sourceRevision||physicalSpan.segments.length!==1||
+     !range||authored.sourceMap.source.slice(range.from,range.to)!==UNASSIGNED_GEOMETRY_REFERENCE_TOKEN)return undefined;
+  return {label:attribute.key,logicalSpan:{start:attribute.valueStart,end:attribute.valueEnd},
+    physicalSpan,geometryInterface:marker.geometryInterface,role:marker.role,range};
+};
+
 /** Resolve private authored drawable slots for an exact same-file Example.
  * Only ordinary geometry slots can also use a unique static Group occurrence. */
 export const resolveExampleModuleUnassignedReferences = (
@@ -293,7 +315,7 @@ export const resolveExampleModuleUnassignedReferences = (
     return moduleBezierAngleTargets(authored, context, root, statement, statementIndex, directIds);
   }
   const text=isPrivateTextLabel(statement);
-  const literalAnchor=text&&hasLiteralTextAnchor(statement);
+  const literalAnchor=text&&hasLiteralTextWithAnchorSlot(statement);
   const textAttribute=text?statement.attrs.find(attribute=>attribute.key==="text"):undefined;
   const measured=text&&provesTextMeasurement(authored,root,statementIndex,textAttribute);
   const staticScope=authoredReferenceSlotOwnerFor(authored.statements,statement,true);
@@ -314,15 +336,9 @@ export const resolveExampleModuleUnassignedReferences = (
       return !grouped && (!text || measured)
         ? structuredGraphTargets(authored, attribute.key, structured, exampleInstanceIds).map(slot=>({...slot,...(exampleRuntimePaths?{exampleRuntimePaths}:{})})) : [];
     }
-    const marker = unassignedReferenceForOrdinaryArgument(statement, attribute);
-    const physicalSpan = attribute.physicalSpan;
-    const range = physicalSpan?.segments[0];
-    if (!marker || !physicalSpan || physicalSpan.sourceRevision !== authored.sourceRevision ||
-        physicalSpan.segments.length !== 1 || !range ||
-        authored.sourceMap.source.slice(range.from, range.to) !== UNASSIGNED_GEOMETRY_REFERENCE_TOKEN) return [];
-    return [{ label: attribute.key, logicalSpan: { start: attribute.valueStart, end: attribute.valueEnd },
-      physicalSpan, geometryInterface: marker.geometryInterface, role: marker.role, range,
-      exampleInstanceIds, ...(exampleRuntimePaths?{exampleRuntimePaths}:{}), ...(text && attribute.key === "anchor" ? { textLabelAnchor: true as const } : {}) }];
+    const target=ordinaryGraphTargetForAttribute(authored,statement,attribute,unassignedReferenceForOrdinaryArgument(statement,attribute));
+    return target?[{...target,exampleInstanceIds,...(exampleRuntimePaths?{exampleRuntimePaths}:{}),
+      ...(text&&attribute.key==="anchor"?{textLabelAnchor:true as const}:{})}]:[];
   });
   return grouped && (groupedHasStructuredSlot || targets.length !== 1) ? [] : targets;
 };
@@ -409,14 +425,8 @@ const resolveOrdinaryGraphUnassignedReferences = (
   return statement.attrs.flatMap(attribute => {
     if (attribute.structuredReferenceMarkers?.length)
       return structuredGraphTargets(authored, attribute.key, attribute.structuredReferenceMarkers);
-    const marker = attribute.unassignedReference;
-    const physicalSpan = attribute.physicalSpan;
-    const range = physicalSpan?.segments[0];
-    if (!marker || !physicalSpan || physicalSpan.sourceRevision !== authored.sourceRevision || physicalSpan.segments.length !== 1 ||
-        !range || authored.sourceMap.source.slice(range.from, range.to) !== UNASSIGNED_GEOMETRY_REFERENCE_TOKEN) return [];
-    return [{ label: attribute.key, logicalSpan: { start: attribute.valueStart, end: attribute.valueEnd },
-      physicalSpan, geometryInterface: marker.geometryInterface, role: marker.role, range,
-      ...((measured || statement.enclosing) && attribute === anchor ? { textLabelAnchor: true as const } : {}) }];
+    const target=ordinaryGraphTargetForAttribute(authored,statement,attribute,attribute.unassignedReference);
+    return target?[{...target,...((measured||statement.enclosing)&&attribute===anchor?{textLabelAnchor:true as const}:{})}]:[];
   });
 };
 
@@ -545,7 +555,7 @@ const coordinateMeasurementFixedPoint = (authored:ParseDslResult,root: ModuleRun
 /** The same parsed pure-construction slot is used for the authored caret
  * query and dependency-withholding projection. A blank has a canonical
  * zero-width Source position; it is never a guessed neighbouring value. */
-export const pureConstructionBlankDiagnosticMatches=(authored:ParseDslResult,index:number,slot:GraphUnassignedReferenceTarget,diagnostic:DslDiagnostic)=>
+const pureConstructionBlankDiagnosticMatches=(authored:ParseDslResult,index:number,slot:GraphUnassignedReferenceTarget,diagnostic:DslDiagnostic)=>
   slot.pureConstruction===true&&slot.range.from===slot.range.to&&
   diagnostic.exactSpanOnly===true&&diagnostic.physicalSpan?.sourceRevision===authored.sourceRevision&&
   diagnostic.physicalSpan.segments.length===0&&diagnostic.line===authored.statements[index]?.line&&
@@ -554,6 +564,18 @@ export const pureConstructionBlankDiagnosticMatches=(authored:ParseDslResult,ind
     diagnostic.presentation.parameters?.parameter===(slot.structuredSlot?.field??slot.label)||
    slot.multiplicity==="multiple"&&diagnostic.code==="geometry-array-expression-empty"&&
     diagnostic.presentation?.key==="diagnostic.geometry-array-expression-empty");
+
+/** Exact zero-width argument diagnostic in its authored role. The ordinary
+ * parser reports the owning statement line and parameter rather than a
+ * physical character; require the canonical blank source slot as well. */
+export const unassignedSlotBlankDiagnosticMatches=(authored:ParseDslResult,index:number,slot:GraphUnassignedReferenceTarget,diagnostic:DslDiagnostic)=>{
+  if(pureConstructionBlankDiagnosticMatches(authored,index,slot,diagnostic))return true;
+  if(slot.range.from!==slot.range.to||slot.structuredSlot||diagnostic.presentation?.parameters?.parameter!==slot.label)return false;
+  const blank=ordinaryBlankDiagnosticSourceFor(authored,index,diagnostic);
+  return !!blank&&blank.span.start===slot.logicalSpan.start&&blank.span.end===slot.logicalSpan.end&&
+    blank.physical.segments[0]?.from===slot.range.from&&blank.schema.role.expectedGeometryInterface===slot.geometryInterface&&
+    blank.schema.role.role===slot.role;
+};
 
 export const pureConstructionAggregateMarkerDiagnosticMatches=(authored:ParseDslResult,slot:GraphUnassignedReferenceTarget,diagnostic:DslDiagnostic)=>
   slot.pureConstruction===true&&slot.multiplicity==="multiple"&&
@@ -609,11 +631,14 @@ const resolveLegacyGraphUnassignedReferences = (
   if (statement.kind === "moduleInstance") return resolveModuleUnassignedArguments(authored, context, index);
   const slots = statement.kind === "extract" ? resolveExtractHeadUnassignedReferences(authored, context, index)
     : statement.kind === "element"
-      ? statement.attrs.some(attr => attr.unassignedReference || attr.structuredReferenceMarkers?.length)
-        ? resolveOrdinaryGraphUnassignedReferences(authored, context, index)
-        : authoredReferenceSlotOwnerFor(authored.statements, statement)?.kind === "example"
-          ? resolveExampleSegmentEnd(authored, context, index, statement)
-          : resolveExampleModuleUnassignedReferences(authored, context, index)
+      ? authoredReferenceSlotOwnerFor(authored.statements,statement,true)?.kind==="module"
+        ? resolveExampleModuleUnassignedReferences(authored,context,index)
+        : statement.attrs.some(attr=>attr.unassignedReference||attr.structuredReferenceMarkers?.length||
+            isOrdinaryBlankReferenceArgument(statement,attr.key))
+          ? resolveOrdinaryGraphUnassignedReferences(authored,context,index)
+          : authoredReferenceSlotOwnerFor(authored.statements,statement)?.kind==="example"
+            ? resolveExampleSegmentEnd(authored,context,index,statement)
+            : resolveExampleModuleUnassignedReferences(authored,context,index)
       : [];
   const owner = slots.length ? authoredReferenceSlotOwnerFor(authored.statements, statement,true) : null;
   const coordinateDistance = slots[0]?.structuredSlot?.field === "coordinateDistance";
@@ -640,7 +665,7 @@ const resolveLegacyGraphUnassignedReferences = (
   const constructionSlots=statement.kind==="element"&&!statement.exported&&!statement.extractPart&&slots.every(slot=>
     !slot.phase&&!slot.parameterMeasurement&&(slot.structuredSlot?.field===undefined||slot.structuredSlot.field==="point")&&
     statement.attrs.some(attr=>attr.key===slot.label&&(slot.structuredSlot?attr.structuredReferenceMarkers?.some(marker=>
-      marker.index===slot.structuredSlot?.index&&marker.field===slot.structuredSlot?.field):attr.unassignedReference)));
+      marker.index===slot.structuredSlot?.index&&marker.field===slot.structuredSlot?.field):attr.unassignedReference||isOrdinaryBlankReferenceArgument(statement,attr.key))));
   if (!exampleId || !root || (!constructionSlots&&slots.length !== 1) || provenRootExampleBoundary(authored)?.openerIndex !== owner.exampleIndex) return [];
   const exampleOnly = !root.moduleSemanticAnalysis.definitions.some(definition => definition.identity?.documentId === root.documentId);
   const coordinateReceiver = slots[0]?.structuredSlot?.field === "coordinateReceiver";
@@ -872,7 +897,7 @@ export const structuredAuthoredPickScope = (context:ModuleRuntimeContext,index:n
   if (scope?.kind === "file" || scope?.kind==="example") return scope;
   if (scope?.kind !== "module") return null;
   const definitionId = root.statementIdByStatementIndex.get(scope.definitionIndex);
-  if((allowAnyText||statement.kind!=="element"||!isPrivateTextLabel(statement)||hasLiteralTextAnchor(statement)||provesTextMeasurement(authored,root,index,statement.attrs.find(attr=>attr.key==="text")))&&definitionId){
+  if((allowAnyText||statement.kind!=="element"||!isPrivateTextLabel(statement)||hasLiteralTextWithAnchorSlot(statement)||provesTextMeasurement(authored,root,index,statement.attrs.find(attr=>attr.key==="text")))&&definitionId){
     const occurrences=staticExampleModuleOccurrencesFor(context,{documentId:context.rootDocumentId,localIdentity:definitionId});
     if(!occurrences.length)return null;
     return {kind:"module" as const,definitionId,calls:[...new Set(occurrences.map(row=>row.exampleInstanceId))],runtimePaths:occurrences.map(row=>row.runtimePath)};

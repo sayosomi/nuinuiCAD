@@ -1,3 +1,4 @@
+import { isOrdinaryBlankReferenceArgument } from "./dslConstructionArgumentSource";
 import { staticSourceOwnerForStatement } from "./sourceLexicalNamespaceIndex";
 import { isStaticNamedAuthoredScope } from "./sourceOwnership";
 import { compileGeometrySetEffectiveAttributes } from "./geometrySetEffectiveAttributes";
@@ -124,7 +125,7 @@ import { authoredReferenceSlotOwnerFor } from "./dslUnassignedReference";
 import { rootStageUnassignedDiagnostic, projectRootStageUnassignedReference } from "./dslRootStageUnassignedReference";
 import { projectModuleStagePointDraft } from "./moduleStagePointUnassignedReferenceProjection";
 import { measurementDraftSourceFor,parameterMeasurementSourceFor } from "./dslMeasurementDraftSource";
-import { resolveGraphUnassignedReferences, pureConstructionGraphDraftSlotsFor, pureConstructionBlankDiagnosticMatches, pureConstructionAggregateMarkerDiagnosticMatches, type GraphUnassignedReferenceTarget } from "./moduleUnassignedReference";
+import { resolveGraphUnassignedReferences, pureConstructionGraphDraftSlotsFor, unassignedSlotBlankDiagnosticMatches, pureConstructionAggregateMarkerDiagnosticMatches, type GraphUnassignedReferenceTarget } from "./moduleUnassignedReference";
 import { MISSING_ATTRIBUTE_VALUE_CODE } from "./dslArgScanner";
 import { isElementDslStatement, parseDsl, parseDslSnapshot, isTransformationAuthoringDiagnostic } from "./dslParser";
 import { modifierConstReference, modifierPublicColorReference, modifierStylePaintRead } from "./dslModifierAuthoring";
@@ -1422,9 +1423,11 @@ const compileDslDocumentCore = (
     });
   })() : [];
   const graphDraftContext = options.moduleRuntimeContext;
+  const ordinaryBlankOwners=new Set(authored.statements.flatMap((statement,index)=>statement.kind==="element"&&
+    statement.attrs.some(attr=>isOrdinaryBlankReferenceArgument(statement,attr.key))?[index]:[]));
   const graphDraftAllowed = options.sourcePurpose !== "formal-output" && !unassignedGraphBindingOnly && graphDraftContext;
   if (graphDraftAllowed &&
-      (!graphDraftContext.valid || wholeDocumentMeasurement || parameterGraphDraft || authored.unassignedReferenceStatementIndexes?.length || extractHeadMarkers.length ||
+      (!graphDraftContext.valid || wholeDocumentMeasurement || parameterGraphDraft || authored.unassignedReferenceStatementIndexes?.length || extractHeadMarkers.length || ordinaryBlankOwners.size ||
         normalized.includes(UNASSIGNED_GEOMETRY_REFERENCE_TOKEN) && authored.statements.some(statement =>
           statement.kind === "moduleInstance" ? statement.arguments.some(argument => argument.value.includes(UNASSIGNED_GEOMETRY_REFERENCE_TOKEN)) :
           statement.kind === "element" && statement.category === "line" && statement.construction === "segment" &&
@@ -1440,7 +1443,7 @@ const compileDslDocumentCore = (
         if (statement.kind === "moduleInstance" ? !statement.arguments.some(arg => arg.value.includes(UNASSIGNED_GEOMETRY_REFERENCE_TOKEN))
           : statement.kind === "extract" ? !extractHeadOwners.has(index)
             : statement.kind === "typedDeclaration" ? !statement.initializer.includes(UNASSIGNED_GEOMETRY_REFERENCE_TOKEN)&&!pureConstructionGraphDraftSlotsFor(authored,graphDraftContext,index).length
-              : statement.kind !== "element" || !statement.attrs.some(attr => attr.value.includes(UNASSIGNED_GEOMETRY_REFERENCE_TOKEN))) continue;
+              : statement.kind !== "element" || !statement.attrs.some(attr => attr.value.includes(UNASSIGNED_GEOMETRY_REFERENCE_TOKEN))&&!ordinaryBlankOwners.has(index)) continue;
         const slots = resolveGraphUnassignedReferences(authored, graphDraftContext, index,preferLegacyDocumentMeasurement);
         if (slots.length) targets.set(index, slots);
       }
@@ -1483,7 +1486,7 @@ const compileDslDocumentCore = (
             if (diagnostic.severity !== "error" || diagnostic.line < statement.line ||
                 diagnostic.line > statement.endLine) return false;
             const span = diagnostic.physicalSpan;
-            if(slots.some(slot=>pureConstructionBlankDiagnosticMatches(authored,index,slot,diagnostic)||pureConstructionAggregateMarkerDiagnosticMatches(authored,slot,diagnostic)))return false;
+            if(slots.some(slot=>unassignedSlotBlankDiagnosticMatches(authored,index,slot,diagnostic)||pureConstructionAggregateMarkerDiagnosticMatches(authored,slot,diagnostic)))return false;
             return !((diagnostic.code === UNASSIGNED_GEOMETRY_REFERENCE_CODE || diagnostic.code === "invalid-source-reference") &&
               span?.sourceRevision === authored.sourceRevision && span.segments.length > 0 &&
               span.segments.every(segment => slots.some(slot => segment.from >= slot.range.from && segment.to <= slot.range.to)));

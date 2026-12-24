@@ -965,23 +965,23 @@ describe("#2570 S2a registered transformCopy slot command (contract fixture)", (
     ["mirrorCopy(","axis2"],["image(","origin"],["label(","anchor"]
   ] as const;
   const allNativeOrdinaryScopes=process.env.NUINUICAD_PICK_NATIVE_ALL_SCOPES==="1";
-  const nativeOrdinaryScopeCases=ordinaryCompletedCases.flatMap(([form,key,old,replacement])=>["occupied","release"].flatMap(mode=>
+  const nativeOrdinaryScopeCases=ordinaryCompletedCases.flatMap(([form,key,old,replacement])=>["occupied","release","blank"].flatMap(mode=>
       ["root",...(allNativeOrdinaryScopes||nativeOrdinaryScopedWitnesses.some(([syntax,role])=>form.includes(syntax)&&key===role)
         ?["namespace","example","file-import","module"]:[])].map(scope=>({form,key,old,replacement,mode,scope}))));
   it("#3012 native ordinary registry covers every role and scoped proof family",()=>{
-    expect(nativeOrdinaryScopeCases.filter(row=>row.scope==="root")).toHaveLength(ordinaryCompletedCases.length*2);
+    expect(nativeOrdinaryScopeCases.filter(row=>row.scope==="root")).toHaveLength(ordinaryCompletedCases.length*3);
     for(const [syntax,role] of nativeOrdinaryScopedWitnesses){
       const matching=ordinaryCompletedCases.filter(([form,key])=>form.includes(syntax)&&key===role);
       expect(matching).toHaveLength(1);
       for(const scope of ["namespace","example","file-import","module"])
-        expect(nativeOrdinaryScopeCases.filter(row=>row.scope===scope&&row.form===matching[0]?.[0]&&row.key===role)).toHaveLength(2);
+        expect(nativeOrdinaryScopeCases.filter(row=>row.scope===scope&&row.form===matching[0]?.[0]&&row.key===role)).toHaveLength(3);
     }
   });
   it.each(nativeOrdinaryScopeCases)(
     "#3012 actual native ordinary $mode $scope $form $key",async({form,key,old,replacement,mode,scope})=>{
       const complete=scope==="root"||scope==="namespace"?ordinaryConstructionFixture(form,scope==="namespace"):ordinaryOccurrenceFixture(form,scope);
       const from=complete.indexOf(key+":"+old,complete.indexOf(" Work"))+key.length+1;
-      const previous=mode==="release"?"<?>":old;
+      const previous=mode==="release"?"<?>":mode==="blank"?"":old;
       const raw=complete.slice(0,from)+previous+complete.slice(from+old.length);
       await setupNative(raw,from,previous,async({doc,runAndWaitForPickStart,emit,patches,pickListenerCount,waitForPickRetirement,currentCompleted,rust,undo,redo})=>{
         const idle=pickListenerCount(),request=await runAndWaitForPickStart();
