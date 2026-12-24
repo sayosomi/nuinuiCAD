@@ -1,4 +1,4 @@
-import { effectiveDrawingModifierRuntimeById, stylePropertyDependencyId, referencesIn, geometryPropertiesIn, compileGeometrySetEffectiveAttributes, preservesGeometrySetSelections, getParameterDefinitions, getParameterValue, createDslSemanticOccurrenceIndex, dslSemanticIdentityKey, moduleExportPickReaders, typedDependencyTopologyChangedSources, typedDependencyEdgeIdentity, typedDependencyEndpointId, type DslReferencePickTarget, type TypedDependencyEdge, type TypedDependencyGraph, type TypedDependencyEndpoint, type RuntimeImpactSeeds } from "@nuinuicad/nui-language";
+import { styleOriginValueSelector, effectiveDrawingModifierRuntimeById, stylePropertyDependencyId, referencesIn, geometryPropertiesIn, compileGeometrySetEffectiveAttributes, preservesGeometrySetSelections, getParameterDefinitions, getParameterValue, createDslSemanticOccurrenceIndex, dslSemanticIdentityKey, moduleExportPickReaders, typedDependencyTopologyChangedSources, typedDependencyEdgeIdentity, typedDependencyEndpointId, type DslReferencePickTarget, type TypedDependencyEdge, type TypedDependencyGraph, type TypedDependencyEndpoint, type RuntimeImpactSeeds } from "@nuinuicad/nui-language";
 import type { LastGoodDslDocument } from "@nuinuicad/nui-language/document";
 import { equalFinite } from "../geometry/runtimePublicationEquality";
 
@@ -171,9 +171,11 @@ export const moduleExportPickTransitionSeeds=(
       }
       if(edge.to.kind==="style-property"){
         const to=edge.to;
-        return properties.some(row=>row.elementId===to.ownerId&&
-          (row.property==="style.color"||row.property==="style.fill")&&
-          to.id===stylePropertyDependencyId(to.ownerId,row.property==="style.color"?"color":"fill")&&spanMatches(row.span));
+        return properties.some(row=>{
+          const property=styleOriginValueSelector(row.property)??row.property;
+          return row.elementId===to.ownerId&&(property==="style.color"||property==="style.fill")&&
+            to.id===stylePropertyDependencyId(to.ownerId,property==="style.color"?"color":"fill")&&spanMatches(row.span);
+        });
       }
       return false;
     });

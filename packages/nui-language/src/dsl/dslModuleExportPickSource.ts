@@ -13,6 +13,7 @@ import { staticModuleOccurrencesFor } from "./referencePickExampleOccurrenceScop
 import { moduleScalarBindingIdFor, moduleParameterScalarBindingIdFor } from "../scalars/moduleScalarRuntime";
 import { bindingIdForStableStatementId } from "../scalars/bindingCatalog";
 import { stylePaintIdentity } from "./dslModuleStyleParameterResolution";
+import { styleOriginValueSelector } from "../model/drawingModifierInspection";
 import { effectiveDrawingModifierRuntimeById } from "../model/elementActivity";
 import { geometryValueOccurrenceKey } from "../model/geometryValueOccurrence";
 import { stylePropertyDependencyId, typedDependencyEndpointId, type TypedDependencyEndpoint } from "../scalars/typedDependencyGraph";
@@ -93,9 +94,10 @@ export const moduleExportPickReaders = (compiled:LastGoodDslDocument,target:DslR
       const target=lower(source,path),dependency=dependencyForTarget(target);
       if(!dependency)return null;
       result.push(dependency);
-      if(target?.kind==="runtime"&&(target.property==="style.color"||target.property==="style.fill")){
-        const key=target.property==="style.color"?"color":"fill";
-        if(effectiveStyle.get(target.elementId)?.paintReads[key])result.push("style-property:"+stylePropertyDependencyId(target.elementId,key));
+      if(target?.kind==="runtime"){
+        const property=styleOriginValueSelector(target.property)??target.property;
+        const key=property==="style.color"?"color":property==="style.fill"?"fill":null;
+        if(key&&effectiveStyle.get(target.elementId)?.paintReads[key])result.push("style-property:"+stylePropertyDependencyId(target.elementId,key));
       }
     }
     return result;
