@@ -278,3 +278,83 @@ it.each(["WrappedGeometry(at: (0, 0))", "Wrapped::A(origin: Wrapped::A.base, at:
     expect(reject).toHaveBeenCalledWith("dependent-operation");
   }
 );
+
+it("#2946 rejects stale logical/physical owners and forged move targets before destination or edit planning",()=>{
+  const {source,compiled}=before(original);
+  const caret=original.indexOf("Shoulder = offset")+2;
+  const target=queryMoveElementSource(source,compiled,caret)!;
+  const destination=queryMoveElementDestinations(compiled,target).find(row=>row.path.join("::")==="Back")!;
+  expect(planMoveElementReferenceProof(source,compiled,target,destination.id)).not.toBeNull();
+  const wrongTargets=[
+    {...target,groups:[]},
+    {...target,elementId:"not-the-same-drawable"},
+    {...target,subtreeStatementIndices:[target.statementIndex]},
+    {...target,runtimeElementIds:["not-a-runtime-id"]},
+    {...target,groups:target.groups.map(group=>({...group,name:"Forged"}))}
+  ];
+  for(const wrong of wrongTargets){
+    expect(queryMoveElementDestinations(compiled,wrong)).toEqual([]);
+    const rejected=vi.fn();
+    expect(planMoveElementReferenceProof(source,compiled,wrong,destination.id,rejected)).toBeNull();
+    expect(rejected).toHaveBeenCalledWith("stale");
+  }
+  const index=target.statementIndex,statement=compiled.statements[index]!;
+  const namespace=compiled.sourceLexicalNamespace!,map=compiled.statementMap!;
+  const badLexical={...compiled,sourceLexicalNamespace:{...namespace,allDeclarations:namespace.allDeclarations.map(declaration=>
+    declaration.statementIndex===index?{...declaration,statementId:"wrong-lexical-owner"}:declaration)}};
+  const badPhysical={...compiled,statements:compiled.statements.map((row,i)=>i===index?{...statement,
+    physicalSpan:{...statement.physicalSpan,segments:[{from:0,to:5}]}}:row)};
+  const badReverse={...compiled,statementMap:{...map,statementIndexByStatementId:new Map(map.statementIndexByStatementId).set(target.statementId,index+1)}};
+  const badMap={...compiled,spans:{...compiled.spans,sourceMap:{...compiled.spans.sourceMap,sourceRevision:source.sourceRevision+1}}};
+  for(const bad of [badLexical,badPhysical,badReverse,badMap]){
+    expect(queryMoveElementSource(source,bad,caret)).toBeNull();
+    expect(queryMoveElementDestinations(bad,target)).toEqual([]);
+    expect(planMoveElementReferenceProof(source,bad,target,destination.id)).toBeNull();
+  }
+  const mismatched={...source,normalizedSource:source.normalizedSource.replace("3, y: 4","8, y: 4")};
+  expect(queryMoveElementSource(mismatched,compiled,caret)).toBeNull();
+  expect(planMoveElementReferenceProof(mismatched,compiled,target,destination.id)).toBeNull();
+});
+
+it("#2946 proves the complete static namespace subtree, parent and exact destination closing boundary",async()=>{
+  const normalizedSource=["nui 1","module Pattern(X:number) {","  point Base=coordinate(x:X,y:0)",
+    "  namespace Destination {","    point Mark=coordinate(x:X,y:5) // destination comment","  }",
+    "  namespace Moved {","    namespace Inner {","      point P=offset(from:Base,dx:2,dy:0) // moved comment","    }","    point Q=offset(from:Inner::P,dx:1,dy:0)","  }",
+    "  point Use=offset(from:Moved::Inner::P,dx:0,dy:1)","}","instance One=Pattern(X:1)","instance Two=Pattern(X:30)"].join("\n");
+  const source={normalizedSource,sourceRevision:31};
+  const graph=await buildMultiDocumentImportGraph({root:{...source,kind:"root-current",documentId:documentIdFromHost("file:///move-subtree/root.nui")},
+    stagedAuthoredEndpoint:true,declarationContributors:[moduleDeclarationContributor],loader:{loadSavedDependency:async()=>({status:"missing"})}});
+  const artifact=graph.nodes.get(graph.rootDocumentId)!.artifact;
+  const compiled=compileDslDocument(normalizedSource,{preparsed:artifact.parsed,assignedStatementIds:artifact.statementIdByStatementIndex,sourceRevision:31,
+    stagedRootScalarReferenceRoles:true,moduleRuntimeContext:createModuleRuntimeContext(graph,analyzeMultiDocumentModuleSemantics(graph,{stagedRootScalarReferenceRoles:true}))});
+  expect(compiled.diagnostics).toEqual([]);
+  const caret=normalizedSource.indexOf("namespace Moved")+10;
+  const target=queryMoveElementSource(source,compiled,caret)!;
+  expect(target).not.toBeNull();
+  expect(target.subtreeStatementIndices?.map(index=>compiled.statements[index]!.name)).toEqual(["Moved","Inner","P","Q"]);
+  expect(target.runtimeElementIds).toHaveLength(4);
+  const destination=queryMoveElementDestinations(compiled,target).find(row=>row.path.join("::")==="Destination")!;
+  expect(destination).toBeDefined();
+  expect(queryMoveElementDestinations(compiled,target).some(row=>row.path.includes("Moved")||row.path.includes("Inner"))).toBe(false);
+  const plan=planMoveElementReferenceProof(source,compiled,target,destination.id);
+  const expected=["nui 1","module Pattern(X:number) {","  point Base=coordinate(x:X,y:0)",
+    "  namespace Destination {","    point Mark=coordinate(x:X,y:5) // destination comment",
+    "    namespace Moved {","      namespace Inner {","        point P=offset(from:Base,dx:2,dy:0) // moved comment","      }",
+    "      point Q=offset(from:Inner::P,dx:1,dy:0)","    }","  }",
+    "  point Use=offset(from:Destination::Moved::Inner::P,dx:0,dy:1)","}","instance One=Pattern(X:1)","instance Two=Pattern(X:30)"].join("\n");
+  expect(plan?.candidateSource.normalizedSource).toBe(expected);
+  expect(applyLineSplices(normalizedSource,plan!.splices)).toBe(expected);
+  for(const id of target.runtimeElementIds!)expect(plan!.candidate.document!.elements.some(row=>row.id===id)).toBe(true);
+  for(const wrong of [{...target,subtreeStatementIndices:target.subtreeStatementIndices!.slice(0,3)},
+    {...target,runtimeElementIds:target.runtimeElementIds!.slice(0,3)}]){
+    expect(queryMoveElementDestinations(compiled,wrong)).toEqual([]);
+    expect(planMoveElementReferenceProof(source,compiled,wrong,destination.id)).toBeNull();
+  }
+  const map=compiled.statementMap!;
+  const brokenClose=(index:number)=>({...compiled,statementMap:{...map,statements:map.statements.map((row,i)=>i===index?{...row,closeBraceLine:row.line+1}:row)}});
+  const truncated=brokenClose(target.statementIndex);
+  expect(queryMoveElementSource(source,truncated,caret)).toBeNull();
+  expect(planMoveElementReferenceProof(source,truncated,target,destination.id)).toBeNull();
+  const destIndex=map.statementIndexByStatementId!.get(destination.id!)!;
+  expect(queryMoveElementDestinations(brokenClose(destIndex),target).some(row=>row.id===destination.id)).toBe(false);
+});

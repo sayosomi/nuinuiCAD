@@ -39,19 +39,34 @@ export type AuthoredStatementIdentityResult =
   | { status: "ready"; statementId: StatementIdentity }
   | { status: "missing" | "ambiguous" };
 
+type IdentitySources=Pick<CompiledDslDocument,"statementMap"|"sourceLexicalNamespace"|"transformationRecipes">;
+const authoredStatementIdentityConsensus=(...candidates:(string|undefined)[]):AuthoredStatementIdentityResult=>{
+  const unique=[...new Set(candidates.filter((value):value is string=>value!==undefined))];
+  return unique.length===1?{status:"ready",statementId:unique[0]!}:{status:unique.length?"ambiguous":"missing"};
+};
 export const authoredStatementIdentityAt = (
-  compiled: Pick<CompiledDslDocument, "statementMap" | "sourceLexicalNamespace" | "transformationRecipes">,
-  statementIndex: number
-): AuthoredStatementIdentityResult => {
-  const unique = [...new Set([
-    compiled.statementMap?.statementIdByStatementIndex?.get(statementIndex),
-    ...compiled.sourceLexicalNamespace?.allDeclarations.filter(candidate => candidate.statementIndex === statementIndex && candidate.kind !== "carry")
-      .map(candidate => candidate.statementId) ?? [],
-    ...compiled.transformationRecipes?.filter(recipe => recipe.sourceStatementIndex === statementIndex)
-      .map(recipe => recipe.id) ?? []
-  ].filter((value): value is string => value !== undefined))];
-  return unique.length === 1 ? { status: "ready", statementId: unique[0]! }
-    : { status: unique.length ? "ambiguous" : "missing" };
+  compiled: IdentitySources, statementIndex: number
+): AuthoredStatementIdentityResult => authoredStatementIdentityConsensus(
+  compiled.statementMap?.statementIdByStatementIndex?.get(statementIndex),
+  ...compiled.sourceLexicalNamespace?.allDeclarations.filter(candidate=>candidate.statementIndex===statementIndex&&candidate.kind!=="carry")
+    .map(candidate=>candidate.statementId)??[],
+  ...compiled.transformationRecipes?.filter(recipe=>recipe.sourceStatementIndex===statementIndex).map(recipe=>recipe.id)??[]
+);
+
+/** A fresh local index for operations which prove many authored statements
+ * in one synchronous Source read. Same consensus, no cross-revision cache. */
+export const createAuthoredStatementIdentityLookup=(compiled:IdentitySources)=>{
+  const known=new Map<number,string[]>();
+  const add=(index:number,id:string)=>{
+    const ids=known.get(index);
+    if(ids)ids.push(id);else known.set(index,[id]);
+  };
+  for(const declaration of compiled.sourceLexicalNamespace?.allDeclarations??[]){
+    if(declaration.kind!=="carry")add(declaration.statementIndex,declaration.statementId);
+  }
+  for(const recipe of compiled.transformationRecipes??[])add(recipe.sourceStatementIndex,recipe.id);
+  return (index:number):AuthoredStatementIdentityResult=>authoredStatementIdentityConsensus(
+    compiled.statementMap?.statementIdByStatementIndex?.get(index),...known.get(index)??[]);
 };
 
 export const referencePickStatementIdentityAt = (compiled: CompiledDslDocument, statementIndex: number) => {
