@@ -94,3 +94,39 @@ describe("reference spelling: independent structured authored witnesses",()=>{
     expect(dslSemanticIdentityKey(right!.identity)).toBe(dslSemanticIdentityKey(left!.identity));
   });
 });
+
+// #2985: pure namespace/geometry set/apply accept both authorings, but
+// existing spelling commands do not admit these positions. Drawing
+// bracket/suffix attributes are different: their grammar accepts bare names.
+const selectionBase=["nui 1","layer Draft","style Ink {"," width: 2px,","}",
+  "namespace Part {"," point Origin=coordinate(x:0,y:0)"," line Outline=segment(start:Origin,end:(20,0))","}",
+  "group Piece = Part::*"].join("\n");
+describe("independent structured unsupported versus invalid spelling witnesses",()=>{
+  it.each([
+    ["group More = [Part::Origin]","Part::Origin","::Part::Origin"],
+    ["group More = Part::*","Part","::Part"],
+    ["group More = [Piece]","Piece","::Piece"],
+    ["apply Piece(layer: Draft,style: Ink)","Piece","::Piece"],
+    ["apply Piece(layer: Draft,style: Ink)","Draft","::Draft"],
+    ["apply Piece(layer: Draft,style: Ink)","Ink","::Ink"]
+  ])("tracks legal but non-admitted spelling under #2985: %s/%s", (statement,short,long)=>{
+    const original=selectionBase+"\n"+statement,from=selectionBase.length+1+statement.indexOf(short);
+    const plain=compile(original),qualified=compile(original.slice(0,from)+long+original.slice(from+short.length));
+    const left=from+terminalOffset(short),right=from+terminalOffset(long);
+    const a=dslSemanticReferenceOccurrenceAt(plain.compiled,plain.index,left),b=dslSemanticReferenceOccurrenceAt(qualified.compiled,qualified.index,right);
+    expect(a?.kind).toBe("reference");expect(b?.kind).toBe("reference");
+    expect(dslSemanticIdentityKey(b!.identity)).toBe(dslSemanticIdentityKey(a!.identity));
+    expect(queryDslReferenceSpellingEdits(plain.source,plain.compiled,left)).toEqual({});
+    expect(queryDslReferenceSpellingEdits(qualified.source,qualified.compiled,right)).toEqual({});
+  });
+  it.each([
+    ["Ink","::Ink"],["Draft","::Draft"]
+  ])("has no independent complete path in a drawing attribute selector: %s",(short,long)=>{
+    const statement="point Read[Ink] in Draft=coordinate(x:0,y:1)";
+    const original=selectionBase+"\n"+statement,from=selectionBase.length+1+statement.indexOf(short);
+    const {source,compiled}=compile(original);
+    expect(queryDslReferenceSpellingEdits(source,compiled,from+1)).toEqual({});
+    const invalid=original.slice(0,from)+long+original.slice(from+short.length);
+    expect(compileDslDocument(invalid).diagnostics.some(item=>item.severity==="error")).toBe(true);
+  });
+});
