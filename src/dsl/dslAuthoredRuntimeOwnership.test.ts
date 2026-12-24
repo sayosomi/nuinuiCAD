@@ -7,6 +7,7 @@ import { isLastGoodDslDocument } from "@nuinuicad/nui-language/document";
 import { prepareRustEvaluation } from "../geometry/rustEvaluationRunner";
 import { buildEvaluationOptions } from "../geometry/productionEvaluationContext";
 import { evaluationPayloadToResult } from "../geometry/evaluationPayload";
+import { runtimeGeometryStagePublication } from "../geometry/runtimeGeometryStagePublication";
 import { createRustStdioParityClient } from "../../test/evaluationParitySupport";
 
 const rootId=documentIdFromHost("file:///authored-runtime/root.nui"),libraryId=documentIdFromHost("file:///authored-runtime/lib.nui");
@@ -99,7 +100,7 @@ it.each([0,1,2])("distinguishes %s actual local Module occurrences from saved lo
  expect(projectDslRevealRuntimeStatementOwner(compiled,localIndex).candidates).toHaveLength(count);
 });
 it("keeps generated part ownership distinct from the generator and original geometry",async()=>{
- const sourceText=text.replace("export { Read }","line Rail=segment(start:base,end:Read)\ntransformCopy Copy(startPoint:base,endPoint:Read,parts:[Part:Rail])\nexport { Read }");
+ const sourceText=text.replace("export { Read }","line Rail=segment(start:base,end:Read)\ntransformCopy Copy(startPoint:base,endPoint:Read,parts:[Part:Rail])\nreverse Copy.Part()\nexport { Read }");
  const {compiled}=await fixture(sourceText);
  const railIndex=compiled.statements.findIndex(row=>row.name==="Rail");
  const partIndex=compiled.statements.findIndex(row=>row.kind==="element"&&!!row.extractPart&&row.name==="Part");
@@ -112,4 +113,24 @@ it("keeps generated part ownership distinct from the generator and original geom
  const ids=[...rails!,...parts!].map(row=>row.owner.runtimeElementId);
  expect(new Set(ids).size).toBe(4);
  expect(parts?.every(row=>row.owner.sourceStatementIndex===partIndex)).toBe(true);
+ if(!isLastGoodDslDocument(compiled))throw Error("Missing completed runtime fixture");
+ const prepared=prepareRustEvaluation(compiled.document.elements,buildEvaluationOptions({compiledDocument:compiled,evaluationLimitIndex:undefined}));
+ expect(prepared.rustEligible).toBe(true);
+ const binary=inject("rustStdioParityBinaryPath" as never) as unknown;
+ if(typeof binary!=="string")throw Error("Expected real Rust stdio");
+ const rust=createRustStdioParityClient(process.cwd(),{prebuiltBinaryPath:binary});
+ try {
+   const evaluation=evaluationPayloadToResult(await rust.evaluateInput(prepared.input));
+   expect(evaluation.errors).toEqual([]);
+   for(const [i,part] of parts!.entries()){
+     const ownerId=part.owner.runtimeElementId;
+     const railId=rails![i]!.owner.runtimeElementId;
+     const x=i===0?10:50,y=i===0?20:60;
+     expect(evaluation.computedGeometry.get(railId)).toMatchObject({kind:"line",start:{x,y},end:{x:x+5,y}});
+     expect(runtimeGeometryStagePublication(evaluation,ownerId,["base"])).toMatchObject({kind:"offsetLine",start:{x:x+5,y},end:{x:x+10,y}});
+     expect(runtimeGeometryStagePublication(evaluation,ownerId,["final"])).toMatchObject({kind:"offsetLine",start:{x:x+10,y},end:{x:x+5,y}});
+     expect(sourceOwnerForRuntimeElementId(ownership,ownerId)).toEqual(part.owner);
+   }
+ } finally {rust.dispose();}
+
 });
