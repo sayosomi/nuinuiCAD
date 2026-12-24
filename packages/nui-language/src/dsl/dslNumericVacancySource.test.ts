@@ -129,3 +129,45 @@ it.each(["<?>",""].flatMap(marker=>["separate","same"].map(mode=>({marker,mode})
  expect(compiled.unassignedReferenceDraft?.compiled.document?.elements.map(element=>element.name)).toEqual(["A","B"]);
  expect([...compiled.graphUnassignedReferenceTargets??[]].flatMap(([,slots])=>slots.map(slot=>slot.role)).sort()).toEqual(["geometry","numericPropertyBase"]);
 });
+
+const moduleNumericDraftFixture=async(type:string,expression:string)=>{
+  const normalizedSource=["nui 1","point A=coordinate(x:5,y:7)","module Part(X:"+type+") {",
+    "point Keep=coordinate(x:2,y:3)","}","instance I=Part(X:"+expression+")"].join("\n");
+  const source={kind:"root-current" as const,documentId:documentIdFromHost("file:///numeric-vacancy/formal.nui"),sourceRevision:25,normalizedSource};
+  const graph=await buildMultiDocumentImportGraph({root:source,loader:{loadSavedDependency:async()=>({status:"failed",reason:"missing"})},declarationContributors:[moduleDeclarationContributor]});
+  const artifact=graph.nodes.get(graph.rootDocumentId)!.artifact;
+  const context=createModuleRuntimeContext(graph,analyzeMultiDocumentModuleSemantics(graph,{stagedRootScalarReferenceRoles:true}));
+  const compiled=compileDslDocument(normalizedSource,{sourceRevision:25,preparsed:artifact.parsed,assignedStatementIds:artifact.statementIdByStatementIndex,moduleRuntimeContext:context,stagedRootScalarReferenceRoles:true});
+  return {source,compiled,context,parsed:artifact.parsed,index:artifact.parsed.statements.findIndex(row=>row.kind==="moduleInstance")};
+};
+
+it.each(["","10 +","10+","-","(2+3)*","2 ^","A#x /","distance(A,A) -"])(
+  "binds only the final missing numeric operand of a resolved Module formal: %s",async expression=>{
+  const {source,compiled,context,parsed,index}=await moduleNumericDraftFixture("number",expression);
+  const from=source.normalizedSource.lastIndexOf("X:")+2+expression.length;
+  expect(numericVacancySlotsFor(parsed,index,context)).toMatchObject([{label:"X",range:{from,to:from}}]);
+  expect(compiled.graphUnassignedReferenceTargets?.get(index)).toMatchObject([{numericVacancy:true,role:"numericPropertyBase",range:{from,to:from}}]);
+  expect(queryDslReferencePickTarget({source,position:from,semantic:{compiled,sourceRevision:source.sourceRevision}})).toMatchObject({role:"numericPropertyBase",range:{from,to:from}});
+});
+
+it.each(["point","boolean","string","number[]","number?"].flatMap(type=>["","10 +"].map(expression=>({type,expression}))))(
+  "does not treat an unproved formal as number: $type $expression",async({type,expression})=>{
+  const {compiled,context,parsed,index}=await moduleNumericDraftFixture(type,expression);
+  expect(numericVacancySlotsFor(parsed,index,context)).toEqual([]);
+  expect(compiled.graphUnassignedReferenceTargets?.get(index)?.some(slot=>slot.numericVacancy)??false).toBe(false);
+  expect(compiled.unassignedReferenceDraft).toBeUndefined();
+});
+
+it.each(["10 + )","distance(A,","1 + *","<?>","10 + <?>"])(
+  "does not reinterpret unrelated malformed expressions or unsupported markers as typed numeric vacancies: %s",async expression=>{
+  const {compiled,context,parsed,index}=await moduleNumericDraftFixture("number",expression);
+  expect(numericVacancySlotsFor(parsed,index,context)).toEqual([]);
+  expect(compiled.graphUnassignedReferenceTargets?.get(index)?.some(slot=>slot.numericVacancy)??false).toBe(false);
+  expect(compiled.unassignedReferenceDraft).toBeUndefined();
+});
+
+it("does not hide an occupied type error adjacent to a valid missing operand",async()=>{
+  const {compiled,index}=await moduleNumericDraftFixture("number","true +");
+  expect(compiled.diagnostics).toEqual(expect.arrayContaining([expect.objectContaining({severity:"error",statementIndex:index})]));
+  expect(compiled.diagnostics.some(row=>row.severity==="error"&&row.code!=="unassigned-geometry-reference")).toBe(true);
+});

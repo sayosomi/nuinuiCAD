@@ -121,13 +121,16 @@ transformation checkpoints and numeric properties have corresponding typed
 owner and registered confirmation fixtures. Distinguish an unsupported
 authoring state by its explicit source rule; never count an unavailable
 candidate or a compiler-only assertion as a successful native write.
-Whole numeric cells in ordinary drawing declarations, numeric constants and
-generated copy heads use the typed vacancy projection. A Module scalar formal
-with a vacant or unfinished expression, and a standalone numeric geometry
-marker, were not established as successful legacy confirmation routes;
-[#3019](https://github.com/sayosomi/nuinuiCAD/issues/3019) tracks their explicit
-type/authoring contract. Such an unproved target must not fall through to a
-different Source field or a pinned-Canvas automatic write.
+The typed numeric vacancy projection handles a whole empty numeric cell or
+one missing final scalar operand in ordinary drawing declarations, numeric
+constants, generated copy heads and a resolved Module formal of type
+`number` (#3019). A multiline enclosing cell still owns one exact contiguous
+reference operand. Verify local/saved callees, multiple authored occurrences,
+both orders of numeric and geometry sibling edits, and unchanged sibling
+bindings. Invalid scalar types or malformed expressions outside this exact
+vacancy contract (including standalone numeric `<?>`) remain unsupported;
+an unproved target must never fall through to a different Source field or a
+pinned-Canvas automatic write.
 
 Use legitimate and adversarial real native frames. In particular, anonymous
 transformation checkpoint keys contain physical positions: compare existing

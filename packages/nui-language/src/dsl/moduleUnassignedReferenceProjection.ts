@@ -317,10 +317,11 @@ export const projectGraphUnassignedReferenceDraft = (
     }
     if (markers.length) {
       if(markers.some(marker=>marker.pureConstruction||marker.numericVacancy)){
-        // A direct ordinary construction can have a typed scalar vacancy
-        // and a separate geometry vacancy on the same physical line.
+        // Typed scalar and geometry vacancies can coexist in a direct
+        // construction or a resolved Module call. Their own slot authorities
+        // and the diagnostic-only witness prove the distinct physical cells.
         if(markers.some(marker=>!marker.pureConstruction&&!marker.numericVacancy)&&
-           (markers.some(marker=>marker.pureConstruction)||statement.kind!=="element"||
+           (markers.some(marker=>marker.pureConstruction)||(statement.kind!=="element"&&statement.kind!=="moduleInstance")||
             markers.some(marker=>!marker.numericVacancy&&(marker.structuredSlot||marker.phase||marker.parameterMeasurement))))return;
         const scope=authoredReferenceSlotOwnerFor(authored.statements,statement);
         if(!scope)return;

@@ -14,7 +14,7 @@ import {
   isUnassignedScalarGeometryName,
   moduleSemanticIdentityKey,
   queryDslReferencePickTarget,
-  completedStagePointSlotForTarget, pureConstructionDraftSourceAt, completedModuleArgumentSourceAt, moduleArgumentDraftSourceAt, generatedDraftReferenceSourceAt, ordinaryConstructionDraftSource, occupiedConstructionPickSource, structuredAuthoredPickScope,
+  completedStagePointSlotForTarget, pureConstructionDraftSourceAt, completedModuleArgumentSourceAt, moduleArgumentDraftSourceAt, generatedDraftReferenceSourceAt, ordinaryConstructionDraftSource, occupiedConstructionPickSource, structuredAuthoredPickScope, numericVacancyDraftSourceAt, staticModuleOccurrencesFor, completedModuleScalarArgumentPickSource,
   wholeMeasurementCheckedSourceAtTarget,
   wholeMeasurementDraftSourceAtTarget,parameterMeasurementTupleDraftAtTarget,parameterMeasurementDraftSourceAtTarget,parameterMeasurementCheckedSourceAtTarget,
   referencePickStatementIdentityAt,
@@ -694,6 +694,32 @@ export const startVscodeReferencePickCanvasSession = ({
   const moduleMeasurementPointOwners = moduleAnglePointOwners ??
     (bezierAngleDraft?.proof.ownerStatementId === candidateTarget.sourceAnchor.statementId
       ? bezierAngleDraft.pointOwnerIds : undefined);
+  const candidateForAuthoredPath=(candidate:ReferencePickCandidate,paths:readonly (readonly string[])[])=>{
+    const path=occurrencePathFor(candidate.elementId,paths);
+    if(!path)return [];
+    const origin=candidateCompiled.moduleMaterialization?.originByRuntimeElementId.get(candidate.elementId);
+    const runtime=origin?.runtimeInstancePath??origin?.instancePath;
+    if(!origin||!runtime)return [];
+    const options=candidate.options.filter(option=>{
+      const exact=referencePickSourceIdentityAtTarget(compiled,target,option.reference);
+      if(!exact)return false;
+      if(runtime.length===path.length)return exact.declarationStatementId===origin.sourceStatementId&&
+        (!exact.declarationDocumentId||exact.declarationDocumentId===origin.sourceDocumentId)&&
+        origin.sourceDocumentId===compiled.moduleRuntimeContext?.rootDocumentId;
+      const execution=graphDraft??candidateSnapshot?.compiled??candidateCompiled;
+      if(!option.reference.authoredMember||exact.moduleInstanceStatementIds.length!==1||
+         origin.instancePath[path.length]!==exact.moduleInstanceStatementIds[0])return false;
+      const graph=execution.moduleRuntimeContext;
+      const outerId=origin.instancePath[0],rootId=graph?.rootDocumentId;
+      const outer=outerId&&rootId?graph?.instanceFor({documentId:rootId,localIdentity:outerId}):undefined;
+      const type=candidate.actualGeometryInterface;
+      if(!outer||(type!=="point"&&type!=="line"&&type!=="path"))return false;
+      return proveGraphPublishedDrawableForPick(execution,outer,candidate.elementId,type,candidateEvaluation,path.length).some(entry=>
+        entry.name===option.reference.authoredMember?.name&&entry.exportedStatementId===exact.declarationStatementId&&
+        entry.exportedIdentity?.documentId===exact.declarationDocumentId);
+    });
+    return options.length?[{...candidate,options}]:[];
+  };
   let candidates = referencePickCandidates({ compiled: candidateCompiled, evaluation: candidateEvaluation,
     target: candidateTarget, excludeCyclicSourceReferences: true, stagedAuthoredMembers: authoredRoles })
     .filter(temporaryTarget ? temporaryExtractCandidateFilter(candidateCompiled, candidateTarget) : () => true)
@@ -724,31 +750,7 @@ export const startVscodeReferencePickCanvasSession = ({
           ordinaryScopedPickOwnerForReference(compiled, target,referencePickAuthoredText(reference,undefined,authoredRoles)) === id);
         return options.length ? [{ ...candidate, options }] : [];
       }
-      if(authoredDraftPaths){
-        const path=occurrencePathFor(candidate.elementId,authoredDraftPaths);
-        if(!path)return [];
-        const origin=candidateCompiled.moduleMaterialization?.originByRuntimeElementId.get(candidate.elementId);
-        const runtime=origin?.runtimeInstancePath??origin?.instancePath;
-        if(!origin||!runtime)return [];
-        const options=candidate.options.filter(option=>{
-          const exact=referencePickSourceIdentityAtTarget(compiled,target,option.reference);
-          if(!exact)return false;
-          if(runtime.length===path.length)return exact.declarationStatementId===origin.sourceStatementId&&
-            (!exact.declarationDocumentId||exact.declarationDocumentId===origin.sourceDocumentId)&&
-            origin.sourceDocumentId===compiled.moduleRuntimeContext?.rootDocumentId;
-          if(!graphDraft||!option.reference.authoredMember||exact.moduleInstanceStatementIds.length!==1||
-             origin.instancePath[path.length]!==exact.moduleInstanceStatementIds[0])return false;
-          const graph=graphDraft.moduleRuntimeContext;
-          const outerId=origin.instancePath[0],rootId=graph?.rootDocumentId;
-          const outer=outerId&&rootId?graph?.instanceFor({documentId:rootId,localIdentity:outerId}):undefined;
-          const type=candidate.actualGeometryInterface;
-          if(!outer||(type!=="point"&&type!=="line"&&type!=="path"))return false;
-          return proveGraphPublishedDrawableForPick(graphDraft,outer,candidate.elementId,type,candidateEvaluation,path.length).some(entry=>
-            entry.name===option.reference.authoredMember?.name&&entry.exportedStatementId===exact.declarationStatementId&&
-            entry.exportedIdentity?.documentId===exact.declarationDocumentId);
-        });
-        return options.length?[{...candidate,options}]:[];
-      }
+      if(authoredDraftPaths)return candidateForAuthoredPath(candidate,authoredDraftPaths);
       if (!exampleInstances) return [candidate];
       const localOccurrence = referencePickDraftExampleOccurrenceMatches(graphDraft, candidate.elementId, exampleInstances);
       if (moduleMeasurementPointOwners) {
@@ -776,25 +778,34 @@ export const startVscodeReferencePickCanvasSession = ({
   const parameterTuple=parameterMeasurementTupleDraftAtTarget(compiled,target);
   const measurementDraft = wholeMeasurementDraftSourceAtTarget(compiled,target)??parameterTuple;
   const pureDraft=authoringDraft&&pureConstructionDraftSourceAt(compiled,target);
-  const construction=authoringDraft?!measurementDraft&&(pureDraft||moduleArgumentDraft||generatedDraftReferenceSourceAt(compiled,target)||ordinaryConstructionDraftSource(compiled,target)||
+  const numericDraft=authoringDraft&&numericVacancyDraftSourceAt(compiled,target);
+  const construction=authoringDraft?!measurementDraft&&(pureDraft||numericDraft||moduleArgumentDraft||generatedDraftReferenceSourceAt(compiled,target)||ordinaryConstructionDraftSource(compiled,target)||
     (exactMarkedSlot?.structuredSlot&&
       (exactMarkedSlot.structuredSlot.field===undefined||exactMarkedSlot.structuredSlot.field==="point"))):
-    completedModuleArgumentSourceAt(compiled,target)||occupiedConstructionPickSource(compiled,target);
+    completedModuleArgumentSourceAt(compiled,target)||occupiedConstructionPickSource(compiled,target)||
+    (authoringSourceOnly&&completedModuleScalarArgumentPickSource(compiled,target));
   if(!authoringSourceOnly&&!authoringDraft&&occupiedConstructionPickSource(compiled,target)?.slotKind==="pure"&&
     (candidateCompiled!==compiled||!isLastGoodDslDocument(compiled)||
       !occupiedPureConstructionPublicationMatches(compiled,target,candidateEvaluation,immutableValuePublicationProof)))return {session:null,result:rejected("rejected")};
   const context=graphDraft?.moduleRuntimeContext??candidateCompiled.moduleRuntimeContext;
   const authoredScope=construction&&compiled.moduleRuntimeContext?structuredAuthoredPickScope(
-    compiled.moduleRuntimeContext,target.sourceAnchor.statementIndex,target.sourceAnchor.statementId,!authoringDraft,!authoringDraft||!!pureDraft):null;
+    compiled.moduleRuntimeContext,target.sourceAnchor.statementIndex,target.sourceAnchor.statementId,!authoringDraft,!authoringDraft||!!pureDraft||!!numericDraft):null;
   if(authoredScope?.kind==="module"&&("runtimePaths" in authoredScope||authoredScope.calls.length>1)){
     const paths="runtimePaths" in authoredScope?authoredScope.runtimePaths:undefined;
-    const expectedCalls=new Set(paths?paths.map(path=>JSON.stringify(path)):authoredScope.calls);
+    // Formal callers execute the edited declaration but are not selectable
+    // Canvas Examples. Prove each from the same current native evaluation,
+    // without publishing hidden rows as candidate options.
+    const formalPaths=authoringSourceOnly&&paths&&compiled.moduleRuntimeContext
+      ?staticModuleOccurrencesFor(compiled.moduleRuntimeContext,{documentId:compiled.moduleRuntimeContext.rootDocumentId,localIdentity:authoredScope.definitionId})
+        .filter(row=>row.rootScope==="file").map(row=>row.runtimeInstancePath):[];
+    const allPaths=paths?[...paths,...formalPaths]:undefined;
+    const expectedCalls=new Set(allPaths?allPaths.map(path=>JSON.stringify(path)):authoredScope.calls);
     const callsByReference=new Map<string,Map<string,Set<string>>>();
-    const callFor=(id:string)=>{
+    const callFor=(id:string,formal=false)=>{
       const origin=candidateCompiled.moduleMaterialization?.originByRuntimeElementId.get(id);
       if(paths){
-        const path=occurrencePathFor(id,paths);
-        return path&&candidateEvaluation.effectiveVisibleElementIds?.has(id)&&candidateEvaluation.effectiveEnabledElementIds?.has(id)&&candidateEvaluation.evaluatedElementIds?.has(id)?JSON.stringify(path):null;
+        const path=occurrencePathFor(id,formal?formalPaths:paths);
+        return path&&(formal||candidateEvaluation.effectiveVisibleElementIds?.has(id))&&candidateEvaluation.effectiveEnabledElementIds?.has(id)&&candidateEvaluation.evaluatedElementIds?.has(id)?JSON.stringify(path):null;
       }
       const call=origin?.instancePath[0];
       if(!context?.valid||!call||!expectedCalls.has(call)||!origin||
@@ -806,8 +817,11 @@ export const startVscodeReferencePickCanvasSession = ({
     };
     const optionKey=(option:ReferencePickCandidate["options"][number],property?:string)=>
       JSON.stringify([referencePickReferenceKey(option.reference),property??null]);
-    for(const candidate of candidates){
-      const call=callFor(candidate.elementId);
+    const formalCandidates=formalPaths.length?referencePickCandidates({compiled:candidateCompiled,evaluation:candidateEvaluation,target:candidateTarget,
+      excludeCyclicSourceReferences:true,stagedAuthoredMembers:authoredRoles,includeHidden:true})
+      .flatMap(candidate=>candidateForAuthoredPath(candidate,formalPaths)):[];
+    for(const {candidate,formal} of [...candidates.map(candidate=>({candidate,formal:false})),...formalCandidates.map(candidate=>({candidate,formal:true}))]){
+      const call=callFor(candidate.elementId,formal);
       if(!call)continue;
       for(const option of candidate.options){
         const keys=option.kind==="numericProperty"?option.properties.map(property=>optionKey(option,property)):[optionKey(option)];

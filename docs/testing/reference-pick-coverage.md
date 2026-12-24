@@ -51,8 +51,17 @@ not claims of coverage from these ordinary fixtures alone.
 
 ## Numeric vacancies and complete measurement execution
 
-Whole numeric cells in ordinary drawables, typed numeric constants, and
-generated copy headers are withheld by their exact typed authored cell. A
+Under the native authoring contract (#3022), a current typed reference is
+written once even when subsequent geometry evaluation reports a failure.
+Candidate authority is the exact current Rust frame; confirmation does not
+run a second whole Rust/TypeScript evaluation. Geometry-preserving refactors
+retain a separate contract.
+
+Whole empty numeric cells and a single missing final scalar operand in
+ordinary drawables, typed numeric constants, generated copy headers and
+resolved Module `number` formals are withheld by their exact typed
+authored cell (#3019). A cell may span continuation lines, but the inserted
+reference leaf is a single contiguous physical edit. A
 private compiler-only diagnostic witness checks occupied sibling expressions
 and maps diagnostics to their original physical spans. No hypothetical
 value, graph edge, or geometry from that witness may authorize selection or
@@ -61,10 +70,14 @@ same or separate owners; the registered native matrix checks both completion
 orders, across file, Example, Module and saved dependency scopes. Existing
 independent diagnostics remain visible and invalid final writes are refused.
 
-A complete measurement's Example candidates are selectable, but every
-static executing Module occurrence, including formal file-root calls, must
-satisfy the same typed tuple receipt. Formal proof-only rows never become
-Canvas candidates. The registered nested-call matrix checks both scalar
+Typed construction and measurement Example candidates are selectable, but
+every static executing Module occurrence, including formal file-root calls,
+must support the same reference/operand (and typed measurement tuple where
+applicable). Formal proof-only rows never become Canvas candidates.
+The #3019 controls exclude a point that is valid in one occurrence and fails
+in another, while permitting the independent valid point; covered for an
+empty scalar formal, a geometry sibling of a numeric vacancy, and an
+occupied scalar operand. Numeric `<?>` is not a new supported DSL marker. The registered nested-call matrix checks both scalar
 binding and parameter measurements on complete and incomplete sources, with
 and without saved dependencies; missing visible and formal witnesses are
 separate negative controls.
