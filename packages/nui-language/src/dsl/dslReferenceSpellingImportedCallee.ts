@@ -1,3 +1,4 @@
+import { referenceSpellingCandidateEdits } from "./dslReferenceSpellingCandidates";
 import { sourceOperationGraphContext, sourceOperationGraphDocument } from "../document/sourceOperationAuthority";
 import { classifyDslCaretHit } from "./dslCaretTarget";
 import { exactPhysicalSpan } from "./dslDiagnosticSpan";
@@ -91,8 +92,14 @@ export const importedModuleCalleeSpellingEdits = (
     if (lookup.kind !== "resolved" || lookup.declaration.kind !== "import" ||
         lookup.declaration.statementId !== imported.statementId || lookup.declaration.statementIndex !== imported.statementIndex) return null;
   }
-  const absolute = parsed.reference.path.absolute;
-  const newText = absolute ? use.moduleName.slice(2) : "::" + use.moduleName;
-  const edit = { ...range, expectedText: use.moduleName, newText };
-  return absolute ? { shorten: edit } : { expand: edit };
+  const segments=parsed.reference.path.segments;
+  return referenceSpellingCandidateEdits({
+    source,range,expectedText:use.moduleName,segments,expansionAbsolute:true,
+    proveCandidate:candidate=>candidate.segments.length===segments.length&&candidate.segments.every((segment,i)=>segment===segments[i]),
+    formatCandidate:candidate=>{
+      if(candidate.segments.length!==segments.length)return null;
+      const relative=parsed.reference.path.absolute?use.moduleName.slice(2):use.moduleName;
+      return candidate.absolute?"::"+relative:relative;
+    }
+  });
 };

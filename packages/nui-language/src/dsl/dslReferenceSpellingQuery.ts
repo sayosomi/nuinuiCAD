@@ -11,7 +11,7 @@ import { localModuleRecipeSpellingSiteAt, localModuleCollectionForSourceSpelling
 import { immutableGeometryOperandSpellingSiteAt, mirrorCopySpellingSiteAt, ordinaryReferenceSpellingSiteAt, outputOrPlacementReferenceSpellingSiteAt, publicLayerVisibilityReceiverSpellingSiteAt, publicStyleColorSpellingSiteAt, referenceSpellingGroupPath } from "./dslReferenceSpellingSite";
 import { extractOperandLookupIndex } from "./extractSemantic";
 import type { CompiledDslDocument } from "./dslDocument";
-import { formatDslReferencePath, type DslReferencePath } from "./dslReferenceTokens";
+import { referenceSpellingCandidateEdits } from "./dslReferenceSpellingCandidates";
 import type { SourceSnapshot } from "./logicalStatementSourceMap";
 import { resolveSourceGeneratedPart, resolveSourceLexicalPath, resolveSourceLexicalPathSegments } from "./sourceLexicalNamespaceIndex";
 
@@ -29,14 +29,6 @@ const statementIndexAt = (compiled: CompiledDslDocument, offset: number) => {
     else high = mid;
   }
   return low - 1;
-};
-
-const spell = (path: DslReferencePath): string | null => {
-  try {
-    return formatDslReferencePath(path);
-  } catch {
-    return null;
-  }
 };
 
 /** Prove alternate spellings of one authored reference from a borrowed current
@@ -140,46 +132,23 @@ const referenceSpellingEditsAtOwner = (
   const groups = referenceSpellingGroupPath(compiled, namespace, pathOwner.scopeId, closedScopeId);
   if (!groups) return {};
   const segments = [...groups, pathOwner.name];
-  const provenEdit = (candidate: DslReferencePath): DslReferenceSpellingEdit | undefined => {
-    const newText = spell(candidate);
-    // All source sites share the same lexical delimiter fence. Expanding a
-    // compact named operand would otherwise create the invalid key:::path
-    // token. Do not widen the proven reference range into surrounding syntax.
-    if (!newText || newText === reference.pathText ||
-        (candidate.absolute && source.normalizedSource[range.from - 1] === ":") ||
-        (special?.terminalNamespace === "layer" && !candidate.absolute && candidate.segments.length === 1 &&
-          candidate.segments[0] === "default")) return undefined;
-    if (special && "candidateProof" in special && typeof special.candidateProof === "function") {
-      return special.candidateProof(candidate) ? { ...range, expectedText: reference.pathText, newText } : undefined;
+  return referenceSpellingCandidateEdits({
+    source,range,expectedText:reference.pathText,segments,expansionAbsolute:closedScopeId===undefined,
+    shortenOnly:Boolean(special&&"shortenOnly" in special),
+    proveCandidate:(candidate,newText)=>{
+      if(special?.terminalNamespace==="layer"&&!candidate.absolute&&candidate.segments.length===1&&candidate.segments[0]==="default")return false;
+      if(special&&"candidateProof" in special&&typeof special.candidateProof==="function")return special.candidateProof(candidate);
+      if(special){
+        const proof=resolveSourceLexicalPathSegments(namespace,lookupIndex,candidate,{terminalNamespace:special.terminalNamespace});
+        const target=proof.segments.at(-1);
+        return proof.lookup.kind==="resolved"&&target?.kind===declaration.kind&&target.statementId===declaration.statementId;
+      }
+      const candidateReceiver=resolveSourceLexicalPath(namespace,lookupIndex,candidate,generatedMember?{authoredRolePath:true}:{});
+      if(candidateReceiver.kind!=="resolved"||(generatedMember&&candidateReceiver.declaration.statementId!==pathOwner.statementId))return false;
+      const lookup=generatedMember?resolveSourceGeneratedPart(namespace,candidateReceiver.declaration,generatedMember):candidateReceiver;
+      if(lookup.kind!=="resolved"||lookup.declaration.statementId!==declaration.statementId)return false;
+      return typed?lookup.declaration.kind===declaration.kind&&typed.bindingProof(newText)
+        :map.elementIdByStatementIndex.get(lookup.declaration.statementIndex)===geometry?.targetId;
     }
-    if (special) {
-      const proof = resolveSourceLexicalPathSegments(namespace, lookupIndex, candidate, { terminalNamespace: special.terminalNamespace });
-      const target = proof.segments.at(-1);
-      return proof.lookup.kind === "resolved" && target?.kind === declaration.kind && target.statementId === declaration.statementId
-        ? { ...range, expectedText: reference.pathText, newText } : undefined;
-    }
-    const candidateReceiver = resolveSourceLexicalPath(namespace, lookupIndex, candidate,
-      generatedMember ? { authoredRolePath: true } : {});
-    if (candidateReceiver.kind !== "resolved" ||
-        (generatedMember && candidateReceiver.declaration.statementId !== pathOwner.statementId)) return undefined;
-    const lookup = generatedMember
-      ? resolveSourceGeneratedPart(namespace, candidateReceiver.declaration, generatedMember) : candidateReceiver;
-    if (lookup.kind !== "resolved" || lookup.declaration.statementId !== declaration.statementId) return undefined;
-    if (typed ? lookup.declaration.kind !== declaration.kind || !typed.bindingProof(newText)
-      : map.elementIdByStatementIndex.get(lookup.declaration.statementIndex) !== geometry?.targetId) return undefined;
-    return { ...range, expectedText: reference.pathText, newText };
-  };
-  const expand = special && "shortenOnly" in special ? undefined :
-    provenEdit({ absolute: closedScopeId === undefined, segments });
-  let shorten: DslReferenceSpellingEdit | undefined;
-  // A shorter suffix cannot be longer in characters than a suffix that
-  // includes it. Try just this declaration's relative path suffixes.
-  for (let index = segments.length - 1; index >= 0; index -= 1) {
-    const candidate = provenEdit({ absolute: false, segments: segments.slice(index) });
-    if (candidate && candidate.newText.length < reference.pathText.length) {
-      shorten = candidate;
-      break;
-    }
-  }
-  return { ...(shorten ? { shorten } : {}), ...(expand ? { expand } : {}) };
+  });
 };

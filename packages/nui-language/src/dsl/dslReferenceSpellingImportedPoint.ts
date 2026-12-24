@@ -1,3 +1,4 @@
+import { referenceSpellingCandidateEdits } from "./dslReferenceSpellingCandidates";
 import { sourceOperationGraphContext, sourceOperationGraphDocument } from "../document/sourceOperationAuthority";
 import { classifyDslCaretHit } from "./dslCaretTarget";
 import { exactPhysicalSpan } from "./dslDiagnosticSpan";
@@ -78,6 +79,8 @@ export const importedPublicPointSpellingEdits = (
   for (const absolute of [false, true]) {
     if (resolve?.(index, { absolute, segments: parsed.path.segments }, member.name) !== pointId) return null;
   }
-  const edit = { ...range, expectedText: parsed.pathText, newText: parsed.path.absolute ? target.instanceName : `::${target.instanceName}` };
-  return parsed.path.absolute ? { shorten: edit } : { expand: edit };
+  return referenceSpellingCandidateEdits({
+    source,range,expectedText:parsed.pathText,segments:parsed.path.segments,expansionAbsolute:true,
+    proveCandidate:candidate=>resolve?.(index,candidate,member.name)===pointId
+  });
 };
