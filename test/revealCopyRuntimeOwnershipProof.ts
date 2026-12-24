@@ -52,7 +52,10 @@ export const proveGeneratedRuntimeStageOwnership=async()=>{
  const ids=[...rails!,...parts!].map(row=>row.owner.runtimeElementId);
  expect(new Set(ids).size).toBe(4);
  expect(parts?.every(row=>row.owner.sourceStatementIndex===partIndex)).toBe(true);
+ expect(authoredRuntimeSourceOccurrences(ownership,copyIndex,rootId)).toEqual([]);
+ expect(projectDslRevealRuntimeStatementOwner(compiled,copyIndex,rootId).candidates).toEqual([]);
  expect(projectDslRevealRuntimeStatementOwner(compiled,partIndex,rootId).candidates).toEqual(parts!.map(row=>row.owner.runtimeElementId));
+ expect(parts!.map(row=>compiled.document!.elements.find(element=>element.id===row.owner.runtimeElementId)?.type)).toEqual(["materializedPath","materializedPath"]);
  if(!isLastGoodDslDocument(compiled))throw Error("Missing completed runtime fixture");
  const prepared=prepareRustEvaluation(compiled.document.elements,buildEvaluationOptions({compiledDocument:compiled,evaluationLimitIndex:undefined}));
  expect(prepared.rustEligible).toBe(true);

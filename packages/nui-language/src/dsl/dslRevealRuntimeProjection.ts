@@ -1,7 +1,7 @@
 import type { GeometryValueOccurrence } from "../model/cadDocumentTypes";
 import type { ElementId, CadElement } from "../types/geometry";
 import type { CompiledDslDocument } from "./dslDocument";
-import { authoredRuntimeSourceOccurrences,sourceOwnerForRuntimeElementId } from "./sourceOwnership";
+import { authoredRuntimeSourceOccurrences,exactMaterializedExecutionRoster,sourceOwnerForRuntimeElementId } from "./sourceOwnership";
 import type { DocumentId } from "../document/multiDocumentPrimitives";
 import type { ModuleGeometryRuntimeCompilation } from "./moduleGeometryRuntime";
 import type { ModuleGeometryPropertySourceTarget, ModuleGeometrySourceTarget } from "./moduleSemanticTypes";
@@ -67,35 +67,38 @@ const semanticInstancePaths = (
   compiled: DslRevealRuntimeProjectionInput["compiled"],
   sourceStatementIndex: number,
   exact = false
-): readonly RevealOccurrencePath[] => {
+): readonly RevealOccurrencePath[] | null => {
   const analysis = compiled.moduleSemanticAnalysis ?? compiled.sourceSemanticAnalysis;
   const context=compiled.moduleRuntimeContext;
   const definitions = analysis?.definitions.filter((candidate) =>
     candidate.bodyStatements.some((body) => body.statementIndex === sourceStatementIndex) ||
     candidate.sourceExportEntries?.some(slot => slot.blockStatementIndex === sourceStatementIndex))??[];
-  if(definitions.length>1)return [];
+  if(definitions.length>1)return null;
   const definition=definitions[0];
   if (!definition) return [{source:[],runtime:[]}];
 
   if(context){
     if(!context.valid||context.analysis.graph!==context.graph||
        definition.identity?.documentId!==context.rootDocumentId||definition.identity.localIdentity!==definition.statementId||
-       !compiled.statementMap||compiled.moduleMaterialization?.rootDocumentId!==context.rootDocumentId)return [];
+       !compiled.statementMap||compiled.moduleMaterialization?.rootDocumentId!==context.rootDocumentId)return null;
     const ownership={statementMap:compiled.statementMap,moduleMaterialization:compiled.moduleMaterialization,
       moduleRuntimeContext:context,statements:compiled.statements};
     const paths:RevealOccurrencePath[]=[];
     const runtimePaths=new Set<string>();
-    for(const entry of compiled.moduleMaterialization.executionStatements){
+    const roster=exactMaterializedExecutionRoster(compiled.moduleMaterialization,origin=>
+      origin.kind==="moduleInstance"&&origin.moduleDefinitionIdentity?.documentId===context.rootDocumentId&&
+      origin.moduleDefinitionIdentity.localIdentity===definition.statementId);
+    if(!roster)return null;
+    for(const entry of roster){
       const origin=entry.origin;
-      if(entry.type!=="moduleInstance"||origin?.moduleDefinitionIdentity?.documentId!==context.rootDocumentId||
-         origin.moduleDefinitionIdentity.localIdentity!==definition.statementId)continue;
+      if(entry.type!=="moduleInstance"||origin?.kind!=="moduleInstance")return null;
       const owner=sourceOwnerForRuntimeElementId(ownership,entry.runtimeElementId);
       if(!owner||owner.kind!=="moduleInstance"||owner.origin!==origin||
         !sameInstancePath(entry.instancePath,origin.instancePath)||
         !sameInstancePath(entry.runtimeInstancePath??entry.instancePath,origin.runtimeInstancePath??origin.instancePath)||
-        context.qualifiesRuntimePaths&&!origin.runtimeInstancePath)return [];
+        context.qualifiesRuntimePaths&&!origin.runtimeInstancePath)return null;
       const runtime=origin.runtimeInstancePath??origin.instancePath,key=JSON.stringify(runtime);
-      if(runtimePaths.has(key))return [];
+      if(runtimePaths.has(key))return null;
       runtimePaths.add(key);paths.push({source:origin.instancePath,runtime});
     }
     return paths;
@@ -122,8 +125,9 @@ export const projectDslRevealImmutableLine = (
   const destination = reference.target;
   if (!destination || !["resolved", "deferred"].includes(reference.resolution)) return undefined;
   if (reference.expectedGeometryKind !== "line") return undefined;
-  const lowered = semanticInstancePaths(compiled, target.semantic.sourceStatementIndex, true)
-    .map(path => moduleGeometryRuntime?.resolveBuiltinTarget(destination, path.runtime, "line"));
+  const paths=semanticInstancePaths(compiled,target.semantic.sourceStatementIndex,true);
+  if(!paths)return null;
+  const lowered = paths.map(path => moduleGeometryRuntime?.resolveBuiltinTarget(destination, path.runtime, "line"));
   if (!lowered.some(item => item?.kind === "geometryValue")) {
     // A known non-drawable line with no live occurrence is not permission
     // to reveal its containing intersection as if it were the same value.
@@ -215,16 +219,17 @@ const semanticCandidates = ({
   semantic,
   compiled,
   moduleGeometryRuntime,
-  elements
+  elements,
+  paths
 }: {
   semantic: DslCanvasRevealSemanticTarget;
+  paths:readonly RevealOccurrencePath[]|null;
   compiled: DslRevealRuntimeProjectionInput["compiled"];
   moduleGeometryRuntime?: ModuleGeometryRuntimeCompilation;
   elements: readonly CadElement[];
 }): readonly (ElementId | null)[] => {
   const exact = semantic.kind === "geometry-reference" && !!semantic.exactOccurrence;
-  const paths = semanticInstancePaths(compiled, semantic.sourceStatementIndex, exact);
-  if (paths.length === 0 || (exact && paths.length !== 1)) return [null];
+  if (!paths || paths.length === 0 || (exact && paths.length !== 1)) return [null];
   const elementsById = new Map(elements.map((element) => [element.id, element]));
 
   if (semantic.kind === "geometry-reference") {
@@ -306,14 +311,17 @@ export const projectDslRevealRuntimeTarget = (
     return { candidates, ownerCandidates: candidates };
   }
 
+  const exact=input.target.semantic.kind==="geometry-reference"&&!!input.target.semantic.exactOccurrence;
+  const paths=semanticInstancePaths(input.compiled,input.target.semantic.sourceStatementIndex,exact);
   return {
     candidates: semanticCandidates({
       semantic: input.target.semantic,
       compiled: input.compiled,
       moduleGeometryRuntime: input.moduleGeometryRuntime,
-      elements: input.elements
+      elements: input.elements,
+      paths
     }),
-    ownerCandidates: input.target.semantic.kind === "geometry-reference" && input.target.semantic.exactOccurrence
+    ownerCandidates: !paths||exact
       ? [] : ownerCandidates(input.compiled, input.target.ownerSourceStatementIndex)
   };
 };

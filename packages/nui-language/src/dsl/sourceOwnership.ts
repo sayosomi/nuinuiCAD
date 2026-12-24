@@ -313,6 +313,25 @@ export type AuthoredRuntimeSourceOccurrence = {
   sourceInstancePath:readonly string[];
   runtimeInstancePath:readonly string[];
 };
+/** The forward execution plan and its reverse origin roster must agree.
+ * A missing entry is not a legitimate absent source occurrence, and a
+ * duplicate entry is not another instance. Both consumers use this boundary. */
+export const exactMaterializedExecutionRoster=(
+  materialization:ModuleMaterialization,matches:(origin:ModuleOrigin)=>boolean
+):readonly ModuleMaterialization["executionStatements"][number][]|null=>{
+  const expected=new Map([...materialization.originByRuntimeElementId].filter(([,origin])=>matches(origin)));
+  const rows:ModuleMaterialization["executionStatements"][number][]=[];
+  const seen=new Set<string>();
+  for(const entry of materialization.executionStatements){
+    const origin=entry.origin,reverse=expected.get(entry.runtimeElementId);
+    if(!reverse&&(!origin||!matches(origin)))continue;
+    if(!reverse||origin!==reverse||seen.has(entry.runtimeElementId))return null;
+    seen.add(entry.runtimeElementId);
+    rows.push(entry);
+  }
+  return seen.size===expected.size?rows:null;
+};
+
 export const authoredRuntimeSourceOccurrences = (
   document:SourceOwnershipDocument,
   statementIndex:number,
@@ -355,11 +374,17 @@ export const authoredRuntimeSourceOccurrences = (
     ids.add(runtimeElementId);occurrencePaths.add(key);
     occurrences.push({owner,sourceInstancePath,runtimeInstancePath});return true;
   };
+  const materialized=materialization&&exactMaterializedExecutionRoster(materialization,origin=>
+    origin.sourceDocumentId===selected.documentId&&origin.sourceStatementIndex===statementIndex);
+  if(materialization&&!materialized)return null;
+  const provenRows=new Set(materialized??[]);
   for(const entry of materialization?.executionStatements??[]){
     const entryDocumentId=entry.origin?.sourceDocumentId??context.rootDocumentId;
     if(entryDocumentId!==selected.documentId||entry.sourceStatementIndex!==statementIndex)continue;
+    if(entry.origin&&!provenRows.delete(entry))return null;
     if(!append(entry.runtimeElementId,entry))return null;
   }
+  if(provenRows.size)return null;
   // An ordinary root drawable without Module materialization is still an
   // exact StatementMap owner. A materialized origin must never fall through.
   if(!occurrences.length&&selected.documentId===context.rootDocumentId){

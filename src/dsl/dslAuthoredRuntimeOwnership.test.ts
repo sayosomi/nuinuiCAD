@@ -62,6 +62,32 @@ it("does not fall back to a different owner when exact origin provenance is stal
 });
 
 
+it("never interprets a missing forward runtime row or reverse origin as an absent occurrence",async()=>{
+  const {compiled,source,localIndex}=await fixture();
+  const ownership={...compiled,statementMap:compiled.statementMap!};
+  const rows=authoredRuntimeSourceOccurrences(ownership,localIndex,rootId)!;
+  const materialization=compiled.moduleMaterialization!,id=rows[0]!.owner.runtimeElementId;
+  const instance=materialization.executionStatements.find(entry=>entry.origin?.kind==="moduleInstance"&&entry.origin.instancePath[0]===rows[0]!.sourceInstancePath[0])!;
+  expect(instance).toBeDefined();
+  const withoutEntry=(id:string)=>({...materialization,executionStatements:materialization.executionStatements.filter(entry=>entry.runtimeElementId!==id)});
+  const withoutOrigin=(id:string)=>{const origins=new Map(materialization.originByRuntimeElementId);origins.delete(id);return {...materialization,originByRuntimeElementId:origins};};
+  const duplicate=(id:string)=>({...materialization,executionStatements:[...materialization.executionStatements,
+    materialization.executionStatements.find(entry=>entry.runtimeElementId===id)!]});
+  for(const corrupt of [withoutEntry(id),withoutOrigin(id),duplicate(id)]){
+    expect(authoredRuntimeSourceOccurrences({...ownership,moduleMaterialization:corrupt},localIndex,rootId)).toBeNull();
+    expect(projectDslRevealRuntimeStatementOwner({...compiled,moduleMaterialization:corrupt},localIndex).candidates).toEqual([]);
+  }
+  const at=text.indexOf("from:base")+"from:".length;
+  const result=queryDslCanvasRevealSourceTarget({source,compiled,position:at});
+  if(result.status!=="resolved")throw Error("Missing source target");
+  for(const corrupt of [withoutEntry(instance.runtimeElementId),withoutOrigin(instance.runtimeElementId),duplicate(instance.runtimeElementId)]){
+    const projection=projectDslRevealRuntimeTarget({target:result.target,compiled:{...compiled,moduleMaterialization:corrupt},
+      moduleGeometryRuntime:compiled.moduleGeometryRuntime,elements:compiled.document!.elements});
+    expect(projection.candidates).toEqual([null]);
+    expect(projection.ownerCandidates).toEqual([]);
+  }
+});
+
 it.each([0,1,2])("distinguishes %s actual local Module occurrences from saved lookalikes",async count=>{
  const sourceText=text.split("\n").filter(line=>count===2||(!line.startsWith("instance Two=")&&
    (count===1||!line.startsWith("instance One=")))).join("\n");
@@ -69,5 +95,18 @@ it.each([0,1,2])("distinguishes %s actual local Module occurrences from saved lo
  const owners=authoredRuntimeSourceOccurrences({...compiled,statementMap:compiled.statementMap!},localIndex,rootId);
  expect(owners).toHaveLength(count);
  expect(projectDslRevealRuntimeStatementOwner(compiled,localIndex).candidates).toHaveLength(count);
+ if(!isLastGoodDslDocument(compiled))throw Error("Missing completed runtime fixture");
+ const binary=inject("rustStdioParityBinaryPath" as never) as unknown;
+ if(typeof binary!=="string")throw Error("Expected real Rust stdio");
+ const rust=createRustStdioParityClient(process.cwd(),{prebuiltBinaryPath:binary});
+ try{
+   const prepared=prepareRustEvaluation(compiled.document.elements,buildEvaluationOptions({compiledDocument:compiled,evaluationLimitIndex:undefined}));
+   expect(prepared.rustEligible).toBe(true);
+   const evaluation=evaluationPayloadToResult(await rust.evaluateInput(prepared.input));
+   expect(evaluation.errors).toEqual([]);
+   expect([...evaluation.computedGeometry.values()].filter(row=>row.name==="Read").map(row=>row.kind==="point"?[row.x,row.y]:null))
+     .toEqual([[15,20],[55,60]].slice(0,count));
+   expect(owners?.map(row=>row.owner.runtimeElementId)).toEqual([...evaluation.computedGeometry.values()].filter(row=>row.name==="Read").map(row=>row.elementId));
+ }finally{rust.dispose();}
 });
 it("keeps generated part ownership distinct from the generator and original geometry",proveGeneratedRuntimeStageOwnership);

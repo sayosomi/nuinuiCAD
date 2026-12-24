@@ -326,7 +326,7 @@ describe("#2947 four operation coverage ledger",()=>{
     // order/shuffling cannot hide a proof or fail a valid independent case.
     const verified=new Map<string,ReadonlySet<string>>();
     for(const proof of proofCases){
-      proof.run();verified.set(proof.id,new Set(proof.roles));
+      await proof.run();verified.set(proof.id,new Set(proof.roles));
     }
     await proveSavedEndpointSourceAuthority();
     verified.set("saved-endpoint-authority",new Set(["condition.savedGraph/canvasReveal","condition.savedGraph/outputReveal","condition.savedGraph/sourceCopy",
@@ -348,6 +348,7 @@ describe("#2947 four operation coverage ledger",()=>{
     expect(()=>verifyLedger(inventory,ledger.filter(row=>row.id!=="condition.multiplePlacements"),verified)).toThrow("unclassified/changed role condition.multiplePlacements");
     expect(()=>verifyLedger(inventory,[...ledger,ledger[0]!],verified)).toThrow("duplicate role");
     expect(()=>verifyLedger(inventory,ledger,new Map([...verified].filter(([id])=>id!=="source-copy")))).toThrow("missing/unrelated verification");
+    expect(()=>verifyLedger(inventory,ledger,new Map([...verified].filter(([id])=>id!=="generated-runtime-stage")))).toThrow("missing/unrelated verification");
     expect(()=>verifyLedger(inventory,ledger,new Map([...verified].map(([id,roles])=>[id,id==="source-copy"?new Set(["baseline.canvasOperand/canvasReveal"]):roles])))).toThrow("missing/unrelated verification");
     const removeLink=ledger.map(row=>row.id==="condition.endpoint"?{...row,operations:{...row.operations,sourceCopy:{...row.operations.sourceCopy,partialEvidence:undefined}}}:row);
     expect(()=>verifyLedger(inventory,removeLink,verified)).toThrow("proof link removed condition.endpoint/sourceCopy");
