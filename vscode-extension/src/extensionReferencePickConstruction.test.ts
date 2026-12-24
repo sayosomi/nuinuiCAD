@@ -3371,15 +3371,20 @@ it.each(["","10 +"] as const)("#3012 unproved Module scalar vacancy cannot fall 
   },undefined,undefined,undefined,undefined,{nativeTransition:true});
 },60000);
 
-it.each(["Missing","Missing#x"])("#3012 numeric vacancy preserves sibling source diagnostic %s and independent edit",async(invalid)=>{
- const source=["nui 1","point A=coordinate(x:5,y:7)",`point Reader=coordinate(x:,y:${invalid})`,"point Trial=coordinate(x:,y:3)"].join("\n");
+it.each([
+ ["Missing","numeric-binding-unresolved"],["Missing#x","numeric-binding-unresolved"],
+ ["Flag","numeric-binding-type-mismatch"],["Flag+1","numeric-binding-type-mismatch"],["Txt","numeric-binding-type-mismatch"],
+ ["A#x+true","scalar-type-mismatch"],["distance(A,3)","builtin-geometry-argument-invalid"],
+ ["distance(A,A,A)","function-arity-mismatch"],["Flag#x","numeric-binding-unresolved"]
+])("#3012 numeric vacancy preserves sibling source diagnostic %s and independent edit",async(invalid,code)=>{
+ const source=["nui 1","point A=coordinate(x:5,y:7)","const Flag:boolean=true","const Txt:string=\"abc\"",`point Reader=coordinate(x:,y:${invalid})`,"point Trial=coordinate(x:,y:3)"].join("\n");
  const from=source.indexOf("x:",source.indexOf("point Trial"))+2;
  await setupNative(source,from,"",async({currentDraftAt,runAndWaitForPickStart,doc,emit,patches,pickListenerCount,waitForPickRetirement,editor,acknowledge})=>{
    const assertBadReader=async(offset:number)=>{
       const draft=(await currentDraftAt(offset)).compiled;
       const text=draft.spans.sourceMap.source;
-      expect(draft.diagnostics.some(diagnostic=>diagnostic.code!=="unassigned-geometry-reference"&&
-        diagnostic.physicalSpan?.segments.some(span=>text.slice(span.from,span.to)===invalid))).toBe(true);
+      expect(draft.diagnostics.some(diagnostic=>diagnostic.code===code&&
+        diagnostic.physicalSpan?.segments.some(span=>span.from<span.to&&invalid.includes(text.slice(span.from,span.to))))).toBe(true);
    };
    await assertBadReader(from);
    const idle=pickListenerCount(),request=await runAndWaitForPickStart(),pick=request.graphSnapshot?.result;

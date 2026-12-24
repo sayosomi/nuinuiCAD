@@ -1,3 +1,4 @@
+import { numericVacancySourceDiagnostics } from "./dslNumericVacancyDiagnostics";
 import { unassignedSlotBlankDiagnosticMatches, aggregateMarkerDiagnosticMatches } from "./moduleUnassignedReference";
 import { isStaticNamedAuthoredScope } from "./sourceOwnership";
 import { parseDslAuthoredTransformationTarget, parseDslSourceReference } from "./dslReferenceTokens";
@@ -607,13 +608,24 @@ export const projectGraphUnassignedReferenceDraft = (
   // Preserve the diagnostic on authored Source; no outer-name fallback.
   const withheldSourceDiagnostics: DslDiagnostic[] = [];
   if(numericVacancy){
-    // Lexical error receipts are source-owned, even when the incomplete
-    // receiver or its readers cannot materialize in the ordinary compiler.
-    // Runtime projection below omits the owner; it never omits the receipt.
+    const checked=numericVacancySourceDiagnostics(authored,{...bindingAnalysis,statements:authored.statements,moduleRuntimeContext:context,
+      moduleSemanticAnalysis:root.moduleSemanticAnalysis},oldIds,targets);
+    if(!checked)return;
+    for(const diagnostic of checked){
+      const id=diagnostic.statementIndex===undefined?undefined:oldIds.get(diagnostic.statementIndex);
+      // An error outside the original withheld closure prevents a valid
+      // projection rather than authorizing the release of a different owner.
+      if(!id||!excluded.has(id))return;
+      withheldSourceDiagnostics.push(diagnostic);
+    }
+    // Retain independently known source reference errors when the canonical
+    // type witness could not report the precise same failure as the resolver.
     for(const [id,diagnostics] of root.moduleSemanticAnalysis.rootScalarSourceReferenceDiagnostics??[]){
       if(!excluded.has(id))continue;
       for(const diagnostic of diagnostics){
-        if(!markerDiagnostic(diagnostic))withheldSourceDiagnostics.push(diagnostic);
+        const diagnosed=withheldSourceDiagnostics.some(existing=>existing.statementIndex===diagnostic.statementIndex&&
+          existing.physicalSpan?.segments.some(a=>diagnostic.physicalSpan?.segments.some(b=>a.from<b.to&&b.from<a.to)));
+        if(!markerDiagnostic(diagnostic)&&!diagnosed)withheldSourceDiagnostics.push(diagnostic);
       }
     }
   }

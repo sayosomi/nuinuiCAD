@@ -52,7 +52,7 @@ it.each([
  const compiled=compileDslDocument(normalizedSource,{sourceRevision:25,moduleRuntimeContext:context,preparsed:parsed,stagedRootScalarReferenceRoles:true});
  const index=compiled.statements.findIndex(row=>row.name===owner);
  expect(compiled.unassignedReferenceDraft?.compiled.document?.elements.map(x=>x.name)).toEqual(["A","B","Rail"]);
- const diagnostics=compiled.diagnostics.filter(item=>item.physicalSpan?.segments.some(span=>normalizedSource.slice(span.from,span.to)===error));
+ const diagnostics=compiled.diagnostics.filter(item=>item.statementIndex===index&&item.physicalSpan?.segments.some(span=>span.from<span.to&&error.includes(normalizedSource.slice(span.from,span.to))));
  expect(diagnostics).toEqual([expect.objectContaining({severity:"error",statementIndex:index})]);
  expect(compiled.unassignedReferenceDraft?.withheldSourceDiagnostics).toContainEqual(diagnostics[0]);
 });
@@ -68,4 +68,51 @@ it.each([
  const compiled=compileDslDocument(normalizedSource,{sourceRevision:25,moduleRuntimeContext:context,preparsed:parsed,stagedRootScalarReferenceRoles:true});
  // Existing source errors may coexist with a safe independent projection.
  expect(!compiled.unassignedReferenceDraft||compiled.diagnostics.some(item=>item.severity==="error"&&item.code!=="unassigned-geometry-reference")).toBe(true);
+});
+
+it.each([
+ ["Flag","numeric-binding-type-mismatch"],["Flag+1","numeric-binding-type-mismatch"],["Txt","numeric-binding-type-mismatch"],
+ ["A#x+true","scalar-type-mismatch"],["distance(A,3)","builtin-geometry-argument-invalid"],
+ ["distance(A,A,A)","function-arity-mismatch"],["Flag#x","numeric-binding-unresolved"],
+ ["N+3",undefined],["distance(A,A)",undefined],["A#x+2",undefined],['"x"',undefined]
+])("validates an occupied sibling through the canonical numeric compiler: %s",async(sibling,code)=>{
+ const normalizedSource=["nui 1","point A=coordinate(x:5,y:7)","const Flag:boolean=true","const Txt:string=\"abc\"","const N:number=2",
+   `point Reader=coordinate(x:,y:${sibling})`,"point Trial=coordinate(x:,y:3)"].join("\n");
+ const graph=await buildMultiDocumentImportGraph({root:{kind:"root-current",documentId:documentIdFromHost("file:///numeric-vacancy/root.nui"),sourceRevision:25,normalizedSource},loader:{loadSavedDependency:async()=>({status:"failed",reason:"missing"})},declarationContributors:[moduleDeclarationContributor]});
+ const parsed=graph.nodes.get(graph.rootDocumentId)!.artifact.parsed;
+ const context=createModuleRuntimeContext(graph,analyzeMultiDocumentModuleSemantics(graph));
+ const compiled=compileDslDocument(normalizedSource,{sourceRevision:25,moduleRuntimeContext:context,preparsed:parsed,stagedRootScalarReferenceRoles:true});
+ expect(compiled.unassignedReferenceDraft?.compiled.document?.elements.map(element=>element.name)).toEqual(["A"]);
+ const diagnostics=compiled.diagnostics.filter(issue=>issue.code!=="unassigned-geometry-reference");
+ if(!code)expect(diagnostics).toEqual([]);
+ else expect(diagnostics).toEqual(expect.arrayContaining([expect.objectContaining({code,statementIndex:5,physicalSpan:expect.objectContaining({sourceRevision:25})})]));
+});
+
+it("validates dependent scalar typing without pretending that the vacant binding is a runtime value",async ()=>{
+ const normalizedSource=["nui 1","point A=coordinate(x:5,y:7)","const N:number=","const Good:number=N+3","const Bad:number=N+true","point Trial=coordinate(x:,y:3)"].join("\n");
+ const graph=await buildMultiDocumentImportGraph({root:{kind:"root-current",documentId:documentIdFromHost("file:///numeric-vacancy/root.nui"),sourceRevision:25,normalizedSource},loader:{loadSavedDependency:async()=>({status:"failed",reason:"missing"})},declarationContributors:[moduleDeclarationContributor]});
+ const parsed=graph.nodes.get(graph.rootDocumentId)!.artifact.parsed;
+ const context=createModuleRuntimeContext(graph,analyzeMultiDocumentModuleSemantics(graph));
+ const compiled=compileDslDocument(normalizedSource,{sourceRevision:25,moduleRuntimeContext:context,preparsed:parsed,stagedRootScalarReferenceRoles:true});
+ expect(compiled.unassignedReferenceDraft?.compiled.document?.elements.map(element=>element.name)).toEqual(["A"]);
+ expect(compiled.diagnostics.filter(issue=>issue.code!=="unassigned-geometry-reference")).toEqual(expect.arrayContaining([expect.objectContaining({code:"scalar-type-mismatch",statementIndex:4})]));
+ expect(compiled.diagnostics.some(issue=>issue.statementIndex===3&&issue.code!=="unassigned-geometry-reference")).toBe(false);
+});
+
+it("inverts exact diagnostic spans after several privately typed vacancies, including continuation lines",async()=>{
+ const normalizedSource=["nui 1","point A=coordinate(x:5,y:7)","const N:number=","const M:number=",
+   "const Bad:number=N+M+true","point Trial=coordinate("," x:"," y:3",")"].join("\n");
+ // A real comma keeps the multi-line call's authored argument ownership.
+ const source=normalizedSource.replace(" x:\n"," x:,\n");
+ const graph=await buildMultiDocumentImportGraph({root:{kind:"root-current",documentId:documentIdFromHost("file:///numeric-vacancy/root.nui"),sourceRevision:25,normalizedSource:source},loader:{loadSavedDependency:async()=>({status:"failed",reason:"missing"})},declarationContributors:[moduleDeclarationContributor]});
+ const parsed=graph.nodes.get(graph.rootDocumentId)!.artifact.parsed;
+ const context=createModuleRuntimeContext(graph,analyzeMultiDocumentModuleSemantics(graph));
+ const compiled=compileDslDocument(source,{sourceRevision:25,moduleRuntimeContext:context,preparsed:parsed,stagedRootScalarReferenceRoles:true});
+ const before=source.indexOf("true");
+ expect(compiled.graphUnassignedReferenceTargets?.size).toBe(3);
+ expect(compiled.unassignedReferenceDraft?.compiled.spans.sourceMap.source).toBe(source);
+ expect(compiled.unassignedReferenceDraft?.compiled.document?.elements.map(element=>element.name)).toEqual(["A"]);
+ expect(compiled.diagnostics).toEqual(expect.arrayContaining([expect.objectContaining({
+   code:"scalar-type-mismatch",statementIndex:4,physicalSpan:{sourceRevision:25,segments:[{from:before,to:before+4}]}
+ })]));
 });
