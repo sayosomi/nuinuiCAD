@@ -38,7 +38,8 @@ export const pickCandidateGeometries = ({
   evaluation,
   referenceElements,
   normalizationTargetElementId,
-  allowGeneratedOccurrenceSelectors = false
+  allowGeneratedOccurrenceSelectors = false,
+  excludeFailedCurrentGeometry = false
 }: {
   elements: CadElement[];
   evaluation: EvaluationResult;
@@ -46,12 +47,14 @@ export const pickCandidateGeometries = ({
   normalizationTargetElementId: ElementId;
   /** Source selector positions may explicitly address an occurrence outside its loop. */
   allowGeneratedOccurrenceSelectors?: boolean;
+  /** Source reference selection must not reuse retained failed authoring rows. */
+  excludeFailedCurrentGeometry?: boolean;
 }): PickCandidateGeometry[] => {
-  const failed=new Set(evaluation.errors.map(issue=>issue.elementId));
+  const failed = new Set(excludeFailedCurrentGeometry ? evaluation.errors.map(issue => issue.elementId) : []);
   return referenceElements
     .filter((templateElement) => !runtimeOnlyElementTypes.has(templateElement.type))
     .flatMap((templateElement) => {
-      const direct = failed.has(templateElement.id)?undefined:pickGeometryForOwner(evaluation.computedGeometry, templateElement.id);
+      const direct = failed.has(templateElement.id) ? undefined : pickGeometryForOwner(evaluation.computedGeometry, templateElement.id);
       const generatedRows = (evaluation.forGroupGeneratedRows ?? [])
         // `forGroupGeneratedRows` is evaluator-owned metadata, not a traversal
         // of `computedGeometry`. Its array order is the deterministic
@@ -63,7 +66,7 @@ export const pickCandidateGeometries = ({
           pickedElementId: row.generatedElementId
         }) === templateElement.id);
       const generated = generatedRows.flatMap((row, generatedOccurrenceIndex) => {
-          const geometry = failed.has(row.generatedElementId)?undefined:pickGeometryForOwner(evaluation.computedGeometry, row.generatedElementId);
+          const geometry = failed.has(row.generatedElementId) ? undefined : pickGeometryForOwner(evaluation.computedGeometry, row.generatedElementId);
           return geometry
             ? [{
                 templateElement,

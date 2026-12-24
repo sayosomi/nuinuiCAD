@@ -1132,7 +1132,8 @@ export const referencePickCandidates = ({
   const geometries = pickCandidateGeometries({
     elements, evaluation, referenceElements: elements,
     normalizationTargetElementId: target?.sourceAnchor.statementId ?? "",
-    allowGeneratedOccurrenceSelectors: true
+    allowGeneratedOccurrenceSelectors: true,
+    excludeFailedCurrentGeometry: true
   });
   const elementsById = elementsByIdForPickCandidateGeometries(elements, geometries);
   const entriesByRuntimeId = new Map<ElementId, ReferencePickExecutionEntry>(
