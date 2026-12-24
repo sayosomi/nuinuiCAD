@@ -1968,8 +1968,12 @@ describe("#2570 S2a registered transformCopy slot command (contract fixture)", (
   const moduleArgumentLibrary=["nui 1","export module Shape(base:point,track:line,route:path) {",
     "point P=offset(from:base,dx:2,dy:3)","line L=from(source:track)","path R=from(source:route)",
     "export { P, L, R }","}"].join("\n");
-  it.each(["root","example","group","nested"].flatMap(scope=>[false,true].flatMap(external=>
-    ["point","line","path"].flatMap(role=>[false,true].flatMap(forged=>[false,...(!forged?[true]:[])].map(native=>({scope,external,role,forged,native})))))))("#2916 completed Module geometry argument $scope external=$external $role forged=$forged native=$native",async({scope,external,role,forged,native})=>{
+  const moduleArgumentCompletedCases=["root","example","group","nested"].flatMap(scope=>[false,true].flatMap(external=>
+    ["point","line","path"].flatMap(role=>[false,true].flatMap(forged=>[false,...(!forged?[true]:[])].map(native=>({scope,external,role,forged,native}))))));
+  // Production-label native fixtures include a real process lifecycle, font
+  // initialization and nested saved-graph rebuilds; use the same bounded
+  // native test budget as the other registered real-process cases.
+  for(const realNative of [false,true])it.each(moduleArgumentCompletedCases.filter(row=>row.native===realNative))("#2916 completed Module geometry argument $scope external=$external $role forged=$forged native=$native",async({scope,external,role,forged,native})=>{
     const definitions=external?['import "./lib.nui" as lib']:moduleArgumentLibrary.split("\n").slice(1).map(line=>line.replace("export module","module"));
     const callee=external?"lib::Shape":"Shape";
     const body=["point Old=coordinate(x:0,y:0)","point New=coordinate(x:20,y:10)",
@@ -2013,7 +2017,7 @@ describe("#2570 S2a registered transformCopy slot command (contract fixture)", (
       expect(patches).toHaveLength(forged?0:1);
       if(!forged){await undo();expect(doc.getText()).toBe(source);}
     },undefined,undefined,moduleArgumentLibrary,undefined,native?{nativeTransition:true}:undefined);
-  });
+  },realNative?60000:undefined);
 
   it.each(["root","example","group","nested"].flatMap(scope=>[false,true].flatMap(external=>["complete","forge","partial"].map(mode=>({scope,external,mode})))))(
     "#2916 draft Module geometry argument $scope external=$external $mode",async({scope,external,mode})=>{
