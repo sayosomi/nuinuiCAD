@@ -51,8 +51,6 @@ import type {
   VscodeReferencePickTargetProof
 } from "../../src/vscode/referencePickProtocol";
 import {
-  referencePickAuthoredText,
-  referencePickReferenceKey,
   referencePickNumericPropertyDraftFor,
   referencePickSeedReferences,
   referencePickTargetProofFor
@@ -71,7 +69,8 @@ import {
 import { referencePickTranslatorFor } from "./referencePickLocalization";
 import {
   createVscodeReferencePickSourceBridge,
-  type VscodeReferencePickSourceBridge
+  type VscodeReferencePickSourceBridge,
+  type VscodeReferencePickRefusal
 } from "./referencePickSourceBridge";
 import { normalizedOffsetFromRaw, normalizedSourceFor } from "./sourceOffsetAdapter";
 import { nativeShowQuickPick } from "./nativeQuickInput";
@@ -88,6 +87,14 @@ const vscodeDisplayLanguage = (): string => {
     return "en";
   }
 };
+
+const confirmationRefusalMessage={
+  "candidate-or-target":"referencePick.confirmCandidateInvalid",
+  "source-changed":"referencePick.sourceChanged",
+  "graph-changed":"referencePick.confirmGraphChanged",
+  "runtime-unproved":"referencePick.confirmRuntimeUnproved",
+  "source-write-failed":"referencePick.confirmWriteFailed"
+} as const satisfies Record<VscodeReferencePickRefusal,string>;
 
 const referencePickStartRejectedMessageFor = (displayLanguage: string): string =>
   displayLanguage.toLowerCase().startsWith("ja")
@@ -1329,6 +1336,27 @@ export const registerVscodeReferencePickFeature = ({
       return;
     }
 
+    // A single dispatch owns the source transaction. The canonical draft
+    // supersedes occupied projections; partial repair is not an occupied edit.
+    const editVerification=terminalGraph?"terminal":graphDraftPick?"draft":measurementPick?"measurement":
+      completedModuleArgumentPick?"module-argument":occupiedConstructionPick?"construction":
+      partialRepair?"repair":completedStagePick?"stage":undefined;
+    const validateGraphEdit=editVerification&&host?async(plan:{range:{from:number;to:number};replacement:string})=>{
+      const structured=(prepared:PreparedRustEvaluation)=>evaluateStructuredPick(prepared,rustTransport!);
+      const direct=(prepared:PreparedRustEvaluation)=>evaluatePreparedRust(prepared,rustTransport!);
+      const process=nativeProcess?.();
+      const document=current.editor.document;
+      if(!rustTransport)return false;
+      const valid=await (editVerification==="terminal"?terminalGraph!.verifyCompletion(plan.replacement,direct,process):
+        editVerification==="draft"?host.verifyUnassignedReferencePickCompletion(document,plan,
+          graphSemantic&&freshTarget&&isConstructionDraftGraphPick(graphSemantic.compiled,freshTarget)?structured:direct,process):
+        editVerification==="measurement"?host.verifyWholeMeasurementReferencePickCompletion(document,plan,direct,process):
+        editVerification==="module-argument"?host.verifyOccupiedModuleArgumentPickCompletion(document,plan,structured,process):
+        editVerification==="construction"?host.verifyOccupiedConstructionReferencePickCompletion(document,plan,structured,process):
+        editVerification==="repair"?host.verifyPartialRepairPickCompletion(document,plan,structured,process):
+        host.verifyCompletedStagePointReferencePickCompletion(document,plan,structured,process));
+      return valid&&active===current&&document.version===current.documentVersion&&document.getText()===capturedSource&&current.endpoint.isAuthoritativeReady();
+    }:undefined;
     const bridge = createVscodeReferencePickSourceBridge({
       editor: current.editor,
       languageAnalysisSession: languageAnalysisSessionFor(current.editor.document),
@@ -1345,31 +1373,7 @@ export const registerVscodeReferencePickFeature = ({
       ...(current.expectedTargetProof ? { expectedTargetProof: current.expectedTargetProof } : {}),
       ...((partialRepair || completedModuleArgumentPick || measurementPick || completedStagePick || occupiedConstructionPick || measurementDraftPick ||
         !!(graphSemantic&&freshTarget&&pureConstructionDraftSourceAt(graphSemantic.compiled,freshTarget))) ? { preserveUnchangedSource: true as const } : {}),
-      ...(completedStagePick && host ? { validateGraphDraftEdit: async (plan: { range: { from: number; to: number }; replacement: string }) =>
-        !!rustTransport && await host.verifyCompletedStagePointReferencePickCompletion(current.editor.document,plan,
-          prepared=>evaluateStructuredPick(prepared,rustTransport),nativeProcess?.()) && active === current &&
-          current.editor.document.getText() === capturedSource && current.endpoint.isAuthoritativeReady() } : {}),
-      ...(partialRepair&&host?{validateGraphDraftEdit:async(plan:{range:{from:number;to:number};replacement:string})=>
-        !!rustTransport&&await host.verifyPartialRepairPickCompletion(current.editor.document,plan,
-          prepared=>evaluateStructuredPick(prepared,rustTransport),nativeProcess?.())&&active===current&&
-          current.editor.document.getText()===capturedSource&&current.endpoint.isAuthoritativeReady()}:{}),
-      ...(occupiedConstructionPick && host ? { validateGraphDraftEdit: async (plan: { range: { from: number; to: number }; replacement: string }) =>
-        !!rustTransport && await host.verifyOccupiedConstructionReferencePickCompletion(current.editor.document,plan,
-          prepared=>evaluateStructuredPick(prepared,rustTransport),nativeProcess?.()) && active === current &&
-          current.editor.document.getText() === capturedSource && current.endpoint.isAuthoritativeReady() } : {}),
-      ...(completedModuleArgumentPick&&host?{validateGraphDraftEdit:async(plan:{range:{from:number;to:number};replacement:string})=>
-        !!rustTransport&&await host.verifyOccupiedModuleArgumentPickCompletion(current.editor.document,plan,
-          prepared=>evaluateStructuredPick(prepared,rustTransport),nativeProcess?.())&&active===current&&
-          current.editor.document.getText()===capturedSource&&current.endpoint.isAuthoritativeReady()}:{}),
-      ...(measurementPick && host ? { validateGraphDraftEdit: async (plan: { range: { from: number; to: number }; replacement: string }) =>
-        !!rustTransport && await host.verifyWholeMeasurementReferencePickCompletion(current.editor.document,plan,
-          prepared=>evaluatePreparedRust(prepared,rustTransport),nativeProcess?.()) && active === current &&
-          current.editor.document.getText() === capturedSource && current.endpoint.isAuthoritativeReady() } : {}),
-      ...(graphDraftPick && host ? { validateGraphDraftEdit: async (plan: { range: { from: number; to: number }; replacement: string }) =>
-        await host.verifyUnassignedReferencePickCompletion(current.editor.document, plan,
-          rustTransport ? prepared => graphSemantic && freshTarget && isConstructionDraftGraphPick(graphSemantic.compiled, freshTarget)
-            ? evaluateStructuredPick(prepared, rustTransport) : evaluatePreparedRust(prepared, rustTransport) : undefined,nativeProcess?.()) && active === current &&
-          current.editor.document.getText() === capturedSource && current.endpoint.isAuthoritativeReady() } : {}),
+      ...(validateGraphEdit?{validateGraphDraftEdit:validateGraphEdit}:{}),
       ...(terminalGraph ? { terminalGraphRoot: terminalGraph.evidence } : {}),
       ...(graphSemantic ? {
         semanticSnapshot: graphSemantic,
@@ -1403,9 +1407,7 @@ export const registerVscodeReferencePickFeature = ({
             const graphSnapshot = projectReferencePickGraphSnapshot({
               request: message, semantic: graphSemantic, evaluation, terminal: terminalGraph
             });
-            const first = graphSnapshot?.result.candidateReferences[0];
-            if (!graphSnapshot || !first ||
-                !(await terminalGraph.verifyCompletion(referencePickAuthoredText(first), prepared => evaluatePreparedRust(prepared, rustTransport),process)) ||
+            if (!graphSnapshot || !graphSnapshot.result.candidateReferences.length ||
                 active !== current || !current.endpoint.isAuthoritativeReady()) throw new Error("Terminal Pick projection unavailable");
             current.graphPickResult = graphSnapshot.result;
             await current.endpoint.panel.webview.postMessage({ ...message, graphSnapshot });
@@ -1554,7 +1556,8 @@ export const registerVscodeReferencePickFeature = ({
         void handling.catch(() => {
           if (active !== current) return;
           cancelActive();
-          void vscode.window.showErrorMessage(referencePickTranslatorFor(displayLanguageFor())("referencePick.candidateUnavailable"));
+          void vscode.window.showErrorMessage(referencePickTranslatorFor(displayLanguageFor())(
+            result.status==="confirmed"?"referencePick.confirmRuntimeUnproved":"referencePick.candidateUnavailable"));
         });
       }
     });
@@ -1576,6 +1579,7 @@ export const registerVscodeReferencePickFeature = ({
     if (current.terminalGraph && result.status !== "canceled") {
       if (!current.terminalGraph.isCurrent() || !current.endpoint.isAuthoritativeReady()) {
         cancelActive();
+        if(result.status==="confirmed")void vscode.window.showErrorMessage(referencePickTranslatorFor(displayLanguageFor())("referencePick.confirmGraphChanged"));
         return;
       }
     } else if (current.graphSemantic && result.status !== "canceled") {
@@ -1585,7 +1589,7 @@ export const registerVscodeReferencePickFeature = ({
         latest.rootDocumentId !== current.graphSemantic.rootDocumentId || latest.graphRevision !== current.graphSemantic.graphRevision ||
         latest.documentVersion !== current.documentVersion) {
         cancelActive();
-        void vscode.window.showErrorMessage(referencePickTranslatorFor(displayLanguageFor())("referencePick.candidateUnavailable"));
+        void vscode.window.showErrorMessage(referencePickTranslatorFor(displayLanguageFor())(result.status==="confirmed"?"referencePick.confirmGraphChanged":"referencePick.candidateUnavailable"));
         return;
       }
     }
@@ -1594,17 +1598,8 @@ export const registerVscodeReferencePickFeature = ({
       : result.status !== "canceled" && result.status !== "stale" && result.status !== "rejected" &&
         JSON.stringify(result.snapshot) !== JSON.stringify(current.graphPickResult.snapshot))) {
       cancelActive();
+      if(result.status==="confirmed")void vscode.window.showErrorMessage(referencePickTranslatorFor(displayLanguageFor())("referencePick.confirmCandidateInvalid"));
       return;
-    }
-    if (current.terminalGraph && result.status === "confirmed") {
-      const reference = result.resultKind === "geometry" && result.references.length === 1 ? result.references[0] : null;
-      const authorized = reference && current.graphPickResult?.candidateReferences.find(candidate =>
-        referencePickReferenceKey(candidate) === referencePickReferenceKey(reference));
-      if (!authorized || !rustTransport || !(await current.terminalGraph.verifyCompletion(referencePickAuthoredText(authorized),
-        prepared => evaluatePreparedRust(prepared, rustTransport),nativeProcess?.())) || active !== current) {
-        if (active === current) cancelActive();
-        return;
-      }
     }
     const outcome = await bridge.handleResult(result);
     if (active !== current) return;
@@ -1645,19 +1640,12 @@ export const registerVscodeReferencePickFeature = ({
       refreshContext(vscode.window.activeTextEditor);
       return;
     }
-    if (outcome === "rejected") {
-      clearActive(false);
-      void vscode.window.showErrorMessage(
-        referencePickTranslatorFor(displayLanguageFor())("referencePick.candidateUnavailable")
-      );
-      refreshContext(vscode.window.activeTextEditor);
-      return;
-    }
+    const reason=bridge.refusal?.();
     clearActive(false);
     const unchangedGraphSource = current.graphSemantic && current.editor.document.version === current.documentVersion &&
       normalizedSourceFor(current.editor.document.getText()) === current.graphSemantic.sourceText;
     void vscode.window.showErrorMessage(referencePickTranslatorFor(displayLanguageFor())(
-      unchangedGraphSource ? "referencePick.candidateUnavailable" : "referencePick.sourceChanged"
+      reason?confirmationRefusalMessage[reason]:outcome==="rejected"||unchangedGraphSource?"referencePick.candidateUnavailable":"referencePick.sourceChanged"
     ));
     refreshContext(vscode.window.activeTextEditor);
   };

@@ -1130,3 +1130,28 @@ it("#2997 S1 an exact pure Source target cannot open a native edit session witho
     expect(editor.edit).not.toHaveBeenCalled();
   }finally{bridge.dispose();}
 });
+
+it.each(["duplicate","cancel","change","refuse","throw"] as const)("claims the confirmation while graph validation is outstanding: %s",async mode=>{
+  const source="nui 1\npoint A=coordinate(x:0,y:0)\npoint B=coordinate(x:8,y:6)\npoint P=offset(from:A,dx:0,dy:0)";
+  const document=createDocument(source),editor=createEditor(document);
+  mocks.textDocuments=[document];
+  let release!:(valid:boolean)=>void,fail!:(error:Error)=>void;
+  const validateGraphDraftEdit=vi.fn(()=>new Promise<boolean>((resolve,reject)=>{release=resolve;fail=reject;}));
+  const bridge=createVscodeReferencePickSourceBridge({editor:editor as never,languageAnalysisSession:createLanguageAnalysisSession(source),
+    requestId:3012,normalizedSourceOffset:source.lastIndexOf("from:A")+5,postMessage:vi.fn(),validateGraphDraftEdit});
+  const request=bridge.start()!;
+  const base={type:"referencePickResult" as const,requestId:request.requestId,documentUri:request.documentUri,documentVersion:request.documentVersion,targetProof:request.targetProof};
+  expect(await bridge.handleResult({...base,status:"started",candidateReferences:[{base:"A"},{base:"B"}]})).toBe("started");
+  const confirmation={...base,status:"confirmed" as const,resultKind:"geometry" as const,references:[{base:"B"}]};
+  const pending=bridge.handleResult(confirmation);
+  expect(validateGraphDraftEdit).toHaveBeenCalledTimes(1);
+  if(mode==="duplicate")expect(await bridge.handleResult(confirmation)).toBe("ignored");
+  if(mode==="cancel")expect(await bridge.handleResult({...base,status:"canceled"})).toBe("canceled");
+  if(mode==="change"){document.version++;for(const listener of mocks.changeListeners)listener({document,contentChanges:[{}]});}
+  if(mode==="throw")fail(Error("unproved runtime"));else release(mode!=="refuse");
+  expect(await pending).toBe(mode==="duplicate"?"applied":mode==="cancel"?"canceled":mode==="change"?"stale":"rejected");
+  expect(document.getText()).toBe(mode==="duplicate"?source.replace("from:A","from:B"):source);
+  expect(mocks.executeCommand.mock.calls.length+editor.edit.mock.calls.length).toBe(mode==="duplicate"?1:0);
+  expect(bridge.refusal?.()).toBe(mode==="change"?"source-changed":mode==="refuse"||mode==="throw"?"runtime-unproved":null);
+  bridge.dispose();
+});

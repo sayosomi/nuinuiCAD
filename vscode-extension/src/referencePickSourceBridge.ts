@@ -40,6 +40,9 @@ export type VscodeReferencePickSourceBridgeResult =
   | "rejected"
   | "ignored";
 
+export type VscodeReferencePickRefusal =
+  | "candidate-or-target" | "source-changed" | "graph-changed" | "runtime-unproved" | "source-write-failed";
+
 export type VscodeReferencePickAppliedHandoff = {
   documentUri: string;
   documentVersion: number;
@@ -59,6 +62,7 @@ export type VscodeReferencePickSourceBridge = {
   activeRequest: () => VscodeReferencePickStartRequest | null;
   isApplying: () => boolean;
   appliedHandoff: () => VscodeReferencePickAppliedHandoff | null;
+  refusal?: () => VscodeReferencePickRefusal | null;
 };
 
 type BridgePhase = "waiting" | "active" | "confirming" | "applying" | "finished";
@@ -129,6 +133,7 @@ export const createVscodeReferencePickSourceBridge = ({
   let changeDisposable: vscode.Disposable | null = null;
   let closeDisposable: vscode.Disposable | null = null;
   let appliedHandoff: VscodeReferencePickAppliedHandoff | null = null;
+  let refusal:VscodeReferencePickRefusal|null=null;
 
   const disposeListeners = (): void => {
     changeDisposable?.dispose();
@@ -162,10 +167,10 @@ export const createVscodeReferencePickSourceBridge = ({
         event.contentChanges.length === 0 ||
         !sameDocumentUri(event.document, documentUri)
       ) return;
-      cancel();
+      refusal="source-changed";cancel();
     });
     closeDisposable = vscode.workspace.onDidCloseTextDocument((closed) => {
-      if (sameDocumentUri(closed, documentUri)) cancel();
+      if (sameDocumentUri(closed, documentUri)) {refusal="source-changed";cancel();}
     });
   };
 
@@ -204,6 +209,7 @@ export const createVscodeReferencePickSourceBridge = ({
       ...(initialNumericPropertyDraft ? { initialNumericPropertyDraft } : {}),
       ...(preserveSourceFocus ? { preserveSourceFocus: true } : {})
     };
+    refusal=null;
     state = {
       request,
       phase: "waiting",
@@ -334,22 +340,34 @@ export const createVscodeReferencePickSourceBridge = ({
       return result.status;
     }
     if (result.status !== "confirmed") return "ignored";
+    // Claim before any await. A second confirmation cannot retire or write
+    // the first, and cancellation during graph verification cannot re-enter.
+    if(current.phase==="confirming"||current.phase==="applying")return "ignored";
+    const reject=(reason:VscodeReferencePickRefusal,outcome:"rejected"|"stale"="rejected")=>{
+      refusal=reason;cancel();return outcome;
+    };
     if (
       current.phase !== "active" || current.sessionMode !== "target-bound" ||
       !current.allowedCandidateReferences ||
       (current.request.targetProof?.role === "numericPropertyBase" && !current.allowedNumericCandidates)
     ) {
-      cancel();
-      return "rejected";
+      return reject("candidate-or-target");
     }
-    if (!isOpenDocument(document) || document.version !== current.request.documentVersion) {
-      cancel();
-      return "stale";
-    }
-
-    if (validateSemanticSnapshot && !await validateSemanticSnapshot()) { cancel(); return "stale"; }
-    if (state !== current || document.version !== current.request.documentVersion) return "stale";
+    if(JSON.stringify(current.snapshot)!==JSON.stringify(result.snapshot))return reject("candidate-or-target");
+    if (!isOpenDocument(document) || document.version !== current.request.documentVersion) return reject("source-changed","stale");
+    current.phase="confirming";
     const rawSource = document.getText();
+    const live=()=>state===current&&current.phase==="confirming";
+    const interrupted=()=>refusal==="source-changed"?"stale" as const:"canceled" as const;
+    const fresh=()=>isOpenDocument(document)&&document.version===current.request.documentVersion&&document.getText()===rawSource;
+    if(validateSemanticSnapshot){
+      const valid=await validateSemanticSnapshot().catch(()=>false);
+      if(!live())return interrupted();
+      if(!fresh())return reject("source-changed","stale");
+      if(!valid)return reject("graph-changed","stale");
+    }
+    if(!live())return interrupted();
+    if(!fresh())return reject("source-changed","stale");
     if (languageAnalysisSession.getSource() !== rawSource) languageAnalysisSession.replaceSource(rawSource);
     const source = {
       normalizedSource: normalizedSourceFor(rawSource),
@@ -359,10 +377,9 @@ export const createVscodeReferencePickSourceBridge = ({
       ? semanticSnapshot : semanticSnapshot ? null : currentCompiledSemanticSnapshotFor(languageAnalysisSession, source);
     if (semanticSnapshot) source.sourceRevision = semanticSnapshot.sourceRevision;
     if (!semantic?.compiled) {
-      cancel();
-      return "stale";
+      return reject("graph-changed","stale");
     }
-    if (!current.request.targetProof) { cancel(); return "rejected"; }
+    if (!current.request.targetProof) return reject("candidate-or-target");
     const numericProperty = result.resultKind === "numericProperty"
       ? { reference: result.reference, property: result.property }
       : undefined;
@@ -380,8 +397,7 @@ export const createVscodeReferencePickSourceBridge = ({
       ...(current.allowedNumericCandidates ? { allowedNumericCandidates: current.allowedNumericCandidates } : {})
     });
     if (!plan) {
-      cancel();
-      return "rejected";
+      return reject("candidate-or-target");
     }
 
     if (preserveUnchangedSource && source.normalizedSource.slice(plan.range.from, plan.range.to) === plan.replacement) {
@@ -389,11 +405,14 @@ export const createVscodeReferencePickSourceBridge = ({
       return "canceled";
     }
 
-    if (validateGraphDraftEdit && !await validateGraphDraftEdit(plan)) {
-      cancel();
-      return "rejected";
+    if(validateGraphDraftEdit){
+      const valid=await validateGraphDraftEdit(plan).catch(()=>false);
+      if(!live())return interrupted();
+      if(!fresh())return reject("source-changed","stale");
+      if(!valid)return reject("runtime-unproved");
     }
-    if (state !== current || document.version !== current.request.documentVersion || document.getText() !== rawSource) return "stale";
+    if(!live())return interrupted();
+    if(!fresh())return reject("source-changed","stale");
 
     current.phase = "applying";
     const preConfirmSource = rawSource;
@@ -415,29 +434,33 @@ export const createVscodeReferencePickSourceBridge = ({
         selection: editRange
       });
       if (state !== current || current.phase !== "applying") return "canceled";
-      if (validateSemanticSnapshot && !await validateSemanticSnapshot()) { cancel(); return "stale"; }
+      if(validateSemanticSnapshot){
+        const valid=await validateSemanticSnapshot().catch(()=>false);
+        if(state!==current||current.phase!=="applying")return interrupted();
+        if(!fresh())return reject("source-changed","stale");
+        if(!valid)return reject("graph-changed","stale");
+      }
       if (state !== current || current.phase !== "applying") return "canceled";
       if (!sameDocumentUri(shownEditor.document, documentUri) || document.version !== current.request.documentVersion || document.getText() !== preConfirmSource || vscode.window.activeTextEditor !== shownEditor) {
-        finish();
-        return "rejected";
+        return reject("source-changed","stale");
       }
       // Snippet insertion can reindent multiline text. A proven array edit is
       // literal and atomic, including the no-op confirmation case.
-      const commandResult = plan.preserveWhitespace
-        ? expectedPostConfirmSource === preConfirmSource || await shownEditor.edit(
+      const commandResult = expectedPostConfirmSource === preConfirmSource || (plan.preserveWhitespace
+        ? await shownEditor.edit(
             builder => builder.replace(editRange, rawReplacement),
             { undoStopBefore: true, undoStopAfter: true }
           )
         : await vscode.commands.executeCommand<unknown>(
             "editor.action.insertSnippet",
             { snippet: snippetLiteralForText(plan.replacement), ranges: [editRange] }
-          );
+          ));
       if (commandResult === false || document.getText() !== expectedPostConfirmSource) {
-        finish();
+        refusal="source-write-failed";finish();
         return "rejected";
       }
     } catch {
-      finish();
+      refusal="source-write-failed";finish();
       return "rejected";
     }
 
@@ -478,6 +501,7 @@ export const createVscodeReferencePickSourceBridge = ({
     dispose: finish,
     activeRequest: () => state && state.phase !== "finished" ? state.request : null,
     isApplying: () => state?.phase === "applying",
+    refusal:()=>refusal,
     appliedHandoff: () => appliedHandoff
   };
 };
