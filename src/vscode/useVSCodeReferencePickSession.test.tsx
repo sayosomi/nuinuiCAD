@@ -1174,10 +1174,8 @@ it.each(["canonical", "source-alias", "other-authority"] as const)("#2545 binds 
   const rootDocumentId = "file:///private/tmp/pick.nui";
   const documentUri = identity === "source-alias" ? "file:///tmp/pick.nui" : rootDocumentId;
   const hostDocumentUri = identity === "other-authority" ? "file:///private/tmp/other.nui" : rootDocumentId;
-  const { buildTerminalReferencePickGraph } = await import("../../vscode-extension/src/referencePickTerminalGraph");
   const { createModuleRuntimeContext } = await import("@nuinuicad/nui-language");
   const { analyzeMultiDocumentModuleSemantics, buildMultiDocumentImportGraph, documentIdFromHost, moduleDeclarationContributor, savedSourceFingerprintFromHost } = await import("@nuinuicad/nui-language/workspace");
-  const { projectVscodeMultiDocumentCanvasRuntime } = await import("./multiDocumentRuntimeTransport");
   const { projectReferencePickGraphSnapshot } = await import("./referencePickGraphSnapshot");
   const normalizedSource = [
     "nui 1", 'import "./piece.nui" as piece', "instance Sample = piece::Part()", "line Edge = segment(start: (0, 0), end: (15, 0))", "point B = coordinate(x: 3, y: 0)",
@@ -1194,34 +1192,34 @@ it.each(["canonical", "source-alias", "other-authority"] as const)("#2545 binds 
       normalizedSource: "nui 1\nexport module Part() {\n  point P = coordinate(x: 2, y: 2)\n}"
     } }) }
   });
-  const work = (await buildTerminalReferencePickGraph({ originalGraph, normalizedSourceOffset, declarationContributors: [moduleDeclarationContributor] }))!;
-  expect(work).toBeTruthy();
-  const graph = work.candidateGraph;
+  expect(originalGraph.valid).toBe(true);
+  const graph=originalGraph;
   const artifact = graph.nodes.get(graph.rootDocumentId)!.artifact;
   const compiled = compileDslDocument(graph.rootSource.normalizedSource, {
     preparsed: artifact.parsed, assignedStatementIds: artifact.statementIdByStatementIndex,
     sourceRevision: graph.rootSource.sourceRevision,
     moduleRuntimeContext: createModuleRuntimeContext(graph, analyzeMultiDocumentModuleSemantics(graph))
   });
-  const runtime = projectVscodeMultiDocumentCanvasRuntime({ graph, compiled, graphRevision: 9 })!;
+  const candidate=compiled.unassignedReferenceDraft?.compiled;
+  if(!candidate?.document)throw Error("No canonical graph-owned draft projection");
   const request = { type: "referencePickStartRequest" as const, requestId: 2545, documentUri,
     documentVersion: DOCUMENT_VERSION, normalizedSourceOffset,
-    targetProof: referencePickTargetProofFor(normalizedSource, work.target)! };
-  const evaluated = evaluationFor(compiled);
+    targetProof: referencePickTargetProofFor(normalizedSource,queryDslReferencePickTarget({source,position:normalizedSourceOffset,semantic:{compiled,sourceRevision:HOST_REVISION}})!)! };
+  const evaluated = evaluationFor(candidate);
   const graphSnapshot = projectReferencePickGraphSnapshot({
     request, evaluation: evaluated, semantic: {
       sourceDocumentUri: documentUri, rootDocumentId, documentVersion: DOCUMENT_VERSION, graphRevision: 9,
-      sourceRevision: HOST_REVISION, sourceText: normalizedSource, compiled: work.compiled
-    }, terminal: { candidate: compiled, runtime, evidence: work.evidence }
+      sourceRevision: HOST_REVISION, sourceText: normalizedSource, compiled
+    }
   })!;
-  expect(graphSnapshot?.terminalFrame).toBeDefined();
+  expect(graphSnapshot).toBeTruthy();expect(graphSnapshot.terminalFrame).toBeUndefined();
   const api = createApi();
   const localCompile = compile(normalizedSource, CANVAS_REVISION, "local");
   let graphRevision = 9;
   const context = (): VscodeReferencePickCurrentContext => ({
     source: { ...source, sourceRevision: CANVAS_REVISION }, compiled: localCompile,
     evaluation: evaluated, evaluationIsCurrent: false,
-    terminalGraph: { rootDocumentId, graphRevision, sourceRevision: HOST_REVISION, ready: false }
+    graph: { rootDocumentId, graphRevision, sourceRevision: HOST_REVISION, ready: true }
   });
   const hook = renderHook(() => useVSCodeReferencePickSession({
     api, currentContextFor: context,
@@ -1235,10 +1233,9 @@ it.each(["canonical", "source-alias", "other-authority"] as const)("#2545 binds 
     return;
   }
   expect(resultMessages(api).at(-1)?.status).toBe("started");
-  const frame = hook.result.current.candidateSnapshot;
-  const edge = frame?.terminalRuntime?.elements.find(element => element.name === "Edge");
+  const edge=hook.result.current.session?.candidates.find(row=>row.options.some(option=>option.reference.base==="Edge"));
   expect(edge).toBeTruthy();
-  expect(frame?.evaluation.computedGeometry.has(edge!.id)).toBe(true);
+  expect(evaluated.computedGeometry.has(edge!.elementId)).toBe(true);
   graphRevision = 10;
   hook.rerender();
   expect(resultMessages(api).at(-1)?.status).toBe("stale");

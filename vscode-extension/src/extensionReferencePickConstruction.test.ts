@@ -1116,6 +1116,45 @@ describe("#2570 S2a registered transformCopy slot command (contract fixture)", (
       },undefined,undefined,undefined,undefined,{nativeTransition:true});
     },60000);
 
+  it.each((["root","namespace","example","module"] as const).flatMap(scope=>["key","value"].map(caret=>({scope,caret}))))(
+    "#3012 occupied sibling is not redirected to whitespace blank $scope $caret",async({scope,caret})=>{
+      const form="line Work=segment(start:  ,end:B)";
+      const raw=scope==="root"||scope==="namespace"?ordinaryConstructionFixture(form,scope==="namespace"):ordinaryOccurrenceFixture(form,scope);
+      const from=raw.indexOf("end:B",raw.indexOf(" Work"))+4,blank=raw.indexOf("start:  ",raw.indexOf(" Work"))+8;
+      await setupNative(raw,from,"B",async({doc,editor,acknowledge,runAndWaitForPickStart,emit,patches,pickListenerCount,waitForPickRetirement,currentDraftAt,undo,redo})=>{
+        const cursor=doc.positionAt(caret==="key"?from-4:from);
+        Object.assign(editor.selection,{anchor:cursor,active:cursor,start:cursor,end:cursor,isEmpty:true});editor.selections=[editor.selection];await acknowledge();
+        const idle=pickListenerCount(),request=await runAndWaitForPickStart();
+        expect(request.targetProof?.range).toEqual({from,to:from+1});const pick=request.graphSnapshot?.result;
+        if(pick?.status!=="started")throw Error("No occupied sibling candidate");
+        const ref=pick.candidateReferences.find(ref=>sourceReferenceText(ref,true)==="C");expect(ref).toBeDefined();
+        const wire=vi.spyOn(mocks.actualNativeRustProcess!,"requestWithWireReceipt"),retired=waitForPickRetirement(idle);
+        try{await emit(pick);await emit({...pick,status:"confirmed",resultKind:"geometry",references:[ref!]});await retired;expect(wire).toHaveBeenCalledTimes(2);}finally{wire.mockRestore();}
+        const edited=raw.slice(0,from)+"C"+raw.slice(from+1);
+        expect(doc.getText()).toBe(edited);expect(patches).toEqual([{from,to:from+1,text:"C"}]);
+        await currentDraftAt(blank);await undo();expect(doc.getText()).toBe(raw);await redo();expect(doc.getText()).toBe(edited);
+      },undefined,undefined,undefined,undefined,{nativeTransition:true});
+    },60000);
+
+  it.each([false,true].flatMap(namespace=>[0,1].map(caret=>({namespace,caret}))))(
+    "#3012 comment preceding continuation blank namespace=$namespace caret=$caret",async({namespace,caret})=>{
+      const raw=ordinaryConstructionFixture("line Work=segment(start:  // keep\n  ,end:B)",namespace);
+      const first=raw.indexOf("start:  ",raw.indexOf(" Work"))+6,from=raw.indexOf(",",first);
+      await setupNative(raw,from,"",async({doc,editor,acknowledge,runAndWaitForPickStart,emit,patches,pickListenerCount,waitForPickRetirement,currentCompleted,undo,redo})=>{
+        const cursor=doc.positionAt(first+caret);
+        Object.assign(editor.selection,{anchor:cursor,active:cursor,start:cursor,end:cursor,isEmpty:true});editor.selections=[editor.selection];await acknowledge();
+        const idle=pickListenerCount(),request=await runAndWaitForPickStart();
+        expect(request.targetProof?.range).toEqual({from,to:from});const pick=request.graphSnapshot?.result;
+        if(pick?.status!=="started")throw Error("No comment-adjacent canonical blank");
+        const ref=pick.candidateReferences.find(ref=>sourceReferenceText(ref,true)==="A");expect(ref).toBeDefined();
+        const wire=vi.spyOn(mocks.actualNativeRustProcess!,"requestWithWireReceipt"),retired=waitForPickRetirement(idle);
+        try{await emit(pick);await emit({...pick,status:"confirmed",resultKind:"geometry",references:[ref!]});await retired;expect(wire).toHaveBeenCalledTimes(2);}finally{wire.mockRestore();}
+        const edited=raw.slice(0,from)+"A"+raw.slice(from);
+        expect(doc.getText()).toBe(edited);expect(patches).toEqual([{from,to:from,text:"A"}]);await currentCompleted(edited);
+        await undo();expect(doc.getText()).toBe(raw);await redo();expect(doc.getText()).toBe(edited);
+      },undefined,undefined,undefined,undefined,{nativeTransition:true});
+    },60000);
+
   // Actual operation boundary negative controls. The frame verifier is not
   // bypassed by a mock result; the test interposes only on real wire custody.
   it.each(["occupied","release","partial"].flatMap(editState=>

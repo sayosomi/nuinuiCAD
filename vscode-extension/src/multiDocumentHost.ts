@@ -3,7 +3,7 @@ import { proveNativeModuleArgumentTransition, proveNativeSeededTransition, prove
 import { RustEvaluationProcess } from "../../src/node/rustEvaluationProcess";
 import { replayCurrentPreparedRuntime } from "../../src/geometry/runtimePublicationEvidence";
 import { isConstructionDraftGraphPick, verifyOccupiedConstructionPickCompletion, verifyOccupiedModuleArgumentPickCompletion, occupiedConstructionTransitionPlan, nativeConstructionDraftPlan, nativeConstructionDraftRetainedMatch, occupiedModuleArgumentTransitionOwners, verifyConstructionDraftPickCompletion, exactStructuredRuntimePublicationMatches, occupiedConstructionReceiverIds, occupiedPureConstructionValueKeys, draftImmutableGeometryValueKeys, prepareStructuredRuntimePublicationProof } from "../../src/vscode/referencePickStructuredReceipt";
-import { ordinaryConstructionDraftSource, pureConstructionDraftSourceAt, completedStagePointSlotForTarget, completedModuleArgumentSourceAt, moduleArgumentDraftSourceAt, occupiedConstructionPickSource } from "@nuinuicad/nui-language";
+import { ordinaryBlankReferenceActivationRegion, ordinaryOccupiedReferenceActivationRegion, ordinaryConstructionDraftSource, pureConstructionDraftSourceAt, completedStagePointSlotForTarget, completedModuleArgumentSourceAt, moduleArgumentDraftSourceAt, occupiedConstructionPickSource } from "@nuinuicad/nui-language";
 import { completedStagePointReceiptFor, completedStagePointProposals, completedStagePointReplacementMatches, completedStagePointOperationReceiptFor, completedStagePointTransitionPlan, prepareCompletedStagePublicationProof } from "../../src/vscode/referencePickStageReceipt";
 import { measurementExecutionReceiptFor, measurementReplacementProposals, measurementReplacementMatches, measurementRetainedEvaluationMatches, measurementDraftCandidateCompiled, measurementDraftTupleReceiptFor, parameterMeasurementDraftTupleReceiptFor, parameterMeasurementDraftTransitionMatches,parameterMeasurementDraftCompletionMatches, measurementDraftReplacementProposals, measurementDraftTransitionMatches, measurementDraftCompletionRetentionMatches,releasedDraftPublicationsMatch,measurementParameterExecutionReceiptFor,measurementDraftRetainedRuntimeMatches,measurementParameterReplacementProposals,measurementParameterReplacementMatches,measurementParameterRetainedEvaluationMatches } from "../../src/vscode/referencePickMeasurementReceipt";
 import { referencePickCandidates } from "../../src/model/referencePickCandidates";
@@ -2184,9 +2184,15 @@ export class VscodeMultiDocumentHost implements vscode.Disposable {
       semantic: { compiled, sourceRevision: graph.rootSource.sourceRevision } });
     if (!target || (target.multiplicity !== "single"&&!moduleArgumentDraftSourceAt(compiled,target)&&!pureConstructionDraftSourceAt(compiled,target)&&!ordinaryConstructionDraftSource(compiled,target)) || (target.syntax === "transformationTarget" && !rootStageSlotForPick(compiled, target)) ||
         target.role === "numericPropertyBase") return null;
-    const blank=ordinaryConstructionDraftSource(compiled,target)?.state==="blank";
-    const activation=blank?target.activationRange??target.range:target.range;
-    if(normalizedSourceOffset<activation.from||normalizedSourceOffset>activation.to)return null;
+    const ordinary=ordinaryConstructionDraftSource(compiled,target);
+    const statement=compiled.statements[target.sourceAnchor.statementIndex];
+    const logical=statement?.kind==="element"?compiled.spans.logicalStatementByRangeFrom.get(statement.documentRange.from):undefined;
+    const exactOrdinary=ordinary&&ordinary.state!=="marker"?ordinary:null;
+    const activation=exactOrdinary&&statement?.kind==="element"&&logical?
+      exactOrdinary.state==="blank"?ordinaryBlankReferenceActivationRegion(statement,exactOrdinary.label,logical,compiled.spans.sourceMap,normalizedSourceOffset):
+        ordinaryOccupiedReferenceActivationRegion(statement,exactOrdinary.label,logical,compiled.spans.sourceMap):target.range;
+    if(!activation||normalizedSourceOffset<activation.from||normalizedSourceOffset>activation.to||
+       exactOrdinary&&!isDeepStrictEqual(activation,target.activationRange??target.range))return null;
     if (hasInvalidClosedExamplePickArgument(compiled, target)) return null;
     const state = this.diagnosticsStateFor(document);
     if (state.status !== "current" || state.owner !== "multi-document" || state.snapshot.compiled !== compiled ||

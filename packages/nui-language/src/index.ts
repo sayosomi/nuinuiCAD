@@ -267,3 +267,5 @@ export * from "./dsl/geometrySetRuntimeSelection";
 export * from "./dsl/geometrySetApplyPlan";
 
 export { isOrdinaryBlankReferenceArgument } from "./dsl/dslConstructionArgumentSource";
+
+export { ordinaryBlankReferenceActivationRegion, ordinaryOccupiedReferenceActivationRegion } from "./dsl/dslConstructionArgumentSource";

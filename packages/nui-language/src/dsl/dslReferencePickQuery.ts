@@ -1,14 +1,14 @@
-import { ordinaryBlankReferenceArgumentSource } from "./dslConstructionArgumentSource";
+import { constructionArgumentSource,ordinaryBlankReferenceArgumentSource,ordinaryBlankReferenceActivationRegion, ordinaryOccupiedReferenceActivationRegion } from "./dslConstructionArgumentSource";
 import { pureConstructionReferenceSourceFor, pureConstructionSlotForTarget } from "./dslPureConstructionReferenceSource";
 import { numericReferenceSourceSitesInStatement } from "./dslScalarGeometryCall";
 import { staticModuleOccurrencesFor } from "./referencePickExampleOccurrenceScope";
 import type { ModuleGeometryBuiltinArgumentSemantic } from "./moduleSemanticTypes";
 import { geometryMeasurementSourcesInStatement, scanWholeGeometryMeasurement, isStaticMeasurementSourceOwner, type GeometryMeasurementBuiltin } from "./dslScalarGeometryCall";
-import { geometryReferenceRoleForBuiltinParameter, geometryReferenceRoleForConstructionArgument, geometryReferenceRoleForParameter, geometryReferenceRoleForValueType } from "./dslGeometryReferenceRole";
+import { geometryReferenceRoleForBuiltinParameter, directConstructionGeometryArgument, geometryReferenceRoleForConstructionArgument, geometryReferenceRoleForParameter, geometryReferenceRoleForValueType } from "./dslGeometryReferenceRole";
 import { classifyDslCaretHit, preferredDslCaretHits } from "./dslCaretTarget";
 import { referencePickStatementIdentityAt } from "./sourceOwnership";
 export { referencePickStatementIdentityAt } from "./sourceOwnership";
-import { occupiedStructuredSource, structuredMarkersMatch, structuredReferenceSource } from "./dslStructuredReferenceSource";
+import { occupiedStructuredSource, ordinaryConstructionDraftSource, structuredMarkersMatch, structuredReferenceSource } from "./dslStructuredReferenceSource";
 import { bezierKnotAuthoringAt } from "./dslBezierKnots";
 import type { StatementIdentity } from "../document/statementIdentity";
 import { getBuiltinFunctionDefinition, type BuiltinParameterType } from "../scalars/builtinFunctions";
@@ -198,6 +198,7 @@ type ReferencePickTargetCandidate = {
   exactStructuredMarker?: true;
   exactActivationOnly?: true;
   exactPureOwner?: true;
+  exactBlankOwner?: true;
   /** The syntactic region that identifies this target during broad activation. */
   region: DslReferencePickRange;
 };
@@ -1048,6 +1049,7 @@ const emptyConstructionTarget = (
   );
   if (emptyAttrs.length !== 1) return null;
   const attr = emptyAttrs[0]!;
+  if(compiled.graphUnassignedReferenceTargets?.get(anchor.statementIndex)?.some(slot=>slot.label===attr.key&&slot.range.from===slot.range.to))return null;
   const parameters = dslCompletionMetadataForType(statement.type).parameters.filter((parameter) =>
     parameter.source === "attr" && parameter.key === attr.key
   );
@@ -1243,6 +1245,30 @@ const targetCandidateAt = (
   noteUnsupportedAuthoredOperand?: () => void
 ): ReferencePickTargetCandidate | null => {
   observeReferencePickProbe?.("targetCandidateAt", position);
+  // Empty operands can live on either side of a synthetic continuation
+  // separator. Locate the compiler-owned physical region even where no
+  // logical caret offset exists.
+  if(compiled.graphUnassignedReferenceTargets?.size){
+    const candidates=statementCandidates?.map(item=>item.statement)??map.statements;
+    const hits=candidates.filter(logical=>position>=logical.range.from&&position<=logical.range.to).flatMap(logical=>{
+      const anchor=queryCache?.anchors.has(logical)?queryCache.anchors.get(logical)??null:sourceAnchorForLogical(compiled,logical);
+      queryCache?.anchors.set(logical,anchor);
+      const statement=anchor&&compiled.statements[anchor.statementIndex];
+      if(!anchor||statement?.kind!=="element")return [];
+      return (compiled.graphUnassignedReferenceTargets?.get(anchor.statementIndex)??[]).flatMap(slot=>{
+        if(slot.structuredSlot||slot.phase||slot.range.from!==slot.range.to)return [];
+        const blank=ordinaryBlankReferenceArgumentSource(statement,slot.label,logical,map);
+        const canonical=blank?.physical.segments[0],region=ordinaryBlankReferenceActivationRegion(statement,slot.label,logical,map,position);
+        if(!blank||!canonical||!region||canonical.from!==slot.range.from||canonical.to!==slot.range.to||
+           blank.schema.role.role!==slot.role||blank.schema.role.expectedGeometryInterface!==slot.geometryInterface||
+           blank.schema.role.multiplicity!==(slot.multiplicity??"single"))return [];
+        return [{target:targetFromExpectation(anchor,{expectedGeometryInterface:slot.geometryInterface,role:slot.role,multiplicity:slot.multiplicity??"single"},canonical),
+          region,exactStructuredMarker:true as const,exactBlankOwner:true as const,exactActivationOnly:true as const}];
+      });
+    });
+    if(hits.length===1)return hits[0]!;
+    if(hits.length>1)return null;
+  }
   const exact = exactPositionAt(source, position, map, statementCandidates);
   if (!exact) return null;
   exact.authoredRoles = compiled.stagedRootScalarReferenceRoles;
@@ -1319,31 +1345,6 @@ const targetCandidateAt = (
   }
 
   {
-    // A whitespace-filled empty field has one compiler-owned insertion
-    // position, regardless of which character in its raw value the caret
-    // is on. The activation region is not the edit range.
-    if(authored?.kind==="element"){
-      const blanks=(compiled.graphUnassignedReferenceTargets?.get(anchor.statementIndex)??[]).flatMap(slot=>{
-        if(slot.structuredSlot||slot.phase||slot.range.from!==slot.range.to)return [];
-        const blank=ordinaryBlankReferenceArgumentSource(authored,slot.label,exact.statement,map);
-        const raw=blank?.attr.rawValueSpan,canonical=blank?.physical.segments[0];
-        if(!blank||!raw||!canonical||canonical.from!==slot.range.from||canonical.to!==slot.range.to||
-           blank.schema.role.role!==slot.role||blank.schema.role.expectedGeometryInterface!==slot.geometryInterface||
-           blank.schema.role.multiplicity!==(slot.multiplicity??"single")||
-           exact.logicalPosition<raw.start||exact.logicalPosition>raw.end)return [];
-        // A continuation separator can be synthetic: its canonical
-        // insertion belongs to the next real fragment. Map the preceding
-        // raw boundary and bridge only actual ASCII/Unicode whitespace.
-        const start=logicalOffsetToPhysical(map,exact.statement,raw.start,-1);
-        const region=start!==null&&start<=canonical.from&&map.source.slice(start,canonical.from).trim()===""?
-          {from:start,to:canonical.from}:physicalRangeForLogical(exact,raw,position);
-        return region&&position>=region.from&&position<=region.to&&canonical.from>=region.from&&canonical.to<=region.to?
-          [{target:targetFromExpectation(anchor,{expectedGeometryInterface:slot.geometryInterface,role:slot.role,multiplicity:slot.multiplicity??"single"},canonical),
-            region,exactStructuredMarker:true as const}]:[];
-      });
-      if(blanks.length===1)return blanks[0]!;
-      if(blanks.length>1)return null;
-    }
     const marker = compiled.graphUnassignedReferenceTargets?.get(anchor.statementIndex)?.find(slot =>
       exact.logicalPosition >= slot.logicalSpan.start && exact.logicalPosition <= slot.logicalSpan.end);
     if (marker) {
@@ -1360,6 +1361,21 @@ const targetCandidateAt = (
         return { target, region: range, ...((marker.structuredSlot||marker.moduleArrayMemberIndex!==undefined) ? { exactStructuredMarker: true } : {}) };
       }
     }
+  }
+  if(authored?.kind==="element"&&compiled.graphUnassignedReferenceTargets?.has(anchor.statementIndex)){
+    const siblings=authored.attrs.flatMap(attr=>{
+      const schema=directConstructionGeometryArgument(authored,attr.key);
+      if(!schema||!attr.value||attr.value.includes(UNASSIGNED_GEOMETRY_REFERENCE_TOKEN)||
+         exact.logicalPosition<attr.keyStart||exact.logicalPosition>attr.valueEnd)return [];
+      const operand=constructionArgumentSource(authored,attr.key,exact.statement,map);
+      const range=operand?.physical.segments[0];
+      const region=ordinaryOccupiedReferenceActivationRegion(authored,attr.key,exact.statement,map);
+      if(!operand||operand.physical.segments.length!==1||!range||!region)return [];
+      const target=targetFromExpectation(anchor,{expectedGeometryInterface:schema.role.expectedGeometryInterface,role:schema.role.role,multiplicity:schema.role.multiplicity},range);
+      return ordinaryConstructionDraftSource(compiled,target)?.state==="occupied"?[{target,region,exactStructuredMarker:true as const}]:[];
+    });
+    if(siblings.length===1)return siblings[0]!;
+    if(siblings.length>1)return null;
   }
   if (authored?.kind === "moduleExportBlock") {
     // Only an explicit mapping has a replaceable RHS independent of its public name.
@@ -1545,7 +1561,8 @@ const targetCandidatesOnLine = (
   for (let probe = line.from; probe <= line.to; probe += 1) {
     const candidate = targetCandidateAt(source, probe, compiled, map, queryCache, lineStatements);
     if (!candidate || (candidate.exactActivationOnly &&
-        classifyDslCaretHit(candidate.target.range, position, source.normalizedSource.length) === "none")) continue;
+        (candidate.exactBlankOwner?!containsRange(candidate.region,position):
+          classifyDslCaretHit(candidate.target.range, position, source.normalizedSource.length) === "none"))) continue;
     if (candidates.some((existing) => sameTarget(existing.target, candidate.target))) continue;
     candidates.push(candidate);
   }
@@ -1560,7 +1577,7 @@ const targetCandidatesOnLine = (
   const empty = candidates.filter((candidate) => candidate.target.range.from === candidate.target.range.to);
   const regions = candidates.reduce<DslReferencePickRange[]>((result, candidate) =>
     result.some((region) => sameRange(region, candidate.region)) ? result : [...result, candidate.region], []);
-  if (empty.length === 1 && regions.length === 1) {
+  if (empty.length === 1 && !empty[0]!.exactBlankOwner && regions.length === 1) {
     const emptyTarget = empty[0]!.target;
     return candidates.map((candidate) => candidate.target === emptyTarget
       ? { ...candidate, region: line }

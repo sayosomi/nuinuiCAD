@@ -53,6 +53,44 @@ export const ordinaryBlankReferenceArgumentSource=(statement:ElementStatement,ke
   return source&&schema?{...source,schema}:null;
 };
 
+/** The physical edit stays at the canonical empty value, while any
+ * actual whitespace fragment of that raw cell may activate it. Lexical
+ * comments are never part of an activation region or the edit itself. */
+export const ordinaryBlankReferenceActivationRegion=(statement:ElementStatement,key:string,logical:LogicalStatement,map:LogicalStatementSourceMap,position:number)=>{
+  const blank=ordinaryBlankReferenceArgumentSource(statement,key,logical,map),raw=blank?.attr.rawValueSpan;
+  const canonical=blank?.physical.segments[0];
+  if(!blank||!raw||!canonical)return null;
+  const start=logicalOffsetToPhysical(map,logical,raw.start,-1),end=canonical.from;
+  if(start===null||start>end||position<start||position>end)return null;
+  if(map.source.slice(start,end).trim()==="")return {from:start,to:end};
+  // Source-length-preserving lexical code distinguishes comments from
+  // actual operands across continuation fragments.
+  const code=map.lexicalLines.map(line=>line.code).join("\n");
+  if(code.length!==map.source.length||code.slice(start,end).trim()!=="")return null;
+  let lower=start,upper=end,lineStart=0;
+  for(const line of map.lexicalLines){
+    for(const comment of line.comments){
+      const from=lineStart+comment.start,to=lineStart+comment.end;
+      if(from>=end||to<=start)continue;
+      if(position>=from&&position<to)return null;
+      if(to<=position)lower=Math.max(lower,to);
+      else if(from>position)upper=Math.min(upper,from);
+    }
+    lineStart+=line.text.length+1;
+    if(lineStart>end)break;
+  }
+  return position>=lower&&position<=upper&&map.source.slice(lower,upper).trim()===""?{from:lower,to:upper}:null;
+};
+
+/** Exact direct occupied sibling activation inside a withheld construction.
+ * Unlike a broad line fallback, its key and value are owned together. */
+export const ordinaryOccupiedReferenceActivationRegion=(statement:ElementStatement,key:string,logical:LogicalStatement,map:LogicalStatementSourceMap)=>{
+  const schema=directConstructionGeometryArgument(statement,key),source=constructionArgumentSource(statement,key,logical,map);
+  if(!schema||!source||source.physical.segments.length!==1)return null;
+  const region=physicalSpanForLogicalRange(map,logical,{start:source.keyStart,end:source.span.end});
+  return region?.segments.length===1?region.segments[0]:null;
+};
+
 /** Same exact physical typed blank slot used at graph admission and
  * execution-withholding diagnostic reconciliation. Saved/formal sources
  * never use the authoring-only admission. */

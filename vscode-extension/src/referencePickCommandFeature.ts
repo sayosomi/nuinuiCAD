@@ -36,7 +36,7 @@ import {
 } from "@nuinuicad/nui-language";
 import {
   completedModuleArgumentSourceAt, completedModuleArgumentCollectionSeed,
-  completedStagePointSlotForTarget, occupiedConstructionPickSource, occupiedStructuredPickCollectionSeed,
+  completedStagePointSlotForTarget, ordinaryConstructionDraftSource, occupiedConstructionPickSource, occupiedStructuredPickCollectionSeed,
   wholeMeasurementCheckedSourceAtTarget,
   wholeMeasurementDraftSourceAtTarget,parameterMeasurementTupleDraftAtTarget,parameterMeasurementDraftSourceAtTarget,parameterMeasurementCheckedSourceAtTarget,
   queryDslReferencePickTarget,
@@ -1747,7 +1747,12 @@ export const registerVscodeReferencePickFeature = ({
     const current: ActiveReferencePick = {
       editor,
       sourceSelection,
-      normalizedSourceOffset: selectedTarget?.range.from ?? captured.normalizedSourceOffset,
+      // A directly resolved target keeps the selected activation fragment.
+      // For ambiguous choices use the chosen token as before. The physical
+      // edit may be elsewhere within the same proved whitespace cell.
+      normalizedSourceOffset: captured.resolution.kind==="target"&&capturedCompile&&selectedTarget&&
+        ordinaryConstructionDraftSource(capturedCompile,selectedTarget)?.state==="blank"?captured.normalizedSourceOffset:
+        selectedTarget?.range.from??captured.normalizedSourceOffset,
       documentVersion,
       requestId: nextRequestId++,
       endpoint,

@@ -59,6 +59,8 @@ const mocks = vi.hoisted(() => ({
   documentCloseListeners: [] as Array<(document: TestDocument) => void>,
   multiDocumentHost: null as {
     languageSemanticSnapshotFor: (document: TestDocument) => Promise<unknown>;
+    unassignedReferencePickSemanticSnapshotFor?: (document:TestDocument,offset:number)=>Promise<unknown>;
+    verifyUnassignedReferencePickCompletion?: (document:TestDocument,edit:{range:{from:number;to:number};replacement:string},evaluate?:unknown)=>Promise<boolean>;
     terminalReferencePickGraphFor?: (document: TestDocument, offset: number) => Promise<unknown>;
     verifyOccupiedConstructionReferencePickCompletion?: (document: TestDocument, edit: {range:{from:number;to:number};replacement:string}, evaluate:unknown)=>Promise<boolean>;
     diagnosticsStateFor?: () => unknown;
