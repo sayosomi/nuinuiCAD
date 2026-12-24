@@ -242,6 +242,8 @@ const exactMoveSourceAt = (
   if (module) {
     const context=compiled.moduleRuntimeContext,map=compiled.statementMap,materialization=compiled.moduleMaterialization;
     if(!context?.valid||!map||!materialization)return null;
+    if(compiled.document?.elements.some(element=>element.type==="moduleInstance"&&
+      materialization.originByRuntimeElementId.get(element.id)?.kind!=="moduleInstance"))return null;
     const ownership={...compiled,statementMap:map};
     const occurrencesFor=createAuthoredRuntimeSourceOccurrencesLookup(ownership);
     const exactInstances=exactMaterializedExecutionRoster(materialization,origin=>origin.kind==="moduleInstance"&&
@@ -251,7 +253,10 @@ const exactMoveSourceAt = (
     const pathKey=(sourcePath:readonly string[],runtimePath:readonly string[])=>JSON.stringify([sourcePath,runtimePath]);
     for(const entry of exactInstances){
       const origin=entry.origin,instanceOwner=sourceOwnerForRuntimeElementId(ownership,entry.runtimeElementId);
-      if(origin?.kind!=="moduleInstance"||instanceOwner?.origin!==origin||entry.sourceStatementId!==origin.sourceStatementId||
+      const runtimeIdentity=materialization.runtimeIdentityByElementId.get(entry.runtimeElementId);
+      if(origin?.kind!=="moduleInstance"||instanceOwner?.origin!==origin||runtimeIdentity?.kind!=="moduleInstance"||
+         JSON.stringify(runtimeIdentity.path)!==JSON.stringify(origin.runtimeInstancePath??origin.instancePath)||
+         entry.sourceStatementId!==origin.sourceStatementId||
          entry.sourceStatementIndex!==origin.sourceStatementIndex||
          pathKey(entry.instancePath,entry.runtimeInstancePath??entry.instancePath)!==pathKey(origin.instancePath,origin.runtimeInstancePath??origin.instancePath))return null;
       const key=pathKey(origin.instancePath,origin.runtimeInstancePath??origin.instancePath);
@@ -276,8 +281,11 @@ const exactMoveSourceAt = (
       for(const row of rows){
         const origin=row.owner.origin;
         const key=pathKey(row.sourceInstancePath,row.runtimeInstancePath);
+        const runtimeIdentity=materialization.runtimeIdentityByElementId.get(row.owner.runtimeElementId);
         if(origin?.kind!=="moduleBody"||origin.moduleDefinitionStatementId!==module.id||
-          origin.sourceDocumentId!==context.rootDocumentId||!instancePaths.has(key)||seenPaths.has(key)||proved.has(row.owner.runtimeElementId))return null;
+          origin.sourceDocumentId!==context.rootDocumentId||runtimeIdentity?.kind!=="moduleBody"||
+          JSON.stringify(runtimeIdentity.path)!==JSON.stringify([...row.runtimeInstancePath,origin.sourceStatementId])||
+          !instancePaths.has(key)||seenPaths.has(key)||proved.has(row.owner.runtimeElementId))return null;
         seenPaths.add(key);proved.add(row.owner.runtimeElementId);
       }
     }

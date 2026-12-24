@@ -360,8 +360,15 @@ it("#2946 proves the complete static namespace subtree, parent and exact destina
   expect(queryMoveElementDestinations(brokenClose(destIndex),target).some(row=>row.id===destination.id)).toBe(false);
   const materialization=compiled.moduleMaterialization!,runtimeId=target.runtimeElementIds![0]!;
   const selected=materialization.executionStatements.find(row=>row.runtimeElementId===runtimeId)!;
+  const retired=selected.instancePath[0]!;
+  const withoutInstanceRows=materialization.executionStatements.filter(row=>row.instancePath[0]!==retired);
+  const withoutInstanceOrigins=new Map([...materialization.originByRuntimeElementId].filter(([,origin])=>origin.instancePath[0]!==retired));
   const damaged=[
     {...materialization,executionStatements:materialization.executionStatements.filter(row=>row.runtimeElementId!==runtimeId)},
+    {...materialization,executionStatements:materialization.executionStatements.filter(row=>row.runtimeElementId!==runtimeId),
+      originByRuntimeElementId:new Map([...materialization.originByRuntimeElementId].filter(([id])=>id!==runtimeId))},
+    {...materialization,executionStatements:withoutInstanceRows,originByRuntimeElementId:withoutInstanceOrigins},
+    {...materialization,runtimeIdentityByElementId:new Map([...materialization.runtimeIdentityByElementId].filter(([id])=>id!==runtimeId))},
     {...materialization,executionStatements:[...materialization.executionStatements,selected]},
     {...materialization,executionStatements:materialization.executionStatements.map(row=>row.runtimeElementId===runtimeId?{...row,runtimeInstancePath:["other"]}:row)},
     {...materialization,originByRuntimeElementId:new Map([...materialization.originByRuntimeElementId].filter(([id])=>id!==runtimeId))}
