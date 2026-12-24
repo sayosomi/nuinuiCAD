@@ -24,7 +24,6 @@ import {
   occupiedImmutableGeometryReferenceSource,
   pureConstructionDraftSourceAt,
   sourceOwnerForRuntimeElementId,
-  authoredRuntimeSourceOccurrences,
   type CompiledDslDocument,
   type DslRevealRuntimeNavigationProjection,
   type MaterializedExecutionStatement
@@ -499,14 +498,6 @@ const hasRootModuleBodyAt = (authority: CurrentGraphRevealAuthority, index: numb
       isQualifiedRootBodyEntry(entry, authority, index, statementId)) ?? false);
 };
 
-// Invocation may collect the matching owners in canonical materialization order.
-const rootModuleBodyIdsAt = (authority: CurrentGraphRevealAuthority, index: number) => {
-  const { compiled, statementMap, root } = authority;
-  const rows=authoredRuntimeSourceOccurrences({...compiled,statementMap},index,root.documentId);
-  return rows?.filter(row=>row.owner.kind==="moduleBody"&&
-    row.owner.origin?.moduleDefinitionIdentity?.documentId===root.documentId).map(row=>row.owner.runtimeElementId)??[];
-};
-
 const graphTargetIsInModuleBodyAt = (
   compiled: CompiledDslDocument,
   target: import("@nuinuicad/nui-language").DslCanvasRevealSourceTarget,
@@ -558,7 +549,7 @@ const revealFromCurrentGraphPublication = (
   document: vscode.TextDocument,
   state: EditorRevealQueryState,
   publication: ReturnType<typeof canvasPublicationFor>
-): Extract<VscodeCanvasRevealSourceTargetResult, { status: "resolved" }> | null => {
+): VscodeCanvasRevealSourceTargetResult | null => {
   const authority = currentGraphRevealAuthorityFor(document, state, publication);
   if (!authority) return null;
   const { compiled, root, graphRevision } = authority;
@@ -602,29 +593,23 @@ const revealFromCurrentGraphPublication = (
     ? sourceTarget.sourceStatementIndex
     : sourceTarget.ownerSourceStatementIndex;
   if (ownerIndex === null) return null;
-  const id = ordinaryGraphRuntimeIdAt(authority, ownerIndex);
-  const ownerCandidates = id !== null ? [id] : isModuleBodyOwnerAt(compiled, ownerIndex, state.normalizedSourceOffset)
-    ? rootModuleBodyIdsAt(authority, ownerIndex)
-    : [];
-  if (ownerCandidates.length === 0 && immutableLine === undefined) return null;
-
-  let runtimeProjection: DslRevealRuntimeNavigationProjection = { candidates: ownerCandidates };
+  const projection = projectDslRevealRuntimeTarget({
+    target: sourceTarget, compiled, moduleGeometryRuntime: compiled.moduleGeometryRuntime,
+    elements: authority.elements
+  });
+  // The current graph's common projection is authoritative for both the
+  // desired geometry and any containing-owner fallback. An empty/corrupt
+  // roster must not be replaced by a local or independently looked-up owner.
+  if (sourceTarget.kind === "statement-owner" && !projection.candidates.length)
+    return {status:"failed",reason:"no-target"};
+  let runtimeProjection: DslRevealRuntimeNavigationProjection = { candidates: projection.candidates };
   if (sourceTarget.kind === "semantic") {
-    // Preserve the canonical reference's precedence over the qualified body
-    // (or ordinary root) owner; Canvas decides whether fallback is needed.
     if (sourceTarget.semantic.sourceStatementIndex !== ownerIndex) return null;
     const reference = sourceTarget.semantic.reference;
     const destination = reference.target;
-    const { candidates } = projectDslRevealRuntimeTarget({
-      target: sourceTarget, compiled, moduleGeometryRuntime: compiled.moduleGeometryRuntime,
-      elements: authority.elements
-    });
-    // The Core projection already proves the document-qualified direct
-    // owner or lowered alias and the exact calling occurrence. A second
-    // host-side lookup by statement index is not an independent authority.
     runtimeProjection = {
-      candidates,
-      ownerCandidates,
+      candidates: projection.candidates,
+      ownerCandidates: projection.ownerCandidates,
       ...(immutableLine === undefined ? {} : { immutableLine }),
       unresolvedCause: !destination || !["resolved", "deferred"].includes(reference.resolution)
         ? canvasRevealSemanticResolutionCause(sourceTarget.semantic, compiled)

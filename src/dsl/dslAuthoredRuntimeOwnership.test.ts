@@ -130,29 +130,28 @@ it.each([0,1,2])("distinguishes %s actual local Module occurrences from saved lo
 });
 it("keeps generated part ownership distinct from the generator and original geometry",proveGeneratedRuntimeStageOwnership);
 
-it("keeps two placements of one exact root instance distinct from its unplaced peer",async()=>{
- const sourceText=text.replace("export { Read }","line Outline=segment(start:base,end:Read)\nexport { Read, Outline }")+"\n"+
-   ["instance Printable=Local(base:A)","instance NotPlaced=Local(base:B)","layout Sheet {",
-    "place Printable(at:(0,0))","place Printable(at:(80,0))","}","svg Print(layout:Sheet,layers:[default])"].join("\n");
- const {compiled,source}=await fixture(sourceText);
- const query=(offset:number)=>{
-   const found=queryDslOutputPreviewRevealSourceTarget({source,compiled,position:offset});
-   if(found.status!=="resolved")throw Error("Missing exact Output target");
-   return found.target;
- };
- const printable=query(sourceText.indexOf("instance Printable")+"instance ".length);
- const peer=query(sourceText.indexOf("instance NotPlaced")+"instance ".length);
- expect(printable.kind).toBe("group");expect(peer.kind).toBe("group");
- if(printable.kind!=="group"||peer.kind!=="group")throw Error("Missing concrete root instance");
- const available=(target:typeof printable|typeof peer)=>isDslOutputPreviewRevealSourceTargetStructurallyAvailable({target,compiled});
- expect(available(printable)).toBe(true);expect(available(peer)).toBe(false);
- const projection=(target:typeof printable)=>projectDslOutputPreviewRevealRuntimeTarget({target,compiled,elements:compiled.document!.elements});
- expect(projection(printable)).toMatchObject({status:"resolved",target:{runtimeElementIds:[printable.elementId]}});
- expect(projection({...printable,elementId:peer.elementId})).toEqual({status:"failed",reason:"no-runtime-target"});
- const placements=[sourceText.indexOf("place Printable"),sourceText.lastIndexOf("place Printable")].map(offset=>query(offset+2));
- expect(placements).toEqual([expect.objectContaining({kind:"place",placementIndex:0}),expect.objectContaining({kind:"place",placementIndex:1})]);
- if(placements[0]?.kind!=="place"||placements[1]?.kind!=="place")throw Error("Missing placement targets");
- expect(placements[0].placementId).not.toBe(placements[1].placementId);
- expect(isDslOutputPreviewRevealSourceTargetStructurallyAvailable({compiled,target:placements[1]})).toBe(true);
- expect(isDslOutputPreviewRevealSourceTargetStructurallyAvailable({compiled,target:{...placements[0],placementIndex:1}})).toBe(false);
+
+
+it("rejects a corrupted ordinary forward map at both Output name and owner caret",async()=>{
+ const {compiled,source}=await fixture();
+ const a=compiled.document?.elements.find(element=>element.name==="A");
+ const b=compiled.document?.elements.find(element=>element.name==="B");
+ if(!a||!b||!compiled.statementMap)throw Error("Missing ordinary fixture");
+ const index=compiled.statementMap.byElementId.get(a.id)?.statementIndex;
+ if(index===undefined)throw Error("Missing authored point");
+ const healthy=compiled.statementMap;
+ const bad={...compiled,statementMap:{...healthy,elementIdByStatementIndex:new Map(healthy.elementIdByStatementIndex).set(index,b.id)}};
+ for(const offset of [1,"point ".length]){
+   const position=source.normalizedSource.indexOf("point A")+offset;
+   const good=queryDslOutputPreviewRevealSourceTarget({source,compiled,position});
+   expect(good).toMatchObject({status:"resolved",target:{kind:"geometry",elementId:a.id,sourceStatementIndex:index}});
+   if(good.status!=="resolved"||good.target.kind!=="geometry")throw Error("Missing exact current target");
+   const materialization=compiled.moduleMaterialization!;
+   const missing={...compiled,moduleMaterialization:{...materialization,executionStatements:materialization.executionStatements.filter(row=>row.runtimeElementId!==a.id)}};
+   for(const corrupted of [bad,missing]){
+     expect(queryDslOutputPreviewRevealSourceTarget({source,compiled:corrupted,position})).toEqual({status:"failed",reason:"no-target"});
+     expect(isDslOutputPreviewRevealSourceTargetStructurallyAvailable({compiled:corrupted,target:good.target})).toBe(false);
+     expect(projectDslOutputPreviewRevealRuntimeTarget({compiled:corrupted,target:good.target,elements:compiled.document!.elements})).toEqual({status:"failed",reason:"no-runtime-target"});
+   }
+ }
 });

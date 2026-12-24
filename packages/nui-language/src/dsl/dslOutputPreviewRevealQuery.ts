@@ -1,4 +1,4 @@
-import { sourceAndCompiledMatch,authoredRuntimeSourceOccurrences,sourceOwnerForRuntimeElementId } from "./sourceOwnership";
+import { sourceAndCompiledMatch,authoredRuntimeSourceOccurrences } from "./sourceOwnership";
 import { selectGeometrySetTemplates, type GeometrySetSelectionDocument } from "./geometrySetRuntimeSelection";
 import { queryDslAuthoredStatementAtCaret } from "./dslNavigationQuery";
 import type { ElementId } from "../types/geometry";
@@ -139,16 +139,17 @@ const placementRefForStatement = (
 
 const sourceElementTargetFor = (
   compiled: CompiledDslDocument,
-  elementId: ElementId
+  elementId: ElementId,
+  expectedStatementIndex?: number
 ): Extract<DslOutputPreviewRevealSourceTarget, { kind: "group" | "geometry" }> | null => {
   const element = elementForId(compiled, elementId);
   const statementIndex = compiled.statementMap?.byElementId.get(elementId)?.statementIndex;
-  if (!element || statementIndex === undefined) return null;
+  if (!element || statementIndex === undefined || (expectedStatementIndex!==undefined&&statementIndex!==expectedStatementIndex) ||
+      compiled.statementMap?.elementIdByStatementIndex.get(statementIndex)!==elementId) return null;
   if(compiled.moduleRuntimeContext){
     if(!compiled.statementMap)return null;
-    const owner=sourceOwnerForRuntimeElementId({...compiled,statementMap:compiled.statementMap},elementId);
-    if(owner?.kind!=="ordinary"||owner.sourceStatementIndex!==statementIndex||
-       owner.sourceStatementId!==compiled.statementMap.statementIdByStatementIndex?.get(statementIndex))return null;
+    const rows=authoredRuntimeSourceOccurrences({...compiled,statementMap:compiled.statementMap},statementIndex,compiled.moduleRuntimeContext.rootDocumentId);
+    if(rows?.length!==1||rows[0]!.owner.kind!=="ordinary"||rows[0]!.owner.runtimeElementId!==elementId)return null;
   }
   return isGroupElement(element)
     ? { kind: "group", elementId, sourceStatementIndex: statementIndex }
@@ -213,17 +214,18 @@ const sourceTargetForStatementIndex = (
     return instance ? { kind: "group", elementId: instance.runtimeElementId, sourceStatementIndex } : null;
   }
   const elementId = compiled.statementMap.elementIdByStatementIndex.get(sourceStatementIndex);
-  return elementId ? sourceElementTargetFor(compiled, elementId) : null;
+  return elementId ? sourceElementTargetFor(compiled, elementId,sourceStatementIndex) : null;
 };
 
 const sourceTargetForSemanticIdentity = (
   compiled: CompiledDslDocument,
-  identity: DslSemanticIdentity
+  identity: DslSemanticIdentity,
+  expectedStatementIndex?: number
 ): DslOutputPreviewRevealSourceTarget | null => {
-  if (identity.kind === "element") return sourceElementTargetFor(compiled, identity.elementId);
+  if (identity.kind === "element") return sourceElementTargetFor(compiled, identity.elementId,expectedStatementIndex);
   if (identity.kind !== "source") return null;
   const statementIndex = compiled.statementMap?.statementIndexByStatementId?.get(identity.statementId);
-  return statementIndex === undefined ? null : sourceTargetForStatementIndex(compiled, statementIndex);
+  return statementIndex === undefined || expectedStatementIndex!==undefined&&statementIndex!==expectedStatementIndex ? null : sourceTargetForStatementIndex(compiled, statementIndex);
 };
 
 const targetFromCanvasSourceTarget = (
@@ -351,9 +353,7 @@ const currentElementTarget = (
     return target.kind === "group" && element.type === "moduleInstance" &&
       rootInstanceFor(compiled, target.sourceStatementIndex)?.runtimeElementId === element.id;
   }
-  if (target.kind === "group" ? !isGroupElement(element) : isGroupElement(element)) return false;
-  if (compiled.statementMap?.elementIdByStatementIndex.get(target.sourceStatementIndex) !== target.elementId) return false;
-  return compiled.statementMap.byElementId.get(target.elementId)?.statementIndex === target.sourceStatementIndex;
+  return sourceElementTargetFor(compiled,target.elementId,target.sourceStatementIndex)?.kind===target.kind;
 };
 
 const currentSemanticTarget = (
@@ -506,7 +506,8 @@ export const queryDslOutputPreviewRevealSourceTarget = ({
     ? dslSemanticOccurrenceAt(createDslSemanticOccurrenceIndex(compiled), position, source.normalizedSource.length)
     : null;
   const semanticTarget = occurrence
-    ? sourceTargetForSemanticIdentity(compiled, occurrence.identity)
+    ? sourceTargetForSemanticIdentity(compiled, occurrence.identity,
+      occurrence.kind==="declaration"&&canvasResult.status==="resolved"&&canvasResult.target.kind==="statement-owner"?canvasResult.target.sourceStatementIndex:undefined)
     : null;
   if (semanticTarget) return { status: "resolved", target: semanticTarget };
 

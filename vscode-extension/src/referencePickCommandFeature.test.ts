@@ -898,6 +898,41 @@ namespace Outer {
     }
   });
 
+  it.each(["reference","declaration"] as const)("#2947 refuses a missing current graph roster row for %s without substituting an owner",async mode=>{
+    const {sourceText:prefix,library}=ordinaryImportCaseFor("C");
+    const sourceText=prefix+"\npoint A = coordinate(x: 0, y: 0)\npoint B = offset(from: A, dx: 1, dy: 0)";
+    const offset=mode==="reference"?sourceText.indexOf("from: A")+"from: ".length:sourceText.indexOf("point A")+1;
+    const editor=createEditorForSource(sourceText,offset);
+    const textEditor=editor as unknown as import("vscode").TextEditor;
+    mocks.activeTextEditor=editor;
+    const session=createLanguageAnalysisSession(sourceText);
+    const snapshot=await graphSemanticSnapshotFor(editor,session,9,undefined,library);
+    const {compiled}=snapshot;
+    const a=compiled.document?.elements.find(element=>element.name==="A");
+    const b=compiled.document?.elements.find(element=>element.name==="B");
+    const materialization=compiled.moduleMaterialization;
+    if(!a||!b||!materialization)throw Error("Missing exact ordinary owners");
+    const canvasRuntime=projectVscodeMultiDocumentCanvasRuntime({graph:snapshot.graph,compiled,graphRevision:9});
+    const diagnostics={status:"current",owner:"multi-document",documentVersion:editor.document.version,rootGeneration:1,
+      snapshot:{documentVersion:editor.document.version,rootGeneration:1,graphRevision:9,graph:snapshot.graph,compiled,diagnostics:[]}};
+    mocks.multiDocumentHost={languageSemanticSnapshotFor:async()=>snapshot,diagnosticsStateFor:()=>diagnostics};
+    publishVscodeMultiDocumentGraphPublication(snapshot.sourceDocumentUri,{type:"multiDocumentGraphPublication",status:"current",
+      hostDocumentUri:snapshot.rootDocumentId,documentVersion:editor.document.version,graph:vscodeMultiDocumentGraphSnapshot(snapshot.graph,9),canvasRuntime});
+    try{
+      const healthy=await revealInCanvasSourceTargetForEditor(textEditor,session);
+      expect(healthy).toMatchObject({status:"resolved",value:{runtimeProjection:{candidates:[a.id],...(mode==="reference"?{ownerCandidates:[b.id]}:{})}}});
+      compiled.moduleMaterialization={...materialization,executionStatements:materialization.executionStatements.filter(row=>row.runtimeElementId!==a.id)};
+      // Both the authored statement map and healthy reader survive. Neither
+      // can substitute for the missing referenced execution occurrence.
+      const corrupt=await revealInCanvasSourceTargetForEditor(textEditor,session);
+      if(mode==="reference")expect(corrupt).toMatchObject({status:"resolved",value:{runtimeProjection:{candidates:[null],ownerCandidates:[]}}});
+      else expect(corrupt).toEqual({status:"failed",reason:"no-target"});
+    }finally{
+      compiled.moduleMaterialization=materialization;
+      publishVscodeMultiDocumentGraphPublication(snapshot.sourceDocumentUri,{type:"multiDocumentGraphPublication",status:"unavailable",documentVersion:null,graph:null});
+    }
+  });
+
   it("publishes Reveal availability from the exact graph semantic snapshot for an imported caller", async () => {
     const moduleSource = [
       "nui 1",

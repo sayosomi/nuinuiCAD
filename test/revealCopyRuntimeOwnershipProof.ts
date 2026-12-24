@@ -1,8 +1,9 @@
+import { queryDslCanvasRevealRuntimeSemantic } from "../src/dsl/dslCanvasRevealRuntime";
 import { expect,inject } from "vitest";
 import { buildMultiDocumentImportGraph,analyzeMultiDocumentModuleSemantics,documentIdFromHost,moduleDeclarationContributor,
   SavedDocumentArtifactCache,savedSourceFingerprintFromHost } from "@nuinuicad/nui-language/workspace";
 import { compileDslDocument,createModuleRuntimeContext,authoredRuntimeSourceOccurrences,sourceOwnerForRuntimeElementId,
-  projectDslRevealRuntimeStatementOwner } from "@nuinuicad/nui-language";
+  projectDslRevealRuntimeStatementOwner,queryDslCanvasRevealSourceTarget,projectDslRevealRuntimeTarget,queryDslOutputPreviewRevealSourceTarget,projectDslOutputPreviewRevealRuntimeTarget,isDslOutputPreviewRevealSourceTargetStructurallyAvailable } from "@nuinuicad/nui-language";
 import { isLastGoodDslDocument } from "@nuinuicad/nui-language/document";
 import { prepareRustEvaluation } from "../src/geometry/rustEvaluationRunner";
 import { buildEvaluationOptions } from "../src/geometry/productionEvaluationContext";
@@ -76,4 +77,58 @@ export const proveGeneratedRuntimeStageOwnership=async()=>{
    }
  } finally {rust.dispose();}
 
+};
+
+export const proveRootInstancePlacement=async()=>{
+ const sourceText=text.replace("export { Read }","line Outline=segment(start:base,end:Read)\nexport { Read, Outline }")+"\n"+
+   ["instance Printable=Local(base:A)","instance NotPlaced=Local(base:B)","layout Sheet {",
+    "place Printable(at:(0,0))","place Printable(at:(80,0))","}","svg Print(layout:Sheet,layers:[default])"].join("\n");
+ const {compiled,source}=await fixture(sourceText);
+ const query=(offset:number)=>{
+   const found=queryDslOutputPreviewRevealSourceTarget({source,compiled,position:offset});
+   if(found.status!=="resolved")throw Error("Missing exact Output target");
+   return found.target;
+ };
+ const printable=query(sourceText.indexOf("instance Printable")+"instance ".length);
+ const peer=query(sourceText.indexOf("instance NotPlaced")+"instance ".length);
+ expect(printable.kind).toBe("group");expect(peer.kind).toBe("group");
+ if(printable.kind!=="group"||peer.kind!=="group")throw Error("Missing concrete root instance");
+ const available=(target:typeof printable|typeof peer)=>isDslOutputPreviewRevealSourceTargetStructurallyAvailable({target,compiled});
+ expect(available(printable)).toBe(true);expect(available(peer)).toBe(false);
+ const projection=(target:typeof printable)=>projectDslOutputPreviewRevealRuntimeTarget({target,compiled,elements:compiled.document!.elements});
+ expect(projection(printable)).toMatchObject({status:"resolved",target:{runtimeElementIds:[printable.elementId]}});
+ expect(projection({...printable,elementId:peer.elementId})).toEqual({status:"failed",reason:"no-runtime-target"});
+ const placements=[sourceText.indexOf("place Printable"),sourceText.lastIndexOf("place Printable")].map(offset=>query(offset+2));
+ expect(placements).toEqual([expect.objectContaining({kind:"place",placementIndex:0}),expect.objectContaining({kind:"place",placementIndex:1})]);
+ if(placements[0]?.kind!=="place"||placements[1]?.kind!=="place")throw Error("Missing placement targets");
+ expect(placements[0].placementId).not.toBe(placements[1].placementId);
+ expect(isDslOutputPreviewRevealSourceTargetStructurallyAvailable({compiled,target:placements[1]})).toBe(true);
+ expect(isDslOutputPreviewRevealSourceTargetStructurallyAvailable({compiled,target:{...placements[0],placementIndex:1}})).toBe(false);
+};
+
+
+export const proveProjectedCanvasPresentation=async()=>{
+  const {compiled,source}=await fixture();
+  const elements=compiled.document!.elements;
+  const position=text.indexOf("from:base")+"from:".length;
+  const result=queryDslCanvasRevealSourceTarget({source,compiled,position});
+  if(result.status!=="resolved"||result.target.kind!=="semantic")throw Error("Expected exact semantic reference");
+  const a=elements.find(row=>row.name==="A")!,b=elements.find(row=>row.name==="B")!;
+  const owners=elements.filter(row=>row.name==="Read").map(row=>row.id);
+  expect(owners).toHaveLength(2);
+  const projection=projectDslRevealRuntimeTarget({target:result.target,compiled,elements,moduleGeometryRuntime:compiled.moduleGeometryRuntime});
+  expect(projection.candidates).toEqual([a.id,b.id]);expect(projection.ownerCandidates).toEqual(owners);
+  const all=new Set(elements.map(row=>row.id));
+  const present=(visible:ReadonlySet<string>,enabled:ReadonlySet<string>=all,eligible:ReadonlySet<string>=all)=>
+    queryDslCanvasRevealRuntimeSemantic(result.target as Extract<typeof result.target,{kind:"semantic"}>,{...projection,unresolvedCause:"unresolved"},
+      {elements,effectiveVisibleElementIds:visible,effectiveEnabledElementIds:enabled,selectionEligibleElementIds:eligible});
+  expect(present(all)).toMatchObject({status:"resolved",runtimeElementIds:[a.id,b.id],degradations:[]});
+  const without=(...ids:string[])=>new Set([...all].filter(id=>!ids.includes(id)));
+  for(const [cause,visible,enabled,eligible] of [
+    ["hidden",without(b.id),all,all],["disabled",all,without(b.id),all],["runtime-target-unavailable",all,all,without(b.id)]
+  ] as const)expect(present(visible,enabled,eligible)).toMatchObject({status:"resolved",runtimeElementIds:[a.id],degradations:[{kind:"partial-targets",omittedCount:1,causes:[cause]}]});
+  expect(present(without(a.id,b.id))).toMatchObject({status:"resolved",runtimeElementIds:owners,degradations:[{kind:"owner-fallback",cause:"hidden",referenceText:"base"}]});
+  expect(queryDslCanvasRevealRuntimeSemantic(result.target,{candidates:[null],ownerCandidates:[],unresolvedCause:"unresolved"},
+    {elements,effectiveVisibleElementIds:all,effectiveEnabledElementIds:all,selectionEligibleElementIds:all}))
+    .toEqual({status:"failed",reason:"no-revealable-runtime-target"});
 };
