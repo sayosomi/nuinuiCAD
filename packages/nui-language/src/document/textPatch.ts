@@ -162,6 +162,32 @@ const longestIncreasingIndexes = (values: readonly number[]): Set<number> => {
   return kept;
 };
 
+/** Prefer retained authored block boundaries before aligning other rows.
+ * A reparented element cannot drag an unchanged enclosing delimiter
+ * across a stationary physical comment merely because the maximal ordinary
+ * subsequence admits that tie. The intervals remain independently monotonic. */
+const boundaryAnchoredIncreasingIndexes=(values:readonly number[],preferred:ReadonlySet<number>):Set<number>=>{
+  if(preferred.size===0)return longestIncreasingIndexes(values);
+  const boundaryPositions=values.map((_,index)=>index).filter(index=>preferred.has(index));
+  const chosenBoundaries=longestIncreasingIndexes(boundaryPositions.map(index=>values[index]!));
+  const anchors=boundaryPositions.filter((_,index)=>chosenBoundaries.has(index));
+  const result=new Set<number>();
+  let previous=-1;
+  for(const anchor of [...anchors,values.length]){
+    const min=previous<0?-Infinity:values[previous]!;
+    const max=anchor===values.length?Infinity:values[anchor]!;
+    const interior:number[]=[];
+    for(let index=previous+1;index<anchor;index++){
+      const value=values[index]!;
+      if(min<value&&value<max)interior.push(index);
+    }
+    for(const kept of longestIncreasingIndexes(interior.map(index=>values[index]!)))result.add(interior[kept]!);
+    if(anchor<values.length)result.add(anchor);
+    previous=anchor;
+  }
+  return result;
+};
+
 // ==== diffDocuments(要素・非要素差分の要約。Phase 1b のログ/assert 用) ====
 
 // 全要素の(id, name, parentGroupId)三つ組が新旧で完全一致するか。一致する場合、
@@ -545,7 +571,37 @@ const patchElements = (input: TextPatchInput, ops: PatchOps) => {
   const withCandidates = layout
     .map((_, layoutIndex) => layoutIndex)
     .filter((layoutIndex) => candidates[layoutIndex] !== undefined);
-  const keptPositions = longestIncreasingIndexes(withCandidates.map((layoutIndex) => candidates[layoutIndex]!));
+  // On a structural owner change, unchanged existing container delimiters
+  // are authoritative boundaries. New/deleted/moved containers do not have
+  // a stationary old boundary and retain the normal insertion/deletion route.
+  const ownerChanged=oldDocument.elements.some(element=>{
+    const next=newById.get(element.id);
+    return next&&(element.parentGroupId!==next.parentGroupId||
+      normalizedBranch(element,oldById)!==normalizedBranch(next,newById));
+  });
+  const stationaryOwners=new Map<ElementId,boolean>();
+  const stationaryOwner=(id:ElementId):boolean=>{
+    const known=stationaryOwners.get(id);
+    if(known!==undefined)return known;
+    const old=oldById.get(id),next=newById.get(id);
+    stationaryOwners.set(id,false);
+    if(!old||!next||old.type!==next.type||old.parentGroupId!==next.parentGroupId||
+       normalizedBranch(old,oldById)!==normalizedBranch(next,newById))return false;
+    const same=old.parentGroupId===undefined||stationaryOwner(old.parentGroupId);
+    stationaryOwners.set(id,same);
+    return same;
+  };
+  const boundaryPositions=new Set<number>();
+  if(ownerChanged)withCandidates.forEach((layoutIndex,position)=>{
+    const row=layout[layoutIndex]!;
+    const element=row.elementId?newById.get(row.elementId):undefined;
+    if(!element||!isContainer(element)||!stationaryOwner(element.id))return;
+    const info=statementMap.byElementId.get(element.id);
+    if(!info||old.statements[info.statementIndex]?.kind!=="element"||
+       !old.statements[info.statementIndex]?.opensBlock||row.fallback)return;
+    boundaryPositions.add(position);
+  });
+  const keptPositions=boundaryAnchoredIncreasingIndexes(withCandidates.map(layoutIndex=>candidates[layoutIndex]!),boundaryPositions);
   const matchedOldLineByLayout = new Map<number, number>();
   const matchedOldEndByLayout = new Map<number, number>();
   withCandidates.forEach((layoutIndex, position) => {
@@ -584,71 +640,77 @@ const patchElements = (input: TextPatchInput, ops: PatchOps) => {
     }
   }
 
+  // One writer for an existing authored statement, whether its physical
+  // row is retained or deleted and inserted at a different anchor. Moving
+  // an element must not bypass preservation of its own authored comments.
+  const existingStatementLines = (layoutLine: ElementTreeRow) => {
+    const elementId = layoutLine.elementId!;
+    const site = rootElementTextPatchSite(old, elementId);
+    if (!site) throw new UnappliedTextPatchError(`No current element statement for ${elementId}.`);
+    const { info, statement: oldStatement, endLine } = site;
+    const newElement = newById.get(elementId)!;
+    const oldFallback = oldStatement.attrs.some((attr) => attr.key === "parent");
+    const newOpens = !layoutLine.fallback && isContainer(newElement);
+    const depth = hasNamespaces && oldById.has(elementId) ? info.indentDepth : layoutLine.depth;
+    const structureChanged =
+      info.indentDepth !== depth ||
+      oldFallback !== Boolean(layoutLine.fallback) ||
+      oldStatement.opensBlock !== newOpens;
+    const oldLines = old.sourceLines.slice(info.line - 1, endLine);
+    if (!updates.has(elementId) && !structureChanged) return { info, endLine, oldLines, mergedLines: oldLines };
+
+    // Use the unrendered structured serializer instead of reconstructing
+    // arguments from the physical layout rows.
+    let next = serializeElementStatementBlock(newElement, refsNew);
+    const oldElement = oldById.get(elementId);
+    if (oldElement) {
+      const changedKeys = new Set(changedParameterKeysForSource(oldElement, newElement));
+      if (oldElement.activity !== newElement.activity) changedKeys.add("activity");
+      next = preserveUnchangedAuthoredValues(oldElement, newElement, oldStatement, next, changedKeys, preserveAuthoredReferences);
+    }
+    if (layoutLine.fallback) {
+      const parentToken = refsNew.token(newElement.parentGroupId!, newElement);
+      const branch: "then" | "else" = newElement.conditionalBranch === "else" ? "else" : "then";
+      next = withFallbackParentArgs(next, parentToken, branch);
+    } else if (newOpens) {
+      next = { ...next, header: `${next.header} {` };
+    }
+    const oldArgLineByKey = oldArgLineByKeyFor(oldStatement, old.sourceLines, info.line);
+    const mergedLines = mergeStatementComments({
+      oldLines,
+      oldArgLineByKey,
+      next,
+      indent: DSL_INDENT.repeat(depth),
+      lexicalLines: old.spans.sourceMap.lexicalLines.slice(info.line - 1, endLine)
+    });
+    return { info, endLine, oldLines, mergedLines };
+  };
+
   // マッチ行: 変更があれば正準行(+旧行の行末コメント)へ置換、無ければ不変。
   for (const [layoutIndex, oldLineNumber] of matchedOldLineByLayout) {
     const layoutLine = layout[layoutIndex];
     const rawOldLine = old.sourceLines[oldLineNumber - 1] ?? "";
 
     if (layoutLine.role === "statement") {
-      const elementId = layoutLine.elementId!;
-      const site = rootElementTextPatchSite(old, elementId);
-      if (!site) throw new UnappliedTextPatchError(`No current element statement for ${elementId}.`);
-      const { info, statement: oldStatement, endLine } = site;
-      const newElement = newById.get(elementId)!;
-      const oldFallback = oldStatement.attrs.some((attr) => attr.key === "parent");
-      const newOpens = !layoutLine.fallback && isContainer(newElement);
-      const depth = hasNamespaces && oldById.has(elementId) ? info.indentDepth : layoutLine.depth;
-      const structureChanged =
-        info.indentDepth !== depth ||
-        oldFallback !== Boolean(layoutLine.fallback) ||
-        oldStatement.opensBlock !== newOpens;
-      if (updates.has(elementId) || structureChanged) {
-        const indent = DSL_INDENT.repeat(depth);
-        const oldLines = old.sourceLines.slice(info.line - 1, endLine);
-        // next はP5の未加工構造化出力(header/args/close)を直接使う。
-        // layoutLine.lines(物理行化・インデント・brace装飾済みの表示用出力)
-        // からは再構築しない — 構造とレンダリングを混ぜない。
-        let next = serializeElementStatementBlock(newElement, refsNew);
-        const oldElement = oldDocument.elements.find((candidate) => candidate.id === elementId);
-        if (oldElement) {
-          const changedKeys = new Set(changedParameterKeysForSource(oldElement, newElement));
-          if (oldElement.activity !== newElement.activity) changedKeys.add("activity");
-          next = preserveUnchangedAuthoredValues(oldElement, newElement, oldStatement, next, changedKeys, preserveAuthoredReferences);
-        }
-        if (layoutLine.fallback) {
-          const parentToken = refsNew.token(newElement.parentGroupId!, newElement);
-          const branch: "then" | "else" = newElement.conditionalBranch === "else" ? "else" : "then";
-          next = withFallbackParentArgs(next, parentToken, branch);
-        } else if (newOpens) {
-          next = { ...next, header: `${next.header} {` };
-        }
-        const oldArgLineByKey = oldArgLineByKeyFor(oldStatement, old.sourceLines, info.line);
-        const mergedLines = mergeStatementComments({
-          oldLines,
-          oldArgLineByKey,
-          next,
-          indent,
-          lexicalLines: old.spans.sourceMap.lexicalLines.slice(info.line - 1, endLine)
-        });
-        const unchanged =
-          mergedLines.length === oldLines.length && mergedLines.every((line, index) => line === oldLines[index]);
-        if (!unchanged) {
-          // The first line keeps going through setLineOp (not insertBefore) at
-          // info.line, so a run inserted immediately before this same anchor
-          // (e.g. a brand-new enclosing group's header/`{`, handled above)
-          // always sorts ahead of this statement's own content —
-          // buildSplicesFromOps only guarantees that ordering
-          // (insertsBefore(cursor) before lineOps(cursor)) when the
-          // statement's own content is the lineOps entry at that cursor.
-          // Remaining merged lines go through insertBefore(info.line + 1, …)
-          // && every other old physical line in range is cleared, so the
-          // collapsed splice reassembles the full merged content in order
-          // regardless of how the old/new physical line counts compare.
-          const [headerLine, ...rest] = mergedLines;
-          setLineOp(ops, info.line, headerLine);
-          if (rest.length > 0) insertBefore(ops, info.line + 1, rest);
-          for (let l = info.line + 1; l <= endLine; l += 1) setLineOp(ops, l, null);
-        }
+      const { info, endLine, oldLines, mergedLines } = existingStatementLines(layoutLine);
+      const unchanged = mergedLines === oldLines ||
+        mergedLines.length === oldLines.length && mergedLines.every((line, index) => line === oldLines[index]);
+      if (!unchanged) {
+        // The first line keeps going through setLineOp (not insertBefore) at
+        // info.line, so a run inserted immediately before this same anchor
+        // (e.g. a brand-new enclosing group's header/`{`, handled above)
+        // always sorts ahead of this statement's own content —
+        // buildSplicesFromOps only guarantees that ordering
+        // (insertsBefore(cursor) before lineOps(cursor)) when the
+        // statement's own content is the lineOps entry at that cursor.
+        // Remaining merged lines go through insertBefore(info.line + 1, …)
+        // && every other old physical line in range is cleared, so the
+        // collapsed splice reassembles the full merged content in order
+        // regardless of how the old/new physical line counts compare.
+        const [headerLine, ...rest] = mergedLines;
+        setLineOp(ops, info.line, headerLine);
+        if (rest.length > 0) insertBefore(ops, info.line + 1, rest);
+        for (let l = info.line + 1; l <= endLine; l += 1) setLineOp(ops, l, null);
       }
       continue;
     }
@@ -699,7 +761,14 @@ const patchElements = (input: TextPatchInput, ops: PatchOps) => {
     return !!info && info.line <= line && line <= (info.closeBraceLine ?? info.endLine);
   });
   for (const run of runs) {
-    const texts = layout.slice(run.start, run.end).flatMap((line) => line.lines);
+    const texts = layout.slice(run.start, run.end).flatMap((row, index) => {
+      const oldLine = candidates[run.start + index];
+      // An unmatched row with its own former physical source is a move,
+      // not a new declaration. Never copy a row retained elsewhere.
+      if (oldLine === undefined || matchedOldLines.has(oldLine)) return row.lines;
+      if (row.role === "statement") return existingStatementLines(row).mergedLines;
+      return [preserveDslLineComments(soleCanonicalLine(row, row.elementId), sourceLexicalLineAt(old, oldLine))];
+    });
     let nextMatched: number | undefined;
     for (let layoutIndex = run.end; layoutIndex < layout.length; layoutIndex += 1) {
       const matched = matchedOldLineByLayout.get(layoutIndex);
