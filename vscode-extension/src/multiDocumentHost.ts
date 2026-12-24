@@ -3,7 +3,7 @@ import { proveNativeModuleArgumentTransition, proveNativeSeededTransition, prove
 import { RustEvaluationProcess } from "../../src/node/rustEvaluationProcess";
 import { replayCurrentPreparedRuntime } from "../../src/geometry/runtimePublicationEvidence";
 import { isConstructionDraftGraphPick, verifyOccupiedConstructionPickCompletion, verifyOccupiedModuleArgumentPickCompletion, occupiedConstructionTransitionPlan, nativeConstructionDraftPlan, nativeConstructionDraftRetainedMatch, occupiedModuleArgumentTransitionOwners, verifyConstructionDraftPickCompletion, exactStructuredRuntimePublicationMatches, occupiedConstructionReceiverIds, occupiedPureConstructionValueKeys, draftImmutableGeometryValueKeys, prepareNativeStructuredCandidatePublication, prepareStructuredRuntimePublicationProof } from "../../src/vscode/referencePickStructuredReceipt";
-import { ordinaryBlankReferenceActivationRegion, ordinaryDirectReferenceActivationRegion, ordinaryConstructionDraftSource, pureConstructionDraftSourceAt, completedStagePointSlotForTarget, completedModuleArgumentSourceAt, moduleArgumentDraftSourceAt, occupiedConstructionPickSource } from "@nuinuicad/nui-language";
+import { ordinaryBlankReferenceActivationRegion, ordinaryDirectReferenceActivationRegion, ordinaryConstructionDraftSource, pureConstructionDraftSourceAt, completedStagePointSlotForTarget, completedModuleArgumentSourceAt, moduleArgumentDraftSourceAt, occupiedConstructionPickSource, occupiedImmutableGeometryReferenceSource } from "@nuinuicad/nui-language";
 import { completedStagePointReceiptFor, completedStagePointProposals, completedStagePointReplacementMatches, completedStagePointOperationReceiptFor, completedStagePointTransitionPlan, stageOwnerIds, prepareCompletedStagePublicationProof } from "../../src/vscode/referencePickStageReceipt";
 import { measurementExecutionReceiptFor, measurementReplacementProposals, measurementReplacementMatches, measurementRetainedEvaluationMatches, measurementDraftCandidateCompiled, measurementDraftTupleReceiptFor, parameterMeasurementDraftTupleReceiptFor, parameterMeasurementDraftTransitionMatches,parameterMeasurementDraftCompletionMatches, measurementDraftReplacementProposals, measurementDraftTransitionMatches, measurementDraftCompletionRetentionMatches,releasedDraftPublicationsMatch,measurementParameterExecutionReceiptFor,measurementDraftRetainedRuntimeMatches,measurementParameterReplacementProposals,measurementParameterReplacementMatches,measurementParameterRetainedEvaluationMatches } from "../../src/vscode/referencePickMeasurementReceipt";
 import { referencePickCandidates } from "../../src/model/referencePickCandidates";
@@ -1438,23 +1438,32 @@ export class VscodeMultiDocumentHost implements vscode.Disposable {
     });
     if (!projection || !(await verify())) return null;
     const candidate = this.options.semanticRootCompiler(projection.candidateGraph);
-    if (!candidate?.document || candidate.moduleRuntimeContext?.graph !== projection.candidateGraph ||
+    if (!candidate || !isLastGoodDslDocument(candidate) || candidate.moduleRuntimeContext?.graph !== projection.candidateGraph ||
         [...candidate.diagnostics, ...(candidate.bindingIssueDiagnostics ?? [])].some(diagnostic => diagnostic.severity === "error")) return null;
     const runtime = this.options.canvasRuntimeProjector({
       graph: projection.candidateGraph, compiled: candidate, graphRevision: current.graphRevision
     });
     if (!runtime?.preparedRustEvaluation.rustEligible || !isCurrent()) return null;
     const verifyCompletion = async (
-      replacement: string, evaluate: (prepared: PreparedRustEvaluation) => Promise<EvaluationResult>
+      replacement: string, evaluate: (prepared: PreparedRustEvaluation) => Promise<EvaluationResult>,nativeProcess?:RustEvaluationProcess
     ): Promise<boolean> => {
       if (!isCurrent()) return false;
       const graph = await projection.complete(replacement);
       const completed = graph && this.options.semanticRootCompiler?.(graph);
-      if (!graph || !completed?.document || completed.moduleRuntimeContext?.graph !== graph ||
+      if (!graph || !completed || !isLastGoodDslDocument(completed) || completed.moduleRuntimeContext?.graph !== graph ||
           [...completed.diagnostics, ...(completed.bindingIssueDiagnostics ?? [])].some(diagnostic => diagnostic.severity === "error")) return false;
       const resultOwner = completed.sourceElementsByStatementIndex.get(projection.target.sourceAnchor.statementIndex);
       const evaluationInput = this.options.canvasRuntimeProjector?.({ graph, compiled: completed, graphRevision: current.graphRevision });
       if (resultOwner?.type !== "lineTangentOffsetPoint" || !evaluationInput?.preparedRustEvaluation.rustEligible || !isCurrent()) return false;
+      if(nativeProcess instanceof RustEvaluationProcess){
+        const frames=await this.nativeTransitionFrames(candidate,completed,runtime.preparedRustEvaluation,evaluationInput.preparedRustEvaluation,nativeProcess,isCurrent);
+        if(!frames)return false;
+        const independentOwner=frames.after.frame.compiled.sourceElementsByStatementIndex.get(projection.target.sourceAnchor.statementIndex);
+        if(independentOwner?.id!==resultOwner.id||independentOwner.type!==resultOwner.type||
+           !frames.after.frame.result.computedGeometry.has(resultOwner.id)||frames.before.frame.result.computedGeometry.has(resultOwner.id))return false;
+        return proveNativeDraftRetention(frames.request,frames.before,frames.after,[],[]).status==="native-transition-proved"&&
+          await verify()&&currentNativeTransition(frames.request,frames.before,frames.after);
+      }
       const evaluated = await evaluate(evaluationInput.preparedRustEvaluation);
       return evaluated.errors.length === 0 && evaluated.computedGeometry.has(resultOwner.id) && await verify();
     };
@@ -1465,7 +1474,8 @@ export class VscodeMultiDocumentHost implements vscode.Disposable {
         sourceRevision: current.graph.rootSource.sourceRevision, sourceText: current.graph.rootSource.normalizedSource,
         compiled: projection.compiled
       },
-      candidate, runtime, verify, isCurrent, verifyCompletion, evidence: projection.evidence
+      candidate, runtime, verify, isCurrent, verifyCompletion, evidence: projection.evidence,
+      acquireNativeOpening:(process:RustEvaluationProcess)=>this.acquireNativePickOpening(candidate,candidate,runtime.preparedRustEvaluation,process,isCurrent)
     };
   }
 
@@ -2373,7 +2383,7 @@ export class VscodeMultiDocumentHost implements vscode.Disposable {
     const immutable=target&&draftImmutableGeometryValueKeys(authority,target);
     const immutableOwners=target&&isLastGoodDslDocument(authority)?
       occupiedConstructionPickSource(authority,target)?.slotKind==="pure"?occupiedPureConstructionValueKeys(authority,target):
-        occupiedConstructionReceiverIds(authority,target)?.receivers:undefined;
+        occupiedImmutableGeometryReferenceSource(authority,target)?occupiedConstructionReceiverIds(authority,target)?.receivers:undefined:undefined;
     const immutableValuePublicationProof=immutable?
       prepareNativeStructuredCandidatePublication(immutable.execution,prepared,evaluation,immutable.keys,live):
       immutableOwners&&isLastGoodDslDocument(authority)?

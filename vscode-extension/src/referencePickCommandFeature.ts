@@ -1389,8 +1389,11 @@ export const registerVscodeReferencePickFeature = ({
         if (terminalGraph) {
           void (async () => {
             if (!rustTransport || !(await terminalGraph.verify()) || active !== current) throw new Error("Terminal Pick is stale");
-            const evaluation = await evaluatePreparedRust(terminalGraph.runtime.preparedRustEvaluation, rustTransport);
-            if (!(await terminalGraph.verify()) || active !== current || !current.endpoint.isAuthoritativeReady()) {
+            const process=nativeProcess?.();
+            const nativeOpening=process?await terminalGraph.acquireNativeOpening(process):undefined;
+            if(process&&!nativeOpening)throw new Error("Unproved terminal native opening");
+            const evaluation=nativeOpening?.evaluation??await evaluatePreparedRust(terminalGraph.runtime.preparedRustEvaluation,rustTransport);
+            if (!(await terminalGraph.verify()) || active !== current || !current.endpoint.isAuthoritativeReady() || nativeOpening&&!nativeOpening.live()) {
               throw new Error("Terminal Pick changed during evaluation");
             }
             const graphSnapshot = projectReferencePickGraphSnapshot({
@@ -1398,7 +1401,7 @@ export const registerVscodeReferencePickFeature = ({
             });
             const first = graphSnapshot?.result.candidateReferences[0];
             if (!graphSnapshot || !first ||
-                !(await terminalGraph.verifyCompletion(referencePickAuthoredText(first), prepared => evaluatePreparedRust(prepared, rustTransport))) ||
+                !(await terminalGraph.verifyCompletion(referencePickAuthoredText(first), prepared => evaluatePreparedRust(prepared, rustTransport),process)) ||
                 active !== current || !current.endpoint.isAuthoritativeReady()) throw new Error("Terminal Pick projection unavailable");
             current.graphPickResult = graphSnapshot.result;
             await current.endpoint.panel.webview.postMessage({ ...message, graphSnapshot });
@@ -1593,7 +1596,7 @@ export const registerVscodeReferencePickFeature = ({
       const authorized = reference && current.graphPickResult?.candidateReferences.find(candidate =>
         referencePickReferenceKey(candidate) === referencePickReferenceKey(reference));
       if (!authorized || !rustTransport || !(await current.terminalGraph.verifyCompletion(referencePickAuthoredText(authorized),
-        prepared => evaluatePreparedRust(prepared, rustTransport))) || active !== current) {
+        prepared => evaluatePreparedRust(prepared, rustTransport),nativeProcess?.())) || active !== current) {
         if (active === current) cancelActive();
         return;
       }
