@@ -18,7 +18,7 @@ import { attributeValueSpan, transformationNumericInputs } from "../scalars/nume
 import { propertyBindingOccurrenceKey } from "../scalars/propertyBindingCompiler";
 import { inheritedCallLocalArgument, type TypedScalarCallExpressionNode, type TypedScalarExpression, type TypedScalarReferenceNode, type TypedScalarCollectionIndexNode, type TypedScalarGeometryPropertyReferenceNode } from "../scalars/typedExpressionAst";
 import { classifyDslCaretHit, selectDslCaretTarget } from "./dslCaretTarget";
-import { constructionFor } from "./dslConstructions";
+import { constructionFor, isGeometryDeclarationCategory } from "./dslConstructions";
 import { constructionInputMetadata } from "./dslConstructionInputMetadata";
 import { isRootNumericConstructionInputBinding, numericConstructionInputBindingIdFor } from "./rootNumericConstructionInputs";
 import { isModuleShorthandArgument } from "./dslModuleParser";
@@ -27,14 +27,16 @@ import { transformationPrefixName } from "./transformationRecipes";
 import type { CompiledDslDocument } from "./dslDocument";
 import { layoutScaleAttrKey, placeAtAttrKey, placeNumericAttrKeys, printOverlapAttrKey, svgMarginAttrKey } from "./dslPrintLayoutAttributes";
 import { coordinateComponent } from "./dslParameterSpanScanner";
-import { authoredGeometryConstructionAt, authoredGeometryValueReferenceAt, geometrySpellingProgramAtBranch, pointOffsetSpellingSiteAt, referenceSpellingGroupPath, rootGeometrySpellingEndpoint } from "./dslReferenceSpellingSite";
+import { authoredGeometryConstructionAt, authoredGeometryValueReferenceAt, generatedPartSourceValuesForSpelling, geometrySpellingProgramAtBranch, pointOffsetSpellingSiteAt, referenceSpellingGroupPath, rootGeometrySpellingEndpoint } from "./dslReferenceSpellingSite";
 import { orderedProductFor, sourcePlacementFor } from "./dslSourceOutputProducts";
 import { resolveLocalReferenceNameDeclaration } from "./dslReferenceNameSemantics";
 import { formatDslReferencePath, parseDslAuthoredGeometryOperandReference, parseDslAuthoredTransformationTarget, parseDslSourceReference, readDslReferencePathSegments, type DslReferencePath } from "./dslReferenceTokens";
 import type { DslSpan, DslStatement } from "./dslTypes";
 import type { GeometryValueProgramNode } from "./moduleGeometryValueProgram";
 import { documentRecordTypeIdentity, readableRecordFields, resolveRecordMember } from "./recordSemanticAnalysis";
-import type { SourceSnapshot } from "./logicalStatementSourceMap";
+import { physicalToLogicalOffset, type SourceSnapshot } from "./logicalStatementSourceMap";
+import { resolveParameterTargetAt } from "./dslParameterSpans";
+import { isModuleGeometryInterfaceAssignable } from "./moduleGeometryInterfaces";
 import { moduleOwnerIndexOf } from "./moduleSemanticAnalysis";
 import { resolveModuleLexicalPath } from "./moduleLexicalResolution";
 import type { ModuleBodyStatementSemantic, ModuleDefinitionSemantic, ModuleGeometryConstructionSemantic, ModuleRecordValueExpressionSemantic, ModuleScalarExpressionSemantic } from "./moduleSemanticTypes";
@@ -267,19 +269,28 @@ const elementOccurrence = (
 
   const sites = semantic?.rootElementScalarExpressionsByStatementId.get(statementId);
   const sourceSite = sites && slotAt(sites, compiled, use, caret);
-  // A parent Bezier RHS containing a same-call argument is lowered by the
-  // numeric owner even when the source semantic scalar site isn't published.
-  // Join the fixed parent slots through the existing authored payload spans.
-  const bezierSlot = !sourceSite && use.category === "curve" && use.construction === "bezier"
-    ? constructionFor(use.category, use.construction)?.args.find(arg => {
-        if (arg.arg !== "startAngle" && arg.arg !== "startLength" && arg.arg !== "endAngle" && arg.arg !== "endLength") return false;
-        const span = use.payloadSpans[arg.arg];
-        return span && exactPhysicalSpan(compiled.spans, use, span)?.segments.some(segment =>
-          classifyDslCaretHit(segment, caret, source.normalizedSource.length) !== "none");
-      })
-    : undefined;
-  const parameterKey = sourceSite?.parameterKey ?? bezierSlot?.parameterKey;
-  const slotSpan = sourceSite?.span ?? (bezierSlot && use.payloadSpans[bezierSlot.arg]);
+  // Fall back to the same authored parameter-owner proof used by the
+  // numeric compiler/Source editing when no semantic scalar site is exposed.
+  // The subsequent compiled binding and exact physical name still must agree.
+  const directBinding = sourceSite?.parameterKey
+    ? compiled.numericBindings?.get(propertyBindingOccurrenceKey(useIndex,sourceSite.parameterKey)) : undefined;
+  const needsSlotProof = !directBinding?.typedExpression && isGeometryDeclarationCategory(use.category) &&
+    (sourceSite?.expression.type?.kind === "number" || constructionFor(use.category,use.construction)?.args.some(arg => {
+      const key = arg.parameterKey ?? arg.arg;
+      const span = use.payloadSpans[arg.arg];
+      return !!span && !!compiled.numericBindings?.get(propertyBindingOccurrenceKey(useIndex,key))?.typedExpression &&
+        !!exactPhysicalSpan(compiled.spans,use,span)?.segments.some(segment =>
+          classifyDslCaretHit(segment,caret,source.normalizedSource.length) !== "none");
+    }));
+  const logical = needsSlotProof ? compiled.spans.logicalStatementByRangeFrom.get(use.documentRange.from) : undefined;
+  const element = logical ? compiled.sourceElementsByStatementIndex.get(useIndex) : undefined;
+  const logicalCaret = logical ? physicalToLogicalOffset(compiled.spans.sourceMap,logical,caret) : null;
+  const provedSlot = logical && element?.id === elementId && logicalCaret !== null
+    ? resolveParameterTargetAt(logical.logicalText,element,{start:logicalCaret,end:logicalCaret},
+        {committedLineText:logical.logicalText}) : null;
+  if (sourceSite && provedSlot && !sameSpan(sourceSite.span,provedSlot)) return null;
+  const parameterKey = provedSlot ? provedSlot.parameterKey : sourceSite?.parameterKey;
+  const slotSpan = sourceSite?.span ?? (provedSlot || undefined);
   if (!parameterKey || !slotSpan || (sourceSite && sourceSite.expression.type?.kind !== "number")) return null;
   const numeric = compiled.numericBindings?.get(propertyBindingOccurrenceKey(useIndex, parameterKey));
   if (!numeric?.typedExpression || numeric.parameterKey !== parameterKey) return null;
@@ -425,6 +436,7 @@ const scalarSlots = (construction: ModuleGeometryConstructionSemantic): readonly
     case "polyline":
     case "joinedPath": return [construction.closed];
     case "offsetPath": return [construction.distance, construction.side, construction.closed, construction.suppressTrimWarnings];
+    case "transformCopy": return [construction.scale, construction.angleDeg, construction.mirrorX];
     default: return [];
   }
 };
@@ -448,6 +460,7 @@ const typedScalarSlots = (construction: GeometryValueProgramNode): readonly (Typ
     case "polyline":
     case "joinedPath": return [construction.closed];
     case "offsetPath": return [construction.distance, construction.side, construction.closed, construction.suppressTrimWarnings];
+    case "transformCopy": return [construction.scale, construction.angleDeg, construction.mirrorX];
     default: return [];
   }
 };
@@ -761,7 +774,7 @@ const geometryBuiltinSpellingAt = (
         (arg.target.pointKey ?? null) !== (target.pointKey ?? null) ||
         JSON.stringify(arg.target.stagePath ?? []) !== JSON.stringify(target.stagePath ?? [])) return null;
   }
-  if (arg.target.geometryType !== operand.expectedGeometryType) return null;
+  if (!isModuleGeometryInterfaceAssignable(arg.target.geometryType, operand.expectedGeometryType)) return null;
   const bindingProof = (candidate: string) => !shadows(selected?.binder ?? null, candidate);
   return { declaration, reference, range, bindingProof };
 };
@@ -1710,6 +1723,45 @@ const resolvedScalarExpressionSpellingAt = (
   return result && !shadows(binder, result.reference.pathText) ? {
     ...result, bindingProof: (candidate: string) => !shadows(binder, candidate) && result.bindingProof(candidate)
   } : null;
+};
+
+/** One physical header token may feed multiple generated geometry programs.
+ * Admit its alternate spelling only when every exact part agrees on the
+ * authored range and declaration and independently proves the candidate. */
+const generatedHeaderScalarSpellingAt = (
+  source: SourceSnapshot, compiled: CompiledDslDocument, head: Extract<DslStatement,{kind:"extract"}>,
+  headIndex: number, caret: number
+) => {
+  const entries=generatedPartSourceValuesForSpelling(compiled,head,headIndex);
+  const scopes=compiled.bindingAnalysis?.catalog.scopeIndex;
+  if(!entries?.length||!scopes)return null;
+  const proofs: NonNullable<ReturnType<typeof resolvedScalarExpressionSpellingAt>>[]=[];
+  for(const {index,member,statementId,value} of entries){
+    const construction=value.construction;
+    const endpoint=rootGeometrySpellingEndpoint(compiled,index,statementId);
+    const program=endpoint?.rootConstruction;
+    const sourceOrder=endpoint?.sourceExecutionPosition;
+    const scopeId=scopes.scopeOfStatement.get(index);
+    if(!construction||program?.kind!==construction.kind||sourceOrder===undefined||!Number.isFinite(sourceOrder)||!scopeId)return null;
+    const lowered=typedScalarSlots(program);
+    const hits=scalarSlots(construction).flatMap((authored,ordinal)=>{
+      if(!authored?.type||!lowered[ordinal])return [];
+      const span=authored.ast.span;
+      if(!Object.values(head.payloadSpans).some(candidate=>sameSpan(candidate,span)))return [];
+      const exact=exactPhysicalSpan(compiled.spans,head,span);
+      if(exact?.sourceRevision!==source.sourceRevision||!exact.segments.some(range=>
+          classifyDslCaretHit(range,caret,source.normalizedSource.length)!=="none"))return [];
+      const proof=resolvedScalarExpressionSpellingAt(source,compiled,member,index,caret,authored,lowered[ordinal]!,sourceOrder,
+        {scopeId,statementIndex:index},{kind:"ownerless"});
+      return proof?[proof]:[];
+    });
+    if(hits.length!==1)return null;
+    proofs.push(hits[0]!);
+  }
+  const first=proofs[0]!;
+  if(proofs.some(proof=>proof.range.from!==first.range.from||proof.range.to!==first.range.to||
+      proof.reference.pathText!==first.reference.pathText||!sameSourceLexicalDeclaration(proof.declaration,first.declaration)))return null;
+  return {...first,bindingProof:(candidate:string)=>proofs.every(proof=>proof.bindingProof(candidate))};
 };
 
 /** Approved shorthand A for an exact same-name supplied value
@@ -4322,6 +4374,7 @@ export const typedReferenceSpellingSiteAt = (
     rootOutputNumericSpellingSiteAt(source, compiled, use, useIndex, statementId, caret) ??
     localLayerVisibilitySpellingAt(source, compiled, use, useIndex, caret);
   if (retained || use.kind === "place") return retained;
+  if(use.kind==="extract")return generatedHeaderScalarSpellingAt(source,compiled,use,useIndex,caret);
   const versionFor = (bindingId: string) => {
     const ids = graph?.versionIdsByBindingId.get(bindingId);
     if (ids?.length !== 1) return null;

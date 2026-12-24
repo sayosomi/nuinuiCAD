@@ -133,3 +133,43 @@ it("preserves saved declaration, distinct instance and native geometry through b
   }
   expect(current.source.normalizedSource).toBe(text);
 },25_000);
+
+it.each([
+  ["curve Result=bezier(start:P,end:Q,intermediates:[knot(point:R,angle: N,incoming:2,outgoing:3)])","angle: N","N"],
+  ["transformCopy Result(startPoint:P,endPoint:Q,scale: N,parts:[One:Edge,Two:Cross])","scale: N","N"],
+  ["if (true) {\nfor i in range(min:1,max:2,step:1) {\npoint Result=offset(from:P,dx: N,dy:i)\n}\n}","dx: N","N"],
+  ["const D: number = pathDistance(path: Edge,point1:P,point2:Q)\npoint Result=coordinate(x:D,y:0)","pathDistance(path: Edge","Edge"],
+])("#2985 preserves exact native geometry after qualifying %s",async(body,marker,name)=>{
+  const initial=["nui 1","namespace Box {","const N: number = 2",
+    "point P=coordinate(x:0,y:0)","point Q=coordinate(x:20,y:0)","point R=coordinate(x:10,y:10)",
+    "line Edge=segment(start:P,end:Q)","line Cross=segment(start:Q,end:R)",body,"}"].join("\n");
+  const from=initial.lastIndexOf(marker)+marker.length-name.length;
+  const build=(normalizedSource:string)=>{
+    const source={normalizedSource,sourceRevision:1};
+    const parsed=parseDslSnapshot(source,true,true);
+    const compiled=compileDslDocument(normalizedSource,{sourceRevision:1,preparsed:parsed,
+      assignedStatementIds:new Map(parsed.statements.map((_,i)=>[i,"construction:"+i])),
+      assignedIntermediateIds:new Map(parsed.statements.flatMap((s,i)=>s.kind==="element"&&s.construction==="bezier"
+        ? [[i,["construction:knot:0"]] as const]:[])),
+      stagedRootScalarReferenceRoles:true,namespaceTransition:true});
+    expect(compiled.diagnostics.filter(d=>d.severity==="error")).toEqual([]);
+    expect(isLastGoodDslDocument(compiled)).toBe(true);
+    return {source,compiled};
+  };
+  const observe=async({compiled}:ReturnType<typeof build>)=>{
+    if(!isLastGoodDslDocument(compiled))throw Error("expected valid source");
+    const prepared=prepareRustEvaluation(compiled.document.elements,buildEvaluationOptions({compiledDocument:compiled,evaluationLimitIndex:undefined}));
+    expect(prepared.rustEligible).toBe(true);
+    const result=await evaluatePreparedRust(prepared,request=>native.evaluateInput(request));
+    expect(result.errors).toEqual([]);
+    expect(result.computedGeometry.size).toBeGreaterThan(5);
+    return [...result.computedGeometry.entries()];
+  };
+  const before=build(initial);
+  const alternate="::Box::"+name;
+  const edit=queryDslReferenceSpellingEdits(before.source,before.compiled,from+1).expand;
+  expect(edit).toEqual({from,to:from+name.length,expectedText:name,newText:alternate});
+  const after=build(initial.slice(0,from)+alternate+initial.slice(from+name.length));
+  expect(queryDslReferenceSpellingEdits(after.source,after.compiled,from+7).shorten?.newText).toBe(name);
+  expect(await observe(after)).toEqual(await observe(before));
+});

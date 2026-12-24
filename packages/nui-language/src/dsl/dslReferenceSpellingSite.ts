@@ -201,23 +201,15 @@ const semanticIs = (
 
 const sameSpan = (left: DslSpan, right: DslSpan) => left.start === right.start && left.end === right.end;
 
-const namedOperands = (
+/** Verify all synthetic members belong to the one exact authored generated
+ * declaration. Consumers of shared header operands must prove every member. */
+export const generatedPartSourceValuesForSpelling = (
   compiled: CompiledDslDocument, head: Extract<DslStatement, { kind: "extract" }>, useIndex: number
-): Operand[] => {
+) => {
   const map = compiled.statementMap;
   const semantic = compiled.moduleSemanticAnalysis ?? compiled.sourceSemanticAnalysis;
-  if (!map || !semantic || !head.parts.length) return [];
-  const groups = new Map<string, { span: DslSpan; slot: Extract<Slot, { role: "named" }> }>();
-  const add = (span: DslSpan | undefined, expected: "point" | "path", proof: ModuleGeometryReferenceSemantic | null) => {
-    if (!span || !proof || !sameSpan(span, proof.span)) return false;
-    const key = `${span.start}:${span.end}`;
-    const existing = groups.get(key);
-    if (existing) {
-      if (existing.slot.expected !== expected) return false;
-      existing.slot.proofs.push(proof);
-    } else groups.set(key, { span, slot: { role: "named", key: null, expected, proofs: [proof] } });
-    return true;
-  };
+  if (!map || !semantic || !head.parts.length) return null;
+  const entries=[];
   for (const [partIndex, part] of head.parts.entries()) {
     const index = useIndex + partIndex + 1;
     const member = compiled.statements[index];
@@ -230,7 +222,29 @@ const namedOperands = (
         member.documentRange.from !== head.documentRange.from || member.documentRange.to !== head.documentRange.to ||
         !elementId || compiled.sourceElementsByStatementIndex.get(index)?.id !== elementId ||
         !statementId || map.statementIndexByStatementId?.get(statementId) !== index ||
-        value?.statementId !== statementId || value.statementIndex !== index) return [];
+        value?.statementId !== statementId || value.statementIndex !== index) return null;
+    entries.push({part,index,member,statementId,value});
+  }
+  return entries;
+};
+
+const namedOperands = (
+  compiled: CompiledDslDocument, head: Extract<DslStatement, { kind: "extract" }>, useIndex: number
+): Operand[] => {
+  const entries=generatedPartSourceValuesForSpelling(compiled,head,useIndex);
+  if(!entries)return [];
+  const groups = new Map<string, { span: DslSpan; slot: Extract<Slot, { role: "named" }> }>();
+  const add = (span: DslSpan | undefined, expected: "point" | "path", proof: ModuleGeometryReferenceSemantic | null) => {
+    if (!span || !proof || !sameSpan(span, proof.span)) return false;
+    const key = `${span.start}:${span.end}`;
+    const existing = groups.get(key);
+    if (existing) {
+      if (existing.slot.expected !== expected) return false;
+      existing.slot.proofs.push(proof);
+    } else groups.set(key, { span, slot: { role: "named", key: null, expected, proofs: [proof] } });
+    return true;
+  };
+  for (const {part,value} of entries) {
     const construction = value.construction;
     if (part.kind === "interval" && construction?.kind === "extractInterval") {
       if (!add(head.payloadSpans.source, "path", construction.source)) return [];
@@ -244,6 +258,7 @@ const namedOperands = (
   }
   return [...groups.values()];
 };
+
 
 type OffsetConstruction = Extract<ModuleGeometryConstructionSemantic, { kind: "offsetPoint" }>;
 type OffsetSite = { construction: OffsetConstruction; valueId: string; parameterKey: string | null };

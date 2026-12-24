@@ -295,3 +295,27 @@ it.each([
   expect(mocks.notify).not.toHaveBeenCalled();
   h.feature.dispose();
 });
+
+it.each([
+  ["Bézier knot","curve Result=bezier(start:P,end:Q,intermediates:[knot(point:R,angle: N,incoming:2,outgoing:3)])","angle: N","N"],
+  ["generated multi-part header","transformCopy Result(startPoint:P,endPoint:Q,scale: N,parts:[One:Edge,Two:Cross])","scale: N","N"],
+  ["control body","if (true) {\nfor i in range(min:1,max:2,step:1) {\npoint Result=offset(from:P,dx: N,dy:i)\n}\n}","dx: N","N"],
+  ["segment measurement","const Result: number = pathDistance(path: Edge, point1: P, point2: Q)","pathDistance(path: Edge","Edge"],
+])("#2985 registered command round-trips %s",async(_family,body,marker,name)=>{
+  const initial=["nui 1","namespace Box {","const N: number = 2",
+    "point P=coordinate(x:0,y:0)","point Q=coordinate(x:20,y:0)","point R=coordinate(x:10,y:10)",
+    "line Edge=segment(start:P,end:Q)","line Cross=segment(start:Q,end:R)",body,"}"].join("\n").replace(/\n/g,"\r\n");
+  const from=initial.lastIndexOf(marker)+marker.length-name.length;
+  const h=host(initial,marker);h.select(from+1);
+  expect(h.available().map(choice=>choice.direction)).toEqual(["expand"]);
+  await mocks.commands.get(referenceSpellingCommandId.expand)!();
+  const expanded=initial.slice(0,from)+"::Box::"+name+initial.slice(from+name.length);
+  expect(h.document.getText()).toBe(expanded);
+  h.session.replaceSource(expanded);h.select(from+7);
+  expect(h.available().map(choice=>choice.direction)).toEqual(["shorten"]);
+  await mocks.commands.get(referenceSpellingCommandId.shorten)!();
+  expect(h.document.getText()).toBe(initial);
+  expect(h.edit).toHaveBeenCalledTimes(2);
+  expect(h.edit).toHaveBeenLastCalledWith(expect.any(Function),{undoStopBefore:true,undoStopAfter:true});
+  h.feature.dispose();
+});

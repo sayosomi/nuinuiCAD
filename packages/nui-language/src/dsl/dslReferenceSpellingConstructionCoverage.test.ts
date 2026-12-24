@@ -33,7 +33,7 @@ const expected:Record<string,string>={
   "construction.line.split.source-at":"BB",
   "construction.line.mirrorCopy.axis1-axis2-baseLines":"BBBB",
   "construction.path.from.source":"B",
-  "construction.curve.bezier.start-end-startAngle-startLength-endAngle-endLength-intermediates":"BBBBBBBNNN",
+  "construction.curve.bezier.start-end-startAngle-startLength-endAngle-endLength-intermediates":"BBBBBBBBBB",
   "construction.arc.arc.center-radius-start-end-direction":"BBBBB",
   "construction.arc.through.point1-point2-point3-start-end":"BBBBB",
   "construction.arc.corner.end1-end2-radius-index":"BBBB",
@@ -45,9 +45,9 @@ const expected:Record<string,string>={
   "construction.transformation.mirrorMove.axis1-axis2":"BBBB",
   "mutation.reverse":"B",
   "generated.extract":"BBB",
-  "generated.transformCopy":"BBNNNB",
-  "control.if":"BNNN",
-  "control.for":"BBBN",
+  "generated.transformCopy":"BBBBBB",
+  "control.if":"BBBB",
+  "control.for":"BBBB",
   "builtin.abs.0":"B",
   "builtin.min.0":"BB",
   "builtin.max.0":"BB",
@@ -73,21 +73,13 @@ const expected:Record<string,string>={
   "builtin.sourceName.0":"B",
   "builtin.distance.0":"BB",
   "builtin.angle.0":"BB",
-  "builtin.pathDistance.0":"NBB",
+  "builtin.pathDistance.0":"BBB",
   "builtin.tangentAngle.0":"BB",
   "builtin.lineDistance.0":"BB",
   "builtin.lineAngle.0":"BB",
 };
 // Gap owner #2985 (blocked by #2945), not a generic non-applicable fallback.
-const unsupportedLeaves:Record<string,Readonly<Record<number,string>>> = {
-  "construction.curve.bezier.start-end-startAngle-startLength-endAngle-endLength-intermediates":{
-    7:"drawable knot angle",8:"drawable knot incoming handle length",9:"drawable knot outgoing handle length"
-  },
-  "generated.transformCopy":{2:"generated recipe scale",3:"generated recipe angleDeg",4:"generated recipe mirrorX"},
-  "control.if":{1:"controlled drawable from",2:"controlled drawable dx",3:"controlled drawable dy"},
-  "control.for":{3:"controlled drawable coordinate y"},
-  "builtin.pathDistance.0":{0:"segment accepted as path operand"}
-};
+const unsupportedLeaves:Record<string,Readonly<Record<number,string>>> = {};
 // Direction dispositions for registry roles that cannot be inferred from a
 // fixture's admitted leaf status. Only explicitly named roles can opt out.
 const registryNonPathRoles:Record<string,string>={
@@ -190,7 +182,7 @@ describe("current construction and builtin reference spelling witness matrix",()
     const missingDirection=new Map(coverage),sample=coverage.get("argument.point.coordinate.x")!;
     missingDirection.set("argument.point.coordinate.x",{...sample,expand:[]});
     expect(()=>checkRegistryCoverage(registryKeys(),missingDirection)).toThrow("Missing direction evidence");
-    expect(coverage.get("builtin.pathDistance.0.0")?.shorten).toEqual([{status:"known-gap",issue:2985}]);
+    expect(coverage.get("builtin.pathDistance.0.0")?.shorten).toEqual([{status:"proven"}]);
     expect(coverage.get("builtin.pathDistance.0.1")?.expand).toEqual([{status:"proven"}]);
   });
   it("requires an explicit issue and independently classified witness for each missing direction",()=>{
@@ -231,5 +223,30 @@ describe("current construction and builtin reference spelling witness matrix",()
         expect(expand).toBeUndefined();expect(shorten).toBeUndefined();
       }
     });
+  });
+});
+
+describe("construction references shared by generated parts and control bodies",()=>{
+  it.each([
+    ["transformCopy Result(startPoint: P,endPoint: Q,scale: N,angleDeg: N,mirrorX: Flag,parts:[One:Edge,Two:Cross])","scale: N","N"],
+    ["transformCopy Result(startPoint: P,endPoint: Q,scale: N,angleDeg: N,mirrorX: Flag,parts:[One:Edge,Two:Cross])","mirrorX: Flag","Flag"],
+    ["if (Flag) {\nfor v in range(min:1,max:2,step:1) {\npoint Result=offset(from: P,dx: N,dy:v)\n}\n}","from: P","P"],
+    ["if (Flag) {\nfor v in range(min:1,max:2,step:1) {\npoint Result=offset(from: P,dx: N,dy:v)\n}\n}","dx: N","N"],
+  ])("preserves a shared declaration in %s (%s)",(body,marker,name)=>{
+    const raw=base+"\n"+body+"\n}";
+    const from=raw.lastIndexOf(marker)+marker.length-name.length;
+    const long="::Box::"+name;
+    const original=compile(raw);
+    const qualified=compile(raw.slice(0,from)+long+raw.slice(from+name.length));
+    expect(queryDslReferenceSpellingEdits(original.source,original.compiled,from+1).expand)
+      .toEqual({from,to:from+name.length,expectedText:name,newText:long});
+    expect(queryDslReferenceSpellingEdits(qualified.source,qualified.compiled,from+7).shorten)
+      .toEqual({from,to:from+long.length,expectedText:long,newText:name});
+    const identity=(candidate:ReturnType<typeof compile>,caret:number)=>
+      dslSemanticReferenceOccurrenceAt(candidate.compiled,createDslSemanticOccurrenceIndex(candidate.compiled),caret);
+    const a=identity(original,from+1),b=identity(qualified,from+7);
+    expect(a?.kind).toBe("reference");
+    expect(b?.kind).toBe("reference");
+    expect(dslSemanticIdentityKey(a!.identity)).toBe(dslSemanticIdentityKey(b!.identity));
   });
 });
