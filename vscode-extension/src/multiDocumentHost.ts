@@ -1,3 +1,4 @@
+import { observeNativeReferencePickFrame } from "../../src/node/nativeReferencePickFrame";
 import { moduleScalarArgumentPickTransitionSeeds } from "../../src/vscode/referencePickModuleScalarReceipt";
 import { moduleExportPickTransitionSeeds } from "../../src/vscode/referencePickModuleExportReceipt";
 import { observeVerifiedNativeRuntimeFrame, currentVerifiedNativeRuntimeFrame } from "../../src/node/nativeRuntimeFrame";
@@ -2275,6 +2276,23 @@ export class VscodeMultiDocumentHost implements vscode.Disposable {
     return {compiled,target,rebuild,stillCurrent,finalCurrent};
   }
 
+  /** Authorize a typed Source edit independently of later geometry evaluation.
+   * The candidate itself was separately authenticated by the Pick opening. */
+  async verifyCompletedReferencePickAuthoringEdit(document:vscode.TextDocument,edit:{
+    range:{from:number;to:number};replacement:string
+  },accepts:(compiled:CompiledDslDocument,target:NonNullable<ReturnType<typeof queryDslReferencePickTarget>>)=>unknown,
+    recordFence?:(fence:()=>boolean)=>void){
+    const context=await this.completedPickEditContext(document,edit,accepts);
+    if(!context)return false;
+    const next=await context.rebuild();if(!next)return false;
+    const a=context.target,b=next.nextTarget;
+    if(a.sourceAnchor.statementId!==b.sourceAnchor.statementId||a.sourceAnchor.scopeId!==b.sourceAnchor.scopeId||
+      a.role!==b.role||a.multiplicity!==b.multiplicity||a.syntax!==b.syntax||
+      !isDeepStrictEqual(a.selectionCount,b.selectionCount)||!await context.finalCurrent())return false;
+    recordFence?.(context.stillCurrent);
+    return context.stillCurrent();
+  }
+
   /** Completed named stage point uses the same exact saved-graph fence and
    * actual native prewrite as the other completed typed operand families. */
   async verifyCompletedStagePointReferencePickCompletion(document: vscode.TextDocument, edit: {
@@ -2418,6 +2436,15 @@ export class VscodeMultiDocumentHost implements vscode.Disposable {
     return await verifyConstructionDraftPickCompletion(proof.marked,completed,proof.slot,edit.replacement,evaluate,current,
       (execution,prepared)=>this.structuredRuntimeWitness(execution,prepared,evaluate,current,execution===proof.execution?proof.marked:completed))&&
       current()&&await this.savedGraphSourcesCurrent(graph,current)&&current();
+  }
+
+  /** Current source and production Rust per-owner candidate authority;
+   * a Source edit does not need an independent full numeric evaluation. */
+  async acquireNativeReferencePickAuthoringOpening(authority:CompiledDslDocument,execution:LastGoodDslDocument,
+    prepared:PreparedRustEvaluation,process:RustEvaluationProcess,current:()=>boolean){
+    const rebuilt=await this.rebuiltStructuredRuntimeInput(execution,prepared,current,authority);
+    if(!rebuilt)return null;
+    return observeNativeReferencePickFrame({process,compiled:rebuilt.compiled,first:prepared,recompiled:rebuilt.prepared,current});
   }
 
   /** Independently acquire one native opening frame, including the explicit
