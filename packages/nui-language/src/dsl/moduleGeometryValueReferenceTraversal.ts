@@ -67,4 +67,3 @@ export const addModuleGeometryValueExpressionOccurrences = (
   };
   visit(expression);
 };
-
