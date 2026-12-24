@@ -2013,6 +2013,122 @@ describe("#2570 S2b2 registered mutation contract", () => {
   },20000);
 
   it.each([
+    {depth:1,staged:false,mode:"commit"},
+    {depth:1,staged:true,mode:"commit"},
+    {depth:2,staged:true,mode:"commit"},
+    {depth:5,staged:true,mode:"commit"},
+    {depth:5,staged:false,mode:"commit"},
+    {depth:5,staged:true,mode:"nested"},
+    {depth:5,staged:true,mode:"nested-marker"},
+    {depth:1,staged:true,mode:"cancel"},
+    {depth:1,staged:true,mode:"noop"},
+    {depth:1,staged:true,mode:"stale"},
+    {depth:1,staged:true,mode:"missing-stage"},
+    {depth:1,staged:true,mode:"forged-stage"},
+    {depth:1,staged:true,mode:"actual-stage-mismatch"},
+    {depth:5,staged:true,mode:"namespace-forwarding"},
+    {depth:5,staged:true,mode:"cross-file"},
+    {depth:5,staged:true,mode:"line-forwarding"}
+  ])("#2997 S5 published path depth=$depth staged=$staged $mode",async({depth,staged,mode})=>{
+    const folder=realpathSync(await mkdtemp(join(tmpdir(),"nui-2997-s5-")));
+    const root=join(folder,"root.nui"),library=join(folder,"lib.nui");
+    const nested=mode.startsWith("nested"),crossFile=mode==="cross-file";
+    const old=mode==="nested-marker"?"<?>":"Cut.Top";
+    const raw=["nui 1",'import "./lib.nui" as lib',"module Consume(input:path) {","point Out=onLine(from:input#start,ratio:0.2)","}",
+      ...(nested?["module Wrapped() {"]:["example {"]),
+      "instance Cut=lib::Shape()","line Local=segment(start:(0,50),end:(10,50))",
+      "instance Demo=Consume(input: "+old+")","}",...(nested?["example {","instance One=Wrapped()","instance Two=Wrapped()","}"]:[])].join("\n");
+    const innerName=(i:number)=>i===depth-1?"Shape":"Level"+i;
+    const leaf=[depth===1?"export module Shape() {":(crossFile?"export ":"")+"module Level0() {",
+      "line A=segment(start:(0,0),end:(10,0))",...(mode==="line-forwarding"?[]:["extract Split(source:A,parts:[Top:start..end])"]),
+      ...(staged?[`move ${mode==="line-forwarding"?"A":"Split.Top"}(from:(0,0),to:(0,20))`]:[]),`export { Top: ${mode==="line-forwarding"?"A":"Split.Top"} }`,...(mode==="actual-stage-mismatch"?["move Split.Top(from:(0,0),to:(0,30))"]:[]),"}"];
+    const saved=["nui 1",...(crossFile?['import "./leaf.nui" as leaf']:leaf),
+      ...Array.from({length:depth-1},(_,ind)=>{const i=ind+1;return [(i===depth-1?"export ":"")+"module "+innerName(i)+"() {",...(mode==="namespace-forwarding"?["namespace A {","namespace B {","namespace C {","instance Child="+innerName(i-1)+"()","}","}","}","export { Top: A::B::C::Child.Top }"]:["instance Child="+(crossFile&&i===1?"leaf::":"")+innerName(i-1)+"()","export { Top: Child.Top }"])," }"];}).flat()].join("\n");
+    try{
+      await writeFile(root,raw);await writeFile(library,saved);
+      if(crossFile)await writeFile(join(folder,"leaf.nui"),["nui 1",...leaf].join("\n"));
+      await setupNative(raw,"concrete-edge",old,async({run,replies,proof,doc,host,rust,patches,emit,undo,redo,pickListenerCount,waitForPickRetirement})=>{
+        const native=doc as unknown as vscode.TextDocument;
+        const evaluateCurrent=async(expected:string,y:number)=>{
+          const compiled=await vi.waitFor(async()=>{
+            const result=(await host.languageSemanticSnapshotFor(native))?.compiled;
+            if(!result||!isLastGoodDslDocument(result)||result.spans.sourceMap.source!==expected)throw Error("Await exact published path graph "+JSON.stringify(result?.diagnostics));
+            return result;
+          });
+          const evaluation=await rust.evaluate(compiled.document.elements,buildEvaluationOptions({compiledDocument:compiled,evaluationLimitIndex:undefined}));
+          expect(evaluation.errors).toEqual([]);
+          expect(evaluation.computedGeometry.find(row=>row.name==="Out")).toMatchObject({kind:"point",x:2,y});
+          return evaluation;
+        };
+        if(mode!=="nested-marker"){
+          const before=await evaluateCurrent(raw,staged?20:0);
+          if(mode==="actual-stage-mismatch")expect(before.computedGeometry.find(row=>row.name==="Top")).toMatchObject({kind:"joinedPath",start:{x:0,y:50}});
+        }
+        const idle=pickListenerCount();
+        if(mode==="missing-stage"||mode==="forged-stage")mocks.evaluateRust=async input=>{
+          const frame=await rust.evaluateInput(input);
+          return {...frame,transformationStageGeometry:mode==="missing-stage"?[]:frame.transformationStageGeometry?.map(row=>
+            row.geometry.name==="Top"&&row.geometry.kind==="joinedPath"?{...row,geometry:{...row.geometry,length:row.geometry.length+1}}:row)};
+        };
+        await run();
+        if(mode==="missing-stage"||mode==="forged-stage"||mode==="actual-stage-mismatch"){
+          await vi.waitFor(()=>expect(mocks.showErrorMessage).toHaveBeenCalled());
+          expect(replies().some(item=>item.type==="referencePickStartRequest")).toBe(false);expect(patches).toEqual([]);return;
+        }
+        const graph=await vi.waitFor(()=>{
+          const request=replies().findLast(item=>item.type==="referencePickStartRequest");
+          if(!request?.graphSnapshot)throw Error("Missing exact published path Pick");
+          return request.graphSnapshot;
+        });
+        expect(graph.session.draft.draftReferences).toEqual(mode==="nested-marker"?[]:[{base:"Cut::Top",authoredMember:{receiver:"Cut",name:"Top"}}]);
+        const local=graph.result.candidateReferences.find(ref=>ref.base==="Local");
+        if(!local)throw Error("Missing local path");
+        const replacement=mode==="nested-marker"?graph.result.candidateReferences.find(ref=>ref.base==="Cut::Top"):local;
+        if(!replacement)throw Error("Missing forwarded published path candidate");
+        await emit(graph.result);const retirement=waitForPickRetirement(idle);
+        if(mode==="stale")await writeFile(library,saved+"\n// changed");
+        if(mode==="cancel")await emit({...graph.result,status:"canceled"});
+        else await emit({...graph.result,status:"confirmed",resultKind:"geometry",references:[mode==="noop"?graph.session.draft.draftReferences[0]:replacement]});
+        await retirement;
+        if(mode!=="commit"&&mode!=="namespace-forwarding"&&mode!=="line-forwarding"&&!crossFile&&!nested){expect(patches).toEqual([]);expect(doc.getText()).toBe(raw);return;}
+        const replacementText=mode==="nested-marker"?"Cut.Top":"Local";
+        const expected=raw.slice(0,proof.from)+replacementText+raw.slice(proof.to);
+        expect(patches).toEqual([{...proof,text:replacementText}]);
+        const y=mode==="nested-marker"?20:50;
+        await evaluateCurrent(expected,y);await undo();if(mode!=="nested-marker")await evaluateCurrent(raw,staged?20:0);else expect(doc.getText()).toBe(raw);await redo();await evaluateCurrent(expected,y);
+      },root);
+    }finally{await rm(folder,{recursive:true,force:true});}
+  },20000);
+
+  it.each(["root","module"].flatMap(scope=>["<?>",""].map(hole=>({scope,hole}))))(
+    "#2997 S5 static pure public point draft $scope hole=$hole",async({scope,hole})=>{
+      const provider=["module Leaf() {","point P=coordinate(x:5,y:3)","export { P }","}",
+        "module Middle() {","instance L=Leaf()","export { P: L.P }","}",
+        "module Outer() {","instance M=Middle()","export { P: M.P }","}"];
+      const body=["instance A=Outer()","point Seed=coordinate(x:1,y:1)","const Result:point=offset(from: "+hole+",dx:1,dy:2)","point Out=from(source:Result)"];
+      const raw=["nui 1",...provider,...(scope==="root"?body:["module Wrapped() {",...body,"}","example {","instance One=Wrapped()","instance Two=Wrapped()","}"])].join("\n");
+      await setupNative(raw,"pure:from",hole,async({run,replies,proof,doc,host,rust,patches,emit,undo,redo})=>{
+        await run();const graph=await vi.waitFor(()=>{
+          const req=replies().findLast(item=>item.type==="referencePickStartRequest");
+          if(!req?.graphSnapshot)throw Error("Missing bound pure point projection");return req.graphSnapshot;
+        });
+        const selected=graph.result.candidateReferences.find(row=>row.authoredMember?.receiver==="A"&&row.authoredMember.name==="P");
+        if(!selected)throw Error("Missing exact public point in pure draft");
+        await emit(graph.result);await emit({...graph.result,status:"confirmed",resultKind:"geometry",references:[selected]});
+        const expected=raw.slice(0,proof.from)+"A.P"+raw.slice(proof.to);
+        await vi.waitFor(()=>expect(patches).toEqual([{...proof,text:"A.P"}]));
+        const compiled=await vi.waitFor(async()=>{
+          const result=(await host.languageSemanticSnapshotFor(doc as unknown as vscode.TextDocument))?.compiled;
+          if(!result||!isLastGoodDslDocument(result)||result.spans.sourceMap.source!==expected)throw Error("Await exact point draft completion");return result;
+        });
+        const frame=await rust.evaluate(compiled.document.elements,buildEvaluationOptions({compiledDocument:compiled,evaluationLimitIndex:undefined}));
+        expect(frame.errors).toEqual([]);
+        expect(frame.computedGeometry.filter(row=>row.name==="Out").map(row=>row.kind==="point"?[row.x,row.y]:null)).toEqual(scope==="root"?[[6,5]]:[[6,5],[6,5]]);
+        await undo();expect(doc.getText()).toBe(raw);await redo();expect(doc.getText()).toBe(expected);
+      });
+    },20000);
+
+  it.each([
     ["move A(from: Zero, to: <?>)", "Shift", 5, 15, "to"],
     ["move A(from: <?>, to: Shift)", "Zero", 5, 15, "from"],
     ["mirrorMove A(axis1: Axis0, axis2: <?>)", "Axis1", -2, -12, "axis2"],

@@ -1164,7 +1164,7 @@ export const referencePickCandidates = ({
   const presentationEntries = new Map<ElementId,ReferencePickExecutionEntry>();
   const targetDefinition = target ? moduleDefinitionForScope(namespace, target.sourceAnchor.scopeId) : null;
   const directPublication = target && moduleSemanticContext
-    ? directPublishedGeometryResolverForPick(compiled, target, moduleSemanticContext) : null;
+    ? directPublishedGeometryResolverForPick(compiled, target, moduleSemanticContext, evaluation) : null;
 
   const edgeOrdinal = target ? concreteEdgeOperandOrdinalAtPickTarget(compiled, target) : null;
   const siblingEdgeTargets = edgeOrdinal !== null && target
@@ -1214,10 +1214,12 @@ export const referencePickCandidates = ({
     if (!actualGeometryInterface) continue;
     let reference = canonicalReferenceForEntry(entry, element, context);
     if (!reference && target && directPublication && candidateGeometry.generatedOccurrenceIndex === undefined &&
-        entry.statement.kind === "element" && (target.expectedGeometryInterface === "path"
-          ? !!entry.statement.extractPart : !entry.statement.extractPart &&
-            (target.expectedGeometryInterface === "point" || target.expectedGeometryInterface === "line") &&
-            actualGeometryInterface === target.expectedGeometryInterface)) {
+        entry.statement.kind === "element" && (compiled.moduleRuntimeContext
+          ? isModuleGeometryInterfaceAssignable(actualGeometryInterface,target.expectedGeometryInterface)
+          : target.expectedGeometryInterface === "path"
+            ? !!entry.statement.extractPart : !entry.statement.extractPart &&
+              (target.expectedGeometryInterface === "point" || target.expectedGeometryInterface === "line") &&
+              actualGeometryInterface === target.expectedGeometryInterface)) {
       reference = directPublication(entry.runtimeElementId);
     }
     reference ??= generatedModuleReferenceFor(candidateGeometry, entry, context);
