@@ -1,6 +1,7 @@
 import { describe, expect, it, vi } from "vitest";
 import {
   authoredDrawableGroupMoveOfferAt,
+  authoredStatementIdentityAt,createAuthoredStatementIdentityLookup,
   compileDslDocument,
   createModuleRuntimeContext,
   parseDslSnapshot,
@@ -357,4 +358,30 @@ it("#2946 proves the complete static namespace subtree, parent and exact destina
   expect(planMoveElementReferenceProof(source,truncated,target,destination.id)).toBeNull();
   const destIndex=map.statementIndexByStatementId!.get(destination.id!)!;
   expect(queryMoveElementDestinations(brokenClose(destIndex),target).some(row=>row.id===destination.id)).toBe(false);
+});
+
+it.each([50,100])("#2946 keeps destination proof linear for %i independent named scopes",count=>{
+  const raw=["nui 1","point Base=coordinate(x:1,y:2)","line Travel=segment(start:Base,end:(10,2))",
+    ...Array.from({length:count},(_,i)=>["namespace Dest"+i+" {","point P=coordinate(x:0,y:0)","}"]).flat()].join("\n");
+  const {compiled,source}=before(raw);
+  const namespace=compiled.sourceLexicalNamespace!,declarations=namespace.allDeclarations;
+  const exact=createAuthoredStatementIdentityLookup(compiled);
+  for(const index of compiled.statements.keys())expect(exact(index)).toEqual(authoredStatementIdentityAt(compiled,index));
+  const chosen=declarations.find(row=>row.name==="Travel")!;
+  const forged={...compiled,sourceLexicalNamespace:{...namespace,allDeclarations:[...declarations,{...chosen,statementId:"ambiguous-move-owner"}]}};
+  const lookup=createAuthoredStatementIdentityLookup(forged);
+  expect(lookup(chosen.statementIndex)).toEqual(authoredStatementIdentityAt(forged,chosen.statementIndex));
+  expect(lookup(chosen.statementIndex).status).toBe("ambiguous");
+  const target=queryMoveElementSource(source,compiled,raw.indexOf("Travel"))!;
+  expect(target).not.toBeNull();
+  let reads=0;
+  const counted=new Proxy(declarations,{get(array,property,receiver){
+    if(property===Symbol.iterator)return function*(){for(const row of array){reads++;yield row;}};
+    if(property==="filter")return (...args:Parameters<typeof array.filter>)=>{reads+=array.length;return array.filter(...args);};
+    return Reflect.get(array,property,receiver);
+  }});
+  const current={...compiled,sourceLexicalNamespace:{...namespace,allDeclarations:counted}};
+  const choices=queryMoveElementDestinations(current,target);
+  expect(choices.map(row=>row.path.join("::"))).toEqual(Array.from({length:count},(_,i)=>"Dest"+i));
+  expect(reads).toBeLessThanOrEqual(declarations.length*6);
 });
