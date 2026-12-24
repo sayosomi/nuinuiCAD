@@ -468,7 +468,7 @@ const proveGroupOperands=()=>{
  }
 };
 const generatedDeclarationRoles=["authored.statement.extract.name","authored.lexical.extract","authored.statement.extract.member-name","authored.statement.element.generated-member","authored.intervalPartField.name","authored.sourcePartField.name","authored.intervalPartField.left"] as const;
-const extraCopyGapLinks=new Set([...generatedDeclarationRoles,"geometryTarget.constructionInput","authored.statement.transformation.target"].map(role=>role+"/sourceCopy"));
+const extraCopyGapLinks=new Set([...generatedDeclarationRoles,"geometryTarget.constructionInput","geometryTarget.instanceViewMember","authored.statement.transformation.target"].map(role=>role+"/sourceCopy"));
 const proveGeneratedDeclarationAndInput=()=>{
  const {source,compiled,at}=view(["nui 1","point A=coordinate(x:0,y:0)","point B=coordinate(x:50,y:0)","point Mid=coordinate(x:25,y:0)","line L=segment(start:A,end:B)","extract Work(source:L,parts:[Lower:start..Mid,Upper:Mid..end])","transformCopy Other(startPoint:A,endPoint:B,parts:[Copy:L])","move L(from:A,to:Mid)"]);
  const elements=compiled.document!.elements;
@@ -507,7 +507,60 @@ const proveConstructionInputOwners=()=>{
   expect(queryDslSourceGeometryReferenceCopy(source,compiled,position)).toEqual([]);
  }
 };
+const proveInstanceView=()=>{
+ const {source,compiled,at}=view(["nui 1","module P() {","point A=coordinate(x:2,y:3)","export { A }","}","module C(src: instance P) {","point B=offset(from:src.A,dx:1,dy:0)","const N:number=src.A#x","}","instance One=P()","instance Two=C(src:One)"]);
+ const elements=compiled.document!.elements;
+ const provider=elements.find(row=>row.name==="A")!.id;
+ for(const [token,kind] of [["src.A,","instanceViewMember"],["src.A#x","instanceViewMemberProperty"]] as const){
+  const position=at(token);
+  const canvas=queryDslCanvasRevealSourceTarget({source,compiled,position}),output=queryDslOutputPreviewRevealSourceTarget({source,compiled,position});
+  if(canvas.status!=="resolved"||canvas.target.kind!=="semantic"||output.status!=="resolved"||output.target.kind!=="semantic")throw Error("Missing instance-view target");
+  expect(canvas.target.semantic.reference.target?.kind).toBe(kind);
+  expect(projectDslRevealRuntimeTarget({target:canvas.target,compiled,elements,moduleGeometryRuntime:compiled.moduleGeometryRuntime}).candidates).toEqual([provider]);
+  expect(projectDslOutputPreviewRevealRuntimeTarget({target:output.target,compiled,elements,moduleGeometryRuntime:compiled.moduleGeometryRuntime})).toMatchObject({status:"resolved",target:{runtimeElementIds:[provider]}});
+  expect(queryDslSourceGeometryReferenceCopy(source,compiled,position)).toEqual([]);
+ }
+};
+const loopDeclarationRoles=["authored.lexical.carry","authored.carryField.name","authored.lexical.forGroup","authored.lexical.conditionalGroup"] as const;
+const proveLoopAndScalarRoles=()=>{
+ const {source,compiled,at}=view(["nui 1","point A=coordinate(x:0,y:0)","const B:point=A + (3,4)","line L=segment(start:(0,0),end:A)","if (true) {","point P=coordinate(x:1,y:2)","}","for i in range(min:0,max:1,step:1) carry Q:point=A {","point R=offset(from:Q,dx:1,dy:0)","next Q=R","}","const X:number=Q#x","record Seam(wide:number) {","const notch:number=self.wide+5","}"]);
+ const elements=compiled.document!.elements;
+ const id=(name:string)=>elements.find(row=>row.name===name)!.id;
+ const evaluation=evaluateElements(elements,buildEvaluationOptions({compiledDocument:{...compiled,document:compiled.document!,statementMap:compiled.statementMap!},evaluationLimitIndex:undefined}));
+ for(const [token,offset,expected,kind] of [["if (true)",0,"ledger:4","conditionalGroup"],["for i",0,"ledger:7","forGroup"],["carry Q",6,"ledger:7","forGroup"]] as const){
+  const position=at(token)+offset;
+  const canvas=queryDslCanvasRevealSourceTarget({source,compiled,position}),output=queryDslOutputPreviewRevealSourceTarget({source,compiled,position});
+  if(canvas.status!=="resolved"||output.status!=="resolved"||output.target.kind!=="group")throw Error("Missing structural loop/conditional owner");
+  expect(elements.find(row=>row.id===expected)?.type).toBe(kind);
+  expect(projectDslRevealRuntimeTarget({target:canvas.target,compiled,elements,moduleGeometryRuntime:compiled.moduleGeometryRuntime}).candidates).toEqual([expected]);
+  expect(projectDslOutputPreviewRevealRuntimeTarget({target:output.target,compiled,elements,moduleGeometryRuntime:compiled.moduleGeometryRuntime})).toMatchObject({status:"resolved",target:{runtimeElementIds:[expected]}});
+  expect(queryDslSourceGeometryReferenceCopy(source,compiled,position)).toEqual([]);
+  const candidate=referencePickCandidateForSelectedElement({compiled,evaluation,selectedElementId:expected,canvasEligibleElementIds:new Set([expected]),singleCanvasCopy:true,stagedAuthoredMembers:true});
+  expect(canvasReferenceCopyLeavesForCandidate(candidate,true)).toEqual([]);
+ }
+ const position=at("A +");
+ const canvas=queryDslCanvasRevealSourceTarget({source,compiled,position}),output=queryDslOutputPreviewRevealSourceTarget({source,compiled,position});
+ if(canvas.status!=="resolved"||canvas.target.kind!=="semantic"||output.status!=="resolved"||output.target.kind!=="semantic")throw Error("Missing scalar point offset");
+ expect(canvas.target.semantic.reference.target).toMatchObject({kind:"sourceGeometry",statementIndex:1});
+ expect(projectDslRevealRuntimeTarget({target:canvas.target,compiled,elements,moduleGeometryRuntime:compiled.moduleGeometryRuntime}).candidates).toEqual([id("A")]);
+ expect(projectDslOutputPreviewRevealRuntimeTarget({target:output.target,compiled,elements,moduleGeometryRuntime:compiled.moduleGeometryRuntime})).toMatchObject({status:"resolved",target:{runtimeElementIds:[id("A")]}});
+ expect(queryDslSourceGeometryReferenceCopy(source,compiled,position).map(choice=>choice.text)).toEqual(["::A","A"]);
+ const recordPos=at("notch:number");
+ expect(queryDslCanvasRevealSourceTarget({source,compiled,position:recordPos})).toEqual({status:"failed",reason:"no-target"});
+ expect(queryDslOutputPreviewRevealSourceTarget({source,compiled,position:recordPos})).toEqual({status:"failed",reason:"no-target"});
+ expect(queryDslSourceGeometryReferenceCopy(source,compiled,recordPos)).toEqual([]);
+ const literal=at("(0,0),");
+ const literalCanvas=queryDslCanvasRevealSourceTarget({source,compiled,position:literal}),literalOutput=queryDslOutputPreviewRevealSourceTarget({source,compiled,position:literal});
+ if(literalCanvas.status!=="resolved"||literalCanvas.target.kind!=="statement-owner"||literalOutput.status!=="resolved"||literalOutput.target.kind!=="geometry")throw Error("Missing literal fallback");
+ expect(projectDslRevealRuntimeTarget({target:literalCanvas.target,compiled,elements,moduleGeometryRuntime:compiled.moduleGeometryRuntime}).candidates).toEqual([id("L")]);
+ expect(projectDslOutputPreviewRevealRuntimeTarget({target:literalOutput.target,compiled,elements,moduleGeometryRuntime:compiled.moduleGeometryRuntime})).toMatchObject({status:"resolved",target:{runtimeElementIds:[id("L")]}});
+ expect(queryDslSourceGeometryReferenceCopy(source,compiled,literal)).toEqual([]);
+};
 const semanticRoleProofs=[
+ {id:"instance-view-owner",roles:[...["canvasReveal","outputReveal","sourceCopy"].map(op=>"geometryTarget.instanceViewMember/"+op),...["canvasReveal","outputReveal"].map(op=>"propertyTarget.instanceViewMemberProperty/"+op)],run:proveInstanceView},
+ {id:"loop-and-scalar-roles",roles:[
+  ...[...loopDeclarationRoles,"authored.scalar.pointOffset.point","authored.statement.recordComputedField.name","referenceRole.coordinatePoint"].flatMap(role=>["canvasReveal","outputReveal","sourceCopy"].map(op=>role+"/"+op)),
+  ...["cadElement.forGroup","cadElement.conditionalGroup"].flatMap(role=>["canvasReveal","outputReveal","canvasCopy"].map(op=>role+"/"+op))],run:proveLoopAndScalarRoles},
  {id:"generated-declaration-and-target",roles:[...generatedDeclarationRoles,"authored.statement.transformation.target"].flatMap(role=>["canvasReveal","outputReveal","sourceCopy"].map(op=>role+"/"+op)),run:proveGeneratedDeclarationAndInput},
  {id:"construction-input-owners",roles:[...["canvasReveal","outputReveal","sourceCopy"].map(op=>"geometryTarget.constructionInput/"+op),...["canvasReveal","outputReveal"].map(op=>"propertyTarget.constructionInputScalarSlot/"+op)],run:proveConstructionInputOwners},
  {id:"parameter-and-typed-declaration",roles:[
@@ -579,7 +632,7 @@ const ledger=[...authoredRows,...semanticRows,...conditionRows,...baselineRows].
     if(registeredSourceHostLinks[link]&&!integratedCompleteLinks.has(link))return[operation,{status:"registered-proof",evidence:"registered-source-host",reason:"Exact registered Source command lifecycle and clipboard controls, execution required in full Node CI.",partialEvidence:partial.filter(value=>value!=="registered-source-host")}];
     if(registeredHostCompleteLinks.has(link)&&!integratedCompleteLinks.has(link))return[operation,{status:"registered-proof",evidence:"registered-canvas-host",reason:"Actual required Host case registration and matching independent control; execution required by full Node CI.",partialEvidence:partial.filter(value=>value!=="registered-canvas-host")}];
     if(integratedCompleteLinks.has(link))return[operation,{...proved("combined-real-runtime","Exact combined saved/local real runtime fixture, distinct authored owner, placement and legal reference as applicable."),partialEvidence:partial.filter(value=>value!=="combined-real-runtime")}];
-    if(proof&&(structuralNegativeLinks.has(link)||exactNoTargetLinks.has(link)||exportNA.has(link)||link==="condition.immutableValue/canvasCopy"||["authored.statement.moduleInstance.name/sourceCopy","authored.lexical.moduleInstance/sourceCopy","authored.module.moduleInstance/sourceCopy"].includes(link)))return[operation,{...na("Structural or output declaration has no independent geometry target in this operation."),partialEvidence:[proof,...partial]}];
+    if(proof&&(structuralNegativeLinks.has(link)||exactNoTargetLinks.has(link)||link.startsWith("authored.statement.recordComputedField.name/")||link==="referenceRole.coordinatePoint/sourceCopy"||loopDeclarationRoles.some(role=>link===role+"/sourceCopy")||exportNA.has(link)||link==="condition.immutableValue/canvasCopy"||["authored.statement.moduleInstance.name/sourceCopy","authored.lexical.moduleInstance/sourceCopy","authored.module.moduleInstance/sourceCopy"].includes(link)))return[operation,{...na("Structural or output declaration has no independent geometry target in this operation."),partialEvidence:[proof,...partial]}];
     if(proof&&(generatedHeadCopyGaps.has(link)||typedValueGapLinks.has(link)||exportSourceCopyGaps.has(link)||extraCopyGapLinks.has(link)))return[operation,{status:"known-unsupported",issue:3027,evidence:proof,reason:"Pre-existing Source Copy gap reproduced on protected main; Reveal remains classified separately.",...(partial.length?{partialEvidence:partial}:{})}];
     if(proof&&declarationNonGeometryLinks.has(link))return[operation,{...na("Non-geometric presentation element: the actual registered source/selected reference proof must return no copyable geometry."),partialEvidence:[proof,...partial]}];
     if(proof)return[operation,{...proved(proof,
