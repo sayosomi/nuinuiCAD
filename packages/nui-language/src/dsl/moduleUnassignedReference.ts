@@ -61,6 +61,47 @@ export type GraphUnassignedReferenceTarget = {
   moduleBezierAngle?: ModuleBezierAngleProof;
 };
 
+/** One exact authored Module call authority for geometry and scalar
+ * argument operations. Runtime occurrence scope is operation-specific. */
+export const moduleCallSourceAuthority=(authored:ParseDslResult,context:ModuleRuntimeContext,statementIndex:number)=>{
+  const { graph, analysis, rootDocumentId } = context;
+  const root = context.documentFor(rootDocumentId);
+  const source = graph.rootSource;
+  if (!graph.valid || analysis.graph !== graph || graph.rootDocumentId !== rootDocumentId ||
+      !root || root.source !== source || source.normalizedSource !== authored.sourceMap.source ||
+      source.sourceRevision !== authored.sourceRevision) return null;
+  const statement = authored.statements[statementIndex];
+  if (!statement || statement.kind !== "moduleInstance" || root.statements[statementIndex] !== statement||
+      !authoredReferenceSlotOwnerFor(authored.statements,statement)) return null;
+  const statementId = root.statementIdByStatementIndex.get(statementIndex);
+  if (!statementId) return null;
+  const instance = root.moduleSemanticAnalysis.instancesByStatementId.get(statementId);
+  if (!instance || instance.statementIndex !== statementIndex ||
+      instance.identity?.documentId !== rootDocumentId || instance.identity.localIdentity !== statementId ||
+      instance.calleeResolution !== "resolved") return null;
+  const imported = instance.authoredCalleeImport;
+  const callee = instance.callee;
+  const definitionId = callee?.definitionIdentity;
+  if (!definitionId) return null;
+  const defining = context.documentFor(definitionId.documentId);
+  const location = callee.definitionLocation;
+  if (definitionId.documentId === rootDocumentId) {
+    if (imported || defining !== root || location?.source.kind !== "root-current" ||
+        location.source.documentId !== rootDocumentId || location.source.sourceRevision !== source.sourceRevision ||
+        root.statementIdByStatementIndex.get(callee.definitionStatementIndex) !== definitionId.localIdentity ||
+        root.statements[callee.definitionStatementIndex]?.kind !== "moduleDefinition") return null;
+  } else if (!imported || defining?.source.kind !== "dependency-saved" || location?.source.kind !== "dependency-saved" ||
+      location.source.documentId !== defining.source.documentId ||
+      location.source.savedSourceFingerprint !== defining.source.savedSourceFingerprint ||
+      graph.dependencyFingerprints.get(definitionId.documentId) !== defining.source.savedSourceFingerprint ||
+      !graph.edges.some(edge => edge.status === "resolved" && edge.importerDocumentId === rootDocumentId &&
+        edge.importIdentity.localIdentity === imported.statementId && edge.targetDocumentId === definitionId.documentId)) return null;
+  const definition = context.definitionFor(definitionId);
+  if (!definition || definition.statementId !== definitionId.localIdentity) return null;
+
+  return {graph,root,source,statement,statementId,instance,definitionId,definition};
+};
+
 /**
  * The original graph may have incomplete-value diagnostics. Its current,
  * document-qualified callee and checked signature still own the authored slot;
@@ -71,46 +112,14 @@ export const moduleGeometryArgumentSourceSlots = (
   context: ModuleRuntimeContext,
   statementIndex: number, state:"marker"|"occupied"
 ) => {
-  const { graph, analysis, rootDocumentId } = context;
-  const root = context.documentFor(rootDocumentId);
-  const source = graph.rootSource;
-  if (!graph.valid || analysis.graph !== graph || graph.rootDocumentId !== rootDocumentId ||
-      !root || root.source !== source || source.normalizedSource !== authored.sourceMap.source ||
-      source.sourceRevision !== authored.sourceRevision) return [];
-  const statement = authored.statements[statementIndex];
-  if (!statement || statement.kind !== "moduleInstance" || root.statements[statementIndex] !== statement||
-      !authoredReferenceSlotOwnerFor(authored.statements,statement)) return [];
-  const statementId = root.statementIdByStatementIndex.get(statementIndex);
-  if (!statementId) return [];
-  const instance = root.moduleSemanticAnalysis.instancesByStatementId.get(statementId);
-  if (!instance || instance.statementIndex !== statementIndex ||
-      instance.identity?.documentId !== rootDocumentId || instance.identity.localIdentity !== statementId ||
-      instance.calleeResolution !== "resolved") return [];
+  const authority=moduleCallSourceAuthority(authored,context,statementIndex);
+  if(!authority)return [];
+  const {source,root,statement,instance,definitionId,definition}=authority;
   const callerId = instance.callerModuleDefinitionStatementId;
   const occurrences=callerId&&instance.callerModuleDefinitionIdentity?staticExampleModuleOccurrencesFor(context,instance.callerModuleDefinitionIdentity):undefined;
   const exampleInstanceIds=occurrences?[...new Set(occurrences.map(row=>row.exampleInstanceId))]:undefined;
   const exampleRuntimePaths=occurrences?.map(row=>row.runtimePath);
   if (callerId && !exampleInstanceIds?.length) return [];
-  const imported = instance.authoredCalleeImport;
-  const callee = instance.callee;
-  const definitionId = callee?.definitionIdentity;
-  if (!definitionId) return [];
-  const defining = context.documentFor(definitionId.documentId);
-  const location = callee.definitionLocation;
-  if (definitionId.documentId === rootDocumentId) {
-    if (imported || defining !== root || location?.source.kind !== "root-current" ||
-        location.source.documentId !== rootDocumentId || location.source.sourceRevision !== source.sourceRevision ||
-        root.statementIdByStatementIndex.get(callee.definitionStatementIndex) !== definitionId.localIdentity ||
-        root.statements[callee.definitionStatementIndex]?.kind !== "moduleDefinition") return [];
-  } else if (!imported || defining?.source.kind !== "dependency-saved" || location?.source.kind !== "dependency-saved" ||
-      location.source.documentId !== defining.source.documentId ||
-      location.source.savedSourceFingerprint !== defining.source.savedSourceFingerprint ||
-      graph.dependencyFingerprints.get(definitionId.documentId) !== defining.source.savedSourceFingerprint ||
-      !graph.edges.some(edge => edge.status === "resolved" && edge.importerDocumentId === rootDocumentId &&
-        edge.importIdentity.localIdentity === imported.statementId && edge.targetDocumentId === definitionId.documentId)) return [];
-  const definition = context.definitionFor(definitionId);
-  if (!definition || definition.statementId !== definitionId.localIdentity) return [];
-
   const counts = namedArgumentCounts(statement);
   return statement.arguments.flatMap((argument,argumentIndex) => {
     if(!argument.label||counts.get(argument.label)!==1||!argument.value||isModuleShorthandArgument(argument)||

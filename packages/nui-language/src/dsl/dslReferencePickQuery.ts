@@ -34,7 +34,7 @@ import {
   type ModuleGeometryInterfaceType
 } from "./moduleGeometryInterfaces";
 import { parseDslTypedDeclarationStatement } from "./dslDeclarationParser";
-import { moduleGeometryArgumentSourceSlots } from "./moduleUnassignedReference";
+import { moduleCallSourceAuthority, moduleGeometryArgumentSourceSlots } from "./moduleUnassignedReference";
 import { scalarTypeOfDslValueType } from "./dslValueTypes";
 import type { DslSpan, DslModuleParameterType } from "./dslTypes";
 import { resolveSourceLexicalDeclaration } from "./sourceLexicalNamespaceIndex";
@@ -1399,6 +1399,26 @@ const targetCandidateAt = (
     if(slots.length===1){
       const slot=slots[0]!;
       return {target:targetFromExpectation(anchor,{expectedGeometryInterface:slot.geometryInterface,role:slot.role,multiplicity:slot.multiplicity},slot.range),region:slot.range};
+    }
+    // Numeric formal slots use the same checked callee authority as geometry
+    // formals, including a qualified saved callee. The generic lexical call
+    // fallback cannot resolve imported signatures.
+    const context=compiled.moduleRuntimeContext,parsed=context?.graph.nodes.get(context.rootDocumentId)?.artifact.parsed;
+    const authority=context&&parsed&&moduleCallSourceAuthority(parsed,context,anchor.statementIndex);
+    const scalarSlots=authority?.instance.parameterBindings.filter(binding=>binding.state==="supplied"&&
+      binding.value?.kind==="scalar"&&binding.argumentSpan&&binding.parameterValueType&&
+      scalarTypeOfDslValueType(binding.parameterValueType)?.kind==="number"&&
+      exact.logicalPosition>=binding.argumentSpan.start&&exact.logicalPosition<=binding.argumentSpan.end)??[];
+    if(scalarSlots.length===1){
+      const scalar=scalarSlots[0]!;
+      const geometryOperand=scalar.value?.kind==="scalar"&&scalar.value.expression.geometryBuiltinArguments.some(argument=>
+        exact.logicalPosition>=argument.span.start&&exact.logicalPosition<=argument.span.end);
+      const numeric=geometryOperand?null:numericOperandTarget(exact.statement.logicalText,exact.logicalPosition,scalar.argumentSpan!,
+        exact.authoredRoles,exact.noteUnsupportedAuthoredOperand,exact.provenIndexedOperand);
+      if(numeric&&numeric.range.start<numeric.range.end){
+        const range=physicalRangeForLogical(exact,numeric.range,position);
+        if(range)return {target:targetFromExpectation(anchor,numeric.expectation,range,{activationRange:range,numericProperty:numeric.numericProperty}),region:range,exactActivationOnly:true};
+      }
     }
   }
   if(authored?.kind==="element"&&authored.type==="text"&&!compiled.unassignedReferenceDraft){

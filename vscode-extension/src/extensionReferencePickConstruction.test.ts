@@ -2927,3 +2927,65 @@ it("#2651 registered native generated export RHS preserves other members",async(
     await redo();expect(doc.getText()).toBe(final);
   },undefined,undefined,undefined,undefined,{nativeTransition:true});
 },60000);
+
+it.each(["root","imported","nested","nested-imported","literal","forged"] as const)("#3012 native Module scalar argument property Pick %s",async(mode)=>{
+  const external=mode==="imported"||mode==="nested-imported",nested=mode==="nested"||mode==="nested-imported";
+  const part=["module Part(X:number,Y:number) {","point Read=coordinate(x:X,y:Y)","export {Read}","}"];
+  const initial=mode==="literal"?"4":"A#x";
+  const body=["point A=coordinate(x:2,y:3)","point B=coordinate(x:20,y:30)",
+    "instance I="+(external?"lib::Part":"Part")+"(X:"+initial+"+A#x,Y:A#y)",
+    "instance Other="+(external?"lib::Part":"Part")+"(X:A#x,Y:B#y)"];
+  const source=["nui 1",...(external?['import "./lib.nui" as lib']:part),
+    ...(nested?["module Outer(dx:number) {",...body.map(line=>line.startsWith("point ")?line.replace("x:","x:dx+"):line),"}",
+      "example {","instance First=Outer(dx:0)","instance Second=Outer(dx:80)","}"]:body)].join("\n");
+  const from=source.indexOf("X:"+initial+"+")+2;
+  await setupNative(source,from,initial,async({doc,runAndWaitForPickStart,emit,patches,pickListenerCount,waitForPickRetirement,currentCompleted,rust,undo,redo})=>{
+    const before=await currentCompleted(source);
+    const {queryDslReferencePickTarget,completedModuleScalarArgumentPickSource}=await import("@nuinuicad/nui-language");
+    const target=queryDslReferencePickTarget({source:before.moduleRuntimeContext!.graph.rootSource,position:from,
+      semantic:{compiled:before,sourceRevision:before.spans.sourceMap.sourceRevision}})!;
+    expect(target.role).toBe("numericPropertyBase");
+    const owner=completedModuleScalarArgumentPickSource(before,target);
+    expect(owner?.bindings).toHaveLength(nested?2:1);
+    const idle=pickListenerCount(),request=await runAndWaitForPickStart(),pick=request.graphSnapshot?.result;
+    if(pick?.status!=="started")throw Error("Missing native scalar argument Pick");
+    const candidate=pick.numericCandidates?.find(row=>sourceReferenceText(row.reference,true)==="B"&&row.properties.includes("x"));
+    expect(candidate).toBeDefined();
+    const process=mocks.actualNativeRustProcess!,original=process.requestWithWireReceipt.bind(process);
+    const spy=mode==="forged"?vi.spyOn(process,"requestWithWireReceipt").mockImplementation(async(input,invocation)=>{
+      const receipt=await original(input,invocation);
+      const row=(receipt.payload as EvaluationPayload).computedGeometry.find(item=>item.kind==="point");
+      if(row?.kind==="point")row.x+=1e-12;
+      return receipt;
+    }):undefined;
+    const retired=waitForPickRetirement(idle);await emit(pick);
+    try{await emit({...pick,status:"confirmed",resultKind:"numericProperty",reference:candidate!.reference,property:"x"});await retired;}finally{spy?.mockRestore();}
+    if(mode==="forged"){
+      expect(patches).toEqual([]);expect(doc.getText()).toBe(source);return;
+    }
+    const final=source.slice(0,from)+"B#x"+source.slice(from+initial.length);
+    expect(doc.getText()).toBe(final);expect(patches).toEqual([{from,to:from+initial.length,text:"B#x"}]);
+    const after=await currentCompleted(final);
+    const evaluate=async(compiled:typeof before)=>evaluationPayloadToResult(await rust.evaluate(compiled.document.elements,buildEvaluationOptions({compiledDocument:compiled,evaluationLimitIndex:undefined})));
+    const old=await evaluate(before),next=await evaluate(after);expect(next.errors).toEqual([]);
+    const changed=[...old.computedGeometry.values()].filter(row=>JSON.stringify(row)!==JSON.stringify(next.computedGeometry.get(row.elementId)));
+    expect(changed.map(row=>row.name)).toEqual(Array(nested?2:1).fill("Read"));
+    if(mode==="root"){
+      const {moduleScalarArgumentPickTransitionSeeds}=await import("../../src/vscode/referencePickModuleScalarReceipt");
+      const targetFor=(doc:typeof before)=>queryDslReferencePickTarget({source:doc.moduleRuntimeContext!.graph.rootSource,position:from,
+        semantic:{compiled:doc,sourceRevision:doc.spans.sourceMap.sourceRevision}})!;
+      expect(moduleScalarArgumentPickTransitionSeeds(before,after,targetFor(before),targetFor(after))).not.toBeNull();
+      const bindingId=owner!.siblingBindings[0]!,graph=after.bindingVersions!,versionId=graph.versionIdsByBindingId.get(bindingId)![0]!;
+      const version=graph.versionsById.get(versionId)!;
+      if(version.initializer?.kind!=="geometryProperty"||version.initializer.property!=="y")throw Error("Missing retained sibling property");
+      const versionsById=new Map(graph.versionsById);
+      versionsById.set(versionId,{...version,initializer:{...version.initializer,property:"x"}});
+      const forged={...after,bindingVersions:{...graph,versionsById}};
+      // The dependency target owner is unchanged. Only exact untouched
+      // typed leaf retention detects this unintended sibling modification.
+      expect(moduleScalarArgumentPickTransitionSeeds(before,forged,targetFor(before),targetFor(forged))).toBeNull();
+    }
+
+    await undo();expect(doc.getText()).toBe(source);await redo();expect(doc.getText()).toBe(final);
+  },undefined,undefined,external?["nui 1",...part.map(row=>row.replace("module Part","export module Part"))].join("\n"):undefined,undefined,{nativeTransition:true});
+},60000);
