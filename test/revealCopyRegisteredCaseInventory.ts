@@ -44,3 +44,31 @@ export const verifyRevealCopyHostRegistration=(cases:readonly object[]=registere
    if(rows.length!==1||Object.entries(fields).some(([key,value])=>(rows[0] as Record<string,unknown>)[key]!==value))throw Error("Missing/changed required registered Canvas Host case "+name);
  }
 };
+
+// Existing native registered Source command controls (not merely query tests).
+// Keep the exact mode matrix attached to the tests that actually invoke the
+// registered command and observe clipboard/no-clipboard results.
+export const requiredRevealCopySourceHostCases=[
+ ["#2682 registered Source reference copy uses the exact private authored site (%s)",["pick","cancel","stale"],["condition.privateMember/sourceCopy","condition.cancellation/sourceCopy","condition.selectionChanged/sourceCopy","condition.multipleInstances/sourceCopy","condition.rootVsExample/sourceCopy"]],
+ ["#2682 registered saved generated endpoint and whole choice (stale=%s)",[false,true],["condition.savedGraph/sourceCopy","condition.staleDependency/sourceCopy","condition.generatedPart/sourceCopy","condition.endpoint/sourceCopy"]]
+] as const;
+
+export const verifyRevealCopySourceHostRegistration=(registrationSource=readFileSync("vscode-extension/src/extensionMutation.test.ts","utf8"))=>{
+ const file=ts.createSourceFile("extensionMutation.test.ts",registrationSource,ts.ScriptTarget.Latest,true,ts.ScriptKind.TS);
+ for(const [name,expected] of requiredRevealCopySourceHostCases){
+  const observed:unknown[][]=[];
+  const visit=(node:ts.Node)=>{
+   if(ts.isCallExpression(node)&&ts.isCallExpression(node.expression)){
+    const each=node.expression,callee=each.expression;
+    if(ts.isPropertyAccessExpression(callee)&&ts.isIdentifier(callee.expression)&&callee.expression.text==="it"&&callee.name.text==="each"&&
+       each.arguments.length===1&&node.arguments.length>=2&&ts.isStringLiteral(node.arguments[0]!)&&node.arguments[0]!.text===name){
+     const argument=each.arguments[0]!,array=ts.isAsExpression(argument)?argument.expression:argument;
+     if(ts.isArrayLiteralExpression(array))observed.push(array.elements.map(element=>ts.isStringLiteral(element)?element.text:element.kind===ts.SyntaxKind.TrueKeyword?true:element.kind===ts.SyntaxKind.FalseKeyword?false:null));
+    }
+   }
+   ts.forEachChild(node,visit);
+  };
+  visit(file);
+  if(observed.length!==1||JSON.stringify(observed[0])!==JSON.stringify(expected))throw Error("Missing/changed required registered Source Host modes "+name);
+ }
+};

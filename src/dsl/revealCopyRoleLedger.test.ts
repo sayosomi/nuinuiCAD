@@ -1,4 +1,4 @@
-import { requiredRevealCopyHostCases,verifyRevealCopyHostRegistration } from "../../test/revealCopyRegisteredCaseInventory";
+import { requiredRevealCopyHostCases,verifyRevealCopyHostRegistration,requiredRevealCopySourceHostCases,verifyRevealCopySourceHostRegistration } from "../../test/revealCopyRegisteredCaseInventory";
 import { registeredCanvasCases } from "../../test/registeredCanvasCases";
 import { proveIntegratedRevealCopy } from "../../test/revealCopyIntegratedFixture";
 import { proveGeneratedRuntimeStageOwnership,proveProjectedCanvasPresentation,proveRootInstancePlacement,provePublicCopyIdentity,proveRetainedRootPublicCopy,proveBuiltinEndpointCopy } from "../../test/revealCopyRuntimeOwnershipProof";
@@ -240,6 +240,8 @@ const partialLinks:Record<string,string>={
   "authored.scalar.geometryProperty.property/sourceCopy":"source-copy",
   "condition.rootVsExample/canvasCopy":"canvas-copy"
 };
+const registeredSourceHostRoles=[...new Set(requiredRevealCopySourceHostCases.flatMap(([, ,roles])=>roles))];
+const registeredSourceHostLinks=Object.fromEntries(registeredSourceHostRoles.map(role=>[role,"registered-source-host"]));
 const registeredHostRoles=[...new Set(requiredRevealCopyHostCases.flatMap(([, ,roles])=>roles))];
 const registeredHostCompleteLinks=new Set([
   "condition.generatedPart/canvasCopy","condition.multipleInstances/canvasCopy","condition.privateMember/canvasCopy","condition.staleDependency/canvasCopy",
@@ -530,8 +532,9 @@ const provedStageLinks:Record<string,string>={
 const ledger=[...authoredRows,...semanticRows,...conditionRows,...baselineRows].map(row=>({
   ...row,operations:Object.fromEntries(operations.map(operation=>{
     const link=row.id+"/"+operation,proofs=constructionRoleLinks.get(link)??[],proof=proofs[0];
-    const partial=[...new Set([...[partialLinks[link],stage45PartialLinks[link],stage6PartialLinks[link],stage6ExtraLinks[link],generatedShapePartialLinks[link],registeredHostLinks[link]].filter((value):value is string=>!!value),...(integratedPartialLinks[link]?[integratedPartialLinks[link]]:[]),...(retiredMutationLinks[link]?[retiredMutationLinks[link]]:[]),...proofs.slice(1)])];
+    const partial=[...new Set([...[partialLinks[link],stage45PartialLinks[link],stage6PartialLinks[link],stage6ExtraLinks[link],generatedShapePartialLinks[link],registeredHostLinks[link],registeredSourceHostLinks[link]].filter((value):value is string=>!!value),...(integratedPartialLinks[link]?[integratedPartialLinks[link]]:[]),...(retiredMutationLinks[link]?[retiredMutationLinks[link]]:[]),...proofs.slice(1)])];
     if(provedStageLinks[link])return[operation,{...proved(provedStageLinks[link]!,"Exact current source/graph authority or corresponding runtime presentation proof, with independent scoped controls."),partialEvidence:partial.filter(value=>value!==provedStageLinks[link])}];
+    if(registeredSourceHostLinks[link]&&!integratedCompleteLinks.has(link))return[operation,{status:"registered-proof",evidence:"registered-source-host",reason:"Exact registered Source command lifecycle and clipboard controls, execution required in full Node CI.",partialEvidence:partial.filter(value=>value!=="registered-source-host")}];
     if(registeredHostCompleteLinks.has(link)&&!integratedCompleteLinks.has(link))return[operation,{status:"registered-proof",evidence:"registered-canvas-host",reason:"Actual required Host case registration and matching independent control; execution required by full Node CI.",partialEvidence:partial.filter(value=>value!=="registered-canvas-host")}];
     if(integratedCompleteLinks.has(link))return[operation,{...proved("combined-real-runtime","Exact combined saved/local real runtime fixture, distinct authored owner, placement and legal reference as applicable."),partialEvidence:partial.filter(value=>value!=="combined-real-runtime")}];
     if(proof&&(structuralNegativeLinks.has(link)||exactNoTargetLinks.has(link)||exportNA.has(link)||link==="condition.immutableValue/canvasCopy"||["authored.statement.moduleInstance.name/sourceCopy","authored.lexical.moduleInstance/sourceCopy","authored.module.moduleInstance/sourceCopy"].includes(link)))return[operation,{...na("Structural or output declaration has no independent geometry target in this operation."),partialEvidence:[proof,...partial]}];
@@ -610,6 +613,7 @@ const proveStaleCurrentSource=()=>{
   }
 };
 const proofCases=[
+  {id:"registered-source-host",roles:registeredSourceHostRoles,run:()=>verifyRevealCopySourceHostRegistration()},
   {id:"stale-current-source",roles:["canvasReveal","outputReveal","sourceCopy"].map(op=>"condition.staleSource/"+op),run:proveStaleCurrentSource},
   {id:"retained-root-public-copy",roles:["condition.savedGraph/sourceCopy","geometryTarget.deferredModuleExport/sourceCopy"],run:proveRetainedRootPublicCopy},
   {id:"builtin-endpoint-copy",roles:["authored.builtin.lineAngle.0.0/sourceCopy","authored.builtin.lineAngle.0.1/sourceCopy","condition.endpoint/sourceCopy"],run:proveBuiltinEndpointCopy},
@@ -700,6 +704,7 @@ describe("#2947 four operation coverage ledger",()=>{
     expect(()=>verifyLedger(inventory,ledger,new Map([...verified].filter(([id])=>id!=="source-copy")))).toThrow("missing/unrelated verification");
     expect(()=>verifyLedger(inventory,ledger,new Map([...verified].filter(([id])=>id!=="generated-runtime-stage")))).toThrow("missing/unrelated verification");
     expect(()=>verifyLedger(inventory,ledger,new Map([...verified].map(([id,roles])=>[id,id==="source-copy"?new Set(["baseline.canvasOperand/canvasReveal"]):roles])))).toThrow("missing/unrelated verification");
+    expect(()=>verifyRevealCopySourceHostRegistration('it.each(["pick","cancel"])("#2682 registered Source reference copy uses the exact private authored site (%s)",()=>{})')).toThrow("Missing/changed required registered Source Host modes");
     expect(()=>verifyRevealCopyHostRegistration(registeredCanvasCases.filter(row=>row.name!=="#2701 path segment stale-source"))).toThrow("Missing/changed required registered Canvas Host case");
     expect(()=>verifyRevealCopyHostRegistration(registeredCanvasCases,'it.skip.each(registeredCanvasCases)("real Canvas and registered Host copy: $name",()=>{})')).toThrow("Missing or duplicated");
     const withoutPlacementLink=ledger.map(row=>row.id==="condition.unplaced"?{...row,operations:{...row.operations,outputReveal:{...row.operations.outputReveal,partialEvidence:undefined}}}:row);
