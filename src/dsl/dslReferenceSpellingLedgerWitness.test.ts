@@ -6,11 +6,14 @@ import { structuredRegressionWitnesses, structuredSpellingEvidence } from "../..
 
 it("keeps the direction ledger bound to its exact independently executed regression witnesses",()=>{
   const required=new Set(structuredSpellingEvidence.flatMap(row=>[row.shorten,row.expand].flatMap(disposition=>
-    disposition.kind==="proved"&&disposition.evidence.endsWith(".test.ts")?[disposition.evidence]:[])));
+    (disposition.kind==="proved"||disposition.kind==="shorten-only")&&disposition.evidence.endsWith(".test.ts")?[disposition.evidence]:[])));
   expect([...required].sort()).toEqual(Object.keys(structuredRegressionWitnesses).sort());
   for(const file of required){
-    const suite=readFileSync(resolve(process.cwd(),"src/dsl",file),"utf8");
-    expect(suite).toContain("queryDslReferenceSpellingEdits");
+    const suite=readFileSync(resolve(process.cwd(),file.includes("/")?file:"src/dsl/"+file),"utf8");
+    if(file.startsWith("vscode-extension/")){
+      expect(suite).toContain("nuinuiCAD.shortenReference");
+      expect(suite).toContain("nuinuiCAD.expandReference");
+    }else expect(suite).toContain("queryDslReferenceSpellingEdits");
     for(const name of structuredRegressionWitnesses[file]!)expect(suite).toContain(JSON.stringify(name));
   }
 });

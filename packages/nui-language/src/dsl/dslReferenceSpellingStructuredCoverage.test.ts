@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { authoredInventory } from "../../test-support/identifierAuthoredInventory";
 import { structuredLedger } from "../../test-support/identifierRoleLedgerRows";
+import { expectedStructuredContexts,expectedStructuredEditWitnesses } from "../../test-support/referenceSpellingDirectionContract";
 import { structuredSpellingEvidence, structuredRegressionWitnesses } from "../../test-support/referenceSpellingStructuredLedger";
 import { identifierStructuredProofs, identifierAdditionalStructuredProofs, identifierIndexedAndLocalProofs } from "../../test-support/identifierConstructionProofs";
 import { compileDslDocument } from "./dslDocument";
@@ -79,6 +80,18 @@ const witnesses:readonly Witness[]=[
   ["structure.record-default",3,"Initial","::Initial"],
   ["structure.record-default",5,"Initial","::Initial"]
 ];
+const checkStructuredEditWitnesses=(actual:readonly Witness[])=>{
+  const actualKeys=actual.map(([id,line,token,long,ordinal])=>JSON.stringify([id,line,token,long,ordinal??0])).sort();
+  const expectedKeys=expectedStructuredEditWitnesses.map(input=>JSON.stringify(input)).sort();
+  if(new Set(actualKeys).size!==actualKeys.length||JSON.stringify(actualKeys)!==JSON.stringify(expectedKeys))
+    throw new Error("Structured edit witness coverage drift");
+};
+it("requires every exact authored edit witness, including separate receiver/field indexes",()=>{
+  checkStructuredEditWitnesses(witnesses);
+  expect(()=>checkStructuredEditWitnesses(witnesses.filter(([id,line,token,,ordinal])=>
+    !(id==="structure.indexed-record-field"&&line===5&&token==="Index"&&ordinal===1))))
+    .toThrow("Structured edit witness coverage drift");
+});
 const terminalOffset=(path:string)=>{
   const separator=path.lastIndexOf("::");
   return separator<0?Math.min(1,path.length-1):separator+2;
@@ -211,7 +224,17 @@ const checkStructuredCoverage=(rows:readonly {id:string;shape:string}[],evidence
   const expected=structuredLedger.map(([id,shape])=>({id,shape}));
   const sort=(list:readonly {id:string;shape:string}[])=>[...list].sort((a,b)=>a.id.localeCompare(b.id));
   if(JSON.stringify(sort(rows))!==JSON.stringify(sort(expected)))throw new Error("Structured authored census drift");
-  const known=new Set(rows.map(r=>r.id)),seen=new Set<string>(),keys=new Set<string>();
+  // Roles in the construction registry can have additional distinct
+  // structured owner contexts (e.g. a static Module's shorten-only slot).
+  const known=new Set(authoredInventory().map(r=>r.id)),seen=new Set<string>(),keys=new Set<string>();
+  const actualContextKeys=evidence.flatMap(entry=>entry.roles.flatMap(role=>[
+    JSON.stringify([entry.owner,role,"shorten",entry.shorten.kind]),
+    JSON.stringify([entry.owner,role,"expand",entry.expand.kind])
+  ])).sort();
+  const expectedContextKeys=expectedStructuredContexts.flatMap(([owner,shorten,expand,roles])=>roles.flatMap(role=>[
+    JSON.stringify([owner,role,"shorten",shorten]),JSON.stringify([owner,role,"expand",expand])
+  ])).sort();
+  if(JSON.stringify(actualContextKeys)!==JSON.stringify(expectedContextKeys))throw new Error("Structured context/direction coverage drift");
   for(const entry of evidence){
     for(const role of entry.roles){
       if(!known.has(role))throw new Error("Unknown structured role: "+role);
@@ -247,7 +270,13 @@ it("has explicit direction/context coverage and non-path rationale for the indep
   const rows=structuredInventory();
   checkStructuredCoverage(rows,structuredSpellingEvidence,proofs);
   expect(()=>checkStructuredCoverage([...rows,{id:"statement.future.reference",shape:"reference"}],structuredSpellingEvidence,proofs)).toThrow("Structured authored census drift");
-  expect(()=>checkStructuredCoverage(rows,structuredSpellingEvidence.filter(entry=>!entry.roles.includes("statement.geometrySet.member-reference")),proofs)).toThrow("Unclassified structured role");
+  expect(()=>checkStructuredCoverage(rows,structuredSpellingEvidence.filter(entry=>!entry.roles.includes("statement.geometrySet.member-reference")),proofs)).toThrow("Structured context/direction coverage drift");
+  const missingSavedPrint=structuredSpellingEvidence.map(entry=>entry.owner==="saved Module public Layer receiver"
+    ? {...entry,roles:entry.roles.filter(role=>role!=="statement.print.layers")}:entry);
+  expect(()=>checkStructuredCoverage(rows,missingSavedPrint,proofs)).toThrow("Structured context/direction coverage drift");
+  const missingStaticDirection=structuredSpellingEvidence.map(entry=>entry.owner==="saved static Module intersection line1"
+    ? {...entry,expand:entry.shorten}:entry);
+  expect(()=>checkStructuredCoverage(rows,missingStaticDirection,proofs)).toThrow("Structured context/direction coverage drift");
   const missingProof=new Set(proofs);missingProof.delete("structured:instance-view");
   expect(()=>checkStructuredCoverage(rows,structuredSpellingEvidence,missingProof)).toThrow("Missing structured witness");
 });

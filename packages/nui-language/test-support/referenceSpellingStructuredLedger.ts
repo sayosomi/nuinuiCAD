@@ -4,6 +4,7 @@
 export type SpellingDisposition =
   | {kind:"proved"; evidence:string}
   | {kind:"not-a-path"; reason:string}
+  | {kind:"shorten-only"; reason:string; evidence:string}
   | {kind:"gap"; issue:number; evidence:string};
 type RoleEvidence = {roles:readonly string[]; owner:string; shorten:SpellingDisposition; expand:SpellingDisposition};
 const both=(roles:string,owner:string,evidence:string):RoleEvidence=>({
@@ -15,8 +16,16 @@ const noPath=(roles:string,reason:string):RoleEvidence=>({
 const gap=(roles:string,owner:string,evidence:string):RoleEvidence=>({
   roles:roles.split(/\s+/),owner,shorten:{kind:"gap",issue:2985,evidence},expand:{kind:"gap",issue:2985,evidence}
 });
+const shortenOnly=(roles:string,owner:string,evidence:string):RoleEvidence=>({
+  roles:roles.split(/\s+/),owner,shorten:{kind:"proved",evidence},
+  expand:{kind:"shorten-only",reason:"Existing static Module operation intentionally offers only a proved shortening; no expansion admission.",evidence}
+});
 const exportRoles="statement.moduleExportBlock.target-path statement.moduleExportBlock.shorthand statement.moduleExportBlock.layer-slot exportEntryField.referenceOperand exportEntryField.moduleBodyPath exportEntryField.targetSegments";
 export const structuredSpellingEvidence:readonly RoleEvidence[]=[
+  shortenOnly("argument.text.label.anchor","static Module label anchor","vscode-extension/src/extensionMutation.test.ts"),
+  shortenOnly("argument.line.segment.start argument.line.segment.end","static Module ordinary segment endpoints","vscode-extension/src/extensionMutation.test.ts"),
+  shortenOnly("argument.point.offset.from argument.point.polar.from","saved static Module offset/polar from","vscode-extension/src/extensionMutation.test.ts"),
+  shortenOnly("argument.point.intersection.line1","saved static Module intersection line1","vscode-extension/src/extensionMutation.test.ts"),
   {roles:exportRoles.split(" "),owner:"same-name explicit Module export entry",
     shorten:{kind:"proved",evidence:"dslReferenceSpellingModuleExport.test.ts"},
     expand:{kind:"not-a-path",reason:"same-name shorthand is already collapsed; explicit qualified-target positions are separately classified"}},
@@ -92,6 +101,12 @@ export const structuredSpellingEvidence:readonly RoleEvidence[]=[
 /** Exact pre-existing regression witnesses retained in their owning suites.
  * Removing the named proof without updating the direction ledger is drift. */
 export const structuredRegressionWitnesses:Readonly<Record<string,readonly string[]>>={
+  "vscode-extension/src/extensionMutation.test.ts":[
+    "#2709 registered Shorten Reference: $fixture",
+    "#2709 registered Shorten Reference for a segment endpoint: $fixture",
+    "#2709 registered Shorten Reference for $construction from: $fixture",
+    "#2709 saved intersection line1 $fixture"
+  ],
   "dslReferenceSpellingCarryInitializer.test.ts":["preserves the exact %s source and immutable carry owner","preserves %s of a numeric collection loop"],
   "dslReferenceSpellingCollectionForSource.test.ts":["preserves the collection selected by for when changing %s","keeps the same Module collection for %s (%s, %s, materialized %s)"],
   "dslReferenceSpellingGeneratedIndex.test.ts":["changes only the selected immutable index reference: %s","spells a proven root zero index in a nested loop: %s"],
