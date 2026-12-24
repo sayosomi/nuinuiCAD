@@ -240,7 +240,10 @@ export const proveCoordinateOffsetConversion = async (
     };
     const partition = (result: EvaluationResult, rewritten: ReadonlySet<string>) => {
       const { computedGeometry, computedGeometryValues, transformationStageGeometry, preMutationGeometry,
-        mirrorCopyPreviews, instanceBaseGeometry, forGroupGeneratedRows, computedScalarBindings, computedScalarBindingVersions, ...rest } = result;
+        mirrorCopyPreviews, instanceBaseGeometry, forGroupGeneratedRows, computedScalarBindings, ...rest } = result;
+      // Version histories are checked separately against compiler-owned
+      // publication authority by historiesMatch.
+      delete rest.computedScalarBindingVersions;
       // Geometry-property expressions can enable empty scalar tables in an
       // otherwise scalar-free graph. Empty and omitted have identical rows;
       // any real binding or history must still match exactly.
