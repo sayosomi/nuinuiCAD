@@ -358,6 +358,10 @@ it("#2946 proves the complete static namespace subtree, parent and exact destina
   expect(planMoveElementReferenceProof(source,truncated,target,destination.id)).toBeNull();
   const destIndex=map.statementIndexByStatementId!.get(destination.id!)!;
   expect(queryMoveElementDestinations(brokenClose(destIndex),target).some(row=>row.id===destination.id)).toBe(false);
+  const mixed={...compiled,moduleSemanticAnalysis:{...compiled.moduleSemanticAnalysis!}};
+  expect(queryMoveElementSource(source,mixed,caret)).toBeNull();
+  expect(queryMoveElementDestinations(mixed,target)).toEqual([]);
+  expect(planMoveElementReferenceProof(source,mixed,target,destination.id)).toBeNull();
   const materialization=compiled.moduleMaterialization!,runtimeId=target.runtimeElementIds![0]!;
   const selected=materialization.executionStatements.find(row=>row.runtimeElementId===runtimeId)!;
   const retired=selected.instancePath[0]!;
