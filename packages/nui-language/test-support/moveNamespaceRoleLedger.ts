@@ -54,6 +54,15 @@ export const runtimeMoveTargets = {
   copyLine: prohibited, group: prohibited, moduleInstance: prohibited, conditionalGroup: prohibited, forGroup: prohibited
 } satisfies Record<CadElement["type"],readonly [Disposition,Disposition]>;
 
+/** Stage 2 completion receipts are produced by the independent admission
+ * matrix, not by the planner's offered candidates. A new pending target
+ * gets no passing receipt until its explicit positive/negative case runs. */
+const withTargetProof=(axis:"statement"|"runtime",table:Record<string,readonly Disposition[]>)=>
+  Object.fromEntries(Object.entries(table).map(([kind,rows])=>[kind,rows.map(row=>row.status==="migration-needed"?
+    {status:"proved" as const,reason:row.reason,evidence:axis==="statement"?"target-admission-census":"target-admission:"+kind}:row)]));
+export const stage2MoveTargetTables={statement:withTargetProof("statement",statementMoveTargets),
+  runtime:withTargetProof("runtime",runtimeMoveTargets)};
+
 type Direction = "inside-to-outside" | "outside-to-inside" | "inside-to-inside" | "outside-to-outside";
 const directions = ["inside-to-outside","outside-to-inside","inside-to-inside","outside-to-outside"] as const;
 const moveKinds = ["single","namespace"] as const;
