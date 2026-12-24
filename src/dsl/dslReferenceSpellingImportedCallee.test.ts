@@ -730,4 +730,12 @@ it("#2985 rejects a forged terminal Module definition or occurrence path even wh
     const invalid={...compiled,moduleMaterialization:{...materialization,originByRuntimeElementId:origins}};
     expect(queryDslReferenceSpellingEdits(source,invalid,from+1)).toEqual({});
   }
+  const rootCall=compiled.moduleSemanticAnalysis?.instances.find(i=>i.name==="Cut");
+  const rootEntry=[...materialization.originByRuntimeElementId].find(([,item])=>item.kind==="moduleInstance"&&item.sourceStatementId===rootCall?.statementId)!;
+  const [rootElementId,rootOrigin]=rootEntry;
+  const wrongRoot=new Map(materialization.originByRuntimeElementId);wrongRoot.set(rootElementId,{...rootOrigin,sourceDocumentId:otherId});
+  expect(queryDslReferenceSpellingEdits(source,{...compiled,moduleMaterialization:{...materialization,originByRuntimeElementId:wrongRoot}},from+1)).toEqual({});
+  const wrongIdentity=new Map(materialization.runtimeIdentityByElementId),identity=wrongIdentity.get(rootElementId)!;
+  wrongIdentity.set(rootElementId,{...identity,key:"forged-root-key"});
+  expect(queryDslReferenceSpellingEdits(source,{...compiled,moduleMaterialization:{...materialization,runtimeIdentityByElementId:wrongIdentity}},from+1)).toEqual({});
 });

@@ -66,6 +66,17 @@ export const proveGraphModuleBodyOrigin = (
     origin.instancePath[0]!==rootInstance.statementId)return null;
   const sameIdentity=(a:DocumentQualifiedSemanticIdentity<string>|null|undefined,b:DocumentQualifiedSemanticIdentity<string>|null|undefined)=>
     !!a&&!!b&&a.documentId===b.documentId&&a.localIdentity===b.localIdentity;
+  const root=sourceOperationGraphDocument(runtime,runtime.rootDocumentId);
+  const rootOrigin=materialization.originByRuntimeElementId.get(selected.id);
+  const rootIdentity=materialization.runtimeIdentityByElementId.get(selected.id);
+  if(root.status!=="ready"||root.document.statementIdByStatementIndex.get(rootInstance.statementIndex)!==rootInstance.statementId||
+    root.document.statements[rootInstance.statementIndex]?.kind!=="moduleInstance"||
+    moduleOwnerIndexOf(root.document.statements,rootInstance.statementIndex)!==null||
+    rootOrigin?.kind!=="moduleInstance"||rootOrigin.sourceDocumentId!==root.document.documentId||
+    !rootOrigin.source||!sameDocumentSourceIdentity(rootOrigin.source,root.document.sourceIdentity)||
+    rootOrigin.callerModuleDefinitionIdentity!=null||rootOrigin.callerModuleDefinitionDocumentId!=null||
+    rootIdentity?.kind!=="moduleInstance"||rootIdentity.key!==materializedRuntimeIdentityKey("moduleInstance",selected.path)||
+    !sameRuntimePath(rootIdentity.path,selected.path))return null;
   let call=rootInstance,definition=selected.definition,definitionIdentity=rootInstance.callee.definitionIdentity;
   let path=selected.path;
   for(let i=1;i<origin.instancePath.length;i++){
