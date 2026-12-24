@@ -1107,3 +1107,26 @@ it.each(importedEditCases)("#1623 $relation empty=$empty graph safe edit: $outco
   } else if (!outcome.startsWith("explicit") || outcome === "explicit-graph") expect(document.getText()).toBe(source);
   bridge.dispose();
 });
+
+it("#2997 S1 an exact pure Source target cannot open a native edit session without its immutable receipt",()=>{
+  const source=["nui 1","point A=coordinate(x:0,y:0)","const Work:point=offset(from:A,dx:3,dy:4)",
+    "point Out=from(source:Work)"].join("\n");
+  const document=createDocument(source),editor=createEditor(document);
+  mocks.textDocuments=[document];
+  const session=createLanguageAnalysisSession(source);
+  const revision=session.getSourceRevision();
+  const semantic=currentCompiledSemanticSnapshotFor(session,{normalizedSource:source,sourceRevision:revision});
+  expect(semantic?.compiled).toBeDefined();
+  const offset=source.indexOf("from:A")+"from:".length;
+  const target=queryDslReferencePickTarget({source:{normalizedSource:source,sourceRevision:revision},position:offset,semantic});
+  expect(target?.range).toEqual({from:offset,to:offset+1});
+  const postMessage=vi.fn();
+  const bridge=createVscodeReferencePickSourceBridge({editor:editor as never,languageAnalysisSession:session,
+    requestId:2997,normalizedSourceOffset:offset,postMessage});
+  try{
+    expect(bridge.start()).toBeNull();
+    expect(postMessage).not.toHaveBeenCalled();
+    expect(document.getText()).toBe(source);
+    expect(editor.edit).not.toHaveBeenCalled();
+  }finally{bridge.dispose();}
+});

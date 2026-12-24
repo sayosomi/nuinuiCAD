@@ -1,6 +1,6 @@
 import { createCadElement } from "../model/elementFactory";
 import { findParameterDefinition, getParameterDefinitions } from "../parameters/parameterDefinitions";
-import { allConstructionSpecs, constructionFor, isGeometryDeclarationCategory } from "./dslConstructions";
+import { allConstructionSpecs, constructionFor, isGeometryDeclarationCategory, type DslConstructionSpec } from "./dslConstructions";
 import type { DslStatement } from "./dslTypes";
 import { dslValueTypeForParameterDefinition, type ParameterDefinition } from "../parameters/parameterDefinitions";
 import type { BuiltinParameterType } from "../scalars/builtinFunctions";
@@ -40,18 +40,25 @@ export const geometryReferenceRoleForParameter = (
   parameter?.kind === "lineEndpointReference" ? "endpoint" : "geometry"
 );
 
-/** Canonical construction argument schema. Empty markers and occupied
- * authored operands must consult the same role and special-field metadata. */
+/** The construction registry owns the geometry role independent of
+ * whether its authored result is drawable or an immutable geometry value. */
+export const geometryReferenceRoleForConstructionSpec = (construction:DslConstructionSpec,key:string)=>{
+  const argument=construction.args.find(candidate=>candidate.arg===key&&!candidate.positional);
+  if(!argument)return null;
+  const template=createCadElement(construction.elementType,[],{createId:()=>"geometry-reference-schema"});
+  const role=geometryReferenceRoleForParameter(findParameterDefinition(template,argument.parameterKey??key));
+  return role&&{construction,argument,role};
+};
+
+/** Canonical construction argument schema for a drawable statement. Empty
+ * markers and occupied operands share the same registry owner. */
 export const geometryReferenceRoleForConstructionArgument = (
   statement:Extract<DslStatement,{kind:"element"}>,key:string
 )=>{
   if(!statement.type||statement.extractPart)return null;
   const construction=constructionFor(statement.category,statement.construction);
-  const argument=construction?.args.find(candidate=>candidate.arg===key&&!candidate.positional);
-  if(!construction||!argument)return null;
-  const template=createCadElement(statement.type,[],{createId:()=>"geometry-reference-schema"});
-  const role=geometryReferenceRoleForParameter(findParameterDefinition(template,argument.parameterKey??key));
-  return role&&{construction,argument,role};
+  if(!construction||construction.elementType!==statement.type)return null;
+  return geometryReferenceRoleForConstructionSpec(construction,key);
 };
 
 /** A typed endpoint is a path receiver with a required start/end selector.
@@ -74,3 +81,11 @@ export const geometryConstructionReferenceInventory=()=>allConstructionSpecs().f
     return [{id:[spec.category,spec.construction,arg.arg].join("."),role,structure:arg.special??null}];
   });
 });
+
+
+/** Pure-owner census derived from the same registry, rather than inferred
+ * from the presence of a drawable fixture. */
+export const geometryPureConstructionReferenceInventory=()=>{
+  const pure=new Set(allConstructionSpecs().filter(spec=>spec.pureValueInterface).map(spec=>`${spec.category}.${spec.construction}`));
+  return geometryConstructionReferenceInventory().filter(row=>pure.has(row.id.slice(0,row.id.lastIndexOf("."))));
+};

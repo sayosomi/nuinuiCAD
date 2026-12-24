@@ -1,3 +1,4 @@
+import { pureConstructionReferenceSourceFor } from "./dslPureConstructionReferenceSource";
 import { numericReferenceSourceSitesInStatement } from "./dslScalarGeometryCall";
 import { staticModuleOccurrencesFor } from "./referencePickExampleOccurrenceScope";
 import type { ModuleGeometryBuiltinArgumentSemantic } from "./moduleSemanticTypes";
@@ -167,6 +168,7 @@ type ReferencePickQueryCache = {
   statementsOnLine: readonly StatementReference[];
   memberChecks: Map<number, boolean>;
   occupied: Map<string, ReturnType<typeof occupiedStructuredSource>>;
+  pureOwners: Map<number,ReturnType<typeof pureConstructionReferenceSourceFor>>;
   anchors: WeakMap<LogicalStatement, DslReferencePickSourceAnchor | null>;
 };
 
@@ -194,6 +196,7 @@ type ReferencePickTargetCandidate = {
   target: DslReferencePickTarget;
   exactStructuredMarker?: true;
   exactActivationOnly?: true;
+  exactPureOwner?: true;
   /** The syntactic region that identifies this target during broad activation. */
   region: DslReferencePickRange;
 };
@@ -1192,6 +1195,59 @@ export const moduleArgumentDraftSourceAt=(compiled:CompiledDslDocument,target:Ds
   return selected.length===1?{...selected[0]!,markers,occupied}:null;
 };
 
+/** True only for an exact Source-proved pure construction operand.
+ * These owners require their own immutable runtime publication receipt
+ * before a target-bound session can authorize a native edit. */
+export const pureConstructionPickTargetRequiresReceipt=(
+  compiled:CompiledDslDocument,target:DslReferencePickTarget
+):boolean=>{
+  const anchor=target.sourceAnchor;
+  if(anchor.sourceRevision!==compiled.spans.sourceMap.sourceRevision)return false;
+  const owner=pureConstructionReferenceSourceFor(compiled,anchor.statementIndex);
+  if(!owner||owner.statementId!==anchor.statementId)return false;
+  const statement=compiled.statements[anchor.statementIndex];
+  const logical=statement&&compiled.spans.logicalStatementByRangeFrom.get(statement.documentRange.from);
+  if(!logical)return false;
+  return owner.slots.some(slot=>{
+    const physical=physicalSpanForLogicalRange(compiled.spans.sourceMap,logical,slot.span);
+    const first=physical?.segments[0],last=physical?.segments.at(-1);
+    const start=slot.span.start===slot.span.end?logicalOffsetToPhysical(compiled.spans.sourceMap,logical,slot.span.start):first?.from;
+    const end=slot.span.start===slot.span.end?start:last?.to;
+    return start===target.range.from&&end===target.range.to&&slot.geometryInterface===target.expectedGeometryInterface&&
+      slot.role===target.role&&slot.multiplicity===target.multiplicity;
+  });
+};
+
+/** A pure constructor owns its exact argument, not the nearest
+ * drawable construction or another compatible field on the same line. */
+const pureConstructionCandidateAt=(
+  compiled:CompiledDslDocument,exact:ExactPosition,anchor:DslReferencePickSourceAnchor,position:number,
+  cache?:ReferencePickQueryCache
+):{owner:ReturnType<typeof pureConstructionReferenceSourceFor>;candidate:ReferencePickTargetCandidate|null}=>{
+  let owner=cache?.pureOwners.get(anchor.statementIndex);
+  if(owner===undefined){
+    owner=pureConstructionReferenceSourceFor(compiled,anchor.statementIndex);
+    cache?.pureOwners.set(anchor.statementIndex,owner);
+  }
+  if(!owner||owner.statementId!==anchor.statementId)return {owner:null,candidate:null};
+  const hits=preferredDslCaretHits(owner.slots,slot=>({from:slot.activation.start,to:slot.activation.end}),
+    exact.logicalPosition,exact.statement.logicalText.length);
+  const slot=hits.length===1?hits[0]:undefined;
+  if(!slot)return {owner,candidate:null};
+  const range=physicalRangeForLogical(exact,slot.span,position)??(slot.multiplicity==="multiple"?(()=>{
+    const physical=physicalSpanForLogicalRange(exact.map,exact.statement,slot.span);
+    const first=physical?.segments[0],last=physical?.segments.at(-1);
+    const text=exact.statement.logicalText;
+    return first&&last&&text[slot.span.start]==="["&&text[slot.span.end-1]==="]"
+      ?{from:first.from,to:last.to}:null;
+  })():null);
+  if(!range)return {owner,candidate:null};
+  const activation=physicalRangeForLogical(exact,slot.activation,position)??range;
+  return {owner,candidate:{target:targetFromExpectation(anchor,{
+    expectedGeometryInterface:slot.geometryInterface,role:slot.role,multiplicity:slot.multiplicity
+  },range,{activationRange:activation}),region:activation,exactActivationOnly:true,exactPureOwner:true}};
+};
+
 const targetCandidateAt = (
   source: SourceSnapshot,
   position: number,
@@ -1211,6 +1267,20 @@ const targetCandidateAt = (
   if (!anchor) return null;
 
   const authored = compiled.statements[anchor.statementIndex];
+  if(authored?.kind==="typedDeclaration"){
+    const pure=pureConstructionCandidateAt(compiled,exact,anchor,position,queryCache);
+    if(pure.candidate)return pure.candidate;
+    if(pure.owner){
+      // Preserve an independently exact nested builtin operand, but do
+      // not infer a sibling construction operand from a broad line probe.
+      const call=dslCallAuthoringContextAt(source,position,{sourceMap:map,statement:exact.statement,statementIndex:exact.statementIndex});
+      const nested=call?.kind==="builtin"?targetForCall(source,position,exact,compiled,anchor,call,queryCache):null;
+      if(nested&&classifyDslCaretHit(nested.range,position,source.normalizedSource.length)!=="none")
+        return {target:nested,region:nested.range,exactActivationOnly:true};
+      noteUnsupportedAuthoredOperand?.();
+      return null;
+    }
+  }
   const table = compiled.graphUnassignedReferenceTargets;
   if (authored?.kind === "element" && authored.attrs.some(attr => attr.value.startsWith("[") &&
       (attr.value.includes(UNASSIGNED_GEOMETRY_REFERENCE_TOKEN) || attr.structuredReferenceMarkers?.length ||
@@ -1679,6 +1749,7 @@ export const queryDslReferencePickTargetResolution = ({
     statementsOnLine,
     memberChecks: new Map(),
     occupied: new Map(),
+    pureOwners:new Map(),
     anchors: new WeakMap()
   };
   let unsupportedOperand = false;
@@ -1691,6 +1762,7 @@ export const queryDslReferencePickTargetResolution = ({
     // preceding operand. An occupied unsupported postfix still owns this edge.
     targetCandidateAt(source, position - 1, compiled, map, queryCache, undefined, noteUnsupportedOperand);
   }
+  if(exactCandidate?.exactPureOwner)return {kind:"target",target:targetWithActivation(exactCandidate,exactCandidate.region)};
   if (!exactCandidate && unsupportedOperand) return { kind: "none" };
   // Blank continuation lines have no logical offset. Reuse the next real
   // fragment only inside an explicitly proven list span.
