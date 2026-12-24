@@ -13,7 +13,7 @@ export type NativeEvaluationWireReceipt = {
 export type NativeEvaluationWireVerification =
   | { status: "correlated-native-response" }
   | { status: "unknown-receipt" | "retired-process" | "request-mismatch" | "response-modified" };
-type WireRecord = { request: string; response: string };
+type WireRecord = { invocation: object; request: string; response: string };
 
 
 type PendingRequest = {
@@ -39,6 +39,7 @@ export class RustEvaluationProcess {
   private disposed = false;
   private terminated = false;
   private readonly receipts = new WeakMap<NativeEvaluationWireReceipt, WireRecord>();
+  private readonly dispatchedInvocations = new WeakSet<object>();
 
   constructor(binaryPath: string, dependencies: RustEvaluationProcessDependencies = {}) {
     const spawnProcess = dependencies.spawnProcess ?? spawn;
@@ -88,12 +89,17 @@ export class RustEvaluationProcess {
    * Canvas evaluation/export does not retain an extra wire frame. The
    * receipt is issued at the correlated process response, not by a caller
    * supplying a payload or a repeatable arbitrary evaluation callback. */
-  async requestWithWireReceipt(input: unknown): Promise<NativeEvaluationWireReceipt> {
+  async requestWithWireReceipt(input: unknown, invocation: object): Promise<NativeEvaluationWireReceipt> {
+    // The observation owner supplies a fresh opaque identity before dispatch.
+    // An equal input and genuine earlier response cannot identify this call.
+    if (!invocation || typeof invocation !== "object" || this.dispatchedInvocations.has(invocation))
+      throw new Error("Native wire invocation must be fresh");
+    this.dispatchedInvocations.add(invocation);
     let receipt: NativeEvaluationWireReceipt | undefined;
     await this.requestEnvelope(this.evaluationEnvelope(input), (id, request, response, payload) => {
       this.checkLabelPresentation(payload);
       receipt = Object.freeze({ [nativeReceipt]: true as const, requestId: id, payload });
-      this.receipts.set(receipt, { request, response });
+      this.receipts.set(receipt, { invocation, request, response });
     });
     if (!receipt) throw new Error("Native evaluation did not issue a wire receipt");
     return receipt;
@@ -103,10 +109,11 @@ export class RustEvaluationProcess {
    * correct geometry. Compiler census and operation semantics are separate.
    * Compare exactly the bytes sent (including request id), not a later
    * mutated JS input or merely a payload with the same shape. */
-  verifyWireReceipt(receipt: NativeEvaluationWireReceipt, expectedInput: unknown): NativeEvaluationWireVerification {
+  verifyWireReceipt(receipt: NativeEvaluationWireReceipt, expectedInput: unknown, invocation: object): NativeEvaluationWireVerification {
     if (this.disposed || this.terminated) return { status: "retired-process" };
     const evidence = this.receipts.get(receipt);
     if (!evidence) return { status: "unknown-receipt" };
+    if (evidence.invocation !== invocation) return { status: "request-mismatch" };
     let expected: string;
     try {
       expected = `${JSON.stringify({ id: receipt.requestId, ...this.evaluationEnvelope(expectedInput) })}\n`;

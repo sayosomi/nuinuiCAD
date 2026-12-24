@@ -6532,6 +6532,7 @@ export const activate = (
   const referencePickFeature = registerVscodeReferencePickFeature({
     languageAnalysisSessionFor,
     rustTransport: input => rustProcessOwner.get().request(input) as Promise<EvaluationPayload>,
+    nativeProcess:()=>rustProcessOwner.get(),
     ensureCanvas: (document): VscodeReferencePickCanvasEndpoint | null => {
       const key = documentKey(document);
       let session = sessions.get(key, "canvas");

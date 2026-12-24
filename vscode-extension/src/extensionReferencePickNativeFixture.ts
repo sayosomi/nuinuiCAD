@@ -8,6 +8,7 @@ import { expect, inject, onTestFinished } from "vitest";
 import { isLastGoodDslDocument, type LastGoodDslDocument } from "@nuinuicad/nui-language/document";
 import { createOpenDocumentAnalysisRegistry } from "./openDocumentAnalysisRegistry";
 import type { ExtensionToVscodeMessage } from "../../src/vscode/protocol";
+import { RustEvaluationProcess } from "../../src/node/rustEvaluationProcess";
 import { createRustStdioParityClient } from "../../test/evaluationParitySupport";
 import { type VscodeMultiDocumentHost, type VscodeMultiDocumentDiagnosticsState } from "./multiDocumentHost";
 import { createVscodeModuleMultiDocumentHost } from "./moduleMultiDocumentHost";
@@ -44,12 +45,13 @@ export const setupNative = async <R>(raw: string, key: string | number, value: s
     waitForPickRetirement: (idleListenerCount: number) => Promise<void>;
     undo: () => Promise<unknown>;
   }) => Promise<R>, existingDirectory?: string, rootOnDisk?: string, savedLibrary = library,
-  prepareSavedDependencies?: (dir: string) => Promise<void>, options?: { namespaceTransition?: true }) => {
+  prepareSavedDependencies?: (dir: string) => Promise<void>, options?: { namespaceTransition?: true; nativeTransition?: true }) => {
     const dir = existingDirectory ?? realpathSync(await mkdtemp(join(tmpdir(), "nui-2570-s2a-")));
     const root = rootOnDisk ?? join(dir, "root.nui"), lib = join(dir, "lib.nui");
     const registry = createOpenDocumentAnalysisRegistry({ stagedRootScalarReferenceRoles: true, namespaceTransition: options?.namespaceTransition });
     const host = createVscodeModuleMultiDocumentHost(registry, true);
     const rust = createRustStdioParityClient(process.cwd(), { prebuiltBinaryPath: inject("rustStdioParityBinaryPath" as never) as unknown as string });
+    const nativeProcess=options?.nativeTransition?new RustEvaluationProcess(inject("rustStdioParityBinaryPath" as never) as unknown as string,{localLabelPresentation:true}):undefined;
     let panel: TestPanel | undefined;
     const diagnosticsWaiters = new Set<() => void>();
     const cancelDiagnosticsWaiters = () => { for (const stop of diagnosticsWaiters) stop(); };
@@ -67,6 +69,7 @@ export const setupNative = async <R>(raw: string, key: string | number, value: s
       Object.assign(editor.selection, { anchor, active, start: anchor, end: active, isEmpty: false });
       editor.selections = [editor.selection];
       mocks.evaluateRust = rust.evaluateInput;
+      mocks.actualNativeRustProcess=nativeProcess;
       setup(false, editor, [doc], undefined, () => { registry.start(); host.start(); },
         (context, focus) => { context.subscriptions.push(registry); activate(context, focus, registry); });
       mocks.showTextDocument.mockResolvedValue(editor);
@@ -236,7 +239,7 @@ export const setupNative = async <R>(raw: string, key: string | number, value: s
       });
     } finally {
       cancelDiagnosticsWaiters();
-      panel?.dispose(); host.dispose(); registry.dispose(); await rust.dispose();
+      panel?.dispose(); host.dispose(); registry.dispose(); nativeProcess?.dispose(); mocks.actualNativeRustProcess=undefined; await rust.dispose();
       if (!existingDirectory) await rm(dir, {recursive:true,force:true});
     }
   };

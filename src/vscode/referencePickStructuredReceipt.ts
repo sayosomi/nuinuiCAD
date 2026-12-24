@@ -719,18 +719,25 @@ const moduleArgumentReceivers=(execution:LastGoodDslDocument,target:DslReference
   return missing.size||missingRuntime.size?null:{calls,receivers:[...receivers]};
 };
 
-export const verifyOccupiedModuleArgumentPickCompletion=async(
-  source:LastGoodDslDocument,completed:LastGoodDslDocument,target:DslReferencePickTarget,nextTarget:DslReferencePickTarget,
-  evaluate:(prepared:PreparedRustEvaluation)=>Promise<EvaluationResult>,current:()=>boolean,witness?:StructuredRuntimeWitness
-):Promise<boolean>=>{
+export const occupiedModuleArgumentTransitionOwners=(
+  source:LastGoodDslDocument,completed:LastGoodDslDocument,target:DslReferencePickTarget,nextTarget:DslReferencePickTarget
+)=>{
   const before=completedModuleArgumentSourceAt(source,target),after=completedModuleArgumentSourceAt(completed,nextTarget);
   if(!before||!after||target.sourceAnchor.statementId!==nextTarget.sourceAnchor.statementId||
      !equalFinite(before.definitionId,after.definitionId)||before.parameterIndex!==after.parameterIndex||
      before.label!==after.label||before.geometryInterface!==after.geometryInterface||before.multiplicity!==after.multiplicity||
-     !equalFinite(before.exampleInstanceIds,after.exampleInstanceIds)||!equalFinite(before.exampleRuntimePaths,after.exampleRuntimePaths))return false;
+     !equalFinite(before.exampleInstanceIds,after.exampleInstanceIds)||!equalFinite(before.exampleRuntimePaths,after.exampleRuntimePaths))return null;
   const oldReceivers=moduleArgumentReceivers(source,target,before),newReceivers=moduleArgumentReceivers(completed,nextTarget,after);
-  if(!oldReceivers||!newReceivers||!equalFinite(oldReceivers.calls,newReceivers.calls))return false;
-  return verifyOccupiedReferenceRuntimeCompletion(source,completed,oldReceivers.receivers,newReceivers.receivers,evaluate,current,[],witness);
+  if(!oldReceivers||!newReceivers||!equalFinite(oldReceivers.calls,newReceivers.calls))return null;
+  return {oldReceivers,newReceivers};
+};
+
+export const verifyOccupiedModuleArgumentPickCompletion=async(
+  source:LastGoodDslDocument,completed:LastGoodDslDocument,target:DslReferencePickTarget,nextTarget:DslReferencePickTarget,
+  evaluate:(prepared:PreparedRustEvaluation)=>Promise<EvaluationResult>,current:()=>boolean,witness?:StructuredRuntimeWitness
+):Promise<boolean>=>{
+  const owners=occupiedModuleArgumentTransitionOwners(source,completed,target,nextTarget);
+  return !!owners&&verifyOccupiedReferenceRuntimeCompletion(source,completed,owners.oldReceivers.receivers,owners.newReceivers.receivers,evaluate,current,[],witness);
 };
 
 /** One draft argument uses the same physical named binding as completed

@@ -37,7 +37,7 @@ const scalarValue=(value:ScalarValue|undefined):unknown=>value?.kind==="number"&
   ?{...value,value:finiteCalculation}:value;
 const scalar=(value:ScalarEvaluation|undefined):unknown=>value?.status==="ok"?{...value,value:scalarValue(value.value)}:value;
 const version=(value:BindingVersionRuntimeHistory):unknown=>({...value,evaluation:scalar(value.evaluation)});
-const condition=(value:ConditionEvaluationTrace):unknown=>({...value,finalEvaluation:scalar(value.finalEvaluation),
+export const runtimeConditionScheduleShape=(value:ConditionEvaluationTrace):unknown=>({...value,finalEvaluation:scalar(value.finalEvaluation),
   nodes:value.nodes.map(node=>({...node,evaluation:scalar(node.evaluation),comparisonOperands:node.comparisonOperands&&{
     ...node.comparisonOperands,left:scalarValue(node.comparisonOperands.left),right:scalarValue(node.comparisonOperands.right)
   }}))});
@@ -70,7 +70,7 @@ const projectors={
   // The existing inspection owner normalizes an absent empty map.
   effectiveDrawingModifierResolutions:effectiveDrawingModifierResolutionsFromResult,
   conditionInactiveElementIds:(e:EvaluationResult)=>e.conditionInactiveElementIds,
-  conditionEvaluationTraces:(e:EvaluationResult)=>map(e.conditionEvaluationTraces,condition),
+  conditionEvaluationTraces:(e:EvaluationResult)=>map(e.conditionEvaluationTraces,runtimeConditionScheduleShape),
   dependencyActivationSelections:(e:EvaluationResult)=>e.dependencyActivationSelections,
   forGroupGeneratedRows:(e:EvaluationResult)=>e.forGroupGeneratedRows,
   moduleParameterOccurrences:(e:EvaluationResult)=>e.moduleParameterOccurrences,
