@@ -1491,6 +1491,40 @@ describe("#2570 S2b2 registered mutation contract", () => {
     });
   },20000);
 
+  it("#2997 S3 completes one of two independent pure owners and releases only its own readers",async()=>{
+    const raw=["nui 1","point A=coordinate(x:0,y:0)","point B=coordinate(x:10,y:0)",
+      "const First:point=between(start: <?>,end: B,ratio:0.5)","point FirstOut=from(source:First)",
+      "const Second:point=between(start: A,end: ,ratio:0.5)","point SecondOut=from(source:Second)"].join("\n");
+    await setupNative(raw,"pure:start","<?>",async({run,replies,proof,doc,host,patches,emit,undo,redo,rust})=>{
+      const native=doc as unknown as vscode.TextDocument;
+      const before=await host.unassignedReferencePickSemanticSnapshotFor(native,proof.from);
+      expect(before?.compiled.unassignedReferenceDraft?.excludedStatementIds.size).toBe(4);
+      await run();
+      const graph=await vi.waitFor(()=>{
+        const req=replies().findLast(item=>item.type==="referencePickStartRequest");
+        if(!req?.graphSnapshot)throw Error("Missing first independent pure draft");
+        return req.graphSnapshot;
+      });
+      await emit(graph.result);
+      await emit({...graph.result,status:"confirmed",resultKind:"geometry",references:[{base:"A"}]});
+      const expected=raw.slice(0,proof.from)+"A"+raw.slice(proof.to);
+      await vi.waitFor(()=>expect(patches).toEqual([{...proof,text:"A"}]));
+      const remaining=await vi.waitFor(async()=>{
+        const next=await host.unassignedReferencePickSemanticSnapshotFor(native,expected.lastIndexOf("end: ")+"end: ".length);
+        if(!next||next.sourceText!==expected)throw Error("Await other independent draft");
+        return next;
+      });
+      expect(remaining.compiled.unassignedReferenceDraft?.excludedStatementIds.size).toBe(2);
+      const execution=remaining.compiled.unassignedReferenceDraft?.compiled;
+      if(!execution||!isLastGoodDslDocument(execution))throw Error("Missing retained execution");
+      const evaluation=await rust.evaluate(execution.document.elements,buildEvaluationOptions({compiledDocument:execution,evaluationLimitIndex:undefined}));
+      expect(evaluation.errors).toEqual([]);
+      expect(evaluation.computedGeometry.find(row=>row.name==="FirstOut")).toMatchObject({kind:"point",x:5,y:0});
+      expect(evaluation.computedGeometry.some(row=>row.name==="SecondOut")).toBe(false);
+      await undo();expect(doc.getText()).toBe(raw);await redo();expect(doc.getText()).toBe(expected);
+    });
+  },20000);
+
   it.each(["start","end"] as const)("#2997 S3 completing one of two pure holes keeps the exact unpublished closure (%s)",async key=>{
     const raw=["nui 1","point A=coordinate(x:0,y:0)","point B=coordinate(x:5,y:0)",
       "const Result:point=between(start: <?>,end: <?>,ratio:0.5)","point Out=from(source:Result)"].join("\n");

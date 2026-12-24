@@ -127,8 +127,10 @@ export const pureConstructionSlotForTarget=(compiled:CompiledDslDocument,target:
 /** The static completed pure constructor has its own immutable receiver,
  * never a drawable resolved by name. Structured slots await their indexed
  * receipt; malformed and draft owners are separate proof families. */
-export const occupiedPureConstructionPickSource=(compiled:CompiledDslDocument,target:DslReferencePickTarget)=>{
-  if(!compiled.document||compiled.unassignedReferenceDraft)return null;
+export const completedPureConstructionSourceAt=(compiled:CompiledDslDocument,target:DslReferencePickTarget)=>{
+  // Another independently unfinished owner may keep the authored document
+  // in draft mode while this exact completed value has already been released.
+  if(compiled.unassignedReferenceDraft?.excludedStatementIds.has(target.sourceAnchor.statementId))return null;
   const leaf=pureConstructionSlotForTarget(compiled,target),index=target.sourceAnchor.statementIndex;
   const statement=compiled.statements[index];
   const scope=statement&&authoredReferenceSlotOwnerFor(compiled.statements,statement);
@@ -142,6 +144,9 @@ export const occupiedPureConstructionPickSource=(compiled:CompiledDslDocument,ta
     constructionKind:value.construction.kind};
 };
 
+
+export const occupiedPureConstructionPickSource=(compiled:CompiledDslDocument,target:DslReferencePickTarget)=>
+  compiled.document&&!compiled.unassignedReferenceDraft?completedPureConstructionSourceAt(compiled,target):null;
 
 /** The projected draft is authorized for exact ordinary pure slots, not
  * for an independently malformed value or a structured sibling. */
