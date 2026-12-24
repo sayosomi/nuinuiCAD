@@ -52,7 +52,7 @@ describe("#2570 S2a registered transformCopy slot command (contract fixture)", (
       "instance Other=other::Shape(base: 20)", ...(mode === "root" ? [] : ["}"])].join(mode === "CRLF" ? "\r\n" : "\n");
     const key = mode === "shorthand" ? raw.indexOf("  base, // keep") + 2 : mode === "scalar" ? "size" : mode === "path" ? "track" : "base";
     const old = mode === "shorthand" ? "base" : mode === "scalar" ? "5" : mode === "path" ? "Rail" : mode === "other callee" ? "20" : "Old";
-    await setupNative(raw, key, old, async ({ run, replies, proof, doc, editor, host, rust, emit, patches, undo, savedPath, pickListenerCount, waitForPickRetirement, currentCompleted }) => {
+    await setupNative(raw, key, old, async ({ run, replies, proof, doc, editor, host, rust, emit, patches, undo, savedPath, pickListenerCount, waitForPickRetirement, currentCompleted, redo, runAndWaitForPickStart }) => {
       if (mode === "key") {
         const caret = doc.positionAt(raw.indexOf("base: Old"));
         Object.assign(editor.selection, { anchor: caret, active: caret, start: caret, end: caret, isEmpty: true });
@@ -67,7 +67,8 @@ describe("#2570 S2a registered transformCopy slot command (contract fixture)", (
           return verify(document, snapshot);
         });
       }
-      await run();
+      const scalarRequest=mode==="scalar"||mode==="other callee"?await runAndWaitForPickStart():undefined;
+      if(!scalarRequest)await run();
       if (mode === "invalid default") {
         // Geometry defaults are invalid in the saved provider. Never turn
         // the occupied caller token into an authorized completed point slot.
@@ -86,7 +87,7 @@ describe("#2570 S2a registered transformCopy slot command (contract fixture)", (
         expect(patches).toEqual([]);
         return;
       }
-      const request = await vi.waitFor(() => {
+      const request = scalarRequest??await vi.waitFor(() => {
         const message = replies().findLast(item => item.type === "referencePickStartRequest");
         if (!message?.graphSnapshot) throw new Error("Expected current graph Pick publication");
         return message;
@@ -115,8 +116,26 @@ describe("#2570 S2a registered transformCopy slot command (contract fixture)", (
         return;
       }
       if (mode === "scalar" || mode === "other callee") {
-        expect(request).toMatchObject({ mode: "browse", targetProof: null });
-        expect(patches).toEqual([]);
+        // The old point-only route intentionally refused these formals.
+        // The shared numeric route now admits the exact scalar receiver,
+        // never a geometry replacement of the similarly named point formal.
+        expect(request).toMatchObject({mode:"target-bound",targetProof:{role:"numericPropertyBase",
+          range:proof,oldText:old,numericProperty:{kind:"propertySelectionRequired"}}});
+        const started=request.graphSnapshot!.result;
+        if(started.status!=="started")throw Error("Missing typed numeric Pick");
+        const selected=started.numericCandidates?.find(ref=>sourceReferenceText(ref.reference,true)==="New"&&ref.properties.includes("x"));
+        expect(selected).toBeDefined();expect(patches).toEqual([]);
+        const retired=waitForPickRetirement(idle);await emit(started);
+        await emit({...started,status:"confirmed",resultKind:"numericProperty",reference:selected!.reference,property:"x"});await retired;
+        const changed=raw.slice(0,proof.from)+"New#x"+raw.slice(proof.to);
+        expect(patches).toEqual([{...proof,text:"New#x"}]);expect(doc.getText()).toBe(changed);
+        const compiled=await currentCompleted(changed);
+        const evaluation=evaluationPayloadToResult(await rust.evaluate(compiled.document.elements,
+          buildEvaluationOptions({compiledDocument:compiled,evaluationLimitIndex:undefined})));
+        expect(evaluation.errors).toEqual([]);
+        expect([...evaluation.computedGeometry.values()].find(value=>value.name==="Out")).toMatchObject({kind:"point",x:mode==="scalar"?10:5,y:0});
+        expect([...evaluation.computedGeometry.values()].find(value=>value.name==="Other")).toMatchObject({kind:"point",x:mode==="other callee"?10:20,y:0});
+        await undo();expect(doc.getText()).toBe(raw);await redo();expect(doc.getText()).toBe(changed);
         return;
       }
       const normalizedProof = { from: raw.slice(0, proof.from).replace(/\r\n/g, "\n").length, to: raw.slice(0, proof.to).replace(/\r\n/g, "\n").length };
@@ -161,7 +180,8 @@ describe("#2570 S2a registered transformCopy slot command (contract fixture)", (
       expect([...evaluation.computedGeometry.values()].find(value => value.name === "Other")).toMatchObject({ kind: "point", x: 20, y: 0 });
       await undo();
       expect(doc.getText()).toBe(raw);
-    }, undefined, undefined, dependency, dir => writeFile(join(dir, "other.nui"), other));
+    }, undefined, undefined, dependency, dir => writeFile(join(dir, "other.nui"), other),
+      mode==="scalar"||mode==="other callee"?{nativeTransition:true}:undefined);
   });
 
   it.each(["valid","valid-ja","bad-reference","malformed","other-error","unsupported","formal"] as const)(
