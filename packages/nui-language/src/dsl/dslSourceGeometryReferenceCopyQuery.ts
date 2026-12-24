@@ -163,7 +163,7 @@ export const queryDslSourceGeometryReferenceCopy = (
         if(!local||local.kind!=="resolved"||local.declaration.statementId!==instance.statementId||
            local.declaration.statementIndex!==instance.statementIndex)return null;
       }
-      const proof=resolveSourcePublicModuleMemberReceiver(namespace,hit.index,path,analysis,graph);
+      const proof=resolveSourcePublicModuleMemberReceiver(namespace,hit.index,path,analysis,graph,authority.root);
       if(!proof||proof.instance.statementId!==instance.statementId||proof.instance.statementIndex!==instance.statementIndex||
          proof.definition.statementId!==definition.statementId||
          proof.definition.identity?.documentId!==definition.identity?.documentId)return null;

@@ -248,16 +248,3 @@ it("copies Module-root line and path operands without copying their shadowing Gr
     expect(at(token, "::".length)).toEqual([{ text: token, kind: "full" }]);
   }
 });
-
-it("keeps the typed lineAngle endpoint on both authored operands",()=>{
-  const {compiled,at}=view(["nui 1","namespace G {",
-    "line L=segment(start:(0,0),end:(10,0))",
-    "line M=segment(start:(10,0),end:(10,10))",
-    "const Turn:number=lineAngle(L#end,M#start)","}"]);
-  expect(compiled.diagnostics).toEqual([]);
-  for(const [token,base,endpoint] of [["L#end","L","end"],["M#start","M","start"]] as const)
-    for(const offset of [0,token.length-1])expect(at(token,offset)).toEqual([
-      {text:"::G::"+base+"#"+endpoint,kind:"full"},{text:"G::"+base+"#"+endpoint,kind:"equivalent"},
-      {text:base+"#"+endpoint,kind:"equivalent"},{text:"::G::"+base,kind:"whole"}
-    ]);
-});
