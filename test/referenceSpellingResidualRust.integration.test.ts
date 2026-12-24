@@ -280,3 +280,50 @@ it.each([false,true])("#2985 S3 preserves distinct saved instance origins across
   expect(restored.source.normalizedSource).toBe(text);
   expect(await observe(restored)).toEqual(expected);
 },25_000);
+
+it("#2985 preserves root recipe and range geometry with a saved dependency",async()=>{
+  const rootId=documentIdFromHost("file:///spell-header/root.nui"),libId=documentIdFromHost("file:///spell-header/lib.nui");
+  const library="nui 1\nexport module Decoy() {\npoint A=coordinate(x:90,y:91)\n}\n";
+  const text=["nui 1",'import "./lib.nui" as lib',"instance Other=lib::Decoy()","const N:number=2",
+    "point P=coordinate(x:0,y:0)","line E=segment(start:P,end:(10,0))","reverse E()","move E(from: P,to:(10,1))",
+    "for i in range(min: N,max:3,step:1) {","point Temp=coordinate(x:i,y:7)","}"].join("\n");
+  const ids=(normalizedSource:string,prefix:string)=>new Map(parseDslSnapshot({normalizedSource,sourceRevision:1},true,true).statements.map((_,i)=>[i,prefix+i]));
+  const rootIds=ids(text,"header-root:"),savedIds=ids(library,"header-lib:");
+  const build=async(normalizedSource:string,sourceRevision:number)=>{
+    const source={kind:"root-current" as const,documentId:rootId,normalizedSource,sourceRevision};
+    const graph=await buildMultiDocumentImportGraph({root:source,stagedAuthoredEndpoint:true,namespaceTransition:true,
+      rootStatementIdByStatementIndex:rootIds,savedDependencyStatementIdsForDocument:()=>savedIds,declarationContributors:[moduleDeclarationContributor],
+      loader:{loadSavedDependency:async()=>({status:"loaded" as const,snapshot:{kind:"dependency-saved" as const,documentId:libId,
+        normalizedSource:library,savedSourceFingerprint:savedSourceFingerprintFromHost("header-lib-v1")}})}});
+    const artifact=graph.nodes.get(rootId)!.artifact;
+    const compiled=compileDslDocument(normalizedSource,{sourceRevision,preparsed:artifact.parsed,
+      assignedStatementIds:artifact.statementIdByStatementIndex,namespaceTransition:true,stagedRootScalarReferenceRoles:true,
+      moduleRuntimeContext:createModuleRuntimeContext(graph,analyzeMultiDocumentModuleSemantics(graph,{stagedRootScalarReferenceRoles:true}))});
+    expect(compiled.diagnostics.filter(d=>d.severity==="error")).toEqual([]);
+    if(!isLastGoodDslDocument(compiled))throw Error("expected valid source");
+    return {source,compiled};
+  };
+  const observe=async({compiled}:Awaited<ReturnType<typeof build>>)=>{
+    const prepared=prepareRustEvaluation(compiled.document.elements,buildEvaluationOptions({compiledDocument:compiled,evaluationLimitIndex:undefined}));
+    expect(prepared.rustEligible).toBe(true);
+    const result=await evaluatePreparedRust(prepared,request=>native.evaluateInput(request));
+    expect(result.errors).toEqual([]);
+    expect(result.computedGeometry.size).toBeGreaterThan(3);
+    return [...result.computedGeometry.entries()];
+  };
+  let current=await build(text,1);
+  const expected=await observe(current);
+  for(const [marker,name,direction] of [
+    ["reverse E","E","expand"],["from: P","P","expand"],["min: N","N","expand"],
+    ["reverse ::E","::E","shorten"],["from: ::P","::P","shorten"],["min: ::N","::N","shorten"]
+  ] as const){
+    const raw=current.source.normalizedSource;
+    const from=raw.indexOf(marker)+marker.length-name.length;
+    const newText=direction==="expand"?"::"+name:name.slice(2);
+    expect(queryDslReferenceSpellingEdits(current.source,current.compiled,from+name.length)[direction])
+      .toEqual({from,to:from+name.length,expectedText:name,newText});
+    current=await build(raw.slice(0,from)+newText+raw.slice(from+name.length),current.source.sourceRevision+1);
+    expect(await observe(current)).toEqual(expected);
+  }
+  expect(current.source.normalizedSource).toBe(text);
+},25_000);

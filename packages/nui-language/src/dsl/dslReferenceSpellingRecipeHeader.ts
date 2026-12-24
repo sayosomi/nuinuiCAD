@@ -36,7 +36,7 @@ export const rootSimpleRecipeHeaderSpellingSiteAt = (
   const map = compiled.statementMap;
   const namespace = compiled.sourceLexicalNamespace;
   if (use.kind !== "transformation" || use.sourceRevision !== source.sourceRevision ||
-      !compiled.document || compiled.moduleRuntimeContext || !namespace || !map ||
+      !compiled.document || !namespace || !map ||
       map.sourceRevision !== source.sourceRevision) return null;
   const oneOrTwo = use.construction === "move" || use.construction === "mirrorMove";
   const endpointOperation = use.construction === "extend" || use.construction === "edge";
@@ -181,7 +181,7 @@ export const rootRecipeNamedPointSpellingSiteAt = (
   const namespace = compiled.sourceLexicalNamespace;
   if (use.kind !== "transformation" || use.sourceRevision !== source.sourceRevision ||
       (use.construction !== "extend" && use.construction !== "move" && use.construction !== "mirrorMove") ||
-      !compiled.document || compiled.moduleRuntimeContext || !namespace || map?.sourceRevision !== source.sourceRevision) return null;
+      !compiled.document || !namespace || map?.sourceRevision !== source.sourceRevision) return null;
   const selected = rootGroupRecipe(compiled, use, useIndex);
   if (!selected) return null;
   const { recipe, scopeId } = selected;

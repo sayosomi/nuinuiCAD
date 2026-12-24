@@ -9777,3 +9777,41 @@ it.each([false,true])("#2985 S3 registered saved-forwarded point receiver roundt
     finally{await rm(folder,{recursive:true,force:true});}
   }
 },15_000);
+
+it.each([
+  ["reverse E()","reverse E","E"],["move E(from: P,to:(10,1))","from: P","P"],
+  ["for i in range(min: N,max:3,step:1) {\npoint Temp=coordinate(x:i,y:0)\n}","min: N","N"]
+])("#2985 S3 root header registered command uses a current saved graph: %s",async(body,marker,name)=>{
+  const folder=realpathSync(await mkdtemp(join(tmpdir(),"nui-2985-header-")));
+  const path=join(folder,"root.nui"),library=join(folder,"library.nui");
+  const dependency="nui 1\nexport module Shape() {\npoint A=coordinate(x:90,y:91)\n}\n";
+  const source=["nui 1",'import "./library.nui" as lib',"instance Other=lib::Shape()","const N:number=2",
+    "point P=coordinate(x:0,y:0)","line E=segment(start:P,end:(10,0))",body].join("\n");
+  const from=source.lastIndexOf(marker)+marker.length-name.length;
+  const expanded=source.slice(0,from)+"::"+name+source.slice(from+name.length);
+  let context:ReturnType<typeof setup>|undefined;
+  try{
+    await writeFile(path,source);await writeFile(library,dependency);
+    const doc=documentFor(path,`file://${path}`,source);doc.languageId="nui";
+    const raw=doc.getText;doc.getText=(range?:vscode.Range)=>range?raw().slice(doc.offsetAt(range.start),doc.offsetAt(range.end)):raw();
+    const editor=editorFor(doc);
+    const select=(offset:number)=>{const at=doc.positionAt(offset);editor.selection={anchor:at,active:at,start:at,end:at};editor.selections=[editor.selection];};
+    select(from+1);
+    context=setup(false,editor,[doc],undefined,undefined,activateProductionEntry);
+    const native=doc as unknown as vscode.TextDocument;
+    const host=(await import("./multiDocumentHost")).activeVscodeMultiDocumentHost()!;
+    const ready=()=>vi.waitFor(()=>expect(host.diagnosticsStateFor(native)).toMatchObject({
+      status:"current",owner:"multi-document",documentVersion:doc.version
+    }));
+    await ready();await commandHandlerFor("nuinuiCAD.expandReference")!();
+    expect(editor.editBuilder.replace).toHaveBeenCalledExactlyOnceWith({start:doc.positionAt(from),end:doc.positionAt(from+name.length)},"::"+name);
+    expect(editor.edit).toHaveBeenLastCalledWith(expect.any(Function),{undoStopBefore:true,undoStopAfter:true});
+    doc.setSourceText(expanded);doc.version++;emitDocumentChange(doc);await ready();select(from+name.length+2);
+    await commandHandlerFor("nuinuiCAD.shortenReference")!();
+    expect(editor.editBuilder.replace).toHaveBeenLastCalledWith({start:doc.positionAt(from),end:doc.positionAt(from+name.length+2)},name);
+    expect(editor.editBuilder.replace).toHaveBeenCalledTimes(2);
+  }finally{
+    try{for(const sub of context?.subscriptions??[])sub.dispose();}
+    finally{await rm(folder,{recursive:true,force:true});}
+  }
+},15_000);

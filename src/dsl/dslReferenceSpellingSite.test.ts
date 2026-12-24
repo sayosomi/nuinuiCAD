@@ -750,3 +750,20 @@ it("#2608 shortens an exact generated endpoint receiver in a closed Module with 
   expect(partTarget(wrong)).not.toEqual(partTarget(compiled));
   expect(queryDslReferenceSpellingEdits({ ...source, sourceRevision: 18 }, compiled, from)).toEqual({});
 });
+
+it.each([
+  ["reverse E()","reverse E","E"],["move E(from: P,to:(10,1))","from: P","P"],
+  ["for i in range(min: N,max:3,step:1) {\npoint Temp=coordinate(x:i,y:0)\n}","min: N","N"]
+])("#2985 root header with a current saved graph %s",async(body,marker,name)=>{
+  const text=["nui 1",'import "./lib.nui" as lib',"instance Decoy=lib::Shape()","const N:number=2",
+    "point P=coordinate(x:0,y:0)","line E=segment(start:P,end:(10,0))",body].join("\n");
+  const {source,compiled}=await compileGraph(text);
+  const from=text.lastIndexOf(marker)+marker.length-name.length;
+  const long="::"+name;
+  expect(queryDslReferenceSpellingEdits(source,compiled,from+1).expand)
+    .toEqual({from,to:from+name.length,expectedText:name,newText:long});
+  const qualified=await compileGraph(text.slice(0,from)+long+text.slice(from+name.length));
+  expect(queryDslReferenceSpellingEdits(qualified.source,qualified.compiled,from+long.length-1).shorten)
+    .toEqual({from,to:from+long.length,expectedText:long,newText:name});
+
+});
