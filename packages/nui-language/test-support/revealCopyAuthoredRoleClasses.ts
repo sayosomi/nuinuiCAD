@@ -5,6 +5,8 @@ import type { DslGeometryDeclarationCategory } from "../src/dsl/dslConstructions
  * silently inherit a Reveal/Copy disposition. Carriers are not independent
  * targets; they require the concrete typed nested occurrence in later stages. */
 export const revealCopyAuthoredRoleClasses = {
+  builtinArgumentLabel: ["scalar.call.named-label", "namedArgField.name"],
+  moduleArgumentLabel: ["statement.moduleInstance.argument-label", "moduleArgumentField.label"],
   typedCarrier: [
     "argument.point.coordinate.x", "argument.point.coordinate.y", "argument.point.offset.dx",
     "argument.point.offset.dy", "argument.point.polar.angle", "argument.point.polar.distance",
@@ -42,7 +44,7 @@ export const revealCopyAuthoredRoleClasses = {
     "builtin.nameOf.0.0", "builtin.sourceName.0.0", "statement.print.scale",
     "statement.svg.scale", "statement.moduleDefinition.parameter", "statement.recordDefinition.field",
     "statement.recordDefinition.computed-field", "statement.recordComputedField.initializer", "statement.modifierProperty.property-expression",
-    "statement.moduleInstance.argument-label", "statement.moduleInstance.argument-value", "statement.element.argument",
+    "statement.moduleInstance.argument-value", "statement.element.argument",
     "statement.element.for-binder", "statement.element.for-source", "statement.element.carry",
     "statement.transformation.argument", "statement.place.placement-expression", "statement.typedDeclaration.initializer",
     "statement.next.carry-target", "statement.next.expression", "scalar.reference.name-or-local-argument",
@@ -52,7 +54,7 @@ export const revealCopyAuthoredRoleClasses = {
     "scalar.recordFieldCollectionIndex.index", "scalar.optionalMember.receiver", "scalar.optionalMember.member",
     "scalar.unary.operand", "scalar.binary.left", "scalar.binary.right",
     "scalar.pointOffset.dx", "scalar.pointOffset.dy", "scalar.group.expression",
-    "scalar.call.named-label", "scalar.call.argument", "scalar.valueIf.condition",
+    "scalar.call.argument", "scalar.valueIf.condition",
     "scalar.valueIf.then", "scalar.valueIf.else", "scalar.valueMatch.scrutinee",
     "scalar.valueMatch.binder", "scalar.valueMatch.arm-expression", "typed.reference.binding",
     "typed.collectionIndex.collection", "typed.collectionIndex.index", "typed.geometryProperty.index",
@@ -64,9 +66,9 @@ export const revealCopyAuthoredRoleClasses = {
     "semantic.recordField", "module.moduleElementLocalVariable", "module.moduleIteration",
     "module.documentBinding", "parameterKind.number", "parameterKind.boolean",
     "parameterKind.choice", "parameterKind.text", "moduleParameterField.defaultValue",
-    "moduleArgumentField.label", "moduleArgumentField.value", "recordField.defaultInitializer",
+    "moduleArgumentField.value", "recordField.defaultInitializer",
     "matchArmField.binder", "matchArmField.expression", "positionalArgField.expression",
-    "namedArgField.name", "namedArgField.expression", "carryField.initializer",
+    "namedArgField.expression", "carryField.initializer",
     "modifierPropertyField.value",
   ],
   geometryOperand: [

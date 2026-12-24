@@ -48,6 +48,12 @@ const authoredClassDisposition={
     pending(5,"Property site resolves the base geometry, then exact output placement"),na("Numeric geometry-property expression is not a Source geometry reference-copy operand; endpoints are independent geometry roles."),authoredOnly),
   declaration:sourceProof("Geometry or geometry-bearing declaration; actual type, author owner, public/const distinction required"),
   typedCarrier:sourceProof("Container for a potentially geometry-bearing nested occurrence; the field itself is not evidence of geometry"),
+  builtinArgumentLabel:cells(na("Builtin named label is not a Reveal semantic operand; containing owner fallback is separate."),
+    na("Builtin label is not an Output semantic operand; owner policy is separate."),
+    pending(6,"Named builtin label is copyable only for a single proved geometry argument; the expression is a separate role"),authoredOnly),
+  moduleArgumentLabel:cells(pending(2,"Exact named geometry Module argument label only; scalar labels and shorthand are not geometry targets"),
+    na("Output authored-code query does not promote exact named Module argument labels; owner fallback is separate."),
+    pending(6,"Exact named geometry argument label only; its expression is separately classified"),authoredOnly),
   structuralTarget:cells(pending(4,"Prove existing Canvas owner/container applicability without treating namespace as a drawable"),
     pending(5,"Prove existing output/layout/place/geometry-set/instance applicability"),pending(6,"Prove a legal geometry reference or explicit absence; do not copy an output or namespace as geometry"),authoredOnly),
   syntaxOnly:cells(noPrimary,noPrimary,noPrimary,authoredOnly),
@@ -130,7 +136,11 @@ const semanticRows=[
   ...typedRows("geometryTarget",geometryTargets,semanticDisposition),
   ...typedRows("propertyTarget",propertyTargets,reason=>cells(pending(3,reason+"; prove exact base geometry"),pending(5,reason+"; map base to correct placement"),na("Property itself is not Source geometry Copy target."),pending(7,reason+"; numeric Canvas leaves require exact reference proof"))),
   ...typedRows("referenceRole",referenceRoles,semanticDisposition),
-  ...typedRows("authoredTarget",sourceSemanticKinds,semanticDisposition),
+  ...typedRows("authoredTarget",sourceSemanticKinds,reason=>reason===sourceSemanticKinds["geometry-property"]
+    ?cells(pending(3,"Exact base geometry and runtime realization for a numeric property"),pending(5,"Map the property's base geometry to exact output placement"),
+      na("The numeric property site itself is not a Source geometry-reference Copy target."),
+      pending(7,"Numeric Canvas property leaves require separately proved selected geometry and legal spelling"))
+    :semanticDisposition(reason)),
   ...typedRows("declarationCategory",declarationCategories,sourceProof),
   ...typedRows("cadElement",cadElementKinds,runtimeDisposition),
   ...typedRows("computed",computedKinds,runtimeDisposition),
@@ -235,6 +245,16 @@ const verifyLedger=(inventory:readonly {id:string;shape:string}[],rows:readonly 
     byId.delete(required.id);
   }
   if(byId.size)throw Error("unknown role "+[...byId.keys()][0]);
+  // Every successfully executed, independently assigned proof link must
+  // also remain present in its exact ledger cell. Losing an attachment or
+  // downgrading a proof to pending cannot silently erase the obligation.
+  const byRole=new Map(rows.map(row=>[row.id,row]));
+  for(const [proof,links] of evidence)for(const link of links){
+    const last=link.lastIndexOf("/"),id=link.slice(0,last),operation=link.slice(last+1) as Operation;
+    const cell=byRole.get(id)?.operations[operation];
+    if(!cell||!((cell.status==="existing-proof"&&cell.evidence===proof)||cell.partialEvidence===proof))
+      throw Error("proof link removed "+link);
+  }
 };
 
 const view=(lines:string[])=>{
@@ -246,7 +266,6 @@ const view=(lines:string[])=>{
   if(!isLastGoodDslDocument(compiled))throw Error("Expected complete source");
   return{source,compiled,at:(token:string)=>{const from=normalizedSource.indexOf(token);if(from<0)throw Error("Missing token "+token);return from;}};
 };
-const verified=new Map<string,ReadonlySet<string>>();
 const proofCases=[
   {id:"canvas-endpoint",roles:["baseline.canvasOperand/canvasReveal","authored.argument.point.offset.from/canvasReveal",
     "geometryTarget.sourceGeometry/canvasReveal","referenceRole.derivedPoint/canvasReveal","authoredTarget.geometry-reference/canvasReveal","canvasTarget.semantic/canvasReveal","condition.endpoint/canvasReveal"],run:()=>{
@@ -287,10 +306,13 @@ const proofCases=[
   }}
 ] as const;
 describe("#2947 four operation coverage ledger",()=>{
-  for(const proof of proofCases)it("actual "+proof.id,()=>{
-    proof.run();verified.set(proof.id,new Set(proof.roles));
-  });
-  it("classifies the actual authored census and requires operation-specific executed evidence",()=>{
+  it("executes all representative proofs and checks the independent role/evidence census in isolation",()=>{
+    // Proof bodies and receipt validation are one isolated test: execution
+    // order/shuffling cannot hide a proof or fail a valid independent case.
+    const verified=new Map<string,ReadonlySet<string>>();
+    for(const proof of proofCases){
+      proof.run();verified.set(proof.id,new Set(proof.roles));
+    }
     // Semantic/runtime discriminants have compile-time exhaustive typed maps;
     // the independent authored inventory is compared at runtime.
     const inventory=[...requiredAuthoredRows(authoredInventory()),...requiredTypedRows,...requiredBaselineRows];
@@ -306,5 +328,11 @@ describe("#2947 four operation coverage ledger",()=>{
     expect(()=>verifyLedger(inventory,[...ledger,ledger[0]!],verified)).toThrow("duplicate role");
     expect(()=>verifyLedger(inventory,ledger,new Map([...verified].filter(([id])=>id!=="source-copy")))).toThrow("missing/unrelated verification");
     expect(()=>verifyLedger(inventory,ledger,new Map([...verified].map(([id,roles])=>[id,id==="source-copy"?new Set(["baseline.canvasOperand/canvasReveal"]):roles])))).toThrow("missing/unrelated verification");
+    const removeLink=ledger.map(row=>row.id==="condition.endpoint"?{...row,operations:{...row.operations,sourceCopy:{...row.operations.sourceCopy,partialEvidence:undefined}}}:row);
+    expect(()=>verifyLedger(inventory,removeLink,verified)).toThrow("proof link removed condition.endpoint/sourceCopy");
+    const downgrade=ledger.map(row=>row.id==="baseline.canvasOperand"?{...row,operations:{...row.operations,canvasReveal:pending(4,"Wrongly downgraded proof")}}:row);
+    expect(()=>verifyLedger(inventory,downgrade,verified)).toThrow("proof link removed baseline.canvasOperand/canvasReveal");
+    expect(ledger.find(row=>row.id==="authored.scalar.call.named-label")?.operations.canvasReveal.status).toBe("not-applicable");
+    expect(ledger.find(row=>row.id==="authoredTarget.geometry-property")?.operations.sourceCopy.status).toBe("not-applicable");
   });
 });
