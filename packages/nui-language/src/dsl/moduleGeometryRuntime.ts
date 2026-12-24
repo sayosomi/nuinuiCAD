@@ -22,7 +22,7 @@ import type {
 import { moduleMutationOwnershipDiagnostics } from "./moduleMutationOwnership";
 import { buildModuleGeometryArrayRuntime } from "./moduleGeometryArrayRuntime";
 import {
-  boundModuleGeometryExport,
+  boundModuleGeometryExport, boundModuleGeometryViewExport,
   diagnosticForExport,
   diagnosticForExportNamespace,
   geometryCarrySourceForTarget,
@@ -137,7 +137,7 @@ export type ModuleGeometryRuntimeCompilation = {
     currentPath: readonly string[]
   ) => RuntimeGeometryInputTarget | null;
   /** The canonical public binding, as well as the lowered input it supplies. */
-  resolvePublishedGeometryInput?: (target: ModulePublishedGeometryLookup | Extract<ModuleGeometrySourceTarget, { kind: "deferredModuleExport" }>, instancePath: readonly string[]) => {
+  resolvePublishedGeometryInput?: (target: ModulePublishedGeometryLookup | Extract<ModuleGeometrySourceTarget, { kind: "deferredModuleExport" | "instanceViewMember" }>, instancePath: readonly string[]) => {
     instancePath: readonly string[];
     exported: Extract<ResolvedModuleExport, { kind: "geometry" }>;
     input: RuntimeGeometryInputTarget;
@@ -910,11 +910,15 @@ export const buildModuleGeometryRuntime = ({
     resolvePropertyTarget,
     resolveBuiltinTarget,
     resolvePublishedGeometryInput: (target, instancePath) => {
-      const exactInstance = target.instanceIdentity ? moduleRuntimeContext?.instanceFor(target.instanceIdentity) : undefined;
-      if(moduleRuntimeContext && target.instanceIdentity && !exactInstance)return undefined;
-      const childPath = exactInstance && moduleRuntimeContext
-        ? moduleRuntimeContext.runtimePathForInstance(instancePath,exactInstance) : undefined;
-      const binding = boundModuleGeometryExport(target, instancePath, contextsByPath, exportsByPath, childPath);
+      const binding = "kind" in target&&target.kind==="instanceViewMember"
+        ? boundModuleGeometryViewExport(target,instancePath,contextsByPath,exportsByPath)
+        : (() => {
+          const exactInstance = target.instanceIdentity ? moduleRuntimeContext?.instanceFor(target.instanceIdentity) : undefined;
+          if(moduleRuntimeContext && target.instanceIdentity && !exactInstance)return undefined;
+          const childPath = exactInstance && moduleRuntimeContext
+            ? moduleRuntimeContext.runtimePathForInstance(instancePath,exactInstance) : undefined;
+          return boundModuleGeometryExport(target,instancePath,contextsByPath,exportsByPath,childPath);
+        })();
       const input = binding && geometryInputTargetSourceForAlias(binding.alias);
       if (!binding || !input) return undefined;
       return { instancePath: binding.instancePath, exported: binding.exported, input,

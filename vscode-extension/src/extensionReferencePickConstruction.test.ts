@@ -2820,16 +2820,25 @@ it.each(["root","module"].flatMap(scope=>[false,true].map(saved=>({scope,saved})
     },undefined,undefined,undefined,undefined,{nativeTransition:true});
   },60000);
 
-it.each(["unused","direct","scalar","forward","nested","forged","stale"] as const)("#3012 native explicit Module export RHS %s",async(mode)=>{
-  const source=["nui 1",
+it.each(["unused","direct","scalar","property","measurement","text","forward","nested","view","external","external-forward","external-scalar","forged","stale"] as const)("#3012 native explicit Module export RHS %s",async(mode)=>{
+  const source=["nui 1",...(mode.startsWith("external")?['import "./lib.nui" as lib']:[]),
     "module Shape(x:number) {","point Old=coordinate(x:x,y:0)","point NewPoint=coordinate(x:x+20,y:10)",
     "point Fixed=coordinate(x:x+50,y:7)","export { Public: Old, Keep:Fixed }","}",
     ...(mode==="forward"?["module Outer(x:number) {","instance Inner=Shape(x:x)","export { Public: Inner.Public, Keep:Inner.Keep }","}"]:[]),
     ...(mode==="nested"?["module Consumer(base:point) {","point Read=offset(from:base,dx:1,dy:2)","export { Read }","}"]:[]),
+    ...(mode==="view"?["module Consumer(base:instance Shape) {","point Read=offset(from:base.Public,dx:1,dy:2)","const VX:number=base.Public#x","point ReadScalar=coordinate(x:VX,y:5)","export { Read }","}"]:[]),
+    ...(mode==="text"?["module Consumer(base:point) {",'text Read=label(text:"x=${base#x}",anchor:(2,3),size:3)',"}"]:[]),
     "example {","instance A="+(mode==="forward"?"Outer":"Shape")+"(x:0)","instance B="+(mode==="forward"?"Outer":"Shape")+"(x:80)",
     ...(mode==="direct"||mode==="forward"?["line Read=segment(start:A.Public,end:A.Keep)","point Other=offset(from:B.Public,dx:1,dy:2)"]:[]),
     ...(mode==="scalar"?["const X: number=A.Public#x","point Read=coordinate(x:X,y:7)"]:[]),
+    ...(mode==="property"?["point Read=coordinate(x:A.Public#x,y:A.Keep#x)"]:[]),
+    ...(mode==="measurement"?["point Read=coordinate(x:distance(A.Public,A.Keep),y:7)"]:[]),
+    ...(mode==="text"?["instance C=Consumer(base:A.Public)","instance D=Consumer(base:B.Keep)"]:[]),
     ...(mode==="nested"?["instance C=Consumer(base:A.Public)","instance D=Consumer(base:B.Keep)"]:[]),
+    ...(mode==="view"?["instance C=Consumer(base:A)","instance D=Consumer(base:B)"]:[]),
+    ...(mode==="external"||mode==="external-forward"?["instance C=lib::Consumer(base:A.Public)","instance D=lib::Consumer(base:B.Keep)"]:[]),
+    ...(mode==="external-forward"?["point Read=offset(from:C.Public,dx:1,dy:2)","point Other=offset(from:D.Public,dx:1,dy:2)"]:[]),
+    ...(mode==="external-scalar"?["instance C=lib::Consumer(base:A.Public#x)","instance D=lib::Consumer(base:B.Keep#x)"]:[]),
     "point Unrelated=coordinate(x:4,y:7)","}"].join("\n");
   const from=source.indexOf("Public: Old")+"Public: ".length;
   await setupNative(source,from,"Old",async({doc,runAndWaitForPickStart,emit,patches,pickListenerCount,waitForPickRetirement,currentCompleted,rust,undo,redo})=>{
@@ -2864,11 +2873,28 @@ it.each(["unused","direct","scalar","forward","nested","forged","stale"] as cons
     const a=await evalFor(before),b=await evalFor(after);expect(b.errors).toEqual([]);
     for(const row of a.computedGeometry.values())if(["Old","NewPoint","Fixed","Unrelated"].includes(row.name))expect(b.computedGeometry.get(row.elementId)).toEqual(row);
     const readers=[...b.computedGeometry.values()].filter(row=>["Read","Other"].includes(row.name));
-    if(mode==="direct"||mode==="forward"||mode==="scalar")expect(readers.some(row=>JSON.stringify(row)!==JSON.stringify(a.computedGeometry.get(row.elementId)))).toBe(true);
-    if(mode==="nested")expect(readers.filter(row=>JSON.stringify(row)!==JSON.stringify(a.computedGeometry.get(row.elementId)))).toHaveLength(1);
+    if(mode==="direct"||mode==="forward"||mode==="scalar"||mode==="property"||mode==="measurement"||mode==="text")expect(readers.some(row=>JSON.stringify(row)!==JSON.stringify(a.computedGeometry.get(row.elementId)))).toBe(true);
+    if(mode==="nested"||mode.startsWith("external"))expect(readers.filter(row=>JSON.stringify(row)!==JSON.stringify(a.computedGeometry.get(row.elementId)))).toHaveLength(1);
+    if(mode==="view")expect(readers.filter(row=>JSON.stringify(row)!==JSON.stringify(a.computedGeometry.get(row.elementId)))).toHaveLength(2);
+    if(mode==="direct"){
+      const {queryDslReferencePickTarget}=await import("@nuinuicad/nui-language");
+      const {moduleExportPickTransitionSeeds}=await import("../../src/vscode/referencePickModuleExportReceipt");
+      const target=(compiled:typeof before)=>queryDslReferencePickTarget({source:compiled.moduleRuntimeContext!.graph.rootSource,position:from,
+        semantic:{compiled,sourceRevision:compiled.spans.sourceMap.sourceRevision}})!;
+      expect(moduleExportPickTransitionSeeds(before,after,target(before),target(after))).not.toBeNull();
+      const reader=after.document.elements.find(row=>row.name==="Read")!;
+      if(reader.type!=="line")throw Error("Direct-reader fixture lost segment");
+      // The selected alias changes only start. A different leaf on that
+      // exact receiver must not be licensed by the owner's seed.
+      const forged={...after,document:{...after.document,elements:after.document.elements.map(row=>
+        row.id===reader.id?{...reader,endPoint:reader.startPoint}:row)}};
+      expect(moduleExportPickTransitionSeeds(before,forged,target(before),target(forged))).toBeNull();
+    }
     await undo();expect(doc.getText()).toBe(source);
     await redo();expect(doc.getText()).toBe(final);
-  },undefined,undefined,undefined,undefined,{nativeTransition:true});
+  },undefined,undefined,mode==="external-forward"?"nui 1\nmodule Inner(base:point) {\npoint Internal=offset(from:base,dx:1,dy:2)\nexport { Internal }\n}\nexport module Consumer(base:point) {\ninstance Child=Inner(base:base)\nexport { Public:Child.Internal }\n}":
+      mode==="external-scalar"?"nui 1\nexport module Consumer(base:number) {\npoint Read=coordinate(x:base,y:2)\nexport {Read}\n}":
+      mode==="external"?"nui 1\nexport module Consumer(base:point) {\npoint Read=offset(from:base,dx:1,dy:2)\nexport {Read}\n}":undefined,undefined,{nativeTransition:true});
 },60000);
 
 it("#2651 registered native generated export RHS preserves other members",async()=>{

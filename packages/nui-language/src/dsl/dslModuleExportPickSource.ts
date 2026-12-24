@@ -1,7 +1,7 @@
 import type { CompiledDslDocument } from "./dslDocument";
 import type { DslReferencePickTarget } from "./dslReferencePickQuery";
 import { publicSlotTarget } from "./moduleSemanticEditor";
-import { createDslSemanticOccurrenceIndex, dslSemanticOccurrenceSet, dslSemanticIdentityKey, type DslSemanticIdentity } from "./dslSemanticOccurrenceIndex";
+import { createDslSemanticOccurrenceIndex, savedModuleOccurrenceSourceView, dslSemanticOccurrenceSet, dslSemanticIdentityKey, type DslSemanticIdentity } from "./dslSemanticOccurrenceIndex";
 import { authoredLogicalStatementIndexForRange, sourceOwnerForRuntimeElementId } from "./sourceOwnership";
 import { exactPhysicalSpan } from "./dslDiagnosticSpan";
 import { staticModuleOccurrencesFor } from "./referencePickExampleOccurrenceScope";
@@ -9,6 +9,7 @@ import { moduleScalarBindingIdFor, moduleParameterScalarBindingIdFor } from "../
 import { bindingIdForStableStatementId } from "../scalars/bindingCatalog";
 import { geometryValueOccurrenceKey } from "../model/geometryValueOccurrence";
 import { typedDependencyEndpointId, type TypedDependencyEndpoint } from "../scalars/typedDependencyGraph";
+import type { DocumentId } from "../document/multiDocumentPrimitives";
 import type { LastGoodDslDocument } from "../document/canonicalDocument";
 import type { ModuleGeometryReferenceSite, ModuleGeometrySourceTarget, ModuleGeometryPropertySourceTarget } from "./moduleSemanticTypes";
 
@@ -44,17 +45,23 @@ type LoweredReader={
 };
 
 /** Authored readers of a public slot are found by public identity, never by
- * the terminal geometry ID. Forwarding exports and local formal parameters
+ * the terminal geometry ID. Forwarding exports and document-qualified formal parameters
  * are additional identities in the same worklist. */
 export const moduleExportPickReaders = (compiled:LastGoodDslDocument,target:DslReferencePickTarget) => {
   const selected=completedModuleExportPickSource(compiled,target),context=compiled.moduleRuntimeContext;
   if(!selected||!context?.valid||!compiled.moduleSemanticAnalysis||!compiled.typedDependencyGraph)return null;
-  const source=context.graph.rootSource,analysis=compiled.moduleSemanticAnalysis;
-  const index=createDslSemanticOccurrenceIndex(compiled);
+  const rootView={compiled,source:context.graph.rootSource,index:createDslSemanticOccurrenceIndex(compiled)};
+  const sourceViews=new Map<DocumentId,NonNullable<ReturnType<typeof savedModuleOccurrenceSourceView>>>([[context.rootDocumentId,rootView]]);
+  const sourceViewFor=(documentId:DocumentId)=>{
+    const existing=sourceViews.get(documentId);if(existing)return existing;
+    const view=savedModuleOccurrenceSourceView(context,documentId);
+    if(view)sourceViews.set(documentId,view);
+    return view;
+  };
   const initialPaths=staticModuleOccurrencesFor(context,{documentId:context.rootDocumentId,localIdentity:selected.definition.statementId}).map(row=>row.runtimeInstancePath);
   if(!initialPaths.length)return null;
-  type Item={identity:DslSemanticIdentity;path:readonly string[]};
-  const queue:Item[]=initialPaths.map(path=>({identity:{kind:"module",target:selected.identity},path}));
+  type Item={identity:DslSemanticIdentity;documentId:DocumentId;path:readonly string[]};
+  const queue:Item[]=initialPaths.map(path=>({identity:{kind:"module",target:selected.identity},documentId:context.rootDocumentId,path}));
   const visited=new Set<string>();
   const receivers=new Map<string,{endpoint:TypedDependencyEndpoint; fields:Set<string>; spans:{start:number;end:number}[]; dependencies:Set<string>;reads:Map<string,LoweredReader>}>();
   const runtime=compiled.moduleGeometryRuntime;
@@ -62,9 +69,9 @@ export const moduleExportPickReaders = (compiled:LastGoodDslDocument,target:DslR
   const elements=new Map(compiled.document.elements.map(row=>[row.id,row]));
   const lower=(target:ModuleGeometrySourceTarget|ModuleGeometryPropertySourceTarget|null|undefined,path:readonly string[])=>{
     if(!target)return null;
-    if(target.kind==="deferredModuleExportProperty"||target.kind==="parameterProperty")
+    if(target.kind==="deferredModuleExportProperty"||target.kind==="parameterProperty"||target.kind==="instanceViewMemberProperty")
       return runtime.resolvePropertyTarget(target,path,elements)??null;
-    if(target.kind==="deferredModuleExport"||target.kind==="parameter")
+    if(target.kind==="deferredModuleExport"||target.kind==="parameter"||target.kind==="instanceViewMember")
       return runtime.resolveInputTarget!(target,path);
     return null;
   };
@@ -74,20 +81,23 @@ export const moduleExportPickReaders = (compiled:LastGoodDslDocument,target:DslR
     return null;
   };
   const publicBindings=new Map<string,{path:readonly string[];input:RuntimeGeometryInputTarget}>();
-  const lineage:{identity:string;statementId:string;relativeFrom:number;relativeTo:number;path:readonly string[]}[]=[];
+  const lineage:{identity:string;documentId:DocumentId;statementId:string;relativeFrom:number;relativeTo:number;path:readonly string[]}[]=[];
   const add=(endpoint:TypedDependencyEndpoint,fields:readonly string[],spans:readonly {start:number;end:number}[],dependencies:readonly string[],reads:readonly LoweredReader[]=[])=>{
     const id=typedDependencyEndpointId(endpoint),old=receivers.get(id);
     const row=old??{endpoint,fields:new Set<string>(),spans:[],dependencies:new Set<string>(),reads:new Map<string,LoweredReader>()};
     fields.forEach(key=>row.fields.add(key));row.spans.push(...spans);dependencies.forEach(id=>row.dependencies.add(id));for(const read of reads)row.reads.set(read.key,read);receivers.set(id,row);
   };
   for(let i=0;i<queue.length;i++){
-    const {identity,path:targetPath}=queue[i]!,key=dslSemanticIdentityKey(identity),visitKey=JSON.stringify([key,targetPath]);
+    const {identity,documentId:definitionDocumentId,path:targetPath}=queue[i]!,key=dslSemanticIdentityKey(identity),visitKey=JSON.stringify([definitionDocumentId,key,targetPath]);
     if(visited.has(visitKey))continue;visited.add(visitKey);
+    const defining=sourceViewFor(definitionDocumentId);
+    if(!defining?.compiled.moduleSemanticAnalysis)return null;
+    const definitionAnalysis=defining.compiled.moduleSemanticAnalysis;
     if(identity.kind==="module"&&identity.target.kind==="moduleExportSlot"){
       const slot=identity.target;
-      const definition=analysis.definitionsByStatementId.get(slot.moduleStatementId);
+      const definition=definitionAnalysis.definitionsByStatementId.get(slot.moduleStatementId);
       const entry=definition?.exports.find(row=>row.kind==="geometry"&&row.sourceSlot?.entryIndex===slot.entryIndex&&row.sourceSlot.blockStatementId===slot.statementId);
-      const occurrences=staticModuleOccurrencesFor(context,{documentId:context.rootDocumentId,localIdentity:slot.moduleStatementId})
+      const occurrences=staticModuleOccurrencesFor(context,{documentId:definitionDocumentId,localIdentity:slot.moduleStatementId})
         .filter(row=>JSON.stringify(row.runtimeInstancePath)===JSON.stringify(targetPath));
       const occurrence=occurrences.length===1?occurrences[0]:undefined;
       if(!entry||entry.kind!=="geometry"||!occurrence)return null;
@@ -97,29 +107,48 @@ export const moduleExportPickReaders = (compiled:LastGoodDslDocument,target:DslR
       if(!instance?.identity||instance.identity.documentId!==occurrence.instanceDocumentId)return null;
       const binding=runtime.resolvePublishedGeometryInput({instanceStatementId:occurrence.instanceId,
         instanceIdentity:instance.identity,exportName:entry.name},targetPath.slice(0,-1));
-      if(!binding||binding.exported.sourceSlot?.blockStatementId!==slot.statementId||
+      if(!binding||binding.exported.ownerModuleDefinitionIdentity?.documentId!==definitionDocumentId||binding.exported.sourceSlot?.blockStatementId!==slot.statementId||
         binding.exported.sourceSlot.entryIndex!==slot.entryIndex||binding.exported.ownerModuleDefinitionStatementId!==slot.moduleStatementId||
         JSON.stringify(binding.instancePath)!==JSON.stringify(targetPath))return null;
       publicBindings.set(visitKey,{path:targetPath,input:binding.input});
     }
-    const set=dslSemanticOccurrenceSet(index,identity);
+    const set=dslSemanticOccurrenceSet(defining.index,identity);
     if(set.status!=="ready")return null;
-    for(const occurrence of set.occurrences){
+    const readerDocuments=[{documentId:definitionDocumentId,view:defining,occurrences:set.occurrences}];
+    // Formal value reads are confined to their defining document (argument
+    // labels elsewhere are not reads). A public slot may be observed from
+    // any graph importer, always through its document-qualified identity.
+    if(identity.kind==="module"&&identity.target.kind==="moduleExportSlot"&&definitionDocumentId!==context.rootDocumentId){
+      const foreignIdentity={kind:"module" as const,target:{...identity.target,documentId:definitionDocumentId}};
+      const foreignKey=dslSemanticIdentityKey(foreignIdentity);
+      for(const documentId of context.documentsById.keys()){
+        if(documentId===definitionDocumentId)continue;
+        const view=sourceViewFor(documentId);if(!view)return null;
+        readerDocuments.push({documentId,view,occurrences:view.index.occurrences.filter(row=>dslSemanticIdentityKey(row.identity)===foreignKey)});
+      }
+    }
+    for(const {documentId,view,occurrences} of readerDocuments)for(const occurrence of occurrences){
       if(occurrence.kind!=="reference")continue;
-      const statementIndex=authoredLogicalStatementIndexForRange(source,compiled,occurrence);
-      const statement=statementIndex===null?undefined:compiled.statements[statementIndex];
-      const statementId=statementIndex===null?undefined:compiled.statementMap.statementIdByStatementIndex?.get(statementIndex);
-      if(!statement||statementIndex===null||!statementId)return null;
-      lineage.push({identity:key,statementId,relativeFrom:occurrence.from-statement.documentRange.from,relativeTo:occurrence.to-statement.documentRange.from,path:targetPath});
+      const source=view.source,authored=view.compiled,analysis=authored.moduleSemanticAnalysis;
+      const statementIndex=authoredLogicalStatementIndexForRange(source,authored,occurrence);
+      const statement=statementIndex===null?undefined:authored.statements[statementIndex];
+      const statementId=statementIndex===null?undefined:authored.statementMap?.statementIdByStatementIndex?.get(statementIndex);
+      if(!statement||statementIndex===null||!statementId||!analysis)return null;
+      lineage.push({identity:key,documentId,statementId,relativeFrom:occurrence.from-statement.documentRange.from,relativeTo:occurrence.to-statement.documentRange.from,path:targetPath});
       const contains=(span:{start:number;end:number})=>{
-        const physical=exactPhysicalSpan(compiled.spans,statement,span);
+        const physical=exactPhysicalSpan(authored.spans,statement,span);
         return physical?.segments.some(segment=>segment.from<=occurrence.from&&segment.to>=occurrence.to)??false;
       };
       const def=analysis.definitions.find(d=>d.bodyStatementIds.includes(statementId));
       const body=def?.bodyStatements.find(item=>item.statementId===statementId);
       const geometrySites:readonly ModuleGeometryReferenceSite[]=body?.geometryReferences??analysis.rootGeometryReferencesByStatementId.get(statementId)??[];
       const matched=geometrySites.filter(site=>!site.runtimeOnly&&contains(site.span));
-      const scalarSites=body?.scalarExpressions??[analysis.rootScalarExpressionsByStatementId.get(statementId)].filter(site=>site!==undefined);
+      const scalarSites=[
+        ...(body?.scalarExpressions??[analysis.rootScalarExpressionsByStatementId.get(statementId),
+          ...(analysis.rootElementScalarExpressionsByStatementId.get(statementId)??[])].filter(site=>site!==undefined)),
+        ...(body?.textTemplateHoles??analysis.rootOptionalTextHolesByStatementId?.get(statementId)??[])
+          .map(site=>({parameterKey:"text",span:site.span,expression:site.expression}))
+      ];
       const scalarReads=scalarSites.flatMap(site=>[
         ...site.expression.geometryProperties.filter(property=>contains(property.span)).map(property=>({target:property.target,span:property.span,field:site.parameterKey})),
         ...site.expression.geometryBuiltinArguments.filter(argument=>contains(argument.span)).map(argument=>({target:argument.reference.target,span:argument.span,field:site.parameterKey}))
@@ -130,7 +159,7 @@ export const moduleExportPickReaders = (compiled:LastGoodDslDocument,target:DslR
       // of the parameter's runtime value. Exclude exactly the label belonging
       // to this checked callee and formal slot.
       if(identity.kind==="module"&&identity.target.kind==="moduleParameter"&&statement.kind==="moduleInstance"&&
-        instance?.callee?.definitionIdentity?.documentId===context.rootDocumentId&&
+        instance?.callee?.definitionIdentity?.documentId===definitionDocumentId&&
         instance.callee.definitionIdentity.localIdentity===identity.target.slot.definitionStatementId){
         const parameterIndex=identity.target.slot.parameterIndex;
         const formal=instance.parameterBindings.find(binding=>binding.parameterIndex===parameterIndex);
@@ -150,16 +179,21 @@ export const moduleExportPickReaders = (compiled:LastGoodDslDocument,target:DslR
           const receiver=analysis.instancesByStatementId.get(sourceTarget.instanceStatementId);
           return !!receiver&&pathKey(context.runtimePathForInstance(path,receiver))===pathKey(targetPath);
         }
+        if(sourceTarget?.kind==="instanceViewMember"||sourceTarget?.kind==="instanceViewMemberProperty"){
+          const member=sourceTarget.kind==="instanceViewMember"?sourceTarget:sourceTarget.member;
+          const binding=runtime.resolvePublishedGeometryInput!(member,path);
+          return !!binding&&pathKey(binding.instancePath)===pathKey(targetPath);
+        }
         if(sourceTarget?.kind==="parameter"||sourceTarget?.kind==="parameterProperty")return pathKey(path)===pathKey(targetPath);
         return false;
       });
       if(!targets.length)return null;
       const scope=forwards[0]?.definition??def;
-      const paths=(scope?staticModuleOccurrencesFor(context,{documentId:context.rootDocumentId,localIdentity:scope.statementId}).map(row=>row.runtimeInstancePath):[[]]).filter(matchesTargetPath);
+      const paths=(scope?staticModuleOccurrencesFor(context,{documentId,localIdentity:scope.statementId}).map(row=>row.runtimeInstancePath):[[]]).filter(matchesTargetPath);
       if(statement.kind==="moduleExportBlock"){
         if(forwards.length!==1||!forwards[0]!.entry.sourceSlot)return null;
         const {definition,entry}=forwards[0]!;
-        for(const path of paths)queue.push({identity:{kind:"module",target:publicSlotTarget(entry.sourceSlot!,definition.statementId)},path});
+        for(const path of paths)queue.push({identity:{kind:"module",target:publicSlotTarget(entry.sourceSlot!,definition.statementId)},documentId,path});
         continue;
       }
       if(statement.kind==="moduleInstance"){
@@ -167,8 +201,7 @@ export const moduleExportPickReaders = (compiled:LastGoodDslDocument,target:DslR
         if(!instance||!callee||slots.length!==1)return null;
         const slot=slots[0]!;
         if(slot.value?.kind==="geometry"){
-          if(callee.documentId!==context.rootDocumentId)return null;
-          for(const path of paths)queue.push({identity:{kind:"module",target:{kind:"moduleParameter",slot:{definitionStatementId:callee.localIdentity,parameterIndex:slot.parameterIndex}}},path:context.runtimePathForInstance(path,instance)});
+          for(const path of paths)queue.push({identity:{kind:"module",target:{kind:"moduleParameter",slot:{definitionStatementId:callee.localIdentity,parameterIndex:slot.parameterIndex}}},documentId:callee.documentId,path:context.runtimePathForInstance(path,instance)});
           continue;
         }
         if(slot.value?.kind!=="scalar")return null;
@@ -204,7 +237,7 @@ export const moduleExportPickReaders = (compiled:LastGoodDslDocument,target:DslR
         const samePath=(other:readonly string[])=>JSON.stringify(path)===JSON.stringify(other);
         for(const element of compiled.document.elements){
           const owner=sourceOwnerForRuntimeElementId(compiled,element.id);
-          if(owner?.sourceStatementId!==statementId||(owner.sourceDocumentId&&owner.sourceDocumentId!==context.rootDocumentId)||!samePath(owner.origin?.runtimeInstancePath??[]))continue;
+          if(owner?.sourceStatementId!==statementId||(owner.sourceDocumentId??context.rootDocumentId)!==documentId||!samePath(owner.origin?.runtimeInstancePath??[]))continue;
           const endpoint=compiled.typedDependencyGraph.directByEndpointId.get("element:"+element.id)?.[0]?.from;
           if(endpoint)add(endpoint,fields,spans,dependencies as string[],reads);
         }

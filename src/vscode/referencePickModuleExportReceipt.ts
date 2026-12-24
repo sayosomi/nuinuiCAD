@@ -1,4 +1,4 @@
-import { createDslSemanticOccurrenceIndex, dslSemanticIdentityKey, moduleExportPickReaders, typedDependencyTopologyChangedSources, typedDependencyEdgeIdentity, typedDependencyEndpointId, type DslReferencePickTarget, type TypedDependencyEdge, type RuntimeImpactSeeds } from "@nuinuicad/nui-language";
+import { getParameterDefinitions, getParameterValue, createDslSemanticOccurrenceIndex, dslSemanticIdentityKey, moduleExportPickReaders, typedDependencyTopologyChangedSources, typedDependencyEdgeIdentity, typedDependencyEndpointId, type DslReferencePickTarget, type TypedDependencyEdge, type RuntimeImpactSeeds } from "@nuinuicad/nui-language";
 import type { LastGoodDslDocument } from "@nuinuicad/nui-language/document";
 import { equalFinite } from "../geometry/runtimePublicationEquality";
 
@@ -36,7 +36,7 @@ export const moduleExportPickTransitionSeeds=(
   };
   const oldIdentities=identities(before,oldTarget.range,delta),newIdentities=identities(after,newTarget.range,0);
   if(!oldIdentities||!newIdentities||!equalFinite(oldIdentities,newIdentities))return null;
-  const oldLineage=a.lineage.map(row=>row.statementId===oldTarget.sourceAnchor.statementId&&row.relativeFrom>=logicalOffset?
+  const oldLineage=a.lineage.map(row=>row.documentId===before.moduleRuntimeContext?.rootDocumentId&&row.statementId===oldTarget.sourceAnchor.statementId&&row.relativeFrom>=logicalOffset?
     {...row,relativeFrom:row.relativeFrom+delta,relativeTo:row.relativeTo+delta}:row);
   if(!equalFinite(oldLineage,b.lineage)||a.publicBindings.size!==b.publicBindings.size||
     [...a.publicBindings].some(([key,row])=>!equalFinite(row.path,b.publicBindings.get(key)?.path)))return null;
@@ -102,6 +102,48 @@ export const moduleExportPickTransitionSeeds=(
         if(reads.length!==1)return null;
         const oldRead=reads[0]!,newRead=right.reads.get(oldRead.key);
         if(!newRead||!leafMatches(oldLeaves[n],oldRead.target)||!leafMatches(newLeaves[n],newRead.target))return null;
+      }
+      add(left.endpoint);
+    }
+  }
+  // Ordinary point anchors and direct line IDs are stored on the canonical
+  // element itself; the immutable-input map is intentionally sparse. Check
+  // the same authored field ordinal against that representation as well.
+  const storedLeafMatches=(value:unknown,target:unknown)=>{
+    if(!target||typeof target!=="object")return false;
+    const t=target as Record<string,unknown>;
+    if(t.kind==="drawable"&&typeof value==="string")return value===t.elementId&&!t.pointKey&&!t.stagePath;
+    if(!value||typeof value!=="object")return false;
+    const a=value as Record<string,unknown>;
+    if(a.mode==="reference")return t.kind==="drawable"&&t.elementId===a.pointId&&!t.pointKey&&equalFinite(t.stagePath,a.stagePath);
+    if(a.mode==="derived")return t.kind==="drawable"&&t.elementId===a.elementId&&t.pointKey===a.pointKey&&equalFinite(t.stagePath,a.stagePath);
+    if(a.mode==="geometryValue")return t.kind==="geometryValue"&&equalFinite(t.occurrence,a.occurrence)&&t.pointKey===a.pointKey&&equalFinite(t.stagePath,a.stagePath);
+    if(a.mode==="coordinate")return t.kind==="coordinate"&&equalFinite(t.anchor,a);
+    if(typeof a.lineId==="string")return t.kind==="drawable"&&t.elementId===a.lineId&&t.pointKey===a.endpointKey&&!t.stagePath;
+    return leafMatches(a,t);
+  };
+  const geometryKinds=new Set(["reference","lineReference","lineReferenceList","pointReferenceList","lineEndpointReference"]);
+  const nextElements=new Map(after.document.elements.map(element=>[element.id,element]));
+  if(nextElements.size!==before.document.elements.length)return null;
+  for(const oldElement of before.document.elements){
+    const nextElement=nextElements.get(oldElement.id);if(!nextElement||oldElement.type!==nextElement.type)return null;
+    const keys=new Set([...getParameterDefinitions(oldElement),...getParameterDefinitions(nextElement)]
+      .filter(row=>geometryKinds.has(row.kind)).map(row=>row.key));
+    for(const key of keys){
+      const old=getParameterValue(oldElement,key),next=getParameterValue(nextElement,key);
+      if(equalFinite(old,next))continue;
+      if(oldInputs.get(oldElement.id)?.has(key)&&newInputs.get(oldElement.id)?.has(key)&&
+        !equalFinite(oldInputs.get(oldElement.id)?.get(key),newInputs.get(oldElement.id)?.get(key)))continue;
+      const left=a.receivers.get("element:"+oldElement.id),right=b.receivers.get("element:"+oldElement.id);
+      if(!left||!right)return null;
+      const oldLeaves=Array.isArray(old)?old:[old],newLeaves=Array.isArray(next)?next:[next];
+      if(oldLeaves.length!==newLeaves.length)return null;
+      for(let n=0;n<oldLeaves.length;n++){
+        if(equalFinite(oldLeaves[n],newLeaves[n]))continue;
+        const reads=[...left.reads.values()].filter(row=>row.field===key&&row.fieldIndex===n);
+        if(reads.length!==1)return null;
+        const oldRead=reads[0]!,newRead=right.reads.get(oldRead.key);
+        if(!newRead||!storedLeafMatches(oldLeaves[n],oldRead.target)||!storedLeafMatches(newLeaves[n],newRead.target))return null;
       }
       add(left.endpoint);
     }
