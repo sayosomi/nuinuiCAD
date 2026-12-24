@@ -9,7 +9,7 @@ import {
   type ModuleGeometrySourceTarget, type ModuleGeometryPropertySourceTarget, type ModuleGeometryReferenceRole,
   type DslCanvasRevealSourceTarget, type DslOutputPreviewRevealSourceTarget, type DslOutputPreviewRevealRuntimeTarget,
   type DslCanvasRevealSemanticTarget, type DslCanvasRevealDegradation, type DslCanvasRevealRuntimeOmissionCause,
-  type GeometryValueOccurrence, sourceOwnerForRuntimeElementId
+  type GeometryValueOccurrence, sourceOwnerForRuntimeElementId, geometryValueOccurrenceKey
 } from "@nuinuicad/nui-language";
 import { isLastGoodDslDocument } from "@nuinuicad/nui-language/document";
 import type { CadElement } from "../types/geometry";
@@ -18,6 +18,8 @@ import { authoredInventory, type InventoryRole } from "../../packages/nui-langua
 import { proveSavedEndpointSourceAuthority,proveStaleSavedSourceAuthority } from "../../packages/nui-language/test-support/dslAuthoredGeometrySiteProof";
 import { registryLedger,structuredLedger } from "../../packages/nui-language/test-support/identifierRoleLedgerRows";
 import { revealCopyAuthoredRoleClasses, revealCopyDeclarationCategories as declarationCategories } from "../../packages/nui-language/test-support/revealCopyAuthoredRoleClasses";
+import { currentImmutableRevealLine } from "../vscode/canvasImmutableLineReveal";
+import { emptyEvaluationResult } from "../geometry/evaluationEngine";
 import { evaluateElements } from "../geometry/evaluate";
 import { buildEvaluationOptions } from "../geometry/productionEvaluationContext";
 import { projectCanvasLayerPresentation } from "../model/canvasLayerPresentation";
@@ -167,7 +169,7 @@ const semanticRows=[
   ...typedRows("outputRuntimeTarget",outputRuntimeTargets,reason=>cells(na("Output-specific placement target."),pending(5,reason),runtimeOnly,na("Output occurrence is not Canvas selection."))),
   ...typedRows("revealDegradation",revealDegradations,reason=>cells(pending(4,reason),na("Output has its own distinct placement semantics."),na("No Source geometry reference."),na("Reveal presentation is not a Canvas Copy authorization."))),
   ...typedRows("revealOmission",revealOmissions,reason=>cells(pending(4,reason),na("Output inclusion uses its own presentation gate."),na("No independent Source copy target."),na("Reveal refusal is not Copy authorization."))),
-  ...typedRows("immutableOccurrenceField",immutableOccurrenceFields,reason=>cells(pending(3,reason),pending(5,reason+"; prove placement"),runtimeOnly,na("Immutable value occurrence metadata is not a selected drawable identity; actual backing drawable and selection transport have separate roles."))),
+  ...typedRows("immutableOccurrenceField",immutableOccurrenceFields,reason=>cells(pending(3,reason),na("Output projection maps drawable owners/placement; immutable-line overlay occurrence metadata belongs only to Canvas."),runtimeOnly,na("Immutable value occurrence metadata is not a selected drawable identity; actual backing drawable and selection transport have separate roles."))),
   ...typedRows("canvasCopyIdentityField",canvasCopyIdentityFields,reason=>cells(na("Canvas Copy transport identity, not Reveal target."),na("Canvas Copy transport identity, not Output target."),runtimeOnly,pending(7,reason))),
   ...typedRows("canvasCopyGeneratedField",canvasCopyGeneratedFields,reason=>cells(na("Canvas Copy generated proof field; common generated occurrence is classified separately."),na("Not an Output placement field."),runtimeOnly,pending(7,reason)))
 ];
@@ -468,7 +470,7 @@ const proveGroupOperands=()=>{
  }
 };
 const generatedDeclarationRoles=["authored.statement.extract.name","authored.lexical.extract","authored.statement.extract.member-name","authored.statement.element.generated-member","authored.intervalPartField.name","authored.sourcePartField.name","authored.intervalPartField.left"] as const;
-const extraCopyGapLinks=new Set([...generatedDeclarationRoles,"geometryTarget.constructionInput","geometryTarget.instanceViewMember","authored.statement.transformation.target"].map(role=>role+"/sourceCopy"));
+const extraCopyGapLinks=new Set([...generatedDeclarationRoles,"geometryTarget.constructionInput","geometryTarget.instanceViewMember","geometryTarget.forGroupOccurrence","geometryTarget.geometryCarry","geometryTarget.geometryValueForBinder","authored.statement.transformation.target"].map(role=>role+"/sourceCopy"));
 const proveGeneratedDeclarationAndInput=()=>{
  const {source,compiled,at}=view(["nui 1","point A=coordinate(x:0,y:0)","point B=coordinate(x:50,y:0)","point Mid=coordinate(x:25,y:0)","line L=segment(start:A,end:B)","extract Work(source:L,parts:[Lower:start..Mid,Upper:Mid..end])","transformCopy Other(startPoint:A,endPoint:B,parts:[Copy:L])","move L(from:A,to:Mid)"]);
  const elements=compiled.document!.elements;
@@ -556,7 +558,49 @@ const proveLoopAndScalarRoles=()=>{
  expect(projectDslOutputPreviewRevealRuntimeTarget({target:literalOutput.target,compiled,elements,moduleGeometryRuntime:compiled.moduleGeometryRuntime})).toMatchObject({status:"resolved",target:{runtimeElementIds:[id("L")]}});
  expect(queryDslSourceGeometryReferenceCopy(source,compiled,literal)).toEqual([]);
 };
+const proveDeferredAndIterationRoles=()=>{
+ const fixtures=[
+  {lines:["nui 1","module M() {","const Ps:point[]=[(1,2),(3,4)]","export { Ps }","}","instance One=M()","const X:number=One.Ps.length"],cases:[["One.Ps.length",0,"deferredModuleCollectionExportLength",null]]},
+  {lines:["nui 1","module M(items:point[]) {","for Item in items {","const Alias:point=Item","point Work=offset(from:Alias,dx:1,dy:0)","const X:number=Item#x","}","}","point A=coordinate(x:2,y:3)","point B=coordinate(x:8,y:9)","instance One=M(items:[A,B])"],cases:[["=Item",1,"geometryValueForBinder",null],["Item#x",0,"geometryValueForBinder",null]]},
+  {lines:["nui 1","point A=coordinate(x:0,y:0)","for i in range(min:0,max:1,step:1) carry P:point=A {","point B=offset(from:P,dx:1,dy:0)","next P=B","}","point C=offset(from:P,dx:1,dy:0)","const N:number=P#x"],cases:[["from:P",5,"geometryCarry","B"],["P#x",0,"geometryCarry",null]]},
+  {lines:["nui 1","point A=coordinate(x:0,y:0)","for i in range(min:0,max:1,step:1) {","line Mark=segment(start:A,end:(10,10))","}","point C=offset(from:Mark[1]#end,dx:1,dy:0)","const N:number=Mark[1]#length"],cases:[["Mark[1]#end",0,"forGroupOccurrence","C"],["Mark[1]#length",0,"forGroupOccurrenceProperty",null]]}
+ ] as const;
+ for(const {lines,cases} of fixtures){
+  const {source,compiled,at}=view([...lines]),elements=compiled.document!.elements;
+  for(const [token,offset,kind,owner] of cases){
+   const position=at(token)+offset;
+   const canvas=queryDslCanvasRevealSourceTarget({source,compiled,position}),output=queryDslOutputPreviewRevealSourceTarget({source,compiled,position});
+   if(canvas.status!=="resolved"||canvas.target.kind!=="semantic"||output.status!=="resolved"||output.target.kind!=="semantic")throw Error("Missing deferred typed reference "+token);
+   expect(canvas.target.semantic.reference.target?.kind).toBe(kind);
+   const expected=owner===null?undefined:elements.find(row=>row.name===owner)!.id;
+   expect(projectDslRevealRuntimeTarget({target:canvas.target,compiled,elements,moduleGeometryRuntime:compiled.moduleGeometryRuntime})).toEqual({candidates:[null],ownerCandidates:expected===undefined?[]:[expected]});
+   const projection=projectDslOutputPreviewRevealRuntimeTarget({target:output.target,compiled,elements,moduleGeometryRuntime:compiled.moduleGeometryRuntime});
+   if(expected===undefined)expect(projection).toEqual({status:"failed",reason:"no-runtime-target"});
+   else expect(projection).toMatchObject({status:"resolved",target:{runtimeElementIds:[expected]}});
+   expect(queryDslSourceGeometryReferenceCopy(source,compiled,position)).toEqual([]);
+  }
+ }
+};
+const proveImmutableOverlayIdentity=()=>{
+ const occurrence:GeometryValueOccurrence={sourceStatementId:"value",instancePath:["instance"],mappedMemberIndex:1,runtimeGeneration:2};
+ const key=geometryValueOccurrenceKey(occurrence);
+ const value={kind:"line",start:{x:1,y:2},end:{x:11,y:2},length:10,startAngleDeg:null,endAngleDeg:null,startTangentAngleDeg:null,endTangentAngleDeg:null} as const;
+ const base=emptyEvaluationResult([]);
+ const entry={occurrence,value};
+ const evaluation={...base,computedGeometryValues:new Map([[key,entry]])};
+ expect(currentImmutableRevealLine(evaluation,occurrence)).toBe(value);
+ for(const mutation of [{sourceStatementId:"other"},{instancePath:["other"]},{mappedMemberIndex:0},{runtimeGeneration:1}] as const){
+  const other={...occurrence,...mutation};
+  expect(geometryValueOccurrenceKey(other)).not.toBe(key);
+  expect(currentImmutableRevealLine(evaluation,other)).toBeNull();
+  expect(currentImmutableRevealLine({...base,computedGeometryValues:new Map([[key,{...entry,occurrence:other}]])},occurrence)).toBeNull();
+ }
+};
 const semanticRoleProofs=[
+ {id:"deferred-iteration-roles",roles:[
+  ...["geometryCarry","forGroupOccurrence","geometryValueForBinder"].flatMap(kind=>["canvasReveal","outputReveal","sourceCopy"].map(op=>"geometryTarget."+kind+"/"+op)),
+  ...["geometryCarry","forGroupOccurrenceProperty","geometryValueForBinder","deferredModuleCollectionExportLength"].flatMap(kind=>["canvasReveal","outputReveal"].map(op=>"propertyTarget."+kind+"/"+op))],run:proveDeferredAndIterationRoles},
+ {id:"immutable-overlay-identity",roles:Object.keys(immutableOccurrenceFields).map(key=>"immutableOccurrenceField."+key+"/canvasReveal"),run:proveImmutableOverlayIdentity},
  {id:"instance-view-owner",roles:[...["canvasReveal","outputReveal","sourceCopy"].map(op=>"geometryTarget.instanceViewMember/"+op),...["canvasReveal","outputReveal"].map(op=>"propertyTarget.instanceViewMemberProperty/"+op)],run:proveInstanceView},
  {id:"loop-and-scalar-roles",roles:[
   ...[...loopDeclarationRoles,"authored.scalar.pointOffset.point","authored.statement.recordComputedField.name","referenceRole.coordinatePoint"].flatMap(role=>["canvasReveal","outputReveal","sourceCopy"].map(op=>role+"/"+op)),
