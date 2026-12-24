@@ -1,4 +1,4 @@
-import { isConstructionDraftGraphPick, verifyOccupiedConstructionPickCompletion, verifyOccupiedModuleArgumentPickCompletion, verifyConstructionDraftPickCompletion, exactStructuredRuntimePublicationMatches } from "../../src/vscode/referencePickStructuredReceipt";
+import { isConstructionDraftGraphPick, verifyOccupiedConstructionPickCompletion, verifyOccupiedModuleArgumentPickCompletion, verifyConstructionDraftPickCompletion, exactStructuredRuntimePublicationMatches, occupiedConstructionReceiverIds, prepareStructuredRuntimePublicationProof } from "../../src/vscode/referencePickStructuredReceipt";
 import { completedStagePointSlotForTarget, completedModuleArgumentSourceAt, moduleArgumentDraftSourceAt, occupiedConstructionPickSource } from "@nuinuicad/nui-language";
 import { completedStagePointReceiptFor, completedStagePointProposals, completedStagePointReplacementMatches, prepareCompletedStagePublicationProof } from "../../src/vscode/referencePickStageReceipt";
 import { measurementExecutionReceiptFor, measurementReplacementProposals, measurementReplacementMatches, measurementRetainedEvaluationMatches, measurementDraftCandidateCompiled, measurementDraftTupleReceiptFor, parameterMeasurementDraftTupleReceiptFor, parameterMeasurementDraftTransitionMatches,parameterMeasurementDraftCompletionMatches, measurementDraftReplacementProposals, measurementDraftTransitionMatches, measurementDraftCompletionRetentionMatches,releasedDraftPublicationsMatch,measurementParameterExecutionReceiptFor,measurementDraftRetainedRuntimeMatches,measurementParameterReplacementProposals,measurementParameterReplacementMatches,measurementParameterRetainedEvaluationMatches } from "../../src/vscode/referencePickMeasurementReceipt";
@@ -2291,6 +2291,15 @@ export class VscodeMultiDocumentHost implements vscode.Disposable {
     prepared:PreparedRustEvaluation,evaluation:EvaluationResult,evaluate:(prepared:PreparedRustEvaluation)=>Promise<EvaluationResult>,current:()=>boolean){
     return prepareCompletedStagePublicationProof(compiled,target,prepared,evaluation,
       (execution,input)=>this.structuredRuntimeWitness(execution,input,evaluate,current),current,evaluate);
+  }
+
+  /** Immutable old operands reuse the same independently rebuilt native
+   * witness as other occupied construction publications. */
+  async prepareImmutableReferencePublicationProof(compiled:LastGoodDslDocument,target:NonNullable<ReturnType<typeof queryDslReferencePickTarget>>,
+    prepared:PreparedRustEvaluation,evaluation:EvaluationResult,evaluate:(prepared:PreparedRustEvaluation)=>Promise<EvaluationResult>,current:()=>boolean){
+    const roster=occupiedConstructionReceiverIds(compiled,target);
+    return roster?prepareStructuredRuntimePublicationProof(compiled,prepared,evaluation,roster.receivers,current,
+      (execution,input)=>this.structuredRuntimeWitness(execution,input,evaluate,current),evaluate):null;
   }
 
   /** Recompile a fresh private snapshot of the exact same saved program.

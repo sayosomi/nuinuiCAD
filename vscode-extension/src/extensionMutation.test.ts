@@ -1266,6 +1266,98 @@ describe("#2570 S2b2 registered mutation contract", () => {
     }, 20000);
 
   it.each([
+    {decl:"const Old:point=coordinate(x:2,y:0)",alt:"point Alt=coordinate(x:7,y:0)",reader:"point Out=offset(from: ::Old,dx:1,dy:0)",x:8,y:0},
+    {decl:"const Old:path=segment(start:(0,2),end:(10,2))",alt:"line Alt=segment(start:(0,7),end:(10,7))",reader:"point Out=intersection(line1: ::Old,line2: Cross)",x:5,y:7}
+  ])("#2997 S2 root $decl uses the same old-value receipt",async row=>{
+    const raw=["nui 1",row.decl,row.alt,"line Cross=segment(start:(5,0),end:(5,10))",row.reader].join("\n");
+    await setupNative(raw,"concrete-edge","::Old",async({run,replies,proof,doc,host,rust,patches,emit,undo,redo})=>{
+      await run();
+      const graph=await vi.waitFor(()=>{
+        const req=replies().findLast(item=>item.type==="referencePickStartRequest");
+        if(!req?.graphSnapshot)throw Error("Missing direct root Pick");
+        return req.graphSnapshot;
+      });
+      expect(graph.session.draft.draftReferences).toEqual([]);
+      expect(graph.result.candidateReferences).toContainEqual({base:"Alt"});
+      expect(graph.result.candidateReferences).not.toContainEqual({base:"Old"});
+      await emit(graph.result);
+      await emit({...graph.result,status:"confirmed",resultKind:"geometry",references:[{base:"Alt"}]});
+      const expected=raw.slice(0,proof.from)+"Alt"+raw.slice(proof.to);
+      await vi.waitFor(()=>expect(patches).toEqual([{...proof,text:"Alt"}]));
+      const compiled=await vi.waitFor(async()=>{
+        const result=(await host.languageSemanticSnapshotFor(doc as unknown as vscode.TextDocument))?.compiled;
+        if(!result||!isLastGoodDslDocument(result)||result.spans.sourceMap.source!==expected)throw Error("Await edited root");
+        return result;
+      });
+      const evaluation=await rust.evaluate(compiled.document.elements,buildEvaluationOptions({compiledDocument:compiled,evaluationLimitIndex:undefined}));
+      expect(evaluation.errors).toEqual([]);
+      expect(evaluation.computedGeometry.find(item=>item.name==="Out")).toMatchObject({kind:"point",x:row.x,y:row.y});
+      await undo();expect(doc.getText()).toBe(raw);await redo();expect(doc.getText()).toBe(expected);
+    });
+  },20000);
+
+  it.each(["commit","cancel","stale"] as const)("#2997 S2 drawless path is the proven old input, not a drawable selection (%s)",async mode=>{
+    const folder=realpathSync(await mkdtemp(join(tmpdir(),"nui-2997-s2-")));
+    const root=join(folder,"root.nui"),library=join(folder,"lib.nui");
+    const raw=["nui 1",'import "./lib.nui" as lib',"instance Other=lib::Guide()",
+      "module Draft(dy:number) {","namespace Box {","line A=segment(start:(0,dy),end:(10,dy))",
+      "line B=segment(start:(5,dy-5),end:(5,dy+5))","line Alt=segment(start:(7,dy-5),end:(7,dy+5))",
+      "const Bvalue:path=segment(start:(5,dy-5),end:(5,dy+5))","point P=intersection(line1: A,line2: Bvalue)",
+      "line Dependent=segment(start:P,end:(9,dy+1))","}","}","example {","instance Demo=Draft(dy:0)","instance Second=Draft(dy:20)","}"].join("\n");
+    const saved="nui 1\nexport module Guide() {\npoint X=coordinate(x:90,y:90)\n}\n";
+    try{
+      await writeFile(root,raw);await writeFile(library,saved);
+      await setupNative(raw,"occupied-line2","Bvalue",async({run,replies,proof,doc,host,rust,patches,emit,undo,redo})=>{
+        const native=doc as unknown as vscode.TextDocument;
+        const evaluateCurrent=async(expected:string,x:number)=>{
+          const compiled=await vi.waitFor(async()=>{
+            const result=(await host.languageSemanticSnapshotFor(native))?.compiled;
+            if(!result||!isLastGoodDslDocument(result)||result.spans.sourceMap.source!==expected)throw Error("Await exact graph");
+            return result;
+          });
+          const evaluation=await rust.evaluate(compiled.document.elements,buildEvaluationOptions({compiledDocument:compiled,evaluationLimitIndex:undefined}));
+          expect(evaluation.errors).toEqual([]);
+          expect(evaluation.computedGeometry.filter(row=>row.name==="P")).toEqual(expect.arrayContaining([
+            expect.objectContaining({kind:"point",x,y:0}),expect.objectContaining({kind:"point",x,y:20})
+          ]));
+          expect(evaluation.computedGeometry.filter(row=>row.name==="P")).toHaveLength(2);
+          return compiled;
+        };
+        const original=await evaluateCurrent(raw,5);
+        await run();
+        const request=await vi.waitFor(()=>{
+          const found=replies().findLast(item=>item.type==="referencePickStartRequest");
+          if(!found?.graphSnapshot)throw Error("No actual graph Pick for immutable old operand");
+          return found;
+        });
+        expect(request.targetProof).toMatchObject({range:proof,oldText:"Bvalue"});
+        const graph=request.graphSnapshot!;
+        const started=graph.result;
+        expect(started.status).toBe("started");
+        expect(graph.session.draft.draftReferences).toEqual([]);
+        expect(started.candidateReferences).toContainEqual({base:"Alt"});
+        expect(started.candidateReferences).not.toContainEqual({base:"Bvalue"});
+        expect(started.candidateReferences).not.toContainEqual({base:"Dependent"});
+        await emit(started);
+        if(mode==="cancel"){
+          await emit({...started,status:"cancelled"});expect(patches).toEqual([]);expect(doc.getText()).toBe(raw);return;
+        }
+        if(mode==="stale")await writeFile(library,saved+"// changed\n");
+        await emit({...started,status:"confirmed",resultKind:"geometry",references:[{base:"Alt"}]});
+        if(mode==="stale"){
+          await vi.waitFor(()=>expect(mocks.showErrorMessage).toHaveBeenCalled());
+          expect(patches).toEqual([]);expect(doc.getText()).toBe(raw);return;
+        }
+        const expected=raw.slice(0,proof.from)+"Alt"+raw.slice(proof.to);
+        await vi.waitFor(()=>expect(patches).toEqual([{...proof,text:"Alt"}]));
+        const next=await evaluateCurrent(expected,7);
+        expect(next.geometryValueProgram?.map(row=>row.occurrence)).toEqual(original.geometryValueProgram?.map(row=>row.occurrence));
+        await undo();await evaluateCurrent(raw,5);await redo();await evaluateCurrent(expected,7);
+      },root);
+    }finally{await rm(folder,{recursive:true,force:true});}
+  },20000);
+
+  it.each([
     ["move A(from: Zero, to: <?>)", "Shift", 5, 15, "to"],
     ["move A(from: <?>, to: Shift)", "Zero", 5, 15, "from"],
     ["mirrorMove A(axis1: Axis0, axis2: <?>)", "Axis1", -2, -12, "axis2"],

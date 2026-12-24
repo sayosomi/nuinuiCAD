@@ -45,12 +45,13 @@ export type VscodeReferencePickGraphContext = {
 };
 
 /** Consume the existing graph compile and shared candidate/session owner. */
-export const projectReferencePickGraphSnapshot = ({ request, semantic, evaluation, terminal, phaseRuntime, stagePublicationProof, localCompletedFrame }: {
+export const projectReferencePickGraphSnapshot = ({ request, semantic, evaluation, terminal, phaseRuntime, stagePublicationProof, immutableValuePublicationProof, localCompletedFrame }: {
   request: VscodeReferencePickStartRequest;
   semantic: { sourceDocumentUri: string; rootDocumentId: string; documentVersion: number; graphRevision: number; sourceRevision: number; sourceText: string; compiled: CompiledDslDocument };
   evaluation: EvaluationResult;
   phaseRuntime?: VscodeMultiDocumentCanvasRuntimeSnapshot;
   stagePublicationProof?: StructuredRuntimePublicationProof;
+  immutableValuePublicationProof?: StructuredRuntimePublicationProof;
   localCompletedFrame?: true;
   terminal?: {
     candidate: CompiledDslDocument;
@@ -79,7 +80,7 @@ export const projectReferencePickGraphSnapshot = ({ request, semantic, evaluatio
   const source = { normalizedSource: semantic.sourceText, sourceRevision: semantic.sourceRevision };
   const started = startVscodeReferencePickCanvasSession({ request, source, compiled: semantic.compiled, evaluation,
     authoritativeDocumentUri: semantic.sourceDocumentUri, authoritativeDocumentVersion: semantic.documentVersion,
-    evaluationIsCurrent: !terminal && !draft, stagePublicationProof,
+    evaluationIsCurrent: !terminal && !draft, stagePublicationProof, immutableValuePublicationProof,
     ...(draft ? { requireCandidates: true, candidateSnapshot: { source, compiled: draft, evaluation } } : {}),
     ...(terminal ? { requireCandidates: true, candidateSnapshot: {
       source: { normalizedSource: terminal.candidate.spans.sourceMap.source, sourceRevision: terminal.runtime.rootSourceRevision },

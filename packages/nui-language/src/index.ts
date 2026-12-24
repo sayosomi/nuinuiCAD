@@ -31,7 +31,7 @@ export * from "./dsl/dslOutputPreviewRevealQuery";
 export { scanWholeGeometryMeasurement } from "./dsl/dslScalarGeometryCall";
 export * from "./dsl/dslReferencePickQuery";
 export { structuredPickScope, structuredAuthoredPickScope } from "./dsl/moduleUnassignedReference";
-export { occupiedConstructionPickSource, ordinaryConstructionDraftOwnerAt, ordinaryConstructionDraftSource, ordinaryConstructionDraftReplacementMatches, occupiedStructuredPickSource, occupiedStructuredPickCollectionSeed, structuredReplacementMatches } from "./dsl/dslStructuredReferenceSource";
+export { occupiedImmutableGeometryReferenceSource, occupiedConstructionPickSource, ordinaryConstructionDraftOwnerAt, ordinaryConstructionDraftSource, ordinaryConstructionDraftReplacementMatches, occupiedStructuredPickSource, occupiedStructuredPickCollectionSeed, structuredReplacementMatches } from "./dsl/dslStructuredReferenceSource";
 export * from "./dsl/dslSourceValueStepQuery";
 export * from "./dsl/dslReferenceSpellingQuery";
 export * from "./dsl/dslSourceGeometryReferenceCopyQuery";

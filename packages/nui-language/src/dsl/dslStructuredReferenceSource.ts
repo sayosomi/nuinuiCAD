@@ -399,10 +399,39 @@ export const occupiedConstructionPickSource=(compiled:CompiledDslDocument,target
       })??[];
       if(!receivers.length||receivers.some(element=>!getPointAnchor(element,parameter)))return [];
     }
-    return [{label:attr.key,ordinal:undefined as number|undefined}];
+    return [{label:attr.key,parameterKey:schema.argument.parameterKey??attr.key,ordinal:undefined as number|undefined}];
   });
   return matches.length===1?{...matches[0]!,slotKind:"ordinary" as const,statementId:anchor.statementId,type:statement.type,
     scope,scopeId:anchor.scopeId,geometryInterface:target.expectedGeometryInterface}:null;
+};
+
+/** Exact semantic input site for a completed ordinary geometry consumer.
+ * The source range, parameter and declared value identity must agree
+ * independently of the runtime input lowering and Canvas seed spelling. */
+export const occupiedImmutableGeometryReferenceSource=(compiled:CompiledDslDocument,target:DslReferencePickTarget)=>{
+  const slot=occupiedConstructionPickSource(compiled,target);
+  const semantic=compiled.moduleSemanticAnalysis??compiled.sourceSemanticAnalysis;
+  const statement=compiled.statements[target.sourceAnchor.statementIndex];
+  const logical=statement&&compiled.spans.logicalStatementByRangeFrom.get(statement.documentRange.from);
+  if(slot?.slotKind!=="ordinary"||!semantic||!logical||target.multiplicity!=="single")return null;
+  const definitionIndex=slot.scope.kind==="module"?slot.scope.definitionIndex:undefined;
+  const definitions=semantic.definitions.filter(definition=>definition.statementIndex===definitionIndex);
+  const definition=definitions.length===1?definitions[0]:undefined;
+  const bodies=definition?.bodyStatements.filter(body=>body.statementId===slot.statementId&&body.statementIndex===target.sourceAnchor.statementIndex);
+  if(slot.scope.kind==="module"&&bodies?.length!==1)return null;
+  const sites=slot.scope.kind==="module"?bodies?.[0]?.geometryReferences:semantic.rootGeometryReferencesByStatementId.get(slot.statementId);
+  const hits=sites?.filter(site=>{
+    if(site.runtimeOnly||site.parameterKey!==slot.parameterKey||site.reference.resolution!=="resolved"||
+      site.reference.target?.kind!=="geometryValue")return false;
+    const physical=physicalSpanForLogicalRange(compiled.spans.sourceMap,logical,site.span);
+    return physical?.segments.length===1&&physical.segments[0]?.from===target.range.from&&physical.segments[0]?.to===target.range.to;
+  })??[];
+  const reference=hits.length===1?hits[0]?.reference.target:undefined;
+  if(reference?.kind!=="geometryValue"||reference.identity&&reference.identity.documentId!==semantic.documentId)return null;
+  const value=semantic.geometryValuesByStatementIndex.get(reference.statementIndex);
+  if(!value||value.statementId!==reference.statementId||value.declaredInterfaceType!==reference.declaredInterfaceType||
+    (value.ownerModuleDefinitionStatementId!==null&&(slot.scope.kind!=="module"||value.ownerModuleDefinitionStatementId!==definition?.statementId)))return null;
+  return {slot,reference,value};
 };
 
 /** A complete named collection is not a single drawable seed. Resolve
