@@ -66,7 +66,7 @@ const rename = async (texts: Record<SourceFile,string>, starts: readonly Expecte
         const owner=byUri.get(row.uri.toString());
         if(!owner)throw Error("Unexpected reference document");
         return {file:owner.file,from:owner.doc.offsetAt(row.range.start),to:owner.doc.offsetAt(row.range.end),text:start.text};
-      }))).toEqual(sorted([...expected]));
+      }))).toEqual(sorted(expected.map(row=>({...row,text:start.text}))));
       const result=await provider.provideRenameEdits(native,pos,start.text,undefined as never) as unknown as {replacements:RawEdit[]};
       expect(sorted(result.replacements.map(row=>{
         const owner=byUri.get(row.uri.toString());
@@ -130,9 +130,18 @@ it("#3000 renames a named instance-view public slot from either side without edi
 },20000);
 it.each([false,true])("#3000 public Module parameter declaration and call labels share exact owner/ordinal (default=%s)",async defaulted=>{
   const lib=["nui 1",`export module Maker(Width:number${defaulted?"=3":""},Height:number=7) {`,"point Origin=coordinate(x:0,y:0)","line Rail=segment(start:Origin,end:(Width,Height))","export { Rail }","}","export module Other(Width:number=9) {","point Result=coordinate(x:Width,y:1)","export { Result }","}"].join("\n");
-  const root=["nui 1",'import "./lib.nui" as lib',"const Width:number=5","instance Shape=lib::Maker(Width: Width)","instance Second=lib::Maker(Width: 8)",...(defaulted?["instance Spare=lib::Maker()"]:[]),"instance Neighbor=lib::Other(Width: 11)","point Tip=offset(from:Shape.Rail#end,dx:1,dy:0)","point OtherTip=offset(from:Second.Rail#end,dx:1,dy:0)","point NeighborTip=offset(from:Neighbor.Result,dx:1,dy:0)",...(defaulted?["point DefaultTip=offset(from:Spare.Rail#end,dx:1,dy:0)"]:[])].join("\n");
-  const edits=[occurrence("lib.nui",lib,"Maker(Width:number","Width","RenamedWidth"),occurrence("lib.nui",lib,"end:(Width,Height)","Width","RenamedWidth"),occurrence("root.nui",root,"Maker(Width: Width)","Width","RenamedWidth"),occurrence("root.nui",root,"Maker(Width: 8)","Width","RenamedWidth")];
+  const root=["nui 1",'import "./lib.nui" as lib',"const Width:number=5","instance Shape=lib::Maker(Width: Width)","instance Second=lib::Maker(Width: 8)","instance Short=lib::Maker(Width)",...(defaulted?["instance Spare=lib::Maker()"]:[]),"instance Neighbor=lib::Other(Width: 11)","point Tip=offset(from:Shape.Rail#end,dx:1,dy:0)","point OtherTip=offset(from:Second.Rail#end,dx:1,dy:0)","point ShortTip=offset(from:Short.Rail#end,dx:1,dy:0)","point NeighborTip=offset(from:Neighbor.Result,dx:1,dy:0)",...(defaulted?["point DefaultTip=offset(from:Spare.Rail#end,dx:1,dy:0)"]:[])].join("\n");
+  const edits=[occurrence("lib.nui",lib,"Maker(Width:number","Width","RenamedWidth"),occurrence("lib.nui",lib,"end:(Width,Height)","Width","RenamedWidth"),occurrence("root.nui",root,"Maker(Width: Width)","Width","RenamedWidth"),occurrence("root.nui",root,"Maker(Width: 8)","Width","RenamedWidth"),occurrence("root.nui",root,"Maker(Width)","Width","RenamedWidth: Width")];
   const texts={"root.nui":root,"lib.nui":lib};
   await rename(texts,[edits[0]!,edits[2]!],edits,"Height");
-  await evaluate(texts,[{name:"Tip",x:6,y:7},{name:"OtherTip",x:9,y:7},{name:"NeighborTip",x:12,y:1},...(defaulted?[{name:"DefaultTip",x:4,y:7}]:[])],edits);
+  await evaluate(texts,[{name:"Tip",x:6,y:7},{name:"OtherTip",x:9,y:7},{name:"ShortTip",x:6,y:7},{name:"NeighborTip",x:12,y:1},...(defaulted?[{name:"DefaultTip",x:4,y:7}]:[])],edits);
+},20000);
+
+it("#3000 preserves a different callee label when the public parameter is the shorthand value",async()=>{
+  const lib=["nui 1","module Maker(Width:number) {","point Point=coordinate(x:Width,y:2)","export { Point }","}","export module Wrapper(Width:number) {","instance Inner=Maker(Width)","point Result=offset(from:Inner.Point,dx:1,dy:0)","export { Result }","}"].join("\n");
+  const root=["nui 1",'import "./lib.nui" as lib',"instance Shape=lib::Wrapper(Width:5)","point Tip=offset(from:Shape.Result,dx:1,dy:0)"].join("\n");
+  const edits=[occurrence("lib.nui",lib,"Wrapper(Width:number","Width","RenamedWidth"),occurrence("lib.nui",lib,"Maker(Width)","Width","Width: RenamedWidth"),occurrence("root.nui",root,"Wrapper(Width:5)","Width","RenamedWidth")];
+  const texts={"root.nui":root,"lib.nui":lib};
+  await rename(texts,[edits[0]!,edits[2]!],edits);
+  await evaluate(texts,[{name:"Tip",x:7,y:2}],edits);
 },20000);
