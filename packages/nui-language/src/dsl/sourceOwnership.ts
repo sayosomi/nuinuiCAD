@@ -39,19 +39,34 @@ export type AuthoredStatementIdentityResult =
   | { status: "ready"; statementId: StatementIdentity }
   | { status: "missing" | "ambiguous" };
 
+type IdentitySources=Pick<CompiledDslDocument,"statementMap"|"sourceLexicalNamespace"|"transformationRecipes">;
+const authoredStatementIdentityConsensus=(...candidates:(string|undefined)[]):AuthoredStatementIdentityResult=>{
+  const unique=[...new Set(candidates.filter((value):value is string=>value!==undefined))];
+  return unique.length===1?{status:"ready",statementId:unique[0]!}:{status:unique.length?"ambiguous":"missing"};
+};
 export const authoredStatementIdentityAt = (
-  compiled: Pick<CompiledDslDocument, "statementMap" | "sourceLexicalNamespace" | "transformationRecipes">,
-  statementIndex: number
-): AuthoredStatementIdentityResult => {
-  const unique = [...new Set([
-    compiled.statementMap?.statementIdByStatementIndex?.get(statementIndex),
-    ...compiled.sourceLexicalNamespace?.allDeclarations.filter(candidate => candidate.statementIndex === statementIndex && candidate.kind !== "carry")
-      .map(candidate => candidate.statementId) ?? [],
-    ...compiled.transformationRecipes?.filter(recipe => recipe.sourceStatementIndex === statementIndex)
-      .map(recipe => recipe.id) ?? []
-  ].filter((value): value is string => value !== undefined))];
-  return unique.length === 1 ? { status: "ready", statementId: unique[0]! }
-    : { status: unique.length ? "ambiguous" : "missing" };
+  compiled: IdentitySources, statementIndex: number
+): AuthoredStatementIdentityResult => authoredStatementIdentityConsensus(
+  compiled.statementMap?.statementIdByStatementIndex?.get(statementIndex),
+  ...compiled.sourceLexicalNamespace?.allDeclarations.filter(candidate=>candidate.statementIndex===statementIndex&&candidate.kind!=="carry")
+    .map(candidate=>candidate.statementId)??[],
+  ...compiled.transformationRecipes?.filter(recipe=>recipe.sourceStatementIndex===statementIndex).map(recipe=>recipe.id)??[]
+);
+
+/** A fresh local index for operations which prove many authored statements
+ * in one synchronous Source read. Same consensus, no cross-revision cache. */
+export const createAuthoredStatementIdentityLookup=(compiled:IdentitySources)=>{
+  const known=new Map<number,string[]>();
+  const add=(index:number,id:string)=>{
+    const ids=known.get(index);
+    if(ids)ids.push(id);else known.set(index,[id]);
+  };
+  for(const declaration of compiled.sourceLexicalNamespace?.allDeclarations??[]){
+    if(declaration.kind!=="carry")add(declaration.statementIndex,declaration.statementId);
+  }
+  for(const recipe of compiled.transformationRecipes??[])add(recipe.sourceStatementIndex,recipe.id);
+  return (index:number):AuthoredStatementIdentityResult=>authoredStatementIdentityConsensus(
+    compiled.statementMap?.statementIdByStatementIndex?.get(index),...known.get(index)??[]);
 };
 
 export const referencePickStatementIdentityAt = (compiled: CompiledDslDocument, statementIndex: number) => {
@@ -459,21 +474,34 @@ export const exactAuthoredRuntimeSourceOccurrenceFor = (
 
 /** One index per synchronous compiler/publication read, never retained
  * globally across a changed graph. Selection still uses the same exact proof. */
-export const createExactAuthoredRuntimeSourceOccurrenceLookup = (document:SourceOwnershipDocument) => {
+/** Both lookup views share the same fresh, declaration-keyed exact
+ * roster. Consumers which need all occurrences (subtree moves) must not
+ * independently filter a partial execution list. */
+const createAuthoredRuntimeRosterLookup=(document:SourceOwnershipDocument)=>{
   const context=document.moduleRuntimeContext;
   const index=context&&document.moduleMaterialization?materializedSourceRosterIndex(document.moduleMaterialization,context.rootDocumentId):undefined;
-  const cache=new Map<string,ReadonlyMap<ElementId,AuthoredRuntimeSourceOccurrence>|null>();
-  return (runtimeElementId:ElementId)=>{
+  const cache=new Map<string,{rows:readonly AuthoredRuntimeSourceOccurrence[];byId:ReadonlyMap<ElementId,AuthoredRuntimeSourceOccurrence>}|null>();
+  return (statementIndex:number,authoredDocumentId?:DocumentId)=>{
     if(!context)return null;
-    const owner=sourceOwnerForRuntimeElementId(document,runtimeElementId);
-    if(!owner)return null;
-    const authoredDocumentId=owner.sourceDocumentId??context.rootDocumentId;
-    const key=sourceRosterKey(authoredDocumentId,owner.sourceStatementIndex);
+    const id=authoredDocumentId??context.rootDocumentId;
+    const key=sourceRosterKey(id,statementIndex);
     if(!cache.has(key)){
-      const rows=authoredRuntimeSourceOccurrencesForRoster(document,owner.sourceStatementIndex,authoredDocumentId,index);
-      cache.set(key,rows?new Map(rows.map(row=>[row.owner.runtimeElementId,row])):null);
+      const rows=authoredRuntimeSourceOccurrencesForRoster(document,statementIndex,id,index);
+      cache.set(key,rows?{rows,byId:new Map(rows.map(row=>[row.owner.runtimeElementId,row]))}:null);
     }
-    return cache.get(key)?.get(runtimeElementId)??null;
+    return cache.get(key)??null;
+  };
+};
+export const createAuthoredRuntimeSourceOccurrencesLookup=(document:SourceOwnershipDocument)=>{
+  const lookup=createAuthoredRuntimeRosterLookup(document);
+  return (statementIndex:number,authoredDocumentId?:DocumentId)=>lookup(statementIndex,authoredDocumentId)?.rows??null;
+};
+export const createExactAuthoredRuntimeSourceOccurrenceLookup = (document:SourceOwnershipDocument) => {
+  const lookup=createAuthoredRuntimeRosterLookup(document);
+  return (runtimeElementId:ElementId)=>{
+    if(!document.moduleRuntimeContext)return null;
+    const owner=sourceOwnerForRuntimeElementId(document,runtimeElementId);
+    return owner?lookup(owner.sourceStatementIndex,owner.sourceDocumentId)?.byId.get(runtimeElementId)??null:null;
   };
 };
 

@@ -2,12 +2,14 @@ import { propertyBindingOccurrenceKey } from "../scalars/propertyBindingCompiler
 import { effectiveDrawingModifierRuntimeById } from "../model/elementActivity";
 import type { TypedDependencyEndpoint } from "../scalars/typedDependencyGraph";
 import { prepareSourceSemanticGraphCandidate } from "../document/sourceSemanticRenameCandidate";
+import { sourceOperationGraphRootForSnapshot } from "../document/sourceOperationAuthority";
 import { reconcileStatements } from "../document/statementReconciler";
 import { applyLineSplices, type LineSplice } from "../document/textPatch";
 import { exactPhysicalSpan } from "./dslDiagnosticSpan";
 import { preservesGeometrySetSelections } from "./geometrySetSelection";
 import { compileDslDocument, sourceInterpretationFor, type CompiledDslDocument } from "./dslDocument";
 import { queryDslAuthoredStatementAtCaret } from "./dslNavigationQuery";
+import { authoredLogicalStatementEnvelopeAtIndex, createAuthoredStatementIdentityLookup, sourceAndCompiledMatch, createAuthoredRuntimeSourceOccurrencesLookup, exactMaterializedExecutionRoster, sourceOwnerForRuntimeElementId, exactAuthoredRuntimeSourceOccurrenceFor } from "./sourceOwnership";
 import { parseDslSnapshot } from "./dslParser";
 import { formatDslReferencePath, readDslReferencePathSegments, type DslReferencePath } from "./dslReferenceTokens";
 import { createDslSemanticOccurrenceIndex, dslSemanticIdentityKey, type DslSemanticOccurrence } from "./dslSemanticOccurrenceIndex";
@@ -29,6 +31,17 @@ const ordinaryOwner = (compiled: CompiledDslDocument, index: number, allowUnrepa
     const namespace = compiled.sourceLexicalNamespace;
     const proof = staticSourceOwnerForStatement(namespace, index);
     if (!proof || proof.boundary.kind === "example") return null;
+    // The lexical index supplies the namespace chain, while the parser
+    // supplies actual authored structural enclosure. A pure namespace has
+    // no runtime parent; both source projections must agree at every depth.
+    let enclosing=compiled.statements[index]?.enclosing;
+    const parents=[...proof.scopes,...(proof.boundary.kind==="module"?[proof.boundary]:[])];
+    for(const parent of parents){
+      const opening=parent.openingStatementIndex;
+      if(opening===null||enclosing?.statementIndex!==opening||enclosing.branch!=="then")return null;
+      enclosing=compiled.statements[opening]?.enclosing;
+    }
+    if(enclosing!==null)return null;
     const named = (statementIndex: number | null): OrdinaryGroup | null => {
       if (statementIndex === null) return null;
       const name = compiled.statements[statementIndex]?.name;
@@ -80,8 +93,7 @@ const ordinaryGroups = (compiled: CompiledDslDocument, index: number) => {
 
 const cleanSource = (source: SourceSnapshot, compiled: CompiledDslDocument) =>
   compiled.majorVersion === 1 && compiled.document !== null &&
-  compiled.statementMap?.sourceRevision === source.sourceRevision &&
-  compiled.spans.sourceMap.source === source.normalizedSource &&
+  sourceAndCompiledMatch(source,compiled) &&
   !compiled.diagnostics.some(item => item.severity === "error") &&
   !compiled.bindingIssueDiagnostics?.some(item => item.severity === "error");
 
@@ -98,8 +110,60 @@ export type MoveElementSource = {
 const authoredStaticGroup = (statement: CompiledDslDocument["statements"][number]) =>
   (statement.kind === "namespace" || statement.kind === "group") && !!statement.name;
 
+/** Whole-statement moves must own the whole current logical declaration,
+ * unlike member operations that legitimately own a subrange. */
+const moveStatementIdentity=(source:SourceSnapshot,compiled:CompiledDslDocument,index:number,identityAt:ReturnType<typeof createAuthoredStatementIdentityLookup>,graphRoot?:Extract<ReturnType<typeof sourceOperationGraphRootForSnapshot>,{status:"ready"}>["rootDocument"])=>{
+  const envelope=authoredLogicalStatementEnvelopeAtIndex(source,compiled,index);
+  const identity=identityAt(index);
+  if(!envelope||identity.status!=="ready"||
+     compiled.statementMap?.statementIdByStatementIndex?.get(index)!==identity.statementId||
+     compiled.statementMap?.statementIndexByStatementId?.get(identity.statementId)!==index||
+     envelope.segments.length!==envelope.logical.segments.length||
+     envelope.segments.some((segment,i)=>segment.from!==envelope.logical.segments[i]?.from||segment.to!==envelope.logical.segments[i]?.to))return null;
+  const statement=envelope.statement, map=compiled.statementMap!;
+  const info=map.statements[index];
+  const close=statement.opensBlock?staticScopeCloseLine(compiled,index):undefined;
+  if(!info||map.statementRangeById.get(identity.statementId)!==info||
+     info.statementIndex!==index||info.kind!==statement.kind||info.sourceRevision!==source.sourceRevision||
+     info.line!==statement.line||info.line!==statement.documentRange.startLine||
+     info.endLine!==statement.endLine||info.endLine!==statement.documentRange.endLine||
+     info.openBraceLine!==statement.openBraceLine||info.range.startLine!==info.line||
+     info.enclosing?.statementIndex!==statement.enclosing?.statementIndex||info.enclosing?.branch!==statement.enclosing?.branch||
+     (statement.opensBlock?close===undefined||info.range.endLine!==close:
+      info.closeBraceLine!==undefined||info.range.endLine!==info.line))return null;
+  if(graphRoot){
+    const authored=graphRoot.statements[index];
+    const graphInfo=graphRoot.statementMap.statements[index];
+    if(!graphInfo||graphInfo.line!==info.line||graphInfo.endLine!==info.endLine||
+      graphInfo.openBraceLine!==info.openBraceLine||graphInfo.closeBraceLine!==info.closeBraceLine||
+      graphInfo.range.startLine!==info.range.startLine||graphInfo.range.endLine!==info.range.endLine)return null;
+    if(graphRoot.statementIdByStatementIndex.get(index)!==identity.statementId||!authored||
+      authored.enclosing?.statementIndex!==statement.enclosing?.statementIndex||authored.enclosing?.branch!==statement.enclosing?.branch||
+      authored.documentRange.from!==envelope.statement.documentRange.from||authored.documentRange.to!==envelope.statement.documentRange.to||
+      authored.physicalSpan?.segments.length!==envelope.segments.length||
+      envelope.segments.some((segment,i)=>segment.from!==authored.physicalSpan?.segments[i]?.from||segment.to!==authored.physicalSpan?.segments[i]?.to))return null;
+  }
+  return identity.statementId;
+};
+
+/** Corroborate the compiler line-splice anchor with the lexical scope's
+ * actual closing statement. A forged early close may not truncate the
+ * subtree or make a destination appear adjacent. */
+const staticScopeCloseLine=(compiled:CompiledDslDocument,index:number)=>{
+  const close=compiled.statementMap?.statements[index]?.closeBraceLine;
+  const statement=compiled.statements[index],id=compiled.statementMap?.statementIdByStatementIndex?.get(index);
+  const kind=statement?.kind==="moduleDefinition"?"module":statement?.kind==="namespace"||statement?.kind==="group"?statement.kind:null;
+  const scope=id&&kind?compiled.sourceLexicalNamespace?.scopeIndex.scopes.get(kind+":"+id):undefined;
+  if(close===undefined||!scope||scope.kind!==kind||scope.openingStatementIndex!==index)return undefined;
+  const closer=compiled.statements[scope.exitStatementIndex];
+  if(closer?.kind!=="blockEnd"||closer.line!==close||closer.documentRange.startLine!==close||
+     compiled.sourceLexicalNamespace?.scopeIndex.scopeOfStatement.get(scope.exitStatementIndex)!==scope.id||
+     compiled.spans.sourceMap.lexicalLines[close-1]?.code.trim()!=="}")return undefined;
+  return close;
+};
+
 const staticSubtreeIndices = (compiled: CompiledDslDocument, index: number) => {
-  const close = compiled.statementMap?.statements[index]?.closeBraceLine;
+  const close = staticScopeCloseLine(compiled,index);
   if (close === undefined) return null;
   const indices = [index];
   const line = compiled.statements[index]!.documentRange.startLine;
@@ -181,19 +245,21 @@ export const authoredDrawableGroupMoveOfferAt = (
   return queryMoveElementSource(source, compiled, caret) !== null;
 };
 
-export const queryMoveElementSource = (
-  source: SourceSnapshot,
-  compiled: CompiledDslDocument,
-  caret: number
-): MoveElementSource | null => {
-  if (!cleanSource(source, compiled)) return null;
-  const statementIndex = queryDslAuthoredStatementAtCaret(source, compiled, caret, statement =>
-    authoredStaticGroup(statement) || statement.kind === "element" && Boolean(statement.name) && !statement.exported && !statement.extractPart &&
-    statement.type !== null && (!statement.type.startsWith("materialized") || authoredFromDrawable(statement)) &&
-    statement.type !== "forGroup" && statement.type !== "conditionalGroup" &&
-    statement.type !== "moduleInstance" && statement.type !== "group"
-  );
-  if (statementIndex === null) return null;
+const authoredMoveTargetStatement = (statement: CompiledDslDocument["statements"][number]) =>
+  authoredStaticGroup(statement) || statement.kind === "element" && Boolean(statement.name) && !statement.exported && !statement.extractPart &&
+  statement.type !== null && (!statement.type.startsWith("materialized") || authoredFromDrawable(statement)) &&
+  statement.type !== "forGroup" && statement.type !== "conditionalGroup" &&
+  statement.type !== "moduleInstance" && statement.type !== "group";
+
+const exactMoveSourceAt = (
+  source:SourceSnapshot, compiled:CompiledDslDocument, statementIndex:number
+):MoveElementSource|null=>{
+  if(!cleanSource(source,compiled))return null;
+  const authority=compiled.moduleRuntimeContext?sourceOperationGraphRootForSnapshot(compiled,source):undefined;
+  if(authority&&authority.status!=="ready")return null;
+  const root=authority?.rootDocument;
+  const statement=compiled.statements[statementIndex],identityAt=createAuthoredStatementIdentityLookup(compiled);
+  if(!statement||!authoredMoveTargetStatement(statement)||!moveStatementIdentity(source,compiled,statementIndex,identityAt,root))return null;
   const owner = ordinaryOwner(compiled, statementIndex);
   const elementId = compiled.statementMap?.elementIdByStatementIndex.get(statementIndex);
   const statementId = compiled.statementMap?.statementIdByStatementIndex?.get(statementIndex);
@@ -206,17 +272,70 @@ export const queryMoveElementSource = (
   const subtree = isGroup ? staticSubtreeIndices(compiled, statementIndex) : undefined;
   if (isGroup && !subtree) return null;
   const { groups, module } = owner;
+  // All authored enclosing owners and static descendants must agree with the
+  // shared compiler identity/physical envelope, not only the selected head.
+  const relevant=[...groups.map(group=>group.statementIndex),...(module?[module.statementIndex]:[]),...subtree??[]];
+  for(const index of new Set(relevant)){
+    if(!moveStatementIdentity(source,compiled,index,identityAt,root))return null;
+  }
   if (module) {
-    const sourceIndices = new Set(subtree ?? [statementIndex]);
-    const sourceIds = new Set([...sourceIndices].flatMap(index => {
-      const id = compiled.statementMap?.statementIdByStatementIndex?.get(index);
-      return id ? [id] : [];
-    }));
-    const entries = (compiled.moduleMaterialization?.executionStatements ?? []).filter(entry =>
-      sourceIds.has(entry.sourceStatementId) && entry.origin?.kind === "moduleBody" &&
-      entry.origin.sourceDocumentId === compiled.moduleRuntimeContext?.rootDocumentId &&
-      entry.origin.moduleDefinitionStatementId === module.id);
-    if (!entries.length || entries.some(entry => !sourceIndices.has(entry.sourceStatementIndex))) return null;
+    const context=compiled.moduleRuntimeContext,map=compiled.statementMap,materialization=compiled.moduleMaterialization;
+    if(!context?.valid||!map||!materialization)return null;
+    const elements=compiled.document!.elements;
+    const byRuntimeId=new Map(elements.map(element=>[element.id,element]));
+    if(byRuntimeId.size!==elements.length||elements.some(element=>element.type==="moduleInstance"&&
+      materialization.originByRuntimeElementId.get(element.id)?.kind!=="moduleInstance"))return null;
+    const exactDrawable=(entry:typeof materialization.executionStatements[number])=>{
+      const element=byRuntimeId.get(entry.runtimeElementId);
+      return !!element&&element.type===entry.type&&(element.parentGroupId??undefined)===(entry.parentGroupId??undefined);
+    };
+    const ownership={...compiled,statementMap:map};
+    const occurrencesFor=createAuthoredRuntimeSourceOccurrencesLookup(ownership);
+    const exactInstances=exactMaterializedExecutionRoster(materialization,origin=>origin.kind==="moduleInstance"&&
+      origin.moduleDefinitionIdentity?.documentId===context.rootDocumentId&&origin.moduleDefinitionIdentity.localIdentity===module.id);
+    if(!exactInstances?.length)return null;
+    const instancePaths=new Set<string>();
+    const pathKey=(sourcePath:readonly string[],runtimePath:readonly string[])=>JSON.stringify([sourcePath,runtimePath]);
+    for(const entry of exactInstances){
+      const origin=entry.origin,instanceOwner=sourceOwnerForRuntimeElementId(ownership,entry.runtimeElementId);
+      const runtimeIdentity=materialization.runtimeIdentityByElementId.get(entry.runtimeElementId);
+      if(!exactDrawable(entry)||origin?.kind!=="moduleInstance"||instanceOwner?.origin!==origin||runtimeIdentity?.kind!=="moduleInstance"||
+         JSON.stringify(runtimeIdentity.path)!==JSON.stringify(origin.runtimeInstancePath??origin.instancePath)||
+         entry.sourceStatementId!==origin.sourceStatementId||
+         entry.sourceStatementIndex!==origin.sourceStatementIndex||
+         pathKey(entry.instancePath,entry.runtimeInstancePath??entry.instancePath)!==pathKey(origin.instancePath,origin.runtimeInstancePath??origin.instancePath))return null;
+      const key=pathKey(origin.instancePath,origin.runtimeInstancePath??origin.instancePath);
+      if(instancePaths.has(key))return null;
+      instancePaths.add(key);
+    }
+    const sourceIndices=new Set(subtree??[statementIndex]),proved=new Set<string>();
+    for(const index of sourceIndices){
+      const rows=occurrencesFor(index,context.rootDocumentId);
+      if(!rows)return null;
+      const authored=compiled.statements[index]!;
+      // A pure namespace has no independent runtime drawable. Every static
+      // drawable descendant must have exactly one occurrence per live
+      // definition instance; a missing forward AND reverse row is not a
+      // permissible partial subtree.
+      if(authored.kind==="namespace"){
+        if(rows.length)return null;
+        continue;
+      }
+      if(rows.length!==instancePaths.size)return null;
+      const seenPaths=new Set<string>();
+      for(const row of rows){
+        const origin=row.owner.origin;
+        const key=pathKey(row.sourceInstancePath,row.runtimeInstancePath);
+        const runtimeIdentity=materialization.runtimeIdentityByElementId.get(row.owner.runtimeElementId);
+        if(origin?.kind!=="moduleBody"||origin.moduleDefinitionStatementId!==module.id||
+          origin.sourceDocumentId!==context.rootDocumentId||runtimeIdentity?.kind!=="moduleBody"||
+          JSON.stringify(runtimeIdentity.path)!==JSON.stringify([...row.runtimeInstancePath,origin.sourceStatementId])||
+          !instancePaths.has(key)||seenPaths.has(key)||proved.has(row.owner.runtimeElementId))return null;
+        seenPaths.add(key);proved.add(row.owner.runtimeElementId);
+      }
+    }
+    const entries=materialization.executionStatements.filter(entry=>proved.has(entry.runtimeElementId));
+    if(!entries.length||entries.length!==proved.size||!entries.every(exactDrawable))return null;
     const parentAuthorId = runtimeGroup(compiled, groups)?.id;
     const origins = compiled.moduleMaterialization?.originByRuntimeElementId;
     if (entries.some(entry => {
@@ -229,12 +348,35 @@ export const queryMoveElementSource = (
       ...(subtree ? { subtreeStatementIndices: subtree } : {}) };
   }
   if (!elementId) return null;
+  if(compiled.moduleRuntimeContext){
+    const proof=compiled.statementMap&&exactAuthoredRuntimeSourceOccurrenceFor({...compiled,statementMap:compiled.statementMap},elementId);
+    if(proof?.owner.kind!=="ordinary"||proof.owner.sourceStatementId!==statementId||proof.owner.sourceStatementIndex!==statementIndex)return null;
+  }
   const element = compiled.document?.elements.find(candidate => candidate.id === elementId);
   const groupId = runtimeGroup(compiled, groups)?.statementIndex;
   const parentId = groupId === undefined ? undefined : compiled.statementMap?.elementIdByStatementIndex.get(groupId);
   // Lexical and runtime ownership must describe the same ordinary declaration.
   if (!element || (groupId !== undefined && !parentId) || (element.parentGroupId ?? undefined) !== parentId) return null;
   return { statementId, elementId, statementIndex, groups };
+};
+
+export const queryMoveElementSource = (
+  source: SourceSnapshot, compiled: CompiledDslDocument, caret: number
+): MoveElementSource | null => {
+  if(!cleanSource(source,compiled))return null;
+  const index=queryDslAuthoredStatementAtCaret(source,compiled,caret,authoredMoveTargetStatement);
+  return index===null?null:exactMoveSourceAt(source,compiled,index);
+};
+
+const sameMoveSource = (left:MoveElementSource,right:MoveElementSource):boolean=>{
+  const sameGroup=(a:OrdinaryGroup|undefined,b:OrdinaryGroup|undefined)=>a===undefined||b===undefined?a===b:
+    a.id===b.id&&a.name===b.name&&a.statementIndex===b.statementIndex;
+  const sameArray=<T>(a:readonly T[]|undefined,b:readonly T[]|undefined)=>a===undefined||b===undefined?a===b:
+    a.length===b.length&&a.every((item,i)=>item===b[i]);
+  return left.statementIndex===right.statementIndex&&left.statementId===right.statementId&&left.elementId===right.elementId&&
+    left.groups.length===right.groups.length&&left.groups.every((group,i)=>sameGroup(group,right.groups[i]))&&
+    sameGroup(left.module,right.module)&&sameArray(left.runtimeElementIds,right.runtimeElementIds)&&
+    sameArray(left.subtreeStatementIndices,right.subtreeStatementIndices);
 };
 
 const moduleRuntimeEntriesForSource = (compiled: CompiledDslDocument, statementId: string, moduleId: string) =>
@@ -253,9 +395,9 @@ const moduleBodyLiftAnchor = (compiled: CompiledDslDocument, target: MoveElement
   const parentStatement = compiled.statements[parent.statementIndex];
   const child = compiled.statements[target.statementIndex];
   const map = compiled.statementMap;
-  const childClose = map?.statements[target.statementIndex]?.closeBraceLine;
-  const parentClose = map?.statements[parent.statementIndex]?.closeBraceLine;
-  const bodyClose = map?.statements[target.module.statementIndex]?.closeBraceLine;
+  const childClose = staticScopeCloseLine(compiled,target.statementIndex);
+  const parentClose = staticScopeCloseLine(compiled,parent.statementIndex);
+  const bodyClose = staticScopeCloseLine(compiled,target.module.statementIndex);
   if (!child || !authoredStaticGroup(child) || child.enclosing?.statementIndex !== parent.statementIndex ||
       child.enclosing.branch !== "then" || map?.statementIdByStatementIndex?.get(parent.statementIndex) !== parent.id ||
       !parentStatement || !authoredStaticGroup(parentStatement) || owner?.module?.id !== target.module.id ||
@@ -276,6 +418,12 @@ const structuralMoveElementDestinations = (
   target: MoveElementSource
 ): MoveElementDestination[] => {
   const currentId = target.groups.at(-1)?.id ?? null;
+  const identityAt=createAuthoredStatementIdentityLookup(compiled);
+  const sourceRevision=compiled.statementMap?.sourceRevision;
+  if(sourceRevision===undefined)return [];
+  const source={normalizedSource:compiled.spans.sourceMap.source,sourceRevision};
+  const authority=compiled.moduleRuntimeContext?sourceOperationGraphRootForSnapshot(compiled,source):undefined;
+  if(authority&&authority.status!=="ready")return [];
   const lift = moduleBodyLiftAnchor(compiled, target);
   const adjacentFrom = authoredFromLineOrPath(compiled.statements[target.statementIndex]);
   if (adjacentFrom && (!target.module ||
@@ -287,14 +435,15 @@ const structuralMoveElementDestinations = (
     if ((declaration.kind !== "group" && !(compiled.namespaceTransition && declaration.kind === "namespace")) ||
         declaration.statementId === currentId) continue;
     const owner = ordinaryOwner(compiled, declaration.statementIndex);
-    const info = compiled.statementMap?.statements[declaration.statementIndex];
-    if (!owner || owner.module?.id !== target.module?.id || info?.closeBraceLine === undefined) continue;
+    const close=staticScopeCloseLine(compiled,declaration.statementIndex);
+    if (!owner || owner.module?.id !== target.module?.id || close===undefined||
+      moveStatementIdentity(source,compiled,declaration.statementIndex,identityAt,authority?.rootDocument)!==declaration.statementId) continue;
     if (target.subtreeStatementIndices || adjacentFrom) {
       const start = compiled.statementMap?.statements[target.statementIndex]?.line;
       if (owner.groups.at(-1)?.id !== (currentId ?? undefined) || start === undefined ||
-          info.closeBraceLine >= start ||
-          (adjacentFrom && compiled.spans.sourceMap.lexicalLines[info.closeBraceLine - 1]?.code.trim() !== "}") ||
-          compiled.sourceLines.slice(info.closeBraceLine, start - 1).some(line => line.trim())) continue;
+          close >= start ||
+          (adjacentFrom && compiled.spans.sourceMap.lexicalLines[close - 1]?.code.trim() !== "}") ||
+          compiled.sourceLines.slice(close, start - 1).some(line => line.trim())) continue;
     }
     destinations.push({ id: declaration.statementId, path: [...owner.groups.map(group => group.name), declaration.name] });
   }
@@ -307,7 +456,12 @@ export const queryMoveElementDestinations = (
   compiled: CompiledDslDocument,
   target: MoveElementSource,
   onBodyLiftRefusal?: (parent: string, reason: MoveElementRefusal, detail?: MoveElementRefusalDetail) => void
-): MoveElementDestination[] => structuralMoveElementDestinations(compiled, target).filter(destination => {
+): MoveElementDestination[] => {
+  const revision=compiled.statementMap?.sourceRevision;
+  const source=revision===undefined?null:{normalizedSource:compiled.spans.sourceMap.source,sourceRevision:revision};
+  const current=source&&exactMoveSourceAt(source,compiled,target.statementIndex);
+  if(!current||!sameMoveSource(current,target))return [];
+  return structuralMoveElementDestinations(compiled, current).filter(destination => {
   const parent = destination.afterParent;
   if (!parent && !authoredFromLineOrPath(compiled.statements[target.statementIndex])) return true;
   const revision = compiled.statementMap?.sourceRevision;
@@ -315,7 +469,8 @@ export const queryMoveElementDestinations = (
     { normalizedSource: compiled.spans.sourceMap.source, sourceRevision: revision }, compiled, target, destination.id,
     (reason, detail) => { if (parent) onBodyLiftRefusal?.(parent, reason, detail); }
   ) !== null;
-});
+  });
+};
 
 type AuthoredLine = { oldIndex: number; text: string; offsetChanges: readonly { at: number; delta: number }[] };
 
@@ -1014,11 +1169,9 @@ const prepareMoveElement = (
     else onRefusal?.(reason);
     return null;
   };
-  if (!cleanSource(source, compiled) ||
-      compiled.statementMap?.statementIdByStatementIndex?.get(target.statementIndex) !== target.statementId ||
-      (target.module ? ordinaryOwner(compiled, target.statementIndex)?.module?.id !== target.module.id ||
-        !target.runtimeElementIds?.length : compiled.statementMap?.elementIdByStatementIndex.get(target.statementIndex) !== target.elementId) ||
-      !structuralMoveElementDestinations(compiled, target).some(destination => destination.id === destinationId)) return reject("stale");
+  const current=exactMoveSourceAt(source,compiled,target.statementIndex);
+  if(!current||!sameMoveSource(current,target)||
+    !structuralMoveElementDestinations(compiled,current).some(destination=>destination.id===destinationId))return reject("stale");
   // Identical static edges cannot prove the order of an executed root program.
   // The ordinary Source planner deliberately does not simulate ordered execution.
   if (!target.module && compiled.bindingVersions?.requiresExecutionOrdering) return reject("dependent-operation");
