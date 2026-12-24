@@ -11,6 +11,7 @@ import { isLastGoodDslDocument } from "@nuinuicad/nui-language/document";
 import type { CadElement } from "../types/geometry";
 import type { ComputedGeometry, ComputedGeometryValue } from "../geometry/evaluationTypes";
 import { authoredInventory, type InventoryRole } from "../../packages/nui-language/test-support/identifierAuthoredInventory";
+import { proveSavedEndpointSourceAuthority,proveStaleSavedSourceAuthority } from "../../packages/nui-language/test-support/dslAuthoredGeometrySiteProof";
 import { registryLedger,structuredLedger } from "../../packages/nui-language/test-support/identifierRoleLedgerRows";
 import { revealCopyAuthoredRoleClasses, revealCopyDeclarationCategories as declarationCategories } from "../../packages/nui-language/test-support/revealCopyAuthoredRoleClasses";
 import { evaluateElements } from "../geometry/evaluate";
@@ -189,7 +190,14 @@ const baselineRows:Row[]=[
 // role/operation it checks. These do not turn the still-required scope/runtime
 // migration into a completed role. The execution receipt must cover this exact
 // pair, not another passing operation or a different argument.
+const sourceAuthorityLinks=Object.fromEntries((["canvasReveal","outputReveal","sourceCopy"] as const).flatMap(operation=>[
+  ["condition.savedGraph/"+operation,"saved-endpoint-authority"],
+  ["condition.multipleInstances/"+operation,"saved-endpoint-authority"],
+  ["geometryTarget.deferredModuleExport/"+operation,"saved-endpoint-authority"],
+  ["condition.staleDependency/"+operation,"stale-saved-authority"]
+]));
 const partialLinks:Record<string,string>={
+  ...sourceAuthorityLinks,
   "authored.argument.point.offset.from/canvasReveal":"canvas-endpoint",
   "geometryTarget.sourceGeometry/canvasReveal":"canvas-endpoint",
   "referenceRole.derivedPoint/canvasReveal":"canvas-endpoint",
@@ -306,13 +314,19 @@ const proofCases=[
   }}
 ] as const;
 describe("#2947 four operation coverage ledger",()=>{
-  it("executes all representative proofs and checks the independent role/evidence census in isolation",()=>{
+  it("executes all representative proofs and checks the independent role/evidence census in isolation",async()=>{
     // Proof bodies and receipt validation are one isolated test: execution
     // order/shuffling cannot hide a proof or fail a valid independent case.
     const verified=new Map<string,ReadonlySet<string>>();
     for(const proof of proofCases){
       proof.run();verified.set(proof.id,new Set(proof.roles));
     }
+    await proveSavedEndpointSourceAuthority();
+    verified.set("saved-endpoint-authority",new Set(["condition.savedGraph/canvasReveal","condition.savedGraph/outputReveal","condition.savedGraph/sourceCopy",
+      "condition.multipleInstances/canvasReveal","condition.multipleInstances/outputReveal","condition.multipleInstances/sourceCopy",
+      "geometryTarget.deferredModuleExport/canvasReveal","geometryTarget.deferredModuleExport/outputReveal","geometryTarget.deferredModuleExport/sourceCopy"]));
+    await proveStaleSavedSourceAuthority();
+    verified.set("stale-saved-authority",new Set(["condition.staleDependency/canvasReveal","condition.staleDependency/outputReveal","condition.staleDependency/sourceCopy"]));
     // Semantic/runtime discriminants have compile-time exhaustive typed maps;
     // the independent authored inventory is compared at runtime.
     const inventory=[...requiredAuthoredRows(authoredInventory()),...requiredTypedRows,...requiredBaselineRows];

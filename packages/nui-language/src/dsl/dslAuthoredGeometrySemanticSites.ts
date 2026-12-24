@@ -6,6 +6,10 @@ import type { DslArrayLiteralValue } from "./geometryArraySemantics";
 import { dslRequiredValueTypeOf, isDslArrayValueType, isDslGeometryValueType, type DslValueType } from "./dslValueTypes";
 import { splitDslTopLevelSpans } from "./dslParameterSpanScanner";
 import { exactPhysicalSpan } from "./dslDiagnosticSpan";
+import { authoredLogicalStatementEnvelopeAtIndex, authoredStatementIdentityAt, safePhysicalSegments, sourceAndCompiledMatch } from "./sourceOwnership";
+import { sourceOperationReadOnlyRootContext } from "../document/sourceOperationAuthority";
+import type { DocumentSourceIdentity, DocumentId } from "../document/multiDocumentPrimitives";
+import { moduleGeometryInterfaceTypeOfElement } from "./moduleGeometryInterfaces";
 import type { CompiledDslDocument } from "./dslDocument";
 import { constructionFor, isGeometryDeclarationCategory } from "./dslConstructions";
 import { rootCompiledGeometryPropertyOccurrences } from "./dslCompiledGeometryProperty";
@@ -42,11 +46,64 @@ const sameSpan = (a: { start: number; end: number }, b: { start: number; end: nu
   a.start === b.start && a.end === b.end;
 export type SemanticCandidate = DslAuthoredGeometrySemanticTarget & { range: SourceRange };
 
-export const sourceAndCompiledMatch = (source: SourceSnapshot, compiled: CompiledDslDocument): boolean =>
-  !source.normalizedSource.includes("\r") &&
-  compiled.spans.sourceMap.source === source.normalizedSource &&
-  compiled.spans.sourceMap.sourceRevision === source.sourceRevision &&
-  compiled.statementMap?.sourceRevision === source.sourceRevision;
+export { sourceAndCompiledMatch } from "./sourceOwnership";
+
+/** Source read-only geometry operations share the exact snapshot and
+ * graph-owned root. An incomplete graph is not promoted into a saved proof:
+ * existing local authored hits can still be inspected with local authority. */
+export type AuthoredGeometryReadOnlyAuthority = {
+  source:SourceSnapshot;
+  compiled:CompiledDslDocument;
+  root?:{documentId:DocumentId;sourceIdentity:DocumentSourceIdentity;statementIds:ReadonlyMap<number,string>};
+};
+export const authoredGeometryReadOnlyAuthority=(source:SourceSnapshot,compiled:CompiledDslDocument):AuthoredGeometryReadOnlyAuthority|null=>{
+  if(!sourceAndCompiledMatch(source,compiled))return null;
+  const context=compiled.moduleRuntimeContext;
+  if(!context)return{source,compiled};
+  const root=context.graph.rootSource;
+  if(root.kind!=="root-current"||root.sourceRevision!==source.sourceRevision||
+    root.normalizedSource!==source.normalizedSource||root.documentId!==context.rootDocumentId)return null;
+  const verified=sourceOperationReadOnlyRootContext(compiled);
+  if(verified.status!=="ready")return null;
+  const ids=compiled.statementMap?.statementIdByStatementIndex,reverse=compiled.statementMap?.statementIndexByStatementId;
+  // A mismatched canonical owner must not become a containing-statement
+  // fallback at any read-only entry. Verify the root roster before querying.
+  if(!ids||!reverse||[...verified.rootDocument.statementIdByStatementIndex].some(([index,id])=>
+    ids.get(index)!==id||reverse.get(id)!==index))return null;
+  return{source,compiled,root:{documentId:verified.rootDocument.documentId,
+    sourceIdentity:verified.rootDocument.sourceIdentity,statementIds:verified.rootDocument.statementIdByStatementIndex}};
+};
+export type AuthoredGeometrySiteOwner = {
+  statementIndex:number;statementId:string;sourceRevision:number;range:SourceRange;expectedText:string;
+  sourceDocumentId?:DocumentId;sourceIdentity?:DocumentSourceIdentity;
+};
+/** Verify the exact compiler-selected physical site, not a name lookup.
+ * Read-only parser projections may share an authored statement range;
+ * we keep the typed selected owner instead of resolving by position again. */
+export const authoredGeometrySiteOwner=(authority:AuthoredGeometryReadOnlyAuthority,statementIndex:number,range:SourceRange):AuthoredGeometrySiteOwner|null=>{
+  const {source,compiled,root}=authority;
+  const envelope=authoredLogicalStatementEnvelopeAtIndex(source,compiled,statementIndex);
+  const identity=authoredStatementIdentityAt(compiled,statementIndex);
+  if(!envelope||identity.status!=="ready"||compiled.statementMap?.statementIndexByStatementId?.get(identity.statementId)!==statementIndex||
+    !Number.isSafeInteger(range.from)||!Number.isSafeInteger(range.to)||range.to<=range.from||
+    !envelope.segments.some(segment=>segment.from<=range.from&&range.to<=segment.to))return null;
+  if(root&&root.statementIds.get(statementIndex)!==identity.statementId)return null;
+  return{statementIndex,statementId:identity.statementId,sourceRevision:source.sourceRevision,range:{...range},
+    expectedText:source.normalizedSource.slice(range.from,range.to),...(root?{sourceDocumentId:root.documentId,sourceIdentity:root.sourceIdentity}:{})};
+};
+export const authoredGeometryDeclarationCandidates=(authority:AuthoredGeometryReadOnlyAuthority)=>{
+  const {source,compiled}=authority;
+  return (compiled.sourceLexicalNamespace?.allDeclarations??[]).flatMap(declaration=>{
+    if(!declaration.nameSpan||!(declaration.kind==="geometry"&&declaration.statement.kind==="element"&&
+      !declaration.statement.extractPart&&moduleGeometryInterfaceTypeOfElement(declaration.statement)||
+      declaration.kind==="typedDeclaration"&&declaration.statement.kind==="typedDeclaration"&&isDslGeometryValueType(declaration.statement.valueType)))return [];
+    const range=exactAuthoredGeometryRange(source,compiled,declaration.statementIndex,declaration.nameSpan);
+    // Candidate enumeration is linear; only the actual caret hit is
+    // joined to the canonical owner. Do not rescan the declaration index
+    // once per possible name in a large pattern.
+    return range?[{range,declaration:declaration.statementId,index:declaration.statementIndex}]:[];
+  });
+};
 
 export const exactAuthoredGeometryRange = (
   source: SourceSnapshot,
@@ -57,17 +114,8 @@ export const exactAuthoredGeometryRange = (
   const statement = compiled.statements[statementIndex];
   if (!statement || statement.sourceRevision !== source.sourceRevision) return null;
   const physical = exactPhysicalSpan(compiled.spans, statement, span);
-  if (physical?.sourceRevision !== source.sourceRevision || physical.segments.length !== 1) return null;
-  const range = physical.segments[0];
-  if (
-    !range ||
-    !Number.isInteger(range.from) ||
-    !Number.isInteger(range.to) ||
-    range.from < 0 ||
-    range.to <= range.from ||
-    range.to > source.normalizedSource.length
-  ) return null;
-  return range;
+  const segments=safePhysicalSegments(source,physical);
+  return segments?.length===1?segments[0]!:null;
 };
 
 const statementIndexForId = (compiled: CompiledDslDocument, statementId: string): number | null =>
