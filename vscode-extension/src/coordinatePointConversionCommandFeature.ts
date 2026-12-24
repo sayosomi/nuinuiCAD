@@ -127,6 +127,7 @@ type ActiveRequest = {
   started: boolean;
   awaitingStartCheck: boolean;
   ownedCommitOperationId: number | null;
+  sourceProofInFlight: boolean;
   ownedCommitSourceText: string | null;
   ownedCommitChangeObserved: boolean;
   disposable: vscode.Disposable;
@@ -675,6 +676,7 @@ export const registerVscodeCoordinatePointConversionFeature = ({
       started: false,
       awaitingStartCheck: false,
       ownedCommitOperationId: null,
+      sourceProofInFlight: false,
       ownedCommitSourceText: null,
       ownedCommitChangeObserved: false,
       disposable: { dispose: () => undefined }
@@ -1354,7 +1356,7 @@ export const registerVscodeCoordinatePointConversionFeature = ({
     const current = activeRequest;
     if (!current || !current.dispatched || current.endpoint.panel !== panel ||
         !sameDocument(document, current.editor.document) || current.request.requestId !== requestId ||
-        current.ownedCommitOperationId !== null) return false;
+        (current.ownedCommitOperationId !== null||current.sourceProofInFlight)) return false;
     if ((current.request.origin === "source" &&
         (document !== current.editor.document || !current.started || !sourceCanvasDocumentIsCurrent(current))) ||
         (current.request.origin === "canvas" && !currentCanvasAdmission(current.endpoint))) {
@@ -1362,6 +1364,8 @@ export const registerVscodeCoordinatePointConversionFeature = ({
       return false;
     }
     if(current.request.origin==="source"){
+      current.sourceProofInFlight=true;
+      try{
       // This descriptor is only an untrusted selection hint. Rebind it to
       // exactly one legal native base and regenerate the candidate bytes.
       const live=()=>!disposed&&activeRequest===current&&sourceCanvasDocumentIsCurrent(current);
@@ -1394,6 +1398,7 @@ export const registerVscodeCoordinatePointConversionFeature = ({
         if(confirmation!=="confirmed"||!await saved())return false;
       }
       if(current.ownedCommitOperationId!==null||!live())return false;
+      }finally{current.sourceProofInFlight=false;}
     }else if(sourceBaseReference!==undefined)return false;
     current.ownedCommitOperationId = operationId;
     current.ownedCommitSourceText = sourceText;

@@ -19657,8 +19657,10 @@ describe("VS Code production document lifecycle", () => {
     });
     const native = trackMock(vi.fn(rust.evaluateInput));
     mocks.evaluateRust = native;
-    const context = setup(false, editor, [document]);
+    const context = setupAuthoredNativeGraph(editor,document);
     try {
+      await vi.waitFor(()=>expect(activeVscodeMultiDocumentHost()?.diagnosticsStateFor(document as unknown as vscode.TextDocument)).toMatchObject({status:"current"}));
+      if(construction==="polar")mocks.showWarningMessage.mockImplementation(async(_message,_options,...choices)=>choices[0]);
       mocks.activeTabInput = new mocks.TabInputText(document.uri);
       mocks.showQuickPick.mockImplementation(async (items: readonly { kind?: string; label?: string }[]) => {
         const labels = items.filter(item => item.kind === "base").map(item => item.label);
@@ -19749,14 +19751,18 @@ describe("VS Code production document lifecycle", () => {
     const editor = editorFor(document);
     editor.selection.active = { line: 2, character: source.split("\n")[2]!.indexOf("Target") };
     editor.selection.anchor = editor.selection.active;
-    setup(false, editor, [document]);
+    const rust=createRustStdioParityClient(process.cwd(),{prebuiltBinaryPath:inject("rustStdioParityBinaryPath" as never) as unknown as string});
+    try{
+    mocks.evaluateRust=rust.evaluateInput;
+    setupAuthoredNativeGraph(editor,document);
+    await vi.waitFor(()=>expect(activeVscodeMultiDocumentHost()?.diagnosticsStateFor(document as unknown as vscode.TextDocument)).toMatchObject({status:"current"}));
     mocks.activeTabInput = new mocks.TabInputText(document.uri);
     mocks.showQuickPick.mockImplementation(async (items: readonly { kind?: string; baseKey?: string }[]) =>
       items.find((item) => item.kind === "base")
     );
 
     if(mode==="angle-distance")mocks.showWarningMessage.mockImplementation(async(_message,_options,...choices)=>choices[0]);
-    commandHandlerFor(command)?.(document.uri);
+    await commandHandlerFor(command)?.(document.uri);
 
     await vi.waitFor(() => expect(mocks.showQuickPick).toHaveBeenCalledTimes(1));
     expect(mocks.showQuickPick.mock.calls[0]?.[1]).toMatchObject({
@@ -19767,6 +19773,7 @@ describe("VS Code production document lifecycle", () => {
     expect(mocks.createWebviewPanel).not.toHaveBeenCalled();
     expect(editor.edit).toHaveBeenCalledTimes(1);
     expect(mocks.showTextDocument).toHaveBeenCalledTimes(1);
+    }finally{await rust.dispose();}
   });
 
   it.each([
@@ -19866,6 +19873,7 @@ describe("VS Code production document lifecycle", () => {
     document.languageId = "nui";
     const editor = editorFor(document);
     editor.selection.active = { line: 3, character: source.split("\n")[3]!.indexOf("Target") };
+    editor.selection.anchor = editor.selection.active;
     const registry = createOpenDocumentAnalysisRegistry({ stagedRootScalarReferenceRoles: true });
     setup(false, editor, [document], undefined, () => registry.start(),
       (context, focus) => { context.subscriptions.push(registry); activate(context, focus, registry); });

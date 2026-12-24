@@ -4310,7 +4310,9 @@ export const activate = (
       canvasFreePointAtPointerFeature?.markCanvasEdit(message.operationId);
     }
     if (message.coordinatePointConversionRequestId !== undefined &&
-        (message.operationId === undefined || !await handleCoordinatePointConversionCommitStart(
+        (message.operationId === undefined ||
+        (message.coordinatePointConversionBaseReference!==undefined&&message.mutationKind!=="model-patch")||
+        !await handleCoordinatePointConversionCommitStart(
           document,
           session.panel,
           message.coordinatePointConversionRequestId,
@@ -4321,7 +4323,7 @@ export const activate = (
       reject();
       return;
     }
-    if (candidateIsCurrent && !canvasSessionAndDocumentAreCurrent()) { reject(); return; }
+    if ((candidateIsCurrent||message.coordinatePointConversionRequestId!==undefined) && !canvasSessionAndDocumentAreCurrent()) { reject(); return; }
     let appliedVersion: number | undefined;
     const observeAppliedSource = (changed: vscode.TextDocument) => {
       if (appliedVersion === undefined && changed === document &&
