@@ -11,7 +11,7 @@ import type { EvaluationResult } from "../types/geometry";
 import { referencePickAuthoredText, referencePickReferenceKey } from "./referencePickProtocol";
 
 type StageSource = NonNullable<ReturnType<typeof completedStagePointSlotForTarget>>;
-const stageOwnerIds=(proof:StageSource)=>[...new Set(proof.source.occurrences.flatMap(row=>row.plan.ownerIds))];
+export const stageOwnerIds=(proof:StageSource)=>[...new Set(proof.source.occurrences.flatMap(row=>row.plan.ownerIds))];
 
 export const prepareCompletedStagePublicationProof=async(
   compiled:LastGoodDslDocument,target:DslReferencePickTarget,prepared:PreparedRustEvaluation,evaluation:EvaluationResult,

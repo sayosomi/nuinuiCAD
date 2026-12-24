@@ -1,10 +1,10 @@
-import { observeVerifiedNativeRuntimeFrame } from "../../src/node/nativeRuntimeFrame";
+import { observeVerifiedNativeRuntimeFrame, currentVerifiedNativeRuntimeFrame } from "../../src/node/nativeRuntimeFrame";
 import { proveNativeModuleArgumentTransition, proveNativeSeededTransition, proveNativeRepresentationRetention, proveNativeDraftRetention, currentNativeTransition } from "../../src/node/nativeRuntimeTransition";
 import { RustEvaluationProcess } from "../../src/node/rustEvaluationProcess";
 import { replayCurrentPreparedRuntime } from "../../src/geometry/runtimePublicationEvidence";
-import { isConstructionDraftGraphPick, verifyOccupiedConstructionPickCompletion, verifyOccupiedModuleArgumentPickCompletion, occupiedConstructionTransitionPlan, nativeConstructionDraftPlan, nativeConstructionDraftRetainedMatch, occupiedModuleArgumentTransitionOwners, verifyConstructionDraftPickCompletion, exactStructuredRuntimePublicationMatches, occupiedConstructionReceiverIds, occupiedPureConstructionValueKeys, draftImmutableGeometryValueKeys, prepareStructuredRuntimePublicationProof } from "../../src/vscode/referencePickStructuredReceipt";
+import { isConstructionDraftGraphPick, verifyOccupiedConstructionPickCompletion, verifyOccupiedModuleArgumentPickCompletion, occupiedConstructionTransitionPlan, nativeConstructionDraftPlan, nativeConstructionDraftRetainedMatch, occupiedModuleArgumentTransitionOwners, verifyConstructionDraftPickCompletion, exactStructuredRuntimePublicationMatches, occupiedConstructionReceiverIds, occupiedPureConstructionValueKeys, draftImmutableGeometryValueKeys, prepareNativeStructuredCandidatePublication, prepareStructuredRuntimePublicationProof } from "../../src/vscode/referencePickStructuredReceipt";
 import { ordinaryBlankReferenceActivationRegion, ordinaryDirectReferenceActivationRegion, ordinaryConstructionDraftSource, pureConstructionDraftSourceAt, completedStagePointSlotForTarget, completedModuleArgumentSourceAt, moduleArgumentDraftSourceAt, occupiedConstructionPickSource } from "@nuinuicad/nui-language";
-import { completedStagePointReceiptFor, completedStagePointProposals, completedStagePointReplacementMatches, completedStagePointOperationReceiptFor, completedStagePointTransitionPlan, prepareCompletedStagePublicationProof } from "../../src/vscode/referencePickStageReceipt";
+import { completedStagePointReceiptFor, completedStagePointProposals, completedStagePointReplacementMatches, completedStagePointOperationReceiptFor, completedStagePointTransitionPlan, stageOwnerIds, prepareCompletedStagePublicationProof } from "../../src/vscode/referencePickStageReceipt";
 import { measurementExecutionReceiptFor, measurementReplacementProposals, measurementReplacementMatches, measurementRetainedEvaluationMatches, measurementDraftCandidateCompiled, measurementDraftTupleReceiptFor, parameterMeasurementDraftTupleReceiptFor, parameterMeasurementDraftTransitionMatches,parameterMeasurementDraftCompletionMatches, measurementDraftReplacementProposals, measurementDraftTransitionMatches, measurementDraftCompletionRetentionMatches,releasedDraftPublicationsMatch,measurementParameterExecutionReceiptFor,measurementDraftRetainedRuntimeMatches,measurementParameterReplacementProposals,measurementParameterReplacementMatches,measurementParameterRetainedEvaluationMatches } from "../../src/vscode/referencePickMeasurementReceipt";
 import { referencePickCandidates } from "../../src/model/referencePickCandidates";
 import type { PublicAliasDiscoveryRejection } from "./renameLocalization";
@@ -2352,6 +2352,35 @@ export class VscodeMultiDocumentHost implements vscode.Disposable {
       (execution,input)=>this.structuredRuntimeWitness(execution,input,evaluate,current),evaluate):null;
   }
 
+  /** Independently acquire one native opening frame, including the explicit
+   * pre-effect projection used for an unfinished transformation header. Never
+   * trust previously cached ordinary Canvas rows as Pick candidate authority. */
+  async acquireNativePickOpening(authority:CompiledDslDocument,execution:LastGoodDslDocument,prepared:PreparedRustEvaluation,
+    process:RustEvaluationProcess,current:()=>boolean,target?:NonNullable<ReturnType<typeof queryDslReferencePickTarget>>){
+    if(!(process instanceof RustEvaluationProcess))return null;
+    const rebuilt=await this.rebuiltStructuredRuntimeInput(execution,prepared,current,authority);
+    if(!rebuilt)return null;
+    const request={};
+    const verified=await observeVerifiedNativeRuntimeFrame({process,request,compiled:rebuilt.compiled,first:prepared,recompiled:rebuilt.prepared,current});
+    if(verified.status!=="verified-native-frame")return null;
+    const evaluation=verified.frame.result;
+    const live=()=>currentVerifiedNativeRuntimeFrame(verified.frame,request,prepared);
+    if(!live())return null;
+    const stage=target&&completedStagePointSlotForTarget(authority,target);
+    const stagePublicationProof=stage&&isLastGoodDslDocument(authority)?
+      prepareNativeStructuredCandidatePublication(authority,prepared,evaluation,stageOwnerIds(stage),live):undefined;
+    if(stage&&!stagePublicationProof)return null;
+    const immutable=target&&draftImmutableGeometryValueKeys(authority,target);
+    const immutableOwners=target&&isLastGoodDslDocument(authority)?
+      occupiedConstructionPickSource(authority,target)?.slotKind==="pure"?occupiedPureConstructionValueKeys(authority,target):
+        occupiedConstructionReceiverIds(authority,target)?.receivers:undefined;
+    const immutableValuePublicationProof=immutable?
+      prepareNativeStructuredCandidatePublication(immutable.execution,prepared,evaluation,immutable.keys,live):
+      immutableOwners&&isLastGoodDslDocument(authority)?
+      prepareNativeStructuredCandidatePublication(authority,prepared,evaluation,immutableOwners,live):undefined;
+    return live()?{evaluation,stagePublicationProof:stagePublicationProof??undefined,immutableValuePublicationProof,live}:null;
+  }
+
   /** Recompile a fresh private snapshot of the exact same saved program.
    * The witness source is derived from compiler-owned graph artifacts, not
    * any claimed geometry in the evaluated frame. The complete native input
@@ -2359,7 +2388,10 @@ export class VscodeMultiDocumentHost implements vscode.Disposable {
    * a numerically discrepant reference frame. */
   private async rebuiltStructuredRuntimeInput(execution:LastGoodDslDocument,prepared:PreparedRustEvaluation,
     current:()=>boolean,authority:CompiledDslDocument=execution):Promise<{compiled:LastGoodDslDocument;prepared:PreparedRustEvaluation;authority:CompiledDslDocument}|null>{
-    if((authority.unassignedReferenceDraft?.compiled??authority)!==execution)return null;
+    const header=authority.unassignedReferenceDraft?.rootStagePhase?.headerCandidate===execution;
+    const project=(source:CompiledDslDocument)=>header?source.unassignedReferenceDraft?.rootStagePhase?.headerCandidate:
+      source.unassignedReferenceDraft?.compiled??source;
+    if(project(authority)!==execution)return null;
     const graph=authority.moduleRuntimeContext?.graph;
     const artifact=graph?.nodes.get(graph.rootDocumentId)?.artifact;
     if(!graph||!artifact||artifact.source!==graph.rootSource||!current()||!this.options.semanticRootCompiler)return null;
@@ -2367,7 +2399,7 @@ export class VscodeMultiDocumentHost implements vscode.Disposable {
     const next=await rebuild?.(graph.rootSource.normalizedSource,artifact.statementIdByStatementIndex);
     if(!next||next===graph||!current())return null;
     const authored=this.options.semanticRootCompiler(next,{counterfactual:{previous:authority}});
-    const compiled=authored?.unassignedReferenceDraft?.compiled??authored;
+    const compiled=authored&&project(authored);
     if(!authored||authored.moduleRuntimeContext?.graph!==next||!compiled||!isLastGoodDslDocument(compiled))return null;
     if(authority.unassignedReferenceDraft){
       const projected=compiled.moduleRuntimeContext?.graph;

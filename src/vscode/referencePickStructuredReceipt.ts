@@ -7,6 +7,7 @@ import { evaluateElements } from "../geometry/evaluate";
 import { evaluationResultToPayload } from "../geometry/evaluationPayload";
 import { buildEvaluationOptions } from "../geometry/productionEvaluationContext";
 import { finiteArithmeticPublicationMatches, sameConstructionPublication, witnessedArithmeticSanityMatches } from "../geometry/runtimeArithmeticPublication";
+import { verifyRuntimeScheduleCensus } from "../geometry/runtimeScheduleCensus";
 import { prepareRustEvaluation, type PreparedRustEvaluation, type RustEvaluationTransport } from "../geometry/rustEvaluationRunner";
 import { runtimeGeometryStagePublication } from "../geometry/runtimeGeometryStagePublication";
 import { equalFinite } from "../geometry/runtimePublicationEquality";
@@ -159,10 +160,11 @@ export type StructuredRuntimePublicationProof={
   readonly native:EvaluationResult;
   readonly ownerIds:readonly string[];
   readonly usedWitness:boolean;
+  readonly current?:()=>boolean;
 };
 export const structuredRuntimePublicationProofMatches=(proof:StructuredRuntimePublicationProof|undefined,compiled:LastGoodDslDocument,
   native:EvaluationResult,ownerIds:readonly string[])=>
-  !!proof&&issuedStructuredPublications.has(proof)&&proof.compiled===compiled&&proof.native===native&&equalFinite(proof.ownerIds,ownerIds);
+  !!proof&&issuedStructuredPublications.has(proof)&&(!proof.current||proof.current())&&proof.compiled===compiled&&proof.native===native&&equalFinite(proof.ownerIds,ownerIds);
 export const prepareStructuredRuntimePublicationProof=async(compiled:LastGoodDslDocument,prepared:PreparedRustEvaluation,
   native:EvaluationResult,ownerIds:readonly string[],current:()=>boolean,witness?:StructuredRuntimeWitness,
   evaluateLiteral?:(prepared:PreparedRustEvaluation)=>Promise<EvaluationResult>)=>{
@@ -178,6 +180,21 @@ export const prepareStructuredRuntimePublicationProof=async(compiled:LastGoodDsl
     witness?async(execution,input)=>{usedWitness=true;return witness(execution,input);}:undefined,undefined,true))return null;
   if(!current())return null;
   const proof:StructuredRuntimePublicationProof=Object.freeze({[structuredPublicationBrand]:true as const,compiled,native,ownerIds:Object.freeze([...ownerIds]),usedWitness});
+  issuedStructuredPublications.add(proof);
+  return proof;
+};
+/** Candidate-display receipt only. The extension Host has already obtained
+ * an independently rebuilt, process-custody native frame and supplies its
+ * live fence. This does not mint native transition authority or authorize a
+ * Source write. In the shared browser layer additionally verify the exact
+ * compiler schedule; no cross-kernel arithmetic witness is involved. */
+export const prepareNativeStructuredCandidatePublication=(compiled:LastGoodDslDocument,prepared:PreparedRustEvaluation,
+  native:EvaluationResult,ownerIds:readonly string[],current:()=>boolean):StructuredRuntimePublicationProof|null=>{
+  if(!current()||!prepared.rustEligible||native.errors.length||native.geometryValueErrors?.length||
+     verifyRuntimeScheduleCensus(compiled,prepared,native).status!=="independent-schedule-matches")return null;
+  const proof:StructuredRuntimePublicationProof=Object.freeze({[structuredPublicationBrand]:true as const,compiled,native,
+    ownerIds:Object.freeze([...ownerIds]),usedWitness:true,current});
+  if(!current())return null;
   issuedStructuredPublications.add(proof);
   return proof;
 };

@@ -1444,7 +1444,13 @@ export const registerVscodeReferencePickFeature = ({
             if (!currentGraph?.()) throw new Error("Saved graph changed before Pick evaluation");
           }
           const reuse = reusable ? current.endpoint.evaluatePreparedGraph : undefined;
-          const evaluation = await (reuse?.(graphSemantic, prepared) ?? (occupiedConstructionPick||completedModuleArgumentPick||completedStagePick
+          const process=nativeProcess?.();
+          const openingExecution=execution??draft?.compiled??graphSemantic.compiled;
+          const openingCurrent=()=>active===current&&current.editor.document.getText()===capturedSource&&current.endpoint.isAuthoritativeReady();
+          const nativeOpening=process&&host&&isLastGoodDslDocument(openingExecution)?
+            await host.acquireNativePickOpening(graphSemantic.compiled,openingExecution,prepared,process,openingCurrent,freshTarget??undefined):undefined;
+          if(process&&!nativeOpening)throw new Error("Unproved native candidate opening");
+          const evaluation = nativeOpening?.evaluation??await (reuse?.(graphSemantic, prepared) ?? (occupiedConstructionPick||completedModuleArgumentPick||completedStagePick
             ? evaluateStructuredPick(prepared,rustTransport) : evaluatePreparedRust(prepared, rustTransport)));
           const latest = await graphSemanticSnapshotFor(current.editor.document, current.normalizedSourceOffset);
           if (active !== current) return;
@@ -1458,12 +1464,12 @@ export const registerVscodeReferencePickFeature = ({
           if (verify && (!graphStillCurrent?.() || current.editor.document.getText() !== capturedSource)) {
             throw new Error("Saved graph changed during Pick evaluation");
           }
-          const stagePublicationProof=completedStagePick&&freshTarget&&host&&isLastGoodDslDocument(graphSemantic.compiled)
+          const stagePublicationProof=nativeOpening?nativeOpening.stagePublicationProof:completedStagePick&&freshTarget&&host&&isLastGoodDslDocument(graphSemantic.compiled)
             ? await host.prepareStageReferencePublicationProof(graphSemantic.compiled,freshTarget,prepared,evaluation,
                 witness=>evaluateStructuredPick(witness,rustTransport),
                 ()=>active===current&&current.editor.document.getText()===capturedSource&&(!verify||!!graphStillCurrent?.())) : undefined;
           if(completedStagePick&&!stagePublicationProof)throw new Error("Unproved stage numeric publication");
-          const immutableValuePublicationProof=(occupiedConstructionPick||graphDraftPick)&&freshTarget&&host&&
+          const immutableValuePublicationProof=nativeOpening?nativeOpening.immutableValuePublicationProof:(occupiedConstructionPick||graphDraftPick)&&freshTarget&&host&&
             (occupiedConstructionPickSource(graphSemantic.compiled,freshTarget)?.slotKind==="pure"||
               occupiedImmutableGeometryReferenceSource(graphSemantic.compiled,freshTarget))
             ? await host.prepareImmutableReferencePublicationProof(graphSemantic.compiled,freshTarget,prepared,evaluation,
@@ -1473,6 +1479,7 @@ export const registerVscodeReferencePickFeature = ({
             const verified=await verify(graphSemantic);
             if(!verified?.()||active!==current||current.editor.document.getText()!==capturedSource)throw new Error("Stale numeric publication witness");
           }
+          if(nativeOpening&&!nativeOpening.live())throw new Error("Stale native candidate frame");
           const graphSnapshot = projectReferencePickGraphSnapshot({ request: message, semantic: graphSemantic, evaluation,
             ...(stagePublicationProof?{stagePublicationProof}:{}),
             ...(immutableValuePublicationProof!==undefined?{immutableValuePublicationProof}:{}),
