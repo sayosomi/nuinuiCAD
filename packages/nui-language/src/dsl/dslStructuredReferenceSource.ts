@@ -1,4 +1,4 @@
-import { occupiedPureConstructionPickSource, pureConstructionDraftSourceAt } from "./dslPureConstructionReferenceSource";
+import { occupiedPureConstructionPickSource, pureConstructionDraftSourceAt, pureConstructionSlotForTarget } from "./dslPureConstructionReferenceSource";
 import { completedStageHeaderSourceForTarget } from "./dslStageReferenceSource";
 import { scanLabelTextTemplate } from "../scalars/textTemplateScan";
 import { completedGeneratedReferenceSourceAt } from "./dslGeneratedReferenceSource";
@@ -410,14 +410,25 @@ export const occupiedConstructionPickSource=(compiled:CompiledDslDocument,target
 /** Exact semantic input site for a completed ordinary geometry consumer.
  * The source range, parameter and declared value identity must agree
  * independently of the runtime input lowering and Canvas seed spelling. */
-export const occupiedImmutableGeometryReferenceSource=(compiled:CompiledDslDocument,target:DslReferencePickTarget)=>{
+export const occupiedImmutableGeometryReferenceSource=(compiled:CompiledDslDocument,target:DslReferencePickTarget,memberOrdinal?:number)=>{
   const draft=pureConstructionDraftSourceAt(compiled,target);
   const slot=occupiedConstructionPickSource(compiled,target)??(draft?.state==="occupied"?
-    {...draft,slotKind:"pureDraft" as const,parameterKey:draft.label}:null);
+    {...draft,slotKind:"pureDraft" as const,parameterKey:draft.ordinal===undefined?draft.label:
+      `${draft.label}:${draft.ordinal}${draft.structure==="knot"?":point":""}`}:null);
   const semantic=compiled.moduleSemanticAnalysis??compiled.sourceSemanticAnalysis;
   const statement=compiled.statements[target.sourceAnchor.statementIndex];
   const logical=statement&&compiled.spans.logicalStatementByRangeFrom.get(statement.documentRange.from);
-  if((slot?.slotKind!=="ordinary"&&slot?.slotKind!=="pure"&&slot?.slotKind!=="pureDraft")||!semantic||!logical||target.multiplicity!=="single")return null;
+  if((slot?.slotKind!=="ordinary"&&slot?.slotKind!=="pure"&&slot?.slotKind!=="pureDraft")||!semantic||!logical)return null;
+  let range=target.range;
+  let memberKey=slot.parameterKey;
+  if(memberOrdinal!==undefined){
+    if(slot.slotKind!=="pure"||slot.structure!=="list"||target.multiplicity!=="multiple")return null;
+    const leaf=pureConstructionSlotForTarget(compiled,target)?.members?.[memberOrdinal];
+    const physical=leaf&&physicalSpanForLogicalRange(compiled.spans.sourceMap,logical,leaf);
+    if(physical?.segments.length!==1)return null;
+    range=physical.segments[0]!;
+    memberKey+=`:${memberOrdinal}`;
+  }else if(target.multiplicity!=="single")return null;
   const definitionIndex=slot.scope.kind==="module"?slot.scope.definitionIndex:undefined;
   const definitions=semantic.definitions.filter(definition=>definition.statementIndex===definitionIndex);
   const definition=definitions.length===1?definitions[0]:undefined;
@@ -426,12 +437,12 @@ export const occupiedImmutableGeometryReferenceSource=(compiled:CompiledDslDocum
   const sites=slot.scope.kind==="module"?bodies?.[0]?.geometryReferences:semantic.rootGeometryReferencesByStatementId.get(slot.statementId);
   // The semantic body index prefixes constructor argument keys; root
   // sites use the bare key. Both identify the same authored role.
-  const parameterKey=(slot.slotKind==="pure"||slot.slotKind==="pureDraft")&&slot.scope.kind==="module"?`construction:${slot.parameterKey}`:slot.parameterKey;
+  const parameterKey=(slot.slotKind==="pure"||slot.slotKind==="pureDraft")&&slot.scope.kind==="module"?`construction:${memberKey}`:memberKey;
   const hits=sites?.filter(site=>{
     if(site.runtimeOnly||site.parameterKey!==parameterKey||site.reference.resolution!=="resolved"||
       site.reference.target?.kind!=="geometryValue")return false;
     const physical=physicalSpanForLogicalRange(compiled.spans.sourceMap,logical,site.span);
-    return physical?.segments.length===1&&physical.segments[0]?.from===target.range.from&&physical.segments[0]?.to===target.range.to;
+    return physical?.segments.length===1&&physical.segments[0]?.from===range.from&&physical.segments[0]?.to===range.to;
   })??[];
   const reference=hits.length===1?hits[0]?.reference.target:undefined;
   if(reference?.kind!=="geometryValue"||reference.identity&&reference.identity.documentId!==semantic.documentId)return null;
@@ -445,12 +456,17 @@ export const occupiedImmutableGeometryReferenceSource=(compiled:CompiledDslDocum
  * the existing lexical binding and declared array type, rather than
  * mistaking its spelling for a point/path in the candidate catalog. */
 export const occupiedStructuredPickCollectionSeed = (compiled:CompiledDslDocument,target:DslReferencePickTarget) => {
-  const slot=occupiedStructuredPickSource(compiled,target);
+  const pure=occupiedPureConstructionPickSource(compiled,target);
+  const slot=occupiedStructuredPickSource(compiled,target)??(pure?.structure==="list"&&target.multiplicity==="multiple"?pure:null);
   const namespace=compiled.sourceLexicalNamespace;
   const statement=compiled.statements[target.sourceAnchor.statementIndex];
-  if(!slot||slot.ordinal!==undefined||!namespace||statement?.kind!=="element")return false;
-  const attr=statement.attrs.find(item=>item.key===slot.label);
-  const parsed=attr&&parseDslSourceReference(attr.value);
+  if(!slot||slot.ordinal!==undefined||!namespace||!statement)return false;
+  // Collection bindings own a typed list, not a drawable. For immutable
+  // constructors the exact value range and the subsequent native owner
+  // publication are already independently checked by the same graph path.
+  const text=statement.kind==="element"?statement.attrs.find(item=>item.key===slot.label)?.value:
+    pure&&statement.kind==="typedDeclaration"?compiled.spans.sourceMap.source.slice(target.range.from,target.range.to):undefined;
+  const parsed=text&&parseDslSourceReference(text);
   if(!parsed||parsed.kind!=="valid"||parsed.reference.property!==null||parsed.reference.occurrenceIndex!==null)return false;
   const lookup=resolveSourceLexicalPath(namespace,target.sourceAnchor.statementIndex,parsed.reference.path);
   const collection=lookup.kind==="resolved"&&namespace.geometryArraySemanticAnalysis?.valuesByStatementId.get(lookup.declaration.statementId);

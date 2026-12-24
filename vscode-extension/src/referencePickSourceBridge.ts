@@ -67,6 +67,7 @@ type BridgeState = {
   request: VscodeReferencePickStartRequest;
   phase: BridgePhase;
   allowedCandidateReferences: readonly CanonicalGeometrySourceReference[] | null;
+  retainedImmutableReferences: readonly CanonicalGeometrySourceReference[];
   allowedNumericCandidates: readonly VscodeReferencePickNumericCandidate[] | null;
   sessionMode: "target-bound" | "browse";
   snapshot?: VscodeReferencePickSnapshotProvenance;
@@ -99,6 +100,7 @@ export const createVscodeReferencePickSourceBridge = ({
   validateSemanticSnapshot,
   preserveUnchangedSource,
   validateGraphDraftEdit,
+  verifiedRetainedReferencesForStart,
   terminalGraphRoot,
   postMessage
 }: {
@@ -117,6 +119,7 @@ export const createVscodeReferencePickSourceBridge = ({
   /** Completed saved-graph target must not create a native no-op transaction. */
   preserveUnchangedSource?: true;
   validateGraphDraftEdit?: (plan: { range: { from: number; to: number }; replacement: string }) => Promise<boolean>;
+  verifiedRetainedReferencesForStart?:()=>readonly CanonicalGeometrySourceReference[]|undefined;
   terminalGraphRoot?: TerminalGeometryHoleParserEvidence;
   postMessage: (message: VscodeReferencePickStartRequest | VscodeReferencePickCancelRequest) => unknown;
 }): VscodeReferencePickSourceBridge => {
@@ -206,6 +209,7 @@ export const createVscodeReferencePickSourceBridge = ({
       phase: "waiting",
       sessionMode: browse ? "browse" : "target-bound",
       allowedCandidateReferences: null,
+      retainedImmutableReferences: [],
       allowedNumericCandidates: null,
       browseReferences: [],
       browseNumericCandidates: []
@@ -252,6 +256,15 @@ export const createVscodeReferencePickSourceBridge = ({
       if (result.browseReferences && !result.browseReferences.every(isCanonicalReferencePickReference) ||
         result.browseNumericCandidates && !result.browseNumericCandidates.every(isValidNumericReferencePickCandidate)) { cancel(); return "rejected"; }
       if (current.request.mode === "browse" && result.sessionMode !== "browse") { cancel(); return "rejected"; }
+      const retained=result.retainedImmutableReferences??[];
+      // Only the Host-built exact graph response may authorize an existing
+      // non-drawable entry. A webview cannot invent a retained reference.
+      const verifiedRetained=verifiedRetainedReferencesForStart?.()??[];
+      if(retained.length&&(!validateGraphDraftEdit||current.request.targetProof?.multiplicity!=="multiple"||
+        !retained.every(isCanonicalReferencePickReference)||JSON.stringify(retained)!==JSON.stringify(verifiedRetained))){
+        cancel();return "rejected";
+      }
+      current.retainedImmutableReferences=retained;
       current.sessionMode = result.sessionMode ?? "target-bound";
       current.snapshot = result.snapshot;
       current.browseReferences = result.browseReferences ?? result.candidateReferences;
@@ -360,6 +373,7 @@ export const createVscodeReferencePickSourceBridge = ({
       targetProof: current.request.targetProof,
       references: result.resultKind === "geometry" ? result.references : [],
       allowedCandidateReferences: current.allowedCandidateReferences,
+      retainedImmutableReferences: current.retainedImmutableReferences,
       ...(validateGraphDraftEdit ? { requiresGraphDraftValidation: true } : {}),
       ...(terminalGraphRoot ? { terminalGraphRoot } : {}),
       ...(numericProperty ? { numericProperty } : {}),

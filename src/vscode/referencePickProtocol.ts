@@ -94,6 +94,8 @@ export type VscodeReferencePickStartedResult = VscodeReferencePickResultBase & {
   status: "started";
   sessionMode?: "target-bound" | "browse";
   candidateReferences: readonly CanonicalGeometrySourceReference[];
+  /** Existing authored list members proved without a drawable identity. */
+  retainedImmutableReferences?: readonly CanonicalGeometrySourceReference[];
   numericCandidates?: readonly VscodeReferencePickNumericCandidate[];
   browseReferences?: readonly CanonicalGeometrySourceReference[];
   browseNumericCandidates?: readonly VscodeReferencePickNumericCandidate[];

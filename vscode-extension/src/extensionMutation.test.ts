@@ -1597,6 +1597,328 @@ describe("#2570 S2b2 registered mutation contract", () => {
     }finally{await rm(folder,{recursive:true,force:true});}
   },20000);
 
+  const structuredPureRows=[
+    {id:"line.polyline.points",type:"path",key:"points",expression:"polyline(points: [P, Q, R],closed:false)",old:"[P, Q, R]",alternate:["PA","QA","RA"]},
+    {id:"line.join.paths",type:"path",key:"paths",expression:"join(paths: [Edge, Cross],closed:false)",old:"[Edge, Cross]",alternate:["EdgeA","CrossA"]},
+    {id:"line.offset.sources",type:"path",key:"sources",expression:"offset(sources: [Edge, Cross],distance:2,side:@left,closed:false)",old:"[Edge, Cross]",alternate:["EdgeA","CrossA"]}
+  ] as const;
+  it("#2997 S4 runtime role census covers the four structured pure roles independently",async()=>{
+    const lang=await import("@nuinuicad/nui-language");
+    expect(lang.geometryPureConstructionReferenceInventory().filter(row=>row.role?.multiplicity==="multiple"||row.structure==="intermediates")
+      .map(row=>row.id).sort()).toEqual([...structuredPureRows.map(row=>row.id),"curve.bezier.intermediates"].sort());
+  });
+  it.each(structuredPureRows.flatMap(row=>["occupied","whole-marker","whole-blank","member-marker"].map(mode=>({row,mode}))))(
+    "#2997 S4 $row.id $mode",async({row,mode})=>{
+      const base=["nui 1","point P=coordinate(x:0,y:0)","point PA=coordinate(x:0,y:0)",
+        "point Q=coordinate(x:20,y:0)","point QA=coordinate(x:20,y:0)","point R=coordinate(x:20,y:10)","point RA=coordinate(x:20,y:10)",
+        "line Edge=segment(start:P,end:Q)","line EdgeA=segment(start:PA,end:QA)","line Cross=segment(start:Q,end:R)","line CrossA=segment(start:QA,end:RA)"];
+      const first=row.old.slice(1,row.old.indexOf(",")),member=mode==="member-marker";
+      const expression=member?row.expression.replace(row.old,row.old.replace(first,"<?>")):
+        row.expression.replace(row.old,mode==="occupied"?row.old:mode==="whole-marker"?"<?>":"");
+      const input=member?"<?>":mode==="occupied"?row.old:mode==="whole-marker"?"<?>":"";
+      const alternatives=member?[row.alternate[0]]:row.alternate;
+      const raw=[...base,"const Expected:path="+row.expression,"const Result:path="+expression,"path Out=from(source:Result)"].join("\n");
+      await setupNative(raw,member?"concrete-edge":"pure:"+row.key,input,async({run,replies,proof,doc,host,rust,patches,emit,undo,redo})=>{
+        const native=doc as unknown as vscode.TextDocument;
+        const before=mode==="occupied"?await host.languageSemanticSnapshotFor(native):await host.unassignedReferencePickSemanticSnapshotFor(native,proof.from);
+        expect(before).toBeTruthy();
+        await run();
+        const graph=await vi.waitFor(()=>{
+          const req=replies().findLast(item=>item.type==="referencePickStartRequest");
+          if(!req?.graphSnapshot)throw Error("No exact structured pure Pick");
+          expect(req.targetProof?.range).toEqual(proof);
+          expect(req.targetProof?.multiplicity).toBe(member?"single":"multiple");
+          return req.graphSnapshot;
+        });
+        const refs=alternatives.map(base=>({base}));
+        for(const ref of refs)expect(graph.result.candidateReferences).toContainEqual(ref);
+        await emit(graph.result);await emit({...graph.result,status:"confirmed",resultKind:"geometry",references:refs});
+        const replacement=member?alternatives[0]:"["+alternatives.join(", ")+"]";
+        const expected=raw.slice(0,proof.from)+replacement+raw.slice(proof.to);
+        await vi.waitFor(()=>expect(patches).toEqual([{...proof,text:replacement}]));
+        const candidate=await vi.waitFor(async()=>{
+          const result=(await host.languageSemanticSnapshotFor(native))?.compiled;
+          if(!result||!isLastGoodDslDocument(result)||result.spans.sourceMap.source!==expected)throw Error("Await completed structured owner");
+          return result;
+        });
+        const value=await rust.evaluate(candidate.document.elements,buildEvaluationOptions({compiledDocument:candidate,evaluationLimitIndex:undefined}));
+        expect(value.errors).toEqual([]);expect(value.geometryValueErrors??[]).toEqual([]);
+        const id=(name:string)=>candidate.statementMap.statementIdByStatementIndex?.get(candidate.statements.findIndex(s=>s.kind==="typedDeclaration"&&s.name===name));
+        const actual=value.computedGeometryValues?.find(row=>row.occurrence.sourceStatementId===id("Result"));
+        const oracle=value.computedGeometryValues?.find(row=>row.occurrence.sourceStatementId===id("Expected"));
+        expect(actual?.value).toBeDefined();expect(actual?.value).toEqual(oracle?.value);
+        await undo();expect(doc.getText()).toBe(raw);await redo();expect(doc.getText()).toBe(expected);
+      });
+    },20000);
+
+  it.each(["commit","forged-retained"] as const)("#2997 S4 mixed drawable and immutable members retain their exact list entries (%s)",async mode=>{
+    const old="[P, Old, R]";
+    const raw=["nui 1","point P=coordinate(x:0,y:0)","point PA=coordinate(x:1,y:0)","point R=coordinate(x:20,y:10)",
+      "const Old:point=coordinate(x:10,y:0)","const Fake:point=coordinate(x:15,y:2)",
+      "const Result:path=polyline(points: "+old+",closed:false)","path Out=from(source:Result)"].join("\n");
+    await setupNative(raw,"pure:points",old,async({run,replies,proof,doc,host,rust,patches,emit,undo,redo})=>{
+      await run();
+      const graph=await vi.waitFor(()=>{
+        const req=replies().findLast(item=>item.type==="referencePickStartRequest");
+        if(!req?.graphSnapshot)throw Error("Missing exact mixed-list receipt");
+        return req.graphSnapshot;
+      });
+      expect(graph.session.draft.draftReferences).toEqual([{base:"P"},{base:"Old"},{base:"R"}]);
+      expect(graph.result.retainedImmutableReferences).toEqual([{base:"Old"}]);
+      expect(graph.result.candidateReferences).not.toContainEqual({base:"Old"});
+      if(mode==="forged-retained"){
+        await emit({...graph.result,retainedImmutableReferences:[{base:"Fake"}]});
+        await emit({...graph.result,status:"confirmed",resultKind:"geometry",references:[{base:"PA"},{base:"Fake"},{base:"R"}]});
+        expect(patches).toEqual([]);expect(doc.getText()).toBe(raw);return;
+      }
+      await emit(graph.result);
+      await emit({...graph.result,status:"confirmed",resultKind:"geometry",references:[{base:"PA"},{base:"Old"},{base:"R"}]});
+      const replacement="[PA, Old, R]",expected=raw.slice(0,proof.from)+replacement+raw.slice(proof.to);
+      await vi.waitFor(()=>expect(patches).toEqual([{...proof,text:replacement}]));
+      const candidate=await vi.waitFor(async()=>{
+        const result=(await host.languageSemanticSnapshotFor(doc as unknown as vscode.TextDocument))?.compiled;
+        if(!result||!isLastGoodDslDocument(result)||result.spans.sourceMap.source!==expected)throw Error("Await exact mixed-list edit");return result;
+      });
+      const evaluation=await rust.evaluate(candidate.document.elements,buildEvaluationOptions({compiledDocument:candidate,evaluationLimitIndex:undefined}));
+      expect(evaluation.errors).toEqual([]);expect(evaluation.geometryValueErrors??[]).toEqual([]);
+      await undo();expect(doc.getText()).toBe(raw);await redo();expect(doc.getText()).toBe(expected);
+    });
+  },20000);
+
+  it.each([
+    {scope:"example",formula:"polyline(points: <?>,closed:false)",key:"points",input:"<?>",refs:["P","Q","R"]},
+    {scope:"module",formula:"join(paths: [Edge, <?>],closed:false)",key:"member",input:"<?>",refs:["Cross"]},
+    {scope:"module",formula:"bezier(start: P,end: Q,startAngle:45,startLength:4,endAngle:-45,endLength:4,intermediates:[knot(point: ,angle:0,incoming:3,outgoing:3)])",key:"point",input:"",refs:["R"]}
+  ])("#2997 S4 structured draft $scope $key publishes all occurrences",async row=>{
+    const body=["namespace Box {","point P=coordinate(x:0,y:0)","point Q=coordinate(x:20,y:0)","point R=coordinate(x:10,y:10)",
+      "line Edge=segment(start:P,end:Q)","line Cross=segment(start:Q,end:R)",
+      "const Result:path="+row.formula,"path Out=from(source:Result)","}"];
+    const raw=["nui 1",...(row.scope==="module"?["module M() {",...body,"}","example {","instance One=M()","instance Two=M()","}"]:["example {",...body,"}"])].join("\n");
+    await setupNative(raw,row.key==="member"?"concrete-edge":"pure:"+row.key,row.input,async({run,replies,proof,doc,host,rust,patches,emit,undo,redo})=>{
+      await run();
+      const graph=await vi.waitFor(()=>{
+        const req=replies().findLast(item=>item.type==="referencePickStartRequest");
+        if(!req?.graphSnapshot)throw Error("Missing structured draft in "+row.scope);
+        expect(req.targetProof?.range).toEqual(proof);return req.graphSnapshot;
+      });
+      const refs=row.refs.map(base=>({base}));
+      for(const ref of refs)expect(graph.result.candidateReferences).toContainEqual(ref);
+      await emit(graph.result);await emit({...graph.result,status:"confirmed",resultKind:"geometry",references:refs});
+      const replacement=row.refs.length===1?row.refs[0]:"["+row.refs.join(", ")+"]",expected=raw.slice(0,proof.from)+replacement+raw.slice(proof.to);
+      await vi.waitFor(()=>expect(patches).toEqual([{...proof,text:replacement}]));
+      const candidate=await vi.waitFor(async()=>{
+        const result=(await host.languageSemanticSnapshotFor(doc as unknown as vscode.TextDocument))?.compiled;
+        if(!result||!isLastGoodDslDocument(result)||result.spans.sourceMap.source!==expected)throw Error("Await structured release");return result;
+      });
+      const evaluated=await rust.evaluate(candidate.document.elements,buildEvaluationOptions({compiledDocument:candidate,evaluationLimitIndex:undefined}));
+      expect(evaluated.errors).toEqual([]);expect(evaluated.geometryValueErrors??[]).toEqual([]);
+      expect(evaluated.computedGeometry.filter(row=>row.name==="Out")).toHaveLength(row.scope==="module"?2:1);
+      await undo();expect(doc.getText()).toBe(raw);await redo();expect(doc.getText()).toBe(expected);
+    });
+  },20000);
+
+  it.each(["mixed-list","drawless-knot"] as const)("#2997 S4 $0 on both saved Module occurrences",async mode=>{
+    const folder=realpathSync(await mkdtemp(join(tmpdir(),"nui-2997-s4-mod-")));
+    const root=join(folder,"root.nui"),library=join(folder,"lib.nui");
+    const head=["nui 1",'import "./lib.nui" as lib',"instance Other=lib::Guide()","module Draft() {","namespace Box {",
+      "point P=coordinate(x:0,y:0)","point PA=coordinate(x:1,y:0)","point Q=coordinate(x:20,y:0)","point R=coordinate(x:10,y:10)","point RA=coordinate(x:11,y:10)",
+      "const Old:point=coordinate(x:10,y:10)"];
+    const formula=mode==="mixed-list"?"polyline(points: [P, Old, Q],closed:false)":
+      "bezier(start: P,end: Q,startAngle:45,startLength:4,endAngle:-45,endLength:4,intermediates:[knot(point: Old,angle:0,incoming:3,outgoing:3)])";
+    const raw=[...head,"const Result:path="+formula,"path Out=from(source:Result)","}","}","example {","instance One=Draft()","instance Two=Draft()","}"].join("\n");
+    const input=mode==="mixed-list"?"[P, Old, Q]":"Old";
+    try{
+      await writeFile(root,raw);await writeFile(library,"nui 1\nexport module Guide() {\npoint X=coordinate(x:90,y:90)\n}\n");
+      await setupNative(raw,mode==="mixed-list"?"pure:points":"pure:point",input,async({run,replies,proof,doc,host,rust,patches,emit,undo,redo})=>{
+        await run();
+        const graph=await vi.waitFor(()=>{
+          const req=replies().findLast(item=>item.type==="referencePickStartRequest");
+          if(!req?.graphSnapshot)throw Error("Missing saved structured immutable receipt");
+          return req.graphSnapshot;
+        });
+        if(mode==="mixed-list"){
+          expect(graph.result.retainedImmutableReferences).toEqual([{base:"Old"}]);
+          expect(graph.session.draft.draftReferences).toEqual([{base:"P"},{base:"Old"},{base:"Q"}]);
+        }else{
+          expect(graph.session.draft.draftReferences).toEqual([]);
+          expect(graph.result.retainedImmutableReferences).toBeUndefined();
+        }
+        const references=mode==="mixed-list"?[{base:"PA"},{base:"Old"},{base:"Q"}]:[{base:"RA"}];
+        await emit(graph.result);await emit({...graph.result,status:"confirmed",resultKind:"geometry",references});
+        const replacement=mode==="mixed-list"?"[PA, Old, Q]":"RA",expected=raw.slice(0,proof.from)+replacement+raw.slice(proof.to);
+        await vi.waitFor(()=>expect(patches).toEqual([{...proof,text:replacement}]));
+        const candidate=await vi.waitFor(async()=>{
+          const result=(await host.languageSemanticSnapshotFor(doc as unknown as vscode.TextDocument))?.compiled;
+          if(!result||!isLastGoodDslDocument(result)||result.spans.sourceMap.source!==expected)throw Error("Await committed structured graph");return result;
+        });
+        const result=await rust.evaluate(candidate.document.elements,buildEvaluationOptions({compiledDocument:candidate,evaluationLimitIndex:undefined}));
+        expect(result.errors).toEqual([]);expect(result.geometryValueErrors??[]).toEqual([]);
+        expect(result.computedGeometry.filter(row=>row.name==="Out")).toHaveLength(2);
+        await undo();expect(doc.getText()).toBe(raw);await redo();expect(doc.getText()).toBe(expected);
+      },root);
+    }finally{await rm(folder,{recursive:true,force:true});}
+  },20000);
+
+  it.each(["root","module"] as const)("#2997 S4 named point collection can be replaced as a whole (%s)",async scope=>{
+    const body=["point P=coordinate(x:0,y:0)","point Q=coordinate(x:20,y:0)","point R=coordinate(x:20,y:10)",
+      "const Old:point[]=[P,Q,R]","const Result:path=polyline(points: Old,closed:false)","path Out=from(source:Result)"];
+    const raw=["nui 1",...(scope==="module"?["module M() {","namespace Box {",...body,"}","}","example {","instance One=M()","instance Two=M()","}"]:body)].join("\n");
+    await setupNative(raw,"pure:points","Old",async({run,replies,proof,doc,host,rust,patches,emit,undo,redo})=>{
+      await run();
+      const graph=await vi.waitFor(()=>{
+        const req=replies().findLast(item=>item.type==="referencePickStartRequest");
+        if(!req?.graphSnapshot)throw Error("Missing exact collection proof");
+        return req.graphSnapshot;
+      });
+      expect(graph.session.draft.draftReferences).toEqual([]);
+      const refs=[{base:"P"},{base:"Q"},{base:"R"}];
+      for(const ref of refs)expect(graph.result.candidateReferences).toContainEqual(ref);
+      await emit(graph.result);await emit({...graph.result,status:"confirmed",resultKind:"geometry",references:refs});
+      const replacement="[P, Q, R]",expected=raw.slice(0,proof.from)+replacement+raw.slice(proof.to);
+      await vi.waitFor(()=>expect(patches).toEqual([{...proof,text:replacement}]));
+      const candidate=await vi.waitFor(async()=>{
+        const result=(await host.languageSemanticSnapshotFor(doc as unknown as vscode.TextDocument))?.compiled;
+        if(!result||!isLastGoodDslDocument(result)||result.spans.sourceMap.source!==expected)throw Error("Await completed named collection");
+        return result;
+      });
+      const result=await rust.evaluate(candidate.document.elements,buildEvaluationOptions({compiledDocument:candidate,evaluationLimitIndex:undefined}));
+      expect(result.errors).toEqual([]);expect(result.geometryValueErrors??[]).toEqual([]);
+      expect(result.computedGeometry.filter(row=>row.name==="Out")).toHaveLength(scope==="module"?2:1);
+      await undo();expect(doc.getText()).toBe(raw);await redo();expect(doc.getText()).toBe(expected);
+    });
+  },20000);
+
+  it.each([
+    {key:"points",formula:"polyline(points: [P, <?>, <?>],closed:false)",fill:"Q"},
+    {key:"intermediates",formula:"bezier(start: P,end: Q,startAngle:45,startLength:4,endAngle:-45,endLength:4,intermediates:[knot(point: <?>,angle:0,incoming:3,outgoing:3),knot(point: <?>,angle:0,incoming:3,outgoing:3)])",fill:"R"}
+  ])("#2997 S4 two structured holes $key keep other members and their ordinals",async row=>{
+    const raw=["nui 1","point P=coordinate(x:0,y:0)","point Q=coordinate(x:20,y:0)","point R=coordinate(x:10,y:8)",
+      "const Result:path="+row.formula,"path Out=from(source:Result)"].join("\n");
+    await setupNative(raw,"concrete-edge","<?>",async({run,replies,proof,doc,host,patches,emit,undo,redo})=>{
+      const native=doc as unknown as vscode.TextDocument;
+      const before=await host.unassignedReferencePickSemanticSnapshotFor(native,proof.from);
+      expect(before?.compiled.unassignedReferenceDraft?.excludedStatementIds.size).toBe(2);
+      await run();
+      const graph=await vi.waitFor(()=>{
+        const req=replies().findLast(item=>item.type==="referencePickStartRequest");
+        if(!req?.graphSnapshot)throw Error("Missing exact structured member");
+        expect(req.targetProof?.range).toEqual(proof);return req.graphSnapshot;
+      });
+      await emit(graph.result);await emit({...graph.result,status:"confirmed",resultKind:"geometry",references:[{base:row.fill}]});
+      const expected=raw.slice(0,proof.from)+row.fill+raw.slice(proof.to);
+      await vi.waitFor(()=>expect(patches).toEqual([{...proof,text:row.fill}]));
+      const remaining=await vi.waitFor(async()=>{
+        const result=await host.unassignedReferencePickSemanticSnapshotFor(native,expected.indexOf("<?>"));
+        if(!result||result.sourceText!==expected)throw Error("Missing exact other marker");return result;
+      });
+      expect(remaining.compiled.unassignedReferenceDraft?.excludedStatementIds).toEqual(before?.compiled.unassignedReferenceDraft?.excludedStatementIds);
+      expect([...remaining.compiled.graphUnassignedReferenceTargets?.values()??[]].flat().map(slot=>slot.structuredSlot?.index)).toEqual([row.key==="points"?2:1]);
+      await undo();expect(doc.getText()).toBe(raw);await redo();expect(doc.getText()).toBe(expected);
+    });
+  },20000);
+
+  it.each([
+    {key:"points",formula:"polyline(points: [P, ::Old, <?>],closed:false)",ordinal:2},
+    {key:"intermediates",formula:"bezier(start: P,end: Q,startAngle:45,startLength:4,endAngle:-45,endLength:4,intermediates:[knot(point: ::Old,angle:0,incoming:3,outgoing:3),knot(point: <?>,angle:0,incoming:3,outgoing:3)])",ordinal:1}
+  ])("#2997 S4 occupied immutable structured sibling $key uses exact ordinal",async row=>{
+    const raw=["nui 1","point P=coordinate(x:0,y:0)","point Q=coordinate(x:20,y:0)","point R=coordinate(x:10,y:8)",
+      "const Old:point=coordinate(x:5,y:5)","const Result:path="+row.formula,"path Out=from(source:Result)"].join("\n");
+    await setupNative(raw,"concrete-edge","::Old",async({run,replies,proof,doc,host,patches,emit,undo,redo})=>{
+      const native=doc as unknown as vscode.TextDocument;
+      const before=await host.unassignedReferencePickSemanticSnapshotFor(native,proof.from);
+      expect(before?.compiled.unassignedReferenceDraft?.excludedStatementIds.size).toBe(2);
+      await run();
+      const graph=await vi.waitFor(()=>{
+        const req=replies().findLast(item=>item.type==="referencePickStartRequest");
+        if(!req?.graphSnapshot)throw Error("Missing exact occupied structured member");
+        expect(req.targetProof?.range).toEqual(proof);return req.graphSnapshot;
+      });
+      expect(graph.session.draft.draftReferences).toEqual([]);
+      expect(graph.result.candidateReferences).toContainEqual({base:"R"});
+      await emit(graph.result);await emit({...graph.result,status:"confirmed",resultKind:"geometry",references:[{base:"R"}]});
+      const expected=raw.slice(0,proof.from)+"R"+raw.slice(proof.to);
+      await vi.waitFor(()=>expect(patches).toEqual([{...proof,text:"R"}]));
+      const remaining=await vi.waitFor(async()=>{
+        const result=await host.unassignedReferencePickSemanticSnapshotFor(native,expected.indexOf("<?>"));
+        if(!result||result.sourceText!==expected)throw Error("Missing exact other marker");return result;
+      });
+      expect(remaining.compiled.unassignedReferenceDraft?.excludedStatementIds).toEqual(before?.compiled.unassignedReferenceDraft?.excludedStatementIds);
+      expect([...remaining.compiled.graphUnassignedReferenceTargets?.values()??[]].flat().map(slot=>slot.structuredSlot?.index)).toEqual([row.ordinal]);
+      await undo();expect(doc.getText()).toBe(raw);await redo();expect(doc.getText()).toBe(expected);
+    });
+  },20000);
+
+  it("#2997 S4 multiline whole pure list keeps comments and member order",async()=>{
+    const old="[\n  Edge, // first traced edge\n  Cross, // second traced edge\n]";
+    const raw=["nui 1","point P=coordinate(x:0,y:0)","point Q=coordinate(x:20,y:0)","point R=coordinate(x:20,y:10)",
+      "line Edge=segment(start:P,end:Q)","line EdgeA=segment(start:P,end:Q)","line Cross=segment(start:Q,end:R)","line CrossA=segment(start:Q,end:R)",
+      "const Result:path=join(paths: "+old+",closed:false)","path Out=from(source:Result)"].join("\n");
+    await setupNative(raw,"pure:paths",old,async({run,replies,proof,doc,host,patches,emit,undo,redo,rust})=>{
+      await run();
+      const graph=await vi.waitFor(()=>{
+        const req=replies().findLast(item=>item.type==="referencePickStartRequest");
+        if(!req?.graphSnapshot)throw Error("Missing exact multiline pure list");
+        expect(req.targetProof?.range).toEqual(proof);return req.graphSnapshot;
+      });
+      expect(graph.session.draft.draftReferences).toEqual([{base:"Edge"},{base:"Cross"}]);
+      await emit(graph.result);await emit({...graph.result,status:"confirmed",resultKind:"geometry",references:[{base:"EdgeA"},{base:"CrossA"}]});
+      const replacement=old.replace("Edge,","EdgeA,").replace("Cross,","CrossA,"),expected=raw.slice(0,proof.from)+replacement+raw.slice(proof.to);
+      await vi.waitFor(()=>expect(patches).toEqual([{...proof,text:replacement}]));
+      const result=await vi.waitFor(async()=>{
+        const compiled=(await host.languageSemanticSnapshotFor(doc as unknown as vscode.TextDocument))?.compiled;
+        if(!compiled||!isLastGoodDslDocument(compiled)||compiled.spans.sourceMap.source!==expected)throw Error("Await multiline edit");
+        return compiled;
+      });
+      const evaluation=await rust.evaluate(result.document.elements,buildEvaluationOptions({compiledDocument:result,evaluationLimitIndex:undefined}));
+      expect(evaluation.errors).toEqual([]);expect(evaluation.computedGeometryValues?.length).toBeGreaterThan(0);
+      await undo();expect(doc.getText()).toBe(raw);await redo();expect(doc.getText()).toBe(expected);
+    });
+  },20000);
+
+  it.each(["[P, Q, P]","[P, Q, ::P]"])("#2997 S4 refuses silent duplicate-member collapse (%s)",async old=>{
+    const raw=["nui 1","point P=coordinate(x:0,y:0)","point Q=coordinate(x:10,y:5)",
+      "const Result:path=polyline(points: "+old+",closed:false)","path Out=from(source:Result)"].join("\n");
+    await setupNative(raw,"pure:points",old,async({run,replies,doc,host,rust,patches})=>{
+      const original=(await host.languageSemanticSnapshotFor(doc as unknown as vscode.TextDocument))?.compiled;
+      if(!original||!isLastGoodDslDocument(original))throw Error("Expected valid duplicate-list program");
+      const native=await rust.evaluate(original.document.elements,buildEvaluationOptions({compiledDocument:original,evaluationLimitIndex:undefined}));
+      expect(native.errors).toEqual([]);expect(native.geometryValueErrors??[]).toEqual([]);
+      await run();
+      await vi.waitFor(()=>expect(mocks.showErrorMessage).toHaveBeenCalled());
+      expect(replies().some(item=>item.type==="referencePickStartRequest")).toBe(false);
+      expect(patches).toEqual([]);expect(doc.getText()).toBe(raw);
+    });
+  },20000);
+
+  it.each(["occupied","marker","blank"] as const)("#2997 S4 pure Bézier knot %s",async mode=>{
+    const base=["nui 1","point P=coordinate(x:0,y:0)","point Q=coordinate(x:20,y:0)","point R=coordinate(x:10,y:10)","point RA=coordinate(x:10,y:10)"];
+    const formula="bezier(start: P,end: Q,startAngle:45,startLength:4,endAngle:-45,endLength:4,intermediates:[knot(point: R,angle:0,incoming:3,outgoing:3)])";
+    const input=mode==="occupied"?"R":mode==="marker"?"<?>":"";
+    const raw=[...base,"const Expected:path="+formula,"const Result:path="+formula.replace("point: R","point: "+input),"path Out=from(source:Result)"].join("\n");
+    await setupNative(raw,"pure:point",input,async({run,replies,proof,doc,host,rust,patches,emit,undo,redo})=>{
+      await run();
+      const graph=await vi.waitFor(()=>{
+        const req=replies().findLast(item=>item.type==="referencePickStartRequest");
+        if(!req?.graphSnapshot)throw Error("No exact pure knot Pick");
+        expect(req.targetProof?.range).toEqual(proof);return req.graphSnapshot;
+      });
+      expect(graph.result.candidateReferences).toContainEqual({base:"RA"});
+      await emit(graph.result);await emit({...graph.result,status:"confirmed",resultKind:"geometry",references:[{base:"RA"}]});
+      const expected=raw.slice(0,proof.from)+"RA"+raw.slice(proof.to);
+      await vi.waitFor(()=>expect(patches).toEqual([{...proof,text:"RA"}]));
+      const candidate=await vi.waitFor(async()=>{
+        const result=(await host.languageSemanticSnapshotFor(doc as unknown as vscode.TextDocument))?.compiled;
+        if(!result||!isLastGoodDslDocument(result)||result.spans.sourceMap.source!==expected)throw Error("Await completed knot");return result;
+      });
+      const value=await rust.evaluate(candidate.document.elements,buildEvaluationOptions({compiledDocument:candidate,evaluationLimitIndex:undefined}));
+      expect(value.errors).toEqual([]);expect(value.geometryValueErrors??[]).toEqual([]);
+      const id=(name:string)=>candidate.statementMap.statementIdByStatementIndex?.get(candidate.statements.findIndex(s=>s.kind==="typedDeclaration"&&s.name===name));
+      expect(value.computedGeometryValues?.find(row=>row.occurrence.sourceStatementId===id("Result"))?.value)
+        .toEqual(value.computedGeometryValues?.find(row=>row.occurrence.sourceStatementId===id("Expected"))?.value);
+      await undo();expect(doc.getText()).toBe(raw);await redo();expect(doc.getText()).toBe(expected);
+    });
+  },20000);
+
   it("#2997 S3 occupied pure intersection commits exact immutable owner and its readers",async()=>{
     const raw=["nui 1","module M(dy:number) {","namespace Box {","line A=segment(start:(0,dy),end:(10,dy))",
       "line B=segment(start:(5,dy-5),end:(5,dy+5))","line Alt=segment(start:(7,dy-5),end:(7,dy+5))",
@@ -8509,20 +8831,15 @@ it.each([["start: A","A"],["end: B","B"],["point: C","C"]])("#2997 S3 const Béz
     await receive({type:"webviewAuthoritativeDocumentReady",documentVersion:doc.version});
     const old=mocks.showErrorMessage.mock.calls.length;
     await commandHandlerFor("nuinuiCAD.pickReferenceFromCanvas")!();
-    if(marker==="point: C"){
-      expect(mocks.showErrorMessage.mock.calls.length).toBe(old+1);
-      expect(canvas.webview.postMessage.mock.calls.map(([message])=>message as ExtensionToVscodeMessage)
-        .some(m=>m.type==="referencePickStartRequest")).toBe(false);
-    }else{
-      const start=await vi.waitFor(()=>{
-        const req=canvas.webview.postMessage.mock.calls.map(([message])=>message as ExtensionToVscodeMessage)
-          .findLast(m=>m.type==="referencePickStartRequest");
-        if(!req?.graphSnapshot)throw Error("Missing pure Bézier input receipt");
-        return req;
-      });
-      expect(start.graphSnapshot?.session.draft.draftReferences).toEqual([{base:token}]);
-      expect(start.targetProof?.range).toEqual({from,to:from+token.length});
-    }
+    const start=await vi.waitFor(()=>{
+      const req=canvas.webview.postMessage.mock.calls.map(([message])=>message as ExtensionToVscodeMessage)
+        .findLast(m=>m.type==="referencePickStartRequest");
+      if(!req?.graphSnapshot)throw Error("Missing pure Bézier input receipt");
+      return req;
+    });
+    expect(mocks.showErrorMessage.mock.calls.length).toBe(old);
+    expect(start.graphSnapshot?.session.draft.draftReferences).toEqual([{base:token}]);
+    expect(start.targetProof?.range).toEqual({from,to:from+token.length});
     expect(doc.getText()).toBe(source);expect(editor.edit).not.toHaveBeenCalled();
   }finally{panel?.dispose();host.dispose();registry.dispose();await rust.dispose();await rm(folder,{recursive:true,force:true});}
 });

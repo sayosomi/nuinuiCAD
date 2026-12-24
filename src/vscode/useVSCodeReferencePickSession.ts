@@ -80,7 +80,8 @@ const candidatesVisibleInCanvasLayers = (
 
 const visibleDraftForCandidates = (
   draft: ReferencePickSession,
-  candidates: readonly ReferencePickCandidate[]
+  candidates: readonly ReferencePickCandidate[],
+  retained: VscodeReferencePickCanvasSession["retainedImmutableReferences"]
 ): ReferencePickSession => {
   const referenceIsVisible = (reference: ReferencePickSession["draftReferences"][number], numeric = false) =>
     candidates.some(candidate => candidate.options.some(option =>
@@ -96,7 +97,9 @@ const visibleDraftForCandidates = (
         : hover.numericSubgeometry === undefined)
     ));
 
-  const draftReferences = draft.draftReferences.filter(reference => referenceIsVisible(reference));
+  const retainedKeys = new Set(draft.multiplicity === "multiple" ? retained?.map(referencePickDraftKey) : []);
+  const draftReferences = draft.draftReferences.filter(reference =>
+    retainedKeys.has(referencePickDraftKey(reference)) || referenceIsVisible(reference));
   const hover = draft.hover && hoverIsVisible(draft.hover) ? draft.hover : null;
   let numericProperty = draft.numericProperty;
   if (numericProperty) {
@@ -139,7 +142,7 @@ const visibleSessionForCanvasLayers = <TSession extends VscodeReferencePickCanva
   const browseCandidates = session.browseCandidates
     ? candidatesVisibleInCanvasLayers(session.browseCandidates, presentation)
     : undefined;
-  const draft = visibleDraftForCandidates(session.draft, candidates);
+  const draft = visibleDraftForCandidates(session.draft, candidates, session.retainedImmutableReferences);
   const sameCandidates = candidates.length === session.candidates.length &&
     candidates.every((candidate, index) => candidate === session.candidates[index]);
   const sameBrowseCandidates = browseCandidates === undefined

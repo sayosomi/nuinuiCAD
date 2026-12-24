@@ -1304,3 +1304,48 @@ it("#2570 mounted Pick interaction confirms only the selected right-hand list it
     await rust.dispose();
   }
 });
+
+it("#2997 S4 verified immutable list entries survive actual Canvas layer projection and confirmation",async()=>{
+  const [workspace,language,{buildEvaluationOptions},{projectCanvasLayerPresentation,canvasLayerSourceDocumentFor},{projectReferencePickGraphSnapshot}]=await Promise.all([
+    import("@nuinuicad/nui-language/workspace"),import("@nuinuicad/nui-language"),import("../geometry/productionEvaluationContext"),
+    import("../model/canvasLayerPresentation"),import("./referencePickGraphSnapshot")]);
+  const text=["nui 1","point P=coordinate(x:0,y:0)","point Q=coordinate(x:10,y:10)","point R=coordinate(x:20,y:10)",
+    "const Old:point=coordinate(x:10,y:0)","const Result:path=polyline(points: [P, Old, Q],closed:false)","path Out=from(source:Result)"].join("\n");
+  const source={normalizedSource:text,sourceRevision:HOST_REVISION};
+  const graph=await workspace.buildMultiDocumentImportGraph({stagedAuthoredEndpoint:true,root:{...source,kind:"root-current",documentId:workspace.documentIdFromHost(DOCUMENT_URI)},
+    loader:{async loadSavedDependency(){return {status:"failed",reason:"missing"};}},declarationContributors:[workspace.moduleDeclarationContributor]});
+  const runtime=language.createModuleRuntimeContext(graph,workspace.analyzeMultiDocumentModuleSemantics(graph,{stagedRootScalarReferenceRoles:true}));
+  const root=graph.nodes.get(graph.rootDocumentId)!;
+  const compiled=compileDslDocument(text,{preparsed:root.artifact.parsed,sourceRevision:HOST_REVISION,assignedStatementIds:root.artifact.statementIdByStatementIndex,moduleRuntimeContext:runtime,stagedRootScalarReferenceRoles:true});
+  if(!compiled.document||!compiled.statementMap)throw Error("Missing compiled fixture");
+  const document=compiled.document;
+  const evaluation=evaluateElements(document.elements,buildEvaluationOptions({compiledDocument:compiled as Parameters<typeof buildEvaluationOptions>[0]["compiledDocument"],evaluationLimitIndex:undefined}));
+  const offset=text.indexOf("points: [P")+8;
+  const target=queryDslReferencePickTarget({source,position:offset,semantic:{sourceRevision:HOST_REVISION,compiled}})!;
+  const seeds=[{base:"P"},{base:"Old"},{base:"Q"}];
+  const request:VscodeReferencePickStartRequest={type:"referencePickStartRequest",requestId:2997,documentUri:DOCUMENT_URI,documentVersion:DOCUMENT_VERSION,normalizedSourceOffset:offset,
+    targetProof:referencePickTargetProofFor(text,target),initialDraftReferences:seeds};
+  const semantic={sourceDocumentUri:DOCUMENT_URI,rootDocumentId:String(graph.rootDocumentId),documentVersion:DOCUMENT_VERSION,graphRevision:41,sourceRevision:HOST_REVISION,sourceText:text,compiled};
+  const snapshot=projectReferencePickGraphSnapshot({request,semantic,evaluation});
+  expect(snapshot?.session.retainedImmutableReferences).toEqual([{base:"Old"}]);
+  if(!snapshot)throw Error("No verified retained member fixture");
+  const rootRuntime=runtime.documentFor(runtime.rootDocumentId)!;
+  const presentation=projectCanvasLayerPresentation({rootDocumentId:String(graph.rootDocumentId),compiledDocument:compiled,
+    sourceDocuments:[canvasLayerSourceDocumentFor({documentId:String(graph.rootDocumentId),sourceLexicalNamespace:rootRuntime.sourceLexicalNamespace,statements:rootRuntime.statements,document})],
+    elements:document.elements,moduleMaterialization:compiled.moduleMaterialization,evaluation,hiddenLayerIds:new Set()});
+  const api=createApi();
+  const context:VscodeReferencePickCurrentContext={source,compiled,evaluation,evaluationIsCurrent:true,graph:{rootDocumentId:String(graph.rootDocumentId),graphRevision:41,sourceRevision:HOST_REVISION,ready:true}};
+  const hook=renderHook(()=>useVSCodeReferencePickSession({api,currentContextFor:()=>context,
+    currentReferencePickAuthorityFor:()=>({documentVersion:DOCUMENT_VERSION,normalizedSource:text}),canvasLayerPresentation:presentation}));
+  try{
+    dispatch(structuredClone({...request,graphSnapshot:snapshot}));
+    expect(hook.result.current.session?.draft.draftReferences).toEqual(seeds);
+    const candidate=hook.result.current.session?.candidates.find(row=>row.options.some(option=>option.reference.base==="R"));
+    const option=candidate?.options.find(option=>option.reference.base==="R");
+    if(!candidate||!option)throw Error("No visible R candidate");
+    act(()=>hook.result.current.select({candidateElementId:candidate.elementId,reference:option.reference}));
+    expect(hook.result.current.session?.draft.draftReferences).toEqual([...seeds,{base:"R"}]);
+    act(()=>hook.result.current.confirm());
+    expect(resultMessages(api).at(-1)).toMatchObject({status:"confirmed",resultKind:"geometry",references:[...seeds,{base:"R"}]});
+  }finally{hook.unmount();}
+});

@@ -546,11 +546,22 @@ const coordinateMeasurementFixedPoint = (authored:ParseDslResult,root: ModuleRun
  * query and dependency-withholding projection. A blank has a canonical
  * zero-width Source position; it is never a guessed neighbouring value. */
 export const pureConstructionBlankDiagnosticMatches=(authored:ParseDslResult,index:number,slot:GraphUnassignedReferenceTarget,diagnostic:DslDiagnostic)=>
-  slot.pureConstruction===true&&slot.range.from===slot.range.to&&diagnostic.code==="missing-attribute-value"&&
+  slot.pureConstruction===true&&slot.range.from===slot.range.to&&
   diagnostic.exactSpanOnly===true&&diagnostic.physicalSpan?.sourceRevision===authored.sourceRevision&&
   diagnostic.physicalSpan.segments.length===0&&diagnostic.line===authored.statements[index]?.line&&
-  diagnostic.column===slot.logicalSpan.start+1&&diagnostic.presentation?.key==="diagnostic.missing-attribute-value"&&
-  diagnostic.presentation.parameters?.parameter===slot.label;
+  diagnostic.column===slot.logicalSpan.start+1&&
+  (diagnostic.code==="missing-attribute-value"&&diagnostic.presentation?.key==="diagnostic.missing-attribute-value"&&
+    diagnostic.presentation.parameters?.parameter===(slot.structuredSlot?.field??slot.label)||
+   slot.multiplicity==="multiple"&&diagnostic.code==="geometry-array-expression-empty"&&
+    diagnostic.presentation?.key==="diagnostic.geometry-array-expression-empty");
+
+export const pureConstructionAggregateMarkerDiagnosticMatches=(authored:ParseDslResult,slot:GraphUnassignedReferenceTarget,diagnostic:DslDiagnostic)=>
+  slot.pureConstruction===true&&slot.multiplicity==="multiple"&&
+  authored.sourceMap.source.slice(slot.range.from,slot.range.to)===UNASSIGNED_GEOMETRY_REFERENCE_TOKEN&&
+  diagnostic.code==="geometry-array-invalid-expression"&&diagnostic.exactSpanOnly===true&&
+  diagnostic.physicalSpan?.sourceRevision===authored.sourceRevision&&diagnostic.physicalSpan.segments.length===1&&
+  diagnostic.physicalSpan.segments[0]?.from===slot.range.from&&diagnostic.physicalSpan.segments[0]?.to===slot.range.to;
+
 
 export const pureConstructionGraphDraftSlotsFor=(authored:ParseDslResult,context:ModuleRuntimeContext,index:number):GraphUnassignedReferenceTarget[]=>{
   const root=context.documentFor(context.rootDocumentId),statement=authored.statements[index],source=context.graph.rootSource;
@@ -563,7 +574,7 @@ export const pureConstructionGraphDraftSlotsFor=(authored:ParseDslResult,context
   const syntax=logical&&pureConstructionSyntaxFor(statement,logical.logicalText);
   if(!scope||!id||!logical||!syntax?.authoring)return [];
   const holes=syntax.slots.filter(slot=>slot.span.start===slot.span.end||logical.logicalText.slice(slot.span.start,slot.span.end)===UNASSIGNED_GEOMETRY_REFERENCE_TOKEN);
-  if(!holes.length||holes.some(slot=>slot.structure||slot.multiplicity!=="single"))return [];
+  if(!holes.length)return [];
   const example=scope.kind==="example"?root.statementIdByStatementIndex.get(scope.exampleIndex):undefined;
   if(scope.kind==="example"&&(!example||provenRootExampleBoundary(authored)?.openerIndex!==scope.exampleIndex))return [];
   const definitionId=scope.kind==="module"?root.statementIdByStatementIndex.get(scope.definitionIndex):undefined;
@@ -577,7 +588,8 @@ export const pureConstructionGraphDraftSlotsFor=(authored:ParseDslResult,context
     const range=physical?.segments.length===1?physical.segments[0]:undefined;
     if(!physical||!range||source.normalizedSource.slice(range.from,range.to)!==(empty?"":UNASSIGNED_GEOMETRY_REFERENCE_TOKEN))return [];
     return [{label:slot.key,logicalSpan:slot.span,physicalSpan:physical,range,geometryInterface:slot.geometryInterface,
-      role:slot.role,pureConstruction:true as const,...(example?{authoredExampleStatementId:example}:{}),
+      role:slot.role,multiplicity:slot.multiplicity,pureConstruction:true as const,
+      ...(slot.ordinal===undefined?{}:{structuredSlot:{index:slot.ordinal,...(slot.structure==="knot"?{field:"point" as const}:{})}}),...(example?{authoredExampleStatementId:example}:{}),
       ...(occurrences.length?{exampleInstanceIds:[...new Set(occurrences.map(row=>row.exampleInstanceId))],
         exampleRuntimePaths:occurrences.map(row=>row.runtimePath)}:{})}];
   });
