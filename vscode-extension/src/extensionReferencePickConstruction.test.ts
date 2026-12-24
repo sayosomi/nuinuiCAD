@@ -3616,3 +3616,22 @@ it.each(["root","module"] as const)("#3022 scalar geometry cycle cannot be commi
   expect(patches).toEqual([]);expect(doc.getText()).toBe(source);
  },undefined,undefined,undefined,undefined,{nativeTransition:true});
 },60000);
+
+it.each(["draft","completed"].flatMap(mode=>["example","formal"].map(failed=>({mode,failed}))))("#3022 $mode measurement excludes a point unavailable in one $failed occurrence",async({mode,failed})=>{
+ const old=mode==="draft"?"<?>":"B";
+ const source=["nui 1","module Part(dx:number) {","point A=coordinate(x:0,y:0)","point B=coordinate(x:10,y:0)",
+   "point D=coordinate(x:0,y:5)","line L=segment(start:A,end:B)","line V=segment(start:(dx,-10),end:(dx,10))","point C=intersection(line1:L,line2:V,index:0,extensions:false)",
+   "const Measure:number=distance(A,"+old+")","point Read=coordinate(x:Measure,y:5)","}","example {","instance One=Part(dx:5)",
+   ...(failed==="example"?["instance Two=Part(dx:20)","}"]:["}","instance Two=Part(dx:20)"])].join("\n");
+ const from=source.indexOf("distance(A,")+"distance(A,".length;
+ await setupNative(source,from,old,async({doc,runAndWaitForPickStart,emit,patches,pickListenerCount,waitForPickRetirement,undo})=>{
+  const idle=pickListenerCount(),request=await runAndWaitForPickStart(),pick=request.graphSnapshot?.result;
+  if(pick?.status!=="started")throw Error("No independent measurement candidates");
+  expect(pick.candidateReferences).toContainEqual({base:"D"});
+  expect(pick.candidateReferences).not.toContainEqual({base:"C"});
+  const retired=waitForPickRetirement(idle);await emit(pick);
+  await emit({...pick,status:"confirmed",resultKind:"geometry",references:[{base:"D"}]});await retired;
+  expect(patches).toEqual([{from,to:from+old.length,text:"D"}]);
+  expect(doc.getText()).toBe(source.slice(0,from)+"D"+source.slice(from+old.length));await undo();expect(doc.getText()).toBe(source);
+ },undefined,undefined,undefined,undefined,{nativeTransition:true});
+},60000);

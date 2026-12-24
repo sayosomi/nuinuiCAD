@@ -1,6 +1,6 @@
 import { occupiedImmutableGeometryValueReceipt, draftImmutableGeometryValuePublicationMatches, occupiedPureConstructionPublicationMatches, type StructuredRuntimePublicationProof } from "./referencePickStructuredReceipt";
 import { completedStagePointReceiptFor, completedStagePointProposals } from "./referencePickStageReceipt";
-import { measurementExecutionReceiptFor, measurementReplacementProposals, measurementDraftTupleReceiptFor, parameterMeasurementDraftTupleReceiptFor, measurementDraftReplacementProposals, measurementDraftCandidateCompiled,measurementParameterExecutionReceiptFor,measurementParameterReplacementProposals } from "./referencePickMeasurementReceipt";
+import { measurementCompletedAuthoringCandidates, measurementDraftAuthoringCandidates, measurementExecutionReceiptFor, measurementReplacementProposals, measurementDraftTupleReceiptFor, parameterMeasurementDraftTupleReceiptFor, measurementDraftReplacementProposals, measurementDraftCandidateCompiled,measurementParameterExecutionReceiptFor,measurementParameterReplacementProposals } from "./referencePickMeasurementReceipt";
 import { prepareRustEvaluation } from "../geometry/rustEvaluationRunner";
 import { buildEvaluationOptions } from "../geometry/productionEvaluationContext";
 import { isLastGoodDslDocument } from "@nuinuicad/nui-language/document";
@@ -833,6 +833,13 @@ export const startVscodeReferencePickCanvasSession = ({
       return options.length?[{...candidate,options}]:[];
     });
   }
+  if(measurementDraft&&authoringSourceOnly){
+    const execution=compiled.unassignedReferenceDraft?.compiled;
+    if(!authoringDraft||!execution||!isLastGoodDslDocument(execution))return {session:null,result:rejected("stale")};
+    const prepared=prepareRustEvaluation(execution.document.elements,buildEvaluationOptions({compiledDocument:execution,evaluationLimitIndex:undefined,purpose:"canvas-authoring"}));
+    candidates=measurementDraftAuthoringCandidates(compiled,candidateCompiled,target,prepared,candidateEvaluation,candidates);
+    if(!candidates.length)return {session:null,result:rejected("rejected")};
+  }
   if (measurementDraft&&!authoringSourceOnly) {
     const execution=compiled.unassignedReferenceDraft?.compiled;
     if(!authoringDraft||!execution||!isLastGoodDslDocument(execution))return {session:null,result:rejected("stale")};
@@ -852,6 +859,12 @@ export const startVscodeReferencePickCanvasSession = ({
     if(!candidates.length)return {session:null,result:rejected("rejected")};
   }
   const parameterMeasurement=parameterMeasurementCheckedSourceAtTarget(compiled,target);
+  if(authoringSourceOnly&&(parameterMeasurement||wholeMeasurementCheckedSourceAtTarget(compiled,target))){
+    if(candidateCompiled!==compiled||!isLastGoodDslDocument(compiled))return {session:null,result:rejected("stale")};
+    const prepared=prepareRustEvaluation(compiled.document.elements,buildEvaluationOptions({compiledDocument:compiled,evaluationLimitIndex:undefined,purpose:"canvas-authoring"}));
+    candidates=measurementCompletedAuthoringCandidates(compiled,target,prepared,candidateEvaluation,candidates);
+    if(!candidates.length)return {session:null,result:rejected("rejected")};
+  }
   if (!authoringSourceOnly&&(parameterMeasurement||wholeMeasurementCheckedSourceAtTarget(compiled, target))) {
     // Graph-backed exact measurements use the same actual stage/occurrence
     // tuple proof at presentation and at native prewrite. No seed-only bypass.
