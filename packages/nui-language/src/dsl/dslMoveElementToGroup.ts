@@ -8,7 +8,7 @@ import { exactPhysicalSpan } from "./dslDiagnosticSpan";
 import { preservesGeometrySetSelections } from "./geometrySetSelection";
 import { compileDslDocument, sourceInterpretationFor, type CompiledDslDocument } from "./dslDocument";
 import { queryDslAuthoredStatementAtCaret } from "./dslNavigationQuery";
-import { authoredLogicalStatementEnvelopeAtIndex, createAuthoredStatementIdentityLookup, sourceAndCompiledMatch } from "./sourceOwnership";
+import { authoredLogicalStatementEnvelopeAtIndex, createAuthoredStatementIdentityLookup, sourceAndCompiledMatch, createAuthoredRuntimeSourceOccurrencesLookup, exactMaterializedExecutionRoster, sourceOwnerForRuntimeElementId, exactAuthoredRuntimeSourceOccurrenceFor } from "./sourceOwnership";
 import { parseDslSnapshot } from "./dslParser";
 import { formatDslReferencePath, readDslReferencePathSegments, type DslReferencePath } from "./dslReferenceTokens";
 import { createDslSemanticOccurrenceIndex, dslSemanticIdentityKey, type DslSemanticOccurrence } from "./dslSemanticOccurrenceIndex";
@@ -240,16 +240,49 @@ const exactMoveSourceAt = (
     if(!moveStatementIdentity(source,compiled,index,identityAt))return null;
   }
   if (module) {
-    const sourceIndices = new Set(subtree ?? [statementIndex]);
-    const sourceIds = new Set([...sourceIndices].flatMap(index => {
-      const id = compiled.statementMap?.statementIdByStatementIndex?.get(index);
-      return id ? [id] : [];
-    }));
-    const entries = (compiled.moduleMaterialization?.executionStatements ?? []).filter(entry =>
-      sourceIds.has(entry.sourceStatementId) && entry.origin?.kind === "moduleBody" &&
-      entry.origin.sourceDocumentId === compiled.moduleRuntimeContext?.rootDocumentId &&
-      entry.origin.moduleDefinitionStatementId === module.id);
-    if (!entries.length || entries.some(entry => !sourceIndices.has(entry.sourceStatementIndex))) return null;
+    const context=compiled.moduleRuntimeContext,map=compiled.statementMap,materialization=compiled.moduleMaterialization;
+    if(!context?.valid||!map||!materialization)return null;
+    const ownership={...compiled,statementMap:map};
+    const occurrencesFor=createAuthoredRuntimeSourceOccurrencesLookup(ownership);
+    const exactInstances=exactMaterializedExecutionRoster(materialization,origin=>origin.kind==="moduleInstance"&&
+      origin.moduleDefinitionIdentity?.documentId===context.rootDocumentId&&origin.moduleDefinitionIdentity.localIdentity===module.id);
+    if(!exactInstances?.length)return null;
+    const instancePaths=new Set<string>();
+    const pathKey=(sourcePath:readonly string[],runtimePath:readonly string[])=>JSON.stringify([sourcePath,runtimePath]);
+    for(const entry of exactInstances){
+      const origin=entry.origin,instanceOwner=sourceOwnerForRuntimeElementId(ownership,entry.runtimeElementId);
+      if(origin?.kind!=="moduleInstance"||instanceOwner?.origin!==origin||entry.sourceStatementId!==origin.sourceStatementId||
+         entry.sourceStatementIndex!==origin.sourceStatementIndex||
+         pathKey(entry.instancePath,entry.runtimeInstancePath??entry.instancePath)!==pathKey(origin.instancePath,origin.runtimeInstancePath??origin.instancePath))return null;
+      const key=pathKey(origin.instancePath,origin.runtimeInstancePath??origin.instancePath);
+      if(instancePaths.has(key))return null;
+      instancePaths.add(key);
+    }
+    const sourceIndices=new Set(subtree??[statementIndex]),proved=new Set<string>();
+    for(const index of sourceIndices){
+      const rows=occurrencesFor(index,context.rootDocumentId);
+      if(!rows)return null;
+      const authored=compiled.statements[index]!;
+      // A pure namespace has no independent runtime drawable. Every static
+      // drawable descendant must have exactly one occurrence per live
+      // definition instance; a missing forward AND reverse row is not a
+      // permissible partial subtree.
+      if(authored.kind==="namespace"){
+        if(rows.length)return null;
+        continue;
+      }
+      if(rows.length!==instancePaths.size)return null;
+      const seenPaths=new Set<string>();
+      for(const row of rows){
+        const origin=row.owner.origin;
+        const key=pathKey(row.sourceInstancePath,row.runtimeInstancePath);
+        if(origin?.kind!=="moduleBody"||origin.moduleDefinitionStatementId!==module.id||
+          origin.sourceDocumentId!==context.rootDocumentId||!instancePaths.has(key)||seenPaths.has(key)||proved.has(row.owner.runtimeElementId))return null;
+        seenPaths.add(key);proved.add(row.owner.runtimeElementId);
+      }
+    }
+    const entries=materialization.executionStatements.filter(entry=>proved.has(entry.runtimeElementId));
+    if(!entries.length||entries.length!==proved.size)return null;
     const parentAuthorId = runtimeGroup(compiled, groups)?.id;
     const origins = compiled.moduleMaterialization?.originByRuntimeElementId;
     if (entries.some(entry => {
@@ -262,6 +295,10 @@ const exactMoveSourceAt = (
       ...(subtree ? { subtreeStatementIndices: subtree } : {}) };
   }
   if (!elementId) return null;
+  if(compiled.moduleRuntimeContext){
+    const proof=compiled.statementMap&&exactAuthoredRuntimeSourceOccurrenceFor({...compiled,statementMap:compiled.statementMap},elementId);
+    if(proof?.owner.kind!=="ordinary"||proof.owner.sourceStatementId!==statementId||proof.owner.sourceStatementIndex!==statementIndex)return null;
+  }
   const element = compiled.document?.elements.find(candidate => candidate.id === elementId);
   const groupId = runtimeGroup(compiled, groups)?.statementIndex;
   const parentId = groupId === undefined ? undefined : compiled.statementMap?.elementIdByStatementIndex.get(groupId);
