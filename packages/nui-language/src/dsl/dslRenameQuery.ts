@@ -1,9 +1,10 @@
+import { semanticRenameOccurrencesRemainStable } from "../document/semanticRenameOccurrenceProof";
 import { sourceDeclarationsInNamespace, sourceNamespaceForKind } from "./sourceLexicalNamespaceIndex";
-import { moduleExportShorthandSlotAt, moduleSemanticTargetKey, moduleShorthandParameterTargetAt } from "./moduleSemanticEditor";
+import { moduleExportShorthandSlotAt, moduleShorthandParameterTargetAt } from "./moduleSemanticEditor";
 import { exactPhysicalSpan } from "./dslDiagnosticSpan";
 import { compileDslDocument, sourceInterpretationFor, type CompiledDslDocument } from "./dslDocument";
 import {
-  createDslSemanticOccurrenceIndex,
+  createDslSemanticOccurrenceIndex, dslSemanticOccurrenceSet,
   dslSemanticIdentityKey,
   dslSemanticReferenceOccurrenceAt,
   type DslSemanticIdentity,
@@ -19,7 +20,7 @@ import {
   type TypedRenameAnalysisRejected
 } from "../document/typedRenameAnalysis";
 import {
-  projectTypedRenameEdits,
+  projectTypedRenameEdits, exactRenameEditsMatchSource, exactRenameEditsCoverOccurrences, directConstEditsExactlyCover, type DirectConstRelocation,
   type TypedRenameSpliceEntry
 } from "../document/typedRenameSplice";
 import {
@@ -165,91 +166,9 @@ const candidateAt = (compiled: CompiledDslDocument, position: number): { candida
   };
 };
 
-const editsAreSafe = (edits: readonly DslRenameEdit[]) => {
-  const ordered = [...edits].sort((left, right) => left.from - right.from || left.to - right.to);
-  for (let index = 1; index < ordered.length; index += 1) {
-    if (ordered[index]!.from < ordered[index - 1]!.to) return false;
-  }
-  const seen = new Set(ordered.map((edit) => `${edit.from}:${edit.to}`));
-  return seen.size === ordered.length;
-};
-
 const mapsMatch = <Value>(before: ReadonlyMap<number, Value>, after: ReadonlyMap<number, Value>) =>
   before.size === after.size && [...before].every(([index, value]) => after.get(index) === value);
 
-const semanticOccurrencesRemainStable = (
-  before: CompiledDslDocument,
-  after: CompiledDslDocument,
-  edits: readonly DslRenameEdit[]
-): boolean => {
-  const orderedEdits = [...edits].sort((left, right) => left.from - right.from || left.to - right.to);
-  const mapOffset = (offset: number): number | null => {
-    let delta = 0;
-    for (const edit of orderedEdits) {
-      if (edit.to <= offset) {
-        delta += edit.newText.length - (edit.to - edit.from);
-        continue;
-      }
-      if (edit.from < offset) return null;
-      break;
-    }
-    return offset + delta;
-  };
-  const beforeOccurrences = createDslSemanticOccurrenceIndex(before).occurrences;
-  const afterOccurrences = createDslSemanticOccurrenceIndex(after).occurrences;
-  const projected = [] as Array<{ from: number; to: number; kind: string; identity: string }>;
-
-  for (const occurrence of beforeOccurrences) {
-    const matchingEdit = orderedEdits.find((edit) => edit.from === occurrence.from && edit.to === occurrence.to);
-    let from: number | null;
-    let to: number | null;
-    if (matchingEdit) {
-      from = mapOffset(matchingEdit.from);
-      to = from === null ? null : from + matchingEdit.newText.length;
-      const slot = moduleExportShorthandSlotAt(before, occurrence.from, occurrence.to);
-      if (slot && from !== null && to !== null) {
-        const prefix = `${matchingEdit.expectedText}: ${slot.namespace === "layer" ? "layer " : ""}`;
-        if (!matchingEdit.newText.startsWith(prefix) || matchingEdit.newText.length <= prefix.length) return false;
-        if (occurrence.kind === "declaration" && occurrence.identity.kind === "module" &&
-            moduleSemanticTargetKey(occurrence.identity.target) === moduleSemanticTargetKey(slot)) {
-          to = from + matchingEdit.expectedText.length;
-        } else if (occurrence.kind === "reference" && beforeOccurrences.filter(item =>
-          item.kind === "reference" && item.from === occurrence.from && item.to === occurrence.to).length === 1) {
-          from += prefix.length;
-        } else return false;
-      }
-    } else {
-      if (orderedEdits.some((edit) => occurrence.from < edit.to && edit.from < occurrence.to)) return false;
-      from = mapOffset(occurrence.from);
-      to = mapOffset(occurrence.to);
-    }
-    if (from === null || to === null) return false;
-    projected.push({
-      from,
-      to,
-      kind: occurrence.kind,
-      identity: dslSemanticIdentityKey(occurrence.identity)
-    });
-  }
-
-  const order = (left: typeof projected[number], right: typeof projected[number]) =>
-    left.from - right.from || left.to - right.to || left.kind.localeCompare(right.kind) || left.identity.localeCompare(right.identity);
-  projected.sort(order);
-  const actual = afterOccurrences.map((occurrence) => ({
-    from: occurrence.from,
-    to: occurrence.to,
-    kind: occurrence.kind,
-    identity: dslSemanticIdentityKey(occurrence.identity)
-  })).sort(order);
-  return projected.length === actual.length && projected.every((occurrence, index) => {
-    const candidate = actual[index];
-    return candidate !== undefined &&
-      occurrence.from === candidate.from &&
-      occurrence.to === candidate.to &&
-      occurrence.kind === candidate.kind &&
-      occurrence.identity === candidate.identity;
-  });
-};
 
 const unavailableRenameRejection = (): DslRenameRejection => ({ reason: "unavailable" });
 
@@ -416,7 +335,7 @@ const projectModuleElementRenameEdits = (
   }
 
   const orderedReplacements = [...replacements.values()].sort((left, right) => left.from - right.from || left.to - right.to);
-  if (!editsAreSafe(orderedReplacements)) return { ok: false, rejection: unavailableRenameRejection() };
+  if (!exactRenameEditsMatchSource(compiled.spans.sourceMap.source, orderedReplacements)) return { ok: false, rejection: unavailableRenameRejection() };
   const candidateSource = orderedReplacements.reduceRight(
     (source, edit) => `${source.slice(0, edit.from)}${edit.newText}${source.slice(edit.to)}`,
     sourceText
@@ -483,6 +402,9 @@ const projectModuleElementRenameEdits = (
     return { ok: false, rejection: unavailableRenameRejection() };
   }
 
+  if (!semanticRenameOccurrencesRemainStable(compiled, after, orderedReplacements)) {
+    return { ok: false, rejection: { reason: "reference-resolution-change", family: "element" } };
+  }
   return { ok: true, edits: orderedReplacements };
 };
 
@@ -526,7 +448,7 @@ const projectElementSemanticRenameEdits = (
   }
 
   const orderedReplacements = [...replacements.values()].sort((left, right) => left.from - right.from || left.to - right.to);
-  if (!editsAreSafe(orderedReplacements)) return { ok: false, rejection: unavailableRenameRejection() };
+  if (!exactRenameEditsMatchSource(compiled.spans.sourceMap.source, orderedReplacements)) return { ok: false, rejection: unavailableRenameRejection() };
   const candidateSource = orderedReplacements.reduceRight(
     (source, edit) => `${source.slice(0, edit.from)}${edit.newText}${source.slice(edit.to)}`,
     sourceText
@@ -562,6 +484,9 @@ const projectElementSemanticRenameEdits = (
     };
   }
 
+  if (!semanticRenameOccurrencesRemainStable(compiled, after, orderedReplacements)) {
+    return { ok: false, rejection: { reason: "reference-resolution-change", family: "element" } };
+  }
   return { ok: true, edits: orderedReplacements };
 };
 
@@ -622,7 +547,7 @@ const projectSourceRenameEdits = (
       newText: slot && slot.namespace === "layer" ? `${expectedText}: layer ${replacementIdentifier}` : replacementIdentifier
     };
   });
-  if (!editsAreSafe(edits)) return { ok: false, rejection: unavailableRenameRejection() };
+  if (!exactRenameEditsMatchSource(compiled.spans.sourceMap.source, edits)) return { ok: false, rejection: unavailableRenameRejection() };
   const candidateSource = [...edits]
     .sort((left, right) => right.from - left.from || right.to - left.to)
     .reduce((source, edit) => `${source.slice(0, edit.from)}${edit.newText}${source.slice(edit.to)}`, sourceText);
@@ -639,7 +564,7 @@ const projectSourceRenameEdits = (
   if(after?.statementMap&&after.sourceLexicalNamespace&&
     after.statementMap.statementIdByStatementIndex&&
     mapsMatch(beforeStatementMap.statementIdByStatementIndex,after.statementMap.statementIdByStatementIndex)&&
-    !semanticOccurrencesRemainStable(compiled,after,edits))
+    !semanticRenameOccurrencesRemainStable(compiled,after,edits))
     return{ok:false,rejection:{reason:"reference-resolution-change",family:"element"}};
   if (
     !after ||
@@ -724,7 +649,7 @@ const projectValueForBinderRenameEdits = (
     expectedText: sourceText.slice(occurrence.from, occurrence.to),
     newText: newName
   }));
-  if (!editsAreSafe(edits)) return { ok: false, rejection: unavailableRenameRejection() };
+  if (!exactRenameEditsMatchSource(compiled.spans.sourceMap.source, edits)) return { ok: false, rejection: unavailableRenameRejection() };
   const candidateSource = [...edits]
     .sort((left, right) => right.from - left.from || right.to - left.to)
     .reduce((source, edit) => `${source.slice(0, edit.from)}${edit.newText}${source.slice(edit.to)}`, sourceText);
@@ -746,6 +671,9 @@ const projectValueForBinderRenameEdits = (
     ) ||
     !mapsMatch(compiled.statementMap.statementIdByStatementIndex!, after.statementMap.statementIdByStatementIndex!)
   ) return { ok: false, rejection: unavailableRenameRejection() };
+  if (!semanticRenameOccurrencesRemainStable(compiled, after, edits)) {
+    return { ok: false, rejection: { reason: "reference-resolution-change", family: "typed", referencedName: newName } };
+  }
   return { ok: true, edits };
 };
 
@@ -788,7 +716,7 @@ const projectCarryRenameEdits = (
     expectedText: sourceText.slice(occurrence.from, occurrence.to),
     newText: newName
   }));
-  if (!editsAreSafe(edits)) return { ok: false, rejection: unavailableRenameRejection() };
+  if (!exactRenameEditsMatchSource(compiled.spans.sourceMap.source, edits)) return { ok: false, rejection: unavailableRenameRejection() };
   const candidateSource = [...edits]
     .sort((left, right) => right.from - left.from || right.to - left.to)
     .reduce((source, edit) => `${source.slice(0, edit.from)}${edit.newText}${source.slice(edit.to)}`, sourceText);
@@ -802,6 +730,9 @@ const projectCarryRenameEdits = (
   );
   if (after.diagnostics.some((diagnostic) => diagnostic.severity === "error") || !renamed) {
     return { ok: false, rejection: unavailableRenameRejection() };
+  }
+  if (!semanticRenameOccurrencesRemainStable(compiled, after, edits)) {
+    return { ok: false, rejection: { reason: "reference-resolution-change", family: "typed", referencedName: newName } };
   }
   return { ok: true, edits };
 };
@@ -833,7 +764,7 @@ const projectModifierRenameEdits = (
     from: occurrence.from, to: occurrence.to,
     expectedText: sourceText.slice(occurrence.from, occurrence.to), newText: normalizedName
   }));
-  if (!editsAreSafe(edits)) return { ok: false, rejection: unavailableRenameRejection() };
+  if (!exactRenameEditsMatchSource(compiled.spans.sourceMap.source, edits)) return { ok: false, rejection: unavailableRenameRejection() };
   const candidateSource = [...edits]
     .sort((left, right) => right.from - left.from || right.to - left.to)
     .reduce((source, edit) => `${source.slice(0, edit.from)}${edit.newText}${source.slice(edit.to)}`, sourceText);
@@ -854,6 +785,9 @@ const projectModifierRenameEdits = (
         candidate.declaration?.statementId !== selector.declaration?.statementId;
     });
   })) return { ok: false, rejection: unavailableRenameRejection() };
+  if (!semanticRenameOccurrencesRemainStable(compiled, after, edits)) {
+    return { ok: false, rejection: { reason: "reference-resolution-change", family: "element" } };
+  }
   return { ok: true, edits };
 };
 
@@ -882,7 +816,7 @@ const projectTransformationStageRenameEdits = (
     expectedText: sourceText.slice(occurrence.from, occurrence.to),
     newText: normalizedName
   }));
-  if (!editsAreSafe(edits)) return { ok: false, rejection: unavailableRenameRejection() };
+  if (!exactRenameEditsMatchSource(compiled.spans.sourceMap.source, edits)) return { ok: false, rejection: unavailableRenameRejection() };
   const candidateSource = [...edits]
     .sort((left, right) => right.from - left.from || right.to - left.to)
     .reduce((source, edit) => `${source.slice(0, edit.from)}${edit.newText}${source.slice(edit.to)}`, sourceText);
@@ -898,6 +832,9 @@ const projectTransformationStageRenameEdits = (
     (compiled.statementMap?.statementIdByStatementIndex && (!after.statementMap?.statementIdByStatementIndex ||
       !mapsMatch(compiled.statementMap.statementIdByStatementIndex, after.statementMap.statementIdByStatementIndex)))
   ) return { ok: false, rejection: unavailableRenameRejection() };
+  if (!semanticRenameOccurrencesRemainStable(compiled, after, edits)) {
+    return { ok: false, rejection: { reason: "reference-resolution-change", family: "element" } };
+  }
   return { ok: true, edits };
 };
 
@@ -920,6 +857,7 @@ export const planDslRenameEditsResult = (
   if (!selected) return { status: "rejected", rejection: unavailableRenameRejection() };
 
   let edits: readonly DslRenameEdit[];
+  let relocation: DirectConstRelocation|undefined;
   const selectedIdentity = selected.candidate.identity;
   const directRecordBacking = selectedIdentity.kind === "recordValue" &&
     exact.compiled.statements.some((statement, index) =>
@@ -961,7 +899,7 @@ export const planDslRenameEditsResult = (
   } else if (identity.kind === "module") {
     const analysis = analyzeModuleSemanticRename(exact.source.normalizedSource, exact.compiled, identity.target, newName);
     if (analysis.verdict !== "ok") return { status: "rejected", rejection: moduleRenameRejection(analysis, newName, exact.compiled) };
-    if (analysis.directEdits) edits = analysis.directEdits;
+    if (analysis.directEdits) { edits = analysis.directEdits; relocation=analysis.directRelocation?.plan; }
     else {
       const projection = projectTypedRenameEdits(exact.source.normalizedSource, exact.compiled, analysis.entries);
       if (!projection.ok) return { status: "rejected", rejection: unavailableRenameRejection() };
@@ -1057,7 +995,13 @@ export const planDslRenameEditsResult = (
     }
   }
 
-  if (!editsAreSafe(edits)) return { status: "rejected", rejection: unavailableRenameRejection() };
+  if(edits.length){
+    const occurrences=dslSemanticOccurrenceSet(createDslSemanticOccurrenceIndex(exact.compiled),selectedIdentity);
+    if(occurrences.status!=="ready"||!(relocation
+      ?directConstEditsExactlyCover(exact.source.normalizedSource,edits,relocation,occurrences.occurrences)
+      :exactRenameEditsCoverOccurrences(exact.source.normalizedSource,edits,occurrences.occurrences)))
+      return {status:"rejected",rejection:unavailableRenameRejection()};
+  }
   return {
     status: "ok",
     plan: { sourceRevision: exact.source.sourceRevision, target: selected.target, edits }

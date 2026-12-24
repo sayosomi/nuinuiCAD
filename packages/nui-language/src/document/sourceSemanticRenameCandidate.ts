@@ -1,6 +1,6 @@
 import { compileDslDocument, sourceInterpretationFor, type CompiledDslDocument } from "../dsl/dslDocument";
 import { parseDslSnapshot } from "../dsl/dslParser";
-import type { DirectConstRelocation, ExactRenameEdit } from "./typedRenameSplice";
+import { exactRenameEditsMatchSource, type DirectConstRelocation, type ExactRenameEdit } from "./typedRenameSplice";
 import { createModuleRuntimeContext } from "../dsl/moduleRuntimeContext";
 import { analyzeMultiDocumentSource, createGraphExternalNamespaceResolver, resolvedFileRootImportEdge } from "./multiDocumentImportGraph";
 import { analyzeMultiDocumentModuleSemantics, moduleDeclarationContributor } from "./multiDocumentModuleSemantics";
@@ -103,9 +103,8 @@ export const directConstRelocationCandidateIds = (
   const source = compiled.spans.sourceMap.source;
   const replacements = [plan.insertion, plan.mapping, ...additionalEdits]
     .sort((a, b) => a.from - b.from || a.to - b.to);
-  if (replacements.some((edit, index) =>
-    source.slice(edit.from, edit.to) !== edit.expectedText ||
-    (index > 0 && replacements[index - 1]!.to > edit.from))) return null;
+  if (!exactRenameEditsMatchSource(source, replacements, true) ||
+      additionalEdits.some(edit => edit.from === edit.to)) return null;
   const applied = replacements.reduceRight((text, edit) =>
     text.slice(0, edit.from) + edit.newText + text.slice(edit.to), source);
   if (applied !== editedSource) return null;

@@ -1,7 +1,7 @@
 import type { CompiledDslDocument } from "../dsl/dslDocument";
 import type { DslStatement } from "../dsl/dslTypes";
 import type { SourceSnapshot } from "../dsl/logicalStatementSourceMap";
-import { authoredStatementIdentityAt, safePhysicalSegments, sourceAndCompiledMatch } from "../dsl/sourceOwnership";
+import { authoredStatementIdentityAt, authoredPhysicalOwnerForRange, authoredReadOnlyRangeMatches, safePhysicalSegments, sourceAndCompiledMatch } from "../dsl/sourceOwnership";
 import type { ModuleRuntimeContext, ModuleRuntimeDocument } from "../dsl/moduleRuntimeContext";
 import {
   qualifySemanticIdentity, sameDocumentSourceIdentity, sameDocumentSourceSnapshot, sourceIdentityOf,
@@ -38,8 +38,6 @@ type ExactSourceDocument = {
 };
 
 const equalRange = (a: DocumentTextRange, b: DocumentTextRange) => a.from === b.from && a.to === b.to;
-const containsRange = (outer: DocumentTextRange, inner: DocumentTextRange) =>
-  outer.from <= inner.from && outer.to >= inner.to;
 
 /** Shared graph/document join for Source ownership and receipt freshness. */
 export const sourceOperationGraphDocument = (context: ModuleRuntimeContext, documentId: DocumentId) => {
@@ -176,16 +174,9 @@ export const queryAuthoredSourceOperationOwner = (input: AuthoredSourceOwnerInpu
   const { range } = input;
   const invalid = validOwnerRange(exact.value, input);
   if (invalid) return invalid;
-  const matches = compiled.statements.flatMap((statement, index) => ownsRange(source, statement, range) ? [index] : []);
-  if (!matches.length) return failure("missing", "statement");
-  const minimal = matches.filter(index => !matches.some(other => {
-    if (other === index) return false;
-    const outer = compiled.statements[index]!.documentRange;
-    const inner = compiled.statements[other]!.documentRange;
-    return containsRange(outer, inner) && !equalRange(outer, inner);
-  }));
-  if (minimal.length !== 1) return failure("ambiguous", "statement");
-  return proveAuthoredOwner(exact.value, input, minimal[0]!);
+  const physical = authoredPhysicalOwnerForRange(source, compiled, range);
+  if (physical.status !== "ready") return physical;
+  return proveAuthoredOwner(exact.value, input, physical.statementIndex);
 };
 
 /** Read-only declaration-name owner, distinct from the general statement
@@ -218,4 +209,14 @@ export const queryAuthoredSourceDeclarationNameOwner = (
         !equalRange(segments[0]!, input.range)) return failure("stale", "range");
   }
   return proveAuthoredOwner(exact.value, input, selected);
+};
+
+/** Both endpoints of a published read-only definition must belong to their
+ * exact current compiler document. Equal parser projections are allowed
+ * for the canonical identifier's read-only location, never for edits. */
+export const authoredGraphReadOnlyRangeMatches=(input:{
+  compiled:CompiledDslDocument;source:MultiDocumentSourceSnapshot;range:DocumentTextRange
+}):boolean=>{
+  const exact=sourceDocument(input.compiled,input.source);
+  return exact.status==="ready"&&authoredReadOnlyRangeMatches(exact.value.source,exact.value.compiled,input.range);
 };

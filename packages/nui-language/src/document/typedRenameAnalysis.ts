@@ -1,3 +1,4 @@
+import { authoredLogicalStatementIndexForRange } from "../dsl/sourceOwnership";
 // Task 37: thin CompiledDslDocument adapter for the pure typed-binding rename
 // safety analysis in src/scalars/typedRenameAnalysis.ts. Mirrors the
 // relationship src/model/typedDependencyQueries.ts already has to Task 36's
@@ -10,7 +11,8 @@ import { planRecordScalarLowering } from "../scalars/recordScalarLowering";
 import type { BindingId } from "../scalars/bindingCatalog";
 import { analyzeTypedBindingRename, type TypedRenameAnalysis, type TypedRenameSpan } from "../scalars/typedRenameAnalysis";
 import { typedRenameReferenceLeaf } from "../scalars/typedRenameOccurrences";
-import { buildTypedRenameSplices, type TypedRenameSpliceEntry } from "./typedRenameSplice";
+import { buildExactRenameSplices, projectTypedRenameEdits, type TypedRenameSpliceEntry } from "./typedRenameSplice";
+import { semanticRenameOccurrencesRemainStable } from "./semanticRenameOccurrenceProof";
 import { applyLineSplices } from "./textPatch";
 import { compileSourceSemanticRenameCandidate } from "./sourceSemanticRenameCandidate";
 import { moduleSemanticStableFingerprint } from "./moduleSemanticRenameAnalysis";
@@ -87,7 +89,25 @@ export const analyzeTypedBindingRenameInDocument = ({
     };
   }
   const moduleOccurrences = moduleOccurrencesResult;
-  const occurrences = [...analysis.occurrences, ...moduleOccurrences];
+  // Multiple typed producers can describe the same authored identifier (for
+  // example a scalar initializer and a lowered numeric argument). Admit one
+  // canonical edit only when their exact physical projections agree. Keep
+  // conflicting evidence fail-closed; do not weaken the splice boundary.
+  const byLogicalRange = new Map<string, TypedRenameSpan>();
+  for (const occurrence of [...analysis.occurrences, ...moduleOccurrences]) {
+    const key = `${occurrence.statementIndex}:${occurrence.span.start}:${occurrence.span.end}`;
+    const prior = byLogicalRange.get(key);
+    if (prior) {
+      const left = projectTypedRenameEdits(compiled.spans.sourceMap.source, compiled, [prior]);
+      const right = projectTypedRenameEdits(compiled.spans.sourceMap.source, compiled, [occurrence]);
+      if (!left.ok || !right.ok || JSON.stringify(left.edits) !== JSON.stringify(right.edits)) {
+        return { verdict: "rejected", reason: "capture", detail: {
+          kind: "module-semantic", span: target?.nameSpan ?? { start: 0, end: 0 }, name: target?.name ?? ""
+        }};
+      }
+    } else byLogicalRange.set(key, occurrence);
+  }
+  const occurrences = [...byLogicalRange.values()];
   // Lowered numeric inputs can carry both collection names and scalar index
   // references outside the ordinary dependency occurrences. Reuse the source
   // occurrence owner, retaining any existing shorthand expansion as a whole.
@@ -95,8 +115,13 @@ export const analyzeTypedBindingRenameInDocument = ({
     const seen = new Set(occurrences.map((entry) => `${entry.statementIndex}:${entry.span.start}:${entry.span.end}`));
     for (const occurrence of createDslSemanticOccurrenceIndex(compiled).occurrences) {
       if (occurrence.kind !== "reference" || occurrence.identity.kind !== "typed" || occurrence.identity.bindingId !== targetBindingId) continue;
-      const statementIndex = compiled.statements.findIndex((statement) =>
-        statement.physicalSpan.segments.some((segment) => occurrence.from >= segment.from && occurrence.to <= segment.to));
+      const statementIndex = authoredLogicalStatementIndexForRange({
+        normalizedSource: compiled.spans.sourceMap.source,
+        sourceRevision: compiled.spans.sourceMap.sourceRevision
+      }, compiled, occurrence);
+      if (statementIndex === null) {
+        return { verdict: "rejected", reason: "capture", detail: { kind: "module-semantic", span: target.nameSpan!, name: target.name } };
+      }
       const statement = compiled.statements[statementIndex];
       const logical = statement && compiled.spans.logicalStatementByRangeFrom.get(statement.documentRange.from);
       const start = logical && physicalToLogicalOffset(compiled.spans.sourceMap, logical, occurrence.from);
@@ -115,11 +140,12 @@ export const analyzeTypedBindingRenameInDocument = ({
   }
   const combined = { ...analysis, occurrences };
   if (!target || !combined.declarationSpan) return combined;
-  const spliceAnalysis = buildTypedRenameSplices(compiled.spans.sourceMap.source, compiled, [
+  const exactEdits = projectTypedRenameEdits(compiled.spans.sourceMap.source, compiled, [
     { statementIndex: target.statementIndex, span: combined.declarationSpan, oldName: target.name, newName },
     ...combined.occurrences
   ] as readonly TypedRenameSpliceEntry[]);
-  if (!spliceAnalysis.ok) {
+  const spliceAnalysis = exactEdits.ok ? buildExactRenameSplices(compiled.spans.sourceMap.source, exactEdits.edits) : exactEdits;
+  if (!exactEdits.ok || !spliceAnalysis.ok) {
     return { verdict: "rejected", reason: "capture", detail: { kind: "module-semantic", span: combined.declarationSpan, name: target.name } };
   }
   let candidateSource: string;
@@ -129,14 +155,11 @@ export const analyzeTypedBindingRenameInDocument = ({
     return { verdict: "rejected", reason: "capture", detail: { kind: "module-semantic", span: combined.declarationSpan, name: target.name } };
   }
   const after = compileSourceSemanticRenameCandidate(candidateSource, compiled);
-  // A newly collected index reference can be captured even when the Module
-  // fingerprint keeps the same collection target. Preserve every typed source
-  // identity, including unrelated references, across the physical candidate.
-  const typedReferences = (document: CompiledDslDocument) => createDslSemanticOccurrenceIndex(document).occurrences
-    .filter((occurrence) => occurrence.identity.kind === "typed")
-    .map((occurrence) => occurrence.identity.kind === "typed" ? `${occurrence.kind}:${occurrence.identity.bindingId}` : "");
+  // Preserve the entire canonical occurrence set, not just the typed
+  // binding identities in source order. The typed and Module fingerprints
+  // still validate expression structure and runtime dependency semantics.
   if (!after || after.diagnostics.length > 0 || moduleSemanticStableFingerprint(after) !== moduleSemanticStableFingerprint(compiled) ||
-      JSON.stringify(typedReferences(after)) !== JSON.stringify(typedReferences(compiled))) {
+      !semanticRenameOccurrencesRemainStable(compiled, after, exactEdits.edits)) {
     return { verdict: "rejected", reason: "capture", detail: { kind: "module-semantic", span: combined.declarationSpan, name: target.name } };
   }
   return combined;

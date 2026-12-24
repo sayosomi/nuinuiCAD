@@ -1,15 +1,15 @@
 import type { CompiledDslDocument } from "../dsl/dslDocument";
 import {
-  buildMultiDocumentSemanticOccurrenceIndex, selectMultiDocumentSemanticDeclaration,
-  selectMultiDocumentSemanticOccurrenceAt, type MultiDocumentSemanticOccurrence
+  buildMultiDocumentSemanticOccurrenceIndex, queryMultiDocumentDefinition, queryMultiDocumentReferences, selectMultiDocumentSemanticDeclaration,
+  selectMultiDocumentSemanticOccurrenceAt, type MultiDocumentSemanticOccurrence, type MultiDocumentSemanticOccurrenceIndex, type MultiDocumentReverseImporterDiscovery
 } from "./multiDocumentLanguageQueries";
 import { projectMultiDocumentModuleSemanticDocumentView } from "./multiDocumentModuleLanguage";
 import {
   sameDocumentSourceIdentity, sameDocumentSourceSnapshot, sourceIdentityOf,
-  type DocumentQualifiedSemanticIdentity, type RootCurrentSourceSnapshot
+  type DocumentQualifiedSemanticIdentity, type DocumentQualifiedSourceLocation, type RootCurrentSourceSnapshot, type MultiDocumentSourceSnapshot
 } from "./multiDocumentPrimitives";
 import {
-  queryAuthoredSourceOperationOwner, sourceOperationGraphContext, type AuthoredSourceOperationOwner, type SourceOperationFailure
+  authoredGraphReadOnlyRangeMatches, queryAuthoredSourceOperationOwner, sourceOperationGraphContext, type AuthoredSourceOperationOwner, type SourceOperationFailure
 } from "./sourceOperationAuthority";
 
 export type SourceIdentifierOperationOwner = {
@@ -67,4 +67,54 @@ export const querySourceIdentifierOperation = (input: {
     occurrenceKind: item.kind, identity: { ...item.identity },
     occurrence: occurrence.owner, declaration: declaringOwner.owner
   } };
+};
+
+type SourceReadOnlyIdentifierQuery={
+  compiled:CompiledDslDocument;source:RootCurrentSourceSnapshot;position:number;index:MultiDocumentSemanticOccurrenceIndex;
+  compilerForSource?:(source:MultiDocumentSourceSnapshot)=>CompiledDslDocument|undefined
+};
+
+const readOnlyQueryGraphIsCurrent=(input:SourceReadOnlyIdentifierQuery)=>{
+  const authority=sourceOperationGraphContext(input.compiled);
+  return authority.status==="ready"&&authority.context.graph===input.index.graph&&
+    sameDocumentSourceSnapshot(input.source,authority.context.graph.rootSource);
+};
+
+const locationIsProven=(input:SourceReadOnlyIdentifierQuery,indexes:readonly MultiDocumentSemanticOccurrenceIndex[],location:DocumentQualifiedSourceLocation)=>{
+  const candidates=indexes.flatMap(index=>{
+    const source=index.sourceByDocument.get(location.source.documentId);
+    return source&&sameDocumentSourceIdentity(location.source,sourceIdentityOf(source))?[source]:[];
+  });
+  const source=candidates[0];
+  if(!source||candidates.some(other=>!sameDocumentSourceSnapshot(source,other)))return false;
+  const compiled=input.compilerForSource?.(source)??input.compiled;
+  return authoredGraphReadOnlyRangeMatches({compiled,source,range:location.range});
+};
+
+/** Reuse the registered consumer's canonical graph occurrence index for
+ * F12. A dirty dependent declaration has its own exact active compiler;
+ * never project saved coordinates into that differently-versioned text.
+ * The read-only proof cannot be used as a Source edit receipt. */
+export const querySourceDefinitionOperationInIndex=(input:SourceReadOnlyIdentifierQuery)=>{
+  if(!readOnlyQueryGraphIsCurrent(input))return null;
+  const result=queryMultiDocumentDefinition({index:input.index,documentId:input.source.documentId,position:input.position});
+  if(!result||![result.reference,result.target].every(location=>locationIsProven(input,[input.index],location)))return null;
+  return result;
+};
+
+/** Share the same graph and authored read-only ownership proof for
+ * reference search. The canonical reverse discovery decides which
+ * document versions and identities are eligible; only their proved
+ * physical occurrences are published. A missing declaration is not an
+ * authorized identity, and this partial read-only result is not a rename. */
+export const querySourceReferencesOperationInIndex=(input:SourceReadOnlyIdentifierQuery&{
+  reverseImporters?:MultiDocumentReverseImporterDiscovery
+})=>{
+  if(!readOnlyQueryGraphIsCurrent(input))return null;
+  const result=queryMultiDocumentReferences({index:input.index,documentId:input.source.documentId,
+    position:input.position,reverseImporters:input.reverseImporters});
+  if(!result)return null;
+  const indexes=[input.index,...input.reverseImporters?.indexes??[]];
+  if(!locationIsProven(input,indexes,result.declaration))return null;
+  return {...result,references:result.references.filter(location=>locationIsProven(input,indexes,location))};
 };

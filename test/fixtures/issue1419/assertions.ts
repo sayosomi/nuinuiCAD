@@ -1,3 +1,4 @@
+import { sourceCarryBindingIds } from "../../sourceCarryIdentitySupport";
 import { expect } from "vitest";
 import type { TextCompileResult } from "@nuinuicad/nui-language/document";
 import { evaluationPayloadToResult, type EvaluationPayload } from "../../../src/geometry/evaluationPayload";
@@ -25,7 +26,7 @@ export function checkCompiler(p: Program, compiled: TextCompileResult, input: Ev
   for (const name of p.carries) {
     const owners = doc.document.elements.filter(e => e.type === "forGroup" && e.carries?.some(c => c.name === name));
     expect(owners.length, `source carry ${name}`).toBeGreaterThan(0);
-    expect(carries.some(c => c.bindingId.endsWith(`:${name}`)), `runtime carry owner ${name}`).toBe(true);
+    expect(carries.some(c => sourceCarryBindingIds(doc,name).has(c.bindingId)), `runtime carry owner ${name}`).toBe(true);
   }
   if (p.paths.some(path => path.startsWith("simultaneous-"))) {
     const [left, right] = p.carries;
@@ -41,8 +42,8 @@ export function checkCompiler(p: Program, compiled: TextCompileResult, input: Ev
     };
     const numeric = plans.flatMap(p => p.collectionCarries ?? []), geometry = plans.flatMap(p => p.geometryCollectionCarries ?? []);
     for (const [name, other] of [[left, right], [right, left]]) {
-      const carry = [...numeric, ...geometry].find(c => c.bindingId.endsWith(`:${name}`))!;
-      const target = [...numeric, ...geometry].find(c => c.bindingId.endsWith(`:${other}`))!;
+      const carry = [...numeric, ...geometry].find(c => sourceCarryBindingIds(doc,name).has(c.bindingId))!;
+      const target = [...numeric, ...geometry].find(c => sourceCarryBindingIds(doc,other).has(c.bindingId))!;
       const next = "nextValueId" in carry ? resolveAlias(carry.nextValueId) : (carry.next as { kind: string; valueId: string }).valueId;
       expect(next, "simultaneous next retains the other incoming collection identity").toBe(target.collectionValueId);
     }

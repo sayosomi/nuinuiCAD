@@ -461,7 +461,7 @@ export const buildSourceLexicalNamespaceIndex = (
     if (kind && statement.name) addDeclaration(kind, statement.name, statement.nameSpan);
     if (statement.kind === "element" && statement.type === "forGroup" && statement.forCarries?.length) {
       statement.forCarries.forEach((carry, carryIndex) => {
-        addDeclaration("carry", carry.name, carry.nameSpan, scopeId, `${statementId}:carry:${carryIndex}:${carry.name}`);
+        addDeclaration("carry", carry.name, carry.nameSpan, scopeId, `${statementId}:carry:${carryIndex}`);
       });
     }
   });

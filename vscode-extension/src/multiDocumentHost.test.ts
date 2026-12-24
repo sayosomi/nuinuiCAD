@@ -5523,6 +5523,153 @@ describe("VS Code multi-document host lifecycle", () => {
     host.dispose();
   });
 
+  it("#2943 native F12 separates same-named local and imported Module argument labels from their qualified RHS",async()=>{
+    const rootPath="/workspace/2943-root.nui",libPath="/workspace/2943-library.nui";
+    const text=[
+      "nui 1",'import "./2943-library.nui" as lib',"module Maker(centerEnd: point) {",
+      "  point LocalOut = offset(from: centerEnd, dx: 1, dy: 0)","  export { LocalOut }","}",
+      "module Caller() {","  point center_bottom = coordinate(x:10,y:20)","  namespace G {",
+      "    instance Local = Maker(centerEnd: ::center_bottom)",
+      "    instance Remote = lib::Maker(centerEnd: ::center_bottom)","  }","}","instance Use = Caller()"
+    ].join("\n");
+    const libraryText=["nui 1","export module Maker(centerEnd: point) {",
+      "  point RemoteOut = offset(from: centerEnd, dx: 2, dy: 0)","  export { RemoteOut }","}"].join("\n");
+    const root=documentFor(rootPath,text),library=documentFor(libPath,libraryText);
+    mocks.files.set(libPath,encoder.encode(libraryText));mocks.files.set(rootPath,encoder.encode(text));
+    mocks.textDocuments=[root];mocks.findFiles.mockResolvedValue([root.uri,library.uri]);
+    const host=createVscodeModuleMultiDocumentHost(undefined,true);host.start();
+    try {
+      await vi.waitFor(()=>expect(host.diagnosticsStateFor(root)).toMatchObject({status:"current",owner:"multi-document"}));
+      const provider=createNuiDefinitionProvider(doc=>createLanguageAnalysisSession(doc.getText(),{stagedRootScalarReferenceRoles:true}));
+      const local=text.indexOf("centerEnd: ::"),remote=text.lastIndexOf("centerEnd: ::");
+      for(const [offset,path,expectedText,expectedFrom,word] of [
+        [local,rootPath,text,text.indexOf("centerEnd: point"),"centerEnd"],
+        [remote,libPath,libraryText,libraryText.indexOf("centerEnd: point"),"centerEnd"],
+        [local+"centerEnd: ::".length,rootPath,text,text.indexOf("center_bottom ="),"center_bottom"],
+        [remote+"centerEnd: ::".length,rootPath,text,text.indexOf("center_bottom ="),"center_bottom"]
+      ] as const){
+        const result=await provider.provideDefinition(root,root.positionAt(offset+1),undefined as never) as vscode.DefinitionLink[];
+        expect(result).toHaveLength(1);
+        expect(result[0]!.targetUri.fsPath).toBe(path);
+        const targetPathDoc=documentFor(path,expectedText);
+        const range=result[0]!.targetSelectionRange!;
+        expect([targetPathDoc.offsetAt(range.start),targetPathDoc.offsetAt(range.end)]).toEqual([expectedFrom,expectedFrom+word.length]);
+      }
+      expect(await provider.provideDefinition(root,root.positionAt(remote+1),{isCancellationRequested:true} as never)).toBeUndefined();
+      const references=createNuiReferenceProvider(doc=>createLanguageAnalysisSession(doc.getText(),{stagedRootScalarReferenceRoles:true}));
+      for(const [offset,path,ownerText] of [[local,rootPath,text],[remote,libPath,libraryText]] as const){
+        const argument=offset, declaration=ownerText.indexOf("centerEnd: point"),body=ownerText.indexOf("from: centerEnd")+"from: ".length;
+        for(const includeDeclaration of [false,true]){
+          const list=await references.provideReferences(root,root.positionAt(offset+1),{includeDeclaration},undefined as never);
+          const actual=list?.map(location=>{
+            const doc=location.uri.fsPath===rootPath?root:library;
+            return [location.uri.fsPath,doc.offsetAt(location.range.start),doc.offsetAt(location.range.end)].join(":");
+          }).sort();
+          const expected=[[rootPath,argument,argument+9],[path,body,body+9],
+            ...(includeDeclaration?[[path,declaration,declaration+9]]:[])].map(row=>row.join(":")).sort();
+          expect(actual).toEqual(expected);
+        }
+      }
+      expect(await references.provideReferences(root,root.positionAt(remote+1),{includeDeclaration:true},{isCancellationRequested:true} as never)).toEqual([]);
+
+    } finally {host.dispose();}
+  });
+
+  it.each([0,1,2,3,4])("#2943 native F2 rewrites only the qualified const leaf through %i namespace levels",async depth=>{
+    const rootPath="/workspace/2943-const.nui",libPath="/workspace/2943-const-lib.nui";
+    const groups=Array.from({length:depth},(_,index)=>"G"+index);
+    const path=[...groups,"upper"].join("::");
+    const text=["nui 1",'import "./2943-const-lib.nui" as lib',
+      "module Other() {","point upper=coordinate(x:1,y:2)","point Use=offset(from:upper,dx:2,dy:0)","}",
+      "module Shape() {",...groups.map(group=>"namespace "+group+" {"),
+      "const upper: path=polar(start:(0,0),angle:0,length:10)","// upper is a note",
+      ...groups.map(()=>"}"),
+      "line Rail=segment(start:(5,-1),end:(5,1))",
+      "point Hit=intersection(line1:"+path+",line2:Rail,index:0)","}",
+      "example {","instance A=Shape()","instance B=Other()","instance C=lib::Mark()","}"
+    ].join("\n");
+    const libraryText=["nui 1","export module Mark() {","point P=coordinate(x:99,y:98)","}"].join("\n");
+    const root=documentFor(rootPath,text),library=documentFor(libPath,libraryText);
+    mocks.files.set(libPath,encoder.encode(libraryText));mocks.files.set(rootPath,encoder.encode(text));
+    mocks.textDocuments=[root];mocks.findFiles.mockResolvedValue([root.uri,library.uri]);
+    const host=createVscodeModuleMultiDocumentHost(undefined,true);host.start();
+    try {
+      await vi.waitFor(()=>expect(host.diagnosticsStateFor(root)).toMatchObject({status:"current",owner:"multi-document"}));
+      const snapshot=await host.languageSemanticSnapshotFor(root);
+      expect(snapshot?.compiled.diagnostics.filter(item=>item.severity==="error")).toEqual([]);
+      const declaration=text.indexOf("const upper:")+"const ".length,reference=text.indexOf("line1:"+path)+"line1:".length+path.length-5;
+      const provider=createNuiRenameProvider(doc=>createLanguageAnalysisSession(doc.getText(),{stagedRootScalarReferenceRoles:true}));
+      for(const offset of [declaration,reference]){
+        expect(await provider.prepareRename!(root,root.positionAt(offset+1),undefined as never)).toMatchObject({placeholder:"upper"});
+        const edits=await provider.provideRenameEdits!(root,root.positionAt(offset+1),"Renamed",undefined as never);
+        expect(edits).toBeInstanceOf(vscode.WorkspaceEdit);
+        const replacements=(edits as unknown as {replacements:{range:vscode.Range;newText:string;uri:vscode.Uri}[]}).replacements;
+        expect(replacements.map(edit=>[edit.uri.fsPath,root.offsetAt(edit.range.start),root.offsetAt(edit.range.end),edit.newText]))
+          .toEqual([[rootPath,declaration,declaration+5,"Renamed"],[rootPath,reference,reference+5,"Renamed"]]);
+      }
+    } finally {host.dispose();}
+  });
+
+  it.each([
+    { name: "generated member", oldName: "upper", newName: "dart", text: [
+      "nui 1", "module Piece() {", "line dart=segment(start:(0,0),end:(10,0))",
+      "transformCopy open(startPoint:(0,0),endPoint:(20,0),parts:[upper:dart,Other:dart])",
+      "move [open.upper](from:(0,0),to:(0,5))",
+      "point Axis1=coordinate(x:0,y:0)", "point Axis2=coordinate(x:0,y:30)",
+      "line Ref=mirrorCopy(axis1:Axis1,axis2:Axis2,baseLines:[open.upper])",
+      "const L:number=open.upper#length", "}", "instance Use=Piece()"
+    ].join("\n") },
+    { name: "point-list leaf", oldName: "Origin", newName: "Renamed", text: [
+      "nui 1", "namespace Border {", "point Origin=coordinate(x:0,y:0)",
+      "point A=coordinate(x:20,y:0)", "point B=coordinate(x:20,y:20)",
+      "line Edge=polyline(points:[Origin,A,B],closed:false)", "}",
+      "point Read=offset(from:Border::Origin,dx:1,dy:2)"
+    ].join("\n") }
+  ])("#2943 native commands agree on every $name occurrence through candidate replay", async ({text: body,oldName,newName})=>{
+    const path="/workspace/2943-complete.nui", libraryPath="/workspace/2943-complete-lib.nui";
+    const text=body.replace("nui 1",'nui 1\nimport "./2943-complete-lib.nui" as lib')+"\ninstance Remote=lib::Marker()";
+    const libraryText="nui 1\nexport module Marker() {\npoint P=coordinate(x:99,y:99)\n}";
+    const library=documentFor(libraryPath,libraryText);
+    mocks.files.set(libraryPath,encoder.encode(libraryText));
+    let currentText=text;
+    const root=documentFor(path,()=>currentText);
+    mocks.files.set(path,encoder.encode(text)); mocks.textDocuments=[root];
+    mocks.findFiles.mockResolvedValue([root.uri,library.uri]);
+    const host=createVscodeModuleMultiDocumentHost(undefined,true); host.start();
+    const session=()=>createLanguageAnalysisSession(currentText,{stagedRootScalarReferenceRoles:true});
+    const definition=createNuiDefinitionProvider(session), references=createNuiReferenceProvider(session), rename=createNuiRenameProvider(session);
+    const ranges=[...text.matchAll(new RegExp("\\b"+oldName+"\\b","g"))].map(match=>({from:match.index!,to:match.index!+oldName.length}));
+    const declaration=ranges[0]!;
+    const expected=ranges.reduceRight((source,range)=>source.slice(0,range.from)+newName+source.slice(range.to),text);
+    try {
+      await vi.waitFor(()=>expect(host.diagnosticsStateFor(root)).toMatchObject({status:"current",owner:"multi-document"}));
+      const compiled=await host.languageSemanticSnapshotFor(root);
+      expect(compiled?.compiled.diagnostics).toEqual([]);
+      for(const range of ranges.slice(1)){
+        const found=await definition.provideDefinition(root,root.positionAt(range.from+1),undefined as never) as vscode.DefinitionLink[];
+        expect(found).toHaveLength(1); expect(found[0]!.targetUri.fsPath).toBe(path);
+        expect([root.offsetAt(found[0]!.targetSelectionRange!.start),root.offsetAt(found[0]!.targetSelectionRange!.end)]).toEqual([declaration.from,declaration.to]);
+        const refs=await references.provideReferences(root,root.positionAt(range.from+1),{includeDeclaration:true},undefined as never);
+        expect(refs?.map(item=>({from:root.offsetAt(item.range.start),to:root.offsetAt(item.range.end)}))).toEqual(ranges);
+      }
+      const edits=await rename.provideRenameEdits!(root,root.positionAt(declaration.from+1),newName,undefined as never);
+      expect(edits).toBeInstanceOf(vscode.WorkspaceEdit);
+      const replacements=(edits as unknown as {replacements:{range:vscode.Range;newText:string;uri:vscode.Uri}[]}).replacements;
+      expect(replacements.map(edit=>({from:root.offsetAt(edit.range.start),to:root.offsetAt(edit.range.end),newText:edit.newText,uri:edit.uri.fsPath})))
+        .toEqual(ranges.map(range=>({...range,newText:newName,uri:path})));
+      for(const next of [expected,text,expected]){
+        currentText=next;root.version+=1;root.isDirty=true;
+        mocks.changeListeners[0]?.({document:root});
+        await vi.waitFor(()=>expect(host.diagnosticsStateFor(root)).toMatchObject({status:"current",documentVersion:root.version,owner:"multi-document"}));
+        const snapshot=await host.languageSemanticSnapshotFor(root);
+        expect(snapshot?.compiled.diagnostics).toEqual([]);
+        const name=next===text?oldName:newName;
+        const start=declaration.from;
+        expect(await rename.prepareRename!(root,root.positionAt(start+1),undefined as never)).toMatchObject({placeholder:name});
+      }
+    } finally {host.dispose();}
+  });
+
   it.each([false, true])("#1967 navigates from saved geometry to the current public export slot (facade=%s)", async facade => {
     const rootPath = "/workspace/1967-root.nui";
     const libraryPath = "/workspace/1967-library.nui";
@@ -9190,14 +9337,14 @@ it("#2351 publishes reciprocal example roots without lending preview dependencie
   }
 }, 20_000);
 
-it("#2351 resolves Record type and constructor separately from the scoped alias", async () => {
+it.each([false,true])("#2351 resolves Record type and constructor separately from the alias (scoped=%s)", async (scoped) => {
   const rootPath = "/workspace/2351-record.nui";
   const libraryPath = "/workspace/2351-record-library.nui";
   const originPath = "/workspace/2351-formal-library.nui";
-  const source = ["nui 1", 'import "./2351-formal-library.nui" as taken', "example {", '  import "./2351-record-library.nui" as sample',
+  const source = ["nui 1", 'import "./2351-formal-library.nui" as taken', ...(scoped?["example {"]:[]), '  import "./2351-record-library.nui" as sample',
     "  const opts: sample::Options = sample::Options(width: 27)",
     "  const other: taken::Options = taken::Options(width: 41)",
-    "  point P = coordinate(x: opts.width, y: other.width)", "}"].join("\n");
+    "  point P = coordinate(x: opts.width, y: other.width)", ...(scoped?["}"]:[])].join("\n");
   const root = documentFor(rootPath, source);
   mocks.files.set(libraryPath, encoder.encode("nui 1\nexport record Options(width: number)"));
   mocks.files.set(originPath, encoder.encode("nui 1\nexport record Options(width: number)"));

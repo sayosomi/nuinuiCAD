@@ -577,7 +577,7 @@ describe("geometry array source semantic integration", () => {
     expect(compiled.scalarProgram?.collectionValues).toEqual(expect.arrayContaining([
       expect.objectContaining({
         kind: "map",
-        sourceValueId: "carry-collection:binding:statement:1:carry:0:a",
+        sourceValueId: "carry-collection:binding:statement:1:carry:0",
         sourceElementType: { kind: "number" },
         resultElementType: { kind: "number" }
       })
@@ -599,7 +599,7 @@ describe("geometry array source semantic integration", () => {
     const mapped = compiled.sourceLexicalNamespace?.geometryArraySemanticAnalysis?.values.find((value) => value.name === "mapped")?.value;
     expect(mapped).toMatchObject({
       kind: "map",
-      sourceValueId: "carry-collection:binding:statement:2:carry:0:points",
+      sourceValueId: "carry-collection:binding:statement:2:carry:0",
       sourceIsImmutableCarry: true,
       sourceElementType: "point",
       resultElementType: "point"

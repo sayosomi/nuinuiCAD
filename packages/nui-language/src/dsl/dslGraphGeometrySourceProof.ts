@@ -469,7 +469,7 @@ export const proveGraphDefinitionCarryRead = (
       target.pointKey !== undefined || target.property !== node.property || property.property !== node.property ||
       !sameSpan(ast.ast.span, node.span) || !sameSpan(property.span, node.span) ||
       !sameSpan(property.propertySpan, node.propertySpan) || !sameSpan(property.elementNameSpan, node.elementNameSpan)) return null;
-  const carry = definition.immutableCarries?.find(entry => `${entry.bindingId}:${entry.name}` === target.bindingId &&
+  const carry = definition.immutableCarries?.find(entry => entry.bindingId === target.bindingId &&
     entry.statementIndex === target.statementIndex);
   const owner = carry && compiled.statements[carry.statementIndex];
   if (!carry || carry.valueType.kind !== "path" || carry.statementIndex >= index ||

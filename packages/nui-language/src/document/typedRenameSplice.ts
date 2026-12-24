@@ -2,14 +2,11 @@
 // physical `LineSplice`s, ready for `commitLineSplicePatch`. Pure - never
 // re-runs typed rename safety analysis, never re-resolves any binding.
 //
-// `parseDslSnapshot` is called exactly once (not per entry) purely to obtain
-// the logical->physical projection table (`physicalSpanForLogicalRange` is
-// "the only bridge from parser logical offsets to editor physical offsets",
-// per its own doc comment in logicalStatementSourceMap.ts) - this is
-// necessary plumbing to locate already-analysis-approved spans in real
-// source text, not a re-verification of rename safety.
-import { sourceInterpretationFor, type CompiledDslDocument } from "../dsl/dslDocument";
-import { parseDslSnapshot } from "../dsl/dslParser";
+// The exact current compiler already owns the logical/physical projections,
+// including projected declarations inside direct export entries. Re-parsing
+// would lose that projection and permit disagreement with the analyzed source.
+import type { CompiledDslDocument } from "../dsl/dslDocument";
+import { authoredLogicalStatementIndexForRange } from "../dsl/sourceOwnership";
 import type { DslSpan } from "../dsl/dslTypes";
 import { physicalSpanForLogicalRange } from "../dsl/logicalStatementSourceMap";
 import type { DslPhysicalSpan } from "../dsl/logicalStatementSourceMap";
@@ -40,6 +37,27 @@ export type ExactRenameEdit = {
   readonly to: number;
   readonly expectedText: string;
   readonly newText: string;
+};
+
+/** Shared final physical edit fence. A structural insertion is admitted
+ * only when its caller has proved that operation's explicit relocation. */
+export const exactRenameEditsMatchSource=(source:string,edits:readonly ExactRenameEdit[],allowInsertion=false):boolean=>{
+  if(source.includes("\r"))return false;
+  const ordered=[...edits].sort((a,b)=>a.from-b.from||a.to-b.to);
+  return ordered.every((edit,index)=>Number.isSafeInteger(edit.from)&&Number.isSafeInteger(edit.to)&&
+    edit.from>=0&&edit.to>=edit.from&&edit.to<=source.length&&(allowInsertion||edit.to>edit.from)&&
+    source.slice(edit.from,edit.to)===edit.expectedText&&
+    (index===0||(ordered[index-1]!.to<=edit.from&&
+      (ordered[index-1]!.from!==edit.from||ordered[index-1]!.to!==edit.to))));
+};
+
+/** A token-only rename must edit every and only the exact occurrences of the
+ * canonical identity. Semantic candidate proof is separate. */
+export const exactRenameEditsCoverOccurrences=(source:string,edits:readonly ExactRenameEdit[],
+  occurrences:readonly {from:number;to:number}[]):boolean=>{
+  if(!exactRenameEditsMatchSource(source,edits)||edits.length!==occurrences.length)return false;
+  const keys=new Set(edits.map(edit=>`${edit.from}:${edit.to}`));
+  return occurrences.every(occurrence=>keys.delete(`${occurrence.from}:${occurrence.to}`))&&keys.size===0;
 };
 
 export type ExactRenameEditProjectionResult =
@@ -89,10 +107,8 @@ export const buildExactRenameSplices = (
   edits: readonly ExactRenameEdit[]
 ): TypedRenameSpliceResult => {
   const normalizedSource = sourceText.replace(/\r\n/g, "\n");
-  if (edits.some(edit => edit.from < 0 || edit.from >= edit.to || edit.to > normalizedSource.length ||
-    normalizedSource.slice(edit.from, edit.to) !== edit.expectedText)) {
-    return { ok: false, reason: "rename edits do not match the live source text" };
-  }
+  if (!exactRenameEditsMatchSource(normalizedSource, edits))
+    return { ok: false, reason: "rename edits do not match the live source text, or project onto duplicate or overlapping ranges" };
   const replacements: PhysicalReplacement[] = edits.map((edit) => ({
     from: edit.from,
     to: edit.to,
@@ -100,11 +116,6 @@ export const buildExactRenameSplices = (
   }));
 
   const byStart = [...replacements].sort((a, b) => a.from - b.from);
-  for (let index = 1; index < byStart.length; index += 1) {
-    if (byStart[index].from < byStart[index - 1].to) {
-      return { ok: false, reason: "two entries project onto duplicate or overlapping source ranges" };
-    }
-  }
 
   const lineStarts = lineStartOffsets(sourceText);
   const byLine = new Map<number, PhysicalReplacement[]>();
@@ -145,24 +156,30 @@ export const projectTypedRenameEdits = (
   if (entries.length === 0) return { ok: true, edits: [] };
 
   const normalizedSource = sourceText.replace(/\r\n/g, "\n");
-  const interpretation = sourceInterpretationFor(compiled);
-  const parsed = parseDslSnapshot({ normalizedSource, sourceRevision: compiled.spans.sourceMap.sourceRevision },
-    interpretation.stagedRootScalarReferenceRoles, interpretation.namespaceTransition);
-  const sourceMap = parsed.sourceMap;
+  const sourceMap = compiled.spans.sourceMap;
+  if (sourceMap.source !== normalizedSource) return { ok: false, reason: "rename source is stale" };
   const edits: ExactRenameEdit[] = [];
   for (const entry of entries) {
     const statement = compiled.statements[entry.statementIndex];
     if (!statement) return { ok: false, reason: `statementIndex ${entry.statementIndex} is out of range` };
-    const logical = sourceMap.statements.find(
-      (candidate) =>
-        candidate.range.from === statement.documentRange.from && candidate.range.to === statement.documentRange.to
-    );
-    if (!logical) return { ok: false, reason: `no logical statement projection for statementIndex ${entry.statementIndex}` };
+    const logical = compiled.spans.logicalStatementByRangeFrom.get(statement.documentRange.from);
+    if (!logical || logical.range.to !== statement.documentRange.to)
+      return { ok: false, reason: `no logical statement projection for statementIndex ${entry.statementIndex}` };
     const physical = entry.physicalSpan ?? physicalSpanForLogicalRange(sourceMap, logical, entry.span);
-    if (!physical || physical.segments.length !== 1) {
-      return { ok: false, reason: `non-contiguous physical projection for "${entry.oldName}"` };
+    if (!physical || physical.segments.length !== 1 || physical.sourceRevision !== sourceMap.sourceRevision) {
+      return { ok: false, reason: `non-contiguous or stale physical projection for "${entry.oldName}"` };
     }
     const { from, to } = physical.segments[0];
+    // A separately proved semantic token can have several equivalent parser
+    // projections, but none may escape its actual authored statement.
+    if (entry.physicalSpan) {
+      const owner = authoredLogicalStatementIndexForRange({ normalizedSource, sourceRevision: sourceMap.sourceRevision }, compiled, {from,to});
+      const envelope = owner === null ? undefined : compiled.statements[owner];
+      if (!envelope || envelope.documentRange.from !== statement.documentRange.from ||
+          envelope.documentRange.to !== statement.documentRange.to) {
+        return { ok: false, reason: "rename token is outside its proved authored statement" };
+      }
+    }
     if (normalizedSource.slice(from, to) !== entry.oldName) {
       return { ok: false, reason: `projected span for "${entry.oldName}" does not match the live source text` };
     }
@@ -170,11 +187,8 @@ export const projectTypedRenameEdits = (
   }
 
   const ordered = [...edits].sort((left, right) => left.from - right.from || left.to - right.to);
-  for (let index = 1; index < ordered.length; index += 1) {
-    if (ordered[index].from < ordered[index - 1].to) {
-      return { ok: false, reason: "two entries project onto duplicate or overlapping source ranges" };
-    }
-  }
+  if (!exactRenameEditsMatchSource(normalizedSource, ordered))
+    return { ok: false, reason: "two entries project onto duplicate or overlapping source ranges" };
   return { ok: true, edits: ordered };
 };
 
@@ -241,9 +255,8 @@ export const planDirectConstRelocation = ({
     ? [...internalEdits, { from: shared.from, to: shared.to, expectedText: entry.name, newText: newName }]
     : [];
   edits.sort((a, b) => a.from - b.from);
-  if (edits.some((edit, index) => edit.from < start.from || edit.to > end.to || edit.from >= edit.to ||
-      sourceText.slice(edit.from, edit.to) !== edit.expectedText ||
-      (index > 0 && edits[index - 1]!.to > edit.from))) return null;
+  if (!exactRenameEditsMatchSource(sourceText, edits) ||
+      edits.some(edit => edit.from < start.from || edit.to > end.to)) return null;
   const moved = edits.reduceRight((body, edit) =>
     body.slice(0, edit.from - start.from) + edit.newText + body.slice(edit.to - start.from), original);
 
@@ -282,12 +295,8 @@ export const directConstEditsExactlyCover = (
         occurrence.from === plan.nameRange.from && occurrence.to === plan.nameRange.to)) return false;
   const ordered = [...edits].sort((a, b) => a.from - b.from || a.to - b.to);
   const plain = ordered.filter(edit => !is(edit, plan.insertion) && !is(edit, plan.mapping));
-  if (ordered.some((edit, index) =>
-    !Number.isSafeInteger(edit.from) || !Number.isSafeInteger(edit.to) ||
-    edit.from < 0 || edit.to > source.length || edit.from > edit.to ||
-    (edit.from === edit.to && !is(edit, plan.insertion)) ||
-    source.slice(edit.from, edit.to) !== edit.expectedText ||
-    (index > 0 && ordered[index - 1]!.to > edit.from))) return false;
+  if (!exactRenameEditsMatchSource(source, ordered, true) ||
+    ordered.some(edit => edit.from === edit.to && !is(edit, plan.insertion))) return false;
   const contained = (occurrence: { from: number; to: number }) =>
     plan.mapping.from <= occurrence.from && occurrence.to <= plan.mapping.to;
   const outside = occurrences.filter(occurrence => !contained(occurrence));
