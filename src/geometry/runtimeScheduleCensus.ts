@@ -17,6 +17,9 @@ import type { BindingVersionRuntimeHistory } from "../scalars/linearMutationEval
 // exact/separately required. Only declared calculation fields are projected;
 // unknown fields, occurrence indices, segment indices, types, nulls, and
 // ordering must match. No coordinate-based identity matching is performed.
+// Private symbol cannot collide with any ordinary wire string, number,
+// object, or externally constructed Symbol with the same description.
+const finiteCalculation=Symbol("finite-calculation");
 const calculationFields = new Set([
   "x", "y", "length", "radius", "startAngleDeg", "endAngleDeg", "startTangentAngleDeg", "endTangentAngleDeg",
   "startHandleAngleDeg", "startHandleLength", "endHandleAngleDeg", "endHandleLength", "t", "sourceDpi",
@@ -26,12 +29,12 @@ const geometryShape = (value:unknown):unknown => {
   if(Array.isArray(value))return value.map(geometryShape);
   if(!value||typeof value!=="object")return value;
   return Object.fromEntries(Object.entries(value).map(([key,item])=>[key,
-    typeof item==="number"&&Number.isFinite(item)&&calculationFields.has(key)?"finite-calculation":
+    typeof item==="number"&&Number.isFinite(item)&&calculationFields.has(key)?finiteCalculation:
     // Direction of an arc is discrete even when its sweep is computed.
     key==="sweepAngleDeg"&&typeof item==="number"?Math.sign(item):geometryShape(item)]));
 };
 const scalarValue=(value:ScalarValue|undefined):unknown=>value?.kind==="number"&&Number.isFinite(value.value)
-  ?{...value,value:"finite-calculation"}:value;
+  ?{...value,value:finiteCalculation}:value;
 const scalar=(value:ScalarEvaluation|undefined):unknown=>value?.status==="ok"?{...value,value:scalarValue(value.value)}:value;
 const version=(value:BindingVersionRuntimeHistory):unknown=>({...value,evaluation:scalar(value.evaluation)});
 const condition=(value:ConditionEvaluationTrace):unknown=>({...value,finalEvaluation:scalar(value.finalEvaluation),

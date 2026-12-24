@@ -89,7 +89,7 @@ import {
 import { resolveConditionalGroupCondition } from "./controlBooleanRuntime";
 import type { TypedScalarExpression } from "@nuinuicad/nui-language";
 import type { ConditionEvaluationTrace } from "../scalars/conditionEvaluationTrace";
-import type { ScalarEvaluation } from "@nuinuicad/nui-language";
+import { typedDependencyScalarControllerBranch, type ScalarEvaluation } from "@nuinuicad/nui-language";
 import type { TextTemplateAst } from "@nuinuicad/nui-language";
 import type { BindingId } from "@nuinuicad/nui-language";
 import type { ForGroupExecutionOwner } from "../scalars/forGroupMutationControl";
@@ -266,14 +266,6 @@ const geometryMutationTargetIds = (element: CadElement): ElementId[] => {
     }
   })();
   return Array.from(new Set(targetIds));
-};
-
-const branchForController = (value: Extract<ScalarEvaluation, { status: "ok" }>["value"], branches: readonly string[]) => {
-  if (branches.includes("right")) return value.kind === "none" ? "right" : "left";
-  if (value.kind === "boolean") return value.value ? "then" : "else";
-  if (value.kind === "choice") return `match:${value.value}`;
-  if (value.kind === "none") return branches.includes("match:none") ? "match:none" : "right";
-  return branches.includes("match:some") ? "match:some" : undefined;
 };
 
 export const evaluateElements = (
@@ -3844,9 +3836,7 @@ export const evaluateElements = (
                       const evaluation = evaluateController(guard.controllerExpression, locals);
                       if (evaluation.status === "ok") {
                         const { type, value } = evaluation;
-                        branch = type.kind === "optional" && guard.branch.startsWith("match:")
-                          ? (value.kind === "none" ? "match:none" : "match:some")
-                          : branchForController(value, guard.branch === "left" || guard.branch === "right" ? ["right"] : [guard.branch]);
+                        branch = typedDependencyScalarControllerBranch(evaluation,[guard.branch]);
                         if (guard.controllerBinderId && guard.branch === "match:some" &&
                             branch === guard.branch && type.kind === "optional" && value.kind !== "none") {
                           const inner = type.valueType;
@@ -5156,7 +5146,7 @@ export const evaluateElements = (
           ...collectionLookupsForEvaluation(Number.POSITIVE_INFINITY)
         });
         if (evaluation.status !== "ok") continue;
-        const branch = branchForController(evaluation.value, candidate.branches);
+        const branch = typedDependencyScalarControllerBranch(evaluation, candidate.branches);
         if (!branch) continue;
         conditionalBranchSelections.set(candidate.controllerId, branch);
         changed = true;

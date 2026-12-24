@@ -1,3 +1,4 @@
+import type { ScalarEvaluation, ScalarExpressionType } from "./types";
 import {
   typedDependencyEndpointId,typedDependencyEdgeIdentity,walkTypedDependencyDependents,typedDependencyControllerCandidates,
   type TypedDependencyGraph,type TypedDependencyEndpoint,type TypedDependencyBranchSelection
@@ -121,6 +122,26 @@ export const proveModuleTopologyImpact=(before:TypedDependencyGraph,after:TypedD
 };
 
 
+/** Compiler branch-family and typed scalar domain are separate from the
+ * sparse edges that happen to read a dependency. In particular an optional
+ * boolean/choice's present value is not itself the match arm label. */
+const controllerBranchDomain=(declared:readonly string[],type:ScalarExpressionType|null|undefined,kind:"scalar"|"geometry-value-coalesce"="scalar"):readonly string[]=>{
+  if(declared.some(branch=>branch.startsWith("match:")))return type?.kind==="choice"?type.options.map(option=>`match:${option}`):
+    type?.kind==="optional"?["match:some","match:none"]:[];
+  if(kind==="geometry-value-coalesce"||declared.includes("right")||declared.includes("left"))return ["left","right"];
+  if(declared.includes("then")||declared.includes("else"))return ["then","else"];
+  return declared;
+};
+export const typedDependencyScalarControllerBranch=(evaluation:ScalarEvaluation,declared:readonly string[]):string|undefined=>{
+  if(evaluation.status!=="ok")return undefined;
+  const {type,value}=evaluation,domain=controllerBranchDomain(declared,type);
+  const branch=domain.includes("right")?value.kind==="none"?"right":"left":
+    type.kind==="optional"&&domain.includes("match:some")?value.kind==="none"?"match:none":"match:some":
+    type.kind==="choice"&&value.kind==="choice"?`match:${value.value}`:
+    type.kind==="boolean"&&value.kind==="boolean"?value.value?"then":"else":undefined;
+  return branch&&domain.includes(branch)?branch:undefined;
+};
+
 /** Check the published reached controllers against the compiler's own
  * guarded dependency candidates. This checks admissibility, not the truth
  * of a supplied branch. A caller must obtain selections from its current
@@ -133,19 +154,7 @@ export const checkRuntimeDependencyActivationSelections=(
   for(const [controllerId,branch] of selections){
     const candidate=candidates.get(controllerId);
     if(!candidate)return {status:"invalid-controller-selection",controllerId};
-    const declared=candidate.branches;
-    const scalarType=candidate.expression?.type;
-    // Edges enumerate dependent branches, not necessarily every possible
-    // outcome: a literal-only opposite arm can have no graph edge.
-    // Match labels such as `some` and `none` are also legal choice
-    // identifiers. The controller's typed domain, not a label coincidence,
-    // determines the complete match domain (including literal-only arms).
-    const match=declared.some(branch=>branch.startsWith("match:"));
-    const allowed=match?(scalarType?.kind==="choice"?scalarType.options.map(option=>`match:${option}`):
-      scalarType?.kind==="optional"?["match:some","match:none"]:[]):
-      candidate.kind==="geometry-value-coalesce"||declared.includes("right")||declared.includes("left")
-      ?["left","right"]:declared.includes("then")||declared.includes("else")
-      ?["then","else"]:declared;
+    const allowed=controllerBranchDomain(candidate.branches,candidate.expression?.type,candidate.kind);
     if(!allowed.includes(branch))return {status:"invalid-controller-selection",controllerId};
   }
   return {status:"activation-census",selections:new Map(selections)};

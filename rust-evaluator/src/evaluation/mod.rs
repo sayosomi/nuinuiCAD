@@ -4928,6 +4928,21 @@ fn evaluate_document_input_with_graph_carry<const GRAPH_REQUEST: bool>(
             )
         })
         .unwrap_or_default();
+    // Controller activation uses the latest compiler-owned version, rather
+    // than the first declaration clock used by early binding projection.
+    // Compute this roster once instead of searching versions per controller.
+    let mut linear_controller_source_order_by_binding_id = HashMap::<String, usize>::new();
+    for version in binding_versions
+        .iter()
+        .flat_map(|versions| &versions.versions)
+    {
+        if version.control.get("kind").and_then(Value::as_str) == Some("linear") {
+            linear_controller_source_order_by_binding_id
+                .insert(version.binding_id.clone(), version.source_order);
+        } else {
+            linear_controller_source_order_by_binding_id.remove(&version.binding_id);
+        }
+    }
     let project_early_binding_ids = |selections: &HashMap<String, String>| {
         let Some(versions) = binding_versions.as_ref() else {
             return HashSet::new();
@@ -5505,13 +5520,33 @@ fn evaluate_document_input_with_graph_carry<const GRAPH_REQUEST: bool>(
                         .get(&candidate.source_endpoint_id)
                         .copied()
                         .map(|index| (index, &geometry_value_program[index]));
-                    if let Some((_, entry)) = controller_entry {
-                        if linear_mutation_ordering_active
-                            && entry.source_execution_position > controller_source_position_limit
-                        {
-                            continue;
-                        }
-                        let source_order = entry.source_execution_position.ceil().max(0.0) as usize;
+                    if linear_mutation_ordering_active
+                        && controller_entry.is_some_and(|(_, entry)| {
+                            entry.source_execution_position > controller_source_position_limit
+                        })
+                    {
+                        continue;
+                    }
+                    // Controllers belong to immutable geometry values OR to
+                    // compiler-owned scalar bindings (including collection
+                    // fields). Advance the latter at their linear version's
+                    // source clock, just as the reference scheduler does.
+                    // Otherwise a ready optional/choice branch can be missed
+                    // simply because no geometry-value entry owns it.
+                    let controller_source_position = controller_entry
+                        .map(|(_, entry)| entry.source_execution_position)
+                        .or_else(|| {
+                            let binding_id =
+                                candidate.source_endpoint_id.strip_prefix("binding:")?;
+                            linear_controller_source_order_by_binding_id
+                                .get(binding_id)
+                                .map(|order| *order as f64)
+                        });
+                    if let Some(position) = controller_source_position.filter(|position| {
+                        !linear_mutation_ordering_active
+                            || *position <= controller_source_position_limit
+                    }) {
+                        let source_order = position.ceil().max(0.0) as usize;
                         let readiness_resolver = scalar_mutation_resolver
                             .as_ref()
                             .map(|resolver| resolver as &dyn ScalarDocumentBindingResolver)
@@ -5616,11 +5651,12 @@ fn evaluate_document_input_with_graph_carry<const GRAPH_REQUEST: bool>(
                         let evaluation = evaluate_scalar_expression_with_document_resolver(
                             expression, resolver, &state,
                         );
-                        let ScalarEvaluation::Ok { value, .. } = evaluation else {
+                        let ScalarEvaluation::Ok { value, r#type } = evaluation else {
                             continue;
                         };
                         let branches = candidate.branches.iter().cloned().collect::<HashSet<_>>();
-                        let Some(branch) = branch_for_controller_value(&value, &branches) else {
+                        let Some(branch) = branch_for_controller_value(&value, &r#type, &branches)
+                        else {
                             continue;
                         };
                         branch

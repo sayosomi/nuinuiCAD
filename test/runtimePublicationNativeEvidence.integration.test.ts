@@ -111,6 +111,11 @@ it("#3013 native evidence is tied to the actual process response and exact prepa
     alteredGeometry.set(railId,{...railBefore,endPointId:"wrong-point"});
     expect(verifyRuntimeScheduleCensus(compiled,prepared,{...a.observation.result,computedGeometry:alteredGeometry}))
       .toEqual({status:"schedule-mismatch",fields:["computedGeometry"]});
+    const pointRow=[...a.observation.result.computedGeometry].find(([,row])=>row.kind==="point")!;
+    const malformedPoint=new Map(a.observation.result.computedGeometry);
+    malformedPoint.set(pointRow[0],{...pointRow[1],x:"finite-calculation"} as never);
+    expect(verifyRuntimeScheduleCensus(compiled,prepared,{...a.observation.result,computedGeometry:malformedPoint}))
+      .toEqual({status:"schedule-mismatch",fields:["computedGeometry"]});
     const rail=[...a.observation.result.computedGeometry.values()].find(row=>row.name==="Rail");
     expect(rail?.kind==="line"&&rail.length).toBe(10);
     const altered=structuredClone(first.payload) as EvaluationPayload;
@@ -203,6 +208,10 @@ it("#3013 independent compiler schedule checks generated occurrence, stage and s
     forgedBinding.set(numberRow[0],{...numberRow[1],value:{...numberRow[1].value,forgedOwnerId:"other"}} as typeof numberRow[1]);
     expect(verifyRuntimeScheduleCensus(doc,prepared,{...native,computedScalarBindings:forgedBinding}))
       .toEqual({status:"schedule-mismatch",fields:["computedScalarBindings"]});
+    const malformedBinding=new Map(bindings);
+    malformedBinding.set(numberRow[0],{...numberRow[1],value:{...numberRow[1].value,value:"finite-calculation"}} as never);
+    expect(verifyRuntimeScheduleCensus(doc,prepared,{...native,computedScalarBindings:malformedBinding}))
+      .toEqual({status:"schedule-mismatch",fields:["computedScalarBindings"]});
     const missingBinding=new Map(bindings);missingBinding.delete([...bindings.keys()][0]!);
     expect(verifyRuntimeScheduleCensus(doc,prepared,{...native,computedScalarBindings:missingBinding}))
       .toEqual({status:"schedule-mismatch",fields:["computedScalarBindings"]});
@@ -240,5 +249,27 @@ it.each(["some","large"] as const)("#3013 typed choice guard domain does not con
     const forged=new Map(selections);forged.set(id,"match:none");
     expect(checkRuntimeDependencyActivationSelections(graph,forged)).toEqual({status:"invalid-controller-selection",controllerId:id});
     expect(typedRuntimeImpactClosure(graph,{elements:[seed]},forged)).toEqual({status:"unproved-controller",endpointId:id});
+  }finally{process.dispose();}
+});
+
+it.each(["true","false","none"] as const)("#3013 optional boolean controller chooses match presence, never truthiness %s",async mode=>{
+  const source=["nui 1",`const mode:boolean?=${mode}`,
+    "if (match mode { none => false some present => Later#length > 0 }) {",
+    "point Inside=coordinate(x:1,y:1)","}","line Later=segment(start:(0,0),end:(10,0))"].join("\n");
+  const {doc}=compileFreshCanonicalText(source,true);
+  if(!doc||!isLastGoodDslDocument(doc))throw Error("Optional fixture not compiled");
+  const prepared=prepareRustEvaluation(doc.document.elements,buildEvaluationOptions({compiledDocument:doc,evaluationLimitIndex:undefined}));
+  const process=new RustEvaluationProcess(inject("rustStdioParityBinaryPath" as never) as unknown as string);
+  const {typedRuntimeImpactClosure}=await import("@nuinuicad/nui-language");
+  try{
+    const receipt=await observeCurrentNativeRuntimeRequest({process,request:{},compiled:doc,prepared,current:()=>true});
+    if(receipt.status!=="native-observed")throw Error(receipt.status);
+    expect(verifyRuntimeScheduleCensus(doc,prepared,receipt.observation.result)).toEqual({status:"independent-schedule-matches"});
+    const selections=receipt.observation.result.dependencyActivationSelections!;
+    expect([...selections.values()]).toContain(mode!=="none"?"match:some":"match:none");
+    const seed=doc.document.elements.find(row=>row.name==="Later")!.id,inside=doc.document.elements.find(row=>row.name==="Inside")!.id;
+    const impact=typedRuntimeImpactClosure(doc.typedDependencyGraph!,{elements:[seed]},selections);
+    if(impact.status!=="impact")throw Error(JSON.stringify(impact));
+    expect(impact.closure.elements.has(inside)).toBe(mode!=="none");
   }finally{process.dispose();}
 });
