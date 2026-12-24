@@ -6,6 +6,7 @@ import { sourceOperationGraphRootForSnapshot } from "../document/sourceOperation
 import { reconcileStatements } from "../document/statementReconciler";
 import { applyLineSplices, type LineSplice } from "../document/textPatch";
 import { exactPhysicalSpan } from "./dslDiagnosticSpan";
+import { authoredGeometrySemanticCandidates,exactAuthoredGeometryRange } from "./dslAuthoredGeometrySemanticSites";
 import { preservesGeometrySetSelections } from "./geometrySetSelection";
 import { compileDslDocument, sourceInterpretationFor, type CompiledDslDocument } from "./dslDocument";
 import { queryDslAuthoredStatementAtCaret } from "./dslNavigationQuery";
@@ -594,7 +595,8 @@ const projectMove = (
   ].sort((a, b) => a.startLine - b.startLine || a.endLine - b.endLine);
   const normalizedSource = projectedLines.join("\n");
   if (applyLineSplices(source.normalizedSource, splices) !== normalizedSource) return null;
-  const candidateSource = { ...source, normalizedSource, sourceRevision: source.sourceRevision + (target.module ? 1 : 0) };
+  const hasGraph=Boolean(compiled.moduleRuntimeContext);
+  const candidateSource = { ...source, normalizedSource, sourceRevision: source.sourceRevision + (hasGraph ? 1 : 0) };
   const authoredRoles = compiled.stagedRootScalarReferenceRoles;
   const parsed = parseDslSnapshot(candidateSource, authoredRoles, compiled.namespaceTransition);
   if (parsed.diagnostics.length || parsed.statements.length !== compiled.statements.length) return null;
@@ -659,9 +661,9 @@ const projectMove = (
     for (const [index, id] of inverse.assignedIds)
       if (ids.get(index) !== id) return null;
   }
-  const graphCandidate = target.module ? prepareSourceSemanticGraphCandidate(normalizedSource, compiled, assigned) : null;
-  if (target.module && (!graphCandidate || graphCandidate.sourceRevision !== candidateSource.sourceRevision)) return null;
-  if (target.module && !discoveryOnly && !graphCandidate?.context.valid) return null;
+  const graphCandidate = hasGraph ? prepareSourceSemanticGraphCandidate(normalizedSource, compiled, assigned) : null;
+  if (hasGraph && (!graphCandidate || graphCandidate.sourceRevision !== candidateSource.sourceRevision)) return null;
+  if (hasGraph && !discoveryOnly && !graphCandidate?.context.valid) return null;
   const candidateCompile = compileDslDocument(normalizedSource, {
     ...sourceInterpretationFor(compiled), sourceRevision: candidateSource.sourceRevision, assignedStatementIds: assigned, preparsed: graphCandidate?.parsed ?? parsed,
     stagedRootScalarReferenceRoles: authoredRoles, ...(graphCandidate ? { moduleRuntimeContext: graphCandidate.context } : {})
@@ -766,12 +768,43 @@ const pathSites = (
   // has no unique editable owner (e.g. argument labels in a shorthand).
   const refEndPrefix:number[]=[];
   for(const ref of refs)refEndPrefix.push(Math.max(refEndPrefix.at(-1)??0,ref.to));
-  const hasUnwitnessedOverlap=(from:number,to:number,witnessed:ReadonlySet<string>)=>{
+  // A numeric construction input retains its own scalar-slot identity
+  // over the whole `P#input#x` expression, in addition to the geometry
+  // receiver's path tokens. Only a compiler-proved shared receiver may
+  // overlap a re-spelling; the longer scalar occurrence is still compared
+  // independently after projection (it is not hidden as a path token).
+  type InputReceiver={statementIndex:number;ownerStatementId:string;receiver:{from:number;to:number}};
+  let inputSlots:Map<string,InputReceiver|null> | undefined;
+  const inputSlotOverlap=(other:DslSemanticOccurrence,from:number,to:number,statementIndex:number,target:SourceLexicalDeclaration)=>{
+    if(other.from!==from||other.to<=to||other.identity.kind!=="module"||other.identity.target.kind!=="moduleSource")return false;
+    const analysis=compiled.moduleSemanticAnalysis??compiled.sourceSemanticAnalysis;
+    if(!analysis)return false;
+    if(!inputSlots){
+      inputSlots=new Map();
+      for(const site of authoredGeometrySemanticCandidates(snapshot,compiled,analysis,false)){
+        if(site.kind!=="geometry-property"||site.reference.resolution!=="resolved"||site.reference.target?.kind!=="constructionInputScalarSlot")continue;
+        const receiver=exactAuthoredGeometryRange(snapshot,compiled,site.sourceStatementIndex,site.reference.elementNameSpan);
+        if(!receiver||physicalOwner(site.range.from,site.range.to)!==site.sourceStatementIndex||physicalOwner(receiver.from,receiver.to)!==site.sourceStatementIndex)continue;
+        const slot=site.reference.target;
+        if(slot.identity&&slot.identity.documentId!==authority?.rootDocument.documentId)continue;
+        const key=JSON.stringify([site.range.from,site.range.to,slot.statementId]);
+        const next={statementIndex:site.sourceStatementIndex,ownerStatementId:slot.ownerStatementId,receiver};
+        const prior=inputSlots.get(key);
+        if(prior===undefined)inputSlots.set(key,next);
+        else if(!prior||prior.statementIndex!==next.statementIndex||prior.ownerStatementId!==next.ownerStatementId||
+          prior.receiver.from!==next.receiver.from||prior.receiver.to!==next.receiver.to)inputSlots.set(key,null);
+      }
+    }
+    const slot=inputSlots.get(JSON.stringify([other.from,other.to,other.identity.target.statementId]));
+    return !!slot&&slot.statementIndex===statementIndex&&slot.ownerStatementId===target.statementId&&slot.receiver.from===from&&slot.receiver.to===to;
+  };
+  const hasUnwitnessedOverlap=(from:number,to:number,witnessed:ReadonlySet<string>,statementIndex:number,target:SourceLexicalDeclaration)=>{
     let low=0,high=refs.length;
     while(low<high){const mid=(low+high)>>>1;if(refs[mid]!.from<to)low=mid+1;else high=mid;}
     for(let i=low-1;i>=0&&refEndPrefix[i]!>from;i--){
       const other=refs[i]!;
-      if(other.to>from&&!witnessed.has(JSON.stringify([other.from,other.to,occurrenceKey(other)])))return true;
+      if(other.to>from&&!witnessed.has(JSON.stringify([other.from,other.to,occurrenceKey(other)]))&&
+        !inputSlotOverlap(other,from,to,statementIndex,target))return true;
     }
     return false;
   };
@@ -818,20 +851,17 @@ const pathSites = (
     // Some carriers witness both the complete path and its terminal token.
     // Never hide an independent semantic occurrence under a rewritten path.
     witnessed.add(JSON.stringify([from, ref.to, occurrenceKey(ref)]));
-    if(hasUnwitnessedOverlap(from,ref.to,witnessed))continue;
+    if(hasUnwitnessedOverlap(from,ref.to,witnessed,statementIndex,target))continue;
     const site = { from, end: ref.to, statementIndex, path, target, terminalIdentity: occurrenceKey(ref) };
     result.set(`${site.from}:${site.end}:${site.terminalIdentity}`, site);
   }
-  for (const site of pointArguments) {
-    // One physical argument gets one proof, even if a generic reference
-    // occurrence also happened to witness the entire path.
-    for (const [key, existing] of result) {
-      if (existing.from === site.from && existing.end === site.end && existing.target.statementId === site.target.statementId) {
-        result.delete(key);
-      }
-    }
-    result.set(site.terminalIdentity, site);
+  const pointArgumentKeys=new Set(pointArguments.map(site=>JSON.stringify([site.from,site.end,site.target.statementId])));
+  // One physical argument gets one proof even when the generic index also
+  // witnessed the whole path. Index once, rather than rescan per argument.
+  if(pointArgumentKeys.size)for(const [key,existing] of result){
+    if(pointArgumentKeys.has(JSON.stringify([existing.from,existing.end,existing.target.statementId])))result.delete(key);
   }
+  for(const site of pointArguments)result.set(site.terminalIdentity,site);
   return [...result.values()];
 };
 
@@ -1063,9 +1093,14 @@ const occurrencesMatch = (
     return entry.to > hidden[first]!.end;
   };
   const expected = new Set<string>();
+  const rewrittenByStart=new Map(rewritten.map((site,index)=>[site.from,{old:site,next:rewrittenAfter[index]!}]));
   for (const entry of before) {
     if (!includes(entry, beforeHidden)) continue;
-    const from = projected.mapOffset(entry.from);
+    const coOwned=entry.kind==="reference"?rewrittenByStart.get(entry.from):undefined;
+    // A longer compiler-proved carrier remains an independent occurrence.
+    // Its start follows the rewritten receiver, including a necessary
+    // delimiter separator; the unchanged suffix retains normal mapping.
+    const from=coOwned&&entry.to>coOwned.old.end?coOwned.next.from:projected.mapOffset(entry.from);
     const to = projected.mapOffset(entry.to);
     if (from === null || to === null) return false;
     expected.add(occurrenceSignature(entry, from, to));
@@ -1313,7 +1348,11 @@ const prepareMoveElement = (
     affectedStatements.add(site.statementIndex);
     affectedStatements.add(site.target.statementIndex);
     rewritten.push(site);
-    edits.push({ from: site.from, to: site.end, text });
+    // An absolute path directly after an unspaced argument delimiter
+    // would produce `key:::Name`, which the grammar cannot distinguish.
+    // The separator belongs to this replacement, not the surrounding text.
+    const replacement=text.startsWith("::")&&source.normalizedSource[site.from-1]===":"?" "+text:text;
+    edits.push({ from: site.from, to: site.end, text:replacement });
   }
   const projected = projectMove(source, compiled, target, destinationId, edits);
   if (!projected) return reject("reference");

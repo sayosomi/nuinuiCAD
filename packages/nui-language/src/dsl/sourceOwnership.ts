@@ -155,7 +155,7 @@ const authoredPhysicalClaimsForRange=(source:SourceSnapshot,compiled:PhysicalSou
  * a single immutable snapshot. Same range and minimal-claim rules as the
  * single lookup; no source-order or statement-index guess. */
 export const createAuthoredPhysicalClaimsLookup=(source:SourceSnapshot,compiled:PhysicalSourceDocument)=>{
-  if(!physicalClaimInputsMatch(source,compiled))return (_range:PhysicalClaimRange)=>stalePhysicalClaim;
+  if(!physicalClaimInputsMatch(source,compiled))return ()=>stalePhysicalClaim;
   const rows=compiled.statements.flatMap((statement,index)=>{
     const segments=authoredStatementPhysicalSegments(source,statement);
     return segments?[{index,outer:statement.documentRange,segments}]:[];
@@ -200,20 +200,30 @@ export const authoredLogicalStatementIndexForRange=(source:SourceSnapshot,compil
 export const authoredReadOnlyRangeMatches=(source:SourceSnapshot,compiled:PhysicalSourceDocument,range:{from:number;to:number}):boolean=>
   authoredLogicalStatementIndexForRange(source,compiled,range)!==null;
 
-/** Strict owner identity remains required for Source edits. */
-export const authoredPhysicalOwnerForRange = (
-  source: SourceSnapshot, compiled:PhysicalSourceDocument, range: {from:number;to:number}
-): {status:"ready";statementIndex:number;statementId:StatementIdentity} |
-   {status:"missing"|"ambiguous"|"stale";reason:"range"|"statement"|"owner"} => {
-  if(!sourceAndCompiledMatch(source,compiled))return {status:"stale",reason:"range"};
-  const claims=authoredPhysicalClaimsForRange(source,compiled,range);
+type PhysicalOwnerResult={status:"ready";statementIndex:number;statementId:StatementIdentity} |
+   {status:"missing"|"ambiguous"|"stale";reason:"range"|"statement"|"owner"};
+const physicalOwnerFromClaims=(compiled:PhysicalSourceDocument,claims:ReturnType<typeof authoredPhysicalClaimsForRange>,
+  identityAt:(index:number)=>AuthoredStatementIdentityResult):PhysicalOwnerResult=>{
   if(claims.status!=="ready")return claims;
   if(claims.claimIndices.length!==1)return {status:"ambiguous",reason:"statement"};
   const statementIndex=claims.claimIndices[0]!;
-  const identity=authoredStatementIdentityAt(compiled,statementIndex);
+  const identity=identityAt(statementIndex);
   if(identity.status!=="ready")return {status:identity.status,reason:"owner"};
   if(compiled.statementMap?.statementIndexByStatementId?.get(identity.statementId)!==statementIndex)return {status:"stale",reason:"owner"};
   return {status:"ready",statementIndex,statementId:identity.statementId};
+};
+/** Strict owner identity remains required for Source edits. */
+export const authoredPhysicalOwnerForRange = (
+  source: SourceSnapshot, compiled:PhysicalSourceDocument, range: PhysicalClaimRange
+):PhysicalOwnerResult=>{
+  if(!sourceAndCompiledMatch(source,compiled))return {status:"stale",reason:"range"};
+  return physicalOwnerFromClaims(compiled,authoredPhysicalClaimsForRange(source,compiled,range),index=>authoredStatementIdentityAt(compiled,index));
+};
+/** Indexed equivalent for a batch of exact authored Source sites. */
+export const createAuthoredPhysicalOwnerLookup=(source:SourceSnapshot,compiled:PhysicalSourceDocument)=>{
+  if(!sourceAndCompiledMatch(source,compiled))return ():PhysicalOwnerResult=>({status:"stale",reason:"range"});
+  const claims=createAuthoredPhysicalClaimsLookup(source,compiled),identityAt=createAuthoredStatementIdentityLookup(compiled);
+  return (range:PhysicalClaimRange)=>physicalOwnerFromClaims(compiled,claims(range),identityAt);
 };
 
 /** Protocol anchors carry physical/index facts; local IDs/revisions/scopes

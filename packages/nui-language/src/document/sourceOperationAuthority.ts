@@ -1,7 +1,7 @@
 import type { CompiledDslDocument } from "../dsl/dslDocument";
 import type { DslStatement } from "../dsl/dslTypes";
 import type { SourceSnapshot } from "../dsl/logicalStatementSourceMap";
-import { authoredStatementIdentityAt, authoredPhysicalOwnerForRange, authoredReadOnlyRangeMatches, safePhysicalSegments, sourceAndCompiledMatch } from "../dsl/sourceOwnership";
+import { authoredStatementIdentityAt, authoredPhysicalOwnerForRange, createAuthoredPhysicalOwnerLookup, createAuthoredStatementIdentityLookup, authoredReadOnlyRangeMatches, safePhysicalSegments, sourceAndCompiledMatch } from "../dsl/sourceOwnership";
 import type { ModuleRuntimeContext, ModuleRuntimeDocument } from "../dsl/moduleRuntimeContext";
 import {
   qualifySemanticIdentity, sameDocumentSourceIdentity, sameDocumentSourceSnapshot, sourceIdentityOf,
@@ -160,7 +160,8 @@ const validOwnerRange = ({ source, document }: ExactSourceDocument, input: Autho
 const proveAuthoredOwner = (
   { compiled, document, source }: ExactSourceDocument,
   input: AuthoredSourceOwnerInput,
-  selected: number
+  selected: number,
+  identityAt=(index:number)=>authoredStatementIdentityAt(compiled,index)
 ): AuthoredSourceOperationResult => {
   const { range } = input;
   if (input.expectedStatement &&
@@ -176,7 +177,7 @@ const proveAuthoredOwner = (
       statement.physicalSpan.segments.length !== graphStatement.physicalSpan.segments.length ||
       statement.physicalSpan.segments.some((segment, i) => !equalRange(segment, graphStatement.physicalSpan.segments[i]!)) ||
       !ownsRange(source, graphStatement, range)) return failure("stale", "owner");
-  const identity = authoredStatementIdentityAt(compiled, selected);
+  const identity = identityAt(selected);
   if (identity.status !== "ready") return failure(identity.status, "owner");
   const id = identity.statementId;
   if (document.statementIdByStatementIndex.get(selected) !== id ||
@@ -203,6 +204,23 @@ export const queryAuthoredSourceOperationOwner = (input: AuthoredSourceOwnerInpu
   const physical = authoredPhysicalOwnerForRange(source, compiled, range);
   if (physical.status !== "ready") return physical;
   return proveAuthoredOwner(exact.value, input, physical.statementIndex);
+};
+
+/** Exact graph/source custody and physical claims, indexed once for a batch
+ * of sites in the same current source. This cannot be reused across edits. */
+export const createAuthoredSourceOperationOwnerLookup=(compiled:CompiledDslDocument,source:MultiDocumentSourceSnapshot)=>{
+  const exact=sourceDocument(compiled,source);
+  if(exact.status!=="ready")return ():AuthoredSourceOperationResult=>exact;
+  const physicalAt=createAuthoredPhysicalOwnerLookup(exact.value.source,exact.value.compiled);
+  const identityAt=createAuthoredStatementIdentityLookup(exact.value.compiled);
+  return (site:Pick<AuthoredSourceOwnerInput,"range"|"expectedText"|"expectedStatement">):AuthoredSourceOperationResult=>{
+    const input={compiled,source,...site};
+    const invalid=validOwnerRange(exact.value,input);
+    if(invalid)return invalid;
+    const physical=physicalAt(site.range);
+    if(physical.status!=="ready")return physical;
+    return proveAuthoredOwner(exact.value,input,physical.statementIndex,identityAt);
+  };
 };
 
 /** Read-only declaration-name owner, distinct from the general statement
