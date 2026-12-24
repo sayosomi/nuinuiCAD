@@ -502,8 +502,9 @@ it("#2607 registered Module endpoint Pick omits the extract that depends on its 
     "namespace Closed {", "transformCopy Seed(startPoint: (0,2), parts: [Part: Safe])", "}",
     "curve Outline = bezier(", "  start: " + operand + ",", "  end: (20, 10),", "  startAngle: 10, startLength: 2, endAngle: 0, endLength: 2", ")",
     "extract Cut(source: Outline, parts: [Top: start..end])",
+    "line Further=offset(sources:[Cut.Top],distance:2,side:@right)",
     "namespace Sibling {", "extract Cut(source: Safe, parts: [Top: start..end])", "}",
-    "}", "}", "example {", "instance Demo = Draft()", "}"
+    "}", "}", "example {", "instance Demo = Draft()", "instance Second = Draft()", "}"
   ].join("\n");
   const registry = createOpenDocumentAnalysisRegistry({ stagedRootScalarReferenceRoles: true });
   const host = createVscodeModuleMultiDocumentHost(registry, true);
@@ -543,7 +544,7 @@ it("#2607 registered Module endpoint Pick omits the extract that depends on its 
     expect(started.candidateReferences).toContainEqual(expect.objectContaining({
       authoredMember: { receiver: expect.stringMatching(/Sibling::Cut$/), name: "Top" }, pointKey: "start"
     }));
-    expect(started.candidateReferences.some(ref => ref.authoredMember?.name === "Top" &&
+    expect(started.candidateReferences.some(ref => /(?:^|::)(Outline|Further)$/.test(ref.base)||ref.authoredMember?.name === "Top" &&
       !ref.authoredMember.receiver.includes("Sibling"))).toBe(false);
     expect(editor.edit).not.toHaveBeenCalled();
     expect(doc.getText()).toBe(source);
@@ -592,10 +593,12 @@ describe("#2570 S2b2 registered mutation contract", () => {
       const editor = editorFor(doc);
       const operation=raw.split("\n").find(line=>/^(?:move|mirrorMove|edge)\s/.test(line))!;
       const operationFrom=raw.indexOf(operation);
-      const from=key.startsWith("pure:")?raw.lastIndexOf(key.slice(5)+": "+value)+key.slice(5).length+2:key==="occupied-line2"?raw.indexOf("line2: "+value)+"line2: ".length:key==="concrete-edge"?raw.indexOf(value):operationFrom+(key==="header-first"?operation.indexOf(value):key==="header-last"?operation.slice(0,operation.indexOf("(")).lastIndexOf(value):operation.indexOf(key+": "+value)+key.length+2);
+      const pureLabel=key.startsWith("pure-key:")?key.slice(9):key.startsWith("pure:")?key.slice(5):null;
+      const from=pureLabel!==null?raw.lastIndexOf(pureLabel+": "+value)+pureLabel.length+2:key==="occupied-line2"?raw.indexOf("line2: "+value)+"line2: ".length:key==="concrete-edge"?raw.indexOf(value):operationFrom+(key==="header-first"?operation.indexOf(value):key==="header-last"?operation.slice(0,operation.indexOf("(")).lastIndexOf(value):operation.indexOf(key+": "+value)+key.length+2);
       const to = from + value.length;
-      const anchor = doc.positionAt(from), active = doc.positionAt(to);
-      Object.assign(editor.selection, { anchor, active, start: anchor, end: active, isEmpty: false });
+      const labelCaret=key.startsWith("pure-key:")?from-(pureLabel?.length??0)-2+1:null;
+      const anchor = doc.positionAt(labelCaret??from), active = doc.positionAt(labelCaret??to);
+      Object.assign(editor.selection, { anchor, active, start: anchor, end: active, isEmpty: labelCaret!==null });
       editor.selections = [editor.selection];
       mocks.evaluateRust = rust.evaluateInput;
       setup(false, editor, [doc], undefined, () => { registry.start(); host.start(); },
@@ -1299,6 +1302,13 @@ describe("#2570 S2b2 registered mutation contract", () => {
   // Independently authored runtime-valid examples, not generated expectations
   // from the production role registry. Coincident alternate geometry gives
   // a strict same-shape oracle while the actual Source reference changes.
+  // A shared test fixture wrapper puts every role through the actual same
+  // file, Example and five-level namespace/Module paths (two native instances).
+  const scopedPureFixture=(body:string[],scope:string)=>{
+    const named=["namespace N1 {","namespace N2 {","namespace N3 {","namespace N4 {","namespace N5 {",...body,"}","}","}","}","}"];
+    return ["nui 1",...(scope==="root"?body:scope==="example"?["example {",...named,"}"]:
+      ["module M() {",...named,"}","example {","instance One=M()","instance Two=M()","}"])].join("\n");
+  };
   const pureSingleRows=[
     ["point.offset.from","point","offset(from: P,dx:2,dy:3)","P","PA"],
     ["point.polar.from","point","polar(from: P,angle:0,distance:3)","P","PA"],
@@ -1328,7 +1338,7 @@ describe("#2570 S2b2 registered mutation contract", () => {
     expect(pureSingleRows.map(row=>row[0]).sort()).toEqual(lang.geometryPureConstructionReferenceInventory()
       .filter(row=>row.role?.multiplicity==="single"&&row.structure!=="intermediates").map(row=>row.id).sort());
   });
-  it.each(pureSingleRows.flatMap(row=>["occupied","marker","blank"].map(mode=>({row,mode}))))("#2997 S3 matrix $row.0 $mode",async({row,mode})=>{
+  it.each(pureSingleRows.flatMap(row=>["root","example","module"].flatMap(scope=>["occupied","marker","blank"].map(mode=>({row,mode,scope})))))("#2997 S3/S6 matrix $row.0 $mode $scope",async({row,mode,scope})=>{
     const [id,type,expression,old,alt]=row,key=id.split(".").at(-1)!;
     const base=["nui 1","point P=coordinate(x:0,y:0)","point PA=coordinate(x:0,y:0)",
       "point Q=coordinate(x:20,y:0)","point QA=coordinate(x:20,y:0)","point R=coordinate(x:10,y:10)","point RA=coordinate(x:10,y:10)",
@@ -1343,7 +1353,8 @@ describe("#2570 S2b2 registered mutation contract", () => {
     const expectedExpression=expression.replace(key+": "+old,key+": "+alt);
     expect(complete).toContain(key+": "+input);
     expect(expectedExpression).not.toBe(expression);
-    const raw=[...base,"const Expected:"+type+"="+expression,complete,type+" Out=from(source:Result)"].join("\n");
+    const body=[...base.slice(1),"const Expected:"+type+"="+expression,complete,type+" Out=from(source:Result)"];
+    const raw=scopedPureFixture(body,scope);
     await setupNative(raw,"pure:"+key,input,async({run,replies,proof,doc,host,rust,patches,emit,undo,redo})=>{
       const native=doc as unknown as vscode.TextDocument;
       const before=mode==="occupied"?await host.languageSemanticSnapshotFor(native):await host.unassignedReferencePickSemanticSnapshotFor(native,proof.from);
@@ -1372,25 +1383,78 @@ describe("#2570 S2b2 registered mutation contract", () => {
       const evaluation=await rust.evaluate(candidate.document.elements,buildEvaluationOptions({compiledDocument:candidate,evaluationLimitIndex:undefined}));
       expect(evaluation.errors).toEqual([]);
       expect(evaluation.geometryValueErrors??[]).toEqual([]);
-      expect(evaluation.computedGeometry.filter(value=>value.name==="Out")).toHaveLength(1);
+      expect(evaluation.computedGeometry.filter(value=>value.name==="Out")).toHaveLength(scope==="module"?2:1);
       const idFor=(name:string)=>{
         const index=candidate.statements.findIndex(statement=>statement.kind==="typedDeclaration"&&statement.name===name);
         return candidate.statementMap.statementIdByStatementIndex?.get(index);
       };
-      const resultRow=evaluation.computedGeometryValues?.find(entry=>entry.occurrence.sourceStatementId===idFor("Result"));
-      const expectedRow=evaluation.computedGeometryValues?.find(entry=>entry.occurrence.sourceStatementId===idFor("Expected"));
-      expect(resultRow?.value).toBeDefined();
-      expect(resultRow?.value).toEqual(expectedRow?.value);
-      // The actual recompiled input is the independent alternate symbol,
-      // even though the test deliberately supplies coincident geometry.
-      const referenceSites=candidate.moduleSemanticAnalysis?.rootGeometryReferencesByStatementId.get(idFor("Result")!)??
-        candidate.sourceSemanticAnalysis?.rootGeometryReferencesByStatementId.get(idFor("Result")!);
-      const resolved=referenceSites?.filter(site=>site.parameterKey===key&&site.reference.source===alt);
+      const resultRows=evaluation.computedGeometryValues?.filter(entry=>entry.occurrence.sourceStatementId===idFor("Result"))??[];
+      const expectedRows=evaluation.computedGeometryValues?.filter(entry=>entry.occurrence.sourceStatementId===idFor("Expected"))??[];
+      expect(resultRows).toHaveLength(scope==="module"?2:1);expect(expectedRows).toHaveLength(resultRows.length);
+      for(const resultRow of resultRows){
+        const expectedRow=expectedRows.find(row=>JSON.stringify(row.occurrence.instancePath)===JSON.stringify(resultRow.occurrence.instancePath));
+        expect(expectedRow?.value).toBeDefined();expect(resultRow.value).toEqual(expectedRow?.value);
+      }
+      // Independent Source symbol oracle, not merely coincident coordinates.
+      const semantic=candidate.moduleSemanticAnalysis??candidate.sourceSemanticAnalysis;
+      const referenceSites=scope==="module"?semantic?.definitions.flatMap(d=>d.bodyStatements).find(row=>row.statementId===idFor("Result"))?.geometryReferences:
+        semantic?.rootGeometryReferencesByStatementId.get(idFor("Result")!);
+      const resolved=referenceSites?.filter(site=>site.parameterKey===(scope==="module"?"construction:"+key:key)&&site.reference.source===alt);
       expect(resolved).toHaveLength(1);
       expect(resolved?.[0]?.reference.target?.kind).toBe("sourceGeometry");
       await undo();expect(doc.getText()).toBe(raw);await redo();expect(doc.getText()).toBe(expected);
     });
   },20000);
+
+  it.each(["root","example","module"].flatMap(scope=>[false,true].flatMap(saved=>["line1","line2"].flatMap(key=>["key","value"].map(site=>({scope,saved,key,site}))))))(
+    "#2997 S6 #2732 static intersection $scope saved=$saved $key $site",async({scope,saved,key,site})=>{
+      const folder=realpathSync(await mkdtemp(join(tmpdir(),"nui-2997-s6-")));
+      const root=join(folder,"root.nui"),library=join(folder,"lib.nui");
+      const body=["line H=segment(start:(0,dy),end:(10,dy))","line V=segment(start:(5,dy-5),end:(5,dy+5))",
+        "line HA=segment(start:(0,dy+2),end:(10,dy+2))","line VA=segment(start:(7,dy-5),end:(7,dy+5))",
+        "namespace Deep {","namespace Inner {","const Result:point=intersection(line1: H,line2: V,index:0,extensions:true)",
+        "point Out=from(source:Result)","}","}"];
+      const raw=["nui 1",...(saved?['import "./lib.nui" as lib',"instance Imported=lib::Anchor()"]:[]),
+        ...(scope==="module"?["module M(dy:number) {",...body,"}","example {","instance One=M(dy:0)","instance Two=M(dy:20)","}"]:
+          [...(scope==="example"?["example {"]:[]),"const dy:number=0",...body,...(scope==="example"?["}"]:[])])].join("\n");
+      const old=key==="line1"?"H":"V",alt=key==="line1"?"HA":"VA";
+      try{
+        await writeFile(root,raw);if(saved)await writeFile(library,"nui 1\nexport module Anchor() {\npoint Marker=coordinate(x:123,y:456)\n}");
+        await setupNative(raw,(site==="key"?"pure-key:":"pure:")+key,old,async({run,replies,proof,doc,editor,host,rust,patches,emit,undo,redo})=>{
+          const actualCaret=doc.offsetAt(editor.selection.active);
+          if(site==="key"){
+            expect(actualCaret).toBe(raw.lastIndexOf(key+": "+old)+1);
+            expect(actualCaret).toBeLessThan(proof.from);
+          }else expect(actualCaret).toBe(proof.to);
+          const native=doc as unknown as vscode.TextDocument;
+          const oracle=async(text:string,expectedX:number,expectedY:number)=>{
+            const compiled=await vi.waitFor(async()=>{
+              const result=(await host.languageSemanticSnapshotFor(native))?.compiled;
+              if(!result||!isLastGoodDslDocument(result)||result.spans.sourceMap.source!==text)throw Error("Await exact static intersection");
+              return result;
+            });
+            const evaluation=await rust.evaluate(compiled.document.elements,buildEvaluationOptions({compiledDocument:compiled,evaluationLimitIndex:undefined}));
+            expect(evaluation.errors).toEqual([]);expect(evaluation.geometryValueErrors??[]).toEqual([]);
+            const points=evaluation.computedGeometry.filter(row=>row.name==="Out");
+            expect(points.map(p=>p.kind==="point"?[p.x,p.y]:null)).toEqual(scope==="module"?[[expectedX,expectedY],[expectedX,expectedY+20]]:[[expectedX,expectedY]]);
+          };
+          await oracle(raw,5,0);await run();
+          const request=await vi.waitFor(()=>{
+            const found=replies().findLast(item=>item.type==="referencePickStartRequest");
+            if(!found?.graphSnapshot)throw Error("Missing exact #2732 Pick");return found;
+          });
+          expect(request.mode).toBe("target-bound");expect(request.targetProof?.range).toEqual(proof);
+          const graph=request.graphSnapshot!;
+          expect(graph.session.draft.draftReferences).toEqual([{base:old}]);
+          expect(graph.result.candidateReferences).toContainEqual({base:alt});
+          await emit(graph.result);await emit({...graph.result,status:"confirmed",resultKind:"geometry",references:[{base:alt}]});
+          const expected=raw.slice(0,proof.from)+alt+raw.slice(proof.to);
+          await vi.waitFor(()=>expect(patches).toEqual([{...proof,text:alt}]));
+          await oracle(expected,key==="line1"?5:7,key==="line1"?2:0);
+          await undo();await oracle(raw,5,0);await redo();await oracle(expected,key==="line1"?5:7,key==="line1"?2:0);
+        },root);
+      }finally{await rm(folder,{recursive:true,force:true});}
+    },20000);
 
   it.each(["root","example","module"].flatMap(scope=>["<?>",""].map(hole=>({scope,hole}))))("#2997 S3 pure draft $scope $hole",async({scope,hole})=>{
     const body=["namespace Box {","line A=segment(start:(0,0),end:(10,0))","line B=segment(start:(5,-5),end:(5,5))","line Alt=segment(start:(7,-5),end:(7,5))",
@@ -1607,8 +1671,8 @@ describe("#2570 S2b2 registered mutation contract", () => {
     expect(lang.geometryPureConstructionReferenceInventory().filter(row=>row.role?.multiplicity==="multiple"||row.structure==="intermediates")
       .map(row=>row.id).sort()).toEqual([...structuredPureRows.map(row=>row.id),"curve.bezier.intermediates"].sort());
   });
-  it.each(structuredPureRows.flatMap(row=>["occupied","whole-marker","whole-blank","member-marker"].map(mode=>({row,mode}))))(
-    "#2997 S4 $row.id $mode",async({row,mode})=>{
+  it.each(structuredPureRows.flatMap(row=>["root","example","module"].flatMap(scope=>["occupied","whole-marker","whole-blank","member-marker"].map(mode=>({row,mode,scope})))))(
+    "#2997 S4/S6 $row.id $mode $scope",async({row,mode,scope})=>{
       const base=["nui 1","point P=coordinate(x:0,y:0)","point PA=coordinate(x:0,y:0)",
         "point Q=coordinate(x:20,y:0)","point QA=coordinate(x:20,y:0)","point R=coordinate(x:20,y:10)","point RA=coordinate(x:20,y:10)",
         "line Edge=segment(start:P,end:Q)","line EdgeA=segment(start:PA,end:QA)","line Cross=segment(start:Q,end:R)","line CrossA=segment(start:QA,end:RA)"];
@@ -1617,7 +1681,7 @@ describe("#2570 S2b2 registered mutation contract", () => {
         row.expression.replace(row.old,mode==="occupied"?row.old:mode==="whole-marker"?"<?>":"");
       const input=member?"<?>":mode==="occupied"?row.old:mode==="whole-marker"?"<?>":"";
       const alternatives=member?[row.alternate[0]]:row.alternate;
-      const raw=[...base,"const Expected:path="+row.expression,"const Result:path="+expression,"path Out=from(source:Result)"].join("\n");
+      const raw=scopedPureFixture([...base.slice(1),"const Expected:path="+row.expression,"const Result:path="+expression,"path Out=from(source:Result)"],scope);
       await setupNative(raw,member?"concrete-edge":"pure:"+row.key,input,async({run,replies,proof,doc,host,rust,patches,emit,undo,redo})=>{
         const native=doc as unknown as vscode.TextDocument;
         const before=mode==="occupied"?await host.languageSemanticSnapshotFor(native):await host.unassignedReferencePickSemanticSnapshotFor(native,proof.from);
@@ -1644,9 +1708,10 @@ describe("#2570 S2b2 registered mutation contract", () => {
         const value=await rust.evaluate(candidate.document.elements,buildEvaluationOptions({compiledDocument:candidate,evaluationLimitIndex:undefined}));
         expect(value.errors).toEqual([]);expect(value.geometryValueErrors??[]).toEqual([]);
         const id=(name:string)=>candidate.statementMap.statementIdByStatementIndex?.get(candidate.statements.findIndex(s=>s.kind==="typedDeclaration"&&s.name===name));
-        const actual=value.computedGeometryValues?.find(row=>row.occurrence.sourceStatementId===id("Result"));
-        const oracle=value.computedGeometryValues?.find(row=>row.occurrence.sourceStatementId===id("Expected"));
-        expect(actual?.value).toBeDefined();expect(actual?.value).toEqual(oracle?.value);
+        const actual=value.computedGeometryValues?.filter(row=>row.occurrence.sourceStatementId===id("Result"))??[];
+        const oracle=value.computedGeometryValues?.filter(row=>row.occurrence.sourceStatementId===id("Expected"))??[];
+        expect(actual).toHaveLength(scope==="module"?2:1);expect(oracle).toHaveLength(actual.length);
+        for(const result of actual)expect(result.value).toEqual(oracle.find(row=>JSON.stringify(row.occurrence.instancePath)===JSON.stringify(result.occurrence.instancePath))?.value);
         await undo();expect(doc.getText()).toBe(raw);await redo();expect(doc.getText()).toBe(expected);
       });
     },20000);
@@ -1890,11 +1955,11 @@ describe("#2570 S2b2 registered mutation contract", () => {
     });
   },20000);
 
-  it.each(["occupied","marker","blank"] as const)("#2997 S4 pure Bézier knot %s",async mode=>{
+  it.each(["root","example","module"].flatMap(scope=>["occupied","marker","blank"].map(mode=>({scope,mode}))))("#2997 S4/S6 pure Bézier knot $scope $mode",async({scope,mode})=>{
     const base=["nui 1","point P=coordinate(x:0,y:0)","point Q=coordinate(x:20,y:0)","point R=coordinate(x:10,y:10)","point RA=coordinate(x:10,y:10)"];
     const formula="bezier(start: P,end: Q,startAngle:45,startLength:4,endAngle:-45,endLength:4,intermediates:[knot(point: R,angle:0,incoming:3,outgoing:3)])";
     const input=mode==="occupied"?"R":mode==="marker"?"<?>":"";
-    const raw=[...base,"const Expected:path="+formula,"const Result:path="+formula.replace("point: R","point: "+input),"path Out=from(source:Result)"].join("\n");
+    const raw=scopedPureFixture([...base.slice(1),"const Expected:path="+formula,"const Result:path="+formula.replace("point: R","point: "+input),"path Out=from(source:Result)"],scope);
     await setupNative(raw,"pure:point",input,async({run,replies,proof,doc,host,rust,patches,emit,undo,redo})=>{
       await run();
       const graph=await vi.waitFor(()=>{
@@ -1913,8 +1978,10 @@ describe("#2570 S2b2 registered mutation contract", () => {
       const value=await rust.evaluate(candidate.document.elements,buildEvaluationOptions({compiledDocument:candidate,evaluationLimitIndex:undefined}));
       expect(value.errors).toEqual([]);expect(value.geometryValueErrors??[]).toEqual([]);
       const id=(name:string)=>candidate.statementMap.statementIdByStatementIndex?.get(candidate.statements.findIndex(s=>s.kind==="typedDeclaration"&&s.name===name));
-      expect(value.computedGeometryValues?.find(row=>row.occurrence.sourceStatementId===id("Result"))?.value)
-        .toEqual(value.computedGeometryValues?.find(row=>row.occurrence.sourceStatementId===id("Expected"))?.value);
+      const actual=value.computedGeometryValues?.filter(row=>row.occurrence.sourceStatementId===id("Result"))??[];
+      const oracle=value.computedGeometryValues?.filter(row=>row.occurrence.sourceStatementId===id("Expected"))??[];
+      expect(actual).toHaveLength(scope==="module"?2:1);expect(oracle).toHaveLength(actual.length);
+      for(const result of actual)expect(result.value).toEqual(oracle.find(row=>JSON.stringify(row.occurrence.instancePath)===JSON.stringify(result.occurrence.instancePath))?.value);
       await undo();expect(doc.getText()).toBe(raw);await redo();expect(doc.getText()).toBe(expected);
     });
   },20000);
@@ -1950,6 +2017,56 @@ describe("#2570 S2b2 registered mutation contract", () => {
       await undo();expect(doc.getText()).toBe(raw);await redo();expect(doc.getText()).toBe(expected);
     });
   },20000);
+
+  it.each(["direct","namespace"].flatMap(scope=>["line1","line2"].map(key=>({scope,key}))))(
+    "#2997 S6 #2909 drawless saved path $scope $key all occurrences",async({scope,key})=>{
+      const dir=realpathSync(await mkdtemp(join(tmpdir(),"nui-2997-s6-old-value-")));
+      const root=join(dir,"root.nui"),library=join(dir,"lib.nui");
+      const first=key==="line1";
+      const body=["line H=segment(start:(0,dy),end:(10,dy))","line V=segment(start:(5,dy-5),end:(5,dy+5))",
+        "line HA=segment(start:(0,dy+2),end:(10,dy+2))","line VA=segment(start:(7,dy-5),end:(7,dy+5))",
+        `const Old:path=segment(start:${first?"(0,dy)":"(5,dy-5)"},end:${first?"(10,dy)":"(5,dy+5)"})`,
+        `point Result=intersection(line1: ${first?"Old":"H"},line2: ${first?"V":"Old"})`];
+      const raw=["nui 1",'import "./lib.nui" as lib',"module M(dy:number) {","instance External=lib::Guide()",
+        ...(scope==="namespace"?["namespace One {","namespace Two {",...body,"}","}"]:body),"}",
+        "example {","instance Top=M(dy:0)","instance Bottom=M(dy:20)","}"].join("\n");
+      try{
+        await writeFile(root,raw);await writeFile(library,"nui 1\nexport module Guide() {\npoint Marker=coordinate(x:100,y:100)\n}");
+        await setupNative(raw,"pure:"+key,"Old",async({doc,host,rust,run,replies,proof,patches,emit,undo,redo})=>{
+          const native=doc as unknown as vscode.TextDocument;
+          const oracle=async(text:string,x:number,y:number)=>{
+            const compiled=await vi.waitFor(async()=>{
+              const result=(await host.languageSemanticSnapshotFor(native))?.compiled;
+              if(!result||!isLastGoodDslDocument(result)||result.spans.sourceMap.source!==text)throw Error("Await exact drawless path graph");return result;
+            });
+            const id=compiled.statementMap.statementIdByStatementIndex?.get(compiled.statements.findIndex(row=>row.kind==="typedDeclaration"&&row.name==="Old"));
+            if(!id)throw Error("Missing authored immutable owner");
+            const frame=await rust.evaluate(compiled.document.elements,buildEvaluationOptions({compiledDocument:compiled,evaluationLimitIndex:undefined}));
+            expect(frame.errors).toEqual([]);expect(frame.geometryValueErrors??[]).toEqual([]);
+            expect(frame.computedGeometry.filter(row=>row.name==="Old")).toEqual([]);
+            const values=frame.computedGeometryValues?.filter(row=>row.occurrence.sourceStatementId===id)??[];
+            expect(values).toHaveLength(2);expect(new Set(values.map(row=>JSON.stringify(row.occurrence.instancePath))).size).toBe(2);
+            expect(values.every(row=>row.occurrence.instancePath.length===1)).toBe(true);
+            for(const [index,dy] of [0,20].entries()){
+              expect(values[index]?.value).toMatchObject({kind:"line",start:first?{x:0,y:dy}:{x:5,y:dy-5},end:first?{x:10,y:dy}:{x:5,y:dy+5}});
+            }
+            expect(frame.computedGeometry.filter(row=>row.name==="Result").map(row=>row.kind==="point"?[row.x,row.y]:null)).toEqual([[x,y],[x,y+20]]);
+          };
+          await oracle(raw,5,0);await run();
+          const graph=await vi.waitFor(()=>{
+            const req=replies().findLast(item=>item.type==="referencePickStartRequest");
+            if(!req?.graphSnapshot)throw Error("Missing proved drawless old path");return req.graphSnapshot;
+          });
+          expect(graph.session.draft.draftReferences).toEqual([]);
+          expect(graph.result.candidateReferences.some(row=>row.base==="Old")).toBe(false);
+          const alt=first?"HA":"VA";expect(graph.result.candidateReferences).toContainEqual({base:alt});
+          await emit(graph.result);await emit({...graph.result,status:"confirmed",resultKind:"geometry",references:[{base:alt}]});
+          const expected=raw.slice(0,proof.from)+alt+raw.slice(proof.to);
+          await vi.waitFor(()=>expect(patches).toEqual([{...proof,text:alt}]));
+          await oracle(expected,first?5:7,first?2:0);await undo();await oracle(raw,5,0);await redo();await oracle(expected,first?5:7,first?2:0);
+        },root);
+      }finally{await rm(dir,{recursive:true,force:true});}
+    },20000);
 
   it.each(["commit","cancel","stale"] as const)("#2997 S2 drawless path is the proven old input, not a drawable selection (%s)",async mode=>{
     const folder=realpathSync(await mkdtemp(join(tmpdir(),"nui-2997-s2-")));
@@ -2787,7 +2904,7 @@ describe("#2570 S2b2 registered mutation contract", () => {
     });
   });
 
-  it.each([["root", 0], ["module", 1]] as const)("#2609 starts and commits concrete multiline %s Edge endpoint %i", async (mode, ordinal) => {
+  it.each([["root", 0], ["root",1], ["module",0], ["module", 1]] as const)("#2609 starts and commits concrete multiline %s Edge endpoint %i", async (mode, ordinal) => {
     const old = ordinal === 0 ? "Outer::Seam::A#end" : "Seam::B#start";
     const replacement = ordinal === 0 ? "C" : "D";
     const endpoint = ordinal === 0 ? "end" : "start";

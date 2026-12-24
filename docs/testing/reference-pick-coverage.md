@@ -1,0 +1,88 @@
+# Reference Pick coverage and boundaries
+
+The canonical registry is the source of typed operands, not the snippet
+catalog. The independent role ledger in
+`packages/nui-language/src/dsl/dslGeometryReferenceCoverage.test.ts`
+fails when a registry role is added, omitted, duplicated or changes type.
+The registered Host fixtures in
+`vscode-extension/src/extensionReferencePickConstruction.test.ts`
+separately enumerate all 38 drawable construction roles. A Source query is
+not a native edit proof.
+
+## Pure geometry owners (#2997)
+
+The 18 pure geometry constructors have 26 roles. The independent physical
+Source witness table lives in `dslPureConstructionReferenceSource.test.ts`;
+the registered runtime witness tables live in
+`vscode-extension/src/extensionMutation.test.ts`. Both are compared with
+the canonical inventory. The pure runtime fixture census distinguishes 22
+single roles, three list roles, and one knot role.
+
+| Role group | Registered successful input-state matrix | Static owner matrix |
+| --- | --- | --- |
+| 22 single point/path roles | occupied, marker, blank (66 role/state combinations) | File, Example and Module (198 in total) |
+| offset.sources, join.paths, polyline.points | occupied list, whole marker, whole blank, individual marker | File, Example and Module (36 in total) |
+| Bézier intermediates point | occupied, marker, blank | File, Example and Module (9 in total) |
+
+The Example and Module fixtures use five nested namespaces, with two real
+Module calls. Each successful replacement checks the exact physical edit
+range and independent alternate declaration, Rust immutable value, dependent
+drawing, single edit, Undo and Redo. The comparison for a Module is by each
+native occurrence path rather than taking the first same-name value.
+Distinct saved-call positions and proof failures have their own focused
+fixtures; repeating their complete Cartesian product for every spelling is
+not necessary because the same graph/source/owner and native receipt checks
+are shared, independently of construction name.
+
+Separate tests exercise saved dependencies, several independent holes,
+partial closure release, drawless old input with and without a drawable
+candidate, immutable list rows in the actual mounted Canvas with layer
+presentation, comment/ordinal preservation, named arrays, missing/forged
+publications, stale dependencies, invalidation by a different Module
+occurrence, cancellation, no-op, and real native edit retirement. The
+`#2732` matrix additionally covers both intersection keys and values in
+root, Example and Module with and without saved dependency (24 cases);
+the two Module placements produce distinct actual coordinates; numeric
+index and boolean extensions keys/values never identify a line operand. For
+`#2607` the cyclic direct/indirect extract descendants are refused but the
+legal same-named sibling remains. For `#2609` both multiline edge operands
+in each static owner are tested independently.
+
+## Actual public geometry and stages
+
+The drawless old const path (#2909) is a proven immutable input, not a
+synthetic Canvas option. Both intersection operands are independently
+verified in direct and nested Module bodies with a saved import and two
+different placements; the native immutable value's owner, occurrence
+path and exact line endpoints are checked before and after edits/Undo/Redo.
+For a published path (#2908), the complete
+document-qualified call chain and exact public binding must identify a
+specific drawable occurrence. The complete Rust publication at the bound
+stage must equal the actual current drawn final payload. The registered
+suite proves direct and forwarded point/line/path values, multiple levels
+(including more than the previous fixed two hops), static namespace
+receivers, nested saved documents, nested incomplete/complete Source and
+multiple consumer occurrences. A real export between two moves supplies a
+different stage from the final drawing and is rejected. Missing or forged
+stage data and stale saved imports cannot silently become final geometry.
+
+## Proof limits, not covered by a successful static fixture
+
+- Repeated occurrences of one reference in a single ordered list require
+  a distinct occurrence-based multi-selection UI (#3005). Existing
+  `[P,Q,P]` or `[P,Q,::P]` pure lists are safely refused rather than
+  shortened by the key-based UI. The physical list member marker remains
+  independently editable when applicable.
+- A rendered final shape is not a substitute for a different stage's
+  geometry. Rendering/selecting alternate stages as a feature is excluded.
+- New dynamic/conditional or indexed Source semantics, unsupported
+  generated occurrence kinds, arbitrary immutable values as drawables, and
+  unsupported multi-document operations must not be inferred from this
+  matrix. The canonical ledger has explicit limits for dynamic and
+  selector paths.
+- Browse removal (#1897), loop-variable reference (#2164), ordinary
+  Canvas hit/selection behaviour (#2951), and the original unreproduced
+  historical start failure described in #2732 retain their separate scope.
+
+Failures in the Source inventory, registered witness census, or exact native
+proof are blockers, not evidence that a new operand is silently supported.

@@ -148,3 +148,17 @@ it("does not infer a target from an invalid missing array member or a numeric kn
     expect(queryDslReferencePickTargetResolution({source,position:text.lastIndexOf(caret)+caret.length-1,semantic:{sourceRevision:17,compiled}}).kind).toBe("none");
   }
 });
+
+
+it("#2997 S6 index and extensions keys and values never identify an intersection line slot",()=>{
+  const text=identifierConstructionBase+"\nconst Result:point=intersection(line1:Edge,line2:Cross,index:0,extensions:true)";
+  const source={normalizedSource:text,sourceRevision:17},parsed=parseDslSnapshot(source,true,true);
+  const compiled=compileDslDocument(text,{preparsed:parsed,sourceRevision:17,stagedRootScalarReferenceRoles:true,namespaceTransition:true,
+    assignedStatementIds:new Map(parsed.statements.map((_,i)=>[i,"intersection-option:"+i]))});
+  expect(compiled.diagnostics.filter(d=>d.severity==="error")).toEqual([]);
+  for(const [key,value] of [["index","0"],["extensions","true"]]){
+    const at=text.lastIndexOf(key+":"+value);
+    for(const position of [at+1,at+key.length+1])
+      expect(queryDslReferencePickTargetResolution({source,position,semantic:{sourceRevision:17,compiled}}).kind).toBe("none");
+  }
+});
