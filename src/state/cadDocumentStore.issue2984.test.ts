@@ -72,10 +72,12 @@ describe("#2984 independent physical comment ownership",()=>{
     state().undo();expect(state().sourceText).toBe(moved);
     state().undo();expect(state().sourceText).toBe(source);
   });
-  it("preserves the fixed CI sequence with every Store edit applied",()=>{
+  it.each<{label:string;operations:RandomOp[]}>([
+    {label:"initial CI witness",operations:[{kind:"deleteLeaf",a:373,b:0},{kind:"reparent",a:115,b:0},{kind:"deleteSubtree",a:0,b:0}]},
+    {label:"#2987 CI witness",operations:[{kind:"reparent",a:48,b:0},{kind:"deleteSubtree",a:0,b:0},{kind:"updateAttr",a:0,b:0}]}
+  ])("preserves the fixed $label with every Store edit applied",({operations})=>{
     const generated=generateDocumentSource({pointCount:4,groupCount:1,withIf:true,withFor:true,withLayout:true,unnamedCount:1,noiseEvery:3,withContinuation:true});
     state().commitText(generated.source,"test");
-    const operations:RandomOp[]=[{kind:"deleteLeaf",a:373,b:0},{kind:"reparent",a:115,b:0},{kind:"deleteSubtree",a:0,b:0}];
     const history=[state().sourceText];
     for(const op of operations){
       const result=applyRandomOp(state().doc.document,op);
