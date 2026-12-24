@@ -5,7 +5,8 @@ import { prepareRustEvaluation } from "../geometry/rustEvaluationRunner";
 import { buildEvaluationOptions } from "../geometry/productionEvaluationContext";
 import type { PointAnchor } from "../types/geometry";
 import { equalFinite } from "../geometry/runtimePublicationEquality";
-import { affectedRuntimeFromSeeds, retainedStageReaderInputsMatch } from "./referencePickRuntimeRetention";
+import { affectedRuntimeFromSeeds } from "./referencePickRuntimeRetention";
+import { retainedStageReaderInputsMatch } from "../geometry/runtimePublicationOwners";
 
 describe("occupied stage header reader input transition",()=>{
   it("admits only compiler-proved prefix rebindings for changed owner geometry",()=>{

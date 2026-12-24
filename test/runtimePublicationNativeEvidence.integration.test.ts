@@ -4,6 +4,7 @@ import { buildEvaluationOptions } from "../src/geometry/productionEvaluationCont
 import { prepareRustEvaluation } from "../src/geometry/rustEvaluationRunner";
 import { compareObservedRuntimeReplay, compareRuntimeReplay, inspectRuntimePublication } from "../src/geometry/runtimePublicationEvidence";
 import { staticRuntimePublicationCensus, verifyStaticRuntimePublicationCensus } from "../src/geometry/runtimePublicationCensus";
+import { verifyRuntimeScheduleCensus } from "../src/geometry/runtimeScheduleCensus";
 import { RustEvaluationProcess } from "../src/node/rustEvaluationProcess";
 import { observeCurrentNativeRuntimeRequest } from "../src/node/nativeRuntimePublication";
 import type { EvaluationPayload } from "../src/geometry/evaluationPayload";
@@ -89,6 +90,20 @@ it("#3013 native evidence is tied to the actual process response and exact prepa
     expect(verifyStaticRuntimePublicationCensus(census.census,consistentlyOmitted))
       .toEqual({status:"unissued-or-modified-census"});
 
+    // The independent schedule is not an arithmetic comparison. Changing
+    // an endpoint calculation does not authorize the edit: exact native
+    // replay/retention still sees the change. Identity and kind do not pass.
+    expect(verifyRuntimeScheduleCensus(compiled,prepared,a.observation.result)).toEqual({status:"independent-schedule-matches"});
+    const alteredGeometry=new Map(a.observation.result.computedGeometry);
+    const railBefore=alteredGeometry.get(railId)!;
+    if(railBefore.kind!=="line")throw Error("wrong fixture kind");
+    alteredGeometry.set(railId,{...railBefore,length:railBefore.length+1e-11});
+    const changedArithmetic={...a.observation.result,computedGeometry:alteredGeometry};
+    expect(verifyRuntimeScheduleCensus(compiled,prepared,changedArithmetic)).toEqual({status:"independent-schedule-matches"});
+    expect(compareRuntimeReplay(a.observation.result,changedArithmetic)).toEqual({status:"replay-mismatch",fields:["computedGeometry"]});
+    alteredGeometry.set(railId,{...railBefore,endPointId:"wrong-point"});
+    expect(verifyRuntimeScheduleCensus(compiled,prepared,{...a.observation.result,computedGeometry:alteredGeometry}))
+      .toEqual({status:"schedule-mismatch",fields:["computedGeometry"]});
     const rail=[...a.observation.result.computedGeometry.values()].find(row=>row.name==="Rail");
     expect(rail?.kind==="line"&&rail.length).toBe(10);
     const altered=structuredClone(first.payload) as EvaluationPayload;
@@ -122,15 +137,57 @@ it("#3013 actual Rust publishes canonical reached lazy guard selections without 
     const native=await observeCurrentNativeRuntimeRequest({process,request:{},compiled:doc,prepared,current:()=>true});
     if(native.status!=="native-observed")throw Error("Missing trusted native observation: "+native.status);
     expect(native.census).toEqual({status:"unsupported-runtime-control"});
+    expect(verifyRuntimeScheduleCensus(doc,prepared,native.observation.result)).toEqual({status:"independent-schedule-matches"});
     const selections=native.observation.result.dependencyActivationSelections;
     expect(selections?.size).toBeGreaterThan(0);
     expect([...selections!.values()]).toContain("else");
     const graph=doc.typedDependencyGraph!;
+    const alteredBranch=new Map(selections);
+    alteredBranch.set([...alteredBranch.keys()][0]!,"then");
+    expect(verifyRuntimeScheduleCensus(doc,prepared,{...native.observation.result,dependencyActivationSelections:alteredBranch}))
+      .toEqual({status:"schedule-mismatch",fields:["dependencyActivationSelections"]});
     expect(checkRuntimeDependencyActivationSelections(graph,selections!).status).toBe("activation-census");
     expect(checkRuntimeDependencyActivationSelections(graph,new Map([["unknown-controller","else"]])))
       .toEqual({status:"invalid-controller-selection",controllerId:"unknown-controller"});
     const id=[...selections!.keys()][0]!;
     expect(checkRuntimeDependencyActivationSelections(graph,new Map([[id,"not-a-branch"]])))
       .toEqual({status:"invalid-controller-selection",controllerId:id});
+  }finally{process.dispose();}
+});
+
+it("#3013 independent compiler schedule checks generated occurrence, stage and scalar history rosters",async()=>{
+  const source=["nui 1","const count:number=2","const delta:number=3","line Rail=segment(start:(0,0),end:(10,0))",
+    "move Rail(from:(0,0),to:(delta,0))","point After=offset(from:Rail#end,dx:0,dy:0)",
+    "for i in range(min:0,max:count,step:1) {","point P=coordinate(x:i,y:delta)","}"].join("\n");
+  const {doc}=compileFreshCanonicalText(source,true);
+  if(!doc||!isLastGoodDslDocument(doc))throw Error("Stage/loop fixture not compiled");
+  const prepared=prepareRustEvaluation(doc.document.elements,buildEvaluationOptions({compiledDocument:doc,evaluationLimitIndex:undefined}));
+  const process=new RustEvaluationProcess(inject("rustStdioParityBinaryPath" as never) as unknown as string);
+  try{
+    const result=await observeCurrentNativeRuntimeRequest({process,request:{},compiled:doc,prepared,current:()=>true});
+    if(result.status!=="native-observed")throw Error("Missing native observation: "+result.status);
+    const native=result.observation.result;
+    expect(verifyRuntimeScheduleCensus(doc,prepared,native)).toEqual({status:"independent-schedule-matches"});
+    const rows=native.forGroupGeneratedRows!;
+    expect(rows.length).toBeGreaterThan(1);
+    expect(verifyRuntimeScheduleCensus(doc,prepared,{...native,forGroupGeneratedRows:rows.slice(1)}))
+      .toEqual({status:"schedule-mismatch",fields:["forGroupGeneratedRows"]});
+    expect(verifyRuntimeScheduleCensus(doc,prepared,{...native,forGroupGeneratedRows:[{...rows[0]!,iterationIndex:999},...rows.slice(1)]}))
+      .toEqual({status:"schedule-mismatch",fields:["forGroupGeneratedRows"]});
+    const stages=native.transformationStageGeometry!;
+    expect(stages.size).toBeGreaterThan(0);
+    const removed=new Map(stages);removed.delete([...removed.keys()][0]!);
+    expect(verifyRuntimeScheduleCensus(doc,prepared,{...native,transformationStageGeometry:removed}))
+      .toEqual({status:"schedule-mismatch",fields:["transformationStageGeometry"]});
+    const bindings=native.computedScalarBindings!;
+    expect(bindings.size).toBeGreaterThan(0);
+    const missingBinding=new Map(bindings);missingBinding.delete([...bindings.keys()][0]!);
+    expect(verifyRuntimeScheduleCensus(doc,prepared,{...native,computedScalarBindings:missingBinding}))
+      .toEqual({status:"schedule-mismatch",fields:["computedScalarBindings"]});
+    const history=native.computedScalarBindingVersions;
+    expect(history?.size).toBeGreaterThan(0);
+    const missingHistory=new Map(history);missingHistory.delete([...history!.keys()][0]!);
+    expect(verifyRuntimeScheduleCensus(doc,prepared,{...native,computedScalarBindingVersions:missingHistory}))
+      .toEqual({status:"schedule-mismatch",fields:["computedScalarBindingVersions"]});
   }finally{process.dispose();}
 });

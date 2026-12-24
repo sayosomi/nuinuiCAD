@@ -2386,10 +2386,11 @@ describe("#3013 compiler-owned change seeds across Module argument occurrences",
       const after=await change(source.replace("base:A","base:B"));
       const result=proveModuleTopologyImpact(a,after.typedDependencyGraph!,[work.instanceId]);
       if(result.status!=="module-topology-impact")throw Error(JSON.stringify(result));
+      expect(work.instancePath?.length).toBeGreaterThan(0);
       const inline=before.geometryValueProgram!.filter(row=>row.occurrence.sourceStatementId.includes("inline-point-offset"));
       expect(inline).toHaveLength(2);
       for(const entry of inline){
-        const key=geometryValueOccurrenceKey(entry.occurrence),belongs=entry.occurrence.instancePath[0]===work.instancePath[0];
+        const key=geometryValueOccurrenceKey(entry.occurrence),belongs=entry.occurrence.instancePath[0]===work.instancePath![0];
         expect(result.changedSources.has("geometry-value:"+key)).toBe(belongs);
         expect(result.before.values.has(key)).toBe(belongs);expect(result.after.values.has(key)).toBe(belongs);
       }

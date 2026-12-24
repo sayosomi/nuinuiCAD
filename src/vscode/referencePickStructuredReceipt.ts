@@ -14,7 +14,8 @@ import { geometryValuePoint } from "../geometry/geometryValueKernels";
 import { isModuleGeometryInterfaceAssignable } from "@nuinuicad/nui-language";
 import type { EvaluationResult } from "../types/geometry";
 import { releasedDraftPublicationsMatch } from "./referencePickMeasurementReceipt";
-import { affectedRuntimeFromSeeds, retainedStageReaderInputsMatch, retainedAffectedRuntimeMatches, ownedRuntimeValueSeeds, authoredImmutableValueKeys, generatedOccurrenceTemplateIndex, runtimeBindingPublicationPlan } from "./referencePickRuntimeRetention";
+import { affectedRuntimeFromSeeds, retainedAffectedRuntimeMatches } from "./referencePickRuntimeRetention";
+import { retainedStageReaderInputsMatch, ownedRuntimeValueSeeds, authoredImmutableValueKeys, generatedOccurrenceTemplateIndex, runtimeBindingPublicationPlan } from "../geometry/runtimePublicationOwners";
 import { exactRuntimePublicationsMatch, lineMetricWitnessFamily, prepareNumericRuntimePublicationProof } from "./referencePickNumericPublication";
 
 export const isConstructionDraftGraphPick = (compiled: CompiledDslDocument, target: DslReferencePickTarget) => {
