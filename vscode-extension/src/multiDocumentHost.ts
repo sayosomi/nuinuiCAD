@@ -2945,10 +2945,15 @@ export class VscodeMultiDocumentHost implements vscode.Disposable {
       try {
         const before = prepare(beforeDraft.compiled), after = prepare(execution);
         if (!before.rustEligible || !after.rustEligible) return false;
+        const exact=()=>current.isCurrent()&&valid();
+        if(nativeProcess instanceof RustEvaluationProcess){
+          const frames=await this.nativeTransitionFrames(beforeDraft.compiled,execution,before,after,nativeProcess,exact,compiled,completed);
+          return !!frames&&proveNativeRepresentationRetention(frames.request,frames.before,frames.after).status==="native-transition-proved"&&
+            await this.savedGraphSourcesCurrent(graph,exact)&&exact()&&currentNativeTransition(frames.request,frames.before,frames.after);
+        }
         const [oldEvaluation, newEvaluation] = await Promise.all([evaluateFinalDraft(before), evaluateFinalDraft(after)]);
         if ([oldEvaluation, newEvaluation].some(result => result.errors.length || result.geometryValueErrors?.length) ||
             !isDeepStrictEqual(retained(oldEvaluation), retained(newEvaluation))) return false;
-        const exact = () => current.isCurrent() && valid();
         return exact() && await this.savedGraphSourcesCurrent(graph, exact) && exact();
       } catch { return false; }
     }
@@ -2989,11 +2994,24 @@ export class VscodeMultiDocumentHost implements vscode.Disposable {
         try {
           const headers = [preparedFor(phase.headerCandidate), preparedFor(newPhase.headerCandidate), preparedFor(beforeDraft.compiled), preparedFor(execution)];
           if (headers.some(p => !p.rustEligible)) return false;
+          const exact=()=>current.isCurrent()&&valid();
+          if(nativeProcess instanceof RustEvaluationProcess){
+            const headerFrames=await this.nativeTransitionFrames(phase.headerCandidate,newPhase.headerCandidate,headers[0]!,headers[1]!,nativeProcess,exact,compiled,completed);
+            const previewFrames=await this.nativeTransitionFrames(beforeDraft.compiled,execution,headers[2]!,headers[3]!,nativeProcess,exact,compiled,completed);
+            if(!headerFrames||!previewFrames)return false;
+            const headerProof=proveNativeDraftRetention(headerFrames.request,headerFrames.before,headerFrames.after,[],[]);
+            const previewProof=proveNativeDraftRetention(previewFrames.request,previewFrames.before,previewFrames.after,[],[]);
+            const retained=[headerFrames,previewFrames].every(frames=>[...frames.before.frame.result.computedGeometry].every(([id,row])=>
+              isDeepStrictEqual(row,frames.after.frame.result.computedGeometry.get(id))));
+            return headerProof.status==="native-transition-proved"&&previewProof.status==="native-transition-proved"&&retained&&
+              await this.savedGraphSourcesCurrent(graph,exact)&&exact()&&
+              currentNativeTransition(headerFrames.request,headerFrames.before,headerFrames.after)&&
+              currentNativeTransition(previewFrames.request,previewFrames.before,previewFrames.after);
+          }
           const [oldHeader, newHeader, oldFrame, newFrame] = await Promise.all(headers.map(p => evaluateFinalDraft(p)));
           if ([oldHeader, newHeader, oldFrame, newFrame].some(ev => ev.errors.length || ev.geometryValueErrors?.length)) return false;
           const stable = (old: EvaluationResult, after: EvaluationResult) => [...old.computedGeometry].every(([id, g]) => JSON.stringify(after.computedGeometry.get(id)) === JSON.stringify(g));
           if (!stable(oldHeader!, newHeader!) || !stable(oldFrame!, newFrame!)) return false;
-          const exact = () => current.isCurrent() && valid();
           return exact() && await this.savedGraphSourcesCurrent(graph, exact) && exact();
         } catch { return false; }
       }
@@ -3301,7 +3319,31 @@ export class VscodeMultiDocumentHost implements vscode.Disposable {
       ? beforeDraft.missingScalarGeometryCoordinateId : undefined);
     if (!completedPartElements.length && !completedTextLabels.length && !releasedDrawables.size &&
         !stagePhase && !moduleStage && !completingScalarGeometry && !continuingMeasurement && !completingCoordinate && !releasedNumbers.size) {
-      if (!bezierProof&&!coordinateDraftSource) return true;
+      if (!bezierProof&&!coordinateDraftSource){
+        const nextStage=completed.unassignedReferenceDraft?.rootStagePhase;
+        if(nativeProcess instanceof RustEvaluationProcess&&oldStage&&nextStage?.ownerStatementId===oldStage.ownerStatementId){
+          if(!isLastGoodDslDocument(beforeDraft.compiled)||!isLastGoodDslDocument(oldStage.headerCandidate)||!isLastGoodDslDocument(nextStage.headerCandidate))return false;
+          const exact=()=>current.isCurrent()&&valid();
+          const prepare=(value:LastGoodDslDocument)=>prepareRustEvaluation(value.document.elements,buildEvaluationOptions({compiledDocument:value,evaluationLimitIndex:value.document.evaluationLimitIndex}));
+          const header=await this.nativeTransitionFrames(oldStage.headerCandidate,nextStage.headerCandidate,prepare(oldStage.headerCandidate),prepare(nextStage.headerCandidate),nativeProcess,exact,compiled,completed);
+          const preview=await this.nativeTransitionFrames(beforeDraft.compiled,execution,prepare(beforeDraft.compiled),prepare(execution),nativeProcess,exact,compiled,completed);
+          if(!header||!preview)return false;
+          return proveNativeDraftRetention(header.request,header.before,header.after,[],[]).status==="native-transition-proved"&&
+            [...header.before.frame.result.computedGeometry].every(([id,row])=>isDeepStrictEqual(row,header.after.frame.result.computedGeometry.get(id)))&&
+            proveNativeDraftRetention(preview.request,preview.before,preview.after,[],[]).status==="native-transition-proved"&&
+            [...preview.before.frame.result.computedGeometry].every(([id,row])=>isDeepStrictEqual(row,preview.after.frame.result.computedGeometry.get(id)))&&
+            await this.savedGraphSourcesCurrent(graph,exact)&&exact()&&currentNativeTransition(header.request,header.before,header.after)&&currentNativeTransition(preview.request,preview.before,preview.after);
+        }
+        if(nativeProcess instanceof RustEvaluationProcess){
+          if(!isLastGoodDslDocument(beforeDraft.compiled))return false;
+          const exact=()=>current.isCurrent()&&valid();
+          const prepare=(value:LastGoodDslDocument)=>prepareRustEvaluation(value.document.elements,buildEvaluationOptions({compiledDocument:value,evaluationLimitIndex:value.document.evaluationLimitIndex}));
+          const frames=await this.nativeTransitionFrames(beforeDraft.compiled,execution,prepare(beforeDraft.compiled),prepare(execution),nativeProcess,exact,compiled,completed);
+          return !!frames&&proveNativeDraftRetention(frames.request,frames.before,frames.after,[],[]).status==="native-transition-proved"&&
+            await this.savedGraphSourcesCurrent(graph,exact)&&exact()&&currentNativeTransition(frames.request,frames.before,frames.after);
+        }
+        return true;
+      }
       // A partially filled parameter is still withheld. Do not accept the
       // changed source operand until both exact private native frames agree.
       if(!remaining.length)return false;
@@ -3324,9 +3366,17 @@ export class VscodeMultiDocumentHost implements vscode.Disposable {
     }));
     if (!prepared.rustEligible) return false;
     try {
-      const evaluated = await evaluateFinalDraft(prepared);
+      const stageCurrent=()=>current.isCurrent()&&valid();
+      const graphNative=nativeProcess instanceof RustEvaluationProcess;
+      const stageBefore=stagePhase?.headerCandidate??beforeDraft.compiled;
+      const prepareStage=(value:LastGoodDslDocument)=>prepareRustEvaluation(value.document.elements,buildEvaluationOptions({compiledDocument:value,evaluationLimitIndex:value.document.evaluationLimitIndex}));
+      const stageFrames=graphNative&&nativeProcess&&isLastGoodDslDocument(stageBefore)?
+        await this.nativeTransitionFrames(stageBefore,execution,prepareStage(stageBefore),prepared,nativeProcess,stageCurrent,compiled,completed):undefined;
+      if(graphNative&&!stageFrames)return false;
+      const evaluated = stageFrames?.after.frame.result??await evaluateFinalDraft(prepared);
       const previousEvaluationForRelease=async()=>{
         if(!isLastGoodDslDocument(beforeDraft.compiled))return null;
+        if(stageFrames&&stageBefore===beforeDraft.compiled)return stageFrames.before.frame.result;
         const initial=prepareRustEvaluation(beforeDraft.compiled.document.elements,buildEvaluationOptions({
           compiledDocument:beforeDraft.compiled,evaluationLimitIndex:beforeDraft.compiled.document.evaluationLimitIndex}));
         return initial.rustEligible?await evaluateFinalDraft(initial):null;
@@ -3334,7 +3384,7 @@ export class VscodeMultiDocumentHost implements vscode.Disposable {
       if((bezierProof||coordinateDraftSource)&&remaining.length){
         const previous=await previousEvaluationForRelease();
         const exact=()=>current.isCurrent()&&valid();
-        return !!previous&&measurementDraftRetainedRuntimeMatches(previous,evaluated,isDeepStrictEqual)&&
+        return !!previous&&(stageFrames?proveNativeDraftRetention(stageFrames.request,stageFrames.before,stageFrames.after,[],[]).status==="native-transition-proved":measurementDraftRetainedRuntimeMatches(previous,evaluated,isDeepStrictEqual))&&
           exact()&&await this.savedGraphSourcesCurrent(graph,exact)&&exact();
       }
       if(bezierProof||measuredCoordinate||coordinateDraftSource){
@@ -3380,7 +3430,7 @@ export class VscodeMultiDocumentHost implements vscode.Disposable {
       const actualStageAffected=savedStagePlan&&recipe?affectedRuntimeFromSeeds(execution,{recipes:[recipe.id]}):null;
       const hasLaterEffects=!!actualStageAffected&&actualStageAffected.recipes.size>1;
       if (savedStageBefore && stagePhase) {
-        if(!actualStageAffected||hasLaterEffects&&!exactStructuredRuntimePublicationMatches(execution,evaluated))return false;
+        if(!actualStageAffected||hasLaterEffects&&!stageFrames&&!exactStructuredRuntimePublicationMatches(execution,evaluated))return false;
         const header = stagePhase.headerCandidate;
         const preview = beforeDraft.compiled;
         if (!isLastGoodDslDocument(header) || !isLastGoodDslDocument(preview) ||
@@ -3392,7 +3442,12 @@ export class VscodeMultiDocumentHost implements vscode.Disposable {
           }));
         const inputs = [preparePrevious(header), preparePrevious(preview)];
         if (inputs.some(input => !input.rustEligible)) return false;
-        const [beforeHeader, beforePreview] = await Promise.all(inputs.map(input => evaluateFinalDraft(input)));
+        const previewOpening=stageFrames&&nativeProcess?
+          await this.acquireNativePickOpening(compiled,preview,inputs[1]!,nativeProcess,stageCurrent):undefined;
+        if(stageFrames&&!previewOpening)return false;
+        const [beforeHeader,beforePreview]=stageFrames?
+          [stageFrames.before.frame.result,previewOpening!.evaluation]:
+          await Promise.all(inputs.map(input=>evaluateFinalDraft(input)));
         if (!beforeHeader || !beforePreview || !current.isCurrent() || !valid() ||
             beforeHeader.errors.length || beforeHeader.geometryValueErrors?.length ||
             beforePreview.errors.length || beforePreview.geometryValueErrors?.length) return false;
@@ -3565,7 +3620,7 @@ export class VscodeMultiDocumentHost implements vscode.Disposable {
         const previous=prepareRustEvaluation(beforeDraft.compiled.document.elements,buildEvaluationOptions({
           compiledDocument:beforeDraft.compiled,evaluationLimitIndex:beforeDraft.compiled.document.evaluationLimitIndex}));
         if(!previous.rustEligible)return false;
-        const previousEvaluation=await evaluateFinalDraft(previous);
+        const previousEvaluation=stageFrames?.before.frame.result??await evaluateFinalDraft(previous);
         if(!releasedDraftPublicationsMatch(beforeDraft.compiled,beforeDraft.excludedStatementIds,previousEvaluation,
           execution,completed.unassignedReferenceDraft.excludedStatementIds,prepared,evaluated,isDeepStrictEqual))return false;
       }
@@ -3628,6 +3683,15 @@ export class VscodeMultiDocumentHost implements vscode.Disposable {
         }
       }
       const exact = () => current.isCurrent() && valid();
+      if(stageFrames&&(stagePhase||moduleStage)){
+        const independent=stageFrames.after.frame.compiled.runtimeTransformationRecipes??stageFrames.after.frame.compiled.transformationRecipes??[];
+        const actual=independent.find(item=>item.id===recipe?.id);
+        if(!recipe||!actual||!isDeepStrictEqual(recipe,actual))return false;
+        const seed=recipe.targets.map(item=>item.ownerId),independentSeed=actual.targets.map(item=>item.ownerId);
+        const stageProof=proveNativeDraftRetention(stageFrames.request,stageFrames.before,stageFrames.after,seed,independentSeed);
+        if(stageProof.status!=="native-transition-proved"||
+          !currentNativeTransition(stageFrames.request,stageFrames.before,stageFrames.after))return false;
+      }else if(stageFrames&&proveNativeDraftRetention(stageFrames.request,stageFrames.before,stageFrames.after,[],[]).status!=="native-transition-proved")return false;
       return Boolean(enabled && observed &&
         !evaluated.errors.some(error => releasedElements.has(error.elementId)) &&
         !evaluated.geometryValueErrors?.some(error => releasedIds.has(error.occurrence.sourceStatementId)) &&
@@ -3635,7 +3699,8 @@ export class VscodeMultiDocumentHost implements vscode.Disposable {
         completedPartElements.every(id => observed.has(id) && (!enabled.has(id) || evaluated.computedGeometry.has(id))) &&
         [...releasedDrawables].every(([id, publication]) => observed.has(id) && (!enabled.has(id) ||
           (publication === "mirror-preview" ? evaluated.mirrorCopyPreviews?.has(id) : evaluated.computedGeometry.has(id)))) &&
-        exact() && await this.savedGraphSourcesCurrent(graph, exact) && exact());
+        exact() && await this.savedGraphSourcesCurrent(graph, exact) && exact()&&
+        (!stageFrames||currentNativeTransition(stageFrames.request,stageFrames.before,stageFrames.after)));
     } catch {
       return false;
     }
