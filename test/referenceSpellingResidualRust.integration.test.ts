@@ -1,4 +1,9 @@
 import { afterAll, beforeAll, expect, it } from "vitest";
+import { compileDslDocument,createModuleRuntimeContext,parseDslSnapshot,queryDslReferenceSpellingEdits } from "@nuinuicad/nui-language";
+import { analyzeMultiDocumentModuleSemantics,buildMultiDocumentImportGraph,documentIdFromHost,moduleDeclarationContributor,savedSourceFingerprintFromHost } from "@nuinuicad/nui-language/workspace";
+import { isLastGoodDslDocument } from "@nuinuicad/nui-language/document";
+import { buildEvaluationOptions } from "../src/geometry/productionEvaluationContext";
+import { evaluatePreparedRust,prepareRustEvaluation } from "../src/geometry/rustEvaluationRunner";
 import { evaluateElementsReferencePayload } from "../src/geometry/evaluationEngine";
 import { evaluationPayloadToResult } from "../src/geometry/evaluationPayload";
 import { createRustStdioParityClient, fixtureFromSource, isRustEligibleFixture, optionsFor, runtimeDiagnosticsFor } from "./evaluationParitySupport";
@@ -60,3 +65,71 @@ it.each(["dx", "Band::dx"])("preserves both #2117 recipe outcomes with %s", asyn
   ].join("\n");
   expect(await observe(source, "Edge")).toEqual([[15, 52], [15, 52]]);
 });
+
+it("preserves saved declaration, distinct instance and native geometry through both spelling commands", async()=>{
+  const rootId=documentIdFromHost("file:///spell-rust/root.nui");
+  const libId=documentIdFromHost("file:///spell-rust/lib.nui"), otherId=documentIdFromHost("file:///spell-rust/other.nui");
+  const library=(dx:number)=>["nui 1","export module Piece(Base:point) {",
+    `  point P=offset(from:Base,dx:${dx},dy:3)`,"  export { P }","}"].join("\n");
+  const text=["nui 1",'import "./lib.nui" as lib','import "./other.nui" as other',
+    "point First=coordinate(x:10,y:20)","point Second=coordinate(x:50,y:60)",
+    "instance Left=lib::Piece(Base: First) // callee",
+    "instance Right=other::Piece(Base: Second)",
+    "point ReadLeft=offset(from: Left.P,dx:1,dy:2) // receiver",
+    "point ReadRight=offset(from: Right.P,dx:1,dy:2)"].join("\n");
+  const ids=(normalizedSource:string,prefix:string)=>new Map(parseDslSnapshot({normalizedSource,sourceRevision:1},true)
+    .statements.map((_,i)=>[i,prefix+i]));
+  const rootIds=ids(text,"spelling-root:");
+  // Equal document-local IDs deliberately collide across libraries.
+  const savedIds=ids(library(7),"spelling-saved:");
+  const compile=async(normalizedSource:string,sourceRevision:number)=>{
+    const source={kind:"root-current" as const,documentId:rootId,normalizedSource,sourceRevision};
+    const graph=await buildMultiDocumentImportGraph({root:source,stagedAuthoredEndpoint:true,
+      declarationContributors:[moduleDeclarationContributor],rootStatementIdByStatementIndex:rootIds,
+      savedDependencyStatementIdsForDocument:()=>savedIds,
+      loader:{loadSavedDependency:async(_importer,path)=>{
+        const remote=path==="./other.nui",documentId=remote?otherId:libId;
+        return {status:"loaded" as const,snapshot:{kind:"dependency-saved" as const,documentId,
+          normalizedSource:library(remote?70:7),savedSourceFingerprint:savedSourceFingerprintFromHost(remote?"other-v1":"lib-v1")}};
+      }}});
+    const artifact=graph.nodes.get(rootId)!.artifact;
+    const compiled=compileDslDocument(normalizedSource,{preparsed:artifact.parsed,assignedStatementIds:artifact.statementIdByStatementIndex,
+      sourceRevision,stagedRootScalarReferenceRoles:true,moduleRuntimeContext:createModuleRuntimeContext(graph,analyzeMultiDocumentModuleSemantics(graph,{stagedRootScalarReferenceRoles:true}))});
+    expect(compiled.diagnostics).toEqual([]);
+    if(!isLastGoodDslDocument(compiled))throw Error("expected current production document");
+    expect(compiled.moduleSemanticAnalysis?.instances.map(i=>[i.name,i.callee?.definitionIdentity?.documentId]))
+      .toEqual([["Left",libId],["Right",otherId]]);
+    return {source,compiled,graph};
+  };
+  const observe=async(input:Awaited<ReturnType<typeof compile>>)=>{
+    const {compiled}=input;
+    const prepared=prepareRustEvaluation(compiled.document.elements,buildEvaluationOptions({compiledDocument:compiled,evaluationLimitIndex:undefined}));
+    expect(prepared.rustEligible).toBe(true);
+    const result=await evaluatePreparedRust(prepared,request=>native.evaluateInput(request));
+    expect(result?.errors).toEqual([]);
+    const shapes=[...result!.computedGeometry.entries()];
+    expect(shapes.map(([,geometry])=>geometry)).toEqual(expect.arrayContaining([
+      expect.objectContaining({kind:"point",name:"ReadLeft",x:18,y:25}),
+      expect.objectContaining({kind:"point",name:"ReadRight",x:121,y:65})
+    ]));
+    return shapes;
+  };
+  const initial=await compile(text,1),before=await observe(initial);
+  let current=initial;
+  // Choose exact authored tokens by independent line fragments, never the
+  // reference spelling engine's output or a semantic identity lookup.
+  for(const [fragment,oldText,newText,direction] of [
+    ["Left=lib::Piece","lib::Piece","::lib::Piece","expand"],
+    ["from: Left.P","Left","::Left","expand"],
+    ["from: ::Left.P","::Left","Left","shorten"],
+    ["Left=::lib::Piece","::lib::Piece","lib::Piece","shorten"]
+  ] as const){
+    const input=current.source.normalizedSource,from=input.indexOf(fragment)+fragment.indexOf(oldText);
+    const edit=queryDslReferenceSpellingEdits(current.source,current.compiled,from+1)[direction];
+    expect(edit).toEqual({from,to:from+oldText.length,expectedText:oldText,newText});
+    const changed=input.slice(0,from)+newText+input.slice(from+oldText.length);
+    current=await compile(changed,current.source.sourceRevision+1);
+    expect(await observe(current)).toEqual(before);
+  }
+  expect(current.source.normalizedSource).toBe(text);
+},25_000);

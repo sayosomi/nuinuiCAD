@@ -1,3 +1,4 @@
+import { sourceOperationGraphRootForSnapshot,sourceOperationGraphDocument } from "../document/sourceOperationAuthority";
 import { proveGraphArgumentCallee, proveModuleInstance, proveModuleScalarExportIdentity } from "./dslModuleScalarSourceProof";
 import type { GeometryInputTarget } from "../types/geometry";
 import type { ScalarProgramCollection } from "../scalars/scalarProgram";
@@ -37,7 +38,7 @@ import type { SourceSnapshot } from "./logicalStatementSourceMap";
 import { moduleOwnerIndexOf } from "./moduleSemanticAnalysis";
 import { resolveModuleLexicalPath } from "./moduleLexicalResolution";
 import type { ModuleBodyStatementSemantic, ModuleDefinitionSemantic, ModuleGeometryConstructionSemantic, ModuleRecordValueExpressionSemantic, ModuleScalarExpressionSemantic } from "./moduleSemanticTypes";
-import { resolveSourceGeneratedPart, resolveSourceLexicalPath, resolveSourceLexicalPathSegments, resolveSourcePublicModuleMemberReceiver, type SourceLexicalDeclaration } from "./sourceLexicalNamespaceIndex";
+import { resolveSourceGeneratedPart, resolveSourceLexicalPath, resolveSourceLexicalPathSegments, resolveSourcePublicModuleMemberReceiver, sameSourceLexicalDeclaration, type SourceLexicalDeclaration } from "./sourceLexicalNamespaceIndex";
 
 const sameSpan = (a: DslSpan, b: DslSpan): boolean => a.start === b.start && a.end === b.end;
 
@@ -2122,7 +2123,7 @@ export const localModuleParameterDefaultSpellingSiteAt = (
       declaration.statementIndex !== selected.target.statementIndex) return null;
   const candidateProof = (path: DslReferencePath) => {
     const candidate = resolve(path);
-    return candidate?.statementId === declaration.statementId && candidate.statementIndex === declaration.statementIndex;
+    return sameSourceLexicalDeclaration(candidate,declaration);
   };
   return { reference: selected.reference, range: selected.span, declaration,
     closedScopeId: owner.bodyScopeId, terminalNamespace: undefined, candidateProof };
@@ -3498,11 +3499,9 @@ const rootCollectionForSourceSpellingAt = (
       !compiled.document) return null;
   const map = compiled.statementMap;
   const runtime = compiled.moduleRuntimeContext;
-  const root = runtime?.documentFor(runtime.rootDocumentId);
-  const semantic = compiled.moduleSemanticAnalysis ?? compiled.sourceSemanticAnalysis;
-  if (runtime && (!runtime.valid || semantic?.documentId !== runtime.rootDocumentId ||
-      root?.source.kind !== "root-current" || root.source.sourceRevision !== source.sourceRevision ||
-      root.source.normalizedSource !== source.normalizedSource)) return null;
+  const authority=runtime?sourceOperationGraphRootForSnapshot(compiled,source):null;
+  if(authority&&authority.status!=="ready")return null;
+  const root=authority?.rootDocument;
   const namespace = compiled.sourceLexicalNamespace;
   const arrays = namespace?.geometryArraySemanticAnalysis;
   const loop = compiled.sourceElementsByStatementIndex.get(useIndex);
@@ -3838,7 +3837,7 @@ const rootNumericConstructionInputSpellingSiteAt = (
   const bindingProof = (candidate: string) => {
     const path = parseDslSourceReference(candidate);
     const next = path.kind === "valid" ? resolveSourceLexicalPathSegments(namespace, useIndex, path.reference.path) : null;
-    return next?.lookup.kind === "resolved" && next.lookup.declaration.statementId === declaration.statementId;
+    return next?.lookup.kind === "resolved" && sameSourceLexicalDeclaration(next.lookup.declaration,declaration);
   };
   return { reference: read.reference, range, declaration, bindingProof };
 };
@@ -3858,11 +3857,9 @@ const rootPublicCollectionSpellingAt = (
       !use.payloadSpans.initializer || !compiled.document ||
       !namespace || !analysis || !map ||
       namespace.scopeIndex.scopeOfStatement.get(useIndex) !== namespace.scopeIndex.rootScopeId) return null;
-  const root = runtime?.documentFor(runtime.rootDocumentId);
-  if (runtime && (!runtime.valid || analysis.documentId !== runtime.rootDocumentId ||
-      root?.source.kind !== "root-current" || root.source.sourceRevision !== source.sourceRevision ||
-      root.source.normalizedSource !== source.normalizedSource ||
-      root.statementIdByStatementIndex.get(useIndex) !== statementId)) return null;
+  const authority=runtime?sourceOperationGraphRootForSnapshot(compiled,source):null;
+  if(authority&&(authority.status!=="ready"||authority.rootDocument.statementIdByStatementIndex.get(useIndex)!==statementId))return null;
+  const root=authority?.rootDocument;
   const version = compiled.bindingVersions?.versionsById.get(statementId);
   const node = version?.kind === "declare" ? version.initializer : undefined;
   const site = analysis.rootScalarExpressionsByStatementId.get(statementId);
@@ -3965,12 +3962,10 @@ const rootPublicNumberSpellingAt = (
   const semantic = compiled.moduleSemanticAnalysis;
   const namespace = compiled.sourceLexicalNamespace;
   const scope = namespace?.scopeIndex;
-  if (!semantic || !namespace || !scope || scope.scopeOfStatement.get(useIndex) !== scope.rootScopeId ||
-      (runtime && (!runtime.valid || semantic.documentId !== runtime.rootDocumentId))) return null;
-  const root = runtime?.documentFor(runtime.rootDocumentId);
-  if (runtime && (root?.source.kind !== "root-current" || root.source.sourceRevision !== source.sourceRevision ||
-      root.source.normalizedSource !== source.normalizedSource ||
-      root.statementIdByStatementIndex.get(useIndex) !== statementId)) return null;
+  if(!semantic||!namespace||!scope||scope.scopeOfStatement.get(useIndex)!==scope.rootScopeId)return null;
+  const authority=runtime?sourceOperationGraphRootForSnapshot(compiled,source):null;
+  if(authority&&(authority.status!=="ready"||authority.rootDocument.statementIdByStatementIndex.get(useIndex)!==statementId))return null;
+  const root=authority?.rootDocument;
   const initializer = use.payloadSpans.initializer;
   const version = compiled.bindingVersions?.versionsById.get(statementId);
   const lowered = version?.kind === "declare" ? version.initializer : undefined;
@@ -4007,13 +4002,12 @@ const rootPublicNumberSpellingAt = (
   const foreign = proven?.instance.callee?.definitionIdentity;
   const target = proven?.target;
   if (!proven || !target || target.exportName !== member.name || !sameSpan(target.memberSpan, member.nameRange)) return null;
+  const ownerProof=runtime&&foreign?sourceOperationGraphDocument(runtime,foreign.documentId):null;
   if (runtime) {
     if (!foreign || foreign.documentId === runtime.rootDocumentId ||
         target.exportedIdentity?.documentId !== foreign.documentId ||
         root?.statementIdByStatementIndex.get(target.instanceStatementIndex) !== target.instanceStatementId) return null;
-    const owner = runtime.documentFor(foreign.documentId);
-    if (owner?.source.kind !== "dependency-saved" || owner.sourceIdentity.kind !== "dependency-saved" ||
-        owner.sourceIdentity.savedSourceFingerprint !== owner.source.savedSourceFingerprint) return null;
+    if(ownerProof?.status!=="ready"||ownerProof.document.source.kind!=="dependency-saved")return null;
   } else {
     const slot = proven.exported.sourceSlot;
     const block = slot && compiled.statements[slot.blockStatementIndex];
@@ -4027,7 +4021,7 @@ const rootPublicNumberSpellingAt = (
         ids?.get(target.exportedStatementIndex) !== target.exportedStatementId) return null;
   }
   if (supplierName !== undefined) {
-    const definitionDocument = foreign && runtime ? runtime.documentFor(foreign.documentId) : undefined;
+    const definitionDocument=ownerProof?.status==="ready"?ownerProof.document:undefined;
     const supplier = (definitionDocument?.statements ?? compiled.statements)[target.exportedStatementIndex];
     // This exact direct operand is lowered to the *public* name, not the
     // backing declaration's name. No alias-chain/string-equality inference.
@@ -4077,10 +4071,9 @@ const rootPublicRecordFieldSpellingAt = (
   const namespace = compiled.sourceLexicalNamespace;
   const map = compiled.statementMap;
   const runtime = compiled.moduleRuntimeContext;
-  const root = runtime?.documentFor(runtime.rootDocumentId);
-  if (!semantic || !namespace || !map || (runtime && (!runtime.valid || root?.source.kind !== "root-current" ||
-      root.source.normalizedSource !== source.normalizedSource || root.source.sourceRevision !== source.sourceRevision ||
-      root.statementIdByStatementIndex.get(useIndex) !== statementId || semantic.documentId !== root.documentId))) return null;
+  if(!semantic||!namespace||!map)return null;
+  const authority=runtime?sourceOperationGraphRootForSnapshot(compiled,source):null;
+  if(authority&&(authority.status!=="ready"||authority.rootDocument.statementIdByStatementIndex.get(useIndex)!==statementId))return null;
   const site = semantic.rootScalarExpressionsByStatementId.get(statementId);
   const ast = site?.expression.ast;
   const version = compiled.bindingVersions?.versionsById.get(statementId);
@@ -4117,12 +4110,11 @@ const rootPublicRecordFieldSpellingAt = (
       (runtime && (record.instanceIdentity?.documentId !== runtime.rootDocumentId ||
         record.instanceIdentity?.localIdentity !== instance.statementId))) return null;
   const ownerId = instance.callee?.definitionIdentity?.documentId;
-  const owner = ownerId ? runtime?.documentFor(ownerId) : undefined;
-  if (runtime && (!owner || record.exportedIdentity?.documentId !== owner.documentId ||
-      record.exportedIdentity?.localIdentity !== record.exportedStatementId ||
-      (owner.documentId !== runtime.rootDocumentId && (owner.source.kind !== "dependency-saved" ||
-        owner.sourceIdentity.kind !== "dependency-saved" ||
-        owner.source.savedSourceFingerprint !== owner.sourceIdentity.savedSourceFingerprint)))) return null;
+  const ownerProof=ownerId&&runtime?sourceOperationGraphDocument(runtime,ownerId):null;
+  const owner=ownerProof?.status==="ready"?ownerProof.document:undefined;
+  if(runtime&&(!owner||record.exportedIdentity?.documentId!==owner.documentId||
+     record.exportedIdentity?.localIdentity!==record.exportedStatementId||
+     (owner.documentId!==runtime.rootDocumentId&&owner.source.kind!=="dependency-saved")))return null;
   const ownerIds = owner?.statementIdByStatementIndex ?? map.statementIdByStatementIndex;
   const statements = owner?.statements ?? compiled.statements;
   const exported = selected.definition.exports.find(slot => slot.kind === "record" &&
@@ -4174,10 +4166,9 @@ const rootPublicNumericStyleSpellingAt = (
   const scope = namespace?.scopeIndex;
   const runtime = compiled.moduleRuntimeContext;
   if (!analysis || !namespace || !map || !scope || scope.scopeOfStatement.get(useIndex) !== scope.rootScopeId) return null;
-  const root = runtime?.documentFor(runtime.rootDocumentId);
-  if (runtime && (!runtime.valid || analysis.documentId !== runtime.rootDocumentId ||
-      root?.source.kind !== "root-current" || root.source.sourceRevision !== source.sourceRevision ||
-      root.source.normalizedSource !== source.normalizedSource || root.statementIdByStatementIndex.get(useIndex) !== statementId)) return null;
+  const authority=runtime?sourceOperationGraphRootForSnapshot(compiled,source):null;
+  if(authority&&(authority.status!=="ready"||authority.rootDocument.statementIdByStatementIndex.get(useIndex)!==statementId))return null;
+  const root=authority?.rootDocument;
   const declarationVersion = compiled.bindingVersions?.versionsById.get(statementId);
   const node = declarationVersion?.kind === "declare" ? declarationVersion.initializer : undefined;
   const authored = analysis.rootScalarExpressionsByStatementId.get(statementId);
@@ -4297,7 +4288,7 @@ const rootFoldedNameOfSpellingSiteAt = (
       declaration.statement.bindingKind !== "const") return null;
   const bindingProof = (name: string) => {
     const candidate = resolve(name);
-    return candidate?.kind === declaration.kind && candidate.statementId === declaration.statementId;
+    return sameSourceLexicalDeclaration(candidate,declaration);
   };
   return { reference: parsed.reference, range, declaration, bindingProof };
 };

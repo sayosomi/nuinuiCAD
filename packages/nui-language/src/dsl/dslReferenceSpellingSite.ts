@@ -1,3 +1,4 @@
+import { sourceOperationGraphRootForSnapshot,sourceOperationGraphDocument } from "../document/sourceOperationAuthority";
 import { orderedProductFor, sourcePlacementFor } from "./dslSourceOutputProducts";
 import type { OutputLayerReference, PrintOutput, SvgOutput } from "../model/cadDocumentTypes";
 import { geometryValueOccurrenceKey } from "../model/geometryValueOccurrence";
@@ -382,17 +383,13 @@ export const pointOffsetSpellingSiteAt = (
 const savedLayerSpellingOwner = (
   source: SourceSnapshot, compiled: CompiledDslDocument, useIndex: number, documentId: DocumentId | undefined
 ) => {
-  const runtime = compiled.moduleRuntimeContext;
-  const root = runtime?.documentFor(runtime.rootDocumentId);
-  const owner = runtime?.documentFor(documentId);
-  const id = compiled.statementMap?.statementIdByStatementIndex?.get(useIndex);
-  if (!runtime?.valid || !documentId || documentId === runtime.rootDocumentId ||
-      compiled.moduleSemanticAnalysis?.documentId !== runtime.rootDocumentId ||
-      root?.source.kind !== "root-current" || root.source.sourceRevision !== source.sourceRevision ||
-      root.source.normalizedSource !== source.normalizedSource || !id || root.statementIdByStatementIndex.get(useIndex) !== id ||
-      owner?.source.kind !== "dependency-saved" || owner.sourceIdentity.kind !== "dependency-saved" ||
-      owner.sourceIdentity.savedSourceFingerprint !== owner.source.savedSourceFingerprint) return undefined;
-  return owner;
+  const graph=sourceOperationGraphRootForSnapshot(compiled,source);
+  if(graph.status!=="ready"||!documentId||documentId===graph.context.rootDocumentId)return undefined;
+  const root=graph.rootDocument,owner=sourceOperationGraphDocument(graph.context,documentId);
+  const id=compiled.statementMap?.statementIdByStatementIndex?.get(useIndex);
+  if(!id||root.statementIdByStatementIndex.get(useIndex)!==id||
+    owner.status!=="ready"||owner.document.source.kind!=="dependency-saved")return undefined;
+  return owner.document;
 };
 
 /** For an already compiled public selector, a different lexical spelling
@@ -547,9 +544,9 @@ export const publicStyleColorSpellingSiteAt = (
       (scope?.kind !== "root" && scope?.kind !== "group" && !(compiled.namespaceTransition && scope?.kind === "namespace")) ||
       !namespace.declarationsByScopeAndName.get(scope.id)?.get(owner.name)?.some(entry =>
         entry.kind === "style" && entry.statementId === ownerId && entry.statementIndex === ownerIndex)) return null;
-  const root = runtime?.documentFor(runtime.rootDocumentId);
-  if (runtime && (root?.source.kind !== "root-current" || root.source.sourceRevision !== source.sourceRevision ||
-      root.source.normalizedSource !== source.normalizedSource || root.statementIdByStatementIndex.get(ownerIndex) !== ownerId)) return null;
+  const graph=runtime?sourceOperationGraphRootForSnapshot(compiled,source):null;
+  if(graph&&(graph.status!=="ready"||graph.rootDocument.statementIdByStatementIndex.get(ownerIndex)!==ownerId))return null;
+  const root=graph?.rootDocument;
   const property = use.property;
   if (owner.properties.find(entry => entry.key === property.key) !== property) return null;
   const authored = modifierPublicColorReference(property.key, property.value);
@@ -578,14 +575,13 @@ export const publicStyleColorSpellingSiteAt = (
   if (runtime) {
     const identity = proof.instance.callee?.definitionIdentity;
     const owner = proof.owner;
-    if (!identity || !owner || proof.documentId !== identity.documentId ||
+    const ownerProof=identity?sourceOperationGraphDocument(runtime,identity.documentId):null;
+    if (!identity || !owner || ownerProof?.status!=="ready"||ownerProof.document!==owner||proof.documentId !== identity.documentId ||
         owner.documentId !== identity.documentId || proof.definition.identity?.localIdentity !== identity.localIdentity ||
         root?.statementIdByStatementIndex.get(declaration.statementIndex) !== declaration.statementId ||
         owner.statementIdByStatementIndex.get(proof.slot.blockStatementIndex) !== proof.slot.blockStatementId ||
         owner.statementIdByStatementIndex.get(proof.slot.targetStatementIndex) !== proof.backing.statementId ||
-        (owner === root ? owner.source.kind !== "root-current" : owner.source.kind !== "dependency-saved" ||
-          owner.sourceIdentity.kind !== "dependency-saved" ||
-          owner.source.savedSourceFingerprint !== owner.sourceIdentity.savedSourceFingerprint)) return null;
+        (owner===root?owner.source.kind!=="root-current":owner.source.kind!=="dependency-saved"))return null;
   }
   const candidateProof = (path: DslReferencePath) => {
     if (path.absolute && source.normalizedSource[range.from - 1] === ":") return false;
