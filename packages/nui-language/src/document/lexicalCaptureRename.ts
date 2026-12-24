@@ -1,5 +1,6 @@
+import { createRenameSemanticOccurrenceIndex } from "./graphAliasOccurrences";
 import { compileDslDocument, sourceInterpretationFor, type CompiledDslDocument } from "../dsl/dslDocument";
-import { createDslSemanticOccurrenceIndex, dslSemanticIdentityKey, dslSemanticOccurrenceSet, semanticIdentityForModuleTarget, type DslSemanticIdentity, type DslSemanticOccurrence } from "../dsl/dslSemanticOccurrenceIndex";
+import { dslSemanticIdentityKey, dslSemanticOccurrenceSet, semanticIdentityForModuleTarget, type DslSemanticIdentity, type DslSemanticOccurrence } from "../dsl/dslSemanticOccurrenceIndex";
 import { formatDslName, isAuthoredDslName } from "../dsl/dslTokens";
 import { formatDslReferencePath } from "../dsl/dslReferenceTokens";
 import { lexicalReferencePathToDeclaration, resolveSourceLexicalPath, sourceDeclarationsInNamespace, sourceNamespaceForKind } from "../dsl/sourceLexicalNamespaceIndex";
@@ -18,9 +19,9 @@ const sameMap=<T>(before:ReadonlyMap<number,T>|undefined,after:ReadonlyMap<numbe
  * resolution change or failed hypothetical candidate, this shared planner
  * must independently prove lexical capture and the complete qualified edit.
  * It never grants eligibility to a previously unavailable/colliding rename. */
-export const planLexicalCaptureRename=(
+export const planLexicalCaptureRenameWithWitnesses=(
   before:CompiledDslDocument,identity:DslSemanticIdentity,oldName:string,newName:string
-):readonly ExactRenameEdit[]|null=>{
+):{edits:readonly ExactRenameEdit[];qualifications:readonly RenameQualification[]}|null=>{
   const source=before.spans.sourceMap.source;
   const namespace=before.sourceLexicalNamespace;
   const map=before.statementMap;
@@ -28,7 +29,7 @@ export const planLexicalCaptureRename=(
   if(!namespace||!map||!ids||!before.document||!isAuthoredDslName(newName.trim()))return null;
   const name=formatDslName(newName.trim());
   if(name===oldName)return null;
-  const index=createDslSemanticOccurrenceIndex(before);
+  const index=createRenameSemanticOccurrenceIndex(before);
   const selection=dslSemanticOccurrenceSet(index,identity);
   if(selection.status!=="ready")return null;
   const selectedKey=dslSemanticIdentityKey(identity);
@@ -46,7 +47,7 @@ export const planLexicalCaptureRename=(
     lexicalOwners.set(key,lexicalOwners.has(key)?null:declaration);
   }
   const target=lexicalOwners.get(selectedKey);
-  if(!target||target.name!==oldName||target.kind==="import"||
+  if(!target||target.name!==oldName||
       ((target.statement.kind==="moduleDefinition"||target.statement.kind==="recordDefinition")&&target.statement.exported))return null;
   if(sourceDeclarationsInNamespace(namespace.declarationsByScopeAndName.get(target.scopeId)?.get(name)??[],sourceNamespaceForKind(target.kind))
       .some(declaration=>declaration.statementId!==target.statementId))return null;
@@ -81,12 +82,13 @@ export const planLexicalCaptureRename=(
   }
   const primary=[...edits.values()];
   if(!exactRenameEditsCoverOccurrences(source,primary,selection.occurrences))return null;
-  const compile=(text:string)=>before.moduleRuntimeContext?compileSourceSemanticRenameCandidate(text,before):compileDslDocument(text,{
+  const aliasRename=target.kind==="import"?{statementId:target.statementId,name}:undefined;
+  const compile=(text:string)=>before.moduleRuntimeContext?compileSourceSemanticRenameCandidate(text,before,aliasRename):compileDslDocument(text,{
     ...sourceInterpretationFor(before),sourceRevision:before.spans.sourceMap.sourceRevision+1,
     assignedStatementIds:ids,assignedElementIds:map.elementIdByStatementIndex
   });
   const provisional=applyEdits(source,primary);
-  const candidateNamespace=before.moduleRuntimeContext?prepareSourceSemanticGraphCandidate(provisional,before,ids)?.namespace
+  const candidateNamespace=before.moduleRuntimeContext?prepareSourceSemanticGraphCandidate(provisional,before,ids,aliasRename)?.namespace
     :compile(provisional)?.sourceLexicalNamespace;
   if(!candidateNamespace||candidateNamespace.diagnostics.some(diagnostic=>diagnostic.severity==="error"))return null;
   const qualifications:RenameQualification[]=[];
@@ -128,7 +130,10 @@ export const planLexicalCaptureRename=(
       !sameMap(map.elementIdByStatementIndex,candidate.statementMap.elementIdByStatementIndex)||
       !equivalentRenameDiagnostics(before,candidate)||
       moduleSemanticStableFingerprint(before)!==moduleSemanticStableFingerprint(candidate)||
-      !semanticRenameOccurrencesRemainStable(before,candidate,ordered,qualifications))return null;
+      !semanticRenameOccurrencesRemainStable(before,candidate,ordered,qualifications,createRenameSemanticOccurrenceIndex))return null;
   if(identity.kind==="element"&&validateRenameReferenceStability({before,after:candidate}).verdict!=="ok")return null;
-  return ordered;
+  return {edits:ordered,qualifications};
 };
+
+export const planLexicalCaptureRename=(before:CompiledDslDocument,identity:DslSemanticIdentity,oldName:string,newName:string)=>
+  planLexicalCaptureRenameWithWitnesses(before,identity,oldName,newName)?.edits??null;

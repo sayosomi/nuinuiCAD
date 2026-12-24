@@ -230,7 +230,12 @@ using the existing lexical path resolver. Its candidate proof preserves the
 complete canonical occurrence set, including exact newly introduced
 namespace segments and independent shorthand roles; it never admits an
 unproved target or a same-scope collision. The host only applies the proved
-workspace edit.
+workspace edit. Graph-owned import alias tokens are supplied by the same
+exact graph projection used for navigation, including re-exports and imported
+Record and Module member boundaries. A qualified graph candidate must also
+preserve document-qualified ownership and graph-only occurrences; extra
+edits are witnessed existing reference ranges, not arbitrary source changes.
+The host revalidates saved graph authority before returning an alias edit.
 
 The workspace declaration-facts query joins the current graph's source-owner
 proof with the canonical lexical scope index. A declaration's scope chain is

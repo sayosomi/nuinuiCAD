@@ -739,7 +739,7 @@ export type MultiDocumentRenameEdit = {
 };
 
 export type MultiDocumentRenameDocumentProofResult =
-  | { status: "ok"; edits: readonly MultiDocumentRenameEdit[]; directConst?: DirectConstRelocation }
+  | { status: "ok"; edits: readonly MultiDocumentRenameEdit[]; directConst?: DirectConstRelocation; qualifiedReaders?: readonly MultiDocumentSemanticOccurrence[] }
   | { status: "rejected"; reason?: string };
 
 export type MultiDocumentRenameUniverse = {
@@ -828,10 +828,20 @@ export const planMultiDocumentRename = (input: {
       newName: input.newName,
       universe: proofUniverse
     });
+    if(proof.status==="ok"&&proof.qualifiedReaders){
+      const extras=proof.qualifiedReaders;
+      // Extra edits are allowed only at independently proved current
+      // reference occurrences, never another declaration or arbitrary span.
+      if(proof.directConst||extras.some(item=>item.kind!=="reference"||
+        item.location.source.documentId!==documentId||
+        !universe.occurrences.some(candidate=>candidate.kind===item.kind&&sameIdentity(candidate.identity,item.identity)&&sameLocation(candidate.location,item.location))||
+        occurrences.some(selected=>selected.location.range.from===item.location.range.from&&selected.location.range.to===item.location.range.to)))
+        return {status:"rejected",reason:"unsafe-edit-proof"};
+    }
     if (proof.status !== "ok" || !(proof.directConst
       ? directConstEditsExactlyCover(source.normalizedSource, proof.edits, proof.directConst,
           occurrences.map(item => ({ ...item.location.range, kind: item.kind })))
-      : exactRenameEditsCoverOccurrences(source.normalizedSource, proof.edits, occurrences.map(item=>item.location.range)))) {
+      : exactRenameEditsCoverOccurrences(source.normalizedSource, proof.edits, [...occurrences,...(proof.qualifiedReaders??[])].map(item=>item.location.range)))) {
       return { status: "rejected", reason: "unsafe-edit-proof" };
     }
     documents.push({

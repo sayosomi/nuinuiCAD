@@ -459,3 +459,41 @@ it.each([false,true])("#2991 qualified scalar rename survives a nearer drawable 
   await rename(texts,edits,edits,undefined,{requestedName:"New",selected:edits,undoRedo:saved});
   await evaluate(texts,[{name:"Use",x:3,y:2}],edits);
 },20000);
+
+const captureLib=["nui 1","export module Maker(X:number=2) {","point P=coordinate(x:X,y:0)","export { P }","}"].join("\n");
+it("#2991 graph import alias selected and captured by a nearer const",async()=>{
+  const root=["nui 1",'import "./lib.nui" as Old',"export Old::Maker","namespace Inner {","const New:number=2",
+    "instance Shape=Old::Maker()","point Tip=offset(from:Shape.P,dx:1,dy:2)","}"].join("\n");
+  const edits=[occurrence("root.nui",root,"as Old","Old","New"),occurrence("root.nui",root,"export Old::Maker","Old","New"),occurrence("root.nui",root,"Shape=Old::Maker","Old","::New")];
+  const texts={"root.nui":root,"lib.nui":captureLib};
+  await rename(texts,edits,edits,undefined,{requestedName:"New",selected:edits,undoRedo:true});
+  await evaluate(texts,[{name:"Tip",x:3,y:2}],edits);
+},20000);
+it("#2991 graph Example import alias selected and captures an unchanged root alias reader",async()=>{
+  const root=["nui 1",'import "./lib.nui" as New',"example {",'import "./lib.nui" as Old',
+    "instance Shape=New::Maker(X:5)","instance Another=Old::Maker(X:7)",
+    "point Tip=offset(from:Shape.P,dx:1,dy:2)","point Other=offset(from:Another.P,dx:1,dy:2)","}"].join("\n");
+  const selected=[occurrence("root.nui",root,"as Old","Old","New"),occurrence("root.nui",root,"Old::Maker","Old","New")];
+  const edits=[...selected,occurrence("root.nui",root,"New::Maker","New","::New")];
+  const texts={"root.nui":root,"lib.nui":captureLib};
+  await rename(texts,selected,edits,undefined,{requestedName:"New",selected,undoRedo:true});
+  await evaluate(texts,[{name:"Tip",x:6,y:2},{name:"Other",x:8,y:2}],edits);
+},20000);
+it("#2991 graph Example import alias selected and captures an unchanged point reader",async()=>{
+  const root=["nui 1","point New=coordinate(x:2,y:3)","example {",'import "./lib.nui" as Old',
+    "point Read=offset(from:New,dx:1,dy:0)","instance Shape=Old::Maker()","}"].join("\n");
+  const selected=[occurrence("root.nui",root,"as Old","Old","New"),occurrence("root.nui",root,"Old::Maker","Old","New")];
+  const edits=[...selected,occurrence("root.nui",root,"from:New","New"," ::New")];
+  const texts={"root.nui":root,"lib.nui":captureLib};
+  await rename(texts,selected,edits,undefined,{requestedName:"New",selected,undoRedo:true});
+  await evaluate(texts,[{name:"Read",x:3,y:3}],edits);
+},20000);
+it("#2991 ordinary lexical rename captures an unchanged graph import alias reader",async()=>{
+  const root=["nui 1",'import "./lib.nui" as New',"namespace Inner {","const Old:number=2",
+    "instance Shape=New::Maker(X:5)","point Tip=coordinate(x:Old,y:0)","point Read=offset(from:Shape.P,dx:1,dy:2)","}"].join("\n");
+  const selected=[occurrence("root.nui",root,"const Old:","Old","New"),occurrence("root.nui",root,"x:Old","Old","New")];
+  const edits=[...selected,occurrence("root.nui",root,"New::Maker","New","::New")];
+  const texts={"root.nui":root,"lib.nui":captureLib};
+  await rename(texts,selected,edits,undefined,{requestedName:"New",selected,undoRedo:true});
+  await evaluate(texts,[{name:"Tip",x:2,y:0},{name:"Read",x:6,y:2}],edits);
+},20000);
