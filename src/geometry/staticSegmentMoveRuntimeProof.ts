@@ -10,8 +10,10 @@ import {
 } from "../model/drawingModifierInspectionRuntime";
 import type { ElementId, EvaluationResult } from "../types/geometry";
 import { equalFinite } from "./runtimePublicationEquality";
+import { retainUnrelatedRuntimeDiagnostics } from "./runtimeDiagnosticRetention";
 import { buildEvaluationOptions } from "./productionEvaluationContext";
-import { evaluatePreparedRust, prepareRustEvaluation, type RustEvaluationTransport } from "./rustEvaluationRunner";
+import { inspectRuntimePublication } from "./runtimePublicationEvidence";
+import { prepareRustEvaluation, type RustEvaluationTransport } from "./rustEvaluationRunner";
 
 /** Private bridge shape for the eventual adapter, not a public Language
  * Core API or a receipt allowing Source changes. */
@@ -93,18 +95,20 @@ export const proveStaticSegmentMoveRuntime = async (
   source: Comparison<LastGoodDslDocument>,
   core: CompilerRuntimeCorrespondence,
   transport: RustEvaluationTransport,
-  isCurrent: () => boolean
+  isCurrent: () => boolean, purpose?: "canvas-authoring"
 ): Promise<RuntimeMoveProof> => {
   const reject = (reason: Refusal): RuntimeMoveProof => ({ kind: "rejected", reason });
   if (!isCurrent() || core.snapshots.before !== source.before || core.snapshots.after !== source.after)
     return reject("stale");
 
-  const evaluate = (document: LastGoodDslDocument) => {
+  const evaluate = async (document: LastGoodDslDocument) => {
     const prepared = prepareRustEvaluation(document.document.elements, buildEvaluationOptions({
       compiledDocument: document,
-      evaluationLimitIndex: document.document.evaluationLimitIndex
+      evaluationLimitIndex: document.document.evaluationLimitIndex,purpose
     }));
-    return prepared.rustEligible ? evaluatePreparedRust(prepared, transport) : null;
+    if(!prepared.rustEligible)return null;
+    const publication=inspectRuntimePublication(await transport(prepared.input));
+    return publication.status==="decoded"?publication.result:null;
   };
   let before: EvaluationResult | null, after: EvaluationResult | null;
   try {
@@ -119,8 +123,9 @@ export const proveStaticSegmentMoveRuntime = async (
   if (!after) return reject("rust-unavailable");
 
   const runtime = { before, after };
-  if ([before, after].some(result =>
-    result.errors.length || result.warnings.length || result.geometryValueErrors?.length))
+  if (purpose==="canvas-authoring"
+    ? !retainUnrelatedRuntimeDiagnostics({compiled:source.before,result:before},{compiled:source.after,result:after},core.moved)
+    : [before,after].some(row=>row.errors.length||row.warnings.length||row.geometryValueErrors?.length))
     return reject("runtime-diagnostics");
 
   const moved = new Set(core.moved);

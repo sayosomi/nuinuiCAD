@@ -133,7 +133,7 @@ export const verifyStaticSegmentMove = async (
   const { before, after } = plan.preconditions.snapshots;
   if (!current()) return { kind: "rejected", stage: "stale" };
   if (!isLastGoodDslDocument(before) || !isLastGoodDslDocument(after)) return { kind: "rejected", stage: "runtime" };
-  const evidence = await proveStaticSegmentMoveRuntime({ before, after }, plan.preconditions, transport, current);
+  const evidence = await proveStaticSegmentMoveRuntime({ before, after }, plan.preconditions, transport, current,"canvas-authoring");
   if (evidence.kind === "rejected") return { kind: "rejected", stage: evidence.reason === "stale" ? "stale" : "runtime", detail: evidence.reason };
   const moved = new Set(plan.preconditions.moved);
   const rank = proveStaticSegmentMoveCanvasRank(
@@ -173,7 +173,8 @@ export const verifyStaticSegmentMove = async (
         : proveFormalStaticSegmentMoveCorrespondence(plan.preconditions, original, projected);
       if (correspondence.kind !== "requires-runtime-proof")
         return { kind: "rejected", stage: "output", detail: correspondence.reason };
-      const proof = original === before && projected === after ? evidence
+      const clean = [evidence.runtime.before,evidence.runtime.after].every(row=>!row.errors.length&&!row.warnings.length&&!row.geometryValueErrors?.length);
+      const proof = original === before && projected === after && clean ? evidence
         : await proveStaticSegmentMoveRuntime({ before: original, after: projected }, correspondence, transport, current);
       if (proof.kind === "rejected")
         return { kind: "rejected", stage: proof.reason === "stale" ? "stale" : "output", detail: proof.reason };
