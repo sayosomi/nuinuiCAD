@@ -4762,9 +4762,9 @@ describe("#2570 S2a registered transformCopy slot command (contract fixture)", (
       return { pending, release };
     };
     await setupNative(source, source.indexOf("<?>"), "<?>", async ({
-      run, replies, proof, host, doc, editor, panel, rust, emit, patches, savedPath, undo
+      run, replies, proof, host, doc, editor, panel, rust, emit, patches, savedPath, undo,
+      pickListenerCount,waitForPickRetirement,currentCompleted
     }) => {
-      const document = doc as unknown as vscode.TextDocument;
       const startedAfter = (previous?: number) => vi.waitFor(() => {
         const result = replies().findLast(message => message.type === "referencePickStartRequest")?.graphSnapshot?.result;
         if (result?.status !== "started" || result.requestId === previous) throw new Error("Missing matching registered Start");
@@ -4782,8 +4782,10 @@ describe("#2570 S2a registered transformCopy slot command (contract fixture)", (
       const canceled = (id: number) => replies().some(message =>
         message.type === "referencePickCancelRequest" && message.requestId === id);
       const admitted = () => panel.reveal.mock.calls.some(args => args[0] === vscode.ViewColumn.Beside && args[1] === false);
+      const idle=pickListenerCount();
       await run();
       const started = await startedAfter();
+      let retired=waitForPickRetirement(idle);
       const exactConfirm = confirmation(started);
       const startProof = block(), focusProof = block();
       let startEntered = false, focusEntered = false;
@@ -4867,6 +4869,8 @@ describe("#2570 S2a registered transformCopy slot command (contract fixture)", (
             await run();
             const replacement = await startedAfter(started.requestId);
             expect(canceled(started.requestId)).toBe(true);
+            await retired;
+            retired=waitForPickRetirement(idle);
             await emit(exactConfirm);
             startProof.release();
             await emit(replacement);
@@ -4874,16 +4878,11 @@ describe("#2570 S2a registered transformCopy slot command (contract fixture)", (
           } else startProof.release();
         }
         const expectedPatch = [{ ...proof, text: "Demo.Point" }];
-        await vi.waitFor(() => expect(patches).toEqual(expectedPatch));
+        await retired;
+        expect(patches).toEqual(expectedPatch);
         const next = source.slice(0, proof.from) + "Demo.Point" + source.slice(proof.to);
         expect(doc.getText()).toBe(next);
-        const compiled = await vi.waitFor(async () => {
-          const result = (await host.languageSemanticSnapshotFor(document))?.compiled;
-          if (!result || !isLastGoodDslDocument(result) || result.spans.sourceMap.source !== next) {
-            throw new Error("Missing exact confirmed Source");
-          }
-          return result;
-        });
+        const compiled = await currentCompleted(next);
         const evaluated = evaluationPayloadToResult(await rust.evaluate(compiled.document.elements,
           buildEvaluationOptions({ compiledDocument: compiled, evaluationLimitIndex: undefined })));
         expect(evaluated.errors).toEqual([]);
@@ -5204,42 +5203,42 @@ describe("#2570 S2a registered transformCopy slot command (contract fixture)", (
           : `  line Trial = segment(start: <?>, end: Other.Value${kind === "endpoint" ? "#end" : ""})`,
         "}", ""
       ].join("\n");
-      await setupNative(fixture, fixture.indexOf("<?>"), "<?>", async ({doc,run,replies,host,proof,rust,emit,patches,undo,acknowledge,savedPath}) => {
+      await setupNative(fixture, fixture.indexOf("<?>"), "<?>", async ({doc,host,proof,rust,emit,patches,undo,acknowledge,savedPath,pickListenerCount,waitForPickRetirement,currentCompleted,runAndWaitForPickStart}) => {
         const native = doc as unknown as vscode.TextDocument;
         const snapshot = await host.unassignedReferencePickSemanticSnapshotFor(native, proof.to);
         expect(snapshot).not.toBeNull();
+        const idle=pickListenerCount();
         const start = async (previous?: number) => {
-          await run();
-          return vi.waitFor(() => {
-            const request = replies().findLast(reply => reply.type === "referencePickStartRequest");
-            const started = request?.graphSnapshot?.result;
-            if (!started || started.requestId === previous || started.status !== "started") throw new Error("Expected a native Example draft");
-            expect(request?.targetProof).toMatchObject({oldText:"<?>", range:proof});
-            return started;
-          });
+          const request=await runAndWaitForPickStart();
+          const started=request.graphSnapshot?.result;
+          if(!started||started.requestId===previous||started.status!=="started")throw Error("Expected a native Example draft");
+          expect(request.targetProof).toMatchObject({oldText:"<?>",range:proof});
+          return started;
         };
         let started = await start();
         const member = parts ? "Out" : "Point";
-        const picked = started.candidateReferences?.find(ref => ref.authoredMember?.receiver === "Demo" && ref.authoredMember.name === member);
+        let picked = started.candidateReferences?.find(ref => ref.authoredMember?.receiver === "Demo" && ref.authoredMember.name === member);
         if (!picked) throw new Error("Expected the authored drawable of the selected instance");
         expect(started.candidateReferences?.some(ref => ref.authoredMember?.name === "Value" || /(?:^|::)Value$/.test(ref.base))).toBe(false);
         if (kind === "point") {
+          const refused=waitForPickRetirement(idle);
           await emit(started);
           await emit({ ...started, status: "confirmed", resultKind: "geometry",
             references: [{base:"Other::Value", authoredMember:{receiver:"Other",name:"Value"}}] });
+          await refused;
           expect(doc.getText()).toBe(fixture);
           expect(patches).toEqual([]);
           started = await start(started.requestId);
+          picked=started.candidateReferences?.find(ref=>ref.authoredMember?.receiver==="Demo"&&ref.authoredMember.name===member);
+          if(!picked)throw Error("Expected the newly issued candidate");
         }
+        const retired=waitForPickRetirement(idle);
         await emit(started);
         await emit({ ...started, status: "confirmed", resultKind: "geometry", references: [picked] });
         const replacement = "Demo." + member;
-        await vi.waitFor(() => expect(patches).toEqual([{ ...proof, text: replacement }]));
-        const completed = await vi.waitFor(async () => {
-          const current = (await host.languageSemanticSnapshotFor(native))?.compiled;
-          if (!current || !isLastGoodDslDocument(current) || current.spans.sourceMap.source !== doc.getText()) throw new Error("Not current");
-          return current;
-        });
+        await retired;
+        expect(patches).toEqual([{ ...proof, text: replacement }]);
+        const completed=await currentCompleted(doc.getText());
         const evaluation = evaluationPayloadToResult(await rust.evaluate(completed.document.elements,
           buildEvaluationOptions({compiledDocument:completed,evaluationLimitIndex:undefined})));
         expect(evaluation.errors).toEqual([]);
@@ -5259,6 +5258,7 @@ describe("#2570 S2a registered transformCopy slot command (contract fixture)", (
         await undo();
         await acknowledge();
         const stale = await start(started.requestId);
+        const staleRetired=waitForPickRetirement(idle);
         await emit(stale);
         const interveningSource = noImport ? fixture + "// intervening edit\n" : fixture;
         if (noImport) {
@@ -5267,6 +5267,7 @@ describe("#2570 S2a registered transformCopy slot command (contract fixture)", (
           emitDocumentChange(doc);
         } else await writeFile(savedPath, library.replace("31,y:41", "32,y:41"));
         await emit({ ...stale, status: "confirmed", resultKind: "geometry", references: [picked] });
+        await staleRetired;
         expect(doc.getText()).toBe(interveningSource);
         expect(patches).toHaveLength(1);
       });
