@@ -1,3 +1,4 @@
+import { planLexicalCaptureRename } from "../document/lexicalCaptureRename";
 import { semanticRenameOccurrencesRemainStable } from "../document/semanticRenameOccurrenceProof";
 import { sourceDeclarationsInNamespace, sourceNamespaceForKind } from "./sourceLexicalNamespaceIndex";
 import { moduleExportShorthandSlotAt, moduleShorthandParameterTargetAt } from "./moduleSemanticEditor";
@@ -844,7 +845,7 @@ export const queryDslRenameTarget = (snapshot: DslRenameSnapshot, sourceOffset: 
   return candidateAt(exact.compiled, sourceOffset)?.target ?? null;
 };
 
-export const planDslRenameEditsResult = (
+const planDslRenameEditsWithoutQualification = (
   snapshot: DslRenameSnapshot,
   sourceOffset: number,
   newName: string
@@ -1006,6 +1007,21 @@ export const planDslRenameEditsResult = (
     status: "ok",
     plan: { sourceRevision: exact.source.sourceRevision, target: selected.target, edits }
   };
+};
+
+/** Existing rename analysis owns eligibility. Only a proved lexical capture
+ * receives the shared qualification planner, never an invalid-name, actual
+ * scope collision, unavailable or stale rejection. */
+export const planDslRenameEditsResult = (
+  snapshot: DslRenameSnapshot, sourceOffset: number, newName: string
+): DslRenameEditPlanResult => {
+  const ordinary=planDslRenameEditsWithoutQualification(snapshot,sourceOffset,newName);
+  if(ordinary.status!=="rejected"||ordinary.rejection.reason!=="reference-resolution-change")return ordinary;
+  const exact=exactSnapshot(snapshot);
+  const selected=exact&&candidateAt(exact.compiled,sourceOffset);
+  if(!exact||!selected)return ordinary;
+  const edits=planLexicalCaptureRename(exact.compiled,selected.candidate.identity,selected.target.oldName,newName);
+  return edits?{status:"ok",plan:{sourceRevision:exact.source.sourceRevision,target:selected.target,edits}}:ordinary;
 };
 
 export const planDslRenameEdits = (

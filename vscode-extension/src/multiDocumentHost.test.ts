@@ -8477,7 +8477,7 @@ export module Helper(x: number) {
     }
   });
 
-  it("#1636 preserves typed collision and capture rejections through the provider", async () => {
+  it("#1636 preserves typed collision rejection and applies capture-safe qualification through the provider", async () => {
     const libraryPath = "/workspace/modules/library.nui";
     const collisionPath = "/workspace/patterns/collision.nui";
     const capturePath = "/workspace/patterns/capture.nui";
@@ -8535,16 +8535,17 @@ export module Helper(x: number) {
         normalizedPositionAt(captureSource, captureSource.indexOf("outer")),
         "inner"
       );
-      expect(captureResult).toMatchObject({
-        handled: true,
-        rejection: { reason: "reference-resolution-change", family: "typed", referencedName: "outer" }
-      });
-      await expect(provider.provideRenameEdits!(
+      const declaration=captureSource.indexOf("const outer")+"const ".length;
+      const reader=captureSource.indexOf("= outer")+"= ".length;
+      const expected=[[declaration,"inner"],[reader,"::inner"]] as const;
+      const check=(edit:vscode.WorkspaceEdit|undefined|null)=>expect(editsFor(edit).map(row=>[row.range.start,row.range.end,row.newText])).toEqual(expected.map(([offset,text])=>[
+        normalizedPositionAt(captureSource,offset),normalizedPositionAt(captureSource,offset+"outer".length),text
+      ]));
+      check(handledValue(captureResult));
+      check(await provider.provideRenameEdits!(
         capture as unknown as vscode.TextDocument,
-        normalizedPositionAt(captureSource, captureSource.indexOf("outer")),
-        "inner",
-        undefined as never
-      )).rejects.toThrow("Rename would change the reference resolved by 'outer'.");
+        normalizedPositionAt(captureSource,declaration),"inner",undefined as never
+      ));
       expect(sessionFor).not.toHaveBeenCalled();
     } finally {
       host.dispose();

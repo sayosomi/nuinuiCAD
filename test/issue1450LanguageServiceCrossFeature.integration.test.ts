@@ -286,6 +286,30 @@ describe("Issue #1450 frozen cross-feature identities and physical Rename preser
     const rejections: unknown[] = [];
     for (const [newName, reason] of Object.entries(row.rejections ?? {})) {
       const rejected = planDslRenameEditsResult(current, row.selection, newName);
+      if ((row.id === "X5" && newName === "inner") || (row.id === "RC1" && newName === "j")) {
+        // #2991 supersedes just these two historical capture refusals. Keep
+        // frozen source, exact ranges, independently authored coordinates and
+        // all true collision/staleness rejection oracles intact.
+        expect(rejected.status).toBe("ok");
+        if(rejected.status!=="ok")throw Error(rejected.rejection.reason);
+        const expected=[row.declaration,...row.references].map((range,index)=>({...range,expectedText:row.name,newText:index===1?`::${newName}`:newName}));
+        expect(rejected.plan.edits).toEqual(expected);
+        const qualifiedText=applyPlan(row.source,compiled,rejected.plan.edits);
+        const qualified=compileCanonicalText({sourceText:row.source,docText:row.source,doc:compiled,stagedRootScalarReferenceRoles:true,
+          diagnostics:compiled.diagnostics,bindingIssueDiagnostics:compiled.bindingIssueDiagnostics??[]},qualifiedText);
+        expect(qualified.status).not.toBe("fatal");assertLegal(qualified.doc);
+        for(const declaration of compiled.sourceLexicalNamespace!.allDeclarations){
+          expect(qualified.doc.statementMap.statementIdByStatementIndex?.get(declaration.statementIndex)).toBe(declaration.statementId);
+        }
+        expect(qualified.doc.statementMap.elementIdByStatementIndex).toEqual(compiled.statementMap.elementIdByStatementIndex);
+        const opts=buildEvaluationOptions({compiledDocument:qualified.doc,evaluationLimitIndex:qualified.doc.document.evaluationLimitIndex});
+        observations(row,qualified.doc,evaluateElementsReferencePayload(qualified.doc.document.elements,opts));
+        const ready=prepareRustEvaluation(qualified.doc.document.elements,opts);
+        expect(ready.rustEligible).toBe(prepared.rustEligible);
+        if(ready.rustEligible)observations(row,qualified.doc,await rust.evaluateInput(ready.input));
+        record.qualifiedCapture={newName,edits:rejected.plan.edits};
+        continue;
+      }
       rejections.push({ newName, result: rejected });
       expect(rejected).toMatchObject({ status: "rejected", rejection: { reason } });
       expect("plan" in rejected).toBe(false);

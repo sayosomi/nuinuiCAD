@@ -1,4 +1,4 @@
-import { moduleExportShorthandSlotAt, moduleSemanticTargetKey } from "../dsl/moduleSemanticEditor";
+import { canonicalModuleSemanticTarget, moduleExportShorthandSlotAt, moduleSemanticTargetKey, moduleShorthandParameterTargetAt } from "../dsl/moduleSemanticEditor";
 import { preferredDslCaretHits } from "../dsl/dslCaretTarget";
 import { parseDslReferenceToken } from "../dsl/dslReferenceTokens";
 import {
@@ -35,6 +35,7 @@ export type MultiDocumentSemanticOccurrence = {
   identity: DocumentQualifiedSemanticIdentity<string>;
   location: DocumentQualifiedSourceLocation;
   backingOfExportShorthand?: DocumentQualifiedSemanticIdentity<string>;
+  backingOfParameterShorthand?: DocumentQualifiedSemanticIdentity<string>;
 };
 
 export type MultiDocumentSemanticDocumentView = {
@@ -55,6 +56,7 @@ export type MultiDocumentSemanticDocumentView = {
     identity: DocumentQualifiedSemanticIdentity<string>;
     range: DocumentTextRange;
     backingOfExportShorthand?: DocumentQualifiedSemanticIdentity<string>;
+    backingOfParameterShorthand?: DocumentQualifiedSemanticIdentity<string>;
   }[];
 };
 
@@ -114,10 +116,29 @@ export const projectDslSemanticDocumentView = (input: {
     }) ? sourceSlot.targetStatementId : undefined;
     shorthandSlots.set(`${occurrence.from}:${occurrence.to}`, { identity, directBackingStatementId: direct });
   }
+  // The Core caret policy selects the caller's value on a bare argument.
+  // Preserve that exact independently resolved label/backing relationship
+  // when projecting the same source into a saved document graph.
+  const shorthandParameters=new Map<string,DocumentQualifiedSemanticIdentity<string>>();
+  const referenceRangeCounts=new Map<string,number>();
+  for(const occurrence of index.occurrences){
+    if(occurrence.kind!=="reference")continue;
+    const range=`${occurrence.from}:${occurrence.to}`;
+    referenceRangeCounts.set(range,(referenceRangeCounts.get(range)??0)+1);
+  }
+  for(const occurrence of index.occurrences){
+    const range=`${occurrence.from}:${occurrence.to}`;
+    if(referenceRangeCounts.get(range)!==2||occurrence.kind!=="reference"||occurrence.identity.kind!=="module"||occurrence.identity.target.kind!=="moduleParameter")continue;
+    const label=moduleShorthandParameterTargetAt(input.compiled,occurrence.from,occurrence.to);
+    if(!label||moduleSemanticTargetKey(canonicalModuleSemanticTarget(input.compiled,label))!==moduleSemanticTargetKey(occurrence.identity.target))continue;
+    const identity=identityFor(occurrence.identity);
+    if(identity)shorthandParameters.set(range,identity);
+  }
   const occurrences = index.occurrences.flatMap((occurrence) => {
     const identity = identityFor(occurrence.identity);
     const range = { from: occurrence.from, to: occurrence.to };
     const pairing = shorthandSlots.get(`${range.from}:${range.to}`);
+    const parameter = shorthandParameters.get(`${range.from}:${range.to}`);
     const selected = occurrence.identity;
     const backingId = selected.kind === "module" && selected.target.kind === "moduleSource"
       ? selected.target.statementId : selected.kind === "recordValue" ? selected.statementId : undefined;
@@ -126,7 +147,8 @@ export const projectDslSemanticDocumentView = (input: {
       ? pairing.identity : undefined;
     return identity && sourceRangeIsExact(input.source.normalizedSource, range)
       ? [{ kind: occurrence.kind, identity, range,
-          ...(publicSlot && !sameIdentity(identity, publicSlot) ? { backingOfExportShorthand: publicSlot } : {}) }]
+          ...(publicSlot && !sameIdentity(identity, publicSlot) ? { backingOfExportShorthand: publicSlot } : {}),
+          ...(parameter && occurrence.kind==="reference" && !sameIdentity(identity,parameter) ? { backingOfParameterShorthand: parameter } : {}) }]
       : [];
   });
   return {
@@ -287,7 +309,8 @@ export const buildMultiDocumentSemanticOccurrenceIndex = (input: {
           kind: occurrence.kind,
           identity: occurrence.identity,
           location: qualifySourceLocation(sourceIdentityOf(supplied.source), occurrence.range),
-          ...(occurrence.backingOfExportShorthand ? { backingOfExportShorthand: occurrence.backingOfExportShorthand } : {})
+          ...(occurrence.backingOfExportShorthand ? { backingOfExportShorthand: occurrence.backingOfExportShorthand } : {}),
+          ...(occurrence.backingOfParameterShorthand ? { backingOfParameterShorthand: occurrence.backingOfParameterShorthand } : {})
         };
         occurrences.set(occurrenceKey(projected), projected);
       }
@@ -350,19 +373,22 @@ export const buildMultiDocumentSemanticOccurrenceIndex = (input: {
   };
 };
 
-/** The only permitted multi-identity hit is one exact authored slot/backing pair. */
-export const selectProvenExportShorthandBacking = (
-  shortestMatches: readonly MultiDocumentSemanticOccurrence[]
+/** Multi-identity hits can select only a proved shorthand label/backing pair. */
+const selectProvenShorthandBacking = (
+  shortestMatches: readonly MultiDocumentSemanticOccurrence[],
+  relation: "backingOfExportShorthand" | "backingOfParameterShorthand", labelKind: "declaration" | "reference"
 ): MultiDocumentSemanticOccurrence | null => {
   const identities = new Set(shortestMatches.map(occurrence => identityKey(occurrence.identity)));
   if (identities.size !== 2) return null;
-  const backings = shortestMatches.filter(occurrence => occurrence.backingOfExportShorthand && shortestMatches.some(slot =>
-      slot.kind === "declaration" &&
-      sameIdentity(slot.identity, occurrence.backingOfExportShorthand!) &&
+  const backings = shortestMatches.filter(occurrence => occurrence[relation] && shortestMatches.some(slot =>
+      slot.kind === labelKind &&
+      sameIdentity(slot.identity, occurrence[relation]!) &&
       slot.location.range.from === occurrence.location.range.from &&
       slot.location.range.to === occurrence.location.range.to));
   return backings.length === 1 ? backings[0]! : null;
 };
+export const selectProvenExportShorthandBacking = (shortestMatches: readonly MultiDocumentSemanticOccurrence[]) =>
+  selectProvenShorthandBacking(shortestMatches,"backingOfExportShorthand","declaration");
 
 export type MultiDocumentOccurrenceSelection =
   | { status: "ready"; occurrence: MultiDocumentSemanticOccurrence }
@@ -391,7 +417,9 @@ export const selectMultiDocumentSemanticOccurrenceAt = (
   );
   const identities = new Set(shortestMatches.map((occurrence) => identityKey(occurrence.identity)));
   if (identities.size === 1) return { status: "ready", occurrence: shortestMatches[0]! };
-  const backing = selectProvenExportShorthandBacking(shortestMatches);
+  const exportBacking = selectProvenExportShorthandBacking(shortestMatches);
+  const parameterBacking = selectProvenShorthandBacking(shortestMatches,"backingOfParameterShorthand","reference");
+  const backing=exportBacking&&parameterBacking?null:exportBacking??parameterBacking;
   return backing ? { status: "ready", occurrence: backing } : { status: "ambiguous" };
 };
 

@@ -246,7 +246,21 @@ describe("Issue #1448 actual production Rename semantic preservation", () => {
       record.sensitivity = { omittedEdit: "detected", wrongObservation: "detected", positiveControl: "PASS" };
       if (row.id === "C2") {
         expect(planDslRenameEditsResult(current, row.targetOffset, "Other")).toMatchObject({ status: "rejected", rejection: { reason: "same-scope-collision" } });
-        expect(planDslRenameEditsResult(current, row.targetOffset, "Taken").status).toBe("rejected");
+        // #2991: the nested collection capture can be qualified without
+        // changing either Observer or the same-scope collection control.
+        const qualified=planDslRenameEditsResult(current,row.targetOffset,"Taken");
+        expect(qualified.status).toBe("ok");
+        if(qualified.status!=="ok")throw Error(qualified.rejection.reason);
+        expect(qualified.plan.edits).toEqual(row.expectedEdits.map((edit,index)=>({...edit,newText:index===0?"Taken":"::Taken"})));
+        const qualifiedText=applyPlan(row.source,before,qualified.plan.edits);
+        const compiled=compileCanonicalText({sourceText:row.source,docText:row.source,doc:before,
+          diagnostics:before.diagnostics,bindingIssueDiagnostics:before.bindingIssueDiagnostics??[]},qualifiedText);
+        expect(compiled.status).not.toBe("fatal");expect(diagnostics(compiled.doc)).toEqual([]);
+        const opts=buildEvaluationOptions({compiledDocument:compiled.doc,evaluationLimitIndex:compiled.doc.document.evaluationLimitIndex});
+        assertOracle(row,compiled.doc,evaluateElementsReferencePayload(compiled.doc.document.elements,opts),false);
+        const ready=prepareRustEvaluation(compiled.doc.document.elements,opts);
+        expect(ready.rustEligible).toBe(true);
+        if(ready.rustEligible)assertOracle(row,compiled.doc,await rust.evaluateInput(ready.input),false);
       }
       record.disposition = "PASS";
     } catch (error) {

@@ -1,4 +1,4 @@
-import { documentFor, editorFor, mocks, setup, waitForRegisteredSourceDiagnostics, type TestDocument } from "./extensionTestFixture";
+import { documentFor, editorFor, emitDocumentChange, mocks, setup, waitForRegisteredSourceDiagnostics, type TestDocument } from "./extensionTestFixture";
 import * as vscode from "vscode";
 import { expect, inject, it } from "vitest";
 import { realpathSync } from "node:fs";
@@ -24,7 +24,8 @@ const occurrence = (file: SourceFile, source: string, context: string, token: st
   return { file, from: offset + relative, to: offset + relative + token.length, text: replacement };
 };
 const sorted = (edits: ExpectedEdit[]) => edits.sort((a,b)=>a.file.localeCompare(b.file)||a.from-b.from);
-const rename = async (texts: Record<SourceFile,string>, starts: readonly ExpectedEdit[], expected: ExpectedEdit[], collision?: string) => {
+const rename = async (texts: Record<SourceFile,string>, starts: readonly ExpectedEdit[], expected: ExpectedEdit[], collision?: string,
+  options?:{requestedName:string;selected:readonly ExpectedEdit[];undoRedo?:boolean}) => {
   const directory = realpathSync(await mkdtemp(join(tmpdir(), "nui-3000-f2-ownership-")));
   let context: ReturnType<typeof setup> | undefined;
   const previousFindFiles = Object.getOwnPropertyDescriptor(vscode.workspace,"findFiles");
@@ -66,8 +67,8 @@ const rename = async (texts: Record<SourceFile,string>, starts: readonly Expecte
         const owner=byUri.get(row.uri.toString());
         if(!owner)throw Error("Unexpected reference document");
         return {file:owner.file,from:owner.doc.offsetAt(row.range.start),to:owner.doc.offsetAt(row.range.end),text:start.text};
-      }))).toEqual(sorted(expected.map(row=>({...row,text:start.text}))));
-      const result=await provider.provideRenameEdits(native,pos,start.text,undefined as never) as unknown as {replacements:RawEdit[]};
+      }))).toEqual(sorted((options?.selected??expected).map(row=>({...row,text:start.text}))));
+      const result=await provider.provideRenameEdits(native,pos,options?.requestedName??start.text,undefined as never) as unknown as {replacements:RawEdit[]};
       expect(sorted(result.replacements.map(row=>{
         const owner=byUri.get(row.uri.toString());
         if(!owner)throw Error("Unexpected edited document");
@@ -80,6 +81,21 @@ const rename = async (texts: Record<SourceFile,string>, starts: readonly Expecte
         catch { refused=true; }
         expect(refused).toBe(true);
       }
+    }
+    if(options?.undoRedo){
+      const root=docs.get("root.nui")!;
+      const native=root as unknown as vscode.TextDocument;
+      const source=texts["root.nui"];
+      const changed=expected.filter(row=>row.file==="root.nui").sort((a,b)=>b.from-a.from).reduce((text,row)=>text.slice(0,row.from)+row.text+text.slice(row.to),source);
+      const transition=async(text:string,reason?:number)=>{
+        root.setSourceText(text);root.version++;emitDocumentChange(root,reason);
+        await waitForRegisteredSourceDiagnostics(host,root,text);
+        const snapshot=await host.languageSemanticSnapshotFor(native);
+        expect(snapshot?.sourceText).toBe(text);
+        expect(snapshot?.compiled.diagnostics).toEqual([]);
+      };
+      await transition(changed);await transition(source,1);await transition(changed,2);
+      expect(root.getText()).toBe(changed);
     }
   } finally {
     context?.subscriptions.forEach(item=>item.dispose());
@@ -144,4 +160,282 @@ it("#3000 preserves a different callee label when the public parameter is the sh
   const texts={"root.nui":root,"lib.nui":lib};
   await rename(texts,[edits[0]!,edits[2]!],edits);
   await evaluate(texts,[{name:"Tip",x:7,y:2}],edits);
+},20000);
+
+// #2991: independently authored source/after witnesses, not expectations from the rename planner.
+const captureFixtures=[
+  {
+    id: "module-definition-root",
+    source: [
+      "nui 1",
+      "module Maker() {",
+      "point Old=coordinate(x:0,y:0)",
+      "namespace Inner {",
+      "point New=coordinate(x:10,y:0)",
+      "point Use=offset(from:Old,dx:1,dy:2)",
+      "}",
+      "}",
+      "instance Shape=Maker()",
+    ].join("\n"),
+    after: [
+      "nui 1",
+      "module Maker() {",
+      "point New=coordinate(x:0,y:0)",
+      "namespace Inner {",
+      "point New=coordinate(x:10,y:0)",
+      "point Use=offset(from: ::New,dx:1,dy:2)",
+      "}",
+      "}",
+      "instance Shape=Maker()",
+    ].join("\n"),
+    edits: [
+      {"from": 29, "to": 32, "expectedText": "Old", "newText": "New"},
+      {"from": 124, "to": 127, "expectedText": "Old", "newText": " ::New"},
+    ],
+    expected: [{"name": "Use", "x": 1, "y": 2}],
+  },
+  {
+    id: "generated-receiver",
+    source: [
+      "nui 1",
+      "point A=coordinate(x:0,y:0)",
+      "point B=coordinate(x:10,y:0)",
+      "point C=coordinate(x:0,y:5)",
+      "point D=coordinate(x:10,y:5)",
+      "line Rail=segment(start:A,end:B)",
+      "line OtherRail=segment(start:C,end:D)",
+      "extract Old(source:Rail,parts:[Part:A..B])",
+      "namespace Inner {",
+      "extract New(source:OtherRail,parts:[Part:C..D])",
+      "point Use=offset(from:Old.Part#end,dx:1,dy:2)",
+      "}",
+    ].join("\n"),
+    after: [
+      "nui 1",
+      "point A=coordinate(x:0,y:0)",
+      "point B=coordinate(x:10,y:0)",
+      "point C=coordinate(x:0,y:5)",
+      "point D=coordinate(x:10,y:5)",
+      "line Rail=segment(start:A,end:B)",
+      "line OtherRail=segment(start:C,end:D)",
+      "extract New(source:Rail,parts:[Part:A..B])",
+      "namespace Inner {",
+      "extract New(source:OtherRail,parts:[Part:C..D])",
+      "point Use=offset(from: ::New.Part#end,dx:1,dy:2)",
+      "}",
+    ].join("\n"),
+    edits: [
+      {"from": 199, "to": 202, "expectedText": "Old", "newText": "New"},
+      {"from": 322, "to": 325, "expectedText": "Old", "newText": " ::New"},
+    ],
+    expected: [{"name": "Use", "x": 11, "y": 2}],
+  },
+  {
+    id: "relative-owner-qualifier",
+    source: [
+      "nui 1",
+      "namespace Outer {",
+      "point Old=coordinate(x:0,y:0)",
+      "namespace Inner {",
+      "point New=coordinate(x:10,y:0)",
+      "point Use=offset(from:Old,dx:1,dy:2)",
+      "}",
+      "}",
+    ].join("\n"),
+    after: [
+      "nui 1",
+      "namespace Outer {",
+      "point New=coordinate(x:0,y:0)",
+      "namespace Inner {",
+      "point New=coordinate(x:10,y:0)",
+      "point Use=offset(from:Outer::New,dx:1,dy:2)",
+      "}",
+      "}",
+    ].join("\n"),
+    edits: [
+      {"from": 30, "to": 33, "expectedText": "Old", "newText": "New"},
+      {"from": 125, "to": 128, "expectedText": "Old", "newText": "Outer::New"},
+    ],
+    expected: [{"name": "Use", "x": 1, "y": 2}],
+  },
+  {
+    id: "root-point-target-captured",
+    source: [
+      "nui 1",
+      "point Old=coordinate(x:0,y:0)",
+      "namespace Work {",
+      "point New=coordinate(x:10,y:0)",
+      "point Use=offset(from:Old,dx:1,dy:2)",
+      "}",
+    ].join("\n"),
+    after: [
+      "nui 1",
+      "point New=coordinate(x:0,y:0)",
+      "namespace Work {",
+      "point New=coordinate(x:10,y:0)",
+      "point Use=offset(from: ::New,dx:1,dy:2)",
+      "}",
+    ].join("\n"),
+    edits: [
+      {"from": 12, "to": 15, "expectedText": "Old", "newText": "New"},
+      {"from": 106, "to": 109, "expectedText": "Old", "newText": " ::New"},
+    ],
+    expected: [{"name": "Use", "x": 1, "y": 2}],
+  },
+  {
+    id: "inner-point-captures-outer-use",
+    source: [
+      "nui 1",
+      "point New=coordinate(x:10,y:0)",
+      "namespace Work {",
+      "point Old=coordinate(x:0,y:0)",
+      "point Use=offset(from:New,dx:1,dy:2)",
+      "point Own=offset(from:Old,dx:3,dy:4)",
+      "}",
+    ].join("\n"),
+    after: [
+      "nui 1",
+      "point New=coordinate(x:10,y:0)",
+      "namespace Work {",
+      "point New=coordinate(x:0,y:0)",
+      "point Use=offset(from: ::New,dx:1,dy:2)",
+      "point Own=offset(from:New,dx:3,dy:4)",
+      "}",
+    ].join("\n"),
+    edits: [
+      {"from": 60, "to": 63, "expectedText": "Old", "newText": "New"},
+      {"from": 106, "to": 109, "expectedText": "New", "newText": " ::New"},
+      {"from": 143, "to": 146, "expectedText": "Old", "newText": "New"},
+    ],
+    expected: [{"name": "Use", "x": 11, "y": 2}, {"name": "Own", "x": 3, "y": 4}],
+  },
+  {
+    id: "number-const-capture",
+    source: [
+      "nui 1",
+      "const Old:number=2",
+      "namespace Work {",
+      "const New:number=3",
+      "point Use=coordinate(x:Old,y:New)",
+      "}",
+    ].join("\n"),
+    after: [
+      "nui 1",
+      "const New:number=2",
+      "namespace Work {",
+      "const New:number=3",
+      "point Use=coordinate(x: ::New,y:New)",
+      "}",
+    ].join("\n"),
+    edits: [
+      {"from": 12, "to": 15, "expectedText": "Old", "newText": "New"},
+      {"from": 84, "to": 87, "expectedText": "Old", "newText": " ::New"},
+    ],
+    expected: [{"name": "Use", "x": 2, "y": 3}],
+  },
+  {
+    id: "instance-receiver-captured",
+    source: [
+      "nui 1",
+      "module M(X:number) {",
+      "point Point=coordinate(x:X,y:0)",
+      "export { Point }",
+      "}",
+      "instance Old=M(X:2)",
+      "namespace Work {",
+      "instance New=M(X:10)",
+      "point Use=offset(from:Old.Point,dx:1,dy:2)",
+      "}",
+    ].join("\n"),
+    after: [
+      "nui 1",
+      "module M(X:number) {",
+      "point Point=coordinate(x:X,y:0)",
+      "export { Point }",
+      "}",
+      "instance New=M(X:2)",
+      "namespace Work {",
+      "instance New=M(X:10)",
+      "point Use=offset(from: ::New.Point,dx:1,dy:2)",
+      "}",
+    ].join("\n"),
+    edits: [
+      {"from": 87, "to": 90, "expectedText": "Old", "newText": "New"},
+      {"from": 158, "to": 161, "expectedText": "Old", "newText": " ::New"},
+    ],
+    expected: [{"name": "Use", "x": 3, "y": 2}],
+  },
+  {
+    id: "nested-namespace-owner-capture",
+    source: [
+      "nui 1",
+      "namespace Old {",
+      "point P=coordinate(x:1,y:2)",
+      "}",
+      "namespace Work {",
+      "namespace New {",
+      "point P=coordinate(x:5,y:6)",
+      "}",
+      "point Use=offset(from:Old::P,dx:1,dy:2)",
+      "}",
+    ].join("\n"),
+    after: [
+      "nui 1",
+      "namespace New {",
+      "point P=coordinate(x:1,y:2)",
+      "}",
+      "namespace Work {",
+      "namespace New {",
+      "point P=coordinate(x:5,y:6)",
+      "}",
+      "point Use=offset(from: ::New::P,dx:1,dy:2)",
+      "}",
+    ].join("\n"),
+    edits: [
+      {"from": 16, "to": 19, "expectedText": "Old", "newText": "New"},
+      {"from": 137, "to": 140, "expectedText": "Old", "newText": " ::New"},
+    ],
+    expected: [{"name": "Use", "x": 2, "y": 4}],
+  },
+  {
+    id: "selected-shorthand-backing",
+    source: ["nui 1","const Old:number=3","module M(Old:number) {","point Use=coordinate(x:Old,y:0)","}","namespace Work {","const New:number=4","instance Shape=M(Old)","}"].join("\n"),
+    after: ["nui 1","const New:number=3","module M(Old:number) {","point Use=coordinate(x:Old,y:0)","}","namespace Work {","const New:number=4","instance Shape=M(Old: ::New)","}"].join("\n"),
+    edits:[{"from":12,"to":15,"expectedText":"Old","newText":"New"},{"from":135,"to":138,"expectedText":"Old","newText":"Old: ::New"}],
+    expected:[{"name":"Use","x":3,"y":0}],
+  },
+  {
+    id: "untouched-shorthand-backing",
+    source:["nui 1","const New:number=3","module M(New:number) {","point Use=coordinate(x:New,y:0)","}","namespace Work {","const Old:number=4","instance Shape=M(New)","point Own=coordinate(x:Old,y:0)","}"].join("\n"),
+    after:["nui 1","const New:number=3","module M(New:number) {","point Use=coordinate(x:New,y:0)","}","namespace Work {","const New:number=4","instance Shape=M(New: ::New)","point Own=coordinate(x:New,y:0)","}"].join("\n"),
+    edits:[{"from":105,"to":108,"expectedText":"Old","newText":"New"},{"from":135,"to":138,"expectedText":"New","newText":"New: ::New"},{"from":163,"to":166,"expectedText":"Old","newText":"New"}],
+    expected:[{"name":"Use","x":3,"y":0},{"name":"Own","x":4,"y":0}],
+  },
+  {
+    id:"five-level-two-qualifiers",
+    source:["nui 1","namespace Outer {","namespace A {","namespace B {","point Old=coordinate(x:0,y:0)","namespace C {","namespace D {","point New=coordinate(x:10,y:0)","namespace B {","point New=coordinate(x:20,y:0)","}","point Use=offset(from:Old,dx:1,dy:2)","}","}","}","}","}"].join("\n"),
+    after:["nui 1","namespace Outer {","namespace A {","namespace B {","point New=coordinate(x:0,y:0)","namespace C {","namespace D {","point New=coordinate(x:10,y:0)","namespace B {","point New=coordinate(x:20,y:0)","}","point Use=offset(from:A::B::New,dx:1,dy:2)","}","}","}","}","}"].join("\n"),
+    edits:[{"from":58,"to":61,"expectedText":"Old","newText":"New"},{"from":210,"to":213,"expectedText":"Old","newText":"A::B::New"}],
+    expected:[{"name":"Use","x":1,"y":2}],
+  },
+ ] as const;
+it.each(captureFixtures.flatMap(fixture=>[false,true].map(saved=>({fixture,saved}))))("#2991 capture-safe F2 $fixture.id saved=$saved",async({fixture,saved})=>{
+  const importLine=saved?'\nimport "./lib.nui" as unused':"";
+  const source=fixture.source.replace("nui 1","nui 1"+importLine);
+  const after=fixture.after.replace("nui 1","nui 1"+importLine);
+  const edits:ExpectedEdit[]=fixture.edits.map(row=>({file:"root.nui",from:row.from+importLine.length,to:row.to+importLine.length,text:row.newText}));
+  expect([...edits].sort((a,b)=>b.from-a.from).reduce((text,row)=>text.slice(0,row.from)+row.text+text.slice(row.to),source)).toBe(after);
+  const selected=edits.filter(row=>source.slice(row.from,row.to)==="Old");
+  const texts={"root.nui":source,"lib.nui":library};
+  await rename(texts,[selected[0]!,selected[1]!],edits,undefined,{requestedName:"New",selected,undoRedo:fixture.id==="inner-point-captures-outer-use"&&saved});
+  await evaluate(texts,fixture.expected,edits);
+},20000);
+
+it("#2991 qualifies a renamed instance receiver of a real saved external Module public member",async()=>{
+  const lib=["nui 1","export module Maker(X:number) {","point Point=coordinate(x:X,y:0)","export { Point }","}"].join("\n");
+  const root=["nui 1",'import "./lib.nui" as lib',"instance Old=lib::Maker(X:2)","namespace Work {","instance New=lib::Maker(X:10)","point Use=offset(from:Old.Point,dx:1,dy:2)","}"].join("\n");
+  const edits=[occurrence("root.nui",root,"instance Old=","Old","New"),occurrence("root.nui",root,"Old.Point","Old"," ::New")];
+  const texts={"root.nui":root,"lib.nui":lib};
+  await rename(texts,edits,edits,undefined,{requestedName:"New",selected:edits,undoRedo:true});
+  await evaluate(texts,[{name:"Use",x:3,y:2}],edits);
 },20000);

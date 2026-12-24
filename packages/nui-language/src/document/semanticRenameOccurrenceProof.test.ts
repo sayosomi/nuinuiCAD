@@ -60,6 +60,24 @@ describe("whole-source rename occurrence proof", () => {
     }
   });
 
+  it("#2991 proves a qualification only for its exact old declaration and authored reference",()=>{
+    const before=initial();
+    const reader=text.indexOf("from: Base")+6;
+    const edits=baseEdits("Near").map(edit=>edit.from===reader?{...edit,newText:"::Near"}:edit);
+    const after=next(before,apply(text,edits));
+    const root=before.sourceLexicalNamespace!.allDeclarations.find(item=>item.name==="Base")!;
+    const inner=before.sourceLexicalNamespace!.allDeclarations.find(item=>item.name==="Near")!;
+    const qualification={from:reader,to:reader+4,declarationStatementId:root.statementId};
+    expect(after.diagnostics).toEqual([]);
+    expect(semanticRenameOccurrencesRemainStable(before,after,edits,[qualification])).toBe(true);
+    expect(semanticRenameOccurrencesRemainStable(before,after,edits)).toBe(false);
+    expect(semanticRenameOccurrencesRemainStable(before,after,edits,[{...qualification,declarationStatementId:inner.statementId}])).toBe(false);
+    expect(semanticRenameOccurrencesRemainStable(before,after,edits,[{...qualification,from:reader+1}])).toBe(false);
+    expect(semanticRenameOccurrencesRemainStable(before,after,edits,[qualification,qualification])).toBe(false);
+    const captured=baseEdits("Near");
+    expect(semanticRenameOccurrencesRemainStable(before,next(before,apply(text,captured)),captured,[qualification])).toBe(false);
+  });
+
   it("rejects missing, overlapping, stale or different-candidate edit receipts", () => {
     const before = initial();
     const edits = baseEdits("Anchor");

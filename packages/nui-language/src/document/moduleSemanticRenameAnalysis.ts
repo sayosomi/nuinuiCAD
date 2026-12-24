@@ -597,7 +597,7 @@ const unusedStyleWarningOwners = (compiled:CompiledDslDocument):((diagnostic:Dsl
  * Every existing and proposed diagnostic must be an explicitly supported,
  * owner-qualified warning, and the complete multiset must be unchanged.
  * No rename target kind is privileged and unknown severities/codes fail closed. */
-const equivalentRenameDiagnostics = (before:CompiledDslDocument,after:CompiledDslDocument):boolean => {
+export const equivalentRenameDiagnostics = (before:CompiledDslDocument,after:CompiledDslDocument):boolean => {
   if(before.diagnostics.length!==after.diagnostics.length)return false;
   if(!before.diagnostics.length)return true;
   const beforeOwner=unusedStyleWarningOwners(before),afterOwner=unusedStyleWarningOwners(after);

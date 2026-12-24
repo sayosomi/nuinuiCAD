@@ -661,12 +661,8 @@ describe("VS Code native nui rename provider", () => {
       "}"
     ].join("\n");
     const { document: captureDocument, provider: captureProvider } = providerFor(captureSource);
-    expect(() => editsAt(
-      captureProvider,
-      captureDocument,
-      positionAtText(captureDocument, captureSource, "= outer", "= ".length),
-      "inner"
-    )).toThrow("Rename would change the reference resolved by 'outer'.");
+    const qualifiedEdit=editsAt(captureProvider,captureDocument,positionAtText(captureDocument,captureSource,"= outer","= ".length),"inner");
+    expect(applyWorkspaceEdits(captureSource,captureDocument,qualifiedEdit!.edits)).toBe(captureSource.replace("const outer:","const inner:").replace("= outer","= ::inner"));
 
     const moduleCollisionSource = [
       "nui 1",
