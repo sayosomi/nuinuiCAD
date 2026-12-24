@@ -61,7 +61,12 @@ describe("#3013 common native publication evidence on a registered source edit",
       const expected=source.slice(0,from)+"D"+source.slice(from+1);
       expect(doc.getText()).toBe(expected);expect(patches).toEqual([{from,to:from+1,text:"D"}]);
       expect(compareObservedRuntimeReplay(first.observation,second.observation)).toEqual({status:"stale-request"});
-      await currentCompleted(expected);await undo();expect(doc.getText()).toBe(source);
+      const edited=await currentCompleted(expected);
+      const editedInput=prepareRustEvaluation(edited.document.elements,buildEvaluationOptions({compiledDocument:edited,evaluationLimitIndex:undefined}));
+      const evaluated=evaluationPayloadToResult(await rust.evaluateInput(editedInput.input));
+      expect(evaluated.errors).toEqual([]);
+      expect([...evaluated.computedGeometry.values()].filter(row=>row.kind==="point"&&row.name==="Reader").map(row=>row.kind==="point"&&[row.x,row.y])).toEqual([[20,10],[100,10]]);
+      await undo();expect(doc.getText()).toBe(source);
     });
   });
 });

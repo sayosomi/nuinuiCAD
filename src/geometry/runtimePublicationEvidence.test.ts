@@ -7,6 +7,7 @@ import {
   inspectRuntimePublication, observeRuntimePublication, replayCurrentPreparedRuntime, runtimePublicationFields
 } from "./runtimePublicationEvidence";
 import { equalFinite } from "./runtimePublicationEquality";
+import { evaluateConditionExpressionWithTrace } from "../scalars/conditionEvaluationTrace";
 
 const payload = (): EvaluationPayload => ({
   computedGeometry: [{ kind: "point", elementId: "p", name: "P", x: 0, y: 2 }],
@@ -37,6 +38,46 @@ describe("runtime publication evidence (consistency, not edit authority)", () =>
       expect(() => decodeRuntimePublicationWithLegacyCardinality(raw)).toThrow("Duplicate structured Pick publication");
     }
   );
+
+  it("distinguishes specialized duplicate scalar rows from malformed rows",()=>{
+    const binding={bindingId:"binding:x",evaluation:{status:"ok",type:{kind:"number"},value:{kind:"number",value:2}}} as const;
+    const version={versionId:"decl:x",statementId:"decl:x",bindingId:"binding:x",status:"inactive-control"} as const;
+    expect(inspectRuntimePublication({...payload(),computedScalarBindings:[binding]}).status).toBe("decoded");
+    expect(inspectRuntimePublication({...payload(),computedScalarBindings:[binding,binding]}))
+      .toEqual({status:"duplicate-publication",field:"computedScalarBindings"});
+    expect(inspectRuntimePublication({...payload(),computedScalarBindingVersions:[version]}).status).toBe("decoded");
+    expect(inspectRuntimePublication({...payload(),computedScalarBindingVersions:[version,version]}))
+      .toEqual({status:"duplicate-publication",field:"computedScalarBindingVersions"});
+    expect(inspectRuntimePublication({...payload(),computedScalarBindingVersions:[{...version,versionId:""}]}))
+      .toEqual({status:"malformed-publication"});
+  });
+
+  it("preserves duplicate classification for specialized condition and modifier maps",()=>{
+    const {trace}=evaluateConditionExpressionWithTrace({kind:"booleanLiteral",span:{start:0,end:1},value:true,type:{kind:"boolean"}},
+      {lookupBinding:()=>({status:"ok",type:{kind:"boolean"},value:{kind:"boolean",value:true}})});
+    const condition={elementId:"condition",trace};
+    const modifier={elementId:"p",resolution:{
+      visible:{value:true,winner:null},widthPx:{value:2,winner:null},lineType:{value:"solid",winner:null},
+      color:{value:{kind:"themeRole",role:"foreground"},winner:null},fill:{value:null,winner:null},
+      fillOpacity:{value:1,winner:null},background:{value:{kind:"none"},winner:null}
+    }} as const;
+    expect(inspectRuntimePublication({...payload(),conditionEvaluationTraces:[condition]}).status).toBe("decoded");
+    expect(inspectRuntimePublication({...payload(),conditionEvaluationTraces:[condition,condition]}))
+      .toEqual({status:"duplicate-publication",field:"conditionEvaluationTraces"});
+    expect(inspectRuntimePublication({...payload(),effectiveDrawingModifierResolutions:[modifier]}).status).toBe("decoded");
+    expect(inspectRuntimePublication({...payload(),effectiveDrawingModifierResolutions:[modifier,modifier]}))
+      .toEqual({status:"duplicate-publication",field:"effectiveDrawingModifierResolutions"});
+  });
+
+  it("rejects missing or empty keys on every decoded map, including instance and stage rows",()=>{
+    const geometry=payload().computedGeometry[0];
+    expect(inspectRuntimePublication({...payload(),instanceBaseGeometry:[{geometry:[]}]} as unknown as EvaluationPayload))
+      .toEqual({status:"malformed-publication",field:"instanceBaseGeometry"});
+    expect(inspectRuntimePublication({...payload(),transformationStageGeometry:[{geometry}]} as unknown as EvaluationPayload))
+      .toEqual({status:"malformed-publication",field:"transformationStageGeometry"});
+    expect(inspectRuntimePublication({...payload(),transformationStageGeometry:[{key:"",geometry}]}))
+      .toEqual({status:"malformed-publication",field:"transformationStageGeometry"});
+  });
 
   it("requires a well-shaped finite drawable and mandatory publication fields", () => {
     const raw = payload();
@@ -86,6 +127,16 @@ describe("runtime publication evidence (consistency, not edit authority)", () =>
     expect(compareObservedRuntimeReplay(initial, replay)).toEqual({ status: "malformed-publication" });
     current = false;
     expect(compareObservedRuntimeReplay(initial, replay)).toEqual({ status: "stale-request" });
+  });
+
+  it("refuses holes introduced into observed raw or input arrays",()=>{
+    const request={},raw=payload(),prepared=point(),original=observe(request,prepared,raw),replay=observe(request);
+    delete raw.evaluatedElementIds[0];
+    expect(compareObservedRuntimeReplay(original,replay)).toEqual({status:"malformed-publication"});
+    raw.evaluatedElementIds[0]="p";
+    delete prepared.input.elements[0];
+    expect(compareObservedRuntimeReplay(original,replay)).toEqual({status:"input-mismatch"});
+    expect(equalFinite(new Array(1),[undefined])).toBe(false);
   });
 
   it("preserves optional wire absence and rejects unknown publication fields",()=>{

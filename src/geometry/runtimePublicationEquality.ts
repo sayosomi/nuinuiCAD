@@ -7,9 +7,16 @@ export const equalFinite = (left: unknown, right: unknown): boolean => {
     return typeof left === "number" && typeof right === "number" && Number.isFinite(left) && Object.is(left, right);
   if (left === null || right === null || typeof left !== "object" || typeof right !== "object")
     return left === right;
-  if (Array.isArray(left) || Array.isArray(right))
-    return Array.isArray(left) && Array.isArray(right) && left.length === right.length &&
-      left.every((item, index) => equalFinite(item, right[index]));
+  if (Array.isArray(left) || Array.isArray(right)) {
+    if (!Array.isArray(left) || !Array.isArray(right) || left.length !== right.length ||
+        Object.keys(left).length !== left.length || Object.keys(right).length !== right.length) return false;
+    // Sparse/mutated arrays are not JSON wire publications. Array.every
+    // silently skips deleted indices, so check both indexed presences.
+    for (let index=0;index<left.length;index++) {
+      if (!Object.hasOwn(left,index)||!Object.hasOwn(right,index)||!equalFinite(left[index],right[index])) return false;
+    }
+    return true;
+  }
   if (left instanceof Map || right instanceof Map)
     return left instanceof Map && right instanceof Map && left.size === right.size &&
       [...left].every(([id, value]) => typeof id === "string" && right.has(id) && equalFinite(value, right.get(id)));

@@ -1,4 +1,4 @@
-import { evaluationPayloadToResult, isComputedGeometryPublicationShape, type EvaluationPayload } from "./evaluationPayload";
+import { evaluationPayloadToResult, isComputedGeometryPublicationShape, ScalarOutputDecodeError, DrawingModifierInspectionDecodeError, type EvaluationPayload } from "./evaluationPayload";
 import { equalFinite } from "./runtimePublicationEquality";
 import type { EvaluationResultWithDrawingModifierInspection } from "../model/drawingModifierInspectionRuntime";
 import type { PreparedRustEvaluation } from "./rustEvaluationRunner";
@@ -106,6 +106,8 @@ export const inspectRuntimePublication = (raw: EvaluationPayload): DecodedPublic
     for (const field of fields) {
       const {collection,validation}=fieldPolicy(field);
       const table=result[field];
+      if(collection==="map"&&table!==undefined&&(!(table instanceof Map)||
+          [...table.keys()].some(key=>typeof key!=="string"||key.length===0)))return {status:"malformed-publication",field};
       if (validation==="drawable" && (!(table instanceof Map) ||
           [...table.values()].some(row=>!isComputedGeometryPublicationShape(row)))) return {status:"malformed-publication",field};
       if (validation==="instance-drawables" && (!(table instanceof Map) || [...table.values()].some(rows=>
@@ -121,9 +123,11 @@ export const inspectRuntimePublication = (raw: EvaluationPayload): DecodedPublic
       }
     }
     return { status: "decoded", result };
-  } catch {
-    // A specialized parser rejects malformed scalar/trace/inspection rows;
-    // its typed schema remains the authority for the field's shape.
+  } catch (error) {
+    // Reuse the specialized parser's positive duplicate classification
+    // without reimplementing its key or schema rules in this adapter.
+    if ((error instanceof ScalarOutputDecodeError || error instanceof DrawingModifierInspectionDecodeError) &&
+      error.duplicatePublicationField) return {status:"duplicate-publication",field:error.duplicatePublicationField};
     return { status: "malformed-publication" };
   }
 };
