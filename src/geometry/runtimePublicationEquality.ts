@@ -48,7 +48,7 @@ export const isRuntimePublicationData=(value:unknown,allowDecodedCollections=tru
         if(Object.getPrototypeOf(current)!==Array.prototype||Reflect.ownKeys(current).length!==current.length+1)return false;
         for(let index=0;index<current.length;index++){
           const descriptor=Object.getOwnPropertyDescriptor(current,String(index));
-          if(!descriptor||!Object.hasOwn(descriptor,"value")||!visit(descriptor.value))return false;
+          if(!descriptor||!descriptor.enumerable||!Object.hasOwn(descriptor,"value")||!visit(descriptor.value))return false;
         }
         return true;
       }
@@ -66,7 +66,7 @@ export const isRuntimePublicationData=(value:unknown,allowDecodedCollections=tru
       for(const key of Reflect.ownKeys(current)){
         if(typeof key!=="string")return false;
         const descriptor=Object.getOwnPropertyDescriptor(current,key);
-        if(!descriptor||!Object.hasOwn(descriptor,"value")||!visit(descriptor.value))return false;
+        if(!descriptor||!descriptor.enumerable||!Object.hasOwn(descriptor,"value")||!visit(descriptor.value))return false;
       }
       return true;
     }finally{visiting.delete(current);}

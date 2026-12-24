@@ -33,6 +33,17 @@ describe("runtime publication evidence (consistency, not edit authority)", () =>
   it("validates all decoded collection domains and rejects non-wire data before projection",()=>{
     const result=evaluationPayloadToResult(payload());
     expect(validateDecodedRuntimePublication(result)).toEqual({status:"valid-decoded-publication"});
+    const inherited=Object.create(payload());
+    expect(inspectRuntimePublication(inherited)).toEqual({status:"malformed-publication"});
+    const getter=vi.fn(()=>{throw Error("must not read inherited field");});
+    const proto=Object.defineProperty(payload(),"errors",{get:getter,enumerable:true});
+    expect(inspectRuntimePublication(Object.create(proto))).toEqual({status:"malformed-publication"});
+    expect(getter).not.toHaveBeenCalled();
+    const hidden=payload();Object.defineProperty(hidden,"warnings",{enumerable:false});
+    expect(inspectRuntimePublication(hidden)).toEqual({status:"malformed-publication"});
+    const metadata=Object.defineProperty({x:0},"hidden",{value:"not wire"});
+    expect(isRuntimePublicationData(metadata)).toBe(false);
+
     for(const [field,policy] of Object.entries(runtimePublicationFields)){
       if(policy.collection==="scalar")continue;
       const malformed={...result,[field]:policy.collection==="ordered"?new Map():[]};

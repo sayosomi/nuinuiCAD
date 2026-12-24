@@ -89,7 +89,7 @@ export const validateDecodedRuntimePublication=(result:EvaluationResultWithDrawi
   try{
     if(!result||Object.getPrototypeOf(result)!==Object.prototype||
       Reflect.ownKeys(result).some(key=>typeof key!=="string"||!Object.hasOwn(runtimePublicationFields,key)||
-        !Object.hasOwn(Object.getOwnPropertyDescriptor(result,key)??{},"value")))return {status:"malformed-publication"};
+        (!Object.hasOwn(Object.getOwnPropertyDescriptor(result,key)??{},"value")||!Object.getOwnPropertyDescriptor(result,key)?.enumerable)))return {status:"malformed-publication"};
   }catch{return {status:"malformed-publication"};}
   for(const field of fields){
     const {collection,validation,required}=fieldPolicy(field);
@@ -122,34 +122,35 @@ export const validateDecodedRuntimePublication=(result:EvaluationResultWithDrawi
  * Existing specialized parsers still own the schema for their fields.
  * This receipt proves decoding, NOT completeness against compiler owners. */
 export const inspectRuntimePublication = (raw: EvaluationPayload): DecodedPublication => {
-  if (!raw || typeof raw !== "object" || Array.isArray(raw) ||
-      Reflect.ownKeys(raw).some(field => typeof field!=="string"||!Object.hasOwn(runtimePublicationFields, field)||
-        !Object.hasOwn(Object.getOwnPropertyDescriptor(raw,field)??{},"value"))) return { status: "malformed-publication" };
-  for (const field of fields) {
-    const policy=fieldPolicy(field);
-    if(policy.required && (raw[field]===undefined || (policy.collection!=="scalar"&&!Array.isArray(raw[field])))) {
-      return {status:"malformed-publication",field};
+  try{
+    // Read own enumerable data descriptors before any field lookup. Build
+    // the decoder input with no prototype so absent optional fields cannot
+    // be supplied by inheritance (nor execute an inherited getter).
+    if(!raw||Object.getPrototypeOf(raw)!==Object.prototype)return {status:"malformed-publication"};
+    const ownRaw=Object.create(null) as EvaluationPayload;
+    for(const field of Reflect.ownKeys(raw)){
+      if(typeof field!=="string"||!Object.hasOwn(runtimePublicationFields,field))return {status:"malformed-publication"};
+      const descriptor=Object.getOwnPropertyDescriptor(raw,field);
+      if(!descriptor||!descriptor.enumerable||!Object.hasOwn(descriptor,"value"))return {status:"malformed-publication"};
+      Reflect.set(ownRaw,field,descriptor.value);
     }
-  }
-  if (!Number.isInteger(raw.evaluationLimitIndex) || raw.evaluationLimitIndex < 0) {
-    return { status: "malformed-publication", field: "evaluationLimitIndex" };
-  }
-  for (const field of fields) {
-    const value = raw[field], collection = fieldPolicy(field).collection;
-    if (value !== undefined && collection !== "scalar" && !Array.isArray(value)) return { status: "malformed-publication", field };
-    // Validate protocol data is finite before a specialized parser can discard an invalid row.
-    if (!isRuntimePublicationData(value,false)) return { status: "malformed-publication", field };
-  }
-  try {
-    const result = evaluationPayloadToResult(raw);
+    for(const field of fields){
+      const policy=fieldPolicy(field),value=ownRaw[field];
+      if(policy.required&&(value===undefined||policy.collection!=="scalar"&&!Array.isArray(value)))
+        return {status:"malformed-publication",field};
+      if(value!==undefined&&policy.collection!=="scalar"&&!Array.isArray(value))return {status:"malformed-publication",field};
+      if(!isRuntimePublicationData(value,false))return {status:"malformed-publication",field};
+    }
+    if(!Number.isSafeInteger(ownRaw.evaluationLimitIndex)||ownRaw.evaluationLimitIndex<0)return {status:"malformed-publication",field:"evaluationLimitIndex"};
+    const result = evaluationPayloadToResult(ownRaw);
     const schema=validateDecodedRuntimePublication(result);
     if(schema.status!=="valid-decoded-publication")return schema;
     for (const field of fields) {
       const {collection}=fieldPolicy(field);
-      if ((collection === "map" || collection === "set") && !sameCardinality(raw, result, field)) {
+      if ((collection === "map" || collection === "set") && !sameCardinality(ownRaw, result, field)) {
         return { status: "duplicate-publication", field };
       }
-      if (collection === "scalar" && raw[field] !== undefined && result[field] === undefined) {
+      if (collection === "scalar" && ownRaw[field] !== undefined && result[field] === undefined) {
         return { status: "malformed-publication", field };
       }
     }
@@ -253,7 +254,10 @@ export const compareObservedRuntimeReplay = (
       !equalFinite(after.prepared.input, after.input) || !equalFinite(before.input, after.input)) {
     return { status: "input-mismatch" };
   }
-  if (!equalFinite(before.payload, before.raw) || !equalFinite(after.payload, after.raw) ||
+  if (!isRuntimePublicationData(before.payload,false)||!isRuntimePublicationData(after.payload,false)||
+      validateDecodedRuntimePublication(original.result).status!=="valid-decoded-publication"||
+      validateDecodedRuntimePublication(replay.result).status!=="valid-decoded-publication"||
+      !equalFinite(before.payload, before.raw) || !equalFinite(after.payload, after.raw) ||
       !equalFinite(original.result, before.snapshot) || !equalFinite(replay.result, after.snapshot)) {
     return { status: "malformed-publication" };
   }

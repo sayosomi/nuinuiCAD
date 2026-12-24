@@ -56,6 +56,15 @@ it("#3013 native evidence is tied to the actual process response and exact prepa
     if(decodedForged.status!=="decoded")throw Error("Expected projector negative");
     expect(verifyRuntimeScheduleCensus(compiled,prepared,decodedForged.result))
       .toEqual({status:"schedule-mismatch",fields:["mirrorCopyPreviews"]});
+    const hiddenRaw=structuredClone(raw);
+    Object.defineProperty(hiddenRaw.mirrorCopyPreviews![0]!.preview,"forgedOwnerId",{value:"other"});
+    expect(inspectRuntimePublication(hiddenRaw)).toEqual({status:"malformed-publication",field:"mirrorCopyPreviews"});
+    const hiddenPreview=new Map(a.observation.result.mirrorCopyPreviews);
+    const hiddenRow=structuredClone(hiddenPreview.get(previews[0]!.elementId)!);
+    Object.defineProperty(hiddenRow,"forgedOwnerId",{value:"other"});
+    hiddenPreview.set(previews[0]!.elementId,hiddenRow);
+    expect(verifyRuntimeScheduleCensus(compiled,prepared,{...a.observation.result,mirrorCopyPreviews:hiddenPreview}))
+      .toEqual({status:"malformed-schedule-publication",field:"mirrorCopyPreviews"});
     const previewId=previews[0]!.elementId;
     expect(verifyStaticRuntimePublicationCensus(census.census,{...a.observation.result,mirrorCopyPreviews:new Map([[previewId,undefined]]) as never}))
       .toEqual({status:"publication-type-mismatch",field:"mirrorCopyPreviews",key:previewId});
