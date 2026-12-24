@@ -2,7 +2,7 @@ import { dslAuthoredStatementOwnsCaret, preferredDslCaretHits } from "./dslCaret
 import type { CompiledDslDocument } from "./dslDocument";
 import { sourceOwnerByRuntimeElementId, type SourceOwner } from "./sourceOwnership";
 import type { SourceSnapshot } from "./logicalStatementSourceMap";
-import { authoredGeometrySemanticCandidates, sourceAndCompiledMatch, type DslAuthoredGeometrySemanticTarget, type SemanticCandidate } from "./dslAuthoredGeometrySemanticSites";
+import { authoredGeometrySemanticCandidates, authoredGeometryReadOnlyAuthority, authoredGeometrySiteOwner, type DslAuthoredGeometrySemanticTarget, type SemanticCandidate } from "./dslAuthoredGeometrySemanticSites";
 
 export type DslCanvasRevealFailureReason =
   | "source-mismatch"
@@ -134,7 +134,8 @@ export const queryDslCanvasRevealSourceTarget = ({
   position,
   statementOwnerEnvelope
 }: DslCanvasRevealSourceQueryInput): DslCanvasRevealSourceQueryResult => {
-  if (!sourceAndCompiledMatch(source, compiled)) return { status: "failed", reason: "source-mismatch" };
+  const authority=authoredGeometryReadOnlyAuthority(source,compiled);
+  if(!authority)return {status:"failed",reason:"source-mismatch"};
   if (!Number.isInteger(position) || position < 0 || position > source.normalizedSource.length) {
     return { status: "failed", reason: "invalid-position" };
   }
@@ -153,7 +154,8 @@ export const queryDslCanvasRevealSourceTarget = ({
       );
     const semantic = matches[0];
     const length = (candidate: SemanticCandidate) => candidate.range.to - candidate.range.from;
-    if (semantic && (!matches[1] || length(matches[1]) > length(semantic))) {
+    if (semantic && (!matches[1] || length(matches[1]) > length(semantic))&&
+      authoredGeometrySiteOwner(authority,semantic.sourceStatementIndex,semantic.range)) {
       const target: DslCanvasRevealSemanticTarget = semantic.kind === "geometry-reference"
         ? {
             kind: semantic.kind,

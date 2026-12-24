@@ -56,10 +56,10 @@ export const sourceOperationGraphDocument = (context: ModuleRuntimeContext, docu
   return { status: "ready" as const, document, node };
 };
 
-export const sourceOperationGraphContext = (compiled: CompiledDslDocument) => {
+const sourceOperationGraphContextForPurpose = (compiled: CompiledDslDocument, purpose:"authoring"|"read-only") => {
   const context = compiled.moduleRuntimeContext;
   if (!context?.valid || context.analysis.graph !== context.graph || !context.graph.valid ||
-      context.graph.rootPurpose === "formal-output" || context.rootDocumentId !== context.graph.rootDocumentId) {
+      (purpose==="authoring"&&context.graph.rootPurpose === "formal-output") || context.rootDocumentId !== context.graph.rootDocumentId) {
     return failure("missing", "graph");
   }
   const root = sourceOperationGraphDocument(context, context.rootDocumentId);
@@ -79,6 +79,12 @@ export const sourceOperationGraphContext = (compiled: CompiledDslDocument) => {
   }
   return { status: "ready" as const, context, rootDocument: root.document };
 };
+
+/** Authoring operations retain the existing formal-output refusal. */
+export const sourceOperationGraphContext=(compiled:CompiledDslDocument)=>sourceOperationGraphContextForPurpose(compiled,"authoring");
+/** Read-only geometry navigation may inspect a formal-output graph, but
+ * the exact root/analysis/source ownership checks remain identical. */
+export const sourceOperationReadOnlyGraphContext=(compiled:CompiledDslDocument)=>sourceOperationGraphContextForPurpose(compiled,"read-only");
 
 /** Borrow the exact current graph root for a caller-provided Source snapshot. */
 export const sourceOperationGraphRootForSnapshot = (compiled:CompiledDslDocument, source:SourceSnapshot) => {

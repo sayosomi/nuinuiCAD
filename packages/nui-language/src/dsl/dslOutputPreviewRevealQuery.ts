@@ -1,3 +1,4 @@
+import { sourceAndCompiledMatch } from "./sourceOwnership";
 import { selectGeometrySetTemplates, type GeometrySetSelectionDocument } from "./geometrySetRuntimeSelection";
 import { queryDslAuthoredStatementAtCaret } from "./dslNavigationQuery";
 import type { ElementId } from "../types/geometry";
@@ -223,12 +224,6 @@ const targetFromCanvasSourceTarget = (
   }
   return sourceTargetForStatementIndex(compiled, target.sourceStatementIndex);
 };
-
-const sourceAndCompiledMatch = (source: SourceSnapshot, compiled: CompiledDslDocument): boolean =>
-  !source.normalizedSource.includes("\r") &&
-  compiled.spans.sourceMap.source === source.normalizedSource &&
-  compiled.spans.sourceMap.sourceRevision === source.sourceRevision &&
-  compiled.statementMap?.sourceRevision === source.sourceRevision;
 
 const uniqueRuntimeElementIds = (
   candidates: readonly (ElementId | null)[],

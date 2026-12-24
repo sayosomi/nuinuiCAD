@@ -1,6 +1,6 @@
 import type { CompiledDslDocument } from "./dslDocument";
 import type { SourceSnapshot } from "./logicalStatementSourceMap";
-import { authoredGeometrySemanticCandidates, exactAuthoredGeometryRange, sourceAndCompiledMatch } from "./dslAuthoredGeometrySemanticSites";
+import { authoredGeometrySemanticCandidates, authoredGeometryReadOnlyAuthority, authoredGeometryDeclarationCandidates, authoredGeometrySiteOwner } from "./dslAuthoredGeometrySemanticSites";
 import { preferredDslCaretHits } from "./dslCaretTarget";
 import { referenceSpellingGroupPath } from "./dslReferenceSpellingSite";
 import { formatDslSourceReference, parseDslAuthoredGeometryOperandReference, parseDslSourceReference, type DslReferencePath, type DslSourceReference } from "./dslReferenceTokens";
@@ -50,20 +50,15 @@ export const queryDslSourceGeometryReferenceCopy = (
   const namespace = compiled.sourceLexicalNamespace;
   const analysis = compiled.moduleSemanticAnalysis ?? compiled.sourceSemanticAnalysis;
   const map = compiled.statementMap;
-  if (!sourceAndCompiledMatch(source, compiled) || compiled.majorVersion !== 1 || !namespace || !map ||
+  const authority=authoredGeometryReadOnlyAuthority(source,compiled);
+  if (!authority || compiled.majorVersion !== 1 || !namespace || !map ||
       !Number.isSafeInteger(caret) || caret < 0 || caret > source.normalizedSource.length) return [];
   type Hit = {
     index: number; range: { from: number; to: number };
     declaration?: string; operand?: { text: string; target: ModuleGeometrySourceTarget | null };
   };
   const hits: Hit[] = [];
-  for (const declaration of namespace.allDeclarations) {
-    if (!declaration.nameSpan || !(declaration.kind === "geometry" && declaration.statement.kind === "element" &&
-        !declaration.statement.extractPart && moduleGeometryInterfaceTypeOfElement(declaration.statement) || declaration.kind === "typedDeclaration" &&
-        declaration.statement.kind === "typedDeclaration" && isDslGeometryValueType(declaration.statement.valueType))) continue;
-    const range = exactAuthoredGeometryRange(source, compiled, declaration.statementIndex, declaration.nameSpan);
-    if (range) hits.push({ range, index: declaration.statementIndex, declaration: declaration.statementId });
-  }
+  for(const declaration of authoredGeometryDeclarationCandidates(authority))hits.push(declaration);
   if (analysis) {
     for (const site of authoredGeometrySemanticCandidates(source, compiled, analysis, true, "reference-copy")) {
       if (site.kind !== "geometry-reference" || site.exactOccurrence === "export-entry") continue;
@@ -79,6 +74,8 @@ export const queryDslSourceGeometryReferenceCopy = (
   if (!hit || preferred.some(other => other.index !== hit.index || other.range.from !== hit.range.from ||
     other.range.to !== hit.range.to || other.declaration !== hit.declaration ||
     other.operand?.target !== hit.operand?.target)) return [];
+  const hitOwner=authoredGeometrySiteOwner(authority,hit.index,hit.range);
+  if(!hitOwner||(hit.declaration!==undefined&&hit.declaration!==hitOwner.statementId))return [];
   const useScope = namespace.scopeIndex.scopeOfStatement.get(hit.index);
   if (!useScope) return [];
   const closedOwner = (index: number) => staticSourceOwnerForStatement(namespace, index)?.boundary;
