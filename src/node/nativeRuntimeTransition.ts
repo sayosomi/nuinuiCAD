@@ -1,5 +1,5 @@
 import type { LastGoodDslDocument } from "@nuinuicad/nui-language/document";
-import { proveModuleTopologyImpact, checkRuntimeDependencyActivationSelections, typedRuntimeImpactClosure, typedDependencyTopologyChangedSources, type RuntimeImpactSeeds, type RuntimeImpactClosure } from "@nuinuicad/nui-language";
+import { canonicalTransformationStageIdentity, proveModuleTopologyImpact, checkRuntimeDependencyActivationSelections, typedRuntimeImpactClosure, typedDependencyTopologyChangedSources, type RuntimeImpactSeeds, type RuntimeImpactClosure } from "@nuinuicad/nui-language";
 import type { PreparedRustEvaluation } from "../geometry/rustEvaluationRunner";
 import { verifySameRosterRuntimeRetention, verifyRuntimeRetention, type RuntimeRosterPlan } from "../geometry/runtimeTransition";
 import { equalFinite } from "../geometry/runtimePublicationEquality";
@@ -181,9 +181,12 @@ export const proveNativeRecipeRelease=(request:object,before:TransitionFrame,aft
   // A checkpoint owner may have a new final row without a new construction
   // capture. Only reached element-construction endpoints can alter captures.
   const constructionCaptures=new Set([...affected.elements].filter(id=>affected.endpointIds.has("element:"+id)));
+  const a=canonicalTransformationStageIdentity(before.compiled),b=canonicalTransformationStageIdentity(after.compiled);
+  const c=canonicalTransformationStageIdentity(before.frame.compiled),d=canonicalTransformationStageIdentity(after.frame.compiled);
+  if(!a||!b||!c||!d||!equalFinite(a,c)||!equalFinite(b,d))return {status:"unproved-dependency-graph"};
   const retained=verifyRuntimeRetention(
     {compiled:before.compiled,prepared:before.prepared,result:old,closure:affected},
-    {compiled:after.compiled,prepared:after.prepared,result,closure:affected},new Set(),roster,{constructionCaptures});
+    {compiled:after.compiled,prepared:after.prepared,result,closure:affected},new Set(),roster,{constructionCaptures,stageIdentity:{before:a,after:b}});
   return retained.status!=="unrelated-publications-retained"?retained:
     current()?{status:"native-transition-proved"}:{status:"stale-or-unissued-frame"};
 };

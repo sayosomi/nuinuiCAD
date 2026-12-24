@@ -19,7 +19,7 @@ import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { describe, expect, inject, it, vi } from "vitest";
-import { isLastGoodDslDocument } from "@nuinuicad/nui-language/document";
+import { isLastGoodDslDocument, type LastGoodDslDocument } from "@nuinuicad/nui-language/document";
 import { type CompiledDslDocument } from "@nuinuicad/nui-language";
 import { startVscodeReferencePickCanvasSession } from "../../src/vscode/referencePickCanvasSession";
 import { evaluationPayloadToResult } from "../../src/geometry/evaluationPayload";

@@ -487,5 +487,27 @@ it("#3012 withheld recipe release protects earlier stages, construction captures
       expect(proveNativeRecipeRelease(request,a,await frame(changed),late.id,late.id).status).toBe("retention-mismatch");
     }
     expect(proveNativeRecipeRelease(request,a,b,late.id,"not-the-recipe").status).toBe("unproved-dependency-graph");
+    const shiftedLines=[...lines.slice(0,6),"line Independent=segment(start:(0,20),end:(10,20))",
+      "move Rail(from:A,to:D)","move Independent(from:A,to:C)","point Spacer=coordinate(x:50,y:50)","move Independent(from:C,to:A)"];
+    const shifted=compileFreshCanonicalText(shiftedLines.join("\n"),true).doc;
+    if(!shifted||!isLastGoodDslDocument(shifted))throw Error("shifted fixture invalid");
+    const added=(shifted.runtimeTransformationRecipes??shifted.transformationRecipes)?.[0];
+    if(!added)throw Error("missing released recipe");
+    const shiftedIds=shifted.statementMap.statementIdByStatementIndex!;
+    const oldText=shiftedLines.filter((_,i)=>i!==7).join("\n");
+    const oldParsed=compileDslDocument(oldText,{stagedRootScalarReferenceRoles:true});
+    const oldIds=new Map(oldParsed.statements.map((_,index)=>[index,shiftedIds.get(index>=added.sourceStatementIndex?index+1:index)!]));
+    const oldDoc=compileDslDocument(oldText,{stagedRootScalarReferenceRoles:true,assignedStatementIds:oldIds});
+    const badDoc=compileDslDocument(shiftedLines.join("\n").replace("move Independent(from:A,to:C)","move Independent(from:A,to:D)").replace("move Independent(from:C,to:A)","move Independent(from:D,to:A)"),
+      {stagedRootScalarReferenceRoles:true,assignedStatementIds:shiftedIds});
+    if(!isLastGoodDslDocument(oldDoc)||!isLastGoodDslDocument(badDoc))throw Error("reindexed fixture invalid");
+    const oldFrame=await frame(oldDoc),goodFrame=await frame(shifted),badFrame=await frame(badDoc);
+    // Final Independent output is identical; only the pre-existing intermediate
+    // stage changed on the bad program. Raw positional roster removal/addition
+    // must not hide that intermediate shape.
+    const id=shifted.document.elements.find(row=>row.name==="Independent")!.id;
+    expect(goodFrame.frame.result.computedGeometry.get(id)).toEqual(badFrame.frame.result.computedGeometry.get(id));
+    expect(proveNativeRecipeRelease(request,oldFrame,goodFrame,added.id,added.id)).toEqual({status:"native-transition-proved"});
+    expect(proveNativeRecipeRelease(request,oldFrame,badFrame,added.id,added.id)).toEqual({status:"retention-mismatch",field:"transformationStageGeometry"});
   }finally{process.dispose();}
 });

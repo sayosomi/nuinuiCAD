@@ -44,7 +44,7 @@ const retainedOwners=(impact:Impact,parameterKeys:ReadonlySet<string>):Retention
  * requested operation's meaning and source commit freshness separately. */
 export const verifyRuntimeRetention=(before:Impact,after:Impact,
   parameterKeys:ReadonlySet<string>=new Set(),roster:RuntimeRosterPlan={},
-  publicationScope?:{constructionCaptures:ReadonlySet<string>}):RuntimeRetentionResult=>{
+  publicationScope?:{constructionCaptures:ReadonlySet<string>;stageIdentity?:{before:ReadonlyMap<string,string>;after:ReadonlyMap<string,string>}}):RuntimeRetentionResult=>{
   for(const frame of [before,after]){
     const schema=validateDecodedRuntimePublication(frame.result);
     if(schema.status!=="valid-decoded-publication")return {status:"malformed-retention-publication",...(schema.status==="malformed-publication"&&schema.field?{field:schema.field}:{})};
@@ -71,6 +71,26 @@ export const verifyRuntimeRetention=(before:Impact,after:Impact,
     const oldRows=old.instanceBaseGeometry?.get(id),newRows=next.instanceBaseGeometry?.get(id);
     if(!oldRows||!newRows||!retainBase(oldRows,newRows,id))return {status:"retention-mismatch",field:"instanceBaseGeometry",key:id};
   }
+  const retainCanonicalStages=()=>{
+    const canonical=publicationScope?.stageIdentity;
+    if(!canonical)return retainMap("transformationStageGeometry",old.transformationStageGeometry,next.transformationStageGeometry,both("stages"));
+    // A positional raw stage key may now denote a different producer. Each
+    // previously published checkpoint must survive under its authored identity.
+    const collect=(rows:Result["transformationStageGeometry"],identity:ReadonlyMap<string,string>)=>{
+      const byIdentity=new Map<string,{key:string;row:NonNullable<Result["transformationStageGeometry"]> extends ReadonlyMap<string,infer R>?R:never}>();
+      for(const [key,row] of rows??[]){
+        const id=identity.get(key);if(!id||byIdentity.has(id))return null;
+        byIdentity.set(id,{key,row});
+      }
+      return byIdentity;
+    };
+    const a=collect(old.transformationStageGeometry,canonical.before),b=collect(next.transformationStageGeometry,canonical.after);
+    return !!a&&!!b&&[...a].every(([id,previous])=>{
+      const current=b.get(id);
+      return !!current&&(both("stages")(current.key)||equalFinite(previous.row,current.row));
+    })&&[...b].every(([id,current])=>a.has(id)||both("stages")(current.key)||
+      !old.computedGeometry.has(current.row.elementId));
+  };
   // All publication fields are classified here. Exact is the default policy
   // for controls, schedule, diagnostics, inspection and non-arithmetic style
   // state. New channels must be accounted for at compile time.
@@ -78,7 +98,7 @@ export const verifyRuntimeRetention=(before:Impact,after:Impact,
     labelPresentation:()=>retainedRuntimeLabelPresentation(old,next),
     computedGeometry:()=>retainMap("computedGeometry",old.computedGeometry,next.computedGeometry,elements),
     mirrorCopyPreviews:()=>retainMap("mirrorCopyPreviews",old.mirrorCopyPreviews,next.mirrorCopyPreviews,elements),
-    transformationStageGeometry:()=>retainMap("transformationStageGeometry",old.transformationStageGeometry,next.transformationStageGeometry,both("stages")),
+    transformationStageGeometry:retainCanonicalStages,
     computedGeometryValues:()=>retainMap("computedGeometryValues",old.computedGeometryValues,next.computedGeometryValues,both("values")),
     geometryValueErrors:()=>equalFinite(old.geometryValueErrors,next.geometryValueErrors),
     preMutationGeometry:()=>retainMap("preMutationGeometry",old.preMutationGeometry,next.preMutationGeometry,
