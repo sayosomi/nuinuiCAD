@@ -237,6 +237,13 @@ preserve document-qualified ownership and graph-only occurrences; extra
 edits are witnessed existing reference ranges, not arbitrary source changes.
 The host revalidates saved graph authority before returning an alias edit.
 
+Reveal and geometry reference copy keep their operation-specific admission
+and presentation policies separate from authored geometry and runtime
+identity. The coverage ledger in `src/dsl/revealCopyRoleLedger.test.ts`
+uses the shared authored census plus exhaustive semantic, runtime and placement
+axes; a classified migration obligation is not a claim of verified support.
+New role classifications and operation-specific proof links must be explicit.
+
 The workspace declaration-facts query joins the current graph's source-owner
 proof with the canonical lexical scope index. A declaration's scope chain is
 not its materialized runtime ancestry: distinct Module instances can have the
