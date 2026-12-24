@@ -16,7 +16,7 @@ import { geometryValueOccurrenceKey } from "../model/geometryValueOccurrence";
 import { typedDependencyEndpointId, type TypedDependencyEndpoint } from "../scalars/typedDependencyGraph";
 import type { DocumentId } from "../document/multiDocumentPrimitives";
 import type { LastGoodDslDocument } from "../document/canonicalDocument";
-import type { ModuleGeometryReferenceSite, ModuleGeometrySourceTarget, ModuleGeometryPropertySourceTarget } from "./moduleSemanticTypes";
+import { unwrapModuleGeometrySourceTarget, type ModuleGeometryReferenceSite, type ModuleGeometrySourceTarget, type ModuleGeometryPropertySourceTarget } from "./moduleSemanticTypes";
 
 import type { RuntimeGeometryInputTarget, ModuleGeometryPropertyRuntimeTarget } from "./moduleGeometryRuntimeLowering";
 
@@ -276,6 +276,20 @@ export const moduleExportPickReaders = (compiled:LastGoodDslDocument,target:DslR
         ...forwards.map(row=>row.entry.backingTarget)];
       const pathKey=(path:readonly string[])=>JSON.stringify(path);
       const matchesTargetPath=(path:readonly string[])=>targets.some(sourceTarget=>{
+        // Property analysis may flatten an immutable alias directly to its
+        // source-semantic backing public or formal slot. The indexed occurrence
+        // still names the alias. Require its exact declaration, owner path and
+        // backing slot identity; equality of terminal runtime IDs is insufficient.
+        if(geometryValueId && documentId===definitionDocumentId && pathKey(path)===pathKey(targetPath)){
+          const value=analysis.geometryValuesByStatementId.get(geometryValueId);
+          const backing=value?.backingTarget && unwrapModuleGeometrySourceTarget(value.backingTarget).target;
+          if(backing?.kind==="deferredModuleExport"&&sourceTarget?.kind==="deferredModuleExportProperty")
+            return backing.instanceStatementId===sourceTarget.instanceStatementId&&backing.exportName===sourceTarget.exportName&&
+              (backing.instanceIdentity?.documentId??documentId)===(sourceTarget.instanceIdentity?.documentId??documentId);
+          if(backing?.kind==="parameter"&&sourceTarget?.kind==="parameterProperty")
+            return backing.definitionStatementId===sourceTarget.definitionStatementId&&backing.parameterIndex===sourceTarget.parameterIndex&&
+              (backing.definitionIdentity?.documentId??documentId)===(sourceTarget.definitionIdentity?.documentId??documentId);
+        }
         if(sourceTarget?.kind==="deferredModuleExport"||sourceTarget?.kind==="deferredModuleExportProperty"){
           const receiver=analysis.instancesByStatementId.get(sourceTarget.instanceStatementId);
           return !!receiver&&pathKey(context.runtimePathForInstance(path,receiver))===pathKey(targetPath);

@@ -3276,3 +3276,30 @@ it.each(["angleDeg","scale"].flatMap(field=>["root","saved","module"].map(scope=
    await undo();expect(doc.getText()).toBe(source);await redo();expect(doc.getText()).toBe(final);
  },undefined,undefined,undefined,undefined,{nativeTransition:true});
 },60000);
+
+it("#3012 native export RHS immutable alias scalar property",async()=>{
+  const source=["nui 1","module Shape(x:number) {","point P=coordinate(x:x,y:0)",
+    "point Q=coordinate(x:x+20,y:0)","point R=coordinate(x:x+50,y:0)",
+    "line Old=segment(start:P,end:Q)","line New=segment(start:Q,end:R)","export { Public:Old, Keep:P }","}",
+    "example {","instance A=Shape(x:0)","instance B=Shape(x:80)",
+    "const L:path=from(source:A.Public)","const N:number=L#length","point Read=coordinate(x:N,y:2)",
+    "const Other:path=from(source:B.Public)","point OtherRead=coordinate(x:Other#length,y:2)",
+    "point Unrelated=coordinate(x:5,y:7)","}"].join("\n");
+  const from=source.indexOf("Public:Old")+7;
+  await setupNative(source,from,"Old",async({doc,runAndWaitForPickStart,emit,patches,pickListenerCount,waitForPickRetirement,currentCompleted,rust,undo,redo})=>{
+    const before=await currentCompleted(source);
+    const idle=pickListenerCount(),request=await runAndWaitForPickStart(),pick=request.graphSnapshot?.result;
+    if(pick?.status!=="started")throw Error("No export Pick");
+    const selected=pick.candidateReferences.find(ref=>sourceReferenceText(ref,true)==="New");expect(selected).toBeDefined();
+    const retired=waitForPickRetirement(idle);await emit(pick);await emit({...pick,status:"confirmed",resultKind:"geometry",references:[selected!]});await retired;
+    const final=source.replace("Public:Old","Public:New");
+    expect(patches).toEqual([{from,to:from+3,text:"New"}]);expect(doc.getText()).toBe(final);
+    const after=await currentCompleted(final);
+    const evaluate=async(compiled:typeof before)=>evaluationPayloadToResult(await rust.evaluate(compiled.document.elements,buildEvaluationOptions({compiledDocument:compiled,evaluationLimitIndex:undefined})));
+    const a=await evaluate(before),b=await evaluate(after);expect(b.errors).toEqual([]);
+    const changed=[...a.computedGeometry.values()].filter(row=>JSON.stringify(row)!==JSON.stringify(b.computedGeometry.get(row.elementId)));
+    expect(changed.map(row=>row.name)).toEqual(["Read","OtherRead"]);
+    for(const row of b.computedGeometry.values())if(["Read","OtherRead"].includes(row.name))expect(row).toMatchObject({x:30,y:2});
+    await undo();expect(doc.getText()).toBe(source);await redo();expect(doc.getText()).toBe(final);
+  },undefined,undefined,undefined,undefined,{nativeTransition:true});
+},60000);
