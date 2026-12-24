@@ -747,7 +747,7 @@ export const applyArgs = (
           if (!sourceLowered && targets.length > 0 && targets.length === refs.length) {
             resolvers.recordGeometryInputTarget?.(next.id, parameterKey, targets);
           }
-          if (next.type === "joinedPath" && refs.length === 0) {
+          if (next.type === "joinedPath" && refs.length === 0 && value.trim() !== "") {
             diagnostics.push({
               severity: "error",
               line: resolvers.line,

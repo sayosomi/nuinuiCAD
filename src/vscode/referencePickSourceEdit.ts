@@ -357,7 +357,7 @@ export const planVscodeReferencePickSourceEdit = ({
       ? `${selectedText} ` : selectedText;
   if (replacement === null) return null;
   const exactGraphDraftSlot = requiresGraphDraftValidation && compiled.unassignedReferenceDraft &&
-    compiled.graphUnassignedReferenceTargets && (target.multiplicity === "single"||!!moduleArgumentDraftSourceAt(compiled,target)||!!pureConstructionDraftSourceAt(compiled,target)) &&
+    compiled.graphUnassignedReferenceTargets && (target.multiplicity === "single"||!!moduleArgumentDraftSourceAt(compiled,target)||!!pureConstructionDraftSourceAt(compiled,target)||!!ordinaryConstructionDraftSource(compiled,target)) &&
     (target.syntax !== "transformationTarget" || stageSlot?.phase === "stageHeader");
   if (!exactGraphDraftSlot && !unassignedDraftReplacementIsValid(source, compiled, target.range, replacement)) return null;
   const terminalHole = proveTerminalTangentLineHole(source, compiled, target, terminalGraphRoot);
@@ -382,7 +382,7 @@ export const planVscodeReferencePickSourceEdit = ({
       slot.range.from === target.range.from && slot.range.to === target.range.to &&
       slot.role === target.role && slot.geometryInterface === target.expectedGeometryInterface&&(slot.multiplicity??"single")===target.multiplicity);
   const literalOccupiedStage = exactGraphDraftSlot && occupiedModuleStagePointSlotForTarget(compiled, target);
-  const literalOccupiedConstruction = exactGraphDraftSlot && (ordinaryConstructionDraftSource(compiled,target)?.state==="occupied"||moduleArgumentDraftSourceAt(compiled,target)?.marker===false||!!pureConstructionDraftSourceAt(compiled,target));
+  const literalOccupiedConstruction = exactGraphDraftSlot && (ordinaryConstructionDraftSource(compiled,target)?.state==="occupied"||moduleArgumentDraftSourceAt(compiled,target)?.marker===false||!!pureConstructionDraftSourceAt(compiled,target)||!!ordinaryConstructionDraftSource(compiled,target));
   const literalCompletedReference = requiresGraphDraftValidation && (occupiedConstructionPickSource(compiled,target)||completedModuleArgumentSourceAt(compiled,target));
   const literalMeasurement = wholeMeasurementCheckedSourceAtTarget(compiled,target) || wholeMeasurementDraftSourceAtTarget(compiled,target);
   const literalShadowedModuleLine = shadowedModuleLinePickScope(compiled, target) &&

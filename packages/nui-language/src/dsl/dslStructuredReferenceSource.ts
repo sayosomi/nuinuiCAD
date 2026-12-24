@@ -6,7 +6,7 @@ import { completedGeneratedReferenceSourceAt } from "./dslGeneratedReferenceSour
 import { getPointAnchor } from "../parameters/parameterAccess";
 import { parseBezierKnots } from "./dslBezierKnots";
 import { constructionFor, isGeometryDeclarationCategory, type DslConstructionSpec } from "./dslConstructions";
-import { geometryReferenceRoleForConstructionArgument, geometryReferenceRoleForConstructionSpec } from "./dslGeometryReferenceRole";
+import { directConstructionGeometryArgument,geometryReferenceRoleForConstructionArgument, geometryReferenceRoleForConstructionSpec } from "./dslGeometryReferenceRole";
 import { splitDslTopLevelSpans, trimDslSpan } from "./dslParameterSpanScanner";
 import { parseDslSourceReference, UNASSIGNED_GEOMETRY_REFERENCE_TOKEN } from "./dslReferenceTokens";
 import { authoredReferenceSlotOwnerFor, referencePickSourceOwnerForAnchor, sourceOwnerForRuntimeElementId } from "./sourceOwnership";
@@ -230,7 +230,7 @@ export const occupiedStructuredPickSource = (compiled: CompiledDslDocument, targ
 
 const staticOrdinaryConstructionOwner=(compiled:CompiledDslDocument,target:DslReferencePickTarget,draft:boolean)=>{
   const owner=constructionSourceOwner(compiled,target,draft);
-  if(!owner||!isGeometryDeclarationCategory(owner.statement.category)||target.multiplicity!=="single")return null;
+  if(!owner||!isGeometryDeclarationCategory(owner.statement.category))return null;
   return owner;
 };
 
@@ -258,11 +258,11 @@ export const ordinaryConstructionDraftOwnerAt=(compiled:CompiledDslDocument,targ
      slot.structuredSlot?.field!==undefined&&slot.structuredSlot.field!=="point"&&!(isPrivateTextLabel(owner.statement)&&slot.structuredSlot.field==="lengthReceiver")))return null;
   const {statement,logical}=owner;
   const candidates=statement.attrs.filter(attr=>{
-    const schema=geometryReferenceRoleForConstructionArgument(statement,attr.key);
+    const schema=directConstructionGeometryArgument(statement,attr.key);
     const state=ordinaryConstructionArgumentState(attr.value);
     const source=constructionArgumentSource(statement,attr.key,logical,compiled.spans.sourceMap,state);
     const range=source?.physical.segments[0];
-    return schema&&!schema.argument.special&&schema.role.multiplicity==="single"&&schema.role.role===target.role&&
+    return schema&&schema.role.multiplicity===target.multiplicity&&schema.role.role===target.role&&
       schema.role.expectedGeometryInterface===target.expectedGeometryInterface&&source?.physical.segments.length===1&&
       range?.from===target.range.from&&range.to===target.range.to;
   });
@@ -280,14 +280,14 @@ export const ordinaryConstructionDraftSource=(compiled:CompiledDslDocument,targe
   const markers=statement.attrs.filter(attr=>ordinaryConstructionArgumentState(attr.value)!=="occupied");
   if(markers.length!==ordinarySlots.length)return null;
   const checked=markers.map(attr=>{
-    const schema=geometryReferenceRoleForConstructionArgument(statement,attr.key);
+    const schema=directConstructionGeometryArgument(statement,attr.key);
     const source=constructionArgumentSource(statement,attr.key,logical,compiled.spans.sourceMap,ordinaryConstructionArgumentState(attr.value));
     const slot=ordinarySlots.find(item=>item.label===attr.key);
     const physical=source?.physical;
     const range=physical?.segments[0];
-    if(!schema||schema.argument.special||schema.role.multiplicity!=="single"||!source||!range||!physical||physical.segments.length!==1||
+    if(!schema||!source||!range||!physical||physical.segments.length!==1||
        !slot||slot.structuredSlot||slot.phase||slot.parameterMeasurement||slot.role!==schema.role.role||
-       slot.geometryInterface!==schema.role.expectedGeometryInterface||
+       slot.geometryInterface!==schema.role.expectedGeometryInterface||(slot.multiplicity??"single")!==schema.role.multiplicity||
        slot.logicalSpan.start!==source.span.start||slot.logicalSpan.end!==source.span.end||
        !samePhysical(slot.physicalSpan,physical)||slot.range.from!==range.from||slot.range.to!==range.to)return null;
     return {label:attr.key,range,role:schema.role.role,geometryInterface:schema.role.expectedGeometryInterface};
@@ -368,7 +368,7 @@ export const occupiedConstructionPickSource=(compiled:CompiledDslDocument,target
   const matches=statement.attrs.flatMap(attr=>{
     const schema=geometryReferenceRoleForConstructionArgument(statement,attr.key);
     if(!schema||schema.argument.special||
-       schema.role.multiplicity!=="single"||schema.role.role!==target.role||
+       schema.role.multiplicity!=="single"||target.multiplicity!=="single"||schema.role.role!==target.role||
        schema.role.expectedGeometryInterface!==target.expectedGeometryInterface)return [];
     const source=constructionArgumentSource(statement,attr.key,logical,compiled.spans.sourceMap);
     if(!source||source.physical.segments.length!==1||

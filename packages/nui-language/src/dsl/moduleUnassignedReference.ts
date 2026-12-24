@@ -6,7 +6,7 @@ import { staticExampleModuleOccurrencesFor } from "./referencePickExampleOccurre
 import { measurementDraftSourceFor,parameterMeasurementSourceFor } from "./dslMeasurementDraftSource";
 import { dslValueTypesEqual, isDslValueTypeAssignable } from "./dslValueTypes";
 import { isModuleShorthandArgument } from "./dslModuleParser";
-import { geometryReferenceRoleForValueType } from "./dslGeometryReferenceRole";
+import { geometryReferenceRoleForValueType,directConstructionGeometryArgument } from "./dslGeometryReferenceRole";
 import { geometryMeasurementSourcesInStatement } from "./dslScalarGeometryCall";
 import { moduleAngleMarkerFor, moduleAnglePointOwnerFor } from "./moduleAngleUnassignedReference";
 import { scalarTypesEqual } from "../scalars/types";
@@ -289,13 +289,14 @@ const ordinaryGraphTargetForAttribute=(
     const blank=logical&&ordinaryBlankReferenceArgumentSource(statement,attribute.key,logical,authored.sourceMap);
     const range=blank?.physical.segments[0];
     return blank&&range?{label:attribute.key,logicalSpan:blank.span,physicalSpan:blank.physical,range,
-      geometryInterface:blank.schema.role.expectedGeometryInterface,role:blank.schema.role.role,multiplicity:"single"}:undefined;
+      geometryInterface:blank.schema.role.expectedGeometryInterface,role:blank.schema.role.role,multiplicity:blank.schema.role.multiplicity}:undefined;
   }
   const physicalSpan=attribute.physicalSpan,range=physicalSpan?.segments[0];
-  if(!marker||!physicalSpan||physicalSpan.sourceRevision!==authored.sourceRevision||physicalSpan.segments.length!==1||
+  const schema=directConstructionGeometryArgument(statement,attribute.key);
+  if(!schema||!marker||!physicalSpan||physicalSpan.sourceRevision!==authored.sourceRevision||physicalSpan.segments.length!==1||
      !range||authored.sourceMap.source.slice(range.from,range.to)!==UNASSIGNED_GEOMETRY_REFERENCE_TOKEN)return undefined;
   return {label:attribute.key,logicalSpan:{start:attribute.valueStart,end:attribute.valueEnd},
-    physicalSpan,geometryInterface:marker.geometryInterface,role:marker.role,range};
+    physicalSpan,geometryInterface:marker.geometryInterface,role:marker.role,range,...(schema.role.multiplicity==="multiple"?{multiplicity:"multiple" as const}:{})};
 };
 
 /** Resolve private authored drawable slots for an exact same-file Example.
@@ -574,15 +575,26 @@ export const unassignedSlotBlankDiagnosticMatches=(authored:ParseDslResult,index
   const blank=ordinaryBlankDiagnosticSourceFor(authored,index,diagnostic);
   return !!blank&&blank.span.start===slot.logicalSpan.start&&blank.span.end===slot.logicalSpan.end&&
     blank.physical.segments[0]?.from===slot.range.from&&blank.schema.role.expectedGeometryInterface===slot.geometryInterface&&
-    blank.schema.role.role===slot.role;
+    blank.schema.role.role===slot.role&&blank.schema.role.multiplicity===(slot.multiplicity??"single");
 };
 
-export const pureConstructionAggregateMarkerDiagnosticMatches=(authored:ParseDslResult,slot:GraphUnassignedReferenceTarget,diagnostic:DslDiagnostic)=>
-  slot.pureConstruction===true&&slot.multiplicity==="multiple"&&
-  authored.sourceMap.source.slice(slot.range.from,slot.range.to)===UNASSIGNED_GEOMETRY_REFERENCE_TOKEN&&
-  diagnostic.code==="geometry-array-invalid-expression"&&diagnostic.exactSpanOnly===true&&
-  diagnostic.physicalSpan?.sourceRevision===authored.sourceRevision&&diagnostic.physicalSpan.segments.length===1&&
-  diagnostic.physicalSpan.segments[0]?.from===slot.range.from&&diagnostic.physicalSpan.segments[0]?.to===slot.range.to;
+export const aggregateMarkerDiagnosticMatches=(authored:ParseDslResult,slot:GraphUnassignedReferenceTarget,diagnostic:DslDiagnostic)=>{
+  if(slot.multiplicity!=="multiple"||
+     authored.sourceMap.source.slice(slot.range.from,slot.range.to)!==UNASSIGNED_GEOMETRY_REFERENCE_TOKEN||
+     diagnostic.code!=="geometry-array-invalid-expression"||diagnostic.physicalSpan?.sourceRevision!==authored.sourceRevision||
+     diagnostic.physicalSpan.segments.length!==1)return false;
+  const segment=diagnostic.physicalSpan.segments[0]!;
+  if(slot.pureConstruction)return diagnostic.exactSpanOnly===true&&segment.from===slot.range.from&&segment.to===slot.range.to;
+  // The collection parser can report the first invalid character rather
+  // than the entire token. Only the exact typed direct aggregate slot owns it.
+  return !slot.structuredSlot&&segment.from===slot.range.from&&segment.to<=slot.range.to&&segment.to>segment.from&&
+    authored.statements.filter(statement=>statement.kind==="element"&&statement.line===diagnostic.line&&
+      statement.attrs.some(attr=>attr.key===slot.label&&attr.value===UNASSIGNED_GEOMETRY_REFERENCE_TOKEN&&
+        attr.physicalSpan?.sourceRevision===authored.sourceRevision&&attr.physicalSpan.segments.length===1&&
+        attr.physicalSpan.segments[0]?.from===slot.range.from&&attr.physicalSpan.segments[0]?.to===slot.range.to&&
+        directConstructionGeometryArgument(statement,attr.key)?.role.multiplicity==="multiple")).length===1;
+};
+
 
 
 export const pureConstructionGraphDraftSlotsFor=(authored:ParseDslResult,context:ModuleRuntimeContext,index:number):GraphUnassignedReferenceTarget[]=>{

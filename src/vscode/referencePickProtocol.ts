@@ -367,6 +367,13 @@ const parseReferenceListEntries = (code: string, allowPartial: boolean, authored
   }
 };
 
+/** Exact ordered source spellings from a confirmed literal list. Reuse
+ * the same canonical reference parser as seeds and Source edits. */
+export const referencePickLiteralListSpellings=(text:string,authoredRoles?:true):readonly string[]|null=>{
+  const entries=parseReferenceListEntries(text,false,authoredRoles);
+  return entries?.length?entries.map(entry=>text.slice(entry.from,entry.to)):null;
+};
+
 /** Physical token offsets for the closed, ordinary multiline array. The shared
  * lexer masks comments without shifting the offsets used to preserve them. */
 export const multilineReferencePickList = (proof: VscodeReferencePickTargetProof, authoredRoles?: true) => {

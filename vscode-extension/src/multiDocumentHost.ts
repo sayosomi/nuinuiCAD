@@ -3,14 +3,14 @@ import { proveNativeModuleArgumentTransition, proveNativeSeededTransition, prove
 import { RustEvaluationProcess } from "../../src/node/rustEvaluationProcess";
 import { replayCurrentPreparedRuntime } from "../../src/geometry/runtimePublicationEvidence";
 import { isConstructionDraftGraphPick, verifyOccupiedConstructionPickCompletion, verifyOccupiedModuleArgumentPickCompletion, occupiedConstructionTransitionPlan, nativeConstructionDraftPlan, nativeConstructionDraftRetainedMatch, occupiedModuleArgumentTransitionOwners, verifyConstructionDraftPickCompletion, exactStructuredRuntimePublicationMatches, occupiedConstructionReceiverIds, occupiedPureConstructionValueKeys, draftImmutableGeometryValueKeys, prepareStructuredRuntimePublicationProof } from "../../src/vscode/referencePickStructuredReceipt";
-import { pureConstructionDraftSourceAt, completedStagePointSlotForTarget, completedModuleArgumentSourceAt, moduleArgumentDraftSourceAt, occupiedConstructionPickSource } from "@nuinuicad/nui-language";
+import { ordinaryConstructionDraftSource, pureConstructionDraftSourceAt, completedStagePointSlotForTarget, completedModuleArgumentSourceAt, moduleArgumentDraftSourceAt, occupiedConstructionPickSource } from "@nuinuicad/nui-language";
 import { completedStagePointReceiptFor, completedStagePointProposals, completedStagePointReplacementMatches, prepareCompletedStagePublicationProof } from "../../src/vscode/referencePickStageReceipt";
 import { measurementExecutionReceiptFor, measurementReplacementProposals, measurementReplacementMatches, measurementRetainedEvaluationMatches, measurementDraftCandidateCompiled, measurementDraftTupleReceiptFor, parameterMeasurementDraftTupleReceiptFor, parameterMeasurementDraftTransitionMatches,parameterMeasurementDraftCompletionMatches, measurementDraftReplacementProposals, measurementDraftTransitionMatches, measurementDraftCompletionRetentionMatches,releasedDraftPublicationsMatch,measurementParameterExecutionReceiptFor,measurementDraftRetainedRuntimeMatches,measurementParameterReplacementProposals,measurementParameterReplacementMatches,measurementParameterRetainedEvaluationMatches } from "../../src/vscode/referencePickMeasurementReceipt";
 import { referencePickCandidates } from "../../src/model/referencePickCandidates";
 import type { PublicAliasDiscoveryRejection } from "./renameLocalization";
 import { isDeepStrictEqual } from "node:util";
 import { isStaticNamedAuthoredScope,isUnassignedScalarGeometryName, resolveSourceLexicalPath, parseDslAuthoredTransformationTarget, parseDslSourceReference, occupiedModuleStagePointSlotForTarget } from "@nuinuicad/nui-language";
-import { completedCoordinateMeasurement, completedExampleCoordinateReceiver, hasInvalidClosedExamplePickArgument, ordinaryScopedPickOwnerForReference, ordinaryScopedPickSlotFor, rootStageSlotForPick, referencePickDraftExampleOccurrenceMatches } from "../../src/vscode/referencePickDraftExecution";
+import { completedCoordinateMeasurement, completedExampleCoordinateReceiver, hasInvalidClosedExamplePickArgument, ordinaryScopedPickOwnersForReplacement, ordinaryScopedPickSlotFor, rootStageSlotForPick, referencePickDraftExampleOccurrenceMatches } from "../../src/vscode/referencePickDraftExecution";
 import { canvasExampleTailCopyLeaf, canvasLocalExampleTailPublicLineCopyLeaf, canvasModuleDefinitionReferenceCopyLeaf } from "../../src/vscode/canvasReferenceCopy";
 import {
   canvasShapeSourceFor, pruneCanvasShapeHistory, reconcileCanvasErrorShapes,
@@ -2182,7 +2182,7 @@ export class VscodeMultiDocumentHost implements vscode.Disposable {
         !compiled.graphUnassignedReferenceTargets?.size) return null;
     const target = queryDslReferencePickTarget({ source: graph.rootSource, position: normalizedSourceOffset,
       semantic: { compiled, sourceRevision: graph.rootSource.sourceRevision } });
-    if (!target || (target.multiplicity !== "single"&&!moduleArgumentDraftSourceAt(compiled,target)&&!pureConstructionDraftSourceAt(compiled,target)) || (target.syntax === "transformationTarget" && !rootStageSlotForPick(compiled, target)) ||
+    if (!target || (target.multiplicity !== "single"&&!moduleArgumentDraftSourceAt(compiled,target)&&!pureConstructionDraftSourceAt(compiled,target)&&!ordinaryConstructionDraftSource(compiled,target)) || (target.syntax === "transformationTarget" && !rootStageSlotForPick(compiled, target)) ||
         target.role === "numericPropertyBase" || normalizedSourceOffset < target.range.from ||
         normalizedSourceOffset > target.range.to) return null;
     if (hasInvalidClosedExamplePickArgument(compiled, target)) return null;
@@ -2579,14 +2579,15 @@ export class VscodeMultiDocumentHost implements vscode.Disposable {
         artifact.source !== graph.rootSource || !edit.replacement) return false;
     const target = queryDslReferencePickTarget({ source: graph.rootSource, position: edit.range.from,
       semantic: { compiled, sourceRevision: graph.rootSource.sourceRevision } });
-    if (!target || (target.multiplicity !== "single"&&!moduleArgumentDraftSourceAt(compiled,target)&&!pureConstructionDraftSourceAt(compiled,target)) || (target.syntax === "transformationTarget" && !rootStageSlotForPick(compiled, target)) ||
+    if (!target || (target.multiplicity !== "single"&&!moduleArgumentDraftSourceAt(compiled,target)&&!pureConstructionDraftSourceAt(compiled,target)&&!ordinaryConstructionDraftSource(compiled,target)) || (target.syntax === "transformationTarget" && !rootStageSlotForPick(compiled, target)) ||
         target.role === "numericPropertyBase" || target.range.from !== edit.range.from || target.range.to !== edit.range.to) return false;
     if (hasInvalidClosedExamplePickArgument(compiled, target)) return false;
     if(wholeMeasurementDraftSourceAtTarget(compiled,target)||parameterMeasurementTupleDraftAtTarget(compiled,target))
       return !!evaluateFinalDraft && this.verifyWholeMeasurementDraftCompletion(document,edit,evaluateFinalDraft);
     const ordinaryScoped = ordinaryScopedPickSlotFor(compiled, target);
-    const scopedPointId = ordinaryScoped && ordinaryScopedPickOwnerForReference(compiled, target, edit.replacement);
-    if (ordinaryScoped && !scopedPointId) return false;
+    const scopedOwners = ordinaryScoped && ordinaryScopedPickOwnersForReplacement(compiled,target,edit.replacement);
+    if(ordinaryScoped&&!scopedOwners)return false;
+    const scopedPointId=scopedOwners&&target.multiplicity==="single"?scopedOwners[0]:undefined;
     const beforeDraft = compiled.unassignedReferenceDraft;
     const openingSlot = targets.get(target.sourceAnchor.statementIndex)?.find(slot =>
       slot.range.from === edit.range.from && slot.range.to === edit.range.to);

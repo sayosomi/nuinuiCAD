@@ -1,4 +1,4 @@
-import { geometryReferenceRoleForConstructionArgument } from "./dslGeometryReferenceRole";
+import { directConstructionGeometryArgument } from "./dslGeometryReferenceRole";
 import { UNASSIGNED_GEOMETRY_REFERENCE_TOKEN } from "./dslReferenceTokens";
 import { logicalOffsetToPhysical, physicalSpanForLogicalRange, type LogicalStatement, type LogicalStatementSourceMap } from "./logicalStatementSourceMap";
 import { authoredReferenceSlotOwnerFor } from "./sourceOwnership";
@@ -44,12 +44,12 @@ export const ordinaryConstructionArgumentState=(value:string)=>value===UNASSIGNE
   value===""?"blank" as const:"occupied" as const;
 export const isOrdinaryBlankReferenceArgument=(statement:ElementStatement,key:string):boolean=>{
   const attrs=statement.attrs.filter(attr=>attr.key===key);
-  const schema=geometryReferenceRoleForConstructionArgument(statement,key);
-  return attrs.length===1&&attrs[0]?.value===""&&!!schema&&!schema.argument.special&&schema.role.multiplicity==="single";
+  const schema=directConstructionGeometryArgument(statement,key);
+  return attrs.length===1&&attrs[0]?.value===""&&!!schema;
 };
 export const ordinaryBlankReferenceArgumentSource=(statement:ElementStatement,key:string,logical:LogicalStatement,map:LogicalStatementSourceMap)=>{
   if(!isOrdinaryBlankReferenceArgument(statement,key))return null;
-  const source=constructionArgumentSource(statement,key,logical,map,"blank"),schema=geometryReferenceRoleForConstructionArgument(statement,key);
+  const source=constructionArgumentSource(statement,key,logical,map,"blank"),schema=directConstructionGeometryArgument(statement,key);
   return source&&schema?{...source,schema}:null;
 };
 

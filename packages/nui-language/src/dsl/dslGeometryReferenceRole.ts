@@ -61,6 +61,13 @@ export const geometryReferenceRoleForConstructionArgument = (
   return geometryReferenceRoleForConstructionSpec(construction,key);
 };
 
+/** Direct geometry value slots include a list of point expressions; knot
+ * records only expose their typed member fields, not the whole record list. */
+export const directConstructionGeometryArgument=(statement:Extract<DslStatement,{kind:"element"}>,key:string)=>{
+  const schema=geometryReferenceRoleForConstructionArgument(statement,key);
+  return schema&&(!schema.argument.special||schema.argument.special==="points")?schema:null;
+};
+
 /** A typed endpoint is a path receiver with a required start/end selector.
  * Authoring selects an endpoint; execution proves the underlying path and selector. */
 export const geometryReferenceRoleForBuiltinParameter = (

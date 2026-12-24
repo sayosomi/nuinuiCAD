@@ -3,7 +3,7 @@ import { numericReferenceSourceSitesInStatement } from "./dslScalarGeometryCall"
 import { staticModuleOccurrencesFor } from "./referencePickExampleOccurrenceScope";
 import type { ModuleGeometryBuiltinArgumentSemantic } from "./moduleSemanticTypes";
 import { geometryMeasurementSourcesInStatement, scanWholeGeometryMeasurement, isStaticMeasurementSourceOwner, type GeometryMeasurementBuiltin } from "./dslScalarGeometryCall";
-import { geometryReferenceRoleForBuiltinParameter, geometryReferenceRoleForParameter, geometryReferenceRoleForValueType } from "./dslGeometryReferenceRole";
+import { geometryReferenceRoleForBuiltinParameter, geometryReferenceRoleForConstructionArgument, geometryReferenceRoleForParameter, geometryReferenceRoleForValueType } from "./dslGeometryReferenceRole";
 import { classifyDslCaretHit, preferredDslCaretHits } from "./dslCaretTarget";
 import { referencePickStatementIdentityAt } from "./sourceOwnership";
 export { referencePickStatementIdentityAt } from "./sourceOwnership";
@@ -1388,7 +1388,7 @@ const targetCandidateAt = (
       if (range) return { target: targetFromExpectation(anchor, {
         expectedGeometryInterface: marker.unassignedReference.geometryInterface,
         role: marker.unassignedReference.role,
-        multiplicity: "single"
+        multiplicity: geometryReferenceRoleForConstructionArgument(authored,marker.key)?.role.multiplicity??"single"
       }, range), region: range };
     }
   }
