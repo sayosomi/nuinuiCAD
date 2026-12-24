@@ -1,5 +1,5 @@
 import {
-  completedStageHeaderSourceForTarget, bindingIdForStableStatementId, moduleScalarBindingIdFor, staticModuleOccurrencesFor, geometryValueOccurrenceKey, geometryValueProgramDependencies, typedDependencyEndpointId, geometryLineConsumerPolicyFor, getParameterDefinitions, getParameterValue, completedModuleArgumentSourceAt, moduleArgumentDraftSourceAt, generatedDraftReferenceSourceAt, completedGeneratedReferenceSourceAt, generatedReferenceSourceForAnchor, generatedMemberCensus, queryDslReferencePickTarget, pureConstructionDraftSourceAt, pureConstructionDraftReplacementMatches, occupiedImmutableGeometryReferenceSource, occupiedConstructionPickSource, ordinaryConstructionDraftReplacementMatches, ordinaryConstructionDraftOwnerAt, ordinaryConstructionDraftSource, sourceOwnerForRuntimeElementId, structuredAuthoredPickScope, structuredPickScope, structuredReplacementMatches, type CompiledDslDocument, type DslReferencePickTarget
+  completedStageHeaderSourceForTarget, bindingIdForStableStatementId, moduleScalarBindingIdFor, staticModuleOccurrencesFor, geometryValueOccurrenceKey, geometryValueProgramDependencies, typedDependencyEndpointId, geometryLineConsumerPolicyFor, getParameterDefinitions, getParameterValue, completedModuleArgumentSourceAt, moduleArgumentDraftSourceAt, generatedDraftReferenceSourceAt, completedGeneratedReferenceSourceAt, generatedReferenceSourceForAnchor, generatedMemberCensus, queryDslReferencePickTarget, completedPureConstructionSourceAt, pureConstructionDraftSourceAt, pureConstructionDraftReplacementMatches, occupiedImmutableGeometryReferenceSource, occupiedConstructionPickSource, ordinaryConstructionDraftReplacementMatches, ordinaryConstructionDraftOwnerAt, ordinaryConstructionDraftSource, sourceOwnerForRuntimeElementId, structuredAuthoredPickScope, structuredPickScope, structuredReplacementMatches, type CompiledDslDocument, type DslReferencePickTarget
 } from "@nuinuicad/nui-language";
 import { isLastGoodDslDocument, type LastGoodDslDocument } from "@nuinuicad/nui-language/document";
 import { evaluateElements } from "../geometry/evaluate";
@@ -302,7 +302,7 @@ export const verifyConstructionDraftPickCompletion = async (
     const nextTarget=nextIndex===undefined?null:queryDslReferencePickTarget({source:{normalizedSource:completed.spans.sourceMap.source,
       sourceRevision:completed.spans.sourceMap.sourceRevision},position:target.range.from,
       semantic:{compiled:completed,sourceRevision:completed.spans.sourceMap.sourceRevision}});
-    const next=nextTarget&&occupiedConstructionPickSource(completed,nextTarget);
+    const next=nextTarget&&completedPureConstructionSourceAt(completed,nextTarget);
     if(!nextTarget||next?.slotKind!=="pure"||next.statementId!==owner||next.label!==pure.label||
       nextTarget.range.from!==target.range.from||nextTarget.range.to!==target.range.from+replacement.length||
       !authoredImmutableValueKeys(after,final,owner,equalFinite))return false;
