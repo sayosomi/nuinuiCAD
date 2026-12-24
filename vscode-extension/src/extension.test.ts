@@ -11128,7 +11128,7 @@ describe("VS Code production document lifecycle", () => {
           const compiled = state.snapshot.compiled;
           const evaluatedDocument = compiled.document;
           const reference = evaluationResultToPayload(evaluateElementsReference(evaluatedDocument.elements,
-            buildEvaluationOptions({ compiledDocument: compiled, evaluationLimitIndex: evaluatedDocument.evaluationLimitIndex })
+            buildEvaluationOptions({ compiledDocument: compiled, evaluationLimitIndex: evaluatedDocument.evaluationLimitIndex, purpose:"canvas-authoring" })
           ));
           const geometrySummary = (result: EvaluationPayload) => result.computedGeometry.map(item =>
             [item.elementId, item.name, item.kind,
@@ -11138,7 +11138,7 @@ describe("VS Code production document lifecycle", () => {
           expect(reference.geometryValueErrors ?? []).toEqual(payload.geometryValueErrors ?? []);
           expect(geometrySummary(reference)).toEqual(geometrySummary(payload));
           return {
-            payload,
+            payload, compiled,
             report: {
               type: "runtimeDiagnosticsPublication" as const, documentVersion: document.version,
               graphIdentity, evaluationRequestRevision: id, rustRequestId: id,
@@ -11151,8 +11151,14 @@ describe("VS Code production document lifecycle", () => {
           severity: number;
         }[]).filter(diagnostic => diagnostic.severity === 0);
         const first = await graphFor();
-        const { payload, report } = await evaluate(first, 1);
-        expect(payload.computedGeometry.map(item => item.name).sort()).toEqual(scope === "mixed local instances" ? ["L", "Q", "Stay", "V"] : ["Q","Stay"]);
+        const { payload, report, compiled:initialCompiled } = await evaluate(first, 1);
+        // Canvas authoring retains successful sibling/base publications of
+        // a failed instance; the error must still be attributed correctly.
+        // The formal output is not relaxed by this authoring option.
+        const two=scope==="two local instances"||scope==="mixed local instances";
+        expect(payload.computedGeometry.map(item => item.name).sort()).toEqual(two?["L","L","Q","Stay","V","V"]:["L","Q","Stay","V"]);
+        const formal=await rust.evaluate(initialCompiled.document.elements,buildEvaluationOptions({compiledDocument:initialCompiled,evaluationLimitIndex:initialCompiled.document.evaluationLimitIndex}));
+        expect(formal.computedGeometry.map(item=>item.name).sort()).toEqual(scope==="mixed local instances"?["L","Q","Stay","V"]:["Q","Stay"]);
         expect(report.runtimeGeometry.geometryValueErrors).toHaveLength(scope === "two local instances" ? 2 : 1);
         const failure = report.runtimeGeometry.geometryValueErrors[0]!;
         await handle({ ...report, rustRequestId: 999 });
@@ -11211,7 +11217,7 @@ describe("VS Code production document lifecycle", () => {
             const oneRemains = name === "J";
             expect(recovered.report.runtimeGeometry.geometryValueErrors).toHaveLength(oneRemains ? 1 : 0);
             expect(recovered.payload.computedGeometry.filter(item => item.name === "L"))
-              .toHaveLength(oneRemains ? 1 : 2);
+              .toHaveLength(2);
             await handle(recovered.report);
             await handle(stillBroken.report);
             expect(errors()).toEqual(oneRemains ? [expectedFor("I")] : []);
