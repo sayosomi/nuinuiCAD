@@ -229,7 +229,7 @@ export {
   sourcePointConversionAvailabilityAt, constantPointNumericAst, canConvertOffsetToCoordinateAt,
   planCoordinateOffsetConversion,
   moduleCoordinatePointStatementAt,
-  prepareModuleCoordinatePointOffset,
+  planAbsolutePointConversion,
   canConvertXyOffsetToPolarAt, formatPolarConversionNumber, isXyOffsetAt,
   planXyOffsetToPolar,
   type CoordinateOffsetConversionPlan,

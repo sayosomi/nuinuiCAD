@@ -217,3 +217,48 @@ it("#2918 shared authority distinguishes same-name drawings, value-only points, 
   expect(sourcePointConversionAvailabilityAt({...source,sourceRevision:source.sourceRevision+1},compiled,first)).toBeNull();
   expect(planCoordinateOffsetConversion(source,compiled,first,second,"to-offset")).toMatchObject({status:"rejected",reason:"selection"});
 });
+
+const directForms={
+  coordinate:"coordinate(x: Base#x + 3, y: Base#y + 0)",
+  offset:"offset(from: Base, dx: 3, dy: 0)",
+  polar:"polar(from: Base, angle: 0, distance: 3)"
+} as const;
+const directDirections=[
+  ["coordinate","offset","offset(from: Base, dx: 3, dy: 0)"],
+  ["coordinate","polar","polar(from: Base, angle: 0, distance: 3)"],
+  ["offset","coordinate","coordinate( x: Base#x + 3, y: Base#y + 0)"],
+  ["offset","polar","polar(from: Base, angle: 0, distance: 3)"],
+  ["polar","coordinate","coordinate( x: Base#x + 3, y: Base#y + 0)"],
+  ["polar","offset","offset(from: Base, dx: 3, dy: 0)"]
+] as const;
+it.each(directDirections.flatMap(([from,to,expected])=>["root","namespace","module","example"].map(scope=>({from,to,expected,scope}))))(
+  "#2918 direct relative $from -> $to ($scope)",({from,to,expected,scope})=>{
+  const start=scope==="root"?["nui 1"]:scope==="namespace"?["nui 1","namespace Shape {"]:
+    scope==="module"?["nui 1","module Pattern(){","namespace Shape {"]:["nui 1","example {"];
+  const end=scope==="root"?[]:scope==="module"?["}","}","instance One=Pattern()","instance Two=Pattern()"]:["}"];
+  const raw=[...start,"point Base=coordinate(x: 2, y: 7)",`point Target=${directForms[from]}`,"point Reader=offset(from: Target, dx:2, dy:3)",...end,""].join("\n");
+  const result=compileFreshCanonicalText(raw,true);
+  if(result.status==="fatal")throw Error(JSON.stringify(result.diagnostics));
+  const compiled=result.doc,source={normalizedSource:raw,sourceRevision:compiled.spans.sourceMap.sourceRevision},caret=raw.indexOf("point Target")+6;
+  const offer=sourcePointConversionAvailabilityAt(source,compiled,caret);
+  expect(offer?.[to==="offset"?"toOffset":to==="coordinate"?"toCoordinate":"toPolar"]).toBe(true);
+  const plan=planCoordinateOffsetConversion(source,compiled,caret,caret,`to-${to}`);
+  expect(plan.status).toBe("planned");
+  if(plan.status==="planned"){
+    expect(plan.plan.candidate.spans.sourceMap.source).toBe(raw.replace(directForms[from],expected));
+    expect(plan.plan.pointPolar!==undefined).toBe(from==="polar"||to==="polar");
+    expect(plan.plan.statementId).toBe(offer?.statementId);
+  }
+});
+
+it("#2918 polar inverse keeps a tiny nonzero component and does not invent zero",()=>{
+  const raw="nui 1\npoint Base=coordinate(x:0,y:0)\npoint Target=polar(from:Base,angle:90,distance:5)\n";
+  const plan=at(raw,"to-offset");
+  expect(plan.status).toBe("planned");
+  if(plan.status==="planned"){
+    expect(plan.plan.pointPolar?.x).toBeGreaterThan(0);
+    expect(plan.plan.pointPolar?.x).toBeLessThan(1e-8);
+    expect(plan.plan.candidate.spans.sourceMap.source).toContain("dx:0.0000000000000003061616997868383");
+    expect(plan.plan.candidate.spans.sourceMap.source).toContain("dy:5");
+  }
+});
