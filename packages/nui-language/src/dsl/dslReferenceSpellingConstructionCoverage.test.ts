@@ -3,6 +3,7 @@ import { compileDslDocument } from "./dslDocument";
 import { parseDslSnapshot } from "./dslParser";
 import { queryDslReferenceSpellingEdits } from "./dslReferenceSpellingQuery";
 import { createDslSemanticOccurrenceIndex,dslSemanticIdentityKey,dslSemanticReferenceOccurrenceAt } from "./dslSemanticOccurrenceIndex";
+import { authoredInventory } from "../../test-support/identifierAuthoredInventory";
 import { identifierConstructionBase,identifierConstructionProofs,identifierBuiltinProofs } from "../../test-support/identifierConstructionProofs";
 
 // Each fixture supplies authored inputs independent of any occurrence index.
@@ -87,6 +88,85 @@ const unsupportedLeaves:Record<string,Readonly<Record<number,string>>> = {
   "control.for":{3:"controlled drawable coordinate y"},
   "builtin.pathDistance.0":{0:"segment accepted as path operand"}
 };
+// Direction dispositions for registry roles that cannot be inferred from a
+// fixture's admitted leaf status. Only explicitly named roles can opt out.
+const registryNonPathRoles:Record<string,string>={
+  "argument.transformation.edge.enabled":"retired enabled DSL",
+  "argument.transformation.extend.enabled":"retired enabled DSL",
+  "argument.transformation.move.enabled":"retired enabled DSL",
+  "argument.transformation.mirrorMove.enabled":"retired enabled DSL",
+  "argument.transformation.reverse.enabled":"retired enabled DSL",
+  "argument.text.label.anchorPosition":"fixed schema choice, not a standalone reference path",
+  "argument.for..variable":"local binder declaration, not a reference path",
+  "common.enabled":"retired enabled DSL",
+  "common.visible":"retired visible DSL",
+  "common.id":"source identity metadata, not a reference path",
+  "common.parent":"source owner metadata, not a reference path",
+  "common.branch":"source branch metadata, not a reference path",
+  "generated.extract.enabled":"retired enabled DSL",
+  "generated.extract.visible":"retired visible DSL",
+  "generated.transformCopy.enabled":"retired enabled DSL",
+  "generated.transformCopy.visible":"retired visible DSL"
+};
+const registryExternalGaps:Record<string,number>={
+  "argument.transformation.move.mirrorX":2949,
+  "argument.mutation.move.mirrorX":2949
+};
+// Each mixed fixture explicitly assigns the relevant leaves. For example,
+// condition itself is admitted; the if-body drawables are separate owners.
+// Never declare an entire construction admitted or unsupported because
+// one of its sibling operands happens to be.
+const mixedRoleLeaves:Record<string,Readonly<Record<string,readonly number[]>>>={
+  "construction.curve.bezier.start-end-startAngle-startLength-endAngle-endLength-intermediates":{
+    "argument.curve.bezier.start":[0],"argument.curve.bezier.end":[1],
+    "argument.curve.bezier.startAngle":[2],"argument.curve.bezier.startLength":[3],
+    "argument.curve.bezier.endAngle":[4],"argument.curve.bezier.endLength":[5],
+    "argument.curve.bezier.intermediates":[6,7,8,9]
+  },
+  "generated.transformCopy":{
+    "generated.transformCopy.startPoint":[0],"generated.transformCopy.endPoint":[1],
+    "generated.transformCopy.scale":[2],"generated.transformCopy.angleDeg":[3],
+    "generated.transformCopy.mirrorX":[4],"generated.transformCopy.parts":[5],
+    "statement.extract.member-source":[5]
+  },
+  "control.if":{"argument.if..condition":[0]},
+  "control.for":{"argument.for..min":[0],"argument.for..max":[1],"argument.for..step":[2]},
+  "builtin.pathDistance.0":{"builtin.pathDistance.0.0":[0],"builtin.pathDistance.0.1":[1],"builtin.pathDistance.0.2":[2]}
+};
+type DirectionDisposition={status:"proven"}|{status:"known-gap";issue:2985};
+type DirectionEvidence={fixture:string;leaves:readonly number[];shorten:readonly DirectionDisposition[];expand:readonly DirectionDisposition[]};
+const registryCoverage=()=>{
+  const result=new Map<string,DirectionEvidence>();
+  for(const fixture of fixtures){
+    const direction=expected[fixture.id]!;
+    const overrides=mixedRoleLeaves[fixture.id];
+    if(direction.includes("N")&&!overrides)throw new Error(`Mixed direction fixture lacks leaf mapping: ${fixture.id}`);
+    const roles=new Set([...fixture.roles,...Object.keys(overrides??{})]);
+    for(const role of roles){
+      if(!/^(argument|builtin|generated|common)\./.test(role)||role in registryNonPathRoles)continue;
+      const leaves=overrides?.[role]??[...direction].map((_,i)=>i);
+      if(overrides&&!overrides[role])throw new Error(`Missing mixed role mapping: ${role}`);
+      if(!leaves.length||leaves.some(i=>!Number.isInteger(i)||i<0||i>=direction.length))throw new Error(`Invalid leaf mapping: ${role}`);
+      if(result.has(role))throw new Error(`Duplicate registry role witness: ${role}`);
+      const leafDispositions=()=>leaves.map((i):DirectionDisposition=>{
+        if(direction[i]==="B")return {status:"proven"};
+        if(direction[i]==="N"&&unsupportedLeaves[fixture.id]?.[i])return {status:"known-gap",issue:2985};
+        throw new Error(`Missing direction evidence: ${fixture.id}:${i}`);
+      });
+      result.set(role,{fixture:fixture.id,leaves,shorten:leafDispositions(),expand:leafDispositions()});
+    }
+  }
+  return result;
+};
+const registryKeys=()=>authoredInventory().filter(row=>/^(argument|builtin|generated|common)\./.test(row.id)).map(row=>row.id);
+const checkRegistryCoverage=(roles:readonly string[],covered:ReadonlyMap<string,DirectionEvidence>)=>{
+  const classified=[...covered.keys(),...Object.keys(registryNonPathRoles),...Object.keys(registryExternalGaps)];
+  if(new Set(classified).size!==classified.length)throw new Error("Duplicate direction classification");
+  if(JSON.stringify([...roles].sort())!==JSON.stringify(classified.sort()))throw new Error("Registry direction coverage drift");
+  for(const row of covered.values()){
+    if(row.shorten.length!==row.leaves.length||row.expand.length!==row.leaves.length)throw new Error("Missing direction evidence");
+  }
+};
 const base=identifierConstructionBase.replace("nui 1","nui 1\nnamespace Box {");
 const names=/\b(?:N|Flag|S|Side|OffsetSide|CurveSide|Direction|Tangent|P|Q|R|Edge|Cross|Curve|Circle|OtherCircle)\b/g;
 const compile=(normalizedSource:string)=>{
@@ -100,6 +180,18 @@ const fixtures=[...identifierConstructionProofs,...identifierBuiltinProofs];
 describe("current construction and builtin reference spelling witness matrix",()=>{
   it("detects every new and removed fixture before inheriting a direction claim",()=>{
     expect(Object.keys(expected).sort()).toEqual(fixtures.map(p=>p.id).sort());
+  });
+  it("classifies every current construction and builtin registry role independently of returned edits",()=>{
+    const coverage=registryCoverage();
+    checkRegistryCoverage(registryKeys(),coverage);
+    expect(()=>checkRegistryCoverage([...registryKeys(),"argument.point.coordinate.future"],coverage)).toThrow("Registry direction coverage drift");
+    const missing=new Map(coverage);missing.delete("argument.point.coordinate.x");
+    expect(()=>checkRegistryCoverage(registryKeys(),missing)).toThrow("Registry direction coverage drift");
+    const missingDirection=new Map(coverage),sample=coverage.get("argument.point.coordinate.x")!;
+    missingDirection.set("argument.point.coordinate.x",{...sample,expand:[]});
+    expect(()=>checkRegistryCoverage(registryKeys(),missingDirection)).toThrow("Missing direction evidence");
+    expect(coverage.get("builtin.pathDistance.0.0")?.shorten).toEqual([{status:"known-gap",issue:2985}]);
+    expect(coverage.get("builtin.pathDistance.0.1")?.expand).toEqual([{status:"proven"}]);
   });
   it("requires an explicit issue and independently classified witness for each missing direction",()=>{
     const observed = Object.entries(expected).flatMap(([id,roles])=>[...roles].flatMap((role,ordinal)=>role==="N"?[`${id}:${ordinal}`]:[]));
