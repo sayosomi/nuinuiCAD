@@ -162,6 +162,32 @@ const longestIncreasingIndexes = (values: readonly number[]): Set<number> => {
   return kept;
 };
 
+/** Prefer retained authored block boundaries before aligning other rows.
+ * A reparented element cannot drag an unchanged enclosing delimiter
+ * across a stationary physical comment merely because the maximal ordinary
+ * subsequence admits that tie. The intervals remain independently monotonic. */
+const boundaryAnchoredIncreasingIndexes=(values:readonly number[],preferred:ReadonlySet<number>):Set<number>=>{
+  if(preferred.size===0)return longestIncreasingIndexes(values);
+  const boundaryPositions=values.map((_,index)=>index).filter(index=>preferred.has(index));
+  const chosenBoundaries=longestIncreasingIndexes(boundaryPositions.map(index=>values[index]!));
+  const anchors=boundaryPositions.filter((_,index)=>chosenBoundaries.has(index));
+  const result=new Set<number>();
+  let previous=-1;
+  for(const anchor of [...anchors,values.length]){
+    const min=previous<0?-Infinity:values[previous]!;
+    const max=anchor===values.length?Infinity:values[anchor]!;
+    const interior:number[]=[];
+    for(let index=previous+1;index<anchor;index++){
+      const value=values[index]!;
+      if(min<value&&value<max)interior.push(index);
+    }
+    for(const kept of longestIncreasingIndexes(interior.map(index=>values[index]!)))result.add(interior[kept]!);
+    if(anchor<values.length)result.add(anchor);
+    previous=anchor;
+  }
+  return result;
+};
+
 // ==== diffDocuments(要素・非要素差分の要約。Phase 1b のログ/assert 用) ====
 
 // 全要素の(id, name, parentGroupId)三つ組が新旧で完全一致するか。一致する場合、
@@ -545,7 +571,37 @@ const patchElements = (input: TextPatchInput, ops: PatchOps) => {
   const withCandidates = layout
     .map((_, layoutIndex) => layoutIndex)
     .filter((layoutIndex) => candidates[layoutIndex] !== undefined);
-  const keptPositions = longestIncreasingIndexes(withCandidates.map((layoutIndex) => candidates[layoutIndex]!));
+  // On a structural owner change, unchanged existing container delimiters
+  // are authoritative boundaries. New/deleted/moved containers do not have
+  // a stationary old boundary and retain the normal insertion/deletion route.
+  const ownerChanged=oldDocument.elements.some(element=>{
+    const next=newById.get(element.id);
+    return next&&(element.parentGroupId!==next.parentGroupId||
+      normalizedBranch(element,oldById)!==normalizedBranch(next,newById));
+  });
+  const stationaryOwners=new Map<ElementId,boolean>();
+  const stationaryOwner=(id:ElementId):boolean=>{
+    const known=stationaryOwners.get(id);
+    if(known!==undefined)return known;
+    const old=oldById.get(id),next=newById.get(id);
+    stationaryOwners.set(id,false);
+    if(!old||!next||old.type!==next.type||old.parentGroupId!==next.parentGroupId||
+       normalizedBranch(old,oldById)!==normalizedBranch(next,newById))return false;
+    const same=old.parentGroupId===undefined||stationaryOwner(old.parentGroupId);
+    stationaryOwners.set(id,same);
+    return same;
+  };
+  const boundaryPositions=new Set<number>();
+  if(ownerChanged)withCandidates.forEach((layoutIndex,position)=>{
+    const row=layout[layoutIndex]!;
+    const element=row.elementId?newById.get(row.elementId):undefined;
+    if(!element||!isContainer(element)||!stationaryOwner(element.id))return;
+    const info=statementMap.byElementId.get(element.id);
+    if(!info||old.statements[info.statementIndex]?.kind!=="element"||
+       !old.statements[info.statementIndex]?.opensBlock||row.fallback)return;
+    boundaryPositions.add(position);
+  });
+  const keptPositions=boundaryAnchoredIncreasingIndexes(withCandidates.map(layoutIndex=>candidates[layoutIndex]!),boundaryPositions);
   const matchedOldLineByLayout = new Map<number, number>();
   const matchedOldEndByLayout = new Map<number, number>();
   withCandidates.forEach((layoutIndex, position) => {

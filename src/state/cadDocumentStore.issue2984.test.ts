@@ -33,12 +33,22 @@ describe("#2984 independent physical comment ownership",()=>{
     const deletedSource=state().sourceText;
     expect(deletedSource).toBe(["nui 1","point Keep=coordinate(x:9,y:9)","// outside remains","","// after remains"].join("\n"));
     expect(state().elements.map(e=>e.id)).toEqual([keep.id]);
-    state().undo();expect(state().sourceText).toBe(movedSource);
-    expect(state().elements.find(e=>e.id===point.id)?.parentGroupId).toBe(group.id);
+    // History reparses deleted declarations; compare the restored authored
+    // model and its current parent relation, not an ID no longer present
+    // when the document was restored. Surviving IDs were checked above.
+    const expectMovedModel=()=>{
+      const restoredGroup=state().elements.find(e=>e.type==="conditionalGroup")!;
+      expect(restoredGroup).toBeDefined();
+      expect(state().elements.find(e=>e.name==="PC")).toMatchObject({type:"freePoint",x:5,y:5,parentGroupId:restoredGroup.id,conditionalBranch:"then"});
+      expect(state().elements.find(e=>e.name==="Child")).toMatchObject({type:"freePoint",x:0,y:2,parentGroupId:restoredGroup.id,conditionalBranch:"then"});
+    };
+    state().undo();expect(state().sourceText).toBe(movedSource);expectMovedModel();
     state().undo();expect(state().sourceText).toBe(minimal);
-    expect(state().elements.find(e=>e.id===point.id)?.parentGroupId).toBeUndefined();
-    state().redo();expect(state().sourceText).toBe(movedSource);
+    expect(state().elements.find(e=>e.name==="PC")).toMatchObject({type:"freePoint",x:5,y:5});
+    expect(state().elements.find(e=>e.name==="PC")?.parentGroupId).toBeUndefined();
+    state().redo();expect(state().sourceText).toBe(movedSource);expectMovedModel();
     state().redo();expect(state().sourceText).toBe(deletedSource);
+    expect(state().elements.map(e=>[e.name,e.type])).toEqual([["Keep","freePoint"]]);
   });
   it("preserves the fixed CI sequence with every Store edit applied",()=>{
     const generated=generateDocumentSource({pointCount:4,groupCount:1,withIf:true,withFor:true,withLayout:true,unnamedCount:1,noiseEvery:3,withContinuation:true});
