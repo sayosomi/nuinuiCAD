@@ -3,8 +3,9 @@ import type { SourceSnapshot } from "./logicalStatementSourceMap";
 import { authoredGeometrySemanticCandidates, authoredGeometryReadOnlyAuthority, authoredGeometryDeclarationCandidates, authoredGeometrySiteOwner } from "./dslAuthoredGeometrySemanticSites";
 import { preferredDslCaretHits } from "./dslCaretTarget";
 import { referenceSpellingGroupPath } from "./dslReferenceSpellingSite";
+import { relativeReferenceSpellingPaths } from "./dslReferenceSpellingCandidates";
 import { formatDslSourceReference, parseDslAuthoredGeometryOperandReference, parseDslSourceReference, type DslReferencePath, type DslSourceReference } from "./dslReferenceTokens";
-import { resolveSourceGeneratedPart, resolveSourceLexicalPath, staticSourceOwnerForStatement } from "./sourceLexicalNamespaceIndex";
+import { resolveSourceGeneratedPart, resolveSourceLexicalPath, resolveSourcePublicModuleMemberReceiver, staticSourceOwnerForStatement } from "./sourceLexicalNamespaceIndex";
 import { resolveModuleLexicalPath } from "./moduleLexicalResolution";
 import { transformationPrefixName } from "./transformationRecipes";
 import { moduleGeometryInterfaceTypeOfElement } from "./moduleGeometryInterfaces";
@@ -36,7 +37,7 @@ const provedSpellings = (
   };
   if (parsed?.path.moduleBody) add(parsed.path);
   if (absolute) add({ absolute: true, segments: [...segments] });
-  for (let index = 0; index < segments.length; index++) add({ absolute: false, segments: segments.slice(index) });
+  for (const path of relativeReferenceSpellingPaths(segments)) add(path);
   if (fullPath && (parsed?.property === "start" || parsed?.property === "end")) {
     const whole = format(fullPath, postfix.slice(0, -1));
     if (whole && !choices.some(choice => choice.text === whole)) choices.push({ text: whole, kind: "whole" });
@@ -62,10 +63,17 @@ export const queryDslSourceGeometryReferenceCopy = (
   if (analysis) {
     for (const site of authoredGeometrySemanticCandidates(source, compiled, analysis, true, "reference-copy")) {
       if (site.kind !== "geometry-reference" || site.exactOccurrence === "export-entry") continue;
-      const { reference } = site;
+      const { reference,authoredEndpoint } = site;
+      let target=!reference.coordinate&&(reference.resolution==="resolved"||reference.resolution==="deferred")?reference.target:null;
+      if(authoredEndpoint){
+        // The typed endpoint selector is part of the authored reference
+        // identity for Copy, but not a different drawable for Reveal.
+        target=target&&(target.kind==="sourceGeometry"||target.kind==="geometryValue"||target.kind==="parameter"||
+          target.kind==="deferredModuleExport")&&(!target.pointKey||target.pointKey===authoredEndpoint.key)
+          ?{...target,pointKey:authoredEndpoint.key}:null;
+      }
       hits.push({ index: site.sourceStatementIndex, range: site.range, operand: {
-        text: reference.source, target: !reference.coordinate &&
-          (reference.resolution === "resolved" || reference.resolution === "deferred") ? reference.target : null
+        text: authoredEndpoint?.text??reference.source,target
       } });
     }
   }
@@ -146,11 +154,20 @@ export const queryDslSourceGeometryReferenceCopy = (
         (target.exportedIdentity && (exported.exportedIdentity?.localIdentity !== target.exportedIdentity.localIdentity ||
           exported.exportedIdentity?.documentId !== target.exportedIdentity.documentId))) return [];
     const resolveInstance = (path: DslReferencePath) => {
-      const resolved = lexicalModule ? (!path.absolute || namespace.namespaceTransition) && resolveModuleLexicalPath(lexicalModule, hit.index, path)
-        : resolveSourceLexicalPath(namespace, hit.index, path);
-      return resolved && resolved.kind === "resolved" && resolved.declaration.kind === "moduleInstance" &&
-        resolved.declaration.statementId === instance.statementId && resolved.declaration.statementIndex === instance.statementIndex
-        ? resolved.declaration : null;
+      // Module lexical lookup additionally excludes a formal parameter
+      // shadowing an instance name. The canonical public-member receiver
+      // proves namespace, callee document and exact instance for every
+      // proposed spelling, the same as other public-member operations.
+      if(lexicalModule){
+        const local=(!path.absolute||namespace.namespaceTransition)&&resolveModuleLexicalPath(lexicalModule,hit.index,path);
+        if(!local||local.kind!=="resolved"||local.declaration.statementId!==instance.statementId||
+           local.declaration.statementIndex!==instance.statementIndex)return null;
+      }
+      const proof=resolveSourcePublicModuleMemberReceiver(namespace,hit.index,path,analysis,graph,authority.root);
+      if(!proof||proof.instance.statementId!==instance.statementId||proof.instance.statementIndex!==instance.statementIndex||
+         proof.definition.statementId!==definition.statementId||
+         proof.definition.identity?.documentId!==definition.identity?.documentId)return null;
+      return proof.receiver.lookup.kind==="resolved"?proof.receiver.lookup.declaration:null;
     };
     const receiver = resolveInstance(parsed.path);
     const provider = receiver && closedOwner(receiver.statementIndex);

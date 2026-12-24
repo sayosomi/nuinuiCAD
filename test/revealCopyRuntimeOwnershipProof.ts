@@ -2,8 +2,8 @@ import { queryDslCanvasRevealRuntimeSemantic } from "../src/dsl/dslCanvasRevealR
 import { expect,inject } from "vitest";
 import { buildMultiDocumentImportGraph,analyzeMultiDocumentModuleSemantics,documentIdFromHost,moduleDeclarationContributor,
   SavedDocumentArtifactCache,savedSourceFingerprintFromHost } from "@nuinuicad/nui-language/workspace";
-import { compileDslDocument,createModuleRuntimeContext,authoredRuntimeSourceOccurrences,sourceOwnerForRuntimeElementId,
-  projectDslRevealRuntimeStatementOwner,queryDslCanvasRevealSourceTarget,projectDslRevealRuntimeTarget,queryDslOutputPreviewRevealSourceTarget,projectDslOutputPreviewRevealRuntimeTarget,isDslOutputPreviewRevealSourceTargetStructurallyAvailable } from "@nuinuicad/nui-language";
+import { compileDslDocument,parseDslSnapshot,createModuleRuntimeContext,authoredRuntimeSourceOccurrences,sourceOwnerForRuntimeElementId,
+  projectDslRevealRuntimeStatementOwner,queryDslCanvasRevealSourceTarget,projectDslRevealRuntimeTarget,queryDslSourceGeometryReferenceCopy,queryDslOutputPreviewRevealSourceTarget,projectDslOutputPreviewRevealRuntimeTarget,isDslOutputPreviewRevealSourceTargetStructurallyAvailable } from "@nuinuicad/nui-language";
 import { isLastGoodDslDocument } from "@nuinuicad/nui-language/document";
 import { prepareRustEvaluation } from "../src/geometry/rustEvaluationRunner";
 import { buildEvaluationOptions } from "../src/geometry/productionEvaluationContext";
@@ -131,4 +131,62 @@ export const proveProjectedCanvasPresentation=async()=>{
   expect(queryDslCanvasRevealRuntimeSemantic(result.target,{candidates:[null],ownerCandidates:[],unresolvedCause:"unresolved"},
     {elements,effectiveVisibleElementIds:all,effectiveEnabledElementIds:all,selectionEligibleElementIds:all}))
     .toEqual({status:"failed",reason:"no-revealable-runtime-target"});
+};
+
+export const provePublicCopyIdentity=async()=>{
+ const sourceText=text.replace("instance Other=lib::Foreign(base:A)","namespace Nested {\ninstance Other=lib::Foreign(base:A)\npoint Use=offset(from:Other.Wrong,dx:0,dy:0)\n}");
+ const {compiled,source}=await fixture(sourceText);
+ const at=sourceText.indexOf("Other.Wrong")+2;
+ const choices=queryDslSourceGeometryReferenceCopy(source,compiled,at);
+ expect(choices.map(choice=>choice.text)).toEqual(["Nested::Other.Wrong","Other.Wrong"]);
+ for(const choice of choices){
+   const rewritten=sourceText.replace("Other.Wrong",choice.text);
+   const rerun=await fixture(rewritten);
+   const result=queryDslCanvasRevealSourceTarget({source:rerun.source,compiled:rerun.compiled,position:rewritten.indexOf(choice.text)+1});
+   if(result.status!=="resolved")throw Error("Expected same authored reference");
+   const projected=projectDslRevealRuntimeTarget({target:result.target,compiled:rerun.compiled,moduleGeometryRuntime:rerun.compiled.moduleGeometryRuntime,elements:rerun.compiled.document!.elements});
+   expect(projected.candidates).toHaveLength(1);
+   const owner=sourceOwnerForRuntimeElementId({...rerun.compiled,statementMap:rerun.compiled.statementMap!},projected.candidates[0]!);
+   expect(owner).toMatchObject({kind:"moduleBody",sourceDocumentId:libraryId,sourceStatementIndex:rerun.foreignIndex});
+   const instanceIndex=rerun.compiled.statements.findIndex(row=>row.kind==="moduleInstance"&&row.name==="Other");
+   expect(owner?.origin?.instancePath).toEqual([rerun.compiled.statementMap!.statementIdByStatementIndex?.get(instanceIndex)]);
+   expect(rerun.compiled.document!.elements.find(row=>row.id===projected.candidates[0])?.name).toBe("Wrong");
+ }
+};
+
+export const proveRetainedRootPublicCopy=async()=>{
+ const savedLibrary=["nui 1","export module Foreign(base:point) {","point Mark=offset(from:base,dx:10,dy:0)","export { Mark }","}"].join("\n");
+ const compile=async(draft:boolean)=>{
+  const normalizedSource=["nui 1",'import "./lib.nui" as lib',"point A=coordinate(x:1,y:2)","module Local(base:point) {",
+   "point Mark=offset(from:base,dx:5,dy:0)","export { Mark }","}",
+   "instance Draft=lib::Foreign(base:"+(draft?"<?>":"A")+")","instance Good=Local(base:A)","instance Saved=lib::Foreign(base:A)",
+   "point Reader=offset(from:Good.Mark,dx:1,dy:0)","point SavedReader=offset(from:Saved.Mark,dx:1,dy:0)"].join("\n");
+  const source={kind:"root-current" as const,documentId:rootId,normalizedSource,sourceRevision:8};
+  const graph=await buildMultiDocumentImportGraph({root:source,stagedAuthoredEndpoint:true,declarationContributors:[moduleDeclarationContributor],
+   loader:{loadSavedDependency:async()=>({status:"loaded" as const,snapshot:{kind:"dependency-saved" as const,documentId:libraryId,normalizedSource:savedLibrary,savedSourceFingerprint:savedSourceFingerprintFromHost(savedLibrary)}})}});
+  const artifact=graph.nodes.get(rootId)!.artifact;
+  const context=createModuleRuntimeContext(graph,analyzeMultiDocumentModuleSemantics(graph,{stagedRootScalarReferenceRoles:true}));
+  const compiled=compileDslDocument(normalizedSource,{preparsed:artifact.parsed,assignedStatementIds:artifact.statementIdByStatementIndex,sourceRevision:8,stagedRootScalarReferenceRoles:true,moduleRuntimeContext:context});
+  return{source,compiled,context,graph};
+ };
+ for(const draft of [false,true]){
+  const {source,compiled,context,graph}=await compile(draft);
+  expect(graph.valid).toBe(true);expect(context.valid).toBe(!draft);
+  const pos=source.normalizedSource.indexOf("Good.Mark")+1;
+  expect(queryDslSourceGeometryReferenceCopy(source,compiled,pos)).toEqual([{text:"::Good.Mark",kind:"full"},{text:"Good.Mark",kind:"equivalent"}]);
+  const savedPos=source.normalizedSource.indexOf("Saved.Mark")+1;
+  expect(queryDslSourceGeometryReferenceCopy(source,compiled,savedPos)).toEqual(draft?[]:[{text:"::Saved.Mark",kind:"full"},{text:"Saved.Mark",kind:"equivalent"}]);
+  expect(queryDslSourceGeometryReferenceCopy({...source,sourceRevision:9},compiled,pos)).toEqual([]);
+ }
+};
+
+export const proveBuiltinEndpointCopy=()=>{
+ const normalizedSource=["nui 1","namespace G {","line L=segment(start:(0,0),end:(10,0))","line M=segment(start:(10,0),end:(10,10))","const Turn:number=lineAngle(L#end,M#start)","}"].join("\n");
+ const source={normalizedSource,sourceRevision:1};const preparsed=parseDslSnapshot(source,true);
+ const compiled=compileDslDocument(normalizedSource,{preparsed,stagedRootScalarReferenceRoles:true,assignedStatementIds:new Map(preparsed.statements.map((_,i)=>[i,"endpoint-copy:"+i]))});
+ expect(compiled.diagnostics).toEqual([]);
+ for(const [token,base,endpoint] of [["L#end","L","end"],["M#start","M","start"]] as const)
+   for(const offset of [0,token.length-1])expect(queryDslSourceGeometryReferenceCopy(source,compiled,normalizedSource.indexOf(token)+offset)).toEqual([
+     {text:"::G::"+base+"#"+endpoint,kind:"full"},{text:"G::"+base+"#"+endpoint,kind:"equivalent"},
+     {text:base+"#"+endpoint,kind:"equivalent"},{text:"::G::"+base,kind:"whole"}]);
 };

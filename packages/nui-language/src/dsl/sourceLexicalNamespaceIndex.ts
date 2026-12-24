@@ -1,6 +1,7 @@
 import { buildGeometrySetApplyPlans, type GeometrySetApplySourcePlan } from "./geometrySetApplyPlan";
 import { buildGeometrySetSourcePlans, type GeometrySetSourcePlan } from "./geometrySetSelection";
 import { encodeIdentityTuple } from "../document/identityTuple";
+import { sameDocumentSourceIdentity,type DocumentId,type DocumentSourceIdentity } from "../document/multiDocumentPrimitives";
 import { resolveModuleLexicalDeclaration, resolveModuleLexicalPath, moduleExplicitExportTargets } from "./moduleLexicalResolution";
 import { isGeometryDeclarationCategory } from "./dslConstructions";
 import { isInUnloweredModuleSubtree } from "./dslCompilationGuard";
@@ -1280,7 +1281,8 @@ export const resolveSourcePublicModuleMemberReceiver = (
   statementIndex: number,
   receiverPath: DslReferencePath,
   analysis: ModuleSemanticAnalysis,
-  runtime?: ModuleRuntimeContext
+  runtime?: ModuleRuntimeContext,
+  readOnlyRoot?: {documentId:DocumentId;sourceIdentity:DocumentSourceIdentity;statementIds:ReadonlyMap<number,string>}
 ) => {
   const receiver = resolveSourceLexicalPathSegments(index, statementIndex, receiverPath, { authoredRolePath: true });
   if (receiver.lookup.kind !== "resolved" || receiver.lookup.declaration.kind !== "moduleInstance" ||
@@ -1300,10 +1302,21 @@ export const resolveSourcePublicModuleMemberReceiver = (
   const definition = runtime
     ? runtime.definitionFor(instance.callee.definitionIdentity)
     : analysis.definitionsByStatementId.get(instance.callee.definitionStatementId);
-  if (!definition || (runtime && !runtime.valid)) return null;
+  if (!definition) return null;
   const documentId = runtime ? definition.identity?.documentId : undefined;
   const owner = runtime && documentId ? runtime.documentFor(documentId) : undefined;
   if (runtime && (!owner || !documentId)) return null;
+  // A verified authored-only operation may inspect one exact current-root
+  // declaration even when a different authoring hole prevents evaluation.
+  // It never authorizes a saved callee or changes runtime/edit validity.
+  if(runtime&&!runtime.valid){
+    if(!readOnlyRoot||!owner||documentId!==runtime.rootDocumentId||readOnlyRoot.documentId!==documentId||
+       instance.identity?.documentId!==documentId||instance.authoredCalleeImport||
+       owner.source.kind!=="root-current"||owner.sourceIdentity.kind!=="root-current"||
+       runtime.analysis.graph!==runtime.graph||owner.moduleSemanticAnalysis!==analysis||
+       owner.statementIdByStatementIndex!==readOnlyRoot.statementIds||
+       !sameDocumentSourceIdentity(owner.sourceIdentity,readOnlyRoot.sourceIdentity))return null;
+  }
   return { receiver, instance, definition, owner, documentId };
 };
 
