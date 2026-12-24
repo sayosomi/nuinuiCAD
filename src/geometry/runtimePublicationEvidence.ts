@@ -1,4 +1,5 @@
-import { evaluationPayloadToResult, isComputedGeometryPublicationShape, isComputedGeometryValuePublicationShape, isMirrorCopyPreviewPublicationShape, isGeneratedOccurrencePublicationShape, ScalarOutputDecodeError, DrawingModifierInspectionDecodeError, type EvaluationPayload } from "./evaluationPayload";
+import { geometryValueOccurrenceKey, type GeometryValueOccurrence } from "@nuinuicad/nui-language";
+import { evaluationResultToPayload, evaluationPayloadToResult, isComputedGeometryPublicationShape, isComputedGeometryValuePublicationShape, isMirrorCopyPreviewPublicationShape, isGeneratedOccurrencePublicationShape, ScalarOutputDecodeError, DrawingModifierInspectionDecodeError, type EvaluationPayload } from "./evaluationPayload";
 import { equalFinite, isRuntimePublicationData } from "./runtimePublicationEquality";
 import type { EvaluationResultWithDrawingModifierInspection } from "../model/drawingModifierInspectionRuntime";
 import type { PreparedRustEvaluation } from "./rustEvaluationRunner";
@@ -9,44 +10,44 @@ import type { EvaluationResult } from "./evaluationTypes";
  * Each future field must be classified rather than silently ignored by a
  * newly written comparison. Map/Set order is not a drawing/evaluation clock. */
 type PublicationRole = "geometry" | "value" | "stage" | "runtime-control" | "diagnostic" | "presentation" | "inspection";
+type WireRowIdentity="elementId"|"key"|"occurrence"|"instanceId"|"controllerId"|"bindingKey"|"bindingId"|"versionId"|"self";
 type PublicationField = {
   role: PublicationRole;
-  collection: "map" | "set" | "ordered" | "scalar";
   /** Existing schema owner; finite-wire does not certify the domain shape. */
   validation: "drawable" | "instance-drawables" | "immutable-value" | "mirror-preview" | "generated-occurrences" | "specialized-decoder" | "finite-wire" | "primitive";
   required?: true;
   /** The existing structured Pick decoder already enforces this cardinality. */
   legacyCardinality?: true;
-};
+} & ({collection:"map"|"set";wireIdentity:WireRowIdentity}|{collection:"ordered"|"scalar";wireIdentity?:never});
 export const runtimePublicationFields = {
   labelPresentation: { role: "presentation", collection: "scalar", validation: "finite-wire" },
-  computedGeometry: { role: "geometry", collection: "map", legacyCardinality: true, validation: "drawable", required: true },
-  mirrorCopyPreviews: { role: "geometry", collection: "map", legacyCardinality: true, validation: "mirror-preview" },
-  transformationStageGeometry: { role: "stage", collection: "map", legacyCardinality: true, validation: "drawable" },
-  computedGeometryValues: { role: "value", collection: "map", legacyCardinality: true, validation: "immutable-value" },
+  computedGeometry: { role: "geometry", collection: "map", wireIdentity: "elementId", legacyCardinality: true, validation: "drawable", required: true },
+  mirrorCopyPreviews: { role: "geometry", collection: "map", wireIdentity: "elementId", legacyCardinality: true, validation: "mirror-preview" },
+  transformationStageGeometry: { role: "stage", collection: "map", wireIdentity: "key", legacyCardinality: true, validation: "drawable" },
+  computedGeometryValues: { role: "value", collection: "map", wireIdentity: "occurrence", legacyCardinality: true, validation: "immutable-value" },
   geometryValueErrors: { role: "diagnostic", collection: "ordered", validation: "finite-wire" },
-  preMutationGeometry: { role: "stage", collection: "map", legacyCardinality: true, validation: "drawable" },
+  preMutationGeometry: { role: "stage", collection: "map", wireIdentity: "elementId", legacyCardinality: true, validation: "drawable" },
   geometryMutationExecutions: { role: "runtime-control", collection: "ordered", validation: "finite-wire" },
-  instanceBaseGeometry: { role: "stage", collection: "map", legacyCardinality: true, validation: "instance-drawables" },
+  instanceBaseGeometry: { role: "stage", collection: "map", wireIdentity: "instanceId", legacyCardinality: true, validation: "instance-drawables" },
   errors: { role: "diagnostic", collection: "ordered", validation: "finite-wire", required: true },
   warnings: { role: "diagnostic", collection: "ordered", validation: "finite-wire", required: true },
-  evaluatedElementIds: { role: "runtime-control", collection: "set", legacyCardinality: true, validation: "primitive", required: true },
+  evaluatedElementIds: { role: "runtime-control", collection: "set", wireIdentity: "self", legacyCardinality: true, validation: "primitive", required: true },
   evaluationLimitIndex: { role: "runtime-control", collection: "scalar", validation: "primitive", required: true },
-  effectiveVisibleElementIds: { role: "runtime-control", collection: "set", legacyCardinality: true, validation: "primitive", required: true },
-  effectiveEnabledElementIds: { role: "runtime-control", collection: "set", legacyCardinality: true, validation: "primitive", required: true },
-  effectiveDrawingModifierStrokes: { role: "geometry", collection: "map", legacyCardinality: true, validation: "finite-wire" },
-  effectiveDrawingModifierResolutions: { role: "inspection", collection: "map", validation: "specialized-decoder" },
-  conditionInactiveElementIds: { role: "runtime-control", collection: "set", legacyCardinality: true, validation: "primitive" },
-  conditionEvaluationTraces: { role: "runtime-control", collection: "map", validation: "specialized-decoder" },
-  dependencyActivationSelections: { role: "runtime-control", collection: "map", validation: "specialized-decoder" },
+  effectiveVisibleElementIds: { role: "runtime-control", collection: "set", wireIdentity: "self", legacyCardinality: true, validation: "primitive", required: true },
+  effectiveEnabledElementIds: { role: "runtime-control", collection: "set", wireIdentity: "self", legacyCardinality: true, validation: "primitive", required: true },
+  effectiveDrawingModifierStrokes: { role: "geometry", collection: "map", wireIdentity: "elementId", legacyCardinality: true, validation: "finite-wire" },
+  effectiveDrawingModifierResolutions: { role: "inspection", collection: "map", wireIdentity: "elementId", validation: "specialized-decoder" },
+  conditionInactiveElementIds: { role: "runtime-control", collection: "set", wireIdentity: "self", legacyCardinality: true, validation: "primitive" },
+  conditionEvaluationTraces: { role: "runtime-control", collection: "map", wireIdentity: "elementId", validation: "specialized-decoder" },
+  dependencyActivationSelections: { role: "runtime-control", collection: "map", wireIdentity: "controllerId", validation: "specialized-decoder" },
   forGroupGeneratedRows: { role: "runtime-control", collection: "ordered", validation: "generated-occurrences" },
-  moduleParameterOccurrences: { role: "runtime-control", collection: "map", legacyCardinality: true, validation: "finite-wire" },
+  moduleParameterOccurrences: { role: "runtime-control", collection: "map", wireIdentity: "bindingKey", legacyCardinality: true, validation: "finite-wire" },
   inspectionResult: { role: "inspection", collection: "scalar", validation: "specialized-decoder" },
   localLoopInspectionResult: { role: "inspection", collection: "scalar", validation: "specialized-decoder" },
   generatedLegacyRangeInspectionResult: { role: "inspection", collection: "scalar", validation: "specialized-decoder" },
   moduleLoopInspectionBatchResult: { role: "inspection", collection: "scalar", validation: "specialized-decoder" },
-  computedScalarBindings: { role: "value", collection: "map", validation: "specialized-decoder" },
-  computedScalarBindingVersions: { role: "value", collection: "map", validation: "specialized-decoder" },
+  computedScalarBindings: { role: "value", collection: "map", wireIdentity: "bindingId", validation: "specialized-decoder" },
+  computedScalarBindingVersions: { role: "value", collection: "map", wireIdentity: "versionId", validation: "specialized-decoder" },
 } as const satisfies Record<keyof EvaluationPayload | keyof EvaluationResultWithDrawingModifierInspection, PublicationField>;
 
 type PublicationKey = keyof typeof runtimePublicationFields;
@@ -78,6 +79,32 @@ export type PublicationRefusal =
   | { status: "input-mismatch" }
   | { status: "replay-mismatch"; fields: PublicationKey[] }
   | { status: "evaluation-failed" };
+
+// Strict observations must not silently lose unexpected wire wrapper or
+// nested metadata during decode. The existing encoder is the canonical
+// inverse, including specialized output schemas. The inventory identifies
+// unordered collections, so row order remains deliberately immaterial.
+const wireKey=(row:unknown,identity:WireRowIdentity):string|undefined=>{
+  if(identity==="self")return typeof row==="string"?row:undefined;
+  if(!row||typeof row!=="object"||Array.isArray(row))return undefined;
+  const value=Object.getOwnPropertyDescriptor(row,identity)?.value;
+  if(identity==="occurrence")return value&&typeof value==="object"?geometryValueOccurrenceKey(value as GeometryValueOccurrence):undefined;
+  return typeof value==="string"&&value.length?value:undefined;
+};
+const losslessWireField=(raw:EvaluationPayload,encoded:EvaluationPayload,field:PublicationKey):boolean=>{
+  const policy=fieldPolicy(field),before=raw[field],after=encoded[field];
+  // Optional empty channels have two documented wire representations.
+  // Same-request replay separately retains raw presence and cardinality.
+  if(before===undefined||after===undefined)return before===after||!policy.required&&
+    (before===undefined?Array.isArray(after)&&after.length===0:Array.isArray(before)&&before.length===0);
+  if(policy.collection==="scalar"||policy.collection==="ordered")return equalFinite(before,after);
+  if(!policy.wireIdentity||!Array.isArray(before)||!Array.isArray(after)||before.length!==after.length)return false;
+  const index=new Map<string,unknown>();
+  for(const row of after){const key=wireKey(row,policy.wireIdentity);if(key===undefined||index.has(key))return false;index.set(key,row);}
+  const seen=new Set<string>();
+  for(const row of before){const key=wireKey(row,policy.wireIdentity);if(key===undefined||seen.has(key)||!index.has(key)||!equalFinite(row,index.get(key)))return false;seen.add(key);}
+  return seen.size===index.size;
+};
 
 type DecodedPublication = { status: "decoded"; result: EvaluationResultWithDrawingModifierInspection } | PublicationRefusal;
 
@@ -154,6 +181,8 @@ export const inspectRuntimePublication = (raw: EvaluationPayload): DecodedPublic
         return { status: "malformed-publication", field };
       }
     }
+    const canonical=evaluationResultToPayload(result);
+    for(const field of fields)if(!losslessWireField(ownRaw,canonical,field))return {status:"malformed-publication",field};
     return { status: "decoded", result };
   } catch (error) {
     // Reuse the specialized parser's positive duplicate classification

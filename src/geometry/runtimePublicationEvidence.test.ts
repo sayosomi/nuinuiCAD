@@ -24,7 +24,7 @@ const observe = (request: object, prepared = point(), raw = payload(), current =
 describe("runtime publication evidence (consistency, not edit authority)", () => {
   it("covers the full typed wire and result field inventory, including scalar versions and modifier inspection", () => {
     expect(Object.keys(runtimePublicationFields)).toHaveLength(28);
-    expect(runtimePublicationFields.computedScalarBindingVersions).toEqual({ role: "value", collection: "map", validation: "specialized-decoder" });
+    expect(runtimePublicationFields.computedScalarBindingVersions).toEqual({ role: "value", collection: "map", wireIdentity: "versionId", validation: "specialized-decoder" });
     expect(runtimePublicationFields.effectiveDrawingModifierResolutions.role).toBe("inspection");
     expect(runtimePublicationFields.labelPresentation.role).toBe("presentation");
     expect(inspectRuntimePublication(payload()).status).toBe("decoded");
@@ -68,6 +68,27 @@ describe("runtime publication evidence (consistency, not edit authority)", () =>
       expect(() => decodeRuntimePublicationWithLegacyCardinality(raw)).toThrow("Duplicate structured Pick publication");
     }
   );
+
+  it("requires lossless canonical wire wrappers for every ordinary map channel",()=>{
+    const raw:EvaluationPayload={...payload(),
+      transformationStageGeometry:[{key:"stage:p",geometry:payload().computedGeometry[0]!}],
+      instanceBaseGeometry:[{instanceId:"i",geometry:payload().computedGeometry}],
+      effectiveDrawingModifierStrokes:[{elementId:"p",stroke:{widthPx:2,style:"solid",color:{kind:"themeRole",role:"foreground"}}}],
+      moduleParameterOccurrences:[{bindingKey:"binding:p",elementId:"p"}]
+    };
+    expect(inspectRuntimePublication(raw).status).toBe("decoded");
+    for(const field of ["transformationStageGeometry","instanceBaseGeometry","effectiveDrawingModifierStrokes","moduleParameterOccurrences"] as const){
+      const forged=structuredClone(raw);
+      Object.assign(forged[field]![0]!,{forgedOwnerId:"other"});
+      expect(inspectRuntimePublication(forged)).toEqual({status:"malformed-publication",field});
+      expect(observeRuntimePublication({},point(),forged,()=>true)).toEqual({status:"malformed-publication",field});
+    }
+    const unordered={...payload(),computedGeometry:[...payload().computedGeometry,{kind:"point" as const,elementId:"q",name:"Q",x:1,y:4}],
+      evaluatedElementIds:["p","q"],effectiveVisibleElementIds:["p","q"],effectiveEnabledElementIds:["p","q"]};
+    const reversed={...unordered,computedGeometry:[...unordered.computedGeometry].reverse(),evaluatedElementIds:[...unordered.evaluatedElementIds].reverse()};
+    const request={},a=observe(request,point(),unordered),b=observe(request,point(),reversed);
+    expect(compareObservedRuntimeReplay(a,b)).toEqual({status:"repeatable"});
+  });
 
   it("distinguishes specialized duplicate scalar rows from malformed rows",()=>{
     const binding={bindingId:"binding:x",evaluation:{status:"ok",type:{kind:"number"},value:{kind:"number",value:2}}} as const;

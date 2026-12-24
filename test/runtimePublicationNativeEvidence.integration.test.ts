@@ -2,7 +2,7 @@ import { expect, inject, it } from "vitest";
 import { compileFreshCanonicalText, isLastGoodDslDocument } from "@nuinuicad/nui-language/document";
 import { buildEvaluationOptions } from "../src/geometry/productionEvaluationContext";
 import { prepareRustEvaluation } from "../src/geometry/rustEvaluationRunner";
-import { compareObservedRuntimeReplay, compareRuntimeReplay, inspectRuntimePublication } from "../src/geometry/runtimePublicationEvidence";
+import { compareObservedRuntimeReplay, compareRuntimeReplay, inspectRuntimePublication, observeRuntimePublication } from "../src/geometry/runtimePublicationEvidence";
 import { staticRuntimePublicationCensus, verifyStaticRuntimePublicationCensus } from "../src/geometry/runtimePublicationCensus";
 import { verifyRuntimeScheduleCensus } from "../src/geometry/runtimeScheduleCensus";
 import { RustEvaluationProcess } from "../src/node/rustEvaluationProcess";
@@ -56,6 +56,10 @@ it("#3013 native evidence is tied to the actual process response and exact prepa
     if(decodedForged.status!=="decoded")throw Error("Expected projector negative");
     expect(verifyRuntimeScheduleCensus(compiled,prepared,decodedForged.result))
       .toEqual({status:"schedule-mismatch",fields:["mirrorCopyPreviews"]});
+    const forgedWrapper=structuredClone(raw);
+    Object.assign(forgedWrapper.mirrorCopyPreviews![0]!,{forgedOwnerId:"other"});
+    expect(inspectRuntimePublication(forgedWrapper)).toEqual({status:"malformed-publication",field:"mirrorCopyPreviews"});
+    expect(observeRuntimePublication(request,prepared,forgedWrapper,current)).toEqual({status:"malformed-publication",field:"mirrorCopyPreviews"});
     const hiddenRaw=structuredClone(raw);
     Object.defineProperty(hiddenRaw.mirrorCopyPreviews![0]!.preview,"forgedOwnerId",{value:"other"});
     expect(inspectRuntimePublication(hiddenRaw)).toEqual({status:"malformed-publication",field:"mirrorCopyPreviews"});
