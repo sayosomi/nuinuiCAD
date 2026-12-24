@@ -74,6 +74,23 @@ export const numericVacancyReplacementMatches=(source:CompiledDslDocument,comple
   const slot=numericVacancyDraftSourceAt(source,target);
   const before=source.spans.sourceMap.source,after=completed.spans.sourceMap.source;
   if(!slot||!replacement||after!==before.slice(0,target.range.from)+replacement+before.slice(target.range.to))return false;
+  // A still-withheld Source is not proof of a valid edit. Preserve exact
+  // independently diagnosed references, and never introduce a new one by
+  // filling a member of a partially released closure.
+  if(completed.unassignedReferenceDraft){
+    const diagnostics=(compiled:CompiledDslDocument,prior:boolean)=>[...compiled.unassignedReferenceDraft?.withheldSourceDiagnostics??[]]
+      .map(diagnostic=>{
+        const segments=diagnostic.physicalSpan?.segments;
+        if(!segments?.length||diagnostic.physicalSpan?.sourceRevision!==compiled.spans.sourceMap.sourceRevision)return null;
+        const projected=segments.map(segment=>{
+          const shift=prior&&segment.from>=target.range.to?replacement.length:0;
+          return {from:segment.from+shift,to:segment.to+shift};
+        });
+        return JSON.stringify([diagnostic.code,diagnostic.presentation,projected]);
+      }).sort();
+    const previous=diagnostics(source,true),current=diagnostics(completed,false);
+    if(previous.some(item=>item===null)||current.some(item=>item===null)||JSON.stringify(previous)!==JSON.stringify(current))return false;
+  }
   const index=completed.statementMap?.statementIndexByStatementId?.get(target.sourceAnchor.statementId);
   const statement=index===undefined?undefined:completed.statements[index];
   const logical=statement&&completed.spans.logicalStatementByRangeFrom.get(statement.documentRange.from);
@@ -84,9 +101,10 @@ export const numericVacancyReplacementMatches=(source:CompiledDslDocument,comple
       segment.from===target.range.from&&segment.to===target.range.from+replacement.length));
   if(sites.length!==1)return false;
   if(completed.unassignedReferenceDraft?.excludedStatementIds.has(target.sourceAnchor.statementId))return true;
-  const next=queryDslReferencePickTarget({source:{normalizedSource:after,sourceRevision:completed.spans.sourceMap.sourceRevision},
-    position:target.range.from,semantic:{compiled:completed,sourceRevision:completed.spans.sourceMap.sourceRevision}});
-  const occupied=next&&occupiedNumericConstructionSource(completed,next);
+  const execution=completed.unassignedReferenceDraft?.compiled??completed;
+  const next=queryDslReferencePickTarget({source:{normalizedSource:after,sourceRevision:execution.spans.sourceMap.sourceRevision},
+    position:target.range.from,semantic:{compiled:execution,sourceRevision:execution.spans.sourceMap.sourceRevision}});
+  const occupied=next&&occupiedNumericConstructionSource(execution,next);
   return !!occupied&&occupied.statementId===target.sourceAnchor.statementId&&occupied.label===slot.label&&
     next!.range.from===target.range.from&&next!.range.to===target.range.from+replacement.length;
 };

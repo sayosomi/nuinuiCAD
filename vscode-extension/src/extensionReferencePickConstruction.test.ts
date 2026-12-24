@@ -3370,3 +3370,31 @@ it.each(["","10 +"] as const)("#3012 unproved Module scalar vacancy cannot fall 
     expect(doc.getText()).toBe(source);expect(patches).toEqual([]);expect(editor.edit).not.toHaveBeenCalled();
   },undefined,undefined,undefined,undefined,{nativeTransition:true});
 },60000);
+
+it.each(["Missing","Missing#x"])("#3012 numeric vacancy preserves sibling source diagnostic %s and independent edit",async(invalid)=>{
+ const source=["nui 1","point A=coordinate(x:5,y:7)",`point Reader=coordinate(x:,y:${invalid})`,"point Trial=coordinate(x:,y:3)"].join("\n");
+ const from=source.indexOf("x:",source.indexOf("point Trial"))+2;
+ await setupNative(source,from,"",async({currentDraftAt,runAndWaitForPickStart,doc,emit,patches,pickListenerCount,waitForPickRetirement,editor,acknowledge})=>{
+   const assertBadReader=async(offset:number)=>{
+      const draft=(await currentDraftAt(offset)).compiled;
+      const text=draft.spans.sourceMap.source;
+      expect(draft.diagnostics.some(diagnostic=>diagnostic.code!=="unassigned-geometry-reference"&&
+        diagnostic.physicalSpan?.segments.some(span=>text.slice(span.from,span.to)===invalid))).toBe(true);
+   };
+   await assertBadReader(from);
+   const idle=pickListenerCount(),request=await runAndWaitForPickStart(),pick=request.graphSnapshot?.result;
+   if(pick?.status!=="started")throw Error("Missing independent Trial candidate");
+   const chosen=pick.numericCandidates?.find(row=>sourceReferenceText(row.reference,true)==="A"&&row.properties.includes("x"));expect(chosen).toBeDefined();
+   const retired=waitForPickRetirement(idle);await emit(pick);await emit({...pick,status:"confirmed",resultKind:"numericProperty",reference:chosen!.reference,property:"x"});await retired;
+   const final=source.slice(0,from)+"A#x"+source.slice(from);
+   expect(patches).toEqual([{from,to:from,text:"A#x"}]);expect(doc.getText()).toBe(final);
+   const reader=final.indexOf("x:",final.indexOf("point Reader"))+2;
+   await assertBadReader(reader);
+   const at=doc.positionAt(reader);Object.assign(editor.selection,{anchor:at,active:at,start:at,end:at,isEmpty:true});editor.selections=[editor.selection];await acknowledge();
+   const secondIdle=pickListenerCount(),second=(await runAndWaitForPickStart()).graphSnapshot?.result;
+   if(second?.status!=="started")throw Error("Missing Reader candidate for rejection test");
+   const choice=second.numericCandidates?.find(row=>sourceReferenceText(row.reference,true)==="A"&&row.properties.includes("x"));expect(choice).toBeDefined();
+   const secondRetired=waitForPickRetirement(secondIdle);await emit(second);await emit({...second,status:"confirmed",resultKind:"numericProperty",reference:choice!.reference,property:"x"});await secondRetired;
+   expect(doc.getText()).toBe(final);expect(patches).toHaveLength(1);
+ },undefined,undefined,undefined,undefined,{nativeTransition:true});
+},60000);

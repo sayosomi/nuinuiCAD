@@ -1348,6 +1348,10 @@ export type ModuleSemanticAnalysis = {
   numericConstructionInputSites?: readonly import("./dslConstructionInputMetadata").NumericConstructionInputSourceSite[];
   /** Source-only numeric scalar expressions in root geometry inputs. */
   rootElementScalarExpressionsByStatementId: ReadonlyMap<StatementIdentity, readonly ModuleScalarExpressionSite[]>;
+  /** Exact unresolved authored numeric/scalar references normally delegated to
+   * the binding compiler. A withheld authoring owner has no runtime binding
+   * to report these errors; its Source diagnosis must remain independent. */
+  rootScalarSourceReferenceDiagnostics?: ReadonlyMap<StatementIdentity, readonly DslDiagnostic[]>;
   stylePaintSites?: readonly ModuleStylePaintSite[];
   /** Checked authored root label holes; not const initializers or numeric properties. */
   rootOptionalTextHolesByStatementId?: ReadonlyMap<StatementIdentity, readonly ModuleTextTemplateHoleSite[]>;

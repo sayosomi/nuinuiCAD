@@ -37,3 +37,35 @@ it("withholds the exact copy head, generated members and downstream reader",asyn
  expect(numericVacancySlotsFor(parsed,4)).toMatchObject([{label:"angleDeg",numericVacancy:true,role:"numericPropertyBase"}]);
  expect(compiled.unassignedReferenceDraft?.compiled.document?.elements.map(x=>x.name)).toEqual(["A","B","Rail","Keep"]);
 });
+
+it.each([
+ ["point Reader=coordinate(x:,y:Missing)","Missing", "Reader"],
+ ["point Reader=coordinate(x:,y:Missing#x)","Missing#x","Reader"],
+ ["point Reader=coordinate(x:,y:A#garbage)","garbage","Reader"],
+ ["point Reader=coordinate(x:,y:Rail#x)","x","Reader"],
+ ["const N:number=\nconst M:number=N+Missing","Missing","M"]
+])("retains the independent authored scalar error for %s",async(line,error,owner)=>{
+ const normalizedSource=["nui 1","point A=coordinate(x:5,y:7)","point B=coordinate(x:2,y:1)","line Rail=segment(start:A,end:B)",line,"point Trial=coordinate(x:,y:3)"].join("\n");
+ const graph=await buildMultiDocumentImportGraph({root:{kind:"root-current",documentId:documentIdFromHost("file:///numeric-vacancy/root.nui"),sourceRevision:25,normalizedSource},loader:{loadSavedDependency:async()=>({status:"failed",reason:"missing"})},declarationContributors:[moduleDeclarationContributor]});
+ const parsed=graph.nodes.get(graph.rootDocumentId)!.artifact.parsed;
+ const context=createModuleRuntimeContext(graph,analyzeMultiDocumentModuleSemantics(graph));
+ const compiled=compileDslDocument(normalizedSource,{sourceRevision:25,moduleRuntimeContext:context,preparsed:parsed,stagedRootScalarReferenceRoles:true});
+ const index=compiled.statements.findIndex(row=>row.name===owner);
+ expect(compiled.unassignedReferenceDraft?.compiled.document?.elements.map(x=>x.name)).toEqual(["A","B","Rail"]);
+ const diagnostics=compiled.diagnostics.filter(item=>item.physicalSpan?.segments.some(span=>normalizedSource.slice(span.from,span.to)===error));
+ expect(diagnostics).toEqual([expect.objectContaining({severity:"error",statementIndex:index})]);
+ expect(compiled.unassignedReferenceDraft?.withheldSourceDiagnostics).toContainEqual(diagnostics[0]);
+});
+it.each([
+ "point Reader=coordinate(x:,y:Other#x)\npoint Other=offset(from:Reader,dx:1,dy:2)",
+ "const N:number=\nconst M:number=N+M",
+ "point Reader=coordinate(x:,y:Reader#x)"
+])("never admits a numeric vacancy projection that hides a cycle: %s",async line=>{
+ const normalizedSource=["nui 1","point A=coordinate(x:5,y:7)",line].join("\n");
+ const graph=await buildMultiDocumentImportGraph({root:{kind:"root-current",documentId:documentIdFromHost("file:///numeric-vacancy/root.nui"),sourceRevision:25,normalizedSource},loader:{loadSavedDependency:async()=>({status:"failed",reason:"missing"})},declarationContributors:[moduleDeclarationContributor]});
+ const parsed=graph.nodes.get(graph.rootDocumentId)!.artifact.parsed;
+ const context=createModuleRuntimeContext(graph,analyzeMultiDocumentModuleSemantics(graph));
+ const compiled=compileDslDocument(normalizedSource,{sourceRevision:25,moduleRuntimeContext:context,preparsed:parsed,stagedRootScalarReferenceRoles:true});
+ // Existing source errors may coexist with a safe independent projection.
+ expect(!compiled.unassignedReferenceDraft||compiled.diagnostics.some(item=>item.severity==="error"&&item.code!=="unassigned-geometry-reference")).toBe(true);
+});

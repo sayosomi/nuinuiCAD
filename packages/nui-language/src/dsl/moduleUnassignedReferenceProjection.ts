@@ -282,6 +282,7 @@ export const projectGraphUnassignedReferenceDraft = (
   let wholeMeasurement: ReturnType<typeof measurementDraftSourceFor>;
   let parameterMeasurement: ReturnType<typeof parameterMeasurementSourceFor>;
   const allTargets = [...targets.values()].flat();
+  const numericVacancy=allTargets.some(slot=>slot.numericVacancy);
   const bezierSlots = allTargets.filter(slot => slot.moduleBezierAngle);
   const bezierProof = bezierSlots[0]?.moduleBezierAngle;
   if (bezierProof && (targets.size !== 1 || bezierSlots.length !== allTargets.length ||
@@ -605,6 +606,17 @@ export const projectGraphUnassignedReferenceDraft = (
   // the unfinished closure and the exact diagnostic refers to this edge.
   // Preserve the diagnostic on authored Source; no outer-name fallback.
   const withheldSourceDiagnostics: DslDiagnostic[] = [];
+  if(numericVacancy){
+    // Lexical error receipts are source-owned, even when the incomplete
+    // receiver or its readers cannot materialize in the ordinary compiler.
+    // Runtime projection below omits the owner; it never omits the receipt.
+    for(const [id,diagnostics] of root.moduleSemanticAnalysis.rootScalarSourceReferenceDiagnostics??[]){
+      if(!excluded.has(id))continue;
+      for(const diagnostic of diagnostics){
+        if(!markerDiagnostic(diagnostic))withheldSourceDiagnostics.push(diagnostic);
+      }
+    }
+  }
   for (const diagnostic of root.moduleSemanticAnalysis.diagnostics) {
     if (diagnostic.severity !== "error" || markerDiagnostic(diagnostic)) continue;
     const matching = diagnostic.code === "module-geometry-type-mismatch" && diagnostic.physicalSpan?.sourceRevision === authored.sourceRevision
@@ -621,6 +633,7 @@ export const projectGraphUnassignedReferenceDraft = (
     if (authoredEdges.some(edge => edge.readsOwnFinalGeometry && excluded.has(edge.consumer)) ||
         hasDraftDependencyCycle(excluded, consumers)) return;
   }
+  if(numericVacancy&&(scalarEdges.some(edge=>edge.producer===edge.consumer&&excluded.has(edge.consumer))||authoredEdges.some(edge=>edge.readsOwnFinalGeometry&&excluded.has(edge.consumer))||hasDraftDependencyCycle(excluded,consumers)))return;
   if (activeMeasurement && (activeMeasurement.fixedOperands.some(operand=>excluded.has(operand.sourceStatementId)) ||
       authoredEdges.some(edge=>edge.readsOwnFinalGeometry&&excluded.has(edge.consumer)) || hasDraftDependencyCycle(excluded,consumers)))return;
   if (moduleAngle && excluded.has(moduleAngle.fixedPointId)) return;
