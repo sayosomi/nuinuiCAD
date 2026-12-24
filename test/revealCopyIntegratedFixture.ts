@@ -10,6 +10,7 @@ import { evaluationPayloadToResult } from "../src/geometry/evaluationPayload";
 import { createRustStdioParityClient } from "./evaluationParitySupport";
 import { referencePickCandidateForSelectedElement } from "../src/model/referencePickCandidates";
 import { canvasReferenceCopyLeavesForCandidate } from "../src/vscode/canvasReferenceCopy";
+import { runtimeGeometryStagePublication } from "../src/geometry/runtimeGeometryStagePublication";
 import { buildOutputPlan } from "../src/output/outputCore";
 import { resolveOutputPreviewReveal } from "../src/output/outputPreviewReveal";
 
@@ -28,6 +29,7 @@ export const integratedRevealSource=[
  "path Ordinary=from(source:A.Rail)","point Other=offset(from:B.Rail#end,dx:0,dy:1)",
  "line LocalRail=segment(start:First,end:Second)",
  "transformCopy Generated(startPoint:First,endPoint:Second,parts:[LocalEdge:LocalRail])",
+ "reverse Generated.LocalEdge()",
  "path LocalWhole=from(source:Generated.LocalEdge)","point LocalStart=offset(from:Generated.LocalEdge#start,dx:0,dy:1)",
  "point LocalEnd=offset(from:Generated.LocalEdge#end,dx:0,dy:1)","group LocalParts=[Generated.LocalEdge]",
  "layout Sheet {","place A(at:(0,0))","place A(at:(80,0))","place B(at:(160,0))","place LocalParts(at:(240,0))","}",
@@ -70,7 +72,7 @@ export const proveIntegratedRevealCopy=async()=>{
   expect(plan.placements).toHaveLength(4);
   expect(plan.placements.map(placement=>placement.drawables.map(row=>row.elementId).filter(id=>id===a||id===b))).toEqual([[a],[a],[b],[]]);
   for(const [token,id] of [["A.Edge",a],["A.Edge#start",a],["A.Edge#end",a],["B.Edge#start",b]] as const){
-   const position=source.normalizedSource.indexOf(token)+token.length-1;
+   const position=source.normalizedSource.indexOf(token,token.startsWith("Generated.")?source.normalizedSource.indexOf("path LocalWhole"):0)+token.length-1;
    const canvas=queryDslCanvasRevealSourceTarget({source,compiled,position}),output=queryDslOutputPreviewRevealSourceTarget({source,compiled,position});
    if(canvas.status!=="resolved"||output.status!=="resolved"||output.target.kind!=="semantic")throw Error("Missing scoped operand "+token);
    expect(projectDslRevealRuntimeTarget({target:canvas.target,compiled,elements,moduleGeometryRuntime:compiled.moduleGeometryRuntime}).candidates).toEqual([id]);
@@ -91,9 +93,11 @@ export const proveIntegratedRevealCopy=async()=>{
   }
   const rail=(x:number)=>[...evaluation.computedGeometry.values()].find(row=>row.kind==="line"&&row.name==="Rail"&&row.start.x===x)!.elementId;
   const rootGenerated=[...evaluation.computedGeometry.values()].find(row=>row.kind==="offsetLine"&&row.name==="LocalEdge")!;
-  expect(rootGenerated).toMatchObject({kind:"offsetLine",start:{x:40,y:0},end:{x:80,y:0}});
+  expect(rootGenerated).toMatchObject({kind:"offsetLine",start:{x:80,y:0},end:{x:40,y:0}});
+  expect(runtimeGeometryStagePublication(evaluation,rootGenerated.elementId,["base"])).toMatchObject({kind:"offsetLine",start:{x:40,y:0},end:{x:80,y:0}});
+  expect(runtimeGeometryStagePublication(evaluation,rootGenerated.elementId,["final"])).toMatchObject({kind:"offsetLine",start:{x:80,y:0},end:{x:40,y:0}});
   for(const [token,id] of [["A.Rail",rail(0)],["B.Rail#end",rail(40)],["Generated.LocalEdge",rootGenerated.elementId],["Generated.LocalEdge#start",rootGenerated.elementId],["Generated.LocalEdge#end",rootGenerated.elementId]] as const){
-   const position=source.normalizedSource.indexOf(token)+token.length-1;
+   const position=source.normalizedSource.indexOf(token,token.startsWith("Generated.")?source.normalizedSource.indexOf("path LocalWhole"):0)+token.length-1;
    const canvas=queryDslCanvasRevealSourceTarget({source,compiled,position}),output=queryDslOutputPreviewRevealSourceTarget({source,compiled,position});
    if(canvas.status!=="resolved"||output.status!=="resolved"||output.target.kind!=="semantic")throw Error("Missing supported operand "+token);
    expect(projectDslRevealRuntimeTarget({target:canvas.target,compiled,elements,moduleGeometryRuntime:compiled.moduleGeometryRuntime}).candidates).toEqual([id]);
@@ -127,5 +131,43 @@ export const proveIntegratedRevealCopy=async()=>{
   expect(resolveOutputPreviewReveal({target:projected.target,elements,plans:[plan],selectedOutputKey:null})).toEqual({status:"failed",reason:"no-containing-output"});
   const exampleCandidate=referencePickCandidateForSelectedElement({compiled,evaluation,selectedElementId:tip!.elementId,canvasEligibleElementIds:new Set([tip!.elementId]),stagedAuthoredMembers:true,singleCanvasCopy:true});
   expect(canvasReferenceCopyLeavesForCandidate(exampleCandidate,true)).toEqual([expect.objectContaining({sourceText:"Face::Tip",exampleTailScope:true})]);
+ }finally{rust.dispose();}
+};
+
+export const provePrivateAndLayerPlacement=async()=>{
+ const text=["nui 1","layer Draft","module M(base:point) {","line Private=polar(start:base,angle:0,length:10)","line Reader=from(source:Private)","export { Reader }","}","point A=coordinate(x:1,y:2)","point B=coordinate(x:30,y:5)","instance One=M(base:A)","instance Two=M(base:B)","namespace G {","line Hidden in Draft=segment(start:(0,30),end:(10,30))","line Reader=from(source:Hidden)","}","group Parts=G::*","layout Sheet {","place One(at:(0,0))","place Two(at:(80,0))","place Parts(at:(160,0))","}","svg Default(layout:Sheet,layers:[default])","svg Include(layout:Sheet,layers:[default,Draft])"].join("\n");
+ const {source,compiled}=await compileIntegratedReveal(text),elements=compiled.document.elements;
+ const prepared=prepareRustEvaluation(elements,buildEvaluationOptions({compiledDocument:compiled,evaluationLimitIndex:undefined}));
+ expect(prepared.rustEligible).toBe(true);
+ const binary=inject("rustStdioParityBinaryPath" as never) as unknown;
+ if(typeof binary!=="string")throw Error("Missing actual Rust output proof");
+ const rust=createRustStdioParityClient(process.cwd(),{prebuiltBinaryPath:binary});
+ try{
+  const evaluation=evaluationPayloadToResult(await rust.evaluateInput(prepared.input));
+  expect(evaluation.errors).toEqual([]);
+  const privates=[...evaluation.computedGeometry.values()].filter(row=>row.kind==="line"&&row.name==="Private");
+  expect(privates.map(row=>row.kind==="line"?row.start.x:null)).toEqual([1,30]);
+  const hidden=elements.find(row=>row.name==="Hidden")!.id;
+  const plans=compiled.document.svgOutputs.map(output=>buildOutputPlan({compiledDocument:compiled,output,evaluation}));
+  expect(plans).toHaveLength(2);
+  const privateIds=privates.map(row=>row.elementId);
+  for(const [token,ids,choices] of [["source:Private",privateIds,["::Private","Private"]],["source:Hidden",[hidden],["::G::Hidden","G::Hidden","Hidden"]]] as const){
+   const position=text.indexOf(token)+7;
+   const canvas=queryDslCanvasRevealSourceTarget({source,compiled,position}),output=queryDslOutputPreviewRevealSourceTarget({source,compiled,position});
+   if(canvas.status!=="resolved"||output.status!=="resolved"||output.target.kind!=="semantic")throw Error("Missing exact source target");
+   expect(projectDslRevealRuntimeTarget({target:canvas.target,compiled,elements,moduleGeometryRuntime:compiled.moduleGeometryRuntime}).candidates).toEqual(ids);
+   const projected=projectDslOutputPreviewRevealRuntimeTarget({target:output.target,compiled,elements,moduleGeometryRuntime:compiled.moduleGeometryRuntime});
+   if(projected.status!=="resolved")throw Error("Missing exact output target");
+   expect(projected.target.runtimeElementIds).toEqual(ids);
+   expect(queryDslSourceGeometryReferenceCopy(source,compiled,position).map(choice=>choice.text)).toEqual(choices);
+   for(const [index,plan] of plans.entries()){
+    const result=resolveOutputPreviewReveal({target:projected.target,elements,plans:[plan],selectedOutputKey:null});
+    if(token==="source:Hidden"&&index===0)expect(result).toEqual({status:"failed",reason:"no-containing-output"});
+    else{
+     if(result.status!=="resolved")throw Error("Missing permitted output");
+     expect(result.highlightedDrawables.map(row=>row.elementId)).toEqual(ids);
+    }
+   }
+  }
  }finally{rust.dispose();}
 };

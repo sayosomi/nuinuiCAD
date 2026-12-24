@@ -29,6 +29,17 @@ export const validCanvasReferenceCopyGeneratedIdentity = (identity: CanvasRefere
       identity.graph.instancePath.length === 0 && identity.graph.sourceRevision === proof.sourceRevision)));
 };
 
+/** Generated selection receipts must still refer to the actual renderer frame.
+ * Host graph authority is checked separately; local Source uses its live revision. */
+export const currentCanvasReferenceCopyGeneratedFrame = (
+  identity: Pick<CanvasReferenceCopyIdentity, "generated" | "graph">,
+  evaluationRequestRevision: number | null | undefined,
+  sourceRevision: number
+): boolean => !identity.generated || (
+  identity.generated.evaluationRequestRevision === evaluationRequestRevision &&
+  (identity.graph !== undefined || identity.generated.sourceRevision === sourceRevision)
+);
+
 /** The Webview retires the generation before publishing a replacement proof. */
 export type CanvasReferenceCopyIdentity = {
   generation: number;

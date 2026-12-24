@@ -1,6 +1,6 @@
-import { requiredRevealCopyHostCases,verifyRevealCopyHostRegistration,requiredRevealCopySourceHostCases,verifyRevealCopySourceHostRegistration } from "../../test/revealCopyRegisteredCaseInventory";
+import { requiredRevealCopyHostCases,verifyRevealCopyHostRegistration,requiredRevealCopySourceHostCases,verifyRevealCopySourceHostRegistration,requiredRevealLifecycleHostCases,verifyRevealLifecycleHostRegistration } from "../../test/revealCopyRegisteredCaseInventory";
 import { registeredCanvasCases } from "../../test/registeredCanvasCases";
-import { proveIntegratedRevealCopy } from "../../test/revealCopyIntegratedFixture";
+import { proveIntegratedRevealCopy,provePrivateAndLayerPlacement } from "../../test/revealCopyIntegratedFixture";
 import { proveGeneratedRuntimeStageOwnership,proveProjectedCanvasPresentation,proveRootInstancePlacement,provePublicCopyIdentity,proveRetainedRootPublicCopy,proveBuiltinEndpointCopy } from "../../test/revealCopyRuntimeOwnershipProof";
 import { describe, expect, it } from "vitest";
 import {
@@ -27,7 +27,7 @@ import { canvasPresentationEligibleElementIds } from "../geometry/canvasDrawingB
 import { referencePickCandidateForSelectedElement } from "../model/referencePickCandidates";
 import { canvasReferenceCopyLeavesForCandidate } from "../vscode/canvasReferenceCopy";
 import { revealCopyConstructionCases,revealCopyConstructionRoleId,verifyRevealCopyConstructionRoleCensus,proveRevealCopyConstructionRole,revealCopyBuiltinCases,proveRevealCopyBuiltinRole,revealCopyDeclarationCases,proveRevealCopyDeclarationRole,revealCopyStructuredCases,proveRevealCopyStructuredRole,revealCopyGeneratedHeadCases,proveRevealCopyGeneratedHeadRole,proveRevealCopyNamedBuiltinLabel,proveRevealCopyGeometryProperty,proveRevealCopyNamedModuleLabel,revealCopyRuntimeConstructionCases,revealCopyImmutableCases,proveRevealCopyImmutableRole } from "../../test/revealCopyConstructionProof";
-import { validCanvasReferenceCopyGeneratedIdentity,type CanvasReferenceCopyIdentity,type CanvasReferenceCopyGeneratedIdentity } from "../vscode/canvasReferenceCopyProtocol";
+import { validCanvasReferenceCopyGeneratedIdentity,currentCanvasReferenceCopyGeneratedFrame,type CanvasReferenceCopyIdentity,type CanvasReferenceCopyGeneratedIdentity } from "../vscode/canvasReferenceCopyProtocol";
 
 const operations=["canvasReveal","outputReveal","sourceCopy","canvasCopy"] as const;
 type Operation=typeof operations[number];
@@ -212,7 +212,7 @@ const baselineRows:Row[]=[
 // pair, not another passing operation or a different argument.
 const retiredMutationForms=[["edge", "edge(end1:L#end,end2:Rail#start,index:0)", ["end1", "end2", "index"]], ["extend", "extend(end:L#end,to:B)", ["end", "to"]], ["move", "move(targets:[L],from:A,to:B,scale:2,angleDeg:45,mirrorX:true)", ["targets", "from", "to", "scale", "angleDeg", "mirrorX"]], ["mirrorMove", "mirrorMove(targets:[L],axis1:A,axis2:B)", ["targets", "axis1", "axis2"]], ["reverse", "reverse(target:L)", ["target"]]] as const;
 const retiredMutationLinks=Object.fromEntries(retiredMutationForms.flatMap(([kind,,fields])=>fields.flatMap(field=>(["canvasReveal","outputReveal","sourceCopy"] as const).map(operation=>["authored.argument.mutation."+kind+"."+field+"/"+operation,"retired-mutation-syntax"]))));
-const integratedCompleteLinks=new Set([...["rootVsExample","generatedPart","endpoint"].flatMap(condition=>operations.map(operation=>"condition."+condition+"/"+operation)),
+const integratedCompleteLinks=new Set([...["rootVsExample","generatedPart","endpoint","processingStage"].flatMap(condition=>operations.map(operation=>"condition."+condition+"/"+operation)),
  "condition.multiplePlacements/outputReveal","condition.unplaced/outputReveal","outputRuntimeTarget.geometry/outputReveal"]);
 const integratedPartialLinks=Object.fromEntries([...integratedCompleteLinks,...["savedGraph","multipleInstances"].flatMap(condition=>operations.map(operation=>"condition."+condition+"/"+operation))].map(link=>[link,"combined-real-runtime"]));
 const sourceAuthorityLinks=Object.fromEntries((["canvasReveal","outputReveal","sourceCopy"] as const).flatMap(operation=>[
@@ -242,6 +242,8 @@ const partialLinks:Record<string,string>={
   "authored.scalar.geometryProperty.property/sourceCopy":"source-copy",
   "condition.rootVsExample/canvasCopy":"canvas-copy"
 };
+const lifecycleHostRoles=[...new Set(requiredRevealLifecycleHostCases.flatMap(([,cases])=>cases.flatMap(([, ,roles])=>roles)))];
+const lifecycleHostLinks=Object.fromEntries(lifecycleHostRoles.map(role=>[role,"registered-lifecycle-host"]));
 const registeredSourceHostRoles=[...new Set(requiredRevealCopySourceHostCases.flatMap(([, ,roles])=>roles))];
 const registeredSourceHostLinks=Object.fromEntries(registeredSourceHostRoles.map(role=>[role,"registered-source-host"]));
 const registeredHostRoles=[...new Set(requiredRevealCopyHostCases.flatMap(([, ,roles])=>roles))];
@@ -250,7 +252,8 @@ const registeredHostCompleteLinks=new Set([
   "condition.staleSource/canvasCopy","condition.selectionChanged/canvasCopy","condition.cancellation/canvasCopy","condition.endpoint/canvasCopy",
   "condition.rootVsExample/canvasCopy","condition.partialVisibility/canvasCopy","condition.savedGraph/canvasCopy",
   "canvasCopyIdentityField.documentVersion/canvasCopy","canvasCopyIdentityField.normalizedSource/canvasCopy","canvasCopyIdentityField.generation/canvasCopy",
-  "canvasCopyIdentityField.runtimeElementId/canvasCopy","canvasCopyIdentityField.batchSelectionGeneration/canvasCopy","canvasCopyGeneratedField.ordinal/canvasCopy"
+  "canvasCopyIdentityField.runtimeElementId/canvasCopy","canvasCopyIdentityField.batchSelectionGeneration/canvasCopy","canvasCopyGeneratedField.ordinal/canvasCopy",
+  "canvasCopyIdentityField.localExample/canvasCopy","canvasCopyGeneratedField.templateElementId/canvasCopy","canvasCopyGeneratedField.occurrencePath/canvasCopy","canvasCopyGeneratedField.sourceStatementId/canvasCopy","canvasCopyGeneratedField.sourceDocumentId/canvasCopy","canvasCopyGeneratedField.evaluationRequestRevision/canvasCopy","canvasCopyGeneratedField.sourceRevision/canvasCopy"
 ]);
 const registeredHostLinks=Object.fromEntries(registeredHostRoles.map(role=>[role,"registered-canvas-host"]));
 const generatedShapePartialLinks:Record<string,string>={
@@ -269,6 +272,10 @@ const proveGeneratedCopyShape=()=>{
  const identity:CanvasReferenceCopyIdentity={generation:4,incarnationId:"I",documentVersion:3,hostDocumentUri:host,normalizedSource:"nui 1",runtimeElementId:"Occurrence",generated,
   graph:{rootDocumentId:host,graphRevision:6,sourceRevision:7,evaluationRequestId:8,instancePath:[],sourceDocumentId:host,sourceStatementId:"S"}};
  expect(validCanvasReferenceCopyGeneratedIdentity(identity)).toBe(true);
+ expect(currentCanvasReferenceCopyGeneratedFrame(identity,8,7)).toBe(true);
+ expect(currentCanvasReferenceCopyGeneratedFrame(identity,9,7)).toBe(false);
+ expect(currentCanvasReferenceCopyGeneratedFrame({...identity,graph:undefined},8,7)).toBe(true);
+ expect(currentCanvasReferenceCopyGeneratedFrame({...identity,graph:undefined},8,6)).toBe(false);
  const mutations:Partial<CanvasReferenceCopyGeneratedIdentity>[]=[
   {templateElementId:"Occurrence"},{ordinal:-1},{ordinal:1.5},{occurrencePath:[]},{occurrencePath:[{templateForGroupId:"Loop",iterationIndex:-1}]},
   {sourceStatementId:"other"},{sourceDocumentId:"file:///other.nui"},{evaluationRequestRevision:-1},{sourceRevision:6}
@@ -713,6 +720,8 @@ for(const proof of [...constructionRoleProofs,...structuredRoleProofs,...generat
   linked.push(proof.id);constructionRoleLinks.set(role,linked);
 }
 const provedStageLinks:Record<string,string>={
+ "condition.partialVisibility/outputReveal":"private-layer-placement","condition.partialVisibility/sourceCopy":"private-layer-placement","condition.privateMember/canvasReveal":"private-layer-placement","condition.privateMember/outputReveal":"private-layer-placement",
+ "canvasCopyIdentityField.generated/canvasCopy":"generated-copy-shape",
  ...Object.fromEntries(["canvasReveal","outputReveal","sourceCopy"].map(operation=>["condition.staleSource/"+operation,"stale-current-source"])),
  "condition.partialVisibility/canvasReveal":"canvas-projected-presentation",
  "revealDegradation.partial-targets/canvasReveal":"canvas-projected-presentation",
@@ -732,8 +741,9 @@ const provedStageLinks:Record<string,string>={
 const ledger=[...authoredRows,...semanticRows,...conditionRows,...baselineRows].map(row=>({
   ...row,operations:Object.fromEntries(operations.map(operation=>{
     const link=row.id+"/"+operation,proofs=constructionRoleLinks.get(link)??[],proof=proofs[0];
-    const partial=[...new Set([...[partialLinks[link],stage45PartialLinks[link],stage6PartialLinks[link],stage6ExtraLinks[link],generatedShapePartialLinks[link],registeredHostLinks[link],registeredSourceHostLinks[link]].filter((value):value is string=>!!value),...(integratedPartialLinks[link]?[integratedPartialLinks[link]]:[]),...(retiredMutationLinks[link]?[retiredMutationLinks[link]]:[]),...proofs.slice(1)])];
+    const partial=[...new Set([...[partialLinks[link],stage45PartialLinks[link],stage6PartialLinks[link],stage6ExtraLinks[link],generatedShapePartialLinks[link],registeredHostLinks[link],registeredSourceHostLinks[link],lifecycleHostLinks[link]].filter((value):value is string=>!!value),...(integratedPartialLinks[link]?[integratedPartialLinks[link]]:[]),...(retiredMutationLinks[link]?[retiredMutationLinks[link]]:[]),...proofs.slice(1)])];
     if(provedStageLinks[link])return[operation,{...proved(provedStageLinks[link]!,"Exact current source/graph authority or corresponding runtime presentation proof, with independent scoped controls."),partialEvidence:partial.filter(value=>value!==provedStageLinks[link])}];
+    if(lifecycleHostLinks[link])return[operation,{status:"registered-proof",evidence:"registered-lifecycle-host",reason:"Actual registered lifecycle controls; no stale focus or clipboard write. Execution required by full Node CI.",partialEvidence:partial.filter(value=>value!=="registered-lifecycle-host")}];
     if(registeredSourceHostLinks[link]&&!integratedCompleteLinks.has(link))return[operation,{status:"registered-proof",evidence:"registered-source-host",reason:"Exact registered Source command lifecycle and clipboard controls, execution required in full Node CI.",partialEvidence:partial.filter(value=>value!=="registered-source-host")}];
     if(registeredHostCompleteLinks.has(link)&&!integratedCompleteLinks.has(link))return[operation,{status:"registered-proof",evidence:"registered-canvas-host",reason:"Actual required Host case registration and matching independent control; execution required by full Node CI.",partialEvidence:partial.filter(value=>value!=="registered-canvas-host")}];
     if(integratedCompleteLinks.has(link))return[operation,{...proved("combined-real-runtime","Exact combined saved/local real runtime fixture, distinct authored owner, placement and legal reference as applicable."),partialEvidence:partial.filter(value=>value!=="combined-real-runtime")}];
@@ -814,6 +824,8 @@ const proveStaleCurrentSource=()=>{
   }
 };
 const proofCases=[
+  {id:"private-layer-placement",roles:["condition.partialVisibility/outputReveal","condition.partialVisibility/sourceCopy","condition.privateMember/canvasReveal","condition.privateMember/outputReveal"],run:provePrivateAndLayerPlacement},
+  {id:"registered-lifecycle-host",roles:lifecycleHostRoles,run:verifyRevealLifecycleHostRegistration},
   {id:"registered-source-host",roles:registeredSourceHostRoles,run:()=>verifyRevealCopySourceHostRegistration()},
   {id:"stale-current-source",roles:["canvasReveal","outputReveal","sourceCopy"].map(op=>"condition.staleSource/"+op),run:proveStaleCurrentSource},
   {id:"retained-root-public-copy",roles:["condition.savedGraph/sourceCopy","geometryTarget.deferredModuleExport/sourceCopy"],run:proveRetainedRootPublicCopy},
@@ -826,7 +838,7 @@ const proofCases=[
   {id:"retired-mutation-syntax",roles:authoredInventory().filter(row=>row.id.startsWith("argument.mutation.")).flatMap(row=>["canvasReveal","outputReveal","sourceCopy"].map(operation=>"authored."+row.id+"/"+operation)),run:()=>{for(const [,form] of retiredMutationForms){
     expect(parseDslCallStatement(form).diagnostics).toEqual(expect.arrayContaining([expect.objectContaining({code:"malformed-transformation-target"})]));
   }}},
-  {id:"combined-real-runtime",roles:[...["rootVsExample","generatedPart","endpoint","savedGraph","multipleInstances","importedGeneratedPublicCopy"].flatMap(condition=>operations.map(operation=>"condition."+condition+"/"+operation)),"condition.multiplePlacements/outputReveal","condition.unplaced/outputReveal","outputRuntimeTarget.geometry/outputReveal"],run:proveIntegratedRevealCopy},
+  {id:"combined-real-runtime",roles:[...["rootVsExample","generatedPart","endpoint","processingStage","savedGraph","multipleInstances","importedGeneratedPublicCopy"].flatMap(condition=>operations.map(operation=>"condition."+condition+"/"+operation)),"condition.multiplePlacements/outputReveal","condition.unplaced/outputReveal","outputRuntimeTarget.geometry/outputReveal"],run:proveIntegratedRevealCopy},
   {id:"generated-runtime-stage",roles:["condition.generatedPart/canvasReveal","condition.processingStage/canvasReveal",
     "cadElement.materializedPath/canvasReveal","computed.offsetLine/canvasReveal"],run:proveGeneratedRuntimeStageOwnership},
   {id:"canvas-endpoint",roles:["baseline.canvasOperand/canvasReveal",
@@ -889,10 +901,11 @@ describe("#2947 four operation coverage ledger",()=>{
     // the independent authored inventory is compared at runtime.
     const inventory=[...requiredAuthoredRows(authoredInventory()),...requiredTypedRows,...requiredBaselineRows];
     expect(()=>verifyLedger(inventory,ledger,verified)).not.toThrow();
-    // This checkpoint still contains explicitly tracked migration work. The
-    // final contract gate must switch to complete=true only after each
-    // remaining row has a justified proof or non-applicable disposition.
-    expect(()=>verifyLedger(inventory,ledger,verified,true)).toThrow("remaining migration");
+    // Final release gate: every applicable role has a current proof or an
+    // independently tracked pre-existing unsupported position.
+    expect(()=>verifyLedger(inventory,ledger,verified,true)).not.toThrow();
+    const unfinished=ledger.map(row=>row.id==="condition.processingStage"?{...row,operations:{...row.operations,canvasCopy:pending(7,"Unfinished stage receipt")}}:row);
+    expect(()=>verifyLedger(inventory,unfinished,verified,true)).toThrow("remaining migration condition.processingStage canvasCopy");
     for(const [key,evidence] of [...Object.entries(partialLinks),...Object.entries(stage45PartialLinks),...Object.entries(stage6PartialLinks),...Object.entries(stage6ExtraLinks)]) {
       expect(verified.get(evidence)?.has(key)).toBe(true);
     }

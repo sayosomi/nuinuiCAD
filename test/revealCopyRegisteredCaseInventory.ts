@@ -53,22 +53,43 @@ export const requiredRevealCopySourceHostCases=[
  ["#2682 registered saved generated endpoint and whole choice (stale=%s)",[false,true],["condition.savedGraph/sourceCopy","condition.staleDependency/sourceCopy","condition.generatedPart/sourceCopy","condition.endpoint/sourceCopy"]]
 ] as const;
 
-export const verifyRevealCopySourceHostRegistration=(registrationSource=readFileSync("vscode-extension/src/extensionMutation.test.ts","utf8"))=>{
- const file=ts.createSourceFile("extensionMutation.test.ts",registrationSource,ts.ScriptTarget.Latest,true,ts.ScriptKind.TS);
- for(const [name,expected] of requiredRevealCopySourceHostCases){
+const verifyLiteralHostRegistration=(registrationSource:string,required:readonly (readonly [string,readonly (string|boolean)[]|null,readonly string[]])[])=>{
+ const file=ts.createSourceFile("registered-host.test.ts",registrationSource,ts.ScriptTarget.Latest,true,ts.ScriptKind.TS);
+ for(const [name,expected] of required){
   const observed:unknown[][]=[];
   const visit=(node:ts.Node)=>{
-   if(ts.isCallExpression(node)&&ts.isCallExpression(node.expression)){
-    const each=node.expression,callee=each.expression;
-    if(ts.isPropertyAccessExpression(callee)&&ts.isIdentifier(callee.expression)&&callee.expression.text==="it"&&callee.name.text==="each"&&
-       each.arguments.length===1&&node.arguments.length>=2&&ts.isStringLiteral(node.arguments[0]!)&&node.arguments[0]!.text===name){
-     const argument=each.arguments[0]!,array=ts.isAsExpression(argument)?argument.expression:argument;
-     if(ts.isArrayLiteralExpression(array))observed.push(array.elements.map(element=>ts.isStringLiteral(element)?element.text:element.kind===ts.SyntaxKind.TrueKeyword?true:element.kind===ts.SyntaxKind.FalseKeyword?false:null));
+   if(ts.isCallExpression(node)&&node.arguments.length>=2&&ts.isStringLiteral(node.arguments[0]!)&&node.arguments[0]!.text===name){
+    if(expected===null&&ts.isIdentifier(node.expression)&&node.expression.text==="it")observed.push([]);
+    else if(ts.isCallExpression(node.expression)){
+     const each=node.expression,callee=each.expression;
+     if(ts.isPropertyAccessExpression(callee)&&ts.isIdentifier(callee.expression)&&callee.expression.text==="it"&&callee.name.text==="each"&&each.arguments.length===1){
+      const argument=each.arguments[0]!,array=ts.isAsExpression(argument)?argument.expression:argument;
+      if(ts.isArrayLiteralExpression(array))observed.push(array.elements.map(element=>ts.isStringLiteral(element)?element.text:element.kind===ts.SyntaxKind.TrueKeyword?true:element.kind===ts.SyntaxKind.FalseKeyword?false:null));
+     }
     }
    }
    ts.forEachChild(node,visit);
   };
   visit(file);
-  if(observed.length!==1||JSON.stringify(observed[0])!==JSON.stringify(expected))throw Error("Missing/changed required registered Source Host modes "+name);
+  if(observed.length!==1||JSON.stringify(observed[0])!==JSON.stringify(expected??[]))throw Error("Missing/changed required registered Source Host modes "+name);
  }
+};
+export const verifyRevealCopySourceHostRegistration=(registrationSource=readFileSync("vscode-extension/src/extensionMutation.test.ts","utf8"))=>
+ verifyLiteralHostRegistration(registrationSource,requiredRevealCopySourceHostCases);
+
+export const requiredRevealLifecycleHostCases=[
+ ["vscode-extension/src/extensionSourceCommands.test.ts",[
+  ["#1809 ignores stale navigation while Canvas rehydrates: %s",["superseded","caret moved","Source edited"],["condition.selectionChanged/canvasReveal","condition.cancellation/canvasReveal"]]
+ ]],
+ ["vscode-extension/src/outputPreviewRevealFeature.test.ts",[
+  ["replaces pending L with M and rechecks visibility during graph dispatch and result proofs",null,["condition.selectionChanged/outputReveal"]],
+  ["replaces older warm requests and ignores their late results",null,["condition.selectionChanged/outputReveal"]],
+  ["invalidates pending and in-flight requests when the session is disposed",null,["condition.cancellation/outputReveal"]]
+ ]],
+ ["vscode-extension/src/extension.test.ts",[
+  ["#1743 proves stale text through native copy and rejects %s",["saved change before final confirmation","Source edit during late request","saved change during late request","failed late request","replacement incarnation","error payload"],["canvasCopyIdentityField.staleGraph/canvasCopy","canvasCopyIdentityField.incarnationId/canvasCopy","canvasCopyIdentityField.hostDocumentUri/canvasCopy","canvasCopyIdentityField.graph/canvasCopy","canvasCopyIdentityField.localGraph/canvasCopy"]]
+ ]]
+] as const;
+export const verifyRevealLifecycleHostRegistration=()=>{
+ for(const [path,cases] of requiredRevealLifecycleHostCases)verifyLiteralHostRegistration(readFileSync(path,"utf8"),cases);
 };

@@ -5,7 +5,7 @@ import { isCanvasLayerViewOverrides, sameCanvasLayerViewFrame, type CanvasLayerS
 import type { EvaluationResult } from "../types/geometry";
 import { isEditableFocusTarget } from "./webviewEditableFocus";
 import type { CanvasGeneratedSelectionDraft, CanvasGeneratedSelectionProof } from "./canvasGeneratedSelectionProtocol";
-import type { CanvasReferenceCopyFromWebview, CanvasReferenceCopyIdentity } from "./canvasReferenceCopyProtocol";
+import { currentCanvasReferenceCopyGeneratedFrame, type CanvasReferenceCopyFromWebview, type CanvasReferenceCopyIdentity } from "./canvasReferenceCopyProtocol";
 import type {
   VscodeCanvasImageResources,
   VscodeSurfaceCompilerFailure
@@ -1588,9 +1588,8 @@ export const VSCodeApp = ({ api }: { api: VscodeWebviewApi }) => {
     const host = currentHostSourceAuthorityFor(identity.documentVersion);
     if (!host || identity.incarnationId !== surfaceFeedbackIncarnationId || host.source.hostDocumentUri !== identity.hostDocumentUri ||
       host.source.normalizedSource !== identity.normalizedSource) return false;
-    if (identity.generated &&
-        (identity.generated.evaluationRequestRevision !== evaluationStateRef.current?.evaluationRequestRevision ||
-          (!identity.graph && identity.generated.sourceRevision !== useCadDocumentStore.getState().currentSourceRevision))) return false;
+    if (!currentCanvasReferenceCopyGeneratedFrame(identity, evaluationStateRef.current?.evaluationRequestRevision,
+        useCadDocumentStore.getState().currentSourceRevision)) return false;
     const publication = multiDocumentGraphPublicationRef.current;
     if (publication && (publication.status !== "current" || !publication.graph.valid ||
       publication.documentVersion !== identity.documentVersion || publication.hostDocumentUri !== identity.hostDocumentUri ||

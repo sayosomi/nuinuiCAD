@@ -9966,6 +9966,7 @@ describe("VS Code production document lifecycle", () => {
         const sentinel = () => expect(mocks.writeReferenceClipboard.mock.calls).toEqual([["N.Tip"]]);
         for (const [index, refused] of [
           selection("Hidden"),
+          { ...identity, hostDocumentUri: hostDocumentUri + ".wrong" },
           { ...identity, runtimeElementId: "not-an-old-evaluation-member" },
           { ...identity, graph: { graphRevision: envelope.currentGraphRevision, sourceRevision: envelope.currentSourceRevision,
             rootDocumentId: hostDocumentUri, evaluationRequestId: 42, sourceDocumentId: hostDocumentUri, instancePath: [] } },
