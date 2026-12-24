@@ -1,4 +1,5 @@
 import { beforeEach,describe,expect,it } from "vitest";
+import { expectSemanticallyEqualDocuments } from "@nuinuicad/nui-language";
 import { applyRandomOp,generateDocumentSource,type RandomOp } from "@nuinuicad/nui-language/document";
 import { initialCadDocumentState,useCadDocumentStore } from "./cadDocumentStore";
 import type { CadElement } from "../types/geometry";
@@ -26,9 +27,10 @@ describe("#2984 independent physical comment ownership",()=>{
     const movedSource=state().sourceText;
     expect(state().elements.find(e=>e.id===point.id)?.parentGroupId).toBe(group.id);
     expect(state().elements.find(e=>e.id===child.id)?.parentGroupId).toBe(group.id);
-    expect(movedSource).toContain("// outside remains\n\nif (0 == 0) {");
-    expect(movedSource).toContain("  // inside deletes");
-    expect(movedSource.match(/\/\/ outside remains/g)).toHaveLength(1);
+    expect(movedSource).toBe(["nui 1","point Keep=coordinate(x:9,y:9)",
+      "// outside remains","","if (0 == 0) {","  // inside deletes",
+      "  point PC = coordinate(","    x: 5,","    y: 5,","  )",
+      "  point Child = coordinate(x: 0, y: 2)","}","// after remains"].join("\n"));
     commit([state().elements.find(e=>e.id===keep.id)!]);
     const deletedSource=state().sourceText;
     expect(deletedSource).toBe(["nui 1","point Keep=coordinate(x:9,y:9)","// outside remains","","// after remains"].join("\n"));
@@ -59,6 +61,9 @@ describe("#2984 independent physical comment ownership",()=>{
       const result=applyRandomOp(state().doc.document,op);
       expect(state().commitDocumentChange({elements:result.document.elements,layouts:result.document.layouts,
         printOutputs:result.document.printOutputs,svgOutputs:result.document.svgOutputs,evaluationLimitIndex:result.document.evaluationLimitIndex}).status).toBe("applied");
+      expectSemanticallyEqualDocuments(state().doc.document,result.document);
+      expect(state().elements.map(element=>[element.id,element.parentGroupId])).toEqual(
+        result.document.elements.map(element=>[element.id,element.parentGroupId]));
       history.push(state().sourceText);
       for(const comment of generated.noiseLines)expect(state().sourceText.split("\n").filter(line=>line.trim()===comment.trim())).toHaveLength(1);
     }
