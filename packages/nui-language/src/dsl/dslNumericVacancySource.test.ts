@@ -116,3 +116,16 @@ it("inverts exact diagnostic spans after several privately typed vacancies, incl
    code:"scalar-type-mismatch",statementIndex:4,physicalSpan:{sourceRevision:25,segments:[{from:before,to:before+4}]}
  })]));
 });
+
+it.each(["<?>",""].flatMap(marker=>["separate","same"].map(mode=>({marker,mode}))))(
+ "composes numeric and ordinary typed vacancies $mode marker=$marker",async({marker,mode})=>{
+ const lines=mode==="separate"?["point Trial=coordinate(x:,y:3)",`line Reader=segment(start:${marker},end:B)`]:
+  [`point Reader=offset(from:${marker},dx:,dy:2)`];
+ const normalizedSource=["nui 1","point A=coordinate(x:5,y:7)","point B=coordinate(x:20,y:3)",...lines].join("\n");
+ const graph=await buildMultiDocumentImportGraph({root:{kind:"root-current",documentId:documentIdFromHost("file:///numeric-vacancy/root.nui"),sourceRevision:25,normalizedSource},loader:{loadSavedDependency:async()=>({status:"failed",reason:"missing"})},declarationContributors:[moduleDeclarationContributor]});
+ const parsed=graph.nodes.get(graph.rootDocumentId)!.artifact.parsed;
+ const context=createModuleRuntimeContext(graph,analyzeMultiDocumentModuleSemantics(graph));
+ const compiled=compileDslDocument(normalizedSource,{sourceRevision:25,moduleRuntimeContext:context,preparsed:parsed,stagedRootScalarReferenceRoles:true});
+ expect(compiled.unassignedReferenceDraft?.compiled.document?.elements.map(element=>element.name)).toEqual(["A","B"]);
+ expect([...compiled.graphUnassignedReferenceTargets??[]].flatMap(([,slots])=>slots.map(slot=>slot.role)).sort()).toEqual(["geometry","numericPropertyBase"]);
+});

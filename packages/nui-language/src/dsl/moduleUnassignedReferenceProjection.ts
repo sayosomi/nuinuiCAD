@@ -1,3 +1,5 @@
+import { numericReferenceSourceSitesInStatement } from "./dslScalarGeometryCall";
+import { isNumericExpression,makeNumericExpression } from "../geometry/numericExpressions";
 import { numericVacancySourceDiagnostics } from "./dslNumericVacancyDiagnostics";
 import { unassignedSlotBlankDiagnosticMatches, aggregateMarkerDiagnosticMatches } from "./moduleUnassignedReference";
 import { isStaticNamedAuthoredScope } from "./sourceOwnership";
@@ -315,7 +317,11 @@ export const projectGraphUnassignedReferenceDraft = (
     }
     if (markers.length) {
       if(markers.some(marker=>marker.pureConstruction||marker.numericVacancy)){
-        if(markers.some(marker=>!marker.pureConstruction&&!marker.numericVacancy))return;
+        // A direct ordinary construction can have a typed scalar vacancy
+        // and a separate geometry vacancy on the same physical line.
+        if(markers.some(marker=>!marker.pureConstruction&&!marker.numericVacancy)&&
+           (markers.some(marker=>marker.pureConstruction)||statement.kind!=="element"||
+            markers.some(marker=>!marker.numericVacancy&&(marker.structuredSlot||marker.phase||marker.parameterMeasurement))))return;
         const scope=authoredReferenceSlotOwnerFor(authored.statements,statement);
         if(!scope)return;
         pureSeed=true;
@@ -607,15 +613,25 @@ export const projectGraphUnassignedReferenceDraft = (
   // the unfinished closure and the exact diagnostic refers to this edge.
   // Preserve the diagnostic on authored Source; no outer-name fallback.
   const withheldSourceDiagnostics: DslDiagnostic[] = [];
-  if(numericVacancy){
+  // After filling the last numeric vacancy an ordinary geometry cell may
+  // remain. Continue checking occupied numeric source sites in that
+  // ordinary closure whenever a canonical retained type witness is possible.
+  const ordinaryNumericRemainder=!numericVacancy&&allTargets.every(slot=>!slot.structuredSlot&&!slot.phase&&!slot.parameterMeasurement)&&
+    [...excluded].some(id=>{
+      const index=root.statementMap.statementIndexByStatementId?.get(id);
+      const statement=index===undefined?undefined:authored.statements[index];
+      return !!statement&&numericReferenceSourceSitesInStatement(statement).some(site=>site.expression!==""&&
+        isNumericExpression(makeNumericExpression(site.expression)));
+    });
+  if(numericVacancy||ordinaryNumericRemainder){
     const checked=numericVacancySourceDiagnostics(authored,{...bindingAnalysis,statements:authored.statements,moduleRuntimeContext:context,
-      moduleSemanticAnalysis:root.moduleSemanticAnalysis},oldIds,targets);
-    if(!checked)return;
-    for(const diagnostic of checked){
+      moduleSemanticAnalysis:root.moduleSemanticAnalysis},oldIds,targets,excluded);
+    if(!checked&&numericVacancy)return;
+    for(const diagnostic of checked??[]){
       const id=diagnostic.statementIndex===undefined?undefined:oldIds.get(diagnostic.statementIndex);
       // An error outside the original withheld closure prevents a valid
       // projection rather than authorizing the release of a different owner.
-      if(!id||!excluded.has(id))return;
+      if(!id||!excluded.has(id)){if(numericVacancy)return;continue;}
       withheldSourceDiagnostics.push(diagnostic);
     }
     // Retain independently known source reference errors when the canonical

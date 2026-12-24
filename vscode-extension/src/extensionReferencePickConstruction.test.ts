@@ -3403,3 +3403,74 @@ it.each([
    expect(doc.getText()).toBe(final);expect(patches).toHaveLength(1);
  },undefined,undefined,undefined,undefined,{nativeTransition:true});
 },60000);
+
+it.each(["<?>",""].flatMap(marker=>["separate","same"].flatMap(mode=>["geometry","numeric"].map(first=>({marker,mode,first,scope:"root"})))).concat(
+ ["example","module","saved"].flatMap(scope=>["separate","same"].flatMap(mode=>["geometry","numeric"].map(first=>({marker:"<?>",mode,first,scope}))))))(
+ "#3012 mixed numeric and geometry vacancy $scope $mode marker=$marker first=$first",async({marker,mode,first,scope})=>{
+  const lines=mode==="separate"?["point Trial=coordinate(x:,y:3)",`line Reader=segment(start:${marker},end:B)`]:
+    [`point Reader=offset(from:${marker},dx:,dy:2)`];
+  const body=["point A=coordinate(x:5,y:7)","point B=coordinate(x:20,y:3)",...lines];
+  const raw=["nui 1",...(scope==="saved"?['import "./lib.nui" as lib']:[]),...(scope==="module"?["module Part() {",...body,"}","example {","instance First=Part()","instance Second=Part()","}"]:scope==="example"?["example {",...body,"}"]:body)].join("\n");
+  const order=first==="geometry"?["geometry","numeric"]:["numeric","geometry"];
+  const offset=(text:string,role:string)=>{
+    const name=role==="numeric"&&mode==="separate"?"point Trial":"Reader";
+    const key=role==="geometry"?(mode==="same"?"from:":"start:"):mode==="same"?"dx:":"x:";
+    return text.indexOf(key,text.indexOf(name))+key.length;
+  };
+  const oldFor=(role:string)=>role==="geometry"?marker:"";
+  const initial=offset(raw,first);
+  await setupNative(raw,initial,oldFor(first),async({doc,editor,currentDraftAt,runAndWaitForPickStart,emit,patches,pickListenerCount,waitForPickRetirement,currentCompleted,rust,undo,redo,acknowledge})=>{
+    let expected=raw;
+    for(const [step,role] of order.entries()){
+      const from=offset(expected,role),old=oldFor(role),replacement=role==="geometry"?"A":"A#x";
+      if(step){const anchor=doc.positionAt(from),active=doc.positionAt(from+old.length);Object.assign(editor.selection,{anchor,active,start:anchor,end:active,isEmpty:!old});editor.selections=[editor.selection];await acknowledge();}
+      await currentDraftAt(from);
+      const idle=pickListenerCount(),request=await runAndWaitForPickStart(),pick=request.graphSnapshot?.result;
+      if(pick?.status!=="started")throw Error("Missing native mixed vacancy");
+      const retired=waitForPickRetirement(idle);await emit(pick);
+      if(role==="geometry"){
+        const ref=pick.candidateReferences.find(row=>sourceReferenceText(row,true)==="A");expect(ref).toBeDefined();
+        await emit({...pick,status:"confirmed",resultKind:"geometry",references:[ref!]});
+      }else{
+        const ref=pick.numericCandidates?.find(row=>sourceReferenceText(row.reference,true)==="A"&&row.properties.includes("x"));expect(ref).toBeDefined();
+        await emit({...pick,status:"confirmed",resultKind:"numericProperty",reference:ref!.reference,property:"x"});
+      }
+      await retired;expected=expected.slice(0,from)+replacement+expected.slice(from+old.length);
+      expect(patches).toHaveLength(step+1);expect(patches.at(-1)).toEqual({from,to:from+old.length,text:replacement});expect(doc.getText()).toBe(expected);
+    }
+    const completed=await currentCompleted(expected);
+    const result=evaluationPayloadToResult(await rust.evaluate(completed.document.elements,buildEvaluationOptions({compiledDocument:completed,evaluationLimitIndex:undefined})));
+    expect(result.errors).toEqual([]);expect([...result.computedGeometry.values()].some(row=>row.name==="Reader")).toBe(true);
+    await undo();await undo();expect(doc.getText()).toBe(raw);await redo();await redo();expect(doc.getText()).toBe(expected);
+  },undefined,undefined,undefined,undefined,{nativeTransition:true});
+},60000);
+
+it.each(["<?>",""].flatMap(marker=>["geometry","numeric"].map(first=>({marker,first}))))(
+ "#3012 mixed vacancy retains typed sibling error marker=$marker first=$first",async({marker,first})=>{
+  const raw=["nui 1","point A=coordinate(x:5,y:7)","const Flag:boolean=true",`point Reader=offset(from:${marker},dx:,dy:Flag)`].join("\n");
+  const order=first==="geometry"?["geometry","numeric"]:["numeric","geometry"];
+  const offset=(text:string,role:string)=>{const key=role==="geometry"?"from:":"dx:";return text.indexOf(key,text.indexOf("point Reader"))+key.length;};
+  const oldFor=(role:string)=>role==="geometry"?marker:"";
+  await setupNative(raw,offset(raw,first),oldFor(first),async({doc,editor,currentDraftAt,runAndWaitForPickStart,emit,patches,pickListenerCount,waitForPickRetirement,acknowledge})=>{
+    let expected=raw;
+    for(const [step,role] of order.entries()){
+      const from=offset(expected,role),old=oldFor(role),replacement=role==="geometry"?"A":"A#x";
+      if(step){const anchor=doc.positionAt(from),active=doc.positionAt(from+old.length);Object.assign(editor.selection,{anchor,active,start:anchor,end:active,isEmpty:!old});editor.selections=[editor.selection];await acknowledge();}
+      const draft=(await currentDraftAt(from)).compiled;
+      expect(draft.diagnostics.some(issue=>issue.code==="numeric-binding-type-mismatch"&&issue.physicalSpan?.segments.some(span=>expected.slice(span.from,span.to)==="Flag"))).toBe(true);
+      const idle=pickListenerCount(),request=await runAndWaitForPickStart(),pick=request.graphSnapshot?.result;
+      if(pick?.status!=="started")throw Error("Missing mixed error candidate");
+      const retired=waitForPickRetirement(idle);await emit(pick);
+      if(role==="geometry"){
+        const ref=pick.candidateReferences.find(row=>sourceReferenceText(row,true)==="A");expect(ref).toBeDefined();
+        await emit({...pick,status:"confirmed",resultKind:"geometry",references:[ref!]});
+      }else{
+        const ref=pick.numericCandidates?.find(row=>sourceReferenceText(row.reference,true)==="A"&&row.properties.includes("x"));expect(ref).toBeDefined();
+        await emit({...pick,status:"confirmed",resultKind:"numericProperty",reference:ref!.reference,property:"x"});
+      }
+      await retired;
+      if(!step)expected=expected.slice(0,from)+replacement+expected.slice(from+old.length);
+      expect(doc.getText()).toBe(expected);expect(patches).toHaveLength(1);
+    }
+  },undefined,undefined,undefined,undefined,{nativeTransition:true});
+},60000);

@@ -126,23 +126,21 @@ export const parameterMeasurementSourceFor=(authored:ParseDslResult,context:Modu
     parameterKey:result.call.site.parameterKey,callOrdinal:result.callOrdinal}:undefined;
 };
 
-/** Build a private type-check witness, not an evaluated candidate or edit
- * authority. A whole-call's dependent source graph is independent of the
- * operand values, but not of the compiler's lexical binding/type checks.
- * Prefer a retained previously authored operand, then an exact static
- * declaration (including a named generated part or endpoint). */
-export const documentMeasurementCompletionWitness = (
-  authored:ParseDslResult,context:ModuleRuntimeContext,proof:MeasurementDraftSource|ParameterMeasurementDraftSource,
-  provisionallyExcluded:ReadonlySet<string>
-):string|null=>{
-  if(proof.definitionId)return null;
-  const root=context.documentFor(context.rootDocumentId);
-  const index=root?.statementMap.statementIndexByStatementId?.get("scalarId" in proof?proof.scalarId:proof.ownerStatementId);
-  if(!root||index===undefined)return null;
+/** Source-only lexical choices used by compiler diagnostic witnesses.
+ * Every spelling independently resolves to a real retained declaration.
+ * These choices do not become runtime Pick candidates. */
+export const retainedStaticGeometryWitnessChoices=(
+  authored:ParseDslResult,context:ModuleRuntimeContext,index:number,provisionallyExcluded:ReadonlySet<string>,
+  slots:readonly Pick<GraphUnassignedReferenceTarget,"role"|"geometryInterface">[],
+  fixedOperands:readonly MeasurementDraftFixedOperand[]=[]
+)=>{
+  const root=context.documentFor(context.rootDocumentId),statement=authored.statements[index];
+  const scope=statement&&authoredReferenceSlotOwnerFor(authored.statements,statement);
+  if(!root||!scope)return null;
   const namespace=root.sourceLexicalNamespace;
   const choices=new Map<"point"|"line"|"path",string>();
-  const required=new Set(proof.slots.map(slot=>slot.role==="endpoint"?"path":slot.geometryInterface));
-  for(const operand of proof.fixedOperands){
+  const required=new Set(slots.map(slot=>slot.role==="endpoint"?"path":slot.geometryInterface));
+  for(const operand of fixedOperands){
     if(provisionallyExcluded.has(operand.sourceStatementId))return null;
     if(!operand.endpointKey)choices.set(operand.geometryInterface,operand.source);
   }
@@ -152,7 +150,7 @@ export const documentMeasurementCompletionWitness = (
   for(const declaration of ordered){
     if([...required].every(role=>choices.has(role)))break;
     if(declaration.kind!=="geometry"||provisionallyExcluded.has(declaration.statementId)||
-       !isStaticMeasurementSourceOwner(authored.statements,declaration.statementIndex))continue;
+       !isStaticMeasurementSourceOwner(authored.statements,declaration.statementIndex,scope.kind==="module"?scope.definitionIndex:undefined))continue;
     const type=moduleGeometryInterfaceTypeOfElement(declaration.statement);
     if(!type)continue;
     const part=declaration.statement.kind==="element"?declaration.statement.extractPart:undefined;
@@ -173,6 +171,24 @@ export const documentMeasurementCompletionWitness = (
     if(type==="line"&&!choices.has("line"))choices.set("line",spelling);
   }
   if(!choices.has("point")&&choices.has("path"))choices.set("point",`${choices.get("path")}#start`);
+  return choices;
+};
+
+/** Build a private type-check witness, not an evaluated candidate or edit
+ * authority. A whole-call's dependent source graph is independent of the
+ * operand values, but not of the compiler's lexical binding/type checks.
+ * Prefer a retained previously authored operand, then an exact static
+ * declaration (including a named generated part or endpoint). */
+export const documentMeasurementCompletionWitness = (
+  authored:ParseDslResult,context:ModuleRuntimeContext,proof:MeasurementDraftSource|ParameterMeasurementDraftSource,
+  provisionallyExcluded:ReadonlySet<string>
+):string|null=>{
+  if(proof.definitionId)return null;
+  const root=context.documentFor(context.rootDocumentId);
+  const index=root?.statementMap.statementIndexByStatementId?.get("scalarId" in proof?proof.scalarId:proof.ownerStatementId);
+  if(!root||index===undefined)return null;
+  const choices=retainedStaticGeometryWitnessChoices(authored,context,index,provisionallyExcluded,proof.slots,proof.fixedOperands);
+  if(!choices)return null;
   let source=authored.sourceMap.source;
   for(const slot of [...proof.slots].sort((a,b)=>b.range.from-a.range.from)){
     const value=slot.role==="endpoint"?(choices.has("path")?`${choices.get("path")}#start`:undefined):choices.get(slot.geometryInterface);

@@ -3,6 +3,9 @@ import type { CompiledDslDocument } from "./dslDocument";
 import type { DslDiagnostic, ParseDslResult } from "./dslTypes";
 import type { GraphUnassignedReferenceTarget } from "./moduleUnassignedReference";
 import { physicalToLogicalOffset, type DslPhysicalSpan } from "./logicalStatementSourceMap";
+import { retainedStaticGeometryWitnessChoices } from "./dslMeasurementDraftSource";
+import { directConstructionGeometryArgument } from "./dslGeometryReferenceRole";
+import { constructionArgumentSource,ordinaryConstructionArgumentState } from "./dslConstructionArgumentSource";
 
 /** Type-check occupied source that the unfinished receiver prevents the
  * ordinary binding compiler from visiting. A private numeric type witness
@@ -10,26 +13,58 @@ import { physicalToLogicalOffset, type DslPhysicalSpan } from "./logicalStatemen
  * Only diagnostics on unmodified authored characters may leave this pass. */
 export const numericVacancySourceDiagnostics=(
   authored:ParseDslResult,before:CompiledDslDocument,ids:ReadonlyMap<number,string>,
-  targets:ReadonlyMap<number,readonly GraphUnassignedReferenceTarget[]>
+  targets:ReadonlyMap<number,readonly GraphUnassignedReferenceTarget[]>,excluded:ReadonlySet<string>
 ):readonly DslDiagnostic[]|null=>{
-  const source=authored.sourceMap.source;
-  const holes=[...targets.values()].flat().filter(slot=>slot.numericVacancy).map(slot=>slot.range.from).sort((a,b)=>a-b);
-  if(!holes.length||new Set(holes).size!==holes.length||holes.some(offset=>!Number.isSafeInteger(offset)||offset<0||offset>source.length))return null;
-  // A numeric literal supplies the declared scalar type in the canonical
-  // compiler only. Never publish that literal, a compiled object, a graph
-  // edge, or geometry from this hypothetical document to the caller.
-  const typeToken="1";
-  let witness=source;
-  const insertions=holes.map((offset,index)=>({offset,from:offset+index*typeToken.length,to:offset+(index+1)*typeToken.length}));
-  for(const insertion of insertions)witness=witness.slice(0,insertion.from)+typeToken+witness.slice(insertion.from);
+  const source=authored.sourceMap.source,context=before.moduleRuntimeContext;
+  if(!context)return null;
+  const edits:{from:number;to:number;text:string}[]=[];
+  for(const [index,slots] of targets){
+    const statement=authored.statements[index];
+    const geometries=slots.filter(slot=>!slot.numericVacancy);
+    const choices=geometries.length?retainedStaticGeometryWitnessChoices(authored,context,index,excluded,geometries):null;
+    if(geometries.length&&!choices)return null;
+    for(const slot of slots){
+      if(slot.numericVacancy){
+        // A private number token supplies only the declared scalar type.
+        if(slot.range.from!==slot.range.to)return null;
+        edits.push({...slot.range,text:"1"});
+        continue;
+      }
+      if(statement?.kind!=="element"||slot.structuredSlot||slot.phase||slot.parameterMeasurement)return null;
+      const logical=authored.logicalStatementByRangeFrom.get(statement.documentRange.from);
+      const schema=directConstructionGeometryArgument(statement,slot.label);
+      const attr=statement.attrs.find(row=>row.key===slot.label);
+      const state=attr&&ordinaryConstructionArgumentState(attr.value);
+      const operand=logical&&state&&state!=="occupied"?constructionArgumentSource(statement,slot.label,logical,authored.sourceMap,state):null;
+      if(!schema||!operand||operand.physical.segments.length!==1||operand.physical.segments[0]?.from!==slot.range.from||
+          operand.physical.segments[0]?.to!==slot.range.to||schema.role.role!==slot.role||
+          schema.role.expectedGeometryInterface!==slot.geometryInterface||schema.role.multiplicity!==(slot.multiplicity??"single"))return null;
+      const spelling=slot.role==="endpoint"?(choices!.has("path")?`${choices!.get("path")}#start`:undefined):choices!.get(slot.geometryInterface);
+      if(!spelling)return null;
+      edits.push({...slot.range,text:slot.multiplicity==="multiple"?`[${spelling}]`:spelling});
+    }
+  }
+  edits.sort((a,b)=>a.from-b.from||a.to-b.to);
+  if(!edits.length||edits.some((edit,index)=>!Number.isSafeInteger(edit.from)||!Number.isSafeInteger(edit.to)||
+    edit.from<0||edit.to<edit.from||edit.to>source.length||index>0&&(edit.from<edits[index-1]!.to||edit.from===edits[index-1]!.from)))return null;
+  // Every geometry spelling was independently resolved to a compatible
+  // retained static declaration. Only its hypothetical type is used; none
+  // of these replacements can leave this diagnostic-only compiler pass.
+  let witness=source,shift=0;
+  const replacements=edits.map(edit=>{
+    const from=edit.from+shift,to=from+edit.text.length,delta=edit.text.length-(edit.to-edit.from);
+    witness=witness.slice(0,from)+edit.text+witness.slice(edit.to+shift);
+    shift+=delta;
+    return {from,to,delta};
+  });
   const result=compileSourceSemanticDiagnosticWitness(witness,before,ids);
   if(!result)return null;
   const inverse=(span:DslPhysicalSpan|undefined):DslPhysicalSpan|null=>{
     if(!span||span.sourceRevision!==result.sourceRevision||!span.segments.length)return null;
     const segments=[];
     for(const segment of span.segments){
-      if(segment.from>=segment.to||insertions.some(insert=>segment.from<insert.to&&segment.to>insert.from))return null;
-      const shift=insertions.filter(insert=>insert.to<=segment.from).length*typeToken.length;
+      if(segment.from>=segment.to||replacements.some(edit=>segment.from<edit.to&&segment.to>edit.from))return null;
+      const shift=replacements.filter(edit=>edit.to<=segment.from).reduce((sum,edit)=>sum+edit.delta,0);
       const from=segment.from-shift,to=segment.to-shift;
       if(from<0||to>source.length||source.slice(from,to)!==witness.slice(segment.from,segment.to))return null;
       segments.push({from,to});

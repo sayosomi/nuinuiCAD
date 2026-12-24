@@ -1,6 +1,6 @@
 import { decodeRuntimePublicationWithLegacyCardinality } from "../geometry/runtimePublicationEvidence";
 import {
-  numericVacancyDraftSourceAt,numericVacancyReplacementMatches,completedStageHeaderSourceForTarget, bindingIdForStableStatementId, moduleScalarBindingIdFor, staticModuleOccurrencesFor, geometryValueOccurrenceKey, geometryValueProgramDependencies, typedDependencyEndpointId, geometryLineConsumerPolicyFor, getParameterDefinitions, getParameterValue, completedModuleArgumentSourceAt, moduleArgumentDraftSourceAt, generatedDraftReferenceSourceAt, completedGeneratedReferenceSourceAt, generatedReferenceSourceForAnchor, generatedMemberCensus, queryDslReferencePickTarget, completedPureConstructionSourceAt, pureConstructionDraftSourceAt, pureConstructionDraftReplacementMatches, occupiedImmutableGeometryReferenceSource, occupiedConstructionPickSource, ordinaryConstructionDraftReplacementMatches, ordinaryConstructionDraftOwnerAt, ordinaryConstructionDraftSource, sourceOwnerForRuntimeElementId, structuredAuthoredPickScope, structuredPickScope, structuredReplacementMatches, type CompiledDslDocument, type DslReferencePickTarget
+  numericVacancyDraftSourceAt,numericVacancyReplacementMatches,numericDraftSourceDiagnosticsRetained,completedStageHeaderSourceForTarget, bindingIdForStableStatementId, moduleScalarBindingIdFor, staticModuleOccurrencesFor, geometryValueOccurrenceKey, geometryValueProgramDependencies, typedDependencyEndpointId, geometryLineConsumerPolicyFor, getParameterDefinitions, getParameterValue, completedModuleArgumentSourceAt, moduleArgumentDraftSourceAt, generatedDraftReferenceSourceAt, completedGeneratedReferenceSourceAt, generatedReferenceSourceForAnchor, generatedMemberCensus, queryDslReferencePickTarget, completedPureConstructionSourceAt, pureConstructionDraftSourceAt, pureConstructionDraftReplacementMatches, occupiedImmutableGeometryReferenceSource, occupiedConstructionPickSource, ordinaryConstructionDraftReplacementMatches, ordinaryConstructionDraftOwnerAt, ordinaryConstructionDraftSource, sourceOwnerForRuntimeElementId, structuredAuthoredPickScope, structuredPickScope, structuredReplacementMatches, type CompiledDslDocument, type DslReferencePickTarget
 } from "@nuinuicad/nui-language";
 import { isLastGoodDslDocument, type LastGoodDslDocument } from "@nuinuicad/nui-language/document";
 import { evaluateElements } from "../geometry/evaluate";
@@ -266,6 +266,9 @@ export const constructionDraftRuntimePlan=(
   const pure=pureConstructionDraftSourceAt(source,target);
   const ordinary=ordinaryConstructionDraftSource(source,target);
   const numeric=numericVacancyDraftSourceAt(source,target);
+  const mixedNumericDraft=[...source.graphUnassignedReferenceTargets?.values()??[],...completed.graphUnassignedReferenceTargets?.values()??[]]
+    .some(slots=>slots.some(slot=>slot.numericVacancy));
+  if(mixedNumericDraft&&!numeric&&!numericDraftSourceDiagnosticsRetained(source,completed,target.range,replacement))return null;
   const authoredMatches=numeric?numericVacancyReplacementMatches(source,completed,target,replacement):pure?pureConstructionDraftReplacementMatches(source,completed,target,replacement):
     ordinary?ordinaryConstructionDraftReplacementMatches(source,completed,target,replacement):
     structuredReplacementMatches(source,completed,target,replacement);

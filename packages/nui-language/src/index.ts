@@ -274,4 +274,4 @@ export { completedModuleScalarArgumentPickSource, moduleScalarArgumentPickTarget
 
 export { generatedNumericReferenceFieldsFor, generatedDeclarationKinds } from "./dsl/dslExtractDeclarationSchema";
 export { compileGeometrySetEffectiveAttributes } from "./dsl/geometrySetEffectiveAttributes";
-export { numericVacancySlotsFor,numericVacancyDraftSourceAt,numericVacancyReplacementMatches } from "./dsl/dslNumericVacancySource";
+export { numericVacancySlotsFor,numericVacancyDraftSourceAt,numericVacancyReplacementMatches,numericDraftSourceDiagnosticsRetained } from "./dsl/dslNumericVacancySource";

@@ -757,16 +757,21 @@ export const resolveGraphUnassignedReferences=(
   const vacancies=numericVacancySlotsFor(authored,index);
   if(vacancies.length){
     if(!root||root.statements[index]!==statement||!scope||!context.graph.valid||!root.statementIdByStatementIndex.has(index))return [];
-    if(scope.kind==="file")return vacancies;
+    // Numeric vacancies and ordinary geometry arguments are disjoint
+    // authored cells. Preserve both independently resolved slot rosters.
+    const geometry=resolveLegacyGraphUnassignedReferences(authored,context,index);
+    if(geometry.some(slot=>vacancies.some(vacancy=>slot.range.from===vacancy.range.from&&slot.range.to===vacancy.range.to)))return [];
+    const compose=(numeric:GraphUnassignedReferenceTarget[])=>[...geometry,...numeric].sort((a,b)=>a.range.from-b.range.from||a.range.to-b.range.to);
+    if(scope.kind==="file")return compose(vacancies);
     if(scope.kind==="example"){
       const example=root.statementIdByStatementIndex.get(scope.exampleIndex);
       return example&&provenRootExampleBoundary(authored)?.openerIndex===scope.exampleIndex?
-        vacancies.map(slot=>({...slot,authoredExampleStatementId:example})):[];
+        compose(vacancies.map(slot=>({...slot,authoredExampleStatementId:example}))):[];
     }
     const definitionId=root.statementIdByStatementIndex.get(scope.definitionIndex);
     const occurrences=definitionId?staticExampleModuleOccurrencesFor(context,{documentId:context.rootDocumentId,localIdentity:definitionId}):[];
-    return occurrences.length?vacancies.map(slot=>({...slot,exampleInstanceIds:[...new Set(occurrences.map(row=>row.exampleInstanceId))],
-      exampleRuntimePaths:occurrences.map(row=>row.runtimePath)})):[];
+    return occurrences.length?compose(vacancies.map(slot=>({...slot,exampleInstanceIds:[...new Set(occurrences.map(row=>row.exampleInstanceId))],
+      exampleRuntimePaths:occurrences.map(row=>row.runtimePath)}))):[];
   }
   const proof=!legacyOnly?parameterMeasurementSourceFor(authored,context,index):undefined;
   return proof?proof.slots.map(slot=>({...slot,parameterMeasurement:true as const})):

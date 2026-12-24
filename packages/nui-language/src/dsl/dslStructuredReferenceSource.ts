@@ -1,3 +1,4 @@
+import { numericVacancyMarkerMatches } from "./dslNumericVacancySource";
 import { constructionArgumentSource, ordinaryConstructionArgumentState } from "./dslConstructionArgumentSource";
 import { occupiedPureConstructionPickSource, pureConstructionDraftSourceAt, pureConstructionSlotForTarget } from "./dslPureConstructionReferenceSource";
 import { completedStageHeaderSourceForTarget } from "./dslStageReferenceSource";
@@ -245,6 +246,7 @@ export const ordinaryConstructionDraftOwnerAt=(compiled:CompiledDslDocument,targ
   // and exact remaining marker roster. Mixed measurement/stage/generated
   // obligations still have their distinct runtime closure proofs.
   if([...compiled.graphUnassignedReferenceTargets].some(([index,markers])=>{
+    if(markers.length&&markers.every(marker=>numericVacancyMarkerMatches(compiled,index,marker)))return false;
     const statement=compiled.statements[index];
     return statement?.kind!=="element"||statement.exported||statement.extractPart||
       !isGeometryDeclarationCategory(statement.category)||!markers.length||markers.some(slot=>slot.phase||slot.parameterMeasurement||
@@ -276,8 +278,11 @@ export const ordinaryConstructionDraftSource=(compiled:CompiledDslDocument,targe
   const graph=compiled.graphUnassignedReferenceTargets;
   const slots=graph?.get(anchor.statementIndex);
   if(!slots?.length||!structuredMarkersMatch(statement,logical,compiled.spans.sourceMap,slots))return null;
-  const ordinarySlots=slots.filter(slot=>!slot.structuredSlot);
-  const markers=statement.attrs.filter(attr=>ordinaryConstructionArgumentState(attr.value)!=="occupied");
+  const numericSlots=slots.filter(slot=>slot.numericVacancy);
+  if(numericSlots.some(slot=>!numericVacancyMarkerMatches(compiled,anchor.statementIndex,slot)))return null;
+  const ordinarySlots=slots.filter(slot=>!slot.structuredSlot&&!slot.numericVacancy);
+  const markers=statement.attrs.filter(attr=>ordinaryConstructionArgumentState(attr.value)!=="occupied"&&
+    !numericSlots.some(slot=>slot.label===attr.key));
   if(markers.length!==ordinarySlots.length)return null;
   const checked=markers.map(attr=>{
     const schema=directConstructionGeometryArgument(statement,attr.key);

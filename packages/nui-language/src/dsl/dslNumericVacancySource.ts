@@ -67,6 +67,27 @@ export const numericVacancyDraftSourceAt=(compiled:CompiledDslDocument,target:Ds
   return matches?.length===1?matches[0]:null;
 };
 
+/** Mixed numeric/geometry edits cannot erase or introduce an independent
+ * authored error while either typed slot remains withheld. The exact
+ * diagnostic spans shift only after the same single physical edit. */
+export const numericDraftSourceDiagnosticsRetained=(source:CompiledDslDocument,completed:CompiledDslDocument,
+  range:{from:number;to:number},replacement:string)=>{
+  if(!completed.unassignedReferenceDraft)return true;
+  const diagnostics=(compiled:CompiledDslDocument,prior:boolean)=>[...compiled.unassignedReferenceDraft?.withheldSourceDiagnostics??[]]
+      .map(diagnostic=>{
+        const segments=diagnostic.physicalSpan?.segments;
+        if(!segments?.length||diagnostic.physicalSpan?.sourceRevision!==compiled.spans.sourceMap.sourceRevision||
+          prior&&segments.some(segment=>segment.from<range.to&&segment.to>range.from))return null;
+        const projected=segments.map(segment=>{
+          const shift=prior&&segment.from>=range.to?replacement.length-(range.to-range.from):0;
+          return {from:segment.from+shift,to:segment.to+shift};
+        });
+        return JSON.stringify([diagnostic.code,diagnostic.presentation,projected]);
+      }).sort();
+  const previous=diagnostics(source,true),current=diagnostics(completed,false);
+  return !previous.some(item=>item===null)&&!current.some(item=>item===null)&&JSON.stringify(previous)===JSON.stringify(current);
+};
+
 /** The vacancy is filled only by the exact published reference spelling in
  * the same authored numeric cell. Completed cells must acquire the normal
  * occupied scalar site; partial releases still prove the exact syntax owner. */
@@ -74,23 +95,7 @@ export const numericVacancyReplacementMatches=(source:CompiledDslDocument,comple
   const slot=numericVacancyDraftSourceAt(source,target);
   const before=source.spans.sourceMap.source,after=completed.spans.sourceMap.source;
   if(!slot||!replacement||after!==before.slice(0,target.range.from)+replacement+before.slice(target.range.to))return false;
-  // A still-withheld Source is not proof of a valid edit. Preserve exact
-  // independently diagnosed references, and never introduce a new one by
-  // filling a member of a partially released closure.
-  if(completed.unassignedReferenceDraft){
-    const diagnostics=(compiled:CompiledDslDocument,prior:boolean)=>[...compiled.unassignedReferenceDraft?.withheldSourceDiagnostics??[]]
-      .map(diagnostic=>{
-        const segments=diagnostic.physicalSpan?.segments;
-        if(!segments?.length||diagnostic.physicalSpan?.sourceRevision!==compiled.spans.sourceMap.sourceRevision)return null;
-        const projected=segments.map(segment=>{
-          const shift=prior&&segment.from>=target.range.to?replacement.length:0;
-          return {from:segment.from+shift,to:segment.to+shift};
-        });
-        return JSON.stringify([diagnostic.code,diagnostic.presentation,projected]);
-      }).sort();
-    const previous=diagnostics(source,true),current=diagnostics(completed,false);
-    if(previous.some(item=>item===null)||current.some(item=>item===null)||JSON.stringify(previous)!==JSON.stringify(current))return false;
-  }
+  if(!numericDraftSourceDiagnosticsRetained(source,completed,target.range,replacement))return false;
   const index=completed.statementMap?.statementIndexByStatementId?.get(target.sourceAnchor.statementId);
   const statement=index===undefined?undefined:completed.statements[index];
   const logical=statement&&completed.spans.logicalStatementByRangeFrom.get(statement.documentRange.from);
