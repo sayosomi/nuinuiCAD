@@ -1715,8 +1715,8 @@ describe("host-neutral DSL rename query", () => {
             source.slice(from, to).includes(" carry Old: number = 0");
         });
         expect(owner).toBeGreaterThanOrEqual(0);
-        expect(initial.identity).toEqual({ kind: "typed", bindingId: `binding:rename-test:${owner}:carry:0:Old` });
-        identity = { kind: "typed", bindingId: `binding:rename-test:${owner}:carry:0:Taken` };
+        expect(initial.identity).toEqual({ kind: "typed", bindingId: `binding:rename-test:${owner}:carry:0` });
+        identity = { kind: "typed", bindingId: `binding:rename-test:${owner}:carry:0` };
       }
       expect(oldOffsets.map((from, offset) => occurrenceAt(next, from + offset * 2, 5)?.identity))
         .toEqual(oldOffsets.map(() => identity));

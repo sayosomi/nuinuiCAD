@@ -80,6 +80,76 @@ export const safePhysicalSegments = (
   return span.segments;
 };
 
+type PhysicalSourceDocument=Pick<CompiledDslDocument,"statementMap"|"spans"|"sourceLexicalNamespace"|"transformationRecipes"> &
+  { statements:readonly DslStatement[] };
+
+/** The shared physical Source claims of a known authored range. A nested
+ * parser-projected member may share its container's exact spelling; equal
+ * claims stay distinct, rather than inventing a separate resolver. */
+const authoredPhysicalClaimsForRange=(source:SourceSnapshot,compiled:PhysicalSourceDocument,range:{from:number;to:number})=>{
+  if(source.normalizedSource.includes("\r")||compiled.spans.sourceMap.source!==source.normalizedSource||
+    compiled.spans.sourceMap.sourceRevision!==source.sourceRevision||
+    (compiled.statementMap&&compiled.statementMap.sourceRevision!==source.sourceRevision)||
+    !Number.isSafeInteger(range.from)||!Number.isSafeInteger(range.to)||range.from<0||range.to<=range.from||
+    range.to>source.normalizedSource.length)return {status:"stale" as const,reason:"range" as const};
+  const matches=compiled.statements.flatMap((statement,index)=>{
+    const outer=statement.documentRange;
+    const segments=safePhysicalSegments(source,statement.physicalSpan);
+    return statement.sourceRevision===source.sourceRevision&&outer.sourceRevision===source.sourceRevision&&
+      outer.from<=range.from&&range.to<=outer.to&&!!segments?.length&&
+      segments.some(segment=>segment.from<=range.from&&range.from<segment.to)&&
+      segments.some(segment=>segment.from<range.to&&range.to<=segment.to)?[index]:[];
+  });
+  if(!matches.length)return {status:"missing" as const,reason:"statement" as const};
+  const minimal=matches.filter(index=>!matches.some(other=>{
+    if(other===index)return false;
+    const a=compiled.statements[index]!.documentRange,b=compiled.statements[other]!.documentRange;
+    return a.from<=b.from&&b.to<=a.to&&(a.from!==b.from||a.to!==b.to);
+  }));
+  return {status:"ready" as const,claimIndices:minimal};
+};
+
+/** One authored physical statement may be represented by several parser
+ * projections (e.g. an extract header and generated member). For an
+ * already-proven semantic token, equivalent claims share its *logical
+ * statement projection*, not its declaration identity. This is exclusively
+ * a range projection: callers must separately authorize their operation. */
+export const authoredLogicalStatementIndexForRange=(source:SourceSnapshot,compiled:PhysicalSourceDocument,range:{from:number;to:number}):number|null=>{
+  const result=authoredPhysicalClaimsForRange(source,compiled,range);
+  if(result.status!=="ready"||!result.claimIndices.length)return null;
+  const first=compiled.statements[result.claimIndices[0]!]!;
+  if(!result.claimIndices.every(index=>{
+    const item=compiled.statements[index]!;
+    return item.documentRange.from===first.documentRange.from&&item.documentRange.to===first.documentRange.to&&
+      item.physicalSpan.segments.length===first.physicalSpan.segments.length&&
+      item.physicalSpan.segments.every((segment,i)=>segment.from===first.physicalSpan.segments[i]!.from&&segment.to===first.physicalSpan.segments[i]!.to);
+  }))return null;
+  const logical=compiled.spans.logicalStatementByRangeFrom.get(first.documentRange.from);
+  if(!logical||logical.range.to!==first.documentRange.to)return null;
+  return result.claimIndices[0]!;
+};
+
+/** Physical location proof for a separately proven read-only identity.
+ * It does not establish the editable owner or authorize any edit. */
+export const authoredReadOnlyRangeMatches=(source:SourceSnapshot,compiled:PhysicalSourceDocument,range:{from:number;to:number}):boolean=>
+  authoredLogicalStatementIndexForRange(source,compiled,range)!==null;
+
+/** Strict owner identity remains required for Source edits. */
+export const authoredPhysicalOwnerForRange = (
+  source: SourceSnapshot, compiled:PhysicalSourceDocument, range: {from:number;to:number}
+): {status:"ready";statementIndex:number;statementId:StatementIdentity} |
+   {status:"missing"|"ambiguous"|"stale";reason:"range"|"statement"|"owner"} => {
+  if(!sourceAndCompiledMatch(source,compiled))return {status:"stale",reason:"range"};
+  const claims=authoredPhysicalClaimsForRange(source,compiled,range);
+  if(claims.status!=="ready")return claims;
+  if(claims.claimIndices.length!==1)return {status:"ambiguous",reason:"statement"};
+  const statementIndex=claims.claimIndices[0]!;
+  const identity=authoredStatementIdentityAt(compiled,statementIndex);
+  if(identity.status!=="ready")return {status:identity.status,reason:"owner"};
+  if(compiled.statementMap?.statementIndexByStatementId?.get(identity.statementId)!==statementIndex)return {status:"stale",reason:"owner"};
+  return {status:"ready",statementIndex,statementId:identity.statementId};
+};
+
 /** Protocol anchors carry physical/index facts; local IDs/revisions/scopes
  * are checked only when supplied by this compiler session. */
 export type ReferencePickCurrentSourceAnchor = Pick<DslReferencePickSourceAnchor, "statementIndex" | "statementRange"> &

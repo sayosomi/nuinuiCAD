@@ -3,8 +3,6 @@ import { moduleExportShorthandSlotAt, publicSlotTarget } from "../dsl/moduleSema
 import { documentRecordTypeIdentity } from "../dsl/recordSemanticAnalysis";
 import { parseDslReferenceToken, readDslReferencePathSegments } from "../dsl/dslReferenceTokens";
 import { resolveSourceLexicalPath } from "../dsl/sourceLexicalNamespaceIndex";
-import { exactPhysicalSpan } from "../dsl/dslDiagnosticSpan";
-import type { ModuleGeometryReferenceSite } from "../dsl/moduleSemanticTypes";
 import { compileDslDocument, type CompiledDslDocument } from "../dsl/dslDocument";
 import {
   createDslSemanticOccurrenceIndex,
@@ -57,7 +55,6 @@ import {
   sameDocumentSourceIdentity as sameSourceIdentity,
   sameDocumentSourceSnapshot as sameSourceSnapshot,
   savedSourceFingerprintFromHost,
-  qualifySourceLocation,
   qualifySemanticIdentity,
   type DocumentId,
   type DocumentQualifiedSemanticIdentity,
@@ -172,6 +169,16 @@ export const createMultiDocumentModuleIdentityResolver = (
         }
       }
     }
+    if (identity.kind === "module" && identity.target.kind === "moduleParameter" && identity.target.documentId !== undefined) {
+      const { documentId: owner, slot } = identity.target;
+      const context = compiled.moduleRuntimeContext;
+      if (!context?.valid || !slot.definitionIdentity || slot.definitionIdentity.documentId !== owner ||
+          slot.definitionIdentity.localIdentity !== slot.definitionStatementId ||
+          context.definitionFor(slot.definitionIdentity)?.parameters[slot.parameterIndex]?.parameterIndex !== slot.parameterIndex) return null;
+      // Remove only the occurrence-side foreign qualifier; the declaring
+      // document itself qualifies the same local slot identity.
+      return publicModuleParameterIdentity(owner, slot.definitionStatementId, slot.parameterIndex);
+    }
     if (identity.kind === "module" && identity.target.kind === "moduleExportSlot") {
       const { documentId: declaringDocument, ...target } = identity.target;
       return declaringDocument ? qualifySemanticIdentity(declaringDocument, dslSemanticIdentityKey({
@@ -186,52 +193,10 @@ export const createMultiDocumentModuleIdentityResolver = (
   };
 };
 
-/** Project a copied operand's resolved Module export through its exact graph. */
-export const queryMultiDocumentCopyOperandDefinition = (
-  compiled: CompiledDslDocument,
-  position: number
-) => {
-  const context = compiled.moduleRuntimeContext;
-  const analysis = compiled.moduleSemanticAnalysis;
-  if (!context?.valid || !analysis) return null;
-  const source = context.graph.rootSource;
-  if (!compiledSourceIsExact(source, compiled)) return null;
-
-  const sites: [number, readonly ModuleGeometryReferenceSite[]][] = [];
-  for (const [statementId, references] of analysis.rootGeometryReferencesByStatementId) {
-    const index = compiled.statementMap?.statementIndexByStatementId?.get(statementId);
-    if (index !== undefined) sites.push([index, references]);
-  }
-  for (const definition of analysis.definitions) {
-    for (const body of definition.bodyStatements) sites.push([body.statementIndex, body.geometryReferences]);
-  }
-
-  for (const [index, references] of sites) {
-    const statement = compiled.statements[index];
-    if (statement?.kind !== "element" || statement.extractPart?.declaration !== "transformCopy") continue;
-    for (const site of references) {
-      const target = site.reference.target;
-      if (site.runtimeOnly || site.reference.resolution !== "deferred" || target?.kind !== "deferredModuleExport") continue;
-      const operand = exactPhysicalSpan(compiled.spans, statement, target.referenceSpan)?.segments;
-      if (operand?.length !== 1 || position < operand[0]!.from || position >= operand[0]!.to) continue;
-      const instance = context.instanceFor(target.instanceIdentity);
-      if (instance?.calleeResolution !== "resolved") return null;
-      const definition = context.definitionFor(instance.callee?.definitionIdentity);
-      const entry = definition?.exports.find(candidate => candidate.kind === "geometry" && candidate.name === target.exportName);
-      const owner = entry?.exportedIdentity && context.graph.nodes.get(entry.exportedIdentity.documentId);
-      if (!entry || !owner) return null;
-      const declaration = owner.artifact.parsed.statements[entry.exportedStatementIndex];
-      const name = declaration?.namePhysicalSpan?.segments;
-      if (declaration?.name !== entry.name || name?.length !== 1) return null;
-      return {
-        origin: operand[0]!,
-        targetSource: owner.artifact.source,
-        target: qualifySourceLocation(sourceIdentityOf(owner.artifact.source), name[0]!)
-      };
-    }
-  }
-  return null;
-};
+const publicModuleParameterIdentity = (documentId: DocumentId, definitionStatementId: string, parameterIndex: number) =>
+  qualifySemanticIdentity(documentId, dslSemanticIdentityKey({ kind: "module", target: {
+    kind: "moduleParameter", slot: { definitionStatementId, parameterIndex }
+  } }));
 
 const publicGeometryMemberIdentity = (documentId: DocumentId, statementId: string) =>
   qualifySemanticIdentity(documentId, dslSemanticIdentityKey({ kind: "module", target: { kind: "moduleSource", statementId } }));
@@ -305,6 +270,21 @@ const publicModuleMemberDeclarations = (
       const definition = defining.definitionsByStatementId.get(apiEntry.identity.localIdentity);
       if (!definition?.identity || !sameIdentity(definition.identity, apiEntry.identity) ||
           node.artifact.statementIdByStatementIndex.get(definition.statementIndex) !== definition.statementId) continue;
+      const declaration = node.artifact.parsed.statements[definition.statementIndex];
+      if (declaration?.kind === "moduleDefinition") {
+        for (const parameter of definition.parameters) {
+          const parsed = declaration.parameters[parameter.parameterIndex];
+          const spans = parsed?.namePhysicalSpan?.segments;
+          if (parsed?.name !== parameter.name || spans?.length !== 1 || !parsed.namePhysicalSpan) continue;
+          const range = spans[0]!;
+          if (parsed.namePhysicalSpan.sourceRevision !== (owner.kind === "root-current" ? owner.sourceRevision : 0) ||
+              owner.normalizedSource.slice(range.from, range.to) !== parameter.name) continue;
+          result.push({
+            source: owner, identity: publicModuleParameterIdentity(documentId, definition.statementId, parameter.parameterIndex), range,
+            sourceSlot: { name: parameter.name, targetStatementId: definition.statementId }
+          });
+        }
+      }
       for (const slot of definition.sourceExportEntries ?? []) {
         if (!slot.layerKeywordSpan || node.artifact.parsed.statements[slot.targetStatementIndex]?.kind !== "layerDeclaration" ||
             node.artifact.statementIdByStatementIndex.get(slot.targetStatementIndex) !== slot.targetStatementId) continue;
@@ -394,7 +374,7 @@ const moduleCallImportAliasReferences = (
 
 /** Split a compiler-proven imported nominal Record reference into its two
  * independently owned tokens. This is explicit navigation, not lint coverage. */
-const scopedRecordImportReferences = (
+const qualifiedRecordImportReferences = (
   compiled: CompiledDslDocument, source: MultiDocumentSourceSnapshot, index: DslSemanticOccurrenceIndex
 ) => {
   const references: Array<MultiDocumentSemanticDocumentView["occurrences"][number]> = [];
@@ -403,8 +383,7 @@ const scopedRecordImportReferences = (
   if (!context?.valid || !compiledSourceIsExact(source, compiled)) return { references, replaced };
   const graph = context.graph;
   const root = graph.nodes.get(source.documentId);
-  if (!root || root.artifact.source !== graph.rootSource ||
-      !root.artifact.imports.some(item => root.artifact.parsed.statements[item.statementIndex]?.enclosing)) {
+  if (!root || root.artifact.source !== graph.rootSource || !root.artifact.imports.length) {
     return { references, replaced };
   }
   const resolve = createGraphExternalNamespaceResolver(graph, source.documentId);
@@ -450,7 +429,7 @@ export const projectMultiDocumentModuleSemanticDocumentView = (input: {
     occurrenceIndex,
     identityFor: createMultiDocumentModuleIdentityResolver(input.compiled)
   });
-  const records = scopedRecordImportReferences(input.compiled, input.source, occurrenceIndex);
+  const records = qualifiedRecordImportReferences(input.compiled, input.source, occurrenceIndex);
   return {
     ...view,
     occurrences: [
@@ -479,7 +458,7 @@ const compiledSourceIsExact = (
 
 /** Explicit F2 proof. Compare candidate owners at the exact transformed ranges,
  * using the same saved dependencies and the canonical occurrence projection. */
-export const proveScopedImportAliasCandidate = (input: {
+export const proveGraphImportAliasCandidate = (input: {
   compiled: CompiledDslDocument;
   statementId: string;
   name: string;

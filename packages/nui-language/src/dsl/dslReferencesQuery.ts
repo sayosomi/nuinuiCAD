@@ -7,6 +7,7 @@ import {
   dslSemanticIdentityKey,
   type DslSemanticRange
 } from "./dslSemanticOccurrenceIndex";
+import { authoredReadOnlyRangeMatches } from "./sourceOwnership";
 import type { SourceRevision, SourceSnapshot } from "./logicalStatementSourceMap";
 
 export type DslReferencesSemanticSnapshot = {
@@ -53,9 +54,9 @@ export const queryDslReferences = ({ source, position, semantic }: DslReferences
     semantic.bindingAnalysis ?? semantic.compiled.bindingAnalysis
   );
   const selected = dslSemanticReferenceOccurrenceAt(semantic.compiled, occurrenceIndex, position, source.normalizedSource.length);
-  if (!selected) return null;
+  if (!selected || !authoredReadOnlyRangeMatches(source,semantic.compiled,{from:selected.from,to:selected.to})) return null;
   const declarationRange = dslSemanticDeclarationRange(occurrenceIndex, selected.identity);
-  if (!declarationRange) return null;
+  if (!declarationRange || !authoredReadOnlyRangeMatches(source,semantic.compiled,declarationRange)) return null;
 
   const identityKey = dslSemanticIdentityKey(selected.identity);
   const referenceRanges: DslSemanticRange[] = [];
@@ -63,7 +64,7 @@ export const queryDslReferences = ({ source, position, semantic }: DslReferences
   for (const occurrence of occurrenceIndex.occurrences) {
     if (occurrence.kind !== "reference" || dslSemanticIdentityKey(occurrence.identity) !== identityKey) continue;
     const key = `${occurrence.from}:${occurrence.to}`;
-    if (seen.has(key)) continue;
+    if (seen.has(key) || !authoredReadOnlyRangeMatches(source,semantic.compiled,occurrence)) continue;
     seen.add(key);
     referenceRanges.push({ from: occurrence.from, to: occurrence.to });
   }

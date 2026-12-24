@@ -13,6 +13,7 @@ export {
   queryMultiDocumentImportFileReferences,
   queryMultiDocumentReferences,
   selectProvenExportShorthandBacking,
+  selectMultiDocumentSemanticOccurrenceAt,
   type DslSemanticIdentityResolver,
   type MultiDocumentDefinitionResult,
   type MultiDocumentReferencesResult,

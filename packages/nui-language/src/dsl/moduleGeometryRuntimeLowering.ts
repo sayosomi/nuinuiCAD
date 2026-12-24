@@ -214,7 +214,7 @@ export const runtimeEntryForBody = (
 ): MaterializedExecutionStatement | undefined => materialization.executionStatements.find((entry) =>
   entry.origin?.kind === "moduleBody" &&
   entry.origin.sourceStatementId === statementId &&
-  pathKey(entry.instancePath) === pathKey(path)
+  pathKey(entry.runtimeInstancePath ?? entry.instancePath) === pathKey(path)
 );
 
 export const diagnosticForExport = (

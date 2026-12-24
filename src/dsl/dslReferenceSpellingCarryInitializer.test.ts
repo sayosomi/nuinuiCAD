@@ -26,7 +26,7 @@ it.each(["initializer", "nextExpression"] as const)("preserves the exact %s sour
     expect(compiled.diagnostics).toEqual([]);
     const plan = compiled.bindingVersions?.immutableForGroups?.get("c-in:4");
     expect(plan?.carries[0]).toMatchObject({
-      bindingId: "binding:c-in:4:carry:0:total", nextBindingId: "binding:next:c-in:4:5",
+      bindingId: "binding:c-in:4:carry:0", nextBindingId: "binding:next:c-in:4:5",
       [role]: { kind: "reference", bindingId: "binding:c-in:3" }
     });
     const edit = query(from + 1)[direction];
@@ -41,7 +41,7 @@ it("does not treat the incoming carry itself as an outer const", () => {
   const { compiled, query } = compile(source);
   expect(compiled.diagnostics).toEqual([]);
   expect(compiled.bindingVersions?.immutableForGroups?.get("c-in:4")?.carries[0]?.nextExpression)
-    .toMatchObject({ kind: "reference", bindingId: "binding:c-in:4:carry:0:total" });
+    .toMatchObject({ kind: "reference", bindingId: "binding:c-in:4:carry:0" });
   expect(query(source.indexOf("= total\n") + 3)).toEqual({});
 });
 
@@ -64,7 +64,7 @@ it.each(["initializer", "nextExpression"] as const)("preserves %s of a numeric c
     for (const candidate of [compiled, compile(output).compiled]) {
       expect(candidate.diagnostics).toEqual([]);
       expect(candidate.bindingVersions?.immutableForGroups?.get("c-in:5")?.carries[0]).toMatchObject({
-        bindingId: "binding:c-in:5:carry:0:total", nextBindingId: "binding:next:c-in:5:6",
+        bindingId: "binding:c-in:5:carry:0", nextBindingId: "binding:next:c-in:5:6",
         [role]: { kind: "reference", bindingId: "binding:c-in:3" }
       });
       expect(candidate.sourceElementsByStatementIndex.get(5)).toMatchObject({

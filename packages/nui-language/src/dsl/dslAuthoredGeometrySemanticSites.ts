@@ -1,3 +1,4 @@
+import { parseDslSourceReference } from "./dslReferenceTokens";
 import { parseGeometryArrayExpression } from "./geometryArrayExpression";
 import type { GenericArraySourceTarget } from "./geometryArraySemanticAnalysis";
 import { parseDslConstructionInvocation } from "./dslCallParser";
@@ -150,7 +151,7 @@ const addRootCompiledGeometryPropertyCandidates = (
   }
 };
 
-const copyArrayMemberTarget = (
+const typedArrayMemberGeometryTarget = (
   raw: GenericArraySourceTarget,
   compiled: CompiledDslDocument,
   analysis: ModuleSemanticAnalysis
@@ -184,6 +185,70 @@ const copyArrayMemberTarget = (
     }
     default: return null;
   }
+};
+
+/** Shared typed literal member sites. The array producer owns the member
+ * type and declaration binding; consumers choose which proved sites they can
+ * reveal, copy or navigate, without re-parsing a drawn element's names. */
+const authoredTypedGeometryLiteralReferences = (
+  compiled: CompiledDslDocument, analysis: ModuleSemanticAnalysis,
+  statementIndex: number, statementId: string, text: string, valueSpan: { start: number; end: number },
+  expectedValueType: DslValueType, retained?: DslArrayLiteralValue<GenericArraySourceTarget>
+): { references: readonly ModuleGeometryReferenceSemantic[]; memberCount: number } => {
+  const expectedType = dslRequiredValueTypeOf(expectedValueType);
+  if (!isDslArrayValueType(expectedType) || !isDslGeometryValueType(expectedType.elementType)) return { references: [], memberCount: 0 };
+  const parsed = parseGeometryArrayExpression(text, undefined, analysis.stagedRootScalarReferenceRoles);
+  const literal = parsed.expression;
+  if (parsed.diagnostics.length || literal?.kind !== "literal") return { references: [], memberCount: 0 };
+  const proof = retained ? null : compiled.sourceLexicalNamespace?.geometryArraySemanticAnalysis
+    ?.resolveTypedArrayLiteralAt({ statementIndex, statementId, expectedValueType, expectedType,
+      literal, expressionOffset: valueSpan.start, allowPointCoordinates: true });
+  const resolved = retained ?? (!proof?.diagnostics.length && proof?.value?.kind === "literal" ? proof.value : null);
+  if (!resolved || resolved.members.length !== literal.members.length) return { references: [], memberCount: 0 };
+  const references: ModuleGeometryReferenceSemantic[] = [];
+  for (const [ordinal, member] of resolved.members.entries()) {
+    const authored = literal.members[ordinal]!;
+    if (!isDslGeometryValueType(member.elementType) || authored.text !== member.sourceText ||
+        valueSpan.start + authored.span.start !== member.sourceSpan.start ||
+        valueSpan.start + authored.span.end !== member.sourceSpan.end) continue;
+    const target = typedArrayMemberGeometryTarget(member.target, compiled, analysis);
+    const point = member.elementType.kind === "point";
+    const parsedReference = parseDslSourceReference(member.sourceText);
+    const nameSpan = parsedReference.kind === "valid" ? {
+      start: member.sourceSpan.start + parsedReference.reference.pathRange.start,
+      end: member.sourceSpan.start + parsedReference.reference.pathRange.end
+    } : undefined;
+    const reference: ModuleGeometryReferenceSemantic = { source: member.sourceText, span: member.sourceSpan,
+      ...(nameSpan ? { nameSpan } : {}),
+      expectedGeometryKind: point ? "point" : "line", valueType: member.elementType, target, coordinate: null,
+      role: point ? "pointReference" : "lineReferenceList", resolution: target ? "resolved" : "invalid" };
+    references.push(reference);
+  }
+  return { references, memberCount: resolved.members.length };
+};
+
+export const authoredRootStructuredPointListReferences = (
+  compiled: CompiledDslDocument, analysis: ModuleSemanticAnalysis
+): readonly { statementIndex: number; references: readonly ModuleGeometryReferenceSemantic[]; memberCount: number; label: { start: number; end: number } }[] => {
+  const result: { statementIndex: number; references: readonly ModuleGeometryReferenceSemantic[]; memberCount: number; label: { start: number; end: number } }[] = [];
+  const moduleBody = new Set(analysis.definitions.flatMap(definition => definition.bodyStatements.map(body => body.statementIndex)));
+  for (const [index, statement] of compiled.statements.entries()) {
+    if (statement.kind !== "element" || statement.extractPart || moduleBody.has(index)) continue;
+    const statementId = compiled.statementMap?.statementIdByStatementIndex?.get(index);
+    if (!statementId || statementIndexForId(compiled, statementId) !== index) continue;
+    const spec = constructionFor(statement.category, statement.construction);
+    for (const arg of spec?.args ?? []) {
+      if (arg.special !== "points") continue;
+      const attributes = statement.attrs.filter(attr => attr.key === arg.arg);
+      const attr = attributes.length === 1 ? attributes[0] : undefined;
+      const valueSpan = statement.payloadSpans[arg.arg];
+      if (!attr || !valueSpan || attr.valueStart !== valueSpan.start || attr.valueEnd !== valueSpan.end) continue;
+      const { references, memberCount } = authoredTypedGeometryLiteralReferences(compiled, analysis, index, statementId,
+        attr.value, valueSpan, { kind: "array", elementType: { kind: "point" } });
+      result.push({ statementIndex: index, references, memberCount, label: { start: attr.keyStart, end: attr.keyStart + attr.key.length } });
+    }
+  }
+  return result;
 };
 
 export const authoredGeometrySemanticCandidates = (
@@ -222,46 +287,20 @@ export const authoredGeometrySemanticCandidates = (
     expectedValueType: DslValueType, label: { start: number; end: number } | null,
     retained?: DslArrayLiteralValue<GenericArraySourceTarget>
   ) => {
-    const expectedType = dslRequiredValueTypeOf(expectedValueType);
-    if (!isDslArrayValueType(expectedType) || !isDslGeometryValueType(expectedType.elementType)) return;
-    const parsed = parseGeometryArrayExpression(text, undefined, analysis.stagedRootScalarReferenceRoles);
-    const literal = parsed.expression;
-    if (parsed.diagnostics.length || literal?.kind !== "literal") return;
-    const proof = retained ? null : compiled.sourceLexicalNamespace?.geometryArraySemanticAnalysis
-      ?.resolveTypedArrayLiteralAt({ statementIndex, statementId, expectedValueType, expectedType,
-        literal, expressionOffset: valueSpan.start, allowPointCoordinates: true });
-    const resolved = retained ?? (!proof?.diagnostics.length && proof?.value?.kind === "literal" ? proof.value : null);
-    if (!resolved || resolved.members.length !== literal.members.length) return;
-    for (const [ordinal, member] of resolved.members.entries()) {
-      const authored = literal.members[ordinal]!;
-      if (!isDslGeometryValueType(member.elementType) || authored.text !== member.sourceText ||
-          valueSpan.start + authored.span.start !== member.sourceSpan.start ||
-          valueSpan.start + authored.span.end !== member.sourceSpan.end) continue;
-      const target = copyArrayMemberTarget(member.target, compiled, analysis);
-      const point = member.elementType.kind === "point";
-      const reference: ModuleGeometryReferenceSemantic = { source: member.sourceText, span: member.sourceSpan,
-        expectedGeometryKind: point ? "point" : "line", valueType: member.elementType, target, coordinate: null,
-        role: point ? "pointReference" : "lineReferenceList", resolution: target ? "resolved" : "invalid" };
+    const { references, memberCount } = authoredTypedGeometryLiteralReferences(compiled, analysis, statementIndex,
+      statementId, text, valueSpan, expectedValueType, retained);
+    for (const reference of references) {
       addReference(statementIndex, reference);
-      if (resolved.members.length === 1 && label && target) addReference(statementIndex, reference, label, "argument-label");
+      if (memberCount === 1 && label && reference.target)
+        addReference(statementIndex, reference, label, "argument-label");
     }
   };
 
   if (selection === "reference-copy") {
-    const moduleBody = new Set(analysis.definitions.flatMap(definition => definition.bodyStatements.map(body => body.statementIndex)));
-    for (const [index, statement] of compiled.statements.entries()) {
-      if (statement.kind !== "element" || statement.extractPart || moduleBody.has(index)) continue;
-      const statementId = compiled.statementMap?.statementIdByStatementIndex?.get(index);
-      if (!statementId || statementIndexForId(compiled, statementId) !== index) continue;
-      const spec = constructionFor(statement.category, statement.construction);
-      for (const arg of spec?.args ?? []) {
-        if (arg.special !== "points") continue;
-        const attributes = statement.attrs.filter(attr => attr.key === arg.arg);
-        const attr = attributes.length === 1 ? attributes[0] : undefined;
-        const valueSpan = statement.payloadSpans[arg.arg];
-        if (!attr || !valueSpan || attr.valueStart !== valueSpan.start || attr.valueEnd !== valueSpan.end) continue;
-        addTypedLiteral(index, statementId, attr.value, valueSpan, { kind: "array", elementType: { kind: "point" } },
-          { start: attr.keyStart, end: attr.keyStart + attr.key.length });
+    for (const { statementIndex, references, memberCount, label } of authoredRootStructuredPointListReferences(compiled, analysis)) {
+      for (const reference of references) {
+        addReference(statementIndex, reference);
+        if (memberCount === 1 && reference.target) addReference(statementIndex, reference, label, "argument-label");
       }
     }
   }

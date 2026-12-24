@@ -1,3 +1,4 @@
+import { sourceCarryBindingIds } from "./sourceCarryIdentitySupport";
 import { execFileSync, spawn, type ChildProcessWithoutNullStreams } from "node:child_process";
 import { projectDedicatedModuleExportSource } from "./canonicalRegressionSource";
 import { createHash } from "node:crypto";
@@ -221,7 +222,7 @@ for (const c of [...cells, ...reductions].filter(c => !process.env.ISSUE1260_IDS
     }
     if (c.id === "R4-02") {
       const final = document.bindingAnalysis!.catalog.bindings.find(binding => binding.name === "Final")!;
-      const plan = [...document.bindingVersions!.immutableForGroups!.values()].find(plan => plan.carries.some(carry => carry.bindingId.endsWith(":Total")))!;
+      const plan = [...document.bindingVersions!.immutableForGroups!.values()].find(plan => plan.carries.some(carry => sourceCarryBindingIds(document,"Total").has(carry.bindingId)))!;
       const owner = [...options.forGroupMutationOwnerByElementId!.values()].find(owner => owner.ownerStatementId === plan.ownerStatementId)!;
       expect(document.typedDependencyGraph!.edges.some(edge => edge.from.id === final.id && edge.to.kind === "element" && edge.to.id === owner.elementId), "escaped scalar waits for loop completion").toBe(true);
     }

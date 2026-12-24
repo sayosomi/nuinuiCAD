@@ -5,6 +5,7 @@ import {
   type DslRenameRejection,
   type DslRenameTarget
 } from "@nuinuicad/nui-language";
+import { exactRenameEditsMatchSource } from "@nuinuicad/nui-language/document";
 import type { SourceSnapshot } from "@nuinuicad/nui-language";
 import type { NuiLanguageSession } from "@nuinuicad/nui-language";
 import { activeVscodeMultiDocumentHost } from "./multiDocumentHost";
@@ -79,14 +80,7 @@ const exactPlanForSource = (
   source: SourceSnapshot
 ): boolean =>
   plan.sourceRevision === source.sourceRevision &&
-  plan.edits.every((edit) =>
-    Number.isInteger(edit.from) &&
-    Number.isInteger(edit.to) &&
-    edit.from >= 0 &&
-    edit.to >= edit.from &&
-    edit.to <= source.normalizedSource.length &&
-    source.normalizedSource.slice(edit.from, edit.to) === edit.expectedText
-  );
+  exactRenameEditsMatchSource(source.normalizedSource,plan.edits,true);
 
 const currentTargetRangeFor = (
   document: vscode.TextDocument,

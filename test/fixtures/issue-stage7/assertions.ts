@@ -1,3 +1,4 @@
+import { sourceCarryBindingIds } from "../../sourceCarryIdentitySupport";
 import { expect } from "vitest";
 import type { TextCompileResult } from "@nuinuicad/nui-language/document";
 import type { EvaluationPayload } from "../../../src/geometry/evaluationPayload";
@@ -60,7 +61,7 @@ export function checkCompiler(c:Cell,compiled:TextCompileResult,wire:EvaluateDoc
   for(const target of targets) if(String(target.collectionValueId).startsWith("carry-collection:")) expect(carries.some(c=>c.collectionValueId===target.collectionValueId)).toBe(true);
   expect(targets.length).toBeGreaterThan(0);
   if(c.hypothesis==="H1"&&!c.control) {
-    const outer=carries.find(c=>c.bindingId.endsWith(":Outer"))!,inner=carries.find(c=>c.bindingId.endsWith(":Inner"))!;
+    const outer=carries.find(c=>sourceCarryBindingIds(doc,"Outer").has(c.bindingId))!,inner=carries.find(c=>sourceCarryBindingIds(doc,"Inner").has(c.bindingId))!;
     expect(inner.initializer).toEqual({ kind:"value",valueId:outer.collectionValueId });
     expect(outer.next).toEqual({ kind:"value",valueId:inner.collectionValueId });
   }
