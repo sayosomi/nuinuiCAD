@@ -1,10 +1,10 @@
-import { commandHandlerFor, documentFor, editorFor, emitDocumentChange, messageHandlerFor, mocks, openPanelFor, setup, type TestDocument, type TestEditor, type TestPanel } from "./extensionTestFixture";
+import { commandHandlerFor, documentFor, editorFor, emitDocumentChange, messageHandlerFor, mocks, openPanelFor, registerReleasingTestCleanup, setup, type TestDocument, type TestEditor, type TestPanel } from "./extensionTestFixture";
 import { realpathSync } from "node:fs";
 import * as vscode from "vscode";
 import { mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { expect, inject, onTestFinished } from "vitest";
+import { expect, inject } from "vitest";
 import { isLastGoodDslDocument, type LastGoodDslDocument } from "@nuinuicad/nui-language/document";
 import { createOpenDocumentAnalysisRegistry } from "./openDocumentAnalysisRegistry";
 import type { ExtensionToVscodeMessage } from "../../src/vscode/protocol";
@@ -25,7 +25,7 @@ export const runAndWaitForRegisteredPickStart = async (canvas:TestPanel,run:NonN
   let publish!: (request: Start) => void;
   let refuse!: (error: Error) => void;
   const publication = new Promise<Start>((resolve, reject) => { publish = resolve; refuse = reject; });
-  onTestFinished(() => refuse(Error("Registered fixture finished before Pick start publication")));
+  const releaseFinish=registerReleasingTestCleanup(() => refuse(Error("Registered fixture finished before Pick start publication")));
   canvas.webview.postMessage.mockImplementation((message: ExtensionToVscodeMessage) => {
     const sent = originalPost?.(message);
     if (message.type === "referencePickStartRequest") publish(message);
@@ -40,6 +40,7 @@ export const runAndWaitForRegisteredPickStart = async (canvas:TestPanel,run:NonN
     const [, request] = await Promise.all([Promise.resolve().then(() => run()), publication]);
     return request;
   } finally {
+    releaseFinish();
     canvas.webview.postMessage.mockImplementation(originalPost!);
     mocks.showErrorMessage.mockImplementation(originalError ?? (() => undefined));
   }
@@ -87,7 +88,7 @@ export const setupNative = async <R>(raw: string, key: string | number, value: s
     let panel: TestPanel | undefined;
     const diagnosticsWaiters = new Set<() => void>();
     const cancelDiagnosticsWaiters = () => { for (const stop of diagnosticsWaiters) stop(); };
-    onTestFinished(cancelDiagnosticsWaiters);
+    const releaseDiagnosticsCleanup=registerReleasingTestCleanup(cancelDiagnosticsWaiters);
     try {
       await writeFile(root, raw);
       await writeFile(lib, savedLibrary);
@@ -166,8 +167,8 @@ export const setupNative = async <R>(raw: string, key: string | number, value: s
       const waitForPickRetirement = (idleListenerCount: number) => {
         expect(listeners.size).toBe(idleListenerCount + 1);
         const listener = [...listeners].at(-1)!;
-        onTestFinished(() => { retirements.delete(listener); });
-        return new Promise<void>(resolve => retirements.set(listener, resolve));
+        const releaseRetirementCleanup=registerReleasingTestCleanup(() => { retirements.delete(listener); });
+        return new Promise<void>(resolve => retirements.set(listener,()=>{releaseRetirementCleanup();resolve();}));
       };
       const emit = async (data: unknown) => {
         for (const listener of [...listeners]) await listener(JSON.parse(JSON.stringify(data)));
@@ -247,6 +248,7 @@ export const setupNative = async <R>(raw: string, key: string | number, value: s
         acknowledge: async () => receive({ type: "webviewAuthoritativeDocumentReady", documentVersion: doc.version })
       });
     } finally {
+      releaseDiagnosticsCleanup();
       cancelDiagnosticsWaiters();
       panel?.dispose(); host.dispose(); registry.dispose(); nativeProcess?.dispose(); mocks.actualNativeRustProcess=undefined; await rust.dispose();
       if (!existingDirectory) await rm(dir, {recursive:true,force:true});
