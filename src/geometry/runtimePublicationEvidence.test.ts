@@ -69,6 +69,17 @@ describe("runtime publication evidence (consistency, not edit authority)", () =>
       .toEqual({status:"duplicate-publication",field:"effectiveDrawingModifierResolutions"});
   });
 
+  it("classifies missing or duplicate reached dependency branch evidence",()=>{
+    const row={controllerId:"controller:scope",branch:"then"};
+    expect(inspectRuntimePublication({...payload(),dependencyActivationSelections:[row]}).status).toBe("decoded");
+    expect(inspectRuntimePublication({...payload(),dependencyActivationSelections:[row,row]}))
+      .toEqual({status:"duplicate-publication",field:"dependencyActivationSelections"});
+    expect(inspectRuntimePublication({...payload(),dependencyActivationSelections:[{...row,branch:""}]})).toEqual({status:"malformed-publication"});
+    const a=evaluationPayloadToResult({...payload(),dependencyActivationSelections:[row]});
+    const b=evaluationPayloadToResult({...payload(),dependencyActivationSelections:[{...row,branch:"else"}]});
+    expect(compareRuntimeReplay(a,b)).toEqual({status:"replay-mismatch",fields:["dependencyActivationSelections"]});
+  });
+
   it("rejects missing or empty keys on every decoded map, including instance and stage rows",()=>{
     const geometry=payload().computedGeometry[0];
     expect(inspectRuntimePublication({...payload(),instanceBaseGeometry:[{geometry:[]}]} as unknown as EvaluationPayload))

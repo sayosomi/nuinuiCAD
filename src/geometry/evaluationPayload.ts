@@ -40,7 +40,7 @@ export type ScalarBindingVersionEvaluationPayload = BindingVersionRuntimeHistory
 
 /** A Rust scalar-output failure is never eligible for reference fallback. */
 type DuplicateSpecializedPublicationField = "computedScalarBindings" | "computedScalarBindingVersions" |
-  "conditionEvaluationTraces" | "effectiveDrawingModifierResolutions";
+  "conditionEvaluationTraces" | "effectiveDrawingModifierResolutions" | "dependencyActivationSelections";
 
 export class ScalarOutputDecodeError extends Error {
   readonly duplicatePublicationField?: DuplicateSpecializedPublicationField;
@@ -129,7 +129,7 @@ const parseDependencyActivationSelections=(value:unknown):ReadonlyMap<string,str
   for(const entry of value){
     if(!isPlainObject(entry)||Object.keys(entry).length!==2||typeof entry.controllerId!=="string"||!entry.controllerId||
       typeof entry.branch!=="string"||!entry.branch)return failScalarOutput("Malformed dependency activation selection");
-    if(selections.has(entry.controllerId))return failScalarOutput(`dependencyActivationSelections duplicates controllerId ${entry.controllerId}`);
+    if(selections.has(entry.controllerId))return failScalarOutput(`dependencyActivationSelections duplicates controllerId ${entry.controllerId}`,"dependencyActivationSelections");
     selections.set(entry.controllerId,entry.branch);
   }
   return selections;
@@ -409,7 +409,7 @@ export const evaluationResultToPayload = (result: EvaluationResult): EvaluationP
       ? Array.from(result.conditionEvaluationTraces, ([elementId, trace]) => ({ elementId, trace }))
       : undefined,
     dependencyActivationSelections: result.dependencyActivationSelections?.size
-      ? [...result.dependencyActivationSelections].sort(([a],[b])=>a.localeCompare(b)).map(([controllerId,branch])=>({controllerId,branch}))
+      ? [...result.dependencyActivationSelections].sort(([a],[b])=>a<b?-1:a>b?1:0).map(([controllerId,branch])=>({controllerId,branch}))
       : undefined,
     forGroupGeneratedRows: result.forGroupGeneratedRows?.length
       ? result.forGroupGeneratedRows
