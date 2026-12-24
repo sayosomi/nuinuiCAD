@@ -62,6 +62,20 @@ export const proveStaleSavedSourceAuthority=async()=>{
   expect(queryDslCanvasRevealSourceTarget({source,compiled:mixed,position:at})).toEqual({status:"failed",reason:"source-mismatch"});
   expect(queryDslOutputPreviewRevealSourceTarget({source,compiled:mixed,position:at})).toEqual({status:"failed",reason:"source-mismatch"});
   expect(queryDslSourceGeometryReferenceCopy(source,mixed,at)).toEqual([]);
+  const incomplete={...mixed,moduleRuntimeContext:{...original.compiled.moduleRuntimeContext!,valid:false}};
+  expect(queryDslCanvasRevealSourceTarget({source,compiled:incomplete,position:at})).toEqual({status:"failed",reason:"source-mismatch"});
+  expect(queryDslOutputPreviewRevealSourceTarget({source,compiled:incomplete,position:at})).toEqual({status:"failed",reason:"source-mismatch"});
+  expect(queryDslSourceGeometryReferenceCopy(source,incomplete,at)).toEqual([]);
+  const exactIncomplete={...original.compiled,moduleRuntimeContext:{...original.compiled.moduleRuntimeContext!,valid:false}};
+  expect(authoredGeometryReadOnlyAuthority(source,exactIncomplete)?.root?.documentId).toBe(rootId);
+  expect(sourceOperationReadOnlyGraphContext(exactIncomplete).status).not.toBe("ready");
+  const map=original.compiled.statementMap!;
+  const wrongOwner={...original.compiled,statementMap:{...map,
+    statementIdByStatementIndex:new Map(map.statementIdByStatementIndex).set(6,"forged-owner"),
+    statementIndexByStatementId:new Map([...map.statementIndexByStatementId!].filter(([,index])=>index!==6)).set("forged-owner",6)}};
+  expect(queryDslCanvasRevealSourceTarget({source,compiled:wrongOwner,position:at})).toEqual({status:"failed",reason:"source-mismatch"});
+  expect(queryDslOutputPreviewRevealSourceTarget({source,compiled:wrongOwner,position:at})).toEqual({status:"failed",reason:"source-mismatch"});
+  expect(queryDslSourceGeometryReferenceCopy(source,wrongOwner,at)).toEqual([]);
   const range={from:at-1,to:at-1+"One.Edge#start".length};
   const authority=authoredGeometryReadOnlyAuthority(source,original.compiled)!;
   expect(authoredGeometrySiteOwner(authority,6,range)).not.toBeNull();

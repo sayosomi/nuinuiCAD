@@ -154,8 +154,9 @@ export const queryDslCanvasRevealSourceTarget = ({
       );
     const semantic = matches[0];
     const length = (candidate: SemanticCandidate) => candidate.range.to - candidate.range.from;
-    if (semantic && (!matches[1] || length(matches[1]) > length(semantic))&&
-      authoredGeometrySiteOwner(authority,semantic.sourceStatementIndex,semantic.range)) {
+    if (semantic && (!matches[1] || length(matches[1]) > length(semantic))) {
+      if(!authoredGeometrySiteOwner(authority,semantic.sourceStatementIndex,semantic.range))
+        return {status:"failed",reason:"source-mismatch"};
       const target: DslCanvasRevealSemanticTarget = semantic.kind === "geometry-reference"
         ? {
             kind: semantic.kind,

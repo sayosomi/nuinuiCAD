@@ -40,11 +40,11 @@ type ExactSourceDocument = {
 const equalRange = (a: DocumentTextRange, b: DocumentTextRange) => a.from === b.from && a.to === b.to;
 
 /** Shared graph/document join for Source ownership and receipt freshness. */
-export const sourceOperationGraphDocument = (context: ModuleRuntimeContext, documentId: DocumentId) => {
+const exactGraphDocument = (context: ModuleRuntimeContext, documentId: DocumentId) => {
   const document = context.documentFor(documentId);
   const node = context.graph.nodes.get(documentId);
   if (!document || !node) return failure("missing", "document");
-  if (!node.valid || context.documentsById.get(documentId) !== document ||
+  if (context.documentsById.get(documentId) !== document ||
       document.source !== node.artifact.source || document.documentId !== documentId ||
       document.statements !== node.artifact.parsed.statements ||
       document.sourceLexicalNamespace !== node.artifact.sourceLexicalNamespace ||
@@ -56,13 +56,19 @@ export const sourceOperationGraphDocument = (context: ModuleRuntimeContext, docu
   return { status: "ready" as const, document, node };
 };
 
-const sourceOperationGraphContextForPurpose = (compiled: CompiledDslDocument, purpose:"authoring"|"read-only") => {
+export const sourceOperationGraphDocument = (context: ModuleRuntimeContext, documentId: DocumentId) => {
+  const exact = exactGraphDocument(context, documentId);
+  return exact.status === "ready" && !exact.node.valid ? failure("stale", "document") : exact;
+};
+
+/** Establish the exact root's authored identity, not graph executability.
+ * Incomplete authoring projections may retain the root analysis; an invalid
+ * graph never excuses mixed snapshots or unrelated semantic frames. */
+export const sourceOperationReadOnlyRootContext = (compiled: CompiledDslDocument) => {
   const context = compiled.moduleRuntimeContext;
-  if (!context?.valid || context.analysis.graph !== context.graph || !context.graph.valid ||
-      (purpose==="authoring"&&context.graph.rootPurpose === "formal-output") || context.rootDocumentId !== context.graph.rootDocumentId) {
+  if (!context || context.analysis.graph !== context.graph || context.rootDocumentId !== context.graph.rootDocumentId)
     return failure("missing", "graph");
-  }
-  const root = sourceOperationGraphDocument(context, context.rootDocumentId);
+  const root = exactGraphDocument(context, context.rootDocumentId);
   if (root.status !== "ready") return failure("stale", "graph");
   // compileDslDocument borrows the exact root analysis from this context.
   // Same root bytes and ID roster do not imply that typed references were
@@ -77,7 +83,15 @@ const sourceOperationGraphContextForPurpose = (compiled: CompiledDslDocument, pu
       root.document.source.kind !== "root-current" || !sourceAndCompiledMatch(root.document.source, compiled)) {
     return failure("stale", "graph");
   }
-  return { status: "ready" as const, context, rootDocument: root.document };
+  return { status: "ready" as const, context, rootDocument: root.document, rootNode: root.node };
+};
+
+const sourceOperationGraphContextForPurpose = (compiled: CompiledDslDocument, purpose:"authoring"|"read-only") => {
+  const root = sourceOperationReadOnlyRootContext(compiled);
+  if (root.status !== "ready") return root;
+  if (!root.context.valid || !root.context.graph.valid || !root.rootNode.valid ||
+      (purpose==="authoring"&&root.context.graph.rootPurpose === "formal-output")) return failure("missing", "graph");
+  return { status: "ready" as const, context: root.context, rootDocument: root.rootDocument };
 };
 
 /** Authoring operations retain the existing formal-output refusal. */

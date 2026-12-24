@@ -7,7 +7,7 @@ import { dslRequiredValueTypeOf, isDslArrayValueType, isDslGeometryValueType, ty
 import { splitDslTopLevelSpans } from "./dslParameterSpanScanner";
 import { exactPhysicalSpan } from "./dslDiagnosticSpan";
 import { authoredLogicalStatementEnvelopeAtIndex, authoredStatementIdentityAt, safePhysicalSegments, sourceAndCompiledMatch } from "./sourceOwnership";
-import { sourceOperationReadOnlyGraphContext } from "../document/sourceOperationAuthority";
+import { sourceOperationReadOnlyRootContext } from "../document/sourceOperationAuthority";
 import type { DocumentSourceIdentity, DocumentId } from "../document/multiDocumentPrimitives";
 import { moduleGeometryInterfaceTypeOfElement } from "./moduleGeometryInterfaces";
 import type { CompiledDslDocument } from "./dslDocument";
@@ -63,9 +63,13 @@ export const authoredGeometryReadOnlyAuthority=(source:SourceSnapshot,compiled:C
   const root=context.graph.rootSource;
   if(root.kind!=="root-current"||root.sourceRevision!==source.sourceRevision||
     root.normalizedSource!==source.normalizedSource||root.documentId!==context.rootDocumentId)return null;
-  if(!context.valid||!context.graph.valid)return{source,compiled};
-  const verified=sourceOperationReadOnlyGraphContext(compiled);
+  const verified=sourceOperationReadOnlyRootContext(compiled);
   if(verified.status!=="ready")return null;
+  const ids=compiled.statementMap?.statementIdByStatementIndex,reverse=compiled.statementMap?.statementIndexByStatementId;
+  // A mismatched canonical owner must not become a containing-statement
+  // fallback at any read-only entry. Verify the root roster before querying.
+  if(!ids||!reverse||[...verified.rootDocument.statementIdByStatementIndex].some(([index,id])=>
+    ids.get(index)!==id||reverse.get(id)!==index))return null;
   return{source,compiled,root:{documentId:verified.rootDocument.documentId,
     sourceIdentity:verified.rootDocument.sourceIdentity,statementIds:verified.rootDocument.statementIdByStatementIndex}};
 };
