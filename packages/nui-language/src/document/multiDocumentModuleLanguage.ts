@@ -1,3 +1,4 @@
+import { issueQualifiedRenameReceipt } from "./qualifiedRenameReceipt";
 import { compiledSourceIsExact, createRenameSemanticOccurrenceIndex, moduleCallImportAliasReferences, qualifiedRecordImportReferences } from "./graphAliasOccurrences";
 import { planLexicalCaptureRename, planLexicalCaptureRenameWithWitnesses } from "./lexicalCaptureRename";
 import { lexicalDeclarationOccurrence } from "./semanticRenameOccurrenceProof";
@@ -519,7 +520,9 @@ export const planGraphImportAliasCapture = (compiled:CompiledDslDocument,stateme
     if(matches.length!==1)return null;
     qualifiedReaders.push(matches[0]!);
   }
-  return {status:"ok" as const,edits,qualifiedReaders};
+  return {status:"ok" as const,edits,qualifiedReaders,qualificationReceipt:issueQualifiedRenameReceipt({
+    graph,source:graph.rootSource,identity:directive.identity,name,edits,readers:qualifiedReaders
+  })};
 };
 
 const definitionForIdentity = (

@@ -40,6 +40,15 @@ it("graph capture proof refuses a missing reader, forged qualifier, stale source
   expect(declaration).toBeDefined();
   expect(planMultiDocumentRename({...query,proveDocument:()=>({...plan,qualifiedReaders:[declaration]})}).status).toBe("rejected");
   expect(planMultiDocumentRename({...query,proveDocument:()=>({...plan,qualifiedReaders:[]})}).status).toBe("rejected");
+  const unrelated=index.occurrences.find(item=>item.kind==="reference"&&item.location.source.documentId===rootId&&
+    source.slice(item.location.range.from,item.location.range.to)==="Maker")!;
+  expect(unrelated).toBeDefined();
+  const unrelatedEdit={...unrelated.location.range,expectedText:"Maker",newText:"Different"};
+  expect(planMultiDocumentRename({...query,proveDocument:()=>({...plan,
+    edits:[...plan.edits,unrelatedEdit],qualifiedReaders:[...plan.qualifiedReaders,unrelated]})}).status).toBe("rejected");
+  expect(planMultiDocumentRename({...query,proveDocument:()=>({...plan,
+    edits:plan.edits.map(edit=>edit.expectedText==="New"?{...edit,newText:"Different"}:edit)})}).status).toBe("rejected");
+  expect(planMultiDocumentRename({...query,proveDocument:()=>({...plan,qualificationReceipt:undefined})}).status).toBe("rejected");
   expect(planMultiDocumentRename({...query,proveDocument:()=>({...plan,qualifiedReaders:[{...plan.qualifiedReaders[0]!,location:{...plan.qualifiedReaders[0]!.location,range:declaration.location.range}}]})}).status).toBe("rejected");
 });
 it("graph import alias capture with no legal nominal type path stays refused",async()=>{

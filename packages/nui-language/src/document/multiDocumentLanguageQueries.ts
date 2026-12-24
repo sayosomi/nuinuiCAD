@@ -1,3 +1,4 @@
+import { qualifiedRenameReceiptMatches, type QualifiedRenameReceipt } from "./qualifiedRenameReceipt";
 import { canonicalModuleSemanticTarget, moduleExportShorthandSlotAt, moduleSemanticTargetKey, moduleShorthandParameterTargetAt } from "../dsl/moduleSemanticEditor";
 import { preferredDslCaretHits } from "../dsl/dslCaretTarget";
 import { parseDslReferenceToken } from "../dsl/dslReferenceTokens";
@@ -739,7 +740,7 @@ export type MultiDocumentRenameEdit = {
 };
 
 export type MultiDocumentRenameDocumentProofResult =
-  | { status: "ok"; edits: readonly MultiDocumentRenameEdit[]; directConst?: DirectConstRelocation; qualifiedReaders?: readonly MultiDocumentSemanticOccurrence[] }
+  | { status: "ok"; edits: readonly MultiDocumentRenameEdit[]; directConst?: DirectConstRelocation; qualifiedReaders?: readonly MultiDocumentSemanticOccurrence[]; qualificationReceipt?: QualifiedRenameReceipt }
   | { status: "rejected"; reason?: string };
 
 export type MultiDocumentRenameUniverse = {
@@ -832,7 +833,8 @@ export const planMultiDocumentRename = (input: {
       const extras=proof.qualifiedReaders;
       // Extra edits are allowed only at independently proved current
       // reference occurrences, never another declaration or arbitrary span.
-      if(proof.directConst||extras.some(item=>item.kind!=="reference"||
+      if(proof.directConst||!qualifiedRenameReceiptMatches(proof.qualificationReceipt,{graph:input.index.graph,source,
+        identity:selected.identity,name:input.newName,edits:proof.edits,readers:extras})||extras.some(item=>item.kind!=="reference"||
         item.location.source.documentId!==documentId||
         !universe.occurrences.some(candidate=>candidate.kind===item.kind&&sameIdentity(candidate.identity,item.identity)&&sameLocation(candidate.location,item.location))||
         occurrences.some(selected=>selected.location.range.from===item.location.range.from&&selected.location.range.to===item.location.range.to)))

@@ -58,7 +58,7 @@ const coveredRoles: Record<string, string> = {
   "module.documentBinding": "structure.qualified-values-properties",
   "statement.transformation.argument": "construction.transformation.move.from-to-scale-angleDeg",
   "scalar.call.argument": "builtin.pathDistance.0", "typed.call.argument": "builtin.pathDistance.0",
-  "positionalArgField.expression": "builtin.pathDistance.0", "namedArgField.expression": "builtin.spreadAngle.0",
+  "positionalArgField.expression": "builtin.distance.0", "namedArgField.expression": "builtin.spreadAngle.0",
   "parameterKind.number": "construction.point.coordinate.x-y",
   "parameterKind.boolean": "construction.point.intersection.line1-line2-index-extensions",
   "parameterKind.choice": "construction.line.commonTangent.first-second-kind-side",

@@ -20,6 +20,8 @@ for(const fixture of cases)for(const role of fixture.roles){
 const rootCases=cases.flatMap(proof=>[false,true].map(saved=>({proof,saved,scope:"root" as const})));
 const deepCases=[...identifierConstructionProofs,...identifierBuiltinProofs].flatMap(proof=>
   (["namespace","module"] as const).map(scope=>({proof,saved:true,scope})));
+type ScopeCase=(typeof rootCases)[number]|(typeof deepCases)[number];
+const verifiedScopes:ScopeCase[]=[];
 it.each([...rootCases,...deepCases])(
   "#3000 registered rename role $proof.id saved=$saved scope=$scope",async({proof,saved,scope})=>{
   const folder=realpathSync(await mkdtemp(join(tmpdir(),"nui-3000-role-")));
@@ -68,6 +70,7 @@ it.each([...rootCases,...deepCases])(
     context?.subscriptions.forEach(item=>item.dispose());
     await rm(folder,{recursive:true,force:true});
   }
+  verifiedScopes.push({proof,saved,scope} as ScopeCase);
 },30000);
 
 type ManualCase={id:string;roles:readonly string[];coreProof:string;root:string;lib?:string;starts:readonly {file:"root.nui"|"lib.nui";context:string;token:string;rootAfter:string;libAfter?:string}[]};
@@ -104,6 +107,7 @@ const manualCases:readonly ManualCase[]=[
     {file:"root.nui",context:"export Library::Maker",token:"Maker",rootAfter:crossRoot,libAfter:crossLib}
   ]}
 ];
+const verifiedManual:ManualCase[]=[];
 it.each(manualCases)("#3000 registered indirect role $id",async fixture=>{
   const folder=realpathSync(await mkdtemp(join(tmpdir(),"nui-3000-manual-role-")));
   let context:ReturnType<typeof setup>|undefined;
@@ -143,6 +147,7 @@ it.each(manualCases)("#3000 registered indirect role $id",async fixture=>{
     if(originalFindFiles)Object.defineProperty(vscode.workspace,"findFiles",originalFindFiles);else Reflect.deleteProperty(vscode.workspace,"findFiles");
     await rm(folder,{recursive:true,force:true});
   }
+  verifiedManual.push(fixture);
 },30000);
 
 // The Core registry already classifies the DSL. Here we bind the actual Host
@@ -161,7 +166,7 @@ const indirect:Record<string,string>={
   "statement.transformation.argument":"construction.transformation.move.from-to-scale-angleDeg",
   "scalar.call.argument":"builtin.pathDistance.0",
   "typed.call.argument":"builtin.pathDistance.0",
-  "positionalArgField.expression":"builtin.pathDistance.0",
+  "positionalArgField.expression":"builtin.distance.0",
   "namedArgField.expression":"builtin.spreadAngle.0",
   "parameterKind.number":"construction.point.coordinate.x-y",
   "parameterKind.boolean":"construction.point.intersection.line1-line2-index-extensions",
@@ -175,8 +180,7 @@ const indirect:Record<string,string>={
   "special.intermediates":"construction.curve.bezier.start-end-startAngle-startLength-endAngle-endLength-intermediates",
   "special.points":"construction.line.polyline.points-closed"
 };
-const registeredScopes=[...rootCases,...deepCases];
-const checkScopes=(scopes:readonly typeof registeredScopes[number][])=>{
+const checkScopes=(scopes:readonly ScopeCase[])=>{
   const keys=new Set(scopes.map(item=>JSON.stringify([item.proof.id,item.saved,item.scope])));
   for(const proof of cases)for(const saved of [false,true]){
     if(!keys.has(JSON.stringify([proof.id,saved,"root"])))throw Error("missing root rename scope "+proof.id);
@@ -203,17 +207,21 @@ const checkHostLedger=(inventory:readonly {id:string;shape:string}[],fixtureIds:
   }
 };
 it("#3000 complete role ledger requires actual registered fixture or explicit carrier",()=>{
-  // IDs come from the actual fixture registration arrays above.
-  const ids=new Set([...registeredScopes.map(item=>item.proof.id),...manualCases.map(item=>item.id)]);
-  expect(()=>checkScopes(registeredScopes)).not.toThrow();
-  expect(()=>checkScopes(registeredScopes.filter(item=>item!==rootCases[0]))).toThrow("missing root rename scope");
-  expect(()=>checkScopes(registeredScopes.filter(item=>item!==deepCases[0]))).toThrow("missing deep rename scope");
+  // Only actual successful test bodies can contribute evidence. Removing a
+  // test registration or skipping a fixture leaves its required role/scope
+  // absent even if the declaration/census arrays still contain it.
+  const ids=new Set([...verifiedScopes.map(item=>item.proof.id),...verifiedManual.map(item=>item.id)]);
+  expect(()=>checkScopes(verifiedScopes)).not.toThrow();
+  expect(()=>checkScopes(verifiedScopes.filter(item=>item.proof.id!==rootCases[0]!.proof.id||item.saved!==rootCases[0]!.saved||item.scope!==rootCases[0]!.scope))).toThrow("missing root rename scope");
+  expect(()=>checkScopes(verifiedScopes.filter(item=>item.proof.id!==deepCases[0]!.proof.id||item.saved!==deepCases[0]!.saved||item.scope!==deepCases[0]!.scope))).toThrow("missing deep rename scope");
   expect(()=>checkHostLedger(authoredInventory(),ids,indirect)).not.toThrow();
   expect(()=>checkHostLedger([...authoredInventory(),{id:"future",shape:"operand"}],ids,indirect)).toThrow("unclassified role");
   expect(()=>checkHostLedger(authoredInventory(),new Set(),indirect)).toThrow("missing registered rename proof");
   const withoutAlias={...indirect};delete withoutAlias["lexical.import"];
   expect(()=>checkHostLedger(authoredInventory(),ids,withoutAlias)).toThrow("missing registered rename proof lexical.import");
   expect(()=>checkHostLedger(authoredInventory(),ids,{...indirect,"lexical.import":"module-direct-const"})).toThrow("unrelated registered rename proof lexical.import");
+  expect(()=>checkHostLedger(authoredInventory(),new Set([...ids].filter(id=>id!=="module-shorthand-explicit")),indirect)).toThrow("missing registered rename proof statement.moduleExportBlock.shorthand");
+  expect(()=>checkHostLedger(authoredInventory(),ids,{...indirect,"positionalArgField.expression":"builtin.pathDistance.0"})).toThrow("unrelated registered rename proof positionalArgField.expression");
 });
 
 it("#3000 refuses a graph alias edit after its saved dependency changes",async()=>{
