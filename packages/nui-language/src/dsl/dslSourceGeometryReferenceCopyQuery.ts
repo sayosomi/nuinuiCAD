@@ -63,10 +63,17 @@ export const queryDslSourceGeometryReferenceCopy = (
   if (analysis) {
     for (const site of authoredGeometrySemanticCandidates(source, compiled, analysis, true, "reference-copy")) {
       if (site.kind !== "geometry-reference" || site.exactOccurrence === "export-entry") continue;
-      const { reference } = site;
+      const { reference,authoredEndpoint } = site;
+      let target=!reference.coordinate&&(reference.resolution==="resolved"||reference.resolution==="deferred")?reference.target:null;
+      if(authoredEndpoint){
+        // The typed endpoint selector is part of the authored reference
+        // identity for Copy, but not a different drawable for Reveal.
+        target=target&&(target.kind==="sourceGeometry"||target.kind==="geometryValue"||target.kind==="parameter"||
+          target.kind==="deferredModuleExport")&&(!target.pointKey||target.pointKey===authoredEndpoint.key)
+          ?{...target,pointKey:authoredEndpoint.key}:null;
+      }
       hits.push({ index: site.sourceStatementIndex, range: site.range, operand: {
-        text: reference.source, target: !reference.coordinate &&
-          (reference.resolution === "resolved" || reference.resolution === "deferred") ? reference.target : null
+        text: authoredEndpoint?.text??reference.source,target
       } });
     }
   }

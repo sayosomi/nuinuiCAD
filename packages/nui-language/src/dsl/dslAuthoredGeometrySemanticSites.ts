@@ -1,4 +1,4 @@
-import { parseDslSourceReference } from "./dslReferenceTokens";
+import { parseDslSourceReference,parseDslAuthoredGeometryOperandReference } from "./dslReferenceTokens";
 import { parseGeometryArrayExpression } from "./geometryArrayExpression";
 import type { GenericArraySourceTarget } from "./geometryArraySemanticAnalysis";
 import { parseDslConstructionInvocation } from "./dslCallParser";
@@ -30,6 +30,8 @@ export type DslAuthoredGeometrySemanticTarget =
       sourceStatementIndex: number;
       reference: ModuleGeometryReferenceSemantic;
       referenceText: string;
+      /** A typed path-plus-endpoint builtin stores the accessor separately from the base. */
+      authoredEndpoint?:{key:"start"|"end";text:string};
       exactOccurrence?: "argument-label" | "export-entry";
       /** Existing value-side hit paired with an exact named geometry argument. */
       pairedArgumentValue?: true;
@@ -141,15 +143,25 @@ const addExpressionCandidates = (
     });
   }
   for (const argument of expression.geometryBuiltinArguments) {
-    const range = exactAuthoredGeometryRange(source, compiled, statementIndex, argument.reference.span);
+    // A typed endpoint builtin deliberately resolves the base path, with
+    // start/end held in a separate semantic cell. Preserve that cell at the
+    // exact authored operand rather than recovering a whole-line spelling.
+    const operandSpan=argument.endpointKey?argument.span:argument.reference.span;
+    const range = exactAuthoredGeometryRange(source, compiled, statementIndex,operandSpan);
     if (!range) continue;
-    const named = includeBuiltinLabels && argument.labelSpan && sameSpan(argument.reference.span, argument.span)
+    const authoredText=source.normalizedSource.slice(range.from,range.to);
+    const syntax=argument.endpointKey?parseDslAuthoredGeometryOperandReference(authoredText):null;
+    const ordinary=argument.endpointKey&&!syntax?parseDslSourceReference(authoredText):null;
+    const parsed=syntax??(ordinary?.kind==="valid"?ordinary.reference:null);
+    if(argument.endpointKey&&parsed?.property!==argument.endpointKey)continue;
+    const named = includeBuiltinLabels && argument.labelSpan && sameSpan(operandSpan, argument.span)
       ? exactAuthoredGeometryRange(source, compiled, statementIndex, argument.labelSpan) : null;
     const add = (range: SourceRange, label: boolean) => result.push({
       kind: "geometry-reference",
       sourceStatementIndex: statementIndex,
       reference: argument.reference,
       referenceText: source.normalizedSource.slice(range.from, range.to),
+      ...(argument.endpointKey?{authoredEndpoint:{key:argument.endpointKey,text:authoredText}}:{}),
       ...(label ? { exactOccurrence: "argument-label" as const } : {}),
       range
     });
