@@ -1347,6 +1347,14 @@ export const registerVscodeReferencePickFeature = ({
     const editVerification=terminalGraph?"terminal":graphDraftPick?"draft":completedModuleScalarArgumentPick?"module-scalar":completedModuleExportPick?"module-export":measurementPick?"measurement":
       completedModuleArgumentPick?"module-argument":occupiedConstructionPick?"construction":
       partialRepair?"repair":completedStagePick?"stage":undefined;
+    // Real target-bound confirmations cannot fall through to the legacy
+    // pinned Canvas editor path when no exact native transition exists.
+    // Browse is still available as an explicit reference-copy/insert action.
+    if(!current.browse&&nativeProcess?.() instanceof RustEvaluationProcess&&!editVerification){
+      clearActive(false);
+      void vscode.window.showErrorMessage(referencePickTranslatorFor(displayLanguageFor())("referencePick.unprovedTarget"));
+      return;
+    }
     const validateGraphEdit=editVerification&&host?async(plan:{range:{from:number;to:number};replacement:string})=>{
       const structured=(prepared:PreparedRustEvaluation)=>evaluateStructuredPick(prepared,rustTransport!);
       const direct=(prepared:PreparedRustEvaluation)=>evaluatePreparedRust(prepared,rustTransport!);

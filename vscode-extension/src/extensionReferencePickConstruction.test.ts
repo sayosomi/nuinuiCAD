@@ -3361,3 +3361,12 @@ it.each(["width","paint","group-paint"] as const)("#3012 native export RHS publi
     await undo();expect(doc.getText()).toBe(source);await redo();expect(doc.getText()).toBe(final);
   },undefined,undefined,undefined,undefined,{nativeTransition:true});
 },60000);
+
+it.each(["","10 +"] as const)("#3012 unproved Module scalar vacancy cannot fall through to the old Canvas write: %s",async value=>{
+  const source=["nui 1","point A=coordinate(x:8,y:4)","module Part(dx:number) {","point Read=coordinate(x:dx,y:3)","export { Read }","}","instance P=Part(dx:"+value+")"].join("\n");
+  const from=source.lastIndexOf("dx:")+"dx:".length+value.length;
+  await setupNative(source,from,"",async({doc,editor,runAndWaitForPickStart,patches})=>{
+    await expect(runAndWaitForPickStart()).rejects.toThrow(/Pick refused|Pick cancelled/);
+    expect(doc.getText()).toBe(source);expect(patches).toEqual([]);expect(editor.edit).not.toHaveBeenCalled();
+  },undefined,undefined,undefined,undefined,{nativeTransition:true});
+},60000);
