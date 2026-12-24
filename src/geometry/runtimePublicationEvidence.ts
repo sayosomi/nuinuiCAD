@@ -1,4 +1,4 @@
-import { evaluationPayloadToResult, isComputedGeometryPublicationShape, isComputedGeometryValuePublicationShape, isMirrorCopyPreviewPublicationShape, ScalarOutputDecodeError, DrawingModifierInspectionDecodeError, type EvaluationPayload } from "./evaluationPayload";
+import { evaluationPayloadToResult, isComputedGeometryPublicationShape, isComputedGeometryValuePublicationShape, isMirrorCopyPreviewPublicationShape, isGeneratedOccurrencePublicationShape, ScalarOutputDecodeError, DrawingModifierInspectionDecodeError, type EvaluationPayload } from "./evaluationPayload";
 import { equalFinite } from "./runtimePublicationEquality";
 import type { EvaluationResultWithDrawingModifierInspection } from "../model/drawingModifierInspectionRuntime";
 import type { PreparedRustEvaluation } from "./rustEvaluationRunner";
@@ -13,7 +13,7 @@ type PublicationField = {
   role: PublicationRole;
   collection: "map" | "set" | "ordered" | "scalar";
   /** Existing schema owner; finite-wire does not certify the domain shape. */
-  validation: "drawable" | "instance-drawables" | "immutable-value" | "mirror-preview" | "specialized-decoder" | "finite-wire" | "primitive";
+  validation: "drawable" | "instance-drawables" | "immutable-value" | "mirror-preview" | "generated-occurrences" | "specialized-decoder" | "finite-wire" | "primitive";
   required?: true;
   /** The existing structured Pick decoder already enforces this cardinality. */
   legacyCardinality?: true;
@@ -39,7 +39,7 @@ export const runtimePublicationFields = {
   conditionInactiveElementIds: { role: "runtime-control", collection: "set", legacyCardinality: true, validation: "primitive" },
   conditionEvaluationTraces: { role: "runtime-control", collection: "map", validation: "specialized-decoder" },
   dependencyActivationSelections: { role: "runtime-control", collection: "map", validation: "specialized-decoder" },
-  forGroupGeneratedRows: { role: "runtime-control", collection: "ordered", validation: "finite-wire" },
+  forGroupGeneratedRows: { role: "runtime-control", collection: "ordered", validation: "generated-occurrences" },
   moduleParameterOccurrences: { role: "runtime-control", collection: "map", legacyCardinality: true, validation: "finite-wire" },
   inspectionResult: { role: "inspection", collection: "scalar", validation: "specialized-decoder" },
   localLoopInspectionResult: { role: "inspection", collection: "scalar", validation: "specialized-decoder" },
@@ -117,6 +117,7 @@ export const inspectRuntimePublication = (raw: EvaluationPayload): DecodedPublic
           !row||!isComputedGeometryValuePublicationShape(row.value))))return {status:"malformed-publication",field};
       if(validation==="mirror-preview"&&(!(table instanceof Map)||[...table.values()].some(row=>
           !isMirrorCopyPreviewPublicationShape(row))))return {status:"malformed-publication",field};
+      if(validation==="generated-occurrences"&&!isGeneratedOccurrencePublicationShape(table))return {status:"malformed-publication",field};
       if (validation==="primitive"&&collection==="set"&& (!(table instanceof Set)||[...table].some(id=>typeof id!=="string"||!id))) {
         return {status:"malformed-publication",field};
       }

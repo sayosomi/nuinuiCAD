@@ -177,6 +177,15 @@ it("#3013 independent compiler schedule checks generated occurrence, stage and s
     expect(verifyRuntimeScheduleCensus(doc,prepared,native)).toEqual({status:"independent-schedule-matches"});
     const rows=native.forGroupGeneratedRows!;
     expect(rows.length).toBeGreaterThan(1);
+    // Malformed wire row and direct schedule evidence must fail with typed
+    // diagnostics, never dereference a missing occurrencePath.
+    const badRaw=structuredClone(result.wire.payload as EvaluationPayload);
+    delete (badRaw.forGroupGeneratedRows![0] as Partial<typeof rows[number]>).occurrencePath;
+    expect(inspectRuntimePublication(badRaw)).toEqual({status:"malformed-publication",field:"forGroupGeneratedRows"});
+    const badRow={...rows[0]} as Partial<typeof rows[number]>;
+    delete badRow.occurrencePath;
+    expect(verifyRuntimeScheduleCensus(doc,prepared,{...native,forGroupGeneratedRows:[badRow as typeof rows[number],...rows.slice(1)]}))
+      .toEqual({status:"unproved-generated-owner"});
     expect(verifyRuntimeScheduleCensus(doc,prepared,{...native,forGroupGeneratedRows:rows.slice(1)}))
       .toEqual({status:"schedule-mismatch",fields:["forGroupGeneratedRows"]});
     expect(verifyRuntimeScheduleCensus(doc,prepared,{...native,forGroupGeneratedRows:[{...rows[0]!,iterationIndex:999},...rows.slice(1)]}))
@@ -188,6 +197,12 @@ it("#3013 independent compiler schedule checks generated occurrence, stage and s
       .toEqual({status:"schedule-mismatch",fields:["transformationStageGeometry"]});
     const bindings=native.computedScalarBindings!;
     expect(bindings.size).toBeGreaterThan(0);
+    const numberRow=[...bindings].find(([,value])=>value.status==="ok"&&value.value.kind==="number")!;
+    if(numberRow[1].status!=="ok")throw Error("numeric binding fixture missing");
+    const forgedBinding=new Map(bindings);
+    forgedBinding.set(numberRow[0],{...numberRow[1],value:{...numberRow[1].value,forgedOwnerId:"other"}} as typeof numberRow[1]);
+    expect(verifyRuntimeScheduleCensus(doc,prepared,{...native,computedScalarBindings:forgedBinding}))
+      .toEqual({status:"schedule-mismatch",fields:["computedScalarBindings"]});
     const missingBinding=new Map(bindings);missingBinding.delete([...bindings.keys()][0]!);
     expect(verifyRuntimeScheduleCensus(doc,prepared,{...native,computedScalarBindings:missingBinding}))
       .toEqual({status:"schedule-mismatch",fields:["computedScalarBindings"]});
@@ -196,5 +211,34 @@ it("#3013 independent compiler schedule checks generated occurrence, stage and s
     const missingHistory=new Map(history);missingHistory.delete([...history!.keys()][0]!);
     expect(verifyRuntimeScheduleCensus(doc,prepared,{...native,computedScalarBindingVersions:missingHistory}))
       .toEqual({status:"schedule-mismatch",fields:["computedScalarBindingVersions"]});
+  }finally{process.dispose();}
+});
+
+
+it.each(["some","large"] as const)("#3013 typed choice guard domain does not confuse option names with optional match branches %s",async mode=>{
+  const source=["nui 1",`const mode:choice(some,large)=@${mode}`,
+    "if (match mode { @some => Later#length > 0 @large => false }) {","point Inside=coordinate(x:1,y:1)","}",
+    "line Later=segment(start:(0,0),end:(10,0))"].join("\n");
+  const {doc}=compileFreshCanonicalText(source,true);
+  if(!doc||!isLastGoodDslDocument(doc))throw Error("Choice fixture not compiled");
+  const prepared=prepareRustEvaluation(doc.document.elements,buildEvaluationOptions({compiledDocument:doc,evaluationLimitIndex:undefined}));
+  const process=new RustEvaluationProcess(inject("rustStdioParityBinaryPath" as never) as unknown as string);
+  const {typedRuntimeImpactClosure,checkRuntimeDependencyActivationSelections}=await import("@nuinuicad/nui-language");
+  try{
+    const receipt=await observeCurrentNativeRuntimeRequest({process,request:{},compiled:doc,prepared,current:()=>true});
+    if(receipt.status!=="native-observed")throw Error(receipt.status);
+    const actual=receipt.observation.result;
+    expect(verifyRuntimeScheduleCensus(doc,prepared,actual)).toEqual({status:"independent-schedule-matches"});
+    const selections=actual.dependencyActivationSelections!;
+    expect([...selections.values()]).toContain(`match:${mode}`);
+    const id=[...selections.keys()][0]!;
+    const graph=doc.typedDependencyGraph!,seed=doc.document.elements.find(row=>row.name==="Later")!.id;
+    const inside=doc.document.elements.find(row=>row.name==="Inside")!.id;
+    const legal=typedRuntimeImpactClosure(graph,{elements:[seed]},selections);
+    if(legal.status!=="impact")throw Error(JSON.stringify(legal));
+    expect(legal.closure.elements.has(inside)).toBe(mode==="some");
+    const forged=new Map(selections);forged.set(id,"match:none");
+    expect(checkRuntimeDependencyActivationSelections(graph,forged)).toEqual({status:"invalid-controller-selection",controllerId:id});
+    expect(typedRuntimeImpactClosure(graph,{elements:[seed]},forged)).toEqual({status:"unproved-controller",endpointId:id});
   }finally{process.dispose();}
 });

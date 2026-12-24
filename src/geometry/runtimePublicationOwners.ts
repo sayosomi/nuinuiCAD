@@ -1,3 +1,4 @@
+import { isGeneratedOccurrencePublicationShape } from "./evaluationPayload";
 import {
   bindingIdForStableStatementId, geometryValueOccurrenceKey, sourceOwnerForRuntimeElementId, dslValueTypesEqual, scalarExpressionTypesEqual, scalarValueMatchesType,
   authoredReferenceSlotOwnerFor, staticModuleOccurrencesFor, type CompiledDslDocument, type ScalarEvaluation, type ScalarExpressionType
@@ -158,7 +159,7 @@ export const retainedStageReaderInputsMatch=(
 /** Canonical generated occurrence ownership. Callers first independently
  * verify the native frame, then use this projection only for transitions. */
 export const generatedOccurrenceTemplateIndex=(compiled:CompiledDslDocument,evaluation:EvaluationResult)=>{
-  if(!compiled.document)return null;
+  if(!compiled.document||!isGeneratedOccurrencePublicationShape(evaluation.forGroupGeneratedRows??[]))return null;
   const elements=new Map(compiled.document.elements.map(element=>[element.id,element]));
   const rows=new Map<string,NonNullable<EvaluationResult["forGroupGeneratedRows"]>[number]>();
   for(const row of evaluation.forGroupGeneratedRows??[]){

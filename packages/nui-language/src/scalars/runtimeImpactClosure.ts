@@ -137,11 +137,15 @@ export const checkRuntimeDependencyActivationSelections=(
     const scalarType=candidate.expression?.type;
     // Edges enumerate dependent branches, not necessarily every possible
     // outcome: a literal-only opposite arm can have no graph edge.
-    const allowed=candidate.kind==="geometry-value-coalesce"||declared.includes("right")||declared.includes("left")
+    // Match labels such as `some` and `none` are also legal choice
+    // identifiers. The controller's typed domain, not a label coincidence,
+    // determines the complete match domain (including literal-only arms).
+    const match=declared.some(branch=>branch.startsWith("match:"));
+    const allowed=match?(scalarType?.kind==="choice"?scalarType.options.map(option=>`match:${option}`):
+      scalarType?.kind==="optional"?["match:some","match:none"]:[]):
+      candidate.kind==="geometry-value-coalesce"||declared.includes("right")||declared.includes("left")
       ?["left","right"]:declared.includes("then")||declared.includes("else")
-      ?["then","else"]:declared.includes("match:some")||declared.includes("match:none")
-      ?["match:some","match:none"]:scalarType?.kind==="choice"
-      ?scalarType.options.map(option=>`match:${option}`):declared;
+      ?["then","else"]:declared;
     if(!allowed.includes(branch))return {status:"invalid-controller-selection",controllerId};
   }
   return {status:"activation-census",selections:new Map(selections)};

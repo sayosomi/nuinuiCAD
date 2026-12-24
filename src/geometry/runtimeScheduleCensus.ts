@@ -31,12 +31,12 @@ const geometryShape = (value:unknown):unknown => {
     key==="sweepAngleDeg"&&typeof item==="number"?Math.sign(item):geometryShape(item)]));
 };
 const scalarValue=(value:ScalarValue|undefined):unknown=>value?.kind==="number"&&Number.isFinite(value.value)
-  ?{kind:"number",value:"finite-calculation"}:value;
+  ?{...value,value:"finite-calculation"}:value;
 const scalar=(value:ScalarEvaluation|undefined):unknown=>value?.status==="ok"?{...value,value:scalarValue(value.value)}:value;
 const version=(value:BindingVersionRuntimeHistory):unknown=>({...value,evaluation:scalar(value.evaluation)});
 const condition=(value:ConditionEvaluationTrace):unknown=>({...value,finalEvaluation:scalar(value.finalEvaluation),
   nodes:value.nodes.map(node=>({...node,evaluation:scalar(node.evaluation),comparisonOperands:node.comparisonOperands&&{
-    left:scalarValue(node.comparisonOperands.left),right:scalarValue(node.comparisonOperands.right)
+    ...node.comparisonOperands,left:scalarValue(node.comparisonOperands.left),right:scalarValue(node.comparisonOperands.right)
   }}))});
 const map=<V>(values:ReadonlyMap<string,V>|undefined,project:(row:V)=>unknown)=>values===undefined?undefined:
   new Map([...values].map(([key,row])=>[key,project(row)]));
@@ -92,12 +92,15 @@ export const verifyRuntimeScheduleCensus=(compiled:LastGoodDslDocument,prepared:
   const options=buildEvaluationOptions({compiledDocument:compiled,evaluationLimitIndex:compiled.document.evaluationLimitIndex});
   const expectedInput=prepareRustEvaluation(compiled.document.elements,options);
   if(!prepared.rustEligible||!expectedInput.rustEligible||!equalFinite(prepared.input,expectedInput.input))return {status:"input-mismatch"};
+  if(!native||!Array.isArray(native.errors)||native.geometryValueErrors!==undefined&&!Array.isArray(native.geometryValueErrors))return {status:"schedule-evaluation-failed"};
   if(native.inspectionResult||native.localLoopInspectionResult||native.generatedLegacyRangeInspectionResult||native.moduleLoopInspectionBatchResult)
     return {status:"unsupported-inspection"};
   const expected=evaluateElements(compiled.document.elements,options);
   if(expected.errors.length||native.errors.length||expected.geometryValueErrors?.length||native.geometryValueErrors?.length)
     return {status:"schedule-evaluation-failed"};
   if(!generatedOccurrenceTemplateIndex(compiled,expected)||!generatedOccurrenceTemplateIndex(compiled,native))return {status:"unproved-generated-owner"};
-  const fields=(Object.keys(projectors) as ScheduleField[]).filter(field=>!equalFinite(projectors[field](expected),projectors[field](native)));
+  const fields=(Object.keys(projectors) as ScheduleField[]).filter(field=>{
+    try{return !equalFinite(projectors[field](expected),projectors[field](native));}catch{return true;}
+  });
   return fields.length?{status:"schedule-mismatch",fields}:{status:"independent-schedule-matches"};
 };

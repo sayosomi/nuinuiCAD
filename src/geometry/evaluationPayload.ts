@@ -18,10 +18,10 @@ import type {
   GeometryValueEvaluationError,
   GeometryMutationExecution
 } from "../types/geometry";
-import type { ComputedBezierSegment, ComputedGeometryValue, ComputedGeometryValueEntry, ComputedGeometryValueOffsetLineSegment,
+import type { ForGroupGeneratedOccurrenceStep, ComputedBezierSegment, ComputedGeometryValue, ComputedGeometryValueEntry, ComputedGeometryValueOffsetLineSegment,
   ComputedGeometryValueBezierSegment, ComputedGeometryValuePolylineSegment, ComputedOffsetLineSegment,
   MirrorCopyPreviewGroup, ComputedPolylineSegment, MirrorCopyPreview } from "./evaluationTypes";
-import { geometryValueOccurrenceKey, isTextAnchorPosition } from "@nuinuicad/nui-language";
+import { geometryValueOccurrenceKey, isTextAnchorPosition, runtimeElementPublicationContracts } from "@nuinuicad/nui-language";
 import type { BindingId } from "@nuinuicad/nui-language";
 import type { BindingVersionId } from "@nuinuicad/nui-language";
 import type { BindingVersionRuntimeHistory } from "../scalars/linearMutationEvaluator";
@@ -468,6 +468,15 @@ const fields = (shape: Readonly<Record<string, TerminalField>>): TerminalField =
   const entries = Object.entries(shape);
   return value => isPlainObject(value) && entries.every(([key, check]) => check(value[key]));
 };
+
+const nonemptyId:TerminalField=value=>typeof value==="string"&&value.length>0;
+const nonnegativeIndex:TerminalField=value=>typeof value==="number"&&Number.isSafeInteger(value)&&value>=0;
+const generatedStep=fields({templateForGroupId:nonemptyId,iterationIndex:nonnegativeIndex} satisfies TerminalShape<ForGroupGeneratedOccurrenceStep>);
+const generatedRow=fields({forGroupId:nonemptyId,templateElementId:nonemptyId,generatedElementId:nonemptyId,
+  iterationIndex:nonnegativeIndex,occurrencePath:value=>Array.isArray(value)&&value.length>0&&arrayOf(generatedStep)(value),
+  variableName:string,variableValue:finite,elementName:string,elementType:value=>typeof value==="string"&&Object.hasOwn(runtimeElementPublicationContracts,value)
+} satisfies TerminalShape<ForGroupGeneratedRow>);
+export const isGeneratedOccurrencePublicationShape=arrayOf(generatedRow);
 
 const xy = fields({ x: finite, y: finite } satisfies TerminalShape<{ x: number; y: number }>);
 const identityFields = { elementId: string, name: string };
