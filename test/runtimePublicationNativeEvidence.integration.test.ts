@@ -443,3 +443,49 @@ it("#3013 a genuine earlier identical-input native response cannot mint a curren
     expect(currentVerifiedNativeRuntimeFrame(a.frame,request,recompiled)).toBe(false);
   }finally{process.dispose();}
 });
+
+it("#3012 withheld recipe release protects earlier stages, construction captures and their readers",async()=>{
+  const {compileDslDocument}=await import("@nuinuicad/nui-language");
+  const {observeVerifiedNativeRuntimeFrame}=await import("../src/node/nativeRuntimeFrame");
+  const {proveNativeRecipeRelease}=await import("../src/node/nativeRuntimeTransition");
+  const lines=["nui 1","point A=coordinate(x:0,y:0)","point B=coordinate(x:10,y:0)",
+    "point C=coordinate(x:3,y:2)","point D=coordinate(x:7,y:4)","line Rail=segment(start:A,end:B)",
+    "move Rail(from:A,to:C)","const oldLen:number=Rail#length","point Prior=from(source:Rail#end)",
+    "move Rail(from:A,to:D)","const laterLen:number=Rail#length","point After=from(source:Rail#end)"];
+  const source=lines.join("\n");
+  const initial=compileFreshCanonicalText(source,true).doc;
+  if(!initial||!isLastGoodDslDocument(initial))throw Error("complete fixture invalid");
+  const late=initial.runtimeTransformationRecipes?.at(-1)??initial.transformationRecipes?.at(-1);
+  if(!late)throw Error("missing recipe");
+  const ids=initial.statementMap.statementIdByStatementIndex!;
+  const beforeLines=lines.filter((_,i)=>i!==9);
+  const beforeRaw=compileDslDocument(beforeLines.join("\n"),{stagedRootScalarReferenceRoles:true});
+  const lateIndex=late.sourceStatementIndex;
+  const beforeIds=new Map(beforeRaw.statements.map((_,index)=>[index,ids.get(index>=lateIndex?index+1:index)!]));
+  const before=compileDslDocument(beforeLines.join("\n"),{stagedRootScalarReferenceRoles:true,assignedStatementIds:beforeIds});
+  if(!isLastGoodDslDocument(before))throw Error("before fixture invalid");
+  const process=new RustEvaluationProcess(inject("rustStdioParityBinaryPath" as never) as unknown as string);
+  const request={},current=()=>true;
+  const prepare=(doc:typeof initial)=>prepareRustEvaluation(doc.document.elements,buildEvaluationOptions({compiledDocument:doc,evaluationLimitIndex:undefined}));
+  const frame=async(compiled:typeof initial)=>{
+    const rebuilt=compileDslDocument(compiled.spans.sourceMap.source,{sourceRevision:compiled.spans.sourceMap.sourceRevision,
+      stagedRootScalarReferenceRoles:true,assignedStatementIds:compiled.statementMap.statementIdByStatementIndex});
+    if(!isLastGoodDslDocument(rebuilt))throw Error("independent compile failed");
+    const prepared=prepare(compiled);
+    const observed=await observeVerifiedNativeRuntimeFrame({process,request,compiled:rebuilt,first:prepared,recompiled:prepare(rebuilt),current});
+    if(observed.status!=="verified-native-frame")throw Error(JSON.stringify(observed));
+    return {compiled,prepared,frame:observed.frame};
+  };
+  try{
+    const a=await frame(before),b=await frame(initial);
+    expect(proveNativeRecipeRelease(request,a,b,late.id,late.id)).toEqual({status:"native-transition-proved"});
+    for(const variant of [source.replace("move Rail(from:A,to:C)","move Rail(from:A,to:D)"),
+      source.replace("const oldLen:number=Rail#length","const oldLen:number=Rail#length+1"),
+      source.replace("segment(start:A,end:B)","segment(start:B,end:A)")]){
+      const changed=compileDslDocument(variant,{stagedRootScalarReferenceRoles:true,assignedStatementIds:ids});
+      if(!isLastGoodDslDocument(changed))throw Error("changed fixture invalid");
+      expect(proveNativeRecipeRelease(request,a,await frame(changed),late.id,late.id).status).toBe("retention-mismatch");
+    }
+    expect(proveNativeRecipeRelease(request,a,b,late.id,"not-the-recipe").status).toBe("unproved-dependency-graph");
+  }finally{process.dispose();}
+});

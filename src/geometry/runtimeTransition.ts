@@ -43,7 +43,8 @@ const retainedOwners=(impact:Impact,parameterKeys:ReadonlySet<string>):Retention
  * numeric comparison and no generic tolerance. The caller still proves the
  * requested operation's meaning and source commit freshness separately. */
 export const verifyRuntimeRetention=(before:Impact,after:Impact,
-  parameterKeys:ReadonlySet<string>=new Set(),roster:RuntimeRosterPlan={}):RuntimeRetentionResult=>{
+  parameterKeys:ReadonlySet<string>=new Set(),roster:RuntimeRosterPlan={},
+  publicationScope?:{constructionCaptures:ReadonlySet<string>}):RuntimeRetentionResult=>{
   for(const frame of [before,after]){
     const schema=validateDecodedRuntimePublication(frame.result);
     if(schema.status!=="valid-decoded-publication")return {status:"malformed-retention-publication",...(schema.status==="malformed-publication"&&schema.field?{field:schema.field}:{})};
@@ -80,7 +81,8 @@ export const verifyRuntimeRetention=(before:Impact,after:Impact,
     transformationStageGeometry:()=>retainMap("transformationStageGeometry",old.transformationStageGeometry,next.transformationStageGeometry,both("stages")),
     computedGeometryValues:()=>retainMap("computedGeometryValues",old.computedGeometryValues,next.computedGeometryValues,both("values")),
     geometryValueErrors:()=>equalFinite(old.geometryValueErrors,next.geometryValueErrors),
-    preMutationGeometry:()=>retainMap("preMutationGeometry",old.preMutationGeometry,next.preMutationGeometry,elements),
+    preMutationGeometry:()=>retainMap("preMutationGeometry",old.preMutationGeometry,next.preMutationGeometry,
+      id=>elements(id)&&(!publicationScope||publicationScope.constructionCaptures.has(id))),
     geometryMutationExecutions:()=>equalFinite(old.geometryMutationExecutions,next.geometryMutationExecutions),
     instanceBaseGeometry:()=>retainMap("instanceBaseGeometry",old.instanceBaseGeometry,next.instanceBaseGeometry,()=>true,retainBase),
     errors:()=>equalFinite(old.errors,next.errors),

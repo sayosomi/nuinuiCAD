@@ -761,6 +761,7 @@ line H = segment(start: ${reference}, end: (10, 20))
       candidateReferences: [{ base: "Base" }],
       numericCandidates: [{ reference: { base: "Base" }, properties: ["length"] }]
     })).toBe("started");
+    mocks.executeCommand.mockImplementationOnce(async()=>{throw Error("active snippet would mirror another field");});
     expect(await bridge.handleResult({
       type: "referencePickResult",
       requestId: 21,
@@ -781,11 +782,8 @@ line H = segment(start: ${reference}, end: (10, 20))
       return;
     }
     expect(validateGraphDraftEdit).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ replacement: "Base#length" }));
-    expect(editor.edit).not.toHaveBeenCalled();
-    expect(mocks.executeCommand).toHaveBeenCalledWith(
-      "editor.action.insertSnippet",
-      expect.objectContaining({ snippet: "Base#length" })
-    );
+    expect(editor.edit).toHaveBeenCalledExactlyOnceWith(expect.any(Function),{undoStopBefore:true,undoStopAfter:true});
+    expect(mocks.executeCommand).not.toHaveBeenCalled();
     expect(document.getText()).toContain("dx: Base#length");
     expect(mocks.showTextDocument.mock.calls[1]?.[1]).toMatchObject({
       selection: { start: { line: 4, character: source.split("\n")[4]!.indexOf("20") + "Base#length".length } }
@@ -995,8 +993,8 @@ it("#2320 writes the exact published numeric candidate into the authored target"
   expect(validateGraphDraftEdit).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ replacement: "Use.Edge#end#x" }));
   const expected = source.replace("Base#length", "Use.Edge#end#x");
   expect(document.getText()).toBe(expected);
-  expect(mocks.executeCommand).toHaveBeenCalledExactlyOnceWith("editor.action.insertSnippet",
-    expect.objectContaining({ snippet: "Use.Edge#end#x" }));
+  expect(editor.edit).toHaveBeenCalledExactlyOnceWith(expect.any(Function),{undoStopBefore:true,undoStopAfter:true});
+  expect(mocks.executeCommand).not.toHaveBeenCalled();
   const after = compile(expected.replace(/\r\n/g, "\n"));
   expect(after.diagnostics).toEqual([]);
   const evaluated = evaluateElementsReference(after.document!.elements, buildEvaluationOptions({

@@ -612,7 +612,7 @@ export const verifyOccupiedConstructionPickCompletion = async (
     const ids=occupiedNumericBindingIds(source,completed,slot,scope);
     return !!ids&&verifyOccupiedReferenceRuntimeCompletion(source,completed,[],[],evaluate,current,ids,witness);
   }
-  if(slot.slotKind==="generated")return verifyOccupiedGeneratedReferencePickCompletion(source,completed,target,nextTarget,evaluate,current,witness);
+  if(slot.slotKind==="generated"||slot.slotKind==="numericGenerated")return verifyOccupiedGeneratedReferencePickCompletion(source,completed,target,nextTarget,evaluate,current,witness);
   const oldRoster=occupiedConstructionReceiverIds(source,target),newRoster=occupiedConstructionReceiverIds(completed,nextTarget);
   if(!oldRoster||!newRoster||!equalFinite(oldRoster,newRoster))return false;
   const oldReceivers=oldRoster.receivers,newReceivers=newRoster.receivers;
@@ -719,7 +719,7 @@ export const occupiedConstructionTransitionPlan=(
     const a=occupiedPureConstructionValueKeys(source,target),b=occupiedPureConstructionValueKeys(completed,nextTarget);
     return a&&b&&equalFinite(a,b)?prepareOccupiedRuntimePlan(source,completed,[],[],[],false,a):null;
   }
-  if(before.slot.slotKind==="generated"){
+  if(before.slot.slotKind==="generated"||before.slot.slotKind==="numericGenerated"){
     const plan=generatedOccupiedRuntimePlan(source,completed,target,nextTarget);
     return plan?prepareOccupiedRuntimePlan(source,completed,plan.oldReceivers,plan.newReceivers):null;
   }
@@ -1036,17 +1036,33 @@ export const nativeConstructionDraftRetainedMatch=(
 const generatedOccupiedRuntimePlan=(
   source:LastGoodDslDocument,completed:LastGoodDslDocument,target:DslReferencePickTarget,nextTarget:DslReferencePickTarget
 )=>{
-  const before=completedGeneratedReferenceSourceAt(source,target),after=completedGeneratedReferenceSourceAt(completed,nextTarget);
-  if(!before||!after||before.statementId!==after.statementId||before.head.declaration!==after.head.declaration||
-    before.slots.length!==after.slots.length||before.census.members.size!==after.census.members.size)return null;
-  const key=(slot:typeof before.slot)=>JSON.stringify([slot.label,slot.role,slot.geometryInterface,slot.structuredSlot,slot.copySource]);
-  if(key(before.slot)!==key(after.slot)||before.slots.some((slot,i)=>key(slot)!==key(after.slots[i]!)||
-     (slot!==before.slot&&slot.source!==after.slots[i]!.source)))return null;
+  const before=generatedReferenceSourceForAnchor(source,target.sourceAnchor),after=generatedReferenceSourceForAnchor(completed,nextTarget.sourceAnchor);
+  const beforeIds=source.statementMap.statementIdByStatementIndex,afterIds=completed.statementMap.statementIdByStatementIndex;
+  const beforeCensus=beforeIds&&generatedMemberCensus(source.statements,beforeIds,target.sourceAnchor.statementIndex);
+  const afterCensus=afterIds&&generatedMemberCensus(completed.statements,afterIds,nextTarget.sourceAnchor.statementIndex);
+  if(!before||!after||!beforeCensus||!afterCensus||before.statementId!==after.statementId||before.head.declaration!==after.head.declaration||
+    before.slots.length!==after.slots.length||beforeCensus.members.size!==afterCensus.members.size)return null;
+  const key=(slot:typeof before.slots[number])=>JSON.stringify([slot.label,slot.role,slot.geometryInterface,slot.structuredSlot,slot.copySource]);
+  const slot=occupiedConstructionPickSource(source,target),nextSlot=occupiedConstructionPickSource(completed,nextTarget);
+  let selectedOrdinal:number|undefined;
+  if(slot?.slotKind==="numericGenerated"&&nextSlot?.slotKind==="numericGenerated"){
+    if(slot.label!==nextSlot.label||slot.statementId!==nextSlot.statementId||
+      before.slots.some((item,i)=>key(item)!==key(after.slots[i]!)||item.source!==after.slots[i]!.source)||
+      before.head.attrs.length!==after.head.attrs.length||before.head.attrs.some((attr,i)=>
+        attr.key!==after.head.attrs[i]?.key||attr.key!==slot.label&&attr.value!==after.head.attrs[i]?.value))return null;
+    // The exact scalar source leaf belongs to the head's schema. All members
+    // are receivers of that shared option; no unrelated source owner is seeded.
+  }else{
+    const old=completedGeneratedReferenceSourceAt(source,target),next=completedGeneratedReferenceSourceAt(completed,nextTarget);
+    if(!old||!next||key(old.slot)!==key(next.slot)||old.slots.some((item,i)=>key(item)!==key(next.slots[i]!)||
+       (item!==old.slot&&item.source!==next.slots[i]!.source)))return null;
+    selectedOrdinal=old.slot.structuredSlot?.index;
+  }
   const scope=source.moduleRuntimeContext&&structuredAuthoredPickScope(source.moduleRuntimeContext,target.sourceAnchor.statementIndex,before.statementId);
   if(!scope)return null;
   const oldReceivers:string[]=[],newReceivers:string[]=[];
-  for(const [ordinal,member] of before.census.members){
-    const next=after.census.members.get(ordinal);
+  for(const [ordinal,member] of beforeCensus.members){
+    const next=afterCensus.members.get(ordinal);
     if(!next||next.name!==member.name)return null;
     const receivers=(execution:LastGoodDslDocument,id:string)=>execution.document.elements.filter(element=>{
       const owner=sourceOwnerForRuntimeElementId(execution,element.id);
@@ -1059,7 +1075,7 @@ const generatedOccupiedRuntimePlan=(
       const newPaths=moduleReceiverPaths(completed,scope.definitionId,scope.calls,new Set(currentIds),false,"runtimePaths" in scope?scope.runtimePaths:undefined);
       if(!oldPaths||!newPaths||!equalFinite(oldPaths,newPaths))return null;
     }else if(old.length!==1||currentIds.length!==1)return null;
-    if(before.slot.structuredSlot?.index===undefined||before.slot.structuredSlot.index===ordinal){oldReceivers.push(...old);newReceivers.push(...currentIds);}
+    if(selectedOrdinal===undefined||selectedOrdinal===ordinal){oldReceivers.push(...old);newReceivers.push(...currentIds);}
   }
   return {oldReceivers,newReceivers};
 };

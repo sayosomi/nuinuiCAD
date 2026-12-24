@@ -122,7 +122,7 @@ export const createVscodeReferencePickSourceBridge = ({
   validateSemanticSnapshot?: () => Promise<boolean>;
   /** Completed saved-graph target must not create a native no-op transaction. */
   preserveUnchangedSource?: true;
-  validateGraphDraftEdit?: (plan: { range: { from: number; to: number }; replacement: string }) => Promise<boolean>;
+  validateGraphDraftEdit?: (plan: { range: { from: number; to: number }; replacement: string }) => Promise<boolean|{isCurrent:()=>boolean}>;
   verifiedRetainedReferencesForStart?:()=>readonly CanonicalGeometrySourceReference[]|undefined;
   terminalGraphRoot?: TerminalGeometryHoleParserEvidence;
   postMessage: (message: VscodeReferencePickStartRequest | VscodeReferencePickCancelRequest) => unknown;
@@ -405,11 +405,21 @@ export const createVscodeReferencePickSourceBridge = ({
       return "canceled";
     }
 
+    let nativeFence:(()=>boolean)|undefined;
     if(validateGraphDraftEdit){
       const valid=await validateGraphDraftEdit(plan).catch(()=>false);
       if(!live())return interrupted();
       if(!fresh())return reject("source-changed","stale");
-      if(!valid)return reject("runtime-unproved");
+      if(!valid){
+        if(validateSemanticSnapshot){
+          const currentGraph=await validateSemanticSnapshot().catch(()=>false);
+          if(!live())return interrupted();
+          if(!fresh())return reject("source-changed","stale");
+          if(!currentGraph)return reject("graph-changed","stale");
+        }
+        return reject("runtime-unproved");
+      }
+      if(typeof valid==="object")nativeFence=valid.isCurrent;
     }
     if(!live())return interrupted();
     if(!fresh())return reject("source-changed","stale");
@@ -444,6 +454,7 @@ export const createVscodeReferencePickSourceBridge = ({
       if (!sameDocumentUri(shownEditor.document, documentUri) || document.version !== current.request.documentVersion || document.getText() !== preConfirmSource || vscode.window.activeTextEditor !== shownEditor) {
         return reject("source-changed","stale");
       }
+      if(nativeFence&&!nativeFence())return reject("runtime-unproved");
       // Snippet insertion can reindent multiline text. A proven array edit is
       // literal and atomic, including the no-op confirmation case.
       const commandResult = expectedPostConfirmSource === preConfirmSource || (plan.preserveWhitespace

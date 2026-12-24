@@ -280,7 +280,7 @@ export const planVscodeReferencePickSourceEdit = ({
   const authoredRoles = compiled.stagedRootScalarReferenceRoles;
   if (target.role === "numericPropertyBase") {
     const numericSource=occupiedConstructionPickSource(compiled,target);
-    if((numericSource?.slotKind==="numericProperty"||numericSource?.slotKind==="numericBinding")&&!requiresGraphDraftValidation)return null;
+    if((numericSource?.slotKind==="numericProperty"||numericSource?.slotKind==="numericBinding"||numericSource?.slotKind==="numericGenerated")&&!requiresGraphDraftValidation)return null;
     if (
       !target.numericProperty ||
       !numericProperty ||
@@ -300,7 +300,8 @@ export const planVscodeReferencePickSourceEdit = ({
     return {
       range: { ...target.range },
       replacement,
-      caretNormalizedOffset: target.range.from + replacement.length
+      caretNormalizedOffset: target.range.from + replacement.length,
+      ...(requiresGraphDraftValidation?{preserveWhitespace:true as const}:{})
     };
   }
   if (numericProperty) return null;
@@ -391,7 +392,7 @@ export const planVscodeReferencePickSourceEdit = ({
     range: { ...target.range },
     replacement,
     caretNormalizedOffset: target.range.from + replacement.length,
-    ...(literalShadowedModuleLine || isMultilineList || terminalHole || stageSlot || literalDraftMarker || literalOccupiedStage || literalOccupiedConstruction || literalCompletedReference || literalMeasurement || completedStagePointSlotForTarget(compiled,target) || concreteEdgeOperand ? { preserveWhitespace: true } : {})
+    ...(requiresGraphDraftValidation || literalShadowedModuleLine || isMultilineList || terminalHole || stageSlot || literalDraftMarker || literalOccupiedStage || literalOccupiedConstruction || literalCompletedReference || literalMeasurement || completedStagePointSlotForTarget(compiled,target) || concreteEdgeOperand ? { preserveWhitespace: true } : {})
   };
 };
 

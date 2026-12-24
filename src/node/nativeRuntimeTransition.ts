@@ -148,3 +148,42 @@ export const proveNativeDraftRetention=(request:object,before:TransitionFrame,af
   return retained.status!=="unrelated-publications-retained"?retained:
     currentNativeTransition(request,before,after)?{status:"native-transition-proved"}:{status:"stale-or-unissued-frame"};
 };
+
+
+/** Release exactly one withheld transformation recipe. The old projection
+ * cannot contain that recipe. The completed compiler's reverse dependency
+ * graph is the authority for retained output changes on *both* sides; seeding
+ * the base/owner would wrongly license earlier checkpoints and readers. */
+export const proveNativeRecipeRelease=(request:object,before:TransitionFrame,after:TransitionFrame,
+  recipeId:string,independentRecipeId:string):NativeTransitionResult=>{
+  const current=()=>currentNativeTransition(request,before,after);
+  if(!current())return {status:"stale-or-unissued-frame"};
+  if(recipeId!==independentRecipeId)return {status:"unproved-dependency-graph"};
+  const result=after.frame.result,old=before.frame.result;
+  if(old.errors.length||result.errors.length||old.geometryValueErrors?.length||result.geometryValueErrors?.length)
+    return {status:"unproved-dependency-graph"};
+  const derive=(compiled:LastGoodDslDocument,frame:typeof result,seeds:RuntimeImpactSeeds)=>{
+    const graph=compiled.typedDependencyGraph;
+    if(!graph)return null;
+    const active=checkRuntimeDependencyActivationSelections(graph,frame.dependencyActivationSelections??new Map());
+    if(active.status!=="activation-census")return null;
+    const impact=typedRuntimeImpactClosure(graph,seeds,active.selections);
+    return impact.status==="impact"?impact.closure:null;
+  };
+  const oldGraphs=[before.compiled,before.frame.compiled];
+  if(oldGraphs.some(doc=>doc.typedDependencyGraph?.transformationPlans.some(plan=>plan.recipeId===recipeId))||
+    oldGraphs.some(doc=>!derive(doc,old,{})))return {status:"unproved-dependency-graph"};
+  const affected=derive(after.compiled,result,{recipes:[recipeId]});
+  const independent=derive(after.frame.compiled,result,{recipes:[independentRecipeId]});
+  if(!affected||!independent||!equalFinite(affected,independent))return {status:"unproved-dependency-graph"};
+  const roster=currentNativeRuntimeRosterPlan(request,before.frame,before.prepared,after.frame,after.prepared);
+  if(!roster)return {status:"stale-or-unissued-frame"};
+  // A checkpoint owner may have a new final row without a new construction
+  // capture. Only reached element-construction endpoints can alter captures.
+  const constructionCaptures=new Set([...affected.elements].filter(id=>affected.endpointIds.has("element:"+id)));
+  const retained=verifyRuntimeRetention(
+    {compiled:before.compiled,prepared:before.prepared,result:old,closure:affected},
+    {compiled:after.compiled,prepared:after.prepared,result,closure:affected},new Set(),roster,{constructionCaptures});
+  return retained.status!=="unrelated-publications-retained"?retained:
+    current()?{status:"native-transition-proved"}:{status:"stale-or-unissued-frame"};
+};

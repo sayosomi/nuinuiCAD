@@ -1,5 +1,5 @@
 import { observeVerifiedNativeRuntimeFrame, currentVerifiedNativeRuntimeFrame } from "../../src/node/nativeRuntimeFrame";
-import { proveNativeModuleArgumentTransition, proveNativeSeededTransition, proveNativeRepresentationRetention, proveNativeDraftRetention, currentNativeTransition } from "../../src/node/nativeRuntimeTransition";
+import { proveNativeModuleArgumentTransition, proveNativeSeededTransition, proveNativeRepresentationRetention, proveNativeDraftRetention, proveNativeRecipeRelease, currentNativeTransition } from "../../src/node/nativeRuntimeTransition";
 import { RustEvaluationProcess } from "../../src/node/rustEvaluationProcess";
 import { replayCurrentPreparedRuntime } from "../../src/geometry/runtimePublicationEvidence";
 import { isConstructionDraftGraphPick, verifyOccupiedConstructionPickCompletion, verifyOccupiedModuleArgumentPickCompletion, occupiedConstructionTransitionPlan, nativeConstructionDraftPlan, nativeConstructionDraftRetainedMatch, occupiedModuleArgumentTransitionOwners, verifyConstructionDraftPickCompletion, exactStructuredRuntimePublicationMatches, occupiedConstructionReceiverIds, occupiedPureConstructionValueKeys, draftImmutableGeometryValueKeys, prepareNativeStructuredCandidatePublication, prepareStructuredRuntimePublicationProof } from "../../src/vscode/referencePickStructuredReceipt";
@@ -1445,7 +1445,7 @@ export class VscodeMultiDocumentHost implements vscode.Disposable {
     });
     if (!runtime?.preparedRustEvaluation.rustEligible || !isCurrent()) return null;
     const verifyCompletion = async (
-      replacement: string, evaluate: (prepared: PreparedRustEvaluation) => Promise<EvaluationResult>,nativeProcess?:RustEvaluationProcess
+      replacement: string, evaluate: (prepared: PreparedRustEvaluation) => Promise<EvaluationResult>,nativeProcess?:RustEvaluationProcess,recordNativeFence?:(fence:()=>boolean)=>void
     ): Promise<boolean> => {
       if (!isCurrent()) return false;
       const graph = await projection.complete(replacement);
@@ -1456,7 +1456,7 @@ export class VscodeMultiDocumentHost implements vscode.Disposable {
       const evaluationInput = this.options.canvasRuntimeProjector?.({ graph, compiled: completed, graphRevision: current.graphRevision });
       if (resultOwner?.type !== "lineTangentOffsetPoint" || !evaluationInput?.preparedRustEvaluation.rustEligible || !isCurrent()) return false;
       if(nativeProcess instanceof RustEvaluationProcess){
-        const frames=await this.nativeTransitionFrames(candidate,completed,runtime.preparedRustEvaluation,evaluationInput.preparedRustEvaluation,nativeProcess,isCurrent);
+        const frames=await this.nativeTransitionFrames(candidate,completed,runtime.preparedRustEvaluation,evaluationInput.preparedRustEvaluation,nativeProcess,isCurrent,undefined,undefined,recordNativeFence);
         if(!frames)return false;
         const independentOwner=frames.after.frame.compiled.sourceElementsByStatementIndex.get(projection.target.sourceAnchor.statementIndex);
         if(independentOwner?.id!==resultOwner.id||independentOwner.type!==resultOwner.type||
@@ -2277,7 +2277,7 @@ export class VscodeMultiDocumentHost implements vscode.Disposable {
    * actual native prewrite as the other completed typed operand families. */
   async verifyCompletedStagePointReferencePickCompletion(document: vscode.TextDocument, edit: {
     range: { from: number; to: number }; replacement: string;
-  }, evaluate: (prepared: PreparedRustEvaluation) => Promise<EvaluationResult>,nativeProcess?:RustEvaluationProcess): Promise<boolean> {
+  }, evaluate: (prepared: PreparedRustEvaluation) => Promise<EvaluationResult>,nativeProcess?:RustEvaluationProcess,recordNativeFence?:(fence:()=>boolean)=>void): Promise<boolean> {
     const context=await this.completedPickEditContext(document,edit,completedStagePointSlotForTarget);
     if(!context)return false;
     const {compiled,target,rebuild,stillCurrent,finalCurrent}=context;
@@ -2290,7 +2290,7 @@ export class VscodeMultiDocumentHost implements vscode.Disposable {
       if(nativeProcess instanceof RustEvaluationProcess){
         const candidate=await rebuild();if(!candidate)return false;
         const after=prepare(candidate.completed);if(!after.rustEligible)return false;
-        const frames=await this.nativeTransitionFrames(compiled,candidate.completed,before,after,nativeProcess,stillCurrent);
+        const frames=await this.nativeTransitionFrames(compiled,candidate.completed,before,after,nativeProcess,stillCurrent,undefined,undefined,recordNativeFence);
         if(!frames)return false;
         const oldEval=frames.before.frame.result,newEval=frames.after.frame.result;
         const planFor=(old:LastGoodDslDocument,next:LastGoodDslDocument,oldTarget:typeof target,newTarget:typeof target)=>{
@@ -2394,7 +2394,7 @@ export class VscodeMultiDocumentHost implements vscode.Disposable {
   }
 
   async verifyPartialRepairPickCompletion(document:vscode.TextDocument,edit:{range:{from:number;to:number};replacement:string},
-    evaluate:(prepared:PreparedRustEvaluation)=>Promise<EvaluationResult>,nativeProcess?:RustEvaluationProcess){
+    evaluate:(prepared:PreparedRustEvaluation)=>Promise<EvaluationResult>,nativeProcess?:RustEvaluationProcess,recordNativeFence?:(fence:()=>boolean)=>void){
     const state=await this.currentRootSemanticStateFor(document);
     const authority=state?.compiled;
     if(!state?.isCurrent()||!authority||!isLastGoodDslDocument(authority)||!this.options.semanticRootCompiler)return false;
@@ -2412,7 +2412,7 @@ export class VscodeMultiDocumentHost implements vscode.Disposable {
     const completed=this.options.semanticRootCompiler(next,{counterfactual:{previous:authority,edit}});
     if(!completed||!isLastGoodDslDocument(completed)||completed.moduleRuntimeContext?.graph!==next||completed.diagnostics.some(item=>item.severity==="error"))return false;
     if(nativeProcess instanceof RustEvaluationProcess)return this.verifyNativeConstructionDraftTransition(proof.marked,completed,proof.slot,edit.replacement,nativeProcess,current,
-      ()=>this.savedGraphSourcesCurrent(graph,current));
+      ()=>this.savedGraphSourcesCurrent(graph,current),recordNativeFence);
     return await verifyConstructionDraftPickCompletion(proof.marked,completed,proof.slot,edit.replacement,evaluate,current,
       (execution,prepared)=>this.structuredRuntimeWitness(execution,prepared,evaluate,current,execution===proof.execution?proof.marked:completed))&&
       current()&&await this.savedGraphSourcesCurrent(graph,current)&&current();
@@ -2491,7 +2491,7 @@ export class VscodeMultiDocumentHost implements vscode.Disposable {
    * transition. Each side is independently recompiled and dispatched. */
   private async nativeTransitionFrames(before:LastGoodDslDocument,after:LastGoodDslDocument,
     initial:PreparedRustEvaluation,final:PreparedRustEvaluation,process:RustEvaluationProcess,current:()=>boolean,
-    beforeAuthority:CompiledDslDocument=before,afterAuthority:CompiledDslDocument=after){
+    beforeAuthority:CompiledDslDocument=before,afterAuthority:CompiledDslDocument=after,recordNativeFence?:(fence:()=>boolean)=>void){
     const request={};
     const [oldRebuilt,newRebuilt]=await Promise.all([
       this.rebuiltStructuredRuntimeInput(before,initial,current,beforeAuthority),this.rebuiltStructuredRuntimeInput(after,final,current,afterAuthority)
@@ -2502,25 +2502,27 @@ export class VscodeMultiDocumentHost implements vscode.Disposable {
       observeVerifiedNativeRuntimeFrame({process,request,compiled:newRebuilt.compiled,first:final,recompiled:newRebuilt.prepared,current})
     ]);
     if(oldFrame.status!=="verified-native-frame"||newFrame.status!=="verified-native-frame")return null;
-    return {request,before:{compiled:before,prepared:initial,frame:oldFrame.frame},after:{compiled:after,prepared:final,frame:newFrame.frame},
+    const frames={request,before:{compiled:before,prepared:initial,frame:oldFrame.frame},after:{compiled:after,prepared:final,frame:newFrame.frame},
       beforeAuthority:oldRebuilt.authority,afterAuthority:newRebuilt.authority};
+    recordNativeFence?.(()=>currentNativeTransition(frames.request,frames.before,frames.after));
+    return frames;
   }
 
   /** Rebuild the exact completed structured argument against the current
    * saved/local graph before authorizing a Source transaction. */
   async verifyOccupiedConstructionReferencePickCompletion(document:vscode.TextDocument,edit:{
     range:{from:number;to:number};replacement:string;
-  },evaluate:(prepared:PreparedRustEvaluation)=>Promise<EvaluationResult>,nativeProcess?:RustEvaluationProcess):Promise<boolean>{
+  },evaluate:(prepared:PreparedRustEvaluation)=>Promise<EvaluationResult>,nativeProcess?:RustEvaluationProcess,recordNativeFence?:(fence:()=>boolean)=>void):Promise<boolean>{
     const context=await this.completedPickEditContext(document,edit,occupiedConstructionPickSource);
     if(!context)return false;
     try{
       const candidate=await context.rebuild();
       if(!candidate)return false;
       const slot=occupiedConstructionPickSource(context.compiled,context.target);
-      if(nativeProcess instanceof RustEvaluationProcess&&slot&&["ordinary","structured","pure","generated","stageHeader","numericBinding","numericProperty"].includes(slot.slotKind)){
+      if(nativeProcess instanceof RustEvaluationProcess&&slot&&["ordinary","structured","pure","generated","stageHeader","numericBinding","numericProperty","numericGenerated"].includes(slot.slotKind)){
         const plan=occupiedConstructionTransitionPlan(context.compiled,candidate.completed,context.target,candidate.nextTarget);
         if(!plan)return false;
-        const frames=await this.nativeTransitionFrames(context.compiled,candidate.completed,plan.initial,plan.final,nativeProcess,context.stillCurrent);
+        const frames=await this.nativeTransitionFrames(context.compiled,candidate.completed,plan.initial,plan.final,nativeProcess,context.stillCurrent,undefined,undefined,recordNativeFence);
         if(!frames)return false;
         const targetFor=(compiled:LastGoodDslDocument,position:number)=>{
           const source=compiled.moduleRuntimeContext?.graph.rootSource;
@@ -2548,7 +2550,7 @@ export class VscodeMultiDocumentHost implements vscode.Disposable {
    * native occupied-runtime receipt with ordinary construction arguments. */
   async verifyOccupiedModuleArgumentPickCompletion(document:vscode.TextDocument,edit:{
     range:{from:number;to:number};replacement:string;
-  },evaluate:(prepared:PreparedRustEvaluation)=>Promise<EvaluationResult>,nativeProcess?:RustEvaluationProcess):Promise<boolean>{
+  },evaluate:(prepared:PreparedRustEvaluation)=>Promise<EvaluationResult>,nativeProcess?:RustEvaluationProcess,recordNativeFence?:(fence:()=>boolean)=>void):Promise<boolean>{
     const context=await this.completedPickEditContext(document,edit,completedModuleArgumentSourceAt);
     if(!context)return false;
     try{
@@ -2561,7 +2563,7 @@ export class VscodeMultiDocumentHost implements vscode.Disposable {
         const prepare=(compiled:LastGoodDslDocument)=>prepareRustEvaluation(compiled.document.elements,buildEvaluationOptions({
           compiledDocument:compiled,evaluationLimitIndex:compiled.document.evaluationLimitIndex
         }));
-        const frames=await this.nativeTransitionFrames(before,after,prepare(before),prepare(after),nativeProcess,current);
+        const frames=await this.nativeTransitionFrames(before,after,prepare(before),prepare(after),nativeProcess,current,undefined,undefined,recordNativeFence);
         if(!frames)return false;
         const transition=proveNativeModuleArgumentTransition(frames.request,frames.before,frames.after,[...owners.oldReceivers.calls.keys()]);
         return transition.status==="native-transition-proved"&&await context.finalCurrent()&&
@@ -2576,7 +2578,7 @@ export class VscodeMultiDocumentHost implements vscode.Disposable {
    * behind the exact saved graph, independent runtime tuple and scalar proof. */
   async verifyWholeMeasurementReferencePickCompletion(document: vscode.TextDocument, edit: {
     range: { from: number; to: number }; replacement: string;
-  }, evaluate: (prepared: PreparedRustEvaluation) => Promise<EvaluationResult>,nativeProcess?:RustEvaluationProcess): Promise<boolean> {
+  }, evaluate: (prepared: PreparedRustEvaluation) => Promise<EvaluationResult>,nativeProcess?:RustEvaluationProcess,recordNativeFence?:(fence:()=>boolean)=>void): Promise<boolean> {
     const context=await this.completedPickEditContext(document,edit,(compiled,target)=>
       parameterMeasurementCheckedSourceAtTarget(compiled,target)||wholeMeasurementCheckedSourceAtTarget(compiled,target));
     if(!context)return false;
@@ -2592,7 +2594,7 @@ export class VscodeMultiDocumentHost implements vscode.Disposable {
       const {completed,nextTarget}=rebuilt;
       const after=prepare(completed);if(!after.rustEligible)return false;
       const frames=nativeProcess instanceof RustEvaluationProcess?
-        await this.nativeTransitionFrames(compiled,completed,before,after,nativeProcess,stillCurrent):undefined;
+        await this.nativeTransitionFrames(compiled,completed,before,after,nativeProcess,stillCurrent,undefined,undefined,recordNativeFence):undefined;
       if(nativeProcess instanceof RustEvaluationProcess&&!frames)return false;
       const oldEvaluation=frames?.before.frame.result??await evaluate(before);
       const nextEvaluation=frames?.after.frame.result??await evaluate(after);
@@ -2647,7 +2649,7 @@ export class VscodeMultiDocumentHost implements vscode.Disposable {
 
   private async verifyWholeMeasurementDraftCompletion(document:vscode.TextDocument,edit:{
     range:{from:number;to:number};replacement:string;
-  },evaluate:(prepared:PreparedRustEvaluation)=>Promise<EvaluationResult>,nativeProcess?:RustEvaluationProcess):Promise<boolean>{
+  },evaluate:(prepared:PreparedRustEvaluation)=>Promise<EvaluationResult>,nativeProcess?:RustEvaluationProcess,recordNativeFence?:(fence:()=>boolean)=>void):Promise<boolean>{
     const current=await this.currentRootSemanticStateFor(document);
     if(!current?.isCurrent()||!this.options.semanticRootCompiler)return false;
     const {graph,compiled}=current;
@@ -2678,7 +2680,7 @@ export class VscodeMultiDocumentHost implements vscode.Disposable {
       if(!completed||completed.moduleRuntimeContext?.graph!==next||!nextExecution||!isLastGoodDslDocument(nextExecution))return false;
       const after=prepare(nextExecution);if(!after.rustEligible)return false;
       const frames=nativeProcess instanceof RustEvaluationProcess?
-        await this.nativeTransitionFrames(execution,nextExecution,before,after,nativeProcess,exact,compiled,completed):undefined;
+        await this.nativeTransitionFrames(execution,nextExecution,before,after,nativeProcess,exact,compiled,completed,recordNativeFence):undefined;
       if(nativeProcess instanceof RustEvaluationProcess&&!frames)return false;
       const oldEvaluation=frames?.before.frame.result??await evaluate(before);
       const final=frames?.after.frame.result??await evaluate(after);
@@ -2750,10 +2752,10 @@ export class VscodeMultiDocumentHost implements vscode.Disposable {
 
   private async verifyNativeConstructionDraftTransition(compiled:CompiledDslDocument,completed:CompiledDslDocument,
     target:NonNullable<ReturnType<typeof queryDslReferencePickTarget>>,replacement:string,process:RustEvaluationProcess,
-    current:()=>boolean,finalCurrent:()=>Promise<boolean>){
+    current:()=>boolean,finalCurrent:()=>Promise<boolean>,recordNativeFence?:(fence:()=>boolean)=>void){
           const plan=nativeConstructionDraftPlan(compiled,completed,target,replacement);
           if(!plan)return false;
-          const frames=await this.nativeTransitionFrames(plan.before,plan.after,plan.initial,plan.final,process,current,compiled,completed);
+          const frames=await this.nativeTransitionFrames(plan.before,plan.after,plan.initial,plan.final,process,current,compiled,completed,recordNativeFence);
           if(!frames)return false;
           const source=frames.beforeAuthority.moduleRuntimeContext?.graph.rootSource;
           const independentTarget=source&&queryDslReferencePickTarget({source,position:target.range.from,
@@ -2778,7 +2780,7 @@ export class VscodeMultiDocumentHost implements vscode.Disposable {
 
   async verifyUnassignedReferencePickCompletion(document: vscode.TextDocument, edit: {
     range: { from: number; to: number }; replacement: string;
-  }, evaluateFinalDraft?: (prepared: PreparedRustEvaluation) => Promise<EvaluationResult>,nativeProcess?:RustEvaluationProcess): Promise<boolean> {
+  }, evaluateFinalDraft?: (prepared: PreparedRustEvaluation) => Promise<EvaluationResult>,nativeProcess?:RustEvaluationProcess,recordNativeFence?:(fence:()=>boolean)=>void): Promise<boolean> {
     const current = await this.currentRootSemanticStateFor(document);
     if (!current?.isCurrent() || !this.options.semanticRootCompiler) return false;
     const { graph, compiled } = current;
@@ -2792,7 +2794,7 @@ export class VscodeMultiDocumentHost implements vscode.Disposable {
         target.role === "numericPropertyBase" || target.range.from !== edit.range.from || target.range.to !== edit.range.to) return false;
     if (hasInvalidClosedExamplePickArgument(compiled, target)) return false;
     if(wholeMeasurementDraftSourceAtTarget(compiled,target)||parameterMeasurementTupleDraftAtTarget(compiled,target))
-      return !!evaluateFinalDraft && this.verifyWholeMeasurementDraftCompletion(document,edit,evaluateFinalDraft,nativeProcess);
+      return !!evaluateFinalDraft && this.verifyWholeMeasurementDraftCompletion(document,edit,evaluateFinalDraft,nativeProcess,recordNativeFence);
     const ordinaryScoped = ordinaryScopedPickSlotFor(compiled, target);
     const scopedOwners = ordinaryScoped && ordinaryScopedPickOwnersForReplacement(compiled,target,edit.replacement);
     if(ordinaryScoped&&!scopedOwners)return false;
@@ -2898,7 +2900,7 @@ export class VscodeMultiDocumentHost implements vscode.Disposable {
       const exact = () => current.isCurrent() && valid();
       try {
         if(nativeProcess instanceof RustEvaluationProcess)return this.verifyNativeConstructionDraftTransition(compiled,completed,target,edit.replacement,nativeProcess,exact,
-          ()=>this.savedGraphSourcesCurrent(graph,exact));
+          ()=>this.savedGraphSourcesCurrent(graph,exact),recordNativeFence);
         return await verifyConstructionDraftPickCompletion(compiled, completed, target, edit.replacement, evaluateFinalDraft, exact,(execution,prepared)=>this.structuredRuntimeWitness(execution,prepared,evaluateFinalDraft,exact,execution===beforeDraft.compiled?compiled:completed)) &&
           exact() && await this.savedGraphSourcesCurrent(graph, exact) && exact();
       } catch {
@@ -2947,7 +2949,7 @@ export class VscodeMultiDocumentHost implements vscode.Disposable {
         if (!before.rustEligible || !after.rustEligible) return false;
         const exact=()=>current.isCurrent()&&valid();
         if(nativeProcess instanceof RustEvaluationProcess){
-          const frames=await this.nativeTransitionFrames(beforeDraft.compiled,execution,before,after,nativeProcess,exact,compiled,completed);
+          const frames=await this.nativeTransitionFrames(beforeDraft.compiled,execution,before,after,nativeProcess,exact,compiled,completed,recordNativeFence);
           return !!frames&&proveNativeRepresentationRetention(frames.request,frames.before,frames.after).status==="native-transition-proved"&&
             await this.savedGraphSourcesCurrent(graph,exact)&&exact()&&currentNativeTransition(frames.request,frames.before,frames.after);
         }
@@ -2996,8 +2998,8 @@ export class VscodeMultiDocumentHost implements vscode.Disposable {
           if (headers.some(p => !p.rustEligible)) return false;
           const exact=()=>current.isCurrent()&&valid();
           if(nativeProcess instanceof RustEvaluationProcess){
-            const headerFrames=await this.nativeTransitionFrames(phase.headerCandidate,newPhase.headerCandidate,headers[0]!,headers[1]!,nativeProcess,exact,compiled,completed);
-            const previewFrames=await this.nativeTransitionFrames(beforeDraft.compiled,execution,headers[2]!,headers[3]!,nativeProcess,exact,compiled,completed);
+            const headerFrames=await this.nativeTransitionFrames(phase.headerCandidate,newPhase.headerCandidate,headers[0]!,headers[1]!,nativeProcess,exact,compiled,completed,recordNativeFence);
+            const previewFrames=await this.nativeTransitionFrames(beforeDraft.compiled,execution,headers[2]!,headers[3]!,nativeProcess,exact,compiled,completed,recordNativeFence);
             if(!headerFrames||!previewFrames)return false;
             const headerProof=proveNativeDraftRetention(headerFrames.request,headerFrames.before,headerFrames.after,[],[]);
             const previewProof=proveNativeDraftRetention(previewFrames.request,previewFrames.before,previewFrames.after,[],[]);
@@ -3325,8 +3327,8 @@ export class VscodeMultiDocumentHost implements vscode.Disposable {
           if(!isLastGoodDslDocument(beforeDraft.compiled)||!isLastGoodDslDocument(oldStage.headerCandidate)||!isLastGoodDslDocument(nextStage.headerCandidate))return false;
           const exact=()=>current.isCurrent()&&valid();
           const prepare=(value:LastGoodDslDocument)=>prepareRustEvaluation(value.document.elements,buildEvaluationOptions({compiledDocument:value,evaluationLimitIndex:value.document.evaluationLimitIndex}));
-          const header=await this.nativeTransitionFrames(oldStage.headerCandidate,nextStage.headerCandidate,prepare(oldStage.headerCandidate),prepare(nextStage.headerCandidate),nativeProcess,exact,compiled,completed);
-          const preview=await this.nativeTransitionFrames(beforeDraft.compiled,execution,prepare(beforeDraft.compiled),prepare(execution),nativeProcess,exact,compiled,completed);
+          const header=await this.nativeTransitionFrames(oldStage.headerCandidate,nextStage.headerCandidate,prepare(oldStage.headerCandidate),prepare(nextStage.headerCandidate),nativeProcess,exact,compiled,completed,recordNativeFence);
+          const preview=await this.nativeTransitionFrames(beforeDraft.compiled,execution,prepare(beforeDraft.compiled),prepare(execution),nativeProcess,exact,compiled,completed,recordNativeFence);
           if(!header||!preview)return false;
           return proveNativeDraftRetention(header.request,header.before,header.after,[],[]).status==="native-transition-proved"&&
             [...header.before.frame.result.computedGeometry].every(([id,row])=>isDeepStrictEqual(row,header.after.frame.result.computedGeometry.get(id)))&&
@@ -3338,7 +3340,7 @@ export class VscodeMultiDocumentHost implements vscode.Disposable {
           if(!isLastGoodDslDocument(beforeDraft.compiled))return false;
           const exact=()=>current.isCurrent()&&valid();
           const prepare=(value:LastGoodDslDocument)=>prepareRustEvaluation(value.document.elements,buildEvaluationOptions({compiledDocument:value,evaluationLimitIndex:value.document.evaluationLimitIndex}));
-          const frames=await this.nativeTransitionFrames(beforeDraft.compiled,execution,prepare(beforeDraft.compiled),prepare(execution),nativeProcess,exact,compiled,completed);
+          const frames=await this.nativeTransitionFrames(beforeDraft.compiled,execution,prepare(beforeDraft.compiled),prepare(execution),nativeProcess,exact,compiled,completed,recordNativeFence);
           return !!frames&&proveNativeDraftRetention(frames.request,frames.before,frames.after,[],[]).status==="native-transition-proved"&&
             await this.savedGraphSourcesCurrent(graph,exact)&&exact()&&currentNativeTransition(frames.request,frames.before,frames.after);
         }
@@ -3371,7 +3373,7 @@ export class VscodeMultiDocumentHost implements vscode.Disposable {
       const stageBefore=stagePhase?.headerCandidate??beforeDraft.compiled;
       const prepareStage=(value:LastGoodDslDocument)=>prepareRustEvaluation(value.document.elements,buildEvaluationOptions({compiledDocument:value,evaluationLimitIndex:value.document.evaluationLimitIndex}));
       const stageFrames=graphNative&&nativeProcess&&isLastGoodDslDocument(stageBefore)?
-        await this.nativeTransitionFrames(stageBefore,execution,prepareStage(stageBefore),prepared,nativeProcess,stageCurrent,compiled,completed):undefined;
+        await this.nativeTransitionFrames(stageBefore,execution,prepareStage(stageBefore),prepared,nativeProcess,stageCurrent,compiled,completed,recordNativeFence):undefined;
       if(graphNative&&!stageFrames)return false;
       const evaluated = stageFrames?.after.frame.result??await evaluateFinalDraft(prepared);
       const previousEvaluationForRelease=async()=>{
@@ -3445,6 +3447,7 @@ export class VscodeMultiDocumentHost implements vscode.Disposable {
         const previewOpening=stageFrames&&nativeProcess?
           await this.acquireNativePickOpening(compiled,preview,inputs[1]!,nativeProcess,stageCurrent):undefined;
         if(stageFrames&&!previewOpening)return false;
+        if(previewOpening)recordNativeFence?.(previewOpening.live);
         const [beforeHeader,beforePreview]=stageFrames?
           [stageFrames.before.frame.result,previewOpening!.evaluation]:
           await Promise.all(inputs.map(input=>evaluateFinalDraft(input)));
@@ -3687,8 +3690,7 @@ export class VscodeMultiDocumentHost implements vscode.Disposable {
         const independent=stageFrames.after.frame.compiled.runtimeTransformationRecipes??stageFrames.after.frame.compiled.transformationRecipes??[];
         const actual=independent.find(item=>item.id===recipe?.id);
         if(!recipe||!actual||!isDeepStrictEqual(recipe,actual))return false;
-        const seed=recipe.targets.map(item=>item.ownerId),independentSeed=actual.targets.map(item=>item.ownerId);
-        const stageProof=proveNativeDraftRetention(stageFrames.request,stageFrames.before,stageFrames.after,seed,independentSeed);
+        const stageProof=proveNativeRecipeRelease(stageFrames.request,stageFrames.before,stageFrames.after,recipe.id,actual.id);
         if(stageProof.status!=="native-transition-proved"||
           !currentNativeTransition(stageFrames.request,stageFrames.before,stageFrames.after))return false;
       }else if(stageFrames&&proveNativeDraftRetention(stageFrames.request,stageFrames.before,stageFrames.after,[],[]).status!=="native-transition-proved")return false;

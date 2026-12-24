@@ -2,7 +2,7 @@ import { constructionArgumentSource, ordinaryConstructionArgumentState } from ".
 import { occupiedPureConstructionPickSource, pureConstructionDraftSourceAt, pureConstructionSlotForTarget } from "./dslPureConstructionReferenceSource";
 import { completedStageHeaderSourceForTarget } from "./dslStageReferenceSource";
 import { scanLabelTextTemplate } from "../scalars/textTemplateScan";
-import { completedGeneratedReferenceSourceAt } from "./dslGeneratedReferenceSource";
+import { completedGeneratedReferenceSourceAt, generatedMemberCensus } from "./dslGeneratedReferenceSource";
 import { getPointAnchor } from "../parameters/parameterAccess";
 import { parseBezierKnots } from "./dslBezierKnots";
 import { constructionFor, isGeometryDeclarationCategory, type DslConstructionSpec } from "./dslConstructions";
@@ -14,7 +14,7 @@ import { resolveSourceLexicalPath } from "./sourceLexicalNamespaceIndex";
 import { isModuleGeometryInterfaceAssignable } from "./moduleGeometryInterfaces";
 import type { CompiledDslDocument } from "./dslDocument";
 import { queryDslReferencePickTarget, type DslReferencePickTarget } from "./dslReferencePickQuery";
-import { numericReferenceSourceSitesInStatement } from "./dslScalarGeometryCall";
+import { numericReferenceSourceSitesInStatement, geometryMeasurementSourcesInStatement } from "./dslScalarGeometryCall";
 import type { DslSpan, DslStatement, DslStructuredReferenceMarker } from "./dslTypes";
 import { physicalSpanForLogicalRange, type LogicalStatement, type LogicalStatementSourceMap } from "./logicalStatementSourceMap";
 import type { GraphUnassignedReferenceTarget } from "./moduleUnassignedReference";
@@ -317,17 +317,18 @@ export const ordinaryConstructionDraftReplacementMatches=(before:CompiledDslDocu
  * The same property picker can change the selector; neither spelling nor
  * expected geometry interface is the identity of that source location. */
 export const occupiedNumericConstructionSource=(compiled:CompiledDslDocument,target:DslReferencePickTarget)=>{
-  if(!compiled.document||compiled.unassignedReferenceDraft||target.role!=="numericPropertyBase"||!target.numericProperty||target.multiplicity!=="single")return null;
+  if(!compiled.document||compiled.unassignedReferenceDraft||target.multiplicity!=="single"||
+     (target.role==="numericPropertyBase"&&!target.numericProperty))return null;
   const anchor=target.sourceAnchor,owner=referencePickSourceOwnerForAnchor(compiled,anchor),statement=owner?.statement;
   const scope=statement&&authoredReferenceSlotOwnerFor(compiled.statements,statement);
   if(!statement||!scope)return null;
-  if(statement.kind!=="typedDeclaration"&&(statement.kind!=="element"||!statement.type||statement.extractPart||!isGeometryDeclarationCategory(statement.category)))return null;
+  if(statement.kind!=="typedDeclaration"&&statement.kind!=="extract"&&(statement.kind!=="element"||!statement.type||statement.extractPart||!isGeometryDeclarationCategory(statement.category)))return null;
   if(statement.kind==="typedDeclaration"&&(statement.valueType?.kind!=="number"||statement.directModuleExportConst))return null;
   const logical=compiled.spans.logicalStatementByRangeFrom.get(statement.documentRange.from);
   if(!logical)return null;
   const normalizedSource=compiled.spans.sourceMap.source,sourceRevision=compiled.spans.sourceMap.sourceRevision;
   const current=queryDslReferencePickTarget({source:{normalizedSource,sourceRevision},position:target.range.from,semantic:{compiled,sourceRevision}});
-  if(current?.role!=="numericPropertyBase"||current.sourceAnchor.statementId!==anchor.statementId||
+  if(!current||current.role!==target.role||current.sourceAnchor.statementId!==anchor.statementId||
      current.range.from!==target.range.from||current.range.to!==target.range.to)return null;
   const sites=numericReferenceSourceSitesInStatement(statement).filter(site=>{
     const physical=physicalSpanForLogicalRange(compiled.spans.sourceMap,logical,site.span);
@@ -336,11 +337,29 @@ export const occupiedNumericConstructionSource=(compiled:CompiledDslDocument,tar
   });
   const site=sites.length===1?sites[0]:undefined;
   if(!site)return null;
-  if(statement.kind==="typedDeclaration")return site.kind==="binding"?{slotKind:"numericBinding" as const,statementId:anchor.statementId,type:null,scope,scopeId:anchor.scopeId,label:"initializer",ordinal:undefined}:null;
+  // A scalar expression may contain a measurement as a proper subtree.
+  // Its exact parsed operand (call + ordinal), not the surrounding line or
+  // a name search, owns the geometry Pick. Dynamic short-circuit branches
+  // remain separate until their runtime control is proved.
+  let operandIdentity:{callOrdinal:number;operandOrdinal:number;geometryInterface:DslReferencePickTarget["expectedGeometryInterface"]}|undefined;
+  if(target.role!=="numericPropertyBase"){
+    const calls=geometryMeasurementSourcesInStatement(compiled.spans,statement);
+    const matches=calls.flatMap((call,callOrdinal)=>call.dynamic?[]:call.slots.filter(slot=>
+      slot.role===target.role&&slot.geometryInterface===target.expectedGeometryInterface&&slot.range.from===target.range.from&&slot.range.to===target.range.to)
+      .map(slot=>({callOrdinal,operandOrdinal:slot.ordinal,geometryInterface:slot.geometryInterface})));
+    if(matches.length!==1)return null;
+    operandIdentity=matches[0];
+  }
+  if(statement.kind==="typedDeclaration")return site.kind==="binding"?{slotKind:"numericBinding" as const,statementId:anchor.statementId,type:null,scope,scopeId:anchor.scopeId,label:"initializer",ordinal:undefined,...(operandIdentity?{operandIdentity}:{})}:null;
   if(site.kind==="binding")return null;
+  if(statement.kind==="extract"){
+    const ids=compiled.statementMap?.statementIdByStatementIndex;
+    return site.kind==="parameter"&&ids&&generatedMemberCensus(compiled.statements,ids,anchor.statementIndex)?
+      {slotKind:"numericGenerated" as const,statementId:anchor.statementId,type:null,scope,scopeId:anchor.scopeId,label:site.label,ordinal:undefined,parameterKey:site.parameterKey}:null;
+  }
   return {slotKind:"numericProperty" as const,statementId:anchor.statementId,type:statement.type,scope,scopeId:anchor.scopeId,
     label:site.label,ordinal:site.kind==="textTemplate"?site.ordinal:undefined,
-    parameterKey:site.kind==="parameter"?site.parameterKey:undefined};
+    parameterKey:site.kind==="parameter"?site.parameterKey:undefined,...(operandIdentity?{operandIdentity}:{})};
 };
 
 /** Ordinary construction parameters use the very same physical

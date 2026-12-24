@@ -2732,21 +2732,23 @@ it.each([
   const actual = await vi.importActual<typeof import("./referencePickSourceBridge")>("./referencePickSourceBridge");
   mocks.bridgeFactory.mockImplementation(actual.createVscodeReferencePickSourceBridge);
 
-  const nativeEdit = vi.fn();
-  editor.edit = nativeEdit;
   const history: { before: string; after: string }[] = [];
-  mocks.executeCommand.mockImplementation(async (command, args) => {
-    if (command !== "editor.action.insertSnippet") return;
-    const [range] = args.ranges as vscode.Range[];
-    expect(args.ranges).toHaveLength(1);
-    const startOffset = document.offsetAt(range.start);
-    const endOffset = document.offsetAt(range.end);
-    expect([startOffset, endOffset]).toEqual([from, to]);
-    expect(args.snippet).toBe("Alt#startAngleDeg");
-    const before = source;
-    source = source.slice(0, startOffset) + args.snippet + source.slice(endOffset);
-    history.push({ before, after: source });
-    document.version++;
+  const nativeEdit = vi.fn(async (builder:(editBuilder:vscode.TextEditorEdit)=>void) => {
+    let count=0;
+    builder({replace:(range,replacement)=>{
+      if(!("start" in range))throw Error("Expected exact replacement range");
+      count++;
+      const startOffset=document.offsetAt(range.start),endOffset=document.offsetAt(range.end);
+      expect([startOffset,endOffset]).toEqual([from,to]);
+      expect(replacement).toBe("Alt#startAngleDeg");
+      const before=source;source=source.slice(0,startOffset)+replacement+source.slice(endOffset);
+      history.push({before,after:source});
+    },insert:()=>{throw Error("unexpected insert");},delete:()=>{throw Error("unexpected delete");},setEndOfLine:()=>{throw Error("unexpected EOL edit");}});
+    expect(count).toBe(1);document.version++;return true;
+  });
+  editor.edit = nativeEdit;
+  mocks.executeCommand.mockImplementation(async command=>{
+    if(command==="editor.action.insertSnippet")throw Error("Graph proof must not use an active snippet transaction");
   });
   const rust = createProvisionedReferencePickRustClient();
   const transport = vi.fn(rust.evaluateInput);
@@ -2817,7 +2819,7 @@ it.each([
     const expected = original.slice(0, from) + "Alt#startAngleDeg" + original.slice(to);
     expect(source).toBe(expected);
     expect(history).toEqual([{ before: original, after: expected }]);
-    expect(nativeEdit).not.toHaveBeenCalled();
+    expect(nativeEdit).toHaveBeenCalledExactlyOnceWith(expect.any(Function),{undoStopBefore:true,undoStopAfter:true});
 
     const after = await analyze(11);
     expect(after.compiled.diagnostics).toEqual([]);
@@ -2849,7 +2851,7 @@ it.each([
       expect(webviewListeners).toHaveLength(0);
       expect(panel.reveal).toHaveBeenCalledTimes(revealCount);
     }
-    expect(mocks.executeCommand.mock.calls.filter(([command]) => command === "editor.action.insertSnippet")).toHaveLength(1);
+    expect(mocks.executeCommand.mock.calls.filter(([command]) => command === "editor.action.insertSnippet")).toHaveLength(0);
   } finally {
     feature.dispose();
     await rust.dispose();

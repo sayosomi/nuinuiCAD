@@ -5669,18 +5669,13 @@ describe("#2570 S2a registered transformCopy slot command (contract fixture)", (
       }
       expect(rig.doc.getText()).toBe(extractProbe("module", [], true));
       const native = rig.doc as unknown as vscode.TextDocument;
-      const final = await vi.waitFor(async () => {
-        const current = await rig.host.languageSemanticSnapshotFor(native);
-        const state = rig.host.diagnosticsStateFor(native);
-        if (!current?.compiled.document || state.status !== "current" || state.owner !== "multi-document" ||
-            state.snapshot.documentVersion !== rig.doc.version) throw Error("Expected current completed Extract");
-        expect(state.snapshot.formalOutput?.diagnostics.filter(item => item.severity === "error") ?? []).toEqual([]);
-        const runtime = projectVscodeMultiDocumentCanvasRuntime({
-          graph: state.snapshot.graph, compiled: current.compiled, graphRevision: current.graphRevision
-        });
-        if (!runtime?.preparedRustEvaluation.rustEligible) throw Error("Expected actual completed Rust input");
-        return runtime.preparedRustEvaluation;
-      });
+      const completed=await rig.currentCompleted(rig.doc.getText());
+      const state=rig.host.diagnosticsStateFor(native);
+      if(state.status!=="current"||state.owner!=="multi-document")throw Error("Expected current completed Extract");
+      expect(state.snapshot.formalOutput?.diagnostics.filter(item=>item.severity==="error")??[]).toEqual([]);
+      const runtime=projectVscodeMultiDocumentCanvasRuntime({graph:state.snapshot.graph,compiled:completed,graphRevision:state.snapshot.graphRevision});
+      if(!runtime?.preparedRustEvaluation.rustEligible)throw Error("Expected completed native input");
+      const final=runtime.preparedRustEvaluation;
       const evaluated = await rig.rust.evaluateInput(final.input);
       expect(evaluated.errors).toEqual([]);
       expect(evaluated.computedGeometry).toEqual(expect.arrayContaining([
@@ -5691,14 +5686,9 @@ describe("#2570 S2a registered transformCopy slot command (contract fixture)", (
       ]));
       // Single native edit had undo boundaries; deliver the exact restored
       // bytes from that edit's undo and verify the earlier draft reappears.
-      rig.doc.setSourceText(undoSource);
-      rig.doc.version++;
-      emitDocumentChange(rig.doc, 1);
-      await vi.waitFor(async () => {
-        const marker = extractSlotStart(undoSource, order[2]) + "<?>".length;
-        expect((await rig.host.unassignedReferencePickSemanticSnapshotFor(native, marker))?.compiled.unassignedReferenceDraft)
-          .toBeDefined();
-      });
+      await rig.undo();
+      const marker=extractSlotStart(undoSource,order[2])+"<?>".length;
+      expect((await rig.currentDraftAt(marker)).compiled.unassignedReferenceDraft).toBeDefined();
       expect(rig.doc.getText()).toBe(undoSource);
     }, undefined, undefined, extractLibrary);
   }, 15_000);

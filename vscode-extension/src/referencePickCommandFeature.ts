@@ -1346,16 +1346,21 @@ export const registerVscodeReferencePickFeature = ({
       const direct=(prepared:PreparedRustEvaluation)=>evaluatePreparedRust(prepared,rustTransport!);
       const process=nativeProcess?.();
       const document=current.editor.document;
+      const nativeFences:Array<()=>boolean>=[];
+      const recordNativeFence=process instanceof RustEvaluationProcess?(fence:()=>boolean)=>{nativeFences.push(fence);}:undefined;
       if(!rustTransport)return false;
-      const valid=await (editVerification==="terminal"?terminalGraph!.verifyCompletion(plan.replacement,direct,process):
+      const valid=await (editVerification==="terminal"?terminalGraph!.verifyCompletion(plan.replacement,direct,process,recordNativeFence):
         editVerification==="draft"?host.verifyUnassignedReferencePickCompletion(document,plan,
-          graphSemantic&&freshTarget&&isConstructionDraftGraphPick(graphSemantic.compiled,freshTarget)?structured:direct,process):
-        editVerification==="measurement"?host.verifyWholeMeasurementReferencePickCompletion(document,plan,direct,process):
-        editVerification==="module-argument"?host.verifyOccupiedModuleArgumentPickCompletion(document,plan,structured,process):
-        editVerification==="construction"?host.verifyOccupiedConstructionReferencePickCompletion(document,plan,structured,process):
-        editVerification==="repair"?host.verifyPartialRepairPickCompletion(document,plan,structured,process):
-        host.verifyCompletedStagePointReferencePickCompletion(document,plan,structured,process));
-      return valid&&active===current&&document.version===current.documentVersion&&document.getText()===capturedSource&&current.endpoint.isAuthoritativeReady();
+          graphSemantic&&freshTarget&&isConstructionDraftGraphPick(graphSemantic.compiled,freshTarget)?structured:direct,process,recordNativeFence):
+        editVerification==="measurement"?host.verifyWholeMeasurementReferencePickCompletion(document,plan,direct,process,recordNativeFence):
+        editVerification==="module-argument"?host.verifyOccupiedModuleArgumentPickCompletion(document,plan,structured,process,recordNativeFence):
+        editVerification==="construction"?host.verifyOccupiedConstructionReferencePickCompletion(document,plan,structured,process,recordNativeFence):
+        editVerification==="repair"?host.verifyPartialRepairPickCompletion(document,plan,structured,process,recordNativeFence):
+        host.verifyCompletedStagePointReferencePickCompletion(document,plan,structured,process,recordNativeFence));
+      const isCurrent=()=>active===current&&document.version===current.documentVersion&&document.getText()===capturedSource&&current.endpoint.isAuthoritativeReady()&&
+        (!(process instanceof RustEvaluationProcess)||nativeFences.length>0&&nativeProcess?.()===process&&nativeFences.every(fence=>fence()));
+      if(!valid||!isCurrent())return false;
+      return process instanceof RustEvaluationProcess?{isCurrent}:true;
     }:undefined;
     const bridge = createVscodeReferencePickSourceBridge({
       editor: current.editor,
