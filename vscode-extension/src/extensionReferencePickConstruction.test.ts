@@ -2363,3 +2363,49 @@ describe("#3013 static compiler census with saved nested Modules",()=>{
     },undefined,undefined,lib);
   });
 });
+
+describe("#3013 compiler-owned change seeds across Module argument occurrences",()=>{
+  it("includes changed nested inline values but never unrelated sibling calls or caller inputs",async()=>{
+    const libraryText=["nui 1","module Nested(base:point) {",
+      "point Mark=offset(from:base,dx:2,dy:4)",
+      'text Caption=label(text:"label",anchor:base+(1,2),size:3)',
+      "point Fixed=coordinate(x:9,y:7)","export { Mark }","}",
+      "export module Shape(base:point) {","instance Inner=Nested(base:base)","point Mark=from(source:Inner.Mark)",
+      "export { Mark }","}"].join("\n");
+    const source=["nui 1",'import "./lib.nui" as lib',
+      "point A=coordinate(x:0,y:0)","point B=coordinate(x:20,y:10)","point C=coordinate(x:80,y:30)",
+      "instance Work=lib::Shape(base:A)","instance Other=lib::Shape(base:C)",
+      "point Read=offset(from:Work.Mark,dx:1,dy:1)","point Preserve=offset(from:Other.Mark,dx:1,dy:1)"].join("\n");
+    await setupNative(source,source.indexOf("base:A")+5,"A",async({doc,currentCompleted})=>{
+      const {proveModuleTopologyImpact,typedDependencyEndpointId,geometryValueOccurrenceKey}=await import("@nuinuicad/nui-language");
+      const before=await currentCompleted(source),a=before.typedDependencyGraph!;
+      const snapshots=before.moduleMaterialization!.instanceBaseGeometrySnapshots;
+      const work=snapshots.find(row=>before.document.elements.find(element=>element.id===row.instanceId)?.name==="Work")!;
+      const other=snapshots.find(row=>before.document.elements.find(element=>element.id===row.instanceId)?.name==="Other")!;
+      const change=async(text:string)=>{doc.setSourceText(text);doc.version++;emitDocumentChange(doc);return currentCompleted(text);};
+      const after=await change(source.replace("base:A","base:B"));
+      const result=proveModuleTopologyImpact(a,after.typedDependencyGraph!,[work.instanceId]);
+      if(result.status!=="module-topology-impact")throw Error(JSON.stringify(result));
+      expect(work.instancePath?.length).toBeGreaterThan(0);
+      const inline=before.geometryValueProgram!.filter(row=>row.occurrence.sourceStatementId.includes("inline-point-offset"));
+      expect(inline).toHaveLength(2);
+      for(const entry of inline){
+        const key=geometryValueOccurrenceKey(entry.occurrence),belongs=entry.occurrence.instancePath[0]===work.instancePath![0];
+        expect(result.changedSources.has("geometry-value:"+key)).toBe(belongs);
+        expect(result.before.values.has(key)).toBe(belongs);expect(result.after.values.has(key)).toBe(belongs);
+      }
+      for(const name of ["A","B","C","Preserve","Fixed"]){
+        for(const element of before.document.elements.filter(row=>row.name===name)){
+          expect(result.before.elements.has(element.id)).toBe(false);
+        }
+      }
+      const read=before.document.elements.find(element=>element.name==="Read")!;
+      expect(result.after.elements.has(read.id)).toBe(true);
+      const proofMembers=a.moduleOccurrenceOwnedEndpoints!.get(work.instanceId)!;
+      expect(proofMembers.some(endpoint=>endpoint.kind==="geometry-value"&&result.changedSources.has(typedDependencyEndpointId(endpoint)))).toBe(true);
+      expect(proveModuleTopologyImpact(a,after.typedDependencyGraph!,[other.instanceId]).status).toBe("unexpected-dependency-change");
+      const unrelated=await change(source.replace("base:A","base:B").replace("base:C","base:B"));
+      expect(proveModuleTopologyImpact(a,unrelated.typedDependencyGraph!,[work.instanceId]).status).toBe("unexpected-dependency-change");
+    },undefined,undefined,libraryText);
+  });
+});

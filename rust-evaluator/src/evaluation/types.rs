@@ -404,6 +404,8 @@ pub struct EvaluationPayload {
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub(crate) condition_evaluation_traces: Vec<Value>,
     #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub(crate) dependency_activation_selections: Vec<Value>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
     pub(crate) for_group_generated_rows: Vec<ForGroupGeneratedRow>,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub(crate) module_parameter_occurrences: Vec<ModuleParameterOccurrence>,

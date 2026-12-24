@@ -62,6 +62,7 @@ const otherPublicationsMatch = (reference: EvaluationResult, native: EvaluationR
   equalFinite(reference.mirrorCopyPreviews, native.mirrorCopyPreviews) &&
   equalFinite(reference.moduleParameterOccurrences, native.moduleParameterOccurrences) &&
   equalFinite(reference.conditionEvaluationTraces, native.conditionEvaluationTraces) &&
+  equalFinite(reference.dependencyActivationSelections,native.dependencyActivationSelections)&&
   equalFinite(reference.geometryMutationExecutions, native.geometryMutationExecutions) &&
   equalFinite(reference.forGroupGeneratedRows, native.forGroupGeneratedRows) &&
   equalFinite(reference.effectiveDrawingModifierStrokes, native.effectiveDrawingModifierStrokes) &&

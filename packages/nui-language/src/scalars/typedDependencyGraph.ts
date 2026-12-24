@@ -146,6 +146,9 @@ export type TypedDependencyGraph = {
   geometryValueExecutionPositionByOccurrence: ReadonlyMap<string, number>;
   /** The graph's existing final-program index, borrowed for exact source-slot queries. */
   readonly scalarCollectionOccurrences?: ReadonlyMap<string, ScalarProgramCollection>;
+  /** Compiler-owned internal endpoints of each concrete Module snapshot,
+   * using the same membership proof as snapshot dependency closure. */
+  readonly moduleOccurrenceOwnedEndpoints?: ReadonlyMap<ElementId,readonly TypedDependencyEndpoint[]>;
 };
 
 export type TypedDependencyBranchSelection = ReadonlyMap<string, string>;
@@ -189,6 +192,15 @@ export type TypedDependencyGraphInput = {
 };
 
 const endpointId = (endpoint: TypedDependencyEndpoint) => `${endpoint.kind}:${endpoint.id}`;
+/** Canonical graph topology identity; physical span and display names are
+ * not dependency identity. The compiler's activation identity is ordered. */
+export const typedDependencyEdgeIdentity=(edge:TypedDependencyEdge):string=>{
+  const activationKey=edge.activation
+    ? `|${edge.activation.guards.map(guard=>`${guard.controllerId}:${guard.controllerKind??"scalar"}:${guard.branch}:${guard.staticSelection??"dynamic"}`).join(">")}`
+    : "";
+  return `${endpointId(edge.from)}|${edge.kind}|${endpointId(edge.to)}${activationKey}`;
+};
+
 
 const bindingEndpoint = (analysis: BindingAnalysis, bindingId: BindingId): TypedDependencyEndpoint => {
   const binding = analysis.catalog.bindingsById.get(bindingId);
@@ -1120,6 +1132,29 @@ const typedDependencyEdgeIsActive = (
   });
 };
 
+/** Shared reverse-index traversal. Edge activation is an explicit
+ * consumer policy: inspection can skip unavailable branches; edit-impact
+ * proof refuses unresolved dependencies instead of treating them as absent. */
+export const walkTypedDependencyDependents=(
+  graph:TypedDependencyGraph,
+  seeds:readonly string[],
+  decide:(edge:TypedDependencyEdge)=>"follow"|"skip"|"reject"
+):{status:"reached";endpointIds:ReadonlySet<string>;reached:readonly TypedDependencyEndpoint[]}|
+  {status:"unproved-edge";edge:TypedDependencyEdge}=>{
+  const queue=[...seeds], endpointIds=new Set(queue),reached:TypedDependencyEndpoint[]=[];
+  for(let i=0;i<queue.length;i++){
+    for(const edge of graph.reverseByEndpointId.get(queue[i]!)??[]){
+      const decision=decide(edge);
+      if(decision==="reject")return {status:"unproved-edge",edge};
+      if(decision==="skip")continue;
+      const key=endpointId(edge.from);
+      if(endpointIds.has(key))continue;
+      endpointIds.add(key);queue.push(key);reached.push(edge.from);
+    }
+  }
+  return {status:"reached",endpointIds,reached};
+};
+
 /** Canonical geometry stages that would carry a dependency back to an
  * authored drawable. Match the compiler's static cycle admission and index. */
 export const typedGeometryStagesDependingOnOwners = (
@@ -1127,21 +1162,10 @@ export const typedGeometryStagesDependingOnOwners = (
   owners:{drawables:readonly ElementId[];values?:readonly string[]}
 ): ReadonlySet<string> => {
   const branches: TypedDependencyBranchSelection = new Map();
-  const reachedStages = new Set<string>();
-  const queue = [...owners.drawables.map(id => `element:${id}`),...owners.values?.map(id=>`geometry-value:${id}`)??[]];
-  const seen = new Set(queue);
-  for (let i = 0; i < queue.length; i++) {
-    for (const edge of graph.reverseByEndpointId.get(queue[i]!) ?? []) {
-      if (edge.reason || !typedDependencyEdgeIsActive(edge, branches)) continue;
-      const source = edge.from;
-      const key = endpointId(source);
-      if (seen.has(key)) continue;
-      seen.add(key);
-      if (source.kind === "geometry-stage") reachedStages.add(source.id);
-      queue.push(key);
-    }
-  }
-  return reachedStages;
+  const seeds=[...owners.drawables.map(id=>`element:${id}`),...owners.values?.map(id=>`geometry-value:${id}`)??[]];
+  const walk=walkTypedDependencyDependents(graph,seeds,edge=>
+    edge.reason||!typedDependencyEdgeIsActive(edge,branches)?"skip":"follow");
+  return new Set(walk.status==="reached"?walk.reached.flatMap(endpoint=>endpoint.kind==="geometry-stage"?[endpoint.id]:[]):[]);
 };
 
 export const typedGeometryStagesDependingOnDrawables=(graph:TypedDependencyGraph,drawableIds:readonly ElementId[])=>
@@ -1359,10 +1383,7 @@ export const buildTypedDependencyGraph = ({
     const scopedEdge = edge.activation && !activationIsScoped
       ? { ...edge, activation: scopeActivationToSource(edge.activation, edge.from, occurrenceNamespace) }
       : edge;
-    const activationKey = scopedEdge.activation
-      ? `|${scopedEdge.activation.guards.map((guard) => `${guard.controllerId}:${guard.controllerKind ?? "scalar"}:${guard.branch}:${guard.staticSelection ?? "dynamic"}`).join(">")}`
-      : "";
-    const key = `${endpointId(scopedEdge.from)}|${scopedEdge.kind}|${endpointId(scopedEdge.to)}${activationKey}`;
+    const key=typedDependencyEdgeIdentity(scopedEdge);
     const existingIndex = seen.get(key);
     if (existingIndex !== undefined) {
       // A required path dominates a conditional path when both compiler
@@ -3112,6 +3133,7 @@ export const buildTypedDependencyGraph = ({
     }
     return guards.length === current?.guards.length ? current : { guards };
   };
+  const moduleOccurrenceOwnedEndpoints=new Map<ElementId,readonly TypedDependencyEndpoint[]>();
   for (const snapshot of moduleMaterialization?.instanceBaseGeometrySnapshots ?? []) {
     const instancePath = instancePathFor(snapshot);
     const occurrence: TypedDependencyEndpoint = {
@@ -3151,9 +3173,10 @@ export const buildTypedDependencyGraph = ({
 
     // Register every internal seed before following feedback edges. All
     // paths back into a seed are already covered by its empty conjunction.
-    for (const endpoint of endpointsForSnapshot(snapshot, instancePath)) {
-      if (endpointBelongsToInstance(endpoint, snapshot, instancePath)) enqueue({ endpoint, span: null });
-    }
+    const internalEndpoints=endpointsForSnapshot(snapshot,instancePath).filter(endpoint=>
+      endpointBelongsToInstance(endpoint,snapshot,instancePath));
+    if(instancePath.length>0)moduleOccurrenceOwnedEndpoints.set(snapshot.instanceId,Object.freeze(internalEndpoints));
+    for (const endpoint of internalEndpoints) enqueue({endpoint,span:null});
     while (pending.length > 0) {
       const current = pending.pop()!;
       const currentId = endpointId(current.endpoint);
@@ -3207,6 +3230,8 @@ export const buildTypedDependencyGraph = ({
   };
   if (scalarCollectionsById.size)
     Object.defineProperty(result, "scalarCollectionOccurrences", { value: scalarCollectionsById });
+  if(moduleOccurrenceOwnedEndpoints.size)
+    Object.defineProperty(result,"moduleOccurrenceOwnedEndpoints",{value:moduleOccurrenceOwnedEndpoints});
   return result;
 };
 

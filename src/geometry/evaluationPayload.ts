@@ -18,10 +18,10 @@ import type {
   GeometryValueEvaluationError,
   GeometryMutationExecution
 } from "../types/geometry";
-import type { ComputedBezierSegment, ComputedGeometryValue, ComputedGeometryValueEntry, ComputedGeometryValueOffsetLineSegment,
+import type { ForGroupGeneratedOccurrenceStep, ComputedBezierSegment, ComputedGeometryValue, ComputedGeometryValueEntry, ComputedGeometryValueOffsetLineSegment,
   ComputedGeometryValueBezierSegment, ComputedGeometryValuePolylineSegment, ComputedOffsetLineSegment,
   MirrorCopyPreviewGroup, ComputedPolylineSegment, MirrorCopyPreview } from "./evaluationTypes";
-import { geometryValueOccurrenceKey, isTextAnchorPosition } from "@nuinuicad/nui-language";
+import { geometryValueOccurrenceKey, isTextAnchorPosition, runtimeElementPublicationContracts } from "@nuinuicad/nui-language";
 import type { BindingId } from "@nuinuicad/nui-language";
 import type { BindingVersionId } from "@nuinuicad/nui-language";
 import type { BindingVersionRuntimeHistory } from "../scalars/linearMutationEvaluator";
@@ -40,7 +40,7 @@ export type ScalarBindingVersionEvaluationPayload = BindingVersionRuntimeHistory
 
 /** A Rust scalar-output failure is never eligible for reference fallback. */
 type DuplicateSpecializedPublicationField = "computedScalarBindings" | "computedScalarBindingVersions" |
-  "conditionEvaluationTraces" | "effectiveDrawingModifierResolutions";
+  "conditionEvaluationTraces" | "effectiveDrawingModifierResolutions" | "dependencyActivationSelections";
 
 export class ScalarOutputDecodeError extends Error {
   readonly duplicatePublicationField?: DuplicateSpecializedPublicationField;
@@ -121,6 +121,18 @@ const parseComputedScalarBindingVersions = (value: unknown): Map<BindingVersionI
     }
   }
   return history;
+};
+
+const parseDependencyActivationSelections=(value:unknown):ReadonlyMap<string,string>=>{
+  if(!Array.isArray(value))return failScalarOutput("dependencyActivationSelections must be an array");
+  const selections=new Map<string,string>();
+  for(const entry of value){
+    if(!isPlainObject(entry)||Object.keys(entry).length!==2||typeof entry.controllerId!=="string"||!entry.controllerId||
+      typeof entry.branch!=="string"||!entry.branch)return failScalarOutput("Malformed dependency activation selection");
+    if(selections.has(entry.controllerId))return failScalarOutput(`dependencyActivationSelections duplicates controllerId ${entry.controllerId}`,"dependencyActivationSelections");
+    selections.set(entry.controllerId,entry.branch);
+  }
+  return selections;
 };
 
 const parseConditionEvaluationTraces = (value: unknown): Map<ElementId, ConditionEvaluationTrace> => {
@@ -340,6 +352,7 @@ export type EvaluationPayload = {
   }>;
   conditionInactiveElementIds?: ElementId[];
   conditionEvaluationTraces?: Array<{ elementId: ElementId; trace: ConditionEvaluationTrace }>;
+  dependencyActivationSelections?: Array<{controllerId:string;branch:string}>;
   forGroupGeneratedRows?: ForGroupGeneratedRow[];
   moduleParameterOccurrences?: Array<{ bindingKey: string; elementId: ElementId }>;
   /** Task 21: Rust && TypeScript share this JSON-friendly binding output. */
@@ -394,6 +407,9 @@ export const evaluationResultToPayload = (result: EvaluationResult): EvaluationP
     conditionInactiveElementIds: Array.from(result.conditionInactiveElementIds ?? []),
     conditionEvaluationTraces: result.conditionEvaluationTraces?.size
       ? Array.from(result.conditionEvaluationTraces, ([elementId, trace]) => ({ elementId, trace }))
+      : undefined,
+    dependencyActivationSelections: result.dependencyActivationSelections?.size
+      ? [...result.dependencyActivationSelections].sort(([a],[b])=>a<b?-1:a>b?1:0).map(([controllerId,branch])=>({controllerId,branch}))
       : undefined,
     forGroupGeneratedRows: result.forGroupGeneratedRows?.length
       ? result.forGroupGeneratedRows
@@ -452,6 +468,15 @@ const fields = (shape: Readonly<Record<string, TerminalField>>): TerminalField =
   const entries = Object.entries(shape);
   return value => isPlainObject(value) && entries.every(([key, check]) => check(value[key]));
 };
+
+const nonemptyId:TerminalField=value=>typeof value==="string"&&value.length>0;
+const nonnegativeIndex:TerminalField=value=>typeof value==="number"&&Number.isSafeInteger(value)&&value>=0;
+const generatedStep=fields({templateForGroupId:nonemptyId,iterationIndex:nonnegativeIndex} satisfies TerminalShape<ForGroupGeneratedOccurrenceStep>);
+const generatedRow=fields({forGroupId:nonemptyId,templateElementId:nonemptyId,generatedElementId:nonemptyId,
+  iterationIndex:nonnegativeIndex,occurrencePath:value=>Array.isArray(value)&&value.length>0&&arrayOf(generatedStep)(value),
+  variableName:string,variableValue:finite,elementName:string,elementType:value=>typeof value==="string"&&Object.hasOwn(runtimeElementPublicationContracts,value)
+} satisfies TerminalShape<ForGroupGeneratedRow>);
+export const isGeneratedOccurrencePublicationShape=arrayOf(generatedRow);
 
 const xy = fields({ x: finite, y: finite } satisfies TerminalShape<{ x: number; y: number }>);
 const identityFields = { elementId: string, name: string };
@@ -615,6 +640,9 @@ export const evaluationPayloadToResult = (
   conditionEvaluationTraces: payload.conditionEvaluationTraces !== undefined
     ? parseConditionEvaluationTraces(payload.conditionEvaluationTraces)
     : new Map(),
+  ...(payload.dependencyActivationSelections!==undefined?{
+    dependencyActivationSelections:parseDependencyActivationSelections(payload.dependencyActivationSelections)
+  }:{}),
   forGroupGeneratedRows: payload.forGroupGeneratedRows ?? [],
   ...(payload.moduleParameterOccurrences?.length ? {
     moduleParameterOccurrences: new Map(payload.moduleParameterOccurrences.map(({ bindingKey, elementId }) => [bindingKey, elementId]))

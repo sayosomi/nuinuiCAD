@@ -325,9 +325,25 @@ fn diagnostic_endpoint_id(endpoint: &ConditionalDependencyEndpoint) -> String {
 
 pub(crate) fn branch_for_controller_value(
     value: &ScalarValue,
+    controller_type: &ScalarType,
     branches: &HashSet<String>,
 ) -> Option<String> {
-    if branches.contains("right") {
+    if branches.iter().any(|branch| branch.starts_with("match:")) {
+        // A choice option may itself be named `some` or `none`. Optional
+        // matching instead selects presence, including present booleans or
+        // choices. Use the compiler's controller type, never the label.
+        return match (controller_type, value) {
+            (ScalarType::Optional { .. }, ScalarValue::None) => Some("match:none".to_owned()),
+            (ScalarType::Optional { .. }, _) => Some("match:some".to_owned()),
+            (ScalarType::Choice { options }, ScalarValue::Choice { value, .. })
+                if options.contains(value) =>
+            {
+                Some(format!("match:{value}"))
+            }
+            _ => None,
+        };
+    }
+    if branches.contains("right") || branches.contains("left") {
         return Some(
             if matches!(value, ScalarValue::None) {
                 "right"
@@ -337,21 +353,15 @@ pub(crate) fn branch_for_controller_value(
             .to_owned(),
         );
     }
-    match value {
-        ScalarValue::Boolean(value) => Some(if *value { "then" } else { "else" }.to_owned()),
-        ScalarValue::Choice { value, .. } => Some(format!("match:{value}")),
-        ScalarValue::None => Some(
-            if branches.contains("match:none") {
-                "match:none"
-            } else {
-                "right"
+    if branches.contains("then") || branches.contains("else") {
+        return match (controller_type, value) {
+            (ScalarType::Boolean, ScalarValue::Boolean(value)) => {
+                Some(if *value { "then" } else { "else" }.to_owned())
             }
-            .to_owned(),
-        ),
-        ScalarValue::Number(_) | ScalarValue::String(_) => branches
-            .contains("match:some")
-            .then(|| "match:some".to_owned()),
+            _ => None,
+        };
     }
+    None
 }
 
 fn edge_is_active(
@@ -704,40 +714,31 @@ impl ConditionalDependencyGraph {
                         {
                             match evaluate_controller(expression, &locals) {
                                 ScalarEvaluation::Ok { r#type, value } => {
-                                    if let ScalarType::Optional { value_type } = &r#type {
-                                        if guard.branch.starts_with("match:") {
-                                            let branch = if matches!(value, ScalarValue::None) {
-                                                "match:none"
-                                            } else {
-                                                "match:some"
-                                            };
-                                            if branch == "match:some" && guard.branch == branch {
-                                                if let Some(binder_id) = &guard.controller_binder_id
-                                                {
-                                                    locals.insert(
-                                                        binder_id.clone(),
-                                                        ScalarEvaluation::Ok {
-                                                            r#type: value_type.as_ref().clone(),
-                                                            value,
-                                                        },
-                                                    );
-                                                }
+                                    let branch = branch_for_controller_value(
+                                        &value,
+                                        &r#type,
+                                        &HashSet::from([guard.branch.clone()]),
+                                    );
+                                    if branch.as_deref() == Some("match:some")
+                                        && guard.branch == "match:some"
+                                    {
+                                        if let (
+                                            ScalarType::Optional { value_type },
+                                            Some(binder_id),
+                                        ) = (&r#type, guard.controller_binder_id.as_ref())
+                                        {
+                                            if !matches!(value, ScalarValue::None) {
+                                                locals.insert(
+                                                    binder_id.clone(),
+                                                    ScalarEvaluation::Ok {
+                                                        r#type: value_type.as_ref().clone(),
+                                                        value,
+                                                    },
+                                                );
                                             }
-                                            return guard.branch == branch;
                                         }
                                     }
-                                    let branch =
-                                        if matches!(guard.branch.as_str(), "left" | "right") {
-                                            "right"
-                                        } else {
-                                            &guard.branch
-                                        };
-                                    branch_for_controller_value(
-                                        &value,
-                                        &HashSet::from([branch.to_owned()]),
-                                    )
-                                    .as_deref()
-                                        == Some(guard.branch.as_str())
+                                    branch.as_deref() == Some(guard.branch.as_str())
                                 }
                                 ScalarEvaluation::Error { .. } => {
                                     pending = true;
@@ -3037,11 +3038,19 @@ mod tests {
             .any(|candidate| candidate.controller_id == "inner-controller"));
         let outer_branches = outer.branches.iter().cloned().collect::<HashSet<_>>();
         assert_eq!(
-            branch_for_controller_value(&ScalarValue::Boolean(true), &outer_branches),
+            branch_for_controller_value(
+                &ScalarValue::Boolean(true),
+                &ScalarType::Boolean,
+                &outer_branches
+            ),
             Some("then".to_owned())
         );
         assert_eq!(
-            branch_for_controller_value(&ScalarValue::Boolean(false), &outer_branches),
+            branch_for_controller_value(
+                &ScalarValue::Boolean(false),
+                &ScalarType::Boolean,
+                &outer_branches
+            ),
             Some("else".to_owned())
         );
 

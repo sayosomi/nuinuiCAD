@@ -4,9 +4,9 @@ import { evaluationPayloadToResult } from "./evaluationPayload";
 import { prepareRustEvaluation } from "./rustEvaluationRunner";
 import {
   compareObservedRuntimeReplay, compareRuntimeReplay, decodeRuntimePublicationWithLegacyCardinality,
-  inspectRuntimePublication, observeRuntimePublication, replayCurrentPreparedRuntime, runtimePublicationFields
+  inspectRuntimePublication, validateDecodedRuntimePublication, observeRuntimePublication, replayCurrentPreparedRuntime, runtimePublicationFields
 } from "./runtimePublicationEvidence";
-import { equalFinite } from "./runtimePublicationEquality";
+import { equalFinite, isRuntimePublicationData } from "./runtimePublicationEquality";
 import { evaluateConditionExpressionWithTrace } from "../scalars/conditionEvaluationTrace";
 
 const payload = (): EvaluationPayload => ({
@@ -23,11 +23,41 @@ const observe = (request: object, prepared = point(), raw = payload(), current =
 
 describe("runtime publication evidence (consistency, not edit authority)", () => {
   it("covers the full typed wire and result field inventory, including scalar versions and modifier inspection", () => {
-    expect(Object.keys(runtimePublicationFields)).toHaveLength(27);
-    expect(runtimePublicationFields.computedScalarBindingVersions).toEqual({ role: "value", collection: "map", validation: "specialized-decoder" });
+    expect(Object.keys(runtimePublicationFields)).toHaveLength(28);
+    expect(runtimePublicationFields.computedScalarBindingVersions).toEqual({ role: "value", collection: "map", wireIdentity: "versionId", validation: "specialized-decoder" });
     expect(runtimePublicationFields.effectiveDrawingModifierResolutions.role).toBe("inspection");
     expect(runtimePublicationFields.labelPresentation.role).toBe("presentation");
     expect(inspectRuntimePublication(payload()).status).toBe("decoded");
+  });
+
+  it("validates all decoded collection domains and rejects non-wire data before projection",()=>{
+    const result=evaluationPayloadToResult(payload());
+    expect(validateDecodedRuntimePublication(result)).toEqual({status:"valid-decoded-publication"});
+    const inherited=Object.create(payload());
+    expect(inspectRuntimePublication(inherited)).toEqual({status:"malformed-publication"});
+    const getter=vi.fn(()=>{throw Error("must not read inherited field");});
+    const proto=Object.defineProperty(payload(),"errors",{get:getter,enumerable:true});
+    expect(inspectRuntimePublication(Object.create(proto))).toEqual({status:"malformed-publication"});
+    expect(getter).not.toHaveBeenCalled();
+    const hidden=payload();Object.defineProperty(hidden,"warnings",{enumerable:false});
+    expect(inspectRuntimePublication(hidden)).toEqual({status:"malformed-publication"});
+    const metadata=Object.defineProperty({x:0},"hidden",{value:"not wire"});
+    expect(isRuntimePublicationData(metadata)).toBe(false);
+
+    for(const [field,policy] of Object.entries(runtimePublicationFields)){
+      if(policy.collection==="scalar")continue;
+      const malformed={...result,[field]:policy.collection==="ordered"?new Map():[]};
+      expect(validateDecodedRuntimePublication(malformed)).toEqual({status:"malformed-publication",field});
+    }
+    const point=result.computedGeometry.get("p")!;
+    expect(validateDecodedRuntimePublication({...result,computedGeometry:new Map([["p",{...point,untrusted:Symbol("x")} as never]])}))
+      .toEqual({status:"malformed-publication",field:"computedGeometry"});
+    const cyclic:Record<string,unknown>={};cyclic.self=cyclic;
+    expect(isRuntimePublicationData(cyclic)).toBe(false);
+    expect(isRuntimePublicationData({get bad(){throw Error("must not read");}})).toBe(false);
+    expect(isRuntimePublicationData({fn:()=>0})).toBe(false);
+    expect(isRuntimePublicationData(new class extends Map<string,unknown>{}())).toBe(false);
+    const shared={x:0};expect(isRuntimePublicationData([shared,shared])).toBe(true);
   });
 
   it.each(["computedGeometry", "evaluatedElementIds", "effectiveVisibleElementIds", "effectiveEnabledElementIds"] as const)(
@@ -38,6 +68,27 @@ describe("runtime publication evidence (consistency, not edit authority)", () =>
       expect(() => decodeRuntimePublicationWithLegacyCardinality(raw)).toThrow("Duplicate structured Pick publication");
     }
   );
+
+  it("requires lossless canonical wire wrappers for every ordinary map channel",()=>{
+    const raw:EvaluationPayload={...payload(),
+      transformationStageGeometry:[{key:"stage:p",geometry:payload().computedGeometry[0]!}],
+      instanceBaseGeometry:[{instanceId:"i",geometry:payload().computedGeometry}],
+      effectiveDrawingModifierStrokes:[{elementId:"p",stroke:{widthPx:2,style:"solid",color:{kind:"themeRole",role:"foreground"}}}],
+      moduleParameterOccurrences:[{bindingKey:"binding:p",elementId:"p"}]
+    };
+    expect(inspectRuntimePublication(raw).status).toBe("decoded");
+    for(const field of ["transformationStageGeometry","instanceBaseGeometry","effectiveDrawingModifierStrokes","moduleParameterOccurrences"] as const){
+      const forged=structuredClone(raw);
+      Object.assign(forged[field]![0]!,{forgedOwnerId:"other"});
+      expect(inspectRuntimePublication(forged)).toEqual({status:"malformed-publication",field});
+      expect(observeRuntimePublication({},point(),forged,()=>true)).toEqual({status:"malformed-publication",field});
+    }
+    const unordered={...payload(),computedGeometry:[...payload().computedGeometry,{kind:"point" as const,elementId:"q",name:"Q",x:1,y:4}],
+      evaluatedElementIds:["p","q"],effectiveVisibleElementIds:["p","q"],effectiveEnabledElementIds:["p","q"]};
+    const reversed={...unordered,computedGeometry:[...unordered.computedGeometry].reverse(),evaluatedElementIds:[...unordered.evaluatedElementIds].reverse()};
+    const request={},a=observe(request,point(),unordered),b=observe(request,point(),reversed);
+    expect(compareObservedRuntimeReplay(a,b)).toEqual({status:"repeatable"});
+  });
 
   it("distinguishes specialized duplicate scalar rows from malformed rows",()=>{
     const binding={bindingId:"binding:x",evaluation:{status:"ok",type:{kind:"number"},value:{kind:"number",value:2}}} as const;
@@ -67,6 +118,17 @@ describe("runtime publication evidence (consistency, not edit authority)", () =>
     expect(inspectRuntimePublication({...payload(),effectiveDrawingModifierResolutions:[modifier]}).status).toBe("decoded");
     expect(inspectRuntimePublication({...payload(),effectiveDrawingModifierResolutions:[modifier,modifier]}))
       .toEqual({status:"duplicate-publication",field:"effectiveDrawingModifierResolutions"});
+  });
+
+  it("classifies missing or duplicate reached dependency branch evidence",()=>{
+    const row={controllerId:"controller:scope",branch:"then"};
+    expect(inspectRuntimePublication({...payload(),dependencyActivationSelections:[row]}).status).toBe("decoded");
+    expect(inspectRuntimePublication({...payload(),dependencyActivationSelections:[row,row]}))
+      .toEqual({status:"duplicate-publication",field:"dependencyActivationSelections"});
+    expect(inspectRuntimePublication({...payload(),dependencyActivationSelections:[{...row,branch:""}]})).toEqual({status:"malformed-publication"});
+    const a=evaluationPayloadToResult({...payload(),dependencyActivationSelections:[row]});
+    const b=evaluationPayloadToResult({...payload(),dependencyActivationSelections:[{...row,branch:"else"}]});
+    expect(compareRuntimeReplay(a,b)).toEqual({status:"replay-mismatch",fields:["dependencyActivationSelections"]});
   });
 
   it("rejects missing or empty keys on every decoded map, including instance and stage rows",()=>{
