@@ -1,3 +1,4 @@
+import { proveGeneratedRuntimeStageOwnership } from "../../test/revealCopyRuntimeOwnershipProof";
 import { describe, expect, it } from "vitest";
 import {
   compileDslDocument, parseDslSnapshot, queryDslCanvasRevealSourceTarget, projectDslRevealRuntimeTarget,
@@ -198,6 +199,10 @@ const sourceAuthorityLinks=Object.fromEntries((["canvasReveal","outputReveal","s
 ]));
 const partialLinks:Record<string,string>={
   ...sourceAuthorityLinks,
+  "condition.generatedPart/canvasReveal":"generated-runtime-stage",
+  "condition.processingStage/canvasReveal":"generated-runtime-stage",
+  "cadElement.materializedPath/canvasReveal":"generated-runtime-stage",
+  "computed.offsetLine/canvasReveal":"generated-runtime-stage",
   "authored.argument.point.offset.from/canvasReveal":"canvas-endpoint",
   "geometryTarget.sourceGeometry/canvasReveal":"canvas-endpoint",
   "referenceRole.derivedPoint/canvasReveal":"canvas-endpoint",
@@ -275,6 +280,8 @@ const view=(lines:string[])=>{
   return{source,compiled,at:(token:string)=>{const from=normalizedSource.indexOf(token);if(from<0)throw Error("Missing token "+token);return from;}};
 };
 const proofCases=[
+  {id:"generated-runtime-stage",roles:["condition.generatedPart/canvasReveal","condition.processingStage/canvasReveal",
+    "cadElement.materializedPath/canvasReveal","computed.offsetLine/canvasReveal"],run:proveGeneratedRuntimeStageOwnership},
   {id:"canvas-endpoint",roles:["baseline.canvasOperand/canvasReveal","authored.argument.point.offset.from/canvasReveal",
     "geometryTarget.sourceGeometry/canvasReveal","referenceRole.derivedPoint/canvasReveal","authoredTarget.geometry-reference/canvasReveal","canvasTarget.semantic/canvasReveal","condition.endpoint/canvasReveal"],run:()=>{
     const {source,compiled,at}=view(["nui 1","line L=segment(start:(0,0),end:(10,0))","point P=offset(from:L#end,dx:1,dy:0)"]);
