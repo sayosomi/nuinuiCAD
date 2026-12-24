@@ -379,7 +379,43 @@ const proveTypedValues=()=>{
  expect(elements.some(element=>element.name==="Pure"||element.name==="Alias")).toBe(false);
 };
 const typedValueGapLinks=new Set(["geometryTarget.collectionIndex/sourceCopy","geometryTarget.recordFieldValue/sourceCopy"]);
+const exportCases=[
+ ["Alias:",1,"Edge",[],["authored.statement.moduleExportBlock.public-name","authored.module.moduleExportSlot","authored.exportEntryField.name"]],
+ ["G::Edge",1,"Edge",[],["authored.statement.moduleExportBlock.target-path","authored.exportEntryField.referenceOperand","authored.exportEntryField.moduleBodyPath","authored.exportEntryField.targetSegments","authored.module.moduleSource"]],
+ ["Tip,",1,"Tip",[],["authored.statement.moduleExportBlock.shorthand"]],
+ ["const Pure",7,null,["::Pure","Pure"],["authored.statement.moduleExportBlock.direct-const"]],
+ ["module M",7,null,[],["authored.statement.moduleDefinition.name","authored.lexical.moduleDefinition","authored.module.moduleDefinition"]]
+] as const;
+const exportNA=new Set(exportCases.flatMap(([, ,provider,choices,roles])=>roles.flatMap(role=>["outputReveal",...(provider===null?["canvasReveal"]:[]),...(provider===null&&choices.length===0?["sourceCopy"]:[])].map(op=>role+"/"+op))));
+const exportSourceCopyGaps=new Set(exportCases.filter(([, ,provider])=>provider!==null).flatMap(([, , , ,roles])=>roles.map(role=>role+"/sourceCopy")));
+const proveExportOwners=()=>{
+ const {source,compiled,at}=view(["nui 1","module M() {","namespace G {","line Edge=segment(start:(1,2),end:(10,2))","}","point Tip=coordinate(x:3,y:4)","const N:number=3","export { Alias: G::Edge, Tip, const Pure:point=coordinate(x:6,y:7), Size:N }","}","instance One=M()","layout L {","place One(at:(0,0))","}","svg S(layout:L,layers:[default])"]);
+ const elements=compiled.document!.elements;
+ for(const [token,offset,provider,choices] of exportCases){
+   const position=at(token)+offset;
+   const canvas=queryDslCanvasRevealSourceTarget({source,compiled,position});
+   if(provider===null)expect(canvas).toEqual({status:"failed",reason:"no-target"});
+   else{
+    expect(canvas).toMatchObject({status:"resolved",target:{kind:"semantic",semantic:{kind:"geometry-reference",exactOccurrence:"export-entry",reference:{target:{kind:"sourceGeometry"}}}}});
+    if(canvas.status!=="resolved")throw Error("Missing exact export");
+    const id=elements.find(row=>row.name===provider)!.id;
+    expect(projectDslRevealRuntimeTarget({target:canvas.target,compiled,elements,moduleGeometryRuntime:compiled.moduleGeometryRuntime})).toEqual({candidates:[id],ownerCandidates:[]});
+   }
+   expect(queryDslOutputPreviewRevealSourceTarget({source,compiled,position})).toEqual({status:"failed",reason:"no-target"});
+   expect(queryDslSourceGeometryReferenceCopy(source,compiled,position).map(choice=>choice.text)).toEqual(choices);
+ }
+ const position=at("instance One")+9;
+ const instance=elements.find(row=>row.name==="One")!;
+ const canvas=queryDslCanvasRevealSourceTarget({source,compiled,position}),output=queryDslOutputPreviewRevealSourceTarget({source,compiled,position});
+ if(canvas.status!=="resolved"||output.status!=="resolved"||output.target.kind!=="group")throw Error("Missing exact module instance owner");
+ expect(projectDslRevealRuntimeTarget({target:canvas.target,compiled,elements,moduleGeometryRuntime:compiled.moduleGeometryRuntime}).candidates).toEqual([instance.id]);
+ expect(projectDslOutputPreviewRevealRuntimeTarget({target:output.target,compiled,elements,moduleGeometryRuntime:compiled.moduleGeometryRuntime})).toMatchObject({status:"resolved",target:{runtimeElementIds:[instance.id]}});
+ expect(queryDslSourceGeometryReferenceCopy(source,compiled,position)).toEqual([]);
+};
 const semanticRoleProofs=[
+ {id:"module-export-owner",roles:[...exportCases.flatMap(([, , , ,roles])=>roles.flatMap(role=>["canvasReveal","outputReveal","sourceCopy"].map(op=>role+"/"+op))),
+  ...["authored.statement.moduleInstance.name","authored.lexical.moduleInstance","authored.module.moduleInstance"].flatMap(role=>["canvasReveal","outputReveal","sourceCopy"].map(op=>role+"/"+op)),
+  "cadElement.moduleInstance/canvasReveal","cadElement.moduleInstance/outputReveal"],run:proveExportOwners},
  {id:"typed-value-owners",roles:[...["geometryValue","collectionIndex","recordFieldValue"].flatMap(kind=>["canvasReveal","outputReveal","sourceCopy"].map(op=>"geometryTarget."+kind+"/"+op)),
   ...["collectionValueLength","sourceGeometryProperty","geometryCollectionIndexProperty","geometryValueProperty","recordField"].flatMap(kind=>["canvasReveal","outputReveal"].map(op=>"propertyTarget."+kind+"/"+op)),
   ...operations.map(op=>"condition.immutableValue/"+op)],run:proveTypedValues},
@@ -422,8 +458,8 @@ const ledger=[...authoredRows,...semanticRows,...conditionRows,...baselineRows].
     const partial=[...new Set([...[partialLinks[link],stage45PartialLinks[link],stage6PartialLinks[link],stage6ExtraLinks[link],generatedShapePartialLinks[link],registeredHostLinks[link]].filter((value):value is string=>!!value),...(integratedPartialLinks[link]?[integratedPartialLinks[link]]:[]),...(retiredMutationLinks[link]?[retiredMutationLinks[link]]:[]),...proofs.slice(1)])];
     if(registeredHostCompleteLinks.has(link)&&!integratedCompleteLinks.has(link))return[operation,{status:"registered-proof",evidence:"registered-canvas-host",reason:"Actual required Host case registration and matching independent control; execution required by full Node CI.",partialEvidence:partial.filter(value=>value!=="registered-canvas-host")}];
     if(integratedCompleteLinks.has(link))return[operation,{...proved("combined-real-runtime","Exact combined saved/local real runtime fixture, distinct authored owner, placement and legal reference as applicable."),partialEvidence:partial.filter(value=>value!=="combined-real-runtime")}];
-    if(proof&&(structuralNegativeLinks.has(link)||link==="condition.immutableValue/canvasCopy"))return[operation,{...na("Structural or output declaration has no independent geometry target in this operation."),partialEvidence:[proof,...partial]}];
-    if(proof&&(generatedHeadCopyGaps.has(link)||typedValueGapLinks.has(link)))return[operation,{status:"known-unsupported",issue:3027,evidence:proof,reason:"Pre-existing Source Copy gap reproduced on protected main; Reveal remains classified separately.",...(partial.length?{partialEvidence:partial}:{})}];
+    if(proof&&(structuralNegativeLinks.has(link)||exportNA.has(link)||link==="condition.immutableValue/canvasCopy"||["authored.statement.moduleInstance.name/sourceCopy","authored.lexical.moduleInstance/sourceCopy","authored.module.moduleInstance/sourceCopy"].includes(link)))return[operation,{...na("Structural or output declaration has no independent geometry target in this operation."),partialEvidence:[proof,...partial]}];
+    if(proof&&(generatedHeadCopyGaps.has(link)||typedValueGapLinks.has(link)||exportSourceCopyGaps.has(link)))return[operation,{status:"known-unsupported",issue:3027,evidence:proof,reason:"Pre-existing Source Copy gap reproduced on protected main; Reveal remains classified separately.",...(partial.length?{partialEvidence:partial}:{})}];
     if(proof&&declarationNonGeometryLinks.has(link))return[operation,{...na("Non-geometric presentation element: the actual registered source/selected reference proof must return no copyable geometry."),partialEvidence:[proof,...partial]}];
     if(proof)return[operation,{...proved(proof,
       (row.id==="authored.argument.line.polyline.points"||row.id==="authored.generated.extract.source")&&operation==="canvasReveal"
