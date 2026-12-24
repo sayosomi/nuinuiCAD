@@ -1,3 +1,4 @@
+import { runtimeElementPublicationContracts } from "./runtimeElementPublication";
 import type { OrderedStyleContribution } from "./cadDocumentTypes";
 import type { ExampleDrawingStyleContext } from "./cadDocumentTypes";
 import type {
@@ -353,13 +354,10 @@ export const effectiveDrawingModifierStrokeById = <T extends ActivityElement>(
  * user-facing name" - these five are always DSL bare statements with no name
  * slot at all (see dslConstructions.ts's "mutation" category).
  */
-export const elementTypesWithoutOwnDrawableGeometry = new Set<CadElementType>([
-  "edge",
-  "extendTrim",
-  "move",
-  "symmetricMove",
-  "pathReverse"
-]);
+export const elementTypesWithoutOwnDrawableGeometry = new Set<CadElementType>(
+  (Object.keys(runtimeElementPublicationContracts) as CadElementType[]).filter(type =>
+    runtimeElementPublicationContracts[type].kind==="mutation")
+);
 
 export const elementTypeSupportsHiddenActivity = (elementType: CadElementType) =>
   isContainerElementType(elementType) || !elementTypesWithoutOwnDrawableGeometry.has(elementType);

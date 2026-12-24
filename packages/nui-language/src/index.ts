@@ -160,6 +160,7 @@ export * from "./model/cadIds";
 export * from "./model/containers";
 export * from "./model/drawingModifierInspection";
 export * from "./model/elementActivity";
+export * from "./model/runtimeElementPublication";
 export * from "./model/geometryValueOccurrence";
 export * from "./model/groups";
 export { runtimeAncestors, runtimeDescendantIds } from "./model/containers";

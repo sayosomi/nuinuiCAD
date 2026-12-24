@@ -2329,3 +2329,37 @@ describe("#2570 S2a registered transformCopy slot command (contract fixture)", (
     });
 
 });
+
+describe("#3013 static compiler census with saved nested Modules",()=>{
+  it("enumerates exact drawable and immutable value identities for two call paths",async()=>{
+    const lib=["nui 1","module Nested(base:point) {",
+      "point Mark=offset(from:base,dx:2,dy:4)",
+      'text Caption=label(text:"label",anchor:base+(1,2),size:3)',
+      "export { Mark }","}","export module Part(base:point) {",
+      "instance Inner=Nested(base:base)","point Mark=from(source:Inner.Mark)","export { Mark }","}"].join("\n");
+    const source=["nui 1",'import "./lib.nui" as lib',
+      "point A=coordinate(x:0,y:0)","point B=coordinate(x:80,y:20)",
+      "instance Work=lib::Part(base:A)","instance Other=lib::Part(base:B)",
+      "point Read=offset(from:Work.Mark,dx:1,dy:1)"].join("\n");
+    const from=source.indexOf("base:A")+5;
+    await setupNative(source,from,"A",async({currentCompleted,rust})=>{
+      const compiled=await currentCompleted(source);
+      const {prepareRustEvaluation}=await import("../../src/geometry/rustEvaluationRunner");
+      const {staticRuntimePublicationCensus,verifyStaticRuntimePublicationCensus}=await import("../../src/geometry/runtimePublicationCensus");
+      const prepared=prepareRustEvaluation(compiled.document.elements,buildEvaluationOptions({compiledDocument:compiled,evaluationLimitIndex:undefined}));
+      const native=evaluationPayloadToResult(await rust.evaluateInput(prepared.input));
+      expect(native.errors).toEqual([]);
+      const census=staticRuntimePublicationCensus(compiled,prepared);
+      if(census.status!=="static-census")throw Error("Expected static saved Module census: "+census.status);
+      expect(verifyStaticRuntimePublicationCensus(census.census,native)).toEqual({status:"static-census-matches"});
+      expect(census.census.instances.size).toBe(4);
+      const inline=[...census.census.values].filter(([,row])=>row.occurrence.sourceStatementId.includes("inline-point-offset"));
+      expect(inline).toHaveLength(2);
+      expect(inline[0]![1].occurrence.instancePath).not.toEqual(inline[1]![1].occurrence.instancePath);
+      const instanceRows=new Map(native.instanceBaseGeometry),first=[...instanceRows.keys()][0]!;
+      instanceRows.delete(first);
+      expect(verifyStaticRuntimePublicationCensus(census.census,{...native,instanceBaseGeometry:instanceRows}))
+        .toEqual({status:"missing-publication",field:"instanceBaseGeometry",key:first});
+    },undefined,undefined,lib);
+  });
+});

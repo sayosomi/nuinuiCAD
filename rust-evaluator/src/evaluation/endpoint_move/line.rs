@@ -1,6 +1,5 @@
 use serde_json::{json, Value};
 
-use super::super::math::normalize_degrees;
 use super::super::point_anchor::computed_point;
 use super::super::types::Point as ComputedPoint;
 use super::primitives::{
@@ -97,11 +96,4 @@ pub(super) fn move_line_endpoint(
         },
         EndpointMoveResult::Geometry,
     )
-}
-
-pub(super) fn reversed_angle(angle: &Value) -> Value {
-    angle
-        .as_f64()
-        .map(|value| json!(normalize_degrees(value + 180.0)))
-        .unwrap_or(Value::Null)
 }
