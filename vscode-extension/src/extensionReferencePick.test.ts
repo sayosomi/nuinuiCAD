@@ -4434,7 +4434,7 @@ describe("#2570 S2a registered transformCopy slot command (contract fixture)", (
       `point Measured = coordinate(${coordinate}) // keep`, "point After = offset(from:Measured,dx:2,dy:3)",
       ...Array.from({ length: depth }, () => "}"), "instance Saved = lib::Mark()", ...(example ? ["}"] : []), ""
     ].join("\n");
-    await setupNative(source, source.indexOf("<?>"), "<?>", async ({ doc, host, proof, runAndWaitForPickStart, replies, patches, rust, emit, undo, savedPath, pickListenerCount, waitForPickRetirement, currentCompleted }) => {
+    await setupNative(source, source.indexOf("<?>"), "<?>", async ({ doc, host, proof, runAndWaitForPickStart, patches, rust, emit, undo, savedPath, pickListenerCount, waitForPickRetirement, currentCompleted }) => {
       const native = doc as unknown as vscode.TextDocument;
       const semantic = await host.unassignedReferencePickSemanticSnapshotFor(native, proof.to);
       const draft = semantic?.compiled.unassignedReferenceDraft?.compiled;
