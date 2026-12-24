@@ -132,6 +132,58 @@ fn issue1591_offset_line_endpoint_extension_and_truncation_retain_base_line_ids(
 }
 
 #[test]
+fn endpoint_move_reuses_tangent_measurement_past_directionless_terminal_segments() {
+    for kind in ["offsetLine", "joinedPath"] {
+        for reversed in [false, true] {
+            let mut path = endpoint_move_path(kind);
+            let tiny = 1e-12;
+            let (a, b, c, d, terminal, opposite, target, expected) = if reversed {
+                (
+                    10.0,
+                    10.0 - tiny / 3.0,
+                    10.0 - 2.0 * tiny / 3.0,
+                    10.0 - tiny,
+                    "end",
+                    "start",
+                    5.0,
+                    180.0,
+                )
+            } else {
+                (
+                    0.0,
+                    tiny / 3.0,
+                    2.0 * tiny / 3.0,
+                    tiny,
+                    "start",
+                    "end",
+                    5.0,
+                    0.0,
+                )
+            };
+            let short = json!({"kind":"bezier","start":{"x":a,"y":0.0},
+                "control1":{"x":b,"y":0.0},"control2":{"x":c,"y":0.0},"end":{"x":d,"y":0.0},"length":tiny});
+            let mut straight = json!({"kind":"line","start":{"x":d,"y":0.0},"end":{"x":10.0,"y":0.0},"length":10.0-tiny});
+            let segments = if reversed {
+                straight["start"]["x"] = json!(0.0);
+                straight["end"]["x"] = json!(d);
+                let mut short = short;
+                short["start"]["x"] = json!(d);
+                short["control1"]["x"] = json!(c);
+                short["control2"]["x"] = json!(b);
+                short["end"]["x"] = json!(a);
+                vec![straight, short]
+            } else {
+                vec![short, straight]
+            };
+            path["segments"] = json!(segments);
+            let moved = move_path_endpoint(&path, opposite, target, 0.0);
+            assert_eq!(moved[format!("{terminal}TangentAngleDeg")], json!(expected));
+            assert_eq!(moved["segments"].as_array().unwrap().len(), 2);
+        }
+    }
+}
+
+#[test]
 fn edge_extends_and_trims_two_line_endpoints() {
     let result = evaluate_document_input(EvaluationInput {
         inspection_selector: None,

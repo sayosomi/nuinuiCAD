@@ -18,8 +18,9 @@ import type {
   GeometryValueEvaluationError,
   GeometryMutationExecution
 } from "../types/geometry";
-import type { ComputedBezierSegment, ComputedGeometryValueEntry, ComputedOffsetLineSegment,
-  ComputedPolylineSegment, MirrorCopyPreview } from "./evaluationTypes";
+import type { ComputedBezierSegment, ComputedGeometryValue, ComputedGeometryValueEntry, ComputedGeometryValueOffsetLineSegment,
+  ComputedGeometryValueBezierSegment, ComputedGeometryValuePolylineSegment, ComputedOffsetLineSegment,
+  MirrorCopyPreviewGroup, ComputedPolylineSegment, MirrorCopyPreview } from "./evaluationTypes";
 import { geometryValueOccurrenceKey, isTextAnchorPosition } from "@nuinuicad/nui-language";
 import type { BindingId } from "@nuinuicad/nui-language";
 import type { BindingVersionId } from "@nuinuicad/nui-language";
@@ -441,7 +442,11 @@ const string: TerminalField = value => typeof value === "string";
 const bool: TerminalField = value => typeof value === "boolean";
 const nullable = (check: TerminalField): TerminalField => value => value === null || check(value);
 const optional = (check: TerminalField): TerminalField => value => value === undefined || check(value);
-const arrayOf = (check: TerminalField): TerminalField => value => Array.isArray(value) && value.every(check);
+const arrayOf = (check: TerminalField): TerminalField => value => {
+  if(!Array.isArray(value)||Object.keys(value).length!==value.length)return false;
+  for(let index=0;index<value.length;index++)if(!Object.hasOwn(value,index)||!check(value[index]))return false;
+  return true;
+};
 const literal = (expected: string): TerminalField => value => value === expected;
 const fields = (shape: Readonly<Record<string, TerminalField>>): TerminalField => {
   const entries = Object.entries(shape);
@@ -458,18 +463,18 @@ const pointShape = { ...identityFields, kind: literal("point"), x: finite, y: fi
 const point = fields(pointShape);
 const ends = { start: point, end: point };
 const openEnds = { start: nullable(point), end: nullable(point) };
-const polylineSegmentShape = { kind: literal("line"), ...ends, length: finite } satisfies
-  TerminalShape<ComputedPolylineSegment>;
-const polylineSegment = fields(polylineSegmentShape);
-const bezierSegment = fields({
-  ...ends, startPointId: nullableId, endPointId: nullableId, control1: xy, control2: xy
-} satisfies TerminalShape<ComputedBezierSegment>);
-const arcCenter = { center: point, radius: finite, startAngleDeg: finite, sweepAngleDeg: finite };
-const pathSegmentShapes = {
-  line: polylineSegmentShape,
-  bezier: { kind: literal("bezier"), ...ends, control1: xy, control2: xy, length: finite },
-  arc: { kind: literal("arc"), ...ends, ...arcCenter, length: finite }
-} satisfies { [K in ComputedOffsetLineSegment["kind"]]: TerminalShape<Extract<ComputedOffsetLineSegment, { kind: K }>> };
+const pathSegmentShapesFor=(coordinate:TerminalField)=>({
+  line:{kind:literal("line"),start:coordinate,end:coordinate,length:finite},
+  bezier:{kind:literal("bezier"),start:coordinate,control1:xy,control2:xy,end:coordinate,length:finite},
+  arc:{kind:literal("arc"),center:coordinate,start:coordinate,end:coordinate,radius:finite,startAngleDeg:finite,sweepAngleDeg:finite,length:finite}
+});
+const pathSegmentShapes=pathSegmentShapesFor(point) satisfies {
+  [K in ComputedOffsetLineSegment["kind"]]:TerminalShape<Extract<ComputedOffsetLineSegment,{kind:K}>>
+};
+const polylineSegmentShape=pathSegmentShapes.line satisfies TerminalShape<ComputedPolylineSegment>;
+const polylineSegment=fields(polylineSegmentShape);
+const bezierSegment=fields({...ends,startPointId:nullableId,endPointId:nullableId,control1:xy,control2:xy} satisfies TerminalShape<ComputedBezierSegment>);
+const arcCenter={center:point,radius:finite,startAngleDeg:finite,sweepAngleDeg:finite};
 
 const byKind = (shapes: Readonly<Record<string, Readonly<Record<string, TerminalField>>>>): TerminalField => {
   const checks = new Map(Object.entries(shapes).map(([kind, shape]) => [kind, fields(shape)]));
@@ -518,6 +523,36 @@ const terminalGeometryShapes = {
   }
 } satisfies { [K in ComputedGeometry["kind"]]: TerminalShape<Extract<ComputedGeometry, { kind: K }>> };
 export const isComputedGeometryPublicationShape = byKind(terminalGeometryShapes);
+
+// Immutable drawing values and mirror previews have no drawable identity;
+// use their declared coordinate-only wire representation, with the same
+// primitive path segment validation as ordinary drawables.
+const geometryValueSegment=byKind(pathSegmentShapesFor(xy) satisfies {
+  [K in ComputedGeometryValueOffsetLineSegment["kind"]]:TerminalShape<Extract<ComputedGeometryValueOffsetLineSegment,{kind:K}>>
+});
+const valueEnds={start:xy,end:xy};
+const valuePathFields={start:nullable(xy),end:nullable(xy),segments:arrayOf(geometryValueSegment),closed:bool,length:finite,...tangents};
+const valueShapes={
+  point:{kind:literal("point"),x:finite,y:finite},
+  line:{kind:literal("line"),...valueEnds,length:finite,startAngleDeg:nullableNumber,endAngleDeg:nullableNumber,...tangents},
+  arcLine:{kind:literal("arcLine"),...valueEnds,center:xy,radius:finite,startAngleDeg:finite,endAngleDeg:finite,sweepAngleDeg:finite,
+    startTangentAngleDeg:finite,endTangentAngleDeg:finite,length:finite},
+  bezierCurve:{kind:literal("bezierCurve"),length:finite,segments:arrayOf(fields({...valueEnds,control1:xy,control2:xy} satisfies TerminalShape<ComputedGeometryValueBezierSegment>))},
+  polyline:{kind:literal("polyline"),...valueEnds,...tangents,length:finite,closed:bool,
+    segments:arrayOf(fields({...valueEnds,length:finite} satisfies TerminalShape<ComputedGeometryValuePolylineSegment>))},
+  offsetLine:{kind:literal("offsetLine"),...valuePathFields},
+  joinedPath:{kind:literal("joinedPath"),...valuePathFields,extractionStations:optional(extractionStations)}
+} satisfies {[K in ComputedGeometryValue["kind"]]:TerminalShape<Extract<ComputedGeometryValue,{kind:K}>>};
+export const isComputedGeometryValuePublicationShape=byKind(valueShapes);
+
+const validatedBy=(parse:(value:unknown,path:string)=>unknown):TerminalField=>value=>{
+  try{parse(value,"preview");return true;}catch{return false;}
+};
+const previewStroke=fields({widthPx:validatedBy(parseModifierWidth),style:validatedBy(parseModifierStyle),color:validatedBy(parseModifierColor)} satisfies TerminalShape<DrawingModifierStroke>);
+const previewGroup=fields({sourceElementId:optional(string),closed:bool,segments:value=>Array.isArray(value)&&value.length>0&&arrayOf(geometryValueSegment)(value),
+  stroke:previewStroke,fill:nullable(fields({color:validatedBy(parseModifierColor),opacity:validatedBy(parseModifierFillOpacity)}))} satisfies TerminalShape<MirrorCopyPreviewGroup>);
+export const isMirrorCopyPreviewPublicationShape=fields({groups:value=>Array.isArray(value)&&value.length>0&&arrayOf(previewGroup)(value)} satisfies TerminalShape<MirrorCopyPreview>);
+
 
 const selectedModuleBaseGeometry = (
   entries: EvaluationPayload["instanceBaseGeometry"], selected: readonly ElementId[]

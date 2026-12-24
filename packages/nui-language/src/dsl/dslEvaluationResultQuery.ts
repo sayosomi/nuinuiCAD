@@ -1,3 +1,4 @@
+import { runtimeElementPublicationContract, type RuntimeDrawablePublicationKind } from "../model/runtimeElementPublication";
 import type { DslStatement } from "./dslTypes";
 import { proveGraphDefinitionCarryRead, proveGraphDefinitionLineRead, proveGraphLineRead, proveGraphRootGeneratedLineRead, proveGraphRootMappedPointRead } from "./dslGraphGeometrySourceProof";
 import { legacyConsumedAddress } from "./dslSelectedLegacyNumericProvenance";
@@ -1554,23 +1555,20 @@ export type DslPointEvaluationResultTarget = {
   offset: number;
 };
 
-export type DslDrawableEvaluationPublicationKind =
-  | "point" | "line" | "arcLine" | "bezierCurve" | "offsetLine" | "joinedPath" | "polyline" | "text" | "image";
+export type DslDrawableEvaluationPublicationKind = RuntimeDrawablePublicationKind;
 
 export type DslDrawableEvaluationResultTarget = DslPointEvaluationResultTarget & {
   allowedKinds: readonly DslDrawableEvaluationPublicationKind[];
 };
 
 const drawablePublicationKinds = (element: CadElement): readonly DslDrawableEvaluationPublicationKind[] | null => {
-  if (element.type !== "materializedPoint" && isPointElement(element)) return ["point"];
-  switch (element.type) {
-    case "line": case "angleLengthLine": case "commonTangentLine": return ["line"];
-    case "arcLine": case "threePointArcLine": case "cornerRadiusArcLine": return ["arcLine"];
-    case "bezierCurve": case "offsetLine": case "joinedPath": case "polyline": case "text": case "image":
-      return [element.type];
-    case "splitLine": return ["line", "arcLine", "bezierCurve", "offsetLine", "joinedPath", "polyline"];
-    default: return null;
-  }
+  // Existing ordinary source-inspection policy requires separate receipts
+  // for materialized and copy geometry, even though their publication
+  // channel is known. Do not extend command admission here.
+  if (element.type==="materializedPoint"||element.type==="materializedLine"||
+      element.type==="materializedPath"||element.type==="copyLine")return null;
+  const publication=runtimeElementPublicationContract(element.type);
+  return publication.kind==="drawable"?publication.allowedKinds:null;
 };
 
 const provenOrdinaryScope = (compiled: CompiledDslDocument, index: number, sourceRevision: number,

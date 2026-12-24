@@ -1,13 +1,13 @@
 use serde_json::{json, Value};
 
 use super::super::bezier_math::Point as BmPoint;
+use super::super::offset_types::offset_line_endpoint_measurements_from_values;
 use super::super::point_anchor::computed_point;
 use super::super::split_line_evaluator::{
     best_sample_hit, refine_offset_sample_hit, split_offset_segment, SampleKind, SampleSegment,
 };
 use super::super::types::Point as ComputedPoint;
-use super::line::reversed_angle;
-use super::primitives::{angle_from_to, value_point, Point, EPSILON, TOLERANCE_MM};
+use super::primitives::{value_point, Point, EPSILON, TOLERANCE_MM};
 use super::EndpointMoveResult;
 
 fn to_bm_point(point: Point) -> BmPoint {
@@ -118,10 +118,6 @@ fn segment_endpoint(segment: &Value, key: &str) -> Option<Point> {
     segment.get(key).and_then(value_point)
 }
 
-fn direction_angle(direction: Point) -> Value {
-    angle_from_to(Point { x: 0.0, y: 0.0 }, direction)
-}
-
 fn endpoint_metadata(segments: &[Value]) -> (Value, Value, Value, Value) {
     let start = segments
         .first()
@@ -133,16 +129,8 @@ fn endpoint_metadata(segments: &[Value]) -> (Value, Value, Value, Value) {
         .and_then(|segment| segment.get("end"))
         .cloned()
         .unwrap_or(Value::Null);
-    let start_tangent = segments
-        .first()
-        .and_then(segment_start_forward)
-        .map(direction_angle)
-        .unwrap_or(Value::Null);
-    let end_tangent = segments
-        .last()
-        .and_then(segment_end_forward)
-        .map(|direction| reversed_angle(&direction_angle(direction)))
-        .unwrap_or(Value::Null);
+    let (_, _, start_tangent, end_tangent) =
+        offset_line_endpoint_measurements_from_values(segments);
     (start, end, start_tangent, end_tangent)
 }
 

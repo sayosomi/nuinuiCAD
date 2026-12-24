@@ -1,4 +1,4 @@
-import { evaluationPayloadToResult, isComputedGeometryPublicationShape, ScalarOutputDecodeError, DrawingModifierInspectionDecodeError, type EvaluationPayload } from "./evaluationPayload";
+import { evaluationPayloadToResult, isComputedGeometryPublicationShape, isComputedGeometryValuePublicationShape, isMirrorCopyPreviewPublicationShape, ScalarOutputDecodeError, DrawingModifierInspectionDecodeError, type EvaluationPayload } from "./evaluationPayload";
 import { equalFinite } from "./runtimePublicationEquality";
 import type { EvaluationResultWithDrawingModifierInspection } from "../model/drawingModifierInspectionRuntime";
 import type { PreparedRustEvaluation } from "./rustEvaluationRunner";
@@ -13,7 +13,7 @@ type PublicationField = {
   role: PublicationRole;
   collection: "map" | "set" | "ordered" | "scalar";
   /** Existing schema owner; finite-wire does not certify the domain shape. */
-  validation: "drawable" | "instance-drawables" | "specialized-decoder" | "finite-wire" | "primitive";
+  validation: "drawable" | "instance-drawables" | "immutable-value" | "mirror-preview" | "specialized-decoder" | "finite-wire" | "primitive";
   required?: true;
   /** The existing structured Pick decoder already enforces this cardinality. */
   legacyCardinality?: true;
@@ -21,9 +21,9 @@ type PublicationField = {
 export const runtimePublicationFields = {
   labelPresentation: { role: "presentation", collection: "scalar", validation: "finite-wire" },
   computedGeometry: { role: "geometry", collection: "map", legacyCardinality: true, validation: "drawable", required: true },
-  mirrorCopyPreviews: { role: "geometry", collection: "map", legacyCardinality: true, validation: "finite-wire" },
+  mirrorCopyPreviews: { role: "geometry", collection: "map", legacyCardinality: true, validation: "mirror-preview" },
   transformationStageGeometry: { role: "stage", collection: "map", legacyCardinality: true, validation: "drawable" },
-  computedGeometryValues: { role: "value", collection: "map", legacyCardinality: true, validation: "finite-wire" },
+  computedGeometryValues: { role: "value", collection: "map", legacyCardinality: true, validation: "immutable-value" },
   geometryValueErrors: { role: "diagnostic", collection: "ordered", validation: "finite-wire" },
   preMutationGeometry: { role: "stage", collection: "map", legacyCardinality: true, validation: "drawable" },
   geometryMutationExecutions: { role: "runtime-control", collection: "ordered", validation: "finite-wire" },
@@ -112,6 +112,10 @@ export const inspectRuntimePublication = (raw: EvaluationPayload): DecodedPublic
           [...table.values()].some(row=>!isComputedGeometryPublicationShape(row)))) return {status:"malformed-publication",field};
       if (validation==="instance-drawables" && (!(table instanceof Map) || [...table.values()].some(rows=>
           !Array.isArray(rows)||rows.some(row=>!isComputedGeometryPublicationShape(row))))) return {status:"malformed-publication",field};
+      if(validation==="immutable-value"&&(!(result.computedGeometryValues instanceof Map)||[...result.computedGeometryValues.values()].some(row=>
+          !row||!isComputedGeometryValuePublicationShape(row.value))))return {status:"malformed-publication",field};
+      if(validation==="mirror-preview"&&(!(table instanceof Map)||[...table.values()].some(row=>
+          !isMirrorCopyPreviewPublicationShape(row))))return {status:"malformed-publication",field};
       if (validation==="primitive"&&collection==="set"&& (!(table instanceof Set)||[...table].some(id=>typeof id!=="string"||!id))) {
         return {status:"malformed-publication",field};
       }

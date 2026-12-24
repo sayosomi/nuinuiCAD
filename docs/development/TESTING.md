@@ -85,6 +85,18 @@ must still establish its specific semantic result before a source write.
 Registered interaction regressions should reach confirmation, actual source
 edit, reevaluation and native Undo/Redo, not stop at candidate publication.
 
+The explicit native edit-proof transport records the correlated stdio
+request and response at the owning Rust process. A different or retired
+process, a substituted result, and post-receipt mutation must not qualify
+as the same observation. Ordinary Canvas evaluation does not retain these
+extra receipts. Transport custody cannot establish that the kernel computed
+the correct semantics; use the compiler-owned publication census and the
+operation-specific proof. The static census currently checks drawable,
+preview, immutable geometry-value, visibility/evaluation, and Module-base
+publication channels; dynamic control, scalar-version and transformation
+stage obligations require their separate canonical evidence. An unsupported
+census is not a successful complete proof.
+
 ## Performance verification
 
 Performance measurement is optional by default for ordinary features, fixes,
