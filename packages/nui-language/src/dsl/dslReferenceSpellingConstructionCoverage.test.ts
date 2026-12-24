@@ -2,6 +2,7 @@ import { describe,expect,it } from "vitest";
 import { compileDslDocument } from "./dslDocument";
 import { parseDslSnapshot } from "./dslParser";
 import { queryDslReferenceSpellingEdits } from "./dslReferenceSpellingQuery";
+import { createDslSemanticOccurrenceIndex,dslSemanticIdentityKey,dslSemanticReferenceOccurrenceAt } from "./dslSemanticOccurrenceIndex";
 import { identifierConstructionBase,identifierConstructionProofs,identifierBuiltinProofs } from "../../test-support/identifierConstructionProofs";
 
 // Each fixture supplies authored inputs independent of any occurrence index.
@@ -98,6 +99,7 @@ describe("current construction and builtin reference spelling witness matrix",()
     const direction=expected[p.id];
     expect(direction?.length).toBe(references.length);
     const original=compile(base+"\n"+body+"\n}");
+    const originalIndex=createDslSemanticOccurrenceIndex(original.compiled);
     references.forEach((m,i)=>{
       const from=base.length+1+m.index!,to=from+m[0].length;
       const long="::Box::"+m[0];
@@ -108,6 +110,13 @@ describe("current construction and builtin reference spelling witness matrix",()
       if(direction![i]==="B"){
         expect(expand).toEqual({from,to,expectedText:m[0],newText:long});
         expect(shorten).toEqual({from,to:from+long.length,expectedText:long,newText:m[0]});
+        // The #2943 canonical occurrence authority must agree after the
+        // independent literal edit, including the terminal of a qualified path.
+        const originalOccurrence=dslSemanticReferenceOccurrenceAt(original.compiled,originalIndex,from+1);
+        const qualifiedOccurrence=dslSemanticReferenceOccurrenceAt(qualified.compiled,createDslSemanticOccurrenceIndex(qualified.compiled),from+7);
+        expect(originalOccurrence?.kind).toBe("reference");
+        expect(qualifiedOccurrence?.kind).toBe("reference");
+        expect(dslSemanticIdentityKey(qualifiedOccurrence!.identity)).toBe(dslSemanticIdentityKey(originalOccurrence!.identity));
       }else{
         expect(expand).toBeUndefined();expect(shorten).toBeUndefined();
       }
