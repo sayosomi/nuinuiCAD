@@ -609,7 +609,7 @@ export const startVscodeReferencePickCanvasSession = ({
   evaluationIsCurrent: boolean;
   candidateSnapshot?: VscodeReferencePickCanvasSnapshot;
   stagePublicationProof?: StructuredRuntimePublicationProof;
-  immutableValuePublicationProof?: StructuredRuntimePublicationProof;
+  immutableValuePublicationProof?: StructuredRuntimePublicationProof|null;
   /** Probe a pinned authority before falling back to incomplete-source projection. */
   requireCandidates?: boolean;
   browseOnly?: boolean;

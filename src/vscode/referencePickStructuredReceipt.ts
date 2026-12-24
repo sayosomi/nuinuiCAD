@@ -362,7 +362,10 @@ export const occupiedConstructionReceiverIds=(execution:LastGoodDslDocument,targ
  * drawable. Prove each receiver's exact lowered slot and native publication
  * before treating the old value as an empty UI selection. */
 export const occupiedImmutableGeometryValueReceipt=(compiled:LastGoodDslDocument,target:DslReferencePickTarget,
-  native:EvaluationResult,publicationProof?:StructuredRuntimePublicationProof)=>{
+  native:EvaluationResult,publicationProof?:StructuredRuntimePublicationProof|null)=>{
+  // Null records a failed Host publication proof; it must never silently
+  // become the direct-evaluation test/standalone proof route.
+  if(publicationProof===null)return null;
   const source=occupiedImmutableGeometryReferenceSource(compiled,target);
   const roster=source&&occupiedConstructionReceiverIds(compiled,target);
   if(!source||!roster||native.errors.length||native.geometryValueErrors?.length)return null;
@@ -372,7 +375,9 @@ export const occupiedImmutableGeometryValueReceipt=(compiled:LastGoodDslDocument
   if(!prepared.rustEligible)return null;
   const witnessed=structuredRuntimePublicationProofMatches(publicationProof,compiled,native,roster.receivers);
   const referenceFrame=witnessed?undefined:evaluateElements(compiled.document.elements,options);
-  if(referenceFrame?.errors.length||referenceFrame?.geometryValueErrors?.length)return null;
+  if(publicationProof!==undefined&&!witnessed)return null;
+  if(referenceFrame&&(referenceFrame.errors.length||referenceFrame.geometryValueErrors?.length||
+     !nativeModuleBaseCopiesMatch(compiled,native)||!exactRuntimePublicationsMatch(referenceFrame,native)))return null;
   const keys:string[]=[];
   for(const id of roster.receivers){
     const origin=sourceOwnerForRuntimeElementId(compiled,id)?.origin;
