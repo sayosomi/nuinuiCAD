@@ -18,6 +18,7 @@ type CurrentNativeRequest = {
 type NativePublicationObservation = {
   status: "native-observed";
   readonly wire: NativeEvaluationWireReceipt;
+  readonly invocation: object;
   readonly observation: RuntimePublicationObservation;
   /** Static channels only; unsupported/missing evidence is not authority.
    * Full transition and operation postconditions remain separate gates. */
@@ -39,13 +40,14 @@ export const observeCurrentNativeRuntimeRequest=async({
   if(census.status==="input-mismatch")return {status:"input-mismatch"};
   if(!current())return {status:"stale-request"};
   try{
-    const wire=await process.requestWithWireReceipt(prepared.input);
+    const invocation={};
+    const wire=await process.requestWithWireReceipt(prepared.input,invocation);
     if(!current())return {status:"stale-request"};
-    const verification=process.verifyWireReceipt(wire,prepared.input);
+    const verification=RustEvaluationProcess.prototype.verifyWireReceipt.call(process,wire,prepared.input,invocation);
     if(verification.status!=="correlated-native-response")return {status:"wire-refused",reason:verification.status};
     const decoded=observeRuntimePublication(request,prepared,wire.payload as EvaluationPayload,current);
     if(decoded.status!=="observed")return decoded;
-    return {status:"native-observed",wire,observation:decoded.observation,
+    return {status:"native-observed",wire,invocation,observation:decoded.observation,
       census:census.status==="static-census"?verifyStaticRuntimePublicationCensus(census.census,decoded.observation.result):census};
   }catch{return {status:"evaluation-failed"};}
 };

@@ -1,4 +1,4 @@
-import { expect, inject, it } from "vitest";
+import { expect, inject, it, vi } from "vitest";
 import { compileFreshCanonicalText, isLastGoodDslDocument } from "@nuinuicad/nui-language/document";
 import { buildEvaluationOptions } from "../src/geometry/productionEvaluationContext";
 import { prepareRustEvaluation } from "../src/geometry/rustEvaluationRunner";
@@ -34,8 +34,8 @@ it("#3013 native evidence is tied to the actual process response and exact prepa
     if(a.status!=="native-observed"||b.status!=="native-observed")throw Error("Native publication malformed: "+JSON.stringify([a,b]));
     const first=a.wire,second=b.wire;
     expect(first.requestId).not.toBe(second.requestId);
-    expect(process.verifyWireReceipt(first,prepared.input)).toEqual({status:"correlated-native-response"});
-    expect(process.verifyWireReceipt(second,rebuilt.input)).toEqual({status:"correlated-native-response"});
+    expect(process.verifyWireReceipt(first,prepared.input,a.invocation)).toEqual({status:"correlated-native-response"});
+    expect(process.verifyWireReceipt(second,rebuilt.input,b.invocation)).toEqual({status:"correlated-native-response"});
     expect(a.census).toEqual({status:"static-census-matches"});
     expect(b.census).toEqual({status:"static-census-matches"});
     expect(compareObservedRuntimeReplay(a.observation,b.observation)).toEqual({status:"repeatable"});
@@ -150,9 +150,9 @@ it("#3013 native evidence is tied to the actual process response and exact prepa
     expect(rail?.kind==="line"&&rail.length).toBe(10);
     const altered=structuredClone(first.payload) as EvaluationPayload;
     altered.computedGeometry=[];
-    expect(process.verifyWireReceipt({...first,payload:altered},prepared.input)).toEqual({status:"unknown-receipt"});
+    expect(process.verifyWireReceipt({...first,payload:altered},prepared.input,a.invocation)).toEqual({status:"unknown-receipt"});
     (first.payload as EvaluationPayload).computedGeometry=[];
-    expect(process.verifyWireReceipt(first,prepared.input)).toEqual({status:"response-modified"});
+    expect(process.verifyWireReceipt(first,prepared.input,a.invocation)).toEqual({status:"response-modified"});
   }finally{process.dispose();}
 });
 
@@ -406,5 +406,40 @@ it("#3013 explicit roster release derives new runtime identities from compiler i
     changed.set(key,{...row,x:row.x+1e-12});
     expect(verifyRuntimeRetention(a,{...b,result:{...b.result,computedGeometry:changed}},new Set(),{fields,evaluationLimitIndex:limit}))
       .toEqual({status:"retention-mismatch",field:"computedGeometry"});
+  }finally{process.dispose();}
+});
+
+it("#3013 a genuine earlier identical-input native response cannot mint a current frame",async()=>{
+  const {observeVerifiedNativeRuntimeFrame,currentVerifiedNativeRuntimeFrame}=await import("../src/node/nativeRuntimeFrame");
+  const source="nui 1\npoint A=coordinate(x:0,y:0)";
+  const result=compileFreshCanonicalText(source,true);
+  if(!result.doc||!isLastGoodDslDocument(result.doc))throw Error("Fixture not compiled");
+  const compiled=result.doc;
+  const prepare=()=>prepareRustEvaluation(compiled.document.elements,buildEvaluationOptions({compiledDocument:compiled,evaluationLimitIndex:undefined}));
+  const process=new RustEvaluationProcess(inject("rustStdioParityBinaryPath" as never) as unknown as string);
+  const current=()=>true;
+  try{
+    const old=await observeCurrentNativeRuntimeRequest({process,request:{},compiled,prepared:prepare(),current});
+    if(old.status!=="native-observed")throw Error(JSON.stringify(old));
+    const actualDispatch=process.requestWithWireReceipt.bind(process);
+    const spy=vi.spyOn(process,"requestWithWireReceipt").mockImplementation(async(input,invocation)=>{
+      const fresh=await actualDispatch(input,invocation);
+      expect(fresh.requestId).not.toBe(old.wire.requestId);
+      // Same process, same input, genuine response, different invocation.
+      return old.wire;
+    });
+    const request={},first=prepare(),recompiled=prepare();
+    expect(await observeVerifiedNativeRuntimeFrame({process,request,compiled,first,recompiled,current}))
+      .toEqual({status:"wire-refused",reason:"request-mismatch"});
+    spy.mockRestore();
+    // Both sides of one Host operation have independent invocation identity.
+    const [a,b]=await Promise.all([first,recompiled].map(prepared=>observeVerifiedNativeRuntimeFrame({
+      process,request,compiled,first:prepared,recompiled:prepare(),current
+    })));
+    expect(a.status).toBe("verified-native-frame");expect(b.status).toBe("verified-native-frame");
+    if(a.status!=="verified-native-frame"||b.status!=="verified-native-frame")throw Error("Concurrent frames not proved");
+    expect(currentVerifiedNativeRuntimeFrame(a.frame,request,first)).toBe(true);
+    expect(currentVerifiedNativeRuntimeFrame(b.frame,request,recompiled)).toBe(true);
+    expect(currentVerifiedNativeRuntimeFrame(a.frame,request,recompiled)).toBe(false);
   }finally{process.dispose();}
 });

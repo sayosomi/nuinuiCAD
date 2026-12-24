@@ -54,7 +54,7 @@ export const currentVerifiedNativeRuntimeFrame=(frame:VerifiedNativeRuntimeFrame
   const record=issued.get(frame);
   return !!record&&frame.request===request&&record.current()&&record.first===prepared&&prepared.rustEligible&&
     record.recompiled.rustEligible&&equalFinite(prepared.input,record.recompiled.input)&&
-    RustEvaluationProcess.prototype.verifyWireReceipt.call(record.process,record.observed.wire,prepared.input).status==="correlated-native-response"&&
+    RustEvaluationProcess.prototype.verifyWireReceipt.call(record.process,record.observed.wire,prepared.input,record.observed.invocation).status==="correlated-native-response"&&
     isRuntimePublicationData(record.observed.wire.payload,false)&&
     validateDecodedRuntimePublication(frame.result).status==="valid-decoded-publication"&&
     compareRuntimeReplay(record.snapshot,frame.result).status==="repeatable";

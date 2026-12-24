@@ -2409,7 +2409,7 @@ describe("#3013 compiler-owned change seeds across Module argument occurrences",
   });
 });
 
-it.each(["valid","first","second","both","branch"] as const)("#3013 registered Module argument Pick uses actual verified native transition for inline geometry and retained sibling %s",async(mode)=>{
+it.each(["valid","first","second","both","branch","replay-first","replay-second","replay-both"] as const)("#3013 registered Module argument Pick uses actual verified native transition for inline geometry and retained sibling %s",async(mode)=>{
   const lib=["nui 1","export module Nested(base:point) {",
     "point Mark=offset(from:base,dx:2,dy:4)", 'text Caption=label(text:"x=${base#x}",anchor:(1,2),size:3)',
     'text Inline=label(text:"inline",anchor:base+(1,2),size:3)',
@@ -2430,10 +2430,15 @@ it.each(["valid","first","second","both","branch"] as const)("#3013 registered M
     const process=mocks.actualNativeRustProcess!;
     const requestWithReceipt=process.requestWithWireReceipt.bind(process);
     let count=0;
-    const wire=vi.spyOn(process,"requestWithWireReceipt").mockImplementation(async(input)=>{
-      const receipt=await requestWithReceipt(input);
-      count++;
-      if(mode==="both"||mode==="first"&&count===1||mode==="second"&&count===2){
+    const wire=vi.spyOn(process,"requestWithWireReceipt").mockImplementation(async(input,invocation)=>{
+      const ordinal=++count;
+      const replay=mode==="replay-both"||mode==="replay-first"&&ordinal===1||mode==="replay-second"&&ordinal===2;
+      // A prior genuine evaluation of the *same* exact input is not a
+      // current invocation receipt. Discard the legitimate new response.
+      const prior=replay?await requestWithReceipt(input,{}):undefined;
+      const receipt=await requestWithReceipt(input,invocation);
+      if(prior)return prior;
+      if(mode==="both"||mode==="first"&&ordinal===1||mode==="second"&&ordinal===2){
         const payload=receipt.payload as EvaluationPayload;
         const row=payload.computedGeometry.find(row=>row.kind==="point");
         if(row?.kind==="point")row.x+=1e-12;

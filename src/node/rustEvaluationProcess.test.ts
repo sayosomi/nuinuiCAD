@@ -127,7 +127,7 @@ afterEach(async () => {
 describe("#3013 native wire receipt", () => {
   it("binds receipt to matched request/response and real serialized input bytes", async()=>{
     const {process,frame,stdin}=fixture();
-    const input={point:{x:1,y:2}}, observed=process.requestWithWireReceipt(input);
+    const input={point:{x:1,y:2}}, invocation={}, observed=process.requestWithWireReceipt(input,invocation);
     const ordinary=process.request({kind:"ordinary"});
     expect(stdin.writes).toEqual(['{"id":1,"input":{"point":{"x":1,"y":2}}}\n','{"id":2,"input":{"kind":"ordinary"}}\n']);
     frame('{"id":2,"payload":{"point":{"x":2,"y":3}}}\n');
@@ -135,24 +135,39 @@ describe("#3013 native wire receipt", () => {
     frame('{"id":1,"payload":{"point":{"x":1,"y":2}}}\n');
     const receipt=await observed;
     expect(receipt.requestId).toBe(1);
-    expect(process.verifyWireReceipt(receipt,input)).toEqual({status:"correlated-native-response"});
-    expect(process.verifyWireReceipt(receipt,{point:{x:0,y:2}})).toEqual({status:"request-mismatch"});
-    expect(process.verifyWireReceipt({...receipt},input)).toEqual({status:"unknown-receipt"});
-    expect(fixture().process.verifyWireReceipt(receipt,input)).toEqual({status:"unknown-receipt"});
+    expect(process.verifyWireReceipt(receipt,input,invocation)).toEqual({status:"correlated-native-response"});
+    expect(process.verifyWireReceipt(receipt,{point:{x:0,y:2}},invocation)).toEqual({status:"request-mismatch"});
+    expect(process.verifyWireReceipt({...receipt},input,invocation)).toEqual({status:"unknown-receipt"});
+    expect(fixture().process.verifyWireReceipt(receipt,input,invocation)).toEqual({status:"unknown-receipt"});
     (receipt.payload as {point:{x:number}}).point.x=99;
-    expect(process.verifyWireReceipt(receipt,input)).toEqual({status:"response-modified"});
+    expect(process.verifyWireReceipt(receipt,input,invocation)).toEqual({status:"response-modified"});
     process.dispose();
-    expect(process.verifyWireReceipt(receipt,input)).toEqual({status:"retired-process"});
+    expect(process.verifyWireReceipt(receipt,input,invocation)).toEqual({status:"retired-process"});
+  });
+
+  it("binds concurrent identical inputs to distinct dispatch identities and refuses token reuse",async()=>{
+    const {process,frame}=fixture();
+    const input={point:1},first={},second={};
+    const a=process.requestWithWireReceipt(input,first);
+    const b=process.requestWithWireReceipt(input,second);
+    await expect(process.requestWithWireReceipt(input,first)).rejects.toThrow("invocation must be fresh");
+    frame('{"id":2,"payload":{"point":1}}\n');
+    frame('{"id":1,"payload":{"point":1}}\n');
+    const [old,next]=await Promise.all([a,b]);
+    expect(process.verifyWireReceipt(old,input,first)).toEqual({status:"correlated-native-response"});
+    expect(process.verifyWireReceipt(next,input,second)).toEqual({status:"correlated-native-response"});
+    expect(process.verifyWireReceipt(old,input,second)).toEqual({status:"request-mismatch"});
+    expect(process.verifyWireReceipt(next,input,first)).toEqual({status:"request-mismatch"});
   });
 
   it("does not manufacture a receipt from an unmatched, error or retired response", async()=>{
     const {process,frame}=fixture();
-    const pending=process.requestWithWireReceipt({point:1});
+    const pending=process.requestWithWireReceipt({point:1},{});
     const state=observe(pending);
     frame('{"id":98,"payload":{"point":1}}\n');await turn();states([state],["pending"]);
     frame('{"id":1,"error":"failed"}\n');
     await expect(pending).rejects.toThrow("failed");
-    const second=process.requestWithWireReceipt({point:2});
+    const second=process.requestWithWireReceipt({point:2},{});
     const observed=observe(second);
     process.dispose();await turn();states([observed],["rejected"]);
     frame('{"id":2,"payload":{"point":2}}\n');await turn();states([observed],["rejected"]);
@@ -160,10 +175,10 @@ describe("#3013 native wire receipt", () => {
 
   it("correlation is not a semantic oracle for a consistently incorrect evaluator response",async()=>{
     const {process,frame}=fixture();
-    const pending=process.requestWithWireReceipt({point:{x:1}});
+    const invocation={},pending=process.requestWithWireReceipt({point:{x:1}},invocation);
     frame('{"id":1,"payload":{"point":{"x":99}}}\n');
     const receipt=await pending;
-    expect(process.verifyWireReceipt(receipt,{point:{x:1}})).toEqual({status:"correlated-native-response"});
+    expect(process.verifyWireReceipt(receipt,{point:{x:1}},invocation)).toEqual({status:"correlated-native-response"});
     // Process custody alone intentionally does not claim the native binary
     // evaluated the requested semantics. Compiler/operation checks still apply.
     expect(receipt.payload).toEqual({point:{x:99}});
