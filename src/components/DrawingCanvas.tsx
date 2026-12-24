@@ -1306,10 +1306,12 @@ export const DrawingCanvas = forwardRef<DrawingCanvasHandle, DrawingCanvasProps>
     const name = generatedDisplayNames?.get(candidate.elementId);
     const template = generatedHitEligibility?.get(candidate.elementId)?.templateElementId;
     const ownerPath = hostAdapter.identityOwnerPaths?.get(template ?? candidate.elementId);
-    return name === undefined && ownerPath === undefined ? candidate : {
-      ...candidate, ...(name !== undefined ? { name } : {}), ...(ownerPath !== undefined ? { ownerPath } : {})
+    const ownerCaptions=hostAdapter.identityOwnerCaptions?.get(template??candidate.elementId);
+    return name===undefined&&ownerPath===undefined&&ownerCaptions===undefined?candidate:{
+      ...candidate,...(name!==undefined?{name}:{}),...(ownerPath!==undefined?{ownerPath}:{}),
+      ...(ownerCaptions!==undefined?{ownerCaptions}:{})
     };
-  }, [generatedDisplayNames, generatedHitEligibility, hostAdapter.identityOwnerPaths]);
+  },[generatedDisplayNames,generatedHitEligibility,hostAdapter.identityOwnerPaths,hostAdapter.identityOwnerCaptions]);
   const interactiveOverlayIdentityCandidates = useMemo(
     () => computedOverlayIdentityCandidates.filter(({ elementId }) =>
       !previewElementIds.has(elementId) && selectionEligibleElementIds.has(elementId)
@@ -1353,10 +1355,10 @@ export const DrawingCanvas = forwardRef<DrawingCanvasHandle, DrawingCanvasProps>
       : null;
   }, [displayIdentityName, hoverIdentityState, primaryIdentityLabelId, showCanvasGeometryNames, showCanvasPointNames]);
   const displayedOverlapCandidateSession = useMemo(() =>
-    overlapCandidateSession && (generatedDisplayNames?.size || hostAdapter.identityOwnerPaths?.size)
+    overlapCandidateSession && (generatedDisplayNames?.size || hostAdapter.identityOwnerPaths?.size || hostAdapter.identityOwnerCaptions?.size)
       ? { ...overlapCandidateSession, candidates: overlapCandidateSession.candidates.map(displayIdentityName) }
       : overlapCandidateSession,
-  [displayIdentityName, generatedDisplayNames, hostAdapter.identityOwnerPaths, overlapCandidateSession]);
+  [displayIdentityName, generatedDisplayNames, hostAdapter.identityOwnerPaths,hostAdapter.identityOwnerCaptions, overlapCandidateSession]);
   const canvasFills = useMemo(() => projectCanvasFills(evaluation), [evaluation]);
   const canvasPaintOrder = useMemo(() => canvasAuthoredPaintOrder(elements, evaluation), [elements, evaluation]);
   const paintFills = useMemo(() => lockedCandidateEvaluation ? projectCanvasFills(lockedCandidateEvaluation) : canvasFills, [lockedCandidateEvaluation,canvasFills]);

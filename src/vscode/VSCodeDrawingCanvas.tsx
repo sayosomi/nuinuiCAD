@@ -1,4 +1,4 @@
-import { canvasIdentityOwnerPathsFor } from "../model/referencePickPresentationPath";
+import { canvasIdentityOwnerCaptionsFor,canvasIdentityOwnerPathsFromCaptions } from "../model/referencePickPresentationPath";
 import { LockedBezierStartLengthClient, sameLockedBezierFrame, type LockedBezierDrawing, type LockedBezierFrame } from "./lockedBezierStartLengthClient";
 import type { LockedBezierStartLengthRequest, LockedBezierStartLengthCancel, LockedBezierStartLengthResult } from "./lockedBezierStartLengthProtocol";
 import type { ReferencePickCandidatePreview } from "./referencePickCanvasSession";
@@ -2743,17 +2743,21 @@ export const VSCodeDrawingCanvas = forwardRef<VSCodeDrawingCanvasHandle, VSCodeD
       return admitted ? { status:"pending" } : { status:"rejected" };
     }, [lockedBezierClient,lockedBezierFrame,runtimePresentation,commandEvaluation,surfaceFeedbackIncarnationId,lockedBezierError]);
 
-    const identityOwnerPaths=useMemo(()=>{
+    const identityOwnerPresentation=useMemo(()=>{
       if(!canvasPresentation.hasCoherentSnapshot||canvasPresentation.isPinned||graphFramePinned)return;
       if(multiDocumentRuntimePresentation)return graphSourceEditingIsCurrent
-        ?multiDocumentRuntimePresentation.identityOwnerPaths:undefined;
+        ?{paths:multiDocumentRuntimePresentation.identityOwnerPaths,captions:multiDocumentRuntimePresentation.identityOwnerCaptions}:undefined;
       const exact=canvasPresentation.compiledDocument;
-      return exact?canvasIdentityOwnerPathsFor(exact):undefined;
+      const captions=exact?canvasIdentityOwnerCaptionsFor(exact):undefined;
+      return captions?{captions,paths:canvasIdentityOwnerPathsFromCaptions(captions)}:undefined;
     },[graphSourceEditingIsCurrent,graphFramePinned,multiDocumentRuntimePresentation,
       canvasPresentation.compiledDocument,canvasPresentation.hasCoherentSnapshot,canvasPresentation.isPinned]);
+    const identityOwnerPaths=identityOwnerPresentation?.paths;
+    const identityOwnerCaptions=identityOwnerPresentation?.captions;
     const hostAdapter = useMemo<CanvasHostAdapter>(() => ({
       compiledDocument: canvasPresentation.compiledDocument,
       identityOwnerPaths,
+      identityOwnerCaptions,
       elements: canvasPresentation.elements,
       canonicalElements: canvasPresentation.canonicalElements,
       runtimeElementIds: runtimeOnlyElementIds,
@@ -3443,6 +3447,7 @@ export const VSCodeDrawingCanvas = forwardRef<VSCodeDrawingCanvasHandle, VSCodeD
       generatedHits,
       generatedDisplayNames,
       identityOwnerPaths,
+      identityOwnerCaptions,
       generatedHighlight,
       generatedHighlights,
       currentSelectionGeneration,

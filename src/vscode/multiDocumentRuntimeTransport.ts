@@ -1,4 +1,5 @@
-import { canvasIdentityOwnerPathsFor } from "../model/referencePickPresentationPath";
+import type { SourceLexicalCaption } from "../model/sourceLexicalCaptions";
+import { canvasIdentityOwnerCaptionsFor,canvasIdentityOwnerPathsFromCaptions } from "../model/referencePickPresentationPath";
 import type { NumericBindingRuntimeEntry } from "../geometry/numericBindingRuntime";
 import { canvasExampleCopyOccurrenceFor, type CanvasExampleCopyOccurrence } from "./canvasReferenceCopy";
 import { generatedCanvasReferenceRoots, type GeneratedCanvasReferenceRoot } from "../model/referencePickCandidates";
@@ -148,7 +149,7 @@ export type VscodeMultiDocumentCanvasRuntimeSnapshot = {
     sourceEditing?: SerializedSourceEditingDocument;
     generatedReferenceRoots?: readonly (readonly [ElementId, GeneratedCanvasReferenceRoot])[];
     /** Display only: lexical/instance captions from this complete Host graph. */
-    identityOwnerPaths?: readonly (readonly [ElementId,string])[];
+    identityOwnerCaptions?: readonly (readonly [ElementId,readonly SourceLexicalCaption[]])[];
     /** Narrow compiler-verified owner evidence; never includes ModuleRuntimeContext. */
     sourceOwnership?: DuplicateSnapshotRuntimeSourceOwnership;
     /** Mirror owners with a proven direct caller in this exact root frame. */
@@ -191,6 +192,7 @@ export type VscodeMultiDocumentCanvasRuntimePresentation = {
   savedDependencyCount?: number;
   generatedReferenceRoots?: ReadonlyMap<ElementId, GeneratedCanvasReferenceRoot>;
   identityOwnerPaths?: ReadonlyMap<ElementId,string>;
+  identityOwnerCaptions?: ReadonlyMap<ElementId,readonly SourceLexicalCaption[]>;
   sourceOwnership?: DuplicateSnapshotRuntimeSourceOwnership;
   directExternalMirrorNavigationIds?: ReadonlySet<ElementId>;
 };
@@ -670,8 +672,9 @@ const projectCanvasRuntime = ({
     ? [...generatedCanvasReferenceRoots(document)]
     : [];
 
-  const identityOwnerPaths = !evaluationOnly && !unassignedDraft && document.namespaceTransition
-    ? [...(canvasIdentityOwnerPathsFor(document) ?? [])] : [];
+  const ownerCaptions=!evaluationOnly&&!unassignedDraft&&document.namespaceTransition
+    ?canvasIdentityOwnerCaptionsFor(document):undefined;
+  const identityOwnerCaptions=[...ownerCaptions??[]];
   const rootLayerSourceDocument = canvasLayerSourceDocumentFor({
     documentId: String(rootRuntimeDocument.documentId),
     sourceLexicalNamespace: rootRuntimeDocument.sourceLexicalNamespace,
@@ -700,7 +703,7 @@ const projectCanvasRuntime = ({
         origins: [],
         ...(!unassignedDraft ? { sourceEditing } : {}),
         ...(generatedReferenceRoots.length ? { generatedReferenceRoots } : {}),
-        ...(identityOwnerPaths.length ? { identityOwnerPaths } : {}),
+        ...(identityOwnerCaptions.length ? { identityOwnerCaptions } : {}),
         sourceOwnership
       }
     };
@@ -739,7 +742,7 @@ const projectCanvasRuntime = ({
       })),
       ...(!evaluationOnly ? { sourceEditing: serializeSourceEditingDocument(document) } : {}),
       ...(generatedReferenceRoots.length ? { generatedReferenceRoots } : {}),
-      ...(identityOwnerPaths.length ? { identityOwnerPaths } : {}),
+      ...(identityOwnerCaptions.length ? { identityOwnerCaptions } : {}),
       sourceOwnership,
       ...(lockedBezierStartLengthIds.length ? { lockedBezierStartLengthIds } : {}),
       ...(directExternalMirrorNavigationIds.length ? { directExternalMirrorNavigationIds } : {}),
@@ -880,6 +883,8 @@ export const canvasRuntimePresentationFor = (
   const editablePolarIds = new Set(input.elements.filter(element => element.type === "polarOffsetPoint").map(element => element.id));
   const polarNumericBindings = input.scalarExpressionPayload?.numericBindings?.filter(entry =>
     editablePolarIds.has(entry.elementId) && (entry.parameterKey === "angleDeg" || entry.parameterKey === "distance"));
+  const identityOwnerCaptions=!snapshot.identityOnly&&!snapshot.evaluationOnly&&!snapshot.partialEvaluation&&
+    snapshot.modulePresentation.identityOwnerCaptions?.length?new Map(snapshot.modulePresentation.identityOwnerCaptions):undefined;
   return {
     ...(snapshot.rootOnly ? { rootOnly: true as const } : {}),
     ...(snapshot.evaluationOnly ? { evaluationOnly: true as const } : {}),
@@ -925,9 +930,8 @@ export const canvasRuntimePresentationFor = (
         snapshot.modulePresentation.directExternalMirrorNavigationIds?.length
       ? { directExternalMirrorNavigationIds: new Set(snapshot.modulePresentation.directExternalMirrorNavigationIds) }
       : {}),
-    ...(!snapshot.identityOnly && !snapshot.evaluationOnly && !snapshot.partialEvaluation &&
-        snapshot.modulePresentation.identityOwnerPaths?.length
-      ? { identityOwnerPaths: new Map(snapshot.modulePresentation.identityOwnerPaths) } : {}),
+    ...(identityOwnerCaptions?{identityOwnerCaptions,
+      identityOwnerPaths:canvasIdentityOwnerPathsFromCaptions(identityOwnerCaptions)}:{}),
     ...(snapshot.modulePresentation.sourceOwnership
       ? { sourceOwnership: snapshot.modulePresentation.sourceOwnership }
       : {})

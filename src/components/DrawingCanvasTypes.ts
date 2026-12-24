@@ -1,3 +1,4 @@
+import type { SourceLexicalCaption } from "../model/sourceLexicalCaptions";
 import type { LabelTextReceipt } from "../geometry/labelFontPresentation";
 import type { BezierHandleRole as CommandBezierHandleRole } from "../commands/commands";
 import type { CanvasSelectionMode } from "../commands/selectionCommands";
@@ -80,6 +81,7 @@ export type CanvasIdentityCandidate = {
   elementId: ElementId;
   bezierHandle?: BezierHandleOverlay;
   ownerPath?: string;
+  ownerCaptions?: readonly SourceLexicalCaption[];
   name: string | null;
   kind: CanvasIdentityKind;
   representativeScreen: ScreenPoint;

@@ -2,13 +2,13 @@ import {
   indexedForGroupTemplateDeclarationsAt, parseDslReferenceToken, resolveSourceLexicalPath, sourceOwnerForRuntimeElementId,
   type CompiledDslDocument
 } from "@nuinuicad/nui-language";
-import { sourceLexicalCaptionsFor } from "./sourceLexicalCaptions";
+import { sourceLexicalCaptionsFor,sourceOwnerCaptionText,type SourceLexicalCaption } from "./sourceLexicalCaptions";
 import type { ModuleOrigin } from "@nuinuicad/nui-language";
 import type { CanonicalGeometrySourceReference } from "./moduleSemanticCandidateBoundary";
 
 /** Presentation-only scope identities; never used as edit or candidate authority. */
 export type ReferencePickPresentationPath = {
-  scopes: readonly { id:string; label:string }[];
+  scopes: readonly SourceLexicalCaption[];
   name:string;
   /** Different materializations of one Source reference have distinct captions. */
   occurrenceLabel?:string;
@@ -35,18 +35,18 @@ const materializedLexicalCaptionsFor = (compiled:CompiledDslDocument) => {
 };
 
 const materializedInstanceCaptionsFor = (compiled:CompiledDslDocument) => {
-  const instanceCaptions=new Map<string,readonly string[]|null>();
+  const instanceCaptions=new Map<string,readonly SourceLexicalCaption[]|null>();
   const captionsFor=materializedLexicalCaptionsFor(compiled);
   for(const entry of compiled.moduleMaterialization?.executionStatements??[]){
     const origin=entry.origin;
     if(origin?.kind!=="moduleInstance"||!entry.statement.name)continue;
     const key=pathKey(origin.runtimeInstancePath??origin.instancePath);
     const scopes=captionsFor(origin);
-    instanceCaptions.set(key,instanceCaptions.has(key)||!scopes?null:[...scopes.map(scope=>scope.label),entry.statement.name]);
+    instanceCaptions.set(key,instanceCaptions.has(key)||!scopes?null:[...scopes,{id:origin.sourceStatementId,label:entry.statement.name,kind:"instance"}]);
   }
-  return (origin: ModuleOrigin | undefined): string[] => {
+  return (origin: ModuleOrigin | undefined): SourceLexicalCaption[] => {
     const path=origin?.runtimeInstancePath??origin?.instancePath??[];
-    const names:string[]=[];
+    const names:SourceLexicalCaption[]=[];
     for(let length=1;length<=path.length;length++){
       const captions=instanceCaptions.get(pathKey(path.slice(0,length)));
       if(!captions)return [];
@@ -83,11 +83,13 @@ export const referencePickPresentationPathFor = (compiled:CompiledDslDocument) =
     if(!scopes)return;
     if(member){
       if(declaration.kind!=="moduleInstance"&&declaration.kind!=="extract")return;
-      return {scopes:[...scopes,{id:declaration.statementId,label:declaration.name}],name:member.name};
+      const kind=declaration.kind==="moduleInstance"?"instance":declaration.statement.kind==="extract"?declaration.statement.declaration:null;
+      if(!kind)return;
+      return {scopes:[...scopes,{id:declaration.statementId,label:declaration.name,kind}],name:member.name};
     }
     if(declaration.kind!=="geometry"&&declaration.kind!=="typedDeclaration")return;
     const names=instanceCaptionsFor(origin);
-    return {scopes,name:declaration.name,...(names.length?{occurrenceLabel:names.join(".")}:{})};
+    return {scopes,name:declaration.name,...(names.length?{occurrenceLabel:names.map(scope=>scope.label).join(".")}:{})};
   };
 };
 
@@ -96,7 +98,7 @@ export const referencePickPresentationPathFor = (compiled:CompiledDslDocument) =
  * A private Module drawable can show its receiving instance without granting
  * permission to Copy/Pick it. Resolve root declarations by exact Source owner;
  * identify instances by materialization metadata, not names or runtime IDs. */
-export const canvasIdentityOwnerPathsFor = (compiled:CompiledDslDocument) => {
+export const canvasIdentityOwnerCaptionsFor = (compiled:CompiledDslDocument) => {
   const namespace=compiled.sourceLexicalNamespace;
   const map=compiled.statementMap;
   if(!compiled.namespaceTransition||!namespace||!map||map.sourceRevision!==compiled.spans.sourceMap.sourceRevision)return undefined;
@@ -104,7 +106,7 @@ export const canvasIdentityOwnerPathsFor = (compiled:CompiledDslDocument) => {
   const instanceCaptionsFor=materializedInstanceCaptionsFor(compiled);
   const bodyCaptionsFor=materializedLexicalCaptionsFor(compiled);
   const declarations=new Map(namespace.allDeclarations.map(declaration=>[declaration.statementId,declaration]));
-  const result=new Map<string,string>();
+  const result=new Map<string,readonly SourceLexicalCaption[]>();
   for(const element of compiled.document?.elements??[]){
     const origin=compiled.moduleMaterialization?.originByRuntimeElementId.get(element.id);
     if(origin?.kind==="moduleBody"){
@@ -113,14 +115,21 @@ export const canvasIdentityOwnerPathsFor = (compiled:CompiledDslDocument) => {
       const names=instanceCaptionsFor(origin);
       const body=bodyCaptionsFor(origin);
       if(!names.length||!body)continue;
-      result.set(element.id,[...names,...body.map(scope=>scope.label)].join(" › "));
+      result.set(element.id,[...names,...body]);
       continue;
     }
     const owner=sourceOwnerForRuntimeElementId({...compiled,statementMap:map},element.id);
     const declaration=owner?.kind==="ordinary"?declarations.get(owner.sourceStatementId):undefined;
     if(!declaration||declaration.statementIndex!==owner?.sourceStatementIndex)continue;
     const scopes=lexicalCaptions(declaration.scopeId);
-    if(scopes)result.set(element.id,scopes.length?scopes.map(scope=>scope.label).join(" › "):"::");
+    if(scopes)result.set(element.id,scopes);
   }
   return result;
 };
+
+
+export const canvasIdentityOwnerPathsFromCaptions=(captions:ReadonlyMap<string,readonly SourceLexicalCaption[]>|undefined)=>
+  captions?new Map([...captions].map(([id,path])=>[id,sourceOwnerCaptionText(path)])):undefined;
+
+export const canvasIdentityOwnerPathsFor=(compiled:CompiledDslDocument)=>
+  canvasIdentityOwnerPathsFromCaptions(canvasIdentityOwnerCaptionsFor(compiled));

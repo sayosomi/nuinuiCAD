@@ -1,3 +1,4 @@
+import { CanvasOwnerPath } from "./CanvasOwnerCaption";
 import { useMemo } from "react";
 import { createPortal } from "react-dom";
 import { createElementNameContext, type ElementNameContext } from "@nuinuicad/nui-language";
@@ -96,7 +97,7 @@ export const CanvasCandidateMenus = ({
   const ordinaryOverlapMenu = overlapCandidateSession ? (
     <CanvasOverlapCandidateMenu
       anchor={overlapCandidateSession.anchor}
-      candidates={overlapCandidateSession.candidates.map(({ elementId, name, kind, bezierHandle, ownerPath }) => {
+      candidates={overlapCandidateSession.candidates.map(({ elementId, name, kind, bezierHandle, ownerPath,ownerCaptions }) => {
         const element = overlapNameContext?.elementsById.get(elementId);
         const knot = bezierHandle?.intermediatePointId && element?.type === "bezierCurve"
           ? element.intermediatePoints.findIndex(point => point.id === bezierHandle.intermediatePointId) + 1
@@ -109,7 +110,7 @@ export const CanvasCandidateMenus = ({
               : presentation?.text("canvas.draggablePoint.unavailable", "ドラッグ不可") ?? "ドラッグ不可"
             : kind;
         return { id: bezierHandle?.id ?? elementId, name, detail: knot > 0 ? `${detail} ${knot}` : detail,
-          groupPath: ownerPath ?? overlapGroupPathFor(elementId, overlapNameContext) };
+          groupPath: ownerPath ?? overlapGroupPathFor(elementId, overlapNameContext),groupCaptions:ownerCaptions };
       })}
       className="canvas-overlap-candidate-menu--ordinary"
       activeIndex={overlapCandidateSession.activeIndex}
@@ -214,8 +215,8 @@ export const CanvasCandidateMenus = ({
       <CanvasMeasuredPopup
         className="canvas-hover-identity-candidate-menu"
         pointer={hoverIdentityCandidatePopup.pointer}
-        measurementKey={hoverIdentityCandidatePopup.candidates.map(({ elementId, name, kind, ownerPath }) =>
-          `${elementId}:${name ?? ""}:${kind}:${ownerPath ?? ""}`).join("|")}
+        measurementKey={hoverIdentityCandidatePopup.candidates.map(({ elementId, name, kind, ownerPath,ownerCaptions }) =>
+          `${elementId}:${name ?? ""}:${kind}:${ownerPath ?? ""}:${JSON.stringify(ownerCaptions)}`).join("|")}
         viewportSize={viewportSize}
         role="listbox"
         ariaLabel={presentation?.text("canvas.candidate.overlapNames", "重なった要素の名前") ?? "重なった要素の名前"}
@@ -223,7 +224,8 @@ export const CanvasCandidateMenus = ({
         {hoverIdentityCandidatePopup.candidates.map((candidate) => (
           <div key={candidate.elementId} role="option">
             <strong>{candidate.name}</strong>
-            <small>{candidate.ownerPath ? `${candidate.kind} · ${candidate.ownerPath}` : candidate.kind}</small>
+            <small>{candidate.kind}{candidate.ownerCaptions!==undefined?<>{" · "}<CanvasOwnerPath captions={candidate.ownerCaptions}/></>
+              :candidate.ownerPath?` · ${candidate.ownerPath}`:null}</small>
           </div>
         ))}
       </CanvasMeasuredPopup>

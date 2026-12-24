@@ -195,6 +195,30 @@ it("displays the proven public member spelling without changing Copy identity", 
   expect(onChoose).toHaveBeenLastCalledWith(numeric.key);
 });
 
+it.each([true,false])("#2970 Copy heading preserves exact text and styles only proven owners (proof=%s)", (proven) => {
+  const reference = { base: "Same::Same::Tip", authoredMember: { receiver: "Same::Same", name: "Tip" } };
+  const copyLeaf:CanvasReferenceCopyLeaf={
+    ...leaves[0]!,reference,key:JSON.stringify([referencePickReferenceKey(reference),null]),
+    sourceText:"Same::Same.Tip",
+    presentation:{kind:"geometry",label:"Tip",reference,presentationPath:{name:"Tip",scopes:[
+      {id:"ns",label:proven?"Same":"Unproven",kind:"namespace"},
+      {id:"instance",label:"Same",kind:"instance"}
+    ]}}
+  };
+  const {onChoose,onCancel}=fixture([copyLeaf]);
+  const heading=screen.getByRole("heading",{name:"Same::Same.Tip"});
+  expect(heading.textContent).toBe(copyLeaf.sourceText);
+  expect([...heading.querySelectorAll("[data-owner-kind]")].map(node=>[node.textContent,node.getAttribute("data-owner-kind")])).toEqual(
+    proven?[["Same","namespace"],["Same","instance"]]:[]);
+  const tree=screen.getByRole("tree");
+  expect(tree).toHaveFocus();
+  expect(screen.getAllByRole("treeitem")).toHaveLength(1);
+  expect(onChoose).not.toHaveBeenCalled();
+  fireEvent.keyDown(tree,{key:"Enter"});
+  expect(onChoose).toHaveBeenCalledExactlyOnceWith(copyLeaf.key);
+  expect(onCancel).not.toHaveBeenCalled();
+});
+
 it("cancels on Escape or outside pointer without activating a leaf or selecting behind the popup", () => {
   const first = fixture();
   fireEvent.keyDown(screen.getByRole("tree"), { key: "Escape" });

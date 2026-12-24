@@ -1,3 +1,5 @@
+import { CanvasOwnerLabel } from "../components/CanvasOwnerCaption";
+import type { SourceLexicalCaptionKind } from "../model/sourceLexicalCaptions";
 import { useCallback, useEffect, useId, useLayoutEffect, useRef, useState } from "react";
 import { ReferenceCandidateAffordance } from "../components/CanvasOverlapCandidateMenu";
 import { CanvasMeasuredPopup } from "../components/CanvasMeasuredPopup";
@@ -38,7 +40,7 @@ export const VSCodeReferencePickCandidateTree = ({
   const [popupMeasurementRevision, setPopupMeasurementRevision] = useState(0);
   const activeIndex = standaloneCopy ? 0 : rows.findIndex(({ node }) => node.id === activeId);
   const itemId = (index: number) => `${idPrefix}-${index}`;
-  const measurementKey = JSON.stringify(standaloneCopy ?? rows.map(({ node, heading }) => [node.id, node.label, heading?.label, detailFor(node)]));
+  const measurementKey = JSON.stringify(standaloneCopy ?? rows.map(({ node, heading }) => [node.id, node.label, node.kind==="branch"?[node.scopeKind,node.labelParts]:undefined, heading?.label, heading?.labelParts, detailFor(node)]));
   const onPopupMeasured = useCallback(() => {
     setPopupMeasurementRevision((revision) => revision + 1);
   }, []);
@@ -79,8 +81,9 @@ export const VSCodeReferencePickCandidateTree = ({
     else groups.push({ heading: row.heading, items: [{ row, index }] });
   });
 
-  const renderItem = ({ key, label, level, position, siblingCount, isExpanded, detail }: {
-    key: string; label: string; level: number; position: number; siblingCount: number; isExpanded?: boolean; detail: string;
+  const renderItem = ({ key, label, level, position, siblingCount, isExpanded, detail,scopeKind,labelParts }: {
+    key:string;label:string;level:number;position:number;siblingCount:number;isExpanded?:boolean;detail:string;
+    scopeKind?:SourceLexicalCaptionKind;labelParts?:readonly {text:string;kind?:SourceLexicalCaptionKind}[];
   }, index: number) => {
     const active = key === activeId;
     const id = itemId(index);
@@ -110,7 +113,7 @@ export const VSCodeReferencePickCandidateTree = ({
         <strong id={labelId}>
           {isExpanded !== undefined ? <ReferenceCandidateAffordance kind="disclosure" expanded={isExpanded} legacyText={!leafAffordance} />
             : leafAffordance ? <ReferenceCandidateAffordance kind={leafAffordance} /> : null}
-          {label}
+          <CanvasOwnerLabel label={label} scopeKind={scopeKind} parts={labelParts}/>
         </strong>
         {detail ? <small id={detailId}>{detail}</small> : null}
       </button>
@@ -119,7 +122,8 @@ export const VSCodeReferencePickCandidateTree = ({
 
   const renderRow = ({ node, level, position, siblingCount }: ReferencePickBrowseRow, index: number) =>
     renderItem({ key: node.id, label: node.label, level, position, siblingCount,
-      isExpanded: node.kind === "branch" ? expanded.has(node.id) : undefined, detail: detailFor(node) }, index);
+      isExpanded:node.kind==="branch"?expanded.has(node.id):undefined,detail:detailFor(node),
+      ...(node.kind==="branch"?{scopeKind:node.scopeKind,labelParts:node.labelParts}:{}) },index);
 
   return (
     <CanvasMeasuredPopup
@@ -153,8 +157,8 @@ export const VSCodeReferencePickCandidateTree = ({
           const headingId = `${idPrefix}-heading-${index}`;
           return (
             <div role="group" aria-labelledby={headingId} key={heading.id}>
-              <div role="heading" aria-level={3} id={headingId} className="canvas-reference-copy-heading">
-                {heading.label}
+              <div role="heading" aria-level={3} id={headingId} aria-label={heading.label} className="canvas-reference-copy-heading">
+                <CanvasOwnerLabel label={heading.label} parts={heading.labelParts}/>
               </div>
               {items.map(({ row, index }) => renderRow(row, index))}
             </div>
