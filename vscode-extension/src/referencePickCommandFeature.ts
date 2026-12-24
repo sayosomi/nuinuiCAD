@@ -20,6 +20,7 @@ import {
   projectDslRevealImmutableLine,
   queryDslCanvasRevealSourceTarget,
   pureConstructionPickTargetRequiresReceipt,
+  occupiedImmutableGeometryReferenceSource,
   sourceOwnerForRuntimeElementId,
   type CompiledDslDocument,
   type DslRevealRuntimeNavigationProjection,
@@ -1456,12 +1457,18 @@ export const registerVscodeReferencePickFeature = ({
                 witness=>evaluateStructuredPick(witness,rustTransport),
                 ()=>active===current&&current.editor.document.getText()===capturedSource&&(!verify||!!graphStillCurrent?.())) : undefined;
           if(completedStagePick&&!stagePublicationProof)throw new Error("Unproved stage numeric publication");
-          if(stagePublicationProof?.usedWitness&&verify){
+          const immutableValuePublicationProof=occupiedConstructionPick&&freshTarget&&host&&isLastGoodDslDocument(graphSemantic.compiled)&&
+            occupiedImmutableGeometryReferenceSource(graphSemantic.compiled,freshTarget)
+            ? await host.prepareImmutableReferencePublicationProof(graphSemantic.compiled,freshTarget,prepared,evaluation,
+                witness=>evaluateStructuredPick(witness,rustTransport),
+                ()=>active===current&&current.editor.document.getText()===capturedSource&&(!verify||!!graphStillCurrent?.())) : undefined;
+          if((stagePublicationProof?.usedWitness||immutableValuePublicationProof?.usedWitness)&&verify){
             const verified=await verify(graphSemantic);
             if(!verified?.()||active!==current||current.editor.document.getText()!==capturedSource)throw new Error("Stale numeric publication witness");
           }
           const graphSnapshot = projectReferencePickGraphSnapshot({ request: message, semantic: graphSemantic, evaluation,
             ...(stagePublicationProof?{stagePublicationProof}:{}),
+            ...(immutableValuePublicationProof!==undefined?{immutableValuePublicationProof}:{}),
             ...(localCompletedPrepared?{localCompletedFrame:true as const}:{}),
             ...(runtime && execution && draft?.rootStagePhase?.headerCandidate === execution ? { phaseRuntime: runtime } : {}) });
           if (!graphSnapshot) throw new Error("Graph Pick projection unavailable");

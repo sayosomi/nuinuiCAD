@@ -2092,3 +2092,43 @@ it("#2320 preserves an authored transformation seed and writes the published pub
   expect(seeded.result.status).toBe("started");
   expect(referencePickSelectedText(seeded.session!)).toBe("Use.Edge#length");
 });
+
+it.each(["root","module"] as const)("#2997 S2 proves every old immutable value occurrence before dropping its UI seed (%s)",async scope=>{
+  const body=["namespace Box {","point Other=coordinate(x:7,y:5)","const Old:point=coordinate(x:2,y:5)",
+    "point Out=offset(from: Old,dx:1,dy:2)","}"];
+  const source=["nui 1",...(scope==="module"?["module M() {",...body,"}","example {","instance First=M()","instance Second=M()","}"]:body)].join("\n");
+  const graph=await buildMultiDocumentImportGraph({stagedAuthoredEndpoint:true,root:{
+    kind:"root-current",documentId:documentIdFromHost(DOCUMENT_URI),normalizedSource:source,sourceRevision:HOST_REVISION},
+    loader:{async loadSavedDependency(){return {status:"failed",reason:"missing"};}},declarationContributors:[moduleDeclarationContributor]});
+  const analysis=analyzeMultiDocumentModuleSemantics(graph,{stagedRootScalarReferenceRoles:true});
+  const context=createModuleRuntimeContext(graph,analysis),root=graph.nodes.get(graph.rootDocumentId)!;
+  const compiled=compileDslDocument(source,{preparsed:root.artifact.parsed,stagedRootScalarReferenceRoles:true,
+    sourceRevision:HOST_REVISION,assignedStatementIds:root.artifact.statementIdByStatementIndex,moduleRuntimeContext:context});
+  const fixture=setup(source,"from: Old",compiled);
+  const input={source,...fixture,request:{...fixture.request,initialDraftReferences:[{base:"Old"}]}};
+  const started=startSession(input);
+  expect(started.result.status).toBe("started");
+  expect(started.session?.draft.draftReferences).toEqual([]);
+  expect(started.session?.candidates.flatMap(row=>row.options).map(option=>option.reference)).toContainEqual({base:"Other"});
+  const values=fixture.evaluation.computedGeometryValues!;
+  expect(values.size).toBe(scope==="module"?2:1);
+  for(const key of values.keys()){
+    const incomplete=new Map(values);incomplete.delete(key);
+    expect(startSession({...input,evaluation:{...fixture.evaluation,computedGeometryValues:incomplete}}).session).toBeNull();
+    const forged=new Map(values);const row=forged.get(key)!;forged.set(key,{...row,value:{kind:"point",x:99,y:99}});
+    expect(startSession({...input,evaluation:{...fixture.evaluation,computedGeometryValues:forged}}).session).toBeNull();
+  }
+  for(const [key,row] of fixture.evaluation.computedGeometry){
+    if(row.kind!=="point")continue;
+    const forged=new Map(fixture.evaluation.computedGeometry);
+    forged.set(key,{...row,x:999,y:999});
+    expect(startSession({...input,evaluation:{...fixture.evaluation,computedGeometry:forged}}).session).toBeNull();
+  }
+  expect(startVscodeReferencePickCanvasSession({request:input.request,authoritativeDocumentUri:DOCUMENT_URI,
+    authoritativeDocumentVersion:DOCUMENT_VERSION,source:{normalizedSource:source,sourceRevision:HOST_REVISION},
+    compiled,evaluation:fixture.evaluation,evaluationIsCurrent:true,immutableValuePublicationProof:null}).session).toBeNull();
+  expect(startSession({...input,request:{...input.request,initialDraftReferences:[{base:"Unrelated"}]}}).session).toBeNull();
+  expect(startVscodeReferencePickCanvasSession({request:input.request,authoritativeDocumentUri:DOCUMENT_URI,
+    authoritativeDocumentVersion:DOCUMENT_VERSION,source:{normalizedSource:source,sourceRevision:HOST_REVISION},
+    compiled,evaluation:fixture.evaluation,evaluationIsCurrent:false}).session).toBeNull();
+});

@@ -1,4 +1,4 @@
-import type { StructuredRuntimePublicationProof } from "./referencePickStructuredReceipt";
+import { occupiedImmutableGeometryValueReceipt, type StructuredRuntimePublicationProof } from "./referencePickStructuredReceipt";
 import { completedStagePointReceiptFor, completedStagePointProposals } from "./referencePickStageReceipt";
 import { measurementExecutionReceiptFor, measurementReplacementProposals, measurementDraftTupleReceiptFor, parameterMeasurementDraftTupleReceiptFor, measurementDraftReplacementProposals, measurementDraftCandidateCompiled,measurementParameterExecutionReceiptFor,measurementParameterReplacementProposals } from "./referencePickMeasurementReceipt";
 import { prepareRustEvaluation } from "../geometry/rustEvaluationRunner";
@@ -49,6 +49,7 @@ import type { CanonicalGeometrySourceReference } from "../model/moduleSemanticCa
 import type { EvaluationResult } from "../types/geometry";
 import {
   referencePickReferenceKey,
+  referencePickAuthoredReferenceKey,
   referencePickAuthoredText,
   referencePickSeedReferences,
   referencePickTargetMatchesProof,
@@ -595,6 +596,7 @@ export const startVscodeReferencePickCanvasSession = ({
   evaluationIsCurrent,
   candidateSnapshot,
   stagePublicationProof,
+  immutableValuePublicationProof,
   requireCandidates = false,
   browseOnly = false
 }: {
@@ -607,6 +609,7 @@ export const startVscodeReferencePickCanvasSession = ({
   evaluationIsCurrent: boolean;
   candidateSnapshot?: VscodeReferencePickCanvasSnapshot;
   stagePublicationProof?: StructuredRuntimePublicationProof;
+  immutableValuePublicationProof?: StructuredRuntimePublicationProof|null;
   /** Probe a pinned authority before falling back to incomplete-source projection. */
   requireCandidates?: boolean;
   browseOnly?: boolean;
@@ -919,8 +922,16 @@ export const startVscodeReferencePickCanvasSession = ({
   const canonicalExplicitSeeds = request.initialDraftReferences !== undefined
     ? canonicalizeSeeds(request.initialDraftReferences)
     : null;
+  // A proven authored immutable value has no drawable seed. Never discard
+  // an arbitrary explicit seed, an unproved old operand, or a stale frame.
+  const oldValueWithoutDrawable=!!(!authoringDraft&&!candidateSnapshot&&evaluationIsCurrent&&
+    candidateCompiled===compiled&&isLastGoodDslDocument(compiled)&&!transformationTarget&&
+    candidateTarget.multiplicity==="single"&&request.initialDraftReferences?.length===1&&
+    authoredSeeds?.length===1&&request.initialDraftReferences.every(isCanonicalReferencePickReference)&&
+    referencePickAuthoredReferenceKey(request.initialDraftReferences[0]!)===referencePickAuthoredReferenceKey(authoredSeeds[0]!)&&
+    canonicalExplicitSeeds?.[0]===null&&occupiedImmutableGeometryValueReceipt(compiled,target,candidateEvaluation,immutableValuePublicationProof));
   if (
-    request.initialDraftReferences !== undefined &&
+    !oldValueWithoutDrawable && request.initialDraftReferences !== undefined &&
     (
       !request.initialDraftReferences.every(isCanonicalReferencePickReference) ||
       (candidateTarget.multiplicity === "single" && request.initialDraftReferences.length !== 1) ||
@@ -932,7 +943,7 @@ export const startVscodeReferencePickCanvasSession = ({
   ) {
     return { session: null, result: rejected("rejected") };
   }
-  const seedReferences = request.initialDraftReferences !== undefined
+  const seedReferences = oldValueWithoutDrawable ? [] : request.initialDraftReferences !== undefined
     ? canonicalExplicitSeeds as CanonicalGeometrySourceReference[]
     : transformationTarget || candidateTarget.multiplicity === "multiple"
       ? canonicalAuthoredSeeds?.filter((reference): reference is CanonicalGeometrySourceReference => reference !== null) ?? []

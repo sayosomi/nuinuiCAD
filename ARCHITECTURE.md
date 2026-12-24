@@ -824,6 +824,15 @@ without treating a non-drawable value as a Canvas shape. A pure construction
 operand needs a separately proven immutable runtime receipt before the Host
 can admit a target-bound edit; until that receipt is implemented, these
 operands fail closed rather than borrowing a neighboring target.
+For an occupied ordinary geometry operand, the immutable old input and
+initial Canvas selection have separate proof obligations. Exact authored
+parameter/semantic identity, lowered native input, every compiler-owned
+receiver occurrence, and the evaluated immutable value publication can
+prove the old operand even though it is not a drawable candidate. Only
+the exact authored seed can be omitted after that proof; other explicit
+seeds retain the existing Canvas candidate validation. This shares the
+occupied construction receiver roster, graph freshness, independent native
+witness, and final mutation receipt rather than adding a second edit route.
 For a whole static scalar measurement, a complete operand and a marker share
 the canonical Source slot owner. The incomplete statement and its typed
 reader closure use an execution-only graph projection. For static file-root
