@@ -961,17 +961,12 @@ describe("#2570 S2a registered transformCopy slot command (contract fixture)", (
     const raw=ordinaryConstructionFixture(form,group);
     const from=raw.indexOf(key+":"+old,raw.indexOf(" Work"))+key.length+1;
     expect(from).toBeGreaterThan(0);
-    await setupNative(raw,from,old,async({doc,run,replies,emit,patches,pickListenerCount,waitForPickRetirement,rust,undo,currentCompleted})=>{
+    await setupNative(raw,from,old,async({doc,runAndWaitForPickStart,emit,patches,pickListenerCount,waitForPickRetirement,rust,undo,currentCompleted})=>{
       const compiled=await currentCompleted(raw);
       const evaluation=evaluationPayloadToResult(await rust.evaluate(compiled.document.elements,buildEvaluationOptions({compiledDocument:compiled,evaluationLimitIndex:undefined})));
       expect(evaluation.errors).toEqual([]);
       const idle=pickListenerCount();
-      await run();
-      const request=await vi.waitFor(()=>{
-        const message=replies().findLast(msg=>msg.type==="referencePickStartRequest");
-        if(!message)throw Error("Missing completed ordinary Pick");
-        return message;
-      });
+      const request=await runAndWaitForPickStart();
       const pick=request.graphSnapshot?.result??startVscodeReferencePickCanvasSession({request,compiled,source:{normalizedSource:raw,sourceRevision:compiled.spans.sourceMap.sourceRevision},evaluation,evaluationIsCurrent:true,authoritativeDocumentUri:doc.uri.toString(),authoritativeDocumentVersion:doc.version}).result;
       if(pick.status!=="started")throw Error("Completed ordinary Pick rejected");
       const selected=pick.candidateReferences.find(ref=>sourceReferenceText(ref,true)===replacement);
@@ -1011,7 +1006,7 @@ describe("#2570 S2a registered transformCopy slot command (contract fixture)", (
     const complete=ordinaryConstructionFixture(form,group);
     const from=complete.indexOf(key+":"+old,complete.indexOf(" Work"))+key.length+1;
     const raw=complete.slice(0,from)+"<?>"+complete.slice(from+old.length);
-    await setupNative(raw,from,"<?>",async({doc,run,replies,emit,patches,pickListenerCount,waitForPickRetirement,currentDraftAt,rust,undo})=>{
+    await setupNative(raw,from,"<?>",async({doc,runAndWaitForPickStart,emit,patches,pickListenerCount,waitForPickRetirement,currentDraftAt,rust,undo})=>{
       const graph=await currentDraftAt(from);
       const {ordinaryConstructionDraftSource,queryDslReferencePickTarget}=await import("@nuinuicad/nui-language");
       const target=queryDslReferencePickTarget({source:{normalizedSource:raw,sourceRevision:graph.sourceRevision},position:from,semantic:graph});
@@ -1025,11 +1020,9 @@ describe("#2570 S2a registered transformCopy slot command (contract fixture)", (
         wrong.set(index,[...slots,...slots]);
         expect(ordinaryConstructionDraftSource({...graph.compiled,graphUnassignedReferenceTargets:wrong},target!)).toBeNull();
       }
-      const idle=pickListenerCount();await run();
-      const req=await vi.waitFor(()=>{
-        const m=replies().findLast(item=>item.type==="referencePickStartRequest");
-        if(!m?.graphSnapshot)throw Error("No exact draft Pick request");return m;
-      });
+      const idle=pickListenerCount();
+      const req=await runAndWaitForPickStart();
+      if(!req.graphSnapshot)throw Error("No exact draft Pick request");
       const pick=req.graphSnapshot!.result;
       const selected=pick.candidateReferences.find(ref=>sourceReferenceText(ref,true)===replacement);
       expect(selected).toBeDefined();
@@ -1142,13 +1135,12 @@ describe("#2570 S2a registered transformCopy slot command (contract fixture)", (
   it.each(ordinaryCompletedCases.flatMap(([form,key,old,replacement])=>["example","file-import","module"].flatMap(scope=>[false,true].map(forged=>({form,key,old,replacement,scope,forged})))))("#2916 ordinary static occurrence $form $key $scope forged=$forged",async({form,key,old,replacement,scope,forged})=>{
     const raw=ordinaryOccurrenceFixture(form,scope);
     const from=raw.indexOf(key+":"+old,raw.indexOf(" Work"))+key.length+1;
-    await setupNative(raw,from,old,async({doc,run,replies,emit,patches,pickListenerCount,waitForPickRetirement,currentCompleted,rust,undo})=>{
+    await setupNative(raw,from,old,async({doc,runAndWaitForPickStart,emit,patches,pickListenerCount,waitForPickRetirement,currentCompleted,rust,undo})=>{
       const compiled=await currentCompleted(raw);
       const evaluation=evaluationPayloadToResult(await rust.evaluate(compiled.document.elements,buildEvaluationOptions({compiledDocument:compiled,evaluationLimitIndex:undefined})));
       expect(evaluation.errors).toEqual([]);
-      const idle=pickListenerCount();await run();
-      const request=await vi.waitFor(()=>{const m=replies().findLast(item=>item.type==="referencePickStartRequest");
-        if(!m)throw Error("Missing occupied static occurrence Pick");return m;});
+      const idle=pickListenerCount();
+      const request=await runAndWaitForPickStart();
       const pick=request.graphSnapshot?.result??startVscodeReferencePickCanvasSession({request,compiled,source:{normalizedSource:raw,sourceRevision:compiled.spans.sourceMap.sourceRevision},evaluation,evaluationIsCurrent:true,authoritativeDocumentUri:doc.uri.toString(),authoritativeDocumentVersion:doc.version}).result;
       if(pick.status!=="started")throw Error("No candidate graph");
       const selected=pick.candidateReferences.find(ref=>sourceReferenceText(ref,true)===replacement);
@@ -1176,14 +1168,14 @@ describe("#2570 S2a registered transformCopy slot command (contract fixture)", (
     const complete=ordinaryOccurrenceFixture(form,scope);
     const from=complete.indexOf(key+":"+old,complete.indexOf(" Work"))+key.length+1;
     const raw=complete.slice(0,from)+"<?>"+complete.slice(from+old.length);
-    await setupNative(raw,from,"<?>",async({doc,run,replies,emit,patches,pickListenerCount,waitForPickRetirement,currentDraftAt,rust,undo})=>{
+    await setupNative(raw,from,"<?>",async({doc,runAndWaitForPickStart,emit,patches,pickListenerCount,waitForPickRetirement,currentDraftAt,rust,undo})=>{
       const graph=await currentDraftAt(from);
       const {ordinaryConstructionDraftSource,queryDslReferencePickTarget}=await import("@nuinuicad/nui-language");
       const target=queryDslReferencePickTarget({source:{normalizedSource:raw,sourceRevision:graph.sourceRevision},position:from,semantic:graph});
       expect(target&&ordinaryConstructionDraftSource(graph.compiled,target)).toMatchObject({label:key});
-      const idle=pickListenerCount();await run();
-      const request=await vi.waitFor(()=>{const m=replies().findLast(item=>item.type==="referencePickStartRequest");
-        if(!m?.graphSnapshot)throw Error("Missing current occurrence draft");return m;});
+      const idle=pickListenerCount();
+      const request=await runAndWaitForPickStart();
+      if(!request.graphSnapshot)throw Error("Missing current occurrence draft");
       const pick=request.graphSnapshot!.result;
       const selected=pick.candidateReferences.find(ref=>sourceReferenceText(ref,true)===replacement);
       expect(selected).toBeDefined();
