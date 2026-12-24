@@ -1359,7 +1359,7 @@ export const registerVscodeReferencePickFeature = ({
           current.editor.document.getText()===capturedSource&&current.endpoint.isAuthoritativeReady()}:{}),
       ...(measurementPick && host ? { validateGraphDraftEdit: async (plan: { range: { from: number; to: number }; replacement: string }) =>
         !!rustTransport && await host.verifyWholeMeasurementReferencePickCompletion(current.editor.document,plan,
-          prepared=>evaluatePreparedRust(prepared,rustTransport)) && active === current &&
+          prepared=>evaluatePreparedRust(prepared,rustTransport),nativeProcess?.()) && active === current &&
           current.editor.document.getText() === capturedSource && current.endpoint.isAuthoritativeReady() } : {}),
       ...(graphDraftPick && host ? { validateGraphDraftEdit: async (plan: { range: { from: number; to: number }; replacement: string }) =>
         await host.verifyUnassignedReferencePickCompletion(current.editor.document, plan,
