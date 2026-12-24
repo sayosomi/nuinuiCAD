@@ -1,12 +1,13 @@
+import { createTypedDependencyActivationIdentity } from "../scalars/typedDependencyActivationIdentity";
 import { propertyBindingOccurrenceKey } from "../scalars/propertyBindingCompiler";
 import { effectiveDrawingModifierRuntimeById } from "../model/elementActivity";
 import type { TypedDependencyEndpoint } from "../scalars/typedDependencyGraph";
 import { prepareSourceSemanticGraphCandidate } from "../document/sourceSemanticRenameCandidate";
 import { sourceOperationGraphRootForSnapshot } from "../document/sourceOperationAuthority";
-import { reconcileStatements } from "../document/statementReconciler";
+import { reconcileStatements,isIdentityStatement } from "../document/statementReconciler";
 import { applyLineSplices, type LineSplice } from "../document/textPatch";
 import { exactPhysicalSpan } from "./dslDiagnosticSpan";
-import { authoredGeometrySemanticCandidates,exactAuthoredGeometryRange } from "./dslAuthoredGeometrySemanticSites";
+import { constructionInputMetadata,moduleNumericConstructionInputSlotIdFor } from "./dslConstructionInputMetadata";
 import { preservesGeometrySetSelections } from "./geometrySetSelection";
 import { compileDslDocument, sourceInterpretationFor, type CompiledDslDocument } from "./dslDocument";
 import { queryDslAuthoredStatementAtCaret } from "./dslNavigationQuery";
@@ -601,32 +602,46 @@ const projectMove = (
   const parsed = parseDslSnapshot(candidateSource, authoredRoles, compiled.namespaceTransition);
   if (parsed.diagnostics.length || parsed.statements.length !== compiled.statements.length) return null;
 
-  // Each candidate physical statement start maps through a carried line to
-  // one old statement. Requiring a bijection also rejects structural joins.
-  const lineOwnerKey = (line: number, statement: CompiledDslDocument["statements"][number]) => {
-    const part = target.module && statement.kind === "element" ? statement.extractPart : undefined;
-    return JSON.stringify([line, part?.declaration ?? null, part?.partIndex ?? null]);
+  const mapOffset = (offset: number) => {
+    const oldIndex = positionLine(oldStarts, offset);
+    const newIndex = newIndexByOldLine.get(oldIndex);
+    if (newIndex === undefined) return null;
+    const column = offset - oldStarts[oldIndex]!;
+    const delta = authored[oldIndex]!.offsetChanges.reduce((sum, change) =>
+      change.at <= column ? sum + change.delta : sum, 0);
+    return newStarts[newIndex]! + column + delta;
   };
-  const oldIndexByLine = new Map<string, number>();
-  for (const [oldIndex, statement] of compiled.statements.entries()) {
-    const key = lineOwnerKey(statement.documentRange.startLine - 1, statement);
-    if (oldIndexByLine.has(key) || (!ids.has(oldIndex) &&
-        statement.kind !== "version" && statement.kind !== "blockEnd" && statement.kind !== "blockElse" &&
-        statement.kind !== "modifierProperty")) return null;
-    oldIndexByLine.set(key, oldIndex);
+  // Parser projections can share one physical line (direct export constants,
+  // carry declarations, generated parts). Prove the complete carried code
+  // envelope and canonical statement role for every projection, rather than
+  // assuming that one source line owns exactly one statement.
+  const physicalOwnerKey=(statement:CompiledDslDocument["statements"][number],rebase:boolean)=>{
+    const part=statement.kind==="element"?statement.extractPart:undefined;
+    const segments=statement.physicalSpan?.segments;
+    if(!segments?.length)return null;
+    const ranges=segments.map(segment=>rebase?{from:mapOffset(segment.from),to:mapOffset(segment.to)}:segment);
+    if(ranges.some(range=>range.from===null||range.to===null||range.from>=range.to))return null;
+    return JSON.stringify([statement.kind,statement.name,part?.declaration??null,part?.partIndex??null,
+      ranges.map(range=>[range.from,range.to])]);
+  };
+  const oldIndexByOwner=new Map<string,number>();
+  for(const [oldIndex,statement] of compiled.statements.entries()){
+    const key=physicalOwnerKey(statement,true);
+    if(!key||oldIndexByOwner.has(key)||(!ids.has(oldIndex)&&isIdentityStatement(statement)))return null;
+    oldIndexByOwner.set(key,oldIndex);
   }
   const assigned = new Map<number, string>();
   const newStatementIndexByOld = new Map<number, number>();
   const used = new Set<number>();
-  for (const [index, statement] of parsed.statements.entries()) {
-    const oldLine = projected[statement.documentRange.startLine - 1]?.oldIndex;
-    const oldIndex = oldLine === undefined ? undefined : oldIndexByLine.get(lineOwnerKey(oldLine, statement));
-    if (oldIndex === undefined || used.has(oldIndex) || statement.kind !== compiled.statements[oldIndex]?.kind) return null;
+  for(const [index,statement] of parsed.statements.entries()){
+    const key=physicalOwnerKey(statement,false),oldIndex=key===null?undefined:oldIndexByOwner.get(key);
+    if(oldIndex===undefined||used.has(oldIndex))return null;
     used.add(oldIndex);
-    const statementId = ids.get(oldIndex);
-    if (statementId) assigned.set(index, statementId);
-    newStatementIndexByOld.set(oldIndex, index);
+    const statementId=ids.get(oldIndex);
+    if(statementId)assigned.set(index,statementId);
+    newStatementIndexByOld.set(oldIndex,index);
   }
+  if(used.size!==oldIndexByOwner.size)return null;
   for (const [oldIndex, newIndex] of newStatementIndexByOld) {
     if (oldIndex === target.statementIndex) continue;
     const oldStatement = compiled.statements[oldIndex];
@@ -650,6 +665,8 @@ const projectMove = (
       oldElementIds: map.elementIdByStatementIndex, oldStatementIds: ids,
       newStatements: parsed.statements, newLines: projectedLines
     });
+    for(const [index,statement] of parsed.statements.entries())
+      if(isIdentityStatement(statement)&&(!assigned.has(index)||forward.assignedIds.get(index)!==assigned.get(index)))return null;
     for (const [index, id] of forward.assignedIds)
       if (assigned.get(index) !== id) return null;
     const inverse = reconcileStatements({
@@ -658,6 +675,8 @@ const projectMove = (
       oldElementIds: forward.assignedIds, oldStatementIds: forward.assignedIds,
       newStatements: compiled.statements, newLines: original
     });
+    for(const [index,statement] of compiled.statements.entries())
+      if(isIdentityStatement(statement)&&(!ids.has(index)||inverse.assignedIds.get(index)!==ids.get(index)))return null;
     for (const [index, id] of inverse.assignedIds)
       if (ids.get(index) !== id) return null;
   }
@@ -690,15 +709,6 @@ const projectMove = (
     } else if (candidate.statementMap?.elementIdByStatementIndex.get(moved) !== target.elementId) return null;
   }
 
-  const mapOffset = (offset: number) => {
-    const oldIndex = positionLine(oldStarts, offset);
-    const newIndex = newIndexByOldLine.get(oldIndex);
-    if (newIndex === undefined) return null;
-    const column = offset - oldStarts[oldIndex]!;
-    const delta = authored[oldIndex]!.offsetChanges.reduce((sum, change) =>
-      change.at <= column ? sum + change.delta : sum, 0);
-    return newStarts[newIndex]! + column + delta;
-  };
   return { splices, candidateSource, candidate, mapOffset, newStatementIndexByOld };
 };
 
@@ -723,7 +733,7 @@ const provedMoveOccurrences = (compiled: CompiledDslDocument): readonly DslSeman
 const pathSites = (
   compiled: CompiledDslDocument, occurrences: readonly DslSemanticOccurrence[],
   pointArguments: readonly PathSite[] = []
-): PathSite[] => {
+): PathSite[] | null => {
   const namespace = compiled.sourceLexicalNamespace;
   if (!namespace) return [];
   const source = compiled.spans.sourceMap.source;
@@ -777,18 +787,23 @@ const pathSites = (
   let inputSlots:Map<string,InputReceiver|null> | undefined;
   const inputSlotOverlap=(other:DslSemanticOccurrence,from:number,to:number,statementIndex:number,target:SourceLexicalDeclaration)=>{
     if(other.from!==from||other.to<=to||other.identity.kind!=="module"||other.identity.target.kind!=="moduleSource")return false;
-    const analysis=compiled.moduleSemanticAnalysis??compiled.sourceSemanticAnalysis;
-    if(!analysis)return false;
+    if(!authority?.rootDocument||other.identity.target.documentId&&other.identity.target.documentId!==authority.rootDocument.documentId)return false;
     if(!inputSlots){
       inputSlots=new Map();
-      for(const site of authoredGeometrySemanticCandidates(snapshot,compiled,analysis,false)){
-        if(site.kind!=="geometry-property"||site.reference.resolution!=="resolved"||site.reference.target?.kind!=="constructionInputScalarSlot")continue;
-        const receiver=exactAuthoredGeometryRange(snapshot,compiled,site.sourceStatementIndex,site.reference.elementNameSpan);
-        if(!receiver||physicalOwner(site.range.from,site.range.to)!==site.sourceStatementIndex||physicalOwner(receiver.from,receiver.to)!==site.sourceStatementIndex)continue;
-        const slot=site.reference.target;
-        if(slot.identity&&slot.identity.documentId!==authority?.rootDocument.documentId)continue;
-        const key=JSON.stringify([site.range.from,site.range.to,slot.statementId]);
-        const next={statementIndex:site.sourceStatementIndex,ownerStatementId:slot.ownerStatementId,receiver};
+      for(const site of compiled.numericConstructionInputReferences?.values()??[]){
+        const {receiverRange:receiver,referenceRange,sourceStatementIndex,ownerStatementIndex}=site;
+        if(physicalOwner(receiver.from,referenceRange.to)!==sourceStatementIndex||physicalOwner(receiver.from,receiver.to)!==sourceStatementIndex||
+          source.slice(receiver.to,referenceRange.from)!==(compiled.stagedRootScalarReferenceRoles?"#input#":".input."))continue;
+        const owner=compiled.statements[ownerStatementIndex],identity=identityAt(ownerStatementIndex);
+        if(identity.status!=="ready"||compiled.statementMap?.statementIndexByStatementId?.get(identity.statementId)!==ownerStatementIndex||
+          authority.rootDocument.statementIdByStatementIndex.get(ownerStatementIndex)!==identity.statementId)continue;
+        const metadata=constructionInputMetadata(owner,site.argument);
+        if(metadata.kind!=="number"||!metadata.authored||metadata.authored.source!==site.authoredSource)continue;
+        const arg=owner?.kind==="element"?owner.attrs.find(row=>row.key===site.argument):undefined;
+        const span=arg&&exactPhysicalSpan(compiled.spans,owner!,{start:arg.keyStart,end:arg.keyStart+site.argument.length});
+        if(span?.segments.length!==1||span.segments[0]!.from!==site.declarationRange.from||span.segments[0]!.to!==site.declarationRange.to)continue;
+        const key=JSON.stringify([receiver.from,referenceRange.to,moduleNumericConstructionInputSlotIdFor(identity.statementId,metadata.parameterKey)]);
+        const next={statementIndex:sourceStatementIndex,ownerStatementId:identity.statementId,receiver};
         const prior=inputSlots.get(key);
         if(prior===undefined)inputSlots.set(key,next);
         else if(!prior||prior.statementIndex!==next.statementIndex||prior.ownerStatementId!==next.ownerStatementId||
@@ -861,7 +876,11 @@ const pathSites = (
   if(pointArgumentKeys.size)for(const [key,existing] of result){
     if(pointArgumentKeys.has(JSON.stringify([existing.from,existing.end,existing.target.statementId])))result.delete(key);
   }
-  for(const site of pointArguments)result.set(site.terminalIdentity,site);
+  const pointIdentities=new Set<string>();
+  for(const site of pointArguments){
+    if(pointIdentities.has(site.terminalIdentity)||pointArgumentKeys.size!==pointArguments.length)return null;
+    pointIdentities.add(site.terminalIdentity);result.set(site.terminalIdentity,site);
+  }
   return [...result.values()];
 };
 
@@ -919,13 +938,14 @@ const graphProof = (compiled: CompiledDslDocument, materialized: boolean) => {
     return statementId ? { statementId, stable } : null;
   };
   const result: string[] = [];
+  const activationIdentity=createTypedDependencyActivationIdentity(graph);
   for (const edge of graph.edges) {
     const from = owner(edge.from);
     const to = owner(edge.to);
     if (!from || !to || edge.reason) return null;
     // Physical site coverage is checked separately below; never discard
     // endpoint identity, geometry stage, edge multiplicity or activation.
-    result.push(JSON.stringify([edge.kind, from, to, edge.requiredness, edge.activation]));
+    result.push(JSON.stringify([edge.kind, from, to, edge.requiredness, activationIdentity(edge.activation)]));
   }
   return result.sort();
 };
@@ -1065,18 +1085,21 @@ const occurrencesMatch = (
 ) => {
   const afterSitesByEnd = new Map<string, PathSite[]>();
   const pointArguments = pointMove && modulePointArgumentMoveSites(projected.candidate, pointMove).whole;
-  for (const site of pathSites(projected.candidate, after, pointArguments)) {
+  const candidateSites=pathSites(projected.candidate,after,pointArguments);
+  if(!candidateSites)return false;
+  for (const site of candidateSites) {
     const key = JSON.stringify([site.end, site.terminalIdentity]);
     const candidates = afterSitesByEnd.get(key) ?? [];
     candidates.push(site);
     afterSitesByEnd.set(key, candidates);
   }
   const rewrittenAfter: PathSite[] = [];
+  const distinctAfter=new Set<PathSite>();
   for (const old of rewritten) {
     const end = projected.mapOffset(old.end);
     const matches = afterSitesByEnd.get(JSON.stringify([end, old.terminalIdentity]));
-    if (matches?.length !== 1) return false;
-    rewrittenAfter.push(matches[0]!);
+    if(matches?.length!==1||distinctAfter.has(matches[0]!))return false;
+    distinctAfter.add(matches[0]!);rewrittenAfter.push(matches[0]!);
   }
   const byStart = (sites: readonly PathSite[]) => [...sites].sort((a, b) => a.from - b.from);
   const beforeHidden = byStart(rewritten);
@@ -1103,11 +1126,15 @@ const occurrencesMatch = (
     const from=coOwned&&entry.to>coOwned.old.end?coOwned.next.from:projected.mapOffset(entry.from);
     const to = projected.mapOffset(entry.to);
     if (from === null || to === null) return false;
-    expected.add(occurrenceSignature(entry, from, to));
+    const signature=occurrenceSignature(entry,from,to);
+    if(expected.has(signature))return false;
+    expected.add(signature);
   }
-  const actual = after.filter(entry => includes(entry, afterHidden));
-  return expected.size === actual.length &&
-    actual.every(entry => expected.has(occurrenceSignature(entry, entry.from, entry.to)));
+  const actual=after.filter(entry=>includes(entry,afterHidden));
+  if(expected.size!==actual.length)return false;
+  // Consume each expected exact occurrence once; a duplicated actual row
+  // cannot compensate for a missing independently resolved reader.
+  return actual.every(entry=>expected.delete(occurrenceSignature(entry,entry.from,entry.to)))&&expected.size===0;
 };
 
 type MoveProjection = NonNullable<ReturnType<typeof projectMove>>;
@@ -1296,6 +1323,7 @@ const prepareMoveElement = (
     }
   }
   const oldSites = pathSites(compiled, before, argumentSites?.whole);
+  if(!oldSites)return reject("reference");
   let rewritesModulePointSite = false;
   const declarationsById = new Map(namespace.allDeclarations.map(declaration => [declaration.statementId, declaration]));
   const rewritten: PathSite[] = [];

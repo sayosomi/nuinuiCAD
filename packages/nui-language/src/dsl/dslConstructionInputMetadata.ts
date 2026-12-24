@@ -59,6 +59,10 @@ export const constructionInputMetadata = (
   return { kind: "unsupported", parameterKey };
 };
 
+/** Canonical identity of a Module-local numeric construction-input slot. */
+export const moduleNumericConstructionInputSlotIdFor=(ownerStatementId:string,parameterKey:string)=>
+  `module-numeric-input:${JSON.stringify([ownerStatementId,parameterKey])}`;
+
 export type NumericConstructionInputSourceSite = {
   statementIndex: number;
   memberSpan: DslSpan;

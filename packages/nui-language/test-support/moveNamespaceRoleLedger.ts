@@ -2,7 +2,7 @@ import { allConstructionSpecs } from "../src/dsl/dslConstructions";
 import type { DslStatement } from "../src/dsl/dslTypes";
 import type { CadElement } from "../src/types/geometry";
 import type { InventoryRole } from "./identifierAuthoredInventory";
-import { identifierConstructionProofs } from "./identifierConstructionProofs";
+import { identifierConstructionProofs,identifierBuiltinProofs,identifierStructuredProofs,identifierAdditionalStructuredProofs,identifierIndexedAndLocalProofs } from "./identifierConstructionProofs";
 import { registryLedger, structuredLedger } from "./identifierRoleLedgerRows";
 
 /** #2946: moving a declaration and reading a declaration from a different
@@ -120,7 +120,42 @@ export const verifyMoveReaderLedger = (
  * tests. No query result or supported-state label generates these fixtures. */
 export const moveConstructionReaderFixtures=identifierConstructionProofs.filter(proof=>
   proof.id.startsWith("construction.")&&/^(point|line|path|curve|arc|text|image) Result=/.test(proof.source));
+export const moveBuiltinReaderFixtures=identifierBuiltinProofs.filter(proof=>/\b(?:P|Q|R|Edge|Cross|Curve|Circle|OtherCircle)\b/.test(proof.source));
+export const moveUnrelatedReaderFixtures=[...identifierConstructionProofs,...identifierBuiltinProofs,...identifierStructuredProofs,
+  ...identifierAdditionalStructuredProofs,...identifierIndexedAndLocalProofs];
+const scalarReaderNames=/\b(?:N|Flag|S|Side|OffsetSide|CurveSide|Direction|Tangent)\b/g;
+const choice=(left:string,right:string)=>`if(P#input#x+P#x==0){@${left}}else{@${right}}`;
+const scalarReaderReplacements:Record<string,string>={N:"(P#input#x+P#x+2)",Flag:"(P#input#x+P#x==0)",S:'if(P#input#x+P#x==0){"abc"}else{"def"}',
+  Side:choice("left","right"),OffsetSide:choice("left","right"),CurveSide:choice("convex","concave"),
+  Direction:choice("counterclockwise","clockwise"),Tangent:choice("external","internal")};
+export const moveConstructionScalarReaderFixtures=moveConstructionReaderFixtures.filter(proof=>/\b(?:N|Flag|S|Side|OffsetSide|CurveSide|Direction|Tangent)\b/.test(proof.source)).map(proof=>({
+  ...proof,id:proof.id+".geometry-scalar",source:proof.source.replace(scalarReaderNames,name=>scalarReaderReplacements[name]!)
+}));
+export const moveInsideNamespaceFixtures=[...moveConstructionReaderFixtures,...moveConstructionScalarReaderFixtures].filter(proof=>
+  /^(point|line|text) Result=/.test(proof.source)&&!proof.source.startsWith("line Result=from("));
+/** Only an actual local geometry operand (or scalar expression reading the
+ * local P) in the authored fixture is evidence for an internal subtree read. */
+const insideRoles=new Set<string>();
+for(const proof of moveInsideNamespaceFixtures)for(const role of proof.roles){
+  const label=role.split(".").at(-1)!;
+  const value=new RegExp(`\\b${label}\\s*:\\s*(?:\\[[^\\]]*\\]|[^,)]*)`).exec(proof.source)?.[0]??"";
+  if(/\b(?:P|Q|R|Edge|Cross)\b/.test(value))insideRoles.add(role);
+}
+export const moveStructuredInboundReceipts=[
+  ["scalar-control",["statement.typedDeclaration.initializer","scalar.geometryProperty.geometry-owner","typed.geometryProperty.geometry-owner",
+    "scalar.unary.operand","scalar.binary.left","scalar.binary.right","scalar.group.expression","scalar.valueIf.condition","scalar.valueIf.then",
+    "scalar.valueMatch.arm-expression","typed.unary.operand","typed.binary.left","typed.binary.right","typed.group.expression",
+    "typed.valueIf.condition","typed.valueIf.then","typed.valueMatch.arm-expression","matchArmField.expression"]],
+  ["record-values",["statement.typedDeclaration.initializer","scalar.geometryProperty.geometry-owner","typed.geometryProperty.geometry-owner"]],
+  ["explicit-set-style-layout",["statement.geometrySet.member-reference"]],
+  ["module-argument-export",["statement.moduleInstance.argument-value","moduleArgumentField.value","statement.moduleExportBlock.target-path","exportEntryField.targetSegments"]]
+] as const;
+const structuredInboundRoles=new Set(moveStructuredInboundReceipts.flatMap(([,roles])=>[...roles]));
+export const moveSingleInternalRoles=["argument.curve.bezier.endAngle","argument.curve.bezier.endLength","scalar.reference.name-or-local-argument"] as const;
+const singleInternalRoles=new Set<string>(moveSingleInternalRoles);
 const fixtureRoles=new Set(moveConstructionReaderFixtures.flatMap(proof=>proof.roles));
+const builtinRoles=new Set(moveBuiltinReaderFixtures.flatMap(proof=>proof.roles));
+const unrelatedRoles=new Set(moveUnrelatedReaderFixtures.flatMap(proof=>proof.roles));
 const constructionInboundRole=(row:InventoryRole)=>{
   const [kind,special]=row.shape.split("/");
   return kind==="number"||kind==="boolean"||kind==="choice"||kind==="text"||kind==="reference"||kind==="lineReference"||kind==="lineReferenceList"||
@@ -128,14 +163,27 @@ const constructionInboundRole=(row:InventoryRole)=>{
 };
 const provedConstruction=(evidence:string,reason:string):Disposition=>({status:"proved",evidence,reason});
 export const stage34ConstructionReaderRows:readonly MoveReaderRole[]=moveReaderLedger.map(row=>{
-  if(!fixtureRoles.has(row.id))return row;
+  if(!fixtureRoles.has(row.id)&&!builtinRoles.has(row.id)&&!unrelatedRoles.has(row.id)&&!insideRoles.has(row.id)&&
+    !structuredInboundRoles.has(row.id)&&!singleInternalRoles.has(row.id))return row;
   const dispositions={single:{...row.dispositions.single},namespace:{...row.dispositions.namespace}};
   for(const kind of moveKinds){
-    dispositions[kind]["inside-to-outside"]=provedConstruction("construction-outgoing-"+kind,
-      "Exact independently authored construction fixtures; preserve scalar and geometry readers for admitted scopes and verify existing target refusal otherwise.");
-    if(constructionInboundRole(row))dispositions[kind]["outside-to-inside"]=provedConstruction("construction-inbound-"+kind,
-      "Direct receiver or numeric authored-input/evaluated-value reader; independently move every geometry receiver in each fixture, including existing scope refusals.");
+    if(fixtureRoles.has(row.id)){
+      dispositions[kind]["inside-to-outside"]=provedConstruction("construction-outgoing-"+kind,
+        "Exact independently authored construction fixtures; preserve scalar and geometry readers for admitted scopes and verify existing target refusal otherwise.");
+      if(constructionInboundRole(row))dispositions[kind]["outside-to-inside"]=provedConstruction("construction-inbound-"+kind,
+        "Direct receiver or numeric authored-input/evaluated-value reader; independently move every geometry receiver in each fixture, including existing scope refusals.");
+    }
+    if(builtinRoles.has(row.id))dispositions[kind]["outside-to-inside"]=provedConstruction("builtin-inbound-"+kind,
+      "Move each independently authored geometry builtin receiver, preserve call argument and endpoint roles, and verify static subtree exclusions.");
+    if(unrelatedRoles.has(row.id))dispositions[kind]["outside-to-outside"]=provedConstruction("unrelated-authored-"+kind,
+      "Actual independently authored role fixture retained byte-for-byte while a separate live Module's declaration or namespace moves; canonical occurrence/dependency projection matches.");
   }
+  if(insideRoles.has(row.id))dispositions.namespace["inside-to-inside"]=provedConstruction("namespace-inside",
+    "Actual admitted subtree carries local drawable or scalar geometry readers unchanged, with outer same-spelled providers and two live instances.");
+  if(singleInternalRoles.has(row.id))dispositions.single["inside-to-inside"]=provedConstruction("single-inside",
+    "The local earlier argument reader stays in the same authored construction and preserves its evaluation identity.");
+  if(structuredInboundRoles.has(row.id))dispositions.single["outside-to-inside"]=provedConstruction("structured-inbound",
+    "Explicit typed, record, drawing-set, or Module argument/export reader witness; established ordered/compound refusal boundaries retained.");
   return {...row,dispositions};
 });
 

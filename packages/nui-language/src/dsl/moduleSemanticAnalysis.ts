@@ -7,7 +7,7 @@ import { legacyMirrorCopyGroupSelector } from "./mirrorCopyGroupReference";
 import { analyzeExtractMember, extractOperandLookupIndex } from "./extractSemantic";
 import { structuredReferenceSource } from "./dslStructuredReferenceSource";
 import { bezierKnotScalarArguments, parseBezierKnots, knotSpans, knotField } from "./dslBezierKnots";
-import { constructionInputMetadata, type NumericConstructionInputSourceSite } from "./dslConstructionInputMetadata";
+import { constructionInputMetadata, moduleNumericConstructionInputSlotIdFor, type NumericConstructionInputSourceSite } from "./dslConstructionInputMetadata";
 import { exactPhysicalSpan, type DiagnosticSpanContext } from "./dslDiagnosticSpan";
 import { commonArgSpecs, constructionFor, constructionSpecsFor, isGeometryDeclarationCategory, type DslGeometryDeclarationCategory } from "./dslConstructions";
 import {
@@ -6426,7 +6426,7 @@ export const analyzeModuleSemantics = (input: ModuleSemanticAnalysisInput): Modu
         };
       }
       const ownerStatementId = stableStatementIdByIndex.get(declaration.statementIndex) ?? declaration.statementId;
-      const statementId = `module-numeric-input:${JSON.stringify([ownerStatementId, metadata.parameterKey])}`;
+      const statementId=moduleNumericConstructionInputSlotIdFor(ownerStatementId,metadata.parameterKey);
       const target: NumericInputSlot = {
         kind: "constructionInputScalarSlot",
         statementId,
