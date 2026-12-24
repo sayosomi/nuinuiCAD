@@ -122,19 +122,15 @@ export const authoredLogicalStatementEnvelopeAtIndex = (
 /** The shared physical Source claims of a known authored range. A nested
  * parser-projected member may share its container's exact spelling; equal
  * claims stay distinct, rather than inventing a separate resolver. */
-const authoredPhysicalClaimsForRange=(source:SourceSnapshot,compiled:PhysicalSourceDocument,range:{from:number;to:number})=>{
-  if(source.normalizedSource.includes("\r")||compiled.spans.sourceMap.source!==source.normalizedSource||
-    compiled.spans.sourceMap.sourceRevision!==source.sourceRevision||
-    (compiled.statementMap&&compiled.statementMap.sourceRevision!==source.sourceRevision)||
-    !Number.isSafeInteger(range.from)||!Number.isSafeInteger(range.to)||range.from<0||range.to<=range.from||
-    range.to>source.normalizedSource.length)return {status:"stale" as const,reason:"range" as const};
-  const matches=compiled.statements.flatMap((statement,index)=>{
-    const outer=statement.documentRange;
-    const segments=authoredStatementPhysicalSegments(source,statement);
-    return outer.from<=range.from&&range.to<=outer.to&&segments&&
-      segments.some(segment=>segment.from<=range.from&&range.from<segment.to)&&
-      segments.some(segment=>segment.from<range.to&&range.to<=segment.to)?[index]:[];
-  });
+type PhysicalClaimRange={from:number;to:number};
+const physicalClaimInputsMatch=(source:SourceSnapshot,compiled:PhysicalSourceDocument)=>
+  !source.normalizedSource.includes("\r")&&compiled.spans.sourceMap.source===source.normalizedSource&&
+  compiled.spans.sourceMap.sourceRevision===source.sourceRevision&&
+  (!compiled.statementMap||compiled.statementMap.sourceRevision===source.sourceRevision);
+const validPhysicalClaimRange=(source:SourceSnapshot,range:PhysicalClaimRange)=>
+  Number.isSafeInteger(range.from)&&Number.isSafeInteger(range.to)&&range.from>=0&&range.to>range.from&&range.to<=source.normalizedSource.length;
+const stalePhysicalClaim={status:"stale" as const,reason:"range" as const};
+const finishPhysicalClaims=(compiled:PhysicalSourceDocument,matches:readonly number[])=>{
   if(!matches.length)return {status:"missing" as const,reason:"statement" as const};
   const minimal=matches.filter(index=>!matches.some(other=>{
     if(other===index)return false;
@@ -142,6 +138,42 @@ const authoredPhysicalClaimsForRange=(source:SourceSnapshot,compiled:PhysicalSou
     return a.from<=b.from&&b.to<=a.to&&(a.from!==b.from||a.to!==b.to);
   }));
   return {status:"ready" as const,claimIndices:minimal};
+};
+const authoredPhysicalClaimsForRange=(source:SourceSnapshot,compiled:PhysicalSourceDocument,range:PhysicalClaimRange)=>{
+  if(!physicalClaimInputsMatch(source,compiled)||!validPhysicalClaimRange(source,range))return stalePhysicalClaim;
+  const matches=compiled.statements.flatMap((statement,index)=>{
+    const outer=statement.documentRange;
+    const segments=authoredStatementPhysicalSegments(source,statement);
+    return outer.from<=range.from&&range.to<=outer.to&&segments&&
+      segments.some(segment=>segment.from<=range.from&&range.from<segment.to)&&
+      segments.some(segment=>segment.from<range.to&&range.to<=segment.to)?[index]:[];
+  });
+  return finishPhysicalClaims(compiled,matches);
+};
+
+/** Fresh physical claim index for operations that prove many occurrences in
+ * a single immutable snapshot. Same range and minimal-claim rules as the
+ * single lookup; no source-order or statement-index guess. */
+export const createAuthoredPhysicalClaimsLookup=(source:SourceSnapshot,compiled:PhysicalSourceDocument)=>{
+  if(!physicalClaimInputsMatch(source,compiled))return (_range:PhysicalClaimRange)=>stalePhysicalClaim;
+  const rows=compiled.statements.flatMap((statement,index)=>{
+    const segments=authoredStatementPhysicalSegments(source,statement);
+    return segments?[{index,outer:statement.documentRange,segments}]:[];
+  }).sort((a,b)=>a.outer.from-b.outer.from||a.index-b.index);
+  const maxEnds:number[]=[];
+  for(const row of rows)maxEnds.push(Math.max(maxEnds.at(-1)??0,row.outer.to));
+  return (range:PhysicalClaimRange):ReturnType<typeof authoredPhysicalClaimsForRange>=>{
+    if(!validPhysicalClaimRange(source,range))return stalePhysicalClaim;
+    let low=0,high=rows.length;
+    while(low<high){const mid=(low+high)>>>1;if(rows[mid]!.outer.from<=range.from)low=mid+1;else high=mid;}
+    const matches:number[]=[];
+    for(let i=low-1;i>=0&&maxEnds[i]!>=range.to;i--){
+      const {index,outer,segments}=rows[i]!;
+      if(outer.to>=range.to&&segments.some(segment=>segment.from<=range.from&&range.from<segment.to)&&
+        segments.some(segment=>segment.from<range.to&&range.to<=segment.to))matches.push(index);
+    }
+    return finishPhysicalClaims(compiled,matches.sort((a,b)=>a-b));
+  };
 };
 
 /** One authored physical statement may be represented by several parser

@@ -9,7 +9,7 @@ import { exactPhysicalSpan } from "./dslDiagnosticSpan";
 import { preservesGeometrySetSelections } from "./geometrySetSelection";
 import { compileDslDocument, sourceInterpretationFor, type CompiledDslDocument } from "./dslDocument";
 import { queryDslAuthoredStatementAtCaret } from "./dslNavigationQuery";
-import { authoredLogicalStatementEnvelopeAtIndex, createAuthoredStatementIdentityLookup, sourceAndCompiledMatch, createAuthoredRuntimeSourceOccurrencesLookup, exactMaterializedExecutionRoster, sourceOwnerForRuntimeElementId, exactAuthoredRuntimeSourceOccurrenceFor } from "./sourceOwnership";
+import { authoredLogicalStatementEnvelopeAtIndex, createAuthoredPhysicalClaimsLookup, createAuthoredStatementIdentityLookup, sourceAndCompiledMatch, createAuthoredRuntimeSourceOccurrencesLookup, exactMaterializedExecutionRoster, sourceOwnerForRuntimeElementId, exactAuthoredRuntimeSourceOccurrenceFor } from "./sourceOwnership";
 import { parseDslSnapshot } from "./dslParser";
 import { formatDslReferencePath, readDslReferencePathSegments, type DslReferencePath } from "./dslReferenceTokens";
 import { createDslSemanticOccurrenceIndex, dslSemanticIdentityKey, type DslSemanticOccurrence } from "./dslSemanticOccurrenceIndex";
@@ -725,6 +725,35 @@ const pathSites = (
   const namespace = compiled.sourceLexicalNamespace;
   if (!namespace) return [];
   const source = compiled.spans.sourceMap.source;
+  const snapshot={normalizedSource:source,sourceRevision:compiled.spans.sourceMap.sourceRevision};
+  const authority=compiled.moduleRuntimeContext?sourceOperationGraphRootForSnapshot(compiled,snapshot):undefined;
+  if(authority&&authority.status!=="ready")return [];
+  const claimsFor=createAuthoredPhysicalClaimsLookup(snapshot,compiled);
+  const identityAt=createAuthoredStatementIdentityLookup(compiled);
+  const physicalOwner=(from:number,to:number)=>{
+    const claim=claimsFor({from,to});
+    if(claim.status!=="ready")return null;
+    // A projected extract header and its named parts can share exact
+    // authored bytes. Only the explicitly represented source header owns
+    // edits there; other competing claims remain ambiguous.
+    const index=claim.claimIndices.length===1?claim.claimIndices[0]:claim.claimIndices.find(i=>{
+      const statement=compiled.statements[i];
+      return statement?.kind==="extract"&&claim.claimIndices.every(other=>other===i||
+        compiled.statements[other]?.kind==="element"&&compiled.statements[other].extractPart?.declarationIndex===i);
+    });
+    if(index===undefined)return null;
+    const identity=identityAt(index),envelope=authoredLogicalStatementEnvelopeAtIndex(snapshot,compiled,index);
+    if(identity.status!=="ready"||!envelope||compiled.statementMap?.statementIndexByStatementId?.get(identity.statementId)!==index||
+      !envelope.segments.some(segment=>segment.from<=from&&to<=segment.to))return null;
+    const root=authority?.rootDocument;
+    if(root){
+      const graphStatement=root.statements[index];
+      if(root.statementIdByStatementIndex.get(index)!==identity.statementId||!graphStatement||
+        graphStatement.documentRange.from!==envelope.statement.documentRange.from||graphStatement.documentRange.to!==envelope.statement.documentRange.to||
+        !graphStatement.physicalSpan?.segments.some(segment=>segment.from<=from&&to<=segment.to))return null;
+    }
+    return index;
+  };
   const refs = occurrences.filter(item => item.kind === "reference");
   const byFrom = new Map<number, DslSemanticOccurrence[]>();
   const byTo = new Map<number, DslSemanticOccurrence[]>();
@@ -732,14 +761,20 @@ const pathSites = (
     byFrom.set(ref.from, [...(byFrom.get(ref.from) ?? []), ref]);
     byTo.set(ref.to, [...(byTo.get(ref.to) ?? []), ref]);
   }
-  const statements = compiled.statements.map(statement => statement.documentRange.from);
-  const refsByStatement = new Map<number, DslSemanticOccurrence[]>();
-  for (const ref of refs) {
-    const index = positionLine(statements, ref.from);
-    const current = refsByStatement.get(index) ?? [];
-    current.push(ref);
-    refsByStatement.set(index, current);
-  }
+  // The occurrence index is already sorted by source position. An overlap
+  // query must include independently resolved roles even if their range
+  // has no unique editable owner (e.g. argument labels in a shorthand).
+  const refEndPrefix:number[]=[];
+  for(const ref of refs)refEndPrefix.push(Math.max(refEndPrefix.at(-1)??0,ref.to));
+  const hasUnwitnessedOverlap=(from:number,to:number,witnessed:ReadonlySet<string>)=>{
+    let low=0,high=refs.length;
+    while(low<high){const mid=(low+high)>>>1;if(refs[mid]!.from<to)low=mid+1;else high=mid;}
+    for(let i=low-1;i>=0&&refEndPrefix[i]!>from;i--){
+      const other=refs[i]!;
+      if(other.to>from&&!witnessed.has(JSON.stringify([other.from,other.to,occurrenceKey(other)])))return true;
+    }
+    return false;
+  };
   const matchesDeclaration = (actual: DslSemanticOccurrence["identity"], target: SourceLexicalDeclaration) => {
     if (actual.kind === "source") return actual.statementId === target.statementId;
     if (actual.kind === "element") return actual.elementId === compiled.statementMap?.elementIdByStatementIndex.get(target.statementIndex);
@@ -763,8 +798,8 @@ const pathSites = (
     }
     const parsed = readDslReferencePathSegments(source, from, ref.to);
     if (parsed.kind !== "valid" || parsed.end !== ref.to) continue;
-    const statementIndex = positionLine(statements, from);
-    if (compiled.statements[statementIndex]!.documentRange.to < ref.to) continue;
+    const statementIndex=physicalOwner(from,ref.to);
+    if(statementIndex===null)continue;
     const path = { absolute: parsed.absolute, segments: parsed.segments.map(segment => segment.name) };
     const lexical = resolveSourceLexicalPathSegments(namespace, statementIndex, path);
     if (lexical.lookup.kind !== "resolved" || lexical.segments.length !== parsed.segments.length) continue;
@@ -783,8 +818,7 @@ const pathSites = (
     // Some carriers witness both the complete path and its terminal token.
     // Never hide an independent semantic occurrence under a rewritten path.
     witnessed.add(JSON.stringify([from, ref.to, occurrenceKey(ref)]));
-    if (refsByStatement.get(statementIndex)?.some(other => other.to > from && other.from < ref.to &&
-        !witnessed.has(JSON.stringify([other.from, other.to, occurrenceKey(other)])))) continue;
+    if(hasUnwitnessedOverlap(from,ref.to,witnessed))continue;
     const site = { from, end: ref.to, statementIndex, path, target, terminalIdentity: occurrenceKey(ref) };
     result.set(`${site.from}:${site.end}:${site.terminalIdentity}`, site);
   }
