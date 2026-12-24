@@ -85,9 +85,8 @@ describe("#2570 S2b1 registered extend authoring contract", () => {
       const cell = key === "header" ? "extend " : "to: ";
       const from = raw.indexOf(cell + value) + cell.length;
       const to = from + value.length;
-      const labelCaret=key.startsWith("pure-key:")?from-(pureLabel?.length??0)-2+1:null;
-      const anchor = doc.positionAt(labelCaret??from), active = doc.positionAt(labelCaret??to);
-      Object.assign(editor.selection, { anchor, active, start: anchor, end: active, isEmpty: labelCaret!==null });
+      const anchor = doc.positionAt(from), active = doc.positionAt(to);
+      Object.assign(editor.selection, { anchor, active, start: anchor, end: active, isEmpty: false });
       editor.selections = [editor.selection];
       mocks.evaluateRust = rust.evaluateInput;
       setup(false, editor, [doc], undefined, () => { registry.start(); host.start(); },
@@ -597,8 +596,9 @@ describe("#2570 S2b2 registered mutation contract", () => {
       const pureLabel=key.startsWith("pure-key:")?key.slice(9):key.startsWith("pure:")?key.slice(5):null;
       const from=pureLabel!==null?raw.lastIndexOf(pureLabel+": "+value)+pureLabel.length+2:key==="occupied-line2"?raw.indexOf("line2: "+value)+"line2: ".length:key==="concrete-edge"?raw.indexOf(value):operationFrom+(key==="header-first"?operation.indexOf(value):key==="header-last"?operation.slice(0,operation.indexOf("(")).lastIndexOf(value):operation.indexOf(key+": "+value)+key.length+2);
       const to = from + value.length;
-      const anchor = doc.positionAt(from), active = doc.positionAt(to);
-      Object.assign(editor.selection, { anchor, active, start: anchor, end: active, isEmpty: false });
+      const labelCaret=key.startsWith("pure-key:")?from-(pureLabel?.length??0)-2+1:null;
+      const anchor = doc.positionAt(labelCaret??from), active = doc.positionAt(labelCaret??to);
+      Object.assign(editor.selection, { anchor, active, start: anchor, end: active, isEmpty: labelCaret!==null });
       editor.selections = [editor.selection];
       mocks.evaluateRust = rust.evaluateInput;
       setup(false, editor, [doc], undefined, () => { registry.start(); host.start(); },
@@ -1420,7 +1420,12 @@ describe("#2570 S2b2 registered mutation contract", () => {
       const old=key==="line1"?"H":"V",alt=key==="line1"?"HA":"VA";
       try{
         await writeFile(root,raw);if(saved)await writeFile(library,"nui 1\nexport module Anchor() {\npoint Marker=coordinate(x:123,y:456)\n}");
-        await setupNative(raw,(site==="key"?"pure-key:":"pure:")+key,old,async({run,replies,proof,doc,host,rust,patches,emit,undo,redo})=>{
+        await setupNative(raw,(site==="key"?"pure-key:":"pure:")+key,old,async({run,replies,proof,doc,editor,host,rust,patches,emit,undo,redo})=>{
+          const actualCaret=doc.offsetAt(editor.selection.active);
+          if(site==="key"){
+            expect(actualCaret).toBe(raw.lastIndexOf(key+": "+old)+1);
+            expect(actualCaret).toBeLessThan(proof.from);
+          }else expect(actualCaret).toBe(proof.to);
           const native=doc as unknown as vscode.TextDocument;
           const oracle=async(text:string,expectedX:number,expectedY:number)=>{
             const compiled=await vi.waitFor(async()=>{
@@ -2012,6 +2017,56 @@ describe("#2570 S2b2 registered mutation contract", () => {
       await undo();expect(doc.getText()).toBe(raw);await redo();expect(doc.getText()).toBe(expected);
     });
   },20000);
+
+  it.each(["direct","namespace"].flatMap(scope=>["line1","line2"].map(key=>({scope,key}))))(
+    "#2997 S6 #2909 drawless saved path $scope $key all occurrences",async({scope,key})=>{
+      const dir=realpathSync(await mkdtemp(join(tmpdir(),"nui-2997-s6-old-value-")));
+      const root=join(dir,"root.nui"),library=join(dir,"lib.nui");
+      const first=key==="line1";
+      const body=["line H=segment(start:(0,dy),end:(10,dy))","line V=segment(start:(5,dy-5),end:(5,dy+5))",
+        "line HA=segment(start:(0,dy+2),end:(10,dy+2))","line VA=segment(start:(7,dy-5),end:(7,dy+5))",
+        `const Old:path=segment(start:${first?"(0,dy)":"(5,dy-5)"},end:${first?"(10,dy)":"(5,dy+5)"})`,
+        `point Result=intersection(line1: ${first?"Old":"H"},line2: ${first?"V":"Old"})`];
+      const raw=["nui 1",'import "./lib.nui" as lib',"module M(dy:number) {","instance External=lib::Guide()",
+        ...(scope==="namespace"?["namespace One {","namespace Two {",...body,"}","}"]:body),"}",
+        "example {","instance Top=M(dy:0)","instance Bottom=M(dy:20)","}"].join("\n");
+      try{
+        await writeFile(root,raw);await writeFile(library,"nui 1\nexport module Guide() {\npoint Marker=coordinate(x:100,y:100)\n}");
+        await setupNative(raw,"pure:"+key,"Old",async({doc,host,rust,run,replies,proof,patches,emit,undo,redo})=>{
+          const native=doc as unknown as vscode.TextDocument;
+          const oracle=async(text:string,x:number,y:number)=>{
+            const compiled=await vi.waitFor(async()=>{
+              const result=(await host.languageSemanticSnapshotFor(native))?.compiled;
+              if(!result||!isLastGoodDslDocument(result)||result.spans.sourceMap.source!==text)throw Error("Await exact drawless path graph");return result;
+            });
+            const id=compiled.statementMap.statementIdByStatementIndex?.get(compiled.statements.findIndex(row=>row.kind==="typedDeclaration"&&row.name==="Old"));
+            if(!id)throw Error("Missing authored immutable owner");
+            const frame=await rust.evaluate(compiled.document.elements,buildEvaluationOptions({compiledDocument:compiled,evaluationLimitIndex:undefined}));
+            expect(frame.errors).toEqual([]);expect(frame.geometryValueErrors??[]).toEqual([]);
+            expect(frame.computedGeometry.filter(row=>row.name==="Old")).toEqual([]);
+            const values=frame.computedGeometryValues?.filter(row=>row.occurrence.sourceStatementId===id)??[];
+            expect(values).toHaveLength(2);expect(new Set(values.map(row=>JSON.stringify(row.occurrence.instancePath))).size).toBe(2);
+            expect(values.every(row=>row.occurrence.instancePath.length===1)).toBe(true);
+            for(const [index,dy] of [0,20].entries()){
+              expect(values[index]?.value).toMatchObject({kind:"line",start:first?{x:0,y:dy}:{x:5,y:dy-5},end:first?{x:10,y:dy}:{x:5,y:dy+5}});
+            }
+            expect(frame.computedGeometry.filter(row=>row.name==="Result").map(row=>row.kind==="point"?[row.x,row.y]:null)).toEqual([[x,y],[x,y+20]]);
+          };
+          await oracle(raw,5,0);await run();
+          const graph=await vi.waitFor(()=>{
+            const req=replies().findLast(item=>item.type==="referencePickStartRequest");
+            if(!req?.graphSnapshot)throw Error("Missing proved drawless old path");return req.graphSnapshot;
+          });
+          expect(graph.session.draft.draftReferences).toEqual([]);
+          expect(graph.result.candidateReferences.some(row=>row.base==="Old")).toBe(false);
+          const alt=first?"HA":"VA";expect(graph.result.candidateReferences).toContainEqual({base:alt});
+          await emit(graph.result);await emit({...graph.result,status:"confirmed",resultKind:"geometry",references:[{base:alt}]});
+          const expected=raw.slice(0,proof.from)+alt+raw.slice(proof.to);
+          await vi.waitFor(()=>expect(patches).toEqual([{...proof,text:alt}]));
+          await oracle(expected,first?5:7,first?2:0);await undo();await oracle(raw,5,0);await redo();await oracle(expected,first?5:7,first?2:0);
+        },root);
+      }finally{await rm(dir,{recursive:true,force:true});}
+    },20000);
 
   it.each(["commit","cancel","stale"] as const)("#2997 S2 drawless path is the proven old input, not a drawable selection (%s)",async mode=>{
     const folder=realpathSync(await mkdtemp(join(tmpdir(),"nui-2997-s2-")));

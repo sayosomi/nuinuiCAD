@@ -42,7 +42,8 @@ publications, stale dependencies, invalidation by a different Module
 occurrence, cancellation, no-op, and real native edit retirement. The
 `#2732` matrix additionally covers both intersection keys and values in
 root, Example and Module with and without saved dependency (24 cases);
-the two Module placements produce distinct actual coordinates. For
+the two Module placements produce distinct actual coordinates; numeric
+index and boolean extensions keys/values never identify a line operand. For
 `#2607` the cyclic direct/indirect extract descendants are refused but the
 legal same-named sibling remains. For `#2609` both multiline edge operands
 in each static owner are tested independently.
@@ -50,7 +51,11 @@ in each static owner are tested independently.
 ## Actual public geometry and stages
 
 The drawless old const path (#2909) is a proven immutable input, not a
-synthetic Canvas option. For a published path (#2908), the complete
+synthetic Canvas option. Both intersection operands are independently
+verified in direct and nested Module bodies with a saved import and two
+different placements; the native immutable value's owner, occurrence
+path and exact line endpoints are checked before and after edits/Undo/Redo.
+For a published path (#2908), the complete
 document-qualified call chain and exact public binding must identify a
 specific drawable occurrence. The complete Rust publication at the bound
 stage must equal the actual current drawn final payload. The registered
