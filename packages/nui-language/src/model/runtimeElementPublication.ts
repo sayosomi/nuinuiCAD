@@ -11,13 +11,13 @@ type RuntimeElementPublicationContract =
   | { readonly kind: "container" | "mutation" | "mirror-preview" };
 
 const drawable = (...allowedKinds: RuntimeDrawablePublicationKind[]): RuntimeElementPublicationContract =>
-  ({kind:"drawable",allowedKinds});
+  Object.freeze({kind:"drawable",allowedKinds:Object.freeze(allowedKinds)});
 const point = drawable("point"), line = drawable("line"), arc = drawable("arcLine");
 const path = drawable("line","arcLine","bezierCurve","offsetLine","joinedPath","polyline");
-const container = {kind:"container"} as const, mutation = {kind:"mutation"} as const;
+const container = Object.freeze({kind:"container"} as const), mutation = Object.freeze({kind:"mutation"} as const);
 /** No default for new runtime types: adding one must classify its
  * publication channel here independently of authored DSL syntax. */
-export const runtimeElementPublicationContracts = {
+export const runtimeElementPublicationContracts = Object.freeze({
   group:container, conditionalGroup:container, forGroup:container, moduleInstance:container,
   freePoint:point, materializedPoint:point, offsetPoint:point, polarOffsetPoint:point,
   divisionPoint:point, lineDivisionPoint:point, intersectionPoint:point, lineTangentOffsetPoint:point,
@@ -28,7 +28,7 @@ export const runtimeElementPublicationContracts = {
   offsetLine:drawable("offsetLine"), joinedPath:drawable("joinedPath"),
   materializedPath:path, splitLine:path, copyLine:drawable("offsetLine"),
   edge:mutation, extendTrim:mutation, move:mutation, symmetricMove:mutation, pathReverse:mutation,
-  symmetricCopyLine:{kind:"mirror-preview"}, image:drawable("image"), text:drawable("text")
-} as const satisfies Record<CadElementType, RuntimeElementPublicationContract>;
+  symmetricCopyLine:Object.freeze({kind:"mirror-preview"} as const), image:drawable("image"), text:drawable("text")
+} as const satisfies Record<CadElementType, RuntimeElementPublicationContract>);
 export const runtimeElementPublicationContract = (type: CadElementType): RuntimeElementPublicationContract =>
   runtimeElementPublicationContracts[type];

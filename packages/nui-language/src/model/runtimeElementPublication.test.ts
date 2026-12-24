@@ -16,5 +16,13 @@ describe("canonical runtime publication role",()=>{
     expect(runtimeElementPublicationContract("materializedPoint")).toEqual({kind:"drawable",allowedKinds:["point"]});
     expect(runtimeElementPublicationContract("materializedPath").kind).toBe("drawable");
     expect(runtimeElementPublicationContract("offsetLine")).toEqual({kind:"drawable",allowedKinds:["offsetLine"]});
+    const point=runtimeElementPublicationContract("freePoint");
+    if(point.kind!=="drawable")throw Error("Expected point publication");
+    expect(Object.isFrozen(runtimeElementPublicationContracts)).toBe(true);
+    expect(Object.isFrozen(point)).toBe(true);
+    expect(Object.isFrozen(point.allowedKinds)).toBe(true);
+    expect(Reflect.set(point.allowedKinds,1,"image")).toBe(false);
+    expect(runtimeElementPublicationContract("freePoint")).toEqual({kind:"drawable",allowedKinds:["point"]});
+
   });
 });

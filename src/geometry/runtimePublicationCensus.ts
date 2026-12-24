@@ -1,3 +1,4 @@
+import { isComputedGeometryValuePublicationShape, isMirrorCopyPreviewPublicationShape } from "./evaluationPayload";
 import {
   effectiveEvaluationElementIds, effectiveDrawElementIds, runtimeElementPublicationContract,
   geometryValueOccurrenceKey, type GeometryValueOccurrence, type RuntimeDrawablePublicationKind
@@ -111,12 +112,14 @@ export const verifyStaticRuntimePublicationCensus = (census:StaticCensus,evaluat
   for(const [expected,actual,field] of channelPairs){
     const check=keysMatch(expected,actual,field);if(check.status!=="static-census-matches")return check;
   }
+  for(const id of census.previews)if(!isMirrorCopyPreviewPublicationShape(evaluation.mirrorCopyPreviews?.get(id)))
+    return {status:"publication-type-mismatch",field:"mirrorCopyPreviews",key:id};
   for(const [key,expected] of census.values){
     const value=evaluation.computedGeometryValues?.get(key as ReturnType<typeof geometryValueOccurrenceKey>);
     const kind=value?.value?.kind;
     const contract=runtimeElementPublicationContract(expected.interface==="point"?"materializedPoint":
       expected.interface==="line"?"materializedLine":"materializedPath");
-    if(!value||!equalFinite(value.occurrence,expected.occurrence)||contract.kind!=="drawable"||
+    if(!value||!isComputedGeometryValuePublicationShape(value.value)||!equalFinite(value.occurrence,expected.occurrence)||contract.kind!=="drawable"||
        !kind||!contract.allowedKinds.includes(kind))return {status:"publication-type-mismatch",field:"computedGeometryValues",key};
   }
   for(const [instanceId,ids] of census.instances){
