@@ -1,5 +1,5 @@
 import { referenceSpellingCandidateEdits } from "./dslReferenceSpellingCandidates";
-import { sourceOperationGraphContext, sourceOperationGraphDocument } from "../document/sourceOperationAuthority";
+import { sourceOperationGraphRootForSnapshot, sourceOperationGraphDocument } from "../document/sourceOperationAuthority";
 import { classifyDslCaretHit } from "./dslCaretTarget";
 import { exactPhysicalSpan } from "./dslDiagnosticSpan";
 import type { CompiledDslDocument } from "./dslDocument";
@@ -15,7 +15,7 @@ export const importedPublicPointSpellingEdits = (
   source: SourceSnapshot, compiled: CompiledDslDocument, index: number, caret: number
 ) => {
   const use = compiled.statements[index];
-  const authority=sourceOperationGraphContext(compiled);
+  const authority=sourceOperationGraphRootForSnapshot(compiled,source);
   if(authority.status!=="ready")return null;
   const runtime=authority.context;
   const analysis = compiled.moduleSemanticAnalysis;
@@ -24,13 +24,10 @@ export const importedPublicPointSpellingEdits = (
   if (use?.kind !== "element" || use.type !== "offsetPoint" || use.construction !== "offset" || use.enclosing ||
       use.sourceRevision !== source.sourceRevision || map?.sourceRevision !== source.sourceRevision ||
       !namespace || !runtime?.valid || analysis?.documentId !== runtime.rootDocumentId) return null;
-  const rootOwner=sourceOperationGraphDocument(runtime,runtime.rootDocumentId);
-  if(rootOwner.status!=="ready")return null;
-  const root=rootOwner.document;
+  const root=authority.rootDocument;
   const useId = map.statementIdByStatementIndex?.get(index);
   if (!useId || map.statementIndexByStatementId?.get(useId) !== index ||
-      root?.source.kind !== "root-current" || root.source.normalizedSource !== source.normalizedSource ||
-      root.source.sourceRevision !== source.sourceRevision || root.statementIdByStatementIndex.get(index) !== useId) return null;
+      root.statementIdByStatementIndex.get(index) !== useId) return null;
   const sites = analysis.rootGeometryReferencesByStatementId.get(useId)?.filter(site => site.parameterKey === "fromPoint");
   if (sites?.length !== 1) return null;
   const site = sites[0]!;

@@ -150,7 +150,10 @@ describe("#1838 S1 native reference spelling commands", () => {
     const version=h.document.version;
     h.alterSameVersion(raw.replace("untouched","different"));
     expect(h.document.version).toBe(version);
-    expect(h.feature.availableFor(h.editor as unknown as vscode.TextEditor,raw,proof)).toEqual([]);
+    // Registered listing borrows exactly one fresh text read. A stale
+    // analysis cannot offer a command against those newly read bytes, and
+    // an already-issued ticket cannot authorize the asynchronous edit.
+    expect(h.available()).toEqual([]);
     expect(h.feature.availableFor(h.editor as unknown as vscode.TextEditor,h.document.getText(),proof)).toEqual([]);
     h.session.replaceSource(h.document.getText());
     await mocks.commands.get(referenceSpellingCommandId.shorten)!(choice!.ticket);

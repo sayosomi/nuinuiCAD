@@ -62,17 +62,20 @@ export const registerVscodeReferenceSpellingFeature = ({
     const caret=document.offsetAt(editor.selection.active),anchor=document.offsetAt(editor.selection.anchor);
     const selectionIsCurrent=()=>editor.selections.length===1&&
       document.offsetAt(editor.selection.active)===caret&&document.offsetAt(editor.selection.anchor)===anchor;
-    const isCurrent=()=>activeSourceEditor()===editor&&editor.document===document&&isWritableSource(editor)&&
-      document.version===version&&document.uri.toString()===uri&&selectionIsCurrent()&&document.getText()===raw;
-    return {document,version,uri,caret,anchor,raw,isCurrent};
+    const editorStateIsCurrent=()=>activeSourceEditor()===editor&&editor.document===document&&isWritableSource(editor)&&
+      document.version===version&&document.uri.toString()===uri&&selectionIsCurrent();
+    // Listing borrows the single synchronous Source read held by its
+    // caller; explicit execution rechecks bytes at asynchronous fences.
+    const isCurrent=()=>editorStateIsCurrent()&&document.getText()===raw;
+    return {document,version,uri,caret,anchor,raw,editorStateIsCurrent,isCurrent};
   };
   const query = (editor: vscode.TextEditor, raw: string, authority: ReferenceSpellingExecutionAuthority) => {
     const receipt=captureEditor(editor,raw);
-    if(!receipt?.isCurrent()||!authority.isCurrent())return undefined;
+    if(!receipt?.editorStateIsCurrent()||!authority.isCurrent())return undefined;
     const {uri,version,caret,anchor}=receipt;
     const source={normalizedSource:normalizedSourceFor(raw),sourceRevision:authority.sourceRevision};
     const edits=queryDslReferenceSpellingEdits(source,authority.compiled,normalizedOffsetFromRaw(raw,caret));
-    if(!authority.isCurrent()||!receipt.isCurrent())return undefined;
+    if(!authority.isCurrent()||!receipt.editorStateIsCurrent())return undefined;
     return {edits,ticket:{uri,version,caret,anchor,sourceRevision:authority.sourceRevision,editorStamp:editorStampFor(editor),stamp:authority.stamp}};
   };
 

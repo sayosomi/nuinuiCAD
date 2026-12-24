@@ -1,5 +1,5 @@
 import { referenceSpellingCandidateEdits } from "./dslReferenceSpellingCandidates";
-import { sourceOperationGraphContext, sourceOperationGraphDocument } from "../document/sourceOperationAuthority";
+import { sourceOperationGraphRootForSnapshot, sourceOperationGraphDocument } from "../document/sourceOperationAuthority";
 import { classifyDslCaretHit } from "./dslCaretTarget";
 import { exactPhysicalSpan } from "./dslDiagnosticSpan";
 import type { CompiledDslDocument } from "./dslDocument";
@@ -13,7 +13,7 @@ import { resolveSourceLexicalPath } from "./sourceLexicalNamespaceIndex";
 export const proveImportedModuleCallee = (
   source: SourceSnapshot, compiled: CompiledDslDocument, useIndex: number
 ) => {
-  const authority=sourceOperationGraphContext(compiled);
+  const authority=sourceOperationGraphRootForSnapshot(compiled,source);
   if(authority.status!=="ready")return null;
   const runtime=authority.context;
   const analysis = compiled.moduleSemanticAnalysis;
@@ -37,11 +37,7 @@ export const proveImportedModuleCallee = (
         !openingId || scope.id !== `example:${openingId}` || indexes.get(openingId) !== opening ||
         compiled.statements[opening]?.kind !== "example") return null;
   }
-  const rootOwner=sourceOperationGraphDocument(runtime,runtime.rootDocumentId);
-  if(rootOwner.status!=="ready")return null;
-  const root=rootOwner.document;
-  if (root?.source.kind !== "root-current" || root.source.normalizedSource !== source.normalizedSource ||
-      root.source.sourceRevision !== source.sourceRevision) return null;
+  const root=authority.rootDocument;
   const id = ids.get(useIndex);
   const instance = id ? analysis.instancesByStatementId.get(id) : undefined;
   const imported = instance?.authoredCalleeImport;

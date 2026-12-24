@@ -1,7 +1,4 @@
 import { describe, expect, it } from "vitest";
-import { readFileSync } from "node:fs";
-import { dirname,resolve } from "node:path";
-import { fileURLToPath } from "node:url";
 import { authoredInventory } from "../../test-support/identifierAuthoredInventory";
 import { structuredLedger } from "../../test-support/identifierRoleLedgerRows";
 import { structuredSpellingEvidence, structuredRegressionWitnesses } from "../../test-support/referenceSpellingStructuredLedger";
@@ -237,17 +234,13 @@ const checkStructuredCoverage=(rows:readonly {id:string;shape:string}[],evidence
 };
 it("has explicit direction/context coverage and non-path rationale for the independent structured authored census",()=>{
   const proofs=new Set(witnessIds);
-  const root=resolve(dirname(fileURLToPath(import.meta.url)),"../../../../src/dsl");
-  // Existing independent regression suites retain their full exact input and
-  // output checks in CI. The ledger links them without cloning their cases.
+  // Root Node test validates the exact retained regression witness names.
+  // The core build remains independent of Node filesystem types.
   for(const entry of structuredSpellingEvidence)for(const direction of ["shorten","expand"] as const){
     const disposition=entry[direction];
     if(disposition.kind==="proved"&&disposition.evidence.endsWith(".test.ts")){
-      const suite=readFileSync(resolve(root,disposition.evidence),"utf8");
-      expect(suite).toContain("queryDslReferenceSpellingEdits");
       const witnesses=structuredRegressionWitnesses[disposition.evidence];
       expect(witnesses?.length).toBeGreaterThan(0);
-      for(const name of witnesses!)expect(suite).toContain(JSON.stringify(name));
       proofs.add(disposition.evidence);
     }
   }

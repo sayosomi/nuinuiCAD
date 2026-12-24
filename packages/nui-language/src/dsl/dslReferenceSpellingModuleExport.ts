@@ -1,3 +1,4 @@
+import { sourceOperationGraphRootForSnapshot } from "../document/sourceOperationAuthority";
 import { selectDslCaretTarget } from "./dslCaretTarget";
 import { exactPhysicalSpan } from "./dslDiagnosticSpan";
 import type { CompiledDslDocument } from "./dslDocument";
@@ -15,7 +16,9 @@ export const moduleExportReferenceSpellingEdits = (
   const use = compiled.statements[useIndex];
   const map = compiled.statementMap;
   const runtime = compiled.moduleRuntimeContext;
-  const root = runtime?.documentFor(runtime.rootDocumentId);
+  const graph = runtime?sourceOperationGraphRootForSnapshot(compiled,source):null;
+  if(graph&&graph.status!=="ready")return {};
+  const root=graph?.rootDocument;
   const namespace = compiled.sourceLexicalNamespace;
   const analysis = compiled.moduleSemanticAnalysis ?? compiled.sourceSemanticAnalysis;
   const ids = map?.statementIdByStatementIndex;
@@ -28,9 +31,7 @@ export const moduleExportReferenceSpellingEdits = (
   const ownerId = ids.get(owner);
   const id = ids.get(useIndex);
   const definition = ownerId ? analysis.definitionsByStatementId.get(ownerId) : undefined;
-  if (runtime && (!runtime.valid || root?.source.kind !== "root-current" ||
-      root.source.sourceRevision !== source.sourceRevision || root.source.normalizedSource !== source.normalizedSource ||
-      root.documentId !== analysis.documentId || root.statementIdByStatementIndex.get(owner) !== ownerId ||
+  if (runtime && (!root || root.documentId !== analysis.documentId || root.statementIdByStatementIndex.get(owner) !== ownerId ||
       root.statementIdByStatementIndex.get(useIndex) !== id || definition?.identity?.documentId !== root.documentId ||
       definition.identity.localIdentity !== ownerId)) return {};
   if (!id || !ownerId || indexes.get(id) !== useIndex || indexes.get(ownerId) !== owner ||
