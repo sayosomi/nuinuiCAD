@@ -51,7 +51,7 @@ export const setupNative = async <R>(raw: string, key: string | number, value: s
     const registry = createOpenDocumentAnalysisRegistry({ stagedRootScalarReferenceRoles: true, namespaceTransition: options?.namespaceTransition });
     const host = createVscodeModuleMultiDocumentHost(registry, true);
     const rust = createRustStdioParityClient(process.cwd(), { prebuiltBinaryPath: inject("rustStdioParityBinaryPath" as never) as unknown as string });
-    const nativeProcess=options?.nativeTransition?new RustEvaluationProcess(inject("rustStdioParityBinaryPath" as never) as unknown as string):undefined;
+    const nativeProcess=options?.nativeTransition?new RustEvaluationProcess(inject("rustStdioParityBinaryPath" as never) as unknown as string,{localLabelPresentation:true}):undefined;
     let panel: TestPanel | undefined;
     const diagnosticsWaiters = new Set<() => void>();
     const cancelDiagnosticsWaiters = () => { for (const stop of diagnosticsWaiters) stop(); };

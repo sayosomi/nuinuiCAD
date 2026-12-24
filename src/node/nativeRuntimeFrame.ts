@@ -2,8 +2,8 @@ import type { LastGoodDslDocument } from "@nuinuicad/nui-language/document";
 import type { PreparedRustEvaluation } from "../geometry/rustEvaluationRunner";
 import { verifyRuntimeScheduleCensus, type RuntimeScheduleCensusResult } from "../geometry/runtimeScheduleCensus";
 import { generatedOccurrenceTemplateIndex } from "../geometry/runtimePublicationOwners";
-import { equalFinite } from "../geometry/runtimePublicationEquality";
-import { compareRuntimeReplay, type PublicationRefusal } from "../geometry/runtimePublicationEvidence";
+import { equalFinite, isRuntimePublicationData } from "../geometry/runtimePublicationEquality";
+import { compareRuntimeReplay, validateDecodedRuntimePublication, type PublicationRefusal } from "../geometry/runtimePublicationEvidence";
 import { observeCurrentNativeRuntimeRequest, type NativePublicationRequestResult } from "./nativeRuntimePublication";
 import { RustEvaluationProcess } from "./rustEvaluationProcess";
 
@@ -55,5 +55,7 @@ export const currentVerifiedNativeRuntimeFrame=(frame:VerifiedNativeRuntimeFrame
   return !!record&&frame.request===request&&record.current()&&record.first===prepared&&prepared.rustEligible&&
     record.recompiled.rustEligible&&equalFinite(prepared.input,record.recompiled.input)&&
     RustEvaluationProcess.prototype.verifyWireReceipt.call(record.process,record.observed.wire,prepared.input).status==="correlated-native-response"&&
+    isRuntimePublicationData(record.observed.wire.payload,false)&&
+    validateDecodedRuntimePublication(frame.result).status==="valid-decoded-publication"&&
     compareRuntimeReplay(record.snapshot,frame.result).status==="repeatable";
 };

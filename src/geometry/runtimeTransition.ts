@@ -3,7 +3,7 @@ import type { LastGoodDslDocument } from "@nuinuicad/nui-language/document";
 import type { EvaluationResultWithDrawingModifierInspection } from "../model/drawingModifierInspection";
 import type { PreparedRustEvaluation } from "./rustEvaluationRunner";
 import { equalFinite } from "./runtimePublicationEquality";
-import { runtimePublicationFields } from "./runtimePublicationEvidence";
+import { runtimePublicationFields, validateDecodedRuntimePublication } from "./runtimePublicationEvidence";
 import { retainRuntimeMap,retainRuntimeSet,type RuntimeRosterDelta } from "./runtimeRosterRetention";
 import { generatedOccurrenceTemplateIndex, runtimeBindingPublicationPlan } from "./runtimePublicationOwners";
 
@@ -12,7 +12,7 @@ type PublicationField=keyof typeof runtimePublicationFields;
 type Impact={compiled:LastGoodDslDocument;prepared:PreparedRustEvaluation;result:Result;closure:RuntimeImpactClosure};
 export type RuntimeRetentionResult={status:"unrelated-publications-retained"}|
   {status:"retention-mismatch";field:PublicationField;key?:string}|
-  {status:"unproved-generated-ownership"};
+  {status:"unproved-generated-ownership"}|{status:"malformed-retention-publication";field?:PublicationField};
 
 type RosterField={ [K in PublicationField]:typeof runtimePublicationFields[K]["collection"] extends "set"|"map"?K:never }[PublicationField];
 export type RuntimeRosterPlan={
@@ -43,6 +43,10 @@ const retainedOwners=(impact:Impact,parameterKeys:ReadonlySet<string>):Retention
  * requested operation's meaning and source commit freshness separately. */
 export const verifyRuntimeRetention=(before:Impact,after:Impact,
   parameterKeys:ReadonlySet<string>=new Set(),roster:RuntimeRosterPlan={}):RuntimeRetentionResult=>{
+  for(const frame of [before,after]){
+    const schema=validateDecodedRuntimePublication(frame.result);
+    if(schema.status!=="valid-decoded-publication")return {status:"malformed-retention-publication",...(schema.status==="malformed-publication"&&schema.field?{field:schema.field}:{})};
+  }
   const a=retainedOwners(before,parameterKeys),b=retainedOwners(after,parameterKeys);
   if(!a||!b)return {status:"unproved-generated-ownership"};
   const old=before.result,next=after.result;

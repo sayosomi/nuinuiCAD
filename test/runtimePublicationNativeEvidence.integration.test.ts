@@ -348,8 +348,13 @@ it("#3013 the same exact native retention proof supports a representation-preser
     expect(proveNativeRepresentationRetention(request,before,changed)).toEqual({status:"retention-mismatch",field:"computedGeometry"});
     const row=after.frame.result.computedGeometry.values().next().value!;
     if(row.kind!=="point")throw Error("fixture point missing");
+    const oldX=row.x;
     row.x+=1e-12;
     expect(currentVerifiedNativeRuntimeFrame(after.frame,request,after.prepared)).toBe(false);
+    row.x=oldX;
+    const injected=Symbol("not-wire");Object.assign(row,{[injected]:true});
+    expect(currentVerifiedNativeRuntimeFrame(after.frame,request,after.prepared)).toBe(false);
+    Reflect.deleteProperty(row,injected);
     active=false;
     expect(currentVerifiedNativeRuntimeFrame(before.frame,request,before.prepared)).toBe(false);
   }finally{process.dispose();}

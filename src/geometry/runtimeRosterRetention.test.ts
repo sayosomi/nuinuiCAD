@@ -8,6 +8,7 @@ it("requires exactly the compiler-proved additions/removals and exact retained d
   const unchanged=()=>false;
   expect(retainRuntimeMap(old,next,unchanged,undefined,false,delta)).toBe(true);
   expect(retainRuntimeMap(old,next,unchanged)).toBe(false);
+  expect(retainRuntimeMap(old,[...next,["keep",{x:20}]] as never,unchanged,undefined,false,delta)).toBe(false);
   expect(retainRuntimeMap(old,new Map([["keep",{x:20}]]),unchanged,undefined,false,delta)).toBe(false);
   expect(retainRuntimeMap(old,new Map([...next,["surprise",{x:20}]]),unchanged,undefined,false,delta)).toBe(false);
   expect(retainRuntimeMap(old,new Map([...next,["keep",{x:20+1e-12}]]),unchanged,undefined,false,delta)).toBe(false);

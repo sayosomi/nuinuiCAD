@@ -1889,15 +1889,13 @@ describe("#2570 S2a registered transformCopy slot command (contract fixture)", (
         "export { Keep }","}","example {","instance Demo=Outer(dx:0)","instance Sibling=Outer(dx:70)","}","instance Output=Outer(dx:140)"])].join("\n");
     const [key,old,replacement]=role==="point"?["base","Old","New"]:role==="line"?["track","OldLine","NewLine"]:["route","OldPath","NewPath"];
     const from=source.indexOf(key+":"+old,source.indexOf("instance Work"))+key.length+1;
-    await setupNative(source,from,old,async({doc,run,replies,emit,patches,pickListenerCount,waitForPickRetirement,currentCompleted,rust,undo})=>{
+    await setupNative(source,from,old,async({doc,runAndWaitForPickStart,emit,patches,pickListenerCount,waitForPickRetirement,currentCompleted,rust,undo})=>{
       const compiled=await currentCompleted(source);
       const lang=await import("@nuinuicad/nui-language");
       const target=lang.queryDslReferencePickTarget({source:{normalizedSource:source,sourceRevision:compiled.spans.sourceMap.sourceRevision},
         position:from,semantic:{compiled,sourceRevision:compiled.spans.sourceMap.sourceRevision}});
       expect(target&&lang.completedModuleArgumentSourceAt(compiled,target)).toMatchObject({label:key,geometryInterface:role});
-      const idle=pickListenerCount();await run();
-      const request=await vi.waitFor(()=>{const m=replies().findLast(item=>item.type==="referencePickStartRequest");
-        if(!m)throw Error("No completed Module argument Pick");return m;});
+      const idle=pickListenerCount();const request=await runAndWaitForPickStart();
       const evaluation=evaluationPayloadToResult(await rust.evaluate(compiled.document.elements,buildEvaluationOptions({compiledDocument:compiled,evaluationLimitIndex:undefined})));
       const pick=request.graphSnapshot?.result??startVscodeReferencePickCanvasSession({request,compiled,
         source:{normalizedSource:source,sourceRevision:compiled.spans.sourceMap.sourceRevision},evaluation,evaluationIsCurrent:true,
