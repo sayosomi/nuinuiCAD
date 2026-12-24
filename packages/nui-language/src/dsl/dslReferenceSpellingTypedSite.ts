@@ -40,7 +40,7 @@ import { isModuleGeometryInterfaceAssignable } from "./moduleGeometryInterfaces"
 import { moduleOwnerIndexOf } from "./moduleSemanticAnalysis";
 import { resolveModuleLexicalPath } from "./moduleLexicalResolution";
 import type { ModuleBodyStatementSemantic, ModuleDefinitionSemantic, ModuleGeometryConstructionSemantic, ModuleRecordValueExpressionSemantic, ModuleScalarExpressionSemantic } from "./moduleSemanticTypes";
-import { resolveSourceGeneratedPart, resolveSourceLexicalPath, resolveSourceLexicalPathSegments, resolveSourcePublicModuleMemberReceiver, sameSourceLexicalDeclaration, type SourceLexicalDeclaration } from "./sourceLexicalNamespaceIndex";
+import { resolveSourceGeneratedPart, resolveSourceLexicalPath, resolveSourceLexicalPathSegments, resolveSourcePublicModuleMemberReceiver, sameSourceLexicalDeclaration, staticSourceOwnerForStatement, type SourceLexicalDeclaration } from "./sourceLexicalNamespaceIndex";
 
 const sameSpan = (a: DslSpan, b: DslSpan): boolean => a.start === b.start && a.end === b.end;
 
@@ -3523,13 +3523,13 @@ const rootRangeHeaderSpellingSiteAt = (
   source: SourceSnapshot, compiled: CompiledDslDocument, use: DslStatement, useIndex: number, caret: number
 ) => {
   if (use.kind !== "element" || use.type !== "forGroup" || !use.opensBlock || use.forSource !== undefined ||
-      use.forCarries?.length || !compiled.document || compiled.moduleRuntimeContext) return null;
+      use.forCarries?.length || !compiled.document) return null;
   const map = compiled.statementMap;
   const namespace = compiled.sourceLexicalNamespace;
   const scopeId = namespace?.scopeIndex.scopeOfStatement.get(useIndex);
   const id = map?.elementIdByStatementIndex.get(useIndex);
   const info = id ? map?.byElementId.get(id) : undefined;
-  if (!map || !namespace || !scopeId || (scopeId !== namespace.scopeIndex.rootScopeId && namespace.scopeIndex.scopes.get(scopeId)?.kind !== "namespace") ||
+  if (!map || !namespace || !scopeId || staticSourceOwnerForStatement(namespace,useIndex)?.boundary.kind !== "root" ||
       !id || info?.sourceRevision !== source.sourceRevision || info.statementIndex !== useIndex ||
       compiled.sourceElementsByStatementIndex.get(useIndex)?.id !== id) return null;
   const sourceOrder = compiled.scalarExecutionPositionByRuntimeElementId?.get(id) ??

@@ -909,7 +909,11 @@ export const buildModuleGeometryRuntime = ({
     resolvePropertyTarget,
     resolveBuiltinTarget,
     resolvePublishedGeometryInput: (target, instancePath) => {
-      const binding = boundModuleGeometryExport(target, instancePath, contextsByPath, exportsByPath);
+      const exactInstance = target.instanceIdentity ? moduleRuntimeContext?.instanceFor(target.instanceIdentity) : undefined;
+      if(moduleRuntimeContext && target.instanceIdentity && !exactInstance)return undefined;
+      const childPath = exactInstance && moduleRuntimeContext
+        ? moduleRuntimeContext.runtimePathForInstance(instancePath,exactInstance) : undefined;
+      const binding = boundModuleGeometryExport(target, instancePath, contextsByPath, exportsByPath, childPath);
       const input = binding && geometryInputTargetSourceForAlias(binding.alias);
       if (!binding || !input) return undefined;
       return { instancePath: binding.instancePath, exported: binding.exported, input,

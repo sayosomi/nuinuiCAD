@@ -565,7 +565,23 @@ namespace Inner {
           sourceDocumentId: documentIdFromHost("file:///spelling/lib.nui") }
       });
       expect(effectiveId).not.toBe(rootPoint.id);
-      expect(queryDslReferenceSpellingEdits(source, compiled, text.lastIndexOf(reference))).toEqual({});
+      // #2985: the namespace-qualified receiver is now proved, while the
+      // identically named root namespace is still not a legal substitute.
+      const from=text.lastIndexOf(reference),expanded="::Inner::Front";
+      expect(queryDslReferenceSpellingEdits(source,compiled,from).expand)
+        .toEqual({from,to:from+"Front".length,expectedText:"Front",newText:expanded});
+      const qualified=await compileGraph(text.slice(0,from)+expanded+text.slice(from+"Front".length));
+      const [nextIndex,nextProbe]=element(qualified.compiled,"Probe");
+      const nextId=qualified.compiled.statementMap?.statementIdByStatementIndex?.get(nextIndex);
+      expect(sourceSemantic(qualified.compiled)?.rootGeometryReferencesByStatementId.get(nextId!)?.find(s=>s.parameterKey==="fromPoint")?.reference.target)
+        .toMatchObject({kind:"deferredModuleExport",instanceStatementIndex:site?.reference.target?.kind==="deferredModuleExport"?site.reference.target.instanceStatementIndex:undefined});
+      const nextActual=effective(qualified.compiled,nextProbe.id,"fromPoint");
+      const nextAnchor=nextProbe.type==="offsetPoint"?nextProbe.fromPoint:undefined;
+      const nextEffectiveId=nextActual&&"elementId" in nextActual?nextActual.elementId:nextAnchor?.mode==="reference"?nextAnchor.pointId:undefined;
+      const nextOrigin=nextEffectiveId?qualified.compiled.moduleMaterialization?.originByRuntimeElementId.get(nextEffectiveId):undefined;
+      expect(nextOrigin?.sourceDocumentId).toBe(origin?.sourceDocumentId);
+      expect(nextOrigin?.sourceStatementIndex).toBe(origin?.sourceStatementIndex);
+      expect(queryDslReferenceSpellingEdits(qualified.source,qualified.compiled,from+expanded.length-1).shorten?.newText).toBe("Front");
     }
   });
 });
@@ -733,4 +749,21 @@ it("#2608 shortens an exact generated endpoint receiver in a closed Module with 
   expect(partTarget(recompiled)).toEqual(partTarget(compiled));
   expect(partTarget(wrong)).not.toEqual(partTarget(compiled));
   expect(queryDslReferenceSpellingEdits({ ...source, sourceRevision: 18 }, compiled, from)).toEqual({});
+});
+
+it.each([
+  ["reverse E()","reverse E","E"],["move E(from: P,to:(10,1))","from: P","P"],
+  ["for i in range(min: N,max:3,step:1) {\npoint Temp=coordinate(x:i,y:0)\n}","min: N","N"]
+])("#2985 root header with a current saved graph %s",async(body,marker,name)=>{
+  const text=["nui 1",'import "./lib.nui" as lib',"instance Decoy=lib::Shape()","const N:number=2",
+    "point P=coordinate(x:0,y:0)","line E=segment(start:P,end:(10,0))",body].join("\n");
+  const {source,compiled}=await compileGraph(text);
+  const from=text.lastIndexOf(marker)+marker.length-name.length;
+  const long="::"+name;
+  expect(queryDslReferenceSpellingEdits(source,compiled,from+1).expand)
+    .toEqual({from,to:from+name.length,expectedText:name,newText:long});
+  const qualified=await compileGraph(text.slice(0,from)+long+text.slice(from+name.length));
+  expect(queryDslReferenceSpellingEdits(qualified.source,qualified.compiled,from+long.length-1).shorten)
+    .toEqual({from,to:from+long.length,expectedText:long,newText:name});
+
 });

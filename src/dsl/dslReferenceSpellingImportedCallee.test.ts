@@ -647,3 +647,95 @@ it("rejects a same-byte but non-authoritative saved document across imported spe
   const poisoned={...runtime,documentsById:new Map(runtime.documentsById).set(libId,{...saved})};
   for(const position of positions)expect(queryDslReferenceSpellingEdits(source,{...compiled,moduleRuntimeContext:poisoned},position)).toEqual({});
 });
+
+it.each([
+  ["Shape",false],["Wrap",false],["Shape",true],["Wrap",true]
+] as const)("#2985 saved point receiver %s, nested namespace %s",async(callee,nested)=>{
+  const library=["nui 1","export module Wrap() {","instance Inner=Shape()","export { A: Inner.A }","}",
+    "export module Shape() {","point A=coordinate(x:3,y:4)","export { A: A }","}"].join("\n");
+  const body=[`instance Cut=lib::${callee}()`,`instance Other=lib::${callee}()`,
+    "point Read=offset(from: Cut.A,dx:1,dy:0)"];
+  const text=["nui 1",'import "./lib.nui" as lib',...(nested?
+    ["namespace A {","namespace B {","namespace C {",...body,"}","}","}"]:body)].join("\n");
+  const from=text.lastIndexOf("Cut.A");
+  const expanded=nested?"::A::B::C::Cut":"::Cut";
+  const cache=new SavedDocumentArtifactCache();
+  const a=await compile(text,cache,false,undefined,library);
+  expect(a.compiled.diagnostics.filter(d=>d.severity==="error")).toEqual([]);
+  const edit=a.query(from+1).expand;
+  expect(edit).toEqual({from,to:from+3,expectedText:"Cut",newText:expanded});
+  const edited=text.slice(0,from)+expanded+text.slice(from+3);
+  const b=await compile(edited,cache,false,undefined,library);
+  expect(b.compiled.diagnostics.filter(d=>d.severity==="error")).toEqual([]);
+  expect(b.query(from+expanded.length-1).shorten?.newText).toBe("Cut");
+  const backing=(compiled:typeof a.compiled)=>{
+    const anchor=compiled.document?.elements.find(e=>e.name==="Read"&&e.type==="offsetPoint");
+    if(anchor?.type!=="offsetPoint"||anchor.fromPoint?.mode!=="reference")throw Error("missing lowered point");
+    const origin=compiled.moduleMaterialization?.originByRuntimeElementId.get(anchor.fromPoint.pointId);
+    const cut=compiled.moduleSemanticAnalysis?.instances.find(i=>i.name==="Cut");
+    const other=compiled.moduleSemanticAnalysis?.instances.find(i=>i.name==="Other");
+    expect(origin?.instancePath[0]).toBe(cut?.statementId);
+    expect(origin?.instancePath[0]).not.toBe(other?.statementId);
+    expect(origin?.instancePath.length).toBe(callee==="Wrap"?2:1);
+    return [origin?.sourceDocumentId,origin?.sourceStatementId,origin?.moduleDefinitionStatementId];
+  };
+  expect(backing(b.compiled)).toEqual(backing(a.compiled));
+  expect((await compile(text,cache,true,undefined,library)).query(from+1)).toEqual({});
+});
+
+it("#2985 never shortens a forwarded receiver into a different same-named instance",async()=>{
+  const library=["nui 1","export module Wrap() {","instance Inner=Shape()","export { A: Inner.A }","}",
+    "module Shape() {","point A=coordinate(x:3,y:4)","export { A }","}"].join("\n");
+  const text=["nui 1",'import "./lib.nui" as lib',"namespace Box {","instance Cut=lib::Wrap()",
+    "namespace Inner {","instance Cut=lib::Wrap()","point Read=offset(from: ::Box::Cut.A,dx:1,dy:0)","}","}"].join("\n");
+  const {compiled,query}=await compile(text,new SavedDocumentArtifactCache(),false,undefined,library);
+  expect(compiled.diagnostics.filter(d=>d.severity==="error")).toEqual([]);
+  const from=text.indexOf("::Box::Cut.A");
+  expect(query(from+"::Box::".length).shorten).toEqual({from,to:from+"::Box::Cut".length,expectedText:"::Box::Cut",newText:"Box::Cut"});
+  expect(query(from+"::Box::Cut.".length)).toEqual({});
+});
+
+it("#2985 declines an exported immutable point that is not a concrete descendant drawable",async()=>{
+  const library=["nui 1","export module Wrap() {","const A: point=coordinate(x:3,y:4)","export { A }","}"].join("\n");
+  const text=["nui 1",'import "./lib.nui" as lib',"instance Cut=lib::Wrap()",
+    "point Read=offset(from: Cut.A,dx:1,dy:0)"].join("\n");
+  const {compiled,query}=await compile(text,new SavedDocumentArtifactCache(),false,undefined,library);
+  expect(compiled.diagnostics.filter(d=>d.severity==="error")).toEqual([]);
+  expect(query(text.indexOf("Cut.A")+1)).toEqual({});
+});
+
+it("#2985 rejects a forged terminal Module definition or occurrence path even when the public binding is unchanged",async()=>{
+  const library=["nui 1","export module Wrap() {","instance Inner=Shape()","export { A: Inner.A }","}",
+    "module Shape() {","point A=coordinate(x:3,y:4)","export { A }","}"].join("\n");
+  const text=["nui 1",'import "./lib.nui" as lib',"instance Cut=lib::Wrap()","point Read=offset(from: Cut.A,dx:1,dy:0)"].join("\n");
+  const {compiled,query,source,runtime}=await compile(text,new SavedDocumentArtifactCache(),false,undefined,library);
+  const from=text.indexOf("Cut.A");
+  expect(query(from+1).expand?.newText).toBe("::Cut");
+  const point=compiled.document?.elements.find(e=>e.type==="offsetPoint"&&e.name==="Read");
+  if(point?.type!=="offsetPoint"||point.fromPoint?.mode!=="reference")throw Error("expected lowered Read");
+  const pointId=point.fromPoint.pointId,materialization=compiled.moduleMaterialization!;
+  const origin=materialization.originByRuntimeElementId.get(pointId)!;
+  const wrap=runtime.analysisFor(libId)?.definitions.find(d=>d.name==="Wrap");
+  expect(wrap?.identity).toBeDefined();
+  expect(origin.runtimeInstancePath?.length).toBe(2);
+  const mutations=[
+    {...origin,runtimeInstancePath:[origin.runtimeInstancePath![0]!,"fake-instance"]},
+    {...origin,moduleDefinitionIdentity:wrap!.identity},
+    {...origin,moduleDefinitionIdentity:wrap!.identity,moduleDefinitionStatementId:wrap!.statementId},
+    {...origin,instancePath:[origin.instancePath[0]!,origin.instancePath[0]!]},
+    {...origin,sourceStatementIndex:wrap!.statementIndex}
+  ];
+  for(const forged of mutations){
+    const origins=new Map(materialization.originByRuntimeElementId);origins.set(pointId,forged);
+    const invalid={...compiled,moduleMaterialization:{...materialization,originByRuntimeElementId:origins}};
+    expect(queryDslReferenceSpellingEdits(source,invalid,from+1)).toEqual({});
+  }
+  const rootCall=compiled.moduleSemanticAnalysis?.instances.find(i=>i.name==="Cut");
+  const rootEntry=[...materialization.originByRuntimeElementId].find(([,item])=>item.kind==="moduleInstance"&&item.sourceStatementId===rootCall?.statementId)!;
+  const [rootElementId,rootOrigin]=rootEntry;
+  const wrongRoot=new Map(materialization.originByRuntimeElementId);wrongRoot.set(rootElementId,{...rootOrigin,sourceDocumentId:otherId});
+  expect(queryDslReferenceSpellingEdits(source,{...compiled,moduleMaterialization:{...materialization,originByRuntimeElementId:wrongRoot}},from+1)).toEqual({});
+  const wrongIdentity=new Map(materialization.runtimeIdentityByElementId),identity=wrongIdentity.get(rootElementId)!;
+  wrongIdentity.set(rootElementId,{...identity,key:"forged-root-key"});
+  expect(queryDslReferenceSpellingEdits(source,{...compiled,moduleMaterialization:{...materialization,runtimeIdentityByElementId:wrongIdentity}},from+1)).toEqual({});
+});

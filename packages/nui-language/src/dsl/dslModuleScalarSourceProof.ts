@@ -1,4 +1,7 @@
-import { materializedRuntimeElementId } from "./moduleMaterialization";
+import { sourceOperationGraphDocument } from "../document/sourceOperationAuthority";
+import { sameDocumentSourceIdentity, type DocumentQualifiedSemanticIdentity } from "../document/multiDocumentPrimitives";
+import { moduleOwnerIndexOf } from "./moduleSemanticAnalysis";
+import { materializedRuntimeIdentityKey, materializedRuntimeElementId } from "./moduleMaterialization";
 import { moduleScalarBindingIdFor, moduleScalarDeclarationVersionIdFor } from "../scalars/moduleScalarRuntime";
 import type { ModuleInstanceSemantic, ModuleScalarReference } from "./moduleSemanticTypes";
 import type { CompiledDslDocument } from "./dslDocument";
@@ -46,6 +49,85 @@ export const proveModuleInstance = (compiled: CompiledDslDocument, instance: Mod
         !origin.moduleDefinitionIdentity || origin.moduleDefinitionIdentity.documentId !== callee.definitionIdentity.documentId ||
         origin.moduleDefinitionIdentity.localIdentity !== callee.definitionIdentity.localIdentity)) return null;
   return { id, path, definition };
+};
+
+/** Prove a materialized body's complete graph-backed call chain from an
+ * exact root instance. Verify every document-qualified call/definition and
+ * the terminal authored owner against independent runtime identity maps.
+ * This is bounded by the selected occurrence depth, not by all geometry. */
+export const proveGraphModuleBodyOrigin = (
+  compiled:CompiledDslDocument, rootInstance:ModuleInstanceSemantic, elementId:string
+) => {
+  const runtime=compiled.moduleRuntimeContext,materialization=compiled.moduleMaterialization;
+  const selected=proveModuleInstance(compiled,rootInstance);
+  const origin=materialization?.originByRuntimeElementId.get(elementId);
+  if(!runtime||!materialization||!selected||origin?.kind!=="moduleBody"||
+    !rootInstance.callee?.definitionIdentity||!origin.instancePath.length||
+    origin.instancePath[0]!==rootInstance.statementId)return null;
+  const sameIdentity=(a:DocumentQualifiedSemanticIdentity<string>|null|undefined,b:DocumentQualifiedSemanticIdentity<string>|null|undefined)=>
+    !!a&&!!b&&a.documentId===b.documentId&&a.localIdentity===b.localIdentity;
+  const root=sourceOperationGraphDocument(runtime,runtime.rootDocumentId);
+  const rootOrigin=materialization.originByRuntimeElementId.get(selected.id);
+  const rootIdentity=materialization.runtimeIdentityByElementId.get(selected.id);
+  if(root.status!=="ready"||root.document.statementIdByStatementIndex.get(rootInstance.statementIndex)!==rootInstance.statementId||
+    root.document.statements[rootInstance.statementIndex]?.kind!=="moduleInstance"||
+    moduleOwnerIndexOf(root.document.statements,rootInstance.statementIndex)!==null||
+    rootOrigin?.kind!=="moduleInstance"||rootOrigin.sourceDocumentId!==root.document.documentId||
+    !rootOrigin.source||!sameDocumentSourceIdentity(rootOrigin.source,root.document.sourceIdentity)||
+    rootOrigin.callerModuleDefinitionIdentity!=null||rootOrigin.callerModuleDefinitionDocumentId!=null||
+    rootIdentity?.kind!=="moduleInstance"||rootIdentity.key!==materializedRuntimeIdentityKey("moduleInstance",selected.path)||
+    !sameRuntimePath(rootIdentity.path,selected.path))return null;
+  let call=rootInstance,definition=selected.definition,definitionIdentity=rootInstance.callee.definitionIdentity;
+  let path=selected.path;
+  for(let i=1;i<origin.instancePath.length;i++){
+    const owner=sourceOperationGraphDocument(runtime,definitionIdentity.documentId);
+    if(owner.status!=="ready"||owner.document.statementIdByStatementIndex.get(definition.statementIndex)!==definition.statementId)return null;
+    const childId=origin.instancePath[i]!;
+    const child=runtime.instanceFor({documentId:definitionIdentity.documentId,localIdentity:childId});
+    if(!child?.identity||child.identity.documentId!==definitionIdentity.documentId||child.statementId!==childId||
+      child.calleeResolution!=="resolved"||!child.callee?.definitionIdentity||
+      child.callerModuleDefinitionStatementId!==definition.statementId||
+      !sameIdentity(child.callerModuleDefinitionIdentity,definitionIdentity)||
+      owner.document.statements[child.statementIndex]?.kind!=="moduleInstance"||
+      owner.document.statementIdByStatementIndex.get(child.statementIndex)!==childId||
+      moduleOwnerIndexOf(owner.document.statements,child.statementIndex)!==definition.statementIndex)return null;
+    path=runtime.runtimePathForInstance(path,child);
+    const containerId=materializedRuntimeElementId("moduleInstance",path);
+    const childOrigin=materialization.originByRuntimeElementId.get(containerId);
+    const childIdentity=materialization.runtimeIdentityByElementId.get(containerId);
+    const next=runtime.definitionFor(child.callee.definitionIdentity);
+    if(!next||next.statementId!==child.callee.definitionStatementId||
+      childOrigin?.kind!=="moduleInstance"||childIdentity?.kind!=="moduleInstance"||
+      !sameRuntimePath(childOrigin.instancePath,origin.instancePath.slice(0,i+1))||
+      !sameRuntimePath(childOrigin.runtimeInstancePath,path)||!sameRuntimePath(childIdentity.path,path)||
+      childIdentity.key!==materializedRuntimeIdentityKey("moduleInstance",path)||
+      childOrigin.sourceStatementIndex!==child.statementIndex||childOrigin.sourceStatementId!==childId||
+      childOrigin.sourceDocumentId!==owner.document.documentId||!childOrigin.source||
+      !sameDocumentSourceIdentity(childOrigin.source,owner.document.sourceIdentity)||
+      childOrigin.moduleDefinitionStatementId!==next.statementId||childOrigin.callerModuleDefinitionStatementId!==definition.statementId||
+      !sameIdentity(childOrigin.sourceIdentity,child.identity)||
+      !sameIdentity(childOrigin.moduleDefinitionIdentity,child.callee.definitionIdentity)||
+      !sameIdentity(childOrigin.callerModuleDefinitionIdentity,definitionIdentity))return null;
+    call=child;definition=next;definitionIdentity=child.callee.definitionIdentity;
+  }
+  const terminal=sourceOperationGraphDocument(runtime,definitionIdentity.documentId);
+  if(terminal.status!=="ready"||!origin.source||!origin.sourceIdentity||
+    origin.sourceDocumentId!==definitionIdentity.documentId||
+    !sameDocumentSourceIdentity(terminal.document.sourceIdentity,origin.source)||
+    terminal.document.statementIdByStatementIndex.get(definition.statementIndex)!==definition.statementId||
+    !sameIdentity(origin.moduleDefinitionIdentity,definitionIdentity)||
+    origin.moduleDefinitionStatementId!==definition.statementId||
+    origin.callerModuleDefinitionStatementId!==call.callerModuleDefinitionStatementId||
+    origin.sourceIdentity.documentId!==definitionIdentity.documentId||origin.sourceIdentity.localIdentity!==origin.sourceStatementId||
+    terminal.document.statementIdByStatementIndex.get(origin.sourceStatementIndex)!==origin.sourceStatementId||
+    moduleOwnerIndexOf(terminal.document.statements,origin.sourceStatementIndex)!==definition.statementIndex||
+    !sameRuntimePath(origin.runtimeInstancePath,path))return null;
+  const bodyPath=[...path,origin.sourceStatementId];
+  const identity=materialization.runtimeIdentityByElementId.get(elementId);
+  if(identity?.kind!=="moduleBody"||!sameRuntimePath(identity.path,bodyPath)||
+    identity.key!==materializedRuntimeIdentityKey("moduleBody",bodyPath)||
+    elementId!==materializedRuntimeElementId("moduleBody",bodyPath))return null;
+  return {origin,document:terminal.document,path,definition};
 };
 
 /** The explicit source edit borrows the existing current graph, never a

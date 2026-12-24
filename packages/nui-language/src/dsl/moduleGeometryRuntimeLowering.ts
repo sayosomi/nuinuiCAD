@@ -628,14 +628,19 @@ export const boundModuleGeometryExport = (
   target: Extract<ModuleGeometrySourceTarget, { kind: "deferredModuleExport" }>,
   currentPath: readonly string[],
   contextsByPath: ReadonlyMap<string, InstanceContext>,
-  exportsByPath: ReadonlyMap<string, ReadonlyMap<string, ExportEntry>>
+  exportsByPath: ReadonlyMap<string, ReadonlyMap<string, ExportEntry>>,
+  provenChildPath?: readonly string[]
 ) => {
-  const child = [...contextsByPath.values()].find(context =>
+  const matches = (context: InstanceContext) =>
     context.path.length === currentPath.length + 1 &&
     currentPath.every((part, index) => context.path[index] === part) &&
     context.instanceStatementId === target.instanceStatementId &&
-    (target.instanceIdentity === undefined || context.instanceDocumentId === target.instanceIdentity.documentId)
-  );
+    (target.instanceIdentity === undefined || context.instanceDocumentId === target.instanceIdentity.documentId);
+  // An exact document-qualified caller can borrow its indexed child; retain
+  // the same receipt check and never fall back to a different instance.
+  const indexed = provenChildPath ? contextsByPath.get(pathKey(provenChildPath)) : undefined;
+  const child = provenChildPath ? indexed && matches(indexed) ? indexed : undefined
+    : [...contextsByPath.values()].find(matches);
   const entry = child && exportsByPath.get(pathKey(child.path))?.get(target.exportName);
   const alias = entry && lowerAliasWithPointKey(lowerAliasWithStagePath(entry.alias, target.stagePath), target.pointKey);
   return child && entry && alias ? { instancePath: child.path, exported: entry.exported, alias } : undefined;
