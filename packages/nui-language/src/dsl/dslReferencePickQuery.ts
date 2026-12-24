@@ -1,4 +1,4 @@
-import { constructionArgumentSource,ordinaryBlankReferenceArgumentSource,ordinaryBlankReferenceActivationRegion, ordinaryOccupiedReferenceActivationRegion } from "./dslConstructionArgumentSource";
+import { constructionArgumentSource,ordinaryConstructionArgumentState,ordinaryBlankReferenceArgumentSource,ordinaryBlankReferenceActivationRegion, ordinaryDirectReferenceActivationRegion } from "./dslConstructionArgumentSource";
 import { pureConstructionReferenceSourceFor, pureConstructionSlotForTarget } from "./dslPureConstructionReferenceSource";
 import { numericReferenceSourceSitesInStatement } from "./dslScalarGeometryCall";
 import { staticModuleOccurrencesFor } from "./referencePickExampleOccurrenceScope";
@@ -198,7 +198,7 @@ type ReferencePickTargetCandidate = {
   exactStructuredMarker?: true;
   exactActivationOnly?: true;
   exactPureOwner?: true;
-  exactBlankOwner?: true;
+  exactParameterOwner?: true;
   /** The syntactic region that identifies this target during broad activation. */
   region: DslReferencePickRange;
 };
@@ -1263,7 +1263,7 @@ const targetCandidateAt = (
            blank.schema.role.role!==slot.role||blank.schema.role.expectedGeometryInterface!==slot.geometryInterface||
            blank.schema.role.multiplicity!==(slot.multiplicity??"single"))return [];
         return [{target:targetFromExpectation(anchor,{expectedGeometryInterface:slot.geometryInterface,role:slot.role,multiplicity:slot.multiplicity??"single"},canonical),
-          region,exactStructuredMarker:true as const,exactBlankOwner:true as const,exactActivationOnly:true as const}];
+          region,exactStructuredMarker:true as const,exactParameterOwner:true as const,exactActivationOnly:true as const}];
       });
     });
     if(hits.length===1)return hits[0]!;
@@ -1344,6 +1344,21 @@ const targetCandidateAt = (
     }
   }
 
+  if(authored?.kind==="element"&&compiled.graphUnassignedReferenceTargets?.has(anchor.statementIndex)){
+    const siblings=authored.attrs.flatMap(attr=>{
+      const schema=directConstructionGeometryArgument(authored,attr.key);
+      const state=ordinaryConstructionArgumentState(attr.value);
+      if(!schema||state==="blank"||exact.logicalPosition<attr.keyStart||exact.logicalPosition>attr.valueEnd)return [];
+      const operand=constructionArgumentSource(authored,attr.key,exact.statement,map,state);
+      const range=operand?.physical.segments[0];
+      const region=ordinaryDirectReferenceActivationRegion(authored,attr.key,exact.statement,map);
+      if(!operand||operand.physical.segments.length!==1||!range||!region)return [];
+      const target=targetFromExpectation(anchor,{expectedGeometryInterface:schema.role.expectedGeometryInterface,role:schema.role.role,multiplicity:schema.role.multiplicity},range);
+      return ordinaryConstructionDraftSource(compiled,target)?.state===state?[{target,region,exactStructuredMarker:true as const,exactParameterOwner:true as const,exactActivationOnly:true as const}]:[];
+    });
+    if(siblings.length===1)return siblings[0]!;
+    if(siblings.length>1)return null;
+  }
   {
     const marker = compiled.graphUnassignedReferenceTargets?.get(anchor.statementIndex)?.find(slot =>
       exact.logicalPosition >= slot.logicalSpan.start && exact.logicalPosition <= slot.logicalSpan.end);
@@ -1361,21 +1376,6 @@ const targetCandidateAt = (
         return { target, region: range, ...((marker.structuredSlot||marker.moduleArrayMemberIndex!==undefined) ? { exactStructuredMarker: true } : {}) };
       }
     }
-  }
-  if(authored?.kind==="element"&&compiled.graphUnassignedReferenceTargets?.has(anchor.statementIndex)){
-    const siblings=authored.attrs.flatMap(attr=>{
-      const schema=directConstructionGeometryArgument(authored,attr.key);
-      if(!schema||!attr.value||attr.value.includes(UNASSIGNED_GEOMETRY_REFERENCE_TOKEN)||
-         exact.logicalPosition<attr.keyStart||exact.logicalPosition>attr.valueEnd)return [];
-      const operand=constructionArgumentSource(authored,attr.key,exact.statement,map);
-      const range=operand?.physical.segments[0];
-      const region=ordinaryOccupiedReferenceActivationRegion(authored,attr.key,exact.statement,map);
-      if(!operand||operand.physical.segments.length!==1||!range||!region)return [];
-      const target=targetFromExpectation(anchor,{expectedGeometryInterface:schema.role.expectedGeometryInterface,role:schema.role.role,multiplicity:schema.role.multiplicity},range);
-      return ordinaryConstructionDraftSource(compiled,target)?.state==="occupied"?[{target,region,exactStructuredMarker:true as const}]:[];
-    });
-    if(siblings.length===1)return siblings[0]!;
-    if(siblings.length>1)return null;
   }
   if (authored?.kind === "moduleExportBlock") {
     // Only an explicit mapping has a replaceable RHS independent of its public name.
@@ -1561,7 +1561,7 @@ const targetCandidatesOnLine = (
   for (let probe = line.from; probe <= line.to; probe += 1) {
     const candidate = targetCandidateAt(source, probe, compiled, map, queryCache, lineStatements);
     if (!candidate || (candidate.exactActivationOnly &&
-        (candidate.exactBlankOwner?!containsRange(candidate.region,position):
+        (candidate.exactParameterOwner?!containsRange(candidate.region,position):
           classifyDslCaretHit(candidate.target.range, position, source.normalizedSource.length) === "none"))) continue;
     if (candidates.some((existing) => sameTarget(existing.target, candidate.target))) continue;
     candidates.push(candidate);
@@ -1577,7 +1577,7 @@ const targetCandidatesOnLine = (
   const empty = candidates.filter((candidate) => candidate.target.range.from === candidate.target.range.to);
   const regions = candidates.reduce<DslReferencePickRange[]>((result, candidate) =>
     result.some((region) => sameRange(region, candidate.region)) ? result : [...result, candidate.region], []);
-  if (empty.length === 1 && !empty[0]!.exactBlankOwner && regions.length === 1) {
+  if (empty.length === 1 && !empty[0]!.exactParameterOwner && regions.length === 1) {
     const emptyTarget = empty[0]!.target;
     return candidates.map((candidate) => candidate.target === emptyTarget
       ? { ...candidate, region: line }

@@ -1751,7 +1751,7 @@ export const registerVscodeReferencePickFeature = ({
       // For ambiguous choices use the chosen token as before. The physical
       // edit may be elsewhere within the same proved whitespace cell.
       normalizedSourceOffset: captured.resolution.kind==="target"&&capturedCompile&&selectedTarget&&
-        ordinaryConstructionDraftSource(capturedCompile,selectedTarget)?.state==="blank"?captured.normalizedSourceOffset:
+        ordinaryConstructionDraftSource(capturedCompile,selectedTarget)?captured.normalizedSourceOffset:
         selectedTarget?.range.from??captured.normalizedSourceOffset,
       documentVersion,
       requestId: nextRequestId++,

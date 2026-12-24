@@ -1093,14 +1093,14 @@ describe("#2570 S2a registered transformCopy slot command (contract fixture)", (
     },60000
   );
 
-  it.each((["root","namespace","example","module"] as const).flatMap(scope=>["single","collection"].flatMap(kind=>[0,1,2].flatMap(offset=>[false,...(offset===1?[true]:[])].map(multiline=>({scope,kind,offset,multiline}))))))(
+  it.each((["root","namespace","example","module"] as const).flatMap(scope=>["single","collection"].flatMap(kind=>[-2,-1,0,1,2].flatMap(offset=>[false,...(offset===1?[true]:[])].map(multiline=>({scope,kind,offset,multiline}))))))(
     "#3012 canonical whitespace blank $scope $kind caret=$offset multiline=$multiline",async({scope,kind,offset,multiline})=>{
       const field=kind==="single"?"start":"points";
       const form=kind==="single"?(multiline?"line Work=segment(\nstart:  ,\nend:B\n)":"line Work=segment(start:  ,end:B)"):(multiline?"line Work=polyline(\npoints:  \n)":"line Work=polyline(points:  )");
       const raw=scope==="root"||scope==="namespace"?ordinaryConstructionFixture(form,scope==="namespace"):ordinaryOccurrenceFixture(form,scope);
       const first=raw.indexOf(field+":",raw.indexOf(" Work"))+field.length+1,from=multiline&&kind==="collection"?raw.indexOf(")",first):first+2;
       await setupNative(raw,from,"",async({doc,editor,acknowledge,runAndWaitForPickStart,emit,patches,pickListenerCount,waitForPickRetirement,currentCompleted,rust,undo,redo})=>{
-        const cursor=doc.positionAt(first+offset);
+        const cursor=doc.positionAt(offset===-2?first-field.length-1:first+offset);
         Object.assign(editor.selection,{anchor:cursor,active:cursor,start:cursor,end:cursor,isEmpty:true});editor.selections=[editor.selection];await acknowledge();
         const idle=pickListenerCount(),request=await runAndWaitForPickStart();
         expect(request.targetProof?.range).toEqual({from,to:from});
