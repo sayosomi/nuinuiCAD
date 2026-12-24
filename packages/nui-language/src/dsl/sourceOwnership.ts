@@ -303,6 +303,72 @@ export const sourceOwnerForRuntimeElementId = (
   };
 };
 
+/** Forward projection of a current document-qualified authored statement.
+ * The exact reverse owner is the authority, not a matching statement index
+ * in another document or the first matching instance. The runtime path is
+ * distinct from the authored call path when a saved graph uses colliding
+ * local identities. No geometry or stage is inferred here. */
+export type AuthoredRuntimeSourceOccurrence = {
+  owner:SourceOwner;
+  sourceInstancePath:readonly string[];
+  runtimeInstancePath:readonly string[];
+};
+export const authoredRuntimeSourceOccurrences = (
+  document:SourceOwnershipDocument,
+  statementIndex:number,
+  authoredDocumentId?:DocumentId
+):readonly AuthoredRuntimeSourceOccurrence[]|null=>{
+  const context=document.moduleRuntimeContext;
+  const root=context?.documentFor(context.rootDocumentId);
+  const selected=context?.documentFor(authoredDocumentId??context.rootDocumentId);
+  if(!context?.valid||context.analysis.graph!==context.graph||!root||!selected||
+     root.sourceIdentity.kind!=="root-current"||root.sourceIdentity.sourceRevision!==document.statementMap.sourceRevision||
+     document.moduleMaterialization?.rootDocumentId!==undefined&&document.moduleMaterialization.rootDocumentId!==context.rootDocumentId)return null;
+  const identity=selected.statementIdByStatementIndex.get(statementIndex);
+  const sourceInfo=identity&&selected.statementMap.statementRangeById.get(identity);
+  if(!identity||!sourceInfo||sourceInfo.statementIndex!==statementIndex)return null;
+  if(selected.documentId===context.rootDocumentId&&document.statementMap.statementIdByStatementIndex?.get(statementIndex)!==identity)return null;
+  const materialization=document.moduleMaterialization;
+  const occurrences:AuthoredRuntimeSourceOccurrence[]=[];
+  const ids=new Set<string>();
+  const occurrencePaths=new Set<string>();
+  const append=(runtimeElementId:string,entry?:ModuleMaterialization["executionStatements"][number])=>{
+    if(ids.has(runtimeElementId))return false;
+    const owner=sourceOwnerForRuntimeElementId(document,runtimeElementId);
+    if(!owner||owner.sourceStatementId!==identity||owner.sourceStatementIndex!==statementIndex||
+       owner.statement.sourceRevision!==sourceInfo.sourceRevision||owner.statement.kind!==sourceInfo.kind||
+       owner.statement.line!==sourceInfo.line||owner.statement.endLine!==sourceInfo.endLine||
+       owner.statement.range.startLine!==sourceInfo.range.startLine||owner.statement.range.endLine!==sourceInfo.range.endLine||
+       (owner.kind==="ordinary"?selected.documentId!==context.rootDocumentId:
+       owner.sourceIdentity?.documentId!==selected.documentId||owner.sourceIdentity.localIdentity!==identity||
+       !owner.source||!sameDocumentSourceIdentity(owner.source,selected.sourceIdentity)))return false;
+    const origin=owner.origin;
+    const sourceInstancePath=origin?.instancePath??[];
+    const runtimeInstancePath=origin?.runtimeInstancePath??sourceInstancePath;
+    const same=(a:readonly string[],b:readonly string[])=>a.length===b.length&&a.every((part,index)=>part===b[index]);
+    if(entry&&(entry.sourceStatementId!==identity||entry.sourceStatementIndex!==statementIndex||
+       entry.origin!==origin||!same(entry.instancePath,sourceInstancePath)||
+       !same(entry.runtimeInstancePath??entry.instancePath,runtimeInstancePath)))return false;
+    if(origin&&context.qualifiesRuntimePaths&&!origin.runtimeInstancePath)return false;
+    const key=JSON.stringify([sourceInstancePath,runtimeInstancePath]);
+    if(occurrencePaths.has(key))return false;
+    ids.add(runtimeElementId);occurrencePaths.add(key);
+    occurrences.push({owner,sourceInstancePath,runtimeInstancePath});return true;
+  };
+  for(const entry of materialization?.executionStatements??[]){
+    const entryDocumentId=entry.origin?.sourceDocumentId??context.rootDocumentId;
+    if(entryDocumentId!==selected.documentId||entry.sourceStatementIndex!==statementIndex)continue;
+    if(!append(entry.runtimeElementId,entry))return null;
+  }
+  // An ordinary root drawable without Module materialization is still an
+  // exact StatementMap owner. A materialized origin must never fall through.
+  if(!occurrences.length&&selected.documentId===context.rootDocumentId){
+    const id=document.statementMap.elementIdByStatementIndex.get(statementIndex);
+    if(id&&!append(id))return null;
+  }
+  return occurrences;
+};
+
 /** Build the source-owner view used by editor/navigation consumers. */
 export const sourceOwnerByRuntimeElementId = (
   document: SourceOwnershipDocument

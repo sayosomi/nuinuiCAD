@@ -1,6 +1,8 @@
 import type { GeometryValueOccurrence } from "../model/cadDocumentTypes";
 import type { ElementId, CadElement } from "../types/geometry";
 import type { CompiledDslDocument } from "./dslDocument";
+import { authoredRuntimeSourceOccurrences,sourceOwnerForRuntimeElementId } from "./sourceOwnership";
+import type { DocumentId } from "../document/multiDocumentPrimitives";
 import type { ModuleGeometryRuntimeCompilation } from "./moduleGeometryRuntime";
 import type { ModuleGeometryPropertySourceTarget, ModuleGeometrySourceTarget } from "./moduleSemanticTypes";
 import type {
@@ -10,10 +12,8 @@ import type {
 
 export type DslRevealRuntimeProjectionInput = {
   target: DslCanvasRevealSourceTarget;
-  compiled: Pick<
-    CompiledDslDocument,
-    "statementMap" | "moduleSemanticAnalysis" | "sourceSemanticAnalysis" | "moduleMaterialization"
-  >;
+  compiled: Pick<CompiledDslDocument,"statementMap" | "moduleSemanticAnalysis" | "sourceSemanticAnalysis" | "moduleMaterialization"> &
+    Partial<Pick<CompiledDslDocument,"moduleRuntimeContext" | "statements">>;
   moduleGeometryRuntime?: ModuleGeometryRuntimeCompilation;
   elements: readonly CadElement[];
 };
@@ -62,18 +62,44 @@ const uniquePaths = (paths: readonly (readonly string[])[]) => {
   return result;
 };
 
+type RevealOccurrencePath={source:readonly string[];runtime:readonly string[]};
 const semanticInstancePaths = (
   compiled: DslRevealRuntimeProjectionInput["compiled"],
   sourceStatementIndex: number,
   exact = false
-): readonly (readonly string[])[] => {
+): readonly RevealOccurrencePath[] => {
   const analysis = compiled.moduleSemanticAnalysis ?? compiled.sourceSemanticAnalysis;
-  const definition = analysis?.definitions.find((candidate) =>
+  const context=compiled.moduleRuntimeContext;
+  const definitions = analysis?.definitions.filter((candidate) =>
     candidate.bodyStatements.some((body) => body.statementIndex === sourceStatementIndex) ||
-    (exact && candidate.sourceExportEntries?.some(slot => slot.blockStatementIndex === sourceStatementIndex))
-  );
-  if (!definition) return [[]];
+    candidate.sourceExportEntries?.some(slot => slot.blockStatementIndex === sourceStatementIndex))??[];
+  if(definitions.length>1)return [];
+  const definition=definitions[0];
+  if (!definition) return [{source:[],runtime:[]}];
 
+  if(context){
+    if(!context.valid||context.analysis.graph!==context.graph||
+       definition.identity?.documentId!==context.rootDocumentId||definition.identity.localIdentity!==definition.statementId||
+       !compiled.statementMap||compiled.moduleMaterialization?.rootDocumentId!==context.rootDocumentId)return [];
+    const ownership={statementMap:compiled.statementMap,moduleMaterialization:compiled.moduleMaterialization,
+      moduleRuntimeContext:context,statements:compiled.statements};
+    const paths:RevealOccurrencePath[]=[];
+    const runtimePaths=new Set<string>();
+    for(const entry of compiled.moduleMaterialization.executionStatements){
+      const origin=entry.origin;
+      if(entry.type!=="moduleInstance"||origin?.moduleDefinitionIdentity?.documentId!==context.rootDocumentId||
+         origin.moduleDefinitionIdentity.localIdentity!==definition.statementId)continue;
+      const owner=sourceOwnerForRuntimeElementId(ownership,entry.runtimeElementId);
+      if(!owner||owner.kind!=="moduleInstance"||owner.origin!==origin||
+        !sameInstancePath(entry.instancePath,origin.instancePath)||
+        !sameInstancePath(entry.runtimeInstancePath??entry.instancePath,origin.runtimeInstancePath??origin.instancePath)||
+        context.qualifiesRuntimePaths&&!origin.runtimeInstancePath)return [];
+      const runtime=origin.runtimeInstancePath??origin.instancePath,key=JSON.stringify(runtime);
+      if(runtimePaths.has(key))return [];
+      runtimePaths.add(key);paths.push({source:origin.instancePath,runtime});
+    }
+    return paths;
+  }
   const paths = compiled.moduleMaterialization?.executionStatements
     .filter((entry) =>
       entry.type === "moduleInstance" &&
@@ -81,10 +107,9 @@ const semanticInstancePaths = (
       (!exact || (definition.identity
         ? entry.origin.moduleDefinitionIdentity?.documentId === definition.identity.documentId &&
           entry.origin.moduleDefinitionIdentity.localIdentity === definition.identity.localIdentity
-        : analysis?.documentId === undefined || entry.origin.moduleDefinitionDocumentId === analysis.documentId))
-    )
+        : analysis?.documentId === undefined || entry.origin.moduleDefinitionDocumentId === analysis.documentId)))
     .map((entry) => entry.instancePath) ?? [];
-  return uniquePaths(paths);
+  return uniquePaths(paths).map(path=>({source:path,runtime:path}));
 };
 
 /** Reuse the compiler's canonical lowering; never infer a value from a
@@ -98,7 +123,7 @@ export const projectDslRevealImmutableLine = (
   if (!destination || !["resolved", "deferred"].includes(reference.resolution)) return undefined;
   if (reference.expectedGeometryKind !== "line") return undefined;
   const lowered = semanticInstancePaths(compiled, target.semantic.sourceStatementIndex, true)
-    .map(path => moduleGeometryRuntime?.resolveBuiltinTarget(destination, path, "line"));
+    .map(path => moduleGeometryRuntime?.resolveBuiltinTarget(destination, path.runtime, "line"));
   if (!lowered.some(item => item?.kind === "geometryValue")) {
     // A known non-drawable line with no live occurrence is not permission
     // to reveal its containing intersection as if it were the same value.
@@ -113,8 +138,24 @@ export const projectDslRevealImmutableLine = (
 const runtimeElementIdForSourceGeometry = (
   compiled: DslRevealRuntimeProjectionInput["compiled"],
   statementIndex: number,
-  instancePath: readonly string[]
+  path: RevealOccurrencePath,
+  sourceIdentity?:{localIdentity:string;documentId:DocumentId}
 ): ElementId | null => {
+  const context=compiled.moduleRuntimeContext;
+  if(context){
+    if(!compiled.statementMap)return null;
+    const documentId=sourceIdentity?.documentId??context.rootDocumentId;
+    const source=context.documentFor(documentId);
+    if(!source||sourceIdentity&&source.statementIdByStatementIndex.get(statementIndex)!==sourceIdentity.localIdentity)return null;
+    const owners=authoredRuntimeSourceOccurrences({...compiled,statementMap:compiled.statementMap},statementIndex,documentId);
+    // A lexical reference may name a drawable in the current Module or
+    // an enclosing/definition root. Require the exact authored and runtime
+    // ancestor path; unrelated siblings with identical local IDs never match.
+    const isPrefix=(prefix:readonly string[],full:readonly string[])=>prefix.length<=full.length&&prefix.every((part,index)=>part===full[index]);
+    const rows=owners?.filter(row=>isPrefix(row.sourceInstancePath,path.source)&&isPrefix(row.runtimeInstancePath,path.runtime));
+    return rows?.length===1?rows[0]!.owner.runtimeElementId:null;
+  }
+  const instancePath=path.source;
   if (instancePath.length === 0) {
     return compiled.moduleMaterialization?.elementIdBySourceStatementIndex.get(statementIndex) ??
       compiled.statementMap?.elementIdByStatementIndex.get(statementIndex) ??
@@ -129,11 +170,17 @@ const runtimeElementIdForSourceGeometry = (
 const directGeometryTargetId = (
   compiled: DslRevealRuntimeProjectionInput["compiled"],
   target: ModuleGeometrySourceTarget,
-  instancePath: readonly string[],
+  path: RevealOccurrencePath,
   exact = false
 ): ElementId | null => {
   if (target.kind !== "sourceGeometry") return null;
-  if (!exact) return runtimeElementIdForSourceGeometry(compiled, target.statementIndex, instancePath);
+  if(compiled.moduleRuntimeContext){
+    if(target.identity&&target.identity.localIdentity!==target.statementId)return null;
+    return runtimeElementIdForSourceGeometry(compiled,target.statementIndex,path,target.identity??
+      {documentId:compiled.moduleRuntimeContext.rootDocumentId,localIdentity:target.statementId});
+  }
+  const instancePath=path.source;
+  if (!exact) return runtimeElementIdForSourceGeometry(compiled, target.statementIndex, path);
   const materialization = compiled.moduleMaterialization;
   const rootId = materialization?.rootDocumentId ??
     (compiled.moduleSemanticAnalysis ?? compiled.sourceSemanticAnalysis)?.documentId;
@@ -156,10 +203,13 @@ const directGeometryTargetId = (
 const directPropertyTargetId = (
   compiled: DslRevealRuntimeProjectionInput["compiled"],
   target: ModuleGeometryPropertySourceTarget,
-  instancePath: readonly string[]
-): ElementId | null => target.kind === "sourceGeometryProperty"
-  ? runtimeElementIdForSourceGeometry(compiled, target.statementIndex, instancePath)
-  : null;
+  path: RevealOccurrencePath
+): ElementId | null => {
+  if(target.kind!=="sourceGeometryProperty"||target.identity&&target.identity.localIdentity!==target.statementId)return null;
+  const context=compiled.moduleRuntimeContext;
+  return runtimeElementIdForSourceGeometry(compiled,target.statementIndex,path,target.identity??
+    (context?{documentId:context.rootDocumentId,localIdentity:target.statementId}:undefined));
+};
 
 const semanticCandidates = ({
   semantic,
@@ -182,10 +232,10 @@ const semanticCandidates = ({
     if (!target || !["resolved", "deferred"].includes(semantic.reference.resolution)) return [null];
     return paths.map((instancePath) => {
       const direct = directGeometryTargetId(compiled, target, instancePath, exact);
-      if (direct || (exact && target.kind === "sourceGeometry")) return direct;
+      if (direct || ((exact||compiled.moduleRuntimeContext) && target.kind === "sourceGeometry")) return direct;
       const lowered = moduleGeometryRuntime?.resolveBuiltinTarget(
         target,
-        instancePath,
+        instancePath.runtime,
         semantic.reference.expectedGeometryKind
       );
       return lowered?.kind === "drawable" ? lowered.elementId : null;
@@ -196,8 +246,8 @@ const semanticCandidates = ({
   if (!target || !["resolved", "deferred"].includes(semantic.reference.resolution)) return [null];
   return paths.map((instancePath) => {
     const direct = directPropertyTargetId(compiled, target, instancePath);
-    if (direct) return direct;
-    const runtime = moduleGeometryRuntime?.resolvePropertyTarget(target, instancePath, elementsById);
+    if (direct||compiled.moduleRuntimeContext&&target.kind==="sourceGeometryProperty") return direct;
+    const runtime = moduleGeometryRuntime?.resolvePropertyTarget(target, instancePath.runtime, elementsById);
     return runtime?.kind === "runtime" ? runtime.elementId : null;
   });
 };
@@ -208,6 +258,14 @@ const ownerCandidates = (
   authoredSourceDocumentId?: string
 ): readonly (ElementId | null)[] => {
   if (sourceStatementIndex === null) return [];
+  const context=compiled.moduleRuntimeContext;
+  if(context){
+    if(!compiled.statementMap)return [];
+    const doc=authoredSourceDocumentId===undefined?context.rootDocumentId:
+      [...context.graph.nodes.keys()].find(id=>String(id)===authoredSourceDocumentId);
+    if(!doc)return [];
+    return authoredRuntimeSourceOccurrences({...compiled,statementMap:compiled.statementMap},sourceStatementIndex,doc)?.map(row=>row.owner.runtimeElementId)??[];
+  }
   const materialized = compiled.moduleMaterialization?.executionStatements
     .filter((entry) => entry.sourceStatementIndex === sourceStatementIndex)
     .filter((entry) => authoredSourceDocumentId === undefined ||
@@ -225,7 +283,8 @@ const ownerCandidates = (
  * requiring a local compiled document.
  */
 export const projectDslRevealRuntimeStatementOwner = (
-  compiled: Pick<DslRevealRuntimeProjectionInput["compiled"], "statementMap" | "moduleMaterialization">,
+  compiled: Pick<DslRevealRuntimeProjectionInput["compiled"], "statementMap" | "moduleMaterialization"> &
+    Partial<Pick<DslRevealRuntimeProjectionInput["compiled"],"moduleRuntimeContext"|"statements">>,
   sourceStatementIndex: number,
   authoredSourceDocumentId?: string
 ): DslRevealRuntimeStatementOwnerProjection => ({
