@@ -48,6 +48,26 @@ distinct ownership and publication paths. Structured/multiple references, genera
 measurement/property and other command routes are separate migrations,
 not claims of coverage from these ordinary fixtures alone.
 
+## Numeric vacancies and complete measurement execution
+
+Whole numeric cells in ordinary drawables, typed numeric constants, and
+generated copy headers are withheld by their exact typed authored cell. A
+private compiler-only diagnostic witness checks occupied sibling expressions
+and maps diagnostics to their original physical spans. No hypothetical
+value, graph edge, or geometry from that witness may authorize selection or
+Source writes. Ordinary geometry holes and numeric cells may coexist in the
+same or separate owners; the registered native matrix checks both completion
+orders, across file, Example, Module and saved dependency scopes. Existing
+independent diagnostics remain visible and invalid final writes are refused.
+
+A complete measurement's Example candidates are selectable, but every
+static executing Module occurrence, including formal file-root calls, must
+satisfy the same typed tuple receipt. Formal proof-only rows never become
+Canvas candidates. The registered nested-call matrix checks both scalar
+binding and parameter measurements on complete and incomplete sources, with
+and without saved dependencies; missing visible and formal witnesses are
+separate negative controls.
+
 ## Pure geometry owners (#2997)
 
 The 18 pure geometry constructors have 26 roles. The independent physical
