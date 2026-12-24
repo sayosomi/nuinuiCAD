@@ -1583,32 +1583,30 @@ describe("VS Code completion with the active Module host", () => {
       const doc = asTextDocument(root);
       await vi.waitFor(() => expect(host.diagnosticsStateFor(doc)).toMatchObject({ status: "current", owner: "multi-document" }));
       expect(await host.languageSemanticSnapshotFor(doc)).toBeNull();
-      const recovery = await host.terminalReferencePickGraphFor(doc, text.indexOf("line: ,") + "line: ".length);
-      expect(recovery?.runtime.preparedRustEvaluation.rustEligible).toBe(true);
-      expect(recovery?.semantic.sourceText).toBe(text);
-      expect(await recovery?.verify()).toBe(true);
-      if (!recovery) throw new Error("Expected a private Pick recovery frame");
-      const binary = inject("rustStdioParityBinaryPath" as never) as unknown as string;
-      const rust = createRustStdioParityClient(process.cwd(), { prebuiltBinaryPath: binary });
-      try {
-        const evaluate = async (prepared: typeof recovery.runtime.preparedRustEvaluation) =>
-          evaluationPayloadToResult(await rust.evaluateInput(prepared.input));
-        expect(await recovery.verifyCompletion("L", evaluate)).toBe(true);
-        expect(await recovery.verifyCompletion("Path", evaluate)).toBe(true);
-        expect(await recovery.verifyCompletion("NotAValidReference", evaluate)).toBe(false);
-        const input = recovery.runtime.preparedRustEvaluation.input;
-        const evaluated = evaluationPayloadToResult(await rust.evaluateInput(input));
-        expect(evaluated.errors).toEqual([]);
-        const selected = input.elements.filter(element => element.name === "L" || element.name === "Path");
-        expect(selected).toHaveLength(2);
-        for (const element of selected) expect(evaluated.computedGeometry.has(element.id)).toBe(true);
-      } finally {
-        rust.dispose();
-      }
-      expect(await host.languageSemanticSnapshotFor(doc)).toBeNull();
-      mocks.files.set(path, encoder.encode(saved(8)));
-      expect(await recovery?.verify()).toBe(false);
-      expect(recovery?.isCurrent()).toBe(false);
+      const from=text.indexOf("line: ,")+"line: ".length;
+      const semantic=await host.unassignedReferencePickSemanticSnapshotFor(doc,from);
+      const candidate=semantic?.compiled.unassignedReferenceDraft?.compiled;
+      expect(semantic?.sourceText).toBe(text);
+      if(!candidate||!isLastGoodDslDocument(candidate))throw Error("Expected canonical private Pick recovery frame");
+      expect(await host.terminalReferencePickGraphFor(doc,from)).toBeNull();
+      const state=host.diagnosticsStateFor(doc);
+      if(state.status!=="current"||state.owner!=="multi-document")throw Error("Missing authored draft authority");
+      const current=await host.verifySavedUnassignedPickGraph(doc,state.snapshot);
+      expect(current?.()).toBe(true);
+      const binary=inject("rustStdioParityBinaryPath" as never) as unknown as string;
+      const rust=createRustStdioParityClient(process.cwd(),{prebuiltBinaryPath:binary}),native=new RustEvaluationProcess(binary,{localLabelPresentation:true});
+      try{
+        const input=prepareRustEvaluation(candidate.document.elements,buildEvaluationOptions({compiledDocument:candidate,evaluationLimitIndex:candidate.document.evaluationLimitIndex}));
+        const evaluate=async(prepared:typeof input)=>evaluationPayloadToResult(await rust.evaluateInput(prepared.input));
+        const complete=(replacement:string)=>host.verifyUnassignedReferencePickCompletion(doc,{range:{from,to:from},replacement},evaluate,native);
+        expect(await complete("L")).toBe(true);expect(await complete("Path")).toBe(true);expect(await complete("NotAValidReference")).toBe(false);
+        const evaluated=await evaluate(input);expect(evaluated.errors).toEqual([]);
+        const selected=input.input.elements.filter(element=>element.name==="L"||element.name==="Path");
+        expect(selected).toHaveLength(2);for(const element of selected)expect(evaluated.computedGeometry.has(element.id)).toBe(true);
+        expect(await host.languageSemanticSnapshotFor(doc)).toBeNull();
+        mocks.files.set(path,encoder.encode(saved(8)));
+        expect(await complete("L")).toBe(false);expect(current?.()).toBe(false);
+      }finally{rust.dispose();native.dispose();}
     } finally {
       host.dispose();
     }

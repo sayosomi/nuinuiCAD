@@ -1,4 +1,4 @@
-import { compileDslDocument, createModuleRuntimeContext } from "@nuinuicad/nui-language";
+import { compileDslDocument, createModuleRuntimeContext, queryDslReferencePickTarget } from "@nuinuicad/nui-language";
 import { buildEvaluationOptions } from "../../src/geometry/productionEvaluationContext";
 import { evaluateElementsReference } from "../../src/geometry/evaluationEngine";
 import { projectVscodeMultiDocumentCanvasRuntime } from "../../src/vscode/multiDocumentRuntimeTransport";
@@ -33,21 +33,15 @@ const fixture = async (text = prefix + hole, hasDependency = true) => {
 };
 
 describe("#2545 terminal graph projection", () => {
-  it("rebuilds only the proven prefix with the same saved dependency identity", async () => {
-    const input = await fixture();
-    expect(input.originalGraph.valid).toBe(false);
-    const work = await buildTerminalReferencePickGraph(input);
-    expect(work?.candidateGraph.rootSource.normalizedSource).toBe(prefix);
-    expect(work?.candidateGraph.valid).toBe(true);
-    expect(work?.candidateGraph.dependencyFingerprints).toEqual(input.originalGraph.dependencyFingerprints);
-    expect(work?.compiled.spans.sourceMap.source).toBe(prefix + hole);
+  it("uses the ordinary withheld graph for the terminal typed blank", async () => {
+    const input=await fixture();
+    expect(input.originalGraph.valid).toBe(true);
+    expect(await buildTerminalReferencePickGraph(input)).toBeNull();
   });
 
-  it("starts an imported Pick from fresh geometry but inserts against the exact authored hole", async () => {
-    const input = await fixture();
-    const projection = (await buildTerminalReferencePickGraph(input))!;
-    expect(projection).toBeTruthy();
-    const compileGraph = (graph: typeof projection.candidateGraph) => {
+  it("starts an imported Pick from the exact common draft graph and writes the canonical authored hole", async () => {
+    const input=await fixture();
+    const compileGraph = (graph: typeof input.originalGraph) => {
       const rootArtifact = graph.nodes.get(graph.rootDocumentId)!.artifact;
       return compileDslDocument(graph.rootSource.normalizedSource, {
         preparsed: rootArtifact.parsed, sourceRevision: graph.rootSource.sourceRevision,
@@ -55,29 +49,29 @@ describe("#2545 terminal graph projection", () => {
         moduleRuntimeContext: createModuleRuntimeContext(graph, analyzeMultiDocumentModuleSemantics(graph))
       });
     };
-    const candidate = compileGraph(projection.candidateGraph);
-    expect(isLastGoodDslDocument(candidate)).toBe(true);
-    if (!isLastGoodDslDocument(candidate)) throw new Error("Expected exact candidate compilation");
-    const runtime = projectVscodeMultiDocumentCanvasRuntime({ graph: projection.candidateGraph, compiled: candidate, graphRevision: 5 })!;
+    const authored=compileGraph(input.originalGraph);
+    const candidate=authored.unassignedReferenceDraft?.compiled;
+    if(!candidate||!isLastGoodDslDocument(candidate))throw Error("Expected canonical private execution projection");
+    expect(candidate.moduleRuntimeContext?.graph.dependencyFingerprints).toEqual(input.originalGraph.dependencyFingerprints);
+    const runtime=projectVscodeMultiDocumentCanvasRuntime({graph:input.originalGraph,compiled:authored,graphRevision:5})!;
     expect(runtime.preparedRustEvaluation.rustEligible).toBe(true);
     const evaluation = evaluateElementsReference(candidate.document.elements, buildEvaluationOptions({ compiledDocument: candidate, evaluationLimitIndex: candidate.document.evaluationLimitIndex }));
     const source = input.originalGraph.rootSource;
     const request = { type: "referencePickStartRequest" as const, requestId: 1, documentUri: String(source.documentId),
       documentVersion: 4, normalizedSourceOffset: input.normalizedSourceOffset,
-      targetProof: referencePickTargetProofFor(source.normalizedSource, projection.target)! };
+      targetProof: referencePickTargetProofFor(source.normalizedSource,queryDslReferencePickTarget({source,position:input.normalizedSourceOffset,semantic:{compiled:authored,sourceRevision:source.sourceRevision}})!)! };
     const snapshot = projectReferencePickGraphSnapshot({ request, evaluation,
       semantic: { sourceDocumentUri: request.documentUri, rootDocumentId: request.documentUri, documentVersion: 4,
-        graphRevision: 5, sourceRevision: source.sourceRevision, sourceText: source.normalizedSource, compiled: projection.compiled },
-      terminal: { candidate, runtime, evidence: projection.evidence }
+        graphRevision: 5, sourceRevision: source.sourceRevision, sourceText: source.normalizedSource, compiled: authored }
     })!;
-    expect(snapshot?.terminalFrame?.candidate.sourceText).toBe(prefix);
+    expect(snapshot?.terminalFrame).toBeUndefined();expect(snapshot.result.status).toBe("started");
     const candidates = snapshot.result.candidateReferences;
     expect(candidates.map(x => x.base).sort()).toEqual(["A", "R"]);
-    const graphContext = { rootDocumentId: request.documentUri, graphRevision: 5, sourceRevision: source.sourceRevision, ready: false };
+    const graphContext = { rootDocumentId: request.documentUri, graphRevision: 5, sourceRevision: source.sourceRevision, ready: true };
     expect(referencePickGraphFreshness({ ...request, graphSnapshot: snapshot }, source.normalizedSource, graphContext)).toBe("ready");
     expect(referencePickGraphFreshness({ ...request, graphSnapshot: snapshot }, source.normalizedSource, { ...graphContext, graphRevision: 6 })).toBe("stale");
     for (const reference of candidates) {
-      const plan = planVscodeReferencePickSourceEdit({ source, compiled: projection.compiled, normalizedSourceOffset: request.normalizedSourceOffset,
+      const plan = planVscodeReferencePickSourceEdit({ source, compiled: authored, requiresGraphDraftValidation:true, normalizedSourceOffset: request.normalizedSourceOffset,
         targetProof: request.targetProof, references: [reference], allowedCandidateReferences: candidates });
       expect(plan).not.toBeNull();
       const { range, replacement } = plan!;

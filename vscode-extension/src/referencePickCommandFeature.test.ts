@@ -8,7 +8,7 @@ import { projectIncompleteReferencePickCandidate } from "../../src/vscode/refere
 import { startVscodeReferencePickCanvasSession } from "../../src/vscode/referencePickCanvasSession";
 import type { VscodeReferencePickStartRequest } from "../../src/vscode/referencePickProtocol";
 import { isLastGoodDslDocument } from "@nuinuicad/nui-language/document";
-import { buildTerminalReferencePickGraph, savedReferencePickGraphRebuilder } from "./referencePickTerminalGraph";
+import { savedReferencePickGraphRebuilder } from "./referencePickTerminalGraph";
 import { beforeEach, describe, expect, inject, it, vi } from "vitest";
 import type * as vscode from "vscode";
 import type { VscodeReferencePickAppliedHandoff } from "./referencePickSourceBridge";
@@ -1512,35 +1512,31 @@ namespace Outer {
         buildEvaluationOptions({ compiledDocument: compiled, evaluationLimitIndex: compiled.document.evaluationLimitIndex }));
     };
     const rust = createProvisionedReferencePickRustClient();
-    const recover = vi.fn(async () => {
-      const sourceRevision = language.getSourceRevision();
-      const originalGraph = await graphFor(text, sourceRevision);
-      const work = (await buildTerminalReferencePickGraph({ originalGraph, normalizedSourceOffset: offset,
-        declarationContributors: [moduleDeclarationContributor] }))!;
-      expect(work).toBeTruthy();
-      const candidate = compileGraph(work.candidateGraph);
-      const runtime = projectVscodeMultiDocumentCanvasRuntime({ graph: work.candidateGraph, compiled: candidate, graphRevision: 9 })!;
-      expect(runtime).toBeTruthy();
-      return {
-        semantic: { sourceDocumentUri: uri, rootDocumentId: uri, documentVersion: document.version,
-          sourceText: text, sourceRevision, graphRevision: 9, compiled: work.compiled },
-        evidence: work.evidence, candidate, runtime, verify: async () => dependenciesUnchanged,
-        isCurrent: () => dependenciesUnchanged,
-        verifyCompletion: async (replacement: string) => {
-          if (!dependenciesUnchanged) return false;
-          const completed = await work.complete(replacement);
-          if (!completed) return false;
-          const prepared = preparedFor(compileGraph(completed));
-          return prepared.rustEligible && (await rust.evaluateInput(prepared.input)).errors.length === 0;
-        }
-      };
-    });
-    mocks.multiDocumentHost = imported ? { languageSemanticSnapshotFor: async () => null, terminalReferencePickGraphFor: recover } : null;
+    let cached:Awaited<ReturnType<typeof draftSemantic>>|undefined;
+    async function draftSemantic(){
+      const sourceRevision=language.getSourceRevision();
+      const graph=await graphFor(text,sourceRevision);
+      const compiled=compileGraph(graph);
+      expect(graph.valid).toBe(true);expect(compiled.unassignedReferenceDraft).toBeTruthy();
+      return {sourceDocumentUri:uri,rootDocumentId:uri,documentVersion:document.version,
+        sourceText:text,sourceRevision,graphRevision:9,compiled};
+    }
+    const recover=vi.fn(async()=>dependenciesUnchanged?(cached??=await draftSemantic()):null);
+    const verifyPreparedGraph=async()=>dependenciesUnchanged?()=>dependenciesUnchanged:null;
+    const verifyUnassignedReferencePickCompletion=async(_document:unknown,plan:{range:{from:number;to:number};replacement:string})=>{
+      if(!dependenciesUnchanged)return false;
+      const completed=text.slice(0,plan.range.from)+plan.replacement+text.slice(plan.range.to);
+      const candidate=compileGraph(await graphFor(completed,language.getSourceRevision()+1));
+      const prepared=preparedFor(candidate);
+      return prepared.rustEligible&&(await rust.evaluateInput(prepared.input)).errors.length===0;
+    };
+    mocks.multiDocumentHost=imported?{languageSemanticSnapshotFor:async()=>null,unassignedReferencePickSemanticSnapshotFor:recover,
+      verifyUnassignedReferencePickCompletion,terminalReferencePickGraphFor:async()=>null}:null;
     const bridgeFactory = (await vi.importActual<typeof import("./referencePickSourceBridge")>("./referencePickSourceBridge")).createVscodeReferencePickSourceBridge;
     mocks.bridgeFactory.mockImplementation(bridgeFactory);
     const feature = registerVscodeReferencePickFeature({
       languageAnalysisSessionFor: () => language, rustTransport: input => rust.evaluateInput(input),
-      ensureCanvas: () => ({ document, panel, isAuthoritativeReady: () => true })
+      ensureCanvas: () => ({ document, panel, isAuthoritativeReady: () => true,...(imported?{verifyPreparedGraph}:{}) })
     });
     const emit = async (message: unknown) => {
       for (const listener of [...webviewListeners]) listener(message);
