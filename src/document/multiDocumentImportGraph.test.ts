@@ -1222,8 +1222,20 @@ describe("#3012 exact ordinary blank graph admission",()=>{
     expect(slot).toMatchObject({label:"start",range:{from:offset,to:offset},role:"geometry",geometryInterface:"point"});
     expect(compiled.diagnostics).toContainEqual(expect.objectContaining({code:"unassigned-geometry-reference",severity:"error"}));
   });
-  it("does not tolerate blank numeric arguments, unrelated syntax errors, saved or formal blanks",async()=>{
-    expect((await build(prefix+"point P=coordinate(x:,y:0)")).valid).toBe(false);
+  it("admits only exact typed numeric authoring blanks, never unrelated errors or saved/formal blanks",async()=>{
+    const numeric=prefix+"point P=coordinate(x:,y:0)";
+    const authored=await build(numeric);
+    expect(authored.valid).toBe(true);
+    const root=authored.nodes.get(authored.rootDocumentId)!;
+    const context=createModuleRuntimeContext(authored,analyzeMultiDocumentModuleSemantics(authored));
+    const compiled=compileDslDocument(numeric,{preparsed:root.artifact.parsed,sourceRevision:authored.rootSource.sourceRevision,
+      assignedStatementIds:root.artifact.statementIdByStatementIndex,moduleRuntimeContext:context});
+    expect(compiled.document).toBeNull();
+    expect(compiled.unassignedReferenceDraft?.compiled.document?.elements.map(element=>element.name)).toEqual(["A"]);
+    expect([...(compiled.graphUnassignedReferenceTargets?.values()??[])].flat()).toMatchObject([{label:"x",numericVacancy:true,role:"numericPropertyBase"}]);
+    expect((await build(numeric,"formal-output")).valid).toBe(false);
+    const savedNumeric=savedSource("saved-number-blank","saved-number-blank-v1",numeric);
+    expect((await build('nui 1\nimport "./lib.nui" as lib',"authoring",new Map([["ordinary-blank|./lib.nui",savedNumeric]]))).valid).toBe(false);
     expect((await build(blank+"\npoint B=coordinate(x:1 y:2)")).valid).toBe(false);
     expect((await build(blank,"formal-output")).valid).toBe(false);
     const dependency=savedSource("saved-blank","saved-blank-v1",blank);

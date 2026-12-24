@@ -1093,7 +1093,7 @@ const typedDeclarationTarget = (
   if (!expressionSpan) return null;
   const numeric = numericOperandTarget(exact.statement.logicalText, exact.logicalPosition, expressionSpan, exact.authoredRoles, exact.noteUnsupportedAuthoredOperand, exact.provenIndexedOperand);
   if (!numeric) return null;
-  const emptyInitializer = !existing && numeric.range.start === numeric.range.end;
+  const emptyInitializer = (!existing||existing.start===existing.end)&&numeric.range.start===numeric.range.end;
   const numericRange = emptyInitializer
     ? { start: expressionSpan.start, end: expressionSpan.start }
     : numeric.range;

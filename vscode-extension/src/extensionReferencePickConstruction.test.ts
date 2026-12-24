@@ -3254,6 +3254,31 @@ it.each(["coordinate","offset","const"].flatMap(kind=>["root","namespace","examp
  },undefined,undefined,undefined,undefined,{nativeTransition:true});
 },60000);
 
+it.each(["root","example","module"].flatMap(scope=>["header","trailing"].map(caret=>({scope,caret}))))(
+  "#3012 exact typed blank numeric whitespace $scope $caret",async({scope,caret})=>{
+    const line="const N: number =   ";
+    const body=["point A=coordinate(x:5,y:7)",line,"point Use=coordinate(x:N,y:1)"];
+    const source=["nui 1",...(scope==="module"?["module Part() {",...body,"}","example {","instance First=Part()","instance Second=Part()","}"]:
+      scope==="example"?["example {",...body,"}"]:body)].join("\n");
+    const lineFrom=source.indexOf(line),from=lineFrom+line.indexOf("=")+1,position=caret==="header"?lineFrom:lineFrom+line.length;
+    await setupNative(source,position,"",async({doc,currentDraftAt,runAndWaitForPickStart,emit,patches,pickListenerCount,waitForPickRetirement,currentCompleted,rust,undo,redo})=>{
+      const draft=await currentDraftAt(from);
+      expect(draft.compiled.unassignedReferenceDraft).toBeDefined();
+      const idle=pickListenerCount(),request=await runAndWaitForPickStart(),result=request.graphSnapshot?.result;
+      expect(request.targetProof?.range).toEqual({from,to:from});
+      if(result?.status!=="started")throw Error("Missing exact typed vacancy");
+      const chosen=result.numericCandidates?.find(row=>sourceReferenceText(row.reference,true)==="A"&&row.properties.includes("x"));expect(chosen).toBeDefined();
+      const retired=waitForPickRetirement(idle);await emit(result);await emit({...result,status:"confirmed",resultKind:"numericProperty",reference:chosen!.reference,property:"x"});await retired;
+      const final=source.slice(0,from)+"A#x"+source.slice(from);
+      expect(patches).toEqual([{from,to:from,text:"A#x"}]);expect(doc.getText()).toBe(final);
+      const completed=await currentCompleted(final),evaluation=evaluationPayloadToResult(await rust.evaluate(completed.document.elements,buildEvaluationOptions({compiledDocument:completed,evaluationLimitIndex:undefined})));
+      expect(evaluation.errors).toEqual([]);
+      const receivers=[...evaluation.computedGeometry.values()].filter(row=>row.name==="Use");
+      expect(receivers).toHaveLength(scope==="module"?2:1);expect(receivers.every(row=>row.kind==="point"&&row.x===5)).toBe(true);
+      await undo();expect(doc.getText()).toBe(source);await redo();expect(doc.getText()).toBe(final);
+    },undefined,undefined,undefined,undefined,{nativeTransition:true});
+  },60000);
+
 it.each(["angleDeg","scale"].flatMap(field=>["root","saved","module"].map(scope=>({field,scope}))))("#3012 native generated numeric vacancy $field $scope",async({field,scope})=>{
  const call=`transformCopy Copied(startPoint:A,endPoint:B,${field}:,parts:[Part:Rail,Dot:A])`;
  const body=["point A=coordinate(x:5,y:7)","point B=coordinate(x:12,y:3)","line Rail=segment(start:A,end:B)",call,
