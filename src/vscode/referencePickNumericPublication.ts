@@ -10,7 +10,7 @@ import {
 } from "../geometry/rustEvaluationRunner";
 import { evaluationPayloadToResult } from "../geometry/evaluationPayload";
 import { finiteArithmeticPublicationMatches } from "../geometry/runtimeArithmeticPublication";
-import { equalFinite } from "../geometry/staticSegmentMoveEvidence";
+import { equalFinite } from "../geometry/runtimePublicationEquality";
 import type { ComputedGeometry, ComputedLine, EvaluationResult } from "../types/geometry";
 
 type WitnessEvaluator = (prepared: PreparedRustEvaluation) => Promise<EvaluationResult>;

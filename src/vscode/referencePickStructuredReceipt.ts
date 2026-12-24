@@ -1,14 +1,15 @@
+import { decodeRuntimePublicationWithLegacyCardinality } from "../geometry/runtimePublicationEvidence";
 import {
   completedStageHeaderSourceForTarget, bindingIdForStableStatementId, moduleScalarBindingIdFor, staticModuleOccurrencesFor, geometryValueOccurrenceKey, geometryValueProgramDependencies, typedDependencyEndpointId, geometryLineConsumerPolicyFor, getParameterDefinitions, getParameterValue, completedModuleArgumentSourceAt, moduleArgumentDraftSourceAt, generatedDraftReferenceSourceAt, completedGeneratedReferenceSourceAt, generatedReferenceSourceForAnchor, generatedMemberCensus, queryDslReferencePickTarget, completedPureConstructionSourceAt, pureConstructionDraftSourceAt, pureConstructionDraftReplacementMatches, occupiedImmutableGeometryReferenceSource, occupiedConstructionPickSource, ordinaryConstructionDraftReplacementMatches, ordinaryConstructionDraftOwnerAt, ordinaryConstructionDraftSource, sourceOwnerForRuntimeElementId, structuredAuthoredPickScope, structuredPickScope, structuredReplacementMatches, type CompiledDslDocument, type DslReferencePickTarget
 } from "@nuinuicad/nui-language";
 import { isLastGoodDslDocument, type LastGoodDslDocument } from "@nuinuicad/nui-language/document";
 import { evaluateElements } from "../geometry/evaluate";
-import { evaluationPayloadToResult, evaluationResultToPayload, type EvaluationPayload } from "../geometry/evaluationPayload";
+import { evaluationResultToPayload } from "../geometry/evaluationPayload";
 import { buildEvaluationOptions } from "../geometry/productionEvaluationContext";
 import { finiteArithmeticPublicationMatches, sameConstructionPublication, witnessedArithmeticSanityMatches } from "../geometry/runtimeArithmeticPublication";
 import { prepareRustEvaluation, type PreparedRustEvaluation, type RustEvaluationTransport } from "../geometry/rustEvaluationRunner";
 import { runtimeGeometryStagePublication } from "../geometry/runtimeGeometryStagePublication";
-import { equalFinite } from "../geometry/staticSegmentMoveEvidence";
+import { equalFinite } from "../geometry/runtimePublicationEquality";
 import { geometryValuePoint } from "../geometry/geometryValueKernels";
 import { isModuleGeometryInterfaceAssignable } from "@nuinuicad/nui-language";
 import type { EvaluationResult } from "../types/geometry";
@@ -27,24 +28,8 @@ export const isConstructionDraftGraphPick = (compiled: CompiledDslDocument, targ
 
 };
 
-/** Reject repeated native keys before the Map/Set conversion loses them. */
-export const decodeStructuredPickPayload = (raw: EvaluationPayload) => {
-  const result = evaluationPayloadToResult(raw);
-  if (raw.computedGeometry.length !== result.computedGeometry.size ||
-      (raw.preMutationGeometry?.length ?? 0) !== result.preMutationGeometry?.size ||
-      (raw.mirrorCopyPreviews?.length ?? 0) !== result.mirrorCopyPreviews?.size ||
-      (raw.transformationStageGeometry?.length ?? 0) !== result.transformationStageGeometry?.size ||
-      (raw.instanceBaseGeometry?.length ?? 0) !== result.instanceBaseGeometry?.size ||
-      (raw.moduleParameterOccurrences?.length ?? 0) !== (result.moduleParameterOccurrences?.size ?? 0) ||
-      (raw.computedGeometryValues?.length ?? 0) !== result.computedGeometryValues?.size ||
-      (raw.effectiveDrawingModifierStrokes?.length ?? 0) !== result.effectiveDrawingModifierStrokes?.size ||
-      raw.evaluatedElementIds.length !== result.evaluatedElementIds?.size ||
-      raw.effectiveEnabledElementIds.length !== result.effectiveEnabledElementIds?.size ||
-      raw.effectiveVisibleElementIds.length !== result.effectiveVisibleElementIds?.size ||
-      (raw.conditionInactiveElementIds?.length ?? 0) !== result.conditionInactiveElementIds?.size)
-    throw Error("Duplicate structured Pick publication");
-  return result;
-};
+/** Compatibility name for the existing structured Pick wire boundary. */
+export const decodeStructuredPickPayload = decodeRuntimePublicationWithLegacyCardinality;
 
 export const evaluateStructuredPick = async (prepared: PreparedRustEvaluation, transport: RustEvaluationTransport) =>
   decodeStructuredPickPayload(await transport(prepared.input));

@@ -67,6 +67,24 @@ code, configuration, generated artifacts, or runtime behavior,
 lint, parity, or Rust suites for such changes unless the Task explicitly
 requires them.
 
+## Runtime publication evidence for edits
+
+The production evaluator is Rust. Keep cross-kernel parity verification as
+independent development evidence, not a substitute for source authority,
+identity, impact, retention or the operation's postcondition. Do not remove an
+existing admission check until its replacement proves the corresponding
+safety property.
+
+The runtime-publication field inventory classifies every wire/result field.
+Use exact finite comparison for same-request native replay and retained
+publications. A replay can establish consistency, not authenticity: a
+consistently forged pair can repeat. Test raw duplicate/malformed data,
+optional presence, stale/replaced requests, input/result mutation, missing
+compiler-owned occurrences and independently forged frames. The operation
+must still establish its specific semantic result before a source write.
+Registered interaction regressions should reach confirmation, actual source
+edit, reevaluation and native Undo/Redo, not stop at candidate publication.
+
 ## Performance verification
 
 Performance measurement is optional by default for ordinary features, fixes,

@@ -9,7 +9,7 @@ import {
   type EvaluationResultWithDrawingModifierInspection
 } from "../model/drawingModifierInspectionRuntime";
 import type { ElementId, EvaluationResult } from "../types/geometry";
-import { equalFinite } from "./staticSegmentMoveEvidence";
+import { equalFinite } from "./runtimePublicationEquality";
 import { buildEvaluationOptions } from "./productionEvaluationContext";
 import { evaluatePreparedRust, prepareRustEvaluation, type RustEvaluationTransport } from "./rustEvaluationRunner";
 

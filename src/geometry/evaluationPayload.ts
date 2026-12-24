@@ -510,7 +510,7 @@ const terminalGeometryShapes = {
     mirrorX: bool, widthMm: finite, heightMm: finite
   }
 } satisfies { [K in ComputedGeometry["kind"]]: TerminalShape<Extract<ComputedGeometry, { kind: K }>> };
-const isTerminalGeometry = byKind(terminalGeometryShapes);
+export const isComputedGeometryPublicationShape = byKind(terminalGeometryShapes);
 
 const selectedModuleBaseGeometry = (
   entries: EvaluationPayload["instanceBaseGeometry"], selected: readonly ElementId[]
@@ -522,7 +522,7 @@ const selectedModuleBaseGeometry = (
   // Prove raw uniqueness before the canonical Map can hide duplicated keys.
   for (const { instanceId, geometry } of entries ?? []) {
     if (chosen.has(instanceId) && (!remaining.delete(instanceId) || !Array.isArray(geometry) ||
-        !geometry.every(isTerminalGeometry))) {
+        !geometry.every(isComputedGeometryPublicationShape))) {
       throw new Error("Ambiguous or malformed selected Module terminal geometry");
     }
     values.set(instanceId, geometry);
