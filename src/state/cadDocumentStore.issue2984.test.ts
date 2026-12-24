@@ -52,6 +52,41 @@ describe("#2984 independent physical comment ownership",()=>{
     state().redo();expect(state().sourceText).toBe(deletedSource);
     expect(state().elements.map(e=>[e.name,e.type])).toEqual([["Keep","freePoint"]]);
   });
+  it.each([
+    {label:"single-line",pointSource:["point PC = coordinate(x:5,y:5) // authoredPC"],comments:["// authoredPC"]},
+    {label:"continuation",pointSource:["point PC = coordinate(","  x: 5, // authoredX","  y: 5",") // authoredPC"],comments:["// authoredX","// authoredPC"]}
+  ])("preserves $label statement comments when the original point moves across the boundary",({pointSource,comments})=>{
+    const source=["nui 1","point Keep=coordinate(x:9,y:9)",...pointSource,"// exterior remains","",
+      "if (0 == 0) {","  // inside deletes","  point Child = coordinate(x:0,y:2)","}"].join("\n");
+    state().commitText(source,"test");
+    expect(state().sourceText).toBe(source);
+    const [keep,point,group,child]=state().elements;
+    commit([keep!,group!,{...point!,parentGroupId:group!.id,conditionalBranch:"then" as const},child!]);
+    const moved=state().sourceText;
+    const start=moved.indexOf("  point PC");
+    const end=moved.indexOf("  point Child");
+    expect(start).toBeGreaterThan(moved.indexOf("if (0 == 0) {"));
+    expect(end).toBeGreaterThan(start);
+    expect(moved).toContain("// exterior remains\n\nif (0 == 0) {");
+    for(const comment of comments){
+      expect(moved.split(comment)).toHaveLength(2);
+      expect(moved.slice(start,end)).toContain(comment);
+    }
+    expect(state().elements.find(e=>e.id===point!.id)).toMatchObject({parentGroupId:group!.id,x:5,y:5});
+    state().undo();expect(state().sourceText).toBe(source);
+    state().redo();expect(state().sourceText).toBe(moved);
+  });
+  it("retains an unchanged authored statement when same-scope reordering moves its row",()=>{
+    const source=["nui 1","point A=coordinate(x:0,y:0) // own A","point B=coordinate(x:1,y:1)",
+      "// exterior remains","point C=coordinate(x:2,y:2)"].join("\n");
+    state().commitText(source,"test");
+    const [a,b,c]=state().elements;
+    commit([b!,c!,a!]);
+    expect(state().sourceText).toBe(["nui 1","point B=coordinate(x:1,y:1)","// exterior remains",
+      "point C=coordinate(x:2,y:2)","point A=coordinate(x:0,y:0) // own A"].join("\n"));
+    expect(state().elements.map(e=>e.id)).toEqual([b!.id,c!.id,a!.id]);
+    state().undo();expect(state().sourceText).toBe(source);
+  });
   it("retains the existing else delimiter and following exterior comment when a point enters from below",()=>{
     const source=["nui 1","point Keep = coordinate(x:9,y:9)","if (0 == 0) {",
       "  point T = coordinate(x:1,y:1)","} else {","  // else-owned",
