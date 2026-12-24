@@ -31,3 +31,8 @@ export type GeneratedDeclarationKind = keyof typeof generatedDeclarationArgument
 export const generatedDeclarationKinds = Object.keys(generatedDeclarationArgumentRegistry) as GeneratedDeclarationKind[];
 export const extractDeclarationArgumentsFor = (declaration: GeneratedDeclarationKind) =>
   generatedDeclarationArgumentRegistry[declaration];
+
+/** The same declaration schema owns both numeric Pick source projection and
+ * runtime confirmation. A new numeric head field joins the coverage inventory. */
+export const generatedNumericReferenceFieldsFor=(declaration:GeneratedDeclarationKind):readonly string[]=>
+  extractDeclarationArgumentsFor(declaration).filter(argument=>"type" in argument&&argument.type==="number").map(argument=>argument.name);

@@ -530,8 +530,20 @@ describe("#2570 S2a registered transformCopy slot command (contract fixture)", (
     },60000
   );
 
-  it.each(structuredCases.flatMap(([key,form,first,second])=>[false,true].flatMap(inModule=>
-    ["occupied","partial","release",...(key==="knot"?[]:["whole-marker","whole-blank"])].flatMap(mode=>[false,...(!inModule&&mode.startsWith("whole")?[true]:[])].map(inExample=>({key,form,first,second,inModule,inExample,mode}))))))(
+  const nativeStructuredCases=structuredCases.flatMap(([key,form,first,second])=>[false,true].flatMap(inModule=>
+    ["occupied","partial","release",...(key==="knot"?[]:["whole-marker","whole-blank"])].flatMap(mode=>[false,...(!inModule&&mode.startsWith("whole")?[true]:[])].map(inExample=>({key,form,first,second,inModule,inExample,mode})))));
+  it("#3012 native structured coverage spans every registered list/knot and admitted authoring state",async()=>{
+    const {geometryConstructionReferenceInventory}=await import("@nuinuicad/nui-language");
+    const keys={polyline:"line.polyline.points",knot:"curve.bezier.intermediates",join:"line.join.paths",mirrorCopy:"line.mirrorCopy.baseLines",offset:"line.offset.sources"} as const;
+    expect(structuredCases.map(([key])=>keys[key]).sort()).toEqual(geometryConstructionReferenceInventory().filter(row=>row.structure||row.role?.multiplicity==="multiple").map(row=>row.id).sort());
+    for(const [key] of structuredCases){
+      for(const mode of ["occupied","partial","release",...(key==="knot"?[]:["whole-marker","whole-blank"])]){
+        for(const inModule of [false,true])expect(nativeStructuredCases.filter(row=>row.key===key&&row.mode===mode&&row.inModule===inModule&&!row.inExample)).toHaveLength(1);
+        if(mode.startsWith("whole"))expect(nativeStructuredCases.filter(row=>row.key===key&&row.mode===mode&&row.inExample)).toHaveLength(1);
+      }
+    }
+  });
+  it.each(nativeStructuredCases)(
     "#3012 native structured $key module=$inModule example=$inExample $mode",async({key,form,first,second,inModule,inExample,mode})=>{
       const whole=mode.startsWith("whole");
       const authored=whole?form.replace(/\[<\?>, <\?>(?:, B)?\]/u,mode==="whole-marker"?"<?>":"").replace(mode==="whole-blank"?/: (?=[,)])/u:/$^/u,":"):mode==="occupied"?form.replace("<?>",first).replace("<?>",second):
@@ -2764,7 +2776,15 @@ it.each(["valid","first","second","both","branch","replay-first","replay-second"
   },undefined,undefined,lib,undefined,{nativeTransition:true});
 },60000);
 
-it.each(["angleDeg","scale"].flatMap(field=>[false,true].flatMap(saved=>["root","module"].map(scope=>({field,saved,scope})))))(
+const generatedNumericFixtureFields=["angleDeg","scale"] as const;
+const nativeGeneratedNumericCases=generatedNumericFixtureFields.flatMap(field=>[false,true].flatMap(saved=>["root","module"].map(scope=>({field,saved,scope}))));
+it("#3012 native generated numeric coverage tracks the declaration registry",async()=>{
+  const {generatedNumericReferenceFieldsFor,generatedDeclarationKinds}=await import("@nuinuicad/nui-language");
+  const fields=generatedDeclarationKinds.flatMap(kind=>generatedNumericReferenceFieldsFor(kind).map(field=>kind+"."+field));
+  expect(generatedNumericFixtureFields.map(field=>"transformCopy."+field).sort()).toEqual(fields.sort());
+  for(const field of generatedNumericFixtureFields)expect(nativeGeneratedNumericCases.filter(row=>row.field===field)).toHaveLength(4);
+});
+it.each(nativeGeneratedNumericCases)(
   "#3012 native generated numeric property $field saved=$saved $scope",async({field,saved,scope})=>{
     const body=["point A=coordinate(x:2,y:0)","point B=coordinate(x:3,y:0)","point D=coordinate(x:0,y:8)",
       "line Rail=segment(start:A,end:D)",`transformCopy Copied(startPoint:A,endPoint:D,${field}:A#x,parts:[Part:Rail,Tip:B])`,

@@ -44,7 +44,7 @@ const retainedOwners=(impact:Impact,parameterKeys:ReadonlySet<string>):Retention
  * requested operation's meaning and source commit freshness separately. */
 export const verifyRuntimeRetention=(before:Impact,after:Impact,
   parameterKeys:ReadonlySet<string>=new Set(),roster:RuntimeRosterPlan={},
-  publicationScope?:{constructionCaptures:ReadonlySet<string>;stageIdentity?:{before:ReadonlyMap<string,string>;after:ReadonlyMap<string,string>}}):RuntimeRetentionResult=>{
+  publicationScope?:{constructionCaptures:ReadonlySet<string>;stageIdentity?:{before:ReadonlyMap<string,string>;after:ReadonlyMap<string,string>;replaceAffected?:true}}):RuntimeRetentionResult=>{
   for(const frame of [before,after]){
     const schema=validateDecodedRuntimePublication(frame.result);
     if(schema.status!=="valid-decoded-publication")return {status:"malformed-retention-publication",...(schema.status==="malformed-publication"&&schema.field?{field:schema.field}:{})};
@@ -84,12 +84,14 @@ export const verifyRuntimeRetention=(before:Impact,after:Impact,
       }
       return byIdentity;
     };
-    const a=collect(old.transformationStageGeometry,canonical.before),b=collect(next.transformationStageGeometry,canonical.after);
-    return !!a&&!!b&&[...a].every(([id,previous])=>{
-      const current=b.get(id);
-      return !!current&&(both("stages")(current.key)||equalFinite(previous.row,current.row));
-    })&&[...b].every(([id,current])=>a.has(id)||both("stages")(current.key)||
-      !old.computedGeometry.has(current.row.elementId));
+    const prior=collect(old.transformationStageGeometry,canonical.before),later=collect(next.transformationStageGeometry,canonical.after);
+    return !!prior&&!!later&&[...prior].every(([id,previous])=>{
+      const current=later.get(id);
+      if(!current)return !!canonical.replaceAffected&&a.stages.has(previous.key);
+      return (canonical.replaceAffected?a.stages.has(previous.key)&&b.stages.has(current.key):both("stages")(current.key))||
+        equalFinite(previous.row,current.row);
+    })&&[...later].every(([id,current])=>prior.has(id)||b.stages.has(current.key)||
+      !canonical.replaceAffected&&!old.computedGeometry.has(current.row.elementId));
   };
   // All publication fields are classified here. Exact is the default policy
   // for controls, schedule, diagnostics, inspection and non-arithmetic style

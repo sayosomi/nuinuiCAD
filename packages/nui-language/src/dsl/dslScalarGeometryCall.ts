@@ -1,4 +1,4 @@
-import { extractDeclarationArgumentsFor } from "./dslExtractDeclarationSchema";
+import { generatedNumericReferenceFieldsFor } from "./dslExtractDeclarationSchema";
 import { isStaticNamedAuthoredScope } from "./sourceOwnership";
 import { geometryReferenceRoleForBuiltinParameter } from "./dslGeometryReferenceRole";
 import { BUILTIN_FUNCTIONS, isBuiltinFunctionName, type BuiltinFunctionName } from "../scalars/builtinFunctions";
@@ -91,10 +91,10 @@ export const numericReferenceSourceSitesInStatement=(statement:DslStatement)=>{
   if(statement.kind==="typedDeclaration"&&statement.valueType?.kind==="number"&&statement.payloadSpans.initializer){
     sites.push({kind:"binding",span:statement.payloadSpans.initializer,expression:statement.initializer});
   }else if(statement.kind==="extract"){
-    const schema=extractDeclarationArgumentsFor(statement.declaration);
+    const fields=generatedNumericReferenceFieldsFor(statement.declaration);
     for(const attr of statement.attrs){
       if(statement.attrs.filter(candidate=>candidate.key===attr.key).length!==1||
-         !schema.some(argument=>argument.name===attr.key&&"type" in argument&&argument.type==="number"))continue;
+         !fields.includes(attr.key))continue;
       sites.push({kind:"parameter",parameterKey:attr.key,label:attr.key,span:{start:attr.valueStart,end:attr.valueEnd},expression:attr.value});
     }
   }else if(statement.kind==="element"&&statement.type&&!statement.extractPart){

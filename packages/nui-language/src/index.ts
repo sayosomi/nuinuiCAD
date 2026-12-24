@@ -271,3 +271,5 @@ export { isOrdinaryBlankReferenceArgument } from "./dsl/dslConstructionArgumentS
 export { ordinaryBlankReferenceActivationRegion, ordinaryDirectReferenceActivationRegion } from "./dsl/dslConstructionArgumentSource";
 export { completedModuleExportPickSource, moduleExportPickReaders } from "./dsl/dslModuleExportPickSource";
 export { completedModuleScalarArgumentPickSource } from "./dsl/dslModuleScalarArgumentPickSource";
+
+export { generatedNumericReferenceFieldsFor, generatedDeclarationKinds } from "./dsl/dslExtractDeclarationSchema";

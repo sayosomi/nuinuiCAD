@@ -120,15 +120,21 @@ export const proveNativeSeededTransition=(
   // exact affected checkpoints, not unrelated fields or geometry owners.
   const roster:RuntimeRosterPlan|null=stageRoster?currentNativeRuntimeRosterPlan(request,before.frame,before.prepared,after.frame,after.prepared):{};
   if(!roster)return {status:"stale-or-unissued-frame"};
-  const delta=roster.fields?.transformationStageGeometry;
-  if(stageRoster&&(Object.keys(roster.fields??{}).some(field=>field!=="transformationStageGeometry")||
-    roster.instanceBaseRows?.size||
-    [...delta?.removed??[]].some(id=>!impact.before.stages.has(id))||
-    [...delta?.added??[]].some(id=>!impact.after.stages.has(id))))
+  if(stageRoster&&(Object.keys(roster.fields??{}).some(field=>field!=="transformationStageGeometry")||roster.instanceBaseRows?.size))
     return {status:"unproved-dependency-graph"};
+  let stageScope:Parameters<typeof verifyRuntimeRetention>[4];
+  if(stageRoster){
+    const old=canonicalTransformationStageIdentity(before.compiled),next=canonicalTransformationStageIdentity(after.compiled);
+    const oldIndependent=canonicalTransformationStageIdentity(before.frame.compiled),nextIndependent=canonicalTransformationStageIdentity(after.frame.compiled);
+    if(!old||!next||!oldIndependent||!nextIndependent||!equalFinite(old,oldIndependent)||!equalFinite(next,nextIndependent))
+      return {status:"unproved-dependency-graph"};
+    const constructionCaptures=new Set([...impact.before.elements].filter(id=>
+      impact.before.endpointIds.has("element:"+id)&&impact.after.endpointIds.has("element:"+id)));
+    stageScope={constructionCaptures,stageIdentity:{before:old,after:next,replaceAffected:true}};
+  }
   const retained=verifyRuntimeRetention(
     {compiled:before.compiled,prepared:before.prepared,result:before.frame.result,closure:impact.before},
-    {compiled:after.compiled,prepared:after.prepared,result:after.frame.result,closure:impact.after},new Set(),roster);
+    {compiled:after.compiled,prepared:after.prepared,result:after.frame.result,closure:impact.after},new Set(),roster,stageScope);
   return retained.status!=="unrelated-publications-retained"?retained:
     currentNativeTransition(request,before,after)?{status:"native-transition-proved"}:{status:"stale-or-unissued-frame"};
 };

@@ -1,3 +1,4 @@
+import { generatedNumericReferenceFieldsFor } from "./dslExtractDeclarationSchema";
 import { constructionArgumentSource,ordinaryConstructionArgumentState,ordinaryBlankReferenceArgumentSource,ordinaryBlankReferenceActivationRegion, ordinaryDirectReferenceActivationRegion } from "./dslConstructionArgumentSource";
 import { pureConstructionReferenceSourceFor, pureConstructionSlotForTarget } from "./dslPureConstructionReferenceSource";
 import { numericReferenceSourceSitesInStatement } from "./dslScalarGeometryCall";
@@ -1474,9 +1475,10 @@ const targetCandidateAt = (
     };
     const named = leafAt(false);
     if (named) return named;
-    if (authored.declaration === "transformCopy") {
+    const numericFields=generatedNumericReferenceFieldsFor(authored.declaration);
+    if(numericFields.length){
       for (const attr of authored.attrs) {
-        if (attr.key !== "angleDeg" && attr.key !== "scale") continue;
+        if (!numericFields.includes(attr.key)||authored.attrs.filter(item=>item.key===attr.key).length!==1) continue;
         const span = { start: attr.valueStart, end: attr.valueEnd };
         if (attr.value) {
           const target = numericTargetInSpan(exact, position, anchor, span);
