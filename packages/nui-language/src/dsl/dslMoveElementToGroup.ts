@@ -425,7 +425,7 @@ const structuralMoveElementDestinations = (
   if(sourceRevision===undefined)return [];
   const source={normalizedSource:compiled.spans.sourceMap.source,sourceRevision};
   const authority=compiled.moduleRuntimeContext?sourceOperationGraphRootForSnapshot(compiled,source):undefined;
-  if(authority&&authority.status!=="ready")return [];
+  if(authority&&authority.status!=="ready")return null;
   const lift = moduleBodyLiftAnchor(compiled, target);
   const adjacentFrom = authoredFromLineOrPath(compiled.statements[target.statementIndex]);
   if (adjacentFrom && (!target.module ||
@@ -739,7 +739,7 @@ const pathSites = (
   const source = compiled.spans.sourceMap.source;
   const snapshot={normalizedSource:source,sourceRevision:compiled.spans.sourceMap.sourceRevision};
   const authority=compiled.moduleRuntimeContext?sourceOperationGraphRootForSnapshot(compiled,snapshot):undefined;
-  if(authority&&authority.status!=="ready")return [];
+  if(authority&&authority.status!=="ready")return null;
   const claimsFor=createAuthoredPhysicalClaimsLookup(snapshot,compiled);
   const identityAt=createAuthoredStatementIdentityLookup(compiled);
   const physicalOwner=(from:number,to:number)=>{
