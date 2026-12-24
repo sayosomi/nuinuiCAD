@@ -1,3 +1,5 @@
+import { safePhysicalSegments, sourceAndCompiledMatch } from "./sourceOwnership";
+import { sourceOperationGraphContext } from "../document/sourceOperationAuthority";
 import { constructionPointSpellingSiteAt } from "./dslReferenceSpellingConstructionPoint";
 import { rootGeneratedRecipeHeaderSpellingSiteAt, rootRecipeNamedPointSpellingSiteAt, rootSimpleRecipeHeaderSpellingSiteAt } from "./dslReferenceSpellingRecipeHeader";
 import { importedPublicPointSpellingEdits } from "./dslReferenceSpellingImportedPoint";
@@ -44,14 +46,43 @@ export const queryDslReferenceSpellingEdits = (
   compiled: CompiledDslDocument,
   caret: number
 ): DslReferenceSpellingEdits => {
-  if (!Number.isInteger(caret) || caret < 0 || caret > source.normalizedSource.length ||
-      compiled.spans.sourceMap.source !== source.normalizedSource ||
-      compiled.spans.sourceMap.sourceRevision !== source.sourceRevision) return {};
-
-  const map = compiled.statementMap;
-  const namespace = compiled.sourceLexicalNamespace;
+  if (!Number.isSafeInteger(caret) || caret < 0 || caret > source.normalizedSource.length ||
+      !sourceAndCompiledMatch(source, compiled) ||
+      (compiled.moduleRuntimeContext && sourceOperationGraphContext(compiled).status !== "ready")) return {};
+  const map=compiled.statementMap, namespace=compiled.sourceLexicalNamespace;
   if (compiled.majorVersion !== 1 || !map || !namespace) return {};
   const useIndex = extractOperandLookupIndex(compiled.statements, statementIndexAt(compiled, caret));
+  const use=compiled.statements[useIndex];
+  if(!use) return {};
+  // The site producers prove the reference identity. All their edits,
+  // including early-returning imported and exported forms, must also
+  // belong to this exact physical authored owner.
+  const segments=safePhysicalSegments(source,use.physicalSpan);
+  const logical=compiled.spans.logicalStatementByRangeFrom.get(use.documentRange.from);
+  // Parser-owned projections (for example a computed Record field) may
+  // share their declaration's semantic identity instead of inventing a
+  // drawable StatementId. The exact current logical and physical source
+  // envelope is independent of each site's declaration proof.
+  if(!segments?.length||!logical||logical.range.to!==use.documentRange.to||
+    use.sourceRevision!==source.sourceRevision||use.documentRange.sourceRevision!==source.sourceRevision)return {};
+  const edits=referenceSpellingEditsAtOwner(source,compiled,caret,useIndex,map,namespace);
+  const fenced: DslReferenceSpellingEdits={};
+  for(const direction of ["shorten","expand"] as const){
+    const edit=edits[direction];
+    if(!edit||!Number.isSafeInteger(edit.from)||!Number.isSafeInteger(edit.to)||edit.to<=edit.from||
+      source.normalizedSource.slice(edit.from,edit.to)!==edit.expectedText||
+      edit.expectedText===edit.newText||
+      !segments.some(segment=>segment.from<=edit.from&&edit.to<=segment.to))continue;
+    fenced[direction]=edit;
+  }
+  return fenced;
+};
+
+const referenceSpellingEditsAtOwner = (
+  source:SourceSnapshot, compiled:CompiledDslDocument, caret:number,useIndex:number,
+  map:NonNullable<CompiledDslDocument["statementMap"]>,
+  namespace:NonNullable<CompiledDslDocument["sourceLexicalNamespace"]>
+):DslReferenceSpellingEdits=>{
   const use = compiled.statements[useIndex];
   if (use?.kind === "moduleExportBlock") return moduleExportReferenceSpellingEdits(source, compiled, useIndex, caret);
   if (use?.kind === "moduleInstance") {

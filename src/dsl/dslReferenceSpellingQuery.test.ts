@@ -61,6 +61,19 @@ describe("#1838 S1 reference spelling: compiler-owned anchor and exact source sp
     proof(compile(sourceFor(candidate), authored), target, point);
   });
 
+  it("refuses a spelling when the current physical owner no longer contains the selected path",()=>{
+    const source=sourceFor(fixture("::Front::A")), compiled=compile(source,true);
+    const at=source.normalizedSource.indexOf("start: ::Front::A")+"start: ".length;
+    expect(queryDslReferenceSpellingEdits(source,compiled,at+1).shorten?.newText).toBe("A");
+    const index=compiled.statements.findIndex(statement=>statement.kind==="element"&&statement.name==="Probe");
+    const owner=compiled.statements[index]!;
+    const statements=[...compiled.statements];
+    // Text, revision and semantic carrier still match; only the compiler's
+    // purported authored physical owner no longer covers the path.
+    statements[index]={...owner,physicalSpan:{...owner.physicalSpan,segments:owner.physicalSpan.segments.filter(segment=>segment.to<=at||segment.from>=at+10)}};
+    expect(queryDslReferenceSpellingEdits(source,{...compiled,statements},at+1)).toEqual({});
+  });
+
   it("cannot shorten an absolute root reference to the Group's shadowing point", () => {
     const source = sourceFor(fixture("::A"));
     const compiled = compile(source);

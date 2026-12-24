@@ -57,6 +57,17 @@ it.each([
   expect(identities(compile(edited).compiled)).toEqual(initial);
 });
 
+it("applies the same physical source fence to the early export shorthand path",()=>{
+  const normalizedSource=textFor(long),{compiled,editAt}=compile(normalizedSource);
+  const start=normalizedSource.indexOf("Outline: Outline");
+  const at=start+"Outline: ".length+1;
+  expect(editAt(at).shorten?.newText).toBe("Outline");
+  const idx=compiled.statements.findIndex(s=>s.kind==="moduleExportBlock"),owner=compiled.statements[idx]!;
+  const statements=[...compiled.statements];
+  statements[idx]={...owner,physicalSpan:{...owner.physicalSpan,segments:[{from:owner.documentRange.from,to:start}]}};
+  expect(queryDslReferenceSpellingEdits({normalizedSource,sourceRevision:compiled.spans.sourceMap.sourceRevision},{...compiled,statements},at)).toEqual({});
+});
+
 it("does not offer an explicit mapping without a genuinely more qualified internal target", () => {
   const input = textFor(short);
   const { compiled, editAt } = compile(input);
