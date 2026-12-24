@@ -15,8 +15,8 @@ import type { DslDiagnostic, ParseDslResult } from "./dslTypes";
 export const numericVacancySlotsFor = (authored: ParseDslResult, index: number) => {
   const statement = authored.statements[index];
   if (!statement || !authoredReferenceSlotOwnerFor(authored.statements,statement) ||
-      statement.kind !== "typedDeclaration" && statement.kind !== "element" ||
-      statement.exported || statement.kind === "element" && statement.extractPart) return [];
+      statement.kind !== "typedDeclaration" && statement.kind !== "element" && !(statement.kind==="extract"&&statement.declaration==="transformCopy") ||
+      ("exported" in statement&&statement.exported) || statement.kind === "element" && statement.extractPart) return [];
   const logical = authored.logicalStatementByRangeFrom.get(statement.documentRange.from);
   if (!logical) return [];
   return numericReferenceSourceSitesInStatement(statement).flatMap(site => {
@@ -24,7 +24,7 @@ export const numericVacancySlotsFor = (authored: ParseDslResult, index: number) 
     const label=site.kind==="binding"?"initializer":site.label;
     const offset=logicalOffsetToPhysical(authored.sourceMap,logical,site.span.start);
     if(offset===null)return [];
-    if(statement.kind==="element"&&(!constructionArgumentSource(statement,label,logical,authored.sourceMap,"blank")))return [];
+    if((statement.kind==="element"||statement.kind==="extract")&&(!constructionArgumentSource(statement,label,logical,authored.sourceMap,"blank")))return [];
     if(statement.kind==="typedDeclaration"&&(site.kind!=="binding"||logical.logicalText.slice(0,site.span.start).trimEnd().at(-1)!=="="))return [];
     const range={from:offset,to:offset};
     return [{label,logicalSpan:site.span,physicalSpan:{sourceRevision:authored.sourceRevision,segments:[range]},range,
@@ -49,11 +49,21 @@ export const numericVacancyDiagnosticSourceFor=(authored:ParseDslResult,index:nu
 export const isNumericAuthoringVacancyDiagnostic=(authored:ParseDslResult,diagnostic:DslDiagnostic)=>
   authored.statements.filter((_,index)=>!!numericVacancyDiagnosticSourceFor(authored,index,diagnostic)).length===1;
 
+export const numericVacancyMarkerMatches=(compiled:CompiledDslDocument,index:number,marker:import("./moduleUnassignedReference").GraphUnassignedReferenceTarget)=>{
+  const authored=compiled.moduleRuntimeContext?.graph.nodes.get(compiled.moduleRuntimeContext.rootDocumentId)?.artifact.parsed;
+  return !!authored&&authored.sourceRevision===compiled.spans.sourceMap.sourceRevision&&authored.sourceMap.source===compiled.spans.sourceMap.source&&
+    numericVacancySlotsFor(authored,index).filter(slot=>marker.numericVacancy&&slot.label===marker.label&&
+      slot.role===marker.role&&slot.geometryInterface===marker.geometryInterface&&slot.multiplicity===marker.multiplicity&&
+      slot.range.from===marker.range.from&&slot.range.to===marker.range.to&&slot.logicalSpan.start===marker.logicalSpan.start&&
+      slot.logicalSpan.end===marker.logicalSpan.end&&slot.physicalSpan.sourceRevision===marker.physicalSpan.sourceRevision&&
+      marker.physicalSpan.segments.length===1&&marker.physicalSpan.segments[0]?.from===slot.range.from&&
+      marker.physicalSpan.segments[0]?.to===slot.range.to).length===1;
+};
 export const numericVacancyDraftSourceAt=(compiled:CompiledDslDocument,target:DslReferencePickTarget)=>{
   if(!compiled.unassignedReferenceDraft||target.role!=="numericPropertyBase"||target.range.from!==target.range.to||
     compiled.statementMap?.statementIdByStatementIndex?.get(target.sourceAnchor.statementIndex)!==target.sourceAnchor.statementId)return null;
   const matches=compiled.graphUnassignedReferenceTargets?.get(target.sourceAnchor.statementIndex)?.filter(slot=>
-    slot.numericVacancy&&slot.range.from===target.range.from&&slot.range.to===target.range.to);
+    slot.numericVacancy&&slot.range.from===target.range.from&&slot.range.to===target.range.to&&numericVacancyMarkerMatches(compiled,target.sourceAnchor.statementIndex,slot));
   return matches?.length===1?matches[0]:null;
 };
 

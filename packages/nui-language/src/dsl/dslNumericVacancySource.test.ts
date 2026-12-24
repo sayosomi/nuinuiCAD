@@ -27,3 +27,13 @@ it("unsupported numeric geometry marker cannot redirect to a sibling scalar",()=
   const y=normalizedSource.lastIndexOf("3");
   expect(queryDslReferencePickTarget({source,semantic,position:y})).toMatchObject({role:"numericPropertyBase",range:{from:y,to:y+1}});
 });
+
+it("withholds the exact copy head, generated members and downstream reader",async()=>{
+ const normalizedSource=["nui 1","point A=coordinate(x:5,y:7)","point B=coordinate(x:1,y:3)","line Rail=segment(start:A,end:B)","transformCopy Copied(startPoint:A,endPoint:B,angleDeg:,parts:[Part:Rail,Dot:A])","point Reader=from(source:Copied.Part#end)","point Keep=coordinate(x:99,y:99)"].join("\n");
+ const graph=await buildMultiDocumentImportGraph({root:{kind:"root-current",documentId:documentIdFromHost("file:///numeric-vacancy/root.nui"),sourceRevision:25,normalizedSource},loader:{loadSavedDependency:async()=>({status:"failed",reason:"missing"})},declarationContributors:[moduleDeclarationContributor]});
+ const parsed=graph.nodes.get(graph.rootDocumentId)!.artifact.parsed;
+ const context=createModuleRuntimeContext(graph,analyzeMultiDocumentModuleSemantics(graph));
+ const compiled=compileDslDocument(normalizedSource,{sourceRevision:25,moduleRuntimeContext:context,preparsed:parsed,stagedRootScalarReferenceRoles:true});
+ expect(numericVacancySlotsFor(parsed,4)).toMatchObject([{label:"angleDeg",numericVacancy:true,role:"numericPropertyBase"}]);
+ expect(compiled.unassignedReferenceDraft?.compiled.document?.elements.map(x=>x.name)).toEqual(["A","B","Rail","Keep"]);
+});

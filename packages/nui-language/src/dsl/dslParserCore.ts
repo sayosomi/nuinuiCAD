@@ -1115,7 +1115,7 @@ const parseLine = (
     return {
       statement: { ...baseFrom(parsed, line, endLine), kind: "extract", declaration: keyword, parts: parsed.parts,
         ...(parsed.layerReference !== undefined ? { layerReference: parsed.layerReference, layerReferenceSpan: parsed.layerReferenceSpan } : {}) },
-      diagnostics: parsed.diagnostics.map(item => diagnostic(line, item.message, item.code, project(item.span) ?? undefined))
+      diagnostics: parsed.diagnostics.map(item => diagnostic(line, item.message, item.code, project(item.span) ?? undefined,item.presentation))
     };
   }
   if (keyword === dslStatementKeywords.layer) {

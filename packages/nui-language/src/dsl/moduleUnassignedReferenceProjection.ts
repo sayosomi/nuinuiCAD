@@ -328,7 +328,7 @@ export const projectGraphUnassignedReferenceDraft = (
       if (markers.some(marker => marker.authoredExampleStatementId)) authoredExampleSlots.add(index);
       const id = oldIds.get(index);
       if (!id) return;
-      if (statement.kind === "extract" && !generatedMarkerSetMatches(generatedReferenceSlotsInHead(authored, statement), markers)) return;
+      if (statement.kind === "extract" && !markers.every(marker=>marker.numericVacancy)&&!generatedMarkerSetMatches(generatedReferenceSlotsInHead(authored, statement), markers)) return;
       if (statement.kind === "extract" && statement.declaration === "extract") {
         const exact = extractUnassignedSlotsFor(authored, index);
         if (!exact.length || exact.length !== markers.length) return;

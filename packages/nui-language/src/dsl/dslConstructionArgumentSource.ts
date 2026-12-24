@@ -10,7 +10,7 @@ type ElementStatement=Extract<DslStatement,{kind:"element"}>;
  * whole-list edit bridges comments or continuation lines. Keep the logical
  * members and the physical projection together for caret queries. */
 export const constructionArgumentSource = (
-  statement:ElementStatement,key:string,logical:LogicalStatement,map:LogicalStatementSourceMap,state:"occupied"|"marker"|"blank"="occupied"
+  statement:ElementStatement|Extract<DslStatement,{kind:"extract"}>,key:string,logical:LogicalStatement,map:LogicalStatementSourceMap,state:"occupied"|"marker"|"blank"="occupied"
 )=>{
   const attrs = statement.attrs.filter(attr => attr.key === key);
   const attr = attrs.length === 1 ? attrs[0] : undefined;

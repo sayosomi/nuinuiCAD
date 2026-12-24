@@ -3253,3 +3253,26 @@ it.each(["coordinate","offset","const"].flatMap(kind=>["root","namespace","examp
    await undo();expect(doc.getText()).toBe(source);await redo();expect(doc.getText()).toBe(final);
  },undefined,undefined,undefined,undefined,{nativeTransition:true});
 },60000);
+
+it.each(["angleDeg","scale"].flatMap(field=>["root","saved","module"].map(scope=>({field,scope}))))("#3012 native generated numeric vacancy $field $scope",async({field,scope})=>{
+ const call=`transformCopy Copied(startPoint:A,endPoint:B,${field}:,parts:[Part:Rail,Dot:A])`;
+ const body=["point A=coordinate(x:5,y:7)","point B=coordinate(x:12,y:3)","line Rail=segment(start:A,end:B)",call,
+   "point Reader=from(source:Copied.Part#end)","point Keep=coordinate(x:99,y:99)"];
+ const source=["nui 1",...(scope==="saved"?['import "./lib.nui" as lib']:[]),...(scope==="module"?["module Part() {",...body,"}","example {","instance First=Part()","instance Second=Part()","}"]:body)].join("\n");
+ const from=source.indexOf(field+":")+field.length+1;
+ await setupNative(source,from,"",async({currentDraftAt,runAndWaitForPickStart,doc,emit,patches,pickListenerCount,waitForPickRetirement,currentCompleted,rust,undo,redo})=>{
+   const d=await currentDraftAt(from);expect(d.compiled.graphUnassignedReferenceTargets?.size).toBe(1);
+   const idle=pickListenerCount(),request=await runAndWaitForPickStart(),pick=request.graphSnapshot?.result;
+   if(pick?.status!=="started")throw Error("Missing native numeric copy head vacancy");
+   const chosen=pick.numericCandidates?.find(row=>sourceReferenceText(row.reference,true)==="A"&&row.properties.includes("x"));
+   expect(chosen).toBeDefined();const retired=waitForPickRetirement(idle);
+   await emit(pick);await emit({...pick,status:"confirmed",resultKind:"numericProperty",reference:chosen!.reference,property:"x"});await retired;
+   const final=source.slice(0,from)+"A#x"+source.slice(from);
+   expect(patches).toEqual([{from,to:from,text:"A#x"}]);expect(doc.getText()).toBe(final);
+   const completed=await currentCompleted(final);
+   const actual=evaluationPayloadToResult(await rust.evaluate(completed.document.elements,buildEvaluationOptions({compiledDocument:completed,evaluationLimitIndex:undefined})));
+   expect(actual.errors).toEqual([]);
+   expect([...actual.computedGeometry.values()].filter(row=>row.name==="Reader")).toHaveLength(scope==="module"?2:1);
+   await undo();expect(doc.getText()).toBe(source);await redo();expect(doc.getText()).toBe(final);
+ },undefined,undefined,undefined,undefined,{nativeTransition:true});
+},60000);

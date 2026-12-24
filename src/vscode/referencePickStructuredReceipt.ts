@@ -286,7 +286,7 @@ export const constructionDraftRuntimePlan=(
   if (scope.kind === "module") {
     const previous = moduleReceiverPaths(before, scope.definitionId, scope.calls, new Set(), true,"runtimePaths" in scope?scope.runtimePaths:undefined);
     const currentPaths = moduleReceiverPaths(after, scope.definitionId, scope.calls,
-      new Set(receivers.map(item => item.id)), !!pure||!!numeric&&source.statements[target.sourceAnchor.statementIndex]?.kind==="typedDeclaration"||excluded.has(owner),"runtimePaths" in scope?scope.runtimePaths:undefined);
+      new Set(receivers.map(item => item.id)), !!pure||!!numeric&&["typedDeclaration","extract"].includes(source.statements[target.sourceAnchor.statementIndex]?.kind??"")||excluded.has(owner),"runtimePaths" in scope?scope.runtimePaths:undefined);
     if (!previous || !currentPaths || !equalFinite(previous, currentPaths)) return null;
   }
   const initial = prepareRustEvaluation(before.document.elements, optionsFor(before));

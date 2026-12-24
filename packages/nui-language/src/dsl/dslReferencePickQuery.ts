@@ -1,4 +1,5 @@
 import { generatedNumericReferenceFieldsFor } from "./dslExtractDeclarationSchema";
+import { numericVacancyMarkerMatches } from "./dslNumericVacancySource";
 import { constructionArgumentSource,ordinaryConstructionArgumentState,ordinaryBlankReferenceArgumentSource,ordinaryBlankReferenceActivationRegion, ordinaryDirectReferenceActivationRegion } from "./dslConstructionArgumentSource";
 import { pureConstructionReferenceSourceFor, pureConstructionSlotForTarget } from "./dslPureConstructionReferenceSource";
 import { numericReferenceSourceSitesInStatement } from "./dslScalarGeometryCall";
@@ -1319,7 +1320,7 @@ const targetCandidateAt = (
   }
   if (authored?.kind === "extract") {
     const markers = compiled.graphUnassignedReferenceTargets?.get(anchor.statementIndex);
-    if (markers?.length) {
+    if (markers?.length&&!markers.every(marker=>numericVacancyMarkerMatches(compiled,anchor.statementIndex,marker))) {
       const owner = generatedReferenceSourceForAnchor(compiled, anchor);
       // A mismatched leaf receipt cannot activate a neighbouring part by
       // ordinary line fallback. The whole head's ordered marker set is exact.
@@ -1375,10 +1376,11 @@ const targetCandidateAt = (
     const marker = compiled.graphUnassignedReferenceTargets?.get(anchor.statementIndex)?.find(slot =>
       exact.logicalPosition >= slot.logicalSpan.start && exact.logicalPosition <= slot.logicalSpan.end);
     if (marker) {
+      if(marker.numericVacancy&&!numericVacancyMarkerMatches(compiled,anchor.statementIndex,marker))return null;
       if (marker.phase && !stageReferenceSourceForAnchor(compiled, anchor)?.slots.some(slot => sameStageMarkerSource(slot, marker))) return null;
-      const generated = authored?.kind === "extract"
+      const generated = authored?.kind === "extract"&&!marker.numericVacancy
         ? generatedReferenceSourceForAnchor(compiled, anchor)?.slots.filter(slot => sameGeneratedMarkerSource(slot, marker)) : undefined;
-      if (authored?.kind === "extract" && generated?.length !== 1) return null;
+      if (authored?.kind === "extract" && !marker.numericVacancy&&generated?.length !== 1) return null;
       const range = physicalRangeForLogical(exact, marker.logicalSpan, position);
       if (range && range.from === marker.range.from && range.to === marker.range.to) {
         const target = targetFromExpectation(anchor, {

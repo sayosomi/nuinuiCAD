@@ -1434,7 +1434,7 @@ const compileDslDocumentCore = (
           statement.kind === "moduleInstance" ? statement.arguments.some(argument => argument.value.includes(UNASSIGNED_GEOMETRY_REFERENCE_TOKEN)) :
           statement.kind === "element" && statement.attrs.some(attribute =>
             !!unassignedReferenceForOrdinaryArgument(statement,attribute)))) &&
-      (!graphDraftContext.isolatedRootTransformCopyDiagnostic || extractHeadMarkers.length)) {
+      (!graphDraftContext.isolatedRootTransformCopyDiagnostic || extractHeadMarkers.length||numericVacancyOwners.size)) {
     const extractHeadOwners = new Set(extractHeadMarkers.map(marker => marker.statementIndex));
     const root = graphDraftContext.documentFor(graphDraftContext.rootDocumentId);
     if (root?.source.kind === "root-current" && root.source.normalizedSource === normalized &&
