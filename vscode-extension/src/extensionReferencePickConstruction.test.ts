@@ -28,6 +28,49 @@ import type { EvaluationPayload } from "../../src/geometry/evaluationPayload";
 
 import { documentMeasurementFixture, library, setupNative } from "./extensionReferencePickNativeFixture";
 
+describe("#3013 common native publication evidence on a registered source edit", () => {
+  it("observes real Rust publications for a saved graph without replacing the current admission", async()=>{
+    const source=["nui 1",'import "./lib.nui" as lib',"module Part(dx:number) {",
+      "point A=coordinate(x:dx,y:0)","point B=coordinate(x:dx+10,y:0)","point C=coordinate(x:dx,y:20)","point D=coordinate(x:dx+20,y:10)",
+      "line Work=segment(start:A,end:B)",
+      "curve Bend=bezier(start:C,end:D,startAngle:30,endAngle:180,startLength:3,endLength:3)",
+      "line Seam=offset(sources:[Bend],distance:2,side:@left)",
+      'text Label=label(text:"label",anchor:A+(1,2),size:3)',
+      "point Reader=from(source:Work#end)","}","example {",
+      "instance First=Part(dx:0)","instance Second=Part(dx:80)","instance Saved=lib::Mark()","}"].join("\n");
+    const from=source.indexOf("end:B")+4;
+    await setupNative(source,from,"B",async({doc,runAndWaitForPickStart,emit,patches,pickListenerCount,waitForPickRetirement,currentCompleted,rust,undo})=>{
+      const compiled=await currentCompleted(source);
+      const {prepareRustEvaluation}=await import("../../src/geometry/rustEvaluationRunner");
+      const {observeRuntimePublication,compareObservedRuntimeReplay}=await import("../../src/geometry/runtimePublicationEvidence");
+      const prepare=()=>prepareRustEvaluation(compiled.document.elements,buildEvaluationOptions({compiledDocument:compiled,evaluationLimitIndex:undefined}));
+      const request={},a=prepare(),b=prepare(),current=()=>doc.getText()===source;
+      const first=observeRuntimePublication(request,a,await rust.evaluateInput(a.input),current);
+      const second=observeRuntimePublication(request,b,await rust.evaluateInput(b.input),current);
+      expect(first.status).toBe("observed");expect(second.status).toBe("observed");
+      if(first.status!=="observed"||second.status!=="observed")throw Error("Unobservable native frame: "+JSON.stringify([first,second]));
+      expect(compareObservedRuntimeReplay(first.observation,second.observation)).toEqual({status:"repeatable"});
+      expect(first.observation.result.errors).toEqual([]);
+      expect(first.observation.result.computedGeometryValues?.size).toBeGreaterThan(0);
+      expect(first.observation.result.instanceBaseGeometry?.size).toBeGreaterThan(1);
+      const idle=pickListenerCount(),start=await runAndWaitForPickStart(),pick=start.graphSnapshot?.result;
+      if(pick?.status!=="started")throw Error("Registered Pick not started");
+      const reference=pick.candidateReferences.find(row=>sourceReferenceText(row,true)==="D");
+      expect(reference).toBeDefined();
+      const retired=waitForPickRetirement(idle);await emit(pick);await emit({...pick,status:"confirmed",resultKind:"geometry",references:[reference!]});await retired;
+      const expected=source.slice(0,from)+"D"+source.slice(from+1);
+      expect(doc.getText()).toBe(expected);expect(patches).toEqual([{from,to:from+1,text:"D"}]);
+      expect(compareObservedRuntimeReplay(first.observation,second.observation)).toEqual({status:"stale-request"});
+      const edited=await currentCompleted(expected);
+      const editedInput=prepareRustEvaluation(edited.document.elements,buildEvaluationOptions({compiledDocument:edited,evaluationLimitIndex:undefined}));
+      const evaluated=evaluationPayloadToResult(await rust.evaluateInput(editedInput.input));
+      expect(evaluated.errors).toEqual([]);
+      expect([...evaluated.computedGeometry.values()].filter(row=>row.kind==="point"&&row.name==="Reader").map(row=>row.kind==="point"&&[row.x,row.y])).toEqual([[20,10],[100,10]]);
+      await undo();expect(doc.getText()).toBe(source);
+    });
+  });
+});
+
 describe("#2570 S2a registered transformCopy slot command (contract fixture)", () => {
   it.each(["valid","forged-before","forged-after","forged-witness","missing"] as const)(
     "#2916 occupied mirror list with real arithmetic discrepancy %s",async mode=>{

@@ -2744,7 +2744,7 @@ describe("#2570 S2a registered transformCopy slot command (contract fixture)", (
       const fixed = depth === 2 && ordinal === 1 ? "Level0::Level1::B" : undefined;
       const source = moduleAngleInput(depth, ordinal, ["instance Live = Draft()"], fixed);
       const completed = source.replace("<?>", "A");
-      await setupNative(source, source.indexOf("<?>"), "<?>", async ({ doc, host, rust, proof, run, replies, patches, emit, undo, acknowledge, savedPath, currentDraftAt, currentCompleted }) => {
+      await setupNative(source, source.indexOf("<?>"), "<?>", async ({ doc, host, rust, proof, run, replies, patches, emit, undo, acknowledge, savedPath, currentDraftAt, currentCompleted, pickListenerCount, waitForPickRetirement }) => {
         const native = doc as unknown as vscode.TextDocument;
         const current = host.diagnosticsStateFor(native);
         if (current.status !== "current" || current.owner !== "multi-document") throw Error("No current saved graph");
@@ -2782,6 +2782,7 @@ describe("#2570 S2a registered transformCopy slot command (contract fixture)", (
             return result;
           });
         };
+        const idlePickListeners=pickListenerCount();
         let session = await open();
         const submit = (base: string) => emit({ ...session, status: "confirmed", resultKind: "geometry", references: [{ base }] });
         if (depth === 2 && ordinal === 0) {
@@ -2795,9 +2796,11 @@ describe("#2570 S2a registered transformCopy slot command (contract fixture)", (
           expect(patches).toEqual([]);
           session = await open(session.requestId);
         }
+        const retired=waitForPickRetirement(idlePickListeners);
         await emit(session);
         await submit("A");
-        await vi.waitFor(() => expect(patches).toEqual([{ ...proof, text: "A" }]));
+        await retired;
+        expect(patches).toEqual([{ ...proof, text: "A" }]);
         expect(doc.getText()).toBe(completed);
         const compiled = await currentCompleted(completed);
         const after = await evaluate(compiled);
@@ -2920,7 +2923,7 @@ describe("#2570 S2a registered transformCopy slot command (contract fixture)", (
       ].join("\n");
       const libraryText = ["nui 1", ...(record ? ["export record Config(value: number)"] : provider), ""].join("\n");
       const leafSource = ["nui 1", "export " + child[0]!, ...child.slice(1), ""].join("\n");
-      await setupNative(source, "from", old, async ({ doc, rust, run, replies, proof, emit, patches, undo, acknowledge, savedPath, currentCompleted }) => {
+      await setupNative(source, "from", old, async ({ doc, rust, run, replies, proof, emit, patches, undo, acknowledge, savedPath, currentCompleted, pickListenerCount, waitForPickRetirement }) => {
         const native = doc as unknown as vscode.TextDocument;
         const compiled = currentCompleted;
         const compute = async (current: LastGoodDslDocument) => {
@@ -2957,6 +2960,7 @@ describe("#2570 S2a registered transformCopy slot command (contract fixture)", (
         // #2997 replaces the old fixed-hop refusal with a complete
         // graph-qualified forwarding proof. All depths exercise the same
         // actual binding, privacy, exact edit, and native evaluation oracle.
+        const idlePickListeners=pickListenerCount();
         let session = await open();
         const refs = session.candidateReferences ?? [];
         const choices = refs.filter(ref => ref.authoredMember?.name === "Edge");
@@ -2975,9 +2979,11 @@ describe("#2570 S2a registered transformCopy slot command (contract fixture)", (
           expect(patches).toEqual([]);
           session = await open(session.requestId);
         }
+        const retired=waitForPickRetirement(idlePickListeners);
         await emit(session);
         await emit({ ...session, status: "confirmed", resultKind: "geometry", references: [pick] });
-        await vi.waitFor(() => expect(patches).toEqual([{ ...proof, text: "B.Edge" }]));
+        await retired;
+        expect(patches).toEqual([{ ...proof, text: "B.Edge" }]);
         const changed = source.slice(0, proof.from) + "B.Edge" + source.slice(proof.to);
         expect(doc.getText()).toBe(changed);
         const after = await compute(await compiled(changed));

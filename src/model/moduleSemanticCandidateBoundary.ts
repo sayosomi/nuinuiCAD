@@ -6,7 +6,7 @@ import type { ModuleRuntimeContext } from "@nuinuicad/nui-language";
 import type { SourceLexicalDeclaration, SourceLexicalNamespaceIndex } from "@nuinuicad/nui-language";
 import { proveGraphModuleBodyOrigin, proveModuleInstance, sameRuntimePath, isModuleGeometryInterfaceAssignable } from "@nuinuicad/nui-language";
 import { runtimeGeometryStagePublication } from "../geometry/runtimeGeometryStagePublication";
-import { equalFinite } from "../geometry/staticSegmentMoveEvidence";
+import { equalFinite } from "../geometry/runtimePublicationEquality";
 import type { EvaluationResult } from "../geometry/evaluationTypes";
 import { derivedAnchor, referenceAnchor } from "./pointAnchors";
 import type { CadElement, ElementId, PointAnchor } from "../types/geometry";

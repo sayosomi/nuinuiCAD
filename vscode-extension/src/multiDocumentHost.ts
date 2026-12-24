@@ -1,3 +1,4 @@
+import { replayCurrentPreparedRuntime } from "../../src/geometry/runtimePublicationEvidence";
 import { isConstructionDraftGraphPick, verifyOccupiedConstructionPickCompletion, verifyOccupiedModuleArgumentPickCompletion, verifyConstructionDraftPickCompletion, exactStructuredRuntimePublicationMatches, occupiedConstructionReceiverIds, occupiedPureConstructionValueKeys, draftImmutableGeometryValueKeys, prepareStructuredRuntimePublicationProof } from "../../src/vscode/referencePickStructuredReceipt";
 import { pureConstructionDraftSourceAt, completedStagePointSlotForTarget, completedModuleArgumentSourceAt, moduleArgumentDraftSourceAt, occupiedConstructionPickSource } from "@nuinuicad/nui-language";
 import { completedStagePointReceiptFor, completedStagePointProposals, completedStagePointReplacementMatches, prepareCompletedStagePublicationProof } from "../../src/vscode/referencePickStageReceipt";
@@ -2338,9 +2339,8 @@ export class VscodeMultiDocumentHost implements vscode.Disposable {
     const input=prepareRustEvaluation(compiled.document.elements,buildEvaluationOptions({
       compiledDocument:compiled,evaluationLimitIndex:compiled.document.evaluationLimitIndex
     }));
-    if(!input.rustEligible||!isDeepStrictEqual(input.input,prepared.input)||!current())return null;
-    const result=await evaluate(input);
-    return current()?result:null;
+    const replay=await replayCurrentPreparedRuntime(prepared,input,evaluate,current,isDeepStrictEqual);
+    return replay.status==="replayed"?replay.result:null;
   }
 
   /** Rebuild the exact completed structured argument against the current

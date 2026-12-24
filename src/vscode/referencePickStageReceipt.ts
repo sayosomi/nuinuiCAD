@@ -4,7 +4,7 @@ import { exactStructuredRuntimePublicationMatches, structuredRuntimePublicationP
 import { affectedRuntimeFromSeeds, retainedAffectedRuntimeMatches } from "./referencePickRuntimeRetention";
 import { completedStagePointIdForReference, completedStagePointSlotForTarget, sourceOwnerForRuntimeElementId, type DslReferencePickTarget } from "@nuinuicad/nui-language";
 import type { LastGoodDslDocument } from "@nuinuicad/nui-language/document";
-import { equalFinite } from "../geometry/staticSegmentMoveEvidence";
+import { equalFinite } from "../geometry/runtimePublicationEquality";
 import type { PreparedRustEvaluation } from "../geometry/rustEvaluationRunner";
 import type { ReferencePickCandidate } from "../model/referencePickCandidates";
 import type { EvaluationResult } from "../types/geometry";

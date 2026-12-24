@@ -1,0 +1,236 @@
+import { evaluationPayloadToResult, isComputedGeometryPublicationShape, ScalarOutputDecodeError, DrawingModifierInspectionDecodeError, type EvaluationPayload } from "./evaluationPayload";
+import { equalFinite } from "./runtimePublicationEquality";
+import type { EvaluationResultWithDrawingModifierInspection } from "../model/drawingModifierInspectionRuntime";
+import type { PreparedRustEvaluation } from "./rustEvaluationRunner";
+import type { EvaluationResult } from "./evaluationTypes";
+
+/** The publication is not the operation contract. This exhaustive inventory
+ * records wire cardinality and the consumer of each native publication.
+ * Each future field must be classified rather than silently ignored by a
+ * newly written comparison. Map/Set order is not a drawing/evaluation clock. */
+type PublicationRole = "geometry" | "value" | "stage" | "runtime-control" | "diagnostic" | "presentation" | "inspection";
+type PublicationField = {
+  role: PublicationRole;
+  collection: "map" | "set" | "ordered" | "scalar";
+  /** Existing schema owner; finite-wire does not certify the domain shape. */
+  validation: "drawable" | "instance-drawables" | "specialized-decoder" | "finite-wire" | "primitive";
+  required?: true;
+  /** The existing structured Pick decoder already enforces this cardinality. */
+  legacyCardinality?: true;
+};
+export const runtimePublicationFields = {
+  labelPresentation: { role: "presentation", collection: "scalar", validation: "finite-wire" },
+  computedGeometry: { role: "geometry", collection: "map", legacyCardinality: true, validation: "drawable", required: true },
+  mirrorCopyPreviews: { role: "geometry", collection: "map", legacyCardinality: true, validation: "finite-wire" },
+  transformationStageGeometry: { role: "stage", collection: "map", legacyCardinality: true, validation: "drawable" },
+  computedGeometryValues: { role: "value", collection: "map", legacyCardinality: true, validation: "finite-wire" },
+  geometryValueErrors: { role: "diagnostic", collection: "ordered", validation: "finite-wire" },
+  preMutationGeometry: { role: "stage", collection: "map", legacyCardinality: true, validation: "drawable" },
+  geometryMutationExecutions: { role: "runtime-control", collection: "ordered", validation: "finite-wire" },
+  instanceBaseGeometry: { role: "stage", collection: "map", legacyCardinality: true, validation: "instance-drawables" },
+  errors: { role: "diagnostic", collection: "ordered", validation: "finite-wire", required: true },
+  warnings: { role: "diagnostic", collection: "ordered", validation: "finite-wire", required: true },
+  evaluatedElementIds: { role: "runtime-control", collection: "set", legacyCardinality: true, validation: "primitive", required: true },
+  evaluationLimitIndex: { role: "runtime-control", collection: "scalar", validation: "primitive", required: true },
+  effectiveVisibleElementIds: { role: "runtime-control", collection: "set", legacyCardinality: true, validation: "primitive", required: true },
+  effectiveEnabledElementIds: { role: "runtime-control", collection: "set", legacyCardinality: true, validation: "primitive", required: true },
+  effectiveDrawingModifierStrokes: { role: "geometry", collection: "map", legacyCardinality: true, validation: "finite-wire" },
+  effectiveDrawingModifierResolutions: { role: "inspection", collection: "map", validation: "specialized-decoder" },
+  conditionInactiveElementIds: { role: "runtime-control", collection: "set", legacyCardinality: true, validation: "primitive" },
+  conditionEvaluationTraces: { role: "runtime-control", collection: "map", validation: "specialized-decoder" },
+  forGroupGeneratedRows: { role: "runtime-control", collection: "ordered", validation: "finite-wire" },
+  moduleParameterOccurrences: { role: "runtime-control", collection: "map", legacyCardinality: true, validation: "finite-wire" },
+  inspectionResult: { role: "inspection", collection: "scalar", validation: "specialized-decoder" },
+  localLoopInspectionResult: { role: "inspection", collection: "scalar", validation: "specialized-decoder" },
+  generatedLegacyRangeInspectionResult: { role: "inspection", collection: "scalar", validation: "specialized-decoder" },
+  moduleLoopInspectionBatchResult: { role: "inspection", collection: "scalar", validation: "specialized-decoder" },
+  computedScalarBindings: { role: "value", collection: "map", validation: "specialized-decoder" },
+  computedScalarBindingVersions: { role: "value", collection: "map", validation: "specialized-decoder" },
+} as const satisfies Record<keyof EvaluationPayload | keyof EvaluationResultWithDrawingModifierInspection, PublicationField>;
+
+type PublicationKey = keyof typeof runtimePublicationFields;
+const fields = Object.keys(runtimePublicationFields) as PublicationKey[];
+const fieldPolicy = (field: PublicationKey): PublicationField => runtimePublicationFields[field];
+const sameCardinality = (raw: EvaluationPayload, result: EvaluationResultWithDrawingModifierInspection, field: PublicationKey) => {
+  const wire = raw[field], decoded = result[field];
+  return (wire == null ? 0 : Array.isArray(wire) ? wire.length : -1) ===
+    (decoded === undefined ? 0 : decoded instanceof Map || decoded instanceof Set ? decoded.size : -2);
+};
+
+/** Preserve existing registered Pick admission while moving its decoding
+ * boundary to the shared owner. The stricter evidence below is not yet an
+ * authorization rule; it has independent failure tests before migration. */
+export const decodeRuntimePublicationWithLegacyCardinality = (raw: EvaluationPayload) => {
+  const result = evaluationPayloadToResult(raw);
+  const required = [raw.computedGeometry, raw.evaluatedElementIds, raw.effectiveEnabledElementIds, raw.effectiveVisibleElementIds];
+  if (required.some(rows => !Array.isArray(rows)) || fields.some(field => fieldPolicy(field).legacyCardinality && !sameCardinality(raw, result, field))) {
+    throw Error("Duplicate structured Pick publication");
+  }
+  return result;
+};
+
+export type PublicationRefusal =
+  | { status: "malformed-publication"; field?: PublicationKey }
+  | { status: "duplicate-publication"; field: PublicationKey }
+  | { status: "stale-request" }
+  | { status: "ineligible-input" }
+  | { status: "input-mismatch" }
+  | { status: "replay-mismatch"; fields: PublicationKey[] }
+  | { status: "evaluation-failed" };
+
+type DecodedPublication = { status: "decoded"; result: EvaluationResultWithDrawingModifierInspection } | PublicationRefusal;
+
+/** Audit the complete wire cardinality before any Map/Set may erase rows.
+ * Existing specialized parsers still own the schema for their fields.
+ * This receipt proves decoding, NOT completeness against compiler owners. */
+export const inspectRuntimePublication = (raw: EvaluationPayload): DecodedPublication => {
+  if (!raw || typeof raw !== "object" || Array.isArray(raw) ||
+      Object.keys(raw).some(field => !Object.hasOwn(runtimePublicationFields, field))) return { status: "malformed-publication" };
+  for (const field of fields) {
+    const policy=fieldPolicy(field);
+    if(policy.required && (raw[field]===undefined || (policy.collection!=="scalar"&&!Array.isArray(raw[field])))) {
+      return {status:"malformed-publication",field};
+    }
+  }
+  if (!Number.isInteger(raw.evaluationLimitIndex) || raw.evaluationLimitIndex < 0) {
+    return { status: "malformed-publication", field: "evaluationLimitIndex" };
+  }
+  for (const field of fields) {
+    const value = raw[field], collection = fieldPolicy(field).collection;
+    if (value !== undefined && collection !== "scalar" && !Array.isArray(value)) return { status: "malformed-publication", field };
+    // Validate protocol data is finite before a specialized parser can discard an invalid row.
+    if (!equalFinite(value, value)) return { status: "malformed-publication", field };
+  }
+  try {
+    const result = evaluationPayloadToResult(raw);
+    for (const field of fields) {
+      const {collection,validation}=fieldPolicy(field);
+      const table=result[field];
+      if(collection==="map"&&table!==undefined&&(!(table instanceof Map)||
+          [...table.keys()].some(key=>typeof key!=="string"||key.length===0)))return {status:"malformed-publication",field};
+      if (validation==="drawable" && (!(table instanceof Map) ||
+          [...table.values()].some(row=>!isComputedGeometryPublicationShape(row)))) return {status:"malformed-publication",field};
+      if (validation==="instance-drawables" && (!(table instanceof Map) || [...table.values()].some(rows=>
+          !Array.isArray(rows)||rows.some(row=>!isComputedGeometryPublicationShape(row))))) return {status:"malformed-publication",field};
+      if (validation==="primitive"&&collection==="set"&& (!(table instanceof Set)||[...table].some(id=>typeof id!=="string"||!id))) {
+        return {status:"malformed-publication",field};
+      }
+      if ((collection === "map" || collection === "set") && !sameCardinality(raw, result, field)) {
+        return { status: "duplicate-publication", field };
+      }
+      if (collection === "scalar" && raw[field] !== undefined && result[field] === undefined) {
+        return { status: "malformed-publication", field };
+      }
+    }
+    return { status: "decoded", result };
+  } catch (error) {
+    // Reuse the specialized parser's positive duplicate classification
+    // without reimplementing its key or schema rules in this adapter.
+    if ((error instanceof ScalarOutputDecodeError || error instanceof DrawingModifierInspectionDecodeError) &&
+      error.duplicatePublicationField) return {status:"duplicate-publication",field:error.duplicatePublicationField};
+    return { status: "malformed-publication" };
+  }
+};
+
+/** Exact same-request native replay is a consistency observation, never an
+ * authenticity or edit-approval token. A consistently fabricated transport
+ * result can repeat; migration must independently prove compiler census and
+ * operation semantics before removing any existing admission check. */
+export const compareRuntimeReplay = (
+  original: EvaluationResultWithDrawingModifierInspection,
+  replay: EvaluationResultWithDrawingModifierInspection
+): { status: "repeatable" } | Extract<PublicationRefusal, { status: "replay-mismatch" }> => {
+  const differences = fields.filter(field => !equalFinite(original[field], replay[field]));
+  return differences.length ? { status: "replay-mismatch", fields: differences } : { status: "repeatable" };
+};
+
+/** Reuse the Host's independently rebuilt prepared input. The host supplies
+ * its own exact graph/input comparison and freshness fence; this function
+ * neither recompiles nor substitutes a different evaluation engine. */
+export const replayCurrentPreparedRuntime = async (
+  original: PreparedRustEvaluation,
+  rebuilt: PreparedRustEvaluation,
+  evaluate: (prepared: PreparedRustEvaluation) => Promise<EvaluationResult>,
+  current: () => boolean,
+  sameInput: (a: PreparedRustEvaluation["input"], b: PreparedRustEvaluation["input"]) => boolean
+): Promise<{ status: "replayed"; result: EvaluationResult } | PublicationRefusal> => {
+  if (!current()) return { status: "stale-request" };
+  if (!original.rustEligible || !rebuilt.rustEligible) return { status: "ineligible-input" };
+  if (!sameInput(original.input, rebuilt.input)) return { status: "input-mismatch" };
+  try {
+    const result = await evaluate(rebuilt);
+    return current() ? { status: "replayed", result } : { status: "stale-request" };
+  } catch {
+    return { status: "evaluation-failed" };
+  }
+};
+
+const observationBrand = Symbol("runtime-publication-observation");
+export type RuntimePublicationObservation = {
+  readonly [observationBrand]: true;
+  readonly request: object;
+  readonly result: EvaluationResultWithDrawingModifierInspection;
+};
+type ObservationRecord = {
+  prepared: PreparedRustEvaluation;
+  input: PreparedRustEvaluation["input"];
+  payload: EvaluationPayload;
+  raw: EvaluationPayload;
+  snapshot: EvaluationResultWithDrawingModifierInspection;
+  current: () => boolean;
+};
+const observations = new WeakMap<RuntimePublicationObservation, ObservationRecord>();
+
+/** Bind the decoded observation to this request, its prepared input and
+ * exact wire data. The owner supplies a request-scoped freshness predicate.
+ * The private snapshots make mutation of the input/raw/result detectable;
+ * they do not make an arbitrary evaluator callback trustworthy. */
+export const observeRuntimePublication = (
+  request: object,
+  prepared: PreparedRustEvaluation,
+  payload: EvaluationPayload,
+  current: () => boolean
+): { status: "observed"; observation: RuntimePublicationObservation } | PublicationRefusal => {
+  if (!current()) return { status: "stale-request" };
+  if (!prepared.rustEligible) return { status: "ineligible-input" };
+  const decoded = inspectRuntimePublication(payload);
+  if (decoded.status !== "decoded") return decoded;
+  if (!current()) return { status: "stale-request" };
+  try {
+    const observation: RuntimePublicationObservation = Object.freeze({
+      [observationBrand]: true as const, request, result: decoded.result
+    });
+    observations.set(observation, {
+      prepared, input: structuredClone(prepared.input), payload, raw: structuredClone(payload),
+      snapshot: structuredClone(decoded.result), current
+    });
+    return { status: "observed", observation };
+  } catch {
+    return { status: "malformed-publication" };
+  }
+};
+
+export const compareObservedRuntimeReplay = (
+  original: RuntimePublicationObservation,
+  replay: RuntimePublicationObservation
+): { status: "repeatable" } | PublicationRefusal => {
+  const before = observations.get(original), after = observations.get(replay);
+  if (!before || !after || original === replay || original.request !== replay.request ||
+      !before.current() || !after.current()) return { status: "stale-request" };
+  if (!before.prepared.rustEligible || !after.prepared.rustEligible) return { status: "ineligible-input" };
+  if (!equalFinite(before.prepared.input, before.input) ||
+      !equalFinite(after.prepared.input, after.input) || !equalFinite(before.input, after.input)) {
+    return { status: "input-mismatch" };
+  }
+  if (!equalFinite(before.payload, before.raw) || !equalFinite(after.payload, after.raw) ||
+      !equalFinite(original.result, before.snapshot) || !equalFinite(replay.result, after.snapshot)) {
+    return { status: "malformed-publication" };
+  }
+  // Canonical Map decoding intentionally merges absent and empty optional
+  // collections. A same-request replay must retain wire presence as well;
+  // later operation contracts decide when absence is independently valid.
+  const differences=fields.filter(field=>(before.raw[field]===undefined)!==(after.raw[field]===undefined));
+  const replayResult=compareRuntimeReplay(original.result, replay.result);
+  if(replayResult.status==="replay-mismatch")differences.push(...replayResult.fields);
+  return differences.length?{status:"replay-mismatch",fields:[...new Set(differences)]}:{status:"repeatable"};
+};

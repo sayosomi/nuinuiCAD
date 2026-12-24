@@ -38,29 +38,36 @@ export type ScalarBindingEvaluationPayload = { bindingId: BindingId; evaluation:
 export type ScalarBindingVersionEvaluationPayload = BindingVersionRuntimeHistory;
 
 /** A Rust scalar-output failure is never eligible for reference fallback. */
+type DuplicateSpecializedPublicationField = "computedScalarBindings" | "computedScalarBindingVersions" |
+  "conditionEvaluationTraces" | "effectiveDrawingModifierResolutions";
+
 export class ScalarOutputDecodeError extends Error {
-  constructor(message: string) {
+  readonly duplicatePublicationField?: DuplicateSpecializedPublicationField;
+  constructor(message: string, duplicatePublicationField?: DuplicateSpecializedPublicationField) {
     super(`invalid computedScalarBindings payload: ${message}`);
     this.name = "ScalarOutputDecodeError";
+    if(duplicatePublicationField)this.duplicatePublicationField=duplicatePublicationField;
   }
 }
 
 export class DrawingModifierInspectionDecodeError extends Error {
-  constructor(message: string) {
+  readonly duplicatePublicationField?: DuplicateSpecializedPublicationField;
+  constructor(message: string, duplicatePublicationField?: DuplicateSpecializedPublicationField) {
     super(`invalid effectiveDrawingModifierResolutions payload: ${message}`);
     this.name = "DrawingModifierInspectionDecodeError";
+    if(duplicatePublicationField)this.duplicatePublicationField=duplicatePublicationField;
   }
 }
 
 const isPlainObject = (value: unknown): value is Record<string, unknown> =>
   typeof value === "object" && value !== null && !Array.isArray(value);
 
-const failScalarOutput = (message: string): never => {
-  throw new ScalarOutputDecodeError(message);
+const failScalarOutput = (message: string, duplicateField?: DuplicateSpecializedPublicationField): never => {
+  throw new ScalarOutputDecodeError(message,duplicateField);
 };
 
-const failModifierInspection = (message: string): never => {
-  throw new DrawingModifierInspectionDecodeError(message);
+const failModifierInspection = (message: string, duplicateField?: DuplicateSpecializedPublicationField): never => {
+  throw new DrawingModifierInspectionDecodeError(message,duplicateField);
 };
 
 const parseComputedScalarBindings = (value: unknown): Map<BindingId, ScalarEvaluation> => {
@@ -75,7 +82,7 @@ const parseComputedScalarBindings = (value: unknown): Map<BindingId, ScalarEvalu
       return failScalarOutput(`entry at index ${index} has an invalid bindingId`);
     }
     if (bindings.has(entry.bindingId)) {
-      return failScalarOutput(`entry at index ${index} duplicates bindingId ${entry.bindingId}`);
+      return failScalarOutput(`entry at index ${index} duplicates bindingId ${entry.bindingId}`,"computedScalarBindings");
     }
     try {
       bindings.set(entry.bindingId, parseScalarEvaluationJson(entry.evaluation));
@@ -97,7 +104,7 @@ const parseComputedScalarBindingVersions = (value: unknown): Map<BindingVersionI
       (entry.status !== "executed" && entry.status !== "poisoned" && entry.status !== "skipped-control" && entry.status !== "inactive-control")) {
       return failScalarOutput(`computedScalarBindingVersions entry at index ${index} is malformed`);
     }
-    if (history.has(entry.versionId)) return failScalarOutput(`computedScalarBindingVersions duplicates versionId ${entry.versionId}`);
+    if (history.has(entry.versionId)) return failScalarOutput(`computedScalarBindingVersions duplicates versionId ${entry.versionId}`,"computedScalarBindingVersions");
     if (entry.status === "skipped-control" || entry.status === "inactive-control") {
       if (Object.keys(entry).length !== 4) return failScalarOutput(`skipped history entry at index ${index} has unexpected fields`);
       history.set(entry.versionId, entry as BindingVersionRuntimeHistory);
@@ -126,7 +133,7 @@ const parseConditionEvaluationTraces = (value: unknown): Map<ElementId, Conditio
       return failScalarOutput(`conditionEvaluationTraces entry at index ${index} has an invalid elementId`);
     }
     if (traces.has(entry.elementId)) {
-      return failScalarOutput(`conditionEvaluationTraces duplicates elementId ${entry.elementId}`);
+      return failScalarOutput(`conditionEvaluationTraces duplicates elementId ${entry.elementId}`,"conditionEvaluationTraces");
     }
     try {
       traces.set(entry.elementId, parseConditionEvaluationTraceJson(entry.trace));
@@ -253,7 +260,7 @@ const parseEffectiveDrawingModifierResolutions = (
       return failModifierInspection(`entry at index ${index} must contain only elementId && resolution`);
     }
     if (resolutions.has(entry.elementId)) {
-      return failModifierInspection(`entry at index ${index} duplicates elementId ${entry.elementId}`);
+      return failModifierInspection(`entry at index ${index} duplicates elementId ${entry.elementId}`,"effectiveDrawingModifierResolutions");
     }
     const resolution = entry.resolution;
     if (!isPlainObject(resolution) || Object.keys(resolution).length !== 7 ||
@@ -510,7 +517,7 @@ const terminalGeometryShapes = {
     mirrorX: bool, widthMm: finite, heightMm: finite
   }
 } satisfies { [K in ComputedGeometry["kind"]]: TerminalShape<Extract<ComputedGeometry, { kind: K }>> };
-const isTerminalGeometry = byKind(terminalGeometryShapes);
+export const isComputedGeometryPublicationShape = byKind(terminalGeometryShapes);
 
 const selectedModuleBaseGeometry = (
   entries: EvaluationPayload["instanceBaseGeometry"], selected: readonly ElementId[]
@@ -522,7 +529,7 @@ const selectedModuleBaseGeometry = (
   // Prove raw uniqueness before the canonical Map can hide duplicated keys.
   for (const { instanceId, geometry } of entries ?? []) {
     if (chosen.has(instanceId) && (!remaining.delete(instanceId) || !Array.isArray(geometry) ||
-        !geometry.every(isTerminalGeometry))) {
+        !geometry.every(isComputedGeometryPublicationShape))) {
       throw new Error("Ambiguous or malformed selected Module terminal geometry");
     }
     values.set(instanceId, geometry);
