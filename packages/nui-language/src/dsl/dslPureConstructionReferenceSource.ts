@@ -5,7 +5,9 @@ import { geometryReferenceRoleForConstructionSpec } from "./dslGeometryReference
 import { isModuleGeometryInterfaceAssignable } from "./moduleGeometryInterfaces";
 import type { CompiledDslDocument } from "./dslDocument";
 import type { DslSpan } from "./dslTypes";
-import { referencePickStatementIdentityAt } from "./sourceOwnership";
+import { authoredReferenceSlotOwnerFor, referencePickStatementIdentityAt } from "./sourceOwnership";
+import { logicalOffsetToPhysical, physicalSpanForLogicalRange } from "./logicalStatementSourceMap";
+import type { DslReferencePickTarget } from "./dslReferencePickQuery";
 import { UNASSIGNED_GEOMETRY_REFERENCE_TOKEN } from "./dslReferenceTokens";
 import { trimDslSpan } from "./dslParameterSpanScanner";
 
@@ -53,7 +55,7 @@ export const pureConstructionReferenceSourceFor = (compiled:CompiledDslDocument,
     emptyRoles.some(leaf=>leaf.start===diagnostic.span.start&&leaf.end===diagnostic.span.end));
   const exactChecked=!!map&&checked?.statementId===id&&checked.declaredInterfaceType===type&&!!checked.construction&&
     (authored===undefined||authored===spec.construction);
-  const slots:{key:string;span:DslSpan;activation:DslSpan;geometryInterface:"point"|"line"|"path";role:"geometry"|"endpoint";multiplicity:"single"|"multiple"}[]=[];
+  const slots:{key:string;span:DslSpan;activation:DslSpan;geometryInterface:"point"|"line"|"path";role:"geometry"|"endpoint";multiplicity:"single"|"multiple";structure?:"knot"|"list"}[]=[];
   // Return the recognized owner even if a concrete operand cannot be
   // proved. A negative owner must not fall back to a neighbouring slot.
   if(!onlyExactEmptyRoleDiagnostics||(!exactChecked&&!marked&&!emptyRoles.length))return {statementId:id,span,slots};
@@ -67,7 +69,7 @@ export const pureConstructionReferenceSourceFor = (compiled:CompiledDslDocument,
       for(const member of structured?.entries??[]){
         if(member.field!=="point")continue;
         slots.push({key:arg.key,span:member.leaf,activation:member.activation??member.leaf,
-          geometryInterface:structured!.geometryInterface,role:"geometry",multiplicity:"single"});
+          geometryInterface:structured!.geometryInterface,role:"geometry",multiplicity:"single",structure:"knot"});
       }
       continue;
     }
@@ -80,11 +82,51 @@ export const pureConstructionReferenceSourceFor = (compiled:CompiledDslDocument,
       const members=structured.entries;
       if(members.some(member=>logical.logicalText.slice(member.leaf.start,member.leaf.end)===UNASSIGNED_GEOMETRY_REFERENCE_TOKEN)){
         for(const member of members)slots.push({key:arg.key,span:member.leaf,activation:member.leaf,
-          geometryInterface:role.expectedGeometryInterface,role:role.role,multiplicity:"single"});
+          geometryInterface:role.expectedGeometryInterface,role:role.role,multiplicity:"single",structure:"list"});
         continue;
       }
     }
-    slots.push({key:arg.key,span:value,activation,geometryInterface:role.expectedGeometryInterface,role:role.role,multiplicity:role.multiplicity});
+    slots.push({key:arg.key,span:value,activation,geometryInterface:role.expectedGeometryInterface,role:role.role,multiplicity:role.multiplicity,...(role.multiplicity==="multiple"?{structure:"list" as const}:{})});
   }
   return {statementId:id,span,slots};
+};
+
+
+/** Exact source slot lookup shared by query admission, graph completion and
+ * execution receipts. No downstream runtime frame supplies this identity. */
+export const pureConstructionSlotForTarget=(compiled:CompiledDslDocument,target:DslReferencePickTarget)=>{
+  const anchor=target.sourceAnchor,map=compiled.spans.sourceMap;
+  if(anchor.sourceRevision!==map.sourceRevision)return null;
+  const owner=pureConstructionReferenceSourceFor(compiled,anchor.statementIndex);
+  if(!owner||owner.statementId!==anchor.statementId)return null;
+  const statement=compiled.statements[anchor.statementIndex];
+  const logical=statement&&compiled.spans.logicalStatementByRangeFrom.get(statement.documentRange.from);
+  if(!logical)return null;
+  const hits=owner.slots.filter(slot=>{
+    const physical=physicalSpanForLogicalRange(map,logical,slot.span);
+    const first=physical?.segments[0],last=physical?.segments.at(-1);
+    const start=slot.span.start===slot.span.end?logicalOffsetToPhysical(map,logical,slot.span.start):first?.from;
+    const end=slot.span.start===slot.span.end?start:last?.to;
+    return start===target.range.from&&end===target.range.to&&slot.geometryInterface===target.expectedGeometryInterface&&
+      slot.role===target.role&&slot.multiplicity===target.multiplicity;
+  });
+  return hits.length===1?hits[0]!:null;
+};
+
+/** The static completed pure constructor has its own immutable receiver,
+ * never a drawable resolved by name. Structured slots await their indexed
+ * receipt; malformed and draft owners are separate proof families. */
+export const occupiedPureConstructionPickSource=(compiled:CompiledDslDocument,target:DslReferencePickTarget)=>{
+  if(!compiled.document||compiled.unassignedReferenceDraft)return null;
+  const leaf=pureConstructionSlotForTarget(compiled,target),index=target.sourceAnchor.statementIndex;
+  const statement=compiled.statements[index];
+  const scope=statement&&authoredReferenceSlotOwnerFor(compiled.statements,statement);
+  const value=(compiled.moduleSemanticAnalysis??compiled.sourceSemanticAnalysis)?.geometryValuesByStatementIndex.get(index);
+  if(!leaf||leaf.structure||leaf.multiplicity!=="single"||!scope||statement?.kind!=="typedDeclaration"||
+    !value?.construction||value.statementId!==target.sourceAnchor.statementId||
+    !statement.valueType||statement.valueType.kind!==value.declaredInterfaceType||
+    compiled.spans.sourceMap.source.slice(target.range.from,target.range.to).trim()==="")return null;
+  return {slotKind:"pure" as const,statementId:value.statementId,type:null,scope,scopeId:target.sourceAnchor.scopeId,
+    label:leaf.key,ordinal:undefined,geometryInterface:leaf.geometryInterface,valueType:value.declaredInterfaceType,
+    constructionKind:value.construction.kind};
 };

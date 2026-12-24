@@ -1,4 +1,4 @@
-import { occupiedImmutableGeometryValueReceipt, type StructuredRuntimePublicationProof } from "./referencePickStructuredReceipt";
+import { occupiedImmutableGeometryValueReceipt, occupiedPureConstructionPublicationMatches, type StructuredRuntimePublicationProof } from "./referencePickStructuredReceipt";
 import { completedStagePointReceiptFor, completedStagePointProposals } from "./referencePickStageReceipt";
 import { measurementExecutionReceiptFor, measurementReplacementProposals, measurementDraftTupleReceiptFor, parameterMeasurementDraftTupleReceiptFor, measurementDraftReplacementProposals, measurementDraftCandidateCompiled,measurementParameterExecutionReceiptFor,measurementParameterReplacementProposals } from "./referencePickMeasurementReceipt";
 import { prepareRustEvaluation } from "../geometry/rustEvaluationRunner";
@@ -788,6 +788,9 @@ export const startVscodeReferencePickCanvasSession = ({
     (exactMarkedSlot?.structuredSlot&&
       (exactMarkedSlot.structuredSlot.field===undefined||exactMarkedSlot.structuredSlot.field==="point"))):
     completedModuleArgumentSourceAt(compiled,target)||occupiedConstructionPickSource(compiled,target);
+  if(!authoringDraft&&occupiedConstructionPickSource(compiled,target)?.slotKind==="pure"&&
+    (candidateCompiled!==compiled||!isLastGoodDslDocument(compiled)||
+      !occupiedPureConstructionPublicationMatches(compiled,target,candidateEvaluation)))return {session:null,result:rejected("rejected")};
   const context=graphDraft?.moduleRuntimeContext??candidateCompiled.moduleRuntimeContext;
   const authoredScope=construction&&compiled.moduleRuntimeContext?structuredAuthoredPickScope(
     compiled.moduleRuntimeContext,target.sourceAnchor.statementIndex,target.sourceAnchor.statementId,!authoringDraft,!authoringDraft):null;

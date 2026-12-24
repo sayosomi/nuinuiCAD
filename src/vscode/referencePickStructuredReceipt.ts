@@ -410,6 +410,52 @@ export const occupiedImmutableGeometryValueReceipt=(compiled:LastGoodDslDocument
   return {statementId:slot.statementId,parameterKey:slot.parameterKey,receiverIds:roster.receivers,valueKeys:keys};
 };
 
+/** A pure constructor publishes a typed immutable row at every authored
+ * static occurrence, including formal instances outside the Example. */
+export const occupiedPureConstructionValueKeys=(execution:LastGoodDslDocument,target:DslReferencePickTarget)=>{
+  const proof=occupiedScope(execution,target);
+  if(!proof||proof.slot.slotKind!=="pure")return null;
+  const {slot,scope}=proof,context=execution.moduleRuntimeContext!;
+  const paths=scope.kind==="module"?
+    staticModuleOccurrencesFor(context,{documentId:context.rootDocumentId,localIdentity:scope.definitionId}).map(row=>row.runtimeInstancePath):[[]];
+  if(!paths.length||new Set(paths.map(path=>JSON.stringify(path))).size!==paths.length)return null;
+  if(scope.kind==="module"){
+    const actual=execution.moduleMaterialization?.instanceBaseGeometrySnapshots.filter(snapshot=>{
+      const origin=sourceOwnerForRuntimeElementId(execution,snapshot.instanceId)?.origin;
+      return origin?.moduleDefinitionIdentity?.documentId===context.rootDocumentId&&origin.moduleDefinitionIdentity.localIdentity===scope.definitionId;
+    })??[];
+    if(actual.length!==paths.length||paths.some(path=>actual.filter(snapshot=>equalFinite(snapshot.instancePath,path)).length!==1))return null;
+  }
+  const prepared=prepareRustEvaluation(execution.document.elements,optionsFor(execution));
+  if(!prepared.rustEligible)return null;
+  const rows=execution.geometryValueProgram?.filter(row=>row.sourceStatementId===slot.statementId&&
+    row.sourceStatementIndex===target.sourceAnchor.statementIndex)??[];
+  if(rows.length!==paths.length)return null;
+  const keys=paths.map(path=>{
+    const matches=rows.filter(row=>equalFinite(row.occurrence.instancePath,path));
+    const row=matches.length===1?matches[0]:undefined;
+    if(!row||row.lazy||row.frameOwnerIds?.length||row.occurrence.sourceStatementId!==slot.statementId||
+      row.occurrence.mappedMemberIndex!==undefined||row.occurrence.runtimeGeneration!==undefined||row.declaredInterfaceType!==slot.valueType)return null;
+    const key=geometryValueOccurrenceKey(row.occurrence);
+    return prepared.input.geometryValueProgram?.filter(item=>geometryValueOccurrenceKey(item.occurrence)===key).length===1&&
+      prepared.input.geometryValueProgram.includes(row)?key:null;
+  });
+  return keys.every(key=>key!==null)?keys as string[]:null;
+};
+
+/** Current native immutable publications, never a substitute shape at
+ * the same coordinates, authorize the completed pure-owner start. */
+export const occupiedPureConstructionPublicationMatches=(compiled:LastGoodDslDocument,target:DslReferencePickTarget,native:EvaluationResult)=>{
+  const keys=occupiedPureConstructionValueKeys(compiled,target);
+  if(!keys||native.errors.length||native.geometryValueErrors?.length)return false;
+  const reference=evaluateElements(compiled.document.elements,optionsFor(compiled));
+  return !reference.errors.length&&!reference.geometryValueErrors?.length&&keys.every(key=>{
+    const id=key as ReturnType<typeof geometryValueOccurrenceKey>;
+    const actual=native.computedGeometryValues?.get(id);
+    return !!actual&&equalFinite(reference.computedGeometryValues?.get(id),actual);
+  });
+};
+
 /** A construction can modify existing source geometry in addition to its
  * own receiver (split and corner are examples). Derive its mutation inputs
  * from the canonical parameter consumer policy and required graph edges.
@@ -449,6 +495,11 @@ export const verifyOccupiedConstructionPickCompletion = async (
   if(!beforeSource||!afterSource||!equalFinite(beforeSource,afterSource))return false;
   const {slot,scope}=beforeSource;
   if(slot.slotKind==="stageHeader")return verifyOccupiedStageHeaderRuntimeCompletion(source,completed,target,nextTarget,evaluate,current,witness);
+  if(slot.slotKind==="pure"){
+    const old=occupiedPureConstructionValueKeys(source,target),next=occupiedPureConstructionValueKeys(completed,nextTarget);
+    if(!old||!next||!equalFinite(old,next))return false;
+    return verifyOccupiedReferenceRuntimeCompletion(source,completed,[],[],evaluate,current,[],witness,undefined,old);
+  }
   if(slot.slotKind==="numericBinding"){
     const ids=(execution:LastGoodDslDocument)=>{
       if(scope.kind!=="module")return [bindingIdForStableStatementId(slot.statementId)];
@@ -523,9 +574,10 @@ const verifyOccupiedStageHeaderRuntimeCompletion=async(
 const verifyOccupiedReferenceRuntimeCompletion=async(
   source:LastGoodDslDocument,completed:LastGoodDslDocument,oldReceivers:readonly string[],newReceivers:readonly string[],
   evaluate:(prepared:PreparedRustEvaluation)=>Promise<EvaluationResult>,current:()=>boolean,bindingIds:readonly string[]=[],witness?:StructuredRuntimeWitness,
-  stageEdit?:{stageHeader:true;validateBefore:(evaluation:EvaluationResult)=>boolean;validateAfter:(evaluation:EvaluationResult)=>boolean}
+  stageEdit?:{stageHeader:true;validateBefore:(evaluation:EvaluationResult)=>boolean;validateAfter:(evaluation:EvaluationResult)=>boolean},
+  immutableValues:readonly string[]=[]
 ):Promise<boolean>=>{
-  if((!oldReceivers.length&&!bindingIds.length)||!equalFinite(oldReceivers,newReceivers))return false;
+  if((!oldReceivers.length&&!bindingIds.length&&!immutableValues.length)||!equalFinite(oldReceivers,newReceivers))return false;
   const oldMutationTargets=stageEdit?new Set<string>():constructionMutationTargets(source,oldReceivers);
   const newMutationTargets=stageEdit?new Set<string>():constructionMutationTargets(completed,newReceivers);
   if(!oldMutationTargets||!newMutationTargets)return false;
@@ -545,13 +597,16 @@ const verifyOccupiedReferenceRuntimeCompletion=async(
       old.declarationId!==next.declarationId||!equalFinite(old.declaredType,next.declaredType))return false;
     versions.push(old.declarationId);
   }
-  const a=affectedRuntimeFromSeeds(source,{elements:seeds,values:oldValues,bindings:bindingIds,versions});
-  const b=affectedRuntimeFromSeeds(completed,{elements:seeds,values:newValues,bindings:bindingIds,versions});
+  const a=affectedRuntimeFromSeeds(source,{elements:seeds,values:[...oldValues,...immutableValues],bindings:bindingIds,versions});
+  const b=affectedRuntimeFromSeeds(completed,{elements:seeds,values:[...newValues,...immutableValues],bindings:bindingIds,versions});
   if(!a||!b)return false;
   const before=await evaluate(initial);
   if(!await structuredFrameMatches(source,initial,before,current,witness)||stageEdit&&!stageEdit.validateBefore(before))return false;
   const after=await evaluate(final);
   if(!await structuredFrameMatches(completed,final,after,current,witness)||stageEdit&&!stageEdit.validateAfter(after))return false;
+  if(immutableValues.length&&(before.errors.length||after.errors.length||before.geometryValueErrors?.length||after.geometryValueErrors?.length||
+    immutableValues.some(key=>!before.computedGeometryValues?.has(key as ReturnType<typeof geometryValueOccurrenceKey>)||
+      !after.computedGeometryValues?.has(key as ReturnType<typeof geometryValueOccurrenceKey>))))return false;
   const oldRows=generatedOccurrenceTemplateIndex(source,before),newRows=generatedOccurrenceTemplateIndex(completed,after);
   if(!oldRows||!newRows)return false;
   const affected=(id:string)=>{const old=oldRows.get(id)?.templateElementId??id,next=newRows.get(id)?.templateElementId??id;return old===next&&a.elements.has(old)&&b.elements.has(next);};

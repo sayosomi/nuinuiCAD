@@ -1,4 +1,4 @@
-import { pureConstructionReferenceSourceFor } from "./dslPureConstructionReferenceSource";
+import { pureConstructionReferenceSourceFor, pureConstructionSlotForTarget } from "./dslPureConstructionReferenceSource";
 import { numericReferenceSourceSitesInStatement } from "./dslScalarGeometryCall";
 import { staticModuleOccurrencesFor } from "./referencePickExampleOccurrenceScope";
 import type { ModuleGeometryBuiltinArgumentSemantic } from "./moduleSemanticTypes";
@@ -1200,23 +1200,7 @@ export const moduleArgumentDraftSourceAt=(compiled:CompiledDslDocument,target:Ds
  * before a target-bound session can authorize a native edit. */
 export const pureConstructionPickTargetRequiresReceipt=(
   compiled:CompiledDslDocument,target:DslReferencePickTarget
-):boolean=>{
-  const anchor=target.sourceAnchor;
-  if(anchor.sourceRevision!==compiled.spans.sourceMap.sourceRevision)return false;
-  const owner=pureConstructionReferenceSourceFor(compiled,anchor.statementIndex);
-  if(!owner||owner.statementId!==anchor.statementId)return false;
-  const statement=compiled.statements[anchor.statementIndex];
-  const logical=statement&&compiled.spans.logicalStatementByRangeFrom.get(statement.documentRange.from);
-  if(!logical)return false;
-  return owner.slots.some(slot=>{
-    const physical=physicalSpanForLogicalRange(compiled.spans.sourceMap,logical,slot.span);
-    const first=physical?.segments[0],last=physical?.segments.at(-1);
-    const start=slot.span.start===slot.span.end?logicalOffsetToPhysical(compiled.spans.sourceMap,logical,slot.span.start):first?.from;
-    const end=slot.span.start===slot.span.end?start:last?.to;
-    return start===target.range.from&&end===target.range.to&&slot.geometryInterface===target.expectedGeometryInterface&&
-      slot.role===target.role&&slot.multiplicity===target.multiplicity;
-  });
-};
+):boolean=>!!pureConstructionSlotForTarget(compiled,target);
 
 /** A pure constructor owns its exact argument, not the nearest
  * drawable construction or another compatible field on the same line. */

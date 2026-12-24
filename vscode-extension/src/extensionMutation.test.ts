@@ -1296,6 +1296,38 @@ describe("#2570 S2b2 registered mutation contract", () => {
     });
   },20000);
 
+  it("#2997 S3 occupied pure intersection commits exact immutable owner and its readers",async()=>{
+    const raw=["nui 1","module M(dy:number) {","namespace Box {","line A=segment(start:(0,dy),end:(10,dy))",
+      "line B=segment(start:(5,dy-5),end:(5,dy+5))","line Alt=segment(start:(7,dy-5),end:(7,dy+5))",
+      "const P:point=intersection(line1: A,line2: B)","point Out=from(source:P)","line Dependent=segment(start:Out,end:(9,dy+1))",
+      "}","}","example {","instance One=M(dy:0)","instance Two=M(dy:20)","}"].join("\n");
+    await setupNative(raw,"occupied-line2","B",async({run,replies,proof,doc,host,rust,patches,emit,undo,redo})=>{
+      await run();
+      const graph=await vi.waitFor(()=>{
+        const req=replies().findLast(item=>item.type==="referencePickStartRequest");
+        if(!req?.graphSnapshot)throw Error("Missing pure occupied Pick");
+        return req.graphSnapshot;
+      });
+      expect(graph.session.draft.draftReferences).toEqual([{base:"B"}]);
+      expect(graph.result.candidateReferences).toContainEqual({base:"Alt"});
+      expect(graph.result.candidateReferences).not.toContainEqual({base:"Dependent"});
+      await emit(graph.result);
+      await emit({...graph.result,status:"confirmed",resultKind:"geometry",references:[{base:"Alt"}]});
+      const expected=raw.slice(0,proof.from)+"Alt"+raw.slice(proof.to);
+      await vi.waitFor(()=>expect(patches).toEqual([{...proof,text:"Alt"}]));
+      const compiled=await vi.waitFor(async()=>{
+        const result=(await host.languageSemanticSnapshotFor(doc as unknown as vscode.TextDocument))?.compiled;
+        if(!result||!isLastGoodDslDocument(result)||result.spans.sourceMap.source!==expected)throw Error("Await edited pure owner");
+        return result;
+      });
+      const evaluation=await rust.evaluate(compiled.document.elements,buildEvaluationOptions({compiledDocument:compiled,evaluationLimitIndex:undefined}));
+      expect(evaluation.errors).toEqual([]);
+      expect(evaluation.computedGeometry.filter(row=>row.name==="Out")).toEqual(expect.arrayContaining([
+        expect.objectContaining({kind:"point",x:7,y:0}),expect.objectContaining({kind:"point",x:7,y:20})]));
+      await undo();expect(doc.getText()).toBe(raw);await redo();expect(doc.getText()).toBe(expected);
+    });
+  },20000);
+
   it.each(["commit","cancel","stale"] as const)("#2997 S2 drawless path is the proven old input, not a drawable selection (%s)",async mode=>{
     const folder=realpathSync(await mkdtemp(join(tmpdir(),"nui-2997-s2-")));
     const root=join(folder,"root.nui"),library=join(folder,"lib.nui");
@@ -8138,7 +8170,7 @@ it.each(["warning","multiple","generated","clean","collision","capture","stale-s
   }
 );
 
-it.each([["start: A","A"],["end: B","B"],["point: C","C"]])("#2997 S1 const Bézier %s identifies the exact leaf and refuses unproved native execution",async(marker,token)=>{
+it.each([["start: A","A"],["end: B","B"],["point: C","C"]])("#2997 S3 const Bézier %s identifies exact leaf and requires its own execution receipt",async(marker,token)=>{
   const folder=realpathSync(await mkdtemp(join(tmpdir(),"nui-2997-owner-")));
   const root=join(folder,"root.nui"),library=join(folder,"lib.nui");
   const source=["nui 1",'import "./lib.nui" as lib',"instance Other=lib::Guide()",
@@ -8176,9 +8208,20 @@ it.each([["start: A","A"],["end: B","B"],["point: C","C"]])("#2997 S1 const Béz
     await receive({type:"webviewAuthoritativeDocumentReady",documentVersion:doc.version});
     const old=mocks.showErrorMessage.mock.calls.length;
     await commandHandlerFor("nuinuiCAD.pickReferenceFromCanvas")!();
-    expect(mocks.showErrorMessage.mock.calls.length).toBe(old+1);
-    expect(canvas.webview.postMessage.mock.calls.map(([message])=>message as ExtensionToVscodeMessage)
-      .some(m=>m.type==="referencePickStartRequest")).toBe(false);
+    if(marker==="point: C"){
+      expect(mocks.showErrorMessage.mock.calls.length).toBe(old+1);
+      expect(canvas.webview.postMessage.mock.calls.map(([message])=>message as ExtensionToVscodeMessage)
+        .some(m=>m.type==="referencePickStartRequest")).toBe(false);
+    }else{
+      const start=await vi.waitFor(()=>{
+        const req=canvas.webview.postMessage.mock.calls.map(([message])=>message as ExtensionToVscodeMessage)
+          .findLast(m=>m.type==="referencePickStartRequest");
+        if(!req?.graphSnapshot)throw Error("Missing pure Bézier input receipt");
+        return req;
+      });
+      expect(start.graphSnapshot?.session.draft.draftReferences).toEqual([{base:token}]);
+      expect(start.targetProof?.range).toEqual({from,to:from+token.length});
+    }
     expect(doc.getText()).toBe(source);expect(editor.edit).not.toHaveBeenCalled();
   }finally{panel?.dispose();host.dispose();registry.dispose();await rust.dispose();await rm(folder,{recursive:true,force:true});}
 });

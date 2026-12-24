@@ -1695,7 +1695,8 @@ export const registerVscodeReferencePickFeature = ({
     // An exact pure-value Source owner is not yet proof of its native
     // edit route. Do not fall back to an ordinary drawable or Browse
     // operation when that owner has no immutable publication receipt.
-    if(capturedCompile&&selectedTarget&&pureConstructionPickTargetRequiresReceipt(capturedCompile,selectedTarget)){
+    if(capturedCompile&&selectedTarget&&pureConstructionPickTargetRequiresReceipt(capturedCompile,selectedTarget)&&
+      !isOccupiedConstructionGraphPick(capturedCompile,selectedTarget)){
       void vscode.window.showErrorMessage(referencePickTranslatorFor(displayLanguage)("referencePick.candidateUnavailable"));
       return;
     }
