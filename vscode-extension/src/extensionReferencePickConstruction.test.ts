@@ -955,6 +955,103 @@ describe("#2570 S2a registered transformCopy slot command (contract fixture)", (
         "point RightReader=from(source:Right#start)","const Len:number=L#length"]:[]),
       "point Keep=coordinate(x:17,y:19)",...(group?["}","}"]:[])].join("\n");
   };
+  // The root matrix exercises every compiler-registered ordinary role.
+  // The per-scope CI contrasts the distinct runtime ownership/publication
+  // families; the existing full legacy matrices cover every role × scope.
+  // Opt into the entire native cross-product for migration audits.
+  const nativeOrdinaryScopedWitnesses=[
+    ["offset(","from"],["segment(","start"],["intersection(","line2"],
+    ["path Work=from(","source"],["split(","source"],["corner(","end1"],
+    ["mirrorCopy(","axis2"],["image(","origin"],["label(","anchor"]
+  ] as const;
+  const allNativeOrdinaryScopes=process.env.NUINUICAD_PICK_NATIVE_ALL_SCOPES==="1";
+  const nativeOrdinaryScopeCases=ordinaryCompletedCases.flatMap(([form,key,old,replacement])=>["occupied","release"].flatMap(mode=>
+      ["root",...(allNativeOrdinaryScopes||nativeOrdinaryScopedWitnesses.some(([syntax,role])=>form.includes(syntax)&&key===role)
+        ?["namespace","example","file-import","module"]:[])].map(scope=>({form,key,old,replacement,mode,scope}))));
+  it("#3012 native ordinary registry covers every role and scoped proof family",()=>{
+    expect(nativeOrdinaryScopeCases.filter(row=>row.scope==="root")).toHaveLength(ordinaryCompletedCases.length*2);
+    for(const [syntax,role] of nativeOrdinaryScopedWitnesses){
+      const matching=ordinaryCompletedCases.filter(([form,key])=>form.includes(syntax)&&key===role);
+      expect(matching).toHaveLength(1);
+      for(const scope of ["namespace","example","file-import","module"])
+        expect(nativeOrdinaryScopeCases.filter(row=>row.scope===scope&&row.form===matching[0]?.[0]&&row.key===role)).toHaveLength(2);
+    }
+  });
+  it.each(nativeOrdinaryScopeCases)(
+    "#3012 actual native ordinary $mode $scope $form $key",async({form,key,old,replacement,mode,scope})=>{
+      const complete=scope==="root"||scope==="namespace"?ordinaryConstructionFixture(form,scope==="namespace"):ordinaryOccurrenceFixture(form,scope);
+      const from=complete.indexOf(key+":"+old,complete.indexOf(" Work"))+key.length+1;
+      const previous=mode==="release"?"<?>":old;
+      const raw=complete.slice(0,from)+previous+complete.slice(from+old.length);
+      await setupNative(raw,from,previous,async({doc,runAndWaitForPickStart,emit,patches,pickListenerCount,waitForPickRetirement,currentCompleted,rust,undo})=>{
+        const idle=pickListenerCount(),request=await runAndWaitForPickStart();
+        const pick=request.graphSnapshot?.result;
+        if(pick?.status!=="started")throw Error("Missing native ordinary graph");
+        const selected=pick.candidateReferences.find(ref=>sourceReferenceText(ref,true)===replacement);
+        if(!selected)throw Error("Missing candidate "+replacement);
+        const wire=vi.spyOn(mocks.actualNativeRustProcess!,"requestWithWireReceipt");
+        const retired=waitForPickRetirement(idle);await emit(pick);
+        await emit({...pick,status:"confirmed",resultKind:"geometry",references:[selected]});await retired;
+        expect(wire).toHaveBeenCalledTimes(2);
+        const edited=raw.slice(0,from)+replacement+raw.slice(from+previous.length);
+        expect(doc.getText()).toBe(edited);
+        expect(patches).toHaveLength(1);
+        const compiled=await currentCompleted(edited);
+        const result=evaluationPayloadToResult(await rust.evaluate(compiled.document.elements,buildEvaluationOptions({compiledDocument:compiled,evaluationLimitIndex:undefined})));
+        expect(result.errors).toEqual([]);
+        await undo();expect(doc.getText()).toBe(raw);
+        wire.mockRestore();
+      },undefined,undefined,undefined,undefined,{nativeTransition:true});
+    },60000
+  );
+
+  // Actual operation boundary negative controls. The frame verifier is not
+  // bypassed by a mock result; the test interposes only on real wire custody.
+  it.each(["occupied","release","partial"].flatMap(editState=>
+    ["valid","corrupt-first","corrupt-second","replay","saved-stale"].map(mode=>({editState,mode}))))(
+    "#3012 native ordinary controls $editState $mode",async({editState,mode})=>{
+      const form=editState==="occupied"?"line Work=segment(start:A,end:B)":
+        editState==="release"?"line Work=segment(start:<?>,end:B)":"line Work=segment(start:<?>,end:<?>)";
+      const raw=ordinaryConstructionFixture(form,true);
+      const old=editState==="occupied"?"A":"<?>";
+      const from=raw.indexOf("start:"+old,raw.indexOf(" Work"))+6;
+      await setupNative(raw,from,old,async({doc,runAndWaitForPickStart,emit,patches,pickListenerCount,waitForPickRetirement,savedPath,undo})=>{
+        const idle=pickListenerCount(),request=await runAndWaitForPickStart();
+        const pick=request.graphSnapshot?.result;
+        if(pick?.status!=="started")throw Error("Missing native ordinary graph");
+        const selected=pick.candidateReferences.find(ref=>sourceReferenceText(ref,true)==="C");
+        if(!selected)throw Error("Missing candidate C");
+        const process=mocks.actualNativeRustProcess!;
+        const actual=process.requestWithWireReceipt.bind(process);
+        const saved=await readFile(savedPath,"utf8");
+        let count=0;
+        const spy=vi.spyOn(process,"requestWithWireReceipt").mockImplementation(async(input,invocation)=>{
+          const ordinal=++count;
+          const prior=mode==="replay"&&ordinal===1?await actual(input,{}):undefined;
+          const receipt=await actual(input,invocation);
+          if(mode==="saved-stale"&&ordinal===2)await writeFile(savedPath,saved+"\n");
+          if(mode==="corrupt-first"&&ordinal===1||mode==="corrupt-second"&&ordinal===2){
+            const row=(receipt.payload as EvaluationPayload).computedGeometry.find(row=>row.kind==="point");
+            if(row?.kind!=="point")throw Error("No point publication");
+            row.x+=1e-12;
+          }
+          return prior??receipt;
+        });
+        try{
+          const retired=waitForPickRetirement(idle);await emit(pick);
+          await emit({...pick,status:"confirmed",resultKind:"geometry",references:[selected]});await retired;
+          expect(count).toBe(2);
+          expect(doc.getText()).toBe(mode==="valid"?raw.slice(0,from)+"C"+raw.slice(from+old.length):raw);
+          expect(patches).toHaveLength(mode==="valid"?1:0);
+          if(mode==="valid"){await undo();expect(doc.getText()).toBe(raw);}
+        }finally{
+          spy.mockRestore();
+          if(mode==="saved-stale")await writeFile(savedPath,saved);
+        }
+      },undefined,undefined,undefined,undefined,{nativeTransition:true});
+    },60000
+  );
+
   it.each(ordinaryCompletedCases.flatMap(([form,key,old,replacement])=>
     [false,true].flatMap(forged=>[false,...(form.includes("offset(from:")||form.includes("onLine(")||form.includes("intersection(")||form.includes("segment(")||form.includes("through(")||form.includes("split(")||form.includes("corner(")||form.includes("mirrorCopy(")||form.includes("label(")?[true]:[])].map(group=>({form,key,old,replacement,forged,group})))
   ))("#2916 completed ordinary source $form $key group=$group forged=$forged",async({form,key,old,replacement,forged,group})=>{

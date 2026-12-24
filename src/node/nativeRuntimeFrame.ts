@@ -1,6 +1,7 @@
 import type { LastGoodDslDocument } from "@nuinuicad/nui-language/document";
 import type { PreparedRustEvaluation } from "../geometry/rustEvaluationRunner";
-import { verifyRuntimeScheduleCensus, type RuntimeScheduleCensusResult } from "../geometry/runtimeScheduleCensus";
+import { verifyRuntimeScheduleCensusWithRoster, type RuntimeScheduleCensusResult } from "../geometry/runtimeScheduleCensus";
+import { runtimeRosterTransition, type RuntimePublicationRoster } from "../geometry/runtimeRosterRetention";
 import { generatedOccurrenceTemplateIndex } from "../geometry/runtimePublicationOwners";
 import { equalFinite, isRuntimePublicationData } from "../geometry/runtimePublicationEquality";
 import { compareRuntimeReplay, validateDecodedRuntimePublication, type PublicationRefusal } from "../geometry/runtimePublicationEvidence";
@@ -10,7 +11,7 @@ import { RustEvaluationProcess } from "./rustEvaluationProcess";
 type Observed=Extract<NativePublicationRequestResult,{status:"native-observed"}>;
 const issued=new WeakMap<VerifiedNativeRuntimeFrame,{
   process:RustEvaluationProcess;observed:Observed;first:PreparedRustEvaluation;recompiled:PreparedRustEvaluation;
-  current:()=>boolean;snapshot:Observed["observation"]["result"];
+  current:()=>boolean;snapshot:Observed["observation"]["result"];roster:RuntimePublicationRoster;
 }>();
 const frameBrand=Symbol("verified-native-runtime-frame");
 export type VerifiedNativeRuntimeFrame={readonly [frameBrand]:true;readonly request:object;
@@ -34,7 +35,7 @@ export const observeVerifiedNativeRuntimeFrame=async({process,request,compiled,f
   if(observed.census.status!=="static-census-matches"&&observed.census.status!=="unsupported-runtime-control")
     return {status:"independent-static-census-refused"};
   const native=observed.observation.result;
-  const schedule=verifyRuntimeScheduleCensus(compiled,recompiled,native);
+  const schedule=verifyRuntimeScheduleCensusWithRoster(compiled,recompiled,native);
   if(schedule.status!=="independent-schedule-matches")return schedule;
   // Check native-to-native copies against the compiler's exact transformation
   // and mutation owner roster. Coordinate parity is not this responsibility.
@@ -47,7 +48,7 @@ export const observeVerifiedNativeRuntimeFrame=async({process,request,compiled,f
     !equalFinite(row,native.computedGeometry.get(row.elementId)))))return {status:"native-frame-inconsistent"};
   if(!current())return {status:"stale-request"};
   const frame:VerifiedNativeRuntimeFrame=Object.freeze({[frameBrand]:true as const,request,compiled,result:native});
-  issued.set(frame,{process,observed,first,recompiled,current,snapshot:structuredClone(native)});
+  issued.set(frame,{process,observed,first,recompiled,current,snapshot:structuredClone(native),roster:schedule.roster});
   return {status:"verified-native-frame",frame};
 };
 export const currentVerifiedNativeRuntimeFrame=(frame:VerifiedNativeRuntimeFrame,request:object,prepared:PreparedRustEvaluation):boolean=>{
@@ -58,4 +59,12 @@ export const currentVerifiedNativeRuntimeFrame=(frame:VerifiedNativeRuntimeFrame
     isRuntimePublicationData(record.observed.wire.payload,false)&&
     validateDecodedRuntimePublication(frame.result).status==="valid-decoded-publication"&&
     compareRuntimeReplay(record.snapshot,frame.result).status==="repeatable";
+};
+
+/** Independent schedule key delta, not permission to release any row. The
+ * operation must still prove the authored source release and exact owners. */
+export const currentNativeRuntimeRosterPlan=(request:object,before:VerifiedNativeRuntimeFrame,first:PreparedRustEvaluation,
+  after:VerifiedNativeRuntimeFrame,final:PreparedRustEvaluation)=>{
+  if(!currentVerifiedNativeRuntimeFrame(before,request,first)||!currentVerifiedNativeRuntimeFrame(after,request,final))return null;
+  return runtimeRosterTransition(issued.get(before)!.roster,issued.get(after)!.roster);
 };

@@ -1,9 +1,9 @@
 import { observeVerifiedNativeRuntimeFrame } from "../../src/node/nativeRuntimeFrame";
-import { proveNativeModuleArgumentTransition } from "../../src/node/nativeRuntimeTransition";
+import { proveNativeModuleArgumentTransition, proveNativeSeededTransition, proveNativeRepresentationRetention, proveNativeDraftRetention, currentNativeTransition } from "../../src/node/nativeRuntimeTransition";
 import { RustEvaluationProcess } from "../../src/node/rustEvaluationProcess";
 import { replayCurrentPreparedRuntime } from "../../src/geometry/runtimePublicationEvidence";
-import { isConstructionDraftGraphPick, verifyOccupiedConstructionPickCompletion, verifyOccupiedModuleArgumentPickCompletion, occupiedModuleArgumentTransitionOwners, verifyConstructionDraftPickCompletion, exactStructuredRuntimePublicationMatches, occupiedConstructionReceiverIds, occupiedPureConstructionValueKeys, draftImmutableGeometryValueKeys, prepareStructuredRuntimePublicationProof } from "../../src/vscode/referencePickStructuredReceipt";
-import { pureConstructionDraftSourceAt, completedStagePointSlotForTarget, completedModuleArgumentSourceAt, moduleArgumentDraftSourceAt, occupiedConstructionPickSource } from "@nuinuicad/nui-language";
+import { isConstructionDraftGraphPick, verifyOccupiedConstructionPickCompletion, verifyOccupiedModuleArgumentPickCompletion, occupiedOrdinaryTransitionPlan, constructionDraftRuntimePlan, constructionDraftRetainedPublicationsMatch, ordinaryDraftMutationSeeds, occupiedModuleArgumentTransitionOwners, verifyConstructionDraftPickCompletion, exactStructuredRuntimePublicationMatches, occupiedConstructionReceiverIds, occupiedPureConstructionValueKeys, draftImmutableGeometryValueKeys, prepareStructuredRuntimePublicationProof } from "../../src/vscode/referencePickStructuredReceipt";
+import { pureConstructionDraftSourceAt, completedStagePointSlotForTarget, completedModuleArgumentSourceAt, moduleArgumentDraftSourceAt, occupiedConstructionPickSource, ordinaryConstructionDraftSource, generatedDraftReferenceSourceAt } from "@nuinuicad/nui-language";
 import { completedStagePointReceiptFor, completedStagePointProposals, completedStagePointReplacementMatches, prepareCompletedStagePublicationProof } from "../../src/vscode/referencePickStageReceipt";
 import { measurementExecutionReceiptFor, measurementReplacementProposals, measurementReplacementMatches, measurementRetainedEvaluationMatches, measurementDraftCandidateCompiled, measurementDraftTupleReceiptFor, parameterMeasurementDraftTupleReceiptFor, parameterMeasurementDraftTransitionMatches,parameterMeasurementDraftCompletionMatches, measurementDraftReplacementProposals, measurementDraftTransitionMatches, measurementDraftCompletionRetentionMatches,releasedDraftPublicationsMatch,measurementParameterExecutionReceiptFor,measurementDraftRetainedRuntimeMatches,measurementParameterReplacementProposals,measurementParameterReplacementMatches,measurementParameterRetainedEvaluationMatches } from "../../src/vscode/referencePickMeasurementReceipt";
 import { referencePickCandidates } from "../../src/model/referencePickCandidates";
@@ -2322,7 +2322,7 @@ export class VscodeMultiDocumentHost implements vscode.Disposable {
    * must be identical before its independent publication can authorize
    * a numerically discrepant reference frame. */
   private async rebuiltStructuredRuntimeInput(execution:LastGoodDslDocument,prepared:PreparedRustEvaluation,
-    current:()=>boolean,authority:CompiledDslDocument=execution):Promise<{compiled:LastGoodDslDocument;prepared:PreparedRustEvaluation}|null>{
+    current:()=>boolean,authority:CompiledDslDocument=execution):Promise<{compiled:LastGoodDslDocument;prepared:PreparedRustEvaluation;authority:CompiledDslDocument}|null>{
     if((authority.unassignedReferenceDraft?.compiled??authority)!==execution)return null;
     const graph=authority.moduleRuntimeContext?.graph;
     const artifact=graph?.nodes.get(graph.rootDocumentId)?.artifact;
@@ -2342,7 +2342,7 @@ export class VscodeMultiDocumentHost implements vscode.Disposable {
     const input=prepareRustEvaluation(compiled.document.elements,buildEvaluationOptions({
       compiledDocument:compiled,evaluationLimitIndex:compiled.document.evaluationLimitIndex
     }));
-    return current()&&prepared.rustEligible&&input.rustEligible&&isDeepStrictEqual(prepared.input,input.input)?{compiled,prepared:input}:null;
+    return current()&&prepared.rustEligible&&input.rustEligible&&isDeepStrictEqual(prepared.input,input.input)?{compiled,prepared:input,authority:authored}:null;
   }
 
   private async structuredRuntimeWitness(execution:LastGoodDslDocument,prepared:PreparedRustEvaluation,
@@ -2353,16 +2353,53 @@ export class VscodeMultiDocumentHost implements vscode.Disposable {
     return replay.status==="replayed"?replay.result:null;
   }
 
+  /** Same process-custody frame acquisition for every completed-slot
+   * transition. Each side is independently recompiled and dispatched. */
+  private async nativeTransitionFrames(before:LastGoodDslDocument,after:LastGoodDslDocument,
+    initial:PreparedRustEvaluation,final:PreparedRustEvaluation,process:RustEvaluationProcess,current:()=>boolean,
+    beforeAuthority:CompiledDslDocument=before,afterAuthority:CompiledDslDocument=after){
+    const request={};
+    const [oldRebuilt,newRebuilt]=await Promise.all([
+      this.rebuiltStructuredRuntimeInput(before,initial,current,beforeAuthority),this.rebuiltStructuredRuntimeInput(after,final,current,afterAuthority)
+    ]);
+    if(!oldRebuilt||!newRebuilt)return null;
+    const [oldFrame,newFrame]=await Promise.all([
+      observeVerifiedNativeRuntimeFrame({process,request,compiled:oldRebuilt.compiled,first:initial,recompiled:oldRebuilt.prepared,current}),
+      observeVerifiedNativeRuntimeFrame({process,request,compiled:newRebuilt.compiled,first:final,recompiled:newRebuilt.prepared,current})
+    ]);
+    if(oldFrame.status!=="verified-native-frame"||newFrame.status!=="verified-native-frame")return null;
+    return {request,before:{compiled:before,prepared:initial,frame:oldFrame.frame},after:{compiled:after,prepared:final,frame:newFrame.frame},
+      beforeAuthority:oldRebuilt.authority,afterAuthority:newRebuilt.authority};
+  }
+
   /** Rebuild the exact completed structured argument against the current
    * saved/local graph before authorizing a Source transaction. */
   async verifyOccupiedConstructionReferencePickCompletion(document:vscode.TextDocument,edit:{
     range:{from:number;to:number};replacement:string;
-  },evaluate:(prepared:PreparedRustEvaluation)=>Promise<EvaluationResult>):Promise<boolean>{
+  },evaluate:(prepared:PreparedRustEvaluation)=>Promise<EvaluationResult>,nativeProcess?:RustEvaluationProcess):Promise<boolean>{
     const context=await this.completedPickEditContext(document,edit,occupiedConstructionPickSource);
     if(!context)return false;
     try{
       const candidate=await context.rebuild();
       if(!candidate)return false;
+      if(nativeProcess instanceof RustEvaluationProcess&&occupiedConstructionPickSource(context.compiled,context.target)?.slotKind==="ordinary"){
+        const plan=occupiedOrdinaryTransitionPlan(context.compiled,candidate.completed,context.target,candidate.nextTarget);
+        if(!plan)return false;
+        const frames=await this.nativeTransitionFrames(context.compiled,candidate.completed,plan.initial,plan.final,nativeProcess,context.stillCurrent);
+        if(!frames)return false;
+        const targetFor=(compiled:LastGoodDslDocument,position:number)=>{
+          const source=compiled.moduleRuntimeContext?.graph.rootSource;
+          return source&&queryDslReferencePickTarget({source,position,semantic:{compiled,sourceRevision:source.sourceRevision}});
+        };
+        const before=frames.before.frame.compiled,after=frames.after.frame.compiled;
+        const oldTarget=targetFor(before,context.target.range.from),newTarget=targetFor(after,candidate.nextTarget.range.from);
+        if(!oldTarget||!newTarget)return false;
+        const independent=occupiedOrdinaryTransitionPlan(before,after,oldTarget,newTarget);
+        if(!independent||!isDeepStrictEqual(independent.initial.input,plan.initial.input)||!isDeepStrictEqual(independent.final.input,plan.final.input))return false;
+        const transition=proveNativeSeededTransition(frames.request,frames.before,frames.after,plan.seeds,independent.seeds);
+        return transition.status==="native-transition-proved"&&await context.finalCurrent()&&
+          currentNativeTransition(frames.request,frames.before,frames.after);
+      }
       return await verifyOccupiedConstructionPickCompletion(context.compiled,candidate.completed,context.target,candidate.nextTarget,evaluate,context.stillCurrent,(execution,prepared)=>this.structuredRuntimeWitness(execution,prepared,evaluate,context.stillCurrent))&&
         await context.finalCurrent();
     }catch{return false;}
@@ -2381,23 +2418,15 @@ export class VscodeMultiDocumentHost implements vscode.Disposable {
       if(nativeProcess instanceof RustEvaluationProcess){
         const owners=occupiedModuleArgumentTransitionOwners(context.compiled,candidate.completed,context.target,candidate.nextTarget);
         if(!owners)return false;
-        const before=context.compiled,after=candidate.completed,current=context.stillCurrent,request={};
+        const before=context.compiled,after=candidate.completed,current=context.stillCurrent;
         const prepare=(compiled:LastGoodDslDocument)=>prepareRustEvaluation(compiled.document.elements,buildEvaluationOptions({
           compiledDocument:compiled,evaluationLimitIndex:compiled.document.evaluationLimitIndex
         }));
-        const initial=prepare(before),final=prepare(after);
-        const [oldRebuilt,newRebuilt]=await Promise.all([
-          this.rebuiltStructuredRuntimeInput(before,initial,current),this.rebuiltStructuredRuntimeInput(after,final,current)
-        ]);
-        if(!oldRebuilt||!newRebuilt)return false;
-        const [oldFrame,newFrame]=await Promise.all([
-          observeVerifiedNativeRuntimeFrame({process:nativeProcess,request,compiled:oldRebuilt.compiled,first:initial,recompiled:oldRebuilt.prepared,current}),
-          observeVerifiedNativeRuntimeFrame({process:nativeProcess,request,compiled:newRebuilt.compiled,first:final,recompiled:newRebuilt.prepared,current})
-        ]);
-        if(oldFrame.status!=="verified-native-frame"||newFrame.status!=="verified-native-frame")return false;
-        const transition=proveNativeModuleArgumentTransition(request,{compiled:before,prepared:initial,frame:oldFrame.frame},
-          {compiled:after,prepared:final,frame:newFrame.frame},[...owners.oldReceivers.calls.keys()]);
-        return transition.status==="native-transition-proved"&&await context.finalCurrent();
+        const frames=await this.nativeTransitionFrames(before,after,prepare(before),prepare(after),nativeProcess,current);
+        if(!frames)return false;
+        const transition=proveNativeModuleArgumentTransition(frames.request,frames.before,frames.after,[...owners.oldReceivers.calls.keys()]);
+        return transition.status==="native-transition-proved"&&await context.finalCurrent()&&
+          currentNativeTransition(frames.request,frames.before,frames.after);
       }
       return await verifyOccupiedModuleArgumentPickCompletion(context.compiled,candidate.completed,context.target,candidate.nextTarget,evaluate,context.stillCurrent,(execution,prepared)=>this.structuredRuntimeWitness(execution,prepared,evaluate,context.stillCurrent))&&
         await context.finalCurrent();
@@ -2539,7 +2568,7 @@ export class VscodeMultiDocumentHost implements vscode.Disposable {
 
   async verifyUnassignedReferencePickCompletion(document: vscode.TextDocument, edit: {
     range: { from: number; to: number }; replacement: string;
-  }, evaluateFinalDraft?: (prepared: PreparedRustEvaluation) => Promise<EvaluationResult>): Promise<boolean> {
+  }, evaluateFinalDraft?: (prepared: PreparedRustEvaluation) => Promise<EvaluationResult>,nativeProcess?:RustEvaluationProcess): Promise<boolean> {
     const current = await this.currentRootSemanticStateFor(document);
     if (!current?.isCurrent() || !this.options.semanticRootCompiler) return false;
     const { graph, compiled } = current;
@@ -2657,6 +2686,38 @@ export class VscodeMultiDocumentHost implements vscode.Disposable {
       if (!evaluateFinalDraft) return false;
       const exact = () => current.isCurrent() && valid();
       try {
+        if(nativeProcess instanceof RustEvaluationProcess&&ordinaryConstructionDraftSource(compiled,target)&&
+           !moduleArgumentDraftSourceAt(compiled,target)&&!pureConstructionDraftSourceAt(compiled,target)&&!generatedDraftReferenceSourceAt(compiled,target)){
+          const plan=constructionDraftRuntimePlan(compiled,completed,target,edit.replacement);
+          if(!plan?.ordinary)return false;
+          const partial=plan.excluded.has(plan.owner);
+          if(partial&&(plan.receivers.length||!isDeepStrictEqual(plan.draft.excludedStatementIds,plan.excluded)))return false;
+          const frames=await this.nativeTransitionFrames(plan.before,plan.after,plan.initial,plan.final,nativeProcess,exact,compiled,completed);
+          if(!frames)return false;
+          const source=frames.beforeAuthority.moduleRuntimeContext?.graph.rootSource;
+          const independentTarget=source&&queryDslReferencePickTarget({source,position:edit.range.from,
+            semantic:{compiled:frames.beforeAuthority,sourceRevision:source.sourceRevision}});
+          if(!independentTarget)return false;
+          const independent=constructionDraftRuntimePlan(frames.beforeAuthority,frames.afterAuthority,independentTarget,edit.replacement);
+          if(!independent?.ordinary||independent.excluded.has(independent.owner)!==partial||
+             !isDeepStrictEqual(independent.excluded,plan.excluded)||
+             !isDeepStrictEqual(independent.draft.excludedStatementIds,plan.draft.excludedStatementIds)||
+             !isDeepStrictEqual(independent.receivers,plan.receivers)||
+             !isDeepStrictEqual(independent.initial.input,plan.initial.input)||
+             !isDeepStrictEqual(independent.final.input,plan.final.input))return false;
+          if(partial){
+            const transition=proveNativeRepresentationRetention(frames.request,frames.before,frames.after);
+            return transition.status==="native-transition-proved"&&exact()&&await this.savedGraphSourcesCurrent(graph,exact)&&exact()&&
+              currentNativeTransition(frames.request,frames.before,frames.after);
+          }
+          if(!constructionDraftRetainedPublicationsMatch(plan,completed,target,edit.replacement,frames.before.frame.result,frames.after.frame.result)||
+             !constructionDraftRetainedPublicationsMatch(independent,frames.afterAuthority,independentTarget,edit.replacement,frames.before.frame.result,frames.after.frame.result))return false;
+          const seeds=ordinaryDraftMutationSeeds(plan),independentSeeds=ordinaryDraftMutationSeeds(independent);
+          if(!seeds||!independentSeeds)return false;
+          const transition=proveNativeDraftRetention(frames.request,frames.before,frames.after,seeds,independentSeeds);
+          return transition.status==="native-transition-proved"&&exact()&&await this.savedGraphSourcesCurrent(graph,exact)&&exact()&&
+              currentNativeTransition(frames.request,frames.before,frames.after);
+        }
         return await verifyConstructionDraftPickCompletion(compiled, completed, target, edit.replacement, evaluateFinalDraft, exact,(execution,prepared)=>this.structuredRuntimeWitness(execution,prepared,evaluateFinalDraft,exact,execution===beforeDraft.compiled?compiled:completed)) &&
           exact() && await this.savedGraphSourcesCurrent(graph, exact) && exact();
       } catch {

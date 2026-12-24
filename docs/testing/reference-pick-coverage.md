@@ -9,6 +9,44 @@ The registered Host fixtures in
 separately enumerate all 38 drawable construction roles. A Source query is
 not a native edit proof.
 
+## Ordinary drawable slots: native transition authority (#3012 stage 1)
+
+The 33 single ordinary drawable reference roles share the same paired
+compiler-owned receiver/impact plan and native transition check. A final
+draft release owns its newly published runtime rows through the existing
+authored exclusion/receiver contract. The explicit key delta is derived
+from the independently checked compiler execution, not from native rows
+claiming to be newly released. A partial draft with its owner still omitted
+must retain the entire evaluation.
+
+The registered fixture matrix covers every ordinary role in root scope,
+both occupied and final marker release. In each other supported static
+scope it retains independent CI witnesses for point and line inputs, path
+values, identity mutation, preview, image and label publication. The
+existing full ordinary Source and Host matrices independently cover all
+role × scope combinations. A registry/manifest check fails if a role or
+runtime ownership/publication witness disappears.
+
+To repeat the full native cross-scope migration audit (all 33 roles ×
+occupied/release × file root, namespace, Example, saved import and Module),
+run:
+
+```sh
+NUINUICAD_PICK_NATIVE_ALL_SCOPES=1 npx vitest run \
+  vscode-extension/src/extensionReferencePickConstruction.test.ts \
+  -t '#3012 actual native ordinary'
+```
+
+Each actual native case checks candidate selection, fresh process-custody
+proof, one precise Source write, evaluation and Undo. Separate controls
+exercise valid partial/occupied/release, incorrect payloads in both frames,
+a genuine earlier same-input response and a changed saved dependency.
+The end-to-end full-scope local audit is not repeated mechanically in every
+CI job; the same manifest preserves the distinct ownership and publication
+paths. Structured/multiple references, generated parts, named stages,
+measurement/property and other command routes are separate migrations,
+not claims of coverage from these ordinary fixtures alone.
+
 ## Pure geometry owners (#2997)
 
 The 18 pure geometry constructors have 26 roles. The independent physical

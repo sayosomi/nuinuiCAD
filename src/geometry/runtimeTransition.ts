@@ -6,7 +6,7 @@ import { runtimeConditionScheduleShape } from "./runtimeScheduleCensus";
 import { retainedRuntimeLabelPresentation } from "./runtimeLabelPresentationRetention";
 import { equalFinite } from "./runtimePublicationEquality";
 import { runtimePublicationFields, validateDecodedRuntimePublication } from "./runtimePublicationEvidence";
-import { retainRuntimeMap,retainRuntimeSet,type RuntimeRosterDelta } from "./runtimeRosterRetention";
+import { retainRuntimeMap,retainRuntimeSet,type RuntimeRosterDelta,type RuntimeRosterField } from "./runtimeRosterRetention";
 import { generatedOccurrenceTemplateIndex, runtimeBindingPublicationPlan } from "./runtimePublicationOwners";
 
 type Result=EvaluationResultWithDrawingModifierInspection;
@@ -16,9 +16,8 @@ export type RuntimeRetentionResult={status:"unrelated-publications-retained"}|
   {status:"retention-mismatch";field:PublicationField;key?:string}|
   {status:"unproved-generated-ownership"}|{status:"malformed-retention-publication";field?:PublicationField};
 
-type RosterField={ [K in PublicationField]:typeof runtimePublicationFields[K]["collection"] extends "set"|"map"?K:never }[PublicationField];
 export type RuntimeRosterPlan={
-  fields?:Partial<Record<RosterField,RuntimeRosterDelta>>;
+  fields?:Partial<Record<RuntimeRosterField,RuntimeRosterDelta>>;
   instanceBaseRows?:ReadonlyMap<string,RuntimeRosterDelta>;
   evaluationLimitIndex?:{before:number;after:number};
 };
@@ -54,10 +53,10 @@ export const verifyRuntimeRetention=(before:Impact,after:Impact,
   const old=before.result,next=after.result;
   const both=(field:keyof RetentionPlan)=>(key:string)=>a[field].has(key)&&b[field].has(key);
   const elements=both("elements");
-  const retainMap=<K extends string,V>(field:RosterField,old:ReadonlyMap<K,V>|undefined,next:ReadonlyMap<K,V>|undefined,
+  const retainMap=<K extends string,V>(field:RuntimeRosterField,old:ReadonlyMap<K,V>|undefined,next:ReadonlyMap<K,V>|undefined,
     mayChange:(key:K)=>boolean,changed?:(a:V,b:V,key:K)=>boolean,independentlyEmptyOptional=false)=>
     retainRuntimeMap(old,next,mayChange,changed,independentlyEmptyOptional,roster.fields?.[field]);
-  const retainSet=(field:RosterField,old:ReadonlySet<string>|undefined,next:ReadonlySet<string>|undefined)=>
+  const retainSet=(field:RuntimeRosterField,old:ReadonlySet<string>|undefined,next:ReadonlySet<string>|undefined)=>
     retainRuntimeSet(old,next,roster.fields?.[field]);
   const retainBase=(oldRows:NonNullable<Result["instanceBaseGeometry"]> extends Map<string,infer T>?T:never,
     newRows:NonNullable<Result["instanceBaseGeometry"]> extends Map<string,infer T>?T:never,instanceId:string)=>{

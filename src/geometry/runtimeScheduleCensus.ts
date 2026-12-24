@@ -1,6 +1,7 @@
 import type { ScalarEvaluation, ScalarValue } from "@nuinuicad/nui-language";
 import type { LastGoodDslDocument } from "@nuinuicad/nui-language/document";
 import type { EvaluationResult } from "./evaluationTypes";
+import { runtimePublicationRoster, type RuntimePublicationRoster } from "./runtimeRosterRetention";
 import { evaluateElements } from "./evaluate";
 import { buildEvaluationOptions } from "./productionEvaluationContext";
 import { prepareRustEvaluation, type PreparedRustEvaluation } from "./rustEvaluationRunner";
@@ -92,7 +93,8 @@ export type RuntimeScheduleCensusResult={status:"independent-schedule-matches"}|
  * occurrences, scalar versions, and named stage rows. It never compares
  * general coordinate/length user edits across kernels. The native receipt
  * and exact unrelated retention are separate, mandatory proof steps. */
-export const verifyRuntimeScheduleCensus=(compiled:LastGoodDslDocument,prepared:PreparedRustEvaluation,native:EvaluationResult):RuntimeScheduleCensusResult=>{
+export const verifyRuntimeScheduleCensusWithRoster=(compiled:LastGoodDslDocument,prepared:PreparedRustEvaluation,native:EvaluationResult):
+  Exclude<RuntimeScheduleCensusResult,{status:"independent-schedule-matches"}>|{status:"independent-schedule-matches";roster:RuntimePublicationRoster}=>{
   const options=buildEvaluationOptions({compiledDocument:compiled,evaluationLimitIndex:compiled.document.evaluationLimitIndex});
   const expectedInput=prepareRustEvaluation(compiled.document.elements,options);
   if(!prepared.rustEligible||!expectedInput.rustEligible||!equalFinite(prepared.input,expectedInput.input))return {status:"input-mismatch"};
@@ -107,5 +109,10 @@ export const verifyRuntimeScheduleCensus=(compiled:LastGoodDslDocument,prepared:
   const fields=(Object.keys(projectors) as ScheduleField[]).filter(field=>{
     try{return !equalFinite(projectors[field](expected),projectors[field](native));}catch{return true;}
   });
-  return fields.length?{status:"schedule-mismatch",fields}:{status:"independent-schedule-matches"};
+  return fields.length?{status:"schedule-mismatch",fields}:{status:"independent-schedule-matches",roster:runtimePublicationRoster(expected)};
+};
+
+export const verifyRuntimeScheduleCensus=(compiled:LastGoodDslDocument,prepared:PreparedRustEvaluation,native:EvaluationResult):RuntimeScheduleCensusResult=>{
+  const result=verifyRuntimeScheduleCensusWithRoster(compiled,prepared,native);
+  return result.status==="independent-schedule-matches"?{status:result.status}:result;
 };

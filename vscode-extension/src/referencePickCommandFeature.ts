@@ -1351,7 +1351,7 @@ export const registerVscodeReferencePickFeature = ({
           current.editor.document.getText() === capturedSource && current.endpoint.isAuthoritativeReady() } : {}),
       ...(occupiedConstructionPick && host ? { validateGraphDraftEdit: async (plan: { range: { from: number; to: number }; replacement: string }) =>
         !!rustTransport && await host.verifyOccupiedConstructionReferencePickCompletion(current.editor.document,plan,
-          prepared=>evaluateStructuredPick(prepared,rustTransport)) && active === current &&
+          prepared=>evaluateStructuredPick(prepared,rustTransport),nativeProcess?.()) && active === current &&
           current.editor.document.getText() === capturedSource && current.endpoint.isAuthoritativeReady() } : {}),
       ...(completedModuleArgumentPick&&host?{validateGraphDraftEdit:async(plan:{range:{from:number;to:number};replacement:string})=>
         !!rustTransport&&await host.verifyOccupiedModuleArgumentPickCompletion(current.editor.document,plan,
@@ -1364,7 +1364,7 @@ export const registerVscodeReferencePickFeature = ({
       ...(graphDraftPick && host ? { validateGraphDraftEdit: async (plan: { range: { from: number; to: number }; replacement: string }) =>
         await host.verifyUnassignedReferencePickCompletion(current.editor.document, plan,
           rustTransport ? prepared => graphSemantic && freshTarget && isConstructionDraftGraphPick(graphSemantic.compiled, freshTarget)
-            ? evaluateStructuredPick(prepared, rustTransport) : evaluatePreparedRust(prepared, rustTransport) : undefined) && active === current &&
+            ? evaluateStructuredPick(prepared, rustTransport) : evaluatePreparedRust(prepared, rustTransport) : undefined,nativeProcess?.()) && active === current &&
           current.editor.document.getText() === capturedSource && current.endpoint.isAuthoritativeReady() } : {}),
       ...(terminalGraph ? { terminalGraphRoot: terminalGraph.evidence } : {}),
       ...(graphSemantic ? {

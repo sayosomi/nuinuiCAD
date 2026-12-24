@@ -1,3 +1,6 @@
+import type { EvaluationResult } from "./evaluationTypes";
+import { effectiveDrawingModifierResolutionsFromResult } from "../model/drawingModifierInspection";
+import { runtimePublicationFields } from "./runtimePublicationEvidence";
 import { equalFinite } from "./runtimePublicationEquality";
 
 /** Exact source/operation-proved key delta. Membership is a separate fact
@@ -37,4 +40,44 @@ export const retainRuntimeMap=<K extends string,V>(before:ReadonlyMap<K,V>|undef
     if(!equalFinite(a,b)&&(!mayChange(key)||changed&&!changed(a,b,key)))return false;
   }
   return true;
+};
+
+/** Key census captured from the *independent compiler execution*, not the
+ * observed native result. Exact native schedule agreement is separately
+ * mandatory before a Host may use the census to build a roster transition. */
+type PublicationField=keyof typeof runtimePublicationFields;
+export type RuntimeRosterField={ [K in PublicationField]:typeof runtimePublicationFields[K]["collection"] extends "set"|"map"?K:never }[PublicationField];
+export type RuntimePublicationRoster={
+  fields:ReadonlyMap<RuntimeRosterField,ReadonlySet<string>>;
+  instanceBaseRows:ReadonlyMap<string,ReadonlySet<string>>;
+  evaluationLimitIndex:number|undefined;
+};
+export const runtimePublicationRoster=(result:EvaluationResult):RuntimePublicationRoster=>{
+  const fields=new Map<RuntimeRosterField,ReadonlySet<string>>();
+  for(const key of Object.keys(runtimePublicationFields) as PublicationField[]){
+    const policy=runtimePublicationFields[key];
+    if(policy.collection!=="map"&&policy.collection!=="set")continue;
+    const value=key==="effectiveDrawingModifierResolutions"?effectiveDrawingModifierResolutionsFromResult(result):result[key as keyof EvaluationResult];
+    fields.set(key as RuntimeRosterField,new Set(value instanceof Map?value.keys():value instanceof Set?value:[]));
+  }
+  return {fields,instanceBaseRows:new Map([...result.instanceBaseGeometry??[]].map(([id,rows])=>[id,new Set(rows.map(row=>row.elementId))])),
+    evaluationLimitIndex:result.evaluationLimitIndex};
+};
+const deltaBetween=(before:ReadonlySet<string>,after:ReadonlySet<string>):RuntimeRosterDelta=>({
+  added:new Set([...after].filter(key=>!before.has(key))),
+  removed:new Set([...before].filter(key=>!after.has(key)))
+});
+export const runtimeRosterTransition=(before:RuntimePublicationRoster,after:RuntimePublicationRoster)=>{
+  const fields:Partial<Record<RuntimeRosterField,RuntimeRosterDelta>>={};
+  for(const [key,old] of before.fields){
+    const delta=deltaBetween(old,after.fields.get(key)??new Set());
+    if(delta.added.size||delta.removed.size)fields[key]=delta;
+  }
+  const instanceBaseRows=new Map<string,RuntimeRosterDelta>();
+  for(const [id,old] of before.instanceBaseRows){
+    const next=after.instanceBaseRows.get(id);if(!next)continue;
+    const delta=deltaBetween(old,next);if(delta.added.size||delta.removed.size)instanceBaseRows.set(id,delta);
+  }
+  return {fields,instanceBaseRows,...(typeof before.evaluationLimitIndex==="number"&&typeof after.evaluationLimitIndex==="number"?
+    {evaluationLimitIndex:{before:before.evaluationLimitIndex,after:after.evaluationLimitIndex}}:{})};
 };
