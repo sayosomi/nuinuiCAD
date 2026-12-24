@@ -1968,15 +1968,15 @@ describe("#2570 S2b2 registered mutation contract", () => {
     const formula="bezier(start: P,end: Q,startAngle:45,startLength:4,endAngle:-45,endLength:4,intermediates:[knot(point: R,angle:0,incoming:3,outgoing:3)])";
     const input=mode==="occupied"?"R":mode==="marker"?"<?>":"";
     const raw=scopedPureFixture([...base.slice(1),"const Expected:path="+formula,"const Result:path="+formula.replace("point: R","point: "+input),"path Out=from(source:Result)"],scope);
-    await setupNative(raw,"pure:point",input,async({run,replies,proof,doc,host,rust,patches,emit,undo,redo})=>{
-      await run();
-      const graph=await vi.waitFor(()=>{
-        const req=replies().findLast(item=>item.type==="referencePickStartRequest");
-        if(!req?.graphSnapshot)throw Error("No exact pure knot Pick");
-        expect(req.targetProof?.range).toEqual(proof);return req.graphSnapshot;
-      });
+    await setupNative(raw,"pure:point",input,async({runAndWaitForPickStart,proof,doc,host,rust,patches,emit,undo,redo,pickListenerCount,waitForPickRetirement})=>{
+      const idle=pickListenerCount(),req=await runAndWaitForPickStart();
+      if(!req.graphSnapshot)throw Error("No exact pure knot Pick");
+      expect(req.targetProof?.range).toEqual(proof);const graph=req.graphSnapshot;
       expect(graph.result.candidateReferences).toContainEqual({base:"RA"});
-      await emit(graph.result);await emit({...graph.result,status:"confirmed",resultKind:"geometry",references:[{base:"RA"}]});
+      const wire=vi.spyOn(mocks.actualNativeRustProcess!,"requestWithWireReceipt"),retired=waitForPickRetirement(idle);
+      try{await emit(graph.result);await emit({...graph.result,status:"confirmed",resultKind:"geometry",references:[{base:"RA"}]});await retired;
+        expect(wire).toHaveBeenCalledTimes(2);
+      }finally{wire.mockRestore();}
       const expected=raw.slice(0,proof.from)+"RA"+raw.slice(proof.to);
       await vi.waitFor(()=>expect(patches).toEqual([{...proof,text:"RA"}]));
       const candidate=await vi.waitFor(async()=>{
@@ -1991,8 +1991,8 @@ describe("#2570 S2b2 registered mutation contract", () => {
       expect(actual).toHaveLength(scope==="module"?2:1);expect(oracle).toHaveLength(actual.length);
       for(const result of actual)expect(result.value).toEqual(oracle.find(row=>JSON.stringify(row.occurrence.instancePath)===JSON.stringify(result.occurrence.instancePath))?.value);
       await undo();expect(doc.getText()).toBe(raw);await redo();expect(doc.getText()).toBe(expected);
-    });
-  },20000);
+    },undefined,{nativeTransition:true});
+  },60000);
 
   it("#2997 S3 occupied pure intersection commits exact immutable owner and its readers",async()=>{
     const raw=["nui 1","module M(dy:number) {","namespace Box {","line A=segment(start:(0,dy),end:(10,dy))",
