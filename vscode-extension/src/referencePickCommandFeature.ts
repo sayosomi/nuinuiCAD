@@ -1,4 +1,4 @@
-import type { RustEvaluationProcess } from "../../src/node/rustEvaluationProcess";
+import { RustEvaluationProcess } from "../../src/node/rustEvaluationProcess";
 import { evaluateStructuredPick, isOccupiedConstructionGraphPick, isConstructionDraftGraphPick } from "../../src/vscode/referencePickStructuredReceipt";
 import { buildEvaluationOptions } from "../../src/geometry/productionEvaluationContext";
 import { isLastGoodDslDocument } from "@nuinuicad/nui-language/document";
@@ -1398,8 +1398,8 @@ export const registerVscodeReferencePickFeature = ({
           void (async () => {
             if (!rustTransport || !(await terminalGraph.verify()) || active !== current) throw new Error("Terminal Pick is stale");
             const process=nativeProcess?.();
-            const nativeOpening=process?await terminalGraph.acquireNativeOpening(process):undefined;
-            if(process&&!nativeOpening)throw new Error("Unproved terminal native opening");
+            const nativeOpening=process instanceof RustEvaluationProcess?await terminalGraph.acquireNativeOpening(process):undefined;
+            if(process instanceof RustEvaluationProcess&&!nativeOpening)throw new Error("Unproved terminal native opening");
             const evaluation=nativeOpening?.evaluation??await evaluatePreparedRust(terminalGraph.runtime.preparedRustEvaluation,rustTransport);
             if (!(await terminalGraph.verify()) || active !== current || !current.endpoint.isAuthoritativeReady() || nativeOpening&&!nativeOpening.live()) {
               throw new Error("Terminal Pick changed during evaluation");
@@ -1456,10 +1456,10 @@ export const registerVscodeReferencePickFeature = ({
           const process=nativeProcess?.();
           const openingExecution=execution??draft?.compiled??graphSemantic.compiled;
           const openingCurrent=()=>active===current&&current.editor.document.getText()===capturedSource&&current.endpoint.isAuthoritativeReady();
-          const nativeOpening=process&&host&&isLastGoodDslDocument(openingExecution)?
+          const nativeOpening=process instanceof RustEvaluationProcess&&host&&isLastGoodDslDocument(openingExecution)?
             partialRepair&&freshTarget?await host.acquireNativePartialRepairOpening(openingExecution,freshTarget,process,openingCurrent):
             await host.acquireNativePickOpening(graphSemantic.compiled,openingExecution,prepared,process,openingCurrent,freshTarget??undefined):undefined;
-          if(process&&!nativeOpening)throw new Error("Unproved native candidate opening");
+          if(process instanceof RustEvaluationProcess&&!nativeOpening)throw new Error("Unproved native candidate opening");
           const evaluation = nativeOpening?.evaluation??await (reuse?.(graphSemantic, prepared) ?? (occupiedConstructionPick||completedModuleArgumentPick||completedStagePick
             ? evaluateStructuredPick(prepared,rustTransport) : evaluatePreparedRust(prepared, rustTransport)));
           const latest = await graphSemanticSnapshotFor(current.editor.document, current.normalizedSourceOffset);
