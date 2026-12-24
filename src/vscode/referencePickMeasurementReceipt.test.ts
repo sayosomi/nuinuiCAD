@@ -144,6 +144,32 @@ it("filters a complete shared tuple by all real candidate occurrences and matche
     .some(row=>row.replacement==="B")).toBe(false);
 });
 
+it("proves formal occurrences without publishing them or replacing missing Example witnesses",async()=>{
+  const source=moduleSource("direct","joined")+"\ninstance Formal=Shape(base:(100,100),len:50)";
+  const before=await fixture(source);
+  const receipt=measurementExecutionReceiptFor(before.compiled,before.ownerIndex,before.prepared,before.evaluation);
+  if(!receipt)throw Error("Missing exact formal measurement receipt");
+  expect(receipt.occurrences).toHaveLength(3);
+  const target=receipt.source.slots.find(slot=>slot.ordinal===2)!.target;
+  const all=referencePickCandidates({compiled:before.compiled,evaluation:before.evaluation,target,
+    excludeCyclicSourceReferences:true,stagedAuthoredMembers:true});
+  const isFormal=(candidate:typeof all[number])=>candidate.options.some(option=>option.presentationPath?.occurrenceLabel==="Formal");
+  const presented=all.filter(candidate=>!isFormal(candidate));
+  expect(presented.length).toBeLessThan(all.length);
+  const find=(candidates:typeof all,evaluation=before.evaluation)=>[...measurementReplacementProposals(
+    before.compiled,receipt,target,before.prepared,evaluation,candidates).values()].find(row=>row.replacement==="B");
+  const proposal=find(presented);
+  expect(proposal?.occurrences.map(row=>row.expectedValue).sort((a,b)=>a-b)).toEqual([10,35,50]);
+  expect(proposal?.candidateIds.size).toBe(2);
+  expect(all.filter(isFormal).every(candidate=>!proposal?.candidateIds.has(candidate.elementId))).toBe(true);
+  const missingVisible=[...proposal!.candidateIds][0]!;
+  expect(find(presented.filter(candidate=>candidate.elementId!==missingVisible))).toBeUndefined();
+  const formalOperand=proposal!.occurrences.find(row=>row.expectedValue===50)!.operands[2]!.runtimeTarget.statementId;
+  const missingFormal=new Map(before.evaluation.computedGeometry);missingFormal.delete(formalOperand);
+  expect(find(presented,{...before.evaluation,computedGeometry:missingFormal})).toBeUndefined();
+  expect(find([])).toBeUndefined();
+});
+
 it.each(["direct","alias","private"] as const)("projects the exact retained shared measurement closure for %s markers",async form=>{
   const complete=moduleSource(form,"joined");
   const all=complete.replace("path:Parts::Rail,point1:Parts::Rail#start,point2:Parts::Rail#end",
