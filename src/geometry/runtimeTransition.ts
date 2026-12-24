@@ -44,7 +44,7 @@ const retainedOwners=(impact:Impact,parameterKeys:ReadonlySet<string>):Retention
  * requested operation's meaning and source commit freshness separately. */
 export const verifyRuntimeRetention=(before:Impact,after:Impact,
   parameterKeys:ReadonlySet<string>=new Set(),roster:RuntimeRosterPlan={},
-  publicationScope?:{constructionCaptures?:ReadonlySet<string>;attributeOwners?:ReadonlySet<string>;stageIdentity?:{before:ReadonlyMap<string,string>;after:ReadonlyMap<string,string>;replaceAffected?:true}}):RuntimeRetentionResult=>{
+  publicationScope?:{constructionCaptures?:ReadonlySet<string>;attributeOwners?:ReadonlySet<string>;attributeFields?:ReadonlyMap<string,ReadonlySet<string>>;styleFields?:ReadonlyMap<string,ReadonlySet<"color"|"fill">>;stageIdentity?:{before:ReadonlyMap<string,string>;after:ReadonlyMap<string,string>;replaceAffected?:true}}):RuntimeRetentionResult=>{
   for(const frame of [before,after]){
     const schema=validateDecodedRuntimePublication(frame.result);
     if(schema.status!=="valid-decoded-publication")return {status:"malformed-retention-publication",...(schema.status==="malformed-publication"&&schema.field?{field:schema.field}:{})};
@@ -54,7 +54,20 @@ export const verifyRuntimeRetention=(before:Impact,after:Impact,
   const old=before.result,next=after.result;
   const both=(field:keyof RetentionPlan)=>(key:string)=>a[field].has(key)&&b[field].has(key);
   const elements=both("elements");
-  const attribute=(id:string)=>publicationScope?.attributeOwners?publicationScope.attributeOwners.has(id):elements(id);
+  const broadAttribute=(id:string)=>publicationScope?.attributeOwners?
+    !publicationScope.attributeFields&&publicationScope.attributeOwners.has(id):elements(id);
+  const exactAttributeFields=(id:string)=>new Set<string>([
+    ...publicationScope?.attributeFields?.get(id)??[],...publicationScope?.styleFields?.get(id)??[]]);
+  const attribute=(id:string)=>broadAttribute(id)||exactAttributeFields(id).size>0;
+  const retainPaintFields=(x:unknown,y:unknown,id:string)=>{
+    if(broadAttribute(id))return true;
+    const fields=exactAttributeFields(id);
+    if(!fields.size||!x||!y||typeof x!=="object"||typeof y!=="object")return false;
+    // Stroke style is the wire spelling of resolution.lineType.
+    if(fields.has("lineType"))fields.add("style");
+    const retained=(value:object)=>Object.fromEntries(Object.entries(value).filter(([field])=>!fields.has(field)));
+    return equalFinite(retained(x),retained(y));
+  };
   const retainMap=<K extends string,V>(field:RuntimeRosterField,old:ReadonlyMap<K,V>|undefined,next:ReadonlyMap<K,V>|undefined,
     mayChange:(key:K)=>boolean,changed?:(a:V,b:V,key:K)=>boolean,independentlyEmptyOptional=false)=>
     retainRuntimeMap(old,next,mayChange,changed,independentlyEmptyOptional,roster.fields?.[field]);
@@ -118,8 +131,8 @@ export const verifyRuntimeRetention=(before:Impact,after:Impact,
       equalFinite(old.evaluationLimitIndex,next.evaluationLimitIndex),
     effectiveVisibleElementIds:()=>retainSet("effectiveVisibleElementIds",old.effectiveVisibleElementIds,next.effectiveVisibleElementIds),
     effectiveEnabledElementIds:()=>retainSet("effectiveEnabledElementIds",old.effectiveEnabledElementIds,next.effectiveEnabledElementIds),
-    effectiveDrawingModifierStrokes:()=>retainMap("effectiveDrawingModifierStrokes",old.effectiveDrawingModifierStrokes,next.effectiveDrawingModifierStrokes,attribute),
-    effectiveDrawingModifierResolutions:()=>retainMap("effectiveDrawingModifierResolutions",old.effectiveDrawingModifierResolutions,next.effectiveDrawingModifierResolutions,attribute),
+    effectiveDrawingModifierStrokes:()=>retainMap("effectiveDrawingModifierStrokes",old.effectiveDrawingModifierStrokes,next.effectiveDrawingModifierStrokes,attribute,retainPaintFields),
+    effectiveDrawingModifierResolutions:()=>retainMap("effectiveDrawingModifierResolutions",old.effectiveDrawingModifierResolutions,next.effectiveDrawingModifierResolutions,attribute,retainPaintFields),
     conditionInactiveElementIds:()=>retainSet("conditionInactiveElementIds",old.conditionInactiveElementIds,next.conditionInactiveElementIds),
     // Dependent conditions can recompute their numeric operands while the
     // selected branch and reached expression structure remain unchanged.

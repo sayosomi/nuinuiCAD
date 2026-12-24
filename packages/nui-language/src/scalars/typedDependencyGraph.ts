@@ -90,7 +90,7 @@ export type TypedDependencyEndpoint =
       /** Borrowed from the same snapshot; dependency edges deduplicate spans. */
       readonly rootConstruction?: GeometryValueProgramNode;
     }
-  | { kind: "style-property"; id: string; ownerId: ElementId; name: string; statementIndex: number }
+  | { kind: "style-property"; id: string; ownerId: ElementId; property:"color"|"fill"; name: string; statementIndex: number }
   | { kind: "missing"; id: string; name: string; statementIndex: number };
 
 export type TypedDependencyEdge = {
@@ -2152,7 +2152,7 @@ export const buildTypedDependencyGraph = ({
     const key = valueProperty === "style.color" ? "color" : valueProperty === "style.fill" ? "fill" : undefined;
     const element = elementsById.get(id);
     if (!key || !element || !styleRuntime?.get(id)?.paintReads[key]) return undefined;
-    return { kind: "style-property", id: encodeIdentityTuple([id, key]), ownerId: id,
+    return { kind: "style-property", id: encodeIdentityTuple([id, key]), ownerId: id, property:key,
       name: `${element.name}#style#${key}`, statementIndex: elementStatementIndex.get(id) ?? 0 };
   };
   for (const [id, runtime] of styleRuntime ?? []) {

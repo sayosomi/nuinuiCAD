@@ -1,5 +1,5 @@
 import type { LastGoodDslDocument } from "@nuinuicad/nui-language/document";
-import { canonicalTransformationStageIdentity, proveModuleTopologyImpact, checkRuntimeDependencyActivationSelections, typedRuntimeImpactClosure, typedDependencyTopologyChangedSources, typedDependencyEndpointId, type TypedDependencyEndpoint, type RuntimeImpactSeeds, type RuntimeImpactClosure } from "@nuinuicad/nui-language";
+import { effectiveDrawingModifierRuntimeById, canonicalTransformationStageIdentity, proveModuleTopologyImpact, checkRuntimeDependencyActivationSelections, typedRuntimeImpactClosure, typedDependencyTopologyChangedSources, typedDependencyEndpointId, type TypedDependencyEndpoint, type RuntimeImpactSeeds, type RuntimeImpactClosure } from "@nuinuicad/nui-language";
 import type { PreparedRustEvaluation } from "../geometry/rustEvaluationRunner";
 import { verifySameRosterRuntimeRetention, verifyRuntimeRetention, type RuntimeRosterPlan } from "../geometry/runtimeTransition";
 import { equalFinite } from "../geometry/runtimePublicationEquality";
@@ -14,13 +14,14 @@ export const currentNativeTransition=(request:object,before:TransitionFrame,afte
   currentVerifiedNativeRuntimeFrame(before.frame,request,before.prepared)&&
   currentVerifiedNativeRuntimeFrame(after.frame,request,after.prepared);
 
+type NativePairedSeedPlan=RuntimeImpactSeeds&{beforeOnlyEndpoints?:readonly TypedDependencyEndpoint[];afterOnlyEndpoints?:readonly TypedDependencyEndpoint[]};
 type NativePairedImpact={status:"paired-impact";before:RuntimeImpactClosure;after:RuntimeImpactClosure}|
   {status:"stale-or-unissued-frame"|"unproved-dependency-graph"|"unproved-activation"};
 
 /** One paired dependency/activation boundary for every operation-owned seed
  * plan. Both independent compiler graphs must reach the same exact owners. */
 const nativePairedImpact=(request:object,before:TransitionFrame,after:TransitionFrame,
-  seeds:RuntimeImpactSeeds,independentSeeds:RuntimeImpactSeeds):NativePairedImpact=>{
+  seeds:NativePairedSeedPlan,independentSeeds:NativePairedSeedPlan):NativePairedImpact=>{
   if(!currentNativeTransition(request,before,after))return {status:"stale-or-unissued-frame"};
   if(!equalFinite(seeds,independentSeeds))return {status:"unproved-dependency-graph"};
   const old=before.frame.result,next=after.frame.result;
@@ -34,8 +35,17 @@ const nativePairedImpact=(request:object,before:TransitionFrame,after:Transition
     const impact=typedRuntimeImpactClosure(graph,seed,activation.selections);
     return impact.status==="impact"?impact.closure:null;
   };
-  const a=closure(before.compiled,old,seeds),b=closure(after.compiled,next,seeds);
-  const c=closure(before.frame.compiled,old,independentSeeds),d=closure(after.frame.compiled,next,independentSeeds);
+  // A style-property reader may enter or leave the selected Combine/Apply
+  // roster. Only exact side-specific paint endpoints are admissible here.
+  const side=(plan:NativePairedSeedPlan,side:"before"|"after"):RuntimeImpactSeeds|null=>{
+    const selected=side==="before"?plan.beforeOnlyEndpoints:plan.afterOnlyEndpoints;
+    if(selected?.some(endpoint=>endpoint.kind!=="style-property"))return null;
+    return {...plan,endpoints:[...plan.endpoints??[],...selected??[]]};
+  };
+  const oldSeeds=side(seeds,"before"),newSeeds=side(seeds,"after"),oldIndependentSeeds=side(independentSeeds,"before"),newIndependentSeeds=side(independentSeeds,"after");
+  if(!oldSeeds||!newSeeds||!oldIndependentSeeds||!newIndependentSeeds)return {status:"unproved-dependency-graph"};
+  const a=closure(before.compiled,old,oldSeeds),b=closure(after.compiled,next,newSeeds);
+  const c=closure(before.frame.compiled,old,oldIndependentSeeds),d=closure(after.frame.compiled,next,newIndependentSeeds);
   if(!a||!b||!c||!d||!equalFinite(a,c)||!equalFinite(b,d))return {status:"unproved-dependency-graph"};
   return {status:"paired-impact",before:a,after:b};
 };
@@ -104,7 +114,7 @@ export const proveNativeRepresentationRetention=(request:object,before:Transitio
 /** Generic paired seeded transition. The operation supplies independently
  * proved compiler-owned seeds on both independently built source pairs. */
 export const proveNativeSeededTransition=(
-  request:object,before:TransitionFrame,after:TransitionFrame,seeds:RuntimeImpactSeeds,independentSeeds:RuntimeImpactSeeds,stageRoster=false,attributeOwners?:readonly string[]
+  request:object,before:TransitionFrame,after:TransitionFrame,seeds:NativePairedSeedPlan,independentSeeds:NativePairedSeedPlan,stageRoster=false,attributeOwners?:readonly string[]
 ):NativeTransitionResult=>{
   let impact=nativePairedImpact(request,before,after,seeds,independentSeeds);
   if(impact.status!=="paired-impact")return impact;
@@ -153,26 +163,62 @@ export const proveNativeSeededTransition=(
       if(impact.status!=="paired-impact")return impact;
     }
   }
+  const oneSidedStyle=new Set([...seeds.beforeOnlyEndpoints??[],...seeds.afterOnlyEndpoints??[]].map(typedDependencyEndpointId));
   const reached=(id:string,graph:typeof a,closure:RuntimeImpactClosure)=>closure.endpointIds.has(id)||
-    stageRoster&&!graph.directByEndpointId.has(id)&&!graph.reverseByEndpointId.has(id);
+    (stageRoster||oneSidedStyle.has(id))&&!graph.directByEndpointId.has(id)&&!graph.reverseByEndpointId.has(id);
   if([...changed].some(id=>!reached(id,a,impact.before)||!reached(id,b,impact.after)))
     return {status:"unproved-dependency-graph"};
   // A source-proved change of transformation targets can add/remove the
   // exact affected checkpoints, not unrelated fields or geometry owners.
+  const paintFields=(graph:typeof a,closure:RuntimeImpactClosure)=>{
+    const fields=new Map<string,Set<"color"|"fill">>();
+    for(const id of closure.styleProperties){
+      const source=graph.directByEndpointId.get("style-property:"+id)?.[0]?.from??graph.reverseByEndpointId.get("style-property:"+id)?.[0]?.to;
+      if(source?.kind!=="style-property")return null;
+      const field=source.property;
+      const set=fields.get(source.ownerId)??new Set<"color"|"fill">();set.add(field);fields.set(source.ownerId,set);
+    }
+    return fields;
+  };
+  const beforePaint=paintFields(a,impact.before),afterPaint=paintFields(b,impact.after);
+  if(!beforePaint||!afterPaint||!equalFinite(beforePaint,paintFields(c,impact.before))||!equalFinite(afterPaint,paintFields(d,impact.after)))
+    return {status:"unproved-dependency-graph"};
+  const dynamicFields=new Map<string,ReadonlySet<"color"|"fill">>();
+  for(const id of new Set([...beforePaint.keys(),...afterPaint.keys()])){
+    const old=beforePaint.get(id),next=afterPaint.get(id);
+    const bothFields=new Set([...old??[]].filter(field=>next?.has(field)));
+    if(bothFields.size)dynamicFields.set(id,bothFields);
+  }
   const attributes=new Set(attributeOwners);
   if(attributes.size!==(attributeOwners?.length??0)||[...attributes].some(id=>
     !before.compiled.document.elements.some(row=>row.id===id)||!after.compiled.document.elements.some(row=>row.id===id)))
     return {status:"unproved-dependency-graph"};
-  const roster:RuntimeRosterPlan|null=stageRoster||attributes.size?currentNativeRuntimeRosterPlan(request,before.frame,before.prepared,after.frame,after.prepared):{};
+  const attributeFields=new Map<string,ReadonlySet<string>>();
+  if(attributeOwners){
+    const oldRuntime=effectiveDrawingModifierRuntimeById(before.prepared.input.elements,before.prepared.input.drawingModifiers);
+    const newRuntime=effectiveDrawingModifierRuntimeById(after.prepared.input.elements,after.prepared.input.drawingModifiers);
+    for(const id of attributes){
+      const old=oldRuntime.get(id),next=newRuntime.get(id);if(!old||!next)return {status:"unproved-dependency-graph"};
+      const fields=new Set<string>();
+      for(const field of ["visible","widthPx","lineType","color","fill","fillOpacity","background"] as const){
+        if(!equalFinite(old.resolution[field],next.resolution[field])||
+          !equalFinite((old.scalarSources as Record<string,unknown>)[field],(next.scalarSources as Record<string,unknown>)[field])||
+          !equalFinite((old.paintReads as Record<string,unknown>)[field],(next.paintReads as Record<string,unknown>)[field])||
+          field==="color"&&(!equalFinite(old.previousColorPaints,next.previousColorPaints)||!equalFinite(old.colorBaseWinner,next.colorBaseWinner)))fields.add(field);
+      }
+      attributeFields.set(id,fields);
+    }
+  }
+  const roster:RuntimeRosterPlan|null=stageRoster||attributes.size||dynamicFields.size?currentNativeRuntimeRosterPlan(request,before.frame,before.prepared,after.frame,after.prepared):{};
   if(!roster)return {status:"stale-or-unissued-frame"};
   if(Object.entries(roster.fields??{}).some(([field,change])=>{
       if(field==="transformationStageGeometry")return !stageRoster;
       if(field==="effectiveDrawingModifierStrokes"||field==="effectiveDrawingModifierResolutions")
-        return [...change.added,...change.removed].some(id=>!attributes.has(id));
+        return [...change.added,...change.removed].some(id=>!attributes.has(id)&&!dynamicFields.has(id));
       return true;
     })||roster.instanceBaseRows?.size)
     return {status:"unproved-dependency-graph"};
-  let stageScope:Parameters<typeof verifyRuntimeRetention>[4]=attributeOwners?{attributeOwners:attributes}:undefined;
+  let stageScope:Parameters<typeof verifyRuntimeRetention>[4]=attributeOwners||dynamicFields.size?{...(attributeOwners?{attributeOwners:attributes,attributeFields}:{}),styleFields:dynamicFields}:undefined;
   if(stageRoster){
     const old=canonicalTransformationStageIdentity(before.compiled),next=canonicalTransformationStageIdentity(after.compiled);
     const oldIndependent=canonicalTransformationStageIdentity(before.frame.compiled),nextIndependent=canonicalTransformationStageIdentity(after.frame.compiled);
