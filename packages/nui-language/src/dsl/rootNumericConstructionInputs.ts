@@ -5,6 +5,8 @@ import type { ScalarExpressionResolvedGeometryProperty } from "../scalars/typedE
 import type { BindingSeed, SourceNamespaceBindingResolver } from "../scalars/bindingCatalog";
 import type { ScopeId } from "../scalars/lexicalScopeIndex";
 import type { AdditionalScalarInitializer } from "../scalars/typedDeclarationAnalysis";
+import { dslValueTypeForParameterDefinition,getParameterDefinitions } from "../parameters/parameterDefinitions";
+import { parameterKeyForArg } from "./dslConstructions";
 import type { CadElement } from "../types/geometry";
 import { constructionInputMetadata, type NumericConstructionInputSourceSite } from "./dslConstructionInputMetadata";
 import { parseDslReferenceToken } from "./dslReferenceTokens";
@@ -136,6 +138,7 @@ export const rootNumericConstructionInputs = ({
       if (start !== undefined) sourceSites.push({
         statementIndex: index,
         memberSpan: { start: start + node.propertySpan.end - owner.argument.length, end: start + node.propertySpan.end },
+        receiverSpan:{start:start+node.elementNameSpan.start,end:start+node.elementNameSpan.end},
         ownerStatementIndex: owner.declaration.statementIndex,
         argument: owner.argument
       });
@@ -187,11 +190,18 @@ export const rootNumericConstructionInputs = ({
   statements.forEach((statement, index) => {
     if (!include(statement, index)) return;
     if (statement.kind === "element") {
-      for (const attr of statement.attrs) {
-        if (attr.value.includes(inputMarker) && constructionInputMetadata(statement, attr.key, schemaElementFor(index)).kind === "number") {
-          recognize(attr.value, index, attr.valueStart);
-        }
-      }
+      const candidates=statement.attrs.filter(attr=>attr.value.includes(inputMarker));
+      if(!candidates.length)return;
+      const element=schemaElementFor(index);
+      if(!element)return;
+      // The producer input must be numeric, but a consumer expression can
+      // produce any scalar kind (comparison, conditional choice/text, etc.).
+      // Use the same declared parameter schema as property binding, not the
+      // input producer's number-only metadata to classify its readers.
+      const scalarKeys=new Set(getParameterDefinitions(element).filter(definition=>
+        scalarExpressionTypeOfDslValueType(dslValueTypeForParameterDefinition(definition))!==null
+      ).map(definition=>definition.key));
+      for(const attr of candidates)if(scalarKeys.has(parameterKeyForArg(element.type,attr.key)))recognize(attr.value,index,attr.valueStart);
     } else if (isScalarConst(statement)) {
       recognize(statement.initializer, index, statement.payloadSpans.initializer?.start);
     }

@@ -1,6 +1,8 @@
 import { moduleParameterByName } from "./geometryArraySemanticAnalysis";
 import { authoredRootStructuredPointListReferences } from "./dslAuthoredGeometrySemanticSites";
 import { numericConstructionInputBindingIdFor, isRootNumericConstructionInputBinding } from "./rootNumericConstructionInputs";
+import { constructionInputMetadata } from "./dslConstructionInputMetadata";
+import { authoredLogicalStatementEnvelopeAtIndex,sourceAndCompiledMatch } from "./sourceOwnership";
 import { sourcePlacementFor } from "./dslSourceOutputProducts";
 import { geometrySetPublicDrawableExport } from "./geometrySetRuntimeSelection";
 import { resolveRecordStylePaint, resolveStyleModuleParameter } from "./dslModuleStyleParameterResolution";
@@ -625,31 +627,33 @@ const addQualifiedPathOccurrences = (
 const addConstructionInputReceiverOccurrences = (compiled: CompiledDslDocument, add: AddOccurrence) => {
   const namespace = compiled.sourceLexicalNamespace;
   const source = compiled.spans.sourceMap.source;
-  if (!namespace) return;
-  for (const edge of compiled.typedDependencyGraph?.edges ?? []) {
-    if (edge.to.kind !== "binding" || !isRootNumericConstructionInputBinding(edge.to.id) || !edge.span || edge.reason) continue;
-    const statement = compiled.statements[edge.from.statementIndex];
-    const physical = statement && exactPhysicalSpan(compiled.spans, statement, edge.span);
-    const whole = physical?.segments[0];
-    if (!whole || physical.segments.length !== 1) continue;
-    const receiver = readDslReferencePathSegments(source, whole.from, whole.to);
-    if (receiver.kind !== "valid") continue;
-    const suffix = source.slice(receiver.end, whole.to);
-    const argument = (compiled.stagedRootScalarReferenceRoles
-      ? /^#input#([A-Za-z_][A-Za-z0-9_]*)$/u
-      : /^\.input\.([A-Za-z_][A-Za-z0-9_]*)$/u).exec(suffix)?.[1];
-    if (!argument) continue;
-    const argumentStart = whole.to - argument.length;
-    const site = compiled.numericConstructionInputReferences?.get(argumentStart);
-    if (!site || site.argument !== argument || site.referenceRange.from !== argumentStart || site.referenceRange.to !== whole.to) continue;
-    const path = { absolute: receiver.absolute, segments: receiver.segments.map(segment => segment.name) };
-    const lexical = resolveSourceLexicalPathSegments(namespace, edge.from.statementIndex, path);
-    if (lexical.lookup.kind !== "resolved" || lexical.segments.length !== receiver.segments.length ||
-        lexical.lookup.declaration.statementIndex !== edge.to.statementIndex ||
-        numericConstructionInputBindingIdFor(lexical.lookup.declaration.statementId, argument) !== edge.to.id) continue;
-    for (const [index, segment] of receiver.segments.entries()) {
-      add("reference", segment.start, segment.end, declarationIdentity(compiled, lexical.segments[index]!));
-    }
+  const snapshot={normalizedSource:source,sourceRevision:compiled.spans.sourceMap.sourceRevision};
+  if(!namespace||!sourceAndCompiledMatch(snapshot,compiled))return;
+  // Edges prove a dependency, not occurrence multiplicity. Several uses of
+  // the same input in one declaration may have one deduplicated edge.
+  const edges=new Set((compiled.typedDependencyGraph?.edges??[]).flatMap(edge=>
+    edge.to.kind==="binding"&&isRootNumericConstructionInputBinding(edge.to.id)&&!edge.reason
+      ?[JSON.stringify([edge.from.statementIndex,edge.to.statementIndex,edge.to.id])]:[]));
+  for(const site of compiled.numericConstructionInputReferences?.values()??[]){
+    const {receiverRange,referenceRange,argument,sourceStatementIndex,ownerStatementIndex}=site;
+    const envelope=authoredLogicalStatementEnvelopeAtIndex(snapshot,compiled,sourceStatementIndex);
+    if(!envelope||!envelope.segments.some(segment=>segment.from<=receiverRange.from&&referenceRange.to<=segment.to))continue;
+    const receiver=readDslReferencePathSegments(source,receiverRange.from,receiverRange.to);
+    if(receiver.kind!=="valid"||receiver.end!==receiverRange.to||source.slice(referenceRange.from,referenceRange.to)!==argument||
+      source.slice(receiverRange.to,referenceRange.from)!==(compiled.stagedRootScalarReferenceRoles?"#input#":".input."))continue;
+    const path={absolute:receiver.absolute,segments:receiver.segments.map(segment=>segment.name)};
+    const lexical=resolveSourceLexicalPathSegments(namespace,sourceStatementIndex,path,{authoredRolePath:compiled.stagedRootScalarReferenceRoles});
+    if(lexical.lookup.kind!=="resolved"||lexical.segments.length!==receiver.segments.length||lexical.lookup.declaration.statementIndex!==ownerStatementIndex)continue;
+    const metadata=constructionInputMetadata(lexical.lookup.declaration.statement,argument);
+    if(metadata.kind!=="number"||!metadata.authored||metadata.authored.source!==site.authoredSource)continue;
+    const owner=lexical.lookup.declaration.statement;
+    const attr=owner.kind==="element"?owner.attrs.find(row=>row.key===argument):undefined;
+    const declaration=attr&&exactPhysicalSpan(compiled.spans,owner,{start:attr.keyStart,end:attr.keyStart+argument.length});
+    if(declaration?.segments.length!==1||declaration.segments[0]!.from!==site.declarationRange.from||
+      declaration.segments[0]!.to!==site.declarationRange.to)continue;
+    const bindingId=numericConstructionInputBindingIdFor(lexical.lookup.declaration.statementId,metadata.parameterKey);
+    if(!edges.has(JSON.stringify([sourceStatementIndex,ownerStatementIndex,bindingId])))continue;
+    for(const [index,segment] of receiver.segments.entries())add("reference",segment.start,segment.end,declarationIdentity(compiled,lexical.segments[index]!));
   }
 };
 

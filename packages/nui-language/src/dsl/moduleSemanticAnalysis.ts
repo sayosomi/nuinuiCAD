@@ -6441,6 +6441,7 @@ export const analyzeModuleSemantics = (input: ModuleSemanticAnalysisInput): Modu
       numericConstructionInputSites.push({
         statementIndex,
         memberSpan: { start: reference.propertySpan.end - inputMember.length, end: reference.propertySpan.end },
+        receiverSpan:reference.elementNameSpan,
         ownerStatementIndex: declaration.statementIndex,
         argument: inputMember
       });

@@ -353,6 +353,25 @@ describe("numeric construction-input source navigation", () => {
     expect(queryDslDefinition({ ...query, source: { ...query.source, normalizedSource: source.replace("dx: ", "dy: ") } })).toBeNull();
   });
 
+  it("#2946 publishes every numeric input receiver in nonnumeric scalar properties",()=>{
+    const source=["nui 1","namespace G {","point P=coordinate(x:7,y:0)","}",
+      "line Loop=polyline(points:[(0,0),(10,0),(10,10)],closed:(G::P#input#x==7 && G::P#input#x>0))",
+      'text Label=label(text:if(G::P#input#x==7){"yes"}else{"no"},anchor:(0,0),size:3)',
+      "arc Turn=arc(center:(0,0),radius:5,start:0,end:90,direction:if(G::P#input#x==7){@counterclockwise}else{@clockwise})"].join("\n");
+    const compiled=compileAuthored(source),snapshot={normalizedSource:source,sourceRevision:7};
+    expect(errorCodes(compiled)).toEqual([]);
+    const positions=[...source.matchAll(/G::P#input#x/g)].map(match=>match.index+"G::".length);
+    expect(positions).toHaveLength(4);
+    const references=queryDslReferences({source:snapshot,position:source.indexOf("point P")+7,semantic:{sourceRevision:7,sourceText:source,compiled}});
+    expect(references?.referenceRanges).toEqual(positions.map(from=>({from,to:from+1})));
+    for(const from of positions){
+      expect(queryDslDefinition({source:snapshot,position:from,semantic:{sourceRevision:7,compiled}})?.declarationRange)
+        .toEqual({from:source.indexOf("point P")+6,to:source.indexOf("point P")+7});
+      const argument=from+"P#input#".length,owner=source.indexOf("x:7");
+      expect(queryDslDefinition({source:snapshot,position:argument,semantic:{sourceRevision:7,compiled}})?.declarationRange).toEqual({from:owner,to:owner+1});
+    }
+  });
+
   it("does not navigate to an exported geometry's private input or an omitted input", () => {
     const source = [
       "nui 1",

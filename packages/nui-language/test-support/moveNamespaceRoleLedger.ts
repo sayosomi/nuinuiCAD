@@ -2,6 +2,7 @@ import { allConstructionSpecs } from "../src/dsl/dslConstructions";
 import type { DslStatement } from "../src/dsl/dslTypes";
 import type { CadElement } from "../src/types/geometry";
 import type { InventoryRole } from "./identifierAuthoredInventory";
+import { identifierConstructionProofs } from "./identifierConstructionProofs";
 import { registryLedger, structuredLedger } from "./identifierRoleLedgerRows";
 
 /** #2946: moving a declaration and reading a declaration from a different
@@ -93,6 +94,7 @@ export const verifyMoveReaderLedger = (
   if(new Set(inventory.map(row=>row.id)).size!==inventory.length||new Set(rows.map(row=>row.id)).size!==rows.length)
     throw Error("Duplicate move role");
   const byId=new Map(rows.map(row=>[row.id,row]));
+  const expectedReceipts=new Map<string,string>();
   for(const required of inventory){
     const row=byId.get(required.id);
     if(!row||row.shape!==required.shape)throw Error("Missing/changed move reader role "+required.id);
@@ -101,13 +103,41 @@ export const verifyMoveReaderLedger = (
       const current=row.dispositions?.[kind]?.[direction];
       if(!current?.reason.trim())throw Error("Missing move disposition "+link);
       if(current.status==="migration-needed"&&complete)throw Error("Unmigrated move reader "+link);
-      if((current.status==="proved"||current.status==="known-unsupported")&&!receipts.get(current.evidence)?.has(link))
-        throw Error("Missing exact move reader proof "+link);
+      if(current.status==="proved"||current.status==="known-unsupported"){
+        if(!receipts.get(current.evidence)?.has(link))throw Error("Missing exact move reader proof "+link);
+        expectedReceipts.set(link,current.evidence);
+      }
     }
     byId.delete(required.id);
   }
   if(byId.size)throw Error("Unknown move role "+[...byId.keys()][0]);
+  for(const [evidence,links] of receipts)for(const link of links){
+    if(expectedReceipts.get(link)!==evidence)throw Error("Unclaimed/mismatched move reader proof "+link);
+  }
 };
+
+/** Independent authored fixture catalog, shared with the construction reader
+ * tests. No query result or supported-state label generates these fixtures. */
+export const moveConstructionReaderFixtures=identifierConstructionProofs.filter(proof=>
+  proof.id.startsWith("construction.")&&/^(point|line|path|curve|arc|text|image) Result=/.test(proof.source));
+const fixtureRoles=new Set(moveConstructionReaderFixtures.flatMap(proof=>proof.roles));
+const constructionInboundRole=(row:InventoryRole)=>{
+  const [kind,special]=row.shape.split("/");
+  return kind==="number"||kind==="boolean"||kind==="choice"||kind==="text"||kind==="reference"||kind==="lineReference"||kind==="lineReferenceList"||
+    kind==="pointReferenceList"||kind==="lineEndpointReference"||special==="intermediates";
+};
+const provedConstruction=(evidence:string,reason:string):Disposition=>({status:"proved",evidence,reason});
+export const stage34ConstructionReaderRows:readonly MoveReaderRole[]=moveReaderLedger.map(row=>{
+  if(!fixtureRoles.has(row.id))return row;
+  const dispositions={single:{...row.dispositions.single},namespace:{...row.dispositions.namespace}};
+  for(const kind of moveKinds){
+    dispositions[kind]["inside-to-outside"]=provedConstruction("construction-outgoing-"+kind,
+      "Exact independently authored construction fixtures; preserve scalar and geometry readers for admitted scopes and verify existing target refusal otherwise.");
+    if(constructionInboundRole(row))dispositions[kind]["outside-to-inside"]=provedConstruction("construction-inbound-"+kind,
+      "Direct receiver or numeric authored-input/evaluated-value reader; independently move every geometry receiver in each fixture, including existing scope refusals.");
+  }
+  return {...row,dispositions};
+});
 
 /** The compiler's construction registry and independently authored statement
  * position inventory supply the target census. Non-construction runtime
