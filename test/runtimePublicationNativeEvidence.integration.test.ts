@@ -101,6 +101,23 @@ it("#3013 native evidence is tied to the actual process response and exact prepa
     // an endpoint calculation does not authorize the edit: exact native
     // replay/retention still sees the change. Identity and kind do not pass.
     expect(verifyRuntimeScheduleCensus(compiled,prepared,a.observation.result)).toEqual({status:"independent-schedule-matches"});
+    const arc=[...a.observation.result.computedGeometryValues!].find(([,row])=>row.value.kind==="arcLine")!;
+    if(arc[1].value.kind!=="arcLine")throw Error("arc value fixture missing");
+    const updateArc=(sweep:number)=>{
+      const altered=new Map(a.observation.result.computedGeometryValues);
+      altered.set(arc[0],{...arc[1],value:{...arc[1].value,sweepAngleDeg:sweep}} as typeof arc[1]);
+      return {...a.observation.result,computedGeometryValues:altered};
+    };
+    for(const sweep of [Infinity,-Infinity,NaN])expect(verifyRuntimeScheduleCensus(compiled,prepared,updateArc(sweep)))
+      .toEqual({status:"malformed-schedule-publication",field:"computedGeometryValues"});
+    expect(verifyRuntimeScheduleCensus(compiled,prepared,updateArc(-arc[1].value.sweepAngleDeg)))
+      .toEqual({status:"schedule-mismatch",fields:["computedGeometryValues"]});
+    expect(verifyRuntimeScheduleCensus(compiled,prepared,updateArc(arc[1].value.sweepAngleDeg+1e-12)))
+      .toEqual({status:"independent-schedule-matches"});
+    const duplicate=[...[...a.observation.result.computedGeometryValues!], [arc[0],{...arc[1],value:{kind:"wrong"}}],arc];
+    expect(verifyRuntimeScheduleCensus(compiled,prepared,{...a.observation.result,computedGeometryValues:duplicate as never}))
+      .toEqual({status:"malformed-schedule-publication",field:"computedGeometryValues"});
+
     const alteredGeometry=new Map(a.observation.result.computedGeometry);
     const railBefore=alteredGeometry.get(railId)!;
     if(railBefore.kind!=="line")throw Error("wrong fixture kind");
@@ -115,7 +132,7 @@ it("#3013 native evidence is tied to the actual process response and exact prepa
     const malformedPoint=new Map(a.observation.result.computedGeometry);
     malformedPoint.set(pointRow[0],{...pointRow[1],x:"finite-calculation"} as never);
     expect(verifyRuntimeScheduleCensus(compiled,prepared,{...a.observation.result,computedGeometry:malformedPoint}))
-      .toEqual({status:"schedule-mismatch",fields:["computedGeometry"]});
+      .toEqual({status:"malformed-schedule-publication",field:"computedGeometry"});
     const rail=[...a.observation.result.computedGeometry.values()].find(row=>row.name==="Rail");
     expect(rail?.kind==="line"&&rail.length).toBe(10);
     const altered=structuredClone(first.payload) as EvaluationPayload;
@@ -190,7 +207,7 @@ it("#3013 independent compiler schedule checks generated occurrence, stage and s
     const badRow={...rows[0]} as Partial<typeof rows[number]>;
     delete badRow.occurrencePath;
     expect(verifyRuntimeScheduleCensus(doc,prepared,{...native,forGroupGeneratedRows:[badRow as typeof rows[number],...rows.slice(1)]}))
-      .toEqual({status:"unproved-generated-owner"});
+      .toEqual({status:"malformed-schedule-publication",field:"forGroupGeneratedRows"});
     expect(verifyRuntimeScheduleCensus(doc,prepared,{...native,forGroupGeneratedRows:rows.slice(1)}))
       .toEqual({status:"schedule-mismatch",fields:["forGroupGeneratedRows"]});
     expect(verifyRuntimeScheduleCensus(doc,prepared,{...native,forGroupGeneratedRows:[{...rows[0]!,iterationIndex:999},...rows.slice(1)]}))

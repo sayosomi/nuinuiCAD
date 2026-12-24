@@ -1,5 +1,5 @@
 import { evaluationPayloadToResult, isComputedGeometryPublicationShape, isComputedGeometryValuePublicationShape, isMirrorCopyPreviewPublicationShape, isGeneratedOccurrencePublicationShape, ScalarOutputDecodeError, DrawingModifierInspectionDecodeError, type EvaluationPayload } from "./evaluationPayload";
-import { equalFinite } from "./runtimePublicationEquality";
+import { equalFinite, isRuntimePublicationData } from "./runtimePublicationEquality";
 import type { EvaluationResultWithDrawingModifierInspection } from "../model/drawingModifierInspectionRuntime";
 import type { PreparedRustEvaluation } from "./rustEvaluationRunner";
 import type { EvaluationResult } from "./evaluationTypes";
@@ -81,12 +81,50 @@ export type PublicationRefusal =
 
 type DecodedPublication = { status: "decoded"; result: EvaluationResultWithDrawingModifierInspection } | PublicationRefusal;
 
+/** Validate the canonical decoded collection and finite row shapes before
+ * any direct result projection. The same schema owner guards both native
+ * wire decoding and independently supplied schedule evidence. A map-shaped
+ * iterable or duplicate array must never become a Map by normalization. */
+export const validateDecodedRuntimePublication=(result:EvaluationResultWithDrawingModifierInspection):{status:"valid-decoded-publication"}|PublicationRefusal=>{
+  try{
+    if(!result||Object.getPrototypeOf(result)!==Object.prototype||
+      Reflect.ownKeys(result).some(key=>typeof key!=="string"||!Object.hasOwn(runtimePublicationFields,key)||
+        !Object.hasOwn(Object.getOwnPropertyDescriptor(result,key)??{},"value")))return {status:"malformed-publication"};
+  }catch{return {status:"malformed-publication"};}
+  for(const field of fields){
+    const {collection,validation,required}=fieldPolicy(field);
+    const malformed=()=>({status:"malformed-publication",field} as const);
+    try{
+      const table=Object.getOwnPropertyDescriptor(result,field)?.value;
+      if(table===undefined){if(required)return malformed();continue;}
+      if(collection==="map"&&(!(table instanceof Map)||Object.getPrototypeOf(table)!==Map.prototype||Reflect.ownKeys(table).length||
+        [...table.keys()].some(key=>typeof key!=="string"||key.length===0)))return malformed();
+      if(collection==="set"&&(!(table instanceof Set)||Object.getPrototypeOf(table)!==Set.prototype||Reflect.ownKeys(table).length||
+        [...table].some(id=>typeof id!=="string"||!id)))return malformed();
+      if(collection==="ordered"&&!Array.isArray(table))return malformed();
+      // Reject non-finite values and malformed nested collections before any
+      // schedule projector can replace numeric magnitude or rebuild a map.
+      if(!isRuntimePublicationData(table))return malformed();
+      if(field==="evaluationLimitIndex"&&(typeof table!=="number"||!Number.isSafeInteger(table)||table<0))return malformed();
+      if(validation==="drawable"&&(!(table instanceof Map)||[...table.values()].some(row=>!isComputedGeometryPublicationShape(row))))return malformed();
+      if(validation==="instance-drawables"&&(!(table instanceof Map)||[...table.values()].some(rows=>
+        !Array.isArray(rows)||rows.some(row=>!isComputedGeometryPublicationShape(row)))))return malformed();
+      if(validation==="immutable-value"&&(!(result.computedGeometryValues instanceof Map)||[...result.computedGeometryValues.values()].some(row=>
+        !row||!isComputedGeometryValuePublicationShape(row.value))))return malformed();
+      if(validation==="mirror-preview"&&(!(table instanceof Map)||[...table.values()].some(row=>!isMirrorCopyPreviewPublicationShape(row))))return malformed();
+      if(validation==="generated-occurrences"&&!isGeneratedOccurrencePublicationShape(table))return malformed();
+    }catch{return malformed();}
+  }
+  return {status:"valid-decoded-publication"};
+};
+
 /** Audit the complete wire cardinality before any Map/Set may erase rows.
  * Existing specialized parsers still own the schema for their fields.
  * This receipt proves decoding, NOT completeness against compiler owners. */
 export const inspectRuntimePublication = (raw: EvaluationPayload): DecodedPublication => {
   if (!raw || typeof raw !== "object" || Array.isArray(raw) ||
-      Object.keys(raw).some(field => !Object.hasOwn(runtimePublicationFields, field))) return { status: "malformed-publication" };
+      Reflect.ownKeys(raw).some(field => typeof field!=="string"||!Object.hasOwn(runtimePublicationFields, field)||
+        !Object.hasOwn(Object.getOwnPropertyDescriptor(raw,field)??{},"value"))) return { status: "malformed-publication" };
   for (const field of fields) {
     const policy=fieldPolicy(field);
     if(policy.required && (raw[field]===undefined || (policy.collection!=="scalar"&&!Array.isArray(raw[field])))) {
@@ -100,27 +138,14 @@ export const inspectRuntimePublication = (raw: EvaluationPayload): DecodedPublic
     const value = raw[field], collection = fieldPolicy(field).collection;
     if (value !== undefined && collection !== "scalar" && !Array.isArray(value)) return { status: "malformed-publication", field };
     // Validate protocol data is finite before a specialized parser can discard an invalid row.
-    if (!equalFinite(value, value)) return { status: "malformed-publication", field };
+    if (!isRuntimePublicationData(value,false)) return { status: "malformed-publication", field };
   }
   try {
     const result = evaluationPayloadToResult(raw);
+    const schema=validateDecodedRuntimePublication(result);
+    if(schema.status!=="valid-decoded-publication")return schema;
     for (const field of fields) {
-      const {collection,validation}=fieldPolicy(field);
-      const table=result[field];
-      if(collection==="map"&&table!==undefined&&(!(table instanceof Map)||
-          [...table.keys()].some(key=>typeof key!=="string"||key.length===0)))return {status:"malformed-publication",field};
-      if (validation==="drawable" && (!(table instanceof Map) ||
-          [...table.values()].some(row=>!isComputedGeometryPublicationShape(row)))) return {status:"malformed-publication",field};
-      if (validation==="instance-drawables" && (!(table instanceof Map) || [...table.values()].some(rows=>
-          !Array.isArray(rows)||rows.some(row=>!isComputedGeometryPublicationShape(row))))) return {status:"malformed-publication",field};
-      if(validation==="immutable-value"&&(!(result.computedGeometryValues instanceof Map)||[...result.computedGeometryValues.values()].some(row=>
-          !row||!isComputedGeometryValuePublicationShape(row.value))))return {status:"malformed-publication",field};
-      if(validation==="mirror-preview"&&(!(table instanceof Map)||[...table.values()].some(row=>
-          !isMirrorCopyPreviewPublicationShape(row))))return {status:"malformed-publication",field};
-      if(validation==="generated-occurrences"&&!isGeneratedOccurrencePublicationShape(table))return {status:"malformed-publication",field};
-      if (validation==="primitive"&&collection==="set"&& (!(table instanceof Set)||[...table].some(id=>typeof id!=="string"||!id))) {
-        return {status:"malformed-publication",field};
-      }
+      const {collection}=fieldPolicy(field);
       if ((collection === "map" || collection === "set") && !sameCardinality(raw, result, field)) {
         return { status: "duplicate-publication", field };
       }

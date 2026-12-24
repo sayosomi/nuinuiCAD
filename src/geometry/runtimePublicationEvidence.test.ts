@@ -4,9 +4,9 @@ import { evaluationPayloadToResult } from "./evaluationPayload";
 import { prepareRustEvaluation } from "./rustEvaluationRunner";
 import {
   compareObservedRuntimeReplay, compareRuntimeReplay, decodeRuntimePublicationWithLegacyCardinality,
-  inspectRuntimePublication, observeRuntimePublication, replayCurrentPreparedRuntime, runtimePublicationFields
+  inspectRuntimePublication, validateDecodedRuntimePublication, observeRuntimePublication, replayCurrentPreparedRuntime, runtimePublicationFields
 } from "./runtimePublicationEvidence";
-import { equalFinite } from "./runtimePublicationEquality";
+import { equalFinite, isRuntimePublicationData } from "./runtimePublicationEquality";
 import { evaluateConditionExpressionWithTrace } from "../scalars/conditionEvaluationTrace";
 
 const payload = (): EvaluationPayload => ({
@@ -28,6 +28,25 @@ describe("runtime publication evidence (consistency, not edit authority)", () =>
     expect(runtimePublicationFields.effectiveDrawingModifierResolutions.role).toBe("inspection");
     expect(runtimePublicationFields.labelPresentation.role).toBe("presentation");
     expect(inspectRuntimePublication(payload()).status).toBe("decoded");
+  });
+
+  it("validates all decoded collection domains and rejects non-wire data before projection",()=>{
+    const result=evaluationPayloadToResult(payload());
+    expect(validateDecodedRuntimePublication(result)).toEqual({status:"valid-decoded-publication"});
+    for(const [field,policy] of Object.entries(runtimePublicationFields)){
+      if(policy.collection==="scalar")continue;
+      const malformed={...result,[field]:policy.collection==="ordered"?new Map():[]};
+      expect(validateDecodedRuntimePublication(malformed)).toEqual({status:"malformed-publication",field});
+    }
+    const point=result.computedGeometry.get("p")!;
+    expect(validateDecodedRuntimePublication({...result,computedGeometry:new Map([["p",{...point,untrusted:Symbol("x")} as never]])}))
+      .toEqual({status:"malformed-publication",field:"computedGeometry"});
+    const cyclic:Record<string,unknown>={};cyclic.self=cyclic;
+    expect(isRuntimePublicationData(cyclic)).toBe(false);
+    expect(isRuntimePublicationData({get bad(){throw Error("must not read");}})).toBe(false);
+    expect(isRuntimePublicationData({fn:()=>0})).toBe(false);
+    expect(isRuntimePublicationData(new class extends Map<string,unknown>{}())).toBe(false);
+    const shared={x:0};expect(isRuntimePublicationData([shared,shared])).toBe(true);
   });
 
   it.each(["computedGeometry", "evaluatedElementIds", "effectiveVisibleElementIds", "effectiveEnabledElementIds"] as const)(

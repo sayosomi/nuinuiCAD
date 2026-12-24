@@ -7,7 +7,7 @@ import { prepareRustEvaluation, type PreparedRustEvaluation } from "./rustEvalua
 import { equalFinite } from "./runtimePublicationEquality";
 import { generatedOccurrenceTemplateIndex } from "./runtimePublicationOwners";
 import { effectiveDrawingModifierResolutionsFromResult } from "../model/drawingModifierInspection";
-import { runtimePublicationFields } from "./runtimePublicationEvidence";
+import { runtimePublicationFields, validateDecodedRuntimePublication } from "./runtimePublicationEvidence";
 import type { ConditionEvaluationTrace } from "../scalars/conditionEvaluationTrace";
 import type { BindingVersionRuntimeHistory } from "../scalars/linearMutationEvaluator";
 
@@ -31,7 +31,7 @@ const geometryShape = (value:unknown):unknown => {
   return Object.fromEntries(Object.entries(value).map(([key,item])=>[key,
     typeof item==="number"&&Number.isFinite(item)&&calculationFields.has(key)?finiteCalculation:
     // Direction of an arc is discrete even when its sweep is computed.
-    key==="sweepAngleDeg"&&typeof item==="number"?Math.sign(item):geometryShape(item)]));
+    key==="sweepAngleDeg"&&typeof item==="number"&&Number.isFinite(item)?Math.sign(item):geometryShape(item)]));
 };
 const scalarValue=(value:ScalarValue|undefined):unknown=>value?.kind==="number"&&Number.isFinite(value.value)
   ?{...value,value:finiteCalculation}:value;
@@ -84,6 +84,7 @@ const projectors={
 type ScheduleField=keyof typeof projectors;
 export type RuntimeScheduleCensusResult={status:"independent-schedule-matches"}|
   {status:"schedule-mismatch";fields:ScheduleField[]}|
+  {status:"malformed-schedule-publication";field?:ScheduleField}|
   {status:"input-mismatch"|"unsupported-inspection"|"schedule-evaluation-failed"|"unproved-generated-owner"};
 
 /** The dynamic compiler schedule witness uses the existing independent
@@ -95,7 +96,8 @@ export const verifyRuntimeScheduleCensus=(compiled:LastGoodDslDocument,prepared:
   const options=buildEvaluationOptions({compiledDocument:compiled,evaluationLimitIndex:compiled.document.evaluationLimitIndex});
   const expectedInput=prepareRustEvaluation(compiled.document.elements,options);
   if(!prepared.rustEligible||!expectedInput.rustEligible||!equalFinite(prepared.input,expectedInput.input))return {status:"input-mismatch"};
-  if(!native||!Array.isArray(native.errors)||native.geometryValueErrors!==undefined&&!Array.isArray(native.geometryValueErrors))return {status:"schedule-evaluation-failed"};
+  const schema=validateDecodedRuntimePublication(native);
+  if(schema.status!=="valid-decoded-publication")return {status:"malformed-schedule-publication",...(schema.status==="malformed-publication"&&schema.field?{field:schema.field}:{})};
   if(native.inspectionResult||native.localLoopInspectionResult||native.generatedLegacyRangeInspectionResult||native.moduleLoopInspectionBatchResult)
     return {status:"unsupported-inspection"};
   const expected=evaluateElements(compiled.document.elements,options);
