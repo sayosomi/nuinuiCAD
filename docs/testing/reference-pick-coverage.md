@@ -38,7 +38,7 @@ NUINUICAD_PICK_NATIVE_ALL_SCOPES=1 npx vitest run \
 ```
 
 Each actual native case checks candidate selection, fresh process-custody
-proof, one precise Source write, evaluation and Undo. Separate controls
+proof, one precise Source write, evaluation and Undo/Redo. Separate controls
 exercise valid partial/occupied/release, incorrect payloads in both frames,
 a genuine earlier same-input response and a changed saved dependency.
 The end-to-end full-scope local audit is not repeated mechanically in every

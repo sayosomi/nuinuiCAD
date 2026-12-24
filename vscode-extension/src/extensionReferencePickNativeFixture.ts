@@ -44,6 +44,7 @@ export const setupNative = async <R>(raw: string, key: string | number, value: s
     pickListenerCount: () => number;
     waitForPickRetirement: (idleListenerCount: number) => Promise<void>;
     undo: () => Promise<unknown>;
+    redo: () => Promise<unknown>;
   }) => Promise<R>, existingDirectory?: string, rootOnDisk?: string, savedLibrary = library,
   prepareSavedDependencies?: (dir: string) => Promise<void>, options?: { namespaceTransition?: true; nativeTransition?: true }) => {
     const dir = existingDirectory ?? realpathSync(await mkdtemp(join(tmpdir(), "nui-2570-s2a-")));
@@ -75,6 +76,7 @@ export const setupNative = async <R>(raw: string, key: string | number, value: s
       mocks.showTextDocument.mockResolvedValue(editor);
       const patches: {from: number; to: number; text: string}[] = [];
       const undoStack: string[] = [];
+      const redoStack: string[] = [];
       const apply = (text: string, reason?: number) => {
         doc.setSourceText(text);
         doc.version++;
@@ -90,15 +92,19 @@ export const setupNative = async <R>(raw: string, key: string | number, value: s
         patches.push(edit);
         const before = doc.getText();
         undoStack.push(before);
+        redoStack.length=0;
         apply(before.slice(0, edit.from) + edit.text + before.slice(edit.to));
         return true;
       });
       // Completed operands still take the ordinary editor command route.
       mocks.executeCommand.mockImplementation(async (name, args) => {
-        if (name === "undo") {
-          const previous = undoStack.pop();
-          if (previous === undefined) throw new Error("No committed editor transaction to undo");
-          apply(previous, 1);
+        if (name === "undo" || name === "redo") {
+          const fromStack=name==="undo"?undoStack:redoStack;
+          const toStack=name==="undo"?redoStack:undoStack;
+          const next=fromStack.pop();
+          if(next===undefined)throw new Error("No committed editor transaction to "+name);
+          toStack.push(doc.getText());
+          apply(next,name==="undo"?1:2);
           return true;
         }
         if (name !== "editor.action.insertSnippet") return undefined;
@@ -108,6 +114,7 @@ export const setupNative = async <R>(raw: string, key: string | number, value: s
         patches.push(edit);
         const before = doc.getText();
         undoStack.push(before);
+        redoStack.length=0;
         apply(before.slice(0, edit.from) + edit.text + before.slice(edit.to));
         return true;
       });
@@ -233,7 +240,7 @@ export const setupNative = async <R>(raw: string, key: string | number, value: s
           mocks.showErrorMessage.mockImplementation(originalError ?? (() => undefined));
         }
       };
-      return await action({ run, replies, runAndWaitForPickStart, proof: { from, to }, doc, editor, panel: canvas, emit, patches, host, rust, savedPath: lib, undo: async () => vscode.commands.executeCommand("undo"),
+      return await action({ run, replies, runAndWaitForPickStart, proof: { from, to }, doc, editor, panel: canvas, emit, patches, host, rust, savedPath: lib, undo: async () => vscode.commands.executeCommand("undo"),redo: async () => vscode.commands.executeCommand("redo"),
         pickListenerCount: () => listeners.size, waitForPickRetirement, currentDraftAt, currentCompleted,
         acknowledge: async () => receive({ type: "webviewAuthoritativeDocumentReady", documentVersion: doc.version })
       });

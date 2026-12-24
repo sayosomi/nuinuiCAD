@@ -983,7 +983,7 @@ describe("#2570 S2a registered transformCopy slot command (contract fixture)", (
       const from=complete.indexOf(key+":"+old,complete.indexOf(" Work"))+key.length+1;
       const previous=mode==="release"?"<?>":old;
       const raw=complete.slice(0,from)+previous+complete.slice(from+old.length);
-      await setupNative(raw,from,previous,async({doc,runAndWaitForPickStart,emit,patches,pickListenerCount,waitForPickRetirement,currentCompleted,rust,undo})=>{
+      await setupNative(raw,from,previous,async({doc,runAndWaitForPickStart,emit,patches,pickListenerCount,waitForPickRetirement,currentCompleted,rust,undo,redo})=>{
         const idle=pickListenerCount(),request=await runAndWaitForPickStart();
         const pick=request.graphSnapshot?.result;
         if(pick?.status!=="started")throw Error("Missing native ordinary graph");
@@ -1000,6 +1000,8 @@ describe("#2570 S2a registered transformCopy slot command (contract fixture)", (
         const result=evaluationPayloadToResult(await rust.evaluate(compiled.document.elements,buildEvaluationOptions({compiledDocument:compiled,evaluationLimitIndex:undefined})));
         expect(result.errors).toEqual([]);
         await undo();expect(doc.getText()).toBe(raw);
+        await redo();expect(doc.getText()).toBe(edited);
+        await currentCompleted(edited);
         wire.mockRestore();
       },undefined,undefined,undefined,undefined,{nativeTransition:true});
     },60000
@@ -1015,7 +1017,7 @@ describe("#2570 S2a registered transformCopy slot command (contract fixture)", (
       const raw=ordinaryConstructionFixture(form,true);
       const old=editState==="occupied"?"A":"<?>";
       const from=raw.indexOf("start:"+old,raw.indexOf(" Work"))+6;
-      await setupNative(raw,from,old,async({doc,runAndWaitForPickStart,emit,patches,pickListenerCount,waitForPickRetirement,savedPath,undo})=>{
+      await setupNative(raw,from,old,async({doc,runAndWaitForPickStart,emit,patches,pickListenerCount,waitForPickRetirement,savedPath,undo,redo})=>{
         const idle=pickListenerCount(),request=await runAndWaitForPickStart();
         const pick=request.graphSnapshot?.result;
         if(pick?.status!=="started")throw Error("Missing native ordinary graph");
@@ -1043,7 +1045,10 @@ describe("#2570 S2a registered transformCopy slot command (contract fixture)", (
           expect(count).toBe(2);
           expect(doc.getText()).toBe(mode==="valid"?raw.slice(0,from)+"C"+raw.slice(from+old.length):raw);
           expect(patches).toHaveLength(mode==="valid"?1:0);
-          if(mode==="valid"){await undo();expect(doc.getText()).toBe(raw);}
+          if(mode==="valid"){
+            const edited=doc.getText();await undo();expect(doc.getText()).toBe(raw);
+            await redo();expect(doc.getText()).toBe(edited);
+          }
         }finally{
           spy.mockRestore();
           if(mode==="saved-stale")await writeFile(savedPath,saved);
