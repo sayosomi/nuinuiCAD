@@ -565,7 +565,23 @@ namespace Inner {
           sourceDocumentId: documentIdFromHost("file:///spelling/lib.nui") }
       });
       expect(effectiveId).not.toBe(rootPoint.id);
-      expect(queryDslReferenceSpellingEdits(source, compiled, text.lastIndexOf(reference))).toEqual({});
+      // #2985: the namespace-qualified receiver is now proved, while the
+      // identically named root namespace is still not a legal substitute.
+      const from=text.lastIndexOf(reference),expanded="::Inner::Front";
+      expect(queryDslReferenceSpellingEdits(source,compiled,from).expand)
+        .toEqual({from,to:from+"Front".length,expectedText:"Front",newText:expanded});
+      const qualified=await compileGraph(text.slice(0,from)+expanded+text.slice(from+"Front".length));
+      const [nextIndex,nextProbe]=element(qualified.compiled,"Probe");
+      const nextId=qualified.compiled.statementMap?.statementIdByStatementIndex?.get(nextIndex);
+      expect(sourceSemantic(qualified.compiled)?.rootGeometryReferencesByStatementId.get(nextId!)?.find(s=>s.parameterKey==="fromPoint")?.reference.target)
+        .toMatchObject({kind:"deferredModuleExport",instanceStatementIndex:site?.reference.target?.kind==="deferredModuleExport"?site.reference.target.instanceStatementIndex:undefined});
+      const nextActual=effective(qualified.compiled,nextProbe.id,"fromPoint");
+      const nextAnchor=nextProbe.type==="offsetPoint"?nextProbe.fromPoint:undefined;
+      const nextEffectiveId=nextActual&&"elementId" in nextActual?nextActual.elementId:nextAnchor?.mode==="reference"?nextAnchor.pointId:undefined;
+      const nextOrigin=nextEffectiveId?qualified.compiled.moduleMaterialization?.originByRuntimeElementId.get(nextEffectiveId):undefined;
+      expect(nextOrigin?.sourceDocumentId).toBe(origin?.sourceDocumentId);
+      expect(nextOrigin?.sourceStatementIndex).toBe(origin?.sourceStatementIndex);
+      expect(queryDslReferenceSpellingEdits(qualified.source,qualified.compiled,from+expanded.length-1).shorten?.newText).toBe("Front");
     }
   });
 });

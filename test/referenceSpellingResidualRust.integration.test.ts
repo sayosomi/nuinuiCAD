@@ -220,3 +220,63 @@ it.each([
   expect(queryDslReferenceSpellingEdits(after.source,after.compiled,from+newText.lastIndexOf("::")+2).shorten?.newText).toBe(oldText);
   expect(await observe(after)).toEqual(await observe(before));
 });
+
+it.each([false,true])("#2985 S3 preserves distinct saved instance origins across nested forwarding (namespace=%s)",async(nested)=>{
+  const rootId=documentIdFromHost("file:///spell-forward/root.nui");
+  const libId=documentIdFromHost("file:///spell-forward/lib.nui");
+  const otherId=documentIdFromHost("file:///spell-forward/other.nui");
+  const library=(x:number)=>["nui 1","export module Wrap() {","instance Next=Mid()","export { A: Next.A }","}",
+    "module Mid() {","instance Inner=Shape()","export { A: Inner.A }","}",
+    "module Shape() {",`point A=coordinate(x:${x},y:4)`,"export { A: A }","}"].join("\n");
+  const body=["instance Cut=lib::Wrap()","instance Other=other::Wrap()","point Read=offset(from: Cut.A,dx:1,dy:0)",
+    "point Decoy=offset(from: Other.A,dx:1,dy:0)"];
+  const text=["nui 1",'import "./lib.nui" as lib','import "./other.nui" as other',
+    ...(nested?["namespace First {","namespace Second {","namespace Third {",...body,"}","}","}"]:body)].join("\n");
+  const ids=(normalizedSource:string,prefix:string)=>new Map(parseDslSnapshot({normalizedSource,sourceRevision:1},true,true).statements.map((_,i)=>[i,prefix+i]));
+  const rootIds=ids(text,"forward-root:"),savedIds=ids(library(3),"forward-saved:");
+  const compile=async(normalizedSource:string,sourceRevision:number)=>{
+    const source={kind:"root-current" as const,documentId:rootId,normalizedSource,sourceRevision};
+    const graph=await buildMultiDocumentImportGraph({root:source,stagedAuthoredEndpoint:true,namespaceTransition:true,
+      rootStatementIdByStatementIndex:rootIds,savedDependencyStatementIdsForDocument:()=>savedIds,
+      declarationContributors:[moduleDeclarationContributor],loader:{loadSavedDependency:async(_importer,path)=>{
+        const remote=path==="./other.nui",documentId=remote?otherId:libId;
+        return {status:"loaded" as const,snapshot:{kind:"dependency-saved" as const,documentId,
+          normalizedSource:library(remote?90:3),savedSourceFingerprint:savedSourceFingerprintFromHost(remote?"other-v1":"lib-v1")}};
+      }}});
+    const artifact=graph.nodes.get(rootId)!.artifact;
+    const compiled=compileDslDocument(normalizedSource,{sourceRevision,preparsed:artifact.parsed,
+      assignedStatementIds:artifact.statementIdByStatementIndex,stagedRootScalarReferenceRoles:true,namespaceTransition:true,
+      moduleRuntimeContext:createModuleRuntimeContext(graph,analyzeMultiDocumentModuleSemantics(graph,{stagedRootScalarReferenceRoles:true}))});
+    expect(compiled.diagnostics.filter(d=>d.severity==="error")).toEqual([]);
+    if(!isLastGoodDslDocument(compiled))throw Error("expected current source");
+    return {source,compiled};
+  };
+  const observe=async({compiled}:Awaited<ReturnType<typeof compile>>)=>{
+    const prepared=prepareRustEvaluation(compiled.document.elements,buildEvaluationOptions({compiledDocument:compiled,evaluationLimitIndex:undefined}));
+    expect(prepared.rustEligible).toBe(true);
+    const result=await evaluatePreparedRust(prepared,request=>native.evaluateInput(request));
+    expect(result.errors).toEqual([]);
+    const shapes=[...result.computedGeometry.entries()];
+    expect(shapes.map(([,geometry])=>geometry)).toEqual(expect.arrayContaining([
+      expect.objectContaining({kind:"point",name:"Read",x:4,y:4}),
+      expect.objectContaining({kind:"point",name:"Decoy",x:91,y:4})
+    ]));
+    const byName=compiled.document.elements.find(e=>e.name==="Read"&&e.type==="offsetPoint");
+    if(byName?.type!=="offsetPoint"||byName.fromPoint?.mode!=="reference")throw Error("missing Read anchor");
+    const origin=compiled.moduleMaterialization?.originByRuntimeElementId.get(byName.fromPoint.pointId);
+    expect(origin?.sourceDocumentId).toBe(libId);
+    expect(origin?.instancePath.length).toBe(3);
+    return shapes;
+  };
+  const before=await compile(text,1),expected=await observe(before);
+  const from=text.indexOf("Cut.A"),long=nested?"::First::Second::Third::Cut":"::Cut";
+  expect(queryDslReferenceSpellingEdits(before.source,before.compiled,from+1).expand)
+    .toEqual({from,to:from+3,expectedText:"Cut",newText:long});
+  const expanded=await compile(text.slice(0,from)+long+text.slice(from+3),2);
+  expect(await observe(expanded)).toEqual(expected);
+  const short=queryDslReferenceSpellingEdits(expanded.source,expanded.compiled,from+long.length-1).shorten;
+  expect(short).toEqual({from,to:from+long.length,expectedText:long,newText:"Cut"});
+  const restored=await compile(expanded.source.normalizedSource.slice(0,from)+"Cut"+expanded.source.normalizedSource.slice(short!.to),3);
+  expect(restored.source.normalizedSource).toBe(text);
+  expect(await observe(restored)).toEqual(expected);
+},25_000);

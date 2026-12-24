@@ -9719,3 +9719,61 @@ describe("#2565 registered Move to Another Group", () => {
   );
 
 });
+
+it.each([false,true])("#2985 S3 registered saved-forwarded point receiver roundtrip and stale dependency refusal (nested=%s)",async nested=>{
+  const folder=realpathSync(await mkdtemp(join(tmpdir(),"nui-2985-")));
+  const path=join(folder,"root.nui"),library=join(folder,"library.nui");
+  const dependency=["nui 1","export module Wrap() {","instance Next=Mid()","export { A: Next.A }","}",
+    "module Mid() {","instance Inner=Shape()","export { A: Inner.A }","}",
+    "module Shape() {","point A=coordinate(x:3,y:4)","export { A }","}"].join("\n");
+  const sourceFor=(receiver:string)=>{
+    const body=["instance Cut=lib::Wrap()","instance Other=lib::Wrap()",`point Read=offset(from: ${receiver}.A,dx:1,dy:0)`];
+    return ["nui 1",'import "./library.nui" as lib',...(nested?
+      ["namespace One {","namespace Two {","namespace Three {",...body,"}","}","}"]:body)].join("\n");
+  };
+  const source=sourceFor("Cut"),qualified=nested?"::One::Two::Three::Cut":"::Cut",expanded=sourceFor(qualified);
+  let context:ReturnType<typeof setup>|undefined;
+  try{
+    await writeFile(path,source);await writeFile(library,dependency);
+    const doc=documentFor(path,`file://${path}`,source);
+    doc.languageId="nui";
+    const raw=doc.getText;
+    doc.getText=(range?:vscode.Range)=>range?raw().slice(doc.offsetAt(range.start),doc.offsetAt(range.end)):raw();
+    const editor=editorFor(doc);
+    const from=source.indexOf("Cut.A");
+    const select=(offset:number)=>{
+      const at=doc.positionAt(offset);editor.selection={anchor:at,active:at,start:at,end:at};editor.selections=[editor.selection];
+    };
+    select(from+1);
+    context=setup(false,editor,[doc],undefined,undefined,activateProductionEntry);
+    const native=doc as unknown as vscode.TextDocument;
+    const host=(await import("./multiDocumentHost")).activeVscodeMultiDocumentHost()!;
+    const ready=()=>vi.waitFor(()=>expect(host.diagnosticsStateFor(native)).toMatchObject({
+      status:"current",owner:"multi-document",documentVersion:doc.version
+    }));
+    const apply=(next:string)=>{
+      const [range,replacement]=editor.editBuilder.replace.mock.calls.at(-1)!;
+      const current=doc.getText();
+      expect(current.slice(0,doc.offsetAt(range.start))+replacement+current.slice(doc.offsetAt(range.end))).toBe(next);
+      expect(editor.edit).toHaveBeenLastCalledWith(expect.any(Function),{undoStopBefore:true,undoStopAfter:true});
+      doc.setSourceText(next);doc.version++;emitDocumentChange(doc);
+    };
+    await ready();
+    await commandHandlerFor("nuinuiCAD.expandReference")!();
+    expect(editor.editBuilder.replace).toHaveBeenCalledExactlyOnceWith({start:doc.positionAt(from),end:doc.positionAt(from+3)},qualified);
+    apply(expanded);await ready();select(from+qualified.length-1);
+    await commandHandlerFor("nuinuiCAD.shortenReference")!();
+    expect(editor.editBuilder.replace).toHaveBeenCalledTimes(2);
+    apply(source);await ready();select(from+1);
+    // A changed saved file cannot authorize the same old published reference
+    // ticket even though the root text and version are untouched.
+    const published=host.diagnosticsStateFor(native);
+    await writeFile(library,dependency.replace("x:3","x:30"));
+    expect(host.diagnosticsStateFor(native)).toEqual(published);
+    await commandHandlerFor("nuinuiCAD.expandReference")!();
+    expect(editor.editBuilder.replace).toHaveBeenCalledTimes(2);
+  }finally{
+    try{for(const sub of context?.subscriptions??[])sub.dispose();}
+    finally{await rm(folder,{recursive:true,force:true});}
+  }
+},15_000);
