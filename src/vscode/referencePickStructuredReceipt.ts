@@ -304,7 +304,8 @@ export const verifyConstructionDraftPickCompletion = async (
       semantic:{compiled:completed,sourceRevision:completed.spans.sourceMap.sourceRevision}});
     const next=nextTarget&&occupiedConstructionPickSource(completed,nextTarget);
     if(!nextTarget||next?.slotKind!=="pure"||next.statementId!==owner||next.label!==pure.label||
-      nextTarget.range.from!==target.range.from||nextTarget.range.to!==target.range.from+replacement.length||
+      (pure.structure==="list"&&pure.ordinal!==undefined?next.structure!=="list"||next.ordinal!==undefined:
+        next.ordinal!==pure.ordinal||nextTarget.range.from!==target.range.from||nextTarget.range.to!==target.range.from+replacement.length)||
       !authoredImmutableValueKeys(after,final,owner,equalFinite))return false;
     const releasedPreviews=new Set(after.document.elements.filter(item=>{
       const id=sourceOwnerForRuntimeElementId(after,item.id)?.sourceStatementId;

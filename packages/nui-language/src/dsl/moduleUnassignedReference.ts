@@ -563,7 +563,7 @@ export const pureConstructionGraphDraftSlotsFor=(authored:ParseDslResult,context
   const syntax=logical&&pureConstructionSyntaxFor(statement,logical.logicalText);
   if(!scope||!id||!logical||!syntax?.authoring)return [];
   const holes=syntax.slots.filter(slot=>slot.span.start===slot.span.end||logical.logicalText.slice(slot.span.start,slot.span.end)===UNASSIGNED_GEOMETRY_REFERENCE_TOKEN);
-  if(!holes.length||holes.some(slot=>slot.structure||slot.multiplicity!=="single"))return [];
+  if(!holes.length)return [];
   const example=scope.kind==="example"?root.statementIdByStatementIndex.get(scope.exampleIndex):undefined;
   if(scope.kind==="example"&&(!example||provenRootExampleBoundary(authored)?.openerIndex!==scope.exampleIndex))return [];
   const definitionId=scope.kind==="module"?root.statementIdByStatementIndex.get(scope.definitionIndex):undefined;
@@ -577,7 +577,8 @@ export const pureConstructionGraphDraftSlotsFor=(authored:ParseDslResult,context
     const range=physical?.segments.length===1?physical.segments[0]:undefined;
     if(!physical||!range||source.normalizedSource.slice(range.from,range.to)!==(empty?"":UNASSIGNED_GEOMETRY_REFERENCE_TOKEN))return [];
     return [{label:slot.key,logicalSpan:slot.span,physicalSpan:physical,range,geometryInterface:slot.geometryInterface,
-      role:slot.role,pureConstruction:true as const,...(example?{authoredExampleStatementId:example}:{}),
+      role:slot.role,multiplicity:slot.multiplicity,pureConstruction:true as const,
+      ...(slot.ordinal===undefined?{}:{structuredSlot:{index:slot.ordinal,...(slot.structure==="knot"?{field:"point" as const}:{})}}),...(example?{authoredExampleStatementId:example}:{}),
       ...(occurrences.length?{exampleInstanceIds:[...new Set(occurrences.map(row=>row.exampleInstanceId))],
         exampleRuntimePaths:occurrences.map(row=>row.runtimePath)}:{})}];
   });

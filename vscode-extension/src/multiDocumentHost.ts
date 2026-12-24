@@ -1,5 +1,5 @@
 import { isConstructionDraftGraphPick, verifyOccupiedConstructionPickCompletion, verifyOccupiedModuleArgumentPickCompletion, verifyConstructionDraftPickCompletion, exactStructuredRuntimePublicationMatches, occupiedConstructionReceiverIds, occupiedPureConstructionValueKeys, draftImmutableGeometryValueKeys, prepareStructuredRuntimePublicationProof } from "../../src/vscode/referencePickStructuredReceipt";
-import { completedStagePointSlotForTarget, completedModuleArgumentSourceAt, moduleArgumentDraftSourceAt, occupiedConstructionPickSource } from "@nuinuicad/nui-language";
+import { pureConstructionDraftSourceAt, completedStagePointSlotForTarget, completedModuleArgumentSourceAt, moduleArgumentDraftSourceAt, occupiedConstructionPickSource } from "@nuinuicad/nui-language";
 import { completedStagePointReceiptFor, completedStagePointProposals, completedStagePointReplacementMatches, prepareCompletedStagePublicationProof } from "../../src/vscode/referencePickStageReceipt";
 import { measurementExecutionReceiptFor, measurementReplacementProposals, measurementReplacementMatches, measurementRetainedEvaluationMatches, measurementDraftCandidateCompiled, measurementDraftTupleReceiptFor, parameterMeasurementDraftTupleReceiptFor, parameterMeasurementDraftTransitionMatches,parameterMeasurementDraftCompletionMatches, measurementDraftReplacementProposals, measurementDraftTransitionMatches, measurementDraftCompletionRetentionMatches,releasedDraftPublicationsMatch,measurementParameterExecutionReceiptFor,measurementDraftRetainedRuntimeMatches,measurementParameterReplacementProposals,measurementParameterReplacementMatches,measurementParameterRetainedEvaluationMatches } from "../../src/vscode/referencePickMeasurementReceipt";
 import { referencePickCandidates } from "../../src/model/referencePickCandidates";
@@ -2173,7 +2173,7 @@ export class VscodeMultiDocumentHost implements vscode.Disposable {
         !compiled.graphUnassignedReferenceTargets?.size) return null;
     const target = queryDslReferencePickTarget({ source: graph.rootSource, position: normalizedSourceOffset,
       semantic: { compiled, sourceRevision: graph.rootSource.sourceRevision } });
-    if (!target || (target.multiplicity !== "single"&&!moduleArgumentDraftSourceAt(compiled,target)) || (target.syntax === "transformationTarget" && !rootStageSlotForPick(compiled, target)) ||
+    if (!target || (target.multiplicity !== "single"&&!moduleArgumentDraftSourceAt(compiled,target)&&!pureConstructionDraftSourceAt(compiled,target)) || (target.syntax === "transformationTarget" && !rootStageSlotForPick(compiled, target)) ||
         target.role === "numericPropertyBase" || normalizedSourceOffset < target.range.from ||
         normalizedSourceOffset > target.range.to) return null;
     if (hasInvalidClosedExamplePickArgument(compiled, target)) return null;
@@ -2513,7 +2513,7 @@ export class VscodeMultiDocumentHost implements vscode.Disposable {
         artifact.source !== graph.rootSource || !edit.replacement) return false;
     const target = queryDslReferencePickTarget({ source: graph.rootSource, position: edit.range.from,
       semantic: { compiled, sourceRevision: graph.rootSource.sourceRevision } });
-    if (!target || (target.multiplicity !== "single"&&!moduleArgumentDraftSourceAt(compiled,target)) || (target.syntax === "transformationTarget" && !rootStageSlotForPick(compiled, target)) ||
+    if (!target || (target.multiplicity !== "single"&&!moduleArgumentDraftSourceAt(compiled,target)&&!pureConstructionDraftSourceAt(compiled,target)) || (target.syntax === "transformationTarget" && !rootStageSlotForPick(compiled, target)) ||
         target.role === "numericPropertyBase" || target.range.from !== edit.range.from || target.range.to !== edit.range.to) return false;
     if (hasInvalidClosedExamplePickArgument(compiled, target)) return false;
     if(wholeMeasurementDraftSourceAtTarget(compiled,target)||parameterMeasurementTupleDraftAtTarget(compiled,target))

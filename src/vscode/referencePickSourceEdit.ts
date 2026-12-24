@@ -340,7 +340,7 @@ export const planVscodeReferencePickSourceEdit = ({
       ? `${selectedText} ` : selectedText;
   if (replacement === null) return null;
   const exactGraphDraftSlot = requiresGraphDraftValidation && compiled.unassignedReferenceDraft &&
-    compiled.graphUnassignedReferenceTargets && (target.multiplicity === "single"||!!moduleArgumentDraftSourceAt(compiled,target)) &&
+    compiled.graphUnassignedReferenceTargets && (target.multiplicity === "single"||!!moduleArgumentDraftSourceAt(compiled,target)||!!pureConstructionDraftSourceAt(compiled,target)) &&
     (target.syntax !== "transformationTarget" || stageSlot?.phase === "stageHeader");
   if (!exactGraphDraftSlot && !unassignedDraftReplacementIsValid(source, compiled, target.range, replacement)) return null;
   const terminalHole = proveTerminalTangentLineHole(source, compiled, target, terminalGraphRoot);

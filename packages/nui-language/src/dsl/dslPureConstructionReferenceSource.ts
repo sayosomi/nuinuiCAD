@@ -42,7 +42,7 @@ export const pureConstructionSyntaxFor=(statement:Extract<DslStatement,{kind:"ty
   ];
   const onlyExactEmptyRoleDiagnostics=parsed.diagnostics.every(diagnostic=>diagnostic.code==="missing-attribute-value"&&
     emptyRoles.some(leaf=>leaf.start===diagnostic.span.start&&leaf.end===diagnostic.span.end));
-  const slots:{key:string;span:DslSpan;activation:DslSpan;geometryInterface:"point"|"line"|"path";role:"geometry"|"endpoint";multiplicity:"single"|"multiple";structure?:"knot"|"list"}[]=[];
+  const slots:{key:string;span:DslSpan;activation:DslSpan;geometryInterface:"point"|"line"|"path";role:"geometry"|"endpoint";multiplicity:"single"|"multiple";structure?:"knot"|"list";ordinal?:number;members?:readonly DslSpan[]}[]=[];
   if(!onlyExactEmptyRoleDiagnostics)return {span,spec,type,slots,authoring:false};
   for(const arg of call.args){
     if(!arg.key||!arg.keySpan)continue;
@@ -51,10 +51,10 @@ export const pureConstructionSyntaxFor=(statement:Extract<DslStatement,{kind:"ty
     const activation={start:arg.keySpan.start,end:arg.valueSpan.end};
     if(schema.special==="intermediates"){
       const structured=structuredByKey.get(arg.key);
-      for(const member of structured?.entries??[]){
+      for(const [ordinal,member] of (structured?.entries??[]).entries()){
         if(member.field!=="point")continue;
         slots.push({key:arg.key,span:member.leaf,activation:member.activation??member.leaf,
-          geometryInterface:structured!.geometryInterface,role:"geometry",multiplicity:"single",structure:"knot"});
+          geometryInterface:structured!.geometryInterface,role:"geometry",multiplicity:"single",structure:"knot",ordinal});
       }
       continue;
     }
@@ -66,10 +66,13 @@ export const pureConstructionSyntaxFor=(statement:Extract<DslStatement,{kind:"ty
       if(!structured)continue;
       const members=structured.entries;
       if(members.some(member=>logicalText.slice(member.leaf.start,member.leaf.end)===UNASSIGNED_GEOMETRY_REFERENCE_TOKEN)){
-        for(const member of members)slots.push({key:arg.key,span:member.leaf,activation:member.leaf,
-          geometryInterface:role.expectedGeometryInterface,role:role.role,multiplicity:"single",structure:"list"});
+        for(const [ordinal,member] of members.entries())slots.push({key:arg.key,span:member.leaf,activation:member.leaf,
+          geometryInterface:role.expectedGeometryInterface,role:role.role,multiplicity:"single",structure:"list",ordinal});
         continue;
       }
+      slots.push({key:arg.key,span:value,activation,geometryInterface:role.expectedGeometryInterface,role:role.role,
+        multiplicity:"multiple",structure:"list",members:members.map(member=>member.leaf)});
+      continue;
     }
     slots.push({key:arg.key,span:value,activation,geometryInterface:role.expectedGeometryInterface,role:role.role,multiplicity:role.multiplicity,...(role.multiplicity==="multiple"?{structure:"list" as const}:{})});
   }
@@ -130,12 +133,12 @@ export const occupiedPureConstructionPickSource=(compiled:CompiledDslDocument,ta
   const statement=compiled.statements[index];
   const scope=statement&&authoredReferenceSlotOwnerFor(compiled.statements,statement);
   const value=(compiled.moduleSemanticAnalysis??compiled.sourceSemanticAnalysis)?.geometryValuesByStatementIndex.get(index);
-  if(!leaf||leaf.structure||leaf.multiplicity!=="single"||!scope||statement?.kind!=="typedDeclaration"||
+  if(!leaf||!scope||statement?.kind!=="typedDeclaration"||
     !value?.construction||value.statementId!==target.sourceAnchor.statementId||
     !statement.valueType||statement.valueType.kind!==value.declaredInterfaceType||
     compiled.spans.sourceMap.source.slice(target.range.from,target.range.to).trim()==="")return null;
   return {slotKind:"pure" as const,statementId:value.statementId,type:null,scope,scopeId:target.sourceAnchor.scopeId,
-    label:leaf.key,parameterKey:leaf.key,ordinal:undefined,geometryInterface:leaf.geometryInterface,valueType:value.declaredInterfaceType,
+    label:leaf.key,parameterKey:leaf.ordinal===undefined?leaf.key:`${leaf.key}:${leaf.ordinal}${leaf.structure==="knot"?":point":""}`,ordinal:leaf.ordinal,structure:leaf.structure,geometryInterface:leaf.geometryInterface,valueType:value.declaredInterfaceType,
     constructionKind:value.construction.kind};
 };
 
@@ -148,14 +151,14 @@ export const pureConstructionDraftSourceAt=(compiled:CompiledDslDocument,target:
   const slots=compiled.graphUnassignedReferenceTargets?.get(index);
   const leaf=pureConstructionSlotForTarget(compiled,target);
   if(!compiled.unassignedReferenceDraft?.excludedStatementIds.has(id)||!slots?.length||
-    slots.some(slot=>!slot.pureConstruction)||!leaf||leaf.structure||leaf.multiplicity!=="single")return null;
-  const holes=slots.filter(slot=>slot.label===leaf.key&&slot.range.from===target.range.from&&slot.range.to===target.range.to);
+    slots.some(slot=>!slot.pureConstruction)||!leaf)return null;
+  const holes=slots.filter(slot=>slot.label===leaf.key&&slot.structuredSlot?.index===leaf.ordinal&&slot.range.from===target.range.from&&slot.range.to===target.range.to);
   const statement=compiled.statements[index];
   const scope=statement&&authoredReferenceSlotOwnerFor(compiled.statements,statement);
   if(!scope||statement?.kind!=="typedDeclaration")return null;
   const oldText=compiled.spans.sourceMap.source.slice(target.range.from,target.range.to);
   if((oldText===""||oldText===UNASSIGNED_GEOMETRY_REFERENCE_TOKEN)?holes.length!==1:holes.length!==0)return null;
-  return {statementId:id,label:leaf.key,state:holes.length?"hole" as const:"occupied" as const,scope};
+  return {statementId:id,label:leaf.key,ordinal:leaf.ordinal,structure:leaf.structure,state:holes.length?"hole" as const:"occupied" as const,scope};
 };
 
 export const pureConstructionDraftReplacementMatches=(before:CompiledDslDocument,after:CompiledDslDocument,target:DslReferencePickTarget,replacement:string)=>{
@@ -166,5 +169,15 @@ export const pureConstructionDraftReplacementMatches=(before:CompiledDslDocument
   if(!owner||old?.kind!=="typedDeclaration"||next?.kind!=="typedDeclaration"||old.name!==next.name||
      old.valueType?.kind!==next.valueType?.kind||old.exported!==next.exported)return false;
   const expected=before.spans.sourceMap.source.slice(0,target.range.from)+replacement+before.spans.sourceMap.source.slice(target.range.to);
-  return after.spans.sourceMap.source===expected;
+  if(after.spans.sourceMap.source!==expected)return false;
+  // A partial list remains a member-authoring projection. If it completes
+  // the list, its member is now inside the whole-aggregate Pick slot.
+  const syntax=pureConstructionReferenceSourceFor(after,index!);
+  const logical=after.spans.logicalStatementByRangeFrom.get(next.documentRange.from);
+  if(!syntax||!logical)return false;
+  const corresponding=syntax.slots.filter(slot=>slot.key===owner.label&&slot.structure===owner.structure);
+  const leaf=owner.ordinal===undefined?corresponding.find(slot=>slot.ordinal===undefined)?.span:
+    corresponding.find(slot=>slot.ordinal===owner.ordinal)?.span??corresponding.find(slot=>slot.ordinal===undefined)?.members?.[owner.ordinal];
+  const physical=leaf&&physicalSpanForLogicalRange(after.spans.sourceMap,logical,leaf);
+  return physical?.segments[0]?.from===target.range.from&&physical.segments.at(-1)?.to===target.range.from+replacement.length;
 };
