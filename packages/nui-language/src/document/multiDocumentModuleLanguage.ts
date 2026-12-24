@@ -1,8 +1,11 @@
+import { issueQualifiedRenameReceipt } from "./qualifiedRenameReceipt";
+import { compiledSourceIsExact, createRenameSemanticOccurrenceIndex, moduleCallImportAliasReferences, qualifiedRecordImportReferences } from "./graphAliasOccurrences";
+import { planLexicalCaptureRename, planLexicalCaptureRenameWithWitnesses } from "./lexicalCaptureRename";
+import { lexicalDeclarationOccurrence } from "./semanticRenameOccurrenceProof";
+import { exactRenameEditsMatchSource } from "./typedRenameSplice";
 import type { DslStatement } from "../dsl/dslTypes";
 import { createModuleSemanticRangeIndex, moduleExportShorthandSlotAt, moduleShorthandParameterTargetAt, publicSlotTarget } from "../dsl/moduleSemanticEditor";
 import { documentRecordTypeIdentity } from "../dsl/recordSemanticAnalysis";
-import { parseDslReferenceToken, readDslReferencePathSegments } from "../dsl/dslReferenceTokens";
-import { resolveSourceLexicalPath } from "../dsl/sourceLexicalNamespaceIndex";
 import { compileDslDocument, type CompiledDslDocument } from "../dsl/dslDocument";
 import {
   createDslSemanticOccurrenceIndex,
@@ -44,7 +47,6 @@ import {
 import {
   buildMultiDocumentPublicApiCatalog,
   resolveMultiDocumentPublicApiMember,
-  type MultiDocumentPublicApiEntry,
   type MultiDocumentPublicApiCatalog
 } from "./multiDocumentPublicApi";
 import { compileSourceSemanticRenameCandidate, directConstRelocationCandidateIds } from "./sourceSemanticRenameCandidate";
@@ -360,84 +362,6 @@ const publicModuleMemberDeclarations = (
   return result;
 };
 
-/** Project only the alias segment of a proven graph-backed Module callee. */
-const moduleCallImportAliasReferences = (
-  compiled: CompiledDslDocument, source: MultiDocumentSourceSnapshot
-): MultiDocumentSemanticDocumentView["occurrences"] => {
-  const context = compiled.moduleRuntimeContext;
-  const analysis = compiled.moduleSemanticAnalysis;
-  if (!context?.valid || !analysis || !compiledSourceIsExact(source, compiled)) return [];
-  const graph = context.graph;
-  const root = graph.nodes.get(source.documentId);
-  if (!root || root.artifact.source !== graph.rootSource || analysis !== context.analysisFor(source.documentId)) return [];
-  const resolve = createGraphExternalNamespaceResolver(graph, source.documentId);
-  const directivesById = new Map(root.artifact.imports.map(directive => [directive.identity.localIdentity, directive]));
-  return analysis.instances.flatMap(instance => {
-    const statement = compiled.statements[instance.statementIndex];
-    const callee = instance.callee?.definitionIdentity;
-    if (!callee || instance.calleeResolution !== "resolved" || statement?.kind !== "moduleInstance" ||
-        root.artifact.statementIdByStatementIndex.get(instance.statementIndex) !== instance.statementId) return [];
-    const span = statement.moduleNamePhysicalSpan;
-    if (!span || span.sourceRevision !== compiled.spans.sourceMap.sourceRevision || span.segments.length !== 1) return [];
-    const { from, to } = span.segments[0]!;
-    const ranges = readDslReferencePathSegments(source.normalizedSource, from, to);
-    if (ranges.kind !== "valid" || ranges.end !== to || ranges.segments.length !== 2) return [];
-    const lookup = resolveSourceLexicalPath(root.artifact.sourceLexicalNamespace, instance.statementIndex,
-      parseDslReferenceToken(source.normalizedSource.slice(from, to)), { externalNamespaceResolver: resolve });
-    if (lookup.kind !== "external") return [];
-    const directive = directivesById.get(lookup.namespace.statementId);
-    const entry = lookup.member.value as { family?: string; identity?: DocumentQualifiedSemanticIdentity<string> };
-    if (!directive || entry.family !== "module" || !entry.identity || !sameIdentity(entry.identity, callee)) return [];
-    const alias = ranges.segments[0]!;
-    if (directive.alias !== alias.name || source.normalizedSource.slice(alias.start, alias.end) !== directive.alias) return [];
-    return [{ kind: "reference", range: { from: alias.start, to: alias.end }, identity: directive.identity }];
-  });
-};
-
-/** Split a compiler-proven imported nominal Record reference into its two
- * independently owned tokens. This is explicit navigation, not lint coverage. */
-const qualifiedRecordImportReferences = (
-  compiled: CompiledDslDocument, source: MultiDocumentSourceSnapshot, index: DslSemanticOccurrenceIndex
-) => {
-  const references: Array<MultiDocumentSemanticDocumentView["occurrences"][number]> = [];
-  const replaced = new Set<string>();
-  const context = compiled.moduleRuntimeContext;
-  if (!context?.valid || !compiledSourceIsExact(source, compiled)) return { references, replaced };
-  const graph = context.graph;
-  const root = graph.nodes.get(source.documentId);
-  if (!root || root.artifact.source !== graph.rootSource || !root.artifact.imports.length) {
-    return { references, replaced };
-  }
-  const resolve = createGraphExternalNamespaceResolver(graph, source.documentId);
-  const directivesById = new Map(root.artifact.imports.map(item => [item.identity.localIdentity, item]));
-  const statements = root.artifact.parsed.statements;
-  let statementIndex = 0;
-  for (const occurrence of index.occurrences) {
-    if (occurrence.kind !== "reference" || occurrence.identity.kind !== "recordType") continue;
-    const { from, to } = occurrence;
-    while (statements[statementIndex + 1] && statements[statementIndex + 1]!.documentRange.from <= from) statementIndex++;
-    const statement = statements[statementIndex];
-    if (!statement || statement.documentRange.from > from || statement.documentRange.to < to) continue;
-    const ranges = readDslReferencePathSegments(source.normalizedSource, from, to);
-    if (ranges.kind !== "valid" || ranges.end !== to || ranges.segments.length !== 2) continue;
-    const lookup = resolveSourceLexicalPath(root.artifact.sourceLexicalNamespace, statementIndex,
-      parseDslReferenceToken(source.normalizedSource.slice(from, to)), { externalNamespaceResolver: resolve });
-    if (lookup.kind !== "external") continue;
-    const entry = lookup.member.value as MultiDocumentPublicApiEntry;
-    const directive = directivesById.get(lookup.namespace.statementId);
-    if (!directive || entry.family !== "record" ||
-        documentRecordTypeIdentity(entry.identity.documentId, entry.identity.localIdentity) !== occurrence.identity.statementId) continue;
-    const [alias, member] = ranges.segments;
-    if (alias!.name !== directive.alias || source.normalizedSource.slice(alias!.start, alias!.end) !== directive.alias) continue;
-    references.push(
-      { kind: "reference", identity: directive.identity, range: { from: alias!.start, to: alias!.end } },
-      { kind: "reference", identity: entry.identity, range: { from: member!.start, to: member!.end } }
-    );
-    replaced.add(`${from}:${to}:${dslSemanticIdentityKey(occurrence.identity)}`);
-  }
-  return { references, replaced };
-};
-
 /** Build an exact Module-aware semantic document view for generic queries. */
 export const projectMultiDocumentModuleSemanticDocumentView = (input: {
   source: MultiDocumentSourceSnapshot;
@@ -462,20 +386,6 @@ export const projectMultiDocumentModuleSemanticDocumentView = (input: {
     ],
     publicMemberDeclarations: publicModuleMemberDeclarations(input.compiled, input.source)
   };
-};
-
-const compiledSourceIsExact = (
-  source: MultiDocumentSourceSnapshot,
-  compiled: CompiledDslDocument
-) => {
-  const analysis = compiled.moduleSemanticAnalysis;
-  if (!analysis || analysis.documentId !== source.documentId) return false;
-  if (!analysis.source || !sameSourceIdentity(analysis.source, sourceIdentityOf(source))) return false;
-  if (compiled.moduleRuntimeContext && !compiled.moduleRuntimeContext.valid) return false;
-  if (compiled.spans.sourceMap.source !== source.normalizedSource) return false;
-  if (source.kind === "root-current" && compiled.spans.sourceMap.sourceRevision !== source.sourceRevision) return false;
-  if (compiled.diagnostics.some((diagnostic) => diagnostic.severity === "error") || analysis.diagnostics.some((diagnostic) => diagnostic.severity === "error")) return false;
-  return true;
 };
 
 /** Explicit F2 proof. Compare candidate owners at the exact transformed ranges,
@@ -512,6 +422,8 @@ export const proveGraphImportAliasCandidate = (input: {
   const candidate = refs(checked, candidateGraph);
   if (!original || !candidate) return false;
   const edits = [...input.edits].sort((left, right) => left.from - right.from);
+  if(!exactRenameEditsMatchSource(graph.rootSource.normalizedSource,edits)||
+    edits.reduceRight((text,edit)=>text.slice(0,edit.from)+edit.newText+text.slice(edit.to),graph.rootSource.normalizedSource)!==input.candidateSource)return false;
   const changeAfter: number[] = [0];
   for (const edit of edits) changeAfter.push(changeAfter.at(-1)! + edit.newText.length - (edit.to - edit.from));
   const mapOffset = (offset: number) => {
@@ -529,7 +441,88 @@ export const proveGraphImportAliasCandidate = (input: {
   const actual = new Set(candidate.map(occurrence => identityKey(occurrence, occurrence.location.range.from, occurrence.location.range.to)));
   const expected = new Set(original.map(occurrence => identityKey(occurrence,
     mapOffset(occurrence.location.range.from), mapOffset(occurrence.location.range.to))));
-  return actual.size === expected.size && [...expected].every(key => actual.has(key));
+  if(actual.size===expected.size&&[...expected].every(key=>actual.has(key)))return true;
+
+  // Qualified edits can introduce namespace tokens or split a shorthand.
+  // Re-derive the exact edit from the common lexical proof, then compare
+  // graph owners independently. The graph-only remainder must be unchanged.
+  const directive=root.artifact.imports.find(item=>item.identity.localIdentity===input.statementId)!;
+  const qualified=planLexicalCaptureRename(input.compiled,{kind:"source",statementId:input.statementId},directive.alias,input.name);
+  if(!qualified||qualified.length!==edits.length||qualified.some((edit,index)=>
+    edit.from!==edits[index]!.from||edit.to!==edits[index]!.to||edit.expectedText!==edits[index]!.expectedText||edit.newText!==edits[index]!.newText))return false;
+  const covered = (value:CompiledDslDocument, owner:MultiDocumentImportGraph<unknown>)=>{
+    const node=owner.nodes.get(owner.rootDocumentId);
+    if(!node)return null;
+    const importIds=new Set(node.artifact.imports.map(item=>item.identity.localIdentity));
+    const identityFor=createMultiDocumentModuleIdentityResolver(value);
+    const core=createDslSemanticOccurrenceIndex(value);
+    const recordRefs=qualifiedRecordImportReferences(value,owner.rootSource,core).references;
+    const keys=new Set<string>();
+    const owners=new Map<string,string>();
+    for(const occurrence of createRenameSemanticOccurrenceIndex(value).occurrences){
+      const coreKey=dslSemanticIdentityKey(occurrence.identity);
+      const identity=occurrence.identity.kind==="source"&&importIds.has(occurrence.identity.statementId)
+        ? qualifySemanticIdentity(owner.rootDocumentId,occurrence.identity.statementId)
+        : occurrence.identity.kind==="recordType"
+          ? recordRefs.find(item=>item.range.from===occurrence.from&&item.range.to===occurrence.to&&
+            !(item.identity.documentId===owner.rootDocumentId&&importIds.has(item.identity.localIdentity)))?.identity??identityFor(occurrence.identity)
+          : identityFor(occurrence.identity);
+      if(!identity)return null;
+      const key=JSON.stringify([identity.documentId,identity.localIdentity]);
+      if(owners.has(coreKey)&&owners.get(coreKey)!==key)return null;
+      owners.set(coreKey,key);
+      keys.add(JSON.stringify([occurrence.kind,identity.documentId,identity.localIdentity,occurrence.from,occurrence.to]));
+    }
+    return {keys,owners};
+  };
+  const beforeCovered=covered(input.compiled,graph),afterCovered=covered(checked,candidateGraph);
+  if(!beforeCovered||!afterCovered||beforeCovered.owners.size!==afterCovered.owners.size||
+    [...beforeCovered.owners].some(([id,identity])=>afterCovered.owners.get(id)!==identity))return false;
+  const originalKeys=new Set(original.map(item=>identityKey(item,item.location.range.from,item.location.range.to)));
+  if([...beforeCovered.keys].some(key=>!originalKeys.has(key))||[...afterCovered.keys].some(key=>!actual.has(key)))return false;
+  const restBefore=original.filter(item=>!beforeCovered.keys.has(identityKey(item,item.location.range.from,item.location.range.to)));
+  const restAfter=candidate.filter(item=>!afterCovered.keys.has(identityKey(item,item.location.range.from,item.location.range.to)));
+  if(restBefore.some(item=>edits.some(edit=>item.location.range.from<edit.to&&edit.from<item.location.range.to)))return false;
+  const beforeKeys=new Set(restBefore.map(item=>identityKey(item,mapOffset(item.location.range.from),mapOffset(item.location.range.to))));
+  const afterKeys=new Set(restAfter.map(item=>identityKey(item,item.location.range.from,item.location.range.to)));
+  return beforeKeys.size===afterKeys.size&&[...beforeKeys].every(key=>afterKeys.has(key));
+};
+
+/** The graph alias route delegates capture repair to the same lexical
+ * planner as ordinary F2. Any extra range is an exact graph-owned reader
+ * established by the complete graph candidate proof, not a new declaration. */
+export const planGraphImportAliasCapture = (compiled:CompiledDslDocument,statementId:string,name:string) => {
+  const graph=compiled.moduleRuntimeContext?.graph;
+  const root=graph?.nodes.get(graph.rootDocumentId);
+  const directive=root?.artifact.imports.find(item=>item.identity.localIdentity===statementId);
+  if(!graph?.valid||!directive||!compiledSourceIsExact(graph.rootSource,compiled))return null;
+  const plan=planLexicalCaptureRenameWithWitnesses(compiled,{kind:"source",statementId},directive.alias,name);
+  if(!plan)return null;
+  const {edits,qualifications}=plan;
+  const candidateSource=edits.reduceRight((text,edit)=>text.slice(0,edit.from)+edit.newText+text.slice(edit.to),graph.rootSource.normalizedSource);
+  if(!proveGraphImportAliasCandidate({compiled,statementId,name,candidateSource,edits}))return null;
+  const index=buildMultiDocumentSemanticOccurrenceIndex({graph,documentViews:[projectMultiDocumentModuleSemanticDocumentView({source:graph.rootSource,compiled})]});
+  if(!index.valid)return null;
+  const selected=index.occurrences.filter(item=>sameIdentity(item.identity,directive.identity));
+  const qualifiedReaders:MultiDocumentSemanticOccurrence[]=[];
+  const authoredIndex=createRenameSemanticOccurrenceIndex(compiled);
+  const identityFor=createMultiDocumentModuleIdentityResolver(compiled);
+  for(const edit of edits){
+    if(selected.some(item=>item.location.range.from===edit.from&&item.location.range.to===edit.to))continue;
+    const witness=qualifications.find(item=>item.from===edit.from&&item.to===edit.to);
+    const declaration=witness&&compiled.sourceLexicalNamespace?.allDeclarations.find(item=>item.statementId===witness.declarationStatementId);
+    const authored=declaration&&lexicalDeclarationOccurrence(declaration,authoredIndex);
+    if(!authored||!declaration)return null;
+    const owner=declaration.kind==="import"?qualifySemanticIdentity(graph.rootDocumentId,declaration.statementId)
+      :identityFor(authored.identity);
+    if(!owner)return null;
+    const matches=index.occurrences.filter(item=>item.kind==="reference"&&sameIdentity(item.identity,owner)&&item.location.source.documentId===graph.rootDocumentId&&item.location.range.from===edit.from&&item.location.range.to===edit.to);
+    if(matches.length!==1)return null;
+    qualifiedReaders.push(matches[0]!);
+  }
+  return {status:"ok" as const,edits,qualifiedReaders,qualificationReceipt:issueQualifiedRenameReceipt({
+    graph,source:graph.rootSource,identity:directive.identity,name,edits,readers:qualifiedReaders
+  })};
 };
 
 const definitionForIdentity = (

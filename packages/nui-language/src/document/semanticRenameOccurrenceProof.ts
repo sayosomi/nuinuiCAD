@@ -99,7 +99,8 @@ const qualificationProjection = (
 export const semanticRenameOccurrencesRemainStable = (
   before: CompiledDslDocument,
   after: CompiledDslDocument,
-  edits: readonly ExactRenameEdit[], qualifications: readonly RenameQualification[] = []
+  edits: readonly ExactRenameEdit[], qualifications: readonly RenameQualification[] = [],
+  indexFor:(compiled:CompiledDslDocument)=>DslSemanticOccurrenceIndex=createDslSemanticOccurrenceIndex
 ): boolean => {
   if (!exactRenameEditsMatchSource(before.spans.sourceMap.source, edits)) return false;
   const orderedEdits = [...edits].sort((left, right) => left.from - right.from || left.to - right.to);
@@ -118,7 +119,7 @@ export const semanticRenameOccurrencesRemainStable = (
     }
     return offset + delta;
   };
-  const beforeIndex=createDslSemanticOccurrenceIndex(before),afterIndex=createDslSemanticOccurrenceIndex(after);
+  const beforeIndex=indexFor(before),afterIndex=indexFor(after);
   const beforeOccurrences=beforeIndex.occurrences,afterOccurrences=afterIndex.occurrences;
   const projected:ProjectedOccurrence[]=[];
   const qualificationByRange=new Map(qualifications.map(item=>[`${item.from}:${item.to}`,item]));

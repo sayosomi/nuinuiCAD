@@ -71,6 +71,7 @@ import {
   queryMultiDocumentImportFileTarget,
   queryMultiDocumentImportFileReferences,
   proveGraphImportAliasCandidate,
+  planGraphImportAliasCapture,
   queryMultiDocumentReferences,
   selectMultiDocumentSemanticOccurrenceAt,
   type MultiDocumentRenameDocumentProof,
@@ -2112,6 +2113,10 @@ export class VscodeMultiDocumentHost implements vscode.Disposable {
           workspaceEdit.replace(uri, rangeFor(source.normalizedSource, edit), edit.newText);
         }
       }
+      // Alias F2 uses the complete saved graph to prove selected and unchanged
+      // readers. Revalidate its saved owners after building the edit, just as
+      // public and imported-Module rename do; a stale graph cannot edit source.
+      if(query.selected.importAliasIdentity&&!(await this.savedGraphSourcesCurrent(query.index.graph,query.isCurrent)))return stale();
       // Validate the complete saved authority after edit-source I/O. Nothing
       // asynchronous may follow this boundary before returning the edit.
       if (reverse.checkAliasSavedAuthority) {
@@ -3811,9 +3816,13 @@ export class VscodeMultiDocumentHost implements vscode.Disposable {
         proveGraphImportAliasCandidate({ compiled, candidateSource: nextSource,
           statementId: identity.localIdentity, name: newName, edits })
       : !hasExampleImports);
-    return candidateIsValid
-      ? { status: "ok", edits }
-      : { status: "rejected", reason: "invalid alias rename" };
+    if(candidateIsValid)return {status:"ok",edits};
+    if(compiled?.moduleRuntimeContext&&compiled.spans.sourceMap.source===source.normalizedSource&&
+      compiled.spans.sourceMap.sourceRevision===(source.kind==="root-current"?source.sourceRevision:undefined)){
+      const qualified=planGraphImportAliasCapture(compiled,identity.localIdentity,newName);
+      if(qualified)return qualified;
+    }
+    return { status: "rejected", reason: "invalid alias rename" };
   };
 
   private async queryContext(document: vscode.TextDocument, position: vscode.Position): Promise<SemanticQuery | null> {
