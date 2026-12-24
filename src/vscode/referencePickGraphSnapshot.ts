@@ -51,7 +51,7 @@ export const projectReferencePickGraphSnapshot = ({ request, semantic, evaluatio
   evaluation: EvaluationResult;
   phaseRuntime?: VscodeMultiDocumentCanvasRuntimeSnapshot;
   stagePublicationProof?: StructuredRuntimePublicationProof;
-  immutableValuePublicationProof?: StructuredRuntimePublicationProof;
+  immutableValuePublicationProof?: StructuredRuntimePublicationProof|null;
   localCompletedFrame?: true;
   terminal?: {
     candidate: CompiledDslDocument;

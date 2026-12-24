@@ -2118,6 +2118,15 @@ it.each(["root","module"] as const)("#2997 S2 proves every old immutable value o
     const forged=new Map(values);const row=forged.get(key)!;forged.set(key,{...row,value:{kind:"point",x:99,y:99}});
     expect(startSession({...input,evaluation:{...fixture.evaluation,computedGeometryValues:forged}}).session).toBeNull();
   }
+  for(const [key,row] of fixture.evaluation.computedGeometry){
+    if(row.kind!=="point")continue;
+    const forged=new Map(fixture.evaluation.computedGeometry);
+    forged.set(key,{...row,x:999,y:999});
+    expect(startSession({...input,evaluation:{...fixture.evaluation,computedGeometry:forged}}).session).toBeNull();
+  }
+  expect(startVscodeReferencePickCanvasSession({request:input.request,authoritativeDocumentUri:DOCUMENT_URI,
+    authoritativeDocumentVersion:DOCUMENT_VERSION,source:{normalizedSource:source,sourceRevision:HOST_REVISION},
+    compiled,evaluation:fixture.evaluation,evaluationIsCurrent:true,immutableValuePublicationProof:null}).session).toBeNull();
   expect(startSession({...input,request:{...input.request,initialDraftReferences:[{base:"Unrelated"}]}}).session).toBeNull();
   expect(startVscodeReferencePickCanvasSession({request:input.request,authoritativeDocumentUri:DOCUMENT_URI,
     authoritativeDocumentVersion:DOCUMENT_VERSION,source:{normalizedSource:source,sourceRevision:HOST_REVISION},
