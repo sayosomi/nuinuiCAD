@@ -104,7 +104,7 @@ export const proveNativeRepresentationRetention=(request:object,before:Transitio
 /** Generic paired seeded transition. The operation supplies independently
  * proved compiler-owned seeds on both independently built source pairs. */
 export const proveNativeSeededTransition=(
-  request:object,before:TransitionFrame,after:TransitionFrame,seeds:RuntimeImpactSeeds,independentSeeds:RuntimeImpactSeeds,stageRoster=false
+  request:object,before:TransitionFrame,after:TransitionFrame,seeds:RuntimeImpactSeeds,independentSeeds:RuntimeImpactSeeds,stageRoster=false,attributeOwners:readonly string[]=[]
 ):NativeTransitionResult=>{
   const impact=nativePairedImpact(request,before,after,seeds,independentSeeds);
   if(impact.status!=="paired-impact")return impact;
@@ -118,9 +118,17 @@ export const proveNativeSeededTransition=(
     return {status:"unproved-dependency-graph"};
   // A source-proved change of transformation targets can add/remove the
   // exact affected checkpoints, not unrelated fields or geometry owners.
-  const roster:RuntimeRosterPlan|null=stageRoster?currentNativeRuntimeRosterPlan(request,before.frame,before.prepared,after.frame,after.prepared):{};
+  const attributes=new Set(attributeOwners);
+  if(attributes.size!==attributeOwners.length||[...attributes].some(id=>!impact.before.elements.has(id)||!impact.after.elements.has(id)))
+    return {status:"unproved-dependency-graph"};
+  const roster:RuntimeRosterPlan|null=stageRoster||attributes.size?currentNativeRuntimeRosterPlan(request,before.frame,before.prepared,after.frame,after.prepared):{};
   if(!roster)return {status:"stale-or-unissued-frame"};
-  if(stageRoster&&(Object.keys(roster.fields??{}).some(field=>field!=="transformationStageGeometry")||roster.instanceBaseRows?.size))
+  if(Object.entries(roster.fields??{}).some(([field,change])=>{
+      if(field==="transformationStageGeometry")return !stageRoster;
+      if(field==="effectiveDrawingModifierStrokes"||field==="effectiveDrawingModifierResolutions")
+        return [...change.added,...change.removed].some(id=>!attributes.has(id));
+      return true;
+    })||roster.instanceBaseRows?.size)
     return {status:"unproved-dependency-graph"};
   let stageScope:Parameters<typeof verifyRuntimeRetention>[4];
   if(stageRoster){

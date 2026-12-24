@@ -1,5 +1,6 @@
 import type { CompiledDslDocument } from "./dslDocument";
 import type { DslReferencePickTarget } from "./dslReferencePickQuery";
+import { selectGeometrySetTemplates, geometrySetPublicDrawableExport } from "./geometrySetRuntimeSelection";
 import { sourcePlacementFor } from "./dslSourceOutputProducts";
 import { parseDslAuthoredGeometryOperandReference, parseDslAuthoredTransformationTarget } from "./dslReferenceTokens";
 import { completedStageHeaderSourceForTarget, stageReferenceSlotsInStatement } from "./dslStageReferenceSource";
@@ -86,6 +87,8 @@ export const moduleExportPickReaders = (compiled:LastGoodDslDocument,target:DslR
   };
   const publicBindings=new Map<string,{path:readonly string[];input:RuntimeGeometryInputTarget}>();
   const layoutOrigins=new Map<string,string>();
+  const groupReaders=new Map<string,{members:readonly {id:string;source:import("./geometrySetSelection").GeometrySetSourceMember}[];selectedIds:Set<string>}>();
+
   type StageOccurrence=NonNullable<ReturnType<typeof completedStageHeaderSourceForTarget>>["source"]["occurrences"][number];
   const stageReaders=new Map<string,{proof:StageOccurrence;ordinals:Set<number>}>();
   const lineage:{identity:string;documentId:DocumentId;statementId:string;relativeFrom:number;relativeTo:number;path:readonly string[]}[]=[];
@@ -170,6 +173,39 @@ export const moduleExportPickReaders = (compiled:LastGoodDslDocument,target:DslR
           binding.exported.sourceSlot.entryIndex!==identity.target.entryIndex||placement.origin.pointId!==binding.input.elementId||
           layoutOrigins.has(placement.id))return null;
         layoutOrigins.set(placement.id,placement.origin.pointId);
+        continue;
+      }
+      if(statement.kind==="geometrySet"){
+        if(!authored.sourceLexicalNamespace||identity.kind!=="module"||identity.target.kind!=="moduleExportSlot")return null;
+        const plan=authored.sourceLexicalNamespace.geometrySetPlans?.get(statementId);
+        const matches=plan?.selectors.filter(row=>row.publicMember&&contains(row.selector.span))??[];
+        const selected=matches.length===1?matches[0]:undefined,atom=selected?.publicMember;
+        if(!plan||!selected||!atom)return null;
+        const exported=geometrySetPublicDrawableExport(atom,analysis,context);
+        if(!exported||exported.sourceSlot?.blockStatementId!==identity.target.statementId||exported.sourceSlot.entryIndex!==identity.target.entryIndex)return null;
+        const instance=analysis.instancesByStatementId.get(atom.statementId);
+        if(!instance)return null;
+        const definition=analysis.definitions.find(row=>row.bodyStatementIds.includes(statementId));
+        const paths=definition?staticModuleOccurrencesFor(context,{documentId,localIdentity:definition.statementId}).map(row=>row.runtimeInstancePath):[[]];
+        for(const path of paths){
+          if(JSON.stringify(context.runtimePathForInstance(path,instance))!==JSON.stringify(targetPath))continue;
+          const binding=runtime.resolvePublishedGeometryInput!({instanceStatementId:instance.statementId,instanceIdentity:instance.identity,exportName:atom.memberName},path);
+          if(!binding||binding.input.kind!=="drawable"||binding.input.pointKey||binding.input.stagePath)return null;
+          const publicId=binding.input.elementId;
+          // Group composition is already flattened by the canonical source
+          // plan. Retain each composition's ordered exact runtime membership,
+          // with only the selected public atom's owner allowed to change.
+          for(const group of authored.sourceLexicalNamespace.geometrySetPlans?.values()??[]){
+            if(!group.members.some(member=>member.atom.kind==="publicMember"&&member.atom.statementId===atom.statementId&&member.atom.memberName===atom.memberName))continue;
+            const groupDefinition=analysis.definitions.find(row=>row.bodyStatementIds.includes(group.groupStatementId));
+            if(groupDefinition?.statementId!==definition?.statementId)continue;
+            const templateSelection=selectGeometrySetTemplates(compiled,{documentId,groupStatementId:group.groupStatementId,instancePath:path});
+            if(templateSelection.status!=="ready"||!templateSelection.members.some(member=>member.templateElementId===publicId))return null;
+            const groupKey=JSON.stringify([documentId,group.groupStatementId,path]);
+            const row=groupReaders.get(groupKey)??{members:templateSelection.members.map(member=>({id:member.templateElementId,source:member.source})),selectedIds:new Set<string>()};
+            row.selectedIds.add(publicId);groupReaders.set(groupKey,row);
+          }
+        }
         continue;
       }
       if(statement.kind==="transformation"){
@@ -339,5 +375,5 @@ export const moduleExportPickReaders = (compiled:LastGoodDslDocument,target:DslR
       }
     }
   }
-  return {selected,receivers,lineage,publicBindings,layoutOrigins,stageReaders};
+  return {selected,receivers,lineage,publicBindings,layoutOrigins,stageReaders,groupReaders};
 };

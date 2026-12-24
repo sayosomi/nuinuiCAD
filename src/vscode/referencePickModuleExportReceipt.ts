@@ -1,4 +1,4 @@
-import { getParameterDefinitions, getParameterValue, createDslSemanticOccurrenceIndex, dslSemanticIdentityKey, moduleExportPickReaders, typedDependencyTopologyChangedSources, typedDependencyEdgeIdentity, typedDependencyEndpointId, type DslReferencePickTarget, type TypedDependencyEdge, type TypedDependencyGraph, type TypedDependencyEndpoint, type RuntimeImpactSeeds } from "@nuinuicad/nui-language";
+import { compileGeometrySetEffectiveAttributes, preservesGeometrySetSelections, getParameterDefinitions, getParameterValue, createDslSemanticOccurrenceIndex, dslSemanticIdentityKey, moduleExportPickReaders, typedDependencyTopologyChangedSources, typedDependencyEdgeIdentity, typedDependencyEndpointId, type DslReferencePickTarget, type TypedDependencyEdge, type TypedDependencyGraph, type TypedDependencyEndpoint, type RuntimeImpactSeeds } from "@nuinuicad/nui-language";
 import type { LastGoodDslDocument } from "@nuinuicad/nui-language/document";
 import { equalFinite } from "../geometry/runtimePublicationEquality";
 
@@ -13,7 +13,7 @@ const edgeKey=(edge:TypedDependencyEdge)=>JSON.stringify([typedDependencyEdgeIde
  * geometry is itself an impact seed. */
 export const moduleExportPickTransitionSeeds=(
   before:LastGoodDslDocument,after:LastGoodDslDocument,oldTarget:DslReferencePickTarget,newTarget:DslReferencePickTarget
-):(RuntimeImpactSeeds&{stageRoster?:true;stageOwners?:readonly string[]})|null=>{
+):(RuntimeImpactSeeds&{stageRoster?:true;stageOwners?:readonly string[];attributeOwners?:readonly string[]})|null=>{
   const a=moduleExportPickReaders(before,oldTarget),b=moduleExportPickReaders(after,newTarget);
   if(!a||!b||!equalFinite(a.selected.identity,b.selected.identity)||a.selected.entry.name!==b.selected.entry.name||
     a.selected.entry.interfaceType!==b.selected.entry.interfaceType)return null;
@@ -40,6 +40,33 @@ export const moduleExportPickTransitionSeeds=(
     {...row,relativeFrom:row.relativeFrom+delta,relativeTo:row.relativeTo+delta}:row);
   if(!equalFinite(oldLineage,b.lineage)||a.publicBindings.size!==b.publicBindings.size||
     [...a.publicBindings].some(([key,row])=>!equalFinite(row.path,b.publicBindings.get(key)?.path)))return null;
+  if(a.groupReaders.size!==b.groupReaders.size||!preservesGeometrySetSelections(before.sourceLexicalNamespace,after.sourceLexicalNamespace))return null;
+  const groupOwners=new Set<string>();
+  for(const [id,left] of a.groupReaders){
+    const right=b.groupReaders.get(id);if(!right)return null;
+    const affected=new Set([...left.selectedIds,...right.selectedIds]);
+    if(!equalFinite(left.members.filter(member=>!affected.has(member.id)),right.members.filter(member=>!affected.has(member.id))))return null;
+    for(const owner of affected)groupOwners.add(owner);
+  }
+  // The compiler's existing ordered Apply resolution owns effective layer
+  // and style contributions. Recompute from the exact source selection on
+  // each side and compare the actual model attributes of every drawable.
+  const oldApply=compileGeometrySetEffectiveAttributes(before),newApply=compileGeometrySetEffectiveAttributes(after);
+  if(oldApply.diagnostics.length||newApply.diagnostics.length)return null;
+  const attributeOwners=new Set<string>();
+  const attrs=(element:typeof before.document.elements[number])=>({
+    ...(element.effectiveApplyLayer?{layer:element.effectiveApplyLayer}:{}),
+    ...(element.orderedStyleContributions?{style:element.orderedStyleContributions}:{})
+  });
+  const afterElements=new Map(after.document.elements.map(row=>[row.id,row]));
+  for(const element of before.document.elements){
+    const current=afterElements.get(element.id);if(!current)return null;
+    const old=attrs(element),next=attrs(current);
+    if(!equalFinite(old,oldApply.attributes.get(element.id)??{})||!equalFinite(next,newApply.attributes.get(element.id)??{}))return null;
+    if(equalFinite(old,next))continue;
+    if(!groupOwners.has(element.id))return null;
+    attributeOwners.add(element.id);
+  }
   const placements=new Set(a.layoutOrigins.keys());
   if(placements.size!==b.layoutOrigins.size||[...placements].some(id=>!b.layoutOrigins.has(id)))return null;
   const layouts=before.document.layouts.map(layout=>({...layout,placements:layout.placements.map(placement=>{
@@ -206,5 +233,6 @@ export const moduleExportPickTransitionSeeds=(
     }
   }
   return {endpoints:endpoints.sort((a,b)=>typedDependencyEndpointId(a).localeCompare(typedDependencyEndpointId(b))),
+    ...(attributeOwners.size?{elements:[...attributeOwners].sort(),attributeOwners:[...attributeOwners].sort()}:{}),
     ...(recipes.length?{recipes:recipes.sort(),stageRoster:true as const,stageOwners:[...stageOwners].sort()}:{} )};
 };

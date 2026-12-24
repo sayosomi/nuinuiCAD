@@ -3045,3 +3045,51 @@ it.each(["root","imported","nested","nested-imported","literal","forged"] as con
     await undo();expect(doc.getText()).toBe(source);await redo();expect(doc.getText()).toBe(final);
   },undefined,undefined,external?["nui 1",...part.map(row=>row.replace("module Part","export module Part"))].join("\n"):undefined,undefined,{nativeTransition:true});
 },60000);
+
+it.each(["group","apply","style","group-layout"] as const)("#3012 native explicit Module export Group reader %s",async(mode)=>{
+  const source=["nui 1","layer Finish","style Ink {","color: #ff0000,","}","module Shape(x:number) {","point Old=coordinate(x:x,y:0)","point New=coordinate(x:x+20,y:10)","point Keep=coordinate(x:x+5,y:10)","export { Public:Old, Fixed:Keep }","}",
+    "instance A=Shape(x:0)","group G=[A.Public]","group Composed=[G,A.Fixed]",...(mode==="apply"?["apply Composed(layer:Finish)"]:[]),
+    ...(mode==="style"?["apply Composed(style:Ink)"]:[]),
+    ...(mode==="group-layout"?["layout L {","place Composed(at:(10,20))","}"]:[])].join("\n");
+  const from=source.indexOf("Public:Old")+"Public:".length;
+  await setupNative(source,from,"Old",async({doc,runAndWaitForPickStart,emit,patches,pickListenerCount,waitForPickRetirement,currentCompleted,rust,undo,redo})=>{
+    const before=await currentCompleted(source);
+    const idle=pickListenerCount(),request=await runAndWaitForPickStart(),pick=request.graphSnapshot?.result;
+    if(pick?.status!=="started")throw Error("Missing group export Pick");
+    const selected=pick.candidateReferences.find(ref=>sourceReferenceText(ref,true)==="New");expect(selected).toBeDefined();
+    const retired=waitForPickRetirement(idle);await emit(pick);await emit({...pick,status:"confirmed",resultKind:"geometry",references:[selected!]});await retired;
+    const final=source.replace("Public:Old","Public:New");
+    expect(patches).toEqual([{from,to:from+3,text:"New"}]);expect(doc.getText()).toBe(final);
+    const after=await currentCompleted(final);
+    const evaluate=async(compiled:typeof before)=>evaluationPayloadToResult(await rust.evaluate(compiled.document.elements,buildEvaluationOptions({compiledDocument:compiled,evaluationLimitIndex:undefined})));
+    const old=await evaluate(before),next=await evaluate(after);expect(next.errors).toEqual([]);expect(next.computedGeometry).toEqual(old.computedGeometry);
+    if(mode==="apply"){
+      expect(before.document.elements.find(row=>row.name==="Old")?.effectiveApplyLayer?.layerName).toBe("Finish");
+      expect(after.document.elements.find(row=>row.name==="New")?.effectiveApplyLayer?.layerName).toBe("Finish");
+      expect(after.document.elements.find(row=>row.name==="Old")?.effectiveApplyLayer).toBeUndefined();
+    }
+    if(mode==="style"){
+      expect(before.document.elements.find(row=>row.name==="Old")?.orderedStyleContributions).toBeDefined();
+      expect(after.document.elements.find(row=>row.name==="New")?.orderedStyleContributions).toBeDefined();
+      expect(after.document.elements.find(row=>row.name==="Old")?.orderedStyleContributions).toBeUndefined();
+    }
+    const {selectGeometrySetTemplates}=await import("@nuinuicad/nui-language");
+    const members=(doc:typeof before)=>{
+      const group=doc.sourceLexicalNamespace!.allDeclarations.find(row=>row.name==="Composed")!;
+      const result=selectGeometrySetTemplates(doc,{documentId:doc.moduleRuntimeContext!.rootDocumentId,groupStatementId:group.statementId,instancePath:[]});
+      if(result.status!=="ready")throw Error("Missing exact composed group");
+      return result.members.map(row=>doc.document.elements.find(element=>element.id===row.templateElementId)?.name);
+    };
+    expect(members(before)).toEqual(["Old","Keep"]);expect(members(after)).toEqual(["New","Keep"]);
+    if(mode==="style"){
+      const oldId=before.document.elements.find(row=>row.name==="Old")!.id,newId=after.document.elements.find(row=>row.name==="New")!.id;
+      expect(old.effectiveDrawingModifierStrokes?.has(oldId)).toBe(true);
+      expect(next.effectiveDrawingModifierStrokes?.has(oldId)).toBe(false);
+      expect(old.effectiveDrawingModifierStrokes?.has(newId)).toBe(false);
+      expect(next.effectiveDrawingModifierStrokes?.get(newId)).toEqual(old.effectiveDrawingModifierStrokes?.get(oldId));
+    }
+    // Fixed member must remain selected and preserve all effective attributes.
+    expect(after.document.elements.find(row=>row.name==="Keep")).toEqual(before.document.elements.find(row=>row.name==="Keep"));
+    await undo();expect(doc.getText()).toBe(source);await redo();expect(doc.getText()).toBe(final);
+  },undefined,undefined,undefined,undefined,{nativeTransition:true});
+},60000);

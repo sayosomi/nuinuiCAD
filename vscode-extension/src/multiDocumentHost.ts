@@ -5,7 +5,7 @@ import { proveNativeModuleArgumentTransition, proveNativeSeededTransition, prove
 import { RustEvaluationProcess } from "../../src/node/rustEvaluationProcess";
 import { replayCurrentPreparedRuntime } from "../../src/geometry/runtimePublicationEvidence";
 import { isConstructionDraftGraphPick, verifyOccupiedConstructionPickCompletion, verifyOccupiedModuleArgumentPickCompletion, occupiedConstructionTransitionPlan, nativeConstructionDraftPlan, nativeConstructionDraftRetainedMatch, occupiedModuleArgumentTransitionOwners, verifyConstructionDraftPickCompletion, exactStructuredRuntimePublicationMatches, occupiedConstructionReceiverIds, occupiedPureConstructionValueKeys, draftImmutableGeometryValueKeys, prepareNativeStructuredCandidatePublication, prepareStructuredRuntimePublicationProof } from "../../src/vscode/referencePickStructuredReceipt";
-import { completedModuleScalarArgumentPickSource, completedModuleExportPickSource, ordinaryBlankReferenceActivationRegion, ordinaryDirectReferenceActivationRegion, ordinaryConstructionDraftSource, pureConstructionDraftSourceAt, completedStagePointSlotForTarget, completedModuleArgumentSourceAt, moduleArgumentDraftSourceAt, occupiedConstructionPickSource, occupiedImmutableGeometryReferenceSource } from "@nuinuicad/nui-language";
+import { typedRuntimeImpactClosure, completedModuleScalarArgumentPickSource, completedModuleExportPickSource, ordinaryBlankReferenceActivationRegion, ordinaryDirectReferenceActivationRegion, ordinaryConstructionDraftSource, pureConstructionDraftSourceAt, completedStagePointSlotForTarget, completedModuleArgumentSourceAt, moduleArgumentDraftSourceAt, occupiedConstructionPickSource, occupiedImmutableGeometryReferenceSource } from "@nuinuicad/nui-language";
 import { completedStagePointReceiptFor, completedStagePointProposals, completedStagePointReplacementMatches, completedStagePointOperationReceiptFor, completedStagePointTransitionPlan, stageOwnerIds, prepareCompletedStagePublicationProof } from "../../src/vscode/referencePickStageReceipt";
 import { measurementExecutionReceiptFor, measurementReplacementProposals, measurementReplacementMatches, measurementRetainedEvaluationMatches, measurementDraftCandidateCompiled, measurementDraftTupleReceiptFor, parameterMeasurementDraftTupleReceiptFor, parameterMeasurementDraftTransitionMatches,parameterMeasurementDraftCompletionMatches, measurementDraftReplacementProposals, measurementDraftTransitionMatches, measurementDraftCompletionRetentionMatches,releasedDraftPublicationsMatch,measurementParameterExecutionReceiptFor,measurementDraftRetainedRuntimeMatches,measurementParameterReplacementProposals,measurementParameterReplacementMatches,measurementParameterRetainedEvaluationMatches } from "../../src/vscode/referencePickMeasurementReceipt";
 import { referencePickCandidates } from "../../src/model/referencePickCandidates";
@@ -2576,7 +2576,20 @@ export class VscodeMultiDocumentHost implements vscode.Disposable {
       if(!oldTarget||!newTarget)return false;
       const independent=moduleExportPickTransitionSeeds(old,next,oldTarget,newTarget);
       if(seeds.stageOwners?.some(id=>!isDeepStrictEqual(frames.before.frame.result.preMutationGeometry?.get(id),frames.after.frame.result.preMutationGeometry?.get(id))))return false;
-      return !!independent&&proveNativeSeededTransition(frames.request,frames.before,frames.after,seeds,independent,!!seeds.stageRoster).status==="native-transition-proved"&&
+      if(seeds.attributeOwners?.length){
+        const geometrySeeds={endpoints:seeds.endpoints,recipes:seeds.recipes};
+        const oldGraph=frames.before.compiled.typedDependencyGraph,newGraph=frames.after.compiled.typedDependencyGraph;
+        if(!oldGraph||!newGraph)return false;
+        const oldImpact=typedRuntimeImpactClosure(oldGraph,geometrySeeds,frames.before.frame.result.dependencyActivationSelections),
+          newImpact=typedRuntimeImpactClosure(newGraph,geometrySeeds,frames.after.frame.result.dependencyActivationSelections);
+        if(oldImpact.status!=="impact"||newImpact.status!=="impact")return false;
+        for(const id of seeds.attributeOwners){
+          if(oldImpact.closure.elements.has(id)&&newImpact.closure.elements.has(id))continue;
+          if(!isDeepStrictEqual(frames.before.frame.result.computedGeometry.get(id),frames.after.frame.result.computedGeometry.get(id))||
+            !isDeepStrictEqual(frames.before.frame.result.preMutationGeometry?.get(id),frames.after.frame.result.preMutationGeometry?.get(id)))return false;
+        }
+      }
+      return !!independent&&proveNativeSeededTransition(frames.request,frames.before,frames.after,seeds,independent,!!seeds.stageRoster,seeds.attributeOwners).status==="native-transition-proved"&&
         await context.finalCurrent()&&currentNativeTransition(frames.request,frames.before,frames.after);
     }catch{return false;}
   }

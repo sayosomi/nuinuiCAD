@@ -273,3 +273,4 @@ export { completedModuleExportPickSource, moduleExportPickReaders } from "./dsl/
 export { completedModuleScalarArgumentPickSource } from "./dsl/dslModuleScalarArgumentPickSource";
 
 export { generatedNumericReferenceFieldsFor, generatedDeclarationKinds } from "./dsl/dslExtractDeclarationSchema";
+export { compileGeometrySetEffectiveAttributes } from "./dsl/geometrySetEffectiveAttributes";
