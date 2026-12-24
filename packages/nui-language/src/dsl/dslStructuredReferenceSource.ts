@@ -3,8 +3,8 @@ import { scanLabelTextTemplate } from "../scalars/textTemplateScan";
 import { completedGeneratedReferenceSourceAt } from "./dslGeneratedReferenceSource";
 import { getPointAnchor } from "../parameters/parameterAccess";
 import { parseBezierKnots } from "./dslBezierKnots";
-import { constructionFor, isGeometryDeclarationCategory } from "./dslConstructions";
-import { geometryReferenceRoleForConstructionArgument } from "./dslGeometryReferenceRole";
+import { constructionFor, isGeometryDeclarationCategory, type DslConstructionSpec } from "./dslConstructions";
+import { geometryReferenceRoleForConstructionArgument, geometryReferenceRoleForConstructionSpec } from "./dslGeometryReferenceRole";
 import { splitDslTopLevelSpans, trimDslSpan } from "./dslParameterSpanScanner";
 import { parseDslSourceReference, UNASSIGNED_GEOMETRY_REFERENCE_TOKEN } from "./dslReferenceTokens";
 import { authoredReferenceSlotOwnerFor, referencePickSourceOwnerForAnchor, sourceOwnerForRuntimeElementId } from "./sourceOwnership";
@@ -18,7 +18,7 @@ import { physicalSpanForLogicalRange, type LogicalStatement, type LogicalStateme
 import type { GraphUnassignedReferenceTarget } from "./moduleUnassignedReference";
 
 type ElementStatement = Extract<DslStatement, { kind: "element" }>;
-type Member = { entry: DslSpan; leaf: DslSpan; field?: "point" };
+type Member = { entry: DslSpan; leaf: DslSpan; field?: "point"; activation?: DslSpan };
 
 export const isPrivateTextLabel=(statement:ElementStatement)=>
   !statement.exported&&!statement.extractPart&&statement.category==="text"&&statement.construction==="label"&&statement.type==="text";
@@ -53,22 +53,41 @@ const readStructuredSource = (
   mode: "members" | "single-path" | "compiled-aggregate"
 ) => {
   if (!statement.type || statement.extractPart || !isGeometryDeclarationCategory(statement.category)) return null;
-  const argument = constructionFor(statement.category, statement.construction)?.args.find(arg => arg.arg === key && !arg.positional);
-  if (!argument) return null;
+  const spec=constructionFor(statement.category,statement.construction);
+  return spec&&spec.elementType===statement.type?structuredReferenceSourceForSpec(spec,key,text,value,mode):null;
+};
+
+/** Shared structured argument scanner; the caller supplies its separately
+ * proved construction owner (drawable or pure value). */
+export const structuredReferenceSourceForSpec=(
+  spec:DslConstructionSpec,key:string,text:string,value:DslSpan,
+  mode:"members"|"single-path"|"compiled-aggregate"="members",
+  allowEmptyPointLeaf=false
+)=>{
+  const argument=spec.args.find(arg=>arg.arg===key&&!arg.positional);
+  if(!argument)return null;
   const span = trimDslSpan(text, value);
   const entries: Member[] = [];
-  if (statement.type === "bezierCurve" && argument.special === "intermediates") {
+  if (spec.elementType === "bezierCurve" && argument.special === "intermediates") {
     const parsed = parseBezierKnots(text, span);
-    if (parsed.diagnostics.length) return null;
+    // Only the authoring projection may retain an explicitly empty point
+    // leaf. Numeric gaps, malformed/duplicate fields and incomplete knot
+    // syntax are not an alternative geometry slot or a completed receipt.
+    const emptyPoints=parsed.knots.flatMap(knot=>knot.args.filter(arg=>
+      arg.key==="point"&&arg.valueSpan.start===arg.valueSpan.end).map(arg=>arg.valueSpan));
+    if (parsed.diagnostics.some(diagnostic=>!allowEmptyPointLeaf||
+        diagnostic.code!=="missing-attribute-value"||!emptyPoints.some(leaf=>
+          leaf.start===diagnostic.span.start&&leaf.end===diagnostic.span.end))) return null;
     for (const knot of parsed.knots) {
       const point = knot.args.find(arg => arg.key === "point");
       if (!point) return null;
-      entries.push({ entry: knot.span, leaf: point.valueSpan, field: "point" });
+      entries.push({ entry: knot.span, leaf: point.valueSpan, field: "point",
+        ...(point.keySpan?{activation:{start:point.keySpan.start,end:point.valueSpan.end}}:{}) });
     }
     return { geometryInterface: "point" as const, entries };
   }
   if (argument.special && argument.special !== "points") return null;
-  const role=geometryReferenceRoleForConstructionArgument(statement,key)?.role;
+  const role=geometryReferenceRoleForConstructionSpec(spec,key)?.role;
   if (!role || role.multiplicity !== "multiple" || role.optional) return null;
   if (text[span.start] !== "[") {
     if (span.start >= span.end) return null;

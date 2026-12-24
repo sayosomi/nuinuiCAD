@@ -19,6 +19,7 @@ import {
   projectDslRevealRuntimeTarget,
   projectDslRevealImmutableLine,
   queryDslCanvasRevealSourceTarget,
+  pureConstructionPickTargetRequiresReceipt,
   sourceOwnerForRuntimeElementId,
   type CompiledDslDocument,
   type DslRevealRuntimeNavigationProjection,
@@ -1684,6 +1685,13 @@ export const registerVscodeReferencePickFeature = ({
     }
     const targetProof = selectedTarget ? referencePickTargetProofFor(captured.source.normalizedSource, selectedTarget) : null;
     const capturedCompile = (graphSemantic ?? captured.semantic)?.compiled;
+    // An exact pure-value Source owner is not yet proof of its native
+    // edit route. Do not fall back to an ordinary drawable or Browse
+    // operation when that owner has no immutable publication receipt.
+    if(capturedCompile&&selectedTarget&&pureConstructionPickTargetRequiresReceipt(capturedCompile,selectedTarget)){
+      void vscode.window.showErrorMessage(referencePickTranslatorFor(displayLanguage)("referencePick.candidateUnavailable"));
+      return;
+    }
     const authoredRoles = (capturedCompile?.moduleSemanticAnalysis ?? capturedCompile?.sourceSemanticAnalysis)?.stagedRootScalarReferenceRoles;
     const stageHeader = capturedCompile && selectedTarget &&
       rootStageSlotForPick(capturedCompile, selectedTarget)?.phase === "stageHeader";

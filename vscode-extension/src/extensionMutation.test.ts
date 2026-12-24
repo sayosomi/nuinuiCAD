@@ -8045,3 +8045,48 @@ it.each(["warning","multiple","generated","clean","collision","capture","stale-s
     }
   }
 );
+
+it.each([["start: A","A"],["end: B","B"],["point: C","C"]])("#2997 S1 const Bézier %s identifies the exact leaf and refuses unproved native execution",async(marker,token)=>{
+  const folder=realpathSync(await mkdtemp(join(tmpdir(),"nui-2997-owner-")));
+  const root=join(folder,"root.nui"),library=join(folder,"lib.nui");
+  const source=["nui 1",'import "./lib.nui" as lib',"instance Other=lib::Guide()",
+    "module Draft() {","namespace Box {","point A=coordinate(x:0,y:0)","point B=coordinate(x:20,y:0)",
+    "point C=coordinate(x:10,y:8)","point D=coordinate(x:11,y:10)",
+    "const Work:path=bezier(start: A,end: B,startAngle:30,startLength:3,endAngle:30,endLength:3,intermediates:[knot(point: C,angle:0,incoming:2,outgoing:2)])",
+    "path Out=from(source:Work)","}","}","example {","instance Demo=Draft()","}"].join("\n");
+  const registry=createOpenDocumentAnalysisRegistry({stagedRootScalarReferenceRoles:true});
+  const host=createVscodeModuleMultiDocumentHost(registry,true);
+  const rust=createRustStdioParityClient(process.cwd(),{prebuiltBinaryPath:inject("rustStdioParityBinaryPath" as never) as unknown as string});
+  let panel:TestPanel|undefined;
+  try{
+    await writeFile(root,source);await writeFile(library,"nui 1\nexport module Guide() {\npoint X=coordinate(x:90,y:90)\n}\n");
+    const doc=documentFor(root,`file://${root}`,source);doc.languageId="nui";
+    const editor=editorFor(doc),from=source.lastIndexOf(marker)+marker.length-token.length,caret=doc.positionAt(from);
+    editor.selection={anchor:caret,active:caret,start:caret,end:caret};editor.selections=[editor.selection];
+    mocks.evaluateRust=rust.evaluateInput;
+    setup(false,editor,[doc],undefined,()=>{registry.start();host.start();},(context,focus)=>{context.subscriptions.push(registry);activate(context,focus,registry);});
+    const canvas=panel=openPanelFor(editor);canvas.webview.postMessage.mockResolvedValue(true);
+    const receive=messageHandlerFor(canvas);await receive({type:"webviewReady"});
+    const native=doc as unknown as vscode.TextDocument;
+    await vi.waitFor(()=>expect(host.diagnosticsStateFor(native)).toMatchObject({status:"current",owner:"multi-document"}));
+    const semantic=await host.languageSemanticSnapshotFor(native),artifact=semantic?.compiled;
+    if(!semantic||!artifact||!isLastGoodDslDocument(artifact))throw Error("missing actual saved graph");
+    expect(artifact.diagnostics.filter(d=>d.severity==="error")).toEqual([]);
+    const lang=await import("@nuinuicad/nui-language");
+    const target=lang.queryDslReferencePickTarget({source:{normalizedSource:source,sourceRevision:semantic.sourceRevision},position:from,semantic});
+    expect(target?.range).toEqual({from,to:from+token.length});
+    expect(target&&lang.pureConstructionPickTargetRequiresReceipt(artifact,target)).toBe(true);
+    const prep=prepareRustEvaluation(artifact.document.elements,buildEvaluationOptions({compiledDocument:artifact,evaluationLimitIndex:undefined}));
+    expect(prep.rustEligible).toBe(true);
+    const evaluation=await evaluatePreparedRust(prep,rust.evaluateInput);
+    expect(evaluation.errors).toEqual([]);
+    expect([...evaluation.computedGeometry.values()].some(row=>row.name==="Out")).toBe(true);
+    await receive({type:"webviewAuthoritativeDocumentReady",documentVersion:doc.version});
+    const old=mocks.showErrorMessage.mock.calls.length;
+    await commandHandlerFor("nuinuiCAD.pickReferenceFromCanvas")!();
+    expect(mocks.showErrorMessage.mock.calls.length).toBe(old+1);
+    expect(canvas.webview.postMessage.mock.calls.map(([message])=>message as ExtensionToVscodeMessage)
+      .some(m=>m.type==="referencePickStartRequest")).toBe(false);
+    expect(doc.getText()).toBe(source);expect(editor.edit).not.toHaveBeenCalled();
+  }finally{panel?.dispose();host.dispose();registry.dispose();await rust.dispose();await rm(folder,{recursive:true,force:true});}
+});

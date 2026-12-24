@@ -817,6 +817,13 @@ support. Source Pick uses the compiler-owned logical source map and exact
 statement identity. Whole measurement operands use the same
 signature-to-physical-slot projection for a value and a marker; this source
 proof alone is not authorization for a runtime occurrence or a native edit.
+Direct geometry-valued const constructions derive their exact typed Source
+operand roles from the same construction registry and structured list/knot
+projection as drawable constructions. This identifies the authored operand
+without treating a non-drawable value as a Canvas shape. A pure construction
+operand needs a separately proven immutable runtime receipt before the Host
+can admit a target-bound edit; until that receipt is implemented, these
+operands fail closed rather than borrowing a neighboring target.
 For a whole static scalar measurement, a complete operand and a marker share
 the canonical Source slot owner. The incomplete statement and its typed
 reader closure use an execution-only graph projection. For static file-root

@@ -2,7 +2,7 @@ import type { TerminalGeometryHoleParserEvidence } from "../../src/vscode/refere
 import * as vscode from "vscode";
 import { writeCanonicalReferenceToClipboard } from "./referenceClipboard";
 import { canonicalVscodeDocumentId } from "./multiDocumentHost";
-import { queryDslReferencePickTarget } from "@nuinuicad/nui-language";
+import { pureConstructionPickTargetRequiresReceipt, queryDslReferencePickTarget } from "@nuinuicad/nui-language";
 import {
   isCanonicalReferencePickReference,
   isValidNumericReferencePickCandidate,
@@ -184,6 +184,7 @@ export const createVscodeReferencePickSourceBridge = ({
       ? semanticSnapshot : semanticSnapshot ? null : currentCompiledSemanticSnapshotFor(languageAnalysisSession, source);
     if (semanticSnapshot) source.sourceRevision = semanticSnapshot.sourceRevision;
     const target = !browse && semantic?.compiled ? queryDslReferencePickTarget({ source, position: normalizedSourceOffset, semantic }) : null;
+    if(target&&semantic?.compiled&&pureConstructionPickTargetRequiresReceipt(semantic.compiled,target)&&!validateGraphDraftEdit)return null;
     const targetProof = target ? referencePickTargetProofFor(source.normalizedSource, target) : null;
     if (!browse && (!targetProof || (expectedTargetProof && !sameReferencePickTargetProof(targetProof, expectedTargetProof)))) return null;
 

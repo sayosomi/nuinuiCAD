@@ -254,7 +254,7 @@ export { generatedDraftReferenceSourceAt, completedGeneratedReferenceSourceAt, g
 
 export { staticModuleOccurrencesFor } from "./dsl/referencePickExampleOccurrenceScope";
 
-export { geometryConstructionReferenceInventory } from "./dsl/dslGeometryReferenceRole";
+export { geometryConstructionReferenceInventory, geometryPureConstructionReferenceInventory } from "./dsl/dslGeometryReferenceRole";
 export * from "./dsl/geometrySetSelection";
 
 export * from "./dsl/geometrySetRuntimeSelection";
