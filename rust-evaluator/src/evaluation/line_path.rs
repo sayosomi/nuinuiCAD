@@ -49,10 +49,14 @@ fn interpolate(start: PathPoint, end: PathPoint, t: f64) -> PathPoint {
 
 fn unit_vector(start: PathPoint, end: PathPoint) -> Option<PathPoint> {
     let length = distance(start, end);
-    (length > CIRCLE_EPSILON).then(|| PathPoint {
-        x: (end.x - start.x) / length,
-        y: (end.y - start.y) / length,
-    })
+    if length > CIRCLE_EPSILON {
+        Some(PathPoint {
+            x: (end.x - start.x) / length,
+            y: (end.y - start.y) / length,
+        })
+    } else {
+        None
+    }
 }
 
 fn angle_from_direction(direction: PathPoint) -> f64 {
