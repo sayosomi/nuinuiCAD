@@ -77,6 +77,16 @@ const expected:Record<string,string>={
   "builtin.lineDistance.0":"BB",
   "builtin.lineAngle.0":"BB",
 };
+// Gap owner #2985 (blocked by #2945), not a generic non-applicable fallback.
+const unsupportedLeaves:Record<string,Readonly<Record<number,string>>> = {
+  "construction.curve.bezier.start-end-startAngle-startLength-endAngle-endLength-intermediates":{
+    7:"drawable knot angle",8:"drawable knot incoming handle length",9:"drawable knot outgoing handle length"
+  },
+  "generated.transformCopy":{2:"generated recipe scale",3:"generated recipe angleDeg",4:"generated recipe mirrorX"},
+  "control.if":{1:"controlled drawable from",2:"controlled drawable dx",3:"controlled drawable dy"},
+  "control.for":{3:"controlled drawable coordinate y"},
+  "builtin.pathDistance.0":{0:"segment accepted as path operand"}
+};
 const base=identifierConstructionBase.replace("nui 1","nui 1\nnamespace Box {");
 const names=/\b(?:N|Flag|S|Side|OffsetSide|CurveSide|Direction|Tangent|P|Q|R|Edge|Cross|Curve|Circle|OtherCircle)\b/g;
 const compile=(normalizedSource:string)=>{
@@ -90,6 +100,14 @@ const fixtures=[...identifierConstructionProofs,...identifierBuiltinProofs];
 describe("current construction and builtin reference spelling witness matrix",()=>{
   it("detects every new and removed fixture before inheriting a direction claim",()=>{
     expect(Object.keys(expected).sort()).toEqual(fixtures.map(p=>p.id).sort());
+  });
+  it("requires an explicit issue and independently classified witness for each missing direction",()=>{
+    const observed = Object.entries(expected).flatMap(([id,roles])=>[...roles].flatMap((role,ordinal)=>role==="N"?[`${id}:${ordinal}`]:[]));
+    const known = Object.entries(unsupportedLeaves).flatMap(([id,roles])=>Object.entries(roles).map(([ordinal,reason])=>{
+      expect(reason.length).toBeGreaterThan(0);
+      return `${id}:${ordinal}`;
+    }));
+    expect(known.sort()).toEqual(observed.sort());
   });
   for(const p of fixtures)it(p.id,()=>{
     // Keep the legal whitespace before an absolute path; compact-colon
