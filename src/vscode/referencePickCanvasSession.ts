@@ -981,6 +981,9 @@ export const startVscodeReferencePickCanvasSession = ({
     : transformationTarget || candidateTarget.multiplicity === "multiple"
       ? canonicalAuthoredSeeds?.filter((reference): reference is CanonicalGeometrySourceReference => reference !== null) ?? []
       : [];
+  if(candidateTarget.multiplicity==="multiple"&&occupiedConstructionPickSource(compiled,target)?.slotKind==="pure"&&
+    new Set(seedReferences.map(referencePickReferenceKey)).size!==seedReferences.length)
+    return {session:null,result:rejected("rejected")};
   const initialNumericDraft = request.initialNumericPropertyDraft;
   const matchingNumericCandidate = initialNumericDraft
     ? numericCandidates.find((candidate) =>

@@ -1875,8 +1875,7 @@ describe("#2570 S2b2 registered mutation contract", () => {
     });
   },20000);
 
-  it("#2997 S4 refuses silent duplicate-member collapse in the existing key-based Pick list",async()=>{
-    const old="[P, Q, P]";
+  it.each(["[P, Q, P]","[P, Q, ::P]"])("#2997 S4 refuses silent duplicate-member collapse (%s)",async old=>{
     const raw=["nui 1","point P=coordinate(x:0,y:0)","point Q=coordinate(x:10,y:5)",
       "const Result:path=polyline(points: "+old+",closed:false)","path Out=from(source:Result)"].join("\n");
     await setupNative(raw,"pure:points",old,async({run,replies,doc,host,rust,patches})=>{
