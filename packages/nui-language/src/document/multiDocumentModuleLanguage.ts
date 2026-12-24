@@ -10,7 +10,7 @@ import {
   type DslSemanticIdentity,
   type DslSemanticOccurrenceIndex
 } from "../dsl/dslSemanticOccurrenceIndex";
-import { conditionalPointExportValueId, moduleSemanticIdentityKey, type ModuleDefinitionSemantic, type ModuleSourceExportEntry, type ResolvedModuleExport } from "../dsl/moduleSemanticTypes";
+import { conditionalPointExportValueId, moduleSemanticIdentityKey, type ModuleDefinitionSemantic, type ModuleSourceExportEntry, type ResolvedModuleExport, type ResolvedModuleParameter } from "../dsl/moduleSemanticTypes";
 import type { ModuleSemanticTarget } from "../dsl/moduleSemanticEditor";
 import {
   analyzeModuleSemanticRename,
@@ -252,6 +252,35 @@ const conditionalPointSlotMatches = (
   return enclosing?.statementIndex===receipt.guardStatementIndex&&enclosing.branch===receipt.branch;
 };
 
+/** The published parameter declaration and rename proof must agree on the
+ * exact authored slot, not infer it from the spelling or from exported values. */
+const exactPublicParameterMember = (
+  source: MultiDocumentSourceSnapshot,
+  definition: ModuleDefinitionSemantic,
+  parameter: ResolvedModuleParameter,
+  declaration: DslStatement | undefined
+) => {
+  if (declaration?.kind !== "moduleDefinition" || !definition.identity ||
+      definition.identity.documentId !== source.documentId || definition.identity.localIdentity !== definition.statementId ||
+      parameter.definitionStatementId !== definition.statementId ||
+      (parameter.definitionIdentity && !sameIdentity(parameter.definitionIdentity, definition.identity)) ||
+      definition.parameters[parameter.parameterIndex] !== parameter) return null;
+  const parsed = declaration.parameters[parameter.parameterIndex];
+  const spans = parsed?.namePhysicalSpan?.segments;
+  if (parsed?.name !== parameter.name || spans?.length !== 1 || !parsed.namePhysicalSpan) return null;
+  const range = spans[0]!;
+  if (parsed.namePhysicalSpan.sourceRevision !== (source.kind === "root-current" ? source.sourceRevision : 0) ||
+      source.normalizedSource.slice(range.from, range.to) !== parameter.name) return null;
+  return {
+    identity: publicModuleParameterIdentity(source.documentId, definition.statementId, parameter.parameterIndex), range,
+    parameter,
+    sourceSlot: { name: parameter.name, targetStatementId: definition.statementId },
+    target: { kind: "moduleParameter" as const, slot: {
+      definitionStatementId: definition.statementId, parameterIndex: parameter.parameterIndex
+    } }
+  };
+};
+
 const publicModuleMemberDeclarations = (
   compiled: CompiledDslDocument,
   source: MultiDocumentSourceSnapshot
@@ -273,16 +302,8 @@ const publicModuleMemberDeclarations = (
       const declaration = node.artifact.parsed.statements[definition.statementIndex];
       if (declaration?.kind === "moduleDefinition") {
         for (const parameter of definition.parameters) {
-          const parsed = declaration.parameters[parameter.parameterIndex];
-          const spans = parsed?.namePhysicalSpan?.segments;
-          if (parsed?.name !== parameter.name || spans?.length !== 1 || !parsed.namePhysicalSpan) continue;
-          const range = spans[0]!;
-          if (parsed.namePhysicalSpan.sourceRevision !== (owner.kind === "root-current" ? owner.sourceRevision : 0) ||
-              owner.normalizedSource.slice(range.from, range.to) !== parameter.name) continue;
-          result.push({
-            source: owner, identity: publicModuleParameterIdentity(documentId, definition.statementId, parameter.parameterIndex), range,
-            sourceSlot: { name: parameter.name, targetStatementId: definition.statementId }
-          });
+          const member = exactPublicParameterMember(owner, definition, parameter, declaration);
+          if (member) result.push({ source: owner, identity: member.identity, range: member.range, sourceSlot: member.sourceSlot });
         }
       }
       for (const slot of definition.sourceExportEntries ?? []) {
@@ -1198,20 +1219,31 @@ const provePublicMemberRename = (
   }
   if (!definingCandidate || [...candidates.keys()].some(documentId => !provedRoots.has(documentId))) return null;
 
-  const exactMember = (compiled: CompiledDslDocument) =>
-    compiled.moduleSemanticAnalysis?.definitions.flatMap(definition => {
+  type ExactMember =
+    | { kind: "parameter"; parameter: ResolvedModuleParameter; target: ModuleSemanticTarget }
+    | { kind: "export"; entry: ResolvedModuleExport | { kind: "layer"; name: string; exportedStatementId: string; ownerModuleDefinitionStatementId: string }; target: ModuleSemanticTarget };
+  const exactMember = (compiled: CompiledDslDocument): ExactMember | undefined =>
+    compiled.moduleSemanticAnalysis?.definitions.flatMap<ExactMember>(definition => {
+      const rootSource = compiled.moduleRuntimeContext?.graph.rootSource;
+      const parameters = rootSource ? definition.parameters.flatMap<ExactMember>(parameter => {
+        const member = exactPublicParameterMember(rootSource, definition, parameter, compiled.statements[definition.statementIndex]);
+        return member && sameIdentity(member.identity, identity) &&
+          compiled.moduleRuntimeContext?.graph.nodes.get(identity.documentId)?.artifact.statementIdByStatementIndex.get(definition.statementIndex) === definition.statementId
+          ? [{ kind: "parameter", parameter: member.parameter, target: member.target }] : [];
+      }) : [];
       const layers = (definition.sourceExportEntries ?? []).flatMap(slot => {
         if (!slot.layerKeywordSpan || definition.identity?.documentId !== identity.documentId ||
             !sameIdentity(publicExportSlotIdentity(identity.documentId, definition, slot), identity) ||
             compiled.statements[slot.targetStatementIndex]?.kind !== "layerDeclaration" ||
             compiled.statementMap?.statementIdByStatementIndex?.get(slot.targetStatementIndex) !== slot.targetStatementId) return [];
         return [{
+          kind: "export" as const,
           entry: { kind: "layer" as const, name: slot.name, exportedStatementId: slot.targetStatementId,
             ownerModuleDefinitionStatementId: definition.statementId },
           target: publicSlotTarget(slot, definition.statementId)
         }];
       });
-      const values = definition.exports.flatMap<{ entry: ResolvedModuleExport; target: ModuleSemanticTarget }>(entry => {
+      const values = definition.exports.flatMap<ExactMember>(entry => {
         if (entry.exportedIdentity?.documentId !== identity.documentId ||
             entry.exportedIdentity.localIdentity !== entry.exportedStatementId ||
             entry.ownerModuleDefinitionStatementId !== definition.statementId) return [];
@@ -1220,26 +1252,33 @@ const provePublicMemberRename = (
           if (!sameIdentity(publicExportSlotIdentity(identity.documentId, definition, slot), identity) ||
               (slot.targetStatementId !== entry.exportedStatementId && !conditionalPointSlotMatches(entry, slot,
                 compiled.statementMap?.statementIdByStatementIndex, compiled.statements)) || slot.name !== entry.name) return [];
-          return [{ entry, target: publicSlotTarget(slot, definition.statementId) }];
+          return [{ kind: "export", entry, target: publicSlotTarget(slot, definition.statementId) }];
         }
         return entry.kind === "geometry" &&
           sameIdentity(publicGeometryMemberIdentity(identity.documentId, entry.exportedStatementId), identity)
-          ? [{ entry, target: { kind: "moduleSource", statementId: entry.exportedStatementId } }]
+          ? [{ kind: "export", entry, target: { kind: "moduleSource", statementId: entry.exportedStatementId } }]
           : [];
       });
-      return [...layers, ...values];
+      return [...parameters, ...layers, ...values];
     })[0];
   const declaration = exactMember(defining);
   const renamed = exactMember(definingCandidate);
   const definingEdits = candidates.get(identity.documentId);
   if (!declaration || !renamed || !definingEdits ||
-      renamed.target.kind !== declaration.target.kind || renamed.entry.kind !== declaration.entry.kind ||
-      renamed.entry.name !== newName ||
-      renamed.entry.exportedStatementId !== declaration.entry.exportedStatementId ||
-      renamed.entry.ownerModuleDefinitionStatementId !== declaration.entry.ownerModuleDefinitionStatementId) return null;
-  if (declaration.entry.kind === "geometry" &&
-      (renamed.entry.kind !== "geometry" || renamed.entry.category !== declaration.entry.category ||
-        renamed.entry.interfaceType !== declaration.entry.interfaceType)) return null;
+      renamed.target.kind !== declaration.target.kind || renamed.kind !== declaration.kind) return null;
+  if (declaration.kind === "parameter") {
+    if (renamed.kind !== "parameter" || renamed.parameter.name !== newName ||
+        renamed.parameter.definitionStatementId !== declaration.parameter.definitionStatementId ||
+        renamed.parameter.parameterIndex !== declaration.parameter.parameterIndex ||
+        renamed.parameter.required !== declaration.parameter.required || renamed.parameter.optional !== declaration.parameter.optional) return null;
+  } else {
+    if (renamed.kind !== "export" || renamed.entry.kind !== declaration.entry.kind ||
+        renamed.entry.name !== newName || renamed.entry.exportedStatementId !== declaration.entry.exportedStatementId ||
+        renamed.entry.ownerModuleDefinitionStatementId !== declaration.entry.ownerModuleDefinitionStatementId) return null;
+    if (declaration.entry.kind === "geometry" &&
+        (renamed.entry.kind !== "geometry" || renamed.entry.category !== declaration.entry.category ||
+          renamed.entry.interfaceType !== declaration.entry.interfaceType)) return null;
+  }
   const result = analyzeModuleSemanticRename(definingSource.normalizedSource, defining, declaration.target, newName,
     { compileCandidate: edited => edited === definingEdits.text ? definingCandidate : null });
   const edits = result.verdict === "ok" ? physicalRenameEdits(result) : null;

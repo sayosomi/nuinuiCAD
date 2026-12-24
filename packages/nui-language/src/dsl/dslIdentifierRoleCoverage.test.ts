@@ -9,6 +9,7 @@ import { queryDslReferences } from "./dslReferencesQuery";
 import { parseDslSnapshot } from "./dslParser";
 import { createDslSemanticOccurrenceIndex, dslSemanticIdentityKey, dslSemanticOccurrenceSet } from "./dslSemanticOccurrenceIndex";
 import { analyzeModuleSemanticRename } from "../document/moduleSemanticRenameAnalysis";
+import { canonicalModuleSemanticTarget, type ModuleSemanticTarget } from "./moduleSemanticEditor";
 import { planDslRenameEditsResult } from "./dslRenameQuery";
 import { compileSourceSemanticRenameCandidate } from "../document/sourceSemanticRenameCandidate";
 import { createModuleRuntimeContext } from "./moduleRuntimeContext";
@@ -676,4 +677,27 @@ describe("#2943 independent identifier role inventory and migration ledger", () 
     expect(() => checkLedger(inventory, ledger, ids, true)).not.toThrow();
     expect(() => checkLedger(inventory, ledger.map((row, i) => i === 0 ? { ...row, operations: { ...row.operations, rename: { ...row.operations.rename, status: "migration-needed" } } } : row), ids, true)).toThrow("unmigrated role");
   });
+});
+
+// A self-document token is not foreign, but an explicit contradictory owner
+// or ordinal must never collapse just because its local ID is equal.
+it("#3000 canonicalizes only proven current-document Module slots", async () => {
+  const text = ["nui 1", 'import "./library.nui" as lib', "module Local(Width: number) {",
+    "point Out=coordinate(x:Width,y:0)", "export { Public: Out }", "}", "instance Shape=Local(Width:2)"].join("\n");
+  const { compiled } = await fixture(text);
+  const definition = compiled.moduleSemanticAnalysis!.definitions.find(item=>item.name==="Local")!;
+  const slot = definition.sourceExportEntries!.find(item=>item.name==="Public")!;
+  const local: ModuleSemanticTarget = { kind: "moduleExportSlot", moduleStatementId: definition.statementId,
+    statementId: slot.blockStatementId, entryIndex: slot.entryIndex };
+  expect(canonicalModuleSemanticTarget(compiled, { ...local, documentId: rootId })).toEqual(local);
+  const foreign = { ...local, documentId: libraryId };
+  const wrongOrdinal = { ...local, documentId: rootId, entryIndex: slot.entryIndex+1 };
+  expect(canonicalModuleSemanticTarget(compiled, foreign)).toBe(foreign);
+  expect(canonicalModuleSemanticTarget(compiled, wrongOrdinal)).toBe(wrongOrdinal);
+  const parameter: ModuleSemanticTarget = { kind: "moduleParameter", slot: { definitionStatementId: definition.statementId, parameterIndex: 0 } };
+  expect(canonicalModuleSemanticTarget(compiled, { ...parameter, documentId: rootId })).toEqual(parameter);
+  const wrongParameter = { ...parameter, documentId: rootId, slot: { ...parameter.slot, parameterIndex: 1 } };
+  expect(canonicalModuleSemanticTarget(compiled, wrongParameter)).toBe(wrongParameter);
+  const contradicted = { ...parameter, documentId: rootId, slot: { ...parameter.slot, definitionIdentity: { documentId: libraryId, localIdentity: definition.statementId } } };
+  expect(canonicalModuleSemanticTarget(compiled, contradicted)).toBe(contradicted);
 });

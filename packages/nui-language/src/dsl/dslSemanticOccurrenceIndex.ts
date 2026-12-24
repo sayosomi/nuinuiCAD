@@ -19,6 +19,7 @@ import type { CompiledDslDocument } from "./dslDocument";
 import type { DslSpan } from "./dslTypes";
 import {
   createModuleSemanticRangeIndex,
+  canonicalModuleSemanticTarget,
   moduleSemanticTargetKey,
   modulePublicSlotForTypedReference,
   publicSlotTarget,
@@ -147,6 +148,7 @@ export const semanticIdentityForModuleTarget = (
   compiled: CompiledDslDocument,
   target: ModuleSemanticTarget
 ): DslSemanticIdentity | null => {
+  target = canonicalModuleSemanticTarget(compiled, target);
   if (target.kind === "documentBinding") return { kind: "typed", bindingId: target.bindingId };
   if (target.kind === "moduleSource" && target.documentId === undefined) {
     const statementIndex = statementIndexForId(compiled, target.statementId);
@@ -2872,6 +2874,13 @@ export const createDslSemanticOccurrenceIndex = (
   const byKey = new Map<string, DslSemanticOccurrence>();
   const add: AddOccurrence = (kind, from, to, identity) => {
     if (!identity || !Number.isInteger(from) || !Number.isInteger(to) || from < 0 || from >= to) return;
+    if (identity.kind === "module") {
+      const target = canonicalModuleSemanticTarget(compiled, identity.target);
+      if (target !== identity.target) {
+        identity = semanticIdentityForModuleTarget(compiled, target);
+        if (!identity) return;
+      }
+    }
     // Some compiler roles report the proved full ::Name operand, others
     // report its terminal identifier. The definition-root marker carries no
     // declaration identity, so all shared consumers own the same name span.

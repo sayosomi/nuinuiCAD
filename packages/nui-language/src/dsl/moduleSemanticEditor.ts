@@ -112,6 +112,47 @@ export const moduleSemanticTargetKey = (target: ModuleSemanticTarget): string =>
   return `${target.kind}:${target.statementId}`;
 };
 
+/** A graph-backed target may describe the current document explicitly or
+ * implicitly. Canonicalize only a proved self owner; foreign document IDs
+ * are essential even when two documents have identical local statement IDs.
+ * Both the Module range witness and the shared occurrence index consume this
+ * representation before constructing identity keys. */
+export const canonicalModuleSemanticTarget = (
+  compiled: CompiledDslDocument, target: ModuleSemanticTarget
+): ModuleSemanticTarget => {
+  if (!("documentId" in target) || target.documentId === undefined) return target;
+  const context = compiled.moduleRuntimeContext;
+  const analysis = compiled.moduleSemanticAnalysis ?? compiled.sourceSemanticAnalysis;
+  if (!context?.valid || context.rootDocumentId !== target.documentId ||
+      context.graph.rootDocumentId !== target.documentId || analysis?.documentId !== target.documentId) return target;
+  const document = context.documentFor(target.documentId);
+  if (!document || document.source.kind !== "root-current" ||
+      document.source.normalizedSource !== compiled.spans.sourceMap.source ||
+      document.source.sourceRevision !== compiled.spans.sourceMap.sourceRevision) return target;
+  const exactStatement = (id: StatementIdentity) => {
+    const index = compiled.statementMap?.statementIndexByStatementId?.get(id);
+    return index !== undefined && document.statementIdByStatementIndex.get(index) === id;
+  };
+  const definitionId = target.kind === "moduleParameter" ? target.slot.definitionStatementId
+    : target.kind === "moduleExportSlot" ? target.moduleStatementId : target.statementId;
+  if (!exactStatement(definitionId)) return target;
+  if (target.kind !== "moduleSource") {
+    const definition = analysis.definitionsByStatementId.get(definitionId);
+    if (!definition?.identity || definition.identity.documentId !== target.documentId ||
+        definition.identity.localIdentity !== definitionId) return target;
+    if (target.kind === "moduleParameter" &&
+        (definition.parameters[target.slot.parameterIndex]?.parameterIndex !== target.slot.parameterIndex ||
+         (target.slot.definitionIdentity && (target.slot.definitionIdentity.documentId !== target.documentId ||
+          target.slot.definitionIdentity.localIdentity !== definitionId)))) return target;
+    if (target.kind === "moduleExportSlot" && (!exactStatement(target.statementId) ||
+        !definition.sourceExportEntries?.some(slot => slot.blockStatementId === target.statementId &&
+          slot.entryIndex === target.entryIndex && Boolean(slot.layerKeywordSpan) === (target.namespace === "layer")))) return target;
+  }
+  const local = { ...target };
+  delete local.documentId;
+  return local;
+};
+
 export const publicSlotTarget = (source: ModuleSourceExportEntry, moduleStatementId: StatementIdentity, documentId?: DocumentId):
   Extract<ModuleSemanticTarget, { kind: "moduleExportSlot" }> => ({
   kind: "moduleExportSlot", statementId: source.blockStatementId, moduleStatementId, entryIndex: source.entryIndex,
@@ -432,16 +473,18 @@ export const createModuleSemanticRangeIndex = (compiled: CompiledDslDocument): M
     const physical = projectedSpan(compiled, statementIndex, span);
     if (!physical || physical.segments.length !== 1) return;
     const segment = physical.segments[0];
-    const token = { from: segment.from, to: segment.to, target };
+    const canonical = canonicalModuleSemanticTarget(compiled, target);
+    const token = { from: segment.from, to: segment.to, target: canonical };
     tokens.push(token);
-    if (declaration) declarations.set(moduleSemanticTargetKey(target), token);
+    if (declaration) declarations.set(moduleSemanticTargetKey(canonical), token);
   };
   const addPhysical = (span: DslPhysicalSpan | null | undefined, target: ModuleSemanticTarget, declaration = false) => {
     if (!span || span.segments.length !== 1) return;
     const segment = span.segments[0];
-    const token = { from: segment.from, to: segment.to, target };
+    const canonical = canonicalModuleSemanticTarget(compiled, target);
+    const token = { from: segment.from, to: segment.to, target: canonical };
     tokens.push(token);
-    if (declaration) declarations.set(moduleSemanticTargetKey(target), token);
+    if (declaration) declarations.set(moduleSemanticTargetKey(canonical), token);
   };
   const addSourceTarget = (statementIndex: number, target: ModuleSourceTarget | ModuleRecordSourceTarget | null, span: DslSpan | null | undefined) => {
     // An inline point expression can materialize a private geometry value,
