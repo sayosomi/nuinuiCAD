@@ -387,9 +387,12 @@ export const authoredRuntimeSourceOccurrences = (
   if(provenRows.size)return null;
   // An ordinary root drawable without Module materialization is still an
   // exact StatementMap owner. A materialized origin must never fall through.
-  if(!occurrences.length&&selected.documentId===context.rootDocumentId){
+  if(selected.documentId===context.rootDocumentId){
     const id=document.statementMap.elementIdByStatementIndex.get(statementIndex);
-    if(id&&!append(id))return null;
+    if(id){
+      if(materialization){if(!ids.has(id))return null;}
+      else if(!append(id))return null;
+    }
   }
   return occurrences;
 };

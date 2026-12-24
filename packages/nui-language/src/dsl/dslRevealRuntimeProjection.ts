@@ -139,25 +139,30 @@ export const projectDslRevealImmutableLine = (
     ? only.occurrence : null;
 };
 
+// Distinguish a valid absence from an invalid current runtime roster.
+// The latter must not grant a containing-statement fallback.
+const invalidRuntimeOwner=Symbol("invalid-runtime-owner");
+type RuntimeOwnerCandidate=ElementId|null|typeof invalidRuntimeOwner;
 const runtimeElementIdForSourceGeometry = (
   compiled: DslRevealRuntimeProjectionInput["compiled"],
   statementIndex: number,
   path: RevealOccurrencePath,
   sourceIdentity?:{localIdentity:string;documentId:DocumentId}
-): ElementId | null => {
+): RuntimeOwnerCandidate => {
   const context=compiled.moduleRuntimeContext;
   if(context){
-    if(!compiled.statementMap)return null;
+    if(!compiled.statementMap)return invalidRuntimeOwner;
     const documentId=sourceIdentity?.documentId??context.rootDocumentId;
     const source=context.documentFor(documentId);
-    if(!source||sourceIdentity&&source.statementIdByStatementIndex.get(statementIndex)!==sourceIdentity.localIdentity)return null;
+    if(!source||sourceIdentity&&source.statementIdByStatementIndex.get(statementIndex)!==sourceIdentity.localIdentity)return invalidRuntimeOwner;
     const owners=authoredRuntimeSourceOccurrences({...compiled,statementMap:compiled.statementMap},statementIndex,documentId);
     // A lexical reference may name a drawable in the current Module or
     // an enclosing/definition root. Require the exact authored and runtime
     // ancestor path; unrelated siblings with identical local IDs never match.
+    if(!owners)return invalidRuntimeOwner;
     const isPrefix=(prefix:readonly string[],full:readonly string[])=>prefix.length<=full.length&&prefix.every((part,index)=>part===full[index]);
-    const rows=owners?.filter(row=>isPrefix(row.sourceInstancePath,path.source)&&isPrefix(row.runtimeInstancePath,path.runtime));
-    return rows?.length===1?rows[0]!.owner.runtimeElementId:null;
+    const rows=owners.filter(row=>isPrefix(row.sourceInstancePath,path.source)&&isPrefix(row.runtimeInstancePath,path.runtime));
+    return rows.length>1?invalidRuntimeOwner:rows[0]?.owner.runtimeElementId??null;
   }
   const instancePath=path.source;
   if (instancePath.length === 0) {
@@ -176,10 +181,10 @@ const directGeometryTargetId = (
   target: ModuleGeometrySourceTarget,
   path: RevealOccurrencePath,
   exact = false
-): ElementId | null => {
+): RuntimeOwnerCandidate => {
   if (target.kind !== "sourceGeometry") return null;
   if(compiled.moduleRuntimeContext){
-    if(target.identity&&target.identity.localIdentity!==target.statementId)return null;
+    if(target.identity&&target.identity.localIdentity!==target.statementId)return invalidRuntimeOwner;
     return runtimeElementIdForSourceGeometry(compiled,target.statementIndex,path,target.identity??
       {documentId:compiled.moduleRuntimeContext.rootDocumentId,localIdentity:target.statementId});
   }
@@ -208,11 +213,22 @@ const directPropertyTargetId = (
   compiled: DslRevealRuntimeProjectionInput["compiled"],
   target: ModuleGeometryPropertySourceTarget,
   path: RevealOccurrencePath
-): ElementId | null => {
-  if(target.kind!=="sourceGeometryProperty"||target.identity&&target.identity.localIdentity!==target.statementId)return null;
+): RuntimeOwnerCandidate => {
+  if(target.kind!=="sourceGeometryProperty")return null;
+  if(target.identity&&target.identity.localIdentity!==target.statementId)return invalidRuntimeOwner;
   const context=compiled.moduleRuntimeContext;
   return runtimeElementIdForSourceGeometry(compiled,target.statementIndex,path,target.identity??
     (context?{documentId:context.rootDocumentId,localIdentity:target.statementId}:undefined));
+};
+
+const validatedLoweredDrawableId=(compiled:DslRevealRuntimeProjectionInput["compiled"],id:ElementId):RuntimeOwnerCandidate=>{
+  if(!compiled.moduleRuntimeContext)return id;
+  if(!compiled.statementMap)return invalidRuntimeOwner;
+  const ownership={...compiled,statementMap:compiled.statementMap};
+  const owner=sourceOwnerForRuntimeElementId(ownership,id);
+  if(!owner)return invalidRuntimeOwner;
+  const rows=authoredRuntimeSourceOccurrences(ownership,owner.sourceStatementIndex,owner.sourceDocumentId);
+  return rows?.some(row=>row.owner.runtimeElementId===id)?id:invalidRuntimeOwner;
 };
 
 const semanticCandidates = ({
@@ -227,7 +243,7 @@ const semanticCandidates = ({
   compiled: DslRevealRuntimeProjectionInput["compiled"];
   moduleGeometryRuntime?: ModuleGeometryRuntimeCompilation;
   elements: readonly CadElement[];
-}): readonly (ElementId | null)[] => {
+}): readonly RuntimeOwnerCandidate[] => {
   const exact = semantic.kind === "geometry-reference" && !!semantic.exactOccurrence;
   if (!paths || paths.length === 0 || (exact && paths.length !== 1)) return [null];
   const elementsById = new Map(elements.map((element) => [element.id, element]));
@@ -243,7 +259,7 @@ const semanticCandidates = ({
         instancePath.runtime,
         semantic.reference.expectedGeometryKind
       );
-      return lowered?.kind === "drawable" ? lowered.elementId : null;
+      return lowered?.kind === "drawable" ? validatedLoweredDrawableId(compiled,lowered.elementId) : null;
     });
   }
 
@@ -253,7 +269,7 @@ const semanticCandidates = ({
     const direct = directPropertyTargetId(compiled, target, instancePath);
     if (direct||compiled.moduleRuntimeContext&&target.kind==="sourceGeometryProperty") return direct;
     const runtime = moduleGeometryRuntime?.resolvePropertyTarget(target, instancePath.runtime, elementsById);
-    return runtime?.kind === "runtime" ? runtime.elementId : null;
+    return runtime?.kind === "runtime" ? validatedLoweredDrawableId(compiled,runtime.elementId) : null;
   });
 };
 
@@ -313,15 +329,13 @@ export const projectDslRevealRuntimeTarget = (
 
   const exact=input.target.semantic.kind==="geometry-reference"&&!!input.target.semantic.exactOccurrence;
   const paths=semanticInstancePaths(input.compiled,input.target.semantic.sourceStatementIndex,exact);
+  const candidates=semanticCandidates({
+    semantic: input.target.semantic,compiled: input.compiled,moduleGeometryRuntime: input.moduleGeometryRuntime,
+    elements: input.elements,paths
+  });
+  if(!paths||candidates.some(candidate=>candidate===invalidRuntimeOwner))return {candidates:[null],ownerCandidates:[]};
   return {
-    candidates: semanticCandidates({
-      semantic: input.target.semantic,
-      compiled: input.compiled,
-      moduleGeometryRuntime: input.moduleGeometryRuntime,
-      elements: input.elements,
-      paths
-    }),
-    ownerCandidates: !paths||exact
-      ? [] : ownerCandidates(input.compiled, input.target.ownerSourceStatementIndex)
+    candidates:candidates.filter((candidate):candidate is ElementId|null=>candidate!==invalidRuntimeOwner),
+    ownerCandidates:exact?[]:ownerCandidates(input.compiled,input.target.ownerSourceStatementIndex)
   };
 };

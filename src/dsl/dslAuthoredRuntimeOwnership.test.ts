@@ -88,6 +88,24 @@ it("never interprets a missing forward runtime row or reverse origin as an absen
   }
 });
 
+it("does not reveal a healthy reader as fallback for a corrupt referenced owner roster",async()=>{
+  const sourceText=text.replace("export { Read }","line Rail=segment(start:base,end:Read)\nexport { Read }");
+  const {compiled,source,localIndex}=await fixture(sourceText);
+  const ownership={...compiled,statementMap:compiled.statementMap!};
+  const rows=authoredRuntimeSourceOccurrences(ownership,localIndex,rootId)!;
+  const materialization=compiled.moduleMaterialization!,id=rows[0]!.owner.runtimeElementId;
+  const at=sourceText.indexOf("end:Read")+"end:".length;
+  const target=queryDslCanvasRevealSourceTarget({source,compiled,position:at});
+  if(target.status!=="resolved")throw Error("Missing source target");
+  const project=(current:typeof compiled)=>projectDslRevealRuntimeTarget({target:target.target,compiled:current,
+    moduleGeometryRuntime:compiled.moduleGeometryRuntime,elements:compiled.document!.elements});
+  const baseline=project(compiled);
+  expect(baseline.candidates).toEqual(rows.map(row=>row.owner.runtimeElementId));
+  expect(baseline.ownerCandidates).toHaveLength(2);
+  const corrupt={...materialization,executionStatements:materialization.executionStatements.filter(entry=>entry.runtimeElementId!==id)};
+  expect(project({...compiled,moduleMaterialization:corrupt})).toEqual({candidates:[null],ownerCandidates:[]});
+});
+
 it.each([0,1,2])("distinguishes %s actual local Module occurrences from saved lookalikes",async count=>{
  const sourceText=text.split("\n").filter(line=>count===2||(!line.startsWith("instance Two=")&&
    (count===1||!line.startsWith("instance One=")))).join("\n");
