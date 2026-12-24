@@ -1,4 +1,7 @@
-import { pureConstructionBlankDiagnosticMatches, pureConstructionAggregateMarkerDiagnosticMatches } from "./moduleUnassignedReference";
+import { numericReferenceSourceSitesInStatement } from "./dslScalarGeometryCall";
+import { isNumericExpression,makeNumericExpression } from "../geometry/numericExpressions";
+import { numericVacancySourceDiagnostics } from "./dslNumericVacancyDiagnostics";
+import { unassignedSlotBlankDiagnosticMatches, aggregateMarkerDiagnosticMatches } from "./moduleUnassignedReference";
 import { isStaticNamedAuthoredScope } from "./sourceOwnership";
 import { parseDslAuthoredTransformationTarget, parseDslSourceReference } from "./dslReferenceTokens";
 import { resolveSourceLexicalPath } from "./sourceLexicalNamespaceIndex";
@@ -282,6 +285,7 @@ export const projectGraphUnassignedReferenceDraft = (
   let wholeMeasurement: ReturnType<typeof measurementDraftSourceFor>;
   let parameterMeasurement: ReturnType<typeof parameterMeasurementSourceFor>;
   const allTargets = [...targets.values()].flat();
+  const numericVacancy=allTargets.some(slot=>slot.numericVacancy);
   const bezierSlots = allTargets.filter(slot => slot.moduleBezierAngle);
   const bezierProof = bezierSlots[0]?.moduleBezierAngle;
   if (bezierProof && (targets.size !== 1 || bezierSlots.length !== allTargets.length ||
@@ -312,8 +316,12 @@ export const projectGraphUnassignedReferenceDraft = (
       parameterMeasurement=proof;
     }
     if (markers.length) {
-      if(markers.some(marker=>marker.pureConstruction)){
-        if(statement.kind!=="typedDeclaration"||markers.some(marker=>!marker.pureConstruction))return;
+      if(markers.some(marker=>marker.pureConstruction||marker.numericVacancy)){
+        // A direct ordinary construction can have a typed scalar vacancy
+        // and a separate geometry vacancy on the same physical line.
+        if(markers.some(marker=>!marker.pureConstruction&&!marker.numericVacancy)&&
+           (markers.some(marker=>marker.pureConstruction)||statement.kind!=="element"||
+            markers.some(marker=>!marker.numericVacancy&&(marker.structuredSlot||marker.phase||marker.parameterMeasurement))))return;
         const scope=authoredReferenceSlotOwnerFor(authored.statements,statement);
         if(!scope)return;
         pureSeed=true;
@@ -328,7 +336,7 @@ export const projectGraphUnassignedReferenceDraft = (
       if (markers.some(marker => marker.authoredExampleStatementId)) authoredExampleSlots.add(index);
       const id = oldIds.get(index);
       if (!id) return;
-      if (statement.kind === "extract" && !generatedMarkerSetMatches(generatedReferenceSlotsInHead(authored, statement), markers)) return;
+      if (statement.kind === "extract" && !markers.every(marker=>marker.numericVacancy)&&!generatedMarkerSetMatches(generatedReferenceSlotsInHead(authored, statement), markers)) return;
       if (statement.kind === "extract" && statement.declaration === "extract") {
         const exact = extractUnassignedSlotsFor(authored, index);
         if (!exact.length || exact.length !== markers.length) return;
@@ -419,8 +427,8 @@ export const projectGraphUnassignedReferenceDraft = (
     return !id || !seeds.has(id);
   })) return;
   const markerDiagnostic = (diagnostic: DslDiagnostic) =>
-    [...targets].some(([index,slots])=>slots.some(slot=>pureConstructionBlankDiagnosticMatches(authored,index,slot,diagnostic)||
-      pureConstructionAggregateMarkerDiagnosticMatches(authored,slot,diagnostic))) ||
+    [...targets].some(([index,slots])=>slots.some(slot=>unassignedSlotBlankDiagnosticMatches(authored,index,slot,diagnostic)||
+      aggregateMarkerDiagnosticMatches(authored,slot,diagnostic))) ||
     diagnostic.physicalSpan?.sourceRevision === authored.sourceRevision &&
     diagnostic.physicalSpan.segments.length > 0 && diagnostic.physicalSpan.segments.every(segment =>
       markerRanges.some(marker =>
@@ -605,6 +613,38 @@ export const projectGraphUnassignedReferenceDraft = (
   // the unfinished closure and the exact diagnostic refers to this edge.
   // Preserve the diagnostic on authored Source; no outer-name fallback.
   const withheldSourceDiagnostics: DslDiagnostic[] = [];
+  // After filling the last numeric vacancy an ordinary geometry cell may
+  // remain. Continue checking occupied numeric source sites in that
+  // ordinary closure whenever a canonical retained type witness is possible.
+  const ordinaryNumericRemainder=!numericVacancy&&allTargets.every(slot=>!slot.structuredSlot&&!slot.phase&&!slot.parameterMeasurement)&&
+    [...excluded].some(id=>{
+      const index=root.statementMap.statementIndexByStatementId?.get(id);
+      const statement=index===undefined?undefined:authored.statements[index];
+      return !!statement&&numericReferenceSourceSitesInStatement(statement).some(site=>site.expression!==""&&
+        isNumericExpression(makeNumericExpression(site.expression)));
+    });
+  if(numericVacancy||ordinaryNumericRemainder){
+    const checked=numericVacancySourceDiagnostics(authored,{...bindingAnalysis,statements:authored.statements,moduleRuntimeContext:context,
+      moduleSemanticAnalysis:root.moduleSemanticAnalysis},oldIds,targets,excluded);
+    if(!checked&&numericVacancy)return;
+    for(const diagnostic of checked??[]){
+      const id=diagnostic.statementIndex===undefined?undefined:oldIds.get(diagnostic.statementIndex);
+      // An error outside the original withheld closure prevents a valid
+      // projection rather than authorizing the release of a different owner.
+      if(!id||!excluded.has(id)){if(numericVacancy)return;continue;}
+      withheldSourceDiagnostics.push(diagnostic);
+    }
+    // Retain independently known source reference errors when the canonical
+    // type witness could not report the precise same failure as the resolver.
+    for(const [id,diagnostics] of root.moduleSemanticAnalysis.rootScalarSourceReferenceDiagnostics??[]){
+      if(!excluded.has(id))continue;
+      for(const diagnostic of diagnostics){
+        const diagnosed=withheldSourceDiagnostics.some(existing=>existing.statementIndex===diagnostic.statementIndex&&
+          existing.physicalSpan?.segments.some(a=>diagnostic.physicalSpan?.segments.some(b=>a.from<b.to&&b.from<a.to)));
+        if(!markerDiagnostic(diagnostic)&&!diagnosed)withheldSourceDiagnostics.push(diagnostic);
+      }
+    }
+  }
   for (const diagnostic of root.moduleSemanticAnalysis.diagnostics) {
     if (diagnostic.severity !== "error" || markerDiagnostic(diagnostic)) continue;
     const matching = diagnostic.code === "module-geometry-type-mismatch" && diagnostic.physicalSpan?.sourceRevision === authored.sourceRevision
@@ -621,6 +661,7 @@ export const projectGraphUnassignedReferenceDraft = (
     if (authoredEdges.some(edge => edge.readsOwnFinalGeometry && excluded.has(edge.consumer)) ||
         hasDraftDependencyCycle(excluded, consumers)) return;
   }
+  if(numericVacancy&&(scalarEdges.some(edge=>edge.producer===edge.consumer&&excluded.has(edge.consumer))||authoredEdges.some(edge=>edge.readsOwnFinalGeometry&&excluded.has(edge.consumer))||hasDraftDependencyCycle(excluded,consumers)))return;
   if (activeMeasurement && (activeMeasurement.fixedOperands.some(operand=>excluded.has(operand.sourceStatementId)) ||
       authoredEdges.some(edge=>edge.readsOwnFinalGeometry&&excluded.has(edge.consumer)) || hasDraftDependencyCycle(excluded,consumers)))return;
   if (moduleAngle && excluded.has(moduleAngle.fixedPointId)) return;

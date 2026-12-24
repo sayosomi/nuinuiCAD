@@ -280,7 +280,7 @@ export const planVscodeReferencePickSourceEdit = ({
   const authoredRoles = compiled.stagedRootScalarReferenceRoles;
   if (target.role === "numericPropertyBase") {
     const numericSource=occupiedConstructionPickSource(compiled,target);
-    if((numericSource?.slotKind==="numericProperty"||numericSource?.slotKind==="numericBinding")&&!requiresGraphDraftValidation)return null;
+    if((numericSource?.slotKind==="numericProperty"||numericSource?.slotKind==="numericBinding"||numericSource?.slotKind==="numericGenerated")&&!requiresGraphDraftValidation)return null;
     if (
       !target.numericProperty ||
       !numericProperty ||
@@ -296,11 +296,13 @@ export const planVscodeReferencePickSourceEdit = ({
     // Confirmation identifies a published candidate; it cannot supply its
     // own spelling metadata, even when the canonical key is identical.
     const replacement = referencePickAuthoredText(allowedCandidate.reference, numericProperty.property, authoredRoles);
-    if (!unassignedDraftReplacementIsValid(source, compiled, target.range, replacement)) return null;
+    const exactVacancy=requiresGraphDraftValidation&&compiled.unassignedReferenceDraft&&compiled.graphUnassignedReferenceTargets?.get(target.sourceAnchor.statementIndex)?.some(slot=>slot.numericVacancy&&slot.range.from===target.range.from&&slot.range.to===target.range.to);
+    if (!exactVacancy&&!unassignedDraftReplacementIsValid(source, compiled, target.range, replacement)) return null;
     return {
       range: { ...target.range },
       replacement,
-      caretNormalizedOffset: target.range.from + replacement.length
+      caretNormalizedOffset: target.range.from + replacement.length,
+      ...(requiresGraphDraftValidation?{preserveWhitespace:true as const}:{})
     };
   }
   if (numericProperty) return null;
@@ -357,7 +359,7 @@ export const planVscodeReferencePickSourceEdit = ({
       ? `${selectedText} ` : selectedText;
   if (replacement === null) return null;
   const exactGraphDraftSlot = requiresGraphDraftValidation && compiled.unassignedReferenceDraft &&
-    compiled.graphUnassignedReferenceTargets && (target.multiplicity === "single"||!!moduleArgumentDraftSourceAt(compiled,target)||!!pureConstructionDraftSourceAt(compiled,target)) &&
+    compiled.graphUnassignedReferenceTargets && (target.multiplicity === "single"||!!moduleArgumentDraftSourceAt(compiled,target)||!!pureConstructionDraftSourceAt(compiled,target)||!!ordinaryConstructionDraftSource(compiled,target)) &&
     (target.syntax !== "transformationTarget" || stageSlot?.phase === "stageHeader");
   if (!exactGraphDraftSlot && !unassignedDraftReplacementIsValid(source, compiled, target.range, replacement)) return null;
   const terminalHole = proveTerminalTangentLineHole(source, compiled, target, terminalGraphRoot);
@@ -377,12 +379,12 @@ export const planVscodeReferencePickSourceEdit = ({
   // Workbench snippet insertion can decline or mirror an already active
   // snippet's placeholders. A proved draft marker is a literal one-cell
   // document transaction, regardless of the construct that owns the slot.
-  const literalDraftMarker = targetProof.oldText === "<?>" && exactGraphDraftSlot &&
+  const literalDraftMarker = (targetProof.oldText === "<?>"||targetProof.oldText === "") && exactGraphDraftSlot &&
     compiled.graphUnassignedReferenceTargets?.get(target.sourceAnchor.statementIndex)?.some(slot =>
       slot.range.from === target.range.from && slot.range.to === target.range.to &&
       slot.role === target.role && slot.geometryInterface === target.expectedGeometryInterface&&(slot.multiplicity??"single")===target.multiplicity);
   const literalOccupiedStage = exactGraphDraftSlot && occupiedModuleStagePointSlotForTarget(compiled, target);
-  const literalOccupiedConstruction = exactGraphDraftSlot && (ordinaryConstructionDraftSource(compiled,target)?.state==="occupied"||moduleArgumentDraftSourceAt(compiled,target)?.marker===false||!!pureConstructionDraftSourceAt(compiled,target));
+  const literalOccupiedConstruction = exactGraphDraftSlot && (ordinaryConstructionDraftSource(compiled,target)?.state==="occupied"||moduleArgumentDraftSourceAt(compiled,target)?.marker===false||!!pureConstructionDraftSourceAt(compiled,target)||!!ordinaryConstructionDraftSource(compiled,target));
   const literalCompletedReference = requiresGraphDraftValidation && (occupiedConstructionPickSource(compiled,target)||completedModuleArgumentSourceAt(compiled,target));
   const literalMeasurement = wholeMeasurementCheckedSourceAtTarget(compiled,target) || wholeMeasurementDraftSourceAtTarget(compiled,target);
   const literalShadowedModuleLine = shadowedModuleLinePickScope(compiled, target) &&
@@ -391,7 +393,7 @@ export const planVscodeReferencePickSourceEdit = ({
     range: { ...target.range },
     replacement,
     caretNormalizedOffset: target.range.from + replacement.length,
-    ...(literalShadowedModuleLine || isMultilineList || terminalHole || stageSlot || literalDraftMarker || literalOccupiedStage || literalOccupiedConstruction || literalCompletedReference || literalMeasurement || completedStagePointSlotForTarget(compiled,target) || concreteEdgeOperand ? { preserveWhitespace: true } : {})
+    ...(requiresGraphDraftValidation || literalShadowedModuleLine || isMultilineList || terminalHole || stageSlot || literalDraftMarker || literalOccupiedStage || literalOccupiedConstruction || literalCompletedReference || literalMeasurement || completedStagePointSlotForTarget(compiled,target) || concreteEdgeOperand ? { preserveWhitespace: true } : {})
   };
 };
 

@@ -1,4 +1,4 @@
-import { geometryReferenceRoleForConstructionArgument } from "./dslGeometryReferenceRole";
+import { directConstructionGeometryArgument } from "./dslGeometryReferenceRole";
 import { parseDslSourceReference, UNASSIGNED_GEOMETRY_REFERENCE_TOKEN } from "./dslReferenceTokens";
 import { scanMeasurementGeometryOperands } from "./dslScalarGeometryCall";
 import { authoredNumericLiteralParts } from "./dslNumericLiteralMetadata";
@@ -24,10 +24,10 @@ export const unassignedReferenceForOrdinaryArgument = (
 ): DslAttribute["unassignedReference"] => {
   if (attribute.value !== UNASSIGNED_GEOMETRY_REFERENCE_TOKEN || !statement.type) return undefined;
   if (!isGeometryDeclarationCategory(statement.category) && !isTextAnchor(statement,attribute.key)) return undefined;
-  const schema=geometryReferenceRoleForConstructionArgument(statement,attribute.key);
-  if(!schema||schema.argument.special)return undefined;
+  const schema=directConstructionGeometryArgument(statement,attribute.key);
+  if(!schema)return undefined;
   const {role}=schema;
-  if(role.multiplicity!=="single"||(role.optional&&!isTextAnchor(statement,attribute.key)))return undefined;
+  if(role.optional&&!isTextAnchor(statement,attribute.key))return undefined;
   return { kind: "unassignedReference", geometryInterface: role.expectedGeometryInterface, role: role.role };
 };
 

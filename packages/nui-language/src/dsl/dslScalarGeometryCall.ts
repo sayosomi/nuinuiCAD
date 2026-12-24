@@ -1,3 +1,4 @@
+import { generatedNumericReferenceFieldsFor } from "./dslExtractDeclarationSchema";
 import { isStaticNamedAuthoredScope } from "./sourceOwnership";
 import { geometryReferenceRoleForBuiltinParameter } from "./dslGeometryReferenceRole";
 import { BUILTIN_FUNCTIONS, isBuiltinFunctionName, type BuiltinFunctionName } from "../scalars/builtinFunctions";
@@ -89,6 +90,13 @@ export const numericReferenceSourceSitesInStatement=(statement:DslStatement)=>{
   const sites:NumericReferenceSourceSite[]=[];
   if(statement.kind==="typedDeclaration"&&statement.valueType?.kind==="number"&&statement.payloadSpans.initializer){
     sites.push({kind:"binding",span:statement.payloadSpans.initializer,expression:statement.initializer});
+  }else if(statement.kind==="extract"){
+    const fields=generatedNumericReferenceFieldsFor(statement.declaration);
+    for(const attr of statement.attrs){
+      if(statement.attrs.filter(candidate=>candidate.key===attr.key).length!==1||
+         !fields.includes(attr.key))continue;
+      sites.push({kind:"parameter",parameterKey:attr.key,label:attr.key,span:{start:attr.valueStart,end:attr.valueEnd},expression:attr.value});
+    }
   }else if(statement.kind==="element"&&statement.type&&!statement.extractPart){
     const construction=constructionFor(statement.category,statement.construction);
     const template=createCadElement(statement.type,[],{createId:()=>"reference-pick-numeric-site-schema"});
@@ -117,7 +125,7 @@ export const geometryMeasurementSourcesInStatement=(
 )=>{
   // Text interpolation uses the same source sites. Existing measurement
   // execution receipts cover bindings and construction parameters only.
-  const sites=numericReferenceSourceSitesInStatement(statement).filter((site):site is Exclude<NumericReferenceSourceSite,{kind:"textTemplate"}>=>site.kind!=="textTemplate");
+  const sites=(statement.kind==="extract"?[]:numericReferenceSourceSitesInStatement(statement)).filter((site):site is Exclude<NumericReferenceSourceSite,{kind:"textTemplate"}>=>site.kind!=="textTemplate");
   const results=[];
   for(const site of sites){
     const parsed=parseScalarExpression(site.expression,{start:0,end:site.expression.length},

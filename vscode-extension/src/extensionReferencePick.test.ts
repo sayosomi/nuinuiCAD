@@ -52,7 +52,7 @@ describe("#2570 S2a registered transformCopy slot command (contract fixture)", (
       "instance Other=other::Shape(base: 20)", ...(mode === "root" ? [] : ["}"])].join(mode === "CRLF" ? "\r\n" : "\n");
     const key = mode === "shorthand" ? raw.indexOf("  base, // keep") + 2 : mode === "scalar" ? "size" : mode === "path" ? "track" : "base";
     const old = mode === "shorthand" ? "base" : mode === "scalar" ? "5" : mode === "path" ? "Rail" : mode === "other callee" ? "20" : "Old";
-    await setupNative(raw, key, old, async ({ run, replies, proof, doc, editor, host, rust, emit, patches, undo, savedPath, pickListenerCount, waitForPickRetirement, currentCompleted }) => {
+    await setupNative(raw, key, old, async ({ run, replies, proof, doc, editor, host, rust, emit, patches, undo, savedPath, pickListenerCount, waitForPickRetirement, currentCompleted, redo, runAndWaitForPickStart }) => {
       if (mode === "key") {
         const caret = doc.positionAt(raw.indexOf("base: Old"));
         Object.assign(editor.selection, { anchor: caret, active: caret, start: caret, end: caret, isEmpty: true });
@@ -67,7 +67,8 @@ describe("#2570 S2a registered transformCopy slot command (contract fixture)", (
           return verify(document, snapshot);
         });
       }
-      await run();
+      const scalarRequest=mode==="scalar"||mode==="other callee"?await runAndWaitForPickStart():undefined;
+      if(!scalarRequest)await run();
       if (mode === "invalid default") {
         // Geometry defaults are invalid in the saved provider. Never turn
         // the occupied caller token into an authorized completed point slot.
@@ -86,7 +87,7 @@ describe("#2570 S2a registered transformCopy slot command (contract fixture)", (
         expect(patches).toEqual([]);
         return;
       }
-      const request = await vi.waitFor(() => {
+      const request = scalarRequest??await vi.waitFor(() => {
         const message = replies().findLast(item => item.type === "referencePickStartRequest");
         if (!message?.graphSnapshot) throw new Error("Expected current graph Pick publication");
         return message;
@@ -115,8 +116,26 @@ describe("#2570 S2a registered transformCopy slot command (contract fixture)", (
         return;
       }
       if (mode === "scalar" || mode === "other callee") {
-        expect(request).toMatchObject({ mode: "browse", targetProof: null });
-        expect(patches).toEqual([]);
+        // The old point-only route intentionally refused these formals.
+        // The shared numeric route now admits the exact scalar receiver,
+        // never a geometry replacement of the similarly named point formal.
+        expect(request).toMatchObject({mode:"target-bound",targetProof:{role:"numericPropertyBase",
+          range:proof,oldText:old,numericProperty:{kind:"propertySelectionRequired"}}});
+        const started=request.graphSnapshot!.result;
+        if(started.status!=="started")throw Error("Missing typed numeric Pick");
+        const selected=started.numericCandidates?.find(ref=>sourceReferenceText(ref.reference,true)==="New"&&ref.properties.includes("x"));
+        expect(selected).toBeDefined();expect(patches).toEqual([]);
+        const retired=waitForPickRetirement(idle);await emit(started);
+        await emit({...started,status:"confirmed",resultKind:"numericProperty",reference:selected!.reference,property:"x"});await retired;
+        const changed=raw.slice(0,proof.from)+"New#x"+raw.slice(proof.to);
+        expect(patches).toEqual([{...proof,text:"New#x"}]);expect(doc.getText()).toBe(changed);
+        const compiled=await currentCompleted(changed);
+        const evaluation=evaluationPayloadToResult(await rust.evaluate(compiled.document.elements,
+          buildEvaluationOptions({compiledDocument:compiled,evaluationLimitIndex:undefined})));
+        expect(evaluation.errors).toEqual([]);
+        expect([...evaluation.computedGeometry.values()].find(value=>value.name==="Out")).toMatchObject({kind:"point",x:mode==="scalar"?10:5,y:0});
+        expect([...evaluation.computedGeometry.values()].find(value=>value.name==="Other")).toMatchObject({kind:"point",x:mode==="other callee"?10:20,y:0});
+        await undo();expect(doc.getText()).toBe(raw);await redo();expect(doc.getText()).toBe(changed);
         return;
       }
       const normalizedProof = { from: raw.slice(0, proof.from).replace(/\r\n/g, "\n").length, to: raw.slice(0, proof.to).replace(/\r\n/g, "\n").length };
@@ -161,7 +180,8 @@ describe("#2570 S2a registered transformCopy slot command (contract fixture)", (
       expect([...evaluation.computedGeometry.values()].find(value => value.name === "Other")).toMatchObject({ kind: "point", x: 20, y: 0 });
       await undo();
       expect(doc.getText()).toBe(raw);
-    }, undefined, undefined, dependency, dir => writeFile(join(dir, "other.nui"), other));
+    }, undefined, undefined, dependency, dir => writeFile(join(dir, "other.nui"), other),
+      mode==="scalar"||mode==="other callee"?{nativeTransition:true}:undefined);
   });
 
   it.each(["valid","valid-ja","bad-reference","malformed","other-error","unsupported","formal"] as const)(
@@ -2405,11 +2425,11 @@ describe("#2570 S2a registered transformCopy slot command (contract fixture)", (
     },undefined,undefined,"nui 1\nexport module Mark() {\npoint Fixed=coordinate(x:31,y:41)\nexport { mark: Fixed }\n}\n");
   });
 
-  it.each(["file", "group1", "group2", "module0", "module", "module2", "example0", "example1", "example2"].flatMap(scope => ["move", "extend", "mirrorMove", "edge"].flatMap(op => (op === "move" || op === "mirrorMove" ? [[0, 1, 2], [0, 2, 1], [1, 0, 2], [1, 2, 0], [2, 0, 1], [2, 1, 0]] : [[0, 1], [1, 0]]).map(order => ({ scope, op, order })))))(" #2626 permutation $scope $op $order", async ({ scope, op, order }) => {
+  it.each(["file", "group1", "group2", "module0", "module", "module2", "example0", "example1", "example2"].flatMap(scope => ["move", "extend", "mirrorMove", "edge"].flatMap(op => (op === "move" || op === "mirrorMove" ? [[0, 1, 2], [0, 2, 1], [1, 0, 2], [1, 2, 0], [2, 0, 1], [2, 1, 0]] : [[0, 1], [1, 0]]).flatMap((order,index) => [false,...(["file","module","example0"].includes(scope)&&index===0?[true]:[])].map(nativeMode=>({ scope, op, order,nativeMode }))))))(" #2626 permutation $scope $op $order native=$nativeMode", async ({ scope, op, order,nativeMode }) => {
     const src = savedStageSource(scope, op), values = savedStageValues(op);
 
     const start = [...src.matchAll(/<\?>/g)][order[0]!]!.index!;
-    await setupNative(src, start, "<?>", async ({ doc, editor, host, rust, run, replies, emit, patches, undo, acknowledge, pickListenerCount, waitForPickRetirement, currentDraftAt, currentCompleted }) => {
+    await setupNative(src, start, "<?>", async ({ doc, editor, host, rust, runAndWaitForPickStart, emit, patches, undo, acknowledge, pickListenerCount, waitForPickRetirement, currentDraftAt, currentCompleted }) => {
       let expected = src, prev: number | undefined, stageId: string | undefined, ownerIds: Map<number, string> | undefined;
       const undos = [src], edits = [] as Array<{ from: number; to: number; text: string }>;
       const native = doc as unknown as vscode.TextDocument;
@@ -2461,8 +2481,7 @@ describe("#2570 S2a registered transformCopy slot command (contract fixture)", (
           expect(draft.compiled.moduleRuntimeContext?.graph.dependencyFingerprints).toBe(state.snapshot.graph.dependencyFingerprints);
         }
         const idleListenerCount = pickListenerCount();
-        await run();
-        const req = await vi.waitFor(() => { const m = replies().findLast(x => x.type === "referencePickStartRequest"); if (!m?.graphSnapshot || m.requestId === prev) throw Error("No exact registered stage"); return m; }); prev = req.requestId;
+        const req=await runAndWaitForPickStart();expect(req.requestId).not.toBe(prev);prev=req.requestId;
         const result = req.graphSnapshot!.result;
         // The actual registered Host proof must reconstruct the exact
         // authored leaf before either independent or pre-stage frame is
@@ -2525,8 +2544,10 @@ describe("#2570 S2a registered transformCopy slot command (contract fixture)", (
         // asynchronously. Await this invocation's terminal receipt before
         // asserting the exact edit or moving on to the next physical slot.
         const retired = waitForPickRetirement(idleListenerCount);
-        await emit({ ...result, status: "confirmed", resultKind: "geometry", references: [{ base, ...(pointKey ? { pointKey } : {}) }] });
-        await retired;
+        const wire=mocks.actualNativeRustProcess&&vi.spyOn(mocks.actualNativeRustProcess,"requestWithWireReceipt");
+        try{await emit({ ...result, status: "confirmed", resultKind: "geometry", references: [{ base, ...(pointKey ? { pointKey } : {}) }] });
+          await retired;if(nativeMode)expect(wire).toHaveBeenCalledTimes(step<order.length-1?4:3);
+        }finally{wire?.mockRestore();}
         edits.push({ from, to, text: values[ordinal]! });
         expect(patches).toEqual(edits);
         expected = expected.slice(0, from) + values[ordinal] + expected.slice(to); expect(doc.getText()).toBe(expected); if (step < order.length - 1) undos.push(expected);
@@ -2549,8 +2570,8 @@ describe("#2570 S2a registered transformCopy slot command (contract fixture)", (
       const recipe = (c.runtimeTransformationRecipes ?? c.transformationRecipes ?? []).find(r => r.sourceStatementId === stageId);
       expect(recipe?.construction).toBe(op);
       for (const before of undos.reverse()) { await undo(); expect(doc.getText()).toBe(before); }
-    });
-  });
+    },undefined,undefined,undefined,undefined,nativeMode?{nativeTransition:true}:undefined);
+  },60000);
   it.each(["file", "module", "group1", "group2", "example0", "example1", "example2"].flatMap(scope => ["wrong target type", "wrong point type", "sibling target", "cancel", "stale saved", "edge sibling owner"].map(mode => ({ scope, mode }))))(" #2626 stage refuses $scope $mode", async ({ scope, mode }) => {
     let source = savedStageSource(scope, mode === "edge sibling owner" ? "edge" : "move");
     if (mode === "edge sibling owner") source = source.replace("edge [<?>,", "edge [Rail#end,");
@@ -4303,7 +4324,7 @@ describe("#2570 S2a registered transformCopy slot command (contract fixture)", (
         `point Measured = coordinate(${coordinate}) // keep`, "point After = offset(from:Measured,dx:2,dy:3)",
         ...Array.from({ length: depth }, () => "}"), "instance Saved = lib::Mark()", "}", ""
       ].join("\n");
-      await setupNative(source, source.indexOf("<?>"), "<?>", async ({ doc, host, proof, run, replies, patches, rust, emit, undo, savedPath, currentCompleted, pickListenerCount, waitForPickRetirement }) => {
+      await setupNative(source, source.indexOf("<?>"), "<?>", async ({ doc, host, proof, runAndWaitForPickStart, replies, patches, rust, emit, undo, savedPath, currentCompleted, pickListenerCount, waitForPickRetirement }) => {
         const native = doc as unknown as vscode.TextDocument;
         const semantic = await host.unassignedReferencePickSemanticSnapshotFor(native, proof.to);
         const draft = semantic?.compiled.unassignedReferenceDraft?.compiled;
@@ -4326,14 +4347,9 @@ describe("#2570 S2a registered transformCopy slot command (contract fixture)", (
         const formalBefore = await formal();
         expect(formalBefore.map(shape => shape.name)).toEqual(["Independent"]);
         const idle = pickListenerCount();
-        await run();
-        const session = await vi.waitFor(() => {
-          const request = replies().findLast(message => message.type === "referencePickStartRequest");
-          const result = request?.graphSnapshot?.result;
-          if (request?.mode !== "target-bound" || result?.status !== "started") throw Error("Expected registered coordinate angle Pick");
-          expect(request.targetProof).toMatchObject({ range: proof, oldText: "<?>", expectedGeometryInterface: "point" });
-          return result;
-        });
+        const request=await runAndWaitForPickStart();
+        expect(request.targetProof).toMatchObject({ range: proof, oldText: "<?>", expectedGeometryInterface: "point" });
+        const session=request.graphSnapshot!.result;
         expect(session.candidateReferences.map(reference => sourceReferenceText(reference,true)).sort()).toEqual(["A","B","Independent"]);
         const selected = session.candidateReferences.find(reference => reference.base === "B")!;
         await emit(session);
@@ -4377,8 +4393,8 @@ describe("#2570 S2a registered transformCopy slot command (contract fixture)", (
         expect(after.filter(shape => shape.name !== "Measured" && shape.name !== "After")).toEqual(before);
         await undo();
         expect(doc.getText()).toBe(source);
-      });
-    });
+      },undefined,undefined,undefined,undefined,mode.startsWith("bad ")?undefined:{nativeTransition:true});
+    },60000);
 
   it.each([
     ["two operands missing", "angle(<?>, <?>)", { localModule: true }],
@@ -4438,7 +4454,7 @@ describe("#2570 S2a registered transformCopy slot command (contract fixture)", (
       `point Measured = coordinate(${coordinate}) // keep`, "point After = offset(from:Measured,dx:2,dy:3)",
       ...Array.from({ length: depth }, () => "}"), "instance Saved = lib::Mark()", ...(example ? ["}"] : []), ""
     ].join("\n");
-    await setupNative(source, source.indexOf("<?>"), "<?>", async ({ doc, host, proof, run, replies, patches, rust, emit, undo, savedPath, pickListenerCount, waitForPickRetirement, currentCompleted }) => {
+    await setupNative(source, source.indexOf("<?>"), "<?>", async ({ doc, host, proof, runAndWaitForPickStart, patches, rust, emit, undo, savedPath, pickListenerCount, waitForPickRetirement, currentCompleted }) => {
       const native = doc as unknown as vscode.TextDocument;
       const semantic = await host.unassignedReferencePickSemanticSnapshotFor(native, proof.to);
       const draft = semantic?.compiled.unassignedReferenceDraft?.compiled;
@@ -4473,14 +4489,9 @@ describe("#2570 S2a registered transformCopy slot command (contract fixture)", (
         expect(unfinished.diagnostics.some(diagnostic => diagnostic.severity === "error")).toBe(true);
       }
       const idle = pickListenerCount();
-      await run();
-      const session = await vi.waitFor(() => {
-        const request = replies().findLast(message => message.type === "referencePickStartRequest");
-        const result = request?.graphSnapshot?.result;
-        if (request?.mode !== "target-bound" || result?.status !== "started") throw Error("Expected registered coordinate distance Pick");
-        expect(request.targetProof).toMatchObject({ range: proof, oldText: "<?>", expectedGeometryInterface: "point" });
-        return result;
-      });
+      const request=await runAndWaitForPickStart();
+      expect(request.targetProof).toMatchObject({ range: proof, oldText: "<?>", expectedGeometryInterface: "point" });
+      const session=request.graphSnapshot!.result;
       expect(session.candidateReferences.map(reference => sourceReferenceText(reference,true)).sort())
         .toEqual(["A","B","C","Independent","Other::Foreign"]);
       const selected = session.candidateReferences.find(reference => reference.base === chosen)!;
@@ -4557,8 +4568,8 @@ describe("#2570 S2a registered transformCopy slot command (contract fixture)", (
       expect(await evaluate(finalFormal)).toEqual(example ? before.filter(shape => shape.name === "Independent") : after);
       await undo();
       expect(doc.getText()).toBe(source);
-    });
-  });
+    },undefined,undefined,undefined,undefined,mode.startsWith("bad ")?undefined:{nativeTransition:true});
+  },60000);
 
   it.each([
     ...([false, true] as const).flatMap(example => [
@@ -5678,18 +5689,13 @@ describe("#2570 S2a registered transformCopy slot command (contract fixture)", (
       }
       expect(rig.doc.getText()).toBe(extractProbe("module", [], true));
       const native = rig.doc as unknown as vscode.TextDocument;
-      const final = await vi.waitFor(async () => {
-        const current = await rig.host.languageSemanticSnapshotFor(native);
-        const state = rig.host.diagnosticsStateFor(native);
-        if (!current?.compiled.document || state.status !== "current" || state.owner !== "multi-document" ||
-            state.snapshot.documentVersion !== rig.doc.version) throw Error("Expected current completed Extract");
-        expect(state.snapshot.formalOutput?.diagnostics.filter(item => item.severity === "error") ?? []).toEqual([]);
-        const runtime = projectVscodeMultiDocumentCanvasRuntime({
-          graph: state.snapshot.graph, compiled: current.compiled, graphRevision: current.graphRevision
-        });
-        if (!runtime?.preparedRustEvaluation.rustEligible) throw Error("Expected actual completed Rust input");
-        return runtime.preparedRustEvaluation;
-      });
+      const completed=await rig.currentCompleted(rig.doc.getText());
+      const state=rig.host.diagnosticsStateFor(native);
+      if(state.status!=="current"||state.owner!=="multi-document")throw Error("Expected current completed Extract");
+      expect(state.snapshot.formalOutput?.diagnostics.filter(item=>item.severity==="error")??[]).toEqual([]);
+      const runtime=projectVscodeMultiDocumentCanvasRuntime({graph:state.snapshot.graph,compiled:completed,graphRevision:state.snapshot.graphRevision});
+      if(!runtime?.preparedRustEvaluation.rustEligible)throw Error("Expected completed native input");
+      const final=runtime.preparedRustEvaluation;
       const evaluated = await rig.rust.evaluateInput(final.input);
       expect(evaluated.errors).toEqual([]);
       expect(evaluated.computedGeometry).toEqual(expect.arrayContaining([
@@ -5700,14 +5706,9 @@ describe("#2570 S2a registered transformCopy slot command (contract fixture)", (
       ]));
       // Single native edit had undo boundaries; deliver the exact restored
       // bytes from that edit's undo and verify the earlier draft reappears.
-      rig.doc.setSourceText(undoSource);
-      rig.doc.version++;
-      emitDocumentChange(rig.doc, 1);
-      await vi.waitFor(async () => {
-        const marker = extractSlotStart(undoSource, order[2]) + "<?>".length;
-        expect((await rig.host.unassignedReferencePickSemanticSnapshotFor(native, marker))?.compiled.unassignedReferenceDraft)
-          .toBeDefined();
-      });
+      await rig.undo();
+      const marker=extractSlotStart(undoSource,order[2])+"<?>".length;
+      expect((await rig.currentDraftAt(marker)).compiled.unassignedReferenceDraft).toBeDefined();
       expect(rig.doc.getText()).toBe(undoSource);
     }, undefined, undefined, extractLibrary);
   }, 15_000);
@@ -6572,21 +6573,23 @@ describe("#2570 S2a registered transformCopy slot command (contract fixture)", (
         "instance Left=Inner(dx:dx)","namespace G {","instance Right=Inner(dx:dx+40)","}","export { Keep: Left.Keep }","}",
         "example {","instance Demo=Outer(dx:0)","instance Sibling=Outer(dx:100)","}","instance Formal=Outer(dx:200)"].join("\n");
       const old="Short#length",from=source.indexOf(old);
-      await setupNative(source,from,old,async({doc,run,replies,emit,patches,pickListenerCount,waitForPickRetirement,currentCompleted,rust,undo})=>{
+      await setupNative(source,from,old,async({doc,runAndWaitForPickStart,emit,patches,pickListenerCount,waitForPickRetirement,currentCompleted,rust,undo,redo})=>{
         const compiled=await currentCompleted(source),lang=await import("@nuinuicad/nui-language");
         const target=lang.queryDslReferencePickTarget({source:{normalizedSource:source,sourceRevision:compiled.spans.sourceMap.sourceRevision},position:from,semantic:{compiled,sourceRevision:compiled.spans.sourceMap.sourceRevision}});
         expect(target).toMatchObject({role:"numericPropertyBase",range:{from,to:from+old.length}});
         expect(target&&lang.occupiedConstructionPickSource(compiled,target)).toMatchObject({slotKind:"numericProperty"});
-        const idle=pickListenerCount();await run();const request=await vi.waitFor(()=>{const m=replies().findLast(item=>item.type==="referencePickStartRequest");if(!m?.graphSnapshot||m.graphSnapshot.result.status!=="started")throw Error("No occupied numeric property Pick");return m;});
+        const idle=pickListenerCount();const request=await runAndWaitForPickStart();
         const result=request.graphSnapshot!.result,chosen=result.numericCandidates?.find(item=>item.reference.base==="Rail"&&item.properties.includes("length"));expect(chosen).toBeDefined();
-        const retired=waitForPickRetirement(idle);await emit(result);await emit({...result,status:"confirmed",resultKind:"numericProperty",reference:chosen!.reference,property:"length"});await retired;
+        const retired=waitForPickRetirement(idle);await emit(result);
+        const wire=vi.spyOn(mocks.actualNativeRustProcess!,"requestWithWireReceipt");
+        try{await emit({...result,status:"confirmed",resultKind:"numericProperty",reference:chosen!.reference,property:"length"});await retired;expect(wire).toHaveBeenCalledTimes(2);}finally{wire.mockRestore();}
         const replacement="Rail#length",filled=source.slice(0,from)+replacement+source.slice(from+old.length);expect(doc.getText()).toBe(filled);expect(patches).toEqual([{from,to:from+old.length,text:replacement}]);
         const complete=await currentCompleted(filled),native=evaluationPayloadToResult(await rust.evaluate(complete.document.elements,buildEvaluationOptions({compiledDocument:complete,evaluationLimitIndex:undefined})));
         expect(native.errors).toEqual([]);const rows=[...native.computedGeometry.values()].filter(row=>row.name===(site==="text"?"Note":"Trial"));expect(rows).toHaveLength(6);
         for(const row of rows)expect(row).toMatchObject(site==="text"?{kind:"text",text:"literal <?> | 20"}:{kind:"point",x:20,y:14});
-        await undo();expect(doc.getText()).toBe(source);
-      });
-    });
+        await undo();expect(doc.getText()).toBe(source);await redo();expect(doc.getText()).toBe(filled);
+      },undefined,undefined,undefined,undefined,{nativeTransition:true});
+    },60000);
 
   it.each([false,true].flatMap(saved=>["file","module"].map(scope=>({saved,scope}))))(
     "#2916 occupied numeric binding property $scope saved=$saved",async({saved,scope})=>{
@@ -6596,20 +6599,22 @@ describe("#2570 S2a registered transformCopy slot command (contract fixture)", (
         ...(scope==="file"?body:["module Inner() {",...body,"export { Keep }","}","module Outer() {","instance Left=Inner()","namespace G {","instance Right=Inner()","}","export { Keep: Left.Keep }","}",
           "example {","instance Demo=Outer()","instance Sibling=Outer()","}","instance Formal=Outer()"])].join("\n");
       const old="Short#length",from=source.indexOf(old);
-      await setupNative(source,from,old,async({doc,run,replies,emit,patches,pickListenerCount,waitForPickRetirement,currentCompleted,rust,undo})=>{
+      await setupNative(source,from,old,async({doc,runAndWaitForPickStart,emit,patches,pickListenerCount,waitForPickRetirement,currentCompleted,rust,undo,redo})=>{
         const compiled=await currentCompleted(source),lang=await import("@nuinuicad/nui-language");
         const target=lang.queryDslReferencePickTarget({source:{normalizedSource:source,sourceRevision:compiled.spans.sourceMap.sourceRevision},position:from,semantic:{compiled,sourceRevision:compiled.spans.sourceMap.sourceRevision}});
         expect(target&&lang.occupiedConstructionPickSource(compiled,target)).toMatchObject({slotKind:"numericBinding"});
-        const idle=pickListenerCount();await run();const request=await vi.waitFor(()=>{const m=replies().findLast(item=>item.type==="referencePickStartRequest");if(!m?.graphSnapshot||m.graphSnapshot.result.status!=="started")throw Error("No occupied numeric binding property Pick");return m;});
+        const idle=pickListenerCount();const request=await runAndWaitForPickStart();
         const result=request.graphSnapshot!.result,chosen=result.numericCandidates?.find(item=>item.reference.base==="Rail"&&item.properties.includes("length"));expect(chosen).toBeDefined();
-        const retired=waitForPickRetirement(idle);await emit(result);await emit({...result,status:"confirmed",resultKind:"numericProperty",reference:chosen!.reference,property:"length"});await retired;
+        const retired=waitForPickRetirement(idle);await emit(result);
+        const wire=vi.spyOn(mocks.actualNativeRustProcess!,"requestWithWireReceipt");
+        try{await emit({...result,status:"confirmed",resultKind:"numericProperty",reference:chosen!.reference,property:"length"});await retired;expect(wire).toHaveBeenCalledTimes(2);}finally{wire.mockRestore();}
         const replacement="Rail#length",filled=source.slice(0,from)+replacement+source.slice(from+old.length);expect(doc.getText()).toBe(filled);expect(patches).toEqual([{from,to:from+old.length,text:replacement}]);
         const complete=await currentCompleted(filled),native=evaluationPayloadToResult(await rust.evaluate(complete.document.elements,buildEvaluationOptions({compiledDocument:complete,evaluationLimitIndex:undefined})));
         expect(native.errors).toEqual([]);const rows=[...native.computedGeometry.values()].filter(row=>row.name==="Trial");expect(rows).toHaveLength(scope==="file"?1:6);
         for(const row of rows)expect(row).toMatchObject({kind:"point",x:20,y:14});
-        await undo();expect(doc.getText()).toBe(source);
-      });
-    });
+        await undo();expect(doc.getText()).toBe(source);await redo();expect(doc.getText()).toBe(filled);
+      },undefined,undefined,undefined,undefined,{nativeTransition:true});
+    },60000);
 
   it.each(["property change","forged scalar","forged geometry","failed call"] as const)("#2916 occupied numeric property verifies %s",async mode=>{
     const source=["nui 1","module Value(X:number) {","point A=coordinate(x:0,y:0)","point P=coordinate(x:X,y:3)",

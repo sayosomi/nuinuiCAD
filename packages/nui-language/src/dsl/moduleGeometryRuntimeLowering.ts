@@ -652,6 +652,31 @@ export const boundModuleGeometryExport = (
   return child && entry && alias ? { instancePath: child.path, exported: entry.exported, alias } : undefined;
 };
 
+/** Resolve the exact public alias reached by a nominal instance-view
+ * parameter. Both lowering and reference provenance use this same binding
+ * receipt; the producer's terminal geometry never identifies the view. */
+export const boundModuleGeometryViewExport = (
+  target:Extract<ModuleGeometrySourceTarget,{kind:"instanceViewMember"}>,
+  currentPath:readonly string[],
+  contextsByPath:ReadonlyMap<string,InstanceContext>,
+  exportsByPath:ReadonlyMap<string,ReadonlyMap<string,ExportEntry>>
+) => {
+  for(let index=currentPath.length;index>0;index--){
+    const parameterOwner=contextsByPath.get(pathKey(currentPath.slice(0,index)));
+    if(!parameterOwner||parameterOwner.definitionStatementId!==target.definitionStatementId||
+      (target.definitionIdentity&&target.definitionIdentity.documentId!==parameterOwner.definitionDocumentId))continue;
+    const binding=parameterOwner.instance.parameterBindings.find(candidate=>candidate.parameterIndex===target.parameterIndex)?.value;
+    if(binding?.kind!=="instanceView")return undefined;
+    const producerPath=parameterOwner.siblingPathForViewArgument?.(binding);
+    const entry=producerPath&&exportsByPath.get(pathKey(producerPath))?.get(target.exportName);
+    if(!producerPath||!entry||entry.exported.sourceSlot?.blockStatementId!==target.sourceSlot.blockStatementId||
+      entry.exported.sourceSlot.entryIndex!==target.sourceSlot.entryIndex)return undefined;
+    const alias=lowerAliasWithPointKey(lowerAliasWithStagePath(entry.alias,target.stagePath),target.pointKey);
+    return alias?{instancePath:producerPath,exported:entry.exported,alias}:undefined;
+  }
+  return undefined;
+};
+
 export const sourceAliasForTarget = (
   target: ModuleGeometrySourceTarget,
   currentPath: readonly string[],
@@ -668,19 +693,7 @@ export const sourceAliasForTarget = (
     ...(carry.stagePath ? { stagePath: carry.stagePath } : {})
   };
   if (target.kind === "instanceViewMember") {
-    for (let index = currentPath.length; index > 0; index -= 1) {
-      const parameterOwner = contextsByPath.get(pathKey(currentPath.slice(0, index)));
-      if (!parameterOwner || parameterOwner.definitionStatementId !== target.definitionStatementId ||
-          (target.definitionIdentity && target.definitionIdentity.documentId !== parameterOwner.definitionDocumentId)) continue;
-      const binding = parameterOwner.instance.parameterBindings.find(candidate => candidate.parameterIndex === target.parameterIndex)?.value;
-      if (binding?.kind !== "instanceView") return undefined;
-      const producerPath = parameterOwner.siblingPathForViewArgument?.(binding);
-      const entry = producerPath && exportsByPath.get(pathKey(producerPath))?.get(target.exportName);
-      if (!entry || entry.exported.sourceSlot?.blockStatementId !== target.sourceSlot.blockStatementId ||
-          entry.exported.sourceSlot.entryIndex !== target.sourceSlot.entryIndex) return undefined;
-      return lowerAliasWithPointKey(lowerAliasWithStagePath(entry.alias, target.stagePath), target.pointKey);
-    }
-    return undefined;
+    return boundModuleGeometryViewExport(target,currentPath,contextsByPath,exportsByPath)?.alias;
   }
   if (target.kind === "parameter") {
     for (let index = currentPath.length; index >= 0; index -= 1) {

@@ -9,6 +9,65 @@ The registered Host fixtures in
 separately enumerate all 38 drawable construction roles. A Source query is
 not a native edit proof.
 
+## Ordinary drawable slots: native transition authority (#3012 stage 1)
+
+The 33 single ordinary drawable reference roles share the same paired
+compiler-owned receiver/impact plan and native transition check. A final
+draft release owns its newly published runtime rows through the existing
+authored exclusion/receiver contract. The explicit key delta is derived
+from the independently checked compiler execution, not from native rows
+claiming to be newly released. A partial draft with its owner still omitted
+must retain the entire evaluation.
+
+The default local registered fixture matrix covers every ordinary role in root
+scope, occupied, final marker release and literal blank release (Stage 2). In
+other supported static scopes it retains independent witnesses for point and
+line inputs, path values, identity mutation, preview, image and label
+publication. The full Node CI lanes enable the complete cross-scope matrix. The
+existing full ordinary Source and Host matrices independently cover all
+role × scope combinations. A registry/manifest check fails if a role or
+runtime ownership/publication witness disappears.
+
+To repeat the full native cross-scope migration audit (all 33 roles ×
+occupied/marker/blank × file root, namespace, Example, saved import and Module),
+run:
+
+```sh
+NUINUICAD_PICK_NATIVE_ALL_SCOPES=1 npx vitest run \
+  vscode-extension/src/extensionReferencePickConstruction.test.ts \
+  -t '#3012 actual native ordinary'
+```
+
+Each actual native case checks candidate selection, fresh process-custody
+proof, one precise Source write, evaluation and Undo/Redo. Separate controls
+exercise valid partial/occupied/release, incorrect payloads in both frames,
+a genuine earlier same-input response and a changed saved dependency.
+The full Node CI lanes run the cross-scope matrix through their normal test
+sharding; unrelated CI jobs do not repeat it. The manifest preserves the
+distinct ownership and publication paths. Structured/multiple references, generated parts, named stages,
+measurement/property and other command routes are separate migrations,
+not claims of coverage from these ordinary fixtures alone.
+
+## Numeric vacancies and complete measurement execution
+
+Whole numeric cells in ordinary drawables, typed numeric constants, and
+generated copy headers are withheld by their exact typed authored cell. A
+private compiler-only diagnostic witness checks occupied sibling expressions
+and maps diagnostics to their original physical spans. No hypothetical
+value, graph edge, or geometry from that witness may authorize selection or
+Source writes. Ordinary geometry holes and numeric cells may coexist in the
+same or separate owners; the registered native matrix checks both completion
+orders, across file, Example, Module and saved dependency scopes. Existing
+independent diagnostics remain visible and invalid final writes are refused.
+
+A complete measurement's Example candidates are selectable, but every
+static executing Module occurrence, including formal file-root calls, must
+satisfy the same typed tuple receipt. Formal proof-only rows never become
+Canvas candidates. The registered nested-call matrix checks both scalar
+binding and parameter measurements on complete and incomplete sources, with
+and without saved dependencies; missing visible and formal witnesses are
+separate negative controls.
+
 ## Pure geometry owners (#2997)
 
 The 18 pure geometry constructors have 26 roles. The independent physical

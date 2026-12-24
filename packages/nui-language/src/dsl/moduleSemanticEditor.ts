@@ -160,6 +160,20 @@ export const publicSlotTarget = (source: ModuleSourceExportEntry, moduleStatemen
   ...(documentId !== undefined ? { documentId } : {})
 });
 
+/** A read-only semantic projection may be rooted in an exact saved graph
+ * artifact. This is not a write/current-root credential. */
+const exactModuleSemanticSourceOwner=(compiled:CompiledDslDocument,documentId:DocumentId|undefined):boolean=>{
+  const context=compiled.moduleRuntimeContext;
+  if(!context?.valid||!documentId||context.analysis.graph!==context.graph)return false;
+  if(context.rootDocumentId===documentId)return true;
+  const document=context.documentFor(documentId),artifact=context.graph.nodes.get(documentId)?.artifact;
+  return !!document&&!!artifact&&artifact.source===document.source&&
+    context.analysisFor(documentId)===(compiled.moduleSemanticAnalysis??compiled.sourceSemanticAnalysis)&&
+    compiled.statementMap===document.statementMap&&compiled.statements===artifact.parsed.statements&&
+    compiled.spans.sourceMap===artifact.parsed.sourceMap&&compiled.spans.logicalStatementByRangeFrom===artifact.parsed.logicalStatementByRangeFrom&&
+    artifact.source.kind==="dependency-saved"&&context.graph.dependencyFingerprints.get(documentId)===artifact.source.savedSourceFingerprint;
+};
+
 /** Reuse the exact compiler-approved instance export, never a same-named local declaration. */
 export const modulePublicSlotForTypedReference = (
   compiled: CompiledDslDocument,
@@ -178,7 +192,7 @@ export const modulePublicSlotForTypedReference = (
   const documentId = callee.definitionDocumentId;
   const foreign = documentId !== undefined && analysis?.documentId !== documentId;
   const context = compiled.moduleRuntimeContext;
-  if (foreign && (!context?.valid || context.rootDocumentId !== analysis?.documentId)) return null;
+  if (foreign && !exactModuleSemanticSourceOwner(compiled,analysis?.documentId)) return null;
   const definition = foreign ? context?.definitionFor(callee.definitionIdentity)
     : analysis?.definitionsByStatementId.get(callee.definitionStatementId);
   const entry = definition?.exports.find(item => item.kind === family && item.name === reference.exportName);
@@ -207,8 +221,8 @@ export const moduleCallParameterTarget = (
   const foreign = foreignDocument !== undefined && foreignDocument !== analysis.documentId;
   if (foreign) {
     const context = compiled.moduleRuntimeContext;
-    if (!context?.valid || context.analysis.graph !== context.graph || context.rootDocumentId !== analysis.documentId ||
-        context.analysisFor(context.rootDocumentId) !== analysis || !owner || owner.documentId !== foreignDocument || owner.localIdentity !== callee.definitionStatementId) return null;
+    if (!context?.valid || !exactModuleSemanticSourceOwner(compiled,analysis.documentId) ||
+        context.analysisFor(analysis.documentId) !== analysis || !owner || owner.documentId !== foreignDocument || owner.localIdentity !== callee.definitionStatementId) return null;
     const definition = context.definitionFor(owner);
     if (!definition || definition.statementId !== callee.definitionStatementId ||
         definition.parameters[parameterIndex]?.parameterIndex !== parameterIndex ||
@@ -752,7 +766,7 @@ export const moduleSourceTargetForDeferredGeometry = (
   const currentDocument = analysis.documentId;
   if (callee.definitionDocumentId && currentDocument && callee.definitionDocumentId !== currentDocument) {
     const context = compiled.moduleRuntimeContext;
-    if (!context?.valid || context.rootDocumentId !== currentDocument) return null;
+    if (!context?.valid || !exactModuleSemanticSourceOwner(compiled,currentDocument)) return null;
     const definition = context.definitionFor(callee.definitionIdentity);
     const entry = definition?.exports.find(item => item.kind === "geometry" && item.name === target.exportName);
     const identity = entry?.exportedIdentity;

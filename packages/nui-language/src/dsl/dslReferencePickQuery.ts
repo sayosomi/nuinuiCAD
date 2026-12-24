@@ -1,13 +1,16 @@
+import { generatedNumericReferenceFieldsFor } from "./dslExtractDeclarationSchema";
+import { numericVacancyMarkerMatches } from "./dslNumericVacancySource";
+import { constructionArgumentSource,ordinaryConstructionArgumentState,ordinaryBlankReferenceArgumentSource,ordinaryBlankReferenceActivationRegion, ordinaryDirectReferenceActivationRegion } from "./dslConstructionArgumentSource";
 import { pureConstructionReferenceSourceFor, pureConstructionSlotForTarget } from "./dslPureConstructionReferenceSource";
 import { numericReferenceSourceSitesInStatement } from "./dslScalarGeometryCall";
 import { staticModuleOccurrencesFor } from "./referencePickExampleOccurrenceScope";
 import type { ModuleGeometryBuiltinArgumentSemantic } from "./moduleSemanticTypes";
 import { geometryMeasurementSourcesInStatement, scanWholeGeometryMeasurement, isStaticMeasurementSourceOwner, type GeometryMeasurementBuiltin } from "./dslScalarGeometryCall";
-import { geometryReferenceRoleForBuiltinParameter, geometryReferenceRoleForParameter, geometryReferenceRoleForValueType } from "./dslGeometryReferenceRole";
+import { geometryReferenceRoleForBuiltinParameter, directConstructionGeometryArgument, geometryReferenceRoleForConstructionArgument, geometryReferenceRoleForParameter, geometryReferenceRoleForValueType } from "./dslGeometryReferenceRole";
 import { classifyDslCaretHit, preferredDslCaretHits } from "./dslCaretTarget";
 import { referencePickStatementIdentityAt } from "./sourceOwnership";
 export { referencePickStatementIdentityAt } from "./sourceOwnership";
-import { occupiedStructuredSource, structuredMarkersMatch, structuredReferenceSource } from "./dslStructuredReferenceSource";
+import { occupiedStructuredSource, ordinaryConstructionDraftSource, structuredMarkersMatch, structuredReferenceSource } from "./dslStructuredReferenceSource";
 import { bezierKnotAuthoringAt } from "./dslBezierKnots";
 import type { StatementIdentity } from "../document/statementIdentity";
 import { getBuiltinFunctionDefinition, type BuiltinParameterType } from "../scalars/builtinFunctions";
@@ -33,7 +36,7 @@ import {
   type ModuleGeometryInterfaceType
 } from "./moduleGeometryInterfaces";
 import { parseDslTypedDeclarationStatement } from "./dslDeclarationParser";
-import { moduleGeometryArgumentSourceSlots } from "./moduleUnassignedReference";
+import { moduleCallSourceAuthority, moduleGeometryArgumentSourceSlots } from "./moduleUnassignedReference";
 import { scalarTypeOfDslValueType } from "./dslValueTypes";
 import type { DslSpan, DslModuleParameterType } from "./dslTypes";
 import { resolveSourceLexicalDeclaration } from "./sourceLexicalNamespaceIndex";
@@ -197,6 +200,7 @@ type ReferencePickTargetCandidate = {
   exactStructuredMarker?: true;
   exactActivationOnly?: true;
   exactPureOwner?: true;
+  exactParameterOwner?: true;
   /** The syntactic region that identifies this target during broad activation. */
   region: DslReferencePickRange;
 };
@@ -655,6 +659,12 @@ const numericOperandTarget = (
   provenIndexedOperand = false
 ): NumericOperandTarget | null => {
   if (logicalPosition < expressionSpan.start || logicalPosition > expressionSpan.end) return null;
+  // An untyped geometry marker is not a numeric property operand. Its
+  // physical cell still owns the caret and must not redirect to another
+  // compatible numeric token on the same line.
+  if(source.slice(expressionSpan.start,expressionSpan.end).trim()===UNASSIGNED_GEOMETRY_REFERENCE_TOKEN){
+    noteUnsupportedAuthoredOperand?.();return null;
+  }
   const expectation: PickExpectation = {
     expectedGeometryInterface: "path",
     role: "numericPropertyBase",
@@ -1047,6 +1057,7 @@ const emptyConstructionTarget = (
   );
   if (emptyAttrs.length !== 1) return null;
   const attr = emptyAttrs[0]!;
+  if(compiled.graphUnassignedReferenceTargets?.get(anchor.statementIndex)?.some(slot=>slot.label===attr.key&&slot.range.from===slot.range.to))return null;
   const parameters = dslCompletionMetadataForType(statement.type).parameters.filter((parameter) =>
     parameter.source === "attr" && parameter.key === attr.key
   );
@@ -1082,7 +1093,7 @@ const typedDeclarationTarget = (
   if (!expressionSpan) return null;
   const numeric = numericOperandTarget(exact.statement.logicalText, exact.logicalPosition, expressionSpan, exact.authoredRoles, exact.noteUnsupportedAuthoredOperand, exact.provenIndexedOperand);
   if (!numeric) return null;
-  const emptyInitializer = !existing && numeric.range.start === numeric.range.end;
+  const emptyInitializer = (!existing||existing.start===existing.end)&&numeric.range.start===numeric.range.end;
   const numericRange = emptyInitializer
     ? { start: expressionSpan.start, end: expressionSpan.start }
     : numeric.range;
@@ -1242,6 +1253,30 @@ const targetCandidateAt = (
   noteUnsupportedAuthoredOperand?: () => void
 ): ReferencePickTargetCandidate | null => {
   observeReferencePickProbe?.("targetCandidateAt", position);
+  // Empty operands can live on either side of a synthetic continuation
+  // separator. Locate the compiler-owned physical region even where no
+  // logical caret offset exists.
+  if(compiled.graphUnassignedReferenceTargets?.size){
+    const candidates=statementCandidates?.map(item=>item.statement)??map.statements;
+    const hits=candidates.filter(logical=>position>=logical.range.from&&position<=logical.range.to).flatMap(logical=>{
+      const anchor=queryCache?.anchors.has(logical)?queryCache.anchors.get(logical)??null:sourceAnchorForLogical(compiled,logical);
+      queryCache?.anchors.set(logical,anchor);
+      const statement=anchor&&compiled.statements[anchor.statementIndex];
+      if(!anchor||statement?.kind!=="element")return [];
+      return (compiled.graphUnassignedReferenceTargets?.get(anchor.statementIndex)??[]).flatMap(slot=>{
+        if(slot.structuredSlot||slot.phase||slot.range.from!==slot.range.to)return [];
+        const blank=ordinaryBlankReferenceArgumentSource(statement,slot.label,logical,map);
+        const canonical=blank?.physical.segments[0],region=ordinaryBlankReferenceActivationRegion(statement,slot.label,logical,map,position);
+        if(!blank||!canonical||!region||canonical.from!==slot.range.from||canonical.to!==slot.range.to||
+           blank.schema.role.role!==slot.role||blank.schema.role.expectedGeometryInterface!==slot.geometryInterface||
+           blank.schema.role.multiplicity!==(slot.multiplicity??"single"))return [];
+        return [{target:targetFromExpectation(anchor,{expectedGeometryInterface:slot.geometryInterface,role:slot.role,multiplicity:slot.multiplicity??"single"},canonical),
+          region,exactStructuredMarker:true as const,exactParameterOwner:true as const,exactActivationOnly:true as const}];
+      });
+    });
+    if(hits.length===1)return hits[0]!;
+    if(hits.length>1)return null;
+  }
   const exact = exactPositionAt(source, position, map, statementCandidates);
   if (!exact) return null;
   exact.authoredRoles = compiled.stagedRootScalarReferenceRoles;
@@ -1251,6 +1286,11 @@ const targetCandidateAt = (
   if (!anchor) return null;
 
   const authored = compiled.statements[anchor.statementIndex];
+  if(authored&&numericReferenceSourceSitesInStatement(authored).some(site=>
+    site.expression.trim()===UNASSIGNED_GEOMETRY_REFERENCE_TOKEN&&
+    exact.logicalPosition>=site.span.start&&exact.logicalPosition<=site.span.end)){
+    noteUnsupportedAuthoredOperand?.();return null;
+  }
   if(authored?.kind==="typedDeclaration"){
     const pure=pureConstructionCandidateAt(compiled,exact,anchor,position,queryCache);
     if(pure.candidate)return pure.candidate;
@@ -1280,7 +1320,7 @@ const targetCandidateAt = (
   }
   if (authored?.kind === "extract") {
     const markers = compiled.graphUnassignedReferenceTargets?.get(anchor.statementIndex);
-    if (markers?.length) {
+    if (markers?.length&&!markers.every(marker=>numericVacancyMarkerMatches(compiled,anchor.statementIndex,marker))) {
       const owner = generatedReferenceSourceForAnchor(compiled, anchor);
       // A mismatched leaf receipt cannot activate a neighbouring part by
       // ordinary line fallback. The whole head's ordered marker set is exact.
@@ -1317,19 +1357,35 @@ const targetCandidateAt = (
     }
   }
 
+  if(authored?.kind==="element"&&compiled.graphUnassignedReferenceTargets?.has(anchor.statementIndex)){
+    const siblings=authored.attrs.flatMap(attr=>{
+      const schema=directConstructionGeometryArgument(authored,attr.key);
+      const state=ordinaryConstructionArgumentState(attr.value);
+      if(!schema||state==="blank"||exact.logicalPosition<attr.keyStart||exact.logicalPosition>attr.valueEnd)return [];
+      const operand=constructionArgumentSource(authored,attr.key,exact.statement,map,state);
+      const range=operand?.physical.segments[0];
+      const region=ordinaryDirectReferenceActivationRegion(authored,attr.key,exact.statement,map);
+      if(!operand||operand.physical.segments.length!==1||!range||!region)return [];
+      const target=targetFromExpectation(anchor,{expectedGeometryInterface:schema.role.expectedGeometryInterface,role:schema.role.role,multiplicity:schema.role.multiplicity},range);
+      return ordinaryConstructionDraftSource(compiled,target)?.state===state?[{target,region,exactStructuredMarker:true as const,exactParameterOwner:true as const,exactActivationOnly:true as const}]:[];
+    });
+    if(siblings.length===1)return siblings[0]!;
+    if(siblings.length>1)return null;
+  }
   {
     const marker = compiled.graphUnassignedReferenceTargets?.get(anchor.statementIndex)?.find(slot =>
       exact.logicalPosition >= slot.logicalSpan.start && exact.logicalPosition <= slot.logicalSpan.end);
     if (marker) {
+      if(marker.numericVacancy&&!numericVacancyMarkerMatches(compiled,anchor.statementIndex,marker))return null;
       if (marker.phase && !stageReferenceSourceForAnchor(compiled, anchor)?.slots.some(slot => sameStageMarkerSource(slot, marker))) return null;
-      const generated = authored?.kind === "extract"
+      const generated = authored?.kind === "extract"&&!marker.numericVacancy
         ? generatedReferenceSourceForAnchor(compiled, anchor)?.slots.filter(slot => sameGeneratedMarkerSource(slot, marker)) : undefined;
-      if (authored?.kind === "extract" && generated?.length !== 1) return null;
+      if (authored?.kind === "extract" && !marker.numericVacancy&&generated?.length !== 1) return null;
       const range = physicalRangeForLogical(exact, marker.logicalSpan, position);
       if (range && range.from === marker.range.from && range.to === marker.range.to) {
         const target = targetFromExpectation(anchor, {
           expectedGeometryInterface: marker.geometryInterface, role: marker.role, multiplicity: marker.multiplicity??"single"
-        }, range);
+        }, range,marker.numericVacancy?{numericProperty:{kind:"propertySelectionRequired"}}:{});
         if (generated?.[0]?.copySource) target.copySource = true;
         return { target, region: range, ...((marker.structuredSlot||marker.moduleArrayMemberIndex!==undefined) ? { exactStructuredMarker: true } : {}) };
       }
@@ -1357,6 +1413,26 @@ const targetCandidateAt = (
     if(slots.length===1){
       const slot=slots[0]!;
       return {target:targetFromExpectation(anchor,{expectedGeometryInterface:slot.geometryInterface,role:slot.role,multiplicity:slot.multiplicity},slot.range),region:slot.range};
+    }
+    // Numeric formal slots use the same checked callee authority as geometry
+    // formals, including a qualified saved callee. The generic lexical call
+    // fallback cannot resolve imported signatures.
+    const context=compiled.moduleRuntimeContext,parsed=context?.graph.nodes.get(context.rootDocumentId)?.artifact.parsed;
+    const authority=context&&parsed&&moduleCallSourceAuthority(parsed,context,anchor.statementIndex);
+    const scalarSlots=authority?.instance.parameterBindings.filter(binding=>binding.state==="supplied"&&
+      binding.value?.kind==="scalar"&&binding.argumentSpan&&binding.parameterValueType&&
+      scalarTypeOfDslValueType(binding.parameterValueType)?.kind==="number"&&
+      exact.logicalPosition>=binding.argumentSpan.start&&exact.logicalPosition<=binding.argumentSpan.end)??[];
+    if(scalarSlots.length===1){
+      const scalar=scalarSlots[0]!;
+      const geometryOperand=scalar.value?.kind==="scalar"&&scalar.value.expression.geometryBuiltinArguments.some(argument=>
+        exact.logicalPosition>=argument.span.start&&exact.logicalPosition<=argument.span.end);
+      const numeric=geometryOperand?null:numericOperandTarget(exact.statement.logicalText,exact.logicalPosition,scalar.argumentSpan!,
+        exact.authoredRoles,exact.noteUnsupportedAuthoredOperand,exact.provenIndexedOperand);
+      if(numeric&&numeric.range.start<numeric.range.end){
+        const range=physicalRangeForLogical(exact,numeric.range,position);
+        if(range)return {target:targetFromExpectation(anchor,numeric.expectation,range,{activationRange:range,numericProperty:numeric.numericProperty}),region:range,exactActivationOnly:true};
+      }
     }
   }
   if(authored?.kind==="element"&&authored.type==="text"&&!compiled.unassignedReferenceDraft){
@@ -1388,7 +1464,7 @@ const targetCandidateAt = (
       if (range) return { target: targetFromExpectation(anchor, {
         expectedGeometryInterface: marker.unassignedReference.geometryInterface,
         role: marker.unassignedReference.role,
-        multiplicity: "single"
+        multiplicity: geometryReferenceRoleForConstructionArgument(authored,marker.key)?.role.multiplicity??"single"
       }, range), region: range };
     }
   }
@@ -1412,9 +1488,10 @@ const targetCandidateAt = (
     };
     const named = leafAt(false);
     if (named) return named;
-    if (authored.declaration === "transformCopy") {
+    const numericFields=generatedNumericReferenceFieldsFor(authored.declaration);
+    if(numericFields.length){
       for (const attr of authored.attrs) {
-        if (attr.key !== "angleDeg" && attr.key !== "scale") continue;
+        if (!numericFields.includes(attr.key)||authored.attrs.filter(item=>item.key===attr.key).length!==1) continue;
         const span = { start: attr.valueStart, end: attr.valueEnd };
         if (attr.value) {
           const target = numericTargetInSpan(exact, position, anchor, span);
@@ -1519,7 +1596,8 @@ const targetCandidatesOnLine = (
   for (let probe = line.from; probe <= line.to; probe += 1) {
     const candidate = targetCandidateAt(source, probe, compiled, map, queryCache, lineStatements);
     if (!candidate || (candidate.exactActivationOnly &&
-        classifyDslCaretHit(candidate.target.range, position, source.normalizedSource.length) === "none")) continue;
+        (candidate.exactParameterOwner?!containsRange(candidate.region,position):
+          classifyDslCaretHit(candidate.target.range, position, source.normalizedSource.length) === "none"))) continue;
     if (candidates.some((existing) => sameTarget(existing.target, candidate.target))) continue;
     candidates.push(candidate);
   }
@@ -1534,7 +1612,7 @@ const targetCandidatesOnLine = (
   const empty = candidates.filter((candidate) => candidate.target.range.from === candidate.target.range.to);
   const regions = candidates.reduce<DslReferencePickRange[]>((result, candidate) =>
     result.some((region) => sameRange(region, candidate.region)) ? result : [...result, candidate.region], []);
-  if (empty.length === 1 && regions.length === 1) {
+  if (empty.length === 1 && !empty[0]!.exactParameterOwner && regions.length === 1) {
     const emptyTarget = empty[0]!.target;
     return candidates.map((candidate) => candidate.target === emptyTarget
       ? { ...candidate, region: line }

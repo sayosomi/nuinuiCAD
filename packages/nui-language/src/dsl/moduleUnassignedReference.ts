@@ -1,3 +1,5 @@
+import { numericVacancySlotsFor,numericVacancyDiagnosticSourceFor } from "./dslNumericVacancySource";
+import { ordinaryBlankReferenceArgumentSource,isOrdinaryBlankReferenceArgument,ordinaryBlankDiagnosticSourceFor } from "./dslConstructionArgumentSource";
 import { pureConstructionSyntaxFor } from "./dslPureConstructionReferenceSource";
 import { isStaticNamedAuthoredScope } from "./sourceOwnership";
 import { parseGeometryArrayExpression } from "./geometryArrayExpression";
@@ -5,7 +7,7 @@ import { staticExampleModuleOccurrencesFor } from "./referencePickExampleOccurre
 import { measurementDraftSourceFor,parameterMeasurementSourceFor } from "./dslMeasurementDraftSource";
 import { dslValueTypesEqual, isDslValueTypeAssignable } from "./dslValueTypes";
 import { isModuleShorthandArgument } from "./dslModuleParser";
-import { geometryReferenceRoleForValueType } from "./dslGeometryReferenceRole";
+import { geometryReferenceRoleForValueType,directConstructionGeometryArgument } from "./dslGeometryReferenceRole";
 import { geometryMeasurementSourcesInStatement } from "./dslScalarGeometryCall";
 import { moduleAngleMarkerFor, moduleAnglePointOwnerFor } from "./moduleAngleUnassignedReference";
 import { scalarTypesEqual } from "../scalars/types";
@@ -33,7 +35,8 @@ export type GraphUnassignedReferenceTarget = {
   logicalSpan: DslModuleArgument["valueSpan"];
   physicalSpan: NonNullable<DslModuleArgument["valuePhysicalSpan"]>;
   geometryInterface: "point" | "line" | "path";
-  role: "geometry" | "endpoint";
+  role: "geometry" | "endpoint" | "numericPropertyBase";
+  numericVacancy?: true;
   multiplicity?: "single" | "multiple";
   moduleArrayMemberIndex?:number;
   range: { from: number; to: number };
@@ -60,6 +63,47 @@ export type GraphUnassignedReferenceTarget = {
   moduleBezierAngle?: ModuleBezierAngleProof;
 };
 
+/** One exact authored Module call authority for geometry and scalar
+ * argument operations. Runtime occurrence scope is operation-specific. */
+export const moduleCallSourceAuthority=(authored:ParseDslResult,context:ModuleRuntimeContext,statementIndex:number)=>{
+  const { graph, analysis, rootDocumentId } = context;
+  const root = context.documentFor(rootDocumentId);
+  const source = graph.rootSource;
+  if (!graph.valid || analysis.graph !== graph || graph.rootDocumentId !== rootDocumentId ||
+      !root || root.source !== source || source.normalizedSource !== authored.sourceMap.source ||
+      source.sourceRevision !== authored.sourceRevision) return null;
+  const statement = authored.statements[statementIndex];
+  if (!statement || statement.kind !== "moduleInstance" || root.statements[statementIndex] !== statement||
+      !authoredReferenceSlotOwnerFor(authored.statements,statement)) return null;
+  const statementId = root.statementIdByStatementIndex.get(statementIndex);
+  if (!statementId) return null;
+  const instance = root.moduleSemanticAnalysis.instancesByStatementId.get(statementId);
+  if (!instance || instance.statementIndex !== statementIndex ||
+      instance.identity?.documentId !== rootDocumentId || instance.identity.localIdentity !== statementId ||
+      instance.calleeResolution !== "resolved") return null;
+  const imported = instance.authoredCalleeImport;
+  const callee = instance.callee;
+  const definitionId = callee?.definitionIdentity;
+  if (!definitionId) return null;
+  const defining = context.documentFor(definitionId.documentId);
+  const location = callee.definitionLocation;
+  if (definitionId.documentId === rootDocumentId) {
+    if (imported || defining !== root || location?.source.kind !== "root-current" ||
+        location.source.documentId !== rootDocumentId || location.source.sourceRevision !== source.sourceRevision ||
+        root.statementIdByStatementIndex.get(callee.definitionStatementIndex) !== definitionId.localIdentity ||
+        root.statements[callee.definitionStatementIndex]?.kind !== "moduleDefinition") return null;
+  } else if (!imported || defining?.source.kind !== "dependency-saved" || location?.source.kind !== "dependency-saved" ||
+      location.source.documentId !== defining.source.documentId ||
+      location.source.savedSourceFingerprint !== defining.source.savedSourceFingerprint ||
+      graph.dependencyFingerprints.get(definitionId.documentId) !== defining.source.savedSourceFingerprint ||
+      !graph.edges.some(edge => edge.status === "resolved" && edge.importerDocumentId === rootDocumentId &&
+        edge.importIdentity.localIdentity === imported.statementId && edge.targetDocumentId === definitionId.documentId)) return null;
+  const definition = context.definitionFor(definitionId);
+  if (!definition || definition.statementId !== definitionId.localIdentity) return null;
+
+  return {graph,root,source,statement,statementId,instance,definitionId,definition};
+};
+
 /**
  * The original graph may have incomplete-value diagnostics. Its current,
  * document-qualified callee and checked signature still own the authored slot;
@@ -70,46 +114,14 @@ export const moduleGeometryArgumentSourceSlots = (
   context: ModuleRuntimeContext,
   statementIndex: number, state:"marker"|"occupied"
 ) => {
-  const { graph, analysis, rootDocumentId } = context;
-  const root = context.documentFor(rootDocumentId);
-  const source = graph.rootSource;
-  if (!graph.valid || analysis.graph !== graph || graph.rootDocumentId !== rootDocumentId ||
-      !root || root.source !== source || source.normalizedSource !== authored.sourceMap.source ||
-      source.sourceRevision !== authored.sourceRevision) return [];
-  const statement = authored.statements[statementIndex];
-  if (!statement || statement.kind !== "moduleInstance" || root.statements[statementIndex] !== statement||
-      !authoredReferenceSlotOwnerFor(authored.statements,statement)) return [];
-  const statementId = root.statementIdByStatementIndex.get(statementIndex);
-  if (!statementId) return [];
-  const instance = root.moduleSemanticAnalysis.instancesByStatementId.get(statementId);
-  if (!instance || instance.statementIndex !== statementIndex ||
-      instance.identity?.documentId !== rootDocumentId || instance.identity.localIdentity !== statementId ||
-      instance.calleeResolution !== "resolved") return [];
+  const authority=moduleCallSourceAuthority(authored,context,statementIndex);
+  if(!authority)return [];
+  const {source,root,statement,instance,definitionId,definition}=authority;
   const callerId = instance.callerModuleDefinitionStatementId;
   const occurrences=callerId&&instance.callerModuleDefinitionIdentity?staticExampleModuleOccurrencesFor(context,instance.callerModuleDefinitionIdentity):undefined;
   const exampleInstanceIds=occurrences?[...new Set(occurrences.map(row=>row.exampleInstanceId))]:undefined;
   const exampleRuntimePaths=occurrences?.map(row=>row.runtimePath);
   if (callerId && !exampleInstanceIds?.length) return [];
-  const imported = instance.authoredCalleeImport;
-  const callee = instance.callee;
-  const definitionId = callee?.definitionIdentity;
-  if (!definitionId) return [];
-  const defining = context.documentFor(definitionId.documentId);
-  const location = callee.definitionLocation;
-  if (definitionId.documentId === rootDocumentId) {
-    if (imported || defining !== root || location?.source.kind !== "root-current" ||
-        location.source.documentId !== rootDocumentId || location.source.sourceRevision !== source.sourceRevision ||
-        root.statementIdByStatementIndex.get(callee.definitionStatementIndex) !== definitionId.localIdentity ||
-        root.statements[callee.definitionStatementIndex]?.kind !== "moduleDefinition") return [];
-  } else if (!imported || defining?.source.kind !== "dependency-saved" || location?.source.kind !== "dependency-saved" ||
-      location.source.documentId !== defining.source.documentId ||
-      location.source.savedSourceFingerprint !== defining.source.savedSourceFingerprint ||
-      graph.dependencyFingerprints.get(definitionId.documentId) !== defining.source.savedSourceFingerprint ||
-      !graph.edges.some(edge => edge.status === "resolved" && edge.importerDocumentId === rootDocumentId &&
-        edge.importIdentity.localIdentity === imported.statementId && edge.targetDocumentId === definitionId.documentId)) return [];
-  const definition = context.definitionFor(definitionId);
-  if (!definition || definition.statementId !== definitionId.localIdentity) return [];
-
   const counts = namedArgumentCounts(statement);
   return statement.arguments.flatMap((argument,argumentIndex) => {
     if(!argument.label||counts.get(argument.label)!==1||!argument.value||isModuleShorthandArgument(argument)||
@@ -192,10 +204,10 @@ const structuredGraphTargets = (
     ...(exampleInstanceIds ? { exampleInstanceIds } : {}) }];
 });
 
-const hasLiteralTextAnchor = (statement: Extract<DslStatement, { kind: "element" }>) => {
+const hasLiteralTextWithAnchorSlot = (statement: Extract<DslStatement, { kind: "element" }>) => {
   const texts = statement.attrs.filter(attribute => attribute.key === "text");
   const anchors = statement.attrs.filter(attribute => attribute.key === "anchor");
-  if (texts.length !== 1 || anchors.length !== 1 || !anchors[0]?.value) return false;
+  if(texts.length!==1||anchors.length!==1||(!anchors[0]?.value&&!isOrdinaryBlankReferenceArgument(statement,"anchor")))return false;
   const raw = texts[0]!.value;
   const literal = scanLabelTextTemplate(raw, { start: 0, end: raw.length });
   return literal && literal.kind !== "error" && !literal.concatenated &&
@@ -276,6 +288,28 @@ const moduleBezierAngleTargets = (
   return targets.length === markers.length ? targets.map(slot => ({ ...slot, moduleBezierAngle: proof })) : [];
 };
 
+/** Canonical physical ordinary unassigned argument, before the separate
+ * scope/occurrence proof attaches its exact runtime owners. */
+const ordinaryGraphTargetForAttribute=(
+  authored:ParseDslResult,statement:Extract<DslStatement,{kind:"element"}>,
+  attribute:Extract<DslStatement,{kind:"element"}>["attrs"][number],
+  marker:{geometryInterface:"point"|"line"|"path";role:"geometry"|"endpoint"}|undefined
+):GraphUnassignedReferenceTarget|undefined=>{
+  if(!marker&&isOrdinaryBlankReferenceArgument(statement,attribute.key)){
+    const logical=authored.logicalStatementByRangeFrom.get(statement.documentRange.from);
+    const blank=logical&&ordinaryBlankReferenceArgumentSource(statement,attribute.key,logical,authored.sourceMap);
+    const range=blank?.physical.segments[0];
+    return blank&&range?{label:attribute.key,logicalSpan:blank.span,physicalSpan:blank.physical,range,
+      geometryInterface:blank.schema.role.expectedGeometryInterface,role:blank.schema.role.role,multiplicity:blank.schema.role.multiplicity}:undefined;
+  }
+  const physicalSpan=attribute.physicalSpan,range=physicalSpan?.segments[0];
+  const schema=directConstructionGeometryArgument(statement,attribute.key);
+  if(!schema||!marker||!physicalSpan||physicalSpan.sourceRevision!==authored.sourceRevision||physicalSpan.segments.length!==1||
+     !range||authored.sourceMap.source.slice(range.from,range.to)!==UNASSIGNED_GEOMETRY_REFERENCE_TOKEN)return undefined;
+  return {label:attribute.key,logicalSpan:{start:attribute.valueStart,end:attribute.valueEnd},
+    physicalSpan,geometryInterface:marker.geometryInterface,role:marker.role,range,...(schema.role.multiplicity==="multiple"?{multiplicity:"multiple" as const}:{})};
+};
+
 /** Resolve private authored drawable slots for an exact same-file Example.
  * Only ordinary geometry slots can also use a unique static Group occurrence. */
 export const resolveExampleModuleUnassignedReferences = (
@@ -293,7 +327,7 @@ export const resolveExampleModuleUnassignedReferences = (
     return moduleBezierAngleTargets(authored, context, root, statement, statementIndex, directIds);
   }
   const text=isPrivateTextLabel(statement);
-  const literalAnchor=text&&hasLiteralTextAnchor(statement);
+  const literalAnchor=text&&hasLiteralTextWithAnchorSlot(statement);
   const textAttribute=text?statement.attrs.find(attribute=>attribute.key==="text"):undefined;
   const measured=text&&provesTextMeasurement(authored,root,statementIndex,textAttribute);
   const staticScope=authoredReferenceSlotOwnerFor(authored.statements,statement,true);
@@ -314,15 +348,9 @@ export const resolveExampleModuleUnassignedReferences = (
       return !grouped && (!text || measured)
         ? structuredGraphTargets(authored, attribute.key, structured, exampleInstanceIds).map(slot=>({...slot,...(exampleRuntimePaths?{exampleRuntimePaths}:{})})) : [];
     }
-    const marker = unassignedReferenceForOrdinaryArgument(statement, attribute);
-    const physicalSpan = attribute.physicalSpan;
-    const range = physicalSpan?.segments[0];
-    if (!marker || !physicalSpan || physicalSpan.sourceRevision !== authored.sourceRevision ||
-        physicalSpan.segments.length !== 1 || !range ||
-        authored.sourceMap.source.slice(range.from, range.to) !== UNASSIGNED_GEOMETRY_REFERENCE_TOKEN) return [];
-    return [{ label: attribute.key, logicalSpan: { start: attribute.valueStart, end: attribute.valueEnd },
-      physicalSpan, geometryInterface: marker.geometryInterface, role: marker.role, range,
-      exampleInstanceIds, ...(exampleRuntimePaths?{exampleRuntimePaths}:{}), ...(text && attribute.key === "anchor" ? { textLabelAnchor: true as const } : {}) }];
+    const target=ordinaryGraphTargetForAttribute(authored,statement,attribute,unassignedReferenceForOrdinaryArgument(statement,attribute));
+    return target?[{...target,exampleInstanceIds,...(exampleRuntimePaths?{exampleRuntimePaths}:{}),
+      ...(text&&attribute.key==="anchor"?{textLabelAnchor:true as const}:{})}]:[];
   });
   return grouped && (groupedHasStructuredSlot || targets.length !== 1) ? [] : targets;
 };
@@ -409,14 +437,8 @@ const resolveOrdinaryGraphUnassignedReferences = (
   return statement.attrs.flatMap(attribute => {
     if (attribute.structuredReferenceMarkers?.length)
       return structuredGraphTargets(authored, attribute.key, attribute.structuredReferenceMarkers);
-    const marker = attribute.unassignedReference;
-    const physicalSpan = attribute.physicalSpan;
-    const range = physicalSpan?.segments[0];
-    if (!marker || !physicalSpan || physicalSpan.sourceRevision !== authored.sourceRevision || physicalSpan.segments.length !== 1 ||
-        !range || authored.sourceMap.source.slice(range.from, range.to) !== UNASSIGNED_GEOMETRY_REFERENCE_TOKEN) return [];
-    return [{ label: attribute.key, logicalSpan: { start: attribute.valueStart, end: attribute.valueEnd },
-      physicalSpan, geometryInterface: marker.geometryInterface, role: marker.role, range,
-      ...((measured || statement.enclosing) && attribute === anchor ? { textLabelAnchor: true as const } : {}) }];
+    const target=ordinaryGraphTargetForAttribute(authored,statement,attribute,attribute.unassignedReference);
+    return target?[{...target,...((measured||statement.enclosing)&&attribute===anchor?{textLabelAnchor:true as const}:{})}]:[];
   });
 };
 
@@ -545,7 +567,7 @@ const coordinateMeasurementFixedPoint = (authored:ParseDslResult,root: ModuleRun
 /** The same parsed pure-construction slot is used for the authored caret
  * query and dependency-withholding projection. A blank has a canonical
  * zero-width Source position; it is never a guessed neighbouring value. */
-export const pureConstructionBlankDiagnosticMatches=(authored:ParseDslResult,index:number,slot:GraphUnassignedReferenceTarget,diagnostic:DslDiagnostic)=>
+const pureConstructionBlankDiagnosticMatches=(authored:ParseDslResult,index:number,slot:GraphUnassignedReferenceTarget,diagnostic:DslDiagnostic)=>
   slot.pureConstruction===true&&slot.range.from===slot.range.to&&
   diagnostic.exactSpanOnly===true&&diagnostic.physicalSpan?.sourceRevision===authored.sourceRevision&&
   diagnostic.physicalSpan.segments.length===0&&diagnostic.line===authored.statements[index]?.line&&
@@ -555,12 +577,36 @@ export const pureConstructionBlankDiagnosticMatches=(authored:ParseDslResult,ind
    slot.multiplicity==="multiple"&&diagnostic.code==="geometry-array-expression-empty"&&
     diagnostic.presentation?.key==="diagnostic.geometry-array-expression-empty");
 
-export const pureConstructionAggregateMarkerDiagnosticMatches=(authored:ParseDslResult,slot:GraphUnassignedReferenceTarget,diagnostic:DslDiagnostic)=>
-  slot.pureConstruction===true&&slot.multiplicity==="multiple"&&
-  authored.sourceMap.source.slice(slot.range.from,slot.range.to)===UNASSIGNED_GEOMETRY_REFERENCE_TOKEN&&
-  diagnostic.code==="geometry-array-invalid-expression"&&diagnostic.exactSpanOnly===true&&
-  diagnostic.physicalSpan?.sourceRevision===authored.sourceRevision&&diagnostic.physicalSpan.segments.length===1&&
-  diagnostic.physicalSpan.segments[0]?.from===slot.range.from&&diagnostic.physicalSpan.segments[0]?.to===slot.range.to;
+/** Exact zero-width argument diagnostic in its authored role. The ordinary
+ * parser reports the owning statement line and parameter rather than a
+ * physical character; require the canonical blank source slot as well. */
+export const unassignedSlotBlankDiagnosticMatches=(authored:ParseDslResult,index:number,slot:GraphUnassignedReferenceTarget,diagnostic:DslDiagnostic)=>{
+  if(pureConstructionBlankDiagnosticMatches(authored,index,slot,diagnostic))return true;
+  if(slot.numericVacancy)return numericVacancyDiagnosticSourceFor(authored,index,diagnostic)?.range.from===slot.range.from;
+  if(slot.range.from!==slot.range.to||slot.structuredSlot||diagnostic.presentation?.parameters?.parameter!==slot.label)return false;
+  const blank=ordinaryBlankDiagnosticSourceFor(authored,index,diagnostic);
+  return !!blank&&blank.span.start===slot.logicalSpan.start&&blank.span.end===slot.logicalSpan.end&&
+    blank.physical.segments[0]?.from===slot.range.from&&blank.schema.role.expectedGeometryInterface===slot.geometryInterface&&
+    blank.schema.role.role===slot.role&&blank.schema.role.multiplicity===(slot.multiplicity??"single");
+};
+
+export const aggregateMarkerDiagnosticMatches=(authored:ParseDslResult,slot:GraphUnassignedReferenceTarget,diagnostic:DslDiagnostic)=>{
+  if(slot.multiplicity!=="multiple"||
+     authored.sourceMap.source.slice(slot.range.from,slot.range.to)!==UNASSIGNED_GEOMETRY_REFERENCE_TOKEN||
+     diagnostic.code!=="geometry-array-invalid-expression"||diagnostic.physicalSpan?.sourceRevision!==authored.sourceRevision||
+     diagnostic.physicalSpan.segments.length!==1)return false;
+  const segment=diagnostic.physicalSpan.segments[0]!;
+  if(slot.pureConstruction)return diagnostic.exactSpanOnly===true&&segment.from===slot.range.from&&segment.to===slot.range.to;
+  // The collection parser can report the first invalid character rather
+  // than the entire token. Only the exact typed direct aggregate slot owns it.
+  return !slot.structuredSlot&&segment.from===slot.range.from&&segment.to<=slot.range.to&&segment.to>segment.from&&
+    authored.statements.filter(statement=>statement.kind==="element"&&statement.line===diagnostic.line&&
+      statement.attrs.some(attr=>attr.key===slot.label&&attr.value===UNASSIGNED_GEOMETRY_REFERENCE_TOKEN&&
+        attr.physicalSpan?.sourceRevision===authored.sourceRevision&&attr.physicalSpan.segments.length===1&&
+        attr.physicalSpan.segments[0]?.from===slot.range.from&&attr.physicalSpan.segments[0]?.to===slot.range.to&&
+        directConstructionGeometryArgument(statement,attr.key)?.role.multiplicity==="multiple")).length===1;
+};
+
 
 
 export const pureConstructionGraphDraftSlotsFor=(authored:ParseDslResult,context:ModuleRuntimeContext,index:number):GraphUnassignedReferenceTarget[]=>{
@@ -609,11 +655,14 @@ const resolveLegacyGraphUnassignedReferences = (
   if (statement.kind === "moduleInstance") return resolveModuleUnassignedArguments(authored, context, index);
   const slots = statement.kind === "extract" ? resolveExtractHeadUnassignedReferences(authored, context, index)
     : statement.kind === "element"
-      ? statement.attrs.some(attr => attr.unassignedReference || attr.structuredReferenceMarkers?.length)
-        ? resolveOrdinaryGraphUnassignedReferences(authored, context, index)
-        : authoredReferenceSlotOwnerFor(authored.statements, statement)?.kind === "example"
-          ? resolveExampleSegmentEnd(authored, context, index, statement)
-          : resolveExampleModuleUnassignedReferences(authored, context, index)
+      ? authoredReferenceSlotOwnerFor(authored.statements,statement,true)?.kind==="module"
+        ? resolveExampleModuleUnassignedReferences(authored,context,index)
+        : statement.attrs.some(attr=>attr.unassignedReference||attr.structuredReferenceMarkers?.length||
+            isOrdinaryBlankReferenceArgument(statement,attr.key))
+          ? resolveOrdinaryGraphUnassignedReferences(authored,context,index)
+          : authoredReferenceSlotOwnerFor(authored.statements,statement)?.kind==="example"
+            ? resolveExampleSegmentEnd(authored,context,index,statement)
+            : resolveExampleModuleUnassignedReferences(authored,context,index)
       : [];
   const owner = slots.length ? authoredReferenceSlotOwnerFor(authored.statements, statement,true) : null;
   const coordinateDistance = slots[0]?.structuredSlot?.field === "coordinateDistance";
@@ -640,7 +689,7 @@ const resolveLegacyGraphUnassignedReferences = (
   const constructionSlots=statement.kind==="element"&&!statement.exported&&!statement.extractPart&&slots.every(slot=>
     !slot.phase&&!slot.parameterMeasurement&&(slot.structuredSlot?.field===undefined||slot.structuredSlot.field==="point")&&
     statement.attrs.some(attr=>attr.key===slot.label&&(slot.structuredSlot?attr.structuredReferenceMarkers?.some(marker=>
-      marker.index===slot.structuredSlot?.index&&marker.field===slot.structuredSlot?.field):attr.unassignedReference)));
+      marker.index===slot.structuredSlot?.index&&marker.field===slot.structuredSlot?.field):attr.unassignedReference||isOrdinaryBlankReferenceArgument(statement,attr.key))));
   if (!exampleId || !root || (!constructionSlots&&slots.length !== 1) || provenRootExampleBoundary(authored)?.openerIndex !== owner.exampleIndex) return [];
   const exampleOnly = !root.moduleSemanticAnalysis.definitions.some(definition => definition.identity?.documentId === root.documentId);
   const coordinateReceiver = slots[0]?.structuredSlot?.field === "coordinateReceiver";
@@ -703,6 +752,27 @@ const resolveLegacyGraphUnassignedReferences = (
 export const resolveGraphUnassignedReferences=(
   authored:ParseDslResult,context:ModuleRuntimeContext,index:number,legacyOnly=false
 ):GraphUnassignedReferenceTarget[]=>{
+  const root=context.documentFor(context.rootDocumentId),statement=authored.statements[index];
+  const scope=statement&&authoredReferenceSlotOwnerFor(authored.statements,statement);
+  const vacancies=numericVacancySlotsFor(authored,index);
+  if(vacancies.length){
+    if(!root||root.statements[index]!==statement||!scope||!context.graph.valid||!root.statementIdByStatementIndex.has(index))return [];
+    // Numeric vacancies and ordinary geometry arguments are disjoint
+    // authored cells. Preserve both independently resolved slot rosters.
+    const geometry=resolveLegacyGraphUnassignedReferences(authored,context,index);
+    if(geometry.some(slot=>vacancies.some(vacancy=>slot.range.from===vacancy.range.from&&slot.range.to===vacancy.range.to)))return [];
+    const compose=(numeric:GraphUnassignedReferenceTarget[])=>[...geometry,...numeric].sort((a,b)=>a.range.from-b.range.from||a.range.to-b.range.to);
+    if(scope.kind==="file")return compose(vacancies);
+    if(scope.kind==="example"){
+      const example=root.statementIdByStatementIndex.get(scope.exampleIndex);
+      return example&&provenRootExampleBoundary(authored)?.openerIndex===scope.exampleIndex?
+        compose(vacancies.map(slot=>({...slot,authoredExampleStatementId:example}))):[];
+    }
+    const definitionId=root.statementIdByStatementIndex.get(scope.definitionIndex);
+    const occurrences=definitionId?staticExampleModuleOccurrencesFor(context,{documentId:context.rootDocumentId,localIdentity:definitionId}):[];
+    return occurrences.length?compose(vacancies.map(slot=>({...slot,exampleInstanceIds:[...new Set(occurrences.map(row=>row.exampleInstanceId))],
+      exampleRuntimePaths:occurrences.map(row=>row.runtimePath)}))):[];
+  }
   const proof=!legacyOnly?parameterMeasurementSourceFor(authored,context,index):undefined;
   return proof?proof.slots.map(slot=>({...slot,parameterMeasurement:true as const})):
     resolveLegacyGraphUnassignedReferences(authored,context,index);
@@ -872,7 +942,7 @@ export const structuredAuthoredPickScope = (context:ModuleRuntimeContext,index:n
   if (scope?.kind === "file" || scope?.kind==="example") return scope;
   if (scope?.kind !== "module") return null;
   const definitionId = root.statementIdByStatementIndex.get(scope.definitionIndex);
-  if((allowAnyText||statement.kind!=="element"||!isPrivateTextLabel(statement)||hasLiteralTextAnchor(statement)||provesTextMeasurement(authored,root,index,statement.attrs.find(attr=>attr.key==="text")))&&definitionId){
+  if((allowAnyText||statement.kind!=="element"||!isPrivateTextLabel(statement)||hasLiteralTextWithAnchorSlot(statement)||provesTextMeasurement(authored,root,index,statement.attrs.find(attr=>attr.key==="text")))&&definitionId){
     const occurrences=staticExampleModuleOccurrencesFor(context,{documentId:context.rootDocumentId,localIdentity:definitionId});
     if(!occurrences.length)return null;
     return {kind:"module" as const,definitionId,calls:[...new Set(occurrences.map(row=>row.exampleInstanceId))],runtimePaths:occurrences.map(row=>row.runtimePath)};
@@ -886,7 +956,7 @@ export const structuredPickScope = (
   context: ModuleRuntimeContext, index: number, statementId: string, slots: readonly GraphUnassignedReferenceTarget[]
 ) => {
   if(!slots.length)return null;
-  const scope=structuredAuthoredPickScope(context,index,statementId,true,slots.every(slot=>slot.pureConstruction===true));
+  const scope=structuredAuthoredPickScope(context,index,statementId,true,slots.every(slot=>slot.pureConstruction===true||slot.numericVacancy===true));
   if(scope?.kind==="file") return slots.every(slot=>!slot.exampleInstanceIds)?scope:null;
   if(scope?.kind==="example"){
     const exampleId=context.documentFor(context.rootDocumentId)?.statementIdByStatementIndex.get(scope.exampleIndex);

@@ -43,10 +43,14 @@ fn normalize_direction(start: Point, end: Point) -> Option<Point> {
     let dx = end.x - start.x;
     let dy = end.y - start.y;
     let length = dx.hypot(dy);
-    (length > EPSILON).then(|| Point {
-        x: dx / length,
-        y: dy / length,
-    })
+    if length > EPSILON {
+        Some(Point {
+            x: dx / length,
+            y: dy / length,
+        })
+    } else {
+        None
+    }
 }
 
 fn arc_tangent_direction(angle_deg: f64, sweep_angle_deg: f64) -> Point {

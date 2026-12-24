@@ -2,6 +2,7 @@ import { isStaticNamedAuthoredScope, authoredReferenceSlotOwnerFor, isModuleGeom
 export { rootStageSlotForPick };
 import type { CompiledDslDocument, DslReferencePickTarget } from "@nuinuicad/nui-language";
 import { evaluateTypedExpression } from "../scalars/expressionEvaluator";
+import { referencePickLiteralListSpellings } from "./referencePickProtocol";
 import type { ElementId } from "../types/geometry";
 
 export const ordinaryScopedPickSlotFor = (compiled: CompiledDslDocument, target: DslReferencePickTarget) =>
@@ -64,6 +65,16 @@ export const ordinaryScopedPickOwnerForReference = (
   if (enclosing?.branch !== "then" || compiled.statements[enclosing.statementIndex]?.kind !== "example" ||
       compiled.statementMap?.statementIdByStatementIndex?.get(enclosing.statementIndex) !== slot.authoredExampleStatementId) return null;
   return id;
+};
+
+/** Scope guard for a whole collection uses the same exact member proof
+ * as the single selection. The caller decides whether it needs one ID or a
+ * list; a wrong member cannot be hidden by a correct neighbour. */
+export const ordinaryScopedPickOwnersForReplacement=(compiled:CompiledDslDocument,target:DslReferencePickTarget,spelling:string)=>{
+  const spellings=target.multiplicity==="multiple"?referencePickLiteralListSpellings(spelling,compiled.stagedRootScalarReferenceRoles):[spelling];
+  if(!spellings?.length)return null;
+  const ids=spellings.map(text=>ordinaryScopedPickOwnerForReference(compiled,target,text));
+  return ids.every(id=>!!id)?ids.map(id=>id!):null;
 };
 
 /** Look up the completed receiver through the typed coordinate, not the

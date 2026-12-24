@@ -8038,6 +8038,46 @@ export const analyzeModuleSemantics = (input: ModuleSemanticAnalysisInput): Modu
   // established diagnostic behavior.
   const rootGeometryReferencesByStatementId = new Map<StatementIdentity, ModuleGeometryReferenceSite[]>();
   const rootGeometryValueScalarSites = new Map<StatementIdentity, ModuleScalarExpressionSite>();
+  // Root semantic typing deliberately delegates these diagnostics to the
+  // ordinary binding compiler. The exact authored source occurrence is still
+  // useful if that compiler has no admitted receiver in an authoring projection.
+  // Do not make the sidecar an additional completed-document diagnostic owner.
+  const rootScalarSourceReferenceDiagnostics = new Map<StatementIdentity, DslDiagnostic[]>();
+  const retainRootScalarSourceReferences=(statementIndex:number,added:readonly LocalDiagnostic[])=>{
+    const statement=statements[statementIndex];
+    const statementId=stableStatementIdByIndex.get(statementIndex);
+    if(!statement||!statementId)return;
+    const exact=added.filter(diagnostic=>{
+      if(diagnostic.code==="module-undefined-reference"||diagnostic.code==="module-undefined-geometry-reference"||
+        diagnostic.code==="module-ambiguous-reference"||diagnostic.code==="module-ambiguous-geometry-reference"||
+        diagnostic.code==="module-unknown-geometry-property")return true;
+      // An unresolved authored access can surface as a generic access/type
+      // error in the Module parser. Reuse its exact physical receiver and
+      // lexical namespace, not the name of a failed runtime row.
+      const logical=input.logicalTextByStatementIndex?.get(statementIndex);
+      if(!logical)return false;
+      const raw=logical.slice(diagnostic.span.start,diagnostic.span.end);
+      const parsed=parseDslSourceReferenceAt(raw,0,raw.length,{rolePostfix:input.stagedRootScalarReferenceRoles});
+      if(parsed.kind!=="valid"||parsed.end!==raw.length)return false;
+      const lookup=resolveSourceLexicalPath(sourceNamespace,statementIndex,parsed.reference.path);
+      if(diagnostic.code==="module-geometry-property-reference")return lookup.kind==="undefined";
+      // A missing temporary binding for another omitted declaration is not
+      // an authored error. Reading one's own lexical declaration is a cycle.
+      if(diagnostic.code==="module-document-binding-unavailable")return lookup.kind==="resolved"&&
+        lookup.declaration.statementId===statementId;
+      return false;
+    }).flatMap(diagnostic=>{
+        // The only admitted unavailable binding above is an exact self read;
+        // report the authored cycle rather than a transient missing runtime ID.
+        const checked=diagnostic.code==="module-document-binding-unavailable"?
+          issue("dependency-cycle",diagnostic.span,`依存関係 cycle: ${statement.name} -> ${statement.name}`,
+            {presentation:{key:"diagnostic.dependency-cycle",parameters:{names:`${statement.name} -> ${statement.name}`}}}):diagnostic;
+        const projected=toDiagnostic(spans,statement,checked);
+        return projected.physicalSpan?.segments.length?[{...projected,statementIndex}]:[];
+      });
+    if(exact.length)rootScalarSourceReferenceDiagnostics.set(statementId,
+      [...rootScalarSourceReferenceDiagnostics.get(statementId)??[],...exact]);
+  };
   const rootElementScalarExpressionsByStatementId = new Map<StatementIdentity, ModuleScalarExpressionSite[]>();
   const rootParentReferencesByStatementId = new Map<StatementIdentity, ModuleParentReferenceSite>();
   const rootRecordValuesByStatementId = new Map<StatementIdentity, ModuleRecordValueSemantic>();
@@ -8636,6 +8676,7 @@ export const analyzeModuleSemantics = (input: ModuleSemanticAnalysisInput): Modu
               : expression?.references.some(reference => reference.collectionValueId !== undefined)
                 ? added.filter(diagnostic => diagnostic.code !== "module-undefined-reference")
                 : added.filter(diagnostic => diagnostic.code === "module-instance-member-requires-dot");
+          retainRootScalarSourceReferences(statementIndex,added.filter(diagnostic=>!retained.includes(diagnostic)));
           if (retained.length > 0) diagnostics.push(...retained);
           if (diagnostics.length === 0) localDiagnosticsByStatement.delete(statementIndex);
         }
@@ -9280,6 +9321,7 @@ export const analyzeModuleSemantics = (input: ModuleSemanticAnalysisInput): Modu
           (diagnostic.code === "module-private-member" && expression?.references.some(reference =>
             reference.authoredCollectionIndexSpan && reference.resolution === "invalid" &&
             diagnostic.span.start >= reference.nameSpan.start && diagnostic.span.end === reference.nameSpan.end)));
+      retainRootScalarSourceReferences(statementIndex,added.filter(diagnostic=>!retained.includes(diagnostic)));
       if (retained.length > 0) diagnostics.push(...retained);
       if (diagnostics.length === 0) localDiagnosticsByStatement.delete(statementIndex);
     }
@@ -10507,6 +10549,7 @@ export const analyzeModuleSemantics = (input: ModuleSemanticAnalysisInput): Modu
     callEdges,
     rootScalarExpressionsByStatementId,
     rootElementScalarExpressionsByStatementId,
+    ...(rootScalarSourceReferenceDiagnostics.size?{rootScalarSourceReferenceDiagnostics}:{}),
     ...(stylePaintSites.length ? { stylePaintSites } : {}),
     ...(rootOptionalTextHolesByStatementId.size ? { rootOptionalTextHolesByStatementId } : {}),
     rootGeometryReferencesByStatementId,

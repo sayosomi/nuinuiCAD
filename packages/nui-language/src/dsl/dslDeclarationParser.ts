@@ -234,6 +234,10 @@ export const parseDslTypedDeclarationStatement = (logicalText: string): DslDecla
   if (name.nameSpan) payloadSpans.name = name.nameSpan;
   if (typeSpan.start !== typeSpan.end) payloadSpans.type = typeSpan;
   if (initializerSpan.start !== initializerSpan.end) payloadSpans.initializer = initializerSpan;
+  else if(equals>=0&&parsedType.valueType?.kind==="number")
+    // The authoring cell begins immediately after '='; trailing whitespace
+    // is presentation, not a different numeric operand or insertion site.
+    payloadSpans.initializer={start:equals+1,end:equals+1};
 
   return {
     statement: {

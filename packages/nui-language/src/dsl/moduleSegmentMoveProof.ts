@@ -11,7 +11,8 @@ import {
 } from "./transformationRecipes";
 
 type TransformProofInput = Pick<CompiledDslDocument, "document" | "moduleMaterialization" |
-  "moduleRuntimeContext" | "runtimeTransformationRecipes" | "transformationRecipes" | "typedDependencyGraph">;
+  "moduleRuntimeContext" | "runtimeTransformationRecipes" | "transformationRecipes" | "typedDependencyGraph"> &
+  Partial<Pick<CompiledDslDocument,"statements"|"statementMap">>;
 
 export type StaticSegmentMoveRefusal = "scope" | "graph" | "occurrence" | "execution-order" | "stage-producer" | "dependency";
 
@@ -81,7 +82,10 @@ const canonicalTransformationEvidence = (compiled: TransformProofInput, allowOrd
   const materialization = compiled.moduleMaterialization;
   const context = compiled.moduleRuntimeContext;
   const elements = compiled.document?.elements;
-  if (!graph || graph.cycles.length || (!materialization && !allowOrdinaryRoot) || !context?.valid || !elements) return null;
+  if (!graph || graph.cycles.length || (!materialization && !allowOrdinaryRoot) || !elements ||
+      (context?!context.valid:!allowOrdinaryRoot||
+        !!materialization?.executionStatements.some(entry=>entry.type==="moduleInstance")||
+        !compiled.statements||!compiled.statementMap?.statementIdByStatementIndex)) return null;
   const recipes = compiled.runtimeTransformationRecipes ?? compiled.transformationRecipes ?? [];
   const plans = graph.transformationPlans;
   requireEvidence(plans.length === recipes.length);
@@ -97,7 +101,8 @@ const canonicalTransformationEvidence = (compiled: TransformProofInput, allowOrd
     const instance = path.length > 0 ? instanceForPath.get(key(path)) : undefined;
     const definition = instance?.origin?.moduleDefinitionIdentity;
     if (path.length > 0 && !definition) throw Error("unknown recipe instance");
-    const sourceDocument = context.documentFor(definition?.documentId ?? context.rootDocumentId);
+    const sourceDocument = context?context.documentFor(definition?.documentId ?? context.rootDocumentId):
+      {documentId:"local-root",statements:compiled.statements!,statementIdByStatementIndex:compiled.statementMap!.statementIdByStatementIndex!};
     const author = sourceDocument?.statements[recipe.sourceStatementIndex];
     requireEvidence(recipe.sourceStatementId && author?.kind === "transformation" &&
       sourceDocument?.statementIdByStatementIndex.get(recipe.sourceStatementIndex) === recipe.sourceStatementId);

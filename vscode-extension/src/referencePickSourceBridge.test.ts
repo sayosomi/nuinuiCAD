@@ -761,6 +761,7 @@ line H = segment(start: ${reference}, end: (10, 20))
       candidateReferences: [{ base: "Base" }],
       numericCandidates: [{ reference: { base: "Base" }, properties: ["length"] }]
     })).toBe("started");
+    mocks.executeCommand.mockImplementationOnce(async()=>{throw Error("active snippet would mirror another field");});
     expect(await bridge.handleResult({
       type: "referencePickResult",
       requestId: 21,
@@ -781,11 +782,8 @@ line H = segment(start: ${reference}, end: (10, 20))
       return;
     }
     expect(validateGraphDraftEdit).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ replacement: "Base#length" }));
-    expect(editor.edit).not.toHaveBeenCalled();
-    expect(mocks.executeCommand).toHaveBeenCalledWith(
-      "editor.action.insertSnippet",
-      expect.objectContaining({ snippet: "Base#length" })
-    );
+    expect(editor.edit).toHaveBeenCalledExactlyOnceWith(expect.any(Function),{undoStopBefore:true,undoStopAfter:true});
+    expect(mocks.executeCommand).not.toHaveBeenCalled();
     expect(document.getText()).toContain("dx: Base#length");
     expect(mocks.showTextDocument.mock.calls[1]?.[1]).toMatchObject({
       selection: { start: { line: 4, character: source.split("\n")[4]!.indexOf("20") + "Base#length".length } }
@@ -995,8 +993,8 @@ it("#2320 writes the exact published numeric candidate into the authored target"
   expect(validateGraphDraftEdit).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ replacement: "Use.Edge#end#x" }));
   const expected = source.replace("Base#length", "Use.Edge#end#x");
   expect(document.getText()).toBe(expected);
-  expect(mocks.executeCommand).toHaveBeenCalledExactlyOnceWith("editor.action.insertSnippet",
-    expect.objectContaining({ snippet: "Use.Edge#end#x" }));
+  expect(editor.edit).toHaveBeenCalledExactlyOnceWith(expect.any(Function),{undoStopBefore:true,undoStopAfter:true});
+  expect(mocks.executeCommand).not.toHaveBeenCalled();
   const after = compile(expected.replace(/\r\n/g, "\n"));
   expect(after.diagnostics).toEqual([]);
   const evaluated = evaluateElementsReference(after.document!.elements, buildEvaluationOptions({
@@ -1129,4 +1127,29 @@ it("#2997 S1 an exact pure Source target cannot open a native edit session witho
     expect(document.getText()).toBe(source);
     expect(editor.edit).not.toHaveBeenCalled();
   }finally{bridge.dispose();}
+});
+
+it.each(["duplicate","cancel","change","refuse","throw"] as const)("claims the confirmation while graph validation is outstanding: %s",async mode=>{
+  const source="nui 1\npoint A=coordinate(x:0,y:0)\npoint B=coordinate(x:8,y:6)\npoint P=offset(from:A,dx:0,dy:0)";
+  const document=createDocument(source),editor=createEditor(document);
+  mocks.textDocuments=[document];
+  let release!:(valid:boolean)=>void,fail!:(error:Error)=>void;
+  const validateGraphDraftEdit=vi.fn(()=>new Promise<boolean>((resolve,reject)=>{release=resolve;fail=reject;}));
+  const bridge=createVscodeReferencePickSourceBridge({editor:editor as never,languageAnalysisSession:createLanguageAnalysisSession(source),
+    requestId:3012,normalizedSourceOffset:source.lastIndexOf("from:A")+5,postMessage:vi.fn(),validateGraphDraftEdit});
+  const request=bridge.start()!;
+  const base={type:"referencePickResult" as const,requestId:request.requestId,documentUri:request.documentUri,documentVersion:request.documentVersion,targetProof:request.targetProof};
+  expect(await bridge.handleResult({...base,status:"started",candidateReferences:[{base:"A"},{base:"B"}]})).toBe("started");
+  const confirmation={...base,status:"confirmed" as const,resultKind:"geometry" as const,references:[{base:"B"}]};
+  const pending=bridge.handleResult(confirmation);
+  expect(validateGraphDraftEdit).toHaveBeenCalledTimes(1);
+  if(mode==="duplicate")expect(await bridge.handleResult(confirmation)).toBe("ignored");
+  if(mode==="cancel")expect(await bridge.handleResult({...base,status:"canceled"})).toBe("canceled");
+  if(mode==="change"){document.version++;for(const listener of mocks.changeListeners)listener({document,contentChanges:[{}]});}
+  if(mode==="throw")fail(Error("unproved runtime"));else release(mode!=="refuse");
+  expect(await pending).toBe(mode==="duplicate"?"applied":mode==="cancel"?"canceled":mode==="change"?"stale":"rejected");
+  expect(document.getText()).toBe(mode==="duplicate"?source.replace("from:A","from:B"):source);
+  expect(mocks.executeCommand.mock.calls.length+editor.edit.mock.calls.length).toBe(mode==="duplicate"?1:0);
+  expect(bridge.refusal?.()).toBe(mode==="change"?"source-changed":mode==="refuse"||mode==="throw"?"runtime-unproved":null);
+  bridge.dispose();
 });

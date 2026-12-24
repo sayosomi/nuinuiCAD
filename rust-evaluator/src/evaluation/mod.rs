@@ -685,342 +685,6 @@ fn decode_property_bindings(
         })
 }
 
-#[cfg(test)]
-mod scoped_string_iteration_property_tests {
-    use super::*;
-
-    fn fixture() -> EvaluationInput {
-        serde_json::from_value(json!({
-            "elements": [
-                {"id":"loop", "type":"forGroup", "iterationSourceValueId":"words",
-                    "iterationElementValueType":{"kind":"string"}, "iterationElementType":{"kind":"string"}},
-                {"id":"peer", "type":"forGroup", "iterationSourceValueId":"words",
-                    "iterationElementValueType":{"kind":"string"}, "iterationElementType":{"kind":"string"}},
-                {"id":"range", "type":"forGroup", "min":0, "max":1, "step":1},
-                {"id":"group", "type":"group", "parentGroupId":"loop"},
-                {"id":"label", "type":"text", "parentGroupId":"group"},
-                {"id":"valid", "type":"text", "parentGroupId":"group"},
-                {"id":"sibling", "type":"text", "parentGroupId":"peer"},
-                {"id":"number", "type":"text", "parentGroupId":"range"},
-                {"id":"outside", "type":"text"}
-            ],
-            "scalarProgram":{"statements":[], "collectionValues":[
-                {"valueId":"words", "kind":"literal", "members":[
-                    {"kind":"literal","type":{"kind":"string"},"value":{"kind":"string","value":"alpha"}}
-                ]}
-            ]}
-        })).expect("production input shape")
-    }
-
-    fn binding(element: &str, owner: &str, expected: &str) -> Value {
-        json!({"elementId": element, "parameterKey":"text",
-            "bindingId": format!("binding:iteration:{owner}"), "expectedType":{"kind":expected}})
-    }
-
-    #[test]
-    fn decoded_string_branch_and_numeric_to_string_map_retain_admission() {
-        let mut input = fixture();
-        let payload = json!([binding("label", "loop", "string")]);
-        input.property_bindings = Some(payload.clone());
-        input.text_property_bindings = Some(payload);
-        let program = validate_scalar_program_payload(&json!({
-            "statements":[], "collectionValues":[
-                {"valueId":"numbers","kind":"literal","members":[
-                    {"kind":"literal","type":{"kind":"number"},"value":{"kind":"number","value":9}}
-                ]},
-                {"valueId":"mapped","kind":"map","sourceValueId":"numbers","sourceElementType":{"kind":"number"},
-                 "resultElementType":{"kind":"string"},"binderId":"local","sourceOrder":0,
-                 "body":{"kind":"stringLiteral","type":{"kind":"string"},"value":"mapped","span":{"start":0,"end":1}}},
-                {"valueId":"empty","kind":"literal","members":[]},
-                {"valueId":"words","kind":"if","sourceOrder":0,
-                 "condition":{"kind":"booleanLiteral","type":{"kind":"boolean"},"value":false,"span":{"start":0,"end":1}},
-                 "thenValueId":"empty","elseValueId":"mapped"}
-            ]
-        })).expect("typed string result branches");
-        assert!(decode_property_bindings(&input, Some(&program), None).is_ok());
-        assert!(decode_text_property_bindings(&input, Some(&program), None).is_ok());
-    }
-
-    #[test]
-    fn decoded_map_source_dependencies_are_proven_by_both_property_decoders() {
-        let mut input = fixture();
-        let payload = json!([binding("label", "loop", "string")]);
-        input.property_bindings = Some(payload.clone());
-        input.text_property_bindings = Some(payload);
-        let body = json!({"kind":"stringLiteral","type":{"kind":"string"},"value":"mapped",
-            "span":{"start":0,"end":1}});
-        let field = json!({"recordStatementId":"Result","fieldIndex":0,"type":{"kind":"string"}});
-        let mut false_admissions = Vec::new();
-        for record in [false, true] {
-            for case in [
-                "missing",
-                "cycle",
-                "mismatch",
-                "wrong field",
-                "valid",
-                "empty",
-            ] {
-                if !record && case == "wrong field" {
-                    continue;
-                }
-                let mut collections = if record {
-                    vec![
-                        json!({"valueId":"words","kind":"recordField","sourceValueId":"mapped",
-                               "field":field,"sourceOrder":0}),
-                        json!({"valueId":"mapped","kind":"recordMap","sourceValueId":"source",
-                               "sourceTypeIdentity":"Input","resultTypeIdentity":"Result",
-                               "binderId":"local","binderFields":[{"recordStatementId":"Input","fieldIndex":0,
-                                  "type":{"kind":"number"},"bindingId":"input-field"}],
-                               "fields":[{"recordStatementId":"Result","fieldIndex":0,
-                                   "type":{"kind":"string"},"body":body}],"sourceOrder":0}),
-                    ]
-                } else {
-                    vec![
-                        json!({"valueId":"words","kind":"alias","targetValueId":"mapped"}),
-                        json!({"valueId":"mapped","kind":"map","sourceValueId":"source",
-                               "sourceElementType":{"kind":"number"},"resultElementType":{"kind":"string"},
-                               "binderId":"local","body":body,"sourceOrder":0}),
-                    ]
-                };
-                match case {
-                    "missing" => {}
-                    "cycle" => collections.push(json!({"valueId":"source","kind":"alias",
-                        "targetValueId":"mapped"})),
-                    "mismatch" if record => collections
-                        .push(json!({"valueId":"source","kind":"literal",
-                        "members":[{"kind":"record","typeIdentity":"Other","fields":[]}]})),
-                    "mismatch" => collections.push(json!({"valueId":"source","kind":"literal",
-                        "members":[{"kind":"literal","type":{"kind":"string"},
-                            "value":{"kind":"string","value":"other"}}]})),
-                    "wrong field" | "valid" if record => {
-                        collections.push(json!({"valueId":"source","kind":"literal",
-                        "members":[{"kind":"record","typeIdentity":"Input","fields":[
-                            {"recordStatementId":"Input","fieldIndex":0,"bindingId":"input-value",
-                             "type":{"kind":if case == "valid" {"number"} else {"string"}}}]}]}))
-                    }
-                    "valid" => collections.push(json!({"valueId":"source","kind":"literal",
-                        "members":[{"kind":"literal","type":{"kind":"number"},
-                            "value":{"kind":"number","value":7}}]})),
-                    "empty" => {
-                        collections.push(json!({"valueId":"source","kind":"literal","members":[]}))
-                    }
-                    _ => unreachable!(),
-                }
-                let program = validate_scalar_program_payload(&json!({
-                    "statements":[], "collectionValues":collections
-                }))
-                .expect("each producer fixture must decode");
-                for (decoder, result) in [
-                    (
-                        "generic",
-                        decode_property_bindings(&input, Some(&program), None),
-                    ),
-                    (
-                        "text",
-                        decode_text_property_bindings(&input, Some(&program), None),
-                    ),
-                ] {
-                    let route = if record {
-                        "record projection"
-                    } else {
-                        "scalar map"
-                    };
-                    if matches!(case, "valid" | "empty") {
-                        let entries = result.expect(route).unwrap();
-                        assert_eq!(
-                            entries[0].binding_id.as_deref(),
-                            Some("binding:iteration:loop")
-                        );
-                    } else if let Err(error) = result {
-                        assert!(
-                            error.code.ends_with("invalid-binding-id"),
-                            "{route} {case} {decoder}"
-                        );
-                    } else {
-                        false_admissions.push((route, case, decoder));
-                    }
-                }
-            }
-        }
-        assert!(
-            false_admissions.is_empty(),
-            "unexpected decoder admissions: {false_admissions:?}"
-        );
-    }
-
-    #[test]
-    fn ordered_string_admission_uses_decoded_collection_producer_types() {
-        let mut input = fixture();
-        let payload = json!([binding("label", "loop", "string")]);
-        input.property_bindings = Some(payload.clone());
-        input.text_property_bindings = Some(payload);
-        let source_orders: Vec<_> = input
-            .elements
-            .iter()
-            .enumerate()
-            .map(|(source_order, element)| {
-                json!({
-                    "elementId": element["id"],
-                    "sourceOrder": source_order
-                })
-            })
-            .collect();
-        let empty = json!({"valueId":"words","kind":"literal","members":[]});
-        let literal = json!({"valueId":"source","kind":"literal","members":[
-            {"kind":"literal","type":{"kind":"string"},"value":{"kind":"string","value":"word"}}
-        ]});
-        let numeric = json!({"valueId":"source","kind":"literal","members":[
-            {"kind":"literal","type":{"kind":"number"},"value":{"kind":"number","value":7}}
-        ]});
-        let alias = json!({"valueId":"words","kind":"alias","targetValueId":"source"});
-        let cycle = json!({"valueId":"source","kind":"alias","targetValueId":"words"});
-        let mapped = json!({"valueId":"words","kind":"map","sourceValueId":"source",
-            "sourceElementType":{"kind":"number"},"resultElementType":{"kind":"string"},
-            "binderId":"local","sourceOrder":0,"body":{"kind":"stringLiteral","type":{"kind":"string"},
-                "value":"mapped","span":{"start":0,"end":1}}});
-        for (label, collections, expected) in [
-            ("empty", vec![empty], true),
-            (
-                "alias with String source",
-                vec![alias.clone(), literal.clone()],
-                true,
-            ),
-            (
-                "alias with Number source",
-                vec![alias.clone(), numeric.clone()],
-                false,
-            ),
-            ("absent source", vec![alias.clone()], false),
-            ("cyclic source", vec![alias, cycle], false),
-            (
-                "typed numeric-to-string producer",
-                vec![mapped.clone(), numeric],
-                true,
-            ),
-            ("map source type disagreement", vec![mapped, literal], false),
-        ] {
-            let versions = scalars::validate_binding_versions_payload(
-                &json!({"versions":[],"elementSourceOrders":source_orders,"collectionValues":collections}),
-                &input.elements,
-            ).expect("collection fixture has a valid decoded ordered envelope");
-            for result in [
-                decode_property_bindings(&input, None, Some(&versions)),
-                decode_text_property_bindings(&input, None, Some(&versions)),
-            ] {
-                if expected {
-                    let entries = result.expect(label).unwrap();
-                    assert_eq!(
-                        entries[0].binding_id.as_deref(),
-                        Some("binding:iteration:loop")
-                    );
-                } else {
-                    let error = result.expect_err(label);
-                    assert!(
-                        error.code.ends_with("invalid-binding-id"),
-                        "{label}: {error:?}"
-                    );
-                }
-            }
-        }
-    }
-
-    #[test]
-    fn genuine_lexical_string_iteration_is_admitted_by_either_property_decoder() {
-        let mut input = fixture();
-        let payload = json!([
-            binding("label", "loop", "string"),
-            binding("sibling", "peer", "string")
-        ]);
-        input.property_bindings = Some(payload.clone());
-        input.text_property_bindings = Some(payload);
-        let program =
-            validate_scalar_program_payload(input.scalar_program.as_ref().unwrap()).unwrap();
-        for result in [
-            decode_property_bindings(&input, Some(&program), None),
-            decode_text_property_bindings(&input, Some(&program), None),
-        ] {
-            let entries = result.unwrap().unwrap();
-            assert_eq!(
-                entries[0].binding_id.as_deref(),
-                Some("binding:iteration:loop")
-            );
-            assert_eq!(
-                entries[1].binding_id.as_deref(),
-                Some("binding:iteration:peer")
-            );
-        }
-    }
-
-    #[test]
-    fn contradictory_decoded_collection_types_are_refused_by_both_property_decoders() {
-        let numeric = json!({"valueId":"numeric", "kind":"literal", "members":[
-            {"kind":"literal", "type":{"kind":"number"}, "value":{"kind":"number","value":7}}
-        ]});
-        for collections in [
-            json!([{"valueId":"words", "kind":"literal", "members":numeric["members"]}]),
-            json!([{"valueId":"words", "kind":"alias", "targetValueId":"numeric"}, numeric.clone()]),
-            json!([
-                {"valueId":"words", "kind":"if","sourceOrder":0,
-                 "condition":{"kind":"booleanLiteral","type":{"kind":"boolean"},"value":false,"span":{"start":0,"end":1}},
-                 "thenValueId":"numeric","elseValueId":"strings"},
-                numeric.clone(), {"valueId":"strings","kind":"literal","members":[]}
-            ]),
-            json!([{"valueId":"words","kind":"alias","targetValueId":"cycle"},
-                   {"valueId":"cycle","kind":"alias","targetValueId":"words"}]),
-        ] {
-            let mut input = fixture();
-            let payload = json!([binding("label", "loop", "string")]);
-            input.property_bindings = Some(payload.clone());
-            input.text_property_bindings = Some(payload);
-            let program = validate_scalar_program_payload(&json!({
-                "statements":[], "collectionValues":collections
-            }))
-            .expect("well-formed decoded number collection");
-            for (decoder, result) in [
-                (
-                    "generic",
-                    decode_property_bindings(&input, Some(&program), None),
-                ),
-                (
-                    "text",
-                    decode_text_property_bindings(&input, Some(&program), None),
-                ),
-            ] {
-                assert!(
-                    result.is_err(),
-                    "{decoder} must not accept a number collection as a string owner"
-                );
-            }
-        }
-    }
-
-    #[test]
-    fn foreign_wrong_type_and_non_collection_ids_do_not_gain_access_in_either_decoder() {
-        let mut input = fixture();
-        let program =
-            validate_scalar_program_payload(input.scalar_program.as_ref().unwrap()).unwrap();
-        for entry in [
-            binding("label", "absent", "string"),
-            binding("label", "peer", "string"),
-            binding("outside", "loop", "string"),
-            binding("label", "loop", "number"),
-            binding("number", "range", "string"),
-        ] {
-            // A valid occurrence of the same ID cannot lend it to a second
-            // context. The duplicate decoder sees its own input independently.
-            let payload = json!([binding("valid", "loop", "string"), entry]);
-            input.property_bindings = Some(payload.clone());
-            input.text_property_bindings = Some(payload);
-            for result in [
-                decode_property_bindings(&input, Some(&program), None),
-                decode_text_property_bindings(&input, Some(&program), None),
-            ] {
-                assert!(result.err().unwrap().code.ends_with("invalid-binding-id"));
-            }
-        }
-    }
-}
-
 fn decode_numeric_bindings(
     input: &EvaluationInput,
     scalar_program: Option<&ValidatedScalarProgram>,
@@ -7424,4 +7088,340 @@ fn serialize_computed_geometry_values<'a>(
             .map(|(occurrence, value)| json!({ "occurrence": occurrence, "value": value })),
     );
     serialized
+}
+
+#[cfg(test)]
+mod scoped_string_iteration_property_tests {
+    use super::*;
+
+    fn fixture() -> EvaluationInput {
+        serde_json::from_value(json!({
+            "elements": [
+                {"id":"loop", "type":"forGroup", "iterationSourceValueId":"words",
+                    "iterationElementValueType":{"kind":"string"}, "iterationElementType":{"kind":"string"}},
+                {"id":"peer", "type":"forGroup", "iterationSourceValueId":"words",
+                    "iterationElementValueType":{"kind":"string"}, "iterationElementType":{"kind":"string"}},
+                {"id":"range", "type":"forGroup", "min":0, "max":1, "step":1},
+                {"id":"group", "type":"group", "parentGroupId":"loop"},
+                {"id":"label", "type":"text", "parentGroupId":"group"},
+                {"id":"valid", "type":"text", "parentGroupId":"group"},
+                {"id":"sibling", "type":"text", "parentGroupId":"peer"},
+                {"id":"number", "type":"text", "parentGroupId":"range"},
+                {"id":"outside", "type":"text"}
+            ],
+            "scalarProgram":{"statements":[], "collectionValues":[
+                {"valueId":"words", "kind":"literal", "members":[
+                    {"kind":"literal","type":{"kind":"string"},"value":{"kind":"string","value":"alpha"}}
+                ]}
+            ]}
+        })).expect("production input shape")
+    }
+
+    fn binding(element: &str, owner: &str, expected: &str) -> Value {
+        json!({"elementId": element, "parameterKey":"text",
+            "bindingId": format!("binding:iteration:{owner}"), "expectedType":{"kind":expected}})
+    }
+
+    #[test]
+    fn decoded_string_branch_and_numeric_to_string_map_retain_admission() {
+        let mut input = fixture();
+        let payload = json!([binding("label", "loop", "string")]);
+        input.property_bindings = Some(payload.clone());
+        input.text_property_bindings = Some(payload);
+        let program = validate_scalar_program_payload(&json!({
+            "statements":[], "collectionValues":[
+                {"valueId":"numbers","kind":"literal","members":[
+                    {"kind":"literal","type":{"kind":"number"},"value":{"kind":"number","value":9}}
+                ]},
+                {"valueId":"mapped","kind":"map","sourceValueId":"numbers","sourceElementType":{"kind":"number"},
+                 "resultElementType":{"kind":"string"},"binderId":"local","sourceOrder":0,
+                 "body":{"kind":"stringLiteral","type":{"kind":"string"},"value":"mapped","span":{"start":0,"end":1}}},
+                {"valueId":"empty","kind":"literal","members":[]},
+                {"valueId":"words","kind":"if","sourceOrder":0,
+                 "condition":{"kind":"booleanLiteral","type":{"kind":"boolean"},"value":false,"span":{"start":0,"end":1}},
+                 "thenValueId":"empty","elseValueId":"mapped"}
+            ]
+        })).expect("typed string result branches");
+        assert!(decode_property_bindings(&input, Some(&program), None).is_ok());
+        assert!(decode_text_property_bindings(&input, Some(&program), None).is_ok());
+    }
+
+    #[test]
+    fn decoded_map_source_dependencies_are_proven_by_both_property_decoders() {
+        let mut input = fixture();
+        let payload = json!([binding("label", "loop", "string")]);
+        input.property_bindings = Some(payload.clone());
+        input.text_property_bindings = Some(payload);
+        let body = json!({"kind":"stringLiteral","type":{"kind":"string"},"value":"mapped",
+            "span":{"start":0,"end":1}});
+        let field = json!({"recordStatementId":"Result","fieldIndex":0,"type":{"kind":"string"}});
+        let mut false_admissions = Vec::new();
+        for record in [false, true] {
+            for case in [
+                "missing",
+                "cycle",
+                "mismatch",
+                "wrong field",
+                "valid",
+                "empty",
+            ] {
+                if !record && case == "wrong field" {
+                    continue;
+                }
+                let mut collections = if record {
+                    vec![
+                        json!({"valueId":"words","kind":"recordField","sourceValueId":"mapped",
+                               "field":field,"sourceOrder":0}),
+                        json!({"valueId":"mapped","kind":"recordMap","sourceValueId":"source",
+                               "sourceTypeIdentity":"Input","resultTypeIdentity":"Result",
+                               "binderId":"local","binderFields":[{"recordStatementId":"Input","fieldIndex":0,
+                                  "type":{"kind":"number"},"bindingId":"input-field"}],
+                               "fields":[{"recordStatementId":"Result","fieldIndex":0,
+                                   "type":{"kind":"string"},"body":body}],"sourceOrder":0}),
+                    ]
+                } else {
+                    vec![
+                        json!({"valueId":"words","kind":"alias","targetValueId":"mapped"}),
+                        json!({"valueId":"mapped","kind":"map","sourceValueId":"source",
+                               "sourceElementType":{"kind":"number"},"resultElementType":{"kind":"string"},
+                               "binderId":"local","body":body,"sourceOrder":0}),
+                    ]
+                };
+                match case {
+                    "missing" => {}
+                    "cycle" => collections.push(json!({"valueId":"source","kind":"alias",
+                        "targetValueId":"mapped"})),
+                    "mismatch" if record => collections
+                        .push(json!({"valueId":"source","kind":"literal",
+                        "members":[{"kind":"record","typeIdentity":"Other","fields":[]}]})),
+                    "mismatch" => collections.push(json!({"valueId":"source","kind":"literal",
+                        "members":[{"kind":"literal","type":{"kind":"string"},
+                            "value":{"kind":"string","value":"other"}}]})),
+                    "wrong field" | "valid" if record => {
+                        collections.push(json!({"valueId":"source","kind":"literal",
+                        "members":[{"kind":"record","typeIdentity":"Input","fields":[
+                            {"recordStatementId":"Input","fieldIndex":0,"bindingId":"input-value",
+                             "type":{"kind":if case == "valid" {"number"} else {"string"}}}]}]}))
+                    }
+                    "valid" => collections.push(json!({"valueId":"source","kind":"literal",
+                        "members":[{"kind":"literal","type":{"kind":"number"},
+                            "value":{"kind":"number","value":7}}]})),
+                    "empty" => {
+                        collections.push(json!({"valueId":"source","kind":"literal","members":[]}))
+                    }
+                    _ => unreachable!(),
+                }
+                let program = validate_scalar_program_payload(&json!({
+                    "statements":[], "collectionValues":collections
+                }))
+                .expect("each producer fixture must decode");
+                for (decoder, result) in [
+                    (
+                        "generic",
+                        decode_property_bindings(&input, Some(&program), None),
+                    ),
+                    (
+                        "text",
+                        decode_text_property_bindings(&input, Some(&program), None),
+                    ),
+                ] {
+                    let route = if record {
+                        "record projection"
+                    } else {
+                        "scalar map"
+                    };
+                    if matches!(case, "valid" | "empty") {
+                        let entries = result.expect(route).unwrap();
+                        assert_eq!(
+                            entries[0].binding_id.as_deref(),
+                            Some("binding:iteration:loop")
+                        );
+                    } else if let Err(error) = result {
+                        assert!(
+                            error.code.ends_with("invalid-binding-id"),
+                            "{route} {case} {decoder}"
+                        );
+                    } else {
+                        false_admissions.push((route, case, decoder));
+                    }
+                }
+            }
+        }
+        assert!(
+            false_admissions.is_empty(),
+            "unexpected decoder admissions: {false_admissions:?}"
+        );
+    }
+
+    #[test]
+    fn ordered_string_admission_uses_decoded_collection_producer_types() {
+        let mut input = fixture();
+        let payload = json!([binding("label", "loop", "string")]);
+        input.property_bindings = Some(payload.clone());
+        input.text_property_bindings = Some(payload);
+        let source_orders: Vec<_> = input
+            .elements
+            .iter()
+            .enumerate()
+            .map(|(source_order, element)| {
+                json!({
+                    "elementId": element["id"],
+                    "sourceOrder": source_order
+                })
+            })
+            .collect();
+        let empty = json!({"valueId":"words","kind":"literal","members":[]});
+        let literal = json!({"valueId":"source","kind":"literal","members":[
+            {"kind":"literal","type":{"kind":"string"},"value":{"kind":"string","value":"word"}}
+        ]});
+        let numeric = json!({"valueId":"source","kind":"literal","members":[
+            {"kind":"literal","type":{"kind":"number"},"value":{"kind":"number","value":7}}
+        ]});
+        let alias = json!({"valueId":"words","kind":"alias","targetValueId":"source"});
+        let cycle = json!({"valueId":"source","kind":"alias","targetValueId":"words"});
+        let mapped = json!({"valueId":"words","kind":"map","sourceValueId":"source",
+            "sourceElementType":{"kind":"number"},"resultElementType":{"kind":"string"},
+            "binderId":"local","sourceOrder":0,"body":{"kind":"stringLiteral","type":{"kind":"string"},
+                "value":"mapped","span":{"start":0,"end":1}}});
+        for (label, collections, expected) in [
+            ("empty", vec![empty], true),
+            (
+                "alias with String source",
+                vec![alias.clone(), literal.clone()],
+                true,
+            ),
+            (
+                "alias with Number source",
+                vec![alias.clone(), numeric.clone()],
+                false,
+            ),
+            ("absent source", vec![alias.clone()], false),
+            ("cyclic source", vec![alias, cycle], false),
+            (
+                "typed numeric-to-string producer",
+                vec![mapped.clone(), numeric],
+                true,
+            ),
+            ("map source type disagreement", vec![mapped, literal], false),
+        ] {
+            let versions = scalars::validate_binding_versions_payload(
+                &json!({"versions":[],"elementSourceOrders":source_orders,"collectionValues":collections}),
+                &input.elements,
+            ).expect("collection fixture has a valid decoded ordered envelope");
+            for result in [
+                decode_property_bindings(&input, None, Some(&versions)),
+                decode_text_property_bindings(&input, None, Some(&versions)),
+            ] {
+                if expected {
+                    let entries = result.expect(label).unwrap();
+                    assert_eq!(
+                        entries[0].binding_id.as_deref(),
+                        Some("binding:iteration:loop")
+                    );
+                } else {
+                    let error = result.expect_err(label);
+                    assert!(
+                        error.code.ends_with("invalid-binding-id"),
+                        "{label}: {error:?}"
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn genuine_lexical_string_iteration_is_admitted_by_either_property_decoder() {
+        let mut input = fixture();
+        let payload = json!([
+            binding("label", "loop", "string"),
+            binding("sibling", "peer", "string")
+        ]);
+        input.property_bindings = Some(payload.clone());
+        input.text_property_bindings = Some(payload);
+        let program =
+            validate_scalar_program_payload(input.scalar_program.as_ref().unwrap()).unwrap();
+        for result in [
+            decode_property_bindings(&input, Some(&program), None),
+            decode_text_property_bindings(&input, Some(&program), None),
+        ] {
+            let entries = result.unwrap().unwrap();
+            assert_eq!(
+                entries[0].binding_id.as_deref(),
+                Some("binding:iteration:loop")
+            );
+            assert_eq!(
+                entries[1].binding_id.as_deref(),
+                Some("binding:iteration:peer")
+            );
+        }
+    }
+
+    #[test]
+    fn contradictory_decoded_collection_types_are_refused_by_both_property_decoders() {
+        let numeric = json!({"valueId":"numeric", "kind":"literal", "members":[
+            {"kind":"literal", "type":{"kind":"number"}, "value":{"kind":"number","value":7}}
+        ]});
+        for collections in [
+            json!([{"valueId":"words", "kind":"literal", "members":numeric["members"]}]),
+            json!([{"valueId":"words", "kind":"alias", "targetValueId":"numeric"}, numeric.clone()]),
+            json!([
+                {"valueId":"words", "kind":"if","sourceOrder":0,
+                 "condition":{"kind":"booleanLiteral","type":{"kind":"boolean"},"value":false,"span":{"start":0,"end":1}},
+                 "thenValueId":"numeric","elseValueId":"strings"},
+                numeric.clone(), {"valueId":"strings","kind":"literal","members":[]}
+            ]),
+            json!([{"valueId":"words","kind":"alias","targetValueId":"cycle"},
+                   {"valueId":"cycle","kind":"alias","targetValueId":"words"}]),
+        ] {
+            let mut input = fixture();
+            let payload = json!([binding("label", "loop", "string")]);
+            input.property_bindings = Some(payload.clone());
+            input.text_property_bindings = Some(payload);
+            let program = validate_scalar_program_payload(&json!({
+                "statements":[], "collectionValues":collections
+            }))
+            .expect("well-formed decoded number collection");
+            for (decoder, result) in [
+                (
+                    "generic",
+                    decode_property_bindings(&input, Some(&program), None),
+                ),
+                (
+                    "text",
+                    decode_text_property_bindings(&input, Some(&program), None),
+                ),
+            ] {
+                assert!(
+                    result.is_err(),
+                    "{decoder} must not accept a number collection as a string owner"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn foreign_wrong_type_and_non_collection_ids_do_not_gain_access_in_either_decoder() {
+        let mut input = fixture();
+        let program =
+            validate_scalar_program_payload(input.scalar_program.as_ref().unwrap()).unwrap();
+        for entry in [
+            binding("label", "absent", "string"),
+            binding("label", "peer", "string"),
+            binding("outside", "loop", "string"),
+            binding("label", "loop", "number"),
+            binding("number", "range", "string"),
+        ] {
+            // A valid occurrence of the same ID cannot lend it to a second
+            // context. The duplicate decoder sees its own input independently.
+            let payload = json!([binding("valid", "loop", "string"), entry]);
+            input.property_bindings = Some(payload.clone());
+            input.text_property_bindings = Some(payload);
+            for result in [
+                decode_property_bindings(&input, Some(&program), None),
+                decode_text_property_bindings(&input, Some(&program), None),
+            ] {
+                assert!(result.err().unwrap().code.ends_with("invalid-binding-id"));
+            }
+        }
+    }
 }

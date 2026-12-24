@@ -10485,21 +10485,26 @@ describe("VS Code production document lifecycle", () => {
       setup(false, editor, [doc], undefined, () => { registry.start(); host.start(); },
         (context, focus) => { context.subscriptions.push(registry); activate(context, focus, registry); });
       mocks.showTextDocument.mockResolvedValue(editor);
-      const snippets: { from: number; to: number; text: string }[] = [];
+      const edits: { from: number; to: number; text: string }[] = [];
       const applySource = (text: string, reason?: number) => {
         doc.setSourceText(text);
         doc.version += 1;
         doc.isDirty = true;
         emitDocumentChange(doc, reason);
       };
-      mocks.executeCommand.mockImplementation(async (name, args) => {
-        if (name !== "editor.action.insertSnippet") return undefined;
-        const range = args.ranges[0];
-        const edit = { from: doc.offsetAt(range.start), to: doc.offsetAt(range.end), text: args.snippet as string };
-        snippets.push(edit);
-        const before = doc.getText();
-        applySource(before.slice(0, edit.from) + edit.text + before.slice(edit.to));
+      editor.edit.mockImplementation(async (callback,options)=>{
+        expect(options).toEqual({undoStopBefore:true,undoStopAfter:true});
+        editor.editBuilder.replace.mockClear();callback(editor.editBuilder);
+        expect(editor.editBuilder.replace).toHaveBeenCalledTimes(1);
+        const [range,text]=editor.editBuilder.replace.mock.calls[0]!;
+        const edit={from:doc.offsetAt(range.start),to:doc.offsetAt(range.end),text};
+        edits.push(edit);
+        const before=doc.getText();applySource(before.slice(0,edit.from)+edit.text+before.slice(edit.to));
         return true;
+      });
+      mocks.executeCommand.mockImplementation(async name=>{
+        if(name==="editor.action.insertSnippet")throw Error("A proved repair must use the literal editor transaction");
+        return undefined;
       });
       panel = openPanelFor(editor);
       const handle = messageHandlerFor(panel);
@@ -10605,7 +10610,7 @@ describe("VS Code production document lifecycle", () => {
         type: "referencePickResult", status: "canceled", requestId: cancel.requestId
       })));
       expect(doc.getText()).toBe(source);
-      expect(snippets).toEqual([]);
+      expect(edits).toEqual([]);
 
       const forged = await start("forged candidate control");
       await act(async () => dispatch({ ...forged, status: "confirmed", resultKind: "geometry",
@@ -10615,7 +10620,7 @@ describe("VS Code production document lifecycle", () => {
         type: "referencePickCancelRequest", requestId: forged.requestId
       })));
       expect(doc.getText()).toBe(source);
-      expect(snippets).toEqual([]);
+      expect(edits).toEqual([]);
 
       const obsolete = await start("stale saved dependency control");
       // No watcher notification: actual saved bytes must still be revalidated
@@ -10626,7 +10631,7 @@ describe("VS Code production document lifecycle", () => {
         type: "referencePickCancelRequest", requestId: obsolete.requestId
       })));
       expect(doc.getText()).toBe(source);
-      expect(snippets).toEqual([]);
+      expect(edits).toEqual([]);
       const changed = await publicationFor(true);
       expect(changed.graph.revision).toBeGreaterThan(first.graph.revision);
       await writeFile(libraryPath, issue1743MiniLib);
@@ -10645,7 +10650,8 @@ describe("VS Code production document lifecycle", () => {
         type: "referencePickResult", status: "confirmed", requestId: accepted.requestId,
         references: [{ base: "Visible", pointKey: "start" }]
       }));
-      expect(snippets).toEqual([{ from: operandFrom, to: operandTo, text: "Visible#start" }]);
+      expect(edits).toEqual([{ from: operandFrom, to: operandTo, text: "Visible#start" }]);
+      expect(editor.edit).toHaveBeenCalledTimes(1);
       const recovered = await publicationFor(false);
       const recovery = await rust.evaluateInput(recovered.canvasRuntime!.preparedRustEvaluation.input);
       expect(recovery.errors).toEqual([]);
@@ -10678,7 +10684,7 @@ describe("VS Code production document lifecycle", () => {
         expect(mounted!.container.querySelector("[data-reference-pick-ui]")).toBeNull();
         expect(panel!.reveal).toHaveBeenCalledTimes(revealCount);
         expect(mocks.showTextDocument).toHaveBeenCalledTimes(showCount);
-        expect(snippets).toHaveLength(1);
+        expect(edits).toHaveLength(1);
       };
       await applyHistoryWithoutPick(source, 1, true);
       await applyHistoryWithoutPick(repaired, 2, false);
@@ -10721,7 +10727,7 @@ describe("VS Code production document lifecycle", () => {
         references: [{ base: "Visible", pointKey: "start" }]
       }));
       expect(doc.getText()).toBe(bare);
-      expect(snippets).toHaveLength(1);
+      expect(edits).toHaveLength(1);
       expect(errors).toEqual([]);
     } finally {
       mounted?.unmount();

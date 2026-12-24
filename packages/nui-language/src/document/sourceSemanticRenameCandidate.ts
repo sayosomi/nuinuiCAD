@@ -38,6 +38,14 @@ export const prepareSourceSemanticGraphCandidate = (
   before: CompiledDslDocument,
   ids: ReadonlyMap<number, string> | undefined,
   aliasRename?: { statementId: string; name: string }
+) => prepareSourceSemanticGraphCandidateInternal(source,before,ids,aliasRename,false);
+
+const prepareSourceSemanticGraphCandidateInternal = (
+  source: string,
+  before: CompiledDslDocument,
+  ids: ReadonlyMap<number, string> | undefined,
+  aliasRename: { statementId: string; name: string }|undefined,
+  diagnosticOnly: boolean
 ) => {
   const context = before.moduleRuntimeContext;
   const { stagedRootScalarReferenceRoles, namespaceTransition } = sourceInterpretationFor(before);
@@ -45,7 +53,7 @@ export const prepareSourceSemanticGraphCandidate = (
   const graph = context.graph;
   const root = graph.nodes.get(graph.rootDocumentId);
   const revision = before.spans.sourceMap.sourceRevision;
-  if (!context.valid || !graph.valid || !root || !ids || root.artifact.source.kind !== "root-current" ||
+  if ((!context.valid&&!diagnosticOnly) || context.analysis.graph!==graph || !graph.valid || !root || !ids || root.artifact.source.kind !== "root-current" ||
       root.artifact.source.normalizedSource !== before.spans.sourceMap.source ||
       root.artifact.source.sourceRevision !== revision || !Number.isSafeInteger(revision + 1)) return null;
   const snapshot = { ...graph.rootSource, normalizedSource: source, sourceRevision: revision + 1 };
@@ -87,6 +95,26 @@ export const prepareSourceSemanticGraphCandidate = (
   const analysis = analyzeMultiDocumentModuleSemantics(nextGraph, { stagedRootScalarReferenceRoles });
   const nextContext = createModuleRuntimeContext(nextGraph, analysis);
   return { parsed: artifact.parsed, namespace, context: nextContext, sourceRevision: snapshot.sourceRevision, stagedRootScalarReferenceRoles };
+};
+
+/** A source-only diagnostic witness shares the exact saved graph rebinding
+ * path. An incompletely typed root may be analyzed solely here; the private
+ * hypothetical compiler result is never returned as geometry, candidate,
+ * edit, dependency, or retention authority. */
+export const compileSourceSemanticDiagnosticWitness=(
+  source:string,before:CompiledDslDocument,ids:ReadonlyMap<number,string>
+)=>{
+  const candidate=prepareSourceSemanticGraphCandidateInternal(source,before,ids,undefined,true);
+  if(!candidate)return null;
+  const compiled=compileDslDocument(source,{
+    ...sourceInterpretationFor(before),preparsed:candidate.parsed,sourceRevision:candidate.sourceRevision,
+    assignedStatementIds:ids,moduleRuntimeContext:candidate.context,skipScalarGeometryUnassignedDraft:true
+  });
+  // A second authoring projection may withhold the very fields we are
+  // checking. Do not infer successful typing from its candidate document.
+  if(compiled.unassignedReferenceDraft)return null;
+  const diagnostics=[...compiled.diagnostics,...compiled.bindingIssueDiagnostics??[]].filter(diagnostic=>diagnostic.severity==="error");
+  return compiled.document||diagnostics.length?{sourceRevision:candidate.sourceRevision,diagnostics}:null;
 };
 
 /** Assign old IDs to actual reparsed ranges of an exact direct-const split.

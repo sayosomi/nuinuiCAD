@@ -168,8 +168,11 @@ const contextMatchesAuthority = (
 ): boolean => Boolean(
   authoritative &&
   authoritative.documentVersion === message.documentVersion &&
-  // The request URI identifies the editor; the terminal graph root uses Canvas’s canonical identity.
-  (!message.graphSnapshot?.terminalFrame || authoritative.hostDocumentUri === message.graphSnapshot.rootDocumentId) &&
+  // The editor URI can differ from its canonical graph root. Apply the
+  // same host authority fence to ordinary authoring drafts and private
+  // terminal projections when the host identity is available.
+  (!message.graphSnapshot || (authoritative.hostDocumentUri!==undefined?
+    authoritative.hostDocumentUri===message.graphSnapshot.rootDocumentId:!message.graphSnapshot.terminalFrame)) &&
   current &&
   current.source.normalizedSource === authoritative.normalizedSource &&
   current.compiled.spans.sourceMap.source === authoritative.normalizedSource &&

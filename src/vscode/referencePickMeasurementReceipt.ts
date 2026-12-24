@@ -3,7 +3,7 @@ import { sameConstructionPublication } from "../geometry/runtimeArithmeticPublic
 import { affectedRuntimeFromSeeds, retainedAffectedRuntimeMatches } from "./referencePickRuntimeRetention";
 import { ownedRuntimeValueSeeds, authoredImmutableValueKeys, generatedOccurrenceTemplateIndex, runtimeBindingPublicationPlan, checkedScalarPublication } from "../geometry/runtimePublicationOwners";
 import {
-  bindingIdForStableStatementId, moduleScalarBindingIdFor,
+  staticModuleOccurrencesFor,bindingIdForStableStatementId, moduleScalarBindingIdFor,
   moduleScalarDeclarationVersionIdFor, wholeMeasurementCheckedSourceFor, wholeMeasurementSourceOwnerFor, measurementCheckedSourceFor,measurementSourceOwnersFor,propertyBindingOccurrenceKey, sourceOwnerForRuntimeElementId,
   type CompiledDslDocument, type DslReferencePickTarget,
   type ScalarExpressionResolvedGeometryTarget, type WholeMeasurementSourceOwner, type ScalarEvaluation,type TypedScalarExpression,
@@ -14,7 +14,7 @@ import {
 import type { EvaluationResult, ComputedGeometry, ComputedGeometryValue } from "../types/geometry";
 import type { PreparedRustEvaluation } from "../geometry/rustEvaluationRunner";
 import { pathDistance } from "../geometry/extractPathInterval";
-import { referencePickLocalValueStageAt, referencePickSourceIdentityAtTarget, type ReferencePickCandidate } from "../model/referencePickCandidates";
+import { referencePickCandidates, referencePickLocalValueStageAt, referencePickSourceIdentityAtTarget, type ReferencePickCandidate } from "../model/referencePickCandidates";
 import { referencePickReferenceKey, referencePickAuthoredText } from "./referencePickProtocol";
 import { resolveDocumentGeometryTarget,resolveDocumentGeometryProperty } from "../geometry/scalarProgramEvaluation";
 import { evaluateTypedExpression } from "../scalars/expressionEvaluator";
@@ -484,17 +484,40 @@ type RuntimeMeasurementTuple=MeasurementOccurrenceIdentity&{sourceOrder:number;o
 type RuntimeMeasurementReceipt<T extends RuntimeMeasurementTuple>={
   source:WholeMeasurementSourceOwner;documentId:string;definitionId?:string;occurrences:readonly T[]
 };
-type Representative<T extends RuntimeMeasurementTuple=MeasurementTupleOccurrence> = {candidateId:string;operand:OperandReceipt;occurrence:T;replacement:string};
+type Representative<T extends RuntimeMeasurementTuple=MeasurementTupleOccurrence> = {candidateId:string;operand:OperandReceipt;occurrence:T;replacement:string;presented:boolean};
 const measurementCandidateRows = <T extends RuntimeMeasurementTuple>(
   compiled:CompiledDslDocument,receipt:RuntimeMeasurementReceipt<T>,target:DslReferencePickTarget,
-  candidates:readonly ReferencePickCandidate[],prepared:PreparedRustEvaluation,evaluation:EvaluationResult
+  candidates:readonly ReferencePickCandidate[],prepared:PreparedRustEvaluation,evaluation:EvaluationResult,completeUnpresentedOccurrences=false
 ) => {
   const byReference = new Map<string, Representative<T>[]>();
   const slot = receipt.source.slots.find(slot=>slot.target.range.from===target.range.from && slot.target.range.to===target.range.to);
   if (!slot || target.sourceAnchor.statementId!==receipt.source.sourceAnchor.statementId ||
       target.sourceAnchor.sourceRevision!==receipt.source.sourceAnchor.sourceRevision)return byReference;
   const resolve=measurementOperandValueResolver(prepared,evaluation);
-  for (const candidate of candidates) {
+  // A shared authored definition is evaluated by formal as well as Example
+  // callers. A formal occurrence may be absent from the Canvas presentation
+  // while still having a genuine, enabled, evaluated native geometry row.
+  // Independently prove its tuple without creating a selectable option or
+  // restoring a missing visible candidate. The selected spelling must come
+  // from a real presented option; all execution occurrences still must agree.
+  const graph=compiled.moduleRuntimeContext;
+  const scope=completeUnpresentedOccurrences&&receipt.definitionId&&graph
+    ?staticModuleOccurrencesFor(graph,{documentId:graph.rootDocumentId,localIdentity:receipt.definitionId}):[];
+  const formal=scope.filter(call=>call.rootScope!=="example");
+  const isFormal=(candidate:ReferencePickCandidate)=>{
+    const origin=compiled.moduleMaterialization?.originByRuntimeElementId.get(candidate.elementId);
+    return formal.some(call=>samePath(call.sourceInstancePath,origin?.instancePath)&&samePath(call.runtimeInstancePath,origin?.runtimeInstancePath));
+  };
+  // An Example is the selectable authoring occurrence; a formal root call
+  // is execution-only, even if its native visibility flags permit drawing.
+  const presented=candidates.filter(candidate=>!isFormal(candidate));
+  const visibleKeys=new Set(presented.flatMap(candidate=>candidate.options.map(option=>referencePickReferenceKey(option.reference))));
+  const other=formal.length?referencePickCandidates({compiled,evaluation,target,includeHidden:true,
+    excludeCyclicSourceReferences:true,stagedAuthoredMembers:compiled.stagedRootScalarReferenceRoles})
+    .filter(isFormal):[];
+  const proofCandidates=[...presented.map(candidate=>({candidate,presented:true})),
+    ...other.map(candidate=>({candidate,presented:false}))];
+  for (const {candidate,presented} of proofCandidates) {
     const origin = compiled.moduleMaterialization?.originByRuntimeElementId.get(candidate.elementId);
     const mapOwner = compiled.statementMap?.byElementId.get(candidate.elementId);
     const sourceId = receipt.definitionId ? origin?.sourceStatementId :
@@ -523,6 +546,7 @@ const measurementCandidateRows = <T extends RuntimeMeasurementTuple>(
       if (identity?.declarationStatementId !== sourceId || identity.moduleInstanceStatementIds.length ||
           (identity.declarationDocumentId !== undefined && identity.declarationDocumentId !== receipt.documentId)) continue;
       const key = referencePickReferenceKey(option.reference);
+      if(!presented&&!visibleKeys.has(key))continue;
       const replacement = referencePickAuthoredText(option.reference, undefined, compiled.stagedRootScalarReferenceRoles);
       const operand: OperandReceipt = { ordinal: slot.ordinal, documentId: receipt.documentId, sourceStatementId: sourceId,
         runtimeTarget: { statementId: candidate.elementId, statementIndex: sourceIndex, geometryType:
@@ -539,12 +563,12 @@ const measurementCandidateRows = <T extends RuntimeMeasurementTuple>(
       if(!value || body!==candidate.geometry || (option.kind==="point" &&
         (pickedPoint?.kind!=="point" || pickedPoint.x!==option.point.x || pickedPoint.y!==option.point.y)))continue;
       const rows = byReference.get(key) ?? [];
-      rows.push({ candidateId: candidate.elementId, operand, occurrence: occurrence[0]!, replacement });
+      rows.push({ candidateId: candidate.elementId, operand, occurrence: occurrence[0]!, replacement,presented });
       byReference.set(key, rows);
     }
   }
   for(const [key,rows] of byReference) {
-    if(rows.length!==receipt.occurrences.length || new Set(rows.map(row=>JSON.stringify([row.occurrence.sourceInstancePath,row.occurrence.runtimeInstancePath]))).size!==receipt.occurrences.length ||
+    if(!rows.some(row=>row.presented)||rows.length!==receipt.occurrences.length || new Set(rows.map(row=>JSON.stringify([row.occurrence.sourceInstancePath,row.occurrence.runtimeInstancePath]))).size!==receipt.occurrences.length ||
        new Set(rows.map(row=>row.operand.sourceStatementId)).size!==1 || new Set(rows.map(row=>row.replacement)).size!==1) byReference.delete(key);
   }
   return byReference;
@@ -558,7 +582,7 @@ export const measurementReplacementProposals = (
   const result = new Map<string, MeasurementReplacementProposal>();
   if (!slot || target.sourceAnchor.statementId !== receipt.source.sourceAnchor.statementId ||
       target.sourceAnchor.sourceRevision !== receipt.source.sourceAnchor.sourceRevision) return result;
-  for (const [key, rows] of measurementCandidateRows(compiled,receipt,target,candidates,prepared,evaluation)) {
+  for (const [key, rows] of measurementCandidateRows(compiled,receipt,target,candidates,prepared,evaluation,true)) {
     const occurrences: MeasurementOccurrenceReceipt[] = [];
     for (const row of rows) {
       const operands = row.occurrence.operands.map(operand => operand.ordinal === slot.ordinal ? row.operand : operand);
@@ -567,7 +591,7 @@ export const measurementReplacementProposals = (
     }
     if (occurrences.length === rows.length) result.set(key, {
       replacement: rows[0]!.replacement, ordinal: slot.ordinal, occurrences,
-      candidateIds: new Set(rows.map(row => row.candidateId))
+      candidateIds: new Set(rows.filter(row=>row.presented).map(row => row.candidateId))
     });
   }
   return result;
@@ -632,7 +656,7 @@ export const measurementParameterReplacementProposals=(
   const result=new Map<string,ParameterMeasurementReplacementProposal>();
   const slot=receipt.source.slots.find(candidate=>candidate.target.range.from===target.range.from&&candidate.target.range.to===target.range.to);
   if(!slot)return result;
-  for(const [key,rows] of measurementCandidateRows(compiled,receipt,target,candidates,prepared,evaluation)){
+  for(const [key,rows] of measurementCandidateRows(compiled,receipt,target,candidates,prepared,evaluation,true)){
     const occurrences=rows.flatMap(row=>{
       const operands=row.occurrence.operands.map(operand=>operand.ordinal===slot.ordinal?row.operand:operand);
       const expectedValue=checkedValue(receipt.source,operands,prepared,evaluation,row.occurrence.sourceOrder);
@@ -641,7 +665,7 @@ export const measurementParameterReplacementProposals=(
         call.ordinal===receipt.source.callOrdinal?{...call,operands}:call)}];
     });
     if(occurrences.length===rows.length)result.set(key,{ordinal:slot.ordinal,replacement:rows[0]!.replacement,
-      occurrences,candidateIds:new Set(rows.map(row=>row.candidateId))});
+      occurrences,candidateIds:new Set(rows.filter(row=>row.presented).map(row=>row.candidateId))});
   }
   return result;
 };
@@ -1175,13 +1199,27 @@ export const releasedDraftPublicationsMatch=(
     if(!keys)return false;
     pureValues.set(id,keys);
   }
-  if(!released.length&&!pureValues.size)return false;
+  const numericBindings:string[]=[];
+  for(const id of releasedSourceIds){
+    const index=completed.statementMap.statementIndexByStatementId?.get(id);
+    const statement=index===undefined?undefined:completed.statements[index];
+    if(statement?.kind!=="typedDeclaration"||statement.valueType?.kind!=="number")continue;
+    const definition=completed.moduleSemanticAnalysis?.definitions.find(candidate=>
+      candidate.localScalars.some(scalar=>scalar.statementId===id&&scalar.statementIndex===index));
+    const bindings=definition?[...(completed.moduleMaterialization?.originByRuntimeElementId.values()??[])].filter(origin=>
+      origin.kind==="moduleInstance"&&origin.moduleDefinitionIdentity?.documentId===completed.moduleRuntimeContext?.rootDocumentId&&
+      origin.moduleDefinitionIdentity?.localIdentity===definition.statementId).flatMap(origin=>origin.runtimeInstancePath?
+        [moduleScalarBindingIdFor(origin.runtimeInstancePath,definition.statementId,id)]:[]):[bindingIdForStableStatementId(id)];
+    if(!bindings.length||bindings.some(key=>!runtimeBindingPublicationPlan(completed,prepared,key)?.linear))return false;
+    numericBindings.push(...bindings);
+  }
+  if(!released.length&&!pureValues.size&&!numericBindings.length)return false;
   const values=ownedRuntimeValueSeeds(completed,prepared,released.filter(element=>{
     const owner=ownerFor(element.id);
     return !!owner&&releasedSourceIds.has(owner.sourceStatementId);
   }).map(element=>element.id),equal);
   if(!values)return false;
-  const affected=affectedRuntimeFromSeeds(completed,{elements:released.map(element=>element.id),values:[...values,...[...pureValues.values()].flat()]});
+  const affected=affectedRuntimeFromSeeds(completed,{elements:released.map(element=>element.id),values:[...values,...[...pureValues.values()].flat()],bindings:numericBindings});
   if(!affected)return false;
   // Every released authored source owner must be represented by the new
   // executable graph. A scalar dependent reached through the ordinary

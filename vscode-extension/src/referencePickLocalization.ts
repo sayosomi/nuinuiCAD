@@ -21,6 +21,26 @@ export const referencePickTranslationCatalog = {
     en: "nuinuiCAD: Canvas references are unavailable. Complete or evaluate independent geometry, open Canvas, then start Pick again.",
     ja: "nuinuiCAD: Canvas参照を利用できません。独立した図形を完成・評価し、Canvasを開いてPickを再実行してください。"
   },
+  "referencePick.unprovedTarget": {
+    en: "nuinuiCAD: Safe reference confirmation for this Source field is not available in the current state. Source was not changed.",
+    ja: "nuinuiCAD: 現在の入力欄では、安全な参照確定を確認できません。Sourceは変更していません。"
+  },
+  "referencePick.confirmCandidateInvalid": {
+    en: "nuinuiCAD: The selected reference does not match the current Source field or candidate list. Start Pick again.",
+    ja: "nuinuiCAD: 選んだ参照が現在の入力欄または候補一覧と一致しません。Pickをやり直してください。"
+  },
+  "referencePick.confirmGraphChanged": {
+    en: "nuinuiCAD: Source dependencies changed or could not be verified during Pick. Start Pick again.",
+    ja: "nuinuiCAD: Pick中に参照先のファイルや評価状態が変わったか、現在性を確認できませんでした。Pickをやり直してください。"
+  },
+  "referencePick.confirmRuntimeUnproved": {
+    en: "nuinuiCAD: The reference was selected, but safe evaluation after insertion could not be verified. Source was not changed.",
+    ja: "nuinuiCAD: 参照は選択できましたが、入力後の図形評価の安全性を確認できませんでした。Sourceは変更していません。"
+  },
+  "referencePick.confirmWriteFailed": {
+    en: "nuinuiCAD: The Source edit could not be applied as verified. Check the current Source.",
+    ja: "nuinuiCAD: 確認した内容どおりにSourceを書き込めませんでした。現在のSourceを確認してください。"
+  },
   "referencePick.targetPickerPlaceholder": {
     en: "Choose a Source target to pick from Canvas",
     ja: "Canvas から選択する Source の対象を選んでください"

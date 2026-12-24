@@ -443,3 +443,104 @@ it("#3013 a genuine earlier identical-input native response cannot mint a curren
     expect(currentVerifiedNativeRuntimeFrame(a.frame,request,recompiled)).toBe(false);
   }finally{process.dispose();}
 });
+
+it("#3012 withheld recipe release protects earlier stages, construction captures and their readers",async()=>{
+  const {compileDslDocument}=await import("@nuinuicad/nui-language");
+  const {observeVerifiedNativeRuntimeFrame}=await import("../src/node/nativeRuntimeFrame");
+  const {proveNativeRecipeRelease}=await import("../src/node/nativeRuntimeTransition");
+  const lines=["nui 1","point A=coordinate(x:0,y:0)","point B=coordinate(x:10,y:0)",
+    "point C=coordinate(x:3,y:2)","point D=coordinate(x:7,y:4)","line Rail=segment(start:A,end:B)",
+    "move Rail(from:A,to:C)","const oldLen:number=Rail#length","point Prior=from(source:Rail#end)",
+    "move Rail(from:A,to:D)","const laterLen:number=Rail#length","point After=from(source:Rail#end)"];
+  const source=lines.join("\n");
+  const initial=compileFreshCanonicalText(source,true).doc;
+  if(!initial||!isLastGoodDslDocument(initial))throw Error("complete fixture invalid");
+  const late=initial.runtimeTransformationRecipes?.at(-1)??initial.transformationRecipes?.at(-1);
+  if(!late)throw Error("missing recipe");
+  const ids=initial.statementMap.statementIdByStatementIndex!;
+  const beforeLines=lines.filter((_,i)=>i!==9);
+  const beforeRaw=compileDslDocument(beforeLines.join("\n"),{stagedRootScalarReferenceRoles:true});
+  const lateIndex=late.sourceStatementIndex;
+  const beforeIds=new Map(beforeRaw.statements.map((_,index)=>[index,ids.get(index>=lateIndex?index+1:index)!]));
+  const before=compileDslDocument(beforeLines.join("\n"),{stagedRootScalarReferenceRoles:true,assignedStatementIds:beforeIds});
+  if(!isLastGoodDslDocument(before))throw Error("before fixture invalid");
+  const process=new RustEvaluationProcess(inject("rustStdioParityBinaryPath" as never) as unknown as string);
+  const request={},current=()=>true;
+  const prepare=(doc:typeof initial)=>prepareRustEvaluation(doc.document.elements,buildEvaluationOptions({compiledDocument:doc,evaluationLimitIndex:undefined}));
+  const frame=async(compiled:typeof initial)=>{
+    const rebuilt=compileDslDocument(compiled.spans.sourceMap.source,{sourceRevision:compiled.spans.sourceMap.sourceRevision,
+      stagedRootScalarReferenceRoles:true,assignedStatementIds:compiled.statementMap.statementIdByStatementIndex});
+    if(!isLastGoodDslDocument(rebuilt))throw Error("independent compile failed");
+    const prepared=prepare(compiled);
+    const observed=await observeVerifiedNativeRuntimeFrame({process,request,compiled:rebuilt,first:prepared,recompiled:prepare(rebuilt),current});
+    if(observed.status!=="verified-native-frame")throw Error(JSON.stringify(observed));
+    return {compiled,prepared,frame:observed.frame};
+  };
+  try{
+    const a=await frame(before),b=await frame(initial);
+    expect(proveNativeRecipeRelease(request,a,b,late.id,late.id)).toEqual({status:"native-transition-proved"});
+    for(const variant of [source.replace("move Rail(from:A,to:C)","move Rail(from:A,to:D)"),
+      source.replace("const oldLen:number=Rail#length","const oldLen:number=Rail#length+1"),
+      source.replace("segment(start:A,end:B)","segment(start:B,end:A)")]){
+      const changed=compileDslDocument(variant,{stagedRootScalarReferenceRoles:true,assignedStatementIds:ids});
+      if(!isLastGoodDslDocument(changed))throw Error("changed fixture invalid");
+      expect(proveNativeRecipeRelease(request,a,await frame(changed),late.id,late.id).status).toBe("retention-mismatch");
+    }
+    expect(proveNativeRecipeRelease(request,a,b,late.id,"not-the-recipe").status).toBe("unproved-dependency-graph");
+    const shiftedLines=[...lines.slice(0,6),"line Independent=segment(start:(0,20),end:(10,20))",
+      "move Rail(from:A,to:D)","move Independent(from:A,to:C)","point Spacer=coordinate(x:50,y:50)","move Independent(from:C,to:A)"];
+    const shifted=compileFreshCanonicalText(shiftedLines.join("\n"),true).doc;
+    if(!shifted||!isLastGoodDslDocument(shifted))throw Error("shifted fixture invalid");
+    const added=(shifted.runtimeTransformationRecipes??shifted.transformationRecipes)?.[0];
+    if(!added)throw Error("missing released recipe");
+    const shiftedIds=shifted.statementMap.statementIdByStatementIndex!;
+    const oldText=shiftedLines.filter((_,i)=>i!==7).join("\n");
+    const oldParsed=compileDslDocument(oldText,{stagedRootScalarReferenceRoles:true});
+    const oldIds=new Map(oldParsed.statements.map((_,index)=>[index,shiftedIds.get(index>=added.sourceStatementIndex?index+1:index)!]));
+    const oldDoc=compileDslDocument(oldText,{stagedRootScalarReferenceRoles:true,assignedStatementIds:oldIds});
+    const badDoc=compileDslDocument(shiftedLines.join("\n").replace("move Independent(from:A,to:C)","move Independent(from:A,to:D)").replace("move Independent(from:C,to:A)","move Independent(from:D,to:A)"),
+      {stagedRootScalarReferenceRoles:true,assignedStatementIds:shiftedIds});
+    if(!isLastGoodDslDocument(oldDoc)||!isLastGoodDslDocument(badDoc))throw Error("reindexed fixture invalid");
+    const oldFrame=await frame(oldDoc),goodFrame=await frame(shifted),badFrame=await frame(badDoc);
+    // Final Independent output is identical; only the pre-existing intermediate
+    // stage changed on the bad program. Raw positional roster removal/addition
+    // must not hide that intermediate shape.
+    const id=shifted.document.elements.find(row=>row.name==="Independent")!.id;
+    expect(goodFrame.frame.result.computedGeometry.get(id)).toEqual(badFrame.frame.result.computedGeometry.get(id));
+    expect(proveNativeRecipeRelease(request,oldFrame,goodFrame,added.id,added.id)).toEqual({status:"native-transition-proved"});
+    expect(proveNativeRecipeRelease(request,oldFrame,badFrame,added.id,added.id)).toEqual({status:"retention-mismatch",field:"transformationStageGeometry"});
+  }finally{process.dispose();}
+});
+
+it("#3012 exact attribute-only roster changes cannot license geometry or unrelated modifier changes",async()=>{
+  const {compileDslDocument}=await import("@nuinuicad/nui-language");
+  const {observeVerifiedNativeRuntimeFrame}=await import("../src/node/nativeRuntimeFrame");
+  const {proveNativeSeededTransition}=await import("../src/node/nativeRuntimeTransition");
+  const source=["nui 1","style Ink {","color:#ff0000,","}","point Old=coordinate(x:0,y:0)","point New=coordinate(x:20,y:10)",
+    "point Internal=offset(from:Old,dx:1,dy:2)","group G=[Old]","apply G(style:Ink)"].join("\n");
+  const before=compileFreshCanonicalText(source,true,true).doc;
+  if(!before||!isLastGoodDslDocument(before)||before.spans.sourceMap.source!==source||before.diagnostics.some(row=>row.severity==="error"))throw Error("attribute fixture invalid");
+  const ids=before.statementMap.statementIdByStatementIndex!,changedText=source.replace("group G=[Old]","group G=[New]");
+  const compile=(text:string)=>{
+    const c=compileDslDocument(text,{stagedRootScalarReferenceRoles:true,namespaceTransition:true,assignedStatementIds:ids});
+    if(!isLastGoodDslDocument(c))throw Error("attribute candidate invalid "+JSON.stringify(c.diagnostics));return c;
+  };
+  const after=compile(changedText),bad=compile(changedText.replace("dx:1","dx:9"));
+  const process=new RustEvaluationProcess(inject("rustStdioParityBinaryPath" as never) as unknown as string);
+  const request={},current=()=>true;
+  const prepare=(doc:typeof before)=>prepareRustEvaluation(doc.document.elements,buildEvaluationOptions({compiledDocument:doc,evaluationLimitIndex:undefined}));
+  const frame=async(compiled:typeof before)=>{
+    const rebuilt=compile(compiled.spans.sourceMap.source),prepared=prepare(compiled);
+    const observed=await observeVerifiedNativeRuntimeFrame({process,request,compiled:rebuilt,first:prepared,recompiled:prepare(rebuilt),current});
+    if(observed.status!=="verified-native-frame")throw Error(JSON.stringify(observed));
+    return {compiled,prepared,frame:observed.frame};
+  };
+  try{
+    const a=await frame(before),b=await frame(after),c=await frame(bad);
+    const owners=before.document.elements.filter(row=>["Old","New"].includes(row.name??"")).map(row=>row.id);
+    expect(owners).toHaveLength(2);
+    expect(proveNativeSeededTransition(request,a,b,{}, {},false,owners)).toEqual({status:"native-transition-proved"});
+    expect(proveNativeSeededTransition(request,a,c,{}, {},false,owners)).toEqual({status:"retention-mismatch",field:"computedGeometry"});
+    expect(proveNativeSeededTransition(request,a,b,{}, {},false,[]).status).not.toBe("native-transition-proved");
+  }finally{process.dispose();}
+});

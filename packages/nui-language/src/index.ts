@@ -265,3 +265,13 @@ export * from "./dsl/geometrySetSelection";
 export * from "./dsl/geometrySetRuntimeSelection";
 
 export * from "./dsl/geometrySetApplyPlan";
+
+export { isOrdinaryBlankReferenceArgument } from "./dsl/dslConstructionArgumentSource";
+
+export { ordinaryBlankReferenceActivationRegion, ordinaryDirectReferenceActivationRegion } from "./dsl/dslConstructionArgumentSource";
+export { completedModuleExportPickSource, moduleExportPickReaders } from "./dsl/dslModuleExportPickSource";
+export { completedModuleScalarArgumentPickSource, moduleScalarArgumentPickTarget } from "./dsl/dslModuleScalarArgumentPickSource";
+
+export { generatedNumericReferenceFieldsFor, generatedDeclarationKinds } from "./dsl/dslExtractDeclarationSchema";
+export { compileGeometrySetEffectiveAttributes } from "./dsl/geometrySetEffectiveAttributes";
+export { numericVacancySlotsFor,numericVacancyDraftSourceAt,numericVacancyReplacementMatches,numericDraftSourceDiagnosticsRetained } from "./dsl/dslNumericVacancySource";

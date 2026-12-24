@@ -6,7 +6,7 @@ import { runtimeConditionScheduleShape } from "./runtimeScheduleCensus";
 import { retainedRuntimeLabelPresentation } from "./runtimeLabelPresentationRetention";
 import { equalFinite } from "./runtimePublicationEquality";
 import { runtimePublicationFields, validateDecodedRuntimePublication } from "./runtimePublicationEvidence";
-import { retainRuntimeMap,retainRuntimeSet,type RuntimeRosterDelta } from "./runtimeRosterRetention";
+import { retainRuntimeMap,retainRuntimeSet,type RuntimeRosterDelta,type RuntimeRosterField } from "./runtimeRosterRetention";
 import { generatedOccurrenceTemplateIndex, runtimeBindingPublicationPlan } from "./runtimePublicationOwners";
 
 type Result=EvaluationResultWithDrawingModifierInspection;
@@ -16,9 +16,8 @@ export type RuntimeRetentionResult={status:"unrelated-publications-retained"}|
   {status:"retention-mismatch";field:PublicationField;key?:string}|
   {status:"unproved-generated-ownership"}|{status:"malformed-retention-publication";field?:PublicationField};
 
-type RosterField={ [K in PublicationField]:typeof runtimePublicationFields[K]["collection"] extends "set"|"map"?K:never }[PublicationField];
 export type RuntimeRosterPlan={
-  fields?:Partial<Record<RosterField,RuntimeRosterDelta>>;
+  fields?:Partial<Record<RuntimeRosterField,RuntimeRosterDelta>>;
   instanceBaseRows?:ReadonlyMap<string,RuntimeRosterDelta>;
   evaluationLimitIndex?:{before:number;after:number};
 };
@@ -44,7 +43,8 @@ const retainedOwners=(impact:Impact,parameterKeys:ReadonlySet<string>):Retention
  * numeric comparison and no generic tolerance. The caller still proves the
  * requested operation's meaning and source commit freshness separately. */
 export const verifyRuntimeRetention=(before:Impact,after:Impact,
-  parameterKeys:ReadonlySet<string>=new Set(),roster:RuntimeRosterPlan={}):RuntimeRetentionResult=>{
+  parameterKeys:ReadonlySet<string>=new Set(),roster:RuntimeRosterPlan={},
+  publicationScope?:{constructionCaptures?:ReadonlySet<string>;attributeOwners?:ReadonlySet<string>;attributeFields?:ReadonlyMap<string,ReadonlySet<string>>;styleFields?:ReadonlyMap<string,ReadonlySet<"color"|"fill">>;stageIdentity?:{before:ReadonlyMap<string,string>;after:ReadonlyMap<string,string>;replaceAffected?:true}}):RuntimeRetentionResult=>{
   for(const frame of [before,after]){
     const schema=validateDecodedRuntimePublication(frame.result);
     if(schema.status!=="valid-decoded-publication")return {status:"malformed-retention-publication",...(schema.status==="malformed-publication"&&schema.field?{field:schema.field}:{})};
@@ -54,10 +54,24 @@ export const verifyRuntimeRetention=(before:Impact,after:Impact,
   const old=before.result,next=after.result;
   const both=(field:keyof RetentionPlan)=>(key:string)=>a[field].has(key)&&b[field].has(key);
   const elements=both("elements");
-  const retainMap=<K extends string,V>(field:RosterField,old:ReadonlyMap<K,V>|undefined,next:ReadonlyMap<K,V>|undefined,
+  const broadAttribute=(id:string)=>publicationScope?.attributeOwners?
+    !publicationScope.attributeFields&&publicationScope.attributeOwners.has(id):elements(id);
+  const exactAttributeFields=(id:string)=>new Set<string>([
+    ...publicationScope?.attributeFields?.get(id)??[],...publicationScope?.styleFields?.get(id)??[]]);
+  const attribute=(id:string)=>broadAttribute(id)||exactAttributeFields(id).size>0;
+  const retainPaintFields=(x:unknown,y:unknown,id:string)=>{
+    if(broadAttribute(id))return true;
+    const fields=exactAttributeFields(id);
+    if(!fields.size||!x||!y||typeof x!=="object"||typeof y!=="object")return false;
+    // Stroke style is the wire spelling of resolution.lineType.
+    if(fields.has("lineType"))fields.add("style");
+    const retained=(value:object)=>Object.fromEntries(Object.entries(value).filter(([field])=>!fields.has(field)));
+    return equalFinite(retained(x),retained(y));
+  };
+  const retainMap=<K extends string,V>(field:RuntimeRosterField,old:ReadonlyMap<K,V>|undefined,next:ReadonlyMap<K,V>|undefined,
     mayChange:(key:K)=>boolean,changed?:(a:V,b:V,key:K)=>boolean,independentlyEmptyOptional=false)=>
     retainRuntimeMap(old,next,mayChange,changed,independentlyEmptyOptional,roster.fields?.[field]);
-  const retainSet=(field:RosterField,old:ReadonlySet<string>|undefined,next:ReadonlySet<string>|undefined)=>
+  const retainSet=(field:RuntimeRosterField,old:ReadonlySet<string>|undefined,next:ReadonlySet<string>|undefined)=>
     retainRuntimeSet(old,next,roster.fields?.[field]);
   const retainBase=(oldRows:NonNullable<Result["instanceBaseGeometry"]> extends Map<string,infer T>?T:never,
     newRows:NonNullable<Result["instanceBaseGeometry"]> extends Map<string,infer T>?T:never,instanceId:string)=>{
@@ -71,6 +85,28 @@ export const verifyRuntimeRetention=(before:Impact,after:Impact,
     const oldRows=old.instanceBaseGeometry?.get(id),newRows=next.instanceBaseGeometry?.get(id);
     if(!oldRows||!newRows||!retainBase(oldRows,newRows,id))return {status:"retention-mismatch",field:"instanceBaseGeometry",key:id};
   }
+  const retainCanonicalStages=()=>{
+    const canonical=publicationScope?.stageIdentity;
+    if(!canonical)return retainMap("transformationStageGeometry",old.transformationStageGeometry,next.transformationStageGeometry,both("stages"));
+    // A positional raw stage key may now denote a different producer. Each
+    // previously published checkpoint must survive under its authored identity.
+    const collect=(rows:Result["transformationStageGeometry"],identity:ReadonlyMap<string,string>)=>{
+      const byIdentity=new Map<string,{key:string;row:NonNullable<Result["transformationStageGeometry"]> extends ReadonlyMap<string,infer R>?R:never}>();
+      for(const [key,row] of rows??[]){
+        const id=identity.get(key);if(!id||byIdentity.has(id))return null;
+        byIdentity.set(id,{key,row});
+      }
+      return byIdentity;
+    };
+    const prior=collect(old.transformationStageGeometry,canonical.before),later=collect(next.transformationStageGeometry,canonical.after);
+    return !!prior&&!!later&&[...prior].every(([id,previous])=>{
+      const current=later.get(id);
+      if(!current)return !!canonical.replaceAffected&&a.stages.has(previous.key);
+      return (canonical.replaceAffected?a.stages.has(previous.key)&&b.stages.has(current.key):both("stages")(current.key))||
+        equalFinite(previous.row,current.row);
+    })&&[...later].every(([id,current])=>prior.has(id)||b.stages.has(current.key)||
+      !canonical.replaceAffected&&!old.computedGeometry.has(current.row.elementId));
+  };
   // All publication fields are classified here. Exact is the default policy
   // for controls, schedule, diagnostics, inspection and non-arithmetic style
   // state. New channels must be accounted for at compile time.
@@ -78,10 +114,11 @@ export const verifyRuntimeRetention=(before:Impact,after:Impact,
     labelPresentation:()=>retainedRuntimeLabelPresentation(old,next),
     computedGeometry:()=>retainMap("computedGeometry",old.computedGeometry,next.computedGeometry,elements),
     mirrorCopyPreviews:()=>retainMap("mirrorCopyPreviews",old.mirrorCopyPreviews,next.mirrorCopyPreviews,elements),
-    transformationStageGeometry:()=>retainMap("transformationStageGeometry",old.transformationStageGeometry,next.transformationStageGeometry,both("stages")),
+    transformationStageGeometry:retainCanonicalStages,
     computedGeometryValues:()=>retainMap("computedGeometryValues",old.computedGeometryValues,next.computedGeometryValues,both("values")),
     geometryValueErrors:()=>equalFinite(old.geometryValueErrors,next.geometryValueErrors),
-    preMutationGeometry:()=>retainMap("preMutationGeometry",old.preMutationGeometry,next.preMutationGeometry,elements),
+    preMutationGeometry:()=>retainMap("preMutationGeometry",old.preMutationGeometry,next.preMutationGeometry,
+      id=>elements(id)&&(!publicationScope?.constructionCaptures||publicationScope.constructionCaptures.has(id))),
     geometryMutationExecutions:()=>equalFinite(old.geometryMutationExecutions,next.geometryMutationExecutions),
     instanceBaseGeometry:()=>retainMap("instanceBaseGeometry",old.instanceBaseGeometry,next.instanceBaseGeometry,()=>true,retainBase),
     errors:()=>equalFinite(old.errors,next.errors),
@@ -94,8 +131,8 @@ export const verifyRuntimeRetention=(before:Impact,after:Impact,
       equalFinite(old.evaluationLimitIndex,next.evaluationLimitIndex),
     effectiveVisibleElementIds:()=>retainSet("effectiveVisibleElementIds",old.effectiveVisibleElementIds,next.effectiveVisibleElementIds),
     effectiveEnabledElementIds:()=>retainSet("effectiveEnabledElementIds",old.effectiveEnabledElementIds,next.effectiveEnabledElementIds),
-    effectiveDrawingModifierStrokes:()=>retainMap("effectiveDrawingModifierStrokes",old.effectiveDrawingModifierStrokes,next.effectiveDrawingModifierStrokes,elements),
-    effectiveDrawingModifierResolutions:()=>retainMap("effectiveDrawingModifierResolutions",old.effectiveDrawingModifierResolutions,next.effectiveDrawingModifierResolutions,elements),
+    effectiveDrawingModifierStrokes:()=>retainMap("effectiveDrawingModifierStrokes",old.effectiveDrawingModifierStrokes,next.effectiveDrawingModifierStrokes,attribute,retainPaintFields),
+    effectiveDrawingModifierResolutions:()=>retainMap("effectiveDrawingModifierResolutions",old.effectiveDrawingModifierResolutions,next.effectiveDrawingModifierResolutions,attribute,retainPaintFields),
     conditionInactiveElementIds:()=>retainSet("conditionInactiveElementIds",old.conditionInactiveElementIds,next.conditionInactiveElementIds),
     // Dependent conditions can recompute their numeric operands while the
     // selected branch and reached expression structure remain unchanged.

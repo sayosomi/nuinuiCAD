@@ -97,6 +97,54 @@ publication channels; dynamic control, scalar-version and transformation
 stage obligations require their separate canonical evidence. An unsupported
 census is not a successful complete proof.
 
+### Reference Pick confirmation coverage
+
+Reference Pick admission, candidate publication, confirmation, source mutation
+and reevaluation are separate boundaries. A successful opening is not a
+successful confirmation. A graph-bound confirmation must carry the
+request-local native publication proof through the final source/version,
+saved-dependency and editor-focus checks. Rejected, canceled, stale and
+duplicate confirmations must not write Source. A changed target produces one
+literal, exact-range native editor transaction, with native Undo and Redo.
+
+The registered Host construction matrix derives ordinary and structured roles
+from the compiler construction inventory. The full Node CI lanes enable
+`NUINUICAD_PICK_NATIVE_ALL_SCOPES=1`: every ordinary role is tested occupied,
+marker and physical blank at the file root, nested namespace, Example,
+saved-import file, and static Module owner. The default local focused matrix
+keeps every root role and separately exercises each distinct scoped proof
+family; use the same flag for full local migration/regression audits.
+Generated head numeric fields follow the generated declaration registry.
+Structured arrays and knot leaves, builtin measurement signatures and
+ordinals, immutable values, generated members, Module calls/exports,
+transformation checkpoints and numeric properties have corresponding typed
+owner and registered confirmation fixtures. Distinguish an unsupported
+authoring state by its explicit source rule; never count an unavailable
+candidate or a compiler-only assertion as a successful native write.
+Whole numeric cells in ordinary drawing declarations, numeric constants and
+generated copy heads use the typed vacancy projection. A Module scalar formal
+with a vacant or unfinished expression, and a standalone numeric geometry
+marker, were not established as successful legacy confirmation routes;
+[#3019](https://github.com/sayosomi/nuinuiCAD/issues/3019) tracks their explicit
+type/authoring contract. Such an unproved target must not fall through to a
+different Source field or a pinned-Canvas automatic write.
+
+Use legitimate and adversarial real native frames. In particular, anonymous
+transformation checkpoint keys contain physical positions: compare existing
+checkpoint publications by their unique authored producer and runtime
+occurrence. A retargeted recipe can legitimately rejoin an earlier
+checkpoint's downstream reader; seed the exact changed reader, not the
+preceding construction or the entire geometry owner. Test a compensated pair
+of later effects that leaves the final geometry identical but alters an
+unrelated intermediate checkpoint. Also retire the owning native process
+between confirmation proof and the last editor-focus/readback check; no
+Source mutation may follow.
+
+Real-pattern acceptance is an additional isolated check against current
+saved dependencies, not a substitute for synthetic registered regression
+coverage. Keep private pattern data and absolute paths outside the product
+repository.
+
 ## Performance verification
 
 Performance measurement is optional by default for ordinary features, fixes,

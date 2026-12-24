@@ -27,6 +27,7 @@ type RustArtifact = "stdio" | "fixture";
 
 const stdioTargetTestFiles = new Set([
   resolve(repositoryRoot, "test/runtimePublicationNativeEvidence.integration.test.ts"),
+  resolve(repositoryRoot, "src/vscode/referencePickMeasurementReceipt.test.ts"),
   resolve(repositoryRoot, "test/sourcePositionReferences.integration.test.ts"),
   resolve(repositoryRoot, "test/tangentAngleGroupedRust.integration.test.ts"),
   resolve(repositoryRoot, "src/dsl/bezierNamedKnots.integration.test.ts"),

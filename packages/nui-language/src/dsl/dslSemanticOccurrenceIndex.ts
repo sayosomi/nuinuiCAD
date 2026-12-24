@@ -3099,3 +3099,31 @@ export const dslSemanticOccurrenceSet = (
         (i > 0 && occurrences[i - 1]!.to > occurrence.from))) return { status: "ambiguous" };
   return { status: "ready", declaration: { ...indexed[0]! }, occurrences };
 };
+
+/** Read-only occurrence projection of an immutable saved Module source in
+ * the already analyzed graph. Borrow exact parser and semantic products;
+ * never concatenate sources, re-resolve names, or manufacture runtime IDs. */
+export const savedModuleOccurrenceSourceView=(
+  context:NonNullable<CompiledDslDocument["moduleRuntimeContext"]>,
+  documentId:import("../document/multiDocumentPrimitives").DocumentId
+):{compiled:CompiledDslDocument;source:{normalizedSource:string;sourceRevision:number};index:DslSemanticOccurrenceIndex}|null=>{
+  if(!context.valid||context.analysis.graph!==context.graph||documentId===context.rootDocumentId)return null;
+  const document=context.documentFor(documentId),artifact=context.graph.nodes.get(documentId)?.artifact;
+  if(!document||!artifact||artifact.source!==document.source||artifact.source.kind!=="dependency-saved"||
+    !artifact.syntaxValid||context.graph.dependencyFingerprints.get(documentId)!==artifact.source.savedSourceFingerprint||
+    artifact.parsed.sourceMap.source!==artifact.source.normalizedSource||
+    artifact.parsed.statements!==document.statements||
+    document.statementMap.statementIdByStatementIndex?.size!==artifact.statementIdByStatementIndex.size||
+    [...artifact.statementIdByStatementIndex].some(([index,id])=>document.statementMap.statementIdByStatementIndex?.get(index)!==id)||
+    context.analysisFor(documentId)!==document.moduleSemanticAnalysis)return null;
+  const parsed=artifact.parsed;
+  const compiled:CompiledDslDocument={
+    document:null,majorVersion:1,statements:parsed.statements,statementMap:document.statementMap,
+    sourceLines:artifact.source.normalizedSource.split("\n"),diagnostics:parsed.diagnostics,
+    spans:{sourceMap:parsed.sourceMap,logicalStatementByRangeFrom:parsed.logicalStatementByRangeFrom},
+    sourceElementsByStatementIndex:new Map(),moduleSemanticAnalysis:document.moduleSemanticAnalysis,
+    sourceLexicalNamespace:document.sourceLexicalNamespace,moduleRuntimeContext:context,
+    namespaceTransition:parsed.namespaceTransition,stagedRootScalarReferenceRoles:document.moduleSemanticAnalysis.stagedRootScalarReferenceRoles
+  };
+  return {compiled,source:{normalizedSource:artifact.source.normalizedSource,sourceRevision:parsed.sourceRevision},index:createDslSemanticOccurrenceIndex(compiled)};
+};

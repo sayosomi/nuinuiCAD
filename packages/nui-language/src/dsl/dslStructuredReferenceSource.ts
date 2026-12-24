@@ -1,11 +1,13 @@
+import { numericVacancyMarkerMatches } from "./dslNumericVacancySource";
+import { constructionArgumentSource, ordinaryConstructionArgumentState } from "./dslConstructionArgumentSource";
 import { occupiedPureConstructionPickSource, pureConstructionDraftSourceAt, pureConstructionSlotForTarget } from "./dslPureConstructionReferenceSource";
 import { completedStageHeaderSourceForTarget } from "./dslStageReferenceSource";
 import { scanLabelTextTemplate } from "../scalars/textTemplateScan";
-import { completedGeneratedReferenceSourceAt } from "./dslGeneratedReferenceSource";
+import { completedGeneratedReferenceSourceAt, generatedMemberCensus } from "./dslGeneratedReferenceSource";
 import { getPointAnchor } from "../parameters/parameterAccess";
 import { parseBezierKnots } from "./dslBezierKnots";
 import { constructionFor, isGeometryDeclarationCategory, type DslConstructionSpec } from "./dslConstructions";
-import { geometryReferenceRoleForConstructionArgument, geometryReferenceRoleForConstructionSpec } from "./dslGeometryReferenceRole";
+import { directConstructionGeometryArgument,geometryReferenceRoleForConstructionArgument, geometryReferenceRoleForConstructionSpec } from "./dslGeometryReferenceRole";
 import { splitDslTopLevelSpans, trimDslSpan } from "./dslParameterSpanScanner";
 import { parseDslSourceReference, UNASSIGNED_GEOMETRY_REFERENCE_TOKEN } from "./dslReferenceTokens";
 import { authoredReferenceSlotOwnerFor, referencePickSourceOwnerForAnchor, sourceOwnerForRuntimeElementId } from "./sourceOwnership";
@@ -13,7 +15,7 @@ import { resolveSourceLexicalPath } from "./sourceLexicalNamespaceIndex";
 import { isModuleGeometryInterfaceAssignable } from "./moduleGeometryInterfaces";
 import type { CompiledDslDocument } from "./dslDocument";
 import { queryDslReferencePickTarget, type DslReferencePickTarget } from "./dslReferencePickQuery";
-import { numericReferenceSourceSitesInStatement } from "./dslScalarGeometryCall";
+import { numericReferenceSourceSitesInStatement, geometryMeasurementSourcesInStatement } from "./dslScalarGeometryCall";
 import type { DslSpan, DslStatement, DslStructuredReferenceMarker } from "./dslTypes";
 import { physicalSpanForLogicalRange, type LogicalStatement, type LogicalStatementSourceMap } from "./logicalStatementSourceMap";
 import type { GraphUnassignedReferenceTarget } from "./moduleUnassignedReference";
@@ -109,29 +111,6 @@ export const structuredReferenceSourceForSpec=(
   return { geometryInterface: role.expectedGeometryInterface, entries };
 };
 
-/** A complete direct argument has one compiler-owned value, even when a
- * whole-list edit bridges comments or continuation lines. Keep the logical
- * members and the physical projection together for caret queries. */
-const constructionArgumentSource = (
-  statement:ElementStatement,key:string,logical:LogicalStatement,map:LogicalStatementSourceMap,state:"occupied"|"marker"="occupied"
-)=>{
-  const attrs = statement.attrs.filter(attr => attr.key === key);
-  const attr = attrs.length === 1 ? attrs[0] : undefined;
-  const span = statement.payloadSpans[key];
-  if (!attr?.physicalSpan || !span || statement.sourceRevision !== map.sourceRevision ||
-      logical.logicalText.slice(attr.keyStart, attr.keyStart + key.length) !== key || attr.valueStart !== span.start || attr.valueEnd !== span.end ||
-      logical.logicalText.slice(span.start, span.end) !== attr.value || attr.structuredReferenceMarkers?.length ||
-      (state==="marker"?attr.value!==UNASSIGNED_GEOMETRY_REFERENCE_TOKEN:attr.value.includes(UNASSIGNED_GEOMETRY_REFERENCE_TOKEN))) return null;
-  const physical = physicalSpanForLogicalRange(map, logical, span);
-  if (!physical) return null;
-  for (const recorded of [attr.physicalSpan, statement.payloadPhysicalSpans?.[key]]) {
-    if (!recorded || recorded.sourceRevision !== physical.sourceRevision ||
-        recorded.segments.length !== physical.segments.length || physical.segments.some(({ from, to }, i) =>
-          recorded.segments[i]?.from !== from || recorded.segments[i]?.to !== to)) return null;
-  }
-  return {attr,span,physical,keyStart:attr.keyStart};
-};
-
 export const occupiedStructuredSource = (
   statement: ElementStatement, key: string, logical: LogicalStatement, map: LogicalStatementSourceMap
 ) => {
@@ -195,9 +174,13 @@ export const structuredMarkersMatch = (
   if (!graph) return true;
   // Only ordinary, separately authored whole arguments may accompany these
   // members. A renamed duplicate at the same span is still an extra receipt.
-  const members = graph.filter(slot => slot.structuredSlot || !statement.attrs.some(attr =>
-    attr.key === slot.label && attr.value === UNASSIGNED_GEOMETRY_REFERENCE_TOKEN &&
-    attr.valueStart === slot.logicalSpan.start && attr.valueEnd === slot.logicalSpan.end));
+  const members = graph.filter(slot => slot.structuredSlot || !statement.attrs.some(attr => {
+    const state=ordinaryConstructionArgumentState(attr.value);
+    if(attr.key!==slot.label||state==="occupied")return false;
+    const source=constructionArgumentSource(statement,attr.key,logical,map,state);
+    return !!source&&source.span.start===slot.logicalSpan.start&&source.span.end===slot.logicalSpan.end&&
+      samePhysical(source.physical,slot.physicalSpan);
+  }));
   return members.length === expected.length && expected.every(({ label, marker }, i) => {
     const actual = members[i]!;
     const range = marker.physicalSpan.segments[0]!;
@@ -248,7 +231,7 @@ export const occupiedStructuredPickSource = (compiled: CompiledDslDocument, targ
 
 const staticOrdinaryConstructionOwner=(compiled:CompiledDslDocument,target:DslReferencePickTarget,draft:boolean)=>{
   const owner=constructionSourceOwner(compiled,target,draft);
-  if(!owner||!isGeometryDeclarationCategory(owner.statement.category)||target.multiplicity!=="single")return null;
+  if(!owner||!isGeometryDeclarationCategory(owner.statement.category))return null;
   return owner;
 };
 
@@ -263,6 +246,7 @@ export const ordinaryConstructionDraftOwnerAt=(compiled:CompiledDslDocument,targ
   // and exact remaining marker roster. Mixed measurement/stage/generated
   // obligations still have their distinct runtime closure proofs.
   if([...compiled.graphUnassignedReferenceTargets].some(([index,markers])=>{
+    if(markers.length&&markers.every(marker=>numericVacancyMarkerMatches(compiled,index,marker)))return false;
     const statement=compiled.statements[index];
     return statement?.kind!=="element"||statement.exported||statement.extractPart||
       !isGeometryDeclarationCategory(statement.category)||!markers.length||markers.some(slot=>slot.phase||slot.parameterMeasurement||
@@ -276,11 +260,11 @@ export const ordinaryConstructionDraftOwnerAt=(compiled:CompiledDslDocument,targ
      slot.structuredSlot?.field!==undefined&&slot.structuredSlot.field!=="point"&&!(isPrivateTextLabel(owner.statement)&&slot.structuredSlot.field==="lengthReceiver")))return null;
   const {statement,logical}=owner;
   const candidates=statement.attrs.filter(attr=>{
-    const schema=geometryReferenceRoleForConstructionArgument(statement,attr.key);
-    const state=attr.value===UNASSIGNED_GEOMETRY_REFERENCE_TOKEN?"marker":"occupied";
+    const schema=directConstructionGeometryArgument(statement,attr.key);
+    const state=ordinaryConstructionArgumentState(attr.value);
     const source=constructionArgumentSource(statement,attr.key,logical,compiled.spans.sourceMap,state);
     const range=source?.physical.segments[0];
-    return schema&&!schema.argument.special&&schema.role.multiplicity==="single"&&schema.role.role===target.role&&
+    return schema&&schema.role.multiplicity===target.multiplicity&&schema.role.role===target.role&&
       schema.role.expectedGeometryInterface===target.expectedGeometryInterface&&source?.physical.segments.length===1&&
       range?.from===target.range.from&&range.to===target.range.to;
   });
@@ -294,27 +278,30 @@ export const ordinaryConstructionDraftSource=(compiled:CompiledDslDocument,targe
   const graph=compiled.graphUnassignedReferenceTargets;
   const slots=graph?.get(anchor.statementIndex);
   if(!slots?.length||!structuredMarkersMatch(statement,logical,compiled.spans.sourceMap,slots))return null;
-  const ordinarySlots=slots.filter(slot=>!slot.structuredSlot);
-  const markers=statement.attrs.filter(attr=>attr.value===UNASSIGNED_GEOMETRY_REFERENCE_TOKEN);
+  const numericSlots=slots.filter(slot=>slot.numericVacancy);
+  if(numericSlots.some(slot=>!numericVacancyMarkerMatches(compiled,anchor.statementIndex,slot)))return null;
+  const ordinarySlots=slots.filter(slot=>!slot.structuredSlot&&!slot.numericVacancy);
+  const markers=statement.attrs.filter(attr=>ordinaryConstructionArgumentState(attr.value)!=="occupied"&&
+    !numericSlots.some(slot=>slot.label===attr.key));
   if(markers.length!==ordinarySlots.length)return null;
   const checked=markers.map(attr=>{
-    const schema=geometryReferenceRoleForConstructionArgument(statement,attr.key);
-    const source=constructionArgumentSource(statement,attr.key,logical,compiled.spans.sourceMap,"marker");
+    const schema=directConstructionGeometryArgument(statement,attr.key);
+    const source=constructionArgumentSource(statement,attr.key,logical,compiled.spans.sourceMap,ordinaryConstructionArgumentState(attr.value));
     const slot=ordinarySlots.find(item=>item.label===attr.key);
     const physical=source?.physical;
     const range=physical?.segments[0];
-    if(!schema||schema.argument.special||schema.role.multiplicity!=="single"||!source||!range||!physical||physical.segments.length!==1||
+    if(!schema||!source||!range||!physical||physical.segments.length!==1||
        !slot||slot.structuredSlot||slot.phase||slot.parameterMeasurement||slot.role!==schema.role.role||
-       slot.geometryInterface!==schema.role.expectedGeometryInterface||
+       slot.geometryInterface!==schema.role.expectedGeometryInterface||(slot.multiplicity??"single")!==schema.role.multiplicity||
        slot.logicalSpan.start!==source.span.start||slot.logicalSpan.end!==source.span.end||
        !samePhysical(slot.physicalSpan,physical)||slot.range.from!==range.from||slot.range.to!==range.to)return null;
     return {label:attr.key,range,role:schema.role.role,geometryInterface:schema.role.expectedGeometryInterface};
   });
   if(checked.some(item=>!item))return null;
-  const state=owner.argument.value===UNASSIGNED_GEOMETRY_REFERENCE_TOKEN?"marker":"occupied";
+  const state=ordinaryConstructionArgumentState(owner.argument.value);
   const matches=checked.filter(item=>item?.label===owner.argument.key&&item.range.from===target.range.from&&item.range.to===target.range.to&&
     item.role===target.role&&item.geometryInterface===target.expectedGeometryInterface);
-  if(state==="marker"&&matches.length!==1||state==="occupied"&&matches.length)return null;
+  if(state!=="occupied"&&matches.length!==1||state==="occupied"&&matches.length)return null;
   return {label:owner.argument.key,state,range:target.range,role:target.role,geometryInterface:target.expectedGeometryInterface,
     statementId:anchor.statementId,type:statement.type,scope,scopeId:anchor.scopeId};
 };
@@ -335,17 +322,18 @@ export const ordinaryConstructionDraftReplacementMatches=(before:CompiledDslDocu
  * The same property picker can change the selector; neither spelling nor
  * expected geometry interface is the identity of that source location. */
 export const occupiedNumericConstructionSource=(compiled:CompiledDslDocument,target:DslReferencePickTarget)=>{
-  if(!compiled.document||compiled.unassignedReferenceDraft||target.role!=="numericPropertyBase"||!target.numericProperty||target.multiplicity!=="single")return null;
+  if(!compiled.document||compiled.unassignedReferenceDraft||target.multiplicity!=="single"||
+     (target.role==="numericPropertyBase"&&!target.numericProperty))return null;
   const anchor=target.sourceAnchor,owner=referencePickSourceOwnerForAnchor(compiled,anchor),statement=owner?.statement;
   const scope=statement&&authoredReferenceSlotOwnerFor(compiled.statements,statement);
   if(!statement||!scope)return null;
-  if(statement.kind!=="typedDeclaration"&&(statement.kind!=="element"||!statement.type||statement.extractPart||!isGeometryDeclarationCategory(statement.category)))return null;
+  if(statement.kind!=="typedDeclaration"&&statement.kind!=="extract"&&(statement.kind!=="element"||!statement.type||statement.extractPart||!isGeometryDeclarationCategory(statement.category)))return null;
   if(statement.kind==="typedDeclaration"&&(statement.valueType?.kind!=="number"||statement.directModuleExportConst))return null;
   const logical=compiled.spans.logicalStatementByRangeFrom.get(statement.documentRange.from);
   if(!logical)return null;
   const normalizedSource=compiled.spans.sourceMap.source,sourceRevision=compiled.spans.sourceMap.sourceRevision;
   const current=queryDslReferencePickTarget({source:{normalizedSource,sourceRevision},position:target.range.from,semantic:{compiled,sourceRevision}});
-  if(current?.role!=="numericPropertyBase"||current.sourceAnchor.statementId!==anchor.statementId||
+  if(!current||current.role!==target.role||current.sourceAnchor.statementId!==anchor.statementId||
      current.range.from!==target.range.from||current.range.to!==target.range.to)return null;
   const sites=numericReferenceSourceSitesInStatement(statement).filter(site=>{
     const physical=physicalSpanForLogicalRange(compiled.spans.sourceMap,logical,site.span);
@@ -354,11 +342,29 @@ export const occupiedNumericConstructionSource=(compiled:CompiledDslDocument,tar
   });
   const site=sites.length===1?sites[0]:undefined;
   if(!site)return null;
-  if(statement.kind==="typedDeclaration")return site.kind==="binding"?{slotKind:"numericBinding" as const,statementId:anchor.statementId,type:null,scope,scopeId:anchor.scopeId,label:"initializer",ordinal:undefined}:null;
+  // A scalar expression may contain a measurement as a proper subtree.
+  // Its exact parsed operand (call + ordinal), not the surrounding line or
+  // a name search, owns the geometry Pick. Dynamic short-circuit branches
+  // remain separate until their runtime control is proved.
+  let operandIdentity:{callOrdinal:number;operandOrdinal:number;geometryInterface:DslReferencePickTarget["expectedGeometryInterface"]}|undefined;
+  if(target.role!=="numericPropertyBase"){
+    const calls=geometryMeasurementSourcesInStatement(compiled.spans,statement);
+    const matches=calls.flatMap((call,callOrdinal)=>call.dynamic?[]:call.slots.filter(slot=>
+      slot.role===target.role&&slot.geometryInterface===target.expectedGeometryInterface&&slot.range.from===target.range.from&&slot.range.to===target.range.to)
+      .map(slot=>({callOrdinal,operandOrdinal:slot.ordinal,geometryInterface:slot.geometryInterface})));
+    if(matches.length!==1)return null;
+    operandIdentity=matches[0];
+  }
+  if(statement.kind==="typedDeclaration")return site.kind==="binding"?{slotKind:"numericBinding" as const,statementId:anchor.statementId,type:null,scope,scopeId:anchor.scopeId,label:"initializer",ordinal:undefined,...(operandIdentity?{operandIdentity}:{})}:null;
   if(site.kind==="binding")return null;
+  if(statement.kind==="extract"){
+    const ids=compiled.statementMap?.statementIdByStatementIndex;
+    return site.kind==="parameter"&&ids&&generatedMemberCensus(compiled.statements,ids,anchor.statementIndex)?
+      {slotKind:"numericGenerated" as const,statementId:anchor.statementId,type:null,scope,scopeId:anchor.scopeId,label:site.label,ordinal:undefined,parameterKey:site.parameterKey}:null;
+  }
   return {slotKind:"numericProperty" as const,statementId:anchor.statementId,type:statement.type,scope,scopeId:anchor.scopeId,
     label:site.label,ordinal:site.kind==="textTemplate"?site.ordinal:undefined,
-    parameterKey:site.kind==="parameter"?site.parameterKey:undefined};
+    parameterKey:site.kind==="parameter"?site.parameterKey:undefined,...(operandIdentity?{operandIdentity}:{})};
 };
 
 /** Ordinary construction parameters use the very same physical
@@ -386,7 +392,7 @@ export const occupiedConstructionPickSource=(compiled:CompiledDslDocument,target
   const matches=statement.attrs.flatMap(attr=>{
     const schema=geometryReferenceRoleForConstructionArgument(statement,attr.key);
     if(!schema||schema.argument.special||
-       schema.role.multiplicity!=="single"||schema.role.role!==target.role||
+       schema.role.multiplicity!=="single"||target.multiplicity!=="single"||schema.role.role!==target.role||
        schema.role.expectedGeometryInterface!==target.expectedGeometryInterface)return [];
     const source=constructionArgumentSource(statement,attr.key,logical,compiled.spans.sourceMap);
     if(!source||source.physical.segments.length!==1||

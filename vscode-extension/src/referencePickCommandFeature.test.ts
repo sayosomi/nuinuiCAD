@@ -8,7 +8,7 @@ import { projectIncompleteReferencePickCandidate } from "../../src/vscode/refere
 import { startVscodeReferencePickCanvasSession } from "../../src/vscode/referencePickCanvasSession";
 import type { VscodeReferencePickStartRequest } from "../../src/vscode/referencePickProtocol";
 import { isLastGoodDslDocument } from "@nuinuicad/nui-language/document";
-import { buildTerminalReferencePickGraph, savedReferencePickGraphRebuilder } from "./referencePickTerminalGraph";
+import { savedReferencePickGraphRebuilder } from "./referencePickTerminalGraph";
 import { beforeEach, describe, expect, inject, it, vi } from "vitest";
 import type * as vscode from "vscode";
 import type { VscodeReferencePickAppliedHandoff } from "./referencePickSourceBridge";
@@ -59,7 +59,10 @@ const mocks = vi.hoisted(() => ({
   documentCloseListeners: [] as Array<(document: TestDocument) => void>,
   multiDocumentHost: null as {
     languageSemanticSnapshotFor: (document: TestDocument) => Promise<unknown>;
+    unassignedReferencePickSemanticSnapshotFor?: (document:TestDocument,offset:number)=>Promise<unknown>;
+    verifyUnassignedReferencePickCompletion?: (document:TestDocument,edit:{range:{from:number;to:number};replacement:string},evaluate?:unknown)=>Promise<boolean>;
     terminalReferencePickGraphFor?: (document: TestDocument, offset: number) => Promise<unknown>;
+    verifyCompletedModuleExportPickCompletion?: (document: TestDocument, edit: {range:{from:number;to:number};replacement:string}, process:unknown)=>Promise<boolean>;
     verifyOccupiedConstructionReferencePickCompletion?: (document: TestDocument, edit: {range:{from:number;to:number};replacement:string}, evaluate:unknown)=>Promise<boolean>;
     diagnosticsStateFor?: () => unknown;
     onDiagnosticsChanged?: (listener: (uri: string) => void) => { dispose: () => void };
@@ -1512,35 +1515,31 @@ namespace Outer {
         buildEvaluationOptions({ compiledDocument: compiled, evaluationLimitIndex: compiled.document.evaluationLimitIndex }));
     };
     const rust = createProvisionedReferencePickRustClient();
-    const recover = vi.fn(async () => {
-      const sourceRevision = language.getSourceRevision();
-      const originalGraph = await graphFor(text, sourceRevision);
-      const work = (await buildTerminalReferencePickGraph({ originalGraph, normalizedSourceOffset: offset,
-        declarationContributors: [moduleDeclarationContributor] }))!;
-      expect(work).toBeTruthy();
-      const candidate = compileGraph(work.candidateGraph);
-      const runtime = projectVscodeMultiDocumentCanvasRuntime({ graph: work.candidateGraph, compiled: candidate, graphRevision: 9 })!;
-      expect(runtime).toBeTruthy();
-      return {
-        semantic: { sourceDocumentUri: uri, rootDocumentId: uri, documentVersion: document.version,
-          sourceText: text, sourceRevision, graphRevision: 9, compiled: work.compiled },
-        evidence: work.evidence, candidate, runtime, verify: async () => dependenciesUnchanged,
-        isCurrent: () => dependenciesUnchanged,
-        verifyCompletion: async (replacement: string) => {
-          if (!dependenciesUnchanged) return false;
-          const completed = await work.complete(replacement);
-          if (!completed) return false;
-          const prepared = preparedFor(compileGraph(completed));
-          return prepared.rustEligible && (await rust.evaluateInput(prepared.input)).errors.length === 0;
-        }
-      };
-    });
-    mocks.multiDocumentHost = imported ? { languageSemanticSnapshotFor: async () => null, terminalReferencePickGraphFor: recover } : null;
+    let cached:Awaited<ReturnType<typeof draftSemantic>>|undefined;
+    async function draftSemantic(){
+      const sourceRevision=language.getSourceRevision();
+      const graph=await graphFor(text,sourceRevision);
+      const compiled=compileGraph(graph);
+      expect(graph.valid).toBe(true);expect(compiled.unassignedReferenceDraft).toBeTruthy();
+      return {sourceDocumentUri:uri,rootDocumentId:uri,documentVersion:document.version,
+        sourceText:text,sourceRevision,graphRevision:9,compiled};
+    }
+    const recover=vi.fn(async()=>dependenciesUnchanged?(cached??=await draftSemantic()):null);
+    const verifyPreparedGraph=async()=>dependenciesUnchanged?()=>dependenciesUnchanged:null;
+    const verifyUnassignedReferencePickCompletion=async(_document:unknown,plan:{range:{from:number;to:number};replacement:string})=>{
+      if(!dependenciesUnchanged)return false;
+      const completed=text.slice(0,plan.range.from)+plan.replacement+text.slice(plan.range.to);
+      const candidate=compileGraph(await graphFor(completed,language.getSourceRevision()+1));
+      const prepared=preparedFor(candidate);
+      return prepared.rustEligible&&(await rust.evaluateInput(prepared.input)).errors.length===0;
+    };
+    mocks.multiDocumentHost=imported?{languageSemanticSnapshotFor:async()=>null,unassignedReferencePickSemanticSnapshotFor:recover,
+      verifyUnassignedReferencePickCompletion,terminalReferencePickGraphFor:async()=>null}:null;
     const bridgeFactory = (await vi.importActual<typeof import("./referencePickSourceBridge")>("./referencePickSourceBridge")).createVscodeReferencePickSourceBridge;
     mocks.bridgeFactory.mockImplementation(bridgeFactory);
     const feature = registerVscodeReferencePickFeature({
       languageAnalysisSessionFor: () => language, rustTransport: input => rust.evaluateInput(input),
-      ensureCanvas: () => ({ document, panel, isAuthoritativeReady: () => true })
+      ensureCanvas: () => ({ document, panel, isAuthoritativeReady: () => true,...(imported?{verifyPreparedGraph}:{}) })
     });
     const emit = async (message: unknown) => {
       for (const listener of [...webviewListeners]) listener(message);
@@ -2465,8 +2464,14 @@ const confirmRegisteredGraphPick = async (original: string, position: number, ba
     expect(original.slice(0,edit.range.from)+edit.replacement+original.slice(edit.range.to)).toBe(expected);
     return true;
   });
+  const verifyExport=vi.fn(async (verifiedDocument:TestDocument,edit:{range:{from:number;to:number};replacement:string})=>{
+    expect(verifiedDocument).toBe(document);
+    expect(editor.edit).not.toHaveBeenCalled();
+    expect(original.slice(0,edit.range.from)+edit.replacement+original.slice(edit.range.to)).toBe(expected);
+    return true;
+  });
   mocks.multiDocumentHost = { languageSemanticSnapshotFor: async () => semantic,
-    verifyOccupiedConstructionReferencePickCompletion:verifyOccupied };
+    verifyOccupiedConstructionReferencePickCompletion:verifyOccupied,verifyCompletedModuleExportPickCompletion:verifyExport };
   const actual = await vi.importActual<typeof import("./referencePickSourceBridge")>("./referencePickSourceBridge");
   mocks.bridgeFactory.mockImplementation(actual.createVscodeReferencePickSourceBridge);
   const { panel, webviewListeners } = createPanel();
@@ -2502,6 +2507,9 @@ const confirmRegisteredGraphPick = async (original: string, position: number, ba
       expect(sourceText).toBe(expected);
     });
     expect(verifyOccupied).toHaveBeenCalledTimes(expectStructuredVerification?1:0);
+    const target=queryDslReferencePickTarget({source:{normalizedSource:original,sourceRevision:semantic.sourceRevision},position,
+      semantic:{compiled:semantic.compiled,sourceRevision:semantic.sourceRevision}});
+    expect(verifyExport).toHaveBeenCalledTimes(target&&semantic.compiled.statements[target.sourceAnchor.statementIndex]?.kind==="moduleExportBlock"?1:0);
     session.replaceSource(sourceText);
     const after = await graphSemanticSnapshotFor(editor, session, 10, undefined, undefined, true, true);
     expect(after.compiled.diagnostics.filter(diagnostic => diagnostic.severity === "error")).toEqual([]);
@@ -2734,21 +2742,23 @@ it.each([
   const actual = await vi.importActual<typeof import("./referencePickSourceBridge")>("./referencePickSourceBridge");
   mocks.bridgeFactory.mockImplementation(actual.createVscodeReferencePickSourceBridge);
 
-  const nativeEdit = vi.fn();
-  editor.edit = nativeEdit;
   const history: { before: string; after: string }[] = [];
-  mocks.executeCommand.mockImplementation(async (command, args) => {
-    if (command !== "editor.action.insertSnippet") return;
-    const [range] = args.ranges as vscode.Range[];
-    expect(args.ranges).toHaveLength(1);
-    const startOffset = document.offsetAt(range.start);
-    const endOffset = document.offsetAt(range.end);
-    expect([startOffset, endOffset]).toEqual([from, to]);
-    expect(args.snippet).toBe("Alt#startAngleDeg");
-    const before = source;
-    source = source.slice(0, startOffset) + args.snippet + source.slice(endOffset);
-    history.push({ before, after: source });
-    document.version++;
+  const nativeEdit = vi.fn(async (builder:(editBuilder:vscode.TextEditorEdit)=>void) => {
+    let count=0;
+    builder({replace:(range,replacement)=>{
+      if(!("start" in range))throw Error("Expected exact replacement range");
+      count++;
+      const startOffset=document.offsetAt(range.start),endOffset=document.offsetAt(range.end);
+      expect([startOffset,endOffset]).toEqual([from,to]);
+      expect(replacement).toBe("Alt#startAngleDeg");
+      const before=source;source=source.slice(0,startOffset)+replacement+source.slice(endOffset);
+      history.push({before,after:source});
+    },insert:()=>{throw Error("unexpected insert");},delete:()=>{throw Error("unexpected delete");},setEndOfLine:()=>{throw Error("unexpected EOL edit");}});
+    expect(count).toBe(1);document.version++;return true;
+  });
+  editor.edit = nativeEdit;
+  mocks.executeCommand.mockImplementation(async command=>{
+    if(command==="editor.action.insertSnippet")throw Error("Graph proof must not use an active snippet transaction");
   });
   const rust = createProvisionedReferencePickRustClient();
   const transport = vi.fn(rust.evaluateInput);
@@ -2819,7 +2829,7 @@ it.each([
     const expected = original.slice(0, from) + "Alt#startAngleDeg" + original.slice(to);
     expect(source).toBe(expected);
     expect(history).toEqual([{ before: original, after: expected }]);
-    expect(nativeEdit).not.toHaveBeenCalled();
+    expect(nativeEdit).toHaveBeenCalledExactlyOnceWith(expect.any(Function),{undoStopBefore:true,undoStopAfter:true});
 
     const after = await analyze(11);
     expect(after.compiled.diagnostics).toEqual([]);
@@ -2851,7 +2861,7 @@ it.each([
       expect(webviewListeners).toHaveLength(0);
       expect(panel.reveal).toHaveBeenCalledTimes(revealCount);
     }
-    expect(mocks.executeCommand.mock.calls.filter(([command]) => command === "editor.action.insertSnippet")).toHaveLength(1);
+    expect(mocks.executeCommand.mock.calls.filter(([command]) => command === "editor.action.insertSnippet")).toHaveLength(0);
   } finally {
     feature.dispose();
     await rust.dispose();
