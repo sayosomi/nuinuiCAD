@@ -643,7 +643,7 @@ const projectCanvasRuntime = ({
     document.document.elements,
     buildEvaluationOptions({
       compiledDocument: document,
-      evaluationLimitIndex: document.document.evaluationLimitIndex
+      evaluationLimitIndex: document.document.evaluationLimitIndex,purpose:"canvas-authoring"
     }),
     provenMissingSegmentEndpoints
   );
@@ -838,7 +838,7 @@ export const projectVscodeMultiDocumentCanvasIdentity = ({
       document.document.elements,
       buildEvaluationOptions({
         compiledDocument: document,
-        evaluationLimitIndex: document.document.evaluationLimitIndex
+        evaluationLimitIndex: document.document.evaluationLimitIndex,purpose:"canvas-authoring"
       })
     ),
     modulePresentation: {

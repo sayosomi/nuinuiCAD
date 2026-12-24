@@ -388,7 +388,7 @@ export const useVSCodeReferencePickSession = ({
           const frame=prepared.localCompletedFrame;
           const candidate=deserializeSourceEditingDocument(frame.candidate,undefined);
           const evaluation=evaluationPayloadToResult(frame.evaluation);
-          if(evaluation.errors.length)throw Error("Local Pick frame could not be evaluated");
+          if(!prepared.authoringSourceOnly&&evaluation.errors.length)throw Error("Local Pick frame could not be evaluated");
           // The Host projected the canonical source/occurrence identity
           // for each candidate. Local visibility is joined through that
           // identity, not matching unrelated runtime IDs or drawing names.
@@ -415,7 +415,7 @@ export const useVSCodeReferencePickSession = ({
           const terminalRuntime = canvasRuntimePresentationFor(frame.runtime);
           const candidate = deserializeSourceEditingDocument(frame.candidate, terminalRuntime.revealMaterialization);
           const evaluation = evaluationPayloadToResult(frame.evaluation);
-          if (evaluation.errors.length) throw new Error("Private Pick frame could not be evaluated");
+          if (!prepared.authoringSourceOnly && evaluation.errors.length) throw new Error("Private Pick frame could not be evaluated");
           publishStart(prepared.result, { ...prepared.session, request: message }, current.compiled, {
             source: { normalizedSource: candidate.sourceText, sourceRevision: candidate.sourceRevision },
             compiled: candidate.compiled, evaluation, terminalRuntime

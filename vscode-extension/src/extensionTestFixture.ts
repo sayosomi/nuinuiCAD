@@ -1175,6 +1175,19 @@ const extractModuleHostFor = () => {
   return host;
 };
 
+/** Vitest retains a test's registered finish callbacks for the file lifetime.
+ * Keep only an empty holder after normal settlement or timeout, never the
+ * document, graph, native frame, or listener captured by the cleanup itself. */
+export const registerReleasingTestCleanup=(action:()=>void)=>{
+  const holder:{pending?:()=>void}={pending:action};
+  onTestFinished(()=>{
+    const pending=holder.pending;
+    holder.pending=undefined;
+    pending?.();
+  });
+  return ()=>{holder.pending=undefined;};
+};
+
 /** Wait for the registered Host's actual exact-version diagnostics
  * publication, not a timer around an asynchronous graph query. */
 const waitForRegisteredSourceDiagnostics=(
@@ -1183,7 +1196,7 @@ const waitForRegisteredSourceDiagnostics=(
   const native=doc as unknown as vscode.TextDocument,version=doc.version,uri=native.uri.toString();
   return new Promise<Extract<VscodeMultiDocumentDiagnosticsState,{status:"current"}>>((resolve,reject)=>{
     let settled=false;
-    const finish=()=>{settled=true;subscription.dispose();};
+    const finish=()=>{settled=true;releaseFinish();subscription.dispose();};
     const fail=(message:string)=>{if(!settled){finish();reject(Error(message));}};
     const observe=()=>{
       if(settled)return;
@@ -1200,7 +1213,7 @@ const waitForRegisteredSourceDiagnostics=(
       finish();resolve(current);
     };
     const subscription=host.onDiagnosticsChanged(changed=>{if(changed===uri)observe();});
-    onTestFinished(()=>fail("Test ended before exact Source graph publication"));
+    const releaseFinish=registerReleasingTestCleanup(()=>fail("Test ended before exact Source graph publication"));
     observe();
   });
 };

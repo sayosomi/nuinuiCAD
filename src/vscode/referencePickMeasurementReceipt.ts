@@ -4,6 +4,7 @@ import { affectedRuntimeFromSeeds, retainedAffectedRuntimeMatches } from "./refe
 import { ownedRuntimeValueSeeds, authoredImmutableValueKeys, generatedOccurrenceTemplateIndex, runtimeBindingPublicationPlan, checkedScalarPublication } from "../geometry/runtimePublicationOwners";
 import {
   staticModuleOccurrencesFor,bindingIdForStableStatementId, moduleScalarBindingIdFor,
+  wholeMeasurementCheckedSourceAtTarget,parameterMeasurementCheckedSourceAtTarget,
   moduleScalarDeclarationVersionIdFor, wholeMeasurementCheckedSourceFor, wholeMeasurementSourceOwnerFor, measurementCheckedSourceFor,measurementSourceOwnersFor,propertyBindingOccurrenceKey, sourceOwnerForRuntimeElementId,
   type CompiledDslDocument, type DslReferencePickTarget,
   type ScalarExpressionResolvedGeometryTarget, type WholeMeasurementSourceOwner, type ScalarEvaluation,type TypedScalarExpression,
@@ -574,6 +575,54 @@ const measurementCandidateRows = <T extends RuntimeMeasurementTuple>(
   return byReference;
 };
 
+const filterMeasurementAuthoringCandidates=<T extends RuntimeMeasurementTuple>(
+  candidates:readonly ReferencePickCandidate[],rows:ReadonlyMap<string,readonly Representative<T>[]>
+):ReferencePickCandidate[]=>candidates.flatMap(candidate=>{
+  const options=candidate.options.filter(option=>rows.get(referencePickReferenceKey(option.reference))?.some(row=>row.presented&&row.candidateId===candidate.elementId));
+  return options.length?[{...candidate,options}]:[];
+});
+
+/** The completed authoring path needs only the canonical occurrence and
+ * execution position of the selected source call. Neither the existing
+ * measurement nor the prospective tuple must yield a number. */
+export const measurementCompletedAuthoringCandidates=(
+  compiled:CompiledDslDocument,target:DslReferencePickTarget,prepared:PreparedRustEvaluation,
+  evaluation:EvaluationResult,candidates:readonly ReferencePickCandidate[]
+):ReferencePickCandidate[]=>{
+  const checked=parameterMeasurementCheckedSourceAtTarget(compiled,target)??wholeMeasurementCheckedSourceAtTarget(compiled,target);
+  if(!checked||!prepared.rustEligible||!compiled.document)return [];
+  const {source,documentId,definition,calls}=checked;
+  const ownerId=source.sourceAnchor.statementId,index=source.sourceAnchor.statementIndex;
+  const origins=compiled.moduleMaterialization?.originByRuntimeElementId;
+  const occurrences:RuntimeMeasurementTuple[]=[];
+  const callOwners=definition?[...(origins?.values()??[])].filter(origin=>origin.kind==="moduleInstance"&&origin.moduleDefinitionIdentity?.documentId===documentId&&origin.moduleDefinitionIdentity.localIdentity===definition.statementId):[];
+  if(definition&&(!calls.length||callOwners.length!==calls.length))return [];
+  for(const call of definition?calls:[undefined]){
+    const sourceInstancePath=call?.sourceInstancePath??[],runtimeInstancePath=call?.runtimeInstancePath??[];
+    if(call&&callOwners.filter(origin=>origin.sourceIdentity?.documentId===call.instanceDocumentId&&origin.sourceIdentity.localIdentity===call.instanceId&&
+      samePath(origin.instancePath,sourceInstancePath)&&samePath(origin.runtimeInstancePath,runtimeInstancePath)).length!==1)return [];
+    let sourceOrder:number;
+    if(source.site.kind==="binding"){
+      const bindingId=definition?moduleScalarBindingIdFor(runtimeInstancePath,definition.statementId,ownerId):bindingIdForStableStatementId(ownerId);
+      const declarationId=definition?moduleScalarDeclarationVersionIdFor(runtimeInstancePath,definition.statementId,ownerId):ownerId;
+      const version=runtimeBindingPublicationPlan(compiled,prepared,bindingId);
+      if(!version||version.declarationId!==declarationId||version.declaredType.kind!=="number"||typeof version.sourceOrder!=="number")return [];
+      sourceOrder=version.sourceOrder;
+    }else{
+      const key=source.site.parameterKey;
+      const hits=definition?[...(origins??[])].filter(([,origin])=>origin.kind==="moduleBody"&&origin.sourceIdentity?.documentId===documentId&&origin.sourceIdentity.localIdentity===ownerId&&origin.sourceStatementIndex===index&&
+        origin.moduleDefinitionIdentity?.documentId===documentId&&origin.moduleDefinitionIdentity.localIdentity===definition.statementId&&
+        samePath(origin.instancePath,sourceInstancePath)&&samePath(origin.runtimeInstancePath,runtimeInstancePath)):[];
+      const elementId=definition?(hits.length===1?hits[0]?.[0]:undefined):compiled.sourceElementsByStatementIndex.get(index)?.id;
+      if(!elementId||!definition&&origins?.has(elementId)||prepared.input.scalarExpressionPayload?.numericBindings.filter(row=>row.elementId===elementId&&row.parameterKey===key).length!==1)return [];
+      sourceOrder=compiled.scalarExecutionPositionByRuntimeElementId?.get(elementId)??index;
+    }
+    occurrences.push({sourceInstancePath,runtimeInstancePath,sourceOrder,operands:[]});
+  }
+  const rows=measurementCandidateRows(compiled,{source,documentId,...(definition?{definitionId:definition.statementId}:{}),occurrences},target,candidates,prepared,evaluation,true);
+  return filterMeasurementAuthoringCandidates(candidates,rows);
+};
+
 export const measurementReplacementProposals = (
   compiled: CompiledDslDocument, receipt: MeasurementExecutionReceipt, target: DslReferencePickTarget,
   prepared: PreparedRustEvaluation, evaluation: EvaluationResult, candidates: readonly ReferencePickCandidate[]
@@ -722,7 +771,7 @@ export const measurementDraftCandidateCompiled = (compiled: CompiledDslDocument)
 };
 
 const measurementDraftRuntimeTupleFor = (
-  compiled:CompiledDslDocument,prepared:PreparedRustEvaluation,evaluation:EvaluationResult
+  compiled:CompiledDslDocument,prepared:PreparedRustEvaluation,evaluation:EvaluationResult,authoringSourceOnly=false
 ):MeasurementDraftReceipt<RuntimeMeasurementTuple>|null=>{
   const draft=compiled.unassignedReferenceDraft;
   const proof=draft?.measurementSource??draft?.parameterMeasurementSource;
@@ -737,7 +786,7 @@ const measurementDraftRuntimeTupleFor = (
      compiled.document!==null||context.rootDocumentId!==proof.documentId||source.builtin!==proof.builtin||
      source.sourceAnchor.scopeId!==proof.scopeId||source.sourceAnchor.statementId!==ownerId||
      ownerId===undefined||!draft.excludedStatementIds.has(ownerId)|| source.slots.filter(slot=>slot.state==="hole").length!==proof.slots.length ||
-     source.slots.filter(slot=>slot.state==="occupied").length!==proof.fixedOperands.length||evaluation.errors.length)return null;
+     source.slots.filter(slot=>slot.state==="occupied").length!==proof.fixedOperands.length||!authoringSourceOnly&&evaluation.errors.length)return null;
   const origins=execution.moduleMaterialization?.originByRuntimeElementId;
   const calls=[...(origins?.values()??[])].filter(origin=>origin.kind==="moduleInstance" &&
     origin.moduleDefinitionIdentity?.documentId===proof.documentId && origin.moduleDefinitionIdentity.localIdentity===proof.definitionId);
@@ -779,7 +828,7 @@ const measurementDraftRuntimeTupleFor = (
         runtimeTarget:{statementId:runtimeId,statementIndex:authoredIndex,geometryType:
           fixed.geometryInterface==="point"&&!fixed.pointKey&&!fixed.endpointKey?"point":"line",stagePath:fixed.stagePath,
           ...(fixed.pointKey?{pointKey:fixed.pointKey}:{})},expectedInterface:fixed.endpointKey?"path":fixed.geometryInterface,...(fixed.endpointKey?{endpointKey:fixed.endpointKey}:{})};
-      if(!resolve(operand,index))return null;
+      if(!authoringSourceOnly&&!resolve(operand,index))return null;
       operands.push(operand);
     }
     occurrences.push({sourceInstancePath,runtimeInstancePath,sourceOrder:index,operands});
@@ -789,6 +838,19 @@ const measurementDraftRuntimeTupleFor = (
   if(!proof.definitionId&&!stageIdentity)return null;
   return {source,documentId:proof.documentId,...(proof.definitionId?{definitionId:proof.definitionId}:{}),occurrences,
     excludedStatementIds:draft.excludedStatementIds,...(stageIdentity?{stageIdentity}:{})};
+};
+
+/** Source-only authoring still requires the exact selected operand and
+ * every current runtime occurrence. The existing candidate row owner
+ * validates geometry/stage/identity; it does not evaluate the future tuple. */
+export const measurementDraftAuthoringCandidates=(
+  authored:CompiledDslDocument,candidate:CompiledDslDocument,target:DslReferencePickTarget,
+  prepared:PreparedRustEvaluation,evaluation:EvaluationResult,candidates:readonly ReferencePickCandidate[]
+):ReferencePickCandidate[]=>{
+  const receipt=measurementDraftRuntimeTupleFor(authored,prepared,evaluation,true);
+  if(!receipt)return [];
+  const rows=measurementCandidateRows(candidate,receipt,target,candidates,prepared,evaluation,true);
+  return filterMeasurementAuthoringCandidates(candidates,rows);
 };
 
 /** Exact source/runtime occurrence proof is common. Only a scalar owner

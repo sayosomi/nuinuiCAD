@@ -148,6 +148,29 @@ describe("#1761 selected reference candidates", () => {
     expect(browse.some(item => item.elementId === named.id)).toBe(true);
   });
 
+  it("excludes retained failed geometry from source reference selection without losing independent rows", () => {
+    const source = [
+      "nui 1",
+      "point A = coordinate(x: 0, y: 0)",
+      "point B = coordinate(x: 10, y: 0)",
+      "point C = offset(from: A, dx: 1, dy: 2)"
+    ].join("\n");
+    const compiled = compileSource(source);
+    const evaluation = evaluateSource(compiled);
+    const target = targetAt(source, compiled, "from: A", "from: ");
+    const a = compiled.document!.elements.find(element => element.name === "A")!;
+    const b = compiled.document!.elements.find(element => element.name === "B")!;
+    expect(evaluation.computedGeometry.has(a.id)).toBe(true);
+    const candidates = referencePickCandidates({
+      compiled, target, evaluation: {
+        ...evaluation,
+        errors: [{ elementId: a.id, message: "failed authoring row" }] as EvaluationResult["errors"]
+      }
+    });
+    expect(candidates.some(candidate => candidate.elementId === a.id)).toBe(false);
+    expect(candidates.some(candidate => candidate.elementId === b.id)).toBe(true);
+  });
+
   it("refuses noncurrent presentation, unavailable geometry and generated rows", () => {
     const source = [
       "nui 1",

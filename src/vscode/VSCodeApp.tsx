@@ -550,7 +550,7 @@ export const VSCodeApp = ({ api }: { api: VscodeWebviewApi }) => {
   const evaluateReferencePickCandidate = useCallback((compiled: LastGoodDslDocument) =>
     evaluateElementsWithEngine(compiled.document.elements, buildEvaluationOptions({
       compiledDocument: compiled,
-      evaluationLimitIndex: compiled.document.evaluationLimitIndex
+      evaluationLimitIndex: compiled.document.evaluationLimitIndex,purpose:"canvas-authoring"
     }), rustTransport.transport), [rustTransport]);
   useEffect(() => () => rustTransport.dispose(), [rustTransport]);
   useEffect(() => {
@@ -579,7 +579,7 @@ export const VSCodeApp = ({ api }: { api: VscodeWebviewApi }) => {
   const localEvaluationLimit = authoringDraft?.document.evaluationLimitIndex ?? evaluationLimitIndex;
   const localEvaluationRevision = authoringDraft ? currentSourceRevision : compiledDocumentRevision;
   const evaluationOptions = useMemo(
-    () => buildEvaluationOptions({ compiledDocument: localEvaluationDocument, evaluationLimitIndex: localEvaluationLimit }),
+    () => buildEvaluationOptions({ compiledDocument: localEvaluationDocument, evaluationLimitIndex: localEvaluationLimit,purpose:"canvas-authoring" }),
     [localEvaluationDocument, localEvaluationLimit]
   );
   const currentHostGraph = useMemo(() => {

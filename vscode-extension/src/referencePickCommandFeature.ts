@@ -131,6 +131,7 @@ type ActiveReferencePick = {
   graphPickResult?: import("../../src/vscode/referencePickProtocol").VscodeReferencePickStartedResult;
   requiresPublishedCandidateGraph?: true;
   startedDraftCanvasFence?: () => boolean;
+  authoringOpeningFence?:()=>boolean;
   startHandling?: Promise<void>;
   confirmClaimed?: true;
   initialDraftReferences?: readonly CanonicalGeometrySourceReference[];
@@ -1363,7 +1364,12 @@ export const registerVscodeReferencePickFeature = ({
       const nativeFences:Array<()=>boolean>=[];
       const recordNativeFence=process instanceof RustEvaluationProcess?(fence:()=>boolean)=>{nativeFences.push(fence);}:undefined;
       if(!rustTransport)return false;
-      const valid=await (editVerification==="terminal"?terminalGraph!.verifyCompletion(plan.replacement,direct,process,recordNativeFence):
+      const sourceOnly=process instanceof RustEvaluationProcess;
+      const valid=await (sourceOnly?current.authoringOpeningFence?.()&&(
+        editVerification==="terminal"?terminalGraph!.verifyCompletion(plan.replacement,direct,process,recordNativeFence):
+        editVerification==="repair"?host.verifyPartialRepairPickCompletion(document,plan,structured,process,recordNativeFence):
+        editVerification==="draft"?host.verifyDraftReferencePickAuthoringEdit(document,plan,recordNativeFence):
+        host.verifyCompletedReferencePickAuthoringEdit(document,plan,editVerification,recordNativeFence)):editVerification==="terminal"?terminalGraph!.verifyCompletion(plan.replacement,direct,process,recordNativeFence):
         editVerification==="draft"?host.verifyUnassignedReferencePickCompletion(document,plan,
           graphSemantic&&freshTarget&&isConstructionDraftGraphPick(graphSemantic.compiled,freshTarget)?structured:direct,process,recordNativeFence):
         editVerification==="module-scalar"?host.verifyCompletedModuleScalarArgumentPickCompletion(document,plan,process,recordNativeFence):
@@ -1374,7 +1380,7 @@ export const registerVscodeReferencePickFeature = ({
         editVerification==="repair"?host.verifyPartialRepairPickCompletion(document,plan,structured,process,recordNativeFence):
         host.verifyCompletedStagePointReferencePickCompletion(document,plan,structured,process,recordNativeFence));
       const isCurrent=()=>active===current&&document.version===current.documentVersion&&document.getText()===capturedSource&&current.endpoint.isAuthoritativeReady()&&
-        (!(process instanceof RustEvaluationProcess)||nativeFences.length>0&&nativeProcess?.()===process&&nativeFences.every(fence=>fence()));
+        (!(process instanceof RustEvaluationProcess)||nativeFences.length>0&&nativeProcess?.()===process&&nativeFences.every(fence=>fence())&&(!sourceOnly||!!current.authoringOpeningFence?.()));
       if(!valid||!isCurrent())return false;
       return process instanceof RustEvaluationProcess?{isCurrent}:true;
     }:undefined;
@@ -1421,12 +1427,14 @@ export const registerVscodeReferencePickFeature = ({
             const process=nativeProcess?.();
             const nativeOpening=process instanceof RustEvaluationProcess?await terminalGraph.acquireNativeOpening(process):undefined;
             if(process instanceof RustEvaluationProcess&&!nativeOpening)throw new Error("Unproved terminal native opening");
+            if(nativeOpening)current.authoringOpeningFence=nativeOpening.live;
             const evaluation=nativeOpening?.evaluation??await evaluatePreparedRust(terminalGraph.runtime.preparedRustEvaluation,rustTransport);
             if (!(await terminalGraph.verify()) || active !== current || !current.endpoint.isAuthoritativeReady() || nativeOpening&&!nativeOpening.live()) {
               throw new Error("Terminal Pick changed during evaluation");
             }
             const graphSnapshot = projectReferencePickGraphSnapshot({
-              request: message, semantic: graphSemantic, evaluation, terminal: terminalGraph
+              request: message, semantic: graphSemantic, evaluation, terminal: terminalGraph,
+              ...(nativeOpening?{authoringSourceOnly:true as const}:{})
             });
             if (!graphSnapshot || !graphSnapshot.result.candidateReferences.length ||
                 active !== current || !current.endpoint.isAuthoritativeReady()) throw new Error("Terminal Pick projection unavailable");
@@ -1462,7 +1470,7 @@ export const registerVscodeReferencePickFeature = ({
           // materialization. A completed typed mutation still needs one exact
           // native request frame, not a synthetic imported-module runtime.
           const localCompletedPrepared=(completedStagePick||occupiedConstructionPick||completedModuleScalarArgumentPick||completedModuleExportPick||completedModuleArgumentPick||measurementPick)&&!runtime&&isLastGoodDslDocument(pickCompiled)
-            ? prepareRustEvaluation(pickCompiled.document.elements,buildEvaluationOptions({compiledDocument:pickCompiled,evaluationLimitIndex:undefined}))
+            ? prepareRustEvaluation(pickCompiled.document.elements,buildEvaluationOptions({compiledDocument:pickCompiled,evaluationLimitIndex:undefined,purpose:"canvas-authoring"}))
             : undefined;
           const prepared=runtime?.preparedRustEvaluation??localCompletedPrepared;
           if (!prepared?.rustEligible || !rustTransport) throw new Error("Graph runtime transport unavailable");
@@ -1481,6 +1489,7 @@ export const registerVscodeReferencePickFeature = ({
             partialRepair&&freshTarget?await host.acquireNativePartialRepairOpening(openingExecution,freshTarget,process,openingCurrent):
             await host.acquireNativePickOpening(graphSemantic.compiled,openingExecution,prepared,process,openingCurrent,freshTarget??undefined):undefined;
           if(process instanceof RustEvaluationProcess&&!nativeOpening)throw new Error("Unproved native candidate opening");
+          if(nativeOpening)current.authoringOpeningFence=nativeOpening.live;
           const evaluation = nativeOpening?.evaluation??await (reuse?.(graphSemantic, prepared) ?? (occupiedConstructionPick||completedModuleScalarArgumentPick||completedModuleExportPick||completedModuleArgumentPick||completedStagePick
             ? evaluateStructuredPick(prepared,rustTransport) : evaluatePreparedRust(prepared, rustTransport)));
           const latest = await graphSemanticSnapshotFor(current.editor.document, current.normalizedSourceOffset);
@@ -1499,7 +1508,7 @@ export const registerVscodeReferencePickFeature = ({
             ? await host.prepareStageReferencePublicationProof(graphSemantic.compiled,freshTarget,prepared,evaluation,
                 witness=>evaluateStructuredPick(witness,rustTransport),
                 ()=>active===current&&current.editor.document.getText()===capturedSource&&(!verify||!!graphStillCurrent?.())) : undefined;
-          if(completedStagePick&&!stagePublicationProof)throw new Error("Unproved stage numeric publication");
+          if(completedStagePick&&!nativeOpening&&!stagePublicationProof)throw new Error("Unproved stage numeric publication");
           const immutableValuePublicationProof=nativeOpening?nativeOpening.immutableValuePublicationProof:(occupiedConstructionPick||graphDraftPick)&&freshTarget&&host&&
             (occupiedConstructionPickSource(graphSemantic.compiled,freshTarget)?.slotKind==="pure"||
               occupiedImmutableGeometryReferenceSource(graphSemantic.compiled,freshTarget))
@@ -1512,6 +1521,7 @@ export const registerVscodeReferencePickFeature = ({
           }
           if(nativeOpening&&!nativeOpening.live())throw new Error("Stale native candidate frame");
           const graphSnapshot = projectReferencePickGraphSnapshot({ request: message, semantic: graphSemantic, evaluation,
+            ...(nativeOpening?{authoringSourceOnly:true as const}:{}),
             ...(stagePublicationProof?{stagePublicationProof}:{}),
             ...(immutableValuePublicationProof!==undefined?{immutableValuePublicationProof}:{}),
             ...(localCompletedPrepared?{localCompletedFrame:true as const}:{}),

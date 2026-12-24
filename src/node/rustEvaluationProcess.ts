@@ -40,6 +40,9 @@ export class RustEvaluationProcess {
   private terminated = false;
   private readonly receipts = new WeakMap<NativeEvaluationWireReceipt, WireRecord>();
   private readonly dispatchedInvocations = new WeakSet<object>();
+  // At most the latest two native evaluations. Reuse only after verifying
+  // the exact compiler input bytes against the original process invocation.
+  private recentEvaluationReceipts:{receipt:NativeEvaluationWireReceipt;invocation:object}[]=[];
 
   constructor(binaryPath: string, dependencies: RustEvaluationProcessDependencies = {}) {
     const spawnProcess = dependencies.spawnProcess ?? spawn;
@@ -82,14 +85,22 @@ export class RustEvaluationProcess {
   }
 
   request(input: unknown): Promise<unknown> {
-    return this.requestEnvelope(this.evaluationEnvelope(input)).then(payload => this.checkLabelPresentation(payload));
+    return this.attestEvaluation(input,{}).then(receipt=>receipt.payload);
   }
 
-  /** Only explicit edit-proof consumers request wire custody. Ordinary
-   * Canvas evaluation/export does not retain an extra wire frame. The
-   * receipt is issued at the correlated process response, not by a caller
-   * supplying a payload or a repeatable arbitrary evaluation callback. */
-  async requestWithWireReceipt(input: unknown, invocation: object): Promise<NativeEvaluationWireReceipt> {
+  /** A fresh explicit proof request cannot borrow an earlier invocation.
+   * The read-only authoring candidate path may separately request a cached
+   * receipt for the identical compiler input and its current graph. */
+  requestWithWireReceipt(input: unknown, invocation: object): Promise<NativeEvaluationWireReceipt> {
+    return this.attestEvaluation(input,invocation);
+  }
+
+  reusableEvaluationWireReceipt(input:unknown){
+    return this.recentEvaluationReceipts.find(({receipt,invocation})=>
+      RustEvaluationProcess.prototype.verifyWireReceipt.call(this,receipt,input,invocation).status==="correlated-native-response");
+  }
+
+  private async attestEvaluation(input:unknown,invocation:object):Promise<NativeEvaluationWireReceipt>{
     // The observation owner supplies a fresh opaque identity before dispatch.
     // An equal input and genuine earlier response cannot identify this call.
     if (!invocation || typeof invocation !== "object" || this.dispatchedInvocations.has(invocation))
@@ -102,6 +113,8 @@ export class RustEvaluationProcess {
       this.receipts.set(receipt, { invocation, request, response });
     });
     if (!receipt) throw new Error("Native evaluation did not issue a wire receipt");
+    if(!this.disposed&&!this.terminated)this.recentEvaluationReceipts=[{receipt,invocation},...this.recentEvaluationReceipts]
+      .sort((a,b)=>b.receipt.requestId-a.receipt.requestId).slice(0,2);
     return receipt;
   }
 
@@ -177,6 +190,7 @@ export class RustEvaluationProcess {
   dispose(): void {
     if (this.disposed) return;
     this.disposed = true;
+    this.recentEvaluationReceipts=[];
     this.rejectAll(new Error("evaluation_stdio disposed"));
     this.lines.close();
     this.killChild();
@@ -212,6 +226,7 @@ export class RustEvaluationProcess {
   private terminate(error: Error, kill = true): void {
     if (this.disposed || this.terminated) return;
     this.terminated = true;
+    this.recentEvaluationReceipts=[];
     this.rejectAll(error);
     this.lines.close();
     if (kill) this.killChild();

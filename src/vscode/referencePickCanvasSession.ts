@@ -1,6 +1,6 @@
 import { occupiedImmutableGeometryValueReceipt, draftImmutableGeometryValuePublicationMatches, occupiedPureConstructionPublicationMatches, type StructuredRuntimePublicationProof } from "./referencePickStructuredReceipt";
 import { completedStagePointReceiptFor, completedStagePointProposals } from "./referencePickStageReceipt";
-import { measurementExecutionReceiptFor, measurementReplacementProposals, measurementDraftTupleReceiptFor, parameterMeasurementDraftTupleReceiptFor, measurementDraftReplacementProposals, measurementDraftCandidateCompiled,measurementParameterExecutionReceiptFor,measurementParameterReplacementProposals } from "./referencePickMeasurementReceipt";
+import { measurementCompletedAuthoringCandidates, measurementDraftAuthoringCandidates, measurementExecutionReceiptFor, measurementReplacementProposals, measurementDraftTupleReceiptFor, parameterMeasurementDraftTupleReceiptFor, measurementDraftReplacementProposals, measurementDraftCandidateCompiled,measurementParameterExecutionReceiptFor,measurementParameterReplacementProposals } from "./referencePickMeasurementReceipt";
 import { prepareRustEvaluation } from "../geometry/rustEvaluationRunner";
 import { buildEvaluationOptions } from "../geometry/productionEvaluationContext";
 import { isLastGoodDslDocument } from "@nuinuicad/nui-language/document";
@@ -52,6 +52,7 @@ import {
   referencePickAuthoredReferenceKey,
   referencePickAuthoredText,
   referencePickSeedReferences,
+  referencePickNumericPropertyDraftFor,
   referencePickTargetMatchesProof,
   isCanonicalReferencePickReference,
   isValidNumericReferencePickCandidate,
@@ -575,7 +576,8 @@ export const startVscodeReferencePickCanvasSession = ({
   stagePublicationProof,
   immutableValuePublicationProof,
   requireCandidates = false,
-  browseOnly = false
+  browseOnly = false,
+  authoringSourceOnly=false
 }: {
   request: VscodeReferencePickStartRequest;
   authoritativeDocumentUri: string;
@@ -590,6 +592,9 @@ export const startVscodeReferencePickCanvasSession = ({
   /** Probe a pinned authority before falling back to incomplete-source projection. */
   requireCandidates?: boolean;
   browseOnly?: boolean;
+  /** Host-verified current native candidate. Validate source reference roles,
+   * not the numeric outcome of a future Source edit. */
+  authoringSourceOnly?:boolean;
 }): {
   session: VscodeReferencePickCanvasSession | null;
   result: VscodeReferencePickResult;
@@ -775,7 +780,7 @@ export const startVscodeReferencePickCanvasSession = ({
     (exactMarkedSlot?.structuredSlot&&
       (exactMarkedSlot.structuredSlot.field===undefined||exactMarkedSlot.structuredSlot.field==="point"))):
     completedModuleArgumentSourceAt(compiled,target)||occupiedConstructionPickSource(compiled,target);
-  if(!authoringDraft&&occupiedConstructionPickSource(compiled,target)?.slotKind==="pure"&&
+  if(!authoringSourceOnly&&!authoringDraft&&occupiedConstructionPickSource(compiled,target)?.slotKind==="pure"&&
     (candidateCompiled!==compiled||!isLastGoodDslDocument(compiled)||
       !occupiedPureConstructionPublicationMatches(compiled,target,candidateEvaluation,immutableValuePublicationProof)))return {session:null,result:rejected("rejected")};
   const context=graphDraft?.moduleRuntimeContext??candidateCompiled.moduleRuntimeContext;
@@ -828,7 +833,14 @@ export const startVscodeReferencePickCanvasSession = ({
       return options.length?[{...candidate,options}]:[];
     });
   }
-  if (measurementDraft) {
+  if(measurementDraft&&authoringSourceOnly){
+    const execution=compiled.unassignedReferenceDraft?.compiled;
+    if(!authoringDraft||!execution||!isLastGoodDslDocument(execution))return {session:null,result:rejected("stale")};
+    const prepared=prepareRustEvaluation(execution.document.elements,buildEvaluationOptions({compiledDocument:execution,evaluationLimitIndex:undefined,purpose:"canvas-authoring"}));
+    candidates=measurementDraftAuthoringCandidates(compiled,candidateCompiled,target,prepared,candidateEvaluation,candidates);
+    if(!candidates.length)return {session:null,result:rejected("rejected")};
+  }
+  if (measurementDraft&&!authoringSourceOnly) {
     const execution=compiled.unassignedReferenceDraft?.compiled;
     if(!authoringDraft||!execution||!isLastGoodDslDocument(execution))return {session:null,result:rejected("stale")};
     const prepared=prepareRustEvaluation(execution.document.elements,buildEvaluationOptions({compiledDocument:execution,evaluationLimitIndex:undefined}));
@@ -847,7 +859,13 @@ export const startVscodeReferencePickCanvasSession = ({
     if(!candidates.length)return {session:null,result:rejected("rejected")};
   }
   const parameterMeasurement=parameterMeasurementCheckedSourceAtTarget(compiled,target);
-  if (parameterMeasurement||wholeMeasurementCheckedSourceAtTarget(compiled, target)) {
+  if(authoringSourceOnly&&(parameterMeasurement||wholeMeasurementCheckedSourceAtTarget(compiled,target))){
+    if(candidateCompiled!==compiled||!isLastGoodDslDocument(compiled))return {session:null,result:rejected("stale")};
+    const prepared=prepareRustEvaluation(compiled.document.elements,buildEvaluationOptions({compiledDocument:compiled,evaluationLimitIndex:undefined,purpose:"canvas-authoring"}));
+    candidates=measurementCompletedAuthoringCandidates(compiled,target,prepared,candidateEvaluation,candidates);
+    if(!candidates.length)return {session:null,result:rejected("rejected")};
+  }
+  if (!authoringSourceOnly&&(parameterMeasurement||wholeMeasurementCheckedSourceAtTarget(compiled, target))) {
     // Graph-backed exact measurements use the same actual stage/occurrence
     // tuple proof at presentation and at native prewrite. No seed-only bypass.
     if (candidateCompiled !== compiled || !isLastGoodDslDocument(compiled))
@@ -869,14 +887,14 @@ export const startVscodeReferencePickCanvasSession = ({
   if (completedStagePointSlotForTarget(compiled,target)) {
     if(candidateCompiled!==compiled||!isLastGoodDslDocument(compiled))return {session:null,result:rejected("stale")};
     const prepared=prepareRustEvaluation(compiled.document.elements,buildEvaluationOptions({compiledDocument:compiled,evaluationLimitIndex:undefined}));
-    const receipt=completedStagePointReceiptFor(compiled,target,prepared,candidateEvaluation,stagePublicationProof);
+    const receipt=authoringSourceOnly?completedStagePointSlotForTarget(compiled,target):completedStagePointReceiptFor(compiled,target,prepared,candidateEvaluation,stagePublicationProof);
     if(!receipt)return {session:null,result:rejected("rejected")};
-    const proposals=completedStagePointProposals(compiled,receipt,candidates,candidateEvaluation);
+    const proposals=completedStagePointProposals(compiled,receipt,candidates,candidateEvaluation,authoringSourceOnly);
     candidates=candidates.flatMap(candidate=>{
       const options=candidate.options.filter(option=>proposals.get(referencePickReferenceKey(option.reference))?.candidateIds.has(candidate.elementId));
       return options.length?[{...candidate,options}]:[];
     });
-    if(!candidates.length || ![...proposals.values()].some(proposal=>receipt.source.occurrences.every((row,i)=>proposal.selectedIds[i]===row.pointIds[receipt.slot.ordinal])))
+    if(!candidates.length || !authoringSourceOnly&&![...proposals.values()].some(proposal=>receipt.source.occurrences.every((row,i)=>proposal.selectedIds[i]===row.pointIds[receipt.slot.ordinal])))
       return {session:null,result:rejected("rejected")};
   }
   const authorizedCandidateReferences = referencePickCandidateReferences(candidates);
@@ -907,13 +925,10 @@ export const startVscodeReferencePickCanvasSession = ({
   const transformationTarget = candidateTarget.syntax === "transformationTarget";
   // Validate authored prefixes even when the host supplies an explicit draft.
   // An invalid or unavailable prefix must never turn into an empty selection.
-  if (transformationTarget && (
-    !authoredSeeds ||
-    !canonicalAuthoredSeeds ||
-    canonicalAuthoredSeeds.some((reference) =>
-      !reference || !candidateReferenceKeys.has(referencePickReferenceKey(reference))
-    )
-  )) return { session: null, result: rejected("rejected") };
+  const authoredUnavailableSingle=!!(authoringSourceOnly&&candidateTarget.multiplicity==="single"&&authoredSeeds?.length===1&&
+    request.initialDraftReferences?.length===1&&
+    referencePickAuthoredReferenceKey(authoredSeeds[0]!)===referencePickAuthoredReferenceKey(request.initialDraftReferences[0]!)&&
+    canonicalAuthoredSeeds?.[0]===null&&referencePickSourceIdentityAtTarget(compiled,target,authoredSeeds[0]!));
   const canonicalExplicitSeeds = request.initialDraftReferences !== undefined
     ? canonicalizeSeeds(request.initialDraftReferences)
     : null;
@@ -923,7 +938,7 @@ export const startVscodeReferencePickCanvasSession = ({
     request.initialDraftReferences?.length===1&&authoredSeeds?.length===1&&request.initialDraftReferences.every(isCanonicalReferencePickReference)&&
     referencePickAuthoredReferenceKey(request.initialDraftReferences[0]!)===referencePickAuthoredReferenceKey(authoredSeeds[0]!)&&
     canonicalExplicitSeeds?.[0]===null);
-  const oldValueWithoutDrawable=authoredImmutableSeed&&(
+  const oldValueWithoutDrawable=authoredUnavailableSingle||authoredImmutableSeed&&(
     authoringDraft&&!!pureDraft?draftImmutableGeometryValuePublicationMatches(compiled,target,candidateEvaluation,immutableValuePublicationProof):
     !authoringDraft&&!candidateSnapshot&&evaluationIsCurrent&&candidateCompiled===compiled&&isLastGoodDslDocument(compiled)&&
       !!occupiedImmutableGeometryValueReceipt(compiled,target,candidateEvaluation,immutableValuePublicationProof));
@@ -941,11 +956,19 @@ export const startVscodeReferencePickCanvasSession = ({
   if(exactListSeeds&&isLastGoodDslDocument(compiled)){
     listValueReceipts=canonicalExplicitSeeds!.every((seed,i)=>{
       if(seed)return candidateReferenceKeys.has(referencePickReferenceKey(seed));
-      if(!occupiedImmutableGeometryValueReceipt(compiled,target,candidateEvaluation,immutableValuePublicationProof,i))return false;
+      if(!(authoringSourceOnly&&referencePickSourceIdentityAtTarget(compiled,target,explicit![i]!))&&
+         !occupiedImmutableGeometryValueReceipt(compiled,target,candidateEvaluation,immutableValuePublicationProof,i))return false;
       retainedImmutableReferences.push(explicit![i]!);return true;
     });
     if(!listValueReceipts)retainedImmutableReferences.length=0;
   }
+  if (transformationTarget && !authoredUnavailableSingle && !(authoringSourceOnly&&listValueReceipts) && (
+    !authoredSeeds ||
+    !canonicalAuthoredSeeds ||
+    canonicalAuthoredSeeds.some((reference) =>
+      !reference || !candidateReferenceKeys.has(referencePickReferenceKey(reference))
+    )
+  )) return { session: null, result: rejected("rejected") };
   if (
     !oldValueWithoutDrawable && !listValueReceipts && request.initialDraftReferences !== undefined &&
     (
@@ -980,7 +1003,13 @@ export const startVscodeReferencePickCanvasSession = ({
         referencePickReferenceKey(option.reference) === referencePickReferenceKey(initialNumericDraft.reference)
       ))
     : undefined;
-  if (initialNumericDraft) {
+  const authoredNumeric=referencePickNumericPropertyDraftFor(request.targetProof,authoredRoles);
+  const unavailableNumeric=!!(authoringSourceOnly&&initialNumericDraft&&authoredNumeric&&
+    candidateTarget.role==="numericPropertyBase"&&
+    referencePickAuthoredReferenceKey(initialNumericDraft.reference)===referencePickAuthoredReferenceKey(authoredNumeric.reference)&&
+    initialNumericDraft.property===authoredNumeric.property&&referencePickSourceIdentityAtTarget(compiled,target,initialNumericDraft.reference)&&
+    !matchingNumericCandidate);
+  if (initialNumericDraft&&!unavailableNumeric) {
     if (
       candidateTarget.role !== "numericPropertyBase" ||
       !candidateTarget.numericProperty ||

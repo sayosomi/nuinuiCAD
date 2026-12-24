@@ -2546,7 +2546,7 @@ describe("#2570 S2a registered transformCopy slot command (contract fixture)", (
         const retired = waitForPickRetirement(idleListenerCount);
         const wire=mocks.actualNativeRustProcess&&vi.spyOn(mocks.actualNativeRustProcess,"requestWithWireReceipt");
         try{await emit({ ...result, status: "confirmed", resultKind: "geometry", references: [{ base, ...(pointKey ? { pointKey } : {}) }] });
-          await retired;if(nativeMode)expect(wire).toHaveBeenCalledTimes(step<order.length-1?4:3);
+          await retired;if(nativeMode)expect(wire).toHaveBeenCalledTimes(0);
         }finally{wire?.mockRestore();}
         edits.push({ from, to, text: values[ordinal]! });
         expect(patches).toEqual(edits);
@@ -6582,7 +6582,7 @@ describe("#2570 S2a registered transformCopy slot command (contract fixture)", (
         const result=request.graphSnapshot!.result,chosen=result.numericCandidates?.find(item=>item.reference.base==="Rail"&&item.properties.includes("length"));expect(chosen).toBeDefined();
         const retired=waitForPickRetirement(idle);await emit(result);
         const wire=vi.spyOn(mocks.actualNativeRustProcess!,"requestWithWireReceipt");
-        try{await emit({...result,status:"confirmed",resultKind:"numericProperty",reference:chosen!.reference,property:"length"});await retired;expect(wire).toHaveBeenCalledTimes(2);}finally{wire.mockRestore();}
+        try{await emit({...result,status:"confirmed",resultKind:"numericProperty",reference:chosen!.reference,property:"length"});await retired;expect(wire).toHaveBeenCalledTimes(0);}finally{wire.mockRestore();}
         const replacement="Rail#length",filled=source.slice(0,from)+replacement+source.slice(from+old.length);expect(doc.getText()).toBe(filled);expect(patches).toEqual([{from,to:from+old.length,text:replacement}]);
         const complete=await currentCompleted(filled),native=evaluationPayloadToResult(await rust.evaluate(complete.document.elements,buildEvaluationOptions({compiledDocument:complete,evaluationLimitIndex:undefined})));
         expect(native.errors).toEqual([]);const rows=[...native.computedGeometry.values()].filter(row=>row.name===(site==="text"?"Note":"Trial"));expect(rows).toHaveLength(6);
@@ -6607,7 +6607,7 @@ describe("#2570 S2a registered transformCopy slot command (contract fixture)", (
         const result=request.graphSnapshot!.result,chosen=result.numericCandidates?.find(item=>item.reference.base==="Rail"&&item.properties.includes("length"));expect(chosen).toBeDefined();
         const retired=waitForPickRetirement(idle);await emit(result);
         const wire=vi.spyOn(mocks.actualNativeRustProcess!,"requestWithWireReceipt");
-        try{await emit({...result,status:"confirmed",resultKind:"numericProperty",reference:chosen!.reference,property:"length"});await retired;expect(wire).toHaveBeenCalledTimes(2);}finally{wire.mockRestore();}
+        try{await emit({...result,status:"confirmed",resultKind:"numericProperty",reference:chosen!.reference,property:"length"});await retired;expect(wire).toHaveBeenCalledTimes(0);}finally{wire.mockRestore();}
         const replacement="Rail#length",filled=source.slice(0,from)+replacement+source.slice(from+old.length);expect(doc.getText()).toBe(filled);expect(patches).toEqual([{from,to:from+old.length,text:replacement}]);
         const complete=await currentCompleted(filled),native=evaluationPayloadToResult(await rust.evaluate(complete.document.elements,buildEvaluationOptions({compiledDocument:complete,evaluationLimitIndex:undefined})));
         expect(native.errors).toEqual([]);const rows=[...native.computedGeometry.values()].filter(row=>row.name==="Trial");expect(rows).toHaveLength(scope==="file"?1:6);
@@ -6625,8 +6625,16 @@ describe("#2570 S2a registered transformCopy slot command (contract fixture)", (
     await setupNative(source,from,old,async({doc,run,replies,emit,patches,pickListenerCount,waitForPickRetirement,currentCompleted,rust,undo})=>{
       const idle=pickListenerCount();await run();
       if(mode==="failed call"){
-        await vi.waitFor(()=>expect(mocks.showErrorMessage).toHaveBeenCalled());
-        expect(replies().some(item=>item.type==="referencePickStartRequest"&&item.graphSnapshot?.result.status==="started")).toBe(false);
+        const outcome=await vi.waitFor(()=>{
+          const result=replies().findLast(item=>item.type==="referencePickStartRequest")?.graphSnapshot?.result;
+          if(result?.status!=="started")throw Error("Await current native candidate outcome");
+          return result;
+        },{timeout:10000});
+        expect(outcome.numericCandidates?.some(row=>row.reference.base==="P")).toBe(false);
+        expect(outcome.numericCandidates?.some(row=>row.reference.base==="Short"&&row.properties.includes("length"))).toBe(true);
+        const retired=waitForPickRetirement(idle);await emit(outcome);
+        // P depends on the failed call argument. It is not a candidate.
+        await emit({...outcome,status:"confirmed",resultKind:"numericProperty",reference:{base:"P"},property:"x"});await retired;
         expect(patches).toEqual([]);expect(doc.getText()).toBe(source);return;
       }
       const request=await vi.waitFor(()=>{const m=replies().findLast(item=>item.type==="referencePickStartRequest");if(!m?.graphSnapshot||m.graphSnapshot.result.status!=="started")throw Error("No numeric property Pick");return m;});
@@ -6649,7 +6657,7 @@ describe("#2570 S2a registered transformCopy slot command (contract fixture)", (
       const complete=await currentCompleted(filled),native=evaluationPayloadToResult(await rust.evaluate(complete.document.elements,buildEvaluationOptions({compiledDocument:complete,evaluationLimitIndex:undefined})));
       expect(native.errors).toEqual([]);expect([...native.computedGeometry.values()].filter(row=>row.name==="Trial").map(row=>row.kind==="point"?row.x:null).sort((a,b)=>Number(a)-Number(b))).toEqual([20,40,60]);
       await undo();expect(doc.getText()).toBe(source);
-    });
+    },undefined,undefined,undefined,undefined,mode==="failed call"?{nativeTransition:true}:undefined);
   });
 
   it.each([false,true])("#2916 nested Text length receiver saved=%s",async saved=>{
@@ -6800,20 +6808,18 @@ describe("#2570 S2a registered transformCopy slot command (contract fixture)", (
       "instance Demo = Ear(S: Settings)\n  instance Other = Ear(S: "+(hidden?"lib::Config(x:1/0)":"Settings")+")");
     await setupNative(source,"Top","<?>",async({run,replies,doc,proof,emit,patches,rust,currentCompleted,pickListenerCount,waitForPickRetirement,undo})=>{
       const idle=pickListenerCount();await run();
-      if(hidden){
-        await vi.waitFor(()=>expect(mocks.showErrorMessage).toHaveBeenCalled());
-        expect(replies().some(item=>item.type==="referencePickStartRequest"&&item.graphSnapshot?.result.status==="started")).toBe(false);
-        expect(patches).toEqual([]);expect(doc.getText()).toBe(source);return;
-      }
+      // Even with a failed Config field, the independently evaluated path A
+      // is a valid candidate if the compiler can prove all its occurrences.
       const request=await vi.waitFor(()=>{const result=replies().findLast(item=>item.type==="referencePickStartRequest")?.graphSnapshot?.result;
-        if(result?.status!=="started")throw Error("No exact shared generated Pick");return result;});
+        if(result?.status!=="started")throw Error("No exact shared generated Pick");return result;},{timeout:10000});
       const selected=request.candidateReferences.find(reference=>reference.base==="A");expect(selected).toBeDefined();
       const retired=waitForPickRetirement(idle);await emit(request);await emit({...request,status:"confirmed",resultKind:"geometry",references:[selected!]});await retired;
       expect(patches).toEqual([{...proof,text:"A"}]);
       const completed=await currentCompleted(doc.getText()),native=evaluationPayloadToResult(await rust.evaluate(completed.document.elements,buildEvaluationOptions({compiledDocument:completed,evaluationLimitIndex:undefined})));
-      expect(native.errors).toEqual([]);expect([...native.computedGeometry.values()].filter(row=>row.name==="Top")).toHaveLength(2);
+      if(hidden)expect(native.errors.length+(native.geometryValueErrors?.length??0)).toBeGreaterThan(0);
+      else{expect(native.errors).toEqual([]);expect([...native.computedGeometry.values()].filter(row=>row.name==="Top")).toHaveLength(2);}
       await undo();expect(doc.getText()).toBe(source);
-    });
+    },undefined,undefined,undefined,undefined,hidden?{nativeTransition:true}:undefined);
   });
 
   it("#2623 saves and reopens a partially filled Module before resolving the remaining part", async () => {

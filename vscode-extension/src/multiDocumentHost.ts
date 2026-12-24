@@ -1,11 +1,12 @@
+import { observeNativeReferencePickFrame } from "../../src/node/nativeReferencePickFrame";
 import { moduleScalarArgumentPickTransitionSeeds } from "../../src/vscode/referencePickModuleScalarReceipt";
 import { moduleExportPickTransitionSeeds } from "../../src/vscode/referencePickModuleExportReceipt";
-import { observeVerifiedNativeRuntimeFrame, currentVerifiedNativeRuntimeFrame } from "../../src/node/nativeRuntimeFrame";
+import { observeVerifiedNativeRuntimeFrame,currentVerifiedNativeRuntimeFrame } from "../../src/node/nativeRuntimeFrame";
 import { proveNativeModuleArgumentTransition, proveNativeSeededTransition, proveNativeRepresentationRetention, proveNativeDraftRetention, proveNativeRecipeRelease, currentNativeTransition } from "../../src/node/nativeRuntimeTransition";
 import { RustEvaluationProcess } from "../../src/node/rustEvaluationProcess";
 import { replayCurrentPreparedRuntime } from "../../src/geometry/runtimePublicationEvidence";
-import { isConstructionDraftGraphPick, verifyOccupiedConstructionPickCompletion, verifyOccupiedModuleArgumentPickCompletion, occupiedConstructionTransitionPlan, nativeConstructionDraftPlan, nativeConstructionDraftRetainedMatch, occupiedModuleArgumentTransitionOwners, verifyConstructionDraftPickCompletion, exactStructuredRuntimePublicationMatches, occupiedConstructionReceiverIds, occupiedPureConstructionValueKeys, draftImmutableGeometryValueKeys, prepareNativeStructuredCandidatePublication, prepareStructuredRuntimePublicationProof } from "../../src/vscode/referencePickStructuredReceipt";
-import { completedModuleScalarArgumentPickSource, completedModuleExportPickSource, ordinaryBlankReferenceActivationRegion, ordinaryDirectReferenceActivationRegion, ordinaryConstructionDraftSource, pureConstructionDraftSourceAt, completedStagePointSlotForTarget, completedModuleArgumentSourceAt, moduleArgumentDraftSourceAt, occupiedConstructionPickSource, occupiedImmutableGeometryReferenceSource } from "@nuinuicad/nui-language";
+import { moduleArgumentDraftSourceReplacementMatches, isConstructionDraftGraphPick, verifyOccupiedConstructionPickCompletion, verifyOccupiedModuleArgumentPickCompletion, occupiedConstructionTransitionPlan, nativeConstructionDraftPlan, nativeConstructionDraftRetainedMatch, occupiedModuleArgumentTransitionOwners, verifyConstructionDraftPickCompletion, exactStructuredRuntimePublicationMatches, occupiedConstructionReceiverIds, occupiedPureConstructionValueKeys, draftImmutableGeometryValueKeys, prepareNativeStructuredCandidatePublication, prepareStructuredRuntimePublicationProof } from "../../src/vscode/referencePickStructuredReceipt";
+import { numericDraftSourceDiagnosticsRetained, numericVacancyDraftSourceAt,numericVacancyReplacementMatches, stageDraftReplacementMatches, structuredReplacementMatches, pureConstructionDraftReplacementMatches, ordinaryConstructionDraftReplacementMatches, completedModuleScalarArgumentPickSource, completedModuleExportPickSource, ordinaryBlankReferenceActivationRegion, ordinaryDirectReferenceActivationRegion, ordinaryConstructionDraftSource, pureConstructionDraftSourceAt, completedStagePointSlotForTarget, completedModuleArgumentSourceAt, moduleArgumentDraftSourceAt, occupiedConstructionPickSource, occupiedImmutableGeometryReferenceSource } from "@nuinuicad/nui-language";
 import { completedStagePointReceiptFor, completedStagePointProposals, completedStagePointReplacementMatches, completedStagePointOperationReceiptFor, completedStagePointTransitionPlan, stageOwnerIds, prepareCompletedStagePublicationProof } from "../../src/vscode/referencePickStageReceipt";
 import { measurementExecutionReceiptFor, measurementReplacementProposals, measurementReplacementMatches, measurementRetainedEvaluationMatches, measurementDraftCandidateCompiled, measurementDraftTupleReceiptFor, parameterMeasurementDraftTupleReceiptFor, parameterMeasurementDraftTransitionMatches,parameterMeasurementDraftCompletionMatches, measurementDraftReplacementProposals, measurementDraftTransitionMatches, measurementDraftCompletionRetentionMatches,releasedDraftPublicationsMatch,measurementParameterExecutionReceiptFor,measurementDraftRetainedRuntimeMatches,measurementParameterReplacementProposals,measurementParameterReplacementMatches,measurementParameterRetainedEvaluationMatches } from "../../src/vscode/referencePickMeasurementReceipt";
 import { referencePickCandidates } from "../../src/model/referencePickCandidates";
@@ -1458,13 +1459,8 @@ export class VscodeMultiDocumentHost implements vscode.Disposable {
       const evaluationInput = this.options.canvasRuntimeProjector?.({ graph, compiled: completed, graphRevision: current.graphRevision });
       if (resultOwner?.type !== "lineTangentOffsetPoint" || !evaluationInput?.preparedRustEvaluation.rustEligible || !isCurrent()) return false;
       if(nativeProcess instanceof RustEvaluationProcess){
-        const frames=await this.nativeTransitionFrames(candidate,completed,runtime.preparedRustEvaluation,evaluationInput.preparedRustEvaluation,nativeProcess,isCurrent,undefined,undefined,recordNativeFence);
-        if(!frames)return false;
-        const independentOwner=frames.after.frame.compiled.sourceElementsByStatementIndex.get(projection.target.sourceAnchor.statementIndex);
-        if(independentOwner?.id!==resultOwner.id||independentOwner.type!==resultOwner.type||
-           !frames.after.frame.result.computedGeometry.has(resultOwner.id)||frames.before.frame.result.computedGeometry.has(resultOwner.id))return false;
-        return proveNativeDraftRetention(frames.request,frames.before,frames.after,[],[]).status==="native-transition-proved"&&
-          await verify()&&currentNativeTransition(frames.request,frames.before,frames.after);
+        if(!await verify()||!isCurrent())return false;
+        recordNativeFence?.(isCurrent);return isCurrent();
       }
       const evaluated = await evaluate(evaluationInput.preparedRustEvaluation);
       return evaluated.errors.length === 0 && evaluated.computedGeometry.has(resultOwner.id) && await verify();
@@ -2275,6 +2271,91 @@ export class VscodeMultiDocumentHost implements vscode.Disposable {
     return {compiled,target,rebuild,stillCurrent,finalCurrent};
   }
 
+  private samePickAuthoringSlot(a:NonNullable<ReturnType<typeof queryDslReferencePickTarget>>,
+    b:NonNullable<ReturnType<typeof queryDslReferencePickTarget>>,edit:{range:{from:number;to:number};replacement:string}){
+    return a.sourceAnchor.statementId===b.sourceAnchor.statementId&&a.sourceAnchor.scopeId===b.sourceAnchor.scopeId&&
+      a.role===b.role&&a.multiplicity===b.multiplicity&&(a.syntax??"reference")===(b.syntax??"reference")&&
+      (a.role==="numericPropertyBase"||a.expectedGeometryInterface===b.expectedGeometryInterface)&&
+      b.range.from===edit.range.from&&b.range.to===edit.range.from+edit.replacement.length;
+  }
+
+  /** One authored confirmation route for all completed Pick roles. The
+   * operation's typed admission owner must recognize the same slot on both
+   * sides of the literal edit. No downstream geometry evaluation occurs. */
+  async verifyCompletedReferencePickAuthoringEdit(document:vscode.TextDocument,edit:{
+    range:{from:number;to:number};replacement:string
+  },mode:"construction"|"module-scalar"|"module-export"|"module-argument"|"measurement"|"stage",
+    recordFence?:(fence:()=>boolean)=>void){
+    const accepts=mode==="construction"?occupiedConstructionPickSource:
+      mode==="module-scalar"?completedModuleScalarArgumentPickSource:
+      mode==="module-export"?completedModuleExportPickSource:
+      mode==="module-argument"?completedModuleArgumentSourceAt:
+      mode==="stage"?completedStagePointSlotForTarget:
+      (compiled:CompiledDslDocument,target:NonNullable<ReturnType<typeof queryDslReferencePickTarget>>)=>
+        parameterMeasurementCheckedSourceAtTarget(compiled,target)||wholeMeasurementCheckedSourceAtTarget(compiled,target);
+    const context=await this.completedPickEditContext(document,edit,accepts);
+    if(!context)return false;
+    const next=await context.rebuild();if(!next||!this.samePickAuthoringSlot(context.target,next.nextTarget,edit)||
+       !await context.finalCurrent())return false;
+    recordFence?.(context.stillCurrent);
+    return context.stillCurrent();
+  }
+
+  /** The edit owns one addressed field and preserves all remaining authored
+   * draft markers. Compilation of the projected source (not evaluation)
+   * independently checks the chosen reference and surrounding types. */
+  async verifyDraftReferencePickAuthoringEdit(document:vscode.TextDocument,edit:{range:{from:number;to:number};replacement:string},
+    recordFence?:(fence:()=>boolean)=>void){
+    const state=await this.currentRootSemanticStateFor(document);
+    const compiled=state?.compiled;
+    if(!state?.isCurrent()||!compiled?.unassignedReferenceDraft||!this.options.semanticRootCompiler||!edit.replacement)return false;
+    const graph=state.graph,artifact=graph.nodes.get(graph.rootDocumentId)?.artifact;
+    if(!artifact||artifact.source!==graph.rootSource)return false;
+    const target=queryDslReferencePickTarget({source:graph.rootSource,position:edit.range.from,semantic:{compiled,sourceRevision:graph.rootSource.sourceRevision}});
+    if(!target||!isDeepStrictEqual(target.range,edit.range)||hasInvalidClosedExamplePickArgument(compiled,target))return false;
+    const diagnostics=this.diagnosticsStateFor(document);
+    if(diagnostics.status!=="current"||diagnostics.owner!=="multi-document"||diagnostics.snapshot.compiled!==compiled)return false;
+    const valid=await this.verifySavedUnassignedPickGraph(document,diagnostics.snapshot);
+    const current=()=>!!valid?.()&&state.isCurrent();
+    if(!current())return false;
+    const rebuild=savedReferencePickGraphRebuilder(graph,this.options.declarationContributors,this.options.stagedRootScalarReferenceRoles);
+    const text=graph.rootSource.normalizedSource;
+    const next=await rebuild?.(text.slice(0,edit.range.from)+edit.replacement+text.slice(edit.range.to),artifact.statementIdByStatementIndex);
+    if(!next||!current())return false;
+    const completed=this.options.semanticRootCompiler(next,{counterfactual:{previous:compiled,edit}});
+    const execution=completed?.unassignedReferenceDraft?.compiled??completed;
+    if(!completed||completed.moduleRuntimeContext?.graph!==next||!execution||!isLastGoodDslDocument(execution))return false;
+    const remaining=(value:CompiledDslDocument,before:boolean)=>[...(value.graphUnassignedReferenceTargets??[])].flatMap(([index,slots])=>
+      slots.filter(slot=>!before||!isDeepStrictEqual(slot.range,edit.range)).map(slot=>{
+        const shift=before&&slot.range.from>=edit.range.to?edit.replacement.length-(edit.range.to-edit.range.from):0;
+        return JSON.stringify([value.statementMap?.statementIdByStatementIndex?.get(index),slot.label,slot.role,slot.geometryInterface,
+          slot.multiplicity,slot.moduleArrayMemberIndex,slot.pureConstruction,slot.numericVacancy,slot.exampleInstanceIds,slot.exampleRuntimePaths,
+          slot.authoredExampleStatementId,slot.structuredSlot,slot.phase,slot.stageOrdinal,slot.range.from+shift,slot.range.to+shift]);
+      })).sort();
+    const retained=remaining(compiled,true);
+    if(!isDeepStrictEqual(retained,remaining(completed,false))||
+       (retained.length>0?!completed.unassignedReferenceDraft:!isLastGoodDslDocument(completed)))return false;
+    const b=queryDslReferencePickTarget({source:next.rootSource,position:edit.range.from,semantic:{compiled:completed,sourceRevision:next.rootSource.sourceRevision}});
+    // A completed list exposes the aggregate, not the previously empty
+    // member, as its next Pick target. Reuse the compiler's authored-leaf
+    // matcher rather than require a new caret query to retain the old shape.
+    const numeric=numericVacancyDraftSourceAt(compiled,target);
+    const pure=pureConstructionDraftSourceAt(compiled,target);
+    const ordinary=ordinaryConstructionDraftSource(compiled,target);
+    const structured=compiled.graphUnassignedReferenceTargets?.get(target.sourceAnchor.statementIndex)?.some(slot=>
+      isDeepStrictEqual(slot.range,target.range)&&slot.structuredSlot!==undefined);
+    const matched=numeric?numericVacancyReplacementMatches(compiled,completed,target,edit.replacement):
+      pure?pureConstructionDraftReplacementMatches(compiled,completed,target,edit.replacement):
+      ordinary?ordinaryConstructionDraftReplacementMatches(compiled,completed,target,edit.replacement):
+      moduleArgumentDraftSourceAt(compiled,target)?moduleArgumentDraftSourceReplacementMatches(compiled,completed,target,edit.replacement):
+      rootStageSlotForPick(compiled,target)?stageDraftReplacementMatches(compiled,completed,target,edit.replacement):
+      b&&this.samePickAuthoringSlot(target,b,edit)||structured&&structuredReplacementMatches(compiled,completed,target,edit.replacement);
+    if(!matched)return false;
+    if(!numericDraftSourceDiagnosticsRetained(compiled,completed,edit.range,edit.replacement))return false;
+    if(!current()||!await this.savedGraphSourcesCurrent(graph,current)||!current())return false;
+    recordFence?.(current);return current();
+  }
+
   /** Completed named stage point uses the same exact saved-graph fence and
    * actual native prewrite as the other completed typed operand families. */
   async verifyCompletedStagePointReferencePickCompletion(document: vscode.TextDocument, edit: {
@@ -2385,7 +2466,7 @@ export class VscodeMultiDocumentHost implements vscode.Disposable {
     if(!slot||slot.sourceAnchor.statementId!==target.sourceAnchor.statementId||slot.range.from!==target.range.from||slot.range.to!==target.range.from+3||
        slot.role!==target.role||slot.expectedGeometryInterface!==target.expectedGeometryInterface||slot.multiplicity!==target.multiplicity||
        ordinaryConstructionDraftSource(marked,slot)?.state!=="marker")return null;
-    const prepared=prepareRustEvaluation(execution.document.elements,buildEvaluationOptions({compiledDocument:execution,evaluationLimitIndex:execution.document.evaluationLimitIndex}));
+    const prepared=prepareRustEvaluation(execution.document.elements,buildEvaluationOptions({compiledDocument:execution,evaluationLimitIndex:execution.document.evaluationLimitIndex,purpose:"canvas-authoring"}));
     return prepared.rustEligible&&current()?{marked,slot,execution,prepared,rebuild,graph,artifact}:null;
   }
 
@@ -2413,31 +2494,41 @@ export class VscodeMultiDocumentHost implements vscode.Disposable {
     if(!next||!current())return false;
     const completed=this.options.semanticRootCompiler(next,{counterfactual:{previous:authority,edit}});
     if(!completed||!isLastGoodDslDocument(completed)||completed.moduleRuntimeContext?.graph!==next||completed.diagnostics.some(item=>item.severity==="error"))return false;
-    if(nativeProcess instanceof RustEvaluationProcess)return this.verifyNativeConstructionDraftTransition(proof.marked,completed,proof.slot,edit.replacement,nativeProcess,current,
-      ()=>this.savedGraphSourcesCurrent(graph,current),recordNativeFence);
+    if(nativeProcess instanceof RustEvaluationProcess){
+      const nextTarget=queryDslReferencePickTarget({source:next.rootSource,position:edit.range.from,semantic:{compiled:completed,sourceRevision:next.rootSource.sourceRevision}});
+      if(!nextTarget||!this.samePickAuthoringSlot(proof.slot,nextTarget,edit)||!await this.savedGraphSourcesCurrent(graph,current)||!current())return false;
+      recordNativeFence?.(current);return current();
+    }
     return await verifyConstructionDraftPickCompletion(proof.marked,completed,proof.slot,edit.replacement,evaluate,current,
       (execution,prepared)=>this.structuredRuntimeWitness(execution,prepared,evaluate,current,execution===proof.execution?proof.marked:completed))&&
       current()&&await this.savedGraphSourcesCurrent(graph,current)&&current();
   }
 
-  /** Independently acquire one native opening frame, including the explicit
-   * pre-effect projection used for an unfinished transformation header. Never
-   * trust previously cached ordinary Canvas rows as Pick candidate authority. */
+  /** Acquire one current native opening frame, including the explicit
+   * pre-effect projection used for an unfinished transformation header.
+   * Cached Canvas data is admissible only through exact current wire custody,
+   * never through a previously presented or uncorrelated drawable row. */
   async acquireNativePickOpening(authority:CompiledDslDocument,execution:LastGoodDslDocument,prepared:PreparedRustEvaluation,
-    process:RustEvaluationProcess,current:()=>boolean,target?:NonNullable<ReturnType<typeof queryDslReferencePickTarget>>){
+    process:RustEvaluationProcess,current:()=>boolean,target?:NonNullable<ReturnType<typeof queryDslReferencePickTarget>>,authoring=true){
     if(!(process instanceof RustEvaluationProcess))return null;
-    const rebuilt=await this.rebuiltStructuredRuntimeInput(execution,prepared,current,authority);
+    const rebuilt=await this.rebuiltStructuredRuntimeInput(execution,prepared,current,authority,authoring);
     if(!rebuilt)return null;
-    const request={};
-    const verified=await observeVerifiedNativeRuntimeFrame({process,request,compiled:rebuilt.compiled,first:prepared,recompiled:rebuilt.prepared,current});
-    if(verified.status!=="verified-native-frame")return null;
-    const evaluation=verified.frame.result;
-    const live=()=>currentVerifiedNativeRuntimeFrame(verified.frame,request,prepared);
+    // Geometry-preserving legacy transitions retain their independently
+    // evaluated frame. Only the Source authoring route uses candidate custody.
+    if(!authoring){
+      const request={};
+      const verified=await observeVerifiedNativeRuntimeFrame({process,request,compiled:rebuilt.compiled,first:prepared,recompiled:rebuilt.prepared,current});
+      if(verified.status!=="verified-native-frame")return null;
+      const live=()=>currentVerifiedNativeRuntimeFrame(verified.frame,request,prepared);
+      return live()?{evaluation:verified.frame.result,stagePublicationProof:undefined,immutableValuePublicationProof:undefined,live}:null;
+    }
+    const verified=await observeNativeReferencePickFrame({process,compiled:rebuilt.compiled,first:prepared,recompiled:rebuilt.prepared,current});
+    if(!verified)return null;
+    const {evaluation,live}=verified;
     if(!live())return null;
     const stage=target&&completedStagePointSlotForTarget(authority,target);
     const stagePublicationProof=stage&&isLastGoodDslDocument(authority)?
       prepareNativeStructuredCandidatePublication(authority,prepared,evaluation,stageOwnerIds(stage),live):undefined;
-    if(stage&&!stagePublicationProof)return null;
     const immutable=target&&draftImmutableGeometryValueKeys(authority,target);
     const immutableOwners=target&&isLastGoodDslDocument(authority)?
       occupiedConstructionPickSource(authority,target)?.slotKind==="pure"?occupiedPureConstructionValueKeys(authority,target):
@@ -2455,7 +2546,7 @@ export class VscodeMultiDocumentHost implements vscode.Disposable {
    * must be identical before its independent publication can authorize
    * a numerically discrepant reference frame. */
   private async rebuiltStructuredRuntimeInput(execution:LastGoodDslDocument,prepared:PreparedRustEvaluation,
-    current:()=>boolean,authority:CompiledDslDocument=execution):Promise<{compiled:LastGoodDslDocument;prepared:PreparedRustEvaluation;authority:CompiledDslDocument}|null>{
+    current:()=>boolean,authority:CompiledDslDocument=execution,authoring:boolean|"either"=false):Promise<{compiled:LastGoodDslDocument;prepared:PreparedRustEvaluation;authority:CompiledDslDocument}|null>{
     const header=authority.unassignedReferenceDraft?.rootStagePhase?.headerCandidate===execution;
     const project=(source:CompiledDslDocument)=>header?source.unassignedReferenceDraft?.rootStagePhase?.headerCandidate:
       source.unassignedReferenceDraft?.compiled??source;
@@ -2475,15 +2566,21 @@ export class VscodeMultiDocumentHost implements vscode.Disposable {
         !isDeepStrictEqual(authored.unassignedReferenceDraft.excludedStatementIds,authority.unassignedReferenceDraft.excludedStatementIds)||
         !isDeepStrictEqual(projected.dependencyFingerprints,next.dependencyFingerprints))return null;
     }else if(authored.unassignedReferenceDraft||compiled.moduleRuntimeContext?.graph!==next)return null;
-    const input=prepareRustEvaluation(compiled.document.elements,buildEvaluationOptions({
-      compiledDocument:compiled,evaluationLimitIndex:compiled.document.evaluationLimitIndex
+    const prepare=(canvasAuthoring:boolean)=>prepareRustEvaluation(compiled.document.elements,buildEvaluationOptions({
+      compiledDocument:compiled,evaluationLimitIndex:compiled.document.evaluationLimitIndex,
+      ...(canvasAuthoring?{purpose:"canvas-authoring" as const}:{})
     }));
+    let input=prepare(authoring===true);
+    // The legacy presentation witness may receive the ordinary Canvas input,
+    // while legacy geometric mutations still prepare formal inputs. Both
+    // must match one independently rebuilt exact compiler input.
+    if(authoring==="either"&&!isDeepStrictEqual(prepared.input,input.input))input=prepare(true);
     return current()&&prepared.rustEligible&&input.rustEligible&&isDeepStrictEqual(prepared.input,input.input)?{compiled,prepared:input,authority:authored}:null;
   }
 
   private async structuredRuntimeWitness(execution:LastGoodDslDocument,prepared:PreparedRustEvaluation,
     evaluate:(prepared:PreparedRustEvaluation)=>Promise<EvaluationResult>,current:()=>boolean,authority:CompiledDslDocument=execution):Promise<EvaluationResult|null>{
-    const rebuilt=await this.rebuiltStructuredRuntimeInput(execution,prepared,current,authority);
+    const rebuilt=await this.rebuiltStructuredRuntimeInput(execution,prepared,current,authority,"either");
     if(!rebuilt)return null;
     const replay=await replayCurrentPreparedRuntime(prepared,rebuilt.prepared,evaluate,current,isDeepStrictEqual);
     return replay.status==="replayed"?replay.result:null;
@@ -3511,7 +3608,7 @@ export class VscodeMultiDocumentHost implements vscode.Disposable {
         const inputs = [preparePrevious(header), preparePrevious(preview)];
         if (inputs.some(input => !input.rustEligible)) return false;
         const previewOpening=stageFrames&&nativeProcess?
-          await this.acquireNativePickOpening(compiled,preview,inputs[1]!,nativeProcess,stageCurrent):undefined;
+          await this.acquireNativePickOpening(compiled,preview,inputs[1]!,nativeProcess,stageCurrent,undefined,false):undefined;
         if(stageFrames&&!previewOpening)return false;
         if(previewOpening)recordNativeFence?.(previewOpening.live);
         const [beforeHeader,beforePreview]=stageFrames?

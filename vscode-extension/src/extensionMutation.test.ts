@@ -1378,7 +1378,7 @@ describe("#2570 S2b2 registered mutation contract", () => {
       const retired=waitForPickRetirement(idle);
       await emit(graph.result);
       await emit({...graph.result,status:"confirmed",resultKind:"geometry",references:[reference]});await retired;
-      if(wire){expect(wire).toHaveBeenCalledTimes(2);wire.mockRestore();}
+      if(wire){expect(wire).toHaveBeenCalledTimes(0);wire.mockRestore();}
       const expected=raw.slice(0,proof.from)+alt+raw.slice(proof.to);
       expect(expected).toContain("const Result:"+type+"="+expectedExpression);
       await vi.waitFor(()=>expect(patches).toEqual([{...proof,text:alt}]));
@@ -1704,7 +1704,7 @@ describe("#2570 S2b2 registered mutation contract", () => {
         const wire=nativeMode?vi.spyOn(mocks.actualNativeRustProcess!,"requestWithWireReceipt"):undefined;
         const retired=waitForPickRetirement(idle);
         await emit(graph.result);await emit({...graph.result,status:"confirmed",resultKind:"geometry",references:refs});await retired;
-        if(wire){expect(wire).toHaveBeenCalledTimes(2);wire.mockRestore();}
+        if(wire){expect(wire).toHaveBeenCalledTimes(0);wire.mockRestore();}
         const replacement=member?alternatives[0]:"["+alternatives.join(", ")+"]";
         const expected=raw.slice(0,proof.from)+replacement+raw.slice(proof.to);
         await vi.waitFor(()=>expect(patches).toEqual([{...proof,text:replacement}]));
@@ -1975,7 +1975,7 @@ describe("#2570 S2b2 registered mutation contract", () => {
       expect(graph.result.candidateReferences).toContainEqual({base:"RA"});
       const wire=vi.spyOn(mocks.actualNativeRustProcess!,"requestWithWireReceipt"),retired=waitForPickRetirement(idle);
       try{await emit(graph.result);await emit({...graph.result,status:"confirmed",resultKind:"geometry",references:[{base:"RA"}]});await retired;
-        expect(wire).toHaveBeenCalledTimes(2);
+        expect(wire).toHaveBeenCalledTimes(0);
       }finally{wire.mockRestore();}
       const expected=raw.slice(0,proof.from)+"RA"+raw.slice(proof.to);
       await vi.waitFor(()=>expect(patches).toEqual([{...proof,text:"RA"}]));

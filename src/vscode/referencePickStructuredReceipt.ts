@@ -7,7 +7,6 @@ import { evaluateElements } from "../geometry/evaluate";
 import { evaluationResultToPayload } from "../geometry/evaluationPayload";
 import { buildEvaluationOptions } from "../geometry/productionEvaluationContext";
 import { finiteArithmeticPublicationMatches, sameConstructionPublication, witnessedArithmeticSanityMatches } from "../geometry/runtimeArithmeticPublication";
-import { verifyRuntimeScheduleCensus } from "../geometry/runtimeScheduleCensus";
 import { prepareRustEvaluation, type PreparedRustEvaluation, type RustEvaluationTransport } from "../geometry/rustEvaluationRunner";
 import { runtimeGeometryStagePublication } from "../geometry/runtimeGeometryStagePublication";
 import { equalFinite } from "../geometry/runtimePublicationEquality";
@@ -186,12 +185,15 @@ export const prepareStructuredRuntimePublicationProof=async(compiled:LastGoodDsl
 /** Candidate-display receipt only. The extension Host has already obtained
  * an independently rebuilt, process-custody native frame and supplies its
  * live fence. This does not mint native transition authority or authorize a
- * Source write. In the shared browser layer additionally verify the exact
- * compiler schedule; no cross-kernel arithmetic witness is involved. */
+ * Source write. The native custody and exact compiler input are checked
+ * by the Host. Each consumer additionally proves its particular owner
+ * publication; unrelated geometry errors do not disqualify that owner. */
 export const prepareNativeStructuredCandidatePublication=(compiled:LastGoodDslDocument,prepared:PreparedRustEvaluation,
   native:EvaluationResult,ownerIds:readonly string[],current:()=>boolean):StructuredRuntimePublicationProof|null=>{
-  if(!current()||!prepared.rustEligible||native.errors.length||native.geometryValueErrors?.length||
-     verifyRuntimeScheduleCensus(compiled,prepared,native).status!=="independent-schedule-matches")return null;
+  if(!current()||!prepared.rustEligible)return null;
+  const owners=new Set([...compiled.document.elements.map(element=>element.id),
+    ...compiled.geometryValueProgram?.map(row=>geometryValueOccurrenceKey(row.occurrence))??[]]);
+  if(!ownerIds.length||new Set(ownerIds).size!==ownerIds.length||ownerIds.some(id=>!owners.has(id)))return null;
   const proof:StructuredRuntimePublicationProof=Object.freeze({[structuredPublicationBrand]:true as const,compiled,native,
     ownerIds:Object.freeze([...ownerIds]),usedWitness:true,current});
   if(!current())return null;
@@ -863,13 +865,12 @@ export const verifyOccupiedModuleArgumentPickCompletion=async(
 /** One draft argument uses the same physical named binding as completed
  * arguments. Releasing its call also releases compiler-owned descendants,
  * not arbitrary new native rows. */
-const moduleArgumentDraftRuntimePlan=(
+export const moduleArgumentDraftSourceReplacementMatches=(
   source:CompiledDslDocument,completed:CompiledDslDocument,target:DslReferencePickTarget,replacement:string
 )=>{
-  const opening=moduleArgumentDraftSourceAt(source,target),draft=source.unassignedReferenceDraft;
-  const before=draft?.compiled,after=completed.unassignedReferenceDraft?.compiled??completed;
+  const opening=moduleArgumentDraftSourceAt(source,target);
   const afterExcluded=completed.unassignedReferenceDraft?.excludedStatementIds??new Set<string>();
-  if(!opening||!draft||!before||!isLastGoodDslDocument(before)||!isLastGoodDslDocument(after))return null;
+  if(!opening)return null;
   const sourceText=completed.spans.sourceMap.source;
   const nextTarget=queryDslReferencePickTarget({source:{normalizedSource:sourceText,sourceRevision:completed.spans.sourceMap.sourceRevision},
     position:target.range.from,semantic:{compiled:completed,sourceRevision:completed.spans.sourceMap.sourceRevision}});
@@ -886,6 +887,16 @@ const moduleArgumentDraftRuntimePlan=(
   if(!nextSlot||!equalFinite(slot.definitionId,nextSlot.definitionId)||slot.parameterIndex!==nextSlot.parameterIndex||slot.label!==nextSlot.label||
     slot.geometryInterface!==nextSlot.geometryInterface||(slot.moduleArrayMemberIndex===undefined?slot.multiplicity: "multiple")!==nextSlot.multiplicity||
     !equalFinite(slot.exampleInstanceIds,nextSlot.exampleInstanceIds)||!equalFinite(slot.exampleRuntimePaths,nextSlot.exampleRuntimePaths))return null;
+  return {nextTarget,nextSlot,afterExcluded};
+};
+
+const moduleArgumentDraftRuntimePlan=(
+  source:CompiledDslDocument,completed:CompiledDslDocument,target:DslReferencePickTarget,replacement:string
+)=>{
+  const draft=source.unassignedReferenceDraft,before=draft?.compiled,after=completed.unassignedReferenceDraft?.compiled??completed;
+  const matched=moduleArgumentDraftSourceReplacementMatches(source,completed,target,replacement);
+  if(!matched||!draft||!before||!isLastGoodDslDocument(before)||!isLastGoodDslDocument(after))return null;
+  const {nextTarget,nextSlot,afterExcluded}=matched;
   const ownerId=target.sourceAnchor.statementId;
   const owned=(execution:LastGoodDslDocument)=>execution.document.elements.filter(element=>{
     const owner=sourceOwnerForRuntimeElementId(execution,element.id);

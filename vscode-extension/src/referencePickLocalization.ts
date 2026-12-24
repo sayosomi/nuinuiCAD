@@ -34,8 +34,8 @@ export const referencePickTranslationCatalog = {
     ja: "nuinuiCAD: Pick中に参照先のファイルや評価状態が変わったか、現在性を確認できませんでした。Pickをやり直してください。"
   },
   "referencePick.confirmRuntimeUnproved": {
-    en: "nuinuiCAD: The reference was selected, but safe evaluation after insertion could not be verified. Source was not changed.",
-    ja: "nuinuiCAD: 参照は選択できましたが、入力後の図形評価の安全性を確認できませんでした。Sourceは変更していません。"
+    en: "nuinuiCAD: Could not verify that the selected reference can be written to the current Source field. Source was not changed.",
+    ja: "nuinuiCAD: 選んだ参照を現在の入力欄に書き込めるか確認できませんでした。Sourceは変更していません。"
   },
   "referencePick.confirmWriteFailed": {
     en: "nuinuiCAD: The Source edit could not be applied as verified. Check the current Source.",
