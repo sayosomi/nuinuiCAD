@@ -5,7 +5,8 @@ catalog. The independent role ledger in
 `packages/nui-language/src/dsl/dslGeometryReferenceCoverage.test.ts`
 fails when a registry role is added, omitted, duplicated or changes type.
 The registered Host fixtures in
-`vscode-extension/src/extensionReferencePickConstruction.test.ts`
+the isolated registered construction, ordinary construction, measurement,
+Module, and authoring construction test suites under `vscode-extension/src`
 separately enumerate all 38 drawable construction roles. A Source query is
 not a native edit proof.
 
@@ -34,7 +35,7 @@ run:
 
 ```sh
 NUINUICAD_PICK_NATIVE_ALL_SCOPES=1 npx vitest run \
-  vscode-extension/src/extensionReferencePickConstruction.test.ts \
+  vscode-extension/src/extensionReferencePickOrdinaryConstruction.test.ts \
   -t '#3012 actual native ordinary'
 ```
 
