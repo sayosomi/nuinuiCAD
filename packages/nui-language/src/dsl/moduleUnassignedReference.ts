@@ -1,3 +1,4 @@
+import { pureConstructionSyntaxFor } from "./dslPureConstructionReferenceSource";
 import { isStaticNamedAuthoredScope } from "./sourceOwnership";
 import { parseGeometryArrayExpression } from "./geometryArrayExpression";
 import { staticExampleModuleOccurrencesFor } from "./referencePickExampleOccurrenceScope";
@@ -12,11 +13,11 @@ import { scanLabelTextTemplate } from "../scalars/textTemplateScan";
 import { parseDslSourceReference } from "./dslReferenceTokens";
 import { isModuleGeometryInterfaceAssignable, moduleGeometryInterfaceTypeOfElement } from "./moduleGeometryInterfaces";
 import { resolveSourceLexicalPath } from "./sourceLexicalNamespaceIndex";
-import type { DslModuleArgument, DslStatement, DslStructuredReferenceMarker, ParseDslResult } from "./dslTypes";
+import type { DslDiagnostic, DslModuleArgument, DslStatement, DslStructuredReferenceMarker, ParseDslResult } from "./dslTypes";
 import type { ModuleGeometryPropertySourceTarget, ModuleGeometrySourceTarget, ModuleScalarExpressionSemantic, ModuleScalarSourceTarget } from "./moduleSemanticTypes";
 import type { ModuleRuntimeContext, ModuleRuntimeDocument } from "./moduleRuntimeContext";
 import { provenRootExampleBoundary } from "./exampleSourceProjection";
-import { physicalSpanForLogicalRange } from "./logicalStatementSourceMap";
+import { logicalOffsetToPhysical, physicalSpanForLogicalRange } from "./logicalStatementSourceMap";
 import { authoredReferenceSlotOwnerFor, extractUnassignedSlotsFor, isPrivateTextLabel, structuredReferenceMarkersFor, transformCopyUnassignedSlotsFor, unassignedReferenceForOrdinaryArgument, UNASSIGNED_GEOMETRY_REFERENCE_TOKEN } from "./dslUnassignedReference";
 
 export type ModuleBezierAngleProof = {
@@ -40,6 +41,8 @@ export type GraphUnassignedReferenceTarget = {
   stageOrdinal?: number;
   /** Canonical numeric parameter call owns this incomplete operand. */
   parameterMeasurement?: true;
+  /** Exact incomplete static pure-value constructor slot. */
+  pureConstruction?: true;
   structuredSlot?: { index: number; field?: "point" | "source" | "left" | "right" | "lengthReceiver" | "coordinateReceiver" | "coordinateAngle" | "coordinateDistance" | "bezierAngle"; name?: string };
   exampleInstanceIds?: readonly string[];
   exampleRuntimePaths?: readonly (readonly string[])[];
@@ -539,12 +542,55 @@ const coordinateMeasurementFixedPoint = (authored:ParseDslResult,root: ModuleRun
   return resolved.declaration.statementId;
 };
 
+/** The same parsed pure-construction slot is used for the authored caret
+ * query and dependency-withholding projection. A blank has a canonical
+ * zero-width Source position; it is never a guessed neighbouring value. */
+export const pureConstructionBlankDiagnosticMatches=(authored:ParseDslResult,index:number,slot:GraphUnassignedReferenceTarget,diagnostic:DslDiagnostic)=>
+  slot.pureConstruction===true&&slot.range.from===slot.range.to&&diagnostic.code==="missing-attribute-value"&&
+  diagnostic.exactSpanOnly===true&&diagnostic.physicalSpan?.sourceRevision===authored.sourceRevision&&
+  diagnostic.physicalSpan.segments.length===0&&diagnostic.line===authored.statements[index]?.line&&
+  diagnostic.column===slot.logicalSpan.start+1&&diagnostic.presentation?.key==="diagnostic.missing-attribute-value"&&
+  diagnostic.presentation.parameters?.parameter===slot.label;
+
+export const pureConstructionGraphDraftSlotsFor=(authored:ParseDslResult,context:ModuleRuntimeContext,index:number):GraphUnassignedReferenceTarget[]=>{
+  const root=context.documentFor(context.rootDocumentId),statement=authored.statements[index],source=context.graph.rootSource;
+  if(statement?.kind!=="typedDeclaration"||statement.exported||!root||root.statements[index]!==statement||root.source!==source||
+    !context.graph.valid||context.analysis.graph!==context.graph||source.sourceRevision!==authored.sourceRevision||
+    source.normalizedSource!==authored.sourceMap.source)return [];
+  const scope=authoredReferenceSlotOwnerFor(authored.statements,statement);
+  const id=root.statementIdByStatementIndex.get(index);
+  const logical=authored.logicalStatementByRangeFrom.get(statement.documentRange.from);
+  const syntax=logical&&pureConstructionSyntaxFor(statement,logical.logicalText);
+  if(!scope||!id||!logical||!syntax?.authoring)return [];
+  const holes=syntax.slots.filter(slot=>slot.span.start===slot.span.end||logical.logicalText.slice(slot.span.start,slot.span.end)===UNASSIGNED_GEOMETRY_REFERENCE_TOKEN);
+  if(!holes.length||holes.some(slot=>slot.structure||slot.multiplicity!=="single"))return [];
+  const example=scope.kind==="example"?root.statementIdByStatementIndex.get(scope.exampleIndex):undefined;
+  if(scope.kind==="example"&&(!example||provenRootExampleBoundary(authored)?.openerIndex!==scope.exampleIndex))return [];
+  const definitionId=scope.kind==="module"?root.statementIdByStatementIndex.get(scope.definitionIndex):undefined;
+  const occurrences=definitionId?staticExampleModuleOccurrencesFor(context,{documentId:context.rootDocumentId,localIdentity:definitionId}):[];
+  if(scope.kind==="module"&&!occurrences.length)return [];
+  const slots=holes.flatMap(slot=>{
+    const span=physicalSpanForLogicalRange(authored.sourceMap,logical,slot.span);
+    const empty=slot.span.start===slot.span.end;
+    const offset=empty?logicalOffsetToPhysical(authored.sourceMap,logical,slot.span.start):undefined;
+    const physical=empty&&offset!=null?{sourceRevision:authored.sourceRevision,segments:[{from:offset,to:offset}]}:span;
+    const range=physical?.segments.length===1?physical.segments[0]:undefined;
+    if(!physical||!range||source.normalizedSource.slice(range.from,range.to)!==(empty?"":UNASSIGNED_GEOMETRY_REFERENCE_TOKEN))return [];
+    return [{label:slot.key,logicalSpan:slot.span,physicalSpan:physical,range,geometryInterface:slot.geometryInterface,
+      role:slot.role,pureConstruction:true as const,...(example?{authoredExampleStatementId:example}:{}),
+      ...(occurrences.length?{exampleInstanceIds:[...new Set(occurrences.map(row=>row.exampleInstanceId))],
+        exampleRuntimePaths:occurrences.map(row=>row.runtimePath)}:{})}];
+  });
+  return slots.length===holes.length?slots:[];
+};
+
 const resolveLegacyGraphUnassignedReferences = (
   authored: ParseDslResult, context: ModuleRuntimeContext, index: number
 ): GraphUnassignedReferenceTarget[] => {
   const statement = authored.statements[index];
   if (!statement) return [];
   if (statement.kind === "typedDeclaration") {
+    const pure=pureConstructionGraphDraftSlotsFor(authored,context,index);if(pure.length)return pure;
     const angle = moduleAngleMarkerFor(authored, context, index);
     return angle ? [angle.slot] : [...measurementDraftSourceFor(authored, context, index)?.slots ?? []];
   }
@@ -828,7 +874,7 @@ export const structuredPickScope = (
   context: ModuleRuntimeContext, index: number, statementId: string, slots: readonly GraphUnassignedReferenceTarget[]
 ) => {
   if(!slots.length)return null;
-  const scope=structuredAuthoredPickScope(context,index,statementId,true);
+  const scope=structuredAuthoredPickScope(context,index,statementId,true,slots.every(slot=>slot.pureConstruction===true));
   if(scope?.kind==="file") return slots.every(slot=>!slot.exampleInstanceIds)?scope:null;
   if(scope?.kind==="example"){
     const exampleId=context.documentFor(context.rootDocumentId)?.statementIdByStatementIndex.get(scope.exampleIndex);

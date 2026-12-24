@@ -21,6 +21,7 @@ import {
   queryDslCanvasRevealSourceTarget,
   pureConstructionPickTargetRequiresReceipt,
   occupiedImmutableGeometryReferenceSource,
+  pureConstructionDraftSourceAt,
   sourceOwnerForRuntimeElementId,
   type CompiledDslDocument,
   type DslRevealRuntimeNavigationProjection,
@@ -1338,7 +1339,8 @@ export const registerVscodeReferencePickFeature = ({
         ? { initialNumericPropertyDraft: current.initialNumericPropertyDraft }
         : {}),
       ...(current.expectedTargetProof ? { expectedTargetProof: current.expectedTargetProof } : {}),
-      ...((completedModuleArgumentPick || measurementPick || completedStagePick || occupiedConstructionPick || measurementDraftPick) ? { preserveUnchangedSource: true as const } : {}),
+      ...((completedModuleArgumentPick || measurementPick || completedStagePick || occupiedConstructionPick || measurementDraftPick ||
+        !!(graphSemantic&&freshTarget&&pureConstructionDraftSourceAt(graphSemantic.compiled,freshTarget))) ? { preserveUnchangedSource: true as const } : {}),
       ...(completedStagePick && host ? { validateGraphDraftEdit: async (plan: { range: { from: number; to: number }; replacement: string }) =>
         !!rustTransport && await host.verifyCompletedStagePointReferencePickCompletion(current.editor.document,plan,
           prepared=>evaluateStructuredPick(prepared,rustTransport)) && active === current &&
@@ -1457,8 +1459,9 @@ export const registerVscodeReferencePickFeature = ({
                 witness=>evaluateStructuredPick(witness,rustTransport),
                 ()=>active===current&&current.editor.document.getText()===capturedSource&&(!verify||!!graphStillCurrent?.())) : undefined;
           if(completedStagePick&&!stagePublicationProof)throw new Error("Unproved stage numeric publication");
-          const immutableValuePublicationProof=occupiedConstructionPick&&freshTarget&&host&&isLastGoodDslDocument(graphSemantic.compiled)&&
-            occupiedImmutableGeometryReferenceSource(graphSemantic.compiled,freshTarget)
+          const immutableValuePublicationProof=(occupiedConstructionPick||graphDraftPick)&&freshTarget&&host&&
+            (occupiedConstructionPickSource(graphSemantic.compiled,freshTarget)?.slotKind==="pure"||
+              occupiedImmutableGeometryReferenceSource(graphSemantic.compiled,freshTarget))
             ? await host.prepareImmutableReferencePublicationProof(graphSemantic.compiled,freshTarget,prepared,evaluation,
                 witness=>evaluateStructuredPick(witness,rustTransport),
                 ()=>active===current&&current.editor.document.getText()===capturedSource&&(!verify||!!graphStillCurrent?.())) : undefined;
@@ -1695,7 +1698,8 @@ export const registerVscodeReferencePickFeature = ({
     // An exact pure-value Source owner is not yet proof of its native
     // edit route. Do not fall back to an ordinary drawable or Browse
     // operation when that owner has no immutable publication receipt.
-    if(capturedCompile&&selectedTarget&&pureConstructionPickTargetRequiresReceipt(capturedCompile,selectedTarget)){
+    if(capturedCompile&&selectedTarget&&pureConstructionPickTargetRequiresReceipt(capturedCompile,selectedTarget)&&
+      !isOccupiedConstructionGraphPick(capturedCompile,selectedTarget)&&!isConstructionDraftGraphPick(capturedCompile,selectedTarget)){
       void vscode.window.showErrorMessage(referencePickTranslatorFor(displayLanguage)("referencePick.candidateUnavailable"));
       return;
     }

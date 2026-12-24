@@ -1,3 +1,4 @@
+import { moduleGeometryConstructionReferenceSites } from "./moduleGeometryConstructionReferenceSites";
 import { modifierConstReference, modifierStylePaintRead, modifierOptionalPaintCoalesce } from "./dslModifierAuthoring";
 import { styleReadPropertyType } from "../model/drawingModifierInspection";
 import { scanLabelTextTemplate } from "../scalars/textTemplateScan";
@@ -8439,86 +8440,9 @@ export const analyzeModuleSemantics = (input: ModuleSemanticAnalysisInput): Modu
           expression: scalarExpression
         });
       }
-    } else if (construction?.kind === "segment") {
-      rootGeometryReferencesByStatementId.set(statementId, [
-        { parameterKey: "start", span: construction.start.span, reference: construction.start },
-        { parameterKey: "end", span: construction.end.span, reference: construction.end }
-      ]);
-    } else if (construction?.kind === "arc") {
-      rootGeometryReferencesByStatementId.set(statementId, [
-        { parameterKey: "center", span: construction.center.span, reference: construction.center }
-      ]);
-    } else if (construction?.kind === "through") {
-      rootGeometryReferencesByStatementId.set(statementId, [
-        { parameterKey: "point1", span: construction.point1.span, reference: construction.point1 },
-        { parameterKey: "point2", span: construction.point2.span, reference: construction.point2 },
-        { parameterKey: "point3", span: construction.point3.span, reference: construction.point3 }
-      ]);
-    } else if (construction?.kind === "bezier") {
-      rootGeometryReferencesByStatementId.set(statementId, [
-        { parameterKey: "start", span: construction.start.span, reference: construction.start },
-        { parameterKey: "end", span: construction.end.span, reference: construction.end },
-        ...construction.intermediates.map((intermediate, index) => ({
-          parameterKey: `intermediates:${index}:point`,
-          span: intermediate.point.span,
-          reference: intermediate.point
-        }))
-      ]);
-    } else if (construction?.kind === "offsetPoint") {
-      rootGeometryReferencesByStatementId.set(statementId, [
-        { parameterKey: "from", span: construction.from.span, reference: construction.from }
-      ]);
-    } else if (construction?.kind === "polarPoint") {
-      rootGeometryReferencesByStatementId.set(statementId, [
-        { parameterKey: "from", span: construction.from.span, reference: construction.from }
-      ]);
-    } else if (construction?.kind === "between") {
-      rootGeometryReferencesByStatementId.set(statementId, [
-        { parameterKey: "start", span: construction.start.span, reference: construction.start },
-        { parameterKey: "end", span: construction.end.span, reference: construction.end }
-      ]);
-    } else if (construction?.kind === "onLine") {
-      rootGeometryReferencesByStatementId.set(statementId, [
-        { parameterKey: "from", span: construction.from.span, reference: construction.from }
-      ]);
-    } else if (construction?.kind === "tangentOffset") {
-      rootGeometryReferencesByStatementId.set(statementId, [
-        { parameterKey: "line", span: construction.line.span, reference: construction.line },
-        { parameterKey: "base", span: construction.base.span, reference: construction.base }
-      ]);
-    } else if (construction?.kind === "commonTangent") {
-      rootGeometryReferencesByStatementId.set(statementId, [
-        { parameterKey: "first", span: construction.first.span, reference: construction.first },
-        { parameterKey: "second", span: construction.second.span, reference: construction.second }
-      ]);
-    } else if (construction?.kind === "bezierExtremePoint") {
-      rootGeometryReferencesByStatementId.set(statementId, [
-        { parameterKey: "source", span: construction.source.span, reference: construction.source }
-      ]);
-    } else if (construction?.kind === "bezierBulgePoint") {
-      rootGeometryReferencesByStatementId.set(statementId, [
-        { parameterKey: "source", span: construction.source.span, reference: construction.source }
-      ]);
-    } else if (construction?.kind === "polarLine") {
-      rootGeometryReferencesByStatementId.set(statementId, [
-        { parameterKey: "start", span: construction.start.span, reference: construction.start }
-      ]);
-    } else if (construction?.kind === "offsetPath") {
-      rootGeometryReferencesByStatementId.set(statementId, construction.sources.map((source, index) => ({
-        parameterKey: `sources:${index}`,
-        span: source.span,
-        reference: source
-      })));
-    } else if (construction?.kind === "mirrorCopy") {
-      rootGeometryReferencesByStatementId.set(statementId, [
-        { parameterKey: "axis1", span: construction.axis1.span, reference: construction.axis1 },
-        { parameterKey: "axis2", span: construction.axis2.span, reference: construction.axis2 },
-        ...construction.baseLines.map((source, index) => ({
-          parameterKey: `baseLines:${index}`,
-          span: source.span,
-          reference: source
-        }))
-      ]);
+    } else if (construction) {
+      const sites=moduleGeometryConstructionReferenceSites(construction);
+      if(sites.length)rootGeometryReferencesByStatementId.set(statementId,sites);
     }
   }
   for (const request of input.geometryCarryNextConstructions ?? []) {

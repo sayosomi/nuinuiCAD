@@ -1,6 +1,6 @@
 import { runtimeGeometryStagePublication } from "../geometry/runtimeGeometryStagePublication";
 import { sameConstructionPublication } from "../geometry/runtimeArithmeticPublication";
-import { affectedRuntimeFromSeeds, retainedAffectedRuntimeMatches, ownedRuntimeValueSeeds, generatedOccurrenceTemplateIndex, runtimeBindingPublicationPlan, checkedScalarPublication } from "./referencePickRuntimeRetention";
+import { affectedRuntimeFromSeeds, retainedAffectedRuntimeMatches, ownedRuntimeValueSeeds, authoredImmutableValueKeys, generatedOccurrenceTemplateIndex, runtimeBindingPublicationPlan, checkedScalarPublication } from "./referencePickRuntimeRetention";
 import {
   bindingIdForStableStatementId, moduleScalarBindingIdFor,
   moduleScalarDeclarationVersionIdFor, wholeMeasurementCheckedSourceFor, wholeMeasurementSourceOwnerFor, measurementCheckedSourceFor,measurementSourceOwnersFor,propertyBindingOccurrenceKey, sourceOwnerForRuntimeElementId,
@@ -1164,13 +1164,23 @@ export const releasedDraftPublicationsMatch=(
     const owner=ownerFor(element.id);
     return releasedRuntimeIds?.has(element.id)||!!owner&&releasedSourceIds.has(owner.sourceStatementId);
   });
-  if(!released.length||released.some(element=>!prepared.input.elements.some(candidate=>candidate.id===element.id)))return false;
+  if(released.some(element=>!prepared.input.elements.some(candidate=>candidate.id===element.id)))return false;
+  const pureValues=new Map<string,readonly string[]>();
+  for(const id of releasedSourceIds){
+    const index=completed.statementMap.statementIndexByStatementId?.get(id);
+    const statement=index===undefined?undefined:completed.statements[index];
+    if(statement?.kind!=="typedDeclaration"||!["point","line","path"].some(type=>statement.valueType?.kind===type))continue;
+    const keys=authoredImmutableValueKeys(completed,prepared,id,equal);
+    if(!keys)return false;
+    pureValues.set(id,keys);
+  }
+  if(!released.length&&!pureValues.size)return false;
   const values=ownedRuntimeValueSeeds(completed,prepared,released.filter(element=>{
     const owner=ownerFor(element.id);
     return !!owner&&releasedSourceIds.has(owner.sourceStatementId);
   }).map(element=>element.id),equal);
   if(!values)return false;
-  const affected=affectedRuntimeFromSeeds(completed,{elements:released.map(element=>element.id),values});
+  const affected=affectedRuntimeFromSeeds(completed,{elements:released.map(element=>element.id),values:[...values,...[...pureValues.values()].flat()]});
   if(!affected)return false;
   // Every released authored source owner must be represented by the new
   // executable graph. A scalar dependent reached through the ordinary
@@ -1242,6 +1252,8 @@ export const releasedDraftPublicationsMatch=(
       const expected=new Set(released.filter(element=>templateIds.has(ownerFor(element.id)?.sourceStatementId)).map(element=>
         JSON.stringify(ownerFor(element.id)?.origin?.runtimeInstancePath??[])));
       if(paths.size!==expected.size||[...expected].some(path=>!paths.has(path)))return false;
+    }else if(pureValues.has(id)){
+      if(!pureValues.get(id)?.every(key=>affected.values.has(key)))return false;
     }else if(statement.kind==="typedDeclaration"&&statement.valueType?.kind==="number"){
       const definition=completed.moduleSemanticAnalysis?.definitions.find(candidate=>
         candidate.localScalars.some(scalar=>scalar.statementId===id&&scalar.statementIndex===index));

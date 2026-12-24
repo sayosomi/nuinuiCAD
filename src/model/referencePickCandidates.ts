@@ -27,7 +27,7 @@ import {
   parseDslReferenceToken,
   resolveSourceLexicalPathSegments,
   transformationStageKey,
-  typedGeometryStagesDependingOnDrawables
+  typedGeometryStagesDependingOnOwners, geometryValueOccurrenceKey, occupiedConstructionPickSource
 } from "@nuinuicad/nui-language";
 import {
   resolveSourceLexicalPath, sourceNamedScopePath, staticSourceOwnerForStatement, staticExampleTailDeclarationPath,
@@ -1182,11 +1182,15 @@ export const referencePickCandidates = ({
   const blockedAuthoredReferences = new Set<string>();
   const graph = compiled.typedDependencyGraph;
   const dependents = excludeCyclicSourceReferences && target && target.syntax !== "transformationTarget" && graph
-    ? typedGeometryStagesDependingOnDrawables(graph, [...entriesByRuntimeId.values()].flatMap(entry =>
+    ? typedGeometryStagesDependingOnOwners(graph,{drawables:[...entriesByRuntimeId.values()].flatMap(entry =>
         entry.sourceStatementId === target.sourceAnchor.statementId &&
         entry.sourceStatementIndex === target.sourceAnchor.statementIndex &&
         (!entry.origin || entry.origin.sourceDocumentId === materialization?.rootDocumentId)
-          ? [entry.runtimeElementId] : []))
+          ? [entry.runtimeElementId] : []),
+      ...(occupiedConstructionPickSource(compiled,target)?.slotKind==="pure"?{
+        values:compiled.geometryValueProgram?.filter(row=>row.sourceStatementId===target.sourceAnchor.statementId&&
+          row.sourceStatementIndex===target.sourceAnchor.statementIndex).map(row=>geometryValueOccurrenceKey(row.occurrence))
+      }:{})})
     : null;
   const draft = compiled.unassignedReferenceDraft;
   const scalarOwner = draft?.missingScalarGeometryOwnerStatementId;

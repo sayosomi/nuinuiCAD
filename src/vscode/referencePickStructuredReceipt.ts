@@ -1,5 +1,5 @@
 import {
-  completedStageHeaderSourceForTarget, bindingIdForStableStatementId, moduleScalarBindingIdFor, staticModuleOccurrencesFor, geometryValueOccurrenceKey, typedDependencyEndpointId, geometryLineConsumerPolicyFor, getParameterDefinitions, getParameterValue, completedModuleArgumentSourceAt, moduleArgumentDraftSourceAt, generatedDraftReferenceSourceAt, completedGeneratedReferenceSourceAt, generatedReferenceSourceForAnchor, generatedMemberCensus, queryDslReferencePickTarget, occupiedImmutableGeometryReferenceSource, occupiedConstructionPickSource, ordinaryConstructionDraftReplacementMatches, ordinaryConstructionDraftOwnerAt, ordinaryConstructionDraftSource, sourceOwnerForRuntimeElementId, structuredAuthoredPickScope, structuredPickScope, structuredReplacementMatches, type CompiledDslDocument, type DslReferencePickTarget
+  completedStageHeaderSourceForTarget, bindingIdForStableStatementId, moduleScalarBindingIdFor, staticModuleOccurrencesFor, geometryValueOccurrenceKey, geometryValueProgramDependencies, typedDependencyEndpointId, geometryLineConsumerPolicyFor, getParameterDefinitions, getParameterValue, completedModuleArgumentSourceAt, moduleArgumentDraftSourceAt, generatedDraftReferenceSourceAt, completedGeneratedReferenceSourceAt, generatedReferenceSourceForAnchor, generatedMemberCensus, queryDslReferencePickTarget, completedPureConstructionSourceAt, pureConstructionDraftSourceAt, pureConstructionDraftReplacementMatches, occupiedImmutableGeometryReferenceSource, occupiedConstructionPickSource, ordinaryConstructionDraftReplacementMatches, ordinaryConstructionDraftOwnerAt, ordinaryConstructionDraftSource, sourceOwnerForRuntimeElementId, structuredAuthoredPickScope, structuredPickScope, structuredReplacementMatches, type CompiledDslDocument, type DslReferencePickTarget
 } from "@nuinuicad/nui-language";
 import { isLastGoodDslDocument, type LastGoodDslDocument } from "@nuinuicad/nui-language/document";
 import { evaluateElements } from "../geometry/evaluate";
@@ -13,11 +13,11 @@ import { geometryValuePoint } from "../geometry/geometryValueKernels";
 import { isModuleGeometryInterfaceAssignable } from "@nuinuicad/nui-language";
 import type { EvaluationResult } from "../types/geometry";
 import { releasedDraftPublicationsMatch } from "./referencePickMeasurementReceipt";
-import { affectedRuntimeFromSeeds, retainedStageReaderInputsMatch, retainedAffectedRuntimeMatches, ownedRuntimeValueSeeds, generatedOccurrenceTemplateIndex, runtimeBindingPublicationPlan } from "./referencePickRuntimeRetention";
+import { affectedRuntimeFromSeeds, retainedStageReaderInputsMatch, retainedAffectedRuntimeMatches, ownedRuntimeValueSeeds, authoredImmutableValueKeys, generatedOccurrenceTemplateIndex, runtimeBindingPublicationPlan } from "./referencePickRuntimeRetention";
 import { exactRuntimePublicationsMatch, lineMetricWitnessFamily, prepareNumericRuntimePublicationProof } from "./referencePickNumericPublication";
 
 export const isConstructionDraftGraphPick = (compiled: CompiledDslDocument, target: DslReferencePickTarget) => {
-  if(moduleArgumentDraftSourceAt(compiled,target)||generatedDraftReferenceSourceAt(compiled,target)||ordinaryConstructionDraftOwnerAt(compiled,target))return true;
+  if(moduleArgumentDraftSourceAt(compiled,target)||generatedDraftReferenceSourceAt(compiled,target)||ordinaryConstructionDraftOwnerAt(compiled,target)||pureConstructionDraftSourceAt(compiled,target))return true;
   const statement = compiled.statements[target.sourceAnchor.statementIndex];
   const slot = compiled.graphUnassignedReferenceTargets?.get(target.sourceAnchor.statementIndex)?.find(item =>
     item.range.from === target.range.from && item.range.to === target.range.to);
@@ -182,7 +182,7 @@ export const prepareStructuredRuntimePublicationProof=async(compiled:LastGoodDsl
   let usedWitness=false;
   if(!prepared.rustEligible||!current()||!nativeModuleBaseCopiesMatch(compiled,native))return null;
   const reference=evaluateElements(compiled.document.elements,optionsFor(compiled));
-  if(lineMetricWitnessFamily(reference,native)){
+  if(lineMetricWitnessFamily(reference,native)&&ownerIds.every(id=>compiled.document.elements.some(element=>element.id===id))){
     if(!evaluateLiteral)return null;
     const literal=await prepareNumericRuntimePublicationProof(compiled,native,ownerIds,evaluateLiteral,current);
     if(!literal)return null;
@@ -260,8 +260,10 @@ export const verifyConstructionDraftPickCompletion = async (
   const before = draft?.compiled;
   const after = completed.unassignedReferenceDraft?.compiled ?? completed;
   const owner = target.sourceAnchor.statementId;
+  const pure=pureConstructionDraftSourceAt(source,target);
   const ordinary=ordinaryConstructionDraftSource(source,target);
-  const authoredMatches=ordinary?ordinaryConstructionDraftReplacementMatches(source,completed,target,replacement):
+  const authoredMatches=pure?pureConstructionDraftReplacementMatches(source,completed,target,replacement):
+    ordinary?ordinaryConstructionDraftReplacementMatches(source,completed,target,replacement):
     structuredReplacementMatches(source,completed,target,replacement);
   if (!draft || !before || !isLastGoodDslDocument(before) || !isLastGoodDslDocument(after) ||
       !draft.excludedStatementIds.has(owner) || !authoredMatches) return false;
@@ -270,7 +272,8 @@ export const verifyConstructionDraftPickCompletion = async (
     return origin?.sourceStatementId === owner && (!origin.origin?.sourceDocumentId ||
       origin.origin.sourceDocumentId === source.moduleRuntimeContext?.rootDocumentId);
   };
-  if (before.document.elements.some(item => ownedByTarget(before, item.id))) return false;
+  if (before.document.elements.some(item => ownedByTarget(before, item.id))||
+    (pure&&before.geometryValueProgram?.some(entry=>entry.sourceStatementId===owner))) return false;
   const scope = source.moduleRuntimeContext && structuredPickScope(source.moduleRuntimeContext,
     target.sourceAnchor.statementIndex, owner, source.graphUnassignedReferenceTargets?.get(target.sourceAnchor.statementIndex) ?? []);
   if (!scope) return false;
@@ -279,7 +282,7 @@ export const verifyConstructionDraftPickCompletion = async (
   if (scope.kind === "module") {
     const previous = moduleReceiverPaths(before, scope.definitionId, scope.calls, new Set(), true,"runtimePaths" in scope?scope.runtimePaths:undefined);
     const currentPaths = moduleReceiverPaths(after, scope.definitionId, scope.calls,
-      new Set(receivers.map(item => item.id)), excluded.has(owner),"runtimePaths" in scope?scope.runtimePaths:undefined);
+      new Set(receivers.map(item => item.id)), !!pure||excluded.has(owner),"runtimePaths" in scope?scope.runtimePaths:undefined);
     if (!previous || !currentPaths || !equalFinite(previous, currentPaths)) return false;
   }
   const initial = prepareRustEvaluation(before.document.elements, optionsFor(before));
@@ -293,6 +296,26 @@ export const verifyConstructionDraftPickCompletion = async (
   if (excluded.has(owner)) {
     return (!before.moduleMaterialization||retainedBasesMatch(kept,result))&&!receivers.length && equalFinite(draft.excludedStatementIds, excluded) &&
       exactRuntimePublicationsMatch(kept, result);
+  }
+  if(pure){
+    const nextIndex=completed.statementMap?.statementIndexByStatementId?.get(owner);
+    const nextTarget=nextIndex===undefined?null:queryDslReferencePickTarget({source:{normalizedSource:completed.spans.sourceMap.source,
+      sourceRevision:completed.spans.sourceMap.sourceRevision},position:target.range.from,
+      semantic:{compiled:completed,sourceRevision:completed.spans.sourceMap.sourceRevision}});
+    const next=nextTarget&&completedPureConstructionSourceAt(completed,nextTarget);
+    if(!nextTarget||next?.slotKind!=="pure"||next.statementId!==owner||next.label!==pure.label||
+      nextTarget.range.from!==target.range.from||nextTarget.range.to!==target.range.from+replacement.length||
+      !authoredImmutableValueKeys(after,final,owner,equalFinite))return false;
+    const releasedPreviews=new Set(after.document.elements.filter(item=>{
+      const id=sourceOwnerForRuntimeElementId(after,item.id)?.sourceStatementId;
+      return item.type==="symmetricCopyLine"&&!!id&&draft.excludedStatementIds.has(id)&&!excluded.has(id);
+    }).map(item=>item.id));
+    const previews=new Map(result.mirrorCopyPreviews);
+    for(const id of releasedPreviews)previews.delete(id);
+    return equalFinite(kept.mirrorCopyPreviews,previews)&&
+      (!before.moduleMaterialization||retainedBasesMatch(kept,result))&&
+      releasedDraftPublicationsMatch(before,draft.excludedStatementIds,kept,after,excluded,final,result,equalFinite,
+        releasedPreviews,undefined,undefined,completed,true);
   }
   if (!receivers.length || (scope.kind !== "module" && receivers.length !== 1)) return false;
   const released=ordinary?after.document.elements.filter(item=>{
@@ -367,32 +390,50 @@ export const occupiedImmutableGeometryValueReceipt=(compiled:LastGoodDslDocument
   // become the direct-evaluation test/standalone proof route.
   if(publicationProof===null)return null;
   const source=occupiedImmutableGeometryReferenceSource(compiled,target);
-  const roster=source&&occupiedConstructionReceiverIds(compiled,target);
-  if(!source||!roster||native.errors.length||native.geometryValueErrors?.length)return null;
+  if(!source||source.slot.slotKind==="pureDraft"||native.errors.length||native.geometryValueErrors?.length)return null;
   const {slot,reference,value}=source;
+  const pure=slot.slotKind==="pure";
+  const receiverIds=pure?occupiedPureConstructionValueKeys(compiled,target):occupiedConstructionReceiverIds(compiled,target)?.receivers;
+  if(!receiverIds?.length)return null;
   const options=optionsFor(compiled);
   const prepared=prepareRustEvaluation(compiled.document.elements,options);
   if(!prepared.rustEligible)return null;
-  const witnessed=structuredRuntimePublicationProofMatches(publicationProof,compiled,native,roster.receivers);
+  const witnessed=structuredRuntimePublicationProofMatches(publicationProof,compiled,native,receiverIds);
   const referenceFrame=witnessed?undefined:evaluateElements(compiled.document.elements,options);
   if(publicationProof!==undefined&&!witnessed)return null;
   if(referenceFrame&&(referenceFrame.errors.length||referenceFrame.geometryValueErrors?.length||
      !nativeModuleBaseCopiesMatch(compiled,native)||!exactRuntimePublicationsMatch(referenceFrame,native)))return null;
   const keys:string[]=[];
-  for(const id of roster.receivers){
-    const origin=sourceOwnerForRuntimeElementId(compiled,id)?.origin;
-    const path=value.ownerModuleDefinitionStatementId===null?[]:origin?.runtimeInstancePath;
-    if(!path||!native.evaluatedElementIds?.has(id)||!native.computedGeometry.has(id)||
-      !native.effectiveEnabledElementIds?.has(id))return null;
-    const canonical=options.geometryInputTargetsByElementId?.get(id)?.get(slot.parameterKey);
-    const rows=prepared.input.geometryInputTargets?.filter(row=>row.elementId===id)??[];
-    const nativeSlots=rows[0]?.parameters.filter(row=>row.parameterKey===slot.parameterKey)??[];
-    const lowered=nativeSlots[0]?.target;
-    if(!canonical||!("kind" in canonical)||canonical.kind!=="geometryValue"||rows.length!==1||nativeSlots.length!==1||
-       !lowered||!("kind" in lowered)||lowered.kind!=="geometryValue")return null;
-    const {sourceText,...canonicalInput}=canonical;
-    if(sourceText!==undefined&&sourceText.trim()!==compiled.spans.sourceMap.source.slice(target.range.from,target.range.to).trim())return null;
-    if(!equalFinite(canonicalInput,lowered)||canonical.occurrence.sourceStatementId!==value.statementId||
+  for(const id of receiverIds){
+    const ownerProgram=pure?compiled.geometryValueProgram?.find(row=>geometryValueOccurrenceKey(row.occurrence)===id):undefined;
+    const origin=pure?undefined:sourceOwnerForRuntimeElementId(compiled,id)?.origin;
+    const path=value.ownerModuleDefinitionStatementId===null?[]:pure?ownerProgram?.occurrence.instancePath:origin?.runtimeInstancePath;
+    if(!path)return null;
+    let canonical: {kind:"geometryValue";occurrence:import("@nuinuicad/nui-language").GeometryValueOccurrence;pointKey?:string;stagePath?:readonly string[]};
+    if(pure){
+      if(!ownerProgram||!native.computedGeometryValues?.has(geometryValueOccurrenceKey(ownerProgram.occurrence)))return null;
+      const inputs=geometryValueProgramDependencies(ownerProgram).flatMap(dependency=>dependency.kind==="target"&&!dependency.guards.length&&
+        dependency.target.kind==="geometryValue"&&dependency.target.occurrence.sourceStatementId===value.statementId&&
+        equalFinite(dependency.target.occurrence.instancePath,path)&&dependency.target.pointKey===reference.pointKey?[dependency.target]:[]);
+      if(!inputs.length||inputs.some(input=>!equalFinite(input,inputs[0])))return null;
+      canonical=inputs[0]!;
+      const key=geometryValueOccurrenceKey(canonical.occurrence);
+      if(!compiled.typedDependencyGraph?.directByEndpointId.get("geometry-value:"+id)?.some(edge=>
+        edge.to.kind==="geometry-value"&&edge.to.id===key&&!edge.reason&&edge.requiredness==="required"))return null;
+    }else{
+      if(!native.evaluatedElementIds?.has(id)||!native.computedGeometry.has(id)||!native.effectiveEnabledElementIds?.has(id))return null;
+      const input=options.geometryInputTargetsByElementId?.get(id)?.get(slot.parameterKey);
+      const rows=prepared.input.geometryInputTargets?.filter(row=>row.elementId===id)??[];
+      const nativeSlots=rows[0]?.parameters.filter(row=>row.parameterKey===slot.parameterKey)??[];
+      const lowered=nativeSlots[0]?.target;
+      if(!input||!("kind" in input)||input.kind!=="geometryValue"||rows.length!==1||nativeSlots.length!==1||
+         !lowered||!("kind" in lowered)||lowered.kind!=="geometryValue")return null;
+      const {sourceText,...canonicalInput}=input;
+      if(sourceText!==undefined&&sourceText.trim()!==compiled.spans.sourceMap.source.slice(target.range.from,target.range.to).trim()||
+        !equalFinite(canonicalInput,lowered))return null;
+      canonical=input;
+    }
+    if(canonical.occurrence.sourceStatementId!==value.statementId||
       !equalFinite(canonical.occurrence.instancePath,path)||canonical.occurrence.mappedMemberIndex!==undefined||
       canonical.occurrence.runtimeGeneration!==undefined||canonical.pointKey!==reference.pointKey||
       canonical.stagePath?.some(stage=>stage!=="final")||reference.stagePath?.some(stage=>stage!=="final"))return null;
@@ -412,7 +453,60 @@ export const occupiedImmutableGeometryValueReceipt=(compiled:LastGoodDslDocument
     }else if(actual.value.kind==="point")return null;
     keys.push(key);
   }
-  return {statementId:slot.statementId,parameterKey:slot.parameterKey,receiverIds:roster.receivers,valueKeys:keys};
+  return {statementId:slot.statementId,parameterKey:slot.parameterKey,receiverIds,valueKeys:keys};
+};
+
+/** In an incomplete pure owner there is deliberately no native receiver
+ * yet. The occupied sibling must still resolve to a retained, fully
+ * materialized immutable value across the exact authored calls. */
+export const draftImmutableGeometryValueKeys=(authored:CompiledDslDocument,target:DslReferencePickTarget)=>{
+  const source=occupiedImmutableGeometryReferenceSource(authored,target);
+  const execution=authored.unassignedReferenceDraft?.compiled;
+  if(source?.slot.slotKind!=="pureDraft"||!execution||!isLastGoodDslDocument(execution))return null;
+  const keys=authoredImmutableValueKeys(execution,prepareRustEvaluation(execution.document.elements,optionsFor(execution)),source.value.statementId,equalFinite);
+  return keys?{source,execution,keys}:null;
+};
+
+export const draftImmutableGeometryValuePublicationMatches=(authored:CompiledDslDocument,target:DslReferencePickTarget,native:EvaluationResult,
+  publicationProof?:StructuredRuntimePublicationProof|null)=>{
+  const receipt=draftImmutableGeometryValueKeys(authored,target);
+  if(!receipt||publicationProof===null||native.errors.length||native.geometryValueErrors?.length)return false;
+  const {source,execution,keys}=receipt;
+  const witnessed=structuredRuntimePublicationProofMatches(publicationProof,execution,native,keys);
+  if(publicationProof!==undefined&&!witnessed)return false;
+  if(!witnessed&&!exactStructuredRuntimePublicationMatches(execution,native))return false;
+  return keys.every(key=>{
+    const row=native.computedGeometryValues?.get(key as ReturnType<typeof geometryValueOccurrenceKey>);
+    if(!row||!equalFinite(row,row)||row.occurrence.sourceStatementId!==source.value.statementId||
+      source.reference.stagePath?.some(stage=>stage!=="final"))return false;
+    const type=source.reference.pointKey?"point":source.value.declaredInterfaceType;
+    if(!isModuleGeometryInterfaceAssignable(type,target.expectedGeometryInterface))return false;
+    if(type==="point")return !!geometryValuePoint(row.value,source.reference.pointKey);
+    return row.value.kind!=="point";
+  });
+};
+
+/** A pure constructor publishes a typed immutable row at every authored
+ * static occurrence, including formal instances outside the Example. */
+export const occupiedPureConstructionValueKeys=(execution:LastGoodDslDocument,target:DslReferencePickTarget)=>{
+  const proof=occupiedScope(execution,target);
+  if(!proof||proof.slot.slotKind!=="pure")return null;
+  return authoredImmutableValueKeys(execution,prepareRustEvaluation(execution.document.elements,optionsFor(execution)),proof.slot.statementId,equalFinite);
+};
+
+/** Current native immutable publications, never a substitute shape at
+ * the same coordinates, authorize the completed pure-owner start. */
+export const occupiedPureConstructionPublicationMatches=(compiled:LastGoodDslDocument,target:DslReferencePickTarget,native:EvaluationResult,publicationProof?:StructuredRuntimePublicationProof|null)=>{
+  const keys=occupiedPureConstructionValueKeys(compiled,target);
+  if(!keys||native.errors.length||native.geometryValueErrors?.length||publicationProof===null)return false;
+  const witnessed=structuredRuntimePublicationProofMatches(publicationProof,compiled,native,keys);
+  if(publicationProof!==undefined&&!witnessed)return false;
+  const reference=witnessed?undefined:evaluateElements(compiled.document.elements,optionsFor(compiled));
+  return (!reference||!reference.errors.length&&!reference.geometryValueErrors?.length&&
+    nativeModuleBaseCopiesMatch(compiled,native)&&exactRuntimePublicationsMatch(reference,native))&&keys.every(key=>{
+    const actual=native.computedGeometryValues?.get(key as ReturnType<typeof geometryValueOccurrenceKey>);
+    return !!actual&&equalFinite(actual,actual);
+  });
 };
 
 /** A construction can modify existing source geometry in addition to its
@@ -454,6 +548,11 @@ export const verifyOccupiedConstructionPickCompletion = async (
   if(!beforeSource||!afterSource||!equalFinite(beforeSource,afterSource))return false;
   const {slot,scope}=beforeSource;
   if(slot.slotKind==="stageHeader")return verifyOccupiedStageHeaderRuntimeCompletion(source,completed,target,nextTarget,evaluate,current,witness);
+  if(slot.slotKind==="pure"){
+    const old=occupiedPureConstructionValueKeys(source,target),next=occupiedPureConstructionValueKeys(completed,nextTarget);
+    if(!old||!next||!equalFinite(old,next))return false;
+    return verifyOccupiedReferenceRuntimeCompletion(source,completed,[],[],evaluate,current,[],witness,undefined,old);
+  }
   if(slot.slotKind==="numericBinding"){
     const ids=(execution:LastGoodDslDocument)=>{
       if(scope.kind!=="module")return [bindingIdForStableStatementId(slot.statementId)];
@@ -528,9 +627,10 @@ const verifyOccupiedStageHeaderRuntimeCompletion=async(
 const verifyOccupiedReferenceRuntimeCompletion=async(
   source:LastGoodDslDocument,completed:LastGoodDslDocument,oldReceivers:readonly string[],newReceivers:readonly string[],
   evaluate:(prepared:PreparedRustEvaluation)=>Promise<EvaluationResult>,current:()=>boolean,bindingIds:readonly string[]=[],witness?:StructuredRuntimeWitness,
-  stageEdit?:{stageHeader:true;validateBefore:(evaluation:EvaluationResult)=>boolean;validateAfter:(evaluation:EvaluationResult)=>boolean}
+  stageEdit?:{stageHeader:true;validateBefore:(evaluation:EvaluationResult)=>boolean;validateAfter:(evaluation:EvaluationResult)=>boolean},
+  immutableValues:readonly string[]=[]
 ):Promise<boolean>=>{
-  if((!oldReceivers.length&&!bindingIds.length)||!equalFinite(oldReceivers,newReceivers))return false;
+  if((!oldReceivers.length&&!bindingIds.length&&!immutableValues.length)||!equalFinite(oldReceivers,newReceivers))return false;
   const oldMutationTargets=stageEdit?new Set<string>():constructionMutationTargets(source,oldReceivers);
   const newMutationTargets=stageEdit?new Set<string>():constructionMutationTargets(completed,newReceivers);
   if(!oldMutationTargets||!newMutationTargets)return false;
@@ -550,13 +650,16 @@ const verifyOccupiedReferenceRuntimeCompletion=async(
       old.declarationId!==next.declarationId||!equalFinite(old.declaredType,next.declaredType))return false;
     versions.push(old.declarationId);
   }
-  const a=affectedRuntimeFromSeeds(source,{elements:seeds,values:oldValues,bindings:bindingIds,versions});
-  const b=affectedRuntimeFromSeeds(completed,{elements:seeds,values:newValues,bindings:bindingIds,versions});
+  const a=affectedRuntimeFromSeeds(source,{elements:seeds,values:[...oldValues,...immutableValues],bindings:bindingIds,versions});
+  const b=affectedRuntimeFromSeeds(completed,{elements:seeds,values:[...newValues,...immutableValues],bindings:bindingIds,versions});
   if(!a||!b)return false;
   const before=await evaluate(initial);
   if(!await structuredFrameMatches(source,initial,before,current,witness)||stageEdit&&!stageEdit.validateBefore(before))return false;
   const after=await evaluate(final);
   if(!await structuredFrameMatches(completed,final,after,current,witness)||stageEdit&&!stageEdit.validateAfter(after))return false;
+  if(immutableValues.length&&(before.errors.length||after.errors.length||before.geometryValueErrors?.length||after.geometryValueErrors?.length||
+    immutableValues.some(key=>!before.computedGeometryValues?.has(key as ReturnType<typeof geometryValueOccurrenceKey>)||
+      !after.computedGeometryValues?.has(key as ReturnType<typeof geometryValueOccurrenceKey>))))return false;
   const oldRows=generatedOccurrenceTemplateIndex(source,before),newRows=generatedOccurrenceTemplateIndex(completed,after);
   if(!oldRows||!newRows)return false;
   const affected=(id:string)=>{const old=oldRows.get(id)?.templateElementId??id,next=newRows.get(id)?.templateElementId??id;return old===next&&a.elements.has(old)&&b.elements.has(next);};

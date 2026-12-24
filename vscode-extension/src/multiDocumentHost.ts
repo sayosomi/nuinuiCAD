@@ -1,4 +1,4 @@
-import { isConstructionDraftGraphPick, verifyOccupiedConstructionPickCompletion, verifyOccupiedModuleArgumentPickCompletion, verifyConstructionDraftPickCompletion, exactStructuredRuntimePublicationMatches, occupiedConstructionReceiverIds, prepareStructuredRuntimePublicationProof } from "../../src/vscode/referencePickStructuredReceipt";
+import { isConstructionDraftGraphPick, verifyOccupiedConstructionPickCompletion, verifyOccupiedModuleArgumentPickCompletion, verifyConstructionDraftPickCompletion, exactStructuredRuntimePublicationMatches, occupiedConstructionReceiverIds, occupiedPureConstructionValueKeys, draftImmutableGeometryValueKeys, prepareStructuredRuntimePublicationProof } from "../../src/vscode/referencePickStructuredReceipt";
 import { completedStagePointSlotForTarget, completedModuleArgumentSourceAt, moduleArgumentDraftSourceAt, occupiedConstructionPickSource } from "@nuinuicad/nui-language";
 import { completedStagePointReceiptFor, completedStagePointProposals, completedStagePointReplacementMatches, prepareCompletedStagePublicationProof } from "../../src/vscode/referencePickStageReceipt";
 import { measurementExecutionReceiptFor, measurementReplacementProposals, measurementReplacementMatches, measurementRetainedEvaluationMatches, measurementDraftCandidateCompiled, measurementDraftTupleReceiptFor, parameterMeasurementDraftTupleReceiptFor, parameterMeasurementDraftTransitionMatches,parameterMeasurementDraftCompletionMatches, measurementDraftReplacementProposals, measurementDraftTransitionMatches, measurementDraftCompletionRetentionMatches,releasedDraftPublicationsMatch,measurementParameterExecutionReceiptFor,measurementDraftRetainedRuntimeMatches,measurementParameterReplacementProposals,measurementParameterReplacementMatches,measurementParameterRetainedEvaluationMatches } from "../../src/vscode/referencePickMeasurementReceipt";
@@ -2295,10 +2295,15 @@ export class VscodeMultiDocumentHost implements vscode.Disposable {
 
   /** Immutable old operands reuse the same independently rebuilt native
    * witness as other occupied construction publications. */
-  async prepareImmutableReferencePublicationProof(compiled:LastGoodDslDocument,target:NonNullable<ReturnType<typeof queryDslReferencePickTarget>>,
+  async prepareImmutableReferencePublicationProof(compiled:CompiledDslDocument,target:NonNullable<ReturnType<typeof queryDslReferencePickTarget>>,
     prepared:PreparedRustEvaluation,evaluation:EvaluationResult,evaluate:(prepared:PreparedRustEvaluation)=>Promise<EvaluationResult>,current:()=>boolean){
-    const roster=occupiedConstructionReceiverIds(compiled,target);
-    return roster?prepareStructuredRuntimePublicationProof(compiled,prepared,evaluation,roster.receivers,current,
+    const draft=draftImmutableGeometryValueKeys(compiled,target);
+    if(draft)return prepareStructuredRuntimePublicationProof(draft.execution,prepared,evaluation,draft.keys,current,
+      (execution,input)=>this.structuredRuntimeWitness(execution,input,evaluate,current,compiled),evaluate);
+    if(!isLastGoodDslDocument(compiled))return null;
+    const owners=occupiedConstructionPickSource(compiled,target)?.slotKind==="pure"?
+      occupiedPureConstructionValueKeys(compiled,target):occupiedConstructionReceiverIds(compiled,target)?.receivers;
+    return owners?prepareStructuredRuntimePublicationProof(compiled,prepared,evaluation,owners,current,
       (execution,input)=>this.structuredRuntimeWitness(execution,input,evaluate,current),evaluate):null;
   }
 
@@ -2578,7 +2583,7 @@ export class VscodeMultiDocumentHost implements vscode.Disposable {
           const shift = beforeEdit && slot.range.from >= edit.range.to
             ? edit.replacement.length - (edit.range.to - edit.range.from) : 0;
           return JSON.stringify([document.statementMap?.statementIdByStatementIndex?.get(index), slot.label,
-            slot.geometryInterface, slot.role, slot.multiplicity, slot.moduleArrayMemberIndex, slot.exampleInstanceIds, slot.exampleRuntimePaths, slot.authoredExampleStatementId, slot.ordinaryExampleCandidatesOnly, slot.structuredSlot, slot.phase, slot.stageOrdinal, slot.textLabelAnchor, slot.coordinateReceiverProperty, slot.coordinateAngleFixedPointId, slot.coordinateDistanceFixedPointId,
+            slot.geometryInterface, slot.role, slot.multiplicity, slot.moduleArrayMemberIndex, slot.pureConstruction, slot.exampleInstanceIds, slot.exampleRuntimePaths, slot.authoredExampleStatementId, slot.ordinaryExampleCandidatesOnly, slot.structuredSlot, slot.phase, slot.stageOrdinal, slot.textLabelAnchor, slot.coordinateReceiverProperty, slot.coordinateAngleFixedPointId, slot.coordinateDistanceFixedPointId,
             slot.range.from + shift, slot.range.to + shift]);
         })).sort();
     const remaining = remainingMarkers(compiled, true);

@@ -574,7 +574,7 @@ type GeometryValueProgramDependency = {
 /** Walk the compiler-owned geometry-value AST by its declared node shapes.
  * This preserves control-flow activation instead of treating branch payloads
  * as an unconditional structural object graph. */
-const geometryValueProgramDependencies = (
+export const geometryValueProgramDependencies = (
   entry: GeometryValueProgramEntry
 ): readonly GeometryValueProgramDependency[] => {
   const dependencies: GeometryValueProgramDependency[] = [];
@@ -1122,13 +1122,13 @@ const typedDependencyEdgeIsActive = (
 
 /** Canonical geometry stages that would carry a dependency back to an
  * authored drawable. Match the compiler's static cycle admission and index. */
-export const typedGeometryStagesDependingOnDrawables = (
+export const typedGeometryStagesDependingOnOwners = (
   graph: TypedDependencyGraph,
-  drawableIds: readonly ElementId[]
+  owners:{drawables:readonly ElementId[];values?:readonly string[]}
 ): ReadonlySet<string> => {
   const branches: TypedDependencyBranchSelection = new Map();
   const reachedStages = new Set<string>();
-  const queue = drawableIds.map(id => `element:${id}`);
+  const queue = [...owners.drawables.map(id => `element:${id}`),...owners.values?.map(id=>`geometry-value:${id}`)??[]];
   const seen = new Set(queue);
   for (let i = 0; i < queue.length; i++) {
     for (const edge of graph.reverseByEndpointId.get(queue[i]!) ?? []) {
@@ -1143,6 +1143,9 @@ export const typedGeometryStagesDependingOnDrawables = (
   }
   return reachedStages;
 };
+
+export const typedGeometryStagesDependingOnDrawables=(graph:TypedDependencyGraph,drawableIds:readonly ElementId[])=>
+  typedGeometryStagesDependingOnOwners(graph,{drawables:drawableIds});
 
 export const typedDependencyBindingHasActiveGeometryPrerequisite = (
   graph: TypedDependencyGraph,

@@ -1,3 +1,4 @@
+import { moduleGeometryConstructionReferenceSites } from "./moduleGeometryConstructionReferenceSites";
 import { bezierPriorParentSlots, hasBezierParentLocalArgument, geometryLocalArgumentParameters, containsCallLocalArgument, parseCallLocalArgumentExpression } from "../scalars/callLocalArgumentReferences";
 import { analyzeExtractMember } from "./extractSemantic";
 import { bezierKnotScalarArguments, parseBezierKnots, knotField } from "./dslBezierKnots";
@@ -818,103 +819,67 @@ export const analyzeModuleBody = ({
         if (initializer && initializerSpan) {
           addGeometry(bodySemantic, fromInitializer ? "source" : null, fromInitializer ? initializer.span : initializerSpan, initializer);
         }
+        if(construction)for(const site of moduleGeometryConstructionReferenceSites(construction)){
+          addGeometry(bodySemantic,`construction:${site.parameterKey}`,site.span,site.reference);
+        }
         if (construction?.kind === "coordinate") {
           if (construction.x) addScalar(bodySemantic, "construction:x", construction.x.ast.span, construction.x);
           if (construction.y) addScalar(bodySemantic, "construction:y", construction.y.ast.span, construction.y);
         } else if (construction?.kind === "offsetPoint") {
-          addGeometry(bodySemantic, "construction:from", construction.from.span, construction.from);
           if (construction.dx) addScalar(bodySemantic, "construction:dx", construction.dx.ast.span, construction.dx);
           if (construction.dy) addScalar(bodySemantic, "construction:dy", construction.dy.ast.span, construction.dy);
         } else if (construction?.kind === "polarPoint") {
-          addGeometry(bodySemantic, "construction:from", construction.from.span, construction.from);
           if (construction.angle) addScalar(bodySemantic, "construction:angle", construction.angle.ast.span, construction.angle);
           if (construction.distance) addScalar(bodySemantic, "construction:distance", construction.distance.ast.span, construction.distance);
         } else if (construction?.kind === "between") {
-          addGeometry(bodySemantic, "construction:start", construction.start.span, construction.start);
-          addGeometry(bodySemantic, "construction:end", construction.end.span, construction.end);
           addScalar(bodySemantic, `construction:${construction.placement.kind}`, construction.placement.value.ast.span, construction.placement.value);
         } else if (construction?.kind === "onLine") {
-          addGeometry(bodySemantic, "construction:from", construction.from.span, construction.from);
           addScalar(bodySemantic, `construction:${construction.placement.kind}`, construction.placement.value.ast.span, construction.placement.value);
         } else if (construction?.kind === "intersection") {
-          addGeometry(bodySemantic, "construction:line1", construction.line1.span, construction.line1);
-          addGeometry(bodySemantic, "construction:line2", construction.line2.span, construction.line2);
           if (construction.index) addScalar(bodySemantic, "construction:index", construction.index.ast.span, construction.index);
           if (construction.extensions) addScalar(bodySemantic, "construction:extensions", construction.extensions.ast.span, construction.extensions);
         } else if (construction?.kind === "commonTangent") {
-          addGeometry(bodySemantic, "construction:first", construction.first.span, construction.first);
-          addGeometry(bodySemantic, "construction:second", construction.second.span, construction.second);
           if (construction.tangentKind) addScalar(bodySemantic, "construction:kind", construction.tangentKind.ast.span, construction.tangentKind);
           if (construction.side) addScalar(bodySemantic, "construction:side", construction.side.ast.span, construction.side);
         } else if (construction?.kind === "tangentOffset") {
-          addGeometry(bodySemantic, "construction:line", construction.line.span, construction.line);
-          addGeometry(bodySemantic, "construction:base", construction.base.span, construction.base);
           if (construction.angle) addScalar(bodySemantic, "construction:angle", construction.angle.ast.span, construction.angle);
           if (construction.curveSide) addScalar(bodySemantic, "construction:curveSide", construction.curveSide.ast.span, construction.curveSide);
           if (construction.distance) addScalar(bodySemantic, "construction:distance", construction.distance.ast.span, construction.distance);
         } else if (construction?.kind === "bezierExtremePoint") {
-          addGeometry(bodySemantic, "construction:source", construction.source.span, construction.source);
           if (construction.segmentIndex) addScalar(bodySemantic, "construction:segmentIndex", construction.segmentIndex.ast.span, construction.segmentIndex);
           if (construction.direction) addScalar(bodySemantic, "construction:direction", construction.direction.ast.span, construction.direction);
         } else if (construction?.kind === "bezierBulgePoint") {
-          addGeometry(bodySemantic, "construction:source", construction.source.span, construction.source);
           if (construction.segmentIndex) addScalar(bodySemantic, "construction:segmentIndex", construction.segmentIndex.ast.span, construction.segmentIndex);
-        } else if (construction?.kind === "segment") {
-          addGeometry(bodySemantic, "construction:start", construction.start.span, construction.start);
-          addGeometry(bodySemantic, "construction:end", construction.end.span, construction.end);
         } else if (construction?.kind === "polarLine") {
-          addGeometry(bodySemantic, "construction:start", construction.start.span, construction.start);
           if (construction.angle) addScalar(bodySemantic, "construction:angle", construction.angle.ast.span, construction.angle);
           if (construction.length) addScalar(bodySemantic, "construction:length", construction.length.ast.span, construction.length);
         } else if (construction?.kind === "arc") {
-          addGeometry(bodySemantic, "construction:center", construction.center.span, construction.center);
           if (construction.radius) addScalar(bodySemantic, "construction:radius", construction.radius.ast.span, construction.radius);
           if (construction.start) addScalar(bodySemantic, "construction:start", construction.start.ast.span, construction.start);
           if (construction.end) addScalar(bodySemantic, "construction:end", construction.end.ast.span, construction.end);
           if (construction.direction) addScalar(bodySemantic, "construction:direction", construction.direction.ast.span, construction.direction);
         } else if (construction?.kind === "through") {
-          addGeometry(bodySemantic, "construction:point1", construction.point1.span, construction.point1);
-          addGeometry(bodySemantic, "construction:point2", construction.point2.span, construction.point2);
-          addGeometry(bodySemantic, "construction:point3", construction.point3.span, construction.point3);
           if (construction.start) addScalar(bodySemantic, "construction:start", construction.start.ast.span, construction.start);
           if (construction.end) addScalar(bodySemantic, "construction:end", construction.end.ast.span, construction.end);
         } else if (construction?.kind === "bezier") {
-          addGeometry(bodySemantic, "construction:start", construction.start.span, construction.start);
-          addGeometry(bodySemantic, "construction:end", construction.end.span, construction.end);
           if (construction.startAngle) addScalar(bodySemantic, "construction:startAngle", construction.startAngle.ast.span, construction.startAngle);
           if (construction.startLength) addScalar(bodySemantic, "construction:startLength", construction.startLength.ast.span, construction.startLength);
           if (construction.endAngle) addScalar(bodySemantic, "construction:endAngle", construction.endAngle.ast.span, construction.endAngle);
           if (construction.endLength) addScalar(bodySemantic, "construction:endLength", construction.endLength.ast.span, construction.endLength);
           construction.intermediates.forEach((intermediate, index) => {
-            addGeometry(bodySemantic, `construction:intermediates:${index}:point`, intermediate.point.span, intermediate.point);
             if (intermediate.angle) addScalar(bodySemantic, `construction:intermediates:${index}:angle`, intermediate.angle.ast.span, intermediate.angle);
             if (intermediate.incomingLength) addScalar(bodySemantic, `construction:intermediates:${index}:incomingLength`, intermediate.incomingLength.ast.span, intermediate.incomingLength);
             if (intermediate.outgoingLength) addScalar(bodySemantic, `construction:intermediates:${index}:outgoingLength`, intermediate.outgoingLength.ast.span, intermediate.outgoingLength);
           });
         } else if (construction?.kind === "polyline") {
-          construction.points.forEach((point, index) => {
-            addGeometry(bodySemantic, `construction:points:${index}`, point.span, point);
-          });
           if (construction.closed) addScalar(bodySemantic, "construction:closed", construction.closed.ast.span, construction.closed);
         } else if (construction?.kind === "offsetPath") {
-          construction.sources.forEach((source, index) => {
-            addGeometry(bodySemantic, `construction:sources:${index}`, source.span, source);
-          });
           if (construction.distance) addScalar(bodySemantic, "construction:distance", construction.distance.ast.span, construction.distance);
           if (construction.side) addScalar(bodySemantic, "construction:side", construction.side.ast.span, construction.side);
           if (construction.closed) addScalar(bodySemantic, "construction:closed", construction.closed.ast.span, construction.closed);
           if (construction.suppressTrimWarnings) addScalar(bodySemantic, "construction:suppressTrimWarnings", construction.suppressTrimWarnings.ast.span, construction.suppressTrimWarnings);
         } else if (construction?.kind === "joinedPath") {
-          construction.paths.forEach((path, index) => {
-            addGeometry(bodySemantic, `construction:paths:${index}`, path.span, path);
-          });
           if (construction.closed) addScalar(bodySemantic, "construction:closed", construction.closed.ast.span, construction.closed);
-        } else if (construction?.kind === "mirrorCopy") {
-          addGeometry(bodySemantic, "construction:axis1", construction.axis1.span, construction.axis1);
-          addGeometry(bodySemantic, "construction:axis2", construction.axis2.span, construction.axis2);
-          construction.baseLines.forEach((source, index) => {
-            addGeometry(bodySemantic, `construction:baseLines:${index}`, source.span, source);
-          });
         }
         if (valueExpression) addGeometryValueExpressionSites(bodySemantic, valueExpression);
         // Bare alias and from(...) can share a backing target. Certify only
