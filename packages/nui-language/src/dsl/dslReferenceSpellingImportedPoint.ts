@@ -1,6 +1,6 @@
 import { referenceSpellingCandidateEdits } from "./dslReferenceSpellingCandidates";
 import { sourceOperationGraphRootForSnapshot, sourceOperationGraphDocument } from "../document/sourceOperationAuthority";
-import { sameDocumentSourceIdentity } from "../document/multiDocumentPrimitives";
+import { proveGraphModuleBodyOrigin, sameRuntimePath } from "./dslModuleScalarSourceProof";
 import { resolveSourceLexicalPath, sameSourceLexicalDeclaration, sourceNamedScopePath, staticSourceOwnerForStatement } from "./sourceLexicalNamespaceIndex";
 import { classifyDslCaretHit } from "./dslCaretTarget";
 import { exactPhysicalSpan } from "./dslDiagnosticSpan";
@@ -92,16 +92,9 @@ export const importedPublicPointSpellingEdits = (
     published.instancePath.length!==path.length||!path.every((part,i)=>part===published.instancePath[i])||
     published.input.kind!=="drawable"||published.input.geometryType!=="point"||
     published.input.elementId!==pointId||published.input.pointKey!==undefined||published.input.stagePath?.length)return null;
-  const origin=compiled.moduleMaterialization?.originByRuntimeElementId.get(pointId);
-  if(origin?.kind!=="moduleBody"||!origin.sourceDocumentId||!origin.source||!origin.sourceIdentity||
-    !origin.moduleDefinitionIdentity||!origin.runtimeInstancePath||
-    origin.runtimeInstancePath.length<path.length||!path.every((part,i)=>part===origin.runtimeInstancePath?.[i]))return null;
-  const terminal=sourceOperationGraphDocument(runtime,origin.sourceDocumentId);
-  if(terminal.status!=="ready"||terminal.document.source.kind!=="dependency-saved"||
-    !sameDocumentSourceIdentity(terminal.document.sourceIdentity,origin.source)||
-    terminal.document.statementIdByStatementIndex.get(origin.sourceStatementIndex)!==origin.sourceStatementId||
-    origin.sourceIdentity.documentId!==origin.sourceDocumentId||origin.sourceIdentity.localIdentity!==origin.sourceStatementId||
-    !runtime.definitionFor(origin.moduleDefinitionIdentity))return null;
+  const terminal=proveGraphModuleBodyOrigin(compiled,instance,pointId);
+  if(!terminal||terminal.document.source.kind!=="dependency-saved"||
+    terminal.path.length<path.length||!sameRuntimePath(terminal.path.slice(0,path.length),path))return null;
   // The candidate edits only the receiver; its canonical declaration and
   // the already-proved public slot/occurrence remain unchanged.
   const proveCandidate=(candidate:typeof parsed.path)=>{

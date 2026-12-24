@@ -703,3 +703,31 @@ it("#2985 declines an exported immutable point that is not a concrete descendant
   expect(compiled.diagnostics.filter(d=>d.severity==="error")).toEqual([]);
   expect(query(text.indexOf("Cut.A")+1)).toEqual({});
 });
+
+it("#2985 rejects a forged terminal Module definition or occurrence path even when the public binding is unchanged",async()=>{
+  const library=["nui 1","export module Wrap() {","instance Inner=Shape()","export { A: Inner.A }","}",
+    "module Shape() {","point A=coordinate(x:3,y:4)","export { A }","}"].join("\n");
+  const text=["nui 1",'import "./lib.nui" as lib',"instance Cut=lib::Wrap()","point Read=offset(from: Cut.A,dx:1,dy:0)"].join("\n");
+  const {compiled,query,source,runtime}=await compile(text,new SavedDocumentArtifactCache(),false,undefined,library);
+  const from=text.indexOf("Cut.A");
+  expect(query(from+1).expand?.newText).toBe("::Cut");
+  const point=compiled.document?.elements.find(e=>e.type==="offsetPoint"&&e.name==="Read");
+  if(point?.type!=="offsetPoint"||point.fromPoint?.mode!=="reference")throw Error("expected lowered Read");
+  const pointId=point.fromPoint.pointId,materialization=compiled.moduleMaterialization!;
+  const origin=materialization.originByRuntimeElementId.get(pointId)!;
+  const wrap=runtime.analysisFor(libId)?.definitions.find(d=>d.name==="Wrap");
+  expect(wrap?.identity).toBeDefined();
+  expect(origin.runtimeInstancePath?.length).toBe(2);
+  const mutations=[
+    {...origin,runtimeInstancePath:[origin.runtimeInstancePath![0]!,"fake-instance"]},
+    {...origin,moduleDefinitionIdentity:wrap!.identity},
+    {...origin,moduleDefinitionIdentity:wrap!.identity,moduleDefinitionStatementId:wrap!.statementId},
+    {...origin,instancePath:[origin.instancePath[0]!,origin.instancePath[0]!]},
+    {...origin,sourceStatementIndex:wrap!.statementIndex}
+  ];
+  for(const forged of mutations){
+    const origins=new Map(materialization.originByRuntimeElementId);origins.set(pointId,forged);
+    const invalid={...compiled,moduleMaterialization:{...materialization,originByRuntimeElementId:origins}};
+    expect(queryDslReferenceSpellingEdits(source,invalid,from+1)).toEqual({});
+  }
+});
