@@ -37,7 +37,7 @@ import type { SourceSnapshot } from "./logicalStatementSourceMap";
 import { moduleOwnerIndexOf } from "./moduleSemanticAnalysis";
 import { resolveModuleLexicalPath } from "./moduleLexicalResolution";
 import type { ModuleBodyStatementSemantic, ModuleDefinitionSemantic, ModuleGeometryConstructionSemantic, ModuleRecordValueExpressionSemantic, ModuleScalarExpressionSemantic } from "./moduleSemanticTypes";
-import { resolveSourceGeneratedPart, resolveSourceLexicalPath, resolveSourceLexicalPathSegments, resolveSourcePublicModuleMemberReceiver, type SourceLexicalDeclaration } from "./sourceLexicalNamespaceIndex";
+import { resolveSourceGeneratedPart, resolveSourceLexicalPath, resolveSourceLexicalPathSegments, resolveSourcePublicModuleMemberReceiver, sameSourceLexicalDeclaration, type SourceLexicalDeclaration } from "./sourceLexicalNamespaceIndex";
 
 const sameSpan = (a: DslSpan, b: DslSpan): boolean => a.start === b.start && a.end === b.end;
 
@@ -2122,7 +2122,7 @@ export const localModuleParameterDefaultSpellingSiteAt = (
       declaration.statementIndex !== selected.target.statementIndex) return null;
   const candidateProof = (path: DslReferencePath) => {
     const candidate = resolve(path);
-    return candidate?.statementId === declaration.statementId && candidate.statementIndex === declaration.statementIndex;
+    return sameSourceLexicalDeclaration(candidate,declaration);
   };
   return { reference: selected.reference, range: selected.span, declaration,
     closedScopeId: owner.bodyScopeId, terminalNamespace: undefined, candidateProof };
@@ -3838,7 +3838,7 @@ const rootNumericConstructionInputSpellingSiteAt = (
   const bindingProof = (candidate: string) => {
     const path = parseDslSourceReference(candidate);
     const next = path.kind === "valid" ? resolveSourceLexicalPathSegments(namespace, useIndex, path.reference.path) : null;
-    return next?.lookup.kind === "resolved" && next.lookup.declaration.statementId === declaration.statementId;
+    return next?.lookup.kind === "resolved" && sameSourceLexicalDeclaration(next.lookup.declaration,declaration);
   };
   return { reference: read.reference, range, declaration, bindingProof };
 };
@@ -4297,7 +4297,7 @@ const rootFoldedNameOfSpellingSiteAt = (
       declaration.statement.bindingKind !== "const") return null;
   const bindingProof = (name: string) => {
     const candidate = resolve(name);
-    return candidate?.kind === declaration.kind && candidate.statementId === declaration.statementId;
+    return sameSourceLexicalDeclaration(candidate,declaration);
   };
   return { reference: parsed.reference, range, declaration, bindingProof };
 };

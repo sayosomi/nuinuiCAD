@@ -5,7 +5,7 @@ import { parseDslSourceReference, type DslReferencePath } from "./dslReferenceTo
 import type { SourceSnapshot } from "./logicalStatementSourceMap";
 import { resolveModuleLexicalDeclaration } from "./moduleLexicalResolution";
 import { moduleOwnerIndexOf } from "./moduleSemanticAnalysis";
-import { resolveSourceLexicalDeclaration, resolveSourceLexicalPath } from "./sourceLexicalNamespaceIndex";
+import { resolveSourceLexicalDeclaration, resolveSourceLexicalPath, sameSourceLexicalDeclaration } from "./sourceLexicalNamespaceIndex";
 
 /** Only the checked callee of this authored local instance, not its name,
  * arguments, or an alternate import. Closed Modules use relative spelling. */
@@ -72,5 +72,5 @@ export const localModuleCalleeSpellingSiteAt = (
   };
   const declaration = resolve(parsed.reference.path);
   return declaration ? { reference: parsed.reference, declaration, range, closedScopeId, terminalNamespace: undefined,
-    candidateProof: (path: DslReferencePath) => resolve(path) !== null } : null;
+    candidateProof: (path: DslReferencePath) => sameSourceLexicalDeclaration(resolve(path),declaration) } : null;
 };

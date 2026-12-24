@@ -13,7 +13,7 @@ import { extractOperandLookupIndex } from "./extractSemantic";
 import type { CompiledDslDocument } from "./dslDocument";
 import { referenceSpellingCandidateEdits } from "./dslReferenceSpellingCandidates";
 import type { SourceSnapshot } from "./logicalStatementSourceMap";
-import { resolveSourceGeneratedPart, resolveSourceLexicalPath, resolveSourceLexicalPathSegments } from "./sourceLexicalNamespaceIndex";
+import { resolveSourceGeneratedPart, resolveSourceLexicalPath, resolveSourceLexicalPathSegments, sameSourceLexicalDeclaration } from "./sourceLexicalNamespaceIndex";
 
 export type DslReferenceSpellingDirection = "shorten" | "expand";
 export type DslReferenceSpellingEdit = { from: number; to: number; expectedText: string; newText: string };
@@ -134,13 +134,13 @@ const referenceSpellingEditsAtOwner = (
       if(special){
         const proof=resolveSourceLexicalPathSegments(namespace,lookupIndex,candidate,{terminalNamespace:special.terminalNamespace});
         const target=proof.segments.at(-1);
-        return proof.lookup.kind==="resolved"&&target?.kind===declaration.kind&&target.statementId===declaration.statementId;
+        return proof.lookup.kind==="resolved"&&sameSourceLexicalDeclaration(target,declaration);
       }
       const candidateReceiver=resolveSourceLexicalPath(namespace,lookupIndex,candidate,generatedMember?{authoredRolePath:true}:{});
-      if(candidateReceiver.kind!=="resolved"||(generatedMember&&candidateReceiver.declaration.statementId!==pathOwner.statementId))return false;
+      if(candidateReceiver.kind!=="resolved"||(generatedMember&&!sameSourceLexicalDeclaration(candidateReceiver.declaration,pathOwner)))return false;
       const lookup=generatedMember?resolveSourceGeneratedPart(namespace,candidateReceiver.declaration,generatedMember):candidateReceiver;
-      if(lookup.kind!=="resolved"||lookup.declaration.statementId!==declaration.statementId)return false;
-      return typed?lookup.declaration.kind===declaration.kind&&typed.bindingProof(newText)
+      if(lookup.kind!=="resolved"||!sameSourceLexicalDeclaration(lookup.declaration,declaration))return false;
+      return typed?typed.bindingProof(newText)
         :map.elementIdByStatementIndex.get(lookup.declaration.statementIndex)===geometry?.targetId;
     }
   });
