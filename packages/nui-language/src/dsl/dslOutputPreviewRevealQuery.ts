@@ -1,4 +1,4 @@
-import { sourceAndCompiledMatch } from "./sourceOwnership";
+import { sourceAndCompiledMatch,authoredRuntimeSourceOccurrences,sourceOwnerForRuntimeElementId } from "./sourceOwnership";
 import { selectGeometrySetTemplates, type GeometrySetSelectionDocument } from "./geometrySetRuntimeSelection";
 import { queryDslAuthoredStatementAtCaret } from "./dslNavigationQuery";
 import type { ElementId } from "../types/geometry";
@@ -87,7 +87,7 @@ export type DslOutputPreviewRevealRuntimeProjectionInput = {
   compiled: Pick<
     CompiledDslDocument,
     "statementMap" | "moduleSemanticAnalysis" | "sourceSemanticAnalysis" | "moduleMaterialization"
-  > & Partial<GeometrySetSelectionDocument>;
+  > & Partial<GeometrySetSelectionDocument> & Partial<Pick<CompiledDslDocument,"moduleRuntimeContext">>;
   moduleGeometryRuntime?: ModuleGeometryRuntimeCompilation;
   elements: readonly import("../types/geometry").CadElement[];
 };
@@ -144,15 +144,30 @@ const sourceElementTargetFor = (
   const element = elementForId(compiled, elementId);
   const statementIndex = compiled.statementMap?.byElementId.get(elementId)?.statementIndex;
   if (!element || statementIndex === undefined) return null;
+  if(compiled.moduleRuntimeContext){
+    if(!compiled.statementMap)return null;
+    const owner=sourceOwnerForRuntimeElementId({...compiled,statementMap:compiled.statementMap},elementId);
+    if(owner?.kind!=="ordinary"||owner.sourceStatementIndex!==statementIndex||
+       owner.sourceStatementId!==compiled.statementMap.statementIdByStatementIndex?.get(statementIndex))return null;
+  }
   return isGroupElement(element)
     ? { kind: "group", elementId, sourceStatementIndex: statementIndex }
     : { kind: "geometry", elementId, sourceStatementIndex: statementIndex };
 };
 
-const rootInstanceFor = (compiled: DslOutputPreviewRevealRuntimeProjectionInput["compiled"], index: number) =>
-  compiled.moduleMaterialization?.executionStatements.find(entry =>
-    entry.type === "moduleInstance" && entry.instancePath.length === 1 && entry.sourceStatementIndex === index &&
-    entry.sourceStatementId === compiled.statementMap?.statementIdByStatementIndex?.get(index));
+const rootInstanceFor = (compiled: DslOutputPreviewRevealRuntimeProjectionInput["compiled"], index: number) => {
+  const context=compiled.moduleRuntimeContext;
+  if(context){
+    if(!compiled.statementMap)return null;
+    const rows=authoredRuntimeSourceOccurrences({...compiled,statementMap:compiled.statementMap},index,context.rootDocumentId)
+      ?.filter(row=>row.owner.kind==="moduleInstance"&&row.sourceInstancePath.length===1);
+    return rows?.length===1?{runtimeElementId:rows[0]!.owner.runtimeElementId}:null;
+  }
+  const rows=compiled.moduleMaterialization?.executionStatements.filter(entry =>
+    entry.type==="moduleInstance"&&entry.instancePath.length===1&&entry.sourceStatementIndex===index&&
+    entry.sourceStatementId===compiled.statementMap?.statementIdByStatementIndex?.get(index));
+  return rows?.length===1?rows[0]:null;
+};
 
 const sourceTargetForStatementIndex = (
   compiled: CompiledDslDocument,
@@ -262,10 +277,13 @@ export const projectDslOutputPreviewRevealRuntimeTarget = ({
     return runtimeElementIds.length?{status:"resolved",target:{kind:"geometry",sourceStatementIndex:target.sourceStatementIndex,runtimeElementIds}}:
       {status:"failed",reason:"no-runtime-target"};
   }
-  if (target.kind === "group" && rootInstanceFor(compiled, target.sourceStatementIndex)?.runtimeElementId === target.elementId) {
-    return { status: "resolved", target: {
-      kind: "group", sourceStatementIndex: target.sourceStatementIndex, runtimeElementIds: [target.elementId]
-    } };
+  if(target.kind==="group"||target.kind==="geometry"){
+    const instance=rootInstanceFor(compiled,target.sourceStatementIndex);
+    if(instance||compiled.statements?.[target.sourceStatementIndex]?.kind==="moduleInstance"){
+      return target.kind==="group"&&instance?.runtimeElementId===target.elementId&&elements.some(row=>row.id===target.elementId)
+        ?{status:"resolved",target:{kind:"group",sourceStatementIndex:target.sourceStatementIndex,runtimeElementIds:[target.elementId]}}
+        :{status:"failed",reason:"no-runtime-target"};
+    }
   }
   const canvasTarget: DslCanvasRevealSourceTarget = target.kind === "semantic"
     ? target
@@ -277,6 +295,9 @@ export const projectDslOutputPreviewRevealRuntimeTarget = ({
     elements
   });
   const semanticCandidates = uniqueRuntimeElementIds(projection.candidates, elements);
+  if(compiled.moduleRuntimeContext&&target.kind!=="semantic"&&
+     (projection.candidates.length!==1||semanticCandidates[0]!==target.elementId))
+    return {status:"failed",reason:"no-runtime-target"};
   const ownerCandidates = uniqueRuntimeElementIds(projection.ownerCandidates, elements);
   const runtimeElementIds = target.kind === "semantic" && semanticCandidates.length === 0
     ? ownerCandidates

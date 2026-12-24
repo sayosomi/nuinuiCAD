@@ -1,6 +1,7 @@
 import { expect,it,inject } from "vitest";
 import { authoredRuntimeSourceOccurrences,sourceOwnerForRuntimeElementId,
-  queryDslCanvasRevealSourceTarget,projectDslRevealRuntimeStatementOwner,projectDslRevealRuntimeTarget } from "@nuinuicad/nui-language";
+  queryDslCanvasRevealSourceTarget,projectDslRevealRuntimeStatementOwner,projectDslRevealRuntimeTarget,
+  queryDslOutputPreviewRevealSourceTarget,projectDslOutputPreviewRevealRuntimeTarget,isDslOutputPreviewRevealSourceTargetStructurallyAvailable } from "@nuinuicad/nui-language";
 import { isLastGoodDslDocument } from "@nuinuicad/nui-language/document";
 import { prepareRustEvaluation } from "../geometry/rustEvaluationRunner";
 import { buildEvaluationOptions } from "../geometry/productionEvaluationContext";
@@ -128,3 +129,30 @@ it.each([0,1,2])("distinguishes %s actual local Module occurrences from saved lo
  }finally{rust.dispose();}
 });
 it("keeps generated part ownership distinct from the generator and original geometry",proveGeneratedRuntimeStageOwnership);
+
+it("keeps two placements of one exact root instance distinct from its unplaced peer",async()=>{
+ const sourceText=text.replace("export { Read }","line Outline=segment(start:base,end:Read)\nexport { Read, Outline }")+"\n"+
+   ["instance Printable=Local(base:A)","instance NotPlaced=Local(base:B)","layout Sheet {",
+    "place Printable(at:(0,0))","place Printable(at:(80,0))","}","svg Print(layout:Sheet,layers:[default])"].join("\n");
+ const {compiled,source}=await fixture(sourceText);
+ const query=(offset:number)=>{
+   const found=queryDslOutputPreviewRevealSourceTarget({source,compiled,position:offset});
+   if(found.status!=="resolved")throw Error("Missing exact Output target");
+   return found.target;
+ };
+ const printable=query(sourceText.indexOf("instance Printable")+"instance ".length);
+ const peer=query(sourceText.indexOf("instance NotPlaced")+"instance ".length);
+ expect(printable.kind).toBe("group");expect(peer.kind).toBe("group");
+ if(printable.kind!=="group"||peer.kind!=="group")throw Error("Missing concrete root instance");
+ const available=(target:typeof printable|typeof peer)=>isDslOutputPreviewRevealSourceTargetStructurallyAvailable({target,compiled});
+ expect(available(printable)).toBe(true);expect(available(peer)).toBe(false);
+ const projection=(target:typeof printable)=>projectDslOutputPreviewRevealRuntimeTarget({target,compiled,elements:compiled.document!.elements});
+ expect(projection(printable)).toMatchObject({status:"resolved",target:{runtimeElementIds:[printable.elementId]}});
+ expect(projection({...printable,elementId:peer.elementId})).toEqual({status:"failed",reason:"no-runtime-target"});
+ const placements=[sourceText.indexOf("place Printable"),sourceText.lastIndexOf("place Printable")].map(offset=>query(offset+2));
+ expect(placements).toEqual([expect.objectContaining({kind:"place",placementIndex:0}),expect.objectContaining({kind:"place",placementIndex:1})]);
+ if(placements[0]?.kind!=="place"||placements[1]?.kind!=="place")throw Error("Missing placement targets");
+ expect(placements[0].placementId).not.toBe(placements[1].placementId);
+ expect(isDslOutputPreviewRevealSourceTargetStructurallyAvailable({compiled,target:placements[1]})).toBe(true);
+ expect(isDslOutputPreviewRevealSourceTargetStructurallyAvailable({compiled,target:{...placements[0],placementIndex:1}})).toBe(false);
+});
