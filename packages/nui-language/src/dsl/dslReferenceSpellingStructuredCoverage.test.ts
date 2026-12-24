@@ -4,7 +4,7 @@ import { dirname,resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { authoredInventory } from "../../test-support/identifierAuthoredInventory";
 import { structuredLedger } from "../../test-support/identifierRoleLedgerRows";
-import { structuredSpellingEvidence } from "../../test-support/referenceSpellingStructuredLedger";
+import { structuredSpellingEvidence, structuredRegressionWitnesses } from "../../test-support/referenceSpellingStructuredLedger";
 import { identifierStructuredProofs, identifierAdditionalStructuredProofs, identifierIndexedAndLocalProofs } from "../../test-support/identifierConstructionProofs";
 import { compileDslDocument } from "./dslDocument";
 import { parseDslSnapshot } from "./dslParser";
@@ -245,7 +245,9 @@ it("has explicit direction/context coverage and non-path rationale for the indep
     if(disposition.kind==="proved"&&disposition.evidence.endsWith(".test.ts")){
       const suite=readFileSync(resolve(root,disposition.evidence),"utf8");
       expect(suite).toContain("queryDslReferenceSpellingEdits");
-      expect(suite).toContain("expect(");
+      const witnesses=structuredRegressionWitnesses[disposition.evidence];
+      expect(witnesses?.length).toBeGreaterThan(0);
+      for(const name of witnesses!)expect(suite).toContain(JSON.stringify(name));
       proofs.add(disposition.evidence);
     }
   }

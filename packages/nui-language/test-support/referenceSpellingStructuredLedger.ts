@@ -88,3 +88,23 @@ export const structuredSpellingEvidence:readonly RoleEvidence[]=[
     "registry category, not a separately authored position; all concrete arguments and aggregate leaves have direction witnesses"),
   noPath("instanceOptionField.value","retired instance option, no supported path")
 ];
+
+/** Exact pre-existing regression witnesses retained in their owning suites.
+ * Removing the named proof without updating the direction ledger is drift. */
+export const structuredRegressionWitnesses:Readonly<Record<string,readonly string[]>>={
+  "dslReferenceSpellingCarryInitializer.test.ts":["preserves the exact %s source and immutable carry owner","preserves %s of a numeric collection loop"],
+  "dslReferenceSpellingCollectionForSource.test.ts":["preserves the collection selected by for when changing %s","keeps the same Module collection for %s (%s, %s, materialized %s)"],
+  "dslReferenceSpellingGeneratedIndex.test.ts":["changes only the selected immutable index reference: %s","spells a proven root zero index in a nested loop: %s"],
+  "dslReferenceSpellingImportedCallee.test.ts":["keeps the exact saved callee and authored import: $direction","does not offer the edit when the saved dependency is unavailable"],
+  "dslReferenceSpellingModuleCallee.test.ts":["preserves the exact local callee and its argument: $nested $spelling"],
+  "dslReferenceSpellingModuleDefault.test.ts":["keeps the declaration-site Group binding: $direction","preserves the declaration-site %s default and its formal slot"],
+  "dslReferenceSpellingModuleExport.test.ts":["shortens only the selected export entry: $shorthand","does not offer an explicit mapping without a genuinely more qualified internal target"],
+  "dslReferenceSpellingModuleGeometryShorthand.test.ts":["touches only the same-name point argument %s","touches only the same-name line argument %s"],
+  "dslReferenceSpellingModuleRecordField.test.ts":["uses the exact closed-Module nominal Record field (instance = %s)","preserves a %s field's exact nominal Record receiver"],
+  "dslReferenceSpellingModuleValueShorthand.test.ts":["keeps the exact supplied %s identity when expanding shorthand"],
+  "dslReferenceSpellingOutputNumeric.test.ts":["spells only the selected formal output numeric slot %s (%s)","fails closed when the compiled placement for the selected authored site is missing"],
+  "dslReferenceSpellingPalette.test.ts":["preserves compiled fill and its public slot while editing only %s"],
+  "dslReferenceSpellingRecipeHeader.test.ts":["keeps the selected reverse header and composed source prefix: %s","does not offer a header edit without the selected exact root stage"],
+  "dslReferenceSpellingSavedPublicLayer.test.ts":["keeps the exact saved public Layer for %s"],
+  "dslReferenceSpellingTypedSite.test.ts":["spells an external const in unused record definition templates without touching self","spells only the collection base or the index in a nominal record collection field"]
+};
