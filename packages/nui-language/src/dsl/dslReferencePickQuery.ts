@@ -1197,8 +1197,9 @@ export const moduleArgumentDraftSourceAt=(compiled:CompiledDslDocument,target:Ds
      target.role!=="geometry"||compiled.statements[anchor.statementIndex]?.kind!=="moduleInstance"||
      compiled.statementMap?.statementIdByStatementIndex?.get(anchor.statementIndex)!==anchor.statementId)return null;
   const markers=moduleGeometryArgumentSourceSlots(root,context,anchor.statementIndex,"marker");
-  const graphMarkers=compiled.graphUnassignedReferenceTargets?.get(anchor.statementIndex);
-  if(!markers.length||markers.length!==graphMarkers?.length||markers.some(marker=>!graphMarkers.some(row=>
+  const graphSlots=compiled.graphUnassignedReferenceTargets?.get(anchor.statementIndex);
+  const graphMarkers=graphSlots?.filter(slot=>!slot.numericVacancy);
+  if(!graphSlots?.length||!graphMarkers||markers.length!==graphMarkers.length||markers.some(marker=>!graphMarkers.some(row=>
     row.label===marker.label&&row.moduleArrayMemberIndex===marker.moduleArrayMemberIndex&&row.geometryInterface===marker.geometryInterface&&(row.multiplicity??"single")===marker.multiplicity&&row.range.from===marker.range.from&&row.range.to===marker.range.to&&
     JSON.stringify(row.exampleRuntimePaths)===JSON.stringify(marker.exampleRuntimePaths))))return null;
   const occupied=occupiedModuleArgumentSourcesForAnchor(compiled,anchor);

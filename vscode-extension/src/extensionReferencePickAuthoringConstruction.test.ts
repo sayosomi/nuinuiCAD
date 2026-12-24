@@ -1139,3 +1139,32 @@ it.each(["stale-saved","forged-candidate","cancel"])(
     expect(patches).toEqual([]);expect(doc.getText()).toBe(raw);
   },undefined,undefined,lib,undefined,{nativeTransition:true});
 },60000);
+
+it.each(["numeric","mixed-geometry","completed"].flatMap(mode=>["example","formal"].map(failed=>({mode,failed}))))(
+  "#3019 $mode excludes a candidate missing in one $failed occurrence",async({mode,failed})=>{
+  const geometry=mode==="mixed-geometry",completed=mode==="completed";
+  const raw=["nui 1","module Inner(X:number,Y:point) {","point Read=offset(from:Y,dx:X,dy:0)","export { Read }","}",
+    "module Outer(dx:number) {","point A=coordinate(x:0,y:0)","point B=coordinate(x:10,y:0)","point D=coordinate(x:0,y:5)",
+    "line L=segment(start:A,end:B)","line V=segment(start:(dx,-10),end:(dx,10))","point C=intersection(line1:L,line2:V,index:0,extensions:false)",
+    `instance I=Inner(X:10 +${completed?"A#x":""},Y:${geometry?"<?>":"A"})`,"}","example {","instance One=Outer(dx:5)",
+    ...(failed==="example"?["instance Two=Outer(dx:20)","}"]:["}","instance Two=Outer(dx:20)"])].join("\n");
+  const token=geometry?"Y:":"X:10 +",from=raw.lastIndexOf(token)+token.length,old=geometry?"<?>":completed?"A#x":"";
+  await setupNative(raw,from,old,async({doc,currentDraftAt,currentCompleted,runAndWaitForPickStart,emit,patches,pickListenerCount,waitForPickRetirement,undo})=>{
+    if(completed)await currentCompleted(raw);else await currentDraftAt(from);
+    const idle=pickListenerCount(),request=await runAndWaitForPickStart(),pick=request.graphSnapshot?.result;
+    if(pick?.status!=="started")throw Error("Missing independent formal vacancy candidates");
+    const retired=waitForPickRetirement(idle);await emit(pick);
+    if(geometry){
+      expect(pick.candidateReferences).toContainEqual({base:"D"});expect(pick.candidateReferences).not.toContainEqual({base:"C"});
+      await emit({...pick,status:"confirmed",resultKind:"geometry",references:[{base:"D"}]});
+    }else{
+      expect(pick.numericCandidates?.some(row=>row.reference.base==="D"&&row.properties.includes("x"))).toBe(true);
+      expect(pick.numericCandidates?.some(row=>row.reference.base==="C")).toBe(false);
+      await emit({...pick,status:"confirmed",resultKind:"numericProperty",reference:{base:"D"},property:"x"});
+    }
+    await retired;
+    const replacement=geometry?"D":"D#x";
+    expect(patches).toEqual([{from,to:from+old.length,text:replacement}]);expect(doc.getText()).toBe(raw.slice(0,from)+replacement+raw.slice(from+old.length));
+    await undo();expect(doc.getText()).toBe(raw);
+  },undefined,undefined,undefined,undefined,{nativeTransition:true});
+},60000);
