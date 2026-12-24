@@ -1,5 +1,5 @@
 import type { CompiledDslDocument, DslReferencePath, DslReferencePickTarget, StatementInfo } from "@nuinuicad/nui-language";
-import { formatDslReferencePath, parseDslAuthoredGeometryOperandReference, parseDslSourceReference, occupiedConstructionPickSource, resolveSourceGeneratedPart, resolveSourceLexicalDeclaration, resolveSourceLexicalPath, sourceNamespaceScopeIdForDeclaration, staticSourceOwnerForStatement, staticExampleTailDeclarationPath } from "@nuinuicad/nui-language";
+import { formatDslReferencePath, parseDslAuthoredGeometryOperandReference, parseDslSourceReference, occupiedConstructionPickSource, pureConstructionDraftSourceAt, ordinaryConstructionDraftSource, completedModuleArgumentSourceAt, moduleArgumentDraftSourceAt, resolveSourceGeneratedPart, resolveSourceLexicalDeclaration, resolveSourceLexicalPath, sourceNamespaceScopeIdForDeclaration, staticSourceOwnerForStatement, staticExampleTailDeclarationPath } from "@nuinuicad/nui-language";
 import type { ModuleDefinitionSemantic, ModuleGeometrySourceTarget, ModuleInstanceSemantic, ModuleMaterialization } from "@nuinuicad/nui-language";
 import type { ModuleSemanticAnalysis } from "@nuinuicad/nui-language";
 import type { ModuleRuntimeContext } from "@nuinuicad/nui-language";
@@ -474,14 +474,17 @@ export const directPublishedGeometryResolverForPick = (
   const source = compiled.spans.sourceMap;
   const scope = sourcePositionForStatementIndex(anchor.statementIndex, null, context);
   const expected = target.expectedGeometryInterface;
+  const exactWholeSlot=!!(occupiedConstructionPickSource(compiled,target)||pureConstructionDraftSourceAt(compiled,target)||
+    ordinaryConstructionDraftSource(compiled,target)||completedModuleArgumentSourceAt(compiled,target)||moduleArgumentDraftSourceAt(compiled,target));
   if (!context.stagedAuthoredMembers || target.syntax === "transformationTarget" ||
       target.role !== "geometry" || target.multiplicity !== "single" ||
-      (expected !== "path" && expected !== "line" && (expected !== "point" || !isOccupiedRootOffsetFrom(compiled, target))) ||
+      (expected !== "path" && expected !== "line" && (expected !== "point" || !(compiled.moduleRuntimeContext?exactWholeSlot:isOccupiedRootOffsetFrom(compiled,target)))) ||
       anchor.sourceRevision !== source.sourceRevision ||
       compiled.statementMap?.statementIdByStatementIndex?.get(anchor.statementIndex) !== anchor.statementId ||
       !scope || scope.scopeId !== anchor.scopeId || (!compiled.moduleRuntimeContext&&scope.moduleDefinitionStatementId!==null) ||
       !Number.isSafeInteger(from) || !Number.isSafeInteger(to) ||
-      from < anchor.statementRange.from || to > anchor.statementRange.to || from >= to ||
+      from < anchor.statementRange.from || to > anchor.statementRange.to || from > to ||
+      (from===to&&!(compiled.moduleRuntimeContext&&exactWholeSlot)) ||
       (!compiled.moduleRuntimeContext&&source.source.slice(from, to).trim() === "<?>")) return null;
   const scopes = scopeChainIncludingSelf(context, scope.scopeId)
     .map(id => context.sourceLexicalNamespace?.scopeIndex.scopes.get(id)?.kind);
@@ -497,12 +500,16 @@ export const directPublishedGeometryResolverForPick = (
     if(compiled.moduleRuntimeContext&&instance){
       // A Source Module can see only its directly authored nested receiver,
       // never the terminal descendant or a disjoint root occurrence.
-      const rootId=compiled.moduleRuntimeContext.rootDocumentId;
-      const receiverDepth=scope.moduleDefinitionStatementId===null?0:origin.instancePath.findIndex((id,depth)=>{
-        if(depth===0)return false;
-        const nested=context.moduleSemanticAnalysis?.instancesByStatementId.get(id);
-        return nested?.identity?.documentId===rootId&&nested.callerModuleDefinitionStatementId===scope.moduleDefinitionStatementId;
-      });
+      const graph=compiled.moduleRuntimeContext,rootId=graph.rootDocumentId;
+      let receiverDepth=scope.moduleDefinitionStatementId===null?0:-1;
+      let owner=instance.callee?.definitionIdentity&&graph.definitionFor(instance.callee.definitionIdentity);
+      for(let depth=1;receiverDepth<0&&owner&&depth<origin.instancePath.length;depth++){
+        const id=origin.instancePath[depth],documentId=owner.documentId;
+        const child=id&&documentId?graph.instanceFor({documentId,localIdentity:id}):undefined;
+        if(!child?.callee?.definitionIdentity||child.callerModuleDefinitionStatementId!==owner.statementId)break;
+        if(child.identity?.documentId===rootId&&child.callerModuleDefinitionStatementId===scope.moduleDefinitionStatementId)receiverDepth=depth;
+        owner=graph.definitionFor(child.callee.definitionIdentity);
+      }
       if(receiverDepth<0)return null;
       const receiverPath=origin.instancePath.slice(0,receiverDepth+1);
       // Draft candidate presentation borrows authored Source scopes, while
