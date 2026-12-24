@@ -14,10 +14,10 @@ const applyEdits=(source:string,edits:readonly ExactRenameEdit[])=>[...edits].so
 const sameMap=<T>(before:ReadonlyMap<number,T>|undefined,after:ReadonlyMap<number,T>|undefined)=>
   !!before&&!!after&&before.size===after.size&&[...before].every(([key,value])=>after.get(key)===value);
 
-/** The ordinary rename analysis first decides eligibility and reports actual
- * reference capture. On that specific rejection this shared planner can
- * prove a lexical qualification of the affected authored references. It
- * never grants eligibility to a previously unavailable/colliding rename. */
+/** The ordinary rename analysis first decides eligibility. On a reference
+ * resolution change or failed hypothetical candidate, this shared planner
+ * must independently prove lexical capture and the complete qualified edit.
+ * It never grants eligibility to a previously unavailable/colliding rename. */
 export const planLexicalCaptureRename=(
   before:CompiledDslDocument,identity:DslSemanticIdentity,oldName:string,newName:string
 ):readonly ExactRenameEdit[]|null=>{

@@ -439,3 +439,23 @@ it("#2991 qualifies a renamed instance receiver of a real saved external Module 
   await rename(texts,edits,edits,undefined,{requestedName:"New",selected:edits,undoRedo:true});
   await evaluate(texts,[{name:"Use",x:3,y:2}],edits);
 },20000);
+
+it.each([false,true])("#2991 qualified point rename survives a nearer non-geometry const (saved=%s)",async saved=>{
+  const root=["nui 1",...(saved?['import "./lib.nui" as unused']:[]),
+    "point Old=coordinate(x:0,y:0)","namespace Work {","const New:number=3",
+    "point Use=offset(from:Old,dx:1,dy:2)","}"].join("\n");
+  const edits=[occurrence("root.nui",root,"point Old=","Old","New"),occurrence("root.nui",root,"from:Old","Old"," ::New")];
+  const texts={"root.nui":root,"lib.nui":library};
+  await rename(texts,edits,edits,undefined,{requestedName:"New",selected:edits,undoRedo:saved});
+  await evaluate(texts,[{name:"Use",x:1,y:2}],edits);
+},20000);
+
+it.each([false,true])("#2991 qualified scalar rename survives a nearer drawable point (saved=%s)",async saved=>{
+  const root=["nui 1",...(saved?['import "./lib.nui" as unused']:[]),
+    "const Old:number=3","namespace Work {","point New=coordinate(x:10,y:0)",
+    "point Use=coordinate(x:Old,y:2)","}"].join("\n");
+  const edits=[occurrence("root.nui",root,"const Old:","Old","New"),occurrence("root.nui",root,"x:Old","Old"," ::New")];
+  const texts={"root.nui":root,"lib.nui":library};
+  await rename(texts,edits,edits,undefined,{requestedName:"New",selected:edits,undoRedo:saved});
+  await evaluate(texts,[{name:"Use",x:3,y:2}],edits);
+},20000);
