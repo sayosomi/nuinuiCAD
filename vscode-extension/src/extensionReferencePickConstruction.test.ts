@@ -2819,3 +2819,85 @@ it.each(["root","module"].flatMap(scope=>[false,true].map(saved=>({scope,saved})
       await undo();expect(doc.getText()).toBe(source);await redo();expect(doc.getText()).toBe(filled);
     },undefined,undefined,undefined,undefined,{nativeTransition:true});
   },60000);
+
+it.each(["unused","direct","scalar","forward","nested","forged","stale"] as const)("#3012 native explicit Module export RHS %s",async(mode)=>{
+  const source=["nui 1",
+    "module Shape(x:number) {","point Old=coordinate(x:x,y:0)","point NewPoint=coordinate(x:x+20,y:10)",
+    "point Fixed=coordinate(x:x+50,y:7)","export { Public: Old, Keep:Fixed }","}",
+    ...(mode==="forward"?["module Outer(x:number) {","instance Inner=Shape(x:x)","export { Public: Inner.Public, Keep:Inner.Keep }","}"]:[]),
+    ...(mode==="nested"?["module Consumer(base:point) {","point Read=offset(from:base,dx:1,dy:2)","export { Read }","}"]:[]),
+    "example {","instance A="+(mode==="forward"?"Outer":"Shape")+"(x:0)","instance B="+(mode==="forward"?"Outer":"Shape")+"(x:80)",
+    ...(mode==="direct"||mode==="forward"?["line Read=segment(start:A.Public,end:A.Keep)","point Other=offset(from:B.Public,dx:1,dy:2)"]:[]),
+    ...(mode==="scalar"?["const X: number=A.Public#x","point Read=coordinate(x:X,y:7)"]:[]),
+    ...(mode==="nested"?["instance C=Consumer(base:A.Public)","instance D=Consumer(base:B.Keep)"]:[]),
+    "point Unrelated=coordinate(x:4,y:7)","}"].join("\n");
+  const from=source.indexOf("Public: Old")+"Public: ".length;
+  await setupNative(source,from,"Old",async({doc,runAndWaitForPickStart,emit,patches,pickListenerCount,waitForPickRetirement,currentCompleted,rust,undo,redo})=>{
+    const before=await currentCompleted(source);
+    const idle=pickListenerCount();const request=await runAndWaitForPickStart();
+    const pick=request.graphSnapshot?.result;
+    if(pick?.status!=="started")throw Error("No graph Pick");
+    const selected=pick.candidateReferences.find(ref=>sourceReferenceText(ref,true)==="NewPoint");
+    expect(selected).toBeDefined();
+    const process=mocks.actualNativeRustProcess!;
+    const original=process.requestWithWireReceipt.bind(process);
+    const forged=mode==="forged"?vi.spyOn(process,"requestWithWireReceipt").mockImplementation(async(input,invocation)=>{
+      const receipt=await original(input,invocation);
+      const row=(receipt.payload as EvaluationPayload).computedGeometry.find(row=>row.kind==="point");
+      if(row?.kind==="point")row.x+=1e-12;
+      return receipt;
+    }):undefined;
+    const retired=waitForPickRetirement(idle);
+    await emit(pick);
+    if(mode==="stale"){doc.setSourceText(source+"\n// newer");doc.version++;emitDocumentChange(doc);}
+    try{await emit({...pick,status:"confirmed",resultKind:"geometry",references:[selected!]});await retired;}finally{forged?.mockRestore();}
+    if(mode==="forged"||mode==="stale"){
+      expect(patches).toEqual([]);
+      expect(doc.getText()).toBe(mode==="stale"?source+"\n// newer":source);
+      return;
+    }
+    const final=source.replace("Public: Old","Public: NewPoint");
+    expect(doc.getText()).toBe(final);
+    expect(patches).toEqual([{from,to:from+3,text:"NewPoint"}]);
+    const after=await currentCompleted(final);
+    const evalFor=async(compiled:typeof before)=>evaluationPayloadToResult(await rust.evaluate(compiled.document.elements,buildEvaluationOptions({compiledDocument:compiled,evaluationLimitIndex:undefined})));
+    const a=await evalFor(before),b=await evalFor(after);expect(b.errors).toEqual([]);
+    for(const row of a.computedGeometry.values())if(["Old","NewPoint","Fixed","Unrelated"].includes(row.name))expect(b.computedGeometry.get(row.elementId)).toEqual(row);
+    const readers=[...b.computedGeometry.values()].filter(row=>["Read","Other"].includes(row.name));
+    if(mode==="direct"||mode==="forward"||mode==="scalar")expect(readers.some(row=>JSON.stringify(row)!==JSON.stringify(a.computedGeometry.get(row.elementId)))).toBe(true);
+    if(mode==="nested")expect(readers.filter(row=>JSON.stringify(row)!==JSON.stringify(a.computedGeometry.get(row.elementId)))).toHaveLength(1);
+    await undo();expect(doc.getText()).toBe(source);
+    await redo();expect(doc.getText()).toBe(final);
+  },undefined,undefined,undefined,undefined,{nativeTransition:true});
+},60000);
+
+it("#2651 registered native generated export RHS preserves other members",async()=>{
+  const source=[
+    "nui 1",'import "./lib.nui" as lib',"module Ear(x: number) {","namespace ear {",
+    "curve outline=bezier(start:(0,0),end:(8,0),startAngle:0,startLength:2,endAngle:0,endLength:2)",
+    "transformCopy moved(startPoint:(0,0),endPoint:(x,5),parts:[base_line:outline,other:outline,used:outline])",
+    "}","export { base:ear::moved.base_line, untouched:ear::outline, extra:ear::moved.used }","}",
+    "example {","instance first=Ear(x:10)","instance second=Ear(x:40)","instance Imported=lib::Mark()","}"
+  ].join("\n");
+  const old="ear::moved.base_line",replacement="ear::moved.other",from=source.indexOf(old);
+  await setupNative(source,from,old,async({doc,runAndWaitForPickStart,emit,pickListenerCount,waitForPickRetirement,patches,currentCompleted,rust,undo,redo})=>{
+    const before=await currentCompleted(source);
+    const idle=pickListenerCount(),request=await runAndWaitForPickStart(),pick=request.graphSnapshot?.result;
+    if(pick?.status!=="started")throw Error("No native export Pick");
+    const selected=pick.candidateReferences.find(ref=>sourceReferenceText(ref,true)==="ear::moved::other"||sourceReferenceText(ref,true)===replacement);
+    expect(selected).toBeDefined();
+    for(const forbidden of ["ear::outline","ear::moved::used","ear::moved.used"])expect(pick.candidateReferences.some(ref=>sourceReferenceText(ref,true)===forbidden)).toBe(false);
+    const retired=waitForPickRetirement(idle);await emit(pick);
+    await emit({...pick,status:"confirmed",resultKind:"geometry",references:[selected!]});await retired;
+    const final=source.replace(old,replacement);
+    expect(doc.getText()).toBe(final);
+    expect(patches).toEqual([{from,to:from+old.length,text:replacement}]);
+    const after=await currentCompleted(final);
+    const evalFor=async(compiled:typeof before)=>evaluationPayloadToResult(await rust.evaluate(compiled.document.elements,buildEvaluationOptions({compiledDocument:compiled,evaluationLimitIndex:undefined})));
+    const a=await evalFor(before),b=await evalFor(after);
+    expect(b.errors).toEqual([]);
+    expect(a.computedGeometry).toEqual(b.computedGeometry);
+    await undo();expect(doc.getText()).toBe(source);
+    await redo();expect(doc.getText()).toBe(final);
+  },undefined,undefined,undefined,undefined,{nativeTransition:true});
+},60000);

@@ -62,6 +62,7 @@ const mocks = vi.hoisted(() => ({
     unassignedReferencePickSemanticSnapshotFor?: (document:TestDocument,offset:number)=>Promise<unknown>;
     verifyUnassignedReferencePickCompletion?: (document:TestDocument,edit:{range:{from:number;to:number};replacement:string},evaluate?:unknown)=>Promise<boolean>;
     terminalReferencePickGraphFor?: (document: TestDocument, offset: number) => Promise<unknown>;
+    verifyCompletedModuleExportPickCompletion?: (document: TestDocument, edit: {range:{from:number;to:number};replacement:string}, process:unknown)=>Promise<boolean>;
     verifyOccupiedConstructionReferencePickCompletion?: (document: TestDocument, edit: {range:{from:number;to:number};replacement:string}, evaluate:unknown)=>Promise<boolean>;
     diagnosticsStateFor?: () => unknown;
     onDiagnosticsChanged?: (listener: (uri: string) => void) => { dispose: () => void };
@@ -2463,8 +2464,14 @@ const confirmRegisteredGraphPick = async (original: string, position: number, ba
     expect(original.slice(0,edit.range.from)+edit.replacement+original.slice(edit.range.to)).toBe(expected);
     return true;
   });
+  const verifyExport=vi.fn(async (verifiedDocument:TestDocument,edit:{range:{from:number;to:number};replacement:string})=>{
+    expect(verifiedDocument).toBe(document);
+    expect(editor.edit).not.toHaveBeenCalled();
+    expect(original.slice(0,edit.range.from)+edit.replacement+original.slice(edit.range.to)).toBe(expected);
+    return true;
+  });
   mocks.multiDocumentHost = { languageSemanticSnapshotFor: async () => semantic,
-    verifyOccupiedConstructionReferencePickCompletion:verifyOccupied };
+    verifyOccupiedConstructionReferencePickCompletion:verifyOccupied,verifyCompletedModuleExportPickCompletion:verifyExport };
   const actual = await vi.importActual<typeof import("./referencePickSourceBridge")>("./referencePickSourceBridge");
   mocks.bridgeFactory.mockImplementation(actual.createVscodeReferencePickSourceBridge);
   const { panel, webviewListeners } = createPanel();
@@ -2500,6 +2507,9 @@ const confirmRegisteredGraphPick = async (original: string, position: number, ba
       expect(sourceText).toBe(expected);
     });
     expect(verifyOccupied).toHaveBeenCalledTimes(expectStructuredVerification?1:0);
+    const target=queryDslReferencePickTarget({source:{normalizedSource:original,sourceRevision:semantic.sourceRevision},position,
+      semantic:{compiled:semantic.compiled,sourceRevision:semantic.sourceRevision}});
+    expect(verifyExport).toHaveBeenCalledTimes(target&&semantic.compiled.statements[target.sourceAnchor.statementIndex]?.kind==="moduleExportBlock"?1:0);
     session.replaceSource(sourceText);
     const after = await graphSemanticSnapshotFor(editor, session, 10, undefined, undefined, true, true);
     expect(after.compiled.diagnostics.filter(diagnostic => diagnostic.severity === "error")).toEqual([]);

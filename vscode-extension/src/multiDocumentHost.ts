@@ -1,9 +1,10 @@
+import { moduleExportPickTransitionSeeds } from "../../src/vscode/referencePickModuleExportReceipt";
 import { observeVerifiedNativeRuntimeFrame, currentVerifiedNativeRuntimeFrame } from "../../src/node/nativeRuntimeFrame";
 import { proveNativeModuleArgumentTransition, proveNativeSeededTransition, proveNativeRepresentationRetention, proveNativeDraftRetention, proveNativeRecipeRelease, currentNativeTransition } from "../../src/node/nativeRuntimeTransition";
 import { RustEvaluationProcess } from "../../src/node/rustEvaluationProcess";
 import { replayCurrentPreparedRuntime } from "../../src/geometry/runtimePublicationEvidence";
 import { isConstructionDraftGraphPick, verifyOccupiedConstructionPickCompletion, verifyOccupiedModuleArgumentPickCompletion, occupiedConstructionTransitionPlan, nativeConstructionDraftPlan, nativeConstructionDraftRetainedMatch, occupiedModuleArgumentTransitionOwners, verifyConstructionDraftPickCompletion, exactStructuredRuntimePublicationMatches, occupiedConstructionReceiverIds, occupiedPureConstructionValueKeys, draftImmutableGeometryValueKeys, prepareNativeStructuredCandidatePublication, prepareStructuredRuntimePublicationProof } from "../../src/vscode/referencePickStructuredReceipt";
-import { ordinaryBlankReferenceActivationRegion, ordinaryDirectReferenceActivationRegion, ordinaryConstructionDraftSource, pureConstructionDraftSourceAt, completedStagePointSlotForTarget, completedModuleArgumentSourceAt, moduleArgumentDraftSourceAt, occupiedConstructionPickSource, occupiedImmutableGeometryReferenceSource } from "@nuinuicad/nui-language";
+import { completedModuleExportPickSource, ordinaryBlankReferenceActivationRegion, ordinaryDirectReferenceActivationRegion, ordinaryConstructionDraftSource, pureConstructionDraftSourceAt, completedStagePointSlotForTarget, completedModuleArgumentSourceAt, moduleArgumentDraftSourceAt, occupiedConstructionPickSource, occupiedImmutableGeometryReferenceSource } from "@nuinuicad/nui-language";
 import { completedStagePointReceiptFor, completedStagePointProposals, completedStagePointReplacementMatches, completedStagePointOperationReceiptFor, completedStagePointTransitionPlan, stageOwnerIds, prepareCompletedStagePublicationProof } from "../../src/vscode/referencePickStageReceipt";
 import { measurementExecutionReceiptFor, measurementReplacementProposals, measurementReplacementMatches, measurementRetainedEvaluationMatches, measurementDraftCandidateCompiled, measurementDraftTupleReceiptFor, parameterMeasurementDraftTupleReceiptFor, parameterMeasurementDraftTransitionMatches,parameterMeasurementDraftCompletionMatches, measurementDraftReplacementProposals, measurementDraftTransitionMatches, measurementDraftCompletionRetentionMatches,releasedDraftPublicationsMatch,measurementParameterExecutionReceiptFor,measurementDraftRetainedRuntimeMatches,measurementParameterReplacementProposals,measurementParameterReplacementMatches,measurementParameterRetainedEvaluationMatches } from "../../src/vscode/referencePickMeasurementReceipt";
 import { referencePickCandidates } from "../../src/model/referencePickCandidates";
@@ -2543,6 +2544,38 @@ export class VscodeMultiDocumentHost implements vscode.Disposable {
       }
       return await verifyOccupiedConstructionPickCompletion(context.compiled,candidate.completed,context.target,candidate.nextTarget,evaluate,context.stillCurrent,(execution,prepared)=>this.structuredRuntimeWitness(execution,prepared,evaluate,context.stillCurrent))&&
         await context.finalCurrent();
+    }catch{return false;}
+  }
+
+  /** Public-slot replacement shares the exact graph/rebuild/frame fence.
+   * Its seed plan follows canonical authored alias readers, not the old or
+   * new terminal geometry (which must itself remain unchanged). */
+  async verifyCompletedModuleExportPickCompletion(document:vscode.TextDocument,edit:{
+    range:{from:number;to:number};replacement:string;
+  },nativeProcess?:RustEvaluationProcess,recordNativeFence?:(fence:()=>boolean)=>void):Promise<boolean>{
+    if(!(nativeProcess instanceof RustEvaluationProcess))return false;
+    const context=await this.completedPickEditContext(document,edit,completedModuleExportPickSource);
+    if(!context)return false;
+    try{
+      const candidate=await context.rebuild();if(!candidate)return false;
+      const before=context.compiled,after=candidate.completed;
+      const seeds=moduleExportPickTransitionSeeds(before,after,context.target,candidate.nextTarget);
+      if(!seeds)return false;
+      const prepare=(compiled:LastGoodDslDocument)=>prepareRustEvaluation(compiled.document.elements,buildEvaluationOptions({
+        compiledDocument:compiled,evaluationLimitIndex:undefined
+      }));
+      const frames=await this.nativeTransitionFrames(before,after,prepare(before),prepare(after),nativeProcess,context.stillCurrent,undefined,undefined,recordNativeFence);
+      if(!frames)return false;
+      const old=frames.before.frame.compiled,next=frames.after.frame.compiled;
+      const targetAt=(compiled:LastGoodDslDocument,position:number)=>{
+        const source=compiled.moduleRuntimeContext?.graph.rootSource;
+        return source&&queryDslReferencePickTarget({source,position,semantic:{compiled,sourceRevision:source.sourceRevision}});
+      };
+      const oldTarget=targetAt(old,context.target.range.from),newTarget=targetAt(next,candidate.nextTarget.range.from);
+      if(!oldTarget||!newTarget)return false;
+      const independent=moduleExportPickTransitionSeeds(old,next,oldTarget,newTarget);
+      return !!independent&&proveNativeSeededTransition(frames.request,frames.before,frames.after,seeds,independent).status==="native-transition-proved"&&
+        await context.finalCurrent()&&currentNativeTransition(frames.request,frames.before,frames.after);
     }catch{return false;}
   }
 
