@@ -144,6 +144,52 @@ export const builtinNumericInbound=builtinDrawingCases.filter(row=>/\bN\b/u.test
   ...row,source:row.id.startsWith("builtin.sourceName")?row.source.replace(/\bN\b/g,"P#input#x"):
     row.id.startsWith("builtin.string")?row.source.replace(/\bSide\b/g,"if(P#x==0){Side}else{Side}"):row.source.replace(/\bN\b/g,"(P#input#x+P#x+2)")
 }));
+export const nonordinaryInbound=identifierConstructionProofs.filter(proof=>
+  /^(mutation|generated|control|construction.transformation)\./u.test(proof.id)).flatMap(proof=>{
+    const source=proof.source.replace(/\bN\b/g,"(P#input#x+P#x+2)").replace(/\bFlag\b/g,"(P#x==0)")
+      .replace("mirrorX:true","mirrorX:(P#x==0)");
+    const roles=[...proof.roles,...(source.startsWith("move [")?["argument.transformation.move.mirrorX","argument.mutation.move.mirrorX"]:[]),
+      ...(source.startsWith("transformCopy ")?["generated.transformCopy.parts"]:[])];
+    return [...new Set(source.match(/\b(?:P|Q|R|Edge|Cross|Curve|Circle|OtherCircle)\b/g)??[])].map(name=>({proof:{...proof,source,roles},name}));
+});
+
+export const nonordinaryInboundRoles=new Set(nonordinaryInbound.flatMap(({proof})=>proof.roles).filter(role=>
+  role!=="argument.for..variable"&&role!=="statement.element.for-binder"));
+export const builtinInternalCases=[...builtinNumericInbound,...builtinDrawingCases.filter(proof=>/\b(?:P|Q|R|Edge|Cross)\b/u.test(proof.source)&&
+  !/(?:\bCurve\b|\bN\b|\bSide\b)/u.test(proof.source))];
+export const localMatchDrawingCases=moveConstructionReaderFixtures.filter(proof=>/\b(?:N|Flag|S|Side|OffsetSide|CurveSide|Direction|Tangent)\b/u.test(proof.source)).map(proof=>{
+  const predicate="(match Optional { none => false some Bound => Bound==2 })";
+  const choose=(left:string,right:string)=>`if(${predicate}){@${left}}else{@${right}}`;
+  const replacements:Record<string,string>={
+    N:"(match Optional { none => 2 some Bound => Bound+2 })",Flag:predicate,S:`if(${predicate}){"abc"}else{"def"}`,
+    Side:choose("left","right"),OffsetSide:choose("left","right"),CurveSide:choose("convex","concave"),
+    Direction:choose("counterclockwise","clockwise"),Tangent:choose("external","internal")
+  };
+  return {...proof,source:proof.source.replace(/\b(?:N|Flag|S|Side|OffsetSide|CurveSide|Direction|Tangent)\b/g,name=>replacements[name]!)};
+});
+
+export const builtinInternalRoles=new Set(builtinInternalCases.flatMap(proof=>proof.roles));
+const scalarFieldWithBinder=(row:InventoryRole)=>["number","boolean","choice","text"].includes(row.shape.split("/")[0]!)||row.shape.split("/")[1]==="intermediates";
+const localMatchFixtureRoleSet=new Set(localMatchDrawingCases.flatMap(proof=>proof.roles));
+const localMatchInternalBaseRoles=["typed.reference.binding","scalar.valueMatch.arm-expression","typed.valueMatch.arm-expression","matchArmField.expression",
+  "module.moduleElementLocalVariable","scalar.binary.left","scalar.binary.right"] as const;
+export const localMatchInternalRoleLinks=moveReaderLedger.flatMap(row=>{
+  const slot=localMatchFixtureRoleSet.has(row.id)&&scalarFieldWithBinder(row);
+  const base=localMatchInternalBaseRoles.some(role=>row.id===role);
+  return slot||base?moveKinds.filter(move=>!(move==="single"&&["argument.curve.bezier.endAngle","argument.curve.bezier.endLength","scalar.reference.name-or-local-argument"].includes(row.id))).map(move=>({move,role:row.id})):[];
+});
+const localMatchLinkSet=new Set(localMatchInternalRoleLinks.map(row=>[row.role,row.move].join("/")));
+const singleSelfNameRoles=new Set(["builtin.nameOf.0.0","lexical.geometry","semantic.element","semantic.source","module.moduleSource"]);
+const selfInputRoles=new Set(["scalar.geometryProperty.geometry-owner","typed.geometryProperty.geometry-owner"]);
+
+export const localBuiltinCases=builtinDrawingCases.filter(proof=>/\bN\b/u.test(proof.source)&&!proof.id.startsWith("builtin.sourceName")||
+  proof.id.startsWith("builtin.string")).map(proof=>({
+  ...proof,source:proof.id.startsWith("builtin.string")?
+    proof.source.replace(/\bSide\b/g,"if(match Optional { none => false some Bound => Bound==2 }){Side}else{Side}"):
+    proof.source.replace(/\bN\b/g,"(match Optional { none => 2 some Bound => Bound+2 })")
+}));
+
+export const localBuiltinRoles=new Set(localBuiltinCases.flatMap(proof=>proof.roles));
 export const moveInsideNamespaceFixtures=[...moveConstructionReaderFixtures,...moveConstructionScalarReaderFixtures].filter(proof=>
   /^(point|line|text) Result=/.test(proof.source)&&!proof.source.startsWith("line Result=from("));
 /** Only an actual local geometry operand (or scalar expression reading the
@@ -177,9 +223,120 @@ const constructionInboundRole=(row:InventoryRole)=>{
     kind==="pointReferenceList"||kind==="lineEndpointReference"||special==="intermediates";
 };
 const provedConstruction=(evidence:string,reason:string):Disposition=>({status:"proved",evidence,reason});
+// This census is of *reader* roles. Schema wrappers, source structure and
+// retired fields do not create a second reference; their actual children
+// retain their independently enumerated roles. Keep these lists exact so a
+// future identifier-bearing field stays pending rather than silently exempt.
+export const mixedOutboundRoles=[
+  ["control",["scalar.reference.name-or-local-argument","scalar.collectionIndex.collection","scalar.collectionIndex.index",
+    "scalar.geometryProperty.geometry-owner","scalar.unary.operand","scalar.binary.left","scalar.binary.right","scalar.group.expression",
+    "scalar.valueIf.condition","scalar.valueIf.then","scalar.valueIf.else","scalar.valueMatch.scrutinee","scalar.valueMatch.arm-expression",
+    "typed.reference.binding","typed.collectionIndex.collection","typed.collectionIndex.index","typed.geometryProperty.geometry-owner",
+    "typed.unary.operand","typed.binary.left","typed.binary.right","typed.group.expression","typed.valueIf.condition",
+    "typed.valueIf.then","typed.valueIf.else","typed.valueMatch.scrutinee","typed.valueMatch.arm-expression",
+    "lexical.geometry","lexical.namespace","lexical.typedDeclaration","semantic.typed","semantic.element","semantic.source","module.moduleSource",
+    "matchArmField.expression"]],
+  ["record",["scalar.referenceAccess.receiver","scalar.referenceAccess.member","scalar.optionalMember.receiver","scalar.optionalMember.member",
+    "typed.optionalMember.receiver","typed.optionalMember.member","lexical.recordValue","semantic.recordValue","semantic.recordField"]],
+  ["public",["lexical.moduleInstance","semantic.module","module.moduleInstance","module.moduleExportSlot"]],
+  ["style-layer",["statement.element.style","statement.element.layer","lexical.style","lexical.layer","semantic.modifier"]]
+] as const;
+const mixedOutRoleSet=new Set<string>(mixedOutboundRoles.flatMap(([,roles])=>[...roles]));
+const nonReaderMetadata=new Set([
+  "common.id","common.parent","common.branch","special.id","special.parent","special.branch",
+  "parameterKind.number","parameterKind.boolean","parameterKind.choice","parameterKind.text","parameterKind.reference",
+  "parameterKind.lineReference","parameterKind.lineReferenceList","parameterKind.pointReferenceList","parameterKind.lineEndpointReference",
+  "special.intermediates","special.points",
+  "statement.example.body","statement.namespace.body","statement.moduleDefinition.body","statement.moduleExportBlock.direct-const",
+  "statement.element.argument","statement.transformation.argument","statement.layout.placement",
+  "statement.moduleDefinition.parameter","statement.recordDefinition.field","statement.recordDefinition.computed-field",
+  "statement.modifierDefinition.property","statement.modifierProfileBlock.property","moduleParameterField.type","moduleParameterField.valueType",
+  "recordField.type","carryField.typeText","carryField.valueType","instanceOptionField.name","modifierPropertyField.key",
+  "scalar.valueMatch.binder","typed.valueMatch.binder","matchArmField.binder","matchArmField.label",
+  "scalar.valueMatch.choice-label","typed.valueMatch.choice-label","scalar.unresolvedChoiceLiteral.choice-option","typed.choiceLiteral.choice-option",
+  "scalar.call.named-label","typed.call.parameter","namedArgField.name","positionalArgField.expression","namedArgField.expression",
+  "scalar.call.argument","typed.call.argument","scalar.referenceAccess.property","scalar.geometryProperty.property","typed.geometryProperty.property",
+  "scalar.call.callee","typed.call.callee"
+]);
+const retiredReaderFields=new Set([
+  "argument.transformation.edge.enabled","argument.transformation.extend.enabled","argument.transformation.move.enabled",
+  "argument.transformation.mirrorMove.enabled","argument.transformation.reverse.enabled","common.enabled","common.visible",
+  "generated.extract.enabled","generated.extract.visible","generated.transformCopy.enabled","generated.transformCopy.visible",
+  "statement.group.name","statement.group.layer","statement.group.style","lexical.group"
+]);
+const separateDeclarationRoles=new Set([
+  "statement.namespace.name","statement.geometrySet.name","statement.layerDeclaration.name","statement.layout.name","statement.print.name",
+  "statement.svg.name","statement.import.alias","statement.moduleDefinition.name","statement.recordDefinition.name","statement.recordComputedField.name",
+  "statement.modifierDefinition.name","statement.moduleInstance.name","statement.extract.name","statement.extract.member-name",
+  "statement.element.name","statement.element.for-binder","statement.typedDeclaration.name","statement.typedDeclaration.choice-option",
+  "moduleParameterField.name","moduleParameterField.choiceOptionSpans","recordField.name","recordField.choiceOptionSpans",
+  "exportEntryField.name","intervalPartField.name","sourcePartField.name","carryField.name","carryField.choiceOptionSpans"
+]);
+const forbiddenInsideRole=(id:string)=>
+  /^(argument\.(transformation|mutation|if|for)\.|generated\.|moduleParameterField\.|recordField\.|moduleArgumentField\.|exportEntryField\.|intervalPartField\.|sourcePartField\.|carryField\.|instanceOptionField\.|modifierPropertyField\.)/u.test(id)||
+  id.startsWith("statement.")&&!id.startsWith("statement.element.")&&!id.startsWith("statement.namespace.");
+// Moving a drawable (or the currently admitted drawable-only namespace
+// subtree) cannot relocate the declaration of these other typed names.
+// References inside the containing expression are independently classified.
+const outsideCannotTargetMovedDrawable=new Set([
+  "lexical.import","lexical.layer","lexical.style","lexical.moduleDefinition","lexical.moduleInstance","lexical.recordDefinition",
+  "lexical.recordValue","lexical.extract","lexical.geometrySet","lexical.conditionalGroup","lexical.forGroup","lexical.carry","lexical.typedDeclaration",
+  "lexical.layout","lexical.print","lexical.svg","semantic.typed","semantic.recordType","semantic.recordValue","semantic.recordField",
+  "semantic.modifier","module.moduleDefinition","module.moduleParameter","module.moduleInstance","module.moduleExportSlot",
+  "module.moduleElementLocalVariable","module.moduleIteration","module.documentBinding",
+  "statement.geometrySetApply.target","statement.geometrySetApply.layer-reference","statement.geometrySetApply.style-reference",
+  "statement.layerDeclaration.configured-layer","statement.layerDeclaration.public-layer","statement.print.layout","statement.print.layers",
+  "statement.print.style-profile","statement.svg.layout","statement.svg.layers","statement.svg.style-profile",
+  "statement.import.file-path","statement.fileReExport.import-alias","statement.fileReExport.exported-name",
+  "statement.modifierProfileBlock.profile-name","statement.modifierProperty.property-name","statement.moduleInstance.callee",
+  "statement.moduleInstance.argument-label","statement.extract.layer","statement.extract.style","statement.element.style","statement.element.layer",
+  "statement.place.group-reference","statement.typedDeclaration.type","statement.next.carry-target","statement.moduleExportBlock.layer-slot",
+  "moduleParameterField.instanceViewReference","moduleParameterField.recordTypeReference","moduleArgumentField.label",
+  "intervalPartField.modifierNames","intervalPartField.layerReference","sourcePartField.modifierNames","sourcePartField.layerReference",
+  "scalar.collectionIndex.collection","typed.collectionIndex.collection","scalar.recordFieldCollectionIndex.receiver",
+  "scalar.recordFieldCollectionIndex.field","scalar.optionalMember.receiver","scalar.optionalMember.member",
+  "typed.optionalMember.receiver","typed.optionalMember.member",
+  "scalar.referenceAccess.receiver","scalar.referenceAccess.member","scalar.referenceAccess.property"
+]);
+const classifyPendingDirection=(row:InventoryRole,kind:MoveKind,direction:Direction):Disposition|undefined=>{
+  if(retiredReaderFields.has(row.id))return na("Retired block/visibility form in current nui 1; no live separately resolved reference.");
+  if(nonReaderMetadata.has(row.id))return na("Schema or structural container, not an independent reader; the nested authored operands and statement roster have their own roles.");
+  if(separateDeclarationRoles.has(row.id))return na("Declaration name rather than a reader; exact declaration/parent and unedited identity are covered by the separately checked target roster and candidate bijection.");
+  if(row.id==="argument.text.label.anchorPosition")return na("Current label anchor position accepts authored choice literals, not a separately resolved drawing/scalar reference.");
+  if(direction==="outside-to-inside"&&(outsideCannotTargetMovedDrawable.has(row.id)||
+    kind==="single"&&(row.id==="lexical.namespace"||row.id==="statement.geometrySet.namespace-wildcard")))
+    return na("This independently resolved identity belongs to a declaration category not relocatable by this move, or is a namespace-only selector. Any geometry operand inside the field is classified separately.");
+
+  if(direction==="inside-to-inside"){
+    if(outsideCannotTargetMovedDrawable.has(row.id)||["statement.element.style","statement.element.layer",
+      "module.moduleParameter","module.moduleDefinition","lexical.import","lexical.typedDeclaration","semantic.typed",
+      "statement.element.generated-member","statement.element.for-source","statement.element.carry"].includes(row.id))
+      return na("Its resolved declaration is outside the currently admitted moved drawable(s); only local expression binders/slots, drawable identities and carried namespaces are internal.");
+    if(row.id.startsWith("argument.")){
+      const [type,special]=row.shape.split("/");
+      if(kind==="single"&&["reference","lineReference","lineReferenceList","pointReferenceList","lineEndpointReference"].includes(type!)&&special!=="intermediates")
+        return na("A single drawable's direct geometry operand must refer to a different valid geometry; a direct self geometry dependency is a cycle. Self name/input and local scalar children are separately covered.");
+      if(kind==="namespace"&&/^argument\.(curve|arc|image)\./u.test(row.id))
+        return na("Current static movable namespace excludes curve/arc/image declarations, including their own arguments; Stage 2 verifies this boundary.");
+      if(kind==="namespace"&&["argument.line.from.source","argument.path.from.source","argument.line.commonTangent.first",
+        "argument.line.commonTangent.second","argument.point.bezierExtremePoint.source","argument.point.bezierBulgePoint.source"].includes(row.id))
+        return na("Current static subtree cannot carry the required ordinary curve/arc/from-path provider or this from declaration; valid external reads are separately checked.");
+    }
+    if(kind==="single"&&row.id.startsWith("builtin.")&&["point","line","path","geometryEndpoint"].includes(row.shape))
+      return na("A geometry-measuring builtin cannot consume the same drawable's own evaluated geometry without a cycle; nameOf and authored input provenance have separate proofs.");
+    if(kind==="single"&&["lexical.namespace","semantic.transformationStage","scalar.geometryProperty.stage","typed.geometryProperty.stage"].includes(row.id))
+      return na("A single drawable owns neither the surrounding namespace nor an independently authored transformation checkpoint.");
+    if(kind==="namespace"&&["semantic.transformationStage","scalar.geometryProperty.stage","typed.geometryProperty.stage"].includes(row.id))
+      return na("The existing movable namespace excludes transformation declarations; stage readers can only point outside it.");
+  }
+  if(direction==="inside-to-outside"||direction==="inside-to-inside"){
+    if(forbiddenInsideRole(row.id))return na("This reader belongs to a statement/owner not admitted inside a moved ordinary drawable or existing static Module namespace; Stage 2 independently verifies the exclusion.");
+    if(kind==="single"&&row.id.startsWith("statement.namespace."))return na("A single drawable cannot contain an authored namespace declaration.");
+  }
+  return undefined;
+};
+
 export const stage34ConstructionReaderRows:readonly MoveReaderRole[]=moveReaderLedger.map(row=>{
-  if(!fixtureRoles.has(row.id)&&!builtinRoles.has(row.id)&&!unrelatedRoles.has(row.id)&&!insideRoles.has(row.id)&&
-    !structuredInboundRoles.has(row.id)&&!singleInternalRoles.has(row.id)&&!builtinDrawingRoles.has(row.id)&&!builtinNumericInboundRoles.has(row.id))return row;
   const dispositions={single:{...row.dispositions.single},namespace:{...row.dispositions.namespace}};
   for(const kind of moveKinds){
     if(fixtureRoles.has(row.id)){
@@ -194,15 +351,42 @@ export const stage34ConstructionReaderRows:readonly MoveReaderRole[]=moveReaderL
       "Each signature in an authored drawing, including name/provenance queries; exact single and static namespace requalification.");
     if(builtinNumericInboundRoles.has(row.id))dispositions[kind]["outside-to-inside"]=provedConstruction("builtin-numeric-in-"+kind,
       "Each numeric/provenance/choice consumer of the moved point, using the independently authored input/evaluated property or conditional reader.");
+    if(nonordinaryInboundRoles.has(row.id))dispositions[kind]["outside-to-inside"]=provedConstruction("nonordinary-in-"+kind,
+      "Existing nonordinary consumer references are explicitly exercised; refuse the unadmitted rewrite, preserving the existing single Module extract whole-source success.");
+    if(mixedOutRoleSet.has(row.id))dispositions[kind]["inside-to-outside"]=provedConstruction("mixed-out-"+kind,
+      "Actual moved typed control/collection, record, public Module or Style/Layer readers with independently specified output and identical compiler owner proofs.");
     if(unrelatedRoles.has(row.id))dispositions[kind]["outside-to-outside"]=provedConstruction("unrelated-authored-"+kind,
       "Actual independently authored role fixture retained byte-for-byte while a separate live Module's declaration or namespace moves; canonical occurrence/dependency projection matches.");
   }
   if(insideRoles.has(row.id))dispositions.namespace["inside-to-inside"]=provedConstruction("namespace-inside",
     "Actual admitted subtree carries local drawable or scalar geometry readers unchanged, with outer same-spelled providers and two live instances.");
+  if(builtinInternalRoles.has(row.id))dispositions.namespace["inside-to-inside"]=provedConstruction("builtin-internal",
+    "Builtin reads actual local geometry/inputs of the moved namespace; the controlled subtree carries these sources without capturing outside declarations.");
+  for(const move of moveKinds)if(localMatchLinkSet.has([row.id,move].join("/")))
+    dispositions[move]["inside-to-inside"]=provedConstruction("local-match-"+move,
+      "Actual local argument or match-bound reader stays inside the moved drawing; preserve its typed dependency and authored expression. Static subtree exclusions are explicit.");
+  if(singleSelfNameRoles.has(row.id))dispositions.single["inside-to-inside"]=provedConstruction("single-self-name",
+    "Static nameOf(self) reads the drawing's own declaration without an evaluation cycle; root and Module single moves preserve it.");
+  if(localBuiltinRoles.has(row.id))dispositions.single["inside-to-inside"]=provedConstruction("single-builtin-local-binder",
+    "Actual numeric or choice builtin argument includes an internal optional match binder; its identity and evaluation survive the moved drawing.");
+  if(row.id==="builtin.sourceName.0.0")dispositions.single["inside-to-inside"]=provedConstruction("single-self-provenance",
+    "Module self-authored-input provenance remains bound; the known root text-template compilation refusal has an explicit no-admission witness.");
+  if(selfInputRoles.has(row.id))dispositions.single["inside-to-inside"]=provedConstruction("single-self-input",
+    "Root and Module drawing's own explicitly authored numeric-input read remains distinct from an evaluated self dependency.");
+  if(selfInputRoles.has(row.id))dispositions.namespace["inside-to-inside"]=provedConstruction("namespace-builtin-geometry",
+    "An internal point's authored and evaluated properties are independently read in numeric builtin arguments within a moved subtree.");
+  if(row.id==="module.moduleParameter")for(const move of moveKinds)
+    dispositions[move]["inside-to-outside"]=provedConstruction("local-match-parameter-"+move,
+      "Actual optional Module argument read in a match stays bound when the drawing or subtree moves.");
   if(singleInternalRoles.has(row.id))dispositions.single["inside-to-inside"]=provedConstruction("single-inside",
     "The local earlier argument reader stays in the same authored construction and preserves its evaluation identity.");
   if(structuredInboundRoles.has(row.id))dispositions.single["outside-to-inside"]=provedConstruction("structured-inbound",
     "Explicit typed, record, drawing-set, or Module argument/export reader witness; established ordered/compound refusal boundaries retained.");
+  for(const kind of moveKinds)for(const direction of directions)
+    if(dispositions[kind][direction].status==="migration-needed"){
+      const classification=classifyPendingDirection(row,kind,direction);
+      if(classification)dispositions[kind][direction]=classification;
+    }
   return {...row,dispositions};
 });
 

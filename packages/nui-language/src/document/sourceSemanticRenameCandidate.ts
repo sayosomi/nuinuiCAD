@@ -47,6 +47,28 @@ const prepareSourceSemanticGraphCandidateInternal = (
   aliasRename: { statementId: string; name: string }|undefined,
   diagnosticOnly: boolean
 ) => {
+  const lexical=prepareSourceLexicalGraphCandidateInternal(source,before,ids,aliasRename,diagnosticOnly);
+  if(!lexical)return null;
+  const {stagedRootScalarReferenceRoles,graph,...sourceFacts}=lexical;
+  const analysis=analyzeMultiDocumentModuleSemantics(graph,{stagedRootScalarReferenceRoles});
+  return {...sourceFacts,context:createModuleRuntimeContext(graph,analysis),stagedRootScalarReferenceRoles};
+};
+
+/** Hypothetical lexical custody is intentionally not a typed/runtime
+ * compiler candidate. A requalification planner can repair temporarily
+ * unresolved names before any semantic analysis is attempted. */
+export const prepareSourceLexicalGraphCandidate=(source:string,before:CompiledDslDocument,ids:ReadonlyMap<number,string>)=>{
+  const candidate=prepareSourceLexicalGraphCandidateInternal(source,before,ids,undefined,false);
+  return candidate?{parsed:candidate.parsed,namespace:candidate.namespace,sourceRevision:candidate.sourceRevision}:null;
+};
+
+const prepareSourceLexicalGraphCandidateInternal = (
+  source: string,
+  before: CompiledDslDocument,
+  ids: ReadonlyMap<number, string> | undefined,
+  aliasRename: { statementId: string; name: string }|undefined,
+  diagnosticOnly: boolean
+) => {
   const context = before.moduleRuntimeContext;
   const { stagedRootScalarReferenceRoles, namespaceTransition } = sourceInterpretationFor(before);
   if (!context) return null;
@@ -92,9 +114,7 @@ const prepareSourceSemanticGraphCandidateInternal = (
   const nextGraph = { ...graph, rootSource: snapshot, nodes: new Map(graph.nodes).set(snapshot.documentId, nextRoot),
     edges: graph.edges.map(edge => edge.importerDocumentId === snapshot.documentId
       ? imports.find(candidate => candidate.importIdentity.localIdentity === edge.importIdentity.localIdentity)! : edge) };
-  const analysis = analyzeMultiDocumentModuleSemantics(nextGraph, { stagedRootScalarReferenceRoles });
-  const nextContext = createModuleRuntimeContext(nextGraph, analysis);
-  return { parsed: artifact.parsed, namespace, context: nextContext, sourceRevision: snapshot.sourceRevision, stagedRootScalarReferenceRoles };
+  return { parsed: artifact.parsed, namespace, graph:nextGraph, sourceRevision: snapshot.sourceRevision, stagedRootScalarReferenceRoles };
 };
 
 /** A source-only diagnostic witness shares the exact saved graph rebinding

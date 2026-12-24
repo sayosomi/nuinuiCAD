@@ -2,7 +2,7 @@ import { createTypedDependencyActivationIdentity } from "../scalars/typedDepende
 import { propertyBindingOccurrenceKey } from "../scalars/propertyBindingCompiler";
 import { effectiveDrawingModifierRuntimeById } from "../model/elementActivity";
 import type { TypedDependencyEndpoint } from "../scalars/typedDependencyGraph";
-import { prepareSourceSemanticGraphCandidate } from "../document/sourceSemanticRenameCandidate";
+import { prepareSourceLexicalGraphCandidate,prepareSourceSemanticGraphCandidate } from "../document/sourceSemanticRenameCandidate";
 import { sourceOperationGraphRootForSnapshot } from "../document/sourceOperationAuthority";
 import { reconcileStatements,isIdentityStatement } from "../document/statementReconciler";
 import { applyLineSplices, type LineSplice } from "../document/textPatch";
@@ -15,7 +15,7 @@ import { authoredLogicalStatementEnvelopeAtIndex, createAuthoredPhysicalClaimsLo
 import { parseDslSnapshot } from "./dslParser";
 import { formatDslReferencePath, readDslReferencePathSegments, type DslReferencePath } from "./dslReferenceTokens";
 import { createDslSemanticOccurrenceIndex, dslSemanticIdentityKey, type DslSemanticOccurrence } from "./dslSemanticOccurrenceIndex";
-import { resolveSourceLexicalPath, resolveSourceLexicalPathSegments, sourceDeclarationsInNamespace, staticSourceOwnerForStatement, type SourceLexicalDeclaration } from "./sourceLexicalNamespaceIndex";
+import { buildSourceLexicalNamespaceIndex,resolveSourceLexicalPath, resolveSourceLexicalPathSegments, sourceDeclarationsInNamespace, staticSourceOwnerForStatement, type SourceLexicalDeclaration,type SourceLexicalNamespaceIndex } from "./sourceLexicalNamespaceIndex";
 import { DSL_INDENT } from "./dslTokens";
 import type { DslPhysicalSegment, DslPhysicalSpan, SourceSnapshot } from "./logicalStatementSourceMap";
 import { modulePointArgumentMoveSites, modulePointExportMoveSites, type ModulePointMove } from "./dslMoveModulePointSites";
@@ -26,43 +26,45 @@ import { proveStaticSiblingSegmentMovePreconditions, type StaticSegmentMoveRefus
 type OrdinaryGroup = { id: string; name: string; statementIndex: number };
 type PhysicalReplacement = { from: number; to: number; text: string };
 
+type MoveLexicalView={namespace:SourceLexicalNamespaceIndex;statements:CompiledDslDocument["statements"];ids:ReadonlyMap<number,string>};
+const lexicalOrdinaryOwner=(view:MoveLexicalView,index:number)=>{
+  const {namespace,statements,ids}=view,proof=staticSourceOwnerForStatement(namespace,index);
+  if(!proof||proof.boundary.kind==="example")return null;
+  let enclosing=statements[index]?.enclosing;
+  const parents=[...proof.scopes,...(proof.boundary.kind==="module"?[proof.boundary]:[])];
+  for(const parent of parents){
+    const opening=parent.openingStatementIndex;
+    if(opening===null||enclosing?.statementIndex!==opening||enclosing.branch!=="then")return null;
+    enclosing=statements[opening]?.enclosing;
+  }
+  if(enclosing!==null)return null;
+  const named=(statementIndex:number|null):OrdinaryGroup|null=>{
+    if(statementIndex===null)return null;
+    const name=statements[statementIndex]?.name,id=ids.get(statementIndex);
+    return id&&name?{id,name,statementIndex}:null;
+  };
+  const groups=proof.scopes.map(scope=>named(scope.openingStatementIndex)).reverse();
+  if(groups.some(group=>!group))return null;
+  const module=proof.boundary.kind==="module"?named(proof.boundary.openingStatementIndex):null;
+  if(proof.boundary.kind==="module"&&!module)return null;
+  return {groups:groups.filter((group):group is OrdinaryGroup=>!!group),module};
+};
+
 /** Only ordinary Groups, terminating in the actual file root or exact
  * enclosing Module definition; Example/control-flow never becomes a root. */
-const ordinaryOwner = (compiled: CompiledDslDocument, index: number, allowUnrepairedLexicalCandidate = false) => {
+const ordinaryOwner = (compiled: CompiledDslDocument, index: number) => {
   if (compiled.namespaceTransition && compiled.sourceLexicalNamespace) {
-    const namespace = compiled.sourceLexicalNamespace;
-    const proof = staticSourceOwnerForStatement(namespace, index);
-    if (!proof || proof.boundary.kind === "example") return null;
-    // The lexical index supplies the namespace chain, while the parser
-    // supplies actual authored structural enclosure. A pure namespace has
-    // no runtime parent; both source projections must agree at every depth.
-    let enclosing=compiled.statements[index]?.enclosing;
-    const parents=[...proof.scopes,...(proof.boundary.kind==="module"?[proof.boundary]:[])];
-    for(const parent of parents){
-      const opening=parent.openingStatementIndex;
-      if(opening===null||enclosing?.statementIndex!==opening||enclosing.branch!=="then")return null;
-      enclosing=compiled.statements[opening]?.enclosing;
+    const ids=compiled.statementMap?.statementIdByStatementIndex;
+    if(!ids)return null;
+    const owner=lexicalOrdinaryOwner({namespace:compiled.sourceLexicalNamespace,statements:compiled.statements,ids},index);
+    if(!owner)return null;
+    if(owner.module){
+      const module=owner.module,context=compiled.moduleRuntimeContext;
+      const definition=compiled.moduleSemanticAnalysis?.definitionsByStatementId.get(module.id);
+      if(!context?.valid||definition?.identity?.documentId!==context.rootDocumentId||
+        definition.statementIndex!==module.statementIndex||definition.identity.localIdentity!==module.id)return null;
     }
-    if(enclosing!==null)return null;
-    const named = (statementIndex: number | null): OrdinaryGroup | null => {
-      if (statementIndex === null) return null;
-      const name = compiled.statements[statementIndex]?.name;
-      const id = compiled.statementMap?.statementIdByStatementIndex?.get(statementIndex) ??
-        namespace.allDeclarations.find(declaration => declaration.statementIndex === statementIndex &&
-          (declaration.kind === "namespace" || declaration.kind === "group"))?.statementId;
-      return id && name ? { id, name, statementIndex } : null;
-    };
-    const groups = proof.scopes.map(scope => named(scope.openingStatementIndex)).reverse();
-    if (groups.some(group => !group)) return null;
-    const module = proof.boundary.kind === "module" ? named(proof.boundary.openingStatementIndex) : null;
-    if (proof.boundary.kind === "module") {
-      const context = compiled.moduleRuntimeContext;
-      const definition = module && compiled.moduleSemanticAnalysis?.definitionsByStatementId.get(module.id);
-      if (!module || !context || (!allowUnrepairedLexicalCandidate && !context.valid) ||
-          definition?.identity?.documentId !== context.rootDocumentId || definition.statementIndex !== module.statementIndex ||
-          definition.identity.localIdentity !== module.id) return null;
-    }
-    return { groups: groups.filter((group): group is OrdinaryGroup => !!group), module };
+    return owner;
   }
   const groups: OrdinaryGroup[] = [];
   let enclosing = compiled.statements[index]?.enclosing;
@@ -76,7 +78,7 @@ const ordinaryOwner = (compiled: CompiledDslDocument, index: number, allowUnrepa
     if (owner.kind === "moduleDefinition" && !owner.enclosing) {
       const context = compiled.moduleRuntimeContext;
       const definition = compiled.moduleSemanticAnalysis?.definitionsByStatementId.get(id);
-      if (!context || (!allowUnrepairedLexicalCandidate && !context.valid) || definition?.identity?.documentId !== context.rootDocumentId ||
+      if (!context?.valid || definition?.identity?.documentId !== context.rootDocumentId ||
           definition.statementIndex !== statementIndex || definition.identity.localIdentity !== id) return null;
       return { groups: groups.reverse(), module: { id, name: owner.name, statementIndex } };
     }
@@ -680,6 +682,15 @@ const projectMove = (
     for (const [index, id] of inverse.assignedIds)
       if (ids.get(index) !== id) return null;
   }
+  if(discoveryOnly){
+    const lexical=hasGraph?prepareSourceLexicalGraphCandidate(normalizedSource,compiled,assigned):null;
+    if(hasGraph&&(!lexical||lexical.sourceRevision!==candidateSource.sourceRevision))return null;
+    const namespace=lexical?.namespace??buildSourceLexicalNamespaceIndex(parsed.statements,assigned,{
+      namespaceTransition:parsed.namespaceTransition,stagedAuthoredEndpoint:authoredRoles
+    });
+    const view={namespace,statements:lexical?.parsed.statements??parsed.statements,ids:assigned};
+    return {kind:"lexical" as const,view,newStatementIndexByOld};
+  }
   const graphCandidate = hasGraph ? prepareSourceSemanticGraphCandidate(normalizedSource, compiled, assigned) : null;
   if (hasGraph && (!graphCandidate || graphCandidate.sourceRevision !== candidateSource.sourceRevision)) return null;
   if (hasGraph && !discoveryOnly && !graphCandidate?.context.valid) return null;
@@ -687,13 +698,7 @@ const projectMove = (
     ...sourceInterpretationFor(compiled), sourceRevision: candidateSource.sourceRevision, assignedStatementIds: assigned, preparsed: graphCandidate?.parsed ?? parsed,
     stagedRootScalarReferenceRoles: authoredRoles, ...(graphCandidate ? { moduleRuntimeContext: graphCandidate.context } : {})
   });
-  const graphRoot = graphCandidate?.context.documentFor(graphCandidate.context.rootDocumentId);
-  // An unrepaired provisional spelling may be invalid. Only inspect the exact
-  // new lexical namespace built from the same saved graph, never its runtime.
-  const candidate = graphCandidate && discoveryOnly && graphRoot ? {
-    ...candidateCompile, document: null, statementMap: graphRoot.statementMap, sourceLexicalNamespace: graphCandidate.namespace,
-    moduleRuntimeContext: graphCandidate.context, moduleSemanticAnalysis: graphRoot.moduleSemanticAnalysis
-  } : candidateCompile;
+  const candidate=candidateCompile;
   if (!discoveryOnly && !cleanSource(candidateSource, candidate)) return null;
   const moved = candidate.statementMap?.statementIndexByStatementId?.get(target.statementId);
   if (!discoveryOnly) {
@@ -709,7 +714,7 @@ const projectMove = (
     } else if (candidate.statementMap?.elementIdByStatementIndex.get(moved) !== target.elementId) return null;
   }
 
-  return { splices, candidateSource, candidate, mapOffset, newStatementIndexByOld };
+  return { kind:"compiled" as const,splices, candidateSource, candidate, mapOffset, newStatementIndexByOld };
 };
 
 type PathSite = {
@@ -827,6 +832,12 @@ const pathSites = (
     if (actual.kind === "source") return actual.statementId === target.statementId;
     if (actual.kind === "element") return actual.elementId === compiled.statementMap?.elementIdByStatementIndex.get(target.statementIndex);
     if (actual.kind === "typed") return compiled.bindingAnalysis?.catalog.bindingsById.get(actual.bindingId)?.statementIndex === target.statementIndex;
+    if(actual.kind==="recordValue"||actual.kind==="recordType")return actual.statementId===target.statementId&&
+      target.kind===(actual.kind==="recordValue"?"recordValue":"recordDefinition");
+    if(actual.kind==="modifier")return target.kind==="style"&&actual.statementId===target.statementId;
+    if(actual.kind==="module"&&actual.target.kind==="moduleInstance")return target.kind==="moduleInstance"&&actual.target.statementId===target.statementId;
+    if(actual.kind==="module"&&actual.target.kind==="moduleDefinition")return target.kind==="moduleDefinition"&&actual.target.statementId===target.statementId&&
+      (!actual.target.documentId||actual.target.documentId===compiled.moduleRuntimeContext?.rootDocumentId);
     if (actual.kind !== "module" || actual.target.kind !== "moduleSource" ||
         actual.target.statementId !== target.statementId) return false;
     const owner = ordinaryOwner(compiled, target.statementIndex);
@@ -885,22 +896,22 @@ const pathSites = (
 };
 
 const pathTo = (
-  compiled: CompiledDslDocument, useIndex: number, target: SourceLexicalDeclaration,
+  view:MoveLexicalView, useIndex: number, target: SourceLexicalDeclaration,
   moduleId?: string, typedPointArgument?: true
 ): string | null => {
-  const owner = ordinaryOwner(compiled, target.statementIndex, Boolean(moduleId));
+  const owner=lexicalOrdinaryOwner(view,target.statementIndex);
   if (!owner || owner.module?.id !== moduleId) return null;
   const parts = [...owner.groups.map(group => group.name), target.name];
   try {
     if (!moduleId) return formatDslReferencePath({ absolute: true, segments: parts });
-    const namespace = compiled.sourceLexicalNamespace;
-    if (!namespace || ordinaryOwner(compiled, useIndex, true)?.module?.id !== moduleId) return null;
+    const namespace=view.namespace;
+    if(lexicalOrdinaryOwner(view,useIndex)?.module?.id!==moduleId)return null;
     for (let from = parts.length - 1; from >= 0; from -= 1) {
       const path = { absolute: false, segments: parts.slice(from) };
       const proof = resolveSourceLexicalPath(namespace, useIndex, path);
       if (proof.kind === "resolved" && proof.declaration.statementId === target.statementId) return formatDslReferencePath(path);
     }
-    if (compiled.namespaceTransition) {
+    if (namespace.namespaceTransition) {
       const path = { absolute: true, segments: parts };
       const proof = resolveSourceLexicalPath(namespace, useIndex, path);
       if (proof.kind === "resolved" && proof.declaration.statementId === target.statementId) return formatDslReferencePath(path);
@@ -1080,7 +1091,7 @@ const occurrencesMatch = (
   before: readonly DslSemanticOccurrence[],
   after: readonly DslSemanticOccurrence[],
   rewritten: readonly PathSite[],
-  projected: NonNullable<ReturnType<typeof projectMove>>,
+  projected: MoveProjection,
   pointMove?: ModulePointMove
 ) => {
   const afterSitesByEnd = new Map<string, PathSite[]>();
@@ -1137,7 +1148,7 @@ const occurrencesMatch = (
   return actual.every(entry=>expected.delete(occurrenceSignature(entry,entry.from,entry.to)))&&expected.size===0;
 };
 
-type MoveProjection = NonNullable<ReturnType<typeof projectMove>>;
+type MoveProjection=Extract<NonNullable<ReturnType<typeof projectMove>>,{kind:"compiled"}>;
 
 /** Rebase only proven, byte-identical physical source locations. Semantic
  * owner identity is compared separately; a coordinate shift is not a
@@ -1306,8 +1317,8 @@ const prepareMoveElement = (
     plan.ownerIds.some(id => affectedOwners.has(id)))) return reject("dependent-operation");
   const before = provedMoveOccurrences(compiled);
   const provisional = projectMove(source, compiled, target, destinationId, [], true);
-  const namespace = provisional?.candidate.sourceLexicalNamespace;
-  if (!provisional || !namespace) return reject("source-boundary");
+  if(provisional?.kind!=="lexical")return reject("source-boundary");
+  const namespace=provisional.view.namespace;
   const movedStatement = compiled.statements[target.statementIndex];
   const pointMove = target.module && destinationId === null && target.groups.length > 0 &&
     movedStatement?.kind === "element" && movedStatement.category === "point" && !authoredFromPoint(movedStatement)
@@ -1364,7 +1375,7 @@ const prepareMoveElement = (
     }
     const authoredNewIndex = provisional.newStatementIndexByOld.get(authoredUseIndex);
     if (authoredNewIndex === undefined) return reject("source-boundary");
-    const text = pathTo(provisional.candidate, authoredNewIndex, targetDeclaration, target.module?.id, site.typedPointArgument);
+    const text = pathTo(provisional.view, authoredNewIndex, targetDeclaration, target.module?.id, site.typedPointArgument);
     if (!text) {
       const argument = site.typedPointArgument && argumentSites
         ? argumentSites.whole.find(value => value.terminalIdentity === site.terminalIdentity) : undefined;
@@ -1383,7 +1394,7 @@ const prepareMoveElement = (
     edits.push({ from: site.from, to: site.end, text:replacement });
   }
   const projected = projectMove(source, compiled, target, destinationId, edits);
-  if (!projected) return reject("reference");
+  if(projected?.kind!=="compiled")return reject("reference");
   if (!target.module && projected.candidate.bindingVersions?.requiresExecutionOrdering) return reject("dependent-operation");
   const moved = projected.candidate.statementMap?.statementIndexByStatementId?.get(target.statementId);
   if (moved === undefined) return reject("source-boundary");
@@ -1407,9 +1418,9 @@ const prepareMoveElement = (
     } : undefined);
   }
   if (target.subtreeStatementIndices || adjacentFrom) {
-    const layer = (document: CompiledDslDocument, index: number, useCandidate: boolean) => {
+    const layer = (document: CompiledDslDocument, index: number) => {
       const memberships = document.sourceLexicalNamespace?.layerMembershipsByStatementIndex;
-      const owners = ordinaryOwner(document, index, useCandidate);
+      const owners = ordinaryOwner(document,index);
       if (!memberships || !owners) return undefined;
       for (const item of [index, ...owners.groups.map(group => group.statementIndex).reverse()]) {
         const membership = memberships.get(item);
@@ -1419,9 +1430,9 @@ const prepareMoveElement = (
     };
     for (const index of target.subtreeStatementIndices ?? [target.statementIndex]) {
       const nextIndex = projected.newStatementIndexByOld.get(index);
-      const oldLayer = layer(compiled, index, false);
+      const oldLayer = layer(compiled,index);
       if (nextIndex === undefined || oldLayer === undefined ||
-          oldLayer !== layer(projected.candidate, nextIndex, true)) return reject("drawing-gate");
+          oldLayer !== layer(projected.candidate,nextIndex)) return reject("drawing-gate");
     }
   }
   // The newly admitted public/typed point move must not change its Layer.
