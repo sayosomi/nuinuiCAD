@@ -1,0 +1,60 @@
+import { beforeEach,describe,expect,it } from "vitest";
+import { applyRandomOp,generateDocumentSource,type RandomOp } from "@nuinuicad/nui-language/document";
+import { initialCadDocumentState,useCadDocumentStore } from "./cadDocumentStore";
+import type { CadElement } from "../types/geometry";
+
+beforeEach(()=>useCadDocumentStore.setState(initialCadDocumentState()));
+const state=()=>useCadDocumentStore.getState();
+const commit=(elements:readonly CadElement[])=>{
+  const receipt=state().commitDocumentChange({elements:[...elements]});
+  expect(receipt.status).toBe("applied");
+};
+const minimal=["nui 1","point Keep=coordinate(x:9,y:9)",
+  "point PC = coordinate(","  x: 5,","  y: 5",")",
+  "// outside remains","","if (0 == 0) {","  // inside deletes",
+  "  point Child = coordinate(x: 0, y: 2)","}","// after remains"].join("\n");
+describe("#2984 independent physical comment ownership",()=>{
+  it("keeps the outside physical lines outside a pre-existing block during reparent and subsequent deletion",()=>{
+    state().commitText(minimal,"test");
+    expect(state().sourceText).toBe(minimal);
+    const point=state().elements.find(e=>e.name==="PC")!;
+    const keep=state().elements.find(e=>e.name==="Keep")!;
+    const group=state().elements.find(e=>e.type==="conditionalGroup")!;
+    const child=state().elements.find(e=>e.name==="Child")!;
+    const moved={...point,parentGroupId:group.id,conditionalBranch:"then" as const};
+    commit([keep,group,moved,child]);
+    const movedSource=state().sourceText;
+    expect(state().elements.find(e=>e.id===point.id)?.parentGroupId).toBe(group.id);
+    expect(state().elements.find(e=>e.id===child.id)?.parentGroupId).toBe(group.id);
+    expect(movedSource).toContain("// outside remains\n\nif (0 == 0) {");
+    expect(movedSource).toContain("  // inside deletes");
+    expect(movedSource.match(/\/\/ outside remains/g)).toHaveLength(1);
+    commit([state().elements.find(e=>e.id===keep.id)!]);
+    const deletedSource=state().sourceText;
+    expect(deletedSource).toBe(["nui 1","point Keep=coordinate(x:9,y:9)","// outside remains","","// after remains"].join("\n"));
+    expect(state().elements.map(e=>e.id)).toEqual([keep.id]);
+    state().undo();expect(state().sourceText).toBe(movedSource);
+    expect(state().elements.find(e=>e.id===point.id)?.parentGroupId).toBe(group.id);
+    state().undo();expect(state().sourceText).toBe(minimal);
+    expect(state().elements.find(e=>e.id===point.id)?.parentGroupId).toBeUndefined();
+    state().redo();expect(state().sourceText).toBe(movedSource);
+    state().redo();expect(state().sourceText).toBe(deletedSource);
+  });
+  it("preserves the fixed CI sequence with every Store edit applied",()=>{
+    const generated=generateDocumentSource({pointCount:4,groupCount:1,withIf:true,withFor:true,withLayout:true,unnamedCount:1,noiseEvery:3,withContinuation:true});
+    state().commitText(generated.source,"test");
+    const operations:RandomOp[]=[{kind:"deleteLeaf",a:373,b:0},{kind:"reparent",a:115,b:0},{kind:"deleteSubtree",a:0,b:0}];
+    const history=[state().sourceText];
+    for(const op of operations){
+      const result=applyRandomOp(state().doc.document,op);
+      expect(state().commitDocumentChange({elements:result.document.elements,layouts:result.document.layouts,
+        printOutputs:result.document.printOutputs,svgOutputs:result.document.svgOutputs,evaluationLimitIndex:result.document.evaluationLimitIndex}).status).toBe("applied");
+      history.push(state().sourceText);
+      for(const comment of generated.noiseLines)expect(state().sourceText.split("\n").filter(line=>line.trim()===comment.trim())).toHaveLength(1);
+    }
+    const last=state().sourceText;
+    for(const prior of history.slice(0,-1).reverse()){state().undo();expect(state().sourceText).toBe(prior);}
+    for(const after of history.slice(1)){state().redo();expect(state().sourceText).toBe(after);}
+    expect(state().sourceText).toBe(last);
+  });
+});
