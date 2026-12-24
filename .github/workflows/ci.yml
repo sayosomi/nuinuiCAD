@@ -272,6 +272,7 @@ jobs:
       - name: Full Node tests
         env:
           VITEST_JUNIT_OUTPUT_FILE: ${{ runner.temp }}/full-node-shard-1.xml
+          NUINUICAD_PICK_NATIVE_ALL_SCOPES: "1"
         run: npm test -- --shard=1/3
 
       - name: Upload structured test results
@@ -326,6 +327,7 @@ jobs:
       - name: Full Node tests
         env:
           VITEST_JUNIT_OUTPUT_FILE: ${{ runner.temp }}/full-node-shard-2.xml
+          NUINUICAD_PICK_NATIVE_ALL_SCOPES: "1"
         run: npm test -- --shard=2/3
 
       - name: Upload structured test results
@@ -380,6 +382,7 @@ jobs:
       - name: Full Node tests
         env:
           VITEST_JUNIT_OUTPUT_FILE: ${{ runner.temp }}/full-node-shard-3.xml
+          NUINUICAD_PICK_NATIVE_ALL_SCOPES: "1"
         run: npm test -- --shard=3/3
 
       - name: Upload structured test results

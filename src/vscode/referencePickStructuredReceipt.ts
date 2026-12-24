@@ -655,7 +655,19 @@ const occupiedStageHeaderPlan=(
   const ids=[...new Set([...a.source.occurrences,...b.source.occurrences].flatMap(row=>row.plan.ownerIds))];
   const candidateOwners=b.source.occurrences.filter(row=>row.occurrence.pickVisible).flatMap(row=>row.recipe.targets.map(selector=>selector.ownerId));
   const plan=prepareOccupiedRuntimePlan(source,completed,ids,ids,[],true);
-  return plan?{...plan,stage:{recipeIds:[...changed.keys()],
+  const graph=source.typedDependencyGraph,nextGraph=completed.typedDependencyGraph;
+  if(!graph||!nextGraph)return null;
+  const targets=[...a.source.occurrences,...b.source.occurrences].flatMap(row=>row.recipe.targets);
+  const endpointsFor=(g:typeof graph)=>targets.map(target=>{
+    const path=[...target.stagePath,"final"];
+    const endpoints=g.edges.flatMap(edge=>[edge.from,edge.to]).filter(endpoint=>endpoint.kind==="geometry-stage"&&endpoint.ownerId===target.ownerId&&
+      endpoint.occurrenceIndex===target.occurrenceIndex&&equalFinite(endpoint.stagePath,path));
+    const unique=new Map(endpoints.map(endpoint=>[typedDependencyEndpointId(endpoint),endpoint]));return unique.size===1?[...unique.values()][0]:undefined;
+  });
+  const endpoints=endpointsFor(graph),nextEndpoints=endpointsFor(nextGraph);
+  if(endpoints.some(row=>!row)||nextEndpoints.some(row=>!row)||!equalFinite(endpoints,nextEndpoints))return null;
+  const seeds={recipes:[...changed.keys()],endpoints:[...new Map(endpoints.map(endpoint=>[typedDependencyEndpointId(endpoint!),endpoint!])).values()]};
+  return plan?{...plan,stage:{recipeIds:[...changed.keys()],seeds,
     validateBefore:(frame:EvaluationResult)=>candidateOwners.every(id=>frame.evaluatedElementIds?.has(id)&&
       frame.effectiveEnabledElementIds?.has(id)&&frame.effectiveVisibleElementIds?.has(id)),
     validateAfter:(frame:EvaluationResult)=>b.source.occurrences.every(({plan})=>plan.outputStages.every(stage=>
@@ -713,7 +725,7 @@ export const occupiedConstructionTransitionPlan=(
   if(!before||!after||!equalFinite(before,after))return null;
   if(before.slot.slotKind==="stageHeader"){
     const plan=occupiedStageHeaderPlan(source,completed,target,nextTarget);
-    return plan?{...plan,seeds:{...plan.seeds,recipes:plan.stage.recipeIds}}:null;
+    return plan?{...plan,seeds:plan.stage.seeds}:null;
   }
   if(before.slot.slotKind==="pure"){
     const a=occupiedPureConstructionValueKeys(source,target),b=occupiedPureConstructionValueKeys(completed,nextTarget);

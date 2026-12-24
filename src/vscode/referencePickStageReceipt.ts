@@ -146,7 +146,7 @@ export const completedStagePointTransitionPlan = (
   if(!equalFinite(expectedRecipes,afterPayload.recipes)||
     !equalFinite(expectedPlans,afterPayload.dependencyPlans)||
     !equalFinite(beforePayload.numericBindings,afterPayload.numericBindings))return null;
-  return {elements:stageOwnerIds(before),recipes:[...changed.keys()]};
+  return {recipes:[...changed.keys()]};
 };
 
 export const completedStagePointReplacementMatches = (
