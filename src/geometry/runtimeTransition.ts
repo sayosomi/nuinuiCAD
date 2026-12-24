@@ -2,6 +2,8 @@ import type { RuntimeImpactClosure } from "@nuinuicad/nui-language";
 import type { LastGoodDslDocument } from "@nuinuicad/nui-language/document";
 import type { EvaluationResultWithDrawingModifierInspection } from "../model/drawingModifierInspection";
 import type { PreparedRustEvaluation } from "./rustEvaluationRunner";
+import { runtimeConditionScheduleShape } from "./runtimeScheduleCensus";
+import { retainedRuntimeLabelPresentation } from "./runtimeLabelPresentationRetention";
 import { equalFinite } from "./runtimePublicationEquality";
 import { runtimePublicationFields, validateDecodedRuntimePublication } from "./runtimePublicationEvidence";
 import { retainRuntimeMap,retainRuntimeSet,type RuntimeRosterDelta } from "./runtimeRosterRetention";
@@ -73,7 +75,7 @@ export const verifyRuntimeRetention=(before:Impact,after:Impact,
   // for controls, schedule, diagnostics, inspection and non-arithmetic style
   // state. New channels must be accounted for at compile time.
   const rules={
-    labelPresentation:()=>equalFinite(old.labelPresentation,next.labelPresentation),
+    labelPresentation:()=>retainedRuntimeLabelPresentation(old,next),
     computedGeometry:()=>retainMap("computedGeometry",old.computedGeometry,next.computedGeometry,elements),
     mirrorCopyPreviews:()=>retainMap("mirrorCopyPreviews",old.mirrorCopyPreviews,next.mirrorCopyPreviews,elements),
     transformationStageGeometry:()=>retainMap("transformationStageGeometry",old.transformationStageGeometry,next.transformationStageGeometry,both("stages")),
@@ -95,7 +97,12 @@ export const verifyRuntimeRetention=(before:Impact,after:Impact,
     effectiveDrawingModifierStrokes:()=>retainMap("effectiveDrawingModifierStrokes",old.effectiveDrawingModifierStrokes,next.effectiveDrawingModifierStrokes,elements),
     effectiveDrawingModifierResolutions:()=>retainMap("effectiveDrawingModifierResolutions",old.effectiveDrawingModifierResolutions,next.effectiveDrawingModifierResolutions,elements),
     conditionInactiveElementIds:()=>retainSet("conditionInactiveElementIds",old.conditionInactiveElementIds,next.conditionInactiveElementIds),
-    conditionEvaluationTraces:()=>equalFinite(old.conditionEvaluationTraces,next.conditionEvaluationTraces),
+    // Dependent conditions can recompute their numeric operands while the
+    // selected branch and reached expression structure remain unchanged.
+    // Only exact compiler-owned affected controller IDs may do so; actual
+    // branch/activation and roster transitions require their own proof.
+    conditionEvaluationTraces:()=>retainMap("conditionEvaluationTraces",old.conditionEvaluationTraces,next.conditionEvaluationTraces,elements,
+      (a,b)=>equalFinite(runtimeConditionScheduleShape(a),runtimeConditionScheduleShape(b))),
     dependencyActivationSelections:()=>equalFinite(old.dependencyActivationSelections,next.dependencyActivationSelections),
     forGroupGeneratedRows:()=>equalFinite(old.forGroupGeneratedRows,next.forGroupGeneratedRows),
     moduleParameterOccurrences:()=>retainMap("moduleParameterOccurrences",old.moduleParameterOccurrences,next.moduleParameterOccurrences,both("parameterKeys")),

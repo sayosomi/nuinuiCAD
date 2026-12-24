@@ -2409,16 +2409,18 @@ describe("#3013 compiler-owned change seeds across Module argument occurrences",
   });
 });
 
-it.each(["valid","first","second","both"] as const)("#3013 registered Module argument Pick uses actual verified native transition for inline geometry and retained sibling %s",async(mode)=>{
+it.each(["valid","first","second","both","branch"] as const)("#3013 registered Module argument Pick uses actual verified native transition for inline geometry and retained sibling %s",async(mode)=>{
   const lib=["nui 1","export module Nested(base:point) {",
-    "point Mark=offset(from:base,dx:2,dy:4)", 'text Caption=label(text:"label",anchor:base+(1,2),size:3)',
-    "point Fixed=coordinate(x:9,y:7)","export { Mark }","}",
+    "point Mark=offset(from:base,dx:2,dy:4)", 'text Caption=label(text:"x=${base#x}",anchor:(1,2),size:3)',
+    'text Inline=label(text:"inline",anchor:base+(1,2),size:3)',
+    "point Fixed=coordinate(x:9,y:7)","const closedFlag:boolean=base#x>10","line Poly=polyline(points:[(2,0),(3,1),(4,0)],closed:closedFlag)","if (base#x >= 0) {","point Conditional=offset(from:base,dx:3,dy:1)","}","export { Mark }","}",
     "export module Shape(base:point) {","instance Inner=Nested(base:base)","point Mark=from(source:Inner.Mark)","export {Mark}","}"].join("\n");
-  const source=["nui 1",'import "./lib.nui" as lib',"point Old=coordinate(x:0,y:0)","point New=coordinate(x:20,y:10)",
+  const source=["nui 1",'import "./lib.nui" as lib',"point Old=coordinate(x:0,y:0)",`point New=coordinate(x:${mode==="branch"?-20:20},y:10)`,
     "point OtherBase=coordinate(x:80,y:30)","instance Work=lib::Shape(base:Old)","instance Other=lib::Shape(base:OtherBase)",
     "point Read=offset(from:Work.Mark,dx:1,dy:1)","point Keep=offset(from:Other.Mark,dx:1,dy:1)"].join("\n");
   const from=source.indexOf("base:Old")+5;
-  await setupNative(source,from,"Old",async({doc,runAndWaitForPickStart,emit,pickListenerCount,waitForPickRetirement,patches,undo})=>{
+  await setupNative(source,from,"Old",async({doc,runAndWaitForPickStart,emit,pickListenerCount,waitForPickRetirement,patches,undo,currentCompleted,rust})=>{
+    const before=await currentCompleted(source);
     const idle=pickListenerCount();
     const request=await runAndWaitForPickStart();
     const pick=request.graphSnapshot?.result;
@@ -2444,7 +2446,27 @@ it.each(["valid","first","second","both"] as const)("#3013 registered Module arg
     expect(wire).toHaveBeenCalledTimes(2);
     expect(doc.getText()).toBe(mode==="valid"?source.replace("base:Old","base:New"):source);
     expect(patches).toHaveLength(mode==="valid"?1:0);
-    if(mode==="valid"){await undo();expect(doc.getText()).toBe(source);}
+    if(mode==="valid"){
+      const after=await currentCompleted(source.replace("base:Old","base:New"));
+      const {proveModuleTopologyImpact}=await import("@nuinuicad/nui-language");
+      const work=before.moduleMaterialization!.instanceBaseGeometrySnapshots.find(snapshot=>
+        before.document.elements.find(row=>row.id===snapshot.instanceId)?.name==="Work")!;
+      const owned=new Set(work.descendantIds);
+      const impact=proveModuleTopologyImpact(before.typedDependencyGraph!,after.typedDependencyGraph!,[work.instanceId]);
+      if(impact.status!=="module-topology-impact")throw Error(JSON.stringify(impact));
+      for(const name of ["Caption","Poly","Conditional","Inline"]){
+        const rows=before.document.elements.filter(row=>row.name===name);
+        expect(rows).toHaveLength(2);
+        expect(rows.map(row=>impact.before.elements.has(row.id))).toEqual(rows.map(row=>owned.has(row.id)));
+      }
+      const actual=evaluationPayloadToResult(await rust.evaluate(after.document.elements,buildEvaluationOptions({compiledDocument:after,evaluationLimitIndex:undefined})));
+      expect(actual.errors).toEqual([]);
+      const caption=[...actual.computedGeometry.values()].find(row=>row.name==="Caption"&&owned.has(row.elementId));
+      const poly=[...actual.computedGeometry.values()].find(row=>row.name==="Poly"&&owned.has(row.elementId));
+      expect(caption).toMatchObject({kind:"text",text:"x=20"});
+      expect(poly).toMatchObject({kind:"polyline",closed:true});
+      await undo();expect(doc.getText()).toBe(source);
+    }
     wire.mockRestore();
   },undefined,undefined,lib,undefined,{nativeTransition:true});
 },60000);

@@ -169,15 +169,18 @@ export type TypedDependencyGraphInput = {
   bindingAnalysis?: BindingAnalysis;
   bindingVersions?: BindingVersionGraph;
   propertyBindings?: ReadonlyMap<string, ScalarValueSource>;
+  materializedPropertyBindings?: readonly {elementId:ElementId;parameterKey:string;source:ScalarValueSource}[];
   numericBindings?: ReadonlyMap<string, CompiledNumericBinding>;
   /** Already-materialized numeric occurrences keep their exact runtime owner. */
   materializedNumericBindings?: readonly { elementId: ElementId; binding: CompiledNumericBinding }[];
   transformationNumericBindings?: readonly CompiledTransformationNumericBinding[];
   textTemplates?: ReadonlyMap<string, TextTemplateAst>;
+  materializedTextTemplates?: readonly {elementId:ElementId;template:TextTemplateAst}[];
   scalarProgram?: ScalarProgram;
   /** Compiler-resolved Module collection members used by scalar geometry endpoints. */
   geometryCollectionNodesByValueId?: ReadonlyMap<string, GeometryInputCollectionNode>;
   conditionalGroupConditions?: ReadonlyMap<string, TypedScalarExpression>;
+  materializedConditionalGroupConditions?: readonly {elementId:ElementId;expression:TypedScalarExpression}[];
   geometryInputTargets?: ReadonlyMap<ElementId, ReadonlyMap<string, GeometryInputTarget | readonly GeometryInputTarget[]>>;
   /** Construction-input aliases may legitimately lower to a consumer's own
    * original input expression. Keep that self edge in the canonical graph so
@@ -1340,10 +1343,12 @@ export const buildTypedDependencyGraph = ({
   bindingAnalysis,
   bindingVersions,
   propertyBindings,
+  materializedPropertyBindings,
   numericBindings,
   materializedNumericBindings,
   transformationNumericBindings,
   textTemplates,
+  materializedTextTemplates,
   scalarProgram,
   geometryCollectionNodesByValueId,
   geometryInputTargets,
@@ -1352,7 +1357,8 @@ export const buildTypedDependencyGraph = ({
   geometryValueProgram,
   moduleExportedGeometryValueStatementIds,
   moduleMaterialization,
-  conditionalGroupConditions
+  conditionalGroupConditions,
+  materializedConditionalGroupConditions
 }: TypedDependencyGraphInput): TypedDependencyGraph | undefined => {
   const elementsById = new Map(elements.map((element) => [element.id, element]));
   const disabledBindingIds = bindingAnalysis
@@ -1490,37 +1496,16 @@ export const buildTypedDependencyGraph = ({
     add({ kind: "initializer", from, to: target, span: issue.span, reason: issueReason(issue), requiredness: reference.lazy ? "conditional" : "required" });
   }
 
-  if (bindingAnalysis) for (const [key, expression] of conditionalGroupConditions ?? []) {
-    const statementIndex = Number(key.slice(0, key.indexOf(":")));
-    const elementId = elementIdByStatementIndex.get(statementIndex);
-    if (!elementId) continue;
-    const from = elementEndpoint(elementsById, elementId, statementIndex);
-    for (const reference of referencesIn(expression, scalarCollectionsById)) {
-      if (!reference.bindingId || !bindingAnalysis.catalog.bindingsById.has(reference.bindingId)) continue;
-      add({
-        kind: "property-binding",
-        from,
-        to: bindingEndpoint(bindingAnalysis, reference.bindingId),
-        span: reference.span,
-        reason: reasonFor(reference.bindingId),
-        requiredness: reference.lazy ? "conditional" : "required",
-        ...(reference.activation ? { activation: reference.activation } : {})
-      }, key);
-    }
-    for (const reference of geometryPropertiesIn(expression)) {
-      if (!reference.elementId) continue;
-      deferredStageEdges.push({
-        kind: "geometry-property",
-        from,
-        ownerId: reference.elementId,
-        stagePath: reference.stagePath ?? ["final"],
-        styleProperty: reference.property,
-        span: reference.span,
-        requiredness: reference.lazy ? "conditional" : "required",
-        ...(reference.activation ? { activation: reference.activation } : {}),
-        occurrenceNamespace: key
-      });
-    }
+  // Root source slots and lowered Module slots share exact runtime owner
+  // occurrences. A Module's lowered condition is not represented by its
+  // definition's statement index in the caller document.
+  const conditionOccurrences=new Map<ElementId,{elementId:ElementId;expression:TypedScalarExpression;namespace:string}>();
+  for(const [key,expression] of conditionalGroupConditions??[]){
+    const elementId=elementIdByStatementIndex.get(Number(key.slice(0,key.indexOf(":"))));
+    if(elementId)conditionOccurrences.set(elementId,{elementId,expression,namespace:key});
+  }
+  for(const {elementId,expression} of materializedConditionalGroupConditions??[]){
+    if(elementsById.has(elementId))conditionOccurrences.set(elementId,{elementId,expression,namespace:`${elementId}\0condition`});
   }
 
   // Persist every resolved drawable dependency in the same graph. This uses
@@ -1604,9 +1589,20 @@ export const buildTypedDependencyGraph = ({
     owned.add(source.parameterKey);
     scalarOwnedParameterKeysByElementId.set(elementId, owned);
   }
-  for (const [key, expression] of conditionalGroupConditions ?? []) {
-    addTypedScalarGeometryDependencies(key, expression);
+  for(const {elementId,expression} of conditionOccurrences.values())addTypedScalarGeometryDependenciesForElement(elementId,"condition",expression);
+  for(const {elementId,parameterKey,source} of materializedPropertyBindings??[]){
+    if(source.kind==="expression")addTypedScalarGeometryDependenciesForElement(elementId,parameterKey,source.expression);
   }
+  for(const {elementId,template} of materializedTextTemplates??[]){
+    for(const segment of template.segments)if(segment.kind==="hole"&&segment.holeKind!=="numeric")
+      addTypedScalarGeometryDependenciesForElement(elementId,"text",segment.expression);
+  }
+  const textTemplatesByRuntimeElementId=new Map<ElementId,TextTemplateAst>();
+  for(const [key,template] of textTemplates??[]){
+    const id=elementIdByStatementIndex.get(Number(key.slice(0,key.indexOf(":"))));
+    if(id)textTemplatesByRuntimeElementId.set(id,template);
+  }
+  for(const {elementId,template} of materializedTextTemplates??[])textTemplatesByRuntimeElementId.set(elementId,template);
   const lineListCollections: {
     from: TypedDependencyEndpoint;
     target: Extract<GeometryInputTarget, { kind: "collectionValue" }>;
@@ -1633,10 +1629,7 @@ export const buildTypedDependencyGraph = ({
     const typedScalarGeometryDependencyIds = typedScalarGeometryDependencyIdsByElementId.get(element.id) ?? new Set<ElementId>();
     const dependencies = new Map<ElementId, TypedDependencyRequiredness>((getDirectParentIds(element, {
       skipNumericValues: canonicalNumericSlotValuesByElementId.get(element.id),
-      textTemplatesByElementId: new Map(
-        [...(textTemplates ?? [])].map(([key, template]) => [elementIdByStatementIndex.get(Number(key.slice(0, key.indexOf(":")))), template] as const)
-          .filter((entry): entry is readonly [ElementId, TextTemplateAst] => Boolean(entry[0]))
-      )
+      textTemplatesByElementId:textTemplatesByRuntimeElementId
     }) ?? []).filter((dependencyId) => !typedScalarGeometryDependencyIds.has(dependencyId)).map((dependencyId) => [dependencyId, "required"] as const));
     for (const anchor of pointAnchorsIn(element)) {
       if (anchor.mode === "geometryValue") deferredGeometryValueEdges.push({ from, occurrence: anchor.occurrence, span: null, requiredness: "required" });
@@ -2081,13 +2074,14 @@ export const buildTypedDependencyGraph = ({
     expression: TypedScalarExpression,
     guards: readonly TypedDependencyActivationGuard[],
     occurrenceNamespace?: string,
-    ignoredBindingIds: ReadonlySet<BindingId> = new Set()
+    ignoredBindingIds: ReadonlySet<BindingId> = new Set(),
+    bindingEdgeKind:TypedDependencyKind="initializer"
   ) => {
     for (const reference of referencesIn(expression, scalarCollectionsById)) {
       if (!reference.bindingId || ignoredBindingIds.has(reference.bindingId) || !bindingAnalysis?.catalog.bindingsById.has(reference.bindingId)) continue;
       const mergedGuards = [...guards, ...(reference.activation?.guards ?? [])];
       add({
-        kind: "initializer",
+        kind: bindingEdgeKind,
         from,
         to: bindingEndpoint(bindingAnalysis, reference.bindingId),
         span: reference.span,
@@ -2411,6 +2405,33 @@ export const buildTypedDependencyGraph = ({
       });
     }
   };
+  // One typed dependency walker for lowered scalar carriers: control,
+  // property expressions and template holes. Their exact element owner is
+  // compiler supplied; no scope-wide permission or raw-name dependency.
+  const scalarSiteOwner=(elementId:ElementId)=>elementEndpoint(elementsById,elementId,elementStatementIndex.get(elementId)??0);
+  for(const {elementId,expression,namespace} of conditionOccurrences.values())
+    addScalarProgramDependencies(scalarSiteOwner(elementId),expression,[],namespace,new Set(),"property-binding");
+  for(const {elementId,parameterKey,source} of materializedPropertyBindings??[]){
+    if(!elementsById.has(elementId))continue;
+    const from=scalarSiteOwner(elementId),namespace=`${elementId}\0${parameterKey}`;
+    if(source.kind==="expression")addScalarProgramDependencies(from,source.expression,[],namespace,new Set(),"property-binding");
+    else if(source.kind==="binding"&&bindingAnalysis?.catalog.bindingsById.has(source.bindingId))add({
+      kind:"property-binding",from,to:bindingEndpoint(bindingAnalysis,source.bindingId),span:source.span,
+      reason:reasonFor(source.bindingId),requiredness:"required"
+    },namespace);
+  }
+  for(const {elementId,template} of materializedTextTemplates??[]){
+    if(!elementsById.has(elementId))continue;
+    const from=scalarSiteOwner(elementId),namespace=`${elementId}\0text`;
+    const loweredHoleStarts=new Set(template.segments.flatMap(segment=>segment.kind==="hole"&&segment.holeKind!=="numeric"?[segment.span.start]:[]));
+    if(bindingAnalysis)for(const dependency of template.dependencies){
+      if(loweredHoleStarts.has(dependency.holeSpan.start)||!bindingAnalysis.catalog.bindingsById.has(dependency.bindingId))continue;
+      add({kind:"template-hole",from,to:bindingEndpoint(bindingAnalysis,dependency.bindingId),span:dependency.span,
+        reason:reasonFor(dependency.bindingId),requiredness:"required"},namespace);
+    }
+    for(const segment of template.segments)if(segment.kind==="hole"&&segment.holeKind!=="numeric")
+      addScalarProgramDependencies(from,segment.expression,[],`${namespace}:${segment.span.start}`,new Set(),"template-hole");
+  }
   if (bindingAnalysis) for (const statement of scalarProgram?.statements ?? []) {
     const from = bindingEndpoint(bindingAnalysis, statement.bindingId);
     for (const { argument, guards } of geometryMeasurementArgumentsIn(statement.declaration.initializer)) {
