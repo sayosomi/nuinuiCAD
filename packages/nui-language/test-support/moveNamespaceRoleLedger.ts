@@ -150,7 +150,7 @@ export const moveStructuredInboundReceipts=[
   ["explicit-set-style-layout",["statement.geometrySet.member-reference"]],
   ["module-argument-export",["statement.moduleInstance.argument-value","moduleArgumentField.value","statement.moduleExportBlock.target-path","exportEntryField.targetSegments"]]
 ] as const;
-const structuredInboundRoles=new Set(moveStructuredInboundReceipts.flatMap(([,roles])=>[...roles]));
+const structuredInboundRoles=new Set<string>(moveStructuredInboundReceipts.flatMap(([,roles])=>[...roles]));
 export const moveSingleInternalRoles=["argument.curve.bezier.endAngle","argument.curve.bezier.endLength","scalar.reference.name-or-local-argument"] as const;
 const singleInternalRoles=new Set<string>(moveSingleInternalRoles);
 const fixtureRoles=new Set(moveConstructionReaderFixtures.flatMap(proof=>proof.roles));
