@@ -2,8 +2,8 @@ import { observeVerifiedNativeRuntimeFrame } from "../../src/node/nativeRuntimeF
 import { proveNativeModuleArgumentTransition, proveNativeSeededTransition, proveNativeRepresentationRetention, proveNativeDraftRetention, currentNativeTransition } from "../../src/node/nativeRuntimeTransition";
 import { RustEvaluationProcess } from "../../src/node/rustEvaluationProcess";
 import { replayCurrentPreparedRuntime } from "../../src/geometry/runtimePublicationEvidence";
-import { isConstructionDraftGraphPick, verifyOccupiedConstructionPickCompletion, verifyOccupiedModuleArgumentPickCompletion, occupiedOrdinaryTransitionPlan, constructionDraftRuntimePlan, constructionDraftRetainedPublicationsMatch, ordinaryDraftMutationSeeds, occupiedModuleArgumentTransitionOwners, verifyConstructionDraftPickCompletion, exactStructuredRuntimePublicationMatches, occupiedConstructionReceiverIds, occupiedPureConstructionValueKeys, draftImmutableGeometryValueKeys, prepareStructuredRuntimePublicationProof } from "../../src/vscode/referencePickStructuredReceipt";
-import { pureConstructionDraftSourceAt, completedStagePointSlotForTarget, completedModuleArgumentSourceAt, moduleArgumentDraftSourceAt, occupiedConstructionPickSource, ordinaryConstructionDraftSource, generatedDraftReferenceSourceAt } from "@nuinuicad/nui-language";
+import { isConstructionDraftGraphPick, verifyOccupiedConstructionPickCompletion, verifyOccupiedModuleArgumentPickCompletion, occupiedConstructionTransitionPlan, constructionDraftRuntimePlan, constructionDraftRetainedPublicationsMatch, constructionDraftMutationSeeds, occupiedModuleArgumentTransitionOwners, verifyConstructionDraftPickCompletion, exactStructuredRuntimePublicationMatches, occupiedConstructionReceiverIds, occupiedPureConstructionValueKeys, draftImmutableGeometryValueKeys, prepareStructuredRuntimePublicationProof } from "../../src/vscode/referencePickStructuredReceipt";
+import { pureConstructionDraftSourceAt, completedStagePointSlotForTarget, completedModuleArgumentSourceAt, moduleArgumentDraftSourceAt, occupiedConstructionPickSource, generatedDraftReferenceSourceAt } from "@nuinuicad/nui-language";
 import { completedStagePointReceiptFor, completedStagePointProposals, completedStagePointReplacementMatches, prepareCompletedStagePublicationProof } from "../../src/vscode/referencePickStageReceipt";
 import { measurementExecutionReceiptFor, measurementReplacementProposals, measurementReplacementMatches, measurementRetainedEvaluationMatches, measurementDraftCandidateCompiled, measurementDraftTupleReceiptFor, parameterMeasurementDraftTupleReceiptFor, parameterMeasurementDraftTransitionMatches,parameterMeasurementDraftCompletionMatches, measurementDraftReplacementProposals, measurementDraftTransitionMatches, measurementDraftCompletionRetentionMatches,releasedDraftPublicationsMatch,measurementParameterExecutionReceiptFor,measurementDraftRetainedRuntimeMatches,measurementParameterReplacementProposals,measurementParameterReplacementMatches,measurementParameterRetainedEvaluationMatches } from "../../src/vscode/referencePickMeasurementReceipt";
 import { referencePickCandidates } from "../../src/model/referencePickCandidates";
@@ -2382,8 +2382,9 @@ export class VscodeMultiDocumentHost implements vscode.Disposable {
     try{
       const candidate=await context.rebuild();
       if(!candidate)return false;
-      if(nativeProcess instanceof RustEvaluationProcess&&occupiedConstructionPickSource(context.compiled,context.target)?.slotKind==="ordinary"){
-        const plan=occupiedOrdinaryTransitionPlan(context.compiled,candidate.completed,context.target,candidate.nextTarget);
+      const slot=occupiedConstructionPickSource(context.compiled,context.target);
+      if(nativeProcess instanceof RustEvaluationProcess&&slot&&(slot.slotKind==="ordinary"||slot.slotKind==="structured"||slot.slotKind==="pure")){
+        const plan=occupiedConstructionTransitionPlan(context.compiled,candidate.completed,context.target,candidate.nextTarget);
         if(!plan)return false;
         const frames=await this.nativeTransitionFrames(context.compiled,candidate.completed,plan.initial,plan.final,nativeProcess,context.stillCurrent);
         if(!frames)return false;
@@ -2394,7 +2395,7 @@ export class VscodeMultiDocumentHost implements vscode.Disposable {
         const before=frames.before.frame.compiled,after=frames.after.frame.compiled;
         const oldTarget=targetFor(before,context.target.range.from),newTarget=targetFor(after,candidate.nextTarget.range.from);
         if(!oldTarget||!newTarget)return false;
-        const independent=occupiedOrdinaryTransitionPlan(before,after,oldTarget,newTarget);
+        const independent=occupiedConstructionTransitionPlan(before,after,oldTarget,newTarget);
         if(!independent||!isDeepStrictEqual(independent.initial.input,plan.initial.input)||!isDeepStrictEqual(independent.final.input,plan.final.input))return false;
         const transition=proveNativeSeededTransition(frames.request,frames.before,frames.after,plan.seeds,independent.seeds);
         return transition.status==="native-transition-proved"&&await context.finalCurrent()&&
@@ -2686,10 +2687,10 @@ export class VscodeMultiDocumentHost implements vscode.Disposable {
       if (!evaluateFinalDraft) return false;
       const exact = () => current.isCurrent() && valid();
       try {
-        if(nativeProcess instanceof RustEvaluationProcess&&ordinaryConstructionDraftSource(compiled,target)&&
-           !moduleArgumentDraftSourceAt(compiled,target)&&!pureConstructionDraftSourceAt(compiled,target)&&!generatedDraftReferenceSourceAt(compiled,target)){
+        if(nativeProcess instanceof RustEvaluationProcess&&!moduleArgumentDraftSourceAt(compiled,target)&&
+           !generatedDraftReferenceSourceAt(compiled,target)){
           const plan=constructionDraftRuntimePlan(compiled,completed,target,edit.replacement);
-          if(!plan?.ordinary)return false;
+          if(!plan)return false;
           const partial=plan.excluded.has(plan.owner);
           if(partial&&(plan.receivers.length||!isDeepStrictEqual(plan.draft.excludedStatementIds,plan.excluded)))return false;
           const frames=await this.nativeTransitionFrames(plan.before,plan.after,plan.initial,plan.final,nativeProcess,exact,compiled,completed);
@@ -2699,7 +2700,8 @@ export class VscodeMultiDocumentHost implements vscode.Disposable {
             semantic:{compiled:frames.beforeAuthority,sourceRevision:source.sourceRevision}});
           if(!independentTarget)return false;
           const independent=constructionDraftRuntimePlan(frames.beforeAuthority,frames.afterAuthority,independentTarget,edit.replacement);
-          if(!independent?.ordinary||independent.excluded.has(independent.owner)!==partial||
+          if(!independent||Boolean(independent.ordinary)!==Boolean(plan.ordinary)||Boolean(independent.pure)!==Boolean(plan.pure)||
+             independent.excluded.has(independent.owner)!==partial||
              !isDeepStrictEqual(independent.excluded,plan.excluded)||
              !isDeepStrictEqual(independent.draft.excludedStatementIds,plan.draft.excludedStatementIds)||
              !isDeepStrictEqual(independent.receivers,plan.receivers)||
@@ -2712,7 +2714,7 @@ export class VscodeMultiDocumentHost implements vscode.Disposable {
           }
           if(!constructionDraftRetainedPublicationsMatch(plan,completed,target,edit.replacement,frames.before.frame.result,frames.after.frame.result)||
              !constructionDraftRetainedPublicationsMatch(independent,frames.afterAuthority,independentTarget,edit.replacement,frames.before.frame.result,frames.after.frame.result))return false;
-          const seeds=ordinaryDraftMutationSeeds(plan),independentSeeds=ordinaryDraftMutationSeeds(independent);
+          const seeds=constructionDraftMutationSeeds(plan),independentSeeds=constructionDraftMutationSeeds(independent);
           if(!seeds||!independentSeeds)return false;
           const transition=proveNativeDraftRetention(frames.request,frames.before,frames.after,seeds,independentSeeds);
           return transition.status==="native-transition-proved"&&exact()&&await this.savedGraphSourcesCurrent(graph,exact)&&exact()&&

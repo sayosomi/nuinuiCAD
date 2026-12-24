@@ -333,7 +333,7 @@ export const constructionDraftRetainedPublicationsMatch=(
   const previewIds = new Set(released.filter(item => item.type === "symmetricCopyLine").map(item => item.id));
   const previews = new Map(result.mirrorCopyPreviews);
   for (const id of previewIds) previews.delete(id);
-  const mutationRoots=ordinaryDraftMutationSeeds(plan);
+  const mutationRoots=constructionDraftMutationSeeds(plan);
   if(!mutationRoots)return false;
   // A released mutation can change existing source lines and their readers.
   // The old and rebuilt compiler dependency closures must both admit the
@@ -351,7 +351,7 @@ export const constructionDraftRetainedPublicationsMatch=(
       result, equalFinite, previewIds, changed, undefined, completed, !!ordinary);
 };
 
-export const ordinaryDraftMutationSeeds=(plan:NonNullable<ReturnType<typeof constructionDraftRuntimePlan>>):readonly string[]|null=>{
+export const constructionDraftMutationSeeds=(plan:NonNullable<ReturnType<typeof constructionDraftRuntimePlan>>):readonly string[]|null=>{
   const {ordinary,after,before,draft,excluded}=plan;
   if(!ordinary)return [];
   const released=after.document.elements.filter(item=>{
@@ -669,13 +669,21 @@ const prepareOccupiedRuntimePlan=(
   return {initial,final,seeds:{elements:seeds,values:[...oldValues,...immutableValues],bindings:bindingIds,versions}};
 };
 
-/** Paired compiler-owned ordinary geometry slot plan. The Host executes
+/** Paired compiler-owned construction slot plan (drawn or immutable).
+ * Geometry list/knot members use the same actual receiver roster as a
+ * direct argument; immutable construction slots use their value keys.
+ * The Host executes
  * and verifies native frames separately; this plan grants no edit authority. */
-export const occupiedOrdinaryTransitionPlan=(
+export const occupiedConstructionTransitionPlan=(
   source:LastGoodDslDocument,completed:LastGoodDslDocument,target:DslReferencePickTarget,nextTarget:DslReferencePickTarget
 )=>{
   const before=occupiedScope(source,target),after=occupiedScope(completed,nextTarget);
-  if(!before||!after||before.slot.slotKind!=="ordinary"||!equalFinite(before,after))return null;
+  if(!before||!after||!equalFinite(before,after))return null;
+  if(before.slot.slotKind==="pure"){
+    const a=occupiedPureConstructionValueKeys(source,target),b=occupiedPureConstructionValueKeys(completed,nextTarget);
+    return a&&b&&equalFinite(a,b)?prepareOccupiedRuntimePlan(source,completed,[],[],[],false,a):null;
+  }
+  if(before.slot.slotKind!=="ordinary"&&before.slot.slotKind!=="structured")return null;
   const a=occupiedConstructionReceiverIds(source,target),b=occupiedConstructionReceiverIds(completed,nextTarget);
   if(!a||!b||!equalFinite(a,b))return null;
   return prepareOccupiedRuntimePlan(source,completed,a.receivers,b.receivers);

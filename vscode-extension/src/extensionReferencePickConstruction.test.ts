@@ -466,6 +466,80 @@ describe("#2570 S2a registered transformCopy slot command (contract fixture)", (
       "example {", "instance Demo=Part(dx:0)", "instance Sibling=Part(dx:70)", "}",
       "namespace Product {", "instance OutputCopy=Part(dx:140)", "}"].join("\n");
 
+  it.each(["point","path"].flatMap(kind=>["occupied","marker","blank"].flatMap(mode=>[false,true].map(inModule=>({kind,mode,inModule})))))(
+    "#3012 native pure $kind $mode module=$inModule",async({kind,mode,inModule})=>{
+      const path=kind==="path";
+      const original=path?"[Seed, Second]":"A";
+      const old=mode==="occupied"?original:mode==="marker"?"<?>":"";
+      const text=path?"const P:path=join(paths:"+old+")":"const P:point=offset(from:"+old+",dx:1,dy:2)";
+      const body=["point A=coordinate(x:0,y:0)","point B=coordinate(x:30,y:0)","point C=coordinate(x:30,y:15)","point D=coordinate(x:40,y:8)",
+        "line Seed=segment(start:A,end:B)","line Second=segment(start:B,end:C)","line Third=segment(start:B,end:D)",text,
+        path?"path Work=from(source:P)":"point Work=from(source:P)"];
+      const raw=inModule?["nui 1",'import "./lib.nui" as lib',"module Part() {",...body,"export { Work }","}",
+        "example {","instance One=Part()","instance Two=Part()","}","instance Outside=lib::Mark()"].join("\n"):["nui 1",...body].join("\n");
+      const from=raw.indexOf(path?"paths:":"from:",raw.indexOf("const P"))+(path?6:5);
+      const choices=path?["Seed","Third"]:["C"];
+      const replacement=path?"[Seed, Third]":"C";
+      await setupNative(raw,from,old,async({doc,runAndWaitForPickStart,emit,patches,pickListenerCount,waitForPickRetirement,currentCompleted,rust,undo,redo})=>{
+        const idle=pickListenerCount(),request=await runAndWaitForPickStart();
+        const pick=request.graphSnapshot?.result;
+        if(pick?.status!=="started")throw Error("Missing pure native graph");
+        const selected=choices.map(choice=>pick.candidateReferences.find(ref=>sourceReferenceText(ref,true)===choice));
+        if(selected.some(ref=>!ref))throw Error("Missing pure candidate "+choices.join(","));
+        const wire=vi.spyOn(mocks.actualNativeRustProcess!,"requestWithWireReceipt");
+        const retired=waitForPickRetirement(idle);await emit(pick);
+        await emit({...pick,status:"confirmed",resultKind:"geometry",references:selected.map(ref=>ref!)});await retired;
+        expect(wire).toHaveBeenCalledTimes(2);
+        const edited=raw.slice(0,from)+replacement+raw.slice(from+old.length);
+        expect(doc.getText()).toBe(edited);expect(patches).toHaveLength(1);
+        const compiled=await currentCompleted(edited),evaluation=evaluationPayloadToResult(await rust.evaluate(compiled.document.elements,buildEvaluationOptions({compiledDocument:compiled,evaluationLimitIndex:undefined})));
+        expect(evaluation.errors).toEqual([]);expect([...evaluation.computedGeometry.values()].some(row=>row.name==="Work")).toBe(true);
+        await undo();expect(doc.getText()).toBe(raw);await redo();expect(doc.getText()).toBe(edited);
+        wire.mockRestore();
+      },undefined,undefined,undefined,undefined,{nativeTransition:true});
+    },60000
+  );
+
+  it.each(structuredCases.flatMap(([key,form,first,second])=>[false,true].flatMap(inModule=>
+    ["occupied","partial","release"].map(mode=>({key,form,first,second,inModule,mode})))))(
+    "#3012 native structured $key module=$inModule $mode",async({key,form,first,second,inModule,mode})=>{
+      const authored=mode==="occupied"?form.replace("<?>",first).replace("<?>",second):
+        mode==="release"?form.replace(/<\?>/g,(()=>{let i=0;return ()=>++i===1?"<?>":second;})()):form;
+      const raw=inModule?structuredModuleSource(authored,true,key==="polyline")
+        .replace("point High=coordinate(x:dx+30,y:8)","point High=coordinate(x:dx+30,y:8)\npoint New=coordinate(x:dx+20,y:7)")
+        .replace("line Second=segment(start:B,end:Mid)","line Second=segment(start:B,end:Mid)\nline Third=segment(start:B,end:High)"):
+        ["nui 1","point A=coordinate(x:0,y:0)","point B=coordinate(x:50,y:0)","point Mid=coordinate(x:10,y:10)",
+         "point High=coordinate(x:30,y:8)","point New=coordinate(x:20,y:7)","line Seed=segment(start:A,end:B)",
+         "line Second=segment(start:B,end:Mid)","line Third=segment(start:B,end:High)",authored,
+         ...(key==="polyline"?["point Reader=onLine(from:Work#start,distance:1)"]:[])].join("\n");
+      const old=mode!=="occupied"?"<?>":key==="knot"?first:key==="polyline"?"[A, Mid, B]":"[Seed, Second]";
+      const choices=mode!=="occupied"?[first]:key==="knot"?["New"]:key==="polyline"?["A","New","B"]:["Seed","Third"];
+      const replacement=choices.length===1?choices[0]!:"["+choices.join(", ")+"]";
+      const from=raw.indexOf(old,raw.indexOf(" Work"));
+      await setupNative(raw,from,old,async({doc,runAndWaitForPickStart,emit,patches,pickListenerCount,waitForPickRetirement,currentCompleted,currentDraftAt,rust,undo,redo})=>{
+        const idle=pickListenerCount(),request=await runAndWaitForPickStart();
+        const pick=request.graphSnapshot?.result;
+        if(pick?.status!=="started")throw Error("Missing structured native graph");
+        const selected=choices.map(choice=>pick.candidateReferences.find(ref=>sourceReferenceText(ref,true)===choice));
+        if(selected.some(ref=>!ref))throw Error("Missing structured candidate "+choices.join(","));
+        const wire=vi.spyOn(mocks.actualNativeRustProcess!,"requestWithWireReceipt");
+        const retired=waitForPickRetirement(idle);await emit(pick);
+        await emit({...pick,status:"confirmed",resultKind:"geometry",references:selected.map(ref=>ref!)});await retired;
+        expect(wire).toHaveBeenCalledTimes(2);
+        const edited=raw.slice(0,from)+replacement+raw.slice(from+old.length);
+        expect(doc.getText()).toBe(edited);expect(patches).toHaveLength(1);
+        if(mode==="partial")await currentDraftAt(edited.indexOf("<?>"));
+        else{
+          const compiled=await currentCompleted(edited);
+          const result=evaluationPayloadToResult(await rust.evaluate(compiled.document.elements,buildEvaluationOptions({compiledDocument:compiled,evaluationLimitIndex:undefined})));
+          expect(result.errors).toEqual([]);
+        }
+        await undo();expect(doc.getText()).toBe(raw);await redo();expect(doc.getText()).toBe(edited);
+        wire.mockRestore();
+      },undefined,undefined,undefined,undefined,{nativeTransition:true});
+    },60000
+  );
+
   it.each(structuredCases.flatMap(([key, form, first, second, geometry, kind]) =>
     [false, true].flatMap(inModule => [false, true].flatMap(saved => [false, true].map(reverse => ({ key, form, first, second, geometry, kind, saved, reverse, inModule })))))
   )("#2916 structured members $key module=$inModule saved=$saved reverse=$reverse", async ({ form, first, second, geometry, kind, saved, reverse, inModule }) => {

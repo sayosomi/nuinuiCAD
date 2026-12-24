@@ -1,3 +1,5 @@
+import { RustEvaluationProcess } from "../../src/node/rustEvaluationProcess";
+import { runAndWaitForRegisteredPickStart } from "./extensionReferencePickNativeFixture";
 import {
   commandHandlerFor,
   copyTestReferenceRoles,
@@ -568,6 +570,7 @@ describe("#2570 S2b2 registered mutation contract", () => {
   const setupNative = async <R>(raw: string, key: string, value: string, action: (input: {
     run: NonNullable<ReturnType<typeof commandHandlerFor>>;
     replies: () => ExtensionToVscodeMessage[];
+    runAndWaitForPickStart:()=>Promise<Extract<ExtensionToVscodeMessage,{type:"referencePickStartRequest"}>>;
     proof: { from: number; to: number };
     doc: TestDocument; editor: TestEditor;
     emit: (data: unknown) => Promise<void>;
@@ -579,12 +582,13 @@ describe("#2570 S2b2 registered mutation contract", () => {
     redo: () => Promise<unknown>;
     pickListenerCount:()=>number;
     waitForPickRetirement:(idle:number)=>Promise<void>;
-  }) => Promise<R>, savedPath?: string) => {
+  }) => Promise<R>, savedPath?: string,options?:{nativeTransition?:true}) => {
     const dir = realpathSync(await mkdtemp(join(tmpdir(), "nui-2570-s2b2-")));
     const root = savedPath ?? join(dir, "root.nui");
     const registry = createOpenDocumentAnalysisRegistry({ stagedRootScalarReferenceRoles: true });
     const host = createVscodeModuleMultiDocumentHost(registry, true);
     const rust = createRustStdioParityClient(process.cwd(), { prebuiltBinaryPath: inject("rustStdioParityBinaryPath" as never) as unknown as string });
+    const nativeProcess=options?.nativeTransition?new RustEvaluationProcess(inject("rustStdioParityBinaryPath" as never) as unknown as string,{localLabelPresentation:true}):undefined;
     let panel: TestPanel | undefined;
     try {
       if (!savedPath) await writeFile(root, raw);
@@ -601,6 +605,7 @@ describe("#2570 S2b2 registered mutation contract", () => {
       Object.assign(editor.selection, { anchor, active, start: anchor, end: active, isEmpty: labelCaret!==null });
       editor.selections = [editor.selection];
       mocks.evaluateRust = rust.evaluateInput;
+      mocks.actualNativeRustProcess=nativeProcess;
       setup(false, editor, [doc], undefined, () => { registry.start(); host.start(); },
         (context, focus) => { context.subscriptions.push(registry); activate(context, focus, registry); });
       mocks.showTextDocument.mockResolvedValue(editor);
@@ -659,14 +664,14 @@ describe("#2570 S2b2 registered mutation contract", () => {
       await receive({ type: "webviewAuthoritativeDocumentReady", documentVersion: doc.version });
       const run = commandHandlerFor("nuinuiCAD.pickReferenceFromCanvas");
       if (!run) throw Error("Reference Pick was not registered");
-      return await action({ run, replies, proof: { from, to }, doc, editor, emit, patches, host, rust,
+      return await action({ run, replies,runAndWaitForPickStart:()=>runAndWaitForRegisteredPickStart(canvas,run), proof: { from, to }, doc, editor, emit, patches, host, rust,
         undo: async()=>vscode.commands.executeCommand("undo"),
         redo: async()=>vscode.commands.executeCommand("redo"),
         pickListenerCount:()=>listeners.size,waitForPickRetirement,
         acknowledge: async () => receive({ type: "webviewAuthoritativeDocumentReady", documentVersion: doc.version })
       });
     } finally {
-      panel?.dispose(); host.dispose(); registry.dispose(); await rust.dispose();
+      panel?.dispose(); host.dispose(); registry.dispose(); nativeProcess?.dispose();mocks.actualNativeRustProcess=undefined;await rust.dispose();
       await rm(dir, {recursive:true,force:true});
     }
   };
@@ -1340,6 +1345,8 @@ describe("#2570 S2b2 registered mutation contract", () => {
   });
   it.each(pureSingleRows.flatMap(row=>["root","example","module"].flatMap(scope=>["occupied","marker","blank"].map(mode=>({row,mode,scope})))))("#2997 S3/S6 matrix $row.0 $mode $scope",async({row,mode,scope})=>{
     const [id,type,expression,old,alt]=row,key=id.split(".").at(-1)!;
+    const nativeMode=scope==="root"||process.env.NUINUICAD_PICK_NATIVE_ALL_SCOPES==="1"||
+      ["point.offset.from","point.intersection.line1","line.segment.start","curve.bezier.end","arc.through.point1"].includes(id);
     const base=["nui 1","point P=coordinate(x:0,y:0)","point PA=coordinate(x:0,y:0)",
       "point Q=coordinate(x:20,y:0)","point QA=coordinate(x:20,y:0)","point R=coordinate(x:10,y:10)","point RA=coordinate(x:10,y:10)",
       "line Edge=segment(start:P,end:Q)","line EdgeA=segment(start:PA,end:QA)",
@@ -1355,23 +1362,23 @@ describe("#2570 S2b2 registered mutation contract", () => {
     expect(expectedExpression).not.toBe(expression);
     const body=[...base.slice(1),"const Expected:"+type+"="+expression,complete,type+" Out=from(source:Result)"];
     const raw=scopedPureFixture(body,scope);
-    await setupNative(raw,"pure:"+key,input,async({run,replies,proof,doc,host,rust,patches,emit,undo,redo})=>{
+    await setupNative(raw,"pure:"+key,input,async({runAndWaitForPickStart,proof,doc,host,rust,patches,emit,undo,redo,pickListenerCount,waitForPickRetirement})=>{
       const native=doc as unknown as vscode.TextDocument;
       const before=mode==="occupied"?await host.languageSemanticSnapshotFor(native):await host.unassignedReferencePickSemanticSnapshotFor(native,proof.from);
       expect(before).toBeTruthy();
-      await run();
-      const graph=await vi.waitFor(()=>{
-        const req=replies().findLast(item=>item.type==="referencePickStartRequest");
-        if(!req?.graphSnapshot)throw Error("No exact runtime graph Pick for "+id+" "+mode);
-        expect(req.targetProof?.range).toEqual(proof);
-        return req.graphSnapshot;
-      });
+      const idle=pickListenerCount(),request=await runAndWaitForPickStart();
+      expect(request.targetProof?.range).toEqual(proof);
+      if(!request.graphSnapshot)throw Error("No exact runtime graph Pick for "+id+" "+mode);
+      const graph=request.graphSnapshot;
       const point=alt.endsWith("#start");
       const reference=point?{base:alt.slice(0,-6),pointKey:"start" as const}:{base:alt};
       expect(graph.result.candidateReferences).toContainEqual(reference);
       if(mode!=="occupied")expect(graph.session.draft.draftReferences).toEqual([]);
+      const wire=nativeMode?vi.spyOn(mocks.actualNativeRustProcess!,"requestWithWireReceipt"):undefined;
+      const retired=waitForPickRetirement(idle);
       await emit(graph.result);
-      await emit({...graph.result,status:"confirmed",resultKind:"geometry",references:[reference]});
+      await emit({...graph.result,status:"confirmed",resultKind:"geometry",references:[reference]});await retired;
+      if(wire){expect(wire).toHaveBeenCalledTimes(2);wire.mockRestore();}
       const expected=raw.slice(0,proof.from)+alt+raw.slice(proof.to);
       expect(expected).toContain("const Result:"+type+"="+expectedExpression);
       await vi.waitFor(()=>expect(patches).toEqual([{...proof,text:alt}]));
@@ -1403,8 +1410,8 @@ describe("#2570 S2b2 registered mutation contract", () => {
       expect(resolved).toHaveLength(1);
       expect(resolved?.[0]?.reference.target?.kind).toBe("sourceGeometry");
       await undo();expect(doc.getText()).toBe(raw);await redo();expect(doc.getText()).toBe(expected);
-    });
-  },20000);
+    },undefined,nativeMode?{nativeTransition:true}:undefined);
+  },60000);
 
   it.each(["root","example","module"].flatMap(scope=>[false,true].flatMap(saved=>["line1","line2"].flatMap(key=>["key","value"].map(site=>({scope,saved,key,site}))))))(
     "#2997 S6 #2732 static intersection $scope saved=$saved $key $site",async({scope,saved,key,site})=>{
@@ -1673,6 +1680,7 @@ describe("#2570 S2b2 registered mutation contract", () => {
   });
   it.each(structuredPureRows.flatMap(row=>["root","example","module"].flatMap(scope=>["occupied","whole-marker","whole-blank","member-marker"].map(mode=>({row,mode,scope})))))(
     "#2997 S4/S6 $row.id $mode $scope",async({row,mode,scope})=>{
+      const nativeMode=scope==="root"||process.env.NUINUICAD_PICK_NATIVE_ALL_SCOPES==="1"||row.id.includes("join");
       const base=["nui 1","point P=coordinate(x:0,y:0)","point PA=coordinate(x:0,y:0)",
         "point Q=coordinate(x:20,y:0)","point QA=coordinate(x:20,y:0)","point R=coordinate(x:20,y:10)","point RA=coordinate(x:20,y:10)",
         "line Edge=segment(start:P,end:Q)","line EdgeA=segment(start:PA,end:QA)","line Cross=segment(start:Q,end:R)","line CrossA=segment(start:QA,end:RA)"];
@@ -1682,21 +1690,21 @@ describe("#2570 S2b2 registered mutation contract", () => {
       const input=member?"<?>":mode==="occupied"?row.old:mode==="whole-marker"?"<?>":"";
       const alternatives=member?[row.alternate[0]]:row.alternate;
       const raw=scopedPureFixture([...base.slice(1),"const Expected:path="+row.expression,"const Result:path="+expression,"path Out=from(source:Result)"],scope);
-      await setupNative(raw,member?"concrete-edge":"pure:"+row.key,input,async({run,replies,proof,doc,host,rust,patches,emit,undo,redo})=>{
+      await setupNative(raw,member?"concrete-edge":"pure:"+row.key,input,async({runAndWaitForPickStart,proof,doc,host,rust,patches,emit,undo,redo,pickListenerCount,waitForPickRetirement})=>{
         const native=doc as unknown as vscode.TextDocument;
         const before=mode==="occupied"?await host.languageSemanticSnapshotFor(native):await host.unassignedReferencePickSemanticSnapshotFor(native,proof.from);
         expect(before).toBeTruthy();
-        await run();
-        const graph=await vi.waitFor(()=>{
-          const req=replies().findLast(item=>item.type==="referencePickStartRequest");
-          if(!req?.graphSnapshot)throw Error("No exact structured pure Pick");
-          expect(req.targetProof?.range).toEqual(proof);
-          expect(req.targetProof?.multiplicity).toBe(member?"single":"multiple");
-          return req.graphSnapshot;
-        });
+        const idle=pickListenerCount(),request=await runAndWaitForPickStart();
+        expect(request.targetProof?.range).toEqual(proof);
+        expect(request.targetProof?.multiplicity).toBe(member?"single":"multiple");
+        if(!request.graphSnapshot)throw Error("No exact structured pure Pick");
+        const graph=request.graphSnapshot;
         const refs=alternatives.map(base=>({base}));
         for(const ref of refs)expect(graph.result.candidateReferences).toContainEqual(ref);
-        await emit(graph.result);await emit({...graph.result,status:"confirmed",resultKind:"geometry",references:refs});
+        const wire=nativeMode?vi.spyOn(mocks.actualNativeRustProcess!,"requestWithWireReceipt"):undefined;
+        const retired=waitForPickRetirement(idle);
+        await emit(graph.result);await emit({...graph.result,status:"confirmed",resultKind:"geometry",references:refs});await retired;
+        if(wire){expect(wire).toHaveBeenCalledTimes(2);wire.mockRestore();}
         const replacement=member?alternatives[0]:"["+alternatives.join(", ")+"]";
         const expected=raw.slice(0,proof.from)+replacement+raw.slice(proof.to);
         await vi.waitFor(()=>expect(patches).toEqual([{...proof,text:replacement}]));
@@ -1713,8 +1721,8 @@ describe("#2570 S2b2 registered mutation contract", () => {
         expect(actual).toHaveLength(scope==="module"?2:1);expect(oracle).toHaveLength(actual.length);
         for(const result of actual)expect(result.value).toEqual(oracle.find(row=>JSON.stringify(row.occurrence.instancePath)===JSON.stringify(result.occurrence.instancePath))?.value);
         await undo();expect(doc.getText()).toBe(raw);await redo();expect(doc.getText()).toBe(expected);
-      });
-    },20000);
+      },undefined,nativeMode?{nativeTransition:true}:undefined);
+    },60000);
 
   it.each(["commit","forged-retained"] as const)("#2997 S4 mixed drawable and immutable members retain their exact list entries (%s)",async mode=>{
     const old="[P, Old, R]";
