@@ -59,7 +59,7 @@ export const proveIntegratedRevealCopy=async()=>{
   const evaluation=evaluationPayloadToResult(await rust.evaluateInput(input.input));
   expect(evaluation.errors).toEqual([]);
   const edge=(start:number)=>{
-   const geometry=[...evaluation.computedGeometry.values()].find(row=>row.name==="Edge"&&row.kind==="offsetLine"&&row.start.x===start);
+   const geometry=[...evaluation.computedGeometry.values()].find(row=>row.name==="Edge"&&row.kind==="offsetLine"&&row.start?.x===start);
    expect(geometry).toMatchObject({kind:"offsetLine",start:{x:start,y:0},end:{x:start+10,y:0}});
    return geometry!.elementId;
   };

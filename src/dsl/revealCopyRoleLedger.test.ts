@@ -462,7 +462,7 @@ const proveGroupOperands=()=>{
   expect(queryDslCanvasRevealSourceTarget({source,compiled,position})).toEqual({status:"failed",reason:"no-target"});
   expect(queryDslSourceGeometryReferenceCopy(source,compiled,position)).toEqual([]);
   const output=queryDslOutputPreviewRevealSourceTarget({source,compiled,position});
-  if(output.status!=="resolved")throw Error("Missing geometry-set owner");
+  if(output.status!=="resolved"||output.target.kind!=="geometrySet")throw Error("Missing geometry-set owner");
   expect(output.target).toMatchObject({kind:"geometrySet",sourceStatementIndex:4});
   expect(projectDslOutputPreviewRevealRuntimeTarget({target:output.target,compiled,elements,moduleGeometryRuntime:compiled.moduleGeometryRuntime})).toMatchObject({status:"resolved",target:{runtimeElementIds:[id]}});
  }
@@ -486,7 +486,7 @@ const proveGeneratedDeclarationAndInput=()=>{
     expect(projectDslRevealRuntimeTarget({target:canvas.target,compiled,elements,moduleGeometryRuntime:compiled.moduleGeometryRuntime}).candidates).toEqual([id(target)]);
   }
   const output=queryDslOutputPreviewRevealSourceTarget({source,compiled,position});
-  if(output.status!=="resolved")throw Error("Missing output generated owner "+token);
+  if(output.status!=="resolved"||(output.target.kind!=="geometry"&&output.target.kind!=="semantic"))throw Error("Missing output generated owner "+token);
   expect(projectDslOutputPreviewRevealRuntimeTarget({target:output.target,compiled,elements,moduleGeometryRuntime:compiled.moduleGeometryRuntime})).toMatchObject({status:"resolved",target:{runtimeElementIds:[id(target)]}});
   expect(queryDslSourceGeometryReferenceCopy(source,compiled,position)).toEqual([]);
  }
