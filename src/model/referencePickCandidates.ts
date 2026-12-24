@@ -1,7 +1,7 @@
 import { sourceLexicalCaptionsFor } from "./sourceLexicalCaptions";
 import { referencePickPresentationPathFor, type ReferencePickPresentationPath } from "./referencePickPresentationPath";
 import { runtimeGeometryStagePublication } from "../geometry/runtimeGeometryStagePublication";
-import { isUnassignedScalarGeometryName, rootStageSlotForPick } from "@nuinuicad/nui-language";
+import { isUnassignedScalarGeometryName, rootStageSlotForPick, sourceOwnerForRuntimeElementId } from "@nuinuicad/nui-language";
 import type { DslReferencePickTarget } from "@nuinuicad/nui-language";
 import type { CompiledDslDocument } from "@nuinuicad/nui-language";
 import {
@@ -766,10 +766,14 @@ const resolveSelectedEntry = (
   if (!element || runtimeOnlyElementTypes.has(element.type)) return null;
 
   const origin = materialization?.originByRuntimeElementId.get(selectedElementId);
+  const owner=compiled.moduleRuntimeContext
+    ?sourceOwnerForRuntimeElementId({...compiled,statementMap},selectedElementId):undefined;
+  if(compiled.moduleRuntimeContext&&(!owner||owner.origin!==origin))return null;
   let entry: ReferencePickExecutionEntry | undefined;
   if (origin) {
     entry = materialization?.executionStatements.find(candidate => candidate.runtimeElementId === selectedElementId);
-    if (!entry || entry.origin !== origin) return null;
+    if (!entry || entry.origin !== origin||owner&&(entry.sourceStatementId!==owner.sourceStatementId||
+       entry.sourceStatementIndex!==owner.sourceStatementIndex)) return null;
   } else {
     const info = statementMap.byElementId.get(selectedElementId);
     if (!info || statementMap.elementIdByStatementIndex.get(info.statementIndex) !== selectedElementId) return null;
@@ -779,7 +783,8 @@ const resolveSelectedEntry = (
       : namespace.allDeclarations.find(candidate =>
           candidate.statementIndex === info.statementIndex && candidate.kind === "geometry"
         );
-    if (!statement || !declaration) return null;
+    if (!statement || !declaration||owner&&(owner.kind!=="ordinary"||owner.sourceStatementId!==declaration.statementId||
+       owner.sourceStatementIndex!==declaration.statementIndex)) return null;
     entry = {
       statement, sourceStatementId: declaration.statementId, sourceStatementIndex: info.statementIndex,
       runtimeElementId: selectedElementId, instancePath: []
@@ -900,7 +905,10 @@ export const scopedExampleBodyCopyFor = (compiled: CompiledDslDocument, runtimeE
   const index = map?.byElementId.get(runtimeElementId)?.statementIndex;
   if (index === undefined || map?.elementIdByStatementIndex.get(index) !== runtimeElementId) return null;
   const id = map.statementIdByStatementIndex?.get(index);
-  return id ? scopedExampleBodyReference(compiled, runtimeElementId, index, id) : null;
+  if(!id)return null;
+  const owner=sourceOwnerForRuntimeElementId({...compiled,statementMap:map},runtimeElementId);
+  return owner?.kind==="ordinary"&&owner.sourceStatementId===id&&owner.sourceStatementIndex===index
+    ?scopedExampleBodyReference(compiled,runtimeElementId,index,id):null;
 };
 
 /**

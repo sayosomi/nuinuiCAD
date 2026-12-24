@@ -7,6 +7,7 @@ import { prepareRustEvaluation } from "../geometry/rustEvaluationRunner";
 import { buildEvaluationOptions } from "../geometry/productionEvaluationContext";
 import { evaluationPayloadToResult } from "../geometry/evaluationPayload";
 import { createRustStdioParityClient } from "../../test/evaluationParitySupport";
+import { canvasModuleDefinitionReferenceCopyLeaf } from "../vscode/canvasReferenceCopy";
 
 import { fixture,rootId,libraryId,text,proveGeneratedRuntimeStageOwnership } from "../../test/revealCopyRuntimeOwnershipProof";
 
@@ -154,4 +155,22 @@ it("rejects a corrupted ordinary forward map at both Output name and owner caret
      expect(projectDslOutputPreviewRevealRuntimeTarget({compiled:corrupted,target:good.target,elements:compiled.document!.elements})).toEqual({status:"failed",reason:"no-runtime-target"});
    }
  }
+});
+
+
+it("copying a selected private Module drawable requires the same exact reverse source owner",async()=>{
+ const sourceText=text.replace("export { Read }","point Private=offset(from:Read,dx:1,dy:0)\nexport { Read }");
+ const {compiled}=await fixture(sourceText);
+ const index=compiled.statements.findIndex(row=>row.name==="Private");
+ const rows=authoredRuntimeSourceOccurrences({...compiled,statementMap:compiled.statementMap!},index,rootId)!;
+ expect(rows).toHaveLength(2);
+ const id=rows[0]!.owner.runtimeElementId;
+ const leaf=canvasModuleDefinitionReferenceCopyLeaf(compiled,id,rootId);
+ expect(leaf?.sourceText).toContain("Private");
+ expect(leaf?.moduleDefinitionScope).toBeDefined();
+ const materialization=compiled.moduleMaterialization!,origin=materialization.originByRuntimeElementId.get(id)!;
+ const forged={...origin,sourceIdentity:{documentId:libraryId,localIdentity:origin.sourceStatementId}};
+ const corrupted={...materialization,originByRuntimeElementId:new Map(materialization.originByRuntimeElementId).set(id,forged)};
+ expect(canvasModuleDefinitionReferenceCopyLeaf({...compiled,moduleMaterialization:corrupted},id,rootId)).toBeNull();
+ expect(canvasModuleDefinitionReferenceCopyLeaf(compiled,id,libraryId)).toBeNull();
 });

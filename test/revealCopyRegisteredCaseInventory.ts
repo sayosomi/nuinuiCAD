@@ -1,0 +1,46 @@
+import { readFileSync } from "node:fs";
+import ts from "typescript";
+import { registeredCanvasCases } from "./registeredCanvasCases";
+
+// Independent required registrations, not obtained from the implementation's
+// successful candidate list. The real Host suite consumes the same actual
+// case registry; the ledger verifies missing/duplicate or changed cases.
+export const requiredRevealCopyHostCases=[
+  ["#2701 path segment line",{publicExampleCopy:true,publicGeneratedPath:"segment",exampleCopyProbe:"line"},["condition.generatedPart/canvasCopy"]],
+  ["#2701 path segment other-owner",{publicExampleCopy:true,publicGeneratedPath:"segment",exampleCopyProbe:"other-owner"},["condition.multipleInstances/canvasCopy"]],
+  ["#2701 path segment private",{publicExampleCopy:true,exampleCopyProbe:"private"},["condition.privateMember/canvasCopy"]],
+  ["#2701 path segment stale",{publicExampleCopy:true,exampleCopyProbe:"stale"},["condition.staleDependency/canvasCopy"]],
+  ["#2701 path segment stale-source",{publicExampleCopy:true,exampleCopyProbe:"stale-source"},["condition.staleSource/canvasCopy","canvasCopyIdentityField.documentVersion/canvasCopy","canvasCopyIdentityField.normalizedSource/canvasCopy"]],
+  ["#2701 path segment stale-selection",{publicExampleCopy:true,exampleCopyProbe:"stale-selection"},["condition.selectionChanged/canvasCopy","canvasCopyIdentityField.generation/canvasCopy","canvasCopyIdentityField.runtimeElementId/canvasCopy"]],
+  ["#2701 path segment stale-focus",{publicExampleCopy:true,exampleCopyProbe:"stale-focus"},["condition.selectionChanged/canvasCopy"]],
+  ["#2701 path segment cancel",{publicExampleCopy:true,exampleCopyProbe:"cancel"},["condition.cancellation/canvasCopy"]],
+  ["#2701 endpoint line",{publicEndpointProbe:"start",publicExampleCopy:true},["condition.endpoint/canvasCopy"]],
+  ["#2701 endpoint other-owner",{publicEndpointProbe:"end",publicExampleCopy:true},["condition.endpoint/canvasCopy","condition.multipleInstances/canvasCopy"]],
+  ["#2701 actual Example tail point",{exampleCopyProbe:"point",imported:true},["condition.rootVsExample/canvasCopy","canvasCopyIdentityField.localExample/canvasCopy"]],
+  ["#2701 draft Copy hidden",{draftCopyProbe:true,draftF12Probe:"hidden"},["condition.partialVisibility/canvasCopy"]],
+  ["#1761 imported",{publicMultiCopyProbe:true,imported:true},["condition.savedGraph/canvasCopy","canvasCopyIdentityField.graph/canvasCopy"]],
+  ["#2161 multiple imported Canvas selections",{multiCopyProbe:true,imported:true,generated:true},["canvasCopyIdentityField.batchSelectionGeneration/canvasCopy"]],
+  ["#1797 generated local",{generated:true,imported:false,rootOnly:false,localModule:false},["canvasCopyGeneratedField.ordinal/canvasCopy","canvasCopyGeneratedField.occurrencePath/canvasCopy"]],
+  ["#1797 generated identity-only (graph before Rust)",{generated:true,identityOnly:true},["canvasCopyIdentityField.localGraph/canvasCopy"]],
+  ["#1797 generated with saved dependency",{generated:true,imported:true},["canvasCopyGeneratedField.templateElementId/canvasCopy","canvasCopyGeneratedField.sourceStatementId/canvasCopy","canvasCopyGeneratedField.sourceDocumentId/canvasCopy","canvasCopyGeneratedField.evaluationRequestRevision/canvasCopy","canvasCopyGeneratedField.sourceRevision/canvasCopy"]]
+] as const;
+
+export const verifyRevealCopyHostRegistration=(cases:readonly object[]=registeredCanvasCases,registrationSource=readFileSync("vscode-extension/src/extension.test.ts","utf8"))=>{
+ const file=ts.createSourceFile("extension.test.ts",registrationSource,ts.ScriptTarget.Latest,true,ts.ScriptKind.TS);
+ let registrations=0;
+ const visit=(node:ts.Node)=>{
+   if(ts.isCallExpression(node)&&ts.isCallExpression(node.expression)){
+     const each=node.expression,callee=each.expression;
+     if(ts.isPropertyAccessExpression(callee)&&ts.isIdentifier(callee.expression)&&callee.expression.text==="it"&&callee.name.text==="each"&&
+        each.arguments.length===1&&ts.isIdentifier(each.arguments[0]!)&&each.arguments[0]!.text==="registeredCanvasCases"&&
+        node.arguments.length>=2&&ts.isStringLiteral(node.arguments[0]!)&&node.arguments[0]!.text==="real Canvas and registered Host copy: $name")registrations++;
+   }
+   ts.forEachChild(node,visit);
+ };
+ visit(file);
+ if(registrations!==1)throw Error("Missing or duplicated actual registered Canvas Host suite");
+ for(const [name,fields] of requiredRevealCopyHostCases){
+   const rows=cases.filter(row=>"name" in row&&row.name===name);
+   if(rows.length!==1||Object.entries(fields).some(([key,value])=>(rows[0] as Record<string,unknown>)[key]!==value))throw Error("Missing/changed required registered Canvas Host case "+name);
+ }
+};

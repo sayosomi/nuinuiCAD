@@ -1,6 +1,6 @@
 import {
   formatDslReferencePath, moduleGeometryInterfaceTypeOfElement, resolveAuthoredSourceGeometryDeclaration, resolveSourceLexicalPath,
-  sourceNamedScopePath, staticSourceOwnerForStatement, staticExampleTailDeclarationPath,
+  sourceNamedScopePath, staticSourceOwnerForStatement, staticExampleTailDeclarationPath, sourceOwnerForRuntimeElementId,
   type CompiledDslDocument, type DslStatement
 } from "@nuinuicad/nui-language";
 import type { ComputedGeometry, EvaluationResult } from "../types/geometry";
@@ -92,6 +92,19 @@ const namespaceExampleInstanceSite = (
     :null;
 };
 
+/** A graph-backed selected runtime ID must round-trip to its current
+ * authored owner before any copy-specific scope/public-member proof runs.
+ * Local presentation-only frames retain their existing non-authorizing
+ * origin lookup; the Host still re-proves any eventual clipboard write. */
+const canvasCopyModuleOrigin=(compiled:CompiledDslDocument,runtimeElementId:string)=>{
+  const origin=compiled.moduleMaterialization?.originByRuntimeElementId.get(runtimeElementId);
+  if(!compiled.moduleRuntimeContext)return origin;
+  if(!origin||!compiled.statementMap)return undefined;
+  const owner=sourceOwnerForRuntimeElementId({...compiled,statementMap:compiled.statementMap},runtimeElementId);
+  return owner?.origin===origin&&owner.sourceStatementId===origin.sourceStatementId&&
+    owner.sourceStatementIndex===origin.sourceStatementIndex?origin:undefined;
+};
+
 /**
  * Definition-only spelling for one exact authored body declaration in its own
  * Example. Named static generated parts are eligible here only when not exported.
@@ -102,7 +115,7 @@ export const canvasModuleDefinitionReferenceCopyLeaf = (
   expectedGraphRoot?: string
 ): CanvasReferenceCopyLeaf | null => {
   const namespace = compiled.sourceLexicalNamespace;
-  const origin = compiled.moduleMaterialization?.originByRuntimeElementId.get(runtimeElementId);
+  const origin = canvasCopyModuleOrigin(compiled,runtimeElementId);
   const rootDocumentId = compiled.moduleRuntimeContext?.rootDocumentId ?? null;
   if (!namespace || origin?.kind !== "moduleBody" || origin.instancePath.length !== 1 ||
       (expectedGraphRoot !== undefined && rootDocumentId !== expectedGraphRoot) ||
@@ -191,7 +204,7 @@ export const canvasExampleCopyOccurrenceFor = (
   };
   const publicLine = resolveCanvasExampleTailPublicMember(compiled, runtimeElementId);
   if (publicLine) return publicLine.occurrence;
-  const origin = compiled.moduleMaterialization?.originByRuntimeElementId.get(runtimeElementId);
+  const origin = canvasCopyModuleOrigin(compiled,runtimeElementId);
   const ids = compiled.statementMap?.statementIndexByStatementId;
   const namespace = compiled.sourceLexicalNamespace;
   const root = compiled.moduleRuntimeContext?.rootDocumentId ?? null;
@@ -309,7 +322,7 @@ const resolveCanvasExampleTailPublicMember = (
   const runtime = compiled.moduleRuntimeContext;
   const materialization = compiled.moduleMaterialization;
   const root = runtime?.rootDocumentId;
-  const origin = materialization?.originByRuntimeElementId.get(runtimeElementId);
+  const origin = canvasCopyModuleOrigin(compiled,runtimeElementId);
   if (!namespace || !runtime?.valid || !root || materialization?.rootDocumentId !== root ||
       origin?.kind !== "moduleBody" || origin.sourceIdentity?.documentId !== root ||
       origin.sourceIdentity.localIdentity !== origin.sourceStatementId || origin.moduleDefinitionIdentity?.documentId !== root ||

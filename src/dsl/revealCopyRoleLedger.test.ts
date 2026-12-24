@@ -1,8 +1,11 @@
+import { requiredRevealCopyHostCases,verifyRevealCopyHostRegistration } from "../../test/revealCopyRegisteredCaseInventory";
+import { registeredCanvasCases } from "../../test/registeredCanvasCases";
+import { proveIntegratedRevealCopy } from "../../test/revealCopyIntegratedFixture";
 import { proveGeneratedRuntimeStageOwnership,proveProjectedCanvasPresentation,proveRootInstancePlacement,provePublicCopyIdentity,proveRetainedRootPublicCopy,proveBuiltinEndpointCopy } from "../../test/revealCopyRuntimeOwnershipProof";
 import { describe, expect, it } from "vitest";
 import {
-  compileDslDocument, parseDslSnapshot, queryDslCanvasRevealSourceTarget, projectDslRevealRuntimeTarget,
-  queryDslOutputPreviewRevealSourceTarget, queryDslSourceGeometryReferenceCopy,
+  compileDslDocument, parseDslSnapshot, parseDslCallStatement, queryDslCanvasRevealSourceTarget, projectDslRevealRuntimeTarget,
+  queryDslOutputPreviewRevealSourceTarget, queryDslSourceGeometryReferenceCopy,projectDslOutputPreviewRevealRuntimeTarget,
   type ModuleGeometrySourceTarget, type ModuleGeometryPropertySourceTarget, type ModuleGeometryReferenceRole,
   type DslCanvasRevealSourceTarget, type DslOutputPreviewRevealSourceTarget, type DslOutputPreviewRevealRuntimeTarget,
   type DslCanvasRevealSemanticTarget, type DslCanvasRevealDegradation, type DslCanvasRevealRuntimeOmissionCause,
@@ -21,7 +24,8 @@ import { projectCanvasLayerPresentation } from "../model/canvasLayerPresentation
 import { canvasPresentationEligibleElementIds } from "../geometry/canvasDrawingBounds";
 import { referencePickCandidateForSelectedElement } from "../model/referencePickCandidates";
 import { canvasReferenceCopyLeavesForCandidate } from "../vscode/canvasReferenceCopy";
-import type { CanvasReferenceCopyIdentity, CanvasReferenceCopyGeneratedIdentity } from "../vscode/canvasReferenceCopyProtocol";
+import { revealCopyConstructionCases,revealCopyConstructionRoleId,verifyRevealCopyConstructionRoleCensus,proveRevealCopyConstructionRole,revealCopyBuiltinCases,proveRevealCopyBuiltinRole,revealCopyDeclarationCases,proveRevealCopyDeclarationRole,revealCopyStructuredCases,proveRevealCopyStructuredRole,revealCopyGeneratedHeadCases,proveRevealCopyGeneratedHeadRole,proveRevealCopyNamedBuiltinLabel,proveRevealCopyGeometryProperty,proveRevealCopyNamedModuleLabel,revealCopyRuntimeConstructionCases,revealCopyImmutableCases,proveRevealCopyImmutableRole } from "../../test/revealCopyConstructionProof";
+import { validCanvasReferenceCopyGeneratedIdentity,type CanvasReferenceCopyIdentity,type CanvasReferenceCopyGeneratedIdentity } from "../vscode/canvasReferenceCopyProtocol";
 
 const operations=["canvasReveal","outputReveal","sourceCopy","canvasCopy"] as const;
 type Operation=typeof operations[number];
@@ -29,7 +33,9 @@ type Stage=2|3|4|5|6|7;
 type Disposition=(
   |{status:"migration-needed";stage:Stage;reason:string;issue:2947}
   |{status:"not-applicable";reason:string}
+  |{status:"known-unsupported";reason:string;issue:3025|3027;evidence:string}
   |{status:"existing-proof";reason:string;evidence:string}
+  |{status:"registered-proof";reason:string;evidence:string}
 )&{partialEvidence?:readonly string[]};
 type Row={id:string;shape:string;operations:Record<Operation,Disposition>};
 const pending=(stage:Stage,reason:string):Disposition=>({status:"migration-needed",stage,reason,issue:2947});
@@ -49,7 +55,9 @@ const authoredClassDisposition={
   geometryProperty:cells(pending(2,"Geometry owner and exact numeric property site; Reveal uses the proved base geometry"),
     pending(5,"Property site resolves the base geometry, then exact output placement"),na("Numeric geometry-property expression is not a Source geometry reference-copy operand; endpoints are independent geometry roles."),authoredOnly),
   declaration:sourceProof("Geometry or geometry-bearing declaration; actual type, author owner, public/const distinction required"),
-  typedCarrier:sourceProof("Container for a potentially geometry-bearing nested occurrence; the field itself is not evidence of geometry"),
+  typedCarrier:cells(na("The carrier is not an independent geometry identity. A concrete nested geometry operand/property and containing-statement fallback are classified separately."),
+    na("The carrier is not an independent placement. The typed nested occurrence and Output owner fallback have their own roles."),
+    na("The container/expression itself is not a symbolic geometry reference. Copy requires a separately classified nested typed occurrence."),authoredOnly),
   builtinArgumentLabel:cells(na("Builtin named label is not a Reveal semantic operand; containing owner fallback is separate."),
     na("Builtin label is not an Output semantic operand; owner policy is separate."),
     pending(6,"Named builtin label is copyable only for a single proved geometry argument; the expression is a separate role"),authoredOnly),
@@ -130,18 +138,25 @@ const canvasCopyGeneratedFields={
 
 const typedRows=(prefix:string,table:Record<string,string>,disposition:(reason:string)=>Row["operations"]):Row[]=>
   Object.entries(table).map(([key,shape])=>({id:prefix+"."+key,shape,operations:disposition(shape)}));
+// Source semantic discriminants describe the caret's authored operand. The
+// Canvas copy input is an actual selected runtime element and not a caret or
+// a source target. Its independent runtime/receipt rows below own that proof.
+// This exhaustive input-key table also forces a reclassification if the
+// selection API ever gains an authored source-target input.
+const canvasCopyInputKeys={compiled:"current compiler document",evaluation:"current evaluation",selectedElementId:"selected runtime identity",canvasEligibleElementIds:"current selectable set",singleCanvasCopy:"single-copy policy",stagedAuthoredMembers:"source spelling mode"} satisfies Record<keyof Parameters<typeof referencePickCandidateForSelectedElement>[0],string>;
+const sourceRoleNotCanvasInput=na("Source caret semantic discriminant is not a Canvas Copy selection input; exact runtime owner and selected leaf have separate classified roles.");
 const semanticDisposition=(reason:string)=>cells(pending(3,reason+"; exact declaration/instance/stage realization"),
-  pending(5,reason+"; exact placement of proved realization"),pending(6,reason+"; legal authored reference or explicit refusal"),pending(7,reason+"; exact reverse ownership if a selectable runtime occurrence exists"));
+  pending(5,reason+"; exact placement of proved realization"),pending(6,reason+"; legal authored reference or explicit refusal"),sourceRoleNotCanvasInput);
 const runtimeDisposition=(reason:string)=>cells(pending(3,reason+"; exact runtime owner and candidate set"),pending(5,reason+"; prove present placement"),runtimeOnly,
   pending(7,reason+"; selected identity and existing supported copy semantics"));
 const semanticRows=[
   ...typedRows("geometryTarget",geometryTargets,semanticDisposition),
-  ...typedRows("propertyTarget",propertyTargets,reason=>cells(pending(3,reason+"; prove exact base geometry"),pending(5,reason+"; map base to correct placement"),na("Property itself is not Source geometry Copy target."),pending(7,reason+"; numeric Canvas leaves require exact reference proof"))),
+  ...typedRows("propertyTarget",propertyTargets,reason=>cells(pending(3,reason+"; prove exact base geometry"),pending(5,reason+"; map base to correct placement"),na("Property itself is not Source geometry Copy target."),sourceRoleNotCanvasInput)),
   ...typedRows("referenceRole",referenceRoles,semanticDisposition),
   ...typedRows("authoredTarget",sourceSemanticKinds,reason=>reason===sourceSemanticKinds["geometry-property"]
     ?cells(pending(3,"Exact base geometry and runtime realization for a numeric property"),pending(5,"Map the property's base geometry to exact output placement"),
       na("The numeric property site itself is not a Source geometry-reference Copy target."),
-      pending(7,"Numeric Canvas property leaves require separately proved selected geometry and legal spelling"))
+      sourceRoleNotCanvasInput)
     :semanticDisposition(reason)),
   ...typedRows("declarationCategory",declarationCategories,sourceProof),
   ...typedRows("cadElement",cadElementKinds,runtimeDisposition),
@@ -152,7 +167,7 @@ const semanticRows=[
   ...typedRows("outputRuntimeTarget",outputRuntimeTargets,reason=>cells(na("Output-specific placement target."),pending(5,reason),runtimeOnly,na("Output occurrence is not Canvas selection."))),
   ...typedRows("revealDegradation",revealDegradations,reason=>cells(pending(4,reason),na("Output has its own distinct placement semantics."),na("No Source geometry reference."),na("Reveal presentation is not a Canvas Copy authorization."))),
   ...typedRows("revealOmission",revealOmissions,reason=>cells(pending(4,reason),na("Output inclusion uses its own presentation gate."),na("No independent Source copy target."),na("Reveal refusal is not Copy authorization."))),
-  ...typedRows("immutableOccurrenceField",immutableOccurrenceFields,reason=>cells(pending(3,reason),pending(5,reason+"; prove placement"),runtimeOnly,pending(7,reason+"; prove reverse selection owner or explicit refusal"))),
+  ...typedRows("immutableOccurrenceField",immutableOccurrenceFields,reason=>cells(pending(3,reason),pending(5,reason+"; prove placement"),runtimeOnly,na("Immutable value occurrence metadata is not a selected drawable identity; actual backing drawable and selection transport have separate roles."))),
   ...typedRows("canvasCopyIdentityField",canvasCopyIdentityFields,reason=>cells(na("Canvas Copy transport identity, not Reveal target."),na("Canvas Copy transport identity, not Output target."),runtimeOnly,pending(7,reason))),
   ...typedRows("canvasCopyGeneratedField",canvasCopyGeneratedFields,reason=>cells(na("Canvas Copy generated proof field; common generated occurrence is classified separately."),na("Not an Output placement field."),runtimeOnly,pending(7,reason)))
 ];
@@ -163,7 +178,8 @@ const conditions={
   rootVsExample:"same name, distinct scoped authored owners",savedGraph:"current root vs saved dependency document",multipleInstances:"zero/one/many live realizations",
   generatedPart:"extract/transformCopy part identity",endpoint:"whole/start/end",processingStage:"authored stage and final geometry",immutableValue:"nondrawing value versus backing drawable",
   partialVisibility:"hidden/partly available runtime set",staleSource:"revision/content mismatch",staleDependency:"changed saved dependency",selectionChanged:"selection/evaluation invalidation",
-  cancellation:"cancelled presentation or clipboard choice",multiplePlacements:"same origin at multiple output occurrences",unplaced:"no output placement",privateMember:"public scope and private geometry"
+  cancellation:"cancelled presentation or clipboard choice",multiplePlacements:"same origin at multiple output occurrences",unplaced:"no output placement",privateMember:"public scope and private geometry",
+  importedGeneratedPublicCopy:"saved external Module generated public path, existing Canvas Copy unsupported position"
 } as const;
 const crossCondition=(reason:string)=>cells(pending(4,reason),pending(5,reason),pending(6,reason),pending(7,reason));
 const placementOnly=(reason:string)=>cells(na("Canvas Reveal does not choose a print placement."),pending(5,reason),
@@ -178,7 +194,8 @@ const conditionDispositions={
   staleSource:crossCondition(conditions.staleSource),staleDependency:crossCondition(conditions.staleDependency),
   selectionChanged:crossCondition(conditions.selectionChanged),cancellation:crossCondition(conditions.cancellation),
   multiplePlacements:placementOnly(conditions.multiplePlacements),unplaced:placementOnly(conditions.unplaced),
-  privateMember:crossCondition(conditions.privateMember)
+  privateMember:crossCondition(conditions.privateMember),
+  importedGeneratedPublicCopy:cells(proved("combined-real-runtime","Exact imported generated part Reveal."),proved("combined-real-runtime","Exact placed imported generated part."),proved("combined-real-runtime","Legal public reference and endpoint."),{status:"known-unsupported",issue:3025,evidence:"combined-real-runtime",reason:"Existing copy availability gap, outside #2947 supported-position migration; observed no candidate."})
 } satisfies Record<keyof typeof conditions,Row["operations"]>;
 const conditionRows:Row[]=Object.entries(conditions).map(([id,shape])=>({id:"condition."+id,shape,operations:conditionDispositions[id as keyof typeof conditions]}));
 const baselineRows:Row[]=[
@@ -191,6 +208,11 @@ const baselineRows:Row[]=[
 // role/operation it checks. These do not turn the still-required scope/runtime
 // migration into a completed role. The execution receipt must cover this exact
 // pair, not another passing operation or a different argument.
+const retiredMutationForms=[["edge", "edge(end1:L#end,end2:Rail#start,index:0)", ["end1", "end2", "index"]], ["extend", "extend(end:L#end,to:B)", ["end", "to"]], ["move", "move(targets:[L],from:A,to:B,scale:2,angleDeg:45,mirrorX:true)", ["targets", "from", "to", "scale", "angleDeg", "mirrorX"]], ["mirrorMove", "mirrorMove(targets:[L],axis1:A,axis2:B)", ["targets", "axis1", "axis2"]], ["reverse", "reverse(target:L)", ["target"]]] as const;
+const retiredMutationLinks=Object.fromEntries(retiredMutationForms.flatMap(([kind,,fields])=>fields.flatMap(field=>(["canvasReveal","outputReveal","sourceCopy"] as const).map(operation=>["authored.argument.mutation."+kind+"."+field+"/"+operation,"retired-mutation-syntax"]))));
+const integratedCompleteLinks=new Set([...["rootVsExample","generatedPart","endpoint"].flatMap(condition=>operations.map(operation=>"condition."+condition+"/"+operation)),
+ "condition.multiplePlacements/outputReveal","condition.unplaced/outputReveal","outputRuntimeTarget.geometry/outputReveal"]);
+const integratedPartialLinks=Object.fromEntries([...integratedCompleteLinks,...["savedGraph","multipleInstances"].flatMap(condition=>operations.map(operation=>"condition."+condition+"/"+operation))].map(link=>[link,"combined-real-runtime"]));
 const sourceAuthorityLinks=Object.fromEntries((["canvasReveal","outputReveal","sourceCopy"] as const).flatMap(operation=>[
   ["condition.savedGraph/"+operation,"saved-endpoint-authority"],
   ["condition.multipleInstances/"+operation,"saved-endpoint-authority"],
@@ -203,7 +225,6 @@ const partialLinks:Record<string,string>={
   "condition.processingStage/canvasReveal":"generated-runtime-stage",
   "cadElement.materializedPath/canvasReveal":"generated-runtime-stage",
   "computed.offsetLine/canvasReveal":"generated-runtime-stage",
-  "authored.argument.point.offset.from/canvasReveal":"canvas-endpoint",
   "geometryTarget.sourceGeometry/canvasReveal":"canvas-endpoint",
   "referenceRole.derivedPoint/canvasReveal":"canvas-endpoint",
   "authoredTarget.geometry-reference/canvasReveal":"canvas-endpoint",
@@ -212,15 +233,45 @@ const partialLinks:Record<string,string>={
   "authored.statement.layout.placement/outputReveal":"output-place",
   "outputSourceTarget.place/outputReveal":"output-place",
   "condition.multiplePlacements/outputReveal":"output-place",
-  "authored.argument.point.offset.from/sourceCopy":"source-copy",
   "geometryTarget.sourceGeometry/sourceCopy":"source-copy",
   "referenceRole.derivedPoint/sourceCopy":"source-copy",
   "authoredTarget.geometry-reference/sourceCopy":"source-copy",
   "condition.endpoint/sourceCopy":"source-copy",
   "authored.scalar.geometryProperty.property/sourceCopy":"source-copy",
-  "computed.point/canvasCopy":"canvas-copy",
-  "cadElement.freePoint/canvasCopy":"canvas-copy",
   "condition.rootVsExample/canvasCopy":"canvas-copy"
+};
+const registeredHostRoles=[...new Set(requiredRevealCopyHostCases.flatMap(([, ,roles])=>roles))];
+const registeredHostCompleteLinks=new Set([
+  "condition.generatedPart/canvasCopy","condition.multipleInstances/canvasCopy","condition.privateMember/canvasCopy","condition.staleDependency/canvasCopy",
+  "condition.staleSource/canvasCopy","condition.selectionChanged/canvasCopy","condition.cancellation/canvasCopy","condition.endpoint/canvasCopy",
+  "condition.rootVsExample/canvasCopy","condition.partialVisibility/canvasCopy","condition.savedGraph/canvasCopy",
+  "canvasCopyIdentityField.documentVersion/canvasCopy","canvasCopyIdentityField.normalizedSource/canvasCopy","canvasCopyIdentityField.generation/canvasCopy",
+  "canvasCopyIdentityField.runtimeElementId/canvasCopy","canvasCopyIdentityField.batchSelectionGeneration/canvasCopy","canvasCopyGeneratedField.ordinal/canvasCopy"
+]);
+const registeredHostLinks=Object.fromEntries(registeredHostRoles.map(role=>[role,"registered-canvas-host"]));
+const generatedShapePartialLinks:Record<string,string>={
+  "canvasCopyIdentityField.generated/canvasCopy":"generated-copy-shape",
+  "canvasCopyGeneratedField.templateElementId/canvasCopy":"generated-copy-shape",
+  "canvasCopyGeneratedField.ordinal/canvasCopy":"generated-copy-shape",
+  "canvasCopyGeneratedField.occurrencePath/canvasCopy":"generated-copy-shape",
+  "canvasCopyGeneratedField.sourceStatementId/canvasCopy":"generated-copy-shape",
+  "canvasCopyGeneratedField.sourceDocumentId/canvasCopy":"generated-copy-shape",
+  "canvasCopyGeneratedField.evaluationRequestRevision/canvasCopy":"generated-copy-shape",
+  "canvasCopyGeneratedField.sourceRevision/canvasCopy":"generated-copy-shape"
+};
+const proveGeneratedCopyShape=()=>{
+ const host="file:///root.nui";
+ const generated:CanvasReferenceCopyGeneratedIdentity={templateElementId:"Template",ordinal:1,occurrencePath:[{templateForGroupId:"Loop",iterationIndex:1}],sourceStatementId:"S",sourceDocumentId:host,evaluationRequestRevision:8,sourceRevision:7};
+ const identity:CanvasReferenceCopyIdentity={generation:4,incarnationId:"I",documentVersion:3,hostDocumentUri:host,normalizedSource:"nui 1",runtimeElementId:"Occurrence",generated,
+  graph:{rootDocumentId:host,graphRevision:6,sourceRevision:7,evaluationRequestId:8,instancePath:[],sourceDocumentId:host,sourceStatementId:"S"}};
+ expect(validCanvasReferenceCopyGeneratedIdentity(identity)).toBe(true);
+ const mutations:Partial<CanvasReferenceCopyGeneratedIdentity>[]=[
+  {templateElementId:"Occurrence"},{ordinal:-1},{ordinal:1.5},{occurrencePath:[]},{occurrencePath:[{templateForGroupId:"Loop",iterationIndex:-1}]},
+  {sourceStatementId:"other"},{sourceDocumentId:"file:///other.nui"},{evaluationRequestRevision:-1},{sourceRevision:6}
+ ];
+ for(const mutation of mutations)
+  expect(validCanvasReferenceCopyGeneratedIdentity({...identity,generated:{...generated,...mutation}}),JSON.stringify(mutation)).toBe(false);
+ expect(validCanvasReferenceCopyGeneratedIdentity({...identity,graph:{...identity.graph!,instancePath:["M"]}})).toBe(false);
 };
 const stage45PartialLinks:Record<string,string>={
   "condition.partialVisibility/canvasReveal":"canvas-projected-presentation",
@@ -242,11 +293,143 @@ const stage6ExtraLinks:Record<string,string>={
  "authored.builtin.lineAngle.0.1/sourceCopy":"builtin-endpoint-copy",
  "condition.endpoint/sourceCopy":"builtin-endpoint-copy"
 };
+// The role matrix supplies one exact concrete witness for every registered
+// construction reference slot, in both local and saved graph contexts. Other
+// source/runtime categories retain their own separate proof obligations.
+// Schema descriptors and parser field aliases are not another operation
+// implementation; link them to the exact concrete typed position witnessed.
+const constructionAliases:Record<string,readonly string[]>={
+ "point.offset.from":["authored.parameterKind.reference","geometryTarget.sourceGeometry","referenceRole.pointReference","authoredTarget.geometry-reference","canvasTarget.semantic"],
+ "point.intersection.line1":["authored.parameterKind.lineReference","referenceRole.lineReference"],
+ "line.offset.sources":["authored.parameterKind.lineReferenceList","referenceRole.lineReferenceList"],
+ "line.polyline.points":["authored.parameterKind.pointReferenceList","authored.special.points"],
+ "point.onLine.from":["authored.parameterKind.lineEndpointReference","referenceRole.lineEndpointReference"],
+ "curve.bezier.intermediates":["authored.special.intermediates"]
+};
+const constructionAliasOperations=(role:string)=>role==="canvasTarget.semantic"?["canvasReveal"]:["canvasReveal","outputReveal","sourceCopy"];
+const constructionRoleProofs=revealCopyConstructionCases.map(([form,key,token])=>{
+  const role=revealCopyConstructionRoleId(form,key),rowId="authored.argument."+role;
+  return {id:"construction:"+role,roles:[...["canvasReveal","outputReveal","sourceCopy"].map(operation=>rowId+"/"+operation),...(constructionAliases[role]??[]).flatMap(alias=>constructionAliasOperations(alias).map(operation=>alias+"/"+operation))],
+    run:async()=>{await proveRevealCopyConstructionRole({form,key,token,saved:false});
+      await proveRevealCopyConstructionRole({form,key,token,saved:true});}};
+});
+const structuredRoleProofs=revealCopyStructuredCases.map(([role,form,prefix,token])=>({id:role,roles:["canvasReveal","outputReveal","sourceCopy"].map(operation=>"authored."+role+"/"+operation),run:async()=>{await proveRevealCopyStructuredRole({form,prefix,token,saved:false});await proveRevealCopyStructuredRole({form,prefix,token,saved:true});}}));
+const generatedAliases:Record<string,readonly string[]>={
+ "generated.extract.parts":["authored.statement.extract.interval-endpoints","authored.intervalPartField.right"],
+ "generated.transformCopy.parts":["authored.statement.extract.member-source","authored.sourcePartField.source"]
+};
+const generatedHeadProofs=revealCopyGeneratedHeadCases.map(([role,form,prefix,token,ownerOnly])=>({id:role,roles:[...["canvasReveal","outputReveal","sourceCopy"].map(operation=>"authored."+role+"/"+operation),...(generatedAliases[role]??[]).flatMap(alias=>["canvasReveal","outputReveal","sourceCopy"].map(operation=>alias+"/"+operation))],run:async()=>{await proveRevealCopyGeneratedHeadRole({form,prefix,token,ownerOnly,saved:false});await proveRevealCopyGeneratedHeadRole({form,prefix,token,ownerOnly,saved:true});}}));
+const generatedHeadCopyGaps=new Set(generatedHeadProofs.flatMap(proof=>proof.roles.filter(role=>role.endsWith("/sourceCopy"))));
+const structuralCases=[
+ ["namespace G",10,null,["authored.statement.namespace.name","authored.lexical.namespace"]],
+ ["group Parts",7,{kind:"geometrySet",sourceStatementIndex:4},["authored.statement.geometrySet.name","authored.lexical.geometrySet"]],
+ ["G::*",1,{kind:"geometrySet",sourceStatementIndex:4},["authored.statement.geometrySet.namespace-wildcard"]],
+ ["layout L {",7,{kind:"layout",sourceStatementIndex:5},["authored.statement.layout.name","authored.lexical.layout"]],
+ ["place Parts",1,{kind:"place",sourceStatementIndex:6,placementIndex:0},["authored.statement.layout.placement"]],
+ ["place Parts",7,{kind:"geometrySet",sourceStatementIndex:4},["authored.statement.place.group-reference"]],
+ ["print P",6,{kind:"output",outputKind:"print",sourceStatementIndex:8},["authored.statement.print.name","authored.lexical.print"]],
+ ["print P(layout:L",15,{kind:"layout",sourceStatementIndex:5},["authored.statement.print.layout"]],
+ ["print P(layout:L,layers:[default]",27,{kind:"output",outputKind:"print",sourceStatementIndex:8},["authored.statement.print.layers"]],
+ ["svg S",4,{kind:"output",outputKind:"svg",sourceStatementIndex:9},["authored.statement.svg.name","authored.lexical.svg"]],
+ ["svg S(layout:L",13,{kind:"layout",sourceStatementIndex:5},["authored.statement.svg.layout"]],
+ ["svg S(layout:L,layers:[default]",25,{kind:"output",outputKind:"svg",sourceStatementIndex:9},["authored.statement.svg.layers"]]
+] as const;
+const structuralNegativeLinks=new Set(structuralCases.flatMap(([, , expected,roles])=>roles.flatMap(role=>["canvasReveal","sourceCopy",...(expected?[]:["outputReveal"])].map(operation=>role+"/"+operation))));
+const proveStructural=()=>{
+ const {source,compiled,at}=view(["nui 1","namespace G {","line A=segment(start:(0,0),end:(10,0))","}","group Parts=G::*","layout L {","place Parts(at:(0,0))","}","print P(layout:L,layers:[default],paper:a4,orientation:portrait,overlap:0)","svg S(layout:L,layers:[default],margin:0)"]);
+ for(const [token,offset,expected] of structuralCases){
+  const position=at(token)+offset;
+  expect(queryDslCanvasRevealSourceTarget({source,compiled,position})).toEqual({status:"failed",reason:"no-target"});
+  expect(queryDslSourceGeometryReferenceCopy(source,compiled,position)).toEqual([]);
+  const result=queryDslOutputPreviewRevealSourceTarget({source,compiled,position});
+  if(!expected)expect(result).toEqual({status:"failed",reason:"no-target"});
+  else expect(result).toMatchObject({status:"resolved",target:expected});
+ }
+};
+const typedValueCases=[
+ ["from:Alias","geometryValue","A","DrawAlias",["::Alias","Alias"]],
+ ["from:Pure","geometryValue",null,"DrawPure",["::Pure","Pure"]],
+ ["from:Points[1]","collectionIndex",null,"DrawIndexed",[]],
+ ["from:Rec.p","recordFieldValue","A","DrawRecord",[]],
+ ["Points.length","collectionValueLength",null,null,[]],
+ ["Alias#x","sourceGeometryProperty","A",null,[]],
+ ["Points[1]#x","geometryCollectionIndexProperty",null,null,[]],
+ ["Pure#x","geometryValueProperty",null,null,[]],
+ ["Rec.p#x","recordField","A",null,[]]
+] as const;
+const proveTypedValues=()=>{
+ const {source,compiled,at}=view(["nui 1","point A=coordinate(x:2,y:3)","point B=coordinate(x:8,y:9)","const Alias:point=A","const Pure:point=coordinate(x:20,y:30)","const Points:point[]=[A,B]","record R(p:point)","const Rec:R=R(p:A)","point DrawAlias=offset(from:Alias,dx:1,dy:0)","point DrawPure=offset(from:Pure,dx:1,dy:0)","point DrawIndexed=offset(from:Points[1],dx:1,dy:0)","point DrawRecord=offset(from:Rec.p,dx:1,dy:0)","const Len:number=Points.length","const X:number=Alias#x","const IndexedX:number=Points[1]#x","const PureX:number=Pure#x","const RecordX:number=Rec.p#x"]);
+ const elements=compiled.document!.elements;
+ const id=(name:string|null)=>name===null?null:elements.find(row=>row.name===name)!.id;
+ for(const [token,kind,provider,owner,choices] of typedValueCases){
+   const position=at(token)+(token.startsWith("from:")?6:1);
+   const canvas=queryDslCanvasRevealSourceTarget({source,compiled,position}),output=queryDslOutputPreviewRevealSourceTarget({source,compiled,position});
+   if(canvas.status!=="resolved"||canvas.target.kind!=="semantic"||output.status!=="resolved"||output.target.kind!=="semantic")throw Error("Expected exact typed owner "+token);
+   expect(canvas.target.semantic.reference.target?.kind).toBe(kind);
+   const projection=projectDslRevealRuntimeTarget({target:canvas.target,compiled,elements,moduleGeometryRuntime:compiled.moduleGeometryRuntime});
+   expect(projection.candidates).toEqual([id(provider)]);expect(projection.ownerCandidates).toEqual(owner===null?[]:[id(owner)]);
+   const outputProjection=projectDslOutputPreviewRevealRuntimeTarget({target:output.target,compiled,elements,moduleGeometryRuntime:compiled.moduleGeometryRuntime});
+   const realized=id(provider)??id(owner);
+   if(realized===null)expect(outputProjection).toEqual({status:"failed",reason:"no-runtime-target"});
+   else expect(outputProjection).toMatchObject({status:"resolved",target:{runtimeElementIds:[realized]}});
+   expect(queryDslSourceGeometryReferenceCopy(source,compiled,position).map(choice=>choice.text)).toEqual(choices);
+ }
+ // Neither a pure immutable value nor an immutable alias is an independent
+ // selectable drawable; the separately-authored backing/reader has an ID.
+ expect(elements.some(element=>element.name==="Pure"||element.name==="Alias")).toBe(false);
+};
+const typedValueGapLinks=new Set(["geometryTarget.collectionIndex/sourceCopy","geometryTarget.recordFieldValue/sourceCopy"]);
+const semanticRoleProofs=[
+ {id:"typed-value-owners",roles:[...["geometryValue","collectionIndex","recordFieldValue"].flatMap(kind=>["canvasReveal","outputReveal","sourceCopy"].map(op=>"geometryTarget."+kind+"/"+op)),
+  ...["collectionValueLength","sourceGeometryProperty","geometryCollectionIndexProperty","geometryValueProperty","recordField"].flatMap(kind=>["canvasReveal","outputReveal"].map(op=>"propertyTarget."+kind+"/"+op)),
+  ...operations.map(op=>"condition.immutableValue/"+op)],run:proveTypedValues},
+ {id:"derived-point-operand",roles:["referenceRole.derivedPoint/canvasReveal","referenceRole.derivedPoint/outputReveal","referenceRole.derivedPoint/sourceCopy"],run:async()=>{for(const saved of [false,true])await proveRevealCopyConstructionRole({form:"point Work=offset(from:L#end,dx:3,dy:2)",key:"from",token:"L#end",saved});}},
+ {id:"structural-output",roles:[...new Set([...structuralCases.flatMap(([, , ,roles])=>roles.flatMap(role=>["canvasReveal","outputReveal","sourceCopy"].map(operation=>role+"/"+operation))),...["geometrySet","layout","output","place"].map(kind=>"outputSourceTarget."+kind+"/outputReveal")])],run:proveStructural},
+ {id:"named-module-label",roles:["authored.statement.moduleInstance.argument-label","authored.moduleArgumentField.label"].flatMap(role=>["canvasReveal","sourceCopy"].map(operation=>role+"/"+operation)),run:async()=>{await proveRevealCopyNamedModuleLabel(false);await proveRevealCopyNamedModuleLabel(true);}},
+ {id:"named-builtin-label",roles:["authored.scalar.call.named-label/sourceCopy","authored.namedArgField.name/sourceCopy"],run:async()=>{await proveRevealCopyNamedBuiltinLabel(false);await proveRevealCopyNamedBuiltinLabel(true);}},
+ {id:"geometry-property-owner",roles:["authored.scalar.geometryProperty.geometry-owner","authored.scalar.geometryProperty.property","propertyTarget.sourceGeometryProperty","authoredTarget.geometry-property"].flatMap(role=>["canvasReveal","outputReveal"].map(operation=>role+"/"+operation)),run:async()=>{await proveRevealCopyGeometryProperty(false);await proveRevealCopyGeometryProperty(true);}}
+];
+const builtinRoleProofs=revealCopyBuiltinCases.map(([name,ordinal,form,token])=>{
+  const role="builtin."+name+".0."+ordinal,rowId="authored."+role;
+  return {id:role,roles:["canvasReveal","outputReveal","sourceCopy"].map(operation=>rowId+"/"+operation),
+    run:async()=>{await proveRevealCopyBuiltinRole({form,token,saved:false});await proveRevealCopyBuiltinRole({form,token,saved:true});}};
+});
+const declarationRoleProofs=revealCopyDeclarationCases.map(([category,form,geometryCopy,elementType,computedKind])=>{
+  const rowId="declarationCategory."+category;
+  return {id:"declaration:"+category,roles:[
+    ...["canvasReveal","outputReveal","sourceCopy"].map(operation=>rowId+"/"+operation),
+    ...["canvasReveal","outputReveal","canvasCopy"].map(operation=>"cadElement."+elementType+"/"+operation),
+    ...["canvasReveal","outputReveal","canvasCopy"].map(operation=>"computed."+computedKind+"/"+operation),
+    ...["authored.statement.element.name","authored.lexical.geometry","authored.semantic.element"].flatMap(alias=>["canvasReveal","outputReveal","sourceCopy"].map(operation=>alias+"/"+operation)),
+    "canvasTarget.statement-owner/canvasReveal","outputSourceTarget.geometry/outputReveal"
+  ],geometryCopy,
+    run:async()=>{await proveRevealCopyDeclarationRole({form,geometryCopy,elementType,computedKind,saved:false});await proveRevealCopyDeclarationRole({form,geometryCopy,elementType,computedKind,saved:true});}};
+});
+const runtimeConstructionProofs=revealCopyRuntimeConstructionCases.map(([elementType,computedKind,form])=>({
+ id:"runtime-construction:"+elementType,roles:[...["canvasReveal","outputReveal","canvasCopy"].flatMap(operation=>["cadElement."+elementType+"/"+operation,"computed."+computedKind+"/"+operation])],
+ run:async()=>{await proveRevealCopyDeclarationRole({form,geometryCopy:true,elementType,computedKind,saved:false});await proveRevealCopyDeclarationRole({form,geometryCopy:true,elementType,computedKind,saved:true});}
+}));
+const immutableRuntimeProofs=revealCopyImmutableCases.map(([kind,type,construction])=>({id:"immutable-runtime:"+kind,roles:["canvasReveal","outputReveal"].map(op=>"immutableComputed."+kind+"/"+op),run:async()=>{for(const saved of [false,true])await proveRevealCopyImmutableRole({kind,type,construction,saved});}}));
+const declarationNonGeometryLinks=new Set(declarationRoleProofs.filter(proof=>!proof.geometryCopy).flatMap(proof=>proof.roles.filter(role=>(role.startsWith("declarationCategory.")||role.startsWith("cadElement.")||role.startsWith("computed."))&&(role.endsWith("/sourceCopy")||role.endsWith("/canvasCopy")))));
+const constructionRoleLinks=new Map<string,string[]>();
+for(const proof of [...constructionRoleProofs,...structuredRoleProofs,...generatedHeadProofs,...semanticRoleProofs,...builtinRoleProofs,...declarationRoleProofs,...runtimeConstructionProofs,...immutableRuntimeProofs])for(const role of proof.roles){
+  const linked=constructionRoleLinks.get(role)??[];
+  linked.push(proof.id);constructionRoleLinks.set(role,linked);
+}
 const ledger=[...authoredRows,...semanticRows,...conditionRows,...baselineRows].map(row=>({
   ...row,operations:Object.fromEntries(operations.map(operation=>{
-    const link=row.id+"/"+operation;
-    const proofs=[partialLinks[link],stage45PartialLinks[link],stage6PartialLinks[link],stage6ExtraLinks[link]].filter((proof):proof is string=>!!proof);
-    return [operation,{...row.operations[operation],...(proofs.length?{partialEvidence:proofs}:{})}];
+    const link=row.id+"/"+operation,proofs=constructionRoleLinks.get(link)??[],proof=proofs[0];
+    const partial=[...new Set([...[partialLinks[link],stage45PartialLinks[link],stage6PartialLinks[link],stage6ExtraLinks[link],generatedShapePartialLinks[link],registeredHostLinks[link]].filter((value):value is string=>!!value),...(integratedPartialLinks[link]?[integratedPartialLinks[link]]:[]),...(retiredMutationLinks[link]?[retiredMutationLinks[link]]:[]),...proofs.slice(1)])];
+    if(registeredHostCompleteLinks.has(link)&&!integratedCompleteLinks.has(link))return[operation,{status:"registered-proof",evidence:"registered-canvas-host",reason:"Actual required Host case registration and matching independent control; execution required by full Node CI.",partialEvidence:partial.filter(value=>value!=="registered-canvas-host")}];
+    if(integratedCompleteLinks.has(link))return[operation,{...proved("combined-real-runtime","Exact combined saved/local real runtime fixture, distinct authored owner, placement and legal reference as applicable."),partialEvidence:partial.filter(value=>value!=="combined-real-runtime")}];
+    if(proof&&(structuralNegativeLinks.has(link)||link==="condition.immutableValue/canvasCopy"))return[operation,{...na("Structural or output declaration has no independent geometry target in this operation."),partialEvidence:[proof,...partial]}];
+    if(proof&&(generatedHeadCopyGaps.has(link)||typedValueGapLinks.has(link)))return[operation,{status:"known-unsupported",issue:3027,evidence:proof,reason:"Pre-existing Source Copy gap reproduced on protected main; Reveal remains classified separately.",...(partial.length?{partialEvidence:partial}:{})}];
+    if(proof&&declarationNonGeometryLinks.has(link))return[operation,{...na("Non-geometric presentation element: the actual registered source/selected reference proof must return no copyable geometry."),partialEvidence:[proof,...partial]}];
+    if(proof)return[operation,{...proved(proof,
+      (row.id==="authored.argument.line.polyline.points"||row.id==="authored.generated.extract.source")&&operation==="canvasReveal"
+        ?"Existing containing-owner fallback for this operand, not a fabricated target Reveal."
+        :"Exact authored operand, distinct runtime or output owner, and legal scoped spelling as applicable; local and saved graph witnesses. Other scope conditions are separately classified."),...(partial.length?{partialEvidence:partial}:{})}];
+    return[operation,{...row.operations[operation],...(partial.length?{partialEvidence:partial}:{})}];
   })) as Row["operations"]
 }));
 const requiredAuthoredRows=(inventory:readonly InventoryRole[])=>inventory.map(row=>({id:"authored."+row.id,shape:row.shape}));
@@ -264,7 +447,7 @@ const requiredBaselineRows=[
   {id:"baseline.canvasOperand",shape:"point reader from line endpoint"},{id:"baseline.outputPlace",shape:"two placements of one set"},
   {id:"baseline.sourceCopy",shape:"whole and endpoint spellings"},{id:"baseline.canvasCopy",shape:"selected Example point"}
 ];
-const verifyLedger=(inventory:readonly {id:string;shape:string}[],rows:readonly Row[],evidence:ReadonlyMap<string,ReadonlySet<string>>)=>{
+const verifyLedger=(inventory:readonly {id:string;shape:string}[],rows:readonly Row[],evidence:ReadonlyMap<string,ReadonlySet<string>>,complete=false)=>{
   const byId=new Map(rows.map(row=>[row.id,row]));if(byId.size!==rows.length)throw Error("duplicate role");
   for(const required of inventory){
     const row=byId.get(required.id);if(!row||row.shape!==required.shape)throw Error("unclassified/changed role "+required.id);
@@ -272,7 +455,8 @@ const verifyLedger=(inventory:readonly {id:string;shape:string}[],rows:readonly 
       const disposition=row.operations[operation];
       if(!disposition||!disposition.reason.trim())throw Error("missing disposition "+required.id+" "+operation);
       if(disposition.status==="migration-needed"&&disposition.issue!==2947)throw Error("untracked migration "+required.id);
-      for(const proof of [disposition.status==="existing-proof"?disposition.evidence:undefined,...disposition.partialEvidence??[]]){
+      if(complete&&disposition.status==="migration-needed")throw Error("remaining migration "+required.id+" "+operation);
+      for(const proof of [disposition.status==="existing-proof"||disposition.status==="known-unsupported"||disposition.status==="registered-proof"?disposition.evidence:undefined,...disposition.partialEvidence??[]]){
         if(proof&&!evidence.get(proof)?.has(required.id+"/"+operation))
           throw Error("missing/unrelated verification "+required.id+" "+operation);
       }
@@ -287,7 +471,7 @@ const verifyLedger=(inventory:readonly {id:string;shape:string}[],rows:readonly 
   for(const [proof,links] of evidence)for(const link of links){
     const last=link.lastIndexOf("/"),id=link.slice(0,last),operation=link.slice(last+1) as Operation;
     const cell=byRole.get(id)?.operations[operation];
-    if(!cell||!((cell.status==="existing-proof"&&cell.evidence===proof)||cell.partialEvidence?.includes(proof)))
+    if(!cell||!(((cell.status==="existing-proof"||cell.status==="known-unsupported"||cell.status==="registered-proof")&&cell.evidence===proof)||cell.partialEvidence?.includes(proof)))
       throw Error("proof link removed "+link);
   }
 };
@@ -304,12 +488,18 @@ const view=(lines:string[])=>{
 const proofCases=[
   {id:"retained-root-public-copy",roles:["condition.savedGraph/sourceCopy","geometryTarget.deferredModuleExport/sourceCopy"],run:proveRetainedRootPublicCopy},
   {id:"builtin-endpoint-copy",roles:["authored.builtin.lineAngle.0.0/sourceCopy","authored.builtin.lineAngle.0.1/sourceCopy","condition.endpoint/sourceCopy"],run:proveBuiltinEndpointCopy},
+  {id:"registered-canvas-host",roles:registeredHostRoles,run:()=>verifyRevealCopyHostRegistration()},
+  {id:"generated-copy-shape",roles:["canvasCopyIdentityField.generated/canvasCopy","canvasCopyGeneratedField.templateElementId/canvasCopy","canvasCopyGeneratedField.ordinal/canvasCopy","canvasCopyGeneratedField.occurrencePath/canvasCopy","canvasCopyGeneratedField.sourceStatementId/canvasCopy","canvasCopyGeneratedField.sourceDocumentId/canvasCopy","canvasCopyGeneratedField.evaluationRequestRevision/canvasCopy","canvasCopyGeneratedField.sourceRevision/canvasCopy"],run:proveGeneratedCopyShape},
   {id:"public-copy-identity",roles:["condition.savedGraph/sourceCopy","geometryTarget.deferredModuleExport/sourceCopy"],run:provePublicCopyIdentity},
   {id:"canvas-projected-presentation",roles:["condition.partialVisibility/canvasReveal","revealDegradation.partial-targets/canvasReveal","revealDegradation.owner-fallback/canvasReveal","revealOmission.hidden/canvasReveal","revealOmission.disabled/canvasReveal","revealOmission.runtime-target-unavailable/canvasReveal"],run:proveProjectedCanvasPresentation},
   {id:"root-instance-placement",roles:["condition.unplaced/outputReveal","condition.multiplePlacements/outputReveal","outputRuntimeTarget.group/outputReveal","outputSourceTarget.group/outputReveal"],run:proveRootInstancePlacement},
+  {id:"retired-mutation-syntax",roles:authoredInventory().filter(row=>row.id.startsWith("argument.mutation.")).flatMap(row=>["canvasReveal","outputReveal","sourceCopy"].map(operation=>"authored."+row.id+"/"+operation)),run:()=>{for(const [,form] of retiredMutationForms){
+    expect(parseDslCallStatement(form).diagnostics).toEqual(expect.arrayContaining([expect.objectContaining({code:"malformed-transformation-target"})]));
+  }}},
+  {id:"combined-real-runtime",roles:[...["rootVsExample","generatedPart","endpoint","savedGraph","multipleInstances","importedGeneratedPublicCopy"].flatMap(condition=>operations.map(operation=>"condition."+condition+"/"+operation)),"condition.multiplePlacements/outputReveal","condition.unplaced/outputReveal","outputRuntimeTarget.geometry/outputReveal"],run:proveIntegratedRevealCopy},
   {id:"generated-runtime-stage",roles:["condition.generatedPart/canvasReveal","condition.processingStage/canvasReveal",
     "cadElement.materializedPath/canvasReveal","computed.offsetLine/canvasReveal"],run:proveGeneratedRuntimeStageOwnership},
-  {id:"canvas-endpoint",roles:["baseline.canvasOperand/canvasReveal","authored.argument.point.offset.from/canvasReveal",
+  {id:"canvas-endpoint",roles:["baseline.canvasOperand/canvasReveal",
     "geometryTarget.sourceGeometry/canvasReveal","referenceRole.derivedPoint/canvasReveal","authoredTarget.geometry-reference/canvasReveal","canvasTarget.semantic/canvasReveal","condition.endpoint/canvasReveal"],run:()=>{
     const {source,compiled,at}=view(["nui 1","line L=segment(start:(0,0),end:(10,0))","point P=offset(from:L#end,dx:1,dy:0)"]);
     const result=queryDslCanvasRevealSourceTarget({source,compiled,position:at("L#end")+1});
@@ -324,7 +514,7 @@ const proofCases=[
       expect(queryDslOutputPreviewRevealSourceTarget({source,compiled,position:at(token)+1})).toMatchObject({status:"resolved",target:{kind:"place",placementIndex:index}});
     }
   }},
-  {id:"source-copy",roles:["baseline.sourceCopy/sourceCopy","authored.argument.point.offset.from/sourceCopy","geometryTarget.sourceGeometry/sourceCopy",
+  {id:"source-copy",roles:["baseline.sourceCopy/sourceCopy","geometryTarget.sourceGeometry/sourceCopy",
     "referenceRole.derivedPoint/sourceCopy","authoredTarget.geometry-reference/sourceCopy","condition.endpoint/sourceCopy","authored.scalar.geometryProperty.property/sourceCopy"],run:()=>{
     const {source,compiled,at}=view(["nui 1","namespace Body {","line L=segment(start:(0,0),end:(10,0))","point P=offset(from:L#end,dx:1,dy:0)","const Size:number=L#length","}"]);
     expect(queryDslSourceGeometryReferenceCopy(source,compiled,at("L#end")+1)).toEqual([
@@ -333,7 +523,7 @@ const proofCases=[
     expect(body?.some(site=>site.reference.role==="derivedPoint"&&site.reference.target?.kind==="sourceGeometry"&&site.reference.source==="L#end")).toBe(true);
     expect(queryDslSourceGeometryReferenceCopy(source,compiled,at("#length")+2)).toEqual([]);
   }},
-  {id:"canvas-copy",roles:["baseline.canvasCopy/canvasCopy","computed.point/canvasCopy","cadElement.freePoint/canvasCopy","condition.rootVsExample/canvasCopy"],run:()=>{
+  {id:"canvas-copy",roles:["baseline.canvasCopy/canvasCopy","condition.rootVsExample/canvasCopy"],run:()=>{
     const {compiled}=view(["nui 1","point A=coordinate(x:1,y:2)","example {","namespace Body {","point A=coordinate(x:90,y:80)","}","}"]);
     const elements=compiled.document!.elements;
     const evaluation=evaluateElements(elements,buildEvaluationOptions({compiledDocument:{...compiled,document:compiled.document!,statementMap:compiled.statementMap!},evaluationLimitIndex:undefined}));
@@ -352,7 +542,11 @@ describe("#2947 four operation coverage ledger",()=>{
     // Proof bodies and receipt validation are one isolated test: execution
     // order/shuffling cannot hide a proof or fail a valid independent case.
     const verified=new Map<string,ReadonlySet<string>>();
-    for(const proof of proofCases){
+    verifyRevealCopyConstructionRoleCensus();
+    const expectedGeometryBuiltins=authoredInventory().filter(row=>row.id.startsWith("builtin.")&&["point","line","path","geometryEndpoint"].includes(row.shape)).map(row=>row.id).sort();
+    expect(builtinRoleProofs.map(proof=>proof.id).sort()).toEqual(expectedGeometryBuiltins);
+    expect(declarationRoleProofs.map(proof=>proof.id).sort()).toEqual(Object.keys(declarationCategories).map(category=>"declaration:"+category).sort());
+    for(const proof of [...proofCases,...constructionRoleProofs,...structuredRoleProofs,...generatedHeadProofs,...semanticRoleProofs,...builtinRoleProofs,...declarationRoleProofs,...runtimeConstructionProofs,...immutableRuntimeProofs]){
       await proof.run();verified.set(proof.id,new Set(proof.roles));
     }
     await proveSavedEndpointSourceAuthority();
@@ -365,6 +559,10 @@ describe("#2947 four operation coverage ledger",()=>{
     // the independent authored inventory is compared at runtime.
     const inventory=[...requiredAuthoredRows(authoredInventory()),...requiredTypedRows,...requiredBaselineRows];
     expect(()=>verifyLedger(inventory,ledger,verified)).not.toThrow();
+    // This checkpoint still contains explicitly tracked migration work. The
+    // final contract gate must switch to complete=true only after each
+    // remaining row has a justified proof or non-applicable disposition.
+    expect(()=>verifyLedger(inventory,ledger,verified,true)).toThrow("remaining migration");
     for(const [key,evidence] of [...Object.entries(partialLinks),...Object.entries(stage45PartialLinks),...Object.entries(stage6PartialLinks),...Object.entries(stage6ExtraLinks)]) {
       expect(verified.get(evidence)?.has(key)).toBe(true);
     }
@@ -377,6 +575,8 @@ describe("#2947 four operation coverage ledger",()=>{
     expect(()=>verifyLedger(inventory,ledger,new Map([...verified].filter(([id])=>id!=="source-copy")))).toThrow("missing/unrelated verification");
     expect(()=>verifyLedger(inventory,ledger,new Map([...verified].filter(([id])=>id!=="generated-runtime-stage")))).toThrow("missing/unrelated verification");
     expect(()=>verifyLedger(inventory,ledger,new Map([...verified].map(([id,roles])=>[id,id==="source-copy"?new Set(["baseline.canvasOperand/canvasReveal"]):roles])))).toThrow("missing/unrelated verification");
+    expect(()=>verifyRevealCopyHostRegistration(registeredCanvasCases.filter(row=>row.name!=="#2701 path segment stale-source"))).toThrow("Missing/changed required registered Canvas Host case");
+    expect(()=>verifyRevealCopyHostRegistration(registeredCanvasCases,'it.skip.each(registeredCanvasCases)("real Canvas and registered Host copy: $name",()=>{})')).toThrow("Missing or duplicated");
     const withoutPlacementLink=ledger.map(row=>row.id==="condition.unplaced"?{...row,operations:{...row.operations,outputReveal:{...row.operations.outputReveal,partialEvidence:undefined}}}:row);
     expect(()=>verifyLedger(inventory,withoutPlacementLink,verified)).toThrow("proof link removed condition.unplaced/outputReveal");
     expect(()=>verifyLedger(inventory,ledger,new Map([...verified].filter(([id])=>id!=="canvas-projected-presentation")))).toThrow("missing/unrelated verification");
@@ -384,6 +584,8 @@ describe("#2947 four operation coverage ledger",()=>{
     expect(()=>verifyLedger(inventory,removeLink,verified)).toThrow("proof link removed condition.endpoint/sourceCopy");
     const downgrade=ledger.map(row=>row.id==="baseline.canvasOperand"?{...row,operations:{...row.operations,canvasReveal:pending(4,"Wrongly downgraded proof")}}:row);
     expect(()=>verifyLedger(inventory,downgrade,verified)).toThrow("proof link removed baseline.canvasOperand/canvasReveal");
+    expect(Object.keys(canvasCopyInputKeys).sort()).toEqual(["canvasEligibleElementIds","compiled","evaluation","selectedElementId","singleCanvasCopy","stagedAuthoredMembers"]);
+    expect(ledger.filter(row=>row.id.startsWith("geometryTarget.")||row.id.startsWith("propertyTarget.")||row.id.startsWith("referenceRole.")||row.id.startsWith("authoredTarget.")).every(row=>row.operations.canvasCopy.status==="not-applicable")).toBe(true);
     expect(ledger.find(row=>row.id==="authored.scalar.call.named-label")?.operations.canvasReveal.status).toBe("not-applicable");
     expect(ledger.find(row=>row.id==="authoredTarget.geometry-property")?.operations.sourceCopy.status).toBe("not-applicable");
   });
