@@ -1,5 +1,5 @@
 import type { DslStatement } from "../dsl/dslTypes";
-import { moduleExportShorthandSlotAt, publicSlotTarget } from "../dsl/moduleSemanticEditor";
+import { createModuleSemanticRangeIndex, moduleExportShorthandSlotAt, moduleShorthandParameterTargetAt, publicSlotTarget } from "../dsl/moduleSemanticEditor";
 import { documentRecordTypeIdentity } from "../dsl/recordSemanticAnalysis";
 import { parseDslReferenceToken, readDslReferencePathSegments } from "../dsl/dslReferenceTokens";
 import { resolveSourceLexicalPath } from "../dsl/sourceLexicalNamespaceIndex";
@@ -10,11 +10,12 @@ import {
   type DslSemanticIdentity,
   type DslSemanticOccurrenceIndex
 } from "../dsl/dslSemanticOccurrenceIndex";
-import { conditionalPointExportValueId, moduleSemanticIdentityKey, type ModuleDefinitionSemantic, type ModuleSourceExportEntry, type ResolvedModuleExport } from "../dsl/moduleSemanticTypes";
+import { conditionalPointExportValueId, moduleSemanticIdentityKey, type ModuleDefinitionSemantic, type ModuleSourceExportEntry, type ResolvedModuleExport, type ResolvedModuleParameter } from "../dsl/moduleSemanticTypes";
 import type { ModuleSemanticTarget } from "../dsl/moduleSemanticEditor";
 import {
   analyzeModuleSemanticRename,
   moduleSemanticStableFingerprint,
+  shorthandRenameReplacement,
   type ModuleRenameAnalysis
 } from "./moduleSemanticRenameAnalysis";
 import {
@@ -252,6 +253,35 @@ const conditionalPointSlotMatches = (
   return enclosing?.statementIndex===receipt.guardStatementIndex&&enclosing.branch===receipt.branch;
 };
 
+/** The published parameter declaration and rename proof must agree on the
+ * exact authored slot, not infer it from the spelling or from exported values. */
+const exactPublicParameterMember = (
+  source: MultiDocumentSourceSnapshot,
+  definition: ModuleDefinitionSemantic,
+  parameter: ResolvedModuleParameter,
+  declaration: DslStatement | undefined
+) => {
+  if (declaration?.kind !== "moduleDefinition" || !definition.identity ||
+      definition.identity.documentId !== source.documentId || definition.identity.localIdentity !== definition.statementId ||
+      parameter.definitionStatementId !== definition.statementId ||
+      (parameter.definitionIdentity && !sameIdentity(parameter.definitionIdentity, definition.identity)) ||
+      definition.parameters[parameter.parameterIndex] !== parameter) return null;
+  const parsed = declaration.parameters[parameter.parameterIndex];
+  const spans = parsed?.namePhysicalSpan?.segments;
+  if (parsed?.name !== parameter.name || spans?.length !== 1 || !parsed.namePhysicalSpan) return null;
+  const range = spans[0]!;
+  if (parsed.namePhysicalSpan.sourceRevision !== (source.kind === "root-current" ? source.sourceRevision : 0) ||
+      source.normalizedSource.slice(range.from, range.to) !== parameter.name) return null;
+  return {
+    identity: publicModuleParameterIdentity(source.documentId, definition.statementId, parameter.parameterIndex), range,
+    parameter,
+    sourceSlot: { name: parameter.name, targetStatementId: definition.statementId },
+    target: { kind: "moduleParameter" as const, slot: {
+      definitionStatementId: definition.statementId, parameterIndex: parameter.parameterIndex
+    } }
+  };
+};
+
 const publicModuleMemberDeclarations = (
   compiled: CompiledDslDocument,
   source: MultiDocumentSourceSnapshot
@@ -273,16 +303,8 @@ const publicModuleMemberDeclarations = (
       const declaration = node.artifact.parsed.statements[definition.statementIndex];
       if (declaration?.kind === "moduleDefinition") {
         for (const parameter of definition.parameters) {
-          const parsed = declaration.parameters[parameter.parameterIndex];
-          const spans = parsed?.namePhysicalSpan?.segments;
-          if (parsed?.name !== parameter.name || spans?.length !== 1 || !parsed.namePhysicalSpan) continue;
-          const range = spans[0]!;
-          if (parsed.namePhysicalSpan.sourceRevision !== (owner.kind === "root-current" ? owner.sourceRevision : 0) ||
-              owner.normalizedSource.slice(range.from, range.to) !== parameter.name) continue;
-          result.push({
-            source: owner, identity: publicModuleParameterIdentity(documentId, definition.statementId, parameter.parameterIndex), range,
-            sourceSlot: { name: parameter.name, targetStatementId: definition.statementId }
-          });
+          const member = exactPublicParameterMember(owner, definition, parameter, declaration);
+          if (member) result.push({ source: owner, identity: member.identity, range: member.range, sourceSlot: member.sourceSlot });
         }
       }
       for (const slot of definition.sourceExportEntries ?? []) {
@@ -901,12 +923,22 @@ const graphAwareCandidateCompile = (input: {
   return candidateCompiled;
 };
 
+type MemberShorthandExpansion = {
+  range: { from: number; to: number };
+  left: { identity: DocumentQualifiedSemanticIdentity<string>; kind: "declaration" | "reference"; text: string };
+  right: { identity: DocumentQualifiedSemanticIdentity<string>; kind: "declaration" | "reference"; text: string };
+  separator: string;
+};
+const memberExpansionText = (expansion: MemberShorthandExpansion) =>
+  expansion.left.text + expansion.separator + expansion.right.text;
+
 type MemberCandidateSource = {
   source: MultiDocumentSourceSnapshot;
   edits: readonly MultiDocumentRenameEdit[];
   text: string;
   direct?: DirectConstRelocation;
   ids?: ReadonlyMap<number, string>;
+  expansions?: readonly MemberShorthandExpansion[];
 };
 type MemberCandidateEdits = ReadonlyMap<DocumentId, MemberCandidateSource>;
 
@@ -1031,28 +1063,28 @@ const semanticViewsSurviveMemberRename = (
   before: MultiDocumentSemanticDocumentView,
   after: MultiDocumentSemanticDocumentView,
   edits: readonly MultiDocumentRenameEdit[],
-  expanded?: { identity: DocumentQualifiedSemanticIdentity<string>; range: { from: number; to: number };
-    publicName: string; internalName: string; layer: boolean }
+  expansions: readonly MemberShorthandExpansion[] = []
 ) => {
   if (!before.valid || !after.valid) return false;
   const key = (candidate: MultiDocumentSemanticDocumentView["occurrences"][number]) => JSON.stringify([
     candidate.kind, candidate.identity.documentId, candidate.identity.localIdentity, candidate.range.from, candidate.range.to
   ]);
   const expected = new Set<string>();
+  const byRange = new Map(expansions.map(item=>[`${item.range.from}:${item.range.to}`,item]));
+  if(byRange.size!==expansions.length)return false;
   for (const occurrence of before.occurrences) {
     let range = translatedRenameRange(occurrence.range, edits);
     if (!range) return false;
-    if (expanded && occurrence.range.from === expanded.range.from && occurrence.range.to === expanded.range.to) {
-      const targetPrefix = expanded.layer ? "layer " : "";
-      const text = `${expanded.publicName}: ${targetPrefix}${expanded.internalName}`;
+    const expanded = byRange.get(`${occurrence.range.from}:${occurrence.range.to}`);
+    if (expanded) {
+      const text = memberExpansionText(expanded);
       if (range.to - range.from !== text.length ||
           after.source.normalizedSource.slice(range.from, range.to) !== text) return false;
-      if (occurrence.kind === "declaration" && sameIdentity(occurrence.identity, expanded.identity)) {
-        range = { from: range.from, to: range.from + expanded.publicName.length };
-      } else if (occurrence.kind === "reference" && occurrence.backingOfExportShorthand &&
-          sameIdentity(occurrence.backingOfExportShorthand, expanded.identity)) {
-        range = { from: range.to - expanded.internalName.length, to: range.to };
-      } else return false;
+      const left = occurrence.kind === expanded.left.kind && sameIdentity(occurrence.identity, expanded.left.identity);
+      const right = occurrence.kind === expanded.right.kind && sameIdentity(occurrence.identity, expanded.right.identity);
+      if (left === right) return false;
+      range = left ? { from: range.from, to: range.from + expanded.left.text.length }
+        : { from: range.to - expanded.right.text.length, to: range.to };
     }
     expected.add(key({ ...occurrence, range }));
   }
@@ -1104,6 +1136,43 @@ const semanticViewSurvivesDirectPublicSplit = (
   return actual.size === expected.size && [...expected].every(identity => actual.has(identity));
 };
 
+/** A bare call argument owns two independently resolved roles. Reuse the
+ * Module shorthand serializer, and carry both exact document-qualified
+ * identities to the candidate-view offset proof. */
+const memberCallShorthandExpansion = (
+  compiled: CompiledDslDocument, view: MultiDocumentSemanticDocumentView, occurrenceIndex: DslSemanticOccurrenceIndex,
+  rangeIndex: () => ReturnType<typeof createModuleSemanticRangeIndex>,
+  range: { from: number; to: number }, selected: DocumentQualifiedSemanticIdentity<string>, oldName: string, newName: string
+): MemberShorthandExpansion | null | undefined => {
+  const label = moduleShorthandParameterTargetAt(compiled, range.from, range.to);
+  if (!label) return undefined;
+  const identityFor = createMultiDocumentModuleIdentityResolver(compiled);
+  const labelIdentity = identityFor({ kind: "module", target: label });
+  if (!labelIdentity) return null;
+  const overlaps = view.occurrences.filter(item=>item.range.from===range.from && item.range.to===range.to);
+  const labels = overlaps.filter(item=>sameIdentity(item.identity,labelIdentity));
+  const backings = overlaps.filter(item=>!sameIdentity(item.identity,labelIdentity));
+  if (overlaps.length!==2 || labels.length!==1 || backings.length!==1 || overlaps.some(item=>item.kind!=="reference")) return null;
+  const backing = backings[0]!;
+  const renamesLabel = sameIdentity(labelIdentity, selected);
+  if (!renamesLabel && !sameIdentity(backing.identity, selected)) return null;
+  const raw = occurrenceIndex.occurrences.filter(item=>{
+    if(item.from!==range.from||item.to!==range.to||item.kind!=="reference")return false;
+    const identity=identityFor(item.identity);
+    return identity && sameIdentity(identity,selected);
+  });
+  if(raw.length!==1)return null;
+  const selectedIdentity=raw[0]!.identity;
+  const target: ModuleSemanticTarget | null = selectedIdentity.kind==="module" ? selectedIdentity.target
+    : selectedIdentity.kind==="typed" ? {kind:"documentBinding",bindingId:selectedIdentity.bindingId} : null;
+  if(!target)return null;
+  const replacement=shorthandRenameReplacement(view.source.normalizedSource,compiled,rangeIndex(),{...range,target},target,oldName,newName);
+  const expansion: MemberShorthandExpansion={range,
+    left:{identity:labelIdentity,kind:"reference",text:renamesLabel?newName:oldName},
+    right:{identity:backing.identity,kind:"reference",text:renamesLabel?oldName:newName},separator:": "};
+  return replacement?.newName===memberExpansionText(expansion) ? expansion : null;
+};
+
 const provePublicMemberRename = (
   input: MultiDocumentModuleRenameProofInput,
   identity: DocumentQualifiedSemanticIdentity<string>,
@@ -1134,9 +1203,14 @@ const provePublicMemberRename = (
   const direct = shorthand ? analyzeModuleSemanticRename(definingSource.normalizedSource, defining, shorthand, newName) : null;
   const split = direct?.verdict === "ok" ? direct.directRelocation : undefined;
   const splitEdits = direct?.verdict === "ok" ? direct.directEdits : undefined;
-  const expanded = shorthand && !split ? {
-    identity, range: member.range, publicName: newName, internalName: oldName, layer: shorthand.namespace === "layer"
-  } : undefined;
+  let exportExpansion: MemberShorthandExpansion | undefined;
+  if(shorthand && !split){
+    const overlaps=definingView.occurrences.filter(item=>item.range.from===member.range.from&&item.range.to===member.range.to);
+    const backing=overlaps.find(item=>item.kind==="reference"&&item.backingOfExportShorthand&&sameIdentity(item.backingOfExportShorthand,identity));
+    if(overlaps.length!==2||!backing||!overlaps.some(item=>item.kind==="declaration"&&sameIdentity(item.identity,identity)))return null;
+    exportExpansion={range:member.range,left:{identity,kind:"declaration",text:newName},
+      right:{identity:backing.identity,kind:"reference",text:oldName},separator:shorthand.namespace==="layer"?": layer ":": "};
+  }
   const candidates = new Map<DocumentId, MemberCandidateSource>();
   for (const [documentId, occurrences] of bySource) {
     const source = universe.sourceByDocument.get(documentId);
@@ -1151,19 +1225,33 @@ const provePublicMemberRename = (
       candidates.set(documentId, { source, text, edits: splitEdits, direct: split.plan, ids });
       continue;
     }
-    const edits = occurrences.map(({ location, kind }) => ({
-      ...location.range,
-      expectedText: oldName,
-      newText: expanded && kind === "declaration" && documentId === identity.documentId &&
-        location.range.from === expanded.range.from && location.range.to === expanded.range.to
-        ? `${newName}: ${expanded.layer ? "layer " : ""}${oldName}` : newName
-    }))
-      .sort((a, b) => a.from - b.from);
+    const compiled=input.compiledByDocument.get(documentId);
+    if(!compiled)return null;
+    const occurrenceIndex=createDslSemanticOccurrenceIndex(compiled);
+    const view=projectMultiDocumentModuleSemanticDocumentView({source,compiled,occurrenceIndex});
+    if(!view.valid)return null;
+    let moduleRangeIndex: ReturnType<typeof createModuleSemanticRangeIndex> | undefined;
+    const rangeIndex=()=>moduleRangeIndex??=createModuleSemanticRangeIndex(compiled);
+    const expansions:MemberShorthandExpansion[]=[];
+    const edits:MultiDocumentRenameEdit[]=[];
+    for(const {location,kind} of occurrences){
+      const range=location.range;
+      let expanded=exportExpansion&&kind==="declaration"&&documentId===identity.documentId&&
+        range.from===exportExpansion.range.from&&range.to===exportExpansion.range.to ? exportExpansion : undefined;
+      if(!expanded&&kind==="reference"){
+        const call=memberCallShorthandExpansion(compiled,view,occurrenceIndex,rangeIndex,range,identity,oldName,newName);
+        if(call===null)return null;
+        expanded=call;
+      }
+      if(expanded)expansions.push(expanded);
+      edits.push({...range,expectedText:oldName,newText:expanded?memberExpansionText(expanded):newName});
+    }
+    edits.sort((a,b)=>a.from-b.from);
     if (!editsExactlyCover(source, edits, occurrences, identity) ||
         edits.some((edit, index) => index > 0 && edit.from < edits[index - 1]!.to)) return null;
     const text = edits.reduceRight((text, edit) =>
       text.slice(0, edit.from) + edit.newText + text.slice(edit.to), source.normalizedSource);
-    candidates.set(documentId, { source, edits, text });
+    candidates.set(documentId, { source, edits, text, expansions });
   }
 
   let definingCandidate: CompiledDslDocument | null = null;
@@ -1188,8 +1276,7 @@ const provePublicMemberRename = (
     const editedDocument = candidates.get(documentId);
     if (!(split && documentId === identity.documentId && editedDocument
       ? semanticViewSurvivesDirectPublicSplit(oldView, afterView, identity, editedDocument)
-      : semanticViewsSurviveMemberRename(oldView, afterView, editedDocument?.edits ?? [],
-        documentId === identity.documentId ? expanded : undefined))) return null;
+      : semanticViewsSurviveMemberRename(oldView, afterView, editedDocument?.edits ?? [], editedDocument?.expansions))) return null;
     const oldDiagnostics = before.diagnostics.map(d => JSON.stringify([d.severity, d.code ?? null, d.message])).sort();
     const nextDiagnostics = after.diagnostics.map(d => JSON.stringify([d.severity, d.code ?? null, d.message])).sort();
     if (oldDiagnostics.join("\n") !== nextDiagnostics.join("\n")) return null;
@@ -1198,20 +1285,31 @@ const provePublicMemberRename = (
   }
   if (!definingCandidate || [...candidates.keys()].some(documentId => !provedRoots.has(documentId))) return null;
 
-  const exactMember = (compiled: CompiledDslDocument) =>
-    compiled.moduleSemanticAnalysis?.definitions.flatMap(definition => {
+  type ExactMember =
+    | { kind: "parameter"; parameter: ResolvedModuleParameter; target: ModuleSemanticTarget }
+    | { kind: "export"; entry: ResolvedModuleExport | { kind: "layer"; name: string; exportedStatementId: string; ownerModuleDefinitionStatementId: string }; target: ModuleSemanticTarget };
+  const exactMember = (compiled: CompiledDslDocument): ExactMember | undefined =>
+    compiled.moduleSemanticAnalysis?.definitions.flatMap<ExactMember>(definition => {
+      const rootSource = compiled.moduleRuntimeContext?.graph.rootSource;
+      const parameters = rootSource ? definition.parameters.flatMap<ExactMember>(parameter => {
+        const member = exactPublicParameterMember(rootSource, definition, parameter, compiled.statements[definition.statementIndex]);
+        return member && sameIdentity(member.identity, identity) &&
+          compiled.moduleRuntimeContext?.graph.nodes.get(identity.documentId)?.artifact.statementIdByStatementIndex.get(definition.statementIndex) === definition.statementId
+          ? [{ kind: "parameter", parameter: member.parameter, target: member.target }] : [];
+      }) : [];
       const layers = (definition.sourceExportEntries ?? []).flatMap(slot => {
         if (!slot.layerKeywordSpan || definition.identity?.documentId !== identity.documentId ||
             !sameIdentity(publicExportSlotIdentity(identity.documentId, definition, slot), identity) ||
             compiled.statements[slot.targetStatementIndex]?.kind !== "layerDeclaration" ||
             compiled.statementMap?.statementIdByStatementIndex?.get(slot.targetStatementIndex) !== slot.targetStatementId) return [];
         return [{
+          kind: "export" as const,
           entry: { kind: "layer" as const, name: slot.name, exportedStatementId: slot.targetStatementId,
             ownerModuleDefinitionStatementId: definition.statementId },
           target: publicSlotTarget(slot, definition.statementId)
         }];
       });
-      const values = definition.exports.flatMap<{ entry: ResolvedModuleExport; target: ModuleSemanticTarget }>(entry => {
+      const values = definition.exports.flatMap<ExactMember>(entry => {
         if (entry.exportedIdentity?.documentId !== identity.documentId ||
             entry.exportedIdentity.localIdentity !== entry.exportedStatementId ||
             entry.ownerModuleDefinitionStatementId !== definition.statementId) return [];
@@ -1220,26 +1318,33 @@ const provePublicMemberRename = (
           if (!sameIdentity(publicExportSlotIdentity(identity.documentId, definition, slot), identity) ||
               (slot.targetStatementId !== entry.exportedStatementId && !conditionalPointSlotMatches(entry, slot,
                 compiled.statementMap?.statementIdByStatementIndex, compiled.statements)) || slot.name !== entry.name) return [];
-          return [{ entry, target: publicSlotTarget(slot, definition.statementId) }];
+          return [{ kind: "export", entry, target: publicSlotTarget(slot, definition.statementId) }];
         }
         return entry.kind === "geometry" &&
           sameIdentity(publicGeometryMemberIdentity(identity.documentId, entry.exportedStatementId), identity)
-          ? [{ entry, target: { kind: "moduleSource", statementId: entry.exportedStatementId } }]
+          ? [{ kind: "export", entry, target: { kind: "moduleSource", statementId: entry.exportedStatementId } }]
           : [];
       });
-      return [...layers, ...values];
+      return [...parameters, ...layers, ...values];
     })[0];
   const declaration = exactMember(defining);
   const renamed = exactMember(definingCandidate);
   const definingEdits = candidates.get(identity.documentId);
   if (!declaration || !renamed || !definingEdits ||
-      renamed.target.kind !== declaration.target.kind || renamed.entry.kind !== declaration.entry.kind ||
-      renamed.entry.name !== newName ||
-      renamed.entry.exportedStatementId !== declaration.entry.exportedStatementId ||
-      renamed.entry.ownerModuleDefinitionStatementId !== declaration.entry.ownerModuleDefinitionStatementId) return null;
-  if (declaration.entry.kind === "geometry" &&
-      (renamed.entry.kind !== "geometry" || renamed.entry.category !== declaration.entry.category ||
-        renamed.entry.interfaceType !== declaration.entry.interfaceType)) return null;
+      renamed.target.kind !== declaration.target.kind || renamed.kind !== declaration.kind) return null;
+  if (declaration.kind === "parameter") {
+    if (renamed.kind !== "parameter" || renamed.parameter.name !== newName ||
+        renamed.parameter.definitionStatementId !== declaration.parameter.definitionStatementId ||
+        renamed.parameter.parameterIndex !== declaration.parameter.parameterIndex ||
+        renamed.parameter.required !== declaration.parameter.required || renamed.parameter.optional !== declaration.parameter.optional) return null;
+  } else {
+    if (renamed.kind !== "export" || renamed.entry.kind !== declaration.entry.kind ||
+        renamed.entry.name !== newName || renamed.entry.exportedStatementId !== declaration.entry.exportedStatementId ||
+        renamed.entry.ownerModuleDefinitionStatementId !== declaration.entry.ownerModuleDefinitionStatementId) return null;
+    if (declaration.entry.kind === "geometry" &&
+        (renamed.entry.kind !== "geometry" || renamed.entry.category !== declaration.entry.category ||
+          renamed.entry.interfaceType !== declaration.entry.interfaceType)) return null;
+  }
   const result = analyzeModuleSemanticRename(definingSource.normalizedSource, defining, declaration.target, newName,
     { compileCandidate: edited => edited === definingEdits.text ? definingCandidate : null });
   const edits = result.verdict === "ok" ? physicalRenameEdits(result) : null;
