@@ -124,6 +124,38 @@ afterEach(async () => {
   await turn();
 });
 
+describe("#3021 exact current native response reuse",()=>{
+  it("reuses only an actual ordinary response for the identical serialized input",async()=>{
+    const {process,frame,stdin}=fixture();
+    const input={point:{x:1,y:2}},pending=process.request(input);
+    expect(process.reusableEvaluationWireReceipt(input)).toBeUndefined();
+    frame('{"id":1,"payload":{"point":{"x":1,"y":2}}}\n');
+    const payload=await pending;
+    const cached=process.reusableEvaluationWireReceipt(input)!;
+    expect(cached.receipt.payload).toBe(payload);
+    expect(process.verifyWireReceipt(cached.receipt,input,cached.invocation)).toEqual({status:"correlated-native-response"});
+    expect(stdin.writes).toHaveLength(1);
+    expect(process.reusableEvaluationWireReceipt({point:{x:1,y:3}})).toBeUndefined();
+    expect(fixture().process.reusableEvaluationWireReceipt(input)).toBeUndefined();
+    (payload as {point:{x:number}}).point.x=99;
+    expect(process.reusableEvaluationWireReceipt(input)).toBeUndefined();
+  });
+  it("bounds retained evaluations, does not substitute a forged or retired receipt",async()=>{
+    const {process,frame}=fixture();
+    for(let i=1;i<=3;i++){
+      const pending=process.request({value:i});
+      frame(JSON.stringify({id:i,payload:{value:i}})+"\n");
+      await pending;
+    }
+    expect(process.reusableEvaluationWireReceipt({value:1})).toBeUndefined();
+    const cached=process.reusableEvaluationWireReceipt({value:3})!;
+    expect(process.verifyWireReceipt({...cached.receipt},{value:3},cached.invocation)).toEqual({status:"unknown-receipt"});
+    expect(process.reusableEvaluationWireReceipt({value:2})).toBeDefined();
+    process.dispose();
+    expect(process.reusableEvaluationWireReceipt({value:3})).toBeUndefined();
+  });
+});
+
 describe("#3013 native wire receipt", () => {
   it("binds receipt to matched request/response and real serialized input bytes", async()=>{
     const {process,frame,stdin}=fixture();

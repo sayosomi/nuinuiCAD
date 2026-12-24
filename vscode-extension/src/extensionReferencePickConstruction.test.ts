@@ -13,7 +13,10 @@ import {
 import { sourceReferenceText } from "../../src/model/moduleSemanticCandidateBoundary";
 import type { ComputedGeometry } from "../../src/types/geometry";
 import { buildEvaluationOptions } from "../../src/geometry/productionEvaluationContext";
+import { prepareRustEvaluation } from "../../src/geometry/rustEvaluationRunner";
+
 import { realpathSync } from "node:fs";
+import { act,renderHook } from "@testing-library/react";
 import * as vscode from "vscode";
 import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
@@ -21,12 +24,25 @@ import { dirname, join } from "node:path";
 import { describe, expect, inject, it, vi } from "vitest";
 import { isLastGoodDslDocument, type LastGoodDslDocument } from "@nuinuicad/nui-language/document";
 import { type CompiledDslDocument } from "@nuinuicad/nui-language";
-import { startVscodeReferencePickCanvasSession } from "../../src/vscode/referencePickCanvasSession";
+import { referencePickHoverForCanvasOption,startVscodeReferencePickCanvasSession } from "../../src/vscode/referencePickCanvasSession";
+import { useVSCodeReferencePickSession } from "../../src/vscode/useVSCodeReferencePickSession";
 import { evaluationPayloadToResult } from "../../src/geometry/evaluationPayload";
 import { projectVscodeMultiDocumentCanvasRuntime } from "../../src/vscode/multiDocumentRuntimeTransport";
 import type { EvaluationPayload } from "../../src/geometry/evaluationPayload";
 
 import { documentMeasurementFixture, library, setupNative } from "./extensionReferencePickNativeFixture";
+
+/** Corrupt the actual retained opening receipt, not a hypothetical future
+ * confirmation evaluation which the authoring contract no longer requests. */
+const corruptCurrentPickReceipt=(compiled:LastGoodDslDocument)=>{
+  const input=prepareRustEvaluation(compiled.document.elements,buildEvaluationOptions({compiledDocument:compiled,evaluationLimitIndex:compiled.document.evaluationLimitIndex,purpose:"canvas-authoring"}));
+  const cached=mocks.actualNativeRustProcess!.reusableEvaluationWireReceipt(input.input);
+  expect(cached).toBeDefined();
+  const row=(cached!.receipt.payload as EvaluationPayload).computedGeometry.find(item=>item.kind==="point");
+  if(row?.kind!=="point")throw Error("Expected native point receipt");
+  row.x+=1e-12;
+};
+
 
 describe("#3013 common native publication evidence on a registered source edit", () => {
   it("observes real Rust publications for a saved graph without replacing the current admission", async()=>{
@@ -166,7 +182,7 @@ describe("#2570 S2a registered transformCopy slot command (contract fixture)", (
         const ref=pick.numericCandidates?.find(candidate=>sourceReferenceText(candidate.reference,true)==="Guide"&&candidate.properties.includes("startAngleDeg"));expect(ref).toBeDefined();
         const retired=waitForPickRetirement(idle);await emit(pick);
         const wire=vi.spyOn(mocks.actualNativeRustProcess!,"requestWithWireReceipt");
-        try{await emit({...pick,status:"confirmed",resultKind:"numericProperty",reference:ref!.reference,property:"startAngleDeg"});await retired;expect(wire).toHaveBeenCalledTimes(2);}finally{wire.mockRestore();}
+        try{await emit({...pick,status:"confirmed",resultKind:"numericProperty",reference:ref!.reference,property:"startAngleDeg"});await retired;expect(wire).toHaveBeenCalledTimes(0);}finally{wire.mockRestore();}
         const expected=raw.slice(0,from)+replacement+raw.slice(from+1);expect(doc.getText()).toBe(expected);expect(patches).toEqual([{from,to:from+1,text:replacement}]);
         const completed=await currentCompleted(expected),ev=evaluationPayloadToResult(await rust.evaluate(completed.document.elements,buildEvaluationOptions({compiledDocument:completed,evaluationLimitIndex:undefined})));
         expect(ev.errors).toEqual([]);
@@ -314,7 +330,7 @@ describe("#2570 S2a registered transformCopy slot command (contract fixture)", (
         const retired=waitForPickRetirement(idle);await emit(pick);
         const actualWire=mocks.actualNativeRustProcess&&vi.spyOn(mocks.actualNativeRustProcess,"requestWithWireReceipt");
         try{await emit({...pick,status:"confirmed",resultKind:"geometry",references:refs.map(ref=>ref!)});await retired;
-          if(native)expect(actualWire).toHaveBeenCalledTimes(2);
+          if(native)expect(actualWire).toHaveBeenCalledTimes(0);
         }finally{actualWire?.mockRestore();}
         const expected=raw.slice(0,from)+replacement+raw.slice(from+header.length);expect(doc.getText()).toBe(expected);expect(patches).toEqual([{from,to:from+header.length,text:replacement}]);
         const completed=await currentCompleted(expected),ev=evaluationPayloadToResult(await rust.evaluate(completed.document.elements,buildEvaluationOptions({compiledDocument:completed,evaluationLimitIndex:undefined})));
@@ -346,7 +362,7 @@ describe("#2570 S2a registered transformCopy slot command (contract fixture)", (
         const retired=waitForPickRetirement(idle);await emit(pick);
         const actualWire=mocks.actualNativeRustProcess&&vi.spyOn(mocks.actualNativeRustProcess,"requestWithWireReceipt");
         try{await emit({...pick,status:"confirmed",resultKind:"geometry",references:refs.map(ref=>ref!)});await retired;
-          if(native)expect(actualWire).toHaveBeenCalledTimes(2);
+          if(native)expect(actualWire).toHaveBeenCalledTimes(0);
         }finally{actualWire?.mockRestore();}
         const expected=raw.slice(0,from)+replacement+raw.slice(from+header.length);expect(doc.getText()).toBe(expected);expect(patches).toEqual([{from,to:from+header.length,text:replacement}]);
         const completed=await currentCompleted(expected),ev=evaluationPayloadToResult(await rust.evaluate(completed.document.elements,buildEvaluationOptions({compiledDocument:completed,evaluationLimitIndex:undefined})));
@@ -372,20 +388,21 @@ describe("#2570 S2a registered transformCopy slot command (contract fixture)", (
       await setupNative(raw,from+1,old,async({doc,runAndWaitForPickStart,emit,patches,pickListenerCount,waitForPickRetirement,currentCompleted,rust,undo,host,editor,acknowledge})=>{
         const idle=pickListenerCount();const req=await runAndWaitForPickStart();
         const pick=req.graphSnapshot!.result,selected=pick.candidateReferences.find(ref=>sourceReferenceText(ref,true)===next);expect(selected).toBeDefined();
-        const validate=trackMock(vi.spyOn(host,"verifyOccupiedConstructionReferencePickCompletion"));
+        const validate=native?trackMock(vi.spyOn(host,"verifyCompletedReferencePickAuthoringEdit")):trackMock(vi.spyOn(host,"verifyOccupiedConstructionReferencePickCompletion"));
         const whole=!extend&&req.targetProof?.oldText==="[A#end, B#start]";
         const fixed=whole?pick.candidateReferences.find(ref=>sourceReferenceText(ref,true)==="B#start"):undefined;
         if(whole)expect(fixed).toBeDefined();
         const retired=waitForPickRetirement(idle);await emit(pick);
         const actualWire=mocks.actualNativeRustProcess&&vi.spyOn(mocks.actualNativeRustProcess,"requestWithWireReceipt");
         try{await emit({...pick,status:"confirmed",resultKind:"geometry",references:whole?[selected!,fixed!]:[selected!]});await retired;
-          if(native&&operation!=="offpath")expect(actualWire).toHaveBeenCalledTimes(2);
+          if(native)expect(actualWire).toHaveBeenCalledTimes(0);
         }finally{actualWire?.mockRestore();}
-        expect(await validate.mock.results.at(-1)?.value).toBe(operation!=="offpath");
-        if(operation==="offpath"){expect(doc.getText()).toBe(raw);expect(patches).toEqual([]);return;}
+        expect(await validate.mock.results.at(-1)?.value).toBe(native||operation!=="offpath");
+        if(operation==="offpath"&&!native){expect(doc.getText()).toBe(raw);expect(patches).toEqual([]);return;}
         const expected=raw.slice(0,from)+next+raw.slice(from+old.length);expect(doc.getText()).toBe(expected);expect(patches).toEqual([whole?{from:from-1,to:from-1+"[A#end, B#start]".length,text:"[Use.Edge#end, B#start]"}:{from,to:from+old.length,text:next}]);
         const compiled=await currentCompleted(expected),ev=evaluationPayloadToResult(await rust.evaluate(compiled.document.elements,buildEvaluationOptions({compiledDocument:compiled,evaluationLimitIndex:undefined})));
-        expect(ev.errors).toEqual([]);expect(compiled.typedDependencyGraph?.transformationPlans.some(plan=>plan.ownerIds.some(id=>ev.computedGeometry.get(id)?.name==="Edge"))).toBe(true);
+        if(operation==="offpath"){expect(ev.errors.length).toBeGreaterThan(0);}
+        else{expect(ev.errors).toEqual([]);expect(compiled.typedDependencyGraph?.transformationPlans.some(plan=>plan.ownerIds.some(id=>ev.computedGeometry.get(id)?.name==="Edge"))).toBe(true);}
         const anchor=doc.positionAt(from+1);Object.assign(editor.selection,{anchor,active:anchor,start:anchor,end:anchor,isEmpty:true});editor.selections=[editor.selection];await acknowledge();
         const reopenedIdle=pickListenerCount();const reopened=await runAndWaitForPickStart();expect(reopened.requestId).not.toBe(req.requestId);
         const result=reopened.graphSnapshot!.result,original=result.candidateReferences.find(ref=>sourceReferenceText(ref,true)===old);expect(original).toBeDefined();
@@ -445,7 +462,7 @@ describe("#2570 S2a registered transformCopy slot command (contract fixture)", (
         const retired=waitForPickRetirement(idle);await emit(pick);
         const actualWire=mocks.actualNativeRustProcess&&vi.spyOn(mocks.actualNativeRustProcess,"requestWithWireReceipt");
         try{await emit({...pick,status:"confirmed",resultKind:"geometry",references:[ref!]});await retired;
-          if(native)expect(actualWire).toHaveBeenCalledTimes(2);
+          if(native)expect(actualWire).toHaveBeenCalledTimes(0);
         }finally{actualWire?.mockRestore();}
         const expected=raw.slice(0,from)+"C"+raw.slice(from+1);expect(doc.getText()).toBe(expected);expect(patches).toEqual([{from,to:from+1,text:"C"}]);
         const completed=await currentCompleted(expected),ev=evaluationPayloadToResult(await rust.evaluate(completed.document.elements,buildEvaluationOptions({compiledDocument:completed,evaluationLimitIndex:undefined})));
@@ -471,7 +488,7 @@ describe("#2570 S2a registered transformCopy slot command (contract fixture)", (
       const pick=request.graphSnapshot?.result;if(pick?.status!=="started")throw Error("No canonical partial repair candidate");
       const ref=pick.candidateReferences.find(ref=>sourceReferenceText(ref,true)===replacement);expect(ref).toBeDefined();
       const wire=vi.spyOn(mocks.actualNativeRustProcess!,"requestWithWireReceipt"),retired=waitForPickRetirement(idle);
-      try{await emit(pick);await emit({...pick,status:"confirmed",resultKind:"geometry",references:[ref!]});await retired;expect(wire).toHaveBeenCalledTimes(2);}finally{wire.mockRestore();}
+      try{await emit(pick);await emit({...pick,status:"confirmed",resultKind:"geometry",references:[ref!]});await retired;expect(wire).toHaveBeenCalledTimes(0);}finally{wire.mockRestore();}
       const filled=raw.slice(0,from)+replacement+raw.slice(from+old.length);
       expect(doc.getText()).toBe(filled);expect(patches).toEqual([{from,to:from+old.length,text:replacement}]);
       const compiled=await currentCompleted(filled),result=evaluationPayloadToResult(await rust.evaluate(compiled.document.elements,buildEvaluationOptions({compiledDocument:compiled,evaluationLimitIndex:undefined})));
@@ -519,7 +536,7 @@ describe("#2570 S2a registered transformCopy slot command (contract fixture)", (
         const wire=vi.spyOn(mocks.actualNativeRustProcess!,"requestWithWireReceipt");
         const retired=waitForPickRetirement(idle);await emit(pick);
         await emit({...pick,status:"confirmed",resultKind:"geometry",references:selected.map(ref=>ref!)});await retired;
-        expect(wire).toHaveBeenCalledTimes(2);
+        expect(wire).toHaveBeenCalledTimes(0);
         const edited=raw.slice(0,from)+replacement+raw.slice(from+old.length);
         expect(doc.getText()).toBe(edited);expect(patches).toHaveLength(1);
         const compiled=await currentCompleted(edited),evaluation=evaluationPayloadToResult(await rust.evaluate(compiled.document.elements,buildEvaluationOptions({compiledDocument:compiled,evaluationLimitIndex:undefined})));
@@ -569,7 +586,7 @@ describe("#2570 S2a registered transformCopy slot command (contract fixture)", (
         const wire=vi.spyOn(mocks.actualNativeRustProcess!,"requestWithWireReceipt");
         const retired=waitForPickRetirement(idle);await emit(pick);
         await emit({...pick,status:"confirmed",resultKind:"geometry",references:selected.map(ref=>ref!)});await retired;
-        expect(wire).toHaveBeenCalledTimes(2);
+        expect(wire).toHaveBeenCalledTimes(0);
         const edited=raw.slice(0,from)+replacement+raw.slice(from+old.length);
         expect(doc.getText()).toBe(edited);expect(patches).toHaveLength(1);
         if(mode==="partial")await currentDraftAt(edited.indexOf("<?>"));
@@ -1110,7 +1127,7 @@ describe("#2570 S2a registered transformCopy slot command (contract fixture)", (
         const wire=vi.spyOn(mocks.actualNativeRustProcess!,"requestWithWireReceipt");
         const retired=waitForPickRetirement(idle);await emit(pick);
         await emit({...pick,status:"confirmed",resultKind:"geometry",references:[selected]});await retired;
-        expect(wire).toHaveBeenCalledTimes(2);
+        expect(wire).toHaveBeenCalledTimes(0);
         const edited=raw.slice(0,from)+replacement+raw.slice(from+previous.length);
         expect(doc.getText()).toBe(edited);
         expect(patches).toHaveLength(1);
@@ -1140,7 +1157,7 @@ describe("#2570 S2a registered transformCopy slot command (contract fixture)", (
         const names=kind==="single"?["A"]:["A","B"],refs=names.map(name=>pick.candidateReferences.find(ref=>sourceReferenceText(ref,true)===name));
         expect(refs.every(Boolean)).toBe(true);
         const wire=vi.spyOn(mocks.actualNativeRustProcess!,"requestWithWireReceipt"),retired=waitForPickRetirement(idle);
-        try{await emit(pick);await emit({...pick,status:"confirmed",resultKind:"geometry",references:refs.map(ref=>ref!)});await retired;expect(wire).toHaveBeenCalledTimes(2);}finally{wire.mockRestore();}
+        try{await emit(pick);await emit({...pick,status:"confirmed",resultKind:"geometry",references:refs.map(ref=>ref!)});await retired;expect(wire).toHaveBeenCalledTimes(0);}finally{wire.mockRestore();}
         const replacement=kind==="single"?"A":"[A, B]",edited=raw.slice(0,from)+replacement+raw.slice(from);
         expect(doc.getText()).toBe(edited);expect(patches).toEqual([{from,to:from,text:replacement}]);
         const compiled=await currentCompleted(edited),result=evaluationPayloadToResult(await rust.evaluate(compiled.document.elements,buildEvaluationOptions({compiledDocument:compiled,evaluationLimitIndex:undefined})));
@@ -1161,7 +1178,7 @@ describe("#2570 S2a registered transformCopy slot command (contract fixture)", (
         if(pick?.status!=="started")throw Error("No occupied sibling candidate");
         const ref=pick.candidateReferences.find(ref=>sourceReferenceText(ref,true)==="C");expect(ref).toBeDefined();
         const wire=vi.spyOn(mocks.actualNativeRustProcess!,"requestWithWireReceipt"),retired=waitForPickRetirement(idle);
-        try{await emit(pick);await emit({...pick,status:"confirmed",resultKind:"geometry",references:[ref!]});await retired;expect(wire).toHaveBeenCalledTimes(2);}finally{wire.mockRestore();}
+        try{await emit(pick);await emit({...pick,status:"confirmed",resultKind:"geometry",references:[ref!]});await retired;expect(wire).toHaveBeenCalledTimes(0);}finally{wire.mockRestore();}
         const edited=raw.slice(0,from)+"C"+raw.slice(from+1);
         expect(doc.getText()).toBe(edited);expect(patches).toEqual([{from,to:from+1,text:"C"}]);
         await currentDraftAt(blank);await undo();expect(doc.getText()).toBe(raw);await redo();expect(doc.getText()).toBe(edited);
@@ -1180,39 +1197,30 @@ describe("#2570 S2a registered transformCopy slot command (contract fixture)", (
         if(pick?.status!=="started")throw Error("No comment-adjacent canonical blank");
         const ref=pick.candidateReferences.find(ref=>sourceReferenceText(ref,true)==="A");expect(ref).toBeDefined();
         const wire=vi.spyOn(mocks.actualNativeRustProcess!,"requestWithWireReceipt"),retired=waitForPickRetirement(idle);
-        try{await emit(pick);await emit({...pick,status:"confirmed",resultKind:"geometry",references:[ref!]});await retired;expect(wire).toHaveBeenCalledTimes(2);}finally{wire.mockRestore();}
+        try{await emit(pick);await emit({...pick,status:"confirmed",resultKind:"geometry",references:[ref!]});await retired;expect(wire).toHaveBeenCalledTimes(0);}finally{wire.mockRestore();}
         const edited=raw.slice(0,from)+"A"+raw.slice(from);
         expect(doc.getText()).toBe(edited);expect(patches).toEqual([{from,to:from,text:"A"}]);await currentCompleted(edited);
         await undo();expect(doc.getText()).toBe(raw);await redo();expect(doc.getText()).toBe(edited);
       },undefined,undefined,undefined,undefined,{nativeTransition:true});
     },60000);
 
-  // Actual operation boundary negative controls. The frame verifier is not
-  // bypassed by a mock result; the test interposes only on real wire custody.
+  // Real process custody is required for opening/current candidates, not
+  // two more full evaluations at Source confirmation.
   it.each(["occupied","release","partial"].flatMap(editState=>
-    ["valid","corrupt-first","corrupt-second","replay","saved-stale","retired-before-write"].map(mode=>({editState,mode}))))(
-    "#3012 native ordinary controls $editState $mode",async({editState,mode})=>{
+    ["valid","corrupt-opening","replay-opening","corrupt-retained","saved-stale","retired-before-write"].map(mode=>({editState,mode}))))(
+    "#3022 native ordinary authoring controls $editState $mode",async({editState,mode})=>{
       const form=editState==="occupied"?"line Work=segment(start:A,end:B)":
         editState==="release"?"line Work=segment(start:<?>,end:B)":"line Work=segment(start:<?>,end:<?>)";
       const raw=ordinaryConstructionFixture(form,true);
       const old=editState==="occupied"?"A":"<?>";
       const from=raw.indexOf("start:"+old,raw.indexOf(" Work"))+6;
-      await setupNative(raw,from,old,async({doc,editor,runAndWaitForPickStart,emit,patches,pickListenerCount,waitForPickRetirement,savedPath,undo,redo})=>{
-        const idle=pickListenerCount(),request=await runAndWaitForPickStart();
-        const pick=request.graphSnapshot?.result;
-        if(pick?.status!=="started")throw Error("Missing native ordinary graph");
-        const selected=pick.candidateReferences.find(ref=>sourceReferenceText(ref,true)==="C");
-        if(!selected)throw Error("Missing candidate C");
-        const process=mocks.actualNativeRustProcess!;
-        const actual=process.requestWithWireReceipt.bind(process);
+      await setupNative(raw,from,old,async({doc,editor,run,replies,runAndWaitForPickStart,emit,patches,pickListenerCount,waitForPickRetirement,savedPath,undo,redo})=>{
+        const process=mocks.actualNativeRustProcess!,actual=process.requestWithWireReceipt.bind(process);
         const saved=await readFile(savedPath,"utf8");
-        let count=0;
         const spy=vi.spyOn(process,"requestWithWireReceipt").mockImplementation(async(input,invocation)=>{
-          const ordinal=++count;
-          const prior=mode==="replay"&&ordinal===1?await actual(input,{}):undefined;
+          const prior=mode==="replay-opening"?await actual(input,{}):undefined;
           const receipt=await actual(input,invocation);
-          if(mode==="saved-stale"&&ordinal===2)await writeFile(savedPath,saved+"\n");
-          if(mode==="corrupt-first"&&ordinal===1||mode==="corrupt-second"&&ordinal===2){
+          if(mode==="corrupt-opening"){
             const row=(receipt.payload as EvaluationPayload).computedGeometry.find(row=>row.kind==="point");
             if(row?.kind!=="point")throw Error("No point publication");
             row.x+=1e-12;
@@ -1220,21 +1228,38 @@ describe("#2570 S2a registered transformCopy slot command (contract fixture)", (
           return prior??receipt;
         });
         try{
+          if(mode==="corrupt-opening"||mode==="replay-opening"){
+            mocks.showErrorMessage.mockClear();
+            await run();
+            await vi.waitFor(()=>expect(mocks.showErrorMessage).toHaveBeenCalled(),{timeout:10000});
+            expect(replies().filter(message=>message.type==="referencePickStartRequest").some(message=>message.graphSnapshot?.result.status==="started")).toBe(false);
+            expect(patches).toEqual([]);expect(doc.getText()).toBe(raw);
+            return;
+          }
+          const idle=pickListenerCount(),request=await runAndWaitForPickStart(),pick=request.graphSnapshot?.result;
+          if(pick?.status!=="started")throw Error("Missing native ordinary graph");
+          const selected=pick.candidateReferences.find(ref=>sourceReferenceText(ref,true)==="C");
+          expect(selected).toBeDefined();expect(spy).toHaveBeenCalledTimes(1);
+          if(mode==="corrupt-retained"){
+            const receipt=await spy.mock.results[0]!.value;
+            const row=(receipt.payload as EvaluationPayload).computedGeometry.find(item=>item.kind==="point");
+            if(row?.kind!=="point")throw Error("No point publication");
+            row.x+=1e-12;
+          }
+          spy.mockClear();
           const retired=waitForPickRetirement(idle);await emit(pick);
           let reachedFocus=false;
-          if(mode==="retired-before-write")mocks.showTextDocument.mockImplementationOnce(async()=>{
-            reachedFocus=true;process.dispose();return editor;
+          if(mode==="retired-before-write"||mode==="saved-stale")mocks.showTextDocument.mockImplementationOnce(async()=>{
+            reachedFocus=true;
+            if(mode==="retired-before-write")process.dispose();else await writeFile(savedPath,saved+"\n");
+            return editor;
           });
-          await emit({...pick,status:"confirmed",resultKind:"geometry",references:[selected]});await retired;
-          expect(count).toBe(2);
-          if(mode==="retired-before-write"){expect(reachedFocus).toBe(true);expect(editor.edit).not.toHaveBeenCalled();}
-
+          await emit({...pick,status:"confirmed",resultKind:"geometry",references:[selected!]});await retired;
+          expect(spy).not.toHaveBeenCalled();
+          if(mode==="retired-before-write"||mode==="saved-stale"){expect(reachedFocus).toBe(true);expect(editor.edit).not.toHaveBeenCalled();}
           expect(doc.getText()).toBe(mode==="valid"?raw.slice(0,from)+"C"+raw.slice(from+old.length):raw);
           expect(patches).toHaveLength(mode==="valid"?1:0);
-          if(mode==="valid"){
-            const edited=doc.getText();await undo();expect(doc.getText()).toBe(raw);
-            await redo();expect(doc.getText()).toBe(edited);
-          }
+          if(mode==="valid"){const edited=doc.getText();await undo();expect(doc.getText()).toBe(raw);await redo();expect(doc.getText()).toBe(edited);}
         }finally{
           spy.mockRestore();
           if(mode==="saved-stale")await writeFile(savedPath,saved);
@@ -1699,7 +1724,7 @@ describe("#2570 S2a registered transformCopy slot command (contract fixture)", (
         return result;
       };
       const wire=mocks.actualNativeRustProcess&&vi.spyOn(mocks.actualNativeRustProcess,"requestWithWireReceipt");
-      try{await emit({...started,status:"confirmed",resultKind:"geometry",references:[selected!]});await retired;if(native)expect(wire).toHaveBeenCalledTimes(2);}finally{wire?.mockRestore();}
+      try{await emit({...started,status:"confirmed",resultKind:"geometry",references:[selected!]});await retired;if(native)expect(wire).toHaveBeenCalledTimes(0);}finally{wire?.mockRestore();}
       if(mode!=="valid"){expect(intervened).toBe(true);expect(decoded).toBe(true);expect(patches).toEqual([]);expect(doc.getText()).toBe(source);}
       else{
         expect(patches).toEqual([{from:at,to:at+old.length,text:"B"}]);
@@ -1753,7 +1778,7 @@ describe("#2570 S2a registered transformCopy slot command (contract fixture)", (
           const selected=started.candidateReferences.find(ref=>sourceReferenceText(ref,true)===picks[ordinal]);expect(selected).toBeDefined();
           await emit(started);const retired=waitForPickRetirement(idle);
           const wire=mocks.actualNativeRustProcess&&vi.spyOn(mocks.actualNativeRustProcess,"requestWithWireReceipt");
-          try{await emit({...started,status:"confirmed",resultKind:"geometry",references:[selected!]});await retired;if(native)expect(wire).toHaveBeenCalledTimes(2);}finally{wire?.mockRestore();}
+          try{await emit({...started,status:"confirmed",resultKind:"geometry",references:[selected!]});await retired;if(native)expect(wire).toHaveBeenCalledTimes(0);}finally{wire?.mockRestore();}
           expected=expected.slice(0,at)+picks[ordinal]+expected.slice(at+3);edits.push({from:at,to:at+3,text:picks[ordinal]!});
           expect(doc.getText()).toBe(expected);expect(patches).toEqual(edits);
         }
@@ -2196,7 +2221,7 @@ describe("#2570 S2a registered transformCopy slot command (contract fixture)", (
         return {...real,computedGeometry:real.computedGeometry.filter(row=>row.elementId!==id)};
       };
         await emit({...pick,status:"confirmed",resultKind:"geometry",references:[selected!]});await retired;
-        if(native)expect(actualWire).toHaveBeenCalledTimes(2);else expect(calls).toBe(2);
+        if(native)expect(actualWire).toHaveBeenCalledTimes(0);else expect(calls).toBe(2);
       }finally{mocks.evaluateRust=original;actualWire?.mockRestore();}
       expect(doc.getText()).toBe(forged?source:source.slice(0,from)+replacement+source.slice(from+old.length));
       expect(patches).toHaveLength(forged?0:1);
@@ -2235,7 +2260,7 @@ describe("#2570 S2a registered transformCopy slot command (contract fixture)", (
         return {...real,computedGeometry:real.computedGeometry.filter(row=>row.elementId!==id)};
       };
         await emit({...pick,status:"confirmed",resultKind:"geometry",references:[selected!]});await retired;
-        if(native)expect(actualWire).toHaveBeenCalledTimes(2);else expect(calls).toBe(2);
+        if(native)expect(actualWire).toHaveBeenCalledTimes(0);else expect(calls).toBe(2);
       }finally{mocks.evaluateRust=original;actualWire?.mockRestore();}
       expect(doc.getText()).toBe(mode==="forge"?source:source.slice(0,from)+replacement+source.slice(from+3));
       expect(patches).toHaveLength(mode==="forge"?0:1);
@@ -2265,7 +2290,7 @@ describe("#2570 S2a registered transformCopy slot command (contract fixture)", (
       const retired=waitForPickRetirement(idle);await emit(result);
       const actualWire=mocks.actualNativeRustProcess&&vi.spyOn(mocks.actualNativeRustProcess,"requestWithWireReceipt");
       try{await emit({...result,status:"confirmed",resultKind:"geometry",references:[selected!]});await retired;
-        if(native)expect(actualWire).toHaveBeenCalledTimes(2);
+        if(native)expect(actualWire).toHaveBeenCalledTimes(0);
       }finally{actualWire?.mockRestore();}
       const filled=source.slice(0,from)+"NewLine"+source.slice(from+7);expect(doc.getText()).toBe(filled);expect(patches).toEqual([{from,to:from+7,text:"NewLine"}]);
       const after=await evaluate((await currentDraftAt(filled.indexOf("<?>"))).compiled);expect(after).toEqual(before);
@@ -2299,7 +2324,7 @@ describe("#2570 S2a registered transformCopy slot command (contract fixture)", (
         const retired=waitForPickRetirement(idle);await emit(result);
         const actualWire=mocks.actualNativeRustProcess&&vi.spyOn(mocks.actualNativeRustProcess,"requestWithWireReceipt");
         try{await emit({...result,status:"confirmed",resultKind:"geometry",references:[selected!]});await retired;
-          if(native)expect(actualWire).toHaveBeenCalledTimes(2);
+          if(native)expect(actualWire).toHaveBeenCalledTimes(0);
         }finally{actualWire?.mockRestore();}
         const filled=source.slice(0,start)+"New"+source.slice(start+old.length);expect(doc.getText()).toBe(filled);expect(patches).toEqual([{from:start,to:start+old.length,text:"New"}]);
         const completed=await currentCompleted(filled),evaluation=evaluationPayloadToResult(await rust.evaluate(completed.document.elements,buildEvaluationOptions({compiledDocument:completed,evaluationLimitIndex:undefined})));
@@ -2363,7 +2388,7 @@ describe("#2570 S2a registered transformCopy slot command (contract fixture)", (
       const retired=waitForPickRetirement(idle);await emit(result);
       const actualWire=mocks.actualNativeRustProcess&&vi.spyOn(mocks.actualNativeRustProcess,"requestWithWireReceipt");
       try{await emit({...result,status:"confirmed",resultKind:"geometry",references:[selected!]});await retired;
-        if(native)expect(actualWire).toHaveBeenCalledTimes(2);
+        if(native)expect(actualWire).toHaveBeenCalledTimes(0);
       }finally{actualWire?.mockRestore();}
       const filled=source.slice(0,from)+name+source.slice(from+3);expect(doc.getText()).toBe(filled);expect(patches).toEqual([{from,to:from+3,text:name}]);
       const completed=await currentCompleted(filled),evaluation=evaluationPayloadToResult(await rust.evaluate(completed.document.elements,buildEvaluationOptions({compiledDocument:completed,evaluationLimitIndex:undefined})));
@@ -2399,7 +2424,7 @@ describe("#2570 S2a registered transformCopy slot command (contract fixture)", (
           {...row,length:999}:row)};
       };
       await emit({...result,status:"confirmed",resultKind:"geometry",references:[selected!]});await retired;
-      if(native)expect(actualWire).toHaveBeenCalledTimes(2);else expect(calls).toBe(2);
+      if(native)expect(actualWire).toHaveBeenCalledTimes(0);else expect(calls).toBe(2);
       }finally{mocks.evaluateRust=original;actualWire?.mockRestore();}
       if(forged){expect(doc.getText()).toBe(source);expect(patches).toEqual([]);return;}
       const filled=source.slice(0,from)+name+source.slice(from+4);expect(doc.getText()).toBe(filled);expect(patches).toEqual([{from,to:from+4,text:name}]);
@@ -2553,7 +2578,7 @@ describe("#2570 S2a registered transformCopy slot command (contract fixture)", (
         const result=request.graphSnapshot!.result,selected=result.candidateReferences.find(ref=>ref.base==="C");expect(selected).toBeDefined();
         const retired=waitForPickRetirement(idle);await emit(result);
         const wire=mocks.actualNativeRustProcess&&vi.spyOn(mocks.actualNativeRustProcess,"requestWithWireReceipt");
-        try{await emit({...result,status:"confirmed",resultKind:"geometry",references:[selected!]});await retired;if(native)expect(wire).toHaveBeenCalledTimes(2);}finally{wire?.mockRestore();}
+        try{await emit({...result,status:"confirmed",resultKind:"geometry",references:[selected!]});await retired;if(native)expect(wire).toHaveBeenCalledTimes(0);}finally{wire?.mockRestore();}
         const filled=source.slice(0,from)+"C"+source.slice(from+old.length);expect(doc.getText()).toBe(filled);expect(patches).toEqual([{from,to:from+old.length,text:"C"}]);
         const complete=await currentCompleted(filled),evaluation=evaluationPayloadToResult(await rust.evaluate(complete.document.elements,buildEvaluationOptions({compiledDocument:complete,evaluationLimitIndex:undefined})));
         expect(evaluation.errors).toEqual([]);const trials=[...evaluation.computedGeometry.values()].filter(row=>row.name==="Trial");expect(trials).toHaveLength(6);
@@ -2583,7 +2608,7 @@ describe("#2570 S2a registered transformCopy slot command (contract fixture)", (
         const refs=[a,c].map(name=>result.candidateReferences.find(ref=>ref.base===name));expect(refs.every(Boolean)).toBe(true);
         const retired=waitForPickRetirement(idle);await emit(result);
         const wire=mocks.actualNativeRustProcess&&vi.spyOn(mocks.actualNativeRustProcess,"requestWithWireReceipt");
-        try{await emit({...result,status:"confirmed",resultKind:"geometry",references:refs});await retired;if(native)expect(wire).toHaveBeenCalledTimes(2);}finally{wire?.mockRestore();}
+        try{await emit({...result,status:"confirmed",resultKind:"geometry",references:refs});await retired;if(native)expect(wire).toHaveBeenCalledTimes(0);}finally{wire?.mockRestore();}
         const replacement=`[${a}, ${c}]`,filled=source.slice(0,from)+replacement+source.slice(from+old.length);expect(doc.getText()).toBe(filled);expect(patches).toEqual([{from,to:from+old.length,text:replacement}]);
         const completed=await currentCompleted(filled),evaluation=evaluationPayloadToResult(await rust.evaluate(completed.document.elements,buildEvaluationOptions({compiledDocument:completed,evaluationLimitIndex:undefined})));
         expect(evaluation.errors).toEqual([]);expect([...evaluation.computedGeometry.values()].find(row=>row.name==="Out")).toMatchObject({kind:kind==="point"?"polyline":"joinedPath",length:kind==="point"?20:30});
@@ -2617,7 +2642,7 @@ describe("#2570 S2a registered transformCopy slot command (contract fixture)", (
           const replacement=index===0?a:c,ref=result.candidateReferences.find(ref=>ref.base===replacement);expect(ref).toBeDefined();
           const retired=waitForPickRetirement(idle);await emit(result);
           const wire=mocks.actualNativeRustProcess&&vi.spyOn(mocks.actualNativeRustProcess,"requestWithWireReceipt");
-          try{await emit({...result,status:"confirmed",resultKind:"geometry",references:[ref!]});await retired;if(native)expect(wire).toHaveBeenCalledTimes(2);}finally{wire?.mockRestore();}
+          try{await emit({...result,status:"confirmed",resultKind:"geometry",references:[ref!]});await retired;if(native)expect(wire).toHaveBeenCalledTimes(0);}finally{wire?.mockRestore();}
           filled=filled.slice(0,from)+replacement+filled.slice(from+3);expected.push({from,to:from+3,text:replacement});
           expect(doc.getText()).toBe(filled);expect(patches).toEqual(expected);
         }
@@ -2709,7 +2734,7 @@ describe("#3013 compiler-owned change seeds across Module argument occurrences",
   });
 });
 
-it.each(["valid","first","second","both","branch","replay-first","replay-second","replay-both"] as const)("#3013 registered Module argument Pick uses actual verified native transition for inline geometry and retained sibling %s",async(mode)=>{
+it.each(["valid","branch","corrupt-retained","replay-opening"] as const)("#3022 registered Module argument uses current native candidates, including branch changes %s",async(mode)=>{
   const lib=["nui 1","export module Nested(base:point) {",
     "point Mark=offset(from:base,dx:2,dy:4)", 'text Caption=label(text:"x=${base#x}",anchor:(1,2),size:3)',
     'text Inline=label(text:"inline",anchor:base+(1,2),size:3)',
@@ -2719,38 +2744,38 @@ it.each(["valid","first","second","both","branch","replay-first","replay-second"
     "point OtherBase=coordinate(x:80,y:30)","instance Work=lib::Shape(base:Old)","instance Other=lib::Shape(base:OtherBase)",
     "point Read=offset(from:Work.Mark,dx:1,dy:1)","point Keep=offset(from:Other.Mark,dx:1,dy:1)"].join("\n");
   const from=source.indexOf("base:Old")+5;
-  await setupNative(source,from,"Old",async({doc,runAndWaitForPickStart,emit,pickListenerCount,waitForPickRetirement,patches,undo,currentCompleted,rust})=>{
+  await setupNative(source,from,"Old",async({doc,run,replies,runAndWaitForPickStart,emit,pickListenerCount,waitForPickRetirement,patches,undo,currentCompleted,rust})=>{
     const before=await currentCompleted(source);
-    const idle=pickListenerCount();
-    const request=await runAndWaitForPickStart();
-    const pick=request.graphSnapshot?.result;
+    const process=mocks.actualNativeRustProcess!,actual=process.requestWithWireReceipt.bind(process);
+    if(mode==="replay-opening"){
+      const wire=vi.spyOn(process,"requestWithWireReceipt").mockImplementation(async(input,invocation)=>{
+        const earlier=await actual(input,{});await actual(input,invocation);return earlier;
+      });
+      mocks.showErrorMessage.mockClear();
+      try{await run();await vi.waitFor(()=>expect(mocks.showErrorMessage).toHaveBeenCalled(),{timeout:10000});
+        expect(replies().filter(message=>message.type==="referencePickStartRequest").some(message=>message.graphSnapshot?.result.status==="started")).toBe(false);
+        expect(patches).toEqual([]);expect(doc.getText()).toBe(source);
+      }finally{wire.mockRestore();}
+      return;
+    }
+    const idle=pickListenerCount(),request=await runAndWaitForPickStart(),pick=request.graphSnapshot?.result;
     if(pick?.status!=="started")throw Error("No graph Pick");
-    const selected=pick.candidateReferences.find(ref=>sourceReferenceText(ref,true)==="New");
-    if(!selected)throw Error("No candidate");
-    const process=mocks.actualNativeRustProcess!;
-    const requestWithReceipt=process.requestWithWireReceipt.bind(process);
-    let count=0;
-    const wire=vi.spyOn(process,"requestWithWireReceipt").mockImplementation(async(input,invocation)=>{
-      const ordinal=++count;
-      const replay=mode==="replay-both"||mode==="replay-first"&&ordinal===1||mode==="replay-second"&&ordinal===2;
-      // A prior genuine evaluation of the *same* exact input is not a
-      // current invocation receipt. Discard the legitimate new response.
-      const prior=replay?await requestWithReceipt(input,{}):undefined;
-      const receipt=await requestWithReceipt(input,invocation);
-      if(prior)return prior;
-      if(mode==="both"||mode==="first"&&ordinal===1||mode==="second"&&ordinal===2){
-        const payload=receipt.payload as EvaluationPayload;
-        const row=payload.computedGeometry.find(row=>row.kind==="point");
-        if(row?.kind==="point")row.x+=1e-12;
-        else throw Error("forged row fixture missing");
-      }
-      return receipt;
-    });
+    const selected=pick.candidateReferences.find(ref=>sourceReferenceText(ref,true)==="New");expect(selected).toBeDefined();
+    if(mode==="corrupt-retained")corruptCurrentPickReceipt(before);
+    const wire=vi.spyOn(process,"requestWithWireReceipt");
     const retired=waitForPickRetirement(idle);await emit(pick);
-    await emit({...pick,status:"confirmed",resultKind:"geometry",references:[selected]});await retired;
-    expect(wire).toHaveBeenCalledTimes(2);
-    expect(doc.getText()).toBe(mode==="valid"?source.replace("base:Old","base:New"):source);
-    expect(patches).toHaveLength(mode==="valid"?1:0);
+    await emit({...pick,status:"confirmed",resultKind:"geometry",references:[selected!]});await retired;
+    expect(wire).not.toHaveBeenCalled();wire.mockRestore();
+    const allowed=mode==="valid"||mode==="branch";
+    expect(doc.getText()).toBe(allowed?source.replace("base:Old","base:New"):source);
+    expect(patches).toHaveLength(allowed?1:0);
+    if(mode==="branch"){
+      const after=await currentCompleted(source.replace("base:Old","base:New"));
+      const actual=evaluationPayloadToResult(await rust.evaluate(after.document.elements,buildEvaluationOptions({compiledDocument:after,evaluationLimitIndex:undefined})));
+      expect(actual.errors).toEqual([]);
+      expect([...actual.computedGeometry.values()].filter(row=>row.name==="Conditional")).toHaveLength(1);
+      await undo();expect(doc.getText()).toBe(source);
+    }
     if(mode==="valid"){
       const after=await currentCompleted(source.replace("base:Old","base:New"));
       const {proveModuleTopologyImpact}=await import("@nuinuicad/nui-language");
@@ -2772,7 +2797,6 @@ it.each(["valid","first","second","both","branch","replay-first","replay-second"
       expect(poly).toMatchObject({kind:"polyline",closed:true});
       await undo();expect(doc.getText()).toBe(source);
     }
-    wire.mockRestore();
   },undefined,undefined,lib,undefined,{nativeTransition:true});
 },60000);
 
@@ -2802,7 +2826,7 @@ it.each(nativeGeneratedNumericCases)(
       const result=request.graphSnapshot!.result,chosen=result.numericCandidates?.find(row=>row.reference.base==="B"&&row.properties.includes("x"));
       expect(chosen).toBeDefined();const retired=waitForPickRetirement(idle);await emit(result);
       const wire=vi.spyOn(mocks.actualNativeRustProcess!,"requestWithWireReceipt");
-      try{await emit({...result,status:"confirmed",resultKind:"numericProperty",reference:chosen!.reference,property:"x"});await retired;expect(wire).toHaveBeenCalledTimes(2);}finally{wire.mockRestore();}
+      try{await emit({...result,status:"confirmed",resultKind:"numericProperty",reference:chosen!.reference,property:"x"});await retired;expect(wire).toHaveBeenCalledTimes(0);}finally{wire.mockRestore();}
       const filled=source.slice(0,from)+"B#x"+source.slice(from+old.length);
       expect(doc.getText()).toBe(filled);expect(patches).toEqual([{from,to:from+old.length,text:"B#x"}]);
       expect(editor.edit).toHaveBeenCalledTimes(1);
@@ -2830,7 +2854,7 @@ it.each(["root","module"].flatMap(scope=>[false,true].map(saved=>({scope,saved})
       const result=request.graphSnapshot!.result,chosen=result.candidateReferences.find(row=>row.base==="C");expect(chosen).toBeDefined();
       const retired=waitForPickRetirement(idle);await emit(result);
       const wire=vi.spyOn(mocks.actualNativeRustProcess!,"requestWithWireReceipt");
-      try{await emit({...result,status:"confirmed",resultKind:"geometry",references:[chosen!]});await retired;expect(wire).toHaveBeenCalledTimes(2);}finally{wire.mockRestore();}
+      try{await emit({...result,status:"confirmed",resultKind:"geometry",references:[chosen!]});await retired;expect(wire).toHaveBeenCalledTimes(0);}finally{wire.mockRestore();}
       const filled=source.slice(0,from)+"C"+source.slice(from+1);expect(doc.getText()).toBe(filled);
       expect(patches).toEqual([{from,to:from+1,text:"C"}]);expect(editor.edit).toHaveBeenCalledTimes(1);
       const c=await currentCompleted(filled),ev=evaluationPayloadToResult(await rust.evaluate(c.document.elements,buildEvaluationOptions({compiledDocument:c,evaluationLimitIndex:undefined})));
@@ -2870,18 +2894,11 @@ it.each(["unused","direct","scalar","property","measurement","text","pure","pure
     if(pick?.status!=="started")throw Error("No graph Pick");
     const selected=pick.candidateReferences.find(ref=>sourceReferenceText(ref,true)==="NewPoint");
     expect(selected).toBeDefined();
-    const process=mocks.actualNativeRustProcess!;
-    const original=process.requestWithWireReceipt.bind(process);
-    const forged=mode==="forged"?vi.spyOn(process,"requestWithWireReceipt").mockImplementation(async(input,invocation)=>{
-      const receipt=await original(input,invocation);
-      const row=(receipt.payload as EvaluationPayload).computedGeometry.find(row=>row.kind==="point");
-      if(row?.kind==="point")row.x+=1e-12;
-      return receipt;
-    }):undefined;
+    if(mode==="forged")corruptCurrentPickReceipt(before);
     const retired=waitForPickRetirement(idle);
     await emit(pick);
     if(mode==="stale"){doc.setSourceText(source+"\n// newer");doc.version++;emitDocumentChange(doc);}
-    try{await emit({...pick,status:"confirmed",resultKind:"geometry",references:[selected!]});await retired;}finally{forged?.mockRestore();}
+    await emit({...pick,status:"confirmed",resultKind:"geometry",references:[selected!]});await retired;
     if(mode==="forged"||mode==="stale"){
       expect(patches).toEqual([]);
       expect(doc.getText()).toBe(mode==="stale"?source+"\n// newer":source);
@@ -3007,15 +3024,9 @@ it.each(["root","imported","nested","nested-imported","literal","forged"] as con
     if(pick?.status!=="started")throw Error("Missing native scalar argument Pick");
     const candidate=pick.numericCandidates?.find(row=>sourceReferenceText(row.reference,true)==="B"&&row.properties.includes("x"));
     expect(candidate).toBeDefined();
-    const process=mocks.actualNativeRustProcess!,original=process.requestWithWireReceipt.bind(process);
-    const spy=mode==="forged"?vi.spyOn(process,"requestWithWireReceipt").mockImplementation(async(input,invocation)=>{
-      const receipt=await original(input,invocation);
-      const row=(receipt.payload as EvaluationPayload).computedGeometry.find(item=>item.kind==="point");
-      if(row?.kind==="point")row.x+=1e-12;
-      return receipt;
-    }):undefined;
+    if(mode==="forged")corruptCurrentPickReceipt(before);
     const retired=waitForPickRetirement(idle);await emit(pick);
-    try{await emit({...pick,status:"confirmed",resultKind:"numericProperty",reference:candidate!.reference,property:"x"});await retired;}finally{spy?.mockRestore();}
+    await emit({...pick,status:"confirmed",resultKind:"numericProperty",reference:candidate!.reference,property:"x"});await retired;
     if(mode==="forged"){
       expect(patches).toEqual([]);expect(doc.getText()).toBe(source);return;
     }
@@ -3109,7 +3120,7 @@ it("#3012 native stage retarget rejoins previous checkpoint readers without chan
     const selected=result.candidateReferences.find(row=>row.base==="Other");expect(selected).toBeDefined();
     const retired=waitForPickRetirement(idle);await emit(result);
     const wire=vi.spyOn(mocks.actualNativeRustProcess!,"requestWithWireReceipt");
-    try{await emit({...result,status:"confirmed",resultKind:"geometry",references:[selected!]});await retired;expect(wire).toHaveBeenCalledTimes(2);}finally{wire.mockRestore();}
+    try{await emit({...result,status:"confirmed",resultKind:"geometry",references:[selected!]});await retired;expect(wire).toHaveBeenCalledTimes(0);}finally{wire.mockRestore();}
     const expected=raw.slice(0,from)+"[Other]"+raw.slice(from+4);expect(doc.getText()).toBe(expected);
     expect(patches).toEqual([{from,to:from+4,text:"[Other]"}]);expect(editor.edit).toHaveBeenCalledTimes(1);
     const after=await evaluate(await currentCompleted(expected));expect(after.errors).toEqual([]);
@@ -3142,15 +3153,9 @@ it.each(["root","imported","nested","nested-imported","forged"] as const)("#3012
     const idle=pickListenerCount(),request=await runAndWaitForPickStart(),pick=request.graphSnapshot?.result;
     if(pick?.status!=="started")throw Error("Missing native scalar measurement Pick");
     const candidate=pick.candidateReferences.find(ref=>sourceReferenceText(ref,true)==="Candidate");expect(candidate).toBeDefined();
-    const process=mocks.actualNativeRustProcess!,original=process.requestWithWireReceipt.bind(process);
-    const spy=mode==="forged"?vi.spyOn(process,"requestWithWireReceipt").mockImplementation(async(input,invocation)=>{
-      const receipt=await original(input,invocation);
-      const row=(receipt.payload as EvaluationPayload).computedGeometry.find(item=>item.kind==="point");
-      if(row?.kind==="point")row.x+=1e-12;
-      return receipt;
-    }):undefined;
+    if(mode==="forged")corruptCurrentPickReceipt(before);
     const retired=waitForPickRetirement(idle);await emit(pick);
-    try{await emit({...pick,status:"confirmed",resultKind:"geometry",references:[candidate!]});await retired;}finally{spy?.mockRestore();}
+    await emit({...pick,status:"confirmed",resultKind:"geometry",references:[candidate!]});await retired;
     if(mode==="forged"){expect(patches).toEqual([]);expect(doc.getText()).toBe(source);return;}
     const final=source.slice(0,from)+"Candidate"+source.slice(from+1);
     expect(doc.getText()).toBe(final);expect(patches).toEqual([{from,to:from+1,text:"Candidate"}]);
@@ -3232,15 +3237,9 @@ it.each(["coordinate","offset","const"].flatMap(kind=>["root","namespace","examp
    expect(chosen).toBeDefined();
    const retired=waitForPickRetirement(idle);
    await emit(pick);
-   const process=mocks.actualNativeRustProcess!,original=process.requestWithWireReceipt.bind(process);
-   const spy=forged?vi.spyOn(process,"requestWithWireReceipt").mockImplementation(async(input,invocation)=>{
-      const receipt=await original(input,invocation);
-      const row=(receipt.payload as EvaluationPayload).computedGeometry.find(item=>item.kind==="point");
-      if(row?.kind==="point")row.x+=1e-12;
-      return receipt;
-   }):undefined;
-   try{await emit({...pick,status:"confirmed",resultKind:"numericProperty",reference:chosen!.reference,property:"x"});
-   await retired;}finally{spy?.mockRestore();}
+   if(forged)corruptCurrentPickReceipt(draft.compiled.unassignedReferenceDraft!.compiled as LastGoodDslDocument);
+   await emit({...pick,status:"confirmed",resultKind:"numericProperty",reference:chosen!.reference,property:"x"});
+   await retired;
    if(forged){expect(patches).toEqual([]);expect(doc.getText()).toBe(source);return;}
    const final=source.slice(0,from)+"A#x"+source.slice(from);
    expect(patches).toEqual([{from,to:from,text:"A#x"}]);expect(doc.getText()).toBe(final);
@@ -3498,4 +3497,122 @@ it.each(["<?>",""].flatMap(marker=>["geometry","numeric"].map(first=>({marker,fi
       expect(doc.getText()).toBe(expected);expect(patches).toHaveLength(1);
     }
   },undefined,undefined,undefined,undefined,{nativeTransition:true});
+},60000);
+
+it.each(["root","saved-module"] as const)("#3022 sequential edits through an invalid join with warm Rust candidate %s",async scope=>{
+ const body=["point A=coordinate(x:0,y:0)","point B=coordinate(x:10,y:0)","point C=coordinate(x:20,y:0)","point D=coordinate(x:10,y:5)",
+   "line Left=segment(start:A,end:B)","line Right=segment(start:B,end:C)","line Joined=join(paths:[Left,Right])"];
+ const source=["nui 1",...(scope==="saved-module"?['import "./lib.nui" as lib',"module Part() {",...body,"}","example {","instance One=Part()","instance Two=Part()","}"]:body)].join("\n");
+ const from=source.indexOf("end:B")+4;
+ await setupNative(source,from,"B",async({doc,editor,runAndWaitForPickStart,emit,patches,pickListenerCount,waitForPickRetirement,currentCompleted,acknowledge,rust,undo,redo})=>{
+  const process=mocks.actualNativeRustProcess!;
+  const evaluate=async(compiled:LastGoodDslDocument)=>{
+    const prepared=prepareRustEvaluation(compiled.document.elements,buildEvaluationOptions({compiledDocument:compiled,evaluationLimitIndex:compiled.document.evaluationLimitIndex,purpose:"canvas-authoring"}));
+    expect(prepared.rustEligible).toBe(true);
+    const payload=await process.request(prepared.input) as EvaluationPayload;
+    return evaluationPayloadToResult(payload);
+  };
+  const initial=await currentCompleted(source),initialEvaluation=await evaluate(initial);expect(initialEvaluation.errors).toEqual([]);
+  const intermediate=source.slice(0,from)+"D"+source.slice(from+1);
+  const second=intermediate.indexOf("start:B")+6;
+  const final=intermediate.slice(0,second)+"D"+intermediate.slice(second+1);
+  const confirmed=async(compiled:LastGoodDslDocument,evaluation:Awaited<ReturnType<typeof evaluate>>)=>{
+   const wire=vi.spyOn(process,"requestWithWireReceipt");
+   try{
+    const idle=pickListenerCount(),request=await runAndWaitForPickStart(),pick=request.graphSnapshot?.result;
+    if(pick?.status!=="started")throw Error("Missing current authoring candidates");
+    const ref=pick.candidateReferences.find(row=>sourceReferenceText(row,true)==="D");
+    expect(ref).toBeDefined();
+    const frame=request.graphSnapshot!,text=doc.getText();
+    expect(pick.candidateReferences.some(row=>sourceReferenceText(row,true)==="Joined")).toBe(false);
+    const ctx={source:{normalizedSource:text,sourceRevision:compiled.spans.sourceMap.sourceRevision},compiled,evaluation,evaluationIsCurrent:true,
+      graph:{rootDocumentId:frame.rootDocumentId,sourceRevision:frame.source.sourceRevision,graphRevision:frame.graphRevision,ready:true,
+        ...(frame.localCompletedFrame?{localFrame:true as const}:{})}};
+    const api={postMessage:trackMock(vi.fn())};
+    const hook=renderHook(()=>useVSCodeReferencePickSession({api,currentContextFor:()=>ctx,
+      currentReferencePickAuthorityFor:()=>({documentVersion:doc.version,hostDocumentUri:request.documentUri,normalizedSource:text})}));
+    try{
+      act(()=>window.dispatchEvent(new MessageEvent("message",{data:request})));
+      const session=hook.result.current.session;
+      const candidate=session?.candidates.find(row=>row.options.some(option=>sourceReferenceText(option.reference,true)==="D"));
+      const option=candidate?.options.find(option=>sourceReferenceText(option.reference,true)==="D");
+      expect(option).toBeDefined();
+      const hover=referencePickHoverForCanvasOption(candidate!,option!);
+      act(()=>hook.result.current.setHover(hover));act(()=>hook.result.current.select(hover));
+      act(()=>hook.result.current.confirm());
+      const messages=api.postMessage.mock.calls.map(([message])=>message);
+      const started=messages.find(message=>message.status==="started"),confirmation=messages.find(message=>message.status==="confirmed");
+      expect(confirmation).toMatchObject({resultKind:"geometry",references:[ref]});
+      const retired=waitForPickRetirement(idle);await emit(started);await emit(confirmation);await retired;
+    }finally{hook.unmount();}
+    expect(wire).not.toHaveBeenCalled();
+   }finally{wire.mockRestore();}
+  };
+  await confirmed(initial,initialEvaluation);expect(patches).toEqual([{from,to:from+1,text:"D"}]);expect(doc.getText()).toBe(intermediate);
+  const unfinished=await currentCompleted(intermediate),evaluated=await evaluate(unfinished);
+  expect(evaluated.errors.some(issue=>issue.elementName==="Joined")).toBe(true);
+  const formal=evaluationPayloadToResult(await rust.evaluate(unfinished.document.elements,buildEvaluationOptions({compiledDocument:unfinished,evaluationLimitIndex:undefined})));
+  expect(formal.errors.some(issue=>issue.elementName==="Joined")).toBe(true);
+  if(scope==="saved-module") {
+    expect([...formal.computedGeometry.values()].filter(row=>row.kind==="point"&&row.x===10&&row.y===5)).toHaveLength(0);
+  }
+  expect([...evaluated.computedGeometry.values()].filter(row=>row.kind==="point"&&row.x===10&&row.y===5)).toHaveLength(scope==="saved-module"?2:1);
+  const pos=doc.positionAt(second);editor.selection={anchor:pos,active:pos,start:pos,end:pos};editor.selections=[editor.selection];await acknowledge();
+  await confirmed(unfinished,evaluated);expect(patches).toEqual([{from,to:from+1,text:"D"},{from:second,to:second+1,text:"D"}]);expect(doc.getText()).toBe(final);
+  const restored=await currentCompleted(final);
+  const actual=evaluationPayloadToResult(await rust.evaluate(restored.document.elements,buildEvaluationOptions({compiledDocument:restored,evaluationLimitIndex:undefined})));
+  expect(actual.errors).toEqual([]);expect([...actual.computedGeometry.values()].filter(row=>row.kind==="joinedPath")).toHaveLength(scope==="saved-module"?2:1);
+  await undo();expect(doc.getText()).toBe(intermediate);await undo();expect(doc.getText()).toBe(source);
+  await redo();expect(doc.getText()).toBe(intermediate);await redo();expect(doc.getText()).toBe(final);
+ },undefined,undefined,undefined,undefined,{nativeTransition:true});
+},60000);
+
+it("#3022 pathDistance authoring accepts a typed off-path point, then restores the measurement",async()=>{
+ const source=["nui 1","point A=coordinate(x:0,y:0)","point B=coordinate(x:20,y:0)","point Off=coordinate(x:0,y:10)",
+   "line Rail=segment(start:A,end:B)","const Measure:number=pathDistance(path:Rail,point1:A,point2:B)",
+   "point Read=coordinate(x:Measure,y:7)","point Keep=coordinate(x:4,y:5)"].join("\n");
+ const from=source.indexOf("point1:A")+"point1:".length;
+ const intermediate=source.slice(0,from)+"Off"+source.slice(from+1);
+ await setupNative(source,from,"A",async({doc,editor,runAndWaitForPickStart,emit,patches,pickListenerCount,waitForPickRetirement,currentCompleted,acknowledge,rust,undo,redo})=>{
+  const process=mocks.actualNativeRustProcess!;
+  const evaluate=async(text:string)=>{
+    const compiled=await currentCompleted(text);
+    const prepared=prepareRustEvaluation(compiled.document.elements,buildEvaluationOptions({compiledDocument:compiled,evaluationLimitIndex:undefined,purpose:"canvas-authoring"}));
+    return evaluationPayloadToResult(await process.request(prepared.input) as EvaluationPayload);
+  };
+  await evaluate(source);
+  const select=async(name:string)=>{
+    const idle=pickListenerCount(),request=await runAndWaitForPickStart(),pick=request.graphSnapshot?.result;
+    if(pick?.status!=="started")throw Error("Missing measurement candidate graph");
+    const ref=pick.candidateReferences.find(row=>sourceReferenceText(row,true)===name);
+    expect(ref).toBeDefined();
+    const wire=vi.spyOn(process,"requestWithWireReceipt"),retired=waitForPickRetirement(idle);
+    try{await emit(pick);await emit({...pick,status:"confirmed",resultKind:"geometry",references:[ref!]});await retired;expect(wire).not.toHaveBeenCalled();}
+    finally{wire.mockRestore();}
+  };
+  await select("Off");expect(doc.getText()).toBe(intermediate);
+  const invalid=await evaluate(intermediate);
+  expect([...invalid.computedGeometry.values()].some(row=>row.name==="Keep")).toBe(true);
+  expect([...invalid.computedGeometry.values()].some(row=>row.name==="Read")).toBe(false);
+  const pos=doc.positionAt(from);editor.selection={anchor:pos,active:pos,start:pos,end:pos};editor.selections=[editor.selection];await acknowledge();
+  await select("A");expect(doc.getText()).toBe(source);expect(patches).toEqual([{from,to:from+1,text:"Off"},{from,to:from+3,text:"A"}]);
+  const restored=await currentCompleted(source);
+  const final=evaluationPayloadToResult(await rust.evaluate(restored.document.elements,buildEvaluationOptions({compiledDocument:restored,evaluationLimitIndex:undefined})));
+  expect(final.errors).toEqual([]);expect([...final.computedGeometry.values()].find(row=>row.name==="Read")).toMatchObject({kind:"point",x:20,y:7});
+  await undo();expect(doc.getText()).toBe(intermediate);await redo();expect(doc.getText()).toBe(source);
+ },undefined,undefined,undefined,undefined,{nativeTransition:true});
+},60000);
+
+it.each(["root","module"] as const)("#3022 scalar geometry cycle cannot be committed %s",async scope=>{
+ const body=["point A=coordinate(x:0,y:0)","line Short=segment(start:(0,0),end:(10,0))","const D:number=Short#length","point Trial=coordinate(x:D,y:14)"];
+ const source=["nui 1",...(scope==="module"?["module Part() {",...body,"}","example {","instance One=Part()","instance Two=Part()","}"]:body)].join("\n");
+ const from=source.indexOf("Short#length");
+ await setupNative(source,from,"Short#length",async({doc,runAndWaitForPickStart,emit,patches,pickListenerCount,waitForPickRetirement})=>{
+  const idle=pickListenerCount(),request=await runAndWaitForPickStart(),pick=request.graphSnapshot?.result;
+  if(pick?.status!=="started")throw Error("No current numeric Pick");
+  expect(pick.numericCandidates?.some(row=>row.reference.base==="A"&&row.properties.includes("x"))).toBe(true);
+  const retired=waitForPickRetirement(idle);await emit(pick);
+  await emit({...pick,status:"confirmed",resultKind:"numericProperty",reference:{base:"Trial"},property:"x"});await retired;
+  expect(patches).toEqual([]);expect(doc.getText()).toBe(source);
+ },undefined,undefined,undefined,undefined,{nativeTransition:true});
 },60000);
