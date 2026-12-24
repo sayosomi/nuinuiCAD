@@ -35,7 +35,7 @@ import {
   type DslOutputPreviewRevealSourceTarget
 } from "@nuinuicad/nui-language";
 import {
-  completedModuleScalarArgumentPickSource, completedModuleExportPickSource, completedModuleArgumentSourceAt, completedModuleArgumentCollectionSeed,
+  moduleScalarArgumentPickTarget, completedModuleScalarArgumentPickSource, completedModuleExportPickSource, completedModuleArgumentSourceAt, completedModuleArgumentCollectionSeed,
   completedStagePointSlotForTarget, ordinaryConstructionDraftSource, occupiedConstructionPickSource, occupiedStructuredPickCollectionSeed,
   wholeMeasurementCheckedSourceAtTarget,
   wholeMeasurementDraftSourceAtTarget,parameterMeasurementTupleDraftAtTarget,parameterMeasurementDraftSourceAtTarget,parameterMeasurementCheckedSourceAtTarget,
@@ -1314,8 +1314,7 @@ export const registerVscodeReferencePickFeature = ({
     const exportOperandTarget=!!(semantic?.compiled&&freshTarget&&semantic.compiled.statements[freshTarget.sourceAnchor.statementIndex]?.kind==="moduleExportBlock");
     const completedModuleExportPick=!!(semantic?.compiled&&freshTarget&&completedModuleExportPickSource(semantic.compiled,freshTarget));
     if(exportOperandTarget&&(!completedModuleExportPick||!graphSemantic||!expected||!host||!rustTransport)){clearActive(false);return;}
-    const moduleScalarTarget=!!(semantic?.compiled&&!semantic.compiled.unassignedReferenceDraft&&freshTarget?.role==="numericPropertyBase"&&freshTarget.range.from!==freshTarget.range.to&&
-      semantic.compiled.statements[freshTarget.sourceAnchor.statementIndex]?.kind==="moduleInstance");
+    const moduleScalarTarget=!!(semantic?.compiled&&freshTarget&&moduleScalarArgumentPickTarget(semantic.compiled,freshTarget));
     const completedModuleScalarArgumentPick=!!(semantic?.compiled&&freshTarget&&completedModuleScalarArgumentPickSource(semantic.compiled,freshTarget));
     if(moduleScalarTarget&&(!completedModuleScalarArgumentPick||!graphSemantic||!expected||!host||!rustTransport)){clearActive(false);return;}
     const completedModuleArgumentPick=!!(semantic?.compiled&&freshTarget&&completedModuleArgumentSourceAt(semantic.compiled,freshTarget));

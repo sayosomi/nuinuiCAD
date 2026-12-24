@@ -3119,3 +3119,97 @@ it("#3012 native stage retarget rejoins previous checkpoint readers without chan
     await undo();expect(doc.getText()).toBe(raw);await redo();expect(doc.getText()).toBe(expected);
   },undefined,undefined,undefined,undefined,{nativeTransition:true});
 },60000);
+
+it.each(["root","imported","nested","nested-imported","forged"] as const)("#3012 native Module scalar argument measurement Pick %s",async(mode)=>{
+  const external=mode==="imported"||mode==="nested-imported",nested=mode==="nested"||mode==="nested-imported";
+  const part=["module Part(X:number,Y:number) {","point Read=coordinate(x:X,y:Y)","export {Read}","}"];
+  const body=["point A=coordinate(x:1,y:2)","point B=coordinate(x:10,y:14)","point Candidate=coordinate(x:20,y:24)",
+    "instance I="+(external?"lib::Part":"Part")+"(X:distance(A,B)+distance(A,Candidate),Y:A#y)",
+    "instance Other="+(external?"lib::Part":"Part")+"(X:distance(A,B),Y:B#y)"];
+  const source=["nui 1",...(external?['import "./lib.nui" as lib']:part),
+    ...(nested?["module Outer(dx:number) {",...body.map(line=>line.startsWith("point ")?line.replace("x:","x:dx+"):line),"}",
+      "example {","instance First=Outer(dx:0)","instance Second=Outer(dx:80)","}"]:body)].join("\n");
+  const from=source.indexOf("distance(A,B)")+"distance(".length;
+  await setupNative(source,from,"A",async({doc,runAndWaitForPickStart,emit,patches,pickListenerCount,waitForPickRetirement,currentCompleted,rust,undo,redo})=>{
+    const before=await currentCompleted(source);
+    const {queryDslReferencePickTarget,completedModuleScalarArgumentPickSource}=await import("@nuinuicad/nui-language");
+    const target=queryDslReferencePickTarget({source:before.moduleRuntimeContext!.graph.rootSource,position:from,
+      semantic:{compiled:before,sourceRevision:before.spans.sourceMap.sourceRevision}})!;
+    expect(target.role).toBe("geometry");
+    const owner=completedModuleScalarArgumentPickSource(before,target);
+    expect(owner?.measurement).toMatchObject({builtin:"distance",ordinal:0});
+    expect(owner?.bindings).toHaveLength(nested?2:1);
+    const idle=pickListenerCount(),request=await runAndWaitForPickStart(),pick=request.graphSnapshot?.result;
+    if(pick?.status!=="started")throw Error("Missing native scalar measurement Pick");
+    const candidate=pick.candidateReferences.find(ref=>sourceReferenceText(ref,true)==="Candidate");expect(candidate).toBeDefined();
+    const process=mocks.actualNativeRustProcess!,original=process.requestWithWireReceipt.bind(process);
+    const spy=mode==="forged"?vi.spyOn(process,"requestWithWireReceipt").mockImplementation(async(input,invocation)=>{
+      const receipt=await original(input,invocation);
+      const row=(receipt.payload as EvaluationPayload).computedGeometry.find(item=>item.kind==="point");
+      if(row?.kind==="point")row.x+=1e-12;
+      return receipt;
+    }):undefined;
+    const retired=waitForPickRetirement(idle);await emit(pick);
+    try{await emit({...pick,status:"confirmed",resultKind:"geometry",references:[candidate!]});await retired;}finally{spy?.mockRestore();}
+    if(mode==="forged"){expect(patches).toEqual([]);expect(doc.getText()).toBe(source);return;}
+    const final=source.slice(0,from)+"Candidate"+source.slice(from+1);
+    expect(doc.getText()).toBe(final);expect(patches).toEqual([{from,to:from+1,text:"Candidate"}]);
+    const after=await currentCompleted(final);
+    const evaluate=async(compiled:typeof before)=>evaluationPayloadToResult(await rust.evaluate(compiled.document.elements,buildEvaluationOptions({compiledDocument:compiled,evaluationLimitIndex:undefined})));
+    const old=await evaluate(before),next=await evaluate(after);expect(next.errors).toEqual([]);
+    const changed=[...old.computedGeometry.values()].filter(row=>JSON.stringify(row)!==JSON.stringify(next.computedGeometry.get(row.elementId)));
+    expect(changed.map(row=>row.name)).toEqual(Array(nested?2:1).fill("Read"));
+    if(mode==="root"){
+      // The sibling call still reads A and Candidate. Mutating its selected
+      // target while preserving the overall set of dependency owners cannot
+      // pass the exact typed call + ordinal witness.
+      const {moduleScalarArgumentPickTransitionSeeds}=await import("../../src/vscode/referencePickModuleScalarReceipt");
+      const targetFor=(doc:typeof before)=>queryDslReferencePickTarget({source:doc.moduleRuntimeContext!.graph.rootSource,position:from,
+        semantic:{compiled:doc,sourceRevision:doc.spans.sourceMap.sourceRevision}})!;
+      expect(moduleScalarArgumentPickTransitionSeeds(before,after,targetFor(before),targetFor(after))).not.toBeNull();
+      const graph=after.bindingVersions!,bindingId=owner!.bindings[0]!.bindingId,versionId=graph.versionIdsByBindingId.get(bindingId)![0]!;
+      const row=graph.versionsById.get(versionId)!,init=row.initializer;
+      if(init?.kind!=="binary"||init.left.kind!=="call"||init.right.kind!=="call")throw Error("Measurement fixture lost call structure");
+      const arg=init.left.args[0]!,other=init.right.args[0]!;
+      if(arg.kind==="scalar"||other.kind==="scalar")throw Error("Measurement fixture lost typed geometry arg");
+      const versionsById=new Map(graph.versionsById);
+      versionsById.set(versionId,{...row,initializer:{...init,right:{...init.right,args:[arg,...init.right.args.slice(1)]}}});
+      const forged={...after,bindingVersions:{...graph,versionsById}};
+      expect(moduleScalarArgumentPickTransitionSeeds(before,forged,targetFor(before),targetFor(forged))).toBeNull();
+    }
+
+    await undo();expect(doc.getText()).toBe(source);await redo();expect(doc.getText()).toBe(final);
+  },undefined,undefined,external?["nui 1",...part.map(row=>row.replace("module Part","export module Part"))].join("\n"):undefined,undefined,{nativeTransition:true});
+},60000);
+
+it.each(["named","endpoint"] as const)("#3012 native Module scalar argument measurement role %s",async(mode)=>{
+  const named=mode==="named";
+  const operand=named?"A":"Rail#end",replacement=named?"B":"OtherRail#end";
+  const source=["nui 1","module Part(X:number) {","point Read=coordinate(x:X,y:7)","export {Read}","}",
+    "point A=coordinate(x:0,y:0)","point B=coordinate(x:10,y:0)","point C=coordinate(x:20,y:0)",
+    "line Rail=segment(start:A,end:C)","line OtherRail=segment(start:(0,0),end:(5,5))","line Diag=segment(start:(5,0),end:(10,5))",
+    named?"instance I=Part(X:pathDistance(point2:C,path:Rail,point1:A))":"instance I=Part(X:lineAngle(Rail#end,Diag#start))"].join("\n");
+  const from=named?source.indexOf("point1:A")+"point1:".length:source.indexOf("lineAngle(Rail#end")+"lineAngle(".length;
+  await setupNative(source,from,operand,async({doc,runAndWaitForPickStart,emit,patches,pickListenerCount,waitForPickRetirement,currentCompleted,rust,undo,redo})=>{
+    const before=await currentCompleted(source);
+    const {queryDslReferencePickTarget,completedModuleScalarArgumentPickSource}=await import("@nuinuicad/nui-language");
+    const target=queryDslReferencePickTarget({source:before.moduleRuntimeContext!.graph.rootSource,position:from,
+      semantic:{compiled:before,sourceRevision:before.spans.sourceMap.sourceRevision}})!;
+    expect(target.role).toBe(named?"geometry":"endpoint");
+    const owner=completedModuleScalarArgumentPickSource(before,target);
+    expect(owner?.measurement).toMatchObject({builtin:named?"pathDistance":"lineAngle",ordinal:named?1:0});
+    const idle=pickListenerCount(),request=await runAndWaitForPickStart(),pick=request.graphSnapshot?.result;
+    if(pick?.status!=="started")throw Error("Missing native scalar measurement role Pick");
+    const selected=pick.candidateReferences.find(ref=>sourceReferenceText(ref,true)===replacement);expect(selected).toBeDefined();
+    const retired=waitForPickRetirement(idle);await emit(pick);await emit({...pick,status:"confirmed",resultKind:"geometry",references:[selected!]});await retired;
+    const final=source.slice(0,from)+replacement+source.slice(from+operand.length);
+    expect(patches).toEqual([{from,to:from+operand.length,text:replacement}]);expect(doc.getText()).toBe(final);
+    const after=await currentCompleted(final);
+    const evaluate=async(compiled:typeof before)=>evaluationPayloadToResult(await rust.evaluate(compiled.document.elements,buildEvaluationOptions({compiledDocument:compiled,evaluationLimitIndex:undefined})));
+    const old=await evaluate(before),next=await evaluate(after);expect(next.errors).toEqual([]);
+    const changed=[...old.computedGeometry.values()].filter(row=>JSON.stringify(row)!==JSON.stringify(next.computedGeometry.get(row.elementId)));
+    expect(changed.map(row=>row.name)).toEqual(["Read"]);
+    if(named)expect([...next.computedGeometry.values()].find(row=>row.name==="Read")).toMatchObject({x:10,y:7});
+    await undo();expect(doc.getText()).toBe(source);await redo();expect(doc.getText()).toBe(final);
+  },undefined,undefined,undefined,undefined,{nativeTransition:true});
+},60000);
