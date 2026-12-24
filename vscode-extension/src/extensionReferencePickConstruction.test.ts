@@ -3093,3 +3093,29 @@ it.each(["group","apply","style","group-layout"] as const)("#3012 native explici
     await undo();expect(doc.getText()).toBe(source);await redo();expect(doc.getText()).toBe(final);
   },undefined,undefined,undefined,undefined,{nativeTransition:true});
 },60000);
+
+it("#3012 native stage retarget rejoins previous checkpoint readers without changing earlier readers",async()=>{
+  const raw=["nui 1","point A=coordinate(x:0,y:0)","point B=coordinate(x:10,y:0)","point C=coordinate(x:3,y:2)","point D=coordinate(x:7,y:4)",
+    "line Rail=segment(start:A,end:B)","line Other=segment(start:(0,20),end:(10,20))",
+    "move Rail(from:A,to:C)","const EarlyX:number=Rail#end#x","point Prior=from(source:Rail#end)",
+    "move Rail(from:C,to:D)","const LateX:number=Rail#end#x","point After=from(source:Rail#end)",
+    "point ReadEarly=coordinate(x:EarlyX,y:40)","point ReadLate=coordinate(x:LateX,y:50)"].join("\n");
+  const from=raw.indexOf("move Rail(from:C")+"move ".length;
+  await setupNative(raw,from,"Rail",async({doc,editor,runAndWaitForPickStart,emit,patches,pickListenerCount,waitForPickRetirement,currentCompleted,rust,undo,redo})=>{
+    const compiled=await currentCompleted(raw);
+    const evaluate=async(c:LastGoodDslDocument)=>evaluationPayloadToResult(await rust.evaluate(c.document.elements,buildEvaluationOptions({compiledDocument:c,evaluationLimitIndex:undefined})));
+    const before=await evaluate(compiled);expect(before.errors).toEqual([]);
+    const idle=pickListenerCount(),request=await runAndWaitForPickStart(),result=request.graphSnapshot!.result;
+    const selected=result.candidateReferences.find(row=>row.base==="Other");expect(selected).toBeDefined();
+    const retired=waitForPickRetirement(idle);await emit(result);
+    const wire=vi.spyOn(mocks.actualNativeRustProcess!,"requestWithWireReceipt");
+    try{await emit({...result,status:"confirmed",resultKind:"geometry",references:[selected!]});await retired;expect(wire).toHaveBeenCalledTimes(2);}finally{wire.mockRestore();}
+    const expected=raw.slice(0,from)+"[Other]"+raw.slice(from+4);expect(doc.getText()).toBe(expected);
+    expect(patches).toEqual([{from,to:from+4,text:"[Other]"}]);expect(editor.edit).toHaveBeenCalledTimes(1);
+    const after=await evaluate(await currentCompleted(expected));expect(after.errors).toEqual([]);
+    for(const row of [...before.computedGeometry.values()].filter(row=>["Prior","ReadEarly"].includes(row.name)))expect(after.computedGeometry.get(row.elementId)).toEqual(row);
+    expect([...after.computedGeometry.values()].find(row=>row.name==="After")).toMatchObject({kind:"point",x:13,y:2});
+    expect([...after.computedGeometry.values()].find(row=>row.name==="ReadLate")).toMatchObject({kind:"point",x:13,y:50});
+    await undo();expect(doc.getText()).toBe(raw);await redo();expect(doc.getText()).toBe(expected);
+  },undefined,undefined,undefined,undefined,{nativeTransition:true});
+},60000);

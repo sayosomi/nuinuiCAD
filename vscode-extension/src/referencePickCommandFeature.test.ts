@@ -1784,7 +1784,7 @@ namespace Outer {
     feature.dispose();
   });
 
-  it("starts Canvas Pick from broad numeric own-line targets, including a trailing empty operand", async () => {
+  it("requires the current graph proof for an occupied Module numeric target and preserves the trailing operand query", async () => {
     const cases = [
       { value: "20,", expectedText: "20", insertion: false },
       { value: "10 +", expectedText: "", insertion: true }
@@ -1823,6 +1823,19 @@ namespace Outer {
       const valueFrom = entry.insertion
         ? multilineSource.indexOf("+", distanceLine) + 1
         : multilineSource.indexOf(entry.expectedText, distanceLine);
+      if(!entry.insertion){
+        // This fixture supplies only a local language session, not an
+        // authoritative saved/runtime graph. Occupied scalar formals must
+        // no longer reach an unproved write route. The registered real
+        // Rust scalar-argument matrix exercises successful graph-backed start.
+        expect(bridge.start).not.toHaveBeenCalled();
+        const source={normalizedSource:multilineSource,sourceRevision:languageSession.getSourceRevision()};
+        const semantic=currentCompiledSemanticSnapshotFor(languageSession,source)!;
+        expect(queryDslReferencePickTarget({source,position:distanceLine,semantic})).toMatchObject({role:"numericPropertyBase",range:{from:valueFrom,to:valueFrom+2}});
+        feature.dispose();
+        mocks.commands.clear();
+        continue;
+      }
       expect(bridge.start).toHaveBeenCalledTimes(1);
       expect(mocks.bridgeFactory).toHaveBeenCalledWith(expect.objectContaining({
         normalizedSourceOffset: valueFrom,

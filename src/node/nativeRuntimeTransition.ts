@@ -1,5 +1,5 @@
 import type { LastGoodDslDocument } from "@nuinuicad/nui-language/document";
-import { canonicalTransformationStageIdentity, proveModuleTopologyImpact, checkRuntimeDependencyActivationSelections, typedRuntimeImpactClosure, typedDependencyTopologyChangedSources, type RuntimeImpactSeeds, type RuntimeImpactClosure } from "@nuinuicad/nui-language";
+import { canonicalTransformationStageIdentity, proveModuleTopologyImpact, checkRuntimeDependencyActivationSelections, typedRuntimeImpactClosure, typedDependencyTopologyChangedSources, typedDependencyEndpointId, type TypedDependencyEndpoint, type RuntimeImpactSeeds, type RuntimeImpactClosure } from "@nuinuicad/nui-language";
 import type { PreparedRustEvaluation } from "../geometry/rustEvaluationRunner";
 import { verifySameRosterRuntimeRetention, verifyRuntimeRetention, type RuntimeRosterPlan } from "../geometry/runtimeTransition";
 import { equalFinite } from "../geometry/runtimePublicationEquality";
@@ -106,15 +106,56 @@ export const proveNativeRepresentationRetention=(request:object,before:Transitio
 export const proveNativeSeededTransition=(
   request:object,before:TransitionFrame,after:TransitionFrame,seeds:RuntimeImpactSeeds,independentSeeds:RuntimeImpactSeeds,stageRoster=false,attributeOwners:readonly string[]=[]
 ):NativeTransitionResult=>{
-  const impact=nativePairedImpact(request,before,after,seeds,independentSeeds);
+  let impact=nativePairedImpact(request,before,after,seeds,independentSeeds);
   if(impact.status!=="paired-impact")return impact;
   const a=before.compiled.typedDependencyGraph!,b=after.compiled.typedDependencyGraph!,
     c=before.frame.compiled.typedDependencyGraph!,d=after.frame.compiled.typedDependencyGraph!;
   const changed=typedDependencyTopologyChangedSources(a,b);
+  if(!equalFinite(changed,typedDependencyTopologyChangedSources(c,d)))return {status:"unproved-dependency-graph"};
+  if(stageRoster){
+    // Retargeting a stage can rebind a later reader to the *preceding*
+    // still-valid stage (and conversely). Seed that exact changed reader on
+    // both graphs, never its earlier stage or its construction owner.
+    const readers=(left:typeof a,right:typeof b,old:RuntimeImpactClosure,next:RuntimeImpactClosure)=>{
+      const result:TypedDependencyEndpoint[]=[];
+      const edgeIdentity=(edge:typeof left.edges[number])=>JSON.stringify([
+        edge.kind,edge.requiredness??"required",edge.reason??null,edge.activation??null,typedDependencyEndpointId(edge.to)]);
+      for(const id of changed){
+        if(old.endpointIds.has(id)===next.endpointIds.has(id))continue;
+        const x=left.directByEndpointId.get(id)??[],y=right.directByEndpointId.get(id)??[];
+        if(!x.length||!y.length)continue;
+        const owner=x[0]!.from;
+        if(!["binding","version","element","geometry-value"].includes(owner.kind)||
+          typedDependencyEndpointId(owner)!==typedDependencyEndpointId(y[0]!.from))continue;
+        const removed=x.filter(edge=>!y.some(other=>edgeIdentity(edge)===edgeIdentity(other)));
+        const added=y.filter(edge=>!x.some(other=>edgeIdentity(edge)===edgeIdentity(other)));
+        if(!removed.length||removed.length!==added.length)continue;
+        const used=new Set<number>();
+        if(!removed.every(edge=>{
+          if(edge.to.kind!=="geometry-stage"||edge.reason)return false;
+          const target=edge.to;
+          const matches=added.flatMap((candidate,index)=>candidate.to.kind==="geometry-stage"&&!candidate.reason&&!used.has(index)&&
+            candidate.to.ownerId===target.ownerId&&candidate.to.occurrenceIndex===target.occurrenceIndex&&
+            candidate.kind===edge.kind&&candidate.requiredness===edge.requiredness&&equalFinite(candidate.activation,edge.activation)&&
+            (old.endpointIds.has(typedDependencyEndpointId(target))||next.endpointIds.has(typedDependencyEndpointId(candidate.to)))?[index]:[]);
+          if(matches.length!==1)return false;
+          used.add(matches[0]!);return true;
+        }))continue;
+        result.push(owner);
+      }
+      return result;
+    };
+    const first=readers(a,b,impact.before,impact.after),second=readers(c,d,impact.before,impact.after);
+    if(!equalFinite(first,second))return {status:"unproved-dependency-graph"};
+    if(first.length){
+      impact=nativePairedImpact(request,before,after,{...seeds,endpoints:[...seeds.endpoints??[],...first]},
+        {...independentSeeds,endpoints:[...independentSeeds.endpoints??[],...second]});
+      if(impact.status!=="paired-impact")return impact;
+    }
+  }
   const reached=(id:string,graph:typeof a,closure:RuntimeImpactClosure)=>closure.endpointIds.has(id)||
     stageRoster&&!graph.directByEndpointId.has(id)&&!graph.reverseByEndpointId.has(id);
-  if(!equalFinite(changed,typedDependencyTopologyChangedSources(c,d))||
-     [...changed].some(id=>!reached(id,a,impact.before)||!reached(id,b,impact.after)))
+  if([...changed].some(id=>!reached(id,a,impact.before)||!reached(id,b,impact.after)))
     return {status:"unproved-dependency-graph"};
   // A source-proved change of transformation targets can add/remove the
   // exact affected checkpoints, not unrelated fields or geometry owners.
