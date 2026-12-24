@@ -173,3 +173,50 @@ it.each([
   expect(queryDslReferenceSpellingEdits(after.source,after.compiled,from+7).shorten?.newText).toBe(name);
   expect(await observe(after)).toEqual(await observe(before));
 });
+
+it.each([
+  ["group Set=[Part::Origin,Piece]\nlayout Page {\nplace Set(at:(2,3))\n}","[Part::Origin","Part::Origin","::Part::Origin"],
+  ["group Set=Part::*\napply Set(layer: Draft,style: Ink)","=Part","Part","::Part"],
+  ["group Set=[Piece]\napply Set(layer: Draft,style: Ink)","[Piece","Piece","::Piece"],
+  ["apply Piece(layer: Draft,style: Ink)","apply Piece","Piece","::Piece"],
+  ["apply Piece(layer: Draft,style: Ink)","layer: Draft","Draft","::Draft"],
+  ["apply Piece(layer: Draft,style: Ink)","style: Ink","Ink","::Ink"],
+  ["module Alias() {\npoint B=coordinate(x:1,y:2)\nexport { Q: B }\n}\ninstance M=Alias()\npoint Probe=offset(from:M.Q,dx:3,dy:4)","Q: B","B","::B"],
+  ["module Reader(Input: instance Part::Maker) {\npoint Probe=offset(from:Input.A,dx:3,dy:4)\n}\ninstance M=Part::Maker()\ninstance R=Reader(Input:M)","instance Part::Maker","Part::Maker","::Part::Maker"],
+  ["reverse E()","reverse E","E","::E"],
+  ["move E(from: P,to:(10,1))","from: P","P","::P"],
+  ["for i in range(min: N,max:3,step:1) {\npoint Temp=coordinate(x:i,y:0)\n}","min: N","N","::N"],
+])("#2985 S2 preserves native geometry and source selection identity: %s",async(body,marker,oldText,newText)=>{
+  const initial=["nui 1","layer Draft","style Ink {","width: 2px,","}",
+    "namespace Part {","point Origin=coordinate(x:0,y:0)","line L=segment(start:Origin,end:(8,2))",
+    "module Maker() {","point A=coordinate(x:7,y:8)","export { A }","}","}",
+    "group Piece=Part::*","const N:number=2","point P=coordinate(x:0,y:0)","line E=segment(start:P,end:(10,0))",
+    body].join("\n");
+  const from=initial.lastIndexOf(marker)+marker.length-oldText.length;
+  const build=(normalizedSource:string)=>{
+    const source={normalizedSource,sourceRevision:1},parsed=parseDslSnapshot(source,true,true);
+    const compiled=compileDslDocument(normalizedSource,{sourceRevision:1,preparsed:parsed,
+      assignedStatementIds:new Map(parsed.statements.map((_,i)=>[i,"structured:"+i])),
+      stagedRootScalarReferenceRoles:true,namespaceTransition:true});
+    expect(compiled.diagnostics.filter(d=>d.severity==="error")).toEqual([]);
+    if(!isLastGoodDslDocument(compiled))throw Error("expected valid source");
+    return {source,compiled};
+  };
+  const observe=async({compiled}:ReturnType<typeof build>)=>{
+    const prepared=prepareRustEvaluation(compiled.document.elements,buildEvaluationOptions({compiledDocument:compiled,evaluationLimitIndex:undefined}));
+    expect(prepared.rustEligible).toBe(true);
+    const result=await evaluatePreparedRust(prepared,request=>native.evaluateInput(request));
+    expect(result.errors).toEqual([]);
+    expect(result.computedGeometry.size).toBeGreaterThan(3);
+    const ns=compiled.sourceLexicalNamespace;
+    const selections=[...(ns?.geometrySetPlans??[])].map(([id,plan])=>[id,plan.members]);
+    const applies=[...(ns?.geometrySetApplyPlans??[])].map(([id,plan])=>[id,plan.operands.map(x=>[x.role,x.declarationStatementId])]);
+    return {geometry:[...result.computedGeometry.entries()],selections,applies};
+  };
+  const before=build(initial);
+  expect(queryDslReferenceSpellingEdits(before.source,before.compiled,from+oldText.lastIndexOf("::")+2).expand)
+    .toEqual({from,to:from+oldText.length,expectedText:oldText,newText});
+  const after=build(initial.slice(0,from)+newText+initial.slice(from+oldText.length));
+  expect(queryDslReferenceSpellingEdits(after.source,after.compiled,from+newText.lastIndexOf("::")+2).shorten?.newText).toBe(oldText);
+  expect(await observe(after)).toEqual(await observe(before));
+});

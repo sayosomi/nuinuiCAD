@@ -129,15 +129,15 @@ describe("independent structured unsupported versus invalid spelling witnesses",
     ["apply Piece(layer: Draft,style: Ink)","Piece","::Piece"],
     ["apply Piece(layer: Draft,style: Ink)","Draft","::Draft"],
     ["apply Piece(layer: Draft,style: Ink)","Ink","::Ink"]
-  ])("tracks legal but non-admitted spelling under #2985: %s/%s", (statement,short,long)=>{
+  ])("preserves legal structured spelling under #2985: %s/%s", (statement,short,long)=>{
     const original=selectionBase+"\n"+statement,from=selectionBase.length+1+statement.indexOf(short);
     const plain=compile(original),qualified=compile(original.slice(0,from)+long+original.slice(from+short.length));
     const left=from+terminalOffset(short),right=from+terminalOffset(long);
     const a=dslSemanticReferenceOccurrenceAt(plain.compiled,plain.index,left),b=dslSemanticReferenceOccurrenceAt(qualified.compiled,qualified.index,right);
     expect(a?.kind).toBe("reference");expect(b?.kind).toBe("reference");
     expect(dslSemanticIdentityKey(b!.identity)).toBe(dslSemanticIdentityKey(a!.identity));
-    expect(queryDslReferenceSpellingEdits(plain.source,plain.compiled,left)).toEqual({});
-    expect(queryDslReferenceSpellingEdits(qualified.source,qualified.compiled,right)).toEqual({});
+    expect(queryDslReferenceSpellingEdits(plain.source,plain.compiled,left).expand).toEqual({from,to:from+short.length,expectedText:short,newText:long});
+    expect(queryDslReferenceSpellingEdits(qualified.source,qualified.compiled,right).shorten).toEqual({from,to:from+long.length,expectedText:long,newText:short});
   });
   it.each([
     ["Ink","::Ink"],["Draft","::Draft"]
@@ -161,8 +161,8 @@ it.each([
   const slot=(input:ReturnType<typeof compile>)=>input.compiled.moduleSemanticAnalysis!.definitions[0]!.sourceExportEntries![0]!;
   const old=slot(plain),next=slot(qualified);
   expect(old.name).toBe("Q");expect(next.name).toBe("Q");expect(next.targetStatementId).toBe(old.targetStatementId);
-  expect(queryDslReferenceSpellingEdits(plain.source,plain.compiled,from+terminalOffset(short))).toEqual({});
-  expect(queryDslReferenceSpellingEdits(qualified.source,qualified.compiled,from+terminalOffset(long))).toEqual({});
+  expect(queryDslReferenceSpellingEdits(plain.source,plain.compiled,from+terminalOffset(short)).expand).toEqual({from,to:from+short.length,expectedText:short,newText:long});
+  expect(queryDslReferenceSpellingEdits(qualified.source,qualified.compiled,from+terminalOffset(long)).shorten).toEqual({from,to:from+long.length,expectedText:long,newText:short});
 });
 
 it("distinguishes a fixed import re-export component and carry assignment from path references",()=>{
@@ -181,7 +181,7 @@ it("distinguishes a fixed import re-export component and carry assignment from p
   }
 });
 
-it("records legal instance-view qualified Module reference as a separate gap (#2985)",()=>{
+it("preserves legal instance-view qualified Module reference (#2985)",()=>{
   const short="Box::Maker",long="::Box::Maker";
   const text=["nui 1","namespace Box {"," module Maker() {"," }","}",
     `module Reader(Input: instance ${short}) {`,"}"].join("\n");
@@ -189,8 +189,8 @@ it("records legal instance-view qualified Module reference as a separate gap (#2
   const identity=(input:ReturnType<typeof compile>)=>input.compiled.moduleSemanticAnalysis!.definitions.find(d=>d.name==="Reader")!.parameters[0]!.instanceViewType;
   expect(identity(plain)).toEqual({definitionStatementId:"structured:2"});
   expect(identity(qualified)).toEqual(identity(plain));
-  expect(queryDslReferenceSpellingEdits(plain.source,plain.compiled,from+terminalOffset(short))).toEqual({});
-  expect(queryDslReferenceSpellingEdits(qualified.source,qualified.compiled,from+terminalOffset(long))).toEqual({});
+  expect(queryDslReferenceSpellingEdits(plain.source,plain.compiled,from+terminalOffset(short)).expand).toEqual({from,to:from+short.length,expectedText:short,newText:long});
+  expect(queryDslReferenceSpellingEdits(qualified.source,qualified.compiled,from+terminalOffset(long)).shorten).toEqual({from,to:from+long.length,expectedText:long,newText:short});
 });
 
 it.each([
@@ -205,8 +205,8 @@ it.each([
   const a=dslSemanticReferenceOccurrenceAt(plain.compiled,plain.index,left),b=dslSemanticReferenceOccurrenceAt(qualified.compiled,qualified.index,right);
   expect(a?.kind).toBe("reference");expect(b?.kind).toBe("reference");
   expect(dslSemanticIdentityKey(b!.identity)).toBe(dslSemanticIdentityKey(a!.identity));
-  expect(queryDslReferenceSpellingEdits(plain.source,plain.compiled,left)).toEqual({});
-  expect(queryDslReferenceSpellingEdits(qualified.source,qualified.compiled,right)).toEqual({});
+  expect(queryDslReferenceSpellingEdits(plain.source,plain.compiled,left).expand).toEqual({from,to:from+short.length,expectedText:short,newText:long});
+  expect(queryDslReferenceSpellingEdits(qualified.source,qualified.compiled,right).shorten).toEqual({from,to:from+long.length,expectedText:long,newText:short});
 });
 
 const structuredInventory=()=>authoredInventory().filter(row=>!/^(argument|builtin|generated|common|keyword)\./.test(row.id));
@@ -279,4 +279,44 @@ it("has explicit direction/context coverage and non-path rationale for the indep
   expect(()=>checkStructuredCoverage(rows,missingStaticDirection,proofs)).toThrow("Structured context/direction coverage drift");
   const missingProof=new Set(proofs);missingProof.delete("structured:instance-view");
   expect(()=>checkStructuredCoverage(rows,structuredSpellingEvidence,missingProof)).toThrow("Missing structured witness");
+});
+
+describe("#2985 S2 exact structured owner and capture boundaries",()=>{
+  it("qualifies a wildcard from five nested namespaces without capturing a shadowed namespace",()=>{
+    const text=["nui 1","namespace A {","namespace B {","namespace C {","namespace D {","namespace E {",
+      "namespace Shape {","point P=coordinate(x:1,y:2)","}",
+      "namespace Inner {","namespace Shape {","point P=coordinate(x:90,y:99)","}",
+      "group Outer=::A::B::C::D::E::Shape::*","}","}","}","}","}","}"].join("\n");
+    const original=compile(text);
+    const token="::A::B::C::D::E::Shape";
+    const from=text.lastIndexOf(token);
+    const edit=queryDslReferenceSpellingEdits(original.source,original.compiled,from+token.lastIndexOf("::")+2).shorten;
+    expect(edit?.newText).toBe("E::Shape");
+    const after=compile(text.slice(0,from)+edit!.newText+text.slice(edit!.to));
+    const a=original.compiled.sourceLexicalNamespace!.geometrySetPlans!,b=after.compiled.sourceLexicalNamespace!.geometrySetPlans!;
+    expect([...a.values()].map(p=>p.members)).toEqual([...b.values()].map(p=>p.members));
+  });
+  it("does not turn the default Layer sentinel into a lexical declaration",()=>{
+    const text=selectionBase+"\napply Piece(layer: default)";
+    const {source,compiled}=compile(text);
+    expect(queryDslReferenceSpellingEdits(source,compiled,text.lastIndexOf("default")+1)).toEqual({});
+  });
+  it("refuses a stale geometry selection or an invalid cycle",()=>{
+    const initial=selectionBase+"\ngroup Read=[Piece]";
+    const {source,compiled}=compile(initial),from=initial.lastIndexOf("Piece");
+    expect(queryDslReferenceSpellingEdits(source,compiled,from+1).expand?.newText).toBe("::Piece");
+    expect(queryDslReferenceSpellingEdits({...source,normalizedSource:initial.replace("Read","Next")},compiled,from+1)).toEqual({});
+    const bad=selectionBase+"\ngroup A=[B]\ngroup B=[A]";
+    const raw={normalizedSource:bad,sourceRevision:28};
+    const parsed=parseDslSnapshot(raw,true);
+    const invalid=compileDslDocument(bad,{sourceRevision:28,preparsed:parsed,
+      assignedStatementIds:new Map(parsed.statements.map((_,i)=>[i,"invalid:"+i]))});
+    expect(invalid.diagnostics.some(d=>d.severity==="error")).toBe(true);
+    expect(queryDslReferenceSpellingEdits(raw,invalid,bad.indexOf("[B]")+1)).toEqual({});
+  });
+  it("keeps a compact-colon apply operand unchanged rather than producing malformed syntax",()=>{
+    const text=selectionBase+"\napply Piece(layer:Draft)";
+    const {source,compiled}=compile(text);
+    expect(queryDslReferenceSpellingEdits(source,compiled,text.lastIndexOf("Draft")+1)).toEqual({});
+  });
 });

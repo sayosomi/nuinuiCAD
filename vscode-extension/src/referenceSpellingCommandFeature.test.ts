@@ -319,3 +319,37 @@ it.each([
   expect(h.edit).toHaveBeenLastCalledWith(expect.any(Function),{undoStopBefore:true,undoStopAfter:true});
   h.feature.dispose();
 });
+
+it.each([
+  ["group member","group Set=[Part::Origin]","[Part::Origin","Part::Origin","::Part::Origin"],
+  ["group wildcard","group Set=Part::*","=Part","Part","::Part"],
+  ["group composition","group Set=[Piece]","[Piece","Piece","::Piece"],
+  ["apply target","apply Piece(layer: Draft,style: Ink)","apply Piece","Piece","::Piece"],
+  ["apply layer","apply Piece(layer: Draft,style: Ink)","layer: Draft","Draft","::Draft"],
+  ["apply style","apply Piece(layer: Draft,style: Ink)","style: Ink","Ink","::Ink"],
+  ["export target","module Maker() {\npoint P=coordinate(x:1,y:2)\nexport { Q: P }\n}","Q: P","P","::P"],
+  ["Module view","module Reader(Input: instance Part::Maker) {\n}","instance Part::Maker","Part::Maker","::Part::Maker"],
+  ["root reverse","reverse E()","reverse E","E","::E"],
+  ["root named move point","move E(from: P,to:(10,1))","from: P","P","::P"],
+  ["root range","for i in range(min: N,max:3,step:1) {\npoint Temp=coordinate(x:i,y:0)\n}","min: N","N","::N"],
+])("#2985 S2 registered command round-trips %s",async(_family,body,marker,oldText,newText)=>{
+  const initial=["nui 1","layer Draft","style Ink {","width: 2px,","}",
+    "namespace Part {","point Origin=coordinate(x:0,y:0)","module Maker() {","}","}",
+    "group Piece=Part::*","const N:number=2","point P=coordinate(x:0,y:0)","line E=segment(start:P,end:(10,0))",
+    body].join("\n").replace(/\n/g,"\r\n");
+  const from=initial.lastIndexOf(marker)+marker.length-oldText.length;
+  const h=host(initial,marker);h.select(from+oldText.lastIndexOf("::")+2);
+  // A single-character path is selected at its trailing caret; longer paths
+  // use the terminal component, not an arbitrary receiver prefix.
+  expect(h.available().map(choice=>choice.direction)).toContain("expand");
+  await mocks.commands.get(referenceSpellingCommandId.expand)!();
+  const expanded=initial.slice(0,from)+newText+initial.slice(from+oldText.length);
+  expect(h.document.getText()).toBe(expanded);
+  h.session.replaceSource(expanded);h.select(from+newText.lastIndexOf("::")+2);
+  expect(h.available().map(choice=>choice.direction)).toContain("shorten");
+  await mocks.commands.get(referenceSpellingCommandId.shorten)!();
+  expect(h.document.getText()).toBe(initial);
+  expect(h.edit).toHaveBeenCalledTimes(2);
+  expect(h.edit).toHaveBeenLastCalledWith(expect.any(Function),{undoStopBefore:true,undoStopAfter:true});
+  h.feature.dispose();
+});

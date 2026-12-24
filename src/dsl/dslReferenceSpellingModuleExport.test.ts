@@ -85,11 +85,13 @@ it("uses the canonical table for an uninstantiated Module", () => {
   expect(editAt(input.lastIndexOf("layer Outline") + "layer O".length).shorten?.newText).toBe("layer Outline");
 });
 
-it("leaves public-only names, renamed targets, direct const declarations, and invalid tables unchanged", () => {
+it("qualifies only a renamed target, leaving public names, direct const declarations and invalid tables unchanged", () => {
   const explicit = textFor(long);
   expect(compile(explicit).editAt(explicit.lastIndexOf("layer Outline:") + "layer O".length)).toEqual({});
   const renamed = textFor("Outline, Lit: Bright, layer Outline", false);
-  expect(compile(renamed).editAt(renamed.indexOf("Lit: Bright") + "Lit: B".length)).toEqual({});
+  const target=renamed.indexOf("Lit: Bright")+"Lit: ".length;
+  expect(compile(renamed).editAt(target+1)).toEqual({expand:{from:target,to:target+"Bright".length,expectedText:"Bright",newText:"::Bright"}});
+  expect(compile(renamed).editAt(target-"Lit: ".length+1)).toEqual({});
   const direct = textFor("Outline, const Lit: number = 3, layer Outline", false);
   expect(compile(direct).editAt(direct.indexOf("const Lit") + "const L".length)).toEqual({});
   const invalid = textFor("Outline, Bright: Missing, layer Outline", false);
