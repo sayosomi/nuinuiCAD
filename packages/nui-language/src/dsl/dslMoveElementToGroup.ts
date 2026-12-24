@@ -425,7 +425,7 @@ const structuralMoveElementDestinations = (
   if(sourceRevision===undefined)return [];
   const source={normalizedSource:compiled.spans.sourceMap.source,sourceRevision};
   const authority=compiled.moduleRuntimeContext?sourceOperationGraphRootForSnapshot(compiled,source):undefined;
-  if(authority&&authority.status!=="ready")return null;
+  if(authority&&authority.status!=="ready")return [];
   const lift = moduleBodyLiftAnchor(compiled, target);
   const adjacentFrom = authoredFromLineOrPath(compiled.statements[target.statementIndex]);
   if (adjacentFrom && (!target.module ||
