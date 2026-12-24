@@ -52,6 +52,26 @@ describe("#2984 independent physical comment ownership",()=>{
     state().redo();expect(state().sourceText).toBe(deletedSource);
     expect(state().elements.map(e=>[e.name,e.type])).toEqual([["Keep","freePoint"]]);
   });
+  it("retains the existing else delimiter and following exterior comment when a point enters from below",()=>{
+    const source=["nui 1","point Keep = coordinate(x:9,y:9)","if (0 == 0) {",
+      "  point T = coordinate(x:1,y:1)","} else {","  // else-owned",
+      "  point E = coordinate(x:2,y:2)","}","// exterior remains","",
+      "point PC = coordinate(x:5,y:5)"].join("\n");
+    state().commitText(source,"test");
+    const group=state().elements.find(e=>e.type==="conditionalGroup")!;
+    const point=state().elements.find(e=>e.name==="PC")!;
+    const keep=state().elements.find(e=>e.name==="Keep")!;
+    const others=state().elements.filter(e=>e.id!==point.id);
+    commit([...others,{...point,parentGroupId:group.id,conditionalBranch:"else" as const}]);
+    expect(state().elements.find(e=>e.id===point.id)).toMatchObject({parentGroupId:group.id,conditionalBranch:"else"});
+    expect(state().sourceText).toContain("} else {\n  // else-owned");
+    expect(state().sourceText).toContain("}\n// exterior remains\n");
+    const moved=state().sourceText;
+    commit([keep]);
+    expect(state().sourceText).toBe("nui 1\npoint Keep = coordinate(x:9,y:9)\n// exterior remains\n");
+    state().undo();expect(state().sourceText).toBe(moved);
+    state().undo();expect(state().sourceText).toBe(source);
+  });
   it("preserves the fixed CI sequence with every Store edit applied",()=>{
     const generated=generateDocumentSource({pointCount:4,groupCount:1,withIf:true,withFor:true,withLayout:true,unnamedCount:1,noiseEvery:3,withContinuation:true});
     state().commitText(generated.source,"test");
