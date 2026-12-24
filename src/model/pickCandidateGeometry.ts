@@ -47,10 +47,11 @@ export const pickCandidateGeometries = ({
   /** Source selector positions may explicitly address an occurrence outside its loop. */
   allowGeneratedOccurrenceSelectors?: boolean;
 }): PickCandidateGeometry[] => {
+  const failed=new Set(evaluation.errors.map(issue=>issue.elementId));
   return referenceElements
     .filter((templateElement) => !runtimeOnlyElementTypes.has(templateElement.type))
     .flatMap((templateElement) => {
-      const direct = pickGeometryForOwner(evaluation.computedGeometry, templateElement.id);
+      const direct = failed.has(templateElement.id)?undefined:pickGeometryForOwner(evaluation.computedGeometry, templateElement.id);
       const generatedRows = (evaluation.forGroupGeneratedRows ?? [])
         // `forGroupGeneratedRows` is evaluator-owned metadata, not a traversal
         // of `computedGeometry`. Its array order is the deterministic
@@ -62,7 +63,7 @@ export const pickCandidateGeometries = ({
           pickedElementId: row.generatedElementId
         }) === templateElement.id);
       const generated = generatedRows.flatMap((row, generatedOccurrenceIndex) => {
-          const geometry = pickGeometryForOwner(evaluation.computedGeometry, row.generatedElementId);
+          const geometry = failed.has(row.generatedElementId)?undefined:pickGeometryForOwner(evaluation.computedGeometry, row.generatedElementId);
           return geometry
             ? [{
                 templateElement,

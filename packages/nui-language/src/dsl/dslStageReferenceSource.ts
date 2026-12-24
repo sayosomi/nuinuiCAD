@@ -85,6 +85,25 @@ export const stageSlotMatchesTarget = (slot: StageReferenceSourceSlot, target: S
   (slot.phase === "stageHeader") === (target.syntax === "transformationTarget") &&
   slot.range.from === target.range.from && slot.range.to === target.range.to;
 
+/** A draft header member becomes part of an aggregate Pick when filled.
+ * Match the exact parsed stage leaf by ordinal rather than requiring the
+ * next aggregate caret query to have the original single-hole range. */
+export const stageDraftReplacementMatches=(before:CompiledDslDocument,after:CompiledDslDocument,target:DslReferencePickTarget,replacement:string)=>{
+  const owner=stageReferenceSourceForAnchor(before,target.sourceAnchor);
+  const afterIndex=owner&&after.statementMap?.statementIndexByStatementId?.get(owner.statementId);
+  const next=typeof afterIndex==="number"?after.statements[afterIndex]:undefined;
+  if(!owner||next?.kind!=="transformation"||next.construction!==owner.statement.construction)return false;
+  const selected=owner.slots.filter(slot=>slot.state==="hole"&&stageSlotMatchesTarget(slot,target));
+  if(selected.length!==1)return false;
+  const replacementSlot=selected[0]!,other=stageReferenceSlotsInStatement(after.spans,next);
+  return owner.slots.length===other.length&&owner.slots.every((slot,i)=>{
+    const changed=slot===replacementSlot,now=other[i];
+    return !!now&&now.phase===slot.phase&&now.ordinal===slot.ordinal&&now.parameterKey===slot.parameterKey&&
+      now.role===slot.role&&now.geometryInterface===slot.geometryInterface&&now.source===(changed?replacement:slot.source)&&
+      now.state===(changed?"occupied":slot.state)&&(!changed||now.range.from===target.range.from&&now.range.to===target.range.from+replacement.length);
+  });
+};
+
 type CompletedStageOccurrence = {
   scopeId: string;
   documentId?: string;

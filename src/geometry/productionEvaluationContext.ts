@@ -10,11 +10,12 @@ import { buildConditionalMutationOwners, conditionalOwnerIdByElementId } from ".
 import { buildForGroupExecutionOwners, forGroupMutationOwnerByElementId as mapForGroupExecutionOwnersByElementId } from "../scalars/forGroupMutationControl";
 import type { EvaluateElementsOptions } from "./evaluate";
 import { compiledJoinPathSlotKey } from "./rustEvaluationEligibility";
-import { extractFailureIsolationFor } from "./extractFailureIsolation";
+import { moduleFailureIsolationFor } from "./extractFailureIsolation";
 
 export type BuildEvaluationOptionsInput = {
   compiledDocument: LastGoodDslDocument;
   evaluationLimitIndex: number | undefined;
+  purpose?:"canvas-authoring";
 };
 
 /**
@@ -24,7 +25,7 @@ export type BuildEvaluationOptionsInput = {
  */
 export const buildEvaluationOptions = ({
   compiledDocument,
-  evaluationLimitIndex
+  evaluationLimitIndex,purpose
 }: BuildEvaluationOptionsInput): EvaluateElementsOptions => {
   const {
     document,
@@ -161,7 +162,7 @@ export const buildEvaluationOptions = ({
   }
 
   return {
-    extractFailureIsolation: extractFailureIsolationFor(compiledDocument),
+    extractFailureIsolation: moduleFailureIsolationFor(compiledDocument,purpose),
     evaluationLimitIndex,
     ...(compiledDocument.typedDependencyGraph
       ? { typedDependencyGraph: compiledDocument.typedDependencyGraph }

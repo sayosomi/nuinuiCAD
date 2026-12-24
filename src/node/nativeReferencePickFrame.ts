@@ -35,12 +35,8 @@ export const observeNativeReferencePickFrame=async({process,compiled,first,recom
    const contract=element&&runtimeElementPublicationContract(element.type);
    if(!contract||contract.kind!=="drawable"||!contract.allowedKinds.includes(row.kind)||row.elementId!==id)return null;
   }
-  // Do not publish a stale/failed drawable as a normal candidate even if a
-  // lower stage happened to publish coordinates before its error.
-  const failed=new Set(result.errors.map(issue=>issue.elementId));
-  const evaluation={...result,computedGeometry:new Map([...result.computedGeometry].filter(([id])=>!failed.has(id)))};
-  const snapshot=structuredClone(evaluation);
-  const live=()=>verified()&&equalFinite(first.input,recompiled.input)&&equalFinite(snapshot,evaluation);
-  return live()?{evaluation,live}:null;
+  const snapshot=structuredClone(result);
+  const live=()=>verified()&&equalFinite(first.input,recompiled.input)&&equalFinite(snapshot,result);
+  return live()?{evaluation:result,live}:null;
  }catch{return null;}
 };

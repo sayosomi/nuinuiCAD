@@ -26,3 +26,17 @@ export const extractFailureIsolationFor = (compiled: CompiledDslDocument): Extra
   for (const entry of compiled.geometryValueProgram ?? []) if (reached.has(`geometry-value:${geometryValueOccurrenceKey(entry.occurrence)}`)) statementIds.add(entry.sourceStatementId);
   return { elementIds: [...reached].filter(id => id.startsWith("element:")).map(id => id.slice(8)), valueSourceStatementIds: [...statementIds] };
 };
+
+/** The same compiler-owned isolation contract applies to authoring preview:
+ * successful independent siblings remain selectable even when the Module's
+ * complete public result cannot be published. Formal evaluation keeps its
+ * existing narrower isolation policy. The wire field retains its historical
+ * name; no native evaluator or public Module validity rule is bypassed. */
+export const moduleFailureIsolationFor=(compiled:CompiledDslDocument,purpose?:"canvas-authoring"):ExtractFailureIsolation|undefined=>{
+  if(purpose!=="canvas-authoring")return extractFailureIsolationFor(compiled);
+  if(!compiled.document||!compiled.typedDependencyGraph||!compiled.moduleMaterialization?.instanceBaseGeometrySnapshots.length)return undefined;
+  return {
+    elementIds:[...new Set(compiled.document.elements.map(element=>element.id))],
+    valueSourceStatementIds:[...new Set((compiled.geometryValueProgram??[]).map(entry=>entry.sourceStatementId))]
+  };
+};

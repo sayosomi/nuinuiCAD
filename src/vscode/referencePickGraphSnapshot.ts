@@ -26,6 +26,8 @@ export type VscodeReferencePickGraphSnapshot = {
   source: SourceSnapshot;
   session: Omit<VscodeReferencePickCanvasSession, "request">;
   result: VscodeReferencePickStartedResult;
+  /** Host-proved candidate frame may contain unrelated evaluation errors. */
+  authoringSourceOnly?: true;
   /** Recovery frame scoped to this exact Pick request, never an ordinary Canvas frame. */
   terminalFrame?: ReferencePickFrame;
   /** Exact Host candidate frame for a current local Canvas with independent compiler IDs. */
@@ -45,7 +47,7 @@ export type VscodeReferencePickGraphContext = {
 };
 
 /** Consume the existing graph compile and shared candidate/session owner. */
-export const projectReferencePickGraphSnapshot = ({ request, semantic, evaluation, terminal, phaseRuntime, stagePublicationProof, immutableValuePublicationProof, localCompletedFrame }: {
+export const projectReferencePickGraphSnapshot = ({ request, semantic, evaluation, terminal, phaseRuntime, stagePublicationProof, immutableValuePublicationProof, localCompletedFrame, authoringSourceOnly }: {
   request: VscodeReferencePickStartRequest;
   semantic: { sourceDocumentUri: string; rootDocumentId: string; documentVersion: number; graphRevision: number; sourceRevision: number; sourceText: string; compiled: CompiledDslDocument };
   evaluation: EvaluationResult;
@@ -53,6 +55,7 @@ export const projectReferencePickGraphSnapshot = ({ request, semantic, evaluatio
   stagePublicationProof?: StructuredRuntimePublicationProof;
   immutableValuePublicationProof?: StructuredRuntimePublicationProof|null;
   localCompletedFrame?: true;
+  authoringSourceOnly?: true;
   terminal?: {
     candidate: CompiledDslDocument;
     runtime: VscodeMultiDocumentCanvasRuntimeSnapshot;
@@ -66,21 +69,21 @@ export const projectReferencePickGraphSnapshot = ({ request, semantic, evaluatio
   if (stageHeader && (!phaseRuntime?.unassignedReferenceDraft || (!phaseRuntime.rootOnly && !semantic.compiled.unassignedReferenceDraft?.rootStagePhase?.savedStage) || !phaseRuntime.evaluationOnly ||
       phaseRuntime.rootDocumentId !== semantic.rootDocumentId || phaseRuntime.graphRevision !== semantic.graphRevision ||
       phaseRuntime.rootSourceRevision !== semantic.sourceRevision)) return null;
-  if (draft && evaluation.errors.length) return null;
+  if (!authoringSourceOnly && draft && evaluation.errors.length) return null;
   if (request.documentUri !== semantic.sourceDocumentUri || request.documentVersion !== semantic.documentVersion ||
     semantic.compiled.spans.sourceMap.source !== semantic.sourceText ||
     semantic.compiled.spans.sourceMap.sourceRevision !== semantic.sourceRevision ||
     (!terminal && !draft && (semantic.compiled.statementMap?.sourceRevision !== semantic.sourceRevision ||
       !semantic.compiled.document || semantic.compiled.diagnostics.some(d => d.severity === "error") ||
       (semantic.compiled.bindingIssueDiagnostics ?? []).some(d => d.severity === "error")))) return null;
-  if (terminal && (request.mode === "browse" || evaluation.errors.length ||
+  if (terminal && (request.mode === "browse" || !authoringSourceOnly && evaluation.errors.length ||
       terminal.runtime.rootDocumentId !== semantic.rootDocumentId ||
       terminal.runtime.graphRevision !== semantic.graphRevision ||
       terminal.runtime.rootSourceRevision !== semantic.sourceRevision + 1)) return null;
   const source = { normalizedSource: semantic.sourceText, sourceRevision: semantic.sourceRevision };
   const started = startVscodeReferencePickCanvasSession({ request, source, compiled: semantic.compiled, evaluation,
     authoritativeDocumentUri: semantic.sourceDocumentUri, authoritativeDocumentVersion: semantic.documentVersion,
-    evaluationIsCurrent: !terminal && !draft, stagePublicationProof, immutableValuePublicationProof,
+    evaluationIsCurrent: !terminal && !draft, stagePublicationProof, immutableValuePublicationProof,authoringSourceOnly,
     ...(draft ? { requireCandidates: true, candidateSnapshot: { source, compiled: draft, evaluation } } : {}),
     ...(terminal ? { requireCandidates: true, candidateSnapshot: {
       source: { normalizedSource: terminal.candidate.spans.sourceMap.source, sourceRevision: terminal.runtime.rootSourceRevision },
@@ -92,7 +95,7 @@ export const projectReferencePickGraphSnapshot = ({ request, semantic, evaluatio
   void _request;
   const snapshot = { ...started.result.snapshot!, graphRevision: semantic.graphRevision,
     ...(terminal ? { sourceRevision: semantic.sourceRevision } : {}) };
-  const localCandidate=localCompletedFrame&&!terminal&&!draft&&!evaluation.errors.length&&serializeSourceEditingDocument(semantic.compiled);
+  const localCandidate=localCompletedFrame&&!terminal&&!draft&&(authoringSourceOnly||!evaluation.errors.length)&&serializeSourceEditingDocument(semantic.compiled);
   const localIdentities=localCandidate&&indexLocalPickIdentities(semantic.compiled,evaluation);
   const localCandidateIdentities=localIdentities&&[...new Set([...session.candidates,...session.browseCandidates??[]].map(item=>item.elementId))].map(id=>{
     const key=localIdentities.keyFor(id);
@@ -105,6 +108,7 @@ export const projectReferencePickGraphSnapshot = ({ request, semantic, evaluatio
   return { documentUri: semantic.sourceDocumentUri, rootDocumentId: semantic.rootDocumentId,
     documentVersion: semantic.documentVersion, graphRevision: semantic.graphRevision,
     source, session: { ...session, snapshot }, result: { ...started.result, snapshot },
+    ...(authoringSourceOnly?{authoringSourceOnly}:{}),
     ...(localCandidate&&localCandidateIdentities?{localCompletedFrame:{candidate:localCandidate,
       evaluation:evaluationResultToPayload(evaluation),candidateIdentities:localCandidateIdentities.filter(item=>item!==null)}}:{}),
     ...(terminal && candidate ? { terminalFrame: { candidate, runtime: terminal.runtime, evaluation: evaluationResultToPayload(evaluation) } } : {}),
@@ -152,7 +156,7 @@ export const referencePickGraphFreshness = (
     const {candidate,evaluation}=snapshot.localCompletedFrame;
     if(!graph.localFrame||snapshot.terminalFrame||snapshot.stageHeaderFrame||request.mode==="browse"||
         snapshot.result.snapshot.origin!=="current"||!snapshot.result.snapshot.matchesCurrentSource||
-        candidate.sourceRevision!==graph.sourceRevision||candidate.sourceText!==normalizedSource||evaluation.errors.length)return "stale";
+        candidate.sourceRevision!==graph.sourceRevision||candidate.sourceText!==normalizedSource||!snapshot.authoringSourceOnly&&evaluation.errors.length)return "stale";
   }else if(graph.localFrame)return "stale";
   if (snapshot.terminalFrame) {
     if (snapshot.stageHeaderFrame) return "stale";
@@ -186,7 +190,7 @@ export const referencePickGraphFreshness = (
         !runtime.unassignedReferenceDraft || (!runtime.rootOnly && !sameSavedStage) || !runtime.evaluationOnly ||
         runtime.rootDocumentId !== graph.rootDocumentId || runtime.graphRevision !== graph.graphRevision ||
         runtime.rootSourceRevision !== graph.sourceRevision || candidate.sourceRevision !== graph.sourceRevision ||
-        candidate.sourceText !== normalizedSource || snapshot.stageHeaderFrame.evaluation.errors.length) return "stale";
+        candidate.sourceText !== normalizedSource || !snapshot.authoringSourceOnly&&snapshot.stageHeaderFrame.evaluation.errors.length) return "stale";
   }
   if (graph.failed) return "stale";
   return graph.ready ? "ready" : "defer";

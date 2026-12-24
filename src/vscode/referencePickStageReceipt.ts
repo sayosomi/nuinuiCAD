@@ -55,7 +55,8 @@ export const completedStagePointReceiptFor = (
 };
 
 export const completedStagePointProposals = (
-  compiled: LastGoodDslDocument, receipt: StageSource, candidates: readonly ReferencePickCandidate[], evaluation: EvaluationResult
+  compiled: LastGoodDslDocument, receipt: StageSource, candidates: readonly ReferencePickCandidate[], evaluation: EvaluationResult,
+  authoringSourceOnly=false
 ) => {
   const result=new Map<string,{replacement:string;selectedIds:readonly string[];candidateIds:Set<string>}>();
   const affected=affectedRuntimeFromSeeds(compiled,{elements:stageOwnerIds(receipt)});
@@ -69,7 +70,7 @@ export const completedStagePointProposals = (
       const id=completedStagePointIdForReference(compiled,recipe.sourceStatementIndex,replacement,occurrence);
       const point=id&&evaluation.computedGeometry.get(id);
       if(!id||affected.elements.has(id)||!point||point.kind!=="point")return null;
-      if(recipe.operation.kind==="mirrorMove"){
+      if(!authoringSourceOnly&&recipe.operation.kind==="mirrorMove"){
         const other=evaluation.computedGeometry.get(pointIds[1-receipt.slot.ordinal]!);
         if(other?.kind!=="point"||other.x===point.x&&other.y===point.y)return null;
       }
