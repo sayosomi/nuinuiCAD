@@ -1,4 +1,4 @@
-import { proveGeneratedRuntimeStageOwnership,proveProjectedCanvasPresentation,proveRootInstancePlacement } from "../../test/revealCopyRuntimeOwnershipProof";
+import { proveGeneratedRuntimeStageOwnership,proveProjectedCanvasPresentation,proveRootInstancePlacement,provePublicCopyIdentity } from "../../test/revealCopyRuntimeOwnershipProof";
 import { describe, expect, it } from "vitest";
 import {
   compileDslDocument, parseDslSnapshot, queryDslCanvasRevealSourceTarget, projectDslRevealRuntimeTarget,
@@ -234,10 +234,11 @@ const stage45PartialLinks:Record<string,string>={
   "outputRuntimeTarget.group/outputReveal":"root-instance-placement",
   "outputSourceTarget.group/outputReveal":"root-instance-placement"
 };
+const stage6PartialLinks:Record<string,string>={"condition.savedGraph/sourceCopy":"public-copy-identity","geometryTarget.deferredModuleExport/sourceCopy":"public-copy-identity"};
 const ledger=[...authoredRows,...semanticRows,...conditionRows,...baselineRows].map(row=>({
   ...row,operations:Object.fromEntries(operations.map(operation=>{
     const link=row.id+"/"+operation;
-    const proofs=[partialLinks[link],stage45PartialLinks[link]].filter((proof):proof is string=>!!proof);
+    const proofs=[partialLinks[link],stage45PartialLinks[link],stage6PartialLinks[link]].filter((proof):proof is string=>!!proof);
     return [operation,{...row.operations[operation],...(proofs.length?{partialEvidence:proofs}:{})}];
   })) as Row["operations"]
 }));
@@ -294,6 +295,7 @@ const view=(lines:string[])=>{
   return{source,compiled,at:(token:string)=>{const from=normalizedSource.indexOf(token);if(from<0)throw Error("Missing token "+token);return from;}};
 };
 const proofCases=[
+  {id:"public-copy-identity",roles:["condition.savedGraph/sourceCopy","geometryTarget.deferredModuleExport/sourceCopy"],run:provePublicCopyIdentity},
   {id:"canvas-projected-presentation",roles:["condition.partialVisibility/canvasReveal","revealDegradation.partial-targets/canvasReveal","revealDegradation.owner-fallback/canvasReveal","revealOmission.hidden/canvasReveal","revealOmission.disabled/canvasReveal","revealOmission.runtime-target-unavailable/canvasReveal"],run:proveProjectedCanvasPresentation},
   {id:"root-instance-placement",roles:["condition.unplaced/outputReveal","condition.multiplePlacements/outputReveal","outputRuntimeTarget.group/outputReveal","outputSourceTarget.group/outputReveal"],run:proveRootInstancePlacement},
   {id:"generated-runtime-stage",roles:["condition.generatedPart/canvasReveal","condition.processingStage/canvasReveal",
@@ -354,7 +356,7 @@ describe("#2947 four operation coverage ledger",()=>{
     // the independent authored inventory is compared at runtime.
     const inventory=[...requiredAuthoredRows(authoredInventory()),...requiredTypedRows,...requiredBaselineRows];
     expect(()=>verifyLedger(inventory,ledger,verified)).not.toThrow();
-    for(const [key,evidence] of [...Object.entries(partialLinks),...Object.entries(stage45PartialLinks)]) {
+    for(const [key,evidence] of [...Object.entries(partialLinks),...Object.entries(stage45PartialLinks),...Object.entries(stage6PartialLinks)]) {
       expect(verified.get(evidence)?.has(key)).toBe(true);
     }
     expect(()=>verifyLedger([...inventory,{id:"authored.argument.future",shape:"reference"}],ledger,verified)).toThrow("unclassified");

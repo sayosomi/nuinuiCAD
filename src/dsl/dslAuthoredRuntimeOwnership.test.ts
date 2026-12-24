@@ -1,7 +1,7 @@
 import { expect,it,inject } from "vitest";
 import { authoredRuntimeSourceOccurrences,sourceOwnerForRuntimeElementId,
   queryDslCanvasRevealSourceTarget,projectDslRevealRuntimeStatementOwner,projectDslRevealRuntimeTarget,
-  queryDslOutputPreviewRevealSourceTarget,projectDslOutputPreviewRevealRuntimeTarget,isDslOutputPreviewRevealSourceTargetStructurallyAvailable,queryDslSourceGeometryReferenceCopy } from "@nuinuicad/nui-language";
+  queryDslOutputPreviewRevealSourceTarget,projectDslOutputPreviewRevealRuntimeTarget,isDslOutputPreviewRevealSourceTargetStructurallyAvailable } from "@nuinuicad/nui-language";
 import { isLastGoodDslDocument } from "@nuinuicad/nui-language/document";
 import { prepareRustEvaluation } from "../geometry/rustEvaluationRunner";
 import { buildEvaluationOptions } from "../geometry/productionEvaluationContext";
@@ -154,19 +154,4 @@ it("rejects a corrupted ordinary forward map at both Output name and owner caret
      expect(projectDslOutputPreviewRevealRuntimeTarget({compiled:corrupted,target:good.target,elements:compiled.document!.elements})).toEqual({status:"failed",reason:"no-runtime-target"});
    }
  }
-});
-
-
-it("copies exact public references despite a same-ID declaration in a saved and local Module",async()=>{
- const sourceText=text.replace("instance Other=lib::Foreign(base:A)","namespace Nested {\ninstance Other=lib::Foreign(base:A)\npoint Use=offset(from:Other.Wrong,dx:0,dy:0)\n}");
- const {compiled,source}=await fixture(sourceText);
- const at=sourceText.indexOf("Other.Wrong")+2;
- const choices=queryDslSourceGeometryReferenceCopy(source,compiled,at);
- expect(choices.map(choice=>choice.text)).toEqual(["Nested::Other.Wrong","Other.Wrong"]);
- const projection=(word:string)=>{
-   const result=queryDslCanvasRevealSourceTarget({source,compiled,position:sourceText.indexOf(word)+1});
-   if(result.status!=="resolved")throw Error("Expected same authored reference");
-   return projectDslRevealRuntimeTarget({target:result.target,compiled,moduleGeometryRuntime:compiled.moduleGeometryRuntime,elements:compiled.document!.elements}).candidates;
- };
- expect(projection("Other.Wrong").map(id=>compiled.document!.elements.find(row=>row.id===id)?.name)).toEqual(["Wrong"]);
 });

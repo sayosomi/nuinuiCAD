@@ -3,7 +3,7 @@ import { expect,inject } from "vitest";
 import { buildMultiDocumentImportGraph,analyzeMultiDocumentModuleSemantics,documentIdFromHost,moduleDeclarationContributor,
   SavedDocumentArtifactCache,savedSourceFingerprintFromHost } from "@nuinuicad/nui-language/workspace";
 import { compileDslDocument,createModuleRuntimeContext,authoredRuntimeSourceOccurrences,sourceOwnerForRuntimeElementId,
-  projectDslRevealRuntimeStatementOwner,queryDslCanvasRevealSourceTarget,projectDslRevealRuntimeTarget,queryDslOutputPreviewRevealSourceTarget,projectDslOutputPreviewRevealRuntimeTarget,isDslOutputPreviewRevealSourceTargetStructurallyAvailable } from "@nuinuicad/nui-language";
+  projectDslRevealRuntimeStatementOwner,queryDslCanvasRevealSourceTarget,projectDslRevealRuntimeTarget,queryDslSourceGeometryReferenceCopy,queryDslOutputPreviewRevealSourceTarget,projectDslOutputPreviewRevealRuntimeTarget,isDslOutputPreviewRevealSourceTargetStructurallyAvailable } from "@nuinuicad/nui-language";
 import { isLastGoodDslDocument } from "@nuinuicad/nui-language/document";
 import { prepareRustEvaluation } from "../src/geometry/rustEvaluationRunner";
 import { buildEvaluationOptions } from "../src/geometry/productionEvaluationContext";
@@ -131,4 +131,25 @@ export const proveProjectedCanvasPresentation=async()=>{
   expect(queryDslCanvasRevealRuntimeSemantic(result.target,{candidates:[null],ownerCandidates:[],unresolvedCause:"unresolved"},
     {elements,effectiveVisibleElementIds:all,effectiveEnabledElementIds:all,selectionEligibleElementIds:all}))
     .toEqual({status:"failed",reason:"no-revealable-runtime-target"});
+};
+
+export const provePublicCopyIdentity=async()=>{
+ const sourceText=text.replace("instance Other=lib::Foreign(base:A)","namespace Nested {\ninstance Other=lib::Foreign(base:A)\npoint Use=offset(from:Other.Wrong,dx:0,dy:0)\n}");
+ const {compiled,source}=await fixture(sourceText);
+ const at=sourceText.indexOf("Other.Wrong")+2;
+ const choices=queryDslSourceGeometryReferenceCopy(source,compiled,at);
+ expect(choices.map(choice=>choice.text)).toEqual(["Nested::Other.Wrong","Other.Wrong"]);
+ for(const choice of choices){
+   const rewritten=sourceText.replace("Other.Wrong",choice.text);
+   const rerun=await fixture(rewritten);
+   const result=queryDslCanvasRevealSourceTarget({source:rerun.source,compiled:rerun.compiled,position:rewritten.indexOf(choice.text)+1});
+   if(result.status!=="resolved")throw Error("Expected same authored reference");
+   const projected=projectDslRevealRuntimeTarget({target:result.target,compiled:rerun.compiled,moduleGeometryRuntime:rerun.compiled.moduleGeometryRuntime,elements:rerun.compiled.document!.elements});
+   expect(projected.candidates).toHaveLength(1);
+   const owner=sourceOwnerForRuntimeElementId({...rerun.compiled,statementMap:rerun.compiled.statementMap!},projected.candidates[0]!);
+   expect(owner).toMatchObject({kind:"moduleBody",sourceDocumentId:libraryId,sourceStatementIndex:rerun.foreignIndex});
+   const instanceIndex=rerun.compiled.statements.findIndex(row=>row.kind==="moduleInstance"&&row.name==="Other");
+   expect(owner?.origin?.instancePath).toEqual([rerun.compiled.statementMap!.statementIdByStatementIndex?.get(instanceIndex)]);
+   expect(rerun.compiled.document!.elements.find(row=>row.id===projected.candidates[0])?.name).toBe("Wrong");
+ }
 };
