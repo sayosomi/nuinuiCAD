@@ -3303,3 +3303,47 @@ it("#3012 native export RHS immutable alias scalar property",async()=>{
     await undo();expect(doc.getText()).toBe(source);await redo();expect(doc.getText()).toBe(final);
   },undefined,undefined,undefined,undefined,{nativeTransition:true});
 },60000);
+
+it.each(["width","paint","group-paint"] as const)("#3012 native export RHS public Style reader %s",async(mode)=>{
+  const source=["nui 1","module Shape(x:number) {","style Thin {","width:1px,","color:#ff0000,","}",
+    "style Thick {","width:3px,","color:#0000ff,","}","line Old[Thin]=segment(start:(0,x),end:(20,x))",
+    "line New[Thick]=segment(start:(0,x+10),end:(30,x+10))","export { Public:Old }","}",
+    "instance A=Shape(x:0)","instance B=Shape(x:80)",
+    ...(mode==="paint"?["style Ink {","color:A.Public#style#color,","}","line Read[Ink]=segment(start:(0,2),end:(5,2))"]:
+      mode==="group-paint"?["style Red {","color:#ff0000,","}","line Guide[Red]=segment(start:(0,60),end:(5,60))",
+        "style Ink {","color:Guide#style#color,","}","group G=[A.Public]","apply G(style:Ink)","line Read=segment(start:(0,2),end:(5,2))"]:
+      ["const Width:number=A.Public#style#width","point Read=coordinate(x:Width,y:2)"]),
+    "point Unrelated=coordinate(x:5,y:7)"].join("\n");
+  const from=source.indexOf("Public:Old")+7;
+  await setupNative(source,from,"Old",async({doc,runAndWaitForPickStart,emit,patches,pickListenerCount,waitForPickRetirement,currentCompleted,rust,undo,redo})=>{
+    const before=await currentCompleted(source);
+    const idle=pickListenerCount(),request=await runAndWaitForPickStart(),pick=request.graphSnapshot?.result;
+    if(pick?.status!=="started")throw Error("No export Pick");
+    const selected=pick.candidateReferences.find(ref=>sourceReferenceText(ref,true)==="New");expect(selected).toBeDefined();
+    const retired=waitForPickRetirement(idle);await emit(pick);await emit({...pick,status:"confirmed",resultKind:"geometry",references:[selected!]});await retired;
+    const final=source.replace("Public:Old","Public:New");
+    expect(patches).toEqual([{from,to:from+3,text:"New"}]);expect(doc.getText()).toBe(final);
+    const after=await currentCompleted(final);
+    const evaluate=async(compiled:typeof before)=>evaluationPayloadToResult(await rust.evaluate(compiled.document.elements,buildEvaluationOptions({compiledDocument:compiled,evaluationLimitIndex:undefined})));
+    const a=await evaluate(before),b=await evaluate(after);expect(b.errors).toEqual([]);
+    const reader=before.document.elements.find(row=>row.name==="Read")!;
+    if(mode==="paint"){
+      expect(b.computedGeometry).toEqual(a.computedGeometry);
+      expect(a.effectiveDrawingModifierStrokes?.get(reader.id)?.color).toEqual({kind:"fixed",hex:"#ff0000"});
+      expect(b.effectiveDrawingModifierStrokes?.get(reader.id)?.color).toEqual({kind:"fixed",hex:"#0000ff"});
+    }else if(mode==="group-paint"){
+      const {moduleExportPickTransitionSeeds}=await import("../../src/vscode/referencePickModuleExportReceipt");
+      const {queryDslReferencePickTarget}=await import("@nuinuicad/nui-language");
+      const target=(compiled:typeof before)=>queryDslReferencePickTarget({source:compiled.moduleRuntimeContext!.graph.rootSource,position:from,
+        semantic:{compiled,sourceRevision:compiled.spans.sourceMap.sourceRevision}})!;
+      const receipt=moduleExportPickTransitionSeeds(before,after,target(before),target(after));
+      expect(receipt?.beforeOnlyEndpoints?.map(row=>row.kind)).toEqual(["style-property"]);
+      expect(receipt?.afterOnlyEndpoints?.map(row=>row.kind)).toEqual(["style-property"]);
+      expect(b.computedGeometry).toEqual(a.computedGeometry);
+      for(const row of b.computedGeometry.values())if(row.name==="New"&&receipt!.afterOnlyEndpoints![0]!.kind==="style-property"&&
+        receipt!.afterOnlyEndpoints![0]!.ownerId===row.elementId)
+        expect(b.effectiveDrawingModifierStrokes?.get(row.elementId)?.color).toEqual({kind:"fixed",hex:"#ff0000"});
+    }else expect(b.computedGeometry.get(reader.id)).toMatchObject({x:3,y:2});
+    await undo();expect(doc.getText()).toBe(source);await redo();expect(doc.getText()).toBe(final);
+  },undefined,undefined,undefined,undefined,{nativeTransition:true});
+},60000);

@@ -1,4 +1,4 @@
-import { compileGeometrySetEffectiveAttributes, preservesGeometrySetSelections, getParameterDefinitions, getParameterValue, createDslSemanticOccurrenceIndex, dslSemanticIdentityKey, moduleExportPickReaders, typedDependencyTopologyChangedSources, typedDependencyEdgeIdentity, typedDependencyEndpointId, type DslReferencePickTarget, type TypedDependencyEdge, type TypedDependencyGraph, type TypedDependencyEndpoint, type RuntimeImpactSeeds } from "@nuinuicad/nui-language";
+import { effectiveDrawingModifierRuntimeById, stylePropertyDependencyId, referencesIn, geometryPropertiesIn, compileGeometrySetEffectiveAttributes, preservesGeometrySetSelections, getParameterDefinitions, getParameterValue, createDslSemanticOccurrenceIndex, dslSemanticIdentityKey, moduleExportPickReaders, typedDependencyTopologyChangedSources, typedDependencyEdgeIdentity, typedDependencyEndpointId, type DslReferencePickTarget, type TypedDependencyEdge, type TypedDependencyGraph, type TypedDependencyEndpoint, type RuntimeImpactSeeds } from "@nuinuicad/nui-language";
 import type { LastGoodDslDocument } from "@nuinuicad/nui-language/document";
 import { equalFinite } from "../geometry/runtimePublicationEquality";
 
@@ -13,7 +13,7 @@ const edgeKey=(edge:TypedDependencyEdge)=>JSON.stringify([typedDependencyEdgeIde
  * geometry is itself an impact seed. */
 export const moduleExportPickTransitionSeeds=(
   before:LastGoodDslDocument,after:LastGoodDslDocument,oldTarget:DslReferencePickTarget,newTarget:DslReferencePickTarget
-):(RuntimeImpactSeeds&{stageRoster?:true;stageOwners?:readonly string[];attributeOwners?:readonly string[]})|null=>{
+):(RuntimeImpactSeeds&{stageRoster?:true;stageOwners?:readonly string[];attributeOwners?:readonly string[];beforeOnlyEndpoints?:readonly TypedDependencyEndpoint[];afterOnlyEndpoints?:readonly TypedDependencyEndpoint[]})|null=>{
   const a=moduleExportPickReaders(before,oldTarget),b=moduleExportPickReaders(after,newTarget);
   if(!a||!b||!equalFinite(a.selected.identity,b.selected.identity)||a.selected.entry.name!==b.selected.entry.name||
     a.selected.entry.interfaceType!==b.selected.entry.interfaceType)return null;
@@ -66,6 +66,29 @@ export const moduleExportPickTransitionSeeds=(
     if(equalFinite(old,next))continue;
     if(!groupOwners.has(element.id))return null;
     attributeOwners.add(element.id);
+  }
+  // Retain all Style declarations and sibling fields. Only the exact
+  // typed materialized read at the indexed source Style field may change.
+  if(a.styleReads.size!==b.styleReads.size)return null;
+  const oldModifiers=before.document.modifiers??[],newModifiers=after.document.modifiers??[];
+  if(oldModifiers.length!==newModifiers.length)return null;
+  for(let i=0;i<oldModifiers.length;i++){
+    const old=oldModifiers[i]!,next=newModifiers[i]!;
+    if(old.sourceIdentity!==next.sourceIdentity)return null;
+    let projected=old;
+    for(const key of ["color","fill"] as const){
+      const receiptKey=JSON.stringify([old.sourceIdentity,key]),left=a.styleReads.get(receiptKey),right=b.styleReads.get(receiptKey);
+      if(!left&&!right)continue;
+      if(!left||!right||left.styleIdentity!==right.styleIdentity||left.key!==right.key||
+        left.target.kind!=="runtime"||right.target.kind!=="runtime")return null;
+      const oldCell=old.paintReads?.[key],newCell=next.paintReads?.[key];
+      if(oldCell?.read.kind!=="geometryProperty"||newCell?.read.kind!=="geometryProperty")return null;
+      const {elementId:_oldId,targetSourceOrder:_oldOrder,stagePath:_oldStage,...oldRead}=oldCell.read;
+      const {elementId:_newId,targetSourceOrder:_newOrder,stagePath:_newStage,...newRead}=newCell.read;
+      if(!equalFinite({...oldCell,read:oldRead},{...newCell,read:newRead}))return null;
+      projected={...projected,paintReads:{...projected.paintReads,[key]:newCell}};
+    }
+    if(!equalFinite(projected,next))return null;
   }
   const placements=new Set(a.layoutOrigins.keys());
   if(placements.size!==b.layoutOrigins.size||[...placements].some(id=>!b.layoutOrigins.has(id)))return null;
@@ -124,10 +147,65 @@ export const moduleExportPickTransitionSeeds=(
     if(!next||next.kind!=="geometry-stage"||next.ownerId!==owner)return null;
     endpoints.push(finals[0]!);
   }
+  const beforeOnlyEndpoints:TypedDependencyEndpoint[]=[],afterOnlyEndpoints:TypedDependencyEndpoint[]=[];
+  const styleChanges=new Set<string>();
+  const previousStyle=effectiveDrawingModifierRuntimeById(before.document.elements,oldModifiers);
+  const currentStyle=effectiveDrawingModifierRuntimeById(after.document.elements,newModifiers);
+  const cellFor=(runtime:ReturnType<typeof previousStyle.get>,key:"color"|"fill")=>({
+    cell:runtime?.paintReads[key],winner:runtime?.resolution[key].winner,
+    previous:key==="color"?runtime?.previousColorPaints:undefined
+  });
+  // An Apply reader can move the exact winning paint cell to/from a
+  // selected drawable. Derive the changed field from the compiler cascade.
+  // The actual outgoing edges must belong to typed reads of that cell.
+  const paintEdgesMatch=(graph:TypedDependencyGraph,endpoint:TypedDependencyEndpoint,id:string,key:"color"|"fill",runtime:typeof previousStyle)=>{
+    const cell=cellFor(runtime.get(id),key);
+    const expressions=[cell.cell?.read,...cell.previous?.map(row=>row.cell.read)??[]].filter(row=>row!==undefined);
+    const refs=expressions.flatMap(row=>referencesIn(row)),properties=expressions.flatMap(row=>geometryPropertiesIn(row));
+    return (graph.directByEndpointId.get(typedDependencyEndpointId(endpoint))??[]).every(edge=>{
+      const spanMatches=(span:{start:number;end:number})=>!edge.span||equalFinite(span,edge.span);
+      if(edge.to.kind==="binding")return refs.some(row=>row.bindingId===edge.to.id&&spanMatches(row.span));
+      if(edge.to.kind==="geometry-stage"){
+        const to=edge.to;
+        return properties.some(row=>row.elementId===to.ownerId&&equalFinite(row.stagePath??["final"],to.stagePath)&&spanMatches(row.span));
+      }
+      if(edge.to.kind==="style-property"){
+        const to=edge.to;
+        return properties.some(row=>row.elementId===to.ownerId&&
+          (row.property==="style.color"||row.property==="style.fill")&&
+          to.id===stylePropertyDependencyId(to.ownerId,row.property==="style.color"?"color":"fill")&&spanMatches(row.span));
+      }
+      return false;
+    });
+  };
+  for(const owner of attributeOwners)for(const key of ["color","fill"] as const){
+    const previous=cellFor(previousStyle.get(owner),key),current=cellFor(currentStyle.get(owner),key);
+    if(equalFinite(previous,current)||!previous.cell&&!current.cell)continue;
+    const id="style-property:"+stylePropertyDependencyId(owner,key);
+    const left=endpointFor(oldGraph,id),right=endpointFor(newGraph,id);
+    if(left&&(left.kind!=="style-property"||left.ownerId!==owner||!previous.cell||!paintEdgesMatch(oldGraph,left,owner,key,previousStyle)))return null;
+    if(right&&(right.kind!=="style-property"||right.ownerId!==owner||!current.cell||!paintEdgesMatch(newGraph,right,owner,key,currentStyle)))return null;
+    if(!left&&!right)continue;
+    styleChanges.add(id);
+    if(left&&right)endpoints.push(left);
+    else if(left)beforeOnlyEndpoints.push(left);
+    else if(right)afterOnlyEndpoints.push(right);
+  }
   for(const id of typedDependencyTopologyChangedSources(oldGraph,newGraph)){
+    if(styleChanges.has(id))continue;
     if(recipes.some(recipe=>"transformation-recipe:recipe:"+recipe===id))continue;
     const oldStage=endpointFor(oldGraph,id),newStage=endpointFor(newGraph,id);
     if((!oldStage||isOwnedStage(oldStage))&&(!newStage||isOwnedStage(newStage))&&(oldStage||newStage))continue;
+    const previousEdges=oldGraph.directByEndpointId.get(id)??[],currentEdges=newGraph.directByEndpointId.get(id)??[];
+    const retainedPaintEdges=(rows:readonly TypedDependencyEdge[],other:readonly TypedDependencyEdge[])=>{
+      const keys=new Set(other.map(edgeKey));
+      return rows.filter(edge=>!keys.has(edgeKey(edge))).every(edge=>edge.to.kind==="style-property"&&styleChanges.has(typedDependencyEndpointId(edge.to))&&
+        other.some(stage=>stage.to.kind==="geometry-stage"&&stage.to.ownerId===(edge.to as Extract<TypedDependencyEndpoint,{kind:"style-property"}>).ownerId&&
+          equalFinite(stage.span,edge.span)&&stage.kind===edge.kind&&stage.requiredness===edge.requiredness));
+    };
+    if(retainedPaintEdges(previousEdges,currentEdges)&&retainedPaintEdges(currentEdges,previousEdges)&&oldStage&&newStage){
+      endpoints.push(oldStage);continue;
+    }
     const left=a.receivers.get(id),right=b.receivers.get(id);
     if(!left||!right||!equalFinite(left.fields,right.fields))return null;
     const oldEdges=oldGraph.directByEndpointId.get(id)??[],newEdges=newGraph.directByEndpointId.get(id)??[];
@@ -233,6 +311,8 @@ export const moduleExportPickTransitionSeeds=(
     }
   }
   return {endpoints:endpoints.sort((a,b)=>typedDependencyEndpointId(a).localeCompare(typedDependencyEndpointId(b))),
+    ...(beforeOnlyEndpoints.length?{beforeOnlyEndpoints:beforeOnlyEndpoints.sort((a,b)=>typedDependencyEndpointId(a).localeCompare(typedDependencyEndpointId(b)))}:{}),
+    ...(afterOnlyEndpoints.length?{afterOnlyEndpoints:afterOnlyEndpoints.sort((a,b)=>typedDependencyEndpointId(a).localeCompare(typedDependencyEndpointId(b)))}:{}),
     ...(attributeOwners.size?{attributeOwners:[...attributeOwners].sort()}:{}),
     ...(recipes.length?{recipes:recipes.sort(),stageRoster:true as const,stageOwners:[...stageOwners].sort()}:{} )};
 };

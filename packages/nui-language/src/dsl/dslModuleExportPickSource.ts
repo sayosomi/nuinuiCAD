@@ -4,7 +4,7 @@ import { selectGeometrySetTemplates, geometrySetPublicDrawableExport } from "./g
 import { sourcePlacementFor } from "./dslSourceOutputProducts";
 import { parseDslAuthoredGeometryOperandReference, parseDslAuthoredTransformationTarget } from "./dslReferenceTokens";
 import { completedStageHeaderSourceForTarget, stageReferenceSlotsInStatement } from "./dslStageReferenceSource";
-import { resolveSourceLexicalPath } from "./sourceLexicalNamespaceIndex";
+import { sourceStyleIdentity, resolveSourceLexicalPath } from "./sourceLexicalNamespaceIndex";
 import { publicSlotTarget } from "./moduleSemanticEditor";
 import { createDslSemanticOccurrenceIndex, savedModuleOccurrenceSourceView, semanticIdentityForModuleTarget, dslSemanticOccurrenceSet, dslSemanticIdentityKey, type DslSemanticIdentity } from "./dslSemanticOccurrenceIndex";
 import { authoredLogicalStatementIndexForRange, sourceOwnerForRuntimeElementId } from "./sourceOwnership";
@@ -12,8 +12,10 @@ import { exactPhysicalSpan } from "./dslDiagnosticSpan";
 import { staticModuleOccurrencesFor } from "./referencePickExampleOccurrenceScope";
 import { moduleScalarBindingIdFor, moduleParameterScalarBindingIdFor } from "../scalars/moduleScalarRuntime";
 import { bindingIdForStableStatementId } from "../scalars/bindingCatalog";
+import { stylePaintIdentity } from "./dslModuleStyleParameterResolution";
+import { effectiveDrawingModifierRuntimeById } from "../model/elementActivity";
 import { geometryValueOccurrenceKey } from "../model/geometryValueOccurrence";
-import { typedDependencyEndpointId, type TypedDependencyEndpoint } from "../scalars/typedDependencyGraph";
+import { stylePropertyDependencyId, typedDependencyEndpointId, type TypedDependencyEndpoint } from "../scalars/typedDependencyGraph";
 import type { DocumentId } from "../document/multiDocumentPrimitives";
 import type { LastGoodDslDocument } from "../document/canonicalDocument";
 import { unwrapModuleGeometrySourceTarget, type ModuleGeometryReferenceSite, type ModuleGeometrySourceTarget, type ModuleGeometryPropertySourceTarget } from "./moduleSemanticTypes";
@@ -85,8 +87,24 @@ export const moduleExportPickReaders = (compiled:LastGoodDslDocument,target:DslR
     if(target?.kind==="value"||target?.kind==="geometryValue")return "geometry-value:"+geometryValueOccurrenceKey(target.occurrence);
     return null;
   };
+  const dependenciesForTargets=(targets:readonly (ModuleGeometrySourceTarget|ModuleGeometryPropertySourceTarget|null|undefined)[],path:readonly string[])=>{
+    const result:string[]=[];
+    for(const source of targets){
+      const target=lower(source,path),dependency=dependencyForTarget(target);
+      if(!dependency)return null;
+      result.push(dependency);
+      if(target?.kind==="runtime"&&(target.property==="style.color"||target.property==="style.fill")){
+        const key=target.property==="style.color"?"color":"fill";
+        if(effectiveStyle.get(target.elementId)?.paintReads[key])result.push("style-property:"+stylePropertyDependencyId(target.elementId,key));
+      }
+    }
+    return result;
+  };
   const publicBindings=new Map<string,{path:readonly string[];input:RuntimeGeometryInputTarget}>();
   const layoutOrigins=new Map<string,string>();
+  const styleReads=new Map<string,{styleIdentity:string;key:"color"|"fill";target:ModuleGeometryPropertyRuntimeTarget}>();
+  const effectiveStyle=effectiveDrawingModifierRuntimeById(compiled.document.elements,compiled.document.modifiers);
+
   const groupReaders=new Map<string,{members:readonly {id:string;source:import("./geometrySetSelection").GeometrySetSourceMember}[];selectedIds:Set<string>}>();
 
   type StageOccurrence=NonNullable<ReturnType<typeof completedStageHeaderSourceForTarget>>["source"]["occurrences"][number];
@@ -142,9 +160,16 @@ export const moduleExportPickReaders = (compiled:LastGoodDslDocument,target:DslR
       const source=view.source,authored=view.compiled,analysis=authored.moduleSemanticAnalysis;
       const statementIndex=authoredLogicalStatementIndexForRange(source,authored,occurrence);
       const statement=statementIndex===null?undefined:authored.statements[statementIndex];
-      const statementId=statementIndex===null?undefined:authored.statementMap?.statementIdByStatementIndex?.get(statementIndex);
+      const paintSites=analysis?.stylePaintSites?.filter(site=>site.statementIndex===statementIndex)??[];
+      const paintSite=paintSites.length===1?paintSites[0]:undefined;
+      const styleOwner=statement?.kind==="modifierProperty"&&statement.enclosing&&paintSite?.key===statement.property.key&&
+        authored.statements[statement.enclosing.statementIndex]?.kind==="modifierDefinition"&&
+        authored.statementMap?.statementIdByStatementIndex?.get(statement.enclosing.statementIndex)===paintSite.ownerStatementId?
+        paintSite.ownerStatementId:undefined;
+      const statementId=statementIndex===null?undefined:authored.statementMap?.statementIdByStatementIndex?.get(statementIndex)??styleOwner;
       if(!statement||statementIndex===null||!statementId||!analysis)return null;
-      lineage.push({identity:key,documentId,statementId,relativeFrom:occurrence.from-statement.documentRange.from,relativeTo:occurrence.to-statement.documentRange.from,path:targetPath});
+      const start=styleOwner&&statement.enclosing?authored.statements[statement.enclosing.statementIndex]!.documentRange.from:statement.documentRange.from;
+      lineage.push({identity:key,documentId,statementId,relativeFrom:occurrence.from-start,relativeTo:occurrence.to-start,path:targetPath});
       const contains=(span:{start:number;end:number})=>{
         const physical=exactPhysicalSpan(authored.spans,statement,span);
         return physical?.segments.some(segment=>segment.from<=occurrence.from&&segment.to>=occurrence.to)??false;
@@ -245,6 +270,7 @@ export const moduleExportPickReaders = (compiled:LastGoodDslDocument,target:DslR
       const geometrySites:readonly ModuleGeometryReferenceSite[]=body?.geometryReferences??analysis.rootGeometryReferencesByStatementId.get(statementId)??[];
       const matched=geometrySites.filter(site=>!site.runtimeOnly&&contains(site.span));
       const scalarSites=[
+        ...paintSites.map(site=>({parameterKey:site.key,span:site.expression.ast.span,expression:site.expression})),
         ...(body?.scalarExpressions??[analysis.rootScalarExpressionsByStatementId.get(statementId),
           ...(analysis.rootElementScalarExpressionsByStatementId.get(statementId)??[])].filter(site=>site!==undefined)),
         ...(body?.textTemplateHoles??analysis.rootOptionalTextHolesByStatementId?.get(statementId)??[])
@@ -307,7 +333,7 @@ export const moduleExportPickReaders = (compiled:LastGoodDslDocument,target:DslR
         return false;
       });
       if(!targets.length)return null;
-      const scope=forwards[0]?.definition??def;
+      const scope=forwards[0]?.definition??def??analysis.definitions.find(d=>paintSites.some(site=>site.ownerDefinitionStatementId===d.statementId));
       const paths=(scope?staticModuleOccurrencesFor(context,{documentId,localIdentity:scope.statementId}).map(row=>row.runtimeInstancePath):[[]]).filter(matchesTargetPath);
       if(statement.kind==="moduleExportBlock"){
         if(forwards.length!==1||!forwards[0]!.entry.sourceSlot)return null;
@@ -325,13 +351,13 @@ export const moduleExportPickReaders = (compiled:LastGoodDslDocument,target:DslR
         }
         if(slot.value?.kind!=="scalar")return null;
         for(const path of paths){
-          const dependencies=targets.map(target=>dependencyForTarget(lower(target,path)));if(dependencies.some(id=>id===null))return null;
+          const dependencies=dependenciesForTargets(targets,path);if(!dependencies)return null;
           const id=moduleParameterScalarBindingIdFor(context.runtimePathForInstance(path,instance),callee.localIdentity,String(slot.parameterIndex));
           const scalarEndpoint=compiled.typedDependencyGraph.directByEndpointId.get("binding:"+id)?.[0]?.from;
-          if(scalarEndpoint)add(scalarEndpoint,[],[slot.argumentSpan!],dependencies as string[]);
+          if(scalarEndpoint)add(scalarEndpoint,[],[slot.argumentSpan!],dependencies);
           for(const version of compiled.bindingVersions?.versionIdsByBindingId.get(id)??[]){
             const endpoint=compiled.typedDependencyGraph.directByEndpointId.get("version:"+version)?.[0]?.from;
-            if(endpoint)add(endpoint,[],[slot.argumentSpan!],dependencies as string[]);
+            if(endpoint)add(endpoint,[],[slot.argumentSpan!],dependencies);
           }
         }
         continue;
@@ -339,7 +365,7 @@ export const moduleExportPickReaders = (compiled:LastGoodDslDocument,target:DslR
       const fields=[...matched.flatMap(site=>site.parameterKey?[site.parameterKey]:[]),...scalarReads.flatMap(site=>site.field?[site.field]:[])];
       const spans=[...matched.map(site=>site.span),...scalarReads.map(site=>site.span)];
       for(const path of paths){
-        const dependencies=targets.map(target=>dependencyForTarget(lower(target,path)));if(dependencies.some(id=>id===null))return null;
+        const dependencies=dependenciesForTargets(targets,path);if(!dependencies)return null;
         const reads:LoweredReader[]=[];
         for(const site of matched){
           const target=lower(site.reference.target,path);if(!target)return null;
@@ -352,6 +378,30 @@ export const moduleExportPickReaders = (compiled:LastGoodDslDocument,target:DslR
         for(const site of scalarReads){
           const target=lower(site.target,path);if(!target)return null;
           reads.push({key:JSON.stringify([site.span.start,site.span.end,site.field]),target});
+        }
+        // Dynamic paint is a field of its materialized Style, and its
+        // effective recipients are compiler cascade winners, not its geometry.
+        for(const site of paintSites){
+          const read=site.expression.geometryProperties.filter(property=>contains(property.span));
+          if(read.length!==1)return null;
+          const target=lower(read[0]!.target,path);
+          if(target?.kind!=="runtime")return null;
+          const authored=sourceStyleIdentity(site.ownerStatementId,documentId);
+          const styleIdentity=scope?stylePaintIdentity(authored,path):authored;
+          const modifier=compiled.document.modifiers?.find(row=>row.sourceIdentity===styleIdentity);
+          const cell=modifier?.paintReads?.[site.key];
+          if(cell?.read.kind!=="geometryProperty"||cell.read.elementId!==target.elementId||cell.read.property!==target.property||
+            pathKey(cell.read.stagePath??[])!==pathKey(target.stagePath??[]))return null;
+          const paintKey=JSON.stringify([styleIdentity,site.key]);
+          styleReads.set(paintKey,{styleIdentity,key:site.key,target});
+          for(const [id,row] of effectiveStyle){
+            const owns=row.resolution[site.key].winner?.modifierSourceIdentity===styleIdentity||
+              site.key==="color"&&row.previousColorPaints?.some(paint=>paint.winner?.modifierSourceIdentity===styleIdentity);
+            if(!owns)continue;
+            const endpoint=compiled.typedDependencyGraph.directByEndpointId.get("style-property:"+stylePropertyDependencyId(id,site.key))?.[0]?.from;
+            if(!endpoint)return null;
+            add(endpoint,[site.key],spans,dependencies,reads);
+          }
         }
         // A static immutable alias may be flattened by the compiler into
         // its backing geometry at later readers. Follow that declaration's
@@ -367,27 +417,27 @@ export const moduleExportPickReaders = (compiled:LastGoodDslDocument,target:DslR
           const owner=sourceOwnerForRuntimeElementId(compiled,element.id);
           if(owner?.sourceStatementId!==statementId||(owner.sourceDocumentId??context.rootDocumentId)!==documentId||!samePath(owner.origin?.runtimeInstancePath??[]))continue;
           const endpoint=compiled.typedDependencyGraph.directByEndpointId.get("element:"+element.id)?.[0]?.from;
-          if(endpoint)add(endpoint,fields,spans,dependencies as string[],reads);
+          if(endpoint)add(endpoint,fields,spans,dependencies,reads);
         }
         for(const value of compiled.geometryValueProgram??[]){
           if(value.sourceStatementId!==statementId||!samePath(value.occurrence.instancePath))continue;
           const endpoint=compiled.typedDependencyGraph.directByEndpointId.get("geometry-value:"+geometryValueOccurrenceKey(value.occurrence))?.[0]?.from;
-          if(endpoint)add(endpoint,fields,spans,dependencies as string[],reads);
+          if(endpoint)add(endpoint,fields,spans,dependencies,reads);
         }
         const binding=def?moduleScalarBindingIdFor(path,def.statementId,statementId):bindingIdForStableStatementId(statementId);
         const scalarEndpoint=compiled.typedDependencyGraph.directByEndpointId.get("binding:"+binding)?.[0]?.from;
-        if(scalarEndpoint)add(scalarEndpoint,fields,spans,dependencies as string[],reads);
+        if(scalarEndpoint)add(scalarEndpoint,fields,spans,dependencies,reads);
         for(const version of compiled.bindingVersions?.versionIdsByBindingId.get(binding)??[]){
           const endpoint=compiled.typedDependencyGraph.directByEndpointId.get("version:"+version)?.[0]?.from;
-          if(endpoint)add(endpoint,fields,spans,dependencies as string[],reads);
+          if(endpoint)add(endpoint,fields,spans,dependencies,reads);
         }
         for(const recipe of compiled.runtimeTransformationRecipes??compiled.transformationRecipes??[]){
           if(recipe.sourceStatementId!==statementId||!samePath(recipe.runtimeInstancePath??[]))continue;
           const endpoint=compiled.typedDependencyGraph.directByEndpointId.get("transformation-recipe:recipe:"+recipe.id)?.[0]?.from;
-          if(endpoint)add(endpoint,fields,spans,dependencies as string[],reads);
+          if(endpoint)add(endpoint,fields,spans,dependencies,reads);
         }
       }
     }
   }
-  return {selected,receivers,lineage,publicBindings,layoutOrigins,stageReaders,groupReaders};
+  return {selected,receivers,lineage,publicBindings,layoutOrigins,stageReaders,groupReaders,styleReads};
 };

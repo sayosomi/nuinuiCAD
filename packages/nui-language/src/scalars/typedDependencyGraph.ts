@@ -194,6 +194,9 @@ export type TypedDependencyGraphInput = {
   moduleMaterialization?: Pick<ModuleMaterialization, "instanceBaseGeometrySnapshots" | "executionStatements">;
 };
 
+/** Shared exact runtime owner/paint field identity; presentation names are not identities. */
+export const stylePropertyDependencyId=(ownerId:ElementId,key:"color"|"fill")=>encodeIdentityTuple([ownerId,key]);
+
 const endpointId = (endpoint: TypedDependencyEndpoint) => `${endpoint.kind}:${endpoint.id}`;
 /** Canonical graph topology identity; physical span and display names are
  * not dependency identity. The compiler's activation identity is ordered. */
@@ -2152,7 +2155,7 @@ export const buildTypedDependencyGraph = ({
     const key = valueProperty === "style.color" ? "color" : valueProperty === "style.fill" ? "fill" : undefined;
     const element = elementsById.get(id);
     if (!key || !element || !styleRuntime?.get(id)?.paintReads[key]) return undefined;
-    return { kind: "style-property", id: encodeIdentityTuple([id, key]), ownerId: id, property:key,
+    return { kind: "style-property", id: stylePropertyDependencyId(id,key), ownerId: id, property:key,
       name: `${element.name}#style#${key}`, statementIndex: elementStatementIndex.get(id) ?? 0 };
   };
   for (const [id, runtime] of styleRuntime ?? []) {
