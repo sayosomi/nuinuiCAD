@@ -1,9 +1,16 @@
 import { expect,it } from "vitest";
 import { authoredInventory } from "../../packages/nui-language/test-support/identifierAuthoredInventory";
-import { moveReaderLedger,verifyMoveReaderLedger,statementMoveTargets,runtimeMoveTargets } from "../../packages/nui-language/test-support/moveNamespaceRoleLedger";
+import { moveReaderLedger,verifyMoveReaderLedger,verifyMoveTargetLedger,statementMoveTargets,runtimeMoveTargets } from "../../packages/nui-language/test-support/moveNamespaceRoleLedger";
 
 it("#2946 independently classifies declaration targets and reference impact in both move forms",()=>{
   const inventory=authoredInventory();
+  const targets={statement:statementMoveTargets,runtime:runtimeMoveTargets};
+  expect(()=>verifyMoveTargetLedger(inventory,targets,new Map())).not.toThrow();
+  expect(()=>verifyMoveTargetLedger(inventory,targets,new Map(),true)).toThrow("Unmigrated move target");
+  const missingNamespace=Object.fromEntries(Object.entries(statementMoveTargets).filter(([key])=>key!=="namespace"));
+  expect(()=>verifyMoveTargetLedger(inventory,{...targets,statement:missingNamespace},new Map())).toThrow("Missing move target statement.namespace");
+  const missingDraft=Object.fromEntries(Object.entries(runtimeMoveTargets).filter(([key])=>key!=="copyLine"));
+  expect(()=>verifyMoveTargetLedger(inventory,{...targets,runtime:missingDraft},new Map())).toThrow("Missing move target runtime.copyLine");
   expect(()=>verifyMoveReaderLedger(inventory,moveReaderLedger,new Map())).not.toThrow();
   // Classification is intentionally not the final migration claim.
   expect(()=>verifyMoveReaderLedger(inventory,moveReaderLedger,new Map(),true)).toThrow("Unmigrated move reader");

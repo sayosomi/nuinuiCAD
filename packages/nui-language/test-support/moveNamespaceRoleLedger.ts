@@ -1,3 +1,4 @@
+import { allConstructionSpecs } from "../src/dsl/dslConstructions";
 import type { DslStatement } from "../src/dsl/dslTypes";
 import type { CadElement } from "../src/types/geometry";
 import type { InventoryRole } from "./identifierAuthoredInventory";
@@ -97,4 +98,36 @@ export const verifyMoveReaderLedger = (
     byId.delete(required.id);
   }
   if(byId.size)throw Error("Unknown move role "+[...byId.keys()][0]);
+};
+
+/** The compiler's construction registry and independently authored statement
+ * position inventory supply the target census. Non-construction runtime
+ * containers/drafts are explicit and the typed disposition map is exhaustive. */
+export const requiredMoveTargetKinds=(inventory:readonly InventoryRole[])=>({
+  statement:[...new Set(inventory.filter(row=>row.id.startsWith("statement.")).map(row=>row.id.split(".")[1]!))],
+  runtime:[...new Set([...allConstructionSpecs().map(spec=>spec.elementType),"group","moduleInstance","copyLine"])]
+});
+export const verifyMoveTargetLedger=(
+  inventory:readonly InventoryRole[],
+  tables:{statement:Record<string,readonly Disposition[]>;runtime:Record<string,readonly Disposition[]>},
+  receipts:ReadonlyMap<string,ReadonlySet<string>>, complete=false
+)=>{
+  const required=requiredMoveTargetKinds(inventory);
+  for(const axis of ["statement","runtime"] as const){
+    const current=tables[axis];
+    for(const key of required[axis]){
+      const row=current[key];
+      if(!row||row.length!==2)throw Error("Missing move target "+axis+"."+key);
+      for(const [index,kind] of moveKinds.entries()){
+        const status=row[index]!,link=["target",axis,key,kind].join("/");
+        if(!status?.reason.trim())throw Error("Missing move target disposition "+link);
+        if(complete&&status.status==="migration-needed")throw Error("Unmigrated move target "+link);
+        if((status.status==="proved"||status.status==="known-unsupported")&&!receipts.get(status.evidence)?.has(link))
+          throw Error("Missing exact move target proof "+link);
+      }
+    }
+    const requiredKeys=new Set<string>(required[axis]);
+    const unknown=Object.keys(current).filter(key=>!requiredKeys.has(key));
+    if(unknown.length)throw Error("Unknown move target "+axis+"."+unknown[0]);
+  }
 };
