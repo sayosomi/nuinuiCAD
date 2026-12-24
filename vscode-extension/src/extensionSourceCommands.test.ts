@@ -9132,6 +9132,133 @@ describe("#2565 registered Move to Another Group", () => {
     }
   );
 
+  it.each(["single","namespace"] as const)("#2946 registered mixed reader move, native output and Undo/Redo: %s",async move=>{
+    const drawing="point Result = coordinate(x: if(Flag){(-Values[Index]+P#input#x)}else{match Optional { none => P#x some Bound => Bound+P#y }}, y: Values[Index])";
+    const head=["nui 1",'import "./lib.nui" as lib',"module Pattern(X:number) {",
+      "  const Flag:boolean=X==1","  const Optional:number?=X","  const Values:number[]=[3,5,7]","  const Index:number=1",
+      "  point P=coordinate(x:2,y:3)","  instance Seed=lib::Other()","  namespace Dest {"];
+    const tail=["  point Reader=offset(from: Origin::Result,dx:10,dy:0)","  line Edge=segment(start:Reader,end:(20,0))",
+      "}","namespace Placed {","  instance One=Pattern(X:1)","  instance Two=Pattern(X:3)","}",
+      "group PlacedSet=Placed::*","layout Sheet {","  place PlacedSet(at:(0,0))","}",
+      "svg Vector(layout:Sheet,layers:[default],margin:1)","print Paper(layout:Sheet,layers:[default],paper:a4,orientation:portrait,overlap:0)","example {","  point Preview=coordinate(x:100,y:100)","}",""];
+    const raw=[...head,"  }","  namespace Origin {","    "+drawing,"  }",...tail].join("\n");
+    const expected=move==="single"?[...head,"    "+drawing,"  }","  namespace Origin {","  }",...tail.map(line=>line.replace("Origin::Result","Dest::Result"))].join("\n"):
+      [...head,"    namespace Origin {","      "+drawing,"    }","  }",...tail.map(line=>line.replace("Origin::Result","Dest::Origin::Result"))].join("\n");
+    await inRegisteredHost(async({doc,editor,host,command,libPath})=>{
+      const native=doc as unknown as vscode.TextDocument;
+      const capture=async(raw:string)=>{
+        const revision=doc.version;
+        await new Promise<void>((resolve,reject)=>{
+          const examine=()=>{
+            if(doc.version!==revision||doc.getText()!==raw){subscription.dispose();reject(Error("Source changed before graph publication"));return;}
+            const state=host.diagnosticsStateFor(native);
+            if(state.documentVersion!==revision)return;
+            if(state.status==="unavailable"){subscription.dispose();reject(Error("Current diagnostics unavailable"));return;}
+            if(state.status==="current"){subscription.dispose();resolve();}
+          };
+          const subscription=host.onDiagnosticsChanged(uri=>{if(uri===native.uri.toString())examine();});
+          examine();
+        });
+        const state=host.diagnosticsStateFor(native);
+        const compiled=(await host.languageSemanticSnapshotFor(native))?.compiled;
+        if(state.status!=="current"||state.owner!=="multi-document"||!compiled||!isLastGoodDslDocument(compiled)||
+          state.snapshot.compiled!==compiled||compiled.spans.sourceMap.source!==raw||!state.snapshot.formalOutput?.compiled||
+          !isLastGoodDslDocument(state.snapshot.formalOutput.compiled))throw Error("No current authoring/formal graph");
+        return {compiled,formal:state.snapshot.formalOutput.compiled};
+      };
+      const rust=createRustStdioParityClient(process.cwd(),{prebuiltBinaryPath:inject("rustStdioParityBinaryPath" as never) as unknown as string});
+      const {buildOutputPlan}=await import("../../src/output/outputCore");
+      const {canvasAuthoredPaintOrder}=await import("../../src/components/canvasDrawOrder");
+      const evaluate=async({compiled,formal}:Awaited<ReturnType<typeof capture>>)=>{
+        const run=async(document:typeof compiled)=>{
+          const options=buildEvaluationOptions({compiledDocument:document,evaluationLimitIndex:document.document.evaluationLimitIndex});
+          const prepared=prepareRustEvaluation(document.document.elements,options);expect(prepared.rustEligible).toBe(true);
+          const result=await evaluatePreparedRust(prepared,rust.evaluateInput);
+          expect(result.errors).toEqual([]);expect(result.geometryValueErrors??[]).toEqual([]);
+          return result;
+        };
+        const a=await run(compiled),b=await run(formal);
+        const rows=[...a.computedGeometry.values()].filter(row=>row.name==="Result");
+        expect(rows.map(row=>row.kind==="point"?[row.x,row.y]:null)).toEqual([[-3,5],[6,5]]);
+        const outputs=[...formal.document.svgOutputs,...formal.document.printOutputs].map(output=>buildOutputPlan({compiledDocument:formal,output,evaluation:b}));
+        expect(outputs).toHaveLength(2);expect(outputs.every(plan=>plan.placements.some(p=>p.drawables.length>0))).toBe(true);
+        return {geometry:a.computedGeometry,base:a.instanceBaseGeometry,paint:canvasAuthoredPaintOrder(compiled.document.elements,a),outputs,
+          identities:compiled.document.elements.map(row=>[row.id,row.type])};
+      };
+      try{
+        const original=await evaluate(await capture(raw));
+        mocks.showQuickPick.mockImplementation(async(rows:readonly {label:string}[])=>rows.find(row=>row.label==="Dest"));
+        await command();
+        expect(editor.edit).toHaveBeenCalledExactlyOnceWith(expect.any(Function),{undoStopBefore:true,undoStopAfter:true});
+        expect(mocks.showWarningMessage).not.toHaveBeenCalled();
+        const changes=editor.editBuilder.replace.mock.calls.map(([range,replacement])=>
+          [doc.offsetAt(range.start),doc.offsetAt(range.end),replacement] as const).sort((a,b)=>b[0]-a[0]);
+        const actual=changes.reduce((text,[from,to,replacement])=>text.slice(0,from)+replacement+text.slice(to),raw);
+        expect(actual).toBe(expected);expect(await readFile(libPath,"utf8")).toBe(savedLibrary);
+        for(const [bytes,reason] of [[actual,undefined],[raw,1],[actual,2]] as const){
+          doc.setSourceText(bytes);doc.version++;doc.isDirty=true;emitDocumentChange(doc,reason);
+          expect(await evaluate(await capture(bytes))).toEqual(original);
+        }
+      }finally{await rust.dispose();}
+    },raw,true,{focus:move==="single"?drawing:"namespace Origin",name:move==="single"?"Result":"Origin",type:move==="single"?"freePoint":"namespace",library:savedLibrary});
+  },60000);
+
+  it.each(["clean","unrelated","unrelated-const","affected","affected-const","unknown","changed","duplicate","formal"] as const)(
+    "#2946 preserves unchanged unrelated native diagnostics while confirming segment move: %s",async mode=>{
+    const moving="    line Travel = segment(start: (2, 0), end: (8, 0))";
+    const broken=mode!=="clean"&&mode!=="duplicate",formal=mode==="formal",immutable=mode.endsWith("-const"),affected=mode.startsWith("affected");
+    const text=["nui 1",'import "./lib.nui" as lib',"module Pattern(X: number) {",
+      "  namespace Destination {","    point Mark = coordinate(x: X, y: 4)","  }",
+      "  namespace Between {","    line Rail = segment(start: (0, 0), end: (12, 0))","    extract Pieces(source: Rail, parts: [Whole: start..end])","  }",
+      "  namespace Origin {",moving,"  }","  point Read = offset(from: Origin::Travel#end, dx: X, dy: 1)",
+      ...(broken?["  namespace Independent {","    line L1 = segment(start: (0, 20), end: (10, 20))","    line L2 = segment(start: (0, 30), end: (10, 30))",
+        `    ${immutable?"const Broken: point":"point Broken"} = intersection(line1: ${affected?"Origin::Travel":"L1"}, line2: L2, extensions: false)`,"  }"]:[]),
+      "}", ...(formal?["namespace G1 {","  instance One=Pattern(X:1)","}","namespace G2 {","  instance Two=Pattern(X:3)","}","group G1Set=G1::*","group G2Set=G2::*"]:[]),
+      "example {",...(formal?[]:["  instance One = Pattern(X: 1)","  instance Two = Pattern(X: 3)"]),"  instance Control = lib::Other()","}",
+      ...(formal?["layout Sheet {","  place G1Set(at:(20,20))","  place G2Set(at:(40,20))","}","svg SOut(layout:Sheet,layers:[default],margin:1)"]:[]),""].join("\n");
+    await inRegisteredHost(async({doc,editor,command})=>{
+      const rust=createRustStdioParityClient(process.cwd(),{prebuiltBinaryPath:inject("rustStdioParityBinaryPath" as never) as unknown as string});
+      const previous=mocks.evaluateRust,observed:string[][]=[],published:unknown[]=[],authoringRows:number[]=[];
+      mocks.evaluateRust=async input=>{
+        authoringRows.push(input.moduleMaterialization?.extractFailureIsolation?.elementIds.length??0);
+        const result=await rust.evaluateInput(input);
+        observed.push([...result.errors.map(error=>error.elementId),...(result.geometryValueErrors??[]).map(error=>error.occurrence.sourceStatementId)]);
+        if(mode==="unknown")for(const error of result.errors){error.elementId="unissued-owner";error.missingDependencyId="unissued-owner";}
+        if(mode==="changed"&&observed.length===2)for(const error of result.errors)error.message+=" changed";
+        if(mode==="duplicate")result.computedGeometry.push(result.computedGeometry[0]!);
+        published.push({errors:result.errors,geometry:[...result.computedGeometry].sort((a,b)=>a.elementId.localeCompare(b.elementId)),values:result.computedGeometryValues});
+        return result;
+      };
+      try{
+        mocks.showQuickPick.mockImplementation(async(items:readonly {label:string}[])=>items.find(item=>item.label==="Destination"));
+        mocks.showWarningMessage.mockImplementation(async (...args:unknown[])=>args[2]);
+        await command();
+        expect(observed.length).toBeGreaterThan(0);
+        if(broken)expect(observed.some(errors=>errors.length>0)).toBe(true);
+        if(mode==="clean"||mode.startsWith("unrelated")){
+          expect(observed).toHaveLength(2);expect(published[0]).toEqual(published[1]);
+          expect(editor.edit).toHaveBeenCalledExactlyOnceWith(expect.any(Function),{undoStopBefore:true,undoStopAfter:true});
+          const edits=editor.editBuilder.replace.mock.calls.map(([range,replacement])=>
+            [doc.offsetAt(range.start),doc.offsetAt(range.end),replacement] as const).sort((a,b)=>b[0]-a[0]);
+          const actual=edits.reduce((source,[from,to,replacement])=>source.slice(0,from)+replacement+source.slice(to),text);
+          expect(actual.indexOf(moving)).toBeLessThan(actual.indexOf("  namespace Between {"));
+          expect(actual).toContain("from: Destination::Travel#end");
+          if(broken)expect(actual).toContain(`${immutable?"const Broken: point":"point Broken"} = intersection(line1: L1, line2: L2, extensions: false)`);
+          expect(mocks.showWarningMessage.mock.calls[0]?.[1]).toMatchObject({modal:true});
+        }else{
+          expect(editor.edit).not.toHaveBeenCalled();
+          expect(mocks.showWarningMessage.mock.calls[0]?.[0]).toMatch(formal?/SVG or print result could not be verified/:/calculation, transformation stage, or presentation/);
+          if(formal){
+            expect(observed).toHaveLength(4);
+            expect(authoringRows[0]).toBeGreaterThan(authoringRows[2]!);
+            expect(authoringRows[1]).toBeGreaterThan(authoringRows[3]!);
+          }
+        }
+        expect(doc.getText()).toBe(text);
+      }finally{mocks.evaluateRust=previous;await rust.dispose();}
+    },text,true,{focus:moving.trimStart(),name:"Travel",type:"line",library:savedLibrary});
+  },60000);
+
   it("#2761 refuses crossing a geometry reader even when native coordinates stay equal", async () => {
     const moving = "    line Travel = segment(start: (2, 0), end: (8, 0))";
     const mark = "    point Mark = coordinate(x: X, y: 4)";

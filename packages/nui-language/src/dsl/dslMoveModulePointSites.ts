@@ -1,3 +1,5 @@
+import { sourceOperationGraphRootForSnapshot,createAuthoredSourceOperationOwnerLookup } from "../document/sourceOperationAuthority";
+import { qualifySemanticIdentity } from "../document/multiDocumentPrimitives";
 import { exactPhysicalSpan } from "./dslDiagnosticSpan";
 import type { CompiledDslDocument } from "./dslDocument";
 import { isModuleShorthandArgument } from "./dslModuleParser";
@@ -22,16 +24,23 @@ type PointArgumentSite = {
 const sameSpan = (a: DslSpan | null | undefined, b: DslSpan) => a?.start === b.start && a.end === b.end;
 
 const pointMoveAuthority = (compiled: CompiledDslDocument, move: ModulePointMove) => {
-  const runtime = compiled.moduleRuntimeContext;
-  const root = runtime?.documentFor(runtime.rootDocumentId);
-  const analysis = compiled.moduleSemanticAnalysis;
-  const { source, sourceRevision } = compiled.spans.sourceMap;
-  const definition = analysis?.definitionsByStatementId.get(move.moduleId);
-  if (!runtime?.valid || root?.source.kind !== "root-current" || !analysis ||
-      root.source.normalizedSource !== source || root.source.sourceRevision !== sourceRevision ||
-      definition?.identity?.documentId !== runtime.rootDocumentId || definition.identity.localIdentity !== move.moduleId ||
-      root.statementIdByStatementIndex.get(definition.statementIndex) !== move.moduleId) return null;
-  return { runtime, root, analysis, definition, source, sourceRevision };
+  const {source,sourceRevision}=compiled.spans.sourceMap;
+  const authority=sourceOperationGraphRootForSnapshot(compiled,{normalizedSource:source,sourceRevision});
+  if(authority.status!=="ready")return null;
+  const {context:runtime,rootDocument:root}=authority;
+  const analysis=root.moduleSemanticAnalysis;
+  const definition=analysis.definitionsByStatementId.get(move.moduleId);
+  if(root.source.kind!=="root-current"||definition?.identity?.documentId!==runtime.rootDocumentId||
+    definition.identity.localIdentity!==move.moduleId||root.statementIdByStatementIndex.get(definition.statementIndex)!==move.moduleId)return null;
+  const ownerAt=createAuthoredSourceOperationOwnerLookup(compiled,root.source);
+  const prove=(index:number,range:{from:number;to:number})=>{
+    const id=root.statementIdByStatementIndex.get(index);
+    if(!id)return false;
+    const result=ownerAt({range,
+      expectedText:source.slice(range.from,range.to),expectedStatement:qualifySemanticIdentity(runtime.rootDocumentId,id)});
+    return result.status==="ready"&&result.owner.statementIndex===index;
+  };
+  return {runtime,root,analysis,definition,source,sourceRevision,prove};
 };
 
 /** The supplied argument binding is authoritative even where the generic
@@ -93,7 +102,7 @@ export const modulePointArgumentMoveSites = (compiled: CompiledDslDocument, move
         const basePhysical = exactPhysicalSpan(compiled.spans, use, base.span);
         const baseSpan = basePhysical?.segments[0];
         if (!target || basePhysical?.sourceRevision !== sourceRevision || basePhysical.segments.length !== 1 ||
-            !baseSpan || baseSpan.from < span.from || baseSpan.to > physical.segments.at(-1)!.to ||
+            !baseSpan || !owner.prove(statementIndex,baseSpan) || baseSpan.from < span.from || baseSpan.to > physical.segments.at(-1)!.to ||
             source.slice(baseSpan.from, baseSpan.to) !== base.source) continue;
         const parsed = parseDslSourceReference(base.source);
         if (parsed.kind !== "valid" || parsed.reference.pathText !== base.source ||
@@ -105,7 +114,7 @@ export const modulePointArgumentMoveSites = (compiled: CompiledDslDocument, move
         continue;
       }
       const target = matchesMovedPoint(ref);
-      if (!target || physical.segments.length !== 1 || source.slice(span.from, span.to) !== arg.value) continue;
+      if (!target || physical.segments.length !== 1 || !owner.prove(statementIndex,span) || source.slice(span.from, span.to) !== arg.value) continue;
       const parsed = parseDslSourceReference(arg.value);
       if (parsed.kind !== "valid" || parsed.reference.pathText !== arg.value ||
           parsed.reference.property !== null || parsed.reference.occurrenceRange !== null ||
@@ -141,7 +150,7 @@ export const modulePointExportMoveSites = (compiled: CompiledDslDocument, move: 
     const physical = slot.targetPhysicalSpan;
     const span = physical?.segments[0];
     if (publicPoint?.kind !== "geometry" || block?.kind !== "moduleExportBlock" || physical?.sourceRevision !== owner.sourceRevision ||
-        physical.segments.length !== 1 || !span ||
+        physical.segments.length !== 1 || !span || !owner.prove(slot.blockStatementIndex,span) ||
         owner.root.statementIdByStatementIndex.get(slot.blockStatementIndex) !== slot.blockStatementId) return [];
     return [{ statementIndex: slot.blockStatementIndex, from: span.from, end: span.to,
       identity: JSON.stringify([slot.blockStatementId, slot.entryIndex, slot.name, move.pointId, publicPoint.interfaceType]) }];

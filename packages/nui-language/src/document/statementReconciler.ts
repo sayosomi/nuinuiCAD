@@ -30,6 +30,28 @@ import { createStatementIdentity, type StatementIdentity } from "./statementIden
 // module/import namespaceのownerになるため、同じ照合規則でopaque statement
 // identityを継承する。
 
+/** A source projection with an independent reconciler-owned identity. Other
+ * projected statements still have physical and structural owners. */
+export const isIdentityStatement = (statement: DslStatement) =>
+  isElementDslStatement(statement) ||
+  statement.kind === "namespace" ||
+  statement.kind === "geometrySet" || statement.kind === "geometrySetApply" ||
+  statement.kind === "extract" ||
+  statement.kind === "transformation" ||
+  statement.kind === "typedDeclaration" ||
+  statement.kind === "moduleDefinition" ||
+  statement.kind === "example" ||
+  statement.kind === "moduleInstance" ||
+  statement.kind === "recordDefinition" ||
+  statement.kind === "layout" ||
+  statement.kind === "print" ||
+  statement.kind === "svg" ||
+  statement.kind === "place" ||
+  statement.kind === "layerDeclaration" ||
+  statement.kind === "modifierDefinition" ||
+  statement.kind === "import" ||
+  statement.kind === "fileReExport" || statement.kind === "moduleExportBlock";
+
 export type ReconcileInput = {
   /** Exact Source interpretation for private semantic rename proofs. */
   namespaceTransition?: true;
@@ -207,25 +229,6 @@ export const reconcileStatements = (
   const stageByNewStatementIndex = new Map<number, ReconcileStage>();
   const createdIds = new Map<number, StatementIdentity>();
 
-  const isIdentityStatement = (statement: DslStatement) =>
-    isElementDslStatement(statement) ||
-    statement.kind === "namespace" ||
-    statement.kind === "geometrySet" || statement.kind === "geometrySetApply" ||
-    statement.kind === "extract" ||
-    statement.kind === "transformation" ||
-    statement.kind === "typedDeclaration" ||
-    statement.kind === "moduleDefinition" ||
-    statement.kind === "example" ||
-    statement.kind === "moduleInstance" ||
-    statement.kind === "recordDefinition" ||
-    statement.kind === "layout" ||
-    statement.kind === "print" ||
-    statement.kind === "svg" ||
-    statement.kind === "place" ||
-    statement.kind === "layerDeclaration" ||
-    statement.kind === "modifierDefinition" ||
-    statement.kind === "import" ||
-    statement.kind === "fileReExport" || statement.kind === "moduleExportBlock";
   const identityKindOf = (statement: DslStatement) =>
     statement.kind === "namespace" ||
     statement.kind === "geometrySet" || statement.kind === "geometrySetApply" ||

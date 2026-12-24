@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { formatDslSourceReference, parseDslSourceReferenceAt } from "./dslReferenceTokens";
+import { formatDslSourceReference, parseDslSourceReferenceAt, readDslReferencePathSegments, readDslReferencePath } from "./dslReferenceTokens";
 
 const read = (source: string, start = 0) =>
   parseDslSourceReferenceAt(source, start, source.length, { rolePostfix: true });
@@ -69,4 +69,16 @@ describe("role-aware source reference token spans (#2320)", () => {
       expect(result.reference.postfix?.at(-1)).toMatchObject({ kind: "geometry", name: "", markerRange: { start: 7, end: 8 } });
     }
   });
+});
+
+
+it("reads only the compiler-owned path range before a namespace wildcard or subsequent carrier",()=>{
+  for(const source of ["::Dest::Moved::*","::Dest::Moved::Another"]){
+    const end="::Dest::Moved".length;
+    const result=readDslReferencePathSegments(source,0,end);
+    expect(result).toEqual({kind:"valid",absolute:true,segments:[
+      {name:"Dest",start:2,end:6},{name:"Moved",start:8,end:13}
+    ],end});
+  }
+  expect(readDslReferencePath("::Dest::",0,8).kind).toBe("invalid");
 });

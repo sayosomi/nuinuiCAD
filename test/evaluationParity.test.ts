@@ -7897,6 +7897,27 @@ line Extended = from(source: extended)`, true);
     }
   }, 30000);
 
+  it.each([7,8])("#2946 numeric construction inputs drive boolean, choice and text consumers independently (x=%i)",x=>{
+    for(const qualified of [false,true]){
+      const ref=qualified?"::G::P":"P";
+      const source=["nui 1",...(qualified?["namespace G {"] : []),`point P=coordinate(x:${x},y:0)`,...(qualified?["}"]:[]),
+        `line Loop=polyline(points:[(0,0),(10,0),(10,10)],closed:(${ref}#input#x==7 && ${ref}#input#x>0))`,
+        `text Label=label(text:if(${ref}#input#x==7){"yes"}else{"no"},anchor:(0,0),size:3)`,
+        `arc Turn=arc(center:(0,0),radius:5,start:0,end:90,direction:if(${ref}#input#x==7){@counterclockwise}else{@clockwise})`].join("\n");
+      const fixture=fixtureFromSource(source,true),options=optionsFor(fixture);
+      expect(fixture.compiled?.diagnostics).toEqual([]);expect(isRustEligibleFixture(fixture)).toBe(true);
+      const ts=evaluateElementsReferencePayload(fixture.elements,options),rust=evaluateWithRustOptions(repoRoot,fixture.elements,options);
+      expect(normalizeParityPayload(rust)).toEqual(normalizeParityPayload(ts));
+      for(const payload of [ts,rust]){
+        const result=evaluationPayloadToResult(payload),get=(name:string)=>result.computedGeometry.get(fixture.elements.find(row=>row.name===name)!.id);
+        expect(result.errors).toEqual([]);expect(result.scalarBindingErrors??[]).toEqual([]);
+        expect(get("Loop")).toMatchObject({kind:"polyline",closed:x===7});
+        expect(get("Label")).toMatchObject({kind:"text",text:x===7?"yes":"no"});
+        expect(get("Turn")).toMatchObject({kind:"arcLine",sweepAngleDeg:x===7?90:-270});
+      }
+    }
+  },30000);
+
   it("matches root collection length evaluation across TypeScript and Rust", () => {
     const fixture = fixtureFromSource([
       "nui 1",

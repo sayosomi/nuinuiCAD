@@ -7,7 +7,7 @@ import { legacyMirrorCopyGroupSelector } from "./mirrorCopyGroupReference";
 import { analyzeExtractMember, extractOperandLookupIndex } from "./extractSemantic";
 import { structuredReferenceSource } from "./dslStructuredReferenceSource";
 import { bezierKnotScalarArguments, parseBezierKnots, knotSpans, knotField } from "./dslBezierKnots";
-import { constructionInputMetadata, type NumericConstructionInputSourceSite } from "./dslConstructionInputMetadata";
+import { constructionInputMetadata, moduleNumericConstructionInputSlotIdFor, type NumericConstructionInputSourceSite } from "./dslConstructionInputMetadata";
 import { exactPhysicalSpan, type DiagnosticSpanContext } from "./dslDiagnosticSpan";
 import { commonArgSpecs, constructionFor, constructionSpecsFor, isGeometryDeclarationCategory, type DslGeometryDeclarationCategory } from "./dslConstructions";
 import {
@@ -21,6 +21,7 @@ import {
 import {
   resolveSourceLexicalDeclaration,
   resolveSourceLexicalPath,
+  resolveSourceLexicalPathSegments,
   sourceModuleBodyGeometryScope,
   resolveSourceGeneratedPart,
   resolveSourceLexicalPathFromDeclaration,
@@ -48,7 +49,7 @@ import {
 } from "./moduleScalarExpression";
 import { moduleCallEdges, moduleRecursionCycles } from "./moduleCallGraph";
 import { analyzeModuleBody } from "./moduleBodySemantic";
-import { parseDslReferenceToken, parseDslAuthoredConstructionInputReference, parseDslAuthoredGeometryOperandReference, parseDslSourceReference, parseDslSourceReferenceAt } from "./dslReferenceTokens";
+import { formatDslReferencePath,type DslReferencePath,parseDslReferenceToken, parseDslAuthoredConstructionInputReference, parseDslAuthoredGeometryOperandReference, parseDslSourceReference, parseDslSourceReferenceAt } from "./dslReferenceTokens";
 import { coordinateComponent, splitDslTopLevelSpans } from "./dslParameterSpanScanner";
 import { isPointOffsetPairCandidateSource, parseScalarExpression } from "../scalars/expressionParser";
 import { projectAuthoredOrdinaryMember, projectAuthoredCollectionIndex, projectAuthoredPublicCollectionIndex, projectAuthoredPublicRecordCollectionField, type ScalarExpressionAst } from "../scalars/expressionAst";
@@ -294,6 +295,13 @@ export const isIndexedModuleConstructionInputSite = (
   forGroupTemplateOwnerIndex(statements, statementIndex) === null &&
   isMaterializedForGroupTemplate(statements, ownerStatementIndex);
 
+/** Named owner of a completed iteration template, shared by indexed lookup
+ * and source operations that must spell the same template in another scope. */
+export const indexedForGroupTemplateNamedScope = (sourceNamespace:SourceLexicalNamespaceIndex,candidate:SourceLexicalDeclaration) =>
+  scopeChain(sourceNamespace.scopeIndex,candidate.scopeId)
+    .map(id=>sourceNamespace.scopeIndex.scopes.get(id))
+    .find(scope=>scope?.kind==="namespace"||scope?.kind==="group"||scope?.kind==="module"||scope?.kind==="example"||scope?.kind==="root")?.id;
+
 export const indexedForGroupTemplateDeclarationsAt = (
   sourceNamespace: SourceLexicalNamespaceIndex,
   statements: readonly DslStatement[],
@@ -305,9 +313,7 @@ export const indexedForGroupTemplateDeclarationsAt = (
   const path=parseDslReferenceToken(name);
   const leaf=path.segments.at(-1);
   const qualified=path.absolute||path.segments.length>1;
-  const namedScope=(candidate:SourceLexicalDeclaration) => scopeChain(sourceNamespace.scopeIndex,candidate.scopeId)
-    .map(id=>sourceNamespace.scopeIndex.scopes.get(id))
-    .find(scope=>scope?.kind==="namespace"||scope?.kind==="group"||scope?.kind==="module"||scope?.kind==="example"||scope?.kind==="root")?.id;
+
   let expectedScope:string|undefined;
   if(qualified){
     const segments=path.segments.slice(0,-1);
@@ -337,7 +343,7 @@ export const indexedForGroupTemplateDeclarationsAt = (
       hiddenExample = true;
       continue;
     }
-    const owner=namedScope(candidate);
+    const owner=indexedForGroupTemplateNamedScope(sourceNamespace,candidate);
     if(!owner||!visibleScopes.includes(owner))continue;
     const values=byScope.get(owner)??[];
     values.push(candidate);
@@ -352,6 +358,21 @@ export const indexedForGroupTemplateDeclarationsAt = (
   }
   return { declarations: [], hiddenExample };
 };
+
+/** Reuse the compiler's completed-template lookup, but require an exact
+ * semantic template identity and prove each qualifier for Source operations.
+ * Callers must establish that the authored operand is actually indexed. */
+export const resolvedIndexedForGroupTemplatePath = (
+  namespace:SourceLexicalNamespaceIndex,statements:readonly DslStatement[],useIndex:number,path:DslReferencePath,statementId:string
+):readonly SourceLexicalDeclaration[]|null=>{
+  if(resolveSourceLexicalPath(namespace,useIndex,path).kind!=="undefined")return null;
+  const {declarations}=indexedForGroupTemplateDeclarationsAt(namespace,statements,useIndex,formatDslReferencePath(path));
+  if(declarations.length!==1||declarations[0]!.statementId!==statementId)return null;
+  if(path.segments.length===1)return declarations;
+  const prefix=resolveSourceLexicalPathSegments(namespace,useIndex,{...path,segments:path.segments.slice(0,-1)});
+  return prefix.lookup.kind==="resolved"&&prefix.segments.length===path.segments.length-1?[...prefix.segments,...declarations]:null;
+};
+
 
 const isDirectModuleChild = (statement: DslStatement, moduleIndex: number) =>
   statement.enclosing?.statementIndex === moduleIndex;
@@ -6426,7 +6447,7 @@ export const analyzeModuleSemantics = (input: ModuleSemanticAnalysisInput): Modu
         };
       }
       const ownerStatementId = stableStatementIdByIndex.get(declaration.statementIndex) ?? declaration.statementId;
-      const statementId = `module-numeric-input:${JSON.stringify([ownerStatementId, metadata.parameterKey])}`;
+      const statementId=moduleNumericConstructionInputSlotIdFor(ownerStatementId,metadata.parameterKey);
       const target: NumericInputSlot = {
         kind: "constructionInputScalarSlot",
         statementId,
@@ -6441,6 +6462,7 @@ export const analyzeModuleSemantics = (input: ModuleSemanticAnalysisInput): Modu
       numericConstructionInputSites.push({
         statementIndex,
         memberSpan: { start: reference.propertySpan.end - inputMember.length, end: reference.propertySpan.end },
+        receiverSpan:reference.elementNameSpan,
         ownerStatementIndex: declaration.statementIndex,
         argument: inputMember
       });

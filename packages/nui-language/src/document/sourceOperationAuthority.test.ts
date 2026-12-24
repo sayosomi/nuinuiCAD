@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { queryAuthoredSourceDeclarationNameOwner } from "./sourceOperationAuthority";
+import { queryAuthoredSourceDeclarationNameOwner,createAuthoredSourceOperationOwnerLookup } from "./sourceOperationAuthority";
 import { compileDslDocument } from "../dsl/dslDocument";
 import { prepareSourceSemanticGraphCandidate } from "./sourceSemanticRenameCandidate";
 import { selectMultiDocumentSemanticOccurrenceAt } from "./multiDocumentLanguageQueries";
@@ -71,6 +71,34 @@ describe("#2944 exact authored source owner", () => {
         statementIndex: 2, range: savedRange, expectedText: "P"
       }
     });
+  });
+
+  it("#2946 indexed authored owner has the same positive and negative results for root, saved and projected ranges",async()=>{
+    const {root,dependency,compiled,graph}=await fixture();
+    for(const source of [root,dependency]){
+      const ownerAt=createAuthoredSourceOperationOwnerLookup(compiled,source);
+      const text=source.normalizedSource;
+      for(const match of text.matchAll(/[A-Za-z_][A-Za-z_0-9]*/g)){
+        const range={from:match.index,to:match.index+match[0].length};
+        const site={range,expectedText:match[0]};
+        expect(ownerAt(site)).toEqual(queryAuthoredSourceOperationOwner({compiled,source,...site}));
+      }
+      const wrong={range:{from:0,to:3},expectedText:"nui",expectedStatement:{documentId:source.documentId,localIdentity:"not-the-owner"}};
+      expect(ownerAt(wrong)).toEqual(queryAuthoredSourceOperationOwner({compiled,source,...wrong}));
+    }
+    const stale={...root,sourceRevision:root.sourceRevision+1};
+    expect(createAuthoredSourceOperationOwnerLookup(compiled,stale)({range:{from:0,to:3},expectedText:"nui"}))
+      .toEqual(queryAuthoredSourceOperationOwner({compiled,source:stale,range:{from:0,to:3},expectedText:"nui"}));
+    const text=["nui 1","module Maker() {","const Seed: number = 7","export {","const Cap: number = Seed + 5,","}","}","instance Local=Maker()"].join("\n");
+    const projected=await fixture(text);
+    const from=text.indexOf("Seed +"),site={range:{from,to:from+4},expectedText:"Seed"};
+    const result=createAuthoredSourceOperationOwnerLookup(projected.compiled,projected.root)(site);
+    expect(result).toMatchObject({status:"ready",owner:{statementIndex:3}});
+    expect(result).toEqual(queryAuthoredSourceOperationOwner({compiled:projected.compiled,source:projected.root,...site}));
+    const wrong=graph.nodes.get(rootId)!.artifact.statementIdByStatementIndex.get(8)!;
+    const rootFrom=local.indexOf("Root,");
+    const mismatch={range:{from:rootFrom,to:rootFrom+4},expectedText:"Root",expectedStatement:{documentId:rootId,localIdentity:wrong}};
+    expect(createAuthoredSourceOperationOwnerLookup(compiled,root)(mismatch)).toEqual({status:"stale",reason:"owner"});
   });
 
   it("refuses different content at the same revision, old revision, other document, shifted range and wrong owner independently", async () => {

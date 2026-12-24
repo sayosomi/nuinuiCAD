@@ -4658,15 +4658,10 @@ describe("#2570 S2a registered transformCopy slot command (contract fixture)", (
       ...(example ? ["}"] : []), ""
     ].join("\n");
     const libraryText = ["nui 1", ...(saved ? provider : ["export record Settings(value: number)"]), ""].join("\n");
-    await setupNative(source, strictLine ? "Trace" : "Check", old, async ({ run, replies, proof, doc, host, rust, emit, patches, undo, acknowledge, savedPath }) => {
+    await setupNative(source, strictLine ? "Trace" : "Check", old, async ({ proof, doc, rust, emit, patches, undo, acknowledge, savedPath,currentCompleted:current,
+      pickListenerCount,waitForPickRetirement,runAndWaitForPickStart }) => {
       const native = doc as unknown as vscode.TextDocument;
-      const current = async (text: string) => vi.waitFor(async () => {
-        const compiled = (await host.languageSemanticSnapshotFor(native))?.compiled;
-        if (!compiled || !isLastGoodDslDocument(compiled) || compiled.spans.sourceMap.source !== text) {
-          throw new Error("Missing current saved-graph compile");
-        }
-        return compiled;
-      });
+      const idle=pickListenerCount();
       const pointAfter = async (compiled: Awaited<ReturnType<typeof current>>, x: number, y: number) => {
         const result = evaluationPayloadToResult(await rust.evaluate(compiled.document.elements,
           buildEvaluationOptions({ compiledDocument: compiled, evaluationLimitIndex: undefined })));
@@ -4676,12 +4671,8 @@ describe("#2570 S2a registered transformCopy slot command (contract fixture)", (
       };
       const original = await current(source);
       await pointAfter(original, seed ? 22 : 5, seed ? 10 : 2);
-      await run();
-      const start = await vi.waitFor(() => {
-        const m = replies().findLast(message => message.type === "referencePickStartRequest");
-        if (!m || m.mode !== "target-bound") throw new Error("Missing registered target-bound Pick");
-        return m;
-      });
+      const start = await runAndWaitForPickStart();
+      expect(start.mode).toBe("target-bound");
       expect(start).toMatchObject({ targetProof: { range: proof, oldText: old, expectedGeometryInterface: strictLine ? "line" : "path" } });
       const started = start.graphSnapshot?.result ?? startVscodeReferencePickCanvasSession({
         request: start, compiled: original, source: { normalizedSource: source, sourceRevision: original.spans.sourceMap.sourceRevision },
@@ -4701,29 +4692,31 @@ describe("#2570 S2a registered transformCopy slot command (contract fixture)", (
       let active = started;
       const reopen = async () => {
         const previous = active.requestId;
-        await run();
-        const fresh = await vi.waitFor(() => {
-          const result = replies().findLast(message => message.type === "referencePickStartRequest")?.graphSnapshot?.result;
-          if (result?.status !== "started" || result.requestId === previous) throw new Error("No current reopened graph Pick");
-          return result;
-        });
-        active = fresh;
+        const fresh=(await runAndWaitForPickStart()).graphSnapshot?.result;
+        if(fresh?.status!=="started"||fresh.requestId===previous)throw Error("No current reopened graph Pick");
+        active=fresh;
       };
       if (saved && form === "copy" && seed) {
+        const hiddenRetirement=waitForPickRetirement(idle);
         await emit(active);
         await emit({ ...active, status: "confirmed", resultKind: "geometry",
           references: [{ base: "Hidden::Edge", authoredMember: { receiver: "Hidden", name: "Edge" } }] });
+        await hiddenRetirement;
         expect(patches).toEqual([]);
         await reopen();
+        const canceledRetirement=waitForPickRetirement(idle);
         await emit(active);
         await emit({ ...active, status: "canceled" });
+        await canceledRetirement;
         await emit({ ...active, status: "confirmed", resultKind: "geometry", references: [pick] });
         expect(patches).toEqual([]);
         await reopen();
       }
+      const confirmedRetirement=waitForPickRetirement(idle);
       await emit(active);
       await emit({ ...active, status: "confirmed", resultKind: "geometry", references: [pick] });
-      await vi.waitFor(() => expect(patches).toEqual([{ ...proof, text: "B.Edge" }]));
+      await confirmedRetirement;
+      expect(patches).toEqual([{ ...proof, text: "B.Edge" }]);
       const changed = source.slice(0, proof.from) + "B.Edge" + source.slice(proof.to);
       await pointAfter(await current(changed), 42, 10);
       await undo();
@@ -4732,9 +4725,11 @@ describe("#2570 S2a registered transformCopy slot command (contract fixture)", (
         await current(source);
         await acknowledge();
         await reopen();
+        const staleRetirement=waitForPickRetirement(idle);
         await emit(active);
         await writeFile(savedPath, libraryText.replace("X+10", "X+12"));
         await emit({ ...active, status: "confirmed", resultKind: "geometry", references: [pick] });
+        await staleRetirement;
         expect(patches).toEqual([{ ...proof, text: "B.Edge" }]);
         expect(doc.getText()).toBe(source);
       }

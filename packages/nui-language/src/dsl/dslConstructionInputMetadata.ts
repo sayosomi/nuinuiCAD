@@ -59,9 +59,14 @@ export const constructionInputMetadata = (
   return { kind: "unsupported", parameterKey };
 };
 
+/** Canonical identity of a Module-local numeric construction-input slot. */
+export const moduleNumericConstructionInputSlotIdFor=(ownerStatementId:string,parameterKey:string)=>
+  `module-numeric-input:${JSON.stringify([ownerStatementId,parameterKey])}`;
+
 export type NumericConstructionInputSourceSite = {
   statementIndex: number;
   memberSpan: DslSpan;
+  receiverSpan: DslSpan;
   ownerStatementIndex: number;
   argument: string;
 };
@@ -73,6 +78,9 @@ export type NumericConstructionInputSourceReference = {
   authoredSource: string;
   referenceRange: SourceRange;
   declarationRange: SourceRange;
+  receiverRange: SourceRange;
+  sourceStatementIndex: number;
+  ownerStatementIndex: number;
 };
 
 /** Project the exact producers selected by the compiler, not by a host. */
@@ -89,24 +97,30 @@ export const projectNumericConstructionInputReferences = (
     const authored = owner?.kind === "element" ? owner.attrs.find(attr => attr.key === site.argument) : undefined;
     if (!consumer || !owner || !authored) continue;
     const member = exactPhysicalSpan(spans, consumer, site.memberSpan)?.segments;
+    const receiver=exactPhysicalSpan(spans,consumer,site.receiverSpan)?.segments;
     const key = exactPhysicalSpan(spans, owner, {
       start: authored.keyStart,
       end: authored.keyStart + site.argument.length
     })?.segments;
-    if (member?.length !== 1 || key?.length !== 1) continue;
+    if (member?.length !== 1 || key?.length !== 1 || receiver?.length!==1) continue;
     const [referenceRange] = member;
     const [declarationRange] = key;
+    const [receiverRange]=receiver;
+    if(receiverRange.to>referenceRange.from)continue;
     const source = spans.sourceMap.source;
     if (source.slice(referenceRange.from, referenceRange.to) !== site.argument ||
         source.slice(declarationRange.from, declarationRange.to) !== site.argument ||
         ambiguous.has(referenceRange.from)) continue;
     const previous = result.get(referenceRange.from);
-    if (previous && (previous.declarationRange.from !== declarationRange.from || previous.referenceRange.to !== referenceRange.to)) {
+    if (previous && (previous.declarationRange.from !== declarationRange.from || previous.referenceRange.to !== referenceRange.to||
+      previous.receiverRange.from!==receiverRange.from||previous.receiverRange.to!==receiverRange.to||
+      previous.sourceStatementIndex!==site.statementIndex||previous.ownerStatementIndex!==site.ownerStatementIndex)) {
       result.delete(referenceRange.from);
       ambiguous.add(referenceRange.from);
       continue;
     }
-    result.set(referenceRange.from, { argument: site.argument, authoredSource: authored.value, referenceRange, declarationRange });
+    result.set(referenceRange.from,{argument:site.argument,authoredSource:authored.value,referenceRange,declarationRange,receiverRange,
+      sourceStatementIndex:site.statementIndex,ownerStatementIndex:site.ownerStatementIndex});
   }
   return result;
 };

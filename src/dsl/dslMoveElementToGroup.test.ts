@@ -10,7 +10,7 @@ import {
   queryMoveElementSource
 } from "@nuinuicad/nui-language";
 import {
-  analyzeMultiDocumentModuleSemantics, buildMultiDocumentImportGraph, documentIdFromHost, moduleDeclarationContributor
+  analyzeMultiDocumentModuleSemantics, buildMultiDocumentImportGraph, documentIdFromHost, moduleDeclarationContributor,savedSourceFingerprintFromHost
 } from "@nuinuicad/nui-language/workspace";
 import { applyLineSplices, type LastGoodDslDocument } from "@nuinuicad/nui-language/document";
 import { evaluateElements } from "../geometry/evaluate";
@@ -434,6 +434,35 @@ it("#2946 proves the complete static namespace subtree, parent and exact destina
     expect(queryMoveElementDestinations(current,target)).toEqual([]);
     expect(planMoveElementReferenceProof(source,current,target,destination.id)).toBeNull();
   }
+});
+
+it.each([" ",""])("#2946 preserves the saved graph when an ordinary root declaration crosses a namespace (delimiter %j)",async space=>{
+  const raw=["nui 1",'import "./lib.nui" as lib',"point Other=coordinate(x:30,y:2)",
+    "point Base=coordinate(x:1,y:2)","namespace Dest {","point Unrelated=coordinate(x:5,y:2)","}",
+    "namespace Origin {","point Travel=offset(from:Base,dx:2,dy:0)","}",
+    `line Read=segment(start:${space}Origin::Travel,end:Other)`,""].join("\n");
+  const saved=["nui 1","export module Shape(X:number) {","point P=coordinate(x:X,y:2)","export { Out:P }","}"].join("\n");
+  const source={normalizedSource:raw,sourceRevision:31};
+  const dependency={kind:"dependency-saved" as const,documentId:documentIdFromHost("file:///move-root/lib.nui"),
+    normalizedSource:saved,savedSourceFingerprint:savedSourceFingerprintFromHost(saved)};
+  const graph=await buildMultiDocumentImportGraph({root:{...source,kind:"root-current",documentId:documentIdFromHost("file:///move-root/root.nui")},
+    stagedAuthoredEndpoint:true,declarationContributors:[moduleDeclarationContributor],loader:{loadSavedDependency:async()=>({status:"loaded",snapshot:dependency})}});
+  const artifact=graph.nodes.get(graph.rootDocumentId)!.artifact;
+  const compiled=compileDslDocument(raw,{preparsed:artifact.parsed,sourceRevision:31,assignedStatementIds:artifact.statementIdByStatementIndex,
+    stagedRootScalarReferenceRoles:true,moduleRuntimeContext:createModuleRuntimeContext(graph,analyzeMultiDocumentModuleSemantics(graph,{stagedRootScalarReferenceRoles:true}))});
+  expect(compiled.diagnostics.filter(row=>row.severity==="error")).toEqual([]);
+  const target=queryMoveElementSource(source,compiled,raw.indexOf("Travel"))!;
+  expect(target).not.toBeNull();
+  const dest=queryMoveElementDestinations(compiled,target).find(row=>row.path.join("::")==="Dest")!;
+  const refused=vi.fn();
+  const plan=planMoveElementReferenceProof(source,compiled,target,dest.id,refused);
+  expect(refused.mock.calls).toEqual([]);
+  expect(plan?.candidateSource.normalizedSource).toBe(["nui 1",'import "./lib.nui" as lib',"point Other=coordinate(x:30,y:2)",
+    "point Base=coordinate(x:1,y:2)","namespace Dest {","point Unrelated=coordinate(x:5,y:2)","  point Travel=offset(from:Base,dx:2,dy:0)","}",
+    "namespace Origin {","}","line Read=segment(start: ::Dest::Travel,end:Other)",""].join("\n"));
+  expect(plan?.candidate.moduleRuntimeContext?.graph.dependencyFingerprints.get(dependency.documentId)).toBe(dependency.savedSourceFingerprint);
+  expect(plan?.candidate.moduleRuntimeContext?.graph.rootSource.sourceRevision).toBe(32);
+  expect(plan?.candidate.moduleRuntimeContext?.documentFor(dependency.documentId)?.source).toEqual(dependency);
 });
 
 it.each([50,100])("#2946 keeps destination proof linear for %i independent named scopes",count=>{

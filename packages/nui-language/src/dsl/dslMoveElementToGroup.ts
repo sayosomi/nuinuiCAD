@@ -1,19 +1,22 @@
+import { createTypedDependencyActivationIdentity } from "../scalars/typedDependencyActivationIdentity";
 import { propertyBindingOccurrenceKey } from "../scalars/propertyBindingCompiler";
 import { effectiveDrawingModifierRuntimeById } from "../model/elementActivity";
 import type { TypedDependencyEndpoint } from "../scalars/typedDependencyGraph";
-import { prepareSourceSemanticGraphCandidate } from "../document/sourceSemanticRenameCandidate";
+import { prepareSourceLexicalGraphCandidate,prepareSourceSemanticGraphCandidate } from "../document/sourceSemanticRenameCandidate";
 import { sourceOperationGraphRootForSnapshot } from "../document/sourceOperationAuthority";
-import { reconcileStatements } from "../document/statementReconciler";
+import { reconcileStatements,isIdentityStatement } from "../document/statementReconciler";
 import { applyLineSplices, type LineSplice } from "../document/textPatch";
 import { exactPhysicalSpan } from "./dslDiagnosticSpan";
+import { constructionInputMetadata,moduleNumericConstructionInputSlotIdFor } from "./dslConstructionInputMetadata";
 import { preservesGeometrySetSelections } from "./geometrySetSelection";
 import { compileDslDocument, sourceInterpretationFor, type CompiledDslDocument } from "./dslDocument";
 import { queryDslAuthoredStatementAtCaret } from "./dslNavigationQuery";
-import { authoredLogicalStatementEnvelopeAtIndex, createAuthoredStatementIdentityLookup, sourceAndCompiledMatch, createAuthoredRuntimeSourceOccurrencesLookup, exactMaterializedExecutionRoster, sourceOwnerForRuntimeElementId, exactAuthoredRuntimeSourceOccurrenceFor } from "./sourceOwnership";
+import { authoredLogicalStatementEnvelopeAtIndex, createAuthoredPhysicalClaimsLookup, createAuthoredStatementIdentityLookup, sourceAndCompiledMatch, createAuthoredRuntimeSourceOccurrencesLookup, exactMaterializedExecutionRoster, sourceOwnerForRuntimeElementId, exactAuthoredRuntimeSourceOccurrenceFor } from "./sourceOwnership";
 import { parseDslSnapshot } from "./dslParser";
-import { formatDslReferencePath, readDslReferencePathSegments, type DslReferencePath } from "./dslReferenceTokens";
+import { formatDslReferencePath, parseDslSourceReferenceAt, readDslReferencePathSegments, type DslReferencePath } from "./dslReferenceTokens";
 import { createDslSemanticOccurrenceIndex, dslSemanticIdentityKey, type DslSemanticOccurrence } from "./dslSemanticOccurrenceIndex";
-import { resolveSourceLexicalPath, resolveSourceLexicalPathSegments, sourceDeclarationsInNamespace, staticSourceOwnerForStatement, type SourceLexicalDeclaration } from "./sourceLexicalNamespaceIndex";
+import { buildSourceLexicalNamespaceIndex,sourceAbsoluteRootScope,sourceNamedScopePath,resolveSourceLexicalPath, resolveSourceLexicalPathSegments, sourceDeclarationsInNamespace, staticSourceOwnerForStatement, type SourceLexicalDeclaration,type SourceLexicalNamespaceIndex } from "./sourceLexicalNamespaceIndex";
+import { resolvedIndexedForGroupTemplatePath,indexedForGroupTemplateNamedScope } from "./moduleSemanticAnalysis";
 import { DSL_INDENT } from "./dslTokens";
 import type { DslPhysicalSegment, DslPhysicalSpan, SourceSnapshot } from "./logicalStatementSourceMap";
 import { modulePointArgumentMoveSites, modulePointExportMoveSites, type ModulePointMove } from "./dslMoveModulePointSites";
@@ -24,43 +27,45 @@ import { proveStaticSiblingSegmentMovePreconditions, type StaticSegmentMoveRefus
 type OrdinaryGroup = { id: string; name: string; statementIndex: number };
 type PhysicalReplacement = { from: number; to: number; text: string };
 
+type MoveLexicalView={namespace:SourceLexicalNamespaceIndex;statements:CompiledDslDocument["statements"];ids:ReadonlyMap<number,string>};
+const lexicalOrdinaryOwner=(view:MoveLexicalView,index:number)=>{
+  const {namespace,statements,ids}=view,proof=staticSourceOwnerForStatement(namespace,index);
+  if(!proof||proof.boundary.kind==="example")return null;
+  let enclosing=statements[index]?.enclosing;
+  const parents=[...proof.scopes,...(proof.boundary.kind==="module"?[proof.boundary]:[])];
+  for(const parent of parents){
+    const opening=parent.openingStatementIndex;
+    if(opening===null||enclosing?.statementIndex!==opening||enclosing.branch!=="then")return null;
+    enclosing=statements[opening]?.enclosing;
+  }
+  if(enclosing!==null)return null;
+  const named=(statementIndex:number|null):OrdinaryGroup|null=>{
+    if(statementIndex===null)return null;
+    const name=statements[statementIndex]?.name,id=ids.get(statementIndex);
+    return id&&name?{id,name,statementIndex}:null;
+  };
+  const groups=proof.scopes.map(scope=>named(scope.openingStatementIndex)).reverse();
+  if(groups.some(group=>!group))return null;
+  const module=proof.boundary.kind==="module"?named(proof.boundary.openingStatementIndex):null;
+  if(proof.boundary.kind==="module"&&!module)return null;
+  return {groups:groups.filter((group):group is OrdinaryGroup=>!!group),module};
+};
+
 /** Only ordinary Groups, terminating in the actual file root or exact
  * enclosing Module definition; Example/control-flow never becomes a root. */
-const ordinaryOwner = (compiled: CompiledDslDocument, index: number, allowUnrepairedLexicalCandidate = false) => {
+const ordinaryOwner = (compiled: CompiledDslDocument, index: number) => {
   if (compiled.namespaceTransition && compiled.sourceLexicalNamespace) {
-    const namespace = compiled.sourceLexicalNamespace;
-    const proof = staticSourceOwnerForStatement(namespace, index);
-    if (!proof || proof.boundary.kind === "example") return null;
-    // The lexical index supplies the namespace chain, while the parser
-    // supplies actual authored structural enclosure. A pure namespace has
-    // no runtime parent; both source projections must agree at every depth.
-    let enclosing=compiled.statements[index]?.enclosing;
-    const parents=[...proof.scopes,...(proof.boundary.kind==="module"?[proof.boundary]:[])];
-    for(const parent of parents){
-      const opening=parent.openingStatementIndex;
-      if(opening===null||enclosing?.statementIndex!==opening||enclosing.branch!=="then")return null;
-      enclosing=compiled.statements[opening]?.enclosing;
+    const ids=compiled.statementMap?.statementIdByStatementIndex;
+    if(!ids)return null;
+    const owner=lexicalOrdinaryOwner({namespace:compiled.sourceLexicalNamespace,statements:compiled.statements,ids},index);
+    if(!owner)return null;
+    if(owner.module){
+      const module=owner.module,context=compiled.moduleRuntimeContext;
+      const definition=compiled.moduleSemanticAnalysis?.definitionsByStatementId.get(module.id);
+      if(!context?.valid||definition?.identity?.documentId!==context.rootDocumentId||
+        definition.statementIndex!==module.statementIndex||definition.identity.localIdentity!==module.id)return null;
     }
-    if(enclosing!==null)return null;
-    const named = (statementIndex: number | null): OrdinaryGroup | null => {
-      if (statementIndex === null) return null;
-      const name = compiled.statements[statementIndex]?.name;
-      const id = compiled.statementMap?.statementIdByStatementIndex?.get(statementIndex) ??
-        namespace.allDeclarations.find(declaration => declaration.statementIndex === statementIndex &&
-          (declaration.kind === "namespace" || declaration.kind === "group"))?.statementId;
-      return id && name ? { id, name, statementIndex } : null;
-    };
-    const groups = proof.scopes.map(scope => named(scope.openingStatementIndex)).reverse();
-    if (groups.some(group => !group)) return null;
-    const module = proof.boundary.kind === "module" ? named(proof.boundary.openingStatementIndex) : null;
-    if (proof.boundary.kind === "module") {
-      const context = compiled.moduleRuntimeContext;
-      const definition = module && compiled.moduleSemanticAnalysis?.definitionsByStatementId.get(module.id);
-      if (!module || !context || (!allowUnrepairedLexicalCandidate && !context.valid) ||
-          definition?.identity?.documentId !== context.rootDocumentId || definition.statementIndex !== module.statementIndex ||
-          definition.identity.localIdentity !== module.id) return null;
-    }
-    return { groups: groups.filter((group): group is OrdinaryGroup => !!group), module };
+    return owner;
   }
   const groups: OrdinaryGroup[] = [];
   let enclosing = compiled.statements[index]?.enclosing;
@@ -74,7 +79,7 @@ const ordinaryOwner = (compiled: CompiledDslDocument, index: number, allowUnrepa
     if (owner.kind === "moduleDefinition" && !owner.enclosing) {
       const context = compiled.moduleRuntimeContext;
       const definition = compiled.moduleSemanticAnalysis?.definitionsByStatementId.get(id);
-      if (!context || (!allowUnrepairedLexicalCandidate && !context.valid) || definition?.identity?.documentId !== context.rootDocumentId ||
+      if (!context?.valid || definition?.identity?.documentId !== context.rootDocumentId ||
           definition.statementIndex !== statementIndex || definition.identity.localIdentity !== id) return null;
       return { groups: groups.reverse(), module: { id, name: owner.name, statementIndex } };
     }
@@ -594,37 +599,52 @@ const projectMove = (
   ].sort((a, b) => a.startLine - b.startLine || a.endLine - b.endLine);
   const normalizedSource = projectedLines.join("\n");
   if (applyLineSplices(source.normalizedSource, splices) !== normalizedSource) return null;
-  const candidateSource = { ...source, normalizedSource, sourceRevision: source.sourceRevision + (target.module ? 1 : 0) };
+  const hasGraph=Boolean(compiled.moduleRuntimeContext);
+  const candidateSource = { ...source, normalizedSource, sourceRevision: source.sourceRevision + (hasGraph ? 1 : 0) };
   const authoredRoles = compiled.stagedRootScalarReferenceRoles;
   const parsed = parseDslSnapshot(candidateSource, authoredRoles, compiled.namespaceTransition);
   if (parsed.diagnostics.length || parsed.statements.length !== compiled.statements.length) return null;
 
-  // Each candidate physical statement start maps through a carried line to
-  // one old statement. Requiring a bijection also rejects structural joins.
-  const lineOwnerKey = (line: number, statement: CompiledDslDocument["statements"][number]) => {
-    const part = target.module && statement.kind === "element" ? statement.extractPart : undefined;
-    return JSON.stringify([line, part?.declaration ?? null, part?.partIndex ?? null]);
+  const mapOffset = (offset: number) => {
+    const oldIndex = positionLine(oldStarts, offset);
+    const newIndex = newIndexByOldLine.get(oldIndex);
+    if (newIndex === undefined) return null;
+    const column = offset - oldStarts[oldIndex]!;
+    const delta = authored[oldIndex]!.offsetChanges.reduce((sum, change) =>
+      change.at <= column ? sum + change.delta : sum, 0);
+    return newStarts[newIndex]! + column + delta;
   };
-  const oldIndexByLine = new Map<string, number>();
-  for (const [oldIndex, statement] of compiled.statements.entries()) {
-    const key = lineOwnerKey(statement.documentRange.startLine - 1, statement);
-    if (oldIndexByLine.has(key) || (!ids.has(oldIndex) &&
-        statement.kind !== "version" && statement.kind !== "blockEnd" && statement.kind !== "blockElse" &&
-        statement.kind !== "modifierProperty")) return null;
-    oldIndexByLine.set(key, oldIndex);
+  // Parser projections can share one physical line (direct export constants,
+  // carry declarations, generated parts). Prove the complete carried code
+  // envelope and canonical statement role for every projection, rather than
+  // assuming that one source line owns exactly one statement.
+  const physicalOwnerKey=(statement:CompiledDslDocument["statements"][number],rebase:boolean)=>{
+    const part=statement.kind==="element"?statement.extractPart:undefined;
+    const segments=statement.physicalSpan?.segments;
+    if(!segments?.length)return null;
+    const ranges=segments.map(segment=>rebase?{from:mapOffset(segment.from),to:mapOffset(segment.to)}:segment);
+    if(ranges.some(range=>range.from===null||range.to===null||range.from>=range.to))return null;
+    return JSON.stringify([statement.kind,statement.name,part?.declaration??null,part?.partIndex??null,
+      ranges.map(range=>[range.from,range.to])]);
+  };
+  const oldIndexByOwner=new Map<string,number>();
+  for(const [oldIndex,statement] of compiled.statements.entries()){
+    const key=physicalOwnerKey(statement,true);
+    if(!key||oldIndexByOwner.has(key)||(!ids.has(oldIndex)&&isIdentityStatement(statement)))return null;
+    oldIndexByOwner.set(key,oldIndex);
   }
   const assigned = new Map<number, string>();
   const newStatementIndexByOld = new Map<number, number>();
   const used = new Set<number>();
-  for (const [index, statement] of parsed.statements.entries()) {
-    const oldLine = projected[statement.documentRange.startLine - 1]?.oldIndex;
-    const oldIndex = oldLine === undefined ? undefined : oldIndexByLine.get(lineOwnerKey(oldLine, statement));
-    if (oldIndex === undefined || used.has(oldIndex) || statement.kind !== compiled.statements[oldIndex]?.kind) return null;
+  for(const [index,statement] of parsed.statements.entries()){
+    const key=physicalOwnerKey(statement,false),oldIndex=key===null?undefined:oldIndexByOwner.get(key);
+    if(oldIndex===undefined||used.has(oldIndex))return null;
     used.add(oldIndex);
-    const statementId = ids.get(oldIndex);
-    if (statementId) assigned.set(index, statementId);
-    newStatementIndexByOld.set(oldIndex, index);
+    const statementId=ids.get(oldIndex);
+    if(statementId)assigned.set(index,statementId);
+    newStatementIndexByOld.set(oldIndex,index);
   }
+  if(used.size!==oldIndexByOwner.size)return null;
   for (const [oldIndex, newIndex] of newStatementIndexByOld) {
     if (oldIndex === target.statementIndex) continue;
     const oldStatement = compiled.statements[oldIndex];
@@ -648,6 +668,8 @@ const projectMove = (
       oldElementIds: map.elementIdByStatementIndex, oldStatementIds: ids,
       newStatements: parsed.statements, newLines: projectedLines
     });
+    for(const [index,statement] of parsed.statements.entries())
+      if(isIdentityStatement(statement)&&(!assigned.has(index)||forward.assignedIds.get(index)!==assigned.get(index)))return null;
     for (const [index, id] of forward.assignedIds)
       if (assigned.get(index) !== id) return null;
     const inverse = reconcileStatements({
@@ -656,23 +678,28 @@ const projectMove = (
       oldElementIds: forward.assignedIds, oldStatementIds: forward.assignedIds,
       newStatements: compiled.statements, newLines: original
     });
+    for(const [index,statement] of compiled.statements.entries())
+      if(isIdentityStatement(statement)&&(!ids.has(index)||inverse.assignedIds.get(index)!==ids.get(index)))return null;
     for (const [index, id] of inverse.assignedIds)
       if (ids.get(index) !== id) return null;
   }
-  const graphCandidate = target.module ? prepareSourceSemanticGraphCandidate(normalizedSource, compiled, assigned) : null;
-  if (target.module && (!graphCandidate || graphCandidate.sourceRevision !== candidateSource.sourceRevision)) return null;
-  if (target.module && !discoveryOnly && !graphCandidate?.context.valid) return null;
+  if(discoveryOnly){
+    const lexical=hasGraph?prepareSourceLexicalGraphCandidate(normalizedSource,compiled,assigned):null;
+    if(hasGraph&&(!lexical||lexical.sourceRevision!==candidateSource.sourceRevision))return null;
+    const namespace=lexical?.namespace??buildSourceLexicalNamespaceIndex(parsed.statements,assigned,{
+      namespaceTransition:parsed.namespaceTransition,stagedAuthoredEndpoint:authoredRoles
+    });
+    const view={namespace,statements:lexical?.parsed.statements??parsed.statements,ids:assigned};
+    return {kind:"lexical" as const,view,newStatementIndexByOld};
+  }
+  const graphCandidate = hasGraph ? prepareSourceSemanticGraphCandidate(normalizedSource, compiled, assigned) : null;
+  if (hasGraph && (!graphCandidate || graphCandidate.sourceRevision !== candidateSource.sourceRevision)) return null;
+  if (hasGraph && !discoveryOnly && !graphCandidate?.context.valid) return null;
   const candidateCompile = compileDslDocument(normalizedSource, {
     ...sourceInterpretationFor(compiled), sourceRevision: candidateSource.sourceRevision, assignedStatementIds: assigned, preparsed: graphCandidate?.parsed ?? parsed,
     stagedRootScalarReferenceRoles: authoredRoles, ...(graphCandidate ? { moduleRuntimeContext: graphCandidate.context } : {})
   });
-  const graphRoot = graphCandidate?.context.documentFor(graphCandidate.context.rootDocumentId);
-  // An unrepaired provisional spelling may be invalid. Only inspect the exact
-  // new lexical namespace built from the same saved graph, never its runtime.
-  const candidate = graphCandidate && discoveryOnly && graphRoot ? {
-    ...candidateCompile, document: null, statementMap: graphRoot.statementMap, sourceLexicalNamespace: graphCandidate.namespace,
-    moduleRuntimeContext: graphCandidate.context, moduleSemanticAnalysis: graphRoot.moduleSemanticAnalysis
-  } : candidateCompile;
+  const candidate=candidateCompile;
   if (!discoveryOnly && !cleanSource(candidateSource, candidate)) return null;
   const moved = candidate.statementMap?.statementIndexByStatementId?.get(target.statementId);
   if (!discoveryOnly) {
@@ -688,16 +715,7 @@ const projectMove = (
     } else if (candidate.statementMap?.elementIdByStatementIndex.get(moved) !== target.elementId) return null;
   }
 
-  const mapOffset = (offset: number) => {
-    const oldIndex = positionLine(oldStarts, offset);
-    const newIndex = newIndexByOldLine.get(oldIndex);
-    if (newIndex === undefined) return null;
-    const column = offset - oldStarts[oldIndex]!;
-    const delta = authored[oldIndex]!.offsetChanges.reduce((sum, change) =>
-      change.at <= column ? sum + change.delta : sum, 0);
-    return newStarts[newIndex]! + column + delta;
-  };
-  return { splices, candidateSource, candidate, mapOffset, newStatementIndexByOld };
+  return { kind:"compiled" as const,splices, candidateSource, candidate, mapOffset, newStatementIndexByOld };
 };
 
 type PathSite = {
@@ -706,6 +724,7 @@ type PathSite = {
   statementIndex: number;
   path: DslReferencePath;
   typedPointArgument?: true;
+  indexedTemplate?: true;
   target: SourceLexicalDeclaration;
   terminalIdentity: string;
 };
@@ -721,10 +740,39 @@ const provedMoveOccurrences = (compiled: CompiledDslDocument): readonly DslSeman
 const pathSites = (
   compiled: CompiledDslDocument, occurrences: readonly DslSemanticOccurrence[],
   pointArguments: readonly PathSite[] = []
-): PathSite[] => {
+): PathSite[] | null => {
   const namespace = compiled.sourceLexicalNamespace;
   if (!namespace) return [];
   const source = compiled.spans.sourceMap.source;
+  const snapshot={normalizedSource:source,sourceRevision:compiled.spans.sourceMap.sourceRevision};
+  const authority=compiled.moduleRuntimeContext?sourceOperationGraphRootForSnapshot(compiled,snapshot):undefined;
+  if(authority&&authority.status!=="ready")return null;
+  const claimsFor=createAuthoredPhysicalClaimsLookup(snapshot,compiled);
+  const identityAt=createAuthoredStatementIdentityLookup(compiled);
+  const physicalOwner=(from:number,to:number)=>{
+    const claim=claimsFor({from,to});
+    if(claim.status!=="ready")return null;
+    // A projected extract header and its named parts can share exact
+    // authored bytes. Only the explicitly represented source header owns
+    // edits there; other competing claims remain ambiguous.
+    const index=claim.claimIndices.length===1?claim.claimIndices[0]:claim.claimIndices.find(i=>{
+      const statement=compiled.statements[i];
+      return statement?.kind==="extract"&&claim.claimIndices.every(other=>other===i||
+        compiled.statements[other]?.kind==="element"&&compiled.statements[other].extractPart?.declarationIndex===i);
+    });
+    if(index===undefined)return null;
+    const identity=identityAt(index),envelope=authoredLogicalStatementEnvelopeAtIndex(snapshot,compiled,index);
+    if(identity.status!=="ready"||!envelope||compiled.statementMap?.statementIndexByStatementId?.get(identity.statementId)!==index||
+      !envelope.segments.some(segment=>segment.from<=from&&to<=segment.to))return null;
+    const root=authority?.rootDocument;
+    if(root){
+      const graphStatement=root.statements[index];
+      if(root.statementIdByStatementIndex.get(index)!==identity.statementId||!graphStatement||
+        graphStatement.documentRange.from!==envelope.statement.documentRange.from||graphStatement.documentRange.to!==envelope.statement.documentRange.to||
+        !graphStatement.physicalSpan?.segments.some(segment=>segment.from<=from&&to<=segment.to))return null;
+    }
+    return index;
+  };
   const refs = occurrences.filter(item => item.kind === "reference");
   const byFrom = new Map<number, DslSemanticOccurrence[]>();
   const byTo = new Map<number, DslSemanticOccurrence[]>();
@@ -732,18 +780,66 @@ const pathSites = (
     byFrom.set(ref.from, [...(byFrom.get(ref.from) ?? []), ref]);
     byTo.set(ref.to, [...(byTo.get(ref.to) ?? []), ref]);
   }
-  const statements = compiled.statements.map(statement => statement.documentRange.from);
-  const refsByStatement = new Map<number, DslSemanticOccurrence[]>();
-  for (const ref of refs) {
-    const index = positionLine(statements, ref.from);
-    const current = refsByStatement.get(index) ?? [];
-    current.push(ref);
-    refsByStatement.set(index, current);
-  }
+  // The occurrence index is already sorted by source position. An overlap
+  // query must include independently resolved roles even if their range
+  // has no unique editable owner (e.g. argument labels in a shorthand).
+  const refEndPrefix:number[]=[];
+  for(const ref of refs)refEndPrefix.push(Math.max(refEndPrefix.at(-1)??0,ref.to));
+  // A numeric construction input retains its own scalar-slot identity
+  // over the whole `P#input#x` expression, in addition to the geometry
+  // receiver's path tokens. Only a compiler-proved shared receiver may
+  // overlap a re-spelling; the longer scalar occurrence is still compared
+  // independently after projection (it is not hidden as a path token).
+  type InputReceiver={statementIndex:number;ownerStatementId:string;receiver:{from:number;to:number}};
+  let inputSlots:Map<string,InputReceiver|null> | undefined;
+  const inputSlotOverlap=(other:DslSemanticOccurrence,from:number,to:number,statementIndex:number,target:SourceLexicalDeclaration)=>{
+    if(other.from!==from||other.to<=to||other.identity.kind!=="module"||other.identity.target.kind!=="moduleSource")return false;
+    if(!authority?.rootDocument||other.identity.target.documentId&&other.identity.target.documentId!==authority.rootDocument.documentId)return false;
+    if(!inputSlots){
+      inputSlots=new Map();
+      for(const site of compiled.numericConstructionInputReferences?.values()??[]){
+        const {receiverRange:receiver,referenceRange,sourceStatementIndex,ownerStatementIndex}=site;
+        if(physicalOwner(receiver.from,referenceRange.to)!==sourceStatementIndex||physicalOwner(receiver.from,receiver.to)!==sourceStatementIndex||
+          source.slice(receiver.to,referenceRange.from)!==(compiled.stagedRootScalarReferenceRoles?"#input#":".input."))continue;
+        const owner=compiled.statements[ownerStatementIndex],identity=identityAt(ownerStatementIndex);
+        if(identity.status!=="ready"||compiled.statementMap?.statementIndexByStatementId?.get(identity.statementId)!==ownerStatementIndex||
+          authority.rootDocument.statementIdByStatementIndex.get(ownerStatementIndex)!==identity.statementId)continue;
+        const metadata=constructionInputMetadata(owner,site.argument);
+        if(metadata.kind!=="number"||!metadata.authored||metadata.authored.source!==site.authoredSource)continue;
+        const arg=owner?.kind==="element"?owner.attrs.find(row=>row.key===site.argument):undefined;
+        const span=arg&&exactPhysicalSpan(compiled.spans,owner!,{start:arg.keyStart,end:arg.keyStart+site.argument.length});
+        if(span?.segments.length!==1||span.segments[0]!.from!==site.declarationRange.from||span.segments[0]!.to!==site.declarationRange.to)continue;
+        const key=JSON.stringify([receiver.from,referenceRange.to,moduleNumericConstructionInputSlotIdFor(identity.statementId,metadata.parameterKey)]);
+        const next={statementIndex:sourceStatementIndex,ownerStatementId:identity.statementId,receiver};
+        const prior=inputSlots.get(key);
+        if(prior===undefined)inputSlots.set(key,next);
+        else if(!prior||prior.statementIndex!==next.statementIndex||prior.ownerStatementId!==next.ownerStatementId||
+          prior.receiver.from!==next.receiver.from||prior.receiver.to!==next.receiver.to)inputSlots.set(key,null);
+      }
+    }
+    const slot=inputSlots.get(JSON.stringify([other.from,other.to,other.identity.target.statementId]));
+    return !!slot&&slot.statementIndex===statementIndex&&slot.ownerStatementId===target.statementId&&slot.receiver.from===from&&slot.receiver.to===to;
+  };
+  const hasUnwitnessedOverlap=(from:number,to:number,witnessed:ReadonlySet<string>,statementIndex:number,target:SourceLexicalDeclaration)=>{
+    let low=0,high=refs.length;
+    while(low<high){const mid=(low+high)>>>1;if(refs[mid]!.from<to)low=mid+1;else high=mid;}
+    for(let i=low-1;i>=0&&refEndPrefix[i]!>from;i--){
+      const other=refs[i]!;
+      if(other.to>from&&!witnessed.has(JSON.stringify([other.from,other.to,occurrenceKey(other)]))&&
+        !inputSlotOverlap(other,from,to,statementIndex,target))return true;
+    }
+    return false;
+  };
   const matchesDeclaration = (actual: DslSemanticOccurrence["identity"], target: SourceLexicalDeclaration) => {
     if (actual.kind === "source") return actual.statementId === target.statementId;
     if (actual.kind === "element") return actual.elementId === compiled.statementMap?.elementIdByStatementIndex.get(target.statementIndex);
     if (actual.kind === "typed") return compiled.bindingAnalysis?.catalog.bindingsById.get(actual.bindingId)?.statementIndex === target.statementIndex;
+    if(actual.kind==="recordValue"||actual.kind==="recordType")return actual.statementId===target.statementId&&
+      target.kind===(actual.kind==="recordValue"?"recordValue":"recordDefinition");
+    if(actual.kind==="modifier")return target.kind==="style"&&actual.statementId===target.statementId;
+    if(actual.kind==="module"&&actual.target.kind==="moduleInstance")return target.kind==="moduleInstance"&&actual.target.statementId===target.statementId;
+    if(actual.kind==="module"&&actual.target.kind==="moduleDefinition")return target.kind==="moduleDefinition"&&actual.target.statementId===target.statementId&&
+      (!actual.target.documentId||actual.target.documentId===compiled.moduleRuntimeContext?.rootDocumentId);
     if (actual.kind !== "module" || actual.target.kind !== "moduleSource" ||
         actual.target.statementId !== target.statementId) return false;
     const owner = ordinaryOwner(compiled, target.statementIndex);
@@ -763,19 +859,29 @@ const pathSites = (
     }
     const parsed = readDslReferencePathSegments(source, from, ref.to);
     if (parsed.kind !== "valid" || parsed.end !== ref.to) continue;
-    const statementIndex = positionLine(statements, from);
-    if (compiled.statements[statementIndex]!.documentRange.to < ref.to) continue;
+    const statementIndex=physicalOwner(from,ref.to);
+    if(statementIndex===null)continue;
     const path = { absolute: parsed.absolute, segments: parsed.segments.map(segment => segment.name) };
     const lexical = resolveSourceLexicalPathSegments(namespace, statementIndex, path);
-    if (lexical.lookup.kind !== "resolved" || lexical.segments.length !== parsed.segments.length) continue;
-    const target = lexical.lookup.declaration;
-    if (!matchesDeclaration(ref.identity, target)) continue;
+    let target=lexical.lookup.kind==="resolved"?lexical.lookup.declaration:undefined;
+    let segments=lexical.segments;
+    let indexedTemplate:true|undefined;
+    if(!target&&lexical.lookup.kind==="undefined"&&ref.identity.kind==="module"&&ref.identity.target.kind==="moduleSource"){
+      const token=parseDslSourceReferenceAt(source,from,compiled.statements[statementIndex]!.documentRange.to,{rolePostfix:true});
+      if(token.kind==="valid"&&token.reference.pathRange.end===ref.to&&token.reference.postfix?.[0]?.kind==="index"){
+        const proof=resolvedIndexedForGroupTemplatePath(namespace,compiled.statements,statementIndex,path,ref.identity.target.statementId);
+        if(proof&&(!ref.identity.target.documentId||ref.identity.target.documentId===compiled.moduleRuntimeContext?.rootDocumentId)){
+          target=proof.at(-1);segments=[...proof];indexedTemplate=true;
+        }
+      }
+    }
+    if(!target||segments.length!==parsed.segments.length||(!indexedTemplate&&!matchesDeclaration(ref.identity,target)))continue;
     const witnessed = new Set<string>();
     let complete = true;
     for (const [index, segment] of parsed.segments.entries()) {
       const matching = (byFrom.get(segment.start) ?? []).filter(candidate => candidate.to === segment.end &&
         (index + 1 === parsed.segments.length ? occurrenceKey(candidate) === occurrenceKey(ref)
-          : matchesDeclaration(candidate.identity, lexical.segments[index]!)));
+          : matchesDeclaration(candidate.identity, segments[index]!)));
       if (!matching.length) { complete = false; break; }
       for (const occurrence of matching) witnessed.add(JSON.stringify([segment.start, segment.end, occurrenceKey(occurrence)]));
     }
@@ -783,44 +889,56 @@ const pathSites = (
     // Some carriers witness both the complete path and its terminal token.
     // Never hide an independent semantic occurrence under a rewritten path.
     witnessed.add(JSON.stringify([from, ref.to, occurrenceKey(ref)]));
-    if (refsByStatement.get(statementIndex)?.some(other => other.to > from && other.from < ref.to &&
-        !witnessed.has(JSON.stringify([other.from, other.to, occurrenceKey(other)])))) continue;
-    const site = { from, end: ref.to, statementIndex, path, target, terminalIdentity: occurrenceKey(ref) };
+    if(hasUnwitnessedOverlap(from,ref.to,witnessed,statementIndex,target))continue;
+    const site = { from, end: ref.to, statementIndex, path, target, ...(indexedTemplate?{indexedTemplate}:{}), terminalIdentity: occurrenceKey(ref) };
     result.set(`${site.from}:${site.end}:${site.terminalIdentity}`, site);
   }
-  for (const site of pointArguments) {
-    // One physical argument gets one proof, even if a generic reference
-    // occurrence also happened to witness the entire path.
-    for (const [key, existing] of result) {
-      if (existing.from === site.from && existing.end === site.end && existing.target.statementId === site.target.statementId) {
-        result.delete(key);
-      }
-    }
-    result.set(site.terminalIdentity, site);
+  const pointArgumentKeys=new Set(pointArguments.map(site=>JSON.stringify([site.from,site.end,site.target.statementId])));
+  // One physical argument gets one proof even when the generic index also
+  // witnessed the whole path. Index once, rather than rescan per argument.
+  if(pointArgumentKeys.size)for(const [key,existing] of result){
+    if(pointArgumentKeys.has(JSON.stringify([existing.from,existing.end,existing.target.statementId])))result.delete(key);
+  }
+  const pointIdentities=new Set<string>();
+  for(const site of pointArguments){
+    if(pointIdentities.has(site.terminalIdentity)||pointArgumentKeys.size!==pointArguments.length)return null;
+    pointIdentities.add(site.terminalIdentity);result.set(site.terminalIdentity,site);
   }
   return [...result.values()];
 };
 
+const movePathResolvesTo=(view:MoveLexicalView,useIndex:number,path:DslReferencePath,target:SourceLexicalDeclaration,indexedTemplate?:true,typedPointArgument?:true)=>{
+  const lookup=resolveSourceLexicalPath(view.namespace,useIndex,path,typedPointArgument?{moduleBodyGeometry:true}:{});
+  if(lookup.kind==="resolved")return !indexedTemplate&&lookup.declaration.statementId===target.statementId;
+  if(!indexedTemplate||lookup.kind!=="undefined")return false;
+  return !!resolvedIndexedForGroupTemplatePath(view.namespace,view.statements,useIndex,path,target.statementId);
+};
+
 const pathTo = (
-  compiled: CompiledDslDocument, useIndex: number, target: SourceLexicalDeclaration,
-  moduleId?: string, typedPointArgument?: true
+  view:MoveLexicalView, useIndex: number, target: SourceLexicalDeclaration,
+  moduleId?: string, typedPointArgument?: true,indexedTemplate?:true
 ): string | null => {
-  const owner = ordinaryOwner(compiled, target.statementIndex, Boolean(moduleId));
-  if (!owner || owner.module?.id !== moduleId) return null;
-  const parts = [...owner.groups.map(group => group.name), target.name];
+  const namespace=view.namespace,scope=sourceAbsoluteRootScope(namespace,useIndex);
+  if(!scope||lexicalOrdinaryOwner(view,useIndex)?.module?.id!==moduleId)return null;
+  // A reference provider need not itself be a movable ordinary declaration.
+  // Generated collections expose a compiler-owned lexical declaration in
+  // their named scope; derive its spelling from that scope, not its physical
+  // control-flow parent. The exact resolver still has to accept the path.
+  const names=sourceNamedScopePath(view.statements,namespace,indexedTemplate?indexedForGroupTemplateNamedScope(namespace,target):target.scopeId,scope,false);
+  if(!names||view.ids.get(target.statementIndex)!==target.statementId)return null;
+  const parts=[...names,target.name];
   try {
-    if (!moduleId) return formatDslReferencePath({ absolute: true, segments: parts });
-    const namespace = compiled.sourceLexicalNamespace;
-    if (!namespace || ordinaryOwner(compiled, useIndex, true)?.module?.id !== moduleId) return null;
+    if(!moduleId){
+      const path={absolute:true,segments:parts};
+      return movePathResolvesTo(view,useIndex,path,target,indexedTemplate)?formatDslReferencePath(path):null;
+    }
     for (let from = parts.length - 1; from >= 0; from -= 1) {
       const path = { absolute: false, segments: parts.slice(from) };
-      const proof = resolveSourceLexicalPath(namespace, useIndex, path);
-      if (proof.kind === "resolved" && proof.declaration.statementId === target.statementId) return formatDslReferencePath(path);
+      if(movePathResolvesTo(view,useIndex,path,target,indexedTemplate))return formatDslReferencePath(path);
     }
-    if (compiled.namespaceTransition) {
+    if (namespace.namespaceTransition) {
       const path = { absolute: true, segments: parts };
-      const proof = resolveSourceLexicalPath(namespace, useIndex, path);
-      if (proof.kind === "resolved" && proof.declaration.statementId === target.statementId) return formatDslReferencePath(path);
+      if(movePathResolvesTo(view,useIndex,path,target,indexedTemplate))return formatDslReferencePath(path);
     }
     // The new scope root is legal only in the already-proven whole point
     // argument. It is not a general fallback for an unproved reference.
@@ -855,13 +973,14 @@ const graphProof = (compiled: CompiledDslDocument, materialized: boolean) => {
     return statementId ? { statementId, stable } : null;
   };
   const result: string[] = [];
+  const activationIdentity=createTypedDependencyActivationIdentity(graph);
   for (const edge of graph.edges) {
     const from = owner(edge.from);
     const to = owner(edge.to);
     if (!from || !to || edge.reason) return null;
     // Physical site coverage is checked separately below; never discard
     // endpoint identity, geometry stage, edge multiplicity or activation.
-    result.push(JSON.stringify([edge.kind, from, to, edge.requiredness, edge.activation]));
+    result.push(JSON.stringify([edge.kind, from, to, edge.requiredness, activationIdentity(edge.activation)]));
   }
   return result.sort();
 };
@@ -996,23 +1115,26 @@ const occurrencesMatch = (
   before: readonly DslSemanticOccurrence[],
   after: readonly DslSemanticOccurrence[],
   rewritten: readonly PathSite[],
-  projected: NonNullable<ReturnType<typeof projectMove>>,
+  projected: MoveProjection,
   pointMove?: ModulePointMove
 ) => {
   const afterSitesByEnd = new Map<string, PathSite[]>();
   const pointArguments = pointMove && modulePointArgumentMoveSites(projected.candidate, pointMove).whole;
-  for (const site of pathSites(projected.candidate, after, pointArguments)) {
+  const candidateSites=pathSites(projected.candidate,after,pointArguments);
+  if(!candidateSites)return false;
+  for (const site of candidateSites) {
     const key = JSON.stringify([site.end, site.terminalIdentity]);
     const candidates = afterSitesByEnd.get(key) ?? [];
     candidates.push(site);
     afterSitesByEnd.set(key, candidates);
   }
   const rewrittenAfter: PathSite[] = [];
+  const distinctAfter=new Set<PathSite>();
   for (const old of rewritten) {
     const end = projected.mapOffset(old.end);
     const matches = afterSitesByEnd.get(JSON.stringify([end, old.terminalIdentity]));
-    if (matches?.length !== 1) return false;
-    rewrittenAfter.push(matches[0]!);
+    if(matches?.length!==1||distinctAfter.has(matches[0]!))return false;
+    distinctAfter.add(matches[0]!);rewrittenAfter.push(matches[0]!);
   }
   const byStart = (sites: readonly PathSite[]) => [...sites].sort((a, b) => a.from - b.from);
   const beforeHidden = byStart(rewritten);
@@ -1029,19 +1151,28 @@ const occurrencesMatch = (
     return entry.to > hidden[first]!.end;
   };
   const expected = new Set<string>();
+  const rewrittenByStart=new Map(rewritten.map((site,index)=>[site.from,{old:site,next:rewrittenAfter[index]!}]));
   for (const entry of before) {
     if (!includes(entry, beforeHidden)) continue;
-    const from = projected.mapOffset(entry.from);
+    const coOwned=entry.kind==="reference"?rewrittenByStart.get(entry.from):undefined;
+    // A longer compiler-proved carrier remains an independent occurrence.
+    // Its start follows the rewritten receiver, including a necessary
+    // delimiter separator; the unchanged suffix retains normal mapping.
+    const from=coOwned&&entry.to>coOwned.old.end?coOwned.next.from:projected.mapOffset(entry.from);
     const to = projected.mapOffset(entry.to);
     if (from === null || to === null) return false;
-    expected.add(occurrenceSignature(entry, from, to));
+    const signature=occurrenceSignature(entry,from,to);
+    if(expected.has(signature))return false;
+    expected.add(signature);
   }
-  const actual = after.filter(entry => includes(entry, afterHidden));
-  return expected.size === actual.length &&
-    actual.every(entry => expected.has(occurrenceSignature(entry, entry.from, entry.to)));
+  const actual=after.filter(entry=>includes(entry,afterHidden));
+  if(expected.size!==actual.length)return false;
+  // Consume each expected exact occurrence once; a duplicated actual row
+  // cannot compensate for a missing independently resolved reader.
+  return actual.every(entry=>expected.delete(occurrenceSignature(entry,entry.from,entry.to)))&&expected.size===0;
 };
 
-type MoveProjection = NonNullable<ReturnType<typeof projectMove>>;
+type MoveProjection=Extract<NonNullable<ReturnType<typeof projectMove>>,{kind:"compiled"}>;
 
 /** Rebase only proven, byte-identical physical source locations. Semantic
  * owner identity is compared separately; a coordinate shift is not a
@@ -1210,8 +1341,8 @@ const prepareMoveElement = (
     plan.ownerIds.some(id => affectedOwners.has(id)))) return reject("dependent-operation");
   const before = provedMoveOccurrences(compiled);
   const provisional = projectMove(source, compiled, target, destinationId, [], true);
-  const namespace = provisional?.candidate.sourceLexicalNamespace;
-  if (!provisional || !namespace) return reject("source-boundary");
+  if(provisional?.kind!=="lexical")return reject("source-boundary");
+  const namespace=provisional.view.namespace;
   const movedStatement = compiled.statements[target.statementIndex];
   const pointMove = target.module && destinationId === null && target.groups.length > 0 &&
     movedStatement?.kind === "element" && movedStatement.category === "point" && !authoredFromPoint(movedStatement)
@@ -1227,6 +1358,7 @@ const prepareMoveElement = (
     }
   }
   const oldSites = pathSites(compiled, before, argumentSites?.whole);
+  if(!oldSites)return reject("reference");
   let rewritesModulePointSite = false;
   const declarationsById = new Map(namespace.allDeclarations.map(declaration => [declaration.statementId, declaration]));
   const rewritten: PathSite[] = [];
@@ -1234,11 +1366,8 @@ const prepareMoveElement = (
   for (const site of oldSites) {
     const useIndex = provisional.newStatementIndexByOld.get(site.statementIndex);
     if (useIndex === undefined) return reject("source-boundary");
-    const samePath = site.typedPointArgument
-      ? resolveSourceLexicalPath(namespace, useIndex, site.path, { moduleBodyGeometry: true })
-      : resolveSourceLexicalPath(namespace, useIndex, site.path);
-    if (samePath.kind === "resolved" && samePath.declaration.statementId === site.target.statementId) continue;
     const targetDeclaration = declarationsById.get(site.target.statementId);
+    if(targetDeclaration&&movePathResolvesTo(provisional.view,useIndex,site.path,targetDeclaration,site.indexedTemplate,site.typedPointArgument))continue;
     if (!targetDeclaration) return reject("reference");
     // Do not re-spell inside a nonordinary producer (Module, transform,
     // generated scope, or output); unproved impacted consumers block the plan.
@@ -1267,7 +1396,7 @@ const prepareMoveElement = (
     }
     const authoredNewIndex = provisional.newStatementIndexByOld.get(authoredUseIndex);
     if (authoredNewIndex === undefined) return reject("source-boundary");
-    const text = pathTo(provisional.candidate, authoredNewIndex, targetDeclaration, target.module?.id, site.typedPointArgument);
+    const text = pathTo(provisional.view, authoredNewIndex, targetDeclaration, target.module?.id, site.typedPointArgument,site.indexedTemplate);
     if (!text) {
       const argument = site.typedPointArgument && argumentSites
         ? argumentSites.whole.find(value => value.terminalIdentity === site.terminalIdentity) : undefined;
@@ -1279,10 +1408,14 @@ const prepareMoveElement = (
     affectedStatements.add(site.statementIndex);
     affectedStatements.add(site.target.statementIndex);
     rewritten.push(site);
-    edits.push({ from: site.from, to: site.end, text });
+    // An absolute path directly after an unspaced argument delimiter
+    // would produce `key:::Name`, which the grammar cannot distinguish.
+    // The separator belongs to this replacement, not the surrounding text.
+    const replacement=text.startsWith("::")&&source.normalizedSource[site.from-1]===":"?" "+text:text;
+    edits.push({ from: site.from, to: site.end, text:replacement });
   }
   const projected = projectMove(source, compiled, target, destinationId, edits);
-  if (!projected) return reject("reference");
+  if(projected?.kind!=="compiled")return reject("reference");
   if (!target.module && projected.candidate.bindingVersions?.requiresExecutionOrdering) return reject("dependent-operation");
   const moved = projected.candidate.statementMap?.statementIndexByStatementId?.get(target.statementId);
   if (moved === undefined) return reject("source-boundary");
@@ -1306,9 +1439,9 @@ const prepareMoveElement = (
     } : undefined);
   }
   if (target.subtreeStatementIndices || adjacentFrom) {
-    const layer = (document: CompiledDslDocument, index: number, useCandidate: boolean) => {
+    const layer = (document: CompiledDslDocument, index: number) => {
       const memberships = document.sourceLexicalNamespace?.layerMembershipsByStatementIndex;
-      const owners = ordinaryOwner(document, index, useCandidate);
+      const owners = ordinaryOwner(document,index);
       if (!memberships || !owners) return undefined;
       for (const item of [index, ...owners.groups.map(group => group.statementIndex).reverse()]) {
         const membership = memberships.get(item);
@@ -1318,9 +1451,9 @@ const prepareMoveElement = (
     };
     for (const index of target.subtreeStatementIndices ?? [target.statementIndex]) {
       const nextIndex = projected.newStatementIndexByOld.get(index);
-      const oldLayer = layer(compiled, index, false);
+      const oldLayer = layer(compiled,index);
       if (nextIndex === undefined || oldLayer === undefined ||
-          oldLayer !== layer(projected.candidate, nextIndex, true)) return reject("drawing-gate");
+          oldLayer !== layer(projected.candidate,nextIndex)) return reject("drawing-gate");
     }
   }
   // The newly admitted public/typed point move must not change its Layer.
