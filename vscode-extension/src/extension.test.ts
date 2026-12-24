@@ -1,3 +1,4 @@
+import { withRegisteredHostProof } from "../../test/registeredHostProof";
 import { registeredCanvasCases } from "../../test/registeredCanvasCases";
 import {
   acceptCoordinatePointCreationStart,
@@ -1804,7 +1805,7 @@ describe("VS Code production document lifecycle", () => {
     }
   );
 
-  it.each(registeredCanvasCases)("real Canvas and registered Host copy: $name", async ({ imported, generated, identityOnly, rustBeforeGraph, localModule, rootOnly, overlapProbe, dirtyProbe, disposeProbe, graphReplacementProbe, aliasRoot, emptyCopyProbe, layerViewProbe, multiCopyProbe, publicMultiCopyProbe, snapshotProbe, snapshotMissingCaret, reuseInactiveDefinitionTab, f12LayerReceiptProbe, exampleCopyProbe, publicExampleCopy, publicEndpointProbe, publicGeneratedPath, generatedPathOutsideContract, publicExampleLocal, draftF12Probe, draftCopyProbe, draftIdlePhase, auditPolar, lockedBezierProbe, namespaceCanvasProbe, expected }) => {
+  it.each(registeredCanvasCases)("real Canvas and registered Host copy: $name", withRegisteredHostProof(async ({ imported, generated, identityOnly, rustBeforeGraph, localModule, rootOnly, overlapProbe, dirtyProbe, disposeProbe, graphReplacementProbe, aliasRoot, emptyCopyProbe, layerViewProbe, multiCopyProbe, publicMultiCopyProbe, snapshotProbe, snapshotMissingCaret, reuseInactiveDefinitionTab, f12LayerReceiptProbe, exampleCopyProbe, publicExampleCopy, publicEndpointProbe, publicGeneratedPath, generatedPathOutsideContract, publicExampleLocal, draftF12Probe, draftCopyProbe, draftIdlePhase, auditPolar, lockedBezierProbe, namespaceCanvasProbe, expected }) => {
     const folder = realpathSync(await mkdtemp(join(tmpdir(), "nui-1761-host-webview-")));
     const canonicalRootPath = join(folder, "root.nui");
     const aliasDirectory = join(folder, "opened-alias");
@@ -6932,7 +6933,7 @@ describe("VS Code production document lifecycle", () => {
       rust.dispose();
       await rm(folder, { recursive: true, force: true });
     }
-  }, 20_000);
+  }), 20_000);
 
   it.each([
     {
@@ -9788,7 +9789,7 @@ describe("VS Code production document lifecycle", () => {
   }, 30_000);
 
   it.each(["saved change before final confirmation", "Source edit during late request", "saved change during late request", "failed late request", "replacement incarnation", "error payload"] as const)(
-    "#1743 proves stale text through native copy and rejects %s", async race => {
+    "#1743 proves stale text through native copy and rejects %s", withRegisteredHostProof(async race => {
     const directory = realpathSync(await mkdtemp(join(tmpdir(), "nuinui-1743-copy-")));
     const rootPath = join(directory, "stage8.nui");
     const libraryPath = join(directory, "mini_lib.nui");
@@ -10076,7 +10077,7 @@ describe("VS Code production document lifecycle", () => {
       rust.dispose();
       await rm(directory, { recursive: true, force: true });
     }
-  }, 20_000);
+  }), 20_000);
 
   it.each(["confirm", "stale Source", "Fill off after click", "stroke then Fill off", "mixed overlap"] as const)("#2763 selects the painted public occurrence: %s", async outcome => {
     const directory = realpathSync(await mkdtemp(join(tmpdir(), "nui-2763-")));

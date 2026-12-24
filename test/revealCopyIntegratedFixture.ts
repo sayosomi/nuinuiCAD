@@ -49,6 +49,38 @@ export const compileIntegratedReveal=async(text=integratedRevealSource)=>{
  if(!isLastGoodDslDocument(compiled))throw Error("Expected complete integrated source");
  return{source,compiled};
 };
+const provePastedReference=async(choice:string,expectedId:string,compiled:Awaited<ReturnType<typeof compileIntegratedReveal>>["compiled"],example=false)=>{
+ const endpoint=choice.endsWith("#start")?"start":choice.endsWith("#end")?"end":undefined;
+ const line=example||endpoint?"point PasteProof=offset(from: "+choice+",dx:0,dy:0)":"path PasteProof=from(source: "+choice+")";
+ const anchor=example?integratedRevealSource.indexOf("\n}\n}",integratedRevealSource.indexOf("point Use=offset(from:Tip")):integratedRevealSource.indexOf("\nexample {");
+ expect(anchor).toBeGreaterThan(0);
+ const modified=integratedRevealSource.slice(0,anchor)+"\n"+line+integratedRevealSource.slice(anchor);
+ const rerun=await compileIntegratedReveal(modified);
+ const position=modified.indexOf(choice,anchor+line.indexOf(choice));
+ expect(position).toBeGreaterThan(anchor);
+ const query=queryDslCanvasRevealSourceTarget({source:rerun.source,compiled:rerun.compiled,position:position+choice.length-1});
+ if(query.status!=="resolved"||query.target.kind!=="semantic"||query.target.semantic.kind!=="geometry-reference")throw Error("Pasted choice did not resolve "+choice);
+ const target=query.target.semantic.reference.target;
+ const actualPointKey=target&&"pointKey" in target?target.pointKey:undefined;
+ expect(actualPointKey??undefined).toBe(endpoint);
+ const projection=projectDslRevealRuntimeTarget({target:query.target,compiled:rerun.compiled,elements:rerun.compiled.document.elements,moduleGeometryRuntime:rerun.compiled.moduleGeometryRuntime});
+ expect(projection.candidates).toHaveLength(1);
+ expect(projection.candidates[0]).not.toBeNull();
+ const expected=sourceOwnerForRuntimeElementId(compiled,expectedId)!;
+ const actual=sourceOwnerForRuntimeElementId(rerun.compiled,projection.candidates[0]!)!;
+ // These are independent fresh graph builds, so generated IDs are not
+ // reused as an oracle. Compare the exact unchanged document/physical
+ // declaration and the authored instance declaration path in each graph.
+ expect(actual).toMatchObject({kind:expected.kind,sourceStatementIndex:expected.sourceStatementIndex});
+ expect(actual.sourceDocumentId).toBe(expected.sourceDocumentId);
+ expect(actual.sourceLocation?.range??actual.statement.range).toEqual(expected.sourceLocation?.range??expected.statement.range);
+ const instanceSites=(document:typeof compiled,owner:typeof expected)=>(owner.origin?.instancePath??[]).map(id=>{
+  const instance=document.moduleSemanticAnalysis?.instancesByStatementId.get(id);
+  if(!instance)throw Error("Missing independently resolved caller statement");
+  return {statementIndex:instance.statementIndex,name:instance.name};
+ });
+ expect(instanceSites(rerun.compiled,actual)).toEqual(instanceSites(compiled,expected));
+};
 export const proveIntegratedRevealCopy=async()=>{
  const {source,compiled}=await compileIntegratedReveal();
  const elements=compiled.document.elements;
@@ -85,6 +117,7 @@ export const proveIntegratedRevealCopy=async()=>{
    expect(revealed.highlightedDrawables).toEqual((id===a?[0,1]:[2]).flatMap(index=>plan.placements[index]!.drawables.filter(row=>row.elementId===id)));
    const choices=queryDslSourceGeometryReferenceCopy(source,compiled,position);
    expect(choices).toContainEqual({text:"::"+token,kind:"full"});
+   for(const choice of choices)await provePastedReference(choice.text,id,compiled);
    const candidate=referencePickCandidateForSelectedElement({compiled,evaluation,selectedElementId:id,canvasEligibleElementIds:new Set([id]),stagedAuthoredMembers:true,singleCanvasCopy:true});
    const leaves=canvasReferenceCopyLeavesForCandidate(candidate,true);
    // External generated public members are a documented pre-existing
@@ -109,7 +142,9 @@ export const proveIntegratedRevealCopy=async()=>{
    const positions=token.startsWith("A.")?[0,1]:token.startsWith("B.")?[2]:[3];
    expect(revealed.highlightedDrawables).toEqual(positions.flatMap(index=>plan.placements[index]!.drawables.filter(row=>row.elementId===id)));
    expect(revealed.highlightedDrawables.length).toBe(positions.length);
-   expect(queryDslSourceGeometryReferenceCopy(source,compiled,position)).toContainEqual({text:"::"+token,kind:"full"});
+   const choices=queryDslSourceGeometryReferenceCopy(source,compiled,position);
+   expect(choices).toContainEqual({text:"::"+token,kind:"full"});
+   for(const choice of choices)await provePastedReference(choice.text,id,compiled);
    const candidate=referencePickCandidateForSelectedElement({compiled,evaluation,selectedElementId:id,canvasEligibleElementIds:new Set([id]),stagedAuthoredMembers:true,singleCanvasCopy:true});
    const leaves=canvasReferenceCopyLeavesForCandidate(candidate,true);
    expect(leaves.some(leaf=>leaf.sourceText===token),JSON.stringify({token,leaves:leaves.map(leaf=>leaf.sourceText)})).toBe(true);
@@ -122,7 +157,9 @@ export const proveIntegratedRevealCopy=async()=>{
   const resolved=queryDslCanvasRevealSourceTarget({source,compiled,position});
   if(resolved.status!=="resolved")throw Error("Missing Example reference");
   expect(projectDslRevealRuntimeTarget({target:resolved.target,compiled,elements,moduleGeometryRuntime:compiled.moduleGeometryRuntime}).candidates).toEqual([tip!.elementId]);
-  expect(queryDslSourceGeometryReferenceCopy(source,compiled,position)).toEqual([{text:"Face::Tip",kind:"full"},{text:"Tip",kind:"equivalent"}]);
+  const exampleChoices=queryDslSourceGeometryReferenceCopy(source,compiled,position);
+  expect(exampleChoices).toEqual([{text:"Face::Tip",kind:"full"},{text:"Tip",kind:"equivalent"}]);
+  for(const choice of exampleChoices)await provePastedReference(choice.text,tip!.elementId,compiled,true);
   const output=queryDslOutputPreviewRevealSourceTarget({source,compiled,position});
   if(output.status!=="resolved"||output.target.kind!=="semantic")throw Error("Missing Example output identity");
   const projected=projectDslOutputPreviewRevealRuntimeTarget({target:output.target,compiled,elements,moduleGeometryRuntime:compiled.moduleGeometryRuntime});

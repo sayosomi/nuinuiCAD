@@ -1,3 +1,4 @@
+import { withRegisteredHostProof } from "../../test/registeredHostProof";
 import { RustEvaluationProcess } from "../../src/node/rustEvaluationProcess";
 import { runAndWaitForRegisteredPickStart } from "./extensionReferencePickNativeFixture";
 import {
@@ -6732,7 +6733,7 @@ it.each(["none", "identity-only", "materialized"] as const)("#2647 opens native 
   }
 }, 20_000);
 
-it.each(["pick", "cancel", "stale"] as const)("#2682 registered Source reference copy uses the exact private authored site (%s)", async mode => {
+it.each(["pick", "cancel", "stale"] as const)("#2682 registered Source reference copy uses the exact private authored site (%s)", withRegisteredHostProof(async mode => {
   const folder = await mkdtemp(join(realpathSync(tmpdir()), "nui-2682-"));
   const path = join(folder, "pattern.nui");
   const source = [
@@ -6818,9 +6819,9 @@ it.each(["pick", "cancel", "stale"] as const)("#2682 registered Source reference
     for (const subscription of context?.subscriptions ?? []) subscription.dispose();
     await rm(folder, { recursive: true, force: true });
   }
-});
+}));
 
-it.each([false, true])("#2682 registered saved generated endpoint and whole choice (stale=%s)", async stale => {
+it.each([false, true])("#2682 registered saved generated endpoint and whole choice (stale=%s)", withRegisteredHostProof(async stale => {
   const folder = await mkdtemp(join(realpathSync(tmpdir()), "nui-2682-saved-"));
   const path = join(folder, "pattern.nui");
   const library = join(folder, "library.nui");
@@ -6866,7 +6867,7 @@ it.each([false, true])("#2682 registered saved generated endpoint and whole choi
     for (const subscription of context?.subscriptions ?? []) subscription.dispose();
     await rm(folder, { recursive: true, force: true });
   }
-});
+}));
 
 it("#2682 R1 registered labels, geometry-array members and symbolic parameter endpoint", async () => {
   const folder = await mkdtemp(join(realpathSync(tmpdir()), "nui-2682-r1-"));

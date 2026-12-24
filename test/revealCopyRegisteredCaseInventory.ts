@@ -25,6 +25,23 @@ export const requiredRevealCopyHostCases=[
   ["#1797 generated with saved dependency",{generated:true,imported:true},["canvasCopyGeneratedField.templateElementId/canvasCopy","canvasCopyGeneratedField.sourceStatementId/canvasCopy","canvasCopyGeneratedField.sourceDocumentId/canvasCopy","canvasCopyGeneratedField.evaluationRequestRevision/canvasCopy","canvasCopyGeneratedField.sourceRevision/canvasCopy"]]
 ] as const;
 
+// A callback name is not execution evidence. Verify the actual registration
+// uses the runtime assertion receipt guard around a nonempty witness. The
+// guard itself rejects a vacuous body when the CI suite executes it.
+const guardedWitness=(callback:ts.Expression|undefined):boolean=>{
+ if(!callback||!ts.isCallExpression(callback)||!ts.isIdentifier(callback.expression)||
+    callback.expression.text!=="withRegisteredHostProof"||callback.arguments.length!==1)return false;
+ const body=callback.arguments[0]!;
+ if(!ts.isArrowFunction(body)&&!ts.isFunctionExpression(body))return false;
+ let assertion=false;
+ const visit=(node:ts.Node)=>{
+  if(ts.isCallExpression(node)&&ts.isIdentifier(node.expression)&&node.expression.text==="expect")assertion=true;
+  ts.forEachChild(node,visit);
+ };
+ visit(body.body);
+ return assertion;
+};
+
 export const verifyRevealCopyHostRegistration=(cases:readonly object[]=registeredCanvasCases,registrationSource=readFileSync("vscode-extension/src/extension.test.ts","utf8"))=>{
  const file=ts.createSourceFile("extension.test.ts",registrationSource,ts.ScriptTarget.Latest,true,ts.ScriptKind.TS);
  let registrations=0;
@@ -33,7 +50,7 @@ export const verifyRevealCopyHostRegistration=(cases:readonly object[]=registere
      const each=node.expression,callee=each.expression;
      if(ts.isPropertyAccessExpression(callee)&&ts.isIdentifier(callee.expression)&&callee.expression.text==="it"&&callee.name.text==="each"&&
         each.arguments.length===1&&ts.isIdentifier(each.arguments[0]!)&&each.arguments[0]!.text==="registeredCanvasCases"&&
-        node.arguments.length>=2&&ts.isStringLiteral(node.arguments[0]!)&&node.arguments[0]!.text==="real Canvas and registered Host copy: $name")registrations++;
+        node.arguments.length>=2&&ts.isStringLiteral(node.arguments[0]!)&&node.arguments[0]!.text==="real Canvas and registered Host copy: $name"&&guardedWitness(node.arguments[1]))registrations++;
    }
    ts.forEachChild(node,visit);
  };
@@ -58,7 +75,7 @@ const verifyLiteralHostRegistration=(registrationSource:string,required:readonly
  for(const [name,expected] of required){
   const observed:unknown[][]=[];
   const visit=(node:ts.Node)=>{
-   if(ts.isCallExpression(node)&&node.arguments.length>=2&&ts.isStringLiteral(node.arguments[0]!)&&node.arguments[0]!.text===name){
+   if(ts.isCallExpression(node)&&node.arguments.length>=2&&ts.isStringLiteral(node.arguments[0]!)&&node.arguments[0]!.text===name&&guardedWitness(node.arguments[1])){
     if(expected===null&&ts.isIdentifier(node.expression)&&node.expression.text==="it")observed.push([]);
     else if(ts.isCallExpression(node.expression)){
      const each=node.expression,callee=each.expression;
@@ -78,6 +95,16 @@ export const verifyRevealCopySourceHostRegistration=(registrationSource=readFile
  verifyLiteralHostRegistration(registrationSource,requiredRevealCopySourceHostCases);
 
 export const requiredRevealLifecycleHostCases=[
+ ["vscode-extension/src/namespaceCanvasHost.test.ts",[
+  ["#2947 registered four operations share the same saved and generated fixture",null,[
+   "condition.rootVsExample/canvasReveal","condition.rootVsExample/sourceCopy","condition.rootVsExample/canvasCopy",
+   "condition.savedGraph/canvasReveal","condition.savedGraph/outputReveal","condition.savedGraph/sourceCopy","condition.savedGraph/canvasCopy",
+   "condition.multipleInstances/canvasReveal","condition.multipleInstances/outputReveal","condition.multipleInstances/sourceCopy","condition.multipleInstances/canvasCopy",
+   "condition.processingStage/canvasReveal","condition.processingStage/outputReveal","condition.processingStage/sourceCopy","condition.processingStage/canvasCopy",
+   "condition.endpoint/canvasReveal","condition.endpoint/outputReveal","condition.endpoint/sourceCopy","condition.endpoint/canvasCopy",
+   "condition.multiplePlacements/outputReveal"
+  ]]
+ ]],
  ["vscode-extension/src/extensionSourceCommands.test.ts",[
   ["#1809 ignores stale navigation while Canvas rehydrates: %s",["superseded","caret moved","Source edited"],["condition.selectionChanged/canvasReveal","condition.cancellation/canvasReveal"]]
  ]],

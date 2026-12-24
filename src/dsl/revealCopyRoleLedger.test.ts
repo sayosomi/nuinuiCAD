@@ -3,6 +3,7 @@ import { registeredCanvasCases } from "../../test/registeredCanvasCases";
 import { proveIntegratedRevealCopy,provePrivateAndLayerPlacement } from "../../test/revealCopyIntegratedFixture";
 import { proveGeneratedRuntimeStageOwnership,proveProjectedCanvasPresentation,proveRootInstancePlacement,provePublicCopyIdentity,proveRetainedRootPublicCopy,proveBuiltinEndpointCopy } from "../../test/revealCopyRuntimeOwnershipProof";
 import { describe, expect, it } from "vitest";
+import { withRegisteredHostProof } from "../../test/registeredHostProof";
 import {
   compileDslDocument, parseDslSnapshot, parseDslCallStatement, allConstructionSpecs, constructionForElementType, queryDslCanvasRevealSourceTarget, projectDslRevealRuntimeTarget,
   queryDslOutputPreviewRevealSourceTarget, queryDslSourceGeometryReferenceCopy,projectDslOutputPreviewRevealRuntimeTarget,
@@ -920,6 +921,9 @@ describe("#2947 four operation coverage ledger",()=>{
     expect(()=>verifyLedger(inventory,ledger,new Map([...verified].map(([id,roles])=>[id,id==="source-copy"?new Set(["baseline.canvasOperand/canvasReveal"]):roles])))).toThrow("missing/unrelated verification");
     expect(()=>verifyRevealCopySourceHostRegistration('it.each(["pick","cancel"])("#2682 registered Source reference copy uses the exact private authored site (%s)",()=>{})')).toThrow("Missing/changed required registered Source Host modes");
     expect(()=>verifyRevealCopyHostRegistration(registeredCanvasCases.filter(row=>row.name!=="#2701 path segment stale-source"))).toThrow("Missing/changed required registered Canvas Host case");
+    expect(()=>verifyRevealCopyHostRegistration(registeredCanvasCases,'it.each(registeredCanvasCases)("real Canvas and registered Host copy: $name",withRegisteredHostProof(()=>{}))')).toThrow("Missing or duplicated");
+    let vacuousFailure:unknown;try{await withRegisteredHostProof(()=>{})();}catch(error){vacuousFailure=error;}
+    expect(vacuousFailure).toMatchObject({message:"Registered Host witness executed no assertions"});
     expect(()=>verifyRevealCopyHostRegistration(registeredCanvasCases,'it.skip.each(registeredCanvasCases)("real Canvas and registered Host copy: $name",()=>{})')).toThrow("Missing or duplicated");
     const withoutPlacementLink=ledger.map(row=>row.id==="condition.unplaced"?{...row,operations:{...row.operations,outputReveal:{...row.operations.outputReveal,partialEvidence:undefined}}}:row);
     expect(()=>verifyLedger(inventory,withoutPlacementLink,verified)).toThrow("proof link removed condition.unplaced/outputReveal");

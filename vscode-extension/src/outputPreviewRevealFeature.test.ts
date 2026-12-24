@@ -1,3 +1,4 @@
+import { withRegisteredHostProof } from "../../test/registeredHostProof";
 import { afterEach, beforeEach, describe, expect, it, vi, type Mock } from "vitest";
 import type * as vscode from "vscode";
 import { sourceEditorTestFixture, sourceTestPosition, sourceTestSelection } from "./sourceEditorTestFixture";
@@ -379,7 +380,7 @@ describe("VS Code Output Preview Reveal lifecycle", () => {
     state.feature.dispose();
   });
 
-  it("replaces pending L with M and rechecks visibility during graph dispatch and result proofs", async () => {
+  it("replaces pending L with M and rechecks visibility during graph dispatch and result proofs", withRegisteredHostProof(async () => {
     const uri = "file:///tmp/reveal.nui";
     const graphSource = [
       "nui 1", 'import "./probe.nui" as probe',
@@ -496,7 +497,7 @@ describe("VS Code Output Preview Reveal lifecycle", () => {
     } finally {
       state.feature.dispose();
     }
-  });
+  }));
 
   it("supersedes the pending hidden Reveal target before fresh ACK and delivers only the newest offset", async () => {
     const state = register();
@@ -562,7 +563,7 @@ describe("VS Code Output Preview Reveal lifecycle", () => {
     state.feature.dispose();
   });
 
-  it("replaces older warm requests and ignores their late results", async () => {
+  it("replaces older warm requests and ignores their late results", withRegisteredHostProof(async () => {
     const state = register();
     await commandFor("nuinuiCAD.revealInOutputPreview")();
     await sendToHost(state, { type: "webviewReady" });
@@ -592,7 +593,7 @@ describe("VS Code Output Preview Reveal lifecycle", () => {
       "nuinuiCAD: No current Output Preview output contains the Source target."
     );
     state.feature.dispose();
-  });
+  }));
 
   it("localizes a structured reveal failure from the current display language", async () => {
     const state = register("ja-JP");
@@ -613,7 +614,7 @@ describe("VS Code Output Preview Reveal lifecycle", () => {
     state.feature.dispose();
   });
 
-  it("invalidates pending and in-flight requests when the session is disposed", async () => {
+  it("invalidates pending and in-flight requests when the session is disposed", withRegisteredHostProof(async () => {
     const state = register();
     await commandFor("nuinuiCAD.revealInOutputPreview")();
     const session = [...state.sessions.values()][0];
@@ -645,7 +646,7 @@ describe("VS Code Output Preview Reveal lifecycle", () => {
     expect(state.panel.reveal).not.toHaveBeenCalled();
     expect(mocks.showErrorMessage).not.toHaveBeenCalled();
     state.feature.dispose();
-  });
+  }));
 
   it("invalidates pending and in-flight requests when the document changes", async () => {
     const state = register();
