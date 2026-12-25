@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import {
   compileDslDocument, DEFAULT_SOURCE_LAYER_ID, parseDslSnapshot,
-  verifyGeometryConstConversionSemantics,
+  verifyGeometryConstConversionSemantics, geometryConstConversionDirectionAt,
   type GeometryConstConversionDirection
 } from "@nuinuicad/nui-language";
 
@@ -692,4 +692,15 @@ describe("namespace cutover Geometry/Const membership proof", () => {
     expect(compiled.diagnostics.filter(d => d.severity === "error")).toEqual([]);
     expect(verifyGeometryConstConversionSemantics(source, compiled, explicit.indexOf("A ="), "to-const").status).toBe("rejected");
   });
+});
+
+it("#2948 applies the same unique Source ownership to listing and confirmation across both selection directions",()=>{
+  const raw=["nui 1","point A=coordinate(x:3,y:4)","point B=coordinate(x:5,y:6)"].join("\n");
+  const {source,compiled}=compile(raw,5),a=raw.indexOf("point A")+6,b=raw.indexOf("point B")+6;
+  expect(geometryConstConversionDirectionAt(source,compiled,a,a+2)).toBe("to-const");
+  expect(verifyGeometryConstConversionSemantics(source,compiled,a,"to-const",a+2).status).toBe("candidate");
+  for(const [active,anchor] of [[a,b],[b,a]]){
+    expect(geometryConstConversionDirectionAt(source,compiled,active,anchor)).toBeNull();
+    expect(verifyGeometryConstConversionSemantics(source,compiled,active,"to-const",anchor).status).toBe("rejected");
+  }
 });

@@ -237,21 +237,22 @@ export const queryDslCanvasSourceDefinitionQualified=(input:DslCanvasSourceDefin
     authoredGraphReadOnlyRangeMatches({compiled:input.compiled,source:snapshot,range:target.range})?target:null;
 };
 
-/** Find a unique, operation-eligible authored statement for a collapsed
- * Source caret, independently of its edit range or runtime materialization. */
-export const queryDslAuthoredStatementAtCaret = (
+/** Shared collapsed-caret classification. Source operations can distinguish
+ * a proven non-owner from conflicting claims and a stale snapshot. */
+export const queryDslAuthoredStatementCaretOwnership = (
   source: SourceSnapshot,
   compiled: CompiledDslDocument,
   position: number,
   eligible: (statement: CompiledDslDocument["statements"][number], index: number) => boolean,
   preferInside = false
-): number | null => {
+): {status:"ready";statementIndex:number}|{status:"missing"|"ambiguous"|"stale"} => {
   if (!sourceAndCompiledMatch(source, compiled) || !Number.isSafeInteger(position) ||
-      position < 0 || position > source.normalizedSource.length) return null;
+      position < 0 || position > source.normalizedSource.length) return {status:"stale"};
   let match: number | null = null;
   let inside = false;
   let ambiguous = false;
   for (const [index, statement] of compiled.statements.entries()) {
+    if(!statement)return {status:"stale"};
     if (statement.sourceRevision !== source.sourceRevision || !eligible(statement, index)) continue;
     const hit = classifyDslAuthoredStatementCaret(
       safePhysicalSegments(source, statement.physicalSpan) ?? [], position, source.normalizedSource.length);
@@ -263,7 +264,20 @@ export const queryDslAuthoredStatementAtCaret = (
     } else if (match !== null) ambiguous = true;
     else match = index;
   }
-  return ambiguous ? null : match;
+  return ambiguous?{status:"ambiguous"}:match===null?{status:"missing"}:{status:"ready",statementIndex:match};
+};
+
+/** Find a unique, operation-eligible authored statement independently of
+ * its edit range or runtime materialization. */
+export const queryDslAuthoredStatementAtCaret = (
+  source: SourceSnapshot,
+  compiled: CompiledDslDocument,
+  position: number,
+  eligible: (statement: CompiledDslDocument["statements"][number], index: number) => boolean,
+  preferInside = false
+): number | null => {
+  const result=queryDslAuthoredStatementCaretOwnership(source,compiled,position,eligible,preferInside);
+  return result.status==="ready"?result.statementIndex:null;
 };
 
 /** Resolve an exact authored runtime-bearing statement at a normalized cursor. */

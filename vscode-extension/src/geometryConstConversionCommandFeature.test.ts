@@ -534,3 +534,20 @@ it("#2388 navigates to the original operation token in a multiline CRLF move", a
     expect(state.edit).not.toHaveBeenCalled();
   } finally { state.feature.dispose(); }
 });
+
+it("#2948 refuses a declaration-spanning selection from Palette or a stale Refactor ticket",async()=>{
+  const source="nui 1\npoint Subject=coordinate(x:3,y:4)\npoint Other=coordinate(x:5,y:6)";
+  const state=setup(source);
+  try{
+    const ticket=conversionTicketFor(state.editor);
+    // Keep the active caret unchanged; a changed anchor is a new selection.
+    Object.assign(state.editor.selection,{anchor:source.indexOf("Other")});
+    await state.execute(ticket);
+    expect(state.edit).not.toHaveBeenCalled();
+    expect(mocks.proof).not.toHaveBeenCalled();
+    await state.execute();
+    expect(state.edit).not.toHaveBeenCalled();
+    expect(mocks.proof).not.toHaveBeenCalled();
+    expect(state.document.getText()).toBe(source);
+  }finally{state.feature.dispose();}
+});
