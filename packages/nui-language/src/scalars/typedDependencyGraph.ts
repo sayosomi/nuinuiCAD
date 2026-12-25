@@ -99,6 +99,30 @@ export type TypedDependencyEndpoint =
  * while ordinary scheduling and static validation retain the full graph. */
 export type ModuleCompletionDependency = "snapshot-member" | "snapshot-reader" | "eager-export";
 
+/** Exact runtime selection on a compiler-resolved collection. The ordinary
+ * static graph retains every potential member; only calculation demand uses
+ * these alternatives. A missing requirement means an unconditional read. */
+export type ModuleDemandIndex = {
+  id: string;
+  sourceEndpointId: string;
+  expression: TypedScalarExpression;
+  target: {kind:"collection";valueId:string;length:number|null} |
+    {kind:"generated";templateElementId:ElementId;stagePath:readonly string[]};
+};
+export type ModuleDemandIndexRequirement = {
+  selector: ModuleDemandIndex;
+  ordinal?: number;
+  /** A map frame must be selected before its own controller is evaluated,
+   * after any controlling outer collection branches. Other member reads
+   * default to checking the complete existing activation guard chain. */
+  afterGuardCount?:number;
+};
+export type ModuleGeneratedOccurrenceDemand = {
+  templateElementId: ElementId;
+  stagePath: readonly string[];
+  index: TypedScalarExpression;
+  requirements?: readonly ModuleDemandIndexRequirement[];
+};
 export type TypedDependencyEdge = {
   kind: TypedDependencyKind;
   from: TypedDependencyEndpoint;
@@ -112,6 +136,12 @@ export type TypedDependencyEdge = {
   /** Present only if the dependency is exclusively a Module-wide completion
    * prerequisite; a coincident actual value dependency always takes priority. */
   moduleCompletion?: ModuleCompletionDependency;
+  demandIndexAlternatives?: readonly (readonly ModuleDemandIndexRequirement[])[];
+  generatedOccurrenceDemands?: readonly ModuleGeneratedOccurrenceDemand[];
+  /** A concrete indexed generated read waits on its expansion owner. Static
+   * stage readiness is retained for ordinary scheduling/refactor proof, but
+   * demand reaches that template only via the selected occurrence receipt. */
+  generatedSelectionStage?:true;
 };
 
 export type TypedTransformationDependency = {
@@ -158,6 +188,9 @@ export type TypedDependencyGraph = {
   /** Compiler-owned internal endpoints of each concrete Module snapshot,
    * using the same membership proof as snapshot dependency closure. */
   readonly moduleOccurrenceOwnedEndpoints?: ReadonlyMap<ElementId,readonly TypedDependencyEndpoint[]>;
+  /** Direct call ownership supplied by scalar lowering (not inferred from
+   * runtime binding ID syntax, and not the transitive edit-impact membership). */
+  readonly moduleBindingOwnerById?: ReadonlyMap<BindingId, ElementId>;
 };
 
 export type TypedDependencyBranchSelection = ReadonlyMap<string, string>;
@@ -201,12 +234,15 @@ export type TypedDependencyGraphInput = {
   /** Language Core's resolved export facts for Module-owned immutable values. */
   moduleExportedGeometryValueStatementIds?: ReadonlySet<string>;
   moduleMaterialization?: Pick<ModuleMaterialization, "instanceBaseGeometrySnapshots" | "executionStatements">;
+  moduleBindingOwnerById?: ReadonlyMap<BindingId, ElementId>;
 };
 
 /** Shared exact runtime owner/paint field identity; presentation names are not identities. */
 export const stylePropertyDependencyId=(ownerId:ElementId,key:"color"|"fill")=>encodeIdentityTuple([ownerId,key]);
 
 const endpointId = (endpoint: TypedDependencyEndpoint) => `${endpoint.kind}:${endpoint.id}`;
+const moduleOccurrenceDependencyId=(instanceId:ElementId)=>`module-occurrence:${instanceId}`;
+export const typedModuleOccurrenceEndpointId=(instanceId:ElementId)=>`module-occurrence:${moduleOccurrenceDependencyId(instanceId)}`;
 /** Canonical graph topology identity; physical span and display names are
  * not dependency identity. The compiler's activation identity is ordered. */
 export const typedDependencyEdgeIdentity=(edge:TypedDependencyEdge):string=>{
@@ -294,6 +330,23 @@ const scopeActivationToSource = (
   : undefined;
 
 type CollectionExpressionProjection = (expression: TypedScalarExpression, activation?: TypedDependencyActivation) => void;
+
+const replaceScalarBindingReference=(expression:TypedScalarExpression,bindingId:BindingId,replacement:TypedScalarExpression):TypedScalarExpression=>{
+  const replace=(node:TypedScalarExpression):TypedScalarExpression=>{
+        switch (node.kind) {
+          case "reference": return node.bindingId === bindingId ? replacement : node;
+          case "unary": return { ...node, operand: replace(node.operand) };
+          case "binary": return { ...node, left: replace(node.left), right: replace(node.right) };
+          case "group": return { ...node, expression: replace(node.expression) };
+          case "valueIf": return { ...node, condition: replace(node.condition), thenBranch: replace(node.thenBranch), elseBranch: replace(node.elseBranch) };
+          case "valueMatch": return { ...node, scrutinee: replace(node.scrutinee), arms: node.arms.map(arm => ({ ...arm, expression: replace(arm.expression) })) };
+          case "collectionIndex": return { ...node, index: replace(node.index) };
+          case "call": return { ...node, args: node.args.map(arg => arg.kind === "scalar" ? { ...arg, expression: replace(arg.expression) } : arg) };
+          default: return node;
+        }
+      };
+  return replace(expression);
+};
 
 export const referencesIn = (
   expression: TypedScalarExpression,
@@ -423,20 +476,7 @@ const referencesInSelectedCollections = (
       const binder: TypedScalarExpression = { kind: "collectionIndex", span: index.span, nameSpan: index.span,
         name: value.sourceValueId, collectionValueId: value.sourceValueId, collectionLength: null,
         targetSourceOrder: value.sourceOrder, index, type: value.sourceElementType };
-      const replace = (node: TypedScalarExpression): TypedScalarExpression => {
-        switch (node.kind) {
-          case "reference": return node.bindingId === value.binderId ? binder : node;
-          case "unary": return { ...node, operand: replace(node.operand) };
-          case "binary": return { ...node, left: replace(node.left), right: replace(node.right) };
-          case "group": return { ...node, expression: replace(node.expression) };
-          case "valueIf": return { ...node, condition: replace(node.condition), thenBranch: replace(node.thenBranch), elseBranch: replace(node.elseBranch) };
-          case "valueMatch": return { ...node, scrutinee: replace(node.scrutinee), arms: node.arms.map(arm => ({ ...arm, expression: replace(arm.expression) })) };
-          case "collectionIndex": return { ...node, index: replace(node.index) };
-          case "call": return { ...node, args: node.args.map(arg => arg.kind === "scalar" ? { ...arg, expression: replace(arg.expression) } : arg) };
-          default: return node;
-        }
-      };
-      const body = replace(value.body);
+      const body = replaceScalarBindingReference(value.body,value.binderId,binder);
       // Scalar expression members are represented as a map over a fixed
       // literal ordinal source. Use the same chosen branch/member, not a
       // second collection traversal or an evaluator probe.
@@ -791,6 +831,9 @@ const typedNumericBindingReferences = (
 const stageEndpointId = (ownerId: ElementId, occurrenceIndex: string | undefined, stagePath: readonly string[]) =>
   `${ownerId}\u0000${occurrenceIndex ?? "*"}\u0000${stagePath.join(".") || "base"}`;
 
+export const typedGeometryStageEndpointId = (ownerId:ElementId,stagePath:readonly string[]) =>
+  `geometry-stage:${stageEndpointId(ownerId,undefined,stagePath)}`;
+
 const recipeBranchKeys = (recipe: TransformationRecipe): readonly string[] => recipe.targets.map((target) =>
   `${target.ownerId}\u0000${target.stagePath.join(".")}`
 );
@@ -936,6 +979,7 @@ const geometryValueOccurrencesInInput = (
 type GeometryInputTargetDependency = {
   target: GeometryInputTarget;
   guards: readonly TypedDependencyActivationGuard[];
+  ordinal?: number;
 };
 
 const geometryInputTargetsInCollectionNode = (
@@ -945,78 +989,93 @@ const geometryInputTargetsInCollectionNode = (
   visitMap?: (
     node: Extract<GeometryInputCollectionNode, { kind: "geometryValueMap" }>,
     guards: readonly TypedDependencyActivationGuard[]
-  ) => void
+  ) => void,
+  visitController?:(expression:TypedScalarExpression,ancestorGuards:readonly TypedDependencyActivationGuard[])=>void
 ): readonly GeometryInputTargetDependency[] => {
   const dependencies: GeometryInputTargetDependency[] = [];
   const activeValues = new Set<string>();
+  type GuardPath=readonly TypedDependencyActivationGuard[];
+  type PresencePaths={present:readonly GuardPath[];absent:readonly GuardPath[]};
+  const merge=(paths:readonly PresencePaths[]):PresencePaths=>({
+    present:paths.flatMap(path=>path.present),absent:paths.flatMap(path=>path.absent)
+  });
+  // An unresolved carry has a runtime collection identity. Use the same
+  // optional-length presence test as an authored optional collection match
+  // instead of assuming absence (or eagerly demanding the fallback).
+  const runtimePresence=(valueId:string,guards:GuardPath):PresencePaths=>{
+    const span={start:0,end:0};
+    const expression:TypedScalarExpression={kind:"optionalMember",span,receiverSpan:span,operatorSpan:span,
+      memberSpan:span,member:"length",type:{kind:"optional",valueType:{kind:"number"}},
+      target:{kind:"collectionLength",collectionValueId:valueId,collectionLength:null,targetSourceOrder:-1}};
+    visitController?.(expression,guards);
+    const controllerId=`geometry-input:presence:${valueId}`;
+    return {present:[[...guards,{controllerId,branch:"match:some",controllerExpression:expression}]],
+      absent:[[...guards,{controllerId,branch:"match:none",controllerExpression:expression}]]};
+  };
+  const visitSource=(valueId:string,guards:GuardPath,index?:number):PresencePaths=>{
+    const source=nodesByValueId.get(valueId);
+    if(!source||activeValues.has(valueId))return runtimePresence(valueId,guards);
+    activeValues.add(valueId);
+    try{return visit(source,guards,index);}finally{activeValues.delete(valueId);}
+  };
   const visit = (
     current: GeometryInputCollectionNode,
-    guards: readonly TypedDependencyActivationGuard[],
+    guards: GuardPath,
     index?: number
-  ): void => {
-    if (current.kind === "none") return;
+  ): PresencePaths => {
+    if (current.kind === "none") return {present:[],absent:[guards]};
     if (current.kind === "leaf") {
       const targets = index === undefined ? current.targets : [current.targets[index]].filter((target) => target !== undefined);
-      targets.forEach((target) => dependencies.push({ target, guards }));
-      return;
+      targets.forEach((target, ordinal) => dependencies.push({ target, guards, ordinal: index ?? ordinal }));
+      // Empty collection or an absent ordinal does not make the collection
+      // itself absent: coalesce never substitutes a different member.
+      return {present:[guards],absent:[]};
     }
-    if (current.kind === "carryReference") {
-      if (!activeValues.has(current.collectionValueId)) {
-        const sourceNode = nodesByValueId.get(current.collectionValueId);
-        if (sourceNode) {
-          activeValues.add(current.collectionValueId);
-          visit(sourceNode, guards, index);
-          activeValues.delete(current.collectionValueId);
-        }
-      }
-      return;
-    }
+    if (current.kind === "carryReference") return visitSource(current.collectionValueId,guards,index);
     if (current.kind === "geometryValueMap") {
-      visitMap?.(current, guards);
-      if (current.source.kind === "node") visit(current.source.node, guards, index);
-      else if (current.source.kind === "value" && !activeValues.has(current.source.valueId)) {
-        const sourceNode = nodesByValueId.get(current.source.valueId);
-        if (sourceNode) {
-          activeValues.add(current.source.valueId);
-          visit(sourceNode, guards, index);
-          activeValues.delete(current.source.valueId);
-        }
-      }
-      return;
+      const paths=current.source.kind==="node"?visit(current.source.node,guards,index):
+        current.source.kind==="value"?visitSource(current.source.valueId,guards,index):{present:[guards],absent:[]};
+      for(const path of paths.present)visitMap?.(current,path);
+      return paths;
     }
     if (current.kind === "if") {
+      visitController?.(current.condition,guards);
       const selection = current.condition.kind === "booleanLiteral" ? current.condition.value : undefined;
       const controllerId = `geometry-input:if:${current.condition.span.start}`;
-      visit(current.thenBranch, [...guards, {
+      return merge([visit(current.thenBranch, [...guards, {
         controllerId,
         branch: "then",
         ...(selection === undefined
           ? { controllerExpression: current.condition }
           : { staticSelection: selection ? "selected" as const : "unselected" as const })
-      }], index);
-      visit(current.elseBranch, [...guards, {
+      }], index),visit(current.elseBranch, [...guards, {
         controllerId,
         branch: "else",
         ...(selection === undefined
           ? { controllerExpression: current.condition }
           : { staticSelection: selection ? "unselected" as const : "selected" as const })
-      }], index);
-      return;
+      }], index)]);
     }
     if (current.kind === "match") {
+      visitController?.(current.scrutinee,guards);
       const selected = current.scrutinee.kind === "choiceLiteral" ? current.scrutinee.value : undefined;
       const controllerId = `geometry-input:match:${current.scrutinee.span.start}`;
-      current.arms.forEach((arm) => visit(arm.value, [...guards, {
+      return merge(current.arms.map((arm) => visit(arm.value, [...guards, {
         controllerId,
         branch: `match:${arm.label}`,
         ...(selected === undefined
           ? { controllerExpression: current.scrutinee }
           : { staticSelection: arm.label === selected ? "selected" as const : "unselected" as const })
-      }], index));
-      return;
+      }], index)));
     }
-    visit(current.leftBranch, guards, index);
-    visit(current.rightBranch, guards, index);
+    const left=visit(current.leftBranch,guards,index);
+    // Every right-hand candidate inherits the exact path on which the left
+    // collection is absent. This single recursive traversal also handles
+    // nested coalesce, if, match, empty and mapped collection producers.
+    const right=merge((left.absent.length?left.absent:[[...guards,{
+      controllerId:"geometry-input:coalesce:present",branch:"right",staticSelection:"unselected" as const
+    }]]).map(path=>visit(current.rightBranch,path,index)));
+    return {present:[...left.present,...right.present],absent:right.absent};
   };
   visit(node, [], selectedIndex);
   return dependencies;
@@ -1166,25 +1225,40 @@ export const typedDependencyEdgeIsActive = (
 /** Shared reverse-index traversal. Edge activation is an explicit
  * consumer policy: inspection can skip unavailable branches; edit-impact
  * proof refuses unresolved dependencies instead of treating them as absent. */
-export const walkTypedDependencyDependents=(
-  graph:TypedDependencyGraph,
+const walkTypedDependencyEdges=(
+  index:TypedDependencyGraph["directByEndpointId"],
+  target:(edge:TypedDependencyEdge)=>TypedDependencyEndpoint,
   seeds:readonly string[],
   decide:(edge:TypedDependencyEdge)=>"follow"|"skip"|"reject"
 ):{status:"reached";endpointIds:ReadonlySet<string>;reached:readonly TypedDependencyEndpoint[]}|
   {status:"unproved-edge";edge:TypedDependencyEdge}=>{
   const queue=[...seeds], endpointIds=new Set(queue),reached:TypedDependencyEndpoint[]=[];
   for(let i=0;i<queue.length;i++){
-    for(const edge of graph.reverseByEndpointId.get(queue[i]!)??[]){
+    for(const edge of index.get(queue[i]!)??[]){
       const decision=decide(edge);
       if(decision==="reject")return {status:"unproved-edge",edge};
       if(decision==="skip")continue;
-      const key=endpointId(edge.from);
+      const endpoint=target(edge),key=endpointId(endpoint);
       if(endpointIds.has(key))continue;
-      endpointIds.add(key);queue.push(key);reached.push(edge.from);
+      endpointIds.add(key);queue.push(key);reached.push(endpoint);
     }
   }
   return {status:"reached",endpointIds,reached};
 };
+
+export const walkTypedDependencyDependents=(
+  graph:TypedDependencyGraph,
+  seeds:readonly string[],
+  decide:(edge:TypedDependencyEdge)=>"follow"|"skip"|"reject"
+)=>walkTypedDependencyEdges(graph.reverseByEndpointId,edge=>edge.from,seeds,decide);
+
+/** Forward walk over the very same canonical dependency graph. It projects
+ * an explicit demand; it does not resolve names or derive scheduling order. */
+export const walkTypedDependencyPrerequisites=(
+  graph:TypedDependencyGraph,
+  seeds:readonly string[],
+  decide:(edge:TypedDependencyEdge)=>"follow"|"skip"|"reject"
+)=>walkTypedDependencyEdges(graph.directByEndpointId,edge=>edge.to,seeds,decide);
 
 /** Canonical geometry stages that would carry a dependency back to an
  * authored drawable. Match the compiler's static cycle admission and index. */
@@ -1385,6 +1459,7 @@ export const buildTypedDependencyGraph = ({
   geometryValueProgram,
   moduleExportedGeometryValueStatementIds,
   moduleMaterialization,
+  moduleBindingOwnerById,
   conditionalGroupConditions,
   materializedConditionalGroupConditions
 }: TypedDependencyGraphInput): TypedDependencyGraph | undefined => {
@@ -1393,6 +1468,25 @@ export const buildTypedDependencyGraph = ({
     ? staticDisabledBindingIds(bindingAnalysis, elements, drawingModifiers)
     : new Set<BindingId>();
   const edges: TypedDependencyEdge[] = [];
+  // Scope demand provenance to the same compiler traversal that emits edges.
+  // Capture it on deferred edges before leaving the current selection.
+  type DemandMetadata = Pick<TypedDependencyEdge, "demandIndexAlternatives" | "generatedOccurrenceDemands">;
+  let demandRequirements: readonly ModuleDemandIndexRequirement[] = [];
+  const withDemandRequirements = <T>(requirements:readonly ModuleDemandIndexRequirement[],run:()=>T):T=>{
+    if(!requirements.length)return run();
+    const previous=demandRequirements;
+    demandRequirements=[...previous,...requirements];
+    try{return run();}finally{demandRequirements=previous;}
+  };
+  const withDemandIndex=<T>(requirement:ModuleDemandIndexRequirement|undefined,run:()=>T):T=>
+    withDemandRequirements(requirement?[requirement]:[],run);
+  const demandMetadata = (): DemandMetadata => demandRequirements.length
+    ? {demandIndexAlternatives:[demandRequirements]} : {};
+  const indexSelector = (from: TypedDependencyEndpoint, valueId: string, length:number|null,expression: TypedScalarExpression | null | undefined, namespace?: string): ModuleDemandIndex | undefined =>
+    expression ? {
+      id: encodeIdentityTuple([endpointId(from),namespace??"",valueId,String(expression.span.start),String(expression.span.end)]),
+      sourceEndpointId:endpointId(from),target:{kind:"collection",valueId,length},expression
+    } : undefined;
   const deferredStageEdges: Array<{
     kind: TypedDependencyKind;
     from: TypedDependencyEndpoint;
@@ -1403,13 +1497,13 @@ export const buildTypedDependencyGraph = ({
     activation?: TypedDependencyActivation;
     occurrenceNamespace?: string;
     styleProperty?: string;
-  }> = [];
+  } & DemandMetadata> = [];
   // Indexed scalar property readers need the completed generation owner,
   // but not an independently evaluated template-stage edge.
   const deferredGenerationEdges: Array<{
     from:TypedDependencyEndpoint;ownerId:ElementId;requiredness:TypedDependencyRequiredness;
     activation?:TypedDependencyActivation;occurrenceNamespace?:string;
-  }> = [];
+  } & DemandMetadata> = [];
   const deferredGeometryValueEdges: Array<{
     kind?: "geometry-property";
     from: TypedDependencyEndpoint;
@@ -1418,9 +1512,10 @@ export const buildTypedDependencyGraph = ({
     requiredness: TypedDependencyRequiredness;
     activation?: TypedDependencyActivation;
     occurrenceNamespace?: string;
-  }> = [];
+  } & DemandMetadata> = [];
   const seen = new Map<string, number>();
   const add = (edge: TypedDependencyEdge, occurrenceNamespace?: string, activationIsScoped = false) => {
+    if(demandRequirements.length)edge = {...demandMetadata(),...edge};
     const scopedEdge = edge.activation && !activationIsScoped
       ? { ...edge, activation: scopeActivationToSource(edge.activation, edge.from, occurrenceNamespace) }
       : edge;
@@ -1434,8 +1529,23 @@ export const buildTypedDependencyGraph = ({
         ? "required" : existing.requiredness;
       const moduleCompletion = existing.moduleCompletion === scopedEdge.moduleCompletion
         ? existing.moduleCompletion : undefined;
-      if (requiredness !== existing.requiredness || moduleCompletion !== existing.moduleCompletion) {
+      const demandIndexAlternatives = existing.demandIndexAlternatives && scopedEdge.demandIndexAlternatives
+        ? dedupe([...existing.demandIndexAlternatives,...scopedEdge.demandIndexAlternatives],alternative=>
+            encodeIdentityTuple(alternative.flatMap(({selector,ordinal,afterGuardCount})=>[selector.id,String(ordinal),String(afterGuardCount)]))) : undefined;
+      const generatedSelectionStage=existing.generatedSelectionStage===scopedEdge.generatedSelectionStage
+        ?existing.generatedSelectionStage:undefined;
+      const generatedOccurrenceDemands = scopedEdge.generatedOccurrenceDemands
+        ? dedupe([...(existing.generatedOccurrenceDemands??[]),...scopedEdge.generatedOccurrenceDemands],request=>
+            encodeIdentityTuple([request.templateElementId,...request.stagePath,String(request.index.span.start),
+              String(request.index.span.end),...(request.requirements??[]).flatMap(({selector,ordinal})=>[selector.id,String(ordinal)])]))
+        : existing.generatedOccurrenceDemands;
+      if (requiredness !== existing.requiredness || moduleCompletion !== existing.moduleCompletion ||
+          existing.demandIndexAlternatives!==demandIndexAlternatives || scopedEdge.generatedOccurrenceDemands||existing.generatedSelectionStage!==generatedSelectionStage) {
         const replacement = { ...existing, requiredness };
+        if(demandIndexAlternatives)replacement.demandIndexAlternatives=demandIndexAlternatives;
+        else delete replacement.demandIndexAlternatives;
+        if(generatedOccurrenceDemands?.length)replacement.generatedOccurrenceDemands=generatedOccurrenceDemands;
+        if(generatedSelectionStage===undefined)delete replacement.generatedSelectionStage;
         if (moduleCompletion === undefined) delete replacement.moduleCompletion;
         edges[existingIndex] = replacement;
       }
@@ -1493,7 +1603,9 @@ export const buildTypedDependencyGraph = ({
     // positions; retain the existing unavailable-read semantics for them.
     if(reference.targetSourceOrder===null||
       (readerSourceOrder!==undefined&&reference.targetSourceOrder>=readerSourceOrder))return true;
-    deferredGenerationEdges.push({from,ownerId:reference.forGroupOccurrenceTemplateElementId,
+    deferredGenerationEdges.push({...demandMetadata(),from,ownerId:reference.forGroupOccurrenceTemplateElementId,
+      generatedOccurrenceDemands:[{templateElementId:reference.forGroupOccurrenceTemplateElementId,
+        stagePath:reference.stagePath??["final"],index:reference.forGroupOccurrenceIndex}],
       requiredness:reference.lazy?"conditional":"required",...(reference.activation?{activation:reference.activation}:{}),
       ...(namespace?{occurrenceNamespace:namespace}:{})});
     return true;
@@ -1513,7 +1625,7 @@ export const buildTypedDependencyGraph = ({
       const requiredness = reference.lazy ? "conditional" : "required";
       const ownerId = reference.elementId ?? sameFrameGeometryPropertyOwner(reference);
       if (ownerId && reference.targetSourceOrder !== null) {
-        deferredStageEdges.push({
+        deferredStageEdges.push({...demandMetadata(),
           kind: "geometry-property",
           from,
           ownerId,
@@ -1524,7 +1636,7 @@ export const buildTypedDependencyGraph = ({
           ...(reference.activation ? { activation: reference.activation } : {})
         });
       } else if (reference.geometryValueOccurrence) {
-        deferredGeometryValueEdges.push({
+        deferredGeometryValueEdges.push({...demandMetadata(),
           kind: "geometry-property",
           from,
           occurrence: reference.geometryValueOccurrence,
@@ -1659,6 +1771,7 @@ export const buildTypedDependencyGraph = ({
     if(id)textTemplatesByRuntimeElementId.set(id,template);
   }
   for(const {elementId,template} of materializedTextTemplates??[])textTemplatesByRuntimeElementId.set(elementId,template);
+  const indexedGeometryInputReaders:Array<{from:TypedDependencyEndpoint;target:Extract<GeometryInputTarget,{kind:"collectionIndex"|"forGroupOccurrence"}>;namespace:string}>=[];
   const lineListCollections: {
     from: TypedDependencyEndpoint;
     target: Extract<GeometryInputTarget, { kind: "collectionValue" }>;
@@ -1688,11 +1801,11 @@ export const buildTypedDependencyGraph = ({
       textTemplatesByElementId:textTemplatesByRuntimeElementId
     }) ?? []).filter((dependencyId) => !typedScalarGeometryDependencyIds.has(dependencyId)).map((dependencyId) => [dependencyId, "required"] as const));
     for (const anchor of pointAnchorsIn(element)) {
-      if (anchor.mode === "geometryValue") deferredGeometryValueEdges.push({ from, occurrence: anchor.occurrence, span: null, requiredness: "required" });
+      if (anchor.mode === "geometryValue") deferredGeometryValueEdges.push({...demandMetadata(), from, occurrence: anchor.occurrence, span: null, requiredness: "required" });
       if ((anchor.mode === "reference" || anchor.mode === "derived") && anchor.stagePath) {
         for (const dependency of anchorDependencies(anchor)) {
           dependencies.delete(dependency.ownerId);
-          deferredStageEdges.push({ kind: "geometry", from, ownerId: dependency.ownerId, stagePath: dependency.stagePath, span: null, requiredness: "required" });
+          deferredStageEdges.push({...demandMetadata(), kind: "geometry", from, ownerId: dependency.ownerId, stagePath: dependency.stagePath, span: null, requiredness: "required" });
         }
       }
     }
@@ -1702,6 +1815,13 @@ export const buildTypedDependencyGraph = ({
       const structuredDependencies: StructuredGeometryDependency[] = [];
       for (const [parameterKey, target] of targetMap) {
         if (scalarOwnedParameterKeys.has(parameterKey)) continue;
+        // The compiler's indexed input is authoritative. Use the same typed
+        // member/branch graph walk as scalar measurements rather than the
+        // legacy whole-array dependency collector.
+        if("kind" in target&&(target.kind==="collectionIndex"||(target.kind==="forGroupOccurrence"&&target.index))){
+          indexedGeometryInputReaders.push({from,target,namespace:`${element.id}:${parameterKey}`});
+          continue;
+        }
         // The whole collection owns its guarded member dependencies, including
         // the exact stages of drawable members in each branch.
         if ((element.type === "joinedPath" || element.type === "offsetLine") &&
@@ -1748,7 +1868,7 @@ export const buildTypedDependencyGraph = ({
   for (const snapshot of moduleMaterialization?.instanceBaseGeometrySnapshots ?? []) {
     const occurrence: TypedDependencyEndpoint = {
       kind: "module-occurrence",
-      id: `module-occurrence:${snapshot.instanceId}`,
+      id: moduleOccurrenceDependencyId(snapshot.instanceId),
       name: snapshot.instanceId,
       statementIndex: elementStatementIndex.get(snapshot.instanceId) ?? 0
     };
@@ -1813,7 +1933,7 @@ export const buildTypedDependencyGraph = ({
     }
     if (source.kind === "expression") for (const reference of geometryPropertiesIn(source.expression)) {
       if (!reference.elementId) continue;
-      deferredStageEdges.push({
+      deferredStageEdges.push({...demandMetadata(),
         kind: "geometry-property",
         from: elementEndpoint(elementsById, elementId, statementIndex),
         ownerId: reference.elementId,
@@ -1855,7 +1975,7 @@ export const buildTypedDependencyGraph = ({
       if (addIndexedInputOwnerDependency(reader, reference, key)||deferIndexedGeometryOwner(reader,reference,key)) continue;
       const ownerId = reference.elementId ?? sameFrameGeometryPropertyOwner(reference);
       if (ownerId) {
-        deferredStageEdges.push({
+        deferredStageEdges.push({...demandMetadata(),
           kind: "geometry-property",
           from: elementEndpoint(elementsById, elementId, statementIndex),
           ownerId,
@@ -1869,7 +1989,7 @@ export const buildTypedDependencyGraph = ({
       } else if (reference.geometryValueOccurrence) {
         // Every immutable geometry property needs its compiler-resolved value
         // before the numeric input is evaluated, including optional reads.
-        deferredGeometryValueEdges.push({
+        deferredGeometryValueEdges.push({...demandMetadata(),
           kind: "geometry-property",
           from: elementEndpoint(elementsById, elementId, statementIndex),
           occurrence: reference.geometryValueOccurrence,
@@ -1914,7 +2034,7 @@ export const buildTypedDependencyGraph = ({
       for (const reference of geometryPropertiesIn(segment.expression,
         segment.canonicalRootValue ? { collections: scalarCollectionsById } : undefined)) {
         if (reference.elementId) {
-          deferredStageEdges.push({
+          deferredStageEdges.push({...demandMetadata(),
             kind: "geometry-property",
             from,
             ownerId: reference.elementId,
@@ -1926,7 +2046,7 @@ export const buildTypedDependencyGraph = ({
             occurrenceNamespace: key
           });
         } else if (reference.geometryValueOccurrence) {
-          deferredGeometryValueEdges.push({
+          deferredGeometryValueEdges.push({...demandMetadata(),
             kind: "geometry-property",
             from,
             occurrence: reference.geometryValueOccurrence,
@@ -2109,7 +2229,7 @@ export const buildTypedDependencyGraph = ({
           requiredness: "required"
         }, namespace);
       } else if (target.kind === "forGroupOccurrence") {
-        deferredStageEdges.push({
+        deferredStageEdges.push({...demandMetadata(),
           kind: "geometry",
           from,
           ownerId: target.templateElementId,
@@ -2119,7 +2239,7 @@ export const buildTypedDependencyGraph = ({
           occurrenceNamespace: namespace
         });
       } else {
-        deferredStageEdges.push({
+        deferredStageEdges.push({...demandMetadata(),
           kind: "geometry",
           from,
           ownerId: target.statementId,
@@ -2156,7 +2276,7 @@ export const buildTypedDependencyGraph = ({
       const mergedGuards = [...guards, ...(reference.activation?.guards ?? [])];
       const requiredness = mergedGuards.length || reference.lazy ? "conditional" : "required";
       if (reference.elementId) {
-        deferredStageEdges.push({
+        deferredStageEdges.push({...demandMetadata(),
           kind: "geometry-property",
           from,
           ownerId: reference.elementId,
@@ -2182,10 +2302,11 @@ export const buildTypedDependencyGraph = ({
             ...(mergedGuards.length ? { activation: { guards: mergedGuards } } : {})
           }, occurrenceNamespace);
         } else if (reference.forGroupOccurrenceTemplateElementId) {
-          deferredStageEdges.push({
+          deferredStageEdges.push({...demandMetadata(),
             kind: "geometry-property",
             from,
             ownerId: reference.forGroupOccurrenceTemplateElementId,
+            ...(reference.forGroupOccurrenceIndex?{generatedOccurrenceDemands:[{templateElementId:reference.forGroupOccurrenceTemplateElementId,stagePath:reference.stagePath??["final"],index:reference.forGroupOccurrenceIndex}]}:{}),
             stagePath: reference.stagePath ?? ["final"],
             styleProperty: reference.property,
             span: reference.span,
@@ -2244,28 +2365,8 @@ export const buildTypedDependencyGraph = ({
     occurrenceNamespace?: string,
     ignoredBindingIds: ReadonlySet<BindingId> = new Set()
   ) => {
-    if (target.kind === "geometryInputTarget") {
-      addGeometryCollectionOwnerDependency(from, target.target.collectionValueId, guards, occurrenceNamespace);
-      addScalarProgramDependencies(from, target.target.index, guards, occurrenceNamespace, ignoredBindingIds);
-      const input = target.target;
-      for (const dependency of geometryValueOccurrencesInInput(input, geometryCollectionNodesByValueId)) {
-        const mergedGuards = [...guards, ...dependency.guards];
-        addGeometryValueDependency(from, dependency.occurrence, null, mergedGuards, occurrenceNamespace);
-      }
-      const structured: StructuredGeometryDependency[] = [];
-      collectStructuredGeometryDependencies(input, structured);
-      for (const dependency of structured) {
-        deferredStageEdges.push({
-          kind: "geometry",
-          from,
-          ownerId: dependency.id,
-          stagePath: ["final"],
-          span: null,
-          requiredness: guards.length || dependency.requiredness === "conditional" ? "conditional" : "required",
-          ...(guards.length ? { activation: { guards } } : {}),
-          occurrenceNamespace
-        });
-      }
+    if(target.kind==="geometryInputTarget"){
+      addGeometryInputTargetDependency(from,target.target,guards,occurrenceNamespace,ignoredBindingIds);
       return;
     }
     if (target.kind === "geometryValue") {
@@ -2282,19 +2383,20 @@ export const buildTypedDependencyGraph = ({
         ...(guards.length ? { activation: { guards } } : {})
       }, occurrenceNamespace);
     } else if (target.kind === "forGroupOccurrence") {
-      deferredStageEdges.push({
+      deferredStageEdges.push({...demandMetadata(),
         kind: "geometry",
         from,
         ownerId: target.templateElementId,
+        ...(target.index?{generatedOccurrenceDemands:[{templateElementId:target.templateElementId,stagePath:target.stagePath??["final"],index:target.index}]}:{}),
         stagePath: target.stagePath ?? ["final"],
         span: null,
         requiredness: guards.length ? "conditional" : "required",
         ...(guards.length ? { activation: { guards } } : {}),
         occurrenceNamespace
       });
-      if (target.index) addScalarProgramDependencies(from, target.index, guards, occurrenceNamespace);
+      if (target.index) addScalarProgramDependencies(from, target.index, guards, occurrenceNamespace,ignoredBindingIds);
     } else {
-      deferredStageEdges.push({
+      deferredStageEdges.push({...demandMetadata(),
         kind: "geometry",
         from,
         ownerId: target.statementId,
@@ -2310,10 +2412,11 @@ export const buildTypedDependencyGraph = ({
     from: TypedDependencyEndpoint,
     target: GeometryInputTarget,
     guards: readonly TypedDependencyActivationGuard[],
-    occurrenceNamespace?: string
+    occurrenceNamespace?: string,
+    ignoredBindingIds:ReadonlySet<BindingId>=new Set()
   ): void => {
     if (target.kind === "drawable") {
-      deferredStageEdges.push({
+      deferredStageEdges.push({...demandMetadata(),
         kind: "geometry",
         from,
         ownerId: target.elementId,
@@ -2324,7 +2427,7 @@ export const buildTypedDependencyGraph = ({
         occurrenceNamespace
       });
     } else if (target.kind === "geometryCarry") {
-      if (geometryBindingEndpoint(target.bindingId)) add({
+      if (!ignoredBindingIds.has(target.bindingId)&&geometryBindingEndpoint(target.bindingId)) add({
         kind: "geometry",
         from,
         to: geometryBindingEndpoint(target.bindingId)!,
@@ -2333,31 +2436,34 @@ export const buildTypedDependencyGraph = ({
         ...(guards.length ? { activation: { guards } } : {})
       }, occurrenceNamespace);
     } else if (target.kind === "forGroupOccurrence") {
-      deferredStageEdges.push({
+      deferredStageEdges.push({...demandMetadata(),
         kind: "geometry",
         from,
         ownerId: target.templateElementId,
+        ...(target.index?{generatedOccurrenceDemands:[{templateElementId:target.templateElementId,stagePath:target.stagePath??["final"],index:target.index}]}:{}),
         stagePath: target.stagePath ?? ["final"],
         span: null,
         requiredness: guards.length ? "conditional" : "required",
         ...(guards.length ? { activation: { guards } } : {}),
         occurrenceNamespace
       });
-      if (target.index) addScalarProgramDependencies(from, target.index, guards, occurrenceNamespace);
+      if (target.index) addScalarProgramDependencies(from, target.index, guards, occurrenceNamespace,ignoredBindingIds);
     } else if (target.kind === "geometryValue") {
       addGeometryValueDependency(from, target.occurrence, null, guards, occurrenceNamespace);
     } else if (target.kind === "geometryValueMap") {
       addGeometryValueDependency(from, target.occurrence, null, guards, occurrenceNamespace);
-      if (target.source.kind !== "rangeNumber") addGeometryInputTargetDependency(from, target.source, guards, occurrenceNamespace);
+      if (target.source.kind !== "rangeNumber") addGeometryInputTargetDependency(from, target.source, guards, occurrenceNamespace,ignoredBindingIds);
     } else if (target.kind === "collectionValue") {
       addGeometryCollectionNodeDependencies(from, target.value, undefined, guards, occurrenceNamespace);
     } else if (target.kind === "collectionIndex") {
       addGeometryCollectionOwnerDependency(from, target.collectionValueId, guards, occurrenceNamespace);
-      addScalarProgramDependencies(from, target.index, guards, occurrenceNamespace);
+      addScalarProgramDependencies(from, target.index, guards, occurrenceNamespace,ignoredBindingIds);
       const index = target.index.kind === "numberLiteral" ? target.index.value : undefined;
       const members = index === undefined ? target.members : [target.members[index]].filter((member) => member !== undefined);
-      members.forEach((member) => addGeometryInputTargetDependency(from, member, guards, occurrenceNamespace));
-      if (target.value) addGeometryCollectionNodeDependencies(from, target.value, index, guards, occurrenceNamespace);
+      const selector=index===undefined?indexSelector(from,target.collectionValueId,target.collectionLength,target.index,occurrenceNamespace):undefined;
+      members.forEach((member,ordinal) => withDemandIndex(selector?{selector,ordinal}:undefined,
+        ()=>addGeometryInputTargetDependency(from,member,guards,occurrenceNamespace,ignoredBindingIds)));
+      if (target.value) addGeometryCollectionNodeDependencies(from, target.value, index, guards, occurrenceNamespace,selector);
     }
   };
   const addGeometryRangeBounds = (
@@ -2378,7 +2484,8 @@ export const buildTypedDependencyGraph = ({
     node: GeometryInputCollectionNode,
     selectedIndex: number | undefined,
     guards: readonly TypedDependencyActivationGuard[],
-    occurrenceNamespace?: string
+    occurrenceNamespace?: string,
+    selector?: ModuleDemandIndex
   ): void => {
     for (const dependency of geometryInputTargetsInCollectionNode(node, selectedIndex, geometryCollectionNodesByValueId, (mapped, branchGuards) => {
       if (mapped.source.kind !== "scalar") return;
@@ -2394,27 +2501,45 @@ export const buildTypedDependencyGraph = ({
         sourceExecutionPosition: mapped.executionPosition, executionPosition: mapped.executionPosition,
         construction: mapped.program
       };
-      for (const dependency of geometryValueProgramDependencies(entry)) {
-        const mergedGuards = [...scopedGuards, ...dependency.guards];
+      // A mapped scalar is a different frame for each referenced ordinal.
+      // Use the scalar collection's typed index read as the controller's
+      // binder substitution, with identity scoped to this exact read.
+      const readIndex:TypedScalarExpression|undefined=selector?.expression??(selectedIndex!==undefined?
+        {kind:"numberLiteral",span:{start:0,end:0},value:selectedIndex,type:{kind:"number"}}:undefined);
+      const mappedNamespace=readIndex?encodeIdentityTuple([occurrenceNamespace??"",mapped.sourceStatementId,
+        ...mapped.instancePath,selector?.id??String(selectedIndex)]):occurrenceNamespace;
+      const source=mapped.source;
+      const sourceValue=scalarCollectionsById.get(source.valueId);
+      const mappedBinder:TypedScalarExpression|undefined=readIndex?{
+        kind:"collectionIndex",span:readIndex.span,nameSpan:readIndex.span,name:source.valueId,
+        collectionValueId:source.valueId,collectionLength:null,
+        targetSourceOrder:sourceValue&&"sourceOrder" in sourceValue?sourceValue.sourceOrder:mapped.executionPosition,index:readIndex,type:{kind:"number"}
+      }:undefined;
+      const replaceBinder=(expression:TypedScalarExpression)=>mappedBinder?
+        replaceScalarBindingReference(expression,mapped.binderId,mappedBinder):expression;
+      withDemandIndex(selector?{selector,afterGuardCount:scopedGuards.length}:undefined,()=>{
+        for (const dependency of geometryValueProgramDependencies(entry)) {
+        const mergedGuards = [...scopedGuards, ...dependency.guards.map(guard=>guard.controllerExpression?
+          {...guard,controllerExpression:replaceBinder(guard.controllerExpression)}:guard)];
         if (dependency.kind === "scalar") {
-          addScalarProgramDependencies(from, dependency.expression, mergedGuards, occurrenceNamespace, new Set([mapped.binderId]),geometryScalarDependencyKind(dependency));
+          addScalarProgramDependencies(from, replaceBinder(dependency.expression), mergedGuards, mappedNamespace, new Set([mapped.binderId]),geometryScalarDependencyKind(dependency));
         } else if (dependency.kind === "collection") {
-          addGeometryInputTargetDependency(from, dependency.target, mergedGuards, occurrenceNamespace);
+          addGeometryInputTargetDependency(from, dependency.target, mergedGuards, mappedNamespace);
         } else {
-          addProgramTargetDependency(from, dependency.target, mergedGuards, occurrenceNamespace);
+          addProgramTargetDependency(from, dependency.target, mergedGuards, mappedNamespace);
         }
-      }
+      }});
+    },(expression,ancestorGuards)=>{
+      // A nested controller is itself a lazy read. Its prerequisites are
+      // available only under the active outer branch, even for maps or an
+      // empty collection: leaf visitation is not the authority to demand it.
+      addScalarProgramDependencies(from,expression,[...guards,...ancestorGuards],occurrenceNamespace);
     })) {
       const mergedGuards = [...guards, ...dependency.guards];
-      for (const guard of mergedGuards) {
-        if (guard.controllerExpression) addScalarProgramDependencies(from, guard.controllerExpression, guards, occurrenceNamespace);
-      }
-      addGeometryInputTargetDependency(from, dependency.target, mergedGuards, occurrenceNamespace);
+      withDemandIndex(selector?{selector,ordinal:dependency.ordinal}:undefined,
+        ()=>addGeometryInputTargetDependency(from,dependency.target,mergedGuards,occurrenceNamespace));
     }
   };
-  for (const { from, target, occurrenceNamespace } of lineListCollections) {
-    addGeometryInputTargetDependency(from, target, [], occurrenceNamespace);
-  }
   const addResolvedGeometryTargetDependency = (
     from: TypedDependencyEndpoint,
     target: ScalarExpressionResolvedGeometryTarget,
@@ -2428,7 +2553,7 @@ export const buildTypedDependencyGraph = ({
       const collectionNode = geometryCollectionNodesByValueId?.get(target.collectionValueId);
       if (collectionNode) {
         const selectedIndex = target.index?.kind === "numberLiteral" ? target.index.value : undefined;
-        addGeometryCollectionNodeDependencies(from, collectionNode, selectedIndex, guards, occurrenceNamespace);
+        addGeometryCollectionNodeDependencies(from, collectionNode, selectedIndex, guards, occurrenceNamespace, selectedIndex===undefined?indexSelector(from,target.collectionValueId,target.collectionLength,target.index,occurrenceNamespace):undefined);
       }
     } else if (target.kind === "geometryValue") {
       addGeometryValueDependency(from, target.occurrence, null, guards, occurrenceNamespace);
@@ -2443,10 +2568,11 @@ export const buildTypedDependencyGraph = ({
         ...(guards.length ? { activation: { guards } } : {})
       }, occurrenceNamespace);
     } else if (target.kind === "forGroupOccurrence") {
-      deferredStageEdges.push({
+      deferredStageEdges.push({...demandMetadata(),
         kind: "geometry",
         from,
         ownerId: target.templateElementId,
+        ...(target.index?{generatedOccurrenceDemands:[{templateElementId:target.templateElementId,stagePath:target.stagePath??["final"],index:target.index}]}:{}),
         stagePath: target.stagePath ?? ["final"],
         span: null,
         requiredness: guards.length ? "conditional" : "required",
@@ -2455,7 +2581,7 @@ export const buildTypedDependencyGraph = ({
       });
       if (target.index) addScalarProgramDependencies(from, target.index, guards, occurrenceNamespace, ignoredBindingIds);
     } else {
-      deferredStageEdges.push({
+      deferredStageEdges.push({...demandMetadata(),
         kind: "geometry",
         from,
         ownerId: target.statementId,
@@ -2467,6 +2593,11 @@ export const buildTypedDependencyGraph = ({
       });
     }
   };
+  for(const {from,target,namespace} of indexedGeometryInputReaders)
+    addGeometryInputTargetDependency(from,target,[],namespace);
+  for (const { from, target, occurrenceNamespace } of lineListCollections) {
+    addGeometryInputTargetDependency(from, target, [], occurrenceNamespace);
+  }
   // One typed dependency walker for lowered scalar carriers: control,
   // property expressions and template holes. Their exact element owner is
   // compiler supplied; no scope-wide permission or raw-name dependency.
@@ -2610,7 +2741,7 @@ export const buildTypedDependencyGraph = ({
             span: null, requiredness: guards.length ? "conditional" : "required",
             ...(guards.length ? { activation: { guards } } : {}) }, namespace);
         }
-        if (!targetIsOwnedByLoop(target.templateElementId)) deferredStageEdges.push({
+        if (!targetIsOwnedByLoop(target.templateElementId)) deferredStageEdges.push({...demandMetadata(),
           kind: "geometry",
           from,
           ownerId: target.templateElementId,
@@ -2624,7 +2755,7 @@ export const buildTypedDependencyGraph = ({
         return;
       }
       if (targetIsOwnedByLoop(target.statementId)) return;
-      deferredStageEdges.push({
+      deferredStageEdges.push({...demandMetadata(),
         kind: "geometry",
         from,
         ownerId: target.statementId,
@@ -2765,7 +2896,8 @@ export const buildTypedDependencyGraph = ({
       to,
       span: deferred.span,
       requiredness: deferred.requiredness,
-      ...(deferred.activation ? { activation: deferred.activation } : {})
+      ...(deferred.activation ? { activation: deferred.activation } : {}),
+      ...(deferred.demandIndexAlternatives ? {demandIndexAlternatives:deferred.demandIndexAlternatives}:{})
     }, deferred.occurrenceNamespace);
   }
   // A generated primitive's template stage is not an independently scheduled
@@ -2815,32 +2947,40 @@ export const buildTypedDependencyGraph = ({
   const addGenerationOwnerDependency=(deferred:(typeof deferredGenerationEdges)[number])=>{
     const readerLoops=loopsOfEndpoint(deferred.from);
     const producerLoop=readerLoops&&loopOwnersOfElement(deferred.ownerId).find(owner=>!readerLoops.has(owner));
-    if(producerLoop&&producerLoop!==deferred.ownerId)add({
+    if(!producerLoop||producerLoop===deferred.ownerId)return false;
+    add({
       // The scheduling prerequisite is the same loop owner regardless
       // of whether the consuming expression reads a point or a property.
       // Reuse the existing generated-owner geometry edge identity.
       kind:"geometry",from:deferred.from,
       to:elementEndpoint(elementsById,producerLoop,elementStatementIndex.get(producerLoop)??0),
       span:null,requiredness:deferred.requiredness,
-      ...(deferred.activation?{activation:deferred.activation}:{})
+      ...(deferred.activation?{activation:deferred.activation}:{}),
+      ...(deferred.demandIndexAlternatives?{demandIndexAlternatives:deferred.demandIndexAlternatives}:{}),
+      ...(deferred.generatedOccurrenceDemands?{generatedOccurrenceDemands:deferred.generatedOccurrenceDemands.flatMap(request=>
+        (deferred.demandIndexAlternatives??[[]]).map(requirements=>({...request,requirements})))}:{})
     },deferred.occurrenceNamespace);
+    return true;
   };
   for(const deferred of deferredGenerationEdges)addGenerationOwnerDependency(deferred);
   for (const deferred of deferredStageEdges) {
-    addGenerationOwnerDependency(deferred);
+    const hasGenerationOwner=addGenerationOwnerDependency(deferred);
     const paint = paintEndpoint(deferred.ownerId, deferred.styleProperty);
     if (paint) add({
       kind: "geometry-property", from: deferred.from, to: paint, span: deferred.span,
       requiredness: deferred.requiredness,
-      ...(deferred.activation ? { activation: deferred.activation } : {})
+      ...(deferred.activation ? { activation: deferred.activation } : {}),
+      ...(deferred.demandIndexAlternatives ? {demandIndexAlternatives:deferred.demandIndexAlternatives}:{})
     }, deferred.occurrenceNamespace);
     add({
       kind: deferred.kind,
       from: deferred.from,
       to: stageEndpoint({ ownerId: deferred.ownerId, stagePath: deferred.stagePath }),
+      ...(hasGenerationOwner&&deferred.generatedOccurrenceDemands?.length?{generatedSelectionStage:true as const}:{}),
       span: deferred.span,
       requiredness: deferred.requiredness,
-      ...(deferred.activation ? { activation: deferred.activation } : {})
+      ...(deferred.activation ? { activation: deferred.activation } : {}),
+      ...(deferred.demandIndexAlternatives ? {demandIndexAlternatives:deferred.demandIndexAlternatives}:{})
     }, deferred.occurrenceNamespace);
   }
   // A loop evaluates its templates within the loop's own scheduler turn.
@@ -3284,7 +3424,7 @@ export const buildTypedDependencyGraph = ({
     const instancePath = instancePathFor(snapshot);
     const occurrence: TypedDependencyEndpoint = {
       kind: "module-occurrence",
-      id: `module-occurrence:${snapshot.instanceId}`,
+      id: moduleOccurrenceDependencyId(snapshot.instanceId),
       name: snapshot.instanceId,
       statementIndex: elementStatementIndex.get(snapshot.instanceId) ?? 0
     };
@@ -3359,6 +3499,8 @@ export const buildTypedDependencyGraph = ({
     // explicit calculation-only request will transport this role separately.
     if (edge.moduleCompletion !== undefined)
       Object.defineProperty(edge, "moduleCompletion", { value: edge.moduleCompletion, enumerable: false });
+    for(const field of ["demandIndexAlternatives","generatedOccurrenceDemands","generatedSelectionStage"] as const)
+      if(edge[field]!==undefined)Object.defineProperty(edge,field,{value:edge[field],enumerable:false});
     const direct = directByEndpointId.get(endpointId(edge.from)) ?? [];
     direct.push(edge); directByEndpointId.set(endpointId(edge.from), direct);
     const reverse = reverseByEndpointId.get(endpointId(edge.to)) ?? [];
@@ -3388,6 +3530,8 @@ export const buildTypedDependencyGraph = ({
     Object.defineProperty(result, "scalarCollectionOccurrences", { value: scalarCollectionsById });
   if(moduleOccurrenceOwnedEndpoints.size)
     Object.defineProperty(result,"moduleOccurrenceOwnedEndpoints",{value:moduleOccurrenceOwnedEndpoints});
+  if(moduleBindingOwnerById?.size)
+    Object.defineProperty(result,"moduleBindingOwnerById",{value:moduleBindingOwnerById});
   return result;
 };
 
