@@ -88,6 +88,8 @@ export type ForGroupExecutionStatement = {
 };
 export type ForGroupExecutionExecutionPlan = {
   ownerStatementId: string;
+  onDemandedBindingFailure?:(binding:BindingId)=>void;
+  ordinaryFrameDemand?:(evaluate:(expression:TypedScalarExpression)=>ScalarEvaluation)=>ReadonlySet<string>|undefined;
   frameDemands?:ReadonlyMap<number,ReadonlySet<string>>;
   activeBindingPrerequisites?: (
     endpointId: string, evaluateController: (expression: TypedScalarExpression, locals: ReadonlyMap<BindingId, ScalarEvaluation>) => ScalarEvaluation
@@ -475,7 +477,6 @@ export const createIncrementalLinearMutationEvaluator = (
   const executeLoopVersion = (version: BindingVersion, frame: ForGroupExecutionFrame<ScalarEvaluation>,
     inspectionDeclaration?: ForGroupExecutionExecutionPlan["inspectionDeclaration"]
   ) => {
-    if(!moduleBindingIsDemanded(version.bindingId))return;
     const control = activeControl(version, true);
     if (control !== "active") {
       historyByVersionId.set(version.id, {
@@ -590,6 +591,7 @@ export const createIncrementalLinearMutationEvaluator = (
   const runForGroup: IncrementalLinearMutationEvaluator["runForGroup"] = (plan, executeStatement) => {
     const loopVersions = loopVersionsFor(plan.ownerStatementId);
     const frameDemands=plan.frameDemands;
+    let ordinaryDemand:ReadonlySet<string>|undefined;
     const outerEnvironment = activeLoopEnvironment;
     const environment = outerEnvironment ?? createForGroupExecutionEnvironment(currentByBindingId);
     const immutableCarryPlan: ImmutableForGroupPlan | undefined = graph.immutableForGroups?.get(plan.ownerStatementId);
@@ -638,6 +640,10 @@ export const createIncrementalLinearMutationEvaluator = (
       : undefined;
     const executed = new Set<BindingVersionId>();
     const executeOnce = (version: BindingVersion, frame: ForGroupExecutionFrame<ScalarEvaluation>) => {
+      const demanded = ordinaryDemand && moduleDemand?.sparse.has(version.bindingId)
+        ? ordinaryDemand.has(`binding:${version.bindingId}`)
+        : moduleBindingIsDemanded(version.bindingId);
+      if (!demanded) return;
       if (!loopBindingVersions || !executed.has(version.id)) {
         if (loopBindingVersions) executed.add(version.id);
         const selected = plan.inspectionDeclaration;
@@ -696,12 +702,18 @@ export const createIncrementalLinearMutationEvaluator = (
         if (!blocked.size && !adjacency.get(endpointId)?.pending) return;
       }
     };
-    const recordActualFrameReceipt=(frame:ForGroupExecutionFrame<ScalarEvaluation>,sourceOrder:number,sourceEndpoint:string)=>{
-      if(!plan.frameReceipt)return false;
-      const locals=new Map<BindingId,ScalarEvaluation>();
-      for(const [id,value] of frame.visibleBindings())locals.set(id as BindingId,typeof value==="number"?{status:"ok",type:{kind:"number"},value:{kind:"number",value}}:value);
-      return plan.frameReceipt(activeIterationIndex,expression=>evaluateFrameExpression(expression,sourceOrder,locals),sourceEndpoint);
-    };
+    const evaluateInFrame = (frame: ForGroupExecutionFrame<ScalarEvaluation>, sourceOrder: number) =>
+      (expression: TypedScalarExpression) => {
+        const locals = new Map<BindingId, ScalarEvaluation>();
+        for (const [id, value] of frame.visibleBindings()) {
+          locals.set(id as BindingId, typeof value === "number"
+            ? { status: "ok", type: { kind: "number" }, value: { kind: "number", value } }
+            : value);
+        }
+        return evaluateFrameExpression(expression, sourceOrder, locals);
+      };
+    const recordActualFrameReceipt = (frame: ForGroupExecutionFrame<ScalarEvaluation>, sourceOrder: number, sourceEndpoint: string) =>
+      plan.frameReceipt?.(activeIterationIndex, evaluateInFrame(frame, sourceOrder), sourceEndpoint) ?? false;
     const runVersionsBefore = (sourceOrder: number, frame: ForGroupExecutionFrame<ScalarEvaluation>) => {
       while (versionIndex < loopVersions.length && loopVersions[versionIndex].sourceOrder < sourceOrder) {
         const version = loopVersions[versionIndex];
@@ -817,11 +829,20 @@ export const createIncrementalLinearMutationEvaluator = (
         if (activeIterationIndex !== context.iterationIndex) {
           activeIterationIndex = context.iterationIndex;
           plan.onIterationStart?.(context.iterationIndex);
+          ordinaryDemand = plan.ordinaryFrameDemand?.(evaluateInFrame(_frame, context.statement.sourceOrder));
           versionIndex = 0;
           executed.clear();
           iterationConditionalResults.clear();
         }
         if(!runVersionsBefore(context.statement.sourceOrder, _frame)||(context.statement.templateElementId&&recordActualFrameReceipt(_frame,context.statement.sourceOrder,`element:${context.statement.templateElementId}`)))return "stopped";
+        if(ordinaryDemand&&context.statement.kind==="exit"){
+          for(const key of ordinaryDemand){
+            if(!key.startsWith("binding:"))continue;
+            const id=key.slice("binding:".length);
+            const value=_frame.read(id);
+            if(typeof value!=="number"&&value?.status==="error")plan.onDemandedBindingFailure?.(id);
+          }
+        }
         if (context.statement.templateElementId&&(!frameDemands||frameDemands.get(context.iterationIndex)?.has(`element:${context.statement.templateElementId}`)))
           prepareFrameInputs(`element:${context.statement.templateElementId}`, context.statement.sourceOrder, _frame);
         return executeStatement(context.statement, context);

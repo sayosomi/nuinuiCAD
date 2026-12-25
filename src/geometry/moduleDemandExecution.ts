@@ -29,6 +29,7 @@ export const createModuleDemandExecution=(options:EvaluateElementsOptions,elemen
   // Snapshot geometry membership deliberately excludes control containers.
   // Use the materialized parent relation to include every execution owner,
   // without inventing container IDs from authored names or binding spellings.
+  const byId=new Map(elements.map(element=>[element.id,element]));
   const children=new Map<ElementId,ElementId[]>();
   for(const element of elements)if(element.parentGroupId){
     const list=children.get(element.parentGroupId)??[];list.push(element.id);children.set(element.parentGroupId,list);
@@ -196,7 +197,6 @@ export const createModuleDemandExecution=(options:EvaluateElementsOptions,elemen
     pendingGenerationEndpoints=new Set(graph.edges.filter(edge=>edge.generatedOccurrenceDemands?.some(request=>
       result.pendingIndices.has(moduleGeneratedIndexSelector(edge,request).id))).map(edge=>typedDependencyEndpointId(edge.to)));
     for(const request of result.generatedOccurrenceDemands)pendingGenerationEndpoints.delete(request.generationEndpointId);
-    const byId=new Map(elements.map(element=>[element.id,element]));
     const generatedRequestKeys=new Set<string>();
     const processGeneratedRequests=(requests:Projection["generatedOccurrenceDemands"])=>{
       let changed=false;
@@ -465,7 +465,48 @@ export const createModuleDemandExecution=(options:EvaluateElementsOptions,elemen
         Boolean(recipe.runtimeInstancePath&&[...paths.values()].some(path=>startsWith(recipe.runtimeInstancePath!,path)));
       return !sparse||endpointDemanded(`transformation-recipe:recipe:${recipe.id}`);
     },
-    allowsGenerated:(owner:ElementId,template:ElementId,ordinal:number,path:readonly ForGroupGeneratedOccurrenceStep[],rows:readonly ForGroupGeneratedRow[],runtimeOwner=owner)=>{
+    bindingOwner:(id:string)=>bindingOwners.get(id),
+    inOccurrence:(row:ForGroupGeneratedRow,owner:ForGroupGeneratedRow)=>pathPrefix(row.occurrencePath,owner.occurrencePath),
+    // Ordinary children seed only the actual frame and selected statement branches.
+    // The canonical projection follows value edges and skips sparse completion waits.
+    ordinaryFrame:(owner:ElementId,templates:ReadonlySet<ElementId>,branches:ReadonlyMap<string,string>,
+      evaluate:(expression:TypedScalarExpression)=>import("@nuinuicad/nui-language").ScalarEvaluation)=>{
+      if(sparseElements.has(owner)||![...templates].some(id=>sparse.has(id)))return;
+      const seeds:string[]=[];
+      const selected=new Map<ElementId,string|null|undefined>();
+      for(const id of templates){
+        if(sparseElements.has(id))continue;
+        let child=byId.get(id);
+        const guards=[];
+        while(child?.parentGroupId&&child.parentGroupId!==owner){
+          const parent=byId.get(child.parentGroupId);
+          if(parent?.type==="conditionalGroup")guards.unshift({id:parent.id,branch:child.conditionalBranch??"then"});
+          child=parent;
+        }
+        if(guards.every(guard=>{
+          if(!selected.has(guard.id)){
+            const expression=options.conditionalGroupConditionsByElementId?.get(guard.id);
+            const value=expression&&evaluate(expression);
+            selected.set(guard.id,value?.status==="ok"&&value.value.kind==="boolean"?(value.value.value?"then":"else"):undefined);
+          }
+          return selected.get(guard.id)===guard.branch;
+        }))seeds.push(`element:${id}`);
+      }
+      const facts=new Map(branches);
+      for(;;){
+        const frame=projectModuleDemand(graph,snapshots,roots,seeds,facts,indexSelections,knownLeaves);
+        if(frame.status!=="projected")throw Error(`Unproved ordinary Module frame: ${frame.status}`);
+        const before=facts.size;
+        if(frame.pendingControllerIds.size)for(const controller of typedDependencyControllerCandidates(graph,facts)){
+          if(!controller.expression||!frame.pendingControllerIds.has(controller.controllerId)||facts.has(controller.controllerId))continue;
+          const branch=typedDependencyScalarControllerBranch(evaluate(controller.expression),controller.branches);
+          if(branch)facts.set(controller.controllerId,branch);
+        }
+        if(before===facts.size)return frame.endpointIds;
+      }
+    },
+    allowsGenerated:(owner:ElementId,template:ElementId,ordinal:number,path:readonly ForGroupGeneratedOccurrenceStep[],rows:readonly ForGroupGeneratedRow[],runtimeOwner=owner,ordinaryFrame?:ReadonlySet<string>)=>{
+      if(ordinaryFrame)return ordinaryFrame.has(`element:${template}`);
       if(frameDemands.has(runtimeOwner))return frameDemands.get(runtimeOwner)!.get(ordinal)?.has(`element:${template}`)===true;
       let nestedCandidate=false;
       for(const request of nestedFrames){

@@ -894,6 +894,7 @@ impl ScalarMutationResolver<'_> {
         graph: &ConditionalDependencyGraph,
         branch_selections: &HashMap<String, String>,
         loop_bindings: &HashMap<String, usize>,
+        ordinary_frame: Option<&HashSet<String>>,
         executed: &mut HashSet<usize>,
         endpoint_id: String,
         source_order: usize,
@@ -946,6 +947,12 @@ impl ScalarMutationResolver<'_> {
                     }
                     Visit::Enter(index) => {
                         let version = &self.program.versions[index];
+                        if ordinary_frame.is_some_and(|frame| {
+                            self.module_binding_is_sparse(&version.binding_id)
+                                && !frame.contains(&format!("binding:{}", version.binding_id))
+                        }) {
+                            continue;
+                        }
                         // Do not release input slots across an unselected or
                         // not-yet-selected statement branch.
                         if !self.for_group_control_active(version) {
@@ -1028,6 +1035,7 @@ impl ScalarMutationResolver<'_> {
         ancestor_geometry_ids: &HashMap<ElementId, ElementId>,
         frame_demands: Option<&HashMap<usize, HashSet<String>>>,
         module_demand: Option<&crate::evaluation::module_demand::ModuleDemandExecution>,
+        conditions: &HashMap<ElementId, super::super::types::TypedScalarExpression>,
         mut execute_statement: F,
     ) -> Result<ForGroupExecutionRunOutcome, ForGroupExecutionError>
     where
@@ -1035,6 +1043,7 @@ impl ScalarMutationResolver<'_> {
             &mut Self,
             &mut ForGroupExecutionEnvironment<ScalarEvaluation>,
             ForGroupIterationContext<'_, ForGroupExecutionStatement>,
+            Option<&HashSet<String>>,
             &mut EvaluationState,
         ) -> Result<ForGroupExecutionRunOutcome, ForGroupExecutionError>,
     {
@@ -1096,6 +1105,7 @@ impl ScalarMutationResolver<'_> {
         };
         let mut executed = HashSet::new();
         let mut version_index = 0usize;
+        let mut ordinary_frame = None;
         let mut active_iteration = None;
         let plan = ForGroupExecutionPlan {
             loop_scope_id: owner.scope_id,
@@ -1323,6 +1333,20 @@ impl ScalarMutationResolver<'_> {
                 version_index = 0;
                 executed.clear();
                 self.reset_loop_conditional_results();
+                if let (Some(demand), Some(graph), Some((_, templates))) =
+                    (module_demand, dependency_graph, generated_owner)
+                {
+                    let resolver = self.for_group_binding_resolver(environment);
+                    ordinary_frame = demand.ordinary_frame(
+                        element_id,
+                        templates,
+                        graph,
+                        branch_selections,
+                        state,
+                        Some(&resolver),
+                        conditions,
+                    );
+                }
             }
             while version_index < loop_versions.len()
                 && self.program.versions[loop_versions[version_index]].source_order
@@ -1331,6 +1355,11 @@ impl ScalarMutationResolver<'_> {
                 let version_index_in_program = loop_versions[version_index];
                 version_index += 1;
                 if executed.contains(&version_index_in_program)
+                    || ordinary_frame.as_ref().is_some_and(|endpoints| {
+                        let binding = &self.program.versions[version_index_in_program].binding_id;
+                        self.module_binding_is_sparse(binding)
+                            && !endpoints.contains(&format!("binding:{binding}"))
+                    })
                     || frame_demands.is_some_and(|frames| {
                         !frames
                             .get(&context.iteration_index)
@@ -1353,6 +1382,7 @@ impl ScalarMutationResolver<'_> {
                         graph,
                         branch_selections,
                         &loop_bindings,
+                        ordinary_frame.as_ref(),
                         &mut executed,
                         endpoint,
                         self.program.versions[version_index_in_program].source_order,
@@ -1426,6 +1456,7 @@ impl ScalarMutationResolver<'_> {
                         graph,
                         branch_selections,
                         &loop_bindings,
+                        ordinary_frame.as_ref(),
                         &mut executed,
                         endpoint,
                         context.statement.source_order(),
@@ -1487,7 +1518,8 @@ impl ScalarMutationResolver<'_> {
                 }
             }
             let at_exit = matches!(context.statement, ForGroupExecutionStatement::Exit { .. });
-            let outcome = execute_statement(self, environment, context, state);
+            let outcome =
+                execute_statement(self, environment, context, ordinary_frame.as_ref(), state);
             if at_exit {
                 if let Some(journal) = state.schedule_journal.as_mut() {
                     journal.end_iteration(matches!(

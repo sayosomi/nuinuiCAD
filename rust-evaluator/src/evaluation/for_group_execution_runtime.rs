@@ -360,7 +360,8 @@ impl<'a> ForGroupExecutionRuntime<'a> {
                 })
                 .or(nested_frames.as_ref()),
             self.module_demand,
-            |resolver, environment, context, state| {
+            self.condition_by_element_id,
+            |resolver, environment, context, ordinary_frame, state| {
                 let ForGroupExecutionStatement::Element {
                     template_element_id,
                     ..
@@ -373,6 +374,24 @@ impl<'a> ForGroupExecutionRuntime<'a> {
                     {
                         let binder = environment.read_current_binder(context.iteration_binding_id);
                         group.outer_exit(&context, binder);
+                    }
+                    if let (Some(demand), Some(endpoints)) = (self.module_demand, ordinary_frame) {
+                        for binding in endpoints
+                            .iter()
+                            .filter_map(|key| key.strip_prefix("binding:"))
+                        {
+                            if matches!(
+                                environment.read(binding),
+                                Some(scalars::LoopRead::Slot(
+                                    scalars::ScalarEvaluation::Error { .. }
+                                ))
+                            ) {
+                                demand.record_failed_call(
+                                    binding,
+                                    &current_child_ancestor_element_id_map,
+                                );
+                            }
+                        }
                     }
                     // Snapshot resolved authored input slots before leaving this frame.
                     // The frame identity is the generated loop instance plus its ordinal.
@@ -423,6 +442,7 @@ impl<'a> ForGroupExecutionRuntime<'a> {
                     resolver,
                     environment,
                     template_element_id,
+                    ordinary_frame,
                     &generated,
                     &rows,
                     instance_is_visible,
@@ -507,6 +527,7 @@ impl<'a> ForGroupExecutionRuntime<'a> {
         resolver: &mut ScalarMutationResolver<'_>,
         environment: &mut ForGroupExecutionEnvironment<scalars::ScalarEvaluation>,
         template_element_id: &str,
+        ordinary_frame: Option<&HashSet<String>>,
         generated: &[(Value, ElementId)],
         rows: &[types::ForGroupGeneratedRow],
         instance_is_visible: bool,
@@ -546,6 +567,7 @@ impl<'a> ForGroupExecutionRuntime<'a> {
         }
         if let (Some(demand), Some(step)) = (self.module_demand, current_occurrence_path.last()) {
             if !demand.allows_generated(
+                ordinary_frame,
                 &step.template_for_group_id,
                 loop_id.unwrap_or(&step.template_for_group_id),
                 &template_id,

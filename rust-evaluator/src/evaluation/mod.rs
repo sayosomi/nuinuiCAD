@@ -7263,9 +7263,19 @@ fn evaluate_document_input_with_graph_carry<const GRAPH_REQUEST: bool>(
             failed_instance_ids.insert(id.to_owned());
         }
     }
-    if !withdrawn_endpoints.is_empty() {
+    let withdrawn_generated = match (
+        module_demand_execution.as_ref(),
+        conditional_dependency_graph.as_ref(),
+    ) {
+        (Some(demand), Some(graph)) => {
+            demand.withdrawn_generated(&state, graph, &conditional_branch_selections)
+        }
+        _ => HashSet::new(),
+    };
+    if !withdrawn_endpoints.is_empty() || !withdrawn_generated.is_empty() {
         let mut ids = withdrawn_endpoints.iter().filter_map(|key| key.strip_prefix("element:").map(str::to_owned)).collect::<HashSet<_>>();
         ids.extend(state.for_group_generated_rows.iter().filter(|row| ids.contains(&row.template_element_id)).map(|row| row.generated_element_id.clone()).collect::<Vec<_>>());
+        ids.extend(withdrawn_generated);
         let sorted_ids = {let mut rows=ids.iter().collect::<Vec<_>>();rows.sort_unstable();rows};
         for id in sorted_ids {
             if state.computed_geometry.remove(id).is_some() {
