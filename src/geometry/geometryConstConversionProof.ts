@@ -198,7 +198,6 @@ export const proveGeometryConstConversion = async (
       value === null || value === undefined || typeof value === "string" || typeof value === "boolean" ||
       typeof value === "number" && Number.isFinite(value);
   const toConst = plan.direction === "to-const";
-  const scopedModule = plan.proofScope === "module-static-on-line";
   const drawableIds = new Set(plan.pairs.map(pair => pair.drawableId));
   for (const { drawableId, valueKey: key } of plan.pairs) {
     const valueKey = key as Parameters<typeof beforeValues.get>[0];
@@ -209,7 +208,6 @@ export const proveGeometryConstConversion = async (
     const a = shape(drawable, true), b = shape(immutable, true);
     if (a === undefined || b === undefined) return fail;
     if (!equivalent(a, b)) return finiteShape(a) && finiteShape(b) ? { ...fail, changed: true } : fail;
-    if (scopedModule && JSON.stringify(a) !== JSON.stringify(b)) return fail;
     (toConst ? beforeElements : afterElements).delete(drawableId);
     (toConst ? afterValues : beforeValues).delete(valueKey);
   }
@@ -221,14 +219,17 @@ export const proveGeometryConstConversion = async (
   const valueOwner=(document:LastGoodDslDocument,id:string)=>document.geometryValueProgram?.find(row=>geometryValueOccurrenceKey(row.occurrence)===id);
   const immutableFrame=preparedFrames.get(toConst?plan.candidate:plan.before)!;
   const drawnResult=toConst?before:after;
+  const immutableResult=toConst?after:before;
   const pairFor=(target:import("../types/geometry").GeometryInputTarget)=>{
     if(target.kind!=="geometryValue")return undefined;
     return plan.pairs.find(row=>row.valueKey===geometryValueOccurrenceKey(target.occurrence));
   };
-  const retainedReaderRow=(old:Shape,next:Shape)=>{
+  const retainedReaderRow=(old:Shape,next:Shape,active=new Set<string>()):boolean=>{
     if(equalFinite(old,next))return true;
     if(!("elementId" in old)||!("elementId" in next)||old.elementId!==next.elementId||old.name!==next.name)return false;
     const drawing=toConst?old:next,constant=toConst?next:old;
+    if(active.has(drawing.elementId))return false;
+    const readerPath=new Set(active).add(drawing.elementId);
     const a=structuredClone(drawing) as Record<string,unknown>,b=constant as unknown as Record<string,unknown>;
     const parameters=immutableFrame.input.geometryInputTargets?.find(row=>row.elementId===drawing.elementId)?.parameters??[];
     const record=(value:unknown)=>value&&typeof value==="object"&&!Array.isArray(value)?value as Record<string,unknown>:null;
@@ -261,6 +262,67 @@ export const proveGeometryConstConversion = async (
         if(index===lowered.points.length-1&&!lowered.closed&&!change(a,b,"end"))return false;
         if(index===0&&lowered.closed&&!change(a,b,"end"))return false;
       }
+    }
+    // A path collection forwards the endpoint identities of its ordered
+    // source segments. If a retained source was itself a reader of the
+    // converted point, its exact slot identity may change downstream too.
+    // Prove that source row first and reconcile only its matching segment
+    // and orientation; equal coordinates alone are never identity evidence.
+    if(lowered?.type==="joinedPath"&&drawing.kind==="joinedPath"&&constant.kind==="joinedPath"){
+      const typed=parameters.find(row=>row.parameterKey==="pathIds")?.target;
+      const paths=Array.isArray(typed)?typed:lowered.pathIds.map(elementId=>({kind:"drawable" as const,elementId}));
+      const left=a.segments as unknown[],right=b.segments as unknown[];
+      const pointAt=(shape:Shape,index:number,slot:string)=>{
+        const row="segments" in shape?record(shape.segments[index]):record(shape);
+        return row?.[slot];
+      };
+      const forwarded=(oldPoint:unknown,newPoint:unknown,beforePoint:unknown,afterPoint:unknown)=>{
+        if(equalFinite(oldPoint,newPoint))return true;
+        const x=record(oldPoint),y=record(newPoint);
+        if(!x||!y||!equalFinite(x,beforePoint)||!equalFinite(y,afterPoint)||
+           !equalFinite({...x,elementId:y.elementId,name:y.name},y))return false;
+        x.elementId=y.elementId;x.name=y.name;return true;
+      };
+      let at=0;
+      for(const target of paths){
+        const converted=target.kind==="geometryValue"?pairFor(target):undefined;
+        const source=converted?drawnResult.computedGeometry.get(converted.drawableId):
+          target.kind==="drawable"?drawnResult.computedGeometry.get(target.elementId):
+          target.kind==="geometryValue"?drawnResult.computedGeometryValues?.get(geometryValueOccurrenceKey(target.occurrence))?.value:undefined;
+        if(!source)return false;
+        const count="segments" in source?source.segments.length:1;
+        if(target.kind==="drawable"){
+          const retained=immutableResult.computedGeometry.get(target.elementId);
+          if(!retained)return false;
+          if(!equalFinite(source,retained)){
+            if("stagePath" in target&&target.stagePath&&!(target.stagePath.length===1&&target.stagePath[0]==="final"))return false;
+            if(!retainedReaderRow(toConst?source:retained,toConst?retained:source,readerPath))return false;
+            const orient=(reverse:boolean)=>{
+              const rows=structuredClone(left.slice(at,at+count));
+              const head=structuredClone(a.start),tail=structuredClone(a.end);
+              const historicSlot=(slot:string)=>!reverse||slot==="center"?slot:slot==="start"?"end":"start";
+              const forward=(x:unknown,y:unknown,index:number,slot:string)=>forwarded(x,y,
+                pointAt(source,index,historicSlot(slot)),pointAt(retained,index,historicSlot(slot)));
+              for(let local=0;local<count;local++){
+                const x=record(rows[local]),y=record(right[at+local]);
+                if(!x||!y)return null;
+                const index=reverse?count-local-1:local;
+                for(const slot of ["start","end","center"])if(x[slot]!==undefined&&!forward(x[slot],y[slot],index,slot))return null;
+              }
+              if(at===0&&!forward(head,b.start,reverse?count-1:0,"start"))return null;
+              if(at+count===left.length&&!forward(tail,b.end,reverse?0:count-1,"end"))return null;
+              return {rows,head,tail};
+            };
+            const oriented=orient(false)??orient(true);
+            if(!oriented)return false;
+            left.splice(at,count,...oriented.rows);
+            if(at===0)a.start=oriented.head;
+            if(at+count===left.length)a.end=oriented.tail;
+          }
+        }
+        at+=count;
+      }
+      if(at!==left.length||at!==right.length)return false;
     }
     for(const {parameterKey,target} of parameters){
       if(Array.isArray(target)){
@@ -434,10 +496,6 @@ export const proveGeometryConstConversion = async (
     }
     return equal;
   })) return comparableScalarChanged ? { ...fail, changed: true } : fail;
-  if (scopedModule) {
-    const exact = (a: unknown, b: unknown) => JSON.stringify(a) === JSON.stringify(b);
-    if (!mapMatches(beforeElements, afterElements, exact) || !mapMatches(beforeValues, afterValues, exact)) return fail;
-  }
   // Only the converted declaration's drawable rows may disappear/reappear.
   // All other published channels need explicit ownership and retention, not
   // merely a match of the final geometry roster.

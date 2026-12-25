@@ -10124,7 +10124,8 @@ it.each([
 ] as const)(
   "#2736 registered Module point conversion: %s", async mode => {
     const positive = ["edit", "edit-no-import", "guide-later", "reader-earlier", "two-readers",
-      "zero-readers", "many-readers", "many-readers-no-import"].some(value => value === mode);
+      "zero-readers", "many-readers", "many-readers-no-import",
+      "extra-non-offset-reader", "extra-nested-reader", "qualified-reader", "unsupported-reader"].some(value => value === mode);
     const many = mode.startsWith("many-readers") || [
       "extra-non-offset-reader", "extra-nested-reader", "qualified-reader", "conditional-instance"
     ].some(value => value === mode);
@@ -10244,9 +10245,18 @@ it.each([
           expect(requests.map(payload => payload.computedGeometry.filter(row => row.name === "Mid").length)).toEqual([instances.length, 0]);
           for (const payload of requests) {
             expect(payload.errors).toEqual([]);
-            for (const { name, dx, dy } of readers) {
+            for (const { name, dx, dy } of mode==="unsupported-reader"?[]:readers) {
               expect(payload.computedGeometry.filter(row => row.name === name)).toEqual(instances.map(({ x, y }) =>
                 expect.objectContaining({ x: x + 3.3 + dx, y: y + dy })));
+            }
+            if(mode==="extra-non-offset-reader"||mode==="unsupported-reader"){
+              const lines=payload.computedGeometry.filter(row=>row.name===(mode==="unsupported-reader"?"Output1":"Unhandled"));
+              expect(lines).toEqual(instances.map(({x,y})=>expect.objectContaining({kind:"line",
+                start:expect.objectContaining({x:x+3.3,y}),end:expect.objectContaining({x:x+20,y})})));
+            }
+            if(mode==="extra-nested-reader"||mode==="qualified-reader"){
+              const points=payload.computedGeometry.filter(row=>row.name===(mode==="extra-nested-reader"?"Nested":"Qualified"));
+              expect(points).toEqual(instances.map(({x,y})=>expect.objectContaining({kind:"point",x:x+4.3,y:y+1})));
             }
           }
           const semantic = verifyGeometryConstConversionSemantics(
@@ -10260,8 +10270,16 @@ it.each([
           ));
           const removed = new Set(change.pairs.map(pair => pair.drawableId));
           expect(removed.size).toBe(instances.length);
-          expect([...tsResults[0]!.computedGeometry].filter(([id]) => !removed.has(id)))
-            .toEqual([...tsResults[1]!.computedGeometry]);
+          // A const endpoint is materialized at the reader's exact slot,
+          // not published as a selectable producer point. Assert that sole
+          // identity change using the already-proven converted occurrence.
+          const retained=[...tsResults[0]!.computedGeometry].filter(([id])=>!removed.has(id)).map(([id,row])=>{
+            if(row.kind!=="line"||!row.startPointId||!removed.has(row.startPointId))return [id,row];
+            expect(row.name).toBe(mode==="unsupported-reader"?"Output1":"Unhandled");
+            expect(row.start.elementId).toBe(row.startPointId);
+            return [id,{...row,startPointId:null,start:{...row.start,elementId:id+":start",name:row.name+".start"}}];
+          });
+          expect(retained).toEqual([...tsResults[1]!.computedGeometry]);
           const formalPlans = ([change.before, change.candidate] as const).map((compiledDocument, index) =>
             [...compiledDocument.document.svgOutputs, ...compiledDocument.document.printOutputs].map(output =>
               buildOutputPlan({ compiledDocument, output, evaluation: tsResults[index]! })));
@@ -10275,7 +10293,7 @@ it.each([
           inverse.pop()!();
         } else {
           expect(edit).not.toHaveBeenCalled();
-          expect(requests).toHaveLength(stale ? 2 : 0);
+          expect(requests).toHaveLength(stale||mode==="intersection" ? 2 : 0);
         }
         expect(raw).toBe(source);
       } finally { feature.dispose(); }

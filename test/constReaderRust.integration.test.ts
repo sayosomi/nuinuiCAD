@@ -1,6 +1,7 @@
 // @vitest-environment node
 import { afterAll,beforeAll,expect,inject,it } from "vitest";
-import { geometryConstructionReferenceInventory, verifyGeometryConstConversionSemantics } from "@nuinuicad/nui-language";
+import { compileDslDocument, createModuleRuntimeContext, geometryConstructionReferenceInventory, verifyGeometryConstConversionSemantics } from "@nuinuicad/nui-language";
+import { analyzeMultiDocumentModuleSemantics,buildMultiDocumentImportGraph,documentIdFromHost,moduleDeclarationContributor } from "@nuinuicad/nui-language/workspace";
 import { compileFreshCanonicalText } from "@nuinuicad/nui-language/document";
 import { buildEvaluationOptions } from "../src/geometry/productionEvaluationContext";
 import { evaluatePreparedRust, prepareRustEvaluation } from "../src/geometry/rustEvaluationRunner";
@@ -118,18 +119,107 @@ it.each(propertyFamilies.flatMap(family=>["root","module"].map(scope=>[family,sc
  }
 });
 
-it.each(propertyFamilies.flatMap(family=>["root"].map(scope=>[family,scope] as const)))(
+const graphDocument=async(source:string)=>{
+ const rootId=documentIdFromHost("file:///tmp/constReaderRoot.nui");
+ const graph=await buildMultiDocumentImportGraph({namespaceTransition:true,declarationContributors:[moduleDeclarationContributor],
+   root:{kind:"root-current",documentId:rootId,normalizedSource:source,sourceRevision:1},
+   loader:{async loadSavedDependency(){throw Error("unexpected import")}}});
+ const runtime=createModuleRuntimeContext(graph,analyzeMultiDocumentModuleSemantics(graph,{stagedRootScalarReferenceRoles:true}));
+ expect(runtime.valid).toBe(true);
+ const artifact=graph.nodes.get(rootId)!.artifact;
+ return compileDslDocument(source,{namespaceTransition:true,sourceRevision:1,preparsed:artifact.parsed,
+   assignedStatementIds:artifact.statementIdByStatementIndex,moduleRuntimeContext:runtime,stagedRootScalarReferenceRoles:true});
+};
+it.each(propertyFamilies.flatMap(family=>["root","module"].map(scope=>[family,scope] as const)))(
  "#3039 refactor preserves concrete property readers in both directions %s %s",async(family,scope)=>{
  const body=[`${family.drawable} Subject = ${family.construction}`,...family.properties.map(([property],index)=>
    `point R${index} = coordinate(x: Subject#${property},y:0)`)].join("\n");
- const source=scope==="root"?"nui 1\n"+body:"nui 1\nmodule Shape(){\n"+body+"\n}\nexample {\n instance I = Shape()\n}";
- const original=compileFreshCanonicalText(source,true,true).doc;
+ const moduleBody=body.replace("center: (2,3)","center: (shift+2,3)")
+   .replace("start:(0,0),end:(10,0)","start:(shift,0),end:(shift+10,0)")
+   .replace("point:(5,4)","point:(shift+5,4)");
+ const source=scope==="root"?"nui 1\n"+body:"nui 1\nmodule Shape(shift: number){\n"+moduleBody+"\n}\nexample {\n instance I = Shape(shift:0)\n instance J = Shape(shift:30)\n}";
+ const original=scope==="module"?await graphDocument(source):compileFreshCanonicalText(source,true,true).doc;
  const before=verifyGeometryConstConversionSemantics({normalizedSource:source,sourceRevision:original.spans.sourceMap.sourceRevision},original,source.indexOf("Subject"),"to-const");
  if(before.status!=="candidate")throw Error(JSON.stringify(before));
+ expect(before.change.pairs).toHaveLength(scope==="root"?1:2);
  expect(await proveGeometryConstConversion(before.change,rust.evaluateInput,()=>true)).toEqual({status:"proven"});
  const candidate=before.change.candidate,changed=before.change.proposedSource;
  const back=verifyGeometryConstConversionSemantics({normalizedSource:changed,sourceRevision:candidate.spans.sourceMap.sourceRevision},candidate,changed.indexOf("Subject"),"to-drawable");
  expect(back.status).toBe("candidate");
+ if(back.status!=="candidate")throw Error(JSON.stringify(back));
+ expect(back.change.proposedSource).toBe(source);
+ expect(await proveGeometryConstConversion(back.change,rust.evaluateInput,()=>true)).toEqual({status:"proven"});
+});
+
+it("#3039 retains definition-local layer and style across two differently placed Module occurrences",async()=>{
+ const source=[
+   "nui 1","layer Caller","module Shape(shift:number){","layer Draft","style Guide {","width: 2px,","}",
+   "arc Subject[Guide] in Draft=arc(center:(shift,0),radius:5,start:0,end:90)",
+   "point Read=coordinate(x:Subject#start#x,y:Subject#radius)","}",
+   "example {","instance I in Caller=Shape(shift:0)","instance J=Shape(shift:30)","}"
+ ].join("\n");
+ const original=await graphDocument(source);
+ expect(original.diagnostics).toEqual([]);
+ const plan=verifyGeometryConstConversionSemantics({normalizedSource:source,sourceRevision:1},original,source.indexOf("Subject"),"to-const");
+ if(plan.status!=="candidate")throw Error(JSON.stringify(plan));
+ expect(plan.change.proposedSource).toContain("const Subject: path[Guide] in Draft");
+ expect(plan.change.pairs).toHaveLength(2);
+ expect(await proveGeometryConstConversion(plan.change,rust.evaluateInput,()=>true)).toEqual({status:"proven"});
+ const back=verifyGeometryConstConversionSemantics({normalizedSource:plan.change.proposedSource,sourceRevision:2},plan.change.candidate,
+   plan.change.proposedSource.indexOf("Subject"),"to-drawable");
+ if(back.status!=="candidate")throw Error(JSON.stringify(back));
+ expect(back.change.proposedSource).toBe(source);
+ expect(await proveGeometryConstConversion(back.change,rust.evaluateInput,()=>true)).toEqual({status:"proven"});
+});
+
+it.each(["root","module"] as const)("#3039 proves forwarded endpoint identities through nested joined paths (%s)",async scope=>{
+ const body=[
+   "point Subject=coordinate(x:0,y:0)",
+   "curve Reader=bezier(start:Subject,end:(5,0),startAngle:0,startLength:2,endAngle:0,endLength:2)",
+   "line Tail=segment(start:(5,0),end:(10,0))",
+   "line Joined=join(paths:[Reader,Tail])",
+   "line Last=segment(start:(10,0),end:(15,0))",
+   "line Nested=join(paths:[Joined,Last])",
+   "point Inspect=coordinate(x:Nested#length,y:Nested#start#x)"
+ ].join("\n");
+ const source=scope==="root"?"nui 1\n"+body:"nui 1\nmodule M(){\n"+body+"\n}\ninstance I=M()";
+ const original=scope==="root"?compileFreshCanonicalText(source,true,true).doc:await graphDocument(source);
+ const before=verifyGeometryConstConversionSemantics({normalizedSource:source,sourceRevision:original.spans.sourceMap.sourceRevision},original,source.indexOf("Subject"),"to-const");
+ if(before.status!=="candidate")throw Error(JSON.stringify(before));
+ expect(await proveGeometryConstConversion(before.change,rust.evaluateInput,()=>true)).toEqual({status:"proven"});
+ const changed=before.change.proposedSource;
+ const back=verifyGeometryConstConversionSemantics({normalizedSource:changed,sourceRevision:before.change.candidate.spans.sourceMap.sourceRevision},
+   before.change.candidate,changed.indexOf("Subject"),"to-drawable");
+ if(back.status!=="candidate")throw Error(JSON.stringify(back));
+ expect(back.change.proposedSource).toBe(source);
+ expect(await proveGeometryConstConversion(back.change,rust.evaluateInput,()=>true)).toEqual({status:"proven"});
+ let calls=0;
+ expect((await proveGeometryConstConversion(before.change,async input=>{
+   const payload=await rust.evaluateInput(input);
+   if(++calls===2){
+     const nested=payload.computedGeometry.find(row=>row.name==="Nested");
+     if(nested?.kind!=="joinedPath")throw Error("missing Nested");
+     nested.segments[0]!.start.elementId="wrong-owner";
+   }
+   return payload;
+ },()=>true)).status).toBe("rejected");
+});
+
+it("#3039 preserves a foreign Module occurrence prerequisite and a transformation pivot",async()=>{
+ const source=[
+  "nui 1","module Provider(){","line Guide=segment(start:(0,0),end:(8,0))","const Len:number=Guide#length","export { Len }","}",
+  "module Shape(length:number){","line Guide=segment(start:(0,0),end:(20,0))",
+  "point Subject=onLine(from:Guide#start,distance:length)",
+  "line Edge=segment(start:(0,0),end:(4,0))","move Edge(from:Subject,angleDeg:90)",
+  "point Read=coordinate(x:Subject#x,y:0)","}",
+  "instance P=Provider()","instance I=Shape(length:P.Len)"
+ ].join("\n");
+ const original=await graphDocument(source);expect(original.diagnostics).toEqual([]);
+ const plan=verifyGeometryConstConversionSemantics({normalizedSource:source,sourceRevision:1},original,source.indexOf("Subject"),"to-const");
+ if(plan.status!=="candidate")throw Error(JSON.stringify(plan));
+ expect(await proveGeometryConstConversion(plan.change,rust.evaluateInput,()=>true)).toEqual({status:"proven"});
+ const changed=plan.change.proposedSource;
+ const back=verifyGeometryConstConversionSemantics({normalizedSource:changed,sourceRevision:2},plan.change.candidate,changed.indexOf("Subject"),"to-drawable");
  if(back.status!=="candidate")throw Error(JSON.stringify(back));
  expect(back.change.proposedSource).toBe(source);
  expect(await proveGeometryConstConversion(back.change,rust.evaluateInput,()=>true)).toEqual({status:"proven"});
