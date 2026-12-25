@@ -4061,6 +4061,7 @@ fn evaluate_document_input_with_graph_carry<const GRAPH_REQUEST: bool>(
             expected.is_empty().then_some(batch)
         });
     let mut state = EvaluationState {
+        actual_reads: Default::default(),
         schedule_journal: capture_schedule_receipt.then(schedule_journal::ScheduleJournal::new),
         local_loop_inspection,
         effective_style: source_effective_drawing_modifier_runtime,
@@ -4546,6 +4547,9 @@ fn evaluate_document_input_with_graph_carry<const GRAPH_REQUEST: bool>(
                 scalar_program.as_ref(),
             )
         });
+    if let Some(demand) = &module_demand_execution {
+        state.actual_reads = demand.receipts();
+    }
     if let (Some(demand), Some(graph)) = (
         module_demand_execution.as_mut(),
         conditional_dependency_graph.as_ref(),
@@ -5799,6 +5803,7 @@ fn evaluate_document_input_with_graph_carry<const GRAPH_REQUEST: bool>(
             Some(id) => id,
             None => continue,
         };
+        let _consumer = state.actual_reads.enter("element", &id);
         let current_source_order = scalar_mutation_resolver
             .as_ref()
             .map(|resolver| {
@@ -6235,7 +6240,6 @@ fn evaluate_document_input_with_graph_carry<const GRAPH_REQUEST: bool>(
                         resolver,
                         current_source_order,
                         &mut state,
-                        None,
                         None,
                         selection,
                     )
@@ -7285,7 +7289,7 @@ fn evaluate_document_input_with_graph_carry<const GRAPH_REQUEST: bool>(
                 .filter(|id| demand.is_sparse_instance(id))
                 .cloned(),
             &conditional_branch_selections,
-            || demand.generated_readers(),
+            || demand.actual_readers(),
             |kind, id, owner| demand.allows_withdrawal_endpoint(kind, id, owner),
         ),
         _ => HashSet::new(),
@@ -7460,6 +7464,9 @@ fn evaluate_document_input_with_graph_carry<const GRAPH_REQUEST: bool>(
                 return true;
             };
             let unavailable = unavailable_module_binding_ids.contains(binding_id)
+                || state
+                    .actual_reads
+                    .withdrawn_local(binding_id, &withdrawn_endpoints)
                 || entry
                     .get("versionId")
                     .and_then(Value::as_str)

@@ -126,6 +126,7 @@ fn split_consumes_selected_stage_and_publishes_near_side_to_drawable_owner() {
         "length": 20.0
     });
     let mut state = EvaluationState {
+        actual_reads: Default::default(),
         local_loop_inspection: None,
         effective_style: Default::default(),
         elements: vec![

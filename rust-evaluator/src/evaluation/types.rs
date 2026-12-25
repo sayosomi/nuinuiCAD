@@ -469,6 +469,7 @@ pub(crate) enum Token {
 }
 
 pub(crate) struct EvaluationState {
+    pub(crate) actual_reads: super::module_demand::ActualReads,
     pub(crate) local_loop_inspection: Option<super::local_loop_inspection::LocalLoopInspection>,
     pub(crate) effective_style:
         HashMap<ElementId, super::activity::EffectiveDrawingModifierRuntime>,
