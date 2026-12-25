@@ -171,7 +171,7 @@ export const projectModuleDemand = (
   }
   const demandedSeeds=new Set(seeds);
   const decide=(edge:TypedDependencyEdge):"follow"|"skip"|"reject"=>{
-    if(edge.generatedSelectionStage||edge.temporalCarryDemand&&!includeTemporalCarry)return "skip";
+    if(edge.generatedSelectionStage||edge.temporalCarryDemand&&!includeTemporalCarry||edge.moduleCarrySchedulingOwner&&sparse.has(edge.moduleCarrySchedulingOwner))return "skip";
     const isSparseCompletion = sparseCompletion(edge,sparse,sparseMembers);
     if(isSparseCompletion){
       if(!typedDependencyEdgeIsActive(edge,branchSelections))return "skip";

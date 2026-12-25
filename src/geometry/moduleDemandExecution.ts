@@ -89,7 +89,7 @@ export const createModuleDemandExecution=(options:EvaluateElementsOptions,elemen
   const carryBindingsByOwner=new Map<ElementId,string[]>();
   for(const [owner,control] of options.moduleForGroupExecutionOwnerByElementId??[]){
     const plan=options.bindingVersions?.immutableForGroups?.get(control.ownerStatementId);
-    const ids=plan?.carries.map(carry=>carry.bindingId).filter(id=>sparseBindings.has(id));
+    const ids=plan?[...plan.carries,...(plan.geometryCarries??[])].map(carry=>carry.bindingId).filter(id=>sparseBindings.has(id)):undefined;
     if(ids?.length)carryBindingsByOwner.set(owner,ids);
   }
   const carryFrameCounts=new Map<ElementId,number>();
@@ -280,7 +280,7 @@ export const createModuleDemandExecution=(options:EvaluateElementsOptions,elemen
     allowsGeometryValue:(entry:GeometryValueEntry)=>(!valuePaths.has(valueEndpoint(entry))||endpointDemanded(valueEndpoint(entry)))&&!pendingIndexSource(valueEndpoint(entry)),
     allowsBinding:(id:string)=>!sparseBindings.has(id)||requiredBindingIds.has(id),
     pendingIndices:()=>[...(projection?.pendingIndices.values()??[])],recordIndex,
-    allowsEdge:(edge:TypedDependencyEdge)=>!edge.generatedSelectionStage&&(!edge.demandIndexAlternatives||edge.demandIndexAlternatives.some(alternative=>
+    allowsEdge:(edge:TypedDependencyEdge)=>!edge.generatedSelectionStage&&!(edge.moduleCarrySchedulingOwner&&sparse.has(edge.moduleCarrySchedulingOwner))&&(!edge.demandIndexAlternatives||edge.demandIndexAlternatives.some(alternative=>
       alternative.every(({selector,ordinal})=>selectedOrdinal(selector)!==undefined&&(ordinal===undefined||selectedOrdinal(selector)===ordinal)))),
     allowsController:(id:string,source:string)=>!frameControllerIds.has(id)&&(projection?.pendingControllerIds.has(id)||
       (!pendingIndexSource(source)&&!valuePaths.has(source)&&!sparseBindings.has(source.replace(/^binding:/,""))&&endpointDemanded(source)))

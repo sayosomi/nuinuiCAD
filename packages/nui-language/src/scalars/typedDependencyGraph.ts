@@ -144,6 +144,8 @@ export type TypedDependencyEdge = {
   generatedSelectionStage?:true;
   /** A recurrence read is a prior-frame dependency, never a same-frame cycle. */
   temporalCarryDemand?:true;
+  moduleCarryDemandOnly?:true;
+  moduleCarrySchedulingOwner?:ElementId;
 };
 
 export type TypedTransformationDependency = {
@@ -1473,10 +1475,12 @@ export const buildTypedDependencyGraph = ({
   const edges: TypedDependencyEdge[] = [];
   // Scope demand provenance to the same compiler traversal that emits edges.
   // Capture it on deferred edges before leaving the current selection.
-  type DemandMetadata = Pick<TypedDependencyEdge, "demandIndexAlternatives" | "generatedOccurrenceDemands" | "temporalCarryDemand">;
+  type DemandMetadata = Pick<TypedDependencyEdge, "demandIndexAlternatives" | "generatedOccurrenceDemands" | "temporalCarryDemand" | "moduleCarryDemandOnly" | "moduleCarrySchedulingOwner">;
   const temporalEdges:TypedDependencyEdge[]=[];
   const temporalSeen=new Set<string>();
   let temporalCarryDemand=false;
+  let moduleCarryDemandOnly=false;
+  let moduleCarrySchedulingOwner:ElementId|undefined;
   let demandRequirements: readonly ModuleDemandIndexRequirement[] = [];
   const withDemandRequirements = <T>(requirements:readonly ModuleDemandIndexRequirement[],run:()=>T):T=>{
     if(!requirements.length)return run();
@@ -1487,7 +1491,7 @@ export const buildTypedDependencyGraph = ({
   const withDemandIndex=<T>(requirement:ModuleDemandIndexRequirement|undefined,run:()=>T):T=>
     withDemandRequirements(requirement?[requirement]:[],run);
   const demandMetadata = (): DemandMetadata => ({...(demandRequirements.length
-    ? {demandIndexAlternatives:[demandRequirements]} : {}),...(temporalCarryDemand?{temporalCarryDemand:true as const}:{})});
+    ? {demandIndexAlternatives:[demandRequirements]} : {}),...(temporalCarryDemand?{temporalCarryDemand:true as const}:{}),...(moduleCarryDemandOnly?{moduleCarryDemandOnly:true as const}:{}),...(moduleCarrySchedulingOwner?{moduleCarrySchedulingOwner}:{})});
   const indexSelector = (from: TypedDependencyEndpoint, valueId: string, length:number|null,expression: TypedScalarExpression | null | undefined, namespace?: string): ModuleDemandIndex | undefined =>
     expression ? {
       id: encodeIdentityTuple([endpointId(from),namespace??"",valueId,String(expression.span.start),String(expression.span.end)]),
@@ -1521,12 +1525,20 @@ export const buildTypedDependencyGraph = ({
   } & DemandMetadata> = [];
   const seen = new Map<string, number>();
   const add = (edge: TypedDependencyEdge, occurrenceNamespace?: string, activationIsScoped = false) => {
-    if(demandRequirements.length||temporalCarryDemand)edge = {...demandMetadata(),...edge};
+    if(demandRequirements.length||temporalCarryDemand||moduleCarryDemandOnly||moduleCarrySchedulingOwner)edge = {...demandMetadata(),...edge};
+    const carryTarget=(edge.to as TypedDependencyEndpoint&{carryBindingId?:string}).carryBindingId;
+    if(carryTarget){
+      const owner={...edge.to} as TypedDependencyEndpoint&{carryBindingId?:string};delete owner.carryBindingId;
+      // Preserve the ordinary loop-owner readiness edge, and supply the
+      // exact binding read only to selective execution.
+      add({...edge,to:{kind:"binding",id:carryTarget,name:carryTarget,statementIndex:owner.statementIndex,span:null},moduleCarryDemandOnly:true},occurrenceNamespace,activationIsScoped);
+      edge={...edge,to:owner};
+    }
     const scopedEdge = edge.activation && !activationIsScoped
       ? { ...edge, activation: scopeActivationToSource(edge.activation, edge.from, occurrenceNamespace) }
       : edge;
     const key=typedDependencyEdgeIdentity(scopedEdge);
-    if(scopedEdge.temporalCarryDemand){
+    if(scopedEdge.temporalCarryDemand||scopedEdge.moduleCarryDemandOnly){
       // Preserve alternative occurrence selectors as distinct rows. Temporal
       // edges must not enter the ordinary graph's SCC or readiness census.
       const temporalKey=encodeIdentityTuple([key,JSON.stringify(scopedEdge.demandIndexAlternatives??[]),JSON.stringify(scopedEdge.generatedOccurrenceDemands??[])]);
@@ -2199,8 +2211,11 @@ export const buildTypedDependencyGraph = ({
     add({ kind: "geometry", from, to, span: null, requiredness: guards.length ? "conditional" : "required",
       ...(guards.length ? { activation: { guards } } : {}) }, namespace);
   };
-  const geometryBindingEndpoint = (bindingId: string) => geometryCarryOwnerByBindingId.get(bindingId) ??
-    (bindingAnalysis?.catalog.bindingsById.has(bindingId) ? bindingEndpoint(bindingAnalysis, bindingId) : undefined);
+  const geometryBindingEndpoint = (bindingId: string) => {
+    const owner=geometryCarryOwnerByBindingId.get(bindingId);
+    if(owner&&moduleBindingOwnerById?.has(bindingId))return {...owner,carryBindingId:bindingId};
+    return owner??(bindingAnalysis?.catalog.bindingsById.has(bindingId) ? bindingEndpoint(bindingAnalysis, bindingId) : undefined);
+  };
   if (bindingAnalysis) for (const statement of scalarProgram?.statements ?? []) {
     const from = bindingEndpoint(bindingAnalysis, statement.bindingId);
     for (const reference of geometryPropertiesIn(statement.declaration.initializer, { collections: scalarCollectionsById })) {
@@ -2227,6 +2242,9 @@ export const buildTypedDependencyGraph = ({
       moduleExecutionStatement?.executionUnitStatementIndex ?? elementStatementIndex.get(ownerElementId) ?? 0
     );
     for (const carry of plan.geometryCarries ?? []) {
+      const call=moduleBindingOwnerById?.get(carry.bindingId);
+      const carryEndpoint:TypedDependencyEndpoint={kind:"binding",id:carry.bindingId,name:carry.bindingId,statementIndex:from.statementIndex,span:null};
+      const addSeed=(from:TypedDependencyEndpoint)=>{
       const target = carry.initializerTarget;
       const namespace = `${plan.ownerStatementId}:${carry.bindingId}:initializer`;
       if (target.kind === "geometryValue") {
@@ -2261,6 +2279,14 @@ export const buildTypedDependencyGraph = ({
           requiredness: "required",
           occurrenceNamespace: namespace
         });
+      }
+      };
+      moduleCarrySchedulingOwner=call;
+      try{addSeed(from);}finally{moduleCarrySchedulingOwner=undefined;}
+      if(call){
+        moduleCarryDemandOnly=true;
+        try{addSeed(carryEndpoint);add({kind:"geometry",from:carryEndpoint,to:from,span:null,requiredness:"required"});}
+        finally{moduleCarryDemandOnly=false;}
       }
     }
   }
@@ -2706,9 +2732,10 @@ export const buildTypedDependencyGraph = ({
   const addImmutableGeometryCarryPlanDependencies = (
     plan: ImmutableForGroupPlan,
     ownerElementId: ElementId,
-    carry: NonNullable<ImmutableForGroupPlan["geometryCarries"]>[number]
+    carry: NonNullable<ImmutableForGroupPlan["geometryCarries"]>[number],
+    precise=false
   ) => {
-    const from = elementEndpoint(
+    const from:TypedDependencyEndpoint = precise?{kind:"binding",id:carry.bindingId,name:carry.bindingId,statementIndex:elementStatementIndex.get(ownerElementId)??0,span:null}:elementEndpoint(
       elementsById,
       ownerElementId,
       elementStatementIndex.get(ownerElementId) ?? 0
@@ -2736,12 +2763,12 @@ export const buildTypedDependencyGraph = ({
       }
       if (target.kind === "geometryCarry" || target.kind === "geometryValueForBinder") {
         const bindingId = target.kind === "geometryCarry" ? target.bindingId : target.binderId;
-        if (loopCarryBindingIds.has(bindingId)) return;
+        if (loopCarryBindingIds.has(bindingId)&&!precise||bindingId===carry.bindingId) return;
         const to = geometryBindingEndpoint(bindingId);
         if (!to) return;
         // Nested body carries are produced inside this loop; enclosing carries
         // are its incoming immutable views. Neither waits for the whole owner.
-        if (to.kind === "element" && (to.id === ownerElementId ||
+        if (!precise&&to.kind === "element" && (to.id === ownerElementId ||
             targetIsOwnedByLoop(to.id) || targetIsOwnedByLoop(ownerElementId, to.id))) return;
         add({
           kind: "geometry",
@@ -2766,7 +2793,7 @@ export const buildTypedDependencyGraph = ({
             span: null, requiredness: guards.length ? "conditional" : "required",
             ...(guards.length ? { activation: { guards } } : {}) }, namespace);
         }
-        if (!targetIsOwnedByLoop(target.templateElementId)) deferredStageEdges.push({...demandMetadata(),
+        if (precise||!targetIsOwnedByLoop(target.templateElementId)) deferredStageEdges.push({...demandMetadata(),
           kind: "geometry",
           from,
           ownerId: target.templateElementId,
@@ -2779,7 +2806,7 @@ export const buildTypedDependencyGraph = ({
         if (target.index) addScalarProgramDependencies(from, target.index, guards, namespace);
         return;
       }
-      if (targetIsOwnedByLoop(target.statementId)) return;
+      if (!precise&&targetIsOwnedByLoop(target.statementId)) return;
       deferredStageEdges.push({...demandMetadata(),
         kind: "geometry",
         from,
@@ -2843,11 +2870,11 @@ export const buildTypedDependencyGraph = ({
         for (const dependency of geometryValueProgramDependencies(entry)) {
           const mergedGuards = [...guards, ...dependency.guards];
           if (dependency.kind === "scalar") {
-            addScalarProgramDependencies(from, dependency.expression, mergedGuards, namespace, loopCarryBindingIds,geometryScalarDependencyKind(dependency));
+            addScalarProgramDependencies(from, dependency.expression, mergedGuards, namespace, precise?new Set([carry.bindingId]):loopCarryBindingIds,geometryScalarDependencyKind(dependency));
           } else if (dependency.kind === "collection") {
             addGeometryInputTargetDependency(from, dependency.target, mergedGuards, namespace);
           } else {
-            addProgramTargetDependency(from, dependency.target, mergedGuards, namespace, loopCarryBindingIds);
+            addProgramTargetDependency(from, dependency.target, mergedGuards, namespace, precise?new Set([carry.bindingId]):loopCarryBindingIds);
           }
         }
         return;
@@ -2882,7 +2909,13 @@ export const buildTypedDependencyGraph = ({
       }
     }
     for (const carry of plan.geometryCarries ?? []) {
-      addImmutableGeometryCarryPlanDependencies(plan, ownerElementId, carry);
+      const call=moduleBindingOwnerById?.get(carry.bindingId);
+      moduleCarrySchedulingOwner=call;
+      try{addImmutableGeometryCarryPlanDependencies(plan,ownerElementId,carry);}finally{moduleCarrySchedulingOwner=undefined;}
+      if(call){
+        temporalCarryDemand=true;
+        try{addImmutableGeometryCarryPlanDependencies(plan,ownerElementId,carry,true);}finally{temporalCarryDemand=false;}
+      }
     }
   }
   for (const entry of geometryValueProgram ?? []) {
@@ -2923,6 +2956,8 @@ export const buildTypedDependencyGraph = ({
       requiredness: deferred.requiredness,
       ...(deferred.activation ? { activation: deferred.activation } : {}),
       ...(deferred.temporalCarryDemand?{temporalCarryDemand:true as const}:{}),
+      ...(deferred.moduleCarryDemandOnly?{moduleCarryDemandOnly:true as const}:{}),
+      ...(deferred.moduleCarrySchedulingOwner?{moduleCarrySchedulingOwner:deferred.moduleCarrySchedulingOwner}:{}),
       ...(deferred.demandIndexAlternatives ? {demandIndexAlternatives:deferred.demandIndexAlternatives}:{})
     }, deferred.occurrenceNamespace);
   }
@@ -2983,6 +3018,8 @@ export const buildTypedDependencyGraph = ({
       span:null,requiredness:deferred.requiredness,
       ...(deferred.activation?{activation:deferred.activation}:{}),
       ...(deferred.temporalCarryDemand?{temporalCarryDemand:true as const}:{}),
+      ...(deferred.moduleCarryDemandOnly?{moduleCarryDemandOnly:true as const}:{}),
+      ...(deferred.moduleCarrySchedulingOwner?{moduleCarrySchedulingOwner:deferred.moduleCarrySchedulingOwner}:{}),
       ...(deferred.demandIndexAlternatives?{demandIndexAlternatives:deferred.demandIndexAlternatives}:{}),
       ...(deferred.generatedOccurrenceDemands?{generatedOccurrenceDemands:deferred.generatedOccurrenceDemands.flatMap(request=>
         (deferred.demandIndexAlternatives??[[]]).map(requirements=>({...request,requirements})))}:{})
@@ -2998,6 +3035,8 @@ export const buildTypedDependencyGraph = ({
       requiredness: deferred.requiredness,
       ...(deferred.activation ? { activation: deferred.activation } : {}),
       ...(deferred.temporalCarryDemand?{temporalCarryDemand:true as const}:{}),
+      ...(deferred.moduleCarryDemandOnly?{moduleCarryDemandOnly:true as const}:{}),
+      ...(deferred.moduleCarrySchedulingOwner?{moduleCarrySchedulingOwner:deferred.moduleCarrySchedulingOwner}:{}),
       ...(deferred.demandIndexAlternatives ? {demandIndexAlternatives:deferred.demandIndexAlternatives}:{})
     }, deferred.occurrenceNamespace);
     add({
@@ -3009,6 +3048,8 @@ export const buildTypedDependencyGraph = ({
       requiredness: deferred.requiredness,
       ...(deferred.activation ? { activation: deferred.activation } : {}),
       ...(deferred.temporalCarryDemand?{temporalCarryDemand:true as const}:{}),
+      ...(deferred.moduleCarryDemandOnly?{moduleCarryDemandOnly:true as const}:{}),
+      ...(deferred.moduleCarrySchedulingOwner?{moduleCarrySchedulingOwner:deferred.moduleCarrySchedulingOwner}:{}),
       ...(deferred.demandIndexAlternatives ? {demandIndexAlternatives:deferred.demandIndexAlternatives}:{})
     }, deferred.occurrenceNamespace);
   }
@@ -3528,7 +3569,7 @@ export const buildTypedDependencyGraph = ({
     // explicit calculation-only request will transport this role separately.
     if (edge.moduleCompletion !== undefined)
       Object.defineProperty(edge, "moduleCompletion", { value: edge.moduleCompletion, enumerable: false });
-    for(const field of ["demandIndexAlternatives","generatedOccurrenceDemands","generatedSelectionStage"] as const)
+    for(const field of ["demandIndexAlternatives","generatedOccurrenceDemands","generatedSelectionStage","moduleCarrySchedulingOwner"] as const)
       if(edge[field]!==undefined)Object.defineProperty(edge,field,{value:edge[field],enumerable:false});
     const direct = directByEndpointId.get(endpointId(edge.from)) ?? [];
     direct.push(edge); directByEndpointId.set(endpointId(edge.from), direct);

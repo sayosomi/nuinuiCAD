@@ -3313,6 +3313,7 @@ export const evaluateElements = (
       };
       const initializeGeometryCarries = () => {
         for (const carry of immutableForGroupPlan?.geometryCarries ?? []) {
+          if(moduleDemand&&!moduleDemand.allowsBinding(carry.bindingId))continue;
           const initial = resolveGeometryTargetForEvaluation(
             carry.initializerTarget,
             sourceOrder,
@@ -3483,6 +3484,7 @@ export const evaluateElements = (
         const snapshot = new Map(geometryCarryValues);
         const nextValues = new Map<BindingId, GeometryBuiltinTargetLookupResult>();
         for (const carry of immutableForGroupPlan.geometryCarries) {
+          if(moduleDemand&&!moduleDemand.allowsBinding(carry.bindingId))continue;
           const selectedTarget = selectGeometryCarryTarget(carry.nextTarget, carry.nextSourceOrder, incomingBindings);
           let resolvedTarget: import("@nuinuicad/nui-language").ScalarExpressionResolvedGeometryTarget | undefined;
           if (selectedTarget?.kind === "geometryValueConstruction") {
@@ -3883,7 +3885,7 @@ export const evaluateElements = (
         let expressionProbe: ReturnType<typeof createLocalLoopExpressionProbe> | undefined;
         const runOrderedForGroup = () => runOrderedGeometryForGroup!({
           ownerStatementId: mutationOwner.ownerStatementId,
-          ...(moduleDemand&&immutableForGroupPlan?.carries.length ? {beforeCarryCommit:(ordinal:number,evaluate:(expression:TypedScalarExpression)=>ScalarEvaluation)=>
+          ...(moduleDemand&&(immutableForGroupPlan?.carries.length||immutableForGroupPlan?.geometryCarries?.length) ? {beforeCarryCommit:(ordinal:number,evaluate:(expression:TypedScalarExpression)=>ScalarEvaluation)=>
             moduleDemand.carryFrameReceipt(sourceForGroup.id,ordinal,evaluate)}:{}),
           frameDemands:moduleDemand?.frameDemands((sourceElement??element).id)??moduleDemand?.nestedFrameDemands((sourceElement??element).id,
             ancestorOccurrencePath,forGroupGeneratedRows,iterationValues.length),

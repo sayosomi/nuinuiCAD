@@ -307,6 +307,9 @@ impl ScalarMutationResolver<'_> {
             }
             let resolver = self.for_group_binding_resolver(environment);
             for carry in &plan.geometry_carries {
+                if !self.module_binding_is_demanded(&carry.binding_id) {
+                    continue;
+                }
                 let mut target = None;
                 let resolved = resolve_for_group_geometry_carry_target_with_receipt(
                     state,
@@ -487,7 +490,7 @@ impl ScalarMutationResolver<'_> {
         let mut selected_generated_occurrence = false;
         let geometry_next_values = plan
             .geometry_carries
-            .iter()
+            .iter().filter(|carry|self.module_binding_is_demanded(&carry.binding_id))
             .map(|carry| {
                 let selected_plan = self.select_geometry_carry_target(
                     &carry.next,

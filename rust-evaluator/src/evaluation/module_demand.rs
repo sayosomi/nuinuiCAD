@@ -219,6 +219,11 @@ impl ModuleDemandExecution {
                         .carries
                         .iter()
                         .map(|carry| carry.binding_id.clone())
+                        .chain(
+                            plan.geometry_carries
+                                .iter()
+                                .map(|carry| carry.binding_id.clone()),
+                        )
                         .filter(|id| sparse_bindings.contains(id))
                         .collect::<Vec<_>>();
                     if !ids.is_empty() {
