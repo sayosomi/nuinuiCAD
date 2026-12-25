@@ -155,5 +155,40 @@ it("#2941 existing Source inspection can demand just a selected local range scal
    const result=await service.evaluateCurrent({...request,localLoopInspection:{caret,selector}});
    expect(result?.evaluation.localLoopInspectionResult?.rows.map(row=>row.value)).toEqual([{kind:"number",value:12},{kind:"number",value:13}]);
    expect(result?.evaluation.errors).toEqual([]);
+   if(selector.selected.kind!=="const-name"&&selector.selected.kind!=="const-expression")throw Error("expected selected local const");
+   const reference=evaluateElements(compiled.document.elements,{...buildEvaluationOptions({compiledDocument:compiled,evaluationLimitIndex:compiled.document.evaluationLimitIndex}),
+      localLoopInspectionSelector:selector,calculationOnlyQueryEndpointId:`binding:${selector.selected.bindingId}`});
+   expect(reference.localLoopInspectionResult?.rows.map(row=>row.value)).toEqual([{kind:"number",value:12},{kind:"number",value:13}]);
+   expect(reference.errors).toEqual([]);
  }finally{service.dispose();}
+});
+
+
+it("#2941 a failing additional Reveal does not invalidate the ordinary frame or choose an ambiguous instance",async()=>{
+ const source=`nui 1
+module M(x:number,bad:number){
+ point P=coordinate(x:x,y:0)
+ point Broken=coordinate(x:bad,y:0)
+ export {P,Broken}
+}
+instance I=M(x:3,bad:1/0)
+point Read=offset(from:I.P,dx:1,dy:0)`;
+ const compile=compileFreshCanonicalText(source,true,true);expect(compile.diagnostics).toEqual([]);const compiled=compile.doc;if(!isLastGoodDslDocument(compiled))throw Error("invalid fixture");
+ const elements=compiled.document.elements,id=(name:string)=>elements.find(element=>element.name===name)!.id;
+ const marked={...compiled,moduleMaterialization:{...compiled.moduleMaterialization!,calculationOnlyInstanceIds:new Set([id("I")])}};
+ const base=buildEvaluationOptions({compiledDocument:marked,evaluationLimitIndex:marked.document.evaluationLimitIndex});
+ const ordinary=()=>evaluatePreparedRust(prepareRustEvaluation(elements,base),rust.evaluateInput);
+ const before=await ordinary();expect(before.computedGeometry.get(id("Read"))).toMatchObject({kind:"point",x:4,y:0});
+ const selected=queryDslCanvasRevealSourceTarget({compiled:marked,source:{normalizedSource:source,sourceRevision:marked.spans.sourceMap.sourceRevision},position:source.indexOf("Broken=coordinate")+1});
+ if(selected.status!=="resolved")throw Error("expected current target");
+ expect(await resolveCalculationOnlyReveal(marked,selected.target,rust.evaluateInput,()=>true)).toEqual({status:"unavailable"});
+ const after=await ordinary();expect(after.computedGeometry).toEqual(before.computedGeometry);expect(after.errors).toEqual([]);
+ const multipleSource=source+"\ninstance J=M(x:8,bad:1/0)";
+ const many=compileFreshCanonicalText(multipleSource,true,true).doc;if(!isLastGoodDslDocument(many))throw Error("invalid fixture");
+ many.moduleMaterialization!.calculationOnlyInstanceIds=new Set(many.document.elements.filter(element=>element.name==="I"||element.name==="J").map(element=>element.id));
+ const ambiguous=queryDslCanvasRevealSourceTarget({compiled:many,source:{normalizedSource:multipleSource,sourceRevision:many.spans.sourceMap.sourceRevision},position:multipleSource.indexOf("P=coordinate")+1});
+ if(ambiguous.status!=="resolved")return; // the existing Source selector may reject ambiguity before projection.
+ let calls=0;
+ expect(await resolveCalculationOnlyReveal(many,ambiguous.target,async input=>{calls++;return rust.evaluateInput(input)},()=>true)).toEqual({status:"ordinary"});
+ expect(calls).toBe(0);
 });
