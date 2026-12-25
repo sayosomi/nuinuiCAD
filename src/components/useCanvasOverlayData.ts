@@ -195,7 +195,7 @@ export const useCanvasOverlayData = ({
     const eligible = canvasSelectionEligibleElementIds({
       elements, evaluation, moduleMaterialization, showCanvasPoints: true, canvasLayerPresentation
     });
-    const parameterChoicesFor = elementDragParameterChoicesFor(elements, evaluation);
+    const parameterChoicesFor = elementDragParameterChoicesFor(elements, evaluation, compiledDocument);
     const supports = (element: CadElement, target: ElementDragProofTarget) => {
       if (!eligible.has(element.id) || excludedInteractionElementIds?.has(element.id)) return false;
       return parameterChoicesFor(target).some(keys => draggableSourceProof(element, keys));
@@ -223,7 +223,7 @@ export const useCanvasOverlayData = ({
       }
     }
     return { pointIds, handleIds, curveIds };
-  }, [canvasLayerPresentation, draggableSourceProof, elements, evaluation, excludedInteractionElementIds, moduleMaterialization]);
+  }, [canvasLayerPresentation, compiledDocument, draggableSourceProof, elements, evaluation, excludedInteractionElementIds, moduleMaterialization]);
   const ordinarySelectionEligibleIds = useMemo(() => canvasSelectionEligibleElementIds({
     elements, evaluation, moduleMaterialization, showCanvasPoints, canvasLayerPresentation
   }), [canvasLayerPresentation, elements, evaluation, moduleMaterialization, showCanvasPoints]);

@@ -56,7 +56,7 @@ const exercise=async (role:string,statement:string,fields:readonly string[],hand
  });
  expect(geometryDragSourceProofFor(current.doc,"root")(target,keys)).toBe(true);
  const moved=handle?moveBezierHandleByDeltaInElements(elements,target.id,{dx:7,dy:5,role:handle,intermediatePointId:id,baseEvaluation:before}):
- movePointElementByDeltaInElements(elements,target.id,{dx:7,dy:5,baseEvaluation:before});
+ movePointElementByDeltaInElements(elements,target.id,{dx:7,dy:5,baseEvaluation:before,dragCompiledDocument:current.doc});
  expect(moved).not.toBeNull();
  const next=moved!.find(e=>e.id===target.id)!;
  for(const key of keys)expect(getParameterValue(next,key),key).not.toEqual(getParameterValue(target,key));
@@ -80,4 +80,40 @@ it.each(curveCases)("#2949 actual Rust Bézier handle drag and exact source patc
 afterAll(()=>{
  const expected=valueOperationArgumentLedger.flatMap(row=>["point-drag","bezier-drag"].flatMap(op=>row.operations[op as "point-drag"|"bezier-drag"].evidence==="rust-"+op?[row.id+"/"+op]:[]));
  expect([...earned].sort()).toEqual(expected.sort());
+});
+
+it("#2949 tangent drag uses compiler-selected pre-rotation rail instead of its final drawing",async()=>{
+ const source=prefix+"point Target = tangentOffset(line: Rail, base: A, angle: 90, distance: 10)\nmove Rail(from: (0, 0), to: (0, 0), angleDeg: 90)";
+ const current=compileFreshCanonicalText(source,true,true);
+ expect(current.diagnostics).toEqual([]);
+ const elements=current.doc.document.elements;
+ const target=elements.find(e=>e.name==="Target")!,rail=elements.find(e=>e.name==="Rail")!;
+ const evaluate=async(doc:typeof current.doc)=>{
+   const prepared=prepareRustEvaluation(doc.document.elements,buildEvaluationOptions({compiledDocument:doc,evaluationLimitIndex:undefined}));
+   expect(prepared.rustEligible).toBe(true);
+   const result=await evaluatePreparedRust(prepared,input=>rust.evaluateInput(input));
+   expect(result.errors).toEqual([]);return result;
+ };
+ const before=await evaluate(current.doc);
+ expect(current.doc.geometryInputTargetsByElementId?.get(target.id)?.get("baseLineId")).toMatchObject({kind:"drawable",elementId:rail.id,stagePath:["base"]});
+ expect(before.computedGeometry.get(target.id)).toMatchObject({kind:"point",y:10});
+ const moved=movePointElementByDeltaInElements(elements,target.id,{dx:5,dy:0,baseEvaluation:before,dragCompiledDocument:current.doc});
+ expect(moved).not.toBeNull();
+ const next=moved!.find(e=>e.id===target.id)!;
+ expect(getParameterValue(next,"tangentAngleDeg")).toBeCloseTo(63.43494882292201,8);
+ const commit=commitModelBridge(current,{...current.doc.document,elements:moved!});
+ if(commit.status!=="committed")throw Error(JSON.stringify(commit));
+ const after=await evaluate(commit.value.doc);
+ const point=after.computedGeometry.get(target.id);
+ expect(point?.kind).toBe("point");
+ if(point?.kind!=="point")throw Error("missing point");
+ expect(point.x).toBeCloseTo(5,8);expect(point.y).toBeCloseTo(10,8);
+ const forgedTarget={kind:"drawable" as const,elementId:rail.id,geometryType:"line" as const,stagePath:["$prefix:99999"]};
+ const forgedMap=new Map(current.doc.geometryInputTargetsByElementId);
+ forgedMap.set(target.id,new Map([["baseLineId",forgedTarget]]));
+ const runtime=current.doc.moduleGeometryRuntime;
+ const runtimeMap=new Map(runtime?.geometryInputTargetsByRuntimeElementId);
+ runtimeMap.set(target.id,new Map([["baseLineId",forgedTarget]]));
+ const forged={...current.doc,geometryInputTargetsByElementId:forgedMap,...(runtime?{moduleGeometryRuntime:{...runtime,geometryInputTargetsByRuntimeElementId:runtimeMap}}:{})};
+ expect(movePointElementByDeltaInElements(elements,target.id,{dx:5,dy:0,baseEvaluation:before,dragCompiledDocument:forged})).toBeNull();
 });

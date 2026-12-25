@@ -1,5 +1,5 @@
 import type { BezierHandleRole } from "../model/elementDragTransforms";
-import type { ElementActivity } from "@nuinuicad/nui-language";
+import type { ElementActivity, CompiledDslDocument } from "@nuinuicad/nui-language";
 import type { DocumentMutationResult } from "../state/cadDocumentStore";
 import type {
   MeasurementInsertMode,
@@ -204,6 +204,7 @@ export type CommandContext = {
   commitMode?: "preview" | "commit";
   baseElements?: CadElement[];
   baseEvaluation?: EvaluationResult;
+  dragCompiledDocument?: CompiledDslDocument;
   parameterKey?: string;
   numericExpression?: string;
   numericReferenceExpression?: string;

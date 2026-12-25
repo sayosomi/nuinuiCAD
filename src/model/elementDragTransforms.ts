@@ -5,7 +5,7 @@ import {
   tangentAtPointOnLineLikeGeometry
 } from "../geometry/linePaths";
 import { addToNumericValue } from "../geometry/numericExpressions";
-import { setNumericParameterOrLocalVariable } from "@nuinuicad/nui-language";
+import { setNumericParameterOrLocalVariable, type CompiledDslDocument } from "@nuinuicad/nui-language";
 import type {
   CadElement,
   ComputedBezierCurve,
@@ -31,6 +31,7 @@ type DragDeltaOptions = {
   angleLocked?: boolean;
   distanceLocked?: boolean;
   baseEvaluation?: EvaluationResult;
+  dragCompiledDocument?: CompiledDslDocument;
 };
 
 type BezierHandleDragDeltaOptions = DragDeltaOptions & {
@@ -59,32 +60,50 @@ const normalizeDegrees = (degrees: number) => ((degrees % 360) + 360) % 360;
 type DragEvaluationContext = {
   evaluation: EvaluationResult;
   elementsById: Map<ElementId, CadElement>;
+  compiled?: CompiledDslDocument;
 };
 
 const dragEvaluationContext = (
   sourceElements: CadElement[],
-  baseEvaluation?: EvaluationResult
+  baseEvaluation?: EvaluationResult,
+  compiled?: CompiledDslDocument
 ): DragEvaluationContext => ({
   evaluation: baseEvaluation ?? evaluateElements(sourceElements),
-  elementsById: new Map(sourceElements.map((item) => [item.id, item]))
+  elementsById: new Map(sourceElements.map((item) => [item.id, item])), compiled
 });
 
-const polarOffsetDragTarget = (element: Extract<CadElement, { type: "polarOffsetPoint" }>, context: DragEvaluationContext) => {
-  const { evaluation, elementsById } = context;
-  const point = runtimeDrawableAtStage(evaluation,element.id);
-  const fromAnchor = pointAnchorForElement(element);
-  const fromPointId = fromAnchor ? anchorReferenceElementId(fromAnchor) : null;
-  const fromGeometry = fromPointId ? runtimeDrawableAtStage(evaluation,fromPointId,fromAnchor&&"stagePath" in fromAnchor?fromAnchor.stagePath:undefined) : null;
-  const fromPoint =
-    fromAnchor?.mode === "derived"
-      ? resolveDerivedPoint(
-          fromGeometry ?? undefined,
-          fromAnchor.pointKey,
-          elementsById
-        )
-      : fromGeometry;
-  return isComputedPoint(point) && isComputedPoint(fromPoint) ? { point, fromPoint } : null;
+/** Compiler-selected input stage, not a lookup by mutable drawable name/id alone.
+ * Legacy model-only callers without a compiler snapshot retain their authored anchor. */
+const dragInputDrawable=(context:DragEvaluationContext,element:CadElement,key:string,id:string|null,stagePath?:readonly string[],pointKey?:string)=>{
+  if(!id)return null;
+  const compiled=context.compiled;
+  const target=compiled?.moduleGeometryRuntime?.geometryInputTargetsByRuntimeElementId.get(element.id)?.get(key) ??
+    compiled?.geometryInputTargetsByElementId?.get(element.id)?.get(key);
+  if(target){
+    if(!("kind" in target)||target.kind!=="drawable"||target.elementId!==id||target.pointKey!==pointKey)return null;
+    return runtimeDrawableAtStage(context.evaluation,target.elementId,target.stagePath);
+  }
+  return runtimeDrawableAtStage(context.evaluation,id,stagePath);
+};
 
+const computedPointForAnchor=(anchor:PointAnchor,context:DragEvaluationContext,element:CadElement,key:string)=>{
+  const geometry=dragInputDrawable(context,element,key,anchorReferenceElementId(anchor), "stagePath" in anchor?anchor.stagePath:undefined,anchor.mode==="derived"?anchor.pointKey:undefined);
+  if(anchor.mode==="derived")return resolveDerivedPoint(geometry??undefined,anchor.pointKey,context.elementsById);
+  return geometry;
+};
+
+export const divisionDragAnchors=(element:Extract<CadElement,{type:"divisionPoint"}>,elements:CadElement[],evaluation:EvaluationResult,compiled?:CompiledDslDocument)=>{
+  const context=dragEvaluationContext(elements,evaluation,compiled);
+  const start=computedPointForAnchor(element.startPoint,context,element,"startPoint");
+  const end=computedPointForAnchor(element.endPoint,context,element,"endPoint");
+  return isComputedPoint(start)&&isComputedPoint(end)?{start,end}:null;
+};
+
+const polarOffsetDragTarget = (element: Extract<CadElement, { type: "polarOffsetPoint" }>, context: DragEvaluationContext) => {
+  const point = runtimeDrawableAtStage(context.evaluation,element.id);
+  const fromAnchor = pointAnchorForElement(element);
+  const fromPoint=fromAnchor?computedPointForAnchor(fromAnchor,context,element,"fromPoint"):null;
+  return isComputedPoint(point) && isComputedPoint(fromPoint) ? { point, fromPoint } : null;
 };
 
 const movePolarOffsetPointByDelta = ({
@@ -162,19 +181,9 @@ const divisionPointDragTarget = ({
   element: Extract<CadElement, { type: "divisionPoint" }>;
   context: DragEvaluationContext;
 }) => {
-  const { evaluation, elementsById } = context;
-  const point = runtimeDrawableAtStage(evaluation,element.id);
-  const startGeometry = runtimeDrawableAtStage(evaluation,anchorReferenceElementId(element.startPoint)??"","stagePath" in element.startPoint?element.startPoint.stagePath:undefined);
-  const endGeometry = runtimeDrawableAtStage(evaluation,anchorReferenceElementId(element.endPoint)??"","stagePath" in element.endPoint?element.endPoint.stagePath:undefined);
-  const start =
-    element.startPoint.mode === "derived"
-      ? resolveDerivedPoint(startGeometry ?? undefined, element.startPoint.pointKey, elementsById)
-      : startGeometry;
-  const end =
-    element.endPoint.mode === "derived"
-      ? resolveDerivedPoint(endGeometry ?? undefined, element.endPoint.pointKey, elementsById)
-      : endGeometry;
-
+  const point = runtimeDrawableAtStage(context.evaluation,element.id);
+  const start=computedPointForAnchor(element.startPoint,context,element,"startPoint");
+  const end=computedPointForAnchor(element.endPoint,context,element,"endPoint");
   if (!isComputedPoint(point) || !isComputedPoint(start) || !isComputedPoint(end)) return null;
   const baseVector = { x: end.x - start.x, y: end.y - start.y };
   const baseLength = Math.hypot(baseVector.x, baseVector.y);
@@ -211,23 +220,11 @@ const moveDivisionPointByDelta = ({
   return setNumericParameterOrLocalVariable(element, "ratio", projectedDistance / baseLength);
 };
 
-const computedPointForAnchor = (
-  anchor: PointAnchor,
-  context: DragEvaluationContext
-) => {
-  const { evaluation, elementsById } = context;
-  const geometry = runtimeDrawableAtStage(evaluation,anchorReferenceElementId(anchor)??"",anchor&&"stagePath" in anchor?anchor.stagePath:undefined);
-  if (anchor.mode === "derived") {
-    return resolveDerivedPoint(geometry ?? undefined, anchor.pointKey, elementsById);
-  }
-  return geometry;
-};
-
 const tangentOffsetDragTarget = (element: Extract<CadElement, { type: "lineTangentOffsetPoint" }>, context: DragEvaluationContext) => {
   const { evaluation } = context;
   const point = runtimeDrawableAtStage(evaluation,element.id);
-  const baseLine = runtimeDrawableAtStage(evaluation,element.baseLineId);
-  const basePoint = computedPointForAnchor(element.basePoint, context);
+  const baseLine = dragInputDrawable(context,element,"baseLineId",element.baseLineId);
+  const basePoint = computedPointForAnchor(element.basePoint, context, element, "basePoint");
   if (!isComputedPoint(point) || !isComputedPoint(basePoint) || !baseLine || !isLineLikeGeometry(baseLine)) {
     return null;
   }
@@ -310,14 +307,14 @@ const moveLineTangentOffsetPointByDelta = ({
 export const movePointElementByDeltaInElements = (
   elements: CadElement[],
   elementId: ElementId,
-  { dx = 0, dy = 0, angleLocked, distanceLocked, baseEvaluation }: DragDeltaOptions
+  { dx = 0, dy = 0, angleLocked, distanceLocked, baseEvaluation, dragCompiledDocument }: DragDeltaOptions
 ) => {
   if (dx === 0 && dy === 0) return null;
 
   let didMove = false;
   let context: DragEvaluationContext | null = null;
   const getContext = () => {
-    context ??= dragEvaluationContext(elements, baseEvaluation);
+    context ??= dragEvaluationContext(elements, baseEvaluation, dragCompiledDocument);
     return context;
   };
   const nextElements = elements.map((element) => {
@@ -493,8 +490,8 @@ export type ElementDragProofTarget =
  * Unlike drag preview, this does not evaluate, build a patch, or guess a
  * delta. A single resolver shares its lookup across all displayed targets.
  */
-export const elementDragParameterChoicesFor = (elements: CadElement[], evaluation: EvaluationResult) => {
-  const context = dragEvaluationContext(elements, evaluation);
+export const elementDragParameterChoicesFor = (elements: CadElement[], evaluation: EvaluationResult, compiled?:CompiledDslDocument) => {
+  const context = dragEvaluationContext(elements, evaluation, compiled);
   return (target: ElementDragProofTarget): readonly (readonly string[])[] => {
     const element = context.elementsById.get(target.elementId);
     if (!element) return [];
