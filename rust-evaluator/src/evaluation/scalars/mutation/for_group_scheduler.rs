@@ -1365,16 +1365,17 @@ impl ScalarMutationResolver<'_> {
                         self.module_binding_is_sparse(binding)
                             && !endpoints.contains(&format!("binding:{binding}"))
                     })
-                    || frame_demands.is_some_and(|frames| {
-                        !frames
-                            .get(&context.iteration_index)
-                            .is_some_and(|endpoints| {
-                                endpoints.contains(&format!(
-                                    "binding:{}",
-                                    self.program.versions[version_index_in_program].binding_id
-                                ))
-                            })
-                    })
+                    || ordinary_frame.is_none()
+                        && frame_demands.is_some_and(|frames| {
+                            !frames
+                                .get(&context.iteration_index)
+                                .is_some_and(|endpoints| {
+                                    endpoints.contains(&format!(
+                                        "binding:{}",
+                                        self.program.versions[version_index_in_program].binding_id
+                                    ))
+                                })
+                        })
                 {
                     continue;
                 }
@@ -1454,11 +1455,13 @@ impl ScalarMutationResolver<'_> {
                 context.statement,
             ) {
                 let endpoint = format!("element:{template_element_id}");
-                if frame_demands.map_or(true, |frames| {
-                    frames
-                        .get(&context.iteration_index)
-                        .is_some_and(|endpoints| endpoints.contains(&endpoint))
-                }) {
+                if ordinary_frame.is_some()
+                    || frame_demands.map_or(true, |frames| {
+                        frames
+                            .get(&context.iteration_index)
+                            .is_some_and(|endpoints| endpoints.contains(&endpoint))
+                    })
+                {
                     self.prepare_frame_input_dependencies(
                         graph,
                         branch_selections,

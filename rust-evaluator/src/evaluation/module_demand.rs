@@ -1778,24 +1778,40 @@ impl ModuleDemandExecution {
         }
         applicable.then_some(frames)
     }
-    pub(super) fn record_failed_call(&self, binding: &str, ids: &HashMap<ElementId, ElementId>) {
+    pub(super) fn record_call_binding(
+        &self,
+        binding: &str,
+        ids: &HashMap<ElementId, ElementId>,
+        failed: bool,
+    ) {
         if let Some(id) = self
             .binding_owners
             .get(binding)
             .and_then(|owner| ids.get(owner))
         {
-            self.failed_generated_calls.borrow_mut().insert(id.clone());
+            if failed {
+                self.failed_generated_calls.borrow_mut().insert(id.clone());
+            }
+            // At frame exit the binding still identifies this exact local execution.
+            let mut graph = self.actual_reads.0.as_ref().unwrap().borrow_mut();
+            if let Some(local) = graph
+                .current
+                .get(binding)
+                .filter(|key| key.starts_with("local:"))
+                .cloned()
+            {
+                graph
+                    .inputs
+                    .entry(local)
+                    .or_default()
+                    .insert(format!("element:{id}"));
+            }
         }
     }
 
     // Keep template-level failures out of the document failure set. Join
     // each failed member to the complete generated path of its owning call.
-    pub(super) fn withdrawn_generated(
-        &self,
-        state: &EvaluationState,
-        graph: &ConditionalDependencyGraph,
-        branches: &HashMap<String, String>,
-    ) -> HashSet<ElementId> {
+    pub(super) fn withdrawn_generated(&self, state: &EvaluationState) -> HashSet<ElementId> {
         let rows = &state.for_group_generated_rows;
         let mut failed = self.failed_generated_calls.borrow().clone();
         failed.extend(state.errors.iter().map(|error| error.element_id.clone()));
@@ -1819,17 +1835,10 @@ impl ModuleDemandExecution {
                 }) else {
                     continue;
                 };
-                let endpoints = graph.withdrawn_module_consumers(
-                    std::iter::once(instance.clone()),
-                    branches,
-                    HashMap::new,
-                    |_, _, _| true,
-                );
+                ids.insert(call.generated_element_id.clone());
                 for candidate in rows {
                     if occurrence_path_has_prefix(&candidate.occurrence_path, &call.occurrence_path)
-                        && (members.contains(&candidate.template_element_id)
-                            || endpoints
-                                .contains(&format!("element:{}", candidate.template_element_id)))
+                        && members.contains(&candidate.template_element_id)
                     {
                         ids.insert(candidate.generated_element_id.clone());
                     }

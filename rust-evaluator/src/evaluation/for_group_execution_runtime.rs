@@ -380,15 +380,12 @@ impl<'a> ForGroupExecutionRuntime<'a> {
                             .iter()
                             .filter_map(|key| key.strip_prefix("binding:"))
                         {
-                            if matches!(
-                                environment.read(binding),
-                                Some(scalars::LoopRead::Slot(
-                                    scalars::ScalarEvaluation::Error { .. }
-                                ))
-                            ) {
-                                demand.record_failed_call(
+                            if let Some(scalars::LoopRead::Slot(value)) = environment.read(binding)
+                            {
+                                demand.record_call_binding(
                                     binding,
                                     &current_child_ancestor_element_id_map,
+                                    matches!(value, scalars::ScalarEvaluation::Error { .. }),
                                 );
                             }
                         }
