@@ -9957,6 +9957,7 @@ it.each([
 describe("#2918 final registered Source coverage",()=>{
 const pointConversionNativeReceipts=new Map<string,Set<string>>();
 const absolutePointReceipts=new Set<string>();
+const omittedPointReceipts=new Set<string>();
 const pointConversionRegisteredForms={
   coordinate:"coordinate(x: Base#x + 3, y: Base#y + 0)",
   offset:"offset(from: Base, dx: 3, dy: 0)",
@@ -9977,7 +9978,15 @@ it.each([
     {from:"coordinate",to:"offset",form:"coordinate(x: 5, y: 7)",expected:"offset(from: Base, dx: 3, dy: 0)",scope,absolute:true,approximate:false,cancel:false},
     {from:"coordinate",to:"polar",form:"coordinate(x: 5, y: 7)",expected:"polar(from: Base, angle: 0, distance: 3)",scope,absolute:true,approximate:false,cancel:false}
   ]),
-  ...[false,true].map(cancel=>({from:"coordinate",to:"polar",form:"coordinate(x: 5, y: 11)",expected:"polar(from: Base, angle: 53.13010235415598, distance: 5)",scope:"root",absolute:true,approximate:true,cancel}))
+  ...[false,true].map(cancel=>({from:"coordinate",to:"polar",form:"coordinate(x: 5, y: 11)",expected:"polar(from: Base, angle: 53.13010235415598, distance: 5)",scope:"root",absolute:true,approximate:true,cancel})),
+  ...[
+    {from:"offset",to:"polar",form:"offset(from: Base, dy: 4)",expected:"polar(from: Base, angle: 90, distance: 4)",x:2,y:11,approximate:true},
+    {from:"offset",to:"polar",form:"offset(from: Base, dx: 3)",expected:"polar(from: Base, distance: 3, angle: 0)",x:5,y:7,approximate:false},
+    {from:"offset",to:"polar",form:"offset(from: Base)",expected:"polar(from: Base, angle: 0, distance: 0)",x:2,y:7,approximate:false},
+    {from:"polar",to:"offset",form:"polar(from: Base, distance: 3)",expected:"offset(from: Base, dx: 3, dy: 0)",x:5,y:7,approximate:false},
+    {from:"polar",to:"offset",form:"polar(from: Base, angle: 0)",expected:"offset(from: Base, dy: 0, dx: 0)",x:2,y:7,approximate:false},
+    {from:"polar",to:"offset",form:"polar(from: Base)",expected:"offset(from: Base, dx: 0, dy: 0)",x:2,y:7,approximate:false}
+  ].flatMap(row=>["root","module"].map(scope=>({...row,scope,absolute:false,cancel:false,omitted:true})))
 ])("#2918 registered $scope $from -> $to absolute=$absolute approx=$approximate cancel=$cancel",async entry=>{
   const folder=realpathSync(await mkdtemp(join(tmpdir(),"nui-2918-native-"))),path=join(folder,"root.nui"),libPath=join(folder,"lib.nui");
   const library="nui 1\nexport module External(){\n point Independent=coordinate(x:100,y:200)\n export {Independent}\n}\n";
@@ -10019,7 +10028,7 @@ it.each([
       expect(result.errors).toEqual([]);
       const targets=[...result.computedGeometry.values()].filter(row=>row.name==="Target");
       expect(targets).toHaveLength(entry.scope==="module"?2:1);
-      for(const row of targets)expect(row).toMatchObject({kind:"point",x:expect.closeTo(5,8),y:expect.closeTo(entry.approximate?11:7,8)});
+      for(const row of targets)expect(row).toMatchObject({kind:"point",x:expect.closeTo("x" in entry?entry.x:5,8),y:expect.closeTo("y" in entry?entry.y:entry.approximate?11:7,8)});
       return {ids:targets.map(row=>row.elementId),reader:[...result.computedGeometry.values()].filter(row=>row.name==="Reader").map(row=>row.elementId)};
     };
     const before=await evaluate(await settled());
@@ -10045,7 +10054,8 @@ it.each([
       doc.setSourceText(bytes);doc.version++;doc.isDirty=true;emitDocumentChange(doc,reason);
       expect(await evaluate(await settled())).toEqual(before);
     }
-    if(!entry.absolute){
+    if("omitted" in entry)omittedPointReceipts.add([entry.scope,entry.form,entry.to].join("/"));
+    else if(!entry.absolute){
       const link=entry.from+"->"+entry.to;
       const scopes=pointConversionNativeReceipts.get(link)??new Set<string>();
       scopes.add(entry.scope);pointConversionNativeReceipts.set(link,scopes);
@@ -10058,6 +10068,10 @@ it.each([
 // every registered test for that link has actually finished successfully.
 afterAll(()=>{
   const expectedScopes=["example","module","namespace","root"];
+  expect([...omittedPointReceipts].sort()).toEqual(["root","module"].flatMap(scope=>[
+    ["offset(from: Base, dy: 4)","polar"],["offset(from: Base, dx: 3)","polar"],["offset(from: Base)","polar"],
+    ["polar(from: Base, distance: 3)","offset"],["polar(from: Base, angle: 0)","offset"],["polar(from: Base)","offset"]
+  ].map(([form,to])=>[scope,form,to].join("/"))).sort());
   expect([...absolutePointReceipts].sort()).toEqual([
     "example/offset/exact/accept","example/polar/exact/accept","namespace/offset/exact/accept","namespace/polar/exact/accept",
     "root/offset/exact/accept","root/polar/exact/accept","root/polar/approximate/accept","root/polar/approximate/cancel"

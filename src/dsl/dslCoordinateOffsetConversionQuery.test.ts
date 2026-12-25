@@ -282,3 +282,23 @@ it("#2918 hides and refuses directions which retire a precisely referenced autho
     }
   }
 });
+
+it.each([
+  ["offset(from: Base, dy: 4)","to-polar","angle: 90","distance: 4"],
+  ["offset(from: Base, dx: 3)","to-polar","angle: 0","distance: 3"],
+  ["offset(from: Base)","to-polar","angle: 0","distance: 0"],
+  ["polar(from: Base, distance: 3)","to-offset","dx: 3","dy: 0"],
+  ["polar(from: Base, angle: 0)","to-offset","dx: 0","dy: 0"],
+  ["polar(from: Base)","to-offset","dx: 0","dy: 0"],
+  ["polar(from: Base, distance: 3)","to-coordinate","Base#x + 3","Base#y + 0"]
+] as const)("#2918 retains omitted defaults: %s -> %s",(form,direction,first,second)=>{
+  const raw=["nui 1","point Base=coordinate(x:10,y:20)",`point Target=${form}`,"// adjacent"].join("\n");
+  const compiled=compileFreshCanonicalText(raw,true);if(compiled.status==="fatal")throw Error("Expected valid authored form");
+  const source={normalizedSource:raw,sourceRevision:compiled.doc.spans.sourceMap.sourceRevision},caret=raw.indexOf("Target");
+  const offer=sourcePointConversionAvailabilityAt(source,compiled.doc,caret);
+  expect(offer?.[direction==="to-polar"?"toPolar":direction==="to-offset"?"toOffset":"toCoordinate"]).toBe(true);
+  const result=planCoordinateOffsetConversion(source,compiled.doc,caret,caret,direction);
+  expect(result.status).toBe("planned");
+  if(result.status!=="planned")throw Error(JSON.stringify(result));
+  for(const part of [first,second,"// adjacent"])expect(result.plan.candidate.spans.sourceMap.source).toContain(part);
+});

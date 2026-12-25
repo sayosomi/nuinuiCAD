@@ -302,13 +302,14 @@ export const proveCoordinateOffsetConversion = async (
         [...result.instanceBaseGeometry?.values() ?? []].every(entries => entries.every(finiteGeometry));
     };
     if(!finiteAffected(before,beforeTargets,affected)||!finiteAffected(after,afterTargets,affected))return "runtime-mismatch";
-    if(!plan.pointPolar)return matches(a,b)?"proven":"runtime-mismatch";
-    // Reference parity for the non-linear numeric displacement is separate
-    // from exact native evidence. Ordinary XY representations never ask for
-    // a second whole-document reference execution.
+    if(!plan.pointPolar&&!matches(a,b))return "runtime-mismatch";
+    // The point-conversion contract preserves geometry in both engines. Each
+    // evaluator is compared only against its own before/after frame; ordinary
+    // Pick and other Source authoring actions do not use this conversion proof.
     const references=[plan.before,plan.candidate].map(compiledDocument=>evaluateElements(compiledDocument.document.elements,buildEvaluationOptions({
       compiledDocument,evaluationLimitIndex:compiledDocument.document.evaluationLimitIndex,purpose:"canvas-authoring"
     })));
+    if(!isCurrent())return "stale";
     const refBefore=references[0]!,refAfter=references[1]!,refBeforeTargets=targets(plan.before,refBefore),refAfterTargets=targets(plan.candidate,refAfter);
     if(!refBeforeTargets||!refAfterTargets||!historiesMatch(refBefore,refAfter)||!matches(refBeforeTargets,refAfterTargets))return "runtime-mismatch";
     const refAffected=affectedFor(plan.before,refBefore,refBeforeTargets),refAffectedAfter=affectedFor(plan.candidate,refAfter,refAfterTargets);

@@ -128,7 +128,7 @@ type ActiveRequest = {
   awaitingStartCheck: boolean;
   ownedCommitOperationId: number | null;
   sourceProofInFlight: boolean;
-  sourceProofSelection: vscode.Selection | null;
+  sourceProofSelections: readonly vscode.Selection[] | null;
   ownedCommitSourceText: string | null;
   ownedCommitChangeObserved: boolean;
   disposable: vscode.Disposable;
@@ -182,6 +182,9 @@ const selectionEquals = (
   right: vscode.Selection
 ): boolean => positionEquals(left.start, right.start) && positionEquals(left.end, right.end)&&
   positionEquals(left.active,right.active)&&positionEquals(left.anchor,right.anchor);
+
+const selectionRosterEquals=(a:readonly vscode.Selection[],b:readonly vscode.Selection[])=>a.length===b.length&&
+  a.every((selection,index)=>selectionEquals(selection,b[index]!));
 
 const canvasTargetSourcesEqual = (
   left: readonly CoordinatePointConversionCanvasTarget[],
@@ -679,7 +682,7 @@ export const registerVscodeCoordinatePointConversionFeature = ({
       awaitingStartCheck: false,
       ownedCommitOperationId: null,
       sourceProofInFlight: false,
-      sourceProofSelection: null,
+      sourceProofSelections: null,
       ownedCommitSourceText: null,
       ownedCommitChangeObserved: false,
       disposable: { dispose: () => undefined }
@@ -1309,7 +1312,7 @@ export const registerVscodeCoordinatePointConversionFeature = ({
         !selectionEquals(event.textEditor.selection, activeNativeRequest.selection)) activeNativeRequest = null;
     const sent = activeRequest;
     if(sent?.request.origin==="source"&&sent.sourceProofInFlight&&sameDocument(event.textEditor.document,sent.editor.document)&&
-        (event.textEditor!==sent.editor||!sent.sourceProofSelection||!selectionEquals(event.textEditor.selection,sent.sourceProofSelection))){
+        (event.textEditor!==sent.editor||!sent.sourceProofSelections||!selectionRosterEquals(event.textEditor.selections,sent.sourceProofSelections))){
       retireCanvasRequest();
       return;
     }
@@ -1373,12 +1376,12 @@ export const registerVscodeCoordinatePointConversionFeature = ({
     }
     if(current.request.origin==="source"){
       current.sourceProofInFlight=true;
-      current.sourceProofSelection=current.editor.selection;
+      current.sourceProofSelections=[...current.editor.selections];
       try{
       // This descriptor is only an untrusted selection hint. Rebind it to
       // exactly one legal native base and regenerate the candidate bytes.
       const live=()=>!disposed&&activeRequest===current&&sourceCanvasDocumentIsCurrent(current)&&
-        !!current.sourceProofSelection&&selectionEquals(current.editor.selection,current.sourceProofSelection);
+        current.sourceProofSelections?.length===1&&selectionRosterEquals(current.editor.selections,current.sourceProofSelections);
       if(typeof sourceBaseReference!=="string"||!sourceBaseReference||!live())return false;
       const authority=readSourceAuthority?.(document);
       if(readSourceAuthority&&!authority)return false;
@@ -1408,7 +1411,7 @@ export const registerVscodeCoordinatePointConversionFeature = ({
         if(confirmation!=="confirmed"||!await saved())return false;
       }
       if(current.ownedCommitOperationId!==null||!live())return false;
-      }finally{current.sourceProofInFlight=false;current.sourceProofSelection=null;}
+      }finally{current.sourceProofInFlight=false;current.sourceProofSelections=null;}
     }else if(sourceBaseReference!==undefined)return false;
     current.ownedCommitOperationId = operationId;
     current.ownedCommitSourceText = sourceText;

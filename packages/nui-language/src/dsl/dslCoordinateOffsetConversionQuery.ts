@@ -16,6 +16,7 @@ import { parseDslSnapshot } from "./dslParser";
 import { moduleSourceTargetForDeferredGeometry } from "./moduleSemanticEditor";
 import { authoredLogicalStatementEnvelopeAtIndex,authoredRuntimeSourceOccurrences,authoredStatementIdentityAt,sourceAndCompiledMatch,sourceOwnerForRuntimeElementId } from "./sourceOwnership";
 import { sourceOperationGraphRootForSnapshot } from "../document/sourceOperationAuthority";
+import { createCadElement } from "../model/elementFactory";
 import { pointAnchorForElement } from "../model/pointAnchors";
 import { geometryValueOccurrenceKey } from "../model/geometryValueOccurrence";
 import { getBuiltinFunctionDefinition } from "../scalars/builtinFunctions";
@@ -376,11 +377,22 @@ const termFor = (call: PointCall, key: string, ast: ScalarExpressionAst, sign: "
   return { sign, text: call.logical.slice(ast.span.start, ast.span.end), wrapped: ast.kind === "group",
     syntax: unwrap(ast), identities };
 };
+const implicitPointNumericArgument=(call:PointCall,key:string):number|undefined=>{
+  if(call.args.has(key))return undefined;
+  const spec=constructionFor("point",call.construction),arg=spec?.args.find(arg=>arg.arg===key);
+  if(!spec||!arg||arg.required)return undefined;
+  // The compiler creates the same canonical element seed before binding
+  // authored inputs. Use that default, not a guessed evaluated coordinate.
+  const seed=createCadElement(spec.elementType,[],{createId:()=> "point-conversion-default"});
+  const value=(seed as unknown as Record<string,unknown>)[arg.parameterKey??arg.arg];
+  return typeof value==="number"&&Number.isFinite(value)?value:undefined;
+};
+
 const offsetTerm = (call: PointCall, key: string, ast: ScalarExpressionAst | null): Term | null => {
-  if (!ast) return call.args.has(key) ? null : {
-    sign: "+", text: "0", wrapped: false, syntax: { kind: "numberLiteral", value: 0, span: { start: 0, end: 0 } },
-    identities: []
-  };
+  if (!ast){
+    const value=implicitPointNumericArgument(call,key);
+    return value===undefined?null:literalTerm(value);
+  }
   // A leading, directly attached offset minus becomes the coordinate's
   // outer subtraction. Never strip a second minus or a group in its operand.
   return ast.kind === "unary" && ast.operator === "-" &&
@@ -527,9 +539,20 @@ const editsFor = (
       }) || !add(arg.value,valueFor(axis))) return null;
     }
   } else if(destination!=="coordinate"){
+    const missing:string[]=[];
     for(const axis of ["x","y"] as const){
       const arg=call.args.get(sourceKey(axis));
-      if(!arg||!add(arg.key,keyFor(axis))||!add(arg.value,valueFor(axis)))return null;
+      if(!arg)missing.push(keyFor(axis)+": "+valueFor(axis));
+      else if(!add(arg.key,keyFor(axis))||!add(arg.value,valueFor(axis)))return null;
+    }
+    if(missing.length){
+      const from=call.args.get("from");
+      const keyPiece=from&&exactPhysicalSpan(compiled.spans,call.statement,from.key)?.segments;
+      if(!from||keyPiece?.length!==1||from.value.end<=from.value.start)return null;
+      const keyStart=keyPiece[0]!.from,prefix=text.slice(text.lastIndexOf("\n",keyStart-1)+1,keyStart);
+      const separator=/^[ \t]+$/.test(prefix)?",\n"+prefix:", ";
+      const final={start:from.value.end-1,end:from.value.end};
+      if(!add(final,call.logical.slice(final.start,final.end)+separator+missing.join(separator)))return null;
     }
   } else {
     const from = call.args.get("from");
@@ -1089,6 +1112,7 @@ export const formatPolarConversionNumber = (value: number): string => {
 
 const numericLiteralAt = (call: PointCall, key: string): number | undefined => {
   const parsed=expression(call,key),ast=parsed&&unwrap(parsed);
+  if(!ast)return implicitPointNumericArgument(call,key);
   if(ast?.kind==="numberLiteral")return ast.value;
   if(ast?.kind==="unary"&&["-","+"].includes(ast.operator)&&ast.operand.kind==="numberLiteral")return ast.operator==="-"?-ast.operand.value:ast.operand.value;
   return undefined;

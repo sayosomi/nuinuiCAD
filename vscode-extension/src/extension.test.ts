@@ -1073,7 +1073,8 @@ describe("VS Code production document lifecycle", () => {
       useEnter: true, overlap: true, newlyOpened: true, followRealFocus: true },
     { gesture: "Enter after same-document caret move", useEnter: true, overlap: true, caretMove: true },
     { gesture: "polar button overlap", useEnter: false, overlap: true, polar: true },
-    { gesture: "polar confirmation invalidates after Source selection change and return", useEnter: true, overlap: true, polar: true, duringApproval:true },
+    { gesture: "polar confirmation invalidates after Source selection change and return", useEnter: true, overlap: true, polar: true, duringApproval:"caret" as const },
+    { gesture: "polar confirmation invalidates after secondary selection added and removed", useEnter: true, overlap: true, polar: true, duringApproval:"multiple" as const },
     { gesture: "polar Enter after same-document split focus", useEnter: true, overlap: true, polar: true, caretMove: true, split: true },
     { gesture: "polar Enter after native Canvas return", useEnter: true, overlap: true, polar: true, caretMove: true, nativeReturn: true },
     { gesture: "native Canvas return after document invalidation", useEnter: true, overlap: true, nativeReturn: true, invalidate: "document" },
@@ -1154,9 +1155,12 @@ describe("VS Code production document lifecycle", () => {
       if(polar)mocks.showWarningMessage.mockImplementation(async(_message,_options,...choices)=>{
         if(duringApproval){
           const old=editor.selection,other=doc.positionAt(source.indexOf("Base"));
-          editor.selection={active:other,anchor:other,start:other,end:other};
+          const changed={active:other,anchor:other,start:other,end:other};
+          if(duringApproval==="multiple")editor.selections=[old,changed];
+          else editor.selection=changed;
           for(const listener of mocks.selectionChangeListeners)listener({textEditor:editor,kind:1});
           editor.selection=old;
+          editor.selections=[old];
           for(const listener of mocks.selectionChangeListeners)listener({textEditor:editor,kind:1});
         }
         return choices[0];
