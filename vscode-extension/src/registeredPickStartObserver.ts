@@ -56,8 +56,17 @@ const option=(value:unknown)=>record(value)&&typeof value.label==="string"&&refe
   value.kind==="point"&&pointAnchor(value.anchor)&&points(value.point)||
   value.kind==="numericProperty"&&subgeometry(value.subgeometry)&&properties(value.properties)&&
     Array.isArray(value.properties)&&value.properties.length>0&&(value.point===undefined||points(value.point)));
-const candidate=(value:unknown)=>record(value)&&text(value.elementId)&&validInterface(value.actualGeometryInterface)&&
-  arrayOf(value.options,option)&&Array.isArray(value.options)&&value.options.length>0&&(value.geometry===undefined||isComputedGeometryPublicationShape(value.geometry));
+const candidate=(value:unknown,allowUnidentifiable=false)=>{
+  if(!record(value)||!text(value.elementId)||!validInterface(value.actualGeometryInterface)||
+      !arrayOf(value.options,option)||!Array.isArray(value.options)||
+      (value.geometry!==undefined&&!isComputedGeometryPublicationShape(value.geometry)))return false;
+  if(value.options.length>0)return true;
+  // The product explicitly retains unidentifiable rendered rows in Browse.
+  // It does not make them selectable and the target-bound browse merge skips
+  // rows with no options. Accept only that variant, not empty target rows.
+  return allowUnidentifiable&&record(value.geometry)&&value.geometry.elementId===value.elementId&&
+    record(value.authority)&&value.authority.status==="unidentifiable"&&text(value.authority.reason);
+};
 const numericCandidate=(value:unknown)=>record(value)&&reference(value.reference)&&properties(value.properties)&&
   isValidNumericReferencePickCandidate(value as Parameters<typeof isValidNumericReferencePickCandidate>[0]);
 
@@ -91,8 +100,8 @@ const coherentSessionStructure=(graph:Graph):boolean=>{
         numeric.selectedGeometry===null||numeric.properties.length===0||
         (numeric.stage==="draft"?numeric.draft===null||!numeric.properties.includes(numeric.draft.property):numeric.draft!==null))return false;
   }else if(numeric!==null)return false;
-  return arrayOf(session.candidates,candidate)&&
-    (session.browseCandidates===undefined||arrayOf(session.browseCandidates,candidate))&&
+  return arrayOf(session.candidates,value=>candidate(value,session.mode==="browse"))&&
+    (session.browseCandidates===undefined||arrayOf(session.browseCandidates,value=>candidate(value)))&&
     arrayOf(result.candidateReferences,reference)&&
     (result.browseReferences===undefined||arrayOf(result.browseReferences,reference))&&
     (result.numericCandidates===undefined||arrayOf(result.numericCandidates,numericCandidate))&&

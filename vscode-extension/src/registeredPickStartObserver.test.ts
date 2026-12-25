@@ -1,8 +1,12 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { ExtensionToVscodeMessage } from "../../src/vscode/protocol";
+import { isLastGoodDslDocument } from "@nuinuicad/nui-language/document";
 import { compileDslDocument, parseDslSnapshot, queryDslReferencePickTarget } from "@nuinuicad/nui-language";
 import { referencePickTargetProofFor } from "../../src/vscode/referencePickProtocol";
 import { startReferencePickSession } from "../../src/model/referencePickSession";
+import { referencePickCandidates } from "../../src/model/referencePickCandidates";
+import { evaluateElements } from "../../src/geometry/evaluate";
+import { buildEvaluationOptions } from "../../src/geometry/productionEvaluationContext";
 import { observeRegisteredPickStart } from "./registeredPickStartObserver";
 
 type Start = Extract<ExtensionToVscodeMessage,{type:"referencePickStartRequest"}>;
@@ -228,6 +232,34 @@ describe("#3087 registered Pick publication observer",()=>{
     await expect(observe(()=>post(packet))).rejects.toThrow();
     expect(post).toHaveBeenCalledExactlyOnceWith(packet);expect(pending.size).toBe(0);
   });
+
+  it("accepts actual Browse unidentifiable geometry rows without treating them as selectable",async()=>{
+    const {post,observe}=rig(),packet=start(1,"browse");
+    if(!isLastGoodDslDocument(compiled)||!compiled.sourceLexicalNamespace)throw Error("Missing Browse fixture");
+    const evaluation=evaluateElements(compiled.document.elements,buildEvaluationOptions({compiledDocument:compiled}));
+    const candidates=referencePickCandidates({compiled:{...compiled,sourceLexicalNamespace:{...compiled.sourceLexicalNamespace,allDeclarations:[]}},evaluation,target:null});
+    expect(candidates.length).toBeGreaterThan(0);
+    expect(candidates.every(candidate=>candidate.options.length===0&&candidate.geometry&&candidate.authority?.status==="unidentifiable")).toBe(true);
+    packet.graphSnapshot!.session.candidates=candidates;
+    packet.graphSnapshot!.result.browseReferences=[];
+    expect(await observe(()=>post(packet))).toBe(packet);
+  });
+
+  it.each(["missing geometry","different geometry identity","missing authority","wrong authority","missing reason","bound session","bound browse array"])(
+    "rejects empty options without lawful Browse provenance: %s",async mode=>{
+      const {post,observe}=rig(),packet=start(1,mode.startsWith("bound")?"target-bound":"browse");
+      const row={elementId:"A",actualGeometryInterface:"point" as const,options:[],
+        geometry:{kind:"point" as const,elementId:"A",name:"A",x:0,y:0},
+        authority:{status:"unidentifiable" as const,reason:"No unique canonical Source reference is proven"}};
+      if(mode==="missing geometry")Reflect.deleteProperty(row,"geometry");
+      if(mode==="different geometry identity")row.geometry.elementId="B";
+      if(mode==="missing authority")Reflect.deleteProperty(row,"authority");
+      if(mode==="wrong authority")Object.assign(row.authority,{status:"confirmed"});
+      if(mode==="missing reason")row.authority.reason="";
+      if(mode==="bound browse array")packet.graphSnapshot!.session.browseCandidates=[row];
+      else packet.graphSnapshot!.session.candidates=[row];
+      await expect(observe(()=>post(packet))).rejects.toThrow();
+    });
 
   it("accepts lawful browse, legacy target-bound, and no-graph browse starts",async()=>{
     const {post,observe}=rig(),browse=start(1,"browse"),legacy=start(2),localBrowse=start(3,"browse");
