@@ -340,6 +340,7 @@ pub(crate) fn resolve_geometry_builtin_target_with_mode(
             }),
         };
     }
+    state.actual_reads.read("element", &target.statement_id);
     if !state.elements_by_id.contains_key(&target.statement_id) {
         return Err(GeometryBuiltinRuntimeError::Unavailable);
     }
