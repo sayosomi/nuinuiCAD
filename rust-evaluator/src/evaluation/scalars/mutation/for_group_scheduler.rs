@@ -895,6 +895,7 @@ impl ScalarMutationResolver<'_> {
         branch_selections: &HashMap<String, String>,
         loop_bindings: &HashMap<String, usize>,
         ordinary_frame: Option<&HashSet<String>>,
+        ordinary_scope: bool,
         has_inputs: bool,
         executed: &mut HashSet<usize>,
         endpoint_id: String,
@@ -995,7 +996,7 @@ impl ScalarMutationResolver<'_> {
                     }
                 }
             }
-            if (ordinary_frame.is_none() && !reaches_input) || ordered.is_empty() {
+            if (!ordinary_scope && !reaches_input) || ordered.is_empty() {
                 break;
             }
             for index in ordered {
@@ -1092,14 +1093,14 @@ impl ScalarMutationResolver<'_> {
                 request.set_ordered_const_proof(proven);
             }
         }
-        let ordinary_frame = module_demand.is_some() && frame_demands.is_none();
+        let ordinary_scope = module_demand.is_some() && frame_demands.is_none();
         let has_inputs = loop_versions.iter().any(|&index| {
             self.program.versions[index]
                 .binding_id
                 .starts_with("binding:numeric-construction-input:")
         });
         let loop_bindings: HashMap<String, usize> =
-            if dependency_graph.is_some() && (ordinary_frame || has_inputs) {
+            if dependency_graph.is_some() && (ordinary_scope || has_inputs) {
                 loop_versions
                     .iter()
                     .map(|&index| (self.program.versions[index].binding_id.clone(), index))
@@ -1387,6 +1388,7 @@ impl ScalarMutationResolver<'_> {
                         branch_selections,
                         &loop_bindings,
                         ordinary_frame.as_ref(),
+                        ordinary_scope,
                         has_inputs,
                         &mut executed,
                         endpoint,
@@ -1462,6 +1464,7 @@ impl ScalarMutationResolver<'_> {
                         branch_selections,
                         &loop_bindings,
                         ordinary_frame.as_ref(),
+                        ordinary_scope,
                         has_inputs,
                         &mut executed,
                         endpoint,
