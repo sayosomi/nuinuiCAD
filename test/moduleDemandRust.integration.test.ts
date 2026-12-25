@@ -1392,14 +1392,14 @@ if (Choose){
   }
 });
 
-async function evaluateCarryFailure(body: string) {
+async function evaluateCarryFailure(body: string, ordinary = false) {
   const source = `nui 1
 module M(good:number,bad:number){
  const Good:number=good
  const Wrong:number=bad
  export {Good,Wrong}
 }
-instance I=M(good:3,bad:1/0)
+instance I=M(good:3,bad:${ordinary ? "0" : "1/0"})
 instance J=M(good:11,bad:0)
 const Available:number=I.Good
 const idx:number=0
@@ -1418,7 +1418,7 @@ if (Choose){
   const elements = compiled.document.elements;
   const id = (name: string) => elements.find(e => e.name === name)!.id;
   const options = { ...buildEvaluationOptions({ compiledDocument: compiled, evaluationLimitIndex: undefined }),
-    calculationOnlyModuleIds: new Set([id("I"), id("J")]) };
+    calculationOnlyModuleIds: ordinary ? undefined : new Set([id("I"), id("J")]) };
   const prepared = prepareRustEvaluation(elements, options);
   expect(prepared.rustEligible).toBe(true);
   const results = [
@@ -1426,7 +1426,8 @@ if (Choose){
     ["Rust", await evaluatePreparedRust(prepared, rust.evaluateInput)]
   ] as const;
   return results.map(([engine, result]) => {
-    expect(result.errors.some(e => e.elementId === id("I")), engine).toBe(true);
+    if (ordinary) expect(result.errors, engine).toEqual([]);
+    else expect(result.errors.some(e => e.elementId === id("I")), engine).toBe(true);
     const rows = (name: string, distinct = false) => {
       const ids = result.forGroupGeneratedRows!
         .filter(row => row.templateElementId === id(name))
@@ -1595,3 +1596,53 @@ point A=coordinate(x:Saved${property},y:0)`;
     }), engine).toEqual([null,7,7,11,null,null]);
   }
 });
+
+// Equal numeric values force publication to distinguish occurrences by their reads.
+for (const family of ["scalar", "generic", "nested", "geometry", "constGeometry",
+  "record", "recordGeneric", "unselected", "ordinary"]) {
+  it.each([
+    ["Available,3", [null, 3]],
+    ["3,Available", [3, null]],
+    ["3,3", [3, 3]]
+  ] as const)("#2941 memberIteration " + family + " [%s]", async (items, mixed) => {
+    const values = items.split(",");
+    const geometry = family === "geometry" || family === "constGeometry";
+    const record = family === "record" || family === "recordGeneric";
+    const point = (name: string) => family === "constGeometry" ? `const ${name}:point` : `point ${name}`;
+    const source = geometry ? `${point("P")}=coordinate(x:${values[0]}+idx,y:0)
+${point("Q")}=coordinate(x:${values[1]}+idx,y:0)
+const Items:point[]=[P,Q]` : record ? `record R(v:number,w:number)
+const Items:R[]=[${values.map(v => `R(v:${v},w:Available)`).join(",")}]` : `const Items:number[]=[${items}]`;
+    const value = geometry ? "item#x" : record ? "item.v" :
+      family === "unselected" ? "if(1>2){item}else{3}" : "item";
+    const carry = family !== "generic" && family !== "recordGeneric";
+    const nested = family === "nested" ? `for j in Items {
+  point Inside=coordinate(x:item,y:0)
+  point Inner=coordinate(x:j,y:0)
+ }` : "";
+    const results = await evaluateCarryFailure(`${source}
+for item in Items ${carry ? "carry acc:number=7" : ""} {
+ point Read=coordinate(x:${value},y:0)
+ ${nested}
+ ${carry ? "next acc=" + value : ""}
+}
+point Zero=coordinate(x:Read[0]#x,y:0)
+point One=coordinate(x:Read[1]#x,y:0)
+${carry ? "point Escape=coordinate(x:acc,y:0)" : ""}`, family === "ordinary");
+    const expected = family === "unselected" || family === "ordinary" ? [3, 3] : mixed;
+    const [first, last] = expected;
+    for (const { engine, result, rows, id } of results) {
+      expect(rows("Read"), engine).toEqual(expected);
+      if (nested) {
+        expect(rows("Inside"), engine).toEqual([first, first, last, last]);
+        expect(rows("Inner"), engine).toEqual([first, last, first, last]);
+      }
+      for (const [name, x] of Object.entries({ Zero: first, One: last, Other: 11, ...(carry ? { Escape: last } : {}) })) {
+        const point = result.computedGeometry.get(id(name));
+        if (x === null) expect(point, engine + name).toBeUndefined();
+        else expect(point, engine + name).toMatchObject({ kind: "point", x });
+        expect(result.errors.some(e => e.elementId === id(name)), engine + name).toBe(x === null);
+      }
+    }
+  });
+}
