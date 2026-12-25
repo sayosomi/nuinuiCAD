@@ -94,6 +94,7 @@ pub(super) fn validate_scope(
     }
     let mut expected = HashMap::new();
     let mut optional = HashMap::new();
+    let mut collection_values = HashMap::new();
     if let Some(versions) = binding_versions {
         for (element, owner) in &versions.for_group_owners_by_element_id {
             if let Some(plan) = versions.immutable_for_groups.get(&owner.owner_statement_id) {
@@ -106,6 +107,14 @@ pub(super) fn validate_scope(
                     if scope.binding_owners.contains_key(binding) {
                         expected.insert(binding.clone(), element.clone());
                     }
+                }
+                for carry in &plan.collection_carries {
+                    collection_values
+                        .insert(carry.binding_id.clone(), carry.collection_value_id.clone());
+                }
+                for carry in &plan.geometry_collection_carries {
+                    collection_values
+                        .insert(carry.binding_id.clone(), carry.collection_value_id.clone());
                 }
                 for binding in plan
                     .collection_carries
@@ -126,6 +135,11 @@ pub(super) fn validate_scope(
     }
     let mut supplied = HashMap::new();
     for phase in &scope.carry_phases {
+        if phase.collection_access.as_ref().is_some_and(|access| {
+            collection_values.get(&phase.binding_id) != Some(&access.value_id)
+        }) {
+            return Err("unproved collection carry phase value identity".into());
+        }
         if expected.get(&phase.binding_id) == Some(&phase.owner_element_id) {
             if phase.access_endpoint_id != format!("binding:{}", phase.binding_id)
                 || supplied

@@ -130,6 +130,24 @@ export const moduleDemandGraphWithTemporal=(graph:TypedDependencyGraph):TypedDep
   return graph;
 };
 
+const dispatchPhaseCache=new WeakMap<TypedDependencyGraph,ReadonlyMap<string,ModuleCarryPhase>>();
+const dispatchPhasesFor=(graph:TypedDependencyGraph)=>{
+  const existing=dispatchPhaseCache.get(graph);if(existing)return existing;
+  const index=new Map((graph.moduleCarryPhases??[]).flatMap(phase=>phase.collectionAccess?
+    [[encodeIdentityTuple([phase.bindingId,phase.collectionAccess.kind,String(phase.collectionAccess.ordinal)]),phase] as const]:[]));
+  dispatchPhaseCache.set(graph,index);return index;
+};
+const compilerSelectorCache=new WeakMap<TypedDependencyGraph,ReadonlyMap<string,ModuleDemandIndex>>();
+const compilerSelectorsFor=(graph:TypedDependencyGraph)=>{
+  const existing=compilerSelectorCache.get(graph);if(existing)return existing;
+  const index=new Map(graph.edges.flatMap(edge=>[
+    ...(edge.demandIndexAlternatives?.flatMap(alternative=>alternative.map(requirement=>[requirement.selector.id,requirement.selector] as const))??[]),
+    ...(edge.generatedOccurrenceDemands?.filter(request=>request.index.kind!=="numberLiteral").map(request=>{
+      const selector=moduleGeneratedIndexSelector(edge,request);return [selector.id,selector] as const;
+    })??[])
+  ]));compilerSelectorCache.set(graph,index);return index;
+};
+
 export const projectModuleDemand = (
   graph: TypedDependencyGraph,
   snapshots: readonly ModuleMaterializationSnapshot[],
@@ -159,12 +177,7 @@ export const projectModuleDemand = (
     ? selector.expression.value:indexSelections.get(selector.id);
   const generatedOccurrenceDemands: Array<ModuleGeneratedOccurrenceDemand & {sourceEndpointId:string; generationEndpointId:string; selectedIndex:number}>=[];
   if(indexSelections.size){
-    const compilerSelectors=new Map(graph.edges.flatMap(edge=>[
-      ...(edge.demandIndexAlternatives?.flatMap(alternative=>alternative.map(requirement=>[requirement.selector.id,requirement.selector] as const))??[]),
-      ...(edge.generatedOccurrenceDemands?.filter(request=>request.index.kind!=="numberLiteral").map(request=>{
-        const selector=moduleGeneratedIndexSelector(edge,request);return [selector.id,selector] as const;
-      })??[])
-    ]));
+    const compilerSelectors=compilerSelectorsFor(graph);
     for(const [selectorId,index] of indexSelections){
       const selector=compilerSelectors.get(selectorId);
       if(!selector||!Number.isSafeInteger(index)||index<0||
@@ -173,7 +186,14 @@ export const projectModuleDemand = (
     }
   }
   const demandedSeeds=new Set(seeds);
+  const dispatchPhaseByKey=dispatchPhasesFor(graph);
+  let dispatchChanged=false;
   const decide=(edge:TypedDependencyEdge):"follow"|"skip"|"reject"=>{
+    if(edge.moduleCarryAccessDispatch){
+      const owner=graph.moduleBindingOwnerById?.get(edge.moduleCarryAccessDispatch.bindingId);
+      if(!owner||edge.to.kind!=="binding"||edge.to.id!==edge.moduleCarryAccessDispatch.bindingId||!edge.moduleCarryDemandOnly)return "reject";
+      if(!sparse.has(owner))return "skip";
+    }
     if(edge.generatedSelectionStage||edge.temporalCarryDemand&&!includeTemporalCarry||edge.moduleConservativeSchedulingOwner&&sparse.has(edge.moduleConservativeSchedulingOwner))return "skip";
     const isSparseCompletion = sparseCompletion(edge,sparse,sparseMembers);
     if(isSparseCompletion){
@@ -210,6 +230,15 @@ export const projectModuleDemand = (
       return "skip";
     }
     if (edge.reason) return "reject";
+    if(edge.moduleCarryAccessDispatch){
+      const dispatch=edge.moduleCarryAccessDispatch;
+      const selector=edge.demandIndexAlternatives?.flat().find(requirement=>requirement.selector.id===dispatch.selectorId)?.selector;
+      const ordinal=selector&&selectedOrdinal(selector);
+      if(ordinal===undefined)return "reject";
+      const phase=dispatchPhaseByKey.get(encodeIdentityTuple([dispatch.bindingId,dispatch.accessKind,String(ordinal)]));
+      if(!phase||!sparse.has(phase.instanceId))return "reject";
+      if(!demandedSeeds.has(phase.accessEndpointId)){demandedSeeds.add(phase.accessEndpointId);dispatchChanged=true;}
+    }
     {
       for(const request of edge.generatedOccurrenceDemands??[]) {
         if(request.requirements?.some(({selector,ordinal})=>selectedOrdinal(selector)===undefined||
@@ -228,9 +257,9 @@ export const projectModuleDemand = (
   // Selected generated templates join the same canonical stage graph. The
   // concrete iteration ordinal travels with the request; sibling templates
   // and other iterations are not roots of this projection.
-  while(expandGenerated&&walk.status==="reached") {
-    let changed=false;
-    for(const request of generatedOccurrenceDemands) {
+  while(walk.status==="reached") {
+    let changed=dispatchChanged;dispatchChanged=false;
+    for(const request of expandGenerated?generatedOccurrenceDemands:[]) {
       const endpointId=typedGeometryStageEndpointId(request.templateElementId,request.stagePath);
       if(demandedSeeds.has(endpointId))continue;
       if(!graph.directByEndpointId.has(endpointId)&&!graph.reverseByEndpointId.has(endpointId))
