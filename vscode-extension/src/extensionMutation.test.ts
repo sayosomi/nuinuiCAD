@@ -4232,14 +4232,15 @@ it.each([
 it.each(["root", "same-file Module Example", "#2596 root reveal", "#2598 external occurrences", "#2597 Fit",
   "#2611 nested Module reveal", "#2611 ambiguous Module reveal",
   "#2615 root const", "#2615 Module Example const", "#2615 saved external const",
-  "#3041 root point", "#3041 Module Example path", "#3041 saved external path"] as const)("#2558 real Canvas mirror click reaches registered F12 in %s", withRegisteredHostProof(async kind => {
+  "#3041 root point", "#3041 Module Example path", "#3041 saved external path", "#3041 saved external alias path"] as const)("#2558 real Canvas mirror click reaches registered F12 in %s", withRegisteredHostProof(async kind => {
   // Bound the traced native frames so failure unwinds the fixture
   // before the runner's outer 15-second safety deadline.
   const nativeFrameDeadline = performance.now() + 8_000;
   const revealConst = kind.startsWith("#2615") || kind.startsWith("#3041");
-  const externalConst = kind === "#2615 saved external const" || kind === "#3041 saved external path";
+  const externalAlias=kind==="#3041 saved external alias path";
+  const externalConst = kind === "#2615 saved external const" || kind === "#3041 saved external path" || externalAlias;
   const exampleConst = kind === "#2615 Module Example const" || kind === "#3041 Module Example path";
-  const revealType=kind==="#3041 root point"?"point":kind==="#3041 Module Example path"||kind==="#3041 saved external path"?"path":"line";
+  const revealType=kind==="#3041 root point"?"point":kind==="#3041 Module Example path"||kind==="#3041 saved external path"||externalAlias?"path":"line";
   const constDeclaration=(y:string)=>revealType==="point"?"const Local: point = coordinate(x: 8, y: "+y+")":
     revealType==="path"?"const Local: path = arc(center: (8, "+y+"), radius: 6, start: 0, end: 180)":
     "const Local: line = segment(start: (2, "+y+"), end: (14, "+y+"))";
@@ -4267,7 +4268,7 @@ it.each(["root", "same-file Module Example", "#2596 root reveal", "#2598 externa
     ]),
     ...(!exampleConst ? ["line Ordinary = segment(start: (8, 0), end: (8, 22))",
       probe(externalConst ? "A.Out" : "G::Local"),
-      ...(kind==="#3041 saved external path"?[probe("B.Out").replace("point Probe","point ProbeB")]:[])] : [])
+      ...((kind==="#3041 saved external path"||externalAlias)?[probe("B.Out").replace("point Probe","point ProbeB")]:[])] : [])
   ] : fitMirror ? [
     "nui 1",
     "line Right = segment(start: (20, 10), end: (40, 10))",
@@ -4341,7 +4342,7 @@ it.each(["root", "same-file Module Example", "#2596 root reveal", "#2598 externa
   ]).join("\n");
   const libSource = externalConst ? [
     "nui 1", "export module Draft(y: number) {", "namespace G {",
-    constDeclaration("y"),
+    ...(externalAlias?["arc Backing=arc(center:(8,y),radius: 6,start:0,end:180)","const Local:path=Backing"]:[constDeclaration("y")]),
     "}", "export { Out: G::Local }", "}"
   ].join("\n") : ["nui 1", "export module Neighbor(dy: number) {",
     "  point AxisStart = coordinate(x: 0, y: 0)",

@@ -43,6 +43,20 @@ export type DslAuthoredGeometrySemanticTarget =
       referenceText: string;
     };
 
+/** Typed measurement operands keep their start/end selector separate from
+ * their resolved path reference. All consumers that need the exact operand
+ * (rather than its ordinary drawable owner) use this same projection. */
+export const authoredGeometryOperandTarget = (
+  site: Extract<DslAuthoredGeometrySemanticTarget, {kind:"geometry-reference"}>
+): ModuleGeometrySourceTarget | null => {
+  const {reference,authoredEndpoint}=site;
+  const target=!reference.coordinate&&(reference.resolution==="resolved"||reference.resolution==="deferred")?reference.target:null;
+  if(!authoredEndpoint)return target;
+  return target&&(target.kind==="sourceGeometry"||target.kind==="geometryValue"||target.kind==="parameter"||
+    target.kind==="deferredModuleExport")&&(!target.pointKey||target.pointKey===authoredEndpoint.key)
+    ?{...target,pointKey:authoredEndpoint.key}:null;
+};
+
 type SourceRange = { from: number; to: number };
 const sameSpan = (a: { start: number; end: number }, b: { start: number; end: number }) =>
   a.start === b.start && a.end === b.end;

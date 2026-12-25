@@ -13,7 +13,15 @@ it("#3041 uses exact authored immutable snapshots, optional presence and separat
     "const Snapshot:point=::Origin","const Maybe:point?=coordinate(x:11,y:12)","const Absent:point?=none",
     "}","}","module M(dx:number) {"," const Local:path=arc(center:(dx,0),radius:5,start:0,end:180)",
     " export { Out: Local }","}","instance One=M(dx:20)","instance Two=M(dx:80)",
-    "point OneStart=from(source:One.Out#start)","point TwoStart=from(source:Two.Out#start)","const Length:number=One.Out#length"].join("\n");
+    "point OneStart=from(source:One.Out#start)","point TwoStart=from(source:Two.Out#start)","const Length:number=One.Out#length",
+    "const L:line=segment(start:(0,0),end:(10,0))","line Right=segment(start:(10,0),end:(10,10))",
+    "const Turn:number=lineAngle(L#end,Right#start)",
+    "module Alias(dx:number){"," point P=coordinate(x:dx,y:0)"," line E=segment(start:(dx,0),end:(dx+10,0))",
+    " const SavedPoint:point=P"," const SavedLine:line=E"," export { OutPoint: SavedPoint, OutLine: SavedLine }","}",
+    "instance AliasOne=Alias(dx:0)","instance AliasTwo=Alias(dx:80)",
+    "point AliasPoint=from(source:AliasOne.OutPoint)","point AliasOther=from(source:AliasTwo.OutPoint)",
+    "point AliasEnd=from(source:AliasOne.OutLine#end)","const AliasLength:number=AliasOne.OutLine#length",
+    "const AliasTurn:number=lineAngle(AliasOne.OutLine#end,Right#start)"].join("\n");
   const result=compileFreshCanonicalText(text,true);
   expect(result.diagnostics.filter(row=>row.severity==="error")).toEqual([]);
   if(!result.doc||!isLastGoodDslDocument(result.doc))throw Error("No complete compiled document");
@@ -43,6 +51,19 @@ it("#3041 uses exact authored immutable snapshots, optional presence and separat
     expect(two&&currentImmutableRevealGeometry(evaluated,two)).toEqual({kind:"point",point:{x:85,y:0}});
     const whole=project("One.Out#length"),path=whole&&currentImmutableRevealGeometry(evaluated,whole);
     expect(path&&immutableRevealGeometryBounds(path)).toEqual({minX:15,maxX:25,minY:0,maxY:5});
+    const endpoint=project("L#end");
+    expect(endpoint&&currentImmutableRevealGeometry(evaluated,endpoint)).toEqual({kind:"point",point:{x:10,y:0}});
+    const aliasOne=project("AliasOne.OutPoint"),aliasTwo=project("AliasTwo.OutPoint");
+    expect(aliasOne?.occurrence.instancePath).not.toEqual(aliasTwo?.occurrence.instancePath);
+    expect(aliasOne&&currentImmutableRevealGeometry(evaluated,aliasOne)).toEqual({kind:"point",point:{x:0,y:0}});
+    expect(aliasTwo&&currentImmutableRevealGeometry(evaluated,aliasTwo)).toEqual({kind:"point",point:{x:80,y:0}});
+    const aliasEnd=project("AliasOne.OutLine#end");
+    expect(aliasEnd&&currentImmutableRevealGeometry(evaluated,aliasEnd)).toEqual({kind:"point",point:{x:10,y:0}});
+    const aliasLength=project("AliasOne.OutLine#length");
+    expect(aliasLength&&immutableRevealGeometryBounds(currentImmutableRevealGeometry(evaluated,aliasLength)!))
+      .toEqual({minX:0,maxX:10,minY:0,maxY:0});
+    const aliasBuiltin=project("lineAngle(AliasOne.OutLine#end",11);
+    expect(aliasBuiltin&&currentImmutableRevealGeometry(evaluated,aliasBuiltin)).toEqual({kind:"point",point:{x:10,y:0}});
     expect(elements.some(row=>["Snapshot","Maybe","Absent","Local"].includes(row.name))).toBe(false);
     expect([...evaluated.computedGeometry.values()].some(row=>["Snapshot","Maybe","Absent","Local"].includes(row.name))).toBe(false);
   }finally{await rust.dispose();}

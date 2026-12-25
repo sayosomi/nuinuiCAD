@@ -6,6 +6,7 @@ import type { CompiledDslDocument } from "./dslDocument";
 import { authoredRuntimeSourceOccurrences,exactMaterializedExecutionRoster,sourceOwnerForRuntimeElementId } from "./sourceOwnership";
 import type { DocumentId } from "../document/multiDocumentPrimitives";
 import type { ModuleGeometryRuntimeCompilation } from "./moduleGeometryRuntime";
+import { authoredGeometryOperandTarget } from "./dslAuthoredGeometrySemanticSites";
 import type { ModuleGeometryPropertySourceTarget, ModuleGeometrySourceTarget } from "./moduleSemanticTypes";
 import type {
   DslCanvasRevealSemanticTarget,
@@ -133,10 +134,11 @@ export const projectDslRevealImmutableGeometry = (
   const reference=semantic.reference;
   if(!reference.target||!["resolved","deferred"].includes(reference.resolution))return undefined;
   const paths=semanticInstancePaths(compiled,semantic.sourceStatementIndex,true);
+  const destination=semantic.kind==="geometry-reference"?authoredGeometryOperandTarget(semantic):semantic.reference.target;
   const knownValue=reference.target.kind==="geometryValue"||reference.target.kind==="geometryValueProperty";
+  if(!destination)return knownValue?null:undefined;
   if(!paths)return knownValue?null:undefined;
   const candidates=paths.map(path=>{
-    const destination=reference.target!;
     if(destination.kind==="geometryValue"||destination.kind==="geometryValueProperty"){
       // An authored const alias may lower to the drawable it reads in
       // ordinary consumers. Reveal its own evaluated immutable occurrence,
@@ -163,12 +165,41 @@ export const projectDslRevealImmutableGeometry = (
       // value whose own occurrence is absent or ambiguous.
       return undefined;
     }
+    // Ordinary runtime lowering may deliberately collapse a const alias to
+    // its backing drawable. Public export provenance still identifies the
+    // exact authored const and caller, so use that binding before lowering.
+    if(destination.kind==="deferredModuleExport"||destination.kind==="deferredModuleExportProperty"||
+      destination.kind==="instanceViewMember"){
+      const binding=moduleGeometryRuntime?.resolvePublishedGeometryInput?.(destination,path.runtime);
+      if(binding?.exported.backingTarget?.kind==="geometryValue"){
+        const value=binding.exported.backingTarget;
+        const context=compiled.moduleRuntimeContext;
+        const identity=binding.exported.exportedIdentity;
+        const expectedIdentity="exportedIdentity" in destination?destination.exportedIdentity:undefined;
+        if(value.statementId!==binding.exported.exportedStatementId||
+          value.statementIndex!==binding.exported.exportedStatementIndex||
+          (expectedIdentity&&(!identity||expectedIdentity.documentId!==identity.documentId||
+            expectedIdentity.localIdentity!==identity.localIdentity))||
+          (context&&(!identity||identity.localIdentity!==value.statementId||
+            context.documentFor(identity.documentId)?.statementIdByStatementIndex.get(value.statementIndex)!==value.statementId)))return null;
+        const entries=(compiled.geometryValueProgram??[]).filter(entry=>
+          entry.sourceStatementId===value.statementId&&entry.sourceStatementIndex===value.statementIndex&&
+          entry.declaredInterfaceType===value.declaredInterfaceType&&
+          sameInstancePath(entry.occurrence.instancePath,binding.instancePath)&&
+          entry.occurrence.mappedMemberIndex===undefined&&entry.occurrence.runtimeGeneration===undefined);
+        if(entries.length!==1)return null;
+        const pointKey=destination.pointKey??value.pointKey;
+        return {occurrence:entries[0]!.occurrence,pointKey,
+          stagePath:destination.stagePath??value.stagePath,fallbackType:value.declaredInterfaceType};
+      }
+    }
     if(semantic.kind==="geometry-reference"){
-      const destination=semantic.reference.target!;
       // The path interface is larger than a straight line. A path-valued
       // source selection must preserve that declared interface.
-      const expected=semantic.reference.expectedGeometryKind==="point"?"point":"path";
-      const lowered=moduleGeometryRuntime?.resolveBuiltinTarget(destination,path.runtime,expected);
+      const expected=semantic.authoredEndpoint||semantic.reference.expectedGeometryKind==="point"?"point":"path";
+      const operand=authoredGeometryOperandTarget(semantic);
+      if(!operand)return undefined;
+      const lowered=moduleGeometryRuntime?.resolveBuiltinTarget(operand,path.runtime,expected);
       if(lowered?.kind!=="geometryValue")return undefined;
       return {occurrence:lowered.occurrence,pointKey:lowered.pointKey,stagePath:lowered.stagePath,
         fallbackType:lowered.geometryType};
@@ -178,7 +209,7 @@ export const projectDslRevealImmutableGeometry = (
     return {occurrence:lowered.occurrence,pointKey:lowered.pointKey,stagePath:lowered.stagePath,
       fallbackType:undefined};
   });
-  if(!candidates.some(Boolean))return knownValue?null:undefined;
+  if(!candidates.some(Boolean))return knownValue||candidates.includes(null)?null:undefined;
   const only=candidates[0];
   if(candidates.length!==1||!only||only.stagePath&&!(only.stagePath.length===1&&only.stagePath[0]==="final"))return null;
   const key=geometryValueOccurrenceKey(only.occurrence);

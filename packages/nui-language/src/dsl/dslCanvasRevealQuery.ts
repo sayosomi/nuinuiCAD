@@ -192,6 +192,7 @@ export const queryDslCanvasRevealSourceTarget = ({
             sourceStatementIndex: semantic.sourceStatementIndex,
             reference: semantic.reference,
             referenceText: semantic.referenceText,
+            ...(semantic.authoredEndpoint ? { authoredEndpoint: semantic.authoredEndpoint } : {}),
             ...(semantic.exactOccurrence ? { exactOccurrence: semantic.exactOccurrence } : {}),
             ...(semantic.pairedArgumentValue ? { pairedArgumentValue: true } : {})
           }

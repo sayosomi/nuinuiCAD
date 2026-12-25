@@ -99,7 +99,7 @@ export const requiredImmutableGeometryRevealHostCases=[
     "root","same-file Module Example","#2596 root reveal","#2598 external occurrences","#2597 Fit",
     "#2611 nested Module reveal","#2611 ambiguous Module reveal",
     "#2615 root const","#2615 Module Example const","#2615 saved external const",
-    "#3041 root point","#3041 Module Example path","#3041 saved external path"
+    "#3041 root point","#3041 Module Example path","#3041 saved external path","#3041 saved external alias path"
   ],["immutableComputed.point/canvasReveal","immutableComputed.line/canvasReveal","immutableComputed.arcLine/canvasReveal",
     "condition.immutableValue/canvasReveal","condition.cancellation/canvasReveal","condition.staleDependency/canvasReveal"]]
 ] as const;
