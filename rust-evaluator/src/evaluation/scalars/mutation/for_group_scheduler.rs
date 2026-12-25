@@ -265,6 +265,9 @@ impl ScalarMutationResolver<'_> {
     ) -> Result<(), ForGroupExecutionError> {
         let mut seed_receipt = state.schedule_journal.is_some().then(Vec::new);
         for carry in self.immutable_carries_for(owner_statement_id) {
+            if !self.module_binding_is_demanded(&carry.binding_id) {
+                continue;
+            }
             let initial = self.evaluate_for_group(
                 &carry.initializer,
                 &carry.declared_type,
@@ -381,6 +384,9 @@ impl ScalarMutationResolver<'_> {
         let carries = self.immutable_carries_for(owner_statement_id);
         let mut next_values = Vec::with_capacity(carries.len());
         for carry in carries {
+            if !self.module_binding_is_demanded(&carry.binding_id) {
+                continue;
+            }
             let next = self.evaluate_for_group(
                 &carry.next_expression,
                 &carry.declared_type,

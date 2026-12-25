@@ -595,6 +595,7 @@ export const createIncrementalLinearMutationEvaluator = (
       // surrounding slot map before the first iteration (also covering the
       // zero-iteration case).
       for (const carry of immutableCarryPlan.carries) {
+        if(!moduleBindingIsDemanded(carry.bindingId))continue;
         const lookupBinding = (bindingId: BindingId): ScalarEvaluation => {
           const local = environment.read(bindingId);
           if (typeof local === "number") {
@@ -739,6 +740,7 @@ export const createIncrementalLinearMutationEvaluator = (
             activeCollectionCarrySnapshots = collectionSnapshot;
             const snapshot = new Map<BindingId, ScalarEvaluation>();
             for (const carry of immutableCarryPlan.carries) {
+        if(!moduleBindingIsDemanded(carry.bindingId))continue;
               const value = frame.read(carry.bindingId);
               snapshot.set(carry.bindingId, typeof value === "number"
                 ? { status: "ok", type: { kind: "number" }, value: { kind: "number", value } }
@@ -751,6 +753,7 @@ export const createIncrementalLinearMutationEvaluator = (
             }
             const nextValues = new Map<BindingId, ScalarEvaluation>();
             for (const carry of immutableCarryPlan.carries) {
+        if(!moduleBindingIsDemanded(carry.bindingId))continue;
               const evaluation = evaluateTypedExpression(carry.nextExpression, {
                 ...(collectionResolver ? collectionResolver.environmentFor(carry.nextSourceOrder) : {}),
                 ...(resolveCollectionLength ? {

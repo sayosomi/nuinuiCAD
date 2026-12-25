@@ -520,3 +520,27 @@ point Read=offset(from:I.Tip,dx:1,dy:2)`,true,true).doc;
     expect([...result.computedScalarBindingVersions!.values()].some(version=>version.bindingId===unused)).toBe(false);
   }
 });
+
+
+it("#2941 temporal scalar carry demands only its selected recurrence",async()=>{
+  const compiled=compileFreshCanonicalText(`nui 1
+module M(good:number,bad:number){
+ for i in range(min:0,max:2,step:1) carry total:number=0 carry unused:number=bad {
+   next total=total+good
+   next unused=unused+1
+ }
+ const Len:number=total
+ export {Len}
+}
+instance I=M(good:3,bad:1/0)
+point Read=coordinate(x:I.Len,y:0)`,true,true).doc;
+  expect(compiled.diagnostics).toEqual([]);if(!isLastGoodDslDocument(compiled))throw Error("invalid fixture");
+  const elements=compiled.document.elements,id=(name:string)=>elements.find(e=>e.name===name)!.id;
+  const unused=compiled.bindingAnalysis!.catalog.bindings.find(b=>b.name==="bad")!.id;
+  const options={...buildEvaluationOptions({compiledDocument:compiled}),calculationOnlyModuleIds:new Set([id("I")])};
+  const prepared=prepareRustEvaluation(elements,options);expect(prepared.rustEligible).toBe(true);
+  for(const result of [evaluateElements(elements,options),await evaluatePreparedRust(prepared,rust.evaluateInput)]){
+    expect(result.errors).toEqual([]);expect(result.computedGeometry.get(id("Read"))).toMatchObject({kind:"point",x:9,y:0});
+    expect([...result.computedScalarBindingVersions!.values()].some(version=>version.bindingId===unused)).toBe(false);
+  }
+});

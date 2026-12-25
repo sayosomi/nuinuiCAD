@@ -142,6 +142,8 @@ export type TypedDependencyEdge = {
    * stage readiness is retained for ordinary scheduling/refactor proof, but
    * demand reaches that template only via the selected occurrence receipt. */
   generatedSelectionStage?:true;
+  /** A recurrence read is a prior-frame dependency, never a same-frame cycle. */
+  temporalCarryDemand?:true;
 };
 
 export type TypedTransformationDependency = {
@@ -191,6 +193,7 @@ export type TypedDependencyGraph = {
   /** Direct call ownership supplied by scalar lowering (not inferred from
    * runtime binding ID syntax, and not the transitive edit-impact membership). */
   readonly moduleBindingOwnerById?: ReadonlyMap<BindingId, ElementId>;
+  readonly temporalCarryDemandEdges?: readonly TypedDependencyEdge[];
 };
 
 export type TypedDependencyBranchSelection = ReadonlyMap<string, string>;
@@ -1470,7 +1473,10 @@ export const buildTypedDependencyGraph = ({
   const edges: TypedDependencyEdge[] = [];
   // Scope demand provenance to the same compiler traversal that emits edges.
   // Capture it on deferred edges before leaving the current selection.
-  type DemandMetadata = Pick<TypedDependencyEdge, "demandIndexAlternatives" | "generatedOccurrenceDemands">;
+  type DemandMetadata = Pick<TypedDependencyEdge, "demandIndexAlternatives" | "generatedOccurrenceDemands" | "temporalCarryDemand">;
+  const temporalEdges:TypedDependencyEdge[]=[];
+  const temporalSeen=new Set<string>();
+  let temporalCarryDemand=false;
   let demandRequirements: readonly ModuleDemandIndexRequirement[] = [];
   const withDemandRequirements = <T>(requirements:readonly ModuleDemandIndexRequirement[],run:()=>T):T=>{
     if(!requirements.length)return run();
@@ -1480,8 +1486,8 @@ export const buildTypedDependencyGraph = ({
   };
   const withDemandIndex=<T>(requirement:ModuleDemandIndexRequirement|undefined,run:()=>T):T=>
     withDemandRequirements(requirement?[requirement]:[],run);
-  const demandMetadata = (): DemandMetadata => demandRequirements.length
-    ? {demandIndexAlternatives:[demandRequirements]} : {};
+  const demandMetadata = (): DemandMetadata => ({...(demandRequirements.length
+    ? {demandIndexAlternatives:[demandRequirements]} : {}),...(temporalCarryDemand?{temporalCarryDemand:true as const}:{})});
   const indexSelector = (from: TypedDependencyEndpoint, valueId: string, length:number|null,expression: TypedScalarExpression | null | undefined, namespace?: string): ModuleDemandIndex | undefined =>
     expression ? {
       id: encodeIdentityTuple([endpointId(from),namespace??"",valueId,String(expression.span.start),String(expression.span.end)]),
@@ -1515,11 +1521,18 @@ export const buildTypedDependencyGraph = ({
   } & DemandMetadata> = [];
   const seen = new Map<string, number>();
   const add = (edge: TypedDependencyEdge, occurrenceNamespace?: string, activationIsScoped = false) => {
-    if(demandRequirements.length)edge = {...demandMetadata(),...edge};
+    if(demandRequirements.length||temporalCarryDemand)edge = {...demandMetadata(),...edge};
     const scopedEdge = edge.activation && !activationIsScoped
       ? { ...edge, activation: scopeActivationToSource(edge.activation, edge.from, occurrenceNamespace) }
       : edge;
     const key=typedDependencyEdgeIdentity(scopedEdge);
+    if(scopedEdge.temporalCarryDemand){
+      // Preserve alternative occurrence selectors as distinct rows. Temporal
+      // edges must not enter the ordinary graph's SCC or readiness census.
+      const temporalKey=encodeIdentityTuple([key,JSON.stringify(scopedEdge.demandIndexAlternatives??[]),JSON.stringify(scopedEdge.generatedOccurrenceDemands??[])]);
+      if(!temporalSeen.has(temporalKey)){temporalSeen.add(temporalKey);temporalEdges.push(scopedEdge);}
+      return;
+    }
     const existingIndex = seen.get(key);
     if (existingIndex !== undefined) {
       // A required path dominates a conditional path when both compiler
@@ -2324,6 +2337,18 @@ export const buildTypedDependencyGraph = ({
       }
     }
   };
+  // The existing typed scalar dependency traversal also owns recurrence
+  // reads. A carry's previous value is not an instantaneous dependency;
+  // separate demand-only edges preserve legal mutual recurrence.
+  if(bindingAnalysis)for(const plan of bindingVersions?.immutableForGroups?.values()??[]){
+    for(const carry of plan.carries){
+      if(!moduleBindingOwnerById?.has(carry.bindingId))continue;
+      temporalCarryDemand=true;
+      try{addScalarProgramDependencies(bindingEndpoint(bindingAnalysis,carry.bindingId),carry.nextExpression,[],
+        `${plan.ownerStatementId}:${carry.bindingId}:next`,new Set([carry.bindingId]));}
+      finally{temporalCarryDemand=false;}
+    }
+  }
   // The same cascade that owns paint presentation selects the winning read.
   // A Style cell is independent of its recipient's computed geometry.
   const styleRuntime = drawingModifiers?.some(modifier => modifier.paintReads)
@@ -2897,6 +2922,7 @@ export const buildTypedDependencyGraph = ({
       span: deferred.span,
       requiredness: deferred.requiredness,
       ...(deferred.activation ? { activation: deferred.activation } : {}),
+      ...(deferred.temporalCarryDemand?{temporalCarryDemand:true as const}:{}),
       ...(deferred.demandIndexAlternatives ? {demandIndexAlternatives:deferred.demandIndexAlternatives}:{})
     }, deferred.occurrenceNamespace);
   }
@@ -2956,6 +2982,7 @@ export const buildTypedDependencyGraph = ({
       to:elementEndpoint(elementsById,producerLoop,elementStatementIndex.get(producerLoop)??0),
       span:null,requiredness:deferred.requiredness,
       ...(deferred.activation?{activation:deferred.activation}:{}),
+      ...(deferred.temporalCarryDemand?{temporalCarryDemand:true as const}:{}),
       ...(deferred.demandIndexAlternatives?{demandIndexAlternatives:deferred.demandIndexAlternatives}:{}),
       ...(deferred.generatedOccurrenceDemands?{generatedOccurrenceDemands:deferred.generatedOccurrenceDemands.flatMap(request=>
         (deferred.demandIndexAlternatives??[[]]).map(requirements=>({...request,requirements})))}:{})
@@ -2970,6 +2997,7 @@ export const buildTypedDependencyGraph = ({
       kind: "geometry-property", from: deferred.from, to: paint, span: deferred.span,
       requiredness: deferred.requiredness,
       ...(deferred.activation ? { activation: deferred.activation } : {}),
+      ...(deferred.temporalCarryDemand?{temporalCarryDemand:true as const}:{}),
       ...(deferred.demandIndexAlternatives ? {demandIndexAlternatives:deferred.demandIndexAlternatives}:{})
     }, deferred.occurrenceNamespace);
     add({
@@ -2980,6 +3008,7 @@ export const buildTypedDependencyGraph = ({
       span: deferred.span,
       requiredness: deferred.requiredness,
       ...(deferred.activation ? { activation: deferred.activation } : {}),
+      ...(deferred.temporalCarryDemand?{temporalCarryDemand:true as const}:{}),
       ...(deferred.demandIndexAlternatives ? {demandIndexAlternatives:deferred.demandIndexAlternatives}:{})
     }, deferred.occurrenceNamespace);
   }
@@ -3530,6 +3559,7 @@ export const buildTypedDependencyGraph = ({
     Object.defineProperty(result, "scalarCollectionOccurrences", { value: scalarCollectionsById });
   if(moduleOccurrenceOwnedEndpoints.size)
     Object.defineProperty(result,"moduleOccurrenceOwnedEndpoints",{value:moduleOccurrenceOwnedEndpoints});
+  if(temporalEdges.length)Object.defineProperty(result,"temporalCarryDemandEdges",{value:temporalEdges});
   if(moduleBindingOwnerById?.size)
     Object.defineProperty(result,"moduleBindingOwnerById",{value:moduleBindingOwnerById});
   return result;

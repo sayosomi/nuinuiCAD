@@ -186,6 +186,8 @@ struct RawConditionalDependencyEdge {
     #[serde(default)]
     generated_selection_stage: bool,
     #[serde(default)]
+    temporal_carry_demand: bool,
+    #[serde(default)]
     generated_occurrence_demands: Vec<RawModuleGeneratedDemand>,
     reason: Option<String>,
 }
@@ -238,6 +240,7 @@ struct ConditionalDependencyEdge {
     reason: Option<String>,
     demand_index_alternatives: Option<Vec<Vec<ModuleDemandIndexRequirement>>>,
     generated_selection_stage: bool,
+    temporal_carry_demand: bool,
     generated_occurrence_demands: Vec<ModuleGeneratedDemand>,
 }
 
@@ -470,7 +473,8 @@ pub(crate) fn decode_conditional_dependency_graph(
         if raw.module_demand.is_none()
             && (raw_edge.demand_index_alternatives.is_some()
                 || !raw_edge.generated_occurrence_demands.is_empty()
-                || raw_edge.generated_selection_stage)
+                || raw_edge.generated_selection_stage
+                || raw_edge.temporal_carry_demand)
         {
             return Err("module demand metadata without calculation-only scope".into());
         }
@@ -519,6 +523,7 @@ pub(crate) fn decode_conditional_dependency_graph(
             demand_index_alternatives,
             generated_occurrence_demands,
             generated_selection_stage: raw_edge.generated_selection_stage,
+            temporal_carry_demand: raw_edge.temporal_carry_demand,
             reason: raw_edge.reason,
         });
     }
@@ -709,7 +714,7 @@ fn edge_is_active(
     edge: &ConditionalDependencyEdge,
     branch_selections: &HashMap<String, String>,
 ) -> bool {
-    if edge.generated_selection_stage {
+    if edge.generated_selection_stage || edge.temporal_carry_demand {
         return false;
     }
     if edge
@@ -3016,6 +3021,7 @@ mod tests {
                 demand_index_alternatives: None,
                 generated_occurrence_demands: Vec::new(),
                 generated_selection_stage: false,
+                temporal_carry_demand: false,
                 reason: None,
                 from: endpoint("element", "b", "B"),
                 to: endpoint("element", "a", "A"),
@@ -3345,6 +3351,7 @@ mod tests {
             demand_index_alternatives: None,
             generated_occurrence_demands: Vec::new(),
             generated_selection_stage: false,
+            temporal_carry_demand: false,
             reason: None,
             from,
             to,
@@ -3364,6 +3371,7 @@ mod tests {
             demand_index_alternatives: None,
             generated_occurrence_demands: Vec::new(),
             generated_selection_stage: false,
+            temporal_carry_demand: false,
             reason: None,
             from,
             to,
@@ -3536,6 +3544,7 @@ mod tests {
                     demand_index_alternatives: None,
                     generated_occurrence_demands: Vec::new(),
                     generated_selection_stage: false,
+                    temporal_carry_demand: false,
                     reason: None,
                     from: endpoint("geometry-value", from_id, from_id),
                     to: endpoint("binding", to_id, to_id),
@@ -3922,6 +3931,7 @@ mod tests {
             demand_index_alternatives: None,
             generated_occurrence_demands: Vec::new(),
             generated_selection_stage: false,
+            temporal_carry_demand: false,
             reason: None,
             from,
             to: endpoint("binding", "selected", "selected"),
@@ -3983,6 +3993,7 @@ mod tests {
                 demand_index_alternatives: None,
                 generated_occurrence_demands: Vec::new(),
                 generated_selection_stage: false,
+                temporal_carry_demand: false,
                 reason: None,
                 from: endpoint("geometry-value", "chosen", "chosen"),
                 to: endpoint("binding", "nestedFlag", "nested flag"),
@@ -4196,6 +4207,7 @@ mod tests {
                 demand_index_alternatives: None,
                 generated_occurrence_demands: Vec::new(),
                 generated_selection_stage: false,
+                temporal_carry_demand: false,
                 reason: None,
                 from: endpoint("binding", outer, "Outer.Forwarded"),
                 to: endpoint("binding", child, "Nested.Value"),

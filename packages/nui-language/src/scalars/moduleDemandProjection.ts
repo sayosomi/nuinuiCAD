@@ -121,6 +121,17 @@ export const projectModuleDemand = (
 ): ModuleDemandProjection => {
   const sparse = moduleDemandScope(snapshots, calculationOnlyIds);
   if (!sparse) return {status:"unproved-scope"};
+  // Recurrence edges extend demand adjacency only, not the static SCC or
+  // evaluator readiness graph. The same canonical forward walker owns both.
+  if(graph.temporalCarryDemandEdges?.length){
+    const direct=new Map(graph.directByEndpointId),reverse=new Map(graph.reverseByEndpointId);
+    for(const edge of graph.temporalCarryDemandEdges){
+      const from=typedDependencyEndpointId(edge.from),to=typedDependencyEndpointId(edge.to);
+      direct.set(from,[...(direct.get(from)??[]),edge]);reverse.set(to,[...(reverse.get(to)??[]),edge]);
+    }
+    graph={...graph,edges:[...graph.edges,...graph.temporalCarryDemandEdges],directByEndpointId:direct,reverseByEndpointId:reverse,
+      moduleBindingOwnerById:graph.moduleBindingOwnerById};
+  }
   for(const endpointId of seeds) {
     if(knownLeafEndpointIds.has(endpointId)||graph.directByEndpointId.has(endpointId)||graph.reverseByEndpointId.has(endpointId)||
       (endpointId.startsWith("binding:")&&graph.moduleBindingOwnerById?.has(endpointId.slice("binding:".length))))continue;
