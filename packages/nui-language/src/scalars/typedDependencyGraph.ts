@@ -1554,6 +1554,8 @@ export const buildTypedDependencyGraph = ({
         ? "required" : existing.requiredness;
       const moduleCompletion = existing.moduleCompletion === scopedEdge.moduleCompletion
         ? existing.moduleCompletion : undefined;
+      const moduleCarrySchedulingOwner=existing.moduleCarrySchedulingOwner===scopedEdge.moduleCarrySchedulingOwner
+        ?existing.moduleCarrySchedulingOwner:undefined;
       const demandIndexAlternatives = existing.demandIndexAlternatives && scopedEdge.demandIndexAlternatives
         ? dedupe([...existing.demandIndexAlternatives,...scopedEdge.demandIndexAlternatives],alternative=>
             encodeIdentityTuple(alternative.flatMap(({selector,ordinal,afterGuardCount})=>[selector.id,String(ordinal),String(afterGuardCount)]))) : undefined;
@@ -1564,7 +1566,7 @@ export const buildTypedDependencyGraph = ({
             encodeIdentityTuple([request.templateElementId,...request.stagePath,String(request.index.span.start),
               String(request.index.span.end),...(request.requirements??[]).flatMap(({selector,ordinal})=>[selector.id,String(ordinal)])]))
         : existing.generatedOccurrenceDemands;
-      if (requiredness !== existing.requiredness || moduleCompletion !== existing.moduleCompletion ||
+      if (requiredness !== existing.requiredness || moduleCompletion !== existing.moduleCompletion || moduleCarrySchedulingOwner!==existing.moduleCarrySchedulingOwner ||
           existing.demandIndexAlternatives!==demandIndexAlternatives || scopedEdge.generatedOccurrenceDemands||existing.generatedSelectionStage!==generatedSelectionStage) {
         const replacement = { ...existing, requiredness };
         if(demandIndexAlternatives)replacement.demandIndexAlternatives=demandIndexAlternatives;
@@ -1572,6 +1574,7 @@ export const buildTypedDependencyGraph = ({
         if(generatedOccurrenceDemands?.length)replacement.generatedOccurrenceDemands=generatedOccurrenceDemands;
         if(generatedSelectionStage===undefined)delete replacement.generatedSelectionStage;
         if (moduleCompletion === undefined) delete replacement.moduleCompletion;
+        if(moduleCarrySchedulingOwner===undefined)delete replacement.moduleCarrySchedulingOwner;
         edges[existingIndex] = replacement;
       }
       return;
