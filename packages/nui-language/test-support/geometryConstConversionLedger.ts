@@ -59,7 +59,7 @@ export const geometryConstValueExpressionKinds={
   none:"no drawable",coalesce:"conditional value, not direct construction",if:"conditional value, not direct construction",
   match:"conditional value, not direct construction"
 } satisfies Record<ModuleGeometryValueExpressionSemantic["kind"],string>;
-export const geometryConstConstructionInventory=()=>allConstructionSpecs()
+export const geometryConstConstructionInventory=():readonly Pick<Row,"id"|"runtime"|"pure">[]=>allConstructionSpecs()
   .filter(spec=>["point","line","path","curve","arc"].includes(spec.category))
   .map(spec=>({id:spec.category+"."+spec.construction,runtime:spec.elementType,pure:spec.pureValueInterface??null}));
 export const verifyGeometryConstConversionLedger=(
