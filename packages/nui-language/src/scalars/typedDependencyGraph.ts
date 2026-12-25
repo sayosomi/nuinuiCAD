@@ -1470,8 +1470,13 @@ export const buildTypedDependencyGraph = ({
     return true;
   };
 
-  const deferIndexedGeometryOwner = (from:TypedDependencyEndpoint,reference:TypedDependencyGeometryPropertyNode,namespace?:string):boolean=>{
+  const deferIndexedGeometryOwner = (from:TypedDependencyEndpoint,reference:TypedDependencyGeometryPropertyNode,namespace?:string,readerSourceOrder?:number):boolean=>{
     if(!reference.forGroupOccurrenceTemplateElementId||!reference.forGroupOccurrenceIndex)return false;
+    // Scheduling an expansion is not authority to read a future occurrence.
+    // Ordered scalar readers already carry the compiler's authored execution
+    // positions; retain the existing unavailable-read semantics for them.
+    if(reference.targetSourceOrder===null||
+      (readerSourceOrder!==undefined&&reference.targetSourceOrder>=readerSourceOrder))return true;
     deferredGenerationEdges.push({from,ownerId:reference.forGroupOccurrenceTemplateElementId,
       requiredness:reference.lazy?"conditional":"required",...(reference.activation?{activation:reference.activation}:{}),
       ...(namespace?{occurrenceNamespace:namespace}:{})});
@@ -1488,7 +1493,7 @@ export const buildTypedDependencyGraph = ({
   if (bindingAnalysis) for (const statement of scalarProgram?.statements ?? []) {
     const from = bindingEndpoint(bindingAnalysis, statement.bindingId);
     for (const reference of geometryPropertiesIn(statement.declaration.initializer, { collections: scalarCollectionsById })) {
-      if (addIndexedInputOwnerDependency(from, reference)||deferIndexedGeometryOwner(from,reference)) continue;
+      if (addIndexedInputOwnerDependency(from, reference)||deferIndexedGeometryOwner(from,reference,undefined,statement.sourceOrder)) continue;
       const requiredness = reference.lazy ? "conditional" : "required";
       const ownerId = reference.elementId ?? sameFrameGeometryPropertyOwner(reference);
       if (ownerId && reference.targetSourceOrder !== null) {
