@@ -2,7 +2,8 @@ use nuinuicad_rust_evaluator::output::{
     export_output_with_label_font, label_presentation_for_texts,
 };
 use nuinuicad_rust_evaluator::{
-    evaluate_document, EvaluationInput, EvaluationPayload, ExportOutputInput,
+    evaluate_document, evaluate_document_with_schedule_receipt, EvaluationInput, EvaluationPayload,
+    ExportOutputInput,
 };
 use serde::{Deserialize, Serialize};
 use std::io::{self, BufRead, Write};
@@ -14,6 +15,8 @@ struct EvaluationRequest {
     input: EvaluationInput,
     #[serde(default)]
     local_label_presentation: bool,
+    #[serde(default)]
+    schedule_receipt: bool,
 }
 
 #[derive(Debug, Deserialize)]
@@ -58,21 +61,30 @@ enum EvaluationResponse {
 fn process_request_line(line: &str) -> Result<String, serde_json::Error> {
     let request: NativeRequest = serde_json::from_str(line)?;
     let response = match request {
-        NativeRequest::Evaluation(request) => match evaluate_document(request.input) {
-            Ok(payload) => {
-                if request.local_label_presentation {
+        NativeRequest::Evaluation(request) => match if request.schedule_receipt {
+            evaluate_document_with_schedule_receipt(request.input)
+                .map(|(payload, receipt)| (payload, Some(receipt)))
+        } else {
+            evaluate_document(request.input).map(|payload| (payload, None))
+        } {
+            Ok((payload, schedule_receipt)) => {
+                if request.local_label_presentation || schedule_receipt.is_some() {
                     let mut value = serde_json::to_value(&payload)?;
-                    let texts = value["computedGeometry"]
-                        .as_array()
-                        .into_iter()
-                        .flatten()
-                        .filter(|g| g["kind"] == "text")
-                        .filter_map(|g| g["text"].as_str().map(str::to_owned));
-                    let receipt = label_presentation_for_texts(texts);
-                    value["labelPresentation"] = serde_json::to_value(receipt)?;
-                    return serde_json::to_string(
-                        &serde_json::json!({"id":request.id,"payload":value}),
-                    );
+                    if request.local_label_presentation {
+                        let texts = value["computedGeometry"]
+                            .as_array()
+                            .into_iter()
+                            .flatten()
+                            .filter(|g| g["kind"] == "text")
+                            .filter_map(|g| g["text"].as_str().map(str::to_owned));
+                        let receipt = label_presentation_for_texts(texts);
+                        value["labelPresentation"] = serde_json::to_value(receipt)?;
+                    }
+                    let mut response = serde_json::json!({"id":request.id,"payload":value});
+                    if let Some(receipt) = schedule_receipt {
+                        response["scheduleReceipt"] = serde_json::to_value(receipt)?;
+                    }
+                    return serde_json::to_string(&response);
                 }
                 EvaluationResponse::Success {
                     id: request.id,

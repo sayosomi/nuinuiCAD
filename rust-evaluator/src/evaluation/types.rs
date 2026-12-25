@@ -375,6 +375,9 @@ pub(crate) struct EffectiveDrawingModifierStroke {
 #[derive(Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct EvaluationPayload {
+    // Proof metadata belongs to the native response envelope, not geometry.
+    #[serde(skip)]
+    pub(crate) schedule_receipt: Option<super::schedule_journal::NativeScheduleReceipt>,
     pub(crate) computed_geometry: Vec<Value>,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub(crate) mirror_copy_previews: Vec<Value>,
@@ -497,6 +500,7 @@ pub(crate) struct EvaluationState {
         HashMap<(ElementId, usize), HashMap<String, super::scalars::ScalarEvaluation>>,
     pub(crate) for_group_generated_rows: Vec<ForGroupGeneratedRow>,
     pub(crate) for_group_expected_occurrence_count_by_template_id: HashMap<ElementId, usize>,
+    pub(crate) schedule_journal: Option<super::schedule_journal::ScheduleJournal>,
     pub(crate) pre_mutation_geometry: HashMap<ElementId, Value>,
     pub(crate) geometry_mutation_executions: Vec<GeometryMutationExecution>,
     pub(crate) condition_evaluation_traces: Vec<Value>,

@@ -75,6 +75,13 @@ impl ScalarMutationResolver<'_> {
             .map(|owner| owner.exit_source_order)
     }
 
+    pub(crate) fn for_group_iteration_binding_id(&self, element_id: &str) -> Option<&str> {
+        self.program
+            .for_group_owners_by_element_id
+            .get(element_id)
+            .map(|owner| owner.iteration_binding_id.as_str())
+    }
+
     pub(crate) fn for_group_owner_statement_id(&self, element_id: &str) -> Option<&str> {
         self.program
             .for_group_owners_by_element_id
@@ -862,6 +869,7 @@ impl ScalarMutationResolver<'_> {
         ) -> Result<ForGroupExecutionRunOutcome, ForGroupExecutionError>,
     {
         let PreparedForGroupIterations {
+            range_bounds: _,
             iteration_values,
             iteration_value_overrides,
             geometry_members,

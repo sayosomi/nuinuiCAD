@@ -158,7 +158,18 @@ impl<'a> GenericForGroupRuntime<'a> {
     ) {
         let template_for_group_id = element_id(template_for_group)
             .expect("forGroup template must have a validated element id");
+        let iteration_binding_id = format!("binding:iteration:{template_for_group_id}");
+        let journal_invocation = state.schedule_journal.as_mut().and_then(|journal| {
+            journal.enter_loop(
+                template_for_group,
+                instance_for_group,
+                ancestor_occurrence_path,
+                &iteration_binding_id,
+                &prepared_iterations,
+            )
+        });
         let PreparedForGroupIterations {
+            range_bounds: _,
             iteration_values,
             iteration_value_overrides,
             mut geometry_members,
@@ -202,7 +213,6 @@ impl<'a> GenericForGroupRuntime<'a> {
             .as_ref()
             .is_some_and(|id| self.effective_visible_element_ids.contains(id));
 
-        let iteration_binding_id = format!("binding:iteration:{template_for_group_id}");
         let previous_geometry_binder = state.geometry_value_binders.remove(&iteration_binding_id);
         let previous_none = state
             .explicit_none_geometry_binders
@@ -421,6 +431,9 @@ impl<'a> GenericForGroupRuntime<'a> {
             if let Some(request) = state.local_loop_inspection.as_mut() {
                 request.finish(observing, true);
             }
+        }
+        if let Some(journal) = state.schedule_journal.as_mut() {
+            journal.exit_loop(journal_invocation, true);
         }
         self.record_fields.truncate(ancestor_record_field_count);
         if previous_none {

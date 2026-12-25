@@ -39,6 +39,8 @@ mod for_group_ancestor_reference;
 #[cfg(test)]
 mod for_group_ancestor_reference_tests;
 mod for_group_execution_runtime;
+mod schedule_journal;
+pub use schedule_journal::NativeScheduleReceipt;
 mod for_group_generic_runtime;
 #[cfg(test)]
 mod for_group_generic_runtime_tests;
@@ -1043,6 +1045,24 @@ fn decode_text_property_bindings(
 pub fn evaluate_document(
     input: EvaluationInput,
 ) -> Result<EvaluationPayload, EvaluationCommandError> {
+    evaluate_document_with_schedule_capture(input, false)
+}
+
+pub fn evaluate_document_with_schedule_receipt(
+    input: EvaluationInput,
+) -> Result<(EvaluationPayload, NativeScheduleReceipt), EvaluationCommandError> {
+    let mut payload = evaluate_document_with_schedule_capture(input, true)?;
+    let receipt = payload
+        .schedule_receipt
+        .take()
+        .expect("enabled schedule capture always issues receipt");
+    Ok((payload, receipt))
+}
+
+fn evaluate_document_with_schedule_capture(
+    input: EvaluationInput,
+    capture_schedule_receipt: bool,
+) -> Result<EvaluationPayload, EvaluationCommandError> {
     if let Some(payload) = input.scalar_expression_payload.as_ref() {
         let _ = validate_typed_expression_payload(payload);
     }
@@ -1127,6 +1147,7 @@ pub fn evaluate_document(
             optional_geometry_iteration_sources,
             conditional_dependency_graph,
         },
+        capture_schedule_receipt,
     ))
 }
 
@@ -3346,6 +3367,7 @@ fn evaluate_document_input(input: EvaluationInput) -> EvaluationPayload {
             optional_geometry_iteration_sources,
             conditional_dependency_graph,
         },
+        false,
     )
 }
 
@@ -3561,6 +3583,7 @@ fn numeric_inspection_statement_index<const TRACK: bool>(
 fn evaluate_document_input_with_scalar_program(
     input: EvaluationInput,
     decoded: DecodedScalarPayloads,
+    capture_schedule_receipt: bool,
 ) -> EvaluationPayload {
     let inspection_selector = input
         .inspection_selector
@@ -3580,9 +3603,19 @@ fn evaluate_document_input_with_scalar_program(
         .and_then(InspectionSelector::graph_carry_witness)
         .is_some()
     {
-        evaluate_document_input_with_graph_carry::<true>(input, decoded, inspection_selector)
+        evaluate_document_input_with_graph_carry::<true>(
+            input,
+            decoded,
+            inspection_selector,
+            capture_schedule_receipt,
+        )
     } else {
-        evaluate_document_input_with_graph_carry::<false>(input, decoded, inspection_selector)
+        evaluate_document_input_with_graph_carry::<false>(
+            input,
+            decoded,
+            inspection_selector,
+            capture_schedule_receipt,
+        )
     }
 }
 
@@ -3590,6 +3623,7 @@ fn evaluate_document_input_with_graph_carry<const GRAPH_REQUEST: bool>(
     input: EvaluationInput,
     decoded: DecodedScalarPayloads,
     inspection_selector: Option<InspectionSelector>,
+    capture_schedule_receipt: bool,
 ) -> EvaluationPayload {
     let DecodedScalarPayloads {
         scalar_program,
@@ -3938,6 +3972,7 @@ fn evaluate_document_input_with_graph_carry<const GRAPH_REQUEST: bool>(
             expected.is_empty().then_some(batch)
         });
     let mut state = EvaluationState {
+        schedule_journal: capture_schedule_receipt.then(schedule_journal::ScheduleJournal::new),
         local_loop_inspection,
         effective_style: source_effective_drawing_modifier_runtime,
         lazy_geometry_value_programs: input
@@ -6989,6 +7024,7 @@ fn evaluate_document_input_with_graph_carry<const GRAPH_REQUEST: bool>(
     dependency_activation_selections.sort_by(|left, right| left.0.cmp(&right.0));
 
     EvaluationPayload {
+        schedule_receipt:state.schedule_journal.take().map(schedule_journal::ScheduleJournal::finish),
         computed_geometry,
         mirror_copy_previews: state
             .mirror_copy_preview_order
