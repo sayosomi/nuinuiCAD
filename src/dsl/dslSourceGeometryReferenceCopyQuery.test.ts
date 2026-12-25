@@ -861,3 +861,48 @@ it("#3074 conditional local transformation declaration stays exactly scoped",()=
   expect(initial.compiled.diagnostics).toEqual([]);
   expect(initial.at("move L",5).map(row=>row.text)).toContain("L");
 });
+
+
+it.each(["root","module","example"].flatMap(scope=>["if (A#x == 0) {","for j in range(min:0,max:B#x,step:10) {"].map(header=>({scope,header}))))("#3074 completed static provider is independent of caller-only control $scope $header",({scope,header})=>{
+  const read="point Read=offset(from:Mark[1]#end,dx:1,dy:0)";
+  const prefix=["nui 1",...scope==="module"?["module M() {"]:scope==="example"?["example {"]:[]];
+  const body=["point A=coordinate(x:0,y:0)","point B=coordinate(x:10,y:0)",
+    "for i in range(min:0,max:1,step:1) {","line Mark=segment(start:A,end:(i*10,10))","}",header,read];
+  const suffix=["}",...scope==="root"?[]:["}"],...scope==="module"?["instance Call=M()"]:[]];
+  const initial=view([...prefix,...body,...suffix]);expect(initial.compiled.diagnostics).toEqual([]);
+  const choices=initial.at("Mark[1]#end");
+  expect(choices.map(row=>row.text)).toEqual(scope==="example"?["Mark[1]#end","Mark[1]"]:["::Mark[1]#end","Mark[1]#end","::Mark[1]"]);
+  for(const choice of choices){
+    const copied=choice.kind==="whole"?"path Copied=from(source: "+choice.text+")":"point Copied=offset(from: "+choice.text+",dx:1,dy:0)";
+    const next=view([...prefix,...body,copied,...suffix]);expect(next.compiled.diagnostics).toEqual([]);
+    expect(sourceCopyTarget(next.compiled,"Copied")).toMatchObject({kind:"forGroupOccurrence",statementIndex:next.compiled.statements.findIndex(row=>row.name==="Mark"),index:{ast:{kind:"numberLiteral",value:1}},
+      ...(choice.kind==="whole"?{}:{pointKey:"end"})});
+  }
+});
+
+it.each([
+ ["inactive caller",["for i in range(min:0,max:1,step:1) {","line Mark=segment(start:A,end:(10,10))","}","if (false) {","point Read=offset(from:Mark[1]#end,dx:1,dy:0)","}"],1],
+ ["unknown provider",["for i in range(min:0,max:B#x,step:10) {","line Mark=segment(start:A,end:(10,10))","}","if (A#x == 0) {","point Read=offset(from:Mark[1]#end,dx:1,dy:0)","}"],1],
+ ["shared future",["for i in range(min:0,max:1,step:1) {","line Mark=segment(start:A,end:(10,10))","if (A#x == 0) {","point Read=offset(from:Mark[1]#end,dx:1,dy:0)","}","}"],1],
+ ["dynamic provider branch",["for i in range(min:0,max:1,step:1) {","if (A#x == 0) {","line Mark=segment(start:A,end:(10,10))","}","}","if (A#x == 0) {","point Read=offset(from:Mark[1]#end,dx:1,dy:0)","}"],1]
+] as const)("#3074 independent dynamic caller does not authorize %s",(_label,body,ordinal)=>{
+ const initial=view(["nui 1","point A=coordinate(x:0,y:0)","point B=coordinate(x:10,y:0)",...body]);
+ expect(initial.at(`Mark[${ordinal}]#end`)).toEqual([]);
+});
+
+it("#3074 dynamic caller cannot disambiguate duplicate completed templates",()=>{
+ const loop=["for i in range(min:0,max:1,step:1) {","line Mark=segment(start:A,end:(10,10))","}"];
+ const initial=view(["nui 1","point A=coordinate(x:0,y:0)",...loop,...loop,"if (A#x == 0) {","point Read=offset(from:Mark[1]#end,dx:1,dy:0)","}"]);
+ expect(initial.at("Mark[1]#end")).toEqual([]);
+});
+
+it.each([
+ [false,0,true],[false,1,false],[true,1,true],[true,3,false]
+] as const)("#3074 completed prefix remains exact inside an independent dynamic nested consumer (inner %s, ordinal %s, available %s)",(inner,ordinal,available)=>{
+ const token=`Mark[${ordinal}]#end`;
+ const initial=view(["nui 1","point A=coordinate(x:0,y:0)","for i in range(min:0,max:1,step:1) {",
+   ...(inner?["for j in range(min:0,max:1,step:1) {"]:[]),"line Mark=segment(start:A,end:(10,10))",...(inner?["}"]:[]),
+   "if (A#x == 0) {",`point Read=offset(from:${token},dx:1,dy:0)`,"}","}"]);
+ expect(initial.compiled.diagnostics).toEqual([]);
+ expect(initial.at(token).map(row=>row.text)).toEqual(available?[`::${token}`,token,`::Mark[${ordinal}]`]:[]);
+});

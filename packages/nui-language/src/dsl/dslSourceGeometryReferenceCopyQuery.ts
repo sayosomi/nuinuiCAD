@@ -14,7 +14,7 @@ import { isDslGeometryValueType, dslValueTypesEqual } from "./dslValueTypes";
 import { collectionLengthForValueId } from "./geometryArraySemanticAnalysis";
 import { readableRecordFields } from "./recordSemanticAnalysis";
 import { isMaterializedForGroupTemplate } from "./moduleSemanticAnalysis";
-import { staticCopyOrdinal, staticCopyLoopOwner, proveStaticCopyOccurrence, resolveStaticCopyOccurrencePath, proveCompletedCopyPrefix } from "./dslSourceGeometryCopyOccurrence";
+import { staticCopyOrdinal, copyControlOwner, staticCopyControlCensus, proveStaticCopyOccurrence, resolveStaticCopyOccurrencePath, proveCompletedCopyPrefix } from "./dslSourceGeometryCopyOccurrence";
 import { scopeChain } from "../scalars/lexicalScopeIndex";
 import type { ModuleGeometrySourceTarget } from "./moduleSemanticTypes";
 
@@ -114,7 +114,7 @@ export const queryDslSourceGeometryReferenceCopy = (
     selector.source!==transformation.text||hitOwner.expectedText!==transformation.text||selector.stagePath.length))return [];
   const occurrence=target?.kind==="forGroupOccurrence"?target:undefined;
   const indexedOccurrence=!!occurrence||selector?.occurrenceIndex!==undefined;
-  const useLoop=indexedOccurrence?staticCopyLoopOwner(compiled,hit.index):null;
+  const useLoop=indexedOccurrence?copyControlOwner(compiled,hit.index):null;
   const transformationControlOwner=(index:number)=>{
     const scope=namespace.scopeIndex.scopeOfStatement.get(index);
     return selector&&scope&&sourcePresentationNamedScopePath(compiled.statements,namespace,index)
@@ -211,7 +211,7 @@ export const queryDslSourceGeometryReferenceCopy = (
       occurrence&&(receiver.statement.kind!=="element"||receiver.statement.category!==occurrence.category||
         occurrence.geometryKind!==(memberType==="point"?"point":"line"))||
       proof.loop.boundary.id!==owner.id&&(owner.kind==="module"||proof.loop.boundary.kind!=="root")||
-      !useLoop||!useLoop.count||
+      !useLoop||useLoop.inactive||selector&&!staticCopyControlCensus(useLoop)||
       occurrence&&!proveCompletedCopyPrefix(compiled,receiver.statementIndex,hit.index,proof.loop,useLoop,ordinal)||
       selector&&resolveOwner(parsed.path)?.statementId!==statementId)return [];
     return provedSpellings([...proof.groups,receiver.name],absoluteOwner(proof.loop.boundary),parsed,path=>resolve(path)!==null);

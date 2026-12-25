@@ -67,11 +67,11 @@ const staticModuleValue=(compiled:CompiledDslDocument,definition:ModuleDefinitio
   return ast?.kind==="booleanLiteral"?ast.value:literalRangeBound(ast);
 };
 
-/** Exact source control ancestry, with a static cardinality for each
- * completed numeric expansion. Nested ranges compose multiplicatively; a
- * literal branch contributes either all of its occurrences or none. Dynamic
- * conditions/ranges and collection/carry schedules remain unproven. */
-export const staticCopyLoopOwner=(compiled:CompiledDslDocument,index:number)=>{
+/** Exact authored control ancestry, independent of whether a valid numeric
+ * controller's cardinality is statically known. A caller-only dynamic
+ * controller cannot change a completed provider's occurrence census. A
+ * known inactive branch is still excluded; collection/carry stay out of scope. */
+export const copyControlOwner=(compiled:CompiledDslDocument,index:number)=>{
   const ns=compiled.sourceLexicalNamespace,map=compiled.statementMap;
   const start=ns?.scopeIndex.scopeOfStatement.get(index);
   if(!ns||!map||!start)return null;
@@ -83,8 +83,9 @@ export const staticCopyLoopOwner=(compiled:CompiledDslDocument,index:number)=>{
   const definition=boundary.kind==="module"?analysis?.definitions.find(row=>row.bodyScopeId===boundary.id):undefined;
   if(boundary.kind==="module"&&!definition)return null;
   const loopIndices:number[]=[];
-  const loopCounts:number[]=[];
-  let count=1;
+  const loopCounts:(number|null)[]=[];
+  let unknownCondition=false;
+  let inactive=false;
   for(const scope of chain.slice(0,boundaryIndex)){
     if(!scope)return null;
     if(scope.kind==="namespace"||scope.kind==="group")continue;
@@ -113,13 +114,16 @@ export const staticCopyLoopOwner=(compiled:CompiledDslDocument,index:number)=>{
       if(header.type!=="conditionalGroup"||header.category!=="if")return null;
       const conditions=header.attrs.filter(attr=>attr.key==="condition");
       if(conditions.length!==1)return null;
-      const attr=conditions[0]!,parsed=parseScalarExpression(attr.value,{start:0,end:attr.value.length});
+      const attr=conditions[0]!,parsed=parseScalarExpression(attr.value,{start:0,end:attr.value.length},{rolePostfix:compiled.stagedRootScalarReferenceRoles,allowOpaqueNamedCalls:!!definition});
       if(parsed.diagnostics.length||!parsed.ast||!definition&&sourceElement?.type!=="conditionalGroup")return null;
       const moduleCondition=definition?moduleExpression("condition"):undefined;
       const rootCondition=compiled.conditionalGroupConditions?.get(propertyBindingOccurrenceKey(headerIndex,"condition"));
+      if((definition?moduleCondition:rootCondition)?.type?.kind!=="boolean")return null;
       const value=definition?staticModuleValue(compiled,definition,moduleCondition):staticRootValue(compiled,rootCondition);
-      if(typeof value!=="boolean"||(parsed.ast.kind==="booleanLiteral"&&parsed.ast.value!==value))return null;
-      if(value!==(scope.kind==="then"))count=0;
+      if(parsed.ast.kind==="booleanLiteral"&&parsed.ast.value!==value)return null;
+      if(value===null){unknownCondition=true;continue;}
+      if(typeof value!=="boolean")return null;
+      if(value!==(scope.kind==="then"))inactive=true;
       continue;
     }
     if(scope.kind!=="forGroup"||header.type!=="forGroup"||header.category!=="for"||
@@ -128,31 +132,47 @@ export const staticCopyLoopOwner=(compiled:CompiledDslDocument,index:number)=>{
     if(!definition&&(sourceElement?.type!=="forGroup"||sourceElement.iterationSource!==undefined||sourceElement.carries?.length))return null;
     const bounds=(["min","max","step"] as const).map(key=>{
       const matches=header.attrs.filter(attr=>attr.key===key);
-      if(matches.length!==1)return null;
-      const attr=matches[0]!,parsed=parseScalarExpression(attr.value,{start:0,end:attr.value.length});
-      if(parsed.diagnostics.length||!parsed.ast)return null;
+      if(matches.length!==1)return undefined;
+      const attr=matches[0]!,parsed=parseScalarExpression(attr.value,{start:0,end:attr.value.length},{rolePostfix:compiled.stagedRootScalarReferenceRoles,allowOpaqueNamedCalls:!!definition});
+      if(parsed.diagnostics.length||!parsed.ast)return undefined;
       const authoredLiteral=literalRangeBound(parsed.ast);
       if(definition){
         const expression=moduleExpression(key);
+        if(expression?.type?.kind!=="number")return undefined;
         const value=staticModuleValue(compiled,definition,expression);
-        return typeof value==="number"&&(authoredLiteral===null||authoredLiteral===value)?value:null;
+        if(authoredLiteral!==null&&authoredLiteral!==value)return undefined;
+        return value===null||typeof value==="number"?value:undefined;
       }
       const stored=sourceElement?.type==="forGroup"?sourceElement[key]:undefined;
-      if(typeof stored==="number")return authoredLiteral===stored?stored:null;
+      if(typeof stored==="number")return authoredLiteral===stored?stored:undefined;
       const binding=compiled.numericBindings?.get(propertyBindingOccurrenceKey(headerIndex,key));
-      if(!stored||stored.kind!=="expression"||!binding||stored.expression!==binding.expression)return null;
+      if(!stored||stored.kind!=="expression"||!binding||stored.expression!==binding.expression||binding.typedExpression?.type?.kind!=="number")return undefined;
       const value=staticRootValue(compiled,binding.typedExpression);
-      return typeof value==="number"?value:null;
+      if(authoredLiteral!==null&&authoredLiteral!==value)return undefined;
+      return value===null||typeof value==="number"?value:undefined;
     });
-    if(bounds.some(value=>value===null))return null;
+    if(bounds.some(value=>value===undefined))return null;
+    if(bounds.some(value=>value===null)){loopCounts.unshift(null);continue;}
     const [min,max,step]=bounds as [number,number,number];
     const schedule=ascendingRangeValues(min,max,step);
     if(!("values" in schedule))return null;
     loopCounts.unshift(schedule.values.length);
-    count*=schedule.values.length;
-    if(!Number.isSafeInteger(count))return null;
+    if(!schedule.values.length)inactive=true;
   }
-  return {boundary,loopIndices,loopCounts,count};
+  return {boundary,loopIndices,loopCounts,unknownCondition,inactive};
+};
+
+/** Only a provider with fully static control/cardinality has an occurrence
+ * census. Nested ranges multiply; an unknown provider is never enumerated. */
+export const staticCopyControlCensus=(owner:NonNullable<ReturnType<typeof copyControlOwner>>)=>{
+  if(owner.inactive||owner.unknownCondition||!owner.loopCounts.every((count):count is number=>count!==null))return null;
+  const count=owner.loopCounts.reduce((total,size)=>total*size,1);
+  return Number.isSafeInteger(count)?{...owner,count,loopCounts:owner.loopCounts}:null;
+};
+
+const staticCopyLoopOwner=(compiled:CompiledDslDocument,index:number)=>{
+  const owner=copyControlOwner(compiled,index);
+  return owner&&staticCopyControlCensus(owner);
 };
 
 export const proveStaticCopyOccurrence=(compiled:CompiledDslDocument,declaration:SourceLexicalDeclaration,ordinal:number)=>{
@@ -181,9 +201,9 @@ export const resolveStaticCopyOccurrencePath=(compiled:CompiledDslDocument,useIn
  * contribute all their rows. A provider in the same frame contributes its
  * current row, not the final loop census. */
 export const proveCompletedCopyPrefix=(compiled:CompiledDslDocument,providerIndex:number,useIndex:number,
-  provider:NonNullable<ReturnType<typeof staticCopyLoopOwner>>,caller:NonNullable<ReturnType<typeof staticCopyLoopOwner>>,
+  provider:NonNullable<ReturnType<typeof staticCopyLoopOwner>>,caller:NonNullable<ReturnType<typeof copyControlOwner>>,
   ordinal:number):boolean=>{
-  if(!provider.count||!caller.count||providerIndex>=useIndex)return false;
+  if(!provider.count||caller.inactive||providerIndex>=useIndex)return false;
   let shared=0;
   while(shared<provider.loopIndices.length&&shared<caller.loopIndices.length&&
     provider.loopIndices[shared]===caller.loopIndices[shared])shared++;
