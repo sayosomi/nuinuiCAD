@@ -221,6 +221,10 @@ describe("#3087 registered Pick publication observer",()=>{
     ["missing option reference",(packet:Start)=>{Reflect.deleteProperty(packet.graphSnapshot!.session.candidates[0]!.options[0]!,"reference");}],
     ["malformed browse candidate",(packet:Start)=>{Object.assign(packet.graphSnapshot!.session,{browseCandidates:[null]});}],
     ["empty options",(packet:Start)=>{Object.assign(packet.graphSnapshot!.session.candidates[0]!,{options:[]});}],
+    ["empty candidates with claimed reference",(packet:Start)=>{packet.graphSnapshot!.session.candidates=[];}],
+    ["missing projected reference",(packet:Start)=>{packet.graphSnapshot!.result.candidateReferences=[];}],
+    ["different claimed reference",(packet:Start)=>{packet.graphSnapshot!.result.candidateReferences=[{base:"P"}];}],
+    ["different bound browse reference",(packet:Start)=>{packet.graphSnapshot!.session.browseCandidates=packet.graphSnapshot!.session.candidates;packet.graphSnapshot!.result.browseReferences=[{base:"P"}];}],
     ["wrong selection count",(packet:Start)=>{Object.assign(packet.graphSnapshot!.session.draft,{selectionCount:{}});}],
     ["malformed numeric option",(packet:Start)=>{Object.assign(packet.graphSnapshot!.session.candidates[0]!.options[0]!,{kind:"numericProperty",properties:["not-a-property"],subgeometry:null});}],
     ["missing point anchor",(packet:Start)=>{Object.assign(packet.graphSnapshot!.session.candidates[0]!.options[0]!,{kind:"point",point:null});}],
@@ -236,7 +240,7 @@ describe("#3087 registered Pick publication observer",()=>{
   it("accepts actual Browse unidentifiable geometry rows without treating them as selectable",async()=>{
     const {post,observe}=rig(),packet=start(1,"browse");
     if(!isLastGoodDslDocument(compiled)||!compiled.sourceLexicalNamespace)throw Error("Missing Browse fixture");
-    const evaluation=evaluateElements(compiled.document.elements,buildEvaluationOptions({compiledDocument:compiled}));
+    const evaluation=evaluateElements(compiled.document.elements,buildEvaluationOptions({compiledDocument:compiled,evaluationLimitIndex:compiled.document.evaluationLimitIndex}));
     const candidates=referencePickCandidates({compiled:{...compiled,sourceLexicalNamespace:{...compiled.sourceLexicalNamespace,allDeclarations:[]}},evaluation,target:null});
     expect(candidates.length).toBeGreaterThan(0);
     expect(candidates.every(candidate=>candidate.options.length===0&&candidate.geometry&&candidate.authority?.status==="unidentifiable")).toBe(true);
@@ -260,6 +264,21 @@ describe("#3087 registered Pick publication observer",()=>{
       else packet.graphSnapshot!.session.candidates=[row];
       await expect(observe(()=>post(packet))).rejects.toThrow();
     });
+
+  it("rejects Browse result claiming unavailable candidate and browse references",async()=>{
+    const {post,observe}=rig(),first=start(1,"browse"),second=start(2,"browse");
+    first.graphSnapshot!.result.candidateReferences=[{base:"A"}];
+    second.graphSnapshot!.result.browseReferences=[{base:"P"}];
+    await expect(observe(()=>post(first))).rejects.toThrow();
+    await expect(observe(()=>post(second))).rejects.toThrow();
+  });
+
+  it("uses the producer identity key for numeric and textual occurrence spellings",async()=>{
+    const {post,observe}=rig(),packet=start();
+    Object.assign(packet.graphSnapshot!.session.candidates[0]!.options[0],{reference:{base:"A",occurrenceIndex:0}});
+    packet.graphSnapshot!.result.candidateReferences=[{base:"A",occurrenceIndex:"0"}];
+    expect(await observe(()=>post(packet))).toBe(packet);
+  });
 
   it("accepts lawful browse, legacy target-bound, and no-graph browse starts",async()=>{
     const {post,observe}=rig(),browse=start(1,"browse"),legacy=start(2),localBrowse=start(3,"browse");

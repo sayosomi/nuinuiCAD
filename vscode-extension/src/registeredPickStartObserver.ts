@@ -3,6 +3,8 @@ import type { ExtensionToVscodeMessage } from "../../src/vscode/protocol";
 import { isCanonicalReferencePickReference, isValidNumericReferencePickCandidate } from "../../src/vscode/referencePickProtocol";
 import { isNumericComputedGeometryProperty } from "../../src/geometry/numericExpressions";
 import { isComputedGeometryPublicationShape } from "../../src/geometry/evaluationPayload";
+import { referencePickCandidateReferences } from "../../src/vscode/referencePickCanvasSession";
+import { referencePickReferenceKey, type CanonicalGeometrySourceReference } from "../../src/model/moduleSemanticCandidateBoundary";
 import { referencePickGraphFreshness } from "../../src/vscode/referencePickGraphSnapshot";
 
 type FixtureMock=ReturnType<typeof vi.fn>;
@@ -70,6 +72,9 @@ const candidate=(value:unknown,allowUnidentifiable=false)=>{
 const numericCandidate=(value:unknown)=>record(value)&&reference(value.reference)&&properties(value.properties)&&
   isValidNumericReferencePickCandidate(value as Parameters<typeof isValidNumericReferencePickCandidate>[0]);
 
+const sameReferences=(left:readonly CanonicalGeometrySourceReference[],right:readonly CanonicalGeometrySourceReference[]) =>
+  left.length===right.length&&left.every((ref,index)=>referencePickReferenceKey(ref)===referencePickReferenceKey(right[index]!));
+
 const coherentSessionStructure=(graph:Graph):boolean=>{
   const {session,result}=graph;
   const draft=session.draft, provenance=session.snapshot, receipt=result.snapshot;
@@ -107,7 +112,13 @@ const coherentSessionStructure=(graph:Graph):boolean=>{
     (result.numericCandidates===undefined||arrayOf(result.numericCandidates,numericCandidate))&&
     (result.browseNumericCandidates===undefined||arrayOf(result.browseNumericCandidates,numericCandidate))&&
     (session.retainedImmutableReferences===undefined||arrayOf(session.retainedImmutableReferences,reference))&&
-    (result.retainedImmutableReferences===undefined||arrayOf(result.retainedImmutableReferences,reference));
+    (result.retainedImmutableReferences===undefined||arrayOf(result.retainedImmutableReferences,reference))&&
+    // This is consistency of the producer's own projection, not eligibility:
+    // Browse rows can be unidentifiable and contribute no reference choice.
+    sameReferences(result.candidateReferences,session.mode==="browse"?[]:referencePickCandidateReferences(session.candidates))&&
+    (result.browseReferences===undefined||sameReferences(result.browseReferences,
+      referencePickCandidateReferences(session.mode==="browse"?session.candidates:session.browseCandidates??session.candidates)))&&
+    sameReferences(result.retainedImmutableReferences??[],session.retainedImmutableReferences??[]);
 };
 
 /** Observe the actual forwarded, newly published request and invocation outcome.
