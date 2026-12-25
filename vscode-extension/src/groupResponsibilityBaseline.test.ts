@@ -705,9 +705,9 @@ describe("#2948 registered geometry/const conversion with saved dependencies",()
     ["arc", "path", "arc(center: Origin, radius: 5, start: 0, end: 90)", ""],
     ["arc", "path", "through(point1: Origin, point2: Tip, point3: Third, start: 0, end: 90)", ""]
   ] as const;
-  it.each(cases.flatMap(([category,type,call,consumer])=>
-    ["to-const","to-drawable"].map(direction=>({category,type,call,consumer,direction})))
-  )("$category $call $direction",async ({category,type,call,consumer,direction})=>{
+  it.each(cases.flatMap(([category,type,call,consumer],index)=>
+    ["to-const","to-drawable"].map((direction,d)=>({category,type,call,consumer,direction,route:(index+d)%2===0?"refactor":"palette"})))
+  )("$category $call $direction $route",async ({category,type,call,consumer,direction,route})=>{
     const drawable=category+" Subject";
     const constant="const Subject: "+type;
     const from=direction==="to-const"?drawable:constant;
@@ -749,7 +749,13 @@ describe("#2948 registered geometry/const conversion with saved dependencies",()
       };
       const before=await observe(raw,direction==="to-const");
       const command=direction==="to-const"?"nuinuiCAD.convertGeometryToConst":"nuinuiCAD.convertConstToDrawableGeometry";
-      await commandHandlerFor(command)!();
+      const provider=mocks.codeActionRegistrations.find(row=>row.providedCodeActionKinds.includes("refactor.rewrite"))!.provider as vscode.CodeActionProvider;
+      const actions=await provider.provideCodeActions(doc as unknown as vscode.TextDocument,undefined as never,
+        {diagnostics:[],triggerKind:1 as vscode.CodeActionTriggerKind,only:"refactor" as unknown as vscode.CodeActionKind},
+        {isCancellationRequested:false} as vscode.CancellationToken) as vscode.CodeAction[];
+      const conversion=actions.filter(action=>["nuinuiCAD.convertGeometryToConst","nuinuiCAD.convertConstToDrawableGeometry"].includes(action.command?.command??""));
+      expect(conversion.map(action=>action.command?.command)).toEqual([command]);
+      await commandHandlerFor(command)!(...(route==="refactor"?conversion[0]!.command!.arguments??[]:[]));
       expect(doc.getText()).toBe(raw.replace(from,to));expect(patches).toHaveLength(1);
       expect(await observe(doc.getText(),direction!=="to-const")).toEqual(before);
       await undo();expect(doc.getText()).toBe(raw);expect(await observe(raw,direction==="to-const")).toEqual(before);
