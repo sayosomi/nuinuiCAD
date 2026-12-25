@@ -51,6 +51,7 @@ it.each([
   ["line", moduleText(), ""],
   ["value", valueModule("V"), "point Reader=offset(from:I.V,dx:1,dy:0)"],
   ["mixed exports", valueModule("V,Size"), ""],
+  ["ordinary mixed exports", valueModule("V,Size").replace("const instance", "instance"), ""],
   ["carry", moduleText()+"\n"+carry, ""]
 ])("#2941 sparse conversions %s",async (mode,definitions,reader)=>{
   const binary=inject("rustStdioParityBinaryPath" as never) as unknown;
@@ -84,14 +85,17 @@ it.each([
       expect(verifyStaticRuntimePublicationCensus(census.census,{...result,computedScalarBindings:new Map()}))
         .toMatchObject({status:"missing-publication",field:"computedScalarBindings"});
     }
-    if(["control","unused","read","unused loop","ordinary loop","value"].includes(mode)){
+    if(["control","unused","read","unused loop","ordinary loop","value","mixed exports","ordinary mixed exports"].includes(mode)){
+      const start=requests;
       const point=planCoordinateOffsetConversion(source,doc,at,at,"to-offset");
       if(point.status!=="planned")throw Error(JSON.stringify(point));
       expect(await proveCoordinateOffsetConversion(point.plan,transport,()=>true)).toBe("proven");
+      expect(requests-start).toBe(2);
       const reverse=compile(point.plan.candidate.spans.sourceMap.source);
       const back=planCoordinateOffsetConversion(reverse.source,reverse.doc,reverse.at,reverse.at,"to-coordinate");
       if(back.status!=="planned")throw Error(JSON.stringify(back));
       expect(await proveCoordinateOffsetConversion(back.plan,transport,()=>true)).toBe("proven");
+      expect(requests-start).toBe(4);
     }
     let text=raw;
     for(const direction of ["to-const","to-drawable"] as const){
