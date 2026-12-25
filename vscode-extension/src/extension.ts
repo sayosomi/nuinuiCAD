@@ -151,7 +151,8 @@ import {
   revalidateOutputPreviewGraphAuthority,
   type VscodeReferencePickCanvasEndpoint
 } from "./referencePickCommandFeature";
-import { registerVscodeGeometryConstConversionFeature } from "./geometryConstConversionCommandFeature";
+import { geometryConstCanvasOwnerCaretFor, registerVscodeGeometryConstConversionFeature } from "./geometryConstConversionCommandFeature";
+import { singleCanvasSourceSelectionFor,ordinaryCanvasSelectionGenerationFor } from "./canvasSelectionAuthority";
 import { registerVscodeCoordinateOffsetConversionFeature } from "./coordinateOffsetConversionCommandFeature";
 import { registerVscodeSourceGeometryReferenceCopyFeature } from "./sourceGeometryReferenceCopyFeature";
 import { queryDslSourceGeometryReferenceCopy } from "@nuinuicad/nui-language";
@@ -6879,6 +6880,40 @@ export const activate = (
   });
   const geometryConstConversionFeature = registerVscodeGeometryConstConversionFeature({
     activeSourceEditor: activeNuiTextEditorForCommand,
+    editorForCanvasDocument: async document=>visibleEditorFor(document)??
+      await vscode.window.showTextDocument(document,{preserveFocus:true,preview:false}),
+    activeCanvasInvocation:()=>{
+      if(!isNuiCanvasTab(activeEditorTabInput()))return null;
+      const unavailable={status:"unavailable"} as const;
+      const session=canvasSessionForCommand();
+      if(!session||!isOpenDocument(session.document))return unavailable;
+      const captured=ordinaryDefinitionObservation(session);
+      const selected=singleCanvasSourceSelectionFor(captured);
+      const incarnation=surfaceFeedbackDiagnostics.confirmedIncarnationId(session.surfaceFeedbackSession);
+      const publication=currentCanvasGraphRuntimePublicationFor(session.document);
+      const authority=readSourceConversionAuthority(session.document,true);
+      if(!captured||!selected||!incarnation||!authority)return unavailable;
+      const raw=session.document.getText(),version=session.document.version;
+      const caret=geometryConstCanvasOwnerCaretFor(captured,authority,raw,publication?.graph.revision);
+      const generation=ordinaryCanvasSelectionGenerationFor(captured);
+      const isCurrent=()=>{
+        const live=ordinaryDefinitionObservation(session);
+        return Boolean(canvasSessionForCommand()===session&&sessions.get(session.documentUri,"canvas")===session&&
+          isOpenDocument(session.document)&&session.webviewReady&&session.authoritativeDocumentVersion===version&&
+          session.document.version===version&&session.document.getText()===raw&&
+          canvasSourceHandoffSession===null&&session.inFlightCanvasHistory===null&&
+          !referencePickFeature.isActiveFor(session.document)&&!canvasRefusalEditableSessions.has(session)&&canvasRefusalGateFor(session,"overlap")===undefined&&
+          surfaceFeedbackDiagnostics.isConfirmedIncarnation(session.surfaceFeedbackSession,incarnation)&&authority.isCurrent()&&
+          live&&live.documentVersion===captured.documentVersion&&live.documentVersion===version&&
+          generation!==undefined&&ordinaryCanvasSelectionGenerationFor(live)===generation&&
+          live.compiledDocumentRevision===captured.compiledDocumentRevision&&
+          live.evaluationRequestRevision===captured.evaluationRequestRevision&&
+          JSON.stringify(singleCanvasSourceSelectionFor(live))===JSON.stringify(selected)&&
+          currentCanvasGraphRuntimePublicationFor(session.document)===publication);
+      };
+      return caret===null||!isCurrent()?unavailable:{status:"ready",document:session.document,
+        authority,normalizedCaret:caret,isCurrent};
+    },
     displayLanguageFor: extensionDisplayLanguage,
     transport: input => rustProcessOwner.get().request(input) as Promise<EvaluationPayload>,
     verifyNativeEvaluation: (input,payload)=>verifyNativeEvaluationPayload(rustProcessOwner.get(),input,payload),

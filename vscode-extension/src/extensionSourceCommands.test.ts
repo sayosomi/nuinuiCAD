@@ -6232,6 +6232,110 @@ it.each([false, true])("#2620 lists only the applicable conversions in a Module 
   }
 });
 
+it.each(["root","namespace","module-example","multiple","external","stale-selection","forged-source"] as const)("#3042 registered Canvas to-const conversion: %s",withRegisteredHostProof(async scenario=>{
+  const folder=await mkdtemp(join(realpathSync(tmpdir()),"nui-3042-canvas-"));
+  const path=join(folder,"pattern.nui");
+  const root="nui 1\npoint Other = coordinate(x: 20, y: 30)\n";
+  const source=root+(scenario==="namespace"?"namespace Draft {\n point Corner = coordinate(x: 3, y: 4)\n}\n":
+    scenario==="module-example"?"module Piece(){\n point Corner = coordinate(x: 3, y: 4)\n}\nexample {\n instance A = Piece()\n instance B = Piece()\n}\n":
+    scenario==="external"?'import "./lib.nui" as lib\ninstance A = lib::Piece()\n':
+    "point Corner = coordinate(x: 3, y: 4)\n");
+  const document=documentFor(path,"file://"+path,source);
+  document.languageId="nui";
+  const raw=document.getText;
+  document.getText=(range?:vscode.Range)=>range?raw().slice(document.offsetAt(range.start),document.offsetAt(range.end)):raw();
+  const editor=editorFor(document);
+  const caret=document.positionAt(source.indexOf("Other"));
+  editor.selection={anchor:caret,active:caret,start:caret,end:caret};editor.selections=[editor.selection];
+  const binary=inject("rustStdioParityBinaryPath" as never) as unknown;
+  if(typeof binary!=="string")throw Error("Missing native binary");
+  const process=new RustEvaluationProcess(binary,{localLabelPresentation:true,scheduleReceipt:needsNativeScheduleReceipt});
+  let context:ReturnType<typeof setup>|undefined;
+  try{
+    mocks.actualNativeRustProcess=process;
+    await writeFile(path,source);
+    if(scenario==="external")await writeFile(join(folder,"lib.nui"),"nui 1\nexport module Piece(){\n point Corner=coordinate(x:3,y:4)\n export { Corner }\n}\n");
+    context=setup(false,editor,[document],undefined,undefined,activateProductionEntry);
+    const host=(await import("./multiDocumentHost")).activeVscodeMultiDocumentHost();
+    await vi.waitFor(()=>expect(host?.diagnosticsStateFor(document as unknown as vscode.TextDocument)).toMatchObject({status:"current",documentVersion:document.version}));
+    await commandHandlerFor("nuinuiCAD.openCanvas")!();
+    const panel=mocks.panels.at(-1)!;
+    mocks.activeTabInput=new mocks.TabInputWebview("nuinuiCAD.canvas");
+    mocks.activeTextEditor=null;
+    emitTabGroupsChange();emitPanelViewState(panel);
+    // Production registers both its protocol and editable-focus listeners.
+    // The mock's convenience helper stores only the last listener; native
+    // Webview delivery invokes every registered callback.
+    const handle=async(message:unknown)=>{
+      for(const [callback] of panel.webview.onDidReceiveMessage.mock.calls)
+        await (callback as (message:unknown)=>Promise<void>)(message);
+    };
+    const incarnationId=await confirmRawCanvasIncarnation(panel,handle);
+    await handle({type:"webviewAuthoritativeDocumentReady",documentVersion:document.version,incarnationId});
+    const publication=panel.webview.postMessage.mock.calls.map(([message])=>message as import("../../src/vscode/protocol").ExtensionToVscodeMessage)
+      .findLast(message=>message.type==="multiDocumentGraphPublication"&&message.status==="current");
+    if(publication?.type!=="multiDocumentGraphPublication"||publication.status!=="current")throw Error("Missing graph publication");
+    const nativeDoc=document as unknown as vscode.TextDocument;
+    const diagnosticState=host?.diagnosticsStateFor(nativeDoc);
+    const localPublication=host?.captureReferenceSpellingPublication(nativeDoc,source);
+    const compiled=diagnosticState?.status==="current"&&diagnosticState.owner==="multi-document"?
+      diagnosticState.snapshot.compiled:localPublication?.owner==="local"?localPublication.moduleCompiled:undefined;
+    const sessionHost=mocks.outlineAnalysisSessionHost.mock.calls[0]?.[0] as {languageAnalysisSessionFor:(candidate:TestDocument)=>{runtimeEvaluationSnapshot:()=>{compiled:CompiledDslDocument}|undefined}};
+    const authoritative=compiled??sessionHost.languageAnalysisSessionFor(document).runtimeEvaluationSnapshot()?.compiled;
+    if(!authoritative)throw Error("Missing compiled target");
+    const elements=authoritative.document?.elements??[];
+    const chosen=elements.find(element=>element.name==="Corner"||element.name.endsWith(" Corner"));
+    if(!chosen)throw Error("Missing selected Corner");
+    const selected=scenario==="multiple"?[chosen.id,elements.find(element=>element.name==="Other")!.id]:[chosen.id];
+    const selectionSnapshot={...canvasObservationSnapshotFor(document.version),
+      compiledDocumentRevision:publication.graph.revision,selectedElementIds:selected,
+      selectedElementSources:selectedElementSourcesForCanvasObservation(selected,authoritative,elements),
+      nativeSelection:{generation:4,count:selected.length,containsGenerated:false,...(scenario==="external"?{containsReadOnlyOrdinary:true as const}:{})}};
+    if(scenario==="forged-source"){
+      const other=elements.find(element=>element.name==="Other")!;
+      const forged=selectedElementSourcesForCanvasObservation([other.id],authoritative,elements)[0]!;
+      selectionSnapshot.selectedElementSources=[{...forged,runtimeElementId:chosen.id}];
+    }
+    await handle({type:"canvasObservationPublication",snapshot:selectionSnapshot});
+    const admitted=scenario!=="multiple"&&scenario!=="external";
+    const positive=admitted&&scenario!=="stale-selection"&&scenario!=="forged-source";
+    await vi.waitFor(()=>expect(latestContextValueFor("nuinuiCAD.canvasHasGeometryConstConversionTarget")).toBe(admitted));
+    if(positive)editor.edit.mockImplementationOnce(async(apply:(builder:TestEditor["editBuilder"])=>void)=>{
+      apply(editor.editBuilder);
+      const [range,replacement]=editor.editBuilder.replace.mock.calls.at(-1)! as [vscode.Range,string];
+      const before=document.getText();
+      document.setSourceText(before.slice(0,document.offsetAt(range.start))+replacement+before.slice(document.offsetAt(range.end)));
+      document.version++;
+      emitDocumentChange(document);
+      return true;
+    });
+    const nativeRequest=process.request.bind(process);
+    const requestSpy=scenario==="stale-selection"?vi.spyOn(process,"request").mockImplementationOnce(async(input)=>{
+      const payload=await nativeRequest(input);
+      await handle({type:"canvasObservationPublication",snapshot:{...selectionSnapshot,
+        nativeSelection:{...selectionSnapshot.nativeSelection,generation:5}}});
+      return payload;
+    }):undefined;
+    await commandHandlerFor("nuinuiCAD.convertGeometryToConst")!({webviewSection:"element"});
+    if(positive){
+      expect(editor.edit).toHaveBeenCalledExactlyOnceWith(expect.any(Function),{undoStopBefore:true,undoStopAfter:true});
+      expect(editor.editBuilder.replace).toHaveBeenCalledExactlyOnceWith(expect.any(Object),"const Corner: point");
+      expect(document.getText()).toBe(source.replace("point Corner","const Corner: point"));
+      expect(editor.selection.active).toEqual(caret);
+      await vi.waitFor(()=>expect(host?.diagnosticsStateFor(nativeDoc)).toMatchObject({status:"current",documentVersion:document.version}));
+    }else {
+      if(requestSpy)expect(requestSpy).toHaveBeenCalled();
+      expect(editor.edit).not.toHaveBeenCalled();
+      expect(document.getText()).toBe(source);
+    }
+    requestSpy?.mockRestore();
+  }finally{
+    process.dispose();mocks.actualNativeRustProcess=undefined;
+    for(const subscription of context?.subscriptions??[])subscription.dispose();
+    await rm(folder,{recursive:true,force:true});
+  }
+}),30_000);
+
 it.each([false, true])("#1624 measures native Source/Canvas work separately from explicit conversion (with local Module: %s)", async withModule => {
   const folder = await mkdtemp(join(realpathSync(tmpdir()), "nui-1624-work-"));
   const path = join(folder, "pattern.nui");

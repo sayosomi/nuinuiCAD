@@ -1,4 +1,5 @@
 import * as vscode from "vscode";
+import { singleCanvasSourceSelectionFor } from "./canvasSelectionAuthority";
 import type { VscodeWebviewSurfaceKind } from "../../src/vscode/protocol";
 import type { VscodeCanvasObservationPayload } from "../../src/vscode/canvasObservationProtocol";
 import {
@@ -34,6 +35,8 @@ export type VscodeObservationFeature = {
   acceptCanvasPublication: (publication: VscodeObservationCanvasPublication) => boolean;
   dispose: () => void;
 };
+
+export const VSCODE_CANVAS_HAS_GEOMETRY_CONST_CONVERSION_TARGET_CONTEXT_KEY="nuinuiCAD.canvasHasGeometryConstConversionTarget";
 
 const noopDisposable = (): vscode.Disposable => ({ dispose: () => undefined });
 
@@ -77,6 +80,7 @@ export const registerVscodeObservationFeature = (
       activeDocument?.canvas?.canvasCanSelectInstance === true;
     const hasCoordinatePointConversionTarget = activeCanvas &&
       (activeDocument?.canvas?.coordinatePointConversionTargetIds?.length ?? 0) > 0;
+    const hasGeometryConstTarget=activeCanvas&&singleCanvasSourceSelectionFor(activeDocument?.canvas)!==null;
     contextUpdate = contextUpdate
       .catch(() => undefined)
       .then(() => Promise.all([
@@ -104,7 +108,8 @@ export const registerVscodeObservationFeature = (
           "setContext",
           VSCODE_CANVAS_HAS_COORDINATE_POINT_CONVERSION_TARGET_CONTEXT_KEY,
           hasCoordinatePointConversionTarget
-        )
+        ),
+        vscode.commands.executeCommand("setContext",VSCODE_CANVAS_HAS_GEOMETRY_CONST_CONVERSION_TARGET_CONTEXT_KEY,hasGeometryConstTarget)
       ]))
       .then(() => undefined);
   };

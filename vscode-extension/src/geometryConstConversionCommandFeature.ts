@@ -1,10 +1,10 @@
 import * as vscode from "vscode";
-import { verifyGeometryConstConversionSemantics, type GeometryConstConversionDirection, type CompiledDslDocument } from "@nuinuicad/nui-language";
+import { authoredStatementIdentityAt, sourceOwnerForRuntimeElementId, verifyGeometryConstConversionSemantics, type GeometryConstConversionDirection, type CompiledDslDocument } from "@nuinuicad/nui-language";
 import { proveGeometryConstConversion, type GeometryConstNativeCustody, type GeometryConstNativeSchedule } from "../../src/geometry/geometryConstConversionProof";
 import type { RustEvaluationTransport } from "../../src/geometry/rustEvaluationRunner";
 import { createSourceRefactorInteractionEpoch } from "./sourceRefactorInteractionEpoch";
 import { nativeShowQuickPick } from "./nativeQuickInput";
-import { normalizedOffsetFromRaw, normalizedSourceFor, vscodeRangeForNormalized } from "./sourceOffsetAdapter";
+import { normalizedOffsetFromRaw, normalizedSourceFor, rawOffsetFromNormalized, vscodeRangeForNormalized } from "./sourceOffsetAdapter";
 
 export const geometryConstConversionCommands = {
   "to-const": "nuinuiCAD.convertGeometryToConst",
@@ -21,6 +21,9 @@ export const conversionTicketFor = (editor: vscode.TextEditor): GeometryConstCon
   anchor:editor.document.offsetAt(editor.selection.anchor)
 });
 
+import type { VscodeCanvasObservationSnapshot } from "../../src/vscode/canvasObservationProtocol";
+import { singleCanvasSourceSelectionFor } from "./canvasSelectionAuthority";
+
 type Authority = {
   compiled: CompiledDslDocument;
   sourceRevision: number;
@@ -30,8 +33,55 @@ type Authority = {
   currentNativeSchedule?:GeometryConstNativeSchedule;
 };
 
+export type GeometryConstCanvasInvocation = {
+  document:vscode.TextDocument;
+  authority:Authority;
+  normalizedCaret:number;
+  isCurrent:()=>boolean;
+};
+export type GeometryConstCanvasInvocationResult =
+  | {status:"unavailable"}
+  | ({status:"ready"}&GeometryConstCanvasInvocation);
+
+/** The current Canvas runtime identity must agree with its canonical authored
+ * owner. Never derive an edit from a name, coordinate or Source caret. */
+export const geometryConstCanvasOwnerCaretFor=(
+  snapshot:VscodeCanvasObservationSnapshot|null|undefined,
+  authority:Authority,
+  rawSource:string,
+  graphRevision?:number
+):number|null=>{
+  const selection=singleCanvasSourceSelectionFor(snapshot);
+  const compiled=authority.compiled, map=compiled.statementMap;
+  const source=normalizedSourceFor(rawSource);
+  if(!selection||!map||compiled.spans.sourceMap.source!==source||
+    map.sourceRevision!==authority.sourceRevision||compiled.spans.sourceMap.sourceRevision!==authority.sourceRevision)return null;
+  const owner=sourceOwnerForRuntimeElementId({...compiled,statementMap:map},selection.runtimeElementId);
+  const element=compiled.document?.elements.find(item=>item.id===selection.runtimeElementId);
+  if(!element)return null;
+  if(!owner||owner.kind==="moduleInstance"||owner.source?.kind==="dependency-saved"||
+    (owner.sourceDocumentId!==undefined&&owner.sourceDocumentId!==compiled.moduleRuntimeContext?.rootDocumentId&&
+      owner.sourceDocumentId!==compiled.moduleMaterialization?.rootDocumentId))return null;
+  const selectedSource=selection.source;
+  if(selectedSource){
+    if("runtimeKind" in selectedSource){
+      if(selectedSource.runtimeKind!==owner.kind||selectedSource.sourceStatementPath.at(-1)!==owner.sourceStatementIndex)return null;
+    }else if(owner.kind!=="ordinary"||selectedSource.sourceStatementIndex!==owner.sourceStatementIndex||selectedSource.elementType!==element.type)return null;
+  }else if(graphRevision===undefined||snapshot?.compiledDocumentRevision!==graphRevision||
+    !compiled.moduleRuntimeContext)return null;
+  const statement=compiled.statements[owner.sourceStatementIndex],identity=authoredStatementIdentityAt(compiled,owner.sourceStatementIndex);
+  const span=statement?.namePhysicalSpan;
+  if(statement?.kind!=="element"||identity.status!=="ready"||identity.statementId!==owner.sourceStatementId||
+    !span||span.sourceRevision!==authority.sourceRevision||span.segments.length!==1)return null;
+  const range=span.segments[0]!;
+  if(range.from<0||range.to>source.length||source.slice(range.from,range.to)!==statement.name)return null;
+  return range.from;
+};
+
 type Host = {
   activeSourceEditor: () => vscode.TextEditor | undefined;
+  activeCanvasInvocation?:()=>GeometryConstCanvasInvocationResult|null;
+  editorForCanvasDocument?:(document:vscode.TextDocument)=>Promise<vscode.TextEditor|undefined>;
   readAuthority: (document: vscode.TextDocument, caret: number, direction: GeometryConstConversionDirection) => Authority | null;
   transport: RustEvaluationTransport;
   verifyNativeEvaluation?: GeometryConstNativeCustody;
@@ -131,41 +181,61 @@ const staleNotice = (ja: boolean, changed: boolean): Notice => ({ reason: "stale
 });
 
 export const registerVscodeGeometryConstConversionFeature = ({
-  activeSourceEditor, readAuthority, transport, verifyNativeEvaluation, verifyNativeSchedule, displayLanguageFor = () => vscode.env.language
+  activeSourceEditor, activeCanvasInvocation, editorForCanvasDocument, readAuthority, transport, verifyNativeEvaluation, verifyNativeSchedule, displayLanguageFor = () => vscode.env.language
 }: Host): vscode.Disposable => {
   let latest = 0;
   const interactions = createSourceRefactorInteractionEpoch(activeSourceEditor);
   const commands = (["to-const", "to-drawable"] as const).map(direction => vscode.commands.registerCommand(
     geometryConstConversionCommands[direction], async (ticket?: GeometryConstConversionTicket) => {
-      const editor = activeSourceEditor();
-      if (!writable(editor)) return;
-      const request = ++latest;
-      const interaction = interactions.capture();
-      const { document } = editor;
-      const raw = document.getText();
-      let normalized: string | undefined;
-      const source = () => normalized ??= normalizedSourceFor(raw);
-      const captured = conversionTicketFor(editor);
-      const anchor = captured.anchor;
-      const ja = displayLanguageFor().toLowerCase().startsWith("ja");
-      const sameEditor = () => latest === request && activeSourceEditor() === editor &&
-        editor.document === document && writable(editor) && document.uri.toString() === captured.uri;
-      const changed = () => sameEditor() && (document.version !== captured.version || document.getText() !== raw);
-      const sameSelection = () => sameEditor() && interactions.isCurrent(interaction) && !changed() && editor.selections.length === 1 &&
-        document.offsetAt(editor.selection.active) === captured.caret && document.offsetAt(editor.selection.anchor) === anchor;
-      const showPlain = (notice: Notice) => {
-        if (latest !== request) return;
-        try { void Promise.resolve(vscode.window.showInformationMessage(notice.message)).catch(() => {}); }
-        catch { /* A disposed notification must not restart the Source operation. */ }
+      const request=++latest;
+      const ja=displayLanguageFor().toLowerCase().startsWith("ja");
+      const showPlain=(notice:Notice)=>{
+        if(latest!==request)return;
+        try{void Promise.resolve(vscode.window.showInformationMessage(notice.message)).catch(()=>{});}
+        catch{/* A disposed notification must not restart the operation. */}
       };
-      if (editor.selections.length !== 1 || ticket &&
-        (ticket.uri !== captured.uri || ticket.version !== captured.version || ticket.caret !== captured.caret || ticket.anchor!==captured.anchor)) {
-        showPlain(staleNotice(ja, ticket?.uri === captured.uri && ticket.version !== captured.version));
+      const canvas=direction==="to-const"?activeCanvasInvocation?.():null;
+      if(canvas?.status==="unavailable"){
+        showPlain({reason:"stale",message:ja?"Canvasで変換する図形を1つ選択してください。":"Select one geometry in Canvas to convert."});
         return;
       }
-      const normalizedCaret = normalizedOffsetFromRaw(raw, captured.caret);
-      const authority = readAuthority(document, normalizedCaret, direction);
-      if (!authority) { showPlain(staleNotice(ja, false)); return; }
+      // A Source code action is not a Canvas command, even if its editor lost
+      // focus before invocation. Never retarget a deferred Source ticket.
+      if(canvas&&ticket&&typeof ticket==="object"&&"uri" in ticket){showPlain(staleNotice(ja,false));return;}
+      const canvasDocument=canvas?.document;
+      const rawBefore=canvasDocument?.getText(),versionBefore=canvasDocument?.version;
+      const interaction=interactions.capture();
+      let editor:vscode.TextEditor|undefined;
+      try{editor=canvas&&editorForCanvasDocument?await editorForCanvasDocument(canvas.document):activeSourceEditor();}
+      catch{if(canvas)showPlain(staleNotice(ja,false));return;}
+      if(!writable(editor)||latest!==request||
+        (canvas&&(!canvas.isCurrent()||editor.document!==canvasDocument||
+        canvasDocument.version!==versionBefore||canvasDocument.getText()!==rawBefore))){
+        if(canvas)showPlain(staleNotice(ja,true));
+        return;
+      }
+      const {document}=editor;
+      const raw=document.getText();
+      let normalized:string|undefined;
+      const source=()=>normalized??=normalizedSourceFor(raw);
+      const captured=canvas?{uri:document.uri.toString(),version:document.version,
+        caret:rawOffsetFromNormalized(raw,canvas.normalizedCaret),anchor:rawOffsetFromNormalized(raw,canvas.normalizedCaret)}
+        :conversionTicketFor(editor);
+      const anchor=captured.anchor;
+      const sameEditor=()=>latest===request&&editor.document===document&&writable(editor)&&
+        document.uri.toString()===captured.uri&&(canvas?canvas.isCurrent():activeSourceEditor()===editor);
+      const changed=()=>document.version!==captured.version||document.getText()!==raw;
+      const sameSelection=()=>sameEditor()&&!changed()&&(canvas?true:
+        interactions.isCurrent(interaction)&&editor.selections.length===1&&
+        document.offsetAt(editor.selection.active)===captured.caret&&document.offsetAt(editor.selection.anchor)===anchor);
+      if(!canvas&&(editor.selections.length!==1||ticket&&
+        (ticket.uri!==captured.uri||ticket.version!==captured.version||ticket.caret!==captured.caret||ticket.anchor!==captured.anchor))){
+        showPlain(staleNotice(ja,ticket?.uri===captured.uri&&ticket.version!==captured.version));
+        return;
+      }
+      const normalizedCaret=normalizedOffsetFromRaw(raw,captured.caret);
+      const authority=canvas?.authority??readAuthority(document,normalizedCaret,direction);
+      if(!authority){showPlain(staleNotice(ja,false));return;}
       const lifecycle = { cancelled: () => false };
       const current = () => !lifecycle.cancelled() && sameSelection() && authority.isCurrent();
       const saved = async () => {
@@ -247,7 +317,7 @@ export const registerVscodeGeometryConstConversionFeature = ({
           return;
         }
         if (action.kind === "retry") {
-          await vscode.commands.executeCommand(geometryConstConversionCommands[direction], captured);
+          await vscode.commands.executeCommand(geometryConstConversionCommands[direction], canvas?undefined:captured);
           return;
         }
         let target: (typeof action.locations)[number] | undefined = action.locations[0];
