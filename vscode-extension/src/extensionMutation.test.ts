@@ -4341,9 +4341,10 @@ it.each(["root", "same-file Module Example", "#2596 root reveal", "#2598 externa
     ] : ["  instance External = lib::Neighbor(dy: 10)"]), "}"
   ]).join("\n");
   const libSource = externalConst ? [
-    "nui 1", "export module Draft(y: number) {", "namespace G {",
+    "nui 1", externalAlias?"module Inner(y: number) {":"export module Draft(y: number) {", "namespace G {",
     ...(externalAlias?["arc Backing=arc(center:(8,y),radius: 6,start:0,end:180)","const Local:path=Backing"]:[constDeclaration("y")]),
-    "}", "export { Out: G::Local }", "}"
+    "}", "export { Out: G::Local }", "}",
+    ...(externalAlias?["export module Draft(y:number){"," instance Child=Inner(y:y)"," export { Out: Child.Out }","}"]:[])
   ].join("\n") : ["nui 1", "export module Neighbor(dy: number) {",
     "  point AxisStart = coordinate(x: 0, y: 0)",
     "  point AxisEnd = coordinate(x: 0, y: 30)",

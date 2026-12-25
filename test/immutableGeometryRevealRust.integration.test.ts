@@ -21,7 +21,13 @@ it("#3041 uses exact authored immutable snapshots, optional presence and separat
     "instance AliasOne=Alias(dx:0)","instance AliasTwo=Alias(dx:80)",
     "point AliasPoint=from(source:AliasOne.OutPoint)","point AliasOther=from(source:AliasTwo.OutPoint)",
     "point AliasEnd=from(source:AliasOne.OutLine#end)","const AliasLength:number=AliasOne.OutLine#length",
-    "const AliasTurn:number=lineAngle(AliasOne.OutLine#end,Right#start)"].join("\n");
+    "const AliasTurn:number=lineAngle(AliasOne.OutLine#end,Right#start)",
+    "module Wrapper(dx:number){"," instance Child=Alias(dx:dx)"," export { OutPoint: Child.OutPoint, OutLine: Child.OutLine }","}",
+    "module Wrapper2(dx:number){"," instance Child=Wrapper(dx:dx)"," export { OutPoint: Child.OutPoint, OutLine: Child.OutLine }","}",
+    "instance OuterOne=Wrapper2(dx:0)","instance OuterTwo=Wrapper2(dx:80)",
+    "point OuterPoint=from(source:OuterOne.OutPoint)","point OuterOther=from(source:OuterTwo.OutPoint)",
+    "point OuterEnd=from(source:OuterTwo.OutLine#end)","const OuterLength:number=OuterOne.OutLine#length",
+    "const OuterTurn:number=lineAngle(OuterOne.OutLine#end,Right#start)"].join("\n");
   const result=compileFreshCanonicalText(text,true);
   expect(result.diagnostics.filter(row=>row.severity==="error")).toEqual([]);
   if(!result.doc||!isLastGoodDslDocument(result.doc))throw Error("No complete compiled document");
@@ -64,6 +70,26 @@ it("#3041 uses exact authored immutable snapshots, optional presence and separat
       .toEqual({minX:0,maxX:10,minY:0,maxY:0});
     const aliasBuiltin=project("lineAngle(AliasOne.OutLine#end",11);
     expect(aliasBuiltin&&currentImmutableRevealGeometry(evaluated,aliasBuiltin)).toEqual({kind:"point",point:{x:10,y:0}});
+    const outerOne=project("OuterOne.OutPoint"),outerTwo=project("OuterTwo.OutPoint");
+    expect(outerOne?.occurrence.instancePath).toHaveLength(3);
+    expect(outerOne?.occurrence.instancePath).not.toEqual(outerTwo?.occurrence.instancePath);
+    expect(outerOne&&currentImmutableRevealGeometry(evaluated,outerOne)).toEqual({kind:"point",point:{x:0,y:0}});
+    expect(outerTwo&&currentImmutableRevealGeometry(evaluated,outerTwo)).toEqual({kind:"point",point:{x:80,y:0}});
+    const outerEnd=project("OuterTwo.OutLine#end");
+    expect(outerEnd&&currentImmutableRevealGeometry(evaluated,outerEnd)).toEqual({kind:"point",point:{x:90,y:0}});
+    const outerLength=project("OuterOne.OutLine#length");
+    expect(outerLength&&immutableRevealGeometryBounds(currentImmutableRevealGeometry(evaluated,outerLength)!))
+      .toEqual({minX:0,maxX:10,minY:0,maxY:0});
+    const exactOuter=queryDslCanvasRevealSourceTarget({source:{normalizedSource:text,sourceRevision:compiled.spans.sourceMap.sourceRevision},
+      compiled,position:text.indexOf("OuterOne.OutPoint")+1});
+    if(exactOuter.status!=="resolved")throw Error("Missing forwarded source target");
+    expect(projectDslRevealImmutableGeometry({target:exactOuter.target,
+      compiled:{...compiled,geometryValueProgram:compiled.geometryValueProgram?.filter(entry=>
+        !(outerOne&&entry.occurrence.sourceStatementId===outerOne.occurrence.sourceStatementId&&
+          JSON.stringify(entry.occurrence.instancePath)===JSON.stringify(outerOne.occurrence.instancePath)))},
+      elements,moduleGeometryRuntime:compiled.moduleGeometryRuntime})).toBeNull();
+        const outerBuiltin=project("lineAngle(OuterOne.OutLine#end",11);
+    expect(outerBuiltin&&currentImmutableRevealGeometry(evaluated,outerBuiltin)).toEqual({kind:"point",point:{x:10,y:0}});
     expect(elements.some(row=>["Snapshot","Maybe","Absent","Local"].includes(row.name))).toBe(false);
     expect([...evaluated.computedGeometry.values()].some(row=>["Snapshot","Maybe","Absent","Local"].includes(row.name))).toBe(false);
   }finally{await rust.dispose();}

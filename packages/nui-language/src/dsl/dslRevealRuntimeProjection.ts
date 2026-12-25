@@ -124,6 +124,61 @@ export type DslRevealImmutableGeometryTarget = {
   pointKey?:string;
 };
 
+type ImmutableProjectionCandidate={
+  occurrence:GeometryValueOccurrence;
+  pointKey?:string;
+  stagePath?:readonly string[];
+  fallbackType?:ModuleGeometryInterfaceType;
+};
+
+/** Public forwarding retains a compiler-owned binding at each hop even
+ * when ordinary input lowering collapses the chain into a backing drawable.
+ * Follow only those bindings and stop at the first authored immutable
+ * declaration; never resolve a route from text or drawable names. */
+const projectPublishedImmutableGeometry=(
+  destination:ModuleGeometrySourceTarget|ModuleGeometryPropertySourceTarget,
+  path:readonly string[],
+  compiled:DslRevealRuntimeProjectionInput["compiled"],
+  runtime:ModuleGeometryRuntimeCompilation|undefined,
+  inherited:{pointKey?:string;stagePath?:readonly string[]}={},
+  seen:ReadonlySet<string>=new Set()
+):ImmutableProjectionCandidate|null|undefined=>{
+  const target=destination.kind==="instanceViewMemberProperty"?destination.member:destination;
+  if(target.kind!=="deferredModuleExport"&&target.kind!=="deferredModuleExportProperty"&&
+    target.kind!=="instanceViewMember")return undefined;
+  const binding=runtime?.resolvePublishedGeometryInput?.(target,path);
+  if(!binding)return seen.size?null:undefined;
+  const key=JSON.stringify([binding.instancePath,binding.exported.ownerModuleDefinitionStatementId,
+    binding.exported.sourceSlot?.blockStatementId,binding.exported.sourceSlot?.entryIndex,binding.exported.name]);
+  if(seen.has(key))return null;
+  const identity=binding.exported.exportedIdentity;
+  const expectedIdentity="exportedIdentity" in target?target.exportedIdentity:undefined;
+  if(expectedIdentity&&(!identity||expectedIdentity.documentId!==identity.documentId||
+    expectedIdentity.localIdentity!==identity.localIdentity))return null;
+  const backing=binding.exported.backingTarget;
+  const selected={
+    pointKey:inherited.pointKey??target.pointKey,
+    stagePath:inherited.stagePath??target.stagePath
+  };
+  if(backing?.kind==="deferredModuleExport"||backing?.kind==="instanceViewMember"){
+    return projectPublishedImmutableGeometry(backing,binding.instancePath,compiled,runtime,selected,new Set([...seen,key]));
+  }
+  if(backing?.kind!=="geometryValue")return undefined;
+  const context=compiled.moduleRuntimeContext;
+  if(backing.statementId!==binding.exported.exportedStatementId||
+    backing.statementIndex!==binding.exported.exportedStatementIndex||
+    (context&&(!identity||identity.localIdentity!==backing.statementId||
+      context.documentFor(identity.documentId)?.statementIdByStatementIndex.get(backing.statementIndex)!==backing.statementId)))return null;
+  const entries=(compiled.geometryValueProgram??[]).filter(entry=>
+    entry.sourceStatementId===backing.statementId&&entry.sourceStatementIndex===backing.statementIndex&&
+    entry.declaredInterfaceType===backing.declaredInterfaceType&&
+    sameInstancePath(entry.occurrence.instancePath,binding.instancePath)&&
+    entry.occurrence.mappedMemberIndex===undefined&&entry.occurrence.runtimeGeneration===undefined);
+  if(entries.length!==1)return null;
+  return {occurrence:entries[0]!.occurrence,pointKey:selected.pointKey??backing.pointKey,
+    stagePath:selected.stagePath??backing.stagePath,fallbackType:backing.declaredInterfaceType};
+};
+
 /** Reuse the compiler's canonical lowering; never infer a value from a
  * drawable owner, definition name, or a different live instance. */
 export const projectDslRevealImmutableGeometry = (
@@ -165,34 +220,8 @@ export const projectDslRevealImmutableGeometry = (
       // value whose own occurrence is absent or ambiguous.
       return undefined;
     }
-    // Ordinary runtime lowering may deliberately collapse a const alias to
-    // its backing drawable. Public export provenance still identifies the
-    // exact authored const and caller, so use that binding before lowering.
-    if(destination.kind==="deferredModuleExport"||destination.kind==="deferredModuleExportProperty"||
-      destination.kind==="instanceViewMember"){
-      const binding=moduleGeometryRuntime?.resolvePublishedGeometryInput?.(destination,path.runtime);
-      if(binding?.exported.backingTarget?.kind==="geometryValue"){
-        const value=binding.exported.backingTarget;
-        const context=compiled.moduleRuntimeContext;
-        const identity=binding.exported.exportedIdentity;
-        const expectedIdentity="exportedIdentity" in destination?destination.exportedIdentity:undefined;
-        if(value.statementId!==binding.exported.exportedStatementId||
-          value.statementIndex!==binding.exported.exportedStatementIndex||
-          (expectedIdentity&&(!identity||expectedIdentity.documentId!==identity.documentId||
-            expectedIdentity.localIdentity!==identity.localIdentity))||
-          (context&&(!identity||identity.localIdentity!==value.statementId||
-            context.documentFor(identity.documentId)?.statementIdByStatementIndex.get(value.statementIndex)!==value.statementId)))return null;
-        const entries=(compiled.geometryValueProgram??[]).filter(entry=>
-          entry.sourceStatementId===value.statementId&&entry.sourceStatementIndex===value.statementIndex&&
-          entry.declaredInterfaceType===value.declaredInterfaceType&&
-          sameInstancePath(entry.occurrence.instancePath,binding.instancePath)&&
-          entry.occurrence.mappedMemberIndex===undefined&&entry.occurrence.runtimeGeneration===undefined);
-        if(entries.length!==1)return null;
-        const pointKey=destination.pointKey??value.pointKey;
-        return {occurrence:entries[0]!.occurrence,pointKey,
-          stagePath:destination.stagePath??value.stagePath,fallbackType:value.declaredInterfaceType};
-      }
-    }
+    const published=projectPublishedImmutableGeometry(destination,path.runtime,compiled,moduleGeometryRuntime);
+    if(published!==undefined)return published;
     if(semantic.kind==="geometry-reference"){
       // The path interface is larger than a straight line. A path-valued
       // source selection must preserve that declared interface.
