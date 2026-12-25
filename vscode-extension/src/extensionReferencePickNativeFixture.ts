@@ -15,36 +15,23 @@ import { type VscodeMultiDocumentHost, type VscodeMultiDocumentDiagnosticsState 
 import { createVscodeModuleMultiDocumentHost } from "./moduleMultiDocumentHost";
 import { activate } from "./extension";
 
-// A command can return before the native graph proof publishes its
-// start message. Observe the actual publication (or refusal), not a
-// one-second polling deadline unrelated to the registered test budget.
-export const runAndWaitForRegisteredPickStart = async (canvas:TestPanel,run:NonNullable<ReturnType<typeof commandHandlerFor>>) => {
-  type Start = Extract<ExtensionToVscodeMessage, { type: "referencePickStartRequest" }>;
-  const originalPost = canvas.webview.postMessage.getMockImplementation() as
-    ((message: ExtensionToVscodeMessage) => Promise<boolean> | boolean) | undefined;
-  const originalError = mocks.showErrorMessage.getMockImplementation();
-  let publish!: (request: Start) => void;
-  let refuse!: (error: Error) => void;
-  const publication = new Promise<Start>((resolve, reject) => { publish = resolve; refuse = reject; });
-  const releaseFinish=registerReleasingTestCleanup(() => refuse(Error("Registered fixture finished before Pick start publication")));
-  canvas.webview.postMessage.mockImplementation((message: ExtensionToVscodeMessage) => {
-    const sent = originalPost?.(message);
-    if (message.type === "referencePickStartRequest") publish(message);
-    else if (message.type === "referencePickCancelRequest") refuse(Error("Pick cancelled before publication"));
-    return sent;
+import { observeRegisteredPickStart, type RegisteredPickStartOptions } from "./registeredPickStartObserver";
+
+// Observe the actual postMessage transport; never poll at a per-test
+// one-second deadline around asynchronous native graph publication.
+export const runAndWaitForRegisteredPickStart = (
+  canvas:TestPanel,run:NonNullable<ReturnType<typeof commandHandlerFor>>,options?:RegisteredPickStartOptions
+) => {
+  const document=mocks.activeTextEditor?.document;
+  const version=document?.version,rawSource=document?.getText();
+  return observeRegisteredPickStart({
+    postMessage:canvas.webview.postMessage,showErrorMessage:mocks.showErrorMessage,run,
+    registerCleanup:registerReleasingTestCleanup,options,
+    ...(document&&version!==undefined&&rawSource!==undefined?{expectedSource:{
+      documentUri:document.uri.toString(),documentVersion:version,normalizedSource:rawSource.replace(/\r\n/g,"\n"),
+      isCurrent:()=>mocks.activeTextEditor?.document===document&&document.version===version&&document.getText()===rawSource
+    }}:{})
   });
-  mocks.showErrorMessage.mockImplementation((...args) => {
-    refuse(Error("Pick refused before publication: " + String(args[0])));
-    return originalError?.(...args);
-  });
-  try {
-    const [, request] = await Promise.all([Promise.resolve().then(() => run()), publication]);
-    return request;
-  } finally {
-    releaseFinish();
-    canvas.webview.postMessage.mockImplementation(originalPost!);
-    mocks.showErrorMessage.mockImplementation(originalError ?? (() => undefined));
-  }
 };
 
 export const complete = [
@@ -63,7 +50,7 @@ export const library = "nui 1\nexport record Config(x: number)\nexport module Ma
 export const setupNative = async <R>(raw: string, key: string | number, value: string, action: (input: {
     run: NonNullable<ReturnType<typeof commandHandlerFor>>;
     replies: () => ExtensionToVscodeMessage[];
-    runAndWaitForPickStart: () => Promise<Extract<ExtensionToVscodeMessage, { type: "referencePickStartRequest" }>>;
+    runAndWaitForPickStart: (options?:RegisteredPickStartOptions) => Promise<Extract<ExtensionToVscodeMessage, { type: "referencePickStartRequest" }>>;
     proof: { from: number; to: number };
     doc: TestDocument; editor: TestEditor; panel: TestPanel;
     emit: (data: unknown) => Promise<void>;
@@ -254,7 +241,7 @@ export const setupNative = async <R>(raw: string, key: string | number, value: s
       await receive({ type: "webviewAuthoritativeDocumentReady", documentVersion: doc.version });
       const run = commandHandlerFor("nuinuiCAD.pickReferenceFromCanvas");
       if (!run) throw Error("Reference Pick was not registered");
-      const runAndWaitForPickStart=()=>runAndWaitForRegisteredPickStart(canvas,run);
+      const runAndWaitForPickStart=(options?:RegisteredPickStartOptions)=>runAndWaitForRegisteredPickStart(canvas,run,options);
       return await action({ run, replies, runAndWaitForPickStart, proof: { from, to }, doc, editor, panel: canvas, emit, patches, host, rust, savedPath: lib, undo: async () => vscode.commands.executeCommand("undo"),redo: async () => vscode.commands.executeCommand("redo"),
         pickListenerCount: () => listeners.size, waitForPickRetirement, currentDraftAt, currentCompleted,
         acknowledge: async () => receive({ type: "webviewAuthoritativeDocumentReady", documentVersion: doc.version })

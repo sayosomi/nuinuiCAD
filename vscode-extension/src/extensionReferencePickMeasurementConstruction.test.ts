@@ -30,13 +30,12 @@ describe("#2570 S2a registered transformCopy slot command (contract fixture)", (
     const values=["Parts::Rail","Parts::Rail#start","Parts::Rail#end"], keys=["path","point1","point2"];
     const old=values[ordinal]!;
     const at=source.indexOf(keys[ordinal]+":"+old,source.indexOf("const Measure"))+keys[ordinal]!.length+1;
-    await setupNative(source,at+1,"",async({doc,run,replies,patches,emit,pickListenerCount,waitForPickRetirement,currentCompleted,rust,savedPath,undo})=>{
-      const idle=pickListenerCount(); await run();
-      const req=await vi.waitFor(()=>{
-        const r=replies().findLast(q=>q.type==="referencePickStartRequest");
+    await setupNative(source,at+1,"",async({doc,runAndWaitForPickStart,patches,emit,pickListenerCount,waitForPickRetirement,currentCompleted,rust,savedPath,undo})=>{
+      const idle=pickListenerCount();
+      const req=await runAndWaitForPickStart().then(r=>{
         if(!r?.graphSnapshot) throw Error("No exact registered measurement Pick");
         return r;
-      },{timeout:5000});
+      });
       expect(req.mode).toBe("target-bound");
       expect(req.targetProof).toMatchObject({range:{from:at,to:at+old.length},oldText:old});
       const started=req.graphSnapshot!.result;
@@ -79,9 +78,9 @@ describe("#2570 S2a registered transformCopy slot command (contract fixture)", (
       let source=sharedMeasurementFixture("direct").replace("pathDistance(path:Parts::Rail,point1:Parts::Rail#start,point2:Parts::Rail#end)",call);
       if(!saved)source=source.replace('import "./lib.nui" as lib\n',"").replace("instance Saved=lib::Mark()\n","");
       const at=source.indexOf(old,source.indexOf("const Measure"));
-      await setupNative(source,at+1,"",async({doc,run,replies,patches,emit,pickListenerCount,waitForPickRetirement,currentCompleted,rust,undo})=>{
-        const idle=pickListenerCount();await run();
-        const req=await vi.waitFor(()=>{const r=replies().findLast(q=>q.type==="referencePickStartRequest");
+      await setupNative(source,at+1,"",async({doc,runAndWaitForPickStart,patches,emit,pickListenerCount,waitForPickRetirement,currentCompleted,rust,undo})=>{
+        const idle=pickListenerCount();
+        const req=await runAndWaitForPickStart().then(r=>{
           if(r?.graphSnapshot?.result.status!=="started")throw Error("missing current shared builtin receipt");return r;});
         expect(req.targetProof).toMatchObject({range:{from:at,to:at+old.length},oldText:old});
         const started=req.graphSnapshot!.result;if(started.status!=="started")throw Error("builtin not started");
@@ -109,18 +108,17 @@ describe("#2570 S2a registered transformCopy slot command (contract fixture)", (
       const keys=["path","point1","point2"],picks=kind==="joined"?["Parts::Rail","Parts::Rail#start","B"]:
         ["Parts::Gen.Whole","Parts::Gen.Whole#start","Parts::Gen.Whole#end"];
       const position=(text:string,ordinal:number)=>text.indexOf(keys[ordinal]+":<?>",text.indexOf("const Measure"))+keys[ordinal]!.length+1;
-      await setupNative(source,position(source,a!),"<?>",async({doc,editor,run,replies,patches,emit,pickListenerCount,waitForPickRetirement,currentDraftAt,currentCompleted,acknowledge,rust,undo})=>{
+      await setupNative(source,position(source,a!),"<?>",async({doc,editor,runAndWaitForPickStart,patches,emit,pickListenerCount,waitForPickRetirement,currentDraftAt,currentCompleted,acknowledge,rust,undo})=>{
         let expected=source;let last:number|undefined;const edits:typeof patches=[];
         for(const ordinal of [a!,b!,c!]){
           const at=position(expected,ordinal),anchor=doc.positionAt(at),active=doc.positionAt(at+3);
           Object.assign(editor.selection,{anchor,active,start:anchor,end:active,isEmpty:false});editor.selections=[editor.selection];await acknowledge();
           const opening=await currentDraftAt(at+1);expect(opening.compiled.document).toBeNull();
-          const idle=pickListenerCount();await run();
-          const request=await vi.waitFor(()=>{
-            const r=replies().findLast(q=>q.type==="referencePickStartRequest");
+          const idle=pickListenerCount();
+          const request=await runAndWaitForPickStart().then(r=>{
             if(!r?.graphSnapshot||r.requestId===last)throw Error("missing exact current draft measurement");
             return r;
-          },{timeout:5000});last=request.requestId;
+          });last=request.requestId;
           expect(request.mode).toBe("target-bound");
           expect(request.targetProof).toMatchObject({range:{from:at,to:at+3},oldText:"<?>"});
           const started=request.graphSnapshot!.result;if(started.status!=="started")throw Error("draft rejected");
@@ -153,15 +151,15 @@ describe("#2570 S2a registered transformCopy slot command (contract fixture)", (
         if(builtin==="tangentAngle"){const key=["path","point"][ordinal]!;return text.indexOf(key+":",start)+key.length+1;}
         return ordinal===0?start:text.indexOf(",",start)+1;
       };
-      await setupNative(source,valuePosition(source,order[0]!),"<?>",async({doc,editor,run,replies,patches,emit,pickListenerCount,waitForPickRetirement,currentDraftAt,currentCompleted,acknowledge,rust})=>{
+      await setupNative(source,valuePosition(source,order[0]!),"<?>",async({doc,editor,runAndWaitForPickStart,patches,emit,pickListenerCount,waitForPickRetirement,currentDraftAt,currentCompleted,acknowledge,rust})=>{
         let expected=source;let previous:number|undefined;const edits:typeof patches=[];
         for(const ordinal of order){
           const at=valuePosition(expected,ordinal),anchor=doc.positionAt(at),active=doc.positionAt(at+3);
           Object.assign(editor.selection,{anchor,active,start:anchor,end:active,isEmpty:false});editor.selections=[editor.selection];await acknowledge();
           expect((await currentDraftAt(at+1)).compiled.document).toBeNull();
-          const idle=pickListenerCount();await run();
-          const request=await vi.waitFor(()=>{const r=replies().findLast(q=>q.type==="referencePickStartRequest");
-            if(!r?.graphSnapshot||r.requestId===previous)throw Error("missing typed measurement graph");return r;},{timeout:5000});previous=request.requestId;
+          const idle=pickListenerCount();
+          const request=await runAndWaitForPickStart().then(r=>{
+            if(!r?.graphSnapshot||r.requestId===previous)throw Error("missing typed measurement graph");return r;});previous=request.requestId;
           const started=request.graphSnapshot!.result;if(started.status!=="started")throw Error("measurement draft rejected");
           const selected=started.candidateReferences.find(ref=>sourceReferenceText(ref,true)===picks[ordinal]);expect(selected).toBeDefined();
           await emit(started);const retired=waitForPickRetirement(idle);await emit({...started,status:"confirmed",resultKind:"geometry",references:[selected!]});await retired;
@@ -290,15 +288,15 @@ describe("#2570 S2a registered transformCopy slot command (contract fixture)", (
       const picks=[path,path+"#start",path+"#end"];
       const valuePosition=(text:string,ordinal:number)=>{const key=["path","point1","point2"][ordinal]!;
         return text.indexOf(key+":",text.indexOf("const Measure"))+key.length+1;};
-      await setupNative(source,valuePosition(source,order[0]!),"<?>",async({doc,editor,run,replies,patches,emit,pickListenerCount,waitForPickRetirement,currentDraftAt,currentCompleted,acknowledge,rust,undo})=>{
+      await setupNative(source,valuePosition(source,order[0]!),"<?>",async({doc,editor,runAndWaitForPickStart,patches,emit,pickListenerCount,waitForPickRetirement,currentDraftAt,currentCompleted,acknowledge,rust,undo})=>{
         let expected=source;let previous:number|undefined;const edits:typeof patches=[];
         for(const ordinal of order){
           const at=valuePosition(expected,ordinal),anchor=doc.positionAt(at),active=doc.positionAt(at+3);
           Object.assign(editor.selection,{anchor,active,start:anchor,end:active,isEmpty:false});editor.selections=[editor.selection];await acknowledge();
           const draft=await currentDraftAt(at+1);expect(draft.compiled.document).toBeNull();expect(draft.compiled.unassignedReferenceDraft?.measurementSource?.scalarId).toBeDefined();
-          const idle=pickListenerCount();await run();
-          const request=await vi.waitFor(()=>{const r=replies().findLast(q=>q.type==="referencePickStartRequest");
-            if(!r?.graphSnapshot||r.requestId===previous)throw Error("missing typed generated/stage draft");return r;},{timeout:5000});previous=request.requestId;
+          const idle=pickListenerCount();
+          const request=await runAndWaitForPickStart().then(r=>{
+            if(!r?.graphSnapshot||r.requestId===previous)throw Error("missing typed generated/stage draft");return r;});previous=request.requestId;
           const started=request.graphSnapshot!.result;if(started.status!=="started")throw Error("document stage draft rejected");
           const selected=started.candidateReferences.find(ref=>sourceReferenceText(ref,true)===picks[ordinal]);expect(selected).toBeDefined();
           await emit(started);const retired=waitForPickRetirement(idle);await emit({...started,status:"confirmed",resultKind:"geometry",references:[selected!]});await retired;
@@ -324,11 +322,11 @@ describe("#2570 S2a registered transformCopy slot command (contract fixture)", (
         .replace("path:<?>,point1:<?>,point2:<?>","path:Rail,point1:A,point2:<?>");
       const occupied=mode==="occupied";
       const at=source.indexOf(occupied?"point1:A":"point2:<?>",source.indexOf("const Measure"))+"point1:".length;
-      await setupNative(source,at,occupied?"A":"<?>",async({doc,editor,acknowledge,run,replies,patches,emit,pickListenerCount,waitForPickRetirement,currentDraftAt,currentCompleted,rust,savedPath,undo})=>{
+      await setupNative(source,at,occupied?"A":"<?>",async({doc,editor,acknowledge,runAndWaitForPickStart,patches,emit,pickListenerCount,waitForPickRetirement,currentDraftAt,currentCompleted,rust,savedPath,undo})=>{
         async function choose(name:string,previous?:number){
-          const idle=pickListenerCount();await run();
-          const request=await vi.waitFor(()=>{const r=replies().findLast(q=>q.type==="referencePickStartRequest");
-            if(!r?.graphSnapshot||r.requestId===previous)throw Error("missing current typed draft");return r;},{timeout:5000});
+          const idle=pickListenerCount();
+          const request=await runAndWaitForPickStart().then(r=>{
+            if(!r?.graphSnapshot||r.requestId===previous)throw Error("missing current typed draft");return r;});
           const started=request.graphSnapshot!.result;if(started.status!=="started")throw Error("partial rejected");
           const selected=started.candidateReferences.find(ref=>sourceReferenceText(ref,true)===name);
           expect(selected).toBeDefined();expect(started.candidateReferences.some(ref=>sourceReferenceText(ref,true)==="Outside")).toBe(false);
@@ -395,10 +393,10 @@ describe("#2570 S2a registered transformCopy slot command (contract fixture)", (
       "line CA=segment(start:C,end:A)\nline Rail=join(paths:[AB,BC,CA],closed:true)")
       .replace("point1:Parts::Rail#start,point2:Parts::Rail#end","point1:A,point2:B");
     const at=source.indexOf("point2:B",source.indexOf("const Measure"))+"point2:".length;
-    await setupNative(source,at,"B",async({doc,run,replies,patches,emit,pickListenerCount,waitForPickRetirement,currentCompleted,rust})=>{
-      const idle=pickListenerCount();await run();
-      const request=await vi.waitFor(()=>{const r=replies().findLast(q=>q.type==="referencePickStartRequest");
-        if(!r?.graphSnapshot)throw Error("missing exact closed measurement");return r;},{timeout:5000});
+    await setupNative(source,at,"B",async({doc,runAndWaitForPickStart,patches,emit,pickListenerCount,waitForPickRetirement,currentCompleted,rust})=>{
+      const idle=pickListenerCount();
+      const request=await runAndWaitForPickStart().then(r=>{
+        if(!r?.graphSnapshot)throw Error("missing exact closed measurement");return r;});
       const started=request.graphSnapshot!.result;if(started.status!=="started")throw Error("closed rejected");
       const selected=started.candidateReferences.find(ref=>sourceReferenceText(ref,true)==="C");
       expect(selected).toBeDefined();expect(started.candidateReferences.some(ref=>sourceReferenceText(ref,true)==="Outside")).toBe(false);
@@ -418,10 +416,10 @@ describe("#2570 S2a registered transformCopy slot command (contract fixture)", (
     "#2916 registered partial measurement refuses %s",async mode=>{
       const source=sharedMeasurementFixture("direct").replace("point2:Parts::Rail#end","point2:<?>");
       const at=source.indexOf("point2:<?>",source.indexOf("const Measure"))+"point2:".length;
-      await setupNative(source,at,"<?>",async({doc,run,replies,patches,emit,pickListenerCount,waitForPickRetirement,rust,savedPath})=>{
-        const idle=pickListenerCount();await run();
-        const request=await vi.waitFor(()=>{const r=replies().findLast(q=>q.type==="referencePickStartRequest");
-          if(!r?.graphSnapshot)throw Error("missing partial measurement graph");return r;},{timeout:5000});
+      await setupNative(source,at,"<?>",async({doc,runAndWaitForPickStart,patches,emit,pickListenerCount,waitForPickRetirement,rust,savedPath})=>{
+        const idle=pickListenerCount();
+        const request=await runAndWaitForPickStart().then(r=>{
+          if(!r?.graphSnapshot)throw Error("missing partial measurement graph");return r;});
         const started=request.graphSnapshot!.result;if(started.status!=="started")throw Error("partial rejected");
         const selected=started.candidateReferences.find(ref=>sourceReferenceText(ref,true)==="Parts::Rail#end");
         expect(selected).toBeDefined();
@@ -469,12 +467,12 @@ describe("#2570 S2a registered transformCopy slot command (contract fixture)", (
     const old="Parts::Rail#start",at=source.indexOf("point1:"+old,source.indexOf("const Measure"))+"point1:".length;
     let original:TestDocument|undefined;
     try{
-      await setupNative(source,at+1,"",async({doc,editor,run,replies,patches,emit,pickListenerCount,waitForPickRetirement,acknowledge,currentDraftAt})=>{
+      await setupNative(source,at+1,"",async({doc,editor,runAndWaitForPickStart,patches,emit,pickListenerCount,waitForPickRetirement,acknowledge,currentDraftAt})=>{
         original=doc;let previous:number|undefined;
         for(const replacement of [old,"B"]){
-          const idle=pickListenerCount();await run();
-          const request=await vi.waitFor(()=>{const r=replies().findLast(q=>q.type==="referencePickStartRequest");
-            if(!r?.graphSnapshot||r.requestId===previous)throw Error("missing occupied partial graph");return r;},{timeout:5000});
+          const idle=pickListenerCount();
+          const request=await runAndWaitForPickStart().then(r=>{
+            if(!r?.graphSnapshot||r.requestId===previous)throw Error("missing occupied partial graph");return r;});
           previous=request.requestId;
           expect(request.targetProof).toMatchObject({range:{from:at,to:at+old.length},oldText:old});
           const started=request.graphSnapshot!.result;if(started.status!=="started")throw Error("partial rejected");
@@ -493,11 +491,11 @@ describe("#2570 S2a registered transformCopy slot command (contract fixture)", (
       },dir);
       const saved=await readFile(join(dir,"root.nui"),"utf8");
       const hole=saved.indexOf("point2:<?>",saved.indexOf("const Measure"))+"point2:".length;
-      await setupNative(saved,hole,"<?>",async({doc,run,replies,patches,emit,pickListenerCount,waitForPickRetirement,currentCompleted,rust,undo})=>{
+      await setupNative(saved,hole,"<?>",async({doc,runAndWaitForPickStart,patches,emit,pickListenerCount,waitForPickRetirement,currentCompleted,rust,undo})=>{
         expect(doc).not.toBe(original);expect(doc.uri.toString()).toBe(original?.uri.toString());
-        const idle=pickListenerCount();await run();
-        const request=await vi.waitFor(()=>{const r=replies().findLast(q=>q.type==="referencePickStartRequest");
-          if(!r?.graphSnapshot)throw Error("missing saved resumed graph");return r;},{timeout:5000});
+        const idle=pickListenerCount();
+        const request=await runAndWaitForPickStart().then(r=>{
+          if(!r?.graphSnapshot)throw Error("missing saved resumed graph");return r;});
         const started=request.graphSnapshot!.result;if(started.status!=="started")throw Error("resume rejected");
         const selected=started.candidateReferences.find(ref=>sourceReferenceText(ref,true)==="Parts::Rail#end");expect(selected).toBeDefined();
         await emit(started);const retired=waitForPickRetirement(idle);

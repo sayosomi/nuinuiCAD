@@ -1,4 +1,4 @@
-import { describe, expect, it, vi } from "vitest";
+import { describe, expect, it } from "vitest";
 import { setupNative } from "./extensionReferencePickNativeFixture";
 import { mocks, emitDocumentChange } from "./extensionTestFixture";
 import { sourceReferenceText } from "../../src/model/moduleSemanticCandidateBoundary";
@@ -25,7 +25,7 @@ describe("#2954 registered Source Pick on incomplete Module snippets", () => {
   it.each(["", "top", "Different"])("keeps independent points and starts polar from its exact slot (%s)", async name => {
     const raw = polarScenario(name);
     const from = raw.indexOf("<?>");
-    await setupNative(raw, from, "<?>", async ({ run, replies, emit, patches, doc, currentDraftAt, rust, undo, pickListenerCount, waitForPickRetirement, acknowledge }) => {
+    await setupNative(raw, from, "<?>", async ({ runAndWaitForPickStart, replies, emit, patches, doc, currentDraftAt, rust, undo, pickListenerCount, waitForPickRetirement, acknowledge }) => {
       const initial = await currentDraftAt(from);
       const compiled = requireExecutable(initial.compiled.unassignedReferenceDraft!.compiled);
       const sourceErrors = initial.compiled.diagnostics.filter(item => item.severity === "error").map(item => item.code);
@@ -41,12 +41,11 @@ describe("#2954 registered Source Pick on incomplete Module snippets", () => {
       else expect(values.find(item => item.name === "point")).toMatchObject({ kind: "point", x: 0, y: 4 });
       expect(evaluated.errors).toEqual([]);
       const idle = pickListenerCount();
-      await run();
-      const pick = await vi.waitFor(() => {
-        const result = replies().findLast(message => message.type === "referencePickStartRequest")?.graphSnapshot?.result;
+      const pick = await runAndWaitForPickStart().then(publication=>{
+        const result = publication.graphSnapshot?.result;
         if (result?.status !== "started") throw Error("Missing registered Pick: " + JSON.stringify(mocks.showErrorMessage.mock.calls));
         return result;
-      }, { timeout: 3000 });
+      });
       const target = pick.candidateReferences.find(ref => sourceReferenceText(ref, true)?.endsWith("bottom"));
       expect(target).toBeDefined();
       const retired = waitForPickRetirement(idle);
@@ -58,9 +57,8 @@ describe("#2954 registered Source Pick on incomplete Module snippets", () => {
         expect(patches).toEqual([]);
         const againIdle = pickListenerCount();
         const previousRequests = replies().filter(x => x.type === "referencePickStartRequest").length;
-        await run();
-        const again = await vi.waitFor(() => {
-          const requests = replies().filter(message => message.type === "referencePickStartRequest");
+        const again = await runAndWaitForPickStart().then(publication=>{
+          const requests = replies().filter(message => message.type === "referencePickStartRequest"); expect(requests.at(-1)).toBe(publication);
           const result = requests.at(-1)?.graphSnapshot?.result;
           if (requests.length <= previousRequests || result?.status !== "started") throw Error("Missing reopened Pick");
           return result;
@@ -96,7 +94,7 @@ describe("#2954 registered Source Pick on incomplete Module snippets", () => {
       "    point Tail"
     ].join("\n"));
     const from = raw.indexOf("<?>");
-    await setupNative(raw, from, "<?>", async ({ run, replies, emit, patches, doc, editor, currentDraftAt, currentCompleted, rust, undo, pickListenerCount, waitForPickRetirement, acknowledge }) => {
+    await setupNative(raw, from, "<?>", async ({ runAndWaitForPickStart, emit, patches, doc, editor, currentDraftAt, currentCompleted, rust, undo, pickListenerCount, waitForPickRetirement, acknowledge }) => {
       const changed = raw.replace("x:31,y:32", "x:41,y:42");
       doc.setSourceText(changed); doc.version++; emitDocumentChange(doc);
       const offset = changed.indexOf("<?>");
@@ -111,9 +109,9 @@ describe("#2954 registered Source Pick on incomplete Module snippets", () => {
       expect([...before.computedGeometry.values()].find(item => item.name === "Before")).toMatchObject({ kind: "point", x: 41, y: 42 });
       expect([...before.computedGeometry.values()].map(item => item.name)).not.toContain("Dep");
       expect([...before.computedGeometry.values()].map(item => item.name)).not.toContain("Transitive");
-      const idle = pickListenerCount(); await run();
-      const pick = await vi.waitFor(() => {
-        const result = replies().findLast(message => message.type === "referencePickStartRequest")?.graphSnapshot?.result;
+      const idle = pickListenerCount();
+      const pick = await runAndWaitForPickStart().then(publication=>{
+        const result = publication.graphSnapshot?.result;
         if (result?.status !== "started") throw Error("Missing registered Pick after edit");
         return result;
       });
@@ -191,7 +189,7 @@ describe("#2954 all 29 saved snippet expansions / every physical slot", () => {
     const raw = scopedSnippet(snippet.source,mixed,sandwich,coupled);
     const selectsLater=snippet.id==="move-later-target"||snippet.id.startsWith("move-coupled-");
     const original = [...raw.matchAll(/<\?>/g)].map(marker => marker.index!);
-    await setupNative(raw, original[initial]!, "<?>", async ({ doc, editor, run, replies, emit, patches, currentDraftAt, currentCompleted, rust, undo, acknowledge, pickListenerCount, waitForPickRetirement }) => {
+    await setupNative(raw, original[initial]!, "<?>", async ({ doc, editor, runAndWaitForPickStart, replies, emit, patches, currentDraftAt, currentCompleted, rust, undo, acknowledge, pickListenerCount, waitForPickRetirement }) => {
       const pending = original.map((_, index) => index);
       let header: CompiledDslDocument|undefined;
       // Every physical slot is independently first and every possible
@@ -233,15 +231,14 @@ describe("#2954 all 29 saved snippet expansions / every physical slot", () => {
         await acknowledge();
         const start = async () => {
           const idle = pickListenerCount(), prior = replies().filter(message => message.type === "referencePickStartRequest").length;
-          await run();
-          const pick = await vi.waitFor(() => {
-          const messages = replies().filter(message => message.type === "referencePickStartRequest");
+          const pick = await runAndWaitForPickStart().then(publication=>{
+          const messages = replies().filter(message => message.type === "referencePickStartRequest"); expect(messages.at(-1)).toBe(publication);
           const result = messages.at(-1)?.graphSnapshot?.result;
           if (messages.length <= prior || result?.status !== "started") {
             throw Error(`Missing Pick ${snippet.id} slot ${ordinal}: ` + JSON.stringify(mocks.showErrorMessage.mock.calls));
           }
           return result;
-          }, { timeout: 2000 });
+          });
           return {pick,idle};
         };
         if(cycle && step === 2) {
@@ -334,15 +331,15 @@ const knotIdentities=(compiled:CompiledDslDocument)=>{
 describe("#2954 unrelated Bézier knot identity survives Pick and Undo",()=>{
   it.each([{occupied:false,repeated:false,slot:1},{occupied:false,repeated:false,slot:2},{occupied:true,repeated:false,slot:2},{occupied:false,repeated:true,slot:1},{occupied:true,repeated:true,slot:2}])("fills or re-picks field $occupied repeated $repeated slot $slot",async ({occupied,repeated,slot})=>{
     const text=identityScenario(occupied,repeated), value=occupied?"First":"<?>", target=slot===2?"line2:":"line1:", offset=text.indexOf(target,text.indexOf("point Cross"))+target.length;
-    await setupNative(text,offset,value,async({doc,run,replies,emit,pickListenerCount,waitForPickRetirement,patches,acknowledge,undo,currentDraftAt,currentCompleted})=>{
+    await setupNative(text,offset,value,async({doc,runAndWaitForPickStart,replies,emit,pickListenerCount,waitForPickRetirement,patches,acknowledge,undo,currentDraftAt,currentCompleted})=>{
       const before=occupied?await currentCompleted(text):(await currentDraftAt(offset)).compiled;
       const beforeKnots=knotIdentities(before);
       expect(beforeKnots).toHaveLength(repeated?2:1);
-      await acknowledge(); const idle=pickListenerCount(); await run();
-      const pick=await vi.waitFor(()=>{
-        const result=replies().filter(m=>m.type==="referencePickStartRequest").at(-1)?.graphSnapshot?.result;
+      await acknowledge(); const idle=pickListenerCount();
+      const pick=await runAndWaitForPickStart().then(publication=>{
+        expect(replies().filter(m=>m.type==="referencePickStartRequest").at(-1)).toBe(publication); const result=publication.graphSnapshot?.result;
         if(result?.status!=="started") throw Error(JSON.stringify(mocks.showErrorMessage.mock.calls));return result;
-      },{timeout:5000});
+      });
       const chosen=occupied?"Round":slot===2?"Second":"First";
       const selected=pick.candidateReferences.find(ref=>sourceReferenceText(ref,true)===chosen);
       expect(selected).toBeDefined();const retired=waitForPickRetirement(idle);
@@ -369,16 +366,16 @@ describe("#2954 root drawing without a Module instance",()=>{
       "point Mark=intersection(line1:"+(occupied?"Rail":"<?>")+",line2:Cross,index:0)"
     ].join("\n");
     const value=occupied?"Rail":"<?>", offset=text.indexOf("line1:",text.indexOf("point Mark"))+"line1:".length;
-    await setupNative(text,offset,value,async({doc,run,replies,emit,pickListenerCount,waitForPickRetirement,patches,acknowledge,undo,currentDraftAt,currentCompleted})=>{
+    await setupNative(text,offset,value,async({doc,runAndWaitForPickStart,replies,emit,pickListenerCount,waitForPickRetirement,patches,acknowledge,undo,currentDraftAt,currentCompleted})=>{
       const before=occupied?await currentCompleted(text):(await currentDraftAt(offset)).compiled;
       const ids=knotIdentities(before);
       expect(ids).toHaveLength(1);
-      await acknowledge();const idle=pickListenerCount();await run();
-      const pick=await vi.waitFor(()=>{
-        const result=replies().filter(message=>message.type==="referencePickStartRequest").at(-1)?.graphSnapshot?.result;
+      await acknowledge();const idle=pickListenerCount();
+      const pick=await runAndWaitForPickStart().then(publication=>{
+        expect(replies().filter(message=>message.type==="referencePickStartRequest").at(-1)).toBe(publication); const result=publication.graphSnapshot?.result;
         if(result?.status!=="started")throw Error(JSON.stringify(mocks.showErrorMessage.mock.calls));
         return result;
-      },{timeout:5000});
+      });
       const reference=pick.candidateReferences.find(ref=>sourceReferenceText(ref,true)==="Alt");
       expect(reference).toBeDefined();const retired=waitForPickRetirement(idle);
       await emit(pick);await emit({...pick,status:"confirmed",resultKind:"geometry",references:[reference!]});await retired;
