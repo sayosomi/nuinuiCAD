@@ -204,6 +204,7 @@ pub(super) struct ModuleDemandExecution {
     snapshot_members: HashMap<ElementId, Vec<ElementId>>,
     instance_paths: HashMap<ElementId, Vec<String>>,
     actual_reads: ActualReads,
+    registered_rows: RefCell<HashSet<ElementId>>,
     binding_owners: HashMap<String, ElementId>,
     value_owner_paths: Vec<(String, Vec<String>)>,
     frame_demands: HashMap<ElementId, HashMap<usize, HashSet<String>>>,
@@ -433,6 +434,7 @@ impl ModuleDemandExecution {
             snapshot_members,
             instance_paths,
             actual_reads: ActualReads(Some(Default::default())),
+            registered_rows: RefCell::default(),
             binding_owners: scope.binding_owners.clone(),
             value_owner_paths,
             frame_demands: HashMap::new(),
@@ -1180,6 +1182,14 @@ impl ModuleDemandExecution {
         self.actual_reads.clone()
     }
 
+    // A controller can suspend a parent after an earlier nested invocation.
+    // Keep the first ordinal of each occurrence across scheduler re-entry.
+    pub(super) fn register_row(&self, row: &ForGroupGeneratedRow) -> bool {
+        self.registered_rows
+            .borrow_mut()
+            .insert(row.generated_element_id.clone())
+    }
+
     pub(super) fn record_generated_reads(&self, id: &str, inputs: HashSet<String>) {
         let mut graph = self.actual_reads.0.as_ref().unwrap().borrow_mut();
         let owner = format!("element:{id}");
@@ -1387,6 +1397,7 @@ impl ModuleDemandExecution {
         resolver: &dyn ScalarDocumentBindingResolver,
         state: &EvaluationState,
     ) -> bool {
+        let _probe = self.actual_reads.suspend();
         let facts = self.frame_branch_selections(owner, usize::MAX, global);
         let mut changed = false;
         for selector in self.pending_seed_indices(owner) {
@@ -1567,6 +1578,7 @@ impl ModuleDemandExecution {
         resolver: &dyn ScalarDocumentBindingResolver,
         state: &EvaluationState,
     ) -> bool {
+        let _probe = self.actual_reads.suspend();
         let (owner, ordinal, source_endpoint) = site;
         let owns_source = |source: &str| {
             source_endpoint.map_or_else(
@@ -1670,6 +1682,7 @@ impl ModuleDemandExecution {
         resolver: &dyn ScalarDocumentBindingResolver,
         state: &EvaluationState,
     ) -> bool {
+        let _probe = self.actual_reads.suspend();
         let endpoint = format!("element:{template}");
         let mut defer = false;
         for request in &self.nested_frames {
@@ -1904,6 +1917,7 @@ struct ReadGraph {
     inputs: HashMap<String, HashSet<String>>,
     current: HashMap<String, String>,
     geometry_carry_owners: HashSet<String>,
+    geometry_slots: HashMap<String, String>,
     captured: HashMap<String, HashMap<String, String>>,
     next: usize,
 }
@@ -1916,6 +1930,11 @@ impl Drop for ReadScope {
     }
 }
 impl ActualReads {
+    pub(super) fn suspend(&self) -> ReadScope {
+        let previous = self.0.as_ref().and_then(|g| g.borrow_mut().owner.take());
+        ReadScope(self.clone(), previous)
+    }
+
     pub(crate) fn enter(&self, kind: &str, id: &str) -> ReadScope {
         let previous = self
             .0
@@ -1952,13 +1971,7 @@ impl ActualReads {
         let mut g = graph.borrow_mut();
         if let Some(owner) = g.owner.clone() {
             let key = super::conditional_dependency_runtime::geometry_value_endpoint_id(occurrence);
-            let input = g
-                .current
-                .get(&occurrence.source_statement_id)
-                .filter(|v| v.starts_with("carry:"))
-                .or_else(|| g.current.get(&key))
-                .cloned()
-                .unwrap_or(key);
+            let input = g.current.get(&key).cloned().unwrap_or(key);
             if input != owner {
                 g.inputs.entry(owner).or_default().insert(input);
             }
@@ -2022,6 +2035,16 @@ impl ActualReads {
             .unwrap_or_else(|| format!("binding:{id}"));
         graph.inputs.entry(owner).or_default().insert(endpoint);
     }
+    // The synthetic value slot and the binding share a snapshot. Register
+    // the slot now but publish it only at the simultaneous commit.
+    pub(crate) fn geometry_slot(&self, occurrence: &super::GeometryValueOccurrence) {
+        if let Some(graph) = &self.0 {
+            graph.borrow_mut().geometry_slots.insert(
+                occurrence.source_statement_id.clone(),
+                geometry_value_endpoint_id(occurrence),
+            );
+        }
+    }
     pub(crate) fn geometry_carry_owner(&self, id: &str) {
         if let Some(graph) = &self.0 {
             graph
@@ -2046,6 +2069,12 @@ impl ActualReads {
                 graph
                     .inputs
                     .insert(format!("binding:{id}"), HashSet::from([endpoint.clone()]));
+                if let Some(key) = graph.geometry_slots.get(&id).cloned() {
+                    graph
+                        .inputs
+                        .insert(key.clone(), HashSet::from([endpoint.clone()]));
+                    graph.current.insert(key, endpoint.clone());
+                }
                 graph.current.insert(id, endpoint);
             }
         }
