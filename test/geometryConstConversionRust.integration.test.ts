@@ -1217,7 +1217,7 @@ it.each([
   ["const seed:point[]=[(99,0)]","for i in range(min:0,max:2,step:1) carry a:point[]=seed carry b:point[]=seed {"," const mapped:point[]=for n in range(min:i*10,max:i*10,step:1) { coordinate(x:n,y:0) }"," next a=mapped"," next b=a","}","line Selected=segment(start:a[0],end:b[0])"],
   ["module M(dx:number,flip:boolean=false) {"," for i in range(min:1,max:2,step:1) {"," line L=segment(start:(dx+20*i,0),end:(dx+20*i,8))"," if (flip && i==2) {"," reverse L()"," }"," }","}","instance Off=M(dx:0)","instance On=M(dx:100,flip:true)"],
   ["const Values:number[]=[2,4,6]","for i in Values carry sum:number=0 {"," const K:number=sum+i"," point P=coordinate(x:K,y:i)"," next sum=K","}"],
-  ["for i in range(min:1,max:3,step:1) {"," line L=segment(start:(i,0),end:(i,5))"," line Mirrored=mirrorCopy(axis1:(0,0),axis2:(0,10),baseLines:[L])","}"],
+  ["for i in range(min:1,max:3,step:1) {"," line L=segment(start:(i,0),end:(i,5))"," line Mirrored=mirrorCopy(axis1:(0,0),axis2:(0,10),baseLines:[L[i-1]])","}"],
   ["for i in range(min:0,max:2,step:1) {"," point P=coordinate(x:i,y:i)","}","module M(p:point) {"," point A=from(source:p)"," export { A }","}","instance One=M(p:P[1])"],
   ["const Yes:boolean=true","if(Yes){"," const K:number=2"," point Q=coordinate(x:K,y:1)","} else {"," const M:number=4"," point R=coordinate(x:M,y:2)","}"],
   ["record Sample(value:number)","const items:Sample[]=[Sample(value:7),Sample(value:23)]","for item in items carry count:number=0 {"," point Out=coordinate(x:item.value,y:2)"," next count=count+1","}"],

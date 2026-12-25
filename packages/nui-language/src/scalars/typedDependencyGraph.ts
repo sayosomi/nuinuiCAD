@@ -1395,6 +1395,12 @@ export const buildTypedDependencyGraph = ({
     occurrenceNamespace?: string;
     styleProperty?: string;
   }> = [];
+  // Indexed scalar property readers need the completed generation owner,
+  // but not an independently evaluated template-stage edge.
+  const deferredGenerationEdges: Array<{
+    from:TypedDependencyEndpoint;ownerId:ElementId;requiredness:TypedDependencyRequiredness;
+    activation?:TypedDependencyActivation;occurrenceNamespace?:string;
+  }> = [];
   const deferredGeometryValueEdges: Array<{
     kind?: "geometry-property";
     from: TypedDependencyEndpoint;
@@ -1464,6 +1470,14 @@ export const buildTypedDependencyGraph = ({
     return true;
   };
 
+  const deferIndexedGeometryOwner = (from:TypedDependencyEndpoint,reference:TypedDependencyGeometryPropertyNode,namespace?:string):boolean=>{
+    if(!reference.forGroupOccurrenceTemplateElementId||!reference.forGroupOccurrenceIndex)return false;
+    deferredGenerationEdges.push({from,ownerId:reference.forGroupOccurrenceTemplateElementId,
+      requiredness:reference.lazy?"conditional":"required",...(reference.activation?{activation:reference.activation}:{}),
+      ...(namespace?{occurrenceNamespace:namespace}:{})});
+    return true;
+  };
+
   if (bindingAnalysis) for (const binding of bindingAnalysis.catalog.bindings) {
     if (binding.kind !== "typed") continue;
     const from = bindingEndpoint(bindingAnalysis, binding.id);
@@ -1474,7 +1488,7 @@ export const buildTypedDependencyGraph = ({
   if (bindingAnalysis) for (const statement of scalarProgram?.statements ?? []) {
     const from = bindingEndpoint(bindingAnalysis, statement.bindingId);
     for (const reference of geometryPropertiesIn(statement.declaration.initializer, { collections: scalarCollectionsById })) {
-      if (addIndexedInputOwnerDependency(from, reference)) continue;
+      if (addIndexedInputOwnerDependency(from, reference)||deferIndexedGeometryOwner(from,reference)) continue;
       const requiredness = reference.lazy ? "conditional" : "required";
       const ownerId = reference.elementId ?? sameFrameGeometryPropertyOwner(reference);
       if (ownerId && reference.targetSourceOrder !== null) {
@@ -1814,7 +1828,8 @@ export const buildTypedDependencyGraph = ({
       }, key);
     }
     if (source.typedExpression) for (const reference of geometryPropertiesIn(source.typedExpression)) {
-      if (addIndexedInputOwnerDependency(elementEndpoint(elementsById, elementId, statementIndex), reference, key)) continue;
+      const reader=elementEndpoint(elementsById,elementId,statementIndex);
+      if (addIndexedInputOwnerDependency(reader, reference, key)||deferIndexedGeometryOwner(reader,reference,key)) continue;
       const ownerId = reference.elementId ?? sameFrameGeometryPropertyOwner(reference);
       if (ownerId) {
         deferredStageEdges.push({
@@ -2773,15 +2788,22 @@ export const buildTypedDependencyGraph = ({
     }
     return undefined;
   };
-  for (const deferred of deferredStageEdges) {
+  const addGenerationOwnerDependency=(deferred:(typeof deferredGenerationEdges)[number])=>{
     const readerLoops=loopsOfEndpoint(deferred.from);
     const producerLoop=readerLoops&&loopOwnersOfElement(deferred.ownerId).find(owner=>!readerLoops.has(owner));
     if(producerLoop&&producerLoop!==deferred.ownerId)add({
-      kind:deferred.kind,from:deferred.from,
+      // The scheduling prerequisite is the same loop owner regardless
+      // of whether the consuming expression reads a point or a property.
+      // Reuse the existing generated-owner geometry edge identity.
+      kind:"geometry",from:deferred.from,
       to:elementEndpoint(elementsById,producerLoop,elementStatementIndex.get(producerLoop)??0),
-      span:deferred.span,requiredness:deferred.requiredness,
+      span:null,requiredness:deferred.requiredness,
       ...(deferred.activation?{activation:deferred.activation}:{})
     },deferred.occurrenceNamespace);
+  };
+  for(const deferred of deferredGenerationEdges)addGenerationOwnerDependency(deferred);
+  for (const deferred of deferredStageEdges) {
+    addGenerationOwnerDependency(deferred);
     const paint = paintEndpoint(deferred.ownerId, deferred.styleProperty);
     if (paint) add({
       kind: "geometry-property", from: deferred.from, to: paint, span: deferred.span,
