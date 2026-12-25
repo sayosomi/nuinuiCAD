@@ -1,6 +1,6 @@
 import type { CompiledDslDocument } from "./dslDocument";
 import type { SourceSnapshot } from "./logicalStatementSourceMap";
-import { authoredGeometrySemanticCandidates, authoredGeometryReadOnlyAuthority, authoredGeometryDeclarationCandidates, authoredGeneratedPartDeclarationCandidates, proveAuthoredGeneratedPartDeclaration, authoredGeometrySiteOwner, authoredGeometryOperandTarget } from "./dslAuthoredGeometrySemanticSites";
+import { authoredGeometrySemanticCandidates, authoredGeometryReadOnlyAuthority, authoredGeometryDeclarationCandidates, authoredGeneratedPartDeclarationCandidates, authoredTransformationTargetCandidates, proveAuthoredGeneratedPartDeclaration, authoredGeometrySiteOwner, authoredGeometryOperandTarget } from "./dslAuthoredGeometrySemanticSites";
 import { constructionInputMetadata } from "./dslConstructionInputMetadata";
 import { preferredDslCaretHits } from "./dslCaretTarget";
 import { referenceSpellingGroupPath } from "./dslReferenceSpellingSite";
@@ -13,6 +13,8 @@ import { moduleGeometryInterfaceTypeOfElement } from "./moduleGeometryInterfaces
 import { isDslGeometryValueType, dslValueTypesEqual } from "./dslValueTypes";
 import { collectionLengthForValueId } from "./geometryArraySemanticAnalysis";
 import { readableRecordFields } from "./recordSemanticAnalysis";
+import { isMaterializedForGroupTemplate } from "./moduleSemanticAnalysis";
+import { staticCopyOrdinal, staticCopyLoopOwner, proveStaticCopyOccurrence, resolveStaticCopyOccurrencePath } from "./dslSourceGeometryCopyOccurrence";
 import type { ModuleGeometrySourceTarget } from "./moduleSemanticTypes";
 
 export type DslSourceGeometryReferenceCopyChoice = { text: string; kind: "full" | "equivalent" | "whole" };
@@ -61,11 +63,13 @@ export const queryDslSourceGeometryReferenceCopy = (
     index: number; range: { from: number; to: number };
     declaration?: string;
     generatedPart?: { headStatementId: string | null; partIndex: number; name: string };
+    transformationTarget?: { ordinal:number;text:string };
     operand?: { text: string; target: ModuleGeometrySourceTarget | null };
   };
   const hits: Hit[] = [];
   for(const declaration of authoredGeometryDeclarationCandidates(authority))hits.push(declaration);
   for(const part of authoredGeneratedPartDeclarationCandidates(authority))hits.push(part);
+  for(const target of authoredTransformationTargetCandidates(authority))hits.push(target);
   if (analysis) {
     for (const site of authoredGeometrySemanticCandidates(source, compiled, analysis, true, "reference-copy")) {
       if (site.kind !== "geometry-reference") continue;
@@ -86,7 +90,9 @@ export const queryDslSourceGeometryReferenceCopy = (
     other.range.to !== hit.range.to || other.declaration !== hit.declaration ||
     other.generatedPart?.headStatementId !== hit.generatedPart?.headStatementId ||
     other.generatedPart?.partIndex !== hit.generatedPart?.partIndex ||
-    other.generatedPart?.name !== hit.generatedPart?.name || other.operand?.target !== hit.operand?.target)) return [];
+    other.generatedPart?.name !== hit.generatedPart?.name || other.operand?.target !== hit.operand?.target ||
+    other.transformationTarget?.ordinal!==hit.transformationTarget?.ordinal ||
+    other.transformationTarget?.text!==hit.transformationTarget?.text)) return [];
   const hitOwner=authoredGeometrySiteOwner(authority,hit.index,hit.range);
   if(!hitOwner||(hit.declaration!==undefined&&hit.declaration!==hitOwner.statementId)||
     (hit.generatedPart&&hit.generatedPart.headStatementId!==hitOwner.statementId))return [];
@@ -95,20 +101,34 @@ export const queryDslSourceGeometryReferenceCopy = (
   const closedOwner = (index: number) => staticSourceOwnerForStatement(namespace, index)?.boundary;
   const absoluteOwner = (provider: NonNullable<ReturnType<typeof closedOwner>>) =>
     provider.kind === "root" || (namespace.namespaceTransition === true && provider.kind === "module");
-  const owner = closedOwner(hit.index);
-  if (!owner) return [];
-
   const target = hit.operand?.target;
+  const transformation=hit.transformationTarget;
+  const recipe=transformation&&compiled.sourceTransformationSpelling?.recipesByStatementIndex.get(hit.index);
+  const operation=compiled.statements[hit.index];
+  const selector=recipe&&transformation?recipe.targets[transformation.ordinal]:undefined;
+  if(transformation&&(!recipe||!selector||operation?.kind!=="transformation"||
+    recipe.sourceStatementId!==hitOwner.statementId||recipe.sourceStatementIndex!==hit.index||
+    recipe.construction!==operation.construction||recipe.targets.length!==operation.targets.length||
+    recipe.targets.some((entry,index)=>entry.source!==operation.targets[index]?.source)||
+    selector.source!==transformation.text||hitOwner.expectedText!==transformation.text||selector.stagePath.length))return [];
+  const occurrence=target?.kind==="forGroupOccurrence"?target:undefined;
+  const indexedOccurrence=!!occurrence||selector?.occurrenceIndex!==undefined;
+  const useLoop=indexedOccurrence?staticCopyLoopOwner(compiled,hit.index):null;
+  const owner=closedOwner(hit.index)??useLoop?.boundary;
+  if(!owner)return [];
+
   const input = target?.kind === "constructionInput" ? target : undefined;
   const indexed = target?.kind === "collectionIndex" ? target : undefined;
   const field = target?.kind === "recordFieldValue" ? target : undefined;
-  const simple = !input && hit.operand ? parseDslSourceReference(hit.operand.text) : null;
-  const parsed = hit.operand && (input ? parseDslAuthoredConstructionInputReference(hit.operand.text)
-    : indexed ? parseDslAuthoredIndexedGeometryOperandReference(hit.operand.text)
-    : parseDslAuthoredGeometryOperandReference(hit.operand.text) ??
-    (simple?.kind === "valid" && !simple.reference.postfix?.length ? simple.reference : null));
-  if (hit.operand && (!target || !parsed || !indexed && parsed.occurrenceIndex !== null ||
-      parsed.postfix?.some(step => step.kind === "index" ? !indexed : step.optional))) return [];
+  const operandText=hit.operand?.text??transformation?.text;
+  const simple = !input && operandText ? parseDslSourceReference(operandText) : null;
+  const parsed = operandText ? (input ? parseDslAuthoredConstructionInputReference(operandText)
+    : indexed||indexedOccurrence ? parseDslAuthoredIndexedGeometryOperandReference(operandText)
+    : parseDslAuthoredGeometryOperandReference(operandText) ??
+    (simple?.kind === "valid" && !simple.reference.postfix?.length ? simple.reference : null)):null;
+  if (operandText && ((!target&&!selector) || !parsed || !indexed&&!indexedOccurrence&&parsed.occurrenceIndex !== null ||
+      parsed.postfix?.some(step => step.kind === "index" ? !indexed&&!indexedOccurrence : step.optional))) return [];
+  if(selector&&(parsed?.property??undefined)!==selector.endpointKey)return [];
   if (input && (parsed?.property !== "input." + input.argument || !input.sourceTarget && !input.coordinate)) return [];
   const property = input ? null : parsed?.property ?? null;
   if (property && property !== "start" && property !== "end") return [];
@@ -155,6 +175,73 @@ export const queryDslSourceGeometryReferenceCopy = (
     return resolved?.kind === "resolved" ? resolved.declaration : null;
   };
 
+  if(indexedOccurrence){
+    if(!parsed||parsed.path.moduleBody||member||parsed.occurrenceIndex===null||!analysis)return [];
+    const ordinal=staticCopyOrdinal(parsed.occurrenceIndex);
+    if(ordinal===null||parsed.postfix?.[0]?.kind!=="index"||
+      parsed.postfix.length!==(property?2:1)||occurrence&&(
+        occurrence.index?.ast.kind!=="numberLiteral"||occurrence.index.ast.value!==ordinal||
+        occurrence.index.type?.kind!=="number"||occurrence.identity&&
+        (occurrence.identity.documentId!==analysis.documentId||occurrence.identity.localIdentity!==occurrence.statementId))||
+      selector&&(selector.occurrenceIndex!==parsed.occurrenceIndex||!/^\d+$/.test(selector.occurrenceIndex??"")))return [];
+    const statementId=occurrence?.statementId??selector?.ownerId;
+    const expectedIndex=occurrence?.statementIndex??(statementId?map.statementIndexByStatementId?.get(statementId):undefined);
+    if(!statementId||expectedIndex===undefined)return [];
+    const resolve=(path:DslReferencePath)=>{
+      const lookup=lexicalModule?resolveModuleLexicalPath(lexicalModule,hit.index,path):
+        resolveSourceLexicalPath(namespace,hit.index,path,{authoredRolePath:true});
+      // For a mutation selector the compiler requires an ordinary lexical
+      // owner; its copied value may also use the completed-template spelling.
+      const declaration=lookup.kind==="resolved"?lookup.declaration:lookup.kind==="undefined"?
+        resolveStaticCopyOccurrencePath(compiled,hit.index,path,statementId):null;
+      return declaration?.kind==="geometry"&&declaration.statementId===statementId&&
+        declaration.statementIndex===expectedIndex?declaration:null;
+    };
+    const receiver=resolve(parsed.path);
+    const proof=receiver&&proveStaticCopyOccurrence(compiled,receiver,ordinal);
+    const memberType=receiver&&moduleGeometryInterfaceTypeOfElement(receiver.statement);
+    if(!receiver||!proof||!memberType||property&&memberType==="point"||
+      occurrence&&(receiver.statement.kind!=="element"||receiver.statement.category!==occurrence.category||
+        occurrence.geometryKind!==(memberType==="point"?"point":"line"))||
+      proof.loop.boundary.id!==owner.id&&(owner.kind==="module"||proof.loop.boundary.kind!=="root")||
+      useLoop&&(!useLoop.count||useLoop.loopIndices.length>0&&
+        (useLoop.loopIndices.length!==proof.loop.loopIndices.length||
+          useLoop.loopIndices.some((index,ordinal)=>index!==proof.loop.loopIndices[ordinal])))||
+      selector&&resolveOwner(parsed.path)?.statementId!==statementId)return [];
+    return provedSpellings([...proof.groups,receiver.name],absoluteOwner(proof.loop.boundary),parsed,path=>resolve(path)!==null);
+  }
+
+  if(selector){
+    if(!parsed||!analysis||parsed.path.moduleBody)return [];
+    const destination=(path:DslReferencePath)=>{
+      const receiver=resolveOwner(path,!!member);
+      if(!receiver)return null;
+      if(member&&receiver.kind==="moduleInstance"){
+        const proof=resolveSourcePublicModuleMemberReceiver(namespace,hit.index,path,analysis,compiled.moduleRuntimeContext,authority.root);
+        const matches=proof?.definition.exports.filter(item=>item.kind==="geometry"&&item.name===member);
+        const exported=matches?.length===1?matches[0]:undefined;
+        if(exported?.kind!=="geometry"||exported.interfaceType==="point"||exported.backingTarget?.kind==="geometryValue"||
+          exported.exportedStatementId!==selector.ownerId&&exported.sourceSlot?.targetStatementId!==selector.ownerId)return null;
+        return {receiver,identity:exported.exportedIdentity??{documentId:proof?.documentId,localIdentity:exported.exportedStatementId}};
+      }
+      const selected=member?resolveSourceGeneratedPart(namespace,receiver,member):null;
+      const resolved=member?(selected?.kind==="resolved"?selected.declaration:null):receiver;
+      if(resolved?.kind!=="geometry"||moduleGeometryInterfaceTypeOfElement(resolved.statement)==="point"||
+        resolved.statementId!==selector.ownerId||map.statementIndexByStatementId?.get(selector.ownerId)!==resolved.statementIndex||
+        isMaterializedForGroupTemplate(compiled.statements,resolved.statementIndex))return null;
+      return {receiver,identity:{localIdentity:resolved.statementId,documentId:analysis.documentId}};
+    };
+    const original=destination(parsed.path);
+    const provider=original&&closedOwner(original.receiver.statementIndex);
+    const groups=original&&provider&&referenceSpellingGroupPath(compiled,namespace,original.receiver.scopeId,provider.id);
+    if(!original||!provider||!groups||((owner.kind==="module"||provider.kind!=="root")&&provider.id!==owner.id))return [];
+    return provedSpellings([...groups,original.receiver.name],absoluteOwner(provider),parsed,path=>{
+      const candidate=destination(path);
+      return !!candidate&&candidate.receiver.statementId===original.receiver.statementId&&
+        candidate.receiver.statementIndex===original.receiver.statementIndex&&
+        candidate.identity.localIdentity===original.identity.localIdentity&&candidate.identity.documentId===original.identity.documentId;
+    });
+  }
   if (hit.generatedPart) {
     const part = hit.generatedPart;
     const proof = proveAuthoredGeneratedPartDeclaration(authority,{...hit,generatedPart:part});
