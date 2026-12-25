@@ -1,4 +1,5 @@
 // @vitest-environment node
+import "./sparseConversionCases";
 import { afterAll, beforeAll, expect, inject, it } from "vitest";
 import { compileDslDocument, createModuleRuntimeContext, planCoordinateOffsetConversion, planXyOffsetToPolar, type CoordinateOffsetDirection } from "@nuinuicad/nui-language";
 import { compileFreshCanonicalText } from "@nuinuicad/nui-language/document";
