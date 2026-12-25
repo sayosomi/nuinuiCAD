@@ -52,6 +52,15 @@ impl ForGroupExecutionStatement {
     }
 }
 
+struct CarryCommitContext<'a> {
+    owner_statement_id: &'a str,
+    owner_element_id: &'a str,
+    graph_carry: Option<(&'a str, &'a str, Option<&'a str>)>,
+    current_occurrence: Option<(&'a str, usize, &'a HashSet<ElementId>)>,
+    module_demand: Option<&'a crate::evaluation::module_demand::ModuleDemandExecution>,
+    ordinal: usize,
+}
+
 impl ScalarMutationResolver<'_> {
     pub(crate) fn for_group_binding_resolver<'resolver, 'environment>(
         &'resolver self,
@@ -375,15 +384,18 @@ impl ScalarMutationResolver<'_> {
 
     fn commit_for_group_carries<const OBSERVE_GRAPH_CARRY: bool>(
         &mut self,
-        owner_statement_id: &str,
-        owner_element_id: &str,
-        graph_carry: Option<(&str, &str, Option<&str>)>,
+        context: CarryCommitContext<'_>,
         environment: &mut ForGroupExecutionEnvironment<ScalarEvaluation>,
         state: &mut EvaluationState,
-        current_occurrence: Option<(&str, usize, &HashSet<ElementId>)>,
-        module_demand: Option<&crate::evaluation::module_demand::ModuleDemandExecution>,
-        ordinal: usize,
     ) -> Result<(), ForGroupExecutionError> {
+        let CarryCommitContext {
+            owner_statement_id,
+            owner_element_id,
+            graph_carry,
+            current_occurrence,
+            module_demand,
+            ordinal,
+        } = context;
         // Re-entering an inner owner must not reuse its previous captured ID.
         // Existing Node snapshots retain their identity during capture.
         let geometry_generation = self
@@ -1353,15 +1365,17 @@ impl ScalarMutationResolver<'_> {
                     }
                 }
                 self.commit_for_group_carries::<GRAPH_CARRY>(
-                    &owner.owner_statement_id,
-                    element_id,
-                    graph_carry,
+                    CarryCommitContext {
+                        owner_statement_id: &owner.owner_statement_id,
+                        owner_element_id: element_id,
+                        graph_carry,
+                        current_occurrence: generated_owner
+                            .map(|(group_id, owned)| (group_id, context.iteration_index, owned)),
+                        module_demand,
+                        ordinal: context.iteration_index,
+                    },
                     environment,
                     state,
-                    generated_owner
-                        .map(|(group_id, owned)| (group_id, context.iteration_index, owned)),
-                    module_demand,
-                    context.iteration_index,
                 )?;
                 if let Some(request) = state.local_loop_inspection.as_mut() {
                     let projected_field = request
