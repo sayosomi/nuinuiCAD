@@ -6913,6 +6913,89 @@ it.each([false, true])("#2682 registered saved generated endpoint and whole choi
   }
 }));
 
+it.each(["pick", "cancel", "version", "selection", "dependency"])(
+  "#3075 registered Source input with saved supplier (%s)", withRegisteredHostProof(async mode => {
+  const folder = await mkdtemp(join(realpathSync(tmpdir()), "nui-3075-saved-"));
+  const path = join(folder, "pattern.nui");
+  const library = join(folder, "library.nui");
+  const provider = [
+    "nui 1", "export module Producer(Origin: point) {",
+    "line Base = segment(start:(0,0),end:(20,0))",
+    "transformCopy Copy(startPoint: Origin, parts:[Edge: Base])",
+    "export { Edge: Copy.Edge }", "}"
+  ].join("\n");
+  const source = [
+    "nui 1", 'import "./library.nui" as lib', "namespace G {",
+    "point AOrigin = coordinate(x:0,y:0)", "point BOrigin = coordinate(x:40,y:0)",
+    "instance A = lib::Producer(Origin:AOrigin)", "instance B = lib::Producer(Origin:BOrigin)", "point Use = offset(from: A.Edge#end,dx:2,dy:0)",
+    "point Read = offset(from: Use#input#from,dx:1,dy:0)", "}"
+  ].join("\n");
+  let context: ReturnType<typeof setup> | undefined;
+  try {
+    await writeFile(path, source);
+    await writeFile(library, provider);
+    const doc = documentFor(path, `file://${path}`, source);
+    doc.languageId = "nui";
+    const editor = editorFor(doc);
+    const at = doc.positionAt(source.indexOf("Use#input#from") + 6);
+    editor.selection = { anchor: at, active: at, start: at, end: at };
+    editor.selections = [editor.selection];
+    context = setup(false, editor, [doc], undefined, undefined, activateProductionEntry);
+    const host = (await import("./multiDocumentHost")).activeVscodeMultiDocumentHost()!;
+    await vi.waitFor(() => expect(host.diagnosticsStateFor(doc as unknown as vscode.TextDocument))
+      .toMatchObject({ status: "current", owner: "multi-document", documentVersion: doc.version }));
+    const version = doc.version;
+    const commands = mocks.executeCommand.mock.calls.length;
+    mocks.writeReferenceClipboard.mockClear();
+    mocks.showQuickPick.mockImplementation(async (items: readonly { text?: string }[]) => {
+      expect(items.flatMap(x => x.text ? [x.text] : [])).toEqual([
+        "::G::Use#input#from", "G::Use#input#from", "Use#input#from"
+      ]);
+      if (mode === "dependency") await writeFile(library, provider.replace("20,0", "22,0"));
+      if (mode === "version") doc.version++;
+      if (mode === "selection") {
+        const start = doc.positionAt(0);
+        editor.selection = { anchor: start, active: start, start, end: start };
+        editor.selections = [editor.selection];
+      }
+      return mode === "cancel" ? undefined : items.find(item => item.text === "::G::Use#input#from");
+    });
+    await commandHandlerFor("nuinuiCAD.copySourceGeometryReference")!();
+    expect(mocks.showQuickPick).toHaveBeenCalledTimes(1);
+    expect(mocks.writeReferenceClipboard.mock.calls).toEqual(mode === "pick" ? [["::G::Use#input#from"]] : []);
+    expect(doc.version).toBe(version + Number(mode === "version"));
+    expect(doc.getText()).toBe(source);
+    expect(await readFile(path, "utf8")).toBe(source);
+    expect(editor.edit).not.toHaveBeenCalled();
+    expect(mocks.createWebviewPanel).not.toHaveBeenCalled();
+    const invoked = mocks.executeCommand.mock.calls.slice(commands).map(([name]) => name);
+    expect(invoked).not.toContain("undo");
+    expect(invoked).not.toContain("redo");
+    if (mode === "pick") {
+      // Independently simulate a paste after checking the read-only operation.
+      const pasted = source.replace("Use#input#from", mocks.writeReferenceClipboard.mock.calls[0][0]);
+      doc.setSourceText(pasted);
+      doc.version++;
+      emitDocumentChange(doc, 1);
+      await waitForRegisteredSourceDiagnostics(host, doc, pasted);
+      const snapshot = await host.languageSemanticSnapshotFor(doc as unknown as vscode.TextDocument);
+      const compiled = snapshot!.compiled;
+      expect(compiled.diagnostics).toEqual([]);
+      const analysis = compiled.moduleSemanticAnalysis ?? compiled.sourceSemanticAnalysis!;
+      const ids = compiled.statementMap!.statementIdByStatementIndex!;
+      const read = analysis.rootGeometryReferencesByStatementId.get(ids.get(8)!);
+      expect(read?.find(site => site.reference.source === "::G::Use#input#from")?.reference.target)
+        .toMatchObject({ kind: "constructionInput", ownerStatementId: ids.get(7), argument: "from",
+          parameterKey: "fromPoint", interfaceType: "point", sourceTarget: {
+            kind: "deferredModuleExport", instanceStatementId: ids.get(5), exportName: "Edge", pointKey: "end"
+          } });
+    }
+  } finally {
+    for (const subscription of context?.subscriptions ?? []) subscription.dispose();
+    await rm(folder, { recursive: true, force: true });
+  }
+}));
+
 it("#2682 R1 registered labels, geometry-array members and symbolic parameter endpoint", async () => {
   const folder = await mkdtemp(join(realpathSync(tmpdir()), "nui-2682-r1-"));
   const path = join(folder, "source.nui");
