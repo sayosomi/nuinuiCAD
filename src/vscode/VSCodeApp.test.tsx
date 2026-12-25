@@ -376,12 +376,13 @@ const sourceForSelectionChronology = (x: number) => dslTextForElements([
   { id: "b", name: "B", type: "freePoint", activity: "visible", x: x + 10, y: 0 }
 ]);
 
-const coordinateOffsetSourceForSelectionChronology = (target: "coordinate" | "offset") => [
+const identityChangingPointSourceForSelectionChronology = (target: "coordinate" | "between") => [
   "nui 1",
   "point A = coordinate(x: 0, y: 0)",
+  "point C = coordinate(x: 20, y: 0)",
   target === "coordinate"
     ? "point B = coordinate(x: 10, y: 0)"
-    : "point B = offset(from: A, dx: 10, dy: 0)"
+    : "point B = between(start: A, end: C, ratio: 0.5)"
 ].join("\n");
 
 const h3Source = [
@@ -561,8 +562,8 @@ const publishAllCurrentElementsAsPresented = () => {
 };
 
 const establishPendingCoordinateOffsetHistoryRestore = async (api: VscodeWebviewApi) => {
-  const oldSource = coordinateOffsetSourceForSelectionChronology("coordinate");
-  const newSource = coordinateOffsetSourceForSelectionChronology("offset");
+  const oldSource = identityChangingPointSourceForSelectionChronology("coordinate");
+  const newSource = identityChangingPointSourceForSelectionChronology("between");
   render(<VSCodeAppForTest api={api} />);
 
   await act(async () => {
@@ -3735,10 +3736,10 @@ describe("VSCodeApp Canvas history coordinator", () => {
     const postEditState = useCadDocumentStore.getState();
     const postEditTarget = postEditState.elements.find((element) => element.name === "Target")!;
     expect(postEditTarget.type).toBe("offsetPoint");
-    expect(postEditTarget.id).not.toBe(preEditTarget.id);
+    expect(postEditTarget.id).toBe(preEditTarget.id);
     expect(useCadUiStore.getState().selectedElementIds).toEqual([postEditTarget.id]);
     expect(useCadUiStore.getState().selectedElementId).toBe(postEditTarget.id);
-    expect(useCadUiStore.getState().selectedElementIds).not.toContain(preEditTarget.id);
+    expect(useCadUiStore.getState().selectedElementIds).toContain(preEditTarget.id);
   });
 
   it("preserves successful Canvas target order while excluding skipped members", async () => {
@@ -4478,9 +4479,9 @@ describe("VSCodeApp Canvas history coordinator", () => {
     expect(canvasHistoryRequests()).toHaveLength(1);
   });
 
-  it("#2307 restores an identity-changing Coordinate-to-Offset Source history selection after fresh Canvas presentation", async () => {
-    const oldSource = coordinateOffsetSourceForSelectionChronology("coordinate");
-    const newSource = coordinateOffsetSourceForSelectionChronology("offset");
+  it("#2307 restores an identity-changing Coordinate-to-Between Source history selection after fresh Canvas presentation", async () => {
+    const oldSource = identityChangingPointSourceForSelectionChronology("coordinate");
+    const newSource = identityChangingPointSourceForSelectionChronology("between");
     const api = { postMessage: vi.fn() };
     render(<VSCodeAppForTest api={api} />);
 
@@ -4500,7 +4501,7 @@ describe("VSCodeApp Canvas history coordinator", () => {
     publishAllCurrentElementsAsPresented();
     const postConversionState = useCadDocumentStore.getState();
     const postConversionB = postConversionState.elements.find((element) => element.name === "B")!;
-    expect(postConversionB.type).toBe("offsetPoint");
+    expect(postConversionB.type).toBe("divisionPoint");
     expect(postConversionB.id).not.toBe(preConversionB.id);
     replaceCanvasSelection([postConversionB.id], postConversionB.id, false);
     expect(useCadDocumentStore.getState().past.at(-1)?.selection).toMatchObject({
@@ -4608,7 +4609,7 @@ describe("VSCodeApp Canvas history coordinator", () => {
       expect(useCadUiStore.getState().selectedElementId).toBeNull();
     });
     const redoB = useCadDocumentStore.getState().elements.find((element) => element.name === "B")!;
-    expect(redoB.type).toBe("offsetPoint");
+    expect(redoB.type).toBe("divisionPoint");
     expect(redoB.id).toBe(postConversionB.id);
     await act(async () => {
       publishAllCurrentElementsAsPresented();

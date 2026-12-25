@@ -61,7 +61,7 @@ import { sourceTestPanel } from "./sourceEditorTestFixture";
 import { mkdir, mkdtemp, readFile, rm, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { describe, expect, inject, it, vi } from "vitest";
+import { afterAll, describe, expect, inject, it, vi } from "vitest";
 import { AutomationDocument, isLastGoodDslDocument } from "@nuinuicad/nui-language/document";
 import { compileDslDocument, createModuleRuntimeContext, queryDslEvaluationResult, readDslEvaluationResult, type CompiledDslDocument } from "@nuinuicad/nui-language";
 import { analyzeMultiDocumentModuleSemantics, buildMultiDocumentImportGraph, buildMultiDocumentSemanticOccurrenceIndex, currentCompiledSemanticSnapshotFor, documentIdFromHost, moduleDeclarationContributor, savedSourceFingerprintFromHost, type DependencySavedSourceSnapshot, type RootCurrentSourceSnapshot } from "@nuinuicad/nui-language/workspace";
@@ -3414,7 +3414,7 @@ it.each([0, 1000])("#2105 registered provider filters the five target-dependent 
     expect(onlyFive(invoke, "refactor.rewrite")).toEqual([ids.X, ids.P]);
     expect(readsWhile(() => expect(onlyFive(invoke, undefined, true)).toEqual([]))).toBe(0);
     select(source.indexOf("point Alpha"), source.indexOf("Beta = coordinate") + 2);
-    expect(onlyFive(invoke)).toEqual([ids.E, ids.X, ids.P]);
+    expect(onlyFive(invoke)).toEqual([ids.E]);
     select(source.indexOf("point Use"), source.indexOf("Anchor = coordinate") + 2);
     expect(onlyFive(invoke)).not.toContain(ids.E);
     if (extra === 0) {
@@ -9954,7 +9954,9 @@ it.each([
   }
 },15_000);
 
+describe("#2918 final registered Source coverage",()=>{
 const pointConversionNativeReceipts=new Map<string,Set<string>>();
+const absolutePointReceipts=new Set<string>();
 const pointConversionRegisteredForms={
   coordinate:"coordinate(x: Base#x + 3, y: Base#y + 0)",
   offset:"offset(from: Base, dx: 3, dy: 0)",
@@ -10031,7 +10033,8 @@ it.each([
     await commandHandlerFor(pointCommandFor[entry.to as keyof typeof pointCommandFor])!(...((action as vscode.CodeAction).command?.arguments??[]));
     expect(mocks.showQuickPick).toHaveBeenCalledTimes(entry.absolute?1:0);
     expect(mocks.showWarningMessage).toHaveBeenCalledTimes(entry.approximate?1:0);
-    if(entry.cancel){expect(editor.edit).not.toHaveBeenCalled();expect(doc.getText()).toBe(raw);return;}
+    const absoluteReceipt=[entry.scope,entry.to,entry.approximate?"approximate":"exact",entry.cancel?"cancel":"accept"].join("/");
+    if(entry.cancel){expect(editor.edit).not.toHaveBeenCalled();expect(doc.getText()).toBe(raw);absolutePointReceipts.add(absoluteReceipt);return;}
     expect(mocks.showErrorMessage.mock.calls).toEqual([]);
     expect(editor.edit, JSON.stringify({info:mocks.showInformationMessage.mock.calls,error:mocks.showErrorMessage.mock.calls})).toHaveBeenCalledExactlyOnceWith(expect.any(Function),{undoStopBefore:true,undoStopAfter:true});
     const changes=editor.editBuilder.replace.mock.calls.map(([range,text])=>[doc.offsetAt(range.start),doc.offsetAt(range.end),text] as const).sort((x,y)=>y[0]-x[0]);
@@ -10046,15 +10049,19 @@ it.each([
       const link=entry.from+"->"+entry.to;
       const scopes=pointConversionNativeReceipts.get(link)??new Set<string>();
       scopes.add(entry.scope);pointConversionNativeReceipts.set(link,scopes);
-    }
+    }else absolutePointReceipts.add(absoluteReceipt);
   }finally{try{for(const sub of context?.subscriptions??[])sub.dispose();}finally{await rust.dispose();await rm(folder,{recursive:true,force:true});}}
 },60000);
 
 
 // Unlike the static direction table, this receipt is earned only after
 // every registered test for that link has actually finished successfully.
-it("#2918 final native coverage rejects any missing direction or scope",()=>{
+afterAll(()=>{
   const expectedScopes=["example","module","namespace","root"];
+  expect([...absolutePointReceipts].sort()).toEqual([
+    "example/offset/exact/accept","example/polar/exact/accept","namespace/offset/exact/accept","namespace/polar/exact/accept",
+    "root/offset/exact/accept","root/polar/exact/accept","root/polar/approximate/accept","root/polar/approximate/cancel"
+  ].sort());
   const complete=new Set([...pointConversionNativeReceipts].flatMap(([direction,scopes])=>
     [...scopes].sort().join(",")===expectedScopes.join(",")?[direction]:[]));
   const inventory=pointConversionConstructionInventory(),ledger=completedPointConversionDirectionLedger;
@@ -10065,4 +10072,6 @@ it("#2918 final native coverage rejects any missing direction or scope",()=>{
     expect(()=>verifyPointConversionDirections(inventory,ledger,new Map([[registeredPointConversionEvidence,incomplete]]),true))
       .toThrow("Missing point conversion proof "+missing);
   }
+});
+
 });

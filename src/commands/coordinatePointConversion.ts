@@ -10,7 +10,7 @@ import { matchingDslDelimiter } from "@nuinuicad/nui-language";
 import type { DslReferencePickTarget } from "@nuinuicad/nui-language";
 import type { CompiledDslDocument, SourceSnapshot, StatementInfo } from "@nuinuicad/nui-language";
 import { parseDslCallStatement } from "@nuinuicad/nui-language";
-import { authoredRuntimeSourceOccurrences,moduleParameterIndexAtPickAnchor,moduleCoordinatePointStatementAt, planAbsolutePointConversion, sourceOwnerForRuntimeElementId,type CoordinateOffsetConversionPlan } from "@nuinuicad/nui-language";
+import { authoredRuntimeSourceOccurrences,moduleParameterIndexAtPickAnchor,moduleCoordinatePointStatementAt, sourcePointConversionAvailabilityAt, planAbsolutePointConversion, sourceOwnerForRuntimeElementId,type CoordinateOffsetConversionPlan } from "@nuinuicad/nui-language";
 import { referencePickCandidates,referencePickSourceIdentityAtTarget,type ReferencePickPointOption } from "../model/referencePickCandidates";
 import { anchorReferenceElementId } from "../model/pointAnchors";
 import { sourceReferenceText, type CanonicalGeometrySourceReference } from "../model/moduleSemanticCandidateBoundary";
@@ -466,6 +466,8 @@ const rewriteStatement = (
 export const moduleAbsoluteCoordinateAt = (
   compiled: CompiledDslDocument, source: SourceSnapshot, position: number,anchor=position
 ) => {
+  const available=sourcePointConversionAvailabilityAt(source,compiled,position,anchor);
+  if(!available?.absolute||!available.moduleDefinitionId||(!available.toOffset&&!available.toPolar))return null;
   const owner = moduleCoordinatePointStatementAt(source, compiled, position,anchor);
   if (!owner) return null;
   const args = constantCoordinateArgumentsFor(owner.logicalText, owner.statementId);

@@ -802,3 +802,17 @@ it("#2918 rejects a discrete branch change even when an approximate displacement
   const changed=plan(source,"to-polar");
   expect(await proveCoordinateOffsetConversion(changed,rust.evaluateInput,()=>true)).toBe("runtime-mismatch");
 });
+
+it("#2918 rejects disappearance of a nonzero actual coordinate after addition to a base",async()=>{
+  const changed=plan(["nui 1","point Base=coordinate(x:-1.0000000000000002,y:0)",
+    "point Target=offset(from:Base,dx:1,dy:1)"].join("\n"),"to-polar");
+  const points=[];
+  for(const compiled of [changed.before,changed.candidate]){
+    const result=await evaluatePreparedRust(prepareRustEvaluation(compiled.document.elements,buildEvaluationOptions({
+      compiledDocument:compiled,evaluationLimitIndex:undefined})),rust.evaluateInput);
+    points.push([...result.computedGeometry.values()].find(row=>row.name==="Target"));
+  }
+  expect(points[0]).toMatchObject({x:-2.220446049250313e-16,y:1});
+  expect(points[1]).toMatchObject({x:0,y:1});
+  expect(await proveCoordinateOffsetConversion(changed,rust.evaluateInput,()=>true)).toBe("runtime-mismatch");
+});

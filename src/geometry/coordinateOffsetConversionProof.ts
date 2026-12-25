@@ -19,8 +19,18 @@ const measures = new Set([
 const headings = new Set([
   "angleDeg", "startAngleDeg", "endAngleDeg", "startTangentAngleDeg", "endTangentAngleDeg", "startHandleAngleDeg", "endHandleAngleDeg"
 ]);
-const sameMeasure = (a: number, b: number, field: string) => measures.has(field) ? Math.abs(a - b) <= EPSILON :
-  headings.has(field) && Math.min(Math.abs(a - b), Math.abs(Math.abs(a - b) - 360)) <= EPSILON;
+const sameMeasure = (a: number, b: number, field: string) => {
+  if(measures.has(field)){
+    if(Math.abs(a-b)>EPSILON)return false;
+    // A tiny actual coordinate/measurement may not disappear or change
+    // sides merely because the isolated displacement passed its witness.
+    if(a===0&&b===0)return Object.is(a,b);
+    if(a!==0)return b!==0&&Math.sign(a)===Math.sign(b);
+    return Object.is(a,-0)?b<0:b>0;
+  }
+  // Angles have circular equivalence; 360 and zero are the same heading.
+  return headings.has(field)&&Math.min(Math.abs(a-b),Math.abs(Math.abs(a-b)-360))<=EPSILON;
+};
 const finitePoint = (value: unknown): value is { x: number; y: number } => {
   const point = value as { x?: unknown; y?: unknown } | undefined;
   return !!point && typeof point.x === "number" && typeof point.y === "number" &&

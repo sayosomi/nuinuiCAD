@@ -1073,6 +1073,7 @@ describe("VS Code production document lifecycle", () => {
       useEnter: true, overlap: true, newlyOpened: true, followRealFocus: true },
     { gesture: "Enter after same-document caret move", useEnter: true, overlap: true, caretMove: true },
     { gesture: "polar button overlap", useEnter: false, overlap: true, polar: true },
+    { gesture: "polar confirmation invalidates after Source selection change and return", useEnter: true, overlap: true, polar: true, duringApproval:true },
     { gesture: "polar Enter after same-document split focus", useEnter: true, overlap: true, polar: true, caretMove: true, split: true },
     { gesture: "polar Enter after native Canvas return", useEnter: true, overlap: true, polar: true, caretMove: true, nativeReturn: true },
     { gesture: "native Canvas return after document invalidation", useEnter: true, overlap: true, nativeReturn: true, invalidate: "document" },
@@ -1085,7 +1086,7 @@ describe("VS Code production document lifecycle", () => {
     { gesture: "Esc retires Pick and restores Source", useEnter: true, overlap: true, cancel: true },
     { gesture: "source edit retires started Pick", useEnter: true, overlap: true, invalidate: "edit" },
     { gesture: "other text document retires started Pick", useEnter: true, overlap: true, invalidate: "document" }
-  ])("#1914 actual Host and Canvas confirmation: $gesture", async ({ useEnter, overlap, gesture, newlyOpened, caretMove, polar, split, holdStart, cancel, invalidate, derived, rendererLost, holdChecked, closeStart, checkedFirst, followRealFocus, nativeReturn }) => {
+  ])("#1914 actual Host and Canvas confirmation: $gesture", async ({ useEnter, overlap, gesture, newlyOpened, caretMove, polar, split, holdStart, cancel, invalidate, derived, rendererLost, holdChecked, closeStart, checkedFirst, followRealFocus, nativeReturn, duringApproval }) => {
     const folder = await mkdtemp(join(realpathSync(tmpdir()), "nui-1914-overlap-"));
     const path = join(folder, "convert.nui");
     const source = [
@@ -1150,7 +1151,16 @@ describe("VS Code production document lifecycle", () => {
       const command = commandHandlerFor(polar
         ? "nuinuiCAD.convertPointToAngleDistanceOffset" : "nuinuiCAD.convertPointToXYOffset")!;
       mocks.showQuickPick.mockImplementation(async (items: readonly { kind?: string }[]) => items.find(item => item.kind === "canvas"));
-      if(polar)mocks.showWarningMessage.mockImplementation(async(_message,_options,...choices)=>choices[0]);
+      if(polar)mocks.showWarningMessage.mockImplementation(async(_message,_options,...choices)=>{
+        if(duringApproval){
+          const old=editor.selection,other=doc.positionAt(source.indexOf("Base"));
+          editor.selection={active:other,anchor:other,start:other,end:other};
+          for(const listener of mocks.selectionChangeListeners)listener({textEditor:editor,kind:1});
+          editor.selection=old;
+          for(const listener of mocks.selectionChangeListeners)listener({textEditor:editor,kind:1});
+        }
+        return choices[0];
+      });
       let opening: Promise<unknown> | undefined;
       if (newlyOpened) {
         opening = Promise.resolve(command());
@@ -1474,6 +1484,13 @@ describe("VS Code production document lifecycle", () => {
         expect(writes[0]!.sourceText).toMatch(/point Target = polar\(\s*from: Base,\s*angle: 53\.130102[0-9]*,\s*distance: 5/);
       } else {
         expect(writes[0]!.sourceText).toMatch(/point Target = offset\(\s*from: Base,\s*dx: 3,\s*dy: 4/);
+      }
+      if(duringApproval){
+        expect(mocks.showWarningMessage).toHaveBeenCalledTimes(1);
+        expect(editor.edit).not.toHaveBeenCalled();
+        expect(doc.getText()).toBe(source);
+        expect(outgoing).toContainEqual(expect.objectContaining({type:"canvasCommitResult",status:"rejected"}));
+        return;
       }
       await vi.waitFor(() => expect(editor.edit).toHaveBeenCalledTimes(1));
       expect(doc.getText()).toBe(writes[0]!.sourceText);

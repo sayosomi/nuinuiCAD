@@ -262,3 +262,23 @@ it("#2918 polar inverse keeps a tiny nonzero component and does not invent zero"
     expect(plan.plan.candidate.spans.sourceMap.source).toContain("dy:5");
   }
 });
+
+it("#2918 hides and refuses directions which retire a precisely referenced authored input",()=>{
+  for(const [form,property,expected] of [
+    ["coordinate(x: 3, y: 4)","x",["toOffset","toPolar"]],
+    ["offset(from: Base, dx: 3, dy: 4)","dx",["toCoordinate","toPolar"]],
+    ["polar(from: Base, angle: 0, distance: 3)","angle",["toOffset","toCoordinate"]],
+    ["polar(from: Base, angle: 0, distance: 3)","distance",["toOffset","toCoordinate"]]
+  ] as const){
+    const raw=["nui 1","point Base=coordinate(x:0,y:0)",`point Target=${form}`,`const Read:number=Target#input#${property}`].join("\n");
+    const result=compileFreshCanonicalText(raw,true);
+    if(result.status==="fatal")throw Error("Expected valid input reference");
+    const source={normalizedSource:raw,sourceRevision:result.doc.spans.sourceMap.sourceRevision},caret=raw.indexOf("Target");
+    const offer=sourcePointConversionAvailabilityAt(source,result.doc,caret);
+    for(const direction of expected){
+      expect(offer?.[direction]).toBe(false);
+      const command=direction==="toOffset"?"to-offset":direction==="toPolar"?"to-polar":"to-coordinate";
+      expect(planCoordinateOffsetConversion(source,result.doc,caret,caret,command).status).toBe("rejected");
+    }
+  }
+});
