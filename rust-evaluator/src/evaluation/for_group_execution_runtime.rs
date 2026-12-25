@@ -363,7 +363,8 @@ impl<'a> ForGroupExecutionRuntime<'a> {
                 })
                 .or(nested_frames.as_ref()),
             self.module_demand,
-            |resolver, environment, context, state| {
+            self.condition_by_element_id,
+            |resolver, environment, context, ordinary_frame, state| {
                 let ForGroupExecutionStatement::Element {
                     template_element_id,
                     ..
@@ -376,6 +377,21 @@ impl<'a> ForGroupExecutionRuntime<'a> {
                     {
                         let binder = environment.read_current_binder(context.iteration_binding_id);
                         group.outer_exit(&context, binder);
+                    }
+                    if let (Some(demand), Some(endpoints)) = (self.module_demand, ordinary_frame) {
+                        for binding in endpoints
+                            .iter()
+                            .filter_map(|key| key.strip_prefix("binding:"))
+                        {
+                            if let Some(scalars::LoopRead::Slot(value)) = environment.read(binding)
+                            {
+                                demand.record_call_binding(
+                                    binding,
+                                    &current_child_ancestor_element_id_map,
+                                    matches!(value, scalars::ScalarEvaluation::Error { .. }),
+                                );
+                            }
+                        }
                     }
                     // Snapshot resolved authored input slots before leaving this frame.
                     // The frame identity is the generated loop instance plus its ordinal.
@@ -426,6 +442,7 @@ impl<'a> ForGroupExecutionRuntime<'a> {
                     resolver,
                     environment,
                     template_element_id,
+                    ordinary_frame,
                     &generated,
                     &rows,
                     instance_is_visible,
@@ -510,6 +527,7 @@ impl<'a> ForGroupExecutionRuntime<'a> {
         resolver: &mut ScalarMutationResolver<'_>,
         environment: &mut ForGroupExecutionEnvironment<scalars::ScalarEvaluation>,
         template_element_id: &str,
+        ordinary_frame: Option<&HashSet<String>>,
         generated: &[(Value, ElementId)],
         rows: &[types::ForGroupGeneratedRow],
         instance_is_visible: bool,
@@ -545,6 +563,7 @@ impl<'a> ForGroupExecutionRuntime<'a> {
         }
         if let (Some(demand), Some(step)) = (self.module_demand, current_occurrence_path.last()) {
             if !demand.allows_generated(
+                ordinary_frame,
                 &step.template_for_group_id,
                 loop_id.unwrap_or(&step.template_for_group_id),
                 &template_id,
@@ -617,14 +636,25 @@ impl<'a> ForGroupExecutionRuntime<'a> {
         };
         let mut legacy_projection = None;
         let mut legacy_observation = None;
-        if let (Some(admissions), Some(loop_id)) = (self.visibility_admissions.as_mut(), loop_id) {
+        // Nested loop containers have no generated drawable row to remove
+        // later. Exclude calculation-only occurrences at admission.
+        let drawable_scope = !self
+            .module_demand
+            .is_some_and(|demand| demand.is_sparse_template(&template_id));
+        if let (Some(admissions), Some(loop_id)) = (
+            self.visibility_admissions.as_mut(),
+            loop_id.filter(|_| drawable_scope),
+        ) {
             admissions.push(GeneratedVisibilityAdmission {
                 id: generated_id.clone(),
                 loop_id: loop_id.to_owned(),
                 template_id: template_id.clone(),
             });
         }
-        if instance_is_visible && self.effective_visible_element_ids.contains(&template_id) {
+        if drawable_scope
+            && instance_is_visible
+            && self.effective_visible_element_ids.contains(&template_id)
+        {
             self.effective_visible_element_ids
                 .push(generated_id.clone());
         }

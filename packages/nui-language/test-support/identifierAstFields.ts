@@ -34,7 +34,7 @@ export const statementVariantFields = {
   modifierDefinition:{visible:"retired",widthPx:"property",lineType:"property",color:"property",fill:"property",background:"property",fillOpacity:"property",properties:"modifierPropertyField"},
   modifierProfileBlock:{profileName:"profile-name",profileNameSpan:"metadata",profileNamePhysicalSpan:"metadata",properties:"property"},
   modifierProperty:{property:"modifierPropertyField"},
-  moduleInstance:{moduleName:"callee",moduleNameSpan:"metadata",moduleNamePhysicalSpan:"metadata",options:"instanceOptionField",arguments:"moduleArgumentField"},
+  moduleInstance:{calculationOnly:"metadata",moduleName:"callee",moduleNameSpan:"metadata",moduleNamePhysicalSpan:"metadata",options:"instanceOptionField",arguments:"moduleArgumentField"},
   extract:{declaration:"generated argument registry",parts:"intervalPartField sourcePartField"},
   group:{},
   element:{type:"schema",category:"schema",construction:"argument registry",exported:"metadata",exportSpan:"metadata",exportPhysicalSpan:"metadata",extractPart:"generated-member",forSource:"for-source",forSourceSpan:"metadata",forSourcePhysicalSpan:"metadata",forCarries:"carryField"},

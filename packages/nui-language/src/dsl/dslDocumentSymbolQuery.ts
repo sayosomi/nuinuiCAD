@@ -114,7 +114,7 @@ const leafSymbolFor = (
   if (statement.kind === "moduleInstance") {
     const selectionRange = symbolNameSelectionRange(statement, source);
     return selectionRange
-      ? { name: statement.name, detail: "instance", kind: "object", range, selectionRange, children: [] }
+      ? { name: statement.name, detail: statement.calculationOnly ? "const instance" : "instance", kind: "object", range, selectionRange, children: [] }
       : null;
   }
   if (statement.kind === "extract") {

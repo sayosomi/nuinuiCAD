@@ -95,3 +95,35 @@ it("#2620 distinguishes a supported endpoint from a valid but unsupported constr
   expect(canConvertOffsetToCoordinateAt(source, compiled, c, c)).toBe(false);
   expect(planCoordinateOffsetConversion(source, compiled, c, c, "to-coordinate")).toEqual({ status: "rejected", reason: "base" });
 });
+
+it.each(["instance", "const instance"])("preserves mixed exports during a root conversion with %s", kind => {
+  const text = `nui 1
+module M(){
+ const Size:number=5
+ const V:point=coordinate(x:Size,y:2)
+ export {V,Size}
+}
+${kind} I=M()
+point Base=coordinate(x:10,y:20)
+point Subject=coordinate(x:Base#x+3,y:Base#y+4)`;
+  const { source, compiled } = compile(text);
+  const at = text.indexOf("Subject");
+  const result = planCoordinateOffsetConversion(source, compiled, at, at, "to-offset");
+  expect(result.status).toBe("planned");
+  if (result.status !== "planned") throw Error(JSON.stringify(result));
+  expect(result.plan.candidate.spans.sourceMap.source).toBe(
+    text.replace("coordinate(x:Base#x+3,y:Base#y+4)", "offset(from: Base, dx:3,dy:4)")
+  );
+
+  const graph = compiled.typedDependencyGraph!;
+  const dependency = graph.edges.find(edge => edge.from.kind === "geometry-value" && edge.to.kind === "binding");
+  if (dependency?.to.kind !== "binding") throw Error("Missing V → Size dependency");
+  expect(dependency.to).toMatchObject({ name: "I::Size", statementIndex: 6 });
+  for (const change of [{ id: "different" }, { statementIndex: 2 }, { name: "Size" }]) {
+    const changed = { ...dependency, to: { ...dependency.to, ...change } };
+    const edges = graph.edges.map(edge => edge === dependency ? changed : edge);
+    const stale = { ...compiled, typedDependencyGraph: { ...graph, edges } };
+    expect(planCoordinateOffsetConversion(source, stale, at, at, "to-offset"))
+      .toEqual({ status: "rejected", reason: "proof" });
+  }
+});

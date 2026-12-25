@@ -51,6 +51,12 @@ pub struct NativeScheduleReceipt {
     rename_all_fields = "camelCase"
 )]
 enum ScheduleEvent {
+    ModuleDemand {
+        owner: Option<String>,
+        ordinal: Option<usize>,
+        key: String,
+        selection: String,
+    },
     LoopEnter {
         invocation_id: usize,
         template_for_group_id: String,
@@ -358,6 +364,8 @@ struct OpenInvocation {
 pub(crate) struct ScheduleJournal {
     events: Vec<ScheduleEvent>,
     open: Vec<OpenInvocation>,
+    roots: std::collections::HashMap<String, usize>,
+    retired: std::collections::HashSet<usize>,
     members: usize,
     wire_bytes: usize,
     status: ReceiptStatus,
@@ -368,6 +376,8 @@ impl ScheduleJournal {
         Self {
             events: Vec::new(),
             open: Vec::new(),
+            roots: Default::default(),
+            retired: Default::default(),
             members: 0,
             wire_bytes: 0,
             status: ReceiptStatus::Complete,
@@ -433,6 +443,9 @@ impl ScheduleJournal {
             })
             .collect();
         self.members += count;
+        if self.open.is_empty() {
+            self.roots.insert(runtime_id.clone(), invocation_id);
+        }
         self.push_event(ScheduleEvent::LoopEnter {
             invocation_id,
             template_for_group_id: template_id,
@@ -452,6 +465,27 @@ impl ScheduleJournal {
             active: None,
         });
         Some(invocation_id)
+    }
+
+    // Committed facts only. The demand owner may precede loop entry, so
+    // the current journal stack does not identify the selected iteration.
+    pub(super) fn demand_facts(
+        &mut self,
+        owner: Option<&str>,
+        ordinal: Option<usize>,
+        facts: &std::collections::HashMap<String, String>,
+    ) {
+        for (key, selection) in facts {
+            if self.status != ReceiptStatus::Complete {
+                break;
+            }
+            self.push_event(ScheduleEvent::ModuleDemand {
+                owner: owner.map(str::to_owned),
+                ordinal,
+                key: key.clone(),
+                selection: selection.clone(),
+            });
+        }
     }
 
     fn push_event(&mut self, event: ScheduleEvent) {
@@ -737,9 +771,67 @@ impl ScheduleJournal {
         });
     }
 
+    // Only the scheduler can discard a speculative invocation. Keep its
+    // cost in the journal budget, and retire its entire nested interval.
+    pub(super) fn retire_demand_attempt(&mut self, owner: &str) {
+        if let Some(start) = self.roots.remove(owner) {
+            self.retired.insert(start);
+        }
+    }
+
+    fn compact_attempts(&mut self) {
+        use ScheduleEvent::*;
+        let mut skip = None;
+        let mut positions = std::collections::HashMap::new();
+        let mut next = 0;
+        self.events.retain_mut(|event| {
+            if let LoopEnter { invocation_id, .. } = event {
+                if self.retired.contains(invocation_id) {
+                    skip = Some(*invocation_id);
+                } else if skip.is_none() {
+                    positions.insert(*invocation_id, next);
+                }
+            }
+            if skip.is_some() {
+                if matches!(event, LoopExit { invocation_id, .. } if Some(*invocation_id) == skip) {
+                    skip = None;
+                }
+                return false;
+            }
+            let slot = match event {
+                LoopEnter { invocation_id, .. }
+                | LoopExit { invocation_id, .. }
+                | RecordFields { invocation_id, .. }
+                | GeneratedRow { invocation_id, .. }
+                | FrameEnter { invocation_id, .. }
+                | FrameExit { invocation_id, .. }
+                | BindingVersion { invocation_id, .. }
+                | TypedCarry { invocation_id, .. }
+                | LocalScalar { invocation_id, .. }
+                | ScalarCarrySeed { invocation_id, .. }
+                | ScalarCarryCommit { invocation_id, .. } => Some(invocation_id),
+                GeometryValue { invocation_id, .. }
+                | GeometryControl { invocation_id, .. }
+                | Transformation { invocation_id, .. } => invocation_id.as_mut(),
+                ModuleDemand { .. } => None,
+            };
+            if let Some(id) = slot {
+                *id = positions[id];
+            }
+            next += 1;
+            true
+        });
+        if skip.is_some() {
+            self.status = ReceiptStatus::Incomplete;
+        }
+    }
+
     pub(crate) fn finish(mut self) -> NativeScheduleReceipt {
         if self.status == ReceiptStatus::Complete && !self.open.is_empty() {
             self.status = ReceiptStatus::Incomplete;
+        }
+        if self.status == ReceiptStatus::Complete && !self.retired.is_empty() {
+            self.compact_attempts();
         }
         NativeScheduleReceipt {
             schema_version: 1,
@@ -756,6 +848,7 @@ impl ScheduleJournal {
                 "typedCarry",
                 "generatedRow",
                 "recordFields",
+                "moduleDemand",
             ],
             events: self.events,
         }
@@ -778,6 +871,33 @@ mod tests {
                 geometry_members: PreparedGeometryMembers::Ordinary(vec![]),
             },
         )
+    }
+
+    #[test]
+    fn replay_retires_only_the_scheduler_selected_attempt() {
+        let mut journal = ScheduleJournal::new();
+        let (template, iterations) = empty_collection();
+        for id in ["L", "Other", "L"] {
+            let invocation =
+                journal.enter_loop(&template, &json!({"id":id}), &[], "i", &iterations);
+            journal.exit_loop(invocation, true);
+            if id == "Other" {
+                journal.retire_demand_attempt("L");
+            }
+        }
+        let receipt = journal.finish();
+        assert_eq!(receipt.status, ReceiptStatus::Complete);
+        assert_eq!(receipt.events.len(), 4);
+        assert!(
+            matches!(&receipt.events[0], ScheduleEvent::LoopEnter { invocation_id: 0, runtime_for_group_id, .. } if runtime_for_group_id=="Other")
+        );
+        assert!(matches!(
+            &receipt.events[3],
+            ScheduleEvent::LoopExit {
+                invocation_id: 2,
+                completed: true
+            }
+        ));
     }
 
     #[test]

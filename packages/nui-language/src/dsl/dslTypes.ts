@@ -426,6 +426,7 @@ export type DslStatement =
     })
   | (DslStatementBase & {
       kind: "moduleInstance";
+      calculationOnly?: true;
       moduleName: string;
       moduleNameSpan: DslSpan | null;
       moduleNamePhysicalSpan?: DslPhysicalSpan | null;
