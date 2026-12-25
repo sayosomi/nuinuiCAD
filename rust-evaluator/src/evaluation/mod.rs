@@ -6249,9 +6249,10 @@ fn evaluate_document_input_with_graph_carry<const GRAPH_REQUEST: bool>(
             // binder from the existing loop runtime. Compose only their
             // selected external prerequisites before entering that scheduler.
             if let Some(graph) = conditional_dependency_graph.as_ref() {
-                if module_demand_execution.as_mut().is_some_and(|demand| {
+                let mut registered = module_demand_execution.as_mut().is_some_and(|demand| {
                     demand.register_carry_frames(&id, prepared_iterations.iteration_values.len())
-                }) {
+                });
+                if registered {
                     refresh_module_demand!();
                 }
                 let iteration_binding = scalar_mutation_resolver
@@ -6261,7 +6262,8 @@ fn evaluate_document_input_with_graph_carry<const GRAPH_REQUEST: bool>(
                     .unwrap_or_else(|| format!("binding:iteration:{id}"));
                 while let Some(demand) = module_demand_execution.as_ref() {
                     let pending = demand.pending_frame_controllers(&id);
-                    let mut changed = false;
+                    let mut changed = registered;
+                    registered = false;
                     for (ordinal, controller_id) in pending {
                         let Some(value) =
                             prepared_iterations.iteration_values.get(ordinal).copied()

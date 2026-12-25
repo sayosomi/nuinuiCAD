@@ -544,3 +544,26 @@ point Read=coordinate(x:I.Len,y:0)`,true,true).doc;
     expect([...result.computedScalarBindingVersions!.values()].some(version=>version.bindingId===unused)).toBe(false);
   }
 });
+
+it.each(["empty","mutual","changes"])("#2941 temporal carry preserves zero, mutual and changing prior snapshots (%s)",async kind=>{
+  const loop=kind==="empty"?`const Items:number[]=[]
+for i in Items carry total:number=2 {\nnext total=total+bad\n}`:kind==="mutual"?`for i in range(min:0,max:2,step:1) carry total:number=0 carry pair:number=1 carry unused:number=bad {\nnext total=pair+good\nnext pair=total+1\nnext unused=unused+1\n}`:`for i in range(min:0,max:2,step:1) carry total:number=0 carry unused:number=bad {\nnext total=if(total<3){total+good}else{total+2}\nnext unused=unused+1\n}`;
+  const source=`nui 1
+module M(good:number,bad:number){
+${loop}
+const Len:number=total
+export {Len}
+}
+instance I=M(good:3,bad:1/0)
+point Read=coordinate(x:I.Len,y:0)`;
+  const compiled=compileFreshCanonicalText(source,true,true).doc;
+  expect(compiled.diagnostics).toEqual([]);if(!isLastGoodDslDocument(compiled))throw Error("invalid fixture");
+  const elements=compiled.document.elements,id=(name:string)=>elements.find(e=>e.name===name)!.id;
+  const unused=compiled.bindingAnalysis!.catalog.bindings.find(b=>b.name==="bad")!.id;
+  const options={...buildEvaluationOptions({compiledDocument:compiled}),calculationOnlyModuleIds:new Set([id("I")])};
+  const prepared=prepareRustEvaluation(elements,options);expect(prepared.rustEligible).toBe(true);
+  for(const result of [evaluateElements(elements,options),await evaluatePreparedRust(prepared,rust.evaluateInput)]){
+    expect(result.errors).toEqual([]);expect(result.computedGeometry.get(id("Read"))).toMatchObject({kind:"point",x:kind==="empty"?2:kind==="mutual"?8:7,y:0});
+    expect([...result.computedScalarBindingVersions!.values()].some(version=>version.bindingId===unused)).toBe(false);
+  }
+});

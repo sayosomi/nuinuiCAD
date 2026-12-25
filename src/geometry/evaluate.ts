@@ -3163,10 +3163,11 @@ export const evaluateElements = (
       // external prerequisites join the same document demand before entering
       // the existing generated-body scheduler.
       if(moduleDemand&&!ancestorOccurrencePath.length){
-        if(moduleDemand.registerCarryFrames(sourceForGroup.id,iterationValues.length))refreshModuleDemand();
+        let registered=moduleDemand.registerCarryFrames(sourceForGroup.id,iterationValues.length);
+        if(registered)refreshModuleDemand();
         let changed=true;
         while(changed){
-          changed=false;
+          changed=registered;registered=false;
           for(const [ordinal,controllers] of moduleDemand.pendingFrameControllers(sourceForGroup.id)??[]){
             const value=iterationValues[ordinal];
             if(value===undefined)continue;

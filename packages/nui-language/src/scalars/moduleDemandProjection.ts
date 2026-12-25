@@ -135,7 +135,8 @@ export const projectModuleDemand = (
   seeds: readonly string[],
   branchSelections: TypedDependencyBranchSelection = new Map(),
   indexSelections: ReadonlyMap<string,number> = new Map(),
-  knownLeafEndpointIds:ReadonlySet<string>=new Set()
+  knownLeafEndpointIds:ReadonlySet<string>=new Set(),
+  includeTemporalCarry=false
 ): ModuleDemandProjection => {
   const sparse = moduleDemandScope(snapshots, calculationOnlyIds);
   if (!sparse) return {status:"unproved-scope"};
@@ -170,7 +171,7 @@ export const projectModuleDemand = (
   }
   const demandedSeeds=new Set(seeds);
   const decide=(edge:TypedDependencyEdge):"follow"|"skip"|"reject"=>{
-    if(edge.generatedSelectionStage)return "skip";
+    if(edge.generatedSelectionStage||edge.temporalCarryDemand&&!includeTemporalCarry)return "skip";
     const isSparseCompletion = sparseCompletion(edge,sparse,sparseMembers);
     if(isSparseCompletion){
       if(!typedDependencyEdgeIsActive(edge,branchSelections))return "skip";

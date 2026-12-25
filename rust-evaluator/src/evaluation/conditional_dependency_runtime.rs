@@ -1018,6 +1018,22 @@ impl ConditionalDependencyGraph {
         known_leaf_endpoint_ids: &HashSet<String>,
         branch_selections: &HashMap<String, String>,
     ) -> Result<ModuleDemandProjection, String> {
+        self.project_module_demand_with_temporal(
+            sparse_instance_ids,
+            seed_endpoint_ids,
+            known_leaf_endpoint_ids,
+            branch_selections,
+            false,
+        )
+    }
+    pub(crate) fn project_module_demand_with_temporal(
+        &self,
+        sparse_instance_ids: &HashSet<ElementId>,
+        seed_endpoint_ids: &[String],
+        known_leaf_endpoint_ids: &HashSet<String>,
+        branch_selections: &HashMap<String, String>,
+        include_temporal: bool,
+    ) -> Result<ModuleDemandProjection, String> {
         let mut queue = Vec::new();
         let mut endpoint_ids = HashSet::new();
         let mut completion_wait_indices = Vec::new();
@@ -1077,7 +1093,8 @@ impl ConditionalDependencyGraph {
             };
             for entry in &self.geometry_prerequisite_nodes[*index].outgoing {
                 let edge = &self.edges[entry.edge_index];
-                if edge.generated_selection_stage {
+                if edge.generated_selection_stage || edge.temporal_carry_demand && !include_temporal
+                {
                     continue;
                 }
                 let completion = sparse_completion(edge);

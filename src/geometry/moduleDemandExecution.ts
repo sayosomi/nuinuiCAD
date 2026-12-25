@@ -183,7 +183,7 @@ export const createModuleDemandExecution=(options:EvaluateElementsOptions,elemen
         if(keys.has(candidate.sourceEndpointId)&&result.pendingControllerIds.has(candidate.controllerId))frameControllerIds.add(candidate.controllerId);
       for(let ordinal=0;ordinal<(carryFrameCounts.get(owner)??0);ordinal++){
         const facts=new Map([...branches,...(frameSelections.get(owner)?.get(ordinal)??[])]);
-        const frame=projectModuleDemand(graph,snapshots,roots,seeds,facts,indexSelections,knownLeaves);
+        const frame=projectModuleDemand(graph,snapshots,roots,seeds,facts,indexSelections,knownLeaves,true);
         if(frame.status!=="projected")throw Error(`Unproved carry Module frame: ${frame.status}`);
         for(const endpoint of frame.endpointIds)allEndpoints.add(endpoint);
         const controllers=typedDependencyControllerCandidates(graph,facts).filter(candidate=>frame.pendingControllerIds.has(candidate.controllerId)&&keys.has(candidate.sourceEndpointId));

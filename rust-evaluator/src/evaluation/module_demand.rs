@@ -522,11 +522,12 @@ impl ModuleDemandExecution {
             }
             for ordinal in 0..self.carry_frame_counts.get(owner).copied().unwrap_or(0) {
                 let facts = self.frame_branch_selections(owner, ordinal, branch_selections);
-                let frame = graph.project_module_demand(
+                let frame = graph.project_module_demand_with_temporal(
                     &self.sparse_instance_ids,
                     &seeds,
                     &known_leaves,
                     &facts,
+                    true,
                 )?;
                 frame_endpoint_ids.extend(frame.endpoint_ids);
                 let controllers = graph
