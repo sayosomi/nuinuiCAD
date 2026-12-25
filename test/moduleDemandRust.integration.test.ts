@@ -1392,9 +1392,58 @@ if (Choose){
   }
 });
 
+async function evaluateCarryFailure(body: string) {
+  const source = `nui 1
+module M(good:number,bad:number){
+ const Good:number=good
+ const Wrong:number=bad
+ export {Good,Wrong}
+}
+instance I=M(good:3,bad:1/0)
+instance J=M(good:11,bad:0)
+const Available:number=I.Good
+const idx:number=0
+${body}
+point Other=coordinate(x:J.Good,y:0)
+point Control=coordinate(x:I.Good+4,y:0)
+const Choose:boolean=Control#x>0
+if (Choose){
+ point Fails=coordinate(x:I.Wrong,y:0)
+}`;
+  const compilation = compileFreshCanonicalText(source, true, true);
+  expect(compilation.currentCompiled.diagnostics).toEqual([]);
+  const compiled = compilation.doc;
+  expect(compiled.diagnostics).toEqual([]);
+  if (!isLastGoodDslDocument(compiled)) throw Error("invalid fixture");
+  const elements = compiled.document.elements;
+  const id = (name: string) => elements.find(e => e.name === name)!.id;
+  const options = { ...buildEvaluationOptions({ compiledDocument: compiled, evaluationLimitIndex: undefined }),
+    calculationOnlyModuleIds: new Set([id("I"), id("J")]) };
+  const prepared = prepareRustEvaluation(elements, options);
+  expect(prepared.rustEligible).toBe(true);
+  const results = [
+    ["TS", evaluateElements(elements, options)],
+    ["Rust", await evaluatePreparedRust(prepared, rust.evaluateInput)]
+  ] as const;
+  return results.map(([engine, result]) => {
+    expect(result.errors.some(e => e.elementId === id("I")), engine).toBe(true);
+    const rows = (name: string, distinct = false) => {
+      const ids = result.forGroupGeneratedRows!
+        .filter(row => row.templateElementId === id(name))
+        .map(row => row.generatedElementId);
+      return (distinct ? [...new Set(ids)] : ids).map(generatedId => {
+        const point = result.computedGeometry.get(generatedId);
+        return point?.kind === "point" ? point.x : null;
+      });
+    };
+    return { engine, result, rows, id, compiled };
+  });
+}
+
 const carryCases = [
   ["7", "if (i>0) { Available } else { 9 }", [7,9,null]],
   ["7", "if (i>0) { 9 } else { Available }", [7,null,9]],
+  ["7", "if (Available>0) { 9 } else { 7 }", [7,null,null]],
   ["7", "Available", [7,null,null]],
   ["Available", "9", [null,9,9]],
   ["if (1>0) { Available } else { 9 }", "9", [null,9,9]],
@@ -1434,17 +1483,7 @@ const Clean:point[]=[Q,P]`;
     if (type === "point[]") return `point ${name}=offset(from:${binding}[0],dx:0,dy:0)`;
     return `const ${alias}:number=${access(binding)}\npoint ${name}=coordinate(x:${alias},y:0)`;
   };
-  const source = `nui 1
-module M(good:number,bad:number){
- const Good:number=good
- const Wrong:number=bad
- export {Good,Wrong}
-}
-instance I=M(good:3,bad:1/0)
-instance J=M(good:11,bad:0)
-const Available:number=I.Good
-const idx:number=0
-${setup}
+  const body = `${setup}
 for i in range(min:0,max:1,step:1) carry acc:${type}=${!direct && type === "number" ? "Seed" : seed} ${direct ? "" : `carry peer:${type}=${type === "number" ? "Available" : "Bad"}`} {
  ${direct ? "" : `next peer=${type === "number" ? "9" : "Clean"}`}
  ${next === "inner" ? `for j in range(min:0,max:1,step:1) carry inner:number=acc {
@@ -1460,40 +1499,99 @@ point Zero=coordinate(x:Read[0]#x,y:0)
 point One=coordinate(x:Read[1]#x,y:0)
 ${consumer("Escape", "acc", "Final")}
 point Copy=coordinate(x:Escape#x,y:0)
-${direct ? "point Independent=coordinate(x:9,y:0)" : consumer("Independent", "peer", "Second")}
-point Other=coordinate(x:J.Good,y:0)
-point Control=coordinate(x:I.Good+4,y:0)
-const Choose:boolean=Control#x>0
-if (Choose){
- point Fails=coordinate(x:I.Wrong,y:0)
-}`;
-  const compilation = compileFreshCanonicalText(source, true, true);
-  expect(compilation.currentCompiled.diagnostics).toEqual([]);
-  const compiled = compilation.doc;
-  expect(compiled.diagnostics).toEqual([]);
-  if (!isLastGoodDslDocument(compiled)) throw Error("invalid fixture");
-  const elements = compiled.document.elements;
-  const id = (name: string) => elements.find(e => e.name === name)!.id;
-  const options = { ...buildEvaluationOptions({ compiledDocument: compiled }),
-    calculationOnlyModuleIds: new Set([id("I"), id("J")]) };
-  const prepared = prepareRustEvaluation(elements, options);
-  expect(prepared.rustEligible).toBe(true);
-  for (const [engine, result] of [
-    ["TS", evaluateElements(elements, options)],
-    ["Rust", await evaluatePreparedRust(prepared, rust.evaluateInput)]
-  ] as const) {
-    expect(result.errors.some(e => e.elementId === id("I")), engine).toBe(true);
-    const rows = (name: string) => result.forGroupGeneratedRows
-      .filter(row => row.templateElementId === id(name))
-      .map(row => {
-        const point = result.computedGeometry.get(row.generatedElementId);
-        return point?.kind === "point" ? point.x : null;
-      });
+${direct ? "point Independent=coordinate(x:9,y:0)" : consumer("Independent", "peer", "Second")}`;
+  for (const {engine, result, rows, id} of await evaluateCarryFailure(body)) {
     expect.soft(rows("Read"), engine).toEqual(expected.slice(0, 2));
     if (next === "inner") expect.soft(rows("InnerRead"), engine).toEqual([7, 13, null, 13]);
     expect.soft(["Zero","One","Escape","Copy","Independent","Other","Control","Fails"].map(name => {
       const point = result.computedGeometry.get(id(name));
       return point?.kind === "point" ? point.x : null;
     }), engine).toEqual([...expected, expected[2], 9, 11, null, null]);
+  }
+});
+
+const geometrySnapshots = [
+  ["if (i>0) { Bad } else { Clean }", [7,7,null]],
+  ["if (i>0) { Clean } else { Bad }", [7,null,7]],
+  ["if (Available>0) { Clean } else { Bad }", [7,null,null]],
+  ["if (i>0) { Clean } else { if (Available>0) { Clean } else { Bad } }", [7,null,7]],
+] as const;
+
+it.each([
+  { type: "literal", next: "if (Available>0) { Clean } else { Bad }", expected: [7,null,null] },
+  { type: "point[]", next: "Bad", expected: [7,null,null] },
+  { type: "point[]", next: "Clean", expected: [7,7,7] },
+  ...["point", "path"].flatMap(type =>
+    geometrySnapshots.map(([next, expected]) => ({ type, next, expected }))),
+  { type: "point", next: "coordinate(x:if (i>0) { Available } else { 9 },y:0)", expected: [7,9,null] },
+])("#2941 snapshot geometry $type $next", async ({type, next, expected}) => {
+  const collection = type === "point[]";
+  const path = type === "path";
+  const value = collection ? "acc[0]" : "acc";
+  const property = path ? "#length" : "#x";
+  const setup = path ? `line Clean=segment(start:(0,0),end:(7,0))
+line Bad=segment(start:(0,0),end:(Available,0))` : collection ? `point P=coordinate(x:7,y:0)
+point Q=coordinate(x:Available,y:0)
+const Clean:point[]=[P,Q]
+const Bad:point[]=[Q,P]` : `point Clean=coordinate(x:7,y:0)
+point Bad=coordinate(x:${type === "literal" ? 8 : "Available"},y:0)`;
+  const body = `${setup}
+for i in range(min:0,max:1,step:1) carry acc:${type === "literal" ? "point" : type}=Clean {
+ ${collection ? "point Read=offset(from:acc[0],dx:0,dy:0)" : `const Now:number=${value}${property}
+ point Read=coordinate(x:Now,y:0)`}
+ next acc=${next}
+}
+point Zero=coordinate(x:Read[0]#x,y:0)
+point One=coordinate(x:Read[1]#x,y:0)
+${collection ? "point Escape=offset(from:acc[0],dx:0,dy:0)" : `const Final:number=${value}${property}
+point Escape=coordinate(x:Final,y:0)`}
+const Saved:${path ? "path" : "point"}=${value}
+point A=${path ? "coordinate(x:Saved#length,y:0)" : "offset(from:Saved,dx:0,dy:0)"}`;
+  for (const {engine, result, rows, id, compiled} of await evaluateCarryFailure(body)) {
+    expect.soft(rows("Read"), engine).toEqual(expected.slice(0, 2));
+    expect.soft(["Zero","One","Escape","A","Other","Control","Fails"].map(name => {
+      const point = result.computedGeometry.get(id(name));
+      return point?.kind === "point" ? point.x : null;
+    }), engine).toEqual([...expected, expected[2], 11, null, null]);
+    const saved = compiled.moduleSemanticAnalysis?.geometryValues.find(v => v.name === "Saved");
+    expect(saved).toBeDefined();
+    const entry = [...result.computedGeometryValues!.values()].find(v =>
+      v.occurrence.sourceStatementId === saved!.statementId);
+    expect.soft(entry !== undefined, engine).toBe(expected[2] !== null);
+  }
+});
+
+it.each(["scalar", "point", "peer"])("#2941 nested %s carry snapshots retain flattened reader ordinals", async mode => {
+  const point = mode !== "scalar";
+  const peer = mode === "peer";
+  const type = point ? "point" : "number";
+  const property = point ? "#x" : "";
+  const next = point ? "if (i>0) { Clean } else { Bad }" : "if (i>0) { 7 } else { Available }";
+  const body = `${point ? "point Clean=coordinate(x:7,y:0)\npoint Bad=coordinate(x:Available,y:0)" : ""}
+for i in range(min:0,max:1,step:1) carry outer:${type}=${point ? "Clean" : "7"} ${peer ? "carry peer:point=Bad" : ""} {
+ for j in range(min:0,max:1,step:1) carry inner:${type}=outer {
+  const Now:number=inner${property}
+  point Read=coordinate(x:Now,y:0)
+  next inner=${peer ? "peer" : next}
+ }
+ const Then:number=inner${property}
+ point End=coordinate(x:Then,y:0)
+ next outer=inner
+ ${peer ? "next peer=Clean" : ""}
+}
+point Two=coordinate(x:Read[2]#x,y:0)
+point Three=coordinate(x:Read[3]#x,y:0)
+const Saved:${type}=outer
+point A=coordinate(x:Saved${property},y:0)`;
+  for (const {engine, result, rows, id} of await evaluateCarryFailure(body)) {
+    // TS can list an occurrence twice on nested controller re-entry.
+    // Check its values by identity and require unique rows on the Rust wire.
+    const distinct = engine === "TS" && mode === "point";
+    expect.soft(rows("Read", distinct), engine).toEqual([7,null,null,7]);
+    expect.soft(rows("End", distinct), engine).toEqual([null,7]);
+    expect.soft(["Two","Three","A","Other","Control","Fails"].map(name => {
+      const point = result.computedGeometry.get(id(name));
+      return point?.kind === "point" ? point.x : null;
+    }), engine).toEqual([null,7,7,11,null,null]);
   }
 });

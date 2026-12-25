@@ -561,8 +561,7 @@ fn lookup_geometry_collection_optional_length(
         return GeometryCollectionLengthLookup::Unavailable;
     }
     state
-        .geometry_collection_nodes
-        .get(collection_value_id)
+        .read_geometry_collection(collection_value_id)
         .map(|node| geometry_collection_length_for_node(node, resolver, state, seen))
         .unwrap_or(GeometryCollectionLengthLookup::Unavailable)
 }
@@ -611,10 +610,8 @@ pub(crate) fn resolve_geometry_collection_endpoint_target(
     if !index.is_finite() || index.fract() != 0.0 || index < 0.0 {
         return Err(GeometryBuiltinRuntimeError::CollectionIndexInvalid);
     }
-    state.actual_reads.read("binding", collection_value_id);
     let node = state
-        .geometry_collection_nodes
-        .get(collection_value_id)
+        .read_geometry_collection(collection_value_id)
         .cloned()
         .ok_or(GeometryBuiltinRuntimeError::CollectionIndexUnavailable)?;
     // When cardinality is unavailable, let the selected source resolve so a
@@ -786,8 +783,7 @@ pub(crate) fn lookup_geometry_value_property(
     // Value execution positions may be fractional within a source statement
     // gap, while the scalar resolver's current position is statement-based.
     let _ = (target_source_order, current_source_order);
-    state.actual_reads.geometry(occurrence);
-    let Some(geometry) = state.computed_geometry_values.get(occurrence) else {
+    let Some(geometry) = state.read_geometry_value(occurrence) else {
         return unavailable_geometry_property(property_type);
     };
     let value = if let Some(point_key) = point_key {

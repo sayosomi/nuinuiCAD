@@ -536,13 +536,9 @@ impl<'a> ForGroupExecutionRuntime<'a> {
             if let Some(journal) = state.schedule_journal.as_mut() {
                 journal.generated_row(&row);
             }
-            if !self
+            if self
                 .module_demand
-                .is_some_and(|demand| demand.is_sparse_template(&row.template_element_id))
-                || !state
-                    .for_group_generated_rows
-                    .iter()
-                    .any(|existing| existing.generated_element_id == row.generated_element_id)
+                .map_or(true, |demand| demand.register_row(&row))
             {
                 state.for_group_generated_rows.push(row);
             }
