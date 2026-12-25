@@ -205,6 +205,10 @@ export type ModuleScalarRuntimeCompilation = {
   scalarExecutionPositionByRuntimeElementId: ReadonlyMap<ElementId, number>;
   scalarExecutionPositionByStatementIndex: ReadonlyMap<number, number>;
   scalarExecutionPositionByBindingId: ReadonlyMap<BindingId, number>;
+  /** Direct runtime call owner of the actual lowered binding, including
+   * parameters and frame-local binders. Forwarded caller bindings retain
+   * their own owner; a reference does not make a second owned slot. */
+  moduleBindingOwnerById: ReadonlyMap<BindingId, ElementId>;
   materializedPropertyBindings: readonly MaterializedPropertyBindingSource[];
   materializedNumericBindings: readonly MaterializedNumericBindingSource[];
   materializedTransformationNumericBindings: readonly CompiledTransformationNumericBinding[];
@@ -10480,10 +10484,38 @@ export const compileModuleScalarRuntime = ({
     };
   }));
 
+  // Use the same resolved materialization and scope objects used for
+  // lowering, rather than interpreting the spelling of generated binding IDs.
+  const instanceIdByContextKey = new Map(
+    moduleMaterialization.executionStatements.flatMap(entry => entry.origin?.kind === "moduleInstance"
+      ? [[pathKey(entry.runtimeInstancePath ?? entry.instancePath), entry.runtimeElementId] as const] : [])
+  );
+  const instanceIdByScopeId = new Map<string, ElementId>();
+  const moduleBindingOwnerById = new Map<BindingId, ElementId>();
+  for (const context of contextsByKey.values()) {
+    const owner = instanceIdByContextKey.get(context.key);
+    if (owner === undefined) continue;
+    instanceIdByScopeId.set(context.scopeId, owner);
+    for (const info of context.iterations.values()) instanceIdByScopeId.set(info.scopeId, owner);
+  }
+  for (const info of bindingInfoById.values()) {
+    const owner = instanceIdByContextKey.get(info.contextKey);
+    if (owner === undefined) continue; // Foreign source/root slot, not a call-local slot.
+    instanceIdByScopeId.set(info.scopeId, owner);
+    moduleBindingOwnerById.set(info.id, owner);
+  }
+  // Synthetic collection/record frame binders are admitted by the actual
+  // materialized scope at their lowering site, not a parameter's alias name.
+  for (const binding of bindingsById.values()) {
+    const owner = instanceIdByScopeId.get(binding.effectiveScopeId);
+    if (owner !== undefined && !moduleBindingOwnerById.has(binding.id)) moduleBindingOwnerById.set(binding.id, owner);
+  }
+
   return {
     diagnostics,
     bindingAnalysis: combinedAnalysis,
     scalarProgram,
+    moduleBindingOwnerById,
     controlByScopeId,
     scalarExecutionPositionByRuntimeElementId,
     scalarExecutionPositionByStatementIndex: sourceOrderByStatementIndex,

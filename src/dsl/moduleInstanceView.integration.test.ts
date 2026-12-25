@@ -3,7 +3,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { buildOutputPlan } from "../output/outputCore";
 import { expect, inject, it } from "vitest";
-import { compileDslDocument, createModuleRuntimeContext, parseDsl, queryDslFormatting, resolveSourceLexicalPath } from "@nuinuicad/nui-language";
+import { compileDslDocument, createModuleRuntimeContext, parseDsl, projectModuleDemand, queryDslFormatting, resolveSourceLexicalPath } from "@nuinuicad/nui-language";
 import {
   analyzeMultiDocumentModuleSemantics, buildMultiDocumentImportGraph,
   buildMultiDocumentSemanticOccurrenceIndex, createMultiDocumentModuleRenameDocumentProof,
@@ -122,6 +122,21 @@ print Paper(layout: Sheet, layers: [default], paper: a4, overlap: 0)`;
  expect(graph.diagnostics).toEqual([]);
  expect(compiled.diagnostics.filter(d=>d.severity==="error")).toEqual([]);
  expect(compiled.document).not.toBeNull();
+ // #2941: a calculation-only saved Producer reached through an instance
+ // view demands just the resolved public member of the exact selected call.
+ const materialized=compiled.moduleMaterialization!;
+ const elements=compiled.document!.elements;
+ const callId=(name:string)=>materialized.executionStatements.find(entry=>
+   entry.origin?.kind==="moduleInstance"&&entry.statement.name===name)!.runtimeElementId;
+ const memberId=(call:string,name:string)=>elements.find(element=>element.name===name&&
+   materialized.instanceBaseGeometrySnapshots.find(snapshot=>snapshot.instanceId===call)!.descendantIds.includes(element.id))!.id;
+ const p1=callId("P1"),p2=callId("P2"),c1=callId("C1");
+ const demand=projectModuleDemand(compiled.typedDependencyGraph!,materialized.instanceBaseGeometrySnapshots,
+   new Set([p1,p2]),[`element:${memberId(c1,"ProbePoint")}`]);
+ if(demand.status!=="projected")throw Error(JSON.stringify(demand));
+ expect(demand.endpointIds.has(`element:${memberId(p1,"Base")}`)).toBe(true);
+ for(const [call,name] of [[p1,"Hidden"],[p1,"Extra"],[p1,"BackingLine"],[p2,"Base"]] as const)
+   expect(demand.endpointIds.has(`element:${memberId(call,name)}`),name).toBe(false);
  const root = rootSource("root2524", source);
  const rootIndex = buildMultiDocumentSemanticOccurrenceIndex({ graph, documentViews: [
    projectMultiDocumentModuleSemanticDocumentView({ source: root, compiled })

@@ -7,7 +7,9 @@ import {
   parseDslSnapshot,
   type TypedDependencyGraph,
   type TypedDependencyGraphInput,
-  typedDependencyEndpointId
+  typedDependencyEndpointId,
+  projectModuleDemand,
+  stylePropertyDependencyId
 } from "@nuinuicad/nui-language";
 import { canonicalRegressionSource } from "../../test/canonicalRegressionSource";
 import { moduleRuntimeAggregateSource } from "../dsl/__fixtures__/moduleRuntimeAggregate";
@@ -269,6 +271,32 @@ describe("Module snapshot dependency seed selection", () => {
       member(a,"Tip"), member(a,"Other"), member(b,"Tip"), member(b,"Other")
     ]));
     expect(graph.cycles).toEqual([]);
+    const sparse = new Set([a,b]);
+    const project = (names: string[], branches = new Map<string,string>()) => {
+      const result = projectModuleDemand(graph,snapshots,sparse,names.map(name=>`element:${byName(name)}`),branches);
+      if(result.status!=="projected")throw Error(JSON.stringify(result));
+      return result;
+    };
+    const combined = project(["ARead","BRead","ScalarRead"]);
+    for (const [id,name] of [[a,"Tip"],[b,"Tip"]] as const)
+      expect(combined.endpointIds.has(`element:${member(id,name)}`)).toBe(true);
+    for (const id of [a,b]) expect(combined.endpointIds.has(`element:${member(id,"Other")}`)).toBe(false);
+    expect(combined.completionWaits.map(edge=>edge.to.id)).toEqual(expect.arrayContaining([
+      `module-occurrence:${a}`,`module-occurrence:${b}`
+    ]));
+    const ordinary = projectModuleDemand(graph,snapshots,new Set([b]),[`element:${byName("ARead")}`]);
+    expect(ordinary.status==="projected"&&ordinary.endpointIds.has(`element:${member(a,"Other")}`)).toBe(true);
+    const waiting = project(["ConditionalRead"]);
+    expect(waiting.pendingControllerIds.size).toBe(1);
+    const controller = [...waiting.pendingControllerIds][0]!;
+    const bAmount = dataFor("ScalarRead").find(edge=>edge.to.kind==="binding"&&edge.to.name==="B::Amount")!.to;
+    expect(waiting.endpointIds.has(typedDependencyEndpointId(bAmount))).toBe(false);
+    expect(project(["ConditionalRead"],new Map([[controller,"then"]])).endpointIds.has(typedDependencyEndpointId(bAmount))).toBe(false);
+    expect(project(["ConditionalRead"],new Map([[controller,"else"]])).endpointIds.has(typedDependencyEndpointId(bAmount))).toBe(true);
+    expect(projectModuleDemand(graph,snapshots,new Set(["not-a-runtime-instance"]),[`element:${byName("ARead")}`]))
+      .toEqual({status:"unproved-scope"});
+    expect(projectModuleDemand(graph,snapshots,sparse,["element:forged"]))
+      .toEqual({status:"unproved-seed",endpointId:"element:forged"});
   });
 
   it("#2941 preserves exact nested and instance-view member demand", () => {
@@ -312,6 +340,125 @@ describe("Module snapshot dependency seed selection", () => {
     inspectReader("ThroughView", a, member(a,"Tip"), member(b,"Tip"));
     inspectReader("NestedRead", nested, member(nested,"Tip"), member(nested,"Unused"));
     inspectReader("ReadWrapper", wrapper, member(wrapper,"NestedRead"), member(nested,"Unused"));
+  });
+
+  it("#2941 records the lowered parameter and local binding owners per runtime call", () => {
+    const compiled = compileStable("scalar-owners", [
+      "nui 1",
+      "const width: number = 4",
+      "module Inner(used: number, unused: number = 99) {",
+      "  const Local: number = used + 1",
+      "  point Tip = coordinate(x: Local, y: 0)",
+      "  point Unused = coordinate(x: unused, y: 0)",
+      "  export { Local, Tip }",
+      "}",
+      "module Outer(value: number) {",
+      "  instance Child = Inner(used: value)",
+      "  const Result: number = Child.Local",
+      "  export { Result }",
+      "}",
+      "instance A = Outer(value: width)",
+      "instance B = Outer(value: 7)",
+      "point Read = coordinate(x: A.Result, y: 0)"
+    ].join("\n"), SOURCE_REVISION_BASE);
+    const graph = compiled.typedDependencyGraph!;
+    const ownerByBinding = graph.moduleBindingOwnerById!;
+    const elements = compiled.document!.elements;
+    const byName = (name: string) => elements.find(element => element.name === name)!.id;
+    const snapshots = compiled.moduleMaterialization!.instanceBaseGeometrySnapshots;
+    const a = byName("A"), b = byName("B");
+    const childOf = (owner: string) => {
+      const path = snapshots.find(snapshot => snapshot.instanceId === owner)!.instancePath!;
+      return snapshots.find(snapshot => snapshot.instancePath?.length === path.length + 1 &&
+        path.every((part,index) => snapshot.instancePath![index] === part))!.instanceId;
+    };
+    const aChild = childOf(a), bChild = childOf(b);
+    expect(aChild).not.toBe(bChild);
+    const catalog = compiled.bindingAnalysis!.catalog.bindings;
+    const binding = (owner: string, name: string) => catalog.find(entry =>
+      ownerByBinding.get(entry.id) === owner && (entry.name === name || entry.name.endsWith(`::${name}`)))!;
+    const rootWidth = catalog.find(entry => entry.name === "width")!;
+    expect(ownerByBinding.has(rootWidth.id)).toBe(false);
+    expect(binding(a,"value")).toBeDefined();
+    expect(binding(b,"value")).toBeDefined();
+    expect(binding(aChild,"used")).toBeDefined();
+    expect(binding(aChild,"unused")).toBeDefined();
+    expect(binding(bChild,"unused")).toBeDefined();
+    expect(binding(aChild,"Local").id).not.toBe(binding(bChild,"Local").id);
+    // The forwarded value really depends on the outer parameter; ownership
+    // of that caller binding is not transferred to the nested call.
+    const aUsed = binding(aChild,"used");
+    expect(graph.directByEndpointId.get(`binding:${aUsed.id}`)!.some(edge =>
+      edge.to.kind === "binding" && edge.to.id === binding(a,"value").id)).toBe(true);
+    expect(ownerByBinding.get(binding(a,"value").id)).toBe(a);
+    const demand = projectModuleDemand(graph,snapshots,new Set([a]),[`element:${byName("Read")}`]);
+    if(demand.status!=="projected")throw Error(JSON.stringify(demand));
+    expect(demand.sparseInstanceIds).toEqual(new Set([a,aChild]));
+    for(const needed of [rootWidth,binding(a,"value"),aUsed,binding(aChild,"Local"),binding(a,"Result")])
+      expect(demand.endpointIds.has(`binding:${needed.id}`),needed.name).toBe(true);
+    for(const unused of [binding(aChild,"unused"),binding(bChild,"Local"),binding(bChild,"unused")])
+      expect(demand.endpointIds.has(`binding:${unused.id}`),unused.name).toBe(false);
+  });
+
+  it("#2941 a style-property request preserves the selected public geometry and no unrelated member", () => {
+    const compiled=compileStable("style-demand",[
+      "nui 1",
+      "module Producer(ink: string, span: number) {",
+      "  style Guide {", "    color: ink,", "  }",
+      "  point Tip = coordinate(x: span, y: 0)",
+      "  line Edge[Guide] = segment(start: Tip, end: (10, 0))",
+      "  point Other = coordinate(x: span, y: 4)",
+      "  export { Public: Edge }",
+      "}",
+      'instance A = Producer(ink: "#112233", span: 9)',
+      "style Read {", "  color: A.Public#style#color,", "}",
+      "line Reader[Read] = segment(start: (0, 0), end: (4, 0))"
+    ].join("\n"),SOURCE_REVISION_BASE);
+    const id=(name:string)=>compiled.document!.elements.find(element=>element.name===name)!.id;
+    const graph=compiled.typedDependencyGraph!;
+    const demand=projectModuleDemand(graph,compiled.moduleMaterialization!.instanceBaseGeometrySnapshots,
+      new Set([id("A")]),[`style-property:${stylePropertyDependencyId(id("Reader"),"color")}`]);
+    if(demand.status!=="projected")throw Error(JSON.stringify(demand));
+    // Existing property semantics require the selected public geometry to be
+    // valid. The style read should not demand the unrelated sibling geometry.
+    expect(demand.endpointIds.has(`element:${id("Edge")}`)).toBe(true);
+    expect(demand.endpointIds.has(`element:${id("Tip")}`)).toBe(true);
+    expect(demand.endpointIds.has(`element:${id("Other")}`)).toBe(false);
+  });
+
+  it("#2941 geometry-value branch selection does not demand dormant constructor arguments", () => {
+    const compiled=compileStable("geometry-branch-demand",[
+      "nui 1",
+      "point Control = coordinate(x: 1, y: 0)",
+      "const choose: boolean = Control#x > 0",
+      "module Producer(flag: boolean, first: number, second: number) {",
+      "  const Selected: line = if (flag) { segment(start: (0, 0), end: (first, 0)) } else { segment(start: (0, 0), end: (second, 0)) }",
+      "  export { Selected }",
+      "}",
+      "instance A = Producer(flag: choose, first: 5, second: 1 / 0)",
+      "point Read = offset(from: A.Selected#end, dx: 1, dy: 0)"
+    ].join("\n"),SOURCE_REVISION_BASE);
+    const id=(name:string)=>compiled.document!.elements.find(element=>element.name===name)!.id;
+    const graph=compiled.typedDependencyGraph!;
+    const snapshots=compiled.moduleMaterialization!.instanceBaseGeometrySnapshots;
+    const seed=[`element:${id("Read")}`];
+    const sparse=new Set([id("A")]);
+    const aBinding=(name:string)=>compiled.bindingAnalysis!.catalog.bindings.find(binding=>
+      graph.moduleBindingOwnerById?.get(binding.id)===id("A")&&binding.name===name)!.id;
+    const first=`binding:${aBinding("first")}`,second=`binding:${aBinding("second")}`;
+    const unresolved=projectModuleDemand(graph,snapshots,sparse,seed);
+    if(unresolved.status!=="projected")throw Error(JSON.stringify(unresolved));
+    expect(unresolved.endpointIds.has(`element:${id("Control")}`)).toBe(true);
+    expect(unresolved.endpointIds.has(first)).toBe(false);
+    expect(unresolved.endpointIds.has(second)).toBe(false);
+    expect(unresolved.pendingControllerIds.size).toBe(1);
+    const controller=[...unresolved.pendingControllerIds][0]!;
+    for(const [branch,needed,unused] of [["then",first,second],["else",second,first]] as const){
+      const demand=projectModuleDemand(graph,snapshots,sparse,seed,new Map([[controller,branch]]));
+      if(demand.status!=="projected")throw Error(JSON.stringify(demand));
+      expect(demand.endpointIds.has(needed)).toBe(true);
+      expect(demand.endpointIds.has(unused)).toBe(false);
+    }
   });
 
   it("matches the conditional dependency graph including ordered activation guards", () => {

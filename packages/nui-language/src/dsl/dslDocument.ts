@@ -7594,7 +7594,8 @@ const compileDslDocumentCore = (
         entry.kind === "geometry" && entry.backingTarget?.kind === "geometryValue" ? [entry.exportedStatementId] : []
       )) ?? []
     ),
-    moduleMaterialization: compiled.moduleMaterialization
+    moduleMaterialization: compiled.moduleMaterialization,
+    moduleBindingOwnerById: moduleScalarCompilation?.moduleBindingOwnerById
   });
   const geometryValueProgram = geometryValueProgramWithSourcePositions?.map((entry) => ({
     ...entry,

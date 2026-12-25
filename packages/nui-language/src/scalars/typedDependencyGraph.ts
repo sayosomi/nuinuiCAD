@@ -158,6 +158,9 @@ export type TypedDependencyGraph = {
   /** Compiler-owned internal endpoints of each concrete Module snapshot,
    * using the same membership proof as snapshot dependency closure. */
   readonly moduleOccurrenceOwnedEndpoints?: ReadonlyMap<ElementId,readonly TypedDependencyEndpoint[]>;
+  /** Direct call ownership supplied by scalar lowering (not inferred from
+   * runtime binding ID syntax, and not the transitive edit-impact membership). */
+  readonly moduleBindingOwnerById?: ReadonlyMap<BindingId, ElementId>;
 };
 
 export type TypedDependencyBranchSelection = ReadonlyMap<string, string>;
@@ -201,6 +204,7 @@ export type TypedDependencyGraphInput = {
   /** Language Core's resolved export facts for Module-owned immutable values. */
   moduleExportedGeometryValueStatementIds?: ReadonlySet<string>;
   moduleMaterialization?: Pick<ModuleMaterialization, "instanceBaseGeometrySnapshots" | "executionStatements">;
+  moduleBindingOwnerById?: ReadonlyMap<BindingId, ElementId>;
 };
 
 /** Shared exact runtime owner/paint field identity; presentation names are not identities. */
@@ -1166,25 +1170,40 @@ export const typedDependencyEdgeIsActive = (
 /** Shared reverse-index traversal. Edge activation is an explicit
  * consumer policy: inspection can skip unavailable branches; edit-impact
  * proof refuses unresolved dependencies instead of treating them as absent. */
-export const walkTypedDependencyDependents=(
-  graph:TypedDependencyGraph,
+const walkTypedDependencyEdges=(
+  index:TypedDependencyGraph["directByEndpointId"],
+  target:(edge:TypedDependencyEdge)=>TypedDependencyEndpoint,
   seeds:readonly string[],
   decide:(edge:TypedDependencyEdge)=>"follow"|"skip"|"reject"
 ):{status:"reached";endpointIds:ReadonlySet<string>;reached:readonly TypedDependencyEndpoint[]}|
   {status:"unproved-edge";edge:TypedDependencyEdge}=>{
   const queue=[...seeds], endpointIds=new Set(queue),reached:TypedDependencyEndpoint[]=[];
   for(let i=0;i<queue.length;i++){
-    for(const edge of graph.reverseByEndpointId.get(queue[i]!)??[]){
+    for(const edge of index.get(queue[i]!)??[]){
       const decision=decide(edge);
       if(decision==="reject")return {status:"unproved-edge",edge};
       if(decision==="skip")continue;
-      const key=endpointId(edge.from);
+      const endpoint=target(edge),key=endpointId(endpoint);
       if(endpointIds.has(key))continue;
-      endpointIds.add(key);queue.push(key);reached.push(edge.from);
+      endpointIds.add(key);queue.push(key);reached.push(endpoint);
     }
   }
   return {status:"reached",endpointIds,reached};
 };
+
+export const walkTypedDependencyDependents=(
+  graph:TypedDependencyGraph,
+  seeds:readonly string[],
+  decide:(edge:TypedDependencyEdge)=>"follow"|"skip"|"reject"
+)=>walkTypedDependencyEdges(graph.reverseByEndpointId,edge=>edge.from,seeds,decide);
+
+/** Forward walk over the very same canonical dependency graph. It projects
+ * an explicit demand; it does not resolve names or derive scheduling order. */
+export const walkTypedDependencyPrerequisites=(
+  graph:TypedDependencyGraph,
+  seeds:readonly string[],
+  decide:(edge:TypedDependencyEdge)=>"follow"|"skip"|"reject"
+)=>walkTypedDependencyEdges(graph.directByEndpointId,edge=>edge.to,seeds,decide);
 
 /** Canonical geometry stages that would carry a dependency back to an
  * authored drawable. Match the compiler's static cycle admission and index. */
@@ -1385,6 +1404,7 @@ export const buildTypedDependencyGraph = ({
   geometryValueProgram,
   moduleExportedGeometryValueStatementIds,
   moduleMaterialization,
+  moduleBindingOwnerById,
   conditionalGroupConditions,
   materializedConditionalGroupConditions
 }: TypedDependencyGraphInput): TypedDependencyGraph | undefined => {
@@ -3388,6 +3408,8 @@ export const buildTypedDependencyGraph = ({
     Object.defineProperty(result, "scalarCollectionOccurrences", { value: scalarCollectionsById });
   if(moduleOccurrenceOwnedEndpoints.size)
     Object.defineProperty(result,"moduleOccurrenceOwnedEndpoints",{value:moduleOccurrenceOwnedEndpoints});
+  if(moduleBindingOwnerById?.size)
+    Object.defineProperty(result,"moduleBindingOwnerById",{value:moduleBindingOwnerById});
   return result;
 };
 
