@@ -2263,11 +2263,19 @@ describe("VS Code production document lifecycle", () => {
       let holdBatchCollect = false;
       let heldBatchCollect: Extract<ExtensionToVscodeMessage, { type: "canvasReferenceCopyCollectBatch" }> | undefined;
       let heldLockedBezier: Extract<ExtensionToVscodeMessage, {type:"lockedBezierStartLengthResult"}> | undefined;
-      let holdLockedBezier = lockedBezierProbe === "late";
+      let heldLockedBezierCommitRejection: typeof heldLockedBezier;
+      let heldLockedBezierStatus = lockedBezierProbe === "late" ? "candidate" :
+        lockedBezierProbe === "rejection after release" ? "rejected" : undefined;
       panel.webview.postMessage.mockImplementation((message: ExtensionToVscodeMessage) => {
         toView.push(message);
-        if(holdLockedBezier && message.type==="lockedBezierStartLengthResult" && message.status==="candidate"){
-          heldLockedBezier=message;holdLockedBezier=false;return Promise.resolve(true);
+        if(heldLockedBezierStatus && message.type==="lockedBezierStartLengthResult" && message.status===heldLockedBezierStatus){
+          heldLockedBezier=message;heldLockedBezierStatus=undefined;return Promise.resolve(true);
+        }
+        if (lockedBezierProbe === "rejection after release" && heldLockedBezier &&
+            message.type === "lockedBezierStartLengthResult" && message.status === "rejected" &&
+            message.gestureId === heldLockedBezier.gestureId && message.requestId > heldLockedBezier.requestId) {
+          heldLockedBezierCommitRejection = message;
+          return Promise.resolve(true);
         }
         if (f12LayerReceiptProbe === "unchanged" && message.type === "canvasLayerViewRestore" &&
             message.requestId === undefined && !initialF12LayerReceipt) {
@@ -3860,13 +3868,20 @@ describe("VS Code production document lifecycle", () => {
         const handle=await vi.waitFor(()=>{const h=viewport.querySelector(".overlay-bezier-handle-point");expect(h,JSON.stringify({selected:useCadUiStore.getState().selectedElementId,subject:useCadUiStore.getState().selectionSubject,curve:curve.elementId,screen})).not.toBeNull();return h!;});
         const sx=Number(handle.getAttribute("cx")),sy=Number(handle.getAttribute("cy"));
         const shift=lockedBezierProbe==="shift";
-        const pointer={pointerId:2827,button:0,clientX:sx,clientY:sy};
+        let pointer={pointerId:2827,button:0,clientX:sx,clientY:sy};
         let moved={...pointer,clientX:sx+10,clientY:sy-10,shiftKey:shift};
+        const rejectionProbe = lockedBezierProbe === "rejection before release" || lockedBezierProbe === "rejection after release";
+        if (rejectionProbe) {
+          // Model a failed saved-graph observation for just one preview. The
+          // actual registered Host still owns rejection/retirement and all
+          // subsequent requests use real saved-graph proofs and native Rust.
+          trackMock(vi.spyOn(graphHost, "verifySavedPickGraph")).mockResolvedValueOnce(null);
+        }
         await act(async()=>{fireEvent.pointerDown(viewport,{...pointer,buttons:1});});
         expect(viewport).toHaveClass("is-bezier-handle-dragging");
         if(shift) await act(async()=>{fireEvent.keyDown(window,{key:"Shift"});});
         paint.length=0;
-        const formal=toHost.filter(m=>m.type==="canvasFrameDrawn").length;
+        let formal=toHost.filter(m=>m.type==="canvasFrameDrawn").length;
         await act(async()=>{fireEvent.pointerMove(viewport,{...moved,buttons:1});});
         if (lockedBezierProbe === "ordinary editable") {
           expect(toHost.some(m=>m.type==="lockedBezierStartLengthRequest")).toBe(false);
@@ -3885,6 +3900,73 @@ describe("VS Code production document lifecycle", () => {
           expect(toHost.some(m=>m.type==="lockedBezierStartLengthRequest")).toBe(false);
           expect(editor.edit.mock.calls[0]?.[1]).toEqual({undoStopBefore:true,undoStopAfter:true});
           return;
+        }
+        if (rejectionProbe) {
+          const preview = await vi.waitFor(() => {
+            const request = toHost.findLast(m => m.type === "lockedBezierStartLengthRequest");
+            if (request?.type !== "lockedBezierStartLengthRequest" || request.phase !== "preview") throw Error("No preview");
+            expect(toView.findLast(m => m.type === "lockedBezierStartLengthResult")).toMatchObject({
+              status: "rejected", requestId: request.requestId, gestureId: request.gestureId
+            });
+            return request;
+          });
+          await settleDeliveredTransport(); // also ensures Host has retired the preview
+          const crossRelease = lockedBezierProbe === "rejection after release";
+          if (crossRelease) {
+            expect(heldLockedBezier).toMatchObject({ status: "rejected", requestId: preview.requestId });
+            expect(useCadUiStore.getState().commandErrorMessage).toBeNull();
+          } else {
+            expect(useCadUiStore.getState().commandErrorMessage).toBeTruthy();
+          }
+          await act(async () => {
+            fireEvent.pointerUp(viewport, { ...moved, buttons: 0 });
+          });
+          await settleDeliveredTransport();
+          const requests = toHost.filter(m => m.type === "lockedBezierStartLengthRequest");
+          if (crossRelease) {
+            expect(requests).toHaveLength(2);
+            const commit = requests[1]!;
+            expect(commit).toMatchObject({ gestureId: preview.gestureId, phase: "commit" });
+            expect(commit.requestId).toBeGreaterThan(preview.requestId);
+            expect(toView.findLast(m => m.type === "lockedBezierStartLengthResult")).toMatchObject({
+              status: "rejected", requestId: commit.requestId, gestureId: commit.gestureId
+            });
+            expect(heldLockedBezierCommitRejection).toMatchObject({
+              status: "rejected", requestId: commit.requestId, gestureId: commit.gestureId
+            });
+            // Deliver the now-obsolete preview rejection before the newer
+            // terminal result. The client's in-flight commit owns the latter.
+            expect(useCadUiStore.getState().commandErrorMessage).toBeNull();
+            postToView(heldLockedBezier!);
+            await settleDeliveredTransport();
+            expect(useCadUiStore.getState().commandErrorMessage).toBeNull();
+            postToView(heldLockedBezierCommitRejection!);
+            await settleDeliveredTransport();
+            expect(useCadUiStore.getState().commandErrorMessage).toBeTruthy();
+          } else {
+            expect(requests).toEqual([preview]);
+          }
+          expect(editor.edit).not.toHaveBeenCalled();
+          expect(document.getText()).toBe(source);
+          // The next real pointer gesture must be admitted and commit on the
+          // same Canvas without resetting Source or its graph. Redeliver the
+          // old rejection during the new gesture to exercise the fence.
+          pointer = { ...pointer, pointerId: 2828 };
+          moved = { ...moved, pointerId: pointer.pointerId };
+          await act(async () => {
+            fireEvent.pointerDown(viewport, { ...pointer, buttons: 1 });
+          });
+          await settleDeliveredTransport();
+          formal = toHost.filter(m => m.type === "canvasFrameDrawn").length;
+          paint.length = 0;
+          await act(async () => {
+            fireEvent.pointerMove(viewport, { ...moved, buttons: 1 });
+          });
+          const next = toHost.findLast(m => m.type === "lockedBezierStartLengthRequest");
+          expect(next).toMatchObject({ phase: "preview" });
+          expect(next!.gestureId).toBeGreaterThan(preview.gestureId);
+          if (crossRelease && heldLockedBezier) postToView(heldLockedBezier);
+          expect(useCadUiStore.getState().commandErrorMessage).toBeNull();
         }
         let retiredCandidate: EvaluationPayload | undefined;
         if(lockedBezierProbe==="late") {
@@ -3948,7 +4030,7 @@ describe("VS Code production document lifecycle", () => {
         if(lockedBezierProbe==="dependency stale") await writeFile(libraryPath,library+"// changed\n");
         await act(async()=>{fireEvent.pointerUp(viewport,{...moved,buttons:0,shiftKey:false});});
         await settleDeliveredTransport();
-        if(lockedBezierProbe!=="normal"&&lockedBezierProbe!=="shift"&&lockedBezierProbe!=="late") {
+        if(!rejectionProbe&&lockedBezierProbe!=="normal"&&lockedBezierProbe!=="shift"&&lockedBezierProbe!=="late") {
           expect(editor.edit).not.toHaveBeenCalled();
           expect(document.getText()).toBe(lockedBezierProbe==="source stale"?source+"// changed\n":source);
           // Cancel and stale authorities must restore the original geometry,

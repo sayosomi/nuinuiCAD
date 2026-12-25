@@ -22,7 +22,7 @@ type RegisteredCanvasCase = {
   snapshotMissingCaret?: typeof missingCaretCases[number];
   reuseInactiveDefinitionTab?: boolean;
   f12LayerReceiptProbe?: "unchanged" | "hide";
-  lockedBezierProbe?: "normal" | "shift" | "cancel" | "blur" | "source stale" | "dependency stale" | "ordinary editable" | "late";
+  lockedBezierProbe?: "normal" | "shift" | "cancel" | "blur" | "source stale" | "dependency stale" | "ordinary editable" | "late" | "rejection before release" | "rejection after release";
   auditPolar?: "root-angle"|"group-angle"|"root-distance"|"group-distance"|"local-root-angle"|"local-root-distance"|"local-const-angle"|"local-const-distance"|"local-group-angle"|"local-group-distance"|"center-distance"|"stale-angle"|"stale-dependency-angle" | "local-both-literals" | "local-tilted-angle" | "local-both-bound" | "local-snap-angle" | "local-coincident-heading" | "local-downward-angle" | "local-curve-distance" | "namespace-angle" | "namespace-distance" | "namespace-stale-angle" | "namespace-cancel-angle" | "local-namespace-angle" | "local-namespace-const-angle" | "local-namespace-const-distance";
   namespaceCanvasProbe?: true;
   publicExampleCopy?: true;
@@ -55,7 +55,7 @@ export const registeredCanvasCases: RegisteredCanvasCase[] = [
     publicEndpointProbe: index === 1 ? "end" as const : "start" as const, imported: true, generated: false,
     identityOnly: false, localModule: false, rootOnly: false, expected: []
   })),
-  ...(["normal","shift","cancel","blur","source stale","dependency stale","ordinary editable","late"] as const).map(lockedBezierProbe=>({name:"#2827 "+lockedBezierProbe+" locked Bézier pointer",lockedBezierProbe,imported:true,generated:false,identityOnly:false,localModule:false,rootOnly:false,expected:[]})),
+  ...(["normal","shift","cancel","blur","source stale","dependency stale","ordinary editable","late","rejection before release","rejection after release"] as const).map(lockedBezierProbe=>({name:"#2827 "+lockedBezierProbe+" locked Bézier pointer",lockedBezierProbe,imported:true,generated:false,identityOnly:false,localModule:false,rootOnly:false,expected:[]})),
   ...(["root-angle","group-angle","root-distance","group-distance","local-root-angle","local-root-distance","local-const-angle","local-const-distance","local-group-angle","local-group-distance","center-distance","stale-angle","stale-dependency-angle", "local-both-literals", "local-tilted-angle", "local-both-bound", "local-snap-angle", "local-coincident-heading", "local-downward-angle", "local-curve-distance"] as const).map(auditPolar=>({name:"#2726 "+auditPolar+" mixed polar pointer",auditPolar,imported:!auditPolar.startsWith("local-"),generated:false,identityOnly:false,localModule:false,rootOnly:false,expected:[]})),
   { name:"#2970 namespace overlap owners",namespaceCanvasProbe:true,imported:true,
     generated:false,identityOnly:false,localModule:false,rootOnly:false,expected:[] },

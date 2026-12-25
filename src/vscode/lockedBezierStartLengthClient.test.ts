@@ -155,6 +155,45 @@ describe("#3068 sampled preview retirement", () => {
     expect(post).toHaveBeenCalledTimes(3);
   });
 
+  it.each(["before release", "after release", "after commit success"] as const)(
+    "resolves a preview rejection delivered %s without stranding release", order => {
+      const { client, post, draw, sent, candidate, rejected } = sampling();
+      const preview = sent();
+      const reject = (request: LockedBezierStartLengthRequest) => client.receive({
+        type: "lockedBezierStartLengthResult", incarnationId: request.incarnationId,
+        gestureId: request.gestureId, requestId: request.requestId, status: "rejected"
+      });
+      if (order === "before release") {
+        reject(preview);
+        expect(client.request({ ...desired, phase: "commit", dx: 4 })).toBe(false);
+        expect(post).toHaveBeenCalledTimes(2);
+      } else {
+        expect(client.request({ ...desired, phase: "commit", dx: 4 })).toBe(true);
+        const commit = sent();
+        expect(commit.requestId).toBeGreaterThan(preview.requestId);
+        if (order === "after release") {
+          reject(preview);
+          expect(rejected).not.toHaveBeenCalled();
+          expect(client.request({ ...desired, gestureId: 2 })).toBe(false);
+          reject(commit);
+        } else {
+          candidate(commit);
+          client.receive({ type:"lockedBezierStartLengthResult",incarnationId:"view",
+            gestureId:1,requestId:commit.requestId,status:"committed" });
+          reject(preview);
+        }
+      }
+      expect(draw).toHaveBeenLastCalledWith(null);
+      expect(rejected).toHaveBeenCalledTimes(order === "after commit success" ? 0 : 1);
+      expect(client.request({ ...desired, gestureId: 2 })).toBe(true);
+      const next = sent();
+      reject(preview);
+      candidate(next);
+      expect(draw).toHaveBeenLastCalledWith(expect.objectContaining({gestureId:2,evaluation:expect.anything()}));
+      expect(rejected).toHaveBeenCalledTimes(order === "after commit success" ? 0 : 1);
+    }
+  );
+
   it.each(["cancel", "graph", "rejection", "invalid"])("discards the buffered move on %s", reason => {
     const { client, post, draw, sent, candidate, rejected } = sampling();
     const preview = sent();
