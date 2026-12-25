@@ -1183,3 +1183,53 @@ for(const [engine,result] of [["TS",evaluateElements(elements,options)],["Rust",
  expect(result.errors.length>0,engine).toBe(flag);
 }
 });
+
+it("#2941 caller Style is inherited by calculation-only values without registering their caller Layer",async()=>{
+const source=`nui 1
+layer Draft
+style Outer {
+ color: #334455,
+}
+module M(){
+ style Inner {
+  color: #112233,
+ }
+ line A=segment(start:(0,0),end:(4,0))
+ line B[Inner]=segment(start:(0,1),end:(4,1))
+ export {A,B}
+}
+instance I[Outer] in Draft=M()
+instance J[Outer] in Draft=M()
+style ReadA {
+ color:I.A#style#color,
+}
+style ReadB {
+ color:I.B#style#color,
+}
+style CompareA {
+ color:J.A#style#color,
+}
+style CompareB {
+ color:J.B#style#color,
+}
+line RA[ReadA]=segment(start:(0,4),end:(4,4))
+line RB[ReadB]=segment(start:(0,5),end:(4,5))
+line CA[CompareA]=segment(start:(0,6),end:(4,6))
+line CB[CompareB]=segment(start:(0,7),end:(4,7))`;
+const compile=compileFreshCanonicalText(source,true,true);expect(compile.diagnostics).toEqual([]);const compiled=compile.doc;if(!isLastGoodDslDocument(compiled))throw Error("invalid fixture");
+const elements=compiled.document.elements,id=(name:string)=>elements.find(e=>e.name===name)!.id;
+const options={...buildEvaluationOptions({compiledDocument:compiled}),calculationOnlyModuleIds:new Set([id("I")])};const prepared=prepareRustEvaluation(elements,options);expect(prepared.rustEligible).toBe(true);
+const snapshots=compiled.moduleMaterialization!.instanceBaseGeometrySnapshots;
+const sparse=snapshots.find(row=>row.instanceId===id("I"))!.descendantIds;
+const ordinary=snapshots.find(row=>row.instanceId===id("J"))!.descendantIds;
+for(const [engine,result] of [["TS",evaluateElements(elements,options)],["Rust",await evaluatePreparedRust(prepared,rust.evaluateInput)]] as const){
+ expect(result.errors,engine).toEqual([]);
+ const color=(name:string)=>result.effectiveDrawingModifierResolutions?.get(id(name))?.color.value;
+ expect(color("RA"),engine).toEqual({kind:"fixed",hex:"#334455"});
+ expect(color("RB"),engine).toEqual({kind:"fixed",hex:"#112233"});
+ expect(color("RA"),engine).toEqual(color("CA"));expect(color("RB"),engine).toEqual(color("CB"));
+ const layers=projectCanvasLayerPresentation({compiledDocument:compiled,moduleMaterialization:compiled.moduleMaterialization,elements,evaluation:result,sourceVisibility:true});
+ expect(sparse.every(key=>!layers.layerIdByElementId.has(key)),engine).toBe(true);
+ expect(ordinary.every(key=>layers.layerIdByElementId.has(key)),engine).toBe(true);
+}
+});
