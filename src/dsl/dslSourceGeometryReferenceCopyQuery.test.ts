@@ -345,3 +345,137 @@ it("#3075 drops an invalidated supplier and rejects stale snapshots", () => {
     expect(queryDslSourceGeometryReferenceCopy(stale,compiled,source.normalizedSource.indexOf(token))).toEqual([]);
   }
 });
+
+const typedCopyTarget = (compiled: ReturnType<typeof view>["compiled"], token: string) => {
+  const semantic = compiled.moduleSemanticAnalysis ?? compiled.sourceSemanticAnalysis!;
+  const refs = [...semantic.rootGeometryReferencesByStatementId.values()].flatMap(x => x)
+    .concat(semantic.definitions.flatMap(definition => definition.bodyStatements.flatMap(statement => statement.geometryReferences)));
+  const matches = refs.filter(site => site.reference.source === token && site.reference.resolution === "resolved");
+  expect(matches).toHaveLength(1);
+  const target = matches[0]!.reference.target;
+  if (target?.kind === "collectionIndex") return { kind: target.kind, collectionValueId: target.collectionValueId,
+    index: target.index.ast.kind === "numberLiteral" ? target.index.ast.value : null,
+    elementInterfaceType: target.elementInterfaceType, pointKey: target.pointKey, stagePath: target.stagePath };
+  if (target?.kind === "recordFieldValue") return { kind: target.kind, record: target.record, field: target.field,
+    valueType: target.valueType, pointKey: target.pointKey, stagePath: target.stagePath };
+  throw Error("Expected a typed geometry value selector");
+};
+
+it.each(["root", "module", "example"] as const)("#3071 preserves every typed receiver in a static nested %s", scope => {
+  const rows = ["nui 1", "record R(p:point,l:line,t:path)", "point Global=coordinate(x:9,y:9)",
+    ...(scope === "root" ? [] : scope === "module" ? ["module M() {"] : ["example {"]),
+    "namespace G {", "namespace Inner {", "point A=coordinate(x:0,y:0)", "point B=coordinate(x:10,y:0)",
+    "line L=segment(start:A,end:B)", "path T=from(source:L)",
+    "const Points:point[]=[A,B]", "const Lines:line[]=[L]", "const Paths:path[]=[T]",
+    "const Rec:R=R(p:A,l:L,t:T)",
+    "point Read=offset(from: $,dx:1,dy:0)", "}", "}", ...(scope === "root" ? [] : ["}"])];
+  for (const [token, read, property] of [
+    ["Points[1]", "point Read=offset(from: $,dx:1,dy:0)", undefined],
+    ["Lines[0]", "path Read=from(source: $)", undefined],
+    ["Paths[0]", "path Read=from(source: $)", undefined],
+    ["Lines[0]#end", "point Read=offset(from: $,dx:1,dy:0)", "end"],
+    ["Paths[0]#start", "point Read=offset(from: $,dx:1,dy:0)", "start"],
+    ["Rec.p", "point Read=offset(from: $,dx:1,dy:0)", undefined],
+    ["Rec.l", "path Read=from(source: $)", undefined],
+    ["Rec.t", "path Read=from(source: $)", undefined]
+  ] as const) {
+    const compile = (operand: string, statement = read as string) => view(rows.map(row =>
+      row.startsWith("point Read=") ? statement.replace("$",operand) : row));
+    const {compiled,at} = compile(token);
+    expect(compiled.diagnostics).toEqual([]);
+    const full = (scope === "example" ? "" : "::") + "G::Inner::" + token;
+    const expected = [
+      { text: full, kind: "full" }, ...(scope === "example" ? [] : [{ text: "G::Inner::" + token, kind: "equivalent" }]),
+      { text: "Inner::" + token, kind: "equivalent" }, {text:token,kind:"equivalent"},
+      ...(property ? [{text:full.slice(0,-property.length-1),kind:"whole"}] : [])
+    ];
+    for(const caret of [0,Math.floor(token.length/2),token.length]) expect(at(token,caret)).toEqual(expected);
+    expect(at(read.includes("offset") ? "from: " + token : "source: " + token)).toEqual(expected);
+    const target = typedCopyTarget(compiled, token);
+    for(const choice of expected) {
+      const next = choice.kind === "whole" ? compile(choice.text,"path Read=from(source: $)") : compile(choice.text);
+      expect(next.compiled.diagnostics).toEqual([]);
+      expect(typedCopyTarget(next.compiled,choice.text)).toEqual(choice.kind==="whole" ? {...target,pointKey:undefined}:target);
+    }
+  }
+});
+
+it("#3071 distinguishes same-valued aliases from namesakes and follows rewritten suppliers", () => {
+  const create = (reverse: boolean, input: string, fieldRef: string) => view([
+    "nui 1", "record R(p:point)", "point A=coordinate(x:0,y:0)", "point B=coordinate(x:20,y:0)",
+    "namespace G {", "const Points:point[]=["+(reverse?"B,A":"A,B")+"]", "const Alias:point[]=Points",
+    "const Rec:R=R(p:"+(reverse?"B":"A")+")", "const AliasRec:R=Rec", "}",
+    "namespace H {","const Points:point[]=[A,B]", "const Alias:point[]=Points", "const Rec:R=R(p:A)",
+    "const AliasRec:R=Rec", "point Read=offset(from: "+input+",dx:1,dy:0)",
+    "point Field=offset(from: "+fieldRef+",dx:1,dy:0)", "}"
+  ]);
+  const initial=create(false,"G::Alias[1]","G::AliasRec.p");
+  const changed=create(true,"G::Alias[1]","G::AliasRec.p");
+  expect(initial.compiled.diagnostics).toEqual([]);
+  expect(changed.compiled.diagnostics).toEqual([]);
+  for(const token of ["G::Alias[1]","G::AliasRec.p"]) {
+    const choices=initial.at(token);
+    expect(choices).toEqual([{text:"::"+token,kind:"full"},{text:token,kind:"equivalent"}]);
+    expect(changed.at(token)).toEqual(choices);
+    for(const choice of choices) {
+      const next=create(true,token.endsWith("[1]")?choice.text:"G::Alias[1]",token.endsWith(".p")?choice.text:"G::AliasRec.p");
+      expect(next.compiled.diagnostics).toEqual([]);
+      expect(typedCopyTarget(next.compiled,choice.text)).toEqual(typedCopyTarget(initial.compiled,token));
+    }
+  }
+  expect(typedCopyTarget(initial.compiled,"G::Alias[1]")).toMatchObject({collectionValueId:"copy:6"});
+  expect(typedCopyTarget(initial.compiled,"G::AliasRec.p")).toMatchObject({record:{statementId:"copy:8"}});
+  expect(initial.compiled.sourceLexicalNamespace?.geometryArraySemanticAnalysis?.valuesByStatementId.get("copy:5")?.value)
+    .not.toEqual(changed.compiled.sourceLexicalNamespace?.geometryArraySemanticAnalysis?.valuesByStatementId.get("copy:5")?.value);
+  expect(initial.compiled.sourceLexicalNamespace?.recordSemanticAnalysis?.valuesByStatementId.get("copy:7")?.constructor?.fields[0]?.value).toBe("A");
+  expect(changed.compiled.sourceLexicalNamespace?.recordSemanticAnalysis?.valuesByStatementId.get("copy:7")?.constructor?.fields[0]?.value).toBe("B");
+});
+
+it.each(["Points[2]","Points[-1]","Points[1+0]","Points[I]","Points[(1)]","Points[0]#x","Points","Rec","Rec.n","Rec?.p",
+  "Rec.p#x","Nested.inner.p","Nested.inner?.p","NoneRec.p","MissingRec.p","N.Points[0]"])("#3071 excludes unproved or out-of-contract %s", token=>{
+  const {at}=view(["nui 1","point A=coordinate(x:0,y:0)","point B=coordinate(x:20,y:0)","const Points:point[]=[A,B]",
+    "const I:number=1","record R(p:point,n:number)","const Rec:R=R(p:A,n:1)","record S(inner:R)",
+    "const Nested:S=S(inner:Rec)","const NoneRec:R?=none","const MissingRec:R=R(p:Missing,n:1)",
+    "module M() {","const Points:point[]=[(0,0)]","export { Points }","}","instance N=M()",
+    "point Read=offset(from: "+token+",dx:1,dy:0)"]);
+  for(const delta of [0,Math.floor(token.length/2),token.length])expect(at(token,delta)).toEqual([]);
+});
+
+it("#3071 uses the selected collection only when cardinality is proven, no parameter or loop occurrence",()=>{
+  const {at,compiled}=view(["nui 1","record R(p:point)","module M(Points:point[],Rec:R) {",
+    "point Read=offset(from: Points[0],dx:1,dy:0)","point Other=offset(from: Rec.p,dx:1,dy:0)","}"]);
+  expect(compiled.diagnostics).toEqual([]);
+  expect(at("Points[0]")).toEqual([]);
+  expect(at("Rec.p")).toEqual([]);
+  const generated=view(["nui 1","point A=coordinate(x:0,y:0)","for i in range(min:0,max:1,step:1) {",
+    "line Mark=segment(start:A,end:(10,10))","}","point Read=offset(from: Mark[1]#end,dx:1,dy:0)"]);
+  expect(generated.compiled.diagnostics).toEqual([]);
+  expect(generated.at("Mark[1]#end")).toEqual([]);
+});
+
+it("#3071 preserves the collection member's authored preprocessing stage and declines ambiguous bindings",()=>{
+  const rows=["nui 1","line L=segment(start:(0,0),end:(10,0))","reverse L ()",
+    "const Lines:line[]=[L]","record R(l:line)","const Rec:R=R(l:L)",
+    "point Read=offset(from: Lines[0]#end,dx:1,dy:0)","path FieldRead=from(source: Rec.l)"];
+  const initial=view(rows);
+  expect(initial.compiled.diagnostics).toEqual([]);
+  for(const token of ["Lines[0]#end","Rec.l"]){
+    const choices=initial.at(token).filter(choice=>choice.kind!=="whole");
+    expect(choices.map(choice=>choice.text)).toEqual(["::"+token,token]);
+    for(const choice of choices){
+      const candidate=view(rows.map(row=>row.replace(token,choice.text)));
+      expect(candidate.compiled.diagnostics).toEqual([]);
+      expect(typedCopyTarget(candidate.compiled,choice.text)).toEqual(typedCopyTarget(initial.compiled,token));
+      expect(candidate.compiled.sourceLexicalNamespace?.geometryArraySemanticAnalysis?.valuesByStatementId.get("copy:3")?.value)
+        .toMatchObject({kind:"literal",members:[{target:{kind:"geometry",statementId:"copy:1",stagePath:["$prefix:2"]}}]});
+      expect(candidate.compiled.sourceSemanticAnalysis?.rootRecordValuesByStatementId.get("copy:5"))
+        .toEqual(initial.compiled.sourceSemanticAnalysis?.rootRecordValuesByStatementId.get("copy:5"));
+    }
+  }
+  const duplicate=view(["nui 1","point A=coordinate(x:0,y:0)","const Points:point[]=[A]","const Points:point[]=[A]",
+    "record R(p:point)","const Rec:R=R(p:A)","const Rec:R=R(p:A)","point Read=offset(from: Points[0],dx:1,dy:0)",
+    "point ReadRec=offset(from: Rec.p,dx:1,dy:0)"]);
+  expect(duplicate.compiled.diagnostics.length).toBeGreaterThan(0);
+  expect(duplicate.at("Points[0]")).toEqual([]);
+  expect(duplicate.at("Rec.p")).toEqual([]);
+});
