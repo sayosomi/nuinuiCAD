@@ -83,6 +83,7 @@ export const staticCopyLoopOwner=(compiled:CompiledDslDocument,index:number)=>{
   const definition=boundary.kind==="module"?analysis?.definitions.find(row=>row.bodyScopeId===boundary.id):undefined;
   if(boundary.kind==="module"&&!definition)return null;
   const loopIndices:number[]=[];
+  const loopCounts:number[]=[];
   let count=1;
   for(const scope of chain.slice(0,boundaryIndex)){
     if(!scope)return null;
@@ -147,10 +148,11 @@ export const staticCopyLoopOwner=(compiled:CompiledDslDocument,index:number)=>{
     const [min,max,step]=bounds as [number,number,number];
     const schedule=ascendingRangeValues(min,max,step);
     if(!("values" in schedule))return null;
+    loopCounts.unshift(schedule.values.length);
     count*=schedule.values.length;
     if(!Number.isSafeInteger(count))return null;
   }
-  return {boundary,loopIndices,count};
+  return {boundary,loopIndices,loopCounts,count};
 };
 
 export const proveStaticCopyOccurrence=(compiled:CompiledDslDocument,declaration:SourceLexicalDeclaration,ordinal:number)=>{
@@ -172,3 +174,26 @@ export const proveStaticCopyOccurrence=(compiled:CompiledDslDocument,declaration
  * infer a generated ordinal from an element ID. */
 export const resolveStaticCopyOccurrencePath=(compiled:CompiledDslDocument,useIndex:number,path:DslReferencePath,statementId:string)=>
   compiled.sourceLexicalNamespace&&resolvedIndexedForGroupTemplatePath(compiled.sourceLexicalNamespace,compiled.statements,useIndex,path,statementId)?.at(-1);
+
+/** The compiler-resolved declaration and caller expose their exact controller
+ * chains. At the earliest admissible shared iteration, no previous iteration
+ * is available. Only provider-exclusive loops completed before the caller
+ * contribute all their rows. A provider in the same frame contributes its
+ * current row, not the final loop census. */
+export const proveCompletedCopyPrefix=(compiled:CompiledDslDocument,providerIndex:number,useIndex:number,
+  provider:NonNullable<ReturnType<typeof staticCopyLoopOwner>>,caller:NonNullable<ReturnType<typeof staticCopyLoopOwner>>,
+  ordinal:number):boolean=>{
+  if(!provider.count||!caller.count||providerIndex>=useIndex)return false;
+  let shared=0;
+  while(shared<provider.loopIndices.length&&shared<caller.loopIndices.length&&
+    provider.loopIndices[shared]===caller.loopIndices[shared])shared++;
+  const scopes=compiled.sourceLexicalNamespace?.scopeIndex.scopes;
+  if(!scopes)return false;
+  const exclusive=provider.loopIndices.slice(shared);
+  for(const header of exclusive){
+    const matches=[...scopes.values()].filter(scope=>scope.kind==="forGroup"&&scope.openingStatementIndex===header);
+    if(matches.length!==1||matches[0]!.exitStatementIndex>useIndex)return false;
+  }
+  const available=provider.loopCounts.slice(shared).reduce((count,size)=>count*size,1);
+  return Number.isSafeInteger(available)&&ordinal<available;
+};

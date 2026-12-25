@@ -6,7 +6,7 @@ import { preferredDslCaretHits } from "./dslCaretTarget";
 import { referenceSpellingGroupPath } from "./dslReferenceSpellingSite";
 import { relativeReferenceSpellingPaths } from "./dslReferenceSpellingCandidates";
 import { formatDslSourceReference, parseDslAuthoredConstructionInputReference, parseDslAuthoredGeometryOperandReference, parseDslAuthoredIndexedGeometryOperandReference, parseDslSourceReference, type DslReferencePath, type DslSourceReference, type DslReferenceSpellingPostfix } from "./dslReferenceTokens";
-import { resolveSourceGeneratedPart, resolveSourceLexicalPath, resolveSourcePublicModuleMemberReceiver, staticSourceOwnerForStatement } from "./sourceLexicalNamespaceIndex";
+import { resolveSourceGeneratedPart, resolveSourceLexicalPath, resolveSourcePublicModuleMemberReceiver, staticSourceOwnerForStatement, sourcePresentationNamedScopePath } from "./sourceLexicalNamespaceIndex";
 import { resolveModuleLexicalPath } from "./moduleLexicalResolution";
 import { transformationPrefixName } from "./transformationRecipes";
 import { moduleGeometryInterfaceTypeOfElement } from "./moduleGeometryInterfaces";
@@ -14,7 +14,8 @@ import { isDslGeometryValueType, dslValueTypesEqual } from "./dslValueTypes";
 import { collectionLengthForValueId } from "./geometryArraySemanticAnalysis";
 import { readableRecordFields } from "./recordSemanticAnalysis";
 import { isMaterializedForGroupTemplate } from "./moduleSemanticAnalysis";
-import { staticCopyOrdinal, staticCopyLoopOwner, proveStaticCopyOccurrence, resolveStaticCopyOccurrencePath } from "./dslSourceGeometryCopyOccurrence";
+import { staticCopyOrdinal, staticCopyLoopOwner, proveStaticCopyOccurrence, resolveStaticCopyOccurrencePath, proveCompletedCopyPrefix } from "./dslSourceGeometryCopyOccurrence";
+import { scopeChain } from "../scalars/lexicalScopeIndex";
 import type { ModuleGeometrySourceTarget } from "./moduleSemanticTypes";
 
 export type DslSourceGeometryReferenceCopyChoice = { text: string; kind: "full" | "equivalent" | "whole" };
@@ -114,7 +115,13 @@ export const queryDslSourceGeometryReferenceCopy = (
   const occurrence=target?.kind==="forGroupOccurrence"?target:undefined;
   const indexedOccurrence=!!occurrence||selector?.occurrenceIndex!==undefined;
   const useLoop=indexedOccurrence?staticCopyLoopOwner(compiled,hit.index):null;
-  const owner=closedOwner(hit.index)??useLoop?.boundary;
+  const transformationControlOwner=(index:number)=>{
+    const scope=namespace.scopeIndex.scopeOfStatement.get(index);
+    return selector&&scope&&sourcePresentationNamedScopePath(compiled.statements,namespace,index)
+      ? scopeChain(namespace.scopeIndex,scope).map(id=>namespace.scopeIndex.scopes.get(id))
+        .find(value=>value?.kind==="root"||value?.kind==="module"||value?.kind==="example"):undefined;
+  };
+  const owner=closedOwner(hit.index)??useLoop?.boundary??transformationControlOwner(hit.index);
   if(!owner)return [];
 
   const input = target?.kind === "constructionInput" ? target : undefined;
@@ -204,9 +211,8 @@ export const queryDslSourceGeometryReferenceCopy = (
       occurrence&&(receiver.statement.kind!=="element"||receiver.statement.category!==occurrence.category||
         occurrence.geometryKind!==(memberType==="point"?"point":"line"))||
       proof.loop.boundary.id!==owner.id&&(owner.kind==="module"||proof.loop.boundary.kind!=="root")||
-      useLoop&&(!useLoop.count||useLoop.loopIndices.length>0&&
-        (useLoop.loopIndices.length!==proof.loop.loopIndices.length||
-          useLoop.loopIndices.some((index,ordinal)=>index!==proof.loop.loopIndices[ordinal])))||
+      !useLoop||!useLoop.count||
+      occurrence&&!proveCompletedCopyPrefix(compiled,receiver.statementIndex,hit.index,proof.loop,useLoop,ordinal)||
       selector&&resolveOwner(parsed.path)?.statementId!==statementId)return [];
     return provedSpellings([...proof.groups,receiver.name],absoluteOwner(proof.loop.boundary),parsed,path=>resolve(path)!==null);
   }
@@ -232,8 +238,9 @@ export const queryDslSourceGeometryReferenceCopy = (
       return {receiver,identity:{localIdentity:resolved.statementId,documentId:analysis.documentId}};
     };
     const original=destination(parsed.path);
-    const provider=original&&closedOwner(original.receiver.statementIndex);
-    const groups=original&&provider&&referenceSpellingGroupPath(compiled,namespace,original.receiver.scopeId,provider.id);
+    const provider=original&&(closedOwner(original.receiver.statementIndex)??transformationControlOwner(original.receiver.statementIndex));
+    const groups=original&&provider&&(referenceSpellingGroupPath(compiled,namespace,original.receiver.scopeId,provider.id)??
+      sourcePresentationNamedScopePath(compiled.statements,namespace,original.receiver.statementIndex)?.names);
     if(!original||!provider||!groups||((owner.kind==="module"||provider.kind!=="root")&&provider.id!==owner.id))return [];
     return provedSpellings([...groups,original.receiver.name],absoluteOwner(provider),parsed,path=>{
       const candidate=destination(path);

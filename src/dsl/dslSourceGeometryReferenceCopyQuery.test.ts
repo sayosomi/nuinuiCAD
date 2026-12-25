@@ -837,3 +837,27 @@ it.each(["transformCopy","extract"])("#3074 uses the generated head/member censu
   // A bare template declaration cannot guess a member occurrence.
   expect(initial.at("Part:")).toEqual([]);
 });
+
+it.each([
+  ["separate",["for i in range(min:0,max:1,step:1) {","line Mark=segment(start:A,end:(10,10))","}","for j in range(min:0,max:1,step:1) {","point Read=offset(from:Mark[1]#end,dx:1,dy:0)","}"],1,true],
+  ["shared zero",["for i in range(min:0,max:1,step:1) {","line Mark=segment(start:A,end:(10,10))","point Read=offset(from:Mark[0]#end,dx:1,dy:0)","}"],0,true],
+  ["shared future",["for i in range(min:0,max:1,step:1) {","line Mark=segment(start:A,end:(10,10))","point Read=offset(from:Mark[1]#end,dx:1,dy:0)","}"],1,false],
+  ["partial nested",["for i in range(min:0,max:1,step:1) {","for j in range(min:0,max:1,step:1) {","line Mark=segment(start:A,end:(10,10))","}","point Read=offset(from:Mark[1]#end,dx:1,dy:0)","}"],1,true],
+  ["partial future",["for i in range(min:0,max:1,step:1) {","for j in range(min:0,max:1,step:1) {","line Mark=segment(start:A,end:(10,10))","}","point Read=offset(from:Mark[3]#end,dx:1,dy:0)","}"],3,false]
+] as const)("#3074 minimum completed prefix %s",(_label,body,ordinal,available)=>{
+  const initial=view(["nui 1","point A=coordinate(x:0,y:0)",...body]);
+  expect(initial.compiled.diagnostics).toEqual([]);
+  const token=`Mark[${ordinal}]#end`;
+  expect(initial.at(token).map(row=>row.text)).toEqual(available?[`::${token}`,token,`::Mark[${ordinal}]`]:[]);
+});
+it.each(["if (true) {","for i in range(min:0,max:1,step:1) {"])("#3074 ordinary transformation target under %s",header=>{
+  const initial=view(["nui 1","point A=coordinate(x:0,y:0)","point B=coordinate(x:10,y:0)","line L=segment(start:A,end:B)",header,"move L(from:A,to:B)","}"]);
+  expect(initial.compiled.diagnostics).toEqual([]);
+  expect(initial.at("move L",5).map(row=>row.text)).toEqual(["::L","L"]);
+});
+
+it("#3074 conditional local transformation declaration stays exactly scoped",()=>{
+  const initial=view(["nui 1","point A=coordinate(x:0,y:0)","point B=coordinate(x:10,y:0)","if (true) {","line L=segment(start:A,end:B)","move L(from:A,to:B)","}"]);
+  expect(initial.compiled.diagnostics).toEqual([]);
+  expect(initial.at("move L",5).map(row=>row.text)).toContain("L");
+});
