@@ -2385,7 +2385,7 @@ pub(crate) fn selected_transformation_geometry<'a>(
     element_id: &str,
     stage_path: Option<&[String]>,
 ) -> Option<&'a Value> {
-    state.actual_reads.read("element", element_id);
+    state.actual_reads.stage(element_id, stage_path);
     match stage_path {
         None => state.computed_geometry.get(element_id),
         Some(path) if path.is_empty() || (path.len() == 1 && path[0] == "final") => {
@@ -2532,6 +2532,7 @@ fn transformation_guard(
     recipe: &Value,
     conditional_group_states: Option<&HashMap<ElementId, Option<&'static str>>>,
     scope: Option<&HashMap<ElementId, ElementId>>,
+    mut controllers: Option<&mut Vec<ElementId>>,
 ) -> TransformationGuard {
     if let Some(guards) = recipe
         .get("runtimeConditionalGuards")
@@ -2551,6 +2552,9 @@ fn transformation_guard(
             let Some(active) = *active else {
                 return TransformationGuard::Waiting;
             };
+            if let Some(ids) = controllers.as_mut() {
+                ids.push(runtime_id.to_owned());
+            }
             if Some(active) != guard.get("branch").and_then(Value::as_str) {
                 return TransformationGuard::Skipped;
             }
@@ -2568,6 +2572,7 @@ fn record_transformation_checkpoint(
     if let Some(checkpoints) = observed_checkpoints.as_mut() {
         checkpoints.push(key.clone());
     }
+    state.actual_reads.publish_stage(&key);
     state.transformation_stage_geometry.insert(key, geometry);
 }
 
@@ -2580,8 +2585,8 @@ enum TransformationInvocation<'a> {
 }
 
 fn execute_transformation_invocation(
-    recipe: &Value,
-    recipe_index: usize,
+    (recipe, recipe_index): (&Value, usize),
+    controllers: &[ElementId],
     targets: &[RuntimeTransformationTarget],
     numeric_entries_by_element_id: &HashMap<ElementId, Vec<ValidatedNumericBinding>>,
     scalar_binding_resolver: Option<&dyn ScalarDocumentBindingResolver>,
@@ -2591,7 +2596,7 @@ fn execute_transformation_invocation(
     let skipped = matches!(&invocation, TransformationInvocation::Skipped);
     let mut checkpoints = state.schedule_journal.is_some().then(Vec::new);
     let completed = execute_transformation_invocation_observed(
-        (recipe, recipe_index),
+        (recipe, recipe_index, controllers),
         targets,
         numeric_entries_by_element_id,
         scalar_binding_resolver,
@@ -2625,7 +2630,7 @@ fn execute_transformation_invocation(
 }
 
 fn execute_transformation_invocation_observed(
-    recipe: (&Value, usize),
+    recipe: (&Value, usize, &[ElementId]),
     targets: &[RuntimeTransformationTarget],
     numeric_entries_by_element_id: &HashMap<ElementId, Vec<ValidatedNumericBinding>>,
     scalar_binding_resolver: Option<&dyn ScalarDocumentBindingResolver>,
@@ -2633,11 +2638,33 @@ fn execute_transformation_invocation_observed(
     invocation: TransformationInvocation<'_>,
     stage_receipt: &mut Option<Vec<String>>,
 ) -> bool {
-    let (recipe, recipe_index) = recipe;
+    let (recipe, recipe_index, controllers) = recipe;
     let recipe_id = recipe.get("id").and_then(Value::as_str).unwrap_or_default();
     if targets.is_empty() {
         return false;
     }
+    // A template can run once per row. Couple only targets that actually
+    // execute together. Skipped targets retain independent input prefixes.
+    let skipped = matches!(invocation, TransformationInvocation::Skipped);
+    let begin = |reads: &module_demand::ActualReads, targets: &[RuntimeTransformationTarget]| {
+        let frame = reads.frame();
+        if frame == 0 {
+            return None;
+        }
+        let scope = reads.enter("local", &frame.to_string());
+        for controller in controllers {
+            reads.read("element", controller);
+        }
+        if !skipped {
+            reads.read("transformation-recipe", &format!("recipe:{recipe_id}"));
+        }
+        for target in targets {
+            reads.read("element", &target.runtime_owner_id);
+            reads.previous_publication(&target.runtime_owner_id);
+        }
+        Some(scope)
+    };
+    let _invocation = (!skipped).then(|| begin(&state.actual_reads, targets));
     let mut inputs = HashMap::<ElementId, Value>::new();
     for target in targets {
         let input = if target.stage_path.is_empty()
@@ -2900,6 +2927,10 @@ fn execute_transformation_invocation_observed(
         else {
             continue;
         };
+        let _unchanged = skipped.then(|| begin(&state.actual_reads, std::slice::from_ref(target)));
+        if target.stage_path.is_empty() {
+            state.actual_reads.publish_current(&target.runtime_owner_id);
+        }
         if let Some(stage_name) = stage_name {
             if let Some(alias) = alias.as_ref().filter(|alias| {
                 target.stage_path.is_empty()
@@ -2961,6 +2992,7 @@ fn execute_transformation_invocation_observed(
             if let Some(receipt) = stage_receipt.as_mut() {
                 receipt.push(key.clone());
             }
+            state.actual_reads.publish_stage(&key);
             state.transformation_stage_geometry.insert(key, output);
         }
     }
@@ -3129,6 +3161,8 @@ fn execute_transformation_recipes_selected(
                                         vec![serde_json::json!({"ownerId": target.get("ownerId"), "runtimeOwnerId": id, "stagePath": [], "endpointKey": target.get("endpointKey")})],
                                         vec![key.clone()]);
                                 }
+                                let _stage = state.actual_reads.enter("geometry-stage", &key);
+                                state.actual_reads.previous_publication(id);
                                 state.transformation_stage_geometry.insert(key, geometry);
                                 state
                                     .completed_transformation_targets
@@ -3142,7 +3176,13 @@ fn execute_transformation_recipes_selected(
                 continue;
             }
         }
-        let guard = transformation_guard(recipe, conditional_group_states, scope);
+        let mut controllers = Vec::new();
+        let guard = transformation_guard(
+            recipe,
+            conditional_group_states,
+            scope,
+            module_demand.map(|_| &mut controllers),
+        );
         if guard == TransformationGuard::Waiting {
             // Generated controllers have no root receipt. A global dispatch
             // may retire (but cannot rerun) fully receipted generated frames.
@@ -3311,8 +3351,8 @@ fn execute_transformation_recipes_selected(
                         .collect::<Option<Vec<_>>>();
                     if let Some(pair) = pair {
                         execute_transformation_invocation(
-                            recipe,
-                            recipe_index,
+                            (recipe, recipe_index),
+                            &controllers,
                             &pair,
                             numeric_entries_by_element_id,
                             scalar_binding_resolver,
@@ -3331,8 +3371,8 @@ fn execute_transformation_recipes_selected(
             } else if recipe.get("construction").and_then(Value::as_str) == Some("reverse") {
                 for target in targets.iter().flatten() {
                     execute_transformation_invocation(
-                        recipe,
-                        recipe_index,
+                        (recipe, recipe_index),
+                        &controllers,
                         std::slice::from_ref(target),
                         numeric_entries_by_element_id,
                         scalar_binding_resolver,
@@ -3349,8 +3389,8 @@ fn execute_transformation_recipes_selected(
                 }
             } else {
                 execute_transformation_invocation(
-                    recipe,
-                    recipe_index,
+                    (recipe, recipe_index),
+                    &controllers,
                     &targets.into_iter().flatten().collect::<Vec<_>>(),
                     numeric_entries_by_element_id,
                     scalar_binding_resolver,
@@ -5228,6 +5268,7 @@ fn evaluate_document_input_with_graph_carry<const GRAPH_REQUEST: bool>(
                         if transformation_guard(
                             transformation_recipes.get(index)?,
                             Some(&conditional_group_states),
+                            None,
                             None,
                         ) != TransformationGuard::Active
                         {
@@ -7339,10 +7380,21 @@ fn evaluate_document_input_with_graph_carry<const GRAPH_REQUEST: bool>(
         }
     }
     if !withdrawn_endpoints.is_empty() {
-        let ids = withdrawn_endpoints
+        let mut ids = withdrawn_endpoints
             .iter()
             .filter_map(|key| key.strip_prefix("element:").map(str::to_owned))
             .collect::<HashSet<_>>();
+
+        // Current geometry is a publication sink, not a construction input.
+        ids.extend(
+            state
+                .computed_geometry
+                .keys()
+                .filter(|id| {
+                    withdrawn_endpoints.contains(&format!("geometry-stage:{id}\0*\0final"))
+                })
+                .cloned(),
+        );
         let sorted_ids = {
             let mut rows = ids.iter().collect::<Vec<_>>();
             rows.sort_unstable();
@@ -7373,9 +7425,12 @@ fn evaluate_document_input_with_graph_carry<const GRAPH_REQUEST: bool>(
         state
             .mirror_copy_preview_order
             .retain(|id| !ids.contains(id));
-        state
-            .transformation_stage_geometry
-            .retain(|key, _| !key.split_once('\0').is_some_and(|(id, _)| ids.contains(id)));
+        state.transformation_stage_geometry.retain(|key, _| {
+            !withdrawn_endpoints.contains(&format!("geometry-stage:{key}"))
+                && !key
+                    .split_once('\0')
+                    .is_some_and(|(id, _)| withdrawn_endpoints.contains(&format!("element:{id}")))
+        });
         state.computed_geometry_values.retain(|occurrence, _| {
             !withdrawn_endpoints.contains(
                 &conditional_dependency_runtime::geometry_value_endpoint_id(occurrence),

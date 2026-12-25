@@ -251,7 +251,6 @@ fn lookup_generated_property<'node>(
             }
         }
     };
-    state.actual_reads.read("element", &generated_id);
     if request.point_key.is_some() {
         let Some(geometry) =
             geometry_builtin_runtime::selected_geometry(state, &generated_id, request.stage_path)
@@ -1080,21 +1079,7 @@ pub(crate) fn lookup_geometry_property_with_resolver(
     property: &str,
     property_type: &ScalarType,
 ) -> ScalarEvaluation {
-    state.actual_reads.read("element", element_id);
-    let geometry = match stage_path {
-        None => state.computed_geometry.get(element_id),
-        Some(path) if path.is_empty() || (path.len() == 1 && path[0] == "final") => {
-            state.computed_geometry.get(element_id)
-        }
-        Some(path) if path.len() == 1 && path[0] == "base" => {
-            state.base_transformation_geometry.get(element_id)
-        }
-        Some(path) => state.transformation_stage_geometry.get(&format!(
-            "{}\u{0}*\u{0}{}",
-            element_id,
-            path.join(".")
-        )),
-    };
+    let geometry = super::selected_transformation_geometry(state, element_id, stage_path);
     if let Some(style_type) = super::activity::effective_style_wire_type(property) {
         if property_type != &style_type || geometry.is_none() {
             return unavailable_geometry_property(property_type);
