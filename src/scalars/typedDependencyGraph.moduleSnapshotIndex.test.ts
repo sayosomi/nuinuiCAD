@@ -468,6 +468,170 @@ describe("Module snapshot dependency seed selection", () => {
     }
   });
 
+  it("#2941 selects only the exact runtime indexed collection member, including a separate direct read",()=>{
+    const source=(independent:boolean)=>[
+      "nui 1",
+      "point Ctrl=coordinate(x:1,y:0)",
+      "const Choose:boolean=Ctrl#x>0",
+      "module M(flag:boolean, good:number, bad:number){",
+      "  line A=segment(start:(0,0),end:(good,0))",
+      "  line B=segment(start:(0,0),end:(bad,0))",
+      "  const Selected:path[]=[A,B]",
+      "  const idx:number=if(flag){0}else{1}",
+      `  const Len:number=Selected[idx]#length${independent?"+B#length":""}`,
+      "  export { Len }",
+      "}",
+      "instance I=M(flag:Choose,good:3,bad:1/0)",
+      "point Read=coordinate(x:I.Len,y:0)"
+    ].join("\n");
+    for(const independent of [false,true]){
+      const compiled=compileStable("indexed-demand-"+independent,source(independent),SOURCE_REVISION_BASE);
+      const graph=compiled.typedDependencyGraph!;
+      const id=(name:string)=>compiled.document!.elements.find(e=>e.name===name)!.id;
+      const snapshots=compiled.moduleMaterialization!.instanceBaseGeometrySnapshots;
+      const sparse=new Set([id("I")]),seeds=[`element:${id("Read")}`];
+      const unresolved=projectModuleDemand(graph,snapshots,sparse,seeds);
+      if(unresolved.status!=="projected")throw Error(JSON.stringify(unresolved));
+      expect(unresolved.pendingIndices.size).toBe(1);
+      expect(unresolved.endpointIds.has(`element:${id("A")}`)).toBe(false);
+      expect(unresolved.endpointIds.has(`element:${id("B")}`)).toBe(independent);
+      const selector=[...unresolved.pendingIndices.values()][0]!;
+      expect(selector.expression.kind).toBe("reference");
+      for(const n of [0,1]){
+        const selected=projectModuleDemand(graph,snapshots,sparse,seeds,new Map(),new Map([[selector.id,n]]));
+        if(selected.status!=="projected")throw Error(JSON.stringify(selected));
+        expect(selected.pendingIndices.size).toBe(0);
+        expect(selected.endpointIds.has(`element:${id("A")}`)).toBe(n===0);
+        expect(selected.endpointIds.has(`element:${id("B")}`)).toBe(n===1||independent);
+      }
+      expect(projectModuleDemand(graph,snapshots,sparse,seeds,new Map(),new Map([[selector.id,-1]])).status).toBe("unproved-index");
+      expect(projectModuleDemand(graph,snapshots,sparse,seeds,new Map(),new Map([["forged",0]])).status).toBe("unproved-index");
+      expect(JSON.stringify(graph.edges)).not.toContain("demandIndexAlternatives");
+    }
+  });
+
+  it("#2941 uses the same indexed demand for drawable and immutable input constructors",()=>{
+    for(const [declarations,alias] of [
+      ["line","line Alias"],
+      ["line","const Alias:path"],
+      ["const","const Alias:path"]
+    ] as const) {
+      const compiled=compileStable("indexed-construct-"+declarations+alias,[
+        "nui 1",
+        "point Ctrl=coordinate(x:1,y:0)",
+        "const Choose:boolean=Ctrl#x>0",
+        "module M(flag:boolean, good:number, bad:number){",
+        `  ${declarations==="const"?"const A:line":"line A"}=segment(start:(0,0),end:(good,0))`,
+        `  ${declarations==="const"?"const B:line":"line B"}=segment(start:(0,0),end:(bad,0))`,
+        "  const Selected:path[]=[A,B]",
+        "  const idx:number=if(flag){0}else{1}",
+        `  ${alias}=from(source:Selected[idx])`,
+        "  const Len:number=Alias#length",
+        "  export { Len }",
+        "}",
+        "instance I=M(flag:Choose,good:3,bad:1/0)",
+        "point Read=coordinate(x:I.Len,y:0)"
+      ].join("\n"),SOURCE_REVISION_BASE);
+      const graph=compiled.typedDependencyGraph!;
+      const id=(name:string)=>compiled.document!.elements.find(e=>e.name===name)!.id;
+      const binding=(name:string)=>compiled.bindingAnalysis!.catalog.bindings.find(b=>
+        graph.moduleBindingOwnerById?.get(b.id)===id("I")&&b.name===name)!.id;
+      const snapshots=compiled.moduleMaterialization!.instanceBaseGeometrySnapshots;
+      const sparse=new Set([id("I")]),seeds=[`element:${id("Read")}`];
+      const unresolved=projectModuleDemand(graph,snapshots,sparse,seeds);
+      if(unresolved.status!=="projected")throw Error(JSON.stringify(unresolved));
+      expect(unresolved.pendingIndices.size).toBe(1);
+      expect(unresolved.endpointIds.has(`binding:${binding("idx")}`)).toBe(true);
+      expect(unresolved.endpointIds.has(`binding:${binding("good")}`)).toBe(false);
+      expect(unresolved.endpointIds.has(`binding:${binding("bad")}`)).toBe(false);
+      const selector=[...unresolved.pendingIndices.keys()][0]!;
+      for(const ordinal of [0,1]){
+        const selected=projectModuleDemand(graph,snapshots,sparse,seeds,new Map(),new Map([[selector,ordinal]]));
+        if(selected.status!=="projected")throw Error(JSON.stringify(selected));
+        expect(selected.pendingIndices.size).toBe(0);
+        expect(selected.endpointIds.has(`binding:${binding("good")}`)).toBe(ordinal===0);
+        expect(selected.endpointIds.has(`binding:${binding("bad")}`)).toBe(ordinal===1);
+      }
+    }
+  });
+
+  it("#2941 combines runtime branch and member selectors in geometry inputs",()=>{
+    const compiled=compileStable("branch-index-input",[
+      "nui 1",
+      "point Ctrl=coordinate(x:1,y:0)",
+      "const Choose:boolean=Ctrl#x>0",
+      "module M(flag:boolean, good:number, bad:number){",
+      "  line A=segment(start:(0,0),end:(good,0))",
+      "  line B=segment(start:(0,0),end:(bad,0))",
+      "  const Selected:path[]=if(flag){[A]}else{[B]}",
+      "  const idx:number=0",
+      "  const Alias:path=from(source:Selected[idx])",
+      "  const Len:number=Alias#length",
+      "  export { Len }",
+      "}",
+      "instance I=M(flag:Choose,good:3,bad:1/0)",
+      "point Read=coordinate(x:I.Len,y:0)"
+    ].join("\n"),SOURCE_REVISION_BASE);
+    const graph=compiled.typedDependencyGraph!;
+    const id=(name:string)=>compiled.document!.elements.find(e=>e.name===name)!.id;
+    const snapshots=compiled.moduleMaterialization!.instanceBaseGeometrySnapshots;
+    const sparse=new Set([id("I")]),seeds=[`element:${id("Read")}`];
+    const initial=projectModuleDemand(graph,snapshots,sparse,seeds);
+    if(initial.status!=="projected")throw Error(JSON.stringify(initial));
+    expect(initial.pendingControllerIds.size).toBe(1);
+    expect(initial.endpointIds.has(`element:${id("A")}`)).toBe(false);
+    expect(initial.endpointIds.has(`element:${id("B")}`)).toBe(false);
+    const controller=[...initial.pendingControllerIds][0]!;
+    for(const branch of ["then","else"]){
+      const choices=new Map([[controller,branch]]);
+      const branchDemand=projectModuleDemand(graph,snapshots,sparse,seeds,choices);
+      if(branchDemand.status!=="projected")throw Error(JSON.stringify(branchDemand));
+      expect(branchDemand.pendingIndices.size).toBe(1);
+      const selector=[...branchDemand.pendingIndices.keys()][0]!;
+      const demand=projectModuleDemand(graph,snapshots,sparse,seeds,choices,new Map([[selector,0]]));
+      if(demand.status!=="projected")throw Error(JSON.stringify(demand));
+      expect(demand.endpointIds.has(`element:${id("A")}`)).toBe(branch==="then");
+      expect(demand.endpointIds.has(`element:${id("B")}`)).toBe(branch==="else");
+    }
+  });
+
+  it("#2941 requests the selected generated template and ordinal instead of its unused sibling",()=>{
+    for(const dynamic of [false,true]){
+      const compiled=compileStable("generated-demand-"+dynamic,[
+        "nui 1",
+        "point Ctrl=coordinate(x:1,y:0)",
+        "const Choose:boolean=Ctrl#x>0",
+        "module M(flag:boolean, good:number, bad:number){",
+        "  for i in range(min:0,max:good,step:1) {",
+        "    point P=coordinate(x:i,y:0)",
+        "    point Unused=coordinate(x:bad,y:i)",
+        "  }",
+        "  const idx:number=if(flag){0}else{1}",
+        `  const Len:number=P[${dynamic?"idx":"0"}]#x`,
+        "  export { Len }",
+        "}",
+        "instance I=M(flag:Choose,good:3,bad:1/0)",
+        "point Read=coordinate(x:I.Len,y:0)"
+      ].join("\n"),SOURCE_REVISION_BASE);
+      const graph=compiled.typedDependencyGraph!;
+      const id=(name:string)=>compiled.document!.elements.find(e=>e.name===name)!.id;
+      const snapshots=compiled.moduleMaterialization!.instanceBaseGeometrySnapshots;
+      const sparse=new Set([id("I")]),seeds=[`element:${id("Read")}`];
+      const unresolved=projectModuleDemand(graph,snapshots,sparse,seeds);
+      if(unresolved.status!=="projected")throw Error(JSON.stringify(unresolved));
+      expect(unresolved.pendingIndices.size).toBe(dynamic?1:0);
+      if(dynamic)expect(unresolved.endpointIds.has(`element:${id("P")}`)).toBe(false);
+      const selected=dynamic?projectModuleDemand(graph,snapshots,sparse,seeds,new Map(),
+        new Map([[[...unresolved.pendingIndices.keys()][0]!,1]])):unresolved;
+      if(selected.status!=="projected")throw Error(JSON.stringify(selected));
+      expect(selected.generatedOccurrenceDemands).toHaveLength(1);
+      expect(selected.generatedOccurrenceDemands[0]).toMatchObject({templateElementId:id("P"),selectedIndex:dynamic?1:0,stagePath:["final"]});
+      expect(selected.endpointIds.has(`element:${id("P")}`)).toBe(true);
+      expect(selected.endpointIds.has(`element:${id("Unused")}`)).toBe(false);
+      expect(JSON.stringify(graph.edges)).not.toContain("generatedOccurrenceDemands");
+    }
+  });
+
   it("matches the conditional dependency graph including ordered activation guards", () => {
     const compiled = compileStable("conditional", conditionalModuleSource(), SOURCE_REVISION_BASE);
     const graph = compiled.typedDependencyGraph!;

@@ -6,7 +6,10 @@ import {
   typedDependencyEdgeIsActive,
   typedDependencyEndpointId,
   typedModuleOccurrenceEndpointId,
+  typedGeometryStageEndpointId,
   walkTypedDependencyPrerequisites,
+  type ModuleDemandIndex,
+  type ModuleGeneratedOccurrenceDemand,
   type TypedDependencyBranchSelection,
   type TypedDependencyEdge,
   type TypedDependencyGraph
@@ -67,9 +70,16 @@ export type ModuleDemandProjection = {
   /** Unselected, reached controllers; the scheduler's current controller
    * machinery owns their evaluation and supplies the next branch facts. */
   pendingControllerIds: ReadonlySet<string>;
+  /** Exact typed index expressions to evaluate before following selected
+   * member edges. No candidate member is evaluated to discover its index. */
+  pendingIndices: ReadonlyMap<string,ModuleDemandIndex>;
+  /** Indexed generated reads retain the template, index and stage rather
+   * than implicitly requesting every member of a loop. */
+  generatedOccurrenceDemands: readonly (ModuleGeneratedOccurrenceDemand & {sourceEndpointId:string; generationEndpointId:string; selectedIndex:number})[];
 } | { status: "unproved-scope" } | { status: "unproved-seed"; endpointId: string }
   | { status: "unproved-controller"; controllerId: string }
-  | { status: "unproved-edge"; edge: TypedDependencyEdge };
+  | { status: "unproved-edge"; edge: TypedDependencyEdge }
+  | { status: "unproved-index"; selectorId:string };
 
 /** Forward dependency projection only: no new resolver, evaluator, scheduling
  * order, or eager execution. The compiler's full graph remains the static
@@ -79,7 +89,8 @@ export const projectModuleDemand = (
   snapshots: readonly ModuleMaterializationSnapshot[],
   calculationOnlyIds: ReadonlySet<ElementId>,
   seeds: readonly string[],
-  branchSelections: TypedDependencyBranchSelection = new Map()
+  branchSelections: TypedDependencyBranchSelection = new Map(),
+  indexSelections: ReadonlyMap<string,number> = new Map()
 ): ModuleDemandProjection => {
   const sparse = moduleDemandScope(snapshots, calculationOnlyIds);
   if (!sparse) return {status:"unproved-scope"};
@@ -93,7 +104,23 @@ export const projectModuleDemand = (
     if(edge.moduleCompletion==="snapshot-member")sparseMembers.add(typedDependencyEndpointId(edge.to));
   const completionWaits: TypedDependencyEdge[] = [];
   const unresolved = new Set<string>();
-  const walk = walkTypedDependencyPrerequisites(graph,seeds,edge=>{
+  const pendingIndices=new Map<string,ModuleDemandIndex>();
+  const selectedOrdinal=(selector:ModuleDemandIndex)=>selector.expression.kind==="numberLiteral"
+    ? selector.expression.value:indexSelections.get(selector.id);
+  const generatedOccurrenceDemands: Array<ModuleGeneratedOccurrenceDemand & {sourceEndpointId:string; generationEndpointId:string; selectedIndex:number}>=[];
+  const generatedIndex=(edge:TypedDependencyEdge,request:ModuleGeneratedOccurrenceDemand):ModuleDemandIndex=>({
+    id:encodeIdentityTuple([typedDependencyEndpointId(edge.from),request.templateElementId,...request.stagePath,
+      String(request.index.span.start),String(request.index.span.end)]),
+    collectionValueId:request.templateElementId,expression:request.index
+  });
+  const compilerSelectors=new Set(graph.edges.flatMap(edge=>[
+    ...(edge.demandIndexAlternatives?.flatMap(alternative=>alternative.map(requirement=>requirement.selector.id))??[]),
+    ...(edge.generatedOccurrenceDemands?.filter(request=>request.index.kind!=="numberLiteral").map(request=>generatedIndex(edge,request).id)??[])
+  ]));
+  for(const [selectorId,index] of indexSelections)
+    if(!compilerSelectors.has(selectorId)||!Number.isSafeInteger(index)||index<0)return {status:"unproved-index",selectorId};
+  const demandedSeeds=new Set(seeds);
+  const decide=(edge:TypedDependencyEdge):"follow"|"skip"|"reject"=>{
     const isSparseCompletion = sparseCompletion(edge,sparse,sparseMembers);
     if (!typedDependencyEdgeIsActive(edge,branchSelections)) {
       // Only the first unresolved guard on an otherwise active prefix is
@@ -109,11 +136,51 @@ export const projectModuleDemand = (
       }
       return "skip";
     }
+    if (!isSparseCompletion && edge.demandIndexAlternatives) {
+      const candidates=edge.demandIndexAlternatives.filter(alternative=>alternative.every(({selector,ordinal})=>
+        selectedOrdinal(selector)===undefined||ordinal===undefined||selectedOrdinal(selector)===ordinal));
+      if(!candidates.some(alternative=>alternative.every(({selector})=>selectedOrdinal(selector)!==undefined))) {
+        for(const alternative of candidates) {
+          const next=alternative.find(({selector})=>selectedOrdinal(selector)===undefined);
+          if(next)pendingIndices.set(next.selector.id,next.selector);
+        }
+        return "skip";
+      }
+    }
     if (edge.reason) return "reject";
-    if (!isSparseCompletion) return "follow";
+    if (!isSparseCompletion) {
+      for(const request of edge.generatedOccurrenceDemands??[]) {
+        if(request.requirements?.some(({selector,ordinal})=>selectedOrdinal(selector)===undefined||
+          (ordinal!==undefined&&selectedOrdinal(selector)!==ordinal)))continue;
+        const selector=generatedIndex(edge,request);
+        const selectedIndex=request.index.kind==="numberLiteral"?request.index.value:indexSelections.get(selector.id);
+        if(selectedIndex===undefined){pendingIndices.set(selector.id,selector);continue;}
+        if(!Number.isSafeInteger(selectedIndex)||selectedIndex<0)return "reject";
+        generatedOccurrenceDemands.push({...request,selectedIndex,sourceEndpointId:typedDependencyEndpointId(edge.from),
+          generationEndpointId:typedDependencyEndpointId(edge.to)});
+      }
+      return "follow";
+    }
     if (edge.moduleCompletion === "snapshot-reader") completionWaits.push(edge);
     return "skip";
-  });
+  };
+  let walk=walkTypedDependencyPrerequisites(graph,[...demandedSeeds],decide);
+  // Selected generated templates join the same canonical stage graph. The
+  // concrete iteration ordinal travels with the request; sibling templates
+  // and other iterations are not roots of this projection.
+  while(walk.status==="reached") {
+    let changed=false;
+    for(const request of generatedOccurrenceDemands) {
+      const endpointId=typedGeometryStageEndpointId(request.templateElementId,request.stagePath);
+      if(demandedSeeds.has(endpointId))continue;
+      if(!graph.directByEndpointId.has(endpointId)&&!graph.reverseByEndpointId.has(endpointId))
+        return {status:"unproved-seed",endpointId};
+      demandedSeeds.add(endpointId);changed=true;
+    }
+    if(!changed)break;
+    completionWaits.length=0;unresolved.clear();pendingIndices.clear();generatedOccurrenceDemands.length=0;
+    walk=walkTypedDependencyPrerequisites(graph,[...demandedSeeds],decide);
+  }
   if (walk.status !== "reached") return walk;
   const pendingControllerIds = new Set(unresolved.size?typedDependencyControllerCandidates(graph,branchSelections)
     .filter(candidate=>unresolved.has(candidate.controllerId)&&walk.endpointIds.has(candidate.sourceEndpointId))
@@ -121,5 +188,5 @@ export const projectModuleDemand = (
   for(const controllerId of unresolved)if(!pendingControllerIds.has(controllerId))
     return {status:"unproved-controller",controllerId};
   return {status:"projected",endpointIds:walk.endpointIds,sparseInstanceIds:sparse,
-    completionWaits,pendingControllerIds};
+    completionWaits,pendingControllerIds,pendingIndices,generatedOccurrenceDemands};
 };
