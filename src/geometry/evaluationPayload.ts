@@ -344,6 +344,7 @@ export type EvaluationPayload = {
   evaluatedElementIds: ElementId[];
   evaluationLimitIndex: number;
   effectiveVisibleElementIds: ElementId[];
+  calculationOnlyElementIds?: ElementId[];
   effectiveEnabledElementIds: ElementId[];
   effectiveDrawingModifierStrokes?: Array<{ elementId: ElementId; stroke: DrawingModifierStroke }>;
   effectiveDrawingModifierResolutions?: Array<{
@@ -397,6 +398,7 @@ export const evaluationResultToPayload = (result: EvaluationResult): EvaluationP
     evaluatedElementIds: Array.from(result.evaluatedElementIds ?? []),
     evaluationLimitIndex: result.evaluationLimitIndex ?? result.evaluatedElementIds?.size ?? 0,
     effectiveVisibleElementIds: Array.from(result.effectiveVisibleElementIds ?? []),
+    ...(result.calculationOnlyElementIds?{calculationOnlyElementIds:[...result.calculationOnlyElementIds]}:{}),
     effectiveEnabledElementIds: Array.from(result.effectiveEnabledElementIds ?? []),
     effectiveDrawingModifierStrokes: result.effectiveDrawingModifierStrokes?.size
       ? Array.from(result.effectiveDrawingModifierStrokes, ([elementId, stroke]) => ({ elementId, stroke }))
@@ -629,6 +631,7 @@ export const evaluationPayloadToResult = (
   evaluatedElementIds: new Set(payload.evaluatedElementIds),
   evaluationLimitIndex: payload.evaluationLimitIndex,
   effectiveVisibleElementIds: new Set(payload.effectiveVisibleElementIds),
+  ...(payload.calculationOnlyElementIds?{calculationOnlyElementIds:new Set(payload.calculationOnlyElementIds)}:{}),
   effectiveEnabledElementIds: new Set(payload.effectiveEnabledElementIds),
   effectiveDrawingModifierStrokes: new Map(
     (payload.effectiveDrawingModifierStrokes ?? []).map(({ elementId, stroke }) => [elementId, stroke])

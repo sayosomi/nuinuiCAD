@@ -1194,6 +1194,7 @@ pub(crate) fn legacy_projection_without_bindings<'a>(
     LegacySpliceProjection::new(element, selection)?.finish(element)
 }
 
+#[allow(clippy::too_many_arguments)]
 pub(crate) fn apply_numeric_bindings_for_legacy_observation<'a>(
     element: &Value,
     entries: Option<&Vec<ValidatedNumericBinding>>,
@@ -1596,6 +1597,7 @@ fn apply_numeric_bindings_with_inspection<const OBSERVE_LEGACY: bool>(
         let mut expression = current.to_owned();
         let mut entry_failed = false;
         for reference in entry.references.iter().rev() {
+            state.actual_reads.read("binding", &reference.binding_id);
             let evaluation = resolver.resolve_binding(&reference.binding_id, state);
             let value = match evaluation {
                 ScalarEvaluation::Ok {
@@ -1816,6 +1818,7 @@ mod tests {
 
     fn geometry_state(element: Value) -> EvaluationState {
         EvaluationState {
+            actual_reads: Default::default(),
             local_loop_inspection: None,
             effective_style: Default::default(),
             completed_transformation_recipe_indices: std::collections::HashSet::new(),
@@ -1883,6 +1886,7 @@ mod tests {
 
     fn state(element: Value) -> EvaluationState {
         EvaluationState {
+            actual_reads: Default::default(),
             local_loop_inspection: None,
             effective_style: Default::default(),
             completed_transformation_recipe_indices: std::collections::HashSet::new(),

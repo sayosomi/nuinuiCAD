@@ -1345,6 +1345,7 @@ mod tests {
 
     fn empty_evaluation_state() -> EvaluationState {
         EvaluationState {
+            actual_reads: Default::default(),
             local_loop_inspection: None,
             effective_style: Default::default(),
             elements: Vec::new(),

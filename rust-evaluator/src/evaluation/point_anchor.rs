@@ -312,7 +312,7 @@ pub(super) fn point_anchor_or_error_with_coordinate_evaluator(
                 mapped_member_index,
                 runtime_generation,
             };
-            let Some(geometry) = state.computed_geometry_values.get(&occurrence) else {
+            let Some(geometry) = state.read_geometry_value(&occurrence) else {
                 // A missing immutable input fails its consuming drawable just
                 // like an unavailable drawable input. Module atomicity and
                 // dependent suppression use this exact owner diagnostic.

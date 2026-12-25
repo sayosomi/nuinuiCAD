@@ -34,6 +34,7 @@ export const runtimePublicationFields = {
   evaluatedElementIds: { role: "runtime-control", collection: "set", wireIdentity: "self", legacyCardinality: true, validation: "primitive", required: true },
   evaluationLimitIndex: { role: "runtime-control", collection: "scalar", validation: "primitive", required: true },
   effectiveVisibleElementIds: { role: "runtime-control", collection: "set", wireIdentity: "self", legacyCardinality: true, validation: "primitive", required: true },
+  calculationOnlyElementIds: { role: "runtime-control", collection: "set", wireIdentity: "self", legacyCardinality: true, validation: "primitive" },
   effectiveEnabledElementIds: { role: "runtime-control", collection: "set", wireIdentity: "self", legacyCardinality: true, validation: "primitive", required: true },
   effectiveDrawingModifierStrokes: { role: "geometry", collection: "map", wireIdentity: "elementId", legacyCardinality: true, validation: "finite-wire" },
   effectiveDrawingModifierResolutions: { role: "inspection", collection: "map", wireIdentity: "elementId", validation: "specialized-decoder" },

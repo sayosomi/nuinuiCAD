@@ -50,6 +50,7 @@ export type ScalarIterationInspectionObserver = {
  */
 export type ScalarBindingResolver = {
   resolveBinding: (bindingId: BindingId) => ScalarEvaluation;
+  peekBinding?:(bindingId:BindingId)=>ScalarEvaluation|undefined;
   forIteration?: (
     activeIterationBindingIds: ReadonlySet<BindingId>,
     binders: ReadonlyMap<BindingId, ScalarEvaluation>,
@@ -97,6 +98,7 @@ export type LinearScalarBindingResolver = {
   ) => void;
   registerConditionalResult: (ownerStatementId: string, branch: "then" | "else" | null) => void;
   resolveBinding: (bindingId: BindingId) => ScalarEvaluation;
+  peekBinding?:(bindingId:BindingId)=>ScalarEvaluation|undefined;
   resolveGeometryCollectionEndpoint?: ScalarBindingResolver["resolveGeometryCollectionEndpoint"];
   resolveCollectionIndex?: ScalarBindingResolver["resolveCollectionIndex"];
   resolveCollectionRecordField?: ScalarBindingResolver["resolveCollectionRecordField"];
@@ -116,6 +118,7 @@ export type LinearScalarBindingResolver = {
 
 export type DocumentGeometryRuntime = {
   /** Exact generated identity of the currently executing lexical frame. */
+  actualReads?: import("../scalars/actualReads").ActualReads;
   currentFrameElementIds?:()=>ReadonlyMap<ElementId,ElementId>;
   resolveIterationRecord?: (valueId: string) => ScalarProgramCollectionSnapshot | undefined;
   resolveIterationGeometryProperty?: (
@@ -149,6 +152,7 @@ const geometrySnapshotFor = (
   elementId: ElementId,
   stagePath: readonly string[] | undefined
 ): ComputedGeometry | undefined => {
+  geometry.actualReads?.stage(elementId, stagePath);
   if (!stagePath || stagePath.length === 0 || (stagePath.length === 1 && stagePath[0] === "final")) {
     return geometry.computedGeometry.get(elementId);
   }
@@ -298,10 +302,11 @@ export const resolveDocumentGeometryProperty = (
     target: Extract<ScalarExpressionResolvedGeometryTarget, { kind: "geometryCollectionIndex" }>,
     index: number,
     sourceOrder: number
-  ) => GeometryCollectionEndpointLookupResult
+  ) => GeometryCollectionEndpointLookupResult,
  ): ScalarEvaluation => {
   currentFrameElementIds ??= geometry.currentFrameElementIds?.();
   if(reference.elementId&&currentFrameElementIds?.has(reference.elementId))reference={...reference,elementId:currentFrameElementIds.get(reference.elementId)!};
+  if (reference.elementId) geometry.actualReads?.read(`element:${reference.elementId}`);
   if (reference.geometryValueBinderId !== undefined && geometry.resolveIterationGeometryProperty) {
     return geometry.resolveIterationGeometryProperty(reference, sourceOrder);
   }
@@ -400,6 +405,7 @@ export const resolveDocumentGeometryProperty = (
       : { status: "error", type: reference.type, issueCode: "evaluation-geometry-property-unavailable" };
   }
   if (reference.geometryCarryBindingId) {
+    geometry.actualReads?.read(`binding:${reference.geometryCarryBindingId}`);
     const target = geometry.geometryCarryValues?.get(reference.geometryCarryBindingId);
     if (!target || target.kind === "unavailable") {
       return { status: "error", type: reference.type, issueCode: "evaluation-geometry-property-unavailable" };
@@ -438,6 +444,7 @@ export const resolveDocumentGeometryProperty = (
       resolveOccurrenceIndex
     );
     if (!row) return { status: "error", type: reference.type, issueCode: "evaluation-geometry-property-unavailable" };
+    geometry.actualReads?.read(`element:${row.generatedElementId}`);
     const computed = geometrySnapshotFor(geometry, row.generatedElementId, reference.stagePath);
     if (!computed) return { status: "error", type: reference.type, issueCode: "evaluation-geometry-property-unavailable" };
     if (reference.type.kind === "number") {
@@ -458,6 +465,7 @@ export const resolveDocumentGeometryProperty = (
       : { status: "error", type: reference.type, issueCode: "evaluation-geometry-property-unavailable" };
   }
   if (reference.geometryValueOccurrence) {
+    geometry.actualReads?.read(`geometry-value:${geometryValueOccurrenceKey(reference.geometryValueOccurrence)}`);
     const entry = geometry.computedGeometryValues?.get(geometryValueOccurrenceKey(reference.geometryValueOccurrence));
     if (!entry) return { status: "error", type: reference.type, issueCode: "evaluation-geometry-property-unavailable" };
     if (reference.type.kind === "number") {
@@ -711,6 +719,7 @@ const resolveDocumentGeometryCollectionEndpoint = (
   environmentFor: (sourceOrder: number) => ScalarEvaluationEnvironment,
   sourceOrder: number
 ): GeometryCollectionEndpointLookupResult => {
+  geometry.actualReads?.read(`binding:${target.collectionValueId}`);
   const node = geometry.geometryCollectionNodesByValueId?.get(target.collectionValueId);
   if (!node) return { kind: "error", issueCode: "evaluation-collection-index-unavailable" };
   let rangeSourceIssue: string | undefined;
@@ -805,12 +814,14 @@ export const resolveDocumentGeometryTarget = (
   resolveOccurrenceIndex?: OccurrenceIndexResolver
 ): GeometryBuiltinTargetLookupResult | undefined => {
   if (target.kind === "geometryCarry") {
+    geometry.actualReads?.read(`binding:${target.bindingId}`);
     const carried = geometry.geometryCarryValues?.get(target.bindingId);
     if (target.pointKey === undefined || !carried || carried.kind === "unavailable") return carried;
     return resolveDerivedPoint(carried, target.pointKey, new Map(geometry.elementsById)) ?? undefined;
   }
   if (target.kind === "geometryValue") {
     const key = geometryValueOccurrenceKey(target.occurrence);
+    geometry.actualReads?.read(`geometry-value:${key}`);
     const entry = geometry.computedGeometryValues?.get(key);
     if (!entry) {
       // Only explicit absence is a successful optional read. Ordinary builtin
@@ -826,6 +837,7 @@ export const resolveDocumentGeometryTarget = (
     const exact=target.index===null?geometry.currentFrameElementIds?.().get(target.templateElementId):undefined;
     const row = exact?{generatedElementId:exact}:generatedOccurrenceRowFor(geometry, target.templateElementId, target.index, sourceOrder, resolveOccurrenceIndex);
     if (!row) return undefined;
+    geometry.actualReads?.read(`element:${row.generatedElementId}`);
     if (geometry.activities.get(row.generatedElementId)?.activity === "disabled") {
       return { kind: "unavailable", reason: "disabled" };
     }
@@ -835,6 +847,7 @@ export const resolveDocumentGeometryTarget = (
     return resolveDerivedPoint(computed, target.pointKey, new Map(geometry.elementsById)) ?? undefined;
   }
   const elementId=geometry.currentFrameElementIds?.().get(target.statementId)??target.statementId;
+  geometry.actualReads?.read(`element:${elementId}`);
   if (!geometry.elementsById.has(elementId)) return undefined;
   if (geometry.activities.get(elementId)?.activity === "disabled") {
     return { kind: "unavailable", reason: "disabled" };
@@ -899,7 +912,7 @@ export const createDocumentScalarBindingResolver = (
     resolveGeometryCollectionEndpoint,
     geometry?.serviceGeometryDemand,
     capture,
-    { statements, resolveIterationRecord: geometry?.resolveIterationRecord, ...(iteration ? { iteration } : {}) }
+    { statements, actualReads: geometry?.actualReads, resolveIterationRecord: geometry?.resolveIterationRecord, ...(iteration ? { iteration } : {}) }
   );
   const evaluator = makeEvaluator(inspection);
   const collectionResolver = evaluator.collectionResolver;
@@ -918,6 +931,7 @@ export const createDocumentScalarBindingResolver = (
 
   return {
     resolveBinding: evaluator.resolve,
+    peekBinding:evaluator.peek,
     forIteration: (activeIterationBindingIds, binders, observer) => {
       if (![...activeIterationBindingIds].some(owner => iterationOwners.has(owner))) return evaluator.resolve;
       return makeEvaluator(observer?.capture, {
@@ -1014,17 +1028,22 @@ export const createDocumentLinearScalarBindingResolver = (
     getEarlyDependencyVersionIds,
     geometry?.serviceGeometryDemand,
     inspection,
-    geometry?.resolveIterationRecord
+    geometry?.resolveIterationRecord,
+    geometry?.actualReads
   );
   const collectionResolver = createScalarProgramCollectionResolver(
     { collectionValues },
-    evaluator.resolveCurrent,
+    geometry?.actualReads ? id => {
+      geometry.actualReads!.read(`binding:${id}`);
+      return evaluator.resolveCurrent(id);
+    } : evaluator.resolveCurrent,
     resolveGeometryProperty,
     resolveGeometryTarget,
     resolveGeometryCollectionLength,
     (valueId, sourceOrder, snapshots) => (snapshots ? undefined : geometry?.resolveIterationRecord?.(valueId)) ??
       evaluator.resolveCollectionSnapshot(valueId, sourceOrder),
-    resolveGeometryCollectionEndpoint
+    resolveGeometryCollectionEndpoint,
+    geometry?.actualReads
   );
   const evaluateOccurrenceIndex = (expression: TypedScalarExpression, sourceOrder: number,
     observeIndex?: OccurrenceIndexObserver): ScalarEvaluation => evaluateTypedExpression(expression, {
@@ -1051,6 +1070,7 @@ export const createDocumentLinearScalarBindingResolver = (
     ),
     registerConditionalResult: evaluator.registerConditionalResult,
     resolveBinding: evaluator.resolveCurrent,
+    peekBinding:evaluator.peekCurrent,
     resolveGeometryCollectionEndpoint,
     ...(collectionResolver ? {
       resolveCollectionIndex: (collectionValueId, index, elementType, collectionLength, targetSourceOrder, sourceOrder) =>

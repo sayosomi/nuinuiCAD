@@ -23,7 +23,8 @@ const observe = (request: object, prepared = point(), raw = payload(), current =
 
 describe("runtime publication evidence (consistency, not edit authority)", () => {
   it("covers the full typed wire and result field inventory, including scalar versions and modifier inspection", () => {
-    expect(Object.keys(runtimePublicationFields)).toHaveLength(28);
+    expect(Object.keys(runtimePublicationFields)).toHaveLength(29);
+    expect(runtimePublicationFields.calculationOnlyElementIds).toEqual({ role: "runtime-control", collection: "set", wireIdentity: "self", legacyCardinality: true, validation: "primitive" });
     expect(runtimePublicationFields.computedScalarBindingVersions).toEqual({ role: "value", collection: "map", wireIdentity: "versionId", validation: "specialized-decoder" });
     expect(runtimePublicationFields.effectiveDrawingModifierResolutions.role).toBe("inspection");
     expect(runtimePublicationFields.labelPresentation.role).toBe("presentation");
@@ -68,6 +69,16 @@ describe("runtime publication evidence (consistency, not edit authority)", () =>
       expect(() => decodeRuntimePublicationWithLegacyCardinality(raw)).toThrow("Duplicate structured Pick publication");
     }
   );
+
+  it("preserves calculation-only occurrence identity and rejects duplicate sparse IDs", () => {
+    const raw: EvaluationPayload = { ...payload(), calculationOnlyElementIds: ["p"] };
+    expect(inspectRuntimePublication(raw).status).toBe("decoded");
+    const decoded = evaluationPayloadToResult(raw);
+    expect(decoded.calculationOnlyElementIds).toEqual(new Set(["p"]));
+    expect(validateDecodedRuntimePublication(decoded)).toEqual({status:"valid-decoded-publication"});
+    expect(inspectRuntimePublication({ ...raw, calculationOnlyElementIds: ["p","p"] }))
+      .toEqual({ status: "duplicate-publication", field: "calculationOnlyElementIds" });
+  });
 
   it("requires lossless canonical wire wrappers for every ordinary map channel",()=>{
     const raw:EvaluationPayload={...payload(),

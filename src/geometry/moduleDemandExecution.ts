@@ -50,6 +50,10 @@ export const createModuleDemandExecution=(options:EvaluateElementsOptions,elemen
   const groupsByOwner=new Map([...(options.conditionalOwnerStatementIdByElementId??[]),
     ...(options.moduleConditionalOwnerStatementIdByElementId??[])].map(([element,owner])=>[owner,element]));
   const versionByBinding=new Map<string,string>();
+  const atomicGlobalBindings=new Set((options.bindingVersions?.versions??[]).filter(version=>!version.control.ownerChain.length).map(version=>version.bindingId));
+  if(!options.bindingVersions)for(const statement of options.scalarProgram?.statements??[])if(!statement.iterationOwnerBindingId)atomicGlobalBindings.add(statement.bindingId);
+  const scalarCarryIds=new Set([...(options.bindingVersions?.immutableForGroups?.values()??[])].flatMap(plan=>plan.carries.map(carry=>carry.bindingId)));
+  let atomicDemandByInstance=new Map<ElementId,Set<string>>();
   for(const version of options.bindingVersions?.versions??[]){
     const key=`binding:${version.bindingId}`,versionId=`version:${version.id}`;
     knownLeaves.add(key);knownLeaves.add(versionId);
@@ -321,6 +325,12 @@ export const createModuleDemandExecution=(options:EvaluateElementsOptions,elemen
       [...endpoints].some(endpoint=>!previousFrames.get(owner)?.get(ordinal)?.has(endpoint)))).map(([owner])=>owner);
     expandedFrameDemandOwners=[...new Set([...expandedFrameDemandOwners,...changedFrameOwners])];changedFrameOwners.clear();
     projection={...result,endpointIds:allEndpoints};
+    atomicDemandByInstance=new Map();
+    for(const [id,owner] of bindingOwners){
+      const key=`binding:${id}`;
+      if(!(atomicGlobalBindings.has(id)&&allEndpoints.has(key))&&!(scalarCarryIds.has(id)&&result.endpointIds.has(key)))continue;
+      const list=atomicDemandByInstance.get(owner)??new Set<string>();list.add(id);atomicDemandByInstance.set(owner,list);
+    }
     requestedInstances=new Set(result.completionWaits.map(edge=>edge.to.id.slice("module-occurrence:".length)));
     const neededBindings=demandedBindings();requiredBindingIds=neededBindings;
     for(const snapshot of sparseSnapshots){
@@ -334,6 +344,21 @@ export const createModuleDemandExecution=(options:EvaluateElementsOptions,elemen
   };
   return {
     sparseInstanceIds:sparse,sparseBindingIds:sparseBindings,demandedBindings,refresh,
+    calculationOnlyElementIds:(rows:readonly ForGroupGeneratedRow[])=>new Set([...sparseElements,...rows.filter(row=>sparseElements.has(row.templateElementId)).map(row=>row.generatedElementId)]),
+    atomicScalarBindings:(id:ElementId)=>atomicDemandByInstance.get(id)??new Set<string>(),
+    allowsWithdrawalEndpoint:(endpoint:TypedDependencyEdge["from"])=>{
+      const key=typedDependencyEndpointId(endpoint);
+      if(endpoint.kind==="module-occurrence"){
+        const id=endpoint.id.replace(/^module-occurrence:/,"");
+        return !sparse.has(id)||requestedInstances.has(id);
+      }
+      if(endpoint.kind==="element"&&sparse.has(endpoint.id))return requestedInstances.has(endpoint.id);
+      const owner=endpoint.kind==="element"?endpoint.id:
+        endpoint.kind==="style-property"||endpoint.kind==="geometry-stage"||endpoint.kind==="transformation-recipe"?endpoint.ownerId:undefined;
+      const isSparse=owner!==undefined?sparseElements.has(owner):endpoint.kind==="binding"?sparseBindings.has(endpoint.id):
+        endpoint.kind==="version"?sparseBindings.has(endpoint.bindingId):endpoint.kind==="geometry-value"&&valuePaths.has(key);
+      return !isSparse||endpointDemanded(key);
+    },
     requestsInstance:(id:ElementId)=>!sparse.has(id)||requestedInstances.has(id),
     allowsElement:(id:ElementId)=>!pendingGenerationEndpoints.has(`element:${id}`)&&(!sparseElements.has(id)||sparse.has(id)||endpointDemanded(`element:${id}`)),
     frameDemands:(owner:ElementId)=>frameDemands.get(owner),
@@ -399,6 +424,9 @@ export const createModuleDemandExecution=(options:EvaluateElementsOptions,elemen
       return !sparse||endpointDemanded(`transformation-recipe:recipe:${recipe.id}`);
     },
     allowsGenerated:(owner:ElementId,template:ElementId,ordinal:number,path:readonly ForGroupGeneratedOccurrenceStep[],rows:readonly ForGroupGeneratedRow[],runtimeOwner=owner)=>{
+      // An indexed consumer does not make an ordinary loop sparse. Its
+      // other statements can feed later carry commits, including nested loops.
+      if (!sparseElements.has(owner)) return true;
       if(frameDemands.has(runtimeOwner))return frameDemands.get(runtimeOwner)!.get(ordinal)?.has(`element:${template}`)===true;
       let nestedCandidate=false;
       for(const request of nestedFrames){

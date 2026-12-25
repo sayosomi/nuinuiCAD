@@ -156,6 +156,7 @@ fn arc(id: &str, start_angle_deg: f64, end_angle_deg: f64, direction: Option<&st
 
 fn state_with_element(id: &str, element: Value) -> EvaluationState {
     EvaluationState {
+        actual_reads: Default::default(),
         local_loop_inspection: None,
         effective_style: Default::default(),
         completed_transformation_recipe_indices: std::collections::HashSet::new(),

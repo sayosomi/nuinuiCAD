@@ -336,7 +336,10 @@ impl<'a> ForGroupExecutionRuntime<'a> {
             .is_some_and(|id| self.effective_visible_element_ids.contains(id));
         let input_binding_ids =
             resolver.generated_input_binding_ids_for_group(&template_for_group_id);
-        let nested_frames = self.module_demand.and_then(|demand| {
+        let sparse = self
+            .module_demand
+            .filter(|demand| demand.is_sparse_template(&template_for_group_id));
+        let nested_frames = sparse.and_then(|demand| {
             demand.nested_frame_demands(
                 &template_for_group_id,
                 ancestor_occurrence_path,
@@ -354,7 +357,7 @@ impl<'a> ForGroupExecutionRuntime<'a> {
             self.branch_selections,
             loop_id.as_deref().map(|id| (id, &owned_template_ids)),
             ancestor_element_id_map,
-            self.module_demand
+            sparse
                 .and_then(|demand| {
                     demand.frame_demands(loop_id.as_deref().unwrap_or(&template_for_group_id))
                 })
@@ -533,13 +536,9 @@ impl<'a> ForGroupExecutionRuntime<'a> {
             if let Some(journal) = state.schedule_journal.as_mut() {
                 journal.generated_row(&row);
             }
-            if !self
+            if self
                 .module_demand
-                .is_some_and(|demand| demand.is_sparse_template(&row.template_element_id))
-                || !state
-                    .for_group_generated_rows
-                    .iter()
-                    .any(|existing| existing.generated_element_id == row.generated_element_id)
+                .map_or(true, |demand| demand.register_row(&row))
             {
                 state.for_group_generated_rows.push(row);
             }
@@ -559,6 +558,7 @@ impl<'a> ForGroupExecutionRuntime<'a> {
         let Some(generated_id) = element_id(&generated_element) else {
             return Ok(ForGroupExecutionRunOutcome::Completed);
         };
+        let _consumer = state.actual_reads.enter("element", &generated_id);
         if self.module_demand.is_some() && state.computed_geometry.contains_key(&generated_id) {
             return Ok(ForGroupExecutionRunOutcome::Completed);
         }
@@ -658,6 +658,14 @@ impl<'a> ForGroupExecutionRuntime<'a> {
             self.effective_enabled_order.push(generated_id.clone());
         }
         let loop_binding_resolver = resolver.for_group_binding_resolver(environment);
+        // Publication only. Never feed these reads back into frame admission.
+        if let (Some(demand), Some(graph)) = (self.module_demand, self.dependency_graph) {
+            demand.record_generated_reads(
+                &generated_id,
+                graph.generated_inputs(&template_id, ancestor_element_id_map),
+            );
+        }
+        let mut range_read = None;
         if let Some(entries) = self.numeric_entries_by_element_id.get(&template_id) {
             // These IDs belong only to the enclosing generic occurrence, not to
             // an ordered frame. Give an already-admitted drawable read the same
@@ -674,6 +682,8 @@ impl<'a> ForGroupExecutionRuntime<'a> {
                 &loop_binding_resolver as &dyn ScalarDocumentBindingResolver,
                 |ancestors| ancestors,
             );
+            let _controls =
+                super::for_group::range_control_scope(&generated_element, state, &mut range_read);
             let outcome = if GENERATED {
                 if let Some(selection) = selected_legacy
                     .as_ref()
@@ -820,6 +830,7 @@ impl<'a> ForGroupExecutionRuntime<'a> {
                 &local_variables,
                 Some(&loop_binding_resolver),
                 nested_source_order,
+                range_read,
                 state,
             ) else {
                 return Ok(ForGroupExecutionRunOutcome::Completed);

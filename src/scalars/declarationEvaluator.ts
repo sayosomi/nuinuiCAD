@@ -67,6 +67,7 @@ export type LazyScalarProgramEvaluator = {
    * transient unavailable geometry result remains retryable.
    */
   resolve: (bindingId: BindingId) => ScalarEvaluation;
+  peek:(bindingId:BindingId)=>ScalarEvaluation|undefined;
   collectionResolver?: ScalarProgramCollectionResolver;
 };
 
@@ -142,7 +143,8 @@ export const createScalarProgramCollectionResolver = (
     sourceOrder: number,
     collectionCarrySnapshots?: ReadonlyMap<string, ScalarProgramCollectionSnapshot>
   ) => ScalarProgramCollectionSnapshot | undefined,
-  resolveGeometryCollectionEndpoint?: GeometryCollectionEndpointResolver
+  resolveGeometryCollectionEndpoint?: GeometryCollectionEndpointResolver,
+  reads?: import("./actualReads").ActualReads
 ): ScalarProgramCollectionResolver | undefined => {
   if (!program.collectionValues?.length && !resolveGeometryProperty && !resolveGeometryTarget) return undefined;
   const valuesById = new Map((program.collectionValues ?? []).map((value) => [value.valueId, value] as const));
@@ -169,6 +171,7 @@ export const createScalarProgramCollectionResolver = (
     const snapshot = resolveCollectionSnapshot?.(collectionValueId, sourceOrder, collectionCarrySnapshots);
     if (!snapshot) return { valueId: collectionValueId, localBindings, collectionCarrySnapshots };
     const merged = new Map(localBindings);
+    reads?.collectionContext(collectionValueId, localBindings, merged);
     if (collectionCarrySnapshots) {
       // A lazy value captured this older generation together with its scalar
       // closure. When traversal enters that generation, its bindings shadow the
@@ -621,6 +624,7 @@ export const createScalarProgramCollectionResolver = (
     const member = collection.members[index];
     if (!member) return { status: "error", type: elementType, issueCode: "evaluation-collection-index-invalid" };
     if (member.kind === "record") return { status: "error", type: elementType, issueCode: "evaluation-runtime-value-type-mismatch" };
+    if (member.kind === "binding") reads?.readMember(localBindings, member.bindingId);
     const value = member.kind === "literal"
       ? { status: "ok" as const, type: member.type, value: member.value }
       : localBindings.get(member.bindingId) ?? resolveBinding(member.bindingId);
@@ -683,6 +687,7 @@ export const createLazyScalarProgramEvaluator = (
   serviceGeometryDemand?: GeometryMaterializationService,
   inspection?: ScalarInspectionCapture,
   context?: {
+    actualReads?: import("./actualReads").ActualReads;
     statements: ReadonlyMap<BindingId, ScalarProgramStatement>;
     resolveIterationRecord?: (valueId: string) => ScalarProgramCollectionSnapshot | undefined;
     iteration?: {
@@ -693,6 +698,9 @@ export const createLazyScalarProgramEvaluator = (
   }
 ): LazyScalarProgramEvaluator => {
   const iteration = context?.iteration;
+  const reads = context?.actualReads;
+  const frameId = iteration && reads?.frame();
+  const endpoint = (id: BindingId) => frameId ? `binding:frame:${frameId}:${id}` : `binding:${id}`;
   const statementByBindingId = context?.statements ??
     new Map(program.statements.map(statement => [statement.bindingId, statement]));
 
@@ -711,7 +719,10 @@ export const createLazyScalarProgramEvaluator = (
     const observeGeometryProperty = capture?.geometryPropertyLookup;
     const environment: ScalarEvaluationEnvironment = {
       ...(capture ? { onExpressionEvaluated: capture.observe } : {}),
-      lookupBinding: resolve,
+      lookupBinding: reads ? id => {
+        reads.read(statementByBindingId.get(id)?.iterationOwnerBindingId ? endpoint(id) : `binding:${id}`);
+        return resolve(id);
+      } : resolve,
       ...(resolveGeometryProperty ? { lookupGeometryProperty: (reference) => resolveGeometryProperty(reference, statement.sourceOrder) } : {}),
       ...(resolveGeometryTarget ? { lookupGeometryTarget: (target) => resolveGeometryTarget(target, statement.sourceOrder) } : {}),
       ...(resolveGeometryCollectionEndpoint
@@ -732,13 +743,14 @@ export const createLazyScalarProgramEvaluator = (
   };
 
   const resolve = (bindingId: BindingId): ScalarEvaluation => {
-    const cached = cache.get(bindingId) ?? requestResults.get(bindingId);
-    if (cached) return cached;
     const statement = statementByBindingId.get(bindingId);
     const owner = statement?.iterationOwnerBindingId;
     if (iteration && (!owner || !iteration.activeIterationBindingIds.has(owner))) {
       return iteration.lookupOutsideFrame(bindingId);
     }
+    if (iteration) reads?.read(endpoint(bindingId));
+    const cached = cache.get(bindingId) ?? requestResults.get(bindingId);
+    if (cached) return cached;
     if (!statement || (owner && !iteration)) {
       return { status: "error", type: statement?.declaration.declaredType ?? { kind: "number" },
         issueCode: "evaluation-binding-unavailable", bindingId };
@@ -754,7 +766,9 @@ export const createLazyScalarProgramEvaluator = (
     try {
       for (;;) {
         const frame = frames[frames.length - 1]!;
-        const step = frame.expression.next();
+        const step = reads
+          ? reads.within(endpoint(frame.statement.bindingId), () => frame.expression.next())
+          : frame.expression.next();
         if (!step.done) {
           if (step.value instanceof GeometryMaterializationDemand) {
             if (!serviceGeometryDemand) throw step.value;
@@ -790,7 +804,7 @@ export const createLazyScalarProgramEvaluator = (
     resolveGeometryCollectionEndpoint
   );
 
-  return { resolve, ...(collectionResolver ? { collectionResolver } : {}) };
+  return { resolve,peek:bindingId=>cache.get(bindingId), ...(collectionResolver ? { collectionResolver } : {}) };
 };
 
 /**

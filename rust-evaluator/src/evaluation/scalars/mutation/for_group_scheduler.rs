@@ -136,6 +136,7 @@ impl ScalarMutationResolver<'_> {
         let mut seen = HashSet::new();
         let node = match source {
             ValidatedImmutableGeometryCollectionSource::Value(value_id) => {
+                state.actual_reads.read("binding", value_id);
                 seen.insert(value_id.clone());
                 nodes.get(value_id)?.as_ref()
             }
@@ -173,6 +174,7 @@ impl ScalarMutationResolver<'_> {
             mapped_member_index: None,
             runtime_generation: None,
         };
+        state.actual_reads.geometry_slot(&occurrence);
         state.computed_geometry_values.insert(
             occurrence.clone(),
             geometry_builtin_runtime_target_value(value),
@@ -276,6 +278,7 @@ impl ScalarMutationResolver<'_> {
         module_demand: Option<&crate::evaluation::module_demand::ModuleDemandExecution>,
     ) -> Result<(), ForGroupExecutionError> {
         let mut seed_receipt = state.schedule_journal.is_some().then(Vec::new);
+        let mut seeds = Vec::new();
         for carry in self.immutable_carries_for(owner_statement_id) {
             if !self.module_binding_is_demanded(&carry.binding_id)
                 || module_demand.is_some_and(|demand| {
@@ -293,6 +296,7 @@ impl ScalarMutationResolver<'_> {
                 )?;
                 continue;
             }
+            let _scope = state.actual_reads.carry(&carry.binding_id, &mut seeds);
             let initial = self.evaluate_for_group(
                 &carry.initializer,
                 &carry.declared_type,
@@ -327,6 +331,12 @@ impl ScalarMutationResolver<'_> {
                     collection_receipt.push(json!({"bindingId":carry.binding_id,"valueId":carry.collection_value_id,
                         "selectedValueId":carry.initializer_value_id,"localBindings":[],"status":"value"}));
                 }
+                let _scope = state
+                    .actual_reads
+                    .carry(&carry.collection_value_id, &mut seeds);
+                state
+                    .actual_reads
+                    .read("binding", &carry.initializer_value_id);
                 self.collection_carry_snapshots.insert(
                     carry.collection_value_id.clone(),
                     CollectionCarrySnapshot {
@@ -338,6 +348,9 @@ impl ScalarMutationResolver<'_> {
                 );
             }
             let resolver = self.for_group_binding_resolver(environment);
+            if !plan.geometry_carries.is_empty() || !plan.geometry_collection_carries.is_empty() {
+                state.actual_reads.geometry_carry_owner(runtime_owner_id);
+            }
             for carry in &plan.geometry_carries {
                 if !self.module_binding_is_demanded(&carry.binding_id)
                     || module_demand.is_some_and(|demand| {
@@ -347,6 +360,7 @@ impl ScalarMutationResolver<'_> {
                     self.remove_geometry_carry_value(state, &carry.binding_id);
                     continue;
                 }
+                let _scope = state.actual_reads.carry(&carry.binding_id, &mut seeds);
                 let mut target = None;
                 let resolved = resolve_for_group_geometry_carry_target_with_receipt(
                     state,
@@ -374,6 +388,9 @@ impl ScalarMutationResolver<'_> {
                         .remove(&carry.collection_value_id);
                     continue;
                 }
+                let _scope = state
+                    .actual_reads
+                    .carry(&carry.collection_value_id, &mut seeds);
                 let captured = self.geometry_collection_source_node(
                     &carry.initializer,
                     &state.geometry_collection_nodes,
@@ -407,6 +424,7 @@ impl ScalarMutationResolver<'_> {
                 );
             }
         }
+        state.actual_reads.commit_carries(seeds);
         Ok(())
     }
 
@@ -445,6 +463,7 @@ impl ScalarMutationResolver<'_> {
                 generation
             });
         let carries = self.immutable_carries_for(owner_statement_id);
+        let mut commits = Vec::new();
         let mut next_values = Vec::with_capacity(carries.len());
         for carry in carries {
             if !self.module_binding_is_demanded(&carry.binding_id)
@@ -454,6 +473,7 @@ impl ScalarMutationResolver<'_> {
             {
                 continue;
             }
+            let _scope = state.actual_reads.carry(&carry.binding_id, &mut commits);
             let next = self.evaluate_for_group(
                 &carry.next_expression,
                 &carry.declared_type,
@@ -493,28 +513,35 @@ impl ScalarMutationResolver<'_> {
                     })
                 })
                 .map(|carry| {
-                    (
-                        carry.collection_value_id.clone(),
-                        resolve_collection_carry_snapshot_with_context(
-                            &carry.next_value_id,
-                            collection_snapshot.as_ref(),
-                            collection_snapshot.clone(),
-                            &self.program.collection_values,
-                            &iteration_bindings,
-                            |expression, source_order, local_bindings| {
-                                let resolver = ForGroupExecutionBindingResolverWithLocals {
-                                    resolver: &resolver,
-                                    local_bindings,
-                                };
-                                evaluate_document_typed_expression(
-                                    expression,
-                                    &resolver,
-                                    state,
-                                    Some(source_order),
-                                )
-                            },
-                        ),
-                    )
+                    let _scope = state
+                        .actual_reads
+                        .carry(&carry.collection_value_id, &mut commits);
+                    let snapshot = resolve_collection_carry_snapshot_with_context(
+                        &carry.next_value_id,
+                        collection_snapshot.as_ref(),
+                        collection_snapshot.clone(),
+                        &self.program.collection_values,
+                        &iteration_bindings,
+                        |id| state.actual_reads.forward_collection(id),
+                        |expression, source_order, local_bindings| {
+                            let resolver = ForGroupExecutionBindingResolverWithLocals {
+                                resolver: &resolver,
+                                local_bindings,
+                            };
+                            evaluate_document_typed_expression(
+                                expression,
+                                &resolver,
+                                state,
+                                Some(source_order),
+                            )
+                        },
+                    );
+                    if let Some(value) = &snapshot {
+                        state
+                            .actual_reads
+                            .capture_bindings(value.local_bindings.keys());
+                    }
+                    (carry.collection_value_id.clone(), snapshot)
                 })
                 .collect::<Vec<_>>()
         };
@@ -577,6 +604,7 @@ impl ScalarMutationResolver<'_> {
             .geometry_carries
             .iter().filter(|carry|self.module_binding_is_demanded(&carry.binding_id)&&module_demand.map_or(true,|demand|demand.allows_carry_next(runtime_owner_id,ordinal,&carry.binding_id)))
             .map(|carry| {
+                let _scope = state.actual_reads.carry(&carry.binding_id,&mut commits);
                 let selected_plan = self.select_geometry_carry_target(
                     &carry.next,
                     &snapshot_resolver,
@@ -592,6 +620,7 @@ impl ScalarMutationResolver<'_> {
                         geometry_type,
                         construction,
                     }) => {
+                        state.actual_reads.carry_geometry(occurrence);
                         state.computed_geometry_values.remove(occurrence);
                         state.geometry_value_errors.retain(|error| &error.occurrence != occurrence);
                         evaluate_geometry_value_program_parts(
@@ -810,6 +839,9 @@ impl ScalarMutationResolver<'_> {
                 })
             })
             .map(|carry| {
+                let _scope = state
+                    .actual_reads
+                    .carry(&carry.collection_value_id, &mut commits);
                 (
                     carry,
                     self.geometry_collection_source_node(
@@ -848,6 +880,7 @@ impl ScalarMutationResolver<'_> {
             }
         }
         drop(snapshot_resolver);
+        state.actual_reads.commit_carries(commits);
         if OBSERVE_GRAPH_CARRY {
             if let (Some(next), Some(witness)) =
                 (selected_next, self.graph_carry_inspection.as_mut())
@@ -894,6 +927,8 @@ impl ScalarMutationResolver<'_> {
         graph: &ConditionalDependencyGraph,
         branch_selections: &HashMap<String, String>,
         loop_bindings: &HashMap<String, usize>,
+        ordinary_frame: bool,
+        has_inputs: bool,
         executed: &mut HashSet<usize>,
         endpoint_id: String,
         source_order: usize,
@@ -904,7 +939,7 @@ impl ScalarMutationResolver<'_> {
             return Ok(());
         }
         // Resolve guards against this iteration, then release only the
-        // canonical prerequisite closure containing an authored input.
+        // canonical prerequisite closure. Sparse frames retain input-only release.
         enum Visit {
             Dependencies(String, usize),
             Enter(usize),
@@ -925,6 +960,7 @@ impl ScalarMutationResolver<'_> {
                         let (bindings, pending) = graph.frame_direct_binding_dependencies(
                             &endpoint,
                             branch_selections,
+                            has_inputs,
                             |expression, locals| {
                                 self.evaluate_frame_expression(
                                     expression,
@@ -986,7 +1022,7 @@ impl ScalarMutationResolver<'_> {
                     }
                 }
             }
-            if !reaches_input || ordered.is_empty() {
+            if (!ordinary_frame && !reaches_input) || ordered.is_empty() {
                 break;
             }
             for index in ordered {
@@ -1039,6 +1075,7 @@ impl ScalarMutationResolver<'_> {
         ) -> Result<ForGroupExecutionRunOutcome, ForGroupExecutionError>,
     {
         let PreparedForGroupIterations {
+            member_reads,
             range_bounds: _,
             iteration_values,
             iteration_value_overrides,
@@ -1081,19 +1118,21 @@ impl ScalarMutationResolver<'_> {
                 request.set_ordered_const_proof(proven);
             }
         }
-        let loop_bindings: HashMap<String, usize> = if dependency_graph.is_some()
-            && loop_versions.iter().any(|&index| {
-                self.program.versions[index]
-                    .binding_id
-                    .starts_with("binding:numeric-construction-input:")
-            }) {
-            loop_versions
-                .iter()
-                .map(|&index| (self.program.versions[index].binding_id.clone(), index))
-                .collect()
-        } else {
-            HashMap::new()
-        };
+        let ordinary_frame = module_demand.is_some() && frame_demands.is_none();
+        let has_inputs = loop_versions.iter().any(|&index| {
+            self.program.versions[index]
+                .binding_id
+                .starts_with("binding:numeric-construction-input:")
+        });
+        let loop_bindings: HashMap<String, usize> =
+            if dependency_graph.is_some() && (ordinary_frame || has_inputs) {
+                loop_versions
+                    .iter()
+                    .map(|&index| (self.program.versions[index].binding_id.clone(), index))
+                    .collect()
+            } else {
+                HashMap::new()
+            };
         let mut executed = HashSet::new();
         let mut version_index = 0usize;
         let mut active_iteration = None;
@@ -1196,6 +1235,11 @@ impl ScalarMutationResolver<'_> {
                 active_geometry_iteration = Some(context.iteration_index);
             }
             if active_iteration != Some(context.iteration_index) {
+                state.actual_reads.bind_member(
+                    context.iteration_binding_id,
+                    &member_reads,
+                    context.iteration_index,
+                );
                 active_iteration = Some(context.iteration_index);
                 self.active_frame_geometry_ids = ancestor_geometry_ids.clone();
                 if let Some((group, owned)) = generated_owner {
@@ -1256,6 +1300,7 @@ impl ScalarMutationResolver<'_> {
                             } else {
                                 context.iteration_value
                             };
+                            let _field = state.actual_reads.local(binding_id);
                             let value = self.resolve_iteration_record_field(
                                 projection,
                                 index,
@@ -1353,6 +1398,8 @@ impl ScalarMutationResolver<'_> {
                         graph,
                         branch_selections,
                         &loop_bindings,
+                        ordinary_frame,
+                        has_inputs,
                         &mut executed,
                         endpoint,
                         self.program.versions[version_index_in_program].source_order,
@@ -1426,6 +1473,8 @@ impl ScalarMutationResolver<'_> {
                         graph,
                         branch_selections,
                         &loop_bindings,
+                        ordinary_frame,
+                        has_inputs,
                         &mut executed,
                         endpoint,
                         context.statement.source_order(),
@@ -1580,6 +1629,7 @@ impl ScalarMutationResolver<'_> {
             self.record_history(entry);
             return Ok(());
         }
+        let _consumer = state.actual_reads.local(&version.binding_id);
         let mut local_probe = None;
         let evaluation = match (&version.initial_state, &version.kind) {
             (InitialState::Poisoned, _)
@@ -1746,6 +1796,7 @@ pub(super) fn resolve_collection_carry_snapshot(
         std::sync::Arc::new(redirects.clone()),
         collection_values,
         iteration_bindings,
+        |_| {},
         evaluate_expression,
     )
 }
@@ -1756,6 +1807,7 @@ pub(super) fn resolve_collection_carry_snapshot_with_context(
     snapshot_context: std::sync::Arc<HashMap<String, CollectionCarrySnapshot>>,
     collection_values: &[super::super::program_payload::ValidatedScalarProgramCollection],
     iteration_bindings: &HashMap<String, ScalarEvaluation>,
+    read_snapshot: impl Fn(&str),
     mut evaluate_expression: impl FnMut(
         &super::super::types::TypedScalarExpression,
         f64,
@@ -1771,6 +1823,7 @@ pub(super) fn resolve_collection_carry_snapshot_with_context(
             break;
         }
         if let Some(snapshot) = redirects.get(&current) {
+            read_snapshot(&current);
             for (binding_id, value) in &snapshot.local_bindings {
                 local_bindings
                     .entry(binding_id.clone())
@@ -2108,6 +2161,7 @@ fn capture_geometry_collection_node(
             if !seen_value_ids.insert(collection_value_id.clone()) {
                 return None;
             }
+            state.actual_reads.read("binding", collection_value_id);
             let captured = nodes.get(collection_value_id).and_then(|source_node| {
                 capture_geometry_collection_node(
                     source_node,
@@ -2177,6 +2231,7 @@ fn capture_geometry_collection_node(
                     if !seen_value_ids.insert(value_id.clone()) {
                         return None;
                     }
+                    state.actual_reads.read("binding", value_id);
                     let captured = nodes.get(value_id).and_then(|source_node| {
                         capture_geometry_collection_node(
                             source_node,
@@ -2690,6 +2745,7 @@ impl ScalarEvaluationEnvironment for ForGroupExecutionEvaluationEnvironment<'_, 
     }
 
     fn lookup_binding(&self, binding_id: &str) -> ScalarEvaluation {
+        self.state.actual_reads.read("binding", binding_id);
         self.locals
             .and_then(|locals| locals.get(binding_id))
             .cloned()

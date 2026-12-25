@@ -1604,6 +1604,7 @@ impl ConditionalDependencyGraph {
         &'a self,
         endpoint_id: &str,
         branch_selections: &HashMap<String, String>,
+        inspect_guards: bool,
         mut evaluate_controller: impl FnMut(
             &TypedScalarExpression,
             &HashMap<String, ScalarEvaluation>,
@@ -1618,7 +1619,9 @@ impl ConditionalDependencyGraph {
             .flat_map(|index| &self.geometry_prerequisite_nodes[*index].outgoing)
         {
             let edge = &self.edges[entry.edge_index];
-            if edge.to.kind != "binding" {
+            if edge.to.kind != "binding"
+                || (!inspect_guards && edge.requiredness.as_deref() == Some("conditional"))
+            {
                 continue;
             }
             let active = edge.requiredness.as_deref() != Some("conditional")
@@ -2305,6 +2308,113 @@ impl ConditionalDependencyGraph {
             }
         }
         excluded_instance_id.map(|instance_id| (instance_id, false))
+    }
+
+    // Snapshot-reader edges include transitive scheduling fences. Only project
+    // direct data inputs into a concrete frame. The scalar evaluator appends
+    // the selected conditional reads before the frame is retired.
+    pub(super) fn generated_inputs(
+        &self,
+        template: &str,
+        frame: &HashMap<ElementId, ElementId>,
+    ) -> HashSet<String> {
+        let mut inputs = HashSet::new();
+        for entry in self
+            .geometry_prerequisite_index_by_key
+            .get(&format!("element:{template}"))
+            .into_iter()
+            .flat_map(|i| &self.geometry_prerequisite_nodes[*i].outgoing)
+        {
+            let edge = &self.edges[entry.edge_index];
+            if edge.to.kind == "module-occurrence"
+                || !edge.generated_occurrence_demands.is_empty()
+                || !edge_is_active(edge, &HashMap::new())
+            {
+                continue;
+            }
+            let owner = match edge.to.kind.as_str() {
+                "geometry-stage" => edge.to.owner_id.as_ref(),
+                "element" => Some(&edge.to.id),
+                _ => None,
+            };
+            if let Some(id) = owner {
+                if !self
+                    .module_demand()
+                    .is_some_and(|scope| scope.sparse_instance_ids.contains(id))
+                {
+                    let runtime = frame.get(id).unwrap_or(id);
+                    inputs.insert(format!("element:{runtime}"));
+                    if edge.to.kind == "geometry-stage" {
+                        inputs.insert(format!(
+                            "geometry-stage:{}",
+                            super::transformation_stage_key(runtime, &edge.to.stage_path)
+                        ));
+                    }
+                }
+            } else {
+                inputs.insert(endpoint_key(&edge.to));
+            }
+        }
+        inputs
+    }
+
+    /// The selected demand graph can grow after a provisional snapshot read.
+    /// At publication, withdraw the transitive consumers of every failed
+    /// calculation-only occurrence using the canonical active edges.
+    pub(crate) fn withdrawn_module_consumers(
+        &self,
+        failed_sparse_instance_ids: impl Iterator<Item = ElementId>,
+        branch_selections: &HashMap<String, String>,
+        actual_readers: impl FnOnce() -> HashMap<String, Vec<String>>,
+        allows_endpoint: impl Fn(&str, &str, Option<&str>) -> bool,
+    ) -> HashSet<String> {
+        let mut pending = failed_sparse_instance_ids
+            .map(|id| format!("module-occurrence:module-occurrence:{id}"))
+            .collect::<Vec<_>>();
+        if pending.is_empty() {
+            return HashSet::new();
+        }
+        let mut reverse: HashMap<String, Vec<&ConditionalDependencyEndpoint>> = HashMap::new();
+        for edge in self.edges.iter().filter(|edge| {
+            edge.module_completion != Some(ModuleCompletionDependency::SnapshotReader)
+                // Concrete publications carry output and predecessor edges,
+                // including unchanged checkpoints of skipped invocations.
+                && !(edge.to.kind == "transformation-recipe"
+                    && matches!(edge.from.kind.as_str(), "geometry-stage" | "transformation-recipe"))
+                // Static prerequisites include unselected recipe arguments.
+                // The invocation records executed scalar lookups.
+                && !(edge.from.kind == "transformation-recipe" && edge.to.kind == "binding")
+                && edge_is_active(edge, branch_selections)
+                && allows_endpoint(
+                    &edge.from.kind,
+                    &edge.from.id,
+                    edge.from.owner_id.as_deref(),
+                )
+        }) {
+            reverse
+                .entry(endpoint_key(&edge.to))
+                .or_default()
+                .push(&edge.from);
+        }
+        let readers = actual_readers();
+        let mut visited = HashSet::new();
+        while let Some(key) = pending.pop() {
+            if !visited.insert(key.clone()) {
+                continue;
+            }
+            if let Some(ids) = readers.get(&key) {
+                pending.extend(ids.iter().cloned());
+            }
+            for source in reverse.get(&key).into_iter().flatten() {
+                pending.push(endpoint_key(source));
+                if source.kind == "style-property" {
+                    if let Some(owner) = &source.owner_id {
+                        pending.push(format!("element:{owner}"));
+                    }
+                }
+            }
+        }
+        visited
     }
 
     pub(crate) fn binding_ids_depending_on_module_bindings(
@@ -3694,6 +3804,7 @@ mod tests {
 
     fn empty_evaluation_state() -> EvaluationState {
         EvaluationState {
+            actual_reads: Default::default(),
             local_loop_inspection: None,
             effective_style: Default::default(),
             elements: Vec::new(),

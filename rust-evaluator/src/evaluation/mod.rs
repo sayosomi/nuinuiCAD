@@ -2363,11 +2363,29 @@ fn transformation_synthetic_element(
     })
 }
 
+impl EvaluationState {
+    fn read_geometry_collection(
+        &self,
+        id: &str,
+    ) -> Option<&std::sync::Arc<types::GeometryInputCollectionNode>> {
+        self.actual_reads.read("binding", id);
+        self.geometry_collection_nodes.get(id)
+    }
+
+    // A value lookup consumes its exact occurrence, including when reached
+    // through a binder, point projection or selected collection member.
+    fn read_geometry_value(&self, occurrence: &GeometryValueOccurrence) -> Option<&Value> {
+        self.actual_reads.geometry(occurrence);
+        self.computed_geometry_values.get(occurrence)
+    }
+}
+
 pub(crate) fn selected_transformation_geometry<'a>(
     state: &'a EvaluationState,
     element_id: &str,
     stage_path: Option<&[String]>,
 ) -> Option<&'a Value> {
+    state.actual_reads.stage(element_id, stage_path);
     match stage_path {
         None => state.computed_geometry.get(element_id),
         Some(path) if path.is_empty() || (path.len() == 1 && path[0] == "final") => {
@@ -2514,6 +2532,7 @@ fn transformation_guard(
     recipe: &Value,
     conditional_group_states: Option<&HashMap<ElementId, Option<&'static str>>>,
     scope: Option<&HashMap<ElementId, ElementId>>,
+    mut controllers: Option<&mut Vec<ElementId>>,
 ) -> TransformationGuard {
     if let Some(guards) = recipe
         .get("runtimeConditionalGuards")
@@ -2533,6 +2552,9 @@ fn transformation_guard(
             let Some(active) = *active else {
                 return TransformationGuard::Waiting;
             };
+            if let Some(ids) = controllers.as_mut() {
+                ids.push(runtime_id.to_owned());
+            }
             if Some(active) != guard.get("branch").and_then(Value::as_str) {
                 return TransformationGuard::Skipped;
             }
@@ -2550,6 +2572,7 @@ fn record_transformation_checkpoint(
     if let Some(checkpoints) = observed_checkpoints.as_mut() {
         checkpoints.push(key.clone());
     }
+    state.actual_reads.publish_stage(&key);
     state.transformation_stage_geometry.insert(key, geometry);
 }
 
@@ -2562,8 +2585,8 @@ enum TransformationInvocation<'a> {
 }
 
 fn execute_transformation_invocation(
-    recipe: &Value,
-    recipe_index: usize,
+    (recipe, recipe_index): (&Value, usize),
+    controllers: &[ElementId],
     targets: &[RuntimeTransformationTarget],
     numeric_entries_by_element_id: &HashMap<ElementId, Vec<ValidatedNumericBinding>>,
     scalar_binding_resolver: Option<&dyn ScalarDocumentBindingResolver>,
@@ -2573,7 +2596,7 @@ fn execute_transformation_invocation(
     let skipped = matches!(&invocation, TransformationInvocation::Skipped);
     let mut checkpoints = state.schedule_journal.is_some().then(Vec::new);
     let completed = execute_transformation_invocation_observed(
-        (recipe, recipe_index),
+        (recipe, recipe_index, controllers),
         targets,
         numeric_entries_by_element_id,
         scalar_binding_resolver,
@@ -2607,7 +2630,7 @@ fn execute_transformation_invocation(
 }
 
 fn execute_transformation_invocation_observed(
-    recipe: (&Value, usize),
+    recipe: (&Value, usize, &[ElementId]),
     targets: &[RuntimeTransformationTarget],
     numeric_entries_by_element_id: &HashMap<ElementId, Vec<ValidatedNumericBinding>>,
     scalar_binding_resolver: Option<&dyn ScalarDocumentBindingResolver>,
@@ -2615,11 +2638,33 @@ fn execute_transformation_invocation_observed(
     invocation: TransformationInvocation<'_>,
     stage_receipt: &mut Option<Vec<String>>,
 ) -> bool {
-    let (recipe, recipe_index) = recipe;
+    let (recipe, recipe_index, controllers) = recipe;
     let recipe_id = recipe.get("id").and_then(Value::as_str).unwrap_or_default();
     if targets.is_empty() {
         return false;
     }
+    // A template can run once per row. Couple only targets that actually
+    // execute together. Skipped targets retain independent input prefixes.
+    let skipped = matches!(invocation, TransformationInvocation::Skipped);
+    let begin = |reads: &module_demand::ActualReads, targets: &[RuntimeTransformationTarget]| {
+        let frame = reads.frame();
+        if frame == 0 {
+            return None;
+        }
+        let scope = reads.enter("local", &frame.to_string());
+        for controller in controllers {
+            reads.read("element", controller);
+        }
+        if !skipped {
+            reads.read("transformation-recipe", &format!("recipe:{recipe_id}"));
+        }
+        for target in targets {
+            reads.read("element", &target.runtime_owner_id);
+            reads.previous_publication(&target.runtime_owner_id);
+        }
+        Some(scope)
+    };
+    let _invocation = (!skipped).then(|| begin(&state.actual_reads, targets));
     let mut inputs = HashMap::<ElementId, Value>::new();
     for target in targets {
         let input = if target.stage_path.is_empty()
@@ -2882,6 +2927,10 @@ fn execute_transformation_invocation_observed(
         else {
             continue;
         };
+        let _unchanged = skipped.then(|| begin(&state.actual_reads, std::slice::from_ref(target)));
+        if target.stage_path.is_empty() {
+            state.actual_reads.publish_current(&target.runtime_owner_id);
+        }
         if let Some(stage_name) = stage_name {
             if let Some(alias) = alias.as_ref().filter(|alias| {
                 target.stage_path.is_empty()
@@ -2943,6 +2992,7 @@ fn execute_transformation_invocation_observed(
             if let Some(receipt) = stage_receipt.as_mut() {
                 receipt.push(key.clone());
             }
+            state.actual_reads.publish_stage(&key);
             state.transformation_stage_geometry.insert(key, output);
         }
     }
@@ -3111,6 +3161,8 @@ fn execute_transformation_recipes_selected(
                                         vec![serde_json::json!({"ownerId": target.get("ownerId"), "runtimeOwnerId": id, "stagePath": [], "endpointKey": target.get("endpointKey")})],
                                         vec![key.clone()]);
                                 }
+                                let _stage = state.actual_reads.enter("geometry-stage", &key);
+                                state.actual_reads.previous_publication(id);
                                 state.transformation_stage_geometry.insert(key, geometry);
                                 state
                                     .completed_transformation_targets
@@ -3124,7 +3176,13 @@ fn execute_transformation_recipes_selected(
                 continue;
             }
         }
-        let guard = transformation_guard(recipe, conditional_group_states, scope);
+        let mut controllers = Vec::new();
+        let guard = transformation_guard(
+            recipe,
+            conditional_group_states,
+            scope,
+            module_demand.map(|_| &mut controllers),
+        );
         if guard == TransformationGuard::Waiting {
             // Generated controllers have no root receipt. A global dispatch
             // may retire (but cannot rerun) fully receipted generated frames.
@@ -3293,8 +3351,8 @@ fn execute_transformation_recipes_selected(
                         .collect::<Option<Vec<_>>>();
                     if let Some(pair) = pair {
                         execute_transformation_invocation(
-                            recipe,
-                            recipe_index,
+                            (recipe, recipe_index),
+                            &controllers,
                             &pair,
                             numeric_entries_by_element_id,
                             scalar_binding_resolver,
@@ -3313,8 +3371,8 @@ fn execute_transformation_recipes_selected(
             } else if recipe.get("construction").and_then(Value::as_str) == Some("reverse") {
                 for target in targets.iter().flatten() {
                     execute_transformation_invocation(
-                        recipe,
-                        recipe_index,
+                        (recipe, recipe_index),
+                        &controllers,
                         std::slice::from_ref(target),
                         numeric_entries_by_element_id,
                         scalar_binding_resolver,
@@ -3331,8 +3389,8 @@ fn execute_transformation_recipes_selected(
                 }
             } else {
                 execute_transformation_invocation(
-                    recipe,
-                    recipe_index,
+                    (recipe, recipe_index),
+                    &controllers,
                     &targets.into_iter().flatten().collect::<Vec<_>>(),
                     numeric_entries_by_element_id,
                     scalar_binding_resolver,
@@ -4061,6 +4119,7 @@ fn evaluate_document_input_with_graph_carry<const GRAPH_REQUEST: bool>(
             expected.is_empty().then_some(batch)
         });
     let mut state = EvaluationState {
+        actual_reads: Default::default(),
         schedule_journal: capture_schedule_receipt.then(schedule_journal::ScheduleJournal::new),
         local_loop_inspection,
         effective_style: source_effective_drawing_modifier_runtime,
@@ -4222,6 +4281,7 @@ fn evaluate_document_input_with_graph_carry<const GRAPH_REQUEST: bool>(
          evaluation_limit_excluded_element_ids: &HashSet<ElementId>,
          evaluated_geometry_value_entries: &[bool],
          module_demand: Option<&module_demand::ModuleDemandExecution>,
+         scalar_receipts: (Option<&dyn ScalarDocumentBindingResolver>, bool),
          completion_event_id: Option<&ElementId>| {
             #[cfg(test)]
             let issue1519_capture_probe_started =
@@ -4417,10 +4477,55 @@ fn evaluate_document_input_with_graph_carry<const GRAPH_REQUEST: bool>(
                                 .zip(&error.occurrence.instance_path)
                                 .all(|(left, right)| left == right)
                     });
+                let mut pending_scalar = false;
+                let mut scalar_failure = None;
+                if let Some(demand) = module_demand {
+                    for binding in demand.atomic_scalar_bindings(&snapshot.instance_id) {
+                        let Some(resolver) = scalar_receipts.0 else {
+                            pending_scalar = true;
+                            continue;
+                        };
+                        let mut evaluation = resolver.peek_binding(binding);
+                        if evaluation.is_none()
+                            && scalar_receipts.1
+                            && !has_unevaluated_geometry_value
+                        {
+                            let _ = resolver.resolve_binding(binding, state);
+                            evaluation = resolver.peek_binding(binding);
+                        }
+                        match evaluation {
+                            Some(ScalarEvaluation::Error { issue_code, .. }) => {
+                                scalar_failure = Some((binding.to_owned(), issue_code));
+                                break;
+                            }
+                            Some(ScalarEvaluation::Ok { .. }) => {}
+                            None => pending_scalar = true,
+                        }
+                    }
+                }
+                if let Some((binding, issue)) = &scalar_failure {
+                    if !failed_instance_ids.contains(&snapshot.instance_id) {
+                        state.errors.push(DependencyError {
+                            code: Some("module-demand-export-failed".into()),
+                            element_id: snapshot.instance_id.clone(),
+                            generated_template_element_id: None,
+                            element_name: state
+                                .elements_by_id
+                                .get(&snapshot.instance_id)
+                                .and_then(|index| state.elements.get(*index))
+                                .map(element_name)
+                                .unwrap_or_else(|| "const instance".to_owned()),
+                            missing_dependency_id: binding.clone(),
+                            missing_dependency_name: None,
+                            message: format!("計算専用Moduleの必要な値を評価できません。({issue})"),
+                        });
+                    }
+                }
                 let failed = completion_ids
                     .iter()
                     .chain(runtime_descendant_ids.iter())
-                    .any(|id| failed_element_ids.contains(id))
+                    .any(|id| failed_element_ids.contains(id) || failed_instance_ids.contains(id))
+                    || scalar_failure.is_some()
                     || runtime_descendant_ids
                         .iter()
                         .any(|id| state.errors.iter().any(|error| &error.element_id == id))
@@ -4431,7 +4536,11 @@ fn evaluate_document_input_with_graph_carry<const GRAPH_REQUEST: bool>(
                 if failed {
                     failed_instance_ids.insert(snapshot.instance_id.clone());
                 }
-                if has_unevaluated_geometry_value {
+                if (has_unevaluated_geometry_value || pending_scalar)
+                    && (!failed
+                        || !module_demand
+                            .is_some_and(|demand| demand.is_sparse_template(&snapshot.instance_id)))
+                {
                     continue;
                 }
                 completed_instance_ids.insert(snapshot.instance_id.clone());
@@ -4496,6 +4605,9 @@ fn evaluate_document_input_with_graph_carry<const GRAPH_REQUEST: bool>(
                 scalar_program.as_ref(),
             )
         });
+    if let Some(demand) = &module_demand_execution {
+        state.actual_reads = demand.receipts();
+    }
     if let (Some(demand), Some(graph)) = (
         module_demand_execution.as_mut(),
         conditional_dependency_graph.as_ref(),
@@ -5154,6 +5266,7 @@ fn evaluate_document_input_with_graph_carry<const GRAPH_REQUEST: bool>(
                             transformation_recipes.get(index)?,
                             Some(&conditional_group_states),
                             None,
+                            None,
                         ) != TransformationGuard::Active
                         {
                             return None;
@@ -5227,6 +5340,17 @@ fn evaluate_document_input_with_graph_carry<const GRAPH_REQUEST: bool>(
                         &evaluation_limit_excluded_element_ids,
                         &evaluated_geometry_value_entries,
                         module_demand_execution.as_ref(),
+                        (
+                            scalar_mutation_resolver
+                                .as_ref()
+                                .map(|r| r as &dyn ScalarDocumentBindingResolver)
+                                .or_else(|| {
+                                    scalar_binding_resolver
+                                        .as_ref()
+                                        .map(|r| r as &dyn ScalarDocumentBindingResolver)
+                                }),
+                            scalar_mutation_resolver.is_none(),
+                        ),
                         None,
                     );
                 }
@@ -5738,6 +5862,7 @@ fn evaluate_document_input_with_graph_carry<const GRAPH_REQUEST: bool>(
             Some(id) => id,
             None => continue,
         };
+        let _consumer = state.actual_reads.enter("element", &id);
         let current_source_order = scalar_mutation_resolver
             .as_ref()
             .map(|resolver| {
@@ -5915,6 +6040,24 @@ fn evaluate_document_input_with_graph_carry<const GRAPH_REQUEST: bool>(
                 });
         let geometry_input_scalar_binding_resolver: &dyn ScalarDocumentBindingResolver =
             active_scalar_binding_resolver.unwrap_or(&empty_geometry_value_resolver);
+        if module_demand_execution.is_some() {
+            capture_completed_instances(
+                &mut state,
+                &completed_element_ids,
+                &mut captured_instance_ids,
+                &mut completed_instance_ids,
+                &mut failed_instance_ids,
+                &failed_element_ids,
+                &evaluation_limit_excluded_element_ids,
+                &evaluated_geometry_value_entries,
+                module_demand_execution.as_ref(),
+                (
+                    active_scalar_binding_resolver,
+                    scalar_mutation_resolver.is_none(),
+                ),
+                None,
+            );
+        }
         macro_rules! complete_attempt_and_continue {
             () => {{
                 completed_element_ids.insert(id.clone());
@@ -5928,6 +6071,17 @@ fn evaluate_document_input_with_graph_carry<const GRAPH_REQUEST: bool>(
                     &evaluation_limit_excluded_element_ids,
                     &evaluated_geometry_value_entries,
                     module_demand_execution.as_ref(),
+                    (
+                        scalar_mutation_resolver
+                            .as_ref()
+                            .map(|r| r as &dyn ScalarDocumentBindingResolver)
+                            .or_else(|| {
+                                scalar_binding_resolver
+                                    .as_ref()
+                                    .map(|r| r as &dyn ScalarDocumentBindingResolver)
+                            }),
+                        scalar_mutation_resolver.is_none(),
+                    ),
                     Some(&id),
                 );
                 run_ready_transformation_recipes!();
@@ -6134,10 +6288,12 @@ fn evaluate_document_input_with_graph_carry<const GRAPH_REQUEST: bool>(
             ),
             None => true,
         };
+        let mut range_read = None;
         if numeric_geometry_prerequisites_have_failed {
             if let Some(entries) = numeric_entries_by_element_id.get(&id) {
                 let resolver = active_scalar_binding_resolver
                     .expect("scalar_binding_resolver must exist when numeric bindings exist");
+                let _controls = for_group::range_control_scope(&element, &state, &mut range_read);
                 let outcome = if let Some(selection) = legacy_selection.clone() {
                     apply_numeric_bindings_for_legacy_observation(
                         &element,
@@ -6239,6 +6395,7 @@ fn evaluate_document_input_with_graph_carry<const GRAPH_REQUEST: bool>(
                 &local_variables,
                 active_scalar_binding_resolver,
                 Some(current_execution_position),
+                range_read,
                 &mut state,
             ) else {
                 run_ready_transformation_recipes!();
@@ -6261,6 +6418,9 @@ fn evaluate_document_input_with_graph_carry<const GRAPH_REQUEST: bool>(
                     .map(str::to_owned)
                     .unwrap_or_else(|| format!("binding:iteration:{id}"));
                 while let Some(demand) = module_demand_execution.as_ref() {
+                    // These probes schedule prerequisites for multiple frames.
+                    // The executing seed, next or reader owns the actual read.
+                    let _probes = state.actual_reads.suspend();
                     let pending = demand.pending_frame_controllers(&id);
                     let pending_indices_for_frame = demand.pending_frame_indices(&id);
                     let seed_controllers = demand.pending_seed_controllers(&id);
@@ -6604,6 +6764,17 @@ fn evaluate_document_input_with_graph_carry<const GRAPH_REQUEST: bool>(
                         &evaluation_limit_excluded_element_ids,
                         &evaluated_geometry_value_entries,
                         module_demand_execution.as_ref(),
+                        (
+                            scalar_mutation_resolver
+                                .as_ref()
+                                .map(|r| r as &dyn ScalarDocumentBindingResolver)
+                                .or_else(|| {
+                                    scalar_binding_resolver
+                                        .as_ref()
+                                        .map(|r| r as &dyn ScalarDocumentBindingResolver)
+                                }),
+                            scalar_mutation_resolver.is_none(),
+                        ),
                         Some(&id),
                     );
                     break 'elements;
@@ -6803,6 +6974,17 @@ fn evaluate_document_input_with_graph_carry<const GRAPH_REQUEST: bool>(
             &evaluation_limit_excluded_element_ids,
             &evaluated_geometry_value_entries,
             module_demand_execution.as_ref(),
+            (
+                scalar_mutation_resolver
+                    .as_ref()
+                    .map(|r| r as &dyn ScalarDocumentBindingResolver)
+                    .or_else(|| {
+                        scalar_binding_resolver
+                            .as_ref()
+                            .map(|r| r as &dyn ScalarDocumentBindingResolver)
+                    }),
+                scalar_mutation_resolver.is_none(),
+            ),
             Some(&id),
         );
         run_ready_transformation_recipes!();
@@ -7075,6 +7257,17 @@ fn evaluate_document_input_with_graph_carry<const GRAPH_REQUEST: bool>(
             &evaluation_limit_excluded_element_ids,
             &evaluated_geometry_value_entries,
             module_demand_execution.as_ref(),
+            (
+                scalar_mutation_resolver
+                    .as_ref()
+                    .map(|r| r as &dyn ScalarDocumentBindingResolver)
+                    .or_else(|| {
+                        scalar_binding_resolver
+                            .as_ref()
+                            .map(|r| r as &dyn ScalarDocumentBindingResolver)
+                    }),
+                scalar_mutation_resolver.is_none(),
+            ),
             None,
         );
     }
@@ -7126,6 +7319,122 @@ fn evaluate_document_input_with_graph_carry<const GRAPH_REQUEST: bool>(
                 None,
             )
         };
+    if module_demand_execution.is_some() && evaluation_limit_index > 0 {
+        capture_completed_instances(
+            &mut state,
+            &completed_element_ids,
+            &mut captured_instance_ids,
+            &mut completed_instance_ids,
+            &mut failed_instance_ids,
+            &failed_element_ids,
+            &evaluation_limit_excluded_element_ids,
+            &evaluated_geometry_value_entries,
+            module_demand_execution.as_ref(),
+            (
+                scalar_mutation_resolver
+                    .as_ref()
+                    .map(|resolver| resolver as &dyn ScalarDocumentBindingResolver)
+                    .or_else(|| {
+                        scalar_binding_resolver
+                            .as_ref()
+                            .map(|resolver| resolver as &dyn ScalarDocumentBindingResolver)
+                    }),
+                scalar_mutation_resolver.is_none(),
+            ),
+            None,
+        );
+    }
+    let withdrawn_endpoints = match (
+        module_demand_execution.as_ref(),
+        conditional_dependency_graph.as_ref(),
+    ) {
+        (Some(demand), Some(graph)) => graph.withdrawn_module_consumers(
+            failed_instance_ids
+                .iter()
+                .filter(|id| demand.is_sparse_instance(id))
+                .cloned(),
+            &conditional_branch_selections,
+            || demand.actual_readers(),
+            |kind, id, owner| demand.allows_withdrawal_endpoint(kind, id, owner),
+        ),
+        _ => HashSet::new(),
+    };
+    for key in &withdrawn_endpoints {
+        if let Some(id) = key.strip_prefix("module-occurrence:module-occurrence:") {
+            failed_instance_ids.insert(id.to_owned());
+        }
+    }
+    if !withdrawn_endpoints.is_empty() {
+        let mut ids = withdrawn_endpoints
+            .iter()
+            .filter_map(|key| key.strip_prefix("element:").map(str::to_owned))
+            .collect::<HashSet<_>>();
+
+        // Current geometry is a publication sink, not a construction input.
+        ids.extend(
+            state
+                .computed_geometry
+                .keys()
+                .filter(|id| {
+                    withdrawn_endpoints.contains(&format!("geometry-stage:{id}\0*\0final"))
+                })
+                .cloned(),
+        );
+        let sorted_ids = {
+            let mut rows = ids.iter().collect::<Vec<_>>();
+            rows.sort_unstable();
+            rows
+        };
+        for id in sorted_ids {
+            if state.computed_geometry.remove(id).is_some() {
+                state.errors.push(DependencyError {
+                    code: None,
+                    element_id: id.clone(),
+                    generated_template_element_id: None,
+                    element_name: state
+                        .elements_by_id
+                        .get(id)
+                        .and_then(|index| state.elements.get(*index))
+                        .map(element_name)
+                        .unwrap_or_else(|| id.clone()),
+                    missing_dependency_id: id.clone(),
+                    missing_dependency_name: None,
+                    message: "参照先の計算専用Moduleが評価できません。".to_owned(),
+                });
+            }
+            state.pre_mutation_geometry.remove(id);
+            state.base_transformation_geometry.remove(id);
+            state.mirror_copy_previews.remove(id);
+        }
+        state.computed_geometry_order.retain(|id| !ids.contains(id));
+        state
+            .mirror_copy_preview_order
+            .retain(|id| !ids.contains(id));
+        state.transformation_stage_geometry.retain(|key, _| {
+            !withdrawn_endpoints.contains(&format!("geometry-stage:{key}"))
+                && !key
+                    .split_once('\0')
+                    .is_some_and(|(id, _)| withdrawn_endpoints.contains(&format!("element:{id}")))
+        });
+        state.computed_geometry_values.retain(|occurrence, _| {
+            !withdrawn_endpoints.contains(
+                &conditional_dependency_runtime::geometry_value_endpoint_id(occurrence),
+            )
+        });
+        state.explicit_none_geometry_values.retain(|occurrence| {
+            !withdrawn_endpoints.contains(
+                &conditional_dependency_runtime::geometry_value_endpoint_id(occurrence),
+            )
+        });
+        state.geometry_mutation_executions.retain(|execution| {
+            !ids.contains(&execution.mutation_element_id)
+                && !execution
+                    .target_element_ids
+                    .iter()
+                    .any(|id| ids.contains(id))
+        });
+        failed_element_ids.extend(ids);
+    }
     let unavailable_module_instance_ids = instance_snapshots
         .iter()
         .filter(|snapshot| {
@@ -7162,6 +7471,11 @@ fn evaluate_document_input_with_graph_carry<const GRAPH_REQUEST: bool>(
             )
         })
         .unwrap_or_default();
+    unavailable_module_binding_ids.extend(
+        withdrawn_endpoints
+            .iter()
+            .filter_map(|key| key.strip_prefix("binding:").map(str::to_owned)),
+    );
     if let Some(program) = scalar_program.as_ref() {
         for local_binding_prefix in &unavailable_local_module_binding_prefixes {
             unavailable_module_binding_ids.extend(
@@ -7184,6 +7498,10 @@ fn evaluate_document_input_with_graph_carry<const GRAPH_REQUEST: bool>(
                 return true;
             };
             let unavailable = unavailable_module_binding_ids.contains(binding_id)
+                || entry
+                    .get("versionId")
+                    .and_then(Value::as_str)
+                    .is_some_and(|id| withdrawn_endpoints.contains(&format!("version:{id}")))
                 || unavailable_local_module_binding_prefixes
                     .iter()
                     .any(|prefix| binding_id.starts_with(prefix));
@@ -7224,6 +7542,13 @@ fn evaluate_document_input_with_graph_carry<const GRAPH_REQUEST: bool>(
                 return true;
             };
             let unavailable = unavailable_module_binding_ids.contains(binding_id)
+                || state
+                    .actual_reads
+                    .withdrawn_local(binding_id, &withdrawn_endpoints)
+                || entry
+                    .get("versionId")
+                    .and_then(Value::as_str)
+                    .is_some_and(|id| withdrawn_endpoints.contains(&format!("version:{id}")))
                 || unavailable_local_module_binding_prefixes
                     .iter()
                     .any(|prefix| binding_id.starts_with(prefix));
@@ -7664,6 +7989,12 @@ fn evaluate_document_input_with_graph_carry<const GRAPH_REQUEST: bool>(
         .collect::<Vec<_>>();
     dependency_activation_selections.sort_by(|left, right| left.0.cmp(&right.0));
 
+    let calculation_only_element_ids = module_demand_execution
+        .as_ref()
+        .map(|demand| demand.calculation_only_element_ids(&state.for_group_generated_rows));
+    if let Some(ids) = &calculation_only_element_ids {
+        effective_visible_element_ids.retain(|id| !ids.contains(id));
+    }
     EvaluationPayload {
         schedule_receipt:state.schedule_journal.take().map(schedule_journal::ScheduleJournal::finish),
         computed_geometry,
@@ -7699,6 +8030,7 @@ fn evaluate_document_input_with_graph_carry<const GRAPH_REQUEST: bool>(
         evaluated_element_ids: evaluated_elements.iter().filter_map(element_id).collect(),
         evaluation_limit_index,
         effective_visible_element_ids: effective_visible_element_ids.into_iter().collect(),
+        calculation_only_element_ids:calculation_only_element_ids.map(|ids|{let mut rows=ids.into_iter().collect::<Vec<_>>();rows.sort();rows}),
         effective_enabled_element_ids: effective_enabled_order,
         effective_drawing_modifier_strokes,
         effective_drawing_modifier_resolutions,

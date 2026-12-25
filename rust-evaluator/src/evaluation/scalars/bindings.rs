@@ -213,6 +213,9 @@ fn is_transient_unavailable_evaluation(evaluation: &ScalarEvaluation) -> bool {
 }
 
 pub(crate) trait ScalarDocumentBindingResolver {
+    fn peek_binding(&self, _binding_id: &str) -> Option<ScalarEvaluation> {
+        None
+    }
     fn take_local_schedule_observations(&self) -> (Vec<Value>, bool) {
         (Vec::new(), false)
     }
@@ -451,6 +454,7 @@ struct IterationDeclarationFrame<'a> {
 }
 
 pub(crate) struct ScalarBindingResolver<'a> {
+    receipt_frame: std::cell::OnceCell<usize>,
     geometry_requests: super::geometry_builtin_runtime::GeometryMaterializationRequests,
     suspended_frames: RefCell<Option<Vec<BindingEvaluationFrame<'a>>>>,
     inspection_selector: Option<&'a InspectionSelector>,
@@ -536,6 +540,7 @@ impl<'a> ScalarBindingResolver<'a> {
     ) -> Self {
         Self {
             program,
+            receipt_frame: Default::default(),
             geometry_requests: Default::default(),
             suspended_frames: RefCell::new(None),
             inspection_selector: None,
@@ -602,6 +607,20 @@ impl<'a> ScalarBindingResolver<'a> {
             .is_some_and(|statement| statement.iteration_owner_binding_id.is_some())
         {
             return unavailable_binding(binding_id);
+        }
+        let endpoint = |id: &str| {
+            if self.iteration.is_some() {
+                format!(
+                    "frame:{}:{id}",
+                    self.receipt_frame
+                        .get_or_init(|| state.actual_reads.frame())
+                )
+            } else {
+                id.to_owned()
+            }
+        };
+        if self.iteration.is_some() {
+            state.actual_reads.read("binding", &endpoint(binding_id));
         }
         if let Some(cached) = self.cache.borrow().get(binding_id) {
             return cached.clone();
@@ -702,6 +721,9 @@ impl<'a> ScalarBindingResolver<'a> {
             let (statement, expression, capture) = frames
                 .last_mut()
                 .expect("root frame remains until completion");
+            let _consumer = state
+                .actual_reads
+                .enter("binding", &endpoint(&statement.binding_id));
             let environment = ResolvingEnvironment {
                 resolver: self,
                 state,
@@ -1756,6 +1778,9 @@ impl<'a> ScalarBindingResolver<'a> {
 }
 
 impl ScalarDocumentBindingResolver for ScalarBindingResolver<'_> {
+    fn peek_binding(&self, binding_id: &str) -> Option<ScalarEvaluation> {
+        self.cache.borrow().get(binding_id).cloned()
+    }
     fn take_local_schedule_observations(&self) -> (Vec<Value>, bool) {
         (
             self.local_schedule_observations.take(),
@@ -2081,6 +2106,7 @@ impl ScalarEvaluationEnvironment for ResolvingEnvironment<'_, '_, '_, '_> {
                 return value.clone();
             }
         }
+        self.state.actual_reads.read("binding", binding_id);
         self.resolver.resolve(binding_id, self.state)
     }
     fn lookup_geometry_property(

@@ -149,7 +149,7 @@ export const effectiveCanvasVisibleElementIds = ({
 }): Set<string> => {
   const evaluatedVisible = evaluation.effectiveVisibleElementIds;
   if (!evaluatedVisible) {
-    return canvasLayerVisibleElementIds(effectiveVisibleElementIds([...elements]), canvasLayerPresentation);
+    return canvasLayerVisibleElementIds(new Set([...effectiveVisibleElementIds([...elements])].filter(id=>!evaluation.calculationOnlyElementIds?.has(id))), canvasLayerPresentation);
   }
 
   // The evaluator's visible IDs already include the actual value of a dynamic
@@ -166,7 +166,7 @@ export const effectiveCanvasVisibleElementIds = ({
   const templateByGeneratedId = new Map(
     (evaluation.forGroupGeneratedRows ?? []).map(row => [row.generatedElementId, row.templateElementId])
   );
-  const drawableIds = new Set([...evaluatedVisible].filter(id => authoredVisible.has(templateByGeneratedId.get(id) ?? id)));
+  const drawableIds = new Set([...evaluatedVisible].filter(id => !evaluation.calculationOnlyElementIds?.has(id) && authoredVisible.has(templateByGeneratedId.get(id) ?? id)));
   return canvasLayerVisibleElementIds(drawableIds, canvasLayerPresentation);
 };
 

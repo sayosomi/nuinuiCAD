@@ -30,11 +30,13 @@ const effectiveMembership = ({ layerIdentity, layerName, layerDocumentId,ownerIn
 export const projectEffectiveDrawableLayers = ({
   elements,
   assignmentByElementId,
-  generatedTemplateById = new Map<ElementId, ElementId>()
+  generatedTemplateById = new Map<ElementId, ElementId>(),
+  calculationOnlyElementIds=new Set<ElementId>()
 }: {
   elements: readonly CadElement[];
   assignmentByElementId: ReadonlyMap<ElementId, SourceLayerAssignment>;
   generatedTemplateById?: ReadonlyMap<ElementId, ElementId>;
+  calculationOnlyElementIds?:ReadonlySet<ElementId>;
 }): ReadonlyMap<ElementId, EffectiveDrawableLayer> => {
   const elementsById = new Map(elements.map(element => [element.id, element] as const));
   const resolved = new Map<ElementId, EffectiveDrawableLayer>();
@@ -93,7 +95,8 @@ export const projectEffectiveDrawableLayers = ({
     return defaultLayer;
   };
 
-  for (const element of elements) resolve(element.id);
-  for (const generatedId of generatedTemplateById.keys()) resolve(generatedId);
+  for (const element of elements) if(!calculationOnlyElementIds.has(element.id))resolve(element.id);
+  for (const generatedId of generatedTemplateById.keys()) if(!calculationOnlyElementIds.has(generatedId))resolve(generatedId);
+  for(const id of calculationOnlyElementIds)resolved.delete(id);
   return resolved;
 };
