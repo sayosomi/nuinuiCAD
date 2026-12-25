@@ -1505,6 +1505,17 @@ impl ModuleDemandExecution {
             })
             .collect()
     }
+    pub(super) fn journal_frame_selections(
+        &self,
+        journal: &mut super::schedule_journal::ScheduleJournal,
+    ) {
+        for (owner, frames) in &self.frame_selections {
+            for (&ordinal, facts) in frames {
+                journal.demand_facts(Some(owner), (ordinal != usize::MAX).then_some(ordinal), facts);
+            }
+        }
+    }
+
     pub(super) fn record_frame_selection(
         &mut self,
         owner: &str,

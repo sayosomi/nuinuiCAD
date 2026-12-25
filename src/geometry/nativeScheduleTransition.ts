@@ -65,6 +65,10 @@ export const nativeScheduleTransitionMatches=(plan:GeometryConstConversionSemant
       events.push(row);groups.set(id,events);
     };
     for(const event of receipt.events){
+      if(event.kind==="moduleDemand"){
+        push([event.kind,event.owner,event.ordinal,event.key],event.selection);
+        continue;
+      }
       const owner=event.invocationId===null?null:invocations.get(event.invocationId);
       if(owner===undefined)return undefined;
       const ordinal="ordinal" in event?event.ordinal:null;

@@ -1,4 +1,4 @@
-import type { ScalarEvaluation } from "@nuinuicad/nui-language";
+import type { BindingVersionGraph, ScalarEvaluation } from "@nuinuicad/nui-language";
 import type { EvaluateDocumentInput } from "./rustEvaluationInput";
 import type { NativeScheduleEvent, NativeScheduleReceipt } from "../node/nativeScheduleReceipt";
 import { equalFinite } from "./runtimePublicationEquality";
@@ -29,7 +29,7 @@ const carryIds=(event:Carry)=>event.values.map(value=>value.bindingId);
  * each frame's expected local-version/carry owner roster independently before
  * allowing scalar-control or target readers to consume those values.
  * Final geometry, conditions and transitions are separate proof obligations. */
-export const nativeFrameLedger=(input:EvaluateDocumentInput,receipt:NativeScheduleReceipt)=>{
+export const nativeFrameLedger=(input:EvaluateDocumentInput,receipt:NativeScheduleReceipt,graph?:BindingVersionGraph)=>{
   if(receipt.status!=="complete")return undefined;
   const owners=new Map((input.bindingVersions?.forGroupOwners??[]).map(owner=>[owner.elementId,owner]));
   const plans=new Map((input.bindingVersions?.immutableForGroups??[]).map(plan=>[plan.ownerStatementId,plan]));
@@ -101,6 +101,7 @@ export const nativeFrameLedger=(input:EvaluateDocumentInput,receipt:NativeSchedu
       frame.commits.set(kind,event);
     }
   }
+  const sparseCarryOwners=new Set(input.scalarExpressionPayload?.conditionalDependencyGraph?.moduleDemand?.carryPhases.map(phase=>phase.ownerElementId));
   for(const invocation of byId.values()){
     const template=input.elements.find(element=>element.id===invocation.enter.templateForGroupId);
     if(template?.type!=="forGroup")return undefined;
@@ -113,8 +114,18 @@ export const nativeFrameLedger=(input:EvaluateDocumentInput,receipt:NativeSchedu
     if(plan?.geometryCarries?.length)expectedCarries.set("geometry",plan.geometryCarries);
     if(plan?.collectionCarries?.length)expectedCarries.set("collection",plan.collectionCarries);
     if(plan?.geometryCollectionCarries?.length)expectedCarries.set("geometryCollection",plan.geometryCollectionCarries);
+    // Sparse scalar slots vary by temporal phase. Validate owner and type
+    // here, then check exact seed/next membership after demand projection.
+    const sparseScalar=sparseCarryOwners.has(template.id);
+    if(sparseScalar)expectedCarries.delete("scalar");
     const carriesMatch=(actual:ReadonlyMap<string,Carry>,seed:boolean)=>{
-      if(actual.size!==expectedCarries.size)return false;
+      const scalar=sparseScalar&&actual.get("scalar");
+      if(scalar){
+        if(!owner||!plan||scalar.ownerStatementId!==owner.ownerStatementId||
+          (scalar.kind!=="scalarCarrySeed"&&scalar.kind!=="scalarCarryCommit")||
+          scalar.values.some(value=>!equalFinite(value.evaluation.type,plan.carries.find(c=>c.bindingId===value.bindingId)?.declaredType)))return false;
+      }
+      if(actual.size!==expectedCarries.size+(scalar?1:0))return false;
       for(const [kind,expected] of expectedCarries){
         const row=actual.get(kind);
         if(!owner||!row||row.ownerStatementId!==owner.ownerStatementId||!equalFinite(carryIds(row),expected.map(value=>value.bindingId)))return false;
@@ -159,13 +170,25 @@ export const nativeFrameLedger=(input:EvaluateDocumentInput,receipt:NativeSchedu
   // invocation of each compiler-owned carry, including nested carries.
   // The per-frame reader still resolves the enclosing occurrence separately.
   for(const invocation of byId.values()){
-    const last=invocation.enter.members.length-1;
-    const carry=last<0?invocation.seeds.get("scalar"):invocation.frames.get(last)?.commits.get("scalar");
-    if(carry?.kind==="scalarCarrySeed"||carry?.kind==="scalarCarryCommit"){
-      for(const row of carry.values){
-        finalCarries.set(row.bindingId,row.evaluation);
+    // A sparse phase can leave individual slots unchanged. The last
+    // committed value for each slot survives later omitted transitions.
+    const publish=(carry:Carry|undefined)=>{
+      if(carry?.kind==="scalarCarrySeed"||carry?.kind==="scalarCarryCommit")
+        for(const row of carry.values)finalCarries.set(row.bindingId,row.evaluation);
+    };
+    const owner=owners.get(invocation.enter.templateForGroupId);
+    // The scheduler seeds omitted sparse slots with an unavailable value.
+    // Only an actual seed or commit can replace that sentinel.
+    if(owner&&sparseCarryOwners.has(invocation.enter.templateForGroupId)){
+      const plan=graph?.immutableForGroups?.get(owner.ownerStatementId);
+      if(!plan)return undefined;
+      for(const carry of plan.carries){
+        finalCarries.set(carry.bindingId,{status:"error",type:carry.declaredType,
+          issueCode:"evaluation-binding-unavailable",bindingId:carry.bindingId});
       }
     }
+    publish(invocation.seeds.get("scalar"));
+    for(const frame of invocation.frames.values())publish(frame.commits.get("scalar"));
   }
   return {byId,byRuntime,latestVersions,frameBindings,finalCarries,generatedRows};
 };

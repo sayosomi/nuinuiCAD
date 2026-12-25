@@ -32,9 +32,10 @@ type TypedCarryValue={bindingId:string;status:"value"|"unavailable";valueId?:str
 type TypedCarry={kind:"typedCarry";invocationId:number;ordinal:number|null;ownerStatementId:string;phase:"seed"|"commit";carryType:"geometry"|"collection"|"geometryCollection";values:TypedCarryValue[]};
 type GeneratedRow={kind:"generatedRow";invocationId:number;ordinal:number;generatedElementId:string;templateElementId:string};
 type RecordFields={kind:"recordFields";invocationId:number;ordinal:number;values:{bindingId:string;evaluation:ScalarEvaluation}[]};
-export type NativeScheduleEvent = RecordFields|GeneratedRow| GeometryValue|GeometryControl|Transformation|LocalScalar|TypedCarry| LoopEnter|LoopExit|FrameEnter|FrameExit|Version|ScalarCarrySeed|ScalarCarryCommit;
+export type NativeDemandFact={kind:"moduleDemand";owner:string|null;ordinal:number|null;key:string;selection:string};
+export type NativeScheduleEvent = NativeDemandFact|RecordFields|GeneratedRow| GeometryValue|GeometryControl|Transformation|LocalScalar|TypedCarry| LoopEnter|LoopExit|FrameEnter|FrameExit|Version|ScalarCarrySeed|ScalarCarryCommit;
 export type NativeScheduleReceipt = {schemaVersion:1;status:"complete"|"overflow"|"incomplete";
-  coverage:["loopInvocation","iterationFrame","scalarVersion","scalarCarry","geometryValue","geometryControl","transformation","localScalar","typedCarry","generatedRow","recordFields"];events:NativeScheduleEvent[]};
+  coverage:["loopInvocation","iterationFrame","scalarVersion","scalarCarry","geometryValue","geometryControl","transformation","localScalar","typedCarry","generatedRow","recordFields","moduleDemand"];events:NativeScheduleEvent[]};
 
 const record=(value:unknown):Record<string,unknown>|undefined=>value&&typeof value==="object"&&!Array.isArray(value)?value as Record<string,unknown>:undefined;
 const keys=(row:Record<string,unknown>,required:readonly string[],optional:readonly string[]=[])=>
@@ -124,17 +125,29 @@ const collectionReceipt=(value:unknown,depth=0):boolean=>{
 /** Fail closed on malformed, duplicate, out-of-order or incompatible proof
  * evidence. An overflow/incomplete receipt is explicitly non-admissible for
  * operation proof, but its well-formed prefix remains observable. */
-export const parseNativeScheduleReceipt=(value:unknown):NativeScheduleReceipt|undefined=>{
+export const parseNativeScheduleReceipt=(value:unknown,sparseCarryOwners:ReadonlySet<string>=new Set()):NativeScheduleReceipt|undefined=>{
   if(!isRuntimePublicationData(value,false))return undefined;
   const root=record(value);if(!root||!keys(root,["schemaVersion","status","coverage","events"])||root.schemaVersion!==1||
     !oneOf(root.status,["complete","overflow","incomplete"])||!Array.isArray(root.events)||root.events.length>100_000)return undefined;
-  const geometry=equalFinite(root.coverage,["loopInvocation","iterationFrame","scalarVersion","scalarCarry","geometryValue","geometryControl","transformation","localScalar","typedCarry","generatedRow","recordFields"]);
+  const geometry=equalFinite(root.coverage,["loopInvocation","iterationFrame","scalarVersion","scalarCarry","geometryValue","geometryControl","transformation","localScalar","typedCarry","generatedRow","recordFields","moduleDemand"]);
   const frames=geometry;
   if(!frames)return undefined;
   type Open={enter:LoopEnter;next:number;active?:number;failed:boolean;seedOwner?:string;seedValues?:{bindingId:string;evaluation:ScalarEvaluation}[];committed:boolean;typedSeeds:Map<string,{owner:string;ids:string[]}>;typedCommits:Set<string>;versions:Set<string>};
   const stack:Open[]=[],seen=new Set<string>(),generatedRows=new Set<string>();let totalMembers=0;
+  const demandKeys=new Set<string>();
   for(const [eventIndex,event] of root.events.entries()){
     const row=record(event);if(!row)return undefined;
+    if(row.kind==="moduleDemand"){
+      if(stack.length||!keys(row,["kind","owner","ordinal","key","selection"])||
+        !id(row.key)||!id(row.selection)||(row.owner===null?row.ordinal!==null:
+          !id(row.owner)||row.ordinal!==null&&!index(row.ordinal)))return undefined;
+      if(row.key.startsWith("module-index:")&&(row.key==="module-index:"||!index(Number(row.selection))||
+        String(Number(row.selection))!==row.selection))return undefined;
+      const identity=JSON.stringify([row.owner,row.ordinal,row.key]);
+      if(demandKeys.has(identity))return undefined;
+      demandKeys.add(identity);continue;
+    }
+    if(demandKeys.size)return undefined;
     const open=stack.at(-1);
     if(row.kind==="recordFields"){
       if(!open||row.invocationId!==open.enter.invocationId||!index(row.ordinal)||row.ordinal!==open.active||
@@ -223,7 +236,7 @@ export const parseNativeScheduleReceipt=(value:unknown):NativeScheduleReceipt|un
         if(!keys(row,["kind","invocationId","ordinal"])||open.active!==undefined||open.failed||row.ordinal!==open.next||row.ordinal>=open.enter.members.length)return undefined;
         open.active=row.ordinal;open.committed=false;open.versions.clear();open.typedCommits.clear();
       }else{
-        if(!keys(row,["kind","invocationId","ordinal","completed"])||row.ordinal!==open.active||typeof row.completed!=="boolean"||row.completed&&(open.seedOwner!==undefined&&!open.committed||[...open.typedSeeds.keys()].some(kind=>!open.typedCommits.has(kind))))return undefined;
+        if(!keys(row,["kind","invocationId","ordinal","completed"])||row.ordinal!==open.active||typeof row.completed!=="boolean"||row.completed&&(!sparseCarryOwners.has(open.enter.templateForGroupId)&&open.seedOwner!==undefined&&!open.committed||[...open.typedSeeds.keys()].some(kind=>!open.typedCommits.has(kind))))return undefined;
         open.active=undefined;open.next++;open.failed=!row.completed;
       }
       continue;
@@ -246,8 +259,8 @@ export const parseNativeScheduleReceipt=(value:unknown):NativeScheduleReceipt|un
         open.seedOwner=row.ownerStatementId;open.seedValues=row.values as ScalarCarrySeed["values"];
       }else{
         if(!keys(row,["kind","invocationId","ordinal","ownerStatementId","values"])||!index(row.ordinal)||row.ordinal!==open.active||open.committed||
-          open.seedOwner!==row.ownerStatementId||!equalFinite(open.seedValues?.map(value=>value.bindingId),(row.values as ScalarCarryCommit["values"]).map(value=>value.bindingId))||
-          !equalFinite(open.seedValues?.map(value=>value.evaluation.type),(row.values as ScalarCarryCommit["values"]).map(value=>value.evaluation.type)))return undefined;
+          !sparseCarryOwners.has(open.enter.templateForGroupId)&&(open.seedOwner!==row.ownerStatementId||!equalFinite(open.seedValues?.map(value=>value.bindingId),(row.values as ScalarCarryCommit["values"]).map(value=>value.bindingId))||
+          !equalFinite(open.seedValues?.map(value=>value.evaluation.type),(row.values as ScalarCarryCommit["values"]).map(value=>value.evaluation.type))))return undefined;
         open.committed=true;
       }
       continue;

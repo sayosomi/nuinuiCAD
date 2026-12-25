@@ -5329,6 +5329,9 @@ fn evaluate_document_input_with_graph_carry<const GRAPH_REQUEST: bool>(
                         }
                         for owner in demand.expanded_frame_demand_owners() {
                             if completed_element_ids.remove(owner) {
+                                if let Some(journal) = state.schedule_journal.as_mut() {
+                                    journal.retire_demand_attempt(owner);
+                                }
                                 if let Some(index) = element_index_by_id.get(owner) {
                                     if !pending_indices.contains(index) {
                                         pending_indices.insert(0, *index);
@@ -6676,6 +6679,9 @@ fn evaluate_document_input_with_graph_carry<const GRAPH_REQUEST: bool>(
                         .as_ref()
                         .is_some_and(|demand| demand.has_frame_receipts())
                 {
+                    if let Some(journal) = state.schedule_journal.as_mut() {
+                        journal.retire_demand_attempt(&id);
+                    }
                     pending_indices.insert(0, index);
                     continue 'elements;
                 }
@@ -7948,6 +7954,13 @@ fn evaluate_document_input_with_graph_carry<const GRAPH_REQUEST: bool>(
         if withdrew_direct && batch.get("siblingGroup").is_some() {
             batch["siblingGroup"]["terminals"][0]["retained"] = json!(0);
         }
+    }
+
+    if let (Some(journal), Some(demand)) =
+        (state.schedule_journal.as_mut(), module_demand_execution.as_ref())
+    {
+        journal.demand_facts(None, None, &conditional_branch_selections);
+        demand.journal_frame_selections(journal);
     }
 
     let mut dependency_activation_selections = conditional_branch_selections

@@ -640,14 +640,24 @@ impl<'a> ForGroupExecutionRuntime<'a> {
         };
         let mut legacy_projection = None;
         let mut legacy_observation = None;
-        if let (Some(admissions), Some(loop_id)) = (self.visibility_admissions.as_mut(), loop_id) {
+        // Nested loop containers have no generated drawable row to remove
+        // later. Exclude calculation-only occurrences at admission.
+        let drawable_scope = !self
+            .module_demand
+            .is_some_and(|demand| demand.is_sparse_template(&template_id));
+        if let (Some(admissions), Some(loop_id)) =
+            (self.visibility_admissions.as_mut(), loop_id.filter(|_| drawable_scope))
+        {
             admissions.push(GeneratedVisibilityAdmission {
                 id: generated_id.clone(),
                 loop_id: loop_id.to_owned(),
                 template_id: template_id.clone(),
             });
         }
-        if instance_is_visible && self.effective_visible_element_ids.contains(&template_id) {
+        if drawable_scope
+            && instance_is_visible
+            && self.effective_visible_element_ids.contains(&template_id)
+        {
             self.effective_visible_element_ids
                 .push(generated_id.clone());
         }
