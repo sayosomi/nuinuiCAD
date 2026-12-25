@@ -1,5 +1,5 @@
 import { isPointElement } from "@nuinuicad/nui-language";
-import { runtimeOccurrenceIdsFor } from "./runtimeOccurrence";
+import { generatedOccurrenceRowsWithOrdinals, runtimeOccurrenceIdsFor } from "./runtimeOccurrence";
 import type { CadElement, ComputedGeometry, ElementId, EvaluationResult, ForGroupGeneratedRow } from "../types/geometry";
 
 /** A render-owned token: even identical IDs in a replacement frame are not selection history. */
@@ -58,15 +58,11 @@ export const indexGeneratedCanvasSelection = ({
   const ambiguousIds = new Set<ElementId>();
   const ambiguousPaths = new Set<string>();
   const pathsById = new Map<ElementId, string>();
-  const ordinalByTemplate = new Map<ElementId, number>();
   const candidates = new Map<ElementId, GeneratedCanvasSelection>();
   const failed = new Set(evaluation.errors.map(error => error.elementId));
 
-  for (const row of evaluation.forGroupGeneratedRows ?? []) {
-    if (!row || typeof row.generatedElementId !== "string" || typeof row.templateElementId !== "string") continue;
+  for (const {row,ordinal} of generatedOccurrenceRowsWithOrdinals(evaluation.forGroupGeneratedRows)) {
     const id = row.generatedElementId;
-    const ordinal = ordinalByTemplate.get(row.templateElementId) ?? 0;
-    ordinalByTemplate.set(row.templateElementId, ordinal + 1);
     if (seenIds.has(id)) ambiguousIds.add(id);
     seenIds.add(id);
     if (!Array.isArray(row.occurrencePath) || row.occurrencePath.length === 0 || row.occurrencePath.some(step =>

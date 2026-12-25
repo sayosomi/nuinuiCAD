@@ -4232,22 +4232,26 @@ it.each([
 it.each(["root", "same-file Module Example", "#2596 root reveal", "#2598 external occurrences", "#2597 Fit",
   "#2611 nested Module reveal", "#2611 ambiguous Module reveal",
   "#2615 root const", "#2615 Module Example const", "#2615 saved external const",
-  "#3041 root point", "#3041 Module Example path", "#3041 saved external path", "#3041 saved external alias path"] as const)("#2558 real Canvas mirror click reaches registered F12 in %s", withRegisteredHostProof(async kind => {
+  "#3041 root point", "#3041 Module Example path", "#3041 saved external path", "#3041 saved external alias path",
+  "#3076 conditional Module", "#3076 generated Module", "#3076 ambiguous generated Module"] as const)("#2558 real Canvas mirror click reaches registered F12 in %s", withRegisteredHostProof(async kind => {
   // Bound the traced native frames so failure unwinds the fixture
   // before the runner's outer 15-second safety deadline.
   const nativeFrameDeadline = performance.now() + 8_000;
-  const revealConst = kind.startsWith("#2615") || kind.startsWith("#3041");
+  const controlConst = kind.startsWith("#3076");
+  const generatedConst = kind==="#3076 generated Module" || kind==="#3076 ambiguous generated Module";
+  const ambiguousGeneratedConst = kind==="#3076 ambiguous generated Module";
+  const revealConst = kind.startsWith("#2615") || kind.startsWith("#3041") || controlConst;
   const externalAlias=kind==="#3041 saved external alias path";
   const externalConst = kind === "#2615 saved external const" || kind === "#3041 saved external path" || externalAlias;
   const exampleConst = kind === "#2615 Module Example const" || kind === "#3041 Module Example path";
-  const revealType=kind==="#3041 root point"?"point":kind==="#3041 Module Example path"||kind==="#3041 saved external path"||externalAlias?"path":"line";
+  const revealType=kind==="#3041 root point"||controlConst?"point":kind==="#3041 Module Example path"||kind==="#3041 saved external path"||externalAlias?"path":"line";
   const constDeclaration=(y:string)=>revealType==="point"?"const Local: point = coordinate(x: 8, y: "+y+")":
     revealType==="path"?"const Local: path = arc(center: (8, "+y+"), radius: 6, start: 0, end: 180)":
     "const Local: line = segment(start: (2, "+y+"), end: (14, "+y+"))";
   const probe=(receiver:string)=>revealType==="point"?"point Probe = offset(from: "+receiver+", dx: 1, dy: 1)":
     "point Probe = intersection(line1: "+receiver+", line2: Ordinary, index: 0, extensions: false)";
   const expectedCentre={x:8,y:revealType==="path"?9:6};
-  const revealArg=revealType==="point"?"from: ":"line1: ";
+  const revealArg=controlConst?"source: ":revealType==="point"?"from: ":"line1: ";
   const moduleReverseReveal = kind === "#2611 nested Module reveal";
   const ambiguousModuleReveal = kind === "#2611 ambiguous Module reveal";
   const reverseReveal = kind === "#2596 root reveal" || moduleReverseReveal || ambiguousModuleReveal;
@@ -4258,16 +4262,24 @@ it.each(["root", "same-file Module Example", "#2596 root reveal", "#2598 externa
   const root = join(folder, "root.nui");
   const lib = join(folder, "lib.nui");
   const source = (revealConst ? [
-    "nui 1", "// Reveal has no target here", ...(externalConst ? ['import "./lib.nui" as lib', "instance A = lib::Draft(y: 6)", "instance B = lib::Draft(y: 15)"] :
+    "nui 1", "// Reveal has no target here", ...(controlConst ? [
+      'import "./lib.nui" as lib', "instance Aux = lib::Neighbor(dy:15)",
+      "module M() {", constDeclaration("6"), "export {Out:Local}", "}",
+      "line Ordinary = segment(start: (8, 0), end: (8, 22))",
+      generatedConst ? `for i in range(min:1,max:${ambiguousGeneratedConst?2:1},step:1) {` : "if (true) {",
+      "instance I=M()", "point Probe=from(source: I.Out)", "}"
+    ] : externalConst ? ['import "./lib.nui" as lib', "instance A = lib::Draft(y: 6)", "instance B = lib::Draft(y: 15)"] :
       exampleConst ? ['import "./lib.nui" as lib', "module LocalFace() {",
         "namespace FaceParts {", constDeclaration("6"),
         "line Ordinary = segment(start: (8, 0), end: (8, 22))",
         probe("Local"),
+        ...(revealType!=="point"?["point EndpointProbe=from(source:Local#end)"]:[]),
         "}", "}", "example {", "instance Face = LocalFace()", "instance Import = lib::Neighbor(dy: 15)", "}"] : [
       "namespace G {", constDeclaration("6"), "}"
     ]),
-    ...(!exampleConst ? ["line Ordinary = segment(start: (8, 0), end: (8, 22))",
+    ...(!exampleConst && !controlConst ? ["line Ordinary = segment(start: (8, 0), end: (8, 22))",
       probe(externalConst ? "A.Out" : "G::Local"),
+      ...(revealType!=="point"?[`point EndpointProbe=from(source:${externalConst?"A.Out":"G::Local"}#end)`]:[]),
       ...((kind==="#3041 saved external path"||externalAlias)?[probe("B.Out").replace("point Probe","point ProbeB")]:[])] : [])
   ] : fitMirror ? [
     "nui 1",
@@ -4394,7 +4406,7 @@ it.each(["root", "same-file Module Example", "#2596 root reveal", "#2598 externa
     const toHost: VscodeToExtensionMessage[] = [];
     let resolveInitialConstFrame: ((payload: EvaluationPayload) => void) | undefined;
     let rejectInitialConstFrame: ((error: Error) => void) | undefined;
-    const initialConstFrame = (externalConst || exampleConst) ? new Promise<EvaluationPayload>((resolve, reject) => {
+    const initialConstFrame = (externalConst || exampleConst || controlConst) ? new Promise<EvaluationPayload>((resolve, reject) => {
       resolveInitialConstFrame = resolve;
       rejectInitialConstFrame = reject;
     }) : undefined;
@@ -4588,19 +4600,33 @@ it.each(["root", "same-file Module Example", "#2596 root reveal", "#2598 externa
           return message;
         });
       };
-      const offset = source.indexOf(revealArg) + revealArg.length + (externalConst ? "A.".length : exampleConst ? 0 : "G::".length);
+      const offset = source.indexOf(revealArg) + revealArg.length + (externalConst || controlConst ? "A.".length : exampleConst ? 0 : "G::".length);
       const selectBefore = useCadUiStore.getState().selectedElementIds;
       const request = await revealAt(offset);
       if (externalConst || exampleConst) expect("runtimeProjection" in request ? request.runtimeProjection : undefined).toMatchObject({ immutableGeometry: {occurrence:line?.occurrence,interfaceType:revealType} });
       await vi.waitFor(() => expect(toView).toContainEqual({ type: "focusCanvas", requestId: request.requestId }));
       expect(useCadUiStore.getState().selectedElementIds).toEqual(selectBefore);
       const overlay = () => mounted?.container.querySelector("[data-immutable-geometry-reveal]");
+      const revealName = () => mounted?.container.querySelector("[data-immutable-geometry-reveal-name]");
+      const expectedName = controlConst ? ambiguousGeneratedConst ? undefined : generatedConst ? "I[0]::Local" : "I::Local" :
+        externalConst ? `A::${externalAlias ? "Child::" : ""}G::Local` :
+        exampleConst ? "Face::FaceParts::Local" : "G::Local";
       await vi.waitFor(() => expect(overlay()).not.toBeNull());
+      const evaluationsBeforeNames = toHost.filter(item => item.type === "rustEvaluationRequest").length;
+      for (const [showCanvasPointNames, showCanvasGeometryNames] of [[false,false],[true,false],[true,true],[false,true],[true,true]]) {
+        await act(async () => { useCadUiStore.setState({ showCanvasPointNames, showCanvasGeometryNames }); });
+        expect(overlay()).not.toBeNull();
+        if (revealType === "point" ? showCanvasPointNames : showCanvasGeometryNames) {
+          expect(revealName()?.textContent).toBe(expectedName);
+        } else expect(revealName()).toBeNull();
+      }
+      expect(toHost.filter(item => item.type === "rustEvaluationRequest")).toHaveLength(evaluationsBeforeNames);
       const centre = worldToScreen(expectedCentre, { width: 500, height: 400 }, useCadUiStore.getState().canvasViewport);
       expect(centre.x).toBeCloseTo(250, 5);
       expect(centre.y).toBeCloseTo(200, 5);
       await act(async () => { window.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape" })); });
       expect(overlay()).toBeNull();
+      expect(revealName()).toBeNull();
       const fromLabel = await revealAt(source.indexOf(revealArg) + 1);
       if (externalConst || exampleConst) {
         expect("runtimeProjection" in fromLabel ? fromLabel.runtimeProjection : undefined).toMatchObject({ immutableGeometry: {occurrence:line?.occurrence,interfaceType:revealType} });
@@ -4608,11 +4634,25 @@ it.each(["root", "same-file Module Example", "#2596 root reveal", "#2598 externa
       await vi.waitFor(() => expect(overlay()).not.toBeNull());
       expect(overlay()?.getAttribute("data-immutable-geometry-reveal")).toBe(revealType==="point"?"point":"path");
       expect((overlay() as HTMLElement).style.pointerEvents).toBe("none");
+      expect(revealName()?.textContent).toBe(expectedName);
       if(!externalConst){
         const declaration=await revealAt(source.indexOf("const Local")+"const ".length+1);
         if(exampleConst)expect("runtimeProjection" in declaration?declaration.runtimeProjection:undefined).toMatchObject({
           immutableGeometry:{occurrence:line?.occurrence,interfaceType:revealType}});
         await vi.waitFor(()=>expect(overlay()).not.toBeNull());
+        expect(revealName()?.textContent).toBe(expectedName);
+      }
+      if (revealType !== "point") {
+        await revealAt(source.indexOf("#end")-1);
+        expect(overlay()?.getAttribute("data-immutable-geometry-reveal")).toBe("point");
+        expect(revealName()?.textContent).toBe(expectedName + ".end");
+        // Accessors use point-name visibility, regardless of their parent path.
+        await act(async () => { useCadUiStore.setState({showCanvasPointNames:false,showCanvasGeometryNames:true}); });
+        expect(overlay()).not.toBeNull();
+        expect(revealName()).toBeNull();
+        await act(async () => { useCadUiStore.setState({showCanvasPointNames:true,showCanvasGeometryNames:false}); });
+        expect(revealName()?.textContent).toBe(expectedName + ".end");
+        await act(async () => { useCadUiStore.setState({showCanvasGeometryNames:true}); });
       }
       const failedRevealFrom = toView.length;
       const errorsBefore = mocks.showErrorMessage.mock.calls.length;
@@ -4650,16 +4690,18 @@ it.each(["root", "same-file Module Example", "#2596 root reveal", "#2598 externa
       await vi.waitFor(() => expect(overlay()).not.toBeNull());
       await revealAt(source.indexOf("line Ordinary") + "line ".length);
       expect(overlay()).toBeNull();
+      expect(revealName()).toBeNull();
       expect(editor.edit).not.toHaveBeenCalled();
       expect(doc.getText()).toBe(source);
       expect(errors).toEqual([]);
-      if(kind.startsWith("#3041")){
+      if(kind.startsWith("#3041")||controlConst){
         await revealAt(offset);
         await vi.waitFor(()=>expect(overlay()).not.toBeNull());
         if(externalConst){
           const second=await revealAt(source.indexOf("B.Out")+2);
           expect("runtimeProjection" in second?second.runtimeProjection:undefined).toMatchObject({
             immutableGeometry:{occurrence:valueAt(15)?.occurrence,interfaceType:revealType}});
+          expect(revealName()?.textContent).toBe(expectedName!.replace(/^A::/,"B::"));
           const center=worldToScreen({x:8,y:18},{width:500,height:400},useCadUiStore.getState().canvasViewport);
           expect(center.x).toBeCloseTo(250,5);expect(center.y).toBeCloseTo(200,5);
           const watcher=mocks.savedFileWatchers[0]?.change;if(!watcher)throw Error("Missing saved dependency watcher");
@@ -4672,6 +4714,7 @@ it.each(["root", "same-file Module Example", "#2596 root reveal", "#2598 externa
           await act(async()=>{doc.setSourceText(source+"\n// edited after Reveal");doc.version++;emitDocumentChange(doc,1);await Promise.all([...pending]);});
           await vi.waitFor(()=>expect(overlay()).toBeNull());
         }
+        expect(revealName()).toBeNull();
         expect(editor.edit).not.toHaveBeenCalled();
       }
       return;

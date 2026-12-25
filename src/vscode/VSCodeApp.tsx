@@ -3581,7 +3581,7 @@ export const VSCodeApp = ({ api }: { api: VscodeWebviewApi }) => {
             }) : undefined;
         const occurrence = graphBackedProjectedRequest ? projectedSemantic?.immutableGeometry : localImmutableGeometry;
         if (occurrence !== undefined || message.calculationOnlyReveal) {
-          const shape = message.calculationOnlyReveal ?? (occurrence ? currentImmutableRevealGeometry(currentEvaluation, occurrence) : null);
+          const shape = message.calculationOnlyReveal ?? (occurrence ? currentImmutableRevealGeometry(currentEvaluation, occurrence, runtimePresentation?.elements ?? current?.compiled.document?.elements ?? []) : null);
           const bounds=shape&&immutableRevealGeometryBounds(shape);
           const viewport = canvasFocusRef.current;
           if (!shape || !bounds || !viewport) {

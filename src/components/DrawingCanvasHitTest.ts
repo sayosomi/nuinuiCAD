@@ -1,9 +1,9 @@
+import type { SourceSegment } from "../geometry/offsetPathTypes";
 import type { LabelTextReceipt } from "../geometry/labelFontPresentation";
 import type {
   ComputedArcLine,
   ComputedBezierCurve,
   ComputedJoinedPath,
-  ComputedGeometryValueOffsetLineSegment,
   ComputedLine,
   ComputedOffsetLine,
   ComputedPolyline,
@@ -22,6 +22,9 @@ export type ScreenPoint = {
   x: number;
   y: number;
 };
+
+/** Shared screen-space label placement for ordinary and transient names. */
+export const canvasIdentityLabelPosition = (anchor: ScreenPoint) => ({x:anchor.x + 8,y:anchor.y - 8});
 
 export const POINT_HIT_RADIUS_PX = 8;
 const LINE_HIT_DISTANCE_PX = 6;
@@ -109,7 +112,7 @@ export const sampleArcLineScreenPoints = (
 };
 
 export const samplePathSegmentScreenPoints = (
-  segment: ComputedGeometryValueOffsetLineSegment,
+  segment: SourceSegment,
   worldToScreen: (point: ScreenPoint) => ScreenPoint
 ) => {
   if (segment.kind === "line") {

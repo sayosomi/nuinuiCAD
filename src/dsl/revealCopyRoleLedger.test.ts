@@ -421,7 +421,7 @@ const proveExportOwners=()=>{
     const id=compiled.statementMap!.statementIdByStatementIndex!.get(index);
     const instanceIndex=compiled.statements.findIndex(row=>row.kind==="moduleInstance"&&row.name==="One");
     expect(projectDslRevealImmutableGeometry({target:canvas.target,compiled,elements,moduleGeometryRuntime:compiled.moduleGeometryRuntime})).toEqual({
-      occurrence:{sourceStatementId:id,instancePath:[compiled.statementMap!.statementIdByStatementIndex!.get(instanceIndex)]},interfaceType:"point"});
+      occurrence:{sourceStatementId:id,instancePath:[compiled.statementMap!.statementIdByStatementIndex!.get(instanceIndex)]},interfaceType:"point",displayName:"One::Pure"});
    }else if(provider===null)expect(canvas).toEqual({status:"failed",reason:"no-target"});
    else{
     expect(canvas).toMatchObject({status:"resolved",target:{kind:"semantic",semantic:{kind:"geometry-reference",exactOccurrence:"export-entry",reference:{target:{kind:"sourceGeometry"}}}}});
@@ -481,7 +481,7 @@ const proveParameterAndTypedDeclaration=()=>{
     if(canvas.status!=="resolved")throw Error("Missing alias const Reveal");
     const index=compiled.statements.findIndex(row=>row.kind==="typedDeclaration"&&row.name==="Alias");
     expect(projectDslRevealImmutableGeometry({target:canvas.target,compiled,elements,moduleGeometryRuntime:compiled.moduleGeometryRuntime})).toEqual({
-      occurrence:{sourceStatementId:compiled.statementMap!.statementIdByStatementIndex!.get(index),instancePath:[]},interfaceType:"point"});
+      occurrence:{sourceStatementId:compiled.statementMap!.statementIdByStatementIndex!.get(index),instancePath:[]},interfaceType:"point",displayName:"Alias"});
   }else expect(canvas).toEqual({status:"failed",reason:"no-target"});
   expect(queryDslOutputPreviewRevealSourceTarget({source,compiled,position})).toEqual({status:"failed",reason:"no-target"});
   expect(queryDslSourceGeometryReferenceCopy(source,compiled,position).map(choice=>choice.text)).toEqual(copy);

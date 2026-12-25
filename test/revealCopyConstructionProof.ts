@@ -343,7 +343,7 @@ export const proveRevealCopyImmutableRole=async({kind,type,construction,saved}:{
    expect(matching).toHaveLength(1);
    expect(matching[0]!.occurrence.instancePath).toEqual([]);
    expect(matching[0]!.value.kind).toBe(kind);
-   const expected={occurrence:matching[0]!.occurrence,interfaceType:type};
+   const expected={occurrence:matching[0]!.occurrence,interfaceType:type,displayName:"Body::Work"};
    for(const target of [canvas.target,queryDslCanvasRevealSourceTarget({source,compiled,position:source.normalizedSource.indexOf(form)+"const ".length+1})]){
      const selected="status" in target?(target.status==="resolved"?target.target:null):target;
      if(!selected)throw Error("Missing authored const declaration target");

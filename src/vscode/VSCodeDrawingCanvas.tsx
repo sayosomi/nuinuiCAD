@@ -3201,7 +3201,8 @@ export const VSCodeDrawingCanvas = forwardRef<VSCodeDrawingCanvasHandle, VSCodeD
       ) : undefined,
       renderHostOverlay: (viewportSize, layout = { canvasModeChromeHeight: 0 }) => (
         <>
-          {immutableGeometryReveal ? <ImmutableGeometryRevealOverlay shape={immutableGeometryReveal} size={viewportSize} viewport={canvasViewport} theme={canvasTheme} /> : null}
+          {immutableGeometryReveal ? <ImmutableGeometryRevealOverlay shape={immutableGeometryReveal} size={viewportSize} viewport={canvasViewport} theme={canvasTheme} showPointNames={showCanvasPointNames}
+            showGeometryNames={showCanvasGeometryNames} /> : null}
           {staleCopyStatus ? (
             <div aria-hidden="true" data-stale-reference-copy-indicator="true" style={{
               position: "absolute", inset: 0, pointerEvents: "none",

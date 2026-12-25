@@ -99,7 +99,7 @@ point Reader=coordinate(x:8,y:0)`;
  const reveal=await resolveCalculationOnlyReveal(marked,target("P=coordinate"),rust.evaluateInput,()=>true);
  expect(reveal).toEqual({status:"ready",shape:{kind:"point",point:{x:7,y:0}}});
  const immutable=await resolveCalculationOnlyReveal(marked,target("V:point"),rust.evaluateInput,()=>true);
- expect(immutable).toEqual({status:"ready",shape:{kind:"point",point:{x:6,y:0}}});
+ expect(immutable).toEqual({status:"ready",shape:{kind:"point",point:{x:6,y:0},displayName:"I::V"}});
  expect(await resolveCalculationOnlyReveal(marked,target("Broken=coordinate"),rust.evaluateInput,()=>true)).toEqual({status:"unavailable"});
  expect(await resolveCalculationOnlyReveal(marked,target("P=coordinate"),rust.evaluateInput,()=>false)).toEqual({status:"unavailable"});
  let revealCurrent=true;

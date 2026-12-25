@@ -1053,13 +1053,19 @@ export const sourceModuleBodyGeometryScope = (
  * runtime container lookup, and no fixed number of intermediate scopes. */
 export const sourceNamedScopePath = (
   statements: readonly DslStatement[], namespace: SourceLexicalNamespaceIndex,
-  scopeId: ScopeId | undefined, boundary = namespace.scopeIndex.rootScopeId, includeNamedExtract = true
+  scopeId: ScopeId | undefined, boundary = namespace.scopeIndex.rootScopeId, includeNamedExtract = true,
+  anonymousPresentationControls = false
 ): string[] | null => {
   const names: string[] = [];
   const index = namespace.scopeIndex;
   while (scopeId !== boundary) {
     const scope = scopeId === undefined ? undefined : index.scopes.get(scopeId);
     const pureNamespace = namespace.namespaceTransition && scope?.kind === "namespace";
+    if (anonymousPresentationControls && scope && scope.parentId !== null &&
+        (scope.kind === "then" || scope.kind === "else" || scope.kind === "forGroup")) {
+      scopeId = scope.parentId;
+      continue;
+    }
     if ((!pureNamespace && scope?.kind !== "group" && (!includeNamedExtract || scope?.kind !== "extract")) ||
         !scope || scope.openingStatementIndex === null || scope.parentId === null) return null;
     const opener = statements[scope.openingStatementIndex];
@@ -1068,6 +1074,27 @@ export const sourceNamedScopePath = (
     scopeId = scope.parentId;
   }
   return names.reverse();
+};
+
+/** Presentation-only scope chain. Anonymous branches and loops do not introduce
+ * names; generated instances need a separately proven runtime ordinal. Legal
+ * Source reference paths continue to use the strict static owner helpers. */
+export const sourcePresentationNamedScopePath = (
+  statements: readonly DslStatement[], namespace: SourceLexicalNamespaceIndex, statementIndex: number
+): { names: readonly string[]; generated: boolean } | null => {
+  const start = namespace.scopeIndex.scopeOfStatement.get(statementIndex);
+  if (!start) return null;
+  let generated = false;
+  for (const id of scopeChain(namespace.scopeIndex, start)) {
+    const scope = namespace.scopeIndex.scopes.get(id);
+    if (!scope) return null;
+    if (scope.kind === "forGroup") generated = true;
+    if (scope.kind === "root" || scope.kind === "module" || scope.kind === "example") {
+      const names = sourceNamedScopePath(statements, namespace, start, id, true, true);
+      return names ? {names, generated} : null;
+    }
+  }
+  return null;
 };
 
 /** Exact static lexical owner for source operations. Named namespace depth

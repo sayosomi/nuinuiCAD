@@ -7,6 +7,7 @@ import { authoredRuntimeSourceOccurrences,exactMaterializedExecutionRoster,sourc
 import type { DocumentId } from "../document/multiDocumentPrimitives";
 import type { ModuleGeometryRuntimeCompilation } from "./moduleGeometryRuntime";
 import { authoredGeometryOperandTarget } from "./dslAuthoredGeometrySemanticSites";
+import { sourcePresentationNamedScopePath } from "./sourceLexicalNamespaceIndex";
 import type { ModuleGeometryPropertySourceTarget, ModuleGeometrySourceTarget } from "./moduleSemanticTypes";
 import type {
   DslCanvasRevealSemanticTarget,
@@ -16,7 +17,7 @@ import type {
 export type DslRevealRuntimeProjectionInput = {
   target: DslCanvasRevealSourceTarget;
   compiled: Pick<CompiledDslDocument,"statementMap" | "moduleSemanticAnalysis" | "sourceSemanticAnalysis" | "moduleMaterialization"> &
-    Partial<Pick<CompiledDslDocument,"moduleRuntimeContext" | "statements" | "geometryValueProgram">>;
+    Partial<Pick<CompiledDslDocument,"moduleRuntimeContext" | "statements" | "geometryValueProgram" | "sourceLexicalNamespace">>;
   moduleGeometryRuntime?: ModuleGeometryRuntimeCompilation;
   elements: readonly CadElement[];
 };
@@ -122,6 +123,67 @@ export type DslRevealImmutableGeometryTarget = {
   occurrence:GeometryValueOccurrence;
   interfaceType:ModuleGeometryInterfaceType;
   pointKey?:string;
+  /** Presentation name proven from the same exact declaration and occurrence.
+   * A missing name does not invalidate a proven shape. */
+  displayName?: string;
+  /** A template identity is not an iteration. Resolve all generated pieces
+   * against the same current evaluation as the value, or omit the name. */
+  generatedDisplayName?: {
+    parts: readonly {name:string; generatedOwnerId?:ElementId; indexed?:true}[];
+    suffix: string;
+  };
+};
+
+const immutableRevealDisplayName = (
+  compiled: DslRevealRuntimeProjectionInput["compiled"],
+  entry: NonNullable<CompiledDslDocument["geometryValueProgram"]>[number],
+  pointKey?: string
+): Pick<DslRevealImmutableGeometryTarget,"displayName" | "generatedDisplayName"> | undefined => {
+  const context = compiled.moduleRuntimeContext;
+  // Runtime generations are not source ordinals. Do not expose transport
+  // identities or unknown point keys as names.
+  if (entry.occurrence.runtimeGeneration !== undefined ||
+      pointKey !== undefined && !["start","end","center"].includes(pointKey)) return undefined;
+  const path = entry.occurrence.instancePath;
+  const parts: {name:string; generatedOwnerId?:ElementId; indexed?:true}[] = [];
+  let inGeneratedInstance = false;
+  let definitionDocumentId = context?.rootDocumentId;
+  const authoredNameParts = (statementIndex: number, statementId: string, documentId: DocumentId | undefined,
+    kind: "typedDeclaration" | "moduleInstance") => {
+    const document = context?.documentFor(documentId);
+    if (context && !document) return null;
+    const statements = document?.statements ?? compiled.statements;
+    const namespace = document?.sourceLexicalNamespace ?? compiled.sourceLexicalNamespace;
+    const ids = document?.statementIdByStatementIndex ?? compiled.statementMap?.statementIdByStatementIndex;
+    if (!statements || !namespace || ids?.get(statementIndex) !== statementId) return null;
+    const statement = statements[statementIndex];
+    if (statement?.kind !== kind || !statement.name) return null;
+    const scope = sourcePresentationNamedScopePath(statements, namespace, statementIndex);
+    return scope ? { ...scope, name:statement.name } : null;
+  };
+  for (let length=1; length<=path.length; length++) {
+    const rows = compiled.moduleMaterialization?.executionStatements.filter(row =>
+      row.origin?.kind === "moduleInstance" &&
+      sameInstancePath(row.origin.runtimeInstancePath ?? row.origin.instancePath, path.slice(0, length))) ?? [];
+    if (rows.length !== 1) return undefined;
+    const origin = rows[0]!.origin!;
+    const callerDocumentId = origin.sourceDocumentId ?? definitionDocumentId;
+    if (context && (callerDocumentId !== definitionDocumentId || !origin.moduleDefinitionDocumentId)) return undefined;
+    const instance = authoredNameParts(origin.sourceStatementIndex, origin.sourceStatementId, callerDocumentId, "moduleInstance");
+    if (!instance) return undefined;
+    inGeneratedInstance ||= instance.generated;
+    parts.push(...instance.names.map(name=>({name})), {name:instance.name,
+      ...(inGeneratedInstance ? {generatedOwnerId:rows[0]!.runtimeElementId} : {}),
+      ...(instance.generated ? {indexed:true as const} : {})});
+    definitionDocumentId = origin.moduleDefinitionDocumentId;
+  }
+  const declaration = authoredNameParts(entry.sourceStatementIndex, entry.sourceStatementId, definitionDocumentId, "typedDeclaration");
+  if (!declaration || declaration.generated) return undefined;
+  parts.push(...declaration.names.map(name=>({name})), {name:declaration.name});
+  const member = entry.occurrence.mappedMemberIndex;
+  const suffix = (member === undefined ? "" : `[${member}]`) + (pointKey ? `.${pointKey}` : "");
+  return inGeneratedInstance ? {generatedDisplayName:{parts,suffix}} :
+    {displayName:parts.map(part=>part.name).join("::")+suffix};
 };
 
 /** Reuse the compiler's canonical lowering; never infer a value from a
@@ -206,7 +268,8 @@ export const projectDslRevealImmutableGeometry = (
   // one iteration's last computed value as its Reveal target.
   const interfaceType=origins[0]?.declaredInterfaceType??only.fallbackType;
   if(!interfaceType)return null;
-  return {occurrence:only.occurrence,interfaceType,...(only.pointKey?{pointKey:only.pointKey}:{})};
+  const display = origins[0] && immutableRevealDisplayName(compiled, origins[0], only.pointKey);
+  return {occurrence:only.occurrence,interfaceType,...(only.pointKey?{pointKey:only.pointKey}:{}), ...display};
 };
 
 // Distinguish a valid absence from an invalid current runtime roster.

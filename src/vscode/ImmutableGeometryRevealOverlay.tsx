@@ -2,15 +2,18 @@ import { useLayoutEffect, useRef } from "react";
 import type { ImmutableGeometryReveal } from "./canvasImmutableGeometryReveal";
 import { worldToScreen } from "../geometry/viewport";
 import { traceCanvasSegments } from "../components/canvasFillPresentation";
+import { canvasIdentityLabelPosition, samplePathSegmentScreenPoints, screenSpaceCumulativeLengthMidpoint } from "../components/DrawingCanvasHitTest";
 import type { CanvasTheme } from "../components/canvasTheme";
 
 /** Presentation only: no element ID, hit region, layer membership, or editor
  * state. The normal Canvas path projector traces the current native shape. */
-export const ImmutableGeometryRevealOverlay=({shape,size,viewport,theme}:{
+export const ImmutableGeometryRevealOverlay=({shape,size,viewport,theme,showPointNames,showGeometryNames}:{
   shape:ImmutableGeometryReveal;
   size:Parameters<typeof worldToScreen>[1];
   viewport:Parameters<typeof worldToScreen>[2];
   theme:CanvasTheme;
+  showPointNames:boolean;
+  showGeometryNames:boolean;
 })=>{
   const ref=useRef<HTMLCanvasElement>(null);
   useLayoutEffect(()=>{
@@ -29,6 +32,17 @@ export const ImmutableGeometryRevealOverlay=({shape,size,viewport,theme}:{
     }else traceCanvasSegments(ctx,size,viewport,shape.segments);
     ctx.stroke();
   },[shape,size,viewport,theme.info]);
-  return <canvas ref={ref} aria-hidden="true" data-immutable-geometry-reveal={shape.kind}
-    style={{position:"absolute",inset:0,pointerEvents:"none",width:size.width,height:size.height}}/>;
+  const showName = shape.displayName && (shape.kind === "point" ? showPointNames : showGeometryNames);
+  const screen = (point: Parameters<typeof worldToScreen>[0]) => worldToScreen(point,size,viewport);
+  const nameAnchor = showName
+    ? shape.kind === "point" ? screen(shape.point) :
+      screenSpaceCumulativeLengthMidpoint(shape.segments.flatMap(segment => samplePathSegmentScreenPoints(segment,screen)))
+    : null;
+  const layerStyle = {position:"absolute" as const,inset:0,pointerEvents:"none" as const,width:size.width,height:size.height};
+  return <><canvas ref={ref} aria-hidden="true" data-immutable-geometry-reveal={shape.kind}
+    style={layerStyle}/>
+    {nameAnchor ? <svg aria-hidden="true" style={layerStyle}>
+      <text data-immutable-geometry-reveal-name {...canvasIdentityLabelPosition(nameAnchor)}
+        fill={theme.info} style={{fontSize:12,pointerEvents:"none"}}>{shape.displayName}</text>
+    </svg> : null}</>;
 };
