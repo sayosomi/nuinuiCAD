@@ -452,3 +452,33 @@ it("#2941 an explicit public style read evaluates the inherited paint but not a 
     expect(result.computedGeometry.has(id("Other"))).toBe(false);
   }
 });
+
+it("#2941 nested selected frame uses actual binders for its late controller",async()=>{
+  const compiled=compileFreshCanonicalText([
+    "nui 1",
+    "module Producer(good:number,bad:number){",
+    "  for i in range(min:0,max:1,step:1){",
+    "    for j in range(min:0,max:1,step:1){",
+    "      point P=coordinate(x:if(i==1&&j==0){good}else{bad},y:0)",
+    "    }",
+    "  }",
+    "  const Len:number=P[2]#x",
+    "  export { Len }",
+    "}",
+    "instance I=Producer(good:10,bad:1/0)",
+    "point Reader=coordinate(x:I.Len,y:0)"
+  ].join("\n"),true,true).doc;
+  expect(compiled.diagnostics).toEqual([]);
+  if(!isLastGoodDslDocument(compiled))throw Error("invalid fixture");
+  const elements=compiled.document.elements,id=(name:string)=>elements.find(element=>element.name===name)!.id;
+  const options={...buildEvaluationOptions({compiledDocument:compiled}),calculationOnlyModuleIds:new Set([id("I")])};
+  const native=await evaluatePreparedRust(prepareRustEvaluation(elements,options),rust.evaluateInput);
+  const reference=evaluateElements(elements,options);
+  for(const result of [native,reference]){
+    expect(result.errors).toEqual([]);
+    expect(result.computedGeometry.get(id("Reader"))).toMatchObject({kind:"point",x:10,y:0});
+    const rows=result.forGroupGeneratedRows.filter(row=>row.templateElementId===id("P"));
+    expect(rows).toHaveLength(4);
+    expect(rows.map((row,ordinal)=>result.computedGeometry.has(row.generatedElementId)?ordinal:-1).filter(i=>i>=0)).toEqual([2]);
+  }
+});

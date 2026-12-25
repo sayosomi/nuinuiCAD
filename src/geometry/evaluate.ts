@@ -2691,7 +2691,7 @@ export const evaluateElements = (
       for(const owner of moduleDemand.expandedFrameDemandOwners()){
         if(completedElementIds.delete(owner)){
           const element=elementsById.get(owner);
-          if(element&&!pendingElements.some(candidate=>candidate.id===owner))pendingElements.push(element);
+          if(element&&!pendingElements.some(candidate=>candidate.id===owner))pendingElements.unshift(element);
         }
       }
       for(const id of moduleDemand.sparseInstanceIds){capturedInstanceIds.delete(id);completedModuleInstanceIds.delete(id);instanceBaseGeometry.delete(id);}
@@ -4077,10 +4077,12 @@ export const evaluateElements = (
           const templateElement = elementsById.get(statement.templateElementId!);
           if (!generatedElement || !templateElement) return "completed";
           const row = rowByTemplateId.get(templateElement.id);
-          if (row&&(!moduleDemand?.frameDemands((sourceElement??element).id)||!forGroupGeneratedRows.some(existing=>existing.generatedElementId===row.generatedElementId))) forGroupGeneratedRows.push(row);
+          if (row&&(!moduleDemand?.isSparseTemplate(row.templateElementId)||!forGroupGeneratedRows.some(existing=>existing.generatedElementId===row.generatedElementId))) forGroupGeneratedRows.push(row);
           if(moduleDemand&&computedGeometry.has(generatedElement.id))return "completed";
           if(moduleDemand&&!moduleDemand.allowsGenerated((sourceElement??element).id,templateElement.id,context.iterationIndex,childAncestorOccurrencePath,forGroupGeneratedRows))return "completed";
-          runtimeElements.push(generatedElement);
+          if(moduleDemand?.nestedFrameReceipts(templateElement.id,childAncestorOccurrencePath,forGroupGeneratedRows,conditionalBranchSelections,
+            expression=>evaluateOccurrenceIndexForEvaluation(expression,context.statement.sourceOrder,scalarBindingLookupFor(childAncestorIterationVariables))))return "completed";
+          if(!moduleDemand?.isSparseTemplate(templateElement.id)||!runtimeElementsById.has(generatedElement.id))runtimeElements.push(generatedElement);
           runtimeElementsById.set(generatedElement.id, generatedElement);
           pushGeneratedVisibilityState(generatedElement, templateElement, element);
           withGeometryBinder(iterationBindingId, geometryMemberAt(context.iterationIndex), () => {
@@ -4169,7 +4171,7 @@ export const evaluateElements = (
           if (ownedTemplateIds.has(templateElementId)) childAncestorElementIdMap.set(templateElementId, generatedId);
         }
         for (const row of rows) {
-          if (ownedTemplateIds.has(row.templateElementId)&&(!moduleDemand?.frameDemands((sourceElement??element).id)||
+          if (ownedTemplateIds.has(row.templateElementId)&&(!moduleDemand?.isSparseTemplate(row.templateElementId)||
             !forGroupGeneratedRows.some(existing=>existing.generatedElementId===row.generatedElementId))) forGroupGeneratedRows.push(row);
         }
         let peekSelectedBinding: ((bindingId: BindingId) => ScalarEvaluation | undefined) | undefined;
@@ -4192,7 +4194,9 @@ export const evaluateElements = (
               if (!templateElementId || !ownedTemplateIds.has(templateElementId)||
                 (moduleDemand&&(!moduleDemand.allowsGenerated((sourceElement??element).id,templateElementId,iterationIndex,occurrencePath,forGroupGeneratedRows)||computedGeometry.has(generatedElement.id)))) continue;
               const templateElement = elementsById.get(templateElementId);
-              runtimeElements.push(generatedElement);
+              if(moduleDemand?.nestedFrameReceipts(templateElementId,occurrencePath,forGroupGeneratedRows,conditionalBranchSelections,
+                expression=>evaluateOccurrenceIndexForEvaluation(expression,sourceOrder,scalarBindingLookupFor(childAncestorIterationVariables))))continue;
+              if(!moduleDemand?.isSparseTemplate(templateElementId)||!runtimeElementsById.has(generatedElement.id))runtimeElements.push(generatedElement);
               runtimeElementsById.set(generatedElement.id, generatedElement);
               if (templateElement) {
                 pushGeneratedVisibilityState(generatedElement, templateElement, element);

@@ -500,7 +500,7 @@ impl<'a> ForGroupExecutionRuntime<'a> {
             }
             if !self
                 .module_demand
-                .is_some_and(|demand| demand.frame_demands(&row.for_group_id).is_some())
+                .is_some_and(|demand| demand.is_sparse_template(&row.template_element_id))
                 || !state
                     .for_group_generated_rows
                     .iter()
@@ -525,6 +525,15 @@ impl<'a> ForGroupExecutionRuntime<'a> {
         };
         if self.module_demand.is_some() && state.computed_geometry.contains_key(&generated_id) {
             return Ok(ForGroupExecutionRunOutcome::Completed);
+        }
+        if let (Some(demand),Some(graph))=(self.module_demand,self.dependency_graph){
+            let loop_resolver=resolver.for_group_binding_resolver(environment);
+            let inherited=self.generic_ancestor_bindings.as_ref().map(|ancestors|
+                IterationScalarBindingResolver::from_exact_iteration_bindings(&loop_resolver,ancestors.variables,ancestors.binding_ids,ancestors.value_overrides));
+            let frame=inherited.as_ref().map(|r|r as &dyn ScalarDocumentBindingResolver).unwrap_or(&loop_resolver);
+            if demand.nested_frame_receipts(&template_id,current_occurrence_path,graph,self.branch_selections,frame,state){
+                return Ok(ForGroupExecutionRunOutcome::Completed);
+            }
         }
         let selected_legacy = if GENERATED {
             state

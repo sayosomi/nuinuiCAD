@@ -1,6 +1,7 @@
 //! Calculation-only call demand is a projection of the canonical graph.
 //! This owner neither evaluates geometry nor orders scheduler work.
 use std::collections::{HashMap, HashSet};
+use std::cell::RefCell;
 use std::sync::Arc;
 
 use super::conditional_dependency_runtime::{
@@ -8,7 +9,7 @@ use super::conditional_dependency_runtime::{
     ModuleDemandProjection, ModuleDemandScope,
 };
 use super::geometry_value_runtime::GeometryValueProgramEntry;
-use super::scalars::{ValidatedBindingVersions, ValidatedScalarProgram};
+use super::scalars::{ValidatedBindingVersions, ValidatedScalarProgram,ScalarDocumentBindingResolver,ScalarEvaluation};
 use super::types::{
     element_id, ElementId, EvaluationState, ForGroupGeneratedOccurrenceStep, ForGroupGeneratedRow,
     ModuleMaterializationSnapshotInput,
@@ -78,7 +79,9 @@ pub(super) fn validate_scope(
 struct NestedFrameDemand {
     template: ElementId,
     leaf_owner: ElementId,
+    root_owner:ElementId,
     ordinal: usize,
+    controllers:HashSet<String>,
     ancestors: HashSet<ElementId>,
     endpoints: HashSet<String>,
 }
@@ -117,6 +120,8 @@ pub(super) struct ModuleDemandExecution {
     frame_controller_ids: HashSet<String>,
     frame_dirty: bool,
     nested_frames: Vec<NestedFrameDemand>,
+    frame_receipts:RefCell<Vec<(ElementId,usize,String,String)>>,
+    changed_frame_owners:HashSet<ElementId>,
 }
 
 impl ModuleDemandExecution {
@@ -237,6 +242,7 @@ impl ModuleDemandExecution {
             frame_controller_ids: HashSet::new(),
             frame_dirty: false,
             nested_frames: Vec::new(),
+            frame_receipts:RefCell::new(Vec::new()),changed_frame_owners:HashSet::new(),
         }
     }
 
@@ -398,26 +404,21 @@ impl ModuleDemandExecution {
                 &facts,
             )?;
             frame_endpoint_ids.extend(frame.endpoint_ids.iter().cloned());
+            self.frame_controller_ids.extend(frame.pending_controller_ids.iter().cloned());
+            if let Some(local)=self.frame_selections.get(owner).and_then(|frames|frames.get(&request.ordinal)){
+                self.frame_controller_ids.extend(local.keys().cloned());
+            }
             if nested {
                 if let Some(leaf_owner) = ancestor_loops.first() {
                     self.nested_frames.push(NestedFrameDemand {
                         template: request.template_element_id.clone(),
-                        leaf_owner: leaf_owner.clone(),
-                        ordinal: request.ordinal,
+                        leaf_owner: leaf_owner.clone(),root_owner:owner.to_owned(),
+                        ordinal: request.ordinal,controllers:frame.pending_controller_ids,
                         ancestors: visited,
                         endpoints: frame.endpoint_ids,
                     });
                 }
                 continue;
-            }
-            self.frame_controller_ids
-                .extend(frame.pending_controller_ids.iter().cloned());
-            if let Some(local) = self
-                .frame_selections
-                .get(owner)
-                .and_then(|frames| frames.get(&request.ordinal))
-            {
-                self.frame_controller_ids.extend(local.keys().cloned());
             }
             self.pending_frame_controllers
                 .entry(owner.to_owned())
@@ -446,6 +447,8 @@ impl ModuleDemandExecution {
             .map(|(owner, _)| owner.clone())
             .collect();
         projection.endpoint_ids.extend(frame_endpoint_ids);
+        self.expanded_frame_demand_owners.extend(self.changed_frame_owners.drain());
+        self.expanded_frame_demand_owners.sort_unstable();self.expanded_frame_demand_owners.dedup();
         self.requested_instance_ids = requested;
         self.projection = Some(projection);
         Ok(true)
@@ -534,8 +537,45 @@ impl ModuleDemandExecution {
             return false;
         }
         selections.insert(controller, branch);
-        self.frame_dirty = true;
+        self.frame_dirty = true;self.changed_frame_owners.insert(owner.to_owned());
         true
+    }
+    pub(super) fn is_sparse_template(&self,id:&str)->bool {self.sparse_elements.contains(id)}
+    pub(super) fn drain_frame_receipts(&mut self){
+        let receipts=std::mem::take(self.frame_receipts.get_mut());
+        for (owner,ordinal,controller,branch) in receipts{self.record_frame_selection(&owner,ordinal,controller,branch);}
+    }
+    /// Late nested-frame control facts come from the existing generated
+    /// iteration resolver. The document scheduler receives them after the
+    /// current invocation and releases newly demanded external dependencies
+    /// before selecting that same occurrence again.
+    pub(super) fn nested_frame_receipts(&self,template:&str,path:&[ForGroupGeneratedOccurrenceStep],graph:&ConditionalDependencyGraph,
+        global:&HashMap<String,String>,resolver:&dyn ScalarDocumentBindingResolver,state:&EvaluationState)->bool{
+        let endpoint=format!("element:{template}");
+        let mut defer=false;
+        for request in &self.nested_frames{
+            if request.controllers.is_empty()||!request.endpoints.contains(&endpoint)||
+                path.last().is_none_or(|step|step.template_for_group_id!=request.leaf_owner){continue;}
+            let members=state.for_group_generated_rows.iter().filter(|row|row.template_element_id==request.template);
+            let ordinal=members.clone().position(|row|row.occurrence_path.len()==path.len()&&occurrence_path_has_prefix(&row.occurrence_path,path)).unwrap_or_else(||members.count());
+            if ordinal!=request.ordinal{continue;}
+            let facts=self.frame_branch_selections(&request.root_owner,ordinal,global);
+            for candidate in graph.controller_candidates(&facts){
+                if !request.controllers.contains(&candidate.controller_id){continue;}
+                let Some(expression)=candidate.expression else{continue;};
+                let evaluation=super::evaluate_scalar_expression_with_document_resolver(expression,resolver,state);
+                if let ScalarEvaluation::Ok{value,r#type}=evaluation{
+                    let branches=candidate.branches.iter().cloned().collect::<HashSet<_>>();
+                    if let Some(branch)=super::branch_for_controller_value(&value,&r#type,&branches){
+                        let receipt=(request.root_owner.clone(),ordinal,candidate.controller_id,branch);
+                        let mut receipts=self.frame_receipts.borrow_mut();
+                        if !receipts.contains(&receipt){receipts.push(receipt);}
+                        defer=true;
+                    }
+                }else if candidate.source_endpoint_id==endpoint{defer=true;}
+            }
+        }
+        defer
     }
     pub(super) fn expanded_frame_demand_owners(&self) -> &[ElementId] {
         &self.expanded_frame_demand_owners

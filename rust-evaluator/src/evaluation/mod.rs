@@ -5244,6 +5244,7 @@ fn evaluate_document_input_with_graph_carry<const GRAPH_REQUEST: bool>(
                 module_demand_execution.as_mut(),
                 conditional_dependency_graph.as_ref(),
             ) {
+                demand.drain_frame_receipts();
                 match demand.refresh(
                     graph,
                     &state,
@@ -5263,7 +5264,7 @@ fn evaluate_document_input_with_graph_carry<const GRAPH_REQUEST: bool>(
                             if completed_element_ids.remove(owner) {
                                 if let Some(index) = element_index_by_id.get(owner) {
                                     if !pending_indices.contains(index) {
-                                        pending_indices.push(*index);
+                                        pending_indices.insert(0,*index);
                                     }
                                 }
                             }
@@ -5299,8 +5300,9 @@ fn evaluate_document_input_with_graph_carry<const GRAPH_REQUEST: bool>(
             }
         }};
     }
-    'elements: while !pending_indices.is_empty() {
+    'elements: loop {
         refresh_module_demand!();
+        if pending_indices.is_empty(){break;}
         if let Some(demand) = module_demand_execution.as_ref() {
             let Some(next) = pending_indices.iter().position(|index| {
                 element_id(&state.elements[*index]).is_some_and(|id| demand.allows_element(&id))

@@ -1,6 +1,6 @@
 import {
   geometryValueOccurrenceKey,moduleDemandScope,projectModuleDemand,typedDependencyEndpointId,typedGeometryStageEndpointId,moduleGeneratedIndexSelector,typedDependencyControllerCandidates,
-  type ModuleDemandProjection,type TypedDependencyEdge,type ModuleDemandIndex
+  type ModuleDemandProjection,type TypedDependencyEdge,type ModuleDemandIndex,type TypedScalarExpression,typedDependencyScalarControllerBranch
 } from "@nuinuicad/nui-language";
 import type { CadElement,ElementId,ForGroupGeneratedOccurrenceStep,ForGroupGeneratedRow } from "../types/geometry";
 import type { EvaluateElementsOptions } from "./evaluate";
@@ -70,12 +70,13 @@ export const createModuleDemandExecution=(options:EvaluateElementsOptions)=>{
   let requestedInstances=new Set<ElementId>(),requiredBindingIds=new Set<string>();
   let frameDemands=new Map<ElementId,Map<number,Set<string>>>();
   let expandedFrameDemandOwners:ElementId[]=[];
-  type NestedFrame={template:ElementId;leafOwner:ElementId;ordinal:number;ancestors:ReadonlySet<ElementId>;endpoints:ReadonlySet<string>};
+  type NestedFrame={template:ElementId;leafOwner:ElementId;rootOwner:ElementId;ordinal:number;ancestors:ReadonlySet<ElementId>;endpoints:ReadonlySet<string>;controllers:ReadonlySet<string>};
   let nestedFrames:NestedFrame[]=[];
   const pathPrefix=(path:readonly ForGroupGeneratedOccurrenceStep[],prefix:readonly ForGroupGeneratedOccurrenceStep[])=>path.length>=prefix.length&&
     prefix.every((step,index)=>step.templateForGroupId===path[index]?.templateForGroupId&&step.iterationIndex===path[index]?.iterationIndex);
   const frameSelections=new Map<ElementId,Map<number,Map<string,string>>>();
   let frameRevision=0,previousFrameRevision=-1;
+  const changedFrameOwners=new Set<ElementId>();
   type FrameController=ReturnType<typeof typedDependencyControllerCandidates>[number];
   let pendingFrameControllers=new Map<ElementId,Map<number,FrameController[]>>();
   let frameControllerIds=new Set<string>();
@@ -83,7 +84,7 @@ export const createModuleDemandExecution=(options:EvaluateElementsOptions)=>{
     const frames=frameSelections.get(owner)??new Map<number,Map<string,string>>();
     const selections=frames.get(ordinal)??new Map<string,string>();
     if(selections.has(controllerId))return false;
-    selections.set(controllerId,branch);frames.set(ordinal,selections);frameSelections.set(owner,frames);frameRevision++;
+    selections.set(controllerId,branch);frames.set(ordinal,selections);frameSelections.set(owner,frames);frameRevision++;changedFrameOwners.add(owner);
     return true;
   };
   let pendingGenerationEndpoints=new Set<string>();
@@ -135,8 +136,11 @@ export const createModuleDemandExecution=(options:EvaluateElementsOptions)=>{
       if(frame.status!=="projected")throw Error(`Unproved generated Module frame: ${frame.status}`);
       for(const endpoint of frame.endpointIds)allEndpoints.add(endpoint);
       if(nested){
-        nestedFrames.push({template:request.templateElementId,leafOwner:ancestorLoops[0]!,ordinal:request.selectedIndex,
-          ancestors:visited,endpoints:frame.endpointIds});continue;
+        nestedFrames.push({template:request.templateElementId,leafOwner:ancestorLoops[0]!,rootOwner:owner,ordinal:request.selectedIndex,
+          ancestors:visited,endpoints:frame.endpointIds,controllers:frame.pendingControllerIds});
+        for(const id of frame.pendingControllerIds)frameControllerIds.add(id);
+        for(const id of frameSelections.get(owner)?.get(request.selectedIndex)?.keys()??[])frameControllerIds.add(id);
+        continue;
       }
       const controllers=typedDependencyControllerCandidates(graph,frameBranches).filter(candidate=>frame.pendingControllerIds.has(candidate.controllerId));
       const byOrdinal=pendingFrameControllers.get(owner)??new Map<number,FrameController[]>();
@@ -151,6 +155,7 @@ export const createModuleDemandExecution=(options:EvaluateElementsOptions)=>{
     }
     expandedFrameDemandOwners=[...frameDemands].filter(([owner,frames])=>[...frames].some(([ordinal,endpoints])=>
       [...endpoints].some(endpoint=>!previousFrames.get(owner)?.get(ordinal)?.has(endpoint)))).map(([owner])=>owner);
+    expandedFrameDemandOwners=[...new Set([...expandedFrameDemandOwners,...changedFrameOwners])];changedFrameOwners.clear();
     projection={...result,endpointIds:allEndpoints};
     requestedInstances=new Set(result.completionWaits.map(edge=>edge.to.id.slice("module-occurrence:".length)));
     const neededBindings=demandedBindings();requiredBindingIds=neededBindings;
@@ -183,6 +188,27 @@ export const createModuleDemandExecution=(options:EvaluateElementsOptions)=>{
     },
     expandedFrameDemandOwners:()=>expandedFrameDemandOwners,
     pendingFrameControllers:(owner:ElementId)=>pendingFrameControllers.get(owner),recordFrameSelection,
+    isSparseTemplate:(id:ElementId)=>sparseElements.has(id),
+    nestedFrameReceipts:(template:ElementId,path:readonly ForGroupGeneratedOccurrenceStep[],rows:readonly ForGroupGeneratedRow[],
+      branches:ReadonlyMap<string,string>,evaluate:(expression:TypedScalarExpression)=>import("@nuinuicad/nui-language").ScalarEvaluation)=>{
+      const endpoint=`element:${template}`;
+      let defer=false;
+      for(const request of nestedFrames){
+        if(!request.controllers.size||!request.endpoints.has(endpoint)||path.at(-1)?.templateForGroupId!==request.leafOwner)continue;
+        const members=rows.filter(row=>row.templateElementId===request.template);
+        const existing=members.findIndex(row=>row.occurrencePath.length===path.length&&pathPrefix(row.occurrencePath,path));
+        if((existing<0?members.length:existing)!==request.ordinal)continue;
+        const facts=new Map([...branches,...(frameSelections.get(request.rootOwner)?.get(request.ordinal)??[])]);
+        for(const controller of typedDependencyControllerCandidates(graph,facts)){
+          if(!request.controllers.has(controller.controllerId)||!controller.expression)continue;
+          const value=evaluate(controller.expression);
+          const branch=value.status==="ok"?typedDependencyScalarControllerBranch(value,controller.branches):undefined;
+          if(branch){recordFrameSelection(request.rootOwner,request.ordinal,controller.controllerId,branch);defer=true;}
+          else if(controller.sourceEndpointId===endpoint)defer=true;
+        }
+      }
+      return defer;
+    },
     allowsRecipe:(recipe:NonNullable<EvaluateElementsOptions["transformationRecipes"]>[number])=>{
       const sparse=recipe.targets.some(target=>sparseElements.has(target.ownerId))||
         Boolean(recipe.runtimeInstancePath&&[...paths.values()].some(path=>startsWith(recipe.runtimeInstancePath!,path)));

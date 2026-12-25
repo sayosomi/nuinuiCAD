@@ -303,7 +303,7 @@ impl<'a> GenericForGroupRuntime<'a> {
                 }
                 if !self
                     .module_demand
-                    .is_some_and(|demand| demand.frame_demands(&template_for_group_id).is_some())
+                    .is_some_and(|demand| demand.is_sparse_template(&row.template_element_id))
                     || !state
                         .for_group_generated_rows
                         .iter()
@@ -380,6 +380,14 @@ impl<'a> GenericForGroupRuntime<'a> {
                         .is_some_and(|id| state.computed_geometry.contains_key(&id))
                 }) {
                     continue;
+                }
+                if let (Some(demand),Some(graph))=(self.module_demand,self.dependency_graph){
+                    let mutation_frame=mutation_resolver.as_ref().map(|resolver|IterationScalarBindingResolver::from_exact_iteration_bindings(
+                        resolver,&child_ancestor_iteration_variables,&child_ancestor_iteration_binding_ids,&child_ancestor_iteration_value_overrides));
+                    let frame=mutation_frame.as_ref().map(|resolver|resolver as &dyn ScalarDocumentBindingResolver).or(active_resolver);
+                    if frame.is_some_and(|frame|demand.nested_frame_receipts(&template_id,&occurrence_path,graph,self.branch_selections,frame,state)){
+                        continue;
+                    }
                 }
                 let error_start = state.errors.len();
                 let control_owner = matches!(
