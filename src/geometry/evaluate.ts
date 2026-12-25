@@ -405,6 +405,14 @@ export const evaluateElements = (
     actualReads!.inputs.set(`element:${id}`, inputs);
   };
   const forGroupGeneratedRows: EvaluationResult["forGroupGeneratedRows"] = [];
+  // Demand expansion can re-enter an enclosing loop even when its child
+  // template is ordinary. A replay must not shift flattened row ordinals.
+  const publishedRowIds = moduleDemand && new Set<ElementId>();
+  const publishGeneratedRow = (row: (typeof forGroupGeneratedRows)[number]) => {
+    if (publishedRowIds?.has(row.generatedElementId)) return;
+    publishedRowIds?.add(row.generatedElementId);
+    forGroupGeneratedRows.push(row);
+  };
   const moduleParameterOccurrences = new Map<string, ElementId>();
   const parameterRequestsByInstance = new Map<ElementId, NonNullable<EvaluateElementsOptions["moduleParameterOccurrenceRequests"]>[number][]>();
   for (const request of options.moduleParameterOccurrenceRequests ?? []) {
@@ -4224,7 +4232,7 @@ export const evaluateElements = (
           const templateElement = elementsById.get(statement.templateElementId!);
           if (!generatedElement || !templateElement) return "completed";
           const row = rowByTemplateId.get(templateElement.id);
-          if (row&&(!moduleDemand?.isSparseTemplate(row.templateElementId)||!forGroupGeneratedRows.some(existing=>existing.generatedElementId===row.generatedElementId))) forGroupGeneratedRows.push(row);
+          if (row) publishGeneratedRow(row);
           if(moduleDemand&&computedGeometry.has(generatedElement.id))return "completed";
           if(moduleDemand&&!moduleDemand.allowsGenerated((sourceElement??element).id,templateElement.id,context.iterationIndex,childAncestorOccurrencePath,forGroupGeneratedRows,carryRuntimeOwner))return "completed";
           if(moduleDemand?.nestedFrameReceipts(templateElement.id,childAncestorOccurrencePath,forGroupGeneratedRows,conditionalBranchSelections,
@@ -4325,8 +4333,7 @@ export const evaluateElements = (
           if (ownedTemplateIds.has(templateElementId)) childAncestorElementIdMap.set(templateElementId, generatedId);
         }
         for (const row of rows) {
-          if (ownedTemplateIds.has(row.templateElementId)&&(!moduleDemand?.isSparseTemplate(row.templateElementId)||
-            !forGroupGeneratedRows.some(existing=>existing.generatedElementId===row.generatedElementId))) forGroupGeneratedRows.push(row);
+          if (ownedTemplateIds.has(row.templateElementId)) publishGeneratedRow(row);
         }
         let peekSelectedBinding: ((bindingId: BindingId) => ScalarEvaluation | undefined) | undefined;
         const expressionBudget = localLoopCapture && provenConst && localConst?.kind === "const-expression"
@@ -5341,8 +5348,10 @@ export const evaluateElements = (
         const entryIndex = geometryValueIndexByEndpointId.get(candidate.sourceEndpointId);
         const entry = entryIndex === undefined ? undefined : geometryValueProgram[entryIndex];
         const entrySourcePosition = entry?.sourceExecutionPosition ?? entry?.executionPosition;
-        const entrySourcePositionAvailable = entrySourcePosition !== undefined &&
-          (!linearMutationOrderingActive || entrySourcePosition <= sourceExecutionPositionLimit);
+        // A ready selector cannot release an ordered geometry controller
+        // before its source position and reorder earlier carry frames.
+        if (linearMutationOrderingActive && entrySourcePosition !== undefined &&
+            entrySourcePosition > sourceExecutionPositionLimit) continue;
         const bindingId = candidate.sourceEndpointId.startsWith("binding:")
           ? candidate.sourceEndpointId.slice("binding:".length) : undefined;
         const versionId = bindingId ? options.bindingVersions?.versionIdsByBindingId.get(bindingId)?.at(-1) : undefined;
@@ -5361,7 +5370,7 @@ export const evaluateElements = (
           }, dependencyReadyVersionIds, dependencyScheduledPrerequisiteVersionIdsByVersionId);
         }
         if (candidate.kind === "geometry-value-coalesce") {
-          if (!entry || !entrySourcePositionAvailable) continue;
+          if (!entry) continue;
           if (candidate.prerequisiteEndpointIds.some((id) => !endpointIsReady(id))) continue;
           const occurrenceKey = geometryValueOccurrenceKey(entry.occurrence);
           const prefix = `${candidate.sourceEndpointId}\u0000${occurrenceKey}\u0000geometry-value:${occurrenceKey}:coalesce:`;

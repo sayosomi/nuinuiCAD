@@ -1392,14 +1392,14 @@ if (Choose){
   }
 });
 
-async function evaluateCarryFailure(body: string) {
+async function evaluateCarryFailure(body: string, failModule = true) {
   const source = `nui 1
 module M(good:number,bad:number){
  const Good:number=good
  const Wrong:number=bad
  export {Good,Wrong}
 }
-instance I=M(good:3,bad:1/0)
+instance I=M(good:3,bad:${failModule ? "1/0" : "0"})
 instance J=M(good:11,bad:0)
 const Available:number=I.Good
 const idx:number=0
@@ -1426,12 +1426,13 @@ if (Choose){
     ["Rust", await evaluatePreparedRust(prepared, rust.evaluateInput)]
   ] as const;
   return results.map(([engine, result]) => {
-    expect(result.errors.some(e => e.elementId === id("I")), engine).toBe(true);
-    const rows = (name: string, distinct = false) => {
+    if (failModule) expect(result.errors.some(e => e.elementId === id("I")), engine).toBe(true);
+    else expect(result.errors, engine).toEqual([]);
+    const rows = (name: string) => {
       const ids = result.forGroupGeneratedRows!
         .filter(row => row.templateElementId === id(name))
         .map(row => row.generatedElementId);
-      return (distinct ? [...new Set(ids)] : ids).map(generatedId => {
+      return ids.map(generatedId => {
         const point = result.computedGeometry.get(generatedId);
         return point?.kind === "point" ? point.x : null;
       });
@@ -1584,14 +1585,58 @@ point Three=coordinate(x:Read[3]#x,y:0)
 const Saved:${type}=outer
 point A=coordinate(x:Saved${property},y:0)`;
   for (const {engine, result, rows, id} of await evaluateCarryFailure(body)) {
-    // TS can list an occurrence twice on nested controller re-entry.
-    // Check its values by identity and require unique rows on the Rust wire.
-    const distinct = engine === "TS" && mode === "point";
-    expect.soft(rows("Read", distinct), engine).toEqual([7,null,null,7]);
-    expect.soft(rows("End", distinct), engine).toEqual([null,7]);
+    expect.soft(rows("Read"), engine).toEqual([7,null,null,7]);
+    expect.soft(rows("End"), engine).toEqual([null,7]);
     expect.soft(["Two","Three","A","Other","Control","Fails"].map(name => {
       const point = result.computedGeometry.get(id(name));
       return point?.kind === "point" ? point.x : null;
     }), engine).toEqual([null,7,7,11,null,null]);
+  }
+});
+
+it.each([
+  { mode: "selected", condition: "idx>0" },
+  { mode: "unselected", condition: "idx==0" },
+  { mode: "forward", condition: "idx>0" },
+  { mode: "nested", condition: "idx>0" },
+  { mode: "ordinary", condition: "idx>0" },
+  { mode: "success", condition: "idx>0" },
+  { mode: "collection", condition: "idx>0" },
+  { mode: "collection bypass", condition: "idx==0" },
+])("#2941 conditional final geometry alias $mode", async ({mode, condition}) => {
+  const collection = mode.startsWith("collection");
+  const nested = mode === "nested";
+  const value = collection ? "acc[idx]" : "acc";
+  const alias = `const Saved:point=if (${condition}) { Clean } else { ${value} }`;
+  const body = `point Clean=coordinate(x:7,y:0)
+point Bad=coordinate(x:${mode === "success" ? 8 : "Available"},y:0)
+${collection ? "const Start:point[]=[Clean,Bad]\nconst Finish:point[]=[Bad,Clean]" : ""}
+for i in range(min:0,max:1,step:1) carry acc:${collection ? "point[]=Start" : "point=Clean"} {
+ ${nested ? "for j in range(min:0,max:0,step:1) carry inner:point=acc {" : ""}
+ const Local:point=${nested ? "inner" : value}
+ point Read=offset(from:Local,dx:0,dy:0)
+ ${nested ? "next inner=Clean\n }" : ""}
+ next acc=${collection ? "Finish" : "if (i>0) { Bad } else { Clean }"}
+}
+point Zero=coordinate(x:Read[0]#x,y:0)
+point One=coordinate(x:Read[1]#x,y:0)
+${mode === "forward" ? "" : alias}
+point A=offset(from:Saved,dx:0,dy:0)
+point B=offset(from:${value},dx:0,dy:0)
+${mode === "forward" ? alias : ""}`.split("\n").filter(line => line.trim()).join("\n");
+  const final = mode === "ordinary" ? 3 : mode === "success" ? 8 : null;
+  const saved = condition === "idx==0" ? 7 : final;
+  const expectedRows = [7, collection ? null : 7];
+  for (const {engine, result, rows, id, compiled} of await evaluateCarryFailure(body, mode !== "ordinary")) {
+    const statement = compiled.moduleSemanticAnalysis!.geometryValues.find(v => v.name === "Saved")!;
+    const published = [...result.computedGeometryValues!.values()].some(v =>
+      v.occurrence.sourceStatementId === statement.statementId);
+    expect.soft(published, engine).toBe(saved !== null);
+    expect.soft(result.errors.filter(e => e.message.includes("carry next geometry")), engine).toEqual([]);
+    expect.soft(rows("Read"), engine).toEqual(expectedRows);
+    expect.soft(["Zero","One","A","B","Other"].map(name => {
+      const point = result.computedGeometry.get(id(name));
+      return point?.kind === "point" ? point.x : null;
+    }), engine).toEqual([...expectedRows, saved, final, 11]);
   }
 });
