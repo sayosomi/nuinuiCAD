@@ -1471,12 +1471,13 @@ impl ModuleDemandExecution {
     pub(super) fn allows_generated(
         &self,
         owner: &str,
+        runtime_owner: &str,
         template: &str,
         ordinal: usize,
         path: &[ForGroupGeneratedOccurrenceStep],
         rows: &[ForGroupGeneratedRow],
     ) -> bool {
-        if let Some(frames) = self.frame_demands.get(owner) {
+        if let Some(frames) = self.frame_demands.get(runtime_owner) {
             return frames
                 .get(&ordinal)
                 .is_some_and(|ids| ids.contains(&format!("element:{template}")));
@@ -1560,8 +1561,12 @@ impl ModuleDemandExecution {
                 .map(|(id, _)| id.clone()),
         );
         required.retain(|id| {
-            let key=format!("binding:{id}");
-            !self.pending_index_source(&key)&&!self.projection.as_ref().is_some_and(|p|p.pending_controller_sources.contains(&key))
+            let key = format!("binding:{id}");
+            !self.pending_index_source(&key)
+                && !self
+                    .projection
+                    .as_ref()
+                    .is_some_and(|p| p.pending_controller_sources.contains(&key))
         });
         required
     }

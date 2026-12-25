@@ -3364,6 +3364,7 @@ export const evaluateElements = (
             geometryCarryValues
           );
           if (initial && initial.kind !== "unavailable") geometryCarryValues.set(carry.bindingId, initial);
+          else geometryCarryValues.delete(carry.bindingId);
         }
       };
       const captureGeometryCollectionTarget = (
@@ -3372,8 +3373,9 @@ export const evaluateElements = (
         seen: ReadonlySet<string> = new Set()
       ): typeof target | undefined => {
         if (target.kind === "drawable") {
-          const row = [...forGroupGeneratedRows].reverse().find(row => row.templateElementId === target.elementId);
-          return row ? { ...target, elementId: row.generatedElementId } : target;
+          const exact = activeForGroupElementIdMap.get(target.elementId);
+          if (exact) return { ...target, elementId: exact };
+          return target;
         }
         if (target.kind !== "geometryValue" || target.pointKey || target.stagePath?.some(prefix => prefix !== "final")) return target;
         const key = geometryValueOccurrenceKey(target.occurrence);
@@ -3381,6 +3383,8 @@ export const evaluateElements = (
         if (entry?.construction.kind !== "reference") return target;
         if (entry.construction.target.kind === "forGroupOccurrence") {
           const selected = entry.construction.target;
+          const exact=selected.index===null?activeForGroupElementIdMap.get(selected.templateElementId):undefined;
+          if(exact)return {kind:"drawable",elementId:exact,geometryType:selected.geometryType,...(selected.pointKey?{pointKey:selected.pointKey}:{}),...(selected.stagePath?{stagePath:selected.stagePath}:{})};
           const row = generatedOccurrenceRowFor(geometryRuntime, selected.templateElementId, selected.index, sourceOrder,
             expression => evaluateTypedExpression(expression, { lookupBinding: scalarBindingLookupFor(ancestorIterationVariables) }));
           return row ? { kind: "drawable", elementId: row.generatedElementId, geometryType: selected.geometryType,
@@ -3500,6 +3504,7 @@ export const evaluateElements = (
           if(moduleDemand&&!moduleDemand.allowsCarrySeed(carryRuntimeOwner,carry.bindingId)){geometryCollectionNodesByValueId.delete(carry.collectionValueId);continue;}
           const node = geometryCollectionSource(carry.initializer, snapshot);
           if (node) geometryCollectionNodesByValueId.set(carry.collectionValueId, node);
+          else geometryCollectionNodesByValueId.delete(carry.collectionValueId);
         }
       };
       const commitGeometryCollectionCarries = (ordinal=0) => {
@@ -4097,7 +4102,7 @@ export const evaluateElements = (
           } : {})
         }, (statement, context) => {
           if (statement.kind === "exit") {
-            if(moduleDemand?.isSparseTemplate(sourceForGroup.id))activeForGroupElementIdMap=childAncestorElementIdMap;
+            activeForGroupElementIdMap=childAncestorElementIdMap;
             if (localLoopCapture && statement.sourceOrder === mutationOwner.exitSourceOrder) observedExit = context.iterationIndex;
             return "completed";
           }

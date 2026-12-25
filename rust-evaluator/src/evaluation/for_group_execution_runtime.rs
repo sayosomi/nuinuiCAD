@@ -353,6 +353,7 @@ impl<'a> ForGroupExecutionRuntime<'a> {
             self.dependency_graph,
             self.branch_selections,
             loop_id.as_deref().map(|id| (id, &owned_template_ids)),
+            ancestor_element_id_map,
             self.module_demand
                 .and_then(|demand| {
                     demand.frame_demands(loop_id.as_deref().unwrap_or(&template_for_group_id))
@@ -545,6 +546,7 @@ impl<'a> ForGroupExecutionRuntime<'a> {
         }
         if let (Some(demand), Some(step)) = (self.module_demand, current_occurrence_path.last()) {
             if !demand.allows_generated(
+                &step.template_for_group_id,
                 loop_id.unwrap_or(&step.template_for_group_id),
                 &template_id,
                 step.iteration_index,

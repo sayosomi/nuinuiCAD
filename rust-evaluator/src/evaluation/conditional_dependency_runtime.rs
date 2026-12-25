@@ -564,11 +564,13 @@ pub(crate) fn decode_conditional_dependency_graph(
             temporal_carry_demand: raw_edge.temporal_carry_demand,
             module_carry_demand_only: raw_edge.module_carry_demand_only,
             module_carry_phase_identity: raw_edge.module_carry_phase_identity,
-            module_conservative_scheduling_owner: raw_edge.module_conservative_scheduling_owner.filter(|id| {
-                raw.module_demand
-                    .as_ref()
-                    .is_some_and(|scope| scope.sparse_instance_ids.contains(id))
-            }),
+            module_conservative_scheduling_owner: raw_edge
+                .module_conservative_scheduling_owner
+                .filter(|id| {
+                    raw.module_demand
+                        .as_ref()
+                        .is_some_and(|scope| scope.sparse_instance_ids.contains(id))
+                }),
             reason: raw_edge.reason,
         });
     }
@@ -1346,8 +1348,14 @@ impl ConditionalDependencyGraph {
                 })
                 .collect()
         };
-        let pending_controller_sources = pending_controllers.iter().map(|candidate|candidate.source_endpoint_id.clone()).collect();
-        let pending_controller_ids = pending_controllers.into_iter().map(|candidate|candidate.controller_id).collect();
+        let pending_controller_sources = pending_controllers
+            .iter()
+            .map(|candidate| candidate.source_endpoint_id.clone())
+            .collect();
+        let pending_controller_ids = pending_controllers
+            .into_iter()
+            .map(|candidate| candidate.controller_id)
+            .collect();
         if let Some(controller) = unresolved.difference(&pending_controller_ids).next() {
             return Err(format!("unproved module demand controller: {controller}"));
         }

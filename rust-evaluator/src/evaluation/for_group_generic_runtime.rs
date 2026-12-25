@@ -372,6 +372,7 @@ impl<'a> GenericForGroupRuntime<'a> {
                 if self.module_demand.is_some_and(|demand| {
                     !demand.allows_generated(
                         &template_for_group_id,
+                        &template_for_group_id,
                         &template_id,
                         iteration_index,
                         &occurrence_path,
