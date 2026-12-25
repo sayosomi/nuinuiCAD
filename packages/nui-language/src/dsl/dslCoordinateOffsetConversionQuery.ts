@@ -750,9 +750,14 @@ const indexedGraphShape = (call: PointCall, base: IndexedPoint) => {
   for (const edge of graph.edges) {
     if (edge.from.kind === "element" && edge.from.id === owner &&
         !edge.activation && !edge.reason && (edge.requiredness ?? "required") === "required") {
-      if (call.construction === "coordinate" && edge.to.kind === "binding" && bindings.has(edge.to.id) &&
-          (edge.kind === "numeric-expression" || (base.kind === "collection" && edge.kind === "initializer"))) {
-        if (edge.kind === "numeric-expression") seen.add(edge.to.id);
+      // Both indexed forms retain an explicit read of the compiler-resolved
+      // index binding. Coordinate axes may lower to numeric reads while the
+      // equivalent geometry input lowers to an initializer. Accept only the
+      // exact binding identities already proved by the source index AST.
+      if(edge.to.kind==="binding"&&bindings.has(edge.to.id)&&
+        (call.construction==="coordinate"?(edge.kind==="numeric-expression"||
+          (base.kind==="collection"&&edge.kind==="initializer")):edge.kind==="initializer")){
+        if(call.construction!=="coordinate"||edge.kind==="numeric-expression")seen.add(edge.to.id);
         continue;
       }
       if (call.construction !== "coordinate" && base.kind === "iteration" && edge.kind === "geometry" &&
@@ -765,7 +770,7 @@ const indexedGraphShape = (call: PointCall, base: IndexedPoint) => {
     retained.push(comparable({ kind: edge.kind, from: edge.from, to: edge.to, reason: edge.reason,
       requiredness: edge.requiredness ?? "required", activation: edge.activation }));
   }
-  if (call.construction === "coordinate" && seen.size !== bindings.size) return null;
+  if (seen.size !== bindings.size) return null;
   if (call.construction !== "coordinate" && base.kind === "iteration" && !iterationEdge) return null;
   return retained.sort();
 };

@@ -1764,7 +1764,7 @@ export const buildTypedDependencyGraph = ({
     if(id)textTemplatesByRuntimeElementId.set(id,template);
   }
   for(const {elementId,template} of materializedTextTemplates??[])textTemplatesByRuntimeElementId.set(elementId,template);
-  const indexedGeometryInputReaders:Array<{from:TypedDependencyEndpoint;target:Extract<GeometryInputTarget,{kind:"collectionIndex"}>;namespace:string}>=[];
+  const indexedGeometryInputReaders:Array<{from:TypedDependencyEndpoint;target:Extract<GeometryInputTarget,{kind:"collectionIndex"|"forGroupOccurrence"}>;namespace:string}>=[];
   const lineListCollections: {
     from: TypedDependencyEndpoint;
     target: Extract<GeometryInputTarget, { kind: "collectionValue" }>;
@@ -1811,7 +1811,7 @@ export const buildTypedDependencyGraph = ({
         // The compiler's indexed input is authoritative. Use the same typed
         // member/branch graph walk as scalar measurements rather than the
         // legacy whole-array dependency collector.
-        if("kind" in target&&target.kind==="collectionIndex"){
+        if("kind" in target&&(target.kind==="collectionIndex"||(target.kind==="forGroupOccurrence"&&target.index))){
           indexedGeometryInputReaders.push({from,target,namespace:`${element.id}:${parameterKey}`});
           continue;
         }
