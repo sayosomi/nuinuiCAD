@@ -1,3 +1,4 @@
+import { derivedPoint } from "../model/pointAnchorsRuntime";
 import type { ArcDirection } from "../types/geometry";
 import type {
   ComputedGeometryValue,
@@ -27,10 +28,9 @@ import { arcTangentAngles, lineTangentAngles } from "./lineMeasurements";
 /** Resolve immutable point values and traversal endpoints without drawable identity. */
 export const geometryValuePoint = (value: ComputedGeometryValue | undefined, pointKey?: string): { x:number; y:number } | undefined => {
   if (value?.kind === "point") return pointKey ? undefined : value;
-  if (!value || (pointKey !== "start" && pointKey !== "end")) return undefined;
-  if (value.kind === "bezierCurve") return pointKey === "start" ? value.segments[0]?.start : value.segments.at(-1)?.end;
-  if ("start" in value && "end" in value) return (pointKey === "start" ? value.start : value.end) ?? undefined;
-  return undefined;
+  if(!value||!pointKey)return undefined;
+  const point=derivedPoint(value,pointKey);
+  return point?{x:point.x,y:point.y}:undefined;
 };
 
 export type StructuralPoint = { x: number; y: number };

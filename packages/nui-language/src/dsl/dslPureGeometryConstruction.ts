@@ -39,3 +39,14 @@ export const numericStaticTargetForGeometryValueStatement=(statement:DslStatemen
  return numericGeometryStaticTargetForConstruction(direct.spec.category,direct.spec.construction,
    {intermediatePointCount:count})??numericGeometryStaticTargetForModuleInterface(type);
 };
+
+
+/** A directly authored arc const has its concrete center, while a broad
+ * path/line interface or alias only exposes the standard endpoints. */
+export const geometryValueSupportsDerivedPoint=(statement:DslStatement|undefined,pointKey:string):boolean=>{
+ const target=numericStaticTargetForGeometryValueStatement(statement);
+ if(!target)return false;
+ if(pointKey==="center")return target.kind==="family"&&target.family==="arc";
+ return (pointKey==="start"||pointKey==="end")&&
+   (target.kind==="family"?target.family!=="point":target.interfaceType!=="point");
+};

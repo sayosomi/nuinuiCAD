@@ -480,7 +480,9 @@ constructed geometry const exposes the same concrete numeric properties as its
 drawable construction, including the proven authored Bezier intermediate
 points. Its declared point/line/path interface still governs assignability;
 aliases and other expressions expose their declared interface, not a guessed
-concrete runtime kind.
+concrete runtime kind. The same directly constructed arc value exposes its
+`#center` point; generic path and Module path interfaces expose only the
+common endpoint selectors `#start` and `#end`.
 
 startAngleDeg is the normalized direction from the start endpoint into the
 path, and endAngleDeg is the normalized direction from the end endpoint into

@@ -130,6 +130,22 @@ const graphDocument=async(source:string)=>{
  return compileDslDocument(source,{namespaceTransition:true,sourceRevision:1,preparsed:artifact.parsed,
    assignedStatementIds:artifact.statementIdByStatementIndex,moduleRuntimeContext:runtime,stagedRootScalarReferenceRoles:true});
 };
+it.each(scopeCases.filter(([role])=>!drawableRequiredReaderRoles.has(role)))(
+ "#3039 registered compiler/native roundtrip for read-only role %s (%s, %s, %s)",async(role,producer,consumer,scope)=>{
+  const source=constReaderFixture(producer,consumer,false,scope);
+  const original=await graphDocument(source);
+  const caret=source.indexOf(" "+producer+" =")+1;
+  expect(caret,role).toBeGreaterThan(0);
+  const plan=verifyGeometryConstConversionSemantics({normalizedSource:source,sourceRevision:1},original,caret,"to-const");
+  if(plan.status!=="candidate")throw Error(JSON.stringify(plan));
+  expect(await proveGeometryConstConversion(plan.change,rust.evaluateInput,()=>true),role).toEqual({status:"proven"});
+  const changed=plan.change.proposedSource;
+  const back=verifyGeometryConstConversionSemantics({normalizedSource:changed,sourceRevision:2},plan.change.candidate,
+    changed.indexOf(" "+producer+":")+1,"to-drawable");
+  if(back.status!=="candidate")throw Error(JSON.stringify(back));
+  expect(back.change.proposedSource).toBe(source);
+  expect(await proveGeometryConstConversion(back.change,rust.evaluateInput,()=>true),role).toEqual({status:"proven"});
+ });
 it.each(propertyFamilies.flatMap(family=>["root","module"].map(scope=>[family,scope] as const)))(
  "#3039 refactor preserves concrete property readers in both directions %s %s",async(family,scope)=>{
  const body=[`${family.drawable} Subject = ${family.construction}`,...family.properties.map(([property],index)=>
@@ -223,4 +239,54 @@ it("#3039 preserves a foreign Module occurrence prerequisite and a transformatio
  if(back.status!=="candidate")throw Error(JSON.stringify(back));
  expect(back.change.proposedSource).toBe(source);
  expect(await proveGeometryConstConversion(back.change,rust.evaluateInput,()=>true)).toEqual({status:"proven"});
+});
+
+it.each(["root","module"] as const)("#3039 joins each selected Bezier knot to its exact compiled stable slot (%s)",async scope=>{
+ const body=[
+  "point Subject=coordinate(x:5,y:4)","point Other=coordinate(x:7,y:2)",
+  "curve Reader=bezier(start:(0,0),end:(10,0),startAngle:0,startLength:2,endAngle:180,endLength:3,intermediates:[knot(point:Subject,angle:0,incoming:1,outgoing:2),knot(point:Other,angle:0,incoming:2,outgoing:1)])",
+  "point Read=coordinate(x:Reader#intermediatePoints[1]#x,y:Reader#intermediatePoints[2]#x)"
+ ].join("\n");
+ const source=scope==="root"?"nui 1\n"+body:"nui 1\nmodule M(){\n"+body+"\n}\ninstance I=M()\ninstance J=M()";
+ const original=scope==="root"?compileFreshCanonicalText(source,true,true).doc:await graphDocument(source);
+ const plan=verifyGeometryConstConversionSemantics({normalizedSource:source,sourceRevision:original.spans.sourceMap.sourceRevision},
+   original,source.indexOf("Subject"),"to-const");
+ if(plan.status!=="candidate")throw Error(JSON.stringify(plan));
+ expect(await proveGeometryConstConversion(plan.change,rust.evaluateInput,()=>true)).toEqual({status:"proven"});
+ const changed=plan.change.proposedSource;
+ const back=verifyGeometryConstConversionSemantics({normalizedSource:changed,sourceRevision:plan.change.candidate.spans.sourceMap.sourceRevision},
+   plan.change.candidate,changed.indexOf("Subject"),"to-drawable");
+ if(back.status!=="candidate")throw Error(JSON.stringify(back));
+ expect(back.change.proposedSource).toBe(source);
+ expect(await proveGeometryConstConversion(back.change,rust.evaluateInput,()=>true)).toEqual({status:"proven"});
+ let calls=0;
+ expect((await proveGeometryConstConversion(plan.change,async input=>{
+   const payload=await rust.evaluateInput(input);
+   if(++calls===2){
+     const curve=payload.computedGeometry.find(row=>row.name==="Reader");
+     if(curve?.kind!=="bezierCurve")throw Error("missing reader");
+     const wrong=curve.elementId+":intermediate:"+curve.intermediateSlotIds[1];
+     curve.segments[0]!.endPointId=wrong;
+     curve.segments[0]!.end.elementId=wrong;
+   }
+   return payload;
+ },()=>true)).status).toBe("rejected");
+});
+
+it.each([["AB","AB#start"],["Guide","Guide#end"],["Circle1","Circle1#center"]] as const)(
+ "#3039 preserves derived point inputs %s %s across drawable/const",async(producer,reference)=>{
+ for(const scope of ["root","module"] as const){
+   const source=constReaderFixture(producer,`point Reader=offset(from:${reference},dx:3,dy:4)\nline Endpoint=segment(start:${reference},end:(15,15))`,false,scope);
+   const original=await graphDocument(source);
+   expect(original.diagnostics).toEqual([]);
+   const plan=verifyGeometryConstConversionSemantics({normalizedSource:source,sourceRevision:1},original,source.indexOf(" "+producer+" =")+1,"to-const");
+   if(plan.status!=="candidate")throw Error(JSON.stringify(plan));
+   expect(await proveGeometryConstConversion(plan.change,rust.evaluateInput,()=>true)).toEqual({status:"proven"});
+   const changed=plan.change.proposedSource;
+   const back=verifyGeometryConstConversionSemantics({normalizedSource:changed,sourceRevision:2},plan.change.candidate,
+     changed.indexOf(" "+producer+":")+1,"to-drawable");
+   if(back.status!=="candidate")throw Error(JSON.stringify(back));
+   expect(back.change.proposedSource).toBe(source);
+   expect(await proveGeometryConstConversion(back.change,rust.evaluateInput,()=>true)).toEqual({status:"proven"});
+ }
 });

@@ -1461,60 +1461,6 @@ fn materialize_geometry_value(element: &Value, value: &Value) -> Option<Value> {
     Some(Value::Object(object))
 }
 
-fn rekey_materialized_points(
-    value: &mut Value,
-    source_id: &str,
-    source_name: &str,
-    destination_id: &str,
-    destination_name: &str,
-) {
-    match value {
-        Value::Array(values) => values.iter_mut().for_each(|value| {
-            rekey_materialized_points(
-                value,
-                source_id,
-                source_name,
-                destination_id,
-                destination_name,
-            )
-        }),
-        Value::Object(object) => {
-            if object.get("kind").and_then(Value::as_str) == Some("point") {
-                if let Some(point_id) = object.get("elementId").and_then(Value::as_str) {
-                    let suffix = point_id
-                        .strip_prefix(&format!("{source_id}:"))
-                        .unwrap_or(point_id)
-                        .to_owned();
-                    object.insert(
-                        "elementId".to_owned(),
-                        Value::String(format!("{destination_id}:{suffix}")),
-                    );
-                    if let Some(point_name) = object.get("name").and_then(Value::as_str) {
-                        let name_suffix = point_name
-                            .strip_prefix(&format!("{source_name}."))
-                            .unwrap_or(&suffix)
-                            .to_owned();
-                        object.insert(
-                            "name".to_owned(),
-                            Value::String(format!("{destination_name}.{name_suffix}")),
-                        );
-                    }
-                }
-            }
-            object.values_mut().for_each(|value| {
-                rekey_materialized_points(
-                    value,
-                    source_id,
-                    source_name,
-                    destination_id,
-                    destination_name,
-                )
-            });
-        }
-        _ => {}
-    }
-}
-
 fn evaluate_materialized_element(
     element: &Value,
     id: &ElementId,
@@ -1536,7 +1482,6 @@ fn evaluate_materialized_element(
         ));
         return;
     };
-    let is_geometry_value = matches!(target, GeometryInputTarget::GeometryValue { .. });
     let coordinate_anchor = match (element_type(element), target) {
         (Some("materializedPoint"), GeometryInputTarget::Coordinate { anchor }) => {
             Some(anchor.clone())
@@ -1582,8 +1527,24 @@ fn evaluate_materialized_element(
         }
         return;
     };
-    if is_geometry_value {
-        let Some(materialized) = materialize_geometry_value(element, &geometry) else {
+    if !is_coordinate {
+        // Use the same value projection and local identity for either source
+        // representation. A source's editable fields are not destination data.
+        let value = if geometry.get("elementId").is_some() {
+            geometry_value_runtime::identity_free_geometry_value(&geometry).map(|mut value| {
+                if let Some(stations) = geometry.get("extractionStations") {
+                    if value.get("kind").and_then(Value::as_str) == Some("joinedPath") {
+                        value["extractionStations"] = stations.clone();
+                    }
+                }
+                value
+            })
+        } else {
+            Some(geometry)
+        };
+        let Some(materialized) =
+            value.and_then(|value| materialize_geometry_value(element, &value))
+        else {
             state.errors.push(geometry_error(
                 element,
                 format!(
@@ -1594,24 +1555,6 @@ fn evaluate_materialized_element(
             return;
         };
         geometry = materialized;
-    } else if !is_coordinate {
-        let source_id = geometry
-            .get("elementId")
-            .and_then(Value::as_str)
-            .map(ToOwned::to_owned);
-        let source_name = geometry
-            .get("name")
-            .and_then(Value::as_str)
-            .map(ToOwned::to_owned);
-        if let (Some(source_id), Some(source_name)) = (source_id, source_name) {
-            rekey_materialized_points(
-                &mut geometry,
-                &source_id,
-                &source_name,
-                id,
-                &element_name(element),
-            );
-        }
     }
     if let Some(object) = geometry.as_object_mut() {
         object.insert("elementId".to_owned(), Value::String(id.clone()));

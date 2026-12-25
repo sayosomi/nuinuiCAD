@@ -55,7 +55,7 @@ const pointCoordinates = (
   point: ComputedPoint | DerivedPointCoordinates | null | undefined
 ): ComputedPoint | DerivedPointCoordinates | null => point ?? null;
 
-const derivedPoint = (
+export const derivedPoint = (
   source: DerivedPointSource,
   pointKey: string
 ): ComputedPoint | DerivedPointCoordinates | null => {

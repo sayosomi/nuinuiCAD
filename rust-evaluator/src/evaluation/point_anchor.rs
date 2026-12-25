@@ -331,24 +331,12 @@ pub(super) fn point_anchor_or_error_with_coordinate_evaluator(
                 return None;
             };
             let point = if let Some(point_key) = anchor.get("pointKey").and_then(Value::as_str) {
-                let value = if geometry.get("kind").and_then(Value::as_str) == Some("bezierCurve") {
-                    let segments = geometry.get("segments")?.as_array()?;
-                    match point_key {
-                        "start" => segments.first()?.get("start")?,
-                        "end" => segments.last()?.get("end")?,
-                        _ => return None,
-                    }
-                } else {
-                    geometry.get(point_key)?
-                };
-                point_from_identity_free_value(value)?
+                resolve_derived_point(geometry, point_key, state)?
             } else {
-                Point {
-                    element_id: String::new(),
-                    name: String::new(),
-                    x: geometry.get("x")?.as_f64()?,
-                    y: geometry.get("y")?.as_f64()?,
+                if geometry.get("kind").and_then(Value::as_str) != Some("point") {
+                    return None;
                 }
+                point_from_identity_free_value(geometry)?
             };
             Some(Point {
                 element_id: format!("{}:{anchor_key}", element_id(element).unwrap_or_default()),

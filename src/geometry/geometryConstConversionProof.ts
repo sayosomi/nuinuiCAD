@@ -1,3 +1,4 @@
+import { derivedPoint } from "../model/pointAnchorsRuntime";
 import { geometryValueOccurrenceKey, sourceOwnerForRuntimeElementId, type GeometryConstConversionSemanticCandidate } from "@nuinuicad/nui-language";
 import type { LastGoodDslDocument } from "@nuinuicad/nui-language/document";
 import { buildEvaluationOptions } from "./productionEvaluationContext";
@@ -224,6 +225,38 @@ export const proveGeometryConstConversion = async (
     if(target.kind!=="geometryValue")return undefined;
     return plan.pairs.find(row=>row.valueKey===geometryValueOccurrenceKey(target.occurrence));
   };
+  const convertedPointWitness=(pair:{drawableId:string},pointKey?:string)=>{
+    const source=drawnResult.computedGeometry.get(pair.drawableId);
+    if(!source)return null;
+    if(!pointKey)return source.kind==="point"?source:null;
+    const point=derivedPoint(source,pointKey);
+    return point?{kind:"point" as const,elementId:source.elementId+":"+pointKey,
+      name:source.name+"."+pointKey,x:point.x,y:point.y}:null;
+  };
+  const immutableElements=new Map(immutableFrame.input.elements.map(element=>[element.id,element]));
+  const immutableTargets=new Map((immutableFrame.input.geometryInputTargets??[]).map(row=>[row.elementId,row.parameters]));
+  const pointPublicationSlots=new Map<string,{slot:string;idField?:string}>([
+    ["startPoint",{slot:"start",idField:"startPointId"}],
+    ["endPoint",{slot:"end",idField:"endPointId"}],
+    ["centerPoint",{slot:"center",idField:"centerPointId"}],
+    ["originPoint",{slot:"origin"}],["anchor",{slot:"anchor"}]
+  ]);
+  const splitPointPublications=new Map<string,{slot:"start"|"end"; ownerId:string; ownerName:string; pointKey?:string; pair:{drawableId:string;valueKey:string}}[]>();
+  for(const row of immutableFrame.input.geometryInputTargets??[]){
+    const element=immutableElements.get(row.elementId);
+    if(element?.type!=="splitLine")continue;
+    const point=row.parameters.find(parameter=>parameter.parameterKey==="splitPoint")?.target;
+    const base=row.parameters.find(parameter=>parameter.parameterKey==="baseLineId")?.target;
+    if(!point||Array.isArray(point)||!("kind" in point)||point.kind!=="geometryValue"||
+       !base||Array.isArray(base)||!("kind" in base)||base.kind!=="drawable")continue;
+    const pair=pairFor(point);
+    if(!pair)continue;
+    for(const [owner,slot] of [[element.id,"start"],[base.elementId,"end"]] as const){
+      const rows=splitPointPublications.get(owner)??[];
+      rows.push({slot,ownerId:element.id,ownerName:element.name,pointKey:point.pointKey,pair});
+      splitPointPublications.set(owner,rows);
+    }
+  }
   const retainedReaderRow=(old:Shape,next:Shape,active=new Set<string>()):boolean=>{
     if(equalFinite(old,next))return true;
     if(!("elementId" in old)||!("elementId" in next)||old.elementId!==next.elementId||old.name!==next.name)return false;
@@ -231,7 +264,7 @@ export const proveGeometryConstConversion = async (
     if(active.has(drawing.elementId))return false;
     const readerPath=new Set(active).add(drawing.elementId);
     const a=structuredClone(drawing) as Record<string,unknown>,b=constant as unknown as Record<string,unknown>;
-    const parameters=immutableFrame.input.geometryInputTargets?.find(row=>row.elementId===drawing.elementId)?.parameters??[];
+    const parameters=immutableTargets.get(drawing.elementId)??[];
     const record=(value:unknown)=>value&&typeof value==="object"&&!Array.isArray(value)?value as Record<string,unknown>:null;
     const remapPoint=(p:unknown,q:unknown,keys:readonly string[])=>{
       const x=record(p),y=record(q);
@@ -240,16 +273,33 @@ export const proveGeometryConstConversion = async (
       if(!equalFinite({...x,elementId:y.elementId,name:y.name},y))return false;
       x.elementId=y.elementId;x.name=y.name;return true;
     };
+    // Split is the one point input that also publishes a modified source
+    // endpoint. Reconcile both exact output owners from its typed recipe,
+    // retaining every other field of both rows.
+    for(const split of splitPointPublications.get(drawing.elementId)??[]){
+      const source=convertedPointWitness(split.pair,split.pointKey);
+      const oldPoint=record(a[split.slot]),newPoint=record(b[split.slot]);
+      const field=split.slot+"PointId";
+      if(!source||!oldPoint||!newPoint)continue;
+      if(equalFinite(oldPoint,newPoint)&&equalFinite(a[field],b[field]))continue;
+      if(!equalFinite(oldPoint,source)||a[field]!==split.pair.drawableId||b[field]!==null||
+         newPoint.elementId!==split.ownerId+":splitPoint"||newPoint.name!==split.ownerName+".splitPoint"||
+         !equalFinite({...oldPoint,elementId:newPoint.elementId,name:newPoint.name},newPoint))return false;
+      a[split.slot]=newPoint;a[field]=null;
+    }
     // Polyline points are lowered directly on the compiler-owned element.
     // Match the exact indexed occurrence, including the closing edge.
-    const lowered=immutableFrame.input.elements.find(element=>element.id===drawing.elementId);
+    const lowered=immutableElements.get(drawing.elementId);
     if(lowered?.type==="polyline"&&drawing.kind==="polyline"&&constant.kind==="polyline"){
       const left=a.segments as unknown[],right=b.segments as unknown[];
       for(const [index,anchor] of lowered.points.entries()){
-        if(anchor.mode!=="geometryValue")continue;
-        const pair=plan.pairs.find(row=>row.valueKey===geometryValueOccurrenceKey(anchor.occurrence));
+        const typed=parameters.find(row=>row.parameterKey===`points:${index}`)?.target;
+        const value=anchor.mode==="geometryValue"?anchor:
+          typed&&!Array.isArray(typed)&&"kind" in typed&&typed.kind==="geometryValue"?typed:undefined;
+        if(!value)continue;
+        const pair=plan.pairs.find(row=>row.valueKey===geometryValueOccurrenceKey(value.occurrence));
         if(!pair)continue;
-        const source=drawnResult.computedGeometry.get(pair.drawableId);
+        const source=convertedPointWitness(pair,value.pointKey);
         const key="point"+(index+1);
         const change=(x:Record<string,unknown>,y:Record<string,unknown>,slot:string)=>
           !!source&&equalFinite(x[slot],source)&&remapPoint(x[slot],y[slot],[key]);
@@ -380,92 +430,58 @@ export const proveGeometryConstConversion = async (
       if(!converted)continue;
       const source=drawnResult.computedGeometry.get(converted.drawableId);
       if(!source)return false;
-      const knot=/^intermediates:(\d+):point$/.exec(parameterKey);
-      if(knot&&drawing.kind==="bezierCurve"&&constant.kind==="bezierCurve"){
-        const index=Number(knot[1]),id=drawing.intermediateSlotIds[index];
-        if(!id||constant.intermediateSlotIds[index]!==id)return false;
+      // Source roles use a record ordinal before materialization; runtime
+      // point inputs use the exact stable knot ID. Join either proven
+      // representation to the compiled slot, never a similar point/name.
+      const knots=lowered?.type==="bezierCurve"?lowered.intermediatePoints.flatMap((point,index)=>
+        parameterKey===`intermediate:${point.id}:point`||parameterKey===`intermediates:${index}:point`?
+          [{id:point.id,index}]:[]):[];
+      if(knots.length>1)return false;
+      if(knots.length===1&&drawing.kind==="bezierCurve"&&constant.kind==="bezierCurve"){
+        const {id,index}=knots[0]!;
+        if(!id||drawing.intermediateSlotIds[index]!==id||constant.intermediateSlotIds[index]!==id)return false;
         const key="intermediate:"+id;
+        const point=convertedPointWitness(converted,target.pointKey);
+        if(!point)return false;
         const left=a.segments as unknown[],right=b.segments as unknown[];
         for(const [segment,slot] of [[index,"end"],[index+1,"start"]] as const){
           const x=record(left[segment]),y=record(right[segment]),field=slot+"PointId";
           if(!x||!y||x[field]!==converted.drawableId||y[field]!==drawing.elementId+":"+key||
-            !equalFinite(x[slot],source)||!remapPoint(x[slot],y[slot],[key]))return false;
+            !equalFinite(x[slot],point)||!remapPoint(x[slot],y[slot],[key]))return false;
           x[field]=y[field];
         }
         a.intermediatePointIds=(a.intermediatePointIds as unknown[]).filter(id=>id!==converted.drawableId);
         continue;
       }
-      // A from(source: ...) declaration materializes the entire compiler-
-      // proved converted source. The native kernels assign local point IDs
-      // and discard only the representation-specific drawable reference
-      // roster. Reconcile that metadata; never recalculate shapes.
-      if(parameterKey==="source"&&drawing.kind===constant.kind&&drawing.kind===source.kind){
-        if(source.kind==="line"||source.kind==="arcLine"){
-          for(const slot of source.kind==="line"?["start","end"] as const:["center","start","end"] as const){
-            if(!remapPoint(a[slot],b[slot],[slot]))return false;
-            const field=slot+"PointId";
-            if(slot==="center"||source.kind==="line"){
-              const original=(source as unknown as Record<string,unknown>)[field];
-              if(a[field]!==original||b[field]!==drawing.elementId+":"+slot)return false;
-              a[field]=b[field];
-            }
-          }
-          continue;
-        }
-        if(source.kind==="polyline"||source.kind==="offsetLine"||source.kind==="joinedPath"){
-          const left=a.segments as unknown[],right=b.segments as unknown[];
-          if(!Array.isArray(left)||!Array.isArray(right)||left.length!==right.length)return false;
-          for(let index=0;index<left.length;index++){
-            const x=record(left[index]),y=record(right[index]);if(!x||!y)return false;
-            for(const slot of ["start","end","center"]){
-              if(x[slot]!==undefined&&!remapPoint(x[slot],y[slot],["segment"+index+":"+slot]))return false;
-            }
-          }
-          for(const slot of ["start","end"])if(a[slot]!==null&&!remapPoint(a[slot],b[slot],[slot]))return false;
-          const field=source.kind==="offsetLine"?"baseLineIds":source.kind==="joinedPath"?"pathIds":null;
-          if(field){
-            if(!equalFinite(a[field],(source as unknown as Record<string,unknown>)[field])||!equalFinite(b[field],[]))return false;
-            a[field]=[];
-          }
-          // Offset distance/side are source construction metadata, absent
-          // from the immutable path interface. Only drop the original
-          // source's exact authored-runtime metadata, never an altered one.
-          if(source.kind==="offsetLine"){
-            const sourceRecord=source as unknown as Record<string,unknown>;
-            for(const key of ["offsetDistance","offsetSide"])if(b[key]===undefined){
-              if(!equalFinite(a[key],sourceRecord[key]))return false;
-              delete a[key];
-            }
-          }
-          continue;
-        }
-      }
-      if(!["startPoint","endPoint","centerPoint"].includes(parameterKey)||!("kind" in target)||target.kind!=="geometryValue")continue;
-      const pair=pairFor(target);
-      if(!pair)continue;
-      const slot=parameterKey.slice(0,-5),idField=slot+"PointId";
-      if(a[idField]!==pair.drawableId||b[idField]!==null)continue;
-      const proofOldPoint=(point:unknown)=>{
-        const row=record(point);if(!row)return false;
-        if(!target.pointKey)return equalFinite(row,source);
-        const endpoint=record((source as unknown as Record<string,unknown>)[target.pointKey]);
-        return !!endpoint&&row.elementId===source.elementId+":"+target.pointKey&&row.name===source.name+"."+target.pointKey&&
-          equalFinite(row.x,endpoint.x)&&equalFinite(row.y,endpoint.y);
-      };
-      if(drawing.kind==="bezierCurve"&&constant.kind==="bezierCurve"&&(slot==="start"||slot==="end")){
+      const publication=pointPublicationSlots.get(parameterKey);
+      if(!publication)continue;
+      const pair=converted;
+      const {slot,idField}=publication;
+      if(idField&&(a[idField]!==pair.drawableId||b[idField]!==null))continue;
+      const pointWitness=convertedPointWitness(pair,target.pointKey);
+      if(!pointWitness)return false;
+      const proofOldPoint=(point:unknown)=>equalFinite(point,pointWitness);
+      if(idField&&drawing.kind==="bezierCurve"&&constant.kind==="bezierCurve"&&(slot==="start"||slot==="end")){
         const segments=a.segments as unknown[],others=b.segments as unknown[];
         const index=slot==="start"?0:segments.length-1;
         const x=record(segments[index]),y=record(others[index]);
         if(!x||!y||x[idField]!==pair.drawableId||y[idField]!==drawing.elementId+":"+slot||
           !proofOldPoint(x[slot])||!remapPoint(x[slot],y[slot],[slot]))return false;
         x[idField]=y[idField];a[idField]=null;
-      }else if(proofOldPoint(a[slot])&&remapPoint(a[slot],b[slot],[slot]))a[idField]=null;
+      }else {
+        const oldPoint=record(a[slot]),nextPoint=record(b[slot]);
+        const alreadyLocal=oldPoint&&nextPoint&&equalFinite(oldPoint,nextPoint)&&
+          nextPoint.elementId===drawing.elementId+":"+slot&&
+          equalFinite(nextPoint.x,pointWitness.x)&&equalFinite(nextPoint.y,pointWitness.y);
+        if(!alreadyLocal&&!(proofOldPoint(a[slot])&&remapPoint(a[slot],b[slot],[slot])))return false;
+        if(idField)a[idField]=null;
+      }
     }
     return equalFinite(a,b);
   };
   const compareShape = (x: Shape, y: Shape, affected:boolean) => {
     const left = shape(x, false), right = shape(y, false);
-    const equal = affected?retainedReaderRow(x,y):equalFinite(x,y);
+    const equal = affected||("elementId" in x&&splitPointPublications.has(x.elementId))?retainedReaderRow(x,y):equalFinite(x,y);
     const supported = (value: Shape) => shape(value, true) !== undefined;
     if (!equal && !equalFinite(left,right) && supported(x) && supported(y) && finiteShape(left) && finiteShape(right)) comparableShapeChanged = true;
     return equal;
@@ -550,6 +566,25 @@ export const proveGeometryConstConversion = async (
     }
     return versionRowsMatchLinearProgram(plan.before,old,before)&&versionRowsMatchLinearProgram(plan.candidate,next,after);
   };
+  const previewsRetained=()=>{
+    const old=drawnResult.mirrorCopyPreviews??new Map(),next=immutableResult.mirrorCopyPreviews??new Map();
+    // Group array order follows the exact canonical base-line input array.
+    if(old.size!==next.size)return false;
+      for(const [id,draw] of old){
+        const constant=next.get(id);
+        if(!constant)return false;
+        if(equalFinite(draw,constant))continue;
+        const input=immutableTargets.get(id)?.find(row=>row.parameterKey==="baseLineIds")?.target;
+        if(!Array.isArray(input)||input.length!==draw.groups.length||input.length!==constant.groups.length)return false;
+        for(const [index,target] of input.entries()){
+          const a=draw.groups[index]!,b=constant.groups[index]!,pair=pairFor(target);
+          if(!pair){if(!equalFinite(a,b))return false;continue;}
+          if(a.sourceElementId!==pair.drawableId||b.sourceElementId!=null||
+             !equalFinite({...a,sourceElementId:b.sourceElementId},b))return false;
+        }
+      }
+    return true;
+  };
   const channels = {
     labelPresentation:()=>retainedRuntimeLabelPresentation(before,after),
     computedGeometry:()=>true, // cross-representation and retained shapes already proved
@@ -558,7 +593,7 @@ export const proveGeometryConstConversion = async (
     errors:()=>true,
     warnings:()=>true,
     geometryValueErrors:()=>true,
-    mirrorCopyPreviews:()=>exact("mirrorCopyPreviews"),
+    mirrorCopyPreviews:previewsRetained,
     transformationStageGeometry:()=>geometryRows(before.transformationStageGeometry,after.transformationStageGeometry),
     preMutationGeometry:()=>geometryRows(before.preMutationGeometry,after.preMutationGeometry,true),
     instanceBaseGeometry:()=>instanceRows(before.instanceBaseGeometry,after.instanceBaseGeometry),
