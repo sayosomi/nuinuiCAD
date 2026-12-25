@@ -1,13 +1,15 @@
 import { isComputedGeometryValuePublicationShape, isMirrorCopyPreviewPublicationShape } from "./evaluationPayload";
 import {
   effectiveEvaluationElementIds, effectiveDrawElementIds, runtimeElementPublicationContract,
-  geometryValueOccurrenceKey, type GeometryValueOccurrence, type RuntimeDrawablePublicationKind
+  geometryValueOccurrenceKey, typedDependencyEndpointId, typedDependencyEdgeIsActive, typedDependencyControllerCandidates, type GeometryValueOccurrence, type RuntimeDrawablePublicationKind
 } from "@nuinuicad/nui-language";
 import type { LastGoodDslDocument } from "@nuinuicad/nui-language/document";
 import { buildEvaluationOptions } from "./productionEvaluationContext";
 import { prepareRustEvaluation, type PreparedRustEvaluation } from "./rustEvaluationRunner";
 import type { EvaluationResult } from "./evaluationTypes";
 import { equalFinite } from "./runtimePublicationEquality";
+import { conditionTraceMatchesExpression } from "./runtimeConditionPublication";
+import { checkedScalarPublication } from "./runtimePublicationOwners";
 
 /** A compiler-projected static frame census. This deliberately does not
  * authorize edits or extrapolate across dynamic schedules. Later impact
@@ -19,6 +21,8 @@ type StaticCensus = {
   readonly previews: ReadonlySet<string>;
   readonly values: ReadonlyMap<string,{ occurrence: GeometryValueOccurrence; interface: "point"|"line"|"path" }>;
   readonly evaluated: ReadonlySet<string>;
+  readonly enabled?:ReadonlySet<string>;
+  readonly inactive?:ReadonlySet<string>;
   readonly visible: ReadonlySet<string>;
   readonly instances: ReadonlyMap<string,ReadonlySet<string>>;
   readonly evaluationLimitIndex: number;
@@ -27,27 +31,140 @@ export type StaticRuntimeCensusResult =
   | {status:"static-census";census:StaticCensus}
   | {status:"input-mismatch"|"unsupported-runtime-control"|"ambiguous-compiler-publication"};
 
-export const staticRuntimePublicationCensus = (compiled:LastGoodDslDocument,prepared:PreparedRustEvaluation,purpose?:"canvas-authoring"):StaticRuntimeCensusResult => {
+const compilerRuntimePublicationCensus = (compiled:LastGoodDslDocument,prepared:PreparedRustEvaluation,purpose?:"canvas-authoring",native?:EvaluationResult):StaticRuntimeCensusResult => {
   const expected=prepareRustEvaluation(compiled.document.elements,buildEvaluationOptions({
     compiledDocument:compiled,evaluationLimitIndex:compiled.document.evaluationLimitIndex,purpose
   }));
   if(!prepared.rustEligible||!expected.rustEligible||!equalFinite(expected.input,prepared.input))return {status:"input-mismatch"};
   const input=prepared.input;
-  if((input.evaluationLimitIndex??input.elements.length)!==input.elements.length||
-     input.elements.some(element=>element.type==="conditionalGroup"||element.type==="forGroup")||
-     input.conditionExpressions?.length||input.bindingVersions?.conditionalOwners.length||input.bindingVersions?.forGroupOwners.length||
+  const unsupported=(input.evaluationLimitIndex??input.elements.length)!==input.elements.length||
+     input.elements.some(element=>element.type==="forGroup")||input.bindingVersions?.forGroupOwners.length||
      input.propertyBindings?.some(entry=>["activity","enabled","visible"].includes(entry.parameterKey))||
-     input.geometryValueProgram?.some(entry=>entry.lazy||entry.frameOwnerIds?.length||
-       entry.occurrence.mappedMemberIndex!==undefined||entry.occurrence.runtimeGeneration!==undefined)) {
-    return {status:"unsupported-runtime-control"};
-  }
+     input.geometryValueProgram?.some(entry=>entry.frameOwnerIds?.length||
+       entry.occurrence.mappedMemberIndex!==undefined||entry.occurrence.runtimeGeneration!==undefined);
+  const controlled=input.elements.some(element=>element.type==="conditionalGroup")||
+    input.conditionExpressions?.length||input.bindingVersions?.conditionalOwners.length||
+    input.geometryValueProgram?.some(entry=>entry.lazy);
+  if(unsupported||controlled&&!native)return {status:"unsupported-runtime-control"};
   const elements=new Map(input.elements.map(element=>[element.id,element]));
   if(elements.size!==input.elements.length)return {status:"ambiguous-compiler-publication"};
   const evaluated=effectiveEvaluationElementIds(input.elements,input.drawingModifiers);
   const visible=effectiveDrawElementIds(input.elements,input.drawingModifiers);
+  let enabled:ReadonlySet<string>=evaluated;
+  let inactive:ReadonlySet<string>|undefined;
+  let demandedValues:ReadonlySet<string>|undefined;
+  if(controlled&&native){
+    // A condition decision is a native receipt for one compiler-owned AST.
+    // Its declared scope (not the result's own inactive roster) decides
+    // which element, preview and instance publications must be present.
+    const expressions=new Map((input.conditionExpressions??[]).map(row=>[row.elementId,row.expression]));
+    if(expressions.size!==(input.conditionExpressions?.length??0)||
+       [...expressions.keys()].some(id=>elements.get(id)?.type!=="conditionalGroup"))return {status:"ambiguous-compiler-publication"};
+    const decisions=new Map<string,"then"|"else">();
+    const missed=new Set<string>();
+    const expectedTraceIds=new Set<string>();
+    const visited=new Set<string>(),visiting=new Set<string>();
+    const visit=(id:string):boolean=>{
+      if(visited.has(id))return true;
+      if(visiting.has(id))return false;
+      const element=elements.get(id);if(!element)return false;
+      visiting.add(id);
+      if(element.parentGroupId){
+        if(!visit(element.parentGroupId))return false;
+        const parent=elements.get(element.parentGroupId);
+        if(!parent)return false;
+        if(missed.has(parent.id)||parent.type==="conditionalGroup"&&decisions.get(parent.id)!==(element.conditionalBranch??"then"))missed.add(id);
+      }
+      if(element.type==="conditionalGroup"&&!missed.has(id)){
+        if(!evaluated.has(id))return false;
+        const expression=expressions.get(id),trace=native.conditionEvaluationTraces?.get(id);
+        if(!expression||!trace||!conditionTraceMatchesExpression(expression,trace)||
+           trace.finalEvaluation.status!=="ok"||trace.finalEvaluation.value.kind!=="boolean")return false;
+        decisions.set(id,trace.finalEvaluation.value.value?"then":"else");
+        expectedTraceIds.add(id);
+      }
+      visiting.delete(id);visited.add(id);return true;
+    };
+    if([...elements.keys()].some(id=>!visit(id))||
+       !equalFinite(expectedTraceIds,new Set(native.conditionEvaluationTraces?.keys()??[])))
+      return {status:"ambiguous-compiler-publication"};
+    inactive=missed;
+    enabled=new Set([...evaluated].filter(id=>!missed.has(id)));
+    const graph=compiled.typedDependencyGraph;
+    if(!graph)return {status:"unsupported-runtime-control"};
+    // For this independent census, prove the scalar roster from exact
+    // compiler statements as well. A dynamic binding mutation frame has
+    // separate execution semantics and is not guessed from the result.
+    const scalarSeeds=new Set<string>();
+    const versions=input.bindingVersions?.versions;
+    if(versions){
+      const canonicalVersions=compiled.bindingVersions?.versionsById;
+      if(!canonicalVersions||versions.some(row=>typeof row.versionId!=="string"||
+        canonicalVersions.get(row.versionId)?.control.kind!=="linear"||row.kind!=="declare"))
+        return {status:"unsupported-runtime-control"};
+      const versionIds=new Set(versions.map(row=>row.versionId));
+      if(versions.length!==versionIds.size||!equalFinite(versionIds,new Set(native.computedScalarBindingVersions?.keys()??[])))
+        return {status:"ambiguous-compiler-publication"};
+      for(const row of versions){
+        if(typeof row.versionId!=="string"||typeof row.bindingId!=="string")return {status:"ambiguous-compiler-publication"};
+        const canonical=canonicalVersions.get(row.versionId);
+        const actual=native.computedScalarBindingVersions?.get(row.versionId);
+        if(!canonical||canonical.bindingId!==row.bindingId||!actual||actual.statementId!==row.statementId||actual.bindingId!==row.bindingId||
+           actual.status!=="executed"||!checkedScalarPublication(actual.evaluation,canonical.declaredType)||
+           scalarSeeds.has(row.bindingId)||!equalFinite(actual.evaluation,native.computedScalarBindings?.get(row.bindingId)))
+          return {status:"ambiguous-compiler-publication"};
+        scalarSeeds.add(row.bindingId);
+      }
+    }else{
+      for(const row of input.scalarProgram?.statements??[]){
+        if(row.kind!=="declare"||!row.declaration.declaredType||scalarSeeds.has(row.bindingId))
+          return {status:"unsupported-runtime-control"};
+        if(!checkedScalarPublication(native.computedScalarBindings?.get(row.bindingId),row.declaration.declaredType))
+          return {status:"ambiguous-compiler-publication"};
+        scalarSeeds.add(row.bindingId);
+      }
+    }
+    if(!equalFinite(scalarSeeds,new Set(native.computedScalarBindings?.keys()??[])))
+      return {status:"ambiguous-compiler-publication"};
+    // Lazy immutable values are demanded by active authored readers, not
+    // by an atomic Module-completion edge that inventories all descendants.
+    // Walk the compiler's actual typed graph from the active elements and
+    // eager value program. Native geometry does not enumerate its own roster.
+    const selections=native.dependencyActivationSelections??new Map<string,string>();
+    const allGuardIds=new Set(graph.edges.flatMap(edge=>edge.activation?.guards.map(guard=>guard.controllerId)??[]));
+    if([...selections.keys()].some(id=>!allGuardIds.has(id)))return {status:"unsupported-runtime-control"};
+    const inactiveInstancePaths=(input.moduleMaterialization?.instances??[]).filter(row=>missed.has(row.instanceId))
+      .flatMap(row=>row.instancePath?[row.instancePath]:[]);
+    const absentOccurrence=(entry:NonNullable<typeof input.geometryValueProgram>[number])=>
+      inactiveInstancePaths.some(path=>path.length>0&&path.every((part,index)=>entry.occurrence.instancePath[index]===part));
+    const demanded=new Set((input.geometryValueProgram??[]).filter(entry=>!entry.lazy&&!absentOccurrence(entry))
+      .map(entry=>geometryValueOccurrenceKey(entry.occurrence)));
+    const pending=[...enabled].map(id=>"element:"+id);
+    for(const id of scalarSeeds)pending.push("binding:"+id);
+    for(const id of demanded)pending.push("geometry-value:"+id);
+    const seen=new Set<string>();
+    while(pending.length){
+      const id=pending.pop()!;if(seen.has(id))continue;seen.add(id);
+      for(const edge of graph.directByEndpointId.get(id)??[]){
+        if(edge.from.kind==="module-occurrence"||edge.from.kind==="element"&&missed.has(edge.from.id))continue;
+        if(!typedDependencyEdgeIsActive(edge,selections))continue;
+        if(edge.reason)return {status:"unsupported-runtime-control"};
+        if(edge.to.kind==="element"&&missed.has(edge.to.id))continue;
+        if(edge.to.kind==="geometry-value")demanded.add(edge.to.id as ReturnType<typeof geometryValueOccurrenceKey>);
+        pending.push(typedDependencyEndpointId(edge.to));
+      }
+    }
+    for(const controller of typedDependencyControllerCandidates(graph,selections)){
+      if(!seen.has(controller.sourceEndpointId)||selections.has(controller.controllerId))continue;
+      const guards=(graph.directByEndpointId.get(controller.sourceEndpointId)??[]).flatMap(edge=>
+        edge.activation?.guards.filter(guard=>guard.controllerId===controller.controllerId)??[]);
+      if(guards.some(guard=>!guard.staticSelection))return {status:"unsupported-runtime-control"};
+    }
+    demandedValues=demanded;
+  }
   const drawn=new Map<string,readonly RuntimeDrawablePublicationKind[]>(),previews=new Set<string>();
   for(const element of input.elements){
-    if(!evaluated.has(element.id))continue;
+    if(!enabled.has(element.id))continue;
     const contract=runtimeElementPublicationContract(element.type);
     if(contract.kind==="drawable")drawn.set(element.id,contract.allowedKinds);
     else if(contract.kind==="mirror-preview")previews.add(element.id);
@@ -55,21 +172,33 @@ export const staticRuntimePublicationCensus = (compiled:LastGoodDslDocument,prep
   const values=new Map<string,{occurrence:GeometryValueOccurrence;interface:"point"|"line"|"path"}>();
   for(const entry of input.geometryValueProgram??[]){
     const key=geometryValueOccurrenceKey(entry.occurrence);
+    if(demandedValues&&!demandedValues.has(key))continue;
     if(values.has(key))return {status:"ambiguous-compiler-publication"};
     values.set(key,{occurrence:entry.occurrence,interface:entry.declaredInterfaceType});
   }
+  if(demandedValues&&values.size!==demandedValues.size)return {status:"ambiguous-compiler-publication"};
   const instances=new Map<string,ReadonlySet<string>>();
   for(const snapshot of input.moduleMaterialization?.instances??[]){
     if(instances.has(snapshot.instanceId)||elements.get(snapshot.instanceId)?.type!=="moduleInstance"||
        snapshot.descendantIds.some(id=>!elements.has(id))||new Set(snapshot.descendantIds).size!==snapshot.descendantIds.length){
       return {status:"ambiguous-compiler-publication"};
     }
-    instances.set(snapshot.instanceId,new Set(snapshot.descendantIds.filter(id=>drawn.has(id))));
+    if(!inactive?.has(snapshot.instanceId))
+      instances.set(snapshot.instanceId,new Set(snapshot.descendantIds.filter(id=>drawn.has(id))));
   }
-  const census:StaticCensus=Object.freeze({drawn,previews,values,evaluated,visible,instances,evaluationLimitIndex:input.elements.length});
+  const census:StaticCensus=Object.freeze({drawn,previews,values,evaluated,visible,instances,
+    ...(inactive?{enabled,inactive}:{}),evaluationLimitIndex:input.elements.length});
   issuedCensuses.set(census,structuredClone(census));
   return {status:"static-census",census};
 };
+
+export const staticRuntimePublicationCensus = (compiled:LastGoodDslDocument,prepared:PreparedRustEvaluation,purpose?:"canvas-authoring")=>
+  compilerRuntimePublicationCensus(compiled,prepared,purpose);
+
+/** Use the official native control receipts against the compiler roster.
+ * Only supported, independently enumerated frame forms earn this proof. */
+export const nativeRuntimePublicationCensus = (compiled:LastGoodDslDocument,prepared:PreparedRustEvaluation,native:EvaluationResult,purpose?:"canvas-authoring")=>
+  compilerRuntimePublicationCensus(compiled,prepared,purpose,native);
 
 type CensusField = "computedGeometry"|"preMutationGeometry"|"mirrorCopyPreviews"|"computedGeometryValues"|
   "evaluatedElementIds"|"effectiveEnabledElementIds"|"effectiveVisibleElementIds"|"instanceBaseGeometry"|
@@ -105,13 +234,15 @@ export const verifyStaticRuntimePublicationCensus = (census:StaticCensus,evaluat
     [census.previews,evaluation.mirrorCopyPreviews,"mirrorCopyPreviews"],
     [census.values,evaluation.computedGeometryValues,"computedGeometryValues"],
     [census.evaluated,evaluation.evaluatedElementIds,"evaluatedElementIds"],
-    [census.evaluated,evaluation.effectiveEnabledElementIds,"effectiveEnabledElementIds"],
+    [census.enabled??census.evaluated,evaluation.effectiveEnabledElementIds,"effectiveEnabledElementIds"],
     [census.visible,evaluation.effectiveVisibleElementIds,"effectiveVisibleElementIds"],
     [census.instances,evaluation.instanceBaseGeometry,"instanceBaseGeometry"]
   ] as const;
   for(const [expected,actual,field] of channelPairs){
     const check=keysMatch(expected,actual,field);if(check.status!=="static-census-matches")return check;
   }
+  if(census.inactive&&!equalFinite(census.inactive,evaluation.conditionInactiveElementIds??new Set()))
+    return {status:"publication-type-mismatch",field:"evaluatedElementIds"};
   for(const id of census.previews)if(!isMirrorCopyPreviewPublicationShape(evaluation.mirrorCopyPreviews?.get(id)))
     return {status:"publication-type-mismatch",field:"mirrorCopyPreviews",key:id};
   for(const [key,expected] of census.values){

@@ -26,6 +26,7 @@ type Authority = {
   sourceRevision: number;
   isCurrent: () => boolean;
   savedDependenciesAreCurrent: () => Promise<boolean>;
+  currentNativeEvaluation?: (input: Parameters<RustEvaluationTransport>[0]) => Awaited<ReturnType<RustEvaluationTransport>> | undefined;
 };
 
 type Host = {
@@ -180,7 +181,11 @@ export const registerVscodeGeometryConstConversionFeature = ({
           authority.compiled, normalizedCaret, direction,normalizedOffsetFromRaw(raw,anchor)
         );
         if (result.status !== "candidate") return await saved() ? coreNotice(direction, ja, result) : staleNotice(ja, changed());
-        const proof = await proveGeometryConstConversion(result.change, transport, current);
+        const exactTransport: RustEvaluationTransport = authority.currentNativeEvaluation
+          ? input => Promise.resolve(current() ? authority.currentNativeEvaluation?.(input) : undefined)
+              .then(payload => payload ?? transport(input))
+          : transport;
+        const proof = await proveGeometryConstConversion(result.change, exactTransport, current);
         if (proof.status !== "proven") {
           if (proof.reason === "stale" || !await saved()) return staleNotice(ja, changed());
           if (proof.reason === "rust-unavailable") return { reason: proof.reason,

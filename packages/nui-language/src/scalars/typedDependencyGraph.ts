@@ -1127,7 +1127,7 @@ const collectStructuredGeometryDependencies = (
   }
 };
 
-const typedDependencyEdgeIsActive = (
+export const typedDependencyEdgeIsActive = (
   edge: TypedDependencyEdge,
   branchSelections: TypedDependencyBranchSelection
 ): boolean => {

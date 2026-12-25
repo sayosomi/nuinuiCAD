@@ -1,3 +1,5 @@
+import { successfulFormalFrameMatchesAuthoring } from "../../src/geometry/extractFailureIsolation";
+import type { RustEvaluationTransport } from "../../src/geometry/rustEvaluationRunner";
 import { projectCanvasLayerPresentation } from "../../src/model/canvasLayerPresentation";
 import { lockedBezierStartLengthCandidateMatches, prepareLockedBezierStartLengthCandidate } from "./lockedBezierStartLengthCandidate";
 import type { LockedBezierStartLengthRequest, LockedBezierStartLengthCancel } from "../../src/vscode/lockedBezierStartLengthProtocol";
@@ -277,6 +279,7 @@ type CanvasGraphDiagnosticRequest = {
   resultFingerprint: string | null;
   copyResult?: {
     payload: EvaluationPayload;
+    process: RustEvaluationProcess;
     decoded?: ReturnType<typeof evaluationPayloadToResult>;
     /** Derived once in the accepted normal result's own lifetime. */
     generatedEligibility?: GeneratedCanvasSelectionIndex;
@@ -1193,7 +1196,7 @@ export const activate = (
       if (session.surfaceKind === "canvas" && graphRequest && session.graphDiagnosticRequest === graphRequest &&
         sessions.get(session.documentUri, "canvas") === session && isOpenDocument(session.document) &&
         graphRequest.publication === currentCanvasGraphRuntimePublicationFor(session.document)) {
-        graphRequest.copyResult = { payload };
+        graphRequest.copyResult = { payload, process };
         graphRequest.resultFingerprint = JSON.stringify({
           errors: payload.errors,
           geometryValueErrors: payload.geometryValueErrors ?? []
@@ -6457,7 +6460,20 @@ export const activate = (
     };
     return {
       compiled, sourceRevision, isCurrent,
-      ...(graph ? { graphRevision: graph.graphRevision } : {}),
+      ...(graph ? { graphRevision: graph.graphRevision, currentNativeEvaluation: (input: Parameters<RustEvaluationTransport>[0]) => {
+        if (!isCurrent() || host.hasPendingSavedPickGraphObservation(graph)) return undefined;
+        const canvas = sessions.get(documentKey(document), "canvas");
+        const request = canvas?.graphDiagnosticRequest;
+        const current = currentCanvasGraphRuntimePublicationFor(document);
+        if (!canvas || canvas.document !== document || !request?.copyResult || !current?.graph.valid ||
+            request.publication !== current || !current.canvasRuntime || current.canvasRuntime.partialEvaluation ||
+            current.canvasRuntime.evaluationOnly || current.canvasRuntime.rootOnly ||
+            !successfulFormalFrameMatchesAuthoring(input, current.canvasRuntime.preparedRustEvaluation.input, request.copyResult.payload) ||
+            terminatedRustProcesses.has(request.copyResult.process) ||
+            rustProcessOwner.get() !== request.copyResult.process || request.copyResult.payload.errors.length ||
+            request.copyResult.payload.geometryValueErrors?.length) return undefined;
+        return request.copyResult.payload;
+      } } : {}),
       savedDependenciesAreCurrent: async () => graph ? host.isSavedGraphSnapshotCurrent(document, graph) : true
     };
   };

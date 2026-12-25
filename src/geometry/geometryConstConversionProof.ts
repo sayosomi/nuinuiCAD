@@ -1,6 +1,6 @@
 import { cloneWithDestinationIdentity, materializeGeometryValue } from "./materializedEvaluator";
 import { derivedPoint } from "../model/pointAnchorsRuntime";
-import { geometryValueOccurrenceKey, sourceOwnerForRuntimeElementId, type GeometryConstConversionSemanticCandidate } from "@nuinuicad/nui-language";
+import { geometryValueOccurrenceKey, type GeometryConstConversionSemanticCandidate } from "@nuinuicad/nui-language";
 import type { LastGoodDslDocument } from "@nuinuicad/nui-language/document";
 import { buildEvaluationOptions } from "./productionEvaluationContext";
 import { prepareRustEvaluation, type RustEvaluationTransport, type PreparedRustEvaluation } from "./rustEvaluationRunner";
@@ -8,7 +8,7 @@ import { buildOutputPlan } from "../output/outputCore";
 import { verifyRuntimeScheduleCensus } from "./runtimeScheduleCensus";
 import { retainedRuntimeLabelPresentation } from "./runtimeLabelPresentationRetention";
 import { inspectRuntimePublication, runtimePublicationFields } from "./runtimePublicationEvidence";
-import { staticRuntimePublicationCensus, verifyStaticRuntimePublicationCensus, verifyUnconditionalRuntimePublicationSubset,verifyGeneratedRuntimePublicationMembership } from "./runtimePublicationCensus";
+import { nativeRuntimePublicationCensus, verifyStaticRuntimePublicationCensus, verifyUnconditionalRuntimePublicationSubset,verifyGeneratedRuntimePublicationMembership } from "./runtimePublicationCensus";
 import { generatedOccurrenceTemplateIndex, runtimeBindingPublicationPlan } from "./runtimePublicationOwners";
 import { effectiveDrawingModifierResolutionsFromResult } from "../model/drawingModifierInspection";
 import { equalFinite } from "./runtimePublicationEquality";
@@ -162,16 +162,17 @@ export const proveGeometryConstConversion = async (
     // silently coalescing duplicate or incomplete runtime publications.
     const decoded=inspectRuntimePublication(await transport(prepared.input));
     if(decoded.status!=="decoded")return "runtime-proof-failed";
-    const result=decoded.result,census=staticRuntimePublicationCensus(document,prepared);
+    const result=decoded.result,census=nativeRuntimePublicationCensus(document,prepared,result);
     if(census.status==="input-mismatch"||census.status==="ambiguous-compiler-publication")return "runtime-proof-failed";
     const inventoryMatches=census.status==="static-census"&&!result.errors.length&&!result.geometryValueErrors?.length
       ? verifyStaticRuntimePublicationCensus(census.census,result).status==="static-census-matches"
       : verifyUnconditionalRuntimePublicationSubset(document,prepared,result);
     if(!inventoryMatches||!generatedOccurrenceTemplateIndex(document,result)||
       !verifyGeneratedRuntimePublicationMembership(result))return "runtime-proof-failed";
-    // Static ordinary operations do not need a second evaluator. For a
-    // genuinely dynamic, error-free schedule, reuse the existing independent
-    // occurrence/branch census; compare its structure, never TS coordinates.
+    // The compiler-owned census can now validate condition-only schedules
+    // from official native condition/activation receipts, without repeating
+    // geometry evaluation. Remaining unsupported control frames keep the
+    // prior independent witness until their own native census is available.
     // A diagnostic-bearing frame retains the existing attributed diagnostic
     // contract and the independently checked unconditional subset.
     if(census.status==="unsupported-runtime-control"&&!result.errors.length&&!result.geometryValueErrors?.length&&
@@ -214,11 +215,6 @@ export const proveGeometryConstConversion = async (
     (toConst ? afterValues : beforeValues).delete(valueKey);
   }
   let comparableShapeChanged = false;
-  const comparesAffectedOwner=(document:LastGoodDslDocument,id:string)=>{
-    const owner=sourceOwnerForRuntimeElementId(document,id);
-    return owner&&plan.affectedStatementIndices.has(owner.sourceStatementIndex);
-  };
-  const valueOwner=(document:LastGoodDslDocument,id:string)=>document.geometryValueProgram?.find(row=>geometryValueOccurrenceKey(row.occurrence)===id);
   const immutableFrame=preparedFrames.get(toConst?plan.candidate:plan.before)!;
   const drawnResult=toConst?before:after;
   const immutableResult=toConst?after:before;
@@ -507,18 +503,18 @@ export const proveGeometryConstConversion = async (
     }
     return equalFinite(a,b);
   };
-  const compareShape = (x: Shape, y: Shape, affected:boolean) => {
+  const compareShape = (x: Shape, y: Shape) => {
     const left = shape(x, false), right = shape(y, false);
-    const equal = affected||("elementId" in x&&splitPointPublications.has(x.elementId))?retainedReaderRow(x,y):equalFinite(x,y);
+    // Runtime owner paths cross saved documents and nested instances; a root
+    // statement index is not an identity. Only the exact typed input pair
+    // and its recursively proved projection may reconcile a changed row.
+    const equal = retainedReaderRow(x,y);
     const supported = (value: Shape) => shape(value, true) !== undefined;
     if (!equal && !equalFinite(left,right) && supported(x) && supported(y) && finiteShape(left) && finiteShape(right)) comparableShapeChanged = true;
     return equal;
   };
-  if (!mapMatches(beforeElements, afterElements, (x,y)=>compareShape(x,y,!!comparesAffectedOwner(plan.before,x.elementId))) ||
-    !mapMatches(beforeValues, afterValues, (x, y) => {
-      const owner=valueOwner(plan.before,geometryValueOccurrenceKey(x.occurrence));
-      return compareShape(x.value,y.value,!!owner&&plan.affectedStatementIndices.has(owner.sourceStatementIndex));
-    })) {
+  if (!mapMatches(beforeElements, afterElements, (x,y)=>compareShape(x,y)) ||
+    !mapMatches(beforeValues, afterValues, (x, y) => compareShape(x.value,y.value))) {
     return comparableShapeChanged ? { ...fail, changed: true } : fail;
   }
   const visible = (result: EvaluationResult) => new Set([...(result.effectiveVisibleElementIds ?? [])].filter(id => !drawableIds.has(id)));
@@ -547,7 +543,7 @@ export const proveGeometryConstConversion = async (
   const withoutDrawableIds=(ids:ReadonlySet<string>|undefined)=>new Set([...ids??[]].filter(id=>!drawableIds.has(id)));
   const geometryRows=(old:ReadonlyMap<string,ComputedGeometry>|undefined,next:ReadonlyMap<string,ComputedGeometry>|undefined,removeConverted=false)=>
     mapMatches(removeConverted?withoutConverted(old):old??new Map(),removeConverted?withoutConverted(next):next??new Map(),
-      (x,y)=>compareShape(x,y,!!comparesAffectedOwner(plan.before,x.elementId)));
+      (x,y)=>compareShape(x,y));
   const instanceRows=(old:EvaluationResult["instanceBaseGeometry"],next:EvaluationResult["instanceBaseGeometry"])=>
     mapMatches<string,readonly ComputedGeometry[]>(old??new Map(),next??new Map(),(x,y)=>{
       const prior=new Map(x.map(row=>[row.elementId,row])),later=new Map(y.map(row=>[row.elementId,row]));
