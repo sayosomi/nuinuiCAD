@@ -569,3 +569,128 @@ it("#3072 does not treat heads, modifiers, layers, scalar args, or ambiguous/inv
   const unresolved=view(["nui 1","line L=segment(start:(0,0),end:(10,0))","extract Work(source:L,parts:[Part:start..Missing])"]);
   expect(unresolved.compiled.diagnostics.length).toBeGreaterThan(0);expect(unresolved.at("Part:")).toEqual([]);
 });
+
+const moduleGeometryCopyTarget = (compiled:ReturnType<typeof view>["compiled"], ownerName:string, token:string)=>{
+  const analysis=compiled.moduleSemanticAnalysis??compiled.sourceSemanticAnalysis!;
+  const owner=analysis.definitions.find(row=>row.name===ownerName);
+  expect(owner).toBeDefined();
+  const sites=owner!.bodyStatements.flatMap(body=>body.geometryReferences).filter(site=>
+    site.reference.source===token&&(site.reference.resolution==="resolved"||site.reference.resolution==="deferred"));
+  expect(sites).toHaveLength(1);
+  return sites[0]!.reference.target;
+};
+
+it.each([0,1,2])("#3073 preserves internal export declarations and nominal view symbols with %i supplies", count=>{
+  const rows=["nui 1","point Tip=coordinate(x:90,y:0)","module M() {",
+    "namespace G {","line Edge=segment(start:(1,2),end:(10,2))","}","point Tip=coordinate(x:3,y:4)",
+    "line Edge=segment(start:(100,100),end:(110,100))","const Val:point=coordinate(x:6,y:7)",
+    "$exportReader","export { Alias: G::Edge, Tip, V: Val, const Pure:point=coordinate(x:2,y:3) }","}",
+    "module C(src: instance M) {","namespace Inner {","point Tip=coordinate(x:8,y:8)",
+    "point B=offset(from:src.Tip,dx:1,dy:0)","point E=offset(from:src.Alias#start,dx:1,dy:0)",
+    "$viewReader","}","}",
+    ...Array.from({length:count},(_,i)=>["instance One"+i+"=M()","instance Use"+i+"=C(src:One"+i+")","path Call"+i+"=from(source:One"+i+".Alias)"]).flat()];
+  const compile=(exportReader="",viewReader="")=>view(rows.map(row=>row.replace("$exportReader",exportReader).replace("$viewReader",viewReader)));
+  const initial=compile();
+  expect(initial.compiled.diagnostics).toEqual([]);
+  for(const [token,expected,targetName,point] of [
+    ["G::Edge",["::G::Edge","G::Edge"],"Edge",false],
+    ["Tip,",["::Tip","Tip"],"Tip",true],
+    ["V: Val",["::Val","Val"],"Val",true]
+  ] as const){
+    const start=token==="V: Val"?3:0, length=token==="Tip,"?3:token.length-start;
+    for(const delta of [0,Math.floor(length/2),length]){
+      const choices=token==="Tip,"?initial.at("G::Edge, Tip,","G::Edge, ".length+delta):initial.at(token,start+delta);
+      expect(choices.map(choice=>choice.text)).toEqual(expected);
+    }
+    const definition=(initial.compiled.moduleSemanticAnalysis??initial.compiled.sourceSemanticAnalysis!)!.definitions.find(row=>row.name==="M")!;
+    const publicName=token==="G::Edge"?"Alias":token==="Tip,"?"Tip":"V";
+    const slot=definition.exports.find(row=>row.name===publicName)!;
+    for(const spelling of expected){
+      const next=compile(point?"point Read=offset(from: "+spelling+",dx:1,dy:0)":"path Read=from(source: "+spelling+")");
+      expect(next.compiled.diagnostics).toEqual([]);
+      const target=moduleGeometryCopyTarget(next.compiled,"M",spelling);
+      expect(target).toMatchObject({kind:targetName==="Val"?"geometryValue":"sourceGeometry",
+        statementId:slot.exportedStatementId,statementIndex:slot.exportedStatementIndex});
+    }
+  }
+  expect(initial.at("Alias:",1)).toEqual([]);
+  expect(initial.at("V: Val",0)).toEqual([]);
+  expect(initial.at("const Pure",6).map(choice=>choice.text)).toEqual(["::Pure","Pure"]);
+  for(const [token,expected] of [
+    ["src.Tip",[{text:"src.Tip",kind:"full"}]],
+    ["src.Alias#start",[{text:"src.Alias#start",kind:"full"},{text:"src.Alias",kind:"whole"}]]
+  ] as const){
+    for(const caret of [0,Math.floor(token.length/2),token.length])expect(initial.at(token,caret)).toEqual(expected);
+    // Replace the original consumer with a differently named independent
+    // consumer to re-resolve the copied token without a duplicate hit.
+    for(const choice of expected){
+      const next=view(rows.map(row=>row.includes("from:"+token+",")
+        ? (choice.kind==="whole"?"path Reader=from(source: "+choice.text+")":"point Reader=offset(from: "+choice.text+",dx:2,dy:0)")
+        :row.replace("$exportReader","").replace("$viewReader","")));
+      expect(next.compiled.diagnostics).toEqual([]);
+      const target=moduleGeometryCopyTarget(next.compiled,"C",choice.text);
+      const baseline=moduleGeometryCopyTarget(initial.compiled,"C",token);
+      expect(target).toMatchObject({kind:"instanceViewMember",
+        definitionStatementId:(baseline as {definitionStatementId:string}).definitionStatementId,
+        parameterIndex:0,exportName:token==="src.Tip"?"Tip":"Alias",
+        sourceSlot:(baseline as {sourceSlot:object}).sourceSlot});
+      expect(target && "pointKey" in target?target.pointKey:undefined).toBe(token.endsWith("#start")&&choice.kind!=="whole"?"start":undefined);
+    }
+  }
+  if(count)expect(initial.at("One0.Alias").map(choice=>choice.text)).toEqual(["::One0.Alias","One0.Alias"]);
+});
+
+it("#3073 excludes public alias labels, scalar exports, invalid/non-public members and unresolved view receivers",()=>{
+  const base=["nui 1","module M() {","point Hidden=coordinate(x:9,y:9)","point Tip=coordinate(x:3,y:4)","const N:number=3",
+    "export { Public: Tip, Number:N }","}","module C(src: instance M) {","point Read=offset(from: $,dx:1,dy:0)","}"];
+  const scalar=view(base.map(row=>row.replace("$","src.Public")));
+  expect(scalar.compiled.diagnostics).toEqual([]);
+  for(const token of ["Public: Tip","Number:N","Number:N }","N }"])expect(scalar.at(token,token==="N }"?0:1)).toEqual([]);
+  for(const token of ["src.Hidden","src.Tip","src.Number","src","Missing.Public","::src.Public","src.Public#x","src?.Public","src.Public.next"]){
+    const invalid=view(base.map(row=>row.replace("$",token)));
+    expect(invalid.at(token,Math.floor(token.length/2))).toEqual([]);
+  }
+  const outer=view(["nui 1","module M() {","point Hidden=coordinate(x:1,y:2)","point Visible=coordinate(x:2,y:3)",
+    "export { Public: Visible }","}","instance One=M()","point Read=offset(from: One.Hidden,dx:1,dy:0)"]);
+  expect(outer.at("One.Hidden")).toEqual([]);
+});
+
+it.each([
+  ["generated",["module M() {","line L=segment(start:(0,0),end:(10,0))","point Mid=coordinate(x:5,y:0)",
+    "extract Work(source:L,parts:[Part:start..Mid])"],"Work.Part",["::Work.Part","Work.Part"],"sourceGeometry"],
+  ["internal instance",["module P() {","line Edge=segment(start:(0,0),end:(10,0))","export { Visible:Edge }","}",
+    "module M() {","instance Seed=P()"],"Seed.Visible",["::Seed.Visible","Seed.Visible"],"deferredModuleExport"],
+  ["nominal view",["module P() {","point Tip=coordinate(x:2,y:3)","export { PublicTip:Tip }","}",
+    "module M(src: instance P) {"],"src.PublicTip",["src.PublicTip"],"instanceViewMember"]
+] as const)("#3073 retains a direct %s export operand, never its public alias",(_mode,body,token,texts,kind)=>{
+  const compile=(reader="")=>view(["nui 1",...body,reader,"export { Alias: "+token+" }","}"]);
+  const initial=compile();
+  expect(initial.compiled.diagnostics).toEqual([]);
+  expect(initial.at("Alias:",1)).toEqual([]);
+  expect(initial.at(token).map(choice=>choice.text)).toEqual(texts);
+  const original=(initial.compiled.moduleSemanticAnalysis??initial.compiled.sourceSemanticAnalysis!)!.definitions
+    .find(row=>row.name==="M")!.exports.find(row=>row.name==="Alias")!.sourceSlot?.geometryOperand?.target;
+  expect(original?.kind).toBe(kind);
+  for(const text of texts){
+    const next=compile(kind==="instanceViewMember"?"point Read=offset(from: "+text+",dx:1,dy:0)":"path Read=from(source: "+text+")");
+    expect(next.compiled.diagnostics).toEqual([]);
+    const target=moduleGeometryCopyTarget(next.compiled,"M",text);
+    if(original?.kind==="sourceGeometry")expect(target).toMatchObject({kind,statementId:original.statementId,statementIndex:original.statementIndex});
+    if(original?.kind==="deferredModuleExport")expect(target).toMatchObject({kind,instanceStatementId:original.instanceStatementId,exportName:original.exportName});
+    if(original?.kind==="instanceViewMember")expect(target).toMatchObject({kind,definitionStatementId:original.definitionStatementId,
+      parameterIndex:original.parameterIndex,producerDefinitionStatementId:original.producerDefinitionStatementId,exportName:original.exportName});
+  }
+});
+
+it("#3073 keeps public view references to aliased and direct geometry consts",()=>{
+  const rows=["nui 1","module A() {","const V:point=coordinate(x:3,y:4)",
+    "export { Alias: V, const Pure:point=coordinate(x:5,y:6) }","}","module B(src: instance A) {",
+    "point Read=offset(from:src.Alias,dx:1,dy:0)","point Read2=offset(from:src.Pure,dx:1,dy:0)","}"];
+  const initial=view(rows);expect(initial.compiled.diagnostics).toEqual([]);
+  for(const token of ["src.Alias","src.Pure"]){
+    const choices=initial.at(token);
+    expect(choices).toEqual([{text:token,kind:"full"}]);
+    const target=moduleGeometryCopyTarget(initial.compiled,"B",token);
+    expect(target).toMatchObject({kind:"instanceViewMember",exportName:token.slice(4)});
+  }
+});

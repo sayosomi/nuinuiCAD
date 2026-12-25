@@ -69,7 +69,7 @@ export const queryDslSourceGeometryReferenceCopy = (
   for(const part of authoredGeneratedPartDeclarationCandidates(authority))hits.push(part);
   if (analysis) {
     for (const site of authoredGeometrySemanticCandidates(source, compiled, analysis, true, "reference-copy")) {
-      if (site.kind !== "geometry-reference" || site.exactOccurrence === "export-entry") continue;
+      if (site.kind !== "geometry-reference") continue;
       const { reference,authoredEndpoint } = site;
       // Inline coordinates have no drawable target, but their input slot does.
       const target = authoredGeometryOperandTarget(site) ?? (
@@ -260,6 +260,51 @@ export const queryDslSourceGeometryReferenceCopy = (
         ((owner.kind === "module" || provider.kind !== "root") && provider.id !== owner.id)) return [];
     return provedSpellings([...groups, receiver.name], absoluteOwner(provider), parsed, path => resolveValue(path) !== null);
   }
+  if (target?.kind === "instanceViewMember") {
+    if (!parsed || !lexicalModule || !moduleDefinition || !analysis || parsed.path.absolute ||
+        parsed.path.moduleBody || parsed.path.segments.length !== 1 || member !== target.exportName ||
+        parsed.postfix?.length !== (property ? 2 : 1)) return [];
+    const resolveFormal = (path: DslReferencePath) => {
+      if (path.absolute || path.moduleBody || path.segments.length !== 1) return null;
+      const lookup = resolveModuleLexicalPath(lexicalModule, hit.index, path);
+      if (lookup.kind !== "parameter" || lookup.definition.value.statementId !== target.definitionStatementId ||
+          lookup.parameter.index !== target.parameterIndex || lookup.definition.value !== moduleDefinition ||
+          target.definitionIdentity && (target.definitionIdentity.documentId !== analysis.documentId ||
+            target.definitionIdentity.localIdentity !== moduleDefinition.statementId)) return null;
+      return lookup.parameter.value;
+    };
+    const parameter = resolveFormal(parsed.path);
+    const nominal = parameter?.instanceViewType;
+    if (!parameter || !nominal || nominal.definitionStatementId !== target.producerDefinitionStatementId ||
+        nominal.definitionIdentity?.documentId !== target.producerDocumentId ||
+        nominal.definitionIdentity && nominal.definitionIdentity.localIdentity !== target.producerDefinitionStatementId) return [];
+    const graph = compiled.moduleRuntimeContext;
+    const producer = nominal.definitionIdentity ? graph?.definitionFor(nominal.definitionIdentity)
+      : analysis.definitionsByStatementId.get(nominal.definitionStatementId);
+    if (!producer || producer.statementId !== nominal.definitionStatementId ||
+        nominal.definitionIdentity && (producer.identity?.documentId !== nominal.definitionIdentity.documentId ||
+          producer.identity.localIdentity !== nominal.definitionIdentity.localIdentity)) return [];
+    if (nominal.definitionIdentity && nominal.definitionIdentity.documentId !== graph?.rootDocumentId) {
+      const saved = graph?.documentFor(nominal.definitionIdentity.documentId);
+      if (!graph?.valid || saved?.source.kind !== "dependency-saved" || saved.sourceIdentity.kind !== "dependency-saved" ||
+          saved.source.savedSourceFingerprint !== saved.sourceIdentity.savedSourceFingerprint) return [];
+    }
+    const exports = producer.exports.filter(item => item.name === member && item.kind === "geometry");
+    const exported = exports.length === 1 ? exports[0] : undefined;
+    const slot = exported?.sourceSlot, actual = target.sourceSlot;
+    if (exported?.kind !== "geometry" || exported.ownerModuleDefinitionStatementId !== producer.statementId ||
+        !slot || slot.conditionalPoint || property && exported.interfaceType === "point" ||
+        producer.sourceExportEntries?.[slot.entryIndex] !== slot ||
+        actual.blockStatementId !== slot.blockStatementId || actual.blockStatementIndex !== slot.blockStatementIndex ||
+        actual.entryIndex !== slot.entryIndex || actual.name !== slot.name ||
+        actual.targetStatementId !== slot.targetStatementId || actual.targetStatementIndex !== slot.targetStatementIndex ||
+        actual.declarationStatementIds.length !== slot.declarationStatementIds.length ||
+        actual.declarationStatementIds.some((id, index) => id !== slot.declarationStatementIds[index])) return [];
+    // The receiver is a nominal formal, not any concrete supplying instance.
+    // No absolute path or shorter member-only spelling is valid here.
+    return provedSpellings([parameter.name], false, parsed, path => resolveFormal(path) === parameter);
+  }
+
   if (target?.kind === "deferredModuleExport") {
     if (!analysis || !parsed || member !== target.exportName) return [];
     const graph = compiled.moduleRuntimeContext;
