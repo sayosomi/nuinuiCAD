@@ -1689,3 +1689,121 @@ ${carry ? "point Escape=coordinate(x:acc,y:0)" : ""}`, family !== "ordinary", fa
     }
   });
 }
+
+it.each([
+  ["min", "Available", "4", "1", [null, null]],
+  ["max", "2", "Available", "1", [null, null]],
+  ["step", "1", "5", "Available", [null, null]],
+  ["generic", "Available", "4", "1", [null, null]],
+  ["literal", "3", "4", "1", [3, 4]],
+  ["unselected", "if(1>2){Available}else{3}", "4", "1", [3, 4]],
+  ["success", "Available", "4", "1", [3, 4]],
+  ["ordinary", "Available", "4", "1", [3, 4]]
+] as const)("#2941 rangeIteration %s", async (mode, min, max, step, expected) => {
+  const carry = mode !== "generic";
+  const body = `for i in range(min:${min},max:${max},step:${step}) ${carry ? "carry acc:number=0" : ""} {
+ point Read=coordinate(x:i,y:0)
+ ${carry ? "next acc=i" : ""}
+}
+point Zero=coordinate(x:Read[0]#x,y:0)
+point One=coordinate(x:Read[1]#x,y:0)
+${carry ? "point Escape=coordinate(x:acc,y:0)" : ""}
+for k in range(min:3,max:4,step:1) {
+ point Independent=coordinate(x:k,y:0)
+}`;
+  for (const {engine, result, rows, id} of await evaluateCarryFailure(body, mode !== "success" && mode !== "ordinary", mode === "ordinary")) {
+    expect(rows("Read"), engine).toEqual(expected);
+    expect(rows("Independent"), engine).toEqual([3, 4]);
+    for (const [name, x] of Object.entries({ Zero: expected[0], One: expected[1], Other: 11, ...(carry ? { Escape: expected[1] } : {}) })) {
+      const point = result.computedGeometry.get(id(name));
+      if (x === null) expect(point, engine + name).toBeUndefined();
+      else expect(point, engine + name).toMatchObject({ kind: "point", x });
+    }
+  }
+});
+
+it("#2941 rangeIteration nested controls are occurrence specific", async () => {
+  const body = `const Starts:number[]=[Available,3]
+for j in Starts {
+ for i in range(min:j,max:4,step:1) {
+  point Read=coordinate(x:i,y:0)
+ }
+}`;
+  for (const {engine, rows} of await evaluateCarryFailure(body)) {
+    expect(rows("Read"), engine).toEqual([null, null, 3, 4]);
+  }
+});
+
+it.each(["Available", "3"])("#2941 rangeIteration escaped values from %s", async min => {
+  const body = `point Seed=coordinate(x:7,y:0)
+const Initial:number[]=[7]
+for i in range(min:${min},max:4,step:1) carry pos:point=Seed carry vals:number[]=Initial {
+ const Item:number=i
+ const Cells:number[]=[Item]
+ const Now:number=vals[idx]
+ point Read=coordinate(x:Now,y:0)
+ next pos=coordinate(x:i,y:0)
+ next vals=Cells
+}
+const Last:number=vals[idx]
+point Value=offset(from:pos,dx:0,dy:0)
+point Cell=coordinate(x:Last,y:0)`;
+  for (const {engine, result, rows, id} of await evaluateCarryFailure(body)) {
+    expect.soft(rows("Read"), engine).toEqual([7, min === "3" ? 3 : null]);
+    for (const name of ["Value", "Cell"]) {
+      const point = result.computedGeometry.get(id(name));
+      if (min === "3") expect.soft(point, engine + name).toMatchObject({ kind: "point", x: 4 });
+      else expect.soft(point, engine + name).toBeUndefined();
+    }
+  }
+});
+
+it.each(["Available", "3"])("#2941 rangeIteration nested range from %s", async min => {
+  const body = `for j in range(min:${min},max:4,step:1) {
+ for i in range(min:j,max:4,step:1) {
+  point Read=coordinate(x:i,y:0)
+ }
+}`;
+  for (const {engine, rows} of await evaluateCarryFailure(body)) {
+    expect.soft(rows("Read"), engine).toEqual(min === "3" ? [3, 4, 4] : [null, null, null]);
+  }
+});
+
+it("#2941 rangeIteration geometry control", async () => {
+  const body = `point Bound=coordinate(x:Available,y:0)
+for i in range(min:Bound#x,max:4,step:1) {
+ point Read=coordinate(x:i,y:0)
+}`;
+  for (const {engine, rows} of await evaluateCarryFailure(body)) {
+    expect.soft(rows("Read"), engine).toEqual([null, null]);
+  }
+});
+
+it("#2941 rangeIteration nested carry uses the final invocation", async () => {
+  const body = `const Starts:number[]=[Available,3]
+for j in Starts carry acc:number=7 {
+ for i in range(min:j,max:4,step:1) carry inner:number=acc {
+  point Read=coordinate(x:i,y:0)
+  next inner=i
+ }
+ next acc=inner
+}
+point Escape=coordinate(x:acc,y:0)`;
+  for (const {engine, result, rows, id} of await evaluateCarryFailure(body)) {
+    expect.soft(rows("Read"), engine).toEqual([null, null, 3, 4]);
+    expect.soft(result.computedGeometry.get(id("Escape")), engine).toMatchObject({ kind: "point", x: 4 });
+  }
+});
+
+it("#2941 rangeIteration selected conditional control fails before frame entry", async () => {
+  const body = `for i in range(min:if(1>0){Available}else{3},max:4,step:1) carry acc:number=0 {
+ point Read=coordinate(x:i,y:0)
+ next acc=i
+}
+point Escape=coordinate(x:acc,y:0)`;
+  for (const {engine, result, rows, id} of await evaluateCarryFailure(body)) {
+    expect(rows("Read"), engine).toEqual([]);
+    expect(result.computedGeometry.has(id("Escape")), engine).toBe(false);
+    expect(result.computedGeometry.get(id("Other")), engine).toMatchObject({ kind: "point", x: 11 });
+  }
+});
