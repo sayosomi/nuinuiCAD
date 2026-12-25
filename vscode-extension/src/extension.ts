@@ -4430,8 +4430,21 @@ export const activate = (
         sessions.get(session.documentUri, "canvas") !== session ||
         !surfaceFeedbackDiagnostics.isConfirmedIncarnation(session.surfaceFeedbackSession, message.incarnationId)) return;
     const previous = lockedBezierGestures.get(session);
-    if (previous?.incarnationId === message.incarnationId && (message.gestureId < previous.gestureId ||
-        (message.gestureId === previous.gestureId && (previous.retired || message.requestId <= previous.requestId)))) return;
+    if (previous?.incarnationId === message.incarnationId) {
+      if (message.gestureId < previous.gestureId ||
+          (message.gestureId === previous.gestureId && message.requestId <= previous.requestId)) return;
+      if (message.gestureId === previous.gestureId && previous.retired) {
+        // Release may have superseded a preview before its rejection reached
+        // the Webview. Resolve that newer commit without reopening the gesture;
+        // its own terminal reply is required even if the old reply is ignored.
+        if (message.phase === "commit") {
+          previous.requestId = message.requestId;
+          await session.panel.webview.postMessage({ type: "lockedBezierStartLengthResult", incarnationId: message.incarnationId,
+            gestureId: message.gestureId, requestId: message.requestId, status: "rejected" } satisfies ExtensionToVscodeMessage);
+        }
+        return;
+      }
+    }
     const active = { incarnationId: message.incarnationId, gestureId: message.gestureId, requestId: message.requestId, retired: false };
     lockedBezierGestures.set(session, active);
     const latest = () => lockedBezierGestures.get(session) === active && !active.retired &&
