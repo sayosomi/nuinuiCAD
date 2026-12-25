@@ -65,7 +65,7 @@ export type EvaluateDocumentInput = {
   scalarProgram?: EvaluateElementsOptions["scalarProgram"];
   scalarExpressionPayload?: {
     numericBindings: readonly NumericBindingRuntimeEntry[];
-    conditionalDependencyGraph?: Pick<TypedDependencyGraph, "edges"> & { moduleDemand?: ModuleDemandWire & { ordinaryBindingIds: readonly string[] } };
+    conditionalDependencyGraph?: Pick<TypedDependencyGraph, "edges"> & { moduleDemand?: ModuleDemandWire & { ordinaryBindingIds: readonly string[]; queryEndpointId?: string } };
   };
   bindingVersions?: RustBindingMutationPayload;
   propertyBindings?: readonly PropertyBindingRuntimeEntry[];
@@ -107,6 +107,7 @@ export const buildRustEvaluationInput = (
     ? moduleDemandWireFor(options.typedDependencyGraph,options.moduleMaterialization?.instanceBaseGeometrySnapshots??[],requested)
     : undefined;
   if(requested?.size&&!moduleDemand)throw Error("Unproved calculation-only Module scope");
+  if(options.calculationOnlyQueryEndpointId&&!moduleDemand)throw Error("Calculation-only query without scope");
   const mutationPayload = includeBindingVersions && options.bindingVersions && isRustLinearMutationEligible(options.bindingVersions)
     ? buildRustBindingMutationPayload(
         options.bindingVersions,
@@ -138,7 +139,8 @@ export const buildRustEvaluationInput = (
   const executableBindingOwners=moduleDemand?.bindingOwners.filter(owner=>executionBindingIds?.has(owner.bindingId));
   const sparseBindingIds=new Set(executableBindingOwners?.map(owner=>owner.bindingId));
   const moduleDemandWithCensus=moduleDemand&&executionBindingIds?{...moduleDemand,bindingOwners:executableBindingOwners??[],
-    ordinaryBindingIds:[...executionBindingIds].filter(id=>!sparseBindingIds.has(id))}:undefined;
+    ordinaryBindingIds:[...executionBindingIds].filter(id=>!sparseBindingIds.has(id)),
+    ...(options.calculationOnlyQueryEndpointId?{queryEndpointId:options.calculationOnlyQueryEndpointId}:{})}:undefined;
   const generated = options.generatedLegacyRangeSelector &&
     parseGeneratedLegacyRangeSelector(options.generatedLegacyRangeSelector);
   const admittedGenerated = generated && !options.inspectionSelector && !options.localLoopInspectionSelector &&

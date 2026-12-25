@@ -180,6 +180,8 @@ export type EvaluateElementsOptions = {
   /** Exact compiler-admitted calculation-only call IDs. Empty/absent keeps
    * ordinary instance evaluation. The actual DSL cutover supplies this later. */
   calculationOnlyModuleIds?: ReadonlySet<ElementId>;
+  /** A request-local, exact compiler endpoint admitted by Source inspection/Reveal. */
+  calculationOnlyQueryEndpointId?: string;
   moduleParameterOccurrenceRequests?: readonly import("@nuinuicad/nui-language").ModuleParameterOccurrenceRequest[];
   /** Compiler-resolved read-only line/path consumer targets. */
   /** Ordered authored join slots captured from the currently compiled document. */

@@ -16,7 +16,10 @@ const valueEndpoint=(entry:GeometryValueEntry)=>`geometry-value:${geometryValueO
  * as native execution, and never resolves reference spellings again. */
 export const createModuleDemandExecution=(options:EvaluateElementsOptions,elements:readonly CadElement[])=>{
   const roots=options.calculationOnlyModuleIds;
-  if(!roots?.size)return undefined;
+  if(!roots?.size){
+    if(options.calculationOnlyQueryEndpointId)throw Error("Calculation-only query without scope");
+    return undefined;
+  }
   const sourceGraph=options.typedDependencyGraph;
   const graph=sourceGraph?moduleDemandGraphWithTemporal(sourceGraph):undefined;
   const snapshots=options.moduleMaterialization?.instanceBaseGeometrySnapshots??[];
@@ -71,6 +74,15 @@ export const createModuleDemandExecution=(options:EvaluateElementsOptions,elemen
   if(!options.bindingVersions?.requiresExecutionOrdering)for(const statement of options.scalarProgram?.statements??[]){
     const key=`binding:${statement.bindingId}`;knownLeaves.add(key);
     if(!sparseBindings.has(statement.bindingId)&&!statement.iterationOwnerBindingId)ordinaryBindingRoots.push({key,controls:[]});
+  }
+  const queryEndpoint=options.calculationOnlyQueryEndpointId;
+  if(queryEndpoint){
+    const binding=queryEndpoint.startsWith("binding:")&&sparseBindings.has(queryEndpoint.slice("binding:".length))&&knownLeaves.has(queryEndpoint);
+    const version=versionByBinding.has(queryEndpoint)&&sparseBindings.has(versionByBinding.get(queryEndpoint)!);
+    const value=valuePaths.has(queryEndpoint);
+    const element=elements.some(element=>sparseElements.has(element.id)&&!sparse.has(element.id)&&
+      queryEndpoint===typedGeometryStageEndpointId(element.id,["final"])&&graph.directByEndpointId.has(queryEndpoint));
+    if(!binding&&!version&&!value&&!element)throw Error("Unproved calculation-only query endpoint");
   }
   let projection:Projection|undefined;
   const indexSelections=new Map<string,number>();
@@ -154,7 +166,7 @@ export const createModuleDemandExecution=(options:EvaluateElementsOptions,elemen
     active:(element:CadElement)=>boolean):boolean=>{
     if(projection&&sameMap(prevGroups,groups)&&sameMap(prevBranches,branches)&&sameMap(previousIndices,indexSelections)&&previousFrameRevision===frameRevision)return false;
     const seedSet=new Set([...ordinaryBindingRoots.filter(root=>root.controls.every(({owner,branch})=>groups.get(owner)===branch))
-      .map(root=>root.key),...ordinaryValueRoots]);
+      .map(root=>root.key),...ordinaryValueRoots,...(queryEndpoint?[queryEndpoint]:[])]);
     const activeOrdinary=new Set<ElementId>();
     for(const element of elements){
       const key=`element:${element.id}`;knownLeaves.add(key);

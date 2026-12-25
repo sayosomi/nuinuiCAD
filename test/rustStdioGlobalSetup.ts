@@ -39,6 +39,7 @@ const stdioTargetTestFiles = new Set([
   resolve(repositoryRoot, "test/valueOperationDragRust.integration.test.ts"),
   resolve(repositoryRoot, "test/constReaderRust.integration.test.ts"),
   resolve(repositoryRoot, "test/moduleDemandRust.integration.test.ts"),
+  resolve(repositoryRoot, "test/moduleDemandQueryRust.integration.test.ts"),
   resolve(repositoryRoot, "test/coordinateOffsetConversionRust.integration.test.ts"),
   resolve(repositoryRoot, "test/issue2943GeneratedPartRenameRust.integration.test.ts"),
   resolve(repositoryRoot, "test/runtimeScalarDiagnosticDuplicateRust.integration.test.ts"),
