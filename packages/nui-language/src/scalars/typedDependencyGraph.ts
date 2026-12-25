@@ -138,6 +138,10 @@ export type TypedDependencyEdge = {
   moduleCompletion?: ModuleCompletionDependency;
   demandIndexAlternatives?: readonly (readonly ModuleDemandIndexRequirement[])[];
   generatedOccurrenceDemands?: readonly ModuleGeneratedOccurrenceDemand[];
+  /** A concrete indexed generated read waits on its expansion owner. Static
+   * stage readiness is retained for ordinary scheduling/refactor proof, but
+   * demand reaches that template only via the selected occurrence receipt. */
+  generatedSelectionStage?:true;
 };
 
 export type TypedTransformationDependency = {
@@ -1528,17 +1532,20 @@ export const buildTypedDependencyGraph = ({
       const demandIndexAlternatives = existing.demandIndexAlternatives && scopedEdge.demandIndexAlternatives
         ? dedupe([...existing.demandIndexAlternatives,...scopedEdge.demandIndexAlternatives],alternative=>
             encodeIdentityTuple(alternative.flatMap(({selector,ordinal,afterGuardCount})=>[selector.id,String(ordinal),String(afterGuardCount)]))) : undefined;
+      const generatedSelectionStage=existing.generatedSelectionStage===scopedEdge.generatedSelectionStage
+        ?existing.generatedSelectionStage:undefined;
       const generatedOccurrenceDemands = scopedEdge.generatedOccurrenceDemands
         ? dedupe([...(existing.generatedOccurrenceDemands??[]),...scopedEdge.generatedOccurrenceDemands],request=>
             encodeIdentityTuple([request.templateElementId,...request.stagePath,String(request.index.span.start),
               String(request.index.span.end),...(request.requirements??[]).flatMap(({selector,ordinal})=>[selector.id,String(ordinal)])]))
         : existing.generatedOccurrenceDemands;
       if (requiredness !== existing.requiredness || moduleCompletion !== existing.moduleCompletion ||
-          existing.demandIndexAlternatives!==demandIndexAlternatives || scopedEdge.generatedOccurrenceDemands) {
+          existing.demandIndexAlternatives!==demandIndexAlternatives || scopedEdge.generatedOccurrenceDemands||existing.generatedSelectionStage!==generatedSelectionStage) {
         const replacement = { ...existing, requiredness };
         if(demandIndexAlternatives)replacement.demandIndexAlternatives=demandIndexAlternatives;
         else delete replacement.demandIndexAlternatives;
         if(generatedOccurrenceDemands?.length)replacement.generatedOccurrenceDemands=generatedOccurrenceDemands;
+        if(generatedSelectionStage===undefined)delete replacement.generatedSelectionStage;
         if (moduleCompletion === undefined) delete replacement.moduleCompletion;
         edges[existingIndex] = replacement;
       }
@@ -2940,7 +2947,8 @@ export const buildTypedDependencyGraph = ({
   const addGenerationOwnerDependency=(deferred:(typeof deferredGenerationEdges)[number])=>{
     const readerLoops=loopsOfEndpoint(deferred.from);
     const producerLoop=readerLoops&&loopOwnersOfElement(deferred.ownerId).find(owner=>!readerLoops.has(owner));
-    if(producerLoop&&producerLoop!==deferred.ownerId)add({
+    if(!producerLoop||producerLoop===deferred.ownerId)return false;
+    add({
       // The scheduling prerequisite is the same loop owner regardless
       // of whether the consuming expression reads a point or a property.
       // Reuse the existing generated-owner geometry edge identity.
@@ -2952,10 +2960,11 @@ export const buildTypedDependencyGraph = ({
       ...(deferred.generatedOccurrenceDemands?{generatedOccurrenceDemands:deferred.generatedOccurrenceDemands.flatMap(request=>
         (deferred.demandIndexAlternatives??[[]]).map(requirements=>({...request,requirements})))}:{})
     },deferred.occurrenceNamespace);
+    return true;
   };
   for(const deferred of deferredGenerationEdges)addGenerationOwnerDependency(deferred);
   for (const deferred of deferredStageEdges) {
-    addGenerationOwnerDependency(deferred);
+    const hasGenerationOwner=addGenerationOwnerDependency(deferred);
     const paint = paintEndpoint(deferred.ownerId, deferred.styleProperty);
     if (paint) add({
       kind: "geometry-property", from: deferred.from, to: paint, span: deferred.span,
@@ -2967,6 +2976,7 @@ export const buildTypedDependencyGraph = ({
       kind: deferred.kind,
       from: deferred.from,
       to: stageEndpoint({ ownerId: deferred.ownerId, stagePath: deferred.stagePath }),
+      ...(hasGenerationOwner&&deferred.generatedOccurrenceDemands?.length?{generatedSelectionStage:true as const}:{}),
       span: deferred.span,
       requiredness: deferred.requiredness,
       ...(deferred.activation ? { activation: deferred.activation } : {}),
@@ -3489,7 +3499,7 @@ export const buildTypedDependencyGraph = ({
     // explicit calculation-only request will transport this role separately.
     if (edge.moduleCompletion !== undefined)
       Object.defineProperty(edge, "moduleCompletion", { value: edge.moduleCompletion, enumerable: false });
-    for(const field of ["demandIndexAlternatives","generatedOccurrenceDemands"] as const)
+    for(const field of ["demandIndexAlternatives","generatedOccurrenceDemands","generatedSelectionStage"] as const)
       if(edge[field]!==undefined)Object.defineProperty(edge,field,{value:edge[field],enumerable:false});
     const direct = directByEndpointId.get(endpointId(edge.from)) ?? [];
     direct.push(edge); directByEndpointId.set(endpointId(edge.from), direct);

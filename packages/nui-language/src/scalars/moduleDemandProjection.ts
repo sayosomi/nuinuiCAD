@@ -130,6 +130,7 @@ export const projectModuleDemand = (
   }
   const demandedSeeds=new Set(seeds);
   const decide=(edge:TypedDependencyEdge):"follow"|"skip"|"reject"=>{
+    if(edge.generatedSelectionStage)return "skip";
     const isSparseCompletion = sparseCompletion(edge,sparse,sparseMembers);
     if(isSparseCompletion){
       if(!typedDependencyEdgeIsActive(edge,branchSelections))return "skip";

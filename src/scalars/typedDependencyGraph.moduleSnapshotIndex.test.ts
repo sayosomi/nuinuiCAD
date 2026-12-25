@@ -764,6 +764,39 @@ describe("Module snapshot dependency seed selection", () => {
     }
   });
 
+  it("#2941 indexed drawable input defers its generated stage until the actual ordinal is selected",()=>{
+    const compiled=compileStable("generated-drawable-input",[
+      "nui 1",
+      "module M(idx:number,good:number,bad:number){",
+      "  for i in range(min:0,max:1,step:1){",
+      "    point P=coordinate(x:i*good,y:0)",
+      "    point Unused=coordinate(x:bad,y:i)",
+      "  }",
+      "  point Selected=offset(from:P[idx],dx:2,dy:3)",
+      "  export { Selected }",
+      "}",
+      "instance I=M(idx:1,good:10,bad:1/0)",
+      "point Read=offset(from:I.Selected,dx:1,dy:1)"
+    ].join("\n"),SOURCE_REVISION_BASE);
+    const graph=compiled.typedDependencyGraph!;
+    const id=(name:string)=>compiled.document!.elements.find(e=>e.name===name)!.id;
+    const snapshots=compiled.moduleMaterialization!.instanceBaseGeometrySnapshots;
+    const sparse=new Set([id("I")]),seeds=[`element:${id("Read")}`];
+    const initial=projectModuleDemand(graph,snapshots,sparse,seeds);
+    if(initial.status!=="projected")throw Error(JSON.stringify(initial));
+    expect(initial.pendingIndices.size).toBe(1);
+    expect(initial.generatedOccurrenceDemands).toEqual([]);
+    expect(initial.endpointIds.has(`element:${id("P")}`)).toBe(false);
+    const selector=[...initial.pendingIndices.keys()][0]!;
+    const selected=projectModuleDemand(graph,snapshots,sparse,seeds,new Map(),new Map([[selector,1]]));
+    if(selected.status!=="projected")throw Error(JSON.stringify(selected));
+    expect(selected.generatedOccurrenceDemands).toHaveLength(1);
+    expect(selected.generatedOccurrenceDemands[0]).toMatchObject({templateElementId:id("P"),selectedIndex:1});
+    expect(selected.endpointIds.has(`element:${id("P")}`)).toBe(true);
+    expect(selected.endpointIds.has(`element:${id("Unused")}`)).toBe(false);
+    expect(JSON.stringify(graph.edges)).not.toContain("generatedSelectionStage");
+  });
+
   it("matches the conditional dependency graph including ordered activation guards", () => {
     const compiled = compileStable("conditional", conditionalModuleSource(), SOURCE_REVISION_BASE);
     const graph = compiled.typedDependencyGraph!;
