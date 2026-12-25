@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { planAbsolutePointConversion,planCoordinateOffsetConversion,sourcePointConversionAvailabilityAt } from "@nuinuicad/nui-language";
+import { planAbsolutePointConversion,planCoordinateOffsetConversion,sourcePointConversionAvailabilityAt,type CoordinateOffsetDirection } from "@nuinuicad/nui-language";
 import { compileFreshCanonicalText } from "@nuinuicad/nui-language/document";
 import { evaluateElements } from "../geometry/evaluate";
 import { buildEvaluationOptions } from "../geometry/productionEvaluationContext";
@@ -17,7 +17,7 @@ const fixture = [
   ""
 ].join("\n");
 
-const at = (raw: string, direction: "to-offset" | "to-coordinate") => {
+const at = (raw: string, direction: CoordinateOffsetDirection) => {
   const result = compileFreshCanonicalText(raw, true);
   if (result.status === "fatal") throw Error(JSON.stringify(result.diagnostics));
   const compiled = result.doc;
