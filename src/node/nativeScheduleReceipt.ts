@@ -64,6 +64,18 @@ const carryValues=(value:unknown)=>{
   return value.every(item=>{const row=record(item);if(!row||!keys(row,["bindingId","evaluation"])||!id(row.bindingId)||
     ids.has(row.bindingId)||!scalarEvaluation(row.evaluation))return false;ids.add(row.bindingId);return true;});
 };
+const numericValue=(value:unknown):boolean=>{
+  if(finite(value))return true;
+  const expression=record(value);return !!expression&&keys(expression,["kind","expression"],["resolvedReferences"])&&
+    expression.kind==="expression"&&id(expression.expression)&&(expression.resolvedReferences===undefined||
+      Array.isArray(expression.resolvedReferences)&&expression.resolvedReferences.every(reference=>{
+        const r=record(reference);return !!r&&keys(r,["elementId","stagePath"],["property"])&&id(r.elementId)&&path(r.stagePath)&&
+          (r.property===undefined||id(r.property));
+      }));
+};
+const coordinateAnchor=(value:unknown):boolean=>{
+  const anchor=record(value);return !!anchor&&keys(anchor,["mode","x","y"])&&anchor.mode==="coordinate"&&numericValue(anchor.x)&&numericValue(anchor.y);
+};
 const memberValue=(value:unknown,depth=0):boolean=>{
   if(depth>64)return false;
   const row=record(value);if(!row)return false;
@@ -72,7 +84,7 @@ const memberValue=(value:unknown,depth=0):boolean=>{
     try{parseScalarEvaluationJson(row.evaluation);return true;}catch{return false;}
   }
   if(row.kind==="number")return keys(row,["kind","value"])&&finite(row.value);
-  if(row.kind==="coordinate")return keys(row,["kind","anchor"])&&!!record(row.anchor)&&isRuntimePublicationData(row.anchor,false);
+  if(row.kind==="coordinate")return keys(row,["kind","anchor"])&&coordinateAnchor(row.anchor);
   if(row.kind==="geometryValueMap")return keys(row,["kind","occurrence","binderId","geometryType","pointKey","source"])&&
     occurrence(row.occurrence)&&id(row.binderId)&&interfaceType(row.geometryType)&&(row.pointKey===null||id(row.pointKey))&&memberValue(row.source,depth+1);
   if(row.kind==="drawable"||row.kind==="geometryValue"){
@@ -117,7 +129,7 @@ export const parseNativeScheduleReceipt=(value:unknown):NativeScheduleReceipt|un
   const geometry=equalFinite(root.coverage,["loopInvocation","iterationFrame","scalarVersion","scalarCarry","geometryValue","geometryControl","transformation","localScalar","typedCarry"]);
   const frames=geometry;
   if(!frames)return undefined;
-  type Open={enter:LoopEnter;next:number;active?:number;failed:boolean;seedOwner?:string;seedValues?:{bindingId:string;evaluation:ScalarEvaluation}[];committed:boolean;typedSeeds:Map<string,string[]>;typedCommits:Set<string>;versions:Set<string>};
+  type Open={enter:LoopEnter;next:number;active?:number;failed:boolean;seedOwner?:string;seedValues?:{bindingId:string;evaluation:ScalarEvaluation}[];committed:boolean;typedSeeds:Map<string,{owner:string;ids:string[]}>;typedCommits:Set<string>;versions:Set<string>};
   const stack:Open[]=[],seen=new Set<string>();let totalMembers=0;
   for(const [eventIndex,event] of root.events.entries()){
     const row=record(event);if(!row)return undefined;
@@ -142,9 +154,9 @@ export const parseNativeScheduleReceipt=(value:unknown):NativeScheduleReceipt|un
       }
       if(row.phase==="seed"){
         if(open.active!==undefined||open.next!==0||open.typedSeeds.has(row.carryType))return undefined;
-        open.typedSeeds.set(row.carryType,ids);
+        open.typedSeeds.set(row.carryType,{owner:row.ownerStatementId,ids});
       }else{
-        if(open.active===undefined||open.typedCommits.has(row.carryType)||!equalFinite(open.typedSeeds.get(row.carryType),ids))return undefined;
+        if(open.active===undefined||open.typedCommits.has(row.carryType)||open.typedSeeds.get(row.carryType)?.owner!==row.ownerStatementId||!equalFinite(open.typedSeeds.get(row.carryType)?.ids,ids))return undefined;
         open.typedCommits.add(row.carryType);
       }
       continue;

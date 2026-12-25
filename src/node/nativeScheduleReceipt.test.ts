@@ -20,3 +20,10 @@ it("#3046 rejects invalid order, duplicate runtime invocation and noncanonical m
   expect(parseNativeScheduleReceipt({...complete,events:[{...enter,members:[enter.members[1],enter.members[0]]},...frames,exit]})).toBeUndefined();
   expect(parseNativeScheduleReceipt({...complete,events:[{...enter,ancestorOccurrencePath:[{templateForGroupId:"Other",iterationIndex:0}]},...frames,exit]})).toBeUndefined();
 });
+
+it("#3046 refuses a malformed coordinate target even inside a valid receipt",()=>{
+  const changed={...enter,members:[{ordinal:0,variableValue:0,value:{kind:"coordinate",anchor:{completelyWrong:true}}},enter.members[1]]};
+  expect(parseNativeScheduleReceipt({...complete,events:[changed,...frames,exit]})).toBeUndefined();
+  const valid={...changed,members:[{ordinal:0,variableValue:0,value:{kind:"coordinate",anchor:{mode:"coordinate",x:2,y:3}}},enter.members[1]]};
+  expect(parseNativeScheduleReceipt({...complete,events:[valid,...frames,exit]})).toBeDefined();
+});
