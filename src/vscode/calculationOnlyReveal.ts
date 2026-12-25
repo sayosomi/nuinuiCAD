@@ -40,7 +40,7 @@ export const resolveCalculationOnlyReveal=async (
    const result=await evaluatePreparedRust(prepared,transport);
    if(!isCurrent()||verifySaved&&!await verifySaved()||!isCurrent())return {status:"unavailable"};
    let shape:ImmutableGeometryReveal|null=null;
-   if(immutableTarget)shape=currentImmutableRevealGeometry(result,immutableTarget);
+   if(immutableTarget)shape=currentImmutableRevealGeometry(result,immutableTarget,elements);
    else if(elementId&&result.calculationOnlyElementIds?.has(elementId)&&!result.errors.some(error=>error.elementId===elementId)){
      const geometry=result.computedGeometry.get(elementId);
      if(geometry?.kind==="point"&&Number.isFinite(geometry.x)&&Number.isFinite(geometry.y))shape={kind:"point",point:{x:geometry.x,y:geometry.y}};

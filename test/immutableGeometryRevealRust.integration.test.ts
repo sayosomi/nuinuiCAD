@@ -137,3 +137,45 @@ it("#3076 does not broaden immutable Reveal to an unsupported mapped-member sour
       moduleGeometryRuntime:compiled.moduleGeometryRuntime})).toBeUndefined();
   }
 });
+
+it.each([
+  {name:"conditional",body:["if (true) {","instance I=M(x:7)","point Read=from(source:I.Out)","}"],label:"I::Local",x:7},
+  {name:"namespace conditional",body:["namespace Outer {","if (true) {","instance I=M(x:7)","point Read=from(source:I.Out)","}","}"],label:"Outer::I::Local",x:7},
+  {name:"single repeated instance",body:["const values:number[]=[1]","for i in values {","instance I=M(x:i)","point Read=from(source:I.Out)","}"],label:"I[0]::Local",x:1},
+  {name:"nested repeated instance",body:["namespace Outer {","for i in range(min:1,max:1,step:1){","for j in range(min:5,max:5,step:1){","instance I=M(x:i+j)","point Read=from(source:I.Out)","}","}","}"],label:"Outer::I[0]::Local",x:6},
+  {name:"ambiguous repeated instance",body:["const values:number[]=[1,5]","for i in values {","instance I=M(x:i)","point Read=from(source:I.Out)","}"],label:undefined,x:5}
+])("#3076 $name uses actual native generated identity or remains unnamed",async({body,label,x})=>{
+  const text=["nui 1","module M(x:number){","const Local:point=coordinate(x:x,y:2)","export {Out:Local}","}",...body].join("\n");
+  const compile=compileFreshCanonicalText(text,true,true);expect(compile.diagnostics).toEqual([]);
+  const compiled=compile.doc;if(!isLastGoodDslDocument(compiled))throw Error("invalid control fixture");
+  const elements=compiled.document.elements;
+  const prepared=prepareRustEvaluation(elements,buildEvaluationOptions({compiledDocument:compiled}));
+  expect(prepared.rustEligible).toBe(true);
+  const binary=inject("rustStdioParityBinaryPath" as never) as unknown as string;
+  const rust=createRustStdioParityClient(process.cwd(),{prebuiltBinaryPath:binary});
+  try {
+    const evaluated=evaluationPayloadToResult(await rust.evaluateInput(prepared.input));
+    expect(evaluated.errors).toEqual([]);
+    for(const token of ["Local:point","I.Out"]){
+      const target=queryDslCanvasRevealSourceTarget({source:{normalizedSource:text,sourceRevision:compiled.spans.sourceMap.sourceRevision},
+        compiled,position:text.indexOf(token)+1});
+      expect(target.status).toBe("resolved");if(target.status!=="resolved")throw Error("missing control target");
+      const projected=projectDslRevealImmutableGeometry({target:target.target,compiled,elements,moduleGeometryRuntime:compiled.moduleGeometryRuntime});
+      expect(projected).not.toBeNull();expect(projected).not.toBeUndefined();
+      if(!projected)throw Error("missing immutable projection");
+      const expected={kind:"point",point:{x,y:2},...(label?{displayName:label}:{})};
+      expect(currentImmutableRevealGeometry(evaluated,projected,elements)).toEqual(expected);
+      if (projected.generatedDisplayName) {
+        expect(currentImmutableRevealGeometry({...evaluated,forGroupGeneratedRows:[]},projected,elements)).toEqual({kind:"point",point:{x,y:2}});
+        const owner=projected.generatedDisplayName.parts.findLast(part=>part.generatedOwnerId)?.generatedOwnerId;
+        const row=evaluated.forGroupGeneratedRows?.find(candidate=>candidate.templateElementId===owner);
+        expect(row).toBeDefined();
+        const duplicate={...evaluated,forGroupGeneratedRows:[...evaluated.forGroupGeneratedRows??[],row!]};
+        expect(currentImmutableRevealGeometry(duplicate,projected,elements)).toEqual({kind:"point",point:{x,y:2}});
+        const invalid={...evaluated,forGroupGeneratedRows:evaluated.forGroupGeneratedRows?.map(candidate=>
+          candidate.templateElementId===owner?{...candidate,generatedElementId:"unproved"}:candidate)};
+        expect(currentImmutableRevealGeometry(invalid,projected,elements)).toEqual({kind:"point",point:{x,y:2}});
+      }
+    }
+  } finally {await rust.dispose();}
+});
