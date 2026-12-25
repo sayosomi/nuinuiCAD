@@ -41,7 +41,7 @@ describe("numeric construction inputs", () => {
     };
   };
 
-  it.each(["root", "namespace", "module"] as const)(
+  it.each(["root", "namespace", "example", "module"] as const)(
     "reads const numeric and geometry construction inputs and keeps authored Source roles: %s", async scope => {
       const rows = [
         "point Tip = coordinate(x: 3, y: 5)",
@@ -50,7 +50,7 @@ describe("numeric construction inputs", () => {
         "path Draw = from(source: Lower)"
       ];
       const source = ["nui 1", ...(scope === "root" ? rows : [
-        scope === "namespace" ? "namespace Draft {" : "module Pattern() {",
+        scope === "namespace" ? "namespace Draft {" : scope==="example" ? "example {" : "module Pattern() {",
         ...rows.map(row => "  " + row), "}", ...(scope === "module" ? ["instance First = Pattern()", "instance Second = Pattern()"] : [])
       ])].join("\n");
       const fixture = parityFixtureFromSource(source,true,true);
@@ -119,6 +119,27 @@ describe("numeric construction inputs", () => {
       const result=compileCanonicalText(regenerateCanonicalFromModel(emptyDocument(),1,true),source);
       expect(result.diagnostics.some(d=>d.severity==="error")).toBe(true);
     }
+  });
+
+  it.each(["root","module"] as const)("keeps independent const inputs acyclic and rejects an actual cycle: %s",async scope=>{
+    const source=(cycle:boolean)=>{
+      const field=cycle?"x":"y";
+      const body=[
+        `const A:point=coordinate(x:B#input#${field},y:3)`,
+        `const B:point=coordinate(x:A#input#${field},y:4)`,
+        "point Read=coordinate(x:A#x,y:B#x)"
+      ].join("\n");
+      return "nui 1\n"+(scope==="root"?body:"module M(){\n"+body+"\n}\ninstance I=M()");
+    };
+    const fixture=fixtureFromSource(source(false));
+    for(const payload of [evaluateElementsReferencePayload(fixture.elements,optionsFor(fixture)),await rust.evaluate(fixture.elements,optionsFor(fixture))]){
+      const result=evaluationPayloadToResult(payload);
+      expect(result.errors).toEqual([]);
+      expect([...result.computedGeometry.values()].find(row=>row.name==="Read")).toMatchObject({kind:"point",x:4,y:3});
+    }
+    const bad=compileCanonicalText(regenerateCanonicalFromModel(emptyDocument(),1,true),source(true));
+    expect(bad.status).toBe("fatal");
+    expect(bad.diagnostics.some(d=>d.code==="dependency-cycle")).toBe(true);
   });
 
   it.each([
