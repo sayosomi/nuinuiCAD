@@ -216,7 +216,7 @@ export const revealCopyGeneratedHeadCases=[
  ["generated.transformCopy.parts","transformCopy Work(startPoint:A,endPoint:C,parts:[Copy:L])","Copy:","L",false]
 ] as const;
 export const proveRevealCopyGeneratedHeadRole=async({form,prefix,token,saved,ownerOnly}:{form:string;prefix:string;token:string;saved:boolean;ownerOnly:boolean})=>
-  proveOperand({form,token,saved,localOffset:form.indexOf(token,form.indexOf(prefix)+prefix.length),ownerOnly,copyUnavailable:true});
+  proveOperand({form,token,saved,localOffset:form.indexOf(token,form.indexOf(prefix)+prefix.length),ownerOnly});
 
 export const proveRevealCopyNamedBuiltinLabel=async(saved:boolean)=>{
  const form="const Work:number=pathDistance(path:L,point1:A,point2:B)";

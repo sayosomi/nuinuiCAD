@@ -527,8 +527,8 @@ it.each(["root","module","example"] as const)("#3072 copies a named generated pa
       expect(generatedCopyTarget(candidate.compiled,choice.text)).toEqual(target);
     }
   }
-  for(const [token,delta] of [["extract Work",8],["transformCopy Other",14],["source:L",2],["startPoint:A",2],
-    ["Lower:start",6],["Upper:Mid",6],["Copy:L",5],["Dot:A",4],["Mid..end",1],["Again:L",6],["parts:[Copy",2]] as const)
+  for(const [token,delta] of [["extract Work",8],["transformCopy Other",14],
+    ["Lower:start",6],["parts:[Copy",2]] as const)
     expect(initial.at(token,delta)).toEqual([]);
 });
 
@@ -563,7 +563,8 @@ it("#3072 does not treat heads, modifiers, layers, scalar args, or ambiguous/inv
     expect(styled.at(token).map(choice=>choice.text)).toEqual(token.startsWith("Part")?["::One.Part","One.Part"]:["::Two.Only","Two.Only"]);
     expect(styled.at(token,token.indexOf("Ink")+1)).toEqual([]);
   }
-  for(const token of ["One[Ink]","Two(startPoint","in Draft:L","scale:2","parts:[Only"]) expect(styled.at(token,1)).toEqual([]);
+  for(const token of ["One[Ink]","Two(startPoint","in Draft:L","scale:2"]) expect(styled.at(token,1)).toEqual([]);
+  expect(styled.at("parts:[Only",1).map(choice=>choice.text)).toEqual(["::L","L"]);
   const duplicate=view(["nui 1","line L=segment(start:(0,0),end:(10,0))","extract Work(source:L,parts:[Part:start..end,Part:start..end])"]);
   expect(duplicate.compiled.diagnostics.length).toBeGreaterThan(0);expect(duplicate.at("Part:")).toEqual([]);
   const unresolved=view(["nui 1","line L=segment(start:(0,0),end:(10,0))","extract Work(source:L,parts:[Part:start..Missing])"]);
@@ -940,4 +941,108 @@ it.each([
 ] as const)("#3074 indexed mutation does not infer %s",(_label,body)=>{
  const initial=view(["nui 1","point A=coordinate(x:0,y:0)","point B=coordinate(x:10,y:0)",...body]);
  expect(initial.at("reverse Mark[1]",9)).toEqual([]);
+});
+
+it.each(["root","module","example"] as const)("#3027 copies exact generated inputs in deep %s and re-resolves every offered spelling", scope=>{
+  const rows=["nui 1", "point A=coordinate(x:99,y:0)", "namespace Sibling {", "point A=coordinate(x:90,y:0)","}",
+    ...(scope==="root"?[]:[scope==="module"?"module M(P: point) {":"example {"]),
+    "namespace Body {","namespace Inner {","point A=coordinate(x:0,y:0)","point B=coordinate(x:50,y:0)",
+    "point C=coordinate(x:0,y:20)","point Mid=coordinate(x:25,y:0)","line L=segment(start:A,end:B)",
+    "extract Work(source:L,parts:[Lower:L#start..Mid,Upper:Mid..L#end])",
+    "transformCopy Other(startPoint:A,endPoint:C,parts:[Copy:L,Again:L,Dot:A,Tip:L#end])",
+    "transformCopy Single(startPoint:A,scale:2,parts:[Only:L])",
+    "move L(from:A,to:C)","}","}",...(scope==="root"?[]:["}"])];
+  const initial=view(rows);
+  expect(initial.compiled.diagnostics).toEqual([]);
+  const prefix=(scope==="example"?"":"::")+"Body::Inner::";
+  const original=initial.source.normalizedSource;
+  const targets=(v:ReturnType<typeof view>,head:string,field:string,part?:string)=>{
+    const headIndex=v.compiled.statements.findIndex(s=>s.kind==="extract"&&s.name===head);
+    const analysis=v.compiled.moduleSemanticAnalysis??v.compiled.sourceSemanticAnalysis!;
+    return v.compiled.statements.flatMap((s,i)=>{
+      if(s.kind!=="element"||s.extractPart?.declarationIndex!==headIndex||part&&s.name!==part)return [];
+      const construction=analysis.geometryValuesByStatementIndex.get(i)?.construction;
+      if(!construction||construction.kind!=="extractInterval"&&construction.kind!=="transformCopy")return [];
+      const ref=field==="source"?construction.source:construction.kind==="extractInterval"?
+        field==="left"?construction.left:construction.right:field==="startPoint"?construction.startPoint:construction.endPoint;
+      return ref&&typeof ref!=="string"?[ref.target]:[];
+    });
+  };
+  for(const [head,field,token,offset,operand,part] of [
+    ["Work","source","source:L",7,"L",undefined],["Work","left","Lower:L#start",6,"L#start","Lower"],
+    ["Work","right","L#start..Mid",9,"Mid","Lower"],["Work","left","Upper:Mid",6,"Mid","Upper"],
+    ["Work","right","Mid..L#end",5,"L#end","Upper"],["Other","startPoint","startPoint:A,endPoint:C",11,"A",undefined],
+    ["Other","endPoint","endPoint:C",9,"C",undefined],["Other","source","Copy:L",5,"L","Copy"],
+    ["Other","source","Again:L",6,"L","Again"],["Other","source","Dot:A",4,"A","Dot"],
+    ["Other","source","Tip:L#end",4,"L#end","Tip"],["Single","source","Only:L",5,"L","Only"]
+  ] as const){
+    const at=original.indexOf(token)+offset;
+    expect(original.slice(at,at+operand.length)).toBe(operand);
+    const expected=targets(initial,head,field,part);
+    expect(expected.length).toBeGreaterThan(0);
+    for(const edge of [0,Math.floor(operand.length/2),operand.length]){
+      const choices=queryDslSourceGeometryReferenceCopy(initial.source,initial.compiled,at+edge);
+      expect(choices[0]).toEqual({text:prefix+operand,kind:"full"});
+      expect(choices).toContainEqual({text:operand,kind:"equivalent"});
+      for(const choice of choices.filter(c=>c.kind!=="whole")){
+        const changed=original.slice(0,at)+(original[at-1]===":"&&choice.text.startsWith("::")?" ":"")+choice.text+original.slice(at+operand.length);
+        const next=view(changed.split("\n"));
+        expect(next.compiled.diagnostics).toEqual([]);
+        expect(targets(next,head,field,part)).toEqual(expected);
+      }
+      if(operand.includes("#"))expect(choices.at(-1)).toEqual({text:prefix+"L",kind:"whole"});
+    }
+  }
+  for(const label of ["source:L","startPoint:A,endPoint:C","endPoint:C","parts:[Only:L]"]){
+    const at=original.indexOf(label);
+    expect(queryDslSourceGeometryReferenceCopy(initial.source,initial.compiled,at)[0]).toEqual({
+      text:prefix+(label.startsWith("source")||label.startsWith("parts")?"L":label.startsWith("start")?"A":"C"),kind:"full"
+    });
+  }
+  for(const token of ["parts:[Lower","parts:[Copy","scale:2","namespace Inner"]){
+    const at=original.indexOf(token);
+    expect(queryDslSourceGeometryReferenceCopy(initial.source,initial.compiled,at)).toEqual([]);
+  }
+});
+
+it("#3027 rejects bare endpoints, coordinates, comments and numbers without treating a sibling as the target",()=>{
+  const initial=view(["nui 1","point A=coordinate(x:0,y:0)","line L=segment(start:A,end:(50,0))",
+    "extract Work(source:L,parts:[Only:start..end])",
+    "transformCopy Other(startPoint:(0,0),scale:2,parts:[First:L,Dot:A]) // L"]);
+  expect(initial.compiled.diagnostics).toEqual([]);
+  for(const [token,offset] of [["Only:start",7],["..end",3],["startPoint:(0,0)",2],["startPoint:(0,0)",12],["scale:2",6],["// L",3],["parts:[First",2]] as const)
+    expect(initial.at(token,offset)).toEqual([]);
+  expect(initial.at("First:L",6)).toEqual([{text:"::L",kind:"full"},{text:"L",kind:"equivalent"}]);
+});
+
+it("#3027 shared input requires all exact member targets and stage witnesses, not first synthetic part",()=>{
+  const initial=view(["nui 1","point A=coordinate(x:0,y:0)","point Mid=coordinate(x:25,y:0)",
+    "line L=segment(start:A,end:(50,0))","extract Work(source: L,parts:[First:start..Mid,Second:Mid..end])"]);
+  expect(initial.compiled.diagnostics).toEqual([]);
+  expect(initial.at("source: L",8)).toEqual([{text:"::L",kind:"full"},{text:"L",kind:"equivalent"}]);
+  const compiled=initial.compiled,analysis=compiled.moduleSemanticAnalysis??compiled.sourceSemanticAnalysis!;
+  const second=compiled.statements.findIndex(s=>s.kind==="element"&&s.name==="Second");
+  const value=analysis.geometryValuesByStatementIndex.get(second)!;
+  const construction=value.construction;
+  if(construction?.kind!=="extractInterval"||construction.source.target?.kind!=="sourceGeometry")throw Error("Expected exact typed input");
+  const changed={...analysis,geometryValuesByStatementIndex:new Map(analysis.geometryValuesByStatementIndex).set(second,{
+    ...value,construction:{...construction,source:{...construction.source,
+      target:{...construction.source.target,stagePath:["base"]}}}
+  })};
+  const corrupted={...compiled,...(compiled.moduleSemanticAnalysis?{moduleSemanticAnalysis:changed}:{sourceSemanticAnalysis:changed})};
+  const at=initial.source.normalizedSource.indexOf("source: L")+8;
+  expect(queryDslSourceGeometryReferenceCopy(initial.source,corrupted,at)).toEqual([]);
+  expect(queryDslSourceGeometryReferenceCopy(initial.source,corrupted,at-8)).toEqual([]);
+  // The other part's independent operand remains valid.
+  const right=initial.source.normalizedSource.indexOf("start..Mid")+7;
+  expect(queryDslSourceGeometryReferenceCopy(initial.source,corrupted,right)).toEqual([{text:"::Mid",kind:"full"},{text:"Mid",kind:"equivalent"}]);
+});
+
+it("#3027 keeps nominal Module geometry formals, rather than substituting an actual instance",()=>{
+  const initial=view(["nui 1","module M(A:point, Rail:path) {","transformCopy Other(startPoint:A,parts:[Copy:Rail,Dot:A])","}",
+    "example {","point P=coordinate(x:0,y:0)","line L=segment(start:P,end:(50,0))","instance One=M(A:P,Rail:L)","instance Two=M(A:P,Rail:L)","}"]);
+  expect(initial.compiled.diagnostics).toEqual([]);
+  expect(initial.at("startPoint:A",11)).toEqual([{text:"A",kind:"full"}]);
+  expect(initial.at("Copy:Rail",5)).toEqual([{text:"Rail",kind:"full"}]);
+  expect(initial.at("Dot:A",4)).toEqual([{text:"A",kind:"full"}]);
 });

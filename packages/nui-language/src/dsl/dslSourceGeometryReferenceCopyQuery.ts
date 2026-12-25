@@ -72,7 +72,7 @@ export const queryDslSourceGeometryReferenceCopy = (
   for(const part of authoredGeneratedPartDeclarationCandidates(authority))hits.push(part);
   for(const target of authoredTransformationTargetCandidates(authority))hits.push(target);
   if (analysis) {
-    for (const site of authoredGeometrySemanticCandidates(source, compiled, analysis, true, "reference-copy")) {
+    for (const site of authoredGeometrySemanticCandidates(source, compiled, analysis, true, "reference-copy", caret)) {
       if (site.kind !== "geometry-reference") continue;
       const { reference,authoredEndpoint } = site;
       // Inline coordinates have no drawable target, but their input slot does.

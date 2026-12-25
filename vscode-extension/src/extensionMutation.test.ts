@@ -9922,3 +9922,99 @@ it.each(["current","module-multiple","example-only","cold","stale-saved","stale-
     await rust.dispose();await rm(folder,{recursive:true,force:true});
   }
 }));
+
+it.each(["source","right","left","start","end","line","point","saved","endpoint","label","parts","cancel","selection","version","dependency"] as const)(
+  "#3027 registered generated input copy (%s)",withRegisteredHostProof(async mode=>{
+  const folder=await mkdtemp(join(realpathSync(tmpdir()),"nui-3027-saved-"));
+  const path=join(folder,"pattern.nui"),library=join(folder,"library.nui");
+  const provider=["nui 1","export module Producer(Origin:point) {","line Edge=segment(start:Origin,end:(50,0))","export { Edge }","}"].join("\n");
+  const source=["nui 1",'import "./library.nui" as lib',"namespace G {","namespace Inner {",
+    "point A=coordinate(x:0,y:0)","point B=coordinate(x:50,y:0)","point C=coordinate(x:0,y:20)","point Mid=coordinate(x:25,y:0)",
+    "instance Source=lib::Producer(Origin:A)","line L=from(source: Source.Edge)",
+    "extract Work(source: L,parts:[Lower:start..Mid,Upper:Mid..end])",
+    "transformCopy Other(startPoint: A,endPoint: C,parts:[Copy: L,Dot: A,Saved: Source.Edge,Tip: L#end])",
+    "move L(from:A,to:C)","}","}"].join("\n");
+  const cases={
+    source:["source: L,parts",8,"L","Work","Lower","source"],
+    right:["start..Mid",7,"Mid","Work","Lower","right"],
+    left:["Upper:Mid",6,"Mid","Work","Upper","left"],
+    start:["startPoint: A",12,"A","Other","Copy","startPoint"],
+    end:["endPoint: C",10,"C","Other","Copy","endPoint"],
+    line:["Copy: L",6,"L","Other","Copy","source"],
+    point:["Dot: A",5,"A","Other","Dot","source"],
+    saved:["Saved: Source.Edge",7,"Source.Edge","Other","Saved","source"],
+    endpoint:["Tip: L#end",5,"L#end","Other","Tip","source"],
+    label:["source: L,parts",8,"L","Work","Lower","source"],
+    parts:["parts:[Lower",0,"L","Work","Lower","source"],
+    cancel:["source: L,parts",8,"L","Work","Lower","source"],
+    selection:["Copy: L",6,"L","Other","Copy","source"],
+    version:["Dot: A",5,"A","Other","Dot","source"],
+    dependency:["Saved: Source.Edge",7,"Source.Edge","Other","Saved","source"]
+  } as const;
+  const [token,offset,operand,head,part,field]=cases[mode];
+  const start=source.indexOf(token)+offset;
+  let context:ReturnType<typeof setup>|undefined;
+  try{
+    await writeFile(path,source);await writeFile(library,provider);
+    const doc=documentFor(path,`file://${path}`,source);doc.languageId="nui";
+    const editor=editorFor(doc);
+    const at=doc.positionAt(mode==="label"?source.indexOf(token)+2:start);
+    editor.selection={anchor:at,active:at,start:at,end:at};editor.selections=[editor.selection];
+    context=setup(false,editor,[doc],undefined,undefined,activateProductionEntry);
+    const host=(await import("./multiDocumentHost")).activeVscodeMultiDocumentHost()!;
+    await waitForRegisteredSourceDiagnostics(host,doc,source);
+    const compiled=(await host.languageSemanticSnapshotFor(doc as unknown as vscode.TextDocument))!.compiled;
+    expect(compiled.diagnostics).toEqual([]);
+    const typedTarget=(c:typeof compiled)=>{
+      const hi=c.statements.findIndex(s=>s.kind==="extract"&&s.name===head);
+      const member=c.statements.findIndex(s=>s.kind==="element"&&s.extractPart?.declarationIndex===hi&&s.name===part);
+      const value=(c.moduleSemanticAnalysis??c.sourceSemanticAnalysis!)?.geometryValuesByStatementIndex.get(member)?.construction;
+      const reference=value?.kind==="extractInterval"?
+        field==="source"?value.source:field==="left"?value.left:value.right:
+        value?.kind==="transformCopy"?field==="source"?value.source:field==="startPoint"?value.startPoint:value.endPoint:null;
+      if(!reference||typeof reference==="string"||!reference.target)throw Error("No exact typed generated input");
+      const target=reference.target;
+      // Source span changes when the equivalent spelling is inserted; the
+      // symbolic receiver, published definition, stage and endpoint may not.
+      if(target.kind==="deferredModuleExport")return {kind:target.kind,instanceIdentity:target.instanceIdentity,
+        exportedIdentity:target.exportedIdentity,exportName:target.exportName,pointKey:target.pointKey,stagePath:target.stagePath};
+      return target;
+    };
+    const originalTarget=typedTarget(compiled);
+    const full="::G::Inner::"+operand;
+    const version=doc.version,commands=mocks.executeCommand.mock.calls.length;
+    mocks.writeReferenceClipboard.mockClear();mocks.showQuickPick.mockClear();
+    mocks.showQuickPick.mockImplementation(async(items:readonly {text?:string}[])=>{
+      expect(items.flatMap(x=>x.text?[x.text]:[])).toEqual([full,"G::Inner::"+operand,"Inner::"+operand,operand,
+        ...(mode==="endpoint"?["::G::Inner::L"]:[])]);
+      if(mode==="dependency")await writeFile(library,provider.replace("50,0","52,0"));
+      if(mode==="version")doc.version++;
+      if(mode==="selection"){
+        const beginning=doc.positionAt(0);
+        editor.selection={anchor:beginning,active:beginning,start:beginning,end:beginning};editor.selections=[editor.selection];
+      }
+      return mode==="cancel"?undefined:items.find(item=>item.text===full);
+    });
+    await commandHandlerFor("nuinuiCAD.copySourceGeometryReference")!();
+    const positive=!["parts","cancel","selection","version","dependency"].includes(mode);
+    expect(mocks.showQuickPick).toHaveBeenCalledTimes(mode==="parts"?0:1);
+    expect(mocks.writeReferenceClipboard.mock.calls).toEqual(positive?[[full]]:[]);
+    expect(doc.version).toBe(version+Number(mode==="version"));expect(doc.getText()).toBe(source);
+    expect(await readFile(path,"utf8")).toBe(source);
+    expect(editor.edit).not.toHaveBeenCalled();expect(mocks.createWebviewPanel).not.toHaveBeenCalled();
+    const invoked=mocks.executeCommand.mock.calls.slice(commands).map(([name])=>name);
+    expect(invoked).not.toContain("undo");expect(invoked).not.toContain("redo");
+    if(positive){
+      expect(source.slice(start,start+operand.length)).toBe(operand);
+      const pasted=source.slice(0,start)+(source[start-1]===":"?" ":"")+full+source.slice(start+operand.length);
+      doc.setSourceText(pasted);doc.version++;emitDocumentChange(doc,1);
+      await waitForRegisteredSourceDiagnostics(host,doc,pasted);
+      const next=(await host.languageSemanticSnapshotFor(doc as unknown as vscode.TextDocument))!.compiled;
+      expect(next.diagnostics).toEqual([]);
+      expect(typedTarget(next)).toEqual(originalTarget);
+    }
+  }finally{
+    for(const subscription of context?.subscriptions??[])subscription.dispose();
+    await rm(folder,{recursive:true,force:true});
+  }
+}));
