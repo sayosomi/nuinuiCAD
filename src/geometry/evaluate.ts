@@ -4081,7 +4081,7 @@ export const evaluateElements = (
           if(moduleDemand&&computedGeometry.has(generatedElement.id))return "completed";
           if(moduleDemand&&!moduleDemand.allowsGenerated((sourceElement??element).id,templateElement.id,context.iterationIndex,childAncestorOccurrencePath,forGroupGeneratedRows))return "completed";
           if(moduleDemand?.nestedFrameReceipts(templateElement.id,childAncestorOccurrencePath,forGroupGeneratedRows,conditionalBranchSelections,
-            expression=>evaluateOccurrenceIndexForEvaluation(expression,context.statement.sourceOrder,scalarBindingLookupFor(childAncestorIterationVariables))))return "completed";
+            expression=>evaluateOccurrenceIndexForEvaluation(expression,statement.sourceOrder,scalarBindingLookupFor(childAncestorIterationVariables))))return "completed";
           if(!moduleDemand?.isSparseTemplate(templateElement.id)||!runtimeElementsById.has(generatedElement.id))runtimeElements.push(generatedElement);
           runtimeElementsById.set(generatedElement.id, generatedElement);
           pushGeneratedVisibilityState(generatedElement, templateElement, element);
