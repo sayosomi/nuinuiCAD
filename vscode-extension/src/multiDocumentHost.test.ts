@@ -217,6 +217,7 @@ import { geometryConstConversionCommands, registerVscodeGeometryConstConversionF
 import { createVscodeModuleMultiDocumentHost } from "./moduleMultiDocumentHost";
 import { registerVscodeShowEvaluationResultFeature, VSCODE_SHOW_EVALUATION_RESULT } from "./showEvaluationResultCommandFeature";
 import { referencePickCandidates } from "../../src/model/referencePickCandidates";
+import { successfulFormalFrameMatchesAuthoring } from "../../src/geometry/extractFailureIsolation";
 import { prepareRustEvaluation } from "../../src/geometry/rustEvaluationRunner";
 import { proveGeometryConstConversion } from "../../src/geometry/geometryConstConversionProof";
 import { verifyGeometryConstConversionSemantics } from "@nuinuicad/nui-language";
@@ -9011,7 +9012,7 @@ it.each([1,2,3,4])("#1490 R%i complete saved-workspace reverse discovery preserv
  }finally{host.dispose();}
 },30000);
 
-it("#1624 proves both conversions on the same saved Marker graph and rejects changed dependency bytes", async () => {
+it.each(["fresh", "reused-stale", "reused-current"] as const)("#1624/#3040 proves saved Marker graph conversion with %s evaluation", async mode => {
   const dependencyPath = "/workspace/conversion-library.nui";
   const initial = [
     "nui 1", "export module Marker(base: point) {",
@@ -9092,7 +9093,12 @@ it("#1624 proves both conversions on the same saved Marker graph and rejects cha
     const edit = vi.fn(async () => true);
     const editor = { document: doc, selection, selections: [selection], edit } as unknown as vscode.TextEditor;
     const staleBytes = encoder.encode(initial.replace("dx: 10", "dx: 12"));
-    let rustRequests = 0;
+    const cached=prepareRustEvaluation(candidate.before.document.elements,buildEvaluationOptions({
+      compiledDocument:candidate.before,evaluationLimitIndex:candidate.before.document.evaluationLimitIndex,purpose:"canvas-authoring"
+    }));
+    const cachedPayload=await rust.evaluateInput(cached.input);
+    let rustRequests = 0,reuses=0;
+    const expectedRequests=mode==="fresh"?2:1;
     const installedGraphIsCurrent = () => {
       const current = host.diagnosticsStateFor(doc);
       return current.status === "current" && current.owner === "multi-document" && current.snapshot === snapshot;
@@ -9108,11 +9114,15 @@ it("#1624 proves both conversions on the same saved Marker graph and rejects cha
     const feature = registerVscodeGeometryConstConversionFeature({
       activeSourceEditor: () => editor,
       readAuthority: document => document === doc && installedGraphIsCurrent() ? {
-        compiled, sourceRevision: revision, isCurrent: installedGraphIsCurrent, savedDependenciesAreCurrent
+        compiled, sourceRevision: revision, isCurrent: installedGraphIsCurrent, savedDependenciesAreCurrent,
+        ...(mode!=="fresh"?{currentNativeEvaluation:(input:typeof cached.input)=>{
+          if(!installedGraphIsCurrent()||!successfulFormalFrameMatchesAuthoring(input,cached.input,cachedPayload))return undefined;
+          reuses++;return cachedPayload;
+        }}:{})
       } : null,
       transport: async input => {
         const payload = await rust.evaluateInput(input);
-        if (++rustRequests === 2) mocks.files.set(dependencyPath, staleBytes);
+        if (++rustRequests === expectedRequests&&mode!=="reused-current") mocks.files.set(dependencyPath, staleBytes);
         return payload;
       }
     });
@@ -9121,7 +9131,13 @@ it("#1624 proves both conversions on the same saved Marker graph and rejects cha
       expect(invoke).toBeTypeOf("function");
       expect(await fresh()).toBe(true);
       await invoke();
-      expect(rustRequests).toBe(2);
+      expect(rustRequests).toBe(expectedRequests);
+      expect(reuses).toBe(mode==="fresh"?0:1);
+      if(mode==="reused-current"){
+        expect(edit).toHaveBeenCalledExactlyOnceWith(expect.any(Function),{undoStopBefore:true,undoStopAfter:true});
+        expect(freshnessChecks).toEqual([{installedBefore:true,bytesCurrent:true},{installedBefore:true,bytesCurrent:true}]);
+        return;
+      }
       // The old graph stayed installed until the final byte check found
       // and retired it. No file-watcher event was needed to prevent editing.
       expect(freshnessChecks).toEqual([
@@ -9134,7 +9150,7 @@ it("#1624 proves both conversions on the same saved Marker graph and rejects cha
         "Cannot verify current Source or dependencies. Check the document and try again."
       );
       await invoke();
-      expect(rustRequests).toBe(2); // Already stale at admission: no new evaluation.
+      expect(rustRequests).toBe(expectedRequests); // Already stale at admission: no new evaluation.
       expect(edit).not.toHaveBeenCalled();
       expect(mocks.showInformationMessage).toHaveBeenCalledTimes(2);
       expect(root.getText()).toBe(source);

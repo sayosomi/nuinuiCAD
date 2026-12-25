@@ -1,3 +1,4 @@
+import { equalFinite } from "./runtimePublicationEquality";
 import type { CompiledDslDocument } from "@nuinuicad/nui-language";
 import { geometryValueOccurrenceKey } from "@nuinuicad/nui-language";
 
@@ -39,4 +40,24 @@ export const moduleFailureIsolationFor=(compiled:CompiledDslDocument,purpose?:"c
     elementIds:[...new Set(compiled.document.elements.map(element=>element.id))],
     valueSourceStatementIds:[...new Set((compiled.geometryValueProgram??[]).map(entry=>entry.sourceStatementId))]
   };
+};
+
+/** The only authoring/formal wire difference allowed for a successful
+ * published frame. Native discard_module_instance_geometry consults this
+ * metadata only when it has a recorded element/value failure; it does not
+ * clear those diagnostics. Both complete inputs are still compared, apart
+ * from that proved-inert policy. Never reuse a diagnostic-bearing frame. */
+export const successfulFormalFrameMatchesAuthoring = (
+  formal: import("./rustEvaluationInput").EvaluateDocumentInput,
+  authoring: import("./rustEvaluationInput").EvaluateDocumentInput,
+  payload: import("./evaluationPayload").EvaluationPayload
+): boolean => {
+  if(payload.errors.length||payload.geometryValueErrors?.length)return false;
+  const project=(input:typeof formal)=>{
+    if(!input.moduleMaterialization)return input;
+    const {extractFailureIsolation,...materialization}=input.moduleMaterialization;
+    void extractFailureIsolation;
+    return {...input,moduleMaterialization:materialization};
+  };
+  return equalFinite(project(formal),project(authoring));
 };

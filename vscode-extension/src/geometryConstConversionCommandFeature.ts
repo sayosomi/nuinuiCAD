@@ -1,6 +1,6 @@
 import * as vscode from "vscode";
 import { verifyGeometryConstConversionSemantics, type GeometryConstConversionDirection, type CompiledDslDocument } from "@nuinuicad/nui-language";
-import { proveGeometryConstConversion } from "../../src/geometry/geometryConstConversionProof";
+import { proveGeometryConstConversion, type GeometryConstNativeCustody } from "../../src/geometry/geometryConstConversionProof";
 import type { RustEvaluationTransport } from "../../src/geometry/rustEvaluationRunner";
 import { createSourceRefactorInteractionEpoch } from "./sourceRefactorInteractionEpoch";
 import { nativeShowQuickPick } from "./nativeQuickInput";
@@ -26,12 +26,14 @@ type Authority = {
   sourceRevision: number;
   isCurrent: () => boolean;
   savedDependenciesAreCurrent: () => Promise<boolean>;
+  currentNativeEvaluation?: (input: Parameters<RustEvaluationTransport>[0]) => Awaited<ReturnType<RustEvaluationTransport>> | undefined;
 };
 
 type Host = {
   activeSourceEditor: () => vscode.TextEditor | undefined;
   readAuthority: (document: vscode.TextDocument, caret: number, direction: GeometryConstConversionDirection) => Authority | null;
   transport: RustEvaluationTransport;
+  verifyNativeEvaluation?: GeometryConstNativeCustody;
   displayLanguageFor?: () => string;
 };
 
@@ -127,7 +129,7 @@ const staleNotice = (ja: boolean, changed: boolean): Notice => ({ reason: "stale
 });
 
 export const registerVscodeGeometryConstConversionFeature = ({
-  activeSourceEditor, readAuthority, transport, displayLanguageFor = () => vscode.env.language
+  activeSourceEditor, readAuthority, transport, verifyNativeEvaluation, displayLanguageFor = () => vscode.env.language
 }: Host): vscode.Disposable => {
   let latest = 0;
   const interactions = createSourceRefactorInteractionEpoch(activeSourceEditor);
@@ -180,7 +182,18 @@ export const registerVscodeGeometryConstConversionFeature = ({
           authority.compiled, normalizedCaret, direction,normalizedOffsetFromRaw(raw,anchor)
         );
         if (result.status !== "candidate") return await saved() ? coreNotice(direction, ja, result) : staleNotice(ja, changed());
-        const proof = await proveGeometryConstConversion(result.change, transport, current);
+        const exactTransport: RustEvaluationTransport = authority.currentNativeEvaluation
+          ? async input => {
+              if(!current())throw Error("Source conversion expired");
+              const payload=authority.currentNativeEvaluation?.(input);
+              if(!current())throw Error("Source conversion expired");
+              return payload??transport(input);
+            }
+          : transport;
+        const proof = verifyNativeEvaluation
+          ? await proveGeometryConstConversion(result.change,exactTransport,current,(input,payload)=>current()&&
+              (authority.currentNativeEvaluation?.(input)===payload||verifyNativeEvaluation(input,payload)))
+          : await proveGeometryConstConversion(result.change,exactTransport,current);
         if (proof.status !== "proven") {
           if (proof.reason === "stale" || !await saved()) return staleNotice(ja, changed());
           if (proof.reason === "rust-unavailable") return { reason: proof.reason,

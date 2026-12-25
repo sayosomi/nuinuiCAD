@@ -1,0 +1,122 @@
+import { elementDisplayName, elementTypesWithoutOwnDrawableGeometry, isGroupElement, type ScalarEvaluation } from "@nuinuicad/nui-language";
+import type { CadElement, ForGroupElement, NumericValue } from "../types/geometry";
+import type { EvaluationResult, ForGroupGeneratedRow } from "./evaluationTypes";
+import type { EvaluateDocumentInput } from "./rustEvaluationInput";
+import { createScalarProgramCollectionResolver } from "../scalars/declarationEvaluator";
+import { geometryCollectionLengthForNode } from "./scalarProgramEvaluation";
+import { evaluateTypedExpression, type ScalarEvaluationEnvironment } from "../scalars/expressionEvaluator";
+import { forGroupGeneratedElementId, forGroupIterationLabel, forGroupOwnedTemplateElements, forGroupRangeValues, forGroupTemplateDescendantIds } from "./forGroupExpansion";
+import { conditionTraceMatchesExpression } from "./runtimeConditionPublication";
+import { equalFinite } from "./runtimePublicationEquality";
+
+/** Census only: enumerate range occurrences from the same language range and
+ * typed scalar bound owners. No geometry evaluator, clone, or remapping of
+ * geometry references is involved. Enclosing invocation bindings are exact,
+ * so varying nested ranges do not rely on a guessed product of counts. */
+export const runtimeRangePublicationCensus=(input:EvaluateDocumentInput,native:EvaluationResult,
+  environment:ScalarEvaluationEnvironment,sourceEnabled:ReadonlySet<string>,sourceVisible:ReadonlySet<string>,
+  scalarProgram?:import("@nuinuicad/nui-language").ScalarProgram)=>{
+  const elements=input.elements,templates=forGroupTemplateDescendantIds(elements);
+  const loops=elements.filter((element):element is ForGroupElement=>element.type==="forGroup");
+  const unsupported={status:"unsupported" as const};
+  if(loops.some(loop=>loop.carries?.length||loop.iterationSource&&!loop.iterationSourceValueId)||
+    elements.some(element=>templates.has(element.id)&&["moduleInstance","symmetricCopyLine"].includes(element.type)))return unsupported;
+  const generated=new Map<string,CadElement>();
+  const rows:ForGroupGeneratedRow[]=[];
+  const enabled=new Set([...sourceEnabled].filter(id=>!templates.has(id))),visible=new Set(sourceVisible);
+  const evaluatedTemplates=new Set<string>();
+  const inactive=new Set<string>(),traceIds=new Set<string>();
+  let invalidTrace=false;
+  const expressions=new Map((input.conditionExpressions??[]).map(row=>[row.elementId,row.expression]));
+  const entries=input.scalarExpressionPayload?.numericBindings??input.numericBindings??[];
+  const iterationOwners=new Map(input.bindingVersions?.forGroupOwners.map(owner=>[owner.elementId,owner.iterationBindingId] as const));
+  const collectionNodes=new Map((input.geometryCollectionNodes??[]).flatMap(row=>"value" in row?[[row.collectionValueId,row.value] as const]:[]));
+  const collectionResolver=createScalarProgramCollectionResolver(scalarProgram??input.scalarProgram??{},environment.lookupBinding,
+    environment.lookupGeometryProperty,environment.lookupGeometryTarget);
+  const bound=(loop:ForGroupElement,key:"min"|"max"|"step",ancestors:ReadonlyMap<string,ScalarEvaluation>)=>{
+    const value:NumericValue=loop[key];
+    if(typeof value==="number")return value;
+    const matches=entries.filter(row=>row.elementId===loop.id&&row.parameterKey===key);
+    if(matches.length!==1||!matches[0]?.typedExpression)return undefined;
+    try{
+      const selected=evaluateTypedExpression(matches[0].typedExpression,{...environment,
+        lookupBinding:id=>ancestors.get(id)??environment.lookupBinding(id)});
+      return selected.status==="ok"&&selected.value.kind==="number"?selected.value.value:undefined;
+    }catch{return undefined;}
+  };
+  const expand=(loop:ForGroupElement,runtimeId:string,path:ForGroupGeneratedRow["occurrencePath"],ancestorBindings:ReadonlyMap<string,ScalarEvaluation>):boolean=>{
+    let values:number[],memberAt:((index:number)=>ScalarEvaluation|undefined)|undefined;
+    if(loop.iterationSourceValueId){
+      const sourceId=loop.iterationSourceValueId,sourceOrder=loop.iterationSourceOrder??0;
+      if(!loop.iterationElementValueType)return false;
+      const collectionEnv=collectionResolver?.environmentFor(sourceOrder,ancestorBindings);
+      const node=collectionNodes.get(sourceId);
+      const optionalSource=input.geometryCollectionNodes?.find(row=>row.collectionValueId===sourceId&&"optionalIterationSource" in row);
+      const length=optionalSource&&"optionalIterationSource" in optionalSource?optionalSource.optionalIterationSource.members.length:
+        node?geometryCollectionLengthForNode(node,order=>({...environment,...collectionResolver?.environmentFor(order,ancestorBindings),
+          lookupBinding:id=>ancestorBindings.get(id)??environment.lookupBinding(id)}),id=>collectionNodes.get(id)):
+        collectionEnv?.lookupCollectionLength?.(sourceId);
+      if(typeof length!=="number"||!Number.isInteger(length)||length<0||length>100_000)return false;
+      values=Array.from({length},(_,index)=>index);
+      if(loop.iterationElementType){
+        memberAt=index=>collectionEnv?.lookupCollectionIndex?.(sourceId,index,loop.iterationElementType!,length,sourceOrder);
+      }
+    }else{
+      const min=bound(loop,"min",ancestorBindings),max=bound(loop,"max",ancestorBindings),step=bound(loop,"step",ancestorBindings);
+      if(min===undefined||max===undefined||step===undefined)return false;
+      const range=forGroupRangeValues(min,max,step);if("error" in range)return false;
+      values=range.values;
+      memberAt=index=>({status:"ok",type:{kind:"number"},value:{kind:"number",value:values[index]!}});
+    }
+    const variableName=loop.variableName.trim()||"i",members=forGroupOwnedTemplateElements(elements,loop.id);
+    for(const [iterationIndex,variableValue] of values.entries()){
+      const occurrencePath=[...path,{templateForGroupId:loop.id,iterationIndex}];
+      const bindings=new Map(ancestorBindings),binding=memberAt?.(iterationIndex);
+      if(memberAt&&(!binding||binding.status!=="ok"))return false;
+      if(binding)bindings.set(iterationOwners.get(loop.id)??`binding:iteration:${loop.id}`,binding);
+      const localMissed=new Set<string>(),decisions=new Map<string,"then"|"else">();
+      const localEnvironment={...environment,lookupBinding:(id:string)=>bindings.get(id)??environment.lookupBinding(id)};
+      const localValues=new Map([...native.computedScalarBindings??[],...bindings]);
+      for(const member of members){
+        if(!sourceEnabled.has(member.id))continue;
+        const id=forGroupGeneratedElementId({forGroupId:runtimeId,templateElementId:member.id,iterationIndex});
+        if(generated.has(id)||generated.size>=100_000)return false;
+        generated.set(id,member);evaluatedTemplates.add(member.id);
+        const parentId=member.parentGroupId;
+        if(parentId&&(localMissed.has(parentId)||decisions.has(parentId)&&decisions.get(parentId)!==(member.conditionalBranch??"then")))localMissed.add(member.id);
+        const active=!localMissed.has(member.id);
+        if(active)enabled.add(id);else inactive.add(id);
+        if(visible.has(runtimeId)&&sourceVisible.has(member.id))visible.add(id);
+        if(member.type==="conditionalGroup"&&active){
+          const expression=expressions.get(member.id),trace=native.conditionEvaluationTraces?.get(id);
+          if(!expression||!trace){invalidTrace=true;return false;}
+          let value:ScalarEvaluation;
+          try{value=evaluateTypedExpression(expression,localEnvironment);}catch{return false;}
+          if(value.status!=="ok"||value.value.kind!=="boolean")return false;
+          if(!equalFinite(value,trace.finalEvaluation)||!conditionTraceMatchesExpression(expression,trace,localValues,
+            localEnvironment.lookupGeometryProperty??(()=>({status:"error",type:{kind:"number"},issueCode:"evaluation-geometry-property-unavailable"})))){
+            invalidTrace=true;return false;
+          }
+          decisions.set(member.id,value.value.value?"then":"else");traceIds.add(id);
+        }
+        if(member.type==="forGroup"){
+          if(active&&!expand(member,id,occurrencePath,bindings))return false;
+          continue;
+        }
+        if(isGroupElement(member))continue;
+        const name=elementTypesWithoutOwnDrawableGeometry.has(member.type)?"":`[${forGroupIterationLabel(variableName,variableValue)}] ${member.name}`;
+        rows.push({forGroupId:runtimeId,templateElementId:member.id,generatedElementId:id,iterationIndex,occurrencePath,
+          variableName,variableValue,elementName:elementDisplayName({...member,id,name}),elementType:member.type});
+      }
+    }
+    return true;
+  };
+  for(const loop of loops){
+    if(templates.has(loop.id)||!sourceEnabled.has(loop.id))continue;
+    if(!expand(loop,loop.id,[],new Map()))return invalidTrace?{status:"mismatch" as const}:unsupported;
+  }
+  const keyed=(items:readonly ForGroupGeneratedRow[])=>new Map(items.map(row=>[row.generatedElementId,row]));
+  const actual=native.forGroupGeneratedRows??[];
+  if(keyed(actual).size!==actual.length||!equalFinite(keyed(rows),keyed(actual)))return {status:"mismatch" as const};
+  return {status:"matched" as const,templates,generated,rows,enabled,visible,evaluatedTemplates,inactive,traceIds};
+};
