@@ -1,3 +1,4 @@
+import { nativeScalarFrameCensus } from "./nativeScalarFrameCensus";
 import { isComputedGeometryValuePublicationShape, isMirrorCopyPreviewPublicationShape } from "./evaluationPayload";
 import {
   effectiveEvaluationElementIds, effectiveDrawElementIds, effectiveDrawingModifierRuntimeById, runtimeElementPublicationContract,
@@ -353,6 +354,8 @@ const compilerRuntimePublicationCensus = (compiled:LastGoodDslDocument,prepared:
           }
         }
       }
+      const scalarFrameCensus=nativeScalarFrameCensus(input,compiled.bindingVersions,ledger,range?.rows??[],native,controlEnvironment,scalarCaptures);
+      if(scalarFrameCensus!=="matched")return {status:scalarFrameCensus==="unsupported"?"unsupported-runtime-control":"ambiguous-compiler-publication"};
       const carryCensus=nativeGeometryCarryCensus(input,scheduleReceipt,ledger,range?.rows??[],native,controlEnvironment);
       if(typeof carryCensus==="string")return {status:carryCensus==="unsupported"?"unsupported-runtime-control":"ambiguous-compiler-publication"};
       runtimeValueCensus=nativeGeometryValueCensus(input,scheduleReceipt,ledger,demanded,inactiveInstancePaths,controlEnvironment,frameDemand,carryCensus.constructions);

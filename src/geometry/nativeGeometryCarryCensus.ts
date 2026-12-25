@@ -108,7 +108,7 @@ export const nativeGeometryCarryCensus=(input:EvaluateDocumentInput,receipt:Nati
           geometryType:prior.geometryType,pointKey:null,stagePath:null};
       }else if(leaf.kind==="geometryValueForBinder"){
         binderId=leaf.binderId;
-        const frame=frames.findLast(frame=>frame.invocation.enter.iterationBindingId===binderId);
+        const frame=[...frames].reverse().find(frame=>frame.invocation.enter.iterationBindingId===binderId);
         if(!frame)return "mismatch" as const;
         binderTarget=memberTarget(frame.invocation.enter.members[frame.ordinal]?.value);
         available=binderTarget!==null;

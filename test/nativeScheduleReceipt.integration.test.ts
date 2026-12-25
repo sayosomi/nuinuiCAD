@@ -325,3 +325,33 @@ it("#3046 independently requires every selected transient carry construction",as
     expect(census(omission).status).not.toBe("static-census");
   }finally{process.dispose();}
 });
+
+it("#3046 refuses scalar carry and ordered local value borrowing or inactive forgery",async()=>{
+  const source=["nui 1","for i in range(min:1,max:3,step:1) carry sum:number=0 {",
+    " const K:number=sum+i"," point P=coordinate(x:K,y:i)"," next sum=K","}"].join("\n");
+  const compiled=compileFreshCanonicalText(source,true);
+  if(!compiled.doc||!isLastGoodDslDocument(compiled.doc))throw Error(JSON.stringify(compiled.diagnostics));
+  const prepared=prepareRustEvaluation(compiled.doc.document.elements,buildEvaluationOptions({compiledDocument:compiled.doc,evaluationLimitIndex:undefined}));
+  const process=new RustEvaluationProcess(nativePath(),{scheduleReceipt:true});
+  try{
+    const wire=await process.requestWithWireReceipt(prepared.input,{}),journal=wire.scheduleReceipt!;
+    const decoded=inspectRuntimePublication(wire.payload as EvaluationPayload);
+    if(decoded.status!=="decoded")throw Error(decoded.status);
+    const census=(receipt:typeof journal)=>nativeRuntimePublicationCensus(compiled.doc!,prepared,decoded.result,undefined,true,receipt);
+    expect(census(journal).status).toBe("static-census");
+    const carry=structuredClone(journal);
+    const commits=carry.events.flatMap(event=>event.kind==="scalarCarryCommit"?[event]:[]);
+    expect(commits.map(row=>row.values[0]?.evaluation)).toMatchObject([1,3,6].map(value=>({status:"ok",value:{kind:"number",value}})));
+    commits[1]!.values[0]!.evaluation=commits[0]!.values[0]!.evaluation;
+    expect(parseNativeScheduleReceipt(carry)).toBeDefined();
+    expect(census(carry).status).not.toBe("static-census");
+    for(const mode of ["borrow","inactive"]){
+      const forged=structuredClone(journal),versions=forged.events.flatMap(row=>row.kind==="bindingVersion"?[row]:[]);
+      expect(versions).toHaveLength(3);
+      if(mode==="borrow")versions[1]!.version.evaluation=versions[0]!.version.evaluation;
+      else{versions[1]!.version.status="inactive-control";delete versions[1]!.version.evaluation;}
+      expect(parseNativeScheduleReceipt(forged)).toBeDefined();
+      expect(census(forged).status).not.toBe("static-census");
+    }
+  }finally{process.dispose();}
+});
