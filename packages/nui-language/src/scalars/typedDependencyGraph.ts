@@ -1,4 +1,4 @@
-import { ascendingRangeValues,MAX_ASCENDING_RANGE_VALUES } from "./rangeValues";
+import { collectionCardinalityUpperBound } from "./collectionCardinality";
 import { isSingletonScalarExpressionMember } from "./scalarExpressionCollection";
 // Static typed dependency projection for Task 36. This consumes compiler
 // records only: it deliberately never parses DSL source || resolves names.
@@ -2364,49 +2364,14 @@ export const buildTypedDependencyGraph = ({
   const dispatchBounds=new Map<string,number>();
   const pendingScalarCarryAccesses:Array<{read:ScalarCollectionRead;initializer:TypedDependencyEndpoint;next:TypedDependencyEndpoint;carry:NonNullable<ImmutableForGroupPlan["collectionCarries"]>[number]}> = [];
   const pendingGeometryCarryAccesses:Array<{index?:TypedScalarExpression;initializer:TypedDependencyEndpoint;next:TypedDependencyEndpoint;carry:NonNullable<ImmutableForGroupPlan["geometryCollectionCarries"]>[number]}> = [];
-  // Collection descriptors only forward, select, map one-to-one, or construct
-  // a literal/range. A recursive carry can therefore reach no cardinality
-  // larger than its reachable nonrecursive leaves. This derives a finite
-  // address space without evaluating any member or unrolling the recurrence.
-  const maxBound=(values:readonly (number|undefined)[]):number|undefined=>values.some(value=>value===undefined)?undefined:Math.max(0,...values as number[]);
-  const scalarBound=(id:string,seen:ReadonlySet<string>=new Set()):number|undefined=>{
-    const key=`scalar:${id}`;if(seen.has(key))return 0;const next=new Set([...seen,key]);
-    const carry=scalarCollectionCarryByValueId.get(id)?.carry;
-    if(carry)return maxBound([scalarBound(carry.initializerValueId,next),scalarBound(carry.nextValueId,next)]);
-    const value=scalarCollectionsById.get(id);if(!value)return undefined;
-    switch(value.kind){
-      case "none":return 0;
-      case "literal":return value.members.length;
-      case "alias":return scalarBound(value.targetValueId,next);
-      case "range":{
-        const {min,max,step}=value;
-        if(min.kind==="numberLiteral"&&max.kind==="numberLiteral"&&step.kind==="numberLiteral"){
-          const result=ascendingRangeValues(min.value,max.value,step.value);return "values" in result?result.values.length:0;
-        }
-        return MAX_ASCENDING_RANGE_VALUES;
-      }
-      case "map":case "recordMap":case "recordField":return scalarBound(value.sourceValueId,next);
-      case "if":return maxBound([scalarBound(value.thenValueId,next),scalarBound(value.elseValueId,next)]);
-      case "match":return maxBound(value.arms.map(arm=>scalarBound(arm.valueId,next)));
-      case "coalesce":return maxBound([scalarBound(value.leftValueId,next),scalarBound(value.rightValueId,next)]);
-    }
+  const collectionCardinalitySources={
+    scalar:(id:string)=>scalarCollectionsById.get(id),geometry:(id:string)=>geometryCollectionNodesByValueId?.get(id),
+    scalarCarry:(id:string)=>scalarCollectionCarryByValueId.get(id)?.carry,geometryCarry:(id:string)=>geometryCollectionCarryByValueId.get(id)?.carry
   };
-  const geometryBound=(id:string,seen:ReadonlySet<string>=new Set()):number|undefined=>{
-    const key=`geometry:${id}`;if(seen.has(key))return 0;const next=new Set([...seen,key]);
-    const carry=geometryCollectionCarryByValueId.get(id)?.carry;
-    if(carry)return maxBound([carry.initializer,carry.next].map(source=>source.kind==="value"?geometryBound(source.valueId,next):geometryNodeBound(source.node,next)));
-    const node=geometryCollectionNodesByValueId?.get(id);return node?geometryNodeBound(node,next):undefined;
-  };
-  const geometryNodeBound=(node:GeometryInputCollectionNode,seen:ReadonlySet<string>):number|undefined=>{
-    switch(node.kind){
-      case "none":return 0;
-      case "leaf":return node.targets.length;
-      case "carryReference":return geometryBound(node.collectionValueId,seen);
-      case "geometryValueMap":return node.source.kind==="scalar"?node.source.capturedMembers?.length??scalarBound(node.source.valueId,seen):node.source.kind==="value"?geometryBound(node.source.valueId,seen):geometryNodeBound(node.source.node,seen);
-      case "if":return maxBound([geometryNodeBound(node.thenBranch,seen),geometryNodeBound(node.elseBranch,seen)]);
-      case "match":return maxBound(node.arms.map(arm=>geometryNodeBound(arm.value,seen)));
-      case "coalesce":return maxBound([geometryNodeBound(node.leftBranch,seen),geometryNodeBound(node.rightBranch,seen)]);
-    }
+  const cardinalityBounds=new Map<string,number|undefined>();
+  const cardinalityBound=(id:string)=>{
+    if(!cardinalityBounds.has(id))cardinalityBounds.set(id,collectionCardinalityUpperBound({kind:scalarCollectionCarryByValueId.has(id)?"scalar":"geometry",id},collectionCardinalitySources));
+    return cardinalityBounds.get(id);
   };
   const joinCollectionCarryRead=(from:TypedDependencyEndpoint,slot:{carry:{bindingId:BindingId;collectionValueId:string};owner:TypedDependencyEndpoint;instanceId:ElementId;ownerStatementId:string},
     index:TypedScalarExpression|undefined,accessKind:string,guards:readonly TypedDependencyActivationGuard[],namespace:string|undefined,
@@ -2447,7 +2412,7 @@ export const buildTypedDependencyGraph = ({
       const dispatchKey=encodeIdentityTuple([carry.bindingId,accessKind]);
       let bound=dispatchBounds.get(dispatchKey);
       if(bound===undefined){
-        bound=scalarCollectionCarryByValueId.has(carry.collectionValueId)?scalarBound(carry.collectionValueId):geometryBound(carry.collectionValueId);
+        bound=cardinalityBound(carry.collectionValueId);
         if(bound===undefined){add({...common,to:binding,reason:"invalid"},namespace);return;}
         // Memoize before scheduling the descriptor walk; every dynamic read
         // shares the same finite member phases, including self/mutual carry.

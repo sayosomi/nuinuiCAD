@@ -189,7 +189,11 @@ export const projectModuleDemand = (
   const dispatchPhaseByKey=dispatchPhasesFor(graph);
   let dispatchChanged=false;
   const decide=(edge:TypedDependencyEdge):"follow"|"skip"|"reject"=>{
-    if(edge.moduleCarryAccessDispatch&&!sparse.has(graph.moduleBindingOwnerById?.get(edge.moduleCarryAccessDispatch.bindingId)??""))return "skip";
+    if(edge.moduleCarryAccessDispatch){
+      const owner=graph.moduleBindingOwnerById?.get(edge.moduleCarryAccessDispatch.bindingId);
+      if(!owner||edge.to.kind!=="binding"||edge.to.id!==edge.moduleCarryAccessDispatch.bindingId||!edge.moduleCarryDemandOnly)return "reject";
+      if(!sparse.has(owner))return "skip";
+    }
     if(edge.generatedSelectionStage||edge.temporalCarryDemand&&!includeTemporalCarry||edge.moduleConservativeSchedulingOwner&&sparse.has(edge.moduleConservativeSchedulingOwner))return "skip";
     const isSparseCompletion = sparseCompletion(edge,sparse,sparseMembers);
     if(isSparseCompletion){

@@ -976,6 +976,10 @@ const malformed=structuredClone(prepared.input);
 const phase=malformed.scalarExpressionPayload!.conditionalDependencyGraph!.moduleDemand!.carryPhases.find(phase=>phase.collectionAccess?.ordinal===1)!;
 phase.collectionAccess!.ordinal=0;
 await expect(rust.evaluateInput(malformed)).rejects.toThrow(/invalid collection carry member phase identity/);
+const wrongDispatch=structuredClone(prepared.input);
+const dispatch=wrongDispatch.scalarExpressionPayload!.conditionalDependencyGraph!.edges.find(edge=>edge.moduleCarryAccessDispatch)!;
+dispatch.moduleCarryAccessDispatch!.bindingId="unknown-carry";
+await expect(rust.evaluateInput(wrongDispatch)).rejects.toThrow(/invalid collection carry dispatch binding identity/);
 const ordinary=compileFreshCanonicalText(source.replace("bad:1/0","bad:0"),true,true).doc;if(!isLastGoodDslDocument(ordinary))throw Error("invalid ordinary fixture");
 const ordinaryElements=ordinary.document.elements,ordinaryOptions=buildEvaluationOptions({compiledDocument:ordinary});
 for(const result of [evaluateElements(ordinaryElements,ordinaryOptions),await evaluatePreparedRust(prepareRustEvaluation(ordinaryElements,ordinaryOptions),rust.evaluateInput)]){

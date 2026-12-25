@@ -787,7 +787,15 @@ pub(crate) fn decode_conditional_dependency_graph(
             let Some(dispatch) = &edge.module_carry_access_dispatch else {
                 continue;
             };
-            if !binding_owners.contains_key(&dispatch.binding_id) {
+            if edge.to.kind != "binding"
+                || edge.to.id != dispatch.binding_id
+                || !edge.module_carry_demand_only
+                || (!binding_owners.contains_key(&dispatch.binding_id)
+                    && !ordinary_binding_ids.contains(&dispatch.binding_id))
+            {
+                return Err("invalid collection carry dispatch binding identity".into());
+            }
+            if ordinary_binding_ids.contains(&dispatch.binding_id) {
                 continue;
             }
             let selector = edge
@@ -809,10 +817,7 @@ pub(crate) fn decode_conditional_dependency_graph(
             else {
                 return Err("unproved collection carry dispatch selector".into());
             };
-            if edge.to.kind != "binding"
-                || edge.to.id != dispatch.binding_id
-                || !edge.module_carry_demand_only
-                || *bound > carry_member_phases.len()
+            if *bound > carry_member_phases.len()
                 || (proved_dispatch_domains.insert((
                     dispatch.binding_id.clone(),
                     dispatch.access_kind.clone(),
