@@ -151,7 +151,8 @@ import {
   revalidateOutputPreviewGraphAuthority,
   type VscodeReferencePickCanvasEndpoint
 } from "./referencePickCommandFeature";
-import { registerVscodeGeometryConstConversionFeature } from "./geometryConstConversionCommandFeature";
+import { geometryConstCanvasOwnerCaretFor, registerVscodeGeometryConstConversionFeature } from "./geometryConstConversionCommandFeature";
+import { singleCanvasSourceSelectionFor,ordinaryCanvasSelectionGenerationFor } from "./canvasSelectionAuthority";
 import { registerVscodeCoordinateOffsetConversionFeature } from "./coordinateOffsetConversionCommandFeature";
 import { registerVscodeSourceGeometryReferenceCopyFeature } from "./sourceGeometryReferenceCopyFeature";
 import { queryDslSourceGeometryReferenceCopy } from "@nuinuicad/nui-language";
@@ -6879,6 +6880,43 @@ export const activate = (
   });
   const geometryConstConversionFeature = registerVscodeGeometryConstConversionFeature({
     activeSourceEditor: activeNuiTextEditorForCommand,
+    editorForCanvasDocument: async document=>visibleEditorFor(document)??
+      await vscode.window.showTextDocument(document,{preserveFocus:true,preview:false}),
+    activeCanvasInvocation:context=>{
+      const fromMenu=context!==undefined&&!(typeof context==="object"&&context!==null&&"uri" in context);
+      if(!fromMenu&&!isNuiCanvasTab(activeEditorTabInput()))return null;
+      const unavailable={status:"unavailable"} as const;
+      const session=fromMenu?canvasSnapshotMenuSessionFor(context):canvasSessionForCommand();
+      if(fromMenu&&(!(typeof context==="object"&&context!==null)||
+        (context as Record<string,unknown>)["nuinuiCAD.canvasSnapshotSelectionCount"]!==1))return unavailable;
+      if(!session||!isOpenDocument(session.document))return unavailable;
+      const captured=ordinaryDefinitionObservation(session);
+      const selected=singleCanvasSourceSelectionFor(captured);
+      const incarnation=surfaceFeedbackDiagnostics.confirmedIncarnationId(session.surfaceFeedbackSession);
+      const publication=currentCanvasGraphRuntimePublicationFor(session.document);
+      const authority=readSourceConversionAuthority(session.document,true);
+      if(!captured||!selected||!incarnation||!authority)return unavailable;
+      const raw=session.document.getText(),version=session.document.version;
+      const caret=geometryConstCanvasOwnerCaretFor(captured,authority,raw,publication?.graph.revision);
+      const generation=ordinaryCanvasSelectionGenerationFor(captured);
+      const isCurrent=()=>{
+        const live=ordinaryDefinitionObservation(session);
+        return Boolean((fromMenu?canvasSnapshotMenuSessionFor(context)===session:canvasSessionForCommand()===session)&&sessions.get(session.documentUri,"canvas")===session&&
+          isOpenDocument(session.document)&&session.webviewReady&&session.authoritativeDocumentVersion===version&&
+          session.document.version===version&&session.document.getText()===raw&&
+          canvasSourceHandoffSession===null&&session.inFlightCanvasHistory===null&&
+          !referencePickFeature.isActiveFor(session.document)&&!canvasRefusalEditableSessions.has(session)&&canvasRefusalGateFor(session,"overlap")===undefined&&
+          surfaceFeedbackDiagnostics.isConfirmedIncarnation(session.surfaceFeedbackSession,incarnation)&&authority.isCurrent()&&
+          live&&live.documentVersion===captured.documentVersion&&live.documentVersion===version&&
+          generation!==undefined&&ordinaryCanvasSelectionGenerationFor(live)===generation&&
+          live.compiledDocumentRevision===captured.compiledDocumentRevision&&
+          live.evaluationRequestRevision===captured.evaluationRequestRevision&&
+          JSON.stringify(singleCanvasSourceSelectionFor(live))===JSON.stringify(selected)&&
+          currentCanvasGraphRuntimePublicationFor(session.document)===publication);
+      };
+      return caret===null||!isCurrent()?unavailable:{status:"ready",document:session.document,
+        authority,normalizedCaret:caret,isCurrent};
+    },
     displayLanguageFor: extensionDisplayLanguage,
     transport: input => rustProcessOwner.get().request(input) as Promise<EvaluationPayload>,
     verifyNativeEvaluation: (input,payload)=>verifyNativeEvaluationPayload(rustProcessOwner.get(),input,payload),
@@ -7155,25 +7193,31 @@ export const activate = (
     executeCanvasCommandForSession(session, commandId);
   };
 
-  const duplicateAsSnapshotFromCanvasMenu = (context?: unknown): void => {
-    if (typeof context !== "object" || context === null || !vscode.window.state.focused) return;
+  const canvasSnapshotMenuSessionFor = (context?: unknown): DocumentSession | null => {
+    if (typeof context !== "object" || context === null || !vscode.window.state.focused) return null;
     const captured = context as Record<string, unknown>;
     const documentUri = captured["nuinuiCAD.canvasSnapshotDocument"];
     const incarnationId = captured["nuinuiCAD.canvasSnapshotIncarnation"];
     if (captured.webview !== nuiCanvasViewType || captured.webviewSection !== "element" ||
         captured["nuinuiCAD.canvasSnapshotReady"] !== true ||
-        typeof documentUri !== "string" || !documentUri || typeof incarnationId !== "string" || !incarnationId) return;
+        typeof documentUri !== "string" || !documentUri || typeof incarnationId !== "string" || !incarnationId) return null;
     const matching = sessions.valuesForSurface("canvas").filter(candidate =>
       candidate.panel.visible && candidate.hostDocumentUri === documentUri &&
       surfaceFeedbackDiagnostics.isConfirmedIncarnation(candidate.surfaceFeedbackSession, incarnationId));
-    if (matching.length !== 1) return;
+    if (matching.length !== 1) return null;
     const [session] = matching;
-    if (!session || session.document.version !== captured["nuinuiCAD.canvasSnapshotDocumentVersion"]) return;
+    if (!session || session.document.version !== captured["nuinuiCAD.canvasSnapshotDocumentVersion"]) return null;
     const observation = ordinaryDefinitionObservation(session);
     if (!observation?.nativeSelection ||
         observation.nativeSelection.generation !== captured["nuinuiCAD.canvasSnapshotGeneration"] ||
         observation.compiledDocumentRevision !== captured["nuinuiCAD.canvasSnapshotCompiledRevision"] ||
-        observation.evaluationRequestRevision !== captured["nuinuiCAD.canvasSnapshotEvaluationRequestRevision"]) return;
+        observation.evaluationRequestRevision !== captured["nuinuiCAD.canvasSnapshotEvaluationRequestRevision"]) return null;
+    return session;
+  };
+
+  const duplicateAsSnapshotFromCanvasMenu = (context?: unknown): void => {
+    const session=canvasSnapshotMenuSessionFor(context);
+    if(!session)return;
     // Existing handoff requires an active Canvas and owns its exact tab checks.
     // Never refocus Source from an inactive context or fall back to another Canvas.
     const position = sourceAuthoringPositionFeature.explicitEditorPositionFor(session.document);

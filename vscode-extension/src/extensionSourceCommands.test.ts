@@ -6232,6 +6232,192 @@ it.each([false, true])("#2620 lists only the applicable conversions in a Module 
   }
 });
 
+it.each(["root","namespace","module-example","multiple","external","stale-selection","forged-source","forged-module-path","stale-menu","stale-graph","source-change","saved-change","cancelled","graph-runtime","retry-menu-lag"] as const)("#3042 registered Canvas to-const conversion: %s",withRegisteredHostProof(async scenario=>{
+  const folder=await mkdtemp(join(realpathSync(tmpdir()),"nui-3042-canvas-"));
+  const path=join(folder,"pattern.nui");
+  const root="nui 1\npoint Other = coordinate(x: 20, y: 30)\n";
+  const source=root+(scenario==="namespace"?"namespace Draft {\n point Corner = coordinate(x: 3, y: 4)\n}\n":
+    (scenario==="module-example"||scenario==="forged-module-path")?"module Piece(){\n point Corner = coordinate(x: 3, y: 4)\n}\nexample {\n instance A = Piece()\n instance B = Piece()\n}\n":
+    scenario==="external"?'import "./lib.nui" as lib\ninstance A = lib::Piece()\n':(scenario==="stale-graph"||scenario==="saved-change"||scenario==="graph-runtime")?'import "./lib.nui" as lib\npoint Corner=coordinate(x:3,y:4)\ninstance A=lib::Piece()\n':
+    "point Corner = coordinate(x: 3, y: 4)\n");
+  const document=documentFor(path,"file://"+path,source);
+  document.languageId="nui";
+  const raw=document.getText;
+  document.getText=(range?:vscode.Range)=>range?raw().slice(document.offsetAt(range.start),document.offsetAt(range.end)):raw();
+  const editor=editorFor(document);
+  const caret=document.positionAt(source.indexOf("Other"));
+  editor.selection={anchor:caret,active:caret,start:caret,end:caret};editor.selections=[editor.selection];
+  const binary=inject("rustStdioParityBinaryPath" as never) as unknown;
+  if(typeof binary!=="string")throw Error("Missing native binary");
+  const process=new RustEvaluationProcess(binary,{localLabelPresentation:true,scheduleReceipt:needsNativeScheduleReceipt});
+  let context:ReturnType<typeof setup>|undefined;
+  try{
+    mocks.actualNativeRustProcess=process;
+    await writeFile(path,source);
+    if(scenario==="external"||scenario==="stale-graph"||scenario==="saved-change"||scenario==="graph-runtime")await writeFile(join(folder,"lib.nui"),"nui 1\nexport module Piece(){\n point Corner=coordinate(x:3,y:4)\n export { Corner }\n}\n");
+    context=setup(false,editor,[document],undefined,undefined,activateProductionEntry);
+    const host=(await import("./multiDocumentHost")).activeVscodeMultiDocumentHost();
+    await vi.waitFor(()=>expect(host?.diagnosticsStateFor(document as unknown as vscode.TextDocument)).toMatchObject({status:"current",documentVersion:document.version}));
+    await commandHandlerFor("nuinuiCAD.openCanvas")!();
+    const panel=mocks.panels.at(-1)!;
+    mocks.activeTabInput=new mocks.TabInputWebview("nuinuiCAD.canvas");
+    mocks.activeTextEditor=null;
+    emitTabGroupsChange();emitPanelViewState(panel);
+    // Production registers both its protocol and editable-focus listeners.
+    // The mock's convenience helper stores only the last listener; native
+    // Webview delivery invokes every registered callback.
+    const handle=async(message:unknown)=>{
+      for(const [callback] of panel.webview.onDidReceiveMessage.mock.calls)
+        await (callback as (message:unknown)=>Promise<void>)(message);
+    };
+    const incarnationId=await confirmRawCanvasIncarnation(panel,handle);
+    await handle({type:"webviewAuthoritativeDocumentReady",documentVersion:document.version,incarnationId});
+    const publication=panel.webview.postMessage.mock.calls.map(([message])=>message as import("../../src/vscode/protocol").ExtensionToVscodeMessage)
+      .findLast(message=>message.type==="multiDocumentGraphPublication"&&message.status==="current");
+    if(publication?.type!=="multiDocumentGraphPublication"||publication.status!=="current")throw Error("Missing graph publication");
+    const nativeDoc=document as unknown as vscode.TextDocument;
+    const diagnosticState=host?.diagnosticsStateFor(nativeDoc);
+    const localPublication=host?.captureReferenceSpellingPublication(nativeDoc,source);
+    const compiled=diagnosticState?.status==="current"&&diagnosticState.owner==="multi-document"?
+      diagnosticState.snapshot.compiled:localPublication?.owner==="local"?localPublication.moduleCompiled:undefined;
+    const sessionHost=mocks.outlineAnalysisSessionHost.mock.calls[0]?.[0] as {languageAnalysisSessionFor:(candidate:TestDocument)=>{runtimeEvaluationSnapshot:()=>{compiled:CompiledDslDocument}|undefined}};
+    const authoritative=compiled??sessionHost.languageAnalysisSessionFor(document).runtimeEvaluationSnapshot()?.compiled;
+    if(!authoritative)throw Error("Missing compiled target");
+    const elements=authoritative.document?.elements??[];
+    const chosen=elements.find(element=>element.name==="Corner"||element.name.endsWith(" Corner"));
+    if(!chosen)throw Error("Missing selected Corner");
+    const selected=scenario==="multiple"?[chosen.id,elements.find(element=>element.name==="Other")!.id]:[chosen.id];
+    const selectionSnapshot={...canvasObservationSnapshotFor(document.version),
+      compiledDocumentRevision:publication.graph.revision,selectedElementIds:selected,
+      selectedElementSources:selectedElementSourcesForCanvasObservation(selected,authoritative,elements),
+      nativeSelection:{generation:4,count:selected.length,containsGenerated:false,...(scenario==="external"?{containsReadOnlyOrdinary:true as const}:{})}};
+    if(scenario==="graph-runtime")selectionSnapshot.selectedElementSources=[];
+    if(scenario==="forged-source"){
+      const other=elements.find(element=>element.name==="Other")!;
+      const forged=selectedElementSourcesForCanvasObservation([other.id],authoritative,elements)[0]!;
+      selectionSnapshot.selectedElementSources=[{...forged,runtimeElementId:chosen.id}];
+    }
+    if(scenario==="forged-module-path"){
+      const entry=selectionSnapshot.selectedElementSources[0];
+      if(!entry||!("runtimeKind" in entry))throw Error("Missing complete Module identity");
+      const otherPath=elements.filter(element=>element.id!==chosen.id).flatMap(element=>
+        selectedElementSourcesForCanvasObservation([element.id],authoritative,elements))
+        .find(candidate=>"runtimeKind" in candidate&&candidate.runtimeKind==="moduleBody"&&candidate.sourceStatementPath.at(-1)===entry.sourceStatementPath.at(-1));
+      if(!otherPath||!("runtimeKind" in otherPath))throw Error("Missing second runtime instance");
+      selectionSnapshot.selectedElementSources=[{...otherPath,runtimeElementId:chosen.id}];
+    }
+    if(scenario==="stale-graph")selectionSnapshot.compiledDocumentRevision=publication.graph.revision-1;
+    await handle({type:"canvasObservationPublication",snapshot:selectionSnapshot});
+    const admitted=scenario!=="multiple"&&scenario!=="external";
+    const positive=scenario==="root"||scenario==="namespace"||scenario==="module-example"||scenario==="graph-runtime"||scenario==="retry-menu-lag";
+    await vi.waitFor(()=>expect(latestContextValueFor("nuinuiCAD.canvasHasGeometryConstConversionTarget")).toBe(admitted));
+    if(positive)editor.edit.mockImplementationOnce(async(apply:(builder:TestEditor["editBuilder"])=>void)=>{
+      apply(editor.editBuilder);
+      const [range,replacement]=editor.editBuilder.replace.mock.calls.at(-1)! as [vscode.Range,string];
+      const before=document.getText();
+      document.setSourceText(before.slice(0,document.offsetAt(range.start))+replacement+before.slice(document.offsetAt(range.end)));
+      document.version++;
+      emitDocumentChange(document);
+      return true;
+    });
+    const nativeRequest=process.request.bind(process);
+    const cancelToken={isCancellationRequested:false,onCancellationRequested:()=>disposable()} as vscode.CancellationToken;
+    const progressSpy=scenario==="cancelled"?trackMock(vi.spyOn(vscode.window,"withProgress").mockImplementationOnce(
+      (_options,task)=>Promise.resolve(task({report:()=>{}},cancelToken)))):undefined;
+    const requestSpy=(scenario==="stale-selection"||scenario==="source-change"||scenario==="saved-change"||scenario==="cancelled"||scenario==="retry-menu-lag")?vi.spyOn(process,"request").mockImplementationOnce(async(input)=>{
+      if(scenario==="retry-menu-lag")throw Error("intentional native transport failure");
+      const payload=await nativeRequest(input);
+      if(scenario==="cancelled"){
+        (cancelToken as {isCancellationRequested:boolean}).isCancellationRequested=true;
+      }else if(scenario==="source-change"){
+        document.setSourceText(source+"// edited during evaluation\n");document.version++;emitDocumentChange(document);
+      }else if(scenario==="saved-change"){
+        await writeFile(join(folder,"lib.nui"),"nui 1\nexport module Piece(){\n point Corner=coordinate(x:8,y:4)\n export { Corner }\n}\n");
+        const watcher=mocks.savedFileWatchers[0]?.change;
+        if(!watcher)throw Error("Missing saved dependency watcher");
+        watcher(vscode.Uri.file(join(folder,"lib.nui")));
+      }else await handle({type:"canvasObservationPublication",snapshot:{...selectionSnapshot,
+        nativeSelection:{...selectionSnapshot.nativeSelection,generation:5}}});
+      return payload;
+    }):undefined;
+    const menu={webview:"nuinuiCAD.canvas",webviewSection:"element","nuinuiCAD.canvasSnapshotReady":true,
+      "nuinuiCAD.canvasSnapshotDocument":publication.hostDocumentUri,
+      "nuinuiCAD.canvasSnapshotDocumentVersion":scenario==="stale-menu"?document.version-1:document.version,
+      "nuinuiCAD.canvasSnapshotIncarnation":incarnationId,"nuinuiCAD.canvasSnapshotGeneration":4,
+      "nuinuiCAD.canvasSnapshotSelectionCount":selected.length,
+      "nuinuiCAD.canvasSnapshotCompiledRevision":selectionSnapshot.compiledDocumentRevision,
+      "nuinuiCAD.canvasSnapshotEvaluationRequestRevision":selectionSnapshot.evaluationRequestRevision};
+    if(scenario==="retry-menu-lag"){
+      mocks.showInformationMessage.mockImplementation(async(_message:string,action?:string)=>action==="Retry"?"Retry":undefined);
+      const prior=mocks.executeCommand.getMockImplementation();
+      mocks.executeCommand.mockImplementation((id:string,...args:unknown[])=>id==="nuinuiCAD.convertGeometryToConst"?
+        commandHandlerFor(id)!(...args):prior?.(id,...args));
+    }
+    if(scenario==="namespace"||scenario==="retry-menu-lag"){
+      // Native right-click can fire before the active-tab event. The exact
+      // captured Canvas, not the retained Source caret, owns the operation.
+      mocks.activeTabInput=new mocks.TabInputText(document.uri);mocks.activeTextEditor=editor;
+    }
+    if(scenario==="root"||scenario==="source-change"||scenario==="stale-graph"||scenario==="stale-selection"||scenario==="saved-change"||scenario==="cancelled"||scenario==="graph-runtime")
+      await commandHandlerFor("nuinuiCAD.convertGeometryToConst")!();
+    else await commandHandlerFor("nuinuiCAD.convertGeometryToConst")!(menu);
+    if(positive){
+      if(scenario==="retry-menu-lag"){
+        await vi.waitFor(()=>expect(editor.edit, JSON.stringify({info:mocks.showInformationMessage.mock.calls,commands:mocks.executeCommand.mock.calls,requests:requestSpy?.mock.calls.length})).toHaveBeenCalledOnce(), {timeout:5000});
+        expect(mocks.executeCommand).toHaveBeenCalledWith("nuinuiCAD.convertGeometryToConst",menu);
+      }
+      expect(editor.edit).toHaveBeenCalledExactlyOnceWith(expect.any(Function),{undoStopBefore:true,undoStopAfter:true});
+      expect(editor.editBuilder.replace).toHaveBeenCalledExactlyOnceWith(expect.any(Object),"const Corner: point");
+      expect(document.getText()).toBe(source.replace("point Corner","const Corner: point"));
+      expect(editor.selection.active).toEqual(caret);
+      await vi.waitFor(()=>expect(host?.diagnosticsStateFor(nativeDoc)).toMatchObject({status:"current",documentVersion:document.version}));
+      if(scenario==="root"){
+        // The same native Source transaction provides a single undo stop.
+        // Canvas hands focus to the correct Source tab; VS Code's native
+        // history boundary (not the extension) owns the actual undo/redo.
+        const converted=document.getText();
+        editor.viewColumn=2;
+        const canvasTab={input:new mocks.TabInputWebview("nuinuiCAD.canvas")};
+        const sourceTab={input:new mocks.TabInputText(document.uri),isPreview:false};
+        const canvasGroup={viewColumn:1,tabs:[canvasTab],activeTab:canvasTab};
+        const sourceGroup={viewColumn:2,tabs:[sourceTab],activeTab:sourceTab};
+        mocks.tabGroupsForDefinition=[canvasGroup,sourceGroup];
+        mocks.windowFocused=true;
+        mocks.showTextDocument.mockImplementation(async(doc,options)=>{
+          expect(doc).toBe(document);expect(options).toEqual({viewColumn:2,preserveFocus:false,preview:false});
+          mocks.historyActiveGroupOverride=sourceGroup;mocks.activeTabInput=sourceTab.input;mocks.activeTextEditor=editor;
+          panel.active=false;emitTabsChange();emitActiveEditorChange(editor);emitPanelViewState(panel);return editor;
+        });
+        for(const [index,direction,next] of [[1,"undo",source],[2,"redo",converted]] as const){
+          mocks.historyActiveGroupOverride=canvasGroup;mocks.activeTabInput=canvasTab.input;mocks.activeTextEditor=null;
+          panel.active=true;emitTabsChange();emitPanelViewState(panel);
+          await handle({type:"webviewAuthoritativeDocumentReady",documentVersion:document.version,incarnationId});
+          await commandHandlerFor(direction==="undo"?"nuinuiCAD.canvasUndo":"nuinuiCAD.canvasRedo")!();
+          const version=document.version;
+          await handle({type:"canvasHistoryRequest",direction,requestId:index,expectedDocumentVersion:version,incarnationId});
+          expect(panel.webview.postMessage).toHaveBeenCalledWith(expect.objectContaining({
+            type:"canvasHistoryResult",requestId:index,direction,status:"handed-off",expectedDocumentVersion:version}));
+          expect(mocks.activeTextEditor).toBe(editor);
+          // Independent native history steps from this single editor edit.
+          document.setSourceText(next);document.version++;emitDocumentChange(document,direction==="undo"?1:2);
+          await vi.waitFor(()=>expect(host?.diagnosticsStateFor(nativeDoc)).toMatchObject({status:"current",documentVersion:document.version}));
+          expect(document.getText()).toBe(next);
+          expect(editor.edit).toHaveBeenCalledTimes(1);
+        }
+      }
+    }else {
+      if(requestSpy)expect(requestSpy).toHaveBeenCalled();
+      expect(editor.edit).not.toHaveBeenCalled();
+      expect(document.getText()).toBe(scenario==="source-change"?source+"// edited during evaluation\n":source);
+    }
+    requestSpy?.mockRestore();progressSpy?.mockRestore();
+  }finally{
+    process.dispose();mocks.actualNativeRustProcess=undefined;
+    for(const subscription of context?.subscriptions??[])subscription.dispose();
+    await rm(folder,{recursive:true,force:true});
+  }
+}),30_000);
+
 it.each([false, true])("#1624 measures native Source/Canvas work separately from explicit conversion (with local Module: %s)", async withModule => {
   const folder = await mkdtemp(join(realpathSync(tmpdir()), "nui-1624-work-"));
   const path = join(folder, "pattern.nui");

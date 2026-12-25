@@ -39,7 +39,7 @@ vi.mock("../../src/geometry/geometryConstConversionProof", () => ({ proveGeometr
 
 import { conversionTicketFor, geometryConstConversionCommands, registerVscodeGeometryConstConversionFeature } from "./geometryConstConversionCommandFeature";
 
-const setup = (initial = "nui 1\r\npoint Subject = coordinate(x: 3, y: 4)\r\nline Edge = segment(start: (0, 0), end: Subject)", options: { caret?: number; direction?: GeometryConstConversionDirection; locale?: string; authored?: true } = {}) => {
+const setup = (initial = "nui 1\r\npoint Subject = coordinate(x: 3, y: 4)\r\nline Edge = segment(start: (0, 0), end: Subject)", options: { caret?: number; direction?: GeometryConstConversionDirection; locale?: string; authored?: true; canvas?:"ready"|"unavailable" } = {}) => {
   let raw = initial;
   const source = { normalizedSource: raw.replace(/\r\n/g, "\n"), sourceRevision: 31 };
   const preparsed = parseDslSnapshot(source, options.authored);
@@ -71,12 +71,17 @@ const setup = (initial = "nui 1\r\npoint Subject = coordinate(x: 3, y: 4)\r\nlin
   readAuthority.mockReturnValue({ sourceRevision: source.sourceRevision, compiled, isCurrent: () => true, savedDependenciesAreCurrent });
   const transport = vi.fn();
   let active: vscode.TextEditor | undefined = editor;
+  let canvasCurrent=true;
   const feature = registerVscodeGeometryConstConversionFeature({ activeSourceEditor: () => active, readAuthority, transport,
+    activeCanvasInvocation:()=>options.canvas==="unavailable"?{status:"unavailable"}:options.canvas==="ready"?
+      {status:"ready",document:editor.document,authority:{sourceRevision:source.sourceRevision,compiled,isCurrent:()=>true,savedDependenciesAreCurrent},
+        normalizedCaret:source.normalizedSource.indexOf("Subject"),isCurrent:()=>canvasCurrent}:null,
+    editorForCanvasDocument:async()=>editor,
     displayLanguageFor: () => options.locale ?? "en" });
   const execute = (ticket?: ReturnType<typeof conversionTicketFor>) =>
     mocks.commands.get(geometryConstConversionCommands[options.direction ?? "to-const"])!(...(ticket ? [ticket as never] : []));
   return { document, editor, edit, replace, revealRange, transport, readAuthority, savedDependenciesAreCurrent, feature, execute,
-    deactivate: () => { active = undefined; } };
+    deactivate: () => { active = undefined; }, invalidateCanvas:()=>{canvasCurrent=false;} };
 };
 
 beforeEach(() => {
@@ -605,4 +610,29 @@ it.each(["selection","editor"] as const)("#2948 refuses a departed-and-returned 
     await state.execute();
     expect(state.edit).not.toHaveBeenCalled();expect(state.document.getText()).toBe(raw);
   }finally{state.feature.dispose();}
+});
+
+describe("#3042 Canvas const conversion",()=>{
+  it("uses the selected declaration, not the inactive Source caret, and writes one header",async()=>{
+    const initial="nui 1\npoint Subject=coordinate(x:3,y:4)\npoint Other=coordinate(x:8,y:9)";
+    const fixture=setup(initial,{caret:initial.indexOf("Other"),canvas:"ready"});
+    try{
+      fixture.deactivate();await fixture.execute();
+      expect(fixture.document.getText()).toBe(initial.replace("point Subject","const Subject: point"));
+      expect(fixture.edit).toHaveBeenCalledExactlyOnceWith(expect.any(Function),{undoStopBefore:true,undoStopAfter:true});
+      expect(fixture.readAuthority).not.toHaveBeenCalled();
+    }finally{fixture.feature.dispose();}
+  });
+  it("never falls through to the retained Source editor while Canvas is unavailable",async()=>{
+    const fixture=setup(undefined,{canvas:"unavailable"});
+    try{await fixture.execute();expect(fixture.edit).not.toHaveBeenCalled();expect(mocks.proof).not.toHaveBeenCalled();}
+    finally{fixture.feature.dispose();}
+  });
+  it("does not write after the Canvas target changes during native proof",async()=>{
+    const fixture=setup(undefined,{canvas:"ready"});
+    try{
+      mocks.proof.mockImplementationOnce(async()=>{fixture.invalidateCanvas();return {status:"proven"};});
+      await fixture.execute();expect(fixture.edit).not.toHaveBeenCalled();
+    }finally{fixture.feature.dispose();}
+  });
 });

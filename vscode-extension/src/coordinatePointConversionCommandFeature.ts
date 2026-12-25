@@ -1,3 +1,4 @@
+import { ordinaryCanvasSelectionGenerationFor } from "./canvasSelectionAuthority";
 import { confirmApproximatePointSource,polarConversionTicketFrom, type PolarConversionTicket } from "./coordinateOffsetConversionCommandFeature";
 import * as vscode from "vscode";
 import {
@@ -220,17 +221,7 @@ const ordinaryCanvasObservationSource = (
     typeof source.elementType === "string";
 };
 
-export const coordinatePointConversionCanvasSelectionGenerationFor = (
-  snapshot: VscodeCanvasObservationSnapshot | null | undefined
-): number | undefined => {
-  const selection = snapshot?.nativeSelection;
-  if (!snapshot?.isCurrent || snapshot.isStale || snapshot.previewActive ||
-      snapshot.selectionSubject.kind !== "elements" || !selection ||
-      !Number.isSafeInteger(selection.generation) || selection.generation < 0 || selection.count < 1 ||
-      selection.count !== snapshot.selectedElementIds.length ||
-      selection.containsGenerated || selection.containsReadOnlyOrdinary) return undefined;
-  return selection.generation;
-};
+export const coordinatePointConversionCanvasSelectionGenerationFor = ordinaryCanvasSelectionGenerationFor;
 
 const currentCanvasAdmission = (endpoint: CoordinatePointConversionCanvasEndpoint | null | undefined): boolean =>
   endpoint?.selectionGeneration !== undefined &&

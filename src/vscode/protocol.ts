@@ -180,6 +180,7 @@ type CanvasSnapshotMenuSelection = {
   documentVersion: number;
   incarnationId: string;
   generation: number;
+  selectionCount?:number;
   compiledDocumentRevision: number;
   evaluationRequestRevision: number;
 };
@@ -204,6 +205,7 @@ export const vscodeCanvasContextDataFor = (
     "nuinuiCAD.canvasSnapshotDocumentVersion": snapshot.documentVersion,
     "nuinuiCAD.canvasSnapshotIncarnation": snapshot.incarnationId,
     "nuinuiCAD.canvasSnapshotGeneration": snapshot.generation,
+    ...(snapshot.selectionCount===undefined?{}:{"nuinuiCAD.canvasSnapshotSelectionCount":snapshot.selectionCount}),
     "nuinuiCAD.canvasSnapshotCompiledRevision": snapshot.compiledDocumentRevision,
     "nuinuiCAD.canvasSnapshotEvaluationRequestRevision": snapshot.evaluationRequestRevision
   } : {}),

@@ -900,7 +900,7 @@ describe("VS Code extension manifest command contributions", () => {
       { command: "nuinuiCAD.shortenReference", when: sourcePaletteWhen },
       { command: "nuinuiCAD.expandReference", when: sourcePaletteWhen },
       { command: "nuinuiCAD.convertPointToCoordinate", when: sourcePaletteWhen },
-      { command: "nuinuiCAD.convertGeometryToConst", when: sourcePaletteWhen },
+      { command: "nuinuiCAD.convertGeometryToConst", when: sourceOrCanvasPaletteWhen },
       { command: "nuinuiCAD.convertConstToDrawableGeometry", when: sourcePaletteWhen },
       { command: "nuinuiCAD.stepSourceValueForward", when: sourcePaletteWhen },
       { command: "nuinuiCAD.stepSourceValueBackward", when: sourcePaletteWhen },
@@ -966,6 +966,7 @@ describe("VS Code extension manifest command contributions", () => {
       { submenu: "nuinuiCAD.webview.canvasGrid", when: canvasBlankWhen, group: "2_view@3" },
       { command: "nuinuiCAD.clearCanvasSelection", when: "webviewId == 'nuinuiCAD.canvas' && ((webviewSection == 'blank' && nuinuiCAD.canvasHasSelection) || ((webviewSection == 'blank' || webviewSection == 'element') && (nuinuiCAD.canvasHasGeneratedSelection || nuinuiCAD.canvasHasMultipleSelection)))", group: "4_selection@1" },
       { submenu: "nuinuiCAD.webview.convertPoint", when: coordinatePointConversionCanvasContextWhen, group: "1_modification@1" },
+      { command: "nuinuiCAD.convertGeometryToConst", when: "webviewId == 'nuinuiCAD.canvas' && webviewSection == 'element' && nuinuiCAD.canvasSnapshotReady && nuinuiCAD.canvasSnapshotSelectionCount == 1", group: "1_modification@6" },
       { command: "nuinuiCAD.selectParentGroup", when: canvasElementWhen, group: "1_modification@2" },
       { command: "nuinuiCAD.selectInstance", when: "webviewId == 'nuinuiCAD.canvas' && webviewSection == 'element' && nuinuiCAD.canvasCanSelectInstance", group: "1_modification@3" },
       { command: "nuinuiCAD.copyCanvasReference", when: "webviewId == 'nuinuiCAD.canvas' && (webviewSection == 'element' || webviewSection == 'staleReferenceCopy') && (nuinuiCAD.canvasCanCopyReference || nuinuiCAD.canvasCanExplainMultiCopy)", group: "1_modification@5" },
@@ -1039,6 +1040,8 @@ describe("VS Code extension manifest command contributions", () => {
     const commands = manifest.contributes?.commands ?? [];
     expect(commands.find(({ command }) => command === "nuinuiCAD.revealInCanvas")?.enablement)
       .toBe(`${sourcePaletteWhen} && nuinuiCAD.revealInCanvasSourceTarget`);
+    expect(commands.find(({command})=>command==="nuinuiCAD.convertGeometryToConst")?.enablement)
+      .toBe("(editorLangId == nui && resourceScheme == file && resourceExtname == .nui && !editorReadonly && activeWebviewPanelId != 'nuinuiCAD.canvas') || (activeWebviewPanelId == 'nuinuiCAD.canvas' && nuinuiCAD.canvasHasGeometryConstConversionTarget) || (webviewId == 'nuinuiCAD.canvas' && nuinuiCAD.canvasSnapshotReady && nuinuiCAD.canvasSnapshotSelectionCount == 1)");
     expect(commands.find(({ command }) => command === "nuinuiCAD.openCanvas")?.enablement).toBeUndefined();
     expect(commands.find(({ command }) => command === "nuinuiCAD.revealInOutputPreview")?.enablement)
       .toBe(outputPreviewRevealEnablement);

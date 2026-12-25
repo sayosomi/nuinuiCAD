@@ -2904,6 +2904,7 @@ export const VSCodeDrawingCanvas = forwardRef<VSCodeDrawingCanvasHandle, VSCodeD
               documentVersion,
               incarnationId: surfaceFeedbackIncarnationId,
               generation: currentSelectionGeneration(),
+              selectionCount:currentSelection.selectedElementIds.length,
               compiledDocumentRevision: presentationCompiledDocumentRevision,
               evaluationRequestRevision
             }
