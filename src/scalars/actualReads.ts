@@ -100,6 +100,16 @@ export class ActualReads {
     return result;
   }
 
+  member<T>(pending: Map<string, string>, binding: string, evaluate: () => T): T {
+    const endpoint = `local:${this.frame()}`;
+    pending.set(`binding:${binding}`, endpoint);
+    return this.within(endpoint, evaluate);
+  }
+
+  bindMembers(pending?: Map<string, string>) {
+    if (pending) for (const [binding, endpoint] of pending) this.current.set(binding, endpoint);
+  }
+
   local<T>(binding: string, evaluate: () => T): T {
     const endpoint = `local:${this.frame()}`;
     const result = this.within(endpoint, evaluate);
