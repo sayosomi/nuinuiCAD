@@ -228,7 +228,7 @@ const tangentOffsetDragTarget = (element: Extract<CadElement, { type: "lineTange
   const point = runtimeDrawableAtStage(evaluation,element.id);
   const baseLine = runtimeDrawableAtStage(evaluation,element.baseLineId);
   const basePoint = computedPointForAnchor(element.basePoint, context);
-  if (!isComputedPoint(point) || !isComputedPoint(basePoint) || !isLineLikeGeometry(baseLine)) {
+  if (!isComputedPoint(point) || !isComputedPoint(basePoint) || !baseLine || !isLineLikeGeometry(baseLine)) {
     return null;
   }
 

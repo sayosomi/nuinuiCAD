@@ -572,7 +572,7 @@ it("#2949 uses the exact selected source stage during a polar drag",()=>{
   final.set("Base",{...base,x:10});
   const frame={...evaluation,computedGeometry:final,preMutationGeometry:new Map([["Base",base]])};
   const moved=movePointElementByDeltaInElements(elements,"Target",{dx:1,dy:0,baseEvaluation:frame});
-  expect(moved.find(row=>row.id==="Target")).toMatchObject({type:"polarOffsetPoint",distance:4,angleDeg:0});
+  expect(moved?.find(row=>row.id==="Target")).toMatchObject({type:"polarOffsetPoint",distance:4,angleDeg:0});
   const forged={...frame,preMutationGeometry:new Map([["Base",{...base,elementId:"Other"}]])};
   const rejected=movePointElementByDeltaInElements(elements,"Target",{dx:1,dy:0,baseEvaluation:forged});
   expect(rejected).toBeNull();
