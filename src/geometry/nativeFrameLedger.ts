@@ -26,10 +26,11 @@ const carryIds=(event:Carry)=>event.values.map(value=>value.bindingId);
 
 /** Compiler-owned frame slots, not a derivation from final publication keys.
  * A journal is merely the record of actual execution. This ledger checks
- * each frame's expected local-version/carry owner roster independently before
- * allowing scalar-control or target readers to consume those values.
+ * local-version and carry ownership. Caller-local sparse version presence
+ * also requires the range census to verify the projected frame endpoints.
  * Final geometry, conditions and transitions are separate proof obligations. */
-export const nativeFrameLedger=(input:EvaluateDocumentInput,receipt:NativeScheduleReceipt,graph?:BindingVersionGraph)=>{
+export const nativeFrameLedger=(input:EvaluateDocumentInput,receipt:NativeScheduleReceipt,graph?:BindingVersionGraph,
+  generatedBinding?:(id:string)=>boolean)=>{
   if(receipt.status!=="complete")return undefined;
   const owners=new Map((input.bindingVersions?.forGroupOwners??[]).map(owner=>[owner.elementId,owner]));
   const plans=new Map((input.bindingVersions?.immutableForGroups??[]).map(plan=>[plan.ownerStatementId,plan]));
@@ -102,6 +103,7 @@ export const nativeFrameLedger=(input:EvaluateDocumentInput,receipt:NativeSchedu
     }
   }
   const sparseCarryOwners=new Set(input.scalarExpressionPayload?.conditionalDependencyGraph?.moduleDemand?.carryPhases.map(phase=>phase.ownerElementId));
+  const generatedVersions=new Map<string,Map<string,string>>();
   for(const invocation of byId.values()){
     const template=input.elements.find(element=>element.id===invocation.enter.templateForGroupId);
     if(template?.type!=="forGroup")return undefined;
@@ -109,6 +111,11 @@ export const nativeFrameLedger=(input:EvaluateDocumentInput,receipt:NativeSchedu
     const owner=owners.get(invocation.enter.templateForGroupId);
     const plan=owner&&plans.get(owner.ownerStatementId);
     const expectedVersions=owner?versionsByOwner.get(owner.ownerStatementId)??new Map():new Map();
+    // Sparse caller-local slots are conditional on this iteration's demand.
+    // Check ownership here and require exact membership during range expansion.
+    const conditional=new Map<string,string>();
+    for(const [id,row] of expectedVersions)if(generatedBinding?.(row.bindingId))conditional.set(id,row.bindingId);
+    if(conditional.size)generatedVersions.set(invocation.enter.runtimeForGroupId,conditional);
     const expectedCarries=new Map<string,readonly {bindingId:string}[]>();
     if(plan?.carries.length)expectedCarries.set("scalar",plan.carries);
     if(plan?.geometryCarries?.length)expectedCarries.set("geometry",plan.geometryCarries);
@@ -143,7 +150,8 @@ export const nativeFrameLedger=(input:EvaluateDocumentInput,receipt:NativeSchedu
     for(const [ordinal,frame] of invocation.frames){
       const fields=frame.recordFields??[];
       if(fields.length!==recordFields.size||fields.some(field=>!equalFinite(field.evaluation.type,recordFields.get(field.bindingId))))return undefined;
-      if(ordinal>=invocation.enter.members.length||!equalFinite(new Set(frame.versions.keys()),new Set(expectedVersions.keys()))||
+      if(ordinal>=invocation.enter.members.length||[...frame.versions.keys()].some(id=>!expectedVersions.has(id))||
+        [...expectedVersions.keys()].some(id=>!conditional.has(id)&&!frame.versions.has(id))||
         !carriesMatch(frame.commits,false))return undefined;
     }
   }
@@ -190,5 +198,5 @@ export const nativeFrameLedger=(input:EvaluateDocumentInput,receipt:NativeSchedu
     publish(invocation.seeds.get("scalar"));
     for(const frame of invocation.frames.values())publish(frame.commits.get("scalar"));
   }
-  return {byId,byRuntime,latestVersions,frameBindings,finalCarries,generatedRows};
+  return {byId,byRuntime,generatedVersions,latestVersions,frameBindings,finalCarries,generatedRows};
 };

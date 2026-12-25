@@ -32,6 +32,7 @@ export const runtimeRangePublicationCensus=(input:EvaluateDocumentInput,native:E
   const frameByElementId=new Map<string,{runtimeForGroupId:string;ordinal:number}>();
   const rows:ForGroupGeneratedRow[]=[];
   const enabled=new Set([...sourceEnabled].filter(id=>!templates.has(id))),visible=new Set(sourceVisible);
+  const callerBranches=new Map<string,Map<string,string>>();
   const evaluatedTemplates=new Set<string>();
   const inactive=new Set<string>(),traceIds=new Set<string>();
   let invalidTrace=false;
@@ -139,7 +140,23 @@ export const runtimeRangePublicationCensus=(input:EvaluateDocumentInput,native:E
       const localMissed=new Set<string>(),decisions=new Map<string,"then"|"else">();
       const localEnvironment={...environment,...collectionResolver?.environmentFor(loop.iterationSourceOrder??0,bindings,scalarCaptures?.frameSnapshots.get(JSON.stringify([runtimeId,iterationIndex]))),lookupBinding:(id:string)=>bindings.get(id)??environment.lookupBinding(id)};
       const ordinaryFrame=demand?.ordinaryFrame(loop.id,memberIds!,
-        native.dependencyActivationSelections??new Map(),expression=>evaluateTypedExpression(expression,localEnvironment));
+        native.dependencyActivationSelections??new Map(),expression=>evaluateTypedExpression(expression,localEnvironment),
+        (controller,branch)=>{
+          if(branch===undefined){invalidTrace=true;return;}
+          const key=JSON.stringify([runtimeId,iterationIndex]);
+          const facts=callerBranches.get(key)??new Map<string,string>();
+          facts.set(controller,branch);
+          callerBranches.set(key,facts);
+        });
+      if(invalidTrace)return false;
+      const slots=ledger?.generatedVersions.get(runtimeId);
+      if(slots){
+        const frame=recorded?.frames.get(iterationIndex);
+        if(!frame||!ordinaryFrame){invalidTrace=true;return false;}
+        for(const [version,binding] of slots){
+          if(frame.versions.has(version)!==ordinaryFrame.has(`binding:${binding}`)){invalidTrace=true;return false;}
+        }
+      }
       const localValues=new Map([...native.computedScalarBindings??[],...bindings]);
       for(const member of members){
         if(!sourceEnabled.has(member.id))continue;
@@ -194,5 +211,5 @@ export const runtimeRangePublicationCensus=(input:EvaluateDocumentInput,native:E
     });
     if(expectedOrder.some(id=>id===undefined)||!equalFinite(expectedOrder,actual.map(row=>row.generatedElementId)))return {status:"mismatch" as const};
   }
-  return {status:"matched" as const,templates,generated,rows,enabled,visible,evaluatedTemplates,inactive,traceIds,frameByElementId};
+  return {status:"matched" as const,templates,generated,rows,enabled,visible,evaluatedTemplates,inactive,traceIds,frameByElementId,callerBranches};
 };

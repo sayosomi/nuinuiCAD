@@ -499,7 +499,8 @@ export const createModuleDemandExecution=(options:EvaluateElementsOptions,elemen
     // Ordinary children seed only the actual frame and selected statement branches.
     // The canonical projection follows value edges and skips sparse completion waits.
     ordinaryFrame:(owner:ElementId,templates:ReadonlySet<ElementId>,branches:ReadonlyMap<string,string>,
-      evaluate:(expression:TypedScalarExpression)=>import("@nuinuicad/nui-language").ScalarEvaluation)=>{
+      evaluate:(expression:TypedScalarExpression)=>import("@nuinuicad/nui-language").ScalarEvaluation,
+      recordBranch?:(controller:string,branch:string|undefined)=>void)=>{
       const selectedLoop = generatedQueryFrames.get(owner);
       if (!selectedLoop && (sparseElements.has(owner) || ![...templates].some(id => sparse.has(id)))) return;
       const seeds:string[]=[];
@@ -534,9 +535,16 @@ export const createModuleDemandExecution=(options:EvaluateElementsOptions,elemen
         if(frame.pendingControllerIds.size)for(const controller of typedDependencyControllerCandidates(graph,facts)){
           if(!controller.expression||!frame.pendingControllerIds.has(controller.controllerId)||facts.has(controller.controllerId))continue;
           const branch=typedDependencyScalarControllerBranch(evaluate(controller.expression),controller.branches);
-          if(branch)facts.set(controller.controllerId,branch);
+          if(branch){
+            facts.set(controller.controllerId,branch);
+            recordBranch?.(controller.controllerId,branch);
+          }
         }
-        if(before===facts.size)return frame.endpointIds;
+        if(before===facts.size){
+          // An unresolved caller guard cannot justify omitting a publication.
+          if(recordBranch)for(const id of frame.pendingControllerIds)recordBranch(id,undefined);
+          return frame.endpointIds;
+        }
       }
     },
     allowsGenerated:(owner:ElementId,template:ElementId,ordinal:number,path:readonly ForGroupGeneratedOccurrenceStep[],rows:readonly ForGroupGeneratedRow[],runtimeOwner=owner,ordinaryFrame?:ReadonlySet<string>)=>{
