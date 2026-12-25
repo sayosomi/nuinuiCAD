@@ -677,6 +677,9 @@ const graphForModulePoint = (document: LastGoodDslDocument, call: PointCall, bas
       if (runtime?.kind === "drawable") {
         if ((runtime.pointKey ?? null) !== slot) return null;
         pairs.set(target.runtimeElementId, { id: runtime.elementId, path: stage(runtime.stagePath) });
+      } else if (runtime?.kind === "geometryValue") {
+        if ((runtime.pointKey ?? null) !== slot) return null;
+        valuePairs.set(target.runtimeElementId, geometryValueOccurrenceKey(runtime.occurrence));
       }
     }
   } else {

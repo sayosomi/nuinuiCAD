@@ -193,6 +193,26 @@ it.each([
     "instance One = M(Base: (10, 20), h: 4)",
     "instance Two = M(Base: (30, 40), h: 8)"
   ], [[13, 24], [33, 48]]],
+  ["point parameter with mixed drawable and immutable callers", [
+    "module M(Base: point) {",
+    "  point Target = coordinate(x: Base#x + 3, y: Base#y + 4)",
+    "  export { Target: Target }",
+    "}",
+    "const First: point = coordinate(x: 10, y: 20)",
+    "point Second = coordinate(x: 30, y: 40)",
+    "instance One = M(Base: First)",
+    "instance Two = M(Base: Second)"
+  ], [[13, 24], [33, 44]]],
+  ["point parameter with two independent immutable callers", [
+    "module M(Base: point) {",
+    "  point Target = coordinate(x: Base#x + 3, y: Base#y + 4)",
+    "  export { Target: Target }",
+    "}",
+    "const First: point = coordinate(x: 10, y: 20)",
+    "const Second: point = coordinate(x: 30, y: 40)",
+    "instance One = M(Base: First)",
+    "instance Two = M(Base: Second)"
+  ], [[13, 24], [33, 44]]],
   ["indexed point collection", [
     "point P = coordinate(x: 10, y: 20)",
     "point Q = coordinate(x: 30, y: 40)",
