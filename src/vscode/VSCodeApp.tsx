@@ -1376,7 +1376,8 @@ export const VSCodeApp = ({ api }: { api: VscodeWebviewApi }) => {
     coordinatePointConversionRequestId?: number,
     sourceTextOverride?: string,
     graphAuthority?: VscodeCanvasGraphCommitAuthority,
-    releaseTarget?: CanvasDragReleaseTarget
+    releaseTarget?: CanvasDragReleaseTarget,
+    sourceBaseReference?:string
   ) => {
     const expectedDocumentVersion = latestHostDocumentVersionRef.current;
     if (expectedDocumentVersion === null || currentGraphIsEvaluationOnly(expectedDocumentVersion)) return false;
@@ -1447,6 +1448,7 @@ export const VSCodeApp = ({ api }: { api: VscodeWebviewApi }) => {
       } : {}),
       ...(operationId === undefined ? {} : { operationId }),
       ...(coordinatePointConversionRequestId === undefined ? {} : { coordinatePointConversionRequestId }),
+      ...(sourceBaseReference===undefined?{}:{coordinatePointConversionBaseReference:sourceBaseReference}),
       ...(sourceUpdate.kind === "model-patch" ? { splices: sourceUpdate.splices } : {})
     });
     return true;

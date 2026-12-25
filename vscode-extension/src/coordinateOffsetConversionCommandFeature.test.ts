@@ -145,7 +145,7 @@ it("#2640 uses a localized per-edit confirmation and treats dismissal as Cancel"
 it.each([
   { language: "en", issue: "caret", message: "Place it on the name or an argument" },
   { language: "ja", issue: "selection", message: "選択が点の宣言をまたいでいます" },
-  { language: "ja", issue: "wrong", message: "この点は XY オフセット点ではありません" },
+  { language: "ja", issue: "wrong", message: "座標点に変換できる offset(...) または polar(...)" },
   { language: "ja", issue: "base", message: "現在のスコープで基準点と式の参照関係を確認できません" },
   { language: "en", issue: "evaluation", message: "Runtime verification is unavailable" },
   { language: "en", issue: "mismatch", message: "Cannot verify matching geometry in the before and after evaluations" },

@@ -1,5 +1,5 @@
 import * as vscode from "vscode";
-import { planCoordinateOffsetConversion, planXyOffsetToPolar, type CompiledDslDocument, type CoordinateOffsetDirection } from "@nuinuicad/nui-language";
+import { planCoordinateOffsetConversion, type CompiledDslDocument, type CoordinateOffsetDirection } from "@nuinuicad/nui-language";
 import { proveCoordinateOffsetConversion, type ApproximatePolarProof } from "../../src/geometry/coordinateOffsetConversionProof";
 import type { RustEvaluationTransport } from "../../src/geometry/rustEvaluationRunner";
 import { conversionTicketFor, type GeometryConstConversionTicket } from "./geometryConstConversionCommandFeature";
@@ -22,19 +22,35 @@ export const polarConversionTicketFrom = (value: unknown): PolarConversionTicket
     typeof n === "number" && Number.isSafeInteger(n) && n >= 0) ? ticket as PolarConversionTicket : "malformed";
 };
 
-const confirmApproximatePolar = async (proof: ApproximatePolarProof, ja: boolean): Promise<boolean> => {
+export const confirmApproximatePolar = async (proof: ApproximatePolarProof, ja: boolean): Promise<boolean> => {
   const number = (value: number) => Object.is(value, -0) ? "-0" : String(value);
   const pair = ({ x, y }: { x: number; y: number }) => `(${number(x)}, ${number(y)})`;
-  const engineDelta = pair(proof.reference) === pair(proof.rust) ? "" :
-    ja ? `\n参照評価での変換後: ${pair(proof.reference)}` : `\nConverted in the reference evaluator: ${pair(proof.reference)}`;
-  const detail = ja
-    ? `移動量 (dx, dy): ${pair(proof.original)} → ${pair(proof.rust)}（実評価）${engineDelta}\n\n基準点は変えません。後で基準点を動かすと、丸めによる座標差や条件分岐に影響することがあります。`
-    : `Displacement (dx, dy): ${pair(proof.original)} → ${pair(proof.rust)} (runtime)${engineDelta}\n\nThe same base point is kept. Moving it later can change coordinates or conditional results because of rounding.`;
+  const engineDelta=pair(proof.reference)===pair(proof.rust)&&!proof.referenceOriginal?"":ja
+    ?`\n参照評価: ${pair(proof.referenceOriginal??proof.original)} → ${pair(proof.reference)}`
+    :`\nReference evaluator: ${pair(proof.referenceOriginal??proof.original)} → ${pair(proof.reference)}`;
+  const basis=proof.baseIntroduced?(ja?"選択した基準点への依存を新たに追加します。":"The selected base point becomes a new dependency."):
+    ja?"基準点は変えません。":"The same base point is kept.";
+  const detail=ja
+    ?`移動量 (dx, dy): ${pair(proof.original)} → ${pair(proof.rust)}（実評価）${engineDelta}\n\n${basis}後で基準点を動かすと、丸めによる座標差や条件分岐に影響することがあります。`
+    :`Displacement (dx, dy): ${pair(proof.original)} → ${pair(proof.rust)} (runtime)${engineDelta}\n\n${basis} Moving it later can change coordinates or conditional results because of rounding.`;
   const proceed = ja ? "近似で変換" : "Convert Approximately";
   return await vscode.window.showWarningMessage(
     ja ? "移動量が完全には一致しません。近似で変換しますか？" : "The displacements are not identical. Convert approximately?",
     { modal: true, detail }, proceed
   ) === proceed;
+};
+
+/** Confirmation is exclusive to the exact still-focused Source action.
+ * A temporary tab departure invalidates it even if focus later returns. */
+export const confirmApproximatePointSource=async(proof:ApproximatePolarProof,ja:boolean,editor:vscode.TextEditor,current:()=>boolean,canvasOrigin=false)=>{
+  const tabs=vscode.window.tabGroups,group=tabs?.activeTabGroup,tab=group?.activeTab;
+  let leftSourceTab=false;
+  const observe=()=>{leftSourceTab||=(!canvasOrigin&&vscode.window.activeTextEditor!==editor)||tabs?.activeTabGroup!==group||tabs?.activeTabGroup.activeTab!==tab;};
+  const tabChanges=tabs?.onDidChangeTabs(observe),groupChanges=tabs?.onDidChangeTabGroups(observe);
+  try{
+    if(!await confirmApproximatePolar(proof,ja))return "cancelled" as const;
+    return !leftSourceTab&&current()?"confirmed" as const:"stale" as const;
+  }finally{groupChanges?.dispose();tabChanges?.dispose();}
 };
 
 type Host = {
@@ -77,8 +93,8 @@ export const registerVscodeCoordinateOffsetConversionFeature = (host: Host) => {
         "no-point": "カーソル位置で変換する点を特定できません。点の名前か引数にカーソルを置いてください。",
         selection: "選択が点の宣言をまたいでいます。変換する点の宣言内にカーソルを置いてください。",
         "wrong-construction": direction === "to-coordinate"
-          ? "この点は XY オフセット点ではありません。「座標点に変換」は offset(...) で宣言した点に使ってください。"
-          : "この作り方の点は XY オフセットに変換できません。変換元の coordinate(...) の宣言を選んでください。",
+          ? "座標点に変換できる offset(...) または polar(...) の点を選択してください。"
+          : "変換元の coordinate(...)、offset(...)、polar(...) の異なる形式の点を選択してください。",
         base: "現在のスコープで基準点と式の参照関係を確認できません。基準点の参照と点の引数を確認してください。ソースは変更していません。",
         "cannot-prove": "変換前後で依存や形状を保てることを確認できません。基準点や、その点を使う式を確認してください。ソースは変更していません。",
         "polar-input": "角度・距離に直接変換するには、dx と dy を有限な数値リテラルにしてください。",
@@ -91,8 +107,8 @@ export const registerVscodeCoordinateOffsetConversionFeature = (host: Host) => {
         "no-point": "Cannot identify a point at the cursor. Place it on the name or an argument of the point to convert.",
         selection: "The selection crosses a point declaration boundary. Place the cursor inside the point to convert.",
         "wrong-construction": direction === "to-coordinate"
-          ? "This point is not an XY offset. Use Convert Point to Coordinate on a point declared with offset(...)."
-          : "This point construction cannot be converted to XY offset. Select a point declared with coordinate(...).",
+          ? "Use Convert Point to Coordinate on a point declared with offset(...) or polar(...)."
+          : "Select a point declared with coordinate(...), offset(...) or polar(...) in a different form.",
         base: "Cannot resolve the base point and expression references in this scope. Check the base reference and the point arguments. Source was not changed.",
         "cannot-prove": "Cannot verify that conversion preserves dependencies and geometry. Check the base point and expressions that use this point. Source was not changed.",
         "polar-input": "Direct angle/distance conversion requires finite numeric literals for dx and dy.",
@@ -120,9 +136,7 @@ export const registerVscodeCoordinateOffsetConversionFeature = (host: Host) => {
     const source = { normalizedSource: normalizedSourceFor(raw), sourceRevision: authority.sourceRevision };
     const caret = normalizedOffsetFromRaw(raw, captured.caret);
     const selectionAnchor = normalizedOffsetFromRaw(raw, anchor);
-    const proposal = direction === "to-polar"
-      ? planXyOffsetToPolar(source, authority.compiled, caret, selectionAnchor)
-      : planCoordinateOffsetConversion(source, authority.compiled, caret, selectionAnchor, direction);
+    const proposal=planCoordinateOffsetConversion(source,authority.compiled,caret,selectionAnchor,direction);
     const proofFailure = direction === "to-polar" ? "polar-proof" : "cannot-prove";
     if (proposal.status === "not-relative-coordinate") return current() ? proposal.status : "rejected";
     if (proposal.status !== "planned") {
@@ -155,25 +169,9 @@ export const registerVscodeCoordinateOffsetConversionFeature = (host: Host) => {
           : direction === "to-polar" ? "polar-runtime" : "runtime-mismatch");
       }
       if (typeof proof !== "string") {
-        // VS Code can retain activeTextEditor while a Canvas tab receives
-        // focus. Remember any departure even if the same Source returns
-        // before the user accepts the dialog.
-        const tabs = vscode.window.tabGroups;
-        const group = tabs?.activeTabGroup, tab = group?.activeTab;
-        let leftSourceTab = false;
-        const observe = () => {
-          leftSourceTab ||= host.activeSourceEditor() !== editor ||
-            tabs?.activeTabGroup !== group || tabs?.activeTabGroup.activeTab !== tab;
-        };
-        const tabChanges = tabs?.onDidChangeTabs(observe);
-        const groupChanges = tabs?.onDidChangeTabGroups(observe);
-        try {
-          if (!await confirmApproximatePolar(proof, ja)) return "rejected";
-          if (!await saved() || leftSourceTab) return fail("stale");
-        } finally {
-          groupChanges?.dispose();
-          tabChanges?.dispose();
-        }
+        const confirmation=await confirmApproximatePointSource(proof,ja,editor,active);
+        if(confirmation==="cancelled")return "rejected";
+        if(confirmation==="stale"||!await saved())return fail("stale");
       }
       const rangeFor = createVscodeRangeForNormalized(document, raw);
       const edits = proposal.plan.edits;

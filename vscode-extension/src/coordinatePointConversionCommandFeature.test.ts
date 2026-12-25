@@ -15,6 +15,7 @@ const mocks = vi.hoisted(() => ({
   activeTextEditor: undefined as TestEditor | undefined,
   textDocuments: [] as TestDocument[],
   evaluateCurrent: vi.fn(),
+  prove:vi.fn().mockResolvedValue("proven"),
   showErrorMessage: vi.fn(),
   showInformationMessage: vi.fn(),
   showQuickPick: vi.fn(),
@@ -76,6 +77,10 @@ vi.mock("vscode", () => ({
 // @ts-expect-error Vitest's runtime supports the virtual-module options used here.
 }), { virtual: true });
 
+// These tests own Host admission, interactions, cancellation, and edit
+// cardinality. The actual proof is separately exercised in the registered
+// real-Rust integration suite and this replacement never enters production.
+vi.mock("../../src/geometry/coordinateOffsetConversionProof",()=>({proveCoordinateOffsetConversion:mocks.prove}));
 vi.mock("./nativeQuickInput", () => ({
   nativeShowQuickPick: mocks.showQuickPick
 }));
@@ -107,10 +112,16 @@ type TestDocument = {
 
 type TestEditor = {
   document: TestDocument;
-  selection: { active: Cursor; start?: Cursor; end?: Cursor };
+  selection: { active:Cursor;anchor:Cursor;start?:Cursor;end?:Cursor };
+  readonly selections:readonly TestEditor["selection"][];
 };
 
 type Cursor = { line: number; character: number };
+const testEditorFor=(document:TestDocument,caret:Cursor):TestEditor=>({
+  document,selection:{active:caret,anchor:caret,start:caret,end:caret},
+  get selections(){return [this.selection];}
+});
+
 
 const documentFor = (source = "nui 1\n"): TestDocument => ({
   fileName: "/tmp/coordinate.nui",
@@ -165,6 +176,7 @@ afterEach(() => {
   mocks.applySplices.mockReset();
   mocks.textDocuments.length = 0;
   mocks.evaluateCurrent.mockReset();
+  mocks.prove.mockReset().mockResolvedValue("proven");
   mocks.acquireSession.mockReset();
   mocks.invalidateDocument.mockReset();
   mocks.closeDocument.mockReset();
@@ -180,7 +192,7 @@ describe("explicit coordinate Source conversion", () => {
     VSCODE_COORDINATE_POINT_CONVERSION_ANGLE_DISTANCE_COMMAND_ID
   ])("requests evaluation only when %s is invoked", async (id) => {
     const document = documentFor();
-    mocks.activeTextEditor = { document, selection: { active: { line: 1, character: 0 } } };
+    mocks.activeTextEditor = testEditorFor(document,{line:1,character:0});
     mocks.textDocuments.push(document);
     mocks.evaluateCurrent.mockResolvedValue(undefined);
     const feature = featureFor();
@@ -205,7 +217,7 @@ describe("explicit coordinate Source conversion", () => {
   const fixtureFor = (source = coordinateFixture) => {
     const document = documentFor(source);
     const caret = { line: 2, character: 7 };
-    const editor: TestEditor = { document, selection: { active: caret, start: caret, end: caret } };
+    const editor: TestEditor = testEditorFor(document,caret);
     mocks.activeTextEditor = editor;
     mocks.textDocuments.push(document);
     const compiled = compileFreshCanonicalText(source);
@@ -227,6 +239,21 @@ describe("explicit coordinate Source conversion", () => {
     });
     return { document, editor, compiled, evaluate, snapshotFor };
   };
+  it("#2918 rejects crossing selections and multiple selections before any Source write",async()=>{
+    const {editor,snapshotFor}=fixtureFor();
+    const feature=featureFor();
+    mocks.evaluateCurrent.mockImplementation(async(request:NuiRuntimeEvaluationRequest)=>snapshotFor(request));
+    const caret=editor.selection.active;
+    editor.selection={active:caret,anchor:{line:1,character:7}};
+    await mocks.commands.get(VSCODE_COORDINATE_POINT_CONVERSION_XY_COMMAND_ID)!();
+    expect(mocks.showQuickPick).not.toHaveBeenCalled();expect(mocks.applySplices).not.toHaveBeenCalled();
+    mocks.evaluateCurrent.mockClear();
+    Object.defineProperty(editor,"selections",{value:[editor.selection,editor.selection],configurable:true});
+    await mocks.commands.get(VSCODE_COORDINATE_POINT_CONVERSION_XY_COMMAND_ID)!();
+    expect(mocks.evaluateCurrent).not.toHaveBeenCalled();expect(mocks.applySplices).not.toHaveBeenCalled();
+    feature.dispose();
+  });
+
 
   it.each([VSCODE_COORDINATE_POINT_CONVERSION_XY_COMMAND_ID, VSCODE_COORDINATE_POINT_CONVERSION_ANGLE_DISTANCE_COMMAND_ID])(
     "#2161 refuses a proofless Canvas endpoint before starting evaluation: %s", async id => {
@@ -618,7 +645,7 @@ describe("explicit coordinate Source conversion", () => {
 
   it.each(["throws", "rejects"] as const)("#2074 contains an unavailable-evaluation notice that %s", async (failure) => {
     const document = documentFor();
-    mocks.activeTextEditor = { document, selection: { active: { line: 0, character: 0 } } };
+    mocks.activeTextEditor = testEditorFor(document,{line:0,character:0});
     mocks.textDocuments.push(document);
     mocks.evaluateCurrent.mockResolvedValue(undefined);
     const error = new Error("notification unavailable");
@@ -741,7 +768,7 @@ describe("explicit coordinate Source conversion", () => {
     const running = mocks.commands.get(VSCODE_COORDINATE_POINT_CONVERSION_XY_COMMAND_ID)!();
     await vi.waitFor(() => expect(completeRevalidation).toBeDefined());
     const moved = { line: 3, character: 8 };
-    editor.selection = { active: moved, start: moved, end: moved };
+    editor.selection = { active:moved,anchor:moved,start:moved,end:moved };
     for (const listener of mocks.selectionListeners) listener({ textEditor: editor });
     completeRevalidation();
     await running;
@@ -792,7 +819,7 @@ describe("explicit coordinate Source conversion", () => {
         const originalSelection = editor.selection;
         if (change === "caret") {
           const moved = {line:3,character:9};
-          editor.selection = {active:moved,start:moved,end:moved};
+          editor.selection = {active:moved,anchor:moved,start:moved,end:moved};
           for (const listener of mocks.selectionListeners) listener({textEditor:editor});
           editor.selection = originalSelection; // Returning to the same caret does not revive the old request.
         } else if (change === "editor") {
@@ -899,7 +926,7 @@ describe("explicit coordinate Source conversion", () => {
 
   it("#1914 does no session acquisition or runtime evaluation during ordinary Source interactions", async () => {
     const document = documentFor();
-    const editor = { document, selection: { active: { line: 1, character: 0 } } };
+    const editor = testEditorFor(document,{line:1,character:0});
     mocks.activeTextEditor = editor;
     mocks.textDocuments.push(document);
     mocks.evaluateCurrent.mockResolvedValue(undefined);
@@ -924,7 +951,7 @@ describe("explicit coordinate Source conversion", () => {
 
   it("fails closed before runtime evaluation for read-only, non-current, or unsupported Source", async () => {
     const document = documentFor();
-    const editor = { document, selection: { active: { line: 1, character: 0 } } };
+    const editor = testEditorFor(document,{line:1,character:0});
     const feature = featureFor();
     const run = mocks.commands.get(VSCODE_COORDINATE_POINT_CONVERSION_XY_COMMAND_ID)!;
     await run();

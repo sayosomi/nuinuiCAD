@@ -226,10 +226,10 @@ export {
 } from "./dsl/dslMoveElementToGroup";
 
 export {
-  canConvertOffsetToCoordinateAt,
+  sourcePointConversionAvailabilityAt, constantPointNumericAst, pointConversionNumericDefault, canConvertOffsetToCoordinateAt,
   planCoordinateOffsetConversion,
   moduleCoordinatePointStatementAt,
-  prepareModuleCoordinatePointOffset,
+  planAbsolutePointConversion,
   canConvertXyOffsetToPolarAt, formatPolarConversionNumber, isXyOffsetAt,
   planXyOffsetToPolar,
   type CoordinateOffsetConversionPlan,

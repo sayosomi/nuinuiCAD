@@ -4310,17 +4310,20 @@ export const activate = (
       canvasFreePointAtPointerFeature?.markCanvasEdit(message.operationId);
     }
     if (message.coordinatePointConversionRequestId !== undefined &&
-        (message.operationId === undefined || !handleCoordinatePointConversionCommitStart(
+        (message.operationId === undefined ||
+        (message.coordinatePointConversionBaseReference!==undefined&&message.mutationKind!=="model-patch")||
+        !await handleCoordinatePointConversionCommitStart(
           document,
           session.panel,
           message.coordinatePointConversionRequestId,
           message.operationId,
-          normalizedSourceFor(message.sourceText)
+          normalizedSourceFor(message.sourceText),
+          message.coordinatePointConversionBaseReference
         ))) {
       reject();
       return;
     }
-    if (candidateIsCurrent && !canvasSessionAndDocumentAreCurrent()) { reject(); return; }
+    if ((candidateIsCurrent||message.coordinatePointConversionRequestId!==undefined) && !canvasSessionAndDocumentAreCurrent()) { reject(); return; }
     let appliedVersion: number | undefined;
     const observeAppliedSource = (changed: vscode.TextDocument) => {
       if (appliedVersion === undefined && changed === document &&
@@ -6467,6 +6470,14 @@ export const activate = (
   const coordinatePointConversionFeature: VscodeCoordinatePointConversionFeature = registerVscodeCoordinatePointConversionFeature({
     sourceToOffset: coordinateOffsetConversionFeature.sourceToOffset,
     readModuleSourceAuthority: document => readSourceConversionAuthority(document, true),
+    readSourceAuthority: document => readSourceConversionAuthority(document),
+    graphAuthorityFor: document => {
+      const host = activeVscodeMultiDocumentHost();
+      if (!host || compilerFailuresByDocument.get(document)?.documentVersion === document.version) return null;
+      const authority = host.captureGraphScalarEvaluation(document);
+      return authority ? { ...authority, isCurrent: () => activeVscodeMultiDocumentHost() === host &&
+        compilerFailuresByDocument.get(document)?.documentVersion !== document.version && authority.isCurrent() } : null;
+    },
     sourceToPolar: coordinateOffsetConversionFeature.sourceToPolar,
     languageAnalysisSessionFor,
     rustProcessOwner,

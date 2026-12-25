@@ -231,7 +231,7 @@ describe("VS Code Refactor Code Action provider", () => {
       "  export { Target: Target }",
       "}", "instance One = M(Base: (10, 20))"
     ], 2, 17]
-  ] as const)("offers XY without angle-distance for a relative %s coordinate on explicit native Refactor",
+  ] as const)("offers XY and angle-distance for a finite relative %s coordinate on explicit native Refactor",
   async (_scope, rows, line, column) => {
     const lines = ["nui 1", ...rows];
     const rawSource = lines.join("\n");
@@ -255,7 +255,7 @@ describe("VS Code Refactor Code Action provider", () => {
     const explicit = await actionsFor(provider, document, "refactor.rewrite", vscode.CodeActionTriggerKind.Invoke);
     const commands = explicit.map(action => action.command?.command);
     expect(commands).toContain("nuinuiCAD.convertPointToXYOffset");
-    expect(commands).not.toContain("nuinuiCAD.convertPointToAngleDistanceOffset");
+    expect(commands).toContain("nuinuiCAD.convertPointToAngleDistanceOffset");
     expect(exact).toHaveBeenCalledTimes(1);
   });
 

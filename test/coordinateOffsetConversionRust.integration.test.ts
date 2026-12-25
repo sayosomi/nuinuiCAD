@@ -766,3 +766,53 @@ it("#2640 preserves an unchanged unrelated diagnosed error on the exact route", 
   expect(diagnostics(proposal.plan.candidate)).toEqual(["undefined-binding"]);
   expect(await proveCoordinateOffsetConversion(proposal.plan, rust.evaluateInput, () => true)).toBe("proven");
 });
+
+it.each(["to-coordinate","to-offset"] as const)("#2918 inverse polar %s independently checks 57 and 90 degrees with base movement",async direction=>{
+  for(const angle of [57,90])for(const baseX of [0,9007199254740992]){
+    const source=["nui 1",`point Base=coordinate(x: ${baseX},y:0)`,
+      `point Target=polar(from: Base, angle: ${angle}, distance: 5)`,
+      "point Reader=offset(from:Target,dx:1,dy:2)"].join("\n");
+    const changed=plan(source,direction);
+    expect(changed.candidate.spans.sourceMap.source).toContain(direction==="to-coordinate"?"Base#x":"from: Base");
+    const proof=await proveCoordinateOffsetConversion(changed,rust.evaluateInput,()=>true);
+    expect(proof==="proven"||typeof proof==="object").toBe(true);
+    const numeric=changed.pointPolar!;
+    expect(numeric.x).not.toBe(0);
+    if(angle===90)expect(Math.abs(numeric.x)).toBeLessThan(1e-14);
+    if(typeof proof!=="string"){
+      expect(proof.original.x).not.toBe(0);
+      expect(Math.abs(proof.rust.x-proof.original.x)).toBeLessThanOrEqual(1e-8);
+      expect(Math.abs(proof.reference.x-(proof.referenceOriginal??proof.original).x)).toBeLessThanOrEqual(1e-8);
+    }
+    // A huge base can absorb tiny displacement, but the independent
+    // displacement proof still has to produce the same classification.
+    const small=compileFreshCanonicalText(changed.candidate.spans.sourceMap.source.replace(`x: ${baseX},y:0`,"x: 0,y:0"),true);
+    if(small.status==="fatal")throw Error("Expected valid moved base");
+    const result=await evaluatePreparedRust(prepareRustEvaluation(small.doc.document.elements,buildEvaluationOptions({
+      compiledDocument:small.doc,evaluationLimitIndex:undefined})),rust.evaluateInput);
+    const target=[...result.computedGeometry.values()].find(row=>row.name==="Target");
+    expect(target).toMatchObject({kind:"point",x:numeric.x,y:numeric.y});
+  }
+});
+
+it("#2918 rejects a discrete branch change even when an approximate displacement is tiny",async()=>{
+  const source=["nui 1","point Base=coordinate(x:0,y:0)","point Target=offset(from:Base,dx:0,dy:5)",
+    "const Side: number = if (Target#x > 0) { 1 } else { 0 }",
+    "point Reader=coordinate(x:Side,y:0)"].join("\n");
+  const changed=plan(source,"to-polar");
+  expect(await proveCoordinateOffsetConversion(changed,rust.evaluateInput,()=>true)).toBe("runtime-mismatch");
+});
+
+it("#2918 rejects disappearance of a nonzero actual coordinate after addition to a base",async()=>{
+  const changed=plan(["nui 1","point Base=coordinate(x:-1.0000000000000002,y:0)",
+    "point Target=offset(from:Base,dx:1,dy:1)"].join("\n"),"to-polar");
+  const points=[];
+  for(const compiled of [changed.before,changed.candidate]){
+    const result=await evaluatePreparedRust(prepareRustEvaluation(compiled.document.elements,buildEvaluationOptions({
+      compiledDocument:compiled,evaluationLimitIndex:undefined})),rust.evaluateInput);
+    points.push([...result.computedGeometry.values()].find(row=>row.name==="Target"));
+  }
+  expect(points[0]).toMatchObject({x:-2.220446049250313e-16,y:1});
+  expect(points[1]).toMatchObject({x:0,y:1});
+  expect(await proveCoordinateOffsetConversion(changed,rust.evaluateInput,()=>true)).toBe("runtime-mismatch");
+});

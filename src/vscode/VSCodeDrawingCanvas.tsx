@@ -185,7 +185,7 @@ type VSCodeDrawingCanvasProps = {
   ) => boolean;
   canvasDragReleaseHostStatus?: CanvasDragReleaseHostStatus | null;
   onDiscardGeometryRelease?: (operationId: number) => void;
-  postCanvasCommit?: (operationId?: number, coordinatePointConversionRequestId?: number) => void;
+  postCanvasCommit?: (operationId?: number, coordinatePointConversionRequestId?: number, sourceText?:string, graphAuthority?:undefined, releaseTarget?:undefined, sourceBaseReference?:string) => void;
   layerViewFrame?: VscodeCanvasFrameIdentity | null;
   draftLayerViewOverrides?: ReadonlyMap<string, CanvasLayerViewOverride>;
   onDraftLayerViewEvaluated?: (documentVersion: number, identity: VscodeCanvasFeedbackGraphIdentity,
@@ -2223,7 +2223,7 @@ export const VSCodeDrawingCanvas = forwardRef<VSCodeDrawingCanvasHandle, VSCodeD
       api: vscodeWebviewApi(),
       currentContextFor: currentCoordinatePointConversionContext,
       currentAuthorityFor: currentCoordinatePointConversionAuthorityFor ?? currentReferencePickAuthorityFor,
-      postCanvasCommit: postCanvasCommit ?? (() => undefined),
+      postCanvasCommit: (operationId,requestId,baseReference)=>postCanvasCommit?.(operationId,requestId,undefined,undefined,undefined,baseReference),
       presentation: canvasPresentationAdapter,
       currentSelectionGeneration,
       canStart: () => !compilerEditingBlocked && !staleCanvasPresentation && !coordinatePointCreationActive && !(
