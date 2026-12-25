@@ -174,6 +174,7 @@ impl ScalarMutationResolver<'_> {
             mapped_member_index: None,
             runtime_generation: None,
         };
+        state.actual_reads.geometry_slot(&occurrence);
         state.computed_geometry_values.insert(
             occurrence.clone(),
             geometry_builtin_runtime_target_value(value),
@@ -2188,6 +2189,7 @@ fn capture_geometry_collection_node(
             if !seen_value_ids.insert(collection_value_id.clone()) {
                 return None;
             }
+            state.actual_reads.read("binding", collection_value_id);
             let captured = nodes.get(collection_value_id).and_then(|source_node| {
                 capture_geometry_collection_node(
                     source_node,
@@ -2257,6 +2259,7 @@ fn capture_geometry_collection_node(
                     if !seen_value_ids.insert(value_id.clone()) {
                         return None;
                     }
+                    state.actual_reads.read("binding", value_id);
                     let captured = nodes.get(value_id).and_then(|source_node| {
                         capture_geometry_collection_node(
                             source_node,

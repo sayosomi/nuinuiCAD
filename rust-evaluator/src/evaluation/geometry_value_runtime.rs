@@ -1490,7 +1490,7 @@ fn target_point(
         );
     }
     if let Some(occurrence) = &target.geometry_value_occurrence {
-        let geometry = state.computed_geometry_values.get(occurrence)?;
+        let geometry = state.read_geometry_value(occurrence)?;
         return point_from_geometry_value(geometry, target.point_key.as_deref(), state);
     }
     let geometry = super::selected_transformation_geometry(
@@ -1532,7 +1532,7 @@ fn point_from_input_target(
             point_key,
             ..
         } => {
-            let geometry = state.computed_geometry_values.get(occurrence)?;
+            let geometry = state.read_geometry_value(occurrence)?;
             point_from_geometry_value(geometry, point_key_override.or(point_key.as_deref()), state)
         }
         GeometryInputTarget::GeometryValueMap {
@@ -1540,7 +1540,7 @@ fn point_from_input_target(
             point_key,
             ..
         } => {
-            let geometry = state.computed_geometry_values.get(occurrence)?;
+            let geometry = state.read_geometry_value(occurrence)?;
             point_from_geometry_value(geometry, point_key_override.or(point_key.as_deref()), state)
         }
         GeometryInputTarget::CollectionValue { .. }
@@ -1670,7 +1670,7 @@ fn target_geometry(
             .cloned(),
             GeometryInputTarget::GeometryValue { occurrence, .. }
             | GeometryInputTarget::GeometryValueMap { occurrence, .. } => {
-                state.computed_geometry_values.get(occurrence).cloned()
+                state.read_geometry_value(occurrence).cloned()
             }
             GeometryInputTarget::Coordinate { .. }
             | GeometryInputTarget::CollectionValue { .. }
@@ -1681,8 +1681,7 @@ fn target_geometry(
         };
     }
     if let Some(occurrence) = &target.geometry_value_occurrence {
-        state.actual_reads.geometry(occurrence);
-        state.computed_geometry_values.get(occurrence).cloned()
+        state.read_geometry_value(occurrence).cloned()
     } else {
         super::selected_transformation_geometry(
             state,

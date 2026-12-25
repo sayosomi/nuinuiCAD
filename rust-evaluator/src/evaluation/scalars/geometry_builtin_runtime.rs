@@ -293,8 +293,7 @@ pub(crate) fn resolve_geometry_builtin_target_with_mode(
         return Err(GeometryBuiltinRuntimeError::Unavailable);
     }
     if let Some(occurrence) = &target.geometry_value_occurrence {
-        state.actual_reads.geometry(occurrence);
-        let Some(geometry) = state.computed_geometry_values.get(occurrence) else {
+        let Some(geometry) = state.read_geometry_value(occurrence) else {
             return Err(GeometryBuiltinRuntimeError::Unavailable);
         };
         if let Some(point_key) = target.point_key.as_deref() {

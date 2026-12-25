@@ -2363,11 +2363,29 @@ fn transformation_synthetic_element(
     })
 }
 
+impl EvaluationState {
+    fn read_geometry_collection(
+        &self,
+        id: &str,
+    ) -> Option<&std::sync::Arc<types::GeometryInputCollectionNode>> {
+        self.actual_reads.read("binding", id);
+        self.geometry_collection_nodes.get(id)
+    }
+
+    // A value lookup consumes its exact occurrence, including when reached
+    // through a binder, point projection or selected collection member.
+    fn read_geometry_value(&self, occurrence: &GeometryValueOccurrence) -> Option<&Value> {
+        self.actual_reads.geometry(occurrence);
+        self.computed_geometry_values.get(occurrence)
+    }
+}
+
 pub(crate) fn selected_transformation_geometry<'a>(
     state: &'a EvaluationState,
     element_id: &str,
     stage_path: Option<&[String]>,
 ) -> Option<&'a Value> {
+    state.actual_reads.read("element", element_id);
     match stage_path {
         None => state.computed_geometry.get(element_id),
         Some(path) if path.is_empty() || (path.len() == 1 && path[0] == "final") => {
@@ -6362,6 +6380,9 @@ fn evaluate_document_input_with_graph_carry<const GRAPH_REQUEST: bool>(
                     .map(str::to_owned)
                     .unwrap_or_else(|| format!("binding:iteration:{id}"));
                 while let Some(demand) = module_demand_execution.as_ref() {
+                    // These probes schedule prerequisites for multiple frames.
+                    // The executing seed, next or reader owns the actual read.
+                    let _probes = state.actual_reads.suspend();
                     let pending = demand.pending_frame_controllers(&id);
                     let pending_indices_for_frame = demand.pending_frame_indices(&id);
                     let seed_controllers = demand.pending_seed_controllers(&id);

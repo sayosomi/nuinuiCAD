@@ -206,11 +206,7 @@ pub(crate) fn resolve_geometry_collection_iteration_member(
 ) -> Result<GeometryInputTarget, String> {
     // Clone the shared node handle so its immutable compiled tree remains in
     // evaluator state while a selected map member materializes mutably.
-    let Some(node) = state
-        .geometry_collection_nodes
-        .get(collection_value_id)
-        .cloned()
-    else {
+    let Some(node) = state.read_geometry_collection(collection_value_id).cloned() else {
         return Err("evaluation-collection-index-unavailable".to_owned());
     };
     resolve_geometry_collection_node_member(
@@ -234,11 +230,7 @@ pub(crate) fn resolve_geometry_collection_endpoint_member(
     index: usize,
     current_source_order: Option<f64>,
 ) -> Result<GeometryInputTarget, String> {
-    let Some(node) = state
-        .geometry_collection_nodes
-        .get(collection_value_id)
-        .cloned()
-    else {
+    let Some(node) = state.read_geometry_collection(collection_value_id).cloned() else {
         return Err("evaluation-collection-index-unavailable".to_owned());
     };
     resolve_geometry_collection_endpoint_node_member(
@@ -314,8 +306,7 @@ fn resolve_geometry_collection_endpoint_node_member(
                 return Err("evaluation-collection-index-unavailable".to_owned());
             }
             let result = state
-                .geometry_collection_nodes
-                .get(collection_value_id)
+                .read_geometry_collection(collection_value_id)
                 .cloned()
                 .ok_or_else(|| "evaluation-collection-index-unavailable".to_owned())
                 .and_then(|source_node| {
@@ -359,8 +350,7 @@ fn resolve_geometry_collection_endpoint_node_member(
                         return Err("evaluation-collection-index-unavailable".to_owned());
                     }
                     let selected = state
-                        .geometry_collection_nodes
-                        .get(value_id)
+                        .read_geometry_collection(value_id)
                         .cloned()
                         .ok_or_else(|| "evaluation-collection-index-unavailable".to_owned())?;
                     let result = resolve_geometry_collection_endpoint_node_member(
@@ -569,8 +559,7 @@ fn resolve_geometry_collection_node_member(
                 return Err("evaluation-collection-index-unavailable".to_owned());
             }
             let result = state
-                .geometry_collection_nodes
-                .get(collection_value_id)
+                .read_geometry_collection(collection_value_id)
                 .cloned()
                 .ok_or_else(|| "evaluation-collection-index-unavailable".to_owned())
                 .and_then(|source_node| {
@@ -618,8 +607,7 @@ fn resolve_geometry_collection_node_member(
                             return Err("evaluation-collection-index-unavailable".to_owned());
                         }
                         state
-                            .geometry_collection_nodes
-                            .get(value_id)
+                            .read_geometry_collection(value_id)
                             .cloned()
                             .ok_or_else(|| "evaluation-collection-index-unavailable".to_owned())?
                     }
@@ -1786,8 +1774,7 @@ fn materialize_collection_node_with_seen(
                 return Err("evaluation-collection-index-unavailable".to_owned());
             }
             let result = state
-                .geometry_collection_nodes
-                .get(collection_value_id)
+                .read_geometry_collection(collection_value_id)
                 .cloned()
                 .ok_or_else(|| "evaluation-collection-index-unavailable".to_owned())
                 .and_then(|source_node| {
@@ -2308,11 +2295,7 @@ fn materialize_target(
                 }
             }
             if members.is_empty() {
-                if let Some(value) = state
-                    .geometry_collection_nodes
-                    .get(collection_value_id)
-                    .cloned()
-                {
+                if let Some(value) = state.read_geometry_collection(collection_value_id).cloned() {
                     if contains_deferred_geometry_value_map(
                         value.as_ref(),
                         state,
@@ -2343,10 +2326,7 @@ fn materialize_target(
                     current_source_order,
                     false,
                 );
-            } else if let Some(value) = state
-                .geometry_collection_nodes
-                .get(collection_value_id)
-                .cloned()
+            } else if let Some(value) = state.read_geometry_collection(collection_value_id).cloned()
             {
                 materialize_collection_node(
                     value.as_ref(),
@@ -2624,7 +2604,6 @@ pub(crate) fn resolve_geometry_input_target(
             stage_path,
             ..
         } => {
-            state.actual_reads.read("element", element_id);
             let source =
                 super::selected_transformation_geometry(state, element_id, stage_path.as_deref())?;
             project_geometry_input_point(source, point_key.as_deref(), state)
@@ -2634,8 +2613,7 @@ pub(crate) fn resolve_geometry_input_target(
             point_key,
             ..
         } => {
-            state.actual_reads.geometry(occurrence);
-            let source = state.computed_geometry_values.get(occurrence)?;
+            let source = state.read_geometry_value(occurrence)?;
             project_geometry_input_point(source, point_key.as_deref(), state)
         }
         GeometryInputTarget::Coordinate { anchor } => Some(anchor.clone()),
@@ -2683,7 +2661,7 @@ fn geometry_for_target(state: &EvaluationState, target: &GeometryInputTarget) ->
         } => super::selected_transformation_geometry(state, element_id, stage_path.as_deref())
             .cloned(),
         GeometryInputTarget::GeometryValue { occurrence, .. } => {
-            state.computed_geometry_values.get(occurrence).cloned()
+            state.read_geometry_value(occurrence).cloned()
         }
         GeometryInputTarget::GeometryValueMap { .. }
         | GeometryInputTarget::Coordinate { .. }
