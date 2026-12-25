@@ -424,6 +424,9 @@ export const createModuleDemandExecution=(options:EvaluateElementsOptions,elemen
       return !sparse||endpointDemanded(`transformation-recipe:recipe:${recipe.id}`);
     },
     allowsGenerated:(owner:ElementId,template:ElementId,ordinal:number,path:readonly ForGroupGeneratedOccurrenceStep[],rows:readonly ForGroupGeneratedRow[],runtimeOwner=owner)=>{
+      // An indexed consumer does not make an ordinary loop sparse. Its
+      // other statements can feed later carry commits, including nested loops.
+      if (!sparseElements.has(owner)) return true;
       if(frameDemands.has(runtimeOwner))return frameDemands.get(runtimeOwner)!.get(ordinal)?.has(`element:${template}`)===true;
       let nestedCandidate=false;
       for(const request of nestedFrames){

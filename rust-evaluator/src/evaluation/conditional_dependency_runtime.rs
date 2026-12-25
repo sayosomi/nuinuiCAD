@@ -2369,7 +2369,8 @@ impl ConditionalDependencyGraph {
         }
         let mut reverse: HashMap<String, Vec<&ConditionalDependencyEndpoint>> = HashMap::new();
         for edge in self.edges.iter().filter(|edge| {
-            edge_is_active(edge, branch_selections)
+            edge.module_completion != Some(ModuleCompletionDependency::SnapshotReader)
+                && edge_is_active(edge, branch_selections)
                 && allows_endpoint(
                     &edge.from.kind,
                     &edge.from.id,

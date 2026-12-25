@@ -1391,3 +1391,109 @@ if (Choose){
     }
   }
 });
+
+const carryCases = [
+  ["7", "if (i>0) { Available } else { 9 }", [7,9,null]],
+  ["7", "if (i>0) { 9 } else { Available }", [7,null,9]],
+  ["7", "Available", [7,null,null]],
+  ["Available", "9", [null,9,9]],
+  ["if (1>0) { Available } else { 9 }", "9", [null,9,9]],
+  ["Available", "acc", [null,null,null]],
+  ["7", "peer", [7,null,9]],
+  ["7", "9", [7,9,9]],
+] as const;
+
+const typedCarryCases = ["point","number[]","point[]"].flatMap(type => [
+  { type, seed:"Bad", next:"Clean", expected:[null,9,9] },
+  { type, seed:"Clean", next:"Bad", expected:[9,null,null] },
+  { type, seed:"Bad", next:"acc", expected:[null,null,null] },
+  { type, seed:"Clean", next:"peer", expected:[9,null,9] },
+]);
+it.each([
+  ...carryCases.flatMap(([seed,next,expected]) => (next === "peer" || seed.startsWith("if") ? ["aliases"] : ["direct","aliases"]).map(mode => ({
+    type: "number", mode, seed, next, expected
+  }))),
+  { type:"number", seed:"7", next:"inner", expected:[7,null,9] },
+  { type:"point", seed:"Clean", next:"if (i>0) { Bad } else { Clean }", expected:[9,9,null] },
+  { type:"number[]", seed:"Clean", next:"Cells", expected:[9,null,9] },
+  { type:"point", seed:"Clean", next:"coordinate(x:if (i>0) { 9 } else { Available },y:0)", expected:[9,null,9] },
+  { type:"point", seed:"Clean", next:"coordinate(x:if (i>0) { Available } else { 9 },y:0)", expected:[9,9,null] },
+  ...typedCarryCases
+].map(row => ({ mode: "aliases", ...row })))("#2941 temporal carry $mode $type $seed → $next", async ({type,seed,next,expected,mode}) => {
+  const direct = mode === "direct";
+  const access = (name: string) => name + (type.endsWith("[]") ? "[idx]" : "") + (type.startsWith("point") ? "#x" : "");
+  const setup = direct ? "" : type === "number" ? `const Seed:number=${seed}` :
+    type === "number[]" ? "const Bad:number[]=[Available]\nconst Clean:number[]=[9]" :
+    type === "point" ? "point Bad=coordinate(x:Available,y:0)\npoint Clean=coordinate(x:9,y:0)" :
+    `point P=coordinate(x:Available,y:0)
+point Q=coordinate(x:9,y:0)
+const Bad:point[]=[P,Q]
+const Clean:point[]=[Q,P]`;
+  const consumer = (name: string, binding: string, alias: string) => {
+    if (direct) return `point ${name}=coordinate(x:${binding},y:0)`;
+    if (type === "point[]") return `point ${name}=offset(from:${binding}[0],dx:0,dy:0)`;
+    return `const ${alias}:number=${access(binding)}\npoint ${name}=coordinate(x:${alias},y:0)`;
+  };
+  const source = `nui 1
+module M(good:number,bad:number){
+ const Good:number=good
+ const Wrong:number=bad
+ export {Good,Wrong}
+}
+instance I=M(good:3,bad:1/0)
+instance J=M(good:11,bad:0)
+const Available:number=I.Good
+const idx:number=0
+${setup}
+for i in range(min:0,max:1,step:1) carry acc:${type}=${!direct && type === "number" ? "Seed" : seed} ${direct ? "" : `carry peer:${type}=${type === "number" ? "Available" : "Bad"}`} {
+ ${direct ? "" : `next peer=${type === "number" ? "9" : "Clean"}`}
+ ${next === "inner" ? `for j in range(min:0,max:1,step:1) carry inner:number=acc {
+   point InnerRead=coordinate(x:inner,y:0)
+   next inner=if (j>0) { peer } else { 13 }
+ }` : ""}
+ ${next === "Cells" ? `const Cell:number=if (i>0) { 9 } else { Available }
+ const Cells:number[]=[Cell,Available]` : ""}
+ next acc=${next}
+ ${consumer("Read", "acc", "Now")}
+}
+point Zero=coordinate(x:Read[0]#x,y:0)
+point One=coordinate(x:Read[1]#x,y:0)
+${consumer("Escape", "acc", "Final")}
+point Copy=coordinate(x:Escape#x,y:0)
+${direct ? "point Independent=coordinate(x:9,y:0)" : consumer("Independent", "peer", "Second")}
+point Other=coordinate(x:J.Good,y:0)
+point Control=coordinate(x:I.Good+4,y:0)
+const Choose:boolean=Control#x>0
+if (Choose){
+ point Fails=coordinate(x:I.Wrong,y:0)
+}`;
+  const compilation = compileFreshCanonicalText(source, true, true);
+  expect(compilation.currentCompiled.diagnostics).toEqual([]);
+  const compiled = compilation.doc;
+  expect(compiled.diagnostics).toEqual([]);
+  if (!isLastGoodDslDocument(compiled)) throw Error("invalid fixture");
+  const elements = compiled.document.elements;
+  const id = (name: string) => elements.find(e => e.name === name)!.id;
+  const options = { ...buildEvaluationOptions({ compiledDocument: compiled }),
+    calculationOnlyModuleIds: new Set([id("I"), id("J")]) };
+  const prepared = prepareRustEvaluation(elements, options);
+  expect(prepared.rustEligible).toBe(true);
+  for (const [engine, result] of [
+    ["TS", evaluateElements(elements, options)],
+    ["Rust", await evaluatePreparedRust(prepared, rust.evaluateInput)]
+  ] as const) {
+    expect(result.errors.some(e => e.elementId === id("I")), engine).toBe(true);
+    const rows = (name: string) => result.forGroupGeneratedRows
+      .filter(row => row.templateElementId === id(name))
+      .map(row => {
+        const point = result.computedGeometry.get(row.generatedElementId);
+        return point?.kind === "point" ? point.x : null;
+      });
+    expect.soft(rows("Read"), engine).toEqual(expected.slice(0, 2));
+    if (next === "inner") expect.soft(rows("InnerRead"), engine).toEqual([7, 13, null, 13]);
+    expect.soft(["Zero","One","Escape","Copy","Independent","Other","Control","Fails"].map(name => {
+      const point = result.computedGeometry.get(id(name));
+      return point?.kind === "point" ? point.x : null;
+    }), engine).toEqual([...expected, expected[2], 9, 11, null, null]);
+  }
+});

@@ -2265,6 +2265,7 @@ fn materialize_target(
             members,
             value,
         } => {
+            state.actual_reads.read("binding", collection_value_id);
             if current_source_order.is_some_and(|source_order| {
                 *target_source_order > source_order
                     || (!allow_equal_source_order && *target_source_order == source_order)
@@ -2376,6 +2377,15 @@ fn materialize_target(
                     | GeometryInputTarget::ForGroupOccurrence { .. }
             ) {
                 return Err("evaluation-collection-index-invalid".to_owned());
+            }
+            match &selected {
+                GeometryInputTarget::Drawable { element_id, .. } => {
+                    state.actual_reads.read("element", element_id)
+                }
+                GeometryInputTarget::GeometryValue { occurrence, .. } => {
+                    state.actual_reads.geometry(occurrence)
+                }
+                _ => {}
             }
             Ok(vec![selected])
         }
