@@ -1354,6 +1354,13 @@ export const typedDependencyControllerCandidates = (
     branches: Set<string>;
     prerequisites: Set<string>;
   }>();
+  const controllerPrerequisites = new Map<string, TypedDependencyEdge[]>();
+  for (const edge of graph.edges) {
+    const key = endpointId(edge.from);
+    const list = controllerPrerequisites.get(key) ?? [];
+    list.push(edge);
+    controllerPrerequisites.set(key, list);
+  }
   for (const edge of graph.edges) {
     const guards = edge.activation?.guards ?? [];
     guards.forEach((guard, guardIndex) => {
@@ -1374,7 +1381,7 @@ export const typedDependencyControllerCandidates = (
       // for the completed Module containing it).
       if (candidate.sourceEndpointId !== endpointId(edge.from)) return;
       candidate.branches.add(guard.branch);
-      for (const prerequisite of graph.directByEndpointId.get(endpointId(edge.from))??[]) {
+      for (const prerequisite of controllerPrerequisites.get(endpointId(edge.from)) ?? []) {
         const prerequisiteGuards = prerequisite.activation?.guards ?? [];
         if (!activationPathMatches(prerequisiteGuards, prefix)) continue;
         if (!allowsPrerequisite(prerequisite)||!typedDependencyEdgeIsActive(prerequisite, branchSelections)) continue;
@@ -2424,7 +2431,6 @@ export const buildTypedDependencyGraph = ({
       return;
     }
     const phase=createPhase(index);
-    addReadiness();
     add({...common,to:phase.access},namespace);
   };
   const addScalarCollectionRead=(from:TypedDependencyEndpoint,read:ScalarCollectionRead,guards:readonly TypedDependencyActivationGuard[],namespace?:string)=>{
