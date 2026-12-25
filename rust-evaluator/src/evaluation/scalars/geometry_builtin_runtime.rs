@@ -192,20 +192,7 @@ pub(crate) fn selected_geometry<'a>(
     element_id: &str,
     stage_path: Option<&[String]>,
 ) -> Option<&'a Value> {
-    match stage_path {
-        None => state.computed_geometry.get(element_id),
-        Some(path) if path.is_empty() || (path.len() == 1 && path[0] == "final") => {
-            state.computed_geometry.get(element_id)
-        }
-        Some(path) if path.len() == 1 && path[0] == "base" => {
-            state.base_transformation_geometry.get(element_id)
-        }
-        Some(path) => state.transformation_stage_geometry.get(&format!(
-            "{}\u{0}*\u{0}{}",
-            element_id,
-            path.join(".")
-        )),
-    }
+    crate::evaluation::selected_transformation_geometry(state, element_id, stage_path)
 }
 
 pub(crate) fn resolve_geometry_builtin_target(

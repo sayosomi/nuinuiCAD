@@ -1,3 +1,5 @@
+import { transformationStageKey } from "@nuinuicad/nui-language";
+
 // Publication receipts only. Never request a value or evaluate a selector here.
 export class ActualReads {
   readonly inputs = new Map<string, Set<string>>();
@@ -7,6 +9,16 @@ export class ActualReads {
   readonly geometryCarryOwners = new Set<string>();
   private next = 0;
   owner?: string;
+
+  // The construction and its selected publication can fail independently.
+  stage(id: string, path?: readonly string[]) {
+    this.read(`element:${id}`);
+    this.read(ActualReads.stageEndpoint(id, path));
+  }
+
+  static stageEndpoint(id: string, path?: readonly string[]) {
+    return `geometry-stage:${transformationStageKey(id, undefined, path?.length ? path : ["final"])}`;
+  }
 
   frame() { return ++this.next; }
 

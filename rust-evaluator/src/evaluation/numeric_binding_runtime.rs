@@ -1597,6 +1597,7 @@ fn apply_numeric_bindings_with_inspection<const OBSERVE_LEGACY: bool>(
         let mut expression = current.to_owned();
         let mut entry_failed = false;
         for reference in entry.references.iter().rev() {
+            state.actual_reads.read("binding", &reference.binding_id);
             let evaluation = resolver.resolve_binding(&reference.binding_id, state);
             let value = match evaluation {
                 ScalarEvaluation::Ok {
