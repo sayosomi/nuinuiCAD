@@ -7209,6 +7209,99 @@ it.each(["lower-pick","upper-pick","copy-pick","dot-pick","again-pick","head-exc
   }
 }));
 
+it.each(["rhs-pick","shorthand-pick","view-pick","view-endpoint-pick","view-whole-pick","public-pick","alias-excluded","rhs-cancel","shorthand-version","view-selection","rhs-dependency","view-dependency"])(
+  "#3073 registered export and nominal view reference (%s)", withRegisteredHostProof(async mode => {
+  const folder=await mkdtemp(join(realpathSync(tmpdir()),"nui-3073-saved-"));
+  const path=join(folder,"pattern.nui"),library=join(folder,"library.nui");
+  const provider=["nui 1","export module Provider() {","namespace G {","line Edge=segment(start:(0,0),end:(50,0))","}",
+    "point Tip=coordinate(x:3,y:4)","export { PublicEdge: G::Edge, Tip }","}"].join("\n");
+  const source=["nui 1",'import "./library.nui" as lib',"module M() {","namespace G {","instance Seed=lib::Provider()",
+    "line Edge=from(source:Seed.PublicEdge)","}","point Tip=coordinate(x:7,y:8)","line Edge=segment(start:(100,100),end:(110,100))",
+    "export { Alias: G::Edge, Tip, const Pure:point=coordinate(x:2,y:3) }","}",
+    "module C(src: instance lib::Provider) {","namespace Inner {","point Tip=coordinate(x:8,y:8)",
+    "point Read=offset(from:src.Tip,dx:1,dy:0)","point End=offset(from:src.PublicEdge#end,dx:1,dy:0)","}","}",
+    "instance One=M()","instance A=lib::Provider()","instance B=lib::Provider()","instance UseA=C(src:A)","instance UseB=C(src:B)",
+    "path ExternalRead=from(source:One.Alias)"].join("\n");
+  let context:ReturnType<typeof setup>|undefined;
+  try {
+    await writeFile(path,source);await writeFile(library,provider);
+    const doc=documentFor(path,`file://${path}`,source);doc.languageId="nui";
+    const editor=editorFor(doc);
+    const rhs=mode.startsWith("rhs"), shorthand=mode.startsWith("shorthand"), pub=mode.startsWith("public"),
+      excluded=mode.startsWith("alias"), endpoint=mode.startsWith("view-endpoint")||mode.startsWith("view-whole"),
+      whole=mode.startsWith("view-whole"), viewMember=!(rhs||shorthand||pub||excluded);
+    const token=rhs?"G::Edge":shorthand?"Tip":pub?"One.Alias":excluded?"Alias":endpoint?"src.PublicEdge#end":"src.Tip";
+    const offset=shorthand?source.indexOf("G::Edge, Tip,")+"G::Edge, ".length:source.indexOf(token);
+    const expected=rhs?["::G::Edge","G::Edge"]:shorthand?["::Tip","Tip"]:pub?["::One.Alias","One.Alias"]:
+      endpoint?["src.PublicEdge#end","src.PublicEdge"]:["src.Tip"];
+    const chosen=whole?expected[1]!:expected[0]!;
+    const at=doc.positionAt(offset+Math.floor(token.length/2));
+    editor.selection={anchor:at,active:at,start:at,end:at};editor.selections=[editor.selection];
+    context=setup(false,editor,[doc],undefined,undefined,activateProductionEntry);
+    const host=(await import("./multiDocumentHost")).activeVscodeMultiDocumentHost()!;
+    const before=await waitForRegisteredSourceDiagnostics(host,doc,source);
+    expect(before.owner==="multi-document"?before.snapshot.diagnostics:before).toEqual([]);
+    const original=(await host.languageSemanticSnapshotFor(doc as unknown as vscode.TextDocument))!.compiled;
+    expect(original.diagnostics).toEqual([]);
+    const originalAnalysis=original.moduleSemanticAnalysis??original.sourceSemanticAnalysis!;
+    const exportTarget=originalAnalysis.definitions.find(row=>row.name==="M")?.exports.find(row=>row.name===(rhs?"Alias":"Tip"));
+    const originalView=originalAnalysis.definitions.find(row=>row.name==="C")?.bodyStatements.flatMap(body=>body.geometryReferences)
+      .find(site=>site.reference.source===token)?.reference.target;
+    const version=doc.version, commands=mocks.executeCommand.mock.calls.length;
+    mocks.writeReferenceClipboard.mockClear();mocks.showQuickPick.mockClear();
+    mocks.showQuickPick.mockImplementation(async(items:readonly {text?:string}[])=>{
+      expect(items.flatMap(x=>x.text?[x.text]:[])).toEqual(expected);
+      if(mode.endsWith("dependency"))await writeFile(library,provider.replace("50,0","52,0"));
+      if(mode.endsWith("version"))doc.version++;
+      if(mode.endsWith("selection")){
+        const beginning=doc.positionAt(0);
+        editor.selection={anchor:beginning,active:beginning,start:beginning,end:beginning};editor.selections=[editor.selection];
+      }
+      return mode.endsWith("cancel")?undefined:items.find(item=>item.text===chosen);
+    });
+    await commandHandlerFor("nuinuiCAD.copySourceGeometryReference")!();
+    expect(mocks.showQuickPick).toHaveBeenCalledTimes(excluded?0:1);
+    expect(mocks.writeReferenceClipboard.mock.calls).toEqual(mode.endsWith("pick")?[[chosen]]:[]);
+    expect(doc.version).toBe(version+Number(mode.endsWith("version")));expect(doc.getText()).toBe(source);
+    expect(await readFile(path,"utf8")).toBe(source);expect(editor.edit).not.toHaveBeenCalled();expect(mocks.createWebviewPanel).not.toHaveBeenCalled();
+    const invoked=mocks.executeCommand.mock.calls.slice(commands).map(([name])=>name);
+    expect(invoked).not.toContain("undo");expect(invoked).not.toContain("redo");
+    if(mode.endsWith("pick")){
+      const copied=mocks.writeReferenceClipboard.mock.calls[0][0];
+      const consumer=rhs||pub||whole?"path Copied=from(source: "+copied+")":"point Copied=offset(from: "+copied+",dx:1,dy:0)";
+      const patched=rhs||shorthand?source.replace("export { Alias:",consumer+"\nexport { Alias:"):
+        pub?source+"\n"+consumer:source.replace("point End=offset(from:src.PublicEdge#end,dx:1,dy:0)","point End=offset(from:src.PublicEdge#end,dx:1,dy:0)\n"+consumer);
+      // Simulate independent later paste in the same defining/use context;
+      // the prior actual clipboard operation did not change Source.
+      doc.setSourceText(patched);doc.version++;emitDocumentChange(doc,1);
+      const current=await waitForRegisteredSourceDiagnostics(host,doc,patched);
+      expect(current.owner==="multi-document"?current.snapshot.diagnostics:current).toEqual([]);
+      const next=(await host.languageSemanticSnapshotFor(doc as unknown as vscode.TextDocument))!.compiled;
+      expect(next.diagnostics).toEqual([]);
+      const index=next.statements.findIndex(row=>row.kind==="element"&&row.name==="Copied");
+      const ids=next.statementMap!.statementIdByStatementIndex!, analysis=next.moduleSemanticAnalysis??next.sourceSemanticAnalysis!;
+      const refs=pub?analysis.rootGeometryReferencesByStatementId.get(ids.get(index)!):
+        analysis.definitions.find(row=>row.name===(viewMember?"C":"M"))?.bodyStatements.find(row=>row.statementIndex===index)?.geometryReferences;
+      const target=refs?.find(site=>site.reference.source===copied)?.reference.target;
+      if(rhs||shorthand)expect(target).toMatchObject({kind:"sourceGeometry",statementId:exportTarget?.exportedStatementId});
+      else if(pub)expect(target).toMatchObject({kind:"deferredModuleExport",instanceName:"One",exportName:"Alias"});
+      else {
+        expect(originalView?.kind).toBe("instanceViewMember");
+        if(originalView?.kind!=="instanceViewMember")throw Error("Missing nominal source slot");
+        expect(target).toMatchObject({kind:"instanceViewMember",definitionStatementId:originalView.definitionStatementId,
+          parameterIndex:originalView.parameterIndex,producerDefinitionStatementId:originalView.producerDefinitionStatementId,
+          producerDocumentId:originalView.producerDocumentId,exportName:originalView.exportName,
+          sourceSlot:{blockStatementId:originalView.sourceSlot.blockStatementId,entryIndex:originalView.sourceSlot.entryIndex,
+            targetStatementId:originalView.sourceSlot.targetStatementId}});
+        expect(target&&"pointKey" in target?target.pointKey:undefined).toBe(endpoint&&!whole?"end":undefined);
+      }
+    }
+  }finally{
+    for(const subscription of context?.subscriptions??[])subscription.dispose();
+    await rm(folder,{recursive:true,force:true});
+  }
+}));
+
 it("#2682 R1 registered labels, geometry-array members and symbolic parameter endpoint", async () => {
   const folder = await mkdtemp(join(realpathSync(tmpdir()), "nui-2682-r1-"));
   const path = join(folder, "source.nui");

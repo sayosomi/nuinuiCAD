@@ -401,13 +401,13 @@ const proveTypedValues=()=>{
 
 const exportCases=[
  ["Alias:",1,"Edge",[],["authored.statement.moduleExportBlock.public-name","authored.module.moduleExportSlot","authored.exportEntryField.name"]],
- ["G::Edge",1,"Edge",[],["authored.statement.moduleExportBlock.target-path","authored.exportEntryField.referenceOperand","authored.exportEntryField.moduleBodyPath","authored.exportEntryField.targetSegments","authored.module.moduleSource"]],
- ["Tip,",1,"Tip",[],["authored.statement.moduleExportBlock.shorthand"]],
+ ["G::Edge",1,"Edge",["::G::Edge","G::Edge"],["authored.statement.moduleExportBlock.target-path","authored.exportEntryField.referenceOperand","authored.exportEntryField.moduleBodyPath","authored.exportEntryField.targetSegments","authored.module.moduleSource"]],
+ ["Tip,",1,"Tip",["::Tip","Tip"],["authored.statement.moduleExportBlock.shorthand"]],
  ["const Pure",7,null,["::Pure","Pure"],["authored.statement.moduleExportBlock.direct-const"]],
  ["module M",7,null,[],["authored.statement.moduleDefinition.name","authored.lexical.moduleDefinition","authored.module.moduleDefinition"]]
 ] as const;
 const exportNA=new Set(exportCases.flatMap(([token, ,provider,choices,roles])=>roles.flatMap(role=>["outputReveal",...(provider===null&&token!=="const Pure"?["canvasReveal"]:[]),...(provider===null&&choices.length===0?["sourceCopy"]:[])].map(op=>role+"/"+op))));
-const exportSourceCopyGaps=new Set(exportCases.filter(([, ,provider])=>provider!==null).flatMap(([, , , ,roles])=>roles.map(role=>role+"/sourceCopy")));
+const explicitExportAliasNoCopyLinks=new Set(exportCases.filter(([token])=>token==="Alias:").flatMap(([, , , ,roles])=>roles.map(role=>role+"/sourceCopy")));
 const proveExportOwners=()=>{
  const {source,compiled,at}=view(["nui 1","module M() {","namespace G {","line Edge=segment(start:(1,2),end:(10,2))","}","point Tip=coordinate(x:3,y:4)","const N:number=3","export { Alias: G::Edge, Tip, const Pure:point=coordinate(x:6,y:7), Size:N }","}","instance One=M()","layout L {","place One(at:(0,0))","}","svg S(layout:L,layers:[default])"]);
  const elements=compiled.document!.elements;
@@ -502,7 +502,7 @@ const proveGroupOperands=()=>{
 };
 const generatedDeclarationRoles=["authored.statement.extract.name","authored.lexical.extract","authored.statement.extract.member-name","authored.statement.element.generated-member","authored.intervalPartField.name","authored.sourcePartField.name","authored.intervalPartField.left"] as const;
 const generatedHeadNameNoCopyLinks=new Set(["authored.statement.extract.name/sourceCopy","authored.lexical.extract/sourceCopy"]);
-const extraCopyGapLinks=new Set(["authored.intervalPartField.left","geometryTarget.instanceViewMember","geometryTarget.forGroupOccurrence","geometryTarget.geometryCarry","geometryTarget.geometryValueForBinder","authored.statement.transformation.target"].map(role=>role+"/sourceCopy"));
+const extraCopyGapLinks=new Set(["authored.intervalPartField.left","geometryTarget.forGroupOccurrence","geometryTarget.geometryCarry","geometryTarget.geometryValueForBinder","authored.statement.transformation.target"].map(role=>role+"/sourceCopy"));
 const proveGeneratedDeclarationAndInput=()=>{
  const {source,compiled,at}=view(["nui 1","point A=coordinate(x:0,y:0)","point B=coordinate(x:50,y:0)","point Mid=coordinate(x:25,y:0)","line L=segment(start:A,end:B)","extract Work(source:L,parts:[Lower:start..Mid,Upper:Mid..end])","transformCopy Other(startPoint:A,endPoint:B,parts:[Copy:L,Dot:A])","move L(from:A,to:Mid)"]);
  const elements=compiled.document!.elements;
@@ -561,7 +561,7 @@ const proveInstanceView=()=>{
   expect(canvas.target.semantic.reference.target?.kind).toBe(kind);
   expect(projectDslRevealRuntimeTarget({target:canvas.target,compiled,elements,moduleGeometryRuntime:compiled.moduleGeometryRuntime}).candidates).toEqual([provider]);
   expect(projectDslOutputPreviewRevealRuntimeTarget({target:output.target,compiled,elements,moduleGeometryRuntime:compiled.moduleGeometryRuntime})).toMatchObject({status:"resolved",target:{runtimeElementIds:[provider]}});
-  expect(queryDslSourceGeometryReferenceCopy(source,compiled,position)).toEqual([]);
+  expect(queryDslSourceGeometryReferenceCopy(source,compiled,position)).toEqual(kind==="instanceViewMember"?[{text:"src.A",kind:"full"}]:[]);
  }
 };
 const loopDeclarationRoles=["authored.lexical.carry","authored.carryField.name","authored.lexical.forGroup","authored.lexical.conditionalGroup"] as const;
@@ -784,7 +784,8 @@ const ledger=[...authoredRows,...semanticRows,...conditionRows,...baselineRows].
     if(proof&&absentRuntimeLinks.has(link))return[operation,{...na("No independent current authored runtime drawable; the recipe target or committed materialized part owns the operation."),partialEvidence:[proof,...partial]}];
     if(proof&&(structuralNegativeLinks.has(link)||exactNoTargetLinks.has(link)||link.startsWith("authored.statement.recordComputedField.name/")||link==="referenceRole.coordinatePoint/sourceCopy"||loopDeclarationRoles.some(role=>link===role+"/sourceCopy")||exportNA.has(link)||link==="condition.immutableValue/canvasCopy"||["authored.statement.moduleInstance.name/sourceCopy","authored.lexical.moduleInstance/sourceCopy","authored.module.moduleInstance/sourceCopy"].includes(link)))return[operation,{...na("Structural or output declaration has no independent geometry target in this operation."),partialEvidence:[proof,...partial]}];
     if(proof&&generatedHeadNameNoCopyLinks.has(link))return[operation,{...na("A generated head is not a named part geometry, even when it has one part."),partialEvidence:[proof,...partial]}];
-    if(proof&&(generatedHeadCopyGaps.has(link)||exportSourceCopyGaps.has(link)||extraCopyGapLinks.has(link)))return[operation,{status:"known-unsupported",issue:3027,evidence:proof,reason:"Pre-existing Source Copy gap reproduced on protected main; Reveal remains classified separately.",...(partial.length?{partialEvidence:partial}:{})}];
+    if(proof&&explicitExportAliasNoCopyLinks.has(link))return[operation,{...na("An explicit public export name is not a geometry reference inside its defining Module."),partialEvidence:[proof,...partial]}];
+    if(proof&&(generatedHeadCopyGaps.has(link)||extraCopyGapLinks.has(link)))return[operation,{status:"known-unsupported",issue:3027,evidence:proof,reason:"Pre-existing Source Copy gap reproduced on protected main; Reveal remains classified separately.",...(partial.length?{partialEvidence:partial}:{})}];
     if(proof&&declarationNonGeometryLinks.has(link))return[operation,{...na("Non-geometric presentation element: the actual registered source/selected reference proof must return no copyable geometry."),partialEvidence:[proof,...partial]}];
     if(proof)return[operation,{...proved(proof,
       (row.id==="authored.argument.line.polyline.points"||row.id==="authored.generated.extract.source")&&operation==="canvasReveal"
