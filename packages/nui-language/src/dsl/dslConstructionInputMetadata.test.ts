@@ -1,3 +1,4 @@
+import { allConstructionSpecs } from "./dslConstructions";
 import { describe, expect, it } from "vitest";
 import { parseDslSnapshot } from "./dslParser";
 import { constructionInputMetadata } from "./dslConstructionInputMetadata";
@@ -61,4 +62,29 @@ it("#2959 exposes only direct named inputs, not aliases/branches or omitted defa
  expect(constructionInputMetadata(get("const L: path = arc(center: A, radius: 5, start: 0, end:90)"),"direction")).toMatchObject({kind:"unsupported"});
  expect(constructionInputMetadata(get("const P: point=offset(from:A,dx:1,dy:2)"),"from")).toMatchObject({
    kind:"geometry",interfaceType:"point",authored:{source:"A"}});
+});
+
+describe("registry reflection parity for all pure-construction argument roles",()=>{
+ const specs=allConstructionSpecs().filter(spec=>spec.pureValueInterface);
+ const cases=specs.flatMap(spec=>spec.args.map(arg=>({spec,arg})));
+ it.each(cases)("$spec.category.$spec.construction.$arg.arg",({spec,arg})=>{
+   // Supply every required named argument and the independently selected
+   // argument being reflected. Other alternatives in an exclusive group
+   // remain omitted; this tests the parser-owned authored argument receipt.
+   const args=spec.args.filter(other=>other===arg||other.required).filter(other=>
+     other===arg||!spec.exclusiveGroups?.some(group=>group.includes(arg.arg)&&group.includes(other.arg)));
+   const value=(key:string)=>["paths","sources","points"].includes(key)?"[A,B]":key==="intermediates"?"[]":"2";
+   const call=spec.construction+"("+args.map(other=>other.arg+":"+value(other.arg)).join(",")+")";
+   const source=(prefix:string)=>parseDslSnapshot({normalizedSource:"nui 1\n"+prefix+call,sourceRevision:1},true)
+     .statements.find(row=>row.kind==="element"||row.kind==="typedDeclaration");
+   const drawable=constructionInputMetadata(source(spec.category+" Candidate="),arg.arg);
+   const immutable=constructionInputMetadata(source("const Candidate:"+spec.pureValueInterface+"="),arg.arg);
+   expect(drawable.kind).not.toBe("unknown");
+   expect(immutable.kind).toBe(drawable.kind);
+   if(drawable.kind!=="unknown"&&immutable.kind!=="unknown")expect(immutable.parameterKey).toBe(drawable.parameterKey);
+   if(immutable.kind==="number"||immutable.kind==="geometry"){
+     expect(immutable.authored?.source).toBe(value(arg.arg));
+     expect(drawable.kind).toBe(immutable.kind);
+   }
+ });
 });

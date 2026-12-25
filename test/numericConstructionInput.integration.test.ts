@@ -107,6 +107,21 @@ describe("numeric construction inputs", () => {
   });
 
   it.each([
+    ["const A:point=coordinate(x:1,y:2)\nconst Alias:point=A", "Alias#input#x"],
+    ["const Alias:point=if(true){coordinate(x:1,y:2)}else{coordinate(x:3,y:4)}", "Alias#input#x"],
+    ["const A:point=coordinate(x:1,y:2)", "A#input#missing"],
+    ["const A:point=coordinate(x:1,y:2)", "A#input#visible"],
+    ["line Base=segment(start:(0,0),end:(10,0))\nconst A:point=onLine(from:Base#start,ratio:0.5)", "A#input#distance"]
+  ] as const)("rejects a non-authored or unavailable const input: %s %s",(definitions,expression)=>{
+    for(const scope of ["root","module"]){
+      const body=definitions+"\nconst Read:number="+expression+"\npoint Probe=coordinate(x:Read,y:0)";
+      const source="nui 1\n"+(scope==="root"?body:"module M(){\n"+body+"\n}\ninstance I=M()");
+      const result=compileCanonicalText(regenerateCanonicalFromModel(emptyDocument(),1,true),source);
+      expect(result.diagnostics.some(d=>d.severity==="error")).toBe(true);
+    }
+  });
+
+  it.each([
     ["xs[Selector#input#x]", 20],
     ["xs[indices[Selector#input#x]]", 10]
   ] as const)("reads a root construction input nested in a collection index: %s", async (expression, expected) => {
