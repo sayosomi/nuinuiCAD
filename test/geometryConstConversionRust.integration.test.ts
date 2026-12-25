@@ -18,6 +18,14 @@ import { canvasLayerVisibleElementIds, projectCanvasLayerPresentation } from "..
 import { evaluatePreparedRust, prepareRustEvaluation } from "../src/geometry/rustEvaluationRunner";
 import { createRustStdioParityClient } from "./evaluationParitySupport";
 
+import {
+  completedGeometryConstLedger, geometryConstConstructionInventory, geometryConstRustEvidence,
+  verifyGeometryConstConversionLedger
+} from "../packages/nui-language/test-support/geometryConstConversionLedger";
+const conversionReceipts = new Set<string>();
+afterAll(() => verifyGeometryConstConversionLedger(geometryConstConstructionInventory(),
+  completedGeometryConstLedger, new Map([[geometryConstRustEvidence, conversionReceipts]]), true));
+
 let rust: ReturnType<typeof createRustStdioParityClient>;
 beforeAll(() => {
   const path = inject("rustStdioParityBinaryPath" as never) as unknown;
@@ -395,6 +403,8 @@ describe("geometry/const conversion through production Rust", () => {
     const [before, constant] = await evaluateBoth(forward);
     checkPayload(before, "rust1624:10", true, expected);
     checkPayload(constant, "rust1624:10", false, expected);
+    const role = category + "." + call.slice(0,call.indexOf("("));
+    conversionReceipts.add(role + "/to-const");
     const backward = verifyGeometryConstConversionSemantics(
       { normalizedSource: forward.proposedSource, sourceRevision: 2 },
       forward.candidate, forward.proposedSource.indexOf("Subject"), "to-drawable"
@@ -408,6 +418,7 @@ describe("geometry/const conversion through production Rust", () => {
     if (consumer) for (const payload of [before, constant, reverseBefore, restored]) {
       expect(payload.computedGeometry.find(item => item.elementId === "rust1624:11")).toMatchObject(line(0, 0, 3, 4));
     }
+    conversionReceipts.add(role + "/to-drawable");
   });
 
   it("proves the mandatory B1 round trip without changing published diagnostics", async () => {
@@ -497,7 +508,8 @@ describe("geometry/const conversion through production Rust", () => {
         }
         return payload;
       }, () => true);
-      expect(calls).toBe(2);
+      // Malformed first publication rejects immediately before running a candidate.
+      expect(calls).toBe(mode==="unsupported-shape"?1:2);
       expect(perturbations).toBe(1);
       expect(proof).toEqual({status:"rejected",reason:"runtime-proof-failed"});
     }
@@ -860,3 +872,58 @@ it.each([
     rmSync(directory, { recursive: true, force: true });
   }
 }, 60_000);
+
+it.each(["duplicate drawable","missing unrelated drawable","tiny unrelated change","scalar change","nonzero erased"] as const)(
+  "#2948 refuses a corrupted or changed native publication: %s",async mode=>{
+    const source=fixture("point Subject = coordinate(x: 0.0000000001, y: 4)")+
+      "\nconst Tiny: number = 1\npoint Mark = coordinate(x: Tiny, y: 0)";
+    const plan=planFor(source,"to-const");
+    expect(await proveGeometryConstConversion(plan,rust.evaluateInput,()=>true)).toEqual({status:"proven"});
+    let calls=0,perturbations=0;
+    const proof=await proveGeometryConstConversion(plan,async input=>{
+      const payload=await rust.evaluateInput(input);
+      if(++calls!==2)return payload;
+      const point=payload.computedGeometry.find(row=>row.kind==="point"&&row.name==="Origin");
+      if(mode==="duplicate drawable"&&point){payload.computedGeometry.push({...point});perturbations++;}
+      if(mode==="missing unrelated drawable"&&point){payload.computedGeometry=payload.computedGeometry.filter(row=>row!==point);perturbations++;}
+      if(mode==="tiny unrelated change"&&point?.kind==="point"){point.x+=1e-10;perturbations++;}
+      if(mode==="scalar change"){
+        const scalar=payload.computedScalarBindings?.find(row=>row.evaluation.status==="ok"&&row.evaluation.value.kind==="number");
+        if(scalar?.evaluation.status==="ok"&&scalar.evaluation.value.kind==="number"){
+          scalar.evaluation.value.value+=1e-10;perturbations++;
+        }
+      }
+      if(mode==="nonzero erased"){
+        const value=payload.computedGeometryValues?.find(row=>row.occurrence.sourceStatementId===plan.header.statementId)?.value;
+        if(value?.kind==="point"){value.x=0;perturbations++;}
+      }
+      return payload;
+    },()=>true);
+    expect(perturbations).toBe(1);
+    expect(proof).toMatchObject({status:"rejected",reason:"runtime-proof-failed"});
+  }
+);
+
+it("#2948 refuses unrelated paint changes in a formal output", async () => {
+  const source = [
+    "nui 1", "point Subject = coordinate(x: 3, y: 4)", "style Guide {", "  width: 2px,", "}",
+    "layer Ink", "namespace Pattern {", "  line Edge[Guide] in Ink = segment(start: (0, 0), end: (10, 10))", "}",
+    "group Pattern_geometry = Pattern::*", "layout L {", "  place Pattern_geometry(at: (10, 20))", "}",
+    "svg Vector(layout: L, layers: [Ink], margin: 0)"
+  ].join("\n");
+  const change = planFor(source, "to-const");
+  expect(await proveGeometryConstConversion(change, rust.evaluateInput, () => true)).toEqual({status:"proven"});
+  let calls=0, mutations=0;
+  const proof = await proveGeometryConstConversion(change, async input => {
+    const payload=await rust.evaluateInput(input);
+    if (++calls===2) {
+      const edge=payload.computedGeometry.find(row=>row.name==="Edge");
+      const stroke=payload.effectiveDrawingModifierStrokes?.find(row=>row.elementId===edge?.elementId);
+      expect(stroke?.stroke.widthPx).toBe(2);
+      if (stroke) { stroke.stroke.widthPx=3; mutations++; }
+    }
+    return payload;
+  },()=>true);
+  expect(mutations).toBe(1);
+  expect(proof).toMatchObject({status:"rejected",reason:"runtime-proof-failed"});
+});

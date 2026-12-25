@@ -59,6 +59,13 @@ export const geometryConstValueExpressionKinds={
   none:"no drawable",coalesce:"conditional value, not direct construction",if:"conditional value, not direct construction",
   match:"conditional value, not direct construction"
 } satisfies Record<ModuleGeometryValueExpressionSemantic["kind"],string>;
+/** Final ledger is checked against receipts emitted only after actual native assertions. */
+export const geometryConstRustEvidence = "rust-geometry-const-roundtrip";
+export const completedGeometryConstLedger: readonly Row[] = geometryConstConversionLedger.map(row => {
+  const complete = (d: Disposition): Disposition => d.kind === "pending"
+    ? {kind:"proved",reason:d.reason,evidence:geometryConstRustEvidence} : d;
+  return {...row,directions:{"to-const":complete(row.directions["to-const"]),"to-drawable":complete(row.directions["to-drawable"])}};
+});
 export const geometryConstConstructionInventory=():readonly Pick<Row,"id"|"runtime"|"pure">[]=>allConstructionSpecs()
   .filter(spec=>["point","line","path","curve","arc"].includes(spec.category))
   .map(spec=>({id:spec.category+"."+spec.construction,runtime:spec.elementType,pure:spec.pureValueInterface??null}));

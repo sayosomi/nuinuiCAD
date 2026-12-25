@@ -1,8 +1,12 @@
-import { geometryValueOccurrenceKey, type GeometryConstConversionSemanticCandidate } from "@nuinuicad/nui-language";
+import { geometryValueOccurrenceKey, sourceOwnerForRuntimeElementId, type GeometryConstConversionSemanticCandidate } from "@nuinuicad/nui-language";
 import type { LastGoodDslDocument } from "@nuinuicad/nui-language/document";
 import { buildEvaluationOptions } from "./productionEvaluationContext";
-import { evaluatePreparedRust, prepareRustEvaluation, type RustEvaluationTransport } from "./rustEvaluationRunner";
+import { prepareRustEvaluation, type RustEvaluationTransport } from "./rustEvaluationRunner";
 import { buildOutputPlan } from "../output/outputCore";
+import { inspectRuntimePublication } from "./runtimePublicationEvidence";
+import { staticRuntimePublicationCensus, verifyStaticRuntimePublicationCensus } from "./runtimePublicationCensus";
+import { generatedOccurrenceTemplateIndex } from "./runtimePublicationOwners";
+import { equalFinite } from "./runtimePublicationEquality";
 import { EPSILON } from "./offsetPathMath";
 import { runtimeScalarDiagnostics } from "../scalars/runtimeScalarDiagnostics";
 import type { ComputedGeometry, ComputedGeometryValue, EvaluationResult } from "./evaluationTypes";
@@ -54,7 +58,7 @@ const shape = (value: Shape, crossRepresentation: boolean): unknown => {
 const equivalent = (a: unknown, b: unknown): boolean => {
   if (typeof a === "number" || typeof b === "number") {
     return typeof a === "number" && typeof b === "number" && Number.isFinite(a) && Number.isFinite(b) &&
-      Math.abs(a - b) <= EPSILON;
+      (Object.is(a,b)||(a!==0&&b!==0&&Math.sign(a)===Math.sign(b)&&Math.abs(a-b)<=EPSILON));
   }
   if (Array.isArray(a) || Array.isArray(b)) {
     return Array.isArray(a) && Array.isArray(b) && a.length === b.length && a.every((v, i) => equivalent(v, b[i]));
@@ -141,27 +145,33 @@ export const proveGeometryConstConversion = async (
   transport: RustEvaluationTransport,
   isCurrent: () => boolean
 ): Promise<ProofResult> => {
-  const evaluate = async (document: LastGoodDslDocument) => {
-    const prepared = prepareRustEvaluation(document.document.elements, buildEvaluationOptions({
-      compiledDocument: document, evaluationLimitIndex: document.document.evaluationLimitIndex
-    }));
-    return prepared.rustEligible ? evaluatePreparedRust(prepared, transport) : null;
-  };
-  if (!isCurrent()) return { status: "rejected", reason: "stale" };
-  let before: EvaluationResult | null;
-  let after: EvaluationResult | null;
-  try {
-    before = await evaluate(plan.before);
-    if (!isCurrent()) return { status: "rejected", reason: "stale" };
-    if (!before) return { status: "rejected", reason: "rust-unavailable" };
-    after = await evaluate(plan.candidate);
-  } catch {
-    return { status: "rejected", reason: isCurrent() ? "rust-unavailable" : "stale" };
-  }
-  if (!isCurrent()) return { status: "rejected", reason: "stale" };
-  if (!after) return { status: "rejected", reason: "rust-unavailable" };
-
   const fail = { status: "rejected", reason: "runtime-proof-failed" } as const;
+  const evaluate=async(document:LastGoodDslDocument):Promise<EvaluationResult|"rust-unavailable"|"runtime-proof-failed">=>{
+    const prepared=prepareRustEvaluation(document.document.elements,buildEvaluationOptions({
+      compiledDocument:document,evaluationLimitIndex:document.document.evaluationLimitIndex
+    }));
+    if(!prepared.rustEligible)return "rust-unavailable";
+    // Use the shared lossless native transport/census proof instead of
+    // silently coalescing duplicate or incomplete runtime publications.
+    const decoded=inspectRuntimePublication(await transport(prepared.input));
+    if(decoded.status!=="decoded")return "runtime-proof-failed";
+    const result=decoded.result,census=staticRuntimePublicationCensus(document,prepared);
+    if(census.status==="input-mismatch"||census.status==="ambiguous-compiler-publication"||
+      (census.status==="static-census"&&!result.errors.length&&!result.geometryValueErrors?.length&&
+        verifyStaticRuntimePublicationCensus(census.census,result).status!=="static-census-matches")||
+      !generatedOccurrenceTemplateIndex(document,result))return "runtime-proof-failed";
+    return result;
+  };
+  if(!isCurrent())return {status:"rejected",reason:"stale"};
+  let before:EvaluationResult|string,after:EvaluationResult|string;
+  try{
+    before=await evaluate(plan.before);
+    if(!isCurrent())return {status:"rejected",reason:"stale"};
+    if(typeof before==="string")return before==="rust-unavailable"?{status:"rejected",reason:"rust-unavailable"}:fail;
+    after=await evaluate(plan.candidate);
+  }catch{return {status:"rejected",reason:isCurrent()?"rust-unavailable":"stale"};}
+  if(!isCurrent())return {status:"rejected",reason:"stale"};
+  if(typeof after==="string")return after==="rust-unavailable"?{status:"rejected",reason:"rust-unavailable"}:fail;
   const beforeIssues = runtimeIssues(plan.before, before, plan.affectedStatementIndices, plan.header);
   const afterIssues = runtimeIssues(plan.candidate, after, plan.affectedStatementIndices);
   if (!beforeIssues || !afterIssues || !equivalent(beforeIssues, afterIssues)) return fail;
@@ -190,15 +200,23 @@ export const proveGeometryConstConversion = async (
     (toConst ? afterValues : beforeValues).delete(valueKey);
   }
   let comparableShapeChanged = false;
-  const compareShape = (x: Shape, y: Shape) => {
+  const comparesAffectedOwner=(document:LastGoodDslDocument,id:string)=>{
+    const owner=sourceOwnerForRuntimeElementId(document,id);
+    return owner&&plan.affectedStatementIndices.has(owner.sourceStatementIndex);
+  };
+  const valueOwner=(document:LastGoodDslDocument,id:string)=>document.geometryValueProgram?.find(row=>geometryValueOccurrenceKey(row.occurrence)===id);
+  const compareShape = (x: Shape, y: Shape, affected:boolean) => {
     const left = shape(x, false), right = shape(y, false);
-    const equal = equivalent(left, right);
+    const equal = affected?equivalent(left,right):equalFinite(left,right);
     const supported = (value: Shape) => shape(value, true) !== undefined;
     if (!equal && supported(x) && supported(y) && finiteShape(left) && finiteShape(right)) comparableShapeChanged = true;
     return equal;
   };
-  if (!mapMatches(beforeElements, afterElements, compareShape) ||
-    !mapMatches(beforeValues, afterValues, (x, y) => compareShape(x.value, y.value))) {
+  if (!mapMatches(beforeElements, afterElements, (x,y)=>compareShape(x,y,!!comparesAffectedOwner(plan.before,x.elementId))) ||
+    !mapMatches(beforeValues, afterValues, (x, y) => {
+      const owner=valueOwner(plan.before,geometryValueOccurrenceKey(x.occurrence));
+      return compareShape(x.value,y.value,!!owner&&plan.affectedStatementIndices.has(owner.sourceStatementIndex));
+    })) {
     return comparableShapeChanged ? { ...fail, changed: true } : fail;
   }
   const visible = (result: EvaluationResult) => new Set([...(result.effectiveVisibleElementIds ?? [])].filter(id => !drawableIds.has(id)));
@@ -210,29 +228,35 @@ export const proveGeometryConstConversion = async (
     !equivalent([...enabled(before)].sort(), [...enabled(after)].sort())) return fail;
   let comparableScalarChanged = false;
   if (!mapMatches(scalarSuccesses(before), scalarSuccesses(after), (left, right) => {
-    const equal = equivalent(left, right);
+    const equal = equalFinite(left,right);
     if (!equal && left.status === "ok" && right.status === "ok" && left.value.kind === right.value.kind &&
         equivalent(left.type, right.type)) {
       const a = left.value, b = right.value;
       if ((a.kind === "number" && b.kind === "number" && Number.isFinite(a.value) && Number.isFinite(b.value) ||
           a.kind === "string" && b.kind === "string" || a.kind === "boolean" && b.kind === "boolean") &&
-          !equivalent(a, b)) comparableScalarChanged = true;
+          !equalFinite(a,b)) comparableScalarChanged = true;
     }
     return equal;
   })) return comparableScalarChanged ? { ...fail, changed: true } : fail;
   if (scopedModule) {
     const exact = (a: unknown, b: unknown) => JSON.stringify(a) === JSON.stringify(b);
     if (!mapMatches(beforeElements, afterElements, exact) || !mapMatches(beforeValues, afterValues, exact)) return fail;
-    // A Module point can disappear from Canvas, but not from any formal output.
-    // Reuse the evaluated snapshots, without re-running the solver per output.
-    const outputs = (document: LastGoodDslDocument, evaluation: EvaluationResult) =>
-      [...document.document.svgOutputs, ...document.document.printOutputs].map(output =>
-        buildOutputPlan({ compiledDocument: document, output, evaluation }));
-    try {
-      if (JSON.stringify(outputs(plan.before, before)) !== JSON.stringify(outputs(plan.candidate, after))) return fail;
-    } catch {
-      return fail;
-    }
   }
+  const withoutConverted=<V>(rows:ReadonlyMap<string,V>|undefined)=>new Map([...rows??[]].filter(([id])=>!drawableIds.has(id)));
+  // Paint on the converted declaration itself is intentionally removed or
+  // reinstated; the actual paint of every other element must stay put.
+  if(!equalFinite(withoutConverted(before.effectiveDrawingModifierStrokes),withoutConverted(after.effectiveDrawingModifierStrokes))||
+    !equalFinite(withoutConverted(before.effectiveDrawingModifierResolutions),withoutConverted(after.effectiveDrawingModifierResolutions))||
+    !equalFinite(before.geometryMutationExecutions,after.geometryMutationExecutions)||
+    !equalFinite(before.dependencyActivationSelections,after.dependencyActivationSelections))return fail;
+  // Explicit Group/Layout selection has already been proved by the compiler.
+  // A changed drawing/constant may not move or restyle any formal paint.
+  // Reuse these exact formal-purpose native frames rather than reevaluating
+  // each output or inferring a print layout from Canvas visibility.
+  const outputs=(document:LastGoodDslDocument,evaluation:EvaluationResult)=>
+    [...document.document.svgOutputs,...document.document.printOutputs].map(output=>buildOutputPlan({compiledDocument:document,output,evaluation}));
+  try{
+    if(!equalFinite(outputs(plan.before,before),outputs(plan.candidate,after)))return fail;
+  }catch{return fail;}
   return { status: "proven" };
 };
