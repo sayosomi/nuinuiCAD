@@ -159,6 +159,7 @@ export const proveGeometryConstConversion = async (
 ): Promise<ProofResult> => {
   const fail = { status: "rejected", reason: "runtime-proof-failed" } as const;
   const preparedFrames=new Map<LastGoodDslDocument,PreparedRustEvaluation>();
+  const omittedBindings=new Map<LastGoodDslDocument,ReadonlySet<string>>();
   const verifiedSchedules=new Map<LastGoodDslDocument,NativeScheduleReceipt>();
   let scheduledProofUsed=false;
   const evaluate=async(document:LastGoodDslDocument):Promise<EvaluationResult|"rust-unavailable"|"runtime-proof-failed">=>{
@@ -185,6 +186,7 @@ export const proveGeometryConstConversion = async (
     const inventoryMatches=census.status==="static-census"&&!result.errors.length&&!result.geometryValueErrors?.length
       ? verifyStaticRuntimePublicationCensus(census.census,result).status==="static-census-matches"
       : verifyUnconditionalRuntimePublicationSubset(document,prepared,result);
+    if(census.status==="static-census"&&census.census.omittedBindings)omittedBindings.set(document,census.census.omittedBindings);
     if(!inventoryMatches||!generatedOccurrenceTemplateIndex(document,result)||
       !verifyGeneratedRuntimePublicationMembership(result))return "runtime-proof-failed";
     // Registered production conversion never reruns TypeScript geometry.
@@ -619,7 +621,9 @@ export const proveGeometryConstConversion = async (
   // and errors still checked via the retained scalar/diagnostic proof above.
   const versionRowsMatchLinearProgram=(document:LastGoodDslDocument,prepared:PreparedRustEvaluation,result:EvaluationResult)=>{
     const rows=result.computedScalarBindingVersions??new Map<string,NonNullable<EvaluationResult["computedScalarBindingVersions"]> extends ReadonlyMap<string,infer V>?V:never>();
-    const program=prepared.input.bindingVersions?.versions;
+    const omitted=omittedBindings.get(document);
+    const program=prepared.input.bindingVersions?.versions.filter(version=>
+      typeof version.bindingId!=="string"||!omitted?.has(version.bindingId));
     if(!program)return rows.size===0;
     if(rows.size!==program.length)return false;
     const ids=new Set(program.map(version=>version.versionId));
