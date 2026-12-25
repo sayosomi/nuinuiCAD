@@ -530,6 +530,8 @@ export const createModuleDemandExecution=(options:EvaluateElementsOptions,elemen
     },
     allowsGeometryValue:(entry:GeometryValueEntry)=>(!valuePaths.has(valueEndpoint(entry))||endpointDemanded(valueEndpoint(entry)))&&!pendingIndexSource(valueEndpoint(entry)),
     allowsBinding:(id:string)=>!sparseBindings.has(id)||requiredBindingIds.has(id),
+    generatedSelections:()=>projection?.generatedOccurrenceDemands??[],
+    pendingNestedFrames:()=>nestedFrames.filter(frame=>frame.controllers.size),
     pendingIndices:()=>[...(projection?.pendingIndices.values()??[])],recordIndex,
     allowsEdge:(edge:TypedDependencyEdge)=>!edge.generatedSelectionStage&&!(edge.moduleConservativeSchedulingOwner&&sparse.has(edge.moduleConservativeSchedulingOwner))&&(!edge.demandIndexAlternatives||edge.demandIndexAlternatives.some(alternative=>
       alternative.every(({selector,ordinal})=>selectedOrdinal(selector)!==undefined&&(ordinal===undefined||selectedOrdinal(selector)===ordinal)))),

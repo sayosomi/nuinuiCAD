@@ -6492,6 +6492,7 @@ export const activate = (
     activeSourceEditor: activeNuiTextEditorForCommand,
     displayLanguageFor: extensionDisplayLanguage,
     transport: input => rustProcessOwner.get().request(input) as Promise<EvaluationPayload>,
+    verifyNativeSchedule: (input,payload)=>verifiedNativeScheduleForPayload(rustProcessOwner.get(),input,payload),
     readAuthority: readSourceConversionAuthority
   });
   const coordinatePointConversionFeature: VscodeCoordinatePointConversionFeature = registerVscodeCoordinatePointConversionFeature({

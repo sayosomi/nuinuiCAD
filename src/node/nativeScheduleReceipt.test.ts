@@ -6,7 +6,7 @@ const enter={kind:"loopEnter",invocationId:0,templateForGroupId:"L",runtimeForGr
   ]};
 const frames=[0,1].flatMap(ordinal=>[{kind:"frameEnter",invocationId:0,ordinal},{kind:"frameExit",invocationId:0,ordinal,completed:true}]);
 const exit={kind:"loopExit",invocationId:0,completed:true};
-const complete={schemaVersion:1,status:"complete",coverage:["loopInvocation","iterationFrame","scalarVersion","scalarCarry","geometryValue","geometryControl","transformation","localScalar","typedCarry","generatedRow","recordFields"],events:[enter,...frames,exit]};
+const complete={schemaVersion:1,status:"complete",coverage:["loopInvocation","iterationFrame","scalarVersion","scalarCarry","geometryValue","geometryControl","transformation","localScalar","typedCarry","generatedRow","recordFields","moduleDemand"],events:[enter,...frames,exit]};
 it("#3046 distinguishes a complete receipt from an overflow or an unfinished capture",()=>{
   expect(parseNativeScheduleReceipt(complete)?.status).toBe("complete");
   expect(parseNativeScheduleReceipt({...complete,events:[enter]})).toBeUndefined();
@@ -26,4 +26,16 @@ it("#3046 refuses a malformed coordinate target even inside a valid receipt",()=
   expect(parseNativeScheduleReceipt({...complete,events:[changed,...frames,exit]})).toBeUndefined();
   const valid={...changed,members:[{ordinal:0,variableValue:0,value:{kind:"coordinate",anchor:{mode:"coordinate",x:2,y:3}}},enter.members[1]]};
   expect(parseNativeScheduleReceipt({...complete,events:[valid,...frames,exit]})).toBeDefined();
+});
+
+it("#2941 rejects noncanonical, conflicting or misplaced demand facts",()=>{
+  const fact={kind:"moduleDemand",owner:"L",ordinal:1,key:"module-index:selector",selection:"0"};
+  const parse=(...events:unknown[])=>parseNativeScheduleReceipt({...complete,events:[...complete.events,...events]});
+  expect(parse(fact)).toBeDefined();
+  for(const selection of ["","1.0","-1","0.5","01","9007199254740992","NaN"])
+    expect(parse({...fact,selection})).toBeUndefined();
+  for(const invalid of [{owner:null},{owner:""},{ordinal:-1},{ordinal:1.5},{key:"module-index:"},{extra:true}])
+    expect(parse({...fact,...invalid})).toBeUndefined();
+  expect(parse(fact,{...fact,selection:"1"})).toBeUndefined();
+  expect(parseNativeScheduleReceipt({...complete,events:[enter,fact,...frames,exit]})).toBeUndefined();
 });

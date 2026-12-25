@@ -2629,11 +2629,12 @@ export const evaluateElements = (
     templateElement: CadElement,
     forGroupElement: CadElement
   ) => {
-    if (orderedVisibleEntries.size || orderedEnabledEntries.size) {
+    const drawableScope=!moduleDemand?.isSparseTemplate(templateElement.id);
+    if (drawableScope&&(orderedVisibleEntries.size || orderedEnabledEntries.size)) {
       orderedGeneratedVisibility.push({ id: generatedElement.id, loopId: forGroupElement.id, templateId: templateElement.id });
     }
     if (
-      effectiveVisibleIds.has(forGroupElement.id) &&
+      drawableScope && effectiveVisibleIds.has(forGroupElement.id) &&
       effectiveVisibleIds.has(templateElement.id)
     ) {
       effectiveVisibleIds.add(generatedElement.id);
