@@ -622,7 +622,7 @@ it.each([false,true])("#2968 registered const conversion protects geometry sets 
       const changed=doc.getText();expect(changed).toContain("const P: point");expect(await observe(changed)).toEqual(before);
       await undo();expect(doc.getText()).toBe(raw);expect(await observe(raw)).toEqual(before);
     }
-  },undefined,undefined,undefined,undefined,{namespaceTransition:true});
+  },undefined,undefined,undefined,undefined,{namespaceTransition:true,nativeTransition:true});
 });
 
 it.each(["valid","set","stale"] as const)("#2968 registered bulk reference replacement through deep namespace (%s)",async mode=>{
@@ -763,9 +763,42 @@ describe("#2948 registered geometry/const conversion with saved dependencies",()
       expect(await observe(doc.getText(),direction!=="to-const")).toEqual(before);
       expect(readFileSync(savedPath,"utf8")).toBe(library);
       receipts.add(category+"."+call.slice(0,call.indexOf("("))+"/"+direction);
-    },undefined,undefined,library,undefined,{namespaceTransition:true});
+    },undefined,undefined,library,undefined,{namespaceTransition:true,nativeTransition:true});
   },60000);
   afterAll(()=>{
     expect(receipts.size).toBe(36);
   });
 });
+
+it("#3046 registered geometry/const conversion with nested dynamic carry and saved Module",async()=>{
+  const raw=["nui 1",'import "./lib.nui" as lib',"point Subject=coordinate(x:3,y:4)","instance Foreign=lib::External(anchor:Subject)","for i in range(min:1,max:3,step:1) carry sum:number=0 {"," const K:number=sum+i"," for j in range(min:0,max:K,step:1) {","  point P=coordinate(x:K,y:j)"," }"," next sum=K","}"].join("\n");
+  const library="nui 1\nexport module External(anchor:point){\n point Independent=offset(from:anchor,dx:100,dy:200)\n export {Independent}\n}\n";
+  const at=raw.indexOf("Subject");
+  await setupNative(raw,at,"Subject",async({doc,editor,currentCompleted,rust,patches,undo,redo,savedPath})=>{
+    const read=doc.getText.bind(doc);
+    doc.getText=(range?:vscode.Range)=>{const text=read();return range?text.slice(doc.offsetAt(range.start),doc.offsetAt(range.end)):text;};
+    mocks.activeTextEditor=editor;mocks.activeTabInput=new mocks.TabInputText(doc.uri);
+    const select=()=>{const caret=doc.positionAt(doc.getText().indexOf("Subject"));Object.assign(editor.selection,{anchor:caret,active:caret,start:caret,end:caret,isEmpty:true});editor.selections=[editor.selection];};
+    const observe=async(text:string)=>{
+      const compiled=await currentCompleted(text);
+      const ev=evaluationPayloadToResult(await rust.evaluate(compiled.document.elements,buildEvaluationOptions({compiledDocument:compiled,evaluationLimitIndex:undefined})));
+      expect(ev.errors).toEqual([]);expect(ev.geometryValueErrors??[]).toEqual([]);
+      const rows=[...ev.computedGeometry.values()];
+      const template=compiled.document.elements.find(row=>row.name==="P")!;
+      expect(ev.forGroupGeneratedRows?.filter(row=>row.templateElementId===template.id)).toHaveLength(13);
+      expect(rows.find(row=>row.name==="Independent")).toMatchObject({kind:"point",x:103,y:204});
+      return rows.filter(row=>row.name!=="Subject").map(row=>row.kind==="point"?[row.name,row.x,row.y]:row.name);
+    };
+    const baseline=await observe(raw);
+    const changed=raw.replace("point Subject","const Subject: point");
+    select();await commandHandlerFor("nuinuiCAD.convertGeometryToConst")!();
+    expect(doc.getText()).toBe(changed);expect(patches).toHaveLength(1);
+    expect(await observe(changed)).toEqual(baseline);
+    await undo();expect(doc.getText()).toBe(raw);
+    await redo();expect(doc.getText()).toBe(changed);
+    expect(await observe(changed)).toEqual(baseline);
+    select();await commandHandlerFor("nuinuiCAD.convertConstToDrawableGeometry")!();
+    expect(doc.getText(),JSON.stringify(mocks.showWarningMessage.mock.calls)).toBe(raw);expect(await observe(raw)).toEqual(baseline);
+    expect(readFileSync(savedPath,"utf8")).toBe(library);
+  },undefined,undefined,library,undefined,{namespaceTransition:true,nativeTransition:true});
+},60000);

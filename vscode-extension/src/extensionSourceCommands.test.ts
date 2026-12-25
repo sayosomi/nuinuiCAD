@@ -76,6 +76,8 @@ import { setVscodeWebviewApi, vscodeWebviewApi } from "../../src/vscode/vscodeWe
 import * as referencePickCandidatesModule from "../../src/model/referencePickCandidates";
 import * as canvasFreePointFeature from "./canvasFreePointAtPointerFeature";
 import { createRustStdioParityClient } from "../../test/evaluationParitySupport";
+import { RustEvaluationProcess } from "../../src/node/rustEvaluationProcess";
+import { needsNativeScheduleReceipt } from "../../src/node/nativeRuntimePublication";
 import type { EvaluationPayload } from "../../src/geometry/evaluationPayload";
 import { initialCadDocumentState, useCadDocumentStore } from "../../src/state/cadDocumentStore";
 import { initialCadUiState, useCadUiStore } from "../../src/state/cadUiStore";
@@ -6256,11 +6258,15 @@ it.each([false, true])("#1624 measures native Source/Canvas work separately from
   editor.selections = [editor.selection];
   const native = document as unknown as vscode.TextDocument;
   const compiles: Array<{ candidate: boolean }> = [];
+  const binary=inject("rustStdioParityBinaryPath" as never) as unknown;
+  if(process.env.NUI_1624_BASELINE!=="1"&&(typeof binary!=="string"||!binary))throw Error("missing Rust stdio binary");
+  const nativeProcess=process.env.NUI_1624_BASELINE!=="1"?new RustEvaluationProcess(binary as string,{localLabelPresentation:true,scheduleReceipt:needsNativeScheduleReceipt}):undefined;
+  const nativeRequests=nativeProcess&&trackMock(vi.spyOn(nativeProcess,"request"));
   const work = () => ({
     compiles: compiles.length,
     candidateCompiles: compiles.filter(entry => entry.candidate).length,
     sessions: observationInstrumentation.languageSessions.length,
-    rustRequests: mocks.rustProcesses.reduce((count, process) => count + process.request.mock.calls.length, 0)
+    rustRequests: mocks.rustProcesses.reduce((count, process) => count + process.request.mock.calls.length, 0)+(nativeRequests?.mock.calls.length??0)
   });
   const rows: Record<string, ReturnType<typeof work>> = {};
   const since = (name: string, before: ReturnType<typeof work>) => {
@@ -6272,8 +6278,8 @@ it.each([false, true])("#1624 measures native Source/Canvas work separately from
   };
   setDslCompilerEntryObserverForTest(text => compiles.push({ candidate: text.includes("const Corner: point") }));
   let context: ReturnType<typeof setup> | undefined;
-  let rust: ReturnType<typeof createRustStdioParityClient> | undefined;
   try {
+    mocks.actualNativeRustProcess=nativeProcess;
     await writeFile(path, source);
     const beforeOpen = work();
     context = setup(false, editor, [document], undefined, undefined, activateProductionEntry);
@@ -6329,10 +6335,8 @@ it.each([false, true])("#1624 measures native Source/Canvas work separately from
         .toEqual(["nuinuiCAD.convertGeometryToConst"]);
       mocks.activeTextEditor = editor;
       mocks.activeTabInput = new mocks.TabInputText(document.uri);
-      const binary = inject("rustStdioParityBinaryPath" as never) as unknown;
-      if (typeof binary !== "string" || !binary) throw new Error("missing Rust stdio binary");
-      rust = createRustStdioParityClient(process.cwd(), { prebuiltBinaryPath: binary });
-      mocks.evaluateRust = rust.evaluateInput;
+      // The genuine process owns its request/payload custody. A parity
+      // callback cannot stand in for the production native receipt.
       const beforeCommand = work();
       const command = explicit.find(isConversion)!.command!;
       await commandHandlerFor(command.command)!(...command.arguments!);
@@ -6374,7 +6378,7 @@ it.each([false, true])("#1624 measures native Source/Canvas work separately from
       sourceHash: createHash("sha256").update(source).digest("hex"), rows
     }));
   } finally {
-    rust?.dispose();
+    nativeRequests?.mockRestore();nativeProcess?.dispose();mocks.actualNativeRustProcess=undefined;
     setDslCompilerEntryObserverForTest();
     try {
       for (const subscription of context?.subscriptions ?? []) subscription.dispose();
@@ -6382,7 +6386,8 @@ it.each([false, true])("#1624 measures native Source/Canvas work separately from
       await rm(folder, { recursive: true, force: true });
     }
   }
-});
+}, 30_000);
+
 
 
 it("#2161 classifies every native and hidden command registration", async () => {

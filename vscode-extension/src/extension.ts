@@ -1,4 +1,4 @@
-import { verifyNativeEvaluationPayload } from "../../src/node/nativeRuntimePublication";
+import { verifyNativeEvaluationPayload, verifiedNativeScheduleForPayload, needsNativeScheduleReceipt } from "../../src/node/nativeRuntimePublication";
 import { successfulFormalFrameMatchesAuthoring } from "../../src/geometry/extractFailureIsolation";
 import type { RustEvaluationTransport } from "../../src/geometry/rustEvaluationRunner";
 import { projectCanvasLayerPresentation } from "../../src/model/canvasLayerPresentation";
@@ -856,7 +856,7 @@ export const activate = (
 
   const terminatedRustProcesses = new WeakSet<RustEvaluationProcess>();
   const rustProcessOwner = new RustEvaluationProcessOwner(onTerminated => {
-    const process = new RustEvaluationProcess(rustBinaryPath(context), { localLabelPresentation: true, onTerminated: () => {
+    const process = new RustEvaluationProcess(rustBinaryPath(context), { localLabelPresentation: true, scheduleReceipt:needsNativeScheduleReceipt, onTerminated: () => {
       terminatedRustProcesses.add(process);
       onTerminated();
       for (const session of sessions.values()) {
@@ -6459,9 +6459,7 @@ export const activate = (
         : localGraph ? localPublication?.moduleCompiledIsCurrent?.() === true
           : currentCompiledSemanticSnapshotFor(session)?.compiled === compiled;
     };
-    return {
-      compiled, sourceRevision, isCurrent,
-      ...(graph ? { graphRevision: graph.graphRevision, currentNativeEvaluation: (input: Parameters<RustEvaluationTransport>[0]) => {
+    const currentNativeFrame = graph ? (input: Parameters<RustEvaluationTransport>[0]) => {
         if (!isCurrent() || host.hasPendingSavedPickGraphObservation(graph)) return undefined;
         const canvas = sessions.get(documentKey(document), "canvas");
         const request = canvas?.graphDiagnosticRequest;
@@ -6474,8 +6472,17 @@ export const activate = (
             rustProcessOwner.get() !== request.copyResult.process || request.copyResult.payload.errors.length ||
             request.copyResult.payload.geometryValueErrors?.length||
             !verifyNativeEvaluationPayload(request.copyResult.process,current.canvasRuntime.preparedRustEvaluation.input,request.copyResult.payload)) return undefined;
-        return request.copyResult.payload;
-      } } : {}),
+        return {payload:request.copyResult.payload,process:request.copyResult.process,input:current.canvasRuntime.preparedRustEvaluation.input};
+      } : undefined;
+    return {
+      compiled, sourceRevision, isCurrent,
+      ...(graph&&currentNativeFrame ? { graphRevision:graph.graphRevision,
+        currentNativeEvaluation:(input:Parameters<RustEvaluationTransport>[0])=>currentNativeFrame(input)?.payload,
+        currentNativeSchedule:(input:Parameters<RustEvaluationTransport>[0],payload:EvaluationPayload)=>{
+          const frame=currentNativeFrame(input);
+          return frame?.payload===payload?verifiedNativeScheduleForPayload(frame.process,frame.input,payload):undefined;
+        }
+      } : {}),
       savedDependenciesAreCurrent: async () => graph ? host.isSavedGraphSnapshotCurrent(document, graph) : true
     };
   };
@@ -6875,6 +6882,7 @@ export const activate = (
     displayLanguageFor: extensionDisplayLanguage,
     transport: input => rustProcessOwner.get().request(input) as Promise<EvaluationPayload>,
     verifyNativeEvaluation: (input,payload)=>verifyNativeEvaluationPayload(rustProcessOwner.get(),input,payload),
+    verifyNativeSchedule: (input,payload)=>verifiedNativeScheduleForPayload(rustProcessOwner.get(),input,payload),
     readAuthority: (document, caret, direction) => readSourceConversionAuthority(document, direction === "to-const" &&
       ((compiled, source) => usesLocalModuleGraphForGeometryConstConversion(source, compiled, caret)))
   });

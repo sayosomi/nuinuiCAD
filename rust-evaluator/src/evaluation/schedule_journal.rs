@@ -64,6 +64,17 @@ enum ScheduleEvent {
         invocation_id: usize,
         completed: bool,
     },
+    RecordFields {
+        invocation_id: usize,
+        ordinal: usize,
+        values: Vec<Value>,
+    },
+    GeneratedRow {
+        invocation_id: usize,
+        ordinal: usize,
+        generated_element_id: String,
+        template_element_id: String,
+    },
     FrameEnter {
         invocation_id: usize,
         ordinal: usize,
@@ -464,6 +475,40 @@ impl ScheduleJournal {
         self.events.push(event);
     }
 
+    pub(crate) fn record_fields(&mut self, fields: &[(String, super::scalars::ScalarEvaluation)]) {
+        if fields.is_empty() {
+            return;
+        }
+        let (Some(invocation_id), Some(ordinal)) = self.frame_context() else {
+            self.status = ReceiptStatus::Incomplete;
+            return;
+        };
+        let mut values=fields.iter().map(|(id,value)|serde_json::json!({"bindingId":id,"evaluation":scalar_evaluation_json(value)})).collect::<Vec<_>>();
+        values.sort_by(|left, right| left["bindingId"].as_str().cmp(&right["bindingId"].as_str()));
+        self.push_event(ScheduleEvent::RecordFields {
+            invocation_id,
+            ordinal,
+            values,
+        });
+    }
+
+    pub(crate) fn generated_row(&mut self, row: &super::types::ForGroupGeneratedRow) {
+        let (Some(invocation_id), Some(ordinal)) = self.frame_context() else {
+            self.status = ReceiptStatus::Incomplete;
+            return;
+        };
+        if ordinal != row.iteration_index {
+            self.status = ReceiptStatus::Incomplete;
+            return;
+        }
+        self.push_event(ScheduleEvent::GeneratedRow {
+            invocation_id,
+            ordinal,
+            generated_element_id: row.generated_element_id.clone(),
+            template_element_id: row.template_element_id.clone(),
+        });
+    }
+
     pub(crate) fn begin_iteration(&mut self, ordinal: usize) {
         if self.status != ReceiptStatus::Complete {
             return;
@@ -709,6 +754,8 @@ impl ScheduleJournal {
                 "transformation",
                 "localScalar",
                 "typedCarry",
+                "generatedRow",
+                "recordFields",
             ],
             events: self.events,
         }
