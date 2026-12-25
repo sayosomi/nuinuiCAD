@@ -142,6 +142,17 @@ describe("numeric construction inputs", () => {
     expect(bad.diagnostics.some(d=>d.code==="dependency-cycle")).toBe(true);
   });
 
+  it.each(["root","module"] as const)("reads another explicit input of the same const before geometry release: %s",async scope=>{
+    const body="const A:point=coordinate(x:A#input#y,y:2)\npoint Read=coordinate(x:A#x,y:0)";
+    const fixture=fixtureFromSource("nui 1\n"+(scope==="root"?body:"module M(){\n"+body+"\n}\ninstance I=M()"));
+    for(const payload of [evaluateElementsReferencePayload(fixture.elements,optionsFor(fixture)),await rust.evaluate(fixture.elements,optionsFor(fixture))]){
+      const result=evaluationPayloadToResult(payload);
+      expect(result.errors).toEqual([]);
+      expect(result.geometryValueErrors??[]).toEqual([]);
+      expect([...result.computedGeometry.values()].find(row=>row.name==="Read")).toMatchObject({kind:"point",x:2,y:0});
+    }
+  });
+
   it.each([
     ["xs[Selector#input#x]", 20],
     ["xs[indices[Selector#input#x]]", 10]

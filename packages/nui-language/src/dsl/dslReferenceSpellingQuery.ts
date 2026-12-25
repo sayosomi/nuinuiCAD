@@ -1,3 +1,4 @@
+import { constructionInputSpellingSiteAt } from "./dslReferenceSpellingConstructionInput";
 import { authoredLogicalStatementEnvelopeAtIndex, sourceAndCompiledMatch } from "./sourceOwnership";
 import { instanceViewReferenceSpellingEdits } from "./dslReferenceSpellingInstanceView";
 import { geometrySetReferenceSpellingEdits } from "./dslReferenceSpellingGeometrySet";
@@ -86,7 +87,7 @@ const referenceSpellingEditsAtOwner = (
   }
   const publicPoint = use?.kind === "element" ? importedPublicPointSpellingEdits(source, compiled, useIndex, caret) : null;
   if (publicPoint) return publicPoint;
-  const special = use?.kind === "element" && use.type === "symmetricCopyLine"
+  const special = constructionInputSpellingSiteAt(source,compiled,useIndex,caret) ?? (use?.kind === "element" && use.type === "symmetricCopyLine"
     ? mirrorCopySpellingSiteAt(source, compiled, useIndex, caret)
     : use?.kind === "element" && use.construction === "offset"
       ? (use.attrs.some(attr => attr.key === "from" && attr.value.endsWith("#input#from"))
@@ -113,7 +114,7 @@ const referenceSpellingEditsAtOwner = (
       : use?.kind === "print" || use?.kind === "svg" || use?.kind === "place"
         ? outputOrPlacementReferenceSpellingSiteAt(source, compiled, useIndex, caret)
         : use?.kind === "layerDeclaration" ? publicLayerVisibilityReceiverSpellingSiteAt(source, compiled, useIndex, caret)
-        : use?.kind === "modifierProperty" ? publicStyleColorSpellingSiteAt(source, compiled, useIndex, caret) : null;
+        : use?.kind === "modifierProperty" ? publicStyleColorSpellingSiteAt(source, compiled, useIndex, caret) : null);
   const closedScopeId = special && "closedScopeId" in special && typeof special.closedScopeId === "string"
     ? special.closedScopeId : undefined;
   const scopeId = namespace.scopeIndex.scopeOfStatement.get(useIndex);

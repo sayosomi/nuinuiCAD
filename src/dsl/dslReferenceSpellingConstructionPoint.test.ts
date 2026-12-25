@@ -46,3 +46,25 @@ it("does not insert the root qualifier after a compact named-argument colon", ()
   expect(compiled.diagnostics).toEqual([]);
   expect(query(input.lastIndexOf("Lower") + 1)).toEqual({});
 });
+
+it.each(["root","module"] as const)("reflects the exact const construction receiver across Source forms: %s",scope=>{
+  for(const consumer of ["point Geo = offset(from: RECEIVER#input#from, dx: 1, dy: 0)",
+    "line Geo = polar(start: RECEIVER#input#from, angle:1,length:3)",
+    "const Geo:point = offset(from: RECEIVER#input#from,dx:1,dy:0)"]){
+    const source=(receiver:string)=>[
+      "nui 1",...(scope==="module"?["module M(){"]:[]),"point Base = coordinate(x:99,y:0)",
+      "namespace G {","point Base = coordinate(x:4,y:2)","const Lower:point = offset(from: Base,dx:6,dy:0)",
+      consumer.replace("RECEIVER",receiver),"}",...(scope==="module"?["}","instance I=M()"]:[])
+    ].join("\n");
+    const base=source("Lower"),alternate=scope==="module"?"G::Lower":"::G::Lower";
+    const offset=base.lastIndexOf("Lower#input#from");
+    const before=compile(base),edit=before.query(offset+1).expand;
+    expect(before.compiled.diagnostics).toEqual([]);
+    expect(edit).toEqual({from:offset,to:offset+5,expectedText:"Lower",newText:alternate});
+    const changed=source(alternate),after=compile(changed);
+    expect(after.compiled.diagnostics).toEqual([]);
+    expect(after.query(changed.lastIndexOf(alternate)+alternate.lastIndexOf("Lower")+1).shorten)
+      .toEqual({from:offset,to:offset+alternate.length,expectedText:alternate,newText:"Lower"});
+    expect(before.query(base.lastIndexOf("#from")+2)).toEqual({});
+  }
+});
