@@ -1,5 +1,5 @@
 import {
-  geometryValueOccurrenceKey,moduleDemandScope,projectModuleDemand,typedDependencyEndpointId,typedGeometryStageEndpointId,
+  geometryValueOccurrenceKey,moduleDemandScope,projectModuleDemand,typedDependencyEndpointId,typedGeometryStageEndpointId,moduleGeneratedIndexSelector,
   type ModuleDemandProjection,type TypedDependencyEdge,type ModuleDemandIndex
 } from "@nuinuicad/nui-language";
 import type { CadElement,ElementId } from "../types/geometry";
@@ -69,6 +69,8 @@ export const createModuleDemandExecution=(options:EvaluateElementsOptions)=>{
   };
   let requestedInstances=new Set<ElementId>(),requiredBindingIds=new Set<string>();
   let frameDemands=new Map<ElementId,Map<number,Set<string>>>();
+  let expandedFrameDemandOwners:ElementId[]=[];
+  let pendingGenerationEndpoints=new Set<string>();
   let prevGroups=new Map<ElementId,"then"|"else"|null>(),prevBranches=new Map<string,string>();
   const endpointDemanded=(key:string)=>projection?.endpointIds.has(key)===true;
   const demandedBindings=()=>{
@@ -94,7 +96,10 @@ export const createModuleDemandExecution=(options:EvaluateElementsOptions)=>{
     const result=projectModuleDemand(graph,snapshots,roots,[...seedSet],branches,indexSelections,knownLeaves);
     prevBranches=new Map(branches);prevGroups=new Map(groups);previousIndices=new Map(indexSelections);
     if(result.status!=="projected"){projection=undefined;requestedInstances.clear();throw Error(`Unproved Module demand: ${result.status}`);}
-    frameDemands=new Map();
+    const previousFrames=frameDemands;frameDemands=new Map();
+    pendingGenerationEndpoints=new Set(graph.edges.filter(edge=>edge.generatedOccurrenceDemands?.some(request=>
+      result.pendingIndices.has(moduleGeneratedIndexSelector(edge,request).id))).map(edge=>typedDependencyEndpointId(edge.to)));
+    for(const request of result.generatedOccurrenceDemands)pendingGenerationEndpoints.delete(request.generationEndpointId);
     const byId=new Map(elements.map(element=>[element.id,element]));
     for(const request of result.generatedOccurrenceDemands){
       if(!request.generationEndpointId.startsWith("element:"))continue;
@@ -112,6 +117,8 @@ export const createModuleDemandExecution=(options:EvaluateElementsOptions)=>{
       frames.set(request.selectedIndex,new Set([...(frames.get(request.selectedIndex)??[]),...frame.endpointIds]));
       frameDemands.set(owner,frames);
     }
+    expandedFrameDemandOwners=[...frameDemands].filter(([owner,frames])=>[...frames].some(([ordinal,endpoints])=>
+      [...endpoints].some(endpoint=>!previousFrames.get(owner)?.get(ordinal)?.has(endpoint)))).map(([owner])=>owner);
     projection=result;
     requestedInstances=new Set(result.completionWaits.map(edge=>edge.to.id.slice("module-occurrence:".length)));
     const neededBindings=demandedBindings();requiredBindingIds=neededBindings;
@@ -127,16 +134,22 @@ export const createModuleDemandExecution=(options:EvaluateElementsOptions)=>{
   return {
     sparseInstanceIds:sparse,sparseBindingIds:sparseBindings,demandedBindings,refresh,
     requestsInstance:(id:ElementId)=>!sparse.has(id)||requestedInstances.has(id),
-    allowsElement:(id:ElementId)=>!sparseElements.has(id)||sparse.has(id)||endpointDemanded(`element:${id}`),
+    allowsElement:(id:ElementId)=>!pendingGenerationEndpoints.has(`element:${id}`)&&(!sparseElements.has(id)||sparse.has(id)||endpointDemanded(`element:${id}`)),
     frameDemands:(owner:ElementId)=>frameDemands.get(owner),
+    expandedFrameDemandOwners:()=>expandedFrameDemandOwners,
+    allowsRecipe:(recipe:NonNullable<EvaluateElementsOptions["transformationRecipes"]>[number])=>{
+      const sparse=recipe.targets.some(target=>sparseElements.has(target.ownerId))||
+        Boolean(recipe.runtimeInstancePath&&[...paths.values()].some(path=>startsWith(recipe.runtimeInstancePath!,path)));
+      return !sparse||endpointDemanded(`transformation-recipe:recipe:${recipe.id}`);
+    },
     allowsGenerated:(owner:ElementId,template:ElementId,ordinal:number)=>frameDemands.has(owner)?
       frameDemands.get(owner)!.get(ordinal)?.has(`element:${template}`)===true:
       !sparseElements.has(template)||sparse.has(template)||endpointDemanded(`element:${template}`),
     allowsGeometryValue:(entry:GeometryValueEntry)=>(!valuePaths.has(valueEndpoint(entry))||endpointDemanded(valueEndpoint(entry)))&&!pendingIndexSource(valueEndpoint(entry)),
     allowsBinding:(id:string)=>!sparseBindings.has(id)||requiredBindingIds.has(id),
     pendingIndices:()=>[...(projection?.pendingIndices.values()??[])],recordIndex,
-    allowsEdge:(edge:TypedDependencyEdge)=>!edge.demandIndexAlternatives||edge.demandIndexAlternatives.some(alternative=>
-      alternative.every(({selector,ordinal})=>selectedOrdinal(selector)!==undefined&&(ordinal===undefined||selectedOrdinal(selector)===ordinal))),
+    allowsEdge:(edge:TypedDependencyEdge)=>!edge.generatedSelectionStage&&(!edge.demandIndexAlternatives||edge.demandIndexAlternatives.some(alternative=>
+      alternative.every(({selector,ordinal})=>selectedOrdinal(selector)!==undefined&&(ordinal===undefined||selectedOrdinal(selector)===ordinal)))),
     allowsController:(id:string,source:string)=>projection?.pendingControllerIds.has(id)||
       (!pendingIndexSource(source)&&!valuePaths.has(source)&&!sparseBindings.has(source.replace(/^binding:/,""))&&endpointDemanded(source))
   };

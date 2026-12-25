@@ -1131,6 +1131,12 @@ fn evaluate_document_with_schedule_capture(
         code: "conditional-dependency-graph-invalid".to_owned(),
         message,
     })?;
+    if let Some(scope)=conditional_dependency_graph.as_ref().and_then(|graph|graph.module_demand()){
+        module_demand::validate_scope(scope,input.module_materialization.as_ref().map(|m|m.instances.as_slice()).unwrap_or(&[]),
+            &input.elements,binding_versions.as_ref(),scalar_program.as_ref()).map_err(|message|EvaluationCommandError{
+                code:"module-demand-unproved".into(),message
+            })?;
+    }
     Ok(evaluate_document_input_with_scalar_program(
         input,
         DecodedScalarPayloads {
@@ -2477,6 +2483,7 @@ impl TransformationInspection {
 #[derive(Default)]
 struct TransformationDispatch<'a> {
     candidate_recipe_indices: Option<&'a HashSet<usize>>,
+    module_demand:Option<&'a module_demand::ModuleDemandExecution>,
     scope: Option<&'a HashMap<ElementId, ElementId>>,
     conditional_group_states: Option<&'a HashMap<ElementId, Option<&'static str>>>,
     inspection: Option<&'a mut TransformationInspection>,
@@ -2959,6 +2966,7 @@ fn execute_transformation_recipes_through(
     state: &mut EvaluationState,
     scope: Option<&HashMap<ElementId, ElementId>>,
     conditional_group_states: &HashMap<ElementId, Option<&'static str>>,
+    module_demand:Option<&module_demand::ModuleDemandExecution>,
 ) {
     execute_transformation_recipes_selected(
         recipes,
@@ -2967,7 +2975,7 @@ fn execute_transformation_recipes_through(
         completion,
         state,
         TransformationDispatch {
-            scope,
+            scope,module_demand,
             conditional_group_states: Some(conditional_group_states),
             ..TransformationDispatch::default()
         },
@@ -2986,10 +2994,12 @@ fn execute_transformation_recipes_selected(
         candidate_recipe_indices,
         scope,
         conditional_group_states,
+        module_demand,
         ..
     } = dispatch;
     for (recipe_index, recipe) in recipes.iter().enumerate() {
-        if candidate_recipe_indices.is_some_and(|indices| !indices.contains(&recipe_index)) {
+        if candidate_recipe_indices.is_some_and(|indices| !indices.contains(&recipe_index))||
+            module_demand.is_some_and(|demand|!demand.allows_recipe(recipe)) {
             continue;
         }
         if state
@@ -4338,6 +4348,7 @@ fn evaluate_document_input_with_graph_carry<const GRAPH_REQUEST: bool>(
                 let mut failed_body_move = false;
                 let pending_body_move = !instance_path.is_empty()
                     && transformation_recipes.iter().enumerate().any(|(index, recipe)| {
+                        if module_demand.is_some_and(|demand|!demand.allows_recipe(recipe)){return false;}
                         if recipe.get("construction").and_then(Value::as_str) != Some("move")
                             || recipe.get("enabled").and_then(Value::as_bool) == Some(false)
                             || !recipe.get("runtimeInstancePath").and_then(Value::as_array).is_some_and(|path| {
@@ -5104,6 +5115,7 @@ fn evaluate_document_input_with_graph_carry<const GRAPH_REQUEST: bool>(
                     .flatten()
                     .filter_map(|plan| {
                         let index = plan.get("recipeIndex")?.as_u64()? as usize;
+                        if module_demand_execution.as_ref().is_some_and(|demand|transformation_recipes.get(index).is_some_and(|recipe|!demand.allows_recipe(recipe))){return None;}
                         if state
                             .completed_transformation_recipe_indices
                             .contains(&index)
@@ -5173,6 +5185,7 @@ fn evaluate_document_input_with_graph_carry<const GRAPH_REQUEST: bool>(
                     TransformationDispatch {
                         inspection: transformation_inspection.as_mut(),
                         conditional_group_states: Some(&conditional_group_states),
+                        module_demand:module_demand_execution.as_ref(),
                         ..TransformationDispatch::default()
                     },
                 );
@@ -5220,6 +5233,13 @@ fn evaluate_document_input_with_graph_carry<const GRAPH_REQUEST: bool>(
                                 demand.sparse_binding_ids(),
                                 demand.demanded_binding_ids(),
                             );
+                        }
+                        for owner in demand.expanded_frame_demand_owners(){
+                            if completed_element_ids.remove(owner){
+                                if let Some(index)=element_index_by_id.get(owner){
+                                    if !pending_indices.contains(index){pending_indices.push(*index);}
+                                }
+                            }
                         }
                         // A newly selected branch may add work to a previously
                         // completed sparse call. Re-use the existing snapshot
@@ -6695,6 +6715,7 @@ fn evaluate_document_input_with_graph_carry<const GRAPH_REQUEST: bool>(
             TransformationDispatch {
                 candidate_recipe_indices: Some(&terminally_unblocked_recipe_indices),
                 conditional_group_states: Some(&conditional_group_states),
+                module_demand:module_demand_execution.as_ref(),
                 inspection: transformation_inspection.as_mut(),
                 ..TransformationDispatch::default()
             },

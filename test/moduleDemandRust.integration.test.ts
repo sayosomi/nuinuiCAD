@@ -252,3 +252,119 @@ it("#2941 an ordinary inactive statement branch does not demand a calculation-on
     expect(result.computedGeometry.has(id("Unused"))).toBe(false);
   }
 });
+
+it("#2941 direct generated drawable input waits for its actual indexed frame",async()=>{
+  const compiled=compileFreshCanonicalText([
+    "nui 1",
+    "module Producer(idx:number,good:number,bad:number){",
+    "  for i in range(min:0,max:1,step:1){",
+    "    point P=coordinate(x:i*good,y:0)",
+    "    point Unused=coordinate(x:bad,y:i)",
+    "  }",
+    "  point Selected=offset(from:P[idx],dx:2,dy:3)",
+    "  export { Selected }",
+    "}",
+    "instance I=Producer(idx:1,good:10,bad:1/0)",
+    "point Reader=offset(from:I.Selected,dx:1,dy:1)"
+  ].join("\n"),true,true).doc;
+  expect(compiled.diagnostics).toEqual([]);
+  if(!isLastGoodDslDocument(compiled))throw Error("invalid fixture");
+  const elements=compiled.document.elements,id=(name:string)=>elements.find(element=>element.name===name)!.id;
+  const options={...buildEvaluationOptions({compiledDocument:compiled}),calculationOnlyModuleIds:new Set([id("I")])};
+  const native=await evaluatePreparedRust(prepareRustEvaluation(elements,options),rust.evaluateInput);
+  const reference=evaluateElements(elements,options);
+  for(const result of [native,reference]){
+    expect(result.errors).toEqual([]);
+    expect(result.computedGeometry.get(id("Reader"))).toMatchObject({kind:"point",x:13,y:4});
+    expect(result.forGroupGeneratedRows.filter(row=>row.templateElementId===id("P")&&result.computedGeometry.has(row.generatedElementId)).map(row=>row.iterationIndex)).toEqual([1]);
+  }
+});
+
+it.each([false,true])("#2941 only evaluates the transformation stage actually observed (%s)",async finalStage=>{
+  const source=[
+    "nui 1",
+    "module Producer(good:number,shift:number){",
+    "  line L=segment(start:(0,0),end:(good,0))",
+    ...(finalStage?[]:["  const Len:number=L#length"]),
+    "  move L(from:(0,0),to:(shift,0))",
+    finalStage?"  export { L }":"  export { Len }",
+    "}",
+    `instance I=Producer(good:3,shift:${finalStage?"7":"1/0"})`,
+    finalStage?"point Reader=offset(from:I.L#end,dx:1,dy:0)":"point Reader=coordinate(x:I.Len,y:0)"
+  ].join("\n");
+  const compiled=compileFreshCanonicalText(source,true,true).doc;
+  expect(compiled.diagnostics).toEqual([]);
+  if(!isLastGoodDslDocument(compiled))throw Error("invalid fixture");
+  const elements=compiled.document.elements,id=(name:string)=>elements.find(element=>element.name===name)!.id;
+  const options={...buildEvaluationOptions({compiledDocument:compiled}),calculationOnlyModuleIds:new Set([id("I")])};
+  const native=await evaluatePreparedRust(prepareRustEvaluation(elements,options),rust.evaluateInput);
+  const reference=evaluateElements(elements,options);
+  for(const result of [native,reference]){
+    expect(result.errors).toEqual([]);
+    expect(result.computedGeometry.get(id("Reader"))).toMatchObject({kind:"point",x:finalStage?11:3,y:0});
+    if(!finalStage){
+      const shift=compiled.bindingAnalysis!.catalog.bindings.find(binding=>
+        compiled.typedDependencyGraph!.moduleBindingOwnerById?.get(binding.id)===id("I")&&binding.name==="shift")!.id;
+      expect([...result.computedScalarBindingVersions!.values()].some(version=>version.bindingId===shift)).toBe(false);
+    }
+  }
+});
+
+it("#2941 ordinary parent completes a sparse child without requiring its unused members",async()=>{
+  const compiled=compileFreshCanonicalText([
+    "nui 1",
+    "module Producer(x:number,bad:number){",
+    "  point Tip=coordinate(x:x,y:0)",
+    "  point Unused=coordinate(x:bad,y:99)",
+    "  export { Tip,Unused }",
+    "}",
+    "module Wrapper(x:number){",
+    "  instance Nested=Producer(x:x,bad:1/0)",
+    "  point NestedRead=offset(from:Nested.Tip,dx:1,dy:0)",
+    "  export { NestedRead }",
+    "}",
+    "instance W=Wrapper(x:3)",
+    "point Reader=offset(from:W.NestedRead,dx:3,dy:0)"
+  ].join("\n"),true,true).doc;
+  expect(compiled.diagnostics).toEqual([]);
+  if(!isLastGoodDslDocument(compiled))throw Error("invalid fixture");
+  const elements=compiled.document.elements,id=(name:string)=>elements.find(element=>element.name===name)!.id;
+  const options={...buildEvaluationOptions({compiledDocument:compiled}),calculationOnlyModuleIds:new Set([id("Nested")])};
+  const native=await evaluatePreparedRust(prepareRustEvaluation(elements,options),rust.evaluateInput);
+  const reference=evaluateElements(elements,options);
+  for(const result of [native,reference]){
+    expect(result.errors).toEqual([]);
+    expect(result.computedGeometry.get(id("Reader"))).toMatchObject({kind:"point",x:7,y:0});
+    expect(result.computedGeometry.has(id("Unused"))).toBe(false);
+  }
+});
+
+it("#2941 a selected generated member can determine the next generated index",async()=>{
+  const compiled=compileFreshCanonicalText([
+    "nui 1",
+    "module Producer(bad:number){",
+    "  for i in range(min:0,max:2,step:1){",
+    "    point P=coordinate(x:i,y:0)",
+    "    point Unused=coordinate(x:bad,y:i)",
+    "  }",
+    "  const idx:number=P[0]#x+1",
+    "  point Selected=offset(from:P[idx],dx:2,dy:3)",
+    "  export { Selected }",
+    "}",
+    "instance I=Producer(bad:1/0)",
+    "point Reader=offset(from:I.Selected,dx:1,dy:1)"
+  ].join("\n"),true,true).doc;
+  expect(compiled.diagnostics).toEqual([]);
+  if(!isLastGoodDslDocument(compiled))throw Error("invalid fixture");
+  const elements=compiled.document.elements,id=(name:string)=>elements.find(element=>element.name===name)!.id;
+  const options={...buildEvaluationOptions({compiledDocument:compiled}),calculationOnlyModuleIds:new Set([id("I")])};
+  const native=await evaluatePreparedRust(prepareRustEvaluation(elements,options),rust.evaluateInput);
+  const reference=evaluateElements(elements,options);
+  for(const result of [native,reference]){
+    expect(result.errors).toEqual([]);
+    expect(result.computedGeometry.get(id("Reader"))).toMatchObject({kind:"point",x:4,y:4});
+    const rows=result.forGroupGeneratedRows.filter(row=>row.templateElementId===id("P"));
+    expect(rows.map(row=>row.iterationIndex)).toEqual([0,1,2]);
+    expect(rows.filter(row=>result.computedGeometry.has(row.generatedElementId)).map(row=>row.iterationIndex)).toEqual([0,1]);
+  }
+});

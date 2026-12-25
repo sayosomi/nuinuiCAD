@@ -417,7 +417,7 @@ impl<'a> ForGroupExecutionRuntime<'a> {
                     },
                     state,
                     Some(&current_child_ancestor_element_id_map),
-                    self.conditional_group_states,
+                    self.conditional_group_states,self.module_demand,
                 );
                 Ok(outcome)
             },
@@ -483,7 +483,10 @@ impl<'a> ForGroupExecutionRuntime<'a> {
             if let Some(journal) = state.schedule_journal.as_mut() {
                 journal.generated_row(&row);
             }
-            state.for_group_generated_rows.push(row);
+            if !self.module_demand.is_some_and(|demand|demand.frame_demands(&row.for_group_id).is_some())||
+                !state.for_group_generated_rows.iter().any(|existing|existing.generated_element_id==row.generated_element_id){
+                state.for_group_generated_rows.push(row);
+            }
         }
         if let (Some(demand),Some(step))=(self.module_demand,current_occurrence_path.last()){
             if !demand.allows_generated(&step.template_for_group_id,&template_id,step.iteration_index){
@@ -493,6 +496,9 @@ impl<'a> ForGroupExecutionRuntime<'a> {
         let Some(generated_id) = element_id(&generated_element) else {
             return Ok(ForGroupExecutionRunOutcome::Completed);
         };
+        if self.module_demand.is_some()&&state.computed_geometry.contains_key(&generated_id){
+            return Ok(ForGroupExecutionRunOutcome::Completed);
+        }
         let selected_legacy = if GENERATED {
             state
                 .local_loop_inspection

@@ -11,6 +11,38 @@ use super::geometry_value_runtime::GeometryValueProgramEntry;
 use super::scalars::{ValidatedBindingVersions, ValidatedScalarProgram};
 use super::types::{element_id, ElementId, EvaluationState, ModuleMaterializationSnapshotInput};
 
+/// Validate scope against the actual materialized input, not a textual
+/// prefix of generated ids. Compiler-only sparse transport is never silently
+/// treated as ordinary evaluation when its identity proof is missing.
+pub(super) fn validate_scope(scope:&ModuleDemandScope,snapshots:&[ModuleMaterializationSnapshotInput],
+    elements:&[serde_json::Value],binding_versions:Option<&ValidatedBindingVersions>,
+    scalar_program:Option<&ValidatedScalarProgram>)->Result<(),String>{
+    let mut by_id=HashMap::new();
+    let mut by_path=HashMap::new();
+    let module_ids=elements.iter().filter(|element|element.get("type").and_then(|v|v.as_str())==Some("moduleInstance"))
+        .filter_map(element_id).collect::<HashSet<_>>();
+    for snapshot in snapshots{
+        if snapshot.instance_path.is_empty()||!module_ids.contains(&snapshot.instance_id)||
+            by_id.insert(snapshot.instance_id.as_str(),snapshot).is_some()||
+            by_path.insert(snapshot.instance_path.as_slice(),snapshot).is_some(){
+            return Err("unproved calculation-only module snapshot".into());
+        }
+    }
+    for id in &scope.sparse_instance_ids {
+        let Some(snapshot)=by_id.get(id.as_str()) else{return Err("unknown calculation-only module instance".into());};
+        if snapshots.iter().any(|child|child.instance_path.starts_with(&snapshot.instance_path)&&!scope.sparse_instance_ids.contains(&child.instance_id)){
+            return Err("incomplete calculation-only descendant scope".into());
+        }
+    }
+    for binding in scope.binding_owners.keys(){
+        let known=binding_versions.is_some_and(|versions|versions.binding_ids.contains(binding)||
+            versions.for_group_owners_by_element_id.values().any(|owner|&owner.iteration_binding_id==binding))||
+            scalar_program.is_some_and(|program|program.statements.iter().any(|row|&row.binding_id==binding||row.iteration_owner_binding_id.as_ref()==Some(binding)));
+        if !known{return Err(format!("unproved calculation-only scalar slot: {binding}"));}
+    }
+    Ok(())
+}
+
 pub(super) struct ModuleDemandExecution {
     pub(super) sparse_instance_ids: HashSet<ElementId>,
     sparse_elements: HashSet<ElementId>,
@@ -30,6 +62,7 @@ pub(super) struct ModuleDemandExecution {
     binding_owners: HashMap<String, ElementId>,
     value_owner_paths: Vec<(String, Vec<String>)>,
     frame_demands:HashMap<ElementId,HashMap<usize,HashSet<String>>>,
+    expanded_frame_demand_owners:Vec<ElementId>,
 }
 
 impl ModuleDemandExecution {
@@ -126,6 +159,7 @@ impl ModuleDemandExecution {
             binding_owners: scope.binding_owners.clone(),
             value_owner_paths,
             frame_demands:HashMap::new(),
+            expanded_frame_demand_owners:Vec::new(),
         }
     }
 
@@ -224,7 +258,7 @@ impl ModuleDemandExecution {
         // traversal composes prerequisites for every independently selected
         // flat occurrence. Nested generated paths retain their runtime row
         // identity and are handled by their actual expansion owner.
-        self.frame_demands.clear();
+        let previous_frames=std::mem::take(&mut self.frame_demands);
         for request in &projection.generated_occurrences {
             let Some(owner)=request.generation_endpoint_id.strip_prefix("element:") else {continue;};
             let mut next=Some(request.template_element_id.clone());
@@ -242,6 +276,9 @@ impl ModuleDemandExecution {
             let frame=graph.project_module_demand(&self.sparse_instance_ids,&[stage],&known_leaves,branch_selections)?;
             self.frame_demands.entry(owner.to_owned()).or_default().entry(request.ordinal).or_default().extend(frame.endpoint_ids);
         }
+        self.expanded_frame_demand_owners=self.frame_demands.iter().filter(|(owner,frames)|
+            frames.iter().any(|(ordinal,endpoints)|previous_frames.get(*owner).and_then(|old|old.get(ordinal)).is_none_or(|old|!endpoints.is_subset(old))))
+            .map(|(owner,_)|owner.clone()).collect();
         self.requested_instance_ids = requested;
         self.projection = Some(projection);
         Ok(true)
@@ -257,6 +294,14 @@ impl ModuleDemandExecution {
         !self.sparse_instance_ids.contains(id) || self.requested_instance_ids.contains(id)
     }
 
+    pub(super) fn allows_recipe(&self,recipe:&serde_json::Value)->bool{
+        let sparse=recipe.get("runtimeInstancePath").and_then(|value|value.as_array()).is_some_and(|path|
+            self.instance_paths.values().any(|owner|owner.len()<=path.len()&&owner.iter().zip(path).all(|(a,b)|b.as_str()==Some(a))))||
+            recipe.get("targets").and_then(|value|value.as_array()).is_some_and(|targets|targets.iter().any(|target|
+                target.get("ownerId").and_then(|value|value.as_str()).is_some_and(|id|self.sparse_elements.contains(id))));
+        !sparse||recipe.get("id").and_then(|value|value.as_str()).is_some_and(|id|self.endpoint_demanded(&format!("transformation-recipe:recipe:{id}")))
+    }
+    pub(super) fn expanded_frame_demand_owners(&self)->&[ElementId]{&self.expanded_frame_demand_owners}
     pub(super) fn frame_demands(&self,owner:&str)->Option<&HashMap<usize,HashSet<String>>>{
         self.frame_demands.get(owner)
     }
@@ -267,6 +312,9 @@ impl ModuleDemandExecution {
         self.allows_element(template)
     }
     pub(super) fn allows_element(&self, id: &str) -> bool {
+        let endpoint=format!("element:{id}");
+        if self.projection.as_ref().is_some_and(|projection|projection.pending_generation_endpoints.contains(&endpoint)&&
+            !projection.generated_occurrences.iter().any(|request|request.generation_endpoint_id==endpoint)){return false;}
         !self.sparse_elements.contains(id)
             || self.sparse_instance_ids.contains(id)
             || self.endpoint_demanded(&format!("element:{id}"))

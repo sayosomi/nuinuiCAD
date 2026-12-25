@@ -210,6 +210,7 @@ export const buildRustEvaluationInput = (
                     ...edge,
                     ...(edge.moduleCompletion?{moduleCompletion:edge.moduleCompletion}:{}),
                     ...(edge.demandIndexAlternatives?{demandIndexAlternatives:edge.demandIndexAlternatives}:{}),
+                    ...(edge.generatedSelectionStage?{generatedSelectionStage:true}:{}),
                     ...(edge.generatedOccurrenceDemands?{generatedOccurrenceDemands:edge.generatedOccurrenceDemands.map(request=>({
                       ...request,selector:moduleGeneratedIndexSelector(edge,request)
                     }))}:{}),

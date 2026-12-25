@@ -2688,6 +2688,12 @@ export const evaluateElements = (
       conditionalBranchSelections,element=>!inactiveConditionalGroupId(element));
     if(changed){
       linearMutationResolver?.setModuleDemand(moduleDemand.sparseBindingIds,moduleDemand.demandedBindings());
+      for(const owner of moduleDemand.expandedFrameDemandOwners()){
+        if(completedElementIds.delete(owner)){
+          const element=elementsById.get(owner);
+          if(element&&!pendingElements.some(candidate=>candidate.id===owner))pendingElements.push(element);
+        }
+      }
       for(const id of moduleDemand.sparseInstanceIds){capturedInstanceIds.delete(id);completedModuleInstanceIds.delete(id);instanceBaseGeometry.delete(id);}
     }
     return changed;
@@ -4038,7 +4044,8 @@ export const evaluateElements = (
           const templateElement = elementsById.get(statement.templateElementId!);
           if (!generatedElement || !templateElement) return "completed";
           const row = rowByTemplateId.get(templateElement.id);
-          if (row) forGroupGeneratedRows.push(row);
+          if (row&&(!moduleDemand?.frameDemands((sourceElement??element).id)||!forGroupGeneratedRows.some(existing=>existing.generatedElementId===row.generatedElementId))) forGroupGeneratedRows.push(row);
+          if(moduleDemand&&computedGeometry.has(generatedElement.id))return "completed";
           if(moduleDemand&&!moduleDemand.allowsGenerated((sourceElement??element).id,templateElement.id,context.iterationIndex))return "completed";
           runtimeElements.push(generatedElement);
           runtimeElementsById.set(generatedElement.id, generatedElement);
@@ -4129,7 +4136,8 @@ export const evaluateElements = (
           if (ownedTemplateIds.has(templateElementId)) childAncestorElementIdMap.set(templateElementId, generatedId);
         }
         for (const row of rows) {
-          if (ownedTemplateIds.has(row.templateElementId)) forGroupGeneratedRows.push(row);
+          if (ownedTemplateIds.has(row.templateElementId)&&(!moduleDemand?.frameDemands((sourceElement??element).id)||
+            !forGroupGeneratedRows.some(existing=>existing.generatedElementId===row.generatedElementId))) forGroupGeneratedRows.push(row);
         }
         let peekSelectedBinding: ((bindingId: BindingId) => ScalarEvaluation | undefined) | undefined;
         const expressionBudget = localLoopCapture && provenConst && localConst?.kind === "const-expression"
@@ -4149,7 +4157,7 @@ export const evaluateElements = (
             for (const generatedElement of generatedElements) {
               const templateElementId = templateElementIdByGeneratedId.get(generatedElement.id);
               if (!templateElementId || !ownedTemplateIds.has(templateElementId)||
-                (moduleDemand&&!moduleDemand.allowsGenerated((sourceElement??element).id,templateElementId,iterationIndex))) continue;
+                (moduleDemand&&(!moduleDemand.allowsGenerated((sourceElement??element).id,templateElementId,iterationIndex)||computedGeometry.has(generatedElement.id)))) continue;
               const templateElement = elementsById.get(templateElementId);
               runtimeElements.push(generatedElement);
               runtimeElementsById.set(generatedElement.id, generatedElement);
@@ -4855,7 +4863,7 @@ export const evaluateElements = (
     while (progressed) {
       progressed = false;
       for (const [recipeIndex, recipe] of recipeList.entries()) {
-        if (!pendingTransformationRecipes.has(recipeIndex)) continue;
+        if (!pendingTransformationRecipes.has(recipeIndex)||(moduleDemand&&!moduleDemand.allowsRecipe(recipe))) continue;
         // An indexed selector is a no-op in every other generated frame.
         // Publish that frame's unchanged prefix with its actual runtime owner.
         if (scope && recipe.targets.every(target => scope.has(target.ownerId)) &&
@@ -5306,7 +5314,7 @@ export const evaluateElements = (
       const instancePath = snapshot.instancePath ?? options.moduleMaterialization?.runtimeIdentityByElementId.get(snapshot.instanceId)?.path ??
         options.moduleMaterialization?.originByRuntimeElementId.get(snapshot.instanceId)?.instancePath ?? [];
       const pendingBodyMove = instancePath.length > 0 && recipeList.some((recipe, index) =>
-        recipe.construction === "move" && recipe.enabled &&
+        recipe.construction === "move" && recipe.enabled && (!moduleDemand||moduleDemand.allowsRecipe(recipe))&&
         recipe.runtimeInstancePath && instancePath.every((part, i) => recipe.runtimeInstancePath?.[i] === part) &&
         !completedTransformationRecipeIndices.has(index) &&
         recipe.targets.some(target => transformationDependencyRuntimeIds(target).some(id =>

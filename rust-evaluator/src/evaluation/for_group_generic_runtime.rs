@@ -297,7 +297,10 @@ impl<'a> GenericForGroupRuntime<'a> {
                 if let Some(journal) = state.schedule_journal.as_mut() {
                     journal.generated_row(&row);
                 }
-                state.for_group_generated_rows.push(row);
+                if !self.module_demand.is_some_and(|demand|demand.frame_demands(&template_for_group_id).is_some())||
+                    !state.for_group_generated_rows.iter().any(|existing|existing.generated_element_id==row.generated_element_id){
+                    state.for_group_generated_rows.push(row);
+                }
             }
             let mut child_ancestor_iteration_variables = ancestor_iteration_variables.to_vec();
             child_ancestor_iteration_variables.push(iteration_variable);
@@ -356,7 +359,8 @@ impl<'a> GenericForGroupRuntime<'a> {
                 if !owned_template_ids.contains(&template_id) {
                     continue;
                 }
-                if self.module_demand.is_some_and(|demand|!demand.allows_generated(&template_for_group_id,&template_id,iteration_index)){
+                if self.module_demand.is_some_and(|demand|!demand.allows_generated(&template_for_group_id,&template_id,iteration_index)||
+                    element_id(&generated_element).is_some_and(|id|state.computed_geometry.contains_key(&id))){
                     continue;
                 }
                 let error_start = state.errors.len();
@@ -877,6 +881,7 @@ impl<'a> GenericForGroupRuntime<'a> {
             state,
             Some(ancestor_element_id_map),
             self.conditional_group_states,
+            self.module_demand,
         );
     }
 }
