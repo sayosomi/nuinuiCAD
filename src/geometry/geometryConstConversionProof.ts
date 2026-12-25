@@ -1,11 +1,12 @@
 import { geometryValueOccurrenceKey, sourceOwnerForRuntimeElementId, type GeometryConstConversionSemanticCandidate } from "@nuinuicad/nui-language";
 import type { LastGoodDslDocument } from "@nuinuicad/nui-language/document";
 import { buildEvaluationOptions } from "./productionEvaluationContext";
-import { prepareRustEvaluation, type RustEvaluationTransport } from "./rustEvaluationRunner";
+import { prepareRustEvaluation, type RustEvaluationTransport, type PreparedRustEvaluation } from "./rustEvaluationRunner";
 import { buildOutputPlan } from "../output/outputCore";
-import { inspectRuntimePublication } from "./runtimePublicationEvidence";
-import { staticRuntimePublicationCensus, verifyStaticRuntimePublicationCensus } from "./runtimePublicationCensus";
-import { generatedOccurrenceTemplateIndex } from "./runtimePublicationOwners";
+import { retainedRuntimeLabelPresentation } from "./runtimeLabelPresentationRetention";
+import { inspectRuntimePublication, runtimePublicationFields } from "./runtimePublicationEvidence";
+import { staticRuntimePublicationCensus, verifyStaticRuntimePublicationCensus, verifyUnconditionalRuntimePublicationSubset } from "./runtimePublicationCensus";
+import { generatedOccurrenceTemplateIndex, runtimeBindingPublicationPlan } from "./runtimePublicationOwners";
 import { effectiveDrawingModifierResolutionsFromResult } from "../model/drawingModifierInspection";
 import { equalFinite } from "./runtimePublicationEquality";
 import { EPSILON } from "./offsetPathMath";
@@ -147,20 +148,23 @@ export const proveGeometryConstConversion = async (
   isCurrent: () => boolean
 ): Promise<ProofResult> => {
   const fail = { status: "rejected", reason: "runtime-proof-failed" } as const;
+  const preparedFrames=new Map<LastGoodDslDocument,PreparedRustEvaluation>();
   const evaluate=async(document:LastGoodDslDocument):Promise<EvaluationResult|"rust-unavailable"|"runtime-proof-failed">=>{
     const prepared=prepareRustEvaluation(document.document.elements,buildEvaluationOptions({
       compiledDocument:document,evaluationLimitIndex:document.document.evaluationLimitIndex
     }));
     if(!prepared.rustEligible)return "rust-unavailable";
+    preparedFrames.set(document,prepared);
     // Use the shared lossless native transport/census proof instead of
     // silently coalescing duplicate or incomplete runtime publications.
     const decoded=inspectRuntimePublication(await transport(prepared.input));
     if(decoded.status!=="decoded")return "runtime-proof-failed";
     const result=decoded.result,census=staticRuntimePublicationCensus(document,prepared);
-    if(census.status==="input-mismatch"||census.status==="ambiguous-compiler-publication"||
-      (census.status==="static-census"&&!result.errors.length&&!result.geometryValueErrors?.length&&
-        verifyStaticRuntimePublicationCensus(census.census,result).status!=="static-census-matches")||
-      !generatedOccurrenceTemplateIndex(document,result))return "runtime-proof-failed";
+    if(census.status==="input-mismatch"||census.status==="ambiguous-compiler-publication")return "runtime-proof-failed";
+    const inventoryMatches=census.status==="static-census"&&!result.errors.length&&!result.geometryValueErrors?.length
+      ? verifyStaticRuntimePublicationCensus(census.census,result).status==="static-census-matches"
+      : verifyUnconditionalRuntimePublicationSubset(document,prepared,result);
+    if(!inventoryMatches||!generatedOccurrenceTemplateIndex(document,result))return "runtime-proof-failed";
     return result;
   };
   if(!isCurrent())return {status:"rejected",reason:"stale"};
@@ -206,11 +210,157 @@ export const proveGeometryConstConversion = async (
     return owner&&plan.affectedStatementIndices.has(owner.sourceStatementIndex);
   };
   const valueOwner=(document:LastGoodDslDocument,id:string)=>document.geometryValueProgram?.find(row=>geometryValueOccurrenceKey(row.occurrence)===id);
+  const immutableFrame=preparedFrames.get(toConst?plan.candidate:plan.before)!;
+  const drawnResult=toConst?before:after;
+  const pairFor=(target:import("../types/geometry").GeometryInputTarget)=>{
+    if(target.kind!=="geometryValue")return undefined;
+    return plan.pairs.find(row=>row.valueKey===geometryValueOccurrenceKey(target.occurrence));
+  };
+  const retainedReaderRow=(old:Shape,next:Shape)=>{
+    if(equalFinite(old,next))return true;
+    if(!("elementId" in old)||!("elementId" in next)||old.elementId!==next.elementId||old.name!==next.name)return false;
+    const drawing=toConst?old:next,constant=toConst?next:old;
+    const a=structuredClone(drawing) as Record<string,unknown>,b=constant as unknown as Record<string,unknown>;
+    const parameters=immutableFrame.input.geometryInputTargets?.find(row=>row.elementId===drawing.elementId)?.parameters??[];
+    const record=(value:unknown)=>value&&typeof value==="object"&&!Array.isArray(value)?value as Record<string,unknown>:null;
+    const remapPoint=(p:unknown,q:unknown,keys:readonly string[])=>{
+      const x=record(p),y=record(q);
+      if(!x||!y||x.kind!=="point"||y.kind!=="point"||
+        !keys.some(key=>y.elementId===drawing.elementId+":"+key&&y.name===drawing.name+"."+key))return false;
+      if(!equalFinite({...x,elementId:y.elementId,name:y.name},y))return false;
+      x.elementId=y.elementId;x.name=y.name;return true;
+    };
+    // Polyline points are lowered directly on the compiler-owned element.
+    // Match the exact indexed occurrence, including the closing edge.
+    const lowered=immutableFrame.input.elements.find(element=>element.id===drawing.elementId);
+    if(lowered?.type==="polyline"&&drawing.kind==="polyline"&&constant.kind==="polyline"){
+      const left=a.segments as unknown[],right=b.segments as unknown[];
+      for(const [index,anchor] of lowered.points.entries()){
+        if(anchor.mode!=="geometryValue")continue;
+        const pair=plan.pairs.find(row=>row.valueKey===geometryValueOccurrenceKey(anchor.occurrence));
+        if(!pair)continue;
+        const source=drawnResult.computedGeometry.get(pair.drawableId);
+        const key="point"+(index+1);
+        const change=(x:Record<string,unknown>,y:Record<string,unknown>,slot:string)=>
+          !!source&&equalFinite(x[slot],source)&&remapPoint(x[slot],y[slot],[key]);
+        for(const [segment,slot] of [[index,"start"],[index-1<0?left.length-1:index-1,"end"]] as const){
+          if(slot==="end"&&index===0&&!lowered.closed||segment>=left.length)continue;
+          const x=record(left[segment]),y=record(right[segment]);
+          if(!x||!y||!change(x,y,slot))return false;
+        }
+        if(index===0&&!change(a,b,"start"))return false;
+        if(index===lowered.points.length-1&&!lowered.closed&&!change(a,b,"end"))return false;
+        if(index===0&&lowered.closed&&!change(a,b,"end"))return false;
+      }
+    }
+    for(const {parameterKey,target} of parameters){
+      if(Array.isArray(target)){
+        if(parameterKey!=="pathIds"&&parameterKey!=="baseLineIds")continue;
+        const converted=target.map(pairFor);
+        if(!converted.some(Boolean))continue;
+        if(!Array.isArray(a[parameterKey])||!Array.isArray(b[parameterKey]))return false;
+        const removed=new Set(converted.flatMap(pair=>pair?[pair.drawableId]:[]));
+        a[parameterKey]=(a[parameterKey] as unknown[]).filter(id=>typeof id!=="string"||!removed.has(id));
+        if(parameterKey!=="pathIds"||drawing.kind!=="joinedPath"||constant.kind!=="joinedPath")continue;
+        // Join flattens sources in authored order; reversal changes order
+        // within a source, not its segment range. Only the converted source
+        // range can receive materialized endpoint identities.
+        const left=a.segments as unknown[],right=b.segments as unknown[];
+        if(!Array.isArray(left)||!Array.isArray(right))return false;
+        let at=0;
+        for(let i=0;i<target.length;i++){
+          const input=target[i]!,pair=converted[i];
+          const source=pair?drawnResult.computedGeometry.get(pair.drawableId):
+            input.kind==="drawable"?drawnResult.computedGeometry.get(input.elementId):
+            input.kind==="geometryValue"?drawnResult.computedGeometryValues?.get(geometryValueOccurrenceKey(input.occurrence))?.value:undefined;
+          if(!source)return false;
+          const count="segments" in source?source.segments.length:1;
+          if(pair){
+            const primitive=source.kind==="line"||source.kind==="arcLine";
+            const orient=(reversed:boolean)=>{
+              const rows=structuredClone(left.slice(at,at+count));
+              const head=structuredClone(a.start),tail=structuredClone(a.end);
+              const sourceSlot=(slot:string)=>!reversed||slot==="center"?slot:slot==="start"?"end":"start";
+              for(let local=0;local<count;local++){
+                const x=record(rows[local]),y=record(right[at+local]);if(!x||!y)return null;
+                const sourceIndex=reversed?count-local-1:local;
+                for(const slot of ["start","end","center"]){
+                  const key=primitive?sourceSlot(slot):"segment"+sourceIndex+":"+sourceSlot(slot);
+                  if(x[slot]!==undefined&&!equalFinite(x[slot],y[slot])&&!remapPoint(x[slot],y[slot],[key]))return null;
+                }
+              }
+              if(at===0&&!equalFinite(head,b.start)&&!remapPoint(head,b.start,[sourceSlot("start")]))return null;
+              if(at+count===left.length&&!equalFinite(tail,b.end)&&!remapPoint(tail,b.end,[sourceSlot("end")]))return null;
+              return {rows,head,tail};
+            };
+            const oriented=orient(false)??orient(true);
+            if(!oriented)return false;
+            left.splice(at,count,...oriented.rows);
+            if(at===0)a.start=oriented.head;
+            if(at+count===left.length)a.end=oriented.tail;
+          }
+          at+=count;
+        }
+        if(at!==left.length||at!==right.length)return false;
+        continue;
+      }
+      if(!("kind" in target)||target.kind!=="geometryValue")continue;
+      const converted=pairFor(target);
+      if(!converted)continue;
+      const source=drawnResult.computedGeometry.get(converted.drawableId);
+      if(!source)return false;
+      const knot=/^intermediates:(\d+):point$/.exec(parameterKey);
+      if(knot&&drawing.kind==="bezierCurve"&&constant.kind==="bezierCurve"){
+        const index=Number(knot[1]),id=drawing.intermediateSlotIds[index];
+        if(!id||constant.intermediateSlotIds[index]!==id)return false;
+        const key="intermediate:"+id;
+        const left=a.segments as unknown[],right=b.segments as unknown[];
+        for(const [segment,slot] of [[index,"end"],[index+1,"start"]] as const){
+          const x=record(left[segment]),y=record(right[segment]),field=slot+"PointId";
+          if(!x||!y||x[field]!==converted.drawableId||y[field]!==drawing.elementId+":"+key||
+            !equalFinite(x[slot],source)||!remapPoint(x[slot],y[slot],[key]))return false;
+          x[field]=y[field];
+        }
+        a.intermediatePointIds=(a.intermediatePointIds as unknown[]).filter(id=>id!==converted.drawableId);
+        continue;
+      }
+      if(parameterKey==="source"&&drawing.kind==="line"&&constant.kind==="line"&&source.kind==="line"){
+        for(const slot of ["start","end"] as const){
+          const idField=slot==="start"?"startPointId":"endPointId";
+          if(a[idField]!==source[idField]||b[idField]!==drawing.elementId+":"+slot||
+            !remapPoint(a[slot],b[slot],[slot]))return false;
+          a[idField]=b[idField];
+        }
+        continue;
+      }
+      if(!["startPoint","endPoint","centerPoint"].includes(parameterKey)||!("kind" in target)||target.kind!=="geometryValue")continue;
+      const pair=pairFor(target);
+      if(!pair)continue;
+      const slot=parameterKey.slice(0,-5),idField=slot+"PointId";
+      if(a[idField]!==pair.drawableId||b[idField]!==null)continue;
+      const proofOldPoint=(point:unknown)=>{
+        const row=record(point);if(!row)return false;
+        if(!target.pointKey)return equalFinite(row,source);
+        const endpoint=record((source as unknown as Record<string,unknown>)[target.pointKey]);
+        return !!endpoint&&row.elementId===source.elementId+":"+target.pointKey&&row.name===source.name+"."+target.pointKey&&
+          equalFinite(row.x,endpoint.x)&&equalFinite(row.y,endpoint.y);
+      };
+      if(drawing.kind==="bezierCurve"&&constant.kind==="bezierCurve"&&(slot==="start"||slot==="end")){
+        const segments=a.segments as unknown[],others=b.segments as unknown[];
+        const index=slot==="start"?0:segments.length-1;
+        const x=record(segments[index]),y=record(others[index]);
+        if(!x||!y||x[idField]!==pair.drawableId||y[idField]!==drawing.elementId+":"+slot||
+          !proofOldPoint(x[slot])||!remapPoint(x[slot],y[slot],[slot]))return false;
+        x[idField]=y[idField];a[idField]=null;
+      }else if(proofOldPoint(a[slot])&&remapPoint(a[slot],b[slot],[slot]))a[idField]=null;
+    }
+    return equalFinite(a,b);
+  };
   const compareShape = (x: Shape, y: Shape, affected:boolean) => {
     const left = shape(x, false), right = shape(y, false);
-    const equal = affected?equivalent(left,right):equalFinite(left,right);
+    const equal = affected?retainedReaderRow(x,y):equalFinite(x,y);
     const supported = (value: Shape) => shape(value, true) !== undefined;
-    if (!equal && supported(x) && supported(y) && finiteShape(left) && finiteShape(right)) comparableShapeChanged = true;
+    if (!equal && !equalFinite(left,right) && supported(x) && supported(y) && finiteShape(left) && finiteShape(right)) comparableShapeChanged = true;
     return equal;
   };
   if (!mapMatches(beforeElements, afterElements, (x,y)=>compareShape(x,y,!!comparesAffectedOwner(plan.before,x.elementId))) ||
@@ -243,13 +393,91 @@ export const proveGeometryConstConversion = async (
     const exact = (a: unknown, b: unknown) => JSON.stringify(a) === JSON.stringify(b);
     if (!mapMatches(beforeElements, afterElements, exact) || !mapMatches(beforeValues, afterValues, exact)) return fail;
   }
+  // Only the converted declaration's drawable rows may disappear/reappear.
+  // All other published channels need explicit ownership and retention, not
+  // merely a match of the final geometry roster.
   const withoutConverted=<V>(rows:ReadonlyMap<string,V>|undefined)=>new Map([...rows??[]].filter(([id])=>!drawableIds.has(id)));
-  // Paint on the converted declaration itself is intentionally removed or
-  // reinstated; the actual paint of every other element must stay put.
-  if(!equalFinite(withoutConverted(before.effectiveDrawingModifierStrokes),withoutConverted(after.effectiveDrawingModifierStrokes))||
-    !equalFinite(withoutConverted(effectiveDrawingModifierResolutionsFromResult(before)),withoutConverted(effectiveDrawingModifierResolutionsFromResult(after)))||
-    !equalFinite(before.geometryMutationExecutions,after.geometryMutationExecutions)||
-    !equalFinite(before.dependencyActivationSelections,after.dependencyActivationSelections))return fail;
+  const withoutDrawableIds=(ids:ReadonlySet<string>|undefined)=>new Set([...ids??[]].filter(id=>!drawableIds.has(id)));
+  const geometryRows=(old:ReadonlyMap<string,ComputedGeometry>|undefined,next:ReadonlyMap<string,ComputedGeometry>|undefined,removeConverted=false)=>
+    mapMatches(removeConverted?withoutConverted(old):old??new Map(),removeConverted?withoutConverted(next):next??new Map(),
+      (x,y)=>compareShape(x,y,!!comparesAffectedOwner(plan.before,x.elementId)));
+  const instanceRows=(old:EvaluationResult["instanceBaseGeometry"],next:EvaluationResult["instanceBaseGeometry"])=>
+    mapMatches<string,readonly ComputedGeometry[]>(old??new Map(),next??new Map(),(x,y)=>{
+      const prior=new Map(x.map(row=>[row.elementId,row])),later=new Map(y.map(row=>[row.elementId,row]));
+      return prior.size===x.length&&later.size===y.length&&geometryRows(prior,later,true)&&
+        equalFinite(x.filter(row=>!drawableIds.has(row.elementId)).map(row=>row.elementId),
+          y.filter(row=>!drawableIds.has(row.elementId)).map(row=>row.elementId));
+    });
+  const exact=(key:keyof EvaluationResult)=>equalFinite(before[key],after[key]);
+  const expectedLimit=(document:LastGoodDslDocument)=>document.document.evaluationLimitIndex??document.document.elements.length;
+  // A pure geometry const activates the existing versioned scalar schedule.
+  // Legacy scalar execution publishes values but no history. A mode switch
+  // may add/remove only the actual compiler-owned version rows, with values
+  // and errors still checked via the retained scalar/diagnostic proof above.
+  const versionRowsMatchLinearProgram=(document:LastGoodDslDocument,prepared:PreparedRustEvaluation,result:EvaluationResult)=>{
+    const rows=result.computedScalarBindingVersions??new Map<string,NonNullable<EvaluationResult["computedScalarBindingVersions"]> extends ReadonlyMap<string,infer V>?V:never>();
+    const program=prepared.input.bindingVersions?.versions;
+    if(!program)return rows.size===0;
+    if(rows.size!==program.length)return false;
+    const ids=new Set(program.map(version=>version.versionId));
+    return ids.size===program.length&&program.every(version=>{
+      if(typeof version.bindingId!=="string"||typeof version.versionId!=="string")return false;
+      const canonical=document.bindingVersions?.versionsById.get(version.versionId);
+      const owner=runtimeBindingPublicationPlan(document,prepared,version.bindingId),row=rows.get(version.versionId);
+      const binding=result.computedScalarBindings?.get(version.bindingId);
+      return !!canonical&&!!owner&&owner.linear&&owner.declarationId===version.versionId&&!!row&&
+        row.versionId===version.versionId&&row.statementId===version.versionId&&row.bindingId===version.bindingId&&
+        row.status===(canonical.initialState.kind==="poisoned"?"poisoned":"executed")&&
+        !!binding&&equalFinite(row.evaluation,binding);
+    });
+  };
+  const versionsRetained=()=>{
+    const old=preparedFrames.get(plan.before)!,next=preparedFrames.get(plan.candidate)!;
+    const a=before.computedScalarBindingVersions??new Map(),b=after.computedScalarBindingVersions??new Map();
+    const oldProgram=old.input.bindingVersions?.versions,newProgram=next.input.bindingVersions?.versions;
+    const linear=(document:LastGoodDslDocument,prepared:PreparedRustEvaluation)=>
+      (prepared.input.bindingVersions?.versions??[]).every(version=>typeof version.versionId==="string"&&
+        document.bindingVersions?.versionsById.get(version.versionId)?.control.kind==="linear");
+    if(!!oldProgram===!!newProgram){
+      if(!equalFinite(a,b))return false;
+      // Dynamic existing schedules are retained exactly; the independent
+      // static linear program can additionally prove its entire version roster.
+      return (!linear(plan.before,old)||versionRowsMatchLinearProgram(plan.before,old,before))&&
+        (!linear(plan.candidate,next)||versionRowsMatchLinearProgram(plan.candidate,next,after));
+    }
+    return versionRowsMatchLinearProgram(plan.before,old,before)&&versionRowsMatchLinearProgram(plan.candidate,next,after);
+  };
+  const channels = {
+    labelPresentation:()=>retainedRuntimeLabelPresentation(before,after),
+    computedGeometry:()=>true, // cross-representation and retained shapes already proved
+    computedGeometryValues:()=>true,
+    computedScalarBindings:()=>true, // success values and projected diagnostic identity already proved
+    errors:()=>true,
+    warnings:()=>true,
+    geometryValueErrors:()=>true,
+    mirrorCopyPreviews:()=>exact("mirrorCopyPreviews"),
+    transformationStageGeometry:()=>geometryRows(before.transformationStageGeometry,after.transformationStageGeometry),
+    preMutationGeometry:()=>geometryRows(before.preMutationGeometry,after.preMutationGeometry,true),
+    instanceBaseGeometry:()=>instanceRows(before.instanceBaseGeometry,after.instanceBaseGeometry),
+    geometryMutationExecutions:()=>exact("geometryMutationExecutions"),
+    evaluatedElementIds:()=>equalFinite(withoutDrawableIds(before.evaluatedElementIds),withoutDrawableIds(after.evaluatedElementIds)),
+    evaluationLimitIndex:()=>before.evaluationLimitIndex===expectedLimit(plan.before)&&after.evaluationLimitIndex===expectedLimit(plan.candidate),
+    effectiveVisibleElementIds:()=>true, // exact retained membership proved above
+    effectiveEnabledElementIds:()=>true,
+    effectiveDrawingModifierStrokes:()=>equalFinite(withoutConverted(before.effectiveDrawingModifierStrokes),withoutConverted(after.effectiveDrawingModifierStrokes)),
+    effectiveDrawingModifierResolutions:()=>equalFinite(withoutConverted(effectiveDrawingModifierResolutionsFromResult(before)),withoutConverted(effectiveDrawingModifierResolutionsFromResult(after))),
+    conditionInactiveElementIds:()=>equalFinite(withoutDrawableIds(before.conditionInactiveElementIds),withoutDrawableIds(after.conditionInactiveElementIds)),
+    conditionEvaluationTraces:()=>exact("conditionEvaluationTraces"),
+    dependencyActivationSelections:()=>exact("dependencyActivationSelections"),
+    forGroupGeneratedRows:()=>exact("forGroupGeneratedRows"),
+    moduleParameterOccurrences:()=>exact("moduleParameterOccurrences"),
+    inspectionResult:()=>exact("inspectionResult"),
+    localLoopInspectionResult:()=>exact("localLoopInspectionResult"),
+    generatedLegacyRangeInspectionResult:()=>exact("generatedLegacyRangeInspectionResult"),
+    moduleLoopInspectionBatchResult:()=>exact("moduleLoopInspectionBatchResult"),
+    computedScalarBindingVersions:versionsRetained
+  } satisfies Record<keyof typeof runtimePublicationFields,()=>boolean>;
+  if(Object.values(channels).some(retained=>!retained()))return comparableShapeChanged?{...fail,changed:true}:fail;
   // Explicit Group/Layout selection has already been proved by the compiler.
   // A changed drawing/constant may not move or restyle any formal paint.
   // Reuse these exact formal-purpose native frames rather than reevaluating

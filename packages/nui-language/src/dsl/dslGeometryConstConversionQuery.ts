@@ -4,7 +4,7 @@ import { queryDslAuthoredStatementCaretOwnership } from "./dslNavigationQuery";
 import { authoredLogicalStatementEnvelopeAtIndex, authoredPhysicalOwnerForRange, authoredStatementIdentityAt, safePhysicalSegments,sourceAndCompiledMatch } from "./sourceOwnership";
 import { sourceOperationGraphRootForSnapshot } from "../document/sourceOperationAuthority";
 import { DEFAULT_SOURCE_LAYER_ID, resolveSourceStyleDeclaration } from "./sourceLexicalNamespaceIndex";
-import { compileAuthoredSourceOperationCandidate } from "../document/sourceSemanticRenameCandidate";
+import { compileAuthoredSourceOperationCandidate } from "../document/sourceAuthoredOperationCandidate";
 import { geometryValueOccurrenceKey } from "../model/geometryValueOccurrence";
 import type { OutputLayerSelector } from "../model/cadDocumentTypes";
 import type { TypedDependencyEdge, TypedDependencyEndpoint } from "../scalars/typedDependencyGraph";

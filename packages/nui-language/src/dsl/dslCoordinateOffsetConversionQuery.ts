@@ -1,6 +1,6 @@
 import { preservesGeometrySetSelections } from "./geometrySetSelection";
 import type { LastGoodDslDocument } from "../document/canonicalDocument";
-import { compileAuthoredSourceOperationCandidate } from "../document/sourceSemanticRenameCandidate";
+import { compileAuthoredSourceOperationCandidate } from "../document/sourceAuthoredOperationCandidate";
 import type { ScalarExpressionAst } from "../scalars/expressionAst";
 import { parseScalarExpression } from "../scalars/expressionParser";
 import type { TypedScalarExpression } from "../scalars/typedExpressionAst";

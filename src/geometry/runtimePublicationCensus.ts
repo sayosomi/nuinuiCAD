@@ -133,3 +133,32 @@ export const verifyStaticRuntimePublicationCensus = (census:StaticCensus,evaluat
   }
   return {status:"static-census-matches"};
 };
+
+/** In dynamic or diagnostic-bearing documents, the full static census is not
+ * available. Independently require the unconditional compiler-owned root
+ * drawable/preview subset. This deliberately does not claim a complete
+ * dynamic schedule or infer generated membership from the native response. */
+export const verifyUnconditionalRuntimePublicationSubset = (
+  compiled:LastGoodDslDocument,prepared:PreparedRustEvaluation,evaluation:EvaluationResult
+):boolean=>{
+  const expected=prepareRustEvaluation(compiled.document.elements,buildEvaluationOptions({
+    compiledDocument:compiled,evaluationLimitIndex:compiled.document.evaluationLimitIndex
+  }));
+  if(!prepared.rustEligible||!expected.rustEligible||!equalFinite(expected.input,prepared.input))return false;
+  const input=prepared.input,limit=input.evaluationLimitIndex??input.elements.length;
+  const active=effectiveEvaluationElementIds(input.elements,input.drawingModifiers);
+  const diagnosed=new Set(evaluation.errors.map(row=>row.elementId));
+  const dynamicActivity=new Set(input.propertyBindings?.filter(row=>["activity","enabled","visible"].includes(row.parameterKey)).map(row=>row.elementId));
+  for(const element of input.elements.slice(0,limit)){
+    if(element.parentGroupId||element.conditionalBranch||dynamicActivity.has(element.id)||!active.has(element.id))continue;
+    const contract=runtimeElementPublicationContract(element.type);
+    if(diagnosed.has(element.id))continue; // the caller independently retains attributable diagnostics
+    if(contract.kind==="drawable"){
+      for(const table of [evaluation.computedGeometry,evaluation.preMutationGeometry]){
+        const row=table?.get(element.id);
+        if(!row||row.elementId!==element.id||!contract.allowedKinds.includes(row.kind))return false;
+      }
+    }else if(contract.kind==="mirror-preview"&&!isMirrorCopyPreviewPublicationShape(evaluation.mirrorCopyPreviews?.get(element.id)))return false;
+  }
+  return true;
+};
