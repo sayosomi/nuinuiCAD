@@ -47,6 +47,7 @@ struct RawConditionalDependencyGraph {
 struct RawModuleDemand {
     sparse_instance_ids: Vec<ElementId>,
     binding_owners: Vec<RawModuleDemandBindingOwner>,
+    ordinary_binding_ids: Vec<String>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -60,6 +61,7 @@ struct RawModuleDemandBindingOwner {
 pub(crate) struct ModuleDemandScope {
     pub(crate) sparse_instance_ids: HashSet<ElementId>,
     pub(crate) binding_owners: HashMap<String, ElementId>,
+    pub(crate) ordinary_binding_ids: HashSet<String>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
@@ -595,9 +597,19 @@ pub(crate) fn decode_conditional_dependency_graph(
                 return Err("invalid calculation-only module binding owner".to_owned());
             }
         }
+        let mut ordinary_binding_ids = HashSet::new();
+        for binding in raw_demand.ordinary_binding_ids {
+            if binding.is_empty()
+                || binding_owners.contains_key(&binding)
+                || !ordinary_binding_ids.insert(binding)
+            {
+                return Err("invalid ordinary module-demand binding partition".into());
+            }
+        }
         graph.module_demand = Some(ModuleDemandScope {
             sparse_instance_ids,
             binding_owners,
+            ordinary_binding_ids,
         });
     }
     Ok(Some(graph))

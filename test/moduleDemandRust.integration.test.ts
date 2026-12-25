@@ -44,6 +44,14 @@ it("#2941 native demand controls execution, not just geometry publication",async
   const bindings=compiled.bindingAnalysis!.catalog.bindings;
   const used=wire!.bindingOwners.find(row=>bindings.find(binding=>binding.id===row.bindingId)?.name==="used")!.bindingId;
   const unused=wire!.bindingOwners.find(row=>bindings.find(binding=>binding.id===row.bindingId)?.name==="unused")!.bindingId;
+  const omitted=structuredClone(prepared.input);
+  const omittedWire=omitted.scalarExpressionPayload!.conditionalDependencyGraph!.moduleDemand!;
+  omittedWire.bindingOwners=omittedWire.bindingOwners.filter(row=>row.bindingId!==unused);
+  await expect(rust.evaluateInput(omitted)).rejects.toThrow(/incomplete calculation-only runtime binding partition/);
+  const duplicated=structuredClone(prepared.input);
+  const duplicateWire=duplicated.scalarExpressionPayload!.conditionalDependencyGraph!.moduleDemand!;
+  duplicateWire.ordinaryBindingIds=[...duplicateWire.ordinaryBindingIds,unused];
+  await expect(rust.evaluateInput(duplicated)).rejects.toThrow(/invalid ordinary module-demand binding partition/);
   const result=await evaluatePreparedRust(prepared,rust.evaluateInput);
   const reference=evaluateElements(elements,options);
   expect(reference.errors).toEqual([]);
@@ -480,5 +488,35 @@ it("#2941 nested selected frame uses actual binders for its late controller",asy
     const rows=result.forGroupGeneratedRows.filter(row=>row.templateElementId===id("P"));
     expect(rows).toHaveLength(4);
     expect(rows.map((row,ordinal)=>result.computedGeometry.has(row.generatedElementId)?ordinal:-1).filter(i=>i>=0)).toEqual([2]);
+  }
+});
+
+
+it.each(["unused-loop","unused-condition","unused-conditional-loop"])("#2941 unused internal control owner is not an ordinary execution root (%s)",async kind=>{
+  const body=kind==="unused-loop"?`for i in range(min:0,max:unused,step:1){
+point Other=coordinate(x:i,y:0)
+}`:kind==="unused-condition"?`if(unused>0){
+point Other=coordinate(x:1,y:0)
+}`:`if(false){
+for i in range(min:0,max:unused,step:1){
+point Other=coordinate(x:i,y:0)
+}
+}`;
+  const compiled=compileFreshCanonicalText(`nui 1
+module M(used:number,unused:number){
+point Tip=coordinate(x:used,y:0)
+${body}
+export {Tip}
+}
+instance I=M(used:4,unused:1/0)
+point Read=offset(from:I.Tip,dx:1,dy:2)`,true,true).doc;
+  expect(compiled.diagnostics).toEqual([]);if(!isLastGoodDslDocument(compiled))throw Error("invalid fixture");
+  const elements=compiled.document.elements,id=(name:string)=>elements.find(e=>e.name===name)!.id;
+  const unused=compiled.bindingAnalysis!.catalog.bindings.find(b=>b.name==="unused")!.id;
+  const options={...buildEvaluationOptions({compiledDocument:compiled}),calculationOnlyModuleIds:new Set([id("I")])};
+  const prepared=prepareRustEvaluation(elements,options);expect(prepared.rustEligible).toBe(true);
+  for(const result of [evaluateElements(elements,options),await evaluatePreparedRust(prepared,rust.evaluateInput)]){
+    expect(result.errors).toEqual([]);expect(result.computedGeometry.get(id("Read"))).toMatchObject({kind:"point",x:5,y:2});
+    expect([...result.computedScalarBindingVersions!.values()].some(version=>version.bindingId===unused)).toBe(false);
   }
 });

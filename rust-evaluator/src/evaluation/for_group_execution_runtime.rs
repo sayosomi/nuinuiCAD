@@ -526,12 +526,28 @@ impl<'a> ForGroupExecutionRuntime<'a> {
         if self.module_demand.is_some() && state.computed_geometry.contains_key(&generated_id) {
             return Ok(ForGroupExecutionRunOutcome::Completed);
         }
-        if let (Some(demand),Some(graph))=(self.module_demand,self.dependency_graph){
-            let loop_resolver=resolver.for_group_binding_resolver(environment);
-            let inherited=self.generic_ancestor_bindings.as_ref().map(|ancestors|
-                IterationScalarBindingResolver::from_exact_iteration_bindings(&loop_resolver,ancestors.variables,ancestors.binding_ids,ancestors.value_overrides));
-            let frame=inherited.as_ref().map(|r|r as &dyn ScalarDocumentBindingResolver).unwrap_or(&loop_resolver);
-            if demand.nested_frame_receipts(&template_id,current_occurrence_path,graph,self.branch_selections,frame,state){
+        if let (Some(demand), Some(graph)) = (self.module_demand, self.dependency_graph) {
+            let loop_resolver = resolver.for_group_binding_resolver(environment);
+            let inherited = self.generic_ancestor_bindings.as_ref().map(|ancestors| {
+                IterationScalarBindingResolver::from_exact_iteration_bindings(
+                    &loop_resolver,
+                    ancestors.variables,
+                    ancestors.binding_ids,
+                    ancestors.value_overrides,
+                )
+            });
+            let frame = inherited
+                .as_ref()
+                .map(|r| r as &dyn ScalarDocumentBindingResolver)
+                .unwrap_or(&loop_resolver);
+            if demand.nested_frame_receipts(
+                &template_id,
+                current_occurrence_path,
+                graph,
+                self.branch_selections,
+                frame,
+                state,
+            ) {
                 return Ok(ForGroupExecutionRunOutcome::Completed);
             }
         }
@@ -576,10 +592,18 @@ impl<'a> ForGroupExecutionRuntime<'a> {
             self.effective_visible_element_ids
                 .push(generated_id.clone());
         }
-        state
-            .elements_by_id
-            .insert(generated_id.clone(), state.elements.len());
-        state.elements.push(generated_element.clone());
+        if let Some(index) = self
+            .module_demand
+            .filter(|demand| demand.is_sparse_template(&template_id))
+            .and_then(|_| state.elements_by_id.get(&generated_id).copied())
+        {
+            state.elements[index] = generated_element.clone();
+        } else {
+            state
+                .elements_by_id
+                .insert(generated_id.clone(), state.elements.len());
+            state.elements.push(generated_element.clone());
+        }
         if let Some(condition_group_id) =
             inactive_conditional_group_id(&generated_element, state, self.conditional_group_states)
         {

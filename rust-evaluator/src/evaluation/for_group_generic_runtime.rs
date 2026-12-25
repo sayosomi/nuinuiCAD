@@ -381,11 +381,29 @@ impl<'a> GenericForGroupRuntime<'a> {
                 }) {
                     continue;
                 }
-                if let (Some(demand),Some(graph))=(self.module_demand,self.dependency_graph){
-                    let mutation_frame=mutation_resolver.as_ref().map(|resolver|IterationScalarBindingResolver::from_exact_iteration_bindings(
-                        resolver,&child_ancestor_iteration_variables,&child_ancestor_iteration_binding_ids,&child_ancestor_iteration_value_overrides));
-                    let frame=mutation_frame.as_ref().map(|resolver|resolver as &dyn ScalarDocumentBindingResolver).or(active_resolver);
-                    if frame.is_some_and(|frame|demand.nested_frame_receipts(&template_id,&occurrence_path,graph,self.branch_selections,frame,state)){
+                if let (Some(demand), Some(graph)) = (self.module_demand, self.dependency_graph) {
+                    let mutation_frame = mutation_resolver.as_ref().map(|resolver| {
+                        IterationScalarBindingResolver::from_exact_iteration_bindings(
+                            resolver,
+                            &child_ancestor_iteration_variables,
+                            &child_ancestor_iteration_binding_ids,
+                            &child_ancestor_iteration_value_overrides,
+                        )
+                    });
+                    let frame = mutation_frame
+                        .as_ref()
+                        .map(|resolver| resolver as &dyn ScalarDocumentBindingResolver)
+                        .or(active_resolver);
+                    if frame.is_some_and(|frame| {
+                        demand.nested_frame_receipts(
+                            &template_id,
+                            &occurrence_path,
+                            graph,
+                            self.branch_selections,
+                            frame,
+                            state,
+                        )
+                    }) {
                         continue;
                     }
                 }
@@ -564,10 +582,18 @@ impl<'a> GenericForGroupRuntime<'a> {
             self.effective_visible_element_ids
                 .push(generated_id.clone());
         }
-        state
-            .elements_by_id
-            .insert(generated_id.clone(), state.elements.len());
-        state.elements.push(generated_element.clone());
+        if let Some(index) = self
+            .module_demand
+            .filter(|demand| demand.is_sparse_template(&template_id))
+            .and_then(|_| state.elements_by_id.get(&generated_id).copied())
+        {
+            state.elements[index] = generated_element.clone();
+        } else {
+            state
+                .elements_by_id
+                .insert(generated_id.clone(), state.elements.len());
+            state.elements.push(generated_element.clone());
+        }
         if let Some(condition_group_id) =
             inactive_conditional_group_id(&generated_element, state, self.conditional_group_states)
         {

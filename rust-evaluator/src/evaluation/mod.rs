@@ -4489,6 +4489,7 @@ fn evaluate_document_input_with_graph_carry<const GRAPH_REQUEST: bool>(
             module_demand::ModuleDemandExecution::new(
                 scope,
                 &instance_snapshots,
+                &state.elements,
                 &geometry_value_program,
                 binding_versions.as_ref(),
                 scalar_program.as_ref(),
@@ -5264,7 +5265,7 @@ fn evaluate_document_input_with_graph_carry<const GRAPH_REQUEST: bool>(
                             if completed_element_ids.remove(owner) {
                                 if let Some(index) = element_index_by_id.get(owner) {
                                     if !pending_indices.contains(index) {
-                                        pending_indices.insert(0,*index);
+                                        pending_indices.insert(0, *index);
                                     }
                                 }
                             }
@@ -5302,7 +5303,9 @@ fn evaluate_document_input_with_graph_carry<const GRAPH_REQUEST: bool>(
     }
     'elements: loop {
         refresh_module_demand!();
-        if pending_indices.is_empty(){break;}
+        if pending_indices.is_empty() {
+            break;
+        }
         if let Some(demand) = module_demand_execution.as_ref() {
             let Some(next) = pending_indices.iter().position(|index| {
                 element_id(&state.elements[*index]).is_some_and(|id| demand.allows_element(&id))

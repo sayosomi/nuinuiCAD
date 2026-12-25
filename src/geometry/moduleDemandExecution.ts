@@ -14,7 +14,7 @@ const valueEndpoint=(entry:GeometryValueEntry)=>`geometry-value:${geometryValueO
 /** Demand-only state; the existing evaluator remains the sole scheduler. The
  * reference path consumes the same compiler projection and exact call owners
  * as native execution, and never resolves reference spellings again. */
-export const createModuleDemandExecution=(options:EvaluateElementsOptions)=>{
+export const createModuleDemandExecution=(options:EvaluateElementsOptions,elements:readonly CadElement[])=>{
   const roots=options.calculationOnlyModuleIds;
   if(!roots?.size)return undefined;
   const graph=options.typedDependencyGraph;
@@ -22,6 +22,16 @@ export const createModuleDemandExecution=(options:EvaluateElementsOptions)=>{
   const sparse=moduleDemandScope(snapshots,roots);
   if(!graph||!sparse)throw Error("Unproved calculation-only Module scope");
   const sparseElements=new Set<ElementId>(sparse), sparseSnapshots=snapshots.filter(row=>sparse.has(row.instanceId));
+  // Snapshot geometry membership deliberately excludes control containers.
+  // Use the materialized parent relation to include every execution owner,
+  // without inventing container IDs from authored names or binding spellings.
+  const children=new Map<ElementId,ElementId[]>();
+  for(const element of elements)if(element.parentGroupId){
+    const list=children.get(element.parentGroupId)??[];list.push(element.id);children.set(element.parentGroupId,list);
+  }
+  const pending=[...sparse];
+  for(let cursor=0;cursor<pending.length;cursor++)for(const id of children.get(pending[cursor]!)??[])
+    if(!sparseElements.has(id)){sparseElements.add(id);pending.push(id);}
   for(const row of sparseSnapshots)for(const id of row.descendantIds)sparseElements.add(id);
   const paths=new Map(sparseSnapshots.map(row=>[row.instanceId,row.instancePath!]));
   const bindingOwners=new Map([...(graph.moduleBindingOwnerById??[])].filter(([,owner])=>sparse.has(owner)));
