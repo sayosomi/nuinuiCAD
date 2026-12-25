@@ -93,6 +93,12 @@ export type TypedDependencyEndpoint =
   | { kind: "style-property"; id: string; ownerId: ElementId; property:"color"|"fill"; name: string; statementIndex: number }
   | { kind: "missing"; id: string; name: string; statementIndex: number };
 
+/** Compiler provenance of an ordinary Module-wide completion prerequisite.
+ * These edges are not reads of an individual exported value. A data-demand
+ * projection must distinguish them from the resolved argument/member edges,
+ * while ordinary scheduling and static validation retain the full graph. */
+export type ModuleCompletionDependency = "snapshot-member" | "snapshot-reader" | "eager-export";
+
 export type TypedDependencyEdge = {
   kind: TypedDependencyKind;
   from: TypedDependencyEndpoint;
@@ -103,6 +109,9 @@ export type TypedDependencyEdge = {
    * after the controlling value/scrutinee selects their branch. */
   requiredness?: TypedDependencyRequiredness;
   activation?: TypedDependencyActivation;
+  /** Present only if the dependency is exclusively a Module-wide completion
+   * prerequisite; a coincident actual value dependency always takes priority. */
+  moduleCompletion?: ModuleCompletionDependency;
 };
 
 export type TypedTransformationDependency = {
@@ -1420,8 +1429,15 @@ export const buildTypedDependencyGraph = ({
     if (existingIndex !== undefined) {
       // A required path dominates a conditional path when both compiler
       // products describe the same dependency.
-      if (scopedEdge.requiredness === "required" && edges[existingIndex]?.requiredness === "conditional") {
-        edges[existingIndex] = { ...edges[existingIndex], requiredness: "required" };
+      const existing = edges[existingIndex]!;
+      const requiredness = scopedEdge.requiredness === "required" && existing.requiredness === "conditional"
+        ? "required" : existing.requiredness;
+      const moduleCompletion = existing.moduleCompletion === scopedEdge.moduleCompletion
+        ? existing.moduleCompletion : undefined;
+      if (requiredness !== existing.requiredness || moduleCompletion !== existing.moduleCompletion) {
+        const replacement = { ...existing, requiredness };
+        if (moduleCompletion === undefined) delete replacement.moduleCompletion;
+        edges[existingIndex] = replacement;
       }
       return;
     }
@@ -1743,7 +1759,8 @@ export const buildTypedDependencyGraph = ({
         from: occurrence,
         to: elementEndpoint(elementsById, descendantId, elementStatementIndex.get(descendantId) ?? 0),
         span: null,
-        requiredness: "required"
+        requiredness: "required",
+        moduleCompletion: "snapshot-member"
       });
     }
     const instancePath = snapshot.instancePath ?? moduleMaterialization?.executionStatements.find((entry) =>
@@ -1763,7 +1780,8 @@ export const buildTypedDependencyGraph = ({
         from: occurrence,
         to: geometryValue,
         span: null,
-        requiredness: "required"
+        requiredness: "required",
+        moduleCompletion: "snapshot-member"
       });
     }
   }
@@ -2732,7 +2750,8 @@ export const buildTypedDependencyGraph = ({
           from: elementEndpoint(elementsById, moduleInstance.runtimeElementId, moduleInstance.sourceStatementIndex),
           to: from,
           span: null,
-          requiredness: "required"
+          requiredness: "required",
+          moduleCompletion: "eager-export"
         });
       }
     }
@@ -3326,6 +3345,7 @@ export const buildTypedDependencyGraph = ({
         to: occurrence,
         span,
         requiredness: activation?.guards.length ? "conditional" : "required",
+        moduleCompletion: "snapshot-reader",
         ...(activation ? { activation } : {})
       }, undefined, true);
     }
@@ -3334,6 +3354,11 @@ export const buildTypedDependencyGraph = ({
   directByEndpointId.clear();
   reverseByEndpointId.clear();
   for (const edge of edges) {
+    // Compiler-only provenance at this integration boundary. Ordinary graph
+    // serialization and native input stay byte-for-byte compatible; a later
+    // explicit calculation-only request will transport this role separately.
+    if (edge.moduleCompletion !== undefined)
+      Object.defineProperty(edge, "moduleCompletion", { value: edge.moduleCompletion, enumerable: false });
     const direct = directByEndpointId.get(endpointId(edge.from)) ?? [];
     direct.push(edge); directByEndpointId.set(endpointId(edge.from), direct);
     const reverse = reverseByEndpointId.get(endpointId(edge.to)) ?? [];
