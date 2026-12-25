@@ -150,7 +150,6 @@ export const rootValueRoleExpectations:Readonly<Record<string,string>>={
   "if.":"condition=native/-",
   "for.":"variable=noop/- min=native/- max=native/- step=native/-",
 };
-const pending=(reason:string):Disposition=>({kind:"pending",reason});
 const excluded=(reason:string):Disposition=>({kind:"not-applicable",reason});
 const pointParameters:Readonly<Record<string,readonly string[]>>={
   freePoint:["x","y"],offsetPoint:["dx","dy"],polarOffsetPoint:["angleDeg","distance"],
@@ -179,10 +178,10 @@ const classify=(row:InventoryRow):Record<Operation,Disposition>=>{
       step==="native"||step==="edit"?witnessed("Existing exact native literal or custom choice edit.","root-argument-step"):
       compound&&row.kind==="number"&&!unsupportedKnotStep&&!row.id.startsWith("transformation.")&&!row.id.startsWith("mutation.")?witnessed("Existing exact coordinate or indexed point component literal.","compound-argument-step"):
       excluded("Not an existing scalar or nested coordinate token to step in this authored argument; no reference rewrites."),
-    "point-drag":point?pending("Existing point gesture family; admissibility depends on fixed operands and actual occurrence."):
+    "point-drag":point?witnessed("Existing editable point gesture, exact Source patch and Rust re-evaluation.","rust-point-drag"):
       row.runtime==="lineDivisionPoint"&&["distance","ratio"].includes(row.parameterKey)?{kind:"existing-gap",reason:"New relative line-division drag is outside #2949.",evidence:"#2771"}:
       excluded("Not an existing editable point-gesture parameter."),
-    "bezier-drag":curve?pending("Existing curve handle parameter family; exact knot/handle and fixed component required."):excluded("Not an existing Bézier handle parameter.")
+    "bezier-drag":curve?witnessed("Existing editable Bézier handle, exact knot/handle Source patch and Rust re-evaluation.","rust-bezier-drag"):excluded("Not an existing Bézier handle parameter.")
   };
 };
 export const valueOperationArgumentLedger:readonly ArgumentRow[]=authoredArguments.flatMap(spec=>{
