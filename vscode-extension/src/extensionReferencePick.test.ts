@@ -5628,12 +5628,8 @@ describe("#2570 S2a registered transformCopy slot command (contract fixture)", (
     const owner = await generatedMarkerOwner(current.compiled, from, to);
     await rig.acknowledge();
     const registeredBefore = rig.panel.webview.onDidReceiveMessage.mock.results.length;
-    await rig.run();
-    const request = await vi.waitFor(() => {
-      const message = rig.replies().slice(before).find(item => item.type === "referencePickStartRequest");
-      if (!message?.graphSnapshot) throw Error("Expected a registered Extract draft selection");
-      return message;
-    });
+    const request=await rig.runAndWaitForPickStart({requireGraphSnapshot:true});
+    expect(rig.replies().slice(before).find(item=>item.type==="referencePickStartRequest")).toBe(request);
     expect(request.targetProof).toMatchObject({ range: { from, to }, expectedGeometryInterface: slot === "source" ? "path" : "point" });
     const started = request.graphSnapshot!.result;
     expect(started.candidateReferences).toContainEqual({ base: extractReplacement[slot] });
@@ -5741,15 +5737,12 @@ describe("#2570 S2a registered transformCopy slot command (contract fixture)", (
   it("#2630 confirms the nested saved public point in a #2628 Extract interval", async () => {
     const source = extractProbe("module", ["right"]);
     const from = extractSlotStart(source, "right");
-    await setupNative(source, from, "<?>", async ({ doc, host, run, replies, emit, patches, rust, proof, panel }) => {
+    await setupNative(source, from, "<?>", async ({ doc, host, runAndWaitForPickStart, emit, patches, rust, proof, panel }) => {
       const registeredBefore = panel.webview.onDidReceiveMessage.mock.results.length;
-      await run();
-      const started = await vi.waitFor(() => {
-        const request = replies().findLast(message => message.type === "referencePickStartRequest");
-        if (!request?.graphSnapshot || request.mode !== "target-bound") throw Error("Expected the registered Extract draft");
-        expect(request.targetProof).toMatchObject({ range: proof, expectedGeometryInterface: "point" });
-        return request.graphSnapshot.result;
-      });
+      const request=await runAndWaitForPickStart({requireGraphSnapshot:true});
+      expect(request.mode).toBe("target-bound");
+      expect(request.targetProof).toMatchObject({ range: proof, expectedGeometryInterface: "point" });
+      const started=request.graphSnapshot!.result;
       const chosen = started.candidateReferences.find(reference => sourceReferenceText(reference, true) === "Track.Out");
       expect(chosen).toBeDefined();
       const terminal = observeExtractPickRetirement(panel, registeredBefore);
@@ -5900,14 +5893,15 @@ describe("#2570 S2a registered transformCopy slot command (contract fixture)", (
       const from = pick === "complete" ? source.indexOf("anchor: P")+"anchor: ".length
         : picksAnchor ? source.indexOf("anchor: <?>")+"anchor: ".length : source.indexOf("${<?>#length}")+2;
       const value = pick === "complete" ? "P" : "<?>";
-      await setupNative(source, from, value, async ({ run, replies, proof, doc, host, rust, emit, patches, panel }) => {
+      await setupNative(source, from, value, async ({ run, runAndWaitForPickStart, proof, doc, host, rust, emit, patches, panel }) => {
         const authority = pick === "complete"
           ? await host.languageSemanticSnapshotFor(doc as unknown as vscode.TextDocument)
           : await host.unassignedReferencePickSemanticSnapshotFor(doc as unknown as vscode.TextDocument, proof.to);
         const registrations = panel.webview.onDidReceiveMessage.mock.results;
         const registeredBefore = registrations.length;
         const documentVersion = doc.version;
-        await run();
+        const request=pick==="complete"?undefined:await runAndWaitForPickStart({requireGraphSnapshot:true});
+        if(pick==="complete")await run();
         const visible = pick === "complete" ? authority?.compiled : authority?.compiled.unassignedReferenceDraft?.compiled;
         if (!visible || !isLastGoodDslDocument(visible)) throw Error("Missing current scoped Text authority");
         if (pick !== "complete") {
@@ -5963,11 +5957,7 @@ describe("#2570 S2a registered transformCopy slot command (contract fixture)", (
           return;
         }
         expect(areas.find(shape=>shape.name==="Measured")).toBeUndefined();
-        const request = await vi.waitFor(()=>{
-          const packet = replies().findLast(item=>item.type==="referencePickStartRequest");
-          if (!packet?.graphSnapshot) throw new Error("No registered Text Pick request");
-          return packet;
-        });
+        if(!request?.graphSnapshot)throw Error("No registered Text Pick request");
         expect(request.targetProof).toMatchObject({range:proof,oldText:value,expectedGeometryInterface:picksAnchor?"point":"path"});
         const started=request.graphSnapshot!.result;
         const candidate=picksAnchor?"P":"L";
@@ -6011,18 +6001,14 @@ describe("#2570 S2a registered transformCopy slot command (contract fixture)", (
     Object.assign(rig.editor.selection, { anchor: start, active: end, start, end, isEmpty: false });
     rig.editor.selections = [rig.editor.selection];
     const before = rig.replies().filter(reply => reply.type === "referencePickStartRequest").length;
-    await vi.waitFor(async () => expect((await rig.host.unassignedReferencePickSemanticSnapshotFor(
-      rig.doc as unknown as vscode.TextDocument, to))?.documentVersion).toBe(rig.doc.version));
+    expect((await rig.currentDraftAt(to)).documentVersion).toBe(rig.doc.version);
     await rig.acknowledge();
     const registrations = rig.panel.webview.onDidReceiveMessage.mock.results;
     const registeredBefore = registrations.length;
-    await rig.run();
-    const request = await vi.waitFor(() => {
-      const replies = rig.replies().filter(reply => reply.type === "referencePickStartRequest");
-      const latest = replies.at(-1);
-      if (replies.length <= before || !latest?.graphSnapshot) throw Error("Missing native Text Pick request");
-      return latest;
-    });
+    const request=await rig.runAndWaitForPickStart({requireGraphSnapshot:true});
+    const starts=rig.replies().filter(reply=>reply.type==="referencePickStartRequest");
+    expect(starts.length).toBeGreaterThan(before);
+    expect(starts.at(-1)).toBe(request);
     const result = request.graphSnapshot!.result;
     const replacement = slot === "anchor" ? "P" : "L";
     expect(request.targetProof).toMatchObject({ range: { from, to }, expectedGeometryInterface: slot === "anchor" ? "point" : "path" });
@@ -6438,12 +6424,7 @@ describe("#2570 S2a registered transformCopy slot command (contract fixture)", (
       const visiblePoints = [...output.computedGeometry.values()].flatMap(shape => shape.kind === "point" && shape.name === "P" &&
         shape.y === 2 && output.effectiveVisibleElementIds?.has(shape.elementId) ? [shape.x] : []);
       expect(visiblePoints).toEqual([23]);
-      await rig.run();
-      const request = await vi.waitFor(() => {
-        const request = rig.replies().findLast(msg => msg.type === "referencePickStartRequest");
-        if (!request?.graphSnapshot) throw Error("Missing registered Pick for remaining independent point");
-        return request;
-      });
+      const request=await rig.runAndWaitForPickStart({requireGraphSnapshot:true});
       expect(request.graphSnapshot!.result.candidateReferences.map(reference=>sourceReferenceText(reference,true)).sort()).toEqual(["Independent","L#end","L#start"]);
       expect(rig.patches).toEqual([]);
     });
