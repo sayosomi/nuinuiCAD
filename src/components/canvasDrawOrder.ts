@@ -14,9 +14,9 @@ export const canvasAuthoredPaintOrder = (
   const keys = authoredDrawingOrderById(elements, evaluation.forGroupGeneratedRows ?? []);
   const drawableIds = new Set<ElementId>();
   for (const geometry of evaluation.computedGeometry.values()) {
-    if (geometry.kind !== "point" && geometry.kind !== "image") drawableIds.add(geometry.elementId);
+    if (!evaluation.calculationOnlyElementIds?.has(geometry.elementId) && geometry.kind !== "point" && geometry.kind !== "image") drawableIds.add(geometry.elementId);
   }
-  for (const id of evaluation.mirrorCopyPreviews?.keys() ?? []) drawableIds.add(id);
+  for (const id of evaluation.mirrorCopyPreviews?.keys() ?? []) if(!evaluation.calculationOnlyElementIds?.has(id)) drawableIds.add(id);
   const authored = [...drawableIds].flatMap(id => {
     const key = keys.get(id);
     return key?.every(Number.isFinite) ? [{ id, key }] : [];

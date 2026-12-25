@@ -5737,7 +5737,7 @@ export const evaluateElements = (
       if (withdrawnEndpoints.has(key)) continue;
       withdrawnEndpoints.add(key);
       for (const edge of options.typedDependencyGraph.reverseByEndpointId.get(key) ?? []) {
-        if (!graphEdgeIsActive(edge)) continue;
+        if (!graphEdgeIsActive(edge) || !moduleDemand.allowsWithdrawalEndpoint(edge.from)) continue;
         const source = edge.from;
         pending.push(typedDependencyEndpointId(source));
         if (source.kind === "module-occurrence") failedModuleInstanceIds.add(source.id.replace(/^module-occurrence:/, ""));
